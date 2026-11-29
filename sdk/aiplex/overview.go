@@ -2,7 +2,6 @@ package aiplex
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -381,7 +380,7 @@ func validOverviewKind(kind string) bool {
 // ListOverviewSubjects returns one page of subjects of a kind.
 func (c *Client) ListOverviewSubjects(ctx context.Context, q OverviewSubjectsQuery) (*OverviewSubjectPage, error) {
 	if !validOverviewKind(q.Kind) {
-		return nil, fmt.Errorf("aiplex: kind must be agent, user or client")
+		return nil, inputErr("kind must be agent, user or client")
 	}
 	v := url.Values{"kind": {q.Kind}}
 	if q.Since != "" {
@@ -403,10 +402,10 @@ func (c *Client) ListOverviewSubjects(ctx context.Context, q OverviewSubjectsQue
 // GetOverviewSubject returns the detail of one subject. since is optional.
 func (c *Client) GetOverviewSubject(ctx context.Context, kind, id, since string) (*OverviewSubjectDetail, error) {
 	if !validOverviewKind(kind) {
-		return nil, fmt.Errorf("aiplex: kind must be agent, user or client")
+		return nil, inputErr("kind must be agent, user or client")
 	}
 	if id == "" || len(id) > 1024 {
-		return nil, fmt.Errorf("aiplex: subject ID is required")
+		return nil, inputErr("subject ID is required")
 	}
 	// Ids that contain "/" (SPIFFE ids) cannot travel as an escaped path
 	// segment; the server also accepts them as ?id=.
@@ -434,7 +433,7 @@ func (c *Client) GetOverviewSubject(ctx context.Context, kind, id, since string)
 func (c *Client) ListOverviewAccessPoints(ctx context.Context, limit int, cursor string) (*OverviewAccessPointList, error) {
 	v := url.Values{}
 	if limit < 0 {
-		return nil, fmt.Errorf("aiplex: limit must not be negative")
+		return nil, inputErr("limit must not be negative")
 	}
 	if limit > 0 {
 		v.Set("limit", strconv.Itoa(limit))

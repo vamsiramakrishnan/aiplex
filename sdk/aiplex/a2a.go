@@ -99,6 +99,11 @@ type InvokeAgentRequest struct {
 	Accept      string          `json:"accept,omitempty"`
 	Qualifier   string          `json:"qualifier,omitempty"`
 	Watermark   string          `json:"watermark,omitempty"`
+	// Tags sets the optional X-AIPlex-Tags header ("key=value,key=value").
+	Tags string `json:"-"`
+	// ClientRequestID sets the optional X-Client-Request-Id header for exact
+	// join with AIPlex's usage ledger.
+	ClientRequestID string `json:"-"`
 }
 
 // maxInvokeBody is the server's request limit (internal/api/connected.go).
@@ -128,6 +133,12 @@ func (c *Client) InvokeAgent(ctx context.Context, connectionID string, req Invok
 	if len(req.Payload) > 0 && !json.Valid(req.Payload) {
 		return nil, inputErr("the payload must be valid JSON")
 	}
+	if strings.ContainsAny(req.Tags, "\r\n\x00") {
+		return nil, inputErr("tags must not contain control characters")
+	}
+	if err := validateClientRequestID(req.ClientRequestID); err != nil {
+		return nil, err
+	}
 	body, err := json.Marshal(req)
 	if err != nil {
 		return nil, inputErr("the invocation cannot be encoded: %v", err)
@@ -145,8 +156,14 @@ func (c *Client) InvokeAgent(ctx context.Context, connectionID string, req Invok
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("User-Agent", c.userAgent)
-	if c.token != "" {
-		httpReq.Header.Set("Authorization", "Bearer "+c.token)
+	if tok := c.getToken(); tok != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+tok)
+	}
+	if tags := strings.TrimSpace(req.Tags); tags != "" {
+		httpReq.Header.Set(HeaderTags, tags)
+	}
+	if req.ClientRequestID != "" {
+		httpReq.Header.Set(HeaderClientRequestID, req.ClientRequestID)
 	}
 	hc := http.Client{CheckRedirect: NoFollowRedirects, Transport: redirectGuard{}}
 	if c.HTTPClient != nil {
@@ -163,12 +180,12 @@ func (c *Client) InvokeAgent(ctx context.Context, connectionID string, req Invok
 	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		defer resp.Body.Close()
-		var apiErr Error
-		if json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&apiErr) != nil {
-			return nil, &Error{Code: "unknown", Message: resp.Status, StatusCode: resp.StatusCode}
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		apiErr := decodeAPIError(resp, raw)
+		if apiErr.Code == "unknown" {
+			apiErr.Code = "provider_error"
 		}
-		apiErr.StatusCode = resp.StatusCode
-		return nil, &apiErr
+		return nil, apiErr
 	}
 	return &AgentResponse{StatusCode: resp.StatusCode, Header: resp.Header, Body: resp.Body}, nil
 }

@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"crypto"
+	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -179,3 +180,187 @@ func TestJWKSKeyResolverHonoursEndpointPolicy(t *testing.T) {
 		t.Fatal("policy-denied JWKS endpoint was contacted")
 	}
 }
+
+func TestFederatedIdentityQuotaMembershipAndFailClosedBoundaries(t *testing.T) {
+	f := newFederationFixture(t)
+	v := NewWIFValidator(nil, WIFConfig{}).WithFederation(&AgentFederation{Tenant: "tenant-a", Bindings: f.store, Engine: f.engine})
+	identity, err := v.ExtractIdentity(bearer(f.token(t, nil)))
+	if err != nil {
+		t.Fatalf("ExtractIdentity: %v", err)
+	}
+	now := time.Now().UTC()
+	principal, err := PrincipalMembership(identity, "tenant-a", now)
+	if err != nil {
+		t.Fatalf("PrincipalMembership for federated agent: %v", err)
+	}
+	if len(principal.Groups) != 0 {
+		t.Fatalf("expected empty authoritative groups, got %v", principal.Groups)
+	}
+	actor, err := FederatedActorMembership(identity, "tenant-a", now)
+	if err != nil {
+		t.Fatalf("FederatedActorMembership for federated agent: %v", err)
+	}
+	if actor.PrincipalID != identity.ActorID || len(actor.Groups) != 0 {
+		t.Fatalf("unexpected actor snapshot: %+v", actor)
+	}
+	// Cross-tenant reuse of federated actor evidence must fail closed.
+	if _, err := FederatedActorMembership(identity, "tenant-b", now); err == nil {
+		t.Fatal("FederatedActorMembership succeeded for wrong tenant")
+	}
+	// A non-federated identity with an external act claim must fail closed.
+	static := NewWIFValidator(nil, WIFConfig{
+		WorkforcePoolID: "pool",
+		IsWorkforce:     true,
+		Verifier: verifiedClaims(map[string]any{
+			"iss": "https://issuer.test", "sub": "human-1", "aud": "https://aiplex.test",
+			"iat": now.Add(-time.Minute).Unix(), "exp": now.Add(5 * time.Minute).Unix(),
+			"groups": []any{}, "act": map[string]any{"sub": "external-actor"},
+		}),
+	})
+	nonFed, err := static.ExtractIdentity(bearer("ignored"))
+	if err != nil {
+		t.Fatalf("static ExtractIdentity: %v", err)
+	}
+	if _, err := FederatedActorMembership(nonFed, "tenant-a", now); err == nil {
+		t.Fatal("FederatedActorMembership succeeded for non-federated identity")
+	}
+}
+
+func TestBranchyardTrustedTagsExtraction(t *testing.T) {
+	tags := branchyardTrustedTags(map[string]any{
+		"by_branch": "aiplex-dev/main",
+		"by_turn":   "turn-HbvO4DApXETMPmSA",
+		"by_tenant": "default",
+	})
+	if tags["by_branch"] != "aiplex-dev/main" || tags["by_turn"] != "turn-HbvO4DApXETMPmSA" || tags["by_tenant"] != "default" {
+		t.Fatalf("unexpected trusted tags: %+v", tags)
+	}
+	// Long valid by_branch (>64B) is deterministically shortened to <=64B (<prefix>-<sha256[:8]>).
+	longA := "org/repo/feature/" + strings.Repeat("a", 60) + "-1"
+	longB := "org/repo/feature/" + strings.Repeat("a", 60) + "-2"
+	shortA, okA := fitBranchyardBranchTag(longA)
+	shortB, okB := fitBranchyardBranchTag(longB)
+	if !okA || !okB || len(shortA) != 64 || len(shortB) != 64 || shortA == shortB {
+		t.Fatalf("expected distinct 64-byte deterministic shortenings, got %q (%v) and %q (%v)", shortA, okA, shortB, okB)
+	}
+	if !strings.HasPrefix(shortA, longA[:55]+"-") {
+		t.Fatalf("shortened branch %q missing expected prefix %q", shortA, longA[:55]+"-")
+	}
+	longTags := branchyardTrustedTags(map[string]any{
+		"by_branch": longA,
+		"by_turn":   "turn-42",
+		"by_tenant": "acme",
+	})
+	if longTags["by_branch"] != shortA || longTags["by_turn"] != "turn-42" || longTags["by_tenant"] != "acme" {
+		t.Fatalf("unexpected shortened branchyard tags: %+v", longTags)
+	}
+	// Overflow sentinel, invalid characters, and overly long non-branch values are rejected.
+	bad := branchyardTrustedTags(map[string]any{
+		"by_branch": "(other)",
+		"by_turn":   "bad\nvalue",
+		"by_tenant": strings.Repeat("a", 65),
+	})
+	if len(bad) != 0 {
+		t.Fatalf("expected invalid branchyard tags to be rejected, got %+v", bad)
+	}
+	if _, ok := fitBranchyardBranchTag(strings.Repeat("a", 65) + ",bad"); ok {
+		t.Fatal("expected >64B branch with illegal comma to be rejected")
+	}
+}
+
+func TestBranchyardFederationLongBranchAndReservedKeys(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jwksSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"keys": []map[string]string{{
+			"kty": "OKP", "crv": "Ed25519", "kid": "by-k1", "use": "sig", "alg": "EdDSA",
+			"x": base64.RawURLEncoding.EncodeToString(pub),
+		}}})
+	}))
+	t.Cleanup(jwksSrv.Close)
+
+	now := time.Now().UTC().Truncate(time.Second)
+	store := agentfederation.NewStore(resources.NewMemoryStore())
+	b, err := agentfederation.NewBinding("by-agent", "by", agentfederation.BindingRequest{
+		Preset: agentfederation.PresetBranchyard,
+		Inputs: map[string]string{"server": jwksSrv.URL, "tenant": "acme", "audience": "https://aiplex.test"},
+	}, "https://aiplex.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Put(context.Background(), "tenant-a", b, 0); err != nil {
+		t.Fatal(err)
+	}
+	roots := jwksSrv.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs
+	engine := &agentfederation.Engine{
+		Keys: NewJWKSKeyResolver(endpointpolicy.Config{AllowLoopback: true, TLSConfig: &tls.Config{RootCAs: roots}}),
+		Agents: func(_ context.Context, id string) (agentfederation.Agent, error) {
+			return agentfederation.Agent{ClientID: id, Active: true, ActorSubject: "spiffe://aiplex.test/sa/by-agent"}, nil
+		},
+		Now: func() time.Time { return now },
+	}
+	v := NewWIFValidator(nil, WIFConfig{}).WithFederation(&AgentFederation{Tenant: "tenant-a", Bindings: store, Engine: engine})
+
+	sign := func(claims map[string]any) string {
+		h, _ := json.Marshal(map[string]string{"alg": "EdDSA", "kid": "by-k1", "typ": "JWT"})
+		c, _ := json.Marshal(claims)
+		in := base64.RawURLEncoding.EncodeToString(h) + "." + base64.RawURLEncoding.EncodeToString(c)
+		return in + "." + base64.RawURLEncoding.EncodeToString(ed25519.Sign(priv, []byte(in)))
+	}
+	bearer := func(tok string) *http.Request {
+		r := httptest.NewRequest("POST", "/ap/local/v1/messages", nil)
+		r.Header.Set("Authorization", "Bearer "+tok)
+		return r
+	}
+
+	// Case 1: >64B by_branch is deterministically shortened and keys are reserved.
+	longBranch := "my-org/very-long-repository-name/feature/implement-secure-turn-attribution-v2"
+	expectedShort, ok := fitBranchyardBranchTag(longBranch)
+	if !ok {
+		t.Fatalf("expected long branch to shorten cleanly")
+	}
+	tokLong := sign(map[string]any{
+		"iss": jwksSrv.URL, "aud": "https://aiplex.test", "sub": "branchyard:acme",
+		"iat": now.Add(-time.Minute).Unix(), "exp": now.Add(5 * time.Minute).Unix(),
+		"by_purpose": "aiplex", "by_tenant": "acme", "by_branch": longBranch, "by_turn": "turn-7",
+	})
+	idLong, err := v.ExtractIdentity(bearer(tokLong))
+	if err != nil {
+		t.Fatalf("ExtractIdentity (long branch): %v", err)
+	}
+	if idLong.TrustedTags["by_branch"] != expectedShort || idLong.TrustedTags["by_turn"] != "turn-7" || idLong.TrustedTags["by_tenant"] != "acme" {
+		t.Fatalf("unexpected TrustedTags for long branch: %+v", idLong.TrustedTags)
+	}
+	if len(idLong.ReservedTagKeys) != 3 {
+		t.Fatalf("expected 3 reserved tag keys, got %+v", idLong.ReservedTagKeys)
+	}
+
+	// Case 2: JWT omitting by_branch and by_turn STILL reserves by_branch, by_turn, by_tenant.
+	tokOmitted := sign(map[string]any{
+		"iss": jwksSrv.URL, "aud": "https://aiplex.test", "sub": "branchyard:acme",
+		"iat": now.Add(-time.Minute).Unix(), "exp": now.Add(5 * time.Minute).Unix(),
+		"by_purpose": "aiplex", "by_tenant": "acme",
+	})
+	idOmitted, err := v.ExtractIdentity(bearer(tokOmitted))
+	if err != nil {
+		t.Fatalf("ExtractIdentity (omitted turn claims): %v", err)
+	}
+	if _, hasBranch := idOmitted.TrustedTags["by_branch"]; hasBranch {
+		t.Fatalf("expected omitted by_branch to be absent from TrustedTags, got %+v", idOmitted.TrustedTags)
+	}
+	if idOmitted.TrustedTags["by_tenant"] != "acme" {
+		t.Fatalf("expected by_tenant=acme, got %+v", idOmitted.TrustedTags)
+	}
+	reserved := map[string]bool{}
+	for _, k := range idOmitted.ReservedTagKeys {
+		reserved[k] = true
+	}
+	for _, want := range []string{"by_branch", "by_turn", "by_tenant"} {
+		if !reserved[want] {
+			t.Fatalf("missing reserved tag key %q in %+v", want, idOmitted.ReservedTagKeys)
+		}
+	}
+}
+

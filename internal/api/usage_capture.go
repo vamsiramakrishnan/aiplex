@@ -100,6 +100,8 @@ func (h *ConnectedHandler) beginUsage(w http.ResponseWriter, r *http.Request, te
 		if len(call.Tags) > 0 {
 			c.record.Tags = call.Tags
 		}
+	} else if tags := h.Tags.requestTagsForIdentity(r, tenant, nil, GetWIFIdentity(r.Context())); len(tags) > 0 {
+		c.record.Tags = tags
 	}
 	// Keys that let a harness's own telemetry be matched to this record:
 	// the caller's span id from its traceparent and its per-request id.

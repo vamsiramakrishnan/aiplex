@@ -186,6 +186,17 @@ func devStatusCmd() *cobra.Command {
 			if st.Federation {
 				fmt.Fprintln(out, "  Identity       "+devstack.IdentitySummary())
 			}
+			switch {
+			case st.QuotaTariff:
+				fmt.Fprintln(out, "  Quota          request counts and mock USD cost budgets (--quota-tariff)")
+			case st.Quota:
+				fmt.Fprintln(out, "  Quota          request counts (--quota)")
+			default:
+				fmt.Fprintln(out, "  Quota          off")
+			}
+			if st.OTel != "" {
+				fmt.Fprintf(out, "  Telemetry      %s  (OTLP traces and metrics)\n", st.OTel)
+			}
 			fmt.Fprintf(out, "  CLI context    %s\n", st.Context)
 			switch {
 			case st.Console != "":

@@ -277,7 +277,7 @@ func (h *OTLPHandler) Logs(w http.ResponseWriter, r *http.Request) {
 		now = h.Now()
 	}
 	res := otlpingest.MapLogs(&export, req.sender, now, h.Retention)
-	tags := h.Tags.requestTags(r, req.sender.TenantID, nil)
+	tags := h.Tags.requestTagsForIdentity(r, req.sender.TenantID, nil, GetWIFIdentity(r.Context()))
 	var prices []usageledger.Price
 	if h.Prices != nil && len(res.Records) > 0 {
 		if list, err := h.Prices(r.Context(), req.sender.TenantID); err == nil {

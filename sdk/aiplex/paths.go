@@ -1,7 +1,6 @@
 package aiplex
 
 import (
-	"fmt"
 	"net/url"
 	"strings"
 )
@@ -11,31 +10,31 @@ import (
 func validateAPIPath(path string) error {
 	parsed, err := url.ParseRequestURI(path)
 	if err != nil || !strings.HasPrefix(path, "/") || strings.HasPrefix(path, "//") || parsed.IsAbs() || parsed.Host != "" || parsed.Fragment != "" {
-		return fmt.Errorf("aiplex: invalid API path")
+		return inputErr("invalid API path")
 	}
 	current := parsed.EscapedPath()
 	for i := 0; i < 8; i++ {
 		if strings.ContainsAny(current, "\\\x00\r\n") {
-			return fmt.Errorf("aiplex: invalid API path")
+			return inputErr("invalid API path")
 		}
 		for _, part := range strings.Split(current, "/") {
 			if part == "." || part == ".." {
-				return fmt.Errorf("aiplex: resource ID contains path traversal")
+				return inputErr("resource ID contains path traversal")
 			}
 		}
 		decoded, e := url.PathUnescape(current)
 		if e != nil {
-			return fmt.Errorf("aiplex: invalid API path encoding")
+			return inputErr("invalid API path encoding")
 		}
 		if decoded == current {
 			return nil
 		}
 		if strings.Count(decoded, "/") != strings.Count(current, "/") || strings.ContainsAny(decoded, "\\\x00\r\n") {
-			return fmt.Errorf("aiplex: encoded resource separators are forbidden")
+			return inputErr("encoded resource separators are forbidden")
 		}
 		current = decoded
 	}
-	return fmt.Errorf("aiplex: excessive resource path encoding")
+	return inputErr("excessive resource path encoding")
 }
 
 // validateResourceID refuses an ID the server could not route. The error is an

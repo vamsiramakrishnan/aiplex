@@ -2,7 +2,6 @@ package aiplex
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -33,6 +32,25 @@ type AccessPoint struct {
 	QoS         *AccessPointQoS     `json:"qos,omitempty"`
 	// Project is a label an administrator sets; tenant budgets may select it.
 	Project string `json:"project,omitempty"`
+	// Labels are operator-configured tags applied to every usage record
+	// recorded through this access point.
+	Labels map[string]string `json:"labels,omitempty"`
+}
+
+// AccessPointCallerView is the caller-scoped view returned by
+// GET /api/v1/access-points for authenticated non-operator callers: enough to
+// discover and connect to admitted access points without exposing operator
+// internals.
+type AccessPointCallerView struct {
+	ID          string                      `json:"id"`
+	DisplayName string                      `json:"display_name,omitempty"`
+	Endpoints   []AccessPointCallerEndpoint `json:"endpoints"`
+}
+
+// AccessPointCallerEndpoint is one client-facing URL of an access point.
+type AccessPointCallerEndpoint struct {
+	Kind string `json:"kind"`
+	URL  string `json:"url"`
 }
 
 // AccessPointSubjects narrows who may call. An empty block admits every
@@ -189,11 +207,42 @@ func accessPointPath(id string) (string, error) {
 	return "/api/v1/access-points/" + url.PathEscape(id), nil
 }
 
-// ListAccessPoints returns every access point of the tenant.
+// ListAccessPoints returns every access point of the tenant (operators).
 func (c *Client) ListAccessPoints(ctx context.Context) ([]AccessPointRecord, error) {
 	out := []AccessPointRecord{}
 	if err := c.do(ctx, http.MethodGet, "/api/v1/access-points/", nil, &out); err != nil {
 		return nil, err
+	}
+	return out, nil
+}
+
+// ListVisibleAccessPoints returns the access points the authenticated caller
+// is admitted to use (GET /api/v1/access-points). Works for non-operator
+// callers (users, agents, clients) as well as operators.
+func (c *Client) ListVisibleAccessPoints(ctx context.Context) ([]AccessPointCallerView, error) {
+	var raw []struct {
+		ID          string                      `json:"id"`
+		DisplayName string                      `json:"display_name,omitempty"`
+		Endpoints   []AccessPointCallerEndpoint `json:"endpoints,omitempty"`
+		Spec        *AccessPoint                `json:"spec,omitempty"`
+	}
+	if err := c.do(ctx, http.MethodGet, "/api/v1/access-points", nil, &raw); err != nil {
+		return nil, err
+	}
+	out := make([]AccessPointCallerView, 0, len(raw))
+	for _, item := range raw {
+		view := AccessPointCallerView{
+			ID:          item.ID,
+			DisplayName: item.DisplayName,
+			Endpoints:   item.Endpoints,
+		}
+		if view.DisplayName == "" && item.Spec != nil {
+			view.DisplayName = item.Spec.DisplayName
+		}
+		if view.Endpoints == nil {
+			view.Endpoints = []AccessPointCallerEndpoint{}
+		}
+		out = append(out, view)
 	}
 	return out, nil
 }
@@ -233,7 +282,7 @@ func (c *Client) DeleteAccessPoint(ctx context.Context, id string, expectedRevis
 		return err
 	}
 	if expectedRevision == 0 {
-		return fmt.Errorf("aiplex: positive expected revision required")
+		return inputErr("positive expected revision required")
 	}
 	return c.doWithHeaders(ctx, http.MethodDelete, path, nil, nil, map[string]string{"If-Match": strconv.FormatUint(expectedRevision, 10)})
 }

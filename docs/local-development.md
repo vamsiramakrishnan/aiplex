@@ -78,15 +78,15 @@ From the cobra definitions in `cmd/aiplex-cli/cmd_dev.go`:
 | `--allow-origin` | none | Extra upstream origin the local API may call, for example `https://mcp.example.com`. Repeatable. The loopback mock upstreams and the public OpenAI, Anthropic and Gemini APIs are always allowed. |
 | `--otel` | off | OTLP/HTTP endpoint of a collector you run, for example `http://127.0.0.1:4318`. Sets `OTEL_EXPORTER_OTLP_ENDPOINT` for the local API. Without it nothing is exported. See [observability](observability.md). |
 | `--quota` | off | Enables request budgets on mock models, tools and the agent. Counters reset on restart. |
-| `--quota-tariff` | off | Enables QuotaPlex and a mock USD tariff on `local-models` (0.001/request) and `local-tools` (0.002/call). Try the [shared spend example](../examples/budgets/README.md). |
+| `--quota-tariff` | off | Enables QuotaPlex and a mock USD tariff on all seeded mock model surfaces (`local-models`, `local-models-b`, `local-messages`, `local-responses`, `local-gemini`: 0.001/request) and seeded tool connections (`local-tools`, `local-tools-keyed`: 0.002/call). Try the [shared spend example](../examples/budgets/README.md). |
 
 `aiplex dev` has five subcommands. `try`, `env`, `status` and `stop` take only global flags.
 
 | Command | What it does |
 | --- | --- |
-| `aiplex dev try` | Sends one chat request through the local mock stack and shows the reply with its ledger record. |
+| `aiplex dev try` | Sends one chat request through the local mock stack and shows the reply with its ledger record (surfaces the decoded API error and hint if refused, e.g. by a budget). |
 | `aiplex dev env` | Prints shell exports for the running local API, for `eval "$(aiplex dev env)"`. |
-| `aiplex dev status` | Shows whether `aiplex dev` is running, its pid, the API URL, the access point, the models, the Console and the API log. Exits 1 when none is running. |
+| `aiplex dev status` | Shows whether `aiplex dev` is running, its pid, the API URL, the access point, the models, quota mode (`--quota` / `--quota-tariff`), telemetry endpoint (`--otel`), the Console and the API log. Exits 1 when none is running. |
 | `aiplex dev stop` | Stops the running `aiplex dev` and its local API. Exits 1 when none is running. |
 | `aiplex dev token --user NAME [--role none\|deployer\|admin] [--groups a,b]` | Prints a token for another local caller, `NAME@localhost`, on stdout only, so it can be captured. It is valid for one hour and works only with the local API that issued it. `--user` is required. See [other local callers](#other-local-callers). |
 
@@ -445,7 +445,7 @@ The command starts the API with these variables. They are set by `internal/devst
 | `LOG_LEVEL` | `info` |
 | `CONSOLE_ORIGINS` | The Console's loopback origins, when the Console is served |
 | `AIPLEX_USER_FEDERATION`, `AIPLEX_AGENT_FEDERATION` | `enabled`. See [identity federation](#identity-federation). |
-| `AIPLEX_TAG_KEYS_ALLOWED` | `by_branch,by_turn,by_harness`: the three tag keys a Branchyard model gateway sends in `X-AIPlex-Tags`, so the integration can be tried locally. `aiplex dev` sets it itself, over a value in your shell (as it does for `LOG_LEVEL`), and has no flag to change it. A program that starts the stack with `devstack.Options.Env` replaces it with its own value. |
+| `AIPLEX_TAG_KEYS_ALLOWED` | Defaults to `by_branch,by_turn,by_harness,by_dag,sj_run` when unset in your environment, so Branchyard DAGs and Straitjacket runs correlate out of the box. If you already set `AIPLEX_TAG_KEYS_ALLOWED` in your environment (or via `devstack.Options.Env`), `aiplex dev` keeps your value. |
 | `AIPLEX_DEV_AGENT_TOKEN` | The mock agent's random bearer token, read through the `dev-agent-identity` profile in the connections file. |
 | `AIPLEX_TOOL_SECRET_DEV_TOOL_KEY` | The keyed tool connection's random key. `AIPLEX_TOOL_SECRET_DEV_MOCK_KEY` is a placeholder for the mock surfaces. |
 

@@ -35,6 +35,8 @@ type serverOptions struct {
 	// metrics serves GET /metrics (main passes the telemetry exporter's
 	// handler; nil serves an empty exposition).
 	metrics http.Handler
+	// closers are extra cleanup functions seeded into server.closers for tests.
+	closers []func()
 }
 
 // server is the fully wired HTTP API. close releases resources acquired while
@@ -46,6 +48,9 @@ type server struct {
 }
 
 func (s *server) close() {
+	if s == nil {
+		return
+	}
 	for i := len(s.closers) - 1; i >= 0; i-- {
 		s.closers[i]()
 	}
@@ -56,10 +61,10 @@ func (s *server) close() {
 // middleware order, module selection and route mounts. Tests construct it to
 // exercise authorization end to end.
 func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv *server, err error) {
-	srv = &server{}
+	s := &server{closers: append([]func(){}, opts.closers...)}
 	defer func() {
 		if err != nil {
-			srv.close()
+			s.close()
 			srv = nil
 		}
 	}()
@@ -80,7 +85,7 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 		if err != nil {
 			return nil, fmt.Errorf("firestore init failed: %w", err)
 		}
-		srv.closers = append(srv.closers, func() { fs.Close() })
+		s.closers = append(s.closers, func() { fs.Close() })
 		store = fs
 		resourceStore = fs.ModuleResources()
 		log.Info().Str("project", projectID).Str("database", databaseID).Msg("using Firestore store")
@@ -88,7 +93,7 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 		store = registry.NewMemoryStore()
 		log.Warn().Msg("using in-memory store — data will not persist across restarts")
 	}
-	srv.store = store
+	s.store = store
 
 	// Seed built-in LLM provider + skill templates
 	providers := catalog.NewBuiltInProviders()
@@ -145,7 +150,7 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 		log.Warn().Err(err).Msg("secret manager init failed — secret validation disabled")
 	}
 	if sm != nil {
-		srv.closers = append(srv.closers, func() { sm.Close() })
+		s.closers = append(s.closers, func() { sm.Close() })
 	}
 
 	// Handlers
@@ -193,7 +198,7 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 	federationH.Providers = userFederationH.Providers
 	userFederationH.Bindings = federationH.Bindings
 	usageH := configureUsageLedger(store, cfg, connectedH, llmH)
-	otlpH, err := configureUsageTelemetry(store, usageH, connectedH, &srv.closers)
+	otlpH, err := configureUsageTelemetry(store, usageH, connectedH, &s.closers)
 	if err != nil {
 		return nil, fmt.Errorf("usage telemetry configuration failed: %w", err)
 	}
@@ -236,7 +241,7 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 	if err != nil {
 		return nil, fmt.Errorf("module startup failed: %w", err)
 	}
-	srv.closers = append(srv.closers, func() {
+	s.closers = append(s.closers, func() {
 		stopCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if err := runtime.Stop(stopCtx); err != nil {
@@ -253,7 +258,7 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 	// no tape-server is reachable, so the API still starts cleanly.
 	if tapeAdmin, ok := api.NewGRPCTapeAdmin(); ok {
 		runsH = runsH.WithTapeAdmin(tapeAdmin)
-		srv.closers = append(srv.closers, func() { tapeAdmin.Close() })
+		s.closers = append(s.closers, func() { tapeAdmin.Close() })
 		log.Info().Str("tape_url", os.Getenv("TAPE_URL")).
 			Msg("Tape admin client wired (operator actions live)")
 		// retention reactor. Ticks every TAPE_RETENTION_INTERVAL
@@ -266,7 +271,7 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 			interval := parseDurationEnv("TAPE_RETENTION_INTERVAL", 15*time.Minute)
 			retention := api.NewRetentionReactor(store, tapeAdmin, interval)
 			retention.Start(ctx)
-			srv.closers = append(srv.closers, func() { retention.Close() })
+			s.closers = append(s.closers, func() { retention.Close() })
 			log.Info().Dur("interval", interval).Msg("retention reactor started")
 		}
 	} else {
@@ -514,6 +519,6 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 		r.Handle("/mcp/client-metadata/*", metadata)
 	}
 
-	srv.handler = r
-	return srv, nil
+	s.handler = r
+	return s, nil
 }

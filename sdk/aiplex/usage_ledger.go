@@ -465,15 +465,9 @@ func (c *Client) DeleteModelPrice(ctx context.Context, id string, revision uint6
 		return err
 	}
 	if revision == 0 {
-		return fmt.Errorf("aiplex: positive expected revision required")
+		return inputErr("positive expected revision required")
 	}
 	return c.doWithHeaders(ctx, http.MethodDelete, "/api/v1/usage/prices/"+url.PathEscape(id), nil, nil, map[string]string{"If-Match": strconv.FormatUint(revision, 10)})
-}
-
-// IsRevisionConflict reports whether err is a 409 stale-revision response.
-func IsRevisionConflict(err error) bool {
-	var apiErr *Error
-	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusConflict
 }
 
 // FormatMoney renders a decimal-integer string of minor units at scale

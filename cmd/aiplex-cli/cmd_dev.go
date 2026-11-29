@@ -42,6 +42,9 @@ type devState struct {
 	StartedAt   string   `json:"started_at,omitempty"`
 	APILog      string   `json:"api_log,omitempty"`
 	DevLog      string   `json:"dev_log,omitempty"`
+	Quota       bool     `json:"quota,omitempty"`
+	QuotaTariff bool     `json:"quota_tariff,omitempty"`
+	OTel        string   `json:"otel,omitempty"`
 }
 
 func devStatePath() (string, error) {
@@ -150,7 +153,7 @@ is never printed, accepted as a flag value, or written to disk.`,
 	cmd.Flags().BoolVar(&noConsole, "no-console", false, "Do not serve the Console")
 	cmd.Flags().BoolVar(&open, "open", false, "Open the Console in a browser")
 	cmd.Flags().BoolVar(&quota, "quota", false, "Turn QuotaPlex on for the mock surfaces and tools so budgets that count requests work (mock provider only; counters reset when the API restarts)")
-	cmd.Flags().BoolVar(&quotaTariff, "quota-tariff", false, "Enable QuotaPlex with mock USD prices per call on local-models (0.001) and local-tools (0.002)")
+	cmd.Flags().BoolVar(&quotaTariff, "quota-tariff", false, "Enable QuotaPlex with mock USD prices per call across seeded mock model surfaces (0.001) and tool connections (0.002)")
 	cmd.Flags().BoolVar(&noTools, "no-tools", false, "Do not start the built-in MCP server's tool connection")
 	cmd.Flags().BoolVarP(&detach, "detach", "d", false, "Run in the background; stop with: aiplex dev stop")
 	cmd.Flags().StringSliceVar(&allowOrigins, "allow-origin", nil, "Extra upstream origin the local API may call, e.g. https://mcp.example.com (repeatable)")
@@ -235,7 +238,7 @@ func runDev(parent context.Context, o devOptions) error {
 		consoleURL, consoleNote = startDevConsole(ctx, stack.APIURL, stack.Token, o.consolePort)
 	}
 	statePath, _ := devStatePath()
-	state := devState{URL: stack.APIURL, Context: o.contextName, AccessPoint: seeded.AccessPoint, Model: seeded.Model, Protocol: seeded.Protocol, IssuerURL: stack.IssuerURL, Federation: stack.Federation != nil, Provider: seeded.Provider, Models: seededModelNames(seeded), PID: os.Getpid(), Console: consoleURL, ConsoleNote: consoleNote, StartedAt: time.Now().UTC().Format(time.RFC3339Nano), APILog: logPath, DevLog: detachedLogPath()}
+	state := devState{URL: stack.APIURL, Context: o.contextName, AccessPoint: seeded.AccessPoint, Model: seeded.Model, Protocol: seeded.Protocol, IssuerURL: stack.IssuerURL, Federation: stack.Federation != nil, Provider: seeded.Provider, Models: seededModelNames(seeded), PID: os.Getpid(), Console: consoleURL, ConsoleNote: consoleNote, StartedAt: time.Now().UTC().Format(time.RFC3339Nano), APILog: logPath, DevLog: detachedLogPath(), Quota: o.quota, QuotaTariff: o.quotaTariff, OTel: devOTelEndpoint(o.otel)}
 	if raw, e := json.MarshalIndent(state, "", "  "); e == nil && statePath != "" {
 		_ = os.WriteFile(statePath, raw, 0o600)
 		defer os.Remove(statePath)
@@ -494,9 +497,9 @@ func printDevSummary(s *devstack.Stack, seeded *devstack.Seeded, o devOptions, p
 	}
 	switch {
 	case o.quotaTariff:
-		tariff := "0.001 USD per local-models request"
+		tariff := "0.001 USD per seeded mock model request"
 		if seeded.Connection != "" {
-			tariff += ", 0.002 USD per local-tools call"
+			tariff += ", 0.002 USD per seeded mock tool call"
 		}
 		row("Quota", "request counts and mock cost budgets ("+tariff+")")
 	case o.quota:
@@ -545,7 +548,7 @@ func printDevSummary(s *devstack.Stack, seeded *devstack.Seeded, o devOptions, p
 	fmt.Println("    aiplex usage records")
 	fmt.Println()
 	fmt.Println("    # Preview the configuration for your coding harness")
-	fmt.Println("    aiplex connect " + seeded.AccessPoint + " --client codex      # or claude-code, gemini-cli")
+	fmt.Println("    aiplex connect " + seeded.AccessPoint + " --client codex      # or claude-code, gemini-cli, antigravity, branchyard")
 	fmt.Println()
 	if consoleURL != "" {
 		fmt.Println("    # 3. Open the Console (URL also shown by: aiplex dev status)")

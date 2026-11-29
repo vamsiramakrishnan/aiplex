@@ -130,8 +130,12 @@ func otlpProtocol(endpoint string) string {
 	return "http"
 }
 
-func tokenStep(client string) string {
-	return "export " + TokenEnv + "=<your access token>   # in the shell that starts " + client + "; see `aiplex connect <access-point>` for how to get one"
+func tokenStep(client, accessPointID string) string {
+	ap := accessPointID
+	if ap == "" {
+		ap = "<access-point>"
+	}
+	return "export " + TokenEnv + "=<your access token>   # in the shell that starts " + client + "; see `aiplex connect " + ap + "` for how to get one"
 }
 
 // editJSON merges into a JSON file with fn and returns the Change.
@@ -249,11 +253,11 @@ func PlanClaudeCode(c *aiplex.AccessPointConnect, o Options) (*Plan, error) {
 	if o.TokenHelper {
 		p.Remaining = append(p.Remaining,
 			"apiKeyHelper runs `"+o.helper()+"`; `aiplex` must be on PATH for Claude Code, and an ANTHROPIC_AUTH_TOKEN in your shell would take precedence over it",
-			tokenStep("claude")+"   # still needed for the MCP server header")
+			tokenStep("claude", c.AccessPointID)+"   # still needed for the MCP server header")
 	} else {
 		p.Remaining = append(p.Remaining,
 			"Claude Code reads the model credential from ANTHROPIC_AUTH_TOKEN, and settings files cannot reference an environment variable, so set it in the shell instead of a file: "+fragment.CopyLine(fragment.ClaudeCodeTokenEnv, TokenEnv)+"  (or rerun with --token-helper)",
-			tokenStep("claude"))
+			tokenStep("claude", c.AccessPointID))
 	}
 	return p, nil
 }
@@ -320,7 +324,7 @@ func PlanGeminiCLI(c *aiplex.AccessPointConnect, o Options) (*Plan, error) {
 		return nil, err
 	}
 	p.Changes = append(p.Changes, ch)
-	p.Remaining = append(p.Remaining, tokenStep("gemini"))
+	p.Remaining = append(p.Remaining, tokenStep("gemini", c.AccessPointID))
 	if o.Telemetry != "" && o.TelemetryAIPlex {
 		p.Remaining = append(p.Remaining, "export GEMINI_TELEMETRY_OTLP_HEADERS=\"Authorization=Bearer $"+TokenEnv+"\"   # authenticates the telemetry export to AIPlex; not written to settings.json so the token never lands in a file")
 		p.Notes = append(p.Notes, "AIPlex's OTLP receiver records gemini_cli.api_response and api_error log events as source=reported usage; whether Gemini CLI appends /v1/logs to the endpoint has not been validated")
@@ -463,9 +467,9 @@ func PlanCodex(c *aiplex.AccessPointConnect, o Options) (*Plan, error) {
 	p.Changes = append(p.Changes, Change{Path: path, Before: data, Existed: existed, After: []byte(after), Mode: mode})
 	p.Notes = append(p.Notes, "Codex's TOML is edited as two delimited AIPlex blocks so your comments and other keys are untouched; an existing top-level model or model_provider line is commented out, not deleted")
 	if o.TokenHelper {
-		p.Remaining = append(p.Remaining, "the provider runs `"+o.helper()+"` for its token; `aiplex` must be on PATH for Codex", tokenStep("codex")+"   # still needed for the MCP server")
+		p.Remaining = append(p.Remaining, "the provider runs `"+o.helper()+"` for its token; `aiplex` must be on PATH for Codex", tokenStep("codex", c.AccessPointID)+"   # still needed for the MCP server")
 	} else {
-		p.Remaining = append(p.Remaining, tokenStep("codex"))
+		p.Remaining = append(p.Remaining, tokenStep("codex", c.AccessPointID))
 	}
 	return p, nil
 }

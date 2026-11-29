@@ -263,6 +263,7 @@ func usageRecordsCmd() *cobra.Command {
 		Example: `  aiplex usage records --since 24h --model gemini-2.5-flash
   aiplex usage records --agent tutor-agent --status error --limit 50
   aiplex usage records --access-point ide-team --caller-kind agent --since 24h
+  aiplex usage records --tag by_dag=run-1 --tag by_branch=worker-a --since 24h
   aiplex usage records --since 7d --all -o json
   aiplex usage records --client-request-id by-123   # exit 0 means the answer is complete; exit 1 means the scan stopped early`,
 		Args: cobra.NoArgs,
@@ -390,12 +391,13 @@ func usageSummaryCmd() *cobra.Command {
 		Use:   "summary",
 		Short: "Totals of requests, tokens and cost, optionally grouped",
 		Long: `Aggregate usage. --by takes plane, provider, model, tool, agent, user, client,
-access-point, caller-kind, budget, status, source, error-class, bound (usage_bound)
-harness, batch or tag:<key> (a record tag, for example tag:experiment) (aliases: model=model_id, agent=actor_id,
+access-point, caller-kind, budget, status, source, error-class, bound (usage_bound),
+hook-decision (hook_decision), harness, batch or tag:<key> (a record tag, for example
+tag:by_dag or tag:experiment) (aliases: model=model_id, agent=actor_id,
 user=principal_id, client=client_id, tool=tool_name, access-point=access_point_id,
-caller-kind=caller_kind). Records whose usage is bounded (lower_bound, ambiguous
-or partial) are included in the sums and counted in the BOUNDED column; their
-totals are not final. Costs are never summed across currencies
+caller-kind=caller_kind, hook-decision=hook_decision). Records whose usage is bounded
+(lower_bound, ambiguous or partial) are included in the sums and counted in the BOUNDED
+column; their totals are not final. Costs are never summed across currencies
 or bases. When the scan limit is reached the totals cover only the newest
 records and the command says so.
 
@@ -407,6 +409,8 @@ says that it cannot rule out double counting. With -o wide the FEEDBACK column
 shows the average score of records that have feedback and how many do not.`,
 		Example: `  aiplex usage summary --by model,agent --since 7d
   aiplex usage summary --by access-point,caller-kind --since 7d
+  aiplex usage summary --by budget --since 7d
+  aiplex usage summary --by tag:by_dag --since 7d -o wide
   aiplex usage summary --by model --bucket day --since 30d -o json
   aiplex usage summary --by tag:experiment --since 7d -o wide
   aiplex usage summary --source reported --by harness,model --since 7d`,
@@ -456,7 +460,7 @@ shows the average score of records that have feedback and how many do not.`,
 		},
 	}
 	flags.bind(cmd)
-	cmd.Flags().StringSliceVar(&by, "by", nil, "Group by (comma separated): plane,provider,model,tool,agent,user,client,access-point,caller-kind,budget,status,source,error-class,bound,batch,harness,tag:<key>")
+	cmd.Flags().StringSliceVar(&by, "by", nil, "Group by (comma separated): plane,provider,model,tool,agent,user,client,access-point,caller-kind,budget,status,source,error-class,bound,hook-decision,batch,harness,tag:<key>")
 	cmd.Flags().StringVar(&bucket, "bucket", "", "Time bucket: hour or day")
 	cmd.Flags().BoolVar(&merge, "merge-sources", false, "Add managed and reported records together (may count a request twice)")
 	return cmd
@@ -631,8 +635,8 @@ func usageRecordTable(records []usageledger.Record) *outTable {
 	}
 	columns := []column{
 		wideCol("ID").trunc(truncNever), col("TIME"), wideCol("PLANE"), col("MODEL/TOOL"), col("CALLER").trunc(truncMiddle),
-		wideCol("AGENT"), wideCol("USER").trunc(truncNever), wideCol("PRINCIPAL ID").trunc(truncNever), wideCol("CLIENT"), col("ACCESS POINT"), wideCol("SESSION"), wideCol("BATCH"), wideCol("TAGS"),
-		col("STATUS"), wideCol("HOOKS"), wideCol("ATTEMPTS"), wideCol("BACKEND"), wideCol("CACHE"), col("IN"), col("OUT"), wideCol("CACHE-W"), wideCol("MODALITY"), wideCol("UNITS"), col("COST").trunc(truncNever), wideCol("LATENCY"),
+		wideCol("AGENT"), wideCol("USER").trunc(truncNever), wideCol("PRINCIPAL ID").trunc(truncNever), wideCol("CLIENT"), col("ACCESS POINT"), wideCol("SESSION"), wideCol("BATCH"), wideCol("TAGS"), wideCol("BUDGETS"),
+		col("STATUS"), wideCol("HOOKS"), wideCol("ATTEMPTS"), wideCol("BACKEND"), wideCol("CACHE"), col("IN"), col("OUT"), wideCol("CACHE-R"), wideCol("CACHE-W"), wideCol("MODALITY"), wideCol("UNITS"), col("COST").trunc(truncNever), wideCol("LATENCY"),
 	}
 	if reported {
 		columns = append(columns[:4], append([]column{col("SOURCE")}, columns[4:]...)...)
@@ -647,9 +651,9 @@ func usageRecordTable(records []usageledger.Record) *outTable {
 			cost = shortMoney(r.Cost.Currency, r.Cost.Amount, r.Cost.Scale, r.Cost.Basis)
 		}
 		row := []string{r.ID, relTime(r.StartedAt), r.Plane, usageTarget(r), usageCaller(r), usageDash(usageAgentLabel(r)), usageDash(r.PrincipalDisplay), usageDash(r.PrincipalID), usageDash(r.ClientID),
-			usageDash(usageAccessPointCell(r)), usageSessionCell(r), usageBatchCell(r), usageTagsCell(r.Tags), usageStatusCell(r), usageHooksCell(r),
+			usageDash(usageAccessPointCell(r)), usageSessionCell(r), usageBatchCell(r), usageTagsCell(r.Tags), usageDash(strings.Join(r.BudgetIDs, ",")), usageStatusCell(r), usageHooksCell(r),
 			usageAttemptsCell(r), usageBackendCell(r), usageCacheCell(r),
-			usageRecordCounter(r, usageledger.CounterInput), usageRecordCounter(r, usageledger.CounterOutput), usageCacheWriteCell(r),
+			usageRecordCounter(r, usageledger.CounterInput), usageRecordCounter(r, usageledger.CounterOutput), usageRecordCounter(r, usageledger.CounterCacheRead), usageCacheWriteCell(r),
 			usageModalityCell(r), usageUnitsCell(r), cost, latency}
 		if reported {
 			row = append(row[:4], append([]string{usageSourceCell(r)}, row[4:]...)...)
@@ -779,11 +783,10 @@ func usageBatchCell(r usageledger.Record) string {
 	return "—"
 }
 
-// usageStatusCell appends the reason of a capacity rejection: the request was
-// refused by the capacity policy before reaching the provider.
+// usageStatusCell appends the error class on denied or failed exchanges so a
+// table scan distinguishes quota, policy, capacity and upstream failures.
 func usageStatusCell(r usageledger.Record) string {
-	switch r.ErrorClass {
-	case "capacity_cooldown", "capacity_shed":
+	if r.ErrorClass != "" && (r.Status == usageledger.StatusDenied || r.Status == usageledger.StatusError || r.ErrorClass == "capacity_cooldown" || r.ErrorClass == "capacity_shed") {
 		return r.Status + " (" + r.ErrorClass + ")"
 	}
 	return r.Status
@@ -932,10 +935,10 @@ func usageRecordDetail(r usageledger.Record) [][2]string {
 		{"latency", fmt.Sprintf("%dms", r.LatencyMS)}, {"plane", r.Plane}, {"provider", usageDash(r.Provider)}, {"resource_id", usageDash(r.ResourceID)},
 		{"operation", usageDash(r.Operation)}, {"model_id", usageDash(r.ModelID)}, {"model_version", usageDash(r.ModelVersion)}, {"tool_name", usageDash(r.ToolName)},
 		{"principal_id", usageDash(r.PrincipalID)}, {"principal_display", usageDash(r.PrincipalDisplay)}, {"actor_id", usageDash(r.ActorID)}, {"actor_display", usageDash(r.ActorDisplay)}, {"client_id", usageDash(r.ClientID)}, {"request_id", usageDash(r.RequestID)},
-		{"access_point_id", usageDash(r.AccessPointID)}, {"caller_kind", usageDash(r.CallerKind)},
+		{"access_point_id", usageDash(r.AccessPointID)}, {"caller_kind", usageDash(r.CallerKind)}, {"budget_ids", usageDash(strings.Join(r.BudgetIDs, ", "))},
 		{"trace_id", usageDash(r.TraceID)}, {"span_id", usageDash(r.SpanID)}, {"quota_attempt_id", usageDash(r.QuotaAttemptID)}, {"streaming", strconv.FormatBool(r.Streaming)}, {"session", strconv.FormatBool(r.Session)},
 		{"usage_bound", usageDash(r.UsageBound)},
-		{"status", r.Status}, {"http_status", httpStatus}, {"error_class", usageDash(r.ErrorClass)}, {"source", r.Source},
+		{"status", r.Status}, {"http_status", httpStatus}, {"error_class", usageDash(r.ErrorClass)}, {"tool_policy_rule", usageDash(r.ToolPolicyRule)}, {"source", r.Source},
 		{"requests", strconv.FormatInt(r.Requests, 10)},
 		{"harness", usageDash(r.Harness)}, {"harness_version", usageDash(r.HarnessVersion)}, {"session_id", usageDash(r.SessionID)},
 		{"client_request_id", usageDash(r.ClientRequestID)}, {"caller_span_id", usageDash(r.CallerSpanID)},
@@ -1179,9 +1182,23 @@ func usageGroupBatch(g usageledger.SummaryGroup) string {
 	return strconv.FormatInt(g.BatchRecords, 10)
 }
 
-// usageSummaryTable renders summary groups: requests, errors, tokens and
-// cost by default; -o wide adds cache writes, modalities, units, batch and the
-// unknown/bounded counts.
+func usageCacheHitRatio(g usageledger.SummaryGroup) string {
+	if g.CacheHitRatio == nil {
+		return usageUnknown
+	}
+	return fmt.Sprintf("%.1f%%", *g.CacheHitRatio*100)
+}
+
+func usageUncachedInput(g usageledger.SummaryGroup) string {
+	if g.UncachedInputTokens == nil {
+		return usageUnknown
+	}
+	return strconv.FormatInt(*g.UncachedInputTokens, 10)
+}
+
+// usageSummaryTable renders summary groups: requests, errors, tokens, cache hit
+// ratio and cost by default; -o wide adds cache reads/writes, uncached input,
+// modalities, units, batch and the unknown/bounded counts.
 func usageSummaryTable(s *usageledger.Summary) *outTable {
 	var cols []column
 	for _, field := range s.GroupBy {
@@ -1201,7 +1218,7 @@ func usageSummaryTable(s *usageledger.Summary) *outTable {
 	if s.Bucket != "" {
 		cols = append(cols, col("BUCKET"))
 	}
-	cols = append(cols, col("REQUESTS"), col("ERRORS"), col("DENIED"), col("IN"), col("OUT"), wideCol("CACHE-W"), wideCol("MODALITY"), wideCol("UNITS"), wideCol("BATCH"), col("COST"), wideCol("UNKNOWN"), wideCol("BOUNDED"))
+	cols = append(cols, col("REQUESTS"), col("ERRORS"), col("DENIED"), col("IN"), col("OUT"), wideCol("CACHE-R"), wideCol("CACHE-W"), col("CACHE HIT"), wideCol("UNCACHED IN"), wideCol("MODALITY"), wideCol("UNITS"), wideCol("BATCH"), col("COST"), wideCol("UNKNOWN"), wideCol("BOUNDED"))
 	withFeedback := false
 	for _, g := range s.Groups {
 		withFeedback = withFeedback || g.Feedback != nil
@@ -1239,7 +1256,8 @@ func usageSummaryTable(s *usageledger.Summary) *outTable {
 			row = append(row, start)
 		}
 		row = append(row, strconv.FormatInt(g.Requests, 10), strconv.FormatInt(g.Errors, 10), strconv.FormatInt(g.Denied, 10),
-			usageTokens(g, usageledger.CounterInput), usageTokens(g, usageledger.CounterOutput), usageGroupCacheWrite(g),
+			usageTokens(g, usageledger.CounterInput), usageTokens(g, usageledger.CounterOutput),
+			usageTokens(g, usageledger.CounterCacheRead), usageGroupCacheWrite(g), usageCacheHitRatio(g), usageUncachedInput(g),
 			usageGroupModality(g), usageGroupUnits(g), usageGroupBatch(g), usageCostTotals(g), usageUnknownCounts(g), usageBoundedCounts(g))
 		if withFeedback {
 			row = append(row, usageFeedbackCell(g))

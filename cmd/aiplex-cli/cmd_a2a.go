@@ -45,13 +45,12 @@ func a2aAgentsCmd() *cobra.Command {
 		Short: "List running A2A agents",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c := newClient()
-			cards, err := c.ListAgentCards(context.Background())
+			cards, err := c.ListAgentCards(cmd.Context())
 			if err != nil {
 				return fmt.Errorf("list a2a agents: %w", err)
 			}
 
-			if output == "json" {
-				printJSON(cards)
+			if spStructured(cmd, cards) {
 				return nil
 			}
 
@@ -88,7 +87,7 @@ func a2aDelegateCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c := newClient()
 
-			d, err := c.RecordDelegation(context.Background(), &aiplex.RecordDelegationRequest{
+			d, err := c.RecordDelegation(cmd.Context(), &aiplex.RecordDelegationRequest{
 				CallerAgentID: caller,
 				CalleeAgentID: callee,
 				TaskType:      taskType,
@@ -98,8 +97,7 @@ func a2aDelegateCmd() *cobra.Command {
 				return fmt.Errorf("record delegation: %w", err)
 			}
 
-			if output == "json" {
-				printJSON(d)
+			if spStructured(cmd, d) {
 				return nil
 			}
 
@@ -128,13 +126,12 @@ func a2aCardCmd() *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c := newClient()
-			card, err := c.GetAgentCard(context.Background(), args[0])
+			card, err := c.GetAgentCard(cmd.Context(), args[0])
 			if err != nil {
 				return fmt.Errorf("get agent card: %w", err)
 			}
 
-			if output == "json" {
-				printJSON(card)
+			if spStructured(cmd, card) {
 				return nil
 			}
 
@@ -220,7 +217,7 @@ func shortIOError(err error) string {
 
 func a2aInvokeCmd() *cobra.Command {
 	var f struct {
-		operation, session, payload, payloadFile, contentType, accept, qualifier, watermark string
+		operation, session, payload, payloadFile, contentType, accept, qualifier, watermark, tags string
 	}
 	cmd := &cobra.Command{
 		Use:   "invoke <connection> --operation <operation> [--payload '<json>' | --payload-file <file>|-]",
@@ -251,7 +248,7 @@ with the HTTP status, content type, request id and body.`,
 			}
 			resp, err := newClient().InvokeAgent(cmd.Context(), args[0], aiplex.InvokeAgentRequest{
 				Operation: f.operation, SessionID: f.session, Payload: payload, ContentType: f.contentType,
-				Accept: f.accept, Qualifier: f.qualifier, Watermark: f.watermark,
+				Accept: f.accept, Qualifier: f.qualifier, Watermark: f.watermark, Tags: f.tags,
 			})
 			if err != nil {
 				return a2aErr("invoke agent "+args[0], err)
@@ -293,6 +290,7 @@ with the HTTP status, content type, request id and body.`,
 	cmd.Flags().StringVar(&f.accept, "accept", "", "Reply type to ask the provider for")
 	cmd.Flags().StringVar(&f.qualifier, "qualifier", "", "Provider qualifier, such as an AgentCore runtime version")
 	cmd.Flags().StringVar(&f.watermark, "watermark", "", "Provider watermark to resume a conversation from")
+	cmd.Flags().StringVar(&f.tags, "tags", "", "Comma-separated correlation tags sent in X-AIPlex-Tags (key=value,...)")
 	return cmd
 }
 

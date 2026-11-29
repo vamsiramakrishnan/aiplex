@@ -60,7 +60,7 @@ func devTryCmd() *cobra.Command {
 				return err
 			}
 			if resp.StatusCode != http.StatusOK {
-				return &aiplex.Error{StatusCode: resp.StatusCode, Code: resp.Header.Get(errorcode.Header), Message: "local model request failed", RequestID: requestID}
+				return decodeDevTryError(resp, requestID)
 			}
 			var reply struct {
 				Choices []struct {
@@ -112,4 +112,46 @@ func devTryRecord(parent context.Context, client *aiplex.Client, requestID strin
 		case <-tick.C:
 		}
 	}
+}
+
+func decodeDevTryError(resp *http.Response, requestID string) *aiplex.Error {
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	code := strings.TrimSpace(resp.Header.Get(errorcode.Header))
+	msg := ""
+	var flat struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(raw, &flat) == nil && (flat.Code != "" || flat.Message != "") {
+		if code == "" {
+			code = flat.Code
+		}
+		msg = flat.Message
+	} else {
+		var nested struct {
+			Error struct {
+				Code    any    `json:"code"`
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if json.Unmarshal(raw, &nested) == nil && nested.Error.Message != "" {
+			if code == "" {
+				if s, ok := nested.Error.Code.(string); ok {
+					code = s
+				}
+			}
+			msg = nested.Error.Message
+		}
+	}
+	if msg == "" {
+		if s := strings.TrimSpace(string(raw)); s != "" {
+			if len(s) > 300 {
+				s = s[:300] + "..."
+			}
+			msg = s
+		} else {
+			msg = "local model request failed (" + resp.Status + ")"
+		}
+	}
+	return &aiplex.Error{StatusCode: resp.StatusCode, Code: code, Message: msg, RequestID: requestID}
 }

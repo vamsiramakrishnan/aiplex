@@ -32,8 +32,7 @@ func llmRoutesCmd() *cobra.Command {
 				return fmt.Errorf("list routes: %w", err)
 			}
 
-			if output == "json" {
-				printJSON(routes)
+			if spStructured(cmd, routes) {
 				return nil
 			}
 
@@ -89,7 +88,7 @@ func llmCostsText(summary *aiplex.UsageLedgerSummary, label string) {
 	fmt.Println("════════════════════════════════════════")
 	if len(summary.Groups) == 0 {
 		fmt.Println("  No model usage records in this window.")
-		fmt.Println("  Records: aiplex usage records --plane llm")
+		fmt.Println("  Records: aiplex usage records --plane llmplex")
 		return
 	}
 	// The total is only shown when every record reported both counters.
@@ -118,7 +117,7 @@ func llmCostsText(summary *aiplex.UsageLedgerSummary, label string) {
 	if summary.Truncated {
 		fmt.Println("  WARNING: truncated - totals cover only the newest records scanned.")
 	}
-	fmt.Println("  Grouped detail: aiplex usage summary --plane llm --by model,agent")
+	fmt.Println("  Grouped detail: aiplex usage summary --plane llmplex --by model,agent")
 }
 
 func llmCostsCmd() *cobra.Command {
@@ -128,7 +127,7 @@ func llmCostsCmd() *cobra.Command {
 		Use:   "costs",
 		Short: "Show model usage and cost totals from the usage ledger",
 		Long: `Totals of model requests, tokens and cost over a period, read from the usage
-ledger (the same data as "aiplex usage summary --plane llm"). A cost or token
+ledger (the same data as "aiplex usage summary --plane llmplex"). A cost or token
 count the ledger does not have is shown as "unknown", never as zero, and the
 output says how many records it excludes.`,
 		Args: cobra.NoArgs,
@@ -166,7 +165,7 @@ func llmUsageCmd() *cobra.Command {
 	var modelID, agentID, since string
 	var limit int
 	cmd := &cobra.Command{Use: "usage", Short: "List recorded model usage from the usage ledger", Long: `Model requests from the usage ledger, newest first (the same data as
-"aiplex usage records --plane llm"). Costs and token counts the ledger does not
+"aiplex usage records --plane llmplex"). Costs and token counts the ledger does not
 have are shown as "unknown".`, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		filter := aiplex.UsageFilter{Plane: usageledger.PlaneLLM, ModelID: modelID, ActorID: agentID}
 		if since != "" {
@@ -194,7 +193,7 @@ have are shown as "unknown".`, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command
 		}
 		usageRecordTable(records).render(os.Stdout)
 		if page.NextCursor != "" {
-			fmt.Println("\nMore records available: aiplex usage records --plane llm --cursor " + page.NextCursor)
+			fmt.Println("\nMore records available: aiplex usage records --plane llmplex --cursor " + page.NextCursor)
 		}
 		return nil
 	}}

@@ -466,15 +466,25 @@ func (h *ConnectedHandler) budgetSpenders(ctx context.Context, tenant string, b 
 	if err != nil {
 		return nil, "top spenders are unavailable: the usage ledger could not be read"
 	}
+	costRanks := func(g usageledger.SummaryGroup) (*bigRank, *bigRank) {
+		settled := newBigRank("0", 0)
+		secondary := newBigRank("0", 0)
+		for _, c := range g.Cost {
+			if c.Currency != b.Limit.Currency {
+				continue
+			}
+			val := newBigRank(c.Amount, c.Scale)
+			switch c.Basis {
+			case usageledger.BasisSettled:
+				settled.r.Add(settled.r, val.r)
+			case usageledger.BasisReported, usageledger.BasisEstimated:
+				secondary.r.Add(secondary.r, val.r)
+			}
+		}
+		return settled, secondary
+	}
 	rank := func(g usageledger.SummaryGroup) *bigRank {
 		switch b.Limit.Unit {
-		case budgets.UnitCost:
-			for _, c := range g.Cost {
-				if c.Currency == b.Limit.Currency {
-					return newBigRank(c.Amount, c.Scale)
-				}
-			}
-			return newBigRank("0", 0)
 		case budgets.UnitTokens:
 			return newBigRank(fmt.Sprint(spenderTokenRank(g.Tokens)), 0)
 		}
@@ -482,6 +492,17 @@ func (h *ConnectedHandler) budgetSpenders(ctx context.Context, tenant string, b 
 	}
 	groups := summary.Groups
 	sort.SliceStable(groups, func(i, j int) bool {
+		if b.Limit.Unit == budgets.UnitCost {
+			si, ei := costRanks(groups[i])
+			sj, ej := costRanks(groups[j])
+			if c := si.cmp(sj); c != 0 {
+				return c > 0
+			}
+			if c := ei.cmp(ej); c != 0 {
+				return c > 0
+			}
+			return groups[i].Key["principal_id"] < groups[j].Key["principal_id"]
+		}
 		if c := rank(groups[i]).cmp(rank(groups[j])); c != 0 {
 			return c > 0
 		}

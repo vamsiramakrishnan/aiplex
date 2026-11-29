@@ -180,7 +180,7 @@ func CORS(allowedOrigins ...string) func(http.Handler) http.Handler {
 				if allow != "*" {
 					// Named Console origins can send revision-checked edits and correlate
 					// managed calls. Keep the development wildcard's request policy intact.
-					headers += ", If-Match, X-Client-Request-Id, Traceparent, Tracestate"
+					headers += ", If-Match, X-Client-Request-Id, X-AIPlex-Tags, Traceparent, Tracestate"
 				}
 				w.Header().Set("Access-Control-Allow-Headers", headers)
 				w.Header().Set("Access-Control-Expose-Headers", "X-Request-Id, "+AccessPointRequestIDHeader+", "+errorcode.Header+", X-Aiplex-Attempt-ID, Retry-After, ETag")

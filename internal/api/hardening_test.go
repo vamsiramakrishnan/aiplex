@@ -65,7 +65,7 @@ func TestBrowserGatewayHeaders(t *testing.T) {
 				t.Error("preflight header policy varies by origin")
 			}
 			allow := strings.Split(w.Header().Get("Access-Control-Allow-Headers"), ", ")
-			for _, name := range []string{"If-Match", "X-Client-Request-Id", "Traceparent", "Tracestate"} {
+			for _, name := range []string{"If-Match", "X-Client-Request-Id", "X-AIPlex-Tags", "Traceparent", "Tracestate"} {
 				if slices.Contains(allow, name) != tc.named {
 					t.Errorf("allowed %s: %v", name, allow)
 				}

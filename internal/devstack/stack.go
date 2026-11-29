@@ -73,9 +73,12 @@ type Options struct {
 	// bindings when the tool connection is not seeded.
 	Quota        bool
 	QuotaNoTools bool
-	// QuotaTariff enables Quota with fixed mock tariffs on the primary model
-	// surface (0.001 USD/request) and tool connection (0.002 USD/call).
+	// QuotaTariff enables Quota with fixed mock USD tariffs across all seeded
+	// mock model surfaces (0.001 USD/request) and tool connections (0.002 USD/call).
 	QuotaTariff bool
+	// QuotaUnpricedSurfaces omits the named mock surfaces or tool connections
+	// from the generated tariff so tests can exercise unknown-cost budgets.
+	QuotaUnpricedSurfaces []string
 }
 
 // Stack is a running local stack.
@@ -272,14 +275,16 @@ func Start(ctx context.Context, opts Options) (*Stack, error) {
 		// built-in developer and role bindings above are unchanged.
 		"AIPLEX_USER_FEDERATION=enabled",
 		"AIPLEX_AGENT_FEDERATION=enabled",
-		// The tag keys a Branchyard model gateway sets with X-AIPlex-Tags.
-		"AIPLEX_TAG_KEYS_ALLOWED=by_branch,by_turn,by_harness",
 		// The keyed tool connection's credential, under its secret reference.
 		keyedSecretEnv()+"="+s.KeyedMCP.APIKeyValue,
 		// The mock agent's bearer token, read through the bearer-env identity
 		// profile in the connections file (which holds this name, not a value).
 		AgentTokenEnv+"="+s.Agent.Token,
 	)
+	if _, set := os.LookupEnv("AIPLEX_TAG_KEYS_ALLOWED"); !set {
+		// Default correlation tags for Branchyard DAGs and Straitjacket runs.
+		env = append(env, "AIPLEX_TAG_KEYS_ALLOWED=by_branch,by_turn,by_harness,by_dag,sj_run")
+	}
 	if s.providerE != "" {
 		// Hand the key to the API process only, under the development secret
 		// name its secret reference resolves from. Never written to disk.
@@ -294,7 +299,7 @@ func Start(ctx context.Context, opts Options) (*Stack, error) {
 		env = append(env, "CONSOLE_ORIGINS="+strings.Join(opts.ConsoleOrigins, ","))
 	}
 	if opts.Quota {
-		quotaPath, qerr := writeQuotaFile(s.Dir, DevTenant, opts.QuotaNoTools, opts.QuotaTariff)
+		quotaPath, qerr := writeQuotaFile(s.Dir, DevTenant, opts.QuotaNoTools, opts.QuotaTariff, opts.QuotaUnpricedSurfaces...)
 		if qerr != nil {
 			return nil, qerr
 		}

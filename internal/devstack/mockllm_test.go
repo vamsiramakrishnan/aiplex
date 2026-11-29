@@ -1,6 +1,7 @@
 package devstack
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -73,3 +74,85 @@ func TestMockResponsesRejectsMissingInput(t *testing.T) {
 		t.Fatalf("status %d", resp.StatusCode)
 	}
 }
+
+func TestMockAnthropicSystemAndPromptCache(t *testing.T) {
+	srv := httptest.NewServer(&MockModels{})
+	defer srv.Close()
+	post := func(path, body string) map[string]any {
+		t.Helper()
+		resp, err := http.Post(srv.URL+path, "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != 200 {
+			t.Fatalf("%s: %d %s", path, resp.StatusCode, raw)
+		}
+		var out map[string]any
+		if err := json.Unmarshal(raw, &out); err != nil {
+			t.Fatalf("decode %s: %v", raw, err)
+		}
+		return out
+	}
+
+	// Plain string system prompt must be counted in input_tokens (both /messages and /count_tokens).
+	plainReq := `{"model":"mock-claude","max_tokens":16,"system":"one two three four five","messages":[{"role":"user","content":"six seven"}]}`
+	plain := post("/v1/messages", plainReq)
+	usage := plain["usage"].(map[string]any)
+	if usage["input_tokens"] != float64(7) || usage["cache_creation_input_tokens"] != float64(0) || usage["cache_read_input_tokens"] != float64(0) {
+		t.Fatalf("plain system usage = %+v", usage)
+	}
+	counted := post("/v1/messages/count_tokens", plainReq)
+	if counted["input_tokens"] != float64(7) {
+		t.Fatalf("count_tokens with system = %+v", counted)
+	}
+
+	// Cached system block: 1st call writes cache, 2nd call hits cache.
+	cachedReq := `{"model":"mock-claude","max_tokens":16,"system":[{"type":"text","text":"alpha beta gamma delta epsilon","cache_control":{"type":"ephemeral"}}],"messages":[{"role":"user","content":"user turn one"}]}`
+	first := post("/v1/messages", cachedReq)["usage"].(map[string]any)
+	if first["input_tokens"] != float64(3) || first["cache_creation_input_tokens"] != float64(5) || first["cache_read_input_tokens"] != float64(0) {
+		t.Fatalf("first cached call usage = %+v", first)
+	}
+	cachedReq2 := `{"model":"mock-claude","max_tokens":16,"system":[{"type":"text","text":"alpha beta gamma delta epsilon","cache_control":{"type":"ephemeral"}}],"messages":[{"role":"user","content":"user turn two"}]}`
+	second := post("/v1/messages", cachedReq2)["usage"].(map[string]any)
+	if second["input_tokens"] != float64(3) || second["cache_creation_input_tokens"] != float64(0) || second["cache_read_input_tokens"] != float64(5) {
+		t.Fatalf("second cached call usage = %+v", second)
+	}
+}
+
+func TestMockResponsesPromptCache(t *testing.T) {
+	srv := httptest.NewServer(&MockModels{})
+	defer srv.Close()
+	post := func(body string) map[string]any {
+		t.Helper()
+		resp, err := http.Post(srv.URL+"/v1/responses", "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != 200 {
+			t.Fatalf("%d %s", resp.StatusCode, raw)
+		}
+		var out map[string]any
+		if err := json.Unmarshal(raw, &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	r1 := post(`{"model":"mock-responses","instructions":"sys one two three four","input":"first call"}`)
+	u1 := r1["usage"].(map[string]any)
+	d1 := u1["input_tokens_details"].(map[string]any)
+	if u1["input_tokens"] != float64(7) || d1["cached_tokens"] != float64(0) {
+		t.Fatalf("first responses usage = %+v", u1)
+	}
+	r2 := post(`{"model":"mock-responses","instructions":"sys one two three four","input":"second call"}`)
+	u2 := r2["usage"].(map[string]any)
+	d2 := u2["input_tokens_details"].(map[string]any)
+	if u2["input_tokens"] != float64(7) || d2["cached_tokens"] != float64(5) {
+		t.Fatalf("second responses usage = %+v", u2)
+	}
+}
+

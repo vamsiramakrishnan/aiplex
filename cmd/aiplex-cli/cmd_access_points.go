@@ -311,8 +311,12 @@ func spIsNotFound(err error) bool {
 
 func spExplain(action string, err error) error {
 	var apiErr *aiplex.Error
-	if errors.As(err, &apiErr) && (apiErr.Code == "REVISION_CONFLICT" || apiErr.StatusCode == 409) {
-		return fmt.Errorf("%s: %w\n  The resource changed or already exists; re-run to pick up the latest revision.", action, err)
+	if errors.As(err, &apiErr) {
+		switch {
+		case apiErr.Code == "REVISION_CONFLICT", apiErr.Code == "REVISION_REQUIRED", apiErr.Code == "ALREADY_EXISTS",
+			apiErr.StatusCode == 412, apiErr.StatusCode == 428:
+			return fmt.Errorf("%s: %w\n  The resource changed or already exists; re-run to pick up the latest revision.", action, err)
+		}
 	}
 	return fmt.Errorf("%s: %w", action, err)
 }
@@ -441,22 +445,21 @@ antigravity's model and gateway settings, and antigravity-acp, stay print-only.
 			if err := wf.rejectWriteOnly(cmd); err != nil {
 				return err
 			}
-			apiClient := client
-			if client == "gemini-cli" || client == "branchyard" {
-				apiClient = "generic"
-			}
-			c, err := newClient().ConnectAccessPoint(cmd.Context(), args[0], apiClient)
+			c, err := newClient().ConnectAccessPoint(cmd.Context(), args[0], client)
 			if err != nil {
 				return fmt.Errorf("connect: %w", err)
 			}
 			c.Client = client
-			if spStructured(cmd, c) {
-				return nil
-			}
 			if client == "branchyard" {
 				plan, err := harness.BranchyardFragment(c, harness.Options{})
 				if err != nil {
 					return newCLIError(exitError, "connect: "+err.Error())
+				}
+				if machineOutput() {
+					c.Snippets = []aiplex.ConnectSnippet{{Title: "Branchyard: branchyard.toml", Language: "toml", Content: plan.Print}}
+					c.Notes = append([]string(nil), plan.Notes...)
+					spStructured(cmd, c)
+					return nil
 				}
 				out := cmd.OutOrStdout()
 				fmt.Fprintf(out, "Add these tables to branchyard.toml:\n\n%s\n", plan.Print)
@@ -472,10 +475,10 @@ antigravity's model and gateway settings, and antigravity-acp, stay print-only.
 				}
 				return nil
 			}
-			spRenderConnect(cmd.OutOrStdout(), c)
-			if client == "gemini-cli" {
-				fmt.Fprintln(cmd.OutOrStdout(), "\nGemini CLI: use the genai base URL as GOOGLE_GEMINI_BASE_URL and $AIPLEX_TOKEN as GEMINI_API_KEY.")
+			if spStructured(cmd, c) {
+				return nil
 			}
+			spRenderConnect(cmd.OutOrStdout(), c)
 			if hint := connectWriteHint(args[0], client); hint != "" {
 				fmt.Fprintln(cmd.OutOrStdout(), "\n"+hint)
 			}

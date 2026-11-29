@@ -262,7 +262,7 @@ func (h *ConnectedHandler) accessPointGate(w http.ResponseWriter, r *http.Reques
 	if ap.QoS != nil {
 		call.Weight = ap.QoS.Weight
 	}
-	call.Tags = h.Tags.requestTags(r, tenant, ap.Labels)
+	call.Tags = h.Tags.requestTagsForIdentity(r, tenant, ap.Labels, identity)
 	call.recheck = func(ctx context.Context) error {
 		current, currentAP, err := h.loadAccessPointRecord(ctx, tenant, id)
 		if err != nil || current.Revision != revision {

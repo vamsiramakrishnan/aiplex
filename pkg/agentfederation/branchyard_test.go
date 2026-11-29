@@ -30,8 +30,8 @@ func TestDeriveBranchyard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := agentfederation.Trust{Issuer: "https://by.example.com", JWKSURL: "https://by.example.com/.well-known/jwks.json", Audience: byAudience, SubjectClaim: "sub", Subject: "branchyard:acme", RequiredClaims: map[string]string{"by_purpose": "aiplex"}}
-	if good.Issuer != want.Issuer || good.JWKSURL != want.JWKSURL || good.Audience != want.Audience || good.SubjectClaim != want.SubjectClaim || good.Subject != want.Subject || len(good.RequiredClaims) != 1 || good.RequiredClaims["by_purpose"] != "aiplex" {
+	want := agentfederation.Trust{Issuer: "https://by.example.com", JWKSURL: "https://by.example.com/.well-known/jwks.json", Audience: byAudience, SubjectClaim: "sub", Subject: "branchyard:acme", RequiredClaims: map[string]string{"by_purpose": "aiplex", "by_tenant": "acme"}}
+	if good.Issuer != want.Issuer || good.JWKSURL != want.JWKSURL || good.Audience != want.Audience || good.SubjectClaim != want.SubjectClaim || good.Subject != want.Subject || len(good.RequiredClaims) != 2 || good.RequiredClaims["by_purpose"] != "aiplex" || good.RequiredClaims["by_tenant"] != "acme" {
 		t.Fatalf("got %+v\nwant %+v", good, want)
 	}
 	// The audience defaults as for the other presets.
@@ -273,6 +273,9 @@ func TestBranchyardTokenThroughEngine(t *testing.T) {
 		{"by_purpose an object", b.sign(t, "EdDSA", "by-ed", with(func(c map[string]any) { c["by_purpose"] = map[string]string{"v": "aiplex"} })), agentfederation.CheckRequiredClaims, "value differs from the binding: by_purpose"},
 		{"by_purpose null", b.sign(t, "EdDSA", "by-ed", with(func(c map[string]any) { c["by_purpose"] = nil })), agentfederation.CheckRequiredClaims, "value differs from the binding: by_purpose"},
 		{"by_purpose true", b.sign(t, "EdDSA", "by-ed", with(func(c map[string]any) { c["by_purpose"] = true })), agentfederation.CheckRequiredClaims, "value differs from the binding: by_purpose"},
+		{"wrong by_tenant", b.sign(t, "EdDSA", "by-ed", with(func(c map[string]any) { c["by_tenant"] = "other-tenant" })), agentfederation.CheckRequiredClaims, "value differs from the binding: by_tenant"},
+		{"missing by_tenant", b.sign(t, "EdDSA", "by-ed", with(func(c map[string]any) { delete(c, "by_tenant") })), agentfederation.CheckRequiredClaims, "missing: by_tenant"},
+		{"by_tenant a number", b.sign(t, "EdDSA", "by-ed", with(func(c map[string]any) { c["by_tenant"] = 42 })), agentfederation.CheckRequiredClaims, "value differs from the binding: by_tenant"},
 		{"wrong aud", b.sign(t, "EdDSA", "by-ed", with(func(c map[string]any) { c["aud"] = "https://other.example.com" })), agentfederation.CheckAudience, "does not include the binding audience"},
 		{"aud with a trailing slash", b.sign(t, "EdDSA", "by-ed", with(func(c map[string]any) { c["aud"] = byAudience + "/" })), agentfederation.CheckAudience, "does not include the binding audience"},
 		{"no aud", b.sign(t, "EdDSA", "by-ed", with(func(c map[string]any) { delete(c, "aud") })), agentfederation.CheckAudience, "no aud claim"},

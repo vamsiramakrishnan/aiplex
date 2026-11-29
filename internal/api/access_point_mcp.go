@@ -340,6 +340,25 @@ func (h *ConnectedHandler) invokeManagedTool(r *http.Request, call *accessPointC
 type listedEntries struct {
 	Tools      []json.RawMessage `json:"tools"`
 	NextCursor string            `json:"nextCursor,omitempty"`
+	Meta       json.RawMessage   `json:"_meta,omitempty"`
+}
+
+// validMCPMeta validates an optional MCP params._meta (or result._meta) value.
+// Absent and null return (nil, true); a JSON object returns its trimmed bytes;
+// any non-object value is rejected.
+func validMCPMeta(raw json.RawMessage) (json.RawMessage, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil, true
+	}
+	if trimmed[0] != '{' {
+		return nil, false
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &obj); err != nil {
+		return nil, false
+	}
+	return trimmed, true
 }
 
 // refusalCode is the code the managed path attached to a refusal it produced.
@@ -355,10 +374,13 @@ func (b *bufferedResponse) refusalCode() string {
 
 // managedList returns a connection's governed tool entries, or an error that
 // is safe to show; upstream error details are not returned.
-func (h *ConnectedHandler) managedList(r *http.Request, call *accessPointCall, connection string, id json.RawMessage, cursor *string) (listedEntries, json.RawMessage, string, error) {
+func (h *ConnectedHandler) managedList(r *http.Request, call *accessPointCall, connection string, id json.RawMessage, cursor *string, meta json.RawMessage) (listedEntries, json.RawMessage, string, error) {
 	params := map[string]any{}
 	if cursor != nil {
 		params["cursor"] = *cursor
+	}
+	if len(meta) > 0 {
+		params["_meta"] = meta
 	}
 	request := map[string]any{"jsonrpc": "2.0", "id": id, "method": "tools/list"}
 	if len(params) > 0 {
@@ -406,12 +428,17 @@ func (h *ConnectedHandler) mcpToolsList(w http.ResponseWriter, r *http.Request, 
 		decoder := json.NewDecoder(bytes.NewReader(rawParams))
 		decoder.DisallowUnknownFields()
 		if decoder.Decode(&params) != nil {
-			writeRPCError(w, http.StatusOK, id, rpcInvalidParams, "INVALID_PARAMS", "tools/list accepts only cursor", nil)
+			writeRPCError(w, http.StatusOK, id, rpcInvalidParams, "INVALID_PARAMS", "tools/list accepts only cursor and optional object _meta", nil)
 			return
 		}
 	}
+	meta, metaOK := validMCPMeta(params.Meta)
+	if !metaOK {
+		writeRPCError(w, http.StatusOK, id, rpcInvalidParams, "INVALID_PARAMS", "params._meta must be an object", nil)
+		return
+	}
 	if connection != "" {
-		listed, rpcErr, refusal, err := h.managedList(r, call, connection, id, params.Cursor)
+		listed, rpcErr, refusal, err := h.managedList(r, call, connection, id, params.Cursor, meta)
 		if len(rpcErr) > 0 {
 			writeRPCMember(w, id, "error", refusal, rpcErr)
 			return
@@ -422,6 +449,9 @@ func (h *ConnectedHandler) mcpToolsList(w http.ResponseWriter, r *http.Request, 
 		}
 		tool := ap.tool(connection)
 		out := listedEntries{Tools: []json.RawMessage{}, NextCursor: listed.NextCursor}
+		if upstreamMeta, ok := validMCPMeta(listed.Meta); ok && len(upstreamMeta) > 0 {
+			out.Meta = upstreamMeta
+		}
 		for _, entry := range listed.Tools {
 			if kept, ok := renameTool(entry, "", *tool); ok {
 				out.Tools = append(out.Tools, kept)
@@ -437,10 +467,22 @@ func (h *ConnectedHandler) mcpToolsList(w http.ResponseWriter, r *http.Request, 
 	// A connection that fails, is denied or is unavailable is omitted; its
 	// upstream error is never relayed through the aggregate. Pagination is
 	// followed within bounds; see aggregateTools.
-	tools, truncated := h.aggregateTools(r, call, ap)
+	tools, truncated, upstreamMeta := h.aggregateTools(r, call, ap, meta)
 	result := map[string]any{"tools": tools}
-	if len(truncated) > 0 {
-		result["_meta"] = map[string]any{aggregateTruncationMeta: truncated}
+	if len(upstreamMeta) > 0 || len(truncated) > 0 {
+		merged := map[string]any{}
+		for k, v := range upstreamMeta {
+			if k == aggregateTruncationMeta {
+				continue
+			}
+			merged[k] = v
+		}
+		if len(truncated) > 0 {
+			merged[aggregateTruncationMeta] = truncated
+		}
+		if len(merged) > 0 {
+			result["_meta"] = merged
+		}
 	}
 	writeRPCResult(w, http.StatusOK, id, result)
 }
@@ -455,6 +497,11 @@ func (h *ConnectedHandler) mcpToolsCall(w http.ResponseWriter, r *http.Request, 
 	decoder.DisallowUnknownFields()
 	if len(rawParams) == 0 || decoder.Decode(&params) != nil || params.Name == "" {
 		writeRPCError(w, http.StatusOK, id, rpcInvalidParams, "INVALID_PARAMS", "tools/call requires params.name and optional object arguments", nil)
+		return
+	}
+	meta, metaOK := validMCPMeta(params.Meta)
+	if !metaOK {
+		writeRPCError(w, http.StatusOK, id, rpcInvalidParams, "INVALID_PARAMS", "params._meta must be an object", nil)
 		return
 	}
 	target, name := connection, params.Name
@@ -479,7 +526,11 @@ func (h *ConnectedHandler) mcpToolsCall(w http.ResponseWriter, r *http.Request, 
 	if len(bytes.TrimSpace(arguments)) == 0 {
 		arguments = json.RawMessage(`{}`)
 	}
-	body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": map[string]any{"name": name, "arguments": arguments}})
+	callParams := map[string]any{"name": name, "arguments": arguments}
+	if len(meta) > 0 {
+		callParams["_meta"] = meta
+	}
+	body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": callParams})
 	if err != nil {
 		writeRPCError(w, http.StatusOK, id, rpcInvalidParams, "INVALID_PARAMS", "tool arguments must be a JSON object", nil)
 		return

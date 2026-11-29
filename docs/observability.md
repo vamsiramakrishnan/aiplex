@@ -151,11 +151,11 @@ log line, metric label or error body, whether the hook masked it or denied it.
   nested `_meta` inside arguments). A `traceparent` or `tracestate` the caller put in
   `_meta` is replaced; a caller's `baggage` is removed, because baggage is neither read nor
   forwarded. With `AIPLEX_TRACE_PROPAGATE_UPSTREAM=false` they are removed from `_meta`
-  as they are from the headers. Other `_meta` keys (`progressToken`) are kept on the direct
-  `/api/v1/mcp/connections/{id}/invoke` path. Through an access point the call is rebuilt
-  from `name` and `arguments`, so only the trace context is in `_meta`. A `_meta` that is not
-  an object, or a duplicated key, is refused (`400`). `tools/list` requests are built by
-  AIPlex and carry no `_meta`.
+  as they are from the headers. Other `_meta` keys (`progressToken`, `by_branch`, `sj_run`,
+  and similar correlation fields) are preserved on both the direct
+  `/api/v1/mcp/connections/{id}/invoke` path and the access-point `/ap/{id}/mcp` path for
+  `tools/call` and `tools/list`. A `_meta` that is not a JSON object, or a duplicated key,
+  is refused (`400` / JSON-RPC `-32602`).
 - Tool credential configuration still refuses `traceparent` and `tracestate` as
   credential header names (`pkg/toolcredential`). That rule is about operator
   credential configuration and does not affect propagation.
@@ -306,7 +306,7 @@ OTLP exporters read most of them directly.
 | `AIPLEX_TRACE_URL_TEMPLATE` | empty | A trace viewer link for the Console, for example `https://tempo.example/trace/{trace_id}`. Must contain `{trace_id}` and be an `http` or `https` URL without credentials; anything else stops startup. The Console shows "Open in trace viewer" on a record. |
 | `AIPLEX_OTLP_FORWARD` | `false` | Forward the harness telemetry AIPlex does not record to your collector. See above. |
 | `AIPLEX_OTLP_MAX_BODY_BYTES`, `AIPLEX_OTLP_MAX_RECORDS_PER_REQUEST`, `AIPLEX_OTLP_REQUESTS_PER_SECOND`, `AIPLEX_OTLP_RECORDS_PER_SECOND` | 4 MiB, 1000, 20, 2000 | Receiver bounds. |
-| `AIPLEX_TAG_KEYS_ALLOWED`, `AIPLEX_TAG_MAX_VALUES` | empty, 50 | Caller-supplied record tags (see the [usage ledger](usage-ledger.md#tags)). |
+| `AIPLEX_TAG_KEYS_ALLOWED`, `AIPLEX_TAG_MAX_VALUES` | empty, 500 | Caller-supplied record tags (see the [usage ledger](usage-ledger.md#tags)). |
 | `AIPLEX_FEEDBACK_COMMENTS` | `false` | Accept free-text comments on record feedback. |
 
 The startup log says what is in effect: `telemetry configured

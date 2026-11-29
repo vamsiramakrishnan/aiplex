@@ -318,11 +318,27 @@ func (h *QuotaHost) subjects(ctx context.Context, r *http.Request, tenant string
 	if identity.ActorID == "" {
 		return principal, nil, nil
 	}
-	if !quotaInterfacePresent(h.actor) {
+	var actor quotaplex.Subject
+	var actorErr error
+	if quotaInterfacePresent(h.actor) {
+		actor, actorErr = h.actor.ResolveActor(ctx, tenant, identity.ActorID, now)
+	} else if fedSnapshot, err := auth.FederatedActorMembership(identity, tenant, now); err == nil {
+		actor = quotaplex.Subject{
+			ID:   identity.ActorID,
+			Kind: "agent",
+			Membership: quotaplex.Membership{
+				Ref:       fedSnapshot.Ref,
+				TenantID:  tenant,
+				SubjectID: identity.ActorID,
+				Groups:    []quotaplex.GroupRef{},
+				IssuedAt:  fedSnapshot.IssuedAt,
+				ExpiresAt: fedSnapshot.ExpiresAt,
+			},
+		}
+	} else {
 		return quotaplex.Subject{}, nil, quotaStatus(503, "QUOTA_ACTOR_MEMBERSHIP_UNAVAILABLE", "independent agent membership required")
 	}
-	actor, err := h.actor.ResolveActor(ctx, tenant, identity.ActorID, now)
-	if err != nil || actor.ID != identity.ActorID || actor.Kind != "agent" || actor.Membership.TenantID != tenant || actor.Membership.SubjectID != actor.ID || actor.Membership.IssuedAt.IsZero() || actor.Membership.IssuedAt.After(now) || !actor.Membership.ExpiresAt.After(now) {
+	if actorErr != nil || actor.ID != identity.ActorID || actor.Kind != "agent" || actor.Membership.TenantID != tenant || actor.Membership.SubjectID != actor.ID || actor.Membership.IssuedAt.IsZero() || actor.Membership.IssuedAt.After(now) || !actor.Membership.ExpiresAt.After(now) {
 		return quotaplex.Subject{}, nil, quotaStatus(503, "QUOTA_ACTOR_MEMBERSHIP_UNAVAILABLE", "independent agent membership unavailable")
 	}
 	actorExpiry := actor.Membership.IssuedAt.Add(h.maxMembershipAge)

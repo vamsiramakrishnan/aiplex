@@ -29,7 +29,7 @@ deployer gets the overview's configuration view with usage withheld (see
 | `GET /api/v1/usage/records/{id}` | One record, with its latest `feedback` when it has any. |
 | `GET /api/v1/usage/records/{id}/feedback` | The record's feedback history, newest first. |
 | `POST /api/v1/usage/records/{id}/feedback` | Add feedback to a record: the record's own principal or actor, or an operator (admin or deployer). See [feedback](#feedback). |
-| `GET /api/v1/usage/summary` | Totals. Accepts the same filters, except `limit` and `cursor`, plus `group_by`, `bucket=hour\|day`, `merge_sources=true` and `feedback=true`. Returns requests, errors, token sums, records with unknown usage and cost per currency. Managed and reported records are separate groups: see [sources in summaries](#sources-in-summaries). |
+| `GET /api/v1/usage/summary` | Totals. Accepts the same filters, except `limit` and `cursor`, plus `group_by`, `bucket=hour\|day`, `merge_sources=true` and `feedback=true`. Returns requests, errors, token sums, `cache_hit_ratio` and `uncached_input_tokens` (omitted when either `input_tokens` or `cache_read_tokens` is unknown for any record in the group), records with unknown usage and cost per currency. Managed and reported records are separate groups: see [sources in summaries](#sources-in-summaries). |
 | `GET /api/v1/usage/config` | The deployment's usage settings the Console reads: the trace viewer link template, whether feedback and feedback comments are on, and the tag keys a caller may set. No secrets. |
 | `GET /api/v1/usage/prices` | List model-price resources. |
 | `GET /api/v1/usage/prices/{id}` | One price with its revision. |
@@ -607,28 +607,31 @@ aiplex usage records --access-point ide-team --caller-kind agent --since 24h
 # (--by model,status is the same as --by model_id,status)
 aiplex usage summary --by model,status --bucket day --since 7d
 
-# Model-plane totals over a period, same data as `aiplex usage summary --plane llm`.
+# Model-plane totals over a period, same data as `aiplex usage summary --plane llmplex`.
 # A cost or token count the ledger lacks is "unknown", never $0.00, and the
 # output says how many records it leaves out. `aiplex llm usage` lists the records.
 aiplex llm costs --period week
 
-# Totals per access point and caller kind
+# Totals per access point and caller kind, or by workflow tag with cache hit efficiency
 aiplex usage summary --by access-point,caller-kind --since 7d
+aiplex usage summary --by tag:by_dag --since 7d -o wide
 
-# One record in full
+# One record in full (includes budget_ids and tool_policy_rule)
 aiplex usage get ul_<id>
 ```
 
 `--by` takes the friendly aliases the CLI help lists: `plane`, `provider`, `model`,
-`tool`, `agent`, `user`, `client`, `status`, `source`, `error-class`, `bound` and `batch`. The SDK maps `model` to `model_id`,
+`tool`, `agent`, `user`, `client`, `access-point`, `caller-kind`, `budget`, `status`,
+`source`, `error-class`, `bound`, `hook-decision`, `harness`, `batch` and `tag:<key>`
+(such as `tag:by_dag` or `tag:by_branch`). The SDK maps `model` to `model_id`,
 `agent` or `actor` to `actor_id`, `user` or `principal` to `principal_id`, `client` to
-`client_id`, `tool` to `tool_name`, `error-class` to `error_class` and `bound` to `usage_bound`
-before the request is sent. The API field names
-(`model_id`, `actor_id`, `principal_id`, `client_id`, `tool_name`, `plane`, `provider`,
-`status`, `access_point_id`, `caller_kind`, `source`, `error_class`, `usage_bound`, `batch`) are
-also accepted. The CLI aliases `access-point`
-(`access_point_id`) and `caller-kind` (`caller_kind`) are accepted too. Repeating a field is
-an error.
+`client_id`, `tool` to `tool_name`, `access-point` to `access_point_id`, `caller-kind` to
+`caller_kind`, `error-class` to `error_class`, `bound` to `usage_bound` and `hook-decision`
+to `hook_decision` before the request is sent. The API field names are also accepted.
+Repeating a field is an error. Summary tables render `CACHE HIT` (percentage or `unknown`
+when nil, never `0%`), and `-o wide` adds `CACHE-R`, `CACHE-W` and `UNCACHED IN`. Record
+tables include `error_class` on denied/failed rows and `-o wide` adds `CACHE-R` and
+`BUDGETS`.
 Summary responses carry `truncated` and `records_scanned`. A truncated total covers only the
 records scanned.
 
@@ -697,17 +700,21 @@ key depends on how it is configured; see [harness onboarding](harness-onboarding
 ## Tags
 
 Tags are small key/value labels on a record, for comparing experiments (an arm, a prompt
-version). They come from two places:
+version) or correlating multi-agent turns across planes. They come from three places, in order of precedence:
 
 - the access point's `labels`, which are trusted configuration and always apply;
-- the `X-AIPlex-Tags: key=value,key=value` request header (also accepted on OTLP exports),
-  honored only for keys in `AIPLEX_TAG_KEYS_ALLOWED` (default: none). A header cannot override
-  a configured label. Unlisted or malformed parts are dropped and counted in
+- verified identity claims on a federated agent token (such as Branchyard `by_branch`, `by_turn`
+  and `by_tenant`), which cannot be overridden by request headers;
+- the `X-AIPlex-Tags: key=value,key=value` request header (accepted on access point calls, direct
+  model/MCP/A2A calls, and OTLP exports), honored only for keys in `AIPLEX_TAG_KEYS_ALLOWED`
+  (default: none). A header cannot override a configured label or verified identity claim.
+  Repeated keys within a single header are deduplicated (last valid value wins) before
+  cardinality admission. Unlisted or malformed parts are dropped and counted in
   `aiplex.usage.tags_rejected`.
 
 Keys are `[a-z][a-z0-9_.-]{0,31}`, values up to 64 characters of `[A-Za-z0-9_.:/@+() -]`, at
 most 8 tags a record. Header values per key and tenant are capped at `AIPLEX_TAG_MAX_VALUES`
-(default 50); beyond it a value is stored as `(other)` and counted with reason `overflow`.
+(default 500); beyond it a value is stored as `(other)` and counted with reason `overflow`.
 The cap is kept in process memory, so each replica applies it to its own view and a restart
 begins afresh. Filter with `tag.<key>=<value>`; group with `tag:<key>`.
 The record of a refused call carries the call's tags, `client_request_id`, `access_point_id` and

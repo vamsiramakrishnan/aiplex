@@ -161,3 +161,45 @@ func TestConnectBranchyardNeverPrintsAnUnsafeSecretValue(t *testing.T) {
 		})
 	}
 }
+
+func TestConnectBranchyardJSONAndGeminiCLIPassthrough(t *testing.T) {
+	byEnv(t)
+	var seenClient string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenClient = r.URL.Query().Get("client")
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"access_point_id":"local","client":"` + seenClient + `","base_urls":{"anthropic":"https://aiplex.example.com/ap/local","openai":"https://aiplex.example.com/ap/local/v1","genai":"https://aiplex.example.com/ap/local"},
+"models":[{"name":"mock-claude","protocols":["anthropic-messages"]},{"name":"mock-gpt","protocols":["openai-chat-completions"]},{"name":"mock-gemini","protocols":["google-genai"]}],
+"endpoints":[],"auth":{"scheme":"bearer","header":"Authorization: Bearer $AIPLEX_TOKEN","token_env":"AIPLEX_TOKEN","steps":[]},
+"snippets":[{"title":"Gemini CLI: ~/.gemini/settings.json (merge)","language":"json","content":"{\"mcpServers\":{}}"}],"notes":[]}`))
+	}))
+	defer ts.Close()
+	t.Setenv("AIPLEX_URL", ts.URL)
+
+	// branchyard -o json must include the Branchyard TOML snippet and request client=branchyard.
+	out, errs, err := runCLI(t, "connect", "local", "--client", "branchyard", "-o", "json")
+	if err != nil {
+		t.Fatalf("branchyard -o json: %v\n%s", err, errs)
+	}
+	if seenClient != "branchyard" {
+		t.Fatalf("expected API query client=branchyard, got %q", seenClient)
+	}
+	for _, want := range []string{`"client": "branchyard"`, `"language": "toml"`, `aiplex-local-anthropic`, `control_plane = \"aiplex\"`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("branchyard -o json missing %q:\n%s", want, out)
+		}
+	}
+
+	// gemini-cli must request client=gemini-cli (not generic) and preserve ClientPlex snippets.
+	out, errs, err = runCLI(t, "connect", "local", "--client", "gemini-cli")
+	if err != nil {
+		t.Fatalf("gemini-cli: %v\n%s", err, errs)
+	}
+	if seenClient != "gemini-cli" {
+		t.Fatalf("expected API query client=gemini-cli, got %q", seenClient)
+	}
+	if !strings.Contains(out, "Gemini CLI: ~/.gemini/settings.json") {
+		t.Errorf("gemini-cli output missing ClientPlex snippet:\n%s", out)
+	}
+}
+

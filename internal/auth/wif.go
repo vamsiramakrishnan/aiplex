@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"sort"
@@ -247,6 +248,14 @@ func (v *WIFValidator) ExtractIdentity(r *http.Request) (*models.WIFIdentity, er
 			return nil, fmt.Errorf("delegated actor requires immutable subject")
 		}
 		identity.ActorID = CanonicalPrincipalID(identity.Provider, identity.PoolID, identity.ActorSubject)
+	}
+	if ev, ok := claims[agentFederationEvidenceClaim].(agentFederationEvidence); ok {
+		if len(ev.TrustedTags) > 0 {
+			identity.TrustedTags = maps.Clone(ev.TrustedTags)
+		}
+		if len(ev.ReservedTagKeys) > 0 {
+			identity.ReservedTagKeys = append([]string(nil), ev.ReservedTagKeys...)
+		}
 	}
 	identity.VerifiedEvidence = verifiedIdentityEvidence(claims, identity)
 	if requestBound {
