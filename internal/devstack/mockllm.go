@@ -1,6 +1,8 @@
 package devstack
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -36,15 +38,37 @@ type MockModels struct {
 	HangLimit time.Duration
 	// Name labels this mock in replies ("" for the default mock), so a test
 	// can tell which of two mock backends answered.
-	Name   string
-	faults map[string]int
+	Name        string
+	faults      map[string]int
+	promptCache map[string]struct{}
 }
 
 // ResetFaults forgets how many times each fault model has failed.
 func (m *MockModels) ResetFaults() {
 	m.mu.Lock()
 	m.faults = nil
+	m.promptCache = nil
 	m.mu.Unlock()
+}
+
+// touchPromptCache checks whether a cacheable prompt prefix was seen before
+// and records it on first sight. Returns true on a cache hit (2nd+ call).
+func (m *MockModels) touchPromptCache(namespace, model, key string) bool {
+	sum := sha256.Sum256([]byte(namespace + "\x00" + model + "\x00" + key))
+	digest := hex.EncodeToString(sum[:])
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.promptCache == nil {
+		m.promptCache = map[string]struct{}{}
+	}
+	if _, hit := m.promptCache[digest]; hit {
+		return true
+	}
+	if len(m.promptCache) >= 1024 {
+		m.promptCache = map[string]struct{}{}
+	}
+	m.promptCache[digest] = struct{}{}
+	return false
 }
 
 // MockFault is a failure injected by the model name. The name contains
@@ -398,10 +422,11 @@ func (m *MockModels) openAIChat(w http.ResponseWriter, r *http.Request, body []b
 // ── OpenAI Responses ───────────────────────────────────────────────────
 
 type openAIResponsesRequest struct {
-	Model        string          `json:"model"`
-	Input        json.RawMessage `json:"input"`
-	Instructions string          `json:"instructions"`
-	Stream       bool            `json:"stream"`
+	Model          string          `json:"model"`
+	Input          json.RawMessage `json:"input"`
+	Instructions   string          `json:"instructions"`
+	PromptCacheKey string          `json:"prompt_cache_key"`
+	Stream         bool            `json:"stream"`
 }
 
 // text flattens the Responses input: a string, or a list of strings and
@@ -441,7 +466,21 @@ func (m *MockModels) openAIResponses(w http.ResponseWriter, r *http.Request, bod
 	prompt := req.text()
 	reply := m.reply(strings.TrimSpace(prompt))
 	in, out := countTokens(prompt), countTokens(reply)
-	usage := map[string]any{"input_tokens": in, "input_tokens_details": map[string]any{"cached_tokens": 0}, "output_tokens": out, "output_tokens_details": map[string]any{"reasoning_tokens": 0}, "total_tokens": in + out}
+	cached := 0
+	prefix := strings.TrimSpace(req.Instructions)
+	if prefix == "" && req.PromptCacheKey != "" {
+		prefix = strings.TrimSpace(prompt)
+	}
+	if prefixTokens := len(strings.Fields(prefix)); prefixTokens > 0 {
+		cacheKey := req.PromptCacheKey + "\x00" + prefix
+		if m.touchPromptCache("responses", req.Model, cacheKey) {
+			cached = prefixTokens
+			if cached > in {
+				cached = in
+			}
+		}
+	}
+	usage := map[string]any{"input_tokens": in, "input_tokens_details": map[string]any{"cached_tokens": cached}, "output_tokens": out, "output_tokens_details": map[string]any{"reasoning_tokens": 0}, "total_tokens": in + out}
 	now := time.Now()
 	id := fmt.Sprintf("resp_mock_%d", now.UnixNano())
 	msgID := fmt.Sprintf("msg_mock_%d", now.UnixNano())
@@ -521,22 +560,102 @@ func (m *MockModels) openAIEmbeddings(w http.ResponseWriter, r *http.Request, bo
 // ── Anthropic ──────────────────────────────────────────────────────────
 
 type anthropicRequest struct {
-	Model     string `json:"model"`
-	MaxTokens int    `json:"max_tokens"`
-	Stream    bool   `json:"stream"`
-	Messages  []struct {
+	Model        string          `json:"model"`
+	MaxTokens    int             `json:"max_tokens"`
+	Stream       bool            `json:"stream"`
+	System       json.RawMessage `json:"system"`
+	CacheControl json.RawMessage `json:"cache_control"`
+	Messages     []struct {
 		Role    string          `json:"role"`
 		Content json.RawMessage `json:"content"`
 	} `json:"messages"`
 }
 
-func (a anthropicRequest) text() string {
-	var b strings.Builder
-	for _, msg := range a.Messages {
-		b.WriteString(contentText(msg.Content))
-		b.WriteString(" ")
+func anthropicBlockHasCacheControl(raw json.RawMessage) bool {
+	trimmed := strings.TrimSpace(string(raw))
+	return trimmed != "" && trimmed != "null"
+}
+
+func (a anthropicRequest) systemText() (string, string, bool) {
+	if len(a.System) == 0 {
+		return "", "", false
 	}
-	return b.String()
+	var s string
+	if json.Unmarshal(a.System, &s) == nil {
+		if anthropicBlockHasCacheControl(a.CacheControl) {
+			return s, s, true
+		}
+		return s, "", false
+	}
+	var blocks []struct {
+		Type         string          `json:"type"`
+		Text         string          `json:"text"`
+		CacheControl json.RawMessage `json:"cache_control"`
+	}
+	if json.Unmarshal(a.System, &blocks) != nil {
+		return "", "", false
+	}
+	var all strings.Builder
+	var cachedPrefix string
+	hasCache := anthropicBlockHasCacheControl(a.CacheControl)
+	for _, blk := range blocks {
+		if all.Len() > 0 && blk.Text != "" {
+			all.WriteString(" ")
+		}
+		all.WriteString(blk.Text)
+		if anthropicBlockHasCacheControl(blk.CacheControl) {
+			hasCache = true
+			cachedPrefix = all.String()
+		}
+	}
+	if hasCache && cachedPrefix == "" {
+		cachedPrefix = all.String()
+	}
+	return all.String(), cachedPrefix, hasCache
+}
+
+func (a anthropicRequest) messagesText() (string, string, bool) {
+	var all strings.Builder
+	var cachedPrefix string
+	hasCache := false
+	for _, msg := range a.Messages {
+		var blocks []struct {
+			Type         string          `json:"type"`
+			Text         string          `json:"text"`
+			CacheControl json.RawMessage `json:"cache_control"`
+		}
+		if json.Unmarshal(msg.Content, &blocks) == nil {
+			for _, blk := range blocks {
+				if all.Len() > 0 && blk.Text != "" {
+					all.WriteString(" ")
+				}
+				all.WriteString(blk.Text)
+				if anthropicBlockHasCacheControl(blk.CacheControl) {
+					hasCache = true
+					cachedPrefix = all.String()
+				}
+			}
+			continue
+		}
+		txt := contentText(msg.Content)
+		if all.Len() > 0 && txt != "" {
+			all.WriteString(" ")
+		}
+		all.WriteString(txt)
+	}
+	return all.String(), cachedPrefix, hasCache
+}
+
+func (a anthropicRequest) text() string {
+	sys, _, _ := a.systemText()
+	msgs, _, _ := a.messagesText()
+	if sys == "" {
+		return msgs
+	}
+	if msgs == "" {
+		return sys
+	}
+	return sys + " " + msgs
 }
 
 func (m *MockModels) anthropicMessages(w http.ResponseWriter, r *http.Request, body []byte) {
@@ -551,15 +670,52 @@ func (m *MockModels) anthropicMessages(w http.ResponseWriter, r *http.Request, b
 	}) {
 		return
 	}
+	sysText, sysCached, sysHasCache := req.systemText()
+	msgText, msgCached, msgHasCache := req.messagesText()
 	prompt := req.text()
-	reply := m.reply(prompt)
-	in, out := countTokens(prompt), countTokens(reply)
+	replySource := msgText
+	if strings.TrimSpace(replySource) == "" {
+		replySource = prompt
+	}
+	reply := m.reply(replySource)
+	totalIn := countTokens(prompt)
+	out := countTokens(reply)
+
+	// Anthropic reports input_tokens as uncached input only, beside
+	// cache_creation_input_tokens and cache_read_input_tokens.
+	uncachedIn := totalIn
+	cacheWrite, cacheRead := 0, 0
+	var cachePrefix string
+	switch {
+	case msgHasCache:
+		if sysText != "" {
+			cachePrefix = strings.TrimSpace(sysText + " " + msgCached)
+		} else {
+			cachePrefix = strings.TrimSpace(msgCached)
+		}
+	case sysHasCache:
+		cachePrefix = strings.TrimSpace(sysCached)
+	case anthropicBlockHasCacheControl(req.CacheControl):
+		cachePrefix = strings.TrimSpace(prompt)
+	}
+	if prefixTokens := len(strings.Fields(cachePrefix)); prefixTokens > 0 {
+		if prefixTokens > totalIn {
+			prefixTokens = totalIn
+		}
+		if m.touchPromptCache("anthropic", req.Model, cachePrefix) {
+			cacheRead = prefixTokens
+		} else {
+			cacheWrite = prefixTokens
+		}
+		uncachedIn = totalIn - prefixTokens
+	}
+
 	id := fmt.Sprintf("msg_mock_%d", time.Now().UnixNano())
 	if !req.Stream {
 		writeJSON(w, 200, map[string]any{"id": id, "type": "message", "role": "assistant", "model": req.Model,
 			"content":     []map[string]any{{"type": "text", "text": reply}},
 			"stop_reason": "end_turn", "stop_sequence": nil,
-			"usage": map[string]any{"input_tokens": in, "output_tokens": out, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}})
+			"usage": map[string]any{"input_tokens": uncachedIn, "output_tokens": out, "cache_creation_input_tokens": cacheWrite, "cache_read_input_tokens": cacheRead}})
 		return
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
@@ -573,7 +729,7 @@ func (m *MockModels) anthropicMessages(w http.ResponseWriter, r *http.Request, b
 		}
 	}
 	event("message_start", map[string]any{"type": "message_start", "message": map[string]any{"id": id, "type": "message", "role": "assistant", "model": req.Model, "content": []any{}, "stop_reason": nil, "stop_sequence": nil,
-		"usage": map[string]any{"input_tokens": in, "output_tokens": 1, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}}})
+		"usage": map[string]any{"input_tokens": uncachedIn, "output_tokens": 1, "cache_creation_input_tokens": cacheWrite, "cache_read_input_tokens": cacheRead}}})
 	event("content_block_start", map[string]any{"type": "content_block_start", "index": 0, "content_block": map[string]any{"type": "text", "text": ""}})
 	for _, word := range strings.SplitAfter(reply, " ") {
 		event("content_block_delta", map[string]any{"type": "content_block_delta", "index": 0, "delta": map[string]any{"type": "text_delta", "text": word}})

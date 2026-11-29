@@ -363,9 +363,12 @@ func configureQuota(ctx context.Context, cfg *config.Config, store registry.Stor
 	if err != nil {
 		return nil, err
 	}
-	actors, err := newConfiguredActorMembership(spec.Actors, time.Now())
-	if err != nil {
-		return nil, err
+	var actors api.QuotaActorResolver
+	if len(spec.Actors) > 0 {
+		actors, err = newConfiguredActorMembership(spec.Actors, time.Now())
+		if err != nil {
+			return nil, err
+		}
 	}
 	var options []api.QuotaHostOption
 	membershipResolver, err := configuredMembership(spec.MembershipAuthority, h, spec.Host.Tenants)

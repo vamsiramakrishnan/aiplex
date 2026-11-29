@@ -117,25 +117,30 @@ Prompt text stays off, as with any `--with-telemetry` target.
 
 ## `aiplex mcp serve`
 
-A stdio MCP server. Configure a client with the command `aiplex mcp serve`; the plugin and extension below do this for you. It uses the CLI's current context and token, so the tools see what you see.
+A stdio MCP server. Configure a client with the command `aiplex mcp serve` (for Codex: `codex mcp add aiplex -- aiplex mcp serve`; for Antigravity: `aiplex connect <access-point> --client antigravity --write`); the Claude Code plugin and Gemini CLI extension below do this for you. It uses the CLI's current context and token, so the tools see what you see.
 
 | Tool | Returns |
 | --- | --- |
 | `whoami` | Principal, email, provider, groups, roles, scopes |
-| `list_access_points` | The access points visible to the caller, with model, tool and skill counts |
+| `list_access_points` | The access points visible to the caller (uses the overview roll-up for operators and falls back to caller-visible access points on `403` for non-operators) |
 | `get_connect_config` | What `aiplex connect` prints, for an access point and client |
 | `list_models` | The models an access point offers, their protocols and the base URLs |
-| `usage_summary` | Totals of the caller's own usage, optionally grouped |
-| `usage_records` | A page (at most 100) of the caller's own records, with filters for status and error class |
+| `usage_summary` | Totals of the caller's own usage (including `cache_hit_ratio` and `uncached_input_tokens` when known), with filters (`tags`, `budget_id`, `plane`, `model_id`, `access_point_id`, `status`, `source`, `error_class`, `harness`, `since`, `until`, `merge_sources`, `feedback`) and optional `group_by` |
+| `usage_records` | A page (at most 100) of the caller's own records, with filters (`tags`, `trace_id`, `request_id`, `client_request_id`, `budget_id`, `plane`, `model_id`, `tool_name`, `access_point_id`, `status`, `source`, `error_class`, `harness`, `cost_basis`, `usage_bound`, `batch`, `hook_decision`, `since`, `until`; `since` defaults to 7d unless an exact correlation ID is given) |
+| `get_usage_record` | Full detail for one usage record by ID, including `budget_ids`, routing `attempts`, `hooks`, `tool_policy_rule`, `tags` and `feedback` |
+| `get_usage_config` | The deployment's usage settings, including `tag_keys_allowed` (for example `by_dag`, `by_branch`) |
+| `budget_status` | Spent, reserved, remaining and window for one budget ID (works for budget members and operators) |
+| `list_budgets` | Tenant budgets (operators; non-operators receive an actionable hint to call `budget_status` with the budget ID) |
 
-Every tool is annotated read-only (`readOnlyHint`), and there are no mutating tools. Usage queries are filtered to the caller's own principal. Unknown counts and costs stay unknown, as in the CLI. Tool errors carry the API's message with the token removed. Diagnostics go to stderr; stdout carries only protocol messages.
+Every tool is annotated read-only (`readOnlyHint`), and there are no mutating tools. Usage queries are filtered to the caller's own principal. Unknown counts, costs, `cache_hit_ratio` and `uncached_input_tokens` stay unknown, as in the CLI. Tool errors carry the API's message and next steps, and tokens are scrubbed from both `content` and `structuredContent`. Diagnostics go to stderr; stdout carries only protocol messages.
 
-Protocol: the server answers `server/discover` and requests that carry the per-request `_meta` of the 2026-07-28 revision, and answers the `initialize` handshake of 2025-11-25 and 2025-06-18, which current harnesses use. A request naming any other version gets the `UnsupportedProtocolVersion` error listing the supported ones. There is no tool for explaining a denial; `usage_records` with `status` `denied` and its `error_class` is the available evidence.
+Protocol: the server answers `server/discover` and requests that carry the per-request `_meta` of the 2026-07-28 revision, and answers the `initialize` handshake of 2025-11-25 and 2025-06-18, which current harnesses use. A request naming any other version gets the `UnsupportedProtocolVersion` error listing the supported ones. To investigate a denial, call `usage_records` with `status` `denied`, inspect the record with `get_usage_record` (`error_class`, `tool_policy_rule`, `budget_ids`), and check `budget_status` or `whoami`.
 
 ## Integrations
 
 - `integrations/claude-code/`: a Claude Code plugin with the skills `aiplex-onboard`, `aiplex-usage` and `aiplex-gcp-setup`, and an `.mcp.json` that launches `aiplex mcp serve`. Try it with `claude --plugin-dir ./integrations/claude-code`. A plugin cannot set the base URL or a credential (plugin settings carry only `agent` and `subagentStatusLine`), which is why `connect --write` exists.
 - `integrations/gemini-cli/`: a Gemini CLI extension (`gemini-extension.json` and a `GEMINI.md` context file). Link it with `gemini extensions link ./integrations/gemini-cli`.
+- Codex and Antigravity: register the stdio server with `codex mcp add aiplex -- aiplex mcp serve` (Codex) or `aiplex connect <access-point> --client antigravity --write` (Antigravity).
 - `AGENTS.md` at the repository root: harness-neutral instructions to onboard a machine and to work in the repository.
 
 A test walks the CLI's command tree and fails if any `aiplex` command or flag in these instruction files does not exist.

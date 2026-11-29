@@ -237,7 +237,7 @@ Budget draws on the Firestore store have been exercised against the Firestore em
 | Start the mock stack | What you can enforce |
 | --- | --- |
 | `aiplex dev --quota` | Request budgets across the seeded model, tool and agent bindings. |
-| `aiplex dev --quota-tariff` | Request budgets plus USD cost budgets. A request on `local-models` costs USD 0.001 and a call on `local-tools` costs USD 0.002. Other bindings are unpriced. |
+| `aiplex dev --quota-tariff` | Request budgets plus USD cost budgets. A request on any seeded mock model surface (`local-models`, `local-models-b`, `local-messages`, `local-responses`, `local-gemini`) costs USD 0.001, and a call on either seeded tool connection (`local-tools`, `local-tools-keyed`) costs USD 0.002. |
 
 Both modes use in-memory counters. The tariffs are fixtures for exercising admission and settlement. Real prices and token bounds come from the operator policy. Run the [budget examples](../examples/budgets/README.md) to exhaust a request allowance or share USD 0.003 across one model call and one tool call.
 

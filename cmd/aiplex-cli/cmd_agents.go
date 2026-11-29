@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"strings"
 
@@ -41,7 +40,7 @@ Examples:
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c := newClient()
 
-			agent, err := c.RegisterAgent(context.Background(), &aiplex.RegisterAgentRequest{
+			agent, err := c.RegisterAgent(cmd.Context(), &aiplex.RegisterAgentRequest{
 				ClientID:      args[0],
 				DisplayName:   displayName,
 				Description:   description,
@@ -53,8 +52,7 @@ Examples:
 				return fmt.Errorf("register agent: %w", err)
 			}
 
-			if output == "json" {
-				printJSON(agent)
+			if spStructured(cmd, agent) {
 				return nil
 			}
 
@@ -84,7 +82,7 @@ func deleteAgentCmd() *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c := newClient()
-			if err := c.DeleteAgent(context.Background(), args[0]); err != nil {
+			if err := c.DeleteAgent(cmd.Context(), args[0]); err != nil {
 				return fmt.Errorf("delete agent: %w", err)
 			}
 			fmt.Printf("Deleted agent: %s\n", args[0])
@@ -100,13 +98,12 @@ func grantScopesCmd() *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c := newClient()
-			perms, err := c.GetAgentPermissions(context.Background(), args[0])
+			perms, err := c.GetAgentPermissions(cmd.Context(), args[0])
 			if err != nil {
 				return fmt.Errorf("get permissions: %w", err)
 			}
 
-			if output == "json" {
-				printJSON(perms)
+			if spStructured(cmd, perms) {
 				return nil
 			}
 
@@ -139,13 +136,12 @@ func userScopesCmd() *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c := newClient()
-			us, err := c.GetUserScopes(context.Background(), args[0])
+			us, err := c.GetUserScopes(cmd.Context(), args[0])
 			if err != nil {
 				return fmt.Errorf("get user scopes: %w", err)
 			}
 
-			if output == "json" {
-				printJSON(us)
+			if spStructured(cmd, us) {
 				return nil
 			}
 
@@ -176,16 +172,15 @@ through an access point needs both of:
 
 The 403 a caller gets without them names the missing grants. Find the
 principal ID with: aiplex whoami (as that caller), or aiplex dev token --user NAME.`,
-		Args:  cobra.ExactArgs(1),
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c := newClient()
-			us, err := c.SetUserScopes(context.Background(), args[0], scopes)
+			us, err := c.SetUserScopes(cmd.Context(), args[0], scopes)
 			if err != nil {
 				return fmt.Errorf("set user scopes: %w", err)
 			}
 
-			if output == "json" {
-				printJSON(us)
+			if spStructured(cmd, us) {
 				return nil
 			}
 

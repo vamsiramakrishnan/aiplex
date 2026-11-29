@@ -29,7 +29,11 @@ This writes the Terraform variables and a CLI context. It prints the exact next 
 
 ## 4. Check permissions before applying
 
-If your `aiplex` has a permission preflight under `platform` (look at `aiplex platform --help` for a `preflight` command), run it first; it lists missing permissions and the narrowest role that grants each. If it is not there, this version has no preflight, and `apply` will fail on the first missing permission instead.
+```bash
+aiplex platform preflight
+```
+
+`aiplex platform preflight` checks every required GCP permission before Terraform runs and names the narrowest role that grants each missing permission. Fix any gaps before applying.
 
 ## 5. Deploy, with the user's approval
 

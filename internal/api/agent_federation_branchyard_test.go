@@ -1,8 +1,10 @@
 package api
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -11,7 +13,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vamsiramakrishnan/aiplex/internal/auth"
 	"github.com/vamsiramakrishnan/aiplex/pkg/agentfederation"
+	"github.com/vamsiramakrishnan/aiplex/pkg/endpointpolicy"
+	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
+	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 )
 
 // branchyardKeys is a stand-in Branchyard server: an Ed25519 key published at
@@ -85,7 +91,7 @@ func branchyardBindingAndDryRun(t *testing.T, pinned bool) {
 		Subject        string            `json:"subject"`
 		RequiredClaims map[string]string `json:"required_claims"`
 	}
-	if json.Unmarshal(w.Body.Bytes(), &saved) != nil || saved.Issuer != server || saved.JWKSURL != server+"/.well-known/jwks.json" || saved.Audience != "https://aiplex.test" || saved.SubjectClaim != "sub" || saved.Subject != "branchyard:acme" || len(saved.RequiredClaims) != 1 || saved.RequiredClaims["by_purpose"] != "aiplex" {
+	if json.Unmarshal(w.Body.Bytes(), &saved) != nil || saved.Issuer != server || saved.JWKSURL != server+"/.well-known/jwks.json" || saved.Audience != "https://aiplex.test" || saved.SubjectClaim != "sub" || saved.Subject != "branchyard:acme" || len(saved.RequiredClaims) != 2 || saved.RequiredClaims["by_purpose"] != "aiplex" || saved.RequiredClaims["by_tenant"] != "acme" {
 		t.Fatalf("saved binding: %s", w.Body)
 	}
 
@@ -107,6 +113,8 @@ func branchyardBindingAndDryRun(t *testing.T, pinned bool) {
 		{"missing by_purpose", "EdDSA", claims(func(c map[string]any) { delete(c, "by_purpose") }), agentfederation.CheckRequiredClaims},
 		{"by_purpose a number", "EdDSA", claims(func(c map[string]any) { c["by_purpose"] = 7 }), agentfederation.CheckRequiredClaims},
 		{"by_purpose an array", "EdDSA", claims(func(c map[string]any) { c["by_purpose"] = []string{"aiplex"} }), agentfederation.CheckRequiredClaims},
+		{"wrong by_tenant", "EdDSA", claims(func(c map[string]any) { c["by_tenant"] = "other-tenant" }), agentfederation.CheckRequiredClaims},
+		{"missing by_tenant", "EdDSA", claims(func(c map[string]any) { delete(c, "by_tenant") }), agentfederation.CheckRequiredClaims},
 		{"wrong aud", "EdDSA", claims(func(c map[string]any) { c["aud"] = "https://elsewhere.test" }), agentfederation.CheckAudience},
 		{"wrong sub", "EdDSA", claims(func(c map[string]any) { c["sub"] = "branchyard:globex" }), agentfederation.CheckSubject},
 		{"expired", "EdDSA", claims(func(c map[string]any) { c["exp"] = time.Now().Add(-time.Minute).Unix() }), agentfederation.CheckLifetime},
@@ -151,3 +159,121 @@ func branchyardBindingAndDryRun(t *testing.T, pinned bool) {
 		}
 	}
 }
+
+func TestBranchyardFederatedLongBranchAndOmittedClaimsBlockHeaderSpoofing(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jwksSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"keys": []map[string]string{{
+			"kty": "OKP", "crv": "Ed25519", "kid": "by-1", "use": "sig", "alg": "EdDSA",
+			"x": base64.RawURLEncoding.EncodeToString(pub),
+		}}})
+	}))
+	t.Cleanup(jwksSrv.Close)
+
+	now := time.Now().UTC().Truncate(time.Second)
+	store := agentfederation.NewStore(resources.NewMemoryStore())
+	binding, err := agentfederation.NewBinding("by-agent", "by", agentfederation.BindingRequest{
+		Preset: agentfederation.PresetBranchyard,
+		Inputs: map[string]string{"server": jwksSrv.URL, "tenant": "acme", "audience": "https://aiplex.test"},
+	}, "https://aiplex.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Put(context.Background(), "tenant-a", binding, 0); err != nil {
+		t.Fatal(err)
+	}
+	roots := jwksSrv.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs
+	engine := &agentfederation.Engine{
+		Keys: auth.NewJWKSKeyResolver(endpointpolicy.Config{AllowLoopback: true, TLSConfig: &tls.Config{RootCAs: roots}}),
+		Agents: func(_ context.Context, id string) (agentfederation.Agent, error) {
+			return agentfederation.Agent{ClientID: id, Active: true, ActorSubject: "spiffe://aiplex.test/sa/by-agent"}, nil
+		},
+		Now: func() time.Time { return now },
+	}
+	validator := auth.NewWIFValidator(nil, auth.WIFConfig{}).WithFederation(&auth.AgentFederation{
+		Tenant:   "tenant-a",
+		Bindings: store,
+		Engine:   engine,
+	})
+	policy, err := NewTagPolicy([]string{"by_branch", "by_turn", "by_tenant", "by_harness"}, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ledgerStore := usageledger.NewMemoryStore()
+	recorder := usageledger.NewRecorder(ledgerStore)
+	ch := &ConnectedHandler{Ledger: recorder, Tags: policy}
+
+	// (i) >64B JWT by_branch + spoofed header: deterministic shortened verified by_branch wins.
+	longBranch := "org/monorepo/feature/" + strings.Repeat("segment-", 7) + "end"
+	if len(longBranch) <= usageledger.MaxTagValueLength {
+		t.Fatalf("test setup error: longBranch len=%d", len(longBranch))
+	}
+	tokLong := edToken(t, priv, "EdDSA", map[string]any{
+		"iss": jwksSrv.URL, "aud": "https://aiplex.test", "sub": "branchyard:acme",
+		"iat": now.Add(-time.Minute).Unix(), "exp": now.Add(5 * time.Minute).Unix(),
+		"by_purpose": "aiplex", "by_tenant": "acme", "by_branch": longBranch, "by_turn": "turn-verified",
+	})
+	reqLong := httptest.NewRequest("POST", "/api/v1/a2a/connections/agent-1/invoke", nil)
+	reqLong.Header.Set("Authorization", "Bearer "+tokLong)
+	reqLong.Header.Set(TagsHeader, "by_branch=spoofed,by_turn=999,by_tenant=evil,by_harness=claude-code")
+	idLong, err := validator.ExtractIdentity(reqLong)
+	if err != nil {
+		t.Fatalf("ExtractIdentity (long): %v", err)
+	}
+	reqLong = reqLong.WithContext(context.WithValue(reqLong.Context(), keyWIFIdentity, idLong))
+	_, _, capLong := ch.beginUsage(httptest.NewRecorder(), reqLong, "tenant-a", usageledger.PlaneA2A, "agent-1")
+	capLong.finish()
+
+	// (ii) JWT omitting by_branch & by_turn + spoofed header: spoofed values dropped, never written to ledger.
+	tokOmitted := edToken(t, priv, "EdDSA", map[string]any{
+		"iss": jwksSrv.URL, "aud": "https://aiplex.test", "sub": "branchyard:acme",
+		"iat": now.Add(-time.Minute).Unix(), "exp": now.Add(5 * time.Minute).Unix(),
+		"by_purpose": "aiplex", "by_tenant": "acme",
+	})
+	reqOmitted := httptest.NewRequest("POST", "/api/v1/a2a/connections/agent-1/invoke", nil)
+	reqOmitted.Header.Set("Authorization", "Bearer "+tokOmitted)
+	reqOmitted.Header.Set(TagsHeader, "by_branch=spoofed,by_turn=999,by_tenant=evil,by_harness=codex")
+	idOmitted, err := validator.ExtractIdentity(reqOmitted)
+	if err != nil {
+		t.Fatalf("ExtractIdentity (omitted): %v", err)
+	}
+	reqOmitted = reqOmitted.WithContext(context.WithValue(reqOmitted.Context(), keyWIFIdentity, idOmitted))
+	_, _, capOmitted := ch.beginUsage(httptest.NewRecorder(), reqOmitted, "tenant-a", usageledger.PlaneA2A, "agent-1")
+	capOmitted.finish()
+
+	recorder.Flush()
+	page, err := ledgerStore.List(context.Background(), "tenant-a", usageledger.Query{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Records) != 2 {
+		t.Fatalf("expected 2 ledger records, got %d", len(page.Records))
+	}
+	byHarness := map[string]map[string]string{}
+	for _, rec := range page.Records {
+		byHarness[rec.Tags["by_harness"]] = rec.Tags
+	}
+
+	gotLong := byHarness["claude-code"]
+	if gotLong["by_branch"] == "" || gotLong["by_branch"] == "spoofed" || len(gotLong["by_branch"]) != 64 || !strings.HasPrefix(gotLong["by_branch"], longBranch[:55]+"-") {
+		t.Fatalf("long branch spoofing check failed: %+v", gotLong)
+	}
+	if gotLong["by_turn"] != "turn-verified" || gotLong["by_tenant"] != "acme" {
+		t.Fatalf("verified turn/tenant overwritten: %+v", gotLong)
+	}
+
+	gotOmitted := byHarness["codex"]
+	if _, exists := gotOmitted["by_branch"]; exists {
+		t.Fatalf("spoofed by_branch leaked into ledger when omitted from JWT: %+v", gotOmitted)
+	}
+	if _, exists := gotOmitted["by_turn"]; exists {
+		t.Fatalf("spoofed by_turn leaked into ledger when omitted from JWT: %+v", gotOmitted)
+	}
+	if gotOmitted["by_tenant"] != "acme" {
+		t.Fatalf("expected verified by_tenant=acme, got %+v", gotOmitted)
+	}
+}
+

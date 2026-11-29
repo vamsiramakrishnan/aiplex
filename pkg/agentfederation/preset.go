@@ -615,7 +615,7 @@ func presetList() []Preset {
 			Notes: []string{
 				"Branchyard is a separate product that runs coding agents on git branches. Its server's model gateway mints a token for each turn (one agent step): a compact JWS (alg EdDSA, an Ed25519 key published as kty OKP) with iss the server, aud the backend's audience, sub branchyard:<Branchyard tenant>, by_purpose aiplex, and by_tenant, by_branch and by_turn naming the turn.",
 				"A token must carry a numeric iat, and exp may be at most one hour (3600 seconds) after it, as the contract says Branchyard mints them; a longer-lived token is refused at the lifetime check.",
-				"Set the Branchyard backend's audience to this binding's audience. AIPlex checks iss, aud, sub, iat, exp and by_purpose exactly; by_branch and by_turn are not checked.",
+				"Set the Branchyard backend's audience to this binding's audience. AIPlex checks iss, aud, sub, iat, exp, by_purpose and by_tenant exactly; verified by_branch, by_turn and by_tenant claims are preserved as trusted tags.",
 				"The gateway authorizer aiplex-authz verifies RS256 only, so this token works on the managed access point path (/ap/{id}/...) and not on the gateway path.",
 				"A Branchyard that runs on one machine without a server (issuer branchyard:local:<id>, keys in a file) cannot be federated; give its backend an AIPlex token instead.",
 				"Run against a real Branchyard server on 14 November 2026, on loopback over plain http (docs/branchyard.md has the record); not validated with an https issuer, a Cloud KMS signing key or a deployed AIPlex.",
@@ -631,7 +631,7 @@ func presetList() []Preset {
 				if !ValidBranchyardTenant(tenant) {
 					return Trust{}, fmt.Errorf("tenant must be 1 to 128 of A-Z a-z 0-9 . _ @ + -")
 				}
-				return Trust{Issuer: server, JWKSURL: server + "/.well-known/jwks.json", SubjectClaim: "sub", Subject: "branchyard:" + tenant, RequiredClaims: map[string]string{"by_purpose": "aiplex"}}, nil
+				return Trust{Issuer: server, JWKSURL: server + "/.well-known/jwks.json", SubjectClaim: "sub", Subject: "branchyard:" + tenant, RequiredClaims: map[string]string{"by_purpose": "aiplex", "by_tenant": tenant}}, nil
 			},
 		},
 	}

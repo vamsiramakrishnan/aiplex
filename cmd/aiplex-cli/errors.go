@@ -173,24 +173,43 @@ func explain(cmd *cobra.Command, args []string, err error) *cliError {
 			"Nothing was sent to the redirect target.",
 		}}
 	}
+	if apiErr.Code == "QUOTAPLEX_REQUIRED" {
+		hints := []string{}
+		if local {
+			hints = append(hints, "Start local dev with QuotaPlex enabled: aiplex dev --quota-tariff  (or --quota for request counts)")
+		} else {
+			hints = append(hints, "Enable the quotaplex module in AIPLEX_MODULES on the API server.")
+		}
+		code := exitError
+		if apiErr.StatusCode == 409 || apiErr.StatusCode == 412 || apiErr.StatusCode == 428 {
+			code = exitConflict
+		}
+		return &cliError{msg: what(apiErr.Message), hints: hints, code: code, err: err}
+	}
 	switch apiErr.StatusCode {
 	case 401:
 		return explainUnauthenticated(t, local, apiErr, what)
 	case 403:
-		return explainForbidden(apiErr, what)
+		return explainForbidden(apiErr, local, what)
 	case 404:
 		return explainNotFound(cmd, args, apiErr, local, what)
 	case 409, 412, 428:
-		hints := []string{"Nothing was changed."}
-		if get := siblingCommand(cmd, "get"); get != "" && len(args) > 0 {
-			hints = append(hints, "See the current version with: "+get+" "+args[0])
+		switch apiErr.Code {
+		case "BUDGET_HAS_CHILDREN":
+			return &cliError{
+				msg:   what(apiErr.Message),
+				hints: []string{"Delete or reparent child budgets first; inspect the tree with: aiplex budgets list"},
+				code:  exitConflict,
+				err:   err,
+			}
+		case "REVISION_CONFLICT", "REVISION_REQUIRED", "ALREADY_EXISTS":
+			return explainRevisionConflict(cmd, args, apiErr, what)
+		default:
+			if apiErr.StatusCode == 412 || apiErr.StatusCode == 428 {
+				return explainRevisionConflict(cmd, args, apiErr, what)
+			}
+			return &cliError{msg: what(apiErr.Message), hints: []string{"Nothing was changed."}, code: exitConflict, err: err}
 		}
-		hints = append(hints, "Run the command again to apply your change on top of the latest revision.")
-		m := "it was changed by someone else since it was read, or it already exists"
-		if apiErr.Code == "REVISION_REQUIRED" {
-			m = "the server needs the current revision for this change"
-		}
-		return &cliError{msg: what(m), hints: hints, code: exitConflict, err: err}
 	case 400, 422:
 		hints := []string{}
 		if f := apiErr.Field(); f != "" {
@@ -212,7 +231,22 @@ func explain(cmd *cobra.Command, args []string, err error) *cliError {
 		}
 		return &cliError{msg: what(apiErr.Message), hints: hints, code: exitUsage, err: err}
 	case 429:
-		return &cliError{msg: what("rate limited: " + apiErr.Message), hints: []string{"Wait a moment and try again."}, code: exitError, err: err}
+		if apiErr.Code == "QUOTA_BUDGET_EXHAUSTED" {
+			return &cliError{
+				msg: what("budget exhausted: " + apiErr.Message),
+				hints: []string{
+					"Inspect budget spend, remaining balance, and window reset with: aiplex budgets status <id>",
+					"See spend by budget with: aiplex usage summary --by budget",
+				},
+				code: exitError,
+				err:  err,
+			}
+		}
+		hints := []string{"Wait a moment and try again."}
+		if apiErr.RetryAfter > 0 {
+			hints = []string{fmt.Sprintf("Retry after %s.", apiErr.RetryAfter.Round(time.Second))}
+		}
+		return &cliError{msg: what("rate limited: " + apiErr.Message), hints: hints, code: exitError, err: err}
 	}
 	if apiErr.StatusCode >= 500 {
 		hints := []string{}
@@ -222,13 +256,24 @@ func explain(cmd *cobra.Command, args []string, err error) *cliError {
 		if apiErr.TraceID != "" {
 			hints = append(hints, "Trace ID: "+apiErr.TraceID)
 		}
-		if apiErr.Code == "AGENT_CREDENTIAL_REJECTED" {
+		switch apiErr.Code {
+		case "AGENT_CREDENTIAL_REJECTED":
 			// The runtime refused the gateway's credential for the connection,
 			// not the caller's token.
 			hints = append(hints, "Your token was accepted; the agent runtime refused the credential the API holds for this connection. Check its identity profile with: aiplex a2a connections get <id>")
 			if local {
 				hints = append(hints, "With aiplex dev, that credential is the mock agent's token in the API's environment; restart aiplex dev to get a matching pair.")
 			}
+		case "QUOTA_MEMBERSHIP_UNAVAILABLE", "QUOTA_ACTOR_MEMBERSHIP_UNAVAILABLE":
+			hints = append(hints,
+				"QuotaPlex failed closed because authoritative group or actor membership could not be verified for this token.",
+				"Inspect your verified identity and groups with: aiplex whoami --server",
+			)
+		case "QUOTA_BUDGETS_UNAVAILABLE":
+			hints = append(hints,
+				"QuotaPlex failed closed because budget evaluation or the quota store is unavailable.",
+				"Check the API health and quota status with: aiplex health",
+			)
 		}
 		if local {
 			if p, e := devLogPath(); e == nil {
@@ -242,6 +287,19 @@ func explain(cmd *cobra.Command, args []string, err error) *cliError {
 		return &cliError{msg: what(m), hints: hints, code: exitError, err: err}
 	}
 	return &cliError{msg: what(apiErr.Message), code: exitError, err: err}
+}
+
+func explainRevisionConflict(cmd *cobra.Command, args []string, apiErr *aiplex.Error, what func(string) string) *cliError {
+	hints := []string{"Nothing was changed."}
+	if get := siblingCommand(cmd, "get"); get != "" && len(args) > 0 {
+		hints = append(hints, "See the current version with: "+get+" "+args[0])
+	}
+	hints = append(hints, "Run the command again to apply your change on top of the latest revision.")
+	m := "it was changed by someone else since it was read, or it already exists"
+	if apiErr.Code == "REVISION_REQUIRED" {
+		m = "the server needs the current revision for this change"
+	}
+	return &cliError{msg: what(m), hints: hints, code: exitConflict, err: apiErr}
 }
 
 func usageHints(cmd *cobra.Command) []string {
@@ -302,7 +360,37 @@ func explainUnauthenticated(t target, local bool, apiErr *aiplex.Error, what fun
 
 var requiredRolesRe = regexp.MustCompile(`required one of: ([a-z, ]+)`)
 
-func explainForbidden(apiErr *aiplex.Error, what func(string) string) *cliError {
+func explainForbidden(apiErr *aiplex.Error, local bool, what func(string) string) *cliError {
+	switch apiErr.Code {
+	case "QUOTA_BUDGET_COST_UNKNOWN":
+		hints := []string{
+			"The cost budget refused this call because no price book entry covers this model or tool (on_unknown_cost is deny).",
+		}
+		if local {
+			hints = append(hints, "Start local dev with mock USD tariffs: aiplex dev --quota-tariff")
+		} else {
+			hints = append(hints, "Configure prices in the quota policy, or set `--on-unknown-cost allow_and_flag` on the budget.")
+		}
+		return &cliError{msg: what("cost unknown for budget: " + apiErr.Message), hints: hints, code: exitAuth, err: apiErr}
+	case "QUOTA_BUDGET_UNSUPPORTED_OPERATION":
+		return &cliError{
+			msg: what("budget does not support this operation: " + apiErr.Message),
+			hints: []string{
+				"Check budget unit and options (such as --include-tool-calls) with: aiplex budgets list",
+			},
+			code: exitAuth,
+			err:  apiErr,
+		}
+	case "QUOTA_BUDGET_TOO_MANY":
+		return &cliError{
+			msg: what("too many budgets matched this request: " + apiErr.Message),
+			hints: []string{
+				"Simplify overlapping budgets or tree depth; inspect budgets with: aiplex budgets list",
+			},
+			code: exitAuth,
+			err:  apiErr,
+		}
+	}
 	msg := "permission denied"
 	if m := requiredRolesRe.FindStringSubmatch(apiErr.Message); m != nil {
 		roles := strings.Split(strings.ReplaceAll(m[1], " ", ""), ",")

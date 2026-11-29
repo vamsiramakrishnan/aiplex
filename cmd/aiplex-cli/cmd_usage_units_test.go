@@ -76,8 +76,8 @@ func TestUsageRecordsTableShowsUnitsAndModalitiesWithoutMixingWithTokens(t *test
 		t.Errorf("image count with size/quality: %q", image)
 	}
 	// The image record reported no tokens and no modality: unknown, not 0 and not listed.
-	if strings.Contains(image, " 0 ") || strings.Count(image, "unknown") != 4 {
-		t.Errorf("unreported counters must be unknown (in, out, cache-w, cost): %q", image)
+	if strings.Contains(image, " 0 ") || strings.Count(image, "unknown") != 5 {
+		t.Errorf("unreported counters must be unknown (in, out, cache-r, cache-w, cost): %q", image)
 	}
 	if !strings.Contains(shed, "denied (capacity_shed)") {
 		t.Errorf("capacity shed reason: %q", shed)

@@ -182,8 +182,11 @@ func commandLines(md string) []commandLine {
 				if i := strings.IndexAny(rest, "|;&)`#"); i >= 0 {
 					rest = rest[:i]
 				}
-				// `aiplex = "AIPLEX_TOKEN"` in a TOML example is a key, not an invocation.
-				if toks := shellFields(rest); len(toks) > 1 && toks[1] != "=" {
+				// `aiplex = "AIPLEX_TOKEN"` in a TOML example is a key, and
+				// `codex mcp add aiplex -- aiplex mcp serve` uses `aiplex` as a
+				// server name before `--` (the following `aiplex mcp serve` is
+				// still extracted and checked).
+				if toks := shellFields(rest); len(toks) > 1 && toks[1] != "=" && toks[1] != "--" {
 					out = append(out, commandLine{text: strings.TrimSpace(rest), tokens: toks})
 				}
 				next := aiplexAt.FindStringIndex(seg[start+6:])

@@ -97,7 +97,7 @@ func (c *Client) DeleteHookPolicy(ctx context.Context, id string, revision uint6
 		return err
 	}
 	if revision == 0 {
-		return fmt.Errorf("aiplex: positive expected revision required")
+		return inputErr("positive expected revision required")
 	}
 	return c.doWithHeaders(ctx, http.MethodDelete, hookPoliciesPath+url.PathEscape(id), nil, nil, map[string]string{"If-Match": strconv.FormatUint(revision, 10)})
 }

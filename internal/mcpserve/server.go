@@ -137,8 +137,11 @@ func (s *Server) serverInfo() map[string]any {
 	return map[string]any{"name": "aiplex", "title": "AIPlex", "version": s.Version}
 }
 
-const instructions = "Read-only view of AIPlex for the signed-in caller: who you are, which access points you can use, " +
-	"their models and client configuration, and your own usage. Nothing here changes AIPlex."
+const instructions = "Read-only view of AIPlex for the signed-in caller: identity, visible access points, " +
+	"models, client config, budgets, and your own usage. Nothing here changes AIPlex. " +
+	"A missing token count, cost, cache_hit_ratio, or uncached_input_tokens is unknown, never zero — report it as unknown. " +
+	"Never ask for or print bearer tokens or secrets. " +
+	"Diagnostic flow: call whoami to check identity/roles/scopes -> usage_records or get_usage_record to inspect failures, error_class, budget_ids, tool_policy_rule, and tags (e.g. by_dag, by_branch) -> budget_status to check remaining allowance."
 
 // requestVersion returns the modern per-request protocol version, if any.
 func requestVersion(params json.RawMessage) string {
@@ -214,21 +217,85 @@ func (s *Server) dispatch(ctx context.Context, req *request) (any, *rpcError) {
 		value, err := tool.run(ctx, s, p.Arguments)
 		if err != nil {
 			return wrap(map[string]any{
-				"content": []any{map[string]any{"type": "text", "text": s.scrub(err.Error())}},
+				"content": []any{map[string]any{"type": "text", "text": s.scrub(formatToolError(err))}},
 				"isError": true,
 			}), nil
 		}
-		text, merr := json.MarshalIndent(value, "", "  ")
+		structured, text, merr := s.encodeScrubbedResult(value)
 		if merr != nil {
 			return nil, &rpcError{Code: codeInternal, Message: "could not encode the result"}
 		}
 		return wrap(map[string]any{
-			"content":           []any{map[string]any{"type": "text", "text": s.scrub(string(text))}},
-			"structuredContent": value,
+			"content":           []any{map[string]any{"type": "text", "text": text}},
+			"structuredContent": structured,
 			"isError":           false,
 		}), nil
 	}
 	return nil, &rpcError{Code: codeMethodNotFound, Message: "Method not found: " + req.Method}
+}
+
+// formatToolError attaches concise, actionable recovery hints to API and
+// transport errors without ever including secrets.
+func formatToolError(err error) string {
+	msg := err.Error()
+	hint := ""
+	switch {
+	case aiplex.IsUnauthorized(err):
+		hint = "Sign in with `aiplex login` (or for a local stack, `eval \"$(aiplex dev env)\"`)."
+	case aiplex.IsBudgetCostUnknown(err):
+		hint = "Cost could not be determined for this budget; start local dev with `aiplex dev --quota-tariff` or ask an operator to configure prices."
+	case aiplex.IsForbidden(err):
+		hint = "Call `whoami` to inspect your roles and scopes; this action may require an operator role or additional grant."
+	case aiplex.IsBudgetExhausted(err):
+		hint = "Call `budget_status` (or `usage_summary` grouped by `budget`) to inspect spend, remaining balance, and window reset."
+	case aiplex.IsMembershipUnavailable(err):
+		hint = "QuotaPlex failed closed because authoritative group or actor membership could not be verified; call `whoami` to inspect your identity."
+	case strings.Contains(msg, "connection refused") || strings.Contains(msg, "no such host"):
+		hint = "Verify AIPLEX_URL is reachable, or start a local stack with `aiplex dev --detach`."
+	}
+	if hint != "" && !strings.Contains(msg, hint) {
+		return msg + "\nHint: " + hint
+	}
+	return msg
+}
+
+func (s *Server) encodeScrubbedResult(value any) (any, string, error) {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return nil, "", err
+	}
+	var generic any
+	if err := json.Unmarshal(raw, &generic); err != nil {
+		return nil, "", err
+	}
+	scrubbed := s.scrubValue(generic)
+	pretty, err := json.MarshalIndent(scrubbed, "", "  ")
+	if err != nil {
+		return nil, "", err
+	}
+	return scrubbed, string(pretty), nil
+}
+
+func (s *Server) scrubValue(v any) any {
+	if len(s.Secrets) == 0 {
+		return v
+	}
+	switch x := v.(type) {
+	case string:
+		return s.scrub(x)
+	case []any:
+		for i := range x {
+			x[i] = s.scrubValue(x[i])
+		}
+		return x
+	case map[string]any:
+		for k, val := range x {
+			x[k] = s.scrubValue(val)
+		}
+		return x
+	default:
+		return v
+	}
 }
 
 // scrub removes secret values from text bound for the client.

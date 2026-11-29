@@ -1,6 +1,6 @@
 ---
 name: aiplex-onboard
-description: Point this machine's coding agent (Claude Code, Codex or Gemini CLI) at an AIPlex access point. Use when the user wants to start using AIPlex, connect a harness to it, or check that a connection works.
+description: Point this machine's coding agent (Claude Code, Codex, Gemini CLI, Antigravity) or Branchyard gateway at an AIPlex access point. Use when the user wants to start using AIPlex, connect a harness to it, or check that a connection works.
 ---
 
 # Onboard a coding agent to AIPlex
@@ -19,7 +19,7 @@ If `aiplex` is not found, tell the user to install it from the repository README
 
 Ask which they want:
 
-- **Local, no cloud account.** Start the local stack in the background and load its environment:
+- **Local, no cloud account.** Start the local stack in the background and load its environment (add `--quota-tariff` if the user wants shared USD cost budgets across all seeded mock models and tools):
 
 ```bash
 aiplex dev --detach
@@ -27,7 +27,7 @@ aiplex dev status
 eval "$(aiplex dev env)"
 ```
 
-  The local access point is `local`. Its models are mock models; it needs no key.
+  The local access point is `local`. Its models are mock models; it needs no key, and `AIPLEX_TAG_KEYS_ALLOWED` defaults to `by_branch,by_turn,by_harness,by_dag,sj_run` when unset.
 
 - **A remote AIPlex.** Ask for its URL and the access point ID. Then:
 
@@ -53,7 +53,7 @@ aiplex whoami
 aiplex connect local --client claude-code --write --dry-run
 ```
 
-Clients: `claude-code`, `codex`, `gemini-cli` and `antigravity`. For Antigravity, `--write` writes only its MCP server list; its model settings are print-only (`aiplex connect local --client antigravity`).
+Clients: `claude-code`, `codex`, `gemini-cli`, `antigravity` and `branchyard`. For `antigravity`, `--write` writes only its MCP server list (`aiplex mcp serve`); its model settings are print-only (`aiplex connect local --client antigravity`). For `branchyard`, `--write` merges `[models.backends]` and `[[models.routes]]` into `./branchyard.toml` (or `--file PATH`).
 
 If the diff looks right, ask the user, then run it with `--yes` only after they agree:
 
@@ -61,7 +61,7 @@ If the diff looks right, ask the user, then run it with `--yes` only after they 
 aiplex connect local --client claude-code --write --yes
 ```
 
-Options worth knowing: `--scope project` (claude-code, gemini-cli: write the project's files instead of the home directory), `--model <id>` to pick a model, `--token-helper` so the client runs `aiplex --context NAME auth print-token` for the context in effect instead of reading an environment variable (it needs a stored token from `aiplex login`; it is refused when credentials come only from the environment), and `--with-telemetry <otlp-endpoint>` to turn on the client's own OpenTelemetry export (prompt logging is never enabled). `--with-telemetry aiplex` sends the usage events to this deployment's own receiver, which records them as reported usage.
+Options worth knowing: `--scope project` (claude-code, gemini-cli, antigravity: write the project's files instead of the home directory), `--model <id>` to pick a model, `--token-helper` so the client runs `aiplex --context NAME auth print-token` for the context in effect instead of reading an environment variable (it needs a stored token from `aiplex login`; it is refused when credentials come only from the environment), and `--with-telemetry <otlp-endpoint>` to turn on the client's own OpenTelemetry export (prompt logging is never enabled). `--with-telemetry aiplex` sends the usage events to this deployment's own receiver, which records them as reported usage.
 
 The command ends with "Still to do by hand". Those are shell environment variables a config file cannot hold, usually the access token. Tell the user exactly what it printed; for Claude Code that is `export ANTHROPIC_AUTH_TOKEN="$AIPLEX_TOKEN"` in the shell that starts `claude`. A plugin cannot set the base URL or the token itself, which is why this step edits the settings file.
 
@@ -69,7 +69,13 @@ To undo: `aiplex connect --undo --client claude-code`.
 
 ## 4. Verify with one request
 
-Use the access point directly, so a failure is about AIPlex and not about the harness:
+For the local mock stack, run:
+
+```bash
+aiplex dev try
+```
+
+Or call the access point directly, so a failure is about AIPlex and not about the harness:
 
 ```bash
 curl -s "$AIPLEX_URL/ap/local/v1/chat/completions" -H "Authorization: Bearer $AIPLEX_TOKEN" -H "Content-Type: application/json" -d '{"model":"mock-gpt","messages":[{"role":"user","content":"Hello"}]}'
@@ -77,10 +83,11 @@ curl -s "$AIPLEX_URL/ap/local/v1/chat/completions" -H "Authorization: Bearer $AI
 
 For a remote access point, read the base URL from `aiplex connect <access-point>` and use a model it lists. Then ask the user to restart the harness so it reads the new settings.
 
-## 5. Show the usage
+## 5. Show the usage and allowed tags
 
 ```bash
 aiplex usage records --since 1h
+aiplex usage config
 ```
 
-The request from step 4 should be there, with who made it and what it cost. A missing cost means unknown (no price is set for that model), not free. For deeper questions use the `aiplex-usage` skill.
+The request from step 4 should be there, with who made it and what it cost. A missing cost, token count or cache hit ratio means **unknown** (no price or counter reported), never zero. For deeper questions use the `aiplex-usage` skill.

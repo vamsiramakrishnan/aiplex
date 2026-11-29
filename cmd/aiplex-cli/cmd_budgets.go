@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"regexp"
@@ -152,10 +153,23 @@ func budgetsGetCmd() *cobra.Command {
 			}
 			fmt.Fprintf(out, "  Alerts:   %s %%\n", intsText(s.EffectiveThresholds()))
 			if st, err := c.GetBudgetStatus(cmd.Context(), args[0]); err == nil {
+				unit := st.Unit
+				if st.Currency != "" {
+					unit = st.Currency
+				}
 				fmt.Fprintf(out, "\nThis window (%s to %s)\n", st.Window.Start.UTC().Format("2006-01-02 15:04Z"), st.Window.End.UTC().Format("2006-01-02 15:04Z"))
-				fmt.Fprintf(out, "  Spent %s, reserved %s, remaining %s of %s\n", st.Spent, st.Reserved, st.Remaining, st.Limit)
+				fmt.Fprintf(out, "  Spent %s, reserved %s, remaining %s of %s %s\n", st.Spent, st.Reserved, st.Remaining, st.Limit, unit)
 			} else {
-				fmt.Fprintf(out, "\nCounters are unavailable (%v).\n", err)
+				reason := err.Error()
+				var apiErr *aiplex.Error
+				if errors.As(err, &apiErr) {
+					if apiErr.Message != "" {
+						reason = apiErr.Message
+					} else if apiErr.Code != "" {
+						reason = apiErr.Code
+					}
+				}
+				fmt.Fprintf(out, "\nCounters are unavailable: %s\n", reason)
 			}
 			fmt.Fprintf(out, "Next: aiplex budgets status %s    aiplex budgets preview --access-point <id>\n", r.ID)
 			return nil
@@ -634,16 +648,22 @@ func renderBudgetStatus(out io.Writer, st *aiplex.BudgetStatus) {
 			if s.Display != "" {
 				who = s.Display
 			}
-			cost := "-"
+			cost := "—"
 			if len(s.Cost) > 0 {
 				parts := []string{}
 				for _, c := range s.Cost {
 					parts = append(parts, aiplex.FormatCostTotal(c))
 				}
 				cost = strings.Join(parts, "; ")
-			}
-			if s.UnknownCostRecords > 0 {
-				cost += fmt.Sprintf(" +%d unknown", s.UnknownCostRecords)
+				if s.UnknownCostRecords > 0 {
+					cost += fmt.Sprintf(" (+%d unknown)", s.UnknownCostRecords)
+				}
+			} else if s.UnknownCostRecords > 0 {
+				noun := "records"
+				if s.UnknownCostRecords == 1 {
+					noun = "record"
+				}
+				cost = fmt.Sprintf("unknown (%d %s)", s.UnknownCostRecords, noun)
 			}
 			rows = append(rows, []string{who, strconv.FormatInt(s.Requests, 10), cost})
 		}

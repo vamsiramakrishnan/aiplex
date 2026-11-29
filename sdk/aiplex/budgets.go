@@ -2,7 +2,6 @@ package aiplex
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -80,7 +79,7 @@ func (c *Client) DeleteBudget(ctx context.Context, id string, expectedRevision u
 		return err
 	}
 	if expectedRevision == 0 {
-		return fmt.Errorf("aiplex: positive expected revision required")
+		return inputErr("positive expected revision required")
 	}
 	return c.doWithHeaders(ctx, http.MethodDelete, path, nil, nil, map[string]string{"If-Match": strconv.FormatUint(expectedRevision, 10)})
 }

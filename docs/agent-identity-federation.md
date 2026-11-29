@@ -88,7 +88,7 @@ server's default audience. That default is `AIPLEX_AGENT_FEDERATION_AUDIENCE`, o
 | `github-actions` | `https://token.actions.githubusercontent.com` | `repo:{owner}/{repo}:environment:{env}` or `repo:{owner}/{repo}:ref:{ref}` | `repository`, exactly one of `environment` or `ref`, `repository_id` and `repository_owner_id` (optional, pinned as claims), `subject_format` (`name` default, or `immutable`, which requires both IDs), `audience` |
 | `spiffe-oidc` | Explicit `issuer` of an OIDC discovery provider | Explicit SPIFFE ID | `issuer`, `jwks_url`, `spiffe_id`, `audience` |
 | `oidc` | Explicit `issuer` | Explicit `subject` | `issuer`, `jwks_url`, `subject`, `audience` |
-| `branchyard` | A Branchyard server (a separate product that runs coding agents on git branches): `server`, exactly (keys at `server` + `/.well-known/jwks.json`) | `branchyard:{Branchyard tenant}` (`sub`). `by_purpose` is pinned to `aiplex`; the token may live at most an hour. | `server` (required), `tenant` (the Branchyard tenant, required), `audience`. See [Branchyard](#branchyard). |
+| `branchyard` | A Branchyard server (a separate product that runs coding agents on git branches): `server`, exactly (keys at `server` + `/.well-known/jwks.json`) | `branchyard:{Branchyard tenant}` (`sub`). `by_purpose` is pinned to `aiplex` and `by_tenant` is pinned to `{Branchyard tenant}`; the token may live at most an hour. | `server` (required), `tenant` (the Branchyard tenant, required), `audience`. See [Branchyard](#branchyard). |
 
 Input names are the ones in the preset catalog. Run `aiplex agents identity presets`
 to see the field list and each field's description and example.
@@ -118,7 +118,7 @@ tenant):
 | Issuer | `server`, compared byte for byte with `iss` |
 | JWKS URL | `server` + `/.well-known/jwks.json` |
 | Subject | `branchyard:` + the Branchyard tenant, in `sub` |
-| Required claim | `by_purpose` = `aiplex`, a string |
+| Required claims | `by_purpose` = `aiplex` and `by_tenant` = the Branchyard tenant, both strings |
 | Audience | The `audience` input, or the server's default audience |
 | Lifetime | A numeric `iat`, and `exp` at most 3600 seconds after it |
 | Algorithms | `EdDSA` only |
@@ -156,10 +156,15 @@ aiplex agents identity plan acme-branchyard by    # the Branchyard backend confi
 
 A turn token from that server for the Branchyard tenant `acme` then authenticates as the agent
 `acme-branchyard`, and as nothing else: another Branchyard tenant's token has another subject,
-and a token whose `by_purpose` is missing or not the string `aiplex`, whose `aud`, `sub`, `exp`
-or `iss` differs, or whose lifetime is over an hour is refused (`401` on a live request; the dry
-run names the failed check). `by_branch` and `by_turn` are not checked. The binding grants
-nothing by itself; grant the principal it yields as for any binding.
+and a token whose `by_purpose` is missing or not the string `aiplex`, whose `by_tenant` is
+missing or does not match the bound Branchyard tenant, whose `aud`, `sub`, `exp` or `iss`
+differs, or whose lifetime is over an hour is refused (`401` on a live request; the dry run
+names the failed check). Valid `by_branch`, `by_turn` and `by_tenant` string claims on the
+verified token are attached as trusted ledger tags that take precedence over `X-AIPlex-Tags`
+headers. Under QuotaPlex, federated workload agents carry authoritative empty user groups and
+tenant-bound agent-federation actor membership, so shared budgets apply without requiring an
+external human-group IdP. The binding grants nothing by itself; grant the principal it yields
+as for any binding.
 
 A Branchyard that runs on one machine without a server, whose issuer is `branchyard:local:{id}`
 and whose keys are a file, cannot be federated: give its backend an AIPlex token instead.

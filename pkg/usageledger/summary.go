@@ -95,6 +95,13 @@ type SummaryGroup struct {
 	// CachedResponseRecords counts answers served from the AIPlex response
 	// cache (cost basis "cached"): no provider usage, no provider cost.
 	CachedResponseRecords int64 `json:"cached_response_records,omitempty"`
+	// CacheHitRatio is cache_read_tokens / input_tokens across the group, set
+	// only when every record in the group reported both counters (zero unknowns)
+	// and input_tokens > 0. Nil (omitted) when unknown.
+	CacheHitRatio *float64 `json:"cache_hit_ratio,omitempty"`
+	// UncachedInputTokens is input_tokens - cache_read_tokens across the group,
+	// set under the same known-counter condition as CacheHitRatio.
+	UncachedInputTokens *int64 `json:"uncached_input_tokens,omitempty"`
 	// Feedback totals the latest feedback of the group's records, when the
 	// summary asked for it.
 	Feedback *FeedbackTotals `json:"feedback,omitempty"`
@@ -399,6 +406,17 @@ func (a *Aggregator) Result() Summary {
 		group := g.group
 		if a.trackFeedback {
 			group.Feedback = g.feedback.result()
+		}
+		inputTokens, hasInput := group.Tokens[CounterInput]
+		cacheRead, hasCacheRead := group.Tokens[CounterCacheRead]
+		if hasInput && hasCacheRead &&
+			group.TokensUnknown[CounterInput] == 0 &&
+			group.TokensUnknown[CounterCacheRead] == 0 &&
+			inputTokens > 0 && cacheRead >= 0 && cacheRead <= inputTokens {
+			ratio := float64(cacheRead) / float64(inputTokens)
+			uncached := inputTokens - cacheRead
+			group.CacheHitRatio = &ratio
+			group.UncachedInputTokens = &uncached
 		}
 		for key, c := range g.costs {
 			group.Cost = append(group.Cost, CostTotal{Currency: key[0], Basis: key[1], Amount: ceilRat(c.sum).String(), Scale: c.scale, Records: c.records})

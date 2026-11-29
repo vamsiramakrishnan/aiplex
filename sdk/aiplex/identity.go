@@ -2,7 +2,6 @@ package aiplex
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"regexp"
 )
@@ -34,7 +33,7 @@ var canonicalPrincipalID = regexp.MustCompile(`^principal-[a-f0-9]{64}$`)
 
 func validatePrincipalID(id string) error {
 	if !canonicalPrincipalID.MatchString(id) {
-		return fmt.Errorf("canonical principal ID required; resolve it with whoami --server")
+		return inputErr("canonical principal ID required; resolve it with whoami --server")
 	}
 	return nil
 }

@@ -552,6 +552,33 @@ func mimeSuffix(mime string) string {
 func explainToolCall(id, tool string, err error) error {
 	var rpc *aiplex.ToolCallError
 	if errors.As(err, &rpc) {
+		switch {
+		case rpc.Reason == "quota_budget_cost_unknown":
+			return newCLIError(exitAuth, fmt.Sprintf("call to %s on %s was refused because tool cost is unknown: %s", tool, id, rpc.Message),
+				"The cost budget requires a price for this tool (on_unknown_cost is deny).",
+				"Start local dev with `aiplex dev --quota-tariff`, configure a tariff in the quota policy, or set `--on-unknown-cost allow_and_flag` on the budget.")
+		case rpc.Reason == "quota_budget_exhausted" || (rpc.Code == -32003 && (rpc.Reason == "" || strings.Contains(rpc.Reason, "exhausted"))):
+			return newCLIError(exitError, fmt.Sprintf("call to %s on %s was refused by budget: %s", tool, id, rpc.Message),
+				"Inspect budget spend, remaining balance, and window reset with: aiplex budgets status <id>",
+				"See spend by budget with: aiplex usage summary --by budget")
+		case rpc.Code == -32003 || strings.HasPrefix(rpc.Reason, "quota_"):
+			hints := []string{}
+			if rpc.Reason != "" {
+				hints = append(hints, "Reason: "+rpc.Reason)
+			}
+			if strings.Contains(rpc.Reason, "membership") {
+				hints = append(hints, "Inspect your verified identity and groups with: aiplex whoami --server")
+			} else if strings.Contains(rpc.Reason, "rate") {
+				hints = append(hints, "Wait a moment and try again.")
+			} else {
+				hints = append(hints, "Check quota configuration and budgets with: aiplex budgets list")
+			}
+			code := exitError
+			if rpc.StatusCode == http.StatusUnauthorized || rpc.StatusCode == http.StatusForbidden {
+				code = exitAuth
+			}
+			return newCLIError(code, fmt.Sprintf("call to %s on %s was refused by quota: %s", tool, id, rpc.Message), hints...)
+		}
 		switch rpc.StatusCode {
 		case http.StatusUnauthorized, http.StatusForbidden:
 			hints := []string{}
@@ -621,7 +648,7 @@ func explainGateway503(what, id string, apiErr *aiplex.Error) error {
 		detail = apiErr.Code + ": " + detail
 	}
 	msg := fmt.Sprintf("%s through the gateway failed (503): %s", what, detail)
-	if apiErr.Code != "unknown" || !strings.Contains(apiErr.Message, "credential unavailable") {
+	if apiErr.Code != "CREDENTIAL_UNAVAILABLE" && (apiErr.Code != "unknown" || !strings.Contains(apiErr.Message, "credential unavailable")) {
 		return newCLIError(exitError, msg, "The gateway could not serve the call; retry, and check the API log if it persists.")
 	}
 	hints := []string{"The gateway could not get the connection's credential: its secret reference has no readable value, or its identity profile could not produce a token. Check the connection's auth with: aiplex mcp connections get " + id}

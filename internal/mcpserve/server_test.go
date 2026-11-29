@@ -183,3 +183,202 @@ func TestParseSince(t *testing.T) {
 		t.Error("garbage must be rejected")
 	}
 }
+
+func TestUsageFilterParityAndConnectClients(t *testing.T) {
+	var recordsQuery, summaryQuery, connectClient string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/iam/whoami", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"identity":{"principal_id":"principal-abc","email":"dev@localhost"},"roles":["admin"],"scopes":[]}`))
+	})
+	mux.HandleFunc("/api/v1/usage/records", func(w http.ResponseWriter, r *http.Request) {
+		recordsQuery = r.URL.RawQuery
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"records":[]}`))
+	})
+	mux.HandleFunc("/api/v1/usage/summary", func(w http.ResponseWriter, r *http.Request) {
+		summaryQuery = r.URL.RawQuery
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"groups":[]}`))
+	})
+	mux.HandleFunc("/api/v1/overview/access-points/local/connect", func(w http.ResponseWriter, r *http.Request) {
+		connectClient = r.URL.Query().Get("client")
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"access_point_id":"local","client":"` + connectClient + `","base_urls":{},"models":[],"endpoints":[],"snippets":[{"title":"Branchyard: branchyard.toml","language":"toml","content":"[secrets]\naiplex = \"AIPLEX_TOKEN\"\n"}]}`))
+	})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+	c := aiplex.NewClient(ts.URL)
+	c.SetToken(secret)
+	s := &Server{Client: c, Version: "test", Secrets: []string{secret}}
+
+	res := roundTrip(t, s,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"usage_records","arguments":{"tags":{"by_branch":"worker-1"},"trace_id":"0123456789abcdef0123456789abcdef","request_id":"req-1","client_request_id":"creq-1","budget_id":"b-1","plane":"llmplex","tool_name":"echo"}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"usage_summary","arguments":{"group_by":["tag:by_branch","budget","plane"],"tags":{"by_branch":"worker-1"},"budget_id":"b-1","plane":"llmplex"}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_connect_config","arguments":{"access_point":"local","client":"branchyard"}}}`,
+	)
+	for i, r := range res {
+		if r["result"].(map[string]any)["isError"] != false {
+			t.Fatalf("call %d failed: %v", i+1, r)
+		}
+	}
+	for _, want := range []string{"tag.by_branch=worker-1", "trace_id=0123456789abcdef0123456789abcdef", "request_id=req-1", "client_request_id=creq-1", "budget_id=b-1", "plane=llmplex", "tool_name=echo"} {
+		if !strings.Contains(recordsQuery, want) {
+			t.Errorf("usage_records query %q missing %q", recordsQuery, want)
+		}
+	}
+	for _, want := range []string{"tag.by_branch=worker-1", "budget_id=b-1", "plane=llmplex", "group_by=tag%3Aby_branch%2Cbudget%2Cplane"} {
+		if !strings.Contains(summaryQuery, want) {
+			t.Errorf("usage_summary query %q missing %q", summaryQuery, want)
+		}
+	}
+	if connectClient != "branchyard" {
+		t.Errorf("connectClient = %q, want branchyard", connectClient)
+	}
+	// Exact-ID lookup with no since must NOT inject a 7d since filter.
+	if strings.Contains(recordsQuery, "since=") {
+		t.Errorf("exact request_id/trace_id lookup should omit default since, got %q", recordsQuery)
+	}
+}
+
+func TestNewReadOnlyToolsFallbacksHintsAndSecretScrubbing(t *testing.T) {
+	var recordsQuery, summaryQuery string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/iam/whoami", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"identity":{"principal_id":"principal-member","email":"member@example.com","provider":"https://idp.test/` + secret + `"},"roles":[],"scopes":[]}`))
+	})
+	mux.HandleFunc("/api/v1/overview/access-points", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"code":"FORBIDDEN","message":"operator role required"}`))
+	})
+	mux.HandleFunc("/api/v1/access-points", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[{"id":"local","display_name":"Local","endpoints":[{"kind":"models","url":"http://127.0.0.1:8080/ap/local/v1/models"}]}]`))
+	})
+	mux.HandleFunc("/api/v1/budgets", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"code":"FORBIDDEN","message":"operator role required"}`))
+	})
+	mux.HandleFunc("/api/v1/budgets/team-usd/status", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"team-usd","unit":"cost","currency":"USD","limit":"10.000000","spent":"2.500000","reserved":"0.000000","remaining":"7.500000"}`))
+	})
+	mux.HandleFunc("/api/v1/budgets/exhausted/status", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte(`{"code":"QUOTA_BUDGET_EXHAUSTED","message":"budget exhausted"}`))
+	})
+	mux.HandleFunc("/api/v1/usage/records/ul_123", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"ul_123","tenant_id":"t","plane":"llmplex","status":"denied","error_class":"quota_budget_exhausted","budget_ids":["team-usd"]}`))
+	})
+	mux.HandleFunc("/api/v1/usage/config", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"tag_keys_allowed":["by_branch","by_dag","by_turn"],"feedback":true,"feedback_comments":false}`))
+	})
+	mux.HandleFunc("/api/v1/usage/records", func(w http.ResponseWriter, r *http.Request) {
+		recordsQuery = r.URL.RawQuery
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"records":[]}`))
+	})
+	mux.HandleFunc("/api/v1/usage/summary", func(w http.ResponseWriter, r *http.Request) {
+		summaryQuery = r.URL.RawQuery
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"groups":[]}`))
+	})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+	c := aiplex.NewClient(ts.URL, aiplex.WithToken(secret))
+	s := &Server{Client: c, Version: "test", Secrets: []string{secret}}
+
+	res := roundTrip(t, s,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_access_points","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"budget_status","arguments":{"budget_id":"team-usd"}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"list_budgets","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"get_usage_record","arguments":{"record_id":"ul_123"}}}`,
+		`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"get_usage_config","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"whoami","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"budget_status","arguments":{"budget_id":"exhausted"}}}`,
+		`{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"usage_summary","arguments":{"model_id":"mock-claude","access_point_id":"local","status":"ok","source":"managed","error_class":"none","harness":"claude-code","merge_sources":true,"feedback":true,"until":"2099-01-01T00:00:00Z"}}}`,
+		`{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"usage_records","arguments":{"source":"managed","harness":"codex","cost_basis":"settled","usage_bound":"none","batch":false,"hook_decision":"allow","until":"2099-01-01T00:00:00Z"}}}`,
+	)
+
+	// 1. Verify all 10 read-only tools are listed with required annotations and schema enums.
+	listed := res[0]["result"].(map[string]any)["tools"].([]any)
+	byName := map[string]map[string]any{}
+	for _, raw := range listed {
+		tl := raw.(map[string]any)
+		byName[tl["name"].(string)] = tl
+		ann := tl["annotations"].(map[string]any)
+		if ann["readOnlyHint"] != true || ann["destructiveHint"] != false || ann["idempotentHint"] != true || ann["openWorldHint"] != false {
+			t.Fatalf("tool %v has unexpected annotations: %+v", tl["name"], ann)
+		}
+	}
+	for _, want := range []string{"budget_status", "list_budgets", "get_usage_record", "get_usage_config"} {
+		if _, ok := byName[want]; !ok {
+			t.Fatalf("missing new tool %q in tools/list", want)
+		}
+	}
+	recProps := byName["usage_records"]["inputSchema"].(map[string]any)["properties"].(map[string]any)
+	for _, enumProp := range []string{"plane", "status", "source", "cost_basis", "usage_bound"} {
+		if _, ok := recProps[enumProp].(map[string]any)["enum"]; !ok {
+			t.Errorf("usage_records.%s missing enum in JSON Schema", enumProp)
+		}
+	}
+	connProps := byName["get_connect_config"]["inputSchema"].(map[string]any)["properties"].(map[string]any)
+	if _, ok := connProps["client"].(map[string]any)["enum"]; !ok {
+		t.Error("get_connect_config.client missing enum in JSON Schema")
+	}
+
+	// 2. list_access_points fell back cleanly on 403 to caller-scoped view.
+	apRes := res[1]["result"].(map[string]any)
+	if apRes["isError"] != false || !strings.Contains(apRes["content"].([]any)[0].(map[string]any)["text"].(string), `"caller_scoped": true`) {
+		t.Fatalf("list_access_points fallback failed: %+v", apRes)
+	}
+
+	// 3. budget_status succeeded for member.
+	bRes := res[2]["result"].(map[string]any)
+	if bRes["isError"] != false || !strings.Contains(bRes["content"].([]any)[0].(map[string]any)["text"].(string), "7.500000") {
+		t.Fatalf("budget_status failed: %+v", bRes)
+	}
+
+	// 4. list_budgets on 403 returns actionable hint pointing to budget_status.
+	lbRes := res[3]["result"].(map[string]any)
+	if lbRes["isError"] != true || !strings.Contains(lbRes["content"].([]any)[0].(map[string]any)["text"].(string), "budget_status") {
+		t.Fatalf("list_budgets 403 should guide member to budget_status: %+v", lbRes)
+	}
+
+	// 5. get_usage_record and 6. get_usage_config succeeded.
+	if res[4]["result"].(map[string]any)["isError"] != false || !strings.Contains(res[4]["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string), "quota_budget_exhausted") {
+		t.Fatalf("get_usage_record failed: %+v", res[4])
+	}
+	if res[5]["result"].(map[string]any)["isError"] != false || !strings.Contains(res[5]["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string), "by_dag") {
+		t.Fatalf("get_usage_config failed: %+v", res[5])
+	}
+
+	// 7. Secrets scrubbed from BOTH content[].text AND structuredContent.
+	whoRes := res[6]["result"].(map[string]any)
+	whoBytes, _ := json.Marshal(whoRes)
+	if strings.Contains(string(whoBytes), secret) || !strings.Contains(string(whoBytes), "[redacted]") {
+		t.Fatalf("secret leaked in whoami response (check structuredContent scrubbing): %s", whoBytes)
+	}
+
+	// 8. 429 QUOTA_BUDGET_EXHAUSTED carries actionable hint.
+	exText := res[7]["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
+	if !strings.Contains(exText, "Hint:") || !strings.Contains(exText, "budget_status") {
+		t.Fatalf("429 QUOTA_BUDGET_EXHAUSTED missing hint: %s", exText)
+	}
+
+	// 9-10. Expanded filters forwarded cleanly on usage_summary & usage_records.
+	for _, want := range []string{"model_id=mock-claude", "access_point_id=local", "status=ok", "source=managed", "error_class=none", "harness=claude-code", "merge_sources=true", "feedback=true", "until=2099-01-01"} {
+		if !strings.Contains(summaryQuery, want) {
+			t.Errorf("usage_summary query %q missing %q", summaryQuery, want)
+		}
+	}
+	for _, want := range []string{"source=managed", "harness=codex", "cost_basis=settled", "usage_bound=none", "batch=false", "hook_decision=allow", "until=2099-01-01"} {
+		if !strings.Contains(recordsQuery, want) {
+			t.Errorf("usage_records query %q missing %q", recordsQuery, want)
+		}
+	}
+}

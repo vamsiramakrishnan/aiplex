@@ -2,7 +2,6 @@ package aiplex
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/modules"
@@ -25,7 +24,7 @@ func (c *Client) ListModules(ctx context.Context) ([]ModuleDescriptor, error) {
 // from an untrusted module name.
 func (c *Client) GetModule(ctx context.Context, name string) (*ModuleDescriptor, error) {
 	if name == "" {
-		return nil, fmt.Errorf("aiplex: module name is required")
+		return nil, inputErr("module name is required")
 	}
 	all, err := c.ListModules(ctx)
 	if err != nil {

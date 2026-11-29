@@ -133,3 +133,139 @@ func TestQuotaHostAcceptsDirectoryObservationTakenDuringLookup(t *testing.T) {
 		t.Fatal("fresh observation timestamp was treated as future or a false eligibility change", err)
 	}
 }
+
+func TestQuotaHostFederatedAgentAdmittedWithoutActorResolverAndExternalActFailsClosed(t *testing.T) {
+	now := time.Date(2026, 11, 9, 0, 0, 0, 0, time.UTC)
+	host, err := NewQuotaHost(context.Background(), quotaHostTestConfig(now), quotaplex.NewMemoryStore(), func() time.Time { return now }, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A non-federated token with an external act claim must still fail closed with 503.
+	externalAct := quotaHostTestIdentity(t, now, func(c map[string]any) { c["act"] = map[string]any{"sub": "external-actor"} })
+	r, in := quotaHostTestInvocation(externalAct, "external-act-attempt", `{"contents":[]}`)
+	if _, err := host.Prepare(context.Background(), r, in); err == nil {
+		t.Fatal("expected external act claim without actor resolver to fail closed")
+	} else {
+		quotaHostTestStatus(t, err, 503)
+	}
+
+	// A verified AgentFederation identity for this tenant succeeds without an external actor resolver.
+	pool := auth.FederationPoolID("tenant")
+	issuer := "https://by.example.com"
+	sub := "branchyard:acme"
+	actorSub := "spiffe://aiplex.test/sa/by-agent"
+	fedIdentity := quotaHostTestIdentity(t, now, nil)
+	fedIdentity.IsWorkforce = false
+	fedIdentity.Provider = issuer
+	fedIdentity.PoolID = pool
+	fedIdentity.Subject = sub
+	fedIdentity.PrincipalID = auth.CanonicalPrincipalID(issuer, pool, sub)
+	fedIdentity.ActorSubject = actorSub
+	fedIdentity.ActorID = auth.CanonicalPrincipalID(issuer, pool, actorSub)
+	fedIdentity.AuthorizedParty = "by-agent"
+	fedIdentity.Groups = nil
+	fedIdentity.VerifiedEvidence.Issuer = issuer
+	fedIdentity.VerifiedEvidence.PoolID = pool
+	fedIdentity.VerifiedEvidence.Subject = sub
+	fedIdentity.VerifiedEvidence.ActorSubject = actorSub
+	fedIdentity.VerifiedEvidence.GroupsPresent = true
+	fedIdentity.VerifiedEvidence.GroupsValid = true
+	fedIdentity.VerifiedEvidence.Groups = []string{}
+	fedIdentity.VerifiedEvidence.GroupsSource = "agent-federation"
+	fedIdentity.VerifiedEvidence.FederatedAgent = true
+	fedIdentity.VerifiedEvidence.FederatedTenant = "tenant"
+	fedIdentity.VerifiedEvidence.FederatedBindingID = "by"
+
+	r, in = quotaHostTestInvocation(fedIdentity, "federated-agent-attempt", `{"contents":[]}`)
+	lease, err := host.Prepare(context.Background(), r, in)
+	if err != nil {
+		t.Fatalf("federated agent Prepare failed: %v", err)
+	}
+	if err := lease.BeforeDispatch(context.Background()); err != nil {
+		t.Fatalf("federated agent BeforeDispatch failed: %v", err)
+	}
+
+	// Same federated evidence presented against a different tenant fails closed.
+	fedIdentity.VerifiedEvidence.FederatedTenant = "other-tenant"
+	r, in = quotaHostTestInvocation(fedIdentity, "federated-wrong-tenant", `{"contents":[]}`)
+	if _, err := host.Prepare(context.Background(), r, in); err == nil {
+		t.Fatal("expected wrong-tenant federated agent evidence to fail closed")
+	} else {
+		quotaHostTestStatus(t, err, 503)
+	}
+}
+
+type failingActorResolver struct {
+	calls int
+	err   error
+}
+
+func (f *failingActorResolver) ResolveActor(_ context.Context, _ string, _ string, _ time.Time) (quotaplex.Subject, error) {
+	f.calls++
+	return quotaplex.Subject{}, f.err
+}
+
+func TestQuotaHostConfiguredActorResolverErrorFailsClosedForFederatedAgent(t *testing.T) {
+	now := time.Date(2026, 11, 9, 0, 0, 0, 0, time.UTC)
+	actorResolver := &failingActorResolver{err: errors.New("actor directory unreachable")}
+	hostWithActor, err := NewQuotaHost(context.Background(), quotaHostTestConfig(now), quotaplex.NewMemoryStore(), func() time.Time { return now }, actorResolver, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostWithoutActor, err := NewQuotaHost(context.Background(), quotaHostTestConfig(now), quotaplex.NewMemoryStore(), func() time.Time { return now }, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pool := auth.FederationPoolID("tenant")
+	issuer := "https://by.example.com"
+	sub := "branchyard:acme"
+	actorSub := "spiffe://aiplex.test/sa/by-agent"
+	fedIdentity := quotaHostTestIdentity(t, now, nil)
+	fedIdentity.IsWorkforce = false
+	fedIdentity.Provider = issuer
+	fedIdentity.PoolID = pool
+	fedIdentity.Subject = sub
+	fedIdentity.PrincipalID = auth.CanonicalPrincipalID(issuer, pool, sub)
+	fedIdentity.ActorSubject = actorSub
+	fedIdentity.ActorID = auth.CanonicalPrincipalID(issuer, pool, actorSub)
+	fedIdentity.AuthorizedParty = "by-agent"
+	fedIdentity.Groups = nil
+	fedIdentity.VerifiedEvidence.Issuer = issuer
+	fedIdentity.VerifiedEvidence.PoolID = pool
+	fedIdentity.VerifiedEvidence.Subject = sub
+	fedIdentity.VerifiedEvidence.ActorSubject = actorSub
+	fedIdentity.VerifiedEvidence.GroupsPresent = true
+	fedIdentity.VerifiedEvidence.GroupsValid = true
+	fedIdentity.VerifiedEvidence.Groups = []string{}
+	fedIdentity.VerifiedEvidence.GroupsSource = "agent-federation"
+	fedIdentity.VerifiedEvidence.FederatedAgent = true
+	fedIdentity.VerifiedEvidence.FederatedTenant = "tenant"
+	fedIdentity.VerifiedEvidence.FederatedBindingID = "by"
+
+	// When an independent QuotaActorResolver is configured and errors, QuotaHost
+	// MUST fail closed with 503 rather than falling back to FederatedActorMembership.
+	r, in := quotaHostTestInvocation(fedIdentity, "fed-configured-actor-err", `{"contents":[]}`)
+	if _, err := hostWithActor.Prepare(context.Background(), r, in); err == nil {
+		t.Fatal("expected Prepare to fail closed when configured QuotaActorResolver errors")
+	} else {
+		se := quotaHostTestStatus(t, err, 503)
+		if se.Code != "QUOTA_ACTOR_MEMBERSHIP_UNAVAILABLE" {
+			t.Fatalf("expected QUOTA_ACTOR_MEMBERSHIP_UNAVAILABLE, got %+v", se)
+		}
+	}
+	if actorResolver.calls != 1 {
+		t.Fatalf("expected configured actor resolver to be consulted once, got %d", actorResolver.calls)
+	}
+
+	// When no independent actor resolver is configured (nil), the same verified
+	// FederatedAgent identity continues to be admitted via FederatedActorMembership.
+	r2, in2 := quotaHostTestInvocation(fedIdentity, "fed-nil-actor-ok", `{"contents":[]}`)
+	lease, err := hostWithoutActor.Prepare(context.Background(), r2, in2)
+	if err != nil {
+		t.Fatalf("expected nil-actor host to admit federated agent: %v", err)
+	}
+	if err := lease.BeforeDispatch(context.Background()); err != nil {
+		t.Fatalf("BeforeDispatch: %v", err)
+	}
+}

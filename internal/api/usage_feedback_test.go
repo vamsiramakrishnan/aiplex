@@ -304,3 +304,61 @@ func TestTraceURLTemplateValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestTagPolicyDeduplicatesRepeatedKeysBeforeAdmission(t *testing.T) {
+	p, err := NewTagPolicy([]string{"by_harness"}, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	// Sending 25 repeated keys in one header must consume only 1 slot (last value wins).
+	got := p.Resolve(ctx, "t", nil, "by_harness=x01,by_harness=x02,by_harness=x03,by_harness=x04,by_harness=x05")
+	if got["by_harness"] != "x05" {
+		t.Fatalf("expected last valid value x05, got %+v", got)
+	}
+	// Second distinct legitimate value must still fit within maxValues=2 (not overflowed!).
+	got2 := p.Resolve(ctx, "t", nil, "by_harness=claude-code")
+	if got2["by_harness"] != "claude-code" {
+		t.Fatalf("duplicate keys exhausted cardinality cap prematurely: %+v", got2)
+	}
+	// Third distinct value overflows as expected.
+	got3 := p.Resolve(ctx, "t", nil, "by_harness=codex")
+	if got3["by_harness"] != usageledger.TagOverflowValue {
+		t.Fatalf("expected overflow on third distinct value, got %+v", got3)
+	}
+}
+
+func TestTrustedTagsAndNonAccessPointTagResolution(t *testing.T) {
+	policy, err := NewTagPolicy([]string{"by_branch", "by_turn", "by_harness", "sj_run"}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &ConnectedHandler{Tags: policy}
+	records := attachLedger(t, h)
+
+	id := &models.WIFIdentity{
+		PrincipalID: "wif-branchyard-1",
+		Subject:     "branchyard:acme",
+		TrustedTags: map[string]string{
+			"by_branch": "repo/verified-main",
+			"by_turn":   "turn-verified-1",
+			"by_tenant": "acme",
+		},
+	}
+	// Simulate a non-access-point managed call (e.g. A2A or direct MCP invoke)
+	// where the caller attempts to spoof by_branch/by_turn via X-AIPlex-Tags.
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/a2a/connections/local-agent/invoke", nil)
+	req = req.WithContext(context.WithValue(req.Context(), keyWIFIdentity, id))
+	req.Header.Set(TagsHeader, "by_branch=evil-spoof,by_turn=evil-turn,sj_run=run-42")
+	_, _, capture := h.beginUsage(httptest.NewRecorder(), req, "tenant", usageledger.PlaneA2A, "local-agent")
+	capture.finish()
+
+	rec := onlyRecord(t, records())
+	if rec.Tags["by_branch"] != "repo/verified-main" || rec.Tags["by_turn"] != "turn-verified-1" || rec.Tags["by_tenant"] != "acme" {
+		t.Fatalf("verified trusted tags were overwritten or missing: %+v", rec.Tags)
+	}
+	if rec.Tags["sj_run"] != "run-42" {
+		t.Fatalf("allowlisted X-AIPlex-Tags dropped on direct A2A path: %+v", rec.Tags)
+	}
+}
+

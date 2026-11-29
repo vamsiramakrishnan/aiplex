@@ -14,7 +14,7 @@ AIPlex connects agents, models, tools and harnesses. Configure your harness to c
 
    If it is missing, build it from this repository with `make build` (the binary is `bin/aiplex`), or ask the user. Do not install software without asking.
 
-2. Pick an AIPlex. For a local one with mock models and no cloud account:
+2. Pick an AIPlex. For a local one with mock models and no cloud account (add `--quota-tariff` to test shared USD budgets across seeded mock models and tools):
 
    ```bash
    aiplex dev --detach
@@ -28,14 +28,14 @@ AIPlex connects agents, models, tools and harnesses. Configure your harness to c
    aiplex login --context prod
    ```
 
-3. Write the harness's own configuration. Supported clients are `claude-code`, `codex` and `gemini-cli`. Preview, then write:
+3. Write the harness's own configuration. Supported `--write` clients are `claude-code`, `codex`, `gemini-cli`, `antigravity` and `branchyard`. Preview, then write:
 
    ```bash
    aiplex connect local --client claude-code --write --dry-run
    aiplex connect local --client claude-code --write
    ```
 
-   It shows a diff, asks for confirmation (`--yes` when there is no terminal, only after the user agreed), backs up the original under `~/.aiplex/connect-backups`, merges rather than replaces, and refuses a file that is not valid JSON or TOML. It never writes a token value. Whatever it lists under "Still to do by hand" is shell environment the user must set, usually the access token. Undo with `aiplex connect --undo --client claude-code`. For Antigravity, `--write` writes only its MCP server list; its model settings are print-only. `--with-telemetry aiplex` points the client's OpenTelemetry export at this deployment's receiver.
+   It shows a diff, asks for confirmation (`--yes` when there is no terminal, only after the user agreed), backs up the original under `~/.aiplex/connect-backups`, merges rather than replaces, and refuses a file that is not valid JSON or TOML. It never writes a token value. Whatever it lists under "Still to do by hand" is shell environment the user must set, usually the access token. Undo with `aiplex connect --undo --client claude-code`. For `antigravity`, `--write` writes only its MCP server list (`aiplex mcp serve`); its model settings are print-only. For `branchyard`, `--write` merges `[models.backends]` and `[[models.routes]]` into `./branchyard.toml` (or `--file PATH`). `--with-telemetry aiplex` points the client's OpenTelemetry export at this deployment's receiver.
 
 4. For the local mock stack, make one managed request and inspect its matching ledger entry:
 
@@ -43,11 +43,11 @@ AIPlex connects agents, models, tools and harnesses. Configure your harness to c
    aiplex dev try
    ```
 
-   On a remote deployment, use the configuration printed by `aiplex connect` to make the intended call, then find it with `aiplex usage records --request-id <X-Aiplex-Request-Id>`.
+   On a remote deployment, use the configuration printed by `aiplex connect` to make the intended call, then find it with `aiplex usage records --request-id <X-Aiplex-Request-Id>`. Group spend and prompt-cache efficiency by workflow tags with `aiplex usage summary --by tag:by_dag --since 7d -o wide`.
 
-5. Optional: give the agent read-only tools for inspecting AIPlex itself. `aiplex mcp serve` is a stdio MCP server (`whoami`, `list_access_points`, `get_connect_config`, `list_models`, `usage_summary`, `usage_records`). The Claude Code plugin in `integrations/claude-code` and the Gemini CLI extension in `integrations/gemini-cli` wire it up.
+5. Optional: give the agent read-only tools for inspecting AIPlex itself. `aiplex mcp serve` is a stdio MCP server exposing `whoami`, `list_access_points`, `get_connect_config`, `list_models`, `usage_summary`, `usage_records`, `get_usage_record`, `get_usage_config`, `budget_status` and `list_budgets`. Wire it up with the Claude Code plugin in `integrations/claude-code`, the Gemini CLI extension in `integrations/gemini-cli`, `aiplex connect local --client antigravity --write`, or `codex mcp add aiplex -- aiplex mcp serve`.
 
-A missing token count, price or cost is unknown, not zero. Report it that way.
+A missing token count, price, cost, `cache_hit_ratio` or `uncached_input_tokens` is unknown, not zero. Report it that way.
 
 ## Work in this repository
 

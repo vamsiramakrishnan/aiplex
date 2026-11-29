@@ -40,12 +40,13 @@ type aggregateTruncation struct {
 // any page is omitted entirely and its error is never relayed. Connections cut
 // short by a bound keep everything fetched and are reported in the second
 // return value.
-func (h *ConnectedHandler) aggregateTools(r *http.Request, call *accessPointCall, ap AccessPoint) ([]json.RawMessage, []aggregateTruncation) {
+func (h *ConnectedHandler) aggregateTools(r *http.Request, call *accessPointCall, ap AccessPoint, meta json.RawMessage) ([]json.RawMessage, []aggregateTruncation, map[string]json.RawMessage) {
 	ctx, cancel := context.WithTimeout(r.Context(), aggregateListTimeout)
 	defer cancel()
 	r = r.WithContext(ctx)
 	tools := []json.RawMessage{}
 	var truncated []aggregateTruncation
+	var upstreamMeta map[string]json.RawMessage
 	for _, tool := range ap.Tools {
 		if len(tools) >= aggregateMaxTools || ctx.Err() != nil {
 			reason := "tool_limit"
@@ -56,12 +57,13 @@ func (h *ConnectedHandler) aggregateTools(r *http.Request, call *accessPointCall
 			continue
 		}
 		var gathered []json.RawMessage
+		var connMeta map[string]json.RawMessage
 		var cursor *string
 		seen := map[string]bool{}
 		reason := ""
 		failed := false
 		for page := 0; ; page++ {
-			listed, _, _, err := h.managedList(r, call, tool.ConnectionRef, json.RawMessage(`"aiplex-aggregate"`), cursor)
+			listed, _, _, err := h.managedList(r, call, tool.ConnectionRef, json.RawMessage(`"aiplex-aggregate"`), cursor, meta)
 			if err != nil {
 				if ctx.Err() != nil {
 					reason = "time_limit"
@@ -69,6 +71,20 @@ func (h *ConnectedHandler) aggregateTools(r *http.Request, call *accessPointCall
 					failed = true
 				}
 				break
+			}
+			if rawMeta, ok := validMCPMeta(listed.Meta); ok && len(rawMeta) > 0 {
+				var obj map[string]json.RawMessage
+				if json.Unmarshal(rawMeta, &obj) == nil {
+					for k, v := range obj {
+						if k == aggregateTruncationMeta {
+							continue
+						}
+						if connMeta == nil {
+							connMeta = map[string]json.RawMessage{}
+						}
+						connMeta[k] = v
+					}
+				}
 			}
 			for _, entry := range listed.Tools {
 				if renamed, ok := renameTool(entry, tool.ConnectionRef, tool); ok {
@@ -99,6 +115,12 @@ func (h *ConnectedHandler) aggregateTools(r *http.Request, call *accessPointCall
 			continue
 		}
 		tools = append(tools, gathered...)
+		for k, v := range connMeta {
+			if upstreamMeta == nil {
+				upstreamMeta = map[string]json.RawMessage{}
+			}
+			upstreamMeta[k] = v
+		}
 		if reason != "" {
 			truncated = append(truncated, aggregateTruncation{tool.ConnectionRef, reason})
 		}
@@ -106,5 +128,5 @@ func (h *ConnectedHandler) aggregateTools(r *http.Request, call *accessPointCall
 	if len(truncated) > 0 {
 		slog.Warn("aggregate tools/list truncated", "access_point", ap.ID, "connections", truncated)
 	}
-	return tools, truncated
+	return tools, truncated, upstreamMeta
 }

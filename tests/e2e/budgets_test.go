@@ -16,9 +16,10 @@ import (
 // budgetEnv starts the local stack with QuotaPlex on (generated request-count
 // policy plus tariffs on the primary mock model and tool connection)
 // and returns a caller factory.
-func budgetEnv(t *testing.T) (*env, func(sub string, groups ...string) string) {
+func budgetEnv(t *testing.T, opts ...stackOption) (*env, func(sub string, groups ...string) string) {
 	t.Helper()
-	e := start(t, func(o *devstack.Options) { o.QuotaTariff = true })
+	allOpts := append([]stackOption{func(o *devstack.Options) { o.QuotaTariff = true }}, opts...)
+	e := start(t, allOpts...)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := e.stack.Seed(ctx, devstack.SeedOptions{}); err != nil {
@@ -66,7 +67,9 @@ func budgetStatusOf(t *testing.T, r result) map[string]any {
 }
 
 func TestBudgetsTeamTreeUnknownPriceStatusAndLedgerAgree(t *testing.T) {
-	e, caller := budgetEnv(t)
+	// Exclude local-messages from the local tariff in this test so the unknown-cost
+	// deny and allow_and_flag paths remain covered end to end.
+	e, caller := budgetEnv(t, func(o *devstack.Options) { o.QuotaUnpricedSurfaces = []string{"local-messages"} })
 	alice, bob := caller("alice", "eng"), caller("bob", "eng")
 	carol, dave := caller("carol", "sales"), caller("dave", []string{}...)
 	fin, flo := caller("fin", "finance"), caller("flo", "flaggers")
@@ -361,3 +364,42 @@ func TestBudgetsLocalRestartLosesInMemoryState(t *testing.T) {
 	r := e.mustCLI("budgets", "list")
 	contains(t, r.Out, "No budgets", "budgets after a local restart")
 }
+
+// Under plain --quota-tariff, all seeded mock wires (Chat, Messages, Responses,
+// Gemini) and MCP tools share one USD budget with on_unknown_cost=deny.
+func TestBudgetsMultiWireTariffCoversAllSeededModelsAndTools(t *testing.T) {
+	e, _ := budgetEnv(t)
+	e.mustCLI("budgets", "create", "multi-wire", "--name", "Multi-wire swarm",
+		"--unit", "cost", "--currency", "USD", "--amount", "0.008", "--window", "day",
+		"--access-point", "local", "--include-tool-calls")
+
+	hdr := []string{"Authorization", "Bearer " + e.stack.Token, "Content-Type", "application/json"}
+	// 4 model calls across 4 wires ($0.004 total)
+	if r := e.do("POST", "/ap/local/v1/chat/completions", `{"model":"mock-gpt","messages":[{"role":"user","content":"hi"}]}`, hdr...); r.Status != 200 {
+		t.Fatalf("mock-gpt: %d %s", r.Status, r.Body)
+	}
+	if r := e.do("POST", "/ap/local/v1/messages", `{"model":"mock-claude","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}`, append(hdr, "anthropic-version", "2023-06-01")...); r.Status != 200 {
+		t.Fatalf("mock-claude: %d %s", r.Status, r.Body)
+	}
+	if r := e.do("POST", "/ap/local/v1/responses", `{"model":"mock-responses","input":"hi"}`, hdr...); r.Status != 200 {
+		t.Fatalf("mock-responses: %d %s", r.Status, r.Body)
+	}
+	if r := e.do("POST", "/ap/local/v1beta/models/mock-gemini:generateContent", `{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`, hdr...); r.Status != 200 {
+		t.Fatalf("mock-gemini: %d %s", r.Status, r.Body)
+	}
+	// 2 MCP tool calls ($0.002 each -> $0.004 total) = $0.008 total
+	mcp := &mcpClient{e: e, path: "/ap/local/mcp", extraHdr: []string{"Authorization", "Bearer " + e.stack.Token}}
+	mcp.initialize("2025-06-18")
+	callText(t, mcp.call("local-tools__echo", map[string]any{"text": "a"}))
+	callText(t, mcp.call("local-tools__echo", map[string]any{"text": "b"}))
+
+	// Budget is now exhausted ($0.008/$0.008) -> next call on any wire is 429!
+	if r := e.do("POST", "/ap/local/v1/messages", `{"model":"mock-claude","max_tokens":16,"messages":[{"role":"user","content":"over"}]}`, append(hdr, "anthropic-version", "2023-06-01")...); r.Status != 429 {
+		t.Fatalf("expected 429 on exhausted multi-wire budget: %d %s", r.Status, r.Body)
+	}
+	st := budgetStatusOf(t, e.mustCLI("budgets", "status", "multi-wire", "-o", "json"))
+	if st["spent"] != "0.008000" || st["remaining"] != "0.000000" {
+		t.Fatalf("multi-wire status: %v", st)
+	}
+}
+

@@ -18,7 +18,7 @@ var clientIDPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
 
 func clientRegistrationPath(id string) (string, error) {
 	if !clientIDPattern.MatchString(id) {
-		return "", fmt.Errorf("invalid client registration id")
+		return "", inputErr("invalid client registration id")
 	}
 	return "/api/v1/clients/registrations/" + id, nil
 }
@@ -60,7 +60,7 @@ func (c *Client) DeleteClientRegistration(ctx context.Context, id string, expect
 		return e
 	}
 	if expected == 0 {
-		return fmt.Errorf("positive expected revision required")
+		return inputErr("positive expected revision required")
 	}
 	return c.doWithHeaders(ctx, http.MethodDelete, path, nil, nil, map[string]string{"If-Match": fmt.Sprintf("\"%d\"", expected)})
 }

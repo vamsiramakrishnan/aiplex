@@ -2,6 +2,8 @@ package auth
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -12,7 +14,22 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/agentfederation"
 	"github.com/vamsiramakrishnan/aiplex/pkg/agentidentity"
 	"github.com/vamsiramakrishnan/aiplex/pkg/endpointpolicy"
+	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 )
+
+// agentFederationEvidenceClaim carries verified workload federation provenance
+// from AgentFederation.VerifyFederated to WIFValidator.ExtractIdentity. Its
+// value is an unexported Go type that no JSON-decoded token can forge.
+const agentFederationEvidenceClaim = "\x00aiplex.agent_federation"
+
+type agentFederationEvidence struct {
+	Tenant          string
+	BindingID       string
+	Preset          string
+	ClientID        string
+	TrustedTags     map[string]string
+	ReservedTagKeys []string
+}
 
 // ErrNoFederatedBinding means no agent identity binding claims the token; the
 // validator then reports the ordinary "no trusted identity source" failure.
@@ -165,22 +182,103 @@ func (f *AgentFederation) VerifyFederated(r *http.Request, token string) (map[st
 			return nil, "", fmt.Errorf("agent identity certificate binding rejected: %w", err)
 		}
 	}
+	// External groups, domain (hd), email and delegation claims are deliberately
+	// dropped so an external token cannot acquire AIPlex roles or tenancy by
+	// claim name. Because a bound workload agent has no user-directory group
+	// membership in AIPlex, its authoritative group view is empty ([]string{}).
 	normalized := map[string]any{
-		"iss": binding.Issuer,
-		"sub": binding.Subject,
-		"aud": claims["aud"],
-		"azp": binding.ClientID,
-		"act": map[string]any{"sub": result.ActorSubject},
+		"iss":    binding.Issuer,
+		"sub":    binding.Subject,
+		"aud":    claims["aud"],
+		"azp":    binding.ClientID,
+		"act":    map[string]any{"sub": result.ActorSubject},
+		"groups": []string{},
 	}
-	// Only lifetime claims are carried over. Groups, domain (hd), email and any
-	// delegation claim from the external issuer are deliberately dropped so an
-	// external token cannot acquire AIPlex roles or tenancy by claim name.
 	for _, name := range []string{"exp", "iat", "nbf"} {
 		if value, ok := claims[name]; ok {
 			normalized[name] = value
 		}
 	}
+	ev := agentFederationEvidence{
+		Tenant:    f.Tenant,
+		BindingID: binding.ID,
+		Preset:    binding.Preset,
+		ClientID:  binding.ClientID,
+	}
+	if binding.Preset == agentfederation.PresetBranchyard && claims["by_purpose"] == "aiplex" {
+		ev.TrustedTags = branchyardTrustedTags(claims)
+		ev.ReservedTagKeys = []string{"by_branch", "by_turn", "by_tenant"}
+	}
+	normalized[agentFederationEvidenceClaim] = ev
 	return normalized, FederationPoolID(f.Tenant), nil
+}
+
+// branchyardTrustedTags extracts cryptographically verified Branchyard turn
+// attribution claims, keeping only values that satisfy usage-ledger tag rules.
+// A valid by_branch longer than 64 bytes is deterministically shortened to
+// "<prefix>-<sha256[:8]>" (matching Branchyard's own shortening) so long
+// branch names remain attributed rather than silently dropped.
+func branchyardTrustedTags(claims map[string]any) map[string]string {
+	var tags map[string]string
+	set := func(key, val string) {
+		if tags == nil {
+			tags = map[string]string{}
+		}
+		tags[key] = val
+	}
+	if rawBranch, ok := claims["by_branch"].(string); ok {
+		if fitted, valid := fitBranchyardBranchTag(rawBranch); valid {
+			set("by_branch", fitted)
+		}
+	}
+	for _, key := range []string{"by_turn", "by_tenant"} {
+		val, ok := claims[key].(string)
+		if !ok || !usageledger.ValidTagValue(val) || val == usageledger.TagOverflowValue {
+			continue
+		}
+		set(key, val)
+	}
+	return tags
+}
+
+// fitBranchyardBranchTag keeps a valid <=64-byte branch name as-is and
+// deterministically shortens a >64-byte valid branch name to
+// "<prefix>-<8-char lowercase sha256 hex>" (at most 64 bytes), matching
+// Branchyard's gateway tag shortening.
+func fitBranchyardBranchTag(val string) (string, bool) {
+	if len(val) == 0 || strings.TrimSpace(val) != val || val == usageledger.TagOverflowValue {
+		return "", false
+	}
+	if usageledger.ValidTagValue(val) {
+		return val, true
+	}
+	if len(val) <= usageledger.MaxTagValueLength {
+		return "", false
+	}
+	for i := 0; i < len(val); i++ {
+		if !isBranchyardTagByte(val[i]) {
+			return "", false
+		}
+	}
+	sum := sha256.Sum256([]byte(val))
+	suffix := hex.EncodeToString(sum[:])[:8]
+	prefix := strings.TrimRight(val[:usageledger.MaxTagValueLength-9], " ")
+	short := prefix + "-" + suffix
+	if !usageledger.ValidTagValue(short) || short == usageledger.TagOverflowValue {
+		return "", false
+	}
+	return short, true
+}
+
+func isBranchyardTagByte(b byte) bool {
+	if (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') {
+		return true
+	}
+	switch b {
+	case '_', '.', ':', '/', '@', '+', '(', ')', '-', ' ':
+		return true
+	}
+	return false
 }
 
 // candidate selects, from unverified routing claims only, the binding that

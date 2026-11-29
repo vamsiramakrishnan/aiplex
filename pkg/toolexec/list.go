@@ -52,7 +52,8 @@ func parseListRequest(body []byte) (json.RawMessage, error) {
 		ID      json.RawMessage `json:"id"`
 		Method  string          `json:"method"`
 		Params  *struct {
-			Cursor *string `json:"cursor,omitempty"`
+			Cursor *string         `json:"cursor,omitempty"`
+			Meta   json.RawMessage `json:"_meta,omitempty"`
 		} `json:"params,omitempty"`
 	}
 	decoder := json.NewDecoder(bytes.NewReader(body))
@@ -63,8 +64,13 @@ func parseListRequest(body []byte) (json.RawMessage, error) {
 	if _, err := rpcID(envelope.ID); err != nil {
 		return nil, err
 	}
-	if envelope.Params != nil && envelope.Params.Cursor != nil && len(*envelope.Params.Cursor) > 4096 {
-		return nil, fmt.Errorf("tools/list cursor is too long")
+	if envelope.Params != nil {
+		if envelope.Params.Cursor != nil && len(*envelope.Params.Cursor) > 4096 {
+			return nil, fmt.Errorf("tools/list cursor is too long")
+		}
+		if meta := bytes.TrimSpace(envelope.Params.Meta); len(meta) > 0 && meta[0] != '{' && !bytes.Equal(meta, []byte("null")) {
+			return nil, fmt.Errorf("params._meta must be an object")
+		}
 	}
 	return append(json.RawMessage(nil), envelope.ID...), nil
 }
@@ -170,8 +176,13 @@ func (g *Gateway) serveList(w http.ResponseWriter, r *http.Request, trusted cont
 		rpcDenied(w, id, err)
 		return
 	}
+	upstreamBody, err := withTraceMeta(r.Context(), body)
+	if err != nil {
+		errorcode.Refuse(w, http.StatusBadRequest, "INVALID_REQUEST", err.Error())
+		return
+	}
 	// Listing only reads: a transport failure may be retried (retry.go).
-	credential, response, err := g.send(r.Context(), body, true)
+	credential, response, err := g.send(r.Context(), upstreamBody, true)
 	if err != nil {
 		if _, ok := err.(errCredential); ok {
 			errorcode.Refuse(w, http.StatusServiceUnavailable, "CREDENTIAL_UNAVAILABLE", "operator tool credential unavailable")

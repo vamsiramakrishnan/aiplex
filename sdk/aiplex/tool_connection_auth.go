@@ -329,20 +329,74 @@ func (e *ToolListError) Error() string {
 	return fmt.Sprintf("tools/list failed (%d): %s", e.Code, e.Message)
 }
 
+// ToolCallOptions supplies optional correlation headers and MCP params._meta
+// for CallConnectionToolWithOptions and ListConnectionToolsWithOptions.
+type ToolCallOptions struct {
+	// Tags are validated and formatted into the X-AIPlex-Tags request header.
+	Tags map[string]string
+	// ClientRequestID is sent in the X-Client-Request-Id request header.
+	ClientRequestID string
+	// Meta is sent as params._meta on the JSON-RPC tools/call or tools/list request.
+	Meta map[string]any
+}
+
+func (o *ToolCallOptions) headers() (map[string]string, error) {
+	if o == nil {
+		return nil, nil
+	}
+	var hdr map[string]string
+	if len(o.Tags) > 0 {
+		formatted, err := FormatTags(o.Tags)
+		if err != nil {
+			return nil, err
+		}
+		if formatted != "" {
+			hdr = map[string]string{HeaderTags: formatted}
+		}
+	}
+	if o.ClientRequestID != "" {
+		if err := validateClientRequestID(o.ClientRequestID); err != nil {
+			return nil, err
+		}
+		if hdr == nil {
+			hdr = map[string]string{}
+		}
+		hdr[HeaderClientRequestID] = o.ClientRequestID
+	}
+	return hdr, nil
+}
+
 // ListConnectionTools performs a real tools/list against the connection's
 // server through the gateway (POST /api/v1/mcp/connections/{id}/invoke), with
 // the connection's configured credential and tools policy applied. Only the
 // tools the policy lets callers see are returned.
 func (c *Client) ListConnectionTools(ctx context.Context, id string) ([]ConnectionTool, error) {
+	return c.ListConnectionToolsWithOptions(ctx, id, nil)
+}
+
+// ListConnectionToolsWithOptions performs tools/list with optional correlation
+// headers (X-AIPlex-Tags, X-Client-Request-Id) and JSON-RPC params._meta.
+func (c *Client) ListConnectionToolsWithOptions(ctx context.Context, id string, opts *ToolCallOptions) ([]ConnectionTool, error) {
 	if err := validateResourceID(id); err != nil {
+		return nil, err
+	}
+	headers, err := opts.headers()
+	if err != nil {
 		return nil, err
 	}
 	var all []ConnectionTool
 	cursor := ""
 	for page := 0; page < 20; page++ {
 		request := map[string]any{"jsonrpc": "2.0", "id": page + 1, "method": "tools/list"}
+		params := map[string]any{}
 		if cursor != "" {
-			request["params"] = map[string]any{"cursor": cursor}
+			params["cursor"] = cursor
+		}
+		if opts != nil && len(opts.Meta) > 0 {
+			params["_meta"] = opts.Meta
+		}
+		if len(params) > 0 {
+			request["params"] = params
 		}
 		var out struct {
 			Result *struct {
@@ -351,7 +405,7 @@ func (c *Client) ListConnectionTools(ctx context.Context, id string) ([]Connecti
 			} `json:"result"`
 			Error *ToolListError `json:"error"`
 		}
-		if err := c.do(ctx, http.MethodPost, "/api/v1/mcp/connections/"+url.PathEscape(id)+"/invoke", request, &out); err != nil {
+		if err := c.doWithHeaders(ctx, http.MethodPost, "/api/v1/mcp/connections/"+url.PathEscape(id)+"/invoke", request, &out, headers); err != nil {
 			return nil, err
 		}
 		if out.Error != nil {
@@ -423,21 +477,35 @@ func (e *ToolCallError) Error() string {
 // refusal is an *Error. A result with IsError set is returned as a result: the
 // tool ran and reported a failure.
 func (c *Client) CallConnectionTool(ctx context.Context, id, tool string, arguments json.RawMessage) (*ToolCallResult, error) {
+	return c.CallConnectionToolWithOptions(ctx, id, tool, arguments, nil)
+}
+
+// CallConnectionToolWithOptions sends tools/call with optional correlation
+// headers (X-AIPlex-Tags, X-Client-Request-Id) and JSON-RPC params._meta.
+func (c *Client) CallConnectionToolWithOptions(ctx context.Context, id, tool string, arguments json.RawMessage, opts *ToolCallOptions) (*ToolCallResult, error) {
 	if err := validateResourceID(id); err != nil {
 		return nil, err
 	}
 	if tool == "" {
-		return nil, fmt.Errorf("aiplex: tool name is required")
+		return nil, inputErr("tool name is required")
+	}
+	headers, err := opts.headers()
+	if err != nil {
+		return nil, err
 	}
 	args := json.RawMessage(`{}`)
 	if len(bytes.TrimSpace(arguments)) > 0 {
 		var object map[string]json.RawMessage
 		if err := json.Unmarshal(arguments, &object); err != nil || object == nil {
-			return nil, fmt.Errorf("aiplex: tool arguments must be a JSON object")
+			return nil, inputErr("tool arguments must be a JSON object")
 		}
 		args = arguments
 	}
-	body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": tool, "arguments": args}})
+	params := map[string]any{"name": tool, "arguments": args}
+	if opts != nil && len(opts.Meta) > 0 {
+		params["_meta"] = opts.Meta
+	}
+	body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params})
 	if err != nil {
 		return nil, fmt.Errorf("aiplex: marshal request: %w", err)
 	}
@@ -451,8 +519,11 @@ func (c *Client) CallConnectionTool(ctx context.Context, id, tool string, argume
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", c.userAgent)
-	if c.token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.token)
+	if tok := c.getToken(); tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
 	}
 	resp, err := c.HTTPClient.Do(req)
 	if err != nil {
@@ -485,12 +556,7 @@ func (c *Client) CallConnectionTool(ctx context.Context, id, tool string, argume
 		return nil, &ToolCallError{StatusCode: resp.StatusCode, Code: envelope.Error.Code, Message: envelope.Error.Message, Reason: envelope.Error.Data.Reason, Rule: envelope.Error.Data.Rule}
 	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		var apiErr Error
-		if decodeErr != nil || json.Unmarshal(raw, &apiErr) != nil {
-			return nil, &Error{Code: "unknown", Message: resp.Status, StatusCode: resp.StatusCode}
-		}
-		apiErr.StatusCode = resp.StatusCode
-		return nil, &apiErr
+		return nil, decodeAPIError(resp, raw)
 	}
 	if decodeErr != nil || len(envelope.Result) == 0 || string(envelope.Result) == "null" {
 		return nil, fmt.Errorf("aiplex: tools/call returned no result")

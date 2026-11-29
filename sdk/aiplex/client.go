@@ -24,27 +24,99 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 )
 
-// Client is an AIPlex API client.
+// ClientOption configures a Client created by NewClient or NewClientFromEnv.
+type ClientOption func(*Client)
+
+// WithToken sets the initial bearer token for authentication.
+func WithToken(token string) ClientOption {
+	return func(c *Client) { c.SetToken(token) }
+}
+
+// WithHTTPClient replaces the underlying HTTP client. Its redirect policy
+// (CheckRedirect) is preserved as supplied.
+func WithHTTPClient(hc *http.Client) ClientOption {
+	return func(c *Client) {
+		if hc != nil {
+			c.HTTPClient = hc
+		}
+	}
+}
+
+// WithTimeout sets the timeout on the client's HTTPClient. If HTTPClient is
+// nil, a new no-redirect HTTP client with that timeout is created.
+func WithTimeout(d time.Duration) ClientOption {
+	return func(c *Client) {
+		if c.HTTPClient == nil {
+			c.HTTPClient = NewNoRedirectHTTPClient(d)
+			return
+		}
+		cp := *c.HTTPClient
+		cp.Timeout = d
+		c.HTTPClient = &cp
+	}
+}
+
+// WithUserAgent overrides the User-Agent header sent on API requests.
+func WithUserAgent(ua string) ClientOption {
+	return func(c *Client) {
+		if ua := strings.TrimSpace(ua); ua != "" {
+			c.userAgent = ua
+		}
+	}
+}
+
+// Client is an AIPlex API client. SetToken may be called concurrently with
+// in-flight requests.
 type Client struct {
 	BaseURL    string
 	HTTPClient *http.Client
+	tokenMu    sync.RWMutex
 	token      string
 	userAgent  string
 }
 
-// NewClient creates a new AIPlex SDK client.
-func NewClient(baseURL string) *Client {
-	return &Client{
+// NewClient creates a new AIPlex SDK client. Optional ClientOptions customize
+// authentication, timeouts, HTTP transport, or user agent.
+func NewClient(baseURL string, opts ...ClientOption) *Client {
+	c := &Client{
 		BaseURL:    strings.TrimRight(baseURL, "/"),
 		HTTPClient: NewNoRedirectHTTPClient(30 * time.Second),
 		userAgent:  "aiplex-sdk-go/0.1.0",
 	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(c)
+		}
+	}
+	return c
+}
+
+// NewClientFromEnv builds a Client from AIPLEX_URL (required) and AIPLEX_TOKEN
+// (optional). Caller-supplied opts override environment defaults. Returns
+// *InputError when AIPLEX_URL is missing or not a valid http(s) URL.
+func NewClientFromEnv(opts ...ClientOption) (*Client, error) {
+	baseURL := strings.TrimSpace(os.Getenv("AIPLEX_URL"))
+	if baseURL == "" {
+		return nil, inputErr("AIPLEX_URL is not set")
+	}
+	u, err := url.Parse(baseURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return nil, inputErr("AIPLEX_URL must be an http or https URL")
+	}
+	allOpts := make([]ClientOption, 0, len(opts)+1)
+	if tok := strings.TrimSpace(os.Getenv("AIPLEX_TOKEN")); tok != "" {
+		allOpts = append(allOpts, WithToken(tok))
+	}
+	allOpts = append(allOpts, opts...)
+	return NewClient(baseURL, allOpts...), nil
 }
 
 // NoFollowRedirects is the CheckRedirect function of the default client. It
@@ -138,9 +210,18 @@ func redirectRefused(requested *url.URL, resp *http.Response) error {
 	return &Error{Code: RedirectRefusedCode, Message: msg, StatusCode: resp.StatusCode}
 }
 
-// SetToken sets the bearer token for authentication.
+// SetToken sets the bearer token for authentication. Safe for concurrent use.
 func (c *Client) SetToken(token string) {
+	c.tokenMu.Lock()
 	c.token = token
+	c.tokenMu.Unlock()
+}
+
+func (c *Client) getToken() string {
+	c.tokenMu.RLock()
+	tok := c.token
+	c.tokenMu.RUnlock()
+	return tok
 }
 
 // Error represents an API error response.
@@ -155,6 +236,8 @@ type Error struct {
 	// TraceID is the W3C trace id of the failed request, when the server
 	// reported one. Quote it with RequestID when asking an operator to look.
 	TraceID string `json:"trace_id,omitempty"`
+	// RetryAfter is parsed from the Retry-After response header when present.
+	RetryAfter time.Duration `json:"-"`
 }
 
 // Field returns the specification field the server named in a validation
@@ -195,10 +278,12 @@ func (c *Client) doWithHeaders(ctx context.Context, method, path string, body, o
 		return fmt.Errorf("aiplex: create request: %w", err)
 	}
 
-	req.Header.Set("Content-Type", "application/json")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	req.Header.Set("User-Agent", c.userAgent)
-	if c.token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.token)
+	if tok := c.getToken(); tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
 	}
 
 	for name, value := range headers {
@@ -214,13 +299,8 @@ func (c *Client) doWithHeaders(ctx context.Context, method, path string, body, o
 		return redirectRefused(req.URL, resp)
 	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		var apiErr Error
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		if err := json.Unmarshal(raw, &apiErr); err != nil {
-			return &Error{Code: "unknown", Message: plainErrorText(raw, resp.Status), StatusCode: resp.StatusCode}
-		}
-		apiErr.StatusCode = resp.StatusCode
-		return &apiErr
+		return decodeAPIError(resp, raw)
 	}
 
 	if out != nil && resp.StatusCode != http.StatusNoContent {
@@ -522,6 +602,9 @@ type ModelRateLimit struct {
 	TokensPerMinute   int `json:"tokens_per_minute,omitempty"`
 }
 
+// UsageRecord is a legacy LLM-only usage record returned by ListUsageRecords.
+//
+// Deprecated: Use UsageLedgerRecord with Client.QueryUsageRecords instead.
 type UsageRecord struct {
 	ID           string    `json:"id"`
 	ModelID      string    `json:"model_id"`
@@ -537,6 +620,9 @@ type UsageRecord struct {
 	Timestamp    time.Time `json:"timestamp"`
 }
 
+// UsageSummary is a legacy LLM-only usage roll-up returned by GetUsageSummary.
+//
+// Deprecated: Use UsageLedgerSummary with Client.SummarizeUsage instead.
 type UsageSummary struct {
 	Provider     string  `json:"provider,omitempty"`
 	AgentID      string  `json:"agent_id,omitempty"`
@@ -580,7 +666,7 @@ func (c *Client) GetLLMRoute(ctx context.Context, modelID string) (*LLMRouteConf
 func (c *Client) PutLLMRoute(ctx context.Context, modelID string, rc *LLMRouteConfig) (*LLMRouteConfig, error) {
 	var out LLMRouteConfig
 	if rc == nil {
-		return nil, fmt.Errorf("route configuration required")
+		return nil, inputErr("route configuration required")
 	}
 	err := c.doWithHeaders(ctx, "PUT", "/api/v1/llm/routes/"+url.PathEscape(modelID), rc, &out, map[string]string{"If-Match": strconv.FormatInt(rc.Revision, 10)})
 	return &out, err
@@ -606,7 +692,7 @@ func (c *Client) ListProviders(ctx context.Context) ([]ProviderConfig, error) {
 func (c *Client) PutProvider(ctx context.Context, provider string, cfg *ProviderConfig) (*ProviderConfig, error) {
 	var out ProviderConfig
 	if cfg == nil {
-		return nil, fmt.Errorf("provider configuration required")
+		return nil, inputErr("provider configuration required")
 	}
 	err := c.doWithHeaders(ctx, "PUT", "/api/v1/llm/providers/"+url.PathEscape(provider), cfg, &out, map[string]string{"If-Match": strconv.FormatInt(cfg.Revision, 10)})
 	return &out, err
@@ -619,7 +705,9 @@ func (c *Client) RecordUsage(ctx context.Context, rec *UsageRecord) (*UsageRecor
 	return &out, err
 }
 
-// GetUsageSummary returns aggregated usage for a time period.
+// GetUsageSummary returns legacy LLM-only aggregated usage for a time period.
+//
+// Deprecated: Use Client.SummarizeUsage (GET /api/v1/usage/summary) instead.
 func (c *Client) GetUsageSummary(ctx context.Context, period string) (*UsageSummary, error) {
 	return c.GetUsageSummaryWithOpts(ctx, &UsageSummaryOpts{Period: period})
 }

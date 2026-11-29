@@ -144,10 +144,10 @@ func (h *OverviewHandler) connect(w http.ResponseWriter, r *http.Request, restri
 		client = "generic"
 	}
 	var profile clientplex.Profile
-	if client != "generic" {
+	if client != "generic" && client != "branchyard" {
 		p, err := clientplex.FindProfile(client)
 		if err != nil {
-			ids := []string{"generic"}
+			ids := []string{"generic", "branchyard"}
 			for _, known := range clientplex.Profiles() {
 				if overviewProfileUsesAccessPoint(known) {
 					ids = append(ids, known.ID)
@@ -242,9 +242,18 @@ func (h *OverviewHandler) connect(w http.ResponseWriter, r *http.Request, restri
 		out.Auth = restrictConnectAuth(out.Auth, callerKind)
 	}
 
-	if client == "generic" {
+	switch client {
+	case "generic":
 		out.Snippets = append(out.Snippets, overviewGenericSnippets(out, wires)...)
-	} else {
+	case "branchyard":
+		snippets, notes, status, message := overviewBranchyardSnippets(out, apBase)
+		if status != 0 {
+			Error(w, r, status, "CLIENT_NOT_APPLICABLE", message)
+			return
+		}
+		out.Snippets = append(out.Snippets, snippets...)
+		out.Notes = append(out.Notes, notes...)
+	default:
 		snippets, notes, status, message := h.profileSnippets(r.Context(), tenant, profile, ap, apBase, wires, surfaceProtocols)
 		if status != 0 {
 			Error(w, r, status, "CLIENT_NOT_APPLICABLE", message)
@@ -480,4 +489,63 @@ func orNone(list []string) string {
 		return "no model protocol"
 	}
 	return strings.Join(list, ", ")
+}
+
+// overviewBranchyardSnippets renders the branchyard.toml [secrets],
+// [models.backends.*] and [[models.routes]] snippet for an access point.
+func overviewBranchyardSnippets(c OverviewConnect, apBase string) ([]OverviewSnippet, []string, int, string) {
+	byAPI := map[string]string{
+		WireAnthropic:       "anthropic",
+		WireOpenAIChat:      "openai",
+		WireOpenAIResponses: "openai",
+	}
+	type route struct{ model, backend string }
+	have := map[string]bool{}
+	skipped := map[string][]string{}
+	var routes []route
+	for _, m := range c.Models {
+		seen := map[string]bool{}
+		for _, p := range m.Protocols {
+			api, ok := byAPI[p]
+			if !ok {
+				skipped[p] = append(skipped[p], m.Name)
+				continue
+			}
+			if seen[api] {
+				continue
+			}
+			seen[api] = true
+			if strings.ContainsAny(m.Name, "*?") {
+				continue
+			}
+			have[api] = true
+			routes = append(routes, route{model: m.Name, backend: "aiplex-" + c.AccessPointID + "-" + api})
+		}
+	}
+	if len(routes) == 0 {
+		return nil, nil, http.StatusUnprocessableEntity, "client branchyard speaks anthropic-messages, openai-chat-completions, openai-responses, which this access point does not offer"
+	}
+	var b strings.Builder
+	b.WriteString("[secrets]\n")
+	b.WriteString("aiplex = \"" + overviewTokenEnv + "\"\n")
+	for _, api := range []string{"anthropic", "openai"} {
+		if !have[api] {
+			continue
+		}
+		fmt.Fprintf(&b, "\n[models.backends.aiplex-%s-%s]\n", c.AccessPointID, api)
+		fmt.Fprintf(&b, "api = %q\nurl = %q\nkey = \"aiplex\"\ncontrol_plane = \"aiplex\"\n", api, apBase)
+	}
+	for _, r := range routes {
+		fmt.Fprintf(&b, "\n[[models.routes]]\nmodel = %q\nbackends = [%q]\n", r.model, r.backend)
+	}
+	protocols := make([]string, 0, len(skipped))
+	for p := range skipped {
+		protocols = append(protocols, p)
+	}
+	sort.Strings(protocols)
+	var notes []string
+	for _, p := range protocols {
+		notes = append(notes, fmt.Sprintf("not written (%s: %s): Branchyard's gateway speaks Anthropic's and OpenAI's APIs", p, strings.Join(skipped[p], ", ")))
+	}
+	return []OverviewSnippet{{Title: "Branchyard: branchyard.toml", Language: "toml", Content: b.String()}}, notes, 0, ""
 }

@@ -36,3 +36,18 @@ func TestOverviewConnectNotesCarryNoInertFieldOrAllowedModelsWarning(t *testing.
 		t.Fatalf("only %d profile renderings were exercised", rendered)
 	}
 }
+
+func TestOverviewConnectBranchyardSnippet(t *testing.T) {
+	f := newOverviewFixture(t)
+	w := f.get("/api/v1/overview/access-points/ide/connect?client=branchyard")
+	if w.Code != http.StatusOK {
+		t.Fatalf("connect?client=branchyard = %d %s", w.Code, w.Body.String())
+	}
+	body := w.Body.String()
+	for _, want := range []string{`"client":"branchyard"`, `"language":"toml"`, `[secrets]`, `control_plane = \"aiplex\"`, `[[models.routes]]`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("branchyard connect response lacks %q:\n%s", want, body)
+		}
+	}
+}
+

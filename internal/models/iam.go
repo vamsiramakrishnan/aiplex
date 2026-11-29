@@ -45,6 +45,15 @@ type WIFIdentity struct {
 	Provider         string            `json:"provider"`     // which WIF provider authenticated this user
 	PoolID           string            `json:"pool_id"`      // workforce or workload pool ID
 	IsWorkforce      bool              `json:"is_workforce"` // true = human user, false = machine agent
+	// TrustedTags are cryptographically verified attribution tags extracted by
+	// a configured verifier (such as Branchyard turn claims). Never populated
+	// from untrusted request headers.
+	TrustedTags map[string]string `json:"trusted_tags,omitempty"`
+	// ReservedTagKeys lists tag keys owned by this verified identity's issuer
+	// (such as Branchyard by_branch, by_turn, by_tenant). Untrusted caller
+	// headers can never populate or override these keys, even when omitted from
+	// the token.
+	ReservedTagKeys []string `json:"-"`
 }
 
 // IdentityEvidence preserves the signed lifetime and group-view facts needed by
@@ -69,6 +78,12 @@ type IdentityEvidence struct {
 	// Membership snapshots never outlive them.
 	GroupsObservedAt time.Time
 	GroupsExpiresAt  time.Time
+	// FederatedAgent records that this identity was verified through AIPlex's
+	// own AgentFederation binding registry for FederatedTenant. Only populated
+	// from unforgeable in-process federation evidence; never from external claims.
+	FederatedAgent     bool
+	FederatedTenant    string
+	FederatedBindingID string
 }
 
 // ResolvedAccess is the result of resolving a WIF identity against role bindings.
