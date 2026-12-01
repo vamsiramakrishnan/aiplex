@@ -214,6 +214,9 @@ func (c *usageCapture) instrumentModel(opts *modelapi.Options, connection ModelC
 		c.anthropicRaw = connection.Surface.Provider.ID == modelapi.ProviderAnthropic || connection.Surface.Provider.ID == modelapi.ProviderBedrock
 		c.genAIProvider = telemetry.ModelProviderName(connection.Surface.Provider.ID, false)
 	}
+	if len(connection.Surface.Operations) == 1 {
+		c.anthropicRaw = connection.Surface.ExclusiveInputUsage(connection.Surface.Operations[0])
+	}
 	c.mu.Unlock()
 	opts.NoteError = func(_ context.Context, class string) { c.noteClass(class) }
 	if opts.OperatorDetail == nil {
@@ -892,7 +895,7 @@ func (h *QuotaHost) settledCostAll(ctx context.Context, tenant string, attempts 
 			continue
 		}
 		switch info.Decision.State {
-		case "denied", "released":
+		case "denied", "admitted", "aborted":
 			continue
 		case "settled":
 			settledTurns++

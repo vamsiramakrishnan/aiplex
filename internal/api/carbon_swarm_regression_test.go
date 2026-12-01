@@ -799,3 +799,73 @@ func TestCodexReviewAzureMessagesNormalizesCacheInputAcrossQuotaModes(t *testing
 		t.Fatalf("expected Azure Chat input=100 cache_read=80 (no double-add), got %+v", azChatRec.Usage)
 	}
 }
+
+func TestSettledCostAllAbortedVsUnsettledAttempts(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Minute)
+	nowFn := func() time.Time { return now }
+	policy := quotaplex.Policy{
+		Version: quotaplex.Version, TenantID: "tenant", ID: "p-aborted-vs-unknown", Revision: 1, EffectiveAt: now.Add(-time.Hour),
+		Meters: map[string]quotaplex.Meter{
+			"requests":      {ID: "requests", Unit: "requests"},
+			"output_tokens": {ID: "output_tokens", Unit: "tokens", Billable: true},
+			"usd":           {ID: "usd", Unit: "money", Currency: "USD", Scale: 6},
+		},
+		PriceBooks: []quotaplex.PriceBook{{
+			ID: "pb", Revision: 1, Match: quotaplex.Match{Plane: "llmplex", Provider: "openai"},
+			Prices: []quotaplex.UnitPrice{{MeterID: "output_tokens", MoneyMeterID: "usd", Numerator: 100, Denominator: 1}},
+		}},
+		Accounts:    []quotaplex.Account{{ID: "eng", TenantWide: true}},
+		Concurrency: []quotaplex.ConcurrencyRule{{ID: "conc", Scope: quotaplex.Scope{Kind: "tenant"}, Limit: 8}},
+	}
+	qHost, err := NewQuotaHost(context.Background(), QuotaHostConfig{
+		Tenants:  []QuotaTenantConfig{{Policy: policy, Activate: true}},
+		Bindings: []QuotaBinding{{ID: "b1", TenantID: "tenant", Plane: "llmplex", ResourceID: "s1", OperationID: "openai.v1.responses", Provider: "openai", Model: "gpt-5.4", ModelVersion: "gpt-5.4", Profile: "request-count", FundingAccountID: "eng", Meters: map[string]string{"requests": "requests"}}},
+	}, quotaplex.NewMemoryStore(), nowFn, nil, &quotaHostTestBounds{input: 100, expiry: now.Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng := qHost.tenants["tenant"].engine
+	mkDemand := func(id string) quotaplex.Demand {
+		ref := contracts.SnapshotRef{ID: "m1", Version: "1"}
+		return quotaplex.Demand{
+			Version: quotaplex.Version,
+			Context: contracts.RequestContext{Version: contracts.Version, TenantID: "tenant", RequestID: "req-" + id, PrincipalID: "alice", ResourceID: "s1", MembershipSnapshotRef: &ref},
+			Principal: quotaplex.Subject{
+				ID: "alice", Kind: "human",
+				Membership: quotaplex.Membership{TenantID: "tenant", SubjectID: "alice", Ref: ref, IssuedAt: now.Add(-time.Minute), ExpiresAt: now.Add(time.Hour)},
+			},
+			Target:             quotaplex.Target{Plane: "llmplex", Provider: "openai", ResourceID: "s1", Operation: "op", ConfigurationDigest: strings.Repeat("a", 64)},
+			LogicalOperationID: "log-" + id, AttemptID: id, PayloadDigest: strings.Repeat("b", 64),
+			Bounds: quotaplex.Vector{"requests": 1, "output_tokens": 10}, FundingAccountID: "eng",
+		}
+	}
+	// a1: settled (500 micro-USD)
+	d1 := mkDemand("a1")
+	if dec, aerr := eng.Admit(context.Background(), d1); aerr != nil || !dec.Allowed {
+		t.Fatalf("admit a1: %v %+v", aerr, dec)
+	}
+	c1, err := eng.ClaimDispatch(context.Background(), "tenant", "a1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.Settle(context.Background(), quotaplex.Settlement{TenantID: "tenant", AttemptID: "a1", EventID: "ev1", Claim: c1, Usage: quotaplex.Vector{"requests": 1, "output_tokens": 5}}); err != nil {
+		t.Fatal(err)
+	}
+	// a2: admitted then aborted before dispatch
+	d2 := mkDemand("a2")
+	if dec, aerr := eng.Admit(context.Background(), d2); aerr != nil || !dec.Allowed {
+		t.Fatalf("admit a2: %v %+v", aerr, dec)
+	}
+	if err := eng.Abort(context.Background(), "tenant", "a2"); err != nil {
+		t.Fatal(err)
+	}
+	// [settled, aborted] -> exact settled cost (500), 1 settled turn, unsettled=false!
+	cost, turns, ok, unsettled := qHost.settledCostAll(context.Background(), "tenant", []string{"a1", "a2"})
+	if !ok || unsettled || turns != 1 || cost.Amount != "500" {
+		t.Fatalf("expected [settled, aborted] -> ok=true unsettled=false turns=1 amount=500, got ok=%v unsettled=%v turns=%d cost=%+v", ok, unsettled, turns, cost)
+	}
+	// [settled, missing-attempt] -> unsettled=true!
+	if _, _, ok, unsettled := qHost.settledCostAll(context.Background(), "tenant", []string{"a1", "nonexistent"}); ok || !unsettled {
+		t.Fatalf("expected missing attempt lookup to set unsettled=true, got ok=%v unsettled=%v", ok, unsettled)
+	}
+}

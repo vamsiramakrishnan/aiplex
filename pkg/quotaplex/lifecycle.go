@@ -435,6 +435,9 @@ func rollingReservationExpired(budget BudgetLimit, admittedAt, now time.Time) bo
 	if !budget.isRolling() || budget.Period == nil {
 		return false
 	}
+	if !now.Before(admittedAt.Add(budget.Period.Duration)) {
+		return true
+	}
 	gran, _, err := rollingGranularity(*budget.Period)
 	if err != nil {
 		return true

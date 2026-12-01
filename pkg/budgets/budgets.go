@@ -593,10 +593,40 @@ func windowToPeriod(w Window, prefix string, checkDST bool) (quotaplex.Period, e
 	return quotaplex.Period{}, fieldErr(prefix+"/kind", "window.kind must be calendar, tumbling or rolling")
 }
 
+type dstCacheKey struct {
+	unit      string
+	day       int
+	resetHour int
+	zone      string
+}
+
+var (
+	dstTransitionCache sync.Map
+	dstTransitionCount atomic.Int64
+)
+
 func validateCalendarDSTTransitions(p quotaplex.Period, unit string, day, resetHour int, loc *time.Location) error {
 	if loc == nil || loc.String() == "UTC" || unit == "hour" {
 		return nil
 	}
+	key := dstCacheKey{unit: unit, day: day, resetHour: resetHour, zone: loc.String()}
+	if cached, ok := dstTransitionCache.Load(key); ok {
+		if cached == nil {
+			return nil
+		}
+		return cached.(error)
+	}
+	err := computeCalendarDSTTransitions(p, unit, day, resetHour, loc)
+	if dstTransitionCount.Load() < 1024 {
+		var val any = err
+		if _, loaded := dstTransitionCache.LoadOrStore(key, val); !loaded {
+			dstTransitionCount.Add(1)
+		}
+	}
+	return err
+}
+
+func computeCalendarDSTTransitions(p quotaplex.Period, unit string, day, resetHour int, loc *time.Location) error {
 	for refYear := 2024; refYear <= 2027; refYear++ {
 		switch unit {
 		case "month":
