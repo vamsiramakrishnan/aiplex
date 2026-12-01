@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -11,6 +13,27 @@ var ErrOutsidePeriod = errors.New("time is outside allocation period")
 var ErrUnsupportedPeriod = errors.New("unsupported allocation period")
 
 const maxRollingBuckets = 32
+
+var (
+	calendarLocationCache sync.Map
+	calendarLocationCount atomic.Int64
+)
+
+func loadCalendarLocation(zone string) (*time.Location, error) {
+	if cached, ok := calendarLocationCache.Load(zone); ok {
+		return cached.(*time.Location), nil
+	}
+	loc, err := time.LoadLocation(zone)
+	if err != nil {
+		return nil, err
+	}
+	if calendarLocationCount.Load() < 1024 {
+		if _, loaded := calendarLocationCache.LoadOrStore(zone, loc); !loaded {
+			calendarLocationCount.Add(1)
+		}
+	}
+	return loc, nil
+}
 
 // Validate accepts only period shapes with a single, explicit interpretation.
 func (period Period) Validate() error {
@@ -212,7 +235,7 @@ func calendarWindow(anchor time.Time, zone, unit string, at time.Time) (time.Tim
 	if zone == "" || zone == "Local" {
 		return time.Time{}, time.Time{}, fmt.Errorf("explicit stable timezone required")
 	}
-	location, err := time.LoadLocation(zone)
+	location, err := loadCalendarLocation(zone)
 	if err != nil {
 		return time.Time{}, time.Time{}, fmt.Errorf("load calendar timezone: %w", err)
 	}

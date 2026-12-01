@@ -19,6 +19,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -333,7 +335,7 @@ func (b Budget) Validate() error {
 			if ws.Limit.Unit != baseUnit || ws.Limit.Currency != baseCurrency {
 				return fieldErr(fmt.Sprintf("windows/%d/limit", i), "all windows on one budget must share the same unit and currency")
 			}
-			if _, err := windowToPeriod(ws.Window, fmt.Sprintf("windows/%d/window", i)); err != nil {
+			if _, err := windowToPeriod(ws.Window, fmt.Sprintf("windows/%d/window", i), true); err != nil {
 				return err
 			}
 		}
@@ -341,7 +343,7 @@ func (b Budget) Validate() error {
 		if err := validateLimit("limit", b.Limit); err != nil {
 			return err
 		}
-		if _, err := b.Period(); err != nil {
+		if _, err := windowToPeriod(b.Window, "window", true); err != nil {
 			return err
 		}
 	}
@@ -473,7 +475,28 @@ var weekdayByName = map[string]time.Weekday{
 	"saturday":  time.Saturday,
 }
 
-func windowToPeriod(w Window, prefix string) (quotaplex.Period, error) {
+var (
+	budgetLocationCache sync.Map
+	budgetLocationCount atomic.Int64
+)
+
+func loadBudgetLocation(zone string) (*time.Location, error) {
+	if cached, ok := budgetLocationCache.Load(zone); ok {
+		return cached.(*time.Location), nil
+	}
+	loc, err := time.LoadLocation(zone)
+	if err != nil {
+		return nil, err
+	}
+	if budgetLocationCount.Load() < 1024 {
+		if _, loaded := budgetLocationCache.LoadOrStore(zone, loc); !loaded {
+			budgetLocationCount.Add(1)
+		}
+	}
+	return loc, nil
+}
+
+func windowToPeriod(w Window, prefix string, checkDST bool) (quotaplex.Period, error) {
 	switch w.Kind {
 	case WindowCalendar:
 		if w.Hours != 0 {
@@ -490,7 +513,7 @@ func windowToPeriod(w Window, prefix string) (quotaplex.Period, error) {
 		if w.TimeZone == "" || w.TimeZone == "Local" {
 			return quotaplex.Period{}, fieldErr(prefix+"/time_zone", "a calendar window needs an explicit IANA time_zone")
 		}
-		loc, err := time.LoadLocation(w.TimeZone)
+		loc, err := loadBudgetLocation(w.TimeZone)
 		if err != nil {
 			return quotaplex.Period{}, fieldErr(prefix+"/time_zone", "unknown time zone %q", w.TimeZone)
 		}
@@ -530,8 +553,10 @@ func windowToPeriod(w Window, prefix string) (quotaplex.Period, error) {
 		if err := p.Validate(); err != nil {
 			return quotaplex.Period{}, fieldErr(prefix, "calendar window is not usable in %s: %v", w.TimeZone, err)
 		}
-		if err := validateCalendarDSTTransitions(p, w.Unit, day, resetHour, loc); err != nil {
-			return quotaplex.Period{}, fieldErr(prefix+"/reset_hour", "calendar window with reset_hour %d hits a DST transition in %s: %v", resetHour, w.TimeZone, err)
+		if checkDST {
+			if err := validateCalendarDSTTransitions(p, w.Unit, day, resetHour, loc); err != nil {
+				return quotaplex.Period{}, fieldErr(prefix+"/reset_hour", "calendar window with reset_hour %d hits a DST transition in %s: %v", resetHour, w.TimeZone, err)
+			}
 		}
 		return p, nil
 	case WindowTumbling, WindowRolling:
@@ -621,9 +646,9 @@ func validateCalendarDSTTransitions(p quotaplex.Period, unit string, day, resetH
 // Period converts the top-level window to the QuotaPlex period.
 func (b Budget) Period() (quotaplex.Period, error) {
 	if len(b.Windows) > 0 {
-		return windowToPeriod(b.Windows[0].Window, "windows/0/window")
+		return windowToPeriod(b.Windows[0].Window, "windows/0/window", false)
 	}
-	return windowToPeriod(b.Window, "window")
+	return windowToPeriod(b.Window, "window", false)
 }
 
 // ParseAmount converts the exact decimal amount into integer minor units at
@@ -670,7 +695,7 @@ func (b Budget) windowDraw(ws WindowSpec, idx int, scale uint8, scopeKey string,
 		prefix = fmt.Sprintf("windows/%d/window", idx)
 		limitPrefix = fmt.Sprintf("windows/%d/limit/amount", idx)
 	}
-	period, err := windowToPeriod(ws.Window, prefix)
+	period, err := windowToPeriod(ws.Window, prefix, false)
 	if err != nil {
 		return quotaplex.BudgetDraw{}, err
 	}

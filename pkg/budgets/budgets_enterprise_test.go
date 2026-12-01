@@ -346,3 +346,26 @@ func TestResolveStrictForPlaneFiltersBeforeOverrideGroupCompetition(t *testing.T
 }
 
 func intPtr(v int) *int { return &v }
+
+func TestCalendarDrawsAvoidsPerRequestDSTScan(t *testing.T) {
+	b := Budget{
+		ID:      "ny-daily",
+		Limit:   Limit{Unit: UnitCost, Currency: "USD", Amount: "50.00"},
+		Window:  Window{Kind: WindowCalendar, Unit: "day", TimeZone: "America/New_York", ResetHour: intPtr(6)},
+		Members: Members{AccessPoints: []string{"ap-1"}},
+	}
+	if err := b.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	for i := 0; i < 500; i++ {
+		draws, err := b.Draws(6, "")
+		if err != nil || len(draws) != 1 {
+			t.Fatalf("Draws failed at iter %d: %v", i, err)
+		}
+	}
+	// 500 iterations of a 39ms 4-year DST scan would take ~19.5s; without it, 500 calls take <5ms.
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("500 America/New_York Draws() calls took %v; expected fast O(1) hot-path conversion without 4-year DST scan", elapsed)
+	}
+}
