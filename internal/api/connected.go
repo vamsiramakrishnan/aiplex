@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/vamsiramakrishnan/aiplex/internal/auth"
 	"github.com/vamsiramakrishnan/aiplex/internal/connections"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/pkg/clientplex"
@@ -425,7 +426,7 @@ func (h *ConnectedHandler) validate(ctx context.Context, tenant, kind, id string
 					return e
 				}
 				identity, e := h.Runtime.Identity(tenant, c.Execution.IdentityRef)
-				if e != nil || identity.Type == "aws-default" {
+				if e != nil || identity.Type == "aws-default" || identity.Type == "aws-sts-web-identity" {
 					return fmt.Errorf("managed tool execution requires an approved bearer credential adapter")
 				}
 			}
@@ -593,6 +594,26 @@ func (h *ConnectedHandler) authorizeAllCurrent(ctx context.Context, r *http.Requ
 	}
 	return nil
 }
+
+func outboundTokenContext(reqCtx context.Context, r *http.Request) context.Context {
+	if reqCtx == nil {
+		reqCtx = context.Background()
+	}
+	if r == nil {
+		return reqCtx
+	}
+	tok, exp, ok := auth.RawBearerFromContext(r.Context())
+	id := GetWIFIdentity(r.Context())
+	if ok && id != nil && id.PrincipalID != "" && tok != "" {
+		return connections.WithSubjectToken(reqCtx, connections.SubjectToken{
+			PrincipalID: id.PrincipalID,
+			Token:       tok,
+			ExpiresAt:   exp,
+		})
+	}
+	return reqCtx
+}
+
 func (h *ConnectedHandler) NativeModel(w http.ResponseWriter, r *http.Request) {
 	tenant, ok := h.tenant(w, r)
 	if !ok {
@@ -633,7 +654,9 @@ func (h *ConnectedHandler) NativeModel(w http.ResponseWriter, r *http.Request) {
 	if connection.BillingProject != "" {
 		headers.Set("X-Goog-User-Project", connection.BillingProject)
 	}
-	opts := modelapi.Options{UpstreamHeaders: headers, HTTPClient: telemetry.Client(h.Runtime.Streaming), TokenSource: modelapi.TokenSourceFunc(func(ctx context.Context) (string, error) { return h.Runtime.Token(ctx, tenant, connection.IdentityRef) }), Context: func(req *http.Request) (contracts.RequestContext, error) { return h.trusted(req, id) }, Authorize: func(ctx context.Context, request contracts.RequestContext, s modelapi.Surface, op modelapi.Operation, m modelapi.Metadata) error {
+	opts := modelapi.Options{UpstreamHeaders: headers, HTTPClient: telemetry.Client(h.Runtime.Streaming), TokenSource: modelapi.TokenSourceFunc(func(ctx context.Context) (string, error) {
+		return h.Runtime.Token(outboundTokenContext(ctx, r), tenant, connection.IdentityRef)
+	}), Context: func(req *http.Request) (contracts.RequestContext, error) { return h.trusted(req, id) }, Authorize: func(ctx context.Context, request contracts.RequestContext, s modelapi.Surface, op modelapi.Operation, m modelapi.Metadata) error {
 		// Every required grant is checked (not just the first) so a refusal
 		// through an access point can name all that are missing.
 		required := []string{"llm:surface:" + id + ":" + op.ID}
@@ -755,20 +778,27 @@ func (h *ConnectedHandler) InvokeAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var credential cloudagents.Authenticator
-	if identity.Type == "aws-default" {
+	if identity.Type == "aws-default" || identity.Type == "aws-sts-web-identity" {
 		service := "bedrock"
 		if c.Provider == cloudagents.AgentCoreRuntime {
 			service = "bedrock-agentcore"
 		}
-		credential = lazyAWSAgentCredentials{handler: h, tenant: tenant, connection: c, service: service}
+		credential = lazyAWSAgentCredentials{handler: h, request: r, tenant: tenant, connection: c, identityType: identity.Type, service: service}
 	} else {
-		credential = cloudagents.BearerCredentials{Token: func(ctx context.Context) (string, error) { return h.Runtime.Token(ctx, tenant, c.IdentityRef) }}
+		credential = cloudagents.BearerCredentials{Token: func(ctx context.Context) (string, error) {
+			return h.Runtime.Token(outboundTokenContext(ctx, r), tenant, c.IdentityRef)
+		}}
 	}
 	options := []cloudagents.Option{cloudagents.WithSessionStore(cloudSessions{h.Store}), cloudagents.AllowLoopbackHTTP(h.allowLoopback())}
 	if h.Quota != nil {
 		options = append(options, cloudagents.WithExecutionPreparer(usage.agentPreparer(h.AgentExecutionPreparer(w, r, record, c))))
 	}
 	invoker, e := cloudagents.NewInvoker(c, cloudagents.AuthorizeFunc(func(ctx context.Context, a cloudagents.Action) error {
+		if call := accessPointCallFrom(r.Context()); call != nil {
+			if err := call.recheckCall(ctx); err != nil {
+				return quotaStatus(403, "CALLER_NOT_ALLOWED", "caller is no longer admitted by this access point")
+			}
+		}
 		if err := h.authorizeCurrent(ctx, r, "a2a:agent:"+id+":"+a.Operation); err != nil {
 			return quotaStatus(403, "ACTION_DENIED", "current native agent action grant required")
 		}
@@ -795,7 +825,7 @@ func (h *ConnectedHandler) InvokeAgent(w http.ResponseWriter, r *http.Request) {
 			Error(w, r, failure.Status, failure.Code, failure.Message)
 			return
 		}
-		Error(w, r, 502, "INVOCATION_FAILED", e.Error())
+		Error(w, r, 502, "INVOCATION_FAILED", "agent connection "+id+": upstream agent invocation failed")
 		return
 	}
 	defer response.Body.Close()
@@ -805,7 +835,7 @@ func (h *ConnectedHandler) InvokeAgent(w http.ResponseWriter, r *http.Request) {
 		// means that credential was refused, not the caller's. Answer 502 with a
 		// code that says so, as the model path does, and relay none of the
 		// runtime's body. The ledger notes the class upstream_auth.
-		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 64<<10))
+		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 1<<20))
 		usage.noteClass("upstream_auth")
 		Error(w, r, http.StatusBadGateway, AgentCredentialRejectedCode, "agent connection "+id+": the agent runtime refused the gateway's credential for it, so the request was not processed. This is not a problem with the credential you sent; ask the operator to check the connection's identity profile.")
 		return

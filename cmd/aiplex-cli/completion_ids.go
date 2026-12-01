@@ -363,6 +363,7 @@ var completionTable = map[string][]idSource{
 	"access-points quota-plan":  {srcAccessPoints},
 	"access-points purge-cache": {srcAccessPoints},
 	"access-points routing":     {srcAccessPoints},
+	"auth token-proxy":          {srcAccessPoints},
 	"connect":                   {srcAccessPoints},
 
 	"llm surfaces get":    {srcSurfaces},

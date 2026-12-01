@@ -192,6 +192,7 @@ Flags:
       --payload-file string   Read the JSON payload from a file, or - for stdin
       --qualifier string      Provider qualifier, such as an AgentCore runtime version
       --session string        Provider session ID to continue
+      --tags string           Comma-separated correlation tags sent in X-AIPlex-Tags (key=value,...)
       --watermark string      Provider watermark to resume a conversation from
 
 Global Flags:

@@ -62,10 +62,12 @@ var intendedRoutePolicy = map[string]string{
 	// Access-point client endpoints: admission is enforced by the handler.
 	"POST /ap/{apid}/v1/chat/completions":                                             "auth/t",
 	"POST /ap/{apid}/v1/responses":                                                    "auth/t",
+	"GET /ap/{apid}/v1/responses":                                                     "auth/t",
 	"GET /ap/{apid}/v1/responses/{rid}":                                               "auth/t",
 	"DELETE /ap/{apid}/v1/responses/{rid}":                                            "auth/t",
 	"POST /ap/{apid}/v1/responses/{rid}/cancel":                                       "auth/t",
 	"POST /ap/{apid}/v1/messages":                                                     "auth/t",
+	"POST /ap/{apid}/anthropic/v1/messages":                                           "auth/t",
 	"POST /ap/{apid}/v1/messages/count_tokens":                                        "auth/t",
 	"POST /ap/{apid}/v1/embeddings":                                                   "auth/t",
 	"POST /ap/{apid}/v1/moderations":                                                  "auth/t",
@@ -77,6 +79,7 @@ var intendedRoutePolicy = map[string]string{
 	"GET /ap/{apid}/v1/models":                                                        "auth/t",
 	"GET /ap/{apid}/v1/realtime":                                                      "auth/t",
 	"POST /ap/{apid}/v1beta/models/{target}":                                          "auth/t",
+	"POST /ap/{apid}/{v1betaMethod:^v1beta:[A-Za-z0-9_]+$}":                           "auth/t",
 	"GET /ap/{apid}/v1beta/models":                                                    "auth/t",
 	"POST /ap/{apid}/v1beta/cachedContents":                                           "auth/t",
 	"GET /ap/{apid}/v1beta/cachedContents":                                            "auth/t",
@@ -91,6 +94,10 @@ var intendedRoutePolicy = map[string]string{
 	"POST /ap/{apid}/model/{target}/converse-stream":                                  "auth/t",
 	"POST /ap/{apid}/model/{target}/invoke":                                           "auth/t",
 	"POST /ap/{apid}/model/{target}/invoke-with-response-stream":                      "auth/t",
+	"POST /ap/{apid}/model/{arnPrefix}/{arnName}/converse":                            "auth/t",
+	"POST /ap/{apid}/model/{arnPrefix}/{arnName}/converse-stream":                     "auth/t",
+	"POST /ap/{apid}/model/{arnPrefix}/{arnName}/invoke":                              "auth/t",
+	"POST /ap/{apid}/model/{arnPrefix}/{arnName}/invoke-with-response-stream":         "auth/t",
 	"GET /ap/{apid}/ws/google.cloud.aiplatform.v1.LlmBidiService/BidiGenerateContent": "auth/t",
 	// Azure OpenAI wire shapes of the same endpoints.
 	"POST /ap/{apid}/openai/v1/chat/completions":                       "auth/t",
@@ -103,6 +110,8 @@ var intendedRoutePolicy = map[string]string{
 	"POST /ap/{apid}/openai/deployments/{deployment}/embeddings":       "auth/t",
 	"GET /ap/{apid}/v0.1/servers":                                      "auth/t",
 	"GET /ap/{apid}/skills":                                            "auth/t",
+	"GET /ap/{apid}/agents":                                            "auth/t",
+	"POST /ap/{apid}/agents/{agent}/invoke":                            "auth/t",
 	// MCP Streamable HTTP is mounted for every method.
 	"* /ap/{apid}/mcp":              "auth/t",
 	"* /ap/{apid}/mcp/{connection}": "auth/t",
@@ -393,6 +402,10 @@ func (e routeExpectation) allowedFor(c authzCaller) bool {
 func concretePath(pattern string) string {
 	replacer := strings.NewReplacer(
 		"{apid}", "ap-1", "{connection}", "conn-1", "{rid}", "resp-1", "{target}", "model-1",
+		"{v1betaMethod:^v1beta:[A-Za-z0-9_]+$}", "v1beta:recordTelemetry",
+		"{arnPrefix}", "arn:aws:bedrock:us-east-1:123456789012:inference-profile",
+		"{arnName}", "us.anthropic.claude-sonnet-4-6-v1:0",
+		"{agent}", "agent-1",
 		"{id}", "id-1", "{clientId}", "client-1", "{userId}", "principal-"+strings.Repeat("0", 64),
 		"{kind}", "user", "{provider}", "provider-1", "{binding}", "binding-1", "{modelId}", "model-1",
 		"{run_id}", "run-1", "{instanceId}", "instance-1", "{deployment}", "deployment-1",

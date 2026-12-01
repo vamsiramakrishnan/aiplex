@@ -144,21 +144,18 @@ func (g *Gateway) serveProvider(w http.ResponseWriter, r *http.Request) {
 		g.serveCached(w, r, op, metadata, run, inspect, hit)
 		return
 	}
-	upstream, e := url.Parse(g.upstreamOrigin() + r.URL.EscapedPath())
+	upstream, e := g.providerUpstreamURL(r, op, params)
 	if e != nil {
 		errorcode.Refuse(w, http.StatusBadRequest, "INVALID_REQUEST", "invalid upstream request")
 		return
-	}
-	// Caller query parameters never cross: only operator-pinned values do.
-	upstream.RawQuery = utilityQuery(op, r.URL.Query())
-	if strings.Contains(op.Path, "/openai/deployments/") {
-		upstream.RawQuery = url.Values{"api-version": {g.surface.Provider.APIVersion}}.Encode()
 	}
 	request, e := http.NewRequestWithContext(r.Context(), r.Method, upstream.String(), bytes.NewReader(body))
 	if e != nil {
 		errorcode.Refuse(w, http.StatusBadRequest, "INVALID_REQUEST", "invalid upstream request")
 		return
 	}
+	request.URL.Path = upstream.Path
+	request.URL.RawPath = upstream.RawPath
 	request.Header = headers
 	// The credential is applied last so request signing covers final headers.
 	if e = g.options.Credential.Authenticate(r.Context(), request); e != nil {
@@ -271,6 +268,34 @@ func (g *Gateway) serveProvider(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.Copy(w, response.Body)
 }
 
+func (g *Gateway) providerUpstreamURL(r *http.Request, op Operation, params map[string]string) (*url.URL, error) {
+	origin := g.upstreamOrigin()
+	var upstream *url.URL
+	var err error
+	if g.surface.Provider != nil && g.surface.Provider.ID == ProviderBedrock && params["model"] != "" && strings.Contains(op.Path, "{model}") {
+		suffix := strings.TrimPrefix(op.Path, "/model/{model}")
+		upstream, err = url.Parse(origin)
+		if err != nil {
+			return nil, err
+		}
+		basePath := strings.TrimSuffix(upstream.Path, "/")
+		baseEscaped := strings.TrimSuffix(upstream.EscapedPath(), "/")
+		upstream.Path = basePath + "/model/" + params["model"] + suffix
+		upstream.RawPath = baseEscaped + "/model/" + url.PathEscape(params["model"]) + suffix
+	} else {
+		upstream, err = url.Parse(origin + r.URL.EscapedPath())
+		if err != nil {
+			return nil, err
+		}
+	}
+	// Caller query parameters never cross: only operator-pinned values do.
+	upstream.RawQuery = utilityQuery(op, r.URL.Query())
+	if strings.Contains(op.Path, "/openai/deployments/") {
+		upstream.RawQuery = url.Values{"api-version": {g.surface.Provider.APIVersion}}.Encode()
+	}
+	return upstream, nil
+}
+
 // providerRequestHeaders forwards only protocol data headers. Caller
 // credentials (Authorization, x-api-key, api-key, AWS signatures), billing,
 // tier and organization selectors never cross; operator pins are applied.
@@ -284,6 +309,32 @@ func (g *Gateway) providerRequestHeaders(in http.Header) (http.Header, error) {
 	p := g.surface.Provider
 	if err := utilityRequestHeaders(p.ID, in, out); err != nil {
 		return nil, err
+	}
+	applyBetas := func(allowlist []string, emptyErr string) error {
+		var betas []string
+		for _, value := range in.Values("Anthropic-Beta") {
+			for _, beta := range strings.Split(value, ",") {
+				beta = strings.TrimSpace(beta)
+				if beta == "" {
+					continue
+				}
+				if len(allowlist) == 0 && emptyErr != "" {
+					return badRequest("%s", emptyErr)
+				}
+				allowed := false
+				for _, candidate := range allowlist {
+					allowed = allowed || candidate == beta
+				}
+				if !allowed {
+					return badRequest("anthropic-beta %q is not enabled on this surface", beta)
+				}
+				betas = append(betas, beta)
+			}
+		}
+		if len(betas) > 0 {
+			out.Set("Anthropic-Beta", strings.Join(betas, ","))
+		}
+		return nil
 	}
 	switch p.ID {
 	case ProviderOpenAI:
@@ -300,39 +351,38 @@ func (g *Gateway) providerRequestHeaders(in http.Header) (http.Header, error) {
 			}
 		}
 		out.Set("Anthropic-Version", p.AnthropicVersion)
-		var betas []string
-		for _, value := range in.Values("Anthropic-Beta") {
-			for _, beta := range strings.Split(value, ",") {
-				beta = strings.TrimSpace(beta)
-				if beta == "" {
-					continue
-				}
-				allowed := false
-				for _, candidate := range p.AnthropicBetas {
-					allowed = allowed || candidate == beta
-				}
-				if !allowed {
-					return nil, badRequest("anthropic-beta %q is not enabled on this surface", beta)
-				}
-				betas = append(betas, beta)
+		if err := applyBetas(p.AnthropicBetas, ""); err != nil {
+			return nil, err
+		}
+	case ProviderAzureOpenAI:
+		if !g.surface.hasOperation(AzureAnthropicMessagesOperation) {
+			break
+		}
+		version := p.AnthropicVersion
+		if version == "" {
+			version = AzureAnthropicDefaultVersion
+		}
+		for _, callerVersion := range in.Values("Anthropic-Version") {
+			if strings.TrimSpace(callerVersion) != version {
+				return nil, badRequest("anthropic-version is pinned to %s by this surface", version)
 			}
 		}
-		if len(betas) > 0 {
-			out.Set("Anthropic-Beta", strings.Join(betas, ","))
+		out.Set("Anthropic-Version", version)
+		if err := applyBetas(p.AnthropicBetas, ""); err != nil {
+			return nil, err
 		}
 	case ProviderBedrock:
 		if !g.surface.BedrockMantle() {
 			break
 		}
 		// Mantle Messages: the documented anthropic-version header, pinned.
-		// Beta features are not enabled on this surface.
 		for _, version := range in.Values("Anthropic-Version") {
 			if strings.TrimSpace(version) != BedrockMantleAnthropicVersion {
 				return nil, badRequest("anthropic-version is pinned to %s on bedrock-mantle", BedrockMantleAnthropicVersion)
 			}
 		}
-		if len(in.Values("Anthropic-Beta")) > 0 {
-			return nil, badRequest("anthropic-beta is not enabled on this surface")
+		if err := applyBetas(p.AnthropicBetas, "anthropic-beta is not enabled on this surface"); err != nil {
+			return nil, err
 		}
 		out.Set("Anthropic-Version", BedrockMantleAnthropicVersion)
 	}
@@ -371,7 +421,7 @@ func (g *Gateway) validateProviderBody(ctx context.Context, owner Owner, op Oper
 		return nil, badRequest("a native JSON object is required")
 	}
 	for key := range doc {
-		for _, reserved := range []string{"model", "stream", "stream_options", "previous_response_id", "conversation", "modelId"} {
+		for _, reserved := range []string{"model", "stream", "stream_options", "previous_response_id", "conversation", "modelId", "input"} {
 			if strings.EqualFold(key, reserved) && key != reserved {
 				return nil, forbidden("ambiguous security field spelling")
 			}
@@ -432,8 +482,72 @@ func (g *Gateway) validateProviderBody(ctx context.Context, owner Owner, op Oper
 				return nil, forbidden("previous response ownership denied")
 			}
 		}
+		if err := g.checkResponsesInputItemReferences(ctx, owner, doc["input"], metadata); err != nil {
+			return nil, err
+		}
 	}
 	return body, nil
+}
+
+// checkResponsesInputItemReferences rejects OpenAI Responses input item_reference
+// entries whose referenced item cannot be ownership-verified for the caller.
+func (g *Gateway) checkResponsesInputItemReferences(ctx context.Context, owner Owner, raw json.RawMessage, metadata *Metadata) error {
+	if raw == nil || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return nil
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '[' {
+		return nil
+	}
+	var items []map[string]json.RawMessage
+	if json.Unmarshal(trimmed, &items) != nil {
+		return badRequest("invalid responses input array")
+	}
+	for _, item := range items {
+		if item == nil {
+			continue
+		}
+		for key := range item {
+			for _, reserved := range []string{"type", "id", "item_reference"} {
+				if strings.EqualFold(key, reserved) && key != reserved {
+					return forbidden("ambiguous security field spelling")
+				}
+			}
+		}
+		var itemType string
+		if tRaw := item["type"]; tRaw != nil && !bytes.Equal(bytes.TrimSpace(tRaw), []byte("null")) {
+			if json.Unmarshal(tRaw, &itemType) != nil {
+				return badRequest("invalid responses input item type")
+			}
+		}
+		if itemType != "item_reference" && item["item_reference"] == nil {
+			continue
+		}
+		var refID string
+		idRaw := item["id"]
+		if idRaw == nil && item["item_reference"] != nil {
+			var nested map[string]json.RawMessage
+			if json.Unmarshal(item["item_reference"], &nested) == nil && nested != nil {
+				idRaw = nested["id"]
+			}
+		}
+		if idRaw != nil && !bytes.Equal(bytes.TrimSpace(idRaw), []byte("null")) {
+			if json.Unmarshal(idRaw, &refID) != nil || !validSegment(refID) {
+				return badRequest("invalid item_reference")
+			}
+		}
+		if g.options.Ownership == nil || refID == "" {
+			return forbidden("item reference ownership denied")
+		}
+		res := Resource{"item", refID}
+		if metadata != nil {
+			metadata.References = append(metadata.References, res)
+		}
+		if g.options.Ownership.Check(ctx, owner, res) != nil {
+			return forbidden("item reference ownership denied")
+		}
+	}
+	return nil
 }
 
 // applyStreamUsage enforces the surface stream_usage policy for a streaming

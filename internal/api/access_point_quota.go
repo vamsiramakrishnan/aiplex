@@ -208,6 +208,13 @@ func (h *ConnectedHandler) schedulerFragment(r *http.Request, tenant string, ap 
 			}
 		}
 	}
+	for _, a := range ap.Agents {
+		if connection, err := h.accessPointAgentConnection(r.Context(), tenant, a.ConnectionRef); err == nil {
+			for _, op := range agentConnectionOperations(connection) {
+				add(a.ConnectionRef, op)
+			}
+		}
+	}
 	sort.Slice(fragment.Routes, func(i, j int) bool {
 		a, b := fragment.Routes[i], fragment.Routes[j]
 		if a.ResourceID != b.ResourceID {

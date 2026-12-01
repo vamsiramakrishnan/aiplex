@@ -19,6 +19,10 @@ func (c Connection) GovernanceTargetRef() (string, error) {
 		if !googleResource.MatchString(c.ResourceID) {
 			return "", fmt.Errorf("governed Google runtime requires a canonical reasoningEngine resource")
 		}
+	case GeminiEnterprise:
+		if !geminiEnterpriseResource.MatchString(c.ResourceID) {
+			return "", fmt.Errorf("governed Gemini Enterprise requires a canonical Discovery Engine resource")
+		}
 	case AgentCoreRuntime:
 		if !runtimeARN.MatchString(c.ResourceID) || strings.Split(c.ResourceID, ":")[3] != c.Region {
 			return "", fmt.Errorf("governed AgentCore runtime ARN must match its region")

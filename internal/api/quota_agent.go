@@ -88,11 +88,14 @@ func (h *ConnectedHandler) AgentExecutionPreparer(w http.ResponseWriter, r *http
 			}
 		}
 		target := quotaplex.Target{Provider: string(c.Provider), Region: c.Region}
-		if c.Provider == cloudagents.GoogleRuntime {
+		if c.Provider == cloudagents.GoogleRuntime || c.Provider == cloudagents.GeminiEnterprise {
 			parts := strings.Split(c.ResourceID, "/")
 			if len(parts) >= 4 {
 				target.BillingAccount = parts[1]
 				target.Region = parts[3]
+			}
+			if c.BillingProject != "" {
+				target.BillingAccount = c.BillingProject
 			}
 		}
 		if c.Provider == cloudagents.AgentCoreRuntime {

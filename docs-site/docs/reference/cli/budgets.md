@@ -159,6 +159,7 @@ Examples:
   aiplex budgets create engineering --unit tokens --amount 50000000 --window month
   aiplex budgets create platform-chat --parent engineering --unit tokens --amount 10000000 --window week --access-point ide
   aiplex budgets create ci --unit requests --amount 5000 --window 6h --agent spiffe://example/ci
+  aiplex budgets create seat --unit cost --currency USD --amount 10.00 --window rolling --hours 5 --partition per_principal
 
 Flags:
       --access-point strings     Member access point ID, repeatable
@@ -169,17 +170,25 @@ Flags:
   -f, --file string              JSON or YAML specification, or - for stdin (instead of the flags)
       --group strings            Member group name from your identity provider, repeatable
   -h, --help                     help for create
+      --hours int                Window duration in hours for rolling (or tumbling) windows
+      --include-agent-calls      Cost and tokens budgets: also count agent-to-agent calls (a2aplex); --include-agent-calls=false turns it off
       --include-tool-calls       Cost budgets: also count managed tool calls at their price (off by default: model calls only; deployment actions are never counted by it); --include-tool-calls=false turns it off
+      --minutes int              Window duration in minutes for rolling (or tumbling) windows
+      --model strings            Restrict matches to model ID, repeatable
       --name string              Display name
       --on-unknown-cost string   Cost budgets: deny (default) refuses a model with no price; allow_and_flag admits it and counts it as unknown cost
+      --override-group string    Override group ID for partitioned precedence competition
       --parent string            Parent budget ID (a request also draws from every ancestor)
+      --partition string         Counter partition mode: shared (default), per_principal or per_actor
+      --precedence int           Precedence within override-group (higher wins)
       --project strings          Member project label (set on an access point with its project field), repeatable
+      --provider strings         Restrict matches to provider ID, repeatable
       --threshold ints           Alert threshold in percent, repeatable (default 50, 80, 100)
       --timezone string          IANA time zone of a calendar window (default UTC)
       --unit string              What the budget caps: cost, tokens or requests
       --update                   Replace the budget if it already exists
       --user strings             Member user (principal id, or name@localhost in aiplex dev), repeatable
-      --window string            month, week (starts Monday), day, or a tumbling window such as 6h
+      --window string            month, week (starts Monday), day, rolling (with --hours or --minutes), or a tumbling window such as 6h
 
 Global Flags:
       --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
@@ -205,8 +214,9 @@ Exit codes:
 Reads the budget, applies the flags you give and saves it with the revision it
 read, so a concurrent change is not overwritten. Members are changed with
 --add KIND=VALUE and --remove KIND=VALUE, where KIND is group, user, agent,
-client, access-point or project. Changing the unit, currency or window starts a
-new counter; changing only the amount keeps the spend so far.
+client, access-point, project, provider or model. Changing the unit, currency,
+partition or window starts a new counter; changing only the amount keeps the
+spend so far.
 
 Usage:
   aiplex budgets update <id> [flags]
@@ -218,20 +228,26 @@ Examples:
   aiplex budgets update platform -f budget.yaml
 
 Flags:
-      --add stringArray          Add a member: KIND=VALUE (group, user, agent, client, access-point, project), repeatable
+      --add stringArray          Add a member: KIND=VALUE (group, user, agent, client, access-point, project, provider, model), repeatable
       --amount string            Limit as an exact decimal, such as 250.00 (cost) or 1000000 (tokens, requests)
       --currency string          Currency for a cost budget (for example USD); must match a money meter of the quota policy
   -f, --file string              Replace the specification from a JSON or YAML file, or - for stdin
   -h, --help                     help for update
+      --hours int                Window duration in hours for rolling (or tumbling) windows
+      --include-agent-calls      Cost and tokens budgets: also count agent-to-agent calls (a2aplex); --include-agent-calls=false turns it off
       --include-tool-calls       Cost budgets: also count managed tool calls at their price (off by default: model calls only; deployment actions are never counted by it); --include-tool-calls=false turns it off
+      --minutes int              Window duration in minutes for rolling (or tumbling) windows
       --name string              Display name
       --on-unknown-cost string   Cost budgets: deny (default) refuses a model with no price; allow_and_flag admits it and counts it as unknown cost
+      --override-group string    Override group ID for partitioned precedence competition
       --parent string            Parent budget ID (a request also draws from every ancestor)
+      --partition string         Counter partition mode: shared (default), per_principal or per_actor
+      --precedence int           Precedence within override-group (higher wins)
       --remove stringArray       Remove a member: KIND=VALUE, repeatable
       --threshold ints           Alert threshold in percent, repeatable (default 50, 80, 100)
       --timezone string          IANA time zone of a calendar window (default UTC)
       --unit string              What the budget caps: cost, tokens or requests
-      --window string            month, week (starts Monday), day, or a tumbling window such as 6h
+      --window string            month, week (starts Monday), day, rolling (with --hours or --minutes), or a tumbling window such as 6h
 
 Global Flags:
       --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
@@ -299,10 +315,12 @@ Usage:
 
 Examples:
   aiplex budgets status platform
+  aiplex budgets status seat-default --scope-key principal:alice
   aiplex budgets status platform -o json
 
 Flags:
-  -h, --help   help for status
+  -h, --help               help for status
+      --scope-key string   Partition scope key (e.g. principal:<id> or actor:<id>; operators only)
 
 Global Flags:
       --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
@@ -339,6 +357,7 @@ Usage:
 Examples:
   aiplex budgets preview --group platform-eng --access-point ide
   aiplex budgets preview --user alice@localhost --plane mcplex
+  aiplex budgets preview --group platform-eng --provider openai --model gpt-4o
   aiplex budgets preview --group platform-eng -f new-budget.yaml
 
 Flags:
@@ -348,7 +367,9 @@ Flags:
   -f, --file string           A draft budget (JSON or YAML) to validate and include; not saved
       --group strings         Caller's group name, repeatable
   -h, --help                  help for preview
+      --model string          Target model ID
       --plane string          llmplex (default), mcplex or a2aplex
+      --provider string       Target provider ID
       --user string           Caller's user (principal id or name@localhost)
 
 Global Flags:

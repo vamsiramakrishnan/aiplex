@@ -387,8 +387,8 @@ func (r Record) Validate() error {
 	default:
 		return invalid("caller_kind must be agent, user or client")
 	}
-	if len(r.BudgetIDs) > 16 {
-		return invalid("budget_ids is bounded to 16 entries")
+	if len(r.BudgetIDs) > 64 {
+		return invalid("budget_ids is bounded to 64 entries")
 	}
 	for _, id := range r.BudgetIDs {
 		if !validText(id, true) {

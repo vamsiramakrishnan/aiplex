@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"time"
 )
 
@@ -42,6 +43,12 @@ func (e *Engine) ClaimDispatch(ctx context.Context, tenant, attempt string) (Dis
 			return fmt.Errorf("dispatch membership expired: %w", ErrDenied)
 		}
 		for _, budget := range record.Plan.Budgets {
+			if budget.isRolling() {
+				if now.Before(record.AdmittedAt) || rollingReservationExpired(budget, record.AdmittedAt, now) {
+					return fmt.Errorf("undispatched reservation window expired: %w", ErrDenied)
+				}
+				continue
+			}
 			if now.Before(budget.Window.Start) || !now.Before(budget.Window.End) {
 				return fmt.Errorf("undispatched reservation window expired: %w", ErrDenied)
 			}
@@ -350,9 +357,57 @@ func releaseAttempt(tx Tx, record attemptRecord, actual Vector, now time.Time) (
 				return nil, err
 			}
 		}
-		state.Consumed, err = checkedAdd(state.Consumed, consumed)
-		if err != nil {
-			return nil, err
+		if limit.isRolling() {
+			if err := pruneRolling(&state, limit, now); err != nil {
+				return nil, err
+			}
+			if consumed > 0 {
+				gran := state.RollingGranularity
+				bStart, err := alignedBucketStart(record.AdmittedAt, limit.Period.Duration, gran)
+				if err != nil {
+					return nil, err
+				}
+				if bStart.Before(state.Window.Start) {
+					if overrun := consumed - limit.Demand; overrun > 0 {
+						state.RollingDebt, err = checkedAdd(state.RollingDebt, overrun)
+						if err != nil {
+							return nil, err
+						}
+						until := now.Add(limit.Period.Duration)
+						if until.After(state.RollingDebtUntil) {
+							state.RollingDebtUntil = until
+						}
+					}
+				} else {
+					idx := -1
+					for i := range state.Rolling {
+						if state.Rolling[i].Start.Equal(bStart) {
+							idx = i
+							break
+						}
+					}
+					if idx >= 0 {
+						state.Rolling[idx].Consumed, err = checkedAdd(state.Rolling[idx].Consumed, consumed)
+						if err != nil {
+							return nil, err
+						}
+					} else {
+						if len(state.Rolling) >= maxRollingBuckets {
+							return nil, fmt.Errorf("rolling bucket count exceeded %d", maxRollingBuckets)
+						}
+						state.Rolling = append(state.Rolling, rollingBucket{Start: bStart, Consumed: consumed})
+						sort.Slice(state.Rolling, func(i, j int) bool { return state.Rolling[i].Start.Before(state.Rolling[j].Start) })
+					}
+				}
+				if err := pruneRolling(&state, limit, now); err != nil {
+					return nil, err
+				}
+			}
+		} else {
+			state.Consumed, err = checkedAdd(state.Consumed, consumed)
+			if err != nil {
+				return nil, err
+			}
 		}
 		state.Crossed = crossThresholds(state, limit, now)
 		if err := tx.Put(budgetKind, limit.Key, state); err != nil {
@@ -374,4 +429,26 @@ func releaseAttempt(tx Tx, record attemptRecord, actual Vector, now time.Time) (
 		}
 	}
 	return changes, nil
+}
+
+func rollingReservationExpired(budget BudgetLimit, admittedAt, now time.Time) bool {
+	if !budget.isRolling() || budget.Period == nil {
+		return false
+	}
+	if !now.Before(admittedAt.Add(budget.Period.Duration)) {
+		return true
+	}
+	gran, _, err := rollingGranularity(*budget.Period)
+	if err != nil {
+		return true
+	}
+	bStart, err := alignedBucketStart(admittedAt, budget.Period.Duration, gran)
+	if err != nil {
+		return true
+	}
+	currentWindow, err := budget.Period.Resolve(now)
+	if err != nil {
+		return true
+	}
+	return bStart.Before(currentWindow.Start)
 }

@@ -7,6 +7,14 @@ const (
 	// quotaProfileBedrockConverse meters Bedrock Converse/ConverseStream,
 	// whose TokenUsage inputTokens is exclusive of cache reads and writes.
 	quotaProfileBedrockConverse = "bedrock-converse-text"
+	// Agentic text profiles meter multi-turn coding harness exchanges (client
+	// function/tool calls, tool results, structured JSON schemas, bounded or
+	// adaptive thinking, and allowlisted Anthropic betas) while still failing
+	// closed on missing output caps or unpriced server-executed tools.
+	quotaProfileGeminiAgentic          = "gemini-agentic-text"
+	quotaProfileOpenAIAgentic          = "openai-agentic-text"
+	quotaProfileAnthropicAgentic       = "anthropic-agentic-text"
+	quotaProfileBedrockConverseAgentic = "bedrock-converse-agentic-text"
 	// quotaProfileVertexOpenAI meters the Vertex OpenAI-compatible chat
 	// endpoint, which reports no cached-input breakdown: total input and
 	// billed output (reasoning folded in only when the native total proves
@@ -29,7 +37,18 @@ var (
 	quotaLiveCounters           = []string{"input_tokens", "cached_tokens", "output_tokens", "thought_tokens", "tool_use_tokens", "total_tokens"}
 )
 
+func quotaAgenticProfile(profile string) bool {
+	switch profile {
+	case quotaProfileGeminiAgentic, quotaProfileOpenAIAgentic, quotaProfileAnthropicAgentic, quotaProfileBedrockConverseAgentic:
+		return true
+	}
+	return false
+}
+
 func quotaStrictProfile(profile string) bool {
+	if quotaAgenticProfile(profile) {
+		return true
+	}
 	switch profile {
 	case quotaProfileGemini, quotaProfileOpenAI, quotaProfileAnthropic, quotaProfileInteraction, quotaProfileBedrockConverse, quotaProfileVertexOpenAI, quotaProfileRealtime, quotaProfileLiveAllowance, quotaProfileEmbedding:
 		return true
@@ -40,9 +59,9 @@ func quotaStrictProfile(profile string) bool {
 // quotaProfileCounters are the token meters every binding of the profile maps.
 func quotaProfileCounters(profile string) []string {
 	switch profile {
-	case quotaProfileGemini, quotaProfileInteraction:
+	case quotaProfileGemini, quotaProfileGeminiAgentic, quotaProfileInteraction:
 		return []string{"uncached_input_tokens", "cached_tokens", "output_tokens", "thought_tokens"}
-	case quotaProfileOpenAI, quotaProfileAnthropic, quotaProfileBedrockConverse:
+	case quotaProfileOpenAI, quotaProfileOpenAIAgentic, quotaProfileAnthropic, quotaProfileAnthropicAgentic, quotaProfileBedrockConverse, quotaProfileBedrockConverseAgentic:
 		return []string{"uncached_input_tokens", "cached_tokens", "output_tokens"}
 	case quotaProfileVertexOpenAI:
 		return []string{"input_tokens", "output_tokens"}
@@ -57,7 +76,7 @@ func quotaProfileCounters(profile string) []string {
 // quotaProfileOutputCounters are the subsets of one output cap.
 func quotaProfileOutputCounters(profile string) []string {
 	switch profile {
-	case quotaProfileGemini, quotaProfileInteraction:
+	case quotaProfileGemini, quotaProfileGeminiAgentic, quotaProfileInteraction:
 		return []string{"output_tokens", "thought_tokens"}
 	case quotaProfileRealtime:
 		return quotaRealtimeOutputCounters
@@ -74,9 +93,9 @@ func quotaProfileOutputCounters(profile string) []string {
 // cache write (fail closed).
 func quotaProfileCacheWriteOptions(profile string) [][]string {
 	switch profile {
-	case quotaProfileAnthropic, quotaProfileBedrockConverse:
+	case quotaProfileAnthropic, quotaProfileAnthropicAgentic, quotaProfileBedrockConverse, quotaProfileBedrockConverseAgentic:
 		return [][]string{{"cache_write_tokens"}, {"cache_write_5m_tokens", "cache_write_1h_tokens"}}
-	case quotaProfileOpenAI:
+	case quotaProfileOpenAI, quotaProfileOpenAIAgentic:
 		return [][]string{{"cache_write_tokens"}, {"cache_write_30m_tokens", "cache_write_12h_tokens"}}
 	}
 	return nil
@@ -145,13 +164,13 @@ func quotaProfileInputCounters(binding QuotaBinding) []string {
 
 func quotaProfileOperation(binding QuotaBinding) bool {
 	switch binding.Profile {
-	case quotaProfileGemini:
+	case quotaProfileGemini, quotaProfileGeminiAgentic:
 		if binding.Provider == "gemini-developer" {
 			// Gemini Developer API: same GenerateContentResponse usage.
 			return binding.OperationID == "gemini.models.generateContent" || binding.OperationID == "gemini.models.streamGenerateContent"
 		}
 		return binding.Provider == "google" && (binding.OperationID == "models.generateContent" || binding.OperationID == "models.streamGenerateContent" || binding.OperationID == "endpoints.generateContent" || binding.OperationID == "endpoints.streamGenerateContent")
-	case quotaProfileOpenAI:
+	case quotaProfileOpenAI, quotaProfileOpenAIAgentic:
 		// Provider operations share the OpenAI wire format and usage composition.
 		switch binding.OperationID {
 		case "openai.chat-completions", "response.create", "openai.v1.chat-completions", "openai.v1.responses", "azure.v1.chat-completions", "azure.v1.responses", "azure.deployments.chat-completions":
@@ -169,12 +188,14 @@ func quotaProfileOperation(binding QuotaBinding) bool {
 			return true
 		}
 		return false
-	case quotaProfileAnthropic:
+	case quotaProfileAnthropic, quotaProfileAnthropicAgentic:
 		switch binding.OperationID {
 		case "anthropic.messages":
 			return true
+		case "azure.anthropic.messages":
+			return binding.Provider == "azure-openai"
 		case "models.rawPredict", "models.streamRawPredict":
-			return binding.Provider == "anthropic"
+			return binding.Provider == "anthropic" || binding.Provider == "google"
 		case "bedrock.invoke", "bedrock.invoke-stream":
 			// Anthropic Messages bodies on Bedrock InvokeModel.
 			return binding.Provider == "bedrock"
@@ -183,7 +204,7 @@ func quotaProfileOperation(binding QuotaBinding) bool {
 			return binding.Provider == "bedrock"
 		}
 		return false
-	case quotaProfileBedrockConverse:
+	case quotaProfileBedrockConverse, quotaProfileBedrockConverseAgentic:
 		return binding.Provider == "bedrock" && (binding.OperationID == "bedrock.converse" || binding.OperationID == "bedrock.converse-stream")
 	case quotaProfileVertexOpenAI:
 		return binding.Provider == "google" && binding.OperationID == "openai.chat-completions"

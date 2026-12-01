@@ -4,22 +4,31 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+
 	"github.com/vamsiramakrishnan/aiplex/internal/auth"
 	"github.com/vamsiramakrishnan/aiplex/internal/config"
 	"github.com/vamsiramakrishnan/aiplex/pkg/agentidentity"
+	"github.com/vamsiramakrishnan/aiplex/pkg/endpointpolicy"
 	"github.com/vamsiramakrishnan/aiplex/pkg/governance/entra"
-	"io"
-	"os"
 )
 
 type identitySourceSpec struct {
-	NativeEntraAgentID  *entra.IdentityConfig `json:"native_entra_agent_id,omitempty"`
-	NativeAgentIdentity *agentidentity.Config `json:"native_agent_identity,omitempty"`
-	Issuer              string                `json:"issuer"`
-	Audience            string                `json:"audience"`
-	JWKSURL             string                `json:"jwks_url"`
-	PoolID              string                `json:"pool_id"`
-	IsWorkforce         bool                  `json:"is_workforce"`
+	NativeEntraAgentID      *entra.IdentityConfig `json:"native_entra_agent_id,omitempty"`
+	NativeAgentIdentity     *agentidentity.Config `json:"native_agent_identity,omitempty"`
+	Issuer                  string                `json:"issuer"`
+	Audience                string                `json:"audience"`
+	JWKSURL                 string                `json:"jwks_url,omitempty"`
+	IntrospectURL           string                `json:"introspect_url,omitempty"`
+	IntrospectClientAuthEnv string                `json:"introspect_client_auth_env,omitempty"`
+	PoolID                  string                `json:"pool_id"`
+	IsWorkforce             bool                  `json:"is_workforce"`
 }
 type identitySourceFile struct {
 	Sources []identitySourceSpec `json:"sources"`
@@ -75,6 +84,12 @@ func identityValidator(store auth.IdentityStore, cfg *config.Config) (*auth.WIFV
 		if s.NativeAgentIdentity != nil && s.NativeEntraAgentID != nil {
 			return nil, fmt.Errorf("identity source must select one native provider")
 		}
+		if s.IntrospectURL != "" && (s.JWKSURL != "" || s.NativeEntraAgentID != nil || s.NativeAgentIdentity != nil) {
+			return nil, fmt.Errorf("introspect_url cannot be combined with jwks_url or native providers")
+		}
+		if s.IntrospectClientAuthEnv != "" && s.IntrospectURL == "" {
+			return nil, fmt.Errorf("introspect_client_auth_env requires introspect_url")
+		}
 		if s.NativeEntraAgentID != nil {
 			native := s.NativeEntraAgentID
 			if s.PoolID != native.TenantID || (s.Issuer != "https://login.microsoftonline.com/"+native.TenantID+"/v2.0" && s.Issuer != "https://sts.windows.net/"+native.TenantID+"/") {
@@ -98,6 +113,27 @@ func identityValidator(store auth.IdentityStore, cfg *config.Config) (*auth.WIFV
 				return nil, fmt.Errorf("bound Agent Identity requires direct TLS and client CA configuration")
 			}
 			verifier, err = auth.NewNativeAgentVerifier(*native, auth.JWKSConfig{})
+		} else if s.IntrospectURL != "" {
+			clientAuth := ""
+			if s.IntrospectClientAuthEnv != "" {
+				clientAuth = os.Getenv(s.IntrospectClientAuthEnv)
+				if clientAuth == "" {
+					return nil, fmt.Errorf("STS introspection credential env %s is empty", s.IntrospectClientAuthEnv)
+				}
+			}
+			introspectClient, pErr := introspectHTTPClient(s.IntrospectURL, cfg.DevelopmentMode)
+			if pErr != nil {
+				return nil, pErr
+			}
+			verifier, err = auth.NewSTSIntrospectVerifier(auth.STSIntrospectConfig{
+				EndpointURL:      s.IntrospectURL,
+				Audience:         s.Audience,
+				Issuer:           s.Issuer,
+				PoolID:           s.PoolID,
+				ClientAuthHeader: clientAuth,
+				HTTPClient:       introspectClient,
+				AllowLoopback:    cfg.DevelopmentMode,
+			})
 		} else {
 			verifier, err = auth.NewJWKSVerifier(auth.JWKSConfig{Issuer: s.Issuer, Audience: s.Audience, JWKSURL: s.JWKSURL})
 		}
@@ -107,4 +143,25 @@ func identityValidator(store auth.IdentityStore, cfg *config.Config) (*auth.WIFV
 		trusted = append(trusted, auth.IdentitySource{Issuer: s.Issuer, Audience: s.Audience, Verifier: verifier, PoolID: s.PoolID, IsWorkforce: s.IsWorkforce})
 	}
 	return auth.NewWIFValidatorFromSources(store, trusted)
+}
+
+func introspectHTTPClient(rawURL string, allowLoopback bool) (*http.Client, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" || strings.Contains(u.Host, "%") {
+		return nil, fmt.Errorf("invalid introspect_url")
+	}
+	port := u.Port()
+	if port == "" {
+		if u.Scheme == "https" {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+	origin := u.Scheme + "://" + net.JoinHostPort(strings.ToLower(u.Hostname()), port)
+	return endpointpolicy.NewClient(endpointpolicy.Config{
+		AllowedOrigins: []string{origin},
+		AllowLoopback:  allowLoopback,
+		Timeout:        5 * time.Second,
+	})
 }

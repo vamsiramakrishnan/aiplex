@@ -39,6 +39,8 @@ func accessPointAzureLocal(local string) (canonical, deployment string, azure bo
 	switch local {
 	case "/openai/v1/chat/completions", "/openai/v1/responses", "/openai/v1/embeddings":
 		return local[len("/openai"):], "", true
+	case "/anthropic/v1/messages":
+		return "/v1/messages", "", true
 	}
 	if m := azureAPDeployment.FindStringSubmatch(local); m != nil {
 		return "/v1/" + m[2], m[1], true

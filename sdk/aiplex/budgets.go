@@ -119,23 +119,40 @@ type BudgetChild struct {
 	Remaining   string `json:"remaining"`
 }
 
+// BudgetWindowStatus reports one window's counters within a multi-window budget.
+type BudgetWindowStatus struct {
+	ID        string       `json:"id"`
+	Limit     string       `json:"limit"`
+	Spent     string       `json:"spent"`
+	Reserved  string       `json:"reserved"`
+	Remaining string       `json:"remaining"`
+	OverLimit bool         `json:"over_limit,omitempty"`
+	Window    BudgetWindow `json:"window"`
+}
+
 // BudgetStatus is a budget's counters in its current window. Members see the
 // first block (spent, reserved, remaining); operators see all of it.
 type BudgetStatus struct {
-	ID          string       `json:"id"`
-	DisplayName string       `json:"display_name,omitempty"`
-	Parent      string       `json:"parent,omitempty"`
-	Unit        string       `json:"unit"`
-	Currency    string       `json:"currency,omitempty"`
-	Limit       string       `json:"limit"`
-	Spent       string       `json:"spent"`
-	Reserved    string       `json:"reserved"`
-	Remaining   string       `json:"remaining"`
-	OverLimit   bool         `json:"over_limit,omitempty"`
-	Window      BudgetWindow `json:"window"`
+	ID          string               `json:"id"`
+	DisplayName string               `json:"display_name,omitempty"`
+	Parent      string               `json:"parent,omitempty"`
+	Unit        string               `json:"unit"`
+	Currency    string               `json:"currency,omitempty"`
+	Limit       string               `json:"limit"`
+	Spent       string               `json:"spent"`
+	Reserved    string               `json:"reserved"`
+	Remaining   string               `json:"remaining"`
+	OverLimit   bool                 `json:"over_limit,omitempty"`
+	Window      BudgetWindow         `json:"window"`
+	Windows     []BudgetWindowStatus `json:"windows,omitempty"`
+	Partition   string               `json:"partition,omitempty"`
+	ScopeKey    string               `json:"scope_key,omitempty"`
 	// IncludeToolCalls is set on a cost budget that also counts tool calls.
-	IncludeToolCalls bool `json:"include_tool_calls,omitempty"`
+	IncludeToolCalls  bool `json:"include_tool_calls,omitempty"`
+	IncludeAgentCalls bool `json:"include_agent_calls,omitempty"`
 
+	OverrideGroup       string                 `json:"override_group,omitempty"`
+	Precedence          int                    `json:"precedence,omitempty"`
 	UnknownCostRequests *int64                 `json:"unknown_cost_requests,omitempty"`
 	OnUnknownCost       string                 `json:"on_unknown_cost,omitempty"`
 	Thresholds          []int                  `json:"thresholds,omitempty"`
@@ -148,12 +165,22 @@ type BudgetStatus struct {
 // GetBudgetStatus returns a budget's counters. A caller that is not a direct
 // member of the budget (and is not an operator) gets a not-found answer.
 func (c *Client) GetBudgetStatus(ctx context.Context, id string) (*BudgetStatus, error) {
+	return c.BudgetStatusWithScope(ctx, id, "")
+}
+
+// BudgetStatusWithScope returns a budget's counters, optionally scoped to one
+// partition key (operators only when scopeKey is non-empty).
+func (c *Client) BudgetStatusWithScope(ctx context.Context, id, scopeKey string) (*BudgetStatus, error) {
 	path, err := budgetPath(id)
 	if err != nil {
 		return nil, err
 	}
+	path += "/status"
+	if scopeKey != "" {
+		path += "?scope_key=" + url.QueryEscape(scopeKey)
+	}
 	var out BudgetStatus
-	if err = c.do(ctx, http.MethodGet, path+"/status", nil, &out); err != nil {
+	if err = c.do(ctx, http.MethodGet, path, nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -161,10 +188,11 @@ func (c *Client) GetBudgetStatus(ctx context.Context, id string) (*BudgetStatus,
 
 // BudgetPreviewSubject is a hypothetical caller; nothing in it is verified.
 type BudgetPreviewSubject struct {
-	Principal string               `json:"principal,omitempty"`
-	Groups    []quotaplex.GroupRef `json:"groups,omitempty"`
-	Agent     string               `json:"agent,omitempty"`
-	Client    string               `json:"client,omitempty"`
+	Principal   string               `json:"principal,omitempty"`
+	Groups      []quotaplex.GroupRef `json:"groups,omitempty"`
+	ActorGroups []quotaplex.GroupRef `json:"actor_groups,omitempty"`
+	Agent       string               `json:"agent,omitempty"`
+	Client      string               `json:"client,omitempty"`
 }
 
 // BudgetPreviewRequest asks which budgets a request would draw from.
@@ -172,6 +200,8 @@ type BudgetPreviewRequest struct {
 	Subject     BudgetPreviewSubject `json:"subject"`
 	AccessPoint string               `json:"access_point,omitempty"`
 	Plane       string               `json:"plane,omitempty"`
+	Provider    string               `json:"provider,omitempty"`
+	Model       string               `json:"model,omitempty"`
 	// Draft is a specification validated as if saved and included in the
 	// answer; it is never stored.
 	Draft *Budget `json:"draft,omitempty"`
@@ -179,19 +209,24 @@ type BudgetPreviewRequest struct {
 
 // BudgetPreviewDraw is one budget the hypothetical request would draw from.
 type BudgetPreviewDraw struct {
-	ID          string         `json:"id"`
-	DisplayName string         `json:"display_name,omitempty"`
-	Parent      string         `json:"parent,omitempty"`
-	Direct      bool           `json:"direct"`
-	Reasons     []string       `json:"reasons,omitempty"`
-	ViaChild    string         `json:"via_child,omitempty"`
-	Unit        string         `json:"unit"`
-	Currency    string         `json:"currency,omitempty"`
-	Limit       string         `json:"limit"`
-	Window      budgets.Window `json:"window"`
-	Draft       bool           `json:"draft,omitempty"`
+	ID            string               `json:"id"`
+	DisplayName   string               `json:"display_name,omitempty"`
+	Parent        string               `json:"parent,omitempty"`
+	Direct        bool                 `json:"direct"`
+	Reasons       []string             `json:"reasons,omitempty"`
+	ViaChild      string               `json:"via_child,omitempty"`
+	Unit          string               `json:"unit"`
+	Currency      string               `json:"currency,omitempty"`
+	Limit         string               `json:"limit"`
+	Window        budgets.Window       `json:"window"`
+	Windows       []budgets.WindowSpec `json:"windows,omitempty"`
+	Partition     string               `json:"partition,omitempty"`
+	OverrideGroup string               `json:"override_group,omitempty"`
+	Precedence    int                  `json:"precedence,omitempty"`
+	Draft         bool                 `json:"draft,omitempty"`
 	// IncludeToolCalls is set on a cost budget that also counts tool calls.
-	IncludeToolCalls bool `json:"include_tool_calls,omitempty"`
+	IncludeToolCalls  bool `json:"include_tool_calls,omitempty"`
+	IncludeAgentCalls bool `json:"include_agent_calls,omitempty"`
 }
 
 // BudgetPreviewSkipped is a matched budget that does not count this plane.

@@ -51,6 +51,14 @@ func accessPointFacadePath(s modelapi.Surface, wire, native, path string) (strin
 				return "/openai/deployments/" + native + "/embeddings", nil
 			}
 			return "", fmt.Errorf("azure-openai surface %q installs no embeddings operation", s.ID)
+		case WireAnthropic:
+			if path != "/v1/messages" && path != "/anthropic/v1/messages" {
+				return "", fmt.Errorf("azure-openai surface %q does not support %s", s.ID, path)
+			}
+			if has(modelapi.AzureAnthropicMessagesOperation) {
+				return "/anthropic/v1/messages", nil
+			}
+			return "", fmt.Errorf("azure-openai surface %q installs no anthropic messages operation", s.ID)
 		}
 	case modelapi.ProviderOpenAICompatible:
 		if wire == WireOpenAIChat {

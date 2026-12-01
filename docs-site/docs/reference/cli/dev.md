@@ -98,7 +98,7 @@ Flags:
       --port int               API port on 127.0.0.1 (default 8080)
       --provider string        Model provider: mock, openai, anthropic or gemini (default "mock")
       --quota                  Turn QuotaPlex on for the mock surfaces and tools so budgets that count requests work (mock provider only; counters reset when the API restarts)
-      --quota-tariff           Enable QuotaPlex with mock USD prices per call on local-models (0.001) and local-tools (0.002)
+      --quota-tariff           Enable QuotaPlex with mock USD prices per call across seeded mock model surfaces (0.001) and tool connections (0.002)
 
 Global Flags:
       --debug           Show debug output, including raw API errors

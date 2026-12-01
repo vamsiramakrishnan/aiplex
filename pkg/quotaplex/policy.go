@@ -330,6 +330,9 @@ func Compile(input Policy) (*CompiledPolicy, error) {
 		if !lenderOK || !borrowerOK || lender.ID == borrower.ID || lender.Scope.Kind != "account" || borrower.Scope.Kind != "account" || lender.Scope.ID == "" || borrower.Scope.ID == "" || lender.Scope.ID == borrower.Scope.ID || lender.MeterID != borrower.MeterID || lender.Match != borrower.Match {
 			return nil, fmt.Errorf("sharing requires distinct explicit accounts, known budget rules and identical meter/target selectors")
 		}
+		if lender.Period.Kind == "rolling" || borrower.Period.Kind == "rolling" {
+			return nil, fmt.Errorf("sharing requires fixed, interval, or calendar budget windows; rolling budgets cannot lend or borrow")
+		}
 		compiled.lineages[policyLineage(policy.ID, "loan", loan.ID)] = policyDigest(struct {
 			Rule             LoanRule
 			Lender, Borrower string
@@ -712,8 +715,16 @@ func (c *CompiledPolicy) Resolve(demand Demand, now time.Time) (Plan, error) {
 			}
 		}
 		lineage := policyLineage(policy.ID, "budget", rule.ID)
-		key := policyKey(lineage, scope, window.Start.UTC().Format(time.RFC3339Nano), window.End.UTC().Format(time.RFC3339Nano))
-		plan.Budgets = append(plan.Budgets, BudgetLimit{Key: key, LineageKey: lineage, Shape: c.lineages[lineage], RuleID: rule.ID, MeterID: rule.MeterID, Window: window, Limit: limit, Demand: quantity})
+		var key string
+		var rollingPeriod *Period
+		if rule.Period.Kind == "rolling" {
+			key = policyKey(lineage, scope, "rolling")
+			p := rule.Period
+			rollingPeriod = &p
+		} else {
+			key = policyKey(lineage, scope, window.Start.UTC().Format(time.RFC3339Nano), window.End.UTC().Format(time.RFC3339Nano))
+		}
+		plan.Budgets = append(plan.Budgets, BudgetLimit{Key: key, LineageKey: lineage, Shape: c.lineages[lineage], RuleID: rule.ID, MeterID: rule.MeterID, Window: window, Period: rollingPeriod, Limit: limit, Demand: quantity})
 	}
 	if err := c.resolveDraws(demand, &plan, selected, now); err != nil {
 		return Plan{}, err

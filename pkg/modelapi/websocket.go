@@ -672,7 +672,7 @@ func (a *responsesSocketAdapter) clientMessage(ctx context.Context, payload []by
 		return nil
 	}
 	for key := range doc {
-		for _, reserved := range []string{"model", "previous_response_id", "conversation", "type"} {
+		for _, reserved := range []string{"model", "previous_response_id", "conversation", "type", "input"} {
 			if strings.EqualFold(key, reserved) && key != reserved {
 				return fmt.Errorf("ambiguous security field spelling")
 			}
@@ -695,6 +695,9 @@ func (a *responsesSocketAdapter) clientMessage(ctx context.Context, payload []by
 			return fmt.Errorf("previous response ownership denied")
 		}
 		metadata.References = append(metadata.References, Resource{"response", id})
+	}
+	if err := a.gateway.checkResponsesInputItemReferences(ctx, a.owner, doc["input"], &metadata); err != nil {
+		return err
 	}
 	return a.gateway.options.Authorize(ctx, a.trusted, a.gateway.Surface(), a.op, metadata)
 }

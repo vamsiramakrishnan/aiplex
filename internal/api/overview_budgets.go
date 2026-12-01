@@ -26,11 +26,13 @@ type OverviewBudget struct {
 	Limit           string   `json:"limit"`
 	// Counters is "available" or "unavailable". Spent, Reserved, Remaining and
 	// Window are absent when unavailable, never zero.
-	Counters  string        `json:"counters"`
-	Spent     string        `json:"spent,omitempty"`
-	Reserved  string        `json:"reserved,omitempty"`
-	Remaining string        `json:"remaining,omitempty"`
-	Window    *BudgetWindow `json:"window,omitempty"`
+	Counters  string               `json:"counters"`
+	Spent     string               `json:"spent,omitempty"`
+	Reserved  string               `json:"reserved,omitempty"`
+	Remaining string               `json:"remaining,omitempty"`
+	Window    *BudgetWindow        `json:"window,omitempty"`
+	Windows   []BudgetWindowStatus `json:"windows,omitempty"`
+	Partition string               `json:"partition,omitempty"`
 }
 
 // OverviewBudgets lists the budgets that apply.
@@ -65,17 +67,43 @@ func (h *OverviewHandler) budgetsFor(ctx context.Context, tenant string, variant
 	}
 	byID := map[string]*OverviewBudget{}
 	now := h.now()
+	var ambiguityNote string
 	for _, v := range variants {
-		for _, m := range tree.Resolve(v.facts) {
+		resolved, rerr := tree.ResolveStrict(v.facts)
+		if rerr != nil {
+			if ambiguityNote == "" {
+				ambiguityNote = "budget override conflict: " + rerr.Error()
+			}
+			continue
+		}
+		for _, m := range resolved {
 			item := byID[m.ID]
 			if item == nil {
 				b := m.Budget
-				item = &OverviewBudget{ID: b.ID, DisplayName: b.DisplayName, Parent: b.Parent, Unit: b.Limit.Unit, Currency: b.Limit.Currency, Limit: b.Limit.Amount, Counters: "unavailable"}
-				if bal, scale, cerr := c.budgetCounters(ctx, tenant, b, now); cerr == nil {
-					item.Counters = "available"
-					item.Limit = budgetAmount(b, bal.Limit, scale)
-					item.Spent, item.Reserved, item.Remaining = budgetAmount(b, bal.Consumed, scale), budgetAmount(b, bal.Held, scale), budgetAmount(b, bal.Available, scale)
-					item.Window = &BudgetWindow{Start: bal.Window.Start, End: bal.Window.End}
+				ew := b.EffectiveWindows()[0]
+				item = &OverviewBudget{ID: b.ID, DisplayName: b.DisplayName, Parent: b.Parent, Unit: b.EffectiveUnit(), Currency: b.EffectiveCurrency(), Limit: ew.Limit.Amount, Partition: b.Partition, Counters: "unavailable"}
+				if scopeKey, serr := budgetPartitionScopeKey(b, v.facts); serr == nil {
+					if bals, scale, cerr := c.budgetAllWindowCounters(ctx, tenant, b, scopeKey, now); cerr == nil && len(bals) > 0 {
+						bal := bals[0]
+						item.Counters = "available"
+						item.Limit = budgetAmount(b, bal.Limit, scale)
+						item.Spent, item.Reserved, item.Remaining = budgetAmount(b, bal.Consumed, scale), budgetAmount(b, bal.Held, scale), budgetAmount(b, bal.Available, scale)
+						item.Window = &BudgetWindow{Start: bal.Window.Start, End: bal.Window.End}
+						if len(b.Windows) > 0 {
+							item.Windows = make([]BudgetWindowStatus, 0, len(bals))
+							for i, wb := range bals {
+								item.Windows = append(item.Windows, BudgetWindowStatus{
+									ID:        b.Windows[i].ID,
+									Limit:     budgetAmount(b, wb.Limit, scale),
+									Spent:     budgetAmount(b, wb.Consumed, scale),
+									Reserved:  budgetAmount(b, wb.Held, scale),
+									Remaining: budgetAmount(b, wb.Available, scale),
+									OverLimit: wb.Available < 0,
+									Window:    BudgetWindow{Start: wb.Window.Start, End: wb.Window.End},
+								})
+							}
+						}
+					}
 				}
 				byID[m.ID] = item
 			}
@@ -93,6 +121,13 @@ func (h *OverviewHandler) budgetsFor(ctx context.Context, tenant string, variant
 					item.ViaChild = m.ViaChild
 				}
 			}
+		}
+	}
+	if ambiguityNote != "" {
+		if out.Note != "" {
+			out.Note = ambiguityNote + " " + out.Note
+		} else {
+			out.Note = ambiguityNote
 		}
 	}
 	for _, item := range byID {

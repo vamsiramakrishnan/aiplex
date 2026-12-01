@@ -368,14 +368,21 @@ func (w *nativeErrorWriter) finish() {
 // ── model request routing ─────────────────────────────────────────────────
 
 func accessPointLocalPath(r *http.Request) (string, bool) {
-	if r.URL.RawPath != "" {
-		return "", false
-	}
 	prefix := "/ap/" + chi.URLParam(r, "apid")
 	if !strings.HasPrefix(r.URL.Path, prefix+"/") {
 		return "", false
 	}
-	return strings.TrimPrefix(r.URL.Path, prefix), true
+	local := strings.TrimPrefix(r.URL.Path, prefix)
+	if r.URL.RawPath != "" {
+		rawPrefix := prefix + "/model/"
+		if !strings.HasPrefix(r.URL.RawPath, rawPrefix) || !bedrockClientPath.MatchString(local) {
+			return "", false
+		}
+		if decoded, err := url.PathUnescape(r.URL.RawPath); err != nil || decoded != r.URL.Path {
+			return "", false
+		}
+	}
+	return local, true
 }
 
 func bodyModel(data []byte) (string, error) {

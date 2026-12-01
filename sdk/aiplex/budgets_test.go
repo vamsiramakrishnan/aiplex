@@ -64,3 +64,53 @@ func TestBudgetClientRoutesAndRevisions(t *testing.T) {
 		}
 	}
 }
+
+func TestBudgetStatusWithScopeAndEnterpriseFields(t *testing.T) {
+	var rawQuery, previewBody string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/budgets/seat/status":
+			rawQuery = r.URL.RawQuery
+			json.NewEncoder(w).Encode(map[string]any{
+				"id": "seat", "unit": "cost", "currency": "USD", "limit": "10", "spent": "2", "reserved": "0", "remaining": "8",
+				"partition": "per_principal", "scope_key": "principal:alice", "override_group": "tier", "precedence": 20, "include_agent_calls": true,
+				"windows": []any{map[string]any{"id": "5h", "limit": "10", "spent": "2", "reserved": "0", "remaining": "8"}},
+			})
+		case "/api/v1/budgets/preview":
+			var body map[string]any
+			json.NewDecoder(r.Body).Decode(&body)
+			b, _ := json.Marshal(body)
+			previewBody = string(b)
+			json.NewEncoder(w).Encode(map[string]any{
+				"hypothetical": true,
+				"draws": []any{map[string]any{
+					"id": "seat", "direct": true, "unit": "cost", "currency": "USD", "limit": "10",
+					"partition": "per_principal", "override_group": "tier", "precedence": 20, "include_agent_calls": true,
+					"windows": []any{map[string]any{"id": "5h", "limit": map[string]any{"unit": "cost", "currency": "USD", "amount": "10"}, "window": map[string]any{"kind": "rolling", "hours": 5}}},
+				}},
+				"skipped": []any{}, "notes": []any{},
+			})
+		}
+	}))
+	defer server.Close()
+
+	c := aiplex.NewClient(server.URL)
+	st, err := c.BudgetStatusWithScope(context.Background(), "seat", "principal:alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rawQuery != "scope_key=principal%3Aalice" || st.Partition != "per_principal" || st.ScopeKey != "principal:alice" || st.OverrideGroup != "tier" || st.Precedence != 20 || !st.IncludeAgentCalls || len(st.Windows) != 1 || st.Windows[0].ID != "5h" {
+		t.Fatalf("unexpected BudgetStatus: query=%q st=%+v", rawQuery, st)
+	}
+	prev, err := c.PreviewBudgets(context.Background(), aiplex.BudgetPreviewRequest{
+		Provider: "openai", Model: "gpt-4o",
+		Subject: aiplex.BudgetPreviewSubject{Principal: "alice"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if previewBody == "" || len(prev.Draws) != 1 || prev.Draws[0].Partition != "per_principal" || prev.Draws[0].OverrideGroup != "tier" || prev.Draws[0].Precedence != 20 || !prev.Draws[0].IncludeAgentCalls || len(prev.Draws[0].Windows) != 1 {
+		t.Fatalf("unexpected PreviewBudgets: body=%s prev=%+v", previewBody, prev)
+	}
+}
+

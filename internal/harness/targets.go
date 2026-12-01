@@ -274,7 +274,7 @@ func PlanGeminiCLI(c *aiplex.AccessPointConnect, o Options) (*Plan, error) {
 		return nil, err
 	}
 	if o.TokenHelper {
-		return nil, fmt.Errorf("Gemini CLI has no credential helper setting, so --token-helper is not available for gemini-cli")
+		return nil, fmt.Errorf("Gemini CLI has no credential helper setting, so --token-helper is not available for gemini-cli; for short-lived WIF tokens, run `aiplex auth token-proxy %s --listen 127.0.0.1:8787` and set %s=http://127.0.0.1:8787/ap/%s", c.AccessPointID, fragment.GeminiBaseURLEnv, c.AccessPointID)
 	}
 	p := &Plan{Client: "gemini-cli"}
 	if base := c.BaseURLs["genai"]; base != "" {
@@ -351,7 +351,7 @@ func PlanAntigravity(c *aiplex.AccessPointConnect, o Options) (*Plan, error) {
 		return nil, err
 	}
 	if o.TokenHelper || o.Telemetry != "" {
-		return nil, fmt.Errorf("--token-helper and --with-telemetry do not apply to antigravity: only its MCP server list is written")
+		return nil, fmt.Errorf("--token-helper and --with-telemetry do not apply to antigravity: only its MCP server list is written; for short-lived WIF tokens on model traffic, run `aiplex auth token-proxy %s --listen 127.0.0.1:8787`", c.AccessPointID)
 	}
 	path := filepath.Join(o.Home, ".gemini", "config", "mcp_config.json")
 	if o.scope() == "project" {
@@ -374,7 +374,7 @@ func PlanAntigravity(c *aiplex.AccessPointConnect, o Options) (*Plan, error) {
 		p.Remaining = append(p.Remaining, "the access point's MCP endpoint needs a bearer token header and Antigravity does not expand environment variables in mcp_config.json, so AIPlex does not write it. To add it yourself (the token will then be stored in that file): agy mcp add --header \"Authorization: Bearer $"+TokenEnv+"\" "+serverName(c)+" "+c.MCPURL)
 	}
 	if u := c.BaseURLs["genai"]; u != "" {
-		p.Remaining = append(p.Remaining, "model traffic: Antigravity's gateway and model settings are not written (see `aiplex connect "+c.AccessPointID+" --client antigravity` for the print-only fragment, which has not been validated against a running client)")
+		p.Remaining = append(p.Remaining, "model traffic: Antigravity's gateway and model settings are not written (see `aiplex connect "+c.AccessPointID+" --client antigravity` for the print-only fragment; for short-lived WIF tokens, run `aiplex auth token-proxy "+c.AccessPointID+" --listen 127.0.0.1:8787` and set gateway.url to http://127.0.0.1:8787/ap/"+c.AccessPointID+")")
 	}
 	return p, nil
 }

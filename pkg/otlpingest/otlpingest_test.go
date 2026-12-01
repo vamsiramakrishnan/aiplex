@@ -413,3 +413,70 @@ func TestJSONHexIDsAreAccepted(t *testing.T) {
 		t.Fatalf("%s %s", trace, span)
 	}
 }
+
+func TestAntigravityEventsMapToRecords(t *testing.T) {
+	raw := `{
+		"resourceLogs": [{
+			"resource": {
+				"attributes": [
+					{"key": "service.name", "value": {"stringValue": "antigravity"}},
+					{"key": "service.version", "value": {"stringValue": "2.15.0"}}
+				]
+			},
+			"scopeLogs": [{
+				"logRecords": [
+					{
+						"timeUnixNano": "1794312000000000000",
+						"eventName": "antigravity.llm_request",
+						"attributes": [
+							{"key": "gen_ai.request.model", "value": {"stringValue": "gemini-2.5-pro"}},
+							{"key": "conversation.id", "value": {"stringValue": "agy-conv-1"}},
+							{"key": "gen_ai.usage.input_tokens", "value": {"intValue": "1400"}},
+							{"key": "gen_ai.usage.output_tokens", "value": {"intValue": "350"}},
+							{"key": "gen_ai.usage.cache_read_input_tokens", "value": {"intValue": "600"}},
+							{"key": "thoughts_token_count", "value": {"intValue": "120"}},
+							{"key": "duration_ms", "value": {"intValue": "950"}},
+							{"key": "user.email", "value": {"stringValue": "spoofed@example.com"}}
+						]
+					},
+					{
+						"timeUnixNano": "1794312001000000000",
+						"eventName": "llm_error",
+						"attributes": [
+							{"key": "gen_ai.request.model", "value": {"stringValue": "gemini-2.5-pro"}},
+							{"key": "http.response.status_code", "value": {"intValue": "429"}},
+							{"key": "duration_ms", "value": {"intValue": "80"}}
+						]
+					}
+				]
+			}]
+		}]
+	}`
+	var req collogs.ExportLogsServiceRequest
+	if err := Unmarshal(KindJSON, []byte(raw), &req); err != nil {
+		t.Fatal(err)
+	}
+	res := MapLogs(&req, testSender, testNow, 0)
+	if len(res.Records) != 2 || res.Rejected != 0 {
+		t.Fatalf("records=%d rejected=%d errors=%v", len(res.Records), res.Rejected, res.Errors)
+	}
+	r := res.Records[0]
+	if r.Harness != HarnessAntigravity || r.HarnessVersion != "2.15.0" || r.ModelID != "gemini-2.5-pro" || r.SessionID != "agy-conv-1" || r.LatencyMS != 950 {
+		t.Fatalf("record: %+v", r)
+	}
+	// Missing total_tokens and cache_write_tokens must stay unknown (nil), never zero.
+	if r.Usage == nil || *r.Usage.InputTokens != 1400 || *r.Usage.OutputTokens != 350 || *r.Usage.CacheReadTokens != 600 || *r.Usage.ReasoningTokens != 120 || r.Usage.CacheWriteTokens != nil || r.Usage.TotalTokens != nil {
+		t.Fatalf("usage: %+v", r.Usage)
+	}
+	if r.Cost.Basis != usageledger.BasisUnknown {
+		t.Fatalf("cost must stay unknown: %+v", r.Cost)
+	}
+	if encoded, _ := json.Marshal(r); strings.Contains(string(encoded), "spoofed@example.com") {
+		t.Fatalf("untrusted email leaked: %s", encoded)
+	}
+	errRec := res.Records[1]
+	if errRec.Harness != HarnessAntigravity || errRec.Status != usageledger.StatusError || errRec.ErrorClass != "rate_limited" || errRec.HTTPStatus != 429 {
+		t.Fatalf("error record: %+v", errRec)
+	}
+}
+

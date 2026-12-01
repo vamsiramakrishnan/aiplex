@@ -118,30 +118,41 @@ func (g *Gateway) geminiBodyModel(raw json.RawMessage, md *Metadata) error {
 	return nil
 }
 
-// geminiCacheReference checks that a cachedContent reference belongs to the
-// caller before the request can reach upstream.
-func (g *Gateway) geminiCacheReference(ctx context.Context, owner Owner, raw json.RawMessage, md *Metadata) error {
-	if raw == nil || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
-		return nil
-	}
-	var name string
-	if json.Unmarshal(raw, &name) != nil {
-		return badRequest("cachedContent must be a string")
-	}
-	id, err := g.providerResourceID("cache", name)
-	if err != nil || g.options.Ownership == nil {
-		return forbidden("cache ownership required")
-	}
-	resource := Resource{"cache", id}
-	md.References = append(md.References, resource)
-	if g.options.Ownership.Check(ctx, owner, resource) != nil {
-		return forbidden("cache ownership denied")
+// geminiCacheReference checks that a cachedContent or cached_content reference
+// belongs to the caller before the request can reach upstream.
+func (g *Gateway) geminiCacheReference(ctx context.Context, owner Owner, obj map[string]json.RawMessage, md *Metadata) error {
+	var seenID string
+	for _, key := range []string{"cachedContent", "cached_content"} {
+		raw := obj[key]
+		if raw == nil || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+			continue
+		}
+		var name string
+		if json.Unmarshal(raw, &name) != nil {
+			return badRequest("%s must be a string", key)
+		}
+		if name == "" {
+			continue
+		}
+		id, err := g.providerResourceID("cache", name)
+		if err != nil || g.options.Ownership == nil {
+			return forbidden("cache ownership required")
+		}
+		if seenID != "" && seenID != id {
+			return badRequest("conflicting cachedContent and cached_content")
+		}
+		seenID = id
+		resource := Resource{"cache", id}
+		md.References = append(md.References, resource)
+		if g.options.Ownership.Check(ctx, owner, resource) != nil {
+			return forbidden("cache ownership denied")
+		}
 	}
 	return nil
 }
 
 func (g *Gateway) validateGeminiDeveloperBody(ctx context.Context, owner Owner, op Operation, md *Metadata, body []byte) ([]byte, error) {
-	doc, err := utilityObject(body, "model", "cachedContent", "previous_interaction_id", "agent", "stream", "requests", "generateContentRequest")
+	doc, err := utilityObject(body, "model", "cachedContent", "cached_content", "previous_interaction_id", "agent", "stream", "requests", "generateContentRequest", "generate_content_request")
 	if err != nil {
 		return nil, err
 	}
@@ -152,7 +163,7 @@ func (g *Gateway) validateGeminiDeveloperBody(ctx context.Context, owner Owner, 
 				return nil, err
 			}
 		}
-		if err = g.geminiCacheReference(ctx, owner, doc["cachedContent"], md); err != nil {
+		if err = g.geminiCacheReference(ctx, owner, doc, md); err != nil {
 			return nil, err
 		}
 	case "gemini.models.countTokens":
@@ -163,17 +174,34 @@ func (g *Gateway) validateGeminiDeveloperBody(ctx context.Context, owner Owner, 
 				return nil, err
 			}
 		}
-		if raw := doc["generateContentRequest"]; raw != nil {
+		if err = g.geminiCacheReference(ctx, owner, doc, md); err != nil {
+			return nil, err
+		}
+		rawNested := doc["generateContentRequest"]
+		if rawNestedSnake := doc["generate_content_request"]; rawNestedSnake != nil {
+			if rawNested != nil {
+				return nil, badRequest("conflicting generateContentRequest and generate_content_request")
+			}
+			rawNested = rawNestedSnake
+		}
+		if rawNested != nil && !bytes.Equal(bytes.TrimSpace(rawNested), []byte("null")) {
 			var nested map[string]json.RawMessage
-			if json.Unmarshal(raw, &nested) != nil || nested == nil {
+			if json.Unmarshal(rawNested, &nested) != nil || nested == nil {
 				return nil, badRequest("generateContentRequest must be an object")
+			}
+			for key := range nested {
+				for _, reserved := range []string{"model", "cachedContent", "cached_content"} {
+					if strings.EqualFold(key, reserved) && key != reserved {
+						return nil, forbidden("ambiguous security field spelling")
+					}
+				}
 			}
 			if nested["model"] != nil {
 				if err = g.geminiBodyModel(nested["model"], md); err != nil {
 					return nil, err
 				}
 			}
-			if err = g.geminiCacheReference(ctx, owner, nested["cachedContent"], md); err != nil {
+			if err = g.geminiCacheReference(ctx, owner, nested, md); err != nil {
 				return nil, err
 			}
 		}

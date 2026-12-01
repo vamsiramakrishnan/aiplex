@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/big"
 	"mime"
 	"net"
 	"net/http"
@@ -46,8 +47,10 @@ type usageCapture struct {
 	mu           sync.Mutex
 	record       usageledger.Record
 	usage        usageledger.Accumulator
+	leases       []*usageLease
 	anthropicRaw bool
 	attemptID    string
+	attemptIDs   []string
 	errorCode    string
 	noCost       bool
 	incomplete   bool
@@ -211,6 +214,9 @@ func (c *usageCapture) instrumentModel(opts *modelapi.Options, connection ModelC
 		c.anthropicRaw = connection.Surface.Provider.ID == modelapi.ProviderAnthropic || connection.Surface.Provider.ID == modelapi.ProviderBedrock
 		c.genAIProvider = telemetry.ModelProviderName(connection.Surface.Provider.ID, false)
 	}
+	if len(connection.Surface.Operations) == 1 {
+		c.anthropicRaw = connection.Surface.ExclusiveInputUsage(connection.Surface.Operations[0])
+	}
 	c.mu.Unlock()
 	opts.NoteError = func(_ context.Context, class string) { c.noteClass(class) }
 	if opts.OperatorDetail == nil {
@@ -224,6 +230,7 @@ func (c *usageCapture) instrumentModel(opts *modelapi.Options, connection ModelC
 	opts.Authorize = func(ctx context.Context, request contracts.RequestContext, s modelapi.Surface, op modelapi.Operation, m modelapi.Metadata) error {
 		c.set(func(r *usageledger.Record) {
 			r.Operation = op.ID
+			c.anthropicRaw = s.ExclusiveInputUsage(op)
 			if m.Model != "" {
 				if model, err := s.ModelID(m.Model); err == nil {
 					r.ModelID = model
@@ -358,15 +365,32 @@ func (b *usageBody) Read(p []byte) (int, error) {
 type usageLease struct {
 	inner   execution.Lease
 	capture *usageCapture
+	mu      sync.Mutex
+	raw     map[string]int64
 }
 
 func (c *usageCapture) wrapLease(inner execution.Lease) execution.Lease {
+	wrapped := &usageLease{inner: inner, capture: c}
+	c.mu.Lock()
+	c.leases = append(c.leases, wrapped)
 	if receipt, ok := inner.(execution.Receipt); ok {
-		c.mu.Lock()
-		c.attemptID = receipt.AttemptID()
-		c.mu.Unlock()
+		id := receipt.AttemptID()
+		c.attemptID = id
+		if id != "" {
+			seen := false
+			for _, existing := range c.attemptIDs {
+				if existing == id {
+					seen = true
+					break
+				}
+			}
+			if !seen {
+				c.attemptIDs = append(c.attemptIDs, id)
+			}
+		}
 	}
-	return &usageLease{inner: inner, capture: c}
+	c.mu.Unlock()
+	return wrapped
 }
 
 func (l *usageLease) BeforeDispatch(ctx context.Context) error {
@@ -378,7 +402,34 @@ func (l *usageLease) BeforeDispatch(ctx context.Context) error {
 func (l *usageLease) Observe(ctx context.Context, observation execution.Observation) error {
 	err := l.inner.Observe(ctx, observation)
 	if observation.Source == "upstream" {
-		l.capture.observe(observation.Counters, observation.Cumulative, observation.ModelVersion, observation.Terminal, observation.Bound, observation.Dimensions)
+		l.mu.Lock()
+		if len(observation.Counters) > 0 {
+			if l.raw == nil {
+				l.raw = make(map[string]int64, len(observation.Counters))
+			}
+			for k, v := range observation.Counters {
+				if observation.Cumulative {
+					if cur, exists := l.raw[k]; !exists || v > cur {
+						l.raw[k] = v
+					}
+				} else {
+					l.raw[k] += v
+				}
+			}
+		}
+		l.mu.Unlock()
+		for _, d := range []map[string]string{observation.Dimensions} {
+			l.capture.dimensions(d)
+		}
+		l.capture.mu.Lock()
+		l.capture.terminalSeen = l.capture.terminalSeen || observation.Terminal
+		if observation.Bound != "" {
+			l.capture.bound = observation.Bound
+		}
+		l.capture.mu.Unlock()
+		if observation.ModelVersion != "" {
+			l.capture.set(func(r *usageledger.Record) { r.ModelVersion = observation.ModelVersion })
+		}
 	}
 	l.capture.noteError(err)
 	return err
@@ -391,7 +442,7 @@ func (l *usageLease) Resource(ctx context.Context, resource execution.Resource) 
 func (l *usageLease) Finish(ctx context.Context, result execution.Result) error {
 	err := l.inner.Finish(ctx, result)
 	l.capture.mu.Lock()
-	if result.Err != nil {
+	if result.Err != nil && !result.NotSent && !result.Rejected {
 		l.capture.incomplete = true
 	}
 	l.capture.mu.Unlock()
@@ -402,7 +453,7 @@ func (l *usageLease) Finish(ctx context.Context, result execution.Result) error 
 func (l *usageLease) Abort(ctx context.Context) error { return l.inner.Abort(ctx) }
 
 func (l *usageLease) AttemptID() string {
-	if receipt, ok := l.inner.(execution.Receipt); ok {
+	if receipt, ok := l.inner.(interface{ AttemptID() string }); ok {
 		return receipt.AttemptID()
 	}
 	return ""
@@ -453,6 +504,9 @@ func (c *usageCapture) finish() {
 		return
 	}
 	finishedAt := time.Now().UTC()
+	if finishedAt.Before(c.started) {
+		finishedAt = c.started
+	}
 	clientGone := c.r.Context().Err() != nil
 	status, writeFailed, hijacked, contentType := c.writer.state()
 	c.mu.Lock()
@@ -462,8 +516,14 @@ func (c *usageCapture) finish() {
 	}
 	c.finished = true
 	record := c.record.Clone()
-	counters := c.usage.Snapshot()
+	leases := append([]*usageLease(nil), c.leases...)
 	anthropicRaw, attemptID, code, incomplete := c.anthropicRaw, c.attemptID, c.errorCode, c.incomplete
+	var attemptIDs []string
+	if len(c.attemptIDs) > 1 {
+		attemptIDs = append([]string(nil), c.attemptIDs...)
+	} else if attemptID != "" {
+		attemptIDs = []string{attemptID}
+	}
 	noCost := c.noCost
 	streaming := c.streaming || hijacked
 	bound, terminalSeen := c.bound, c.terminalSeen
@@ -473,9 +533,17 @@ func (c *usageCapture) finish() {
 		record.Hooks = &summary
 	}
 	c.mu.Unlock()
-	if hijacked && !terminalSeen {
-		// A relayed session without a final usage observation: whatever was
-		// observed is a lower bound (or labelled more specifically).
+	for _, l := range leases {
+		l.mu.Lock()
+		if len(l.raw) > 0 {
+			c.usage.Observe(l.raw, false)
+		}
+		l.mu.Unlock()
+	}
+	counters := c.usage.Snapshot()
+	if hijacked && (!terminalSeen || incomplete) {
+		// A relayed session without final usage across every dispatched turn:
+		// whatever was observed is a lower bound (or labelled more specifically).
 		incomplete = true
 		if bound == "" {
 			bound = usageledger.UsageLowerBound
@@ -560,7 +628,7 @@ func (c *usageCapture) finish() {
 	span, genAIProvider := c.span, c.genAIProvider
 	firstWrite := c.writer.firstWriteAt()
 	submit := func(record usageledger.Record) {
-		h.submitExchange(c.r.Context(), span, record, genAIProvider, firstWrite, attemptID, noCost)
+		h.submitExchange(c.r.Context(), span, record, genAIProvider, firstWrite, attemptIDs, hijacked, noCost)
 	}
 	if c.route != nil {
 		if span != nil {
@@ -575,7 +643,7 @@ func (c *usageCapture) finish() {
 // submitExchange resolves the record's cost (quota settlement, else an
 // operator price) and submits it; the span ends once the cost is resolved,
 // at the exchange's own finish time.
-func (h *ConnectedHandler) submitExchange(parent context.Context, span trace.Span, record usageledger.Record, genAIProvider string, firstWrite time.Time, attemptID string, noCost bool) {
+func (h *ConnectedHandler) submitExchange(parent context.Context, span trace.Span, record usageledger.Record, genAIProvider string, firstWrite time.Time, attemptIDs []string, hijacked, noCost bool) {
 	// Handler fields are read here, on the request's goroutine, not in the
 	// background write.
 	quota := h.Quota
@@ -586,17 +654,27 @@ func (h *ConnectedHandler) submitExchange(parent context.Context, span trace.Spa
 		}
 		if record.Cost.Basis == usageledger.BasisCached {
 			// A cache hit drew request-count budgets only; record them.
-			if attemptID != "" && quota != nil {
-				record.BudgetIDs = quota.budgetsDrawn(ctx, record.TenantID, attemptID)
+			if len(attemptIDs) > 0 && quota != nil {
+				record.BudgetIDs = quota.budgetsDrawnAll(ctx, record.TenantID, attemptIDs)
 			}
 			return record, nil
 		}
-		if attemptID != "" && quota != nil {
-			record.BudgetIDs = quota.budgetsDrawn(ctx, record.TenantID, attemptID)
-			if cost, ok := quota.settledCost(ctx, record.TenantID, attemptID); ok {
+		if len(attemptIDs) > 0 && quota != nil {
+			record.BudgetIDs = quota.budgetsDrawnAll(ctx, record.TenantID, attemptIDs)
+			cost, settledTurns, ok, unsettled := quota.settledCostAll(ctx, record.TenantID, attemptIDs)
+			if hijacked && settledTurns > 1 {
+				record.Requests = int64(settledTurns)
+			}
+			if unsettled {
+				return record, nil
+			}
+			if ok {
 				record.Cost = cost
 				return record, nil
 			}
+		}
+		if record.UsageBound == usageledger.UsageLowerBound || record.UsageBound == usageledger.UsageAmbiguous {
+			return record, nil
 		}
 		if record.ModelID != "" {
 			prices, err := h.ModelPrices(ctx, record.TenantID)
@@ -746,10 +824,27 @@ func (h *QuotaHost) budgetsDrawn(ctx context.Context, tenant, attempt string) []
 	default:
 		return nil
 	}
+	seen := map[string]bool{}
 	var ids []string
 	for _, b := range info.Plan.Budgets {
-		if b.BudgetID != "" {
+		if b.BudgetID != "" && !seen[b.BudgetID] {
+			seen[b.BudgetID] = true
 			ids = append(ids, b.BudgetID)
+		}
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+func (h *QuotaHost) budgetsDrawnAll(ctx context.Context, tenant string, attempts []string) []string {
+	seen := map[string]bool{}
+	var ids []string
+	for _, attempt := range attempts {
+		for _, id := range h.budgetsDrawn(ctx, tenant, attempt) {
+			if !seen[id] {
+				seen[id] = true
+				ids = append(ids, id)
+			}
 		}
 	}
 	sort.Strings(ids)
@@ -781,6 +876,61 @@ func (h *QuotaHost) settledCost(ctx context.Context, tenant, attempt string) (us
 		return usageledger.Cost{}, false
 	}
 	return *found, true
+}
+
+func (h *QuotaHost) settledCostAll(ctx context.Context, tenant string, attempts []string) (cost usageledger.Cost, settledTurns int, ok bool, unsettled bool) {
+	value, exists := h.tenants[tenant]
+	if !exists || value.engine == nil {
+		return usageledger.Cost{}, 0, false, len(attempts) > 0
+	}
+	var currency string
+	var scale uint8
+	total := new(big.Int)
+	haveCost := false
+	missingMoney := false
+	for _, attempt := range attempts {
+		info, err := value.engine.GetAttempt(ctx, tenant, attempt)
+		if err != nil {
+			unsettled = true
+			continue
+		}
+		switch info.Decision.State {
+		case "denied", "admitted", "aborted":
+			continue
+		case "settled":
+			settledTurns++
+			c, hasMoney := h.settledCost(ctx, tenant, attempt)
+			if !hasMoney {
+				missingMoney = true
+				continue
+			}
+			amt, valid := new(big.Int).SetString(c.Amount, 10)
+			if !valid {
+				unsettled = true
+				continue
+			}
+			if !haveCost {
+				currency, scale, haveCost = c.Currency, c.Scale, true
+			} else if c.Currency != currency || c.Scale != scale {
+				unsettled = true
+				continue
+			}
+			total.Add(total, amt)
+		default:
+			unsettled = true
+		}
+	}
+	if unsettled || (missingMoney && haveCost) {
+		return usageledger.Cost{}, settledTurns, false, true
+	}
+	if !haveCost || missingMoney {
+		return usageledger.Cost{}, settledTurns, false, false
+	}
+	out := usageledger.Cost{Basis: usageledger.BasisSettled, Currency: currency, Amount: total.String(), Scale: scale}
+	if out.Validate() != nil {
+		return usageledger.Cost{}, settledTurns, false, true
+	}
+	return out, settledTurns, true, false
 }
 
 // usageWriter records the status and completion of the native response

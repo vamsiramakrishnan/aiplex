@@ -62,6 +62,19 @@ func (r *agentExecution) finish(complete bool, cause error) error {
 	if !r.claimed {
 		return r.lease.Abort(ctx)
 	}
+	rejected := execution.RejectedBeforeProcessing(r.status)
+	if rejected {
+		// Upstream refused the request before processing (400/401/403/404/429):
+		// settle with Rejected: true and zero consumption rather than billing
+		// agent_calls or leaving the lease in unknown if the caller stops
+		// reading a large error body early.
+		return r.lease.Finish(ctx, execution.Result{
+			StatusCode:       r.status,
+			ResponseComplete: true,
+			Rejected:         true,
+			Err:              cause,
+		})
+	}
 	if complete {
 		if e := r.lease.Observe(ctx, execution.Observation{Source: "upstream", Counters: map[string]int64{"requests": 1}, Cumulative: true, Terminal: true}); e != nil {
 			return errors.Join(e, r.lease.Finish(ctx, execution.Result{StatusCode: r.status, ResponseComplete: true, Err: e}))
@@ -167,6 +180,12 @@ func (b *acknowledgedAgentBody) Close() error {
 	}
 	b.closed = true
 	if !b.complete && b.failed == nil {
+		if execution.RejectedBeforeProcessing(b.run.status) {
+			if err := b.run.finish(true, nil); err != nil {
+				b.failed = err
+			}
+			return errors.Join(closeErr, b.failed)
+		}
 		b.failed = errors.Join(io.ErrUnexpectedEOF, b.run.finish(false, io.ErrUnexpectedEOF))
 	}
 	return errors.Join(closeErr, b.failed)

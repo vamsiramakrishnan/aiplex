@@ -35,6 +35,9 @@ func (g *Gateway) rejectedBeforeProcessing(status int) bool {
 	if g.surface.Provider != nil {
 		provider = g.surface.Provider.ID
 	}
+	if g.surface.BedrockMantle() || g.surface.hasOperation(AzureAnthropicMessagesOperation) {
+		return status == 402 || status == 413 || status == 529
+	}
 	switch provider {
 	case ProviderOpenAI, ProviderAzureOpenAI, ProviderOpenAICompatible:
 		return status == 413 || status == 422

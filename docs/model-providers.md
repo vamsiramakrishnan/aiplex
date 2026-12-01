@@ -61,16 +61,20 @@ profile is request-count metered for quota.
 | `azure-openai` | `azure.v1.embeddings` | `POST /openai/v1/embeddings` | `openai-embeddings` | HTTP | Request count, `embedding-input` token profile | see matrix |
 | `azure-openai` | `azure.deployments.embeddings` | `POST /openai/deployments/{model}/embeddings` | `openai-embeddings` | HTTP | Request count, `embedding-input` token profile | see matrix |
 | `azure-openai` | `azure.v1.responses-retrieve`, `azure.v1.responses-cancel`, `azure.v1.responses-delete` | `GET`, `POST …/cancel`, `DELETE` on `/openai/v1/responses/{id}` | `openai-responses` | HTTP | Request count only, owner only | see matrix |
+| `azure-openai` | `azure.anthropic.messages` | `POST /anthropic/v1/messages` | `anthropic-messages` | HTTP, SSE (`"stream": true`) | Request count, `anthropic-text` or `anthropic-agentic-text` token profile | exact (Anthropic Messages observer; Entra `azure-default` / `azure-wif` Bearer or `api-key` / `x-api-key`) |
 
 Deployment-scoped Azure operations (`azure.deployments.*`) need a pinned
-`provider.api_version`. The matrix has no Azure rows for audio, images, files or batches.
-Those operations are not installed on Azure surfaces.
+`provider.api_version`. `azure.anthropic.messages` serves Claude models hosted on Azure AI
+Foundry (`*.services.ai.azure.com` or `*.openai.azure.com`) with `provider.anthropic_version`
+(defaults to `2023-06-01`) and optional `provider.anthropic_betas` allowlist. The matrix has
+no Azure rows for audio, images, files or batches. Those operations are not installed on
+Azure surfaces.
 
 ### Anthropic
 
 | Provider (`provider.id`) | Operation ID | Native method and path | Client protocol | Transport | Quota metering | Usage observation |
 | --- | --- | --- | --- | --- | --- | --- |
-| `anthropic` | `anthropic.messages` | `POST /v1/messages` | `anthropic-messages` | SSE | Request count, `anthropic-text` token profile | exact |
+| `anthropic` | `anthropic.messages` | `POST /v1/messages` | `anthropic-messages` | SSE | Request count, `anthropic-text` or `anthropic-agentic-text` token profile | exact |
 | `anthropic` | `anthropic.messages-count-tokens` | `POST /v1/messages/count_tokens` | `anthropic-messages` | HTTP | Request count only | advisory (an estimate; the response is never read for usage) |
 | `anthropic` | `anthropic.message-batches-create` | `POST /v1/messages/batches` | `anthropic-message-batches` | HTTP | Request count, or `batch-usage` binding | exact, from results |
 | `anthropic` | `anthropic.message-batches-get`, `anthropic.message-batches-cancel`, `anthropic.message-batches-list` | `GET /v1/messages/batches/{id}`, `POST …/{id}/cancel`, `GET /v1/messages/batches` | `anthropic-message-batches` | HTTP | Request count (asynchronous) | not a usage source. Usage comes from results only. |
@@ -82,11 +86,11 @@ Bedrock rows appear under the `anthropic` provider in the coverage matrix.
 
 | Provider (`provider.id`) | Operation ID | Native method and path | Client protocol | Transport | Quota metering | Usage observation |
 | --- | --- | --- | --- | --- | --- | --- |
-| `bedrock` | `bedrock.converse` | `POST /model/{model}/converse` | `bedrock-converse` | HTTP | Request count, or `bedrock-converse-text` token profile | exact in the matrix |
-| `bedrock` | `bedrock.converse-stream` | `POST /model/{model}/converse-stream` | `bedrock-converse` | AWS event stream | Request count, or `bedrock-converse-text` token profile | exact in the matrix |
-| `bedrock` | `bedrock.invoke` | `POST /model/{model}/invoke` | `bedrock-invoke` | HTTP | Request count, or `anthropic-text` token profile (Messages-shaped bodies only) | exact for Messages-shaped bodies; advisory for the documented families below; other bodies are not observed. |
-| `bedrock` | `bedrock.invoke-stream` | `POST /model/{model}/invoke-with-response-stream` | `bedrock-invoke` | AWS event stream | Request count, or `anthropic-text` token profile (Messages-shaped chunks only) | exact for Messages-shaped chunks. Other chunks are not observed. |
-| `bedrock` | `bedrock-mantle.messages` | `POST /anthropic/v1/messages` on `bedrock-mantle.{region}.api.aws` | `anthropic-messages` | HTTP, SSE (`"stream": true`) | Request count, or `anthropic-text` token profile | exact in the matrix (`bedrock-mantle-messages`). See [Bedrock Mantle Messages](#bedrock-mantle-messages). |
+| `bedrock` | `bedrock.converse` | `POST /model/{model}/converse` | `bedrock-converse` | HTTP | Request count, `bedrock-converse-text` or `bedrock-converse-agentic-text` token profile | exact in the matrix |
+| `bedrock` | `bedrock.converse-stream` | `POST /model/{model}/converse-stream` | `bedrock-converse` | AWS event stream | Request count, `bedrock-converse-text` or `bedrock-converse-agentic-text` token profile | exact in the matrix |
+| `bedrock` | `bedrock.invoke` | `POST /model/{model}/invoke` | `bedrock-invoke` | HTTP | Request count, `anthropic-text` or `anthropic-agentic-text` token profile (Messages-shaped bodies only) | exact for Messages-shaped bodies; advisory for the documented families below; other bodies are not observed. |
+| `bedrock` | `bedrock.invoke-stream` | `POST /model/{model}/invoke-with-response-stream` | `bedrock-invoke` | AWS event stream | Request count, `anthropic-text` or `anthropic-agentic-text` token profile (Messages-shaped chunks only) | exact for Messages-shaped chunks. Other chunks are not observed. |
+| `bedrock` | `bedrock-mantle.messages` | `POST /anthropic/v1/messages` on `bedrock-mantle.{region}.api.aws` | `anthropic-messages` | HTTP, SSE (`"stream": true`) | Request count, `anthropic-text` or `anthropic-agentic-text` token profile | exact in the matrix (`bedrock-mantle-messages`). See [Bedrock Mantle Messages](#bedrock-mantle-messages). |
 
 The matrix holds the level for each Bedrock row. The `anthropic-text` profile is admitted
 for Bedrock InvokeModel only when the body is Messages-shaped.
@@ -117,7 +121,9 @@ AWS's model-parameter reference (read 2026-11-14):
   ([global cross-Region inference](https://docs.aws.amazon.com/bedrock/latest/userguide/global-cross-region-inference.html)).
   Any other prefix leaves the id unrecognised and its usage unknown. The id forms are from the
   [InvokeModel API reference](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_InvokeModel.html).
-  A surface refuses a path model that contains `/`, so ARNs cannot be relayed today.
+  Canonical Bedrock `inference-profile`, `application-inference-profile` and `foundation-model`
+  ARNs (`arn:aws:bedrock:…`) are accepted on Bedrock Runtime surfaces and percent-encoded (`%2F`)
+  on the upstream request path before SigV4 signing; arbitrary `/` segments stay refused.
 - **Not covered.** Nova Premier, Nova 2, Llama 4, Llama 2, Cohere, Mistral, AI21, DeepSeek,
   Writer and the other families: no InvokeModel response shape for them was read from AWS's
   documentation, so their usage is unknown.
@@ -157,15 +163,17 @@ and [count tokens page](https://docs.aws.amazon.com/bedrock/latest/userguide/cou
   or a region that is empty or contains anything but the AWS region form (letters, digits and
   hyphens) is refused at save time, before anything is signed or sent. A `bedrock` surface
   with protocol `anthropic-messages` must install this operation.
-- **Credentials.** Identity type `aws-default` signs with SigV4 for service `bedrock-mantle`
-  in the surface's region, or `auth` is an Amazon Bedrock API key as a secret reference in
-  header `x-api-key` (`api_key`, no prefix). A bearer `auth` is refused for Mantle. Missing or
-  expired AWS credentials refuse the request with `503 upstream identity unavailable`; it is
-  never sent unsigned. Caller credentials and `X-Amz-*` headers are not forwarded.
+- **Credentials.** Identity type `aws-default` or `aws-sts-web-identity` signs with SigV4 for
+  service `bedrock-mantle` in the surface's region, or `auth` is an Amazon Bedrock API key as a
+  secret reference in header `x-api-key` (`api_key`, no prefix). A bearer `auth` is refused for
+  Mantle. Missing or expired AWS credentials refuse the request with `503 upstream identity
+  unavailable`; it is never sent unsigned. Caller credentials and `X-Amz-*` headers are not
+  forwarded.
 - **Headers.** `anthropic-version` is pinned to the documented `2023-06-01`; a caller value
-  that differs is refused with `400`. `anthropic-beta` is not enabled on Mantle surfaces and
-  is refused with `400`. The outbound headers are built from an allowlist, so caller
-  `Authorization` and `X-Amz-*` headers never reach AWS or change the signature.
+  that differs is refused with `400`. `anthropic-beta` values are forwarded only when listed in
+  `provider.anthropic_betas`; any unlisted beta is refused with `400`. The outbound headers are
+  built from an allowlist, so caller `Authorization` and `X-Amz-*` headers never reach AWS or
+  change the signature.
 - **Errors.** A `401` or `403` from Mantle (the gateway's credential refused) is answered as a
   `502` in the Anthropic error shape (`{"type":"error","error":{"type":"api_error","code":"upstream_credential_rejected",…}}`),
   since this wire's clients are Anthropic SDKs, not in the Bedrock Runtime shape.

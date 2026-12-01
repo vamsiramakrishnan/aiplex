@@ -302,7 +302,7 @@ func TestPolicyRejectsMalformedConfigurationBeforeAdmission(t *testing.T) {
 		{"wildcard selector", func(p *Policy) { p.Budgets[0].Match.ResourceID = "models/*" }},
 		{"unknown scoped account", func(p *Policy) { p.Budgets[0].Scope.ID = "missing" }},
 		{"unsafe time", func(p *Policy) { p.EffectiveAt = time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC) }},
-		{"rolling unsupported", func(p *Policy) { p.Budgets[0].Period = Period{Kind: "rolling", Duration: 24 * time.Hour} }},
+		{"unsupported period kind", func(p *Policy) { p.Budgets[0].Period = Period{Kind: "sliding", Duration: 24 * time.Hour} }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			policy, _, _ := quotaPolicyFixture()

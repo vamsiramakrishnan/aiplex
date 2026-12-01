@@ -1111,15 +1111,39 @@ func overviewExposePolicy(expose []string) toolexec.ToolPolicy {
 // each request and are not listed (see the note).
 func (h *OverviewHandler) subjectBudgets(ctx context.Context, tenant, kind, id string, aliases map[string]bool, aps []AccessPoint, admitted []OverviewAdmission) OverviewBudgets {
 	base := budgets.Facts{}
-	ids := []string{id}
+	var principalAliases, otherAliases []string
 	for alias := range aliases {
-		ids = append(ids, alias)
+		if alias == id {
+			continue
+		}
+		if strings.HasPrefix(alias, "principal-") {
+			principalAliases = append(principalAliases, alias)
+		} else {
+			otherAliases = append(otherAliases, alias)
+		}
 	}
+	sort.Strings(principalAliases)
+	sort.Strings(otherAliases)
+	ids := []string{id}
+	ids = append(ids, principalAliases...)
+	ids = append(ids, otherAliases...)
 	switch kind {
 	case CallerUser:
 		base.PrincipalID = id
 	case CallerAgent:
-		base.AgentIDs = ids
+		if strings.HasPrefix(id, "principal-") {
+			base.PrincipalID = id
+			base.AgentIDs = ids
+		} else if len(principalAliases) > 0 {
+			base.PrincipalID = principalAliases[0]
+			ordered := make([]string, 0, len(ids))
+			ordered = append(ordered, principalAliases...)
+			ordered = append(ordered, id)
+			ordered = append(ordered, otherAliases...)
+			base.AgentIDs = ordered
+		} else {
+			base.AgentIDs = ids
+		}
 	case CallerClient:
 		base.ClientID = id
 	}

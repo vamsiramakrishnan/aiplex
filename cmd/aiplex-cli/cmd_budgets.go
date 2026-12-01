@@ -56,7 +56,10 @@ not tool calls for this purpose: they are never charged or refused by it.`,
 	return cmd
 }
 
-var budgetWindowHours = regexp.MustCompile(`^([1-9][0-9]{0,3})h$`)
+var (
+	budgetWindowHours   = regexp.MustCompile(`^([1-9][0-9]{0,3})h$`)
+	budgetWindowMinutes = regexp.MustCompile(`^([1-9][0-9]{0,5})m$`)
+)
 
 // budgetLimitText renders "250.00 USD", "1000000 tokens" or "5000 requests".
 func budgetLimitText(unit, currency, amount string) string {
@@ -67,14 +70,44 @@ func budgetLimitText(unit, currency, amount string) string {
 }
 
 func budgetWindowText(w budgets.Window) string {
-	if w.Kind == budgets.WindowTumbling {
+	switch w.Kind {
+	case budgets.WindowTumbling:
+		if w.Minutes > 0 {
+			return fmt.Sprintf("every %dm", w.Minutes)
+		}
 		return fmt.Sprintf("every %dh", w.Hours)
+	case budgets.WindowRolling:
+		if w.Minutes > 0 {
+			return fmt.Sprintf("rolling %dm", w.Minutes)
+		}
+		return fmt.Sprintf("rolling %dh", w.Hours)
+	default:
+		if w.Unit == "" && w.TimeZone == "" {
+			return ""
+		}
+		return fmt.Sprintf("%s (%s)", w.Unit, w.TimeZone)
 	}
-	return fmt.Sprintf("%s (%s)", w.Unit, w.TimeZone)
+}
+
+func budgetSummaryLimitAndWindow(s budgets.Budget) (string, string) {
+	if len(s.Windows) == 0 {
+		return budgetLimitText(s.Limit.Unit, s.Limit.Currency, s.Limit.Amount), budgetWindowText(s.Window)
+	}
+	if len(s.Windows) == 1 {
+		ws := s.Windows[0]
+		return budgetLimitText(ws.Limit.Unit, ws.Limit.Currency, ws.Limit.Amount), budgetWindowText(ws.Window)
+	}
+	parts := make([]string, 0, len(s.Windows))
+	winParts := make([]string, 0, len(s.Windows))
+	for _, ws := range s.Windows {
+		parts = append(parts, ws.ID+":"+budgetLimitText(ws.Limit.Unit, ws.Limit.Currency, ws.Limit.Amount))
+		winParts = append(winParts, ws.ID+":"+budgetWindowText(ws.Window))
+	}
+	return strings.Join(parts, ", "), strings.Join(winParts, ", ")
 }
 
 func budgetMemberCount(m budgets.Members) int {
-	return len(m.Groups) + len(m.Principals) + len(m.Agents) + len(m.ClientRegistrations) + len(m.AccessPoints) + len(m.Projects)
+	return len(m.Groups) + len(m.Principals) + len(m.Agents) + len(m.ClientRegistrations) + len(m.AccessPoints) + len(m.Projects) + len(m.Providers) + len(m.Models)
 }
 
 func budgetsListCmd() *cobra.Command {
@@ -98,7 +131,8 @@ func budgetsListCmd() *cobra.Command {
 			t := newTable(keyCol("ID"), col("NAME"), idCol("PARENT"), col("LIMIT"), col("WINDOW"), col("MEMBERS"), col("REV"))
 			for _, r := range list {
 				s := r.Spec
-				t.add(r.ID, spDash(s.DisplayName), spDash(s.Parent), budgetLimitText(s.Limit.Unit, s.Limit.Currency, s.Limit.Amount), budgetWindowText(s.Window), strconv.Itoa(budgetMemberCount(s.Members)), strconv.FormatUint(r.Revision, 10))
+				limitText, winText := budgetSummaryLimitAndWindow(s)
+				t.add(r.ID, spDash(s.DisplayName), spDash(s.Parent), limitText, winText, strconv.Itoa(budgetMemberCount(s.Members)), strconv.FormatUint(r.Revision, 10))
 			}
 			t.render(cmd.OutOrStdout())
 			return nil
@@ -129,15 +163,33 @@ func budgetsGetCmd() *cobra.Command {
 			if s.Parent != "" {
 				fmt.Fprintf(out, "  Parent:   %s\n", s.Parent)
 			}
-			fmt.Fprintf(out, "  Limit:    %s per %s\n", budgetLimitText(s.Limit.Unit, s.Limit.Currency, s.Limit.Amount), budgetWindowText(s.Window))
-			if s.Limit.Unit == budgets.UnitCost {
+			if len(s.Windows) > 0 {
+				for _, ws := range s.Windows {
+					fmt.Fprintf(out, "  Window %s: %s per %s\n", ws.ID, budgetLimitText(ws.Limit.Unit, ws.Limit.Currency, ws.Limit.Amount), budgetWindowText(ws.Window))
+				}
+			} else {
+				fmt.Fprintf(out, "  Limit:    %s per %s\n", budgetLimitText(s.Limit.Unit, s.Limit.Currency, s.Limit.Amount), budgetWindowText(s.Window))
+			}
+			if s.EffectivePartition() != budgets.PartitionShared {
+				fmt.Fprintf(out, "  Partition: %s\n", s.EffectivePartition())
+			}
+			if s.OverrideGroup != "" {
+				fmt.Fprintf(out, "  Override: group %s (precedence %d)\n", s.OverrideGroup, s.Precedence)
+			} else if s.Precedence != 0 {
+				fmt.Fprintf(out, "  Precedence: %d\n", s.Precedence)
+			}
+			if s.EffectiveUnit() == budgets.UnitCost {
 				fmt.Fprintf(out, "  Unknown cost: %s\n", s.EffectiveOnUnknownCost())
 			}
-			if s.IncludeToolCalls {
+			if s.IncludeToolCalls && s.IncludeAgentCalls {
+				fmt.Fprintln(out, "  Counts:   model, tool and agent calls")
+			} else if s.IncludeToolCalls {
 				fmt.Fprintln(out, "  Counts:   model and tool calls")
+			} else if s.IncludeAgentCalls {
+				fmt.Fprintln(out, "  Counts:   model and agent calls")
 			}
 			m := s.Members
-			if budgetMemberCount(m) == 0 {
+			if m.Empty() {
 				fmt.Fprintln(out, "  Members:  none directly (draws only through child budgets)")
 			}
 			for _, g := range m.Groups {
@@ -146,7 +198,7 @@ func budgetsGetCmd() *cobra.Command {
 			for _, kv := range []struct {
 				kind   string
 				values []string
-			}{{"principal", m.Principals}, {"agent", m.Agents}, {"client registration", m.ClientRegistrations}, {"access point", m.AccessPoints}, {"project", m.Projects}} {
+			}{{"principal", m.Principals}, {"agent", m.Agents}, {"client registration", m.ClientRegistrations}, {"access point", m.AccessPoints}, {"project", m.Projects}, {"provider", m.Providers}, {"model", m.Models}} {
 				for _, v := range kv.values {
 					fmt.Fprintf(out, "  Member:   %s %s\n", kv.kind, v)
 				}
@@ -188,9 +240,12 @@ func intsText(v []int) string {
 // budgetSpecFlags are the flags that define a budget.
 type budgetSpecFlags struct {
 	name, parent, unit, currency, amount, window, timezone, onUnknown string
+	partition, overrideGroup                                          string
+	hours, minutes, precedence                                        int
 	groups, users, agents, clients, accessPoints, projects            []string
+	providers, models                                                 []string
 	thresholds                                                        []int
-	update, includeToolCalls                                          bool
+	update, includeToolCalls, includeAgentCalls                       bool
 }
 
 func (f *budgetSpecFlags) bind(cmd *cobra.Command, forCreate bool) {
@@ -200,11 +255,17 @@ func (f *budgetSpecFlags) bind(cmd *cobra.Command, forCreate bool) {
 	fl.StringVar(&f.unit, "unit", "", "What the budget caps: cost, tokens or requests")
 	fl.StringVar(&f.currency, "currency", "", "Currency for a cost budget (for example USD); must match a money meter of the quota policy")
 	fl.StringVar(&f.amount, "amount", "", "Limit as an exact decimal, such as 250.00 (cost) or 1000000 (tokens, requests)")
-	fl.StringVar(&f.window, "window", "", "month, week (starts Monday), day, or a tumbling window such as 6h")
+	fl.StringVar(&f.window, "window", "", "month, week (starts Monday), day, rolling (with --hours or --minutes), or a tumbling window such as 6h")
+	fl.IntVar(&f.hours, "hours", 0, "Window duration in hours for rolling (or tumbling) windows")
+	fl.IntVar(&f.minutes, "minutes", 0, "Window duration in minutes for rolling (or tumbling) windows")
 	fl.StringVar(&f.timezone, "timezone", "", "IANA time zone of a calendar window (default UTC)")
+	fl.StringVar(&f.partition, "partition", "", "Counter partition mode: shared (default), per_principal or per_actor")
+	fl.StringVar(&f.overrideGroup, "override-group", "", "Override group ID for partitioned precedence competition")
+	fl.IntVar(&f.precedence, "precedence", 0, "Precedence within override-group (higher wins)")
 	fl.StringVar(&f.onUnknown, "on-unknown-cost", "", "Cost budgets: deny (default) refuses a model with no price; allow_and_flag admits it and counts it as unknown cost")
 	fl.IntSliceVar(&f.thresholds, "threshold", nil, "Alert threshold in percent, repeatable (default 50, 80, 100)")
 	fl.BoolVar(&f.includeToolCalls, "include-tool-calls", false, "Cost budgets: also count managed tool calls at their price (off by default: model calls only; deployment actions are never counted by it); --include-tool-calls=false turns it off")
+	fl.BoolVar(&f.includeAgentCalls, "include-agent-calls", false, "Cost and tokens budgets: also count agent-to-agent calls (a2aplex); --include-agent-calls=false turns it off")
 	if forCreate {
 		fl.StringSliceVar(&f.groups, "group", nil, "Member group name from your identity provider, repeatable")
 		fl.StringSliceVar(&f.users, "user", nil, "Member user (principal id, or name@localhost in aiplex dev), repeatable")
@@ -212,29 +273,64 @@ func (f *budgetSpecFlags) bind(cmd *cobra.Command, forCreate bool) {
 		fl.StringSliceVar(&f.clients, "client", nil, "Member client registration ID, repeatable")
 		fl.StringSliceVar(&f.accessPoints, "access-point", nil, "Member access point ID, repeatable")
 		fl.StringSliceVar(&f.projects, "project", nil, "Member project label (set on an access point with its project field), repeatable")
+		fl.StringSliceVar(&f.providers, "provider", nil, "Restrict matches to provider ID, repeatable")
+		fl.StringSliceVar(&f.models, "model", nil, "Restrict matches to model ID, repeatable")
 		fl.BoolVar(&f.update, "update", false, "Replace the budget if it already exists")
 	}
 }
 
-func parseBudgetWindow(window, zone string) (budgets.Window, error) {
+func parseBudgetWindowWithDuration(window, zone string, hours, minutes int) (budgets.Window, error) {
 	switch window {
 	case "day", "week", "month":
+		if hours != 0 || minutes != 0 {
+			return budgets.Window{}, usageError("--hours and --minutes apply only to rolling or tumbling windows")
+		}
 		if zone == "" {
 			zone = "UTC"
 		}
 		return budgets.Window{Kind: budgets.WindowCalendar, Unit: window, TimeZone: zone}, nil
+	case "rolling":
+		if zone != "" {
+			return budgets.Window{}, usageError("--timezone applies only to day, week and month windows")
+		}
+		if hours > 0 && minutes > 0 {
+			return budgets.Window{}, usageError("--hours and --minutes are mutually exclusive")
+		}
+		if hours <= 0 && minutes <= 0 {
+			return budgets.Window{}, usageError("rolling window requires --hours or --minutes", "Example: --window rolling --hours 5")
+		}
+		return budgets.Window{Kind: budgets.WindowRolling, Hours: hours, Minutes: minutes}, nil
+	}
+	if strings.HasPrefix(window, "rolling-") || strings.HasPrefix(window, "rolling:") {
+		rest := window[len("rolling")+1:]
+		if zone != "" {
+			return budgets.Window{}, usageError("--timezone applies only to day, week and month windows")
+		}
+		if m := budgetWindowHours.FindStringSubmatch(rest); m != nil {
+			h, _ := strconv.Atoi(m[1])
+			return budgets.Window{Kind: budgets.WindowRolling, Hours: h}, nil
+		}
+		if m := budgetWindowMinutes.FindStringSubmatch(rest); m != nil {
+			mins, _ := strconv.Atoi(m[1])
+			return budgets.Window{Kind: budgets.WindowRolling, Minutes: mins}, nil
+		}
+		return budgets.Window{}, usageError("invalid rolling window duration; use --window rolling --hours 5 or --minutes 15")
 	}
 	if m := budgetWindowHours.FindStringSubmatch(window); m != nil {
 		if zone != "" {
 			return budgets.Window{}, usageError("--timezone applies only to day, week and month windows")
 		}
-		hours, _ := strconv.Atoi(m[1])
-		return budgets.Window{Kind: budgets.WindowTumbling, Hours: hours}, nil
+		h, _ := strconv.Atoi(m[1])
+		return budgets.Window{Kind: budgets.WindowTumbling, Hours: h}, nil
 	}
-	if window == "rolling" || strings.HasPrefix(window, "rolling") {
-		return budgets.Window{}, usageError("rolling windows are not supported", "Use a calendar window (month, week, day) or a tumbling window such as 6h")
+	if m := budgetWindowMinutes.FindStringSubmatch(window); m != nil {
+		if zone != "" {
+			return budgets.Window{}, usageError("--timezone applies only to day, week and month windows")
+		}
+		mins, _ := strconv.Atoi(m[1])
+		return budgets.Window{Kind: budgets.WindowTumbling, Minutes: mins}, nil
 	}
-	return budgets.Window{}, usageError("--window must be month, week, day or a tumbling window such as 6h")
+	return budgets.Window{}, usageError("--window must be month, week, day, rolling (with --hours/--minutes), or a tumbling window such as 6h")
 }
 
 // membershipSource finds the group source of the signed-in identity provider.
@@ -248,7 +344,7 @@ func budgetGroupSource(ctx context.Context, c *aiplex.Client) (provider, pool st
 	return me.Identity.Provider, me.Identity.PoolID, nil
 }
 
-func (f *budgetSpecFlags) addMembers(ctx context.Context, c *aiplex.Client, m *budgets.Members, groups, users, agents, clients, aps, projects []string) error {
+func (f *budgetSpecFlags) addMembers(ctx context.Context, c *aiplex.Client, m *budgets.Members, groups, users, agents, clients, aps, projects, providers, models []string) error {
 	if len(groups)+len(users) > 0 {
 		provider, pool, err := budgetGroupSource(ctx, c)
 		if err != nil {
@@ -273,6 +369,8 @@ func (f *budgetSpecFlags) addMembers(ctx context.Context, c *aiplex.Client, m *b
 	m.ClientRegistrations = append(m.ClientRegistrations, nonEmpty(clients)...)
 	m.AccessPoints = append(m.AccessPoints, nonEmpty(aps)...)
 	m.Projects = append(m.Projects, nonEmpty(projects)...)
+	m.Providers = append(m.Providers, nonEmpty(providers)...)
+	m.Models = append(m.Models, nonEmpty(models)...)
 	return nil
 }
 
@@ -291,7 +389,8 @@ Group names are qualified with the identity provider you are signed in to. Use
 		Example: `  aiplex budgets create platform --name "Platform team" --unit cost --currency USD --amount 250.00 --window month --group platform-eng
   aiplex budgets create engineering --unit tokens --amount 50000000 --window month
   aiplex budgets create platform-chat --parent engineering --unit tokens --amount 10000000 --window week --access-point ide
-  aiplex budgets create ci --unit requests --amount 5000 --window 6h --agent spiffe://example/ci`,
+  aiplex budgets create ci --unit requests --amount 5000 --window 6h --agent spiffe://example/ci
+  aiplex budgets create seat --unit cost --currency USD --amount 10.00 --window rolling --hours 5 --partition per_principal`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id := args[0]
@@ -311,15 +410,28 @@ Group names are qualified with the identity provider you are signed in to. Use
 				if f.unit == "" || f.amount == "" || f.window == "" {
 					return usageError("a budget needs --unit, --amount and --window", "Example: aiplex budgets create platform --unit cost --currency USD --amount 250.00 --window month --group platform-eng")
 				}
-				w, err := parseBudgetWindow(f.window, f.timezone)
+				w, err := parseBudgetWindowWithDuration(f.window, f.timezone, f.hours, f.minutes)
 				if err != nil {
 					return err
 				}
-				spec = budgets.Budget{ID: id, DisplayName: f.name, Parent: f.parent, Limit: budgets.Limit{Unit: f.unit, Currency: f.currency, Amount: f.amount}, Window: w, OnUnknownCost: f.onUnknown, Thresholds: f.thresholds, IncludeToolCalls: f.includeToolCalls}
+				spec = budgets.Budget{
+					ID:                id,
+					DisplayName:       f.name,
+					Parent:            f.parent,
+					Limit:             budgets.Limit{Unit: f.unit, Currency: f.currency, Amount: f.amount},
+					Window:            w,
+					Partition:         f.partition,
+					OverrideGroup:     f.overrideGroup,
+					Precedence:        f.precedence,
+					OnUnknownCost:     f.onUnknown,
+					Thresholds:        f.thresholds,
+					IncludeToolCalls:  f.includeToolCalls,
+					IncludeAgentCalls: f.includeAgentCalls,
+				}
 			}
 			c := newClient()
 			if file == "" {
-				if err := f.addMembers(cmd.Context(), c, &spec.Members, f.groups, f.users, f.agents, f.clients, f.accessPoints, f.projects); err != nil {
+				if err := f.addMembers(cmd.Context(), c, &spec.Members, f.groups, f.users, f.agents, f.clients, f.accessPoints, f.projects, f.providers, f.models); err != nil {
 					return err
 				}
 			}
@@ -347,7 +459,8 @@ Group names are qualified with the identity provider you are signed in to. Use
 			if expected > 0 {
 				verb = "Updated"
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "%s budget %s (revision %d): %s per %s\n", verb, saved.ID, saved.Revision, budgetLimitText(spec.Limit.Unit, spec.Limit.Currency, spec.Limit.Amount), budgetWindowText(spec.Window))
+			limitText, winText := budgetSummaryLimitAndWindow(spec)
+			fmt.Fprintf(cmd.OutOrStdout(), "%s budget %s (revision %d): %s per %s\n", verb, saved.ID, saved.Revision, limitText, winText)
 			fmt.Fprintf(cmd.OutOrStdout(), "Next: aiplex budgets preview --access-point <id>    aiplex budgets status %s\n", saved.ID)
 			return nil
 		},
@@ -367,8 +480,9 @@ func budgetsUpdateCmd() *cobra.Command {
 		Long: `Reads the budget, applies the flags you give and saves it with the revision it
 read, so a concurrent change is not overwritten. Members are changed with
 --add KIND=VALUE and --remove KIND=VALUE, where KIND is group, user, agent,
-client, access-point or project. Changing the unit, currency or window starts a
-new counter; changing only the amount keeps the spend so far.`,
+client, access-point, project, provider or model. Changing the unit, currency,
+partition or window starts a new counter; changing only the amount keeps the
+spend so far.`,
 		Example: `  aiplex budgets update platform --amount 400.00
   aiplex budgets update platform --add group=data-eng --remove project=old
   aiplex budgets update platform --include-tool-calls
@@ -401,14 +515,42 @@ new counter; changing only the amount keeps the spend so far.`,
 			if fl.Changed("parent") {
 				spec.Parent = f.parent
 			}
+			if fl.Changed("partition") {
+				spec.Partition = f.partition
+			}
+			if fl.Changed("override-group") {
+				spec.OverrideGroup = f.overrideGroup
+			}
+			if fl.Changed("precedence") {
+				spec.Precedence = f.precedence
+			}
 			if fl.Changed("unit") {
-				spec.Limit.Unit = f.unit
+				if len(spec.Windows) > 0 {
+					for i := range spec.Windows {
+						spec.Windows[i].Limit.Unit = f.unit
+					}
+				} else {
+					spec.Limit.Unit = f.unit
+				}
 			}
 			if fl.Changed("currency") {
-				spec.Limit.Currency = f.currency
+				if len(spec.Windows) > 0 {
+					for i := range spec.Windows {
+						spec.Windows[i].Limit.Currency = f.currency
+					}
+				} else {
+					spec.Limit.Currency = f.currency
+				}
 			}
 			if fl.Changed("amount") {
-				spec.Limit.Amount = f.amount
+				switch len(spec.Windows) {
+				case 0:
+					spec.Limit.Amount = f.amount
+				case 1:
+					spec.Windows[0].Limit.Amount = f.amount
+				default:
+					return usageError(fmt.Sprintf("budget %q has %d windows; edit multi-window amounts with -f <spec-file>", spec.ID, len(spec.Windows)))
+				}
 			}
 			if fl.Changed("on-unknown-cost") {
 				spec.OnUnknownCost = f.onUnknown
@@ -419,19 +561,42 @@ new counter; changing only the amount keeps the spend so far.`,
 			if fl.Changed("include-tool-calls") {
 				spec.IncludeToolCalls = f.includeToolCalls
 			}
-			if fl.Changed("window") || fl.Changed("timezone") {
+			if fl.Changed("include-agent-calls") {
+				spec.IncludeAgentCalls = f.includeAgentCalls
+			}
+			if fl.Changed("window") || fl.Changed("timezone") || fl.Changed("hours") || fl.Changed("minutes") {
+				if len(spec.Windows) > 1 {
+					return usageError(fmt.Sprintf("budget %q has %d windows; edit multi-window schedules with -f <spec-file>", spec.ID, len(spec.Windows)))
+				}
+				targetWin := &spec.Window
+				if len(spec.Windows) == 1 {
+					targetWin = &spec.Windows[0].Window
+				}
 				window := f.window
 				if window == "" {
-					window = spec.Window.Unit
-					if spec.Window.Kind == budgets.WindowTumbling {
-						window = fmt.Sprintf("%dh", spec.Window.Hours)
+					window = targetWin.Unit
+					if targetWin.Kind == budgets.WindowTumbling {
+						if targetWin.Minutes > 0 {
+							window = fmt.Sprintf("%dm", targetWin.Minutes)
+						} else {
+							window = fmt.Sprintf("%dh", targetWin.Hours)
+						}
+					} else if targetWin.Kind == budgets.WindowRolling {
+						window = "rolling"
 					}
 				}
 				zone := f.timezone
-				if zone == "" && spec.Window.Kind == budgets.WindowCalendar {
-					zone = spec.Window.TimeZone
+				if zone == "" && targetWin.Kind == budgets.WindowCalendar {
+					zone = targetWin.TimeZone
 				}
-				if spec.Window, err = parseBudgetWindow(window, zone); err != nil {
+				hours := f.hours
+				minutes := f.minutes
+				if !fl.Changed("hours") && !fl.Changed("minutes") && targetWin.Kind == budgets.WindowRolling {
+					hours = targetWin.Hours
+					minutes = targetWin.Minutes
+				}
+				*targetWin, err = parseBudgetWindowWithDuration(window, zone, hours, minutes)
+				if err != nil {
 					return err
 				}
 			}
@@ -445,26 +610,27 @@ new counter; changing only the amount keeps the spend so far.`,
 			if spStructured(cmd, saved) {
 				return nil
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Updated budget %s (revision %d): %s per %s\n", saved.ID, saved.Revision, budgetLimitText(spec.Limit.Unit, spec.Limit.Currency, spec.Limit.Amount), budgetWindowText(spec.Window))
+			limitText, winText := budgetSummaryLimitAndWindow(spec)
+			fmt.Fprintf(cmd.OutOrStdout(), "Updated budget %s (revision %d): %s per %s\n", saved.ID, saved.Revision, limitText, winText)
 			return nil
 		},
 	}
 	f.bind(cmd, false)
-	cmd.Flags().StringArrayVar(&adds, "add", nil, "Add a member: KIND=VALUE (group, user, agent, client, access-point, project), repeatable")
+	cmd.Flags().StringArrayVar(&adds, "add", nil, "Add a member: KIND=VALUE (group, user, agent, client, access-point, project, provider, model), repeatable")
 	cmd.Flags().StringArrayVar(&removes, "remove", nil, "Remove a member: KIND=VALUE, repeatable")
 	cmd.Flags().StringVarP(&file, "file", "f", "", "Replace the specification from a JSON or YAML file, or - for stdin")
 	return cmd
 }
 
-func budgetApplyMembers(ctx context.Context, c *aiplex.Client, add func(context.Context, *aiplex.Client, *budgets.Members, []string, []string, []string, []string, []string, []string) error, m *budgets.Members, adds, removes []string) error {
+func budgetApplyMembers(ctx context.Context, c *aiplex.Client, add func(context.Context, *aiplex.Client, *budgets.Members, []string, []string, []string, []string, []string, []string, []string, []string) error, m *budgets.Members, adds, removes []string) error {
 	split := func(kv string) (string, string, error) {
 		kind, value, ok := strings.Cut(kv, "=")
 		if !ok || kind == "" || value == "" {
-			return "", "", usageError(fmt.Sprintf("%q is not KIND=VALUE", kv), "KIND is group, user, agent, client, access-point or project")
+			return "", "", usageError(fmt.Sprintf("%q is not KIND=VALUE", kv), "KIND is group, user, agent, client, access-point, project, provider or model")
 		}
 		return kind, value, nil
 	}
-	var groups, users, agents, clients, aps, projects []string
+	var groups, users, agents, clients, aps, projects, providers, models []string
 	for _, kv := range adds {
 		kind, value, err := split(kv)
 		if err != nil {
@@ -483,8 +649,12 @@ func budgetApplyMembers(ctx context.Context, c *aiplex.Client, add func(context.
 			aps = append(aps, value)
 		case "project":
 			projects = append(projects, value)
+		case "provider":
+			providers = append(providers, value)
+		case "model":
+			models = append(models, value)
 		default:
-			return usageError(fmt.Sprintf("unknown member kind %q", kind), "KIND is group, user, agent, client, access-point or project")
+			return usageError(fmt.Sprintf("unknown member kind %q", kind), "KIND is group, user, agent, client, access-point, project, provider or model")
 		}
 	}
 	if len(removes) > 0 {
@@ -521,12 +691,16 @@ func budgetApplyMembers(ctx context.Context, c *aiplex.Client, add func(context.
 				m.AccessPoints = removeString(m.AccessPoints, value)
 			case "project":
 				m.Projects = removeString(m.Projects, value)
+			case "provider":
+				m.Providers = removeString(m.Providers, value)
+			case "model":
+				m.Models = removeString(m.Models, value)
 			default:
-				return usageError(fmt.Sprintf("unknown member kind %q", kind), "KIND is group, user, agent, client, access-point or project")
+				return usageError(fmt.Sprintf("unknown member kind %q", kind), "KIND is group, user, agent, client, access-point, project, provider or model")
 			}
 		}
 	}
-	return add(ctx, c, m, groups, users, agents, clients, aps, projects)
+	return add(ctx, c, m, groups, users, agents, clients, aps, projects, providers, models)
 }
 
 func removeString(list []string, v string) []string {
@@ -578,16 +752,17 @@ func budgetsDeleteCmd() *cobra.Command {
 }
 
 func budgetsStatusCmd() *cobra.Command {
-	return &cobra.Command{
+	var scopeKey string
+	cmd := &cobra.Command{
 		Use:   "status <id>",
 		Short: "Show spent, reserved and remaining for the current window",
 		Long: `Members of a budget see its spent, reserved and remaining amounts. Operators also
 see unknown-cost requests, threshold events, each child budget and, with the
 admin role, the top spenders by principal from the usage ledger.`,
-		Example: "  aiplex budgets status platform\n  aiplex budgets status platform -o json",
+		Example: "  aiplex budgets status platform\n  aiplex budgets status seat-default --scope-key principal:alice\n  aiplex budgets status platform -o json",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			st, err := newClient().GetBudgetStatus(cmd.Context(), args[0])
+			st, err := newClient().BudgetStatusWithScope(cmd.Context(), args[0], scopeKey)
 			if err != nil {
 				return fmt.Errorf("budget status: %w", err)
 			}
@@ -598,6 +773,8 @@ admin role, the top spenders by principal from the usage ledger.`,
 			return nil
 		},
 	}
+	cmd.Flags().StringVar(&scopeKey, "scope-key", "", "Partition scope key (e.g. principal:<id> or actor:<id>; operators only)")
+	return cmd
 }
 
 func renderBudgetStatus(out io.Writer, st *aiplex.BudgetStatus) {
@@ -609,10 +786,42 @@ func renderBudgetStatus(out io.Writer, st *aiplex.BudgetStatus) {
 	if st.Currency != "" {
 		unit = st.Currency
 	}
-	fmt.Fprintf(out, "Budget %s\n  Window:    %s to %s\n", name, st.Window.Start.UTC().Format("2006-01-02 15:04Z"), st.Window.End.UTC().Format("2006-01-02 15:04Z"))
-	fmt.Fprintf(out, "  Limit:     %s %s\n  Spent:     %s\n  Reserved:  %s (held by requests in flight)\n  Remaining: %s\n", st.Limit, unit, st.Spent, st.Reserved, st.Remaining)
-	if st.IncludeToolCalls {
+	fmt.Fprintf(out, "Budget %s\n", name)
+	if st.Partition != "" {
+		fmt.Fprintf(out, "  Partition: %s", st.Partition)
+		if st.ScopeKey != "" {
+			fmt.Fprintf(out, " (scope %s)", st.ScopeKey)
+		}
+		fmt.Fprintln(out)
+	}
+	if st.OverrideGroup != "" {
+		fmt.Fprintf(out, "  Override:  group %s (precedence %d)\n", st.OverrideGroup, st.Precedence)
+	} else if st.Precedence != 0 {
+		fmt.Fprintf(out, "  Precedence: %d\n", st.Precedence)
+	}
+	if len(st.Windows) > 0 {
+		rows := make([][]string, 0, len(st.Windows))
+		for _, w := range st.Windows {
+			rows = append(rows, []string{
+				w.ID,
+				w.Limit + " " + unit,
+				w.Spent,
+				w.Reserved,
+				w.Remaining,
+				w.Window.Start.UTC().Format("2006-01-02 15:04Z") + " .. " + w.Window.End.UTC().Format("2006-01-02 15:04Z"),
+			})
+		}
+		spTable(out, []string{"WINDOW", "LIMIT", "SPENT", "RESERVED", "REMAINING", "RANGE"}, rows)
+	} else {
+		fmt.Fprintf(out, "  Window:    %s to %s\n", st.Window.Start.UTC().Format("2006-01-02 15:04Z"), st.Window.End.UTC().Format("2006-01-02 15:04Z"))
+		fmt.Fprintf(out, "  Limit:     %s %s\n  Spent:     %s\n  Reserved:  %s (held by requests in flight)\n  Remaining: %s\n", st.Limit, unit, st.Spent, st.Reserved, st.Remaining)
+	}
+	if st.IncludeToolCalls && st.IncludeAgentCalls {
+		fmt.Fprintln(out, "  Counts:    model, tool and agent calls")
+	} else if st.IncludeToolCalls {
 		fmt.Fprintln(out, "  Counts:    model and tool calls")
+	} else if st.IncludeAgentCalls {
+		fmt.Fprintln(out, "  Counts:    model and agent calls")
 	}
 	if st.OverLimit {
 		fmt.Fprintln(out, "  Over limit: a settled request used more than its reservation; new requests are refused")
@@ -679,11 +888,12 @@ func renderBudgetStatus(out io.Writer, st *aiplex.BudgetStatus) {
 
 func budgetsPreviewCmd() *cobra.Command {
 	var (
-		groups, agents []string
-		user, client   string
-		accessPoint    string
-		plane          string
-		draft          string
+		groups, agents  []string
+		user, client    string
+		accessPoint     string
+		plane           string
+		provider, model string
+		draft           string
 	)
 	cmd := &cobra.Command{
 		Use:   "preview",
@@ -695,17 +905,17 @@ included, so you can review a change before applying it with create or update.
 
 The caller is hypothetical: nothing in it is verified. A real request uses the
 groups of its verified token.`,
-		Example: "  aiplex budgets preview --group platform-eng --access-point ide\n  aiplex budgets preview --user alice@localhost --plane mcplex\n  aiplex budgets preview --group platform-eng -f new-budget.yaml",
+		Example: "  aiplex budgets preview --group platform-eng --access-point ide\n  aiplex budgets preview --user alice@localhost --plane mcplex\n  aiplex budgets preview --group platform-eng --provider openai --model gpt-4o\n  aiplex budgets preview --group platform-eng -f new-budget.yaml",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c := newClient()
-			req := aiplex.BudgetPreviewRequest{AccessPoint: accessPoint, Plane: plane}
+			req := aiplex.BudgetPreviewRequest{AccessPoint: accessPoint, Plane: plane, Provider: provider, Model: model}
 			var members budgets.Members
 			var userList []string
 			if user != "" {
 				userList = []string{user}
 			}
-			if err := (&budgetSpecFlags{}).addMembers(cmd.Context(), c, &members, groups, userList, nil, nil, nil, nil); err != nil {
+			if err := (&budgetSpecFlags{}).addMembers(cmd.Context(), c, &members, groups, userList, nil, nil, nil, nil, nil, nil); err != nil {
 				return err
 			}
 			req.Subject.Groups = members.Groups
@@ -764,7 +974,11 @@ groups of its verified token.`,
 					if d.Draft {
 						id += " (draft)"
 					}
-					t.add(id, spDash(d.DisplayName), budgetLimitText(d.Unit, d.Currency, d.Limit), budgetWindowText(d.Window), match, spDash(why))
+					limitText, winText := budgetLimitText(d.Unit, d.Currency, d.Limit), budgetWindowText(d.Window)
+					if len(d.Windows) > 0 {
+						limitText, winText = budgetSummaryLimitAndWindow(budgets.Budget{Windows: d.Windows})
+					}
+					t.add(id, spDash(d.DisplayName), limitText, winText, match, spDash(why))
 				}
 				t.render(out)
 			}
@@ -783,6 +997,8 @@ groups of its verified token.`,
 	cmd.Flags().StringVar(&client, "client", "", "Caller's client registration ID")
 	cmd.Flags().StringVar(&accessPoint, "access-point", "", "Access point the request enters through (its project label applies)")
 	cmd.Flags().StringVar(&plane, "plane", "", "llmplex (default), mcplex or a2aplex")
+	cmd.Flags().StringVar(&provider, "provider", "", "Target provider ID")
+	cmd.Flags().StringVar(&model, "model", "", "Target model ID")
 	cmd.Flags().StringVarP(&draft, "file", "f", "", "A draft budget (JSON or YAML) to validate and include; not saved")
 	return cmd
 }

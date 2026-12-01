@@ -16,7 +16,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 )
 
-var apQuotaNow = time.Date(2026, 11, 9, 0, 0, 0, 0, time.UTC)
+var apQuotaNow = time.Now().UTC().Truncate(time.Hour)
 
 // withAPQuota protects github tools/call:search with a request-count binding
 // and the given extra controls, and gives the caller verified membership.

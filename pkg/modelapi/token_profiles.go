@@ -7,9 +7,17 @@ func anthropicOperation(op Operation) bool {
 }
 
 // anthropicMessagesOperation reports the native Anthropic Messages wire: the
-// Claude API and the Bedrock Mantle endpoint (same request and response format).
+// Claude API, Bedrock Mantle, and Azure AI Foundry endpoints (same request and response format).
 func anthropicMessagesOperation(op Operation) bool {
-	return op.ID == "anthropic.messages" || op.ID == BedrockMantleMessagesOperation
+	return op.ID == "anthropic.messages" || op.ID == BedrockMantleMessagesOperation || op.ID == AzureAnthropicMessagesOperation
+}
+
+// ExclusiveInputUsage reports whether raw upstream counters for op on s count
+// cache reads and writes outside input_tokens (Anthropic Messages on Anthropic,
+// Bedrock Mantle, and Azure AI Foundry, Vertex rawPredict on the anthropic
+// publisher, and Bedrock InvokeModel when serving Messages bodies).
+func (s Surface) ExclusiveInputUsage(op Operation) bool {
+	return anthropicMessagesOperation(op) || (s.Publisher == "anthropic" && anthropicOperation(op)) || bedrockInvoke(op)
 }
 
 // serverToolCounters names the documented Anthropic server_tool_use request

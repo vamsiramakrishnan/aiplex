@@ -212,6 +212,9 @@ func TestResponsesWebSocketAuthorizesEachResponseCreate(t *testing.T) {
 		`{"type":"response.create","model":"fixture-model-b","input":"x","previous_response_id":"resp_foreign"}`,
 		`{"type":"response.create","model":"fixture-model-b","input":"x","conversation":"conv_1"}`,
 		`{"type":"response.create","Model":"fixture-model-b","model":"fixture-model-b"}`,
+		`{"type":"response.create","model":"fixture-model-b","input":[{"type":"item_reference","id":"item_foreign"}]}`,
+		`{"type":"response.create","model":"fixture-model-b","input":[{"item_reference":{"id":"item_foreign"}}]}`,
+		`{"type":"response.create","model":"fixture-model-b","Input":[{"type":"item_reference","id":"item_foreign"}]}`,
 	} {
 		conn, _, err := dialGateway(t, g, "/v1/responses", nil)
 		if err != nil {

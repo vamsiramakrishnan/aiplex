@@ -19,6 +19,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -30,11 +32,14 @@ const Kind = "budget"
 
 // Bounds.
 const (
-	MaxDepth      = 4  // levels in a tree, root included
-	MaxPerTenant  = 24 // bounds a tenant tree and, with MaxDepth, the draws one request can accumulate
-	MaxMembers    = 256
-	MaxThresholds = 8
-	MaxHours      = 24 * 31
+	MaxDepth            = 4   // levels in a tree, root included
+	MaxPerTenant        = 128 // bounds a tenant tree and, with MaxDepth, the draws one request can accumulate
+	MaxWindowsPerBudget = 8
+	MaxMembers          = 256
+	MaxThresholds       = 8
+	MaxHours            = 24 * 31
+	MaxMinutes          = MaxHours * 60
+	MaxPrecedence       = 10000
 )
 
 // Units of a limit.
@@ -46,8 +51,16 @@ const (
 
 // Window kinds.
 const (
-	WindowCalendar = "calendar" // day, week or month in a time zone
-	WindowTumbling = "tumbling" // consecutive N-hour windows from a fixed UTC anchor
+	WindowCalendar = "calendar" // hour, day, week or month in a time zone
+	WindowTumbling = "tumbling" // consecutive N-hour or N-minute windows from a fixed UTC anchor
+	WindowRolling  = "rolling"  // sliding N-hour or N-minute window with sub-bucketed history
+)
+
+// Partition modes.
+const (
+	PartitionShared       = "shared"
+	PartitionPerPrincipal = "per_principal"
+	PartitionPerActor     = "per_actor"
 )
 
 // On-unknown-cost behaviours.
@@ -63,14 +76,30 @@ var (
 	labelPattern    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 )
 
+// WindowSpec defines one named interval and limit within a multi-window budget.
+type WindowSpec struct {
+	ID     string `json:"id"`
+	Limit  Limit  `json:"limit"`
+	Window Window `json:"window"`
+}
+
 // Budget is the saved specification.
 type Budget struct {
-	ID          string  `json:"id"`
-	DisplayName string  `json:"display_name,omitempty"`
-	Parent      string  `json:"parent,omitempty"`
-	Limit       Limit   `json:"limit"`
-	Window      Window  `json:"window"`
-	Members     Members `json:"members,omitempty"`
+	ID          string       `json:"id"`
+	DisplayName string       `json:"display_name,omitempty"`
+	Parent      string       `json:"parent,omitempty"`
+	Limit       Limit        `json:"limit,omitempty"`
+	Window      Window       `json:"window,omitempty"`
+	Windows     []WindowSpec `json:"windows,omitempty"`
+	Members     Members      `json:"members,omitempty"`
+	// Partition controls counter isolation: shared (default), per_principal,
+	// or per_actor. Partitioned budgets cannot be parents of child budgets.
+	Partition string `json:"partition,omitempty"`
+	// OverrideGroup and Precedence allow a matched partitioned budget with a
+	// higher precedence to supersede lower-precedence defaults in the same
+	// override_group.
+	OverrideGroup string `json:"override_group,omitempty"`
+	Precedence    int    `json:"precedence,omitempty"`
 	// OnUnknownCost applies to cost budgets: deny (default) refuses a request
 	// whose cost cannot be computed; allow_and_flag admits it and counts it as
 	// unknown cost.
@@ -83,6 +112,10 @@ type Budget struct {
 	// have no token meters). It is not part of the draw's shape, so turning it
 	// on or off keeps the budget's counter.
 	IncludeToolCalls bool `json:"include_tool_calls,omitempty"`
+	// IncludeAgentCalls makes a cost or tokens budget also count agent-to-agent
+	// calls (the a2aplex plane). Refused on requests budgets since request
+	// budgets already count every plane.
+	IncludeAgentCalls bool `json:"include_agent_calls,omitempty"`
 	// Thresholds are percentages of the limit that are recorded as events when
 	// consumption crosses them. Default 50, 80, 100.
 	Thresholds []int `json:"thresholds,omitempty"`
@@ -98,14 +131,19 @@ type Limit struct {
 
 // Window is the budget period.
 type Window struct {
-	Kind     string `json:"kind"`
-	Unit     string `json:"unit,omitempty"`      // calendar: day, week (starts Monday) or month
-	TimeZone string `json:"time_zone,omitempty"` // calendar: IANA zone
-	Hours    int    `json:"hours,omitempty"`     // tumbling: window length
+	Kind       string `json:"kind"`
+	Unit       string `json:"unit,omitempty"`         // calendar: hour, day, week, or month
+	TimeZone   string `json:"time_zone,omitempty"`    // calendar: IANA zone
+	Hours      int    `json:"hours,omitempty"`        // tumbling/rolling: window length in hours
+	Minutes    int    `json:"minutes,omitempty"`      // tumbling/rolling: window length in minutes (mutually exclusive with Hours)
+	DayOfMonth int    `json:"day_of_month,omitempty"` // calendar+month: 1..28, defaults to 1
+	Weekday    string `json:"weekday,omitempty"`      // calendar+week: monday..sunday, defaults to monday
+	ResetHour  *int   `json:"reset_hour,omitempty"`   // calendar+day/week/month: 0..23, defaults to 0
 }
 
-// Members select who draws from the budget. A request draws when any selector
-// matches. Every selector is a verified fact or trusted configuration.
+// Members select who draws from the budget. A request draws when an identity
+// or entry-point selector matches AND optional provider/model filters match.
+// Every selector is a verified fact or trusted configuration.
 type Members struct {
 	// Groups are source-qualified groups from the verified token.
 	Groups []quotaplex.GroupRef `json:"groups,omitempty"`
@@ -123,9 +161,13 @@ type Members struct {
 	// (access point `project`). A label is never read from a request header,
 	// query or body.
 	Projects []string `json:"projects,omitempty"`
+	// Providers restricts matches to requests targeting one of these providers.
+	Providers []string `json:"providers,omitempty"`
+	// Models restricts matches to requests targeting one of these models.
+	Models []string `json:"models,omitempty"`
 }
 
-// Empty reports whether no selector is set.
+// Empty reports whether no identity/entry-point selector is set.
 func (m Members) Empty() bool {
 	return len(m.Groups)+len(m.Principals)+len(m.Agents)+len(m.ClientRegistrations)+len(m.AccessPoints)+len(m.Projects) == 0
 }
@@ -191,6 +233,75 @@ func uniqueTexts(field string, values []string, pattern *regexp.Regexp, max int)
 	return nil
 }
 
+func validateLimit(fieldPrefix string, l Limit) error {
+	switch l.Unit {
+	case UnitCost:
+		if !currencyPattern.MatchString(l.Currency) {
+			return fieldErr(fieldPrefix+"/currency", "a cost limit needs a three-letter upper-case currency")
+		}
+	case UnitTokens, UnitRequests:
+		if l.Currency != "" {
+			return fieldErr(fieldPrefix+"/currency", "currency applies only to cost limits")
+		}
+	default:
+		return fieldErr(fieldPrefix+"/unit", "limit.unit must be cost, tokens or requests")
+	}
+	if !amountPattern.MatchString(l.Amount) {
+		return fieldErr(fieldPrefix+"/amount", "limit.amount must be an exact non-negative decimal string such as \"250.00\"")
+	}
+	if l.Unit != UnitCost && strings.Contains(l.Amount, ".") {
+		return fieldErr(fieldPrefix+"/amount", "a %s limit must be a whole number", l.Unit)
+	}
+	return nil
+}
+
+// EffectiveWindows returns all configured windows uniformly. For a single-window
+// budget it returns a one-element slice containing the top-level Limit and Window.
+func (b Budget) EffectiveWindows() []WindowSpec {
+	if len(b.Windows) > 0 {
+		out := make([]WindowSpec, len(b.Windows))
+		copy(out, b.Windows)
+		return out
+	}
+	return []WindowSpec{{Limit: b.Limit, Window: b.Window}}
+}
+
+// PrimaryUnit returns the unit shared across all windows of the budget.
+func (b Budget) PrimaryUnit() string {
+	if len(b.Windows) > 0 {
+		return b.Windows[0].Limit.Unit
+	}
+	return b.Limit.Unit
+}
+
+// PrimaryCurrency returns the currency shared across all windows of the budget.
+func (b Budget) PrimaryCurrency() string {
+	if len(b.Windows) > 0 {
+		return b.Windows[0].Limit.Currency
+	}
+	return b.Limit.Currency
+}
+
+// EffectiveUnit returns the budget's unit regardless of single/multi-window form.
+func (b Budget) EffectiveUnit() string { return b.PrimaryUnit() }
+
+// EffectiveCurrency returns the budget's currency regardless of single/multi-window form.
+func (b Budget) EffectiveCurrency() string { return b.PrimaryCurrency() }
+
+// EffectivePartition returns the normalized partition mode (default "shared").
+func (b Budget) EffectivePartition() string {
+	if b.Partition == "" {
+		return PartitionShared
+	}
+	return b.Partition
+}
+
+// IsPartitioned reports whether the budget partitions counters per principal or actor.
+func (b Budget) IsPartitioned() bool {
+	p := b.EffectivePartition()
+	return p == PartitionPerPrincipal || p == PartitionPerActor
+}
+
 // Validate checks one specification on its own.
 func (b Budget) Validate() error {
 	if !idPattern.MatchString(b.ID) {
@@ -202,26 +313,59 @@ func (b Budget) Validate() error {
 	if b.Parent != "" && (!idPattern.MatchString(b.Parent) || b.Parent == b.ID) {
 		return fieldErr("parent", "parent must be another budget id")
 	}
-	switch b.Limit.Unit {
-	case UnitCost:
-		if !currencyPattern.MatchString(b.Limit.Currency) {
-			return fieldErr("limit/currency", "a cost limit needs a three-letter upper-case currency")
+	hasTopLevel := b.Limit != (Limit{}) || !windowIsZero(b.Window)
+	if len(b.Windows) > 0 {
+		if hasTopLevel {
+			return fieldErr("windows", "windows cannot be combined with top-level limit or window")
 		}
-	case UnitTokens, UnitRequests:
-		if b.Limit.Currency != "" {
-			return fieldErr("limit/currency", "currency applies only to cost limits")
+		if len(b.Windows) > MaxWindowsPerBudget {
+			return fieldErr("windows", "at most %d windows per budget", MaxWindowsPerBudget)
 		}
+		seenWinIDs := map[string]bool{}
+		baseUnit := b.Windows[0].Limit.Unit
+		baseCurrency := b.Windows[0].Limit.Currency
+		for i, ws := range b.Windows {
+			if !idPattern.MatchString(ws.ID) || seenWinIDs[ws.ID] {
+				return fieldErr(fmt.Sprintf("windows/%d/id", i), "window id must be unique and match [A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+			}
+			seenWinIDs[ws.ID] = true
+			if err := validateLimit(fmt.Sprintf("windows/%d/limit", i), ws.Limit); err != nil {
+				return err
+			}
+			if ws.Limit.Unit != baseUnit || ws.Limit.Currency != baseCurrency {
+				return fieldErr(fmt.Sprintf("windows/%d/limit", i), "all windows on one budget must share the same unit and currency")
+			}
+			if _, err := windowToPeriod(ws.Window, fmt.Sprintf("windows/%d/window", i), true); err != nil {
+				return err
+			}
+		}
+	} else {
+		if err := validateLimit("limit", b.Limit); err != nil {
+			return err
+		}
+		if _, err := windowToPeriod(b.Window, "window", true); err != nil {
+			return err
+		}
+	}
+	switch b.Partition {
+	case "", PartitionShared, PartitionPerPrincipal, PartitionPerActor:
 	default:
-		return fieldErr("limit/unit", "limit.unit must be cost, tokens or requests")
+		return fieldErr("partition", "partition must be shared, per_principal or per_actor")
 	}
-	if !amountPattern.MatchString(b.Limit.Amount) {
-		return fieldErr("limit/amount", "limit.amount must be an exact non-negative decimal string such as \"250.00\"")
-	}
-	if b.Limit.Unit != UnitCost && strings.Contains(b.Limit.Amount, ".") {
-		return fieldErr("limit/amount", "a %s limit must be a whole number", b.Limit.Unit)
-	}
-	if _, err := b.Period(); err != nil {
-		return err
+	if !b.IsPartitioned() {
+		if b.OverrideGroup != "" {
+			return fieldErr("override_group", "override_group requires partition per_principal or per_actor")
+		}
+		if b.Precedence != 0 {
+			return fieldErr("precedence", "precedence requires partition per_principal or per_actor")
+		}
+	} else {
+		if b.OverrideGroup != "" && !idPattern.MatchString(b.OverrideGroup) {
+			return fieldErr("override_group", "override_group must match [A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+		}
+		if b.Precedence < 0 || b.Precedence > MaxPrecedence {
+			return fieldErr("precedence", "precedence must be between 0 and %d", MaxPrecedence)
+		}
 	}
 	m := b.Members
 	if len(m.Groups) > MaxMembers {
@@ -245,27 +389,33 @@ func (b Budget) Validate() error {
 		{"members/client_registrations", m.ClientRegistrations, nil, 256},
 		{"members/access_points", m.AccessPoints, idPattern, 128},
 		{"members/projects", m.Projects, labelPattern, 128},
+		{"members/providers", m.Providers, nil, 128},
+		{"members/models", m.Models, nil, 256},
 	} {
 		if err := uniqueTexts(f.name, f.v, f.re, f.max); err != nil {
 			return err
 		}
 	}
+	unit := b.EffectiveUnit()
 	switch b.OnUnknownCost {
 	case "":
 	case OnUnknownCostDeny, OnUnknownCostAllowAndFlag:
-		if b.Limit.Unit != UnitCost {
+		if unit != UnitCost {
 			return fieldErr("on_unknown_cost", "on_unknown_cost applies only to cost limits")
 		}
 	default:
 		return fieldErr("on_unknown_cost", "on_unknown_cost must be deny or allow_and_flag")
 	}
 	if b.IncludeToolCalls {
-		switch b.Limit.Unit {
+		switch unit {
 		case UnitRequests:
 			return fieldErr("include_tool_calls", "include_tool_calls applies only to cost limits: a requests budget already counts tool calls, as it counts every plane")
 		case UnitTokens:
 			return fieldErr("include_tool_calls", "include_tool_calls applies only to cost limits: tool calls have no token meters, so a tokens budget cannot count them")
 		}
+	}
+	if b.IncludeAgentCalls && unit == UnitRequests {
+		return fieldErr("include_agent_calls", "include_agent_calls applies only to cost and tokens limits: a requests budget already counts agent calls, as it counts every plane")
 	}
 	if len(b.Thresholds) > MaxThresholds {
 		return fieldErr("thresholds", "at most %d thresholds", MaxThresholds)
@@ -280,6 +430,10 @@ func (b Budget) Validate() error {
 	return nil
 }
 
+func windowIsZero(w Window) bool {
+	return w.Kind == "" && w.Unit == "" && w.TimeZone == "" && w.Hours == 0 && w.Minutes == 0 && w.DayOfMonth == 0 && w.Weekday == "" && w.ResetHour == nil
+}
+
 // EffectiveThresholds returns the configured thresholds or the default set.
 func (b Budget) EffectiveThresholds() []int {
 	if len(b.Thresholds) == 0 {
@@ -292,7 +446,7 @@ func (b Budget) EffectiveThresholds() []int {
 
 // EffectiveOnUnknownCost returns the behaviour for a cost budget.
 func (b Budget) EffectiveOnUnknownCost() string {
-	if b.Limit.Unit != UnitCost {
+	if b.EffectiveUnit() != UnitCost {
 		return ""
 	}
 	if b.OnUnknownCost == "" {
@@ -311,46 +465,220 @@ func (b Budget) Name() string {
 
 var anchorDay = [3]int{2024, 1, 1} // a Monday and the first of a month
 
-// Period converts the window to the QuotaPlex period. Rolling windows are not
-// supported: QuotaPlex rejects them, because exact rolling accounting needs
-// per-event expiry history that its counters do not keep.
-func (b Budget) Period() (quotaplex.Period, error) {
-	w := b.Window
+var weekdayByName = map[string]time.Weekday{
+	"sunday":    time.Sunday,
+	"monday":    time.Monday,
+	"tuesday":   time.Tuesday,
+	"wednesday": time.Wednesday,
+	"thursday":  time.Thursday,
+	"friday":    time.Friday,
+	"saturday":  time.Saturday,
+}
+
+var (
+	budgetLocationCache sync.Map
+	budgetLocationCount atomic.Int64
+)
+
+func loadBudgetLocation(zone string) (*time.Location, error) {
+	if cached, ok := budgetLocationCache.Load(zone); ok {
+		return cached.(*time.Location), nil
+	}
+	loc, err := time.LoadLocation(zone)
+	if err != nil {
+		return nil, err
+	}
+	if budgetLocationCount.Load() < 1024 {
+		if _, loaded := budgetLocationCache.LoadOrStore(zone, loc); !loaded {
+			budgetLocationCount.Add(1)
+		}
+	}
+	return loc, nil
+}
+
+func windowToPeriod(w Window, prefix string, checkDST bool) (quotaplex.Period, error) {
 	switch w.Kind {
 	case WindowCalendar:
 		if w.Hours != 0 {
-			return quotaplex.Period{}, fieldErr("window/hours", "hours applies only to tumbling windows")
+			return quotaplex.Period{}, fieldErr(prefix+"/hours", "hours applies only to tumbling or rolling windows")
+		}
+		if w.Minutes != 0 {
+			return quotaplex.Period{}, fieldErr(prefix+"/minutes", "minutes applies only to tumbling or rolling windows")
 		}
 		switch w.Unit {
-		case "day", "week", "month":
+		case "hour", "day", "week", "month":
 		default:
-			return quotaplex.Period{}, fieldErr("window/unit", "a calendar window unit is day, week or month")
+			return quotaplex.Period{}, fieldErr(prefix+"/unit", "a calendar window unit is hour, day, week or month")
 		}
 		if w.TimeZone == "" || w.TimeZone == "Local" {
-			return quotaplex.Period{}, fieldErr("window/time_zone", "a calendar window needs an explicit IANA time_zone")
+			return quotaplex.Period{}, fieldErr(prefix+"/time_zone", "a calendar window needs an explicit IANA time_zone")
 		}
-		loc, err := time.LoadLocation(w.TimeZone)
+		loc, err := loadBudgetLocation(w.TimeZone)
 		if err != nil {
-			return quotaplex.Period{}, fieldErr("window/time_zone", "unknown time zone %q", w.TimeZone)
+			return quotaplex.Period{}, fieldErr(prefix+"/time_zone", "unknown time zone %q", w.TimeZone)
 		}
-		anchor := time.Date(anchorDay[0], time.Month(anchorDay[1]), anchorDay[2], 0, 0, 0, 0, loc)
+		resetHour := 0
+		if w.ResetHour != nil {
+			if w.Unit == "hour" {
+				return quotaplex.Period{}, fieldErr(prefix+"/reset_hour", "reset_hour does not apply to hourly calendar windows")
+			}
+			if *w.ResetHour < 0 || *w.ResetHour > 23 {
+				return quotaplex.Period{}, fieldErr(prefix+"/reset_hour", "reset_hour must be 0 to 23")
+			}
+			resetHour = *w.ResetHour
+		}
+		day := anchorDay[2]
+		if w.DayOfMonth != 0 {
+			if w.Unit != "month" {
+				return quotaplex.Period{}, fieldErr(prefix+"/day_of_month", "day_of_month applies only to monthly calendar windows")
+			}
+			if w.DayOfMonth < 1 || w.DayOfMonth > 28 {
+				return quotaplex.Period{}, fieldErr(prefix+"/day_of_month", "day_of_month must be 1 to 28")
+			}
+			day = w.DayOfMonth
+		}
+		if w.Weekday != "" {
+			if w.Unit != "week" {
+				return quotaplex.Period{}, fieldErr(prefix+"/weekday", "weekday applies only to weekly calendar windows")
+			}
+			wd, ok := weekdayByName[w.Weekday]
+			if !ok {
+				return quotaplex.Period{}, fieldErr(prefix+"/weekday", "weekday must be monday..sunday")
+			}
+			offset := (int(wd) - int(time.Monday) + 7) % 7
+			day += offset
+		}
+		anchor := time.Date(anchorDay[0], time.Month(anchorDay[1]), day, resetHour, 0, 0, 0, loc)
 		p := quotaplex.Period{Kind: "calendar", Anchor: anchor.UTC(), CalendarUnit: w.Unit, TimeZone: w.TimeZone}
 		if err := p.Validate(); err != nil {
-			return quotaplex.Period{}, fieldErr("window", "calendar window is not usable in %s: %v", w.TimeZone, err)
+			return quotaplex.Period{}, fieldErr(prefix, "calendar window is not usable in %s: %v", w.TimeZone, err)
+		}
+		if checkDST {
+			if err := validateCalendarDSTTransitions(p, w.Unit, day, resetHour, loc); err != nil {
+				return quotaplex.Period{}, fieldErr(prefix+"/reset_hour", "calendar window with reset_hour %d hits a DST transition in %s: %v", resetHour, w.TimeZone, err)
+			}
 		}
 		return p, nil
-	case WindowTumbling:
-		if w.Unit != "" || w.TimeZone != "" {
-			return quotaplex.Period{}, fieldErr("window", "a tumbling window has only hours")
+	case WindowTumbling, WindowRolling:
+		if w.Unit != "" || w.TimeZone != "" || w.DayOfMonth != 0 || w.Weekday != "" || w.ResetHour != nil {
+			return quotaplex.Period{}, fieldErr(prefix, "a %s window has only hours or minutes", w.Kind)
 		}
-		if w.Hours < 1 || w.Hours > MaxHours {
-			return quotaplex.Period{}, fieldErr("window/hours", "hours must be 1 to %d", MaxHours)
+		if w.Hours != 0 && w.Minutes != 0 {
+			return quotaplex.Period{}, fieldErr(prefix, "hours and minutes are mutually exclusive")
 		}
-		return quotaplex.Period{Kind: "anchored", Anchor: time.Date(anchorDay[0], time.Month(anchorDay[1]), anchorDay[2], 0, 0, 0, 0, time.UTC), Duration: time.Duration(w.Hours) * time.Hour}, nil
-	case "rolling":
-		return quotaplex.Period{}, fieldErr("window/kind", "rolling windows are not supported; use a calendar window or a tumbling window of N hours")
+		var dur time.Duration
+		switch {
+		case w.Hours != 0:
+			if w.Hours < 1 || w.Hours > MaxHours {
+				return quotaplex.Period{}, fieldErr(prefix+"/hours", "hours must be 1 to %d", MaxHours)
+			}
+			dur = time.Duration(w.Hours) * time.Hour
+		case w.Minutes != 0:
+			if w.Minutes < 1 || w.Minutes > MaxMinutes {
+				return quotaplex.Period{}, fieldErr(prefix+"/minutes", "minutes must be 1 to %d", MaxMinutes)
+			}
+			dur = time.Duration(w.Minutes) * time.Minute
+		default:
+			return quotaplex.Period{}, fieldErr(prefix+"/hours", "hours or minutes must be positive")
+		}
+		if w.Kind == WindowRolling {
+			p := quotaplex.Period{Kind: "rolling", Duration: dur}
+			if err := p.Validate(); err != nil {
+				return quotaplex.Period{}, fieldErr(prefix, "rolling window invalid: %v", err)
+			}
+			return p, nil
+		}
+		return quotaplex.Period{Kind: "anchored", Anchor: time.Date(anchorDay[0], time.Month(anchorDay[1]), anchorDay[2], 0, 0, 0, 0, time.UTC), Duration: dur}, nil
 	}
-	return quotaplex.Period{}, fieldErr("window/kind", "window.kind must be calendar or tumbling")
+	return quotaplex.Period{}, fieldErr(prefix+"/kind", "window.kind must be calendar, tumbling or rolling")
+}
+
+type dstCacheKey struct {
+	unit      string
+	day       int
+	resetHour int
+	zone      string
+}
+
+var (
+	dstTransitionCache sync.Map
+	dstTransitionCount atomic.Int64
+)
+
+func validateCalendarDSTTransitions(p quotaplex.Period, unit string, day, resetHour int, loc *time.Location) error {
+	if loc == nil || loc.String() == "UTC" || unit == "hour" {
+		return nil
+	}
+	key := dstCacheKey{unit: unit, day: day, resetHour: resetHour, zone: loc.String()}
+	if cached, ok := dstTransitionCache.Load(key); ok {
+		if cached == nil {
+			return nil
+		}
+		return cached.(error)
+	}
+	err := computeCalendarDSTTransitions(p, unit, day, resetHour, loc)
+	if dstTransitionCount.Load() < 1024 {
+		var val any = err
+		if _, loaded := dstTransitionCache.LoadOrStore(key, val); !loaded {
+			dstTransitionCount.Add(1)
+		}
+	}
+	return err
+}
+
+func computeCalendarDSTTransitions(p quotaplex.Period, unit string, day, resetHour int, loc *time.Location) error {
+	for refYear := 2024; refYear <= 2027; refYear++ {
+		switch unit {
+		case "month":
+			for month := time.January; month <= time.December; month++ {
+				probe := time.Date(refYear, month, day, resetHour, 0, 0, 0, loc)
+				if probe.In(loc).Hour() != resetHour || probe.In(loc).Day() != day {
+					return fmt.Errorf("nonexistent local reset time on %04d-%02d-%02d", refYear, month, day)
+				}
+				if _, err := p.Resolve(probe); err != nil {
+					return err
+				}
+			}
+		case "week":
+			start := time.Date(refYear, time.January, 1, 12, 0, 0, 0, time.UTC)
+			targetWD := time.Date(anchorDay[0], time.Month(anchorDay[1]), day, 12, 0, 0, 0, time.UTC).Weekday()
+			for start.Weekday() != targetWD {
+				start = start.AddDate(0, 0, 1)
+			}
+			for i := 0; i < 53; i++ {
+				d := start.AddDate(0, 0, i*7)
+				if d.Year() != refYear {
+					break
+				}
+				probe := time.Date(d.Year(), d.Month(), d.Day(), resetHour, 0, 0, 0, loc)
+				if probe.In(loc).Hour() != resetHour || probe.In(loc).Day() != d.Day() {
+					return fmt.Errorf("nonexistent local reset time on %s", d.Format("2006-01-02"))
+				}
+				if _, err := p.Resolve(probe); err != nil {
+					return err
+				}
+			}
+		case "day":
+			for d := time.Date(refYear, time.January, 1, 12, 0, 0, 0, time.UTC); d.Year() == refYear; d = d.AddDate(0, 0, 1) {
+				probe := time.Date(d.Year(), d.Month(), d.Day(), resetHour, 0, 0, 0, loc)
+				if probe.In(loc).Hour() != resetHour || probe.In(loc).Day() != d.Day() {
+					return fmt.Errorf("nonexistent local reset time on %s", d.Format("2006-01-02"))
+				}
+				if _, err := p.Resolve(probe); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// Period converts the top-level window to the QuotaPlex period.
+func (b Budget) Period() (quotaplex.Period, error) {
+	if len(b.Windows) > 0 {
+		return windowToPeriod(b.Windows[0].Window, "windows/0/window", false)
+	}
+	return windowToPeriod(b.Window, "window", false)
 }
 
 // ParseAmount converts the exact decimal amount into integer minor units at
@@ -390,25 +718,78 @@ func FormatAmount(v int64, scale uint8) string {
 	return s
 }
 
-// Draw converts the budget to the integer draw QuotaPlex counts. scale is the
-// scale of the policy's money meter for a cost budget (ignored otherwise).
-func (b Budget) Draw(scale uint8) (quotaplex.BudgetDraw, error) {
-	period, err := b.Period()
+func (b Budget) windowDraw(ws WindowSpec, idx int, scale uint8, scopeKey string, multi bool) (quotaplex.BudgetDraw, error) {
+	prefix := "window"
+	limitPrefix := "limit/amount"
+	if multi {
+		prefix = fmt.Sprintf("windows/%d/window", idx)
+		limitPrefix = fmt.Sprintf("windows/%d/limit/amount", idx)
+	}
+	period, err := windowToPeriod(ws.Window, prefix, false)
 	if err != nil {
 		return quotaplex.BudgetDraw{}, err
 	}
-	d := quotaplex.BudgetDraw{ID: b.ID, Unit: b.Limit.Unit, Period: period, Thresholds: b.EffectiveThresholds()}
-	switch b.Limit.Unit {
+	partition := ""
+	if p := b.EffectivePartition(); p != PartitionShared {
+		partition = p
+	}
+	d := quotaplex.BudgetDraw{
+		ID:         b.ID,
+		ScopeKey:   scopeKey,
+		Partition:  partition,
+		Unit:       ws.Limit.Unit,
+		Period:     period,
+		Thresholds: b.EffectiveThresholds(),
+	}
+	if multi {
+		d.WindowID = ws.ID
+	}
+	switch ws.Limit.Unit {
 	case UnitCost:
-		d.Currency, d.Scale, d.OnUnknownCost = b.Limit.Currency, scale, b.EffectiveOnUnknownCost()
-		d.Limit, err = ParseAmount(b.Limit.Amount, scale)
+		d.Currency, d.Scale, d.OnUnknownCost = ws.Limit.Currency, scale, b.EffectiveOnUnknownCost()
+		d.Limit, err = ParseAmount(ws.Limit.Amount, scale)
 	default:
-		d.Limit, err = ParseAmount(b.Limit.Amount, 0)
+		d.Limit, err = ParseAmount(ws.Limit.Amount, 0)
 	}
 	if err != nil {
-		return quotaplex.BudgetDraw{}, fieldErr("limit/amount", "%v", err)
+		return quotaplex.BudgetDraw{}, fieldErr(limitPrefix, "%v", err)
 	}
 	return d, nil
+}
+
+// Draw converts a single-window shared budget to the integer draw QuotaPlex
+// counts. scale is the scale of the policy's money meter for a cost budget
+// (ignored otherwise).
+func (b Budget) Draw(scale uint8) (quotaplex.BudgetDraw, error) {
+	if len(b.Windows) > 0 {
+		return quotaplex.BudgetDraw{}, fieldErr("windows", "multi-window budget requires Draws()")
+	}
+	return b.windowDraw(WindowSpec{Limit: b.Limit, Window: b.Window}, 0, scale, "", false)
+}
+
+// Draws converts every configured window of the budget to QuotaPlex BudgetDraw
+// values. When the budget is partitioned, scopeKey identifies the partition
+// counter (and is required). For shared budgets, scopeKey is ignored unless
+// explicitly passed.
+func (b Budget) Draws(scale uint8, scopeKey string) ([]quotaplex.BudgetDraw, error) {
+	if b.IsPartitioned() {
+		if !text(scopeKey, 1024) {
+			return nil, fieldErr("partition", "partitioned budget %q requires a non-empty scopeKey", b.ID)
+		}
+	} else {
+		scopeKey = ""
+	}
+	windows := b.EffectiveWindows()
+	multi := len(b.Windows) > 0
+	out := make([]quotaplex.BudgetDraw, 0, len(windows))
+	for i, ws := range windows {
+		d, err := b.windowDraw(ws, i, scale, scopeKey, multi)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, nil
 }
 
 // Tree is a validated set of budgets.
@@ -418,8 +799,9 @@ type Tree struct {
 }
 
 // NewTree validates a tenant's budgets together: parents must exist, there
-// must be no cycle, the depth is bounded, and a cost budget's currency must
-// equal that of its nearest cost ancestors (no cross-currency roll-up).
+// must be no cycle, partitioned budgets cannot have children, the depth is
+// bounded, and a cost budget's currency must equal that of its nearest cost
+// ancestors (no cross-currency roll-up).
 func NewTree(all []Budget) (*Tree, error) {
 	if len(all) > MaxPerTenant {
 		return nil, fmt.Errorf("a tenant has at most %d budgets", MaxPerTenant)
@@ -435,8 +817,12 @@ func NewTree(all []Budget) (*Tree, error) {
 		if b.Parent == "" {
 			continue
 		}
-		if _, ok := t.byID[b.Parent]; !ok {
+		parent, ok := t.byID[b.Parent]
+		if !ok {
 			return nil, fieldErr("parent", "parent %q does not exist", b.Parent)
+		}
+		if parent.IsPartitioned() {
+			return nil, fieldErr("parent", "partitioned budget %q cannot be parent of %q", parent.ID, b.ID)
 		}
 		t.children[b.Parent] = append(t.children[b.Parent], b.ID)
 	}
@@ -459,11 +845,12 @@ func NewTree(all []Budget) (*Tree, error) {
 		if depth > MaxDepth {
 			return nil, fieldErr("parent", "budget %q is %d levels deep; the limit is %d", b.ID, depth, MaxDepth)
 		}
-		if b.Limit.Unit == UnitCost {
+		if b.EffectiveUnit() == UnitCost {
+			curCurrency := b.EffectiveCurrency()
 			for cur := b; cur.Parent != ""; {
 				cur = t.byID[cur.Parent]
-				if cur.Limit.Unit == UnitCost && cur.Limit.Currency != b.Limit.Currency {
-					return nil, fieldErr("limit/currency", "cost budget %q is %s but its ancestor %q is %s: budgets do not roll up across currencies", b.ID, b.Limit.Currency, cur.ID, cur.Limit.Currency)
+				if cur.EffectiveUnit() == UnitCost && cur.EffectiveCurrency() != curCurrency {
+					return nil, fieldErr("limit/currency", "cost budget %q is %s but its ancestor %q is %s: budgets do not roll up across currencies", b.ID, curCurrency, cur.ID, cur.EffectiveCurrency())
 				}
 			}
 		}
@@ -502,12 +889,15 @@ func (t *Tree) Ancestors(id string) []Budget {
 // Facts are the verified or trusted properties of one request. None of them
 // comes from a header, query or body the caller controls.
 type Facts struct {
-	Groups        []quotaplex.GroupRef // verified token groups; unknown membership never reaches here
+	Groups        []quotaplex.GroupRef // verified principal token groups; unknown membership never reaches here
+	ActorGroups   []quotaplex.GroupRef // verified actor token groups
 	PrincipalID   string
 	AgentIDs      []string
 	ClientID      string
 	AccessPointID string
 	Project       string // the access point's configured project label
+	Provider      string
+	Model         string
 }
 
 // Match is one budget a request draws from and why.
@@ -526,10 +916,18 @@ type Match struct {
 // Reasons lists the selectors of b that match the facts.
 func (b Budget) Reasons(f Facts) []string {
 	var out []string
+	seenGroup := map[quotaplex.GroupRef]bool{}
 	for _, g := range b.Members.Groups {
 		for _, have := range f.Groups {
-			if g == have {
+			if g == have && !seenGroup[g] {
 				out = append(out, "group:"+g.ID)
+				seenGroup[g] = true
+			}
+		}
+		for _, have := range f.ActorGroups {
+			if g == have && !seenGroup[g] {
+				out = append(out, "group:"+g.ID)
+				seenGroup[g] = true
 			}
 		}
 	}
@@ -561,27 +959,106 @@ func (b Budget) Reasons(f Facts) []string {
 	if has(b.Members.Projects, f.Project) {
 		out = append(out, "project:"+f.Project)
 	}
+	if len(out) == 0 {
+		return nil
+	}
+	if len(b.Members.Providers) > 0 {
+		if !has(b.Members.Providers, f.Provider) {
+			return nil
+		}
+		out = append(out, "provider:"+f.Provider)
+	}
+	if len(b.Members.Models) > 0 {
+		if !has(b.Members.Models, f.Model) {
+			return nil
+		}
+		out = append(out, "model:"+f.Model)
+	}
 	return out
 }
 
-// Resolve returns every budget the request draws from: each budget whose own
-// members match, and every ancestor of those. The result is ordered leaf-most
-// first, then by id, so it is deterministic.
-func (t *Tree) Resolve(f Facts) []Match {
-	matches := map[string]*Match{}
+func (t *Tree) resolve(f Facts, strict bool) ([]Match, error) {
+	matches, _, err := t.resolveForPlane(f, strict, "", false, false)
+	return matches, err
+}
+
+func (t *Tree) resolveForPlane(f Facts, strict bool, plane string, deployment, filterPlane bool) ([]Match, []Match, error) {
+	directMatches := map[string]*Match{}
+	skippedMatches := map[string]*Match{}
 	for _, b := range t.byID {
 		if reasons := b.Reasons(f); len(reasons) > 0 {
 			sort.Strings(reasons)
-			matches[b.ID] = &Match{Budget: b, ID: b.ID, Direct: true, Reasons: reasons}
+			m := &Match{Budget: b, ID: b.ID, Direct: true, Reasons: reasons}
+			if filterPlane && (!b.Applies(plane) || (deployment && !b.AppliesToDeploymentAction())) {
+				skippedMatches[b.ID] = m
+				continue
+			}
+			directMatches[b.ID] = m
 		}
 	}
-	direct := make([]string, 0, len(matches))
-	for id := range matches {
-		direct = append(direct, id)
+	directIDs := make([]string, 0, len(directMatches))
+	for id := range directMatches {
+		directIDs = append(directIDs, id)
 	}
-	sort.Strings(direct)
-	for _, id := range direct {
+	sort.Strings(directIDs)
+
+	// Precedence resolution for partitioned budgets sharing an OverrideGroup.
+	winners := map[string]string{} // OverrideGroup -> winning budget ID
+	ties := map[string]int{}
+	for _, id := range directIDs {
+		m := directMatches[id]
+		if !m.Budget.IsPartitioned() || m.Budget.OverrideGroup == "" {
+			continue
+		}
+		grp := m.Budget.OverrideGroup
+		winID, exists := winners[grp]
+		if !exists {
+			winners[grp] = id
+			ties[grp] = 1
+			continue
+		}
+		winPrec := directMatches[winID].Budget.Precedence
+		if m.Budget.Precedence > winPrec {
+			winners[grp] = id
+			ties[grp] = 1
+		} else if m.Budget.Precedence == winPrec {
+			ties[grp]++
+		}
+	}
+	if strict {
+		var tiedGroups []string
+		for grp, count := range ties {
+			if count > 1 {
+				tiedGroups = append(tiedGroups, grp)
+			}
+		}
+		if len(tiedGroups) > 0 {
+			sort.Strings(tiedGroups)
+			return nil, nil, fmt.Errorf("ambiguous override_group %q: equal precedence %d", tiedGroups[0], directMatches[winners[tiedGroups[0]]].Budget.Precedence)
+		}
+	}
+	matches := map[string]*Match{}
+	survivingDirect := make([]string, 0, len(directIDs))
+	for _, id := range directIDs {
+		m := directMatches[id]
+		if m.Budget.IsPartitioned() && m.Budget.OverrideGroup != "" && winners[m.Budget.OverrideGroup] != id {
+			continue
+		}
+		matches[id] = m
+		survivingDirect = append(survivingDirect, id)
+	}
+	for _, id := range survivingDirect {
 		for _, anc := range t.Ancestors(id) {
+			if filterPlane && (!anc.Applies(plane) || (deployment && !anc.AppliesToDeploymentAction())) {
+				if sm, ok := skippedMatches[anc.ID]; ok {
+					if !sm.Direct && sm.ViaChild == "" {
+						sm.ViaChild = id
+					}
+					continue
+				}
+				skippedMatches[anc.ID] = &Match{Budget: anc, ID: anc.ID, ViaChild: id}
+				continue
+			}
 			if m, ok := matches[anc.ID]; ok {
 				if !m.Direct && m.ViaChild == "" {
 					m.ViaChild = id
@@ -591,32 +1068,63 @@ func (t *Tree) Resolve(f Facts) []Match {
 			matches[anc.ID] = &Match{Budget: anc, ID: anc.ID, ViaChild: id}
 		}
 	}
-	out := make([]Match, 0, len(matches))
-	for _, m := range matches {
-		out = append(out, *m)
-	}
 	depth := func(id string) int { return len(t.Ancestors(id)) }
-	sort.Slice(out, func(i, j int) bool {
-		if di, dj := depth(out[i].ID), depth(out[j].ID); di != dj {
-			return di > dj
+	sortMatches := func(m map[string]*Match) []Match {
+		out := make([]Match, 0, len(m))
+		for _, v := range m {
+			out = append(out, *v)
 		}
-		return out[i].ID < out[j].ID
-	})
+		sort.Slice(out, func(i, j int) bool {
+			if di, dj := depth(out[i].ID), depth(out[j].ID); di != dj {
+				return di > dj
+			}
+			return out[i].ID < out[j].ID
+		})
+		return out
+	}
+	return sortMatches(matches), sortMatches(skippedMatches), nil
+}
+
+// Resolve returns every budget the request draws from: each budget whose own
+// members match (after OverrideGroup precedence filtering), and every ancestor
+// of those. The result is ordered leaf-most first, then by id, so it is
+// deterministic.
+func (t *Tree) Resolve(f Facts) []Match {
+	out, _ := t.resolve(f, false)
 	return out
 }
 
+// ResolveStrict behaves like Resolve, but fails closed with an error when two
+// or more directly matched partitioned budgets share an OverrideGroup with
+// equal highest Precedence.
+func (t *Tree) ResolveStrict(f Facts) ([]Match, error) {
+	return t.resolve(f, true)
+}
+
+// ResolveStrictForPlane filters out budgets that do not apply to plane (or to
+// deployment actions when deployment is true) into skipped BEFORE running
+// OverrideGroup precedence competition, then expands ancestors of winning
+// budgets into matches (when applicable) or skipped (when not applicable).
+func (t *Tree) ResolveStrictForPlane(facts Facts, plane string, deployment bool) (matches []Match, skipped []Match, err error) {
+	return t.resolveForPlane(facts, true, plane, deployment, true)
+}
+
 // Applies reports whether the budget can be drawn by a request on the plane:
-// request budgets count every plane; token budgets count model traffic only;
-// cost budgets count model traffic, and tool calls (mcplex) too when they set
-// IncludeToolCalls.
+// request budgets count every plane; token budgets count model traffic (and
+// agent calls when IncludeAgentCalls is set); cost budgets count model traffic,
+// tool calls (mcplex) when IncludeToolCalls is set, and agent calls (a2aplex)
+// when IncludeAgentCalls is set.
 func (b Budget) Applies(plane string) bool {
+	unit := b.EffectiveUnit()
 	switch {
-	case b.Limit.Unit == UnitRequests:
+	case unit == UnitRequests:
 		return true
 	case plane == PlaneModels:
 		return true
 	case plane == PlaneTools:
-		return b.Limit.Unit == UnitCost && b.IncludeToolCalls
+		return unit == UnitCost && b.IncludeToolCalls
+	case plane == PlaneAgents:
+		return (unit == UnitCost || unit == UnitTokens) && b.IncludeAgentCalls
 	}
 	return false
 }
@@ -626,27 +1134,31 @@ func (b Budget) Applies(plane string) bool {
 // request budgets (which count every plane) count them: include_tool_calls
 // is about tool calls and never charges, or refuses, a deployment.
 func (b Budget) AppliesToDeploymentAction() bool {
-	return b.Limit.Unit == UnitRequests
+	return b.EffectiveUnit() == UnitRequests
 }
 
 // Planes a budget may count beyond requests.
 const (
 	PlaneModels = "llmplex"
 	PlaneTools  = "mcplex"
+	PlaneAgents = "a2aplex"
 )
 
 // NotApplied explains why the budget does not count a request on the plane,
 // or returns "" when it does.
 func (b Budget) NotApplied(plane string) string {
+	unit := b.EffectiveUnit()
 	switch {
 	case b.Applies(plane):
 		return ""
-	case plane == PlaneTools && b.Limit.Unit == UnitCost:
+	case plane == PlaneTools && unit == UnitCost:
 		return "this cost budget counts model traffic only; set include_tool_calls to count tool calls"
-	case b.Limit.Unit == UnitCost && b.IncludeToolCalls:
+	case plane == PlaneAgents && (unit == UnitCost || unit == UnitTokens):
+		return fmt.Sprintf("this %s budget does not count agent calls; set include_agent_calls to count agent calls", unit)
+	case unit == UnitCost && b.IncludeToolCalls:
 		return fmt.Sprintf("cost budgets count model and tool traffic only; this request is on %s", plane)
 	}
-	return fmt.Sprintf("%s budgets count model traffic only; this request is on %s", b.Limit.Unit, plane)
+	return fmt.Sprintf("%s budgets count model traffic only; this request is on %s", unit, plane)
 }
 
 // Contains reports whether the facts make the caller a member of the budget

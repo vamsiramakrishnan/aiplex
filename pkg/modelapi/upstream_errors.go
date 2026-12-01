@@ -112,9 +112,9 @@ func (g *Gateway) writeUpstreamAuthError(w http.ResponseWriter, operator bool) {
 	if g.surface.Provider != nil {
 		provider = g.surface.Provider.ID
 	}
-	if g.surface.BedrockMantle() {
-		// The Mantle wire is the Anthropic Messages API: its clients (the
-		// Anthropic SDK) read the Anthropic error shape.
+	if g.surface.BedrockMantle() || g.surface.hasOperation(AzureAnthropicMessagesOperation) {
+		// Mantle and Azure Foundry Anthropic Messages serve the Anthropic SDK,
+		// which reads the Anthropic error shape.
 		provider = ProviderAnthropic
 	}
 	details := map[string]string{}
