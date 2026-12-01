@@ -1337,7 +1337,8 @@ func TestBusinessAICodeCarbonInterrogateSecurityAndConnectRegressions(t *testing
 			AccessPointID: "agy.v2",
 			Models:        []OverviewConnectModel{{Name: "claude-sonnet-4-5", Protocols: []string{WireAnthropic}}},
 		}, "https://gateway.corp.example/ap/agy.v2")
-		if st != 0 || len(snippets) != 1 || !strings.Contains(snippets[0].Content, `[models.backends."aiplex-agy_v2-anthropic"]`) || !strings.Contains(snippets[0].Content, `url = "https://gateway.corp.example/ap/agy.v2"`) {
+		wantBackend := fmt.Sprintf(`[models.backends.%q]`, branchyardBackendName("agy.v2", "anthropic"))
+		if st != 0 || len(snippets) != 1 || !strings.Contains(snippets[0].Content, wantBackend) || !strings.Contains(snippets[0].Content, `url = "https://gateway.corp.example/ap/agy.v2"`) || branchyardBackendName("agy.v2", "anthropic") == branchyardBackendName("agy_v2", "anthropic") {
 			t.Fatalf("unexpected dotted AP Branchyard TOML snippet: status=%d snippets=%+v", st, snippets)
 		}
 	})

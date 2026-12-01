@@ -625,13 +625,19 @@ func orNone(list []string) string {
 func branchyardBackendName(apID, api string) string {
 	slug := strings.ReplaceAll(apID, ".", "_")
 	candidate := "aiplex-" + slug + "-" + api
-	if len(candidate) <= 64 {
+	if slug == apID && len(candidate) <= 64 {
 		return candidate
 	}
 	sum := sha256.Sum256([]byte(apID))
 	hash := hex.EncodeToString(sum[:4])
 	maxSlug := 64 - len("aiplex-") - 1 - len(hash) - 1 - len(api)
-	trimmed := strings.TrimRight(slug[:maxSlug], "-_")
+	if maxSlug < 0 {
+		maxSlug = 0
+	}
+	if len(slug) > maxSlug {
+		slug = slug[:maxSlug]
+	}
+	trimmed := strings.TrimRight(slug, "-_")
 	if trimmed == "" {
 		trimmed = "ap"
 	}

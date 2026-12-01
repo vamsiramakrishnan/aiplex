@@ -806,4 +806,42 @@ func TestRepro_DottedOrLongAccessPointID_EmitsBackendNameRejectedByBranchyard(t 
 			t.Fatalf("expected >64-char AP ID to fail closed with TokenHelper=true")
 		}
 	})
+
+	t.Run("dotted_vs_underscore_ap_ids_coexist_without_collision", func(t *testing.T) {
+		cfg := filepath.Join(t.TempDir(), "branchyard.toml")
+		if err := os.WriteFile(cfg, []byte("[models]\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		apDot := &aiplex.AccessPointConnect{
+			AccessPointID: "team.prod",
+			BaseURLs:      map[string]string{"openai": "https://aiplex.example.com/ap/team.prod/v1"},
+			Models:        []aiplex.ConnectModel{{Name: "gpt-dot", Protocols: []string{"openai-chat-completions"}}},
+		}
+		p1, err := PlanBranchyard(apDot, Options{Home: home, Cwd: home, Scope: "project", File: cfg})
+		if err != nil {
+			t.Fatalf("PlanBranchyard(team.prod): %v", err)
+		}
+		if err := os.WriteFile(cfg, p1.Changes[0].After, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		apUnder := &aiplex.AccessPointConnect{
+			AccessPointID: "team_prod",
+			BaseURLs:      map[string]string{"openai": "https://aiplex.example.com/ap/team_prod/v1"},
+			Models:        []aiplex.ConnectModel{{Name: "gpt-under", Protocols: []string{"openai-chat-completions"}}},
+		}
+		p2, err := PlanBranchyard(apUnder, Options{Home: home, Cwd: home, Scope: "project", File: cfg})
+		if err != nil {
+			t.Fatalf("PlanBranchyard(team_prod): %v", err)
+		}
+		bs := byBackends(t, string(p2.Changes[0].After))
+		if len(bs) != 2 {
+			t.Fatalf("expected 2 distinct backends for team.prod and team_prod, got %d: %+v", len(bs), bs)
+		}
+		dotBackend := branchyardBackendName("team.prod", "openai")
+		dotMap, _ := bs[dotBackend].(map[string]any)
+		underMap, _ := bs["aiplex-team_prod-openai"].(map[string]any)
+		if dotMap["url"] != "https://aiplex.example.com/ap/team.prod" || underMap["url"] != "https://aiplex.example.com/ap/team_prod" {
+			t.Fatalf("backend URLs collided or were overwritten: %+v", bs)
+		}
+	})
 }

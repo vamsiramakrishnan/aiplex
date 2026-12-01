@@ -535,6 +535,12 @@ func TestRepro_OverviewBranchyardSnippetsSanitizesDottedAndLongAccessPointIDs(t 
 			name: "dotted_access_point_id",
 			apID: "eng.prod",
 			wire: WireOpenAIChat,
+			want: branchyardBackendName("eng.prod", "openai"),
+		},
+		{
+			name: "underscore_access_point_id_distinct_from_dotted",
+			apID: "eng_prod",
+			wire: WireOpenAIChat,
 			want: "aiplex-eng_prod-openai",
 		},
 		{
