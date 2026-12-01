@@ -219,3 +219,46 @@ func TestControlledCopilotConversationSeparatesDelegatedActors(t *testing.T) {
 		t.Fatal("another delegated actor adopted conversation")
 	}
 }
+
+func TestControlledAgentUpstreamRejectionSettlesZeroWithoutUnknownHold(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		read   bool
+	}{
+		{"401-small", http.StatusUnauthorized, `{"error":"unauthorized"}`, false},
+		{"403-small-closed-early", http.StatusForbidden, `{"error":"forbidden"}`, false},
+		{"403-large-closed-early", http.StatusForbidden, strings.Repeat("X", 256*1024), false},
+		{"429-small-read-all", http.StatusTooManyRequests, `{"error":"rate limited"}`, true},
+		{"429-large-closed-early", http.StatusTooManyRequests, strings.Repeat("R", 256*1024), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer server.Close()
+			lease := &agentHookLease{}
+			v := controlledAgent(t, server, lease, BearerCredentials{Token: func(context.Context) (string, error) { return "token", nil }}, nil)
+			resp, err := v.Invoke(context.Background(), requestContext(), Invocation{Operation: "stream-query", Payload: []byte(`{"hello":"native"}`)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.read {
+				_, _ = io.ReadAll(resp.Body)
+			} else {
+				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+			}
+			if err := resp.Body.Close(); err != nil {
+				t.Fatalf("unexpected close error: %v", err)
+			}
+			if len(lease.observations) != 0 {
+				t.Fatalf("rejected upstream response observed billable requests: %+v", lease.observations)
+			}
+			if len(lease.results) != 1 || !lease.results[0].Rejected || !lease.results[0].ResponseComplete || lease.results[0].StatusCode != tc.status || lease.results[0].Err != nil {
+				t.Fatalf("expected clean Rejected finish for status %d, got %+v", tc.status, lease.results)
+			}
+		})
+	}
+}

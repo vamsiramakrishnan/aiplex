@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 
+	aws "github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/pkg/cloudagents"
@@ -25,8 +26,9 @@ import (
 //     tool credential provider (same namespace as tool connections) and bound
 //     to the surface origin;
 //   - identity_ref: an operator identity profile whose allowed_origins
-//     approve the surface origin (azure-default for Entra, aws-default for
-//     SigV4, bearer-env for an operator environment token).
+//     approve the surface origin (azure-default or azure-wif for Entra,
+//     aws-default or aws-sts-web-identity for SigV4, bearer-env for an
+//     operator environment token).
 //
 // Google surfaces keep identity_ref only; auth is rejected for them.
 func providerAuthAllowed(surface modelapi.Surface, auth toolcredential.Auth) error {
@@ -55,7 +57,15 @@ func providerAuthAllowed(surface modelapi.Surface, auth toolcredential.Auth) err
 		if auth.Type == toolcredential.Bearer || auth.Type == toolcredential.None {
 			return nil
 		}
-	case modelapi.ProviderAnthropic, modelapi.ProviderAzureOpenAI, modelapi.ProviderGeminiDeveloper:
+	case modelapi.ProviderAzureOpenAI:
+		d, _ := modelapi.ProviderByID(provider)
+		if auth.Type == toolcredential.APIKey && auth.In == toolcredential.InHeader && auth.Prefix == "" {
+			if strings.EqualFold(auth.Name, d.APIKeyHeader) || (surface.Protocol == modelapi.ProtocolAnthropicMessages && strings.EqualFold(auth.Name, "x-api-key")) {
+				return nil
+			}
+		}
+		return fmt.Errorf("%s requires auth type api_key in header %s without prefix", provider, d.APIKeyHeader)
+	case modelapi.ProviderAnthropic, modelapi.ProviderGeminiDeveloper:
 		d, _ := modelapi.ProviderByID(provider)
 		if auth.Type == toolcredential.APIKey && auth.In == toolcredential.InHeader && strings.EqualFold(auth.Name, d.APIKeyHeader) && auth.Prefix == "" {
 			return nil
@@ -68,9 +78,9 @@ func providerAuthAllowed(surface modelapi.Surface, auth toolcredential.Auth) err
 func providerIdentityAllowed(provider, identityType string) bool {
 	switch provider {
 	case modelapi.ProviderAzureOpenAI:
-		return identityType == "azure-default"
+		return identityType == "azure-default" || identityType == "azure-wif" || identityType == "bearer-env"
 	case modelapi.ProviderBedrock:
-		return identityType == "aws-default"
+		return identityType == "aws-default" || identityType == "aws-sts-web-identity"
 	case modelapi.ProviderOpenAI, modelapi.ProviderOpenAICompatible:
 		return identityType == "bearer-env"
 	}
@@ -198,10 +208,23 @@ func (h *ConnectedHandler) providerCredential(r *http.Request, tenant string, re
 			}
 			return (cloudagents.SigV4Credentials{Source: cfg.Credentials, Region: region, Service: service}).Authenticate(ctx, req)
 		})), nil
-	default: // azure-default (Entra) and bearer-env
+	case "aws-sts-web-identity":
+		ref := c.IdentityRef
+		region, service := c.Surface.Provider.Region, c.Surface.BedrockSigningService()
+		return originBound(origin, modelapi.CredentialFunc(func(ctx context.Context, req *http.Request) error {
+			creds, _, err := h.Runtime.AWSCredentials(outboundTokenContext(ctx, r), tenant, ref)
+			if err != nil {
+				return err
+			}
+			source := aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
+				return creds, nil
+			})
+			return (cloudagents.SigV4Credentials{Source: source, Region: region, Service: service}).Authenticate(ctx, req)
+		})), nil
+	default: // azure-default, azure-wif, and bearer-env
 		ref := c.IdentityRef
 		return originBound(origin, modelapi.BearerCredential(modelapi.TokenSourceFunc(func(ctx context.Context) (string, error) {
-			return h.Runtime.Token(ctx, tenant, ref)
+			return h.Runtime.Token(outboundTokenContext(ctx, r), tenant, ref)
 		}))), nil
 	}
 }

@@ -14,9 +14,47 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 )
+
+type rawBearerContextKey struct{}
+
+type rawBearerCredential struct {
+	token     string
+	expiresAt time.Time
+}
+
+// RawBearerFromContext returns the verified raw bearer assertion and its
+// expiration time if ExtractIdentity / WIFAuthMode populated the context after
+// successful cryptographic/introspection verification.
+func RawBearerFromContext(ctx context.Context) (token string, expiresAt time.Time, ok bool) {
+	if ctx == nil {
+		return "", time.Time{}, false
+	}
+	cred, ok := ctx.Value(rawBearerContextKey{}).(rawBearerCredential)
+	if !ok || cred.token == "" {
+		return "", time.Time{}, false
+	}
+	return cred.token, cred.expiresAt, true
+}
+
+// withRawBearer attaches a verified raw bearer credential to ctx. Never call
+// this prior to token verification or on unauthenticated/development bypasses.
+func withRawBearer(ctx context.Context, token string, claims map[string]any) context.Context {
+	if token == "" {
+		return ctx
+	}
+	var expiresAt time.Time
+	if exp, ok := evidenceNumericDate(claims["exp"]); ok {
+		expiresAt = time.Unix(exp, 0).UTC()
+	}
+	return context.WithValue(ctx, rawBearerContextKey{}, rawBearerCredential{
+		token:     token,
+		expiresAt: expiresAt,
+	})
+}
 
 // WIFValidator validates Workload Identity Federation and Workforce Identity
 // Federation tokens, extracts identity claims, and resolves AIPlex roles
@@ -103,21 +141,37 @@ func validateSources(sources []IdentitySource) error {
 	return nil
 }
 
+// OpaqueTokenVerifier is an optional capability interface implemented by
+// TokenVerifier adapters (such as RFC 7662 introspection) that can verify
+// opaque non-JWT bearer tokens.
+type OpaqueTokenVerifier interface {
+	TokenVerifier
+	SupportsOpaqueTokens() bool
+}
+
 // ExtractIdentity accepts identity facts only after cryptographic verification.
 // A proxy assertion header does not by itself establish a trusted boundary.
 func (v *WIFValidator) ExtractIdentity(r *http.Request) (*models.WIFIdentity, error) {
+	identity, _, err := v.ExtractIdentityWithContext(r)
+	return identity, err
+}
+
+// ExtractIdentityWithContext verifies the request token and returns a derived
+// context carrying the verified raw bearer assertion and expiry (never populated
+// when verification fails or no token is present).
+func (v *WIFValidator) ExtractIdentityWithContext(r *http.Request) (*models.WIFIdentity, context.Context, error) {
 	// Try IAP JWT first, then standard Authorization header
 	token := r.Header.Get("X-Goog-Iap-Jwt-Assertion")
 	if token == "" {
 		auth := r.Header.Get("Authorization")
 		if !strings.HasPrefix(auth, "Bearer ") {
-			return nil, fmt.Errorf("no authentication token found")
+			return nil, r.Context(), fmt.Errorf("no authentication token found")
 		}
 		token = strings.TrimPrefix(auth, "Bearer ")
 	}
 
 	if v.configErr != nil {
-		return nil, v.configErr
+		return nil, r.Context(), v.configErr
 	}
 	verifier := v.verifier
 	poolID, isWorkforce := v.workloadPoolID, v.isWorkforce
@@ -126,60 +180,114 @@ func (v *WIFValidator) ExtractIdentity(r *http.Request) (*models.WIFIdentity, er
 	}
 	var selected *IdentitySource
 	federated := false
+	var claims map[string]any
+	var claimsVerified bool
+	var requestBound bool
 	if len(v.sources) > 0 {
-		routing, err := routingClaims(token)
-		if err != nil {
-			return nil, err
+		if len(token) > 64*1024 {
+			return nil, r.Context(), fmt.Errorf("identity token exceeds size limit")
 		}
-		for i := range v.sources {
-			source := &v.sources[i]
-			if routing["iss"] == source.Issuer && (source.Audience == "" || hasAudience(routing["aud"], source.Audience)) {
-				if selected != nil {
-					return nil, fmt.Errorf("ambiguous identity token source")
-				}
-				selected = source
-			}
-		}
-		if selected == nil && v.federation == nil {
-			return nil, fmt.Errorf("no trusted identity source matches token")
-		}
-		if selected != nil {
-			verifier, poolID, isWorkforce = selected.Verifier, selected.PoolID, selected.IsWorkforce
+		var routing map[string]any
+		var routingErr error
+		if strings.Count(token, ".") == 2 {
+			routing, routingErr = routingClaims(token)
 		} else {
-			federated = true
+			routingErr = fmt.Errorf("identity source requires JWT token")
+		}
+		if routingErr == nil {
+			for i := range v.sources {
+				source := &v.sources[i]
+				if routing["iss"] == source.Issuer && (source.Audience == "" || hasAudience(routing["aud"], source.Audience)) {
+					if selected != nil {
+						return nil, r.Context(), fmt.Errorf("ambiguous identity token source")
+					}
+					selected = source
+				}
+			}
+			if selected == nil && v.federation == nil {
+				return nil, r.Context(), fmt.Errorf("no trusted identity source matches token")
+			}
+			if selected != nil {
+				verifier, poolID, isWorkforce = selected.Verifier, selected.PoolID, selected.IsWorkforce
+			} else {
+				federated = true
+			}
+		} else {
+			var opaqueSources []*IdentitySource
+			for i := range v.sources {
+				if ov, ok := v.sources[i].Verifier.(OpaqueTokenVerifier); ok && ov.SupportsOpaqueTokens() {
+					opaqueSources = append(opaqueSources, &v.sources[i])
+				}
+			}
+			if len(opaqueSources) == 0 {
+				return nil, r.Context(), routingErr
+			}
+			var matchedSource *IdentitySource
+			var matchedClaims map[string]any
+			var matchedRequestBound bool
+			for _, source := range opaqueSources {
+				var c map[string]any
+				var verr error
+				var reqBound bool
+				if rv, ok := source.Verifier.(RequestTokenVerifier); ok {
+					reqBound = true
+					c, verr = rv.VerifyRequest(r, token)
+				} else {
+					c, verr = source.Verifier.Verify(r.Context(), token)
+				}
+				if verr != nil {
+					continue
+				}
+				if matchedSource != nil {
+					return nil, r.Context(), fmt.Errorf("ambiguous opaque token match")
+				}
+				matchedSource = source
+				matchedClaims = c
+				matchedRequestBound = reqBound
+			}
+			if matchedSource == nil {
+				return nil, r.Context(), fmt.Errorf("verify identity token: opaque token rejected")
+			}
+			selected = matchedSource
+			verifier, poolID, isWorkforce = selected.Verifier, selected.PoolID, selected.IsWorkforce
+			claims = matchedClaims
+			claimsVerified = true
+			requestBound = matchedRequestBound
 		}
 	} else if verifier == nil && v.federation != nil {
 		federated = true
 	}
 	if verifier == nil && !federated {
-		return nil, fmt.Errorf("identity token verifier is not configured")
+		return nil, r.Context(), fmt.Errorf("identity token verifier is not configured")
 	}
-	var claims map[string]any
-	var err error
-	requestVerifier, requestBound := verifier.(RequestTokenVerifier)
-	switch {
-	case federated:
-		// Agent identity bindings: static sources did not claim the token.
-		requestBound = false
-		if wf, ok := v.federation.(WorkforceFederatedVerifier); ok {
-			claims, poolID, isWorkforce, err = wf.VerifyFederatedIdentity(r, token)
-		} else {
-			claims, poolID, err = v.federation.VerifyFederated(r, token)
-			isWorkforce = false
+	if !claimsVerified {
+		var err error
+		var requestVerifier RequestTokenVerifier
+		requestVerifier, requestBound = verifier.(RequestTokenVerifier)
+		switch {
+		case federated:
+			// Agent identity bindings: static sources did not claim the token.
+			requestBound = false
+			if wf, ok := v.federation.(WorkforceFederatedVerifier); ok {
+				claims, poolID, isWorkforce, err = wf.VerifyFederatedIdentity(r, token)
+			} else {
+				claims, poolID, err = v.federation.VerifyFederated(r, token)
+				isWorkforce = false
+			}
+			if errors.Is(err, ErrNoFederatedBinding) {
+				return nil, r.Context(), fmt.Errorf("no trusted identity source matches token")
+			}
+		case requestBound:
+			claims, err = requestVerifier.VerifyRequest(r, token)
+		default:
+			claims, err = verifier.Verify(r.Context(), token)
 		}
-		if errors.Is(err, ErrNoFederatedBinding) {
-			return nil, fmt.Errorf("no trusted identity source matches token")
+		if err != nil {
+			return nil, r.Context(), fmt.Errorf("verify identity token: %w", err)
 		}
-	case requestBound:
-		claims, err = requestVerifier.VerifyRequest(r, token)
-	default:
-		claims, err = verifier.Verify(r.Context(), token)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("verify identity token: %w", err)
 	}
 	if selected != nil && (claims["iss"] != selected.Issuer || (selected.Audience != "" && !hasAudience(claims["aud"], selected.Audience))) {
-		return nil, fmt.Errorf("verified identity source does not match configuration")
+		return nil, r.Context(), fmt.Errorf("verified identity source does not match configuration")
 	}
 
 	identity := &models.WIFIdentity{}
@@ -196,23 +304,28 @@ func (v *WIFValidator) ExtractIdentity(r *http.Request) (*models.WIFIdentity, er
 	}
 
 	// Google WIF-specific claims
+	groupsMalformed := false
 	if gcip, ok := claims["google"].(map[string]any); ok {
 		if sign, ok := gcip["sign_in_attributes"].(map[string]any); ok {
-			if groups, ok := sign["groups"].([]any); ok {
-				for _, g := range groups {
-					if gs, ok := g.(string); ok {
-						identity.Groups = append(identity.Groups, gs)
-					}
+			if rawGroups, exists := sign["groups"]; exists && rawGroups != nil {
+				if parsed, valid := extractStringGroups(rawGroups); valid {
+					identity.Groups = parsed
+				} else {
+					groupsMalformed = true
+					identity.Groups = nil
 				}
 			}
 		}
 	}
 
 	// Direct group claims (Azure AD, Okta)
-	if groups, ok := claims["groups"].([]any); ok && len(identity.Groups) == 0 {
-		for _, g := range groups {
-			if gs, ok := g.(string); ok {
-				identity.Groups = append(identity.Groups, gs)
+	if !groupsMalformed && len(identity.Groups) == 0 {
+		if rawGroups, exists := claims["groups"]; exists && rawGroups != nil {
+			if parsed, valid := extractStringGroups(rawGroups); valid {
+				identity.Groups = parsed
+			} else {
+				groupsMalformed = true
+				identity.Groups = nil
 			}
 		}
 	}
@@ -226,16 +339,20 @@ func (v *WIFValidator) ExtractIdentity(r *http.Request) (*models.WIFIdentity, er
 	// substrings in an issuer supplied by the request.
 	issuer, _ := claims["iss"].(string)
 	if issuer == "" || (len(v.trustedIssuers) > 0 && !v.trustedIssuers[issuer]) {
-		return nil, fmt.Errorf("untrusted identity issuer")
+		return nil, r.Context(), fmt.Errorf("untrusted identity issuer")
 	}
 	identity.Provider = issuer
 	identity.IsWorkforce = isWorkforce
 	identity.PoolID = poolID
 	if identity.Subject == "" {
-		return nil, fmt.Errorf("token contains no immutable subject")
+		return nil, r.Context(), fmt.Errorf("token contains no immutable subject")
 	}
 	identity.PrincipalID = CanonicalPrincipalID(identity.Provider, identity.PoolID, identity.Subject)
-	identity.Groups = mergeScopes(nil, identity.Groups)
+	if groupsMalformed {
+		identity.Groups = nil
+	} else {
+		identity.Groups = mergeScopes(nil, identity.Groups)
+	}
 	if _, carried := claims["groups"]; federated && isWorkforce && !carried {
 		// Federated users without a verified group claim have no group view at
 		// all (never an empty one).
@@ -245,7 +362,7 @@ func (v *WIFValidator) ExtractIdentity(r *http.Request) (*models.WIFIdentity, er
 	if actor, ok := claims["act"].(map[string]any); ok {
 		identity.ActorSubject, _ = actor["sub"].(string)
 		if identity.ActorSubject == "" {
-			return nil, fmt.Errorf("delegated actor requires immutable subject")
+			return nil, r.Context(), fmt.Errorf("delegated actor requires immutable subject")
 		}
 		identity.ActorID = CanonicalPrincipalID(identity.Provider, identity.PoolID, identity.ActorSubject)
 	}
@@ -262,7 +379,7 @@ func (v *WIFValidator) ExtractIdentity(r *http.Request) (*models.WIFIdentity, er
 		constrainRequestEvidence(r, identity.VerifiedEvidence)
 	}
 
-	return identity, nil
+	return identity, withRawBearer(r.Context(), token, claims), nil
 }
 
 // routingClaims decodes only enough unverified data to select a configured
@@ -433,6 +550,33 @@ func ValidateWIFPrincipal(principal string) error {
 		return nil
 	}
 	return fmt.Errorf("WIF principal scheme and selector do not match")
+}
+
+func extractStringGroups(raw any) ([]string, bool) {
+	switch values := raw.(type) {
+	case []string:
+		if values == nil {
+			return nil, false
+		}
+		out := make([]string, len(values))
+		copy(out, values)
+		return out, true
+	case []any:
+		if values == nil {
+			return nil, false
+		}
+		out := make([]string, 0, len(values))
+		for _, g := range values {
+			gs, ok := g.(string)
+			if !ok {
+				return nil, false
+			}
+			out = append(out, gs)
+		}
+		return out, true
+	default:
+		return nil, false
+	}
 }
 
 // mergeScopes combines two scope lists, deduplicating entries.

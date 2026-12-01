@@ -18,6 +18,7 @@ Examples:
 
 Available Commands:
   print-token Print the access token this CLI would use, for a client's credential helper
+  token-proxy Run a zero-MITM loopback-only WIF token-refresh reverse proxy
 
 Flags:
   -h, --help   help for auth
@@ -63,6 +64,43 @@ Examples:
 
 Flags:
   -h, --help   help for print-token
+
+Global Flags:
+      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug            Show debug output, including raw API errors
+      --no-color         Disable colour (also: NO_COLOR=1)
+  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string     Bearer token (env: AIPLEX_TOKEN)
+      --url string       AIPlex API URL (env: AIPLEX_URL)
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+
+### `aiplex auth token-proxy`
+
+```text
+Runs a local loopback-only reverse proxy that injects a fresh AIPlex access token
+into requests forwarded to an access point, refreshing the token periodically.
+Designed for harnesses (like Antigravity and Gemini CLI) that lack native credential-helper commands.
+
+Usage:
+  aiplex auth token-proxy <access-point> [flags]
+
+Examples:
+  aiplex auth token-proxy local --listen 127.0.0.1:8787
+
+Flags:
+  -h, --help                        help for token-proxy
+      --listen string               Loopback listen address (host:port) (default "127.0.0.1:0")
+      --refresh-interval duration   Token refresh interval (default 4m0s)
+      --token-command string        Command to fetch token
 
 Global Flags:
       --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)

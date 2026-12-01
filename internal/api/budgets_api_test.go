@@ -116,7 +116,7 @@ func TestBudgetCRUDValidationAndRoutes(t *testing.T) {
 		"unknown field":    {"x1", `{"id":"x1","limit":{"unit":"requests","amount":"1"},"window":{"kind":"calendar","unit":"day","time_zone":"UTC"},"oops":1}`, ""},
 		"cross currency":   {"x2", strings.Replace(budgetJSON("x2", "org", "X", "cost", "1.00", ""), `"USD"`, `"EUR"`, 1), "limit/currency"},
 		"missing parent":   {"x3", budgetJSON("x3", "ghost", "X", "requests", "5", ""), "parent"},
-		"rolling":          {"x4", strings.Replace(budgetJSON("x4", "", "X", "requests", "5", ""), `"calendar","unit":"month","time_zone":"UTC"`, `"rolling","hours":24`, 1), "window/kind"},
+		"unknown window":   {"x4", strings.Replace(budgetJSON("x4", "", "X", "requests", "5", ""), `"calendar","unit":"month","time_zone":"UTC"`, `"sliding","hours":24`, 1), "window/kind"},
 		"fractional":       {"x5", budgetJSON("x5", "", "X", "tokens", "1.5", ""), "limit/amount"},
 		"finer than meter": {"x6", budgetJSON("x6", "", "X", "cost", "1.0000001", ""), "limit/amount"},
 		"no meter":         {"x7", strings.Replace(budgetJSON("x7", "", "X", "cost", "1.00", ""), `"USD"`, `"JPY"`, 1), "limit/currency"},

@@ -357,6 +357,16 @@ func TestOpenAIResponsesUsageOwnershipAndStream(t *testing.T) {
 	if w := providerServe(g, "POST", "/v1/responses", `{"model":"gpt-x","input":"x","conversation":"conv_1"}`, nil); w.Code != 403 {
 		t.Fatal("unscoped conversation accepted", w.Code)
 	}
+	before = len(up.calls())
+	for _, body := range []string{
+		`{"model":"gpt-x","input":[{"type":"item_reference","id":"item_foreign"}]}`,
+		`{"model":"gpt-x","input":[{"item_reference":{"id":"item_foreign"}}]}`,
+		`{"model":"gpt-x","input":[{"Type":"item_reference","id":"item_foreign"}]}`,
+	} {
+		if w := providerServe(g, "POST", "/v1/responses", body, map[string]string{"Test-Principal": "mallory"}); w.Code != 403 || len(up.calls()) != before {
+			t.Fatalf("unowned item_reference %s reached upstream or wrong status: %d", body, w.Code)
+		}
+	}
 }
 
 func TestAnthropicDirectHeadersCredentialAndUsage(t *testing.T) {
@@ -693,6 +703,167 @@ func TestProviderOptionsRequireCredential(t *testing.T) {
 	opts.UpstreamHeaders = http.Header{"X-Goog-User-Project": {"p"}}
 	if _, err := NewGateway(s, opts); err == nil {
 		t.Fatal("provider gateway accepted Google trusted headers")
+	}
+}
+
+func TestAzureAnthropicMessagesAndBetas(t *testing.T) {
+	const jsonResp = `{"id":"msg_az1","type":"message","role":"assistant","model":"claude-sonnet-4-6","stop_reason":"end_turn","usage":{"input_tokens":11,"cache_read_input_tokens":4,"cache_creation_input_tokens":0,"output_tokens":7}}`
+	sseResp := "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_az2\",\"model\":\"claude-sonnet-4-6\",\"usage\":{\"input_tokens\":11,\"cache_read_input_tokens\":4,\"cache_creation_input_tokens\":0,\"output_tokens\":1}}}\n\n" +
+		"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hello\"}}\n\n" +
+		"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":7}}\n\n" +
+		"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+
+	// Validation: Foundry origin + optional anthropic_version + anthropic_betas allowed.
+	foundrySurface := providerSurface(t, "https://my-foundry.services.ai.azure.com", Provider{
+		ID:             ProviderAzureOpenAI,
+		AnthropicBetas: []string{"context-1m-2025-08-07"},
+	}, ProtocolAnthropicMessages, []string{"claude-sonnet-4-6"}, AzureAnthropicMessagesOperation)
+	if err := foundrySurface.Validate(); err != nil {
+		t.Fatalf("valid Foundry Anthropic surface rejected: %v", err)
+	}
+	if Coverage(foundrySurface.Operations[0]) != (ExecutionCoverage{RequestCount: true, TokenProfile: "anthropic-text"}) {
+		t.Fatalf("unexpected coverage: %+v", Coverage(foundrySurface.Operations[0]))
+	}
+	badAzure := providerSurface(t, "https://my-foundry.services.ai.azure.com", Provider{
+		ID:             ProviderAzureOpenAI,
+		AnthropicBetas: []string{"context-1m-2025-08-07"},
+	}, ProtocolOpenAIChat, []string{"gpt-4o"}, "azure.v1.chat-completions")
+	if err := badAzure.Validate(); err == nil {
+		t.Fatal("anthropic_betas accepted on azure-openai without azure.anthropic.messages")
+	}
+
+	up := newProviderUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.Header.Get("Accept"), "event-stream") {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, sseResp)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, jsonResp)
+	})
+
+	for _, authMode := range []struct {
+		name      string
+		cred      Credential
+		headerKey string
+		wantVal   string
+	}{
+		{"entra-bearer", headerCredential("Authorization", "Bearer "), "Authorization", "Bearer " + providerSecret},
+		{"api-key", headerCredential("x-api-key", ""), "X-Api-Key", providerSecret},
+	} {
+		t.Run(authMode.name, func(t *testing.T) {
+			s := providerSurface(t, up.URL, Provider{
+				ID:             ProviderAzureOpenAI,
+				AnthropicBetas: []string{"context-1m-2025-08-07"},
+			}, ProtocolAnthropicMessages, []string{"claude-sonnet-4-6"}, AzureAnthropicMessagesOperation)
+
+			for _, streaming := range []bool{false, true} {
+				lease := &modelLease{}
+				g := providerGateway(t, s, authMode.cred, lease, nil)
+				headers := map[string]string{"Anthropic-Beta": "context-1m-2025-08-07"}
+				body := `{"model":"claude-sonnet-4-6","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}`
+				if streaming {
+					headers["Accept"] = "text/event-stream"
+					body = `{"model":"claude-sonnet-4-6","max_tokens":16,"messages":[{"role":"user","content":"hi"}],"stream":true}`
+				}
+				w := providerServe(g, "POST", "/anthropic/v1/messages", body, headers)
+				if w.Code != 200 {
+					t.Fatalf("streaming=%t: status=%d body=%s", streaming, w.Code, w.Body.String())
+				}
+				call := up.calls()[len(up.calls())-1]
+				if call.path != "/anthropic/v1/messages" ||
+					call.header.Get("Anthropic-Version") != AzureAnthropicDefaultVersion ||
+					call.header.Get("Anthropic-Beta") != "context-1m-2025-08-07" ||
+					call.header.Get(authMode.headerKey) != authMode.wantVal {
+					t.Fatalf("unexpected upstream call: %+v", call)
+				}
+				assertNoCallerCredentials(t, call.header, authMode.headerKey)
+				val := singleTerminal(t, lease)
+				if val.Counters["uncached_input_tokens"] != 11 || val.Counters["cached_tokens"] != 4 || val.Counters["input_tokens"] != 15 || val.Counters["output_tokens"] != 7 || !lease.isSettled() {
+					t.Fatalf("streaming=%t: bad usage %+v settled=%t", streaming, val, lease.isSettled())
+				}
+			}
+
+			g := providerGateway(t, s, authMode.cred, nil, nil)
+			before := len(up.calls())
+			if w := providerServe(g, "POST", "/anthropic/v1/messages", `{"model":"claude-sonnet-4-6","max_tokens":8,"messages":[]}`, map[string]string{"Anthropic-Beta": "disallowed-beta"}); w.Code != 400 || len(up.calls()) != before {
+				t.Fatalf("unlisted beta reached upstream or wrong status: %d", w.Code)
+			}
+			if w := providerServe(g, "POST", "/anthropic/v1/messages", `{"model":"claude-sonnet-4-6","max_tokens":8,"messages":[]}`, map[string]string{"Anthropic-Version": "2020-01-01"}); w.Code != 400 || len(up.calls()) != before {
+				t.Fatalf("wrong anthropic-version accepted: %d", w.Code)
+			}
+		})
+	}
+}
+
+func TestBedrockInferenceProfileARNPathEncodingAndUsage(t *testing.T) {
+	const arnModel = "arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-sonnet-4-6-v1:0"
+	const appARN = "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/abc123def"
+	const fmARN = "arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-sonnet-4-6-v1:0"
+
+	for _, good := range []string{arnModel, appARN, fmARN} {
+		s := providerSurface(t, "https://bedrock-runtime.us-east-1.amazonaws.com", Provider{ID: ProviderBedrock, Region: "us-east-1"}, ProtocolBedrockConverse, []string{good}, "bedrock.converse")
+		if err := s.Validate(); err != nil {
+			t.Fatalf("valid Bedrock ARN %q rejected: %v", good, err)
+		}
+	}
+	for _, bad := range []string{
+		"arn:aws:bedrock:us-east-1:123456789012:inference-profile/a/b",
+		"arn:aws:bedrock:us-east-1:123456789012:inference-profile/../x",
+		"arn:aws:bedrock:us-east-1:123456789012:custom-model/foo",
+		"arn:aws:s3:us-east-1:123456789012:bucket/foo",
+	} {
+		s := providerSurface(t, "https://bedrock-runtime.us-east-1.amazonaws.com", Provider{ID: ProviderBedrock, Region: "us-east-1"}, ProtocolBedrockConverse, []string{bad}, "bedrock.converse")
+		if err := s.Validate(); err == nil {
+			t.Fatalf("invalid Bedrock ARN %q accepted", bad)
+		}
+	}
+
+	var gotRawURI string
+	up := newProviderUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		gotRawURI = r.RequestURI
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"output":{"message":{"role":"assistant","content":[{"text":"ok"}]}},"stopReason":"end_turn","usage":{"inputTokens":20,"outputTokens":10,"totalTokens":30}}`)
+	})
+	s := providerSurface(t, up.URL, Provider{ID: ProviderBedrock, Region: "us-east-1"}, ProtocolBedrockConverse, []string{arnModel}, "bedrock.converse", "bedrock.converse-stream")
+	lease := &modelLease{}
+	g := providerGateway(t, s, NoCredential(), lease, nil)
+	w := providerServe(g, "POST", "/model/"+arnModel+"/converse", `{"messages":[{"role":"user","content":[{"text":"hi"}]}]}`, nil)
+	if w.Code != 200 {
+		t.Fatalf("Bedrock ARN converse failed: %d %s", w.Code, w.Body.String())
+	}
+	wantRawURI := "/model/arn:aws:bedrock:us-east-1:123456789012:inference-profile%2Fus.anthropic.claude-sonnet-4-6-v1:0/converse"
+	if gotRawURI != wantRawURI {
+		t.Fatalf("wire URI = %q, want %q", gotRawURI, wantRawURI)
+	}
+	val := singleTerminal(t, lease)
+	if val.Counters["input_tokens"] != 20 || val.Counters["output_tokens"] != 10 || val.ModelVersion != arnModel || !lease.isSettled() {
+		t.Fatalf("Bedrock ARN usage = %+v, settled=%t", val, lease.isSettled())
+	}
+}
+
+func TestBedrockMantleConfiguredBetas(t *testing.T) {
+	up := newProviderUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"id":"msg_m","type":"message","role":"assistant","model":"`+mantleModel+`","stop_reason":"end_turn","usage":{"input_tokens":5,"output_tokens":3}}`)
+	})
+	s := providerSurface(t, up.URL, Provider{
+		ID:             ProviderBedrock,
+		Region:         "us-east-1",
+		AnthropicBetas: []string{"context-1m-2025-08-07", "interleaved-thinking-2025-05-14"},
+	}, ProtocolAnthropicMessages, []string{mantleModel}, BedrockMantleMessagesOperation)
+	g := providerGateway(t, s, NoCredential(), nil, nil)
+
+	body := `{"model":"` + mantleModel + `","max_tokens":8,"messages":[]}`
+	w := providerServe(g, "POST", "/anthropic/v1/messages", body, map[string]string{"Anthropic-Beta": "context-1m-2025-08-07"})
+	if w.Code != 200 {
+		t.Fatalf("allowed beta rejected on Mantle: %d %s", w.Code, w.Body.String())
+	}
+	if got := up.calls()[0].header.Get("Anthropic-Beta"); got != "context-1m-2025-08-07" {
+		t.Fatalf("Anthropic-Beta = %q", got)
+	}
+	if w := providerServe(g, "POST", "/anthropic/v1/messages", body, map[string]string{"Anthropic-Beta": "unlisted-beta"}); w.Code != 400 {
+		t.Fatalf("unlisted beta accepted on Mantle: %d", w.Code)
 	}
 }
 

@@ -71,10 +71,14 @@ const (
 // https://bedrock-mantle.{provider.region}.api.aws, a different host from
 // Bedrock Runtime (Surface.validateProvider).
 const (
-	BedrockMantleMessagesOperation = "bedrock-mantle.messages"
-	bedrockMantleRef               = "https://docs.aws.amazon.com/bedrock/latest/userguide/inference-messages-api.html"
+	BedrockMantleMessagesOperation  = "bedrock-mantle.messages"
+	AzureAnthropicMessagesOperation = "azure.anthropic.messages"
+	bedrockMantleRef                = "https://docs.aws.amazon.com/bedrock/latest/userguide/inference-messages-api.html"
+	azureAnthropicRef               = "https://learn.microsoft.com/en-us/azure/ai-foundry/openai/supported-models"
 	// BedrockMantleAnthropicVersion is the documented anthropic-version header.
 	BedrockMantleAnthropicVersion = "2023-06-01"
+	// AzureAnthropicDefaultVersion is the default anthropic-version header on Azure AI Foundry.
+	AzureAnthropicDefaultVersion = "2023-06-01"
 	// BedrockMantleAPIKeyHeader is the documented Bedrock API key header.
 	BedrockMantleAPIKeyHeader = "x-api-key"
 )
@@ -84,8 +88,12 @@ func (s Surface) BedrockMantle() bool {
 	if s.Provider == nil || s.Provider.ID != ProviderBedrock {
 		return false
 	}
+	return s.hasOperation(BedrockMantleMessagesOperation)
+}
+
+func (s Surface) hasOperation(id string) bool {
 	for _, o := range s.Operations {
-		if o.ID == BedrockMantleMessagesOperation {
+		if o.ID == id {
 			return true
 		}
 	}
@@ -220,6 +228,7 @@ func providerCatalog() map[string][]providerOp {
 			chat("azure.v1.chat-completions", "/openai/v1/chat/completions", azureRef),
 			responses("azure.v1.responses", "/openai/v1/responses", azureRef),
 			chat("azure.deployments.chat-completions", "/openai/deployments/{model}/chat/completions", "https://learn.microsoft.com/en-us/azure/ai-foundry/openai/reference"),
+			{Operation{ID: AzureAnthropicMessagesOperation, Method: "POST", Path: "/anthropic/v1/messages", Transport: SSE, Action: Invoke, SourceURL: azureAnthropicRef}, FormatAnthropicMessages, ProtocolAnthropicMessages},
 		},
 		ProviderBedrock: {
 			bedrock("bedrock.converse", "converse", HTTP, FormatBedrockConverse, ProtocolBedrockConverse),
@@ -357,12 +366,23 @@ func (p Provider) EffectiveStreamUsage() string {
 
 var (
 	providerModelPattern  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,255}$`)
+	bedrockARNPattern     = regexp.MustCompile(`^arn:(aws|aws-us-gov|aws-cn):bedrock:[a-z0-9-]+:(([0-9]{12}|aws):(inference-profile|application-inference-profile)|([0-9]{12}|aws)?:foundation-model)/[A-Za-z0-9._:-]+$`)
 	basePathPattern       = regexp.MustCompile(`^(/[A-Za-z0-9][A-Za-z0-9._-]*){1,4}$`)
 	headerValuePattern    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 	anthropicVersionRegex = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}$`)
 	azureVersionPattern   = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}(-preview)?$`)
 	awsRegionPattern      = regexp.MustCompile(`^[a-z]{2}(-gov|-iso[a-z]?)?-[a-z]+-[0-9]$`)
 )
+
+func validProviderModel(providerID string, pathModels bool, model string) bool {
+	if strings.Contains(model, "..") || strings.Contains(model, "//") {
+		return false
+	}
+	if providerID == ProviderBedrock && strings.HasPrefix(model, "arn:") {
+		return bedrockARNPattern.MatchString(model) && len(model) <= 256
+	}
+	return providerModelPattern.MatchString(model) && (!pathModels || !strings.Contains(model, "/"))
+}
 
 func (s Surface) validateProvider() error {
 	p := s.Provider
@@ -449,10 +469,24 @@ func (s Surface) validateProvider() error {
 			return fmt.Errorf("invalid pinned OpenAI organization/project")
 		}
 	}
-	if p.ID == ProviderAnthropic {
-		if !anthropicVersionRegex.MatchString(p.AnthropicVersion) {
-			return fmt.Errorf("anthropic requires a pinned anthropic_version such as 2023-06-01")
+	if len(s.Operations) == 0 {
+		return fmt.Errorf("surface has no allowed operations")
+	}
+	seen := map[string]bool{}
+	for _, o := range s.Operations {
+		canonical, ok := providerOperation(p.ID, o.ID)
+		if !ok || seen[o.ID] || o != canonical.op {
+			return fmt.Errorf("operation %q is not a %s catalog operation", o.ID, p.ID)
 		}
+		seen[o.ID] = true
+		if azureDeploymentOperation(o.ID) && !azureVersionPattern.MatchString(p.APIVersion) {
+			return fmt.Errorf("deployment-scoped Azure operations require a pinned provider.api_version")
+		}
+	}
+	if p.APIVersion != "" && !seen["azure.deployments.chat-completions"] && !seen["azure.deployments.embeddings"] {
+		return fmt.Errorf("provider.api_version applies only to deployment-scoped Azure operations")
+	}
+	validateBetas := func() error {
 		seenBeta := map[string]bool{}
 		for _, beta := range p.AnthropicBetas {
 			if !headerValuePattern.MatchString(beta) || seenBeta[beta] {
@@ -460,8 +494,34 @@ func (s Surface) validateProvider() error {
 			}
 			seenBeta[beta] = true
 		}
-	} else if p.AnthropicVersion != "" || len(p.AnthropicBetas) > 0 {
-		return fmt.Errorf("anthropic settings apply only to anthropic")
+		return nil
+	}
+	switch {
+	case p.ID == ProviderAnthropic:
+		if !anthropicVersionRegex.MatchString(p.AnthropicVersion) {
+			return fmt.Errorf("anthropic requires a pinned anthropic_version such as 2023-06-01")
+		}
+		if err := validateBetas(); err != nil {
+			return err
+		}
+	case p.ID == ProviderAzureOpenAI && seen[AzureAnthropicMessagesOperation]:
+		if p.AnthropicVersion != "" && !anthropicVersionRegex.MatchString(p.AnthropicVersion) {
+			return fmt.Errorf("azure anthropic_version must be YYYY-MM-DD")
+		}
+		if err := validateBetas(); err != nil {
+			return err
+		}
+	case s.BedrockMantle():
+		if p.AnthropicVersion != "" {
+			return fmt.Errorf("anthropic_version is fixed on bedrock-mantle")
+		}
+		if err := validateBetas(); err != nil {
+			return err
+		}
+	default:
+		if p.AnthropicVersion != "" || len(p.AnthropicBetas) > 0 {
+			return fmt.Errorf("anthropic settings apply only to anthropic, azure-openai anthropic.messages, and bedrock-mantle")
+		}
 	}
 	switch p.StreamUsage {
 	case "":
@@ -481,27 +541,10 @@ func (s Surface) validateProvider() error {
 	}
 	seenModel := map[string]bool{}
 	for _, m := range s.Models {
-		if !providerModelPattern.MatchString(m) || strings.Contains(m, "..") || strings.Contains(m, "//") || seenModel[m] || (pathModels && strings.Contains(m, "/")) {
+		if !validProviderModel(p.ID, pathModels, m) || seenModel[m] {
 			return fmt.Errorf("invalid or duplicate model identifier %q", m)
 		}
 		seenModel[m] = true
-	}
-	if len(s.Operations) == 0 {
-		return fmt.Errorf("surface has no allowed operations")
-	}
-	seen := map[string]bool{}
-	for _, o := range s.Operations {
-		canonical, ok := providerOperation(p.ID, o.ID)
-		if !ok || seen[o.ID] || o != canonical.op {
-			return fmt.Errorf("operation %q is not a %s catalog operation", o.ID, p.ID)
-		}
-		seen[o.ID] = true
-		if azureDeploymentOperation(o.ID) && !azureVersionPattern.MatchString(p.APIVersion) {
-			return fmt.Errorf("deployment-scoped Azure operations require a pinned provider.api_version")
-		}
-	}
-	if p.APIVersion != "" && !seen["azure.deployments.chat-completions"] && !seen["azure.deployments.embeddings"] {
-		return fmt.Errorf("provider.api_version applies only to deployment-scoped Azure operations")
 	}
 	return nil
 }

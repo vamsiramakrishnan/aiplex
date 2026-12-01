@@ -30,12 +30,13 @@ type UnitPrice struct {
 }
 
 type Period struct {
-	Kind         string        `json:"kind"` // fixed, anchored, calendar; rolling is explicitly unsupported
+	Kind         string        `json:"kind"` // fixed, anchored, calendar, rolling
 	Start        time.Time     `json:"start,omitempty"`
 	End          time.Time     `json:"end,omitempty"`
 	Anchor       time.Time     `json:"anchor,omitempty"`
 	Duration     time.Duration `json:"duration,omitempty"`
-	CalendarUnit string        `json:"calendar_unit,omitempty"` // day, week, month
+	Granularity  time.Duration `json:"granularity,omitempty"`
+	CalendarUnit string        `json:"calendar_unit,omitempty"` // hour, day, week, month
 	TimeZone     string        `json:"time_zone,omitempty"`
 }
 
@@ -214,14 +215,15 @@ type Demand struct {
 }
 
 type BudgetLimit struct {
-	Key        string `json:"key"`
-	LineageKey string `json:"lineage_key"`
-	Shape      string `json:"shape"`
-	RuleID     string `json:"rule_id"`
-	MeterID    string `json:"meter_id"`
-	Window     Window `json:"window"`
-	Limit      int64  `json:"limit"`
-	Demand     int64  `json:"demand"`
+	Key        string  `json:"key"`
+	LineageKey string  `json:"lineage_key"`
+	Shape      string  `json:"shape"`
+	RuleID     string  `json:"rule_id"`
+	MeterID    string  `json:"meter_id"`
+	Window     Window  `json:"window"`
+	Period     *Period `json:"period,omitempty"`
+	Limit      int64   `json:"limit"`
+	Demand     int64   `json:"demand"`
 	// BudgetID, MeterIDs, UnknownCost and Thresholds are set for a tenant
 	// budget draw (BudgetDraw). MeterIDs are summed; a flagged limit holds and
 	// consumes nothing and only counts the request as unknown cost.
@@ -229,6 +231,10 @@ type BudgetLimit struct {
 	MeterIDs    []string `json:"meter_ids,omitempty"`
 	UnknownCost bool     `json:"unknown_cost,omitempty"`
 	Thresholds  []int    `json:"thresholds,omitempty"`
+}
+
+func (b BudgetLimit) isRolling() bool {
+	return b.Period != nil && b.Period.Kind == "rolling"
 }
 
 type RateLimit struct {

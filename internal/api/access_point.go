@@ -48,6 +48,7 @@ type AccessPoint struct {
 	Models      []AccessPointModel  `json:"models,omitempty"`
 	Tools       []AccessPointTool   `json:"tools,omitempty"`
 	Skills      []AccessPointSkill  `json:"skills,omitempty"`
+	Agents      []AccessPointAgent  `json:"agents,omitempty"`
 	QoS         *AccessPointQoS     `json:"qos,omitempty"`
 	// Project is a free-form label an administrator sets here. Tenant budgets
 	// may select it as a member (members.projects); it is trusted because only
@@ -272,8 +273,8 @@ func (h *ConnectedHandler) validateAccessPoint(ctx context.Context, tenant, id s
 	if err = h.validateAccessPointSubjects(ctx, tenant, ap.Subjects); err != nil {
 		return ap, err
 	}
-	if len(ap.Models)+len(ap.Tools)+len(ap.Skills) == 0 {
-		return ap, fmt.Errorf("an access point exposes at least one model, tool connection or skill")
+	if len(ap.Models)+len(ap.Tools)+len(ap.Skills)+len(ap.Agents) == 0 {
+		return ap, fmt.Errorf("an access point exposes at least one model, tool connection, skill or agent")
 	}
 	if err = h.validateAccessPointModels(ctx, tenant, ap.Models); err != nil {
 		return ap, err
@@ -282,6 +283,9 @@ func (h *ConnectedHandler) validateAccessPoint(ctx context.Context, tenant, id s
 		return ap, err
 	}
 	if err = h.validateAccessPointSkills(ctx, tenant, ap.Skills); err != nil {
+		return ap, err
+	}
+	if err = h.validateAccessPointAgents(ctx, tenant, ap.Agents); err != nil {
 		return ap, err
 	}
 	if err = h.validateAccessPointQoS(tenant, ap.QoS); err != nil {

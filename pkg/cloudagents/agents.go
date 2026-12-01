@@ -24,6 +24,7 @@ type Provider string
 
 const (
 	GoogleRuntime    Provider = "google-agent-runtime"
+	GeminiEnterprise Provider = "google-gemini-enterprise"
 	BedrockAgent     Provider = "aws-bedrock-agent"
 	AgentCoreRuntime Provider = "aws-agentcore-runtime"
 	FoundryAgent     Provider = "azure-foundry-agent"
@@ -43,12 +44,14 @@ type Connection struct {
 	AgentID              string   `json:"agent_id,omitempty"`
 	AliasID              string   `json:"alias_id,omitempty"`
 	Project              string   `json:"project,omitempty"`
+	BillingProject       string   `json:"billing_project,omitempty"`
 	APIVersion           string   `json:"api_version,omitempty"`
 	GovernanceMode       string   `json:"governance_mode"`
 }
 
 var segment = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 var googleResource = regexp.MustCompile(`^projects/[A-Za-z0-9_-]+/locations/[a-z0-9-]+/reasoningEngines/[A-Za-z0-9_-]+$`)
+var geminiEnterpriseResource = regexp.MustCompile(`^projects/[A-Za-z0-9_-]+/locations/[a-z0-9-]+(/collections/[A-Za-z0-9_-]+)?/(engines|dataStores)/[A-Za-z0-9_-]+(/assistants/[A-Za-z0-9_-]+|/servingConfigs/[A-Za-z0-9_-]+)?$`)
 var runtimeARN = regexp.MustCompile(`^arn:(aws|aws-us-gov|aws-cn):bedrock-agentcore:[a-z0-9-]+:[0-9]{12}:runtime/[A-Za-z0-9_-]+$`)
 
 // Validate checks the connection with the production rule: the endpoint is a
@@ -73,10 +76,25 @@ func (c Connection) ValidateWith(allowLoopback bool) error {
 	if c.GovernanceMode != "invocation" {
 		return fmt.Errorf("native adapter governs invocation only; egress enforcement needs a separately configured gateway/network control point")
 	}
+	if c.BillingProject != "" {
+		if c.Provider != GoogleRuntime && c.Provider != GeminiEnterprise {
+			return fmt.Errorf("billing_project is supported only on Google agent connections")
+		}
+		if !segment.MatchString(c.BillingProject) {
+			return fmt.Errorf("invalid billing_project")
+		}
+	}
 	switch c.Provider {
 	case GoogleRuntime:
 		if !googleResource.MatchString(c.ResourceID) {
 			return fmt.Errorf("Google runtime requires canonical reasoningEngine resource")
+		}
+	case GeminiEnterprise:
+		if !geminiEnterpriseResource.MatchString(c.ResourceID) {
+			return fmt.Errorf("Gemini Enterprise requires canonical Discovery Engine resource")
+		}
+		if c.APIVersion != "" && c.APIVersion != "v1" && c.APIVersion != "v1alpha" && c.APIVersion != "v1beta" {
+			return fmt.Errorf("unsupported Gemini Enterprise API version %q", c.APIVersion)
 		}
 	case BedrockAgent:
 		if !segment.MatchString(c.AgentID) || !segment.MatchString(c.AliasID) || !segment.MatchString(c.Region) {
@@ -353,6 +371,12 @@ func (v *Invoker) build(ctx context.Context, in Invocation) (*http.Request, erro
 			return nil, fmt.Errorf("unsupported Google agent operation")
 		}
 		path = "/v1/" + c.ResourceID + suffix
+	case GeminiEnterprise:
+		var err error
+		path, err = geminiEnterprisePath(c, in.Operation)
+		if err != nil {
+			return nil, err
+		}
 	case BedrockAgent:
 		if in.Operation != "invoke" || !segment.MatchString(in.SessionID) {
 			return nil, fmt.Errorf("Bedrock invoke requires a valid session")
@@ -423,10 +447,50 @@ func (v *Invoker) build(ctx context.Context, in Invocation) (*http.Request, erro
 	}
 	req.Header.Set("Content-Type", content)
 	req.Header.Set("Accept", accept)
+	if (c.Provider == GoogleRuntime || c.Provider == GeminiEnterprise) && c.BillingProject != "" {
+		req.Header.Set("X-Goog-User-Project", c.BillingProject)
+	}
 	if c.Provider == AgentCoreRuntime {
 		req.Header.Set("X-Amzn-Bedrock-AgentCore-Runtime-Session-Id", in.SessionID)
 	}
 	return req, nil
+}
+
+func geminiEnterprisePath(c Connection, operation string) (string, error) {
+	ver := c.APIVersion
+	if ver == "" {
+		ver = "v1"
+	}
+	resource := c.ResourceID
+	hasServingConfig := strings.Contains(resource, "/servingConfigs/")
+	hasAssistant := strings.Contains(resource, "/assistants/")
+	switch operation {
+	case "assist", "stream-assist":
+		if hasServingConfig {
+			return "", fmt.Errorf("Gemini Enterprise %s cannot target a servingConfig resource", operation)
+		}
+		if !hasAssistant {
+			if strings.Contains(resource, "/dataStores/") {
+				return "", fmt.Errorf("Gemini Enterprise %s requires an engine or assistant resource", operation)
+			}
+			resource += "/assistants/default_assistant"
+		}
+		suffix := ":assist"
+		if operation == "stream-assist" {
+			suffix = ":streamAssist"
+		}
+		return "/" + ver + "/" + resource + suffix, nil
+	case "search", "answer", "converse":
+		if hasAssistant {
+			return "", fmt.Errorf("Gemini Enterprise %s cannot target an assistant resource", operation)
+		}
+		if !hasServingConfig {
+			resource += "/servingConfigs/default_search"
+		}
+		return "/" + ver + "/" + resource + ":" + operation, nil
+	default:
+		return "", fmt.Errorf("unsupported Gemini Enterprise operation")
+	}
 }
 
 func isNil(value any) bool {

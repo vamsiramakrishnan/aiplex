@@ -38,6 +38,9 @@ func (h *ConnectedHandler) accessPointCallerView(ap AccessPoint) AccessPointCall
 	if len(ap.Skills) > 0 && h.moduleEnabled("skillsplex") {
 		view.Endpoints = append(view.Endpoints, AccessPointCallerEndpoint{Kind: "skills", URL: base + "/skills"})
 	}
+	if len(ap.Agents) > 0 && h.moduleEnabled("a2aplex") {
+		view.Endpoints = append(view.Endpoints, AccessPointCallerEndpoint{Kind: "agents", URL: base + "/agents"})
+	}
 	return view
 }
 

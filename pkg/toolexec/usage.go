@@ -39,6 +39,9 @@ const (
 // deadline (bound), so a measurement above it is the delay between the last
 // byte and the clock read, and is clamped to the bound.
 func durationMilliseconds(elapsed, bound time.Duration) int64 {
+	if elapsed <= 0 {
+		return 1
+	}
 	if elapsed > bound {
 		elapsed = bound
 	}

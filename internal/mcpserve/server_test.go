@@ -382,3 +382,46 @@ func TestNewReadOnlyToolsFallbacksHintsAndSecretScrubbing(t *testing.T) {
 		}
 	}
 }
+
+func TestBudgetStatusScopeKeyAndEnterpriseFields(t *testing.T) {
+	var seenQuery string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/budgets/seat-default/status", func(w http.ResponseWriter, r *http.Request) {
+		seenQuery = r.URL.RawQuery
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"seat-default","unit":"cost","currency":"USD","limit":"0.050000","spent":"0.038000","reserved":"0.000000","remaining":"0.012000","window":{"start":"2026-12-01T21:10:00Z","end":"2026-12-02T02:10:00Z"},"windows":[{"id":"5h","limit":"0.050000","spent":"0.038000","reserved":"0.000000","remaining":"0.012000","window":{"start":"2026-12-01T21:10:00Z","end":"2026-12-02T02:10:00Z"}},{"id":"daily","limit":"1.000000","spent":"0.038000","reserved":"0.000000","remaining":"0.962000","window":{"start":"2026-12-02T00:00:00Z","end":"2026-12-03T00:00:00Z"}}],"partition":"per_principal","scope_key":"principal:alice","include_agent_calls":true,"override_group":"seat-tier","precedence":10}`))
+	})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	s := &Server{Client: aiplex.NewClient(ts.URL), Version: "test"}
+	res := roundTrip(t, s,
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}`,
+		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"budget_status","arguments":{"budget_id":"seat-default","scope_key":"principal:alice"}}}`,
+	)
+
+	listed := res[1]["result"].(map[string]any)["tools"].([]any)
+	var hasScopeKey bool
+	for _, raw := range listed {
+		tl := raw.(map[string]any)
+		if tl["name"] == "budget_status" {
+			props := tl["inputSchema"].(map[string]any)["properties"].(map[string]any)
+			_, hasScopeKey = props["scope_key"]
+		}
+	}
+	if !hasScopeKey {
+		t.Fatal("budget_status inputSchema missing scope_key")
+	}
+	if seenQuery != "scope_key=principal%3Aalice" {
+		t.Fatalf("expected scope_key query forwarded, got %q", seenQuery)
+	}
+	text := res[2]["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
+	for _, want := range []string{`"windows"`, `"daily"`, `"partition": "per_principal"`, `"scope_key": "principal:alice"`, `"override_group": "seat-tier"`, `"precedence": 10`, `"include_agent_calls": true`} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("budget_status response missing %s:\n%s", want, text)
+		}
+	}
+}
+

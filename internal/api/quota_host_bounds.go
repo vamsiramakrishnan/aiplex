@@ -283,8 +283,11 @@ func (h *QuotaHost) nativeBounds(ctx context.Context, binding QuotaBinding, targ
 	if binding.OperationID == "compat.chat-completions" && !modelapi.TokenUsageSemantics(in.UsageSemantics) {
 		return nil, nil, quotaStatus(503, "QUOTA_PROFILE_UNSUPPORTED", "the compatible server has no declared OpenAI or DeepSeek usage semantics")
 	}
-	if len(in.Headers.Values("Anthropic-Beta")) > 0 || len(in.Headers.Values("Last-Event-ID")) > 0 {
+	if len(in.Headers.Values("Last-Event-ID")) > 0 || (!quotaAgenticProfile(binding.Profile) && len(in.Headers.Values("Anthropic-Beta")) > 0) {
 		return nil, nil, quotaStatus(400, "QUOTA_PROTOCOL_UNSUPPORTED", "beta features and stream resumption require their own exposure profile")
+	}
+	if quotaAgenticProfile(binding.Profile) && quotaDisallowedAnthropicBeta(in.Headers.Values("Anthropic-Beta")) {
+		return nil, nil, quotaStatus(400, "QUOTA_PROTOCOL_UNSUPPORTED", "server-side beta tools are outside the token-metered agentic profile")
 	}
 	query, queryErr := url.ParseQuery(in.RawQuery)
 	if queryErr != nil {
@@ -300,7 +303,7 @@ func (h *QuotaHost) nativeBounds(ctx context.Context, binding QuotaBinding, targ
 		if key == "api-version" && binding.OperationID == "azure.deployments.embeddings" {
 			continue // operator-pinned; caller values never cross upstream
 		}
-		if binding.Profile != quotaProfileGemini || key != "alt" || len(values) != 1 || (values[0] != "json" && values[0] != "sse") {
+		if (binding.Profile != quotaProfileGemini && binding.Profile != quotaProfileGeminiAgentic) || key != "alt" || len(values) != 1 || (values[0] != "json" && values[0] != "sse") {
 			return nil, nil, quotaStatus(400, "QUOTA_QUERY_UNSUPPORTED", "partial responses and unknown query options are unsupported")
 		}
 	}
@@ -313,6 +316,8 @@ func (h *QuotaHost) nativeBounds(ctx context.Context, binding QuotaBinding, targ
 	var err error
 	if binding.Profile == quotaProfileGemini {
 		output, err = quotaGeminiTextOutput(in.Body)
+	} else if quotaAgenticProfile(binding.Profile) {
+		output, err = quotaAgenticTextOutput(binding, in.Body)
 	} else if binding.Profile == quotaProfileEmbedding {
 		output, err = 0, quotaEmbeddingRequest(binding.OperationID, in.Body)
 	} else {
@@ -345,7 +350,7 @@ func (h *QuotaHost) nativeBounds(ctx context.Context, binding QuotaBinding, targ
 	if !attested {
 		ceiling = copyBounds["input_tokens"]
 	}
-	if ceiling <= 0 || copyBounds["output_tokens"] != output || ((binding.Profile == quotaProfileGemini || binding.Profile == quotaProfileInteraction) && copyBounds["thought_tokens"] != output) {
+	if ceiling <= 0 || copyBounds["output_tokens"] != output || ((binding.Profile == quotaProfileGemini || binding.Profile == quotaProfileGeminiAgentic || binding.Profile == quotaProfileInteraction) && copyBounds["thought_tokens"] != output) {
 		return nil, nil, quotaStatus(503, "QUOTA_BOUNDS_UNAVAILABLE", "provider exposure proof omits a conservative token bound")
 	}
 	for _, native := range inputs {

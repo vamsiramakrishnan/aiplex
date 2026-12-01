@@ -82,6 +82,7 @@ not flags: use `aiplex access-points apply -f <file>` for them, and the [specifi
 | `models[]` | `name` is the client-facing name, `surface_ref` a saved model surface, `native_model` the model the surface lists. Names are unique. Instead of `surface_ref`/`native_model`, a model can list `backends` (surface and native model pairs, with optional `weight` and `priority`) and a `routing` block for retry, fallback, circuit breakers and cost-aware ordering; `cache` turns on the exact-match response cache. Every backend must serve the same client wires natively. See [reliability and routing](reliability-and-routing.md). |
 | `tools[]` | `connection_ref` names a saved tool connection. `expose` is an optional list of tool names or prefixes ending in `*`. Omitted means every tool the connection permits. `rules` is an optional list of [policy rules](tool-policy-rules.md) for calls through this access point; they run in addition to the connection's own rules, so an access point can only add restrictions. Rules are compiled when the access point is saved. |
 | `skills[]` | `instance_ref` names a deployed skill instance. Requires the `skillsplex` module. |
+| `agents[]` | `name` is the client-facing agent name and `connection_ref` names a saved native cloud agent connection (`agent-connection`, including `google-gemini-enterprise` and Vertex Reasoning Engines). Requires the `a2aplex` module. |
 | `project` | Optional label, `[A-Za-z0-9._-]` up to 128 characters, set by an administrator. A [tenant budget](budgets.md) may select it in `members.projects`. It is trusted because only an administrator can set it; it is never read from a request. |
 | `qos` | `class` (lower-case, up to 63 characters), `weight`, `limits` (`requests_per_minute`, `tokens_per_minute`, `concurrency`) and `budget_refs`. Rendered into QuotaPlex controls. See [QoS and quota](#qos-and-quota). |
 | `labels` | Up to 8 trusted experiment tags (`key: value`), stored as `tags` on every usage record of an exchange through this access point. Keys are `[a-z][a-z0-9_.-]{0,31}`; values up to 64 characters of `[A-Za-z0-9_.:/@+() -]`, not `(other)`. A caller can add tags only with the `X-AIPlex-Tags` header for keys the operator allowed (`AIPLEX_TAG_KEYS_ALLOWED`), and cannot override a label. Filter and group usage by tag: see the [usage ledger](usage-ledger.md#tags). Invalid labels are refused on save as `labels`. |
@@ -122,20 +123,22 @@ caller's own bearer token. A request without a verified identity is refused.
 | --- | --- | --- |
 | `POST /v1/chat/completions` | OpenAI Chat Completions | Body. |
 | `POST /v1/responses` | OpenAI Responses | Body. |
+| `GET /v1/responses[?model={model}]` (WebSocket upgrade) | OpenAI Responses WebSocket | Per `response.create` frame (optional `?model=` selects the surface when several serve the wire). |
 | `POST /v1/embeddings` | OpenAI Embeddings | Body. |
 | `POST /v1/moderations` | OpenAI Moderations | Body. Without a model, the default moderation model routes the request. |
 | `POST /v1/images/generations`, `POST /v1/images/edits` | OpenAI Images | Body. The `model` form field for `edits`. |
 | `POST /v1/audio/transcriptions`, `POST /v1/audio/translations` | OpenAI Audio | Body. The `model` form field for multipart requests. |
 | `POST /v1/audio/speech` | OpenAI Audio | Body. |
-| `POST /v1/messages` | Anthropic Messages | Body. |
+| `POST /v1/messages`, `POST /anthropic/v1/messages` | Anthropic Messages (1P, Vertex, Bedrock Mantle, Azure AI Foundry) | Body. |
 | `POST /v1/messages/count_tokens` | Anthropic token counting | Body. |
 | `POST /v1beta/models/{model}:{method}` | Google GenAI | Path. |
+| `POST /v1beta:recordTelemetry` | Google GenAI / Antigravity telemetry ping | None. Verifies caller admission and bounded JSON (`<= 256 KiB`), answers `200 {}` with zero model quota draw. |
 | `POST /v1beta/cachedContents`, `POST /v1beta/interactions` | Google GenAI (Developer API creations) | Body (`models/{model}`). |
 | `GET /v1beta/cachedContents`, and `GET`, `PATCH` or `DELETE` on `/v1beta/cachedContents/{id}` | Google GenAI | No model. See [model-less operations](#model-less-operations). |
 | `GET` or `DELETE` on `/v1beta/interactions/{id}`, `POST /v1beta/interactions/{id}/cancel` | Google GenAI | No model. See [model-less operations](#model-less-operations). |
 | `GET` or `DELETE` on `/v1/responses/{id}`, `POST /v1/responses/{id}/cancel` | OpenAI Responses | No model. See [model-less operations](#model-less-operations). |
-| `POST /model/{model}/converse` and `POST /model/{model}/converse-stream` | Bedrock Converse | Path. Model IDs may contain `:`. |
-| `POST /model/{model}/invoke` and `POST /model/{model}/invoke-with-response-stream` | Bedrock InvokeModel | Path. Model IDs may contain `:`. |
+| `POST /model/{model}/converse` and `POST /model/{model}/converse-stream` | Bedrock Converse | Path. Model IDs may contain `:` or canonical Bedrock inference-profile / foundation-model ARNs. |
+| `POST /model/{model}/invoke` and `POST /model/{model}/invoke-with-response-stream` | Bedrock InvokeModel | Path. Model IDs may contain `:` or canonical Bedrock inference-profile / foundation-model ARNs. |
 | `GET /v1/realtime?model={model}` (WebSocket upgrade) | OpenAI Realtime | Query. See [WebSocket sessions](#websocket-sessions). |
 | `GET /ws/google.cloud.aiplatform.v1.LlmBidiService/BidiGenerateContent?model={model}` (WebSocket upgrade) | Gemini Live (Vertex Live) | Query. See [WebSocket sessions](#websocket-sessions). |
 | `GET /v1/models` | OpenAI-shaped list | Anthropic-shaped when the request carries `anthropic-version`. Only models the caller may use. |
@@ -144,6 +147,7 @@ caller's own bearer token. A request without a verified identity is refused.
 | `POST /mcp/{connection}` | MCP Streamable HTTP | One connection, with original tool names. |
 | `GET /v0.1/servers` | MCP registry listing | For clients that take a catalog URL. Served in the MCP Registry response shape (`servers[]` of `{server, _meta}`, `metadata.count`; server.json schema 2025-12-11) next to the AIPlex catalog members (`templates`, `total`, `page`, `page_size`). See [MCP Registry import](mcp-registry-import.md#related-the-access-points-own-registry-shaped-listing). |
 | `GET /skills` | Skill manifest | Exposed skills. Requires `skillsplex`. |
+| `GET /agents`, `POST /agents/{agent}/invoke` | Native cloud agents | Lists and invokes exposed `agents[]` connections (including `google-gemini-enterprise` and Vertex Reasoning Engines) under access-point admission, project/label attribution, and QuotaPlex budgets. Requires `a2aplex`. |
 | `GET /.well-known/oauth-protected-resource`, `…/mcp`, `…/mcp/{connection}` | RFC 9728 metadata | Public. Points at the operator's authorization server. |
 
 Batch and file operations (`/v1/batches`, `/v1/files`, `/v1/messages/batches`,

@@ -93,6 +93,14 @@ func quotaDigest(value any) string {
 }
 func quotaCoordinate(tenant, id string) string { return quotaDigest([]string{tenant, id}) }
 
+func providerLimitRequiresBillingAccount(provider string) bool {
+	return provider == "google"
+}
+
+func providerLimitRequiresRegion(provider string) bool {
+	return provider == "google" || provider == "bedrock"
+}
+
 func newDeclaredProviderLimits(entries []providerLimitEvidence, now time.Time) (*declaredProviderLimits, error) {
 	if len(entries) > 256 {
 		return nil, fmt.Errorf("too many provider limit attestations")
@@ -103,12 +111,26 @@ func newDeclaredProviderLimits(entries []providerLimitEvidence, now time.Time) (
 	})
 	a := &declaredProviderLimits{entries: map[string]providerLimitEvidence{}, digest: quotaDigest(copy)}
 	for _, e := range copy {
-		for _, v := range []string{e.ID, e.TenantID, e.BindingID, e.Provider, e.Model, e.ModelVersion, e.BillingAccount, e.Region, e.SourceRef} {
-			if strings.TrimSpace(v) == "" || len(v) > 4096 || strings.ContainsAny(v, "\x00\r\n") {
+		for _, v := range []string{e.ID, e.TenantID, e.BindingID, e.Provider, e.Model, e.ModelVersion, e.SourceRef} {
+			if strings.TrimSpace(v) == "" || strings.TrimSpace(v) != v || len(v) > 4096 || strings.ContainsAny(v, "\x00\r\n") {
 				return nil, fmt.Errorf("provider limits require bounded exact provenance coordinates")
 			}
 		}
-		if e.InputCeiling <= 0 || e.CombinedOutputCeiling <= 0 || e.IssuedAt.IsZero() || e.IssuedAt.After(now) || !e.ExpiresAt.After(now) || !e.ExpiresAt.After(e.IssuedAt) {
+		for _, opt := range []struct {
+			val string
+			req bool
+		}{
+			{e.BillingAccount, providerLimitRequiresBillingAccount(e.Provider)},
+			{e.Region, providerLimitRequiresRegion(e.Provider)},
+		} {
+			if opt.req && strings.TrimSpace(opt.val) == "" {
+				return nil, fmt.Errorf("provider limits require bounded exact provenance coordinates")
+			}
+			if opt.val != "" && (strings.TrimSpace(opt.val) != opt.val || len(opt.val) > 4096 || strings.ContainsAny(opt.val, "\x00\r\n")) {
+				return nil, fmt.Errorf("provider limits require bounded exact provenance coordinates")
+			}
+		}
+		if e.InputCeiling <= 0 || e.CombinedOutputCeiling < 0 || e.IssuedAt.IsZero() || e.IssuedAt.After(now) || !e.ExpiresAt.After(now) || !e.ExpiresAt.After(e.IssuedAt) {
 			return nil, fmt.Errorf("provider limit evidence is incomplete or expired")
 		}
 		key := quotaCoordinate(e.TenantID, e.BindingID)
@@ -126,10 +148,17 @@ func (a *declaredProviderLimits) Bounds(ctx context.Context, r api.QuotaBoundsRe
 		return api.QuotaBoundsProof{}, err
 	}
 	e, ok := a.entries[quotaCoordinate(r.TenantID, r.BindingID)]
-	if !ok || r.At.Before(e.IssuedAt) || !r.At.Before(e.ExpiresAt) || r.Model != e.Model || r.Target.Provider != e.Provider || r.Target.ModelVersion != e.ModelVersion || r.Target.BillingAccount != e.BillingAccount || r.Target.Region != e.Region || r.RequestedOutput <= 0 || r.RequestedOutput > e.CombinedOutputCeiling {
+	outputCovered := (e.CombinedOutputCeiling == 0 && r.RequestedOutput == 0) || (e.CombinedOutputCeiling > 0 && r.RequestedOutput > 0 && r.RequestedOutput <= e.CombinedOutputCeiling)
+	if !ok || r.At.Before(e.IssuedAt) || !r.At.Before(e.ExpiresAt) || r.Model != e.Model || r.Target.Provider != e.Provider || r.Target.ModelVersion != e.ModelVersion || r.Target.BillingAccount != e.BillingAccount || r.Target.Region != e.Region || !outputCovered {
 		return api.QuotaBoundsProof{}, fmt.Errorf("current provider-enforced limit evidence does not cover this target")
 	}
-	return api.QuotaBoundsProof{NativeBounds: map[string]int64{"uncached_input_tokens": e.InputCeiling, "cached_tokens": e.InputCeiling, "output_tokens": r.RequestedOutput, "thought_tokens": r.RequestedOutput}, EvidenceRef: e.ID + ":" + quotaDigest(e), ExpiresAt: e.ExpiresAt, ConfigurationDigest: r.Target.ConfigurationDigest, ModelVersion: e.ModelVersion}, nil
+	var native map[string]int64
+	if r.RequestedOutput == 0 {
+		native = map[string]int64{"input_tokens": e.InputCeiling, "output_tokens": 0}
+	} else {
+		native = map[string]int64{"uncached_input_tokens": e.InputCeiling, "cached_tokens": e.InputCeiling, "output_tokens": r.RequestedOutput, "thought_tokens": r.RequestedOutput}
+	}
+	return api.QuotaBoundsProof{NativeBounds: native, EvidenceRef: e.ID + ":" + quotaDigest(e), ExpiresAt: e.ExpiresAt, ConfigurationDigest: r.Target.ConfigurationDigest, ModelVersion: e.ModelVersion}, nil
 }
 
 type configuredActorMembership struct{ actors map[string]quotaplex.Subject }

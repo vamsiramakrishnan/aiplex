@@ -23,7 +23,7 @@ import (
 //	bedrock            endpoint_url .../gateway/{id}   → /model/{m}/{converse,converse-stream,invoke,invoke-with-response-stream}
 //	openai-compatible  base_url .../gateway/{id}{base} → {base}/chat/completions
 var (
-	bedrockClientPath  = regexp.MustCompile(`^/model/([A-Za-z0-9._:@-]+)/(converse|converse-stream|invoke|invoke-with-response-stream)$`)
+	bedrockClientPath  = regexp.MustCompile(`^/model/([A-Za-z0-9._:@-]+|arn:(?:aws|aws-us-gov|aws-cn):bedrock:[a-z0-9-]+:(?:(?:[0-9]{12}|aws):(?:inference-profile|application-inference-profile)|(?:[0-9]{12}|aws)?:foundation-model)/[A-Za-z0-9._:-]+)/(converse|converse-stream|invoke|invoke-with-response-stream)$`)
 	azureDeploymentRef = regexp.MustCompile(`^/openai/deployments/([A-Za-z0-9._:@-]+)/chat/completions$`)
 )
 
@@ -61,6 +61,12 @@ func providerClientNativePath(s modelapi.Surface, r *http.Request, path string) 
 			return path, nil, nil
 		}
 	case modelapi.ProviderAzureOpenAI:
+		if s.Protocol == modelapi.ProtocolAnthropicMessages {
+			if path == "/anthropic/v1/messages" || path == "/v1/messages" {
+				return "/anthropic/v1/messages", nil, nil
+			}
+			break
+		}
 		if path == "/openai/v1/chat/completions" || path == "/openai/v1/responses" || azureDeploymentRef.MatchString(path) {
 			return path, nil, nil
 		}

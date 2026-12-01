@@ -836,24 +836,29 @@ Exit codes:
 
 ```text
 Serves the Model Context Protocol on stdin and stdout. Point an MCP client
-(Claude Code, Codex, Gemini CLI) at the command "aiplex mcp serve".
+(Claude Code, Codex, Gemini CLI, Antigravity) at the command "aiplex mcp serve".
 
 Tools, all read-only and made with your own token and context:
   whoami                who AIPlex sees you as, with roles and scopes
-  list_access_points    the access points you can use
+  list_access_points    the access points you can use (works for operators and non-operators)
   get_connect_config    what "aiplex connect" prints, for an access point and client
   list_models           the models an access point offers
-  usage_summary         totals of your own usage
+  usage_summary         totals of your own usage (including cache_hit_ratio and uncached_input_tokens)
   usage_records         a bounded page of your own usage records
+  get_usage_record      full detail of one usage record (budget_ids, attempts, hooks, tool_policy_rule)
+  get_usage_config      deployment usage settings, including allowed tag keys (e.g. by_dag, by_branch)
+  budget_status         spent, reserved, remaining and window for one budget
+  list_budgets          list tenant budgets (operators; members call budget_status directly)
 
-Nothing is changed through this server. Errors carry the API's message; the
-token is never included. Diagnostics go to stderr, never to stdout.
+Nothing is changed through this server. Errors carry the API's message and next
+steps; the token is never included. Diagnostics go to stderr, never to stdout.
 
 Usage:
   aiplex mcp serve [flags]
 
 Examples:
   claude mcp add aiplex -- aiplex mcp serve
+  codex mcp add aiplex -- aiplex mcp serve
   aiplex --context prod mcp serve
 
 Flags:

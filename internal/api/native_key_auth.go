@@ -80,11 +80,11 @@ func nativeKeyRoute(r *http.Request) (model bool, kind nativeKeyKind, errWire st
 		}
 		rest = rest[i:]
 		switch {
-		case rest == "/v1/messages" || rest == "/v1/messages/count_tokens":
+		case rest == "/v1/messages" || rest == "/v1/messages/count_tokens" || rest == "/anthropic/v1/messages":
 			return true, nativeKeyAnthropic, WireAnthropic
 		case rest == "/v1/models" && r.Header.Get("anthropic-version") != "":
 			return true, nativeKeyAnthropic, WireAnthropic
-		case strings.HasPrefix(rest, "/v1beta/") || rest == geminiLivePath:
+		case strings.HasPrefix(rest, "/v1beta/") || strings.HasPrefix(rest, "/v1beta:") || rest == geminiLivePath:
 			return true, nativeKeyGenAI, WireGenAI
 		case strings.HasPrefix(rest, "/model/"):
 			return true, nativeKeyNone, WireBedrockConverse
@@ -135,18 +135,15 @@ func NativeKeyHeaders(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		// Reject URL-carried credentials; the value is never read into a message.
-		if q, _ := url.ParseQuery(r.URL.RawQuery); len(q) > 0 {
-			for name := range q {
-				if nativeKeyQueryNames[strings.ToLower(name)] {
-					hint := "the Authorization: Bearer header"
-					if h := nativeKeyHeaderOf[kind]; h != "" {
-						hint = "the " + h + " header or Authorization: Bearer"
-					}
-					refuseNativeKey(w, r, wire, "UNAUTHENTICATED", "credentials in the URL query are not accepted; send the AIPlex token in "+hint)
-					return
-				}
+		// Reject URL-carried credentials across both '&' and ';' separators;
+		// the value is never read into a message.
+		if rawQueryHasNativeKey(r.URL.RawQuery) {
+			hint := "the Authorization: Bearer header"
+			if h := nativeKeyHeaderOf[kind]; h != "" {
+				hint = "the " + h + " header or Authorization: Bearer"
 			}
+			refuseNativeKey(w, r, wire, "UNAUTHENTICATED", "credentials in the URL query are not accepted; send the AIPlex token in "+hint)
+			return
 		}
 		present := false
 		for _, name := range nativeKeyAllHeaders {
@@ -219,4 +216,30 @@ func nativeKeyConflictMessage(header string) string {
 		"Send the AIPlex token once: remove the " + header + " header (AIPlex does not use a provider key). " +
 		"The value in " + header + " reached this gateway in this request; it is discarded and never logged, stored or forwarded, " +
 		"so treat it as seen by the gateway operator in transit only."
+}
+
+func rawQueryHasNativeKey(rawQuery string) bool {
+	if rawQuery == "" {
+		return false
+	}
+	if q, _ := url.ParseQuery(rawQuery); len(q) > 0 {
+		for name := range q {
+			if nativeKeyQueryNames[strings.ToLower(name)] {
+				return true
+			}
+		}
+	}
+	for _, seg := range strings.FieldsFunc(rawQuery, func(r rune) bool { return r == '&' || r == ';' }) {
+		if seg == "" {
+			continue
+		}
+		key, _, _ := strings.Cut(seg, "=")
+		if decoded, err := url.QueryUnescape(key); err == nil {
+			key = decoded
+		}
+		if nativeKeyQueryNames[strings.ToLower(strings.TrimSpace(key))] {
+			return true
+		}
+	}
+	return false
 }

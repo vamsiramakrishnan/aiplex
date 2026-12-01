@@ -39,36 +39,41 @@ Every managed operation still needs its QuotaPlex binding; budgets do not add co
 | --- | --- |
 | `id` | `[A-Za-z0-9._-]`, 1 to 64 characters, equal to the resource id. |
 | `display_name` | Optional text, up to 128 characters. Shown in refusals to members. |
-| `parent` | Optional id of another budget. The tree has at most 4 levels, no cycles, and at most 24 budgets per tenant. A parent must exist when the child is saved; a parent with children cannot be deleted. |
-| `limit.unit` | `cost`, `tokens` or `requests`. |
+| `parent` | Optional id of another budget. The tree has at most 4 levels, no cycles, and at most 128 budgets per tenant. A parent must exist when the child is saved; a parent with children cannot be deleted. |
+| `limit.unit` | `cost`, `tokens` or `requests` (set on `limit` for a single-window budget, or per entry in `windows[]`; all windows of a budget share one unit and, for `cost`, one currency). |
 | `limit.currency` | Required for `cost` (three upper-case letters), refused otherwise. |
 | `limit.amount` | An exact non-negative decimal **string**. Whole numbers for `tokens` and `requests`. For `cost`, no more decimal places than the scale of the policy's money meter; an amount that is finer is refused, never rounded. |
-| `window` | See [windows](#windows). |
+| `window` / `windows[]` | Either one `limit` + `window`, or `windows[]` of 1 to 8 `{id, limit, window}` entries enforced atomically together (for example a `5h` rolling window plus a `month` calendar window). See [windows](#windows). |
+| `partition` | `shared` (default: one counter shared by all matching members), `per_principal` (an isolated counter per verified caller principal without creating one budget resource per user), or `per_actor` (an isolated counter per delegated or workload agent actor). |
+| `override_group`, `precedence` | Optional override group (`[A-Za-z0-9._-]`, up to 64 characters) and integer `precedence`. When multiple matching budgets share an `override_group`, only the highest `precedence` budget (and its ancestors) draws; an equal-precedence tie fails closed with `409 QUOTA_BUDGET_AMBIGUOUS`. |
 | `members` | See [members](#members). Empty members match nobody directly; such a budget draws only through its children. |
 | `on_unknown_cost` | `cost` only. `deny` (default) or `allow_and_flag`. See [unknown cost](#cost-and-unknown-prices). |
-| `include_tool_calls` | `cost` only, optional, default `false`. When `true` the budget also counts managed tool calls at their price. Deployment actions are not counted by it: they are never charged or refused through this field, whatever the price book says. See [tool calls in a cost budget](#tool-calls-in-a-cost-budget). Refused on a `requests` budget (it already counts tool calls) and on a `tokens` budget (tool calls have no token meters); the error names the field and says why. |
+| `include_tool_calls` | `cost` only, optional, default `false`. When `true` the budget also counts managed tool calls at their price. Deployment actions are not counted by it: they are never charged or refused through this field, whatever the price book says. See [tool calls in a cost budget](#tool-calls-in-a-cost-budget). Refused on `requests` and `tokens` budgets. |
+| `include_agent_calls` | `cost` only, optional, default `false`. When `true` the budget also counts priced managed `a2aplex` agent invocations (including `google-gemini-enterprise`) at their policy price-book rate. Refused on `requests` (already counts agent calls) and `tokens` budgets. |
 | `thresholds` | Up to 8 distinct percentages from 1 to 100. Default 50, 80, 100. See [thresholds](#thresholds-and-status). |
 
 Unknown fields are refused. A cost budget's currency must equal the currency of every cost budget above it: budgets do not roll up across currencies. Saving also checks, when QuotaPlex runs, that the quota policy has a money meter in that currency (for cost) or a meter of that unit, and that the amount is exact at the meter's scale.
 
 ## Members
 
-A request draws from a budget when any member selector matches. Every selector is a verified fact or administrator-set configuration. None is read from a header, query or body.
+A request draws from a budget when any identity/entry-point selector matches (and, when `providers` or `models` are set, those filters also match). Every selector is a verified fact or administrator-set configuration. None is read from a header, query or body.
 
 | Selector | Matches | Applies to |
 | --- | --- | --- |
-| `groups` | A group in the caller's **verified** token groups, source-qualified exactly as access point subjects are | every managed route |
+| `groups` | A group in the caller's **verified** token groups or actor groups, source-qualified exactly as access point subjects are | every managed route |
 | `principals` | The caller's canonical principal id | every managed route |
 | `agents` | The delegated actor's id, or a workload principal acting as itself | every managed route |
 | `client_registrations` | A ClientPlex registration id equal to the token's verified authorized party | requests through an access point |
 | `access_points` | The access point the request entered through | requests through an access point |
 | `projects` | The `project` label an administrator set on the access point | requests through an access point |
+| `providers` | Optional filter narrowing matched draws to specific provider IDs (for example `google`, `anthropic`, `openai`, `bedrock`, `azure-openai`, `google-gemini-enterprise`) | every managed route |
+| `models` | Optional filter narrowing matched draws to specific model IDs | model requests |
 
 Access points also carry `labels` (trusted tag keys stamped on usage records, see the usage ledger). A budget's `projects` selector deliberately matches the access point's `project` field only, not `labels`: `project` is a single, validated, dedicated field, so a tag key someone adds for reporting cannot silently move spend between budgets. Tags that callers may send in an allowlisted header never select a budget.
 
 A free-form project label is trusted only because only an administrator can set it, on the access point specification (`"project": "apollo"`). A request header such as `X-Project` never selects a budget (there is a test for this).
 
-A request also draws from **every ancestor** of each budget it matches: if `platform` has parent `engineering`, a platform request draws from both, and `engineering` may have no members of its own. A caller who belongs to two unrelated budgets draws from both and their ancestors. A request may draw from at most 16 budgets; beyond that it is refused (`QUOTA_BUDGET_TOO_MANY`).
+A request also draws from **every ancestor** of each budget it matches: if `platform` has parent `engineering`, a platform request draws from both, and `engineering` may have no members of its own. A caller who belongs to two unrelated budgets draws from both and their ancestors. A request may draw from at most 64 budget window counters; beyond that it is refused (`QUOTA_BUDGET_TOO_MANY`).
 
 ### Unknown group membership
 
@@ -82,9 +87,9 @@ Reads follow the same rule: a caller with unknown groups is not a member for the
 | --- | --- | --- |
 | `requests` | The binding's request meters (meters of unit `requests`) | every plane |
 | `tokens` | The **sum** of the binding's mapped token meters (uncached input, cached, output, thought and so on) | model requests only |
-| `cost` | The sum of the money meters in the budget's currency, priced by the policy's price book | model requests; also tool calls when `include_tool_calls` is `true` |
+| `cost` | The sum of the money meters in the budget's currency, priced by the policy's price book | model requests; also tool calls when `include_tool_calls` is `true`, and priced `a2aplex` agent invocations when `include_agent_calls` is `true` |
 
-Token budgets do not count tool or agent calls. Cost budgets do not count agent calls, and count tool calls only when they opt in with `include_tool_calls`. A model request on a binding that maps no token meter (a `request-count` binding) cannot be metered in tokens: it is refused with `403 QUOTA_BUDGET_UNSUPPORTED_OPERATION` rather than counted as zero.
+Token budgets do not count tool or agent calls. Cost budgets count tool calls only when they opt in with `include_tool_calls`, and count agent calls only when they opt in with `include_agent_calls`. A model request on a binding that maps no token meter (a `request-count` binding) cannot be metered in tokens: it is refused with `403 QUOTA_BUDGET_UNSUPPORTED_OPERATION` rather than counted as zero.
 
 Token meters are disjoint, so their sum is not a provider's "total tokens" figure. It includes cache reads and writes if the binding maps them. The reservation at admission is the sum of each meter's trusted exposure bound; each input subset reserves the whole attested input ceiling, so a token or cost budget can reserve several times what a request finally uses. See [model metering profiles](model-metering-profiles.md).
 
@@ -125,14 +130,13 @@ A priced call and an unpriced call admitted under `allow_and_flag` share the bud
 
 | `window.kind` | Fields | Meaning |
 | --- | --- | --- |
-| `calendar` | `unit`: `day`, `week` or `month`; `time_zone`: an IANA zone (required) | Resets at local midnight in that zone: every day, every Monday, or the first of the month. |
-| `tumbling` | `hours`: 1 to 744 | Consecutive windows of that length, aligned to 2024-01-01T00:00Z. |
+| `calendar` | `unit`: `hour`, `day`, `week` or `month`; `time_zone`: an IANA zone (required); optional `reset_hour` (`0` to `23` for `day`, `week`, `month`), `weekday` (`monday`..`sunday` for `week`), `day_of_month` (`1` to `28` for `month`) | Resets at the configured local boundary in `time_zone` (top of every hour for `hour`; `reset_hour` — default `0` — every day, on `weekday` — default `monday` — or on `day_of_month` — default `1`). |
+| `tumbling` | `hours`: `1` to `744`, or `minutes`: `1` to `44640` | Consecutive fixed windows of that duration, aligned to 2024-01-01T00:00Z. |
+| `rolling` | `hours`: `1` to `744`, or `minutes`: `1` to `44640` | Sliding window enforced across up to 32 aligned whole-second sub-buckets (for example 30 ten-minute sub-buckets for a `5h` window). Admission sums `consumed`, `reserved` and `rolling_debt` across the active sub-buckets, and returns `Retry-After` until the earliest bucket expiry that restores enough capacity (when multiple budgets or windows are exhausted, `Retry-After` reflects the longest wait). |
 
-**Rolling windows are not supported.** QuotaPlex rejects them: a rolling total needs per-event expiry history that its counters do not keep, and the code refuses them rather than approximate. A `tumbling` window is not a rolling one: a spender can use a full allowance just before a boundary and another just after it.
+A calendar window is refused for a zone where the configured local reset instant does not exist or is ambiguous on a boundary date; QuotaPlex does not guess an offset. Windows are half-open: a request is counted in the window (or rolling sub-bucket) in which it was admitted and settles there even if it finishes after the boundary.
 
-A calendar window is refused for a zone where local midnight does not exist or is ambiguous on a boundary date; QuotaPlex does not guess an offset. Windows are half-open: a request is counted in the window in which it was admitted and settles there even if it finishes after the boundary.
-
-Editing a budget's amount, name, parent, members or thresholds keeps its counter. Editing its unit, currency or window starts a new counter; the old one stays in the store until it expires and is no longer read.
+Editing a budget's amount, name, parent, members or thresholds keeps its counter. Editing its unit, currency, partition or window starts a new counter; the old one stays in the store until it expires and is no longer read.
 
 ## Reservation, settlement and the overshoot bound
 
@@ -154,11 +158,11 @@ The bound is conservative in the other direction: because reservations are worst
 
 When settled consumption reaches a configured threshold, QuotaPlex records a threshold event in the budget's counter for that window. The list is bounded by the threshold set (at most 8), resets with the window, and is read through the status route. There are **no outbound notifications**: no webhook, email or chat message is sent. A reader has to poll `status`.
 
-`GET /api/v1/budgets/{id}/status` returns the current window's counters.
+`GET /api/v1/budgets/{id}/status` returns the current window's counters (and `windows[]` per-window status entries when `windows[]` is configured). For partitioned budgets (`partition: per_principal` or `per_actor`), a direct member's call reads their own partition counter, while operators may inspect a specific partition with `?scope_key=<key>` (non-operators supplying `?scope_key=` receive `403 FORBIDDEN`).
 
 | Field | Who sees it |
 | --- | --- |
-| `limit`, `spent`, `reserved`, `remaining`, `window`, `over_limit`, `include_tool_calls` (set when the cost budget counts tool calls) | direct members and operators |
+| `limit`, `spent`, `reserved`, `remaining`, `window`, `windows`, `partition`, `over_limit`, `include_tool_calls` (when the cost budget counts tool calls), `include_agent_calls` (when the cost budget counts agent calls) | direct members and operators |
 | `unknown_cost_requests`, `on_unknown_cost` (cost budgets), `thresholds`, `threshold_events`, `children` (each child's own counters), `notes` | operators |
 | `top_spenders` (principals by ledger usage in the window) | admins |
 
@@ -245,11 +249,9 @@ Both modes use in-memory counters. The tariffs are fixtures for exercising admis
 ## Not implemented, and not validated
 
 * **Notifications.** Threshold events are recorded and readable; nothing is sent.
-* **Rolling windows.** Refused. Use calendar or tumbling windows.
 * **Cross-currency roll-up** and currency conversion. A tree's cost budgets share one currency.
 * **Forecasting** and burn-rate projection.
-* **Agent cost, and tool tokens.** Cost and token budgets never count agent calls; token budgets never count tool calls. Cost budgets count tool calls only with `include_tool_calls`.
+* **Agent-internal work, and tool/agent tokens.** Token budgets never count tool or agent calls. Cost budgets count tool calls only with `include_tool_calls` and managed `a2aplex` agent invocations only with `include_agent_calls` (priced per invocation by the policy's price book; opaque internal model or tool work inside a remote agent is not observed).
 * **Tool-internal work.** Managed tool-usage bindings meter response bytes and elapsed milliseconds. Internal provider work such as rows scanned requires a separate trusted meter.
 * **Budgets without QuotaPlex.** Direct provider, Envoy and other paths that bypass managed dispatch are not metered, as for all of QuotaPlex.
-* **Per-principal counters inside a budget.** A budget has one shared counter. "Top spenders" come from the usage ledger, which is a separate record.
-* **Live validation.** Budgets are exercised with the in-memory store, mock upstreams and placeholder prices. Counters against managed Firestore (only the emulator was exercised, see above), real provider usage and live billing have not been compared with budgets. Mixed model and tool spend is exercised end to end against local mocks and fixed tariffs. The tool-usage integration tests also exercise priced response bytes.
+* **Live validation.** Budgets (including multi-window `windows[]`, aligned `rolling` windows of up to 32 sub-buckets, `partition` counters, and `override_group` precedence) are exercised with the in-memory store, mock upstreams and placeholder prices. Counters against managed Firestore (only the emulator was exercised, see above), real provider usage and live billing have not been compared with budgets. Mixed model, tool and agent spend is exercised end to end against local mocks and fixed tariffs. The tool-usage integration tests also exercise priced response bytes.

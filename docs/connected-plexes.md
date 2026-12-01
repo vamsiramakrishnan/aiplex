@@ -61,12 +61,26 @@ Set `AIPLEX_CONNECTIONS_FILE` to an operator-owned configuration file:
 }
 ```
 
-Credential adapters are Google ADC (including configured WIF external accounts),
-AWS default SDK chain/SigV4, Azure DefaultAzureCredential with Foundry scope, and
-explicit host bearer environment references. Each identity separately restricts
-its credential destination origins; the global egress allowlist is not itself
-permission to attach a credential. Credential caches are tenant/profile scoped,
-use host-lifetime bounded transports, and reuse upstream HTTP connections.
+Credential adapters are Google ADC (`gcp-adc`), Google WIF RFC 8693 STS token
+exchange with optional service-account impersonation (`gcp-wif-sts`), Google
+service-account impersonation (`gcp-sa-impersonation`), AWS default SDK
+chain/SigV4 (`aws-default`), AWS STS web-identity federation (`aws-sts-web-identity`),
+Azure DefaultAzureCredential (`azure-default`), Azure Entra WIF assertion
+exchange (`azure-wif`), and explicit host bearer environment references
+(`bearer-env`). Per-caller STS adapters (`subject_token_source: "inbound_jwt"`)
+receive the caller's verified bearer token only after inbound verification, key
+their bounded in-memory caches (`<= 1024` entries) by tenant, identity profile,
+canonical principal ID and `sha256(subject_token)`, and clamp cached lifetime
+to `min(upstream_exp, caller_exp)`. Inbound opaque or federated STS tokens can
+also be verified via RFC 7662 introspection (`introspect_url` +
+`introspect_client_auth_env` on an identity source). Native cloud agent
+connections (`pkg/cloudagents`) include `google-gemini-enterprise` on Discovery
+Engine resources (`assist`, `stream-assist`, `search`, `answer`, `converse`,
+with optional `billing_project` sent as `X-Goog-User-Project`). Each identity
+separately restricts its credential destination origins; the global egress
+allowlist is not itself permission to attach a credential. Credential caches
+are tenant/profile scoped, use host-lifetime bounded transports, and reuse
+upstream HTTP connections.
 
 All metadata/inference transports verify TLS, reject redirects, validate and pin
 DNS at dial time, and prohibit cloud metadata addresses. Explicit corporate

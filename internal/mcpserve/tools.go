@@ -139,16 +139,17 @@ var tools = []tool{
 		description: "Show spend, reserved balance, remaining allowance, window, thresholds, and top spenders for one tenant budget (available to direct members and operators).",
 		schema: objectSchema([]string{"budget_id"}, map[string]any{
 			"budget_id": str("Budget ID."),
+			"scope_key": str("Optional partition scope key (for example principal:<id> or actor:<id>; operators only)."),
 		}),
 		run: func(ctx context.Context, s *Server, args json.RawMessage) (any, error) {
-			var a struct{ BudgetID string }
-			if err := decodeArgsNamed(args, map[string]*string{"budget_id": &a.BudgetID}); err != nil {
+			var a struct{ BudgetID, ScopeKey string }
+			if err := decodeArgsNamed(args, map[string]*string{"budget_id": &a.BudgetID, "scope_key": &a.ScopeKey}); err != nil {
 				return nil, err
 			}
 			if a.BudgetID == "" {
 				return nil, fmt.Errorf("budget_id is required")
 			}
-			return s.Client.GetBudgetStatus(ctx, a.BudgetID)
+			return s.Client.BudgetStatusWithScope(ctx, a.BudgetID, a.ScopeKey)
 		},
 	},
 	{

@@ -304,3 +304,97 @@ func TestRealtimeTokenCountersRequireConsistentBreakdown(t *testing.T) {
 		}
 	}
 }
+
+func TestResponsesWebSocketMultiTurnNonCumulativeUsage(t *testing.T) {
+	turn := 0
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		for {
+			if _, _, err := conn.ReadMessage(); err != nil {
+				return
+			}
+			turn++
+			if turn == 1 {
+				_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.created","response":{"id":"resp_1","status":"in_progress"}}`))
+				_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.completed","response":{"id":"resp_1","model":"fixture-model-b","status":"completed","usage":{"input_tokens":100,"input_tokens_details":{"cached_tokens":0},"output_tokens":50,"output_tokens_details":{"reasoning_tokens":0},"total_tokens":150}}}`))
+			} else {
+				_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.created","response":{"id":"resp_2","status":"in_progress"}}`))
+				_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.completed","response":{"id":"resp_2","model":"fixture-model-b","status":"completed","usage":{"input_tokens":40,"input_tokens_details":{"cached_tokens":0},"output_tokens":10,"output_tokens_details":{"reasoning_tokens":0},"total_tokens":50}}}`))
+			}
+		}
+	}))
+	defer upstream.Close()
+
+	s := callResponsesWS.surface(upstream.URL)
+	s.WebSocket = &WebSocketSessions{Metering: SessionMeteringToken}
+	opts := options(t, upstream.URL, newOwnership())
+	opts.TokenSource, opts.Credential = nil, NoCredential()
+	var leases []*collectingLease
+	var mu sync.Mutex
+	opts.Execution = ExecutionPreparerFunc(func(context.Context, ExecutionRequest) (execution.Lease, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		l := &collectingLease{}
+		leases = append(leases, l)
+		return l, nil
+	})
+	g, err := NewGateway(s, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	finished := make(chan struct{})
+	gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(finished)
+		g.ServeHTTP(w, r)
+	}))
+	defer gw.Close()
+
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(gw.URL, "http")+callResponsesWS.path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	for _, f := range []string{
+		`{"type":"response.create","model":"fixture-model-b","input":"t1","max_output_tokens":64,"store":false}`,
+		`{"type":"response.create","model":"fixture-model-b","input":"t2","max_output_tokens":64,"store":false}`,
+	} {
+		if err := conn.WriteMessage(websocket.TextMessage, []byte(f)); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			_, payload, err := conn.ReadMessage()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(payload), `"response.completed"`) {
+				break
+			}
+		}
+	}
+	_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second))
+	conn.Close()
+	<-finished
+
+	if len(leases) != 2 {
+		t.Fatalf("expected 2 per-turn leases, got %d", len(leases))
+	}
+	var acc usageledger.Accumulator
+	for i, l := range leases {
+		obs := l.terminalObservations()
+		if len(obs) != 1 {
+			t.Fatalf("turn %d: expected 1 terminal observation, got %+v", i+1, obs)
+		}
+		if !obs[0].Cumulative {
+			t.Fatalf("turn %d: per-lease terminal observation must be cumulative within its lease, got %+v", i+1, obs[0])
+		}
+		acc.Observe(obs[0].Counters, false)
+	}
+	got := acc.Snapshot()
+	if got["input_tokens"] != 140 || got["output_tokens"] != 60 || got["total_tokens"] != 200 {
+		t.Fatalf("multi-turn ledger accumulator did not sum turns: got=%+v", got)
+	}
+}

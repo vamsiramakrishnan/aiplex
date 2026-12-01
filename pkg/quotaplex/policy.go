@@ -712,8 +712,16 @@ func (c *CompiledPolicy) Resolve(demand Demand, now time.Time) (Plan, error) {
 			}
 		}
 		lineage := policyLineage(policy.ID, "budget", rule.ID)
-		key := policyKey(lineage, scope, window.Start.UTC().Format(time.RFC3339Nano), window.End.UTC().Format(time.RFC3339Nano))
-		plan.Budgets = append(plan.Budgets, BudgetLimit{Key: key, LineageKey: lineage, Shape: c.lineages[lineage], RuleID: rule.ID, MeterID: rule.MeterID, Window: window, Limit: limit, Demand: quantity})
+		var key string
+		var rollingPeriod *Period
+		if rule.Period.Kind == "rolling" {
+			key = policyKey(lineage, scope, "rolling")
+			p := rule.Period
+			rollingPeriod = &p
+		} else {
+			key = policyKey(lineage, scope, window.Start.UTC().Format(time.RFC3339Nano), window.End.UTC().Format(time.RFC3339Nano))
+		}
+		plan.Budgets = append(plan.Budgets, BudgetLimit{Key: key, LineageKey: lineage, Shape: c.lineages[lineage], RuleID: rule.ID, MeterID: rule.MeterID, Window: window, Period: rollingPeriod, Limit: limit, Demand: quantity})
 	}
 	if err := c.resolveDraws(demand, &plan, selected, now); err != nil {
 		return Plan{}, err

@@ -75,6 +75,11 @@ type attemptRecord struct {
 	ProviderResource string        `json:"provider_resource,omitempty"`
 }
 
+type rollingBucket struct {
+	Start    time.Time `json:"start"`
+	Consumed int64     `json:"consumed"`
+}
+
 // These records deliberately retain quantities separately: an actual overrun
 // can make available capacity negative without erasing consumed work.
 type budgetRecord struct {
@@ -92,8 +97,14 @@ type budgetRecord struct {
 	// UnknownCost counts requests admitted under on_unknown_cost
 	// allow_and_flag whose cost could not be computed. Crossed records the
 	// alert thresholds consumption has reached in this window.
-	UnknownCost int64            `json:"unknown_cost,omitempty"`
-	Crossed     []ThresholdCross `json:"crossed,omitempty"`
+	UnknownCost        int64            `json:"unknown_cost,omitempty"`
+	Crossed            []ThresholdCross `json:"crossed,omitempty"`
+	PeriodKind         string           `json:"period_kind,omitempty"`
+	RollingDuration    time.Duration    `json:"rolling_duration,omitempty"`
+	RollingGranularity time.Duration    `json:"rolling_granularity,omitempty"`
+	Rolling            []rollingBucket  `json:"rolling,omitempty"`
+	RollingDebt        int64            `json:"rolling_debt,omitempty"`
+	RollingDebtUntil   time.Time        `json:"rolling_debt_until,omitzero"`
 }
 
 type rateRecord struct {
@@ -350,10 +361,18 @@ func (e *Engine) Admit(ctx context.Context, demand Demand) (Decision, error) {
 		rates := make(map[string]rateRecord, len(plan.Rates))
 		concurrency := make(map[string]concurrencyRecord, len(plan.Concurrency))
 		changes := make([]budgetMutation, 0, len(plan.Budgets))
+		exhausted := false
+		worstBudgetID := ""
+		var worstRetry time.Duration
 		for _, limit := range plan.Budgets {
 			state, err := loadBudget(tx, limit)
 			if err != nil {
 				return err
+			}
+			if limit.isRolling() {
+				if err := pruneRolling(&state, limit, now); err != nil {
+					return err
+				}
 			}
 			if state.Credited > 0 {
 				if err := checkBudgetLoanExpiry(tx, limit, now); err != nil {
@@ -378,7 +397,18 @@ func (e *Engine) Admit(ctx context.Context, demand Demand) (Decision, error) {
 				return err
 			}
 			if available < limit.Demand {
-				return persistDenialFor("budget_exhausted", limit.BudgetID, positiveDuration(limit.Window.End.Sub(now)))
+				var retry time.Duration
+				if limit.isRolling() {
+					retry = rollingRetryAfter(state, limit, available, now)
+				} else {
+					retry = positiveDuration(limit.Window.End.Sub(now))
+				}
+				if !exhausted || retry > worstRetry {
+					exhausted = true
+					worstBudgetID = limit.BudgetID
+					worstRetry = retry
+				}
+				continue
 			}
 			state.Held, err = checkedAdd(state.Held, limit.Demand)
 			if err != nil {
@@ -388,6 +418,9 @@ func (e *Engine) Admit(ctx context.Context, demand Demand) (Decision, error) {
 			state.LimitPolicy = plan.Policy
 			budgets[limit.Key] = state
 			changes = append(changes, budgetMutation{Key: limit.Key, MeterID: limit.MeterID, Held: limit.Demand})
+		}
+		if exhausted {
+			return persistDenialFor("budget_exhausted", worstBudgetID, worstRetry)
 		}
 		for _, limit := range plan.Rates {
 			state, retry, allowed, err := nextRate(tx, limit, now)
@@ -457,10 +490,120 @@ func positiveDuration(duration time.Duration) time.Duration {
 	return duration
 }
 
+func alignedBucketStart(now time.Time, dur, gran time.Duration) (time.Time, error) {
+	_, end, err := rollingWindow(Period{Kind: "rolling", Duration: dur, Granularity: gran}, now)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return end.Add(-gran).UTC(), nil
+}
+
+func pruneRolling(state *budgetRecord, limit BudgetLimit, now time.Time) error {
+	if !limit.isRolling() {
+		return fmt.Errorf("rolling period required")
+	}
+	period := *limit.Period
+	gran, _, err := rollingGranularity(period)
+	if err != nil {
+		return err
+	}
+	currentWindow, err := period.Resolve(now)
+	if err != nil {
+		return err
+	}
+	if state.PeriodKind != "" && state.PeriodKind != "rolling" {
+		return fmt.Errorf("budget state period kind mismatch: %w", ErrConflict)
+	}
+	if state.RollingDuration != 0 && (state.RollingDuration != period.Duration || state.RollingGranularity != gran) {
+		return fmt.Errorf("rolling budget configuration mismatch: %w", ErrConflict)
+	}
+	state.PeriodKind = "rolling"
+	state.RollingDuration = period.Duration
+	state.RollingGranularity = gran
+	if len(state.Rolling) > 0 {
+		kept := state.Rolling[:0]
+		for _, b := range state.Rolling {
+			if !b.Start.Before(currentWindow.Start) {
+				kept = append(kept, b)
+			}
+		}
+		state.Rolling = kept
+	}
+	if state.RollingDebt > 0 && !state.RollingDebtUntil.IsZero() && !now.Before(state.RollingDebtUntil) {
+		state.RollingDebt = 0
+		state.RollingDebtUntil = time.Time{}
+	}
+	var sum int64
+	for _, b := range state.Rolling {
+		sum, err = checkedAdd(sum, b.Consumed)
+		if err != nil {
+			return err
+		}
+	}
+	sum, err = checkedAdd(sum, state.RollingDebt)
+	if err != nil {
+		return err
+	}
+	state.Consumed = sum
+	state.Window = currentWindow
+	return nil
+}
+
+func rollingRetryAfter(state budgetRecord, limit BudgetLimit, available int64, now time.Time) time.Duration {
+	if !limit.isRolling() {
+		return 0
+	}
+	period := *limit.Period
+	deficit := new(big.Int).Sub(big.NewInt(limit.Demand), big.NewInt(available))
+	if deficit.Sign() <= 0 {
+		return 0
+	}
+	type releaseEvent struct {
+		at     time.Time
+		amount int64
+	}
+	events := make([]releaseEvent, 0, len(state.Rolling)+1)
+	for _, b := range state.Rolling {
+		if b.Consumed > 0 {
+			events = append(events, releaseEvent{at: b.Start.Add(period.Duration), amount: b.Consumed})
+		}
+	}
+	if state.RollingDebt > 0 && !state.RollingDebtUntil.IsZero() {
+		events = append(events, releaseEvent{at: state.RollingDebtUntil, amount: state.RollingDebt})
+	}
+	sort.Slice(events, func(i, j int) bool { return events[i].at.Before(events[j].at) })
+	freed := new(big.Int)
+	for _, ev := range events {
+		freed.Add(freed, big.NewInt(ev.amount))
+		if freed.Cmp(deficit) >= 0 {
+			wait := positiveDuration(ev.at.Sub(now))
+			if wait < time.Millisecond {
+				return time.Millisecond
+			}
+			return wait
+		}
+	}
+	if period.Duration < time.Millisecond {
+		return time.Millisecond
+	}
+	return period.Duration
+}
+
 func loadBudget(tx Tx, limit BudgetLimit) (budgetRecord, error) {
 	var state budgetRecord
 	if err := tx.Get(budgetKind, limit.Key, &state); errors.Is(err, ErrNotFound) {
-		return budgetRecord{Key: limit.Key, RuleID: limit.RuleID, MeterID: limit.MeterID, Window: limit.Window, Shape: limit.Shape, Limit: limit.Limit}, nil
+		rec := budgetRecord{Key: limit.Key, RuleID: limit.RuleID, MeterID: limit.MeterID, Window: limit.Window, Shape: limit.Shape, Limit: limit.Limit}
+		if limit.isRolling() {
+			period := *limit.Period
+			gran, _, err := rollingGranularity(period)
+			if err != nil {
+				return budgetRecord{}, err
+			}
+			rec.PeriodKind = "rolling"
+			rec.RollingDuration = period.Duration
+			rec.RollingGranularity = gran
+		}
+		return rec, nil
 	} else if err != nil {
 		return budgetRecord{}, err
 	}
@@ -479,7 +622,18 @@ func loadBudget(tx Tx, limit BudgetLimit) (budgetRecord, error) {
 			state.MeterID = limit.MeterID
 		}
 	}
-	if state.Key != limit.Key || state.Shape != limit.Shape || !sameMeter || !state.Window.Start.Equal(limit.Window.Start) || !state.Window.End.Equal(limit.Window.End) || state.Held < 0 || state.Consumed < 0 || state.Credited < 0 || state.Debited < 0 {
+	windowMatches := state.Window.Start.Equal(limit.Window.Start) && state.Window.End.Equal(limit.Window.End)
+	if limit.isRolling() {
+		period := *limit.Period
+		gran, _, err := rollingGranularity(period)
+		if err != nil {
+			return budgetRecord{}, err
+		}
+		windowMatches = (state.PeriodKind == "rolling" || state.PeriodKind == "") &&
+			(state.RollingDuration == 0 || state.RollingDuration == period.Duration) &&
+			(state.RollingGranularity == 0 || state.RollingGranularity == gran)
+	}
+	if state.Key != limit.Key || state.Shape != limit.Shape || !sameMeter || !windowMatches || state.Held < 0 || state.Consumed < 0 || state.Credited < 0 || state.Debited < 0 {
 		return budgetRecord{}, fmt.Errorf("budget state shape mismatch: %w", ErrConflict)
 	}
 	return state, nil
@@ -586,6 +740,17 @@ func (e *Engine) BudgetBalance(ctx context.Context, tenant, key string) (BudgetB
 	err := e.store.View(ctx, tenant, func(tx Tx) error { return tx.Get(budgetKind, key, &record) })
 	if err != nil {
 		return BudgetBalance{}, err
+	}
+	if record.PeriodKind == "rolling" {
+		for _, rule := range e.policy.policy.Budgets {
+			if rule.Period.Kind == "rolling" && ("budget:"+rule.ID == record.RuleID || rule.ID == record.RuleID) {
+				p := rule.Period
+				if err := pruneRolling(&record, BudgetLimit{Key: record.Key, RuleID: record.RuleID, Period: &p}, e.clock().UTC()); err != nil {
+					return BudgetBalance{}, err
+				}
+				break
+			}
+		}
 	}
 	available, err := budgetAvailable(record, record.Limit)
 	if err != nil {

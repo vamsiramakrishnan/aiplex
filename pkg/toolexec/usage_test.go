@@ -253,7 +253,7 @@ func TestToolUsageCredentialFailureAtSendIsNotSent(t *testing.T) {
 
 func TestToolUsageDurationIsRoundedUpAndClampedToTheBound(t *testing.T) {
 	bound := 5 * time.Second
-	for elapsed, want := range map[time.Duration]int64{time.Nanosecond: 1, time.Millisecond: 1, time.Millisecond + 1: 2, 1500 * time.Microsecond: 2, bound: 5000, bound + 3*time.Millisecond: 5000} {
+	for elapsed, want := range map[time.Duration]int64{-2 * time.Millisecond: 1, -time.Millisecond: 1, 0: 1, time.Nanosecond: 1, time.Millisecond: 1, time.Millisecond + 1: 2, 1500 * time.Microsecond: 2, bound: 5000, bound + 3*time.Millisecond: 5000} {
 		if got := durationMilliseconds(elapsed, bound); got != want {
 			t.Errorf("%v -> %d ms, want %d", elapsed, got, want)
 		}

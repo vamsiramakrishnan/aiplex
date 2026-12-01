@@ -81,5 +81,6 @@ Treat the output as a secret.`,
 			return nil
 		},
 	})
+	cmd.AddCommand(authTokenProxyCmd())
 	return cmd
 }

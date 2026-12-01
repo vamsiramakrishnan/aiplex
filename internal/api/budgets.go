@@ -164,23 +164,29 @@ func (h *ConnectedHandler) checkBudgetMetering(tenant string, b budgets.Budget) 
 		return nil
 	}
 	meters := engine.PolicyMeters()
-	if b.Limit.Unit == budgets.UnitCost {
-		scale, found, err := moneyScale(meters, b.Limit.Currency)
+	probeScope := ""
+	if b.IsPartitioned() {
+		probeScope = "probe"
+	}
+	unit := b.EffectiveUnit()
+	if unit == budgets.UnitCost {
+		currency := b.EffectiveCurrency()
+		scale, found, err := moneyScale(meters, currency)
 		if err != nil {
 			return withField("limit/currency", err)
 		}
 		if !found {
-			return withField("limit/currency", fmt.Errorf("the quota policy has no money meter in %s, so a %s cost budget cannot be enforced", b.Limit.Currency, b.Limit.Currency))
+			return withField("limit/currency", fmt.Errorf("the quota policy has no money meter in %s, so a %s cost budget cannot be enforced", currency, currency))
 		}
-		if _, err = b.Draw(scale); err != nil {
+		if _, err = b.Draws(scale, probeScope); err != nil {
 			return err
 		}
 		return nil
 	}
-	unit := b.Limit.Unit
 	for _, m := range meters {
 		if m.Unit == unit {
-			return nil
+			_, err := b.Draws(0, probeScope)
+			return err
 		}
 	}
 	return withField("limit/unit", fmt.Errorf("the quota policy has no %s meter, so this budget cannot be enforced", unit))
@@ -333,24 +339,41 @@ type BudgetChild struct {
 	Remaining   string `json:"remaining"`
 }
 
+// BudgetWindowStatus reports one window's counters within a multi-window budget.
+type BudgetWindowStatus struct {
+	ID        string       `json:"id"`
+	Limit     string       `json:"limit"`
+	Spent     string       `json:"spent"`
+	Reserved  string       `json:"reserved"`
+	Remaining string       `json:"remaining"`
+	OverLimit bool         `json:"over_limit,omitempty"`
+	Window    BudgetWindow `json:"window"`
+}
+
 // BudgetStatus is the read model of a budget's counters. Members see the
 // top block only (spent, reserved, remaining); operators see all of it.
 type BudgetStatus struct {
-	ID          string       `json:"id"`
-	DisplayName string       `json:"display_name,omitempty"`
-	Parent      string       `json:"parent,omitempty"`
-	Unit        string       `json:"unit"`
-	Currency    string       `json:"currency,omitempty"`
-	Limit       string       `json:"limit"`
-	Spent       string       `json:"spent"`
-	Reserved    string       `json:"reserved"`
-	Remaining   string       `json:"remaining"`
-	OverLimit   bool         `json:"over_limit,omitempty"`
-	Window      BudgetWindow `json:"window"`
+	ID          string               `json:"id"`
+	DisplayName string               `json:"display_name,omitempty"`
+	Parent      string               `json:"parent,omitempty"`
+	Unit        string               `json:"unit"`
+	Currency    string               `json:"currency,omitempty"`
+	Limit       string               `json:"limit"`
+	Spent       string               `json:"spent"`
+	Reserved    string               `json:"reserved"`
+	Remaining   string               `json:"remaining"`
+	OverLimit   bool                 `json:"over_limit,omitempty"`
+	Window      BudgetWindow         `json:"window"`
+	Windows     []BudgetWindowStatus `json:"windows,omitempty"`
+	Partition   string               `json:"partition,omitempty"`
+	ScopeKey    string               `json:"scope_key,omitempty"`
 	// IncludeToolCalls is set on a cost budget that also counts tool calls,
 	// so spent and reserved include them.
-	IncludeToolCalls bool `json:"include_tool_calls,omitempty"`
+	IncludeToolCalls  bool `json:"include_tool_calls,omitempty"`
+	IncludeAgentCalls bool `json:"include_agent_calls,omitempty"`
 	// The fields below are operator-only.
+	OverrideGroup       string                 `json:"override_group,omitempty"`
+	Precedence          int                    `json:"precedence,omitempty"`
 	UnknownCostRequests *int64                 `json:"unknown_cost_requests,omitempty"`
 	OnUnknownCost       string                 `json:"on_unknown_cost,omitempty"`
 	Thresholds          []int                  `json:"thresholds,omitempty"`
@@ -360,29 +383,48 @@ type BudgetStatus struct {
 	Notes               []string               `json:"notes,omitempty"`
 }
 
-// budgetCounters reads one budget's counters in the current window.
+// budgetCounters reads one shared budget's primary window counters in the current window.
 func (h *ConnectedHandler) budgetCounters(ctx context.Context, tenant string, b budgets.Budget, now time.Time) (quotaplex.DrawBalance, uint8, error) {
+	return h.budgetCountersForScope(ctx, tenant, b, "", now)
+}
+
+func (h *ConnectedHandler) budgetCountersForScope(ctx context.Context, tenant string, b budgets.Budget, scopeKey string, now time.Time) (quotaplex.DrawBalance, uint8, error) {
+	bals, scale, err := h.budgetAllWindowCounters(ctx, tenant, b, scopeKey, now)
+	if err != nil {
+		return quotaplex.DrawBalance{}, 0, err
+	}
+	return bals[0], scale, nil
+}
+
+func (h *ConnectedHandler) budgetAllWindowCounters(ctx context.Context, tenant string, b budgets.Budget, scopeKey string, now time.Time) ([]quotaplex.DrawBalance, uint8, error) {
 	engine := h.budgetEngine(tenant)
 	if engine == nil {
-		return quotaplex.DrawBalance{}, 0, errors.New("QuotaPlex is not enabled")
+		return nil, 0, errors.New("QuotaPlex is not enabled")
 	}
 	scale, err := budgetDrawScale(b, engine.PolicyMeters())
 	if err != nil {
-		return quotaplex.DrawBalance{}, 0, err
+		return nil, 0, err
 	}
-	draw, err := b.Draw(scale)
+	draws, err := b.Draws(scale, scopeKey)
 	if err != nil {
-		return quotaplex.DrawBalance{}, 0, err
+		return nil, 0, err
 	}
-	bal, err := engine.DrawBalance(ctx, tenant, draw, now)
-	return bal, scale, err
+	bals := make([]quotaplex.DrawBalance, 0, len(draws))
+	for _, d := range draws {
+		bal, err := engine.DrawBalance(ctx, tenant, d, now)
+		if err != nil {
+			return nil, 0, err
+		}
+		bals = append(bals, bal)
+	}
+	return bals, scale, nil
 }
 
 func budgetAmount(b budgets.Budget, v int64, scale uint8) string {
 	if v < 0 {
 		v = 0
 	}
-	if b.Limit.Unit != budgets.UnitCost {
+	if b.EffectiveUnit() != budgets.UnitCost {
 		scale = 0
 	}
 	return budgets.FormatAmount(v, scale)
@@ -397,44 +439,113 @@ func (h *ConnectedHandler) now() time.Time {
 
 // budgetStatus builds the status of one budget. full adds the operator-only
 // blocks; spenders adds the ledger-derived top spenders (admin only).
-func (h *ConnectedHandler) budgetStatus(ctx context.Context, tenant string, tree *budgets.Tree, b budgets.Budget, full, spenders bool) (BudgetStatus, error) {
+func (h *ConnectedHandler) budgetStatus(ctx context.Context, tenant string, tree *budgets.Tree, b budgets.Budget, scopeKey string, full, spenders bool) (BudgetStatus, error) {
 	now := h.now()
-	bal, scale, err := h.budgetCounters(ctx, tenant, b, now)
+	bals, scale, err := h.budgetAllWindowCounters(ctx, tenant, b, scopeKey, now)
 	if err != nil {
 		return BudgetStatus{}, err
 	}
-	st := BudgetStatus{ID: b.ID, DisplayName: b.DisplayName, Parent: b.Parent, Unit: b.Limit.Unit, Currency: b.Limit.Currency, Window: BudgetWindow{Start: bal.Window.Start, End: bal.Window.End}, IncludeToolCalls: b.IncludeToolCalls}
+	bal := bals[0]
+	unit := b.EffectiveUnit()
+	currency := b.EffectiveCurrency()
+	st := BudgetStatus{
+		ID:                b.ID,
+		DisplayName:       b.DisplayName,
+		Parent:            b.Parent,
+		Unit:              unit,
+		Currency:          currency,
+		Window:            BudgetWindow{Start: bal.Window.Start, End: bal.Window.End},
+		Partition:         b.Partition,
+		ScopeKey:          scopeKey,
+		IncludeToolCalls:  b.IncludeToolCalls,
+		IncludeAgentCalls: b.IncludeAgentCalls,
+	}
 	st.Limit = budgetAmount(b, bal.Limit, scale)
 	st.Spent = budgetAmount(b, bal.Consumed, scale)
 	st.Reserved = budgetAmount(b, bal.Held, scale)
 	st.Remaining = budgetAmount(b, bal.Available, scale)
 	st.OverLimit = bal.Available < 0
+	if len(b.Windows) > 0 {
+		st.Windows = make([]BudgetWindowStatus, 0, len(bals))
+		for i, wb := range bals {
+			if wb.Available < 0 {
+				st.OverLimit = true
+			}
+			st.Windows = append(st.Windows, BudgetWindowStatus{
+				ID:        b.Windows[i].ID,
+				Limit:     budgetAmount(b, wb.Limit, scale),
+				Spent:     budgetAmount(b, wb.Consumed, scale),
+				Reserved:  budgetAmount(b, wb.Held, scale),
+				Remaining: budgetAmount(b, wb.Available, scale),
+				OverLimit: wb.Available < 0,
+				Window:    BudgetWindow{Start: wb.Window.Start, End: wb.Window.End},
+			})
+		}
+	}
 	if !full {
 		return st, nil
 	}
+	st.OverrideGroup = b.OverrideGroup
+	st.Precedence = b.Precedence
 	unknown := bal.UnknownCost
-	if b.Limit.Unit == budgets.UnitCost {
+	spendersWin := bal.Window
+	for _, wb := range bals[1:] {
+		if wb.UnknownCost > unknown {
+			unknown = wb.UnknownCost
+		}
+		if wb.Window.Start.Before(spendersWin.Start) {
+			spendersWin.Start = wb.Window.Start
+		}
+		if wb.Window.End.After(spendersWin.End) {
+			spendersWin.End = wb.Window.End
+		}
+	}
+	if unit == budgets.UnitCost {
 		st.UnknownCostRequests = &unknown
 		st.OnUnknownCost = b.EffectiveOnUnknownCost()
 	}
 	st.Thresholds = b.EffectiveThresholds()
-	for _, c := range bal.Crossed {
-		st.ThresholdEvents = append(st.ThresholdEvents, BudgetThresholdEvent{Percent: c.Percent, At: c.At, Consumed: budgetAmount(b, c.Consumed, scale)})
+	type crossedKey struct {
+		percent int
+		at      time.Time
+		amount  string
 	}
+	seenCrossed := map[crossedKey]bool{}
+	for _, wb := range bals {
+		for _, c := range wb.Crossed {
+			amt := budgetAmount(b, c.Consumed, scale)
+			k := crossedKey{percent: c.Percent, at: c.At, amount: amt}
+			if seenCrossed[k] {
+				continue
+			}
+			seenCrossed[k] = true
+			st.ThresholdEvents = append(st.ThresholdEvents, BudgetThresholdEvent{Percent: c.Percent, At: c.At, Consumed: amt})
+		}
+	}
+	sort.Slice(st.ThresholdEvents, func(i, j int) bool {
+		if !st.ThresholdEvents[i].At.Equal(st.ThresholdEvents[j].At) {
+			return st.ThresholdEvents[i].At.Before(st.ThresholdEvents[j].At)
+		}
+		return st.ThresholdEvents[i].Percent < st.ThresholdEvents[j].Percent
+	})
 	for _, childID := range tree.Children(b.ID) {
 		child, _ := tree.Get(childID)
+		if child.IsPartitioned() {
+			st.Notes = append(st.Notes, fmt.Sprintf("child %q is partitioned (%s); query its status with ?scope_key=", childID, child.EffectivePartition()))
+			continue
+		}
 		cb, cs, cerr := h.budgetCounters(ctx, tenant, child, now)
 		if cerr != nil {
 			st.Notes = append(st.Notes, fmt.Sprintf("child %q counters are unavailable", childID))
 			continue
 		}
-		st.Children = append(st.Children, BudgetChild{ID: child.ID, DisplayName: child.DisplayName, Unit: child.Limit.Unit, Currency: child.Limit.Currency, Limit: budgetAmount(child, cb.Limit, cs), Spent: budgetAmount(child, cb.Consumed, cs), Reserved: budgetAmount(child, cb.Held, cs), Remaining: budgetAmount(child, cb.Available, cs)})
+		st.Children = append(st.Children, BudgetChild{ID: child.ID, DisplayName: child.DisplayName, Unit: child.EffectiveUnit(), Currency: child.EffectiveCurrency(), Limit: budgetAmount(child, cb.Limit, cs), Spent: budgetAmount(child, cb.Consumed, cs), Reserved: budgetAmount(child, cb.Held, cs), Remaining: budgetAmount(child, cb.Available, cs)})
 	}
 	if b.EffectiveOnUnknownCost() == budgets.OnUnknownCostAllowAndFlag && unknown > 0 {
 		st.Notes = append(st.Notes, fmt.Sprintf("%d request(s) in this window could not be costed and are not in spent", unknown))
 	}
 	if spenders {
-		top, note := h.budgetSpenders(ctx, tenant, b, bal.Window)
+		top, note := h.budgetSpenders(ctx, tenant, b, spendersWin)
 		st.TopSpenders = top
 		if note != "" {
 			st.Notes = append(st.Notes, note)
@@ -466,11 +577,13 @@ func (h *ConnectedHandler) budgetSpenders(ctx context.Context, tenant string, b 
 	if err != nil {
 		return nil, "top spenders are unavailable: the usage ledger could not be read"
 	}
+	unit := b.EffectiveUnit()
+	currency := b.EffectiveCurrency()
 	costRanks := func(g usageledger.SummaryGroup) (*bigRank, *bigRank) {
 		settled := newBigRank("0", 0)
 		secondary := newBigRank("0", 0)
 		for _, c := range g.Cost {
-			if c.Currency != b.Limit.Currency {
+			if c.Currency != currency {
 				continue
 			}
 			val := newBigRank(c.Amount, c.Scale)
@@ -484,7 +597,7 @@ func (h *ConnectedHandler) budgetSpenders(ctx context.Context, tenant string, b 
 		return settled, secondary
 	}
 	rank := func(g usageledger.SummaryGroup) *bigRank {
-		switch b.Limit.Unit {
+		switch unit {
 		case budgets.UnitTokens:
 			return newBigRank(fmt.Sprint(spenderTokenRank(g.Tokens)), 0)
 		}
@@ -492,7 +605,7 @@ func (h *ConnectedHandler) budgetSpenders(ctx context.Context, tenant string, b 
 	}
 	groups := summary.Groups
 	sort.SliceStable(groups, func(i, j int) bool {
-		if b.Limit.Unit == budgets.UnitCost {
+		if unit == budgets.UnitCost {
 			si, ei := costRanks(groups[i])
 			sj, ej := costRanks(groups[j])
 			if c := si.cmp(sj); c != 0 {
@@ -558,6 +671,31 @@ func (h *ConnectedHandler) callerFacts(ctx context.Context, tenant string, ident
 		f := base
 		f.AccessPointID, f.Project = ap.ID, ap.Project
 		out = append(out, f)
+		for _, m := range ap.Models {
+			for _, backend := range m.allBackends() {
+				conn, cerr := h.accessPointSurface(ctx, tenant, backend.SurfaceRef)
+				if cerr != nil {
+					continue
+				}
+				modelID, merr := conn.Surface.ModelID(backend.NativeModel)
+				if merr != nil {
+					continue
+				}
+				fm := f
+				fm.Provider = conn.Surface.ProviderID()
+				fm.Model = modelID
+				out = append(out, fm)
+			}
+		}
+		for _, a := range ap.Agents {
+			conn, cerr := h.accessPointAgentConnection(ctx, tenant, a.ConnectionRef)
+			if cerr != nil {
+				continue
+			}
+			fa := f
+			fa.Provider = string(conn.Provider)
+			out = append(out, fa)
+		}
 	}
 	return out, nil
 }
@@ -571,6 +709,11 @@ func (h *ConnectedHandler) budgetStatusHandler(w http.ResponseWriter, r *http.Re
 	operator := h.isOperator(r)
 	if identity == nil && !operator {
 		Error(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "verified identity required")
+		return
+	}
+	requestedScope := r.URL.Query().Get("scope_key")
+	if requestedScope != "" && !operator {
+		Error(w, r, http.StatusForbidden, "FORBIDDEN", "inspecting another subject's partition requires the admin or deployer role")
 		return
 	}
 	id := idParam(r)
@@ -588,8 +731,9 @@ func (h *ConnectedHandler) budgetStatusHandler(w http.ResponseWriter, r *http.Re
 		Error(w, r, http.StatusNotFound, "NOT_FOUND", "budget not found")
 		return
 	}
+	var facts []budgets.Facts
 	if !operator {
-		facts, err := h.callerFacts(r.Context(), tenant, identity)
+		facts, err = h.callerFacts(r.Context(), tenant, identity)
 		if err != nil {
 			Error(w, r, http.StatusServiceUnavailable, "BUDGETS_UNAVAILABLE", "budgets are unavailable")
 			return
@@ -606,7 +750,38 @@ func (h *ConnectedHandler) budgetStatusHandler(w http.ResponseWriter, r *http.Re
 			return
 		}
 	}
-	st, err := h.budgetStatus(r.Context(), tenant, tree, b, operator, operator && h.isAdmin(r))
+	scopeKey := ""
+	if b.IsPartitioned() {
+		if requestedScope != "" {
+			var nerr error
+			scopeKey, nerr = normalizeBudgetScopeKey(b, requestedScope)
+			if nerr != nil {
+				Error(w, r, http.StatusBadRequest, "INVALID_SPEC", nerr.Error())
+				return
+			}
+		} else if identity != nil {
+			var callerF budgets.Facts
+			callerF.PrincipalID = identity.PrincipalID
+			if identity.ActorID != "" {
+				callerF.AgentIDs = []string{identity.ActorID}
+			} else if !identity.IsWorkforce {
+				callerF.AgentIDs = []string{identity.PrincipalID}
+			}
+			var serr error
+			scopeKey, serr = budgetPartitionScopeKey(b, callerF)
+			if serr != nil {
+				Error(w, r, http.StatusBadRequest, "PARTITION_SCOPE_REQUIRED", serr.Error())
+				return
+			}
+		} else {
+			Error(w, r, http.StatusBadRequest, "PARTITION_SCOPE_REQUIRED", fmt.Sprintf("budget %q is partitioned %s; pass ?scope_key=<subject> to inspect one partition's counters", b.ID, b.EffectivePartition()))
+			return
+		}
+	} else if requestedScope != "" {
+		Error(w, r, http.StatusBadRequest, "INVALID_SPEC", fmt.Sprintf("budget %q is not partitioned", b.ID))
+		return
+	}
+	st, err := h.budgetStatus(r.Context(), tenant, tree, b, scopeKey, operator, operator && h.isAdmin(r))
 	if err != nil {
 		Error(w, r, http.StatusServiceUnavailable, "BUDGET_STATUS_UNAVAILABLE", "budget counters are unavailable")
 		return
@@ -622,10 +797,11 @@ func (h *ConnectedHandler) budgetStatusHandler(w http.ResponseWriter, r *http.Re
 // BudgetPreviewSubject is a hypothetical caller. Nothing in it is verified;
 // the preview says what would happen if a request carried these facts.
 type BudgetPreviewSubject struct {
-	Principal string               `json:"principal,omitempty"`
-	Groups    []quotaplex.GroupRef `json:"groups,omitempty"`
-	Agent     string               `json:"agent,omitempty"`
-	Client    string               `json:"client,omitempty"`
+	Principal   string               `json:"principal,omitempty"`
+	Groups      []quotaplex.GroupRef `json:"groups,omitempty"`
+	ActorGroups []quotaplex.GroupRef `json:"actor_groups,omitempty"`
+	Agent       string               `json:"agent,omitempty"`
+	Client      string               `json:"client,omitempty"`
 }
 
 // BudgetPreviewRequest asks which budgets a request would draw from.
@@ -633,6 +809,8 @@ type BudgetPreviewRequest struct {
 	Subject     BudgetPreviewSubject `json:"subject"`
 	AccessPoint string               `json:"access_point,omitempty"`
 	Plane       string               `json:"plane,omitempty"` // llmplex (default), mcplex or a2aplex
+	Provider    string               `json:"provider,omitempty"`
+	Model       string               `json:"model,omitempty"`
 	// Draft is a budget specification to include as if it were saved. It is
 	// validated like a save; nothing is stored.
 	Draft *budgets.Budget `json:"draft,omitempty"`
@@ -640,19 +818,24 @@ type BudgetPreviewRequest struct {
 
 // BudgetPreviewDraw is one budget the hypothetical request would draw from.
 type BudgetPreviewDraw struct {
-	ID          string         `json:"id"`
-	DisplayName string         `json:"display_name,omitempty"`
-	Parent      string         `json:"parent,omitempty"`
-	Direct      bool           `json:"direct"`
-	Reasons     []string       `json:"reasons,omitempty"`
-	ViaChild    string         `json:"via_child,omitempty"`
-	Unit        string         `json:"unit"`
-	Currency    string         `json:"currency,omitempty"`
-	Limit       string         `json:"limit"`
-	Window      budgets.Window `json:"window"`
-	Draft       bool           `json:"draft,omitempty"`
+	ID            string               `json:"id"`
+	DisplayName   string               `json:"display_name,omitempty"`
+	Parent        string               `json:"parent,omitempty"`
+	Direct        bool                 `json:"direct"`
+	Reasons       []string             `json:"reasons,omitempty"`
+	ViaChild      string               `json:"via_child,omitempty"`
+	Unit          string               `json:"unit"`
+	Currency      string               `json:"currency,omitempty"`
+	Limit         string               `json:"limit"`
+	Window        budgets.Window       `json:"window"`
+	Windows       []budgets.WindowSpec `json:"windows,omitempty"`
+	Partition     string               `json:"partition,omitempty"`
+	OverrideGroup string               `json:"override_group,omitempty"`
+	Precedence    int                  `json:"precedence,omitempty"`
+	Draft         bool                 `json:"draft,omitempty"`
 	// IncludeToolCalls is set on a cost budget that also counts tool calls.
-	IncludeToolCalls bool `json:"include_tool_calls,omitempty"`
+	IncludeToolCalls  bool `json:"include_tool_calls,omitempty"`
+	IncludeAgentCalls bool `json:"include_agent_calls,omitempty"`
 }
 
 // BudgetPreviewSkipped is a matched budget that does not count this plane.
@@ -682,7 +865,26 @@ type BudgetPreview struct {
 
 func previewDraw(m budgets.Match, draft bool) BudgetPreviewDraw {
 	b := m.Budget
-	return BudgetPreviewDraw{ID: b.ID, DisplayName: b.DisplayName, Parent: b.Parent, Direct: m.Direct, Reasons: m.Reasons, ViaChild: m.ViaChild, Unit: b.Limit.Unit, Currency: b.Limit.Currency, Limit: b.Limit.Amount, Window: b.Window, Draft: draft, IncludeToolCalls: b.IncludeToolCalls}
+	ew := b.EffectiveWindows()[0]
+	return BudgetPreviewDraw{
+		ID:                b.ID,
+		DisplayName:       b.DisplayName,
+		Parent:            b.Parent,
+		Direct:            m.Direct,
+		Reasons:           m.Reasons,
+		ViaChild:          m.ViaChild,
+		Unit:              b.EffectiveUnit(),
+		Currency:          b.EffectiveCurrency(),
+		Limit:             ew.Limit.Amount,
+		Window:            ew.Window,
+		Windows:           b.Windows,
+		Partition:         b.Partition,
+		OverrideGroup:     b.OverrideGroup,
+		Precedence:        b.Precedence,
+		Draft:             draft,
+		IncludeToolCalls:  b.IncludeToolCalls,
+		IncludeAgentCalls: b.IncludeAgentCalls,
+	}
 }
 
 func (h *ConnectedHandler) budgetPreview(w http.ResponseWriter, r *http.Request) {
@@ -752,7 +954,7 @@ func (h *ConnectedHandler) budgetPreview(w http.ResponseWriter, r *http.Request)
 		Error(w, r, http.StatusConflict, "BUDGETS_INVALID", err.Error())
 		return
 	}
-	facts := budgets.Facts{Groups: req.Subject.Groups, PrincipalID: req.Subject.Principal, ClientID: req.Subject.Client}
+	facts := budgets.Facts{Groups: req.Subject.Groups, ActorGroups: req.Subject.ActorGroups, PrincipalID: req.Subject.Principal, ClientID: req.Subject.Client, Provider: req.Provider, Model: req.Model}
 	if req.Subject.Agent != "" {
 		facts.AgentIDs = []string{req.Subject.Agent}
 	}
@@ -769,16 +971,26 @@ func (h *ConnectedHandler) budgetPreview(w http.ResponseWriter, r *http.Request)
 		facts.AccessPointID, facts.Project = req.AccessPoint, ap.Project
 		out.AccessPoint, out.Project = req.AccessPoint, ap.Project
 	}
-	for _, m := range tree.Resolve(facts) {
-		isDraft := req.Draft != nil && out.Draft != nil && out.Draft.Valid && m.ID == req.Draft.ID
-		if reason := m.Budget.NotApplied(plane); reason != "" {
-			out.Skipped = append(out.Skipped, BudgetPreviewSkipped{ID: m.ID, Reason: reason})
-			continue
+	resolved, skipped, rerr := tree.ResolveStrictForPlane(facts, plane, false)
+	if rerr != nil {
+		Error(w, r, http.StatusConflict, "BUDGETS_AMBIGUOUS", rerr.Error())
+		return
+	}
+	for _, m := range skipped {
+		reason := m.Budget.NotApplied(plane)
+		if reason == "" {
+			reason = "not applicable to plane " + plane
 		}
+		out.Skipped = append(out.Skipped, BudgetPreviewSkipped{ID: m.ID, Reason: reason})
+	}
+	totalWindowDraws := 0
+	for _, m := range resolved {
+		isDraft := req.Draft != nil && out.Draft != nil && out.Draft.Valid && m.ID == req.Draft.ID
+		totalWindowDraws += len(m.Budget.EffectiveWindows())
 		out.Draws = append(out.Draws, previewDraw(m, isDraft))
 	}
-	if len(out.Draws) > 16 {
-		out.Notes = append(out.Notes, "a real request would be refused: it draws from more than 16 budgets")
+	if totalWindowDraws > 64 {
+		out.Notes = append(out.Notes, "a real request would be refused: it draws from more than 64 budget windows")
 	}
 	JSON(w, http.StatusOK, out)
 }

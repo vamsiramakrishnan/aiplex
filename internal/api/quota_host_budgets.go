@@ -183,18 +183,25 @@ func moneyScale(meters map[string]quotaplex.Meter, currency string) (uint8, bool
 
 // budgetDrawScale is the scale a budget's draw uses under the policy.
 func budgetDrawScale(b budgets.Budget, meters map[string]quotaplex.Meter) (uint8, error) {
-	if b.Limit.Unit != budgets.UnitCost {
+	if b.EffectiveUnit() != budgets.UnitCost {
 		return 0, nil
 	}
-	scale, found, err := moneyScale(meters, b.Limit.Currency)
+	currency := b.EffectiveCurrency()
+	scale, found, err := moneyScale(meters, currency)
 	if err != nil {
 		return 0, err
 	}
 	if !found {
 		// No money meter: the engine denies the draw by name. Use the
-		// amount's own precision so it still parses.
-		_, frac, _ := strings.Cut(b.Limit.Amount, ".")
-		return uint8(len(frac)), nil
+		// maximum fractional precision across windows so every limit parses.
+		var maxFrac uint8
+		for _, ws := range b.EffectiveWindows() {
+			_, frac, _ := strings.Cut(ws.Limit.Amount, ".")
+			if uint8(len(frac)) > maxFrac {
+				maxFrac = uint8(len(frac))
+			}
+		}
+		return maxFrac, nil
 	}
 	return scale, nil
 }
@@ -213,9 +220,24 @@ type budgetDraws struct {
 // principal and groups, the verified actor, the access-point-resolved client
 // and the access point's administrator-set project.
 func budgetFacts(principal quotaplex.Subject, actor *quotaplex.Subject, identity *models.WIFIdentity, target quotaplex.Target, project string) budgets.Facts {
-	f := budgets.Facts{Groups: principal.Membership.Groups, PrincipalID: principal.ID, ClientID: target.ClientID, AccessPointID: target.AccessPointID, Project: project}
+	return budgetFactsWithModel(principal, actor, identity, target, project, "")
+}
+
+func budgetFactsWithModel(principal quotaplex.Subject, actor *quotaplex.Subject, identity *models.WIFIdentity, target quotaplex.Target, project, model string) budgets.Facts {
+	f := budgets.Facts{
+		Groups:        principal.Membership.Groups,
+		PrincipalID:   principal.ID,
+		ClientID:      target.ClientID,
+		AccessPointID: target.AccessPointID,
+		Project:       project,
+		Provider:      target.Provider,
+		Model:         model,
+	}
 	if actor != nil {
 		f.AgentIDs = append(f.AgentIDs, actor.ID)
+		if len(actor.Membership.Groups) > 0 {
+			f.ActorGroups = append([]quotaplex.GroupRef(nil), actor.Membership.Groups...)
+		}
 	} else if identity != nil && !identity.IsWorkforce {
 		// A workload principal acting as itself is an agent.
 		f.AgentIDs = append(f.AgentIDs, principal.ID)
@@ -223,13 +245,72 @@ func budgetFacts(principal quotaplex.Subject, actor *quotaplex.Subject, identity
 	return f
 }
 
+func budgetPartitionScopeKey(b budgets.Budget, facts budgets.Facts) (string, error) {
+	switch b.EffectivePartition() {
+	case budgets.PartitionShared:
+		return "", nil
+	case budgets.PartitionPerPrincipal:
+		if facts.PrincipalID == "" {
+			return "", fmt.Errorf("budget %q is partitioned per_principal and requires a principal identity", b.ID)
+		}
+		if strings.HasPrefix(facts.PrincipalID, "principal:") {
+			return facts.PrincipalID, nil
+		}
+		return "principal:" + facts.PrincipalID, nil
+	case budgets.PartitionPerActor:
+		if len(facts.AgentIDs) == 0 || facts.AgentIDs[0] == "" {
+			return "", fmt.Errorf("budget %q is partitioned per_actor and requires an agent caller or delegated actor", b.ID)
+		}
+		if strings.HasPrefix(facts.AgentIDs[0], "actor:") {
+			return facts.AgentIDs[0], nil
+		}
+		return "actor:" + facts.AgentIDs[0], nil
+	default:
+		return "", fmt.Errorf("budget %q has unsupported partition %q", b.ID, b.Partition)
+	}
+}
+
+func normalizeBudgetScopeKey(b budgets.Budget, raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", fmt.Errorf("partition scope_key is required")
+	}
+	switch b.EffectivePartition() {
+	case budgets.PartitionPerPrincipal:
+		if strings.HasPrefix(raw, "actor:") {
+			return "", fmt.Errorf("budget %q is partitioned per_principal; scope_key must use principal:<id> or <id>", b.ID)
+		}
+		if strings.HasPrefix(raw, "principal:") {
+			if len(raw) <= len("principal:") {
+				return "", fmt.Errorf("principal scope_key requires a non-empty subject")
+			}
+			return raw, nil
+		}
+		return "principal:" + raw, nil
+	case budgets.PartitionPerActor:
+		if strings.HasPrefix(raw, "principal:") {
+			return "", fmt.Errorf("budget %q is partitioned per_actor; scope_key must use actor:<id> or <id>", b.ID)
+		}
+		if strings.HasPrefix(raw, "actor:") {
+			if len(raw) <= len("actor:") {
+				return "", fmt.Errorf("actor scope_key requires a non-empty actor id")
+			}
+			return raw, nil
+		}
+		return "actor:" + raw, nil
+	default:
+		return "", fmt.Errorf("budget %q is not partitioned", b.ID)
+	}
+}
+
 // resolveBudgets turns the request's verified facts into draws. With no
 // budget source, or no budget the request matches, it returns none. Which
 // budgets count the plane is Budget.Applies: a cost budget draws from a tool
-// call only when it sets include_tool_calls, so a budget that has not opted
-// in is skipped exactly as before. The draw itself does not depend on the
-// plane: QuotaPlex sums the money meters the matching price book gives the
-// call, and denies the draw when there is no such price.
+// call only when it sets include_tool_calls, and from an agent call only when
+// it sets include_agent_calls, so a budget that has not opted in is skipped
+// before OverrideGroup precedence competition. The draw itself does not depend
+// on the plane: QuotaPlex sums the money meters the matching price book gives
+// the call, and denies the draw when there is no such price.
 //
 // A deployment action (deployment true) draws only from request budgets: a
 // cost budget's include_tool_calls never charges or refuses a deployment.
@@ -243,27 +324,40 @@ func (h *QuotaHost) resolveBudgets(ctx context.Context, tenantID string, tenant 
 		log.Error().Err(err).Str("tenant", tenantID).Msg("budgets unavailable")
 		return out, quotaStatus(503, "QUOTA_BUDGETS_UNAVAILABLE", "tenant budgets cannot be verified")
 	}
+	matches, skipped, err := tree.ResolveStrictForPlane(facts, plane, deployment)
+	if err != nil {
+		return out, quotaStatus(409, "QUOTA_BUDGET_AMBIGUOUS", err.Error())
+	}
+	out.Skipped = append(out.Skipped, skipped...)
 	meters := tenant.policy.Policy().Meters
-	for _, m := range tree.Resolve(facts) {
-		if !m.Budget.Applies(plane) || (deployment && !m.Budget.AppliesToDeploymentAction()) {
-			out.Skipped = append(out.Skipped, m)
-			continue
+	for _, m := range matches {
+		scopeKey, err := budgetPartitionScopeKey(m.Budget, facts)
+		if err != nil {
+			return out, quotaStatus(403, "QUOTA_BUDGET_ACTOR_REQUIRED", err.Error())
 		}
 		scale, err := budgetDrawScale(m.Budget, meters)
 		if err != nil {
 			return out, quotaStatus(503, "QUOTA_BUDGET_UNUSABLE", "a budget cannot be enforced under the quota policy")
 		}
-		draw, err := m.Budget.Draw(scale)
+		draws, err := m.Budget.Draws(scale, scopeKey)
 		if err != nil {
 			return out, quotaStatus(503, "QUOTA_BUDGET_UNUSABLE", "a budget cannot be enforced under the quota policy")
 		}
-		out.Draws = append(out.Draws, draw)
+		out.Draws = append(out.Draws, draws...)
 		out.Matches = append(out.Matches, m)
 	}
-	if len(out.Draws) > 16 {
-		return out, quotaStatus(403, "QUOTA_BUDGET_TOO_MANY", "the caller belongs to too many budgets")
+	if len(out.Draws) > 64 {
+		return out, quotaStatus(403, "QUOTA_BUDGET_TOO_MANY", "the caller belongs to too many budget windows")
 	}
-	sort.Slice(out.Draws, func(i, j int) bool { return out.Draws[i].ID < out.Draws[j].ID })
+	sort.Slice(out.Draws, func(i, j int) bool {
+		if out.Draws[i].ID != out.Draws[j].ID {
+			return out.Draws[i].ID < out.Draws[j].ID
+		}
+		if out.Draws[i].WindowID != out.Draws[j].WindowID {
+			return out.Draws[i].WindowID < out.Draws[j].WindowID
+		}
+		return out.Draws[i].ScopeKey < out.Draws[j].ScopeKey
+	})
 	return out, nil
 }
 
@@ -315,42 +409,66 @@ func (h *QuotaHost) budgetAdmissionError(ctx context.Context, tenant quotaTenant
 			base.Message += "; remaining " + remaining
 		}
 		if denied.Decision.RetryAfter > 0 {
-			base.Message += fmt.Sprintf("; the window resets in %s", denied.Decision.RetryAfter.Round(time.Second))
+			rounded := denied.Decision.RetryAfter.Round(time.Second)
+			if rounded < time.Second {
+				rounded = time.Second
+			}
+			base.Message += fmt.Sprintf("; the window resets in %s", rounded)
 		}
 	case "unpriced_meter", "budget_cost_unknown":
 		what := "this model has"
-		if bd.Plane == budgets.PlaneTools {
+		switch bd.Plane {
+		case budgets.PlaneTools:
 			what = "this tool call has"
+		case budgets.PlaneAgents:
+			what = "this agent call has"
 		}
 		base.Message = fmt.Sprintf("budget %s is a cost budget and %s no price, so the request cannot be costed", name, what)
 	case "unsupported_meter":
-		base.Message = fmt.Sprintf("budget %s counts %s, which this operation cannot meter", name, match.Budget.Limit.Unit)
+		base.Message = fmt.Sprintf("budget %s counts %s, which this operation cannot meter", name, match.Budget.EffectiveUnit())
 	}
 	return base
 }
 
 func (h *QuotaHost) budgetRemaining(ctx context.Context, tenant quotaTenant, tenantID string, b budgets.Budget, bd budgetDraws) (string, bool) {
+	now := h.clock().UTC()
+	var bestAvail int64
+	var bestScale uint8
+	var bestWindowID string
+	found := false
 	for _, d := range bd.Draws {
 		if d.ID != b.ID {
 			continue
 		}
-		bal, err := tenant.engine.DrawBalance(ctx, tenantID, d, h.clock().UTC())
+		bal, err := tenant.engine.DrawBalance(ctx, tenantID, d, now)
 		if err != nil {
 			return "", false
 		}
-		return budgetAmountText(b, bal.Available, d.Scale), true
+		if !found || bal.Available < bestAvail {
+			found = true
+			bestAvail = bal.Available
+			bestScale = d.Scale
+			bestWindowID = d.WindowID
+		}
 	}
-	return "", false
+	if !found {
+		return "", false
+	}
+	txt := budgetAmountText(b, bestAvail, bestScale)
+	if bestWindowID != "" {
+		txt += " (" + bestWindowID + ")"
+	}
+	return txt, true
 }
 
 func budgetAmountText(b budgets.Budget, v int64, scale uint8) string {
 	if v < 0 {
 		v = 0
 	}
-	if b.Limit.Unit == budgets.UnitCost {
-		return budgets.FormatAmount(v, scale) + " " + b.Limit.Currency
+	if b.EffectiveUnit() == budgets.UnitCost {
+		return budgets.FormatAmount(v, scale) + " " + b.EffectiveCurrency()
 	}
-	return budgets.FormatAmount(v, 0) + " " + b.Limit.Unit
+	return budgets.FormatAmount(v, 0) + " " + b.EffectiveUnit()
 }
 
 // errBudgetInvalid marks saved budgets that do not validate; the cache never

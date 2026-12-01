@@ -36,6 +36,12 @@ func TestRecordValidation(t *testing.T) {
 		"non canonical":   func(r *Record) { r.Cost = Cost{Basis: BasisEstimated, Currency: "USD", Amount: "01"} },
 		"large scale":     func(r *Record) { r.Cost = Cost{Basis: BasisEstimated, Currency: "USD", Amount: "1", Scale: 19} },
 		"bad basis":       func(r *Record) { r.Cost = Cost{Basis: "guess"} },
+		"too many budgets": func(r *Record) {
+			r.BudgetIDs = make([]string, 65)
+			for i := range r.BudgetIDs {
+				r.BudgetIDs[i] = "b-" + strings.Repeat("x", 1) + string(rune('a'+i/26)) + string(rune('a'+i%26))
+			}
+		},
 	}
 	for name, mutate := range cases {
 		r := record("t", "a", base)
@@ -43,6 +49,14 @@ func TestRecordValidation(t *testing.T) {
 		if err := r.Validate(); !errors.Is(err, ErrInvalid) {
 			t.Errorf("%s: expected invalid, got %v", name, err)
 		}
+	}
+	max64 := record("t", "a", base)
+	max64.BudgetIDs = make([]string, 64)
+	for i := range max64.BudgetIDs {
+		max64.BudgetIDs[i] = "b-" + string(rune('a'+i/26)) + string(rune('a'+i%26))
+	}
+	if err := max64.Validate(); err != nil {
+		t.Fatalf("expected 64 budget_ids to be accepted, got %v", err)
 	}
 }
 

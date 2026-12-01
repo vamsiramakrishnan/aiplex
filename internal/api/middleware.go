@@ -235,17 +235,18 @@ func WIFAuth(wif *auth.WIFValidator) func(http.Handler) http.Handler { return WI
 func WIFAuthMode(wif *auth.WIFValidator, development bool) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			ctx := context.WithValue(r.Context(), keyDevelopment, development)
-			identity, err := wif.ExtractIdentity(r)
+			identity, tokenCtx, err := wif.ExtractIdentityWithContext(r)
 			if err != nil {
+				ctx := context.WithValue(r.Context(), keyDevelopment, development)
 				if development && credentialPresented(r) && anonymousDeveloperPath(r.URL.Path) && !independentCredentialPath(r.URL.Path) {
 					Error(w, r, http.StatusUnauthorized, "INVALID_CREDENTIAL",
-						"the credential you sent was not accepted ("+err.Error()+"). Send a valid token, or send none to use the anonymous local developer. With aiplex dev, run: eval \"$(aiplex dev env)\"")
+						"the credential you sent was not accepted. Send a valid token, or send none to use the anonymous local developer. With aiplex dev, run: eval \"$(aiplex dev env)\"")
 					return
 				}
 				next.ServeHTTP(w, r.WithContext(ctx))
 				return
 			}
+			ctx := context.WithValue(tokenCtx, keyDevelopment, development)
 			access, err := wif.SyncUserScopes(ctx, identity)
 			if err != nil {
 				Error(w, r, http.StatusServiceUnavailable, "IDENTITY_UNAVAILABLE", "identity policy unavailable")

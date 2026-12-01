@@ -213,7 +213,11 @@ func compileOperation(s Surface, o Operation) (compiledOperation, error) {
 		name := remaining[match[0]+1 : match[1]-1]
 		if name == "id" || name == "model" {
 			params = append(params, name)
-			pattern += "([^/]+)"
+			if name == "model" && s.Provider != nil && s.Provider.ID == ProviderBedrock {
+				pattern += `([^/]+(?:/[^/]+)?)`
+			} else {
+				pattern += "([^/]+)"
+			}
 		} else {
 			pattern += regexp.QuoteMeta(fixed[name])
 		}

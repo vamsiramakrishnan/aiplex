@@ -16,7 +16,7 @@ Default traffic does not acquire quotas by registering the library. See the
 | Funding | One explicitly eligible payer, or highest policy priority; equal priorities require a selection |
 | Subjects | Independent verified principal and agent-actor membership snapshots, with tenant/subject/reference/freshness binding |
 | Unequal allocations | Fixed quantities or explicit frozen group-population allocations; membership count never silently divides or increases an allowance |
-| Periods | Half-open fixed windows, anchored elapsed intervals, and supported local-midnight day/week/month calendar windows |
+| Periods | Half-open fixed windows, anchored elapsed intervals, aligned rolling windows of up to 32 sub-buckets (`>= 1m`), and calendar windows (`hour`, `day`, `week`, `month` with custom `day_of_month` 1..28 and `reset_hour` 0..23) |
 | Meters | Integer model/tool work units and explicit money meters; unknown raw meters and caller-supplied money bounds are rejected |
 | Exact pricing | Versioned target-matched rational prices; aggregate each money meter and round once, using checked arithmetic |
 | Admission | All matched budget, rate and concurrency changes commit together; denial stores replay state without consuming those capacities |
@@ -28,8 +28,7 @@ Default traffic does not acquire quotas by registering the library. See the
 | Weighted selection | Bounded DRR primitive plus opt-in atomic queue/admission/capacity scheduler with protected partitions, deadline/cancellation and retained replay history |
 | Storage | Snapshot-isolated memory reference backend and a native multi-document Firestore transaction adapter |
 
-Rolling windows are rejected. Calendar configurations with unsupported anchors
-or ambiguous/nonexistent midnight boundaries are rejected rather than approximated.
+Rolling windows discretize consumption into at most 32 aligned sub-buckets (`duration >= 1m`); when several budgets are exhausted, `Admit` reports the longest `RetryAfter` needed for all of them to recover. Calendar configurations with unsupported anchors (`day_of_month > 28`) or ambiguous/nonexistent DST boundaries are rejected rather than approximated.
 An admitted token rate controls accepted demand; it is not a provider decoding
 rate, minimum throughput commitment or latency guarantee. Concurrency holds are
 not automatically reclaimed because a process, request deadline or lease expires.

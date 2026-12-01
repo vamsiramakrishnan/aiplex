@@ -23,7 +23,7 @@ const (
 )
 
 const (
-	maxDrawsPerDemand   = 16
+	maxDrawsPerDemand   = 64
 	maxDrawThresholds   = 8
 	maxCrossedThreshold = 8
 )
@@ -42,6 +42,9 @@ const (
 // amount keeps the counter and editing the unit or window starts a new one.
 type BudgetDraw struct {
 	ID            string `json:"id"`
+	ScopeKey      string `json:"scope_key,omitempty"`
+	Partition     string `json:"partition,omitempty"`
+	WindowID      string `json:"window_id,omitempty"`
 	Unit          string `json:"unit"`
 	Currency      string `json:"currency,omitempty"`
 	Scale         uint8  `json:"scale,omitempty"`
@@ -60,6 +63,18 @@ type ThresholdCross struct {
 
 // DrawShape is the digest of the draw's structural fields.
 func DrawShape(d BudgetDraw) string {
+	partition := d.Partition
+	if partition == "shared" {
+		partition = ""
+	}
+	if partition != "" {
+		return policyDigest(struct {
+			Unit, Currency string
+			Scale          uint8
+			Period         Period
+			Partition      string
+		}{d.Unit, d.Currency, d.Scale, d.Period, partition})
+	}
 	return policyDigest(struct {
 		Unit, Currency string
 		Scale          uint8
@@ -73,13 +88,28 @@ func (d BudgetDraw) lineage(policyID string) string {
 
 // DrawKey is the counter key of a draw in a resolved window under a policy.
 func DrawKey(policyID string, d BudgetDraw, w Window) string {
-	return policyKey(d.lineage(policyID), "budget", w.Start.UTC().Format(time.RFC3339Nano), w.End.UTC().Format(time.RFC3339Nano))
+	lineage := d.lineage(policyID)
+	var parts []string
+	if d.Period.Kind == "rolling" {
+		parts = []string{lineage, "budget", "rolling"}
+	} else {
+		parts = []string{lineage, "budget", w.Start.UTC().Format(time.RFC3339Nano), w.End.UTC().Format(time.RFC3339Nano)}
+	}
+	if d.ScopeKey != "" || d.WindowID != "" {
+		parts = append(parts, d.ScopeKey, d.WindowID)
+	}
+	return policyKey(parts...)
 }
 
 // ValidateDraw checks one draw's shape without a policy.
 func ValidateDraw(d BudgetDraw) error {
-	if policyText(d.ID, false) != nil || d.Limit < 0 {
+	if policyText(d.ID, false) != nil || policyText(d.ScopeKey, true) != nil || policyText(d.WindowID, true) != nil || d.Limit < 0 {
 		return fmt.Errorf("budget draw needs a bounded id and a nonnegative limit")
+	}
+	switch d.Partition {
+	case "", "shared", "per_principal", "per_actor":
+	default:
+		return fmt.Errorf("budget draw partition must be shared, per_principal or per_actor")
 	}
 	switch d.Unit {
 	case DrawRequests, DrawTokens:
@@ -142,12 +172,16 @@ func validateDraws(draws []BudgetDraw) error {
 	if len(draws) > maxDrawsPerDemand {
 		return fmt.Errorf("a demand draws from at most %d budgets", maxDrawsPerDemand)
 	}
-	seen := map[string]bool{}
+	type drawIdentity struct {
+		id, scopeKey, windowID string
+	}
+	seen := map[drawIdentity]bool{}
 	for _, d := range draws {
-		if seen[d.ID] {
+		ident := drawIdentity{id: d.ID, scopeKey: d.ScopeKey, windowID: d.WindowID}
+		if seen[ident] {
 			return fmt.Errorf("duplicate budget draw")
 		}
-		seen[d.ID] = true
+		seen[ident] = true
 		if err := ValidateDraw(d); err != nil {
 			return err
 		}
@@ -257,7 +291,12 @@ func (c *CompiledPolicy) resolveDraws(demand Demand, plan *Plan, selected *Price
 			return drawDenied("period_inactive", err.Error(), d.ID)
 		}
 		lineage := d.lineage(policy.ID)
-		limit := BudgetLimit{Key: DrawKey(policy.ID, d, window), LineageKey: lineage, Shape: DrawShape(d), RuleID: "budget:" + d.ID, Window: window, Limit: d.Limit, BudgetID: d.ID, Thresholds: append([]int(nil), d.Thresholds...)}
+		var rollingPeriod *Period
+		if d.Period.Kind == "rolling" {
+			p := d.Period
+			rollingPeriod = &p
+		}
+		limit := BudgetLimit{Key: DrawKey(policy.ID, d, window), LineageKey: lineage, Shape: DrawShape(d), RuleID: "budget:" + d.ID, Window: window, Period: rollingPeriod, Limit: d.Limit, BudgetID: d.ID, Thresholds: append([]int(nil), d.Thresholds...)}
 		ids := drawMeters(d, policy.Meters, plan.Bounds)
 		if d.Unit == DrawCost {
 			// The counter's meter identity is the policy's money meter for
@@ -349,6 +388,13 @@ func (e *Engine) DrawBalance(ctx context.Context, tenant string, d BudgetDraw, a
 	})
 	if err != nil {
 		return DrawBalance{}, err
+	}
+	if d.Period.Kind == "rolling" && record.Key != "" {
+		p := d.Period
+		limit := BudgetLimit{Key: key, Window: window, Period: &p, Limit: d.Limit, BudgetID: d.ID}
+		if err := pruneRolling(&record, limit, at.UTC()); err != nil {
+			return DrawBalance{}, err
+		}
 	}
 	out := DrawBalance{Key: key, Window: window, Limit: d.Limit, Held: record.Held, Consumed: record.Consumed, UnknownCost: record.UnknownCost, Crossed: record.Crossed}
 	available := new(big.Int).SetInt64(d.Limit)

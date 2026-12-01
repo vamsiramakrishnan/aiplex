@@ -19,9 +19,10 @@ import (
 
 // Harness names, as stored in the record's harness field.
 const (
-	HarnessClaudeCode = "claude-code"
-	HarnessCodex      = "codex"
-	HarnessGeminiCLI  = "gemini-cli"
+	HarnessClaudeCode  = "claude-code"
+	HarnessCodex       = "codex"
+	HarnessGeminiCLI   = "gemini-cli"
+	HarnessAntigravity = "antigravity"
 	// HarnessUnknown labels counters for events no harness claims.
 	HarnessUnknown = "unknown"
 )
@@ -240,13 +241,16 @@ func classify(lr *logspb.LogRecord, attrs attrSet) (harness, event string) {
 			name = s.StringValue
 		}
 	}
-	for _, h := range []struct{ prefix, harness string }{{"claude_code.", HarnessClaudeCode}, {"codex.", HarnessCodex}, {"gemini_cli.", HarnessGeminiCLI}} {
+	for _, h := range []struct{ prefix, harness string }{{"claude_code.", HarnessClaudeCode}, {"codex.", HarnessCodex}, {"gemini_cli.", HarnessGeminiCLI}, {"antigravity.", HarnessAntigravity}} {
 		if strings.HasPrefix(name, h.prefix) {
 			return h.harness, strings.TrimPrefix(name, h.prefix)
 		}
 	}
 	if name != "" && attrs.str("service.name") == HarnessClaudeCode {
 		return HarnessClaudeCode, name
+	}
+	if name != "" && attrs.str("service.name") == HarnessAntigravity {
+		return HarnessAntigravity, name
 	}
 	return "", name
 }
@@ -284,6 +288,8 @@ func mapEvent(harness, name string, lr *logspb.LogRecord, attrs attrSet, sender 
 		ev, reason = codexEvent(name, attrs)
 	case HarnessGeminiCLI:
 		ev, reason = geminiEvent(name, attrs)
+	case HarnessAntigravity:
+		ev, reason = antigravityEvent(name, attrs)
 	}
 	if reason != "" {
 		return nil, harness + " " + name + ": " + reason

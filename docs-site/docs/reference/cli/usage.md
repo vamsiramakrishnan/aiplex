@@ -70,6 +70,7 @@ Examples:
   aiplex usage records --since 24h --model gemini-2.5-flash
   aiplex usage records --agent tutor-agent --status error --limit 50
   aiplex usage records --access-point ide-team --caller-kind agent --since 24h
+  aiplex usage records --tag by_dag=run-1 --tag by_branch=worker-a --since 24h
   aiplex usage records --since 7d --all -o json
   aiplex usage records --client-request-id by-123   # exit 0 means the answer is complete; exit 1 means the scan stopped early
 
@@ -160,12 +161,13 @@ Exit codes:
 
 ```text
 Aggregate usage. --by takes plane, provider, model, tool, agent, user, client,
-access-point, caller-kind, budget, status, source, error-class, bound (usage_bound)
-harness, batch or tag:<key> (a record tag, for example tag:experiment) (aliases: model=model_id, agent=actor_id,
+access-point, caller-kind, budget, status, source, error-class, bound (usage_bound),
+hook-decision (hook_decision), harness, batch or tag:<key> (a record tag, for example
+tag:by_dag or tag:experiment) (aliases: model=model_id, agent=actor_id,
 user=principal_id, client=client_id, tool=tool_name, access-point=access_point_id,
-caller-kind=caller_kind). Records whose usage is bounded (lower_bound, ambiguous
-or partial) are included in the sums and counted in the BOUNDED column; their
-totals are not final. Costs are never summed across currencies
+caller-kind=caller_kind, hook-decision=hook_decision). Records whose usage is bounded
+(lower_bound, ambiguous or partial) are included in the sums and counted in the BOUNDED
+column; their totals are not final. Costs are never summed across currencies
 or bases. When the scan limit is reached the totals cover only the newest
 records and the command says so.
 
@@ -182,6 +184,8 @@ Usage:
 Examples:
   aiplex usage summary --by model,agent --since 7d
   aiplex usage summary --by access-point,caller-kind --since 7d
+  aiplex usage summary --by budget --since 7d
+  aiplex usage summary --by tag:by_dag --since 7d -o wide
   aiplex usage summary --by model --bucket day --since 30d -o json
   aiplex usage summary --by tag:experiment --since 7d -o wide
   aiplex usage summary --source reported --by harness,model --since 7d
@@ -193,7 +197,7 @@ Flags:
       --bound string               Usage bound: lower_bound, ambiguous, partial or none (usage_bound)
       --bucket string              Time bucket: hour or day
       --budget string              Tenant budget ID: exchanges that drew from that budget
-      --by strings                 Group by (comma separated): plane,provider,model,tool,agent,user,client,access-point,caller-kind,budget,status,source,error-class,bound,batch,harness,tag:<key>
+      --by strings                 Group by (comma separated): plane,provider,model,tool,agent,user,client,access-point,caller-kind,budget,status,source,error-class,bound,hook-decision,batch,harness,tag:<key>
       --caller-kind string         Caller kind: agent, user or client (caller_kind)
       --client string              Client ID (client_id)
       --client-request-id string   The record of one call, by the caller's X-Client-Request-Id

@@ -211,13 +211,22 @@ func TestGeminiDeveloperCachedContentOwnership(t *testing.T) {
 	if last := up.calls()[len(up.calls())-1]; last.query != "pageSize=5&pageToken=t1" {
 		t.Fatalf("list query %q", last.query)
 	}
-	// A cache reference is ownership-checked before generation.
+	// A cache reference is ownership-checked before generation (both camelCase and snake_case).
 	before = len(up.calls())
 	if w := providerServe(g, "POST", "/v1beta/models/gemini-x:generateContent", `{"cachedContent":"cachedContents/abc","contents":[]}`, map[string]string{"Test-Principal": "mallory"}); w.Code != 403 || len(up.calls()) != before {
 		t.Fatal("foreign cachedContent reference reached upstream", w.Code)
 	}
+	if w := providerServe(g, "POST", "/v1beta/models/gemini-x:generateContent", `{"cached_content":"cachedContents/abc","contents":[]}`, map[string]string{"Test-Principal": "mallory"}); w.Code != 403 || len(up.calls()) != before {
+		t.Fatal("foreign snake_case cached_content reference reached upstream", w.Code)
+	}
+	if w := providerServe(g, "POST", "/v1beta/models/gemini-x:generateContent", `{"cachedContent":"cachedContents/abc","cached_content":"cachedContents/other","contents":[]}`, nil); w.Code != 400 || len(up.calls()) != before {
+		t.Fatal("conflicting cachedContent and cached_content accepted", w.Code)
+	}
 	if w := providerServe(g, "POST", "/v1beta/models/gemini-x:generateContent", `{"cachedContent":"cachedContents/abc","contents":[]}`, nil); w.Code != 200 {
 		t.Fatal("owner cache reference refused", w.Code, w.Body.String())
+	}
+	if w := providerServe(g, "POST", "/v1beta/models/gemini-x:generateContent", `{"cached_content":"cachedContents/abc","contents":[]}`, nil); w.Code != 200 {
+		t.Fatal("owner snake_case cache reference refused", w.Code, w.Body.String())
 	}
 }
 

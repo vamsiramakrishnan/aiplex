@@ -177,6 +177,86 @@ func geminiEvent(name string, a attrSet) (*event, string) {
 	return nil, ""
 }
 
+// antigravityEvent maps Antigravity agent/IDE telemetry events
+// (antigravity.api_request, antigravity.api_response, antigravity.llm_request,
+// antigravity.api_error, antigravity.llm_error). Unknown token counts stay nil,
+// never zero.
+func antigravityEvent(name string, a attrSet) (*event, string) {
+	switch name {
+	case "api_request", "api_response", "llm_request":
+		ev := &event{
+			name:      name,
+			model:     a.str("model", "gen_ai.response.model", "gen_ai.request.model"),
+			status:    usageledger.StatusOK,
+			session:   a.str("session.id", "conversation.id"),
+			sequence:  a.str("event.sequence"),
+			promptID:  a.str("prompt.id", "prompt_id"),
+			requestID: a.str("request_id", "gen_ai.response.id"),
+			clientReq: a.str("client_request_id"),
+			extra:     map[string]string{"effort": a.str("effort", "thinking_level")},
+		}
+		ev.latencyMS = optionalNonNeg(a, "duration_ms", "duration")
+		if code, ok := a.integer("status_code", "http.response.status_code"); ok && code >= 100 && code <= 599 {
+			ev.http = int(code)
+			if code == 429 {
+				ev.status, ev.errClass = usageledger.StatusError, "rate_limited"
+			} else if code >= 400 {
+				ev.status, ev.errClass = usageledger.StatusError, "upstream_error"
+			}
+		}
+		in, inOK := a.integer("input_token_count", "input_tokens", "gen_ai.usage.input_tokens")
+		out, outOK := a.integer("output_token_count", "output_tokens", "gen_ai.usage.output_tokens")
+		cached, cachedOK := a.integer("cached_content_token_count", "cache_read_tokens", "gen_ai.usage.cache_read_input_tokens")
+		write, writeOK := a.integer("cache_creation_tokens", "gen_ai.usage.cache_creation_input_tokens")
+		thoughts, thoughtsOK := a.integer("thoughts_token_count", "reasoning_tokens")
+		total, totalOK := a.integer("total_token_count", "total_tokens")
+		var bad bool
+		counter := func(n int64, ok bool) *int64 {
+			p, valid := nonNeg(n, ok)
+			bad = bad || !valid
+			return p
+		}
+		u := &usageledger.Usage{
+			InputTokens:      counter(in, inOK),
+			OutputTokens:     counter(out, outOK),
+			CacheReadTokens:  counter(cached, cachedOK),
+			CacheWriteTokens: counter(write, writeOK),
+			ReasoningTokens:  counter(thoughts, thoughtsOK),
+			TotalTokens:      counter(total, totalOK),
+		}
+		if bad {
+			return nil, "negative token count"
+		}
+		if u.Known() {
+			ev.usage = u
+		}
+		ev.cost = claudeCost(a)
+		return ev, ""
+	case "api_error", "llm_error":
+		ev := &event{
+			name:      name,
+			model:     a.str("model", "model_name", "gen_ai.request.model"),
+			status:    usageledger.StatusError,
+			errClass:  "upstream_error",
+			session:   a.str("session.id", "conversation.id"),
+			sequence:  a.str("event.sequence"),
+			promptID:  a.str("prompt.id", "prompt_id"),
+			requestID: a.str("request_id"),
+			clientReq: a.str("client_request_id"),
+			extra:     map[string]string{},
+		}
+		ev.latencyMS = optionalNonNeg(a, "duration_ms", "duration")
+		if code, ok := a.integer("status_code", "http.response.status_code"); ok && code >= 100 && code <= 599 {
+			ev.http = int(code)
+			if code == 429 {
+				ev.errClass = "rate_limited"
+			}
+		}
+		return ev, ""
+	}
+	return nil, ""
+}
+
 func optionalNonNeg(a attrSet, keys ...string) *int64 {
 	if n, ok := a.integer(keys...); ok && n >= 0 {
 		return &n

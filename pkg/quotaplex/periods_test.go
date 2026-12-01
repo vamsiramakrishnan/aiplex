@@ -83,20 +83,22 @@ func TestCalendarPeriodsPreserveCivilBoundariesAcrossDST(t *testing.T) {
 func TestInvalidAndAmbiguousCalendarConfigurationFailsExplicitly(t *testing.T) {
 	at := primitiveTime(t, "2026-11-09T00:00:00Z")
 	for _, period := range []Period{
-		{Kind: "rolling", Duration: time.Hour},
+		{Kind: "sliding", Duration: time.Hour},
+		{Kind: "rolling", Duration: 30 * time.Second},
+		{Kind: "rolling", Duration: 5 * time.Hour, Granularity: 2 * time.Hour},
 		{Kind: "fixed", Start: at, End: at.Add(time.Hour), Duration: time.Hour},
 		{Kind: "anchored", Anchor: at, Duration: -time.Hour},
 		{Kind: "calendar", Anchor: at.Add(time.Hour), CalendarUnit: "day", TimeZone: "UTC"},
 		{Kind: "calendar", Anchor: at, CalendarUnit: "day", TimeZone: "Local"},
-		{Kind: "calendar", Anchor: at, CalendarUnit: "month", TimeZone: "UTC"},
+		{Kind: "calendar", Anchor: at, CalendarUnit: "month", TimeZone: "UTC", Start: at},
 		{Kind: "calendar", Anchor: at, CalendarUnit: "year", TimeZone: "UTC"},
 	} {
 		if _, err := period.Resolve(at); err == nil {
 			t.Fatalf("unsupported/conflicting period accepted: %+v", period)
 		}
 	}
-	if _, err := (Period{Kind: "rolling", Duration: time.Hour}).Resolve(at); !errors.Is(err, ErrUnsupportedPeriod) {
-		t.Fatalf("rolling semantics were not explicitly unsupported: %v", err)
+	if _, err := (Period{Kind: "sliding", Duration: time.Hour}).Resolve(at); !errors.Is(err, ErrUnsupportedPeriod) {
+		t.Fatalf("unsupported period kind was not ErrUnsupportedPeriod: %v", err)
 	}
 	for _, test := range []struct {
 		zone  string

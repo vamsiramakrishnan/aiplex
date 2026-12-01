@@ -258,3 +258,177 @@ func TestCopilotTokenEndpointCannotMintFreshTokenForContinuation(t *testing.T) {
 		t.Fatal("credential endpoint contacted for continuation")
 	}
 }
+
+func TestGeminiEnterpriseValidationAndOperations(t *testing.T) {
+	validResources := []string{
+		"projects/my-proj/locations/global/engines/my-engine",
+		"projects/my-proj/locations/us/collections/default_collection/engines/my-engine",
+		"projects/my-proj/locations/global/collections/default_collection/engines/my-engine/assistants/default_assistant",
+		"projects/my-proj/locations/eu/collections/col1/dataStores/ds1",
+		"projects/my-proj/locations/global/engines/my-engine/servingConfigs/default_search",
+	}
+	for _, res := range validResources {
+		c := baseConnection(GeminiEnterprise, "https://discoveryengine.googleapis.com")
+		c.ResourceID = res
+		c.BillingProject = "bill-proj-1"
+		if err := c.Validate(); err != nil {
+			t.Fatalf("valid resource %q rejected: %v", res, err)
+		}
+		if ref, err := c.GovernanceTargetRef(); err != nil || ref != res {
+			t.Fatalf("GovernanceTargetRef(%q) = %q, %v", res, ref, err)
+		}
+	}
+
+	// BillingProject allowed on GoogleRuntime and GeminiEnterprise only, and must match segment.
+	googleWithBilling := baseConnection(GoogleRuntime, "https://us-central1-aiplatform.googleapis.com")
+	googleWithBilling.ResourceID = "projects/p/locations/us-central1/reasoningEngines/e1"
+	googleWithBilling.BillingProject = "bill-1"
+	if err := googleWithBilling.Validate(); err != nil {
+		t.Fatalf("GoogleRuntime with valid BillingProject rejected: %v", err)
+	}
+
+	invalidConns := []func(*Connection){
+		func(c *Connection) { c.ResourceID = "projects/p/locations/global/reasoningEngines/e" },
+		func(c *Connection) { c.ResourceID = "projects/p/locations/global/engines/e/../bad" },
+		func(c *Connection) { c.APIVersion = "v2" },
+		func(c *Connection) { c.BillingProject = "bad/project" },
+		func(c *Connection) { c.BillingProject = "bad\nproject" },
+		func(c *Connection) {
+			c.Provider = CopilotStudio
+			c.ResourceID = "bot1"
+			c.BillingProject = "bill-1"
+		},
+	}
+	for i, mutate := range invalidConns {
+		c := baseConnection(GeminiEnterprise, "https://discoveryengine.googleapis.com")
+		c.ResourceID = "projects/p/locations/global/engines/eng"
+		mutate(&c)
+		if err := c.Validate(); err == nil {
+			t.Fatalf("case %d: invalid connection accepted: %+v", i, c)
+		}
+	}
+
+	// Route matrix against loopback TLS server.
+	var gotPath, gotBillingHeader, gotAuth string
+	arrived := make(chan struct{})
+	release := make(chan struct{})
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotBillingHeader = r.Header.Get("X-Goog-User-Project")
+		gotAuth = r.Header.Get("Authorization")
+		if strings.HasSuffix(r.URL.Path, ":streamAssist") {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(200)
+			_, _ = w.Write([]byte("chunk1\n"))
+			w.(http.Flusher).Flush()
+			close(arrived)
+			<-release
+			_, _ = w.Write([]byte("chunk2\n"))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer server.Close()
+
+	creds := BearerCredentials{Token: func(context.Context) (string, error) { return "ge-token", nil }}
+	cases := []struct {
+		name       string
+		resourceID string
+		apiVersion string
+		billing    string
+		op         string
+		wantPath   string
+		wantErr    bool
+	}{
+		{"assist default", "projects/p/locations/global/collections/default_collection/engines/eng1", "", "bill-proj", "assist", "/v1/projects/p/locations/global/collections/default_collection/engines/eng1/assistants/default_assistant:assist", false},
+		{"assist explicit", "projects/p/locations/global/engines/eng1/assistants/custom", "v1alpha", "bill-proj", "assist", "/v1alpha/projects/p/locations/global/engines/eng1/assistants/custom:assist", false},
+		{"assist rejects servingConfig", "projects/p/locations/global/engines/eng1/servingConfigs/default_search", "", "", "assist", "", true},
+		{"assist rejects bare dataStore", "projects/p/locations/global/dataStores/ds1", "", "", "assist", "", true},
+		{"search engine default", "projects/p/locations/global/engines/eng1", "v1beta", "bill-proj", "search", "/v1beta/projects/p/locations/global/engines/eng1/servingConfigs/default_search:search", false},
+		{"answer dataStore default", "projects/p/locations/global/collections/col/dataStores/ds1", "", "", "answer", "/v1/projects/p/locations/global/collections/col/dataStores/ds1/servingConfigs/default_search:answer", false},
+		{"converse explicit servingConfig", "projects/p/locations/global/engines/eng1/servingConfigs/sc2", "", "bill-proj", "converse", "/v1/projects/p/locations/global/engines/eng1/servingConfigs/sc2:converse", false},
+		{"search rejects assistant", "projects/p/locations/global/engines/eng1/assistants/a1", "", "", "search", "", true},
+		{"unsupported op", "projects/p/locations/global/engines/eng1", "", "", "query", "", true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := baseConnection(GeminiEnterprise, server.URL)
+			c.ResourceID = tc.resourceID
+			c.APIVersion = tc.apiVersion
+			c.BillingProject = tc.billing
+			invoker, err := NewInvoker(c, AuthorizeFunc(allow), server.Client(), creds)
+			if err != nil {
+				t.Fatal(err)
+			}
+			gotPath, gotBillingHeader, gotAuth = "", "", ""
+			resp, err := invoker.Invoke(context.Background(), requestContext(), Invocation{Operation: tc.op, Payload: []byte(`{"query":{"text":"hi"}}`)})
+			if tc.wantErr {
+				if err == nil {
+					resp.Body.Close()
+					t.Fatal("expected error, got nil")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _ = io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if gotPath != tc.wantPath || gotBillingHeader != tc.billing || gotAuth != "Bearer ge-token" {
+				t.Fatalf("got path=%q billing=%q auth=%q; want path=%q billing=%q", gotPath, gotBillingHeader, gotAuth, tc.wantPath, tc.billing)
+			}
+		})
+	}
+
+	// Streaming check for stream-assist + BillingProject on GoogleRuntime.
+	t.Run("stream-assist", func(t *testing.T) {
+		c := baseConnection(GeminiEnterprise, server.URL)
+		c.ResourceID = "projects/p/locations/global/engines/eng1"
+		c.BillingProject = "stream-bill"
+		invoker, err := NewInvoker(c, AuthorizeFunc(allow), server.Client(), creds)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := invoker.Invoke(context.Background(), requestContext(), Invocation{Operation: "stream-assist", Payload: []byte(`{"query":{"text":"hi"}}`)})
+		if err != nil {
+			close(release)
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		<-arrived
+		buf := make([]byte, 7)
+		if _, err := io.ReadFull(resp.Body, buf); err != nil || string(buf) != "chunk1\n" {
+			close(release)
+			t.Fatalf("stream-assist buffered/changed: %q %v", buf, err)
+		}
+		close(release)
+		rest, err := io.ReadAll(resp.Body)
+		if err != nil || string(rest) != "chunk2\n" {
+			t.Fatalf("stream-assist tail: %q %v", rest, err)
+		}
+		if gotPath != "/v1/projects/p/locations/global/engines/eng1/assistants/default_assistant:streamAssist" || gotBillingHeader != "stream-bill" {
+			t.Fatalf("stream-assist path=%q billing=%q", gotPath, gotBillingHeader)
+		}
+	})
+
+	t.Run("GoogleRuntime BillingProject", func(t *testing.T) {
+		c := baseConnection(GoogleRuntime, server.URL)
+		c.ResourceID = "projects/p/locations/us-central1/reasoningEngines/re1"
+		c.BillingProject = "rt-bill"
+		invoker, err := NewInvoker(c, AuthorizeFunc(allow), server.Client(), creds)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := invoker.Invoke(context.Background(), requestContext(), Invocation{Operation: "query", Payload: []byte(`{}`)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if gotBillingHeader != "rt-bill" {
+			t.Fatalf("GoogleRuntime X-Goog-User-Project = %q, want rt-bill", gotBillingHeader)
+		}
+	})
+}
+

@@ -236,7 +236,7 @@ func (l *quotaHostLease) exceedsExposure(native map[string]int64) bool {
 }
 
 func quotaExclusiveInputProfile(profile string) bool {
-	return profile == quotaProfileAnthropic || profile == quotaProfileBedrockConverse
+	return profile == quotaProfileAnthropic || profile == quotaProfileAnthropicAgentic || profile == quotaProfileBedrockConverse || profile == quotaProfileBedrockConverseAgentic
 }
 
 // quotaUnmeteredCacheWrites fails closed when a terminal report carries a
@@ -381,7 +381,7 @@ func (l *quotaHostLease) Finish(ctx context.Context, result execution.Result) er
 	// exchange (pkg/execution dispatch.go); a request-count tool binding
 	// keeps its contract, so its result never carries these.
 	toolUsage := l.binding.Profile == quotaProfileToolUsage
-	if result.NotSent && (l.binding.Plane == "llmplex" || toolUsage) {
+	if result.NotSent && (l.binding.Plane == "llmplex" || l.binding.Plane == "a2aplex" || toolUsage) {
 		// No request byte reached the provider (connection never
 		// established): the attempt consumed nothing, not even a request, so
 		// it settles at zero instead of leaving uncertain exposure. A routed
@@ -397,9 +397,10 @@ func (l *quotaHostLease) Finish(ctx context.Context, result execution.Result) er
 		l.notSent = true
 		return l.terminalLocked(bounded, zero)
 	}
-	// A cache hit counts the request but no provider price applies: its
-	// settlement leaves every money meter (and cost budget) at zero.
-	l.unpriced = result.Cached && result.ResponseComplete && l.binding.Plane == "llmplex"
+	// A cache hit (or an upstream agent rejection before processing, such as
+	// 401/403/429) counts the request attempt while leaving every money meter
+	// and cost budget at zero.
+	l.unpriced = result.ResponseComplete && ((result.Cached && l.binding.Plane == "llmplex") || (result.Rejected && l.binding.Plane == "a2aplex"))
 	if l.binding.Profile == quotaProfileRequests && result.ResponseComplete {
 		return l.terminalLocked(bounded, map[string]int64{"requests": 1, "tool_calls": 1})
 	}

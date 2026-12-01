@@ -7,9 +7,9 @@ func anthropicOperation(op Operation) bool {
 }
 
 // anthropicMessagesOperation reports the native Anthropic Messages wire: the
-// Claude API and the Bedrock Mantle endpoint (same request and response format).
+// Claude API, Bedrock Mantle, and Azure AI Foundry endpoints (same request and response format).
 func anthropicMessagesOperation(op Operation) bool {
-	return op.ID == "anthropic.messages" || op.ID == BedrockMantleMessagesOperation
+	return op.ID == "anthropic.messages" || op.ID == BedrockMantleMessagesOperation || op.ID == AzureAnthropicMessagesOperation
 }
 
 // serverToolCounters names the documented Anthropic server_tool_use request
