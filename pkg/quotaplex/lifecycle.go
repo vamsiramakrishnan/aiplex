@@ -44,6 +44,9 @@ func (e *Engine) ClaimDispatch(ctx context.Context, tenant, attempt string) (Dis
 		}
 		for _, budget := range record.Plan.Budgets {
 			if budget.isRolling() {
+				if now.Before(record.AdmittedAt) || rollingReservationExpired(budget, record.AdmittedAt, now) {
+					return fmt.Errorf("undispatched reservation window expired: %w", ErrDenied)
+				}
 				continue
 			}
 			if now.Before(budget.Window.Start) || !now.Before(budget.Window.End) {
@@ -426,4 +429,23 @@ func releaseAttempt(tx Tx, record attemptRecord, actual Vector, now time.Time) (
 		}
 	}
 	return changes, nil
+}
+
+func rollingReservationExpired(budget BudgetLimit, admittedAt, now time.Time) bool {
+	if !budget.isRolling() || budget.Period == nil {
+		return false
+	}
+	gran, _, err := rollingGranularity(*budget.Period)
+	if err != nil {
+		return true
+	}
+	bStart, err := alignedBucketStart(admittedAt, budget.Period.Duration, gran)
+	if err != nil {
+		return true
+	}
+	currentWindow, err := budget.Period.Resolve(now)
+	if err != nil {
+		return true
+	}
+	return bStart.Before(currentWindow.Start)
 }

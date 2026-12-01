@@ -2,6 +2,7 @@ package quotaplex
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -460,5 +461,45 @@ func TestRollingBudgetSharingRulesAreRejected(t *testing.T) {
 	}
 	if _, err := loanBudgetLimit(&CompiledPolicy{}, BudgetRule{ID: "r", Scope: Scope{Kind: "account", ID: "acct-a"}, MeterID: "tokens", Limit: 100, Period: rollingPeriod}, base); err == nil {
 		t.Fatalf("expected loanBudgetLimit to reject rolling budget")
+	}
+}
+
+func TestClaimDispatchRejectsExpiredRollingReservation(t *testing.T) {
+	base := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
+	var now atomic.Int64
+	now.Store(base.UnixNano())
+	e := drawEngine(t, &now, drawPolicy(base))
+
+	draw := BudgetDraw{
+		ID:     "rolling-1m",
+		Unit:   DrawTokens,
+		Limit:  100,
+		Period: Period{Kind: "rolling", Duration: time.Minute},
+	}
+	d1 := engineFixtureDemand(base, "stale-rolling-admit", 100)
+	d1.Budgets = []BudgetDraw{draw}
+	// Extend membership past 2 minutes so only the rolling reservation expiry triggers denial.
+	d1.Principal.Membership.ExpiresAt = base.Add(time.Hour)
+	if dec := engineAdmit(t, e, d1); !dec.Allowed {
+		t.Fatalf("admit failed: %+v", dec)
+	}
+
+	// Advance 2 minutes past the 1-minute rolling window without dispatching: ClaimDispatch must refuse with ErrDenied.
+	now.Store(base.Add(2 * time.Minute).UnixNano())
+	if _, err := e.ClaimDispatch(context.Background(), "tenant", d1.AttemptID); !errors.Is(err, ErrDenied) {
+		t.Fatalf("expected ClaimDispatch to reject expired rolling reservation with ErrDenied, got %v", err)
+	}
+
+	// Recovery aborts the expired undispatched rolling hold cleanly, freeing capacity.
+	rec, err := NewRecovery(e, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep, err := rec.RecoverAttempts(context.Background(), RecoveryPage{TenantID: "tenant", Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Aborted != 1 {
+		t.Fatalf("expected RecoverAttempts to abort 1 expired rolling admission, got %+v", rep)
 	}
 }

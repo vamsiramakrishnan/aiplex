@@ -535,7 +535,7 @@ func (r *Recovery) abortExpiredAdmission(ctx context.Context, tenant, id string)
 		expired = !membershipValidAt(attempt.Demand.Principal.Membership, now) || (attempt.Demand.Actor != nil && !membershipValidAt(attempt.Demand.Actor.Membership, now))
 		for _, budget := range attempt.Plan.Budgets {
 			if budget.isRolling() {
-				if !now.Before(attempt.AdmittedAt.Add(budget.Period.Duration)) {
+				if !now.Before(attempt.AdmittedAt) && rollingReservationExpired(budget, attempt.AdmittedAt, now) {
 					expired = true
 				}
 				continue
