@@ -69,10 +69,14 @@ func TestOfficialMCPSource_FetchHTTPError(t *testing.T) {
 	}
 }
 
-func TestOfficialMCPSource_DefaultURL(t *testing.T) {
+func TestOfficialMCPSource_UnconfiguredDoesNotFetchRemote(t *testing.T) {
 	source := NewOfficialMCPSource("")
-	if source.registryURL != "https://registry.modelcontextprotocol.io" {
-		t.Errorf("registryURL = %q, want https://registry.modelcontextprotocol.io", source.registryURL)
+	if source.registryURL != "" {
+		t.Errorf("registryURL = %q, want empty when unconfigured", source.registryURL)
+	}
+	templates, err := source.Fetch(context.Background())
+	if err != nil || len(templates) != 0 {
+		t.Errorf("Fetch on unconfigured OfficialMCPSource = (%v, %v), want (nil, nil)", templates, err)
 	}
 }
 

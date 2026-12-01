@@ -49,8 +49,9 @@ a background run, ~/.aiplex/dev.log holds what aiplex dev itself prints (this
 summary and its messages). When aiplex dev stops
 or is killed, the local API stops with it.
 
-The local API calls only loopback upstreams and the public OpenAI, Anthropic
-and Gemini APIs; allow another origin with --allow-origin https://host.
+The local API calls only loopback upstreams and (unless --no-default-origins is
+set) the public OpenAI, Anthropic and Gemini APIs; allow another origin with
+--allow-origin https://host.
 
 --otel URL exports OpenTelemetry traces and metrics over OTLP/HTTP to a
 collector you run (for example Jaeger on http://127.0.0.1:4318). Without it
@@ -92,6 +93,7 @@ Flags:
   -h, --help                   help for dev
       --model string           Model to expose (defaults: mock mock-gpt, OpenAI gpt-4o-mini, Anthropic claude-haiku-4-5, Gemini gemini-3.1-flash-lite)
       --no-console             Do not serve the Console
+      --no-default-origins     Do not pre-allow public OpenAI, Anthropic and Gemini API origins (only loopback and explicit --allow-origin values)
       --no-tools               Do not start the built-in MCP server's tool connection
       --open                   Open the Console in a browser
       --otel string            Export OpenTelemetry traces and metrics (OTLP/HTTP) to this collector endpoint, e.g. http://127.0.0.1:4318

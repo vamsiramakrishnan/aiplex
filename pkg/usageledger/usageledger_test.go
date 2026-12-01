@@ -465,3 +465,35 @@ func TestSummaryCountsBoundedRecordsWithoutExcludingThem(t *testing.T) {
 		t.Fatalf("zero counts must be omitted: %s", raw)
 	}
 }
+
+func TestConfigurableMaxTokensValidationAndStore(t *testing.T) {
+	ctx := context.Background()
+	large := int64(2_500_000_000)
+	r := record("t", "large-tok", base)
+	r.Usage = &Usage{InputTokens: &large}
+
+	// Default MaxRecordTokens (1e9) rejects > 1e9.
+	if err := r.Validate(); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("default Validate() = %v, want ErrInvalid", err)
+	}
+	// Custom ValidationOptions{MaxTokens: 5e9} accepts 2.5e9 while still rejecting > 5e9.
+	if err := r.ValidateWith(ValidationOptions{MaxTokens: 5_000_000_000}); err != nil {
+		t.Fatalf("ValidateWith(5e9) = %v", err)
+	}
+	tooLarge := int64(6_000_000_000)
+	over := r.Clone()
+	over.Usage.InputTokens = &tooLarge
+	if err := over.ValidateWith(ValidationOptions{MaxTokens: 5_000_000_000}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("ValidateWith(5e9) for 6e9 = %v, want ErrInvalid", err)
+	}
+
+	store := NewMemoryStore(WithClock(func() time.Time { return base }), WithMaxTokens(5_000_000_000))
+	rec := NewRecorder(store, WithRecorderMaxTokens(5_000_000_000), WithWriteTimeout(2*time.Second))
+	rec.Submit(ctx, func(context.Context) (Record, error) { return r, nil })
+	rec.Flush()
+	got, err := store.Get(ctx, "t", "large-tok")
+	if err != nil || got.Usage == nil || got.Usage.InputTokens == nil || *got.Usage.InputTokens != large {
+		t.Fatalf("stored record = %+v, err = %v", got, err)
+	}
+}
+

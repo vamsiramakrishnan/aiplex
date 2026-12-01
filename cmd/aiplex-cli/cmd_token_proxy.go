@@ -2,12 +2,15 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/netip"
 	"net/url"
+	"os"
 	"os/exec"
 	"regexp"
 	"strings"
@@ -18,6 +21,30 @@ import (
 )
 
 var accessPointSlugRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
+func computeNextRefreshDelay(refreshInterval time.Duration, explicitRefresh bool, exp time.Time) time.Duration {
+	delay := refreshInterval
+	if !exp.IsZero() {
+		half := time.Until(exp) / 2
+		if half < 1*time.Second {
+			half = 1 * time.Second
+		}
+		if !explicitRefresh {
+			if half > 4*time.Minute {
+				half = 4 * time.Minute
+			}
+			if half < delay || refreshInterval == 4*time.Minute {
+				delay = half
+			}
+		} else if half < delay {
+			delay = half
+		}
+	}
+	if delay < 1*time.Second {
+		delay = 1 * time.Second
+	}
+	return delay
+}
 
 func validateProxyTargetURL(raw string) (*url.URL, error) {
 	u, err := url.Parse(raw)
@@ -93,7 +120,10 @@ func validateProxyRequestPath(r *http.Request, ap string) (int, string) {
 func authTokenProxyCmd() *cobra.Command {
 	var listen string
 	var tokenCommand string
+	var caFile string
 	var refreshInterval time.Duration
+	var tokenTimeout time.Duration
+	var readHeaderTimeout time.Duration
 
 	cmd := &cobra.Command{
 		Use:   "token-proxy <access-point>",
@@ -132,8 +162,30 @@ Designed for harnesses (like Antigravity and Gemini CLI) that lack native creden
 				}
 			}
 
+			if tokenTimeout <= 0 {
+				return usageError("--token-timeout must be positive")
+			}
+			if readHeaderTimeout <= 0 {
+				return usageError("--read-header-timeout must be positive")
+			}
+			if refreshInterval <= 0 {
+				return usageError("--refresh-interval must be positive")
+			}
 			if refreshInterval < 1*time.Second {
 				refreshInterval = 1 * time.Second
+			}
+			explicitRefresh := cmd.Flags().Changed("refresh-interval")
+
+			var rootCAs *x509.CertPool
+			if strings.TrimSpace(caFile) != "" {
+				pemBytes, err := os.ReadFile(strings.TrimSpace(caFile))
+				if err != nil {
+					return usageError(fmt.Sprintf("cannot read --ca-file %q: %v", caFile, err))
+				}
+				rootCAs = x509.NewCertPool()
+				if !rootCAs.AppendCertsFromPEM(pemBytes) {
+					return usageError(fmt.Sprintf("--ca-file %q contains no PEM certificates", caFile))
+				}
 			}
 
 			// Resolve target base URL
@@ -147,7 +199,7 @@ Designed for harnesses (like Antigravity and Gemini CLI) that lack native creden
 			// Fetch token + optional expiry
 			fetchToken := func(ctx context.Context) (string, time.Time, error) {
 				if tokenCommand != "" {
-					cCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+					cCtx, cancel := context.WithTimeout(ctx, tokenTimeout)
 					defer cancel()
 					out, err := exec.CommandContext(cCtx, "sh", "-c", tokenCommand).Output()
 					if err != nil {
@@ -158,6 +210,9 @@ Designed for harnesses (like Antigravity and Gemini CLI) that lack native creden
 						return "", time.Time{}, fmt.Errorf("token-command returned empty token")
 					}
 					exp, _ := jwtExpiry(tok)
+					if !exp.IsZero() && !time.Now().Before(exp) {
+						return "", time.Time{}, fmt.Errorf("token-command returned expired token")
+					}
 					return tok, exp, nil
 				}
 				// Default: resolve target token
@@ -176,7 +231,7 @@ Designed for harnesses (like Antigravity and Gemini CLI) that lack native creden
 			}
 
 			// Fetch one valid token BEFORE opening traffic (fail closed with exitAuth if empty/error!)
-			initialCtx, initialCancel := context.WithTimeout(cmd.Context(), 10*time.Second)
+			initialCtx, initialCancel := context.WithTimeout(cmd.Context(), tokenTimeout)
 			defer initialCancel()
 			initialTok, initialExp, err := fetchToken(initialCtx)
 			if err != nil || initialTok == "" {
@@ -188,23 +243,7 @@ Designed for harnesses (like Antigravity and Gemini CLI) that lack native creden
 			tokenExpiresAt := initialExp
 
 			nextRefreshDelay := func(exp time.Time) time.Duration {
-				delay := refreshInterval
-				if !exp.IsZero() {
-					half := time.Until(exp) / 2
-					if half < 1*time.Second {
-						half = 1 * time.Second
-					}
-					if half > 4*time.Minute {
-						half = 4 * time.Minute
-					}
-					if half < delay || refreshInterval == 4*time.Minute {
-						delay = half
-					}
-				}
-				if delay < 1*time.Second {
-					delay = 1 * time.Second
-				}
-				return delay
+				return computeNextRefreshDelay(refreshInterval, explicitRefresh, exp)
 			}
 
 			// Background token refresher
@@ -217,7 +256,7 @@ Designed for harnesses (like Antigravity and Gemini CLI) that lack native creden
 					case <-cmd.Context().Done():
 						return
 					case <-timer.C:
-						rCtx, rCancel := context.WithTimeout(cmd.Context(), 10*time.Second)
+						rCtx, rCancel := context.WithTimeout(cmd.Context(), tokenTimeout)
 						tok, exp, ferr := fetchToken(rCtx)
 						rCancel()
 						mu.Lock()
@@ -251,6 +290,12 @@ Designed for harnesses (like Antigravity and Gemini CLI) that lack native creden
 
 			baseTransport := http.DefaultTransport.(*http.Transport).Clone()
 			baseTransport.Proxy = nil
+			if rootCAs != nil {
+				baseTransport.TLSClientConfig = &tls.Config{
+					MinVersion: tls.VersionTLS12,
+					RootCAs:    rootCAs,
+				}
+			}
 
 			proxy := &httputil.ReverseProxy{
 				Transport: baseTransport,
@@ -293,7 +338,7 @@ Designed for harnesses (like Antigravity and Gemini CLI) that lack native creden
 				proxy.ServeHTTP(w, r)
 			})
 
-			server := &http.Server{Handler: mux}
+			server := &http.Server{Handler: mux, ReadHeaderTimeout: readHeaderTimeout}
 
 			serverErrors := make(chan error, 1)
 			go func() {
@@ -320,6 +365,9 @@ Designed for harnesses (like Antigravity and Gemini CLI) that lack native creden
 	cmd.Flags().StringVar(&listen, "listen", "127.0.0.1:0", "Loopback listen address (host:port)")
 	cmd.Flags().StringVar(&tokenCommand, "token-command", "", "Command to fetch token")
 	cmd.Flags().DurationVar(&refreshInterval, "refresh-interval", 4*time.Minute, "Token refresh interval")
+	cmd.Flags().DurationVar(&tokenTimeout, "token-timeout", 10*time.Second, "Timeout for each token fetch")
+	cmd.Flags().StringVar(&caFile, "ca-file", "", "Custom PEM root CA bundle for TLS connections to the target AIPlex URL")
+	cmd.Flags().DurationVar(&readHeaderTimeout, "read-header-timeout", 10*time.Second, "ReadHeaderTimeout on the loopback HTTP listener")
 
 	return cmd
 }

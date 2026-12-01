@@ -150,14 +150,20 @@ func NewGateway(s Surface, opts Options) (*Gateway, error) {
 	if opts.HTTPClient == nil || opts.Context == nil || opts.Authorize == nil || opts.TokenSource == nil {
 		return nil, fmt.Errorf("native gateway requires safe HTTP client, trusted context, authorizer, and token source")
 	}
-	if opts.MaxBodyBytes == 0 {
-		opts.MaxBodyBytes = 8 << 20
+	if s.Limits != nil && s.Limits.MaxBodyBytes > 0 {
+		opts.MaxBodyBytes = s.Limits.MaxBodyBytes
 	}
-	if opts.MaxBodyBytes < 1 || opts.MaxBodyBytes > 64<<20 {
+	if opts.MaxBodyBytes == 0 {
+		opts.MaxBodyBytes = DefaultMaxBodyBytes
+	}
+	if opts.MaxBodyBytes < 1 || opts.MaxBodyBytes > MaxMaxBodyBytes {
 		return nil, fmt.Errorf("invalid body bound")
 	}
+	if s.Limits != nil && s.Limits.MaxStreamSeconds > 0 {
+		opts.MaxStreamDuration = time.Duration(s.Limits.MaxStreamSeconds) * time.Second
+	}
 	if opts.MaxStreamDuration == 0 {
-		opts.MaxStreamDuration = 30 * time.Minute
+		opts.MaxStreamDuration = time.Duration(DefaultMaxStreamSeconds) * time.Second
 	}
 	if opts.MaxStreamDuration < time.Second || opts.MaxStreamDuration > 24*time.Hour {
 		return nil, fmt.Errorf("stream duration must be between one second and 24 hours")
@@ -192,17 +198,27 @@ func NewGateway(s Surface, opts Options) (*Gateway, error) {
 	}
 	return g, nil
 }
+func (g *Gateway) maxSSEFrameBytes() int {
+	if g.surface.Limits != nil && g.surface.Limits.MaxSSEFrameBytes > 0 {
+		return int(g.surface.Limits.MaxSSEFrameBytes)
+	}
+	return int(DefaultMaxSSEFrameBytes)
+}
 func compileOperation(s Surface, o Operation) (compiledOperation, error) {
 	fixed := map[string]string{"version": s.APIVersion, "project": s.Project, "location": s.Location, "publisher": s.Publisher, "endpoint": s.Endpoint}
+	opPath := o.Path
 	if s.Provider != nil {
 		fixed = map[string]string{"base": s.Provider.BasePath}
 		if fixed["base"] == "" {
 			fixed["base"] = "/v1"
 		}
+		if s.Provider.ID == ProviderGeminiDeveloper {
+			opPath = geminiOperationPathForVersion(opPath, s.Provider.APIVersion)
+		}
 	}
 	pattern := "^"
 	params := []string{}
-	remaining := o.Path
+	remaining := opPath
 	for {
 		match := placeholderPattern.FindStringIndex(remaining)
 		if match == nil {

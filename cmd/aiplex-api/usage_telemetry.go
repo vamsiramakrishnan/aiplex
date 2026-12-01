@@ -9,6 +9,7 @@ import (
 
 	"github.com/rs/zerolog/log"
 	"github.com/vamsiramakrishnan/aiplex/internal/api"
+	"github.com/vamsiramakrishnan/aiplex/internal/config"
 	"github.com/vamsiramakrishnan/aiplex/internal/registry"
 	"github.com/vamsiramakrishnan/aiplex/pkg/otlpingest"
 	"github.com/vamsiramakrishnan/aiplex/pkg/telemetry"
@@ -25,7 +26,7 @@ import (
 //	AIPLEX_TRACE_URL_TEMPLATE                        trace viewer link ({trace_id})
 //	AIPLEX_OTLP_FORWARD=true                         forward unrecorded OTLP data
 //	AIPLEX_OTLP_*                                    receiver bounds (see api.NewOTLPHandler)
-func configureUsageTelemetry(store registry.Store, usage *api.UsageHandler, connected *api.ConnectedHandler, closers *[]func()) (*api.OTLPHandler, error) {
+func configureUsageTelemetry(store registry.Store, cfg *config.Config, usage *api.UsageHandler, connected *api.ConnectedHandler, closers *[]func()) (*api.OTLPHandler, error) {
 	tags, err := api.TagPolicyFromEnv(os.Getenv)
 	if err != nil {
 		return nil, err
@@ -33,7 +34,7 @@ func configureUsageTelemetry(store registry.Store, usage *api.UsageHandler, conn
 	connected.Tags, usage.Tags = tags, tags
 
 	if firestore, ok := store.(*registry.FirestoreStore); ok {
-		usage.Feedback = firestore.UsageFeedback(usageledger.DefaultRetention)
+		usage.Feedback = firestore.UsageFeedback(cfg.EffectiveUsageRetention())
 	} else {
 		usage.Feedback = usageledger.NewMemoryFeedbackStore(0)
 	}
@@ -53,6 +54,12 @@ func configureUsageTelemetry(store registry.Store, usage *api.UsageHandler, conn
 	otlp, err := connected.NewOTLPHandler(usage.Ledger, os.Getenv)
 	if err != nil {
 		return nil, err
+	}
+	if os.Getenv("AIPLEX_OTLP_MAX_BODY_BYTES") == "" && cfg != nil && cfg.MaxOTLPBodyBytes > 0 {
+		otlp.MaxWireBytes = cfg.MaxOTLPBodyBytes
+	}
+	if os.Getenv("AIPLEX_USAGE_RETENTION") == "" && cfg != nil && cfg.UsageRetention > 0 {
+		otlp.Retention = cfg.UsageRetention
 	}
 	forwarder, err := otlpingest.NewForwarder(os.Getenv, nil, func(signal otlpingest.Signal, ok bool) {
 		if !ok {

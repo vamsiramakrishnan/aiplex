@@ -300,8 +300,14 @@ func TestCatalogSpecializedPathsAndImmutableProfiles(t *testing.T) {
 		t.Fatal("mutable profile")
 	}
 	s.Location = "us-central1"
+	s.Origin = "https://aiplatform-psc.p.googleapis.com:8443"
+	s.APIVersion = "v1p1beta1"
+	if err := s.Validate(); err != nil {
+		t.Fatalf("regional PSC interactions rejected: %v", err)
+	}
+	s.Location = "us-"
 	if s.Validate() == nil {
-		t.Fatal("single-region interactions allowed")
+		t.Fatal("malformed location accepted")
 	}
 }
 

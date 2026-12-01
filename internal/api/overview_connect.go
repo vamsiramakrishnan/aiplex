@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -202,6 +204,7 @@ func (h *OverviewHandler) connect(w http.ResponseWriter, r *http.Request, restri
 
 	// Which wire protocols reach at least one model, and an example model each.
 	wires := map[string]string{}
+	wireSurfaces := map[string]modelapi.Surface{}
 	surfaceProtocols := map[string]string{}
 	for _, m := range ap.Models {
 		conn, err := h.Connected.accessPointSurface(r.Context(), tenant, m.SurfaceRef)
@@ -216,6 +219,7 @@ func (h *OverviewHandler) connect(w http.ResponseWriter, r *http.Request, restri
 		for _, wire := range reach {
 			if _, seen := wires[wire]; !seen {
 				wires[wire] = m.Name
+				wireSurfaces[wire] = conn.Surface
 			}
 			if wire == WireGenAI && conn.Surface.IsBusinessAICode() {
 				if _, seen := surfaceProtocols[clientplex.GenAI]; !seen {
@@ -251,10 +255,10 @@ func (h *OverviewHandler) connect(w http.ResponseWriter, r *http.Request, restri
 		case "genai":
 			out.BaseURLs["genai"] = apBase
 		case "businessaicode":
-			out.BaseURLs["businessaicode"] = apBase + "/v1beta"
+			out.BaseURLs["businessaicode"] = apBase + "/" + overviewSurfaceAPIVersion(wireSurfaces[WireBusinessAICode])
 		}
 	}
-	out.Endpoints = overviewEndpoints(base, apBase, wires, out.Models)
+	out.Endpoints = overviewEndpointsWithSurfaces(base, apBase, wires, wireSurfaces, out.Models)
 	if len(ap.Tools) > 0 && h.Connected.moduleEnabled("mcplex") {
 		out.MCPURL = base + accessPointResourcePath(id, "")
 		out.MCPCatalogURL = apBase + "/v0.1/servers"
@@ -269,7 +273,7 @@ func (h *OverviewHandler) connect(w http.ResponseWriter, r *http.Request, restri
 
 	switch client {
 	case "generic":
-		out.Snippets = append(out.Snippets, overviewGenericSnippets(out, wires)...)
+		out.Snippets = append(out.Snippets, overviewGenericSnippetsWithSurfaces(out, wires, wireSurfaces)...)
 	case "branchyard":
 		snippets, notes, status, message := overviewBranchyardSnippets(out, apBase)
 		if status != 0 {
@@ -287,7 +291,7 @@ func (h *OverviewHandler) connect(w http.ResponseWriter, r *http.Request, restri
 		out.Snippets = append(out.Snippets, snippets...)
 		out.Notes = append(out.Notes, notes...)
 		if len(snippets) == 0 {
-			out.Snippets = append(out.Snippets, overviewGenericSnippets(out, wires)...)
+			out.Snippets = append(out.Snippets, overviewGenericSnippetsWithSurfaces(out, wires, wireSurfaces)...)
 		} else {
 			out.Snippets = append(out.Snippets, overviewSharedSnippets(out)...)
 		}
@@ -300,6 +304,46 @@ func (h *OverviewHandler) connect(w http.ResponseWriter, r *http.Request, restri
 		out.Notes = append(out.Notes, "No model is reachable through this access point, so no model base URL is offered.")
 	}
 	JSON(w, http.StatusOK, out)
+}
+
+func overviewSurfaceAPIVersion(s modelapi.Surface) string {
+	if s.APIVersion != "" {
+		return s.APIVersion
+	}
+	return "v1beta"
+}
+
+func overviewSurfaceProject(s modelapi.Surface) string {
+	if s.Project != "" {
+		return s.Project
+	}
+	return "default"
+}
+
+func overviewSurfaceLocation(s modelapi.Surface) string {
+	if s.Location != "" {
+		return s.Location
+	}
+	return "global"
+}
+
+func overviewSurfaceUserTier(s modelapi.Surface) string {
+	if s.BusinessAICode != nil {
+		if s.BusinessAICode.UserTier != "" {
+			return s.BusinessAICode.UserTier
+		}
+		if len(s.BusinessAICode.AllowedUserTiers) > 0 {
+			return s.BusinessAICode.AllowedUserTiers[0]
+		}
+	}
+	return "gcp-ge-standard-tier"
+}
+
+func overviewSurfaceAnthropicVersion(s modelapi.Surface) string {
+	if s.Provider != nil && s.Provider.AnthropicVersion != "" {
+		return s.Provider.AnthropicVersion
+	}
+	return "2023-06-01"
 }
 
 // restrictConnectAuth reduces the auth block to the caller's own kind.
@@ -342,6 +386,10 @@ func (h *OverviewHandler) connectAuth(base, id string, ap AccessPoint) OverviewC
 // image and audio endpoints of the wires an
 // access point serves, in the fixed wire order.
 func overviewEndpoints(base, apBase string, wires map[string]string, models []OverviewConnectModel) []OverviewEndpoint {
+	return overviewEndpointsWithSurfaces(base, apBase, wires, nil, models)
+}
+
+func overviewEndpointsWithSurfaces(base, apBase string, wires map[string]string, wireSurfaces map[string]modelapi.Surface, models []OverviewConnectModel) []OverviewEndpoint {
 	out := []OverviewEndpoint{}
 	wsBase := apBase
 	switch {
@@ -371,8 +419,9 @@ func overviewEndpoints(base, apBase string, wires map[string]string, models []Ov
 		}
 		switch wire.ID {
 		case WireBusinessAICode:
-			add(wire.ID, "http", apBase+"/v1beta/projects/{project}/locations/{location}:generateContent", "GenerateContent", nil)
-			add(wire.ID, "http-stream", apBase+"/v1beta/projects/{project}/locations/{location}:streamGenerateContent", "StreamGenerateContent", []string{"alt"})
+			ver := overviewSurfaceAPIVersion(wireSurfaces[WireBusinessAICode])
+			add(wire.ID, "http", apBase+"/"+ver+"/projects/{project}/locations/{location}:generateContent", "GenerateContent", nil)
+			add(wire.ID, "http-stream", apBase+"/"+ver+"/projects/{project}/locations/{location}:streamGenerateContent", "StreamGenerateContent", []string{"alt"})
 		case WireBedrockConverse:
 			add(wire.ID, "http", apBase+"/model/{model}/converse", "Converse", nil)
 			add(wire.ID, "http-stream", apBase+"/model/{model}/converse-stream", "ConverseStream", nil)
@@ -400,6 +449,10 @@ func overviewEndpoints(base, apBase string, wires map[string]string, models []Ov
 }
 
 func overviewGenericSnippets(c OverviewConnect, wires map[string]string) []OverviewSnippet {
+	return overviewGenericSnippetsWithSurfaces(c, wires, nil)
+}
+
+func overviewGenericSnippetsWithSurfaces(c OverviewConnect, wires map[string]string, wireSurfaces map[string]modelapi.Surface) []OverviewSnippet {
 	out := []OverviewSnippet{}
 	var env []string
 	if u, ok := c.BaseURLs["openai"]; ok {
@@ -424,13 +477,18 @@ func overviewGenericSnippets(c OverviewConnect, wires map[string]string) []Overv
 		out = append(out, OverviewSnippet{Title: "curl: OpenAI responses", Language: "bash", Content: fmt.Sprintf("curl -sS %s/responses \\\n  -H \"Authorization: Bearer $%s\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{\"model\":%q,\"input\":\"Say hello.\"}'\n", apiBase("openai"), overviewTokenEnv, m)})
 	}
 	if m, ok := wires[WireAnthropic]; ok {
-		out = append(out, OverviewSnippet{Title: "curl: Anthropic messages", Language: "bash", Content: fmt.Sprintf("curl -sS %s/v1/messages \\\n  -H \"Authorization: Bearer $%s\" \\\n  -H \"anthropic-version: 2023-06-01\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{\"model\":%q,\"max_tokens\":256,\"messages\":[{\"role\":\"user\",\"content\":\"Say hello.\"}]}'\n", apiBase("anthropic"), overviewTokenEnv, m)})
+		anthVer := overviewSurfaceAnthropicVersion(wireSurfaces[WireAnthropic])
+		out = append(out, OverviewSnippet{Title: "curl: Anthropic messages", Language: "bash", Content: fmt.Sprintf("curl -sS %s/v1/messages \\\n  -H \"Authorization: Bearer $%s\" \\\n  -H \"anthropic-version: %s\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{\"model\":%q,\"max_tokens\":256,\"messages\":[{\"role\":\"user\",\"content\":\"Say hello.\"}]}'\n", apiBase("anthropic"), overviewTokenEnv, anthVer, m)})
 	}
 	if m, ok := wires[WireGenAI]; ok {
 		out = append(out, OverviewSnippet{Title: "curl: Google GenAI generateContent", Language: "bash", Content: fmt.Sprintf("curl -sS \"%s/v1beta/models/%s:generateContent\" \\\n  -H \"Authorization: Bearer $%s\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"Say hello.\"}]}]}'\n", apiBase("genai"), m, overviewTokenEnv)})
 	}
 	if m, ok := wires[WireBusinessAICode]; ok {
-		out = append(out, OverviewSnippet{Title: "curl: Google Cloud Business AI Code generateContent", Language: "bash", Content: fmt.Sprintf("curl -sS \"%s/projects/default/locations/global:generateContent\" \\\n  -H \"Authorization: Bearer $%s\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{\"aicode\":{\"experience\":%q},\"entitlement\":{\"userTier\":\"gcp-ge-standard-tier\"},\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"Say hello.\"}]}]}'\n", apiBase("businessaicode"), overviewTokenEnv, m)})
+		baicSurf := wireSurfaces[WireBusinessAICode]
+		proj := overviewSurfaceProject(baicSurf)
+		loc := overviewSurfaceLocation(baicSurf)
+		tier := overviewSurfaceUserTier(baicSurf)
+		out = append(out, OverviewSnippet{Title: "curl: Google Cloud Business AI Code generateContent", Language: "bash", Content: fmt.Sprintf("curl -sS \"%s/projects/%s/locations/%s:generateContent\" \\\n  -H \"Authorization: Bearer $%s\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{\"aicode\":{\"experience\":%q},\"entitlement\":{\"userTier\":%q},\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"Say hello.\"}]}]}'\n", apiBase("businessaicode"), proj, loc, overviewTokenEnv, m, tier)})
 	}
 	if m, ok := wires[WireBedrockConverse]; ok {
 		for _, e := range c.Endpoints {
@@ -564,6 +622,22 @@ func orNone(list []string) string {
 	return strings.Join(list, ", ")
 }
 
+func branchyardBackendName(apID, api string) string {
+	slug := strings.ReplaceAll(apID, ".", "_")
+	candidate := "aiplex-" + slug + "-" + api
+	if len(candidate) <= 64 {
+		return candidate
+	}
+	sum := sha256.Sum256([]byte(apID))
+	hash := hex.EncodeToString(sum[:4])
+	maxSlug := 64 - len("aiplex-") - 1 - len(hash) - 1 - len(api)
+	trimmed := strings.TrimRight(slug[:maxSlug], "-_")
+	if trimmed == "" {
+		trimmed = "ap"
+	}
+	return "aiplex-" + trimmed + "-" + hash + "-" + api
+}
+
 // overviewBranchyardSnippets renders the branchyard.toml [secrets],
 // [models.backends.*] and [[models.routes]] snippet for an access point.
 func overviewBranchyardSnippets(c OverviewConnect, apBase string) ([]OverviewSnippet, []string, int, string) {
@@ -571,14 +645,26 @@ func overviewBranchyardSnippets(c OverviewConnect, apBase string) ([]OverviewSni
 		WireAnthropic:       "anthropic",
 		WireOpenAIChat:      "openai",
 		WireOpenAIResponses: "openai",
+		WireGenAI:           "genai",
+		WireBusinessAICode:  "google-businessaicode",
 	}
 	type route struct{ model, backend string }
 	have := map[string]bool{}
 	skipped := map[string][]string{}
 	var routes []route
 	for _, m := range c.Models {
+		hasGenAI := false
+		for _, p := range m.Protocols {
+			if p == WireGenAI {
+				hasGenAI = true
+				break
+			}
+		}
 		seen := map[string]bool{}
 		for _, p := range m.Protocols {
+			if p == WireBusinessAICode && hasGenAI {
+				continue
+			}
 			api, ok := byAPI[p]
 			if !ok {
 				skipped[p] = append(skipped[p], m.Name)
@@ -592,20 +678,20 @@ func overviewBranchyardSnippets(c OverviewConnect, apBase string) ([]OverviewSni
 				continue
 			}
 			have[api] = true
-			routes = append(routes, route{model: m.Name, backend: "aiplex-" + c.AccessPointID + "-" + api})
+			routes = append(routes, route{model: m.Name, backend: branchyardBackendName(c.AccessPointID, api)})
 		}
 	}
 	if len(routes) == 0 {
-		return nil, nil, http.StatusUnprocessableEntity, "client branchyard speaks anthropic-messages, openai-chat-completions, openai-responses, which this access point does not offer"
+		return nil, nil, http.StatusUnprocessableEntity, "client branchyard speaks anthropic-messages, openai-chat-completions, openai-responses, google-genai, google-businessaicode, which this access point does not offer"
 	}
 	var b strings.Builder
 	b.WriteString("[secrets]\n")
 	b.WriteString("aiplex = \"" + overviewTokenEnv + "\"\n")
-	for _, api := range []string{"anthropic", "openai"} {
+	for _, api := range []string{"anthropic", "openai", "genai", "google-businessaicode"} {
 		if !have[api] {
 			continue
 		}
-		backendName := "aiplex-" + c.AccessPointID + "-" + api
+		backendName := branchyardBackendName(c.AccessPointID, api)
 		fmt.Fprintf(&b, "\n[models.backends.%q]\n", backendName)
 		fmt.Fprintf(&b, "api = %q\nurl = %q\nkey = \"aiplex\"\ncontrol_plane = \"aiplex\"\n", api, apBase)
 	}
@@ -619,7 +705,7 @@ func overviewBranchyardSnippets(c OverviewConnect, apBase string) ([]OverviewSni
 	sort.Strings(protocols)
 	var notes []string
 	for _, p := range protocols {
-		notes = append(notes, fmt.Sprintf("not written (%s: %s): Branchyard's gateway speaks Anthropic's and OpenAI's APIs", p, strings.Join(skipped[p], ", ")))
+		notes = append(notes, fmt.Sprintf("not written (%s: %s): Branchyard's gateway speaks Anthropic, OpenAI, Google GenAI and Business AI Code APIs", p, strings.Join(skipped[p], ", ")))
 	}
 	return []OverviewSnippet{{Title: "Branchyard: branchyard.toml", Language: "toml", Content: b.String()}}, notes, 0, ""
 }

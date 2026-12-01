@@ -364,3 +364,90 @@ func optionalNonNeg(a attrSet, keys ...string) *int64 {
 	}
 	return nil
 }
+
+func defaultKeys(configured []string, fallback ...string) []string {
+	if len(configured) > 0 {
+		return configured
+	}
+	return fallback
+}
+
+func customCost(a attrSet, microsKeys, usdKeys []string) usageledger.Cost {
+	if micros, ok := a.integer(defaultKeys(microsKeys, "cost_usd_micros")...); ok {
+		if c, valid := microCost(micros, "USD"); valid {
+			return c
+		}
+		return usageledger.UnknownCost()
+	}
+	if usd, ok := a.float(defaultKeys(usdKeys, "cost_usd")...); ok {
+		if c, valid := floatCost(usd, "USD"); valid {
+			return c
+		}
+	}
+	return usageledger.UnknownCost()
+}
+
+// customEvent maps an OTLP log record matched by MapOptions.ExtraEventMappings.
+// Absent token counters remain nil (never fabricated as zero), and invalid or
+// negative counters fail closed.
+func customEvent(name string, spec EventSpec, a attrSet) (*event, string) {
+	status := strings.TrimSpace(spec.Status)
+	if status == "" {
+		status = usageledger.StatusOK
+	}
+	ev := &event{
+		name:      name,
+		model:     a.str(defaultKeys(spec.ModelKeys, "model", "gen_ai.response.model", "gen_ai.request.model")...),
+		status:    status,
+		errClass:  strings.TrimSpace(spec.ErrorClass),
+		session:   a.str(defaultKeys(spec.SessionKeys, "session.id", "conversation.id")...),
+		sequence:  a.str(defaultKeys(spec.SequenceKeys, "event.sequence")...),
+		promptID:  a.str(defaultKeys(spec.PromptIDKeys, "prompt.id", "prompt_id")...),
+		requestID: a.str(defaultKeys(spec.RequestIDKeys, "request_id", "gen_ai.response.id")...),
+		clientReq: a.str(defaultKeys(spec.ClientRequestIDKeys, "client_request_id")...),
+		extra:     map[string]string{},
+	}
+	for ledgerKey, attrKey := range spec.ExtraAttributes {
+		if strings.TrimSpace(ledgerKey) != "" && strings.TrimSpace(attrKey) != "" {
+			ev.extra[strings.TrimSpace(ledgerKey)] = a.str(strings.TrimSpace(attrKey))
+		}
+	}
+	ev.latencyMS = optionalNonNeg(a, defaultKeys(spec.DurationMSKeys, "duration_ms", "duration")...)
+	if code, ok := a.integer(defaultKeys(spec.StatusCodeKeys, "status_code", "http.response.status_code")...); ok && code >= 100 && code <= 599 {
+		ev.http = int(code)
+		if code == 429 {
+			ev.status, ev.errClass = usageledger.StatusError, "rate_limited"
+		} else if code >= 400 && ev.status == usageledger.StatusOK {
+			ev.status = usageledger.StatusError
+			if ev.errClass == "" {
+				ev.errClass = "upstream_error"
+			}
+		}
+	}
+	var bad bool
+	counter := func(keys ...string) *int64 {
+		p, valid := a.tokenCounter(keys...)
+		bad = bad || !valid
+		return p
+	}
+	u := &usageledger.Usage{
+		InputTokens:      counter(defaultKeys(spec.InputTokenKeys, "input_tokens", "input_token_count", "gen_ai.usage.input_tokens")...),
+		OutputTokens:     counter(defaultKeys(spec.OutputTokenKeys, "output_tokens", "output_token_count", "gen_ai.usage.output_tokens")...),
+		CacheReadTokens:  counter(defaultKeys(spec.CacheReadTokenKeys, "cache_read_tokens", "cached_token_count", "cached_content_token_count", "gen_ai.usage.cache_read_input_tokens")...),
+		CacheWriteTokens: counter(defaultKeys(spec.CacheWriteTokenKeys, "cache_creation_tokens", "cache_write_token_count", "gen_ai.usage.cache_creation_input_tokens")...),
+		ReasoningTokens:  counter(defaultKeys(spec.ReasoningTokenKeys, "reasoning_tokens", "reasoning_token_count", "thoughts_token_count")...),
+		TotalTokens:      counter(defaultKeys(spec.TotalTokenKeys, "total_tokens", "total_token_count")...),
+	}
+	if bad {
+		return nil, "invalid token count"
+	}
+	if u.InputTokens != nil && u.CacheReadTokens != nil && *u.CacheReadTokens > *u.InputTokens {
+		return nil, "cached token count exceeds input token count"
+	}
+	if u.Known() {
+		ev.usage = u
+	}
+	ev.cost = customCost(a, spec.CostUSDMicrosKeys, spec.CostUSDKeys)
+	return ev, ""
+}
+

@@ -244,10 +244,11 @@ it, the operations (API calls) it allows and a secret REFERENCE for its key.
 
 --provider fills in the endpoint, protocol, credential header and a sensible
 set of operations from the server's provider catalog:
-  openai             chat completions, responses, embeddings (bearer key)
-  anthropic          messages, count tokens (x-api-key)
-  gemini             generateContent, streamGenerateContent, countTokens (x-goog-api-key)
-  openai-compatible  chat completions on --origin (Ollama, vLLM, LM Studio, ...)
+  openai                 chat completions, responses, embeddings (bearer key)
+  anthropic              messages, count tokens (x-api-key)
+  gemini                 generateContent, streamGenerateContent, countTokens (x-goog-api-key)
+  google-businessaicode  Google Cloud Business AI Code (--project, --identity-ref, optional --location / --user-tier)
+  openai-compatible      chat completions on --origin (Ollama, vLLM, LM Studio, ...)
 Override them with --operations (IDs from: aiplex llm providers <provider>).
 
 --secret-ref names the secret holding the provider key; the key itself is
@@ -268,17 +269,23 @@ Aliases:
 Examples:
   aiplex llm surfaces add openai --provider openai --models gpt-4o-mini,gpt-4o --secret-ref openai-key
   aiplex llm surfaces add claude --provider anthropic --models claude-sonnet-4-5 --secret-ref anthropic-key
+  aiplex llm surfaces add ge --provider google-businessaicode --project my-gcp-project --location global --user-tier gcp-ge-standard-tier --models gemini-2.5-pro --identity-ref gcp-wif
   aiplex llm surfaces add local-ollama --provider openai-compatible --origin http://127.0.0.1:11434 --models llama3.2
   aiplex llm surfaces add openai --provider openai --models gpt-4o-mini --operations openai.v1.chat-completions --secret-ref openai-key --update
 
 Flags:
-  -h, --help                 help for create
-      --models strings       Model names callers may use (comma separated)
-      --operations strings   Operation IDs to allow instead of the defaults (see: aiplex llm providers <provider>)
-      --origin string        Provider base URL (default: the provider's public API; required for openai-compatible)
-      --provider string      Provider: openai, anthropic, gemini or openai-compatible
-      --secret-ref string    Secret REFERENCE name holding the provider API key (never the key)
-      --update               Replace the surface if it exists
+      --anthropic-version string   Anthropic API version header override (for --provider anthropic, default 2023-06-01)
+  -h, --help                       help for create
+      --identity-ref string        Cloud identity binding ID (required for google-businessaicode)
+      --location string            Google Cloud location (for --provider google-businessaicode, default global)
+      --models strings             Model names callers may use (comma separated)
+      --operations strings         Operation IDs to allow instead of the defaults (see: aiplex llm providers <provider>)
+      --origin string              Provider base URL (default: the provider's public API; required for openai-compatible)
+      --project string             Google Cloud project ID (required for --provider google-businessaicode)
+      --provider string            Provider: openai, anthropic, gemini, google-businessaicode or openai-compatible
+      --secret-ref string          Secret REFERENCE name holding the provider API key (never the key)
+      --update                     Replace the surface if it exists
+      --user-tier string           Pinned Business AI Code entitlement user tier (for --provider google-businessaicode, default gcp-ge-standard-tier)
 
 Global Flags:
       --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)

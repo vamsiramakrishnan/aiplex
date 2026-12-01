@@ -182,9 +182,10 @@ func (g *Gateway) copyControlledSSE(w http.ResponseWriter, r *http.Request, read
 		}
 		return nil
 	}
+	maxFrame := g.maxSSEFrameBytes()
 	for {
 		chunk, readErr := input.ReadSlice('\n')
-		if frame.Len()+tail.Len()+len(chunk) > 1<<20 {
+		if frame.Len()+tail.Len()+len(chunk) > maxFrame {
 			finish(execution.Result{Err: fmt.Errorf("SSE observation bound exceeded")})
 			return
 		}

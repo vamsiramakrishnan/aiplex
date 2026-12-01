@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -31,9 +30,10 @@ import (
 //     FetchLicenses, SelfAssignLicense), and {v1alpha,v1beta}.TelemetryService
 //     (SendTelemetry), with IAM permissions businessaicode.locations.{generateContent,
 //     fetchQuotaStatus,queryConfiguration,selfAssignLicense,sendTelemetry}.
-//   - Endpoints: global requests and :fetchLicenses target
+//   - Endpoints: global requests and :fetchLicenses default to
 //     https://businessaicode.googleapis.com; regional locations (for example
-//     "us" or "eu") target https://businessaicode.{location}.rep.googleapis.com.
+//     "us" or "eu") default to https://businessaicode.{location}.rep.googleapis.com,
+//     while Private Service Connect and sovereign origins are configured via Surface.Origin.
 //   - Wire format for GenerateContent / StreamGenerateContent:
 //     POST /{version}/projects/{project}/locations/{location}:{generateContent|streamGenerateContent}
 //     carrying a flat allowlisted Gemini body ({contents, systemInstruction,
@@ -61,13 +61,15 @@ const (
 	BusinessAICodeSendTelemetryOperation       = "businessaicode.sendTelemetry"
 	BusinessAICodeSendGlobalTelemetryOperation = "businessaicode.sendGlobalTelemetry"
 
-	// DefaultBusinessAICodeUserAgent is the GCP-authenticated client User-Agent
-	// shape expected by businessaicode when a generic GenAI client omits one.
-	DefaultBusinessAICodeUserAgent = "antigravity/cli/1.2.15 (aidev_client; auth_method=gcp)"
+	// User-Agent policies for BusinessAICodeConfig.UserAgentPolicy.
+	UserAgentPolicyPassthrough      = "passthrough"
+	UserAgentPolicyDefault          = "default"
+	UserAgentPolicyOverride         = "override"
+	UserAgentPolicyRequireSubstring = "require_substring"
 )
 
 var (
-	businessAICodeLocationPattern = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
+	businessAICodeLocationPattern = locationTokenPattern
 	businessAICodeTierPattern     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 )
 
@@ -82,9 +84,19 @@ type BusinessAICodeConfig struct {
 	// UserTier is not pinned. Generation operations require UserTier or at
 	// least one AllowedUserTiers entry.
 	AllowedUserTiers []string `json:"allowed_user_tiers,omitempty"`
-	// ClientUserAgent supplies a default User-Agent header when the incoming
-	// request omits one or lacks auth_method=gcp on a translated GenAI wire.
+	// ClientUserAgent supplies an operator-configured User-Agent header value
+	// applied according to UserAgentPolicy. When empty, incoming User-Agent
+	// headers pass through unchanged after header validation.
 	ClientUserAgent string `json:"client_user_agent,omitempty"`
+	// UserAgentPolicy selects how ClientUserAgent is applied: "" / "default"
+	// (apply when incoming User-Agent is empty, or lacks RequiredUserAgentSubstring
+	// when set), "passthrough" (never rewrite), "override" (always set to
+	// ClientUserAgent), or "require_substring" (set to ClientUserAgent when
+	// incoming User-Agent is empty or lacks RequiredUserAgentSubstring).
+	UserAgentPolicy string `json:"user_agent_policy,omitempty"`
+	// RequiredUserAgentSubstring names a substring an incoming User-Agent must
+	// carry before it is preserved under "default" or "require_substring".
+	RequiredUserAgentSubstring string `json:"required_user_agent_substring,omitempty"`
 }
 
 func cloneBusinessAICode(in *BusinessAICodeConfig) *BusinessAICodeConfig {
@@ -193,18 +205,17 @@ func (s Surface) validateBusinessAICode() error {
 	if s.Protocol != ProtocolBusinessAICode {
 		return fmt.Errorf("business_ai_code requires protocol %q", ProtocolBusinessAICode)
 	}
-	if !validSegment(s.ID) || !validSegment(s.Project) || !businessAICodeLocationPattern.MatchString(s.Location) {
+	if !validSegment(s.ID) || !validSegment(s.Project) || !validLocationToken(s.Location) {
 		return fmt.Errorf("business_ai_code surface requires valid id, project, and location")
 	}
-	if s.APIVersion != "v1alpha" && s.APIVersion != "v1beta" && s.APIVersion != "v1main" {
-		return fmt.Errorf("unsupported business_ai_code api_version %q (expected v1alpha, v1beta, or v1main)", s.APIVersion)
+	if !validAPIVersionToken(s.APIVersion) {
+		return fmt.Errorf("unsupported business_ai_code api_version %q", s.APIVersion)
 	}
 	if s.Publisher != "" || s.Endpoint != "" {
 		return fmt.Errorf("business_ai_code surface does not use publisher or endpoint")
 	}
-	origin, err := url.Parse(s.Origin)
-	if err != nil || origin.Host == "" || origin.User != nil || origin.RawQuery != "" || origin.Fragment != "" || (origin.Path != "" && origin.Path != "/") || (origin.Scheme != "https" && origin.Scheme != "http") {
-		return fmt.Errorf("surface origin must be a configured HTTP(S) origin")
+	if _, err := validateSurfaceOrigin(s.Origin); err != nil {
+		return err
 	}
 	for _, prefix := range s.DataPrefixes {
 		if _, err := normalizeDataURI(prefix); err != nil {
@@ -239,6 +250,41 @@ func (s Surface) validateBusinessAICode() error {
 			if !validHeaderToken(ua) || strings.TrimSpace(ua) == "" {
 				return fmt.Errorf("invalid business_ai_code client_user_agent")
 			}
+		}
+		if sub := s.BusinessAICode.RequiredUserAgentSubstring; sub != "" {
+			if !validHeaderToken(sub) || strings.TrimSpace(sub) == "" {
+				return fmt.Errorf("invalid business_ai_code required_user_agent_substring")
+			}
+		}
+		switch s.BusinessAICode.UserAgentPolicy {
+		case "":
+			if s.BusinessAICode.ClientUserAgent == "" && s.BusinessAICode.RequiredUserAgentSubstring != "" {
+				return fmt.Errorf("business_ai_code required_user_agent_substring requires client_user_agent")
+			}
+		case UserAgentPolicyPassthrough:
+			if s.BusinessAICode.RequiredUserAgentSubstring != "" {
+				return fmt.Errorf("business_ai_code required_user_agent_substring cannot be set with user_agent_policy %q", UserAgentPolicyPassthrough)
+			}
+		case UserAgentPolicyDefault:
+			if s.BusinessAICode.ClientUserAgent == "" {
+				return fmt.Errorf("business_ai_code user_agent_policy %q requires client_user_agent", UserAgentPolicyDefault)
+			}
+		case UserAgentPolicyOverride:
+			if s.BusinessAICode.ClientUserAgent == "" {
+				return fmt.Errorf("business_ai_code user_agent_policy %q requires client_user_agent", UserAgentPolicyOverride)
+			}
+			if s.BusinessAICode.RequiredUserAgentSubstring != "" {
+				return fmt.Errorf("business_ai_code required_user_agent_substring cannot be set with user_agent_policy %q", UserAgentPolicyOverride)
+			}
+		case UserAgentPolicyRequireSubstring:
+			if s.BusinessAICode.ClientUserAgent == "" {
+				return fmt.Errorf("business_ai_code user_agent_policy %q requires client_user_agent", UserAgentPolicyRequireSubstring)
+			}
+			if s.BusinessAICode.RequiredUserAgentSubstring == "" {
+				return fmt.Errorf("business_ai_code user_agent_policy %q requires required_user_agent_substring", UserAgentPolicyRequireSubstring)
+			}
+		default:
+			return fmt.Errorf("unsupported business_ai_code user_agent_policy %q", s.BusinessAICode.UserAgentPolicy)
 		}
 	}
 	if len(s.Operations) == 0 {
@@ -284,19 +330,6 @@ func (s Surface) validateBusinessAICode() error {
 	}
 	if (hasFetchLicenses || hasSendGlobalTelemetry) && s.Location != "global" {
 		return fmt.Errorf("global business_ai_code operations (fetchLicenses, sendGlobalTelemetry) are served only on location \"global\"")
-	}
-	expected := BusinessAICodeHost(s.Location)
-	switch origin.Scheme {
-	case "https":
-		if strings.HasSuffix(origin.Host, ".") || strings.Contains(origin.Host, ":") || origin.Port() != "" || strings.ToLower(origin.Hostname()) != expected {
-			return fmt.Errorf("business_ai_code origin %q does not match location %q (expected https://%s)", s.Origin, s.Location, expected)
-		}
-	default:
-		host := strings.ToLower(origin.Hostname())
-		ip := net.ParseIP(host)
-		if strings.HasSuffix(origin.Hostname(), ".") || (host != "localhost" && (ip == nil || !ip.IsLoopback())) {
-			return fmt.Errorf("business_ai_code origin must be https://%s; plain http is accepted only on a loopback host", expected)
-		}
 	}
 	return nil
 }
@@ -661,14 +694,28 @@ func applyBusinessAICodeHeaders(s Surface, out, in http.Header) error {
 	if len(uaVals) == 1 {
 		ua = strings.TrimSpace(uaVals[0])
 	}
-	defaultUA := DefaultBusinessAICodeUserAgent
-	if s.BusinessAICode != nil && s.BusinessAICode.ClientUserAgent != "" {
-		defaultUA = s.BusinessAICode.ClientUserAgent
+	var clientUA, policy, reqSub string
+	if s.BusinessAICode != nil {
+		clientUA = strings.TrimSpace(s.BusinessAICode.ClientUserAgent)
+		policy = s.BusinessAICode.UserAgentPolicy
+		reqSub = s.BusinessAICode.RequiredUserAgentSubstring
 	}
-	if ua == "" || !strings.Contains(ua, "auth_method=gcp") {
-		out.Set("User-Agent", defaultUA)
-	} else {
+	if clientUA != "" && policy != UserAgentPolicyPassthrough {
+		switch policy {
+		case UserAgentPolicyOverride:
+			out.Set("User-Agent", clientUA)
+			return nil
+		case UserAgentPolicyRequireSubstring, UserAgentPolicyDefault, "":
+			if ua == "" || (reqSub != "" && !strings.Contains(ua, reqSub)) {
+				out.Set("User-Agent", clientUA)
+				return nil
+			}
+		}
+	}
+	if ua != "" {
 		out.Set("User-Agent", ua)
+	} else {
+		out["User-Agent"] = []string{""}
 	}
 	return nil
 }
@@ -909,4 +956,3 @@ func CanonicalSurface(s Surface) Surface {
 func IsBusinessAICodeControlOperation(op Operation) bool {
 	return strings.HasPrefix(op.ID, "businessaicode.") && !isBusinessAICodeGeneration(op)
 }
-

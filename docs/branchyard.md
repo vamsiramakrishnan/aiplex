@@ -24,14 +24,15 @@ An AIPlex access point is a Branchyard backend. A turn's model calls go harness,
 1. **Write the backends and routes.** From the repository's root:
 
    ```bash
-   aiplex connect ide --client branchyard                    # print the tables
-   aiplex connect ide --client branchyard --write --dry-run  # the diff against ./branchyard.toml
-   aiplex connect ide --client branchyard --write            # diff, confirm, write
+   aiplex connect ide --client branchyard                                                       # print the tables
+   aiplex connect ide --client branchyard --write --dry-run                                     # the diff against ./branchyard.toml
+   aiplex connect ide --client branchyard --write                                               # diff, confirm, write
+   aiplex connect ide --client branchyard --write --token-helper --with-telemetry aiplex        # WIF token-proxy + telemetry
    ```
 
-   `--write` edits `./branchyard.toml`, which must already exist: if it does not, the command says so and prints the tables instead of creating a file in a directory that may not be a Branchyard project. `--file PATH` names another file (Branchyard's user-level configuration, say) and creates it when missing. The backup, `--dry-run`, `--yes` and `--undo` behaviour is that of the other `--write` targets ([harness onboarding](harness-onboarding.md#what-it-does-to-your-files)). `--scope user`, `--model`, `--token-helper` and `--with-telemetry` do not apply to this client and are refused (usage error, exit 2) before AIPlex is contacted.
+   `--write` edits `./branchyard.toml`, which must already exist: if it does not, the command says so and prints the tables instead of creating a file in a directory that may not be a Branchyard project. `--file PATH` names another file (Branchyard's user-level configuration, say) and creates it when missing. The backup, `--dry-run`, `--yes` and `--undo` behaviour is that of the other `--write` targets ([harness onboarding](harness-onboarding.md#what-it-does-to-your-files)). `--scope user`, `--model`, and `--with-telemetry` values other than `aiplex` do not apply to this client and are refused (usage error, exit 2) before AIPlex is contacted.
 
-   What is written, for an access point `ide` that has an Anthropic Messages model and OpenAI models:
+   What is written, for an access point `ide` that has Anthropic Messages, OpenAI, Google GenAI and Business AI Code models:
 
    ```toml
    [secrets]
@@ -49,6 +50,12 @@ An AIPlex access point is a Branchyard backend. A turn's model calls go harness,
    key = "aiplex"
    control_plane = "aiplex"
 
+   [models.backends.aiplex-ide-genai]
+   api = "genai"
+   url = "https://aiplex.example.com/ap/ide"
+   key = "aiplex"
+   control_plane = "aiplex"
+
    [[models.routes]]
    model = "claude-sonnet"
    backends = ["aiplex-ide-anthropic"]
@@ -56,23 +63,27 @@ An AIPlex access point is a Branchyard backend. A turn's model calls go harness,
    [[models.routes]]
    model = "gpt-main"
    backends = ["aiplex-ide-openai"]
+
+   [[models.routes]]
+   model = "gemini-2.5-pro"
+   backends = ["aiplex-ide-genai"]
    ```
 
-   One backend per wire the access point serves and Branchyard speaks (`anthropic` for an Anthropic Messages model; `openai` for an OpenAI Chat Completions or Responses model), both with the same `url`, which is the access point's base without `/v1`. One route per model the access point lists for that wire, each naming only the AIPlex backend of that wire. A wire Branchyard's model gateway does not speak (Google GenAI, Bedrock and the other paths) is reported as "not written: Branchyard's gateway speaks Anthropic's and OpenAI's APIs"; it is not an error unless nothing else remains.
+   One backend per wire the access point serves and Branchyard speaks (`anthropic` for Anthropic Messages, `openai` for OpenAI Chat Completions or Responses, `genai` for Google GenAI, and `google-businessaicode` for models served exclusively on Google Cloud Business AI Code; when a model lists both `google-genai` and `google-businessaicode`, `genai` is preferred so only one route is written), in deterministic order `["anthropic", "openai", "genai", "google-businessaicode"]`, all with the same `url`, which is the access point's base (`/ap/<id>`). With `--token-helper`, `[secrets]` is omitted and each backend instead sets `auth = "token-proxy"` and `token_proxy = { access_point = "<id>" }`. With `--with-telemetry aiplex`, `[models.telemetry]` is also written (`backend = "aiplex-<id>-<first_api>"`, `protocol = "http/protobuf"`). A wire Branchyard's model gateway does not speak (Bedrock and media/realtime paths) is reported as "not written: Branchyard's gateway speaks Anthropic, OpenAI, Google GenAI and Business AI Code APIs"; it is not an error unless nothing else remains.
 
    `control_plane` takes one value, `"aiplex"`; Branchyard refuses any other value when it reads the configuration. A backend without it is a plain backend, as before.
 
-   Under that `url`, Branchyard's model gateway calls `POST /v1/messages` and `POST /v1/messages/count_tokens` (Anthropic Messages), `POST /v1/chat/completions` (OpenAI Chat Completions), `POST /v1/responses` (OpenAI Responses) and `GET /v1/models`. AIPlex does not translate between wires, which is why there is one backend per wire.
+   Under that `url`, Branchyard's model gateway calls `POST /v1/messages` and `POST /v1/messages/count_tokens` (Anthropic Messages), `POST /v1/chat/completions` (OpenAI Chat Completions), `POST /v1/responses` (OpenAI Responses), `POST /v1beta/models/{model}:{generateContent|streamGenerateContent}` (`genai`), native Business AI Code `:generateContent` / `:streamGenerateContent` (`google-businessaicode`), and `GET /v1/models`. AIPlex does not translate between unrelated provider families, which is why there is one backend per wire.
 
    Branchyard asks an AIPlex backend for those routes and no others. A harness's request for any other path that would go to an AIPlex backend (the access point's tools endpoint `/mcp`, another wire, embeddings, one model by id) is refused by Branchyard's gateway with its own `403` before anything is sent, so the backend's credential is used for these calls only. The `url` is required: a Branchyard backend without one is addressed at its provider's public API, where an AIPlex credential must never go, so Branchyard refuses an AIPlex backend that has none. `aiplex connect` always writes it.
 
-2. **Put a token in `AIPLEX_TOKEN`**, in the shell that runs `by`:
+2. **Put a token in `AIPLEX_TOKEN`**, in the shell that runs `by` (unless `--token-helper` was used, which refreshes tokens automatically via `aiplex auth token-proxy`):
 
    ```bash
    export AIPLEX_TOKEN="$(aiplex auth print-token)"
    ```
 
-   The token is your own: a signed-in person's (`aiplex auth print-token`), an agent's, or the developer token of `aiplex dev`. It expires: run the line again to refresh it. The command never writes or prints a token; the configuration holds only the name `AIPLEX_TOKEN`. Branchyard also takes `"@path"` instead of a variable name in `[secrets]`, which suits a long-running Branchyard server that reads a file you refresh. Every request Branchyard's model gateway sends to an AIPlex backend carries `Authorization: Bearer <token>` and no `x-api-key` header, on both wires.
+   The token is your own: a signed-in person's (`aiplex auth print-token`), an agent's, or the developer token of `aiplex dev`. It expires: run the line again to refresh it, or pass `--token-helper` to `aiplex connect <id> --client branchyard --write` so Branchyard manages a loopback `aiplex auth token-proxy` helper automatically. The command never writes or prints a token; without `--token-helper`, the configuration holds only the name `AIPLEX_TOKEN`. Branchyard also takes `"@path"` instead of a variable name in `[secrets]`, which suits a long-running Branchyard server that reads a file you refresh. Every request Branchyard's model gateway sends to an AIPlex backend carries `Authorization: Bearer <token>` and no `x-api-key` header.
 
    Export only that variable in the shell that runs `by`. `eval "$(aiplex dev env)"` is for SDKs that call AIPlex themselves: besides `AIPLEX_TOKEN` it sets `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` and `GEMINI_API_KEY` to the same token (all three with the mock provider, otherwise the one for the provider's wire), and Branchyard reads those names as the providers' own keys. With an AIPlex backend in its configuration Branchyard goes by the token's value: it hides every variable that holds it from the harness, calls no plain backend with it, and `by models list` skips it and says so instead of asking a provider with it. Without an AIPlex backend it cannot know that those variables hold an AIPlex token, and `by models list` sends each to the provider it is named for.
 

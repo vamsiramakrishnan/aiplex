@@ -580,7 +580,7 @@ func (h *OverviewHandler) Subjects(w http.ResponseWriter, r *http.Request) {
 		overviewQueryError(w, r, "kind must be agent, user or client")
 		return
 	}
-	since, err := parseOverviewSince(r.URL.Query().Get("since"), h.now())
+	since, err := h.parseSince(r.URL.Query().Get("since"))
 	if err != nil {
 		overviewQueryError(w, r, err.Error())
 		return
@@ -912,7 +912,7 @@ func (h *OverviewHandler) Subject(w http.ResponseWriter, r *http.Request) {
 		Error(w, r, http.StatusNotFound, "NOT_FOUND", "subject not found")
 		return
 	}
-	since, err := parseOverviewSince(r.URL.Query().Get("since"), h.now())
+	since, err := h.parseSince(r.URL.Query().Get("since"))
 	if err != nil {
 		overviewQueryError(w, r, err.Error())
 		return

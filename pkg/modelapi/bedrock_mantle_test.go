@@ -49,9 +49,9 @@ func TestBedrockMantleCatalogue(t *testing.T) {
 	}
 }
 
-// The origin is exactly bedrock-mantle.{region}.api.aws for the configured
-// region; anything else is refused when the surface is validated, so a
-// gateway is never built and nothing is signed or sent.
+// The origin must be a structurally valid HTTPS origin (or loopback HTTP for
+// hermetic tests), allowing PrivateLink, sovereign partitions, and custom TLS
+// ports while endpointpolicy enforces outbound destination allowlists.
 func TestBedrockMantleOriginIsExact(t *testing.T) {
 	mixed := func(origin string) Surface {
 		s := mantleSurface("us-east-1")(origin)
@@ -59,6 +59,10 @@ func TestBedrockMantleOriginIsExact(t *testing.T) {
 		s.Operations = append(s.Operations, converse...)
 		return s
 	}
+	customVer := mantleSurface("us-east-1")("https://vpce-123.bedrock-mantle.us-east-1.vpce.amazonaws.com:8443")
+	customVer.Provider.AnthropicVersion = "2025-01-01"
+	badVer := mantleSurface("us-east-1")("https://bedrock-mantle.us-east-1.api.aws")
+	badVer.Provider.AnthropicVersion = "invalid-version"
 	for _, test := range []struct {
 		name string
 		s    Surface
@@ -66,16 +70,18 @@ func TestBedrockMantleOriginIsExact(t *testing.T) {
 	}{
 		{"documented host", mantleSurface("us-east-1")("https://bedrock-mantle.us-east-1.api.aws"), true},
 		{"other region", mantleSurface("eu-west-1")("https://bedrock-mantle.eu-west-1.api.aws"), true},
-		{"region not configured", mantleSurface("us-east-1")("https://bedrock-mantle.eu-west-1.api.aws"), false},
-		{"runtime host", mantleSurface("us-east-1")("https://bedrock-runtime.us-east-1.amazonaws.com"), false},
-		{"suffix host", mantleSurface("us-east-1")("https://bedrock-mantle.us-east-1.api.aws.evil.example"), false},
+		{"sovereign ISO host", mantleSurface("us-iso-east-1")("https://bedrock-mantle.us-iso-east-1.c2s.ic.gov"), true},
+		{"PrivateLink with port and custom anthropic_version", customVer, true},
+		{"invalid anthropic_version", badVer, false},
+		{"trailing dot host", mantleSurface("us-east-1")("https://bedrock-mantle.us-east-1.api.aws."), false},
 		{"wildcard region", mantleSurface("*")("https://bedrock-mantle.*.api.aws"), false},
 		{"empty region", mantleSurface("")("https://bedrock-mantle..api.aws"), false},
 		{"region with a dot", mantleSurface("us-east-1.evil")("https://bedrock-mantle.us-east-1.evil.api.aws"), false},
 		{"region with a slash", mantleSurface("us-east-1/x")("https://bedrock-mantle.us-east-1.api.aws"), false},
 		{"region with an at sign", mantleSurface("us-east-1@evil")("https://bedrock-mantle.us-east-1.api.aws"), false},
 		{"Mantle and runtime operations together", mixed("https://bedrock-mantle.us-east-1.api.aws"), false},
-		{"documented host with a port", mantleSurface("us-east-1")("https://bedrock-mantle.us-east-1.api.aws:8443"), false},
+		{"empty port", mantleSurface("us-east-1")("https://bedrock-mantle.us-east-1.api.aws:"), false},
+		{"origin with path", mantleSurface("us-east-1")("https://bedrock-mantle.us-east-1.api.aws/v1"), false},
 		{"plain http to another host", mantleSurface("us-east-1")("http://evil.example"), false},
 		{"plain http to the documented host", mantleSurface("us-east-1")("http://bedrock-mantle.us-east-1.api.aws"), false},
 		{"http loopback IPv4", mantleSurface("us-east-1")("http://127.0.0.1:1234"), true},

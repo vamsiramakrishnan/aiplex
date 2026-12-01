@@ -91,6 +91,52 @@ type ConnectedHandler struct {
 	// Tags resolves record tags (access point labels and the allowlisted
 	// X-AIPlex-Tags header). Nil allows no caller-supplied tags.
 	Tags *TagPolicy
+
+	// Request body bounds; <= 0 uses standard defaults (1 MiB control, 8 MiB model/agent).
+	MaxControlBodyBytes int64
+	MaxModelBodyBytes   int64
+	MaxAgentBodyBytes   int64
+}
+
+func (h *ConnectedHandler) maxControlBodyBytes() int64 {
+	if h != nil && h.MaxControlBodyBytes > 0 {
+		return h.MaxControlBodyBytes
+	}
+	return 1 << 20
+}
+
+func (h *ConnectedHandler) maxModelBodyBytes() int64 {
+	if h != nil && h.MaxModelBodyBytes > 0 {
+		return h.MaxModelBodyBytes
+	}
+	return 8 << 20
+}
+
+func (h *ConnectedHandler) maxAgentBodyBytes() int64 {
+	if h != nil && h.MaxAgentBodyBytes > 0 {
+		return h.MaxAgentBodyBytes
+	}
+	return 8 << 20
+}
+
+func effectiveSurfaceMaxBody(s modelapi.Surface, fallback int64) int64 {
+	if s.Limits != nil && s.Limits.MaxBodyBytes > 0 {
+		return s.Limits.MaxBodyBytes
+	}
+	if fallback > 0 {
+		return fallback
+	}
+	return 8 << 20
+}
+
+func formatBodyLimitMessage(maxBytes int64) string {
+	if maxBytes > 0 && maxBytes%(1<<20) == 0 {
+		return fmt.Sprintf("request body exceeds %d MiB", maxBytes>>20)
+	}
+	if maxBytes > 0 && maxBytes%(1<<10) == 0 {
+		return fmt.Sprintf("request body exceeds %d KiB", maxBytes>>10)
+	}
+	return fmt.Sprintf("request body exceeds %d bytes", maxBytes)
 }
 
 // allowLoopback is the outbound endpoint policy's allow_loopback setting, false
@@ -654,7 +700,7 @@ func (h *ConnectedHandler) NativeModel(w http.ResponseWriter, r *http.Request) {
 	if connection.BillingProject != "" {
 		headers.Set("X-Goog-User-Project", connection.BillingProject)
 	}
-	opts := modelapi.Options{UpstreamHeaders: headers, HTTPClient: telemetry.Client(h.Runtime.Streaming), TokenSource: modelapi.TokenSourceFunc(func(ctx context.Context) (string, error) {
+	opts := modelapi.Options{MaxBodyBytes: min(effectiveSurfaceMaxBody(connection.Surface, h.maxModelBodyBytes()), modelapi.MaxMaxBodyBytes), UpstreamHeaders: headers, HTTPClient: telemetry.Client(h.Runtime.Streaming), TokenSource: modelapi.TokenSourceFunc(func(ctx context.Context) (string, error) {
 		return h.Runtime.Token(outboundTokenContext(ctx, r), tenant, connection.IdentityRef)
 	}), Context: func(req *http.Request) (contracts.RequestContext, error) { return h.trusted(req, id) }, Authorize: func(ctx context.Context, request contracts.RequestContext, s modelapi.Surface, op modelapi.Operation, m modelapi.Metadata) error {
 		// Every required grant is checked (not just the first) so a refusal
@@ -739,8 +785,14 @@ func (h *ConnectedHandler) InvokeAgent(w http.ResponseWriter, r *http.Request) {
 		Error(w, r, 401, "IDENTITY_REQUIRED", e.Error())
 		return
 	}
+	maxAgent := h.maxAgentBodyBytes()
+	rawInv, e := io.ReadAll(io.LimitReader(r.Body, maxAgent+1))
+	if e != nil || int64(len(rawInv)) > maxAgent {
+		Error(w, r, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", "agent invocation body exceeds limit")
+		return
+	}
 	var in cloudagents.Invocation
-	if e = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&in); e != nil {
+	if e = json.NewDecoder(bytes.NewReader(rawInv)).Decode(&in); e != nil {
 		Error(w, r, 400, "INVALID_INVOCATION", "invalid native invocation")
 		return
 	}

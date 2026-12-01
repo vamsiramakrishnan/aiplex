@@ -643,3 +643,106 @@ func TestConnectionsSTSSecurityHardening(t *testing.T) {
 		t.Fatalf("httpClient used ambient proxy (%d hits)", proxyHits.Load())
 	}
 }
+
+func TestConfigurableTokenLifetimeBaseScopesAndTokenCache(t *testing.T) {
+	// Reject invalid token_lifetime, base_scopes, and negative token_cache bounds.
+	for _, bad := range []Config{
+		{Identities: []Identity{{ID: "i1", TenantID: "t1", Type: "bearer-env", TokenEnv: "E", TokenLifetime: "0s"}}},
+		{Identities: []Identity{{ID: "i1", TenantID: "t1", Type: "bearer-env", TokenEnv: "E", TokenLifetime: "43201s"}}},
+		{Identities: []Identity{{ID: "i1", TenantID: "t1", Type: "bearer-env", TokenEnv: "E", TokenLifetime: "1h"}}},
+		{Identities: []Identity{{ID: "i1", TenantID: "t1", Type: "bearer-env", TokenEnv: "E", BaseScopes: []string{"bad scope"}}}},
+		{TokenCache: TokenCacheConfig{MaxEntries: -1}},
+		{TokenCache: TokenCacheConfig{RefreshLead: -time.Second}},
+		{TokenCache: TokenCacheConfig{MaxResponseBytes: -1}},
+	} {
+		if _, err := New(bad, nil); err == nil {
+			t.Fatalf("expected invalid config %+v to fail validation", bad)
+		}
+	}
+
+	var gotSTSScope, gotIAMLifetime, gotAWSDur string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/v1/token"):
+			_ = r.ParseForm()
+			gotSTSScope = r.Form.Get("scope")
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprint(w, `{"access_token":"sts-base","expires_in":1800}`)
+		case strings.HasSuffix(r.URL.Path, ":generateAccessToken"):
+			var body struct {
+				Lifetime string `json:"lifetime"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			gotIAMLifetime = body.Lifetime
+			exp := time.Now().UTC().Add(30 * time.Minute).Format(time.RFC3339)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{"accessToken":"sa-short","expireTime":%q}`, exp)
+		case r.URL.Path == "/aws-sts":
+			_ = r.ParseForm()
+			gotAWSDur = r.Form.Get("DurationSeconds")
+			exp := time.Now().UTC().Add(30 * time.Minute).Format(time.RFC3339)
+			w.Header().Set("Content-Type", "application/xml")
+			_, _ = fmt.Fprintf(w, `<AssumeRoleWithWebIdentityResponse><AssumeRoleWithWebIdentityResult><Credentials><AccessKeyId>AKIA_GOV</AccessKeyId><SecretAccessKey>SEC</SecretAccessKey><SessionToken>TOK</SessionToken><Expiration>%s</Expiration></Credentials></AssumeRoleWithWebIdentityResult></AssumeRoleWithWebIdentityResponse>`, exp)
+		}
+	}))
+	defer srv.Close()
+
+	rt, err := New(Config{
+		Network: endpointpolicy.Config{
+			AllowedOrigins: []string{srv.URL},
+			AllowLoopback:  true,
+		},
+		TokenCache: TokenCacheConfig{
+			MaxEntries:       16,
+			RefreshLead:      10 * time.Second,
+			MaxResponseBytes: 8192,
+		},
+		Identities: []Identity{
+			{
+				ID:                  "wif-custom",
+				TenantID:            "t1",
+				Type:                "gcp-wif-sts",
+				Audience:            "//iam.googleapis.com/locations/global/workforcePools/p/providers/idp",
+				SubjectTokenSource:  "inbound_jwt",
+				TokenURL:            srv.URL + "/v1/token",
+				IAMCredentialsURL:   srv.URL,
+				ServiceAccountEmail: "sa@proj.iam.gserviceaccount.com",
+				BaseScopes:          []string{"https://www.googleapis.com/auth/iam"},
+				Scopes:              []string{"https://www.googleapis.com/auth/aiplatform"},
+				TokenLifetime:       "1800s",
+				AllowedOrigins:      []string{"https://aiplatform-psc.p.googleapis.com"},
+			},
+			{
+				ID:                 "aws-iso",
+				TenantID:           "t1",
+				Type:               "aws-sts-web-identity",
+				AWSRoleARN:         "arn:aws-iso:iam::123456789012:role/bedrock",
+				AWSRegion:          "us-iso-east-1",
+				SubjectTokenSource: "inbound_jwt",
+				TokenURL:           srv.URL + "/aws-sts",
+				TokenLifetime:      "1800s",
+				AllowedOrigins:     []string{"https://bedrock-runtime.us-iso-east-1.c2s.ic.gov"},
+			},
+		},
+	}, nil)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	ctx := WithSubjectToken(context.Background(), SubjectToken{
+		PrincipalID: "p-alice",
+		Token:       testCompactJWT("alice-custom"),
+		ExpiresAt:   time.Now().UTC().Add(10 * time.Minute),
+	})
+	tok, err := rt.Token(ctx, "t1", "wif-custom")
+	if err != nil || tok != "sa-short" {
+		t.Fatalf("Token wif-custom = %q, %v", tok, err)
+	}
+	if gotSTSScope != "https://www.googleapis.com/auth/iam" || gotIAMLifetime != "1800s" {
+		t.Fatalf("got STS scope=%q IAM lifetime=%q", gotSTSScope, gotIAMLifetime)
+	}
+
+	if _, _, err := rt.AWSCredentials(ctx, "t1", "aws-iso"); err != nil || gotAWSDur != "1800" {
+		t.Fatalf("AWSCredentials aws-iso err=%v DurationSeconds=%q", err, gotAWSDur)
+	}
+}

@@ -60,3 +60,51 @@ func TestTOMLStringEscapesAreJSONSubset(t *testing.T) {
 		}
 	}
 }
+
+func TestClaudeGatewayCustomListenHostAndPort(t *testing.T) {
+	// Default 0.0.0.0:8080 when unset.
+	defaultPlan, err := RenderClaudeGateway(gatewayServer())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var defaultDoc map[string]any
+	if err := yaml.Unmarshal([]byte(defaultPlan.Artifact.Content), &defaultDoc); err != nil {
+		t.Fatal(err)
+	}
+	listen := defaultDoc["listen"].(map[string]any)
+	if listen["host"] != "0.0.0.0" || listen["port"] != 8080 {
+		t.Fatalf("expected default 0.0.0.0:8080, got %+v", listen)
+	}
+
+	// Custom ListenHost and ListenPort.
+	custom := gatewayServer()
+	custom.ListenHost = "127.0.0.1"
+	custom.ListenPort = 9443
+	customPlan, err := RenderClaudeGateway(custom)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var customDoc map[string]any
+	if err := yaml.Unmarshal([]byte(customPlan.Artifact.Content), &customDoc); err != nil {
+		t.Fatal(err)
+	}
+	customListen := customDoc["listen"].(map[string]any)
+	if customListen["host"] != "127.0.0.1" || customListen["port"] != 9443 {
+		t.Fatalf("expected 127.0.0.1:9443, got %+v", customListen)
+	}
+
+	// Invalid ListenHost or ListenPort must fail closed.
+	for _, mutate := range []func(*GatewayServerSpec){
+		func(s *GatewayServerSpec) { s.ListenHost = "127.0.0.1/bad" },
+		func(s *GatewayServerSpec) { s.ListenHost = " 127.0.0.1 " },
+		func(s *GatewayServerSpec) { s.ListenPort = -1 },
+		func(s *GatewayServerSpec) { s.ListenPort = 70000 },
+	} {
+		bad := gatewayServer()
+		mutate(&bad)
+		if _, err := RenderClaudeGateway(bad); err == nil {
+			t.Fatalf("expected invalid ListenHost/ListenPort to fail: %+v", bad)
+		}
+	}
+}
+

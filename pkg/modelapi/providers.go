@@ -3,9 +3,7 @@ package modelapi
 import (
 	"context"
 	"fmt"
-	"net"
 	"net/http"
-	"net/url"
 	"regexp"
 	"strings"
 
@@ -368,14 +366,28 @@ func (p Provider) EffectiveStreamUsage() string {
 }
 
 var (
-	providerModelPattern  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,255}$`)
-	bedrockARNPattern     = regexp.MustCompile(`^arn:(aws|aws-us-gov|aws-cn):bedrock:[a-z0-9-]+:(([0-9]{12}|aws):(inference-profile|application-inference-profile)|([0-9]{12}|aws)?:foundation-model)/[A-Za-z0-9._:-]+$`)
-	basePathPattern       = regexp.MustCompile(`^(/[A-Za-z0-9][A-Za-z0-9._-]*){1,4}$`)
-	headerValuePattern    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
-	anthropicVersionRegex = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}$`)
-	azureVersionPattern   = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}(-preview)?$`)
-	awsRegionPattern      = regexp.MustCompile(`^[a-z]{2}(-gov|-iso[a-z]?)?-[a-z]+-[0-9]$`)
+	providerModelPattern      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,255}$`)
+	bedrockARNPattern         = regexp.MustCompile(`^arn:aws(?:-[a-z0-9]+(?:-[a-z0-9]+)*)?:bedrock:[a-z0-9-]+:(([0-9]{12}|aws):(inference-profile|application-inference-profile)|([0-9]{12}|aws)?:foundation-model)/[A-Za-z0-9._:-]+$`)
+	basePathPattern           = regexp.MustCompile(`^(/[A-Za-z0-9][A-Za-z0-9._-]*){1,4}$`)
+	headerValuePattern        = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+	anthropicVersionRegex     = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}$`)
+	azureVersionPattern       = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}(-[A-Za-z0-9._-]+)?$`)
+	providerAPIVersionPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	awsRegionPattern          = regexp.MustCompile(`^[a-z]{2,6}(?:-[a-z0-9]+)+-[0-9]+$`)
 )
+
+func geminiOperationPathForVersion(path, apiVersion string) string {
+	if apiVersion == "" || apiVersion == "v1beta" {
+		return path
+	}
+	if strings.HasPrefix(path, "/v1beta/") {
+		return "/" + apiVersion + "/" + strings.TrimPrefix(path, "/v1beta/")
+	}
+	if path == geminiLivePath {
+		return strings.Replace(path, ".v1beta.", "."+apiVersion+".", 1)
+	}
+	return path
+}
 
 func validProviderModel(providerID string, pathModels bool, model string) bool {
 	if strings.Contains(model, "..") || strings.Contains(model, "//") {
@@ -411,13 +423,10 @@ func (s Surface) validateProvider() error {
 	if s.APIVersion != "" || s.Project != "" || s.Location != "" || s.Publisher != "" || s.Endpoint != "" || len(s.DataPrefixes) > 0 || len(s.Agents) > 0 {
 		return fmt.Errorf("Google surface fields do not apply to provider %s", p.ID)
 	}
-	origin, e := url.Parse(s.Origin)
-	if e != nil || origin.Host == "" || origin.User != nil || origin.RawQuery != "" || origin.Fragment != "" || (origin.Path != "" && origin.Path != "/") || (origin.Scheme != "https" && origin.Scheme != "http") {
-		return fmt.Errorf("surface origin must be a configured HTTP(S) origin; use provider.base_path for a path prefix")
+	if _, e := validateSurfaceOrigin(s.Origin); e != nil {
+		return fmt.Errorf("surface origin must be a configured HTTP(S) origin; use provider.base_path for a path prefix: %w", e)
 	}
-	host := strings.ToLower(origin.Hostname())
-	switch p.ID {
-	case ProviderBedrock:
+	if p.ID == ProviderBedrock {
 		if !awsRegionPattern.MatchString(p.Region) {
 			return fmt.Errorf("bedrock requires a valid signing region")
 		}
@@ -431,38 +440,15 @@ func (s Surface) validateProvider() error {
 			if s.Protocol != ProtocolAnthropicMessages {
 				return fmt.Errorf("a bedrock-mantle surface uses protocol %s", ProtocolAnthropicMessages)
 			}
-			// Exactly the documented host of the signing region, on the
-			// default port; plain HTTP only on a loopback host (tests and
-			// local proxies), never elsewhere.
-			switch origin.Scheme {
-			case "https":
-				if host != "bedrock-mantle."+p.Region+".api.aws" || origin.Port() != "" {
-					return fmt.Errorf("bedrock-mantle origin must be https://bedrock-mantle.%s.api.aws (the signing region's endpoint, no port)", p.Region)
-				}
-			default:
-				if ip := net.ParseIP(host); host != "localhost" && (ip == nil || !ip.IsLoopback()) {
-					return fmt.Errorf("bedrock-mantle origin must be https://bedrock-mantle.%s.api.aws; plain http is accepted only on a loopback host", p.Region)
-				}
-			}
 		} else if s.Protocol == ProtocolAnthropicMessages {
 			return fmt.Errorf("protocol %s on bedrock requires the %s operation", ProtocolAnthropicMessages, BedrockMantleMessagesOperation)
-		} else if origin.Scheme == "https" && host != "bedrock-runtime."+p.Region+".amazonaws.com" && host != "bedrock-runtime-fips."+p.Region+".amazonaws.com" && host != "bedrock-runtime."+p.Region+".amazonaws.com.cn" {
-			return fmt.Errorf("bedrock origin must be the Bedrock Runtime endpoint of the signing region")
-		}
-	case ProviderAzureOpenAI:
-		if origin.Scheme == "https" && !strings.HasSuffix(host, ".openai.azure.com") && !strings.HasSuffix(host, ".services.ai.azure.com") && !strings.HasSuffix(host, ".cognitiveservices.azure.com") {
-			return fmt.Errorf("azure-openai origin must be an Azure OpenAI or Foundry resource endpoint")
-		}
-	case ProviderGeminiDeveloper:
-		if origin.Scheme == "https" && host != "generativelanguage.googleapis.com" {
-			return fmt.Errorf("gemini-developer origin must be generativelanguage.googleapis.com")
 		}
 	}
 	if p.Region != "" && p.ID != ProviderBedrock {
 		return fmt.Errorf("provider.region applies only to bedrock")
 	}
-	if p.BasePath != "" && ((p.ID != ProviderOpenAICompatible && p.ID != ProviderAnthropic) || !basePathPattern.MatchString(p.BasePath)) {
-		return fmt.Errorf("provider.base_path applies only to openai-compatible and anthropic and must be an absolute path of plain segments such as /v1 (no query, fragment, dot segments or trailing slash)")
+	if p.BasePath != "" && !basePathPattern.MatchString(p.BasePath) {
+		return fmt.Errorf("provider.base_path must be an absolute path of plain segments such as /v1 (no query, fragment, dot segments or trailing slash)")
 	}
 	if (p.Organization != "" || p.Project != "") && p.ID != ProviderOpenAI {
 		return fmt.Errorf("provider.organization/project apply only to openai")
@@ -472,22 +458,37 @@ func (s Surface) validateProvider() error {
 			return fmt.Errorf("invalid pinned OpenAI organization/project")
 		}
 	}
+	if p.APIVersion != "" {
+		if !providerAPIVersionPattern.MatchString(p.APIVersion) || strings.Contains(p.APIVersion, "..") {
+			return fmt.Errorf("invalid provider.api_version %q", p.APIVersion)
+		}
+		if p.ID == ProviderGeminiDeveloper && !validAPIVersionToken(p.APIVersion) {
+			return fmt.Errorf("unsupported gemini-developer provider.api_version %q", p.APIVersion)
+		}
+	}
 	if len(s.Operations) == 0 {
 		return fmt.Errorf("surface has no allowed operations")
 	}
 	seen := map[string]bool{}
 	for _, o := range s.Operations {
 		canonical, ok := providerOperation(p.ID, o.ID)
-		if !ok || seen[o.ID] || o != canonical.op {
+		if !ok || seen[o.ID] {
+			return fmt.Errorf("operation %q is not a %s catalog operation", o.ID, p.ID)
+		}
+		expectedOp := canonical.op
+		if p.ID == ProviderGeminiDeveloper && p.APIVersion != "" {
+			versioned := expectedOp
+			versioned.Path = geminiOperationPathForVersion(versioned.Path, p.APIVersion)
+			if o != expectedOp && o != versioned {
+				return fmt.Errorf("operation %q is not a %s catalog operation", o.ID, p.ID)
+			}
+		} else if o != expectedOp {
 			return fmt.Errorf("operation %q is not a %s catalog operation", o.ID, p.ID)
 		}
 		seen[o.ID] = true
 		if azureDeploymentOperation(o.ID) && !azureVersionPattern.MatchString(p.APIVersion) {
 			return fmt.Errorf("deployment-scoped Azure operations require a pinned provider.api_version")
 		}
-	}
-	if p.APIVersion != "" && !seen["azure.deployments.chat-completions"] && !seen["azure.deployments.embeddings"] {
-		return fmt.Errorf("provider.api_version applies only to deployment-scoped Azure operations")
 	}
 	validateBetas := func() error {
 		seenBeta := map[string]bool{}
@@ -515,8 +516,8 @@ func (s Surface) validateProvider() error {
 			return err
 		}
 	case s.BedrockMantle():
-		if p.AnthropicVersion != "" {
-			return fmt.Errorf("anthropic_version is fixed on bedrock-mantle")
+		if p.AnthropicVersion != "" && !anthropicVersionRegex.MatchString(p.AnthropicVersion) {
+			return fmt.Errorf("bedrock-mantle anthropic_version must be YYYY-MM-DD")
 		}
 		if err := validateBetas(); err != nil {
 			return err
@@ -596,11 +597,13 @@ func azureDeploymentOperation(id string) bool {
 	return id == "azure.deployments.chat-completions" || id == "azure.deployments.embeddings"
 }
 
-// upstreamOrigin is the surface origin plus the provider's path prefix: the
-// anthropic provider's base_path precedes every upstream path.
+// upstreamOrigin is the surface origin plus the provider's path prefix: for
+// every provider except openai-compatible (which expands {base} in the route
+// path itself), base_path precedes every upstream path while clients still call
+// the native operation path.
 func (g *Gateway) upstreamOrigin() string {
 	origin := strings.TrimSuffix(g.surface.Origin, "/")
-	if g.surface.Provider != nil && g.surface.Provider.ID == ProviderAnthropic {
+	if g.surface.Provider != nil && g.surface.Provider.ID != ProviderOpenAICompatible {
 		origin += g.surface.Provider.BasePath
 	}
 	return origin

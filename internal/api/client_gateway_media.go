@@ -45,8 +45,11 @@ func extendedClientNativePath(s modelapi.Surface, r *http.Request, path string) 
 			return path, true
 		}
 	case modelapi.ProviderGeminiDeveloper:
-		if geminiExtendedClientPath.MatchString(path) {
-			return path, true
+		canon, rewritten := geminiDeveloperVersionedPath(s, path)
+		if geminiExtendedClientPath.MatchString(canon) {
+			if _, _, installed := s.OperationFor(r.Method, rewritten); installed {
+				return rewritten, true
+			}
 		}
 	}
 	return "", false

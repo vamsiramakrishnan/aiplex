@@ -66,7 +66,7 @@ func TestBusinessAICodeSurfaceValidationAndHostnames(t *testing.T) {
 		t.Fatalf("ProviderID() = %q, want %q", got, ProviderBusinessAICode)
 	}
 
-	// Regional US surface must use businessaicode.us.rep.googleapis.com and cannot install :fetchLicenses.
+	// Regional US surface works with standard rep.googleapis.com, Private Service Connect, and custom HTTPS ports.
 	regionalOps, _ := SelectOperations(BusinessAICodeGenerateOperation, BusinessAICodeStreamGenerateOperation, BusinessAICodeFetchQuotaStatusOperation)
 	usSurface := Surface{
 		ID:         "baic-us",
@@ -84,12 +84,32 @@ func TestBusinessAICodeSurfaceValidationAndHostnames(t *testing.T) {
 	if err := usSurface.Validate(); err != nil {
 		t.Fatalf("regional US surface validate: %v", err)
 	}
+	if got := BusinessAICodeHost("global"); got != "businessaicode.googleapis.com" {
+		t.Fatalf("BusinessAICodeHost(global) = %q", got)
+	}
+	if got := BusinessAICodeHost("us"); got != "businessaicode.us.rep.googleapis.com" {
+		t.Fatalf("BusinessAICodeHost(us) = %q", got)
+	}
 
-	// Regional location pointed at bare global host must fail closed.
-	badOrigin := usSurface
-	badOrigin.Origin = "https://businessaicode.googleapis.com"
-	if err := badOrigin.Validate(); err == nil {
-		t.Fatal("expected regional surface with global origin to fail validation")
+	// PSC, sovereign universe domains, custom HTTPS ports, and GA "v1" validate cleanly via config.
+	pscSurface := usSurface
+	pscSurface.Origin = "https://businessaicode-psc1.p.googleapis.com:8443"
+	pscSurface.APIVersion = "v1"
+	if err := pscSurface.Validate(); err != nil {
+		t.Fatalf("PSC custom-port v1 surface validate: %v", err)
+	}
+
+	// Plain HTTP on non-loopback host or path-bearing origin must fail closed.
+	for _, bad := range []string{
+		"http://businessaicode.googleapis.com",
+		"https://businessaicode.googleapis.com/v1",
+		"https://businessaicode.googleapis.com.",
+	} {
+		badOrigin := usSurface
+		badOrigin.Origin = bad
+		if err := badOrigin.Validate(); err == nil {
+			t.Fatalf("expected malformed/non-HTTPS origin %q to fail validation", bad)
+		}
 	}
 
 	// :fetchLicenses on regional surface must fail closed.
@@ -255,10 +275,11 @@ func TestBusinessAICodeGatewayDispatchStreamingWrappedResponseAndControlOps(t *t
 		t.Fatalf("NewGateway: %v", err)
 	}
 
-	// 1. Streaming generation with omitted entitlement injects pinned UserTier, forwards trajectory header, sets unbuffered SSE headers, and settles exact Gemini counters without fabricating modelVersion.
+	// 1. Streaming generation with omitted entitlement injects pinned UserTier, forwards trajectory and caller User-Agent without fabricating hardcoded literals, sets unbuffered SSE headers, and settles exact Gemini counters without fabricating modelVersion.
 	reqBody := `{"contents":[{"role":"user","parts":[{"text":"hello"}]}],"generationConfig":{"maxOutputTokens":128},"aicode":{"experience":"claude-opus-5-5"}}`
 	req := httptest.NewRequest(http.MethodPost, "/v1beta/projects/ge-prod/locations/global:streamGenerateContent?alt=sse", strings.NewReader(reqBody))
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", "genai-caller/2.4.0")
 	req.Header.Set("X-Aicode-Trajectory-Id", "traj-42")
 	rec := httptest.NewRecorder()
 	gw.ServeHTTP(rec, req)
@@ -268,7 +289,7 @@ func TestBusinessAICodeGatewayDispatchStreamingWrappedResponseAndControlOps(t *t
 	if authorizedModel != "claude-opus-5-5" {
 		t.Fatalf("authorizedModel = %q, want claude-opus-5-5", authorizedModel)
 	}
-	if lastAuth != "Bearer wif-federated-token" || lastProject != "ge-prod" || lastTraj != "traj-42" || !strings.Contains(lastUA, "auth_method=gcp") {
+	if lastAuth != "Bearer wif-federated-token" || lastProject != "ge-prod" || lastTraj != "traj-42" || lastUA != "genai-caller/2.4.0" {
 		t.Fatalf("unexpected upstream headers: auth=%q project=%q traj=%q ua=%q", lastAuth, lastProject, lastTraj, lastUA)
 	}
 	if rec.Header().Get("X-Accel-Buffering") != "no" || !strings.Contains(rec.Header().Get("Cache-Control"), "no-cache") {

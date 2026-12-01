@@ -63,6 +63,7 @@ func devCmd() *cobra.Command {
 		contextName        string
 		noConsole, open    bool
 		noTools, detach    bool
+		noDefaultOrigins   bool
 		quota, quotaTariff bool
 		allowOrigins       []string
 		otelEndpoint       string
@@ -112,8 +113,9 @@ a background run, ~/.aiplex/dev.log holds what aiplex dev itself prints (this
 summary and its messages). When aiplex dev stops
 or is killed, the local API stops with it.
 
-The local API calls only loopback upstreams and the public OpenAI, Anthropic
-and Gemini APIs; allow another origin with --allow-origin https://host.
+The local API calls only loopback upstreams and (unless --no-default-origins is
+set) the public OpenAI, Anthropic and Gemini APIs; allow another origin with
+--allow-origin https://host.
 
 --otel URL exports OpenTelemetry traces and metrics over OTLP/HTTP to a
 collector you run (for example Jaeger on http://127.0.0.1:4318). Without it
@@ -133,7 +135,7 @@ is never printed, accepted as a flag value, or written to disk.`,
   eval "$(aiplex dev env)"    # in another terminal: AIPLEX_URL, AIPLEX_TOKEN, OPENAI_BASE_URL, ...`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			o := devOptions{port: port, consolePort: consolePort, provider: provider, keyEnv: keyEnv, model: model, apiBin: apiBin, contextName: contextName, noConsole: noConsole, open: open, noTools: noTools, allowOrigins: allowOrigins, otel: otelEndpoint, quota: quota, quotaTariff: quotaTariff}
+			o := devOptions{port: port, consolePort: consolePort, provider: provider, keyEnv: keyEnv, model: model, apiBin: apiBin, contextName: contextName, noConsole: noConsole, open: open, noTools: noTools, noDefaultOrigins: noDefaultOrigins, allowOrigins: allowOrigins, otel: otelEndpoint, quota: quota, quotaTariff: quotaTariff}
 			if err := refuseIfDevRunning(); err != nil {
 				return err
 			}
@@ -155,6 +157,7 @@ is never printed, accepted as a flag value, or written to disk.`,
 	cmd.Flags().BoolVar(&quota, "quota", false, "Turn QuotaPlex on for the mock surfaces and tools so budgets that count requests work (mock provider only; counters reset when the API restarts)")
 	cmd.Flags().BoolVar(&quotaTariff, "quota-tariff", false, "Enable QuotaPlex with mock USD prices per call across seeded mock model surfaces (0.001) and tool connections (0.002)")
 	cmd.Flags().BoolVar(&noTools, "no-tools", false, "Do not start the built-in MCP server's tool connection")
+	cmd.Flags().BoolVar(&noDefaultOrigins, "no-default-origins", false, "Do not pre-allow public OpenAI, Anthropic and Gemini API origins (only loopback and explicit --allow-origin values)")
 	cmd.Flags().BoolVarP(&detach, "detach", "d", false, "Run in the background; stop with: aiplex dev stop")
 	cmd.Flags().StringSliceVar(&allowOrigins, "allow-origin", nil, "Extra upstream origin the local API may call, e.g. https://mcp.example.com (repeatable)")
 	cmd.Flags().StringVar(&otelEndpoint, "otel", "", "Export OpenTelemetry traces and metrics (OTLP/HTTP) to this collector endpoint, e.g. http://127.0.0.1:4318")
@@ -169,6 +172,7 @@ type devOptions struct {
 	contextName        string
 	noConsole, open    bool
 	noTools            bool
+	noDefaultOrigins   bool
 	quota, quotaTariff bool
 	allowOrigins       []string
 	otel               string
@@ -206,7 +210,7 @@ func runDev(parent context.Context, o devOptions) error {
 		p := strconv.Itoa(o.consolePort)
 		origins = []string{"http://127.0.0.1:" + p, "http://localhost:" + p}
 	}
-	extra, err := devAllowedOrigins(o.allowOrigins)
+	extra, err := devAllowedOriginsWithDefaults(o.allowOrigins, !o.noDefaultOrigins)
 	if err != nil {
 		return err
 	}

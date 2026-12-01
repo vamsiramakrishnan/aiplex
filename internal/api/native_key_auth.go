@@ -63,14 +63,24 @@ var (
 	nativeKeyAllHeaders = []string{"X-Api-Key", "X-Goog-Api-Key", "Api-Key"}
 	// Query parameter names SDKs use for keys and tokens.
 	nativeKeyQueryNames = map[string]bool{"key": true, "api_key": true, "api-key": true, "apikey": true, "access_token": true, "oauth_token": true, "oauth-token": true}
-	genaiMethodSuffix   = regexp.MustCompile(`:(generateContent|streamGenerateContent|countTokens|embedContent|batchEmbedContents)$`)
+	genaiMethodSuffix                = regexp.MustCompile(`:(generateContent|streamGenerateContent|countTokens|embedContent|batchEmbedContents)$`)
+	generalizedVersionProjectsPrefix = regexp.MustCompile(`^/v[0-9][A-Za-z0-9._-]{0,31}/projects/`)
+	generalizedGeminiLivePath        = regexp.MustCompile(`^/ws/google\.ai\.generativelanguage\.v[0-9][A-Za-z0-9._-]{0,31}\.GenerativeService\.BidiGenerateContent$`)
 )
 
 // nativeKeyRoute classifies a request path. model reports whether the path is
 // a provider-native model route at all; kind names the native header allowed.
 // errWire is the wire protocol used to shape a refusal.
 func nativeKeyRoute(r *http.Request) (model bool, kind nativeKeyKind, errWire string) {
-	path := r.URL.Path
+	if r.URL.RawPath != "" {
+		if m, k, w := nativeKeyRouteForPath(r, r.URL.RawPath); m {
+			return m, k, w
+		}
+	}
+	return nativeKeyRouteForPath(r, r.URL.Path)
+}
+
+func nativeKeyRouteForPath(r *http.Request, path string) (model bool, kind nativeKeyKind, errWire string) {
 	switch {
 	case strings.HasPrefix(path, "/ap/"):
 		rest := strings.TrimPrefix(path, "/ap/")
@@ -84,10 +94,9 @@ func nativeKeyRoute(r *http.Request) (model bool, kind nativeKeyKind, errWire st
 			return true, nativeKeyAnthropic, WireAnthropic
 		case rest == "/v1/models" && r.Header.Get("anthropic-version") != "":
 			return true, nativeKeyAnthropic, WireAnthropic
-		case strings.HasPrefix(rest, "/v1beta/") || strings.HasPrefix(rest, "/v1beta:") ||
-			strings.HasPrefix(rest, "/v1beta1/projects/") || strings.HasPrefix(rest, "/v1/projects/") ||
-			strings.HasPrefix(rest, "/v1alpha/projects/") || strings.HasPrefix(rest, "/v1main/projects/") ||
-			strings.HasPrefix(rest, "/v1alpha:") || strings.HasPrefix(rest, "/v1main:") ||
+		case strings.HasPrefix(rest, "/v1beta/") ||
+			generalizedVersionProjectsPrefix.MatchString(rest) ||
+			baicAccessPointLocationPath.MatchString(rest) || hasBAICVersionColonPrefix(rest) ||
 			rest == geminiLivePath:
 			return true, nativeKeyGenAI, WireGenAI
 		case strings.HasPrefix(rest, "/model/"):
@@ -110,10 +119,13 @@ func nativeKeyRoute(r *http.Request) (model bool, kind nativeKeyKind, errWire st
 		switch {
 		case rest == "/v1/messages" || rest == "/v1/messages/count_tokens" || rest == "/anthropic/v1/messages":
 			return true, nativeKeyAnthropic, WireAnthropic
-		case strings.HasPrefix(rest, "/v1beta/") || strings.HasPrefix(rest, "/v1beta:") ||
-			strings.HasPrefix(rest, "/v1alpha/") || strings.HasPrefix(rest, "/v1alpha:") ||
+		case strings.HasPrefix(rest, "/v1beta/") ||
+			strings.HasPrefix(rest, "/v1alpha/") ||
 			strings.HasPrefix(rest, "/v1main/") ||
-			rest == geminiLivePath || rest == geminiDeveloperLivePath || genaiMethodSuffix.MatchString(rest):
+			generalizedVersionProjectsPrefix.MatchString(rest) || hasBAICVersionColonPrefix(rest) ||
+			baicClientLocationPath.MatchString(rest) || baicClientGlobalPath.MatchString(rest) ||
+			rest == geminiLivePath || rest == geminiDeveloperLivePath || generalizedGeminiLivePath.MatchString(rest) ||
+			genaiMethodSuffix.MatchString(rest):
 			return true, nativeKeyGenAI, WireGenAI
 		case strings.HasPrefix(rest, "/openai/"):
 			return true, nativeKeyAzure, WireOpenAIChat
@@ -123,6 +135,11 @@ func nativeKeyRoute(r *http.Request) (model bool, kind nativeKeyKind, errWire st
 		return true, nativeKeyNone, WireOpenAIChat
 	}
 	return false, nativeKeyNone, ""
+}
+
+func hasBAICVersionColonPrefix(rest string) bool {
+	ver, verb, ok := strings.Cut(strings.TrimPrefix(rest, "/"), ":")
+	return ok && verb != "" && !strings.Contains(verb, "/") && baicVersionPattern.MatchString(ver)
 }
 
 // refuseNativeKey answers 401 in the wire's own shape. On an access point

@@ -21,6 +21,9 @@ const TokenEnv = "AIPLEX_TOKEN"
 // when no context is named.
 const DefaultHelper = "aiplex auth print-token"
 
+// TelemetryAIPlex is the --with-telemetry sentinel targeting this deployment's OTLP receiver.
+const TelemetryAIPlex = "aiplex"
+
 // Options controls what a plan writes.
 type Options struct {
 	Home        string // user home; required
@@ -38,6 +41,8 @@ type Options struct {
 	// with HelperContext is refused.
 	HelperArgv []string
 	Telemetry  string // OTLP endpoint for the harness's own telemetry; "" = off
+	// TelemetryProtocol overrides port-based OTLP protocol inference ("http" or "grpc").
+	TelemetryProtocol string
 	// TelemetryAIPlex means Telemetry is this deployment's own OTLP receiver
 	// (--with-telemetry aiplex). The receiver authenticates the sender with the
 	// AIPlex token, so the export header references the token and no file ever
@@ -66,6 +71,17 @@ func (o Options) scope() string {
 		return "user"
 	}
 	return o.Scope
+}
+
+func (o Options) isTelemetryAIPlex() bool {
+	return o.TelemetryAIPlex || strings.EqualFold(strings.TrimSpace(o.Telemetry), TelemetryAIPlex)
+}
+
+func (o Options) effectiveOTLPProtocol(endpoint string) string {
+	if p := strings.ToLower(strings.TrimSpace(o.TelemetryProtocol)); p != "" {
+		return p
+	}
+	return otlpProtocol(endpoint)
 }
 
 // helperArgv is the credential helper as a command and arguments.
@@ -97,6 +113,17 @@ func (o Options) validate() error {
 	}
 	if len(o.HelperArgv) > 0 && o.HelperContext != "" {
 		return fmt.Errorf("HelperArgv and HelperContext are alternatives; name one")
+	}
+	if p := strings.ToLower(strings.TrimSpace(o.TelemetryProtocol)); p != "" {
+		if p != "http" && p != "grpc" {
+			return fmt.Errorf("--telemetry-protocol must be http or grpc, not %q", o.TelemetryProtocol)
+		}
+		if o.Telemetry == "" {
+			return fmt.Errorf("--telemetry-protocol requires --with-telemetry")
+		}
+		if o.isTelemetryAIPlex() && p == "grpc" {
+			return fmt.Errorf("AIPlex's OTLP receiver speaks HTTP only (--telemetry-protocol http)")
+		}
 	}
 	if o.Telemetry != "" {
 		u, err := url.Parse(o.Telemetry)
@@ -162,14 +189,16 @@ func mcpHTTPEntry(mcpURL string) *fragment.Object {
 
 // PlanClaudeCode plans the Claude Code configuration.
 //
-//	user:    ~/.claude/settings.json (env, apiKeyHelper) and ~/.claude.json (mcpServers)
+//	user:    ~/.claude/settings.json (env, apiKeyHelper) and ~/.claude.json (mcpServers),
+//	         or $CLAUDE_CONFIG_DIR/settings.json and $CLAUDE_CONFIG_DIR/.claude.json when CLAUDE_CONFIG_DIR is set
 //	project: ./.claude/settings.local.json and ./.mcp.json
 func PlanClaudeCode(c *aiplex.AccessPointConnect, o Options) (*Plan, error) {
 	if err := o.validate(); err != nil {
 		return nil, err
 	}
-	if os.Getenv("CLAUDE_CONFIG_DIR") != "" {
-		return nil, fmt.Errorf("CLAUDE_CONFIG_DIR is set, which moves Claude Code's files; unset it for this command or configure Claude Code by hand")
+	claudeConfigDir := strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR"))
+	if claudeConfigDir != "" && !filepath.IsAbs(claudeConfigDir) {
+		return nil, fmt.Errorf("CLAUDE_CONFIG_DIR must be an absolute path, got %q", claudeConfigDir)
 	}
 	base := c.BaseURLs["anthropic"]
 	if base == "" {
@@ -189,6 +218,9 @@ func PlanClaudeCode(c *aiplex.AccessPointConnect, o Options) (*Plan, error) {
 	if o.scope() == "project" {
 		settingsPath = filepath.Join(o.Cwd, ".claude", "settings.local.json")
 		mcpPath = filepath.Join(o.Cwd, ".mcp.json")
+	} else if claudeConfigDir != "" {
+		settingsPath = filepath.Join(claudeConfigDir, "settings.json")
+		mcpPath = filepath.Join(claudeConfigDir, ".claude.json")
 	}
 	ch, err := editJSON(settingsPath, func(root *fragment.Object) error {
 		env, err := root.Child("env")
@@ -204,7 +236,7 @@ func PlanClaudeCode(c *aiplex.AccessPointConnect, o Options) (*Plan, error) {
 		fragment.SetClaudeCodeEnv(env, base, model)
 		if o.Telemetry != "" {
 			proto := "http/protobuf"
-			if otlpProtocol(o.Telemetry) == "grpc" {
+			if o.effectiveOTLPProtocol(o.Telemetry) == "grpc" {
 				proto = "grpc"
 			}
 			env.Set("CLAUDE_CODE_ENABLE_TELEMETRY", "1")
@@ -241,6 +273,8 @@ func PlanClaudeCode(c *aiplex.AccessPointConnect, o Options) (*Plan, error) {
 		p.Changes = append(p.Changes, ch)
 		if o.scope() == "project" {
 			p.Notes = append(p.Notes, "Claude Code asks you to approve a project .mcp.json server the first time it starts in this directory")
+		} else if claudeConfigDir != "" {
+			p.Notes = append(p.Notes, mcpPath+" is also written by Claude Code itself; run this while no Claude Code session is open so a running session does not overwrite the change")
 		} else {
 			p.Notes = append(p.Notes, "~/.claude.json is also written by Claude Code itself; run this while no Claude Code session is open so a running session does not overwrite the change")
 		}
@@ -321,7 +355,7 @@ func PlanGeminiCLI(c *aiplex.AccessPointConnect, o Options) (*Plan, error) {
 			}
 			t.Set("enabled", true)
 			t.Set("otlpEndpoint", o.Telemetry)
-			t.Set("otlpProtocol", otlpProtocol(o.Telemetry))
+			t.Set("otlpProtocol", o.effectiveOTLPProtocol(o.Telemetry))
 			t.Set("logPrompts", false)
 		}
 		return nil
@@ -452,7 +486,7 @@ func PlanCodex(c *aiplex.AccessPointConnect, o Options) (*Plan, error) {
 			t.WriteString("\n[otel]\nlog_user_prompt = false\n")
 			t.WriteString("exporter = { otlp-http = { endpoint = " + tomlString(endpoint) + ", protocol = \"binary\", headers = { \"Authorization\" = " + tomlString("Bearer ${"+TokenEnv+"}") + " } } }\n")
 			p.Notes = append(p.Notes, "AIPlex records Codex's response.completed event as source=reported usage. The export header refers to ${"+TokenEnv+"}, Codex's documented placeholder form for header values; that has not been validated against a live Codex, and the token is not written to the file")
-		case otlpProtocol(endpoint) == "grpc":
+		case o.effectiveOTLPProtocol(endpoint) == "grpc":
 			t.WriteString("\n[otel]\nlog_user_prompt = false\n")
 			t.WriteString("exporter = { otlp-grpc = { endpoint = " + tomlString(endpoint) + " } }\n")
 		default:

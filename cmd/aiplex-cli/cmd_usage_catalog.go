@@ -18,12 +18,14 @@ import (
 const catalogDisclaimer = "Catalogue prices are a third-party snapshot of public list prices: they can be stale or wrong, and discounts or commitments are not reflected. Cost from them is an estimate."
 
 func usagePricesCatalogCmd() *cobra.Command {
+	var catalogFile string
 	cmd := &cobra.Command{
 		Use:   "catalog",
 		Short: "Look up list prices in the bundled catalogues and import the ones you choose",
 		Long: `The binary carries pinned snapshots of two third-party price lists: LiteLLM's
 model_prices_and_context_window.json (the default) and the models.dev model
-database (both MIT licence). Nothing is priced from them automatically: a model
+database (both MIT licence). Pass --catalog-file (or set AIPLEX_PRICE_CATALOG_FILE)
+to load a custom JSON snapshot instead. Nothing is priced from them automatically: a model
 stays unknown until you import its price, which creates an ordinary price
 resource marked with its source and snapshot date. The cost basis stays
 "estimated": these are list prices, not invoices.
@@ -35,11 +37,22 @@ and show flag it, and an import needs --source to say which one to believe.`,
   aiplex usage prices catalog import openai/gpt-4o-mini --dry-run
   aiplex usage prices catalog import mistral/open-mistral-nemo --source models.dev --dry-run`,
 	}
-	cmd.AddCommand(usageCatalogSearchCmd(), usageCatalogShowCmd(), usageCatalogImportCmd())
+	cmd.PersistentFlags().StringVar(&catalogFile, "catalog-file", "", "Path to a custom JSON price catalogue snapshot (defaults to $AIPLEX_PRICE_CATALOG_FILE, then embedded snapshots)")
+	cmd.AddCommand(usageCatalogSearchCmd(&catalogFile), usageCatalogShowCmd(&catalogFile), usageCatalogImportCmd(&catalogFile))
 	return cmd
 }
 
+func effectiveCatalogFile(flagVal string) string {
+	if p := strings.TrimSpace(flagVal); p != "" {
+		return p
+	}
+	return strings.TrimSpace(os.Getenv("AIPLEX_PRICE_CATALOG_FILE"))
+}
+
 func loadCatalogue() (*pricecatalog.Catalog, error) {
+	if path := effectiveCatalogFile(""); path != "" {
+		return pricecatalog.LoadFile(path)
+	}
 	return loadCatalogueSource(pricecatalog.SourceLiteLLM)
 }
 
@@ -51,13 +64,38 @@ func loadCatalogueSource(name string) (*pricecatalog.Catalog, error) {
 	return c, nil
 }
 
-// catalogueSet is the embedded snapshots of every source.
+// catalogueSet holds loaded snapshots keyed by source name.
 type catalogueSet struct {
-	byName map[string]*pricecatalog.Catalog
+	names   []string
+	primary string
+	byName  map[string]*pricecatalog.Catalog
 }
 
 func loadCatalogues() (*catalogueSet, error) {
-	set := &catalogueSet{byName: map[string]*pricecatalog.Catalog{}}
+	return loadCataloguesFrom("")
+}
+
+func loadCataloguesFrom(flagPath string) (*catalogueSet, error) {
+	if path := effectiveCatalogFile(flagPath); path != "" {
+		c, err := pricecatalog.LoadFile(path)
+		if err != nil {
+			return nil, fmt.Errorf("load price catalogue %q: %w", path, err)
+		}
+		name := strings.TrimSpace(c.Meta.Catalog)
+		if name == "" {
+			name = "custom"
+		}
+		return &catalogueSet{
+			names:   []string{name},
+			primary: name,
+			byName:  map[string]*pricecatalog.Catalog{name: c},
+		}, nil
+	}
+	set := &catalogueSet{
+		names:   append([]string(nil), pricecatalog.SourceNames...),
+		primary: pricecatalog.SourceLiteLLM,
+		byName:  map[string]*pricecatalog.Catalog{},
+	}
 	for _, name := range pricecatalog.SourceNames {
 		c, err := loadCatalogueSource(name)
 		if err != nil {
@@ -107,7 +145,7 @@ func catalogueStamp(c *pricecatalog.Catalog) string {
 
 func cataloguesStamp(s *catalogueSet) string {
 	var parts []string
-	for _, name := range pricecatalog.SourceNames {
+	for _, name := range s.names {
 		parts = append(parts, catalogueStamp(s.byName[name]))
 	}
 	return strings.Join(parts, "; ")
@@ -120,7 +158,7 @@ func catRate(v string) string {
 	return v
 }
 
-func usageCatalogSearchCmd() *cobra.Command {
+func usageCatalogSearchCmd(catalogFile *string) *cobra.Command {
 	var provider string
 	var limit int
 	cmd := &cobra.Command{
@@ -139,14 +177,18 @@ is flagged. Providers: ` + strings.Join(pricecatalog.ProviderNames(), ", ") + `.
 			if provider != "" && pricecatalog.LedgerProvider(provider) == "" {
 				return usageError(fmt.Sprintf("unknown catalogue provider %q", provider), "Providers: "+strings.Join(pricecatalog.ProviderNames(), ", "))
 			}
-			set, err := loadCatalogues()
+			var flagPath string
+			if catalogFile != nil {
+				flagPath = *catalogFile
+			}
+			set, err := loadCataloguesFrom(flagPath)
 			if err != nil {
 				return err
 			}
 			text := strings.Join(args, " ")
 			ids := map[string]bool{}
 			bySource := map[string][]pricecatalog.Entry{}
-			for _, name := range pricecatalog.SourceNames {
+			for _, name := range set.names {
 				found := set.byName[name].Search(text, provider)
 				bySource[name] = found
 				for _, e := range found {
@@ -164,10 +206,10 @@ is flagged. Providers: ` + strings.Join(pricecatalog.ProviderNames(), ", ") + `.
 			}
 			if usageMachineOutput() {
 				sources := map[string]any{}
-				for _, name := range pricecatalog.SourceNames {
+				for _, name := range set.names {
 					sources[name] = map[string]any{"meta": set.byName[name].Meta, "entries": bySource[name]}
 				}
-				usagePrint(map[string]any{"meta": set.byName[pricecatalog.SourceLiteLLM].Meta, "entries": bySource[pricecatalog.SourceLiteLLM], "sources": sources, "disagreements": all})
+				usagePrint(map[string]any{"meta": set.byName[set.primary].Meta, "entries": bySource[set.primary], "sources": sources, "disagreements": all})
 				return nil
 			}
 			if len(ordered) == 0 {
@@ -181,9 +223,14 @@ is flagged. Providers: ` + strings.Join(pricecatalog.ProviderNames(), ", ") + `.
 			t := newTable(keyCol("MODEL"), col("INPUT"), col("OUTPUT"), col("CACHE READ"), wideCol("CACHE WRITE"), wideCol("BATCH IN/OUT"), wideCol("CONTEXT"), col("SOURCES"), col("NOTE"))
 			for _, id := range shown {
 				found := set.entries(id)
-				e, listed := found[pricecatalog.SourceLiteLLM]
+				e, listed := found[set.primary]
 				if !listed {
-					e = found[pricecatalog.SourceModelsDev]
+					for _, name := range set.names {
+						if cand, ok := found[name]; ok {
+							e = cand
+							break
+						}
+					}
 				}
 				var notes []string
 				if len(e.Blocking) > 0 {
@@ -205,7 +252,7 @@ is flagged. Providers: ` + strings.Join(pricecatalog.ProviderNames(), ", ") + `.
 					ctx = fmt.Sprint(e.ContextWindow)
 				}
 				var names []string
-				for _, name := range pricecatalog.SourceNames {
+				for _, name := range set.names {
 					if _, ok := found[name]; ok {
 						names = append(names, name)
 					}
@@ -226,7 +273,7 @@ is flagged. Providers: ` + strings.Join(pricecatalog.ProviderNames(), ", ") + `.
 	return cmd
 }
 
-func usageCatalogShowCmd() *cobra.Command {
+func usageCatalogShowCmd(catalogFile *string) *cobra.Command {
 	return &cobra.Command{
 		Use:   "show <provider>/<model>",
 		Short: "Show one catalogue model in each source and what importing it would write",
@@ -235,7 +282,11 @@ write, and every meter on which the two sources disagree.`,
 		Example: "  aiplex usage prices catalog show openai/gpt-4o-mini\n  aiplex usage prices catalog show bedrock/anthropic.claude-sonnet-4-6 -o json",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			set, err := loadCatalogues()
+			var flagPath string
+			if catalogFile != nil {
+				flagPath = *catalogFile
+			}
+			set, err := loadCataloguesFrom(flagPath)
 			if err != nil {
 				return err
 			}
@@ -260,15 +311,20 @@ write, and every meter on which the two sources disagree.`,
 				for name, plan := range plans {
 					sources[name] = map[string]any{"meta": set.byName[name].Meta, "entry": found[name], "prices": plan.Prices}
 				}
-				primary := pricecatalog.SourceLiteLLM
+				primary := set.primary
 				if _, ok := plans[primary]; !ok {
-					primary = pricecatalog.SourceModelsDev
+					for _, name := range set.names {
+						if _, ok := plans[name]; ok {
+							primary = name
+							break
+						}
+					}
 				}
 				usagePrint(map[string]any{"meta": set.byName[primary].Meta, "entry": found[primary], "prices": plans[primary].Prices, "sources": sources, "disagreements": d})
 				return nil
 			}
 			var first pricecatalog.Entry
-			for _, name := range pricecatalog.SourceNames {
+			for _, name := range set.names {
 				plan, ok := plans[name]
 				if !ok {
 					continue
@@ -279,8 +335,8 @@ write, and every meter on which the two sources disagree.`,
 				fmt.Printf("== %s ==\n", name)
 				printPlan(os.Stdout, set.byName[name], plan, nil, false)
 			}
-			if len(found) < len(pricecatalog.SourceNames) {
-				for _, name := range pricecatalog.SourceNames {
+			if len(found) < len(set.names) {
+				for _, name := range set.names {
 					if _, ok := found[name]; !ok {
 						fmt.Printf("\n%s does not list this model.\n", name)
 					}
@@ -296,7 +352,7 @@ write, and every meter on which the two sources disagree.`,
 			fmt.Printf("\nImport it with: aiplex usage prices catalog import %s", first.ID())
 			if len(d) > 0 {
 				fmt.Print(" --source <litellm|models.dev>")
-			} else if _, ok := found[pricecatalog.SourceLiteLLM]; !ok {
+			} else if _, ok := found[set.primary]; !ok && len(set.names) > 1 {
 				fmt.Print(" --source " + pricecatalog.SourceModelsDev)
 			}
 			if len(first.Blocking) > 0 {
@@ -432,7 +488,7 @@ type importItem struct {
 	detail   []string
 }
 
-func usageCatalogImportCmd() *cobra.Command {
+func usageCatalogImportCmd(catalogFile *string) *cobra.Command {
 	var allForAP, currency, source string
 	var dryRun, yes, replace, acceptPartial, reasoningIncluded bool
 	cmd := &cobra.Command{
@@ -472,14 +528,21 @@ and native model and imports those the catalogue lists; the rest are listed.`,
 			if len(args) == 0 && allForAP == "" {
 				return usageError("name at least one <provider>/<model>, or use --all-for-access-point <ap>", "Find ids with: aiplex usage prices catalog search <text>")
 			}
-			set, err := loadCatalogues()
+			var flagPath string
+			if catalogFile != nil {
+				flagPath = *catalogFile
+			}
+			set, err := loadCataloguesFrom(flagPath)
 			if err != nil {
 				return err
 			}
-			if _, ok := set.byName[source]; !ok {
-				return usageError(fmt.Sprintf("unknown catalogue source %q", source), "Sources: "+strings.Join(pricecatalog.SourceNames, ", "))
-			}
 			explicit := cmd.Flags().Changed("source")
+			if !explicit {
+				source = set.primary
+			}
+			if _, ok := set.byName[source]; !ok {
+				return usageError(fmt.Sprintf("unknown catalogue source %q", source), "Sources: "+strings.Join(set.names, ", "))
+			}
 			ctx := cmd.Context()
 			client := newClient()
 			opts := pricecatalog.Options{ReasoningIncluded: reasoningIncluded}
@@ -518,7 +581,7 @@ and native model and imports those the catalogue lists; the rest are listed.`,
 			var skipped []catalogResult
 			for _, id := range ids {
 				found := set.entries(id)
-				entry, from, problem := chooseSource(found, source, explicit)
+				entry, from, problem := chooseSourceForSet(set, found, source, explicit)
 				if problem != nil {
 					if allForAP == "" {
 						return usageError(fmt.Sprintf("%s: %s", id, strings.Join(problem.detail, "\n  ")), problem.hints...)
@@ -654,6 +717,21 @@ type resolveProblem struct {
 // Without one, the default source (litellm) is used, but never when the other
 // source states a different value for the same meter, and never for a model
 // only the other source lists: the person says which to believe.
+func chooseSourceForSet(set *catalogueSet, found map[string]pricecatalog.Entry, source string, explicit bool) (pricecatalog.Entry, string, *resolveProblem) {
+	if set != nil && len(set.names) == 1 {
+		if explicit {
+			if e, ok := found[source]; ok {
+				return e, source, nil
+			}
+			return pricecatalog.Entry{}, "", &resolveProblem{status: "not-in-source", detail: []string{fmt.Sprintf("it is not in the %s catalogue", source)}, hints: []string{"It is listed by: " + set.primary}}
+		}
+		if e, ok := found[set.primary]; ok {
+			return e, set.primary, nil
+		}
+	}
+	return chooseSource(found, source, explicit)
+}
+
 func chooseSource(found map[string]pricecatalog.Entry, source string, explicit bool) (pricecatalog.Entry, string, *resolveProblem) {
 	if explicit {
 		if e, ok := found[source]; ok {
@@ -815,7 +893,7 @@ func catalogEntriesForAccessPoint(ctx context.Context, client *aiplex.Client, se
 func surfaceCatalogIdentity(s aiplex.ModelSurface, native string) (provider, model, reason string) {
 	if s.Provider != nil {
 		switch id := s.Provider.ID; id {
-		case "openai", "anthropic", "azure-openai", "bedrock", "gemini-developer":
+		case "openai", "anthropic", "azure-openai", "bedrock", "gemini-developer", "google-businessaicode":
 			return id, native, ""
 		case "openai-compatible":
 			return "", "", "an OpenAI-compatible endpoint: the vendor is unknown, so import it by name, for example groq/<model>"
@@ -826,6 +904,9 @@ func surfaceCatalogIdentity(s aiplex.ModelSurface, native string) (provider, mod
 	model = native
 	for _, prefix := range []string{"projects/" + s.Project + "/locations/" + s.Location + "/publishers/" + s.Publisher + "/models/", "publishers/" + s.Publisher + "/models/", "models/", s.Publisher + "/"} {
 		model = strings.TrimPrefix(model, prefix)
+	}
+	if s.Protocol == "google-businessaicode" {
+		return "google-businessaicode", model, ""
 	}
 	switch s.Publisher {
 	case "google":
@@ -871,7 +952,7 @@ func usageCatalogHint(ctx context.Context, targets []catalogHintTarget) {
 }
 
 func usageCatalogHintLine(ctx context.Context, client *aiplex.Client, targets []catalogHintTarget) string {
-	c, err := pricecatalog.Embedded()
+	c, err := loadCatalogue()
 	if err != nil {
 		return ""
 	}
@@ -926,7 +1007,7 @@ func usageCatalogHintLine(ctx context.Context, client *aiplex.Client, targets []
 // model a real provider was wired to. It prices nothing.
 func devPriceHint(devProvider, model string) string {
 	provider := map[string]string{"openai": "openai", "anthropic": "anthropic", "gemini": "gemini-developer"}[devProvider]
-	c, err := pricecatalog.Embedded()
+	c, err := loadCatalogue()
 	if err != nil || provider == "" {
 		return ""
 	}

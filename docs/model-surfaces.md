@@ -50,13 +50,15 @@ returning `"google-businessaicode"`.
 | Field | Rules |
 | --- | --- |
 | `protocol` | `"google-businessaicode"` (required when `business_ai_code` is set). |
-| `api_version` | `"v1alpha"`, `"v1beta"` or `"v1main"`. Management operations (`fetchConfig`, `postFetchConfig`, `fetchLicenses`, `selfAssignLicense`, `sendGlobalTelemetry`) are available on `"v1alpha"` and `"v1beta"` only and are rejected on `"v1main"`. |
-| `project`, `location` | Required Google Cloud project ID and location (`[a-z0-9][a-z0-9-]{0,62}`, such as `"global"`, `"us"`, `"eu"`). `publisher`, `endpoint` and `agents` are not used and are rejected. |
-| `origin` | `"https://businessaicode.googleapis.com"` when `location` is `"global"`, or `"https://businessaicode.<location>.rep.googleapis.com"` for regional locations (for example `"https://businessaicode.us.rep.googleapis.com"` and `"https://businessaicode.eu.rep.googleapis.com"`). Any mismatch on `*.googleapis.com` fails validation at save time. |
+| `api_version` | Version token (`v1`, `v1alpha`, `v1beta`, `v1main`, etc.). Management operations (`fetchConfig`, `postFetchConfig`, `fetchLicenses`, `selfAssignLicense`, `sendGlobalTelemetry`) are rejected on `"v1main"`, which exposes `PredictionService` only. |
+| `project`, `location` | Required Google Cloud project ID and location token (such as `"global"`, `"us"`, `"eu"`). `publisher`, `endpoint` and `agents` are not used and are rejected. |
+| `origin` | Canonical HTTPS origin (`"https://businessaicode.googleapis.com"` for `global`, `"https://businessaicode.<location>.rep.googleapis.com"` for regional endpoints, or a Private Service Connect / VPC-SC / sovereign cloud origin approved in `endpointpolicy`). |
 | `models` | Allowed experience/model IDs (required when generation operations are enabled), such as `"gemini-3.8-flash-low"`, `"claude-opus-5-5"` or `"claude-sonnet-5-5"`. |
 | `business_ai_code.user_tier` | Optional pinned seat entitlement (`entitlement.userTier`), for example `"gcp-ge-standard-tier"` or `"gcp-ge-plus-tier"`. Injected automatically when a caller uses the GenAI client wire or omits `entitlement`, and enforced as an exact match when a caller supplies `entitlement.userTier`. |
 | `business_ai_code.allowed_user_tiers` | Optional allowlist of caller-supplied `entitlement.userTier` values (for example `["gcp-ge-standard-tier", "gcp-ge-plus-tier"]`) when `user_tier` is not pinned. Generation operations require `user_tier` or at least one `allowed_user_tiers` entry; when both are set, `user_tier` must appear in `allowed_user_tiers`. |
-| `business_ai_code.client_user_agent` | Optional default `User-Agent` header injected when the inbound request omits one (defaults to `antigravity/cli/1.2.15 (aidev_client; auth_method=gcp)`). |
+| `business_ai_code.client_user_agent` | Optional operator-configured `User-Agent` value (no hardcoded binary version is injected when unset). |
+| `business_ai_code.user_agent_policy` | Optional `User-Agent` policy: `"passthrough"`, `"default"` (set `client_user_agent` when inbound `User-Agent` is absent), `"override"` (always set `client_user_agent`), or `"require_substring"` (set `client_user_agent` when `required_user_agent_substring` is absent). |
+| `limits` | Optional per-surface `{"max_body_bytes", "max_sse_frame_bytes", "max_stream_seconds"}` overriding gateway defaults. |
 
 ### Operation catalog
 

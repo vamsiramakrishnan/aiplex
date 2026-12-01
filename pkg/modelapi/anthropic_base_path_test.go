@@ -53,10 +53,21 @@ func TestAnthropicBasePathValidation(t *testing.T) {
 			t.Errorf("%q accepted", bad)
 		}
 	}
-	// base_path stays closed for the other providers that never had it.
+	// base_path is accepted on any provider when structurally valid, and prefixes upstream paths.
 	ops, _ := SelectProviderOperations(ProviderOpenAI, "openai.v1.chat-completions")
-	p := Provider{ID: ProviderOpenAI, BasePath: "/x"}
-	if (Surface{ID: "s", Protocol: ProtocolOpenAIChat, Origin: "https://api.example.com", Models: []string{"m"}, Operations: ops, Provider: &p}).Validate() == nil {
-		t.Error("openai base_path accepted")
+	p := Provider{ID: ProviderOpenAI, BasePath: "/apim/openai"}
+	if err := (Surface{ID: "s", Protocol: ProtocolOpenAIChat, Origin: "https://apim.example.com:8443", Models: []string{"m"}, Operations: ops, Provider: &p}).Validate(); err != nil {
+		t.Fatalf("openai base_path rejected: %v", err)
+	}
+	up := newProviderUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"id":"c1","object":"chat.completion","model":"m","choices":[],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`)
+	})
+	oaiSurface := providerSurface(t, up.URL, p, ProtocolOpenAIChat, []string{"m"}, "openai.v1.chat-completions")
+	if w := providerServe(providerGateway(t, oaiSurface, headerCredential("Authorization", "Bearer "), nil, nil), "POST", "/v1/chat/completions", `{"model":"m","messages":[]}`, nil); w.Code != 200 {
+		t.Fatalf("openai base_path dispatch: %d %s", w.Code, w.Body.String())
+	}
+	if calls := up.calls(); len(calls) != 1 || calls[0].path != "/apim/openai/v1/chat/completions" {
+		t.Fatalf("expected /apim/openai/v1/chat/completions, got %+v", calls)
 	}
 }

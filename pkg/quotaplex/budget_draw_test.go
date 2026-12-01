@@ -2,6 +2,7 @@ package quotaplex
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -264,5 +265,40 @@ func TestValidateDrawRejectsBadShapes(t *testing.T) {
 		if ValidateDraw(d) == nil {
 			t.Errorf("%s accepted", name)
 		}
+	}
+}
+
+func TestMaxDrawsPerDemandSupportsMultiWindowBudgets(t *testing.T) {
+	base := time.Date(2026, 11, 9, 12, 0, 0, 0, time.UTC)
+	var now atomic.Int64
+	now.Store(base.UnixNano())
+	policy := drawPolicy(base)
+	e := drawEngine(t, &now, policy)
+	p := Period{Kind: "fixed", Start: base.Add(-time.Hour), End: base.Add(time.Hour)}
+
+	// MaxDrawsPerDemand (32 budgets x 8 windows = 256 draws) must succeed at runtime admission.
+	drawsMax := make([]BudgetDraw, MaxDrawsPerDemand)
+	for i := range drawsMax {
+		drawsMax[i] = BudgetDraw{
+			ID:       fmt.Sprintf("budget-%03d", i/8),
+			WindowID: fmt.Sprintf("w-%d", i%8),
+			Unit:     DrawTokens,
+			Limit:    1000,
+			Period:   p,
+		}
+	}
+	d := engineFixtureDemand(base, "multi-window-max", 10)
+	d.Budgets = drawsMax
+	if dec := engineAdmit(t, e, d); !dec.Allowed {
+		t.Fatalf("expected %d multi-window draws to be admitted, got %+v", MaxDrawsPerDemand, dec)
+	}
+
+	// MaxDrawsPerDemand + 1 draws fails closed.
+	drawsOver := append([]BudgetDraw(nil), drawsMax...)
+	drawsOver = append(drawsOver, BudgetDraw{ID: "budget-extra", Unit: DrawTokens, Limit: 1000, Period: p})
+	dOver := engineFixtureDemand(base, "multi-window-over", 10)
+	dOver.Budgets = drawsOver
+	if _, err := e.Admit(context.Background(), dOver); err == nil {
+		t.Fatalf("expected %d draws to be rejected", MaxDrawsPerDemand+1)
 	}
 }

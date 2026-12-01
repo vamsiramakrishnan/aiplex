@@ -379,16 +379,20 @@ func (g *Gateway) providerRequestHeaders(in http.Header) (http.Header, error) {
 		if !g.surface.BedrockMantle() {
 			break
 		}
-		// Mantle Messages: the documented anthropic-version header, pinned.
-		for _, version := range in.Values("Anthropic-Version") {
-			if strings.TrimSpace(version) != BedrockMantleAnthropicVersion {
-				return nil, badRequest("anthropic-version is pinned to %s on bedrock-mantle", BedrockMantleAnthropicVersion)
+		// Mantle Messages: configured anthropic-version header (defaulting to documented value).
+		version := p.AnthropicVersion
+		if version == "" {
+			version = BedrockMantleAnthropicVersion
+		}
+		for _, callerVersion := range in.Values("Anthropic-Version") {
+			if strings.TrimSpace(callerVersion) != version {
+				return nil, badRequest("anthropic-version is pinned to %s on bedrock-mantle", version)
 			}
 		}
 		if err := applyBetas(p.AnthropicBetas, "anthropic-beta is not enabled on this surface"); err != nil {
 			return nil, err
 		}
-		out.Set("Anthropic-Version", BedrockMantleAnthropicVersion)
+		out.Set("Anthropic-Version", version)
 	}
 	return out, nil
 }

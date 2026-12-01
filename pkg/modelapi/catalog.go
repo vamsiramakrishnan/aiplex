@@ -5,9 +5,11 @@ package modelapi
 
 import (
 	"fmt"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/providerlimits"
@@ -33,6 +35,41 @@ const (
 	Cancel Action = "cancel"
 	Invoke Action = "invoke"
 )
+
+// Default and maximum bounds for optional per-surface limits.
+const (
+	DefaultMaxBodyBytes     int64 = 8 << 20
+	MaxMaxBodyBytes         int64 = 256 << 20
+	DefaultMaxSSEFrameBytes int64 = 1 << 20
+	MaxMaxSSEFrameBytes     int64 = 64 << 20
+	DefaultMaxStreamSeconds int64 = 1800
+	MinMaxStreamSeconds     int64 = 1
+	MaxMaxStreamSeconds     int64 = 86400
+)
+
+// SurfaceLimits configures optional per-surface request/response body, SSE
+// frame, and stream duration bounds. Zero fields preserve gateway defaults.
+type SurfaceLimits struct {
+	MaxBodyBytes     int64 `json:"max_body_bytes,omitempty"`
+	MaxSSEFrameBytes int64 `json:"max_sse_frame_bytes,omitempty"`
+	MaxStreamSeconds int64 `json:"max_stream_seconds,omitempty"`
+}
+
+func (l *SurfaceLimits) validate() error {
+	if l == nil {
+		return nil
+	}
+	if l.MaxBodyBytes < 0 || l.MaxBodyBytes > MaxMaxBodyBytes {
+		return fmt.Errorf("limits.max_body_bytes must be between 1 and %d", MaxMaxBodyBytes)
+	}
+	if l.MaxSSEFrameBytes < 0 || l.MaxSSEFrameBytes > MaxMaxSSEFrameBytes {
+		return fmt.Errorf("limits.max_sse_frame_bytes must be between 1 and %d", MaxMaxSSEFrameBytes)
+	}
+	if l.MaxStreamSeconds != 0 && (l.MaxStreamSeconds < MinMaxStreamSeconds || l.MaxStreamSeconds > MaxMaxStreamSeconds) {
+		return fmt.Errorf("limits.max_stream_seconds must be between %d and %d", MinMaxStreamSeconds, MaxMaxStreamSeconds)
+	}
+	return nil
+}
 
 type Operation struct {
 	ID           string    `json:"id"`
@@ -65,15 +102,138 @@ type Surface struct {
 	// bounded. Nil keeps the defaults (see WebSocketSessions).
 	WebSocket *WebSocketSessions `json:"websocket,omitempty"`
 	// BusinessAICode configures operator-pinned entitlement and User-Agent
-	// settings for Google Cloud Business AI Code surfaces
-	// (businessaicode.googleapis.com / businessaicode.{location}.rep.googleapis.com).
+	// settings for Google Cloud Business AI Code surfaces.
 	BusinessAICode *BusinessAICodeConfig `json:"business_ai_code,omitempty"`
+	// Limits configures optional per-surface request/response body, SSE frame,
+	// and stream duration bounds.
+	Limits *SurfaceLimits `json:"limits,omitempty"`
 }
 
-var segmentPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._@-]*$`)
+var (
+	segmentPattern         = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._@-]*$`)
+	locationTokenPattern   = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
+	apiVersionTokenPattern = regexp.MustCompile(`^v[0-9][A-Za-z0-9._-]{0,31}$`)
+	originHostLabelPattern = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
+)
 
-func validSegment(s string) bool { return segmentPattern.MatchString(s) && s != "." && s != ".." }
+func validSegment(s string) bool       { return segmentPattern.MatchString(s) && s != "." && s != ".." }
+func validLocationToken(s string) bool { return locationTokenPattern.MatchString(s) }
+func validAPIVersionToken(s string) bool {
+	return apiVersionTokenPattern.MatchString(s) && !strings.Contains(s, "..")
+}
+
+var (
+	disallowedSurfacePrefixes = []netip.Prefix{
+		// Cloud metadata IPs & CIDRs.
+		netip.MustParsePrefix("169.254.0.0/16"),
+		netip.MustParsePrefix("100.100.100.200/32"),
+		netip.MustParsePrefix("168.63.129.16/32"),
+		netip.MustParsePrefix("fd00:ec2::254/128"),
+		netip.MustParsePrefix("fd20:ce::254/128"),
+		// Special-purpose reserved IPv4 ranges.
+		netip.MustParsePrefix("0.0.0.0/8"),
+		netip.MustParsePrefix("100.64.0.0/10"),
+		netip.MustParsePrefix("198.18.0.0/15"),
+		netip.MustParsePrefix("240.0.0.0/4"),
+	}
+	nat64WellKnownPrefix = netip.MustParsePrefix("64:ff9b::/96")
+)
+
+func unwrapSurfaceIPv4(addr netip.Addr) netip.Addr {
+	unmapped := addr.Unmap()
+	if !unmapped.Is6() {
+		return unmapped
+	}
+	if nat64WellKnownPrefix.Contains(unmapped) {
+		b := unmapped.As16()
+		return netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]})
+	}
+	if unmapped != netip.IPv6Loopback() && unmapped != netip.IPv6Unspecified() {
+		b := unmapped.As16()
+		if [12]byte(b[:12]) == ([12]byte{}) {
+			return netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]})
+		}
+	}
+	return unmapped
+}
+
+func disallowedSurfaceAddr(addr netip.Addr) bool {
+	for _, candidate := range []netip.Addr{addr.Unmap(), unwrapSurfaceIPv4(addr)} {
+		if !candidate.IsValid() || candidate.IsUnspecified() || candidate.IsMulticast() || candidate.IsLinkLocalUnicast() || candidate.IsLinkLocalMulticast() {
+			return true
+		}
+		for _, pfx := range disallowedSurfacePrefixes {
+			if pfx.Contains(candidate) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// validateSurfaceOrigin checks that raw is a structurally clean HTTPS origin
+// (https://host[:port] with no path, query, fragment, userinfo, trailing dot,
+// trailing colon, wildcard, or link-local/metadata IP), or plain HTTP strictly
+// on a literal loopback host (127.0.0.0/8, ::1, localhost) for local dev/tests.
+func validateSurfaceOrigin(raw string) (*url.URL, error) {
+	if raw == "" || strings.TrimSpace(raw) != raw || strings.ContainsAny(raw, " \t\r\n\\") {
+		return nil, fmt.Errorf("surface origin must be a configured HTTP(S) origin")
+	}
+	origin, err := url.Parse(raw)
+	if err != nil || origin.Host == "" || origin.User != nil || origin.Opaque != "" || origin.RawQuery != "" || origin.Fragment != "" || (origin.Path != "" && origin.Path != "/") || (origin.Scheme != "https" && origin.Scheme != "http") || strings.Contains(origin.Host, "%") {
+		return nil, fmt.Errorf("surface origin must be a configured HTTP(S) origin")
+	}
+	if !strings.HasPrefix(raw, origin.Scheme+"://") {
+		return nil, fmt.Errorf("surface origin scheme must be lowercase")
+	}
+	if strings.HasSuffix(origin.Host, ":") {
+		return nil, fmt.Errorf("surface origin has an empty port")
+	}
+	if port := origin.Port(); port != "" {
+		n, perr := strconv.Atoi(port)
+		if perr != nil || n < 1 || n > 65535 || port[0] == '0' {
+			return nil, fmt.Errorf("surface origin has an invalid port %q", port)
+		}
+	}
+	host := origin.Hostname()
+	if host == "" || strings.HasSuffix(host, ".") || strings.HasPrefix(host, ".") || strings.Contains(host, "..") {
+		return nil, fmt.Errorf("surface origin has an invalid hostname")
+	}
+	addr, addrErr := netip.ParseAddr(host)
+	if addrErr == nil {
+		if disallowedSurfaceAddr(addr) {
+			return nil, fmt.Errorf("surface origin IP address is not allowed")
+		}
+	} else {
+		if strings.ContainsAny(origin.Host, "[]") {
+			return nil, fmt.Errorf("surface origin has an invalid IP literal")
+		}
+		lowerHost := strings.ToLower(host)
+		switch lowerHost {
+		case "metadata.google.internal", "metadata.goog", "metadata":
+			return nil, fmt.Errorf("surface origin hostname is not allowed")
+		}
+		if strings.HasSuffix(lowerHost, ".localhost") {
+			return nil, fmt.Errorf("surface origin hostname is not allowed")
+		}
+		for _, label := range strings.Split(host, ".") {
+			if !originHostLabelPattern.MatchString(label) {
+				return nil, fmt.Errorf("surface origin has an invalid hostname")
+			}
+		}
+	}
+	if origin.Scheme == "http" {
+		if !strings.EqualFold(host, "localhost") && (addrErr != nil || !addr.Unmap().IsLoopback()) {
+			return nil, fmt.Errorf("surface origin requires HTTPS; plain http is accepted only on a loopback host")
+		}
+	}
+	return origin, nil
+}
+
 func (s Surface) Validate() error {
+	if e := s.Limits.validate(); e != nil {
+		return e
+	}
 	if e := s.WebSocket.validate(); e != nil {
 		return e
 	}
@@ -100,15 +260,14 @@ func (s Surface) Validate() error {
 	if s.Provider != nil {
 		return s.validateProvider()
 	}
-	if !validSegment(s.ID) || s.Protocol == "" || !validSegment(s.Project) || !validSegment(s.Location) {
+	if !validSegment(s.ID) || s.Protocol == "" || !validSegment(s.Project) || !validLocationToken(s.Location) {
 		return fmt.Errorf("surface requires valid id, protocol, project and location")
 	}
-	if s.APIVersion != "v1" && s.APIVersion != "v1beta1" {
+	if !validAPIVersionToken(s.APIVersion) {
 		return fmt.Errorf("unsupported model API version %q", s.APIVersion)
 	}
-	origin, e := url.Parse(s.Origin)
-	if e != nil || origin.Host == "" || origin.User != nil || origin.RawQuery != "" || origin.Fragment != "" || (origin.Path != "" && origin.Path != "/") || (origin.Scheme != "https" && origin.Scheme != "http") {
-		return fmt.Errorf("surface origin must be a configured HTTP(S) origin")
+	if _, e := validateSurfaceOrigin(s.Origin); e != nil {
+		return e
 	}
 	if s.Publisher != "" && !validSegment(s.Publisher) {
 		return fmt.Errorf("invalid publisher")
@@ -162,21 +321,6 @@ func (s Surface) Validate() error {
 		}
 		if strings.Contains(o.Path, "{model}") && len(s.Models) == 0 {
 			return fmt.Errorf("operation requires allowed models")
-		}
-		if o.ResourceKind == "interaction" {
-			if s.Location != "global" && s.Location != "us" && s.Location != "eu" {
-				return fmt.Errorf("interactions requires global/us/eu location")
-			}
-			expected := "aiplatform.googleapis.com"
-			if s.Location == "us" {
-				expected = "aiplatform.us.rep.googleapis.com"
-			}
-			if s.Location == "eu" {
-				expected = "aiplatform.eu.rep.googleapis.com"
-			}
-			if origin.Scheme == "https" && origin.Hostname() != expected {
-				return fmt.Errorf("interactions origin does not match location")
-			}
 		}
 	}
 	return nil
@@ -314,6 +458,10 @@ func cloneSurface(s Surface) Surface {
 	if s.WebSocket != nil {
 		copy := *s.WebSocket
 		s.WebSocket = &copy
+	}
+	if s.Limits != nil {
+		copy := *s.Limits
+		s.Limits = &copy
 	}
 	return s
 }

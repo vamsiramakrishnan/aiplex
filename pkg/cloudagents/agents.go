@@ -46,13 +46,22 @@ type Connection struct {
 	Project              string   `json:"project,omitempty"`
 	BillingProject       string   `json:"billing_project,omitempty"`
 	APIVersion           string   `json:"api_version,omitempty"`
+	DefaultAssistant     string   `json:"default_assistant,omitempty"`
+	DefaultServingConfig string   `json:"default_serving_config,omitempty"`
+	MaxPayloadBytes      int64    `json:"max_payload_bytes,omitempty"`
 	GovernanceMode       string   `json:"governance_mode"`
 }
 
+const (
+	DefaultMaxAgentPayloadBytes int64 = 100_000_000
+	MaxMaxAgentPayloadBytes     int64 = 500_000_000
+)
+
 var segment = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+var apiVersionPattern = regexp.MustCompile(`^v[0-9][A-Za-z0-9._-]{0,31}$`)
 var googleResource = regexp.MustCompile(`^projects/[A-Za-z0-9_-]+/locations/[a-z0-9-]+/reasoningEngines/[A-Za-z0-9_-]+$`)
 var geminiEnterpriseResource = regexp.MustCompile(`^projects/[A-Za-z0-9_-]+/locations/[a-z0-9-]+(/collections/[A-Za-z0-9_-]+)?/(engines|dataStores)/[A-Za-z0-9_-]+(/assistants/[A-Za-z0-9_-]+|/servingConfigs/[A-Za-z0-9_-]+)?$`)
-var runtimeARN = regexp.MustCompile(`^arn:(aws|aws-us-gov|aws-cn):bedrock-agentcore:[a-z0-9-]+:[0-9]{12}:runtime/[A-Za-z0-9_-]+$`)
+var runtimeARN = regexp.MustCompile(`^arn:aws(?:-[a-z0-9]+(?:-[a-z0-9]+)*)?:bedrock-agentcore:[a-z0-9-]+:[0-9]{12}:runtime/[A-Za-z0-9_-]+$`)
 
 // Validate checks the connection with the production rule: the endpoint is a
 // pinned HTTPS origin.
@@ -76,6 +85,18 @@ func (c Connection) ValidateWith(allowLoopback bool) error {
 	if c.GovernanceMode != "invocation" {
 		return fmt.Errorf("native adapter governs invocation only; egress enforcement needs a separately configured gateway/network control point")
 	}
+	if c.MaxPayloadBytes < 0 || c.MaxPayloadBytes > MaxMaxAgentPayloadBytes {
+		return fmt.Errorf("max_payload_bytes must be between 1 and %d", MaxMaxAgentPayloadBytes)
+	}
+	if (c.DefaultAssistant != "" || c.DefaultServingConfig != "") && c.Provider != GeminiEnterprise {
+		return fmt.Errorf("default_assistant and default_serving_config apply only to Gemini Enterprise connections")
+	}
+	if c.DefaultAssistant != "" && !segment.MatchString(c.DefaultAssistant) {
+		return fmt.Errorf("invalid default_assistant")
+	}
+	if c.DefaultServingConfig != "" && !segment.MatchString(c.DefaultServingConfig) {
+		return fmt.Errorf("invalid default_serving_config")
+	}
 	if c.BillingProject != "" {
 		if c.Provider != GoogleRuntime && c.Provider != GeminiEnterprise {
 			return fmt.Errorf("billing_project is supported only on Google agent connections")
@@ -89,11 +110,14 @@ func (c Connection) ValidateWith(allowLoopback bool) error {
 		if !googleResource.MatchString(c.ResourceID) {
 			return fmt.Errorf("Google runtime requires canonical reasoningEngine resource")
 		}
+		if c.APIVersion != "" && (!apiVersionPattern.MatchString(c.APIVersion) || strings.Contains(c.APIVersion, "..")) {
+			return fmt.Errorf("unsupported Google runtime API version %q", c.APIVersion)
+		}
 	case GeminiEnterprise:
 		if !geminiEnterpriseResource.MatchString(c.ResourceID) {
 			return fmt.Errorf("Gemini Enterprise requires canonical Discovery Engine resource")
 		}
-		if c.APIVersion != "" && c.APIVersion != "v1" && c.APIVersion != "v1alpha" && c.APIVersion != "v1beta" {
+		if c.APIVersion != "" && (!apiVersionPattern.MatchString(c.APIVersion) || strings.Contains(c.APIVersion, "..")) {
 			return fmt.Errorf("unsupported Gemini Enterprise API version %q", c.APIVersion)
 		}
 	case BedrockAgent:
@@ -354,8 +378,12 @@ func (v *Invoker) build(ctx context.Context, in Invocation) (*http.Request, erro
 	path := ""
 	query := url.Values{}
 	payload := in.Payload
-	if len(payload) > 100_000_000 {
-		return nil, fmt.Errorf("native agent payload exceeds 100MB")
+	maxPayload := DefaultMaxAgentPayloadBytes
+	if c.MaxPayloadBytes > 0 {
+		maxPayload = c.MaxPayloadBytes
+	}
+	if int64(len(payload)) > maxPayload {
+		return nil, fmt.Errorf("native agent payload exceeds configured limit (%d bytes)", maxPayload)
 	}
 	// NewRequest escapes path segments exactly once. No native request may choose
 	// its own destination, identity, resource ARN or credential headers.
@@ -370,7 +398,11 @@ func (v *Invoker) build(ctx context.Context, in Invocation) (*http.Request, erro
 		default:
 			return nil, fmt.Errorf("unsupported Google agent operation")
 		}
-		path = "/v1/" + c.ResourceID + suffix
+		ver := c.APIVersion
+		if ver == "" {
+			ver = "v1"
+		}
+		path = "/" + ver + "/" + c.ResourceID + suffix
 	case GeminiEnterprise:
 		var err error
 		path, err = geminiEnterprisePath(c, in.Operation)
@@ -473,7 +505,11 @@ func geminiEnterprisePath(c Connection, operation string) (string, error) {
 			if strings.Contains(resource, "/dataStores/") {
 				return "", fmt.Errorf("Gemini Enterprise %s requires an engine or assistant resource", operation)
 			}
-			resource += "/assistants/default_assistant"
+			assistant := c.DefaultAssistant
+			if assistant == "" {
+				assistant = "default_assistant"
+			}
+			resource += "/assistants/" + assistant
 		}
 		suffix := ":assist"
 		if operation == "stream-assist" {
@@ -485,7 +521,11 @@ func geminiEnterprisePath(c Connection, operation string) (string, error) {
 			return "", fmt.Errorf("Gemini Enterprise %s cannot target an assistant resource", operation)
 		}
 		if !hasServingConfig {
-			resource += "/servingConfigs/default_search"
+			servingCfg := c.DefaultServingConfig
+			if servingCfg == "" {
+				servingCfg = "default_search"
+			}
+			resource += "/servingConfigs/" + servingCfg
 		}
 		return "/" + ver + "/" + resource + ":" + operation, nil
 	default:

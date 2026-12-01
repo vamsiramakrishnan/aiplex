@@ -3,6 +3,7 @@ package api
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -542,9 +543,10 @@ func (h *ConnectedHandler) AccessPointModel(protocol string) http.HandlerFunc {
 			return
 		}
 		local, deployment, azure := accessPointAzureLocal(local)
-		data, err := io.ReadAll(io.LimitReader(r.Body, (8<<20)+1))
-		if err != nil || len(data) > 8<<20 {
-			fail(w, r, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", "request body exceeds 8 MiB")
+		maxBody := h.accessPointMaxModelBodyBytes(r.Context(), tenant, ap)
+		data, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
+		if err != nil || int64(len(data)) > maxBody {
+			fail(w, r, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", formatBodyLimitMessage(maxBody))
 			return
 		}
 		var name, method string
@@ -553,7 +555,7 @@ func (h *ConnectedHandler) AccessPointModel(protocol string) http.HandlerFunc {
 		case protocol == WireGenAI:
 			match := genaiClientPath.FindStringSubmatch(local)
 			if match == nil {
-				if pm := genaiPlatformClientPath.FindStringSubmatch(local); pm != nil && pm[1] != "." && pm[1] != ".." && pm[2] != "." && pm[2] != ".." && pm[3] != "." && pm[3] != ".." {
+				if pm := genaiPlatformClientPath.FindStringSubmatch(local); pm != nil && pm[1] != "." && !strings.Contains(pm[1], "..") && pm[2] != "." && !strings.Contains(pm[2], "..") && pm[3] != "." && !strings.Contains(pm[3], "..") {
 					name, method = pm[4], pm[5]
 					local = "/v1beta/models/" + name + ":" + method
 					match = []string{local, name, method}
@@ -623,6 +625,11 @@ func (h *ConnectedHandler) AccessPointModel(protocol string) http.HandlerFunc {
 			unknownModel(h, w, r, tenant, call, name, fail)
 			return
 		}
+		entryMax := h.entryMaxModelBodyBytes(r.Context(), tenant, *entry)
+		if int64(len(data)) > entryMax {
+			fail(w, r, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", formatBodyLimitMessage(entryMax))
+			return
+		}
 		if ap.QoS != nil && h.Quota == nil {
 			fail(w, r, http.StatusServiceUnavailable, "QUOTA_UNAVAILABLE", "access point QoS requires quota enforcement, which is not configured")
 			return
@@ -662,6 +669,41 @@ type backendFailure struct {
 	code, message string
 }
 
+func (h *ConnectedHandler) entryMaxModelBodyBytes(ctx context.Context, tenant string, entry AccessPointModel) int64 {
+	fallback := h.maxModelBodyBytes()
+	var maxBytes int64
+	for _, b := range entry.allBackends() {
+		lim := fallback
+		if conn, err := h.accessPointSurface(ctx, tenant, b.SurfaceRef); err == nil {
+			lim = effectiveSurfaceMaxBody(conn.Surface, fallback)
+		}
+		if lim > maxBytes {
+			maxBytes = lim
+		}
+	}
+	if maxBytes <= 0 {
+		return fallback
+	}
+	return maxBytes
+}
+
+func (h *ConnectedHandler) accessPointMaxModelBodyBytes(ctx context.Context, tenant string, ap AccessPoint) int64 {
+	fallback := h.maxModelBodyBytes()
+	if len(ap.Models) == 0 {
+		return fallback
+	}
+	var maxBytes int64
+	for _, entry := range ap.Models {
+		if lim := h.entryMaxModelBodyBytes(ctx, tenant, entry); lim > maxBytes {
+			maxBytes = lim
+		}
+	}
+	if maxBytes <= 0 {
+		return fallback
+	}
+	return maxBytes
+}
+
 // accessPointBackendRequest builds the delegated request that asks one
 // backend (a saved surface and its native model name) for the caller's
 // request: the model name is rewritten where the wire carries it and every
@@ -671,6 +713,10 @@ func (h *ConnectedHandler) accessPointBackendRequest(r *http.Request, tenant str
 	connection, err := h.accessPointSurface(r.Context(), tenant, backend.SurfaceRef)
 	if err != nil {
 		return nil, &backendFailure{http.StatusServiceUnavailable, "SURFACE_UNAVAILABLE", "model surface is unavailable"}
+	}
+	surfaceMax := effectiveSurfaceMaxBody(connection.Surface, h.maxModelBodyBytes())
+	if int64(len(data)) > surfaceMax {
+		return nil, &backendFailure{http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", formatBodyLimitMessage(surfaceMax)}
 	}
 	serving := accessPointWireProtocols(connection.Surface.Protocol)
 	reachable := false

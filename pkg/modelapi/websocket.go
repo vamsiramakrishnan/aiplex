@@ -370,7 +370,7 @@ func (g *Gateway) serveProviderWebSocket(w http.ResponseWriter, r *http.Request,
 	}
 	// The credential is applied to a request for the HTTPS form of the
 	// upstream URL, and only its resulting headers are used for the dial.
-	httpsURL := strings.TrimSuffix(g.surface.Origin, "/") + r.URL.EscapedPath()
+	httpsURL := g.upstreamOrigin() + r.URL.EscapedPath()
 	if encoded := upstreamQuery.Encode(); encoded != "" {
 		httpsURL += "?" + encoded
 	}
@@ -403,7 +403,7 @@ func (g *Gateway) serveProviderWebSocket(w http.ResponseWriter, r *http.Request,
 		// means the handshake may have been sent.
 		dialContext, connected = execution.ConnectionTrace(dialContext)
 	}
-	upstream, response, e := g.options.LiveDialer.DialContext(dialContext, websocketEndpoint(g.surface.Origin, r.URL.EscapedPath(), upstreamQuery.Encode()), signing.Header)
+	upstream, response, e := g.options.LiveDialer.DialContext(dialContext, websocketEndpoint(g.upstreamOrigin(), r.URL.EscapedPath(), upstreamQuery.Encode()), signing.Header)
 	if response != nil {
 		if g.options.ObserveLimits != nil {
 			g.options.ObserveLimits(r.Context(), owner, providerlimits.Parse(g.surface.Provider.ID, response.StatusCode, response.Header, time.Now()))

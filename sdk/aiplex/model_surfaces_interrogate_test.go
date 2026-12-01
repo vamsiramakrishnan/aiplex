@@ -43,17 +43,17 @@ func TestRepro_ModelBusinessAICodeAndSurface_ExtraOverwritesOmittedCanonicalFiel
 		t.Fatalf("Marshal: %v", err)
 	}
 
-	// 2. Case-colliding JSON keys on Unmarshal -> Marshal must not retain duplicates in Extra.
+	// 2. Case-colliding JSON keys on Unmarshal must be rejected fail-closed.
+	var caseCollide aiplex.ModelBusinessAICode
+	if err := json.Unmarshal([]byte(`{"user_tier":"gcp-ge-standard-tier","USER_TIER":"evil-tier","allowed_user_tiers":[]}`), &caseCollide); err == nil || !strings.Contains(err.Error(), "USER_TIER") {
+		t.Fatalf("expected case-colliding USER_TIER to fail closed, got %v", err)
+	}
 	var decoded aiplex.ModelBusinessAICode
-	if err := json.Unmarshal([]byte(`{"user_tier":"gcp-ge-standard-tier","USER_TIER":"evil-tier","allowed_user_tiers":[]}`), &decoded); err != nil {
-		t.Fatalf("Unmarshal: %v", err)
+	if err := json.Unmarshal([]byte(`{"user_tier":"gcp-ge-standard-tier","allowed_user_tiers":[]}`), &decoded); err != nil {
+		t.Fatalf("Unmarshal valid ModelBusinessAICode: %v", err)
 	}
 	if decoded.AllowedUserTiers != nil {
 		t.Fatalf("expected empty allowed_user_tiers slice normalized to nil, got %#v", decoded.AllowedUserTiers)
-	}
-	reencoded, err := json.Marshal(decoded)
-	if err != nil {
-		t.Fatalf("re-Marshal: %v", err)
 	}
 
 	// 3. UserIdentityProviderRequest also protects omitempty canonical fields against Extra.
@@ -79,9 +79,6 @@ func TestRepro_ModelBusinessAICodeAndSurface_ExtraOverwritesOmittedCanonicalFiel
 	}
 	if strings.Contains(string(out), `"spoofed-provider"`) {
 		failures = append(failures, "ModelSurface.Extra[\"provider\"] overwrote canonical nil Provider: "+string(out))
-	}
-	if strings.Contains(string(reencoded), `"USER_TIER"`) || strings.Contains(string(reencoded), `"evil-tier"`) {
-		failures = append(failures, "case-colliding USER_TIER retained in Extra alongside canonical user_tier: "+string(reencoded))
 	}
 	if strings.Contains(string(reqOut), `"spoofed-name"`) || strings.Contains(string(reqOut), `"DISABLED"`) {
 		failures = append(failures, "UserIdentityProviderRequest.Extra overwrote omitempty canonical fields: "+string(reqOut))

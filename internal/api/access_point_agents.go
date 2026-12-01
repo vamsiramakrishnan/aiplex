@@ -85,12 +85,12 @@ func (h *ConnectedHandler) validateAccessPointAgents(ctx context.Context, tenant
 	return nil
 }
 
-// AccessPointGenAITelemetry handles POST /ap/{id}/{v1alpha|v1beta|v1main}:*
-// from Google GenAI and Antigravity clients pointed at an access point. When
-// v1alpha:sendTelemetry or v1beta:sendTelemetry matches a Business AI Code
-// surface installing businessaicode.sendGlobalTelemetry, it forwards to that
-// surface; management/control and generation verbs are refused with 404;
-// background telemetry/metric calls validate bounded JSON and answer 200 {}.
+// AccessPointGenAITelemetry handles POST /ap/{id}/{version}:* from Google
+// GenAI and Antigravity clients pointed at an access point. When
+// {version}:sendTelemetry (except v1main) matches a Business AI Code surface
+// installing businessaicode.sendGlobalTelemetry, it forwards to that surface;
+// management/control and generation verbs are refused with 404; background
+// telemetry/metric calls validate bounded JSON and answer 200 {}.
 func (h *ConnectedHandler) AccessPointGenAITelemetry(w http.ResponseWriter, r *http.Request) {
 	fail := modelErrorWriter(WireGenAI)
 	tenant, ap, call, ok := h.accessPointGate(w, r, fail)
@@ -102,14 +102,18 @@ func (h *ConnectedHandler) AccessPointGenAITelemetry(w http.ResponseWriter, r *h
 		fail(w, r, http.StatusNotFound, "MODULE_DISABLED", "model endpoints are disabled")
 		return
 	}
+	if r.URL.RawPath != "" && r.URL.RawPath != r.URL.Path {
+		fail(w, r, http.StatusBadRequest, "INVALID_PATH", "invalid request path")
+		return
+	}
 	method := chi.URLParam(r, "v1betaMethod")
 	ver, verb, hasColon := strings.Cut(method, ":")
-	if !hasColon || verb == "" || (ver != "v1alpha" && ver != "v1beta" && ver != "v1main") {
+	if !hasColon || verb == "" || !validBAICVersion(ver) {
 		fail(w, r, http.StatusNotFound, "UNSUPPORTED_OPERATION", "unsupported GenAI operation")
 		return
 	}
 	if verb == "sendTelemetry" {
-		if ver != "v1alpha" && ver != "v1beta" {
+		if ver == "v1main" {
 			fail(w, r, http.StatusNotFound, "UNSUPPORTED_OPERATION", "unsupported GenAI operation")
 			return
 		}
@@ -118,8 +122,9 @@ func (h *ConnectedHandler) AccessPointGenAITelemetry(w http.ResponseWriter, r *h
 			fail(w, r, http.StatusNotFound, "UNSUPPORTED_OPERATION", "unsupported GenAI operation")
 			return
 		}
-		data, err := io.ReadAll(io.LimitReader(r.Body, (1<<20)+1))
-		if err != nil || len(data) > 1<<20 {
+		maxBody := h.maxControlBodyBytes()
+		data, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
+		if err != nil || int64(len(data)) > maxBody {
 			fail(w, r, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", "request body exceeds 1 MiB")
 			return
 		}
@@ -130,15 +135,14 @@ func (h *ConnectedHandler) AccessPointGenAITelemetry(w http.ResponseWriter, r *h
 		h.serveBusinessAICodeControlCandidates(w, r, ap, call, candidates, forwardBody, fail)
 		return
 	}
-	switch verb {
-	case "recordTelemetry", "logMetrics", "reportMetrics", "recordMetrics", "reportClientEvent":
-	default:
+	if !h.isTelemetryAckVerb(ap, verb) {
 		fail(w, r, http.StatusNotFound, "UNSUPPORTED_OPERATION", "unsupported GenAI operation")
 		return
 	}
-	data, err := io.ReadAll(io.LimitReader(r.Body, (256<<10)+1))
-	if err != nil || len(data) > 256<<10 {
-		fail(w, r, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", "telemetry body exceeds 256 KiB")
+	maxTelemetry := h.maxTelemetryBodyBytes(ap)
+	data, err := io.ReadAll(io.LimitReader(r.Body, maxTelemetry+1))
+	if err != nil || int64(len(data)) > maxTelemetry {
+		fail(w, r, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", "telemetry body exceeds configured limit")
 		return
 	}
 	if len(data) > 0 {
@@ -149,6 +153,44 @@ func (h *ConnectedHandler) AccessPointGenAITelemetry(w http.ResponseWriter, r *h
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	JSON(w, http.StatusOK, map[string]any{})
+}
+
+func (h *ConnectedHandler) isTelemetryAckVerb(ap AccessPoint, verb string) bool {
+	if !telemetryVerbPattern.MatchString(verb) || isReservedNonAckVerb(verb) {
+		return false
+	}
+	verbs := ap.TelemetryAckVerbs
+	if len(verbs) == 0 && h != nil {
+		verbs = h.AccessPoint.TelemetryAckVerbs
+	}
+	if len(verbs) == 0 {
+		verbs = DefaultTelemetryAckVerbs
+	}
+	for _, allowed := range verbs {
+		if !telemetryVerbPattern.MatchString(allowed) || isReservedNonAckVerb(allowed) {
+			continue
+		}
+		if allowed == verb {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *ConnectedHandler) maxTelemetryBodyBytes(ap AccessPoint) int64 {
+	var limit int64
+	switch {
+	case ap.MaxTelemetryBodyBytes > 0:
+		limit = ap.MaxTelemetryBodyBytes
+	case h != nil && h.AccessPoint.MaxTelemetryBodyBytes > 0:
+		limit = h.AccessPoint.MaxTelemetryBodyBytes
+	default:
+		limit = DefaultMaxTelemetryBodyBytes
+	}
+	if limit > MaxAllowedTelemetryBodyBytes {
+		return MaxAllowedTelemetryBodyBytes
+	}
+	return limit
 }
 
 // AccessPointResponsesWebSocket serves GET /ap/{id}/v1/responses for OpenAI
@@ -285,9 +327,10 @@ func (h *ConnectedHandler) AccessPointInvokeAgent(w http.ResponseWriter, r *http
 		Error(w, r, http.StatusServiceUnavailable, "QUOTA_UNAVAILABLE", "access point QoS requires quota enforcement, which is not configured")
 		return
 	}
-	data, err := io.ReadAll(io.LimitReader(r.Body, (1<<20)+1))
-	if err != nil || len(data) > 1<<20 {
-		Error(w, r, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", "request body exceeds 1 MiB")
+	maxBody := h.maxAgentBodyBytes()
+	data, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
+	if err != nil || int64(len(data)) > maxBody {
+		Error(w, r, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", "request body exceeds 8 MiB")
 		return
 	}
 	inner := delegateRequest(r, call, "/api/v1/a2a/connections/"+entry.ConnectionRef+"/invoke", entry.ConnectionRef, data)

@@ -412,6 +412,9 @@ func formatRoles(roles []models.IAMRole) string {
 // For production multi-replica deployment, this should be backed by Redis
 // or the Envoy Gateway rate limit service (already configured in gateway.yaml).
 func RateLimit(requestsPerMinute int) func(http.Handler) http.Handler {
+	if requestsPerMinute <= 0 {
+		return func(next http.Handler) http.Handler { return next }
+	}
 	type bucket struct {
 		tokens    int
 		lastReset time.Time

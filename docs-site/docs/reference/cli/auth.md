@@ -97,10 +97,13 @@ Examples:
   aiplex auth token-proxy local --listen 127.0.0.1:8787
 
 Flags:
-  -h, --help                        help for token-proxy
-      --listen string               Loopback listen address (host:port) (default "127.0.0.1:0")
-      --refresh-interval duration   Token refresh interval (default 4m0s)
-      --token-command string        Command to fetch token
+      --ca-file string                 Custom PEM root CA bundle for TLS connections to the target AIPlex URL
+  -h, --help                           help for token-proxy
+      --listen string                  Loopback listen address (host:port) (default "127.0.0.1:0")
+      --read-header-timeout duration   ReadHeaderTimeout on the loopback HTTP listener (default 10s)
+      --refresh-interval duration      Token refresh interval (default 4m0s)
+      --token-command string           Command to fetch token
+      --token-timeout duration         Timeout for each token fetch (default 10s)
 
 Global Flags:
       --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)

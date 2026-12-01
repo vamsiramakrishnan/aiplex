@@ -77,7 +77,7 @@ func TestConnectBranchyardRefusedFlagsAreUsageErrorsBeforeTheServer(t *testing.T
 	t.Setenv("AIPLEX_URL", url)
 	yard := filepath.Join(home, "branchyard.toml")
 	os.WriteFile(yard, []byte("# yard\n"), 0o600)
-	for _, flags := range [][]string{{"--model", "m"}, {"--token-helper"}, {"--with-telemetry", "http://localhost:4318"}} {
+	for _, flags := range [][]string{{"--model", "m"}, {"--scope", "user"}, {"--with-telemetry", "http://localhost:4318"}, {"--with-telemetry", "aiplex", "--telemetry-protocol", "grpc"}} {
 		args := append([]string{"connect", "local", "--client", "branchyard", "--write", "--dry-run", "--file", yard}, flags...)
 		_, _, err := runCLI(t, args...)
 		if err == nil || exitCodeOf(err) != 2 {
@@ -86,6 +86,58 @@ func TestConnectBranchyardRefusedFlagsAreUsageErrorsBeforeTheServer(t *testing.T
 	}
 	if n := requests.Load(); n != 0 {
 		t.Errorf("%d request(s) reached the server before the flags were refused", n)
+	}
+}
+
+func TestConnectBranchyardTokenHelperAndTelemetryWrite(t *testing.T) {
+	home := byEnv(t)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"access_point_id":"staging","client":"generic","base_urls":{"genai":"https://aiplex.example.com/ap/staging","businessaicode":"https://aiplex.example.com/ap/staging/v1"},
+"models":[{"name":"gemini-2.5-pro","protocols":["google-genai","google-businessaicode"]},{"name":"baic-only","protocols":["google-businessaicode"]}],
+"endpoints":[],"auth":{"scheme":"bearer","header":"Authorization: Bearer $AIPLEX_TOKEN","token_env":"AIPLEX_TOKEN","steps":[]},"snippets":[],"notes":[]}`))
+	}))
+	defer ts.Close()
+	t.Setenv("AIPLEX_URL", ts.URL)
+
+	yard := filepath.Join(home, "branchyard.toml")
+	out, errs, err := runCLI(t, "connect", "staging", "--client", "branchyard", "--write", "--yes", "--token-helper", "--with-telemetry", "aiplex", "--file", yard)
+	if err != nil {
+		t.Fatalf("connect branchyard --write --token-helper --with-telemetry aiplex: %v\n%s", err, errs)
+	}
+	// Diff must display access_point = "staging" and auth = "token-proxy" unredacted!
+	for _, want := range []string{`auth = "token-proxy"`, `token_proxy = { access_point = "staging" }`, `[models.telemetry]`, `backend = "aiplex-staging-genai"`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("stdout diff missing %q:\n%s", want, out)
+		}
+	}
+	raw, err := os.ReadFile(yard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(raw)
+	if strings.Contains(got, "[secrets]") || strings.Contains(got, `key = "aiplex"`) {
+		t.Errorf("--token-helper must omit [secrets] and key = \"aiplex\":\n%s", got)
+	}
+	for _, want := range []string{
+		"[models.backends.aiplex-staging-genai]\napi = \"genai\"\nurl = \"https://aiplex.example.com/ap/staging\"\nauth = \"token-proxy\"\ntoken_proxy = { access_point = \"staging\" }\ncontrol_plane = \"aiplex\"\n",
+		"[models.backends.aiplex-staging-google-businessaicode]\napi = \"google-businessaicode\"\nurl = \"https://aiplex.example.com/ap/staging\"\nauth = \"token-proxy\"\ntoken_proxy = { access_point = \"staging\" }\ncontrol_plane = \"aiplex\"\n",
+		"[models.telemetry]\nbackend = \"aiplex-staging-genai\"\nprotocol = \"http/protobuf\"\n",
+		"model = \"gemini-2.5-pro\"\nbackends = [\"aiplex-staging-genai\"]",
+		"model = \"baic-only\"\nbackends = [\"aiplex-staging-google-businessaicode\"]",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("written branchyard.toml missing %q:\n%s", want, got)
+		}
+	}
+	if strings.Count(got, `model = "gemini-2.5-pro"`) != 1 {
+		t.Errorf("expected single deduplicated route for gemini-2.5-pro:\n%s", got)
+	}
+
+	// Second run is idempotent.
+	out2, errs2, err2 := runCLI(t, "connect", "staging", "--client", "branchyard", "--write", "--yes", "--token-helper", "--with-telemetry", "aiplex", "--file", yard)
+	if err2 != nil || !strings.Contains(out2, "already up to date") {
+		t.Fatalf("expected idempotent second run, got err=%v out=%s errs=%s", err2, out2, errs2)
 	}
 }
 

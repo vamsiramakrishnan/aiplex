@@ -1,11 +1,68 @@
 package catalog
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
 	"sort"
+	"strings"
 
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 )
+
+// LoadTemplatesFile reads operator-supplied catalog seed templates from a JSON
+// file (either a JSON array of templates or {"templates": [...]}).
+func LoadTemplatesFile(path string) ([]models.Template, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, (4<<20)+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > 4<<20 {
+		return nil, fmt.Errorf("catalog seed file exceeds 4MiB")
+	}
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 {
+		return nil, fmt.Errorf("catalog seed file is empty")
+	}
+	var templates []models.Template
+	if trimmed[0] == '[' {
+		dec := json.NewDecoder(bytes.NewReader(trimmed))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&templates); err != nil {
+			return nil, fmt.Errorf("decode catalog seed file: %w", err)
+		}
+		if err := dec.Decode(new(any)); err != io.EOF {
+			return nil, fmt.Errorf("trailing content in catalog seed file")
+		}
+	} else {
+		var wrapper struct {
+			Templates []models.Template `json:"templates"`
+		}
+		dec := json.NewDecoder(bytes.NewReader(trimmed))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&wrapper); err != nil {
+			return nil, fmt.Errorf("decode catalog seed file: %w", err)
+		}
+		if err := dec.Decode(new(any)); err != io.EOF {
+			return nil, fmt.Errorf("trailing content in catalog seed file")
+		}
+		templates = wrapper.Templates
+	}
+	for i := range templates {
+		if strings.TrimSpace(templates[i].ID) == "" || strings.TrimSpace(templates[i].Name) == "" || strings.TrimSpace(string(templates[i].Plane)) == "" {
+			return nil, fmt.Errorf("catalog seed entry %d requires id, name and plane", i)
+		}
+	}
+	return templates, nil
+}
 
 // Source provides templates from a single catalog origin.
 type Source interface {

@@ -161,9 +161,21 @@ func accessPointWireServes(s modelapi.Surface, wire, native string) error {
 			if tier == "" {
 				return fmt.Errorf("business_ai_code surface %q configures no user_tier or allowed_user_tiers", s.ID)
 			}
-			sample := "/v1beta/projects/probe/locations/global:generateContent"
+			ver := s.APIVersion
+			if ver == "" {
+				ver = "v1beta"
+			}
+			proj := s.Project
+			if proj == "" {
+				proj = "probe"
+			}
+			loc := s.Location
+			if loc == "" {
+				loc = "global"
+			}
+			sample := "/" + ver + "/projects/" + proj + "/locations/" + loc + ":generateContent"
 			if !hasGen && hasStream {
-				sample = "/v1beta/projects/probe/locations/global:streamGenerateContent"
+				sample = "/" + ver + "/projects/" + proj + "/locations/" + loc + ":streamGenerateContent"
 			}
 			probeBody, _ := json.Marshal(map[string]any{
 				"contents":    []map[string]any{{"role": "user", "parts": []map[string]any{{"text": "hi"}}}},

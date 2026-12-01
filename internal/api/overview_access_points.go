@@ -225,7 +225,7 @@ func (h *OverviewHandler) AccessPointOverview(w http.ResponseWriter, r *http.Req
 		overviewQueryError(w, r, err.Error())
 		return
 	}
-	since, err := parseOverviewSince(r.URL.Query().Get("since"), h.now())
+	since, err := h.parseSince(r.URL.Query().Get("since"))
 	if err != nil {
 		overviewQueryError(w, r, err.Error())
 		return

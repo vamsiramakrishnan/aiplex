@@ -238,3 +238,110 @@ auth:
 		t.Fatalf("llmxReadSpec / llmxApply failures:\n- %s", strings.Join(failures, "\n- "))
 	}
 }
+
+func TestLLMSurfacesReadSpec_DuplicateYAMLKeysRejectedMergeOverridesAllowed(t *testing.T) {
+	duplicates := []struct {
+		name string
+		key  string
+		yaml string
+	}{
+		{
+			name: "duplicate identity_ref",
+			key:  "identity_ref",
+			yaml: `surface:
+  id: baic-dup-id
+  protocol: google-businessaicode
+  origin: https://businessaicode.googleapis.com
+  api_version: v1beta
+  project: p
+  location: global
+  models: [gemini-2.5-pro]
+  business_ai_code:
+    user_tier: gcp-ge-standard-tier
+identity_ref: wif-one
+identity_ref: wif-two
+`,
+		},
+		{
+			name: "duplicate models",
+			key:  "models",
+			yaml: `surface:
+  id: baic-dup-models
+  protocol: google-businessaicode
+  origin: https://businessaicode.googleapis.com
+  api_version: v1beta
+  project: p
+  location: global
+  models: [gemini-2.5-pro]
+  models: [claude-sonnet-4-5]
+  business_ai_code:
+    user_tier: gcp-ge-standard-tier
+identity_ref: wif
+`,
+		},
+		{
+			name: "duplicate user_tier",
+			key:  "user_tier",
+			yaml: `surface:
+  id: baic-dup-tier
+  protocol: google-businessaicode
+  origin: https://businessaicode.googleapis.com
+  api_version: v1beta
+  project: p
+  location: global
+  models: [gemini-2.5-pro]
+  business_ai_code:
+    user_tier: gcp-ge-standard-tier
+    user_tier: gcp-ge-plus-tier
+identity_ref: wif
+`,
+		},
+	}
+	for _, tc := range duplicates {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := llmxReadSpec(strings.NewReader(tc.yaml))
+			if err == nil || !strings.Contains(err.Error(), `duplicate YAML mapping key "`+tc.key+`"`) {
+				t.Fatalf("expected duplicate YAML mapping key %q error, got %v", tc.key, err)
+			}
+		})
+	}
+
+	// YAML !!merge (`<<:`) entries must still be overridable by explicit keys.
+	mergedSpec, err := llmxReadSpec(strings.NewReader(`x-defaults: &defaults
+  identity_ref: wif-default
+  billing_project: proj-default
+x-baic-defaults: &baic_defaults
+  user_tier: gcp-ge-standard-tier
+  client_user_agent: "antigravity/cli/1.5.4 (aidev_client; auth_method=gcp)"
+x-surface-defaults: &surface_defaults
+  protocol: google-businessaicode
+  origin: https://businessaicode.googleapis.com
+  api_version: v1beta
+  project: p
+  location: global
+  models: [gemini-2.5-flash]
+
+surface:
+  <<: *surface_defaults
+  id: baic-merged
+  models: [gemini-2.5-pro]
+  business_ai_code:
+    <<: *baic_defaults
+    user_tier: gcp-ge-plus-tier
+<<: *defaults
+identity_ref: wif-override
+`))
+	if err != nil {
+		t.Fatalf("expected <<: merge override to succeed, got %v", err)
+	}
+	if mergedSpec.IdentityRef != "wif-override" || mergedSpec.BillingProject != "proj-default" {
+		t.Fatalf("unexpected top-level merge result: %+v", mergedSpec)
+	}
+	if len(mergedSpec.Surface.Models) != 1 || mergedSpec.Surface.Models[0] != "gemini-2.5-pro" {
+		t.Fatalf("unexpected surface.models merge override: %+v", mergedSpec.Surface.Models)
+	}
+	if mergedSpec.Surface.BusinessAICode == nil || mergedSpec.Surface.BusinessAICode.UserTier != "gcp-ge-plus-tier" || mergedSpec.Surface.BusinessAICode.ClientUserAgent == "" {
+		t.Fatalf("unexpected business_ai_code merge override: %+v", mergedSpec.Surface.BusinessAICode)
+	}
+}
+

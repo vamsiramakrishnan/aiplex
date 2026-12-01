@@ -120,6 +120,9 @@ func connectedHandlers(store resources.Store, sm *secrets.Manager, cfg *config.C
 		}
 	}
 	connected.PublicURL = cfg.PublicURL
+	connected.MaxControlBodyBytes = cfg.EffectiveMaxControlBodyBytes()
+	connected.MaxModelBodyBytes = cfg.EffectiveMaxModelBodyBytes()
+	connected.MaxAgentBodyBytes = cfg.EffectiveMaxAgentBodyBytes()
 	connected.WithEnabledModules(cfg.EnabledModules)
 	if e := connected.ConfigureDeploymentProviders(); e != nil {
 		return nil, nil, e
@@ -260,4 +263,19 @@ func nativeInvocation(r *http.Request) bool {
 		return true
 	}
 	return (strings.HasPrefix(r.URL.Path, "/api/v1/llm/native/") || strings.HasPrefix(r.URL.Path, "/api/v1/llm/gateway/")) || (strings.HasPrefix(r.URL.Path, "/api/v1/a2a/connections/") && strings.HasSuffix(r.URL.Path, "/invoke"))
+}
+
+func agentInvocation(r *http.Request) bool {
+	if r.Method != http.MethodPost {
+		return false
+	}
+	if strings.HasPrefix(r.URL.Path, "/api/v1/a2a/connections/") && strings.HasSuffix(r.URL.Path, "/invoke") {
+		id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/a2a/connections/"), "/invoke")
+		return id != "" && !strings.ContainsAny(id, "/%\\")
+	}
+	if strings.HasPrefix(r.URL.Path, "/ap/") && strings.HasSuffix(r.URL.Path, "/invoke") {
+		parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/ap/"), "/")
+		return len(parts) == 4 && parts[0] != "" && parts[1] == "agents" && parts[2] != "" && parts[3] == "invoke"
+	}
+	return false
 }

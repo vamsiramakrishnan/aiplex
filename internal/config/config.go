@@ -4,16 +4,70 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/netip"
+	"net/url"
 	"os"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
 
 	"github.com/sethvargo/go-envconfig"
+	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
+)
+
+const (
+	DefaultMaxControlBodyBytes int64         = 1 << 20
+	MaxAllowedControlBodyBytes int64         = 64 << 20
+	DefaultMaxModelBodyBytes   int64         = 8 << 20
+	MaxAllowedModelBodyBytes   int64         = modelapi.MaxMaxBodyBytes
+	DefaultMaxOTLPBodyBytes    int64         = 8 << 20
+	MaxAllowedOTLPBodyBytes    int64         = 64 << 20
+	DefaultMaxAgentBodyBytes   int64         = 8 << 20
+	MaxAllowedAgentBodyBytes   int64         = 256 << 20
+	DefaultProdRateLimitRPM    int           = 200
+	DefaultDevRateLimitRPM     int           = 1200
+	DefaultReadHeaderTimeout   time.Duration = 10 * time.Second
+	DefaultIdleTimeout         time.Duration = 90 * time.Second
+	DefaultMaxHeaderBytes      int           = 64 << 10
+	MaxAllowedHeaderBytes      int           = 16 << 20
+	DefaultUsageRetention      time.Duration = 90 * 24 * time.Hour
+)
+
+var (
+	configHostLabelRe = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
+	configPathSegRe   = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+	configHexLabelRe  = regexp.MustCompile(`^0[xX][0-9A-Fa-f]+$`)
+	configNAT64Prefix = netip.MustParsePrefix("64:ff9b::/96")
+	configBlockedCIDR = []netip.Prefix{
+		netip.MustParsePrefix("0.0.0.0/8"),
+		netip.MustParsePrefix("100.64.0.0/10"),
+		netip.MustParsePrefix("169.254.0.0/16"),
+		netip.MustParsePrefix("100.100.100.200/32"),
+		netip.MustParsePrefix("168.63.129.16/32"),
+		netip.MustParsePrefix("198.18.0.0/15"),
+		netip.MustParsePrefix("240.0.0.0/4"),
+		netip.MustParsePrefix("fd00:ec2::254/128"),
+		netip.MustParsePrefix("fd20:ce::254/128"),
+	}
 )
 
 // Config holds all AIPlex API configuration, populated from environment variables.
 type Config struct {
 	// Server
-	Port int    `env:"PORT,default=8080"`
-	Host string `env:"HOST,default=0.0.0.0"`
+	Port              int           `env:"PORT,default=8080"`
+	Host              string        `env:"HOST,default=0.0.0.0"`
+	ReadHeaderTimeout time.Duration `env:"AIPLEX_READ_HEADER_TIMEOUT,default=10s"`
+	IdleTimeout       time.Duration `env:"AIPLEX_IDLE_TIMEOUT,default=90s"`
+	MaxHeaderBytes    int           `env:"AIPLEX_MAX_HEADER_BYTES,default=65536"`
+
+	// Request body limits & caller rate limit
+	MaxControlBodyBytes     int64 `env:"AIPLEX_MAX_CONTROL_BODY_BYTES,default=1048576"`
+	MaxModelBodyBytes       int64 `env:"AIPLEX_MAX_MODEL_BODY_BYTES,default=8388608"`
+	MaxOTLPBodyBytes        int64 `env:"AIPLEX_OTLP_MAX_BODY_BYTES,default=8388608"`
+	MaxAgentBodyBytes       int64 `env:"AIPLEX_MAX_AGENT_BODY_BYTES,default=8388608"`
+	CallerRateLimitRPM      int   `env:"AIPLEX_CALLER_RATE_LIMIT_RPM,default=0"`
+	callerRateLimitDisabled bool
 
 	// Auth (Ory Hydra + Kratos)
 	HydraAdminURL   string `env:"HYDRA_ADMIN_URL,default=http://hydra-admin:4445"`
@@ -25,9 +79,19 @@ type Config struct {
 	GCPProject  string `env:"GCP_PROJECT,default="`
 	FirestoreDB string `env:"FIRESTORE_DATABASE,default=(default)"`
 
-	// Envoy AI Gateway
+	// Envoy AI Gateway & Kubernetes cluster conventions
 	GatewayNamespace string `env:"GATEWAY_NAMESPACE,default=aiplex-system"`
 	GatewayName      string `env:"GATEWAY_NAME,default=aiplex-gateway"`
+	ClusterDomain    string `env:"K8S_CLUSTER_DOMAIN,default=cluster.local"`
+	WorkloadPort     int    `env:"WORKLOAD_PORT,default=8080"`
+
+	// Catalog & MCP Registry
+	MCPRegistryURL      string `env:"AIPLEX_MCP_REGISTRY_URL,default="`
+	CatalogSeedDisabled bool   `env:"AIPLEX_DISABLE_DEFAULT_CATALOG_SEED,default=false"`
+	CatalogSeedFile     string `env:"AIPLEX_CATALOG_SEED_FILE,default="`
+
+	// Usage ledger retention
+	UsageRetention time.Duration `env:"AIPLEX_USAGE_RETENTION,default=2160h"`
 
 	// Module composition. An empty list starts the shared shell only.
 	RoleBindingsFile      string   `env:"AIPLEX_ROLE_BINDINGS_FILE,default="`
@@ -72,6 +136,205 @@ type Config struct {
 	TrustedProxyHops int `env:"TRUSTED_PROXY_HOPS,default=0"`
 }
 
+// EffectiveMaxControlBodyBytes returns the control-plane body limit, falling back to DefaultMaxControlBodyBytes.
+func (c *Config) EffectiveMaxControlBodyBytes() int64 {
+	if c != nil && c.MaxControlBodyBytes > 0 {
+		if c.MaxControlBodyBytes > MaxAllowedControlBodyBytes {
+			return MaxAllowedControlBodyBytes
+		}
+		return c.MaxControlBodyBytes
+	}
+	return DefaultMaxControlBodyBytes
+}
+
+// EffectiveMaxModelBodyBytes returns the model invocation body limit, falling back to DefaultMaxModelBodyBytes.
+func (c *Config) EffectiveMaxModelBodyBytes() int64 {
+	if c != nil && c.MaxModelBodyBytes > 0 {
+		if c.MaxModelBodyBytes > MaxAllowedModelBodyBytes {
+			return MaxAllowedModelBodyBytes
+		}
+		return c.MaxModelBodyBytes
+	}
+	return DefaultMaxModelBodyBytes
+}
+
+// EffectiveMaxOTLPBodyBytes returns the OTLP receiver wire body limit, falling back to DefaultMaxOTLPBodyBytes.
+func (c *Config) EffectiveMaxOTLPBodyBytes() int64 {
+	if c != nil && c.MaxOTLPBodyBytes > 0 {
+		if c.MaxOTLPBodyBytes > MaxAllowedOTLPBodyBytes {
+			return MaxAllowedOTLPBodyBytes
+		}
+		return c.MaxOTLPBodyBytes
+	}
+	return DefaultMaxOTLPBodyBytes
+}
+
+// EffectiveMaxAgentBodyBytes returns the agent invocation body limit, falling back to DefaultMaxAgentBodyBytes.
+func (c *Config) EffectiveMaxAgentBodyBytes() int64 {
+	if c != nil && c.MaxAgentBodyBytes > 0 {
+		if c.MaxAgentBodyBytes > MaxAllowedAgentBodyBytes {
+			return MaxAllowedAgentBodyBytes
+		}
+		return c.MaxAgentBodyBytes
+	}
+	return DefaultMaxAgentBodyBytes
+}
+
+// EffectiveCallerRateLimitRPM returns the in-process caller rate limit (0 when explicitly disabled in development mode).
+func (c *Config) EffectiveCallerRateLimitRPM() int {
+	if c == nil {
+		return DefaultProdRateLimitRPM
+	}
+	if c.DevelopmentMode && (c.callerRateLimitDisabled || c.CallerRateLimitRPM < 0) {
+		return 0
+	}
+	if c.CallerRateLimitRPM > 0 {
+		return c.CallerRateLimitRPM
+	}
+	if c.DevelopmentMode {
+		return DefaultDevRateLimitRPM
+	}
+	return DefaultProdRateLimitRPM
+}
+
+// EffectiveReadHeaderTimeout returns the HTTP ReadHeaderTimeout, falling back to DefaultReadHeaderTimeout.
+func (c *Config) EffectiveReadHeaderTimeout() time.Duration {
+	if c != nil && c.ReadHeaderTimeout > 0 {
+		return c.ReadHeaderTimeout
+	}
+	return DefaultReadHeaderTimeout
+}
+
+// EffectiveIdleTimeout returns the HTTP IdleTimeout, falling back to DefaultIdleTimeout.
+func (c *Config) EffectiveIdleTimeout() time.Duration {
+	if c != nil && c.IdleTimeout > 0 {
+		return c.IdleTimeout
+	}
+	return DefaultIdleTimeout
+}
+
+// EffectiveMaxHeaderBytes returns the HTTP MaxHeaderBytes, falling back to DefaultMaxHeaderBytes.
+func (c *Config) EffectiveMaxHeaderBytes() int {
+	if c != nil && c.MaxHeaderBytes > 0 {
+		if c.MaxHeaderBytes > MaxAllowedHeaderBytes {
+			return MaxAllowedHeaderBytes
+		}
+		return c.MaxHeaderBytes
+	}
+	return DefaultMaxHeaderBytes
+}
+
+// EffectiveUsageRetention returns the usage ledger retention window, falling back to DefaultUsageRetention.
+func (c *Config) EffectiveUsageRetention() time.Duration {
+	if c != nil && c.UsageRetention > 0 {
+		return c.UsageRetention
+	}
+	return DefaultUsageRetention
+}
+
+func configAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func validateConfigEndpointURL(envName, raw string, allowDevHTTP, allowPath bool) error {
+	if raw == "" || len(raw) > 2048 || strings.TrimSpace(raw) != raw || strings.ContainsAny(raw, " \t\r\n\\%?#") {
+		return fmt.Errorf("%s %q is not a valid URL", envName, raw)
+	}
+	if !strings.HasPrefix(raw, "https://") && !strings.HasPrefix(raw, "http://") {
+		return fmt.Errorf("%s %q requires canonical lowercase http(s):// scheme", envName, raw)
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.User != nil || u.Opaque != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(u.Host, "@") {
+		return fmt.Errorf("%s %q must not contain userinfo, query or fragment", envName, raw)
+	}
+	if strings.HasSuffix(u.Host, ":") {
+		return fmt.Errorf("%s %q has an empty port", envName, raw)
+	}
+	if port := u.Port(); port != "" {
+		n, perr := strconv.Atoi(port)
+		if perr != nil || n < 1 || n > 65535 || port[0] == '0' {
+			return fmt.Errorf("%s %q has an invalid port", envName, raw)
+		}
+	}
+	host := u.Hostname()
+	if host == "" || len(host) > 253 || strings.HasPrefix(host, ".") || strings.HasSuffix(host, ".") || strings.Contains(host, "..") {
+		return fmt.Errorf("%s %q has an invalid host", envName, raw)
+	}
+	lowerHost := strings.ToLower(host)
+	if lowerHost == "metadata.google.internal" || strings.HasSuffix(lowerHost, ".metadata.google.internal") ||
+		lowerHost == "metadata.goog" || strings.HasSuffix(lowerHost, ".metadata.goog") ||
+		strings.HasSuffix(lowerHost, ".localhost") {
+		return fmt.Errorf("%s %q uses a disallowed metadata or local-subdomain host", envName, raw)
+	}
+	isLiteralLoopback := lowerHost == "localhost"
+	if addr, aerr := netip.ParseAddr(host); aerr == nil {
+		if strings.HasPrefix(u.Host, "[") && !addr.Is6() {
+			return fmt.Errorf("%s %q brackets a non-IPv6 literal", envName, raw)
+		}
+		if host == "127.0.0.1" || host == "::1" {
+			isLiteralLoopback = true
+		}
+		check := addr.Unmap()
+		fromNAT64 := false
+		if check.Is6() && configNAT64Prefix.Contains(check) {
+			b := check.As16()
+			check = netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]})
+			fromNAT64 = true
+		}
+		if !check.IsValid() || check.IsUnspecified() || check.IsMulticast() || check.IsLinkLocalUnicast() || check.IsLinkLocalMulticast() || (fromNAT64 && check.IsLoopback()) {
+			return fmt.Errorf("%s %q uses a disallowed IP address", envName, raw)
+		}
+		for _, pfx := range configBlockedCIDR {
+			if pfx.Contains(check) {
+				return fmt.Errorf("%s %q uses a disallowed metadata or reserved IP address", envName, raw)
+			}
+		}
+	} else {
+		if strings.HasPrefix(u.Host, "[") || strings.Contains(host, ":") {
+			return fmt.Errorf("%s %q has a malformed IP literal", envName, raw)
+		}
+		labels := strings.Split(host, ".")
+		for _, label := range labels {
+			if !configHostLabelRe.MatchString(label) {
+				return fmt.Errorf("%s %q has an invalid DNS label", envName, raw)
+			}
+		}
+		last := labels[len(labels)-1]
+		if configAllDigits(last) || configHexLabelRe.MatchString(last) {
+			return fmt.Errorf("%s %q has a non-canonical numeric host", envName, raw)
+		}
+	}
+	if u.Scheme == "http" && !allowDevHTTP && !isLiteralLoopback {
+		return fmt.Errorf("%s %q requires https:// outside development mode and literal loopback", envName, raw)
+	}
+	if !allowPath {
+		if u.Path != "" {
+			return fmt.Errorf("%s %q must be a bare scheme://host[:port] origin without path or trailing slash", envName, raw)
+		}
+		return nil
+	}
+	if u.Path != "" && u.Path != "/" {
+		if !strings.HasPrefix(u.Path, "/") || strings.Contains(u.Path, "//") {
+			return fmt.Errorf("%s %q has an invalid URL path", envName, raw)
+		}
+		trimmed := strings.TrimSuffix(u.Path, "/")
+		for _, seg := range strings.Split(trimmed[1:], "/") {
+			if seg == "" || seg == "." || seg == ".." || strings.Contains(seg, "..") || !configPathSegRe.MatchString(seg) {
+				return fmt.Errorf("%s %q has an invalid URL path segment", envName, raw)
+			}
+		}
+	}
+	return nil
+}
+
 // Load reads Config from the environment.
 func Load(ctx context.Context) (*Config, error) {
 	var cfg Config
@@ -88,6 +351,88 @@ func Load(ctx context.Context) (*Config, error) {
 		if ip == nil || !ip.IsLoopback() {
 			return nil, fmt.Errorf("AIPLEX_DEV_MODE requires a loopback HOST (127.0.0.1, ::1 or localhost), got %q: development mode is never served on a network interface", cfg.Host)
 		}
+	}
+	if cfg.Port < 1 || cfg.Port > 65535 {
+		return nil, fmt.Errorf("PORT must be between 1 and 65535, got %d", cfg.Port)
+	}
+	if cfg.WorkloadPort < 1 || cfg.WorkloadPort > 65535 {
+		return nil, fmt.Errorf("WORKLOAD_PORT must be between 1 and 65535, got %d", cfg.WorkloadPort)
+	}
+	if cfg.TrustedProxyHops < 0 || cfg.TrustedProxyHops > 16 {
+		return nil, fmt.Errorf("TRUSTED_PROXY_HOPS must be between 0 and 16, got %d", cfg.TrustedProxyHops)
+	}
+	if cfg.LogLevel != "" {
+		switch strings.ToLower(cfg.LogLevel) {
+		case "trace", "debug", "info", "warn", "warning", "error", "fatal", "panic", "disabled":
+		default:
+			return nil, fmt.Errorf("LOG_LEVEL %q must be one of trace, debug, info, warn, warning, error, fatal, panic, disabled", cfg.LogLevel)
+		}
+	}
+	for i, raw := range cfg.AllowedOrigins {
+		o := strings.TrimSpace(raw)
+		if o == "" || strings.EqualFold(o, "null") {
+			return nil, fmt.Errorf("CONSOLE_ORIGINS entry %q is invalid", raw)
+		}
+		if o == "*" {
+			if !cfg.DevelopmentMode {
+				return nil, fmt.Errorf("CONSOLE_ORIGINS wildcard \"*\" is not allowed outside development mode")
+			}
+			cfg.AllowedOrigins[i] = "*"
+			continue
+		}
+		if err := validateConfigEndpointURL("CONSOLE_ORIGINS", o, cfg.DevelopmentMode, false); err != nil {
+			return nil, err
+		}
+		cfg.AllowedOrigins[i] = o
+	}
+	if cfg.PublicURL != "" {
+		if err := validateConfigEndpointURL("AIPLEX_PUBLIC_URL", cfg.PublicURL, cfg.DevelopmentMode, true); err != nil {
+			return nil, err
+		}
+		if u, err := url.Parse(cfg.PublicURL); err != nil || (u.Path != "" && u.Path != "/") {
+			return nil, fmt.Errorf("AIPLEX_PUBLIC_URL %q must not include a path", cfg.PublicURL)
+		}
+	}
+	if cfg.MCPRegistryURL != "" {
+		if err := validateConfigEndpointURL("AIPLEX_MCP_REGISTRY_URL", cfg.MCPRegistryURL, cfg.DevelopmentMode, true); err != nil {
+			return nil, err
+		}
+	}
+	if cfg.MaxControlBodyBytes <= 0 || cfg.MaxControlBodyBytes > MaxAllowedControlBodyBytes {
+		return nil, fmt.Errorf("AIPLEX_MAX_CONTROL_BODY_BYTES must be between 1 and %d", MaxAllowedControlBodyBytes)
+	}
+	if cfg.MaxModelBodyBytes <= 0 || cfg.MaxModelBodyBytes > MaxAllowedModelBodyBytes {
+		return nil, fmt.Errorf("AIPLEX_MAX_MODEL_BODY_BYTES must be between 1 and %d", MaxAllowedModelBodyBytes)
+	}
+	if cfg.MaxOTLPBodyBytes < 1024 || cfg.MaxOTLPBodyBytes > MaxAllowedOTLPBodyBytes {
+		return nil, fmt.Errorf("AIPLEX_OTLP_MAX_BODY_BYTES must be between 1024 and %d", MaxAllowedOTLPBodyBytes)
+	}
+	if cfg.MaxAgentBodyBytes <= 0 || cfg.MaxAgentBodyBytes > MaxAllowedAgentBodyBytes {
+		return nil, fmt.Errorf("AIPLEX_MAX_AGENT_BODY_BYTES must be between 1 and %d", MaxAllowedAgentBodyBytes)
+	}
+	if cfg.ReadHeaderTimeout <= 0 {
+		return nil, fmt.Errorf("AIPLEX_READ_HEADER_TIMEOUT must be positive")
+	}
+	if cfg.IdleTimeout <= 0 {
+		return nil, fmt.Errorf("AIPLEX_IDLE_TIMEOUT must be positive")
+	}
+	if cfg.MaxHeaderBytes <= 0 || cfg.MaxHeaderBytes > MaxAllowedHeaderBytes {
+		return nil, fmt.Errorf("AIPLEX_MAX_HEADER_BYTES must be between 1 and %d", MaxAllowedHeaderBytes)
+	}
+	if cfg.UsageRetention <= 0 {
+		return nil, fmt.Errorf("AIPLEX_USAGE_RETENTION must be positive")
+	}
+	if _, set := os.LookupEnv("AIPLEX_CALLER_RATE_LIMIT_RPM"); !set {
+		if cfg.DevelopmentMode {
+			cfg.CallerRateLimitRPM = DefaultDevRateLimitRPM
+		} else {
+			cfg.CallerRateLimitRPM = DefaultProdRateLimitRPM
+		}
+	} else if cfg.CallerRateLimitRPM <= 0 {
+		if !cfg.DevelopmentMode {
+			return nil, fmt.Errorf("AIPLEX_CALLER_RATE_LIMIT_RPM must be positive outside development mode")
+		}
+		cfg.callerRateLimitDisabled = true
 	}
 	return &cfg, nil
 }

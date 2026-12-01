@@ -479,3 +479,85 @@ func TestSpecValidation(t *testing.T) {
 		t.Fatalf("okta normalized = %+v %v", s, err)
 	}
 }
+
+func TestSpecLoginAndAPIEndpointsForSovereignCloudsAndPSC(t *testing.T) {
+	// Normalize accepts sovereign HTTPS origins on entra-graph and PSC origins on google-cloud-identity.
+	entraGov, err := (Spec{
+		Kind:          KindEntraGraph,
+		LoginEndpoint: "https://LOGIN.MICROSOFTONLINE.US/",
+		APIEndpoint:   "https://GRAPH.MICROSOFT.US:8443",
+		Credential:    Credential{ClientID: entraClient, ClientSecretRef: "graph-reader"},
+	}).Normalize()
+	if err != nil {
+		t.Fatalf("Entra Gov Normalize: %v", err)
+	}
+	if entraGov.LoginEndpoint != "https://login.microsoftonline.us" || entraGov.APIEndpoint != "https://graph.microsoft.us:8443" {
+		t.Fatalf("normalized Entra Gov endpoints: login=%q api=%q", entraGov.LoginEndpoint, entraGov.APIEndpoint)
+	}
+
+	googlePSC, err := (Spec{
+		Kind:        KindGoogleCloudIdentity,
+		APIEndpoint: "https://cloudidentity-psc.p.googleapis.com",
+		Credential:  Credential{IdentityRef: "adc-corp"},
+	}).Normalize()
+	if err != nil || googlePSC.APIEndpoint != "https://cloudidentity-psc.p.googleapis.com" {
+		t.Fatalf("Google PSC Normalize: %+v %v", googlePSC, err)
+	}
+
+	// Reject login_endpoint on google-cloud-identity / okta, and malformed/non-HTTPS non-loopback origins.
+	for _, bad := range []Spec{
+		{Kind: KindGoogleCloudIdentity, LoginEndpoint: "https://accounts.google.com", Credential: Credential{IdentityRef: "adc"}},
+		{Kind: KindOkta, APIEndpoint: "https://acme.okta.com", OrgURL: "https://acme.okta.com", Credential: Credential{APITokenRef: "tok"}},
+		{Kind: KindEntraGraph, LoginEndpoint: "http://login.microsoftonline.us", Credential: Credential{ClientID: entraClient, ClientSecretRef: "s"}},
+		{Kind: KindEntraGraph, APIEndpoint: "https://graph.microsoft.us/v1.0", Credential: Credential{ClientID: entraClient, ClientSecretRef: "s"}},
+		{Kind: KindEntraGraph, APIEndpoint: "https://graph.microsoft.us.", Credential: Credential{ClientID: entraClient, ClientSecretRef: "s"}},
+	} {
+		if _, err := bad.Normalize(); err == nil {
+			t.Fatalf("expected invalid Spec %+v to fail Normalize", bad)
+		}
+	}
+
+	// End-to-end: Spec.LoginEndpoint and Spec.APIEndpoint drive token authority, Graph scope, and Graph API origin without Deps.Endpoints overrides.
+	var gotScope string
+	server, _ := entraServer(t, func(w http.ResponseWriter, r *http.Request, base string) {
+		fmt.Fprintf(w, `{"value":[{"@odata.type":"#microsoft.graph.group","id":"%s"}]}`, groupA)
+	})
+	loginSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		form, _ := url.ParseQuery(string(body))
+		gotScope = form.Get("scope")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"token_type":"Bearer","expires_in":3599,"access_token":"graph-access-token"}`)
+	}))
+	defer loginSrv.Close()
+
+	// Build shared TLS client trusting both httptest servers.
+	pool := server.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs.Clone()
+	pool.AddCert(loginSrv.Certificate())
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.TLSClientConfig = server.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+	tr.TLSClientConfig.RootCAs = pool
+	client := &http.Client{Transport: tr}
+
+	auth, err := New(Spec{
+		Kind:          KindEntraGraph,
+		LoginEndpoint: loginSrv.URL,
+		APIEndpoint:   server.URL,
+		Credential:    Credential{ClientID: entraClient, ClientSecretRef: "graph-reader"},
+	}, target(), Deps{
+		HTTP:    client,
+		Secrets: secrets{"graph-reader": clientSecr},
+		Clock:   clock,
+		MaxAge:  2 * time.Minute,
+	})
+	if err != nil {
+		t.Fatalf("New Entra custom endpoints: %v", err)
+	}
+	snap, err := auth.Resolve(context.Background(), query(userOID), fixedNow)
+	if err != nil || len(snap.Groups) != 1 || snap.Groups[0].ID != groupA {
+		t.Fatalf("Resolve custom endpoints: snap=%+v err=%v", snap, err)
+	}
+	if gotScope != strings.ToLower(server.URL)+"/.default" {
+		t.Fatalf("got OAuth scope %q, want %s/.default", gotScope, strings.ToLower(server.URL))
+	}
+}

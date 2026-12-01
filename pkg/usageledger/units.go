@@ -222,6 +222,13 @@ func isHeldTokenCounter(name string) bool {
 }
 
 func (u *UnitUsage) validate() error {
+	return u.validateWith(MaxRecordTokens)
+}
+
+func (u *UnitUsage) validateWith(maxTokens int64) error {
+	if maxTokens <= 0 {
+		maxTokens = MaxRecordTokens
+	}
 	for _, name := range heldCounters() {
 		v := *u.field(name)
 		if v == nil {
@@ -230,8 +237,8 @@ func (u *UnitUsage) validate() error {
 		if *v < 0 {
 			return invalid("usage counter %s is negative", name)
 		}
-		if isHeldTokenCounter(name) && *v > MaxRecordTokens {
-			return invalid("usage counter %s exceeds max record tokens (%d)", name, MaxRecordTokens)
+		if isHeldTokenCounter(name) && *v > maxTokens {
+			return invalid("usage counter %s exceeds max record tokens (%d)", name, maxTokens)
 		}
 	}
 	return nil

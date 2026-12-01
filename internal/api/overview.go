@@ -37,6 +37,8 @@ type OverviewHandler struct {
 	AgentBindings *agentfederation.Store
 	// Now is the clock; nil uses time.Now.
 	Now func() time.Time
+	// Retention bounds the maximum overview lookback window; <= 0 uses usageledger.DefaultRetention.
+	Retention time.Duration
 	// usageWithheld is set on the per-request copy served to non-admins.
 	usageWithheld bool
 }
@@ -158,19 +160,41 @@ const (
 	overviewMaxAccess     = 500
 )
 
+func (h *OverviewHandler) retention() time.Duration {
+	if h != nil && h.Retention > 0 {
+		return h.Retention
+	}
+	return overviewMaxWindow
+}
+
+func (h *OverviewHandler) parseSince(raw string) (time.Time, error) {
+	return parseOverviewSinceWithWindow(raw, h.now(), h.retention())
+}
+
 // parseOverviewSince accepts an RFC3339 timestamp or a duration such as 30m,
 // 24h or 7d, measured back from now.
 func parseOverviewSince(raw string, now time.Time) (time.Time, error) {
+	return parseOverviewSinceWithWindow(raw, now, overviewMaxWindow)
+}
+
+func parseOverviewSinceWithWindow(raw string, now time.Time, maxWindow time.Duration) (time.Time, error) {
+	if maxWindow <= 0 {
+		maxWindow = overviewMaxWindow
+	}
+	defWindow := overviewDefaultWindow
+	if defWindow > maxWindow {
+		defWindow = maxWindow
+	}
 	if raw == "" {
-		return now.Add(-overviewDefaultWindow), nil
+		return now.Add(-defWindow), nil
 	}
 	if t, err := time.Parse(time.RFC3339Nano, raw); err == nil {
 		t = t.UTC()
 		if t.After(now) {
 			return time.Time{}, fmt.Errorf("since must not be in the future")
 		}
-		if now.Sub(t) > overviewMaxWindow {
-			return time.Time{}, fmt.Errorf("since is beyond the %d day ledger retention", int(overviewMaxWindow.Hours()/24))
+		if now.Sub(t) > maxWindow {
+			return time.Time{}, fmt.Errorf("since is beyond the %d day ledger retention", int(maxWindow.Hours()/24))
 		}
 		return t, nil
 	}
@@ -188,8 +212,8 @@ func parseOverviewSince(raw string, now time.Time) (time.Time, error) {
 			return time.Time{}, fmt.Errorf("since must be an RFC3339 timestamp or a duration like 24h or 7d")
 		}
 	}
-	if d > overviewMaxWindow {
-		return time.Time{}, fmt.Errorf("since is beyond the %d day ledger retention", int(overviewMaxWindow.Hours()/24))
+	if d > maxWindow {
+		return time.Time{}, fmt.Errorf("since is beyond the %d day ledger retention", int(maxWindow.Hours()/24))
 	}
 	return now.Add(-d), nil
 }

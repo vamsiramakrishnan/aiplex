@@ -346,7 +346,11 @@ func (h *QuotaHost) resolveBudgets(ctx context.Context, tenantID string, tenant 
 		out.Draws = append(out.Draws, draws...)
 		out.Matches = append(out.Matches, m)
 	}
-	if len(out.Draws) > 64 {
+	maxDraws := quotaplex.MaxDrawsPerDemand
+	if h.MaxBudgetDraws > 0 {
+		maxDraws = h.MaxBudgetDraws
+	}
+	if len(out.Draws) > maxDraws {
 		return out, quotaStatus(403, "QUOTA_BUDGET_TOO_MANY", "the caller belongs to too many budget windows")
 	}
 	sort.Slice(out.Draws, func(i, j int) bool {

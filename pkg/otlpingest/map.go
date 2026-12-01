@@ -61,24 +61,123 @@ type LogsResult struct {
 	Forward *collogs.ExportLogsServiceRequest
 }
 
-// Limits of the retention window an event timestamp may fall in.
+// Default limits of the retention and latency windows when MapOptions fields are unset.
 const (
-	maxFuture = 10 * time.Minute
+	DefaultMaxFuture  = 10 * time.Minute
+	DefaultMaxLatency = 7 * 24 * time.Hour
+
+	maxFuture = DefaultMaxFuture
 	maxErrors = 5
 )
+
+// EventSpec configures declarative OTLP log event mapping for custom or
+// versioned harness events without recompiling.
+type EventSpec struct {
+	// Harness names the harness recorded on mapped usageledger.Records.
+	// When empty, it defaults to the prefix before "." in the mapping key,
+	// service.name, or "custom".
+	Harness string `json:"harness,omitempty"`
+	// Event overrides the normalized event suffix recorded in Operation and
+	// ReportedAttributes["event"].
+	Event string `json:"event,omitempty"`
+	// Status sets the default ledger status ("ok", "error", "denied", "unknown";
+	// defaults to "ok").
+	Status string `json:"status,omitempty"`
+	// ErrorClass sets the default error_class when Status is "error".
+	ErrorClass string `json:"error_class,omitempty"`
+	// Ignore marks a recognized non-usage event (such as a prompt/request log)
+	// so it is counted in UnmappedByHarness rather than mapped to a Record.
+	Ignore bool `json:"ignore,omitempty"`
+	// DropFromForward prevents ignored events matching this spec from being
+	// forwarded to an external OTLP collector.
+	DropFromForward bool `json:"drop_from_forward,omitempty"`
+
+	ModelKeys           []string          `json:"model_keys,omitempty"`
+	SessionKeys         []string          `json:"session_keys,omitempty"`
+	SequenceKeys        []string          `json:"sequence_keys,omitempty"`
+	PromptIDKeys        []string          `json:"prompt_id_keys,omitempty"`
+	RequestIDKeys       []string          `json:"request_id_keys,omitempty"`
+	ClientRequestIDKeys []string          `json:"client_request_id_keys,omitempty"`
+	DurationMSKeys      []string          `json:"duration_ms_keys,omitempty"`
+	StatusCodeKeys      []string          `json:"status_code_keys,omitempty"`
+	InputTokenKeys      []string          `json:"input_token_keys,omitempty"`
+	OutputTokenKeys     []string          `json:"output_token_keys,omitempty"`
+	CacheReadTokenKeys  []string          `json:"cache_read_token_keys,omitempty"`
+	CacheWriteTokenKeys []string          `json:"cache_write_token_keys,omitempty"`
+	ReasoningTokenKeys  []string          `json:"reasoning_token_keys,omitempty"`
+	TotalTokenKeys      []string          `json:"total_token_keys,omitempty"`
+	CostUSDMicrosKeys   []string          `json:"cost_usd_micros_keys,omitempty"`
+	CostUSDKeys         []string          `json:"cost_usd_keys,omitempty"`
+	ExtraAttributes     map[string]string `json:"extra_attributes,omitempty"`
+}
+
+// MapOptions configures retention, clock-skew / latency bounds, token counter
+// bounds, and custom event mappings for MapLogsWithOptions.
+type MapOptions struct {
+	// Retention bounds how old an event timestamp may be relative to now.
+	// Zero or negative uses usageledger.DefaultRetention.
+	Retention time.Duration `json:"retention,omitempty"`
+	// MaxFuture bounds how far ahead of now an event timestamp may be.
+	// Zero or negative uses DefaultMaxFuture.
+	MaxFuture time.Duration `json:"max_future,omitempty"`
+	// MaxLatency bounds the maximum accepted duration_ms on a mapped event.
+	// Zero or negative uses DefaultMaxLatency.
+	MaxLatency time.Duration `json:"max_latency,omitempty"`
+	// MaxTokens bounds any single-record token counter.
+	// Zero or negative uses usageledger.MaxRecordTokens.
+	MaxTokens int64 `json:"max_tokens,omitempty"`
+	// ExtraEventMappings maps raw or "<harness>.<event>" event names to
+	// declarative EventSpec definitions evaluated before built-in harness mappings.
+	ExtraEventMappings map[string]EventSpec `json:"extra_event_mappings,omitempty"`
+}
+
+func (o MapOptions) effectiveRetention() time.Duration {
+	if o.Retention > 0 {
+		return o.Retention
+	}
+	return usageledger.DefaultRetention
+}
+
+func (o MapOptions) effectiveMaxFuture() time.Duration {
+	if o.MaxFuture > 0 {
+		return o.MaxFuture
+	}
+	return DefaultMaxFuture
+}
+
+func (o MapOptions) effectiveMaxLatency() time.Duration {
+	if o.MaxLatency > 0 {
+		return o.MaxLatency
+	}
+	return DefaultMaxLatency
+}
+
+func (o MapOptions) effectiveMaxTokens() int64 {
+	if o.MaxTokens > 0 {
+		return o.MaxTokens
+	}
+	return usageledger.MaxRecordTokens
+}
 
 // MapLogs maps the log records of an export. now and retention bound event
 // timestamps (a record from the future or older than the ledger keeps is
 // rejected).
 func MapLogs(req *collogs.ExportLogsServiceRequest, sender Sender, now time.Time, retention time.Duration) LogsResult {
+	return MapLogsWithOptions(req, sender, now, MapOptions{Retention: retention})
+}
+
+// MapLogsWithOptions maps the log records of an export using configurable
+// bounds and optional declarative event mappings.
+func MapLogsWithOptions(req *collogs.ExportLogsServiceRequest, sender Sender, now time.Time, opts MapOptions) LogsResult {
 	res := LogsResult{UnmappedByHarness: map[string]int64{}}
-	if retention <= 0 {
-		retention = usageledger.DefaultRetention
-	}
+	retention := opts.effectiveRetention()
+	futureBound := opts.effectiveMaxFuture()
+	maxLatency := opts.effectiveMaxLatency()
+	maxTokens := opts.effectiveMaxTokens()
 	for _, rl := range req.GetResourceLogs() {
 		resAttrs := rl.GetResource().GetAttributes()
 		resDup := hasDuplicateKVs(resAttrs)
-		resource := attrSet{resource: toMap(resAttrs)}
+		resource := attrSet{resource: toMap(resAttrs), maxTokens: maxTokens}
 		var forwardScopes []*logspb.ScopeLogs
 		for _, sl := range rl.GetScopeLogs() {
 			scopeDup := hasDuplicateKVs(sl.GetScope().GetAttributes())
@@ -98,14 +197,46 @@ func MapLogs(req *collogs.ExportLogsServiceRequest, sender Sender, now time.Time
 					}
 					continue
 				}
-				attrs := attrSet{resource: resource.resource, record: toMap(lr.GetAttributes()), body: lr.GetBody().GetKvlistValue()}
+				attrs := attrSet{resource: resource.resource, record: toMap(lr.GetAttributes()), body: lr.GetBody().GetKvlistValue(), maxTokens: maxTokens}
+				if spec, customHarness, customEventName, matched := matchExtraEvent(lr, attrs, opts.ExtraEventMappings); matched {
+					if spec.Ignore {
+						res.Unmapped++
+						label := customHarness
+						if label == "" {
+							label = HarnessUnknown
+						}
+						res.UnmappedByHarness[label]++
+						if !spec.DropFromForward && !isBusinessAICodeLog(customEventName, attrs) {
+							forwardRecords = append(forwardRecords, lr)
+						}
+						continue
+					}
+					ev, reason := customEvent(customEventName, spec, attrs)
+					rec, finalReason := finalizeMappedEvent(customHarness, customEventName, ev, reason, lr, attrs, sender, now, retention, futureBound, maxLatency, maxTokens)
+					switch {
+					case rec != nil:
+						res.Records = append(res.Records, *rec)
+					case finalReason != "":
+						res.Rejected++
+						if len(res.Errors) < maxErrors {
+							res.Errors = append(res.Errors, finalReason)
+						}
+					default:
+						res.Unmapped++
+						res.UnmappedByHarness[customHarness]++
+						if !isBusinessAICodeLog(customEventName, attrs) {
+							forwardRecords = append(forwardRecords, lr)
+						}
+					}
+					continue
+				}
 				harness, event := classify(lr, attrs)
 				var (
 					rec    *usageledger.Record
 					reason string
 				)
 				if harness != "" {
-					rec, reason = mapEvent(harness, event, lr, attrs, sender, now, retention)
+					rec, reason = mapEventWithBounds(harness, event, lr, attrs, sender, now, retention, futureBound, maxLatency, maxTokens)
 				}
 				switch {
 				case rec != nil:
@@ -149,6 +280,14 @@ const maxAttrDepth = 8
 type attrSet struct {
 	record, resource map[string]*commonpb.AnyValue
 	body             *commonpb.KeyValueList
+	maxTokens        int64
+}
+
+func (a attrSet) effectiveMaxTokens() int64 {
+	if a.maxTokens > 0 {
+		return a.maxTokens
+	}
+	return usageledger.MaxRecordTokens
 }
 
 func hasDuplicateKVs(kvs []*commonpb.KeyValue) bool {
@@ -411,12 +550,13 @@ func (a attrSet) integer(keys ...string) (int64, bool) {
 // overflowing or > MaxRecordTokens value returns (nil, false) so MapLogs fails
 // closed and rejects the record.
 func (a attrSet) tokenCounter(keys ...string) (*int64, bool) {
+	maxTokens := a.effectiveMaxTokens()
 	var found *int64
 	check := func(v *commonpb.AnyValue, sameKeyVal **int64) bool {
 		if isEmptyValue(v) {
 			return true
 		}
-		n, ok := parseTokenCount(v)
+		n, ok := parseTokenCount(v, maxTokens)
 		if !ok {
 			return false
 		}
@@ -458,16 +598,19 @@ func (a attrSet) tokenCounter(keys ...string) (*int64, bool) {
 	return found, true
 }
 
-func parseTokenCount(v *commonpb.AnyValue) (int64, bool) {
+func parseTokenCount(v *commonpb.AnyValue, maxTokens int64) (int64, bool) {
+	if maxTokens <= 0 {
+		maxTokens = usageledger.MaxRecordTokens
+	}
 	switch x := v.GetValue().(type) {
 	case *commonpb.AnyValue_IntValue:
-		if x.IntValue < 0 || x.IntValue > usageledger.MaxRecordTokens {
+		if x.IntValue < 0 || x.IntValue > maxTokens {
 			return 0, false
 		}
 		return x.IntValue, true
 	case *commonpb.AnyValue_DoubleValue:
 		f := x.DoubleValue
-		if math.IsNaN(f) || math.IsInf(f, 0) || f != math.Trunc(f) || f < 0 || f > float64(usageledger.MaxRecordTokens) {
+		if math.IsNaN(f) || math.IsInf(f, 0) || f != math.Trunc(f) || f < 0 || f > float64(maxTokens) {
 			return 0, false
 		}
 		return int64(f), true
@@ -482,7 +625,7 @@ func parseTokenCount(v *commonpb.AnyValue) (int64, bool) {
 			}
 		}
 		n, err := strconv.ParseInt(s, 10, 64)
-		if err != nil || n < 0 || n > usageledger.MaxRecordTokens {
+		if err != nil || n < 0 || n > maxTokens {
 			return 0, false
 		}
 		return n, true
@@ -566,17 +709,72 @@ const (
 	businessAICodeRequestType  = "type.googleapis.com/google.cloud.businessaicode.logging.v1.InferenceRequestLog"
 )
 
+func validUniverseDomain(domain string) bool {
+	if len(domain) == 0 || len(domain) > 253 {
+		return false
+	}
+	labels := strings.Split(domain, ".")
+	if len(labels) < 2 {
+		return false
+	}
+	for _, label := range labels {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') {
+				return false
+			}
+		}
+	}
+	// Top-level label must contain at least one ASCII letter.
+	tld := labels[len(labels)-1]
+	hasAlpha := false
+	for i := 0; i < len(tld); i++ {
+		if tld[i] >= 'a' && tld[i] <= 'z' {
+			hasAlpha = true
+			break
+		}
+	}
+	return hasAlpha
+}
+
 func classifyBusinessAICodeLogName(raw string) string {
 	logName := strings.ToLower(strings.TrimSpace(raw))
+	var (
+		head string
+		kind string
+	)
 	switch {
-	case strings.HasSuffix(logName, "businessaicode.googleapis.com/inference_response"),
-		strings.HasSuffix(logName, "businessaicode.googleapis.com%2finference_response"):
-		return "businessaicode.inference_response"
-	case strings.HasSuffix(logName, "businessaicode.googleapis.com/inference_request"),
-		strings.HasSuffix(logName, "businessaicode.googleapis.com%2finference_request"):
-		return "businessaicode.inference_request"
+	case strings.HasSuffix(logName, "/inference_response"):
+		head = strings.TrimSuffix(logName, "/inference_response")
+		kind = "businessaicode.inference_response"
+	case strings.HasSuffix(logName, "%2finference_response"):
+		head = strings.TrimSuffix(logName, "%2finference_response")
+		kind = "businessaicode.inference_response"
+	case strings.HasSuffix(logName, "/inference_request"):
+		head = strings.TrimSuffix(logName, "/inference_request")
+		kind = "businessaicode.inference_request"
+	case strings.HasSuffix(logName, "%2finference_request"):
+		head = strings.TrimSuffix(logName, "%2finference_request")
+		kind = "businessaicode.inference_request"
+	default:
+		return ""
 	}
-	return ""
+	normalized := strings.ReplaceAll(head, "%2f", "/")
+	serviceHost := normalized
+	if i := strings.LastIndexByte(normalized, '/'); i >= 0 {
+		serviceHost = normalized[i+1:]
+	}
+	if !strings.HasPrefix(serviceHost, "businessaicode.") {
+		return ""
+	}
+	universe := strings.TrimPrefix(serviceHost, "businessaicode.")
+	if !validUniverseDomain(universe) {
+		return ""
+	}
+	return kind
 }
 
 func classifyBusinessAICodeEventName(name string) string {
@@ -586,6 +784,11 @@ func classifyBusinessAICodeEventName(name string) string {
 	}
 	if m := classifyBusinessAICodeLogName(trimmed); m != "" {
 		return m
+	}
+	if strings.HasPrefix(trimmed, "antigravity.") {
+		if m := classifyBusinessAICodeLogName(strings.TrimPrefix(trimmed, "antigravity.")); m != "" {
+			return m
+		}
 	}
 	for _, prefix := range []string{"antigravity.businessaicode.", "businessaicode."} {
 		if strings.HasPrefix(trimmed, prefix) {
@@ -641,6 +844,69 @@ func isBusinessAICodeLog(event string, attrs attrSet) bool {
 		return true
 	}
 	return classifyBusinessAICodeLogName(attrs.recordStr("gcp.log_name", "log.name", "logName")) != ""
+}
+
+func rawEventName(lr *logspb.LogRecord, attrs attrSet) string {
+	explicitName := strings.TrimSpace(lr.GetEventName())
+	if explicitName == "" {
+		explicitName = strings.TrimSpace(attrs.recordStr("event.name"))
+	}
+	if explicitName != "" {
+		return explicitName
+	}
+	if s, ok := lr.GetBody().GetValue().(*commonpb.AnyValue_StringValue); ok && len(s.StringValue) <= 128 && !strings.ContainsAny(s.StringValue, " \n") {
+		return s.StringValue
+	}
+	return ""
+}
+
+func matchExtraEvent(lr *logspb.LogRecord, attrs attrSet, mappings map[string]EventSpec) (EventSpec, string, string, bool) {
+	if len(mappings) == 0 {
+		return EventSpec{}, "", "", false
+	}
+	rawName := rawEventName(lr, attrs)
+	svc := strings.TrimSpace(attrs.str("service.name"))
+	var candidates []string
+	if rawName != "" {
+		candidates = append(candidates, rawName)
+		if svc != "" && !strings.HasPrefix(rawName, svc+".") {
+			candidates = append(candidates, svc+"."+rawName)
+		}
+	}
+	if h, ev := classify(lr, attrs); h != "" && ev != "" {
+		candidates = append(candidates, h+"."+ev)
+	}
+	for _, key := range candidates {
+		spec, ok := mappings[key]
+		if !ok {
+			continue
+		}
+		harness := strings.TrimSpace(spec.Harness)
+		prefix, suffix, hasDot := strings.Cut(key, ".")
+		if harness == "" {
+			switch {
+			case hasDot && prefix != "":
+				harness = prefix
+			case svc != "":
+				harness = svc
+			default:
+				harness = "custom"
+			}
+		}
+		eventName := strings.TrimSpace(spec.Event)
+		if eventName == "" {
+			switch {
+			case strings.HasPrefix(key, harness+"."):
+				eventName = strings.TrimPrefix(key, harness+".")
+			case hasDot && suffix != "":
+				eventName = suffix
+			default:
+				eventName = key
+			}
+		}
+		return spec, harness, eventName, true
+	}
+	return EventSpec{}, "", "", false
 }
 
 // classify names the harness and the event (without the harness prefix).
@@ -707,6 +973,10 @@ type event struct {
 // event that is recognized but carries no usage or is unknown (unmapped), and
 // (nil,reason) for a usage-bearing event that cannot be used.
 func mapEvent(harness, name string, lr *logspb.LogRecord, attrs attrSet, sender Sender, now time.Time, retention time.Duration) (*usageledger.Record, string) {
+	return mapEventWithBounds(harness, name, lr, attrs, sender, now, retention, DefaultMaxFuture, DefaultMaxLatency, attrs.effectiveMaxTokens())
+}
+
+func mapEventWithBounds(harness, name string, lr *logspb.LogRecord, attrs attrSet, sender Sender, now time.Time, retention, futureBound, maxLatency time.Duration, maxTokens int64) (*usageledger.Record, string) {
 	var ev *event
 	var reason string
 	switch harness {
@@ -719,6 +989,10 @@ func mapEvent(harness, name string, lr *logspb.LogRecord, attrs attrSet, sender 
 	case HarnessAntigravity:
 		ev, reason = antigravityEvent(name, attrs)
 	}
+	return finalizeMappedEvent(harness, name, ev, reason, lr, attrs, sender, now, retention, futureBound, maxLatency, maxTokens)
+}
+
+func finalizeMappedEvent(harness, name string, ev *event, reason string, lr *logspb.LogRecord, attrs attrSet, sender Sender, now time.Time, retention, futureBound, maxLatency time.Duration, maxTokens int64) (*usageledger.Record, string) {
 	if reason != "" {
 		return nil, harness + " " + name + ": " + reason
 	}
@@ -729,7 +1003,17 @@ func mapEvent(harness, name string, lr *logspb.LogRecord, attrs attrSet, sender 
 	if !ok {
 		return nil, harness + " " + name + ": no usable timestamp"
 	}
-	if at.After(now.Add(maxFuture)) || at.Before(now.Add(-retention)) {
+	if futureBound <= 0 {
+		futureBound = DefaultMaxFuture
+	}
+	if retention <= 0 {
+		retention = usageledger.DefaultRetention
+	}
+	if maxLatency <= 0 {
+		maxLatency = DefaultMaxLatency
+	}
+	maxLatencyMS := int64(maxLatency / time.Millisecond)
+	if at.After(now.Add(futureBound)) || at.Before(now.Add(-retention)) {
 		return nil, harness + " " + name + ": timestamp outside the ledger's window"
 	}
 	ev.model = strings.TrimSpace(ev.model)
@@ -754,14 +1038,14 @@ func mapEvent(harness, name string, lr *logspb.LogRecord, attrs attrSet, sender 
 	if rec.Cost.Basis == "" {
 		rec.Cost = usageledger.UnknownCost()
 	}
-	if ev.latencyMS != nil && *ev.latencyMS >= 0 && *ev.latencyMS <= int64(7*24*time.Hour/time.Millisecond) {
+	if ev.latencyMS != nil && *ev.latencyMS >= 0 && *ev.latencyMS <= maxLatencyMS {
 		rec.LatencyMS = *ev.latencyMS
 		rec.StartedAt = at.UTC().Add(-time.Duration(*ev.latencyMS) * time.Millisecond)
 	}
 	rec.TraceID, rec.SpanID = recordIDs(lr)
 	rec.ReportedAttributes = reportedAttributes(ev, attrs)
 	rec.ID = RecordID(sender.TenantID, sender.PrincipalID, harness, ev, at)
-	if err := rec.Validate(); err != nil {
+	if err := rec.ValidateWith(usageledger.ValidationOptions{MaxTokens: maxTokens}); err != nil {
 		return nil, harness + " " + name + ": record is not valid"
 	}
 	return &rec, ""

@@ -14,7 +14,10 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 )
 
-var baicAccessPointLocationPath = regexp.MustCompile(`^/v1(?:alpha|beta|main)/projects/([A-Za-z0-9][A-Za-z0-9._-]{0,127})/locations/([a-z0-9][a-z0-9-]{0,62}):(generateContent|streamGenerateContent|queryConfig|fetchQuotaStatus|fetchConfig|selfAssignLicense|sendTelemetry)$`)
+var (
+	baicVersionPattern          = regexp.MustCompile(`^v[0-9][A-Za-z0-9._-]{0,31}$`)
+	baicAccessPointLocationPath = regexp.MustCompile(`^/v[0-9][A-Za-z0-9._-]{0,31}/projects/([A-Za-z0-9][A-Za-z0-9._-]{0,127})/locations/([a-z0-9][a-z0-9-]{0,62}):(generateContent|streamGenerateContent|queryConfig|fetchQuotaStatus|fetchConfig|selfAssignLicense|sendTelemetry)$`)
+)
 
 type baicSurfaceCandidate struct {
 	ref           string
@@ -285,8 +288,13 @@ func (h *ConnectedHandler) serveBusinessAICodeControlCandidates(w http.ResponseW
 	h.NativeModel(writer, inner)
 }
 
+// validBAICVersion matches generalized Google API version segments and rejects "..".
+func validBAICVersion(ver string) bool {
+	return baicVersionPattern.MatchString(ver) && !strings.Contains(ver, "..")
+}
+
 // AccessPointBusinessAICode serves native Business AI Code location routes:
-// POST|GET /ap/{apid}/{v1alpha|v1beta|v1main}/projects/{gcpProject}/locations/{location}:{method}.
+// POST|GET /ap/{apid}/{baicVersion}/projects/{gcpProject}/locations/{location}:{method}.
 func (h *ConnectedHandler) AccessPointBusinessAICode(w http.ResponseWriter, r *http.Request) {
 	fail := modelErrorWriter(WireGenAI)
 	tenant, ap, call, ok := h.accessPointGate(w, r, fail)
@@ -312,6 +320,11 @@ func (h *ConnectedHandler) AccessPointBusinessAICode(w http.ResponseWriter, r *h
 	if baicVersion == "" {
 		baicVersion, _, _ = strings.Cut(strings.TrimPrefix(local, "/"), "/")
 	}
+	gcpProject := pm[1]
+	if !validBAICVersion(baicVersion) || gcpProject == "." || strings.Contains(gcpProject, "..") || strings.Contains(chi.URLParam(r, "gcpProject"), "..") {
+		fail(w, r, http.StatusNotFound, "UNSUPPORTED_OPERATION", "unsupported Business AI Code operation")
+		return
+	}
 	reqLocation := pm[2]
 	verb := pm[3]
 	if baicVersion == "v1main" && (verb == "fetchConfig" || verb == "fetchLicenses" || verb == "selfAssignLicense") {
@@ -323,9 +336,10 @@ func (h *ConnectedHandler) AccessPointBusinessAICode(w http.ResponseWriter, r *h
 			fail(w, r, http.StatusNotFound, "UNSUPPORTED_OPERATION", "unsupported Business AI Code operation")
 			return
 		}
-		data, err := io.ReadAll(io.LimitReader(r.Body, (8<<20)+1))
-		if err != nil || len(data) > 8<<20 {
-			fail(w, r, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", "request body exceeds 8 MiB")
+		maxBody := h.accessPointMaxModelBodyBytes(r.Context(), tenant, ap)
+		data, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
+		if err != nil || int64(len(data)) > maxBody {
+			fail(w, r, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", formatBodyLimitMessage(maxBody))
 			return
 		}
 		experience, err := bodyBusinessAICodeExperience(data)
@@ -341,6 +355,11 @@ func (h *ConnectedHandler) AccessPointBusinessAICode(w http.ResponseWriter, r *h
 		}
 		if entry == nil {
 			unknownModel(h, w, r, tenant, call, experience, fail)
+			return
+		}
+		entryMax := h.entryMaxModelBodyBytes(r.Context(), tenant, *entry)
+		if int64(len(data)) > entryMax {
+			fail(w, r, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", formatBodyLimitMessage(entryMax))
 			return
 		}
 		if ap.QoS != nil && h.Quota == nil {
@@ -363,8 +382,9 @@ func (h *ConnectedHandler) AccessPointBusinessAICode(w http.ResponseWriter, r *h
 		return
 	}
 
-	data, err := io.ReadAll(io.LimitReader(r.Body, (1<<20)+1))
-	if err != nil || len(data) > 1<<20 {
+	maxControl := h.maxControlBodyBytes()
+	data, err := io.ReadAll(io.LimitReader(r.Body, maxControl+1))
+	if err != nil || int64(len(data)) > maxControl {
 		fail(w, r, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", "request body exceeds 1 MiB")
 		return
 	}
@@ -376,7 +396,7 @@ func (h *ConnectedHandler) AccessPointBusinessAICode(w http.ResponseWriter, r *h
 	h.serveBusinessAICodeControlCandidates(w, r, ap, call, candidates, forwardBody, fail)
 }
 
-// AccessPointBusinessAICodeGlobal serves GET /ap/{apid}/{v1alpha|v1beta}:fetchLicenses.
+// AccessPointBusinessAICodeGlobal serves GET /ap/{apid}/{baicVersion}:fetchLicenses.
 func (h *ConnectedHandler) AccessPointBusinessAICodeGlobal(w http.ResponseWriter, r *http.Request) {
 	fail := modelErrorWriter(WireGenAI)
 	tenant, ap, call, ok := h.accessPointGate(w, r, fail)
@@ -388,14 +408,19 @@ func (h *ConnectedHandler) AccessPointBusinessAICodeGlobal(w http.ResponseWriter
 		fail(w, r, http.StatusNotFound, "MODULE_DISABLED", "model endpoints are disabled")
 		return
 	}
+	if r.URL.RawPath != "" && r.URL.RawPath != r.URL.Path {
+		fail(w, r, http.StatusBadRequest, "INVALID_PATH", "invalid request path")
+		return
+	}
 	gm := chi.URLParam(r, "baicGlobalMethod")
 	ver, verb, hasColon := strings.Cut(gm, ":")
-	if !hasColon || (ver != "v1alpha" && ver != "v1beta") || verb != "fetchLicenses" || r.Method != http.MethodGet {
+	if !hasColon || !validBAICVersion(ver) || ver == "v1main" || verb != "fetchLicenses" || r.Method != http.MethodGet {
 		fail(w, r, http.StatusNotFound, "UNSUPPORTED_OPERATION", "unsupported Business AI Code operation")
 		return
 	}
-	data, err := io.ReadAll(io.LimitReader(r.Body, (1<<20)+1))
-	if err != nil || len(data) > 1<<20 {
+	maxControl := h.maxControlBodyBytes()
+	data, err := io.ReadAll(io.LimitReader(r.Body, maxControl+1))
+	if err != nil || int64(len(data)) > maxControl {
 		fail(w, r, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", "request body exceeds 1 MiB")
 		return
 	}

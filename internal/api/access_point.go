@@ -57,6 +57,13 @@ type AccessPoint struct {
 	// Labels are trusted experiment tags stored on every usage record of an
 	// exchange through this access point (see usage_tags.go).
 	Labels map[string]string `json:"labels,omitempty"`
+	// TelemetryAckVerbs overrides the client background telemetry/metric verbs
+	// acknowledged with 200 {} on POST /ap/{id}/{version}:{verb}. Empty uses
+	// AccessPointOptions.TelemetryAckVerbs or DefaultTelemetryAckVerbs.
+	TelemetryAckVerbs []string `json:"telemetry_ack_verbs,omitempty"`
+	// MaxTelemetryBodyBytes bounds client background telemetry payloads; <= 0
+	// uses AccessPointOptions.MaxTelemetryBodyBytes or 256 KiB.
+	MaxTelemetryBodyBytes int64 `json:"max_telemetry_body_bytes,omitempty"`
 }
 
 // AccessPointSubjects narrows who may call. Principals, groups and agents are
@@ -153,6 +160,16 @@ type AccessPointLimit struct {
 	Concurrency       int64 `json:"concurrency,omitempty"`
 }
 
+// DefaultTelemetryAckVerbs are the client background telemetry/metric verbs
+// acknowledged with 200 {} when neither the access point nor operator options
+// configure an explicit list.
+var DefaultTelemetryAckVerbs = []string{"recordTelemetry", "logMetrics", "reportMetrics", "recordMetrics", "reportClientEvent"}
+
+const (
+	DefaultMaxTelemetryBodyBytes    int64 = 256 << 10
+	MaxAllowedTelemetryBodyBytes    int64 = 8 << 20
+)
+
 // AccessPointOptions is operator configuration for access-point endpoints.
 type AccessPointOptions struct {
 	// Skills resolves skill server instances; nil rejects skill references.
@@ -162,16 +179,66 @@ type AccessPointOptions struct {
 	// AllowedOrigins are browser origins accepted on MCP endpoints in addition
 	// to the public URL's own origin. "*" accepts any origin.
 	AllowedOrigins []string
+	// TelemetryAckVerbs overrides DefaultTelemetryAckVerbs when an access point
+	// leaves telemetry_ack_verbs empty.
+	TelemetryAckVerbs []string
+	// MaxTelemetryBodyBytes overrides DefaultMaxTelemetryBodyBytes when an
+	// access point leaves max_telemetry_body_bytes unset.
+	MaxTelemetryBodyBytes int64
 }
 
 var (
-	accessPointIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+	accessPointIDPattern   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+	telemetryVerbPattern   = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,63}$`)
+	reservedNonAckVerbsMap = map[string]bool{
+		"generatecontent":       true,
+		"streamgeneratecontent": true,
+		"batchgeneratecontent":  true,
+		"generateanswer":        true,
+		"bidigeneratecontent":   true,
+		"counttokens":           true,
+		"computetokens":         true,
+		"embedcontent":          true,
+		"batchembedcontents":    true,
+		"queryconfig":           true,
+		"fetchquotastatus":      true,
+		"fetchconfig":           true,
+		"fetchlicenses":         true,
+		"selfassignlicense":     true,
+		"sendtelemetry":         true,
+		"loadcodeassist":        true,
+		"onboarduser":           true,
+		"fetchuserquota":        true,
+		"retrieveuserquota":     true,
+		"predict":               true,
+		"rawpredict":            true,
+		"streamrawpredict":      true,
+		"directpredict":         true,
+		"directrawpredict":      true,
+		"streamingpredict":      true,
+		"streamingrawpredict":   true,
+		"predictlongrunning":    true,
+		"fetchpredictoperation": true,
+		"asyncbatchpredict":     true,
+		"explain":               true,
+		"cancel":                true,
+		"createcachedcontent":   true,
+		"createinteraction":     true,
+		"assist":                true,
+		"streamassist":          true,
+		"converse":              true,
+		"conversestream":        true,
+	}
 	// ':' appears in Bedrock model and inference-profile ids ("...-v1:0").
 	accessPointModelPattern = regexp.MustCompile(`^[A-Za-z0-9._@-][A-Za-z0-9._@/:-]{0,255}$`)
 	accessPointClassPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
 	// Connection ids namespace aggregate tool names as {connection}__{tool}.
 	accessPointConnectionPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$`)
 )
+
+func isReservedNonAckVerb(verb string) bool {
+	return reservedNonAckVerbsMap[strings.ToLower(verb)]
+}
 
 func accessPointText(value string, max int) bool {
 	if value == "" || len(value) > max || !utf8.ValidString(value) || strings.TrimSpace(value) != value {
@@ -297,7 +364,30 @@ func (h *ConnectedHandler) validateAccessPoint(ctx context.Context, tenant, id s
 	if err = validateAccessPointLabels(ap.Labels); err != nil {
 		return ap, withField("labels", err)
 	}
+	if err = validateTelemetryAckConfig(ap.TelemetryAckVerbs, ap.MaxTelemetryBodyBytes); err != nil {
+		return ap, err
+	}
 	return ap, nil
+}
+
+func validateTelemetryAckConfig(verbs []string, maxBytes int64) error {
+	if len(verbs) > 32 {
+		return withField("telemetry_ack_verbs", fmt.Errorf("telemetry_ack_verbs is bounded to 32 verbs"))
+	}
+	seen := map[string]bool{}
+	for i, v := range verbs {
+		if !telemetryVerbPattern.MatchString(v) || seen[v] {
+			return withField(fmt.Sprintf("telemetry_ack_verbs/%d", i), fmt.Errorf("telemetry_ack_verbs entries must be unique identifiers matching [A-Za-z][A-Za-z0-9_]{0,63}"))
+		}
+		if isReservedNonAckVerb(v) {
+			return withField(fmt.Sprintf("telemetry_ack_verbs/%d", i), fmt.Errorf("verb %q is a generation or control operation and cannot be configured as a telemetry ack verb", v))
+		}
+		seen[v] = true
+	}
+	if maxBytes < 0 || maxBytes > MaxAllowedTelemetryBodyBytes {
+		return withField("max_telemetry_body_bytes", fmt.Errorf("max_telemetry_body_bytes must be between 0 and %d", MaxAllowedTelemetryBodyBytes))
+	}
+	return nil
 }
 
 // validateAccessPointLabels bounds the labels an access point stamps on usage

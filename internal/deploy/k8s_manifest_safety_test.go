@@ -73,7 +73,7 @@ func TestDeploymentConfigurationCannotInjectYAMLStructure(t *testing.T) {
 		"QUOTED\"\nINJECTED": "line one\nline two\twith a tab and \\backslash",
 		"JSON":               `{"nested":"value","quote":"\\\""}`,
 	}
-	manifest := deployment("owned", "module", "example/image:latest", config, nil, 1)
+	manifest := deployment("owned", "module", "example/image:latest", config, nil, 1, 0)
 	rendered, err := marshalManifest(manifest)
 	if err != nil {
 		t.Fatal(err)

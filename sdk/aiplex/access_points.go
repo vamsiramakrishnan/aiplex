@@ -2,6 +2,7 @@ package aiplex
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -20,6 +21,13 @@ const (
 	CallerKindClient = "client"
 )
 
+// AccessPointAgent exposes one saved native cloud agent connection under a
+// client-facing name on /ap/{id}/agents/{agent}/invoke.
+type AccessPointAgent struct {
+	Name          string `json:"name"`
+	ConnectionRef string `json:"connection_ref"`
+}
+
 // AccessPoint is the saved specification of an access point.
 type AccessPoint struct {
 	ID          string              `json:"id"`
@@ -29,12 +37,62 @@ type AccessPoint struct {
 	Models      []AccessPointModel  `json:"models,omitempty"`
 	Tools       []AccessPointTool   `json:"tools,omitempty"`
 	Skills      []AccessPointSkill  `json:"skills,omitempty"`
+	Agents      []AccessPointAgent  `json:"agents,omitempty"`
 	QoS         *AccessPointQoS     `json:"qos,omitempty"`
 	// Project is a label an administrator sets; tenant budgets may select it.
 	Project string `json:"project,omitempty"`
 	// Labels are operator-configured tags applied to every usage record
 	// recorded through this access point.
 	Labels map[string]string `json:"labels,omitempty"`
+	// TelemetryAckVerbs overrides the client background telemetry/metric verbs
+	// acknowledged with 200 {} on POST /ap/{id}/{version}:{verb}. Nil uses
+	// server defaults; an explicit empty slice disables all ack verbs.
+	TelemetryAckVerbs []string `json:"telemetry_ack_verbs,omitempty"`
+	// MaxTelemetryBodyBytes bounds client background telemetry payloads.
+	MaxTelemetryBodyBytes int64 `json:"max_telemetry_body_bytes,omitempty"`
+	// Extra holds fields this SDK version does not know, as raw JSON.
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+var accessPointKeys = keySet(
+	"id", "display_name", "caller_kinds", "subjects",
+	"models", "tools", "skills", "agents", "qos",
+	"project", "labels", "telemetry_ack_verbs", "max_telemetry_body_bytes",
+)
+
+// MarshalJSON writes known AccessPoint fields (preserving an explicit empty
+// TelemetryAckVerbs slice distinct from nil) and merges Extra without
+// overriding canonical fields.
+func (a AccessPoint) MarshalJSON() ([]byte, error) {
+	type plain AccessPoint
+	raw, err := marshalWithExtra(plain(a), a.Extra, accessPointKeys)
+	if err != nil {
+		return nil, err
+	}
+	if a.TelemetryAckVerbs != nil && len(a.TelemetryAckVerbs) == 0 {
+		merged := map[string]json.RawMessage{}
+		if err := json.Unmarshal(raw, &merged); err != nil {
+			return nil, err
+		}
+		merged["telemetry_ack_verbs"] = json.RawMessage("[]")
+		return json.Marshal(merged)
+	}
+	return raw, nil
+}
+
+// UnmarshalJSON decodes known AccessPoint fields, rejects case-mismatched
+// spellings of canonical fields, preserves nil vs [] on TelemetryAckVerbs, and
+// retains unknown fields in Extra.
+func (a *AccessPoint) UnmarshalJSON(data []byte) error {
+	type plain AccessPoint
+	var v plain
+	extra, err := unmarshalWithExtra(data, &v, accessPointKeys)
+	if err != nil {
+		return err
+	}
+	v.Extra = extra
+	*a = AccessPoint(v)
+	return nil
 }
 
 // AccessPointCallerView is the caller-scoped view returned by

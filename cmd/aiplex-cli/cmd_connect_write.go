@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -18,8 +19,8 @@ import (
 // connectWriteFlags are the flags of `aiplex connect` that write or undo
 // client configuration.
 type connectWriteFlags struct {
-	write, dryRun, yes, undo, tokenHelper bool
-	scope, model, telemetry, file         string
+	write, dryRun, yes, undo, tokenHelper              bool
+	scope, model, telemetry, telemetryProtocol, file string
 }
 
 func (f *connectWriteFlags) bind(cmd *cobra.Command) {
@@ -31,13 +32,14 @@ func (f *connectWriteFlags) bind(cmd *cobra.Command) {
 	fl.StringVar(&f.scope, "scope", "user", "With --write: user (home directory files) or project (this directory's files; claude-code and gemini-cli)")
 	fl.StringVar(&f.file, "file", "", "With --write and --client branchyard: the branchyard.toml to edit, created when missing (default: ./branchyard.toml, which must exist)")
 	fl.StringVar(&f.model, "model", "", "With --write: model to select, instead of the first one the access point offers on the client's API")
-	fl.BoolVar(&f.tokenHelper, "token-helper", false, "With --write: let the client fetch its token from \"aiplex --context NAME auth print-token\" for the context in effect (needs a stored token; claude-code, codex)")
+	fl.BoolVar(&f.tokenHelper, "token-helper", false, "With --write: let the client fetch its token dynamically via credential helper / token-proxy (claude-code, codex, branchyard)")
 	fl.StringVar(&f.telemetry, "with-telemetry", "", "With --write: also point the client's own OpenTelemetry export at this OTLP endpoint, or 'aiplex' for this deployment's own receiver, which records the client's usage events as reported records (prompts stay redacted; the token is never written)")
+	fl.StringVar(&f.telemetryProtocol, "telemetry-protocol", "", "With --write and --with-telemetry: override OTLP protocol inference ('http' or 'grpc')")
 }
 
 // rejectWriteOnly refuses write-only flags used without --write.
 func (f *connectWriteFlags) rejectWriteOnly(cmd *cobra.Command) error {
-	for _, name := range []string{"scope", "model", "token-helper", "with-telemetry", "yes", "file"} {
+	for _, name := range []string{"scope", "model", "token-helper", "with-telemetry", "telemetry-protocol", "yes", "file"} {
 		if cmd.Flags().Changed(name) {
 			return usageError("--"+name+" only applies with --write or --undo", "Add --write, or drop the flag")
 		}
@@ -105,14 +107,27 @@ func runConnectWrite(cmd *cobra.Command, ap, client string, f *connectWriteFlags
 	if f.file != "" && client != "branchyard" {
 		return usageError("--file only applies to --client branchyard")
 	}
+	if cmd.Flags().Changed("telemetry-protocol") {
+		tp := strings.ToLower(strings.TrimSpace(f.telemetryProtocol))
+		if tp != "http" && tp != "grpc" {
+			return usageError(fmt.Sprintf("--telemetry-protocol must be http or grpc, not %q", f.telemetryProtocol))
+		}
+		if !cmd.Flags().Changed("with-telemetry") || strings.TrimSpace(f.telemetry) == "" {
+			return usageError("--telemetry-protocol requires --with-telemetry")
+		}
+		if strings.EqualFold(strings.TrimSpace(f.telemetry), harness.TelemetryAIPlex) && tp == "grpc" {
+			return usageError("AIPlex's OTLP receiver speaks HTTP only (--telemetry-protocol http)")
+		}
+	}
 	if client == "branchyard" && cmd.Flags().Changed("scope") && f.scope != "project" {
 		return usageError("--scope user does not apply to branchyard", "Branchyard's project file is ./branchyard.toml; name another file with --file")
 	}
 	if client == "branchyard" {
-		for _, name := range []string{"model", "token-helper", "with-telemetry"} {
-			if cmd.Flags().Changed(name) {
-				return usageError("--"+name+" does not apply to --client branchyard", "Its routes name every model the access point offers, the token is only named (AIPLEX_TOKEN), and Branchyard exports no telemetry to AIPlex; drop the flag")
-			}
+		if cmd.Flags().Changed("model") {
+			return usageError("--model does not apply to --client branchyard", "Its routes name every model the access point offers; drop the flag")
+		}
+		if cmd.Flags().Changed("with-telemetry") && !strings.EqualFold(strings.TrimSpace(f.telemetry), harness.TelemetryAIPlex) {
+			return usageError(fmt.Sprintf("--with-telemetry %q does not apply to --client branchyard", f.telemetry), "Branchyard routes model-gateway telemetry through its AIPlex backend: pass --with-telemetry aiplex, or drop the flag")
 		}
 	}
 	apiClient := client
@@ -123,14 +138,14 @@ func runConnectWrite(cmd *cobra.Command, ap, client string, f *connectWriteFlags
 	if err != nil {
 		return fmt.Errorf("connect: %w", err)
 	}
-	opts := harness.Options{Home: home, Cwd: cwd, Scope: f.scope, Model: f.model, TokenHelper: f.tokenHelper, Telemetry: f.telemetry, File: f.file}
+	opts := harness.Options{Home: home, Cwd: cwd, Scope: f.scope, Model: f.model, TokenHelper: f.tokenHelper, Telemetry: f.telemetry, TelemetryProtocol: f.telemetryProtocol, File: f.file}
 	if client == "branchyard" {
 		opts.Scope = "project"
 	}
-	if strings.EqualFold(strings.TrimSpace(f.telemetry), "aiplex") {
+	if strings.EqualFold(strings.TrimSpace(f.telemetry), harness.TelemetryAIPlex) {
 		opts.Telemetry, opts.TelemetryAIPlex = aiplexOTLPURL(c), true
 	}
-	if f.tokenHelper {
+	if f.tokenHelper && (client != "branchyard" || cmd.Flags().Changed("context") || os.Getenv("AIPLEX_CONTEXT") != "") {
 		name, err := tokenHelperContext()
 		if err != nil {
 			return err
@@ -211,6 +226,14 @@ func runConnectUndo(cmd *cobra.Command, client string, f *connectWriteFlags) err
 	if f.write {
 		return usageError("--undo and --write cannot be combined")
 	}
+	if machineOutput() {
+		return usageError("--undo prints a diff; -o json and -o yaml are not supported with it")
+	}
+	for _, name := range []string{"scope", "model", "token-helper", "with-telemetry", "telemetry-protocol"} {
+		if cmd.Flags().Changed(name) {
+			return usageError("--"+name+" only applies with --write, not --undo", "Drop --"+name+", or replace --undo with --write")
+		}
+	}
 	_, root, err := connectBackupRoot()
 	if err != nil {
 		return err
@@ -218,7 +241,22 @@ func runConnectUndo(cmd *cobra.Command, client string, f *connectWriteFlags) err
 	if !cmd.Flags().Changed("client") {
 		client = ""
 	}
-	dir, m, err := harness.LatestBackup(root, client)
+	targetPath := ""
+	if cmd.Flags().Changed("file") || f.file != "" {
+		if client != "branchyard" {
+			return usageError("--file only applies to --client branchyard")
+		}
+		if strings.TrimSpace(f.file) == "" {
+			return usageError("--file requires a path")
+		}
+		targetPath = f.file
+		if !filepath.IsAbs(targetPath) {
+			if cwd, cwdErr := os.Getwd(); cwdErr == nil && cwd != "" {
+				targetPath = filepath.Join(cwd, targetPath)
+			}
+		}
+	}
+	dir, m, err := harness.LatestBackupForTarget(root, client, targetPath)
 	if err != nil {
 		return newCLIError(exitNotFound, err.Error())
 	}

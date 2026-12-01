@@ -741,14 +741,21 @@ func (e *Engine) BudgetBalance(ctx context.Context, tenant, key string) (BudgetB
 	if err != nil {
 		return BudgetBalance{}, err
 	}
-	if record.PeriodKind == "rolling" {
-		for _, rule := range e.policy.policy.Budgets {
-			if rule.Period.Kind == "rolling" && ("budget:"+rule.ID == record.RuleID || rule.ID == record.RuleID) {
-				p := rule.Period
-				if err := pruneRolling(&record, BudgetLimit{Key: record.Key, RuleID: record.RuleID, Period: &p}, e.clock().UTC()); err != nil {
-					return BudgetBalance{}, err
+	if record.PeriodKind == "rolling" || record.RollingDuration > 0 {
+		if record.RollingDuration > 0 {
+			p := Period{Kind: "rolling", Duration: record.RollingDuration, Granularity: record.RollingGranularity}
+			if err := pruneRolling(&record, BudgetLimit{Key: record.Key, RuleID: record.RuleID, Period: &p}, e.clock().UTC()); err != nil {
+				return BudgetBalance{}, err
+			}
+		} else {
+			for _, rule := range e.policy.policy.Budgets {
+				if rule.Period.Kind == "rolling" && ("budget:"+rule.ID == record.RuleID || rule.ID == record.RuleID) {
+					p := rule.Period
+					if err := pruneRolling(&record, BudgetLimit{Key: record.Key, RuleID: record.RuleID, Period: &p}, e.clock().UTC()); err != nil {
+						return BudgetBalance{}, err
+					}
+					break
 				}
-				break
 			}
 		}
 	}

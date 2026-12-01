@@ -53,6 +53,7 @@ const (
 	ProviderBedrock          = modelapi.ProviderBedrock
 	ProviderOpenAICompatible = modelapi.ProviderOpenAICompatible
 	ProviderGeminiDeveloper  = modelapi.ProviderGeminiDeveloper
+	ProviderBusinessAICode   = modelapi.ProviderBusinessAICode
 )
 
 // WebSocket metering modes.
@@ -90,9 +91,20 @@ type ModelWebSocket struct {
 // ModelBusinessAICode configures operator-pinned entitlement and User-Agent
 // parameters of a Google Cloud Business AI Code surface.
 type ModelBusinessAICode struct {
-	UserTier         string                     `json:"user_tier,omitempty"`
-	AllowedUserTiers []string                   `json:"allowed_user_tiers,omitempty"`
-	ClientUserAgent  string                     `json:"client_user_agent,omitempty"`
+	UserTier                   string                     `json:"user_tier,omitempty"`
+	AllowedUserTiers           []string                   `json:"allowed_user_tiers,omitempty"`
+	ClientUserAgent            string                     `json:"client_user_agent,omitempty"`
+	UserAgentPolicy            string                     `json:"user_agent_policy,omitempty"`
+	RequiredUserAgentSubstring string                     `json:"required_user_agent_substring,omitempty"`
+	Extra                      map[string]json.RawMessage `json:"-"`
+}
+
+// ModelSurfaceLimits configures optional per-surface body, SSE frame, and
+// stream duration bounds.
+type ModelSurfaceLimits struct {
+	MaxBodyBytes     int64                      `json:"max_body_bytes,omitempty"`
+	MaxSSEFrameBytes int64                      `json:"max_sse_frame_bytes,omitempty"`
+	MaxStreamSeconds int64                      `json:"max_stream_seconds,omitempty"`
 	Extra            map[string]json.RawMessage `json:"-"`
 }
 
@@ -130,6 +142,7 @@ type ModelSurface struct {
 	Provider       *ModelProvider       `json:"provider,omitempty"`
 	WebSocket      *ModelWebSocket      `json:"websocket,omitempty"`
 	BusinessAICode *ModelBusinessAICode `json:"business_ai_code,omitempty"`
+	Limits         *ModelSurfaceLimits  `json:"limits,omitempty"`
 	// Google Cloud surface fields; empty for provider surfaces.
 	APIVersion   string                     `json:"api_version,omitempty"`
 	Project      string                     `json:"project,omitempty"`
@@ -164,10 +177,11 @@ func keySet(keys ...string) map[string]bool {
 var (
 	modelProviderKeys       = keySet("id", "base_path", "api_version", "region", "organization", "project", "anthropic_version", "anthropic_betas", "stream_usage", "limit_header_passthrough", "usage_semantics")
 	modelWebSocketKeys      = keySet("metering", "max_session_seconds", "token_allowance")
-	modelBusinessAICodeKeys = keySet("user_tier", "allowed_user_tiers", "client_user_agent")
+	modelBusinessAICodeKeys = keySet("user_tier", "allowed_user_tiers", "client_user_agent", "user_agent_policy", "required_user_agent_substring")
+	modelLimitsKeys         = keySet("max_body_bytes", "max_sse_frame_bytes", "max_stream_seconds")
 	modelCapacityKeys       = keySet("cooldown_enabled", "max_cooldown_seconds", "headroom_fraction", "min_weight", "default_weight", "signal_max_age_seconds")
 	modelAuthKeys           = keySet("type", "in", "name", "prefix", "secret_ref")
-	modelSurfaceKeys        = keySet("id", "protocol", "origin", "models", "operations", "provider", "websocket", "business_ai_code", "api_version", "project", "location", "publisher", "data_prefixes", "agents", "endpoint")
+	modelSurfaceKeys        = keySet("id", "protocol", "origin", "models", "operations", "provider", "websocket", "business_ai_code", "limits", "api_version", "project", "location", "publisher", "data_prefixes", "agents", "endpoint")
 	modelSurfaceSpecKey     = keySet("surface", "identity_ref", "network_profile_ref", "billing_project", "auth", "capacity_policy")
 )
 
@@ -229,6 +243,22 @@ func (b *ModelBusinessAICode) UnmarshalJSON(data []byte) error {
 	}
 	v.Extra = extra
 	*b = ModelBusinessAICode(v)
+	return nil
+}
+
+func (l ModelSurfaceLimits) MarshalJSON() ([]byte, error) {
+	type plain ModelSurfaceLimits
+	return marshalWithExtra(plain(l), l.Extra, modelLimitsKeys)
+}
+func (l *ModelSurfaceLimits) UnmarshalJSON(data []byte) error {
+	type plain ModelSurfaceLimits
+	var v plain
+	extra, err := unmarshalWithExtra(data, &v, modelLimitsKeys)
+	if err != nil {
+		return err
+	}
+	v.Extra = extra
+	*l = ModelSurfaceLimits(v)
 	return nil
 }
 

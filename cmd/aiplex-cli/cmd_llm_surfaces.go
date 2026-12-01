@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -147,9 +148,38 @@ func llmxClientCatalog(ctx context.Context, c *aiplex.Client) llmxOperationCatal
 	}
 }
 
+const maxYAMLNodes = 10_000
+
+func decodeSingleYAMLDoc(raw []byte) (any, error) {
+	dec := yaml.NewDecoder(bytes.NewReader(raw))
+	var doc yaml.Node
+	if err := dec.Decode(&doc); err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var extra yaml.Node
+	if err := dec.Decode(&extra); err == nil {
+		return nil, fmt.Errorf("multiple YAML documents are not supported")
+	} else if !errors.Is(err, io.EOF) {
+		return nil, err
+	}
+	return yamlNodeToValue(&doc, 0)
+}
+
 func yamlNodeToValue(n *yaml.Node, depth int) (any, error) {
+	visited := 0
+	return yamlNodeToValueCounted(n, depth, &visited)
+}
+
+func yamlNodeToValueCounted(n *yaml.Node, depth int, visited *int) (any, error) {
 	if n == nil || n.Kind == 0 {
 		return nil, nil
+	}
+	*visited++
+	if *visited > maxYAMLNodes {
+		return nil, fmt.Errorf("YAML document exceeds maximum expanded node limit (%d)", maxYAMLNodes)
 	}
 	if depth > 64 {
 		return nil, fmt.Errorf("YAML nesting or alias depth exceeds limit")
@@ -159,33 +189,52 @@ func yamlNodeToValue(n *yaml.Node, depth int) (any, error) {
 		if len(n.Content) == 0 {
 			return nil, nil
 		}
-		return yamlNodeToValue(n.Content[0], depth+1)
+		return yamlNodeToValueCounted(n.Content[0], depth+1, visited)
 	case yaml.AliasNode:
-		return yamlNodeToValue(n.Alias, depth+1)
+		return yamlNodeToValueCounted(n.Alias, depth+1, visited)
 	case yaml.MappingNode:
 		out := make(map[string]any, len(n.Content)/2)
 		var merges []map[string]any
+		sawMerge := false
 		for i := 0; i+1 < len(n.Content); i += 2 {
 			kNode, vNode := n.Content[i], n.Content[i+1]
-			val, err := yamlNodeToValue(vNode, depth+1)
-			if err != nil {
-				return nil, err
-			}
 			if kNode.Kind == yaml.ScalarNode && kNode.ShortTag() == "!!merge" {
+				if sawMerge {
+					return nil, fmt.Errorf("duplicate YAML merge key \"<<\"")
+				}
+				sawMerge = true
+				val, err := yamlNodeToValueCounted(vNode, depth+1, visited)
+				if err != nil {
+					return nil, err
+				}
 				switch mv := val.(type) {
 				case map[string]any:
 					merges = append(merges, mv)
 				case []any:
 					for _, elem := range mv {
-						if em, ok := elem.(map[string]any); ok {
-							merges = append(merges, em)
+						em, ok := elem.(map[string]any)
+						if !ok {
+							return nil, fmt.Errorf("YAML merge sequence element must be a mapping")
 						}
+						merges = append(merges, em)
 					}
+				default:
+					return nil, fmt.Errorf("YAML merge value must be a mapping or sequence of mappings")
 				}
 				continue
 			}
 			if kNode.Kind != yaml.ScalarNode {
 				return nil, fmt.Errorf("YAML mapping key must be a scalar")
+			}
+			if kNode.ShortTag() != "!!str" {
+				return nil, fmt.Errorf("YAML mapping key %q must be a string", kNode.Value)
+			}
+			if _, exists := out[kNode.Value]; exists {
+				return nil, fmt.Errorf("duplicate YAML mapping key %q", kNode.Value)
+			}
+			val, err := yamlNodeToValueCounted(vNode, depth+1, visited)
+			if err != nil {
+				return nil, err
 			}
 			out[kNode.Value] = val
 		}
@@ -200,7 +249,7 @@ func yamlNodeToValue(n *yaml.Node, depth int) (any, error) {
 	case yaml.SequenceNode:
 		out := make([]any, len(n.Content))
 		for i, elem := range n.Content {
-			val, err := yamlNodeToValue(elem, depth+1)
+			val, err := yamlNodeToValueCounted(elem, depth+1, visited)
 			if err != nil {
 				return nil, err
 			}
@@ -259,11 +308,7 @@ func llmxReadSpecWithRevision(r io.Reader, catalog ...llmxOperationCatalog) (aip
 	if err != nil || len(raw) > 1<<20 {
 		return spec, 0, fmt.Errorf("surface file exceeds 1MiB")
 	}
-	var doc yaml.Node
-	if err := yaml.Unmarshal(raw, &doc); err != nil {
-		return spec, 0, fmt.Errorf("surface file is neither JSON nor YAML: %w", err)
-	}
-	decoded, err := yamlNodeToValue(&doc, 0)
+	decoded, err := decodeSingleYAMLDoc(raw)
 	if err != nil {
 		return spec, 0, fmt.Errorf("surface file is neither JSON nor YAML: %w", err)
 	}

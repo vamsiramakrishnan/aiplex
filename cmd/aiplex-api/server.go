@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -19,6 +20,8 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/internal/registry"
 	"github.com/vamsiramakrishnan/aiplex/internal/secrets"
+	"github.com/vamsiramakrishnan/aiplex/pkg/endpointpolicy"
+	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modules"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 )
@@ -95,27 +98,68 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 	}
 	s.store = store
 
-	// Seed built-in LLM provider + skill templates
+	// Seed built-in LLM provider + skill templates unless explicitly disabled,
+	// plus any operator-supplied catalog seed file.
 	providers := catalog.NewBuiltInProviders()
-	llmTemplates, _ := providers.Fetch(ctx)
-	for i := range llmTemplates {
-		store.PutTemplate(ctx, &llmTemplates[i])
-	}
 	builtinSkills := catalog.NewBuiltInSkills()
-	skillTemplates, _ := builtinSkills.Fetch(ctx)
-	for i := range skillTemplates {
-		store.PutTemplate(ctx, &skillTemplates[i])
+	if !cfg.CatalogSeedDisabled {
+		llmTemplates, _ := providers.Fetch(ctx)
+		for i := range llmTemplates {
+			store.PutTemplate(ctx, &llmTemplates[i])
+		}
+		skillTemplates, _ := builtinSkills.Fetch(ctx)
+		for i := range skillTemplates {
+			store.PutTemplate(ctx, &skillTemplates[i])
+		}
+	}
+	if strings.TrimSpace(cfg.CatalogSeedFile) != "" {
+		seeded, err := catalog.LoadTemplatesFile(cfg.CatalogSeedFile)
+		if err != nil {
+			return nil, fmt.Errorf("catalog seed file failed: %w", err)
+		}
+		for i := range seeded {
+			store.PutTemplate(ctx, &seeded[i])
+		}
 	}
 
-	// Catalog aggregator
-	sources := []catalog.Source{
-		catalog.NewOfficialMCPSource(opts.officialRegistryURL), // Official MCP registry
+	// Catalog aggregator — remote MCP registry is fetched only when explicitly
+	// configured (test seam opts.officialRegistryURL, or cfg.MCPRegistryURL
+	// validated and dialed via endpointpolicy).
+	sources := []catalog.Source{}
+	switch {
+	case strings.TrimSpace(opts.officialRegistryURL) != "":
+		sources = append(sources, catalog.NewOfficialMCPSource(opts.officialRegistryURL))
+	case strings.TrimSpace(cfg.MCPRegistryURL) != "":
+		mcpURL, err := url.Parse(strings.TrimSpace(cfg.MCPRegistryURL))
+		if err != nil || mcpURL.Scheme == "" || mcpURL.Host == "" {
+			return nil, fmt.Errorf("invalid AIPLEX_MCP_REGISTRY_URL %q", cfg.MCPRegistryURL)
+		}
+		mcpPolicyCfg := endpointpolicy.Config{
+			AllowedOrigins: []string{mcpURL.Scheme + "://" + mcpURL.Host},
+			AllowLoopback:  cfg.DevelopmentMode,
+		}
+		mcpPolicy, err := endpointpolicy.New(mcpPolicyCfg)
+		if err != nil {
+			return nil, fmt.Errorf("configure MCP registry endpoint policy: %w", err)
+		}
+		if err := mcpPolicy.ValidateURL(strings.TrimSpace(cfg.MCPRegistryURL)); err != nil {
+			return nil, fmt.Errorf("validate AIPLEX_MCP_REGISTRY_URL: %w", err)
+		}
+		mcpClient, err := endpointpolicy.NewClient(mcpPolicyCfg)
+		if err != nil {
+			return nil, fmt.Errorf("configure MCP registry client: %w", err)
+		}
+		mcpClient.Timeout = 15 * time.Second
+		sources = append(sources, catalog.NewOfficialMCPSourceWithClient(cfg.MCPRegistryURL, mcpClient))
+	}
+	sources = append(sources,
 		catalog.NewLocalSource(store, models.PlaneMCPlex),
 		catalog.NewLocalSource(store, models.PlaneA2APlex),
 		catalog.NewLocalSource(store, models.PlaneLLMPlex),
 		catalog.NewLocalSource(store, models.PlaneSkillsPlex),
-		providers,
-		builtinSkills,
+	)
+	if !cfg.CatalogSeedDisabled {
+		sources = append(sources, providers, builtinSkills)
 	}
 	aggregator := catalog.NewAggregator(sources)
 
@@ -128,7 +172,13 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 		k8sClient = deploy.NewNoOpK8sClient()
 		log.Info().Msg("using no-op K8s client (dev mode)")
 	}
-	engine := deploy.NewEngineWithK8s(store, k8sClient, cfg.TrustDomain, cfg.GatewayName)
+	deployOpts := deploy.Options{
+		GatewayNamespace: cfg.GatewayNamespace,
+		OAuthIssuer:      cfg.JWTIssuer,
+		ClusterDomain:    cfg.ClusterDomain,
+		WorkloadPort:     cfg.WorkloadPort,
+	}
+	engine := deploy.NewEngineWithK8s(store, k8sClient, cfg.TrustDomain, cfg.GatewayName).WithOptions(deployOpts)
 
 	// Auth (Ory Hydra)
 	hydraClient := auth.NewHydraClient(cfg.HydraAdminURL)
@@ -166,7 +216,7 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 	}
 	agentH := api.NewAgentHandler(store, agentHydra)
 	authH := api.NewAuthHandler(hydraClient, store)
-	llmH := api.NewLLMHandler(store, k8sClient, cfg.GatewayName, sm)
+	llmH := api.NewLLMHandler(store, k8sClient, cfg.GatewayName, sm).WithGatewayNamespace(cfg.GatewayNamespace)
 	a2aH := api.NewA2AHandler(store)
 	skillsH := api.NewSkillsHandler(store)
 	dashH := api.NewDashboardHandler(store)
@@ -198,7 +248,7 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 	federationH.Providers = userFederationH.Providers
 	userFederationH.Bindings = federationH.Bindings
 	usageH := configureUsageLedger(store, cfg, connectedH, llmH)
-	otlpH, err := configureUsageTelemetry(store, usageH, connectedH, &s.closers)
+	otlpH, err := configureUsageTelemetry(store, cfg, usageH, connectedH, &s.closers)
 	if err != nil {
 		return nil, fmt.Errorf("usage telemetry configuration failed: %w", err)
 	}
@@ -225,7 +275,7 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 			enabledPlanes = append(enabledPlanes, models.Plane(m.descriptor.Name))
 		}
 	}
-	routes, err := deploy.NewRouteRegistryForPlanes(enabledPlanes...)
+	routes, err := deploy.NewRouteRegistryForPlanesWithOptions(deployOpts, enabledPlanes...)
 	if err != nil {
 		return nil, fmt.Errorf("configure module routes: %w", err)
 	}
@@ -297,13 +347,21 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 	r.Use(api.CORS(corsOrigins...))
 	r.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			limit := int64(1 << 20)
-			if nativeInvocation(r) || strings.HasPrefix(r.URL.Path, "/otlp/") {
-				limit = 8 << 20
+			limit := cfg.EffectiveMaxControlBodyBytes()
+			switch {
+			case strings.HasPrefix(r.URL.Path, "/otlp/"):
+				limit = cfg.EffectiveMaxOTLPBodyBytes()
+				if otlpH != nil && otlpH.MaxWireBytes > limit {
+					limit = otlpH.MaxWireBytes
+				}
+			case agentInvocation(r):
+				limit = cfg.EffectiveMaxAgentBodyBytes()
+			case nativeInvocation(r):
+				limit = max(cfg.EffectiveMaxModelBodyBytes(), modelapi.MaxMaxBodyBytes)
 			}
 			api.MaxBody(limit)(next).ServeHTTP(w, r)
 		})
-	}) // 1MB max request body
+	})
 	r.Use(api.NativeKeyHeaders)                               // provider-native key headers -> bearer, model routes only
 	r.Use(api.WIFAuthMode(wifValidator, cfg.DevelopmentMode)) // Extract WIF identity + sync Dimension B
 	// Development mode: refuse unauthenticated requests that came through a
@@ -311,14 +369,7 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 	r.Use(api.RefuseProxiedAnonymousInDevelopment(cfg.DevelopmentMode))
 	api.SetTrustedProxyHops(cfg.TrustedProxyHops)
 	r.Use(api.AuditLog) // Log all mutations
-	// 200 req/min per verified caller, else per peer IP (in-process). A
-	// development API serves one local developer whose SDK loops, demos and
-	// tests all come from one identity and one IP, so its default is higher.
-	rateLimit := 200
-	if cfg.DevelopmentMode {
-		rateLimit = 1200
-	}
-	r.Use(api.RateLimit(rateLimit))
+	r.Use(api.RateLimit(cfg.EffectiveCallerRateLimitRPM()))
 	r.Use(api.Compress) // Response compression hints
 	// Route authorization by mounted pattern (route_policy.go). It needs the
 	// verified identity, so it runs after WIFAuthMode.
@@ -379,7 +430,9 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 		connectedH.MountAccessPoints(r)  // /api/v1/access-points
 		connectedH.MountBudgets(r)       // /api/v1/budgets
 		// Single-pane overview: /api/v1/overview
-		api.NewOverviewHandler(connectedH, usageH.Ledger, store, federationH.Bindings).Mount(r)
+		overviewH := api.NewOverviewHandler(connectedH, usageH.Ledger, store, federationH.Bindings)
+		overviewH.Retention = cfg.EffectiveUsageRetention()
+		overviewH.Mount(r)
 
 		// Dashboard — unified observability
 		r.Route("/dashboard", func(r chi.Router) {

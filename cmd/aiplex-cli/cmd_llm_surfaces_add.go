@@ -9,6 +9,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/sdk/aiplex"
 )
 
@@ -47,6 +48,10 @@ var surfacePresets = map[string]surfacePreset{
 			return map[string]any{"type": "api_key", "in": "header", "name": "x-goog-api-key", "secret_ref": ref}
 		},
 	},
+	"google-businessaicode": {
+		providerID: "google-businessaicode", protocol: "google-businessaicode",
+		operations: []string{modelapi.BusinessAICodeGenerateOperation, modelapi.BusinessAICodeStreamGenerateOperation},
+	},
 	"openai-compatible": {
 		providerID: "openai-compatible", protocol: "openai-chat",
 		operations: []string{"compat.chat-completions"},
@@ -60,14 +65,25 @@ var surfacePresets = map[string]surfacePreset{
 	},
 }
 
-var surfaceProviderAliases = map[string]string{"gemini-developer": "gemini", "google-genai": "gemini", "compat": "openai-compatible", "ollama": "openai-compatible", "vllm": "openai-compatible"}
+var surfaceProviderAliases = map[string]string{
+	"gemini-developer": "gemini",
+	"google-genai":     "gemini",
+	"businessaicode":   "google-businessaicode",
+	"compat":           "openai-compatible",
+	"ollama":           "openai-compatible",
+	"vllm":             "openai-compatible",
+}
 
-func surfacePresetNames() string { return "openai, anthropic, gemini or openai-compatible" }
+func surfacePresetNames() string {
+	return "openai, anthropic, gemini, google-businessaicode or openai-compatible"
+}
 
 type surfaceAddFlags struct {
-	provider, origin, secretRef string
-	models, operations          []string
-	update                      bool
+	provider, origin, secretRef, identityRef string
+	anthropicVersion, userTier               string
+	project, location                        string
+	models, operations                       []string
+	update                                   bool
 }
 
 func llmxSurfacesCreateCmd() *cobra.Command {
@@ -81,10 +97,11 @@ it, the operations (API calls) it allows and a secret REFERENCE for its key.
 
 --provider fills in the endpoint, protocol, credential header and a sensible
 set of operations from the server's provider catalog:
-  openai             chat completions, responses, embeddings (bearer key)
-  anthropic          messages, count tokens (x-api-key)
-  gemini             generateContent, streamGenerateContent, countTokens (x-goog-api-key)
-  openai-compatible  chat completions on --origin (Ollama, vLLM, LM Studio, ...)
+  openai                 chat completions, responses, embeddings (bearer key)
+  anthropic              messages, count tokens (x-api-key)
+  gemini                 generateContent, streamGenerateContent, countTokens (x-goog-api-key)
+  google-businessaicode  Google Cloud Business AI Code (--project, --identity-ref, optional --location / --user-tier)
+  openai-compatible      chat completions on --origin (Ollama, vLLM, LM Studio, ...)
 Override them with --operations (IDs from: aiplex llm providers <provider>).
 
 --secret-ref names the secret holding the provider key; the key itself is
@@ -97,6 +114,7 @@ Then expose the models on an access point:
   aiplex access-points create team --model gpt-4o-mini=openai --allow-groups eng`,
 		Example: `  aiplex llm surfaces add openai --provider openai --models gpt-4o-mini,gpt-4o --secret-ref openai-key
   aiplex llm surfaces add claude --provider anthropic --models claude-sonnet-4-5 --secret-ref anthropic-key
+  aiplex llm surfaces add ge --provider google-businessaicode --project my-gcp-project --location global --user-tier gcp-ge-standard-tier --models gemini-2.5-pro --identity-ref gcp-wif
   aiplex llm surfaces add local-ollama --provider openai-compatible --origin http://127.0.0.1:11434 --models llama3.2
   aiplex llm surfaces add openai --provider openai --models gpt-4o-mini --operations openai.v1.chat-completions --secret-ref openai-key --update`,
 		Args: cobra.ExactArgs(1),
@@ -129,19 +147,11 @@ Then expose the models on an access point:
 			if len(models) == 0 {
 				return usageError("--models is required: the model names callers may use, comma separated", "Example: --models gpt-4o-mini,gpt-4o")
 			}
-			origin := strings.TrimRight(f.origin, "/")
-			if origin == "" {
-				origin = preset.origin
+			if f.anthropicVersion != "" && name != "anthropic" {
+				return usageError("--anthropic-version only applies to --provider anthropic")
 			}
-			if origin == "" {
-				return usageError("--origin is required for --provider "+name, "Example: --origin http://127.0.0.1:11434")
-			}
-			if preset.origin != "" && name != "openai-compatible" && f.secretRef == "" {
-				return usageError("--secret-ref is required for --provider "+name+": the NAME of the secret that holds the API key (never the key)",
-					"With aiplex dev: export AIPLEX_TOOL_SECRET_OPENAI_KEY=... before starting it, then pass --secret-ref openai-key")
-			}
-			if f.secretRef != "" && !aiplex.ValidToolSecretRef(f.secretRef) {
-				return usageError("--secret-ref takes a secret reference NAME (letters, digits, '-' or '_'), never a key")
+			if (f.userTier != "" || f.project != "" || f.location != "" || f.identityRef != "") && name != "google-businessaicode" {
+				return usageError("--project, --location, --user-tier and --identity-ref only apply to --provider google-businessaicode")
 			}
 			ops := preset.operations
 			if len(f.operations) > 0 {
@@ -151,13 +161,71 @@ Then expose the models on an access point:
 			for i, o := range ops {
 				opsAny[i] = o
 			}
-			providerBlock := map[string]any{}
-			for k, v := range preset.provider {
-				providerBlock[k] = v
-			}
-			generic := map[string]any{
-				"surface": map[string]any{"id": id, "protocol": preset.protocol, "origin": origin, "models": models, "operations": opsAny, "provider": providerBlock},
-				"auth":    preset.auth(f.secretRef),
+
+			var generic map[string]any
+			var origin string
+			if name == "google-businessaicode" {
+				if f.secretRef != "" {
+					return usageError("--secret-ref does not apply to --provider google-businessaicode; Google Cloud surfaces use --identity-ref")
+				}
+				if strings.TrimSpace(f.project) == "" {
+					return usageError("--project is required for --provider google-businessaicode")
+				}
+				if strings.TrimSpace(f.identityRef) == "" {
+					return usageError("--identity-ref is required for --provider google-businessaicode")
+				}
+				loc := strings.TrimSpace(f.location)
+				if loc == "" {
+					loc = "global"
+				}
+				origin = strings.TrimRight(f.origin, "/")
+				if origin == "" {
+					origin = "https://" + modelapi.BusinessAICodeHost(loc)
+				}
+				tier := strings.TrimSpace(f.userTier)
+				if tier == "" {
+					tier = "gcp-ge-standard-tier"
+				}
+				generic = map[string]any{
+					"surface": map[string]any{
+						"id":               id,
+						"protocol":         preset.protocol,
+						"origin":           origin,
+						"api_version":      "v1beta",
+						"project":          strings.TrimSpace(f.project),
+						"location":         loc,
+						"models":           models,
+						"operations":       opsAny,
+						"business_ai_code": map[string]any{"user_tier": tier},
+					},
+					"identity_ref": strings.TrimSpace(f.identityRef),
+				}
+			} else {
+				origin = strings.TrimRight(f.origin, "/")
+				if origin == "" {
+					origin = preset.origin
+				}
+				if origin == "" {
+					return usageError("--origin is required for --provider "+name, "Example: --origin http://127.0.0.1:11434")
+				}
+				if preset.origin != "" && name != "openai-compatible" && f.secretRef == "" {
+					return usageError("--secret-ref is required for --provider "+name+": the NAME of the secret that holds the API key (never the key)",
+						"With aiplex dev: export AIPLEX_TOOL_SECRET_OPENAI_KEY=... before starting it, then pass --secret-ref openai-key")
+				}
+				if f.secretRef != "" && !aiplex.ValidToolSecretRef(f.secretRef) {
+					return usageError("--secret-ref takes a secret reference NAME (letters, digits, '-' or '_'), never a key")
+				}
+				providerBlock := map[string]any{}
+				for k, v := range preset.provider {
+					providerBlock[k] = v
+				}
+				if f.anthropicVersion != "" {
+					providerBlock["anthropic_version"] = strings.TrimSpace(f.anthropicVersion)
+				}
+				generic = map[string]any{
+					"surface": map[string]any{"id": id, "protocol": preset.protocol, "origin": origin, "models": models, "operations": opsAny, "provider": providerBlock},
+					"auth":    preset.auth(f.secretRef),
+				}
 			}
 			c := newClient()
 			if err := llmxExpandOperationIDs(generic, llmxClientCatalog(cmd.Context(), c)); err != nil {
@@ -205,7 +273,12 @@ Then expose the models on an access point:
 	fl.StringVar(&f.provider, "provider", "", "Provider: "+surfacePresetNames())
 	fl.StringSliceVar(&f.models, "models", nil, "Model names callers may use (comma separated)")
 	fl.StringVar(&f.secretRef, "secret-ref", "", "Secret REFERENCE name holding the provider API key (never the key)")
+	fl.StringVar(&f.identityRef, "identity-ref", "", "Cloud identity binding ID (required for google-businessaicode)")
 	fl.StringVar(&f.origin, "origin", "", "Provider base URL (default: the provider's public API; required for openai-compatible)")
+	fl.StringVar(&f.anthropicVersion, "anthropic-version", "", "Anthropic API version header override (for --provider anthropic, default 2023-06-01)")
+	fl.StringVar(&f.project, "project", "", "Google Cloud project ID (required for --provider google-businessaicode)")
+	fl.StringVar(&f.location, "location", "", "Google Cloud location (for --provider google-businessaicode, default global)")
+	fl.StringVar(&f.userTier, "user-tier", "", "Pinned Business AI Code entitlement user tier (for --provider google-businessaicode, default gcp-ge-standard-tier)")
 	fl.StringSliceVar(&f.operations, "operations", nil, "Operation IDs to allow instead of the defaults (see: aiplex llm providers <provider>)")
 	fl.BoolVar(&f.update, "update", false, "Replace the surface if it exists")
 	return cmd

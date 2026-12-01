@@ -19,6 +19,7 @@ type Engine struct {
 	k8s         K8sClient
 	trustDomain string
 	gatewayName string
+	options     Options
 	routes      *RouteRegistry
 }
 
@@ -42,6 +43,16 @@ func NewEngineWithK8s(store registry.DeploymentStore, k8s K8sClient, trustDomain
 		gatewayName: gatewayName,
 		routes:      NewBuiltinRouteRegistry(),
 	}
+}
+
+// WithOptions configures deployment cluster domain, gateway namespace, OAuth
+// issuer, and workload port on the engine and its default route registry.
+func (e *Engine) WithOptions(opts Options) *Engine {
+	e.options = opts
+	if e.routes != nil {
+		e.routes = NewBuiltinRouteRegistryWithOptions(opts)
+	}
+	return e
 }
 
 // WithRouteRegistry selects the enabled module route generators. Configure the
@@ -155,7 +166,7 @@ func (e *Engine) Deploy(ctx context.Context, plane models.Plane, templateID stri
 		return nil, err
 	}
 
-	manifests := GenerateManifests(inst, template, e.trustDomain)
+	manifests := GenerateManifestsWithOptions(inst, template, e.trustDomain, e.options)
 	for _, manifest := range append(append([]Manifest(nil), manifests...), routes...) {
 		if _, err := marshalManifest(manifest); err != nil {
 			return nil, fmt.Errorf("invalid deployment manifest %s/%s: %w", manifest.Kind, manifest.Name, err)
@@ -187,9 +198,11 @@ func (e *Engine) Deploy(ctx context.Context, plane models.Plane, templateID stri
 	// at /.well-known/agent.json. Failures are non-fatal — fall back to template
 	// scopes so a slow-starting workload doesn't block the deploy.
 	if discovery, ok := e.k8s.(CapabilityDiscovery); ok && discovery.CapabilityDiscoveryEnabled() {
+		clusterDomain := e.options.clusterDomain()
+		workloadPort := e.options.workloadPort()
 		switch plane {
 		case models.PlaneMCPlex:
-			mcpURL := fmt.Sprintf("http://%s.%s.svc.cluster.local:8080/mcp", instanceID, namespace)
+			mcpURL := fmt.Sprintf("http://%s.%s.svc.%s:%d/mcp", instanceID, namespace, clusterDomain, workloadPort)
 			tools, err := DiscoverTools(ctx, mcpURL)
 			if err != nil {
 				logger.Warn().Err(err).Str("instance", instanceID).Msg("MCP tool discovery failed — using template scopes")
@@ -202,7 +215,7 @@ func (e *Engine) Deploy(ctx context.Context, plane models.Plane, templateID stri
 				logger.Info().Int("count", len(tools)).Msg("discovered MCP tools")
 			}
 		case models.PlaneSkillsPlex:
-			skillsURL := fmt.Sprintf("http://%s.%s.svc.cluster.local:8080/skills", instanceID, namespace)
+			skillsURL := fmt.Sprintf("http://%s.%s.svc.%s:%d/skills", instanceID, namespace, clusterDomain, workloadPort)
 			skills, err := DiscoverSkills(ctx, skillsURL)
 			if err != nil {
 				logger.Warn().Err(err).Str("instance", instanceID).Msg("skills/list discovery failed — using template scopes")
@@ -215,7 +228,7 @@ func (e *Engine) Deploy(ctx context.Context, plane models.Plane, templateID stri
 				logger.Info().Int("count", len(skills)).Msg("discovered skills via skills/list")
 			}
 		case models.PlaneA2APlex:
-			agentURL := fmt.Sprintf("http://%s.%s.svc.cluster.local:8080", instanceID, namespace)
+			agentURL := fmt.Sprintf("http://%s.%s.svc.%s:%d", instanceID, namespace, clusterDomain, workloadPort)
 			card, err := DiscoverAgentCard(ctx, agentURL)
 			switch {
 			case err == nil && len(card.TaskTypes) > 0:
@@ -325,13 +338,13 @@ func (e *Engine) Undeploy(ctx context.Context, instanceID, performer string) err
 		}
 		cleanupRoutes := e.routes
 		if !cleanupRoutes.Has(inst.Plane) {
-			cleanupRoutes = NewBuiltinRouteRegistry()
+			cleanupRoutes = NewBuiltinRouteRegistryWithOptions(e.options)
 		}
 		routes, err := cleanupRoutes.Generate(inst, tmpl, e.gatewayName)
 		if err != nil {
 			return err
 		}
-		for _, manifest := range append(GenerateManifests(inst, tmpl, e.trustDomain), routes...) {
+		for _, manifest := range append(GenerateManifestsWithOptions(inst, tmpl, e.trustDomain, e.options), routes...) {
 			if manifest.Shared {
 				continue
 			}

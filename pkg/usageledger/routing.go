@@ -69,6 +69,10 @@ func (a Attempt) validate() error {
 }
 
 func (r Record) validateRouting() error {
+	return r.validateRoutingWith(ValidationOptions{})
+}
+
+func (r Record) validateRoutingWith(opts ValidationOptions) error {
 	if len(r.Attempts) > MaxAttempts {
 		return invalid("at most %d attempts", MaxAttempts)
 	}
@@ -93,7 +97,7 @@ func (r Record) validateRouting() error {
 			return invalid("cache fields are not bounded printable text")
 		}
 	}
-	if err := r.CachedResponseUsage.Validate(); err != nil {
+	if err := r.CachedResponseUsage.ValidateWith(opts); err != nil {
 		return invalid("cached_response_usage: %v", err)
 	}
 	return nil

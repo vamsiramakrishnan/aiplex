@@ -184,9 +184,7 @@ func unmarshalWithExtra(data []byte, target any, known map[string]bool) (map[str
 		case known[k]:
 			clean[k] = v
 		case isKnownJSONKey(k, known):
-			// Drop case-colliding keys so encoding/json's case-insensitive struct
-			// matching cannot overwrite an exact canonical field and Extra never
-			// retains a case-colliding duplicate.
+			return nil, fmt.Errorf("invalid field %q (case mismatch with canonical field)", k)
 		default:
 			if extra == nil {
 				extra = map[string]json.RawMessage{}

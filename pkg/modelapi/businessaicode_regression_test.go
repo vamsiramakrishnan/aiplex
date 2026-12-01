@@ -161,11 +161,11 @@ func TestBusinessAICodeSurfaceOriginModelsAndCloneRegression(t *testing.T) {
 		location string
 		origin   string
 	}{
-		{"uppercase_googleapis_host_on_us", "us", "https://BUSINESSAICODE.GOOGLEAPIS.COM"},
 		{"trailing_fqdn_dot_on_us", "us", "https://businessaicode.googleapis.com."},
 		{"trailing_fqdn_dot_on_global", "global", "https://businessaicode.googleapis.com."},
-		{"arbitrary_https_host_on_us", "us", "https://attacker.example.com"},
-		{"non_default_port_on_global", "global", "https://businessaicode.googleapis.com:8443"},
+		{"plain_http_non_loopback", "global", "http://businessaicode.googleapis.com"},
+		{"origin_with_path", "global", "https://businessaicode-psc.p.googleapis.com/v1"},
+		{"origin_with_userinfo", "global", "https://user@businessaicode.googleapis.com"},
 		{"trailing_colon_on_global", "global", "https://businessaicode.googleapis.com:"},
 	}
 	for _, tc := range cases {
@@ -392,8 +392,10 @@ func TestBusinessAICodeQueryAllowlistHeadersAndDataURIs(t *testing.T) {
 		Models:       []string{"gemini-2.5-pro", "claude-opus-4-5"},
 		Operations:   ops,
 		BusinessAICode: &BusinessAICodeConfig{
-			UserTier:        "gcp-ge-standard-tier",
-			ClientUserAgent: "antigravity/cli/1.2.15 (aidev_client; auth_method=gcp)",
+			UserTier:                   "gcp-ge-standard-tier",
+			ClientUserAgent:            "corp-aidev/3.0 (aidev_client; auth_method=gcp)",
+			UserAgentPolicy:            UserAgentPolicyRequireSubstring,
+			RequiredUserAgentSubstring: "auth_method=gcp",
 		},
 	}
 	upHeaders := http.Header{}
@@ -873,5 +875,161 @@ func TestBusinessAICodeJSONSmugglingAttacksRejected(t *testing.T) {
 		if err == nil {
 			t.Fatalf("TranslateGenAIToBusinessAICode unexpectedly accepted %s", tc.name)
 		}
+	}
+}
+
+func TestBusinessAICodeUserAgentPoliciesAndSurfaceLimits(t *testing.T) {
+	ops, err := SelectOperations(BusinessAICodeGenerateOperation, BusinessAICodeStreamGenerateOperation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := Surface{
+		ID:             "baic-ua",
+		Protocol:       ProtocolBusinessAICode,
+		Origin:         "https://businessaicode-psc.p.googleapis.com:8443",
+		APIVersion:     "v1",
+		Project:        "ge-prod",
+		Location:       "us-central1",
+		Models:         []string{"gemini-2.5-pro"},
+		Operations:     ops,
+		BusinessAICode: &BusinessAICodeConfig{UserTier: "gcp-ge-plus-tier"},
+	}
+	if err := base.Validate(); err != nil {
+		t.Fatalf("PSC v1 regional surface validate: %v", err)
+	}
+
+	// Reject unknown UserAgentPolicy or missing ClientUserAgent / RequiredUserAgentSubstring.
+	for _, badCfg := range []*BusinessAICodeConfig{
+		{UserTier: "gcp-ge-plus-tier", UserAgentPolicy: "bogus"},
+		{UserTier: "gcp-ge-plus-tier", UserAgentPolicy: UserAgentPolicyOverride},
+		{UserTier: "gcp-ge-plus-tier", UserAgentPolicy: UserAgentPolicyRequireSubstring, ClientUserAgent: "corp/1.0"},
+		{UserTier: "gcp-ge-plus-tier", ClientUserAgent: "corp/1.0", RequiredUserAgentSubstring: "bad\x00sub"},
+	} {
+		s := cloneSurface(base)
+		s.BusinessAICode = badCfg
+		if err := s.Validate(); err == nil {
+			t.Fatalf("expected invalid BusinessAICodeConfig %+v to fail validation", badCfg)
+		}
+	}
+
+	// Verify runtime User-Agent policy matrix.
+	for _, tc := range []struct {
+		name   string
+		cfg    BusinessAICodeConfig
+		inUA   string
+		wantUA string
+	}{
+		{
+			name:   "empty_client_ua_preserves_caller",
+			cfg:    BusinessAICodeConfig{UserTier: "gcp-ge-plus-tier"},
+			inUA:   "caller-sdk/1.0",
+			wantUA: "caller-sdk/1.0",
+		},
+		{
+			name:   "empty_client_ua_omits_when_absent",
+			cfg:    BusinessAICodeConfig{UserTier: "gcp-ge-plus-tier"},
+			inUA:   "",
+			wantUA: "",
+		},
+		{
+			name:   "default_policy_fills_empty_and_preserves_present",
+			cfg:    BusinessAICodeConfig{UserTier: "gcp-ge-plus-tier", ClientUserAgent: "pinned-default/1.0", UserAgentPolicy: UserAgentPolicyDefault},
+			inUA:   "caller-sdk/1.0",
+			wantUA: "caller-sdk/1.0",
+		},
+		{
+			name:   "default_policy_fills_when_empty",
+			cfg:    BusinessAICodeConfig{UserTier: "gcp-ge-plus-tier", ClientUserAgent: "pinned-default/1.0"},
+			inUA:   "",
+			wantUA: "pinned-default/1.0",
+		},
+		{
+			name:   "override_policy_replaces_caller",
+			cfg:    BusinessAICodeConfig{UserTier: "gcp-ge-plus-tier", ClientUserAgent: "pinned-override/2.0", UserAgentPolicy: UserAgentPolicyOverride},
+			inUA:   "caller-sdk/1.0",
+			wantUA: "pinned-override/2.0",
+		},
+		{
+			name:   "passthrough_policy_ignores_configured_ua",
+			cfg:    BusinessAICodeConfig{UserTier: "gcp-ge-plus-tier", ClientUserAgent: "pinned-ignored/2.0", UserAgentPolicy: UserAgentPolicyPassthrough},
+			inUA:   "caller-sdk/1.0",
+			wantUA: "caller-sdk/1.0",
+		},
+		{
+			name:   "require_substring_preserves_matching_caller",
+			cfg:    BusinessAICodeConfig{UserTier: "gcp-ge-plus-tier", ClientUserAgent: "pinned-sub/1.0 (req=ok)", UserAgentPolicy: UserAgentPolicyRequireSubstring, RequiredUserAgentSubstring: "req=ok"},
+			inUA:   "custom/9.9 (req=ok)",
+			wantUA: "custom/9.9 (req=ok)",
+		},
+	} {
+		s := cloneSurface(base)
+		s.BusinessAICode = &tc.cfg
+		in := http.Header{}
+		if tc.inUA != "" {
+			in.Set("User-Agent", tc.inUA)
+		}
+		out := forwardRequestHeaders(in)
+		if err := applyBusinessAICodeHeaders(s, out, in); err != nil {
+			t.Fatalf("%s: applyBusinessAICodeHeaders error: %v", tc.name, err)
+		}
+		if got := out.Get("User-Agent"); got != tc.wantUA {
+			t.Fatalf("%s: got User-Agent=%q, want %q", tc.name, got, tc.wantUA)
+		}
+	}
+
+	// Verify Surface.Limits cloning, validation, MaxBodyBytes, and MaxSSEFrameBytes enforcement.
+	var sseFrame string
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, sseFrame)
+	}))
+	defer up.Close()
+
+	limSurface := cloneSurface(base)
+	limSurface.Origin = up.URL
+	limSurface.Limits = &SurfaceLimits{
+		MaxBodyBytes:     256,
+		MaxSSEFrameBytes: 180,
+		MaxStreamSeconds: 60,
+	}
+	cloned := CanonicalSurface(limSurface)
+	limSurface.Limits.MaxBodyBytes = 999999
+	if cloned.Limits == nil || cloned.Limits.MaxBodyBytes != 256 || cloned.Limits.MaxSSEFrameBytes != 180 || cloned.Limits.MaxStreamSeconds != 60 {
+		t.Fatalf("Surface.Limits was not deep-cloned: %+v", cloned.Limits)
+	}
+
+	var lastLease *strictTokenBAICLease
+	gwLim, err := NewGateway(cloned, Options{
+		HTTPClient:        up.Client(),
+		AllowHTTPForTests: true,
+		TokenSource:       TokenSourceFunc(func(context.Context) (string, error) { return "tok", nil }),
+		Context: func(*http.Request) (contracts.RequestContext, error) {
+			return contracts.RequestContext{Version: contracts.Version, TenantID: "t1", RequestID: "r1", PrincipalID: "u1", ResourceID: "baic-ua"}, nil
+		},
+		Authorize: func(context.Context, contracts.RequestContext, Surface, Operation, Metadata) error { return nil },
+		Execution: ExecutionPreparerFunc(func(context.Context, ExecutionRequest) (execution.Lease, error) {
+			lastLease = &strictTokenBAICLease{}
+			return lastLease, nil
+		}),
+	})
+	if err != nil {
+		t.Fatalf("NewGateway with Limits: %v", err)
+	}
+
+	// Oversized request body (> 256 bytes) is rejected 400 before dispatch.
+	bigBody := `{"aicode":{"experience":"gemini-2.5-pro"},"contents":[{"role":"user","parts":[{"text":"` + strings.Repeat("x", 300) + `"}]}]}`
+	recBig := httptest.NewRecorder()
+	gwLim.ServeHTTP(recBig, httptest.NewRequest(http.MethodPost, "/v1/projects/ge-prod/locations/us-central1:generateContent", strings.NewReader(bigBody)))
+	if recBig.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for body > SurfaceLimits.MaxBodyBytes, got %d", recBig.Code)
+	}
+
+	// Oversized SSE frame (> 180 bytes) fails controlled SSE observation bound.
+	sseFrame = "data: {\"response\":{\"candidates\":[{\"index\":0,\"finishReason\":\"STOP\",\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"" + strings.Repeat("z", 200) + "\"}]}}],\"usageMetadata\":{\"promptTokenCount\":1,\"candidatesTokenCount\":1,\"totalTokenCount\":2}}}\n\n"
+	smallBody := `{"aicode":{"experience":"gemini-2.5-pro"},"contents":[{"parts":[{"text":"hi"}]}]}`
+	recSSE := httptest.NewRecorder()
+	gwLim.ServeHTTP(recSSE, httptest.NewRequest(http.MethodPost, "/v1/projects/ge-prod/locations/us-central1:streamGenerateContent?alt=sse", strings.NewReader(smallBody)))
+	if lastLease == nil || lastLease.result.Terminal || lastLease.result.Err == nil || !strings.Contains(lastLease.result.Err.Error(), "SSE observation bound exceeded") {
+		t.Fatalf("expected SSE observation bound exceeded, got %+v", lastLease)
 	}
 }

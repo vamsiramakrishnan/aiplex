@@ -16,8 +16,8 @@ import (
 
 var (
 	genaiClientPath        = regexp.MustCompile(`^/v1beta/models/([A-Za-z0-9._@-]+):(generateContent|streamGenerateContent|countTokens|embedContent|batchEmbedContents)$`)
-	baicClientLocationPath = regexp.MustCompile(`^/v1(?:alpha|beta|main)/projects/([A-Za-z0-9._-]+)/locations/[a-z0-9-]+:(generateContent|streamGenerateContent|queryConfig|fetchQuotaStatus|fetchConfig|selfAssignLicense|sendTelemetry)$`)
-	baicClientGlobalPath   = regexp.MustCompile(`^/v1(?:alpha|beta):(fetchLicenses|sendTelemetry)$`)
+	baicClientLocationPath = regexp.MustCompile(`^/(v[0-9][A-Za-z0-9._-]{0,31})/projects/([A-Za-z0-9._-]+)/locations/[a-z0-9-]+:(generateContent|streamGenerateContent|queryConfig|fetchQuotaStatus|fetchConfig|selfAssignLicense|sendTelemetry)$`)
+	baicClientGlobalPath   = regexp.MustCompile(`^/(v[0-9][A-Za-z0-9._-]{0,31}):(fetchLicenses|sendTelemetry)$`)
 )
 
 type clientPathError struct {
@@ -74,7 +74,8 @@ func (h *ConnectedHandler) ClientGateway(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	local := strings.TrimPrefix(r.URL.Path, "/api/v1/llm/gateway/"+id)
-	path, body, e := clientNativePath(connection.Surface, r, local)
+	limit := effectiveSurfaceMaxBody(connection.Surface, h.maxModelBodyBytes())
+	path, body, e := clientNativePathWithLimit(connection.Surface, r, local, limit)
 	if e != nil {
 		var cerr *clientPathError
 		if errors.As(e, &cerr) {
@@ -101,11 +102,19 @@ func (h *ConnectedHandler) ClientGateway(w http.ResponseWriter, r *http.Request)
 	}
 	h.NativeModel(w, cloned)
 }
+
 func clientNativePath(s modelapi.Surface, r *http.Request, path string) (string, []byte, error) {
+	return clientNativePathWithLimit(s, r, path, 8<<20)
+}
+
+func clientNativePathWithLimit(s modelapi.Surface, r *http.Request, path string, maxBody int64) (string, []byte, error) {
+	if maxBody <= 0 {
+		maxBody = 8 << 20
+	}
 	if strings.ContainsAny(path, "%\\\r\n") || strings.Contains(path, "..") {
 		return "", nil, fmt.Errorf("invalid client path")
 	}
-	if s.Provider != nil {
+	if s.Provider != nil && s.Provider.ID != "" {
 		return providerClientNativePath(s, r, path)
 	}
 	base := "/" + s.APIVersion + "/projects/" + s.Project + "/locations/" + s.Location
@@ -121,9 +130,9 @@ func clientNativePath(s modelapi.Surface, r *http.Request, path string) (string,
 			if _, _, installed := s.OperationFor(r.Method, nativePath); !installed {
 				return "", nil, &clientPathError{status: http.StatusNotFound, code: "UNSUPPORTED_OPERATION", message: "operation is not allowed by this surface"}
 			}
-			data, err := io.ReadAll(io.LimitReader(r.Body, (8<<20)+1))
-			if err != nil || len(data) > 8<<20 {
-				return "", nil, &clientPathError{status: http.StatusRequestEntityTooLarge, code: "REQUEST_TOO_LARGE", message: "request body exceeds 8 MiB"}
+			data, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
+			if err != nil || int64(len(data)) > maxBody {
+				return "", nil, &clientPathError{status: http.StatusRequestEntityTooLarge, code: "REQUEST_TOO_LARGE", message: formatBodyLimitMessage(maxBody)}
 			}
 			translated, err := modelapi.TranslateGenAIToBusinessAICode(s, match[1], data)
 			if err != nil {
@@ -132,15 +141,19 @@ func clientNativePath(s modelapi.Surface, r *http.Request, path string) (string,
 			}
 			return nativePath, translated, nil
 		}
-		if locMatch := baicClientLocationPath.FindStringSubmatch(path); locMatch != nil && locMatch[1] != "." {
-			nativePath := base + ":" + locMatch[2]
+		if locMatch := baicClientLocationPath.FindStringSubmatch(path); locMatch != nil && locMatch[2] != "." {
+			ver, verb := locMatch[1], locMatch[3]
+			if ver == "v1main" && (verb == "fetchConfig" || verb == "selfAssignLicense") {
+				return "", nil, &clientPathError{status: http.StatusNotFound, code: "UNSUPPORTED_OPERATION", message: "operation is not allowed by this surface"}
+			}
+			nativePath := base + ":" + verb
 			if _, _, installed := s.OperationFor(r.Method, nativePath); !installed {
 				return "", nil, &clientPathError{status: http.StatusNotFound, code: "UNSUPPORTED_OPERATION", message: "operation is not allowed by this surface"}
 			}
 			return nativePath, nil, nil
 		}
-		if globMatch := baicClientGlobalPath.FindStringSubmatch(path); globMatch != nil {
-			nativePath := "/" + s.APIVersion + ":" + globMatch[1]
+		if globMatch := baicClientGlobalPath.FindStringSubmatch(path); globMatch != nil && globMatch[1] != "v1main" {
+			nativePath := "/" + s.APIVersion + ":" + globMatch[2]
 			if _, _, installed := s.OperationFor(r.Method, nativePath); !installed {
 				return "", nil, &clientPathError{status: http.StatusNotFound, code: "UNSUPPORTED_OPERATION", message: "operation is not allowed by this surface"}
 			}
@@ -185,9 +198,9 @@ func clientNativePath(s modelapi.Surface, r *http.Request, path string) (string,
 			// body and headers. Only Vertex operations require a translated body.
 			return path, nil, nil
 		}
-		data, e := io.ReadAll(io.LimitReader(r.Body, (8<<20)+1))
-		if e != nil || len(data) > 8<<20 {
-			return "", nil, fmt.Errorf("request body exceeds bound")
+		data, e := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
+		if e != nil || int64(len(data)) > maxBody {
+			return "", nil, &clientPathError{status: http.StatusRequestEntityTooLarge, code: "REQUEST_TOO_LARGE", message: formatBodyLimitMessage(maxBody)}
 		}
 		if e = modelapi.ValidateJSON(data); e != nil {
 			return "", nil, fmt.Errorf("invalid native JSON: %w", e)
@@ -201,7 +214,15 @@ func clientNativePath(s modelapi.Surface, r *http.Request, path string) (string,
 			return "", nil, fmt.Errorf("model required")
 		}
 		delete(payload, "model")
-		payload["anthropic_version"] = json.RawMessage(`"vertex-2023-10-16"`)
+		anthropicVer := "vertex-2023-10-16"
+		if s.Provider != nil && s.Provider.AnthropicVersion != "" {
+			anthropicVer = s.Provider.AnthropicVersion
+		}
+		encodedVer, err := json.Marshal(anthropicVer)
+		if err != nil {
+			return "", nil, err
+		}
+		payload["anthropic_version"] = json.RawMessage(encodedVer)
 		method := "rawPredict"
 		var stream bool
 		if raw := payload["stream"]; raw != nil {

@@ -281,3 +281,100 @@ func TestLedgerSummaryAndPriceDecodeNewFields(t *testing.T) {
 		t.Fatal("absent batch selector must stay nil, distinct from false")
 	}
 }
+
+func TestAccessPointPreservesAgentsTelemetryAckVerbsAndMaxBodyBytes(t *testing.T) {
+	storedSpec := `{"id":"ide","caller_kinds":["user"],"subjects":{},"models":[{"name":"gemini","surface_ref":"baic","native_model":"gemini-2.5-pro"}],"agents":[{"name":"corp-agent","connection_ref":"gem-ent"}],"telemetry_ack_verbs":[],"max_telemetry_body_bytes":4096,"future_ap_field":{"keep":true}}`
+	var putBody string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/access-points/ide":
+			w.Write([]byte(`{"tenant_id":"t","kind":"access-point","id":"ide","revision":7,"spec":` + storedSpec + `}`))
+		case r.Method == http.MethodPut && r.URL.Path == "/api/v1/access-points/ide":
+			putBody, _ = readAll(r)
+			w.Write([]byte(`{"tenant_id":"t","kind":"access-point","id":"ide","revision":8,"spec":` + putBody + `}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	c := aiplex.NewClient(server.URL)
+	ctx := context.Background()
+
+	got, err := c.GetAccessPoint(ctx, "ide")
+	if err != nil {
+		t.Fatalf("GetAccessPoint: %v", err)
+	}
+	if len(got.Spec.Agents) != 1 || got.Spec.Agents[0].Name != "corp-agent" || got.Spec.Agents[0].ConnectionRef != "gem-ent" {
+		t.Fatalf("Agents lost on GetAccessPoint: %+v", got.Spec.Agents)
+	}
+	if got.Spec.TelemetryAckVerbs == nil || len(got.Spec.TelemetryAckVerbs) != 0 {
+		t.Fatalf("explicit empty telemetry_ack_verbs [] must stay non-nil empty slice, got %#v", got.Spec.TelemetryAckVerbs)
+	}
+	if got.Spec.MaxTelemetryBodyBytes != 4096 {
+		t.Fatalf("MaxTelemetryBodyBytes lost: got %d", got.Spec.MaxTelemetryBodyBytes)
+	}
+
+	if _, err := c.PutAccessPoint(ctx, got.Spec, got.Revision); err != nil {
+		t.Fatalf("PutAccessPoint: %v", err)
+	}
+	for _, want := range []string{
+		`"agents":[{"name":"corp-agent","connection_ref":"gem-ent"}]`,
+		`"telemetry_ack_verbs":[]`,
+		`"max_telemetry_body_bytes":4096`,
+		`"future_ap_field":{"keep":true}`,
+	} {
+		if !strings.Contains(putBody, want) {
+			t.Fatalf("PutAccessPoint dropped %s in body: %s", want, putBody)
+		}
+	}
+
+	// Nil TelemetryAckVerbs omits telemetry_ack_verbs so server defaults apply.
+	nilVerbsOut, err := json.Marshal(aiplex.AccessPoint{
+		ID:          "ide",
+		CallerKinds: []string{aiplex.CallerKindUser},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(nilVerbsOut), "telemetry_ack_verbs") {
+		t.Fatalf("nil TelemetryAckVerbs must be omitted, got %s", nilVerbsOut)
+	}
+}
+
+func TestUnmarshalWithExtraRejectsCaseMismatchedPolicyFields(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		into func([]byte) error
+		want string
+	}{
+		{
+			name: "Allowed_User_Tiers on ModelBusinessAICode",
+			raw:  `{"surface":{"id":"baic","protocol":"google-businessaicode","origin":"https://businessaicode.googleapis.com","business_ai_code":{"Allowed_User_Tiers":["gcp-ge-enterprise-tier"]}}}`,
+			into: func(b []byte) error { var s aiplex.ModelSurfaceSpec; return json.Unmarshal(b, &s) },
+			want: "Allowed_User_Tiers",
+		},
+		{
+			name: "Max_Body_Bytes on ModelSurfaceLimits",
+			raw:  `{"surface":{"id":"baic","protocol":"google-businessaicode","origin":"https://businessaicode.googleapis.com","limits":{"Max_Body_Bytes":65536}}}`,
+			into: func(b []byte) error { var s aiplex.ModelSurfaceSpec; return json.Unmarshal(b, &s) },
+			want: "Max_Body_Bytes",
+		},
+		{
+			name: "Telemetry_Ack_Verbs on AccessPoint",
+			raw:  `{"id":"ide","caller_kinds":["user"],"subjects":{},"Telemetry_Ack_Verbs":["recordTelemetry"]}`,
+			into: func(b []byte) error { var ap aiplex.AccessPoint; return json.Unmarshal(b, &ap) },
+			want: "Telemetry_Ack_Verbs",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.into([]byte(tc.raw))
+			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "case mismatch") {
+				t.Fatalf("expected case mismatch error mentioning %q, got %v", tc.want, err)
+			}
+		})
+	}
+}
+

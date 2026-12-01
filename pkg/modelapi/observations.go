@@ -746,9 +746,10 @@ func (g *Gateway) copySSE(w http.ResponseWriter, r *http.Request, reader io.Read
 			g.emitLegacy(r.Context(), owner, pendingTerminal)
 		}
 	}()
+	maxFrame := g.maxSSEFrameBytes()
 	for {
 		chunk, e := input.ReadSlice('\n')
-		if event.Len()+len(chunk) > 1<<20 {
+		if event.Len()+len(chunk) > maxFrame {
 			return
 		}
 		_, _ = event.Write(chunk)
