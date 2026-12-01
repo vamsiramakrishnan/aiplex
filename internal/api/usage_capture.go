@@ -227,6 +227,7 @@ func (c *usageCapture) instrumentModel(opts *modelapi.Options, connection ModelC
 	opts.Authorize = func(ctx context.Context, request contracts.RequestContext, s modelapi.Surface, op modelapi.Operation, m modelapi.Metadata) error {
 		c.set(func(r *usageledger.Record) {
 			r.Operation = op.ID
+			c.anthropicRaw = s.ExclusiveInputUsage(op)
 			if m.Model != "" {
 				if model, err := s.ModelID(m.Model); err == nil {
 					r.ModelID = model
@@ -438,7 +439,7 @@ func (l *usageLease) Resource(ctx context.Context, resource execution.Resource) 
 func (l *usageLease) Finish(ctx context.Context, result execution.Result) error {
 	err := l.inner.Finish(ctx, result)
 	l.capture.mu.Lock()
-	if result.Err != nil {
+	if result.Err != nil && !result.NotSent && !result.Rejected {
 		l.capture.incomplete = true
 	}
 	l.capture.mu.Unlock()
@@ -449,7 +450,7 @@ func (l *usageLease) Finish(ctx context.Context, result execution.Result) error 
 func (l *usageLease) Abort(ctx context.Context) error { return l.inner.Abort(ctx) }
 
 func (l *usageLease) AttemptID() string {
-	if receipt, ok := l.inner.(execution.Receipt); ok {
+	if receipt, ok := l.inner.(interface{ AttemptID() string }); ok {
 		return receipt.AttemptID()
 	}
 	return ""
@@ -537,9 +538,9 @@ func (c *usageCapture) finish() {
 		l.mu.Unlock()
 	}
 	counters := c.usage.Snapshot()
-	if hijacked && !terminalSeen {
-		// A relayed session without a final usage observation: whatever was
-		// observed is a lower bound (or labelled more specifically).
+	if hijacked && (!terminalSeen || incomplete) {
+		// A relayed session without final usage across every dispatched turn:
+		// whatever was observed is a lower bound (or labelled more specifically).
 		incomplete = true
 		if bound == "" {
 			bound = usageledger.UsageLowerBound
@@ -657,14 +658,20 @@ func (h *ConnectedHandler) submitExchange(parent context.Context, span trace.Spa
 		}
 		if len(attemptIDs) > 0 && quota != nil {
 			record.BudgetIDs = quota.budgetsDrawnAll(ctx, record.TenantID, attemptIDs)
-			cost, settledTurns, ok := quota.settledCostAll(ctx, record.TenantID, attemptIDs)
+			cost, settledTurns, ok, unsettled := quota.settledCostAll(ctx, record.TenantID, attemptIDs)
 			if hijacked && settledTurns > 1 {
 				record.Requests = int64(settledTurns)
+			}
+			if unsettled {
+				return record, nil
 			}
 			if ok {
 				record.Cost = cost
 				return record, nil
 			}
+		}
+		if record.UsageBound == usageledger.UsageLowerBound || record.UsageBound == usageledger.UsageAmbiguous {
+			return record, nil
 		}
 		if record.ModelID != "" {
 			prices, err := h.ModelPrices(ctx, record.TenantID)
@@ -868,45 +875,59 @@ func (h *QuotaHost) settledCost(ctx context.Context, tenant, attempt string) (us
 	return *found, true
 }
 
-func (h *QuotaHost) settledCostAll(ctx context.Context, tenant string, attempts []string) (usageledger.Cost, int, bool) {
-	value, ok := h.tenants[tenant]
-	if !ok || value.engine == nil {
-		return usageledger.Cost{}, 0, false
+func (h *QuotaHost) settledCostAll(ctx context.Context, tenant string, attempts []string) (cost usageledger.Cost, settledTurns int, ok bool, unsettled bool) {
+	value, exists := h.tenants[tenant]
+	if !exists || value.engine == nil {
+		return usageledger.Cost{}, 0, false, len(attempts) > 0
 	}
-	settledTurns := 0
 	var currency string
 	var scale uint8
 	total := new(big.Int)
 	haveCost := false
+	missingMoney := false
 	for _, attempt := range attempts {
 		info, err := value.engine.GetAttempt(ctx, tenant, attempt)
-		if err != nil || info.Decision.State != "settled" {
+		if err != nil {
+			unsettled = true
 			continue
 		}
-		settledTurns++
-		c, ok := h.settledCost(ctx, tenant, attempt)
-		if !ok {
-			return usageledger.Cost{}, settledTurns, false
+		switch info.Decision.State {
+		case "denied", "released":
+			continue
+		case "settled":
+			settledTurns++
+			c, hasMoney := h.settledCost(ctx, tenant, attempt)
+			if !hasMoney {
+				missingMoney = true
+				continue
+			}
+			amt, valid := new(big.Int).SetString(c.Amount, 10)
+			if !valid {
+				unsettled = true
+				continue
+			}
+			if !haveCost {
+				currency, scale, haveCost = c.Currency, c.Scale, true
+			} else if c.Currency != currency || c.Scale != scale {
+				unsettled = true
+				continue
+			}
+			total.Add(total, amt)
+		default:
+			unsettled = true
 		}
-		amt, valid := new(big.Int).SetString(c.Amount, 10)
-		if !valid {
-			return usageledger.Cost{}, settledTurns, false
-		}
-		if !haveCost {
-			currency, scale, haveCost = c.Currency, c.Scale, true
-		} else if c.Currency != currency || c.Scale != scale {
-			return usageledger.Cost{}, settledTurns, false
-		}
-		total.Add(total, amt)
 	}
-	if !haveCost {
-		return usageledger.Cost{}, settledTurns, false
+	if unsettled || (missingMoney && haveCost) {
+		return usageledger.Cost{}, settledTurns, false, true
+	}
+	if !haveCost || missingMoney {
+		return usageledger.Cost{}, settledTurns, false, false
 	}
 	out := usageledger.Cost{Basis: usageledger.BasisSettled, Currency: currency, Amount: total.String(), Scale: scale}
 	if out.Validate() != nil {
-		return usageledger.Cost{}, settledTurns, false
+		return usageledger.Cost{}, settledTurns, false, true
 	}
-	return out, settledTurns, true
+	return out, settledTurns, true, false
 }
 
 // usageWriter records the status and completion of the native response

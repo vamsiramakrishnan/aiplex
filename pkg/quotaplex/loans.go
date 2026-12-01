@@ -92,6 +92,9 @@ func loanBudgetLimit(policy *CompiledPolicy, rule BudgetRule, now time.Time) (Bu
 	if rule.Scope.Kind != "account" || rule.Scope.ID == "" {
 		return BudgetLimit{}, fmt.Errorf("sharing requires explicit account budgets")
 	}
+	if rule.Period.Kind == "rolling" {
+		return BudgetLimit{}, fmt.Errorf("sharing requires fixed, interval, or calendar budget windows; rolling budgets cannot lend or borrow")
+	}
 	window, err := rule.Period.Resolve(now)
 	if err != nil {
 		return BudgetLimit{}, err

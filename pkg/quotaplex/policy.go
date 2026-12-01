@@ -330,6 +330,9 @@ func Compile(input Policy) (*CompiledPolicy, error) {
 		if !lenderOK || !borrowerOK || lender.ID == borrower.ID || lender.Scope.Kind != "account" || borrower.Scope.Kind != "account" || lender.Scope.ID == "" || borrower.Scope.ID == "" || lender.Scope.ID == borrower.Scope.ID || lender.MeterID != borrower.MeterID || lender.Match != borrower.Match {
 			return nil, fmt.Errorf("sharing requires distinct explicit accounts, known budget rules and identical meter/target selectors")
 		}
+		if lender.Period.Kind == "rolling" || borrower.Period.Kind == "rolling" {
+			return nil, fmt.Errorf("sharing requires fixed, interval, or calendar budget windows; rolling budgets cannot lend or borrow")
+		}
 		compiled.lineages[policyLineage(policy.ID, "loan", loan.ID)] = policyDigest(struct {
 			Rule             LoanRule
 			Lender, Borrower string

@@ -426,3 +426,39 @@ func TestRollingRetryAfterNoInt64OverflowAndBudgetBalancePrunesRolling(t *testin
 	}
 }
 
+func TestRollingBudgetSharingRulesAreRejected(t *testing.T) {
+	base := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
+	fixedPeriod := Period{Kind: "fixed", Start: base, End: base.Add(24 * time.Hour)}
+	rollingPeriod := Period{Kind: "rolling", Duration: 5 * time.Hour}
+
+	for _, tc := range []struct {
+		name           string
+		lenderPeriod   Period
+		borrowerPeriod Period
+	}{
+		{"rolling_lender", rollingPeriod, fixedPeriod},
+		{"rolling_borrower", fixedPeriod, rollingPeriod},
+		{"both_rolling", rollingPeriod, rollingPeriod},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := drawPolicy(base)
+			p.Accounts = []Account{
+				{ID: "acct-a", Priority: 2, TenantWide: true},
+				{ID: "acct-b", Priority: 1, TenantWide: true},
+			}
+			p.Budgets = []BudgetRule{
+				{ID: "lender", Scope: Scope{Kind: "account", ID: "acct-a"}, MeterID: "tokens", Limit: 100, Period: tc.lenderPeriod},
+				{ID: "borrower", Scope: Scope{Kind: "account", ID: "acct-b"}, MeterID: "tokens", Limit: 10, Period: tc.borrowerPeriod},
+			}
+			p.Sharing = []LoanRule{
+				{ID: "share-ab", LenderRuleID: "lender", BorrowerRuleID: "borrower", MaxAmount: 80, MaxDuration: time.Hour},
+			}
+			if _, err := Compile(p); err == nil {
+				t.Fatalf("expected Compile to reject sharing rule with %s", tc.name)
+			}
+		})
+	}
+	if _, err := loanBudgetLimit(&CompiledPolicy{}, BudgetRule{ID: "r", Scope: Scope{Kind: "account", ID: "acct-a"}, MeterID: "tokens", Limit: 100, Period: rollingPeriod}, base); err == nil {
+		t.Fatalf("expected loanBudgetLimit to reject rolling budget")
+	}
+}

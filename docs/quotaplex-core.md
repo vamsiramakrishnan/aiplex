@@ -24,7 +24,7 @@ Default traffic does not acquire quotas by registering the library. See the
 | Concurrency | One active permit per admitted attempt in every matched scope; known-undispatched abort or terminal settlement releases permits |
 | Lifecycle | Single dispatch claim, retained unknown exposure, idempotent terminal usage acknowledgement and original-plan settlement |
 | Usage recovery | Immutable terminal outbox, fenced/backoff settlement work, bounded recovery pages and retained mismatched-model evidence |
-| Allocation loans | Explicit policy-authorized transfers between compatible account budgets; source/destination windows, floors and outstanding limits are pinned |
+| Allocation loans | Explicit policy-authorized transfers between compatible fixed, interval, or calendar account budgets (rolling budgets are refused); source/destination windows, floors and outstanding limits are pinned |
 | Weighted selection | Bounded DRR primitive plus opt-in atomic queue/admission/capacity scheduler with protected partitions, deadline/cancellation and retained replay history |
 | Storage | Snapshot-isolated memory reference backend and a native multi-document Firestore transaction adapter |
 

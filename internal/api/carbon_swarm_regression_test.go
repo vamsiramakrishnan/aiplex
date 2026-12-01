@@ -346,7 +346,13 @@ func TestCarbonSwarmMultiTurnResponsesWebSocketLedgerAndAgentFailures(t *testing
 		r.Use(RequireIdentity(false))
 		h.MountBudgets(r)
 	})
-	srv := httptest.NewServer(router)
+	wsDone := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		router.ServeHTTP(w, r)
+		if websocket.IsWebSocketUpgrade(r) {
+			close(wsDone)
+		}
+	}))
 	defer srv.Close()
 
 	// 1. Semicolon-delimited query credential (?alt=sse;key=secret) must be rejected 401 by NativeKeyHeaders.
@@ -386,20 +392,18 @@ func TestCarbonSwarmMultiTurnResponsesWebSocketLedgerAndAgentFailures(t *testing
 		}
 	}
 	_ = wsConn.Close()
+	select {
+	case <-wsDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("ws session handler did not return")
+	}
 	var wsRec *usageledger.Record
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		for _, item := range ledgerRecords() {
-			if item.Operation == "openai.v1.responses-websocket" {
-				cp := item
-				wsRec = &cp
-				break
-			}
-		}
-		if wsRec != nil {
+	for _, item := range ledgerRecords() {
+		if item.Operation == "openai.v1.responses-websocket" {
+			cp := item
+			wsRec = &cp
 			break
 		}
-		time.Sleep(10 * time.Millisecond)
 	}
 	if wsRec == nil {
 		t.Fatalf("expected 1 WS ledger record")
@@ -495,5 +499,303 @@ func TestCarbonSwarmMultiTurnResponsesWebSocketLedgerAndAgentFailures(t *testing
 	prevResp.Body.Close()
 	if prevResp.StatusCode != http.StatusOK || !strings.Contains(string(prevBody), `"low-with-tools"`) {
 		t.Fatalf("expected low-with-tools to draw on mcplex preview, got %d %s", prevResp.StatusCode, prevBody)
+	}
+}
+
+func TestCodexReviewMultiTurnWSInterruptedSecondTurnPreservesUnknownCost(t *testing.T) {
+	now := time.Now().UTC().Truncate(24 * time.Hour).Add(26 * time.Hour)
+	nowFn := func() time.Time { return now }
+	authority := &quotaHostTestBounds{input: 1000, expiry: now.Add(time.Hour)}
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		// Turn 1: complete and settle.
+		if _, _, err := conn.ReadMessage(); err != nil {
+			return
+		}
+		_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.created","response":{"id":"resp_1","model":"gpt-5.4","status":"in_progress"}}`))
+		_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.completed","response":{"id":"resp_1","model":"gpt-5.4","status":"completed","output":[],"usage":{"input_tokens":50,"input_tokens_details":{"cached_tokens":10},"output_tokens":20,"output_tokens_details":{"reasoning_tokens":0},"total_tokens":70}}}`))
+		// Turn 2: accept response.create + emit response.created, then drop socket before completion!
+		if _, _, err := conn.ReadMessage(); err != nil {
+			return
+		}
+		_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.created","response":{"id":"resp_2","model":"gpt-5.4","status":"in_progress"}}`))
+	}))
+	defer up.Close()
+
+	iamStore := registry.NewMemoryStore()
+	if err := iamStore.PutRoleBinding(context.Background(), &models.RoleBinding{
+		ID: "rb-alice", Group: "eng", Role: models.RoleViewer,
+		Scopes: []string{"llm:surface:codex-s:*", "llm:model:gpt-5.4"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	validator := auth.NewWIFValidator(iamStore, auth.WIFConfig{
+		Verifier: multiCallerVerifier{
+			now: nowFn,
+			users: map[string]struct {
+				sub    string
+				groups []any
+			}{"jwt-alice": {sub: "alice", groups: []any{"eng"}}},
+		},
+		TrustedIssuers:  []string{apIssuer},
+		WorkforcePoolID: "people",
+		IsWorkforce:     true,
+	})
+	rt, err := connections.New(connections.Config{Network: endpointpolicy.Config{AllowedOrigins: []string{up.URL}, AllowLoopback: true}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meters := map[string]string{
+		"requests":              "requests",
+		"uncached_input_tokens": "uncached_input_tokens",
+		"cached_tokens":         "cached_tokens",
+		"output_tokens":         "output_tokens",
+	}
+	policy := quotaplex.Policy{
+		Version: quotaplex.Version, TenantID: "tenant", ID: "ws-interrupted-policy", Revision: 1, EffectiveAt: now.Add(-time.Hour),
+		Meters: map[string]quotaplex.Meter{
+			"requests":              {ID: "requests", Unit: "requests"},
+			"uncached_input_tokens": {ID: "uncached_input_tokens", Unit: "tokens", Billable: true},
+			"cached_tokens":         {ID: "cached_tokens", Unit: "tokens", Billable: true},
+			"output_tokens":         {ID: "output_tokens", Unit: "tokens", Billable: true},
+			"usd":                   {ID: "usd", Unit: "money", Currency: "USD", Scale: 6},
+		},
+		PriceBooks: []quotaplex.PriceBook{{
+			ID: "pb", Revision: 1, Match: quotaplex.Match{Plane: "llmplex", Provider: modelapi.ProviderOpenAI},
+			Prices: []quotaplex.UnitPrice{
+				{MeterID: "uncached_input_tokens", MoneyMeterID: "usd", Numerator: 100, Denominator: 1},
+				{MeterID: "cached_tokens", MoneyMeterID: "usd", Numerator: 10, Denominator: 1},
+				{MeterID: "output_tokens", MoneyMeterID: "usd", Numerator: 200, Denominator: 1},
+			},
+		}},
+		Accounts:    []quotaplex.Account{{ID: "eng", TenantWide: true}},
+		Concurrency: []quotaplex.ConcurrencyRule{{ID: "conc", Scope: quotaplex.Scope{Kind: "tenant"}, Limit: 8}},
+	}
+	qHost, err := NewQuotaHost(context.Background(), QuotaHostConfig{
+		Tenants: []QuotaTenantConfig{{Policy: policy, Activate: true}},
+		Bindings: []QuotaBinding{
+			{ID: "codex-ws", TenantID: "tenant", Plane: "llmplex", ResourceID: "codex-s", OperationID: "openai.v1.responses-websocket", Provider: modelapi.ProviderOpenAI, Model: "gpt-5.4", ModelVersion: "gpt-5.4", Profile: quotaProfileOpenAIAgentic, FundingAccountID: "eng", Meters: meters},
+		},
+	}, quotaplex.NewMemoryStore(), nowFn, nil, authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resStore := resources.NewMemoryStore()
+	// Configure an operator ModelPrice as well to prove fallback Estimate does not price partial Turn 1 tokens as total session cost.
+	putModelPrice(t, resStore, `{"id":"gpt-5-4-usd","model_id":"gpt-5.4","currency":"USD","scale":6,"meters":{"input_tokens":{"numerator":100,"denominator":1},"cache_read_tokens":{"numerator":10,"denominator":1},"output_tokens":{"numerator":200,"denominator":1}}}`)
+	h := NewConnectedHandler(resStore, rt, func(*http.Request) (string, error) { return "tenant", nil }, nil, true)
+	h.Quota = qHost
+	h.ResolveAccess = validator.SyncUserScopes
+	installProviderCredentials(t, h)
+	ledgerRecords := attachLedger(t, h)
+
+	ops, _ := modelapi.SelectProviderOperations(modelapi.ProviderOpenAI, "openai.v1.responses", "openai.v1.responses-websocket")
+	cohesionRecord(t, resStore, "model-surface", "codex-s", ModelConnection{
+		Surface: modelapi.Surface{ID: "codex-s", Protocol: modelapi.ProtocolOpenAIResponses, Origin: up.URL, Models: []string{"gpt-5.4"}, Operations: ops, Provider: &modelapi.Provider{ID: modelapi.ProviderOpenAI}, WebSocket: &modelapi.WebSocketSessions{Metering: modelapi.SessionMeteringToken}},
+		Auth:    &toolcredential.Auth{Type: toolcredential.Bearer, SecretRef: "provider-key"},
+	})
+	cohesionRecord(t, resStore, AccessPointKind, "coding", AccessPoint{
+		ID: "coding", CallerKinds: []string{CallerUser},
+		Models: []AccessPointModel{{Name: "gpt-5.4", SurfaceRef: "codex-s", NativeModel: "gpt-5.4"}},
+	})
+	router := chi.NewRouter()
+	router.Use(RequestID, NativeKeyHeaders, WIFAuthMode(validator, false))
+	h.MountAccessPointEndpoints(router)
+	wsDone := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		router.ServeHTTP(w, r)
+		if websocket.IsWebSocketUpgrade(r) {
+			close(wsDone)
+		}
+	}))
+	defer srv.Close()
+
+	wsConn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http")+"/ap/coding/v1/responses?model=gpt-5.4", http.Header{"Authorization": []string{"Bearer jwt-alice"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Turn 1
+	if err := wsConn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"gpt-5.4","max_output_tokens":64,"input":"turn1"}`)); err != nil {
+		t.Fatal(err)
+	}
+	for j := 0; j < 2; j++ {
+		if _, _, err := wsConn.ReadMessage(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Turn 2 (interrupted after response.created)
+	if err := wsConn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"gpt-5.4","max_output_tokens":64,"input":"turn2"}`)); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		if _, _, err := wsConn.ReadMessage(); err != nil {
+			break
+		}
+	}
+	_ = wsConn.Close()
+	select {
+	case <-wsDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("ws session handler did not return")
+	}
+
+	var wsRec *usageledger.Record
+	for _, item := range ledgerRecords() {
+		if item.Operation == "openai.v1.responses-websocket" {
+			cp := item
+			wsRec = &cp
+			break
+		}
+	}
+	if wsRec == nil {
+		t.Fatalf("expected WS ledger record")
+	}
+	if wsRec.Status != usageledger.StatusUnknown || wsRec.UsageBound != usageledger.UsageLowerBound {
+		t.Fatalf("expected interrupted multi-turn WS session to record StatusUnknown + UsageLowerBound, got status=%s bound=%s", wsRec.Status, wsRec.UsageBound)
+	}
+	if wsRec.Cost.Basis != usageledger.BasisUnknown {
+		t.Fatalf("expected interrupted multi-turn WS session to preserve unknown cost (never partial Turn 1 cost), got %+v", wsRec.Cost)
+	}
+}
+
+func TestCodexReviewAzureMessagesNormalizesCacheInputAcrossQuotaModes(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Minute)
+	nowFn := func() time.Time { return now }
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/anthropic/v1/messages":
+			_, _ = w.Write([]byte(`{"id":"msg_az","type":"message","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":10,"cache_read_input_tokens":100,"cache_creation_input_tokens":20,"output_tokens":15}}`))
+		case "/openai/v1/chat/completions":
+			_, _ = w.Write([]byte(`{"id":"chatcmpl_az","object":"chat.completion","model":"gpt-5.4","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":100,"prompt_tokens_details":{"cached_tokens":80},"completion_tokens":12,"total_tokens":112}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer up.Close()
+
+	iamStore := registry.NewMemoryStore()
+	if err := iamStore.PutRoleBinding(context.Background(), &models.RoleBinding{
+		ID: "rb-alice", Group: "eng", Role: models.RoleViewer,
+		Scopes: []string{"llm:surface:azure-claude:*", "llm:surface:azure-chat:*", "llm:model:claude-sonnet-4-6", "llm:model:gpt-5.4"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	validator := auth.NewWIFValidator(iamStore, auth.WIFConfig{
+		Verifier: multiCallerVerifier{
+			now: nowFn,
+			users: map[string]struct {
+				sub    string
+				groups []any
+			}{"jwt-alice": {sub: "alice", groups: []any{"eng"}}},
+		},
+		TrustedIssuers:  []string{apIssuer},
+		WorkforcePoolID: "people",
+		IsWorkforce:     true,
+	})
+	rt, err := connections.New(connections.Config{Network: endpointpolicy.Config{AllowedOrigins: []string{up.URL}, AllowLoopback: true}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resStore := resources.NewMemoryStore()
+	h := NewConnectedHandler(resStore, rt, func(*http.Request) (string, error) { return "tenant", nil }, nil, true)
+	// Quota nil exercises raw upstream counter normalization directly in usageCapture!
+	h.Quota = nil
+	h.ResolveAccess = validator.SyncUserScopes
+	installProviderCredentials(t, h)
+	ledgerRecords := attachLedger(t, h)
+
+	azAnthOps, err := modelapi.SelectProviderOperations(modelapi.ProviderAzureOpenAI, modelapi.AzureAnthropicMessagesOperation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	azChatOps, err := modelapi.SelectProviderOperations(modelapi.ProviderAzureOpenAI, "azure.v1.chat-completions")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cohesionRecord(t, resStore, "model-surface", "azure-claude", ModelConnection{
+		Surface: modelapi.Surface{
+			ID: "azure-claude", Protocol: modelapi.ProtocolAnthropicMessages, Origin: up.URL,
+			Models: []string{"claude-sonnet-4-6"}, Operations: azAnthOps,
+			Provider: &modelapi.Provider{ID: modelapi.ProviderAzureOpenAI, AnthropicVersion: "2023-06-01"},
+		},
+		Auth: &toolcredential.Auth{Type: toolcredential.APIKey, In: toolcredential.InHeader, Name: "api-key", SecretRef: "provider-key"},
+	})
+	cohesionRecord(t, resStore, "model-surface", "azure-chat", ModelConnection{
+		Surface: modelapi.Surface{
+			ID: "azure-chat", Protocol: modelapi.ProtocolOpenAIChat, Origin: up.URL,
+			Models: []string{"gpt-5.4"}, Operations: azChatOps,
+			Provider: &modelapi.Provider{ID: modelapi.ProviderAzureOpenAI},
+		},
+		Auth: &toolcredential.Auth{Type: toolcredential.APIKey, In: toolcredential.InHeader, Name: "api-key", SecretRef: "provider-key"},
+	})
+	cohesionRecord(t, resStore, AccessPointKind, "coding", AccessPoint{
+		ID: "coding", CallerKinds: []string{CallerUser},
+		Models: []AccessPointModel{
+			{Name: "claude-sonnet-4-6", SurfaceRef: "azure-claude", NativeModel: "claude-sonnet-4-6"},
+			{Name: "gpt-5.4", SurfaceRef: "azure-chat", NativeModel: "gpt-5.4"},
+		},
+	})
+
+	router := chi.NewRouter()
+	router.Use(RequestID, NativeKeyHeaders, WIFAuthMode(validator, false))
+	h.MountAccessPointEndpoints(router)
+	srv := httptest.NewServer(router)
+	defer srv.Close()
+
+	// 1. Azure Foundry /v1/messages: fresh=10, cache_read=100, cache_write=20 -> total input_tokens=130, uncached_input_tokens=10.
+	msgReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/ap/coding/v1/messages", strings.NewReader(`{"model":"claude-sonnet-4-6","max_tokens":32,"messages":[{"role":"user","content":"hi"}]}`))
+	msgReq.Header.Set("Authorization", "Bearer jwt-alice")
+	msgReq.Header.Set("Content-Type", "application/json")
+	msgResp, err := http.DefaultClient.Do(msgReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgBody, _ := io.ReadAll(msgResp.Body)
+	msgResp.Body.Close()
+	if msgResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 OK on Azure messages, got %d %s", msgResp.StatusCode, msgBody)
+	}
+
+	// 2. Azure OpenAI /v1/chat/completions on the SAME provider: prompt_tokens=100 (includes cached=80) -> input_tokens=100 (not 180!).
+	chatReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/ap/coding/v1/chat/completions", strings.NewReader(`{"model":"gpt-5.4","messages":[{"role":"user","content":"hi"}]}`))
+	chatReq.Header.Set("Authorization", "Bearer jwt-alice")
+	chatReq.Header.Set("Content-Type", "application/json")
+	chatResp, err := http.DefaultClient.Do(chatReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chatBody, _ := io.ReadAll(chatResp.Body)
+	chatResp.Body.Close()
+	if chatResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 OK on Azure chat completions, got %d %s", chatResp.StatusCode, chatBody)
+	}
+
+	var azMsgRec, azChatRec *usageledger.Record
+	for _, r := range ledgerRecords() {
+		cp := r
+		switch r.Operation {
+		case modelapi.AzureAnthropicMessagesOperation:
+			azMsgRec = &cp
+		case "azure.v1.chat-completions":
+			azChatRec = &cp
+		}
+	}
+	if azMsgRec == nil || azMsgRec.Usage == nil {
+		t.Fatalf("missing Azure Messages ledger record")
+	}
+	if *azMsgRec.Usage.InputTokens != 130 || *azMsgRec.Usage.CacheReadTokens != 100 || *azMsgRec.Usage.CacheWriteTokens != 20 || *azMsgRec.Usage.OutputTokens != 15 {
+		t.Fatalf("expected Azure Messages input=130 cache_read=100 cache_write=20 output=15, got %+v", azMsgRec.Usage)
+	}
+	if azChatRec == nil || azChatRec.Usage == nil {
+		t.Fatalf("missing Azure Chat ledger record")
+	}
+	if *azChatRec.Usage.InputTokens != 100 || *azChatRec.Usage.CacheReadTokens != 80 {
+		t.Fatalf("expected Azure Chat input=100 cache_read=80 (no double-add), got %+v", azChatRec.Usage)
 	}
 }
