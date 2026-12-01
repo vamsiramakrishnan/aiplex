@@ -241,6 +241,31 @@ func (v *STSIntrospectVerifier) Verify(ctx context.Context, tokenString string) 
 	if scope, ok := raw["scope"].(string); ok && strings.TrimSpace(scope) != "" {
 		normalized["scope"] = scope
 	}
+	for _, key := range []string{"email", "name", "hd"} {
+		if val, ok := raw[key].(string); ok && strings.TrimSpace(val) != "" {
+			normalized[key] = val
+		}
+	}
+	if rawAzp, exists := raw["azp"]; exists && rawAzp != nil {
+		azp, ok := rawAzp.(string)
+		if !ok || strings.TrimSpace(azp) == "" {
+			return nil, fmt.Errorf("introspected token has invalid azp")
+		}
+		normalized["azp"] = strings.TrimSpace(azp)
+	}
+	if rawAct, exists := raw["act"]; exists && rawAct != nil {
+		normAct, err := normalizeActorClaim(rawAct)
+		if err != nil {
+			return nil, err
+		}
+		normalized["act"] = normAct
+	}
+	if hasGroups, exists := raw["hasgroups"]; exists {
+		normalized["hasgroups"] = cloneClaimValue(hasGroups)
+	}
+	if claimNames, exists := raw["_claim_names"]; exists {
+		normalized["_claim_names"] = cloneClaimValue(claimNames)
+	}
 	if groups, ok := raw["groups"]; ok {
 		normalized["groups"] = cloneClaimValue(groups)
 	}
@@ -350,3 +375,32 @@ func cloneClaimValue(v any) any {
 		return val
 	}
 }
+
+func normalizeActorClaim(raw any) (map[string]any, error) {
+	return normalizeActorClaimDepth(raw, 0)
+}
+
+func normalizeActorClaimDepth(raw any, depth int) (map[string]any, error) {
+	if depth > 8 {
+		return nil, fmt.Errorf("introspected token actor chain exceeds maximum depth")
+	}
+	actMap, ok := raw.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("introspected token has invalid act claim")
+	}
+	sub, ok := actMap["sub"].(string)
+	sub = strings.TrimSpace(sub)
+	if !ok || sub == "" {
+		return nil, fmt.Errorf("introspected delegated actor missing immutable sub")
+	}
+	out := map[string]any{"sub": sub}
+	if nested, exists := actMap["act"]; exists && nested != nil {
+		normNested, err := normalizeActorClaimDepth(nested, depth+1)
+		if err != nil {
+			return nil, err
+		}
+		out["act"] = normNested
+	}
+	return out, nil
+}
+

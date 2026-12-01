@@ -307,6 +307,21 @@ func TestCalendarDSTValidationRejectsAnnualBlackoutSchedules(t *testing.T) {
 	if err := good.Validate(); err != nil {
 		t.Fatalf("safe monthly custom schedule failed validation: %v", err)
 	}
+
+	// Hourly calendar window in DST-observing zone (America/New_York) must fail validation,
+	// whereas UTC and non-DST Asia/Tokyo succeed.
+	badHourly := b
+	badHourly.Window = Window{Kind: WindowCalendar, Unit: "hour", TimeZone: "America/New_York"}
+	if err := badHourly.Validate(); err == nil {
+		t.Fatal("expected hourly calendar window in America/New_York to fail validation")
+	}
+	for _, safeZone := range []string{"UTC", "Asia/Tokyo"} {
+		goodHourly := b
+		goodHourly.Window = Window{Kind: WindowCalendar, Unit: "hour", TimeZone: safeZone}
+		if err := goodHourly.Validate(); err != nil {
+			t.Fatalf("expected hourly calendar window in %s to succeed, got %v", safeZone, err)
+		}
+	}
 }
 
 func TestResolveStrictForPlaneFiltersBeforeOverrideGroupCompetition(t *testing.T) {
