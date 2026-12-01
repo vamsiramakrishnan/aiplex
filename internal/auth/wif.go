@@ -358,9 +358,20 @@ func (v *WIFValidator) ExtractIdentityWithContext(r *http.Request) (*models.WIFI
 		// all (never an empty one).
 		identity.Groups = nil
 	}
-	identity.AuthorizedParty, _ = claims["azp"].(string)
-	if actor, ok := claims["act"].(map[string]any); ok {
+	if rawAzp, exists := claims["azp"]; exists && rawAzp != nil {
+		azp, ok := rawAzp.(string)
+		if !ok || strings.TrimSpace(azp) == "" {
+			return nil, r.Context(), fmt.Errorf("invalid authorized party claim")
+		}
+		identity.AuthorizedParty = strings.TrimSpace(azp)
+	}
+	if rawAct, exists := claims["act"]; exists && rawAct != nil {
+		actor, ok := rawAct.(map[string]any)
+		if !ok {
+			return nil, r.Context(), fmt.Errorf("invalid delegated actor claim")
+		}
 		identity.ActorSubject, _ = actor["sub"].(string)
+		identity.ActorSubject = strings.TrimSpace(identity.ActorSubject)
 		if identity.ActorSubject == "" {
 			return nil, r.Context(), fmt.Errorf("delegated actor requires immutable subject")
 		}

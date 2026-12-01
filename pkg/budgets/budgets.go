@@ -555,6 +555,9 @@ func windowToPeriod(w Window, prefix string, checkDST bool) (quotaplex.Period, e
 		}
 		if checkDST {
 			if err := validateCalendarDSTTransitions(p, w.Unit, day, resetHour, loc); err != nil {
+				if w.Unit == "hour" {
+					return quotaplex.Period{}, fieldErr(prefix+"/time_zone", "hourly calendar window hits a DST transition in %s (use UTC, a non-DST time_zone, or a tumbling/rolling 1h window): %v", w.TimeZone, err)
+				}
 				return quotaplex.Period{}, fieldErr(prefix+"/reset_hour", "calendar window with reset_hour %d hits a DST transition in %s: %v", resetHour, w.TimeZone, err)
 			}
 		}
@@ -606,7 +609,7 @@ var (
 )
 
 func validateCalendarDSTTransitions(p quotaplex.Period, unit string, day, resetHour int, loc *time.Location) error {
-	if loc == nil || loc.String() == "UTC" || unit == "hour" {
+	if loc == nil || loc.String() == "UTC" {
 		return nil
 	}
 	key := dstCacheKey{unit: unit, day: day, resetHour: resetHour, zone: loc.String()}
@@ -629,6 +632,20 @@ func validateCalendarDSTTransitions(p quotaplex.Period, unit string, day, resetH
 func computeCalendarDSTTransitions(p quotaplex.Period, unit string, day, resetHour int, loc *time.Location) error {
 	for refYear := 2024; refYear <= 2027; refYear++ {
 		switch unit {
+		case "hour":
+			base := time.Date(refYear, time.January, 1, 0, 30, 0, 0, time.UTC)
+			_, prevOff := base.In(loc).Zone()
+			for cur := base.Add(6 * time.Hour); cur.Year() == refYear; cur = cur.Add(6 * time.Hour) {
+				_, off := cur.In(loc).Zone()
+				if off != prevOff {
+					for step := cur.Add(-6 * time.Hour); !step.After(cur.Add(6 * time.Hour)); step = step.Add(time.Hour) {
+						if _, err := p.Resolve(step); err != nil {
+							return err
+						}
+					}
+					prevOff = off
+				}
+			}
 		case "month":
 			for month := time.January; month <= time.December; month++ {
 				probe := time.Date(refYear, month, day, resetHour, 0, 0, 0, loc)

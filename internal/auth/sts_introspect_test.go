@@ -419,3 +419,78 @@ func TestSTSIntrospectSecurityHardening(t *testing.T) {
 		t.Fatalf("expected ambiguous opaque token match error, got: %v", err)
 	}
 }
+
+func TestSTSIntrospectDelegatedActAndAzpPreservedAndValidated(t *testing.T) {
+	exp := time.Now().UTC().Add(5 * time.Minute).Unix()
+	iat := time.Now().UTC().Add(-time.Minute).Unix()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Form.Get("token") {
+		case "delegated-tok":
+			fmt.Fprintf(w, `{"active":true,"sub":"alice","email":"alice@example.com","iss":"https://idp.example","aud":"aiplex-api","exp":%d,"iat":%d,"azp":"claude-code","act":{"sub":"agent-bot"},"groups":["eng"]}`, exp, iat)
+		case "bad-act-type":
+			fmt.Fprintf(w, `{"active":true,"sub":"alice","iss":"https://idp.example","aud":"aiplex-api","exp":%d,"iat":%d,"act":"agent-bot"}`, exp, iat)
+		case "bad-act-empty-sub":
+			fmt.Fprintf(w, `{"active":true,"sub":"alice","iss":"https://idp.example","aud":"aiplex-api","exp":%d,"iat":%d,"act":{"sub":"  "}}`, exp, iat)
+		case "bad-azp-type":
+			fmt.Fprintf(w, `{"active":true,"sub":"alice","iss":"https://idp.example","aud":"aiplex-api","exp":%d,"iat":%d,"azp":123}`, exp, iat)
+		case "bad-azp-empty":
+			fmt.Fprintf(w, `{"active":true,"sub":"alice","iss":"https://idp.example","aud":"aiplex-api","exp":%d,"iat":%d,"azp":" "}`, exp, iat)
+		}
+	}))
+	defer srv.Close()
+
+	verifier, err := NewSTSIntrospectVerifier(STSIntrospectConfig{
+		EndpointURL:   srv.URL,
+		Issuer:        "https://idp.example",
+		Audience:      "aiplex-api",
+		PoolID:        "workforce-pool",
+		AllowLoopback: true,
+		CacheTTL:      30 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := registry.NewMemoryStore()
+	validator, err := NewWIFValidatorFromSources(store, []IdentitySource{
+		{Issuer: "https://idp.example", Audience: "aiplex-api", PoolID: "workforce-pool", IsWorkforce: true, Verifier: verifier},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/ap/coding/v1/messages", nil)
+	req.Header.Set("Authorization", "Bearer delegated-tok")
+	identity, _, err := validator.ExtractIdentityWithContext(req)
+	if err != nil {
+		t.Fatalf("ExtractIdentityWithContext failed on delegated opaque token: %v", err)
+	}
+	if identity.Subject != "alice" || identity.ActorSubject != "agent-bot" || identity.ActorID == "" || identity.AuthorizedParty != "claude-code" {
+		t.Fatalf("delegated claims lost during introspection normalization: %+v", identity)
+	}
+	if identity.VerifiedEvidence == nil || identity.VerifiedEvidence.ActorSubject != "agent-bot" {
+		t.Fatalf("VerifiedEvidence missing ActorSubject: %+v", identity.VerifiedEvidence)
+	}
+
+	// Mutating returned nested act map must not poison cache.
+	claims, err := verifier.Verify(context.Background(), "delegated-tok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims["act"].(map[string]any)["sub"] = "mutated-actor"
+	identity2, _, err := validator.ExtractIdentityWithContext(req)
+	if err != nil || identity2.ActorSubject != "agent-bot" {
+		t.Fatalf("introspection cache mutated actor subject: %+v err=%v", identity2, err)
+	}
+
+	// Malformed act and azp claims must fail closed.
+	for _, bad := range []string{"bad-act-type", "bad-act-empty-sub", "bad-azp-type", "bad-azp-empty"} {
+		badReq := httptest.NewRequest(http.MethodGet, "/ap/coding/v1/messages", nil)
+		badReq.Header.Set("Authorization", "Bearer "+bad)
+		if _, _, err := validator.ExtractIdentityWithContext(badReq); err == nil {
+			t.Fatalf("expected %s to fail closed", bad)
+		}
+	}
+}
+

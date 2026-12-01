@@ -134,7 +134,7 @@ A priced call and an unpriced call admitted under `allow_and_flag` share the bud
 | `tumbling` | `hours`: `1` to `744`, or `minutes`: `1` to `44640` | Consecutive fixed windows of that duration, aligned to 2024-01-01T00:00Z. |
 | `rolling` | `hours`: `1` to `744`, or `minutes`: `1` to `44640` | Sliding window enforced across up to 32 aligned whole-second sub-buckets (for example 30 ten-minute sub-buckets for a `5h` window). Admission sums `consumed`, `reserved` and `rolling_debt` across the active sub-buckets, and returns `Retry-After` until the earliest bucket expiry that restores enough capacity (when multiple budgets or windows are exhausted, `Retry-After` reflects the longest wait). |
 
-A calendar window is refused for a zone where the configured local reset instant does not exist or is ambiguous on a boundary date; QuotaPlex does not guess an offset. Windows are half-open: a request is counted in the window (or rolling sub-bucket) in which it was admitted and settles there even if it finishes after the boundary.
+A calendar window is refused for a zone where the configured local reset instant does not exist or is ambiguous on a boundary date — including `unit: "hour"` in DST-observing zones (use `UTC`, a fixed-offset IANA zone, or a 1-hour `tumbling` / `rolling` window instead); QuotaPlex does not guess an offset. Windows are half-open: a request is counted in the window (or rolling sub-bucket) in which it was admitted and settles there even if it finishes after the boundary.
 
 Editing a budget's amount, name, parent, members or thresholds keeps its counter. Editing its unit, currency, partition or window starts a new counter; the old one stays in the store until it expires and is no longer read.
 
