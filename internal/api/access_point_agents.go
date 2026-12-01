@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/vamsiramakrishnan/aiplex/pkg/cloudagents"
@@ -84,22 +85,55 @@ func (h *ConnectedHandler) validateAccessPointAgents(ctx context.Context, tenant
 	return nil
 }
 
-// AccessPointGenAITelemetry handles POST /ap/{id}/v1beta:recordTelemetry from
-// Google GenAI and Antigravity clients pointed at an access point. Admission
-// is verified identically to model calls, bounded JSON is checked, and 200 {}
-// is returned without drawing model quota or writing ledger noise.
+// AccessPointGenAITelemetry handles POST /ap/{id}/{v1alpha|v1beta|v1main}:*
+// from Google GenAI and Antigravity clients pointed at an access point. When
+// v1alpha:sendTelemetry or v1beta:sendTelemetry matches a Business AI Code
+// surface installing businessaicode.sendGlobalTelemetry, it forwards to that
+// surface; management/control and generation verbs are refused with 404;
+// background telemetry/metric calls validate bounded JSON and answer 200 {}.
 func (h *ConnectedHandler) AccessPointGenAITelemetry(w http.ResponseWriter, r *http.Request) {
 	fail := modelErrorWriter(WireGenAI)
-	_, _, _, ok := h.accessPointGate(w, r, fail)
+	tenant, ap, call, ok := h.accessPointGate(w, r, fail)
 	if !ok {
 		return
 	}
+	r = r.WithContext(withAccessPointCall(r.Context(), call))
 	if !h.moduleEnabled("llmplex") {
 		fail(w, r, http.StatusNotFound, "MODULE_DISABLED", "model endpoints are disabled")
 		return
 	}
-	if chi.URLParam(r, "v1betaMethod") != "v1beta:recordTelemetry" {
-		fail(w, r, http.StatusNotFound, "UNSUPPORTED_OPERATION", "unsupported GenAI v1beta operation")
+	method := chi.URLParam(r, "v1betaMethod")
+	ver, verb, hasColon := strings.Cut(method, ":")
+	if !hasColon || verb == "" || (ver != "v1alpha" && ver != "v1beta" && ver != "v1main") {
+		fail(w, r, http.StatusNotFound, "UNSUPPORTED_OPERATION", "unsupported GenAI operation")
+		return
+	}
+	if verb == "sendTelemetry" {
+		if ver != "v1alpha" && ver != "v1beta" {
+			fail(w, r, http.StatusNotFound, "UNSUPPORTED_OPERATION", "unsupported GenAI operation")
+			return
+		}
+		candidates := h.findBusinessAICodeOperationSurfaces(r.Context(), tenant, ap, http.MethodPost, "global", true, "sendTelemetry")
+		if len(candidates) == 0 {
+			fail(w, r, http.StatusNotFound, "UNSUPPORTED_OPERATION", "unsupported GenAI operation")
+			return
+		}
+		data, err := io.ReadAll(io.LimitReader(r.Body, (1<<20)+1))
+		if err != nil || len(data) > 1<<20 {
+			fail(w, r, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", "request body exceeds 1 MiB")
+			return
+		}
+		var forwardBody []byte
+		if len(data) > 0 {
+			forwardBody = data
+		}
+		h.serveBusinessAICodeControlCandidates(w, r, ap, call, candidates, forwardBody, fail)
+		return
+	}
+	switch verb {
+	case "recordTelemetry", "logMetrics", "reportMetrics", "recordMetrics", "reportClientEvent":
+	default:
+		fail(w, r, http.StatusNotFound, "UNSUPPORTED_OPERATION", "unsupported GenAI operation")
 		return
 	}
 	data, err := io.ReadAll(io.LimitReader(r.Body, (256<<10)+1))

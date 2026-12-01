@@ -139,13 +139,14 @@ func (g *Gateway) serveInspected(w http.ResponseWriter, r *http.Request, respons
 	switch {
 	case mediaType == "text/event-stream" || (mediaType == "application/vnd.amazon.eventstream" && op.Transport == EventStream):
 		buffer := &bufferWriter{header: http.Header{}, limit: g.options.MaxBodyBytes}
+		rawReq := r.WithContext(withoutUnwrapBusinessAICodeResponse(r.Context()))
 		switch {
 		case mediaType != "text/event-stream":
-			g.copyEventStream(buffer, r, response.Body, owner, op, run, response.StatusCode)
+			g.copyEventStream(buffer, rawReq, response.Body, owner, op, run, response.StatusCode)
 		case run != nil:
-			g.copyControlledSSE(buffer, r, response.Body, owner, op, run, response.StatusCode)
+			g.copyControlledSSE(buffer, rawReq, response.Body, owner, op, run, response.StatusCode)
 		default:
-			g.copySSE(buffer, r, response.Body, owner, op)
+			g.copySSE(buffer, rawReq, response.Body, owner, op)
 		}
 		if buffer.overflow {
 			errorcode.Refuse(w, http.StatusBadGateway, "UPSTREAM_RESPONSE_TOO_LARGE", "upstream response exceeds the inspection bound")
@@ -192,6 +193,14 @@ func (g *Gateway) serveInspected(w http.ResponseWriter, r *http.Request, respons
 		// The provider's answer is kept as it came (the response hooks run
 		// again on every hit); a denied answer is never kept.
 		store(response.StatusCode, response.Header, data)
+	}
+	if shouldUnwrapBusinessAICodeResponse(r.Context(), g.surface) {
+		switch {
+		case mediaType == "text/event-stream":
+			out = unwrapBusinessAICodeSSEStream(out)
+		case jsonResponse:
+			out = UnwrapBusinessAICodeJSON(out)
+		}
 	}
 	copyHeaders(w.Header())
 	w.Header().Del("Content-Length")

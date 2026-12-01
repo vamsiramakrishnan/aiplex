@@ -235,7 +235,16 @@ func WIFAuth(wif *auth.WIFValidator) func(http.Handler) http.Handler { return WI
 func WIFAuthMode(wif *auth.WIFValidator, development bool) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			identity, tokenCtx, err := wif.ExtractIdentityWithContext(r)
+			var (
+				identity *models.WIFIdentity
+				tokenCtx context.Context
+				err      error
+			)
+			if len(r.Header.Values("Authorization")) > 1 || len(r.Header.Values("X-Goog-Iap-Jwt-Assertion")) > 1 {
+				err = errors.New("multiple credential headers")
+			} else {
+				identity, tokenCtx, err = wif.ExtractIdentityWithContext(r)
+			}
 			if err != nil {
 				ctx := context.WithValue(r.Context(), keyDevelopment, development)
 				if development && credentialPresented(r) && anonymousDeveloperPath(r.URL.Path) && !independentCredentialPath(r.URL.Path) {
@@ -262,7 +271,17 @@ func WIFAuthMode(wif *auth.WIFValidator, development bool) func(http.Handler) ht
 // credentialPresented reports whether the request carries any credential the
 // identity extractor reads.
 func credentialPresented(r *http.Request) bool {
-	return strings.TrimSpace(r.Header.Get("Authorization")) != "" || r.Header.Get("X-Goog-Iap-Jwt-Assertion") != ""
+	if len(r.Header.Values("Authorization")) > 1 || len(r.Header.Values("X-Goog-Iap-Jwt-Assertion")) > 1 {
+		return true
+	}
+	for _, header := range []string{"Authorization", "X-Api-Key", "X-Goog-Api-Key", "Api-Key", "X-Goog-Iap-Jwt-Assertion"} {
+		for _, v := range r.Header.Values(header) {
+			if strings.TrimSpace(v) != "" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // independentCredentialPath lists routes whose Authorization header is a
@@ -499,7 +518,13 @@ func BearerToken(envVar string) func(http.Handler) http.Handler {
 					"this endpoint is not configured (set "+envVar+")")
 				return
 			}
-			auth := r.Header.Get("Authorization")
+			authValues := r.Header.Values("Authorization")
+			if len(authValues) != 1 {
+				Error(w, r, http.StatusUnauthorized, "UNAUTHENTICATED",
+					"Bearer token required")
+				return
+			}
+			auth := authValues[0]
 			const prefix = "Bearer "
 			if !strings.HasPrefix(auth, prefix) {
 				Error(w, r, http.StatusUnauthorized, "UNAUTHENTICATED",

@@ -239,3 +239,61 @@ func TestGeminiStreamCommentsAndCRLF(t *testing.T) {
 		t.Fatalf("untouched stream changed: %v", err)
 	}
 }
+
+func TestBusinessAICodeWrappedResponsesAreInspectedAndRedacted(t *testing.T) {
+	// 1. Unary wrapped {"response": {...}} extracts, masks in-place, and preserves outer metadata.
+	unary := `{"response":{"candidates":[{"index":0,"finishReason":"STOP","content":{"role":"model","parts":[{"text":"token ` + leakKey + ` done"}]}}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":4,"totalTokenCount":14}},"traceId":"tr-99","modelVersion":"gemini-2.5-pro","responseId":"r-99"}`
+	content, err := ExtractResponse(FormatGemini, "application/json", []byte(unary))
+	if err != nil || len(content.Parts) != 1 || content.Parts[0].Text != "token "+leakKey+" done" {
+		t.Fatalf("unary extract: %v %+v", err, content)
+	}
+	out := Run(t.Context(), Runtime{}, keyMasker(), Meta{Plane: PlaneModels}, PhaseResponse, content, nil)
+	if out.Action != Transform {
+		t.Fatalf("expected transform, got %+v", out)
+	}
+	assertNoLeakJSON(t, out.Body)
+	var env map[string]json.RawMessage
+	if err := json.Unmarshal(out.Body, &env); err != nil || string(env["traceId"]) != `"tr-99"` || env["response"] == nil {
+		t.Fatalf("envelope altered: %s", out.Body)
+	}
+
+	// 2. Wrapped SSE stream splits a secret across chunks inside {"response": {...}}.
+	sse := gev(`{"response":{"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"key sk-LEAK"}]}}]},"traceId":"tr-1"}`) +
+		gev(`{"response":{"candidates":[{"index":0,"finishReason":"STOP","content":{"role":"model","parts":[{"text":"ABLE12345678 end"}]}}],"usageMetadata":{"promptTokenCount":5,"candidatesTokenCount":3,"totalTokenCount":8}},"traceId":"tr-1","modelVersion":"gemini-2.5-pro"}`)
+	redactedSSE := redacted(t, FormatGemini, sse)
+	assertNoLeak(t, redactedSSE, leakKey)
+	if !strings.Contains(string(redactedSSE), `"traceId":"tr-1"`) || !strings.Contains(string(redactedSSE), `"response":{`) {
+		t.Fatalf("wrapped SSE lost outer envelope: %s", redactedSSE)
+	}
+
+	// 3. Wrapped JSON-array stream.
+	arr := `[{"response":{"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"sk-LEAK"}]}}]},"traceId":"tr-2"},{"response":{"candidates":[{"index":0,"finishReason":"STOP","content":{"role":"model","parts":[{"text":"ABLE12345678"}]}}]},"traceId":"tr-2"}]`
+	arrContent, err := ExtractResponse(FormatGemini, "application/json", []byte(arr))
+	if err != nil || len(arrContent.Parts) != 1 || arrContent.Parts[0].Text != leakKey {
+		t.Fatalf("wrapped array extract: %v %+v", err, arrContent)
+	}
+	arrOut := arrContent.Apply(map[int]string{0: "[KEY]"})
+	assertNoLeakJSON(t, arrOut)
+
+	// 4. Fail-closed refusals on malformed/unknown keys in unary and SSE.
+	badUnary := map[string]string{
+		"empty object":                `{}`,
+		"usage only without response": `{"usageMetadata":{"promptTokenCount":5}}`,
+		"null response":               `{"response":null}`,
+		"string response":             `{"response":"` + leakKey + `"}`,
+		"array response":              `{"response":[]}`,
+		"empty inner response":        `{"response":{}}`,
+		"unknown outer key":           `{"response":{"candidates":[]},"secret":"` + leakKey + `"}`,
+		"both response and cands":     `{"response":{"candidates":[]},"candidates":[{"content":{"parts":[{"text":"` + leakKey + `"}]}}]}`,
+		"unknown inner key":           `{"response":{"candidates":[],"secret":"` + leakKey + `"}}`,
+		"grounded candidate":          `{"response":{"candidates":[{"content":{"parts":[{"text":"x"}]},"groundingMetadata":{"webSearchQueries":["` + leakKey + `"]}}]}}`,
+	}
+	for name, b := range badUnary {
+		if _, err := ExtractResponse(FormatGemini, "application/json", []byte(b)); err == nil {
+			t.Fatalf("%s: unexpectedly accepted %s", name, b)
+		}
+	}
+	refused(t, FormatGemini, gev(`{"response":null}`))
+	refused(t, FormatGemini, gev(`{"response":{"candidates":[]},"extra":"`+leakKey+`"}`))
+	refused(t, FormatGemini, gev(`{"response":{"candidates":[],"extra":"`+leakKey+`"}}`))
+}

@@ -255,4 +255,34 @@ func TestCacheKeyAndCanonicalJSON(t *testing.T) {
 	if CacheKey(x) == CacheKey(y) {
 		t.Fatal("length prefixes must keep field boundaries")
 	}
+
+	// Business AI Code backends with distinct experience/userTier and GenAI requests
+	// (with or without inline model) normalize to the identical canonical JSON.
+	baicA, err := CanonicalJSON([]byte(`{"aicode":{"experience":"gemini-3.8-flash-low"},"entitlement":{"userTier":"gcp-ge-standard-tier"},"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"temperature":0.20}}`), "gemini-flash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	baicB, err := CanonicalJSON([]byte(`{"generationConfig":{"temperature":0.20},"contents":[{"parts":[{"text":"hi"}],"role":"user"}],"aicode":{"experience":"gemini-4-argon-low"},"entitlement":{"userTier":"gcp-ge-plus-tier"}}`), "gemini-flash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	genaiNoModel, err := CanonicalJSON([]byte(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"temperature":0.20}}`), "gemini-flash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	genaiInlineModel, err := CanonicalJSON([]byte(`{"model":"models/gemini-2.5-flash","contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"temperature":0.20}}`), "gemini-flash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(baicA) != string(baicB) || string(baicA) != string(genaiNoModel) || string(baicA) != string(genaiInlineModel) {
+		t.Fatalf("cross-backend BAIC/GenAI canonical mismatch:\n baicA=%s\n baicB=%s\n genaiNoModel=%s\n genaiInlineModel=%s", baicA, baicB, genaiNoModel, genaiInlineModel)
+	}
+	baicOtherModel, err := CanonicalJSON([]byte(`{"aicode":{"experience":"gemini-3.8-flash-low"},"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`), "gemini-pro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	baicSameShape, _ := CanonicalJSON([]byte(`{"aicode":{"experience":"gemini-3.8-flash-low"},"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`), "gemini-flash")
+	if string(baicOtherModel) == string(baicSameShape) {
+		t.Fatal("distinct logical models produced identical canonical JSON")
+	}
 }

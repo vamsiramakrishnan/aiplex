@@ -93,12 +93,8 @@ func (r Record) validateRouting() error {
 			return invalid("cache fields are not bounded printable text")
 		}
 	}
-	if r.CachedResponseUsage != nil {
-		for _, name := range TokenCounters {
-			if v := r.CachedResponseUsage.Counter(name); v != nil && *v < 0 {
-				return invalid("cached_response_usage counter %s is negative", name)
-			}
-		}
+	if err := r.CachedResponseUsage.Validate(); err != nil {
+		return invalid("cached_response_usage: %v", err)
 	}
 	return nil
 }

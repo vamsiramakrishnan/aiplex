@@ -31,7 +31,8 @@ type jsonObservation struct {
 
 func cumulativeUsage(op Operation) bool {
 	switch op.ID {
-	case "models.generateContent", "models.streamGenerateContent", "endpoints.generateContent", "endpoints.streamGenerateContent", "openai.chat-completions", "response.create", "response.get", "interaction.create", "interaction.get", "anthropic.messages", BedrockMantleMessagesOperation, AzureAnthropicMessagesOperation,
+	case "models.generateContent", "models.streamGenerateContent", "endpoints.generateContent", "endpoints.streamGenerateContent", BusinessAICodeGenerateOperation, BusinessAICodeStreamGenerateOperation,
+		"openai.chat-completions", "response.create", "response.get", "interaction.create", "interaction.get", "anthropic.messages", BedrockMantleMessagesOperation, AzureAnthropicMessagesOperation,
 		"openai.v1.chat-completions", "openai.v1.responses", "azure.v1.chat-completions", "azure.v1.responses", "azure.deployments.chat-completions", "compat.chat-completions", "bedrock.converse", "bedrock.converse-stream":
 		return true
 	default:
@@ -47,6 +48,9 @@ func (g *Gateway) anthropicWire(op Operation) bool {
 }
 
 func (g *Gateway) inspectJSON(ctx context.Context, owner Owner, op Operation, data []byte, terminal, includeUsage bool) (jsonObservation, error) {
+	if isBusinessAICodeStatelessNoUsage(op) {
+		return jsonObservation{}, nil
+	}
 	if utilityNoUsage(op) {
 		includeUsage = false // ops_utility.go: never a usage-bearing response
 	}
@@ -89,6 +93,13 @@ func (g *Gateway) inspectJSON(ctx context.Context, owner Owner, op Operation, da
 		if raw := root[key]; raw != nil {
 			if err := json.Unmarshal(raw, &object); err != nil || object == nil {
 				return result, fmt.Errorf("invalid native response object")
+			}
+		}
+	}
+	if includeUsage && result.modelVersion == "" {
+		if raw := object["modelVersion"]; raw != nil {
+			if json.Unmarshal(raw, &result.modelVersion) != nil {
+				return result, fmt.Errorf("invalid native model version")
 			}
 		}
 	}
@@ -158,11 +169,15 @@ func (g *Gateway) inspectJSON(ctx context.Context, owner Owner, op Operation, da
 		}
 	}
 	result.nativeTerminal = nativeTerminal(root, object)
-	if raw := root["candidates"]; raw != nil {
+	rawCandidates := root["candidates"]
+	if rawCandidates == nil {
+		rawCandidates = object["candidates"]
+	}
+	if rawCandidates != nil {
 		var candidates []struct {
 			Index int `json:"index"`
 		}
-		if json.Unmarshal(raw, &candidates) != nil {
+		if json.Unmarshal(rawCandidates, &candidates) != nil {
 			return result, fmt.Errorf("invalid provider candidates")
 		}
 		result.candidateCount = len(candidates)
@@ -312,12 +327,24 @@ func (g *Gateway) inspectJSON(ctx context.Context, owner Owner, op Operation, da
 		countResponsesServerTools(object["output"], counters)
 	}
 	if result.gemini {
-		countGeminiServerTools(usage, root["candidates"], counters)
+		countGeminiServerTools(usage, rawCandidates, counters)
 	}
 	if op.ID == "openai.chat-completions" && g.surface.Provider == nil {
 		vertexCompletionComposition(counters)
 	}
-	if result.gemini && geminiGeneration(op) && g.surface.Provider != nil && g.surface.Provider.ID == ProviderGeminiDeveloper {
+	if result.gemini && geminiGeneration(op) && ((g.surface.Provider != nil && g.surface.Provider.ID == ProviderGeminiDeveloper) || g.surface.IsBusinessAICode()) {
+		if result.nativeTerminal {
+			if input, inputOK := counters["input_tokens"]; inputOK {
+				if total, totalOK := counters["total_tokens"]; totalOK {
+					if _, outputOK := counters["output_tokens"]; !outputOK {
+						thoughts, hasThoughts := counters["thought_tokens"]
+						if input >= 0 && thoughts >= 0 && total >= input && ((!hasThoughts && total == input+counters["tool_use_tokens"]) || (hasThoughts && input+thoughts+counters["tool_use_tokens"] == total)) {
+							counters["output_tokens"] = 0
+						}
+					}
+				}
+			}
+		}
 		geminiProto3Defaults(counters)
 	}
 	if op.ID == "compat.chat-completions" && g.surface.Provider != nil && g.surface.Provider.UsageSemantics == UsageSemanticsDeepSeek {
@@ -508,6 +535,7 @@ func (g *Gateway) inspectGeminiArray(ctx context.Context, owner Owner, op Operat
 	var last jsonObservation
 	var cumulative execution.CumulativeUsage
 	version := ""
+	seenTerminal := false
 	for i, element := range elements {
 		value, err := g.inspectJSON(ctx, owner, op, element, terminal && i == len(elements)-1, includeUsage)
 		if err != nil {
@@ -524,18 +552,33 @@ func (g *Gateway) inspectGeminiArray(ctx context.Context, owner Owner, op Operat
 				return value, err
 			}
 		}
-		if i < len(elements)-1 && value.nativeTerminal {
+		if seenTerminal && (value.candidateCount > 0 || value.usage == nil || !value.gemini) {
 			return value, fmt.Errorf("native generation continued after final marker")
+		}
+		if value.nativeTerminal {
+			seenTerminal = true
 		}
 		if value.candidateCount > last.candidateCount {
 			last.candidateCount = value.candidateCount
 		}
 		last.foreignCandidate = last.foreignCandidate || value.foreignCandidate
-		last.usage, last.nativeTerminal, last.resource, last.gemini = value.usage, value.nativeTerminal, value.resource, value.gemini
+		if value.usage != nil {
+			last.usage = value.usage
+		}
+		if value.resource.ID != "" {
+			last.resource = value.resource
+		}
+		last.gemini = last.gemini || value.gemini
+		last.nativeTerminal = seenTerminal
 	}
 	last.modelVersion = version
-	if last.usage != nil && last.usage.ModelVersion == "" {
-		last.usage.ModelVersion = version
+	if last.usage != nil {
+		if last.usage.ModelVersion == "" {
+			last.usage.ModelVersion = version
+		}
+		if terminal && last.nativeTerminal {
+			last.usage.Terminal = true
+		}
 	}
 	return last, nil
 }
@@ -619,11 +662,15 @@ func nativeTerminal(root, object map[string]json.RawMessage) bool {
 			return true
 		}
 	}
-	if raw := root["candidates"]; raw != nil {
+	rawCandidates := root["candidates"]
+	if rawCandidates == nil {
+		rawCandidates = object["candidates"]
+	}
+	if rawCandidates != nil {
 		var candidates []struct {
 			FinishReason string `json:"finishReason"`
 		}
-		if json.Unmarshal(raw, &candidates) == nil && len(candidates) > 0 {
+		if json.Unmarshal(rawCandidates, &candidates) == nil && len(candidates) > 0 {
 			for _, candidate := range candidates {
 				if candidate.FinishReason == "" || candidate.FinishReason == "FINISH_REASON_UNSPECIFIED" {
 					return false
@@ -646,6 +693,19 @@ func nativeTerminal(root, object map[string]json.RawMessage) bool {
 		}
 	}
 	return false
+}
+
+func hasTopLevelSSEError(data []byte) bool {
+	var root map[string]json.RawMessage
+	if err := json.Unmarshal(data, &root); err != nil || root == nil {
+		return false
+	}
+	raw, exists := root["error"]
+	if !exists {
+		return false
+	}
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null"))
 }
 
 func (g *Gateway) emitLegacy(ctx context.Context, owner Owner, value *UsageObservation) {
@@ -672,10 +732,20 @@ func (g *Gateway) observeJSON(ctx context.Context, owner Owner, op Operation, da
 
 // copySSE observes bounded event frames while preserving their native bytes,
 // including comments, event IDs and multi-line data. It never fabricates usage
-// when a stream ends without a terminal usage event.
+// when a stream ends without a terminal usage event, and never marks
+// intermediate chunks or errored/truncated streams as terminal.
 func (g *Gateway) copySSE(w http.ResponseWriter, r *http.Request, reader io.Reader, owner Owner, op Operation) {
 	input := bufio.NewReaderSize(reader, 32<<10)
 	event := bytes.Buffer{}
+	unwrap := shouldUnwrapBusinessAICodeResponse(r.Context(), g.surface)
+	seenTerminal, seenDone, seenError, cleanEOF := false, false, false, false
+	var pendingTerminal *UsageObservation
+	defer func() {
+		if pendingTerminal != nil {
+			pendingTerminal.Terminal = cleanEOF && !seenError && seenTerminal && (!chatCompletionsOperation(op) || seenDone)
+			g.emitLegacy(r.Context(), owner, pendingTerminal)
+		}
+	}()
 	for {
 		chunk, e := input.ReadSlice('\n')
 		if event.Len()+len(chunk) > 1<<20 {
@@ -685,10 +755,18 @@ func (g *Gateway) copySSE(w http.ResponseWriter, r *http.Request, reader io.Read
 		complete := bytes.Equal(chunk, []byte("\n")) || bytes.Equal(chunk, []byte("\r\n"))
 		if complete || e == io.EOF {
 			if event.Len() > 0 {
-				if err := g.observeSSE(r.Context(), owner, op, event.Bytes()); err != nil {
+				if !complete && e == io.EOF {
+					seenError = true
+				}
+				raw := event.Bytes()
+				if err := g.observeSSEFrame(r.Context(), owner, op, raw, &seenTerminal, &seenDone, &seenError, &pendingTerminal); err != nil {
 					return
 				}
-				if _, err := w.Write(event.Bytes()); err != nil {
+				out := raw
+				if unwrap {
+					out = unwrapBusinessAICodeSSEEvent(raw)
+				}
+				if _, err := w.Write(out); err != nil {
 					return
 				}
 				if flush, ok := w.(http.Flusher); ok {
@@ -698,6 +776,9 @@ func (g *Gateway) copySSE(w http.ResponseWriter, r *http.Request, reader io.Read
 			}
 		}
 		if e != nil && !errors.Is(e, bufio.ErrBufferFull) {
+			if errors.Is(e, io.EOF) && r.Context().Err() == nil {
+				cleanEOF = true
+			}
 			return
 		}
 		if r.Context().Err() != nil {
@@ -705,21 +786,83 @@ func (g *Gateway) copySSE(w http.ResponseWriter, r *http.Request, reader io.Read
 		}
 	}
 }
-func (g *Gateway) observeSSE(ctx context.Context, owner Owner, op Operation, event []byte) error {
-	data := []byte{}
-	for _, line := range bytes.Split(event, []byte("\n")) {
-		line = bytes.TrimSuffix(line, []byte("\r"))
-		if bytes.HasPrefix(line, []byte("data:")) {
-			part := bytes.TrimPrefix(line, []byte("data:"))
-			part = bytes.TrimPrefix(part, []byte(" "))
-			if len(data) > 0 {
-				data = append(data, '\n')
-			}
-			data = append(data, part...)
-		}
-	}
-	if len(data) == 0 || bytes.Equal(data, []byte("[DONE]")) {
+
+func (g *Gateway) observeSSEFrame(ctx context.Context, owner Owner, op Operation, event []byte, seenTerminal, seenDone, seenError *bool, pendingTerminal **UsageObservation) error {
+	data, eventID := sseFields(event)
+	if len(data) == 0 {
 		return nil
 	}
-	return g.observeJSON(ctx, owner, op, data, false)
+	if bytes.Equal(data, []byte("[DONE]")) {
+		*seenDone = true
+		*seenTerminal = true
+		return nil
+	}
+	if hasTopLevelSSEError(data) {
+		*seenError = true
+		*seenTerminal = false
+		return nil
+	}
+	if g.options.Observe == nil {
+		_, err := g.inspectJSON(ctx, owner, op, data, false, false)
+		return err
+	}
+	result, err := g.inspectJSON(ctx, owner, op, data, false, true)
+	if err != nil {
+		_, err = g.inspectJSON(ctx, owner, op, data, false, false)
+		return err
+	}
+	if *seenError {
+		if result.usage != nil {
+			result.usage.EventID = eventID
+			result.usage.Terminal = false
+			g.emitLegacy(ctx, owner, result.usage)
+		}
+		return nil
+	}
+	if *seenTerminal && geminiGeneration(op) && result.candidateCount > 0 && !result.nativeTerminal {
+		*seenTerminal = false
+		if *pendingTerminal != nil {
+			(*pendingTerminal).Terminal = false
+			g.emitLegacy(ctx, owner, *pendingTerminal)
+			*pendingTerminal = nil
+		}
+	}
+	if result.nativeTerminal {
+		*seenTerminal = true
+	}
+	if result.usage != nil {
+		result.usage.EventID = eventID
+		result.usage.Terminal = false
+		if *seenTerminal {
+			if *pendingTerminal != nil {
+				if result.usage.ModelVersion == "" {
+					result.usage.ModelVersion = (*pendingTerminal).ModelVersion
+				}
+				if result.usage.ResourceID == "" {
+					result.usage.ResourceID = (*pendingTerminal).ResourceID
+				}
+				if !result.usage.Cumulative {
+					(*pendingTerminal).Terminal = false
+					g.emitLegacy(ctx, owner, *pendingTerminal)
+				}
+			}
+			*pendingTerminal = result.usage
+		} else {
+			g.emitLegacy(ctx, owner, result.usage)
+		}
+	}
+	return nil
+}
+
+func (g *Gateway) observeSSE(ctx context.Context, owner Owner, op Operation, event []byte) error {
+	seenTerminal, seenDone, seenError := false, false, false
+	var pending *UsageObservation
+	if err := g.observeSSEFrame(ctx, owner, op, event, &seenTerminal, &seenDone, &seenError, &pending); err != nil {
+		return err
+	}
+	if pending != nil {
+		pending.Terminal = !seenError && seenTerminal
+		g.emitLegacy(ctx, owner, pending)
+	}
+	return nil
 }

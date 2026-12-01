@@ -488,14 +488,80 @@ func geminiContent(c *collector, content *node, loc, role, kind string) error {
 }
 
 func geminiResponse(c *collector, root *node, loc string) error {
-	candidates := root.get("candidates")
-	if candidates == nil || candidates.kind != 'a' {
+	if !asObject(root) {
+		return errorf("response must be an object")
+	}
+	target := root
+	targetLoc := loc
+	if inner := root.get("response"); inner != nil {
+		if err := onlyKeys(root, "response", businessAICodeEnvelopeKeys...); err != nil {
+			return err
+		}
+		if !asObject(inner) {
+			return errorf("response must be an object")
+		}
+		if err := onlyKeys(inner, "response", geminiChunkKeys...); err != nil {
+			return err
+		}
+		if err := inner.checkSpelling("candidates", "usageMetadata", "modelVersion", "responseId", "promptFeedback", "createTime"); err != nil {
+			return err
+		}
+		if inner.get("candidates") == nil && inner.first("promptFeedback", "prompt_feedback") == nil {
+			return errorf("response has neither candidates nor promptFeedback")
+		}
+		target = inner
+		targetLoc = locator(loc, "response")
+	} else {
+		if err := onlyKeys(root, "response", geminiChunkKeys...); err != nil {
+			return err
+		}
+		if err := root.checkSpelling("candidates", "usageMetadata", "modelVersion", "responseId", "promptFeedback", "createTime"); err != nil {
+			return err
+		}
+		if root.get("candidates") == nil && root.first("promptFeedback", "prompt_feedback") == nil {
+			return errorf("response has neither candidates nor promptFeedback")
+		}
+	}
+	candidates := target.get("candidates")
+	if candidates == nil || candidates.kind == 'z' {
 		return nil
 	}
+	if candidates.kind != 'a' {
+		return errorf("candidates must be an array")
+	}
 	for i, candidate := range candidates.elems {
-		if content := candidate.get("content"); content != nil {
-			c.join = fmt.Sprintf("%s.%d", loc, i)
-			err := geminiContent(c, content, locator(index(locator(loc, "candidates"), i), "content"), "model", KindText)
+		cloc := index(locator(targetLoc, "candidates"), i)
+		if !asObject(candidate) {
+			return errorf("%s must be an object", cloc)
+		}
+		if err := onlyKeys(candidate, "candidate", geminiCandidateKeys...); err != nil {
+			return err
+		}
+		if err := candidate.checkSpelling("content", "finishReason", "finishMessage", "safetyRatings", "citationMetadata", "avgLogprobs", "tokenCount"); err != nil {
+			return err
+		}
+		if content := candidate.get("content"); content != nil && content.kind != 'z' {
+			if !asObject(content) {
+				return errorf("%s.content must be an object", cloc)
+			}
+			if err := onlyKeys(content, "candidate content", "parts", "role"); err != nil {
+				return err
+			}
+			if role := content.get("role"); role != nil {
+				if s, ok := role.stringValue(); !ok || s != "model" {
+					return errorf("candidate content has a role other than model")
+				}
+			}
+			if parts := content.get("parts"); parts != nil && parts.kind == 'a' {
+				for pi, p := range parts.elems {
+					ploc := index(locator(locator(cloc, "content"), "parts"), pi)
+					if err := onlyKeys(p, ploc, geminiPartKeys...); err != nil {
+						return err
+					}
+				}
+			}
+			c.join = fmt.Sprintf("%s.%d", targetLoc, i)
+			err := geminiContent(c, content, locator(cloc, "content"), "model", KindText)
 			c.join = ""
 			if err != nil {
 				return err

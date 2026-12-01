@@ -13,11 +13,11 @@ func quotaFalse(object map[string]json.RawMessage, key string, required bool) bo
 		return !required
 	}
 	var value bool
-	return json.Unmarshal(raw, &value) == nil && !value
+	return !isJSONNull(raw) && json.Unmarshal(raw, &value) == nil && !value
 }
 func quotaTextValue(raw json.RawMessage) bool {
 	var text string
-	return raw != nil && json.Unmarshal(raw, &text) == nil
+	return raw != nil && !isJSONNull(raw) && json.Unmarshal(raw, &text) == nil
 }
 func quotaMessages(raw json.RawMessage) bool { return quotaMessagesWith(raw, false) }
 

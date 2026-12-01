@@ -202,6 +202,35 @@ been observed with a real client):
 | Codex | `codex.sse_event` with `event.kind=response.completed` | `model`, `input_token_count`, `output_token_count`, `cached_token_count` as cache read, `cache_write_token_count`, `reasoning_token_count`, `conversation.id` as the session. Codex exports no cost, and no duration is used (the `duration_ms` on that event is not a request latency). |
 | Gemini CLI | `gemini_cli.api_response` | `model`, `input_token_count`, `output_token_count`, `cached_content_token_count` as cache read, `thoughts_token_count` as reasoning, `total_token_count`, `status_code`, `duration_ms`, `session.id`, `prompt_id`. `tool_token_count` is not mapped. |
 | Gemini CLI | `gemini_cli.api_error` | A record with status `error`, as for Claude Code. |
+| Antigravity | `antigravity.api_request`, `antigravity.api_response`, `antigravity.llm_request` | `model` (`model`, `gen_ai.response.model` or `gen_ai.request.model`), `input_token_count` / `input_tokens` / `gen_ai.usage.input_tokens`, `output_token_count` / `output_tokens` / `gen_ai.usage.output_tokens`, `cached_content_token_count` / `cache_read_tokens` / `gen_ai.usage.cache_read_input_tokens`, `cache_creation_tokens` / `gen_ai.usage.cache_creation_input_tokens`, `thoughts_token_count` / `reasoning_tokens`, `total_token_count` / `total_tokens`, `status_code`, `duration_ms`, `session.id` / `conversation.id`, `request_id`, `client_request_id`, `prompt.id`, `effort` / `thinking_level`, cost `cost_usd_micros` or `cost_usd`. |
+| Antigravity | `antigravity.api_error`, `antigravity.llm_error` | A record with status `error`, `error_class` `upstream_error` (`rate_limited` for 429), `status_code`, `duration_ms`, no usage and unknown cost. |
+| Business AI Code (Cloud Logging) | `type.googleapis.com/google.cloud.businessaicode.logging.v1.InferenceResponseLog` / `businessaicode.googleapis.com/inference_response` | `experience` (or `labels.model`) as `model`, `promptTokenCount` as `input_tokens`, `candidatesTokenCount` as `output_tokens`, `cachedContentTokenCount` as `cache_read_tokens`, `thoughtsTokenCount` as `reasoning_tokens`, `totalTokenCount` as `total_tokens` (unknown-never-zero), plus `trajectory_id`, `request_id`, `quotaType` and `model_provider` (`Google` / `Anthropic`). Prompt-only `InferenceRequestLog` entries are ignored. |
+
+**Gemini Enterprise Cloud Logging (`InferenceResponseLog`).** Organizations running
+[Gemini Enterprise AI developer tools](https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools-settings)
+can forward Cloud Logging inference audit/response logs
+([`businessaicode.googleapis.com/inference_response`](https://docs.cloud.google.com/gemini/enterprise/docs/business-audit-logging),
+protobuf `@type` `type.googleapis.com/google.cloud.businessaicode.logging.v1.InferenceResponseLog`)
+through an OpenTelemetry Collector to `POST /otlp/v1/logs`. AIPlex maps each
+`InferenceResponseLog` into a `source=reported` usage record:
+
+- **Model resolution:** `experience` (the selected Business AI Code experience ID,
+  such as `gemini-3.8-flash-low`, `claude-opus-5-5` or `claude-sonnet-5-5`),
+  falling back to `labels.model`.
+- **Token counters (unknown is never zero):** `promptTokenCount` (`input_tokens`),
+  `candidatesTokenCount` (`output_tokens`), `cachedContentTokenCount`
+  (`cache_read_tokens`), `thoughtsTokenCount` (`reasoning_tokens`), and
+  `totalTokenCount` (`total_tokens`). Omitted or null counters remain unknown
+  (`null`), never `0`; negative counts reject the log record.
+- **Correlation and quota metadata:** `trajectory_id` (session/trajectory
+  identifier), `request_id`, `quotaType` (seat vs overage / pay-as-you-go quota
+  tier), and `model_provider` (`Google` or `Anthropic`).
+- **Content-free omission of `InferenceRequestLog`:** Prompt-only
+  `InferenceRequestLog` entries
+  (`type.googleapis.com/google.cloud.businessaicode.logging.v1.InferenceRequestLog`
+  / `businessaicode.googleapis.com/inference_request`) are deliberately ignored —
+  never recorded in the ledger and never storing prompt payloads — keeping
+  AIPlex's ledger content-free and preventing double-counting.
 
 Every other event (prompts, tool results and decisions, startup, config) is accepted and not
 recorded. A missing token count stays unknown; a negative one rejects that record
@@ -234,9 +263,9 @@ export. Default off; a misconfiguration (no endpoint, `grpc`) stops startup. Do 
 at AIPlex's own `/otlp`.
 
 Counters: `aiplex.otlp.ingest` by signal, harness (`claude-code`, `codex`, `gemini-cli`,
-`unknown`) and outcome (`recorded`, `duplicate`, `rejected`, `dropped`, `forwarded`,
-`forward_failed`, `rate_limited`, `too_large`, `malformed`), and `aiplex.usage.tags_rejected`
-by reason. Neither carries a principal, session or request id.
+`antigravity`, `unknown`) and outcome (`recorded`, `duplicate`, `rejected`, `dropped`,
+`forwarded`, `forward_failed`, `rate_limited`, `too_large`, `malformed`), and
+`aiplex.usage.tags_rejected` by reason. Neither carries a principal, session or request id.
 
 ## Metrics
 
@@ -390,8 +419,12 @@ before applying (see the comment at the top of `deploy/k8s/otel-collector.yaml`)
 - The OTLP receiver is exercised by unit tests on payloads built from the harnesses'
   documentation, an end-to-end test against `aiplex dev`, and a real Claude Code 2.1.322
   exporting to a local `aiplex dev` (see
-  [harness onboarding](harness-onboarding.md#observed-with-real-clients)). Codex and
-  Gemini CLI mappings have not been run against the real clients. The receiver has not been
+  [harness onboarding](harness-onboarding.md#observed-with-real-clients)). Codex,
+  Gemini CLI and Antigravity client mappings have not been run against the real clients.
+  Gemini Enterprise Business AI Code `InferenceResponseLog` OTLP ingestion (and
+  `InferenceRequestLog` omission) is validated against hermetic mock upstreams and OTLP
+  payloads under `-race`; live Google Cloud `businessaicode.googleapis.com` subscription
+  endpoints and live Cloud Logging sinks were not called in CI. The receiver has not been
   measured under load.
 - Export has been verified only against the in-process OTLP/HTTP receiver in
   `tests/e2e/telemetry_test.go`. It has **not** been run against a real

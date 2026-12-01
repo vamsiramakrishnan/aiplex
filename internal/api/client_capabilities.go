@@ -15,6 +15,11 @@ func clientSurfaceReady(surface modelapi.Surface) bool {
 	switch surface.Protocol {
 	case clientplex.GenAI:
 		ids = []string{"models.generateContent", "models.streamGenerateContent"}
+	case modelapi.ProtocolBusinessAICode:
+		if surface.BusinessAICode == nil || (surface.BusinessAICode.UserTier == "" && len(surface.BusinessAICode.AllowedUserTiers) == 0) {
+			return false
+		}
+		ids = []string{modelapi.BusinessAICodeGenerateOperation, modelapi.BusinessAICodeStreamGenerateOperation}
 	case clientplex.OpenAIChat:
 		ids = []string{"openai.chat-completions"}
 	case clientplex.Responses:

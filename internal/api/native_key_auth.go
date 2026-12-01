@@ -62,7 +62,7 @@ var (
 	// mistaken for, or forwarded as, a credential.
 	nativeKeyAllHeaders = []string{"X-Api-Key", "X-Goog-Api-Key", "Api-Key"}
 	// Query parameter names SDKs use for keys and tokens.
-	nativeKeyQueryNames = map[string]bool{"key": true, "api_key": true, "api-key": true, "apikey": true, "access_token": true}
+	nativeKeyQueryNames = map[string]bool{"key": true, "api_key": true, "api-key": true, "apikey": true, "access_token": true, "oauth_token": true, "oauth-token": true}
 	genaiMethodSuffix   = regexp.MustCompile(`:(generateContent|streamGenerateContent|countTokens|embedContent|batchEmbedContents)$`)
 )
 
@@ -84,7 +84,11 @@ func nativeKeyRoute(r *http.Request) (model bool, kind nativeKeyKind, errWire st
 			return true, nativeKeyAnthropic, WireAnthropic
 		case rest == "/v1/models" && r.Header.Get("anthropic-version") != "":
 			return true, nativeKeyAnthropic, WireAnthropic
-		case strings.HasPrefix(rest, "/v1beta/") || strings.HasPrefix(rest, "/v1beta:") || rest == geminiLivePath:
+		case strings.HasPrefix(rest, "/v1beta/") || strings.HasPrefix(rest, "/v1beta:") ||
+			strings.HasPrefix(rest, "/v1beta1/projects/") || strings.HasPrefix(rest, "/v1/projects/") ||
+			strings.HasPrefix(rest, "/v1alpha/projects/") || strings.HasPrefix(rest, "/v1main/projects/") ||
+			strings.HasPrefix(rest, "/v1alpha:") || strings.HasPrefix(rest, "/v1main:") ||
+			rest == geminiLivePath:
 			return true, nativeKeyGenAI, WireGenAI
 		case strings.HasPrefix(rest, "/model/"):
 			return true, nativeKeyNone, WireBedrockConverse
@@ -106,7 +110,10 @@ func nativeKeyRoute(r *http.Request) (model bool, kind nativeKeyKind, errWire st
 		switch {
 		case rest == "/v1/messages" || rest == "/v1/messages/count_tokens" || rest == "/anthropic/v1/messages":
 			return true, nativeKeyAnthropic, WireAnthropic
-		case strings.HasPrefix(rest, "/v1beta/") || rest == geminiLivePath || rest == geminiDeveloperLivePath || genaiMethodSuffix.MatchString(rest):
+		case strings.HasPrefix(rest, "/v1beta/") || strings.HasPrefix(rest, "/v1beta:") ||
+			strings.HasPrefix(rest, "/v1alpha/") || strings.HasPrefix(rest, "/v1alpha:") ||
+			strings.HasPrefix(rest, "/v1main/") ||
+			rest == geminiLivePath || rest == geminiDeveloperLivePath || genaiMethodSuffix.MatchString(rest):
 			return true, nativeKeyGenAI, WireGenAI
 		case strings.HasPrefix(rest, "/openai/"):
 			return true, nativeKeyAzure, WireOpenAIChat

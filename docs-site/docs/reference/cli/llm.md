@@ -303,7 +303,8 @@ Exit codes:
 ```text
 Reads a surface specification (JSON or YAML) and writes it under surface.id.
 When the surface exists it is replaced at the revision read just before the
-write; pass --revision to require a specific revision instead. A stale revision
+write; a revision in a "surfaces get -o json" wrapper or --revision requires
+that specific revision instead. A stale revision
 fails with a conflict and changes nothing. The server validates the whole
 specification (provider block, operations, websocket and capacity_policy).
 Operations may be listed by ID (for example "openai.v1.chat-completions"); the

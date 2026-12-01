@@ -3,6 +3,7 @@ package connections
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
@@ -130,7 +131,7 @@ func (c *boundedTokenCache[V]) put(key string, value V, expiresAt, upstreamExpir
 				delete(c.entries, k)
 			}
 		}
-		for len(c.entries) >= c.maxSize {
+		for len(c.entries) >= max(c.maxSize, 1) {
 			var oldestKey string
 			var oldestSeq uint64
 			first := true
@@ -172,12 +173,60 @@ func sha256Hex(s string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// IsCompactSignedJWT reports whether raw is a syntactically valid three-part
+// base64url-encoded JWS compact serialization (header.payload.signature) with a
+// non-empty signing algorithm other than "none". Opaque tokens (AIPlex keys,
+// Hydra opaque access tokens, etc.) return false so they are never sent to
+// external cloud STS endpoints.
+func IsCompactSignedJWT(raw string) bool {
+	return isCompactSignedJWT(raw)
+}
+
+func isCompactSignedJWT(raw string) bool {
+	if raw == "" || len(raw) > 64*1024 || strings.TrimSpace(raw) != raw {
+		return false
+	}
+	parts := strings.Split(raw, ".")
+	if len(parts) != 3 || parts[0] == "" || parts[1] == "" || parts[2] == "" {
+		return false
+	}
+	hdrBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil || len(hdrBytes) == 0 {
+		return false
+	}
+	payloadBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil || len(payloadBytes) == 0 {
+		return false
+	}
+	sigBytes, err := base64.RawURLEncoding.DecodeString(parts[2])
+	if err != nil || len(sigBytes) == 0 {
+		return false
+	}
+	var hdr map[string]any
+	if err := json.Unmarshal(hdrBytes, &hdr); err != nil || hdr == nil {
+		return false
+	}
+	alg, ok := hdr["alg"].(string)
+	alg = strings.TrimSpace(alg)
+	if !ok || alg == "" || strings.EqualFold(alg, "none") {
+		return false
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(payloadBytes, &payload); err != nil || payload == nil {
+		return false
+	}
+	return true
+}
+
 func resolveSubjectToken(ctx context.Context, id Identity, now time.Time) (principalID, token string, expiresAt time.Time, err error) {
 	switch id.SubjectTokenSource {
 	case "inbound_jwt":
 		st, ok := SubjectTokenFromContext(ctx)
 		if !ok || st.PrincipalID == "" || st.Token == "" {
 			return "", "", time.Time{}, fmt.Errorf("verified caller subject token required")
+		}
+		if !isCompactSignedJWT(st.Token) {
+			return "", "", time.Time{}, fmt.Errorf("inbound subject token must be a compact signed JWT")
 		}
 		if st.ExpiresAt.IsZero() {
 			return "", "", time.Time{}, fmt.Errorf("inbound subject token requires a verified expiry")

@@ -214,6 +214,8 @@ func modelHookFormat(s modelapi.Surface, op modelapi.Operation, body []byte) str
 				return hooks.FormatAnthropicMessages
 			}
 		}
+	case id == modelapi.BusinessAICodeGenerateOperation || id == modelapi.BusinessAICodeStreamGenerateOperation:
+		return hooks.FormatGemini
 	case id == "openai.chat-completions":
 		return hooks.FormatOpenAIChat
 	case strings.HasPrefix(id, "response."):

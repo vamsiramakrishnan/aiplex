@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,7 +14,45 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 )
 
-var genaiClientPath = regexp.MustCompile(`^/v1beta/models/([A-Za-z0-9._@-]+):(generateContent|streamGenerateContent|countTokens|embedContent|batchEmbedContents)$`)
+var (
+	genaiClientPath        = regexp.MustCompile(`^/v1beta/models/([A-Za-z0-9._@-]+):(generateContent|streamGenerateContent|countTokens|embedContent|batchEmbedContents)$`)
+	baicClientLocationPath = regexp.MustCompile(`^/v1(?:alpha|beta|main)/projects/([A-Za-z0-9._-]+)/locations/[a-z0-9-]+:(generateContent|streamGenerateContent|queryConfig|fetchQuotaStatus|fetchConfig|selfAssignLicense|sendTelemetry)$`)
+	baicClientGlobalPath   = regexp.MustCompile(`^/v1(?:alpha|beta):(fetchLicenses|sendTelemetry)$`)
+)
+
+type clientPathError struct {
+	status  int
+	code    string
+	message string
+}
+
+func (e *clientPathError) Error() string { return e.message }
+
+func classifyBusinessAICodeTranslateError(err error) (int, string) {
+	var withStatus interface{ HTTPStatus() int }
+	if errors.As(err, &withStatus) {
+		st := withStatus.HTTPStatus()
+		if st == http.StatusForbidden {
+			return http.StatusForbidden, "FORBIDDEN"
+		}
+		return st, "INVALID_REQUEST"
+	}
+	msg := err.Error()
+	switch msg {
+	case "model is not allowed":
+		return http.StatusForbidden, "MODEL_NOT_ALLOWED"
+	case "business_ai_code entitlement configuration missing",
+		"entitlement.userTier is required",
+		"invalid entitlement.userTier",
+		"entitlement.userTier does not match pinned surface user_tier",
+		"entitlement.userTier is not allowed by surface",
+		"ambiguous security field spelling",
+		"body model differs from path model",
+		"aicode.experience differs from path model":
+		return http.StatusForbidden, "FORBIDDEN"
+	}
+	return http.StatusBadRequest, "INVALID_REQUEST"
+}
 
 // ClientGateway adapts only documented client wire paths to the configured
 // Cloud surface. Authorization, ownership and server credentials stay in the
@@ -37,10 +76,19 @@ func (h *ConnectedHandler) ClientGateway(w http.ResponseWriter, r *http.Request)
 	local := strings.TrimPrefix(r.URL.Path, "/api/v1/llm/gateway/"+id)
 	path, body, e := clientNativePath(connection.Surface, r, local)
 	if e != nil {
+		var cerr *clientPathError
+		if errors.As(e, &cerr) {
+			Error(w, r, cerr.status, cerr.code, cerr.message)
+			return
+		}
 		Error(w, r, 400, "UNSUPPORTED_CLIENT_OPERATION", e.Error())
 		return
 	}
-	cloned := r.Clone(r.Context())
+	ctx := r.Context()
+	if connection.Surface.IsBusinessAICode() && genaiClientPath.MatchString(local) {
+		ctx = modelapi.WithUnwrapBusinessAICodeResponse(ctx)
+	}
+	cloned := r.Clone(ctx)
 	copiedURL := *r.URL
 	cloned.URL = &copiedURL
 	cloned.URL.Path = "/api/v1/llm/native/" + id + path
@@ -61,6 +109,45 @@ func clientNativePath(s modelapi.Surface, r *http.Request, path string) (string,
 		return providerClientNativePath(s, r, path)
 	}
 	base := "/" + s.APIVersion + "/projects/" + s.Project + "/locations/" + s.Location
+	if s.IsBusinessAICode() {
+		if match := genaiClientPath.FindStringSubmatch(path); match != nil {
+			if r.Method != http.MethodPost {
+				return "", nil, fmt.Errorf("GenAI operation unsupported by client facade")
+			}
+			if match[2] != "generateContent" && match[2] != "streamGenerateContent" {
+				return "", nil, fmt.Errorf("GenAI operation %s is not supported on business_ai_code surfaces", match[2])
+			}
+			nativePath := base + ":" + match[2]
+			if _, _, installed := s.OperationFor(r.Method, nativePath); !installed {
+				return "", nil, &clientPathError{status: http.StatusNotFound, code: "UNSUPPORTED_OPERATION", message: "operation is not allowed by this surface"}
+			}
+			data, err := io.ReadAll(io.LimitReader(r.Body, (8<<20)+1))
+			if err != nil || len(data) > 8<<20 {
+				return "", nil, &clientPathError{status: http.StatusRequestEntityTooLarge, code: "REQUEST_TOO_LARGE", message: "request body exceeds 8 MiB"}
+			}
+			translated, err := modelapi.TranslateGenAIToBusinessAICode(s, match[1], data)
+			if err != nil {
+				status, code := classifyBusinessAICodeTranslateError(err)
+				return "", nil, &clientPathError{status: status, code: code, message: err.Error()}
+			}
+			return nativePath, translated, nil
+		}
+		if locMatch := baicClientLocationPath.FindStringSubmatch(path); locMatch != nil && locMatch[1] != "." {
+			nativePath := base + ":" + locMatch[2]
+			if _, _, installed := s.OperationFor(r.Method, nativePath); !installed {
+				return "", nil, &clientPathError{status: http.StatusNotFound, code: "UNSUPPORTED_OPERATION", message: "operation is not allowed by this surface"}
+			}
+			return nativePath, nil, nil
+		}
+		if globMatch := baicClientGlobalPath.FindStringSubmatch(path); globMatch != nil {
+			nativePath := "/" + s.APIVersion + ":" + globMatch[1]
+			if _, _, installed := s.OperationFor(r.Method, nativePath); !installed {
+				return "", nil, &clientPathError{status: http.StatusNotFound, code: "UNSUPPORTED_OPERATION", message: "operation is not allowed by this surface"}
+			}
+			return nativePath, nil, nil
+		}
+		return "", nil, fmt.Errorf("business_ai_code operation unsupported by client facade")
+	}
 	if path == "/ws/google.cloud.aiplatform.v1.LlmBidiService/BidiGenerateContent" && r.Method == http.MethodGet {
 		// Vertex Live: the WebSocket path is fixed; the model is in setup.
 		return path, nil, nil

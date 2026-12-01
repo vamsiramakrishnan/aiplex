@@ -87,6 +87,15 @@ type ModelWebSocket struct {
 	Extra             map[string]json.RawMessage `json:"-"`
 }
 
+// ModelBusinessAICode configures operator-pinned entitlement and User-Agent
+// parameters of a Google Cloud Business AI Code surface.
+type ModelBusinessAICode struct {
+	UserTier         string                     `json:"user_tier,omitempty"`
+	AllowedUserTiers []string                   `json:"allowed_user_tiers,omitempty"`
+	ClientUserAgent  string                     `json:"client_user_agent,omitempty"`
+	Extra            map[string]json.RawMessage `json:"-"`
+}
+
 // ModelCapacityPolicy opts a provider surface into advisory enforcement of
 // provider limit signals. Per surface and per server replica.
 type ModelCapacityPolicy struct {
@@ -118,8 +127,9 @@ type ModelSurface struct {
 	Models     []string         `json:"models,omitempty"`
 	Operations []ModelOperation `json:"operations,omitempty"`
 	// Provider selects a non-Google provider; nil is a Google Cloud surface.
-	Provider  *ModelProvider  `json:"provider,omitempty"`
-	WebSocket *ModelWebSocket `json:"websocket,omitempty"`
+	Provider       *ModelProvider       `json:"provider,omitempty"`
+	WebSocket      *ModelWebSocket      `json:"websocket,omitempty"`
+	BusinessAICode *ModelBusinessAICode `json:"business_ai_code,omitempty"`
 	// Google Cloud surface fields; empty for provider surfaces.
 	APIVersion   string                     `json:"api_version,omitempty"`
 	Project      string                     `json:"project,omitempty"`
@@ -152,12 +162,13 @@ func keySet(keys ...string) map[string]bool {
 }
 
 var (
-	modelProviderKeys   = keySet("id", "base_path", "api_version", "region", "organization", "project", "anthropic_version", "anthropic_betas", "stream_usage", "limit_header_passthrough", "usage_semantics")
-	modelWebSocketKeys  = keySet("metering", "max_session_seconds", "token_allowance")
-	modelCapacityKeys   = keySet("cooldown_enabled", "max_cooldown_seconds", "headroom_fraction", "min_weight", "default_weight", "signal_max_age_seconds")
-	modelAuthKeys       = keySet("type", "in", "name", "prefix", "secret_ref")
-	modelSurfaceKeys    = keySet("id", "protocol", "origin", "models", "operations", "provider", "websocket", "api_version", "project", "location", "publisher", "data_prefixes", "agents", "endpoint")
-	modelSurfaceSpecKey = keySet("surface", "identity_ref", "network_profile_ref", "billing_project", "auth", "capacity_policy")
+	modelProviderKeys       = keySet("id", "base_path", "api_version", "region", "organization", "project", "anthropic_version", "anthropic_betas", "stream_usage", "limit_header_passthrough", "usage_semantics")
+	modelWebSocketKeys      = keySet("metering", "max_session_seconds", "token_allowance")
+	modelBusinessAICodeKeys = keySet("user_tier", "allowed_user_tiers", "client_user_agent")
+	modelCapacityKeys       = keySet("cooldown_enabled", "max_cooldown_seconds", "headroom_fraction", "min_weight", "default_weight", "signal_max_age_seconds")
+	modelAuthKeys           = keySet("type", "in", "name", "prefix", "secret_ref")
+	modelSurfaceKeys        = keySet("id", "protocol", "origin", "models", "operations", "provider", "websocket", "business_ai_code", "api_version", "project", "location", "publisher", "data_prefixes", "agents", "endpoint")
+	modelSurfaceSpecKey     = keySet("surface", "identity_ref", "network_profile_ref", "billing_project", "auth", "capacity_policy")
 )
 
 // The block types marshal through a method-less alias so the known fields keep
@@ -165,15 +176,12 @@ var (
 
 func (p ModelProvider) MarshalJSON() ([]byte, error) {
 	type plain ModelProvider
-	return marshalWithExtra(plain(p), p.Extra)
+	return marshalWithExtra(plain(p), p.Extra, modelProviderKeys)
 }
 func (p *ModelProvider) UnmarshalJSON(data []byte) error {
 	type plain ModelProvider
 	var v plain
-	if err := json.Unmarshal(data, &v); err != nil {
-		return err
-	}
-	extra, err := extraFields(data, modelProviderKeys)
+	extra, err := unmarshalWithExtra(data, &v, modelProviderKeys)
 	if err != nil {
 		return err
 	}
@@ -184,15 +192,12 @@ func (p *ModelProvider) UnmarshalJSON(data []byte) error {
 
 func (w ModelWebSocket) MarshalJSON() ([]byte, error) {
 	type plain ModelWebSocket
-	return marshalWithExtra(plain(w), w.Extra)
+	return marshalWithExtra(plain(w), w.Extra, modelWebSocketKeys)
 }
 func (w *ModelWebSocket) UnmarshalJSON(data []byte) error {
 	type plain ModelWebSocket
 	var v plain
-	if err := json.Unmarshal(data, &v); err != nil {
-		return err
-	}
-	extra, err := extraFields(data, modelWebSocketKeys)
+	extra, err := unmarshalWithExtra(data, &v, modelWebSocketKeys)
 	if err != nil {
 		return err
 	}
@@ -201,17 +206,40 @@ func (w *ModelWebSocket) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+func (b ModelBusinessAICode) MarshalJSON() ([]byte, error) {
+	type plain ModelBusinessAICode
+	if len(b.AllowedUserTiers) == 0 {
+		b.AllowedUserTiers = nil
+	} else {
+		tiers := make([]string, len(b.AllowedUserTiers))
+		copy(tiers, b.AllowedUserTiers)
+		b.AllowedUserTiers = tiers
+	}
+	return marshalWithExtra(plain(b), b.Extra, modelBusinessAICodeKeys)
+}
+func (b *ModelBusinessAICode) UnmarshalJSON(data []byte) error {
+	type plain ModelBusinessAICode
+	var v plain
+	extra, err := unmarshalWithExtra(data, &v, modelBusinessAICodeKeys)
+	if err != nil {
+		return err
+	}
+	if len(v.AllowedUserTiers) == 0 {
+		v.AllowedUserTiers = nil
+	}
+	v.Extra = extra
+	*b = ModelBusinessAICode(v)
+	return nil
+}
+
 func (c ModelCapacityPolicy) MarshalJSON() ([]byte, error) {
 	type plain ModelCapacityPolicy
-	return marshalWithExtra(plain(c), c.Extra)
+	return marshalWithExtra(plain(c), c.Extra, modelCapacityKeys)
 }
 func (c *ModelCapacityPolicy) UnmarshalJSON(data []byte) error {
 	type plain ModelCapacityPolicy
 	var v plain
-	if err := json.Unmarshal(data, &v); err != nil {
-		return err
-	}
-	extra, err := extraFields(data, modelCapacityKeys)
+	extra, err := unmarshalWithExtra(data, &v, modelCapacityKeys)
 	if err != nil {
 		return err
 	}
@@ -222,15 +250,12 @@ func (c *ModelCapacityPolicy) UnmarshalJSON(data []byte) error {
 
 func (a ModelSurfaceAuth) MarshalJSON() ([]byte, error) {
 	type plain ModelSurfaceAuth
-	return marshalWithExtra(plain(a), a.Extra)
+	return marshalWithExtra(plain(a), a.Extra, modelAuthKeys)
 }
 func (a *ModelSurfaceAuth) UnmarshalJSON(data []byte) error {
 	type plain ModelSurfaceAuth
 	var v plain
-	if err := json.Unmarshal(data, &v); err != nil {
-		return err
-	}
-	extra, err := extraFields(data, modelAuthKeys)
+	extra, err := unmarshalWithExtra(data, &v, modelAuthKeys)
 	if err != nil {
 		return err
 	}
@@ -241,15 +266,12 @@ func (a *ModelSurfaceAuth) UnmarshalJSON(data []byte) error {
 
 func (s ModelSurface) MarshalJSON() ([]byte, error) {
 	type plain ModelSurface
-	return marshalWithExtra(plain(s), s.Extra)
+	return marshalWithExtra(plain(s), s.Extra, modelSurfaceKeys)
 }
 func (s *ModelSurface) UnmarshalJSON(data []byte) error {
 	type plain ModelSurface
 	var v plain
-	if err := json.Unmarshal(data, &v); err != nil {
-		return err
-	}
-	extra, err := extraFields(data, modelSurfaceKeys)
+	extra, err := unmarshalWithExtra(data, &v, modelSurfaceKeys)
 	if err != nil {
 		return err
 	}
@@ -260,15 +282,12 @@ func (s *ModelSurface) UnmarshalJSON(data []byte) error {
 
 func (s ModelSurfaceSpec) MarshalJSON() ([]byte, error) {
 	type plain ModelSurfaceSpec
-	return marshalWithExtra(plain(s), s.Extra)
+	return marshalWithExtra(plain(s), s.Extra, modelSurfaceSpecKey)
 }
 func (s *ModelSurfaceSpec) UnmarshalJSON(data []byte) error {
 	type plain ModelSurfaceSpec
 	var v plain
-	if err := json.Unmarshal(data, &v); err != nil {
-		return err
-	}
-	extra, err := extraFields(data, modelSurfaceSpecKey)
+	extra, err := unmarshalWithExtra(data, &v, modelSurfaceSpecKey)
 	if err != nil {
 		return err
 	}

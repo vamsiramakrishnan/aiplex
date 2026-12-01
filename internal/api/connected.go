@@ -604,7 +604,7 @@ func outboundTokenContext(reqCtx context.Context, r *http.Request) context.Conte
 	}
 	tok, exp, ok := auth.RawBearerFromContext(r.Context())
 	id := GetWIFIdentity(r.Context())
-	if ok && id != nil && id.PrincipalID != "" && tok != "" {
+	if ok && id != nil && id.PrincipalID != "" && tok != "" && connections.IsCompactSignedJWT(tok) {
 		return connections.WithSubjectToken(reqCtx, connections.SubjectToken{
 			PrincipalID: id.PrincipalID,
 			Token:       tok,
@@ -917,7 +917,11 @@ func (h *ConnectedHandler) ResolveDestination(ctx context.Context, tenant, ref s
 		if !clientSurfaceReady(c.Surface) {
 			return clientplex.Destination{}, fmt.Errorf("surface has no enabled inference operation for its client protocol")
 		}
-		return clientplex.Destination{ID: ref, Provider: "aiplex", Endpoint: strings.TrimSuffix(h.PublicURL, "/") + "/api/v1/llm/gateway/" + ref, Protocols: []string{c.Surface.Protocol}, ProjectID: c.Surface.Project, Location: c.Surface.Location, Availability: "configured", ModelIDs: c.Surface.Models}, nil
+		protocols := []string{c.Surface.Protocol}
+		if c.Surface.IsBusinessAICode() {
+			protocols = []string{string(modelapi.ProtocolBusinessAICode), clientplex.GenAI}
+		}
+		return clientplex.Destination{ID: ref, Provider: "aiplex", Endpoint: strings.TrimSuffix(h.PublicURL, "/") + "/api/v1/llm/gateway/" + ref, Protocols: protocols, ProjectID: c.Surface.Project, Location: c.Surface.Location, Availability: "configured", ModelIDs: c.Surface.Models}, nil
 	}
 	rec, e = h.Store.Get(ctx, tenant, "client-destination", ref)
 	if e != nil {

@@ -22,12 +22,21 @@ func TestRecordValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	cases := map[string]func(*Record){
-		"no tenant":       func(r *Record) { r.TenantID = "" },
-		"bad plane":       func(r *Record) { r.Plane = "other" },
-		"bad status":      func(r *Record) { r.Status = "fine" },
-		"bad source":      func(r *Record) { r.Source = "guessed" },
-		"time order":      func(r *Record) { r.FinishedAt = r.StartedAt.Add(-time.Second) },
-		"negative usage":  func(r *Record) { r.Usage = &Usage{InputTokens: Int64(-1)} },
+		"no tenant":      func(r *Record) { r.TenantID = "" },
+		"bad plane":      func(r *Record) { r.Plane = "other" },
+		"bad status":     func(r *Record) { r.Status = "fine" },
+		"bad source":     func(r *Record) { r.Source = "guessed" },
+		"time order":     func(r *Record) { r.FinishedAt = r.StartedAt.Add(-time.Second) },
+		"negative usage": func(r *Record) { r.Usage = &Usage{InputTokens: Int64(-1)} },
+		"over max input": func(r *Record) { r.Usage = &Usage{InputTokens: Int64(MaxRecordTokens + 1)} },
+		"over max tool use": func(r *Record) {
+			r.Usage = &Usage{UnitUsage: UnitUsage{ToolUsePromptTokens: Int64(MaxRecordTokens + 1)}}
+		},
+		"over max modality": func(r *Record) { r.Usage = &Usage{UnitUsage: UnitUsage{InputTextTokens: Int64(MaxRecordTokens + 1)}} },
+		"over max cache ttl": func(r *Record) {
+			r.Usage = &Usage{UnitUsage: UnitUsage{CacheWrite5mTokens: Int64(MaxRecordTokens + 1)}}
+		},
+		"cached > input":  func(r *Record) { r.Usage = &Usage{InputTokens: Int64(10), CacheReadTokens: Int64(11)} },
 		"control text":    func(r *Record) { r.ModelID = "a\nb" },
 		"long text":       func(r *Record) { r.ToolName = strings.Repeat("x", MaxTextLength+1) },
 		"unknown amount":  func(r *Record) { r.Cost = Cost{Basis: BasisUnknown, Amount: "1"} },
@@ -234,7 +243,7 @@ func TestSummaryKeepsUnknownDistinctAndSumsExactly(t *testing.T) {
 	eur.Cost = Cost{Basis: BasisEstimated, Currency: "EUR", Amount: "7", Scale: 0}
 	eur.Status = StatusDenied
 	other := record("t2", "foreign", base)
-	other.Usage = &Usage{InputTokens: Int64(1 << 40)}
+	other.Usage = &Usage{InputTokens: Int64(MaxRecordTokens)}
 	for _, r := range []Record{known, unknown, partial, eur, other} {
 		if err := s.Append(ctx, r); err != nil {
 			t.Fatal(err)

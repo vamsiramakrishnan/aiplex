@@ -75,6 +75,57 @@ func TestAntigravityACPCannotUseChatProtocol(t *testing.T) {
 	if !strings.Contains(strings.Join(p.Warnings, " "), "PAYG") {
 		t.Fatal("billing distinction absent")
 	}
+	if strings.Contains(strings.Join(p.Warnings, " "), "antigravity-acp/settings.json") {
+		t.Fatal("ACP-specific warning included on non-ACP antigravity plan")
+	}
+}
+func TestAntigravityACPGatewayPlanAndSources(t *testing.T) {
+	for _, id := range []string{"antigravity", "antigravity-acp"} {
+		prof, err := FindProfile(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		joined := strings.Join(prof.Sources, " ")
+		for _, src := range []string{
+			"https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools-settings",
+			"https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools/connect-enterprise-gateway",
+		} {
+			if !strings.Contains(joined, src) {
+				t.Errorf("profile %s missing source %s: %v", id, src, prof.Sources)
+			}
+		}
+	}
+	r := gatewayRegistration()
+	r.ProfileID = "antigravity-acp"
+	r.Protocol = GenAI
+	p, err := BuildPlan(context.Background(), "tenant-a", r, destination(GenAI))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Artifacts) != 4 ||
+		p.Artifacts[0].Target != "Antigravity admin_settings.json (MDM)" ||
+		p.Artifacts[1].Target != "~/.gemini/antigravity-acp/settings.json" ||
+		!strings.Contains(p.Artifacts[1].Content, `"type": "gateway"`) ||
+		p.Artifacts[2].Target != "workstation environment" ||
+		p.Artifacts[2].Content != "AGY_LLM_GATEWAY_URL=https://models.internal.example/v1\n" ||
+		p.Artifacts[3].Target != "workstation shell" {
+		t.Fatalf("unexpected ACP artifacts: %+v", p.Artifacts)
+	}
+	warnings := strings.Join(p.Warnings, "\n")
+	for _, want := range []string{
+		"JetBrains IDEs and Zed",
+		`{"auth": {"type": "gateway"}}`,
+		"~/.gemini/antigravity-acp/settings.json",
+		"AGY_LLM_GATEWAY_URL",
+		"AGY_LLM_GATEWAY_API_KEY",
+		"genai",
+		"aiplatform.googleapis.com",
+		"businessaicode.googleapis.com",
+	} {
+		if !strings.Contains(warnings, want) {
+			t.Errorf("ACP gateway plan warnings missing %q:\n%s", want, warnings)
+		}
+	}
 }
 func TestClaudeDesktopUsesBootstrapNotMessagesEnvironment(t *testing.T) {
 	r := Registration{ID: "desktop", ProfileID: "claude-desktop", Mode: "claude-apps-gateway", Protocol: ClaudeApps, PrincipalBinding: "principal:user", DestinationRef: "models", AuthMode: "oidc"}

@@ -480,3 +480,252 @@ func TestAntigravityEventsMapToRecords(t *testing.T) {
 	}
 }
 
+func TestBusinessAICodeInferenceResponseLogsMapStructuredAndPartnerRecords(t *testing.T) {
+	raw := `{
+		"resourceLogs": [{
+			"resource": {
+				"attributes": [
+					{"key": "gcp.resource_type", "value": {"stringValue": "audited_resource"}}
+				]
+			},
+			"scopeLogs": [{
+				"logRecords": [
+					{
+						"timeUnixNano": "1794312000000000000",
+						"attributes": [
+							{"key": "gcp.log_name", "value": {"stringValue": "projects/acme-ge/logs/businessaicode.googleapis.com%2Finference_response"}},
+							{
+								"key": "gcp.labels",
+								"value": {
+									"kvlistValue": {
+										"values": [
+											{"key": "trajectory_id", "value": {"stringValue": "traj-gem-001"}},
+											{"key": "request_id", "value": {"stringValue": "req-gem-001"}},
+											{"key": "model", "value": {"stringValue": "gemini-fallback"}},
+											{"key": "model_provider", "value": {"stringValue": "Google"}},
+											{"key": "client_name", "value": {"stringValue": "antigravity_cli"}}
+										]
+									}
+								}
+							}
+						],
+						"body": {
+							"kvlistValue": {
+								"values": [
+									{"key": "@type", "value": {"stringValue": "type.googleapis.com/google.cloud.businessaicode.logging.v1.InferenceResponseLog"}},
+									{"key": "experience", "value": {"stringValue": "gemini-2.5-pro"}},
+									{"key": "response", "value": {"stringValue": "confidential model completion text"}},
+									{
+										"key": "metadata",
+										"value": {
+											"kvlistValue": {
+												"values": [
+													{"key": "promptTokenCount", "value": {"stringValue": "66661"}},
+													{"key": "candidatesTokenCount", "value": {"stringValue": "512"}},
+													{"key": "cachedContentTokenCount", "value": {"stringValue": "60000"}},
+													{"key": "thoughtsTokenCount", "value": {"stringValue": "128"}},
+													{"key": "totalTokenCount", "value": {"stringValue": "67301"}},
+													{"key": "quotaType", "value": {"stringValue": "REGULAR_QUOTA"}}
+												]
+											}
+										}
+									}
+								]
+							}
+						}
+					},
+					{
+						"timeUnixNano": "1794312001000000000",
+						"attributes": [
+							{"key": "log.name", "value": {"stringValue": "projects/acme-ge/logs/businessaicode.googleapis.com/inference_response"}},
+							{
+								"key": "labels",
+								"value": {
+									"kvlistValue": {
+										"values": [
+											{"key": "trajectory_id", "value": {"stringValue": "traj-ant-002"}},
+											{"key": "request_id", "value": {"stringValue": "req-ant-002"}},
+											{"key": "model", "value": {"stringValue": "claude-sonnet-4-5"}},
+											{"key": "model_provider", "value": {"stringValue": "Anthropic"}},
+											{"key": "client_name", "value": {"stringValue": "antigravity_ide"}}
+										]
+									}
+								}
+							},
+							{
+								"key": "jsonPayload",
+								"value": {
+									"kvlistValue": {
+										"values": [
+											{"key": "@type", "value": {"stringValue": "type.googleapis.com/google.cloud.businessaicode.logging.v1.InferenceResponseLog"}},
+											{
+												"key": "metadata",
+												"value": {
+													"kvlistValue": {
+														"values": [
+															{"key": "promptTokenCount", "value": {"intValue": "4200"}},
+															{"key": "candidatesTokenCount", "value": {"intValue": "650"}},
+															{"key": "quotaType", "value": {"stringValue": "PAYG_QUOTA"}}
+														]
+													}
+												}
+											}
+										]
+									}
+								}
+							}
+						]
+					}
+				]
+			}]
+		}]
+	}`
+	var req collogs.ExportLogsServiceRequest
+	if err := Unmarshal(KindJSON, []byte(raw), &req); err != nil {
+		t.Fatal(err)
+	}
+	res := MapLogs(&req, testSender, testNow, 0)
+	if len(res.Records) != 2 || res.Rejected != 0 || res.Unmapped != 0 {
+		t.Fatalf("records=%d rejected=%d unmapped=%d errors=%v", len(res.Records), res.Rejected, res.Unmapped, res.Errors)
+	}
+
+	gem := res.Records[0]
+	if gem.Harness != HarnessAntigravity || gem.Operation != "antigravity.businessaicode.inference_response" || gem.ModelID != "gemini-2.5-pro" || gem.SessionID != "traj-gem-001" || gem.Status != usageledger.StatusOK {
+		t.Fatalf("gemini record: %+v", gem)
+	}
+	if gem.Usage == nil ||
+		gem.Usage.InputTokens == nil || *gem.Usage.InputTokens != 66661 ||
+		gem.Usage.OutputTokens == nil || *gem.Usage.OutputTokens != 512 ||
+		gem.Usage.CacheReadTokens == nil || *gem.Usage.CacheReadTokens != 60000 ||
+		gem.Usage.ReasoningTokens == nil || *gem.Usage.ReasoningTokens != 128 ||
+		gem.Usage.TotalTokens == nil || *gem.Usage.TotalTokens != 67301 ||
+		gem.Usage.CacheWriteTokens != nil {
+		t.Fatalf("gemini usage: %+v", gem.Usage)
+	}
+	for k, want := range map[string]string{
+		"event":          "businessaicode.inference_response",
+		"request_id":     "req-gem-001",
+		"quota_type":     "REGULAR_QUOTA",
+		"model_provider": "Google",
+		"client_name":    "antigravity_cli",
+	} {
+		if gem.ReportedAttributes[k] != want {
+			t.Errorf("gemini reported_attributes[%q] = %q, want %q", k, gem.ReportedAttributes[k], want)
+		}
+	}
+	if encoded, _ := json.Marshal(gem); strings.Contains(string(encoded), "confidential model completion text") {
+		t.Fatalf("completion payload leaked into ledger record: %s", encoded)
+	}
+
+	ant := res.Records[1]
+	if ant.Harness != HarnessAntigravity || ant.ModelID != "claude-sonnet-4-5" || ant.SessionID != "traj-ant-002" {
+		t.Fatalf("anthropic partner record: %+v", ant)
+	}
+	if ant.Usage == nil ||
+		ant.Usage.InputTokens == nil || *ant.Usage.InputTokens != 4200 ||
+		ant.Usage.OutputTokens == nil || *ant.Usage.OutputTokens != 650 ||
+		ant.Usage.CacheReadTokens != nil || ant.Usage.CacheWriteTokens != nil || ant.Usage.ReasoningTokens != nil || ant.Usage.TotalTokens != nil {
+		t.Fatalf("absent partner counters must stay nil: %+v", ant.Usage)
+	}
+	for k, want := range map[string]string{
+		"request_id":     "req-ant-002",
+		"quota_type":     "PAYG_QUOTA",
+		"model_provider": "Anthropic",
+		"client_name":    "antigravity_ide",
+	} {
+		if ant.ReportedAttributes[k] != want {
+			t.Errorf("anthropic reported_attributes[%q] = %q, want %q", k, ant.ReportedAttributes[k], want)
+		}
+	}
+}
+
+func TestBusinessAICodeInferenceRequestLogIsIgnored(t *testing.T) {
+	raw := `{
+		"resourceLogs": [{
+			"scopeLogs": [{
+				"logRecords": [{
+					"timeUnixNano": "1794312000000000000",
+					"attributes": [
+						{"key": "gcp.log_name", "value": {"stringValue": "projects/acme-ge/logs/businessaicode.googleapis.com/inference_request"}},
+						{"key": "labels.trajectory_id", "value": {"stringValue": "traj-req-1"}},
+						{"key": "labels.request_id", "value": {"stringValue": "req-1"}}
+					],
+					"body": {
+						"kvlistValue": {
+							"values": [
+								{"key": "@type", "value": {"stringValue": "type.googleapis.com/google.cloud.businessaicode.logging.v1.InferenceRequestLog"}},
+								{"key": "experience", "value": {"stringValue": "gemini-2.5-pro"}},
+								{"key": "prompt", "value": {"stringValue": "secret user prompt"}}
+							]
+						}
+					}
+				}]
+			}]
+		}]
+	}`
+	var req collogs.ExportLogsServiceRequest
+	if err := Unmarshal(KindJSON, []byte(raw), &req); err != nil {
+		t.Fatal(err)
+	}
+	res := MapLogs(&req, testSender, testNow, 0)
+	if len(res.Records) != 0 || res.Rejected != 0 || res.Unmapped != 1 || res.UnmappedByHarness[HarnessAntigravity] != 1 {
+		t.Fatalf("records=%d rejected=%d unmapped=%d byHarness=%v", len(res.Records), res.Rejected, res.Unmapped, res.UnmappedByHarness)
+	}
+}
+
+func TestBusinessAICodeUnknownAndNegativeTokenMetadata(t *testing.T) {
+	missingRaw := `{
+		"resourceLogs": [{
+			"scopeLogs": [{
+				"logRecords": [{
+					"timeUnixNano": "1794312000000000000",
+					"eventName": "businessaicode.inference_response",
+					"attributes": [
+						{"key": "experience", "value": {"stringValue": "claude-opus-4-5"}},
+						{"key": "labels.trajectory_id", "value": {"stringValue": "traj-unknown"}},
+						{"key": "labels.request_id", "value": {"stringValue": "req-unknown"}},
+						{"key": "labels.model_provider", "value": {"stringValue": "Anthropic"}},
+						{"key": "metadata.quotaType", "value": {"stringValue": "PAYG_QUOTA"}}
+					]
+				}]
+			}]
+		}]
+	}`
+	var missingReq collogs.ExportLogsServiceRequest
+	if err := Unmarshal(KindJSON, []byte(missingRaw), &missingReq); err != nil {
+		t.Fatal(err)
+	}
+	missingRes := MapLogs(&missingReq, testSender, testNow, 0)
+	if len(missingRes.Records) != 1 || missingRes.Rejected != 0 {
+		t.Fatalf("missing usage metadata: records=%d rejected=%d errors=%v", len(missingRes.Records), missingRes.Rejected, missingRes.Errors)
+	}
+	if missingRes.Records[0].Usage != nil {
+		t.Fatalf("missing token metadata must stay unknown (Usage == nil), got %+v", missingRes.Records[0].Usage)
+	}
+	if missingRes.Records[0].Cost.Basis != usageledger.BasisUnknown {
+		t.Fatalf("cost must stay unknown: %+v", missingRes.Records[0].Cost)
+	}
+
+	negRaw := `{
+		"resourceLogs": [{
+			"scopeLogs": [{
+				"logRecords": [{
+					"timeUnixNano": "1794312000000000000",
+					"attributes": [
+						{"key": "jsonPayload.@type", "value": {"stringValue": "type.googleapis.com/google.cloud.businessaicode.logging.v1.InferenceResponseLog"}},
+						{"key": "jsonPayload.experience", "value": {"stringValue": "gemini-2.5-pro"}},
+						{"key": "jsonPayload.metadata.promptTokenCount", "value": {"stringValue": "-1"}}
+					]
+				}]
+			}]
+		}]
+	}`
+	var negReq collogs.ExportLogsServiceRequest
+	if err := Unmarshal(KindJSON, []byte(negRaw), &negReq); err != nil {
+		t.Fatal(err)
+	}
+	negRes := MapLogs(&negReq, testSender, testNow, 0)
+	if len(negRes.Records) != 0 || negRes.Rejected != 1 {
+		t.Fatalf("negative token count: records=%d rejected=%d errors=%v", len(negRes.Records), negRes.Rejected, negRes.Errors)
+	}
+}

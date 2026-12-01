@@ -200,6 +200,10 @@ func (g *Gateway) serveProvider(w http.ResponseWriter, r *http.Request) {
 	jsonResponse := mediaType == "application/json" || strings.HasSuffix(mediaType, "+json")
 	if success && mediaType == "text/event-stream" {
 		g.copyProviderResponseHeaders(w.Header(), response.Header, response.StatusCode)
+		if w.Header().Get("Cache-Control") == "" {
+			w.Header().Set("Cache-Control", "no-cache, no-transform")
+		}
+		w.Header().Set("X-Accel-Buffering", "no")
 		w.WriteHeader(response.StatusCode)
 		if run != nil {
 			g.copyControlledSSE(w, r, response.Body, owner, op, run, response.StatusCode)

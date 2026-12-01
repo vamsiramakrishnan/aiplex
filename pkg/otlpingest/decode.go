@@ -141,8 +141,11 @@ func normalizeJSONIDs(raw []byte) ([]byte, error) {
 	if err := dec.Decode(&doc); err != nil {
 		return nil, err
 	}
-	if dec.More() {
+	if _, err := dec.Token(); err != io.EOF {
 		return nil, errors.New("trailing data")
+	}
+	if _, ok := doc.(map[string]any); !ok {
+		return nil, errors.New("expected JSON object")
 	}
 	walkIDs(doc, 0)
 	return json.Marshal(doc)

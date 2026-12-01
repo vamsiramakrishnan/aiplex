@@ -14,6 +14,9 @@ import "fmt"
 // metadata or log probabilities (which repeat the text), is refused.
 
 var (
+	businessAICodeEnvelopeKeys = []string{
+		"response", "traceId", "modelVersion", "responseId", "usageMetadata",
+	}
 	geminiChunkKeys = []string{
 		"candidates", "usageMetadata", "usage_metadata", "modelVersion", "model_version",
 		"responseId", "response_id", "promptFeedback", "prompt_feedback", "createTime", "create_time",
@@ -41,7 +44,7 @@ func newGeminiStream(slots *slotSet, skip func(loc, typ string)) *geminiStream {
 	return &geminiStream{slots: slots, skip: skip}
 }
 
-// chunk handles one GenerateContentResponse.
+// chunk handles one GenerateContentResponse (unwrapped or Business AI Code {"response": {...}}).
 func (g *geminiStream) chunk(doc int, data []byte, root *node) error {
 	if !asObject(root) {
 		return errorf("stream chunk must be an object")
@@ -58,13 +61,23 @@ func (g *geminiStream) chunk(doc int, data []byte, root *node) error {
 		g.unique++
 		return g.slots.full(slotKey("e", g.unique), "error.message", "model", KindText, doc, e.get("message"))
 	}
-	if err := onlyKeys(root, "stream chunk", geminiChunkKeys...); err != nil {
+	target := root
+	if inner := root.get("response"); inner != nil {
+		if err := onlyKeys(root, "stream chunk", businessAICodeEnvelopeKeys...); err != nil {
+			return err
+		}
+		if !asObject(inner) {
+			return errorf("stream chunk response must be an object")
+		}
+		target = inner
+	}
+	if err := onlyKeys(target, "stream chunk", geminiChunkKeys...); err != nil {
 		return err
 	}
-	if err := root.checkSpelling("candidates", "usageMetadata", "modelVersion", "responseId", "promptFeedback", "createTime"); err != nil {
+	if err := target.checkSpelling("candidates", "usageMetadata", "modelVersion", "responseId", "promptFeedback", "createTime"); err != nil {
 		return err
 	}
-	candidates := root.get("candidates")
+	candidates := target.get("candidates")
 	switch {
 	case candidates == nil || candidates.kind == 'z':
 		return nil

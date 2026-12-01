@@ -37,13 +37,14 @@ var (
 	// Keys whose value is a command or an environment-variable name, not a secret.
 	exemptKeys = map[string]bool{"apikeyhelper": true, "env_key": true}
 
-	envRef     = regexp.MustCompile(`^\$(\{[A-Za-z_][A-Za-z0-9_]*(:-[^}]*)?\}|[A-Za-z_][A-Za-z0-9_]*)$`)
-	bearerRef  = regexp.MustCompile(`^(?i:bearer|basic)\s+\$(\{[A-Za-z_][A-Za-z0-9_]*(:-[^}]*)?\}|[A-Za-z_][A-Za-z0-9_]*)$`)
-	bearerLit  = regexp.MustCompile(`(?i)\b(bearer|basic)\s+(\$\{[^}]*\}|[^\s"',;}]+)`)
-	tokenInStr = regexp.MustCompile(`\b(sk-ant-[A-Za-z0-9_\-]{6,}|sk-[A-Za-z0-9_\-]{8,}|gh[pousr]_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|AIza[0-9A-Za-z_\-]{16,}|xox[abprs]-[A-Za-z0-9\-]{8,}|glpat-[A-Za-z0-9_\-]{8,}|AKIA[0-9A-Z]{12,}|ya29\.[A-Za-z0-9_\-]{8,}|eyJ[A-Za-z0-9_\-]{4,}\.[A-Za-z0-9_\-]{4,}\.[A-Za-z0-9_\-]*)`)
-	entropyOK  = regexp.MustCompile(`^[A-Za-z0-9_\-+/=.]{32,}$`)
-	kvPair     = regexp.MustCompile(`("[^"\\]+"|'[^']+'|[A-Za-z0-9_.\-]+)(\s*[:=]\s*)("(?:[^"\\]|\\.)*"|'[^']*'|[^\s,}\]]+)`)
-	camelSplit = regexp.MustCompile(`([a-z0-9])([A-Z])`)
+	envRef      = regexp.MustCompile(`^\$(\{[A-Za-z_][A-Za-z0-9_]*(:-)?\}|[A-Za-z_][A-Za-z0-9_]*)$`)
+	bearerRef   = regexp.MustCompile(`^(?i:bearer|basic)\s+\$(\{[A-Za-z_][A-Za-z0-9_]*(:-)?\}|[A-Za-z_][A-Za-z0-9_]*)$`)
+	envFallback = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*):-([^}]+)\}`)
+	bearerLit   = regexp.MustCompile(`(?i)\b(bearer|basic)\s+(\$\{[^}]*\}|[^\s"',;}]+)`)
+	tokenInStr  = regexp.MustCompile(`\b(sk-ant-[A-Za-z0-9_\-]{6,}|sk-[A-Za-z0-9_\-]{8,}|gh[pousr]_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|AIza[0-9A-Za-z_\-]{16,}|xox[abprs]-[A-Za-z0-9\-]{8,}|glpat-[A-Za-z0-9_\-]{8,}|AKIA[0-9A-Z]{12,}|ya29\.[A-Za-z0-9_\-]{8,}|eyJ[A-Za-z0-9_\-]{4,}\.[A-Za-z0-9_\-]{4,}\.[A-Za-z0-9_\-]*)`)
+	entropyOK   = regexp.MustCompile(`^[A-Za-z0-9_\-+/=.]{32,}$`)
+	kvPair      = regexp.MustCompile(`("[^"\\]+"|'[^']+'|[A-Za-z0-9_.\-]+)(\s*[:=]\s*)("(?:[^"\\]|\\.)*"|'[^']*'|[^\s,}\]]+)`)
+	camelSplit  = regexp.MustCompile(`([a-z0-9])([A-Z])`)
 )
 
 // keyClass: 0 not sensitive, 1 weak (an "auth" segment), 2 strong.
@@ -86,6 +87,18 @@ func shannon(s string) float64 {
 	return h
 }
 
+func hasSensitiveEnvFallback(v string) bool {
+	for _, m := range envFallback.FindAllStringSubmatch(v, -1) {
+		if len(m) == 3 {
+			varName, fallback := m[1], m[2]
+			if keyClass(varName) > 0 || strings.Contains(strings.ToLower(varName), "key") || looksLikeCredential(fallback) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // looksLikeCredential applies the value heuristics to a whole string.
 func looksLikeCredential(v string) bool {
 	v = strings.TrimSpace(v)
@@ -96,6 +109,9 @@ func looksLikeCredential(v string) bool {
 		return true
 	}
 	if tokenInStr.MatchString(v) {
+		return true
+	}
+	if hasSensitiveEnvFallback(v) {
 		return true
 	}
 	if entropyOK.MatchString(v) && !strings.Contains(v, "://") && !strings.HasPrefix(v, "/") && !strings.HasPrefix(v, "./") {

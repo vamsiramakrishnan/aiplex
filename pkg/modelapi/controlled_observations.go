@@ -23,6 +23,11 @@ func normalizeGeminiFinal(value *UsageObservation) error {
 	input, inputOK := value.Counters["input_tokens"]
 	output, outputOK := value.Counters["output_tokens"]
 	total, totalOK := value.Counters["total_tokens"]
+	thoughts := value.Counters["thought_tokens"]
+	if inputOK && totalOK && !outputOK && input >= 0 && thoughts >= 0 && total >= input && thoughts == total-input {
+		output, outputOK = 0, true
+		value.Counters["output_tokens"] = 0
+	}
 	if !inputOK || !outputOK || !totalOK || input < 0 || output < 0 || total < input || total-input < output {
 		return fmt.Errorf("complete consistent Gemini usage is required")
 	}
@@ -40,7 +45,7 @@ func normalizeGeminiFinal(value *UsageObservation) error {
 	// (https://protobuf.dev/programming-guides/json/). Absence therefore
 	// encodes 0, never "not reported".
 	cached := value.Counters["cached_tokens"]
-	if cached < 0 || cached > input || value.Counters["tool_use_tokens"] != 0 {
+	if cached < 0 || cached > input || value.Counters["tool_use_tokens"] != 0 || value.Counters["server_tool_calls"] != 0 {
 		return fmt.Errorf("unsupported Gemini usage composition")
 	}
 	value.Counters["thought_tokens"] = thought
@@ -149,6 +154,7 @@ func (g *Gateway) copyControlledSSE(w http.ResponseWriter, r *http.Request, read
 	input := bufio.NewReaderSize(reader, 32<<10)
 	anthropic := anthropicMessagesOperation(op) || (g.surface.Publisher == "anthropic" && anthropicOperation(op))
 	validateCumulative := anthropic || !requestCountRun(run)
+	unwrap := shouldUnwrapBusinessAICodeResponse(r.Context(), g.surface)
 	var frame, tail bytes.Buffer
 	var latest *UsageObservation
 	seenFinal, seenDone := false, false
@@ -204,6 +210,16 @@ func (g *Gateway) copyControlledSSE(w http.ResponseWriter, r *http.Request, read
 				}
 				if err != nil {
 					finish(execution.Result{Err: err})
+					return
+				}
+				if hasTopLevelSSEError(data) {
+					if latest != nil {
+						latest.Terminal = false
+						if run.observe(*latest) == nil {
+							g.emitLegacy(run.ctx, owner, latest)
+						}
+					}
+					finish(execution.Result{ResponseComplete: true, Err: errors.New("upstream SSE error frame")})
 					return
 				}
 				if value.modelVersion != "" {
@@ -280,10 +296,14 @@ func (g *Gateway) copyControlledSSE(w http.ResponseWriter, r *http.Request, read
 					}
 				}
 			}
+			outRaw := raw
+			if unwrap {
+				outRaw = unwrapBusinessAICodeSSEEvent(raw)
+			}
 			if seenFinal {
-				_, _ = tail.Write(raw)
+				_, _ = tail.Write(outRaw)
 			} else {
-				if err := write(raw); err != nil {
+				if err := write(outRaw); err != nil {
 					finish(execution.Result{Err: err})
 					return
 				}
@@ -330,6 +350,7 @@ func (g *Gateway) copyControlledSSE(w http.ResponseWriter, r *http.Request, read
 			if latest.ModelVersion == "" {
 				latest.ModelVersion = modelVersion
 			}
+			run.modelIdentity(latest)
 			{
 				if err := normalizeForRun(op, latest, run); err != nil {
 					finish(execution.Result{ResponseComplete: true, Err: err})

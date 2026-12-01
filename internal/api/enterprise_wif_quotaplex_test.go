@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -26,6 +27,14 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/toolcredential"
 )
+
+func testSignedJWT(sub string) string {
+	hdr := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256","typ":"JWT"}`))
+	payloadBytes, _ := json.Marshal(map[string]any{"sub": sub})
+	payload := base64.RawURLEncoding.EncodeToString(payloadBytes)
+	sig := base64.RawURLEncoding.EncodeToString([]byte("sig-" + sub))
+	return hdr + "." + payload + "." + sig
+}
 
 type multiCallerVerifier struct {
 	now   func() time.Time
@@ -147,16 +156,20 @@ func TestEnterpriseWIFGeminiAntigravityMultiIntervalAndPrecedence(t *testing.T) 
 		t.Fatal(err)
 	}
 
+	jwtAdmin := testSignedJWT("admin")
+	jwtAlice := testSignedJWT("alice")
+	jwtBob := testSignedJWT("bob")
+	jwtCharlie := testSignedJWT("charlie")
 	verifier := multiCallerVerifier{
 		now: nowFn,
 		users: map[string]struct {
 			sub    string
 			groups []any
 		}{
-			"jwt-admin":   {sub: "admin", groups: []any{"admins"}},
-			"jwt-alice":   {sub: "alice", groups: []any{"team-alpha"}},
-			"jwt-bob":     {sub: "bob", groups: []any{"team-alpha"}},
-			"jwt-charlie": {sub: "charlie", groups: []any{"team-alpha"}},
+			jwtAdmin:   {sub: "admin", groups: []any{"admins"}},
+			jwtAlice:   {sub: "alice", groups: []any{"team-alpha"}},
+			jwtBob:     {sub: "bob", groups: []any{"team-alpha"}},
+			jwtCharlie: {sub: "charlie", groups: []any{"team-alpha"}},
 		},
 	}
 	validator := auth.NewWIFValidator(iamStore, auth.WIFConfig{
@@ -351,7 +364,7 @@ func TestEnterpriseWIFGeminiAntigravityMultiIntervalAndPrecedence(t *testing.T) 
 	alicePrincipal := auth.CanonicalPrincipalID(apIssuer, "people", "alice")
 
 	// 1. Configure shared team budget + per_principal seat default + VIP override for Charlie.
-	if w := do("PUT", "/api/v1/budgets/team-alpha", "jwt-admin", fmt.Sprintf(`{
+	if w := do("PUT", "/api/v1/budgets/team-alpha", jwtAdmin, fmt.Sprintf(`{
 		"id":"team-alpha",
 		"display_name":"Team Alpha Shared",
 		"include_agent_calls":true,
@@ -363,7 +376,7 @@ func TestEnterpriseWIFGeminiAntigravityMultiIntervalAndPrecedence(t *testing.T) 
 	}`, groupSrc)); w.Code != 200 {
 		t.Fatalf("create team-alpha budget: %d %s", w.Code, w.Body.String())
 	}
-	if w := do("PUT", "/api/v1/budgets/seat-default", "jwt-admin", fmt.Sprintf(`{
+	if w := do("PUT", "/api/v1/budgets/seat-default", jwtAdmin, fmt.Sprintf(`{
 		"id":"seat-default",
 		"display_name":"Standard Seat",
 		"partition":"per_principal",
@@ -378,7 +391,7 @@ func TestEnterpriseWIFGeminiAntigravityMultiIntervalAndPrecedence(t *testing.T) 
 	}`, groupSrc)); w.Code != 200 {
 		t.Fatalf("create seat-default budget: %d %s", w.Code, w.Body.String())
 	}
-	if w := do("PUT", "/api/v1/budgets/seat-vip", "jwt-admin", fmt.Sprintf(`{
+	if w := do("PUT", "/api/v1/budgets/seat-vip", jwtAdmin, fmt.Sprintf(`{
 		"id":"seat-vip",
 		"display_name":"VIP Seat",
 		"partition":"per_principal",
@@ -394,7 +407,7 @@ func TestEnterpriseWIFGeminiAntigravityMultiIntervalAndPrecedence(t *testing.T) 
 	}
 
 	// 2. Antigravity v1beta:recordTelemetry with x-goog-api-key: 200 {} and 0 spend.
-	wTel := do("POST", "/ap/agy/v1beta:recordTelemetry", "", `{"events":[{"name":"ide_ping"}]}`, "X-Goog-Api-Key", "jwt-alice")
+	wTel := do("POST", "/ap/agy/v1beta:recordTelemetry", "", `{"events":[{"name":"ide_ping"}]}`, "X-Goog-Api-Key", jwtAlice)
 	if wTel.Code != 200 || strings.TrimSpace(wTel.Body.String()) != "{}" {
 		t.Fatalf("v1beta:recordTelemetry: %d %s", wTel.Code, wTel.Body.String())
 	}
@@ -409,12 +422,12 @@ func TestEnterpriseWIFGeminiAntigravityMultiIntervalAndPrecedence(t *testing.T) 
 		],
 		"generationConfig":{"maxOutputTokens":10,"thinkingConfig":{"thinkingBudget":5,"includeThoughts":true}}
 	}`
-	wGem := do("POST", "/ap/agy/v1beta/models/gemini-2.5-pro:generateContent", "", agenticGeminiBody, "X-Goog-Api-Key", "jwt-alice")
+	wGem := do("POST", "/ap/agy/v1beta/models/gemini-2.5-pro:generateContent", "", agenticGeminiBody, "X-Goog-Api-Key", jwtAlice)
 	if wGem.Code != 200 {
 		t.Fatalf("Antigravity Gemini agentic call failed: %d %s", wGem.Code, wGem.Body.String())
 	}
 	// Server-side grounding tool must fail closed under gemini-agentic-text.
-	wServerTool := do("POST", "/ap/agy/v1beta/models/gemini-2.5-pro:generateContent", "jwt-alice", `{
+	wServerTool := do("POST", "/ap/agy/v1beta/models/gemini-2.5-pro:generateContent", jwtAlice, `{
 		"tools":[{"googleSearch":{}}],
 		"contents":[{"role":"user","parts":[{"text":"hi"}]}],
 		"generationConfig":{"maxOutputTokens":10}
@@ -426,25 +439,25 @@ func TestEnterpriseWIFGeminiAntigravityMultiIntervalAndPrecedence(t *testing.T) 
 	// 4. Gemini Enterprise WIF/STS per-user isolation + shared USD budget draw ($0.02).
 	// Alice already spent $0.018 on Gemini (20*500 + 10*50 + 5*1000 + 5*500 = 18000 micro-USD = $0.018).
 	// One Gemini Enterprise call ($0.020) brings Alice to $0.038 <= $0.050!
-	wEntAlice1 := do("POST", "/ap/agy/agents/gemini-enterprise/invoke", "jwt-alice", `{"operation":"stream-assist","payload":{"query":{"text":"find OKRs"}}}`)
+	wEntAlice1 := do("POST", "/ap/agy/agents/gemini-enterprise/invoke", jwtAlice, `{"operation":"stream-assist","payload":{"query":{"text":"find OKRs"}}}`)
 	if wEntAlice1.Code != 200 {
 		t.Fatalf("Alice Gemini Enterprise invoke #1 failed: %d %s", wEntAlice1.Code, wEntAlice1.Body.String())
 	}
 	// A second Gemini Enterprise call ($0.020) would require $0.058 > $0.050 in Alice's 5h rolling window -> 429!
-	wEntAlice2 := do("POST", "/ap/agy/agents/gemini-enterprise/invoke", "jwt-alice", `{"operation":"stream-assist","payload":{"query":{"text":"another query"}}}`)
+	wEntAlice2 := do("POST", "/ap/agy/agents/gemini-enterprise/invoke", jwtAlice, `{"operation":"stream-assist","payload":{"query":{"text":"another query"}}}`)
 	if wEntAlice2.Code != 429 || wEntAlice2.Header().Get("Retry-After") == "" {
 		t.Fatalf("expected 429 w/ Retry-After for Alice's exhausted 5h rolling window, got %d Retry-After=%q body=%s", wEntAlice2.Code, wEntAlice2.Header().Get("Retry-After"), wEntAlice2.Body.String())
 	}
 
-	// 5. Bob (same team-alpha!) succeeds and uses his own WIF STS token goog-sts-for-jwt-bob!
+	// 5. Bob (same team-alpha!) succeeds and uses his own WIF STS token!
 	for i := 0; i < 2; i++ {
-		wEntBob := do("POST", "/ap/agy/agents/gemini-enterprise/invoke", "jwt-bob", `{"operation":"stream-assist","payload":{"query":{"text":"bob query"}}}`)
+		wEntBob := do("POST", "/ap/agy/agents/gemini-enterprise/invoke", jwtBob, `{"operation":"stream-assist","payload":{"query":{"text":"bob query"}}}`)
 		if wEntBob.Code != 200 {
 			t.Fatalf("Bob Gemini Enterprise invoke #%d failed: %d %s", i+1, wEntBob.Code, wEntBob.Body.String())
 		}
 	}
 	mu.Lock()
-	if len(enterpriseAuths) < 3 || enterpriseAuths[0] != "Bearer goog-sts-for-jwt-alice" || enterpriseAuths[1] != "Bearer goog-sts-for-jwt-bob" {
+	if len(enterpriseAuths) < 3 || enterpriseAuths[0] != "Bearer goog-sts-for-"+jwtAlice || enterpriseAuths[1] != "Bearer goog-sts-for-"+jwtBob {
 		t.Fatalf("WIF STS outbound tokens were not isolated per caller: %v", enterpriseAuths)
 	}
 	if enterpriseProj[0] != "corp-billing" || geminiProj[0] != "corp-billing" || geminiAuths[0] != "Bearer goog-impersonated-sa-token" {
@@ -454,33 +467,33 @@ func TestEnterpriseWIFGeminiAntigravityMultiIntervalAndPrecedence(t *testing.T) 
 
 	// 6. VIP Charlie overrides seat-default ($0.05, precedence 10) with seat-vip ($5.00, precedence 100): 4 calls ($0.08 > $0.05) all succeed!
 	for i := 0; i < 4; i++ {
-		wCharlie := do("POST", "/ap/agy/agents/gemini-enterprise/invoke", "jwt-charlie", `{"operation":"stream-assist","payload":{"query":{"text":"vip query"}}}`)
+		wCharlie := do("POST", "/ap/agy/agents/gemini-enterprise/invoke", jwtCharlie, `{"operation":"stream-assist","payload":{"query":{"text":"vip query"}}}`)
 		if wCharlie.Code != 200 {
 			t.Fatalf("VIP Charlie invoke #%d failed: %d %s", i+1, wCharlie.Code, wCharlie.Body.String())
 		}
 	}
 
 	// 7. Budget status privacy: Alice sees her own multi-window status, cannot pass ?scope_key=bob (403), admin can pass ?scope_key=alice.
-	wAliceStatus := do("GET", "/api/v1/budgets/seat-default/status", "jwt-alice", "")
+	wAliceStatus := do("GET", "/api/v1/budgets/seat-default/status", jwtAlice, "")
 	if wAliceStatus.Code != 200 || !strings.Contains(wAliceStatus.Body.String(), `"windows"`) || !strings.Contains(wAliceStatus.Body.String(), `"0.038000"`) {
 		t.Fatalf("unexpected Alice budget status: %d %s", wAliceStatus.Code, wAliceStatus.Body.String())
 	}
-	if wForbidden := do("GET", "/api/v1/budgets/seat-default/status?scope_key="+url.QueryEscape("principal:"+charliePrincipal), "jwt-alice", ""); wForbidden.Code != 403 {
+	if wForbidden := do("GET", "/api/v1/budgets/seat-default/status?scope_key="+url.QueryEscape("principal:"+charliePrincipal), jwtAlice, ""); wForbidden.Code != 403 {
 		t.Fatalf("non-operator ?scope_key= should be 403, got %d %s", wForbidden.Code, wForbidden.Body.String())
 	}
-	if wAdminScope := do("GET", "/api/v1/budgets/seat-default/status?scope_key="+url.QueryEscape("principal:"+alicePrincipal), "jwt-admin", ""); wAdminScope.Code != 200 || !strings.Contains(wAdminScope.Body.String(), `"0.038000"`) {
+	if wAdminScope := do("GET", "/api/v1/budgets/seat-default/status?scope_key="+url.QueryEscape("principal:"+alicePrincipal), jwtAdmin, ""); wAdminScope.Code != 200 || !strings.Contains(wAdminScope.Body.String(), `"0.038000"`) {
 		t.Fatalf("admin ?scope_key=alice failed: %d %s", wAdminScope.Code, wAdminScope.Body.String())
 	}
 
 	// 8. Advance clock by 5h + 10m: Alice's 5h rolling buckets expire (while her daily $1.00 window still has $0.957 left), so Alice is re-admitted!
 	advanceClock(5*time.Hour + 10*time.Minute)
-	wEntAliceAfter := do("POST", "/ap/agy/agents/gemini-enterprise/invoke", "jwt-alice", `{"operation":"stream-assist","payload":{"query":{"text":"after rolling refresh"}}}`)
+	wEntAliceAfter := do("POST", "/ap/agy/agents/gemini-enterprise/invoke", jwtAlice, `{"operation":"stream-assist","payload":{"query":{"text":"after rolling refresh"}}}`)
 	if wEntAliceAfter.Code != 200 {
 		t.Fatalf("Alice should be re-admitted after 5h rolling refresh, got %d %s", wEntAliceAfter.Code, wEntAliceAfter.Body.String())
 	}
 
 	// 9. Equal-precedence tie in OverrideGroup fails closed with 409 QUOTA_BUDGET_AMBIGUOUS.
-	if w := do("PUT", "/api/v1/budgets/seat-vip-tie", "jwt-admin", fmt.Sprintf(`{
+	if w := do("PUT", "/api/v1/budgets/seat-vip-tie", jwtAdmin, fmt.Sprintf(`{
 		"id":"seat-vip-tie",
 		"display_name":"Conflicting VIP Tie",
 		"partition":"per_principal",
@@ -492,7 +505,7 @@ func TestEnterpriseWIFGeminiAntigravityMultiIntervalAndPrecedence(t *testing.T) 
 	}`, charliePrincipal)); w.Code != 200 {
 		t.Fatalf("create tie budget: %d %s", w.Code, w.Body.String())
 	}
-	wTie := do("POST", "/ap/agy/agents/gemini-enterprise/invoke", "jwt-charlie", `{"operation":"stream-assist","payload":{"query":{"text":"tie"}}}`)
+	wTie := do("POST", "/ap/agy/agents/gemini-enterprise/invoke", jwtCharlie, `{"operation":"stream-assist","payload":{"query":{"text":"tie"}}}`)
 	if wTie.Code != 409 || !strings.Contains(wTie.Body.String(), "QUOTA_BUDGET_AMBIGUOUS") {
 		t.Fatalf("expected 409 QUOTA_BUDGET_AMBIGUOUS on equal-precedence tie, got %d %s", wTie.Code, wTie.Body.String())
 	}
@@ -597,13 +610,14 @@ func TestEnterpriseClaudeAndCodexAcross1PAnd3PClouds(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	jwtDev := testSignedJWT("dev1")
 	validator := auth.NewWIFValidator(iamStore, auth.WIFConfig{
 		Verifier: multiCallerVerifier{
 			now: nowFn,
 			users: map[string]struct {
 				sub    string
 				groups []any
-			}{"jwt-dev": {sub: "dev1", groups: []any{"devs"}}},
+			}{jwtDev: {sub: "dev1", groups: []any{"devs"}}},
 		},
 		TrustedIssuers:  []string{apIssuer},
 		WorkforcePoolID: "people",
@@ -827,14 +841,14 @@ func TestEnterpriseClaudeAndCodexAcross1PAnd3PClouds(t *testing.T) {
 	}
 
 	// (a) 1P Anthropic via X-Api-Key + Anthropic-Beta
-	r1 := postAP("/ap/coding/v1/messages", claudeTurn("claude-1p"), "X-Api-Key", "jwt-dev", "Anthropic-Beta", "interleaved-thinking-2025-05-14")
+	r1 := postAP("/ap/coding/v1/messages", claudeTurn("claude-1p"), "X-Api-Key", jwtDev, "Anthropic-Beta", "interleaved-thinking-2025-05-14")
 	defer r1.Body.Close()
 	if r1.StatusCode != 200 {
 		b, _ := io.ReadAll(r1.Body)
 		t.Fatalf("1P Claude failed: %d %s", r1.StatusCode, b)
 	}
 	// Disallowed server-billed beta (code-execution) must fail closed!
-	rBadBeta := postAP("/ap/coding/v1/messages", claudeTurn("claude-1p"), "X-Api-Key", "jwt-dev", "Anthropic-Beta", "code-execution-2025-05-22")
+	rBadBeta := postAP("/ap/coding/v1/messages", claudeTurn("claude-1p"), "X-Api-Key", jwtDev, "Anthropic-Beta", "code-execution-2025-05-22")
 	defer rBadBeta.Body.Close()
 	if rBadBeta.StatusCode != 400 && rBadBeta.StatusCode != 403 {
 		t.Fatalf("expected fail-closed on server-billed code-execution beta, got %d", rBadBeta.StatusCode)
@@ -850,7 +864,7 @@ func TestEnterpriseClaudeAndCodexAcross1PAnd3PClouds(t *testing.T) {
 		],
 		"inferenceConfig":{"maxTokens":16}
 	}`
-	r2 := postAP("/ap/coding/model/claude-bedrock/converse", bedrockBody, "Authorization", "Bearer jwt-dev")
+	r2 := postAP("/ap/coding/model/claude-bedrock/converse", bedrockBody, "Authorization", "Bearer "+jwtDev)
 	defer r2.Body.Close()
 	if r2.StatusCode != 200 {
 		b, _ := io.ReadAll(r2.Body)
@@ -858,7 +872,7 @@ func TestEnterpriseClaudeAndCodexAcross1PAnd3PClouds(t *testing.T) {
 	}
 
 	// (c) AWS Bedrock Mantle via /anthropic/v1/messages + Anthropic-Beta
-	r3 := postAP("/ap/coding/anthropic/v1/messages", claudeTurn("claude-mantle"), "X-Api-Key", "jwt-dev", "Anthropic-Beta", "interleaved-thinking-2025-05-14")
+	r3 := postAP("/ap/coding/anthropic/v1/messages", claudeTurn("claude-mantle"), "X-Api-Key", jwtDev, "Anthropic-Beta", "interleaved-thinking-2025-05-14")
 	defer r3.Body.Close()
 	if r3.StatusCode != 200 {
 		b, _ := io.ReadAll(r3.Body)
@@ -866,7 +880,7 @@ func TestEnterpriseClaudeAndCodexAcross1PAnd3PClouds(t *testing.T) {
 	}
 
 	// (d) Azure AI Foundry Anthropic Messages via /v1/messages w/ azure-wif
-	r4 := postAP("/ap/coding/v1/messages", claudeTurn("claude-foundry"), "Authorization", "Bearer jwt-dev", "Anthropic-Beta", "interleaved-thinking-2025-05-14")
+	r4 := postAP("/ap/coding/v1/messages", claudeTurn("claude-foundry"), "Authorization", "Bearer "+jwtDev, "Anthropic-Beta", "interleaved-thinking-2025-05-14")
 	defer r4.Body.Close()
 	if r4.StatusCode != 200 {
 		b, _ := io.ReadAll(r4.Body)
@@ -888,20 +902,20 @@ func TestEnterpriseClaudeAndCodexAcross1PAnd3PClouds(t *testing.T) {
 			]
 		}`, model)
 	}
-	r5 := postAP("/ap/coding/v1/responses", codexTurn("gpt-5.4"), "Authorization", "Bearer jwt-dev")
+	r5 := postAP("/ap/coding/v1/responses", codexTurn("gpt-5.4"), "Authorization", "Bearer "+jwtDev)
 	defer r5.Body.Close()
 	if r5.StatusCode != 200 {
 		b, _ := io.ReadAll(r5.Body)
 		t.Fatalf("1P Codex HTTP failed: %d %s", r5.StatusCode, b)
 	}
-	r6 := postAP("/ap/coding/openai/v1/responses", codexTurn("codex-azure"), "Api-Key", "jwt-dev")
+	r6 := postAP("/ap/coding/openai/v1/responses", codexTurn("codex-azure"), "Api-Key", jwtDev)
 	defer r6.Body.Close()
 	if r6.StatusCode != 200 {
 		b, _ := io.ReadAll(r6.Body)
 		t.Fatalf("Azure Codex HTTP failed: %d %s", r6.StatusCode, b)
 	}
 	// Server-side web_search tool in Codex must fail closed!
-	rWebSearch := postAP("/ap/coding/v1/responses", `{"model":"gpt-5.4","store":false,"max_output_tokens":16,"tools":[{"type":"web_search"}],"input":"hi"}`, "Authorization", "Bearer jwt-dev")
+	rWebSearch := postAP("/ap/coding/v1/responses", `{"model":"gpt-5.4","store":false,"max_output_tokens":16,"tools":[{"type":"web_search"}],"input":"hi"}`, "Authorization", "Bearer "+jwtDev)
 	defer rWebSearch.Body.Close()
 	if rWebSearch.StatusCode != 400 && rWebSearch.StatusCode != 403 {
 		t.Fatalf("expected 400/403 on server-side web_search tool, got %d", rWebSearch.StatusCode)
@@ -909,7 +923,7 @@ func TestEnterpriseClaudeAndCodexAcross1PAnd3PClouds(t *testing.T) {
 
 	// (f) Codex OpenAI Responses WebSocket on GET /ap/coding/v1/responses?model=gpt-5.4
 	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/ap/coding/v1/responses?model=gpt-5.4"
-	wsHeaders := http.Header{"Authorization": []string{"Bearer jwt-dev"}}
+	wsHeaders := http.Header{"Authorization": []string{"Bearer " + jwtDev}}
 	wsConn, _, err := websocket.DefaultDialer.Dial(wsURL, wsHeaders)
 	if err != nil {
 		t.Fatalf("Codex Responses WebSocket dial failed: %v", err)

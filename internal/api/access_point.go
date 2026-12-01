@@ -209,7 +209,7 @@ func uniqueTexts(field string, values []string, max int) error {
 // client-facing name must be the native one.
 func accessPointAliasRewritable(s modelapi.Surface) bool {
 	switch s.Protocol {
-	case clientplex.GenAI:
+	case clientplex.GenAI, modelapi.ProtocolBusinessAICode:
 		return true
 	case clientplex.Messages, clientplex.OpenAIChat, clientplex.Responses, modelapi.ProtocolOpenAIEmbeddings:
 		return true

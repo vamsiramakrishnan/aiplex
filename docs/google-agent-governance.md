@@ -159,6 +159,119 @@ Registry generally require OAuth access tokens: do not send a JWT ID token to
 such an API as a substitute. Cert-bound OAuth access-token acquisition remains
 the responsibility of the explicitly injected Google runtime credential adapter.
 
+## Gemini Enterprise AI developer tools governance
+
+AIPlex fronts [Gemini Enterprise AI developer tools](https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools-settings)
+across both Google Cloud deployment modes without requiring custom GCP IAM roles
+or relying on asynchronous Cloud Billing alerts:
+
+### Business AI Code seat + overage mode (`businessaicode.googleapis.com`)
+
+Gemini Enterprise subscriptions expose AI developer tools on
+`businessaicode.googleapis.com` (global and `:fetchLicenses`) and
+`businessaicode.<location>.rep.googleapis.com` (regional locations such as `us`
+and `eu`), alongside `discoveryengine.googleapis.com`. Upstream enforces seat
+entitlements (`gcp-ge-standard-tier`, `gcp-ge-plus-tier`) against the calling
+user's Google identity and bills overage usage — including third-party partner
+models such as Anthropic `claude-opus-5-5` and `claude-sonnet-5-5` — on a
+pay-as-you-go basis.
+
+- **Delegated WIF user token exchange (`gcp-wif-sts`).** Configure a
+  [`google-businessaicode` surface](model-surfaces.md#google-cloud-business-ai-code-surfaces)
+  referencing an `AIPLEX_CONNECTIONS_FILE` identity with `type: "gcp-wif-sts"`
+  and `subject_token_source: "inbound_jwt"` (plus optional `billing_project` sent
+  as `X-Goog-User-Project`). AIPlex verifies the caller's federated workforce
+  token first, exchanges it through Google STS for a user-scoped access token
+  whose cached lifetime is clamped to `min(upstream_exp, caller_exp)`, and sends
+  that token upstream so `businessaicode.googleapis.com` validates the user's
+  seat license.
+- **Multi-interval rolling seat-pool and partner-model PAYG budgets.**
+  [QuotaPlex budgets](budgets.md) run synchronously before upstream credential
+  exchange. Operators can pair a 7-day (`168h`) rolling budget per user or team
+  (`window: {"kind": "rolling", "hours": 168}`, `partition: "per_principal"` or
+  `"shared"`) that mirrors the Gemini Enterprise 7-day rolling seat pool with a
+  separate strict daily or monthly PAYG cost budget scoped to third-party partner
+  models via `members.models: ["claude-opus-5-5", "claude-sonnet-5-5"]`:
+
+  ```json
+  [
+    {
+      "id": "ge-seat-pool-7d",
+      "display_name": "Gemini Enterprise 7-day rolling pool",
+      "partition": "per_principal",
+      "limit": {"unit": "tokens", "amount": "5000000"},
+      "window": {"kind": "rolling", "hours": 168},
+      "members": {
+        "access_points": ["ide-ge"],
+        "providers": ["google-businessaicode"]
+      }
+    },
+    {
+      "id": "ge-partner-payg",
+      "display_name": "Partner models PAYG cap",
+      "partition": "shared",
+      "windows": [
+        {
+          "id": "daily",
+          "limit": {"unit": "cost", "currency": "USD", "amount": "50.00"},
+          "window": {"kind": "calendar", "unit": "day", "time_zone": "UTC"}
+        },
+        {
+          "id": "monthly",
+          "limit": {"unit": "cost", "currency": "USD", "amount": "500.00"},
+          "window": {"kind": "calendar", "unit": "month", "time_zone": "UTC"}
+        }
+      ],
+      "members": {
+        "access_points": ["ide-ge"],
+        "models": ["claude-opus-5-5", "claude-sonnet-5-5"]
+      }
+    }
+  ]
+  ```
+
+- **Per-team model allowlists and seat self-assignment governance.** Each team's
+  access point and `google-businessaicode` surface restrict permitted experiences
+  through `surface.models`, access-point `models[]`, and `llm:model:<experience>`
+  scope grants, while `business_ai_code.user_tier` (or `allowed_user_tiers`)
+  pins permitted seat tiers. Omitting `businessaicode.selfAssignLicense` from
+  `surface.operations` blocks developer seat self-assignment at the gateway
+  (`404 UNSUPPORTED_OPERATION`) without authoring or maintaining custom GCP IAM
+  roles.
+
+### Antigravity Enterprise Gateway mode
+
+When deploying AIPlex as an [Antigravity Enterprise Gateway](https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools/deploy-enterprise-gateway)
+(using centralized service-account PAYG credentials such as `gcp-adc` or
+`gcp-sa-impersonation`, or delegated `gcp-wif-sts`), an access point (`/ap/<id>`)
+serves the full set of client wire and control-plane routes expected across
+Antigravity App, `agy` CLI and `antigravity-acp`:
+
+- **Short GenAI paths:** `POST /ap/<id>/v1beta/models/<model>:*` and
+  `GET /ap/<id>/v1beta/models`.
+- **Full Gemini Platform paths:**
+  `POST /ap/<id>/v1beta1/projects/<project>/locations/<location>/publishers/<publisher>/models/<model>:*`
+  and `POST /ap/<id>/v1/projects/<project>/locations/<location>/publishers/<publisher>/models/<model>:*`.
+- **Native `businessaicode` paths:**
+  `/ap/<id>/v1beta/projects/<project>/locations/<location>:*` (including
+  `:generateContent`, `:streamGenerateContent`, `:queryConfig`,
+  `:fetchQuotaStatus`, `:fetchConfig` and `:sendTelemetry`, plus `v1alpha` /
+  `v1main` variants where supported) and `GET /ap/<id>/v1beta:fetchLicenses`.
+- **Telemetry acknowledgment and unbuffered SSE:** `POST /ap/<id>/v1beta:*`
+  telemetry endpoints (such as `:recordTelemetry` and `:sendTelemetry`) validate
+  caller admission and bounded JSON with zero model quota draw, and all streamed
+  `text/event-stream` responses emit `X-Accel-Buffering: no` (and
+  `Cache-Control: no-cache, no-transform`) with per-event flushing.
+- **JetBrains and Zed `antigravity-acp` WIF and `$0` Vertex spend-cap workaround:**
+  `antigravity-acp` in JetBrains and Zed lacks native interactive WIF sign-in, and
+  Google Cloud projects have no synchronous `$0` per-team or per-model Vertex AI
+  spend cap. Configuring `{"auth":{"type":"gateway"}}` pointed at
+  `aiplex auth token-proxy <access-point>` (see
+  [harness onboarding](harness-onboarding.md#gemini-enterprise-ai-developer-tools-and-antigravity))
+  injects rotating WIF/OIDC bearer tokens over loopback while QuotaPlex enforces
+  hard `$0` or bounded USD budgets synchronously before any upstream request is
+  dispatched.
+
 ## Operational boundaries
 
 The library provides real API calls and scoped policy updates, not an autonomous
@@ -169,11 +282,15 @@ that all workload traffic actually traverses the gateway. `GovernanceLink`
 stores the relationships needed to connect those mechanisms without conflating
 their identifiers. Provision/apply and observed readiness require the separate
 network/deployment lifecycle and cloud integration tests with operator-provided
-credentials. Unit tests use local native-protocol HTTP and real mTLS fixtures;
-no live cloud changes were performed.
+credentials. Unit and integration tests use local native-protocol HTTP, real mTLS
+fixtures and hermetic mock upstreams under `-race`; live Google Cloud
+`businessaicode.googleapis.com` subscription endpoints and live cloud control
+planes were not called in CI.
 
 ## Primary API contracts
 
+- [Gemini Enterprise AI developer tools settings](https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools-settings) and [Antigravity Enterprise Gateway deployment](https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools/deploy-enterprise-gateway)
+- [Business AI Code audit logging](https://docs.cloud.google.com/gemini/enterprise/docs/business-audit-logging) and [Business AI Code IAM permissions](https://docs.cloud.google.com/iam/docs/roles-permissions/businessaicode)
 - [Agent Registry REST reference](https://docs.cloud.google.com/agent-registry/reference/rest)
 - [Service schema](https://docs.cloud.google.com/agent-registry/reference/rest/v1/projects.locations.services) and [patch contract](https://docs.cloud.google.com/agent-registry/reference/rest/v1/projects.locations.services/patch)
 - [Binding schema](https://docs.cloud.google.com/agent-registry/reference/rest/v1/projects.locations.bindings)

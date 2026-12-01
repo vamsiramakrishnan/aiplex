@@ -209,6 +209,10 @@ func (c *usageCapture) instrumentModel(opts *modelapi.Options, connection ModelC
 	c.mu.Lock()
 	c.anthropicRaw = connection.Surface.Publisher == "anthropic"
 	c.genAIProvider = telemetry.ModelProviderName("", true)
+	if connection.Surface.IsBusinessAICode() {
+		c.record.Provider = modelapi.ProviderBusinessAICode
+		c.genAIProvider = telemetry.ModelProviderName(modelapi.ProviderBusinessAICode, false)
+	}
 	if connection.Surface.Provider != nil {
 		c.record.Provider = connection.Surface.Provider.ID
 		c.anthropicRaw = connection.Surface.Provider.ID == modelapi.ProviderAnthropic || connection.Surface.Provider.ID == modelapi.ProviderBedrock
@@ -541,18 +545,6 @@ func (c *usageCapture) finish() {
 		l.mu.Unlock()
 	}
 	counters := c.usage.Snapshot()
-	if hijacked && (!terminalSeen || incomplete) {
-		// A relayed session without final usage across every dispatched turn:
-		// whatever was observed is a lower bound (or labelled more specifically).
-		incomplete = true
-		if bound == "" {
-			bound = usageledger.UsageLowerBound
-		}
-		if code == "" {
-			code = "session_usage_" + bound
-		}
-	}
-
 	if media, _, err := mime.ParseMediaType(contentType); err == nil {
 		switch media {
 		case "text/event-stream", "application/x-ndjson", "application/vnd.amazon.eventstream":
@@ -563,6 +555,28 @@ func (c *usageCapture) finish() {
 		status = http.StatusOK
 		if hijacked {
 			status = http.StatusSwitchingProtocols
+		}
+	}
+	c.mu.Lock()
+	cachedHit := c.cacheHit != nil
+	c.mu.Unlock()
+	if hijacked && (!terminalSeen || incomplete) {
+		// A relayed session without final usage across every dispatched turn:
+		// whatever was observed is a lower bound (or labelled more specifically).
+		incomplete = true
+		if bound == "" {
+			bound = usageledger.UsageLowerBound
+		}
+		if code == "" {
+			code = "session_usage_" + bound
+		}
+	} else if streaming && status >= 200 && status < 300 && !cachedHit && ((record.Plane == usageledger.PlaneLLM && !terminalSeen) || incomplete) {
+		// A streamed response that never observed a terminal event (or ended
+		// with a stream read/finish error) is incomplete; any observed partial
+		// counters are a lower bound only and must never be priced as complete.
+		incomplete = true
+		if bound == "" && len(counters) > 0 {
+			bound = usageledger.UsageLowerBound
 		}
 	}
 	record.ID = usageledger.NewID()

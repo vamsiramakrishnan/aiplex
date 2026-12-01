@@ -64,6 +64,10 @@ type Surface struct {
 	// openai.v1.realtime, openai.v1.responses-websocket) are metered and
 	// bounded. Nil keeps the defaults (see WebSocketSessions).
 	WebSocket *WebSocketSessions `json:"websocket,omitempty"`
+	// BusinessAICode configures operator-pinned entitlement and User-Agent
+	// settings for Google Cloud Business AI Code surfaces
+	// (businessaicode.googleapis.com / businessaicode.{location}.rep.googleapis.com).
+	BusinessAICode *BusinessAICodeConfig `json:"business_ai_code,omitempty"`
 }
 
 var segmentPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._@-]*$`)
@@ -89,6 +93,9 @@ func (s Surface) Validate() error {
 				return fmt.Errorf("websocket.metering %q is not supported for %s (usage snapshots are not documented as cumulative); use %q", SessionMeteringToken, geminiLiveOperation, SessionMeteringSession)
 			}
 		}
+	}
+	if s.IsBusinessAICode() {
+		return s.validateBusinessAICode()
 	}
 	if s.Provider != nil {
 		return s.validateProvider()
@@ -303,6 +310,7 @@ func cloneSurface(s Surface) Surface {
 	s.Agents = append([]string(nil), s.Agents...)
 	s.Operations = append([]Operation(nil), s.Operations...)
 	s.Provider = cloneProvider(s.Provider)
+	s.BusinessAICode = cloneBusinessAICode(s.BusinessAICode)
 	if s.WebSocket != nil {
 		copy := *s.WebSocket
 		s.WebSocket = &copy

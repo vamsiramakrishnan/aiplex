@@ -109,11 +109,13 @@ func (o Options) validate() error {
 
 func serverName(c *aiplex.AccessPointConnect) string { return "aiplex-" + c.AccessPointID }
 
-func firstModel(c *aiplex.AccessPointConnect, protocol string) string {
+func firstModel(c *aiplex.AccessPointConnect, protocols ...string) string {
 	for _, m := range c.Models {
 		for _, p := range m.Protocols {
-			if p == protocol {
-				return m.Name
+			for _, want := range protocols {
+				if p == want {
+					return m.Name
+				}
 			}
 		}
 	}
@@ -277,18 +279,22 @@ func PlanGeminiCLI(c *aiplex.AccessPointConnect, o Options) (*Plan, error) {
 		return nil, fmt.Errorf("Gemini CLI has no credential helper setting, so --token-helper is not available for gemini-cli; for short-lived WIF tokens, run `aiplex auth token-proxy %s --listen 127.0.0.1:8787` and set %s=http://127.0.0.1:8787/ap/%s", c.AccessPointID, fragment.GeminiBaseURLEnv, c.AccessPointID)
 	}
 	p := &Plan{Client: "gemini-cli"}
-	if base := c.BaseURLs["genai"]; base != "" {
+	genaiBase := c.BaseURLs["genai"]
+	if genaiBase == "" {
+		genaiBase = c.BaseURLs["businessaicode"]
+	}
+	if genaiBase != "" {
 		p.Remaining = append(p.Remaining,
-			fragment.ExportLine(fragment.GeminiBaseURLEnv, base)+"   # Gemini CLI has no settings-file key for the base URL",
+			fragment.ExportLine(fragment.GeminiBaseURLEnv, genaiBase)+"   # Gemini CLI has no settings-file key for the base URL",
 			fragment.CopyLine(fragment.GeminiKeyEnv, TokenEnv)+"   # sent as the API key; "+TokenEnv+" must hold your access token")
 	} else {
 		p.Notes = append(p.Notes, "this access point has no Google GenAI endpoint, so Gemini CLI cannot use its models; only the MCP server is configured")
 	}
 	model := o.Model
 	if model == "" {
-		model = firstModel(c, "google-genai")
+		model = firstModel(c, "google-genai", "google-businessaicode")
 	}
-	if c.MCPURL == "" && o.Telemetry == "" && c.BaseURLs["genai"] == "" {
+	if c.MCPURL == "" && o.Telemetry == "" && genaiBase == "" {
 		return p, nil
 	}
 	path := filepath.Join(o.Home, ".gemini", "settings.json")
@@ -296,7 +302,7 @@ func PlanGeminiCLI(c *aiplex.AccessPointConnect, o Options) (*Plan, error) {
 		path = filepath.Join(o.Cwd, ".gemini", "settings.json")
 	}
 	ch, err := editJSON(path, func(root *fragment.Object) error {
-		if c.BaseURLs["genai"] != "" {
+		if genaiBase != "" {
 			if err := fragment.SetGeminiCLIModel(root, model); err != nil {
 				return err
 			}
@@ -373,7 +379,11 @@ func PlanAntigravity(c *aiplex.AccessPointConnect, o Options) (*Plan, error) {
 	if c.MCPURL != "" {
 		p.Remaining = append(p.Remaining, "the access point's MCP endpoint needs a bearer token header and Antigravity does not expand environment variables in mcp_config.json, so AIPlex does not write it. To add it yourself (the token will then be stored in that file): agy mcp add --header \"Authorization: Bearer $"+TokenEnv+"\" "+serverName(c)+" "+c.MCPURL)
 	}
-	if u := c.BaseURLs["genai"]; u != "" {
+	u := c.BaseURLs["genai"]
+	if u == "" {
+		u = c.BaseURLs["businessaicode"]
+	}
+	if u != "" {
 		p.Remaining = append(p.Remaining, "model traffic: Antigravity's gateway and model settings are not written (see `aiplex connect "+c.AccessPointID+" --client antigravity` for the print-only fragment; for short-lived WIF tokens, run `aiplex auth token-proxy "+c.AccessPointID+" --listen 127.0.0.1:8787` and set gateway.url to http://127.0.0.1:8787/ap/"+c.AccessPointID+")")
 	}
 	return p, nil

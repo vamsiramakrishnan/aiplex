@@ -349,6 +349,9 @@ func (s Surface) ProviderID() string {
 	if s.Provider != nil {
 		return s.Provider.ID
 	}
+	if s.IsBusinessAICode() {
+		return ProviderBusinessAICode
+	}
 	if s.Publisher != "" {
 		return s.Publisher
 	}

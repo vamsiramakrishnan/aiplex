@@ -53,6 +53,9 @@ const (
 	MaxTextLength = 512
 	// MaxScale bounds fixed-point money precision, matching QuotaPlex meters.
 	MaxScale = 18
+	// MaxRecordTokens bounds any single-record token counter so malformed or
+	// hostile reported telemetry cannot overflow 64-bit group sums in Summarize.
+	MaxRecordTokens int64 = 1_000_000_000
 )
 
 var (
@@ -121,6 +124,27 @@ func (u *Usage) Known() bool {
 		}
 	}
 	return u.UnitUsage.known()
+}
+
+// Validate checks token and unit counter bounds and included-cache invariants.
+func (u *Usage) Validate() error {
+	if u == nil {
+		return nil
+	}
+	for _, name := range TokenCounters {
+		if v := u.Counter(name); v != nil {
+			if *v < 0 {
+				return invalid("usage counter %s is negative", name)
+			}
+			if *v > MaxRecordTokens {
+				return invalid("usage counter %s exceeds max record tokens (%d)", name, MaxRecordTokens)
+			}
+		}
+	}
+	if u.InputTokens != nil && u.CacheReadTokens != nil && *u.CacheReadTokens > *u.InputTokens {
+		return invalid("cached tokens exceed included input tokens")
+	}
+	return u.UnitUsage.validate()
 }
 
 // Cost is a fixed-point monetary amount: Amount minor units at Scale decimal
@@ -421,15 +445,8 @@ func (r Record) Validate() error {
 	if r.LatencyMS < 0 || r.Requests < 0 || r.HTTPStatus < 0 || r.HTTPStatus > 999 {
 		return invalid("latency, requests and http_status must be nonnegative")
 	}
-	if r.Usage != nil {
-		for _, name := range TokenCounters {
-			if v := r.Usage.Counter(name); v != nil && *v < 0 {
-				return invalid("usage counter %s is negative", name)
-			}
-		}
-		if err := r.Usage.UnitUsage.validate(); err != nil {
-			return err
-		}
+	if err := r.Usage.Validate(); err != nil {
+		return err
 	}
 	if err := r.validateTelemetryFields(); err != nil {
 		return err

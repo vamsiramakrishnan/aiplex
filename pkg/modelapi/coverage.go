@@ -12,7 +12,7 @@ type ExecutionCoverage struct {
 
 func Coverage(op Operation) ExecutionCoverage {
 	switch op.ID {
-	case "models.generateContent", "models.streamGenerateContent", "endpoints.generateContent", "endpoints.streamGenerateContent":
+	case "models.generateContent", "models.streamGenerateContent", "endpoints.generateContent", "endpoints.streamGenerateContent", BusinessAICodeGenerateOperation, BusinessAICodeStreamGenerateOperation:
 		return ExecutionCoverage{RequestCount: true, TokenProfile: "gemini-text"}
 	case "openai.chat-completions", "response.create":
 		return ExecutionCoverage{RequestCount: true, TokenProfile: "openai-text"}
@@ -51,7 +51,8 @@ func Coverage(op Operation) ExecutionCoverage {
 		return ExecutionCoverage{RequestCount: true, TokenProfile: "openai-realtime"}
 	case "openai.v1.responses-websocket":
 		return ExecutionCoverage{RequestCount: true, TokenProfile: "openai-text"}
-	case "models.embedContent", "models.countTokens", "models.computeTokens", "models.predict", "endpoints.countTokens", "endpoints.computeTokens", "endpoints.predict", "endpoints.rawPredict", "endpoints.streamRawPredict":
+	case "models.embedContent", "models.countTokens", "models.computeTokens", "models.predict", "endpoints.countTokens", "endpoints.computeTokens", "endpoints.predict", "endpoints.rawPredict", "endpoints.streamRawPredict",
+		BusinessAICodeQueryConfigOperation, BusinessAICodeGetQueryConfigOperation, BusinessAICodeFetchQuotaStatusOperation, BusinessAICodeGetQuotaStatusOperation, BusinessAICodeFetchConfigOperation, BusinessAICodePostFetchConfigOperation, BusinessAICodeFetchLicensesOperation, BusinessAICodeSelfAssignLicenseOperation, BusinessAICodeSendTelemetryOperation, BusinessAICodeSendGlobalTelemetryOperation:
 		return ExecutionCoverage{RequestCount: true}
 	case "models.predictLongRunning", "batch.create", "cache.create", "tuning.create", "operation.get", "models.fetchPredictOperation", "response.get", "response.delete", "interaction.get", "interaction.cancel", "interaction.delete", "cache.get", "cache.list", "cache.update", "cache.delete", "batch.get", "batch.list", "batch.cancel", "batch.delete", "tuning.get", "tuning.list", "tuning.cancel", "operation.cancel", "operation.delete":
 		return ExecutionCoverage{RequestCount: true, Asynchronous: true}
@@ -70,4 +71,6 @@ func AnthropicOperations() []Operation {
 }
 
 // Operations returns the combined native operation catalog. Each call owns its slice.
-func Operations() []Operation { return append(GoogleOperations(), AnthropicOperations()...) }
+func Operations() []Operation {
+	return append(append(GoogleOperations(), BusinessAICodeOperations()...), AnthropicOperations()...)
+}

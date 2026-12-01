@@ -2,6 +2,7 @@ package otlpingest
 
 import (
 	"strconv"
+	"strings"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 )
@@ -27,23 +28,18 @@ func claudeEvent(name string, a attrSet) (*event, string) {
 			sequence: a.str("event.sequence"), promptID: a.str("prompt.id"), requestID: a.str("request_id"), clientReq: a.str("client_request_id"),
 			extra: map[string]string{"query_source": a.str("query_source"), "speed": a.str("speed"), "effort": a.str("effort")}}
 		ev.latencyMS = optionalNonNeg(a, "duration_ms")
-		in, inOK := a.integer("input_tokens")
-		out, outOK := a.integer("output_tokens")
-		cr, crOK := a.integer("cache_read_tokens")
-		cc, ccOK := a.integer("cache_creation_tokens")
 		var bad bool
-		var inP, outP, crP, ccP *int64
-		for _, c := range []struct {
-			dst **int64
-			n   int64
-			ok  bool
-		}{{&inP, in, inOK}, {&outP, out, outOK}, {&crP, cr, crOK}, {&ccP, cc, ccOK}} {
-			p, valid := nonNeg(c.n, c.ok)
+		counter := func(keys ...string) *int64 {
+			p, valid := a.tokenCounter(keys...)
 			bad = bad || !valid
-			*c.dst = p
+			return p
 		}
+		inP := counter("input_tokens")
+		outP := counter("output_tokens")
+		crP := counter("cache_read_tokens")
+		ccP := counter("cache_creation_tokens")
 		if bad {
-			return nil, "negative token count"
+			return nil, "invalid token count"
 		}
 		u := &usageledger.Usage{OutputTokens: outP, CacheReadTokens: crP, CacheWriteTokens: ccP}
 		// Claude Code's input_tokens excludes cache tokens; the ledger's is the
@@ -100,21 +96,24 @@ func codexEvent(name string, a attrSet) (*event, string) {
 	}
 	ev := &event{name: "response.completed", model: a.str("model"), status: usageledger.StatusOK, session: a.str("conversation.id", "conversation_id"),
 		extra: map[string]string{"effort": a.str("model_reasoning_effort"), "service_tier": a.str("service_tier")}}
-	in, inOK := a.integer("input_token_count")
-	out, outOK := a.integer("output_token_count")
-	cached, cachedOK := a.integer("cached_token_count")
-	write, writeOK := a.integer("cache_write_token_count")
-	reason, reasonOK := a.integer("reasoning_token_count")
 	var bad bool
-	counter := func(n int64, ok bool) *int64 {
-		p, valid := nonNeg(n, ok)
+	counter := func(keys ...string) *int64 {
+		p, valid := a.tokenCounter(keys...)
 		bad = bad || !valid
 		return p
 	}
-	u := &usageledger.Usage{InputTokens: counter(in, inOK), OutputTokens: counter(out, outOK), CacheReadTokens: counter(cached, cachedOK),
-		CacheWriteTokens: counter(write, writeOK), ReasoningTokens: counter(reason, reasonOK)}
+	u := &usageledger.Usage{
+		InputTokens:      counter("input_token_count"),
+		OutputTokens:     counter("output_token_count"),
+		CacheReadTokens:  counter("cached_token_count"),
+		CacheWriteTokens: counter("cache_write_token_count"),
+		ReasoningTokens:  counter("reasoning_token_count"),
+	}
 	if bad {
-		return nil, "negative token count"
+		return nil, "invalid token count"
+	}
+	if u.InputTokens != nil && u.CacheReadTokens != nil && *u.CacheReadTokens > *u.InputTokens {
+		return nil, "cached token count exceeds input token count"
 	}
 	// OpenAI input_tokens includes cached tokens, and output_tokens includes
 	// reasoning tokens.
@@ -142,21 +141,24 @@ func geminiEvent(name string, a attrSet) (*event, string) {
 				ev.status, ev.errClass = usageledger.StatusError, "upstream_error"
 			}
 		}
-		in, inOK := a.integer("input_token_count")
-		out, outOK := a.integer("output_token_count")
-		cached, cachedOK := a.integer("cached_content_token_count")
-		thoughts, thoughtsOK := a.integer("thoughts_token_count")
-		total, totalOK := a.integer("total_token_count")
 		var bad bool
-		counter := func(n int64, ok bool) *int64 {
-			p, valid := nonNeg(n, ok)
+		counter := func(keys ...string) *int64 {
+			p, valid := a.tokenCounter(keys...)
 			bad = bad || !valid
 			return p
 		}
-		u := &usageledger.Usage{InputTokens: counter(in, inOK), OutputTokens: counter(out, outOK), CacheReadTokens: counter(cached, cachedOK),
-			ReasoningTokens: counter(thoughts, thoughtsOK), TotalTokens: counter(total, totalOK)}
+		u := &usageledger.Usage{
+			InputTokens:     counter("input_token_count"),
+			OutputTokens:    counter("output_token_count"),
+			CacheReadTokens: counter("cached_content_token_count"),
+			ReasoningTokens: counter("thoughts_token_count"),
+			TotalTokens:     counter("total_token_count"),
+		}
 		if bad {
-			return nil, "negative token count"
+			return nil, "invalid token count"
+		}
+		if u.InputTokens != nil && u.CacheReadTokens != nil && *u.CacheReadTokens > *u.InputTokens {
+			return nil, "cached token count exceeds input token count"
 		}
 		if u.Known() {
 			ev.usage = u
@@ -179,10 +181,15 @@ func geminiEvent(name string, a attrSet) (*event, string) {
 
 // antigravityEvent maps Antigravity agent/IDE telemetry events
 // (antigravity.api_request, antigravity.api_response, antigravity.llm_request,
-// antigravity.api_error, antigravity.llm_error). Unknown token counts stay nil,
-// never zero.
+// antigravity.api_error, antigravity.llm_error) and Gemini Enterprise AI
+// developer tools Cloud Logging records (businessaicode.inference_response,
+// businessaicode.inference_request). Unknown token counts stay nil, never zero.
 func antigravityEvent(name string, a attrSet) (*event, string) {
 	switch name {
+	case "businessaicode.inference_request", "inference_request":
+		return nil, ""
+	case "businessaicode.inference_response", "inference_response":
+		return businessAICodeResponseEvent(a)
 	case "api_request", "api_response", "llm_request":
 		ev := &event{
 			name:      name,
@@ -204,28 +211,25 @@ func antigravityEvent(name string, a attrSet) (*event, string) {
 				ev.status, ev.errClass = usageledger.StatusError, "upstream_error"
 			}
 		}
-		in, inOK := a.integer("input_token_count", "input_tokens", "gen_ai.usage.input_tokens")
-		out, outOK := a.integer("output_token_count", "output_tokens", "gen_ai.usage.output_tokens")
-		cached, cachedOK := a.integer("cached_content_token_count", "cache_read_tokens", "gen_ai.usage.cache_read_input_tokens")
-		write, writeOK := a.integer("cache_creation_tokens", "gen_ai.usage.cache_creation_input_tokens")
-		thoughts, thoughtsOK := a.integer("thoughts_token_count", "reasoning_tokens")
-		total, totalOK := a.integer("total_token_count", "total_tokens")
 		var bad bool
-		counter := func(n int64, ok bool) *int64 {
-			p, valid := nonNeg(n, ok)
+		counter := func(keys ...string) *int64 {
+			p, valid := a.tokenCounter(keys...)
 			bad = bad || !valid
 			return p
 		}
 		u := &usageledger.Usage{
-			InputTokens:      counter(in, inOK),
-			OutputTokens:     counter(out, outOK),
-			CacheReadTokens:  counter(cached, cachedOK),
-			CacheWriteTokens: counter(write, writeOK),
-			ReasoningTokens:  counter(thoughts, thoughtsOK),
-			TotalTokens:      counter(total, totalOK),
+			InputTokens:      counter("input_token_count", "input_tokens", "gen_ai.usage.input_tokens"),
+			OutputTokens:     counter("output_token_count", "output_tokens", "gen_ai.usage.output_tokens"),
+			CacheReadTokens:  counter("cached_content_token_count", "cache_read_tokens", "gen_ai.usage.cache_read_input_tokens"),
+			CacheWriteTokens: counter("cache_creation_tokens", "gen_ai.usage.cache_creation_input_tokens"),
+			ReasoningTokens:  counter("thoughts_token_count", "reasoning_tokens"),
+			TotalTokens:      counter("total_token_count", "total_tokens"),
 		}
 		if bad {
-			return nil, "negative token count"
+			return nil, "invalid token count"
+		}
+		if u.InputTokens != nil && u.CacheReadTokens != nil && *u.CacheReadTokens > *u.InputTokens {
+			return nil, "cached token count exceeds input token count"
 		}
 		if u.Known() {
 			ev.usage = u
@@ -255,6 +259,98 @@ func antigravityEvent(name string, a attrSet) (*event, string) {
 		return ev, ""
 	}
 	return nil, ""
+}
+
+func baicMetadataKeys(camel, snake string) []string {
+	return []string{
+		"metadata." + camel,
+		"jsonPayload.metadata." + camel,
+		"protoPayload.metadata." + camel,
+		camel,
+		"metadata." + snake,
+		"jsonPayload.metadata." + snake,
+		"protoPayload.metadata." + snake,
+		snake,
+	}
+}
+
+// businessAICodeResponseEvent maps google.cloud.businessaicode.logging.v1.InferenceResponseLog
+// entries exported from Cloud Logging via OTLP. Absent counters remain nil, never zero.
+func businessAICodeResponseEvent(a attrSet) (*event, string) {
+	ev := &event{
+		name: "businessaicode.inference_response",
+		model: strings.TrimSpace(a.str(
+			"experience", "jsonPayload.experience", "protoPayload.experience",
+			"labels.model", "jsonPayload.labels.model", "protoPayload.labels.model",
+			"gcp.labels.model", "gcp.label.model",
+			"model", "jsonPayload.model", "protoPayload.model",
+		)),
+		status: usageledger.StatusOK,
+		session: a.str(
+			"labels.trajectory_id", "jsonPayload.labels.trajectory_id", "protoPayload.labels.trajectory_id",
+			"gcp.labels.trajectory_id", "gcp.label.trajectory_id",
+			"trajectory_id", "jsonPayload.trajectory_id", "protoPayload.trajectory_id",
+		),
+		requestID: a.str(
+			"labels.request_id", "jsonPayload.labels.request_id", "protoPayload.labels.request_id",
+			"gcp.labels.request_id", "gcp.label.request_id",
+			"request_id", "jsonPayload.request_id", "protoPayload.request_id",
+		),
+		extra: map[string]string{
+			"quota_type": a.str(
+				"metadata.quotaType", "jsonPayload.metadata.quotaType", "protoPayload.metadata.quotaType",
+				"metadata.quota_type", "jsonPayload.metadata.quota_type", "protoPayload.metadata.quota_type",
+				"labels.quota_type", "jsonPayload.labels.quota_type", "protoPayload.labels.quota_type",
+				"gcp.labels.quota_type", "gcp.label.quota_type",
+				"quotaType", "quota_type",
+			),
+			"model_provider": a.str(
+				"labels.model_provider", "jsonPayload.labels.model_provider", "protoPayload.labels.model_provider",
+				"gcp.labels.model_provider", "gcp.label.model_provider",
+				"model_provider", "jsonPayload.model_provider", "protoPayload.model_provider",
+			),
+			"client_name": a.str(
+				"labels.client_name", "jsonPayload.labels.client_name", "protoPayload.labels.client_name",
+				"gcp.labels.client_name", "gcp.label.client_name",
+				"client_name", "jsonPayload.client_name", "protoPayload.client_name",
+			),
+		},
+	}
+	ev.latencyMS = optionalNonNeg(a, "duration_ms", "duration")
+	if code, ok := a.integer("status_code", "http.response.status_code"); ok && code >= 100 && code <= 599 {
+		ev.http = int(code)
+		if code == 429 {
+			ev.status, ev.errClass = usageledger.StatusError, "rate_limited"
+		} else if code >= 400 {
+			ev.status, ev.errClass = usageledger.StatusError, "upstream_error"
+		}
+	}
+	var bad bool
+	counter := func(keys ...string) *int64 {
+		p, valid := a.tokenCounter(keys...)
+		bad = bad || !valid
+		return p
+	}
+	u := &usageledger.Usage{
+		InputTokens:     counter(baicMetadataKeys("promptTokenCount", "prompt_token_count")...),
+		OutputTokens:    counter(baicMetadataKeys("candidatesTokenCount", "candidates_token_count")...),
+		CacheReadTokens: counter(baicMetadataKeys("cachedContentTokenCount", "cached_content_token_count")...),
+		ReasoningTokens: counter(baicMetadataKeys("thoughtsTokenCount", "thoughts_token_count")...),
+		TotalTokens:     counter(baicMetadataKeys("totalTokenCount", "total_token_count")...),
+		UnitUsage: usageledger.UnitUsage{
+			ToolUsePromptTokens: counter(append(baicMetadataKeys("toolUsePromptTokenCount", "tool_use_prompt_token_count"), baicMetadataKeys("tool_use_prompt_tokens", "tool_use_tokens")...)...),
+		},
+	}
+	if bad {
+		return nil, "invalid token count"
+	}
+	if u.InputTokens != nil && u.CacheReadTokens != nil && *u.CacheReadTokens > *u.InputTokens {
+		return nil, "cached token count exceeds input token count"
+	}
+	if u.Known() {
+		ev.usage = u
+	}
+	return ev, ""
 }
 
 func optionalNonNeg(a attrSet, keys ...string) *int64 {

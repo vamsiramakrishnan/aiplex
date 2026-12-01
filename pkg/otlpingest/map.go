@@ -76,12 +76,29 @@ func MapLogs(req *collogs.ExportLogsServiceRequest, sender Sender, now time.Time
 		retention = usageledger.DefaultRetention
 	}
 	for _, rl := range req.GetResourceLogs() {
-		resource := attrSet{resource: toMap(rl.GetResource().GetAttributes())}
+		resAttrs := rl.GetResource().GetAttributes()
+		resDup := hasDuplicateKVs(resAttrs)
+		resource := attrSet{resource: toMap(resAttrs)}
 		var forwardScopes []*logspb.ScopeLogs
 		for _, sl := range rl.GetScopeLogs() {
+			scopeDup := hasDuplicateKVs(sl.GetScope().GetAttributes())
 			var forwardRecords []*logspb.LogRecord
 			for _, lr := range sl.GetLogRecords() {
-				attrs := attrSet{resource: resource.resource, record: toMap(lr.GetAttributes())}
+				if lr == nil {
+					res.Rejected++
+					if len(res.Errors) < maxErrors {
+						res.Errors = append(res.Errors, "empty log record")
+					}
+					continue
+				}
+				if resDup || scopeDup || hasDuplicateKVs(lr.GetAttributes()) || hasDuplicateAnyValue(lr.GetBody()) {
+					res.Rejected++
+					if len(res.Errors) < maxErrors {
+						res.Errors = append(res.Errors, "duplicate attribute key")
+					}
+					continue
+				}
+				attrs := attrSet{resource: resource.resource, record: toMap(lr.GetAttributes()), body: lr.GetBody().GetKvlistValue()}
 				harness, event := classify(lr, attrs)
 				var (
 					rec    *usageledger.Record
@@ -105,7 +122,9 @@ func MapLogs(req *collogs.ExportLogsServiceRequest, sender Sender, now time.Time
 						label = HarnessUnknown
 					}
 					res.UnmappedByHarness[label]++
-					forwardRecords = append(forwardRecords, lr)
+					if !isBusinessAICodeLog(event, attrs) {
+						forwardRecords = append(forwardRecords, lr)
+					}
 				}
 			}
 			if len(forwardRecords) > 0 {
@@ -125,8 +144,79 @@ func MapLogs(req *collogs.ExportLogsServiceRequest, sender Sender, now time.Time
 
 // ---- attribute access ----
 
+const maxAttrDepth = 8
+
 type attrSet struct {
 	record, resource map[string]*commonpb.AnyValue
+	body             *commonpb.KeyValueList
+}
+
+func hasDuplicateKVs(kvs []*commonpb.KeyValue) bool {
+	if len(kvs) == 0 {
+		return false
+	}
+	var stack []*commonpb.AnyValue
+	if checkKVSlice(kvs, &stack) {
+		return true
+	}
+	for len(stack) > 0 {
+		v := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if v == nil {
+			continue
+		}
+		switch x := v.GetValue().(type) {
+		case *commonpb.AnyValue_KvlistValue:
+			if x.KvlistValue != nil && checkKVSlice(x.KvlistValue.GetValues(), &stack) {
+				return true
+			}
+		case *commonpb.AnyValue_ArrayValue:
+			if x.ArrayValue != nil {
+				stack = append(stack, x.ArrayValue.GetValues()...)
+			}
+		}
+	}
+	return false
+}
+
+func checkKVSlice(kvs []*commonpb.KeyValue, stack *[]*commonpb.AnyValue) bool {
+	if len(kvs) <= 1 {
+		for _, kv := range kvs {
+			if kv != nil && kv.Value != nil {
+				*stack = append(*stack, kv.Value)
+			}
+		}
+		return false
+	}
+	seen := make(map[string]struct{}, len(kvs))
+	for _, kv := range kvs {
+		if kv == nil {
+			continue
+		}
+		if _, dup := seen[kv.Key]; dup {
+			return true
+		}
+		seen[kv.Key] = struct{}{}
+		if kv.Value != nil {
+			*stack = append(*stack, kv.Value)
+		}
+	}
+	return false
+}
+
+func hasDuplicateAnyValue(v *commonpb.AnyValue) bool {
+	if v == nil {
+		return false
+	}
+	switch x := v.GetValue().(type) {
+	case *commonpb.AnyValue_KvlistValue:
+		if x.KvlistValue != nil {
+			return hasDuplicateKVs(x.KvlistValue.GetValues())
+		}
+	case *commonpb.AnyValue_ArrayValue:
+		return hasDuplicateKVs([]*commonpb.KeyValue{{Key: "_", Value: v}})
+	}
+	return false
 }
 
 func toMap(kvs []*commonpb.KeyValue) map[string]*commonpb.AnyValue {
@@ -142,40 +232,283 @@ func toMap(kvs []*commonpb.KeyValue) map[string]*commonpb.AnyValue {
 	return m
 }
 
-// get returns the record-level value, falling back to the resource's.
-func (a attrSet) get(keys ...string) *commonpb.AnyValue {
-	for _, k := range keys {
-		if v, ok := a.record[k]; ok && v != nil {
-			return v
-		}
+func lookupMap(m map[string]*commonpb.AnyValue, key string, depth int) *commonpb.AnyValue {
+	if len(m) == 0 || key == "" || depth > maxAttrDepth {
+		return nil
 	}
-	for _, k := range keys {
-		if v, ok := a.resource[k]; ok && v != nil {
-			return v
+	if v, ok := m[key]; ok && v != nil {
+		return v
+	}
+	for i := 0; i < len(key); i++ {
+		if key[i] != '.' {
+			continue
+		}
+		prefix, rest := key[:i], key[i+1:]
+		if prefix == "" || rest == "" {
+			continue
+		}
+		if v, ok := m[prefix]; ok && v != nil {
+			if kv := v.GetKvlistValue(); kv != nil {
+				if found := lookupKVList(kv, rest, depth+1); found != nil {
+					return found
+				}
+			}
 		}
 	}
 	return nil
 }
 
-func (a attrSet) str(keys ...string) string {
-	if v := a.get(keys...); v != nil {
-		if s, ok := stringOf(v); ok {
-			return s
+func lookupKVList(kv *commonpb.KeyValueList, key string, depth int) *commonpb.AnyValue {
+	if kv == nil || key == "" || depth > maxAttrDepth {
+		return nil
+	}
+	vals := kv.GetValues()
+	for _, entry := range vals {
+		if entry != nil && entry.Key == key && entry.Value != nil {
+			return entry.Value
+		}
+	}
+	for i := 0; i < len(key); i++ {
+		if key[i] != '.' {
+			continue
+		}
+		prefix, rest := key[:i], key[i+1:]
+		if prefix == "" || rest == "" {
+			continue
+		}
+		for _, entry := range vals {
+			if entry != nil && entry.Key == prefix && entry.Value != nil {
+				if nested := entry.Value.GetKvlistValue(); nested != nil {
+					if found := lookupKVList(nested, rest, depth+1); found != nil {
+						return found
+					}
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func lookupAllMap(m map[string]*commonpb.AnyValue, key string, depth int) []*commonpb.AnyValue {
+	if len(m) == 0 || key == "" || depth > maxAttrDepth {
+		return nil
+	}
+	var out []*commonpb.AnyValue
+	if v, ok := m[key]; ok && v != nil {
+		out = append(out, v)
+	}
+	for i := 0; i < len(key); i++ {
+		if key[i] != '.' {
+			continue
+		}
+		prefix, rest := key[:i], key[i+1:]
+		if prefix == "" || rest == "" {
+			continue
+		}
+		if v, ok := m[prefix]; ok && v != nil {
+			if kv := v.GetKvlistValue(); kv != nil {
+				out = append(out, lookupAllKVList(kv, rest, depth+1)...)
+			}
+		}
+	}
+	return out
+}
+
+func lookupAllKVList(kv *commonpb.KeyValueList, key string, depth int) []*commonpb.AnyValue {
+	if kv == nil || key == "" || depth > maxAttrDepth {
+		return nil
+	}
+	var out []*commonpb.AnyValue
+	vals := kv.GetValues()
+	for _, entry := range vals {
+		if entry != nil && entry.Key == key && entry.Value != nil {
+			out = append(out, entry.Value)
+		}
+	}
+	for i := 0; i < len(key); i++ {
+		if key[i] != '.' {
+			continue
+		}
+		prefix, rest := key[:i], key[i+1:]
+		if prefix == "" || rest == "" {
+			continue
+		}
+		for _, entry := range vals {
+			if entry != nil && entry.Key == prefix && entry.Value != nil {
+				if nested := entry.Value.GetKvlistValue(); nested != nil {
+					out = append(out, lookupAllKVList(nested, rest, depth+1)...)
+				}
+			}
+		}
+	}
+	return out
+}
+
+func isEmptyValue(v *commonpb.AnyValue) bool {
+	return v == nil || v.GetValue() == nil
+}
+
+func (a attrSet) recordStr(keys ...string) string {
+	for _, k := range keys {
+		if v := lookupMap(a.record, k, 0); v != nil {
+			if s, ok := stringOf(v); ok && s != "" {
+				return s
+			}
+		}
+		if v := lookupKVList(a.body, k, 0); v != nil {
+			if s, ok := stringOf(v); ok && s != "" {
+				return s
+			}
 		}
 	}
 	return ""
 }
 
+func (a attrSet) resourceStr(keys ...string) string {
+	for _, k := range keys {
+		if v := lookupMap(a.resource, k, 0); v != nil {
+			if s, ok := stringOf(v); ok && s != "" {
+				return s
+			}
+		}
+	}
+	return ""
+}
+
+func (a attrSet) str(keys ...string) string {
+	if s := a.recordStr(keys...); s != "" {
+		return s
+	}
+	return a.resourceStr(keys...)
+}
+
 func (a attrSet) integer(keys ...string) (int64, bool) {
-	if v := a.get(keys...); v != nil {
-		return intOf(v)
+	for _, k := range keys {
+		if v := lookupMap(a.record, k, 0); v != nil {
+			if n, ok := intOf(v); ok {
+				return n, true
+			}
+		}
+		if v := lookupKVList(a.body, k, 0); v != nil {
+			if n, ok := intOf(v); ok {
+				return n, true
+			}
+		}
+	}
+	for _, k := range keys {
+		if v := lookupMap(a.resource, k, 0); v != nil {
+			if n, ok := intOf(v); ok {
+				return n, true
+			}
+		}
+	}
+	return 0, false
+}
+
+// tokenCounter extracts a nonnegative bounded token counter from the candidate
+// keys. An absent or empty/null AnyValue returns (nil, true) so unknown stays
+// nil (never zero); any present malformed, negative, non-integral, wrong-type,
+// overflowing or > MaxRecordTokens value returns (nil, false) so MapLogs fails
+// closed and rejects the record.
+func (a attrSet) tokenCounter(keys ...string) (*int64, bool) {
+	var found *int64
+	check := func(v *commonpb.AnyValue, sameKeyVal **int64) bool {
+		if isEmptyValue(v) {
+			return true
+		}
+		n, ok := parseTokenCount(v)
+		if !ok {
+			return false
+		}
+		if *sameKeyVal != nil && **sameKeyVal != n {
+			return false
+		}
+		if *sameKeyVal == nil {
+			*sameKeyVal = usageledger.Int64(n)
+		}
+		if found == nil {
+			found = usageledger.Int64(n)
+		}
+		return true
+	}
+	for _, k := range keys {
+		var keyVal *int64
+		for _, v := range lookupAllMap(a.record, k, 0) {
+			if !check(v, &keyVal) {
+				return nil, false
+			}
+		}
+		for _, v := range lookupAllKVList(a.body, k, 0) {
+			if !check(v, &keyVal) {
+				return nil, false
+			}
+		}
+	}
+	if found != nil {
+		return found, true
+	}
+	for _, k := range keys {
+		var keyVal *int64
+		for _, v := range lookupAllMap(a.resource, k, 0) {
+			if !check(v, &keyVal) {
+				return nil, false
+			}
+		}
+	}
+	return found, true
+}
+
+func parseTokenCount(v *commonpb.AnyValue) (int64, bool) {
+	switch x := v.GetValue().(type) {
+	case *commonpb.AnyValue_IntValue:
+		if x.IntValue < 0 || x.IntValue > usageledger.MaxRecordTokens {
+			return 0, false
+		}
+		return x.IntValue, true
+	case *commonpb.AnyValue_DoubleValue:
+		f := x.DoubleValue
+		if math.IsNaN(f) || math.IsInf(f, 0) || f != math.Trunc(f) || f < 0 || f > float64(usageledger.MaxRecordTokens) {
+			return 0, false
+		}
+		return int64(f), true
+	case *commonpb.AnyValue_StringValue:
+		s := strings.TrimSpace(x.StringValue)
+		if s == "" {
+			return 0, false
+		}
+		for i := 0; i < len(s); i++ {
+			if s[i] < '0' || s[i] > '9' {
+				return 0, false
+			}
+		}
+		n, err := strconv.ParseInt(s, 10, 64)
+		if err != nil || n < 0 || n > usageledger.MaxRecordTokens {
+			return 0, false
+		}
+		return n, true
 	}
 	return 0, false
 }
 
 func (a attrSet) float(keys ...string) (float64, bool) {
-	if v := a.get(keys...); v != nil {
-		return floatOf(v)
+	for _, k := range keys {
+		if v := lookupMap(a.record, k, 0); v != nil {
+			if f, ok := floatOf(v); ok {
+				return f, true
+			}
+		}
+		if v := lookupKVList(a.body, k, 0); v != nil {
+			if f, ok := floatOf(v); ok {
+				return f, true
+			}
+		}
+	}
+	for _, k := range keys {
+		if v := lookupMap(a.resource, k, 0); v != nil {
+			if f, ok := floatOf(v); ok {
+				return f, true
+			}
+		}
 	}
 	return 0, false
 }
@@ -228,29 +561,121 @@ func floatOf(v *commonpb.AnyValue) (float64, bool) {
 
 // ---- classification ----
 
-// classify names the harness and the event (without the harness prefix).
-func classify(lr *logspb.LogRecord, attrs attrSet) (harness, event string) {
-	name := lr.GetEventName()
-	if name == "" {
-		if v, ok := attrs.record["event.name"]; ok {
-			name, _ = stringOf(v)
+const (
+	businessAICodeResponseType = "type.googleapis.com/google.cloud.businessaicode.logging.v1.InferenceResponseLog"
+	businessAICodeRequestType  = "type.googleapis.com/google.cloud.businessaicode.logging.v1.InferenceRequestLog"
+)
+
+func classifyBusinessAICodeLogName(raw string) string {
+	logName := strings.ToLower(strings.TrimSpace(raw))
+	switch {
+	case strings.HasSuffix(logName, "businessaicode.googleapis.com/inference_response"),
+		strings.HasSuffix(logName, "businessaicode.googleapis.com%2finference_response"):
+		return "businessaicode.inference_response"
+	case strings.HasSuffix(logName, "businessaicode.googleapis.com/inference_request"),
+		strings.HasSuffix(logName, "businessaicode.googleapis.com%2finference_request"):
+		return "businessaicode.inference_request"
+	}
+	return ""
+}
+
+func classifyBusinessAICodeEventName(name string) string {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return ""
+	}
+	if m := classifyBusinessAICodeLogName(trimmed); m != "" {
+		return m
+	}
+	for _, prefix := range []string{"antigravity.businessaicode.", "businessaicode."} {
+		if strings.HasPrefix(trimmed, prefix) {
+			suffix := strings.TrimPrefix(trimmed, prefix)
+			switch suffix {
+			case "inference_response", "InferenceResponseLog":
+				return "businessaicode.inference_response"
+			case "inference_request", "InferenceRequestLog":
+				return "businessaicode.inference_request"
+			}
+			if m := classifyBusinessAICodeLogName(suffix); m != "" {
+				return m
+			}
 		}
 	}
+	return ""
+}
+
+func classifyBusinessAICode(name string, hasConflictingEvent bool, attrs attrSet) string {
+	if exact := classifyBusinessAICodeEventName(name); exact != "" {
+		return exact
+	}
+	switch attrs.recordStr("@type", "jsonPayload.@type", "protoPayload.@type") {
+	case businessAICodeResponseType:
+		return "businessaicode.inference_response"
+	case businessAICodeRequestType:
+		return "businessaicode.inference_request"
+	}
+	if m := classifyBusinessAICodeLogName(attrs.recordStr("gcp.log_name", "log.name", "logName")); m != "" {
+		return m
+	}
+	if !hasConflictingEvent {
+		if m := classifyBusinessAICodeLogName(attrs.resourceStr("gcp.log_name", "log.name", "logName")); m != "" {
+			return m
+		}
+	}
+	trimmed := strings.TrimSpace(name)
+	if strings.HasPrefix(trimmed, "antigravity.businessaicode.") {
+		return "businessaicode." + strings.TrimPrefix(trimmed, "antigravity.businessaicode.")
+	}
+	if strings.HasPrefix(trimmed, "businessaicode.") {
+		return "businessaicode." + strings.TrimPrefix(trimmed, "businessaicode.")
+	}
+	return ""
+}
+
+func isBusinessAICodeLog(event string, attrs attrSet) bool {
+	if strings.HasPrefix(event, "businessaicode.") || event == "inference_request" || event == "inference_response" {
+		return true
+	}
+	switch attrs.recordStr("@type", "jsonPayload.@type", "protoPayload.@type") {
+	case businessAICodeResponseType, businessAICodeRequestType:
+		return true
+	}
+	return classifyBusinessAICodeLogName(attrs.recordStr("gcp.log_name", "log.name", "logName")) != ""
+}
+
+// classify names the harness and the event (without the harness prefix).
+func classify(lr *logspb.LogRecord, attrs attrSet) (harness, event string) {
+	explicitName := strings.TrimSpace(lr.GetEventName())
+	if explicitName == "" {
+		explicitName = strings.TrimSpace(attrs.recordStr("event.name"))
+	}
+	name := explicitName
 	if name == "" {
 		if s, ok := lr.GetBody().GetValue().(*commonpb.AnyValue_StringValue); ok && len(s.StringValue) <= 128 && !strings.ContainsAny(s.StringValue, " \n") {
 			name = s.StringValue
 		}
 	}
-	for _, h := range []struct{ prefix, harness string }{{"claude_code.", HarnessClaudeCode}, {"codex.", HarnessCodex}, {"gemini_cli.", HarnessGeminiCLI}, {"antigravity.", HarnessAntigravity}} {
-		if strings.HasPrefix(name, h.prefix) {
-			return h.harness, strings.TrimPrefix(name, h.prefix)
+	if exact := classifyBusinessAICodeEventName(name); exact != "" {
+		return HarnessAntigravity, exact
+	}
+	if !strings.HasPrefix(name, "businessaicode.") && !strings.HasPrefix(name, "antigravity.businessaicode.") {
+		for _, h := range []struct{ prefix, harness string }{{"claude_code.", HarnessClaudeCode}, {"codex.", HarnessCodex}, {"gemini_cli.", HarnessGeminiCLI}, {"antigravity.", HarnessAntigravity}} {
+			if strings.HasPrefix(name, h.prefix) {
+				return h.harness, strings.TrimPrefix(name, h.prefix)
+			}
+		}
+		if name != "" && attrs.str("service.name") == HarnessClaudeCode {
+			return HarnessClaudeCode, name
+		}
+		if name != "" && attrs.str("service.name") == HarnessAntigravity {
+			return HarnessAntigravity, name
 		}
 	}
-	if name != "" && attrs.str("service.name") == HarnessClaudeCode {
-		return HarnessClaudeCode, name
-	}
-	if name != "" && attrs.str("service.name") == HarnessAntigravity {
-		return HarnessAntigravity, name
+	hasConflictingEvent := explicitName != "" &&
+		!strings.HasPrefix(explicitName, "businessaicode.") &&
+		!strings.HasPrefix(explicitName, "antigravity.businessaicode.")
+	if bacEvent := classifyBusinessAICode(name, hasConflictingEvent, attrs); bacEvent != "" {
+		return HarnessAntigravity, bacEvent
 	}
 	return "", name
 }
@@ -272,6 +697,9 @@ type event struct {
 	promptID  string
 	requestID string
 	clientReq string
+	insertID  string
+	traceID   string
+	spanID    string
 	extra     map[string]string
 }
 
@@ -304,6 +732,14 @@ func mapEvent(harness, name string, lr *logspb.LogRecord, attrs attrSet, sender 
 	if at.After(now.Add(maxFuture)) || at.Before(now.Add(-retention)) {
 		return nil, harness + " " + name + ": timestamp outside the ledger's window"
 	}
+	ev.model = strings.TrimSpace(ev.model)
+	ev.insertID = strings.TrimSpace(attrs.recordStr("gcp.insert_id", "insertId", "insert_id", "log.record.uid"))
+	if t := lr.GetTraceId(); len(t) > 0 && !allZero(t) {
+		ev.traceID = hex.EncodeToString(t)
+	}
+	if s := lr.GetSpanId(); len(s) > 0 && !allZero(s) {
+		ev.spanID = hex.EncodeToString(s)
+	}
 	rec := usageledger.Record{
 		TenantID: sender.TenantID, PrincipalID: sender.PrincipalID, PrincipalDisplay: sender.PrincipalDisplay,
 		ActorID: sender.ActorID, ActorDisplay: sender.ActorDisplay, ClientID: sender.ClientID, CallerKind: sender.CallerKind,
@@ -333,11 +769,12 @@ func mapEvent(harness, name string, lr *logspb.LogRecord, attrs attrSet, sender 
 
 // RecordID is the deterministic identifier of a reported event: the hash of
 // (tenant, sender principal, harness, session, event timestamp, event name,
-// sequence, prompt id, request ids). The same event sent twice (an OTLP retry)
-// therefore maps to the same record and the ledger rejects the second append.
+// sequence, prompt id, request ids, model, log insertId, traceId, spanId). The
+// same event sent twice (an OTLP retry) therefore maps to the same record and
+// the ledger rejects the second append.
 func RecordID(tenant, principal, harness string, ev *event, at time.Time) string {
 	h := sha256.New()
-	for _, part := range []string{tenant, principal, harness, ev.session, strconv.FormatInt(at.UnixNano(), 10), ev.name, ev.sequence, ev.promptID, ev.requestID, ev.clientReq, ev.model} {
+	for _, part := range []string{tenant, principal, harness, ev.session, strconv.FormatInt(at.UnixNano(), 10), ev.name, ev.sequence, ev.promptID, ev.requestID, ev.clientReq, ev.model, ev.insertID, ev.traceID, ev.spanID} {
 		h.Write([]byte(part))
 		h.Write([]byte{0})
 	}
@@ -472,16 +909,6 @@ func microCost(micros int64, currency string) (usageledger.Cost, bool) {
 }
 
 // ---- token arithmetic ----
-
-func nonNeg(n int64, ok bool) (*int64, bool) {
-	if !ok {
-		return nil, true
-	}
-	if n < 0 {
-		return nil, false
-	}
-	return usageledger.Int64(n), true
-}
 
 func sumCounters(parts ...*int64) *int64 {
 	var total int64

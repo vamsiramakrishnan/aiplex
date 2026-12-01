@@ -38,6 +38,123 @@ origins. It is not mapped to a single region. The current Cloud reference uses
 profile. Gemini Developer API Files is not fabricated as a Cloud `/files` route.
 Cloud Storage media references and RAG media upload have distinct contracts.
 
+## Google Cloud Business AI Code surfaces
+
+`BusinessAICodeOperations` exposes the Google Cloud Business AI Code API
+(`businessaicode.googleapis.com`), which backs Antigravity and Gemini Enterprise
+[AI developer tools](https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools-settings).
+A Business AI Code `Surface` is a Google Cloud surface (`surface.provider` must
+be omitted) with `protocol: "google-businessaicode"` and `Surface.ProviderID()`
+returning `"google-businessaicode"`.
+
+| Field | Rules |
+| --- | --- |
+| `protocol` | `"google-businessaicode"` (required when `business_ai_code` is set). |
+| `api_version` | `"v1alpha"`, `"v1beta"` or `"v1main"`. Management operations (`fetchConfig`, `postFetchConfig`, `fetchLicenses`, `selfAssignLicense`, `sendGlobalTelemetry`) are available on `"v1alpha"` and `"v1beta"` only and are rejected on `"v1main"`. |
+| `project`, `location` | Required Google Cloud project ID and location (`[a-z0-9][a-z0-9-]{0,62}`, such as `"global"`, `"us"`, `"eu"`). `publisher`, `endpoint` and `agents` are not used and are rejected. |
+| `origin` | `"https://businessaicode.googleapis.com"` when `location` is `"global"`, or `"https://businessaicode.<location>.rep.googleapis.com"` for regional locations (for example `"https://businessaicode.us.rep.googleapis.com"` and `"https://businessaicode.eu.rep.googleapis.com"`). Any mismatch on `*.googleapis.com` fails validation at save time. |
+| `models` | Allowed experience/model IDs (required when generation operations are enabled), such as `"gemini-3.8-flash-low"`, `"claude-opus-5-5"` or `"claude-sonnet-5-5"`. |
+| `business_ai_code.user_tier` | Optional pinned seat entitlement (`entitlement.userTier`), for example `"gcp-ge-standard-tier"` or `"gcp-ge-plus-tier"`. Injected automatically when a caller uses the GenAI client wire or omits `entitlement`, and enforced as an exact match when a caller supplies `entitlement.userTier`. |
+| `business_ai_code.allowed_user_tiers` | Optional allowlist of caller-supplied `entitlement.userTier` values (for example `["gcp-ge-standard-tier", "gcp-ge-plus-tier"]`) when `user_tier` is not pinned. Generation operations require `user_tier` or at least one `allowed_user_tiers` entry; when both are set, `user_tier` must appear in `allowed_user_tiers`. |
+| `business_ai_code.client_user_agent` | Optional default `User-Agent` header injected when the inbound request omits one (defaults to `antigravity/cli/1.2.15 (aidev_client; auth_method=gcp)`). |
+
+### Operation catalog
+
+Operators select an explicit subset of `BusinessAICodeOperations` on each surface:
+
+| Operation ID | Method and path | Transport | Action | Quota metering | Notes |
+| --- | --- | --- | --- | --- | --- |
+| `businessaicode.generateContent` | `POST /{version}/projects/{project}/locations/{location}:generateContent` | `http` | `invoke` | Request count, `gemini-text` token profile | Flat allowlisted Gemini body + `aicode.experience` + `entitlement.userTier`. |
+| `businessaicode.streamGenerateContent` | `POST /{version}/projects/{project}/locations/{location}:streamGenerateContent` | `sse` | `invoke` | Request count, `gemini-text` token profile | Streamed SSE (`X-Accel-Buffering: no`). |
+| `businessaicode.queryConfig` | `POST /{version}/projects/{project}/locations/{location}:queryConfig` | `http` | `read` | Request count | `PredictionService.QueryConfig`. |
+| `businessaicode.getQueryConfig` | `GET /{version}/projects/{project}/locations/{location}:queryConfig` | `http` | `read` | Request count | GET variant; rejects non-empty request bodies. |
+| `businessaicode.fetchQuotaStatus` | `POST /{version}/projects/{project}/locations/{location}:fetchQuotaStatus` | `http` | `read` | Request count | `PredictionService.FetchQuotaStatus`. |
+| `businessaicode.getQuotaStatus` | `GET /{version}/projects/{project}/locations/{location}:fetchQuotaStatus` | `http` | `read` | Request count | GET variant; rejects non-empty request bodies. |
+| `businessaicode.fetchConfig` | `GET /{version}/projects/{project}/locations/{location}:fetchConfig` | `http` | `read` | Request count | `ManagementService.FetchConfig` (`v1alpha` / `v1beta` only). |
+| `businessaicode.postFetchConfig` | `POST /{version}/projects/{project}/locations/{location}:fetchConfig` | `http` | `read` | Request count | POST variant (`v1alpha` / `v1beta` only). |
+| `businessaicode.fetchLicenses` | `GET /{version}:fetchLicenses` | `http` | `read` | Request count | `ManagementService.FetchLicenses`; permitted only on `location: "global"` (`https://businessaicode.googleapis.com`) and `v1alpha` / `v1beta`. |
+| `businessaicode.selfAssignLicense` | `POST /{version}/projects/{project}/locations/{location}:selfAssignLicense` | `http` | `invoke` | Request count | `ManagementService.SelfAssignLicense` (`v1alpha` / `v1beta` only). Omit to block developer seat self-assignment. |
+| `businessaicode.sendTelemetry` | `POST /{version}/projects/{project}/locations/{location}:sendTelemetry` | `http` | `invoke` | Request count | Regional telemetry (`PredictionService` / `TelemetryService`). |
+| `businessaicode.sendGlobalTelemetry` | `POST /{version}:sendTelemetry` | `http` | `invoke` | Request count | Global telemetry (`v1alpha` / `v1beta` only). |
+
+**Blocking seat self-assignment at the gateway.** Google Cloud's predefined IAM roles for AI developer tools bundle `businessaicode.locations.selfAssignLicense` alongside inference permissions, forcing organizations that disallow self-service seat claims to author and maintain custom GCP IAM roles. Because `pkg/modelapi` fails closed (`404 UNSUPPORTED_OPERATION`) on any operation absent from `surface.operations` before acquiring upstream credentials, omitting `businessaicode.selfAssignLicense` from the surface blocks developer seat self-assignment directly at AIPlex while keeping standard predefined IAM roles upstream.
+
+**Request normalization.** Business AI Code generation endpoints reject top-level `"model"`, `"project"` and `"safetySettings"` fields with `400` and instead select the model through `{"aicode":{"experience":"<id>"}}` and the seat tier through `{"entitlement":{"userTier":"<tier>"}}`. Both native Business AI Code requests and translated Google GenAI client requests (`TranslateGenAIToBusinessAICode`) enforce a strict top-level field allowlist (`contents`, `systemInstruction` / `system_instruction`, `tools`, `toolConfig` / `tool_config`, `generationConfig` / `generation_config`, `labels`, `aicode`, `entitlement`), verify that `aicode.experience` (and any GenAI inline `model`) matches the surface allowlist and bound path model, strip `model`, `project` and `safetySettings` on translated GenAI calls, and reject unrecognized or unvalidated fields (such as `cachedContent` or case-colliding security field spellings) fail-closed before dispatch. Inbound `X-Aicode-Trajectory-Id` and `X-Aicode-Request-Id` headers are validated (`[A-Za-z0-9._:-]{1,256}`) and preserved.
+
+### Example `model-surface` with delegated WIF STS
+
+Pair the surface with a `gcp-wif-sts` identity profile (`subject_token_source: "inbound_jwt"`) in `AIPLEX_CONNECTIONS_FILE` so AIPlex exchanges the caller's verified workforce JWT for a user-scoped Google Cloud token (allowing `businessaicode.googleapis.com` to verify the user's seat license) and stamps `billing_project` as `X-Goog-User-Project` for overage billing (see [Google native agent governance](google-agent-governance.md) and [harness onboarding](harness-onboarding.md)):
+
+```json
+{
+  "surface": {
+    "id": "baic-global",
+    "protocol": "google-businessaicode",
+    "origin": "https://businessaicode.googleapis.com",
+    "api_version": "v1beta",
+    "project": "ge-prod",
+    "location": "global",
+    "models": [
+      "gemini-3.8-flash-low",
+      "claude-opus-5-5",
+      "claude-sonnet-5-5"
+    ],
+    "business_ai_code": {
+      "user_tier": "gcp-ge-plus-tier",
+      "allowed_user_tiers": [
+        "gcp-ge-standard-tier",
+        "gcp-ge-plus-tier"
+      ],
+      "client_user_agent": "antigravity/cli/1.2.15 (aidev_client; auth_method=gcp)"
+    },
+    "operations": [
+      {
+        "id": "businessaicode.generateContent",
+        "method": "POST",
+        "path": "/{version}/projects/{project}/locations/{location}:generateContent",
+        "transport": "http",
+        "action": "invoke",
+        "source_url": "https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools-settings"
+      },
+      {
+        "id": "businessaicode.streamGenerateContent",
+        "method": "POST",
+        "path": "/{version}/projects/{project}/locations/{location}:streamGenerateContent",
+        "transport": "sse",
+        "action": "invoke",
+        "source_url": "https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools-settings"
+      },
+      {
+        "id": "businessaicode.fetchQuotaStatus",
+        "method": "POST",
+        "path": "/{version}/projects/{project}/locations/{location}:fetchQuotaStatus",
+        "transport": "http",
+        "action": "read",
+        "source_url": "https://docs.cloud.google.com/gemini/enterprise/docs/business-audit-logging"
+      },
+      {
+        "id": "businessaicode.fetchConfig",
+        "method": "GET",
+        "path": "/{version}/projects/{project}/locations/{location}:fetchConfig",
+        "transport": "http",
+        "action": "read",
+        "source_url": "https://docs.cloud.google.com/gemini/enterprise/docs/business-audit-logging"
+      },
+      {
+        "id": "businessaicode.fetchLicenses",
+        "method": "GET",
+        "path": "/{version}:fetchLicenses",
+        "transport": "http",
+        "action": "read",
+        "source_url": "https://docs.cloud.google.com/gemini/enterprise/docs/business-audit-logging"
+      }
+    ]
+  },
+  "identity_ref": "ge-workforce-wif-sts",
+  "billing_project": "ge-overage-billing"
+}
+```
+
 ## Authorization and credentials
 
 `NewGateway` requires a trusted request-context resolver, an authorizer, a
@@ -46,7 +163,8 @@ bind `ResourceID` to the surface ID. The authorizer sees the exact path/body
 model or agent, requested resource, referenced history/cache/operation resources,
 and Cloud Storage URIs before credentials or upstream network activity.
 
-Bodies and native response fields remain unchanged. Duplicate JSON keys,
+Bodies and native response fields remain unchanged (except for the explicit
+allowlisted `google-businessaicode` normalization documented above). Duplicate JSON keys,
 ambiguous security field spellings and conflicting path/body models are denied.
 The gateway strips inbound credentials and untrusted billing/identity headers,
 injects its configured upstream token and optional administrator-pinned
@@ -59,11 +177,14 @@ comparison respects bucket/path boundaries and rejects ambiguous traversal. The
 body validator conservatively treats JSON string values beginning `gs://` as
 resource references, including a user text value consisting of such a URI.
 
-Use `endpointpolicy.Policy.StreamingClient` for HTTP/SSE. `NewLiveDialer` accepts
-the same policy's dial-time network boundary and an optional verified TLS config;
-it never enables ambient proxies. A Live operation cannot be enabled without a
-functional WebSocket transport. Stream lifetime defaults to 30 minutes and is
-configurable from one second to 24 hours; long sessions reconnect explicitly.
+Use `endpointpolicy.Policy.StreamingClient` for HTTP/SSE. Streamed `text/event-stream`
+responses set `X-Accel-Buffering: no` (and `Cache-Control: no-cache, no-transform`
+when absent) and flush frames immediately so reverse proxies do not buffer token
+streams. `NewLiveDialer` accepts the same policy's dial-time network boundary and an
+optional verified TLS config; it never enables ambient proxies. A Live operation
+cannot be enabled without a functional WebSocket transport. Stream lifetime defaults
+to 30 minutes and is configurable from one second to 24 hours; long sessions
+reconnect explicitly.
 
 ## Stateful isolation
 
@@ -99,8 +220,19 @@ than summing every observation. `Observe` is telemetry; it is not a quota ledger
 or reservation protocol. Admission, budgets and settlement are the job of
 [QuotaPlex](quotaplex-core.md), a separate, opt-in module.
 
+## Validation status
+
+Google Cloud and `google-businessaicode` surface validation, GenAI-to-Business-AI-Code
+translation, response-wrapped SSE unwrapping, seat-tier enforcement and QuotaPlex
+lease settlement are validated against hermetic mock upstreams under `-race`. Live
+Google Cloud `businessaicode.googleapis.com` subscription endpoints and Vertex AI
+endpoints were not called in CI.
+
 ## Primary references
 
+- https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools-settings
+- https://docs.cloud.google.com/gemini/enterprise/docs/business-audit-logging
+- https://docs.cloud.google.com/iam/docs/roles-permissions/businessaicode
 - https://docs.cloud.google.com/gemini-enterprise-agent-platform/reference/models/interactions-api
 - https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/capabilities/interactions
 - https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/start/openai

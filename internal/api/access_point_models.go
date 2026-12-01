@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -29,6 +30,7 @@ const (
 	WireOpenAIResponses = "openai-responses"
 	WireAnthropic       = "anthropic-messages"
 	WireGenAI           = "google-genai"
+	WireBusinessAICode  = "google-businessaicode"
 	// Bedrock Runtime native paths: the model is the path segment.
 	WireBedrockConverse = "bedrock-converse"
 	WireBedrockInvoke   = "bedrock-invoke"
@@ -42,6 +44,8 @@ const (
 // geminiLivePath is the Vertex Live (BidiGenerateContent) WebSocket path.
 const geminiLivePath = "/ws/google.cloud.aiplatform.v1.LlmBidiService/BidiGenerateContent"
 
+var genaiPlatformClientPath = regexp.MustCompile(`^/v1(?:beta1)?/projects/([A-Za-z0-9][A-Za-z0-9._-]{0,127})/locations/([A-Za-z0-9][A-Za-z0-9._-]{0,127})/publishers/([A-Za-z0-9][A-Za-z0-9._-]{0,127})/models/([A-Za-z0-9._@-]+):(generateContent|streamGenerateContent|countTokens|embedContent|batchEmbedContents)$`)
+
 type accessPointWire struct {
 	ID       string
 	Path     string
@@ -52,7 +56,8 @@ var accessPointWires = []accessPointWire{
 	{WireOpenAIChat, "/v1/chat/completions", []string{clientplex.OpenAIChat}},
 	{WireOpenAIResponses, "/v1/responses", []string{clientplex.Responses}},
 	{WireAnthropic, "/v1/messages", []string{clientplex.Messages}},
-	{WireGenAI, "/v1beta/models/{model}:{method}", []string{clientplex.GenAI}},
+	{WireGenAI, "/v1beta/models/{model}:{method}", []string{clientplex.GenAI, modelapi.ProtocolBusinessAICode}},
+	{WireBusinessAICode, "/v1beta/projects/{project}/locations/{location}:generateContent", []string{modelapi.ProtocolBusinessAICode}},
 	{WireBedrockConverse, "/model/{model}/converse[-stream]", []string{modelapi.ProtocolBedrockConverse}},
 	{WireBedrockInvoke, "/model/{model}/invoke[-with-response-stream]", []string{modelapi.ProtocolBedrockInvoke}},
 	{WireOpenAIRealtime, "/v1/realtime?model={model} (WebSocket)", []string{modelapi.ProtocolOpenAIRealtime}},
@@ -184,7 +189,7 @@ func nativeErrorBody(protocol string, status int, code, message string) []byte {
 	switch protocol {
 	case WireAnthropic:
 		value = map[string]any{"type": "error", "error": map[string]any{"type": anthropicErrorType(status), "message": message}}
-	case WireGenAI, WireGeminiLive:
+	case WireGenAI, WireGeminiLive, WireBusinessAICode:
 		value = map[string]any{"error": map[string]any{"code": status, "message": message, "status": googleErrorStatus(status)}}
 	case WireBedrockConverse, WireBedrockInvoke:
 		// AWS JSON protocol error: {"message"} plus the X-Amzn-ErrorType header.
@@ -198,7 +203,7 @@ func nativeErrorBody(protocol string, status int, code, message string) []byte {
 		switch protocol {
 		case WireAnthropic:
 			value.(map[string]any)["error"].(map[string]any)["code"] = strings.ToLower(code)
-		case WireGenAI, WireGeminiLive:
+		case WireGenAI, WireGeminiLive, WireBusinessAICode:
 			value.(map[string]any)["error"].(map[string]any)["details"] = []any{map[string]any{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": code, "domain": "aiplex"}}
 		case WireBedrockConverse, WireBedrockInvoke:
 			value.(map[string]any)["code"] = strings.ToLower(code)
@@ -337,7 +342,7 @@ func aiplexError(contentType string, body []byte) (code, message string, ok bool
 		return "", "", false
 	}
 	for key := range probe {
-		if key != "code" && key != "message" && key != "request_id" && key != "details" {
+		if key != "code" && key != "message" && key != "request_id" && key != "trace_id" && key != "details" {
 			return "", "", false
 		}
 	}
@@ -547,6 +552,13 @@ func (h *ConnectedHandler) AccessPointModel(protocol string) http.HandlerFunc {
 		switch {
 		case protocol == WireGenAI:
 			match := genaiClientPath.FindStringSubmatch(local)
+			if match == nil {
+				if pm := genaiPlatformClientPath.FindStringSubmatch(local); pm != nil && pm[1] != "." && pm[1] != ".." && pm[2] != "." && pm[2] != ".." && pm[3] != "." && pm[3] != ".." {
+					name, method = pm[4], pm[5]
+					local = "/v1beta/models/" + name + ":" + method
+					match = []string{local, name, method}
+				}
+			}
 			if match == nil && genaiBodyModelPath(local) {
 				// Developer API creations carry models/{model} in the body.
 				name, err = bodyModel(data)
@@ -697,6 +709,22 @@ func (h *ConnectedHandler) accessPointBackendRequest(r *http.Request, tenant str
 		switch {
 		case protocol == WireGenAI && in.method != "":
 			path = "/v1beta/models/" + backend.NativeModel + ":" + in.method
+			if m, mErr := bodyModel(body); mErr == nil && strings.TrimPrefix(m, "models/") == in.name {
+				if rewritten, rErr := rewriteBodyModel(body, backend.NativeModel); rErr == nil {
+					body = rewritten
+				}
+			}
+			if connection.Surface.IsBusinessAICode() {
+				if exp, expErr := bodyBusinessAICodeExperience(body); expErr == nil && exp == in.name {
+					if rewritten, rErr := rewriteBusinessAICodeExperience(body, backend.NativeModel); rErr == nil {
+						body = rewritten
+					}
+				}
+			}
+		case protocol == WireBusinessAICode:
+			if body, err = rewriteBusinessAICodeExperience(body, backend.NativeModel); err != nil {
+				return nil, &backendFailure{http.StatusBadRequest, "INVALID_REQUEST", err.Error()}
+			}
 		case protocol == WireBedrockConverse || protocol == WireBedrockInvoke:
 			// The path selects the model; the body is relayed untouched.
 			path = "/model/" + backend.NativeModel + "/" + in.method
@@ -718,6 +746,22 @@ func (h *ConnectedHandler) accessPointBackendRequest(r *http.Request, tenant str
 			return nil, &backendFailure{http.StatusServiceUnavailable, "MODEL_ALIAS_UNSUPPORTED", "this wire relays the body verbatim; the model name must be the native name"}
 		}
 	}
+	if attempt := routeAttemptFrom(r.Context()); attempt != nil && connection.Surface.IsBusinessAICode() && connection.Surface.BusinessAICode != nil && connection.Surface.BusinessAICode.UserTier != "" && (protocol == WireBusinessAICode || protocol == WireGenAI) {
+		if callerTier, tErr := bodyBusinessAICodeUserTier(body); tErr == nil && callerTier != connection.Surface.BusinessAICode.UserTier {
+			approved := false
+			for _, candBackend := range attempt.route.backends {
+				if candConn, cErr := h.accessPointSurface(r.Context(), tenant, candBackend.SurfaceRef); cErr == nil && businessAICodeSurfaceAllowsTier(candConn.Surface, callerTier) {
+					approved = true
+					break
+				}
+			}
+			if approved {
+				if rewritten, rErr := rewriteBusinessAICodeUserTier(body, connection.Surface.BusinessAICode.UserTier); rErr == nil {
+					body = rewritten
+				}
+			}
+		}
+	}
 	if path, err = accessPointFacadePath(connection.Surface, protocol, backend.NativeModel, path); err != nil {
 		return nil, &backendFailure{http.StatusServiceUnavailable, "SURFACE_UNSUPPORTED", "model surface cannot serve this protocol"}
 	}
@@ -726,11 +770,42 @@ func (h *ConnectedHandler) accessPointBackendRequest(r *http.Request, tenant str
 	return inner, nil
 }
 
+func filterAliasServedWires(alias string, wires []string) []string {
+	if !strings.ContainsAny(alias, "/:") {
+		return wires
+	}
+	out := make([]string, 0, len(wires))
+	for _, w := range wires {
+		if w == WireGenAI {
+			continue
+		}
+		out = append(out, w)
+	}
+	return out
+}
+
 type accessPointListedModel struct {
-	Entry     AccessPointModel
-	ModelID   string
-	Publisher string
-	Protocols []string
+	Entry        AccessPointModel
+	ModelID      string
+	Publisher    string
+	Protocols    []string
+	GenAIMethods []string
+}
+
+func genAISupportedMethods(s modelapi.Surface) []string {
+	if !s.IsBusinessAICode() {
+		return []string{"generateContent", "streamGenerateContent", "countTokens", "embedContent"}
+	}
+	methods := []string{}
+	for _, op := range s.Operations {
+		switch op.ID {
+		case modelapi.BusinessAICodeGenerateOperation:
+			methods = append(methods, "generateContent")
+		case modelapi.BusinessAICodeStreamGenerateOperation:
+			methods = append(methods, "streamGenerateContent")
+		}
+	}
+	return methods
 }
 
 // listedModels returns the access point's models the caller may use now.
@@ -749,7 +824,7 @@ func (h *ConnectedHandler) listedModels(r *http.Request, tenant string, ap Acces
 			if err != nil || h.authorize(r, "llm:model:"+modelID) != nil {
 				continue
 			}
-			out = append(out, accessPointListedModel{Entry: entry, ModelID: modelID, Publisher: connection.Surface.Publisher, Protocols: accessPointServedWires(connection.Surface, backend.NativeModel)})
+			out = append(out, accessPointListedModel{Entry: entry, ModelID: modelID, Publisher: connection.Surface.Publisher, Protocols: filterAliasServedWires(entry.Name, accessPointServedWires(connection.Surface, backend.NativeModel)), GenAIMethods: genAISupportedMethods(connection.Surface)})
 			break
 		}
 	}
@@ -811,7 +886,7 @@ func (h *ConnectedHandler) AccessPointListGenAIModels(w http.ResponseWriter, r *
 	for _, m := range h.listedModels(r, tenant, ap) {
 		for _, p := range m.Protocols {
 			if p == WireGenAI {
-				models = append(models, map[string]any{"name": "models/" + m.Entry.Name, "displayName": m.Entry.Name, "supportedGenerationMethods": []string{"generateContent", "streamGenerateContent", "countTokens", "embedContent"}})
+				models = append(models, map[string]any{"name": "models/" + m.Entry.Name, "displayName": m.Entry.Name, "supportedGenerationMethods": m.GenAIMethods})
 			}
 		}
 	}

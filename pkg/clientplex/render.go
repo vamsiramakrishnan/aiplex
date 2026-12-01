@@ -70,6 +70,10 @@ func renderAntigravity(p *Plan, r Registration, d Destination) {
 		target = "Antigravity admin_settings.json (MDM)"
 	}
 	addJSON(p, target, map[string]any{"gateway": gateway, "models": map[string]any{"defaultModelId": r.ModelID, "list": modelList(r)}})
+	if r.ProfileID == "antigravity-acp" {
+		addJSON(p, "~/.gemini/antigravity-acp/settings.json", map[string]any{"auth": map[string]any{"type": "gateway"}})
+		p.Artifacts = append(p.Artifacts, Artifact{"workstation environment", "environment", "reviewed-fragment", "AGY_LLM_GATEWAY_URL=" + d.Endpoint + "\n"})
+	}
 	bindEnv, line := credentialTarget(r, "AGY_LLM_GATEWAY_API_KEY")
 	p.CredentialBindings = append(p.CredentialBindings, CredentialBinding{r.CredentialRef, bindEnv})
 	if line != "" {
@@ -77,6 +81,9 @@ func renderAntigravity(p *Plan, r Registration, d Destination) {
 	}
 	p.PreserveHeaders = []string{"User-Agent", "X-Goog-Api-Client"}
 	p.Warnings = append(p.Warnings, "Antigravity gateway mode uses centralized service-account PAYG billing; included seat subscription quotas do not apply.", "Gateway must preserve attribution headers, optionally inject trusted X-Goog-User-Project, flush SSE, and explicitly acknowledge POST /v1beta:* telemetry.", "Antigravity web does not support enterprise gateway routing; ACP supports only the genai protocol.", "Client-provided cost-center headers are attribution hints, not trusted user/group identity.")
+	if r.ProfileID == "antigravity-acp" {
+		p.Warnings = append(p.Warnings, `JetBrains IDEs and Zed require {"auth": {"type": "gateway"}} in ~/.gemini/antigravity-acp/settings.json alongside AGY_LLM_GATEWAY_URL and AGY_LLM_GATEWAY_API_KEY (using the genai wire protocol), avoiding direct aiplatform.googleapis.com PAYG spend-cap blocks when AIPlex routes to businessaicode.googleapis.com.`)
+	}
 }
 func renderClaudeCode(p *Plan, r Registration, d Destination) {
 	if r.Mode == "claude-apps-gateway" {
