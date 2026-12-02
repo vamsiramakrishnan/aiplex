@@ -70,10 +70,21 @@ describe('Command palette', () => {
   it('does not offer an admin-only screen to a deployer, where the navigation shows it as admin only', () => {
     access = accessFrom(['deployer'])
     show()
-    expect(blockedInNav().sort()).toEqual(['Admin new', 'Dashboard', 'Permissions'])
+    expect(blockedInNav().sort()).toEqual(['Admin new', 'Dashboard', 'Permissions', 'Tenants'])
     const labels = paletteLabels()
     for (const blocked of blockedInNav()) expect(labels).not.toContain(`Go to ${blocked}`)
-    expect(labels).toEqual(expect.arrayContaining(['Go to Hooks', 'Go to Ops new', 'Go to LLMPlex', 'Go to Agents', 'Deploy new instance']))
+    expect(labels).toEqual(expect.arrayContaining(['Go to Hooks', 'Go to Ops new', 'Go to LLMPlex', 'Go to Agents', 'Go to Integrations', 'Go to Audit log', 'Deploy new instance']))
+  })
+
+  it('blocks deployment-wide screens for an admin bound to a foreign tenant', () => {
+    access = accessFrom(['admin'], ['aiplex:tenant:payments'], { tenantId: 'payments', homeTenant: 'default', deploymentScoped: false, tenancyMode: 'multi' })
+    show()
+    const labels = paletteLabels()
+    expect(labels).not.toContain('Go to Tenants')
+    expect(labels).not.toContain('Go to Dashboard')
+    expect(labels).not.toContain('Go to Permissions')
+    expect(labels).toContain('Go to Audit log')
+    expect(labels).toContain('Go to Integrations')
   })
 
   it('follows the enabled modules like the navigation does', () => {

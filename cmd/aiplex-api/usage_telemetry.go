@@ -6,6 +6,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/rs/zerolog/log"
 	"github.com/vamsiramakrishnan/aiplex/internal/api"
@@ -33,8 +34,10 @@ func configureUsageTelemetry(store registry.Store, cfg *config.Config, usage *ap
 	}
 	connected.Tags, usage.Tags = tags, tags
 
-	if firestore, ok := store.(*registry.FirestoreStore); ok {
-		usage.Feedback = firestore.UsageFeedback(cfg.EffectiveUsageRetention())
+	if durable, ok := store.(interface {
+		UsageFeedback(time.Duration) usageledger.FeedbackStore
+	}); ok {
+		usage.Feedback = durable.UsageFeedback(cfg.EffectiveUsageRetention())
 	} else {
 		usage.Feedback = usageledger.NewMemoryFeedbackStore(0)
 	}

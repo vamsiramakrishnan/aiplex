@@ -108,8 +108,18 @@ func TestUserProviderPresetsCatalog(t *testing.T) {
 			Presets []userfederation.Preset `json:"presets"`
 			Live    bool                    `json:"live_authentication"`
 		}
-		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &body) != nil || len(body.Presets) != 5 || body.Live {
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &body) != nil || len(body.Presets) != 6 || body.Live {
 			t.Fatalf("%s presets: %d %s", role, w.Code, w.Body)
+		}
+		foundIAP := false
+		for _, p := range body.Presets {
+			if p.ID == userfederation.PresetGoogleIAP {
+				foundIAP = true
+				break
+			}
+		}
+		if !foundIAP {
+			t.Fatalf("%s presets missing %q", role, userfederation.PresetGoogleIAP)
 		}
 	}
 }

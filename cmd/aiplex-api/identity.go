@@ -40,7 +40,7 @@ func identityValidator(store auth.IdentityStore, cfg *config.Config) (*auth.WIFV
 	// configure a source in development mode — `aiplex dev` configures a
 	// loopback issuer — it is verified exactly as in production, so routes
 	// that require a verified caller (access points, usage attribution) work.
-	if cfg.DevelopmentMode && cfg.JWTIssuer == "" && cfg.IdentityProvidersFile == "" {
+	if cfg.DevelopmentMode && cfg.JWTIssuer == "" && cfg.IdentityProvidersFile == "" && !cfg.IAPEnabled {
 		return auth.NewWIFValidator(store, auth.WIFConfig{}), nil
 	}
 	sources := []identitySourceSpec{}
@@ -67,12 +67,29 @@ func identityValidator(store auth.IdentityStore, cfg *config.Config) (*auth.WIFV
 			return nil, fmt.Errorf("trailing identity configuration")
 		}
 		sources = document.Sources
-	} else {
+	} else if cfg.JWTIssuer != "" || !cfg.IAPEnabled {
 		pool := cfg.WIFPool
 		if cfg.IdentityWorkforce {
 			pool = cfg.WorkforcePoolID
 		}
 		sources = append(sources, identitySourceSpec{Issuer: cfg.JWTIssuer, Audience: cfg.JWTAudience, JWKSURL: cfg.JWTJWKSURL, PoolID: pool, IsWorkforce: cfg.IdentityWorkforce})
+	}
+	if cfg.IAPEnabled {
+		aud := strings.TrimSpace(cfg.IAPAudience)
+		if aud == "" {
+			return nil, fmt.Errorf("AIPLEX_IAP_ENABLED requires AIPLEX_IAP_AUDIENCE")
+		}
+		iapPool := cfg.WorkforcePoolID
+		if iapPool == "" {
+			iapPool = "google-iap"
+		}
+		sources = append(sources, identitySourceSpec{
+			Issuer:      "https://cloud.google.com/iap",
+			Audience:    aud,
+			JWKSURL:     "https://www.gstatic.com/iap/verify/public_key-jwk",
+			PoolID:      iapPool,
+			IsWorkforce: true,
+		})
 	}
 	if len(sources) == 0 {
 		return nil, fmt.Errorf("configure at least one verified identity source")
@@ -142,7 +159,14 @@ func identityValidator(store auth.IdentityStore, cfg *config.Config) (*auth.WIFV
 		}
 		trusted = append(trusted, auth.IdentitySource{Issuer: s.Issuer, Audience: s.Audience, Verifier: verifier, PoolID: s.PoolID, IsWorkforce: s.IsWorkforce})
 	}
-	return auth.NewWIFValidatorFromSources(store, trusted)
+	v, err := auth.NewWIFValidatorFromSources(store, trusted)
+	if err != nil {
+		return nil, err
+	}
+	if len(cfg.IAPAccessLevels) > 0 {
+		v.SetRequiredIAPAccessLevels(cfg.IAPAccessLevels)
+	}
+	return v, nil
 }
 
 func introspectHTTPClient(rawURL string, allowLoopback bool) (*http.Client, error) {

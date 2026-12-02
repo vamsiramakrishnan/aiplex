@@ -15,8 +15,8 @@ use aiplex_authz::{
 use axum::{
     body::to_bytes,
     extract::{Json, Request, State},
-    http::StatusCode,
-    response::IntoResponse,
+    http::{HeaderMap, HeaderName, HeaderValue, StatusCode},
+    response::{IntoResponse, Response},
     routing::{get, post},
     Router,
 };
@@ -53,19 +53,17 @@ struct CheckResponse {
 struct AppState {
     reporter: Option<Arc<DenialReporter>>,
     verifier: Option<Arc<Verifier>>,
+    iap_verifier: Option<Arc<Verifier>>,
 }
 
-async fn check_handler(
-    State(state): State<AppState>,
-    Json(req): Json<CheckRequest>,
-) -> impl IntoResponse {
+async fn check_handler(State(state): State<AppState>, Json(req): Json<CheckRequest>) -> Response {
     evaluate(&state, req).await
 }
 
 // Envoy HTTP ext_authz sends the original headers and body, with its configured
 // /authorize prefix prepended to the original path. Never trust client-supplied
 // original-path headers to choose the resource being authorized.
-async fn authorize_handler(State(state): State<AppState>, request: Request) -> impl IntoResponse {
+async fn authorize_handler(State(state): State<AppState>, request: Request) -> Response {
     if request
         .headers()
         .get("x-envoy-auth-partial-body")
@@ -78,7 +76,8 @@ async fn authorize_handler(State(state): State<AppState>, request: Request) -> i
                 denied_reason: Some("partial authorization body rejected".into()),
                 headers: None,
             }),
-        );
+        )
+            .into_response();
     }
     let path = request
         .uri()
@@ -94,7 +93,8 @@ async fn authorize_handler(State(state): State<AppState>, request: Request) -> i
                 denied_reason: Some("invalid authorization path".into()),
                 headers: None,
             }),
-        );
+        )
+            .into_response();
     }
     let method = request.method().to_string();
     let headers = request
@@ -113,6 +113,7 @@ async fn authorize_handler(State(state): State<AppState>, request: Request) -> i
                     headers: None,
                 }),
             )
+                .into_response()
         }
     };
     let body = if bytes.is_empty() {
@@ -129,6 +130,7 @@ async fn authorize_handler(State(state): State<AppState>, request: Request) -> i
                         headers: None,
                     }),
                 )
+                    .into_response()
             }
         }
     };
@@ -144,17 +146,51 @@ async fn authorize_handler(State(state): State<AppState>, request: Request) -> i
     .await
 }
 
-async fn evaluate(state: &AppState, req: CheckRequest) -> (StatusCode, Json<CheckResponse>) {
-    let auth_header = req
-        .headers
-        .get("authorization")
-        .or_else(|| req.headers.get("Authorization"))
-        .map(|s| s.as_str())
-        .unwrap_or("");
+fn find_header<'a>(
+    headers: &'a std::collections::HashMap<String, String>,
+    name: &str,
+) -> Option<&'a str> {
+    headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.as_str())
+}
 
-    // Extract JWT token
-    let token_str = auth_header.strip_prefix("Bearer ").unwrap_or("");
-    if token_str.is_empty() {
+async fn evaluate(state: &AppState, req: CheckRequest) -> Response {
+    let auth_header = find_header(&req.headers, "authorization").unwrap_or("");
+    let bearer_token = auth_header.strip_prefix("Bearer ").unwrap_or("");
+
+    let (verified, auth_source) = if !bearer_token.is_empty() {
+        let res = if let Some(verifier) = &state.verifier {
+            verifier.verify(bearer_token).await
+        } else {
+            // Explicit development mode is startup-restricted to a loopback listener.
+            let mut validation = Validation::new(Algorithm::RS256);
+            validation.insecure_disable_signature_validation();
+            validation.validate_aud = false;
+            validation.required_spec_claims.clear();
+            decode::<Claims>(bearer_token, &DecodingKey::from_secret(b""), &validation)
+                .map(|data| data.claims)
+                .map_err(|_| "invalid development JWT".to_string())
+        };
+        (res, "bearer")
+    } else if let Some(iap) = &state.iap_verifier {
+        // Only trust X-Goog-Iap-Jwt-Assertion when IAP is explicitly enabled
+        // and verified against Google's ES256 IAP JWKS + configured audience.
+        let iap_jwt = find_header(&req.headers, "x-goog-iap-jwt-assertion").unwrap_or("");
+        if iap_jwt.is_empty() {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(CheckResponse {
+                    allowed: false,
+                    denied_reason: Some("missing authorization header".to_string()),
+                    headers: None,
+                }),
+            )
+                .into_response();
+        }
+        (iap.verify(iap_jwt).await, "iap")
+    } else {
         return (
             StatusCode::FORBIDDEN,
             Json(CheckResponse {
@@ -162,25 +198,14 @@ async fn evaluate(state: &AppState, req: CheckRequest) -> (StatusCode, Json<Chec
                 denied_reason: Some("missing authorization header".to_string()),
                 headers: None,
             }),
-        );
-    }
-
-    let verified = if let Some(verifier) = &state.verifier {
-        verifier.verify(token_str).await
-    } else {
-        // Explicit development mode is startup-restricted to a loopback listener.
-        let mut validation = Validation::new(Algorithm::RS256);
-        validation.insecure_disable_signature_validation();
-        validation.validate_aud = false;
-        validation.required_spec_claims.clear();
-        decode::<Claims>(token_str, &DecodingKey::from_secret(b""), &validation)
-            .map(|data| data.claims)
-            .map_err(|_| "invalid development JWT".to_string())
+        )
+            .into_response();
     };
+
     let claims = match verified {
         Ok(claims) => claims,
         Err(error) => {
-            warn!(reason = %error, "JWT validation failed");
+            warn!(reason = %error, source = auth_source, "JWT validation failed");
             return (
                 StatusCode::FORBIDDEN,
                 Json(CheckResponse {
@@ -188,7 +213,8 @@ async fn evaluate(state: &AppState, req: CheckRequest) -> (StatusCode, Json<Chec
                     denied_reason: Some("invalid authentication token".to_string()),
                     headers: None,
                 }),
-            );
+            )
+                .into_response();
         }
     };
 
@@ -196,14 +222,29 @@ async fn evaluate(state: &AppState, req: CheckRequest) -> (StatusCode, Json<Chec
     let (allowed, reason) = check_authorization(&scopes, &req.path, req.body.as_ref());
 
     if allowed {
+        let mut upstream = std::collections::HashMap::new();
+        let mut resp_headers = HeaderMap::new();
+        let clean_sub = clean(&claims.sub, MAX_ID);
+        if !clean_sub.is_empty() {
+            if let Ok(val) = HeaderValue::from_str(&clean_sub) {
+                resp_headers.insert(HeaderName::from_static("x-jwt-sub"), val);
+                upstream.insert("x-jwt-sub".to_string(), clean_sub);
+            }
+        }
+        if let Ok(val) = HeaderValue::from_str(auth_source) {
+            resp_headers.insert(HeaderName::from_static("x-aiplex-auth-source"), val);
+            upstream.insert("x-aiplex-auth-source".to_string(), auth_source.to_string());
+        }
         (
             StatusCode::OK,
+            resp_headers,
             Json(CheckResponse {
                 allowed: true,
                 denied_reason: None,
-                headers: None,
+                headers: Some(upstream),
             }),
         )
+            .into_response()
     } else {
         info!(
             sub = %claims.sub,
@@ -242,6 +283,7 @@ async fn evaluate(state: &AppState, req: CheckRequest) -> (StatusCode, Json<Chec
                 headers: None,
             }),
         )
+            .into_response()
     }
 }
 
@@ -250,10 +292,17 @@ async fn health() -> &'static str {
 }
 
 async fn readiness(State(state): State<AppState>) -> StatusCode {
-    match &state.verifier {
-        Some(verifier) if verifier.ready().await.is_err() => StatusCode::SERVICE_UNAVAILABLE,
-        _ => StatusCode::OK,
+    if let Some(verifier) = &state.verifier {
+        if verifier.ready().await.is_err() {
+            return StatusCode::SERVICE_UNAVAILABLE;
+        }
     }
+    if let Some(iap) = &state.iap_verifier {
+        if iap.ready().await.is_err() {
+            return StatusCode::SERVICE_UNAVAILABLE;
+        }
+    }
+    StatusCode::OK
 }
 
 #[tokio::main]
@@ -283,15 +332,42 @@ async fn main() {
                 issuer: required("JWT_ISSUER"),
                 audience: required("JWT_AUDIENCE"),
                 jwks_url: required("JWT_JWKS_URL"),
+                allowed_algorithms: vec![],
             })
             .await
             .expect("JWT verifier initialization failed"),
         ))
     };
 
+    let iap_enabled = env::var("IAP_ENABLED").as_deref() == Ok("true");
+    let iap_verifier = if iap_enabled {
+        let audience = env::var("IAP_AUDIENCE").unwrap_or_default();
+        assert!(
+            !audience.is_empty(),
+            "IAP_ENABLED=true requires IAP_AUDIENCE"
+        );
+        let issuer =
+            env::var("IAP_ISSUER").unwrap_or_else(|_| "https://cloud.google.com/iap".into());
+        let jwks_url = env::var("IAP_JWKS_URL")
+            .unwrap_or_else(|_| "https://www.gstatic.com/iap/verify/public_key-jwk".into());
+        Some(Arc::new(
+            Verifier::new(JwtConfig {
+                issuer,
+                audience,
+                jwks_url,
+                allowed_algorithms: vec![Algorithm::ES256],
+            })
+            .await
+            .expect("IAP verifier initialization failed"),
+        ))
+    } else {
+        None
+    };
+
     let state = AppState {
         reporter: DenialReporter::from_env(),
         verifier,
+        iap_verifier,
     };
 
     let app = Router::new()
@@ -317,6 +393,7 @@ mod tests {
         AppState {
             reporter: None,
             verifier: None,
+            iap_verifier: None,
         }
     }
 
@@ -340,12 +417,21 @@ mod tests {
             .header("authorization", bearer())
             .body(Body::from(r#"{"method":"tools/list"}"#))
             .unwrap();
+        let resp = authorize_handler(State(development_state()), request)
+            .await
+            .into_response();
+        assert_eq!(resp.status(), StatusCode::OK);
         assert_eq!(
-            authorize_handler(State(development_state()), request)
-                .await
-                .into_response()
-                .status(),
-            StatusCode::OK
+            resp.headers()
+                .get("x-jwt-sub")
+                .and_then(|v| v.to_str().ok()),
+            Some("test-only")
+        );
+        assert_eq!(
+            resp.headers()
+                .get("x-aiplex-auth-source")
+                .and_then(|v| v.to_str().ok()),
+            Some("bearer")
         );
         let request = Request::builder()
             .method("POST")
@@ -360,6 +446,83 @@ mod tests {
                 .into_response()
                 .status(),
             StatusCode::FORBIDDEN
+        );
+    }
+
+    #[tokio::test]
+    async fn access_point_path_allowed_for_authenticated_caller_and_iap_is_opt_in() {
+        const EC_PRIVATE: &[u8] = include_bytes!("../tests/fixtures/test-only-ec-p256.pem");
+        const EC_JWKS: &str = include_str!("../tests/fixtures/jwks-ec.json");
+
+        let iap_claims = json!({
+            "sub": "accounts.google.com:777",
+            "iss": "https://cloud.google.com/iap",
+            "aud": "/projects/1/global/backendServices/2",
+            "exp": chrono::Utc::now().timestamp() + 300,
+        });
+        let mut hdr = Header::new(Algorithm::ES256);
+        hdr.kid = Some("iap-es256-1".into());
+        let iap_jwt = encode(
+            &hdr,
+            &iap_claims,
+            &EncodingKey::from_ec_pem(EC_PRIVATE).unwrap(),
+        )
+        .unwrap();
+
+        // Without IAP enabled, X-Goog-Iap-Jwt-Assertion is ignored (fail closed).
+        let req_spoof = Request::builder()
+            .method("POST")
+            .uri("/authorize/ap/team-a/v1/chat/completions")
+            .header("x-goog-iap-jwt-assertion", &iap_jwt)
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            authorize_handler(State(development_state()), req_spoof)
+                .await
+                .into_response()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+
+        // With IAP enabled, valid ES256 IAP assertion succeeds and injects x-jwt-sub.
+        let iap_verifier = Arc::new(
+            Verifier::from_static_jwks(
+                JwtConfig {
+                    issuer: "https://cloud.google.com/iap".into(),
+                    audience: "/projects/1/global/backendServices/2".into(),
+                    jwks_url: "https://www.gstatic.com/iap/verify/public_key-jwk".into(),
+                    allowed_algorithms: vec![Algorithm::ES256],
+                },
+                EC_JWKS,
+            )
+            .unwrap(),
+        );
+        let state = AppState {
+            reporter: None,
+            verifier: None,
+            iap_verifier: Some(iap_verifier),
+        };
+        let req_iap = Request::builder()
+            .method("POST")
+            .uri("/authorize/ap/team-a/v1/chat/completions")
+            .header("x-goog-iap-jwt-assertion", &iap_jwt)
+            .body(Body::empty())
+            .unwrap();
+        let resp = authorize_handler(State(state), req_iap)
+            .await
+            .into_response();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers()
+                .get("x-jwt-sub")
+                .and_then(|v| v.to_str().ok()),
+            Some("accounts.google.com:777")
+        );
+        assert_eq!(
+            resp.headers()
+                .get("x-aiplex-auth-source")
+                .and_then(|v| v.to_str().ok()),
+            Some("iap")
         );
     }
 
@@ -435,6 +598,7 @@ mod tests {
                 .unwrap(),
             ),
             verifier: None,
+            iap_verifier: None,
         };
         let _ = std::fs::remove_file(&token);
 

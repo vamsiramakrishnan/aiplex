@@ -85,6 +85,13 @@ func RenderPlan(p Provider, pc PlanContext) (Plan, error) {
 		}
 		plan.Notes = append(plan.Notes, "Google ID tokens carry no group claim; role bindings that match groups need a google-cloud-identity directory (or a quota membership authority).")
 		plan.TokenSnippet = signIn
+	case PresetGoogleIAP:
+		plan.Steps = []Step{
+			{Title: "Enable IAP on your GCP Load Balancer / GKE Gateway", Description: "Attach a GCPBackendPolicy with spec.default.iap.enabled=true to the AIPlex API and Console backends. Note the computed backend service audience " + p.Audience + "."},
+			{Title: "Grant roles/iap.httpsResourceAccessor", Description: "Grant IAP access to your corporate Workspace domain or groups. Browser users opening the Console authenticate automatically via ambient IAP assertions (X-Goog-Iap-Jwt-Assertion)."},
+			{Title: "Enable IAP verification on aiplex-api", Description: "Set AIPLEX_IAP_ENABLED=true and AIPLEX_IAP_AUDIENCE=" + p.Audience + " (or keep this federated provider active). Optionally pin AIPLEX_IAP_ACCESS_LEVELS for BeyondCorp device posture."},
+		}
+		plan.TokenSnippet = Step{Title: "Verify IAP edge assertion", Description: "Behind IAP, browsers send X-Goog-Iap-Jwt-Assertion automatically. For programmatic callers, mint an OIDC ID token targeting the IAP OAuth client ID.", Language: "bash", Content: "curl -sS -H \"X-Goog-Iap-Jwt-Assertion: $IAP_JWT\" " + agentfederation.ShellQuote(api+"/api/v1/iam/whoami")}
 	case PresetEntraID:
 		plan.Steps = []Step{
 			{Title: "Register the AIPlex application", Description: "In the Microsoft Entra admin center (tenant " + p.RequiredClaims["tid"] + ") register an application for AIPlex. Its client ID (v2.0) or Application ID URI (v1.0) must equal the audience " + p.Audience + "."},

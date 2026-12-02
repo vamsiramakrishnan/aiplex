@@ -33,12 +33,15 @@ type Instruments struct {
 	unknownUsage        metric.Int64Counter
 	quotaDenials        metric.Int64Counter
 	upstreamErrors      metric.Int64Counter
-	otlpIngest          metric.Int64Counter
-	tagRejected         metric.Int64Counter
-	hooks               hookInstruments
-	routing             routingInstruments
-	toolPolicy          toolPolicyInstruments
-	quota               *quotaInstruments
+	otlpIngest             metric.Int64Counter
+	tagRejected            metric.Int64Counter
+	budgetThresholdCrosses metric.Int64Counter
+	auditMutations         metric.Int64Counter
+	iapVerifications       metric.Int64Counter
+	hooks                  hookInstruments
+	routing                routingInstruments
+	toolPolicy             toolPolicyInstruments
+	quota                  *quotaInstruments
 }
 
 func newInstruments(m metric.Meter) *Instruments {
@@ -62,27 +65,30 @@ func newInstruments(m metric.Meter) *Instruments {
 		cost, _ = noop.Float64Counter(MetricCost)
 	}
 	return &Instruments{
-		httpDuration:        histogram(MetricHTTPServerDuration, "s", "Duration of HTTP server requests.", httpDurationBuckets),
-		inferenceDuration:   histogram(MetricGenAIInferenceDuration, "s", "Duration of managed model exchanges, from admission to the end of the upstream response.", genAIDurationBuckets),
-		timeToFirstChunk:    histogram(MetricGenAITimeToFirstChunk, "s", "Time from the start of a streamed model exchange to the first bytes written to the caller.", genAIDurationBuckets),
-		invokeAgentDuration: histogram(MetricGenAIInvokeAgentDur, "s", "Duration of managed agent invocations.", genAIDurationBuckets),
-		mcpDuration:         histogram(MetricMCPClientDuration, "s", "Duration of managed MCP tool requests.", mcpDurationBuckets),
-		inputTokens:         counter(MetricGenAIUsageInput, "{token}", "Input tokens of managed model exchanges with known final usage, including cached tokens."),
-		outputTokens:        counter(MetricGenAIUsageOutput, "{token}", "Output tokens of managed model exchanges with known final usage."),
-		cacheReadTokens:     counter(MetricGenAIUsageCacheRead, "{token}", "Input tokens served from a provider cache."),
-		cacheWriteTokens:    counter(MetricGenAIUsageCacheWrite, "{token}", "Input tokens written to a provider cache."),
-		reasoningTokens:     counter(MetricGenAIUsageReasoning, "{token}", "Output tokens used for reasoning."),
-		cost:                cost,
-		unknownCost:         counter(MetricUnknownCostRecords, "{exchange}", "Managed exchanges whose cost is unknown (no settlement and no matching price)."),
-		unknownUsage:        counter(MetricUnknownUsage, "{exchange}", "Managed exchanges whose usage is unknown or not final (aiplex.usage.bound); their tokens are not in the token counters."),
-		quotaDenials:        counter(MetricQuotaDenials, "{exchange}", "Managed exchanges refused by quota admission."),
-		upstreamErrors:      counter(MetricUpstreamErrors, "{exchange}", "Managed exchanges that ended in an error or incomplete (upstream errors passed through included), by error.type."),
-		otlpIngest:          counter(MetricOTLPIngest, "{record}", "Records, data points and spans received over OTLP from harnesses, by signal, harness and outcome (recorded, duplicate, rejected, dropped, forwarded)."),
-		tagRejected:         counter(MetricTagRejected, "{tag}", "Record tags not stored, by reason (not_allowed, invalid, overflow)."),
-		hooks:               newHookInstruments(histogram, counter),
-		routing:             newRoutingInstruments(m, counter),
-		toolPolicy:          newToolPolicyInstruments(counter),
-		quota:               &quotaInstruments{meter: m},
+		httpDuration:           histogram(MetricHTTPServerDuration, "s", "Duration of HTTP server requests.", httpDurationBuckets),
+		inferenceDuration:      histogram(MetricGenAIInferenceDuration, "s", "Duration of managed model exchanges, from admission to the end of the upstream response.", genAIDurationBuckets),
+		timeToFirstChunk:       histogram(MetricGenAITimeToFirstChunk, "s", "Time from the start of a streamed model exchange to the first bytes written to the caller.", genAIDurationBuckets),
+		invokeAgentDuration:    histogram(MetricGenAIInvokeAgentDur, "s", "Duration of managed agent invocations.", genAIDurationBuckets),
+		mcpDuration:            histogram(MetricMCPClientDuration, "s", "Duration of managed MCP tool requests.", mcpDurationBuckets),
+		inputTokens:            counter(MetricGenAIUsageInput, "{token}", "Input tokens of managed model exchanges with known final usage, including cached tokens."),
+		outputTokens:           counter(MetricGenAIUsageOutput, "{token}", "Output tokens of managed model exchanges with known final usage."),
+		cacheReadTokens:        counter(MetricGenAIUsageCacheRead, "{token}", "Input tokens served from a provider cache."),
+		cacheWriteTokens:       counter(MetricGenAIUsageCacheWrite, "{token}", "Input tokens written to a provider cache."),
+		reasoningTokens:        counter(MetricGenAIUsageReasoning, "{token}", "Output tokens used for reasoning."),
+		cost:                   cost,
+		unknownCost:            counter(MetricUnknownCostRecords, "{exchange}", "Managed exchanges whose cost is unknown (no settlement and no matching price)."),
+		unknownUsage:           counter(MetricUnknownUsage, "{exchange}", "Managed exchanges whose usage is unknown or not final (aiplex.usage.bound); their tokens are not in the token counters."),
+		quotaDenials:           counter(MetricQuotaDenials, "{exchange}", "Managed exchanges refused by quota admission."),
+		upstreamErrors:         counter(MetricUpstreamErrors, "{exchange}", "Managed exchanges that ended in an error or incomplete (upstream errors passed through included), by error.type."),
+		otlpIngest:             counter(MetricOTLPIngest, "{record}", "Records, data points and spans received over OTLP from harnesses, by signal, harness and outcome (recorded, duplicate, rejected, dropped, forwarded)."),
+		tagRejected:            counter(MetricTagRejected, "{tag}", "Record tags not stored, by reason (not_allowed, invalid, overflow)."),
+		budgetThresholdCrosses: counter(MetricBudgetThresholdCrosses, "{event}", "QuotaPlex budget threshold crossings and exhaustion events, by bounded threshold label."),
+		auditMutations:         counter(MetricAuditMutations, "{mutation}", "Control-plane API mutations recorded in the audit log, by resource_kind, action, and outcome."),
+		iapVerifications:       counter(MetricIAPVerifications, "{verification}", "Google Cloud IAP assertion verifications, by outcome (verified or rejected)."),
+		hooks:                  newHookInstruments(histogram, counter),
+		routing:                newRoutingInstruments(m, counter),
+		toolPolicy:             newToolPolicyInstruments(counter),
+		quota:                  &quotaInstruments{meter: m},
 	}
 }
 
@@ -101,6 +107,49 @@ func (in *Instruments) RecordTagRejected(ctx context.Context, reason string, n i
 		return
 	}
 	in.tagRejected.Add(ctx, n, metric.WithAttributes(attribute.String(AttrTagReason, reason)))
+}
+
+// RecordBudgetThresholdCross counts one budget threshold crossing ("50", "80", "100", or "exhausted").
+func (in *Instruments) RecordBudgetThresholdCross(ctx context.Context, threshold string) {
+	if in == nil {
+		return
+	}
+	switch threshold {
+	case "50", "80", "100", "exhausted":
+	default:
+		threshold = "other"
+	}
+	in.budgetThresholdCrosses.Add(ctx, 1, metric.WithAttributes(attribute.String(AttrBudgetThreshold, threshold)))
+}
+
+// RecordAuditMutation counts one control-plane mutation with bounded labels.
+func (in *Instruments) RecordAuditMutation(ctx context.Context, resourceKind, action string, statusCode int) {
+	if in == nil {
+		return
+	}
+	outcome := "ok"
+	if statusCode >= 500 {
+		outcome = "error"
+	} else if statusCode >= 400 {
+		outcome = "denied"
+	}
+	in.auditMutations.Add(ctx, 1, metric.WithAttributes(
+		attribute.String(AttrAuditResourceKind, resourceKind),
+		attribute.String(AttrAuditAction, action),
+		attribute.String(AttrAuditOutcome, outcome),
+	))
+}
+
+// RecordIAPVerification counts one Google Cloud IAP assertion check ("verified" or "rejected").
+func (in *Instruments) RecordIAPVerification(ctx context.Context, verified bool) {
+	if in == nil {
+		return
+	}
+	outcome := "rejected"
+	if verified {
+		outcome = "verified"
+	}
+	in.iapVerifications.Add(ctx, 1, metric.WithAttributes(attribute.String(AttrIAPOutcome, outcome)))
 }
 
 // RecordHTTP records one HTTP server request. route is the mounted pattern

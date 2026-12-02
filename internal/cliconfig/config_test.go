@@ -128,3 +128,34 @@ func TestCredentialsRoundTrip(t *testing.T) {
 		t.Error("expected nil for nonexistent context")
 	}
 }
+
+func TestEnterpriseConfigFallback(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	entPath := filepath.Join(tmp, "enterprise-config.json")
+	if err := os.WriteFile(entPath, []byte(`{"current_context":"corp","contexts":{"corp":{"name":"corp","url":"https://ai.corp.example.com"}}}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(EnvEnterpriseConfig, entPath)
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.CurrentContext != "corp" || cfg.Contexts["corp"] == nil || cfg.Contexts["corp"].URL != "https://ai.corp.example.com" {
+		t.Fatalf("expected enterprise context fallback, got %+v", cfg)
+	}
+
+	// User-defined context takes precedence over enterprise default.
+	cfg.SetContext("local", "http://127.0.0.1:8080", "", "", "")
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	cfg2, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg2.CurrentContext != "local" || cfg2.Contexts["corp"] == nil {
+		t.Fatalf("expected user current=local while keeping enterprise corp context, got %+v", cfg2)
+	}
+}

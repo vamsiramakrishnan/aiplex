@@ -1,0 +1,95 @@
+{
+  "annotations": { "list": [] },
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [],
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Known Managed Spend (24h)",
+      "gridPos": { "h": 5, "w": 6, "x": 0, "y": 0 },
+      "targets": [
+        { "expr": "sum(increase(aiplex_usage_cost_total[24h]))", "legendFormat": "Spend" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "currencyUSD" } }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Unpriced Exchanges (24h)",
+      "gridPos": { "h": 5, "w": 6, "x": 6, "y": 0 },
+      "targets": [
+        { "expr": "sum(increase(aiplex_usage_unknown_cost_records_total[24h]))", "legendFormat": "Unknown cost" }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Quota Denials (24h)",
+      "gridPos": { "h": 5, "w": 6, "x": 12, "y": 0 },
+      "targets": [
+        { "expr": "sum(increase(aiplex_quota_denials_total[24h]))", "legendFormat": "Denied" }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Control-Plane Audit Mutations (24h)",
+      "gridPos": { "h": 5, "w": 6, "x": 18, "y": 0 },
+      "targets": [
+        { "expr": "sum(increase(aiplex_audit_mutations_total[24h]))", "legendFormat": "Mutations" }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Inference Latency p50 / p95 (GenAI Semconv)",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 5 },
+      "targets": [
+        { "expr": "histogram_quantile(0.50, sum(rate(gen_ai_client_inference_duration_seconds_bucket[5m])) by (le))", "legendFormat": "p50" },
+        { "expr": "histogram_quantile(0.95, sum(rate(gen_ai_client_inference_duration_seconds_bucket[5m])) by (le))", "legendFormat": "p95" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "s" } }
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Tokens by Direction & Prompt Cache Reads",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 5 },
+      "targets": [
+        { "expr": "sum(rate(gen_ai_client_inference_usage_input_tokens_total[5m]))", "legendFormat": "Input tokens/s" },
+        { "expr": "sum(rate(gen_ai_client_inference_usage_cache_read_input_tokens_total[5m]))", "legendFormat": "Cache read tokens/s" },
+        { "expr": "sum(rate(gen_ai_client_inference_usage_output_tokens_total[5m]))", "legendFormat": "Output tokens/s" }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "QuotaPlex Unknown Exposure Age & Attempts",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 13 },
+      "targets": [
+        { "expr": "max(aiplex_quota_unknown_oldest_age_seconds)", "legendFormat": "Oldest unknown (s)" },
+        { "expr": "sum(aiplex_quota_unknown_attempts)", "legendFormat": "Unknown attempts" }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Routing Breakers, Retries & Response Cache",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 13 },
+      "targets": [
+        { "expr": "sum(rate(aiplex_routing_retries_total[5m]))", "legendFormat": "Retries/s" },
+        { "expr": "sum(rate(aiplex_routing_fallbacks_total[5m]))", "legendFormat": "Fallbacks/s" },
+        { "expr": "sum(rate(aiplex_cache_lookups_total{aiplex_cache_status=\"hit\"}[5m]))", "legendFormat": "Cache hits/s" }
+      ]
+    }
+  ],
+  "schemaVersion": 39,
+  "tags": ["aiplex", "genai", "otel", "finops"],
+  "time": { "from": "now-24h", "to": "now" },
+  "title": "AIPlex Control Plane & GenAI Gateway",
+  "uid": "aiplex-control-plane"
+}

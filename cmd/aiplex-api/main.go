@@ -33,10 +33,16 @@ func main() {
 		log.Fatal().Err(err).Msg("failed to load config")
 	}
 
-	// Logging
+	// Logging: structured JSON in production by default (for SIEM/OTel collectors),
+	// human-readable console writer in development mode or LOG_FORMAT=console.
 	level, _ := zerolog.ParseLevel(cfg.LogLevel)
 	zerolog.SetGlobalLevel(level)
-	log.Logger = log.Output(zerolog.ConsoleWriter{Out: os.Stderr, TimeFormat: time.RFC3339})
+	logFmt := strings.ToLower(strings.TrimSpace(cfg.LogFormat))
+	if logFmt == "console" || (logFmt != "json" && cfg.DevelopmentMode) {
+		log.Logger = log.Output(zerolog.ConsoleWriter{Out: os.Stderr, TimeFormat: time.RFC3339})
+	} else {
+		log.Logger = zerolog.New(os.Stderr).With().Timestamp().Logger()
+	}
 
 	// Telemetry: OTLP export only when OTEL_EXPORTER_OTLP_ENDPOINT (or a
 	// per-signal endpoint) is set; trace identifiers and /metrics always.
@@ -51,7 +57,12 @@ func main() {
 	}()
 	log.Info().Bool("traces_exported", tel.TracesExported).Bool("metrics_exported", tel.MetricsExported).Bool("upstream_trace_propagation", tel.PropagateUpstream).Msg("telemetry configured")
 
-	app, err := newServer(ctx, cfg, serverOptions{metrics: tel.MetricsHandler()})
+	app, err := newServer(ctx, cfg, serverOptions{
+		metrics:         tel.MetricsHandler(),
+		tracesExported:  tel.TracesExported,
+		metricsExported: tel.MetricsExported,
+		logsExported:    strings.EqualFold(strings.TrimSpace(os.Getenv("OTEL_LOGS_EXPORTER")), "otlp"),
+	})
 	if err != nil {
 		log.Fatal().Err(err).Msg("server configuration failed")
 	}

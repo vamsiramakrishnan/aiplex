@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -257,11 +258,51 @@ func (a API) Create(ctx context.Context, path string, spec any) error {
 	return a.Do(ctx, http.MethodPut, path, map[string]string{"If-Match": "0"}, spec, nil)
 }
 
+// Upsert PUTs a resource as new (If-Match: 0), and if it already exists
+// (HTTP 409/412, e.g. restarting `aiplex dev --persist` against an existing
+// SQLite WAL database), reads the current ETag and updates it with If-Match so
+// newly allocated loopback mock ports take effect without losing user state.
+func (a API) Upsert(ctx context.Context, path string, spec any) error {
+	err := a.Create(ctx, path, spec)
+	if err == nil {
+		return nil
+	}
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || (apiErr.Status != http.StatusConflict && apiErr.Status != http.StatusPreconditionFailed) {
+		return err
+	}
+	req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, a.URL+path, nil)
+	if reqErr != nil {
+		return err
+	}
+	if a.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+a.Token)
+	}
+	client := a.HTTP
+	if client == nil {
+		client = aiplex.NewNoRedirectHTTPClient(30 * time.Second)
+	}
+	resp, getErr := client.Do(req)
+	if getErr != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+	etag := strings.TrimSpace(resp.Header.Get("ETag"))
+	if resp.StatusCode/100 != 2 || etag == "" {
+		return err
+	}
+	return a.Do(ctx, http.MethodPut, path, map[string]string{"If-Match": etag}, spec, nil)
+}
+
 // SeedOptions selects what Seed creates.
 type SeedOptions struct {
 	Provider string // mock (default), openai, anthropic, gemini
 	Model    string // default DefaultModel(Provider)
 	NoTools  bool
+	// Upsert updates existing seeded resources via ETag when restarting against
+	// a persistent SQLite database (aiplex dev --persist).
+	Upsert bool
 }
 
 // Seed creates, through the normal resource APIs, a model surface for the
@@ -278,6 +319,10 @@ func (s *Stack) Seed(ctx context.Context, o SeedOptions) (*Seeded, error) {
 		o.Model = DefaultModel(o.Provider)
 	}
 	api := API{URL: s.APIURL, Token: s.Token}
+	put := api.Create
+	if o.Upsert {
+		put = api.Upsert
+	}
 	origin := s.ModelsURL
 	if o.Provider != "mock" {
 		origin, _ = ProviderOrigin(o.Provider)
@@ -288,13 +333,13 @@ func (s *Stack) Seed(ctx context.Context, o SeedOptions) (*Seeded, error) {
 		return nil, err
 	}
 	out.Protocol = protocol
-	if err = api.Create(ctx, "/api/v1/llm/surfaces/"+SeedSurface, surface); err != nil {
+	if err = put(ctx, "/api/v1/llm/surfaces/"+SeedSurface, surface); err != nil {
 		return nil, fmt.Errorf("create model surface: %w", err)
 	}
 	apModels := []map[string]any{{"name": o.Model, "surface_ref": SeedSurface, "native_model": o.Model}}
 	out.Models = []SeededModel{{Name: o.Model, Surface: SeedSurface, Protocol: protocol}}
 	if o.Provider == "mock" {
-		if err = api.Create(ctx, "/api/v1/usage/prices/"+o.Model, MockPrice(o.Model)); err != nil {
+		if err = put(ctx, "/api/v1/usage/prices/"+o.Model, MockPrice(o.Model)); err != nil {
 			return nil, fmt.Errorf("create model price: %w", err)
 		}
 		out.Price = o.Model
@@ -303,7 +348,7 @@ func (s *Stack) Seed(ctx context.Context, o SeedOptions) (*Seeded, error) {
 		if e != nil {
 			return nil, e
 		}
-		if err = api.Create(ctx, "/api/v1/llm/surfaces/"+SeedSurfaceB, specB); err != nil {
+		if err = put(ctx, "/api/v1/llm/surfaces/"+SeedSurfaceB, specB); err != nil {
 			return nil, fmt.Errorf("create model surface %s: %w", SeedSurfaceB, err)
 		}
 		for _, m := range MockSurfaces {
@@ -311,10 +356,10 @@ func (s *Stack) Seed(ctx context.Context, o SeedOptions) (*Seeded, error) {
 			if e != nil {
 				return nil, e
 			}
-			if err = api.Create(ctx, "/api/v1/llm/surfaces/"+m.Surface, spec); err != nil {
+			if err = put(ctx, "/api/v1/llm/surfaces/"+m.Surface, spec); err != nil {
 				return nil, fmt.Errorf("create model surface %s: %w", m.Surface, err)
 			}
-			if err = api.Create(ctx, "/api/v1/usage/prices/"+m.Model, MockPrice(m.Model)); err != nil {
+			if err = put(ctx, "/api/v1/usage/prices/"+m.Model, MockPrice(m.Model)); err != nil {
 				return nil, fmt.Errorf("create model price %s: %w", m.Model, err)
 			}
 			apModels = append(apModels, map[string]any{"name": m.Model, "surface_ref": m.Surface, "native_model": m.Model})
@@ -327,11 +372,11 @@ func (s *Stack) Seed(ctx context.Context, o SeedOptions) (*Seeded, error) {
 		"models":   apModels,
 	}
 	if !o.NoTools {
-		if err = api.Create(ctx, "/api/v1/mcp/connections/"+SeedConnection, ToolConnectionSpec(SeedConnection, s.MCPURL, MockTools, nil, nil)); err != nil {
+		if err = put(ctx, "/api/v1/mcp/connections/"+SeedConnection, ToolConnectionSpec(SeedConnection, s.MCPURL, MockTools, nil, nil)); err != nil {
 			return nil, fmt.Errorf("create tool connection: %w", err)
 		}
 		keyedAuth := map[string]any{"type": "api_key", "in": "header", "name": KeyedMCPHeader, "secret_ref": KeyedSecretRef}
-		if err = api.Create(ctx, "/api/v1/mcp/connections/"+SeedKeyedConnection, ToolConnectionSpec(SeedKeyedConnection, s.KeyedMCPURL, MockTools, keyedAuth, nil)); err != nil {
+		if err = put(ctx, "/api/v1/mcp/connections/"+SeedKeyedConnection, ToolConnectionSpec(SeedKeyedConnection, s.KeyedMCPURL, MockTools, keyedAuth, nil)); err != nil {
 			return nil, fmt.Errorf("create tool connection %s: %w", SeedKeyedConnection, err)
 		}
 		out.KeyedConnection = SeedKeyedConnection
@@ -342,11 +387,11 @@ func (s *Stack) Seed(ctx context.Context, o SeedOptions) (*Seeded, error) {
 		"id": SeedAgentConnection, "tenant_id": DevTenant, "provider": "google-agent-runtime", "endpoint": s.AgentURL,
 		"resource_id": MockAgentResource, "identity_ref": AgentIdentityRef, "governance_mode": "invocation",
 	}
-	if err = api.Create(ctx, "/api/v1/a2a/connections/"+SeedAgentConnection, agent); err != nil {
+	if err = put(ctx, "/api/v1/a2a/connections/"+SeedAgentConnection, agent); err != nil {
 		return nil, fmt.Errorf("create agent connection: %w", err)
 	}
 	out.AgentConnection = SeedAgentConnection
-	if err = api.Create(ctx, "/api/v1/access-points/"+SeedAccessPoint, ap); err != nil {
+	if err = put(ctx, "/api/v1/access-points/"+SeedAccessPoint, ap); err != nil {
 		return nil, fmt.Errorf("create access point: %w", err)
 	}
 	return out, nil

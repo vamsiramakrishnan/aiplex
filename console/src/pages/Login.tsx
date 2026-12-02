@@ -72,9 +72,12 @@ export default function Login() {
           </button>
         </form>
 
-        <p className="mt-6 text-xs text-gray-600 dark:text-gray-400 text-center">
-          Obtain a token with your organisation's sign-in, or run `aiplex dev env` for a local one. Opening the Console that `aiplex dev` prints needs no token.
-        </p>
+        <div className="mt-6 rounded-lg border border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-950/60 p-3 text-xs text-gray-600 dark:text-gray-400 space-y-1">
+          <p className="font-medium text-gray-800 dark:text-gray-200">Zero-token enterprise sign-in</p>
+          <p>
+            Behind Google Cloud IAP or an authenticated reverse proxy, AIPlex signs you in automatically without pasting a token. For local development, open the Console URL printed by <code className="font-mono">aiplex dev</code>, or obtain a token via <code className="font-mono">aiplex dev env</code>.
+          </p>
+        </div>
       </div>
     </main>
   )

@@ -64,6 +64,12 @@ spec:
           value: {{ .Values.authz.jwt.audience | quote }}
         - name: JWT_JWKS_URL
           value: {{ .Values.authz.jwt.jwksUrl | quote }}
+        {{- if and .Values.api.iap .Values.api.iap.enabled }}
+        - name: IAP_ENABLED
+          value: "true"
+        - name: IAP_AUDIENCE
+          value: {{ required "api.iap.audience is required when api.iap.enabled" .Values.api.iap.audience | quote }}
+        {{- end }}
         {{- if .Values.authz.reportDenials }}
         - name: DENIAL_WEBHOOK_URL
           value: {{ printf "http://aiplex-api.%s.svc.cluster.local:8080/internal/policy-denials" $ns | quote }}

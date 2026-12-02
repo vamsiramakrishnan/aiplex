@@ -24,6 +24,7 @@ import (
 const (
 	PresetGoogleWorkforcePool = "google-workforce-pool"
 	PresetGoogleWorkspace     = "google-workspace"
+	PresetGoogleIAP           = "google-iap"
 	PresetEntraID             = "entra-id"
 	PresetOkta                = "okta"
 	PresetOIDC                = "oidc"
@@ -335,6 +336,36 @@ func presetList() []Preset {
 					return Trust{}, fmt.Errorf("hosted_domain must be a lower-case DNS domain")
 				}
 				return Trust{Issuer: "https://accounts.google.com", JWKSURL: "https://www.googleapis.com/oauth2/v3/certs", SubjectClaim: "sub", RequiredClaims: map[string]string{"hd": d}}, nil
+			},
+		},
+		{
+			ID: PresetGoogleIAP, DisplayName: "Google Cloud IAP (Identity-Aware Proxy)", Vendor: "google",
+			Description:      "Verified X-Goog-Iap-Jwt-Assertion ES256 edge assertions signed by Google Cloud Identity-Aware Proxy for zero-trust browser and programmatic access.",
+			IssuerShape:      "https://cloud.google.com/iap",
+			SubjectShape:     "sub (stable Google IAP account identifier)",
+			TenantPinning:    "aud = exact IAP backend service or App Engine audience; optional hd domain pinning",
+			GroupSources:     []string{GroupsFromMembershipAuthority},
+			OperatorSupplied: []string{"audience"},
+			Inputs: append([]Field{
+				audienceField("Exact IAP audience, e.g. /projects/<PROJECT_NUMBER>/global/backendServices/<BACKEND_SERVICE_ID>.", "/projects/123456789012/global/backendServices/987654321098"),
+				{Name: "hosted_domain", Label: "Workspace domain (optional)", Description: "Optional lower-case Workspace domain pinned as the hd claim to restrict IAP assertions to one organisation.", Example: "example.com"},
+			}, groupFields("Not used: Google IAP assertions carry no group claim. Leave empty.")[0]),
+			Notes:              []string{"Google IAP signs X-Goog-Iap-Jwt-Assertion with ES256 using https://www.gstatic.com/iap/verify/public_key-jwk.", "Configure AIPLEX_IAP_ENABLED=true and AIPLEX_IAP_AUDIENCE or attach this provider with a google-cloud-identity directory for group role bindings."},
+			DirectoryKinds:     []string{"google-cloud-identity"},
+			AllowsRequiredClaims: true,
+			derive: func(in map[string]string) (Trust, error) {
+				aud := in["audience"]
+				if !strings.HasPrefix(aud, "/projects/") {
+					return Trust{}, fmt.Errorf("IAP audience must begin with /projects/ (e.g. /projects/<num>/global/backendServices/<id>)")
+				}
+				reqClaims := map[string]string{}
+				if d := in["hosted_domain"]; d != "" {
+					if !dnsDomain.MatchString(d) {
+						return Trust{}, fmt.Errorf("hosted_domain must be a lower-case DNS domain")
+					}
+					reqClaims["hd"] = d
+				}
+				return Trust{Issuer: "https://cloud.google.com/iap", JWKSURL: "https://www.gstatic.com/iap/verify/public_key-jwk", SubjectClaim: "sub", RequiredClaims: reqClaims}, nil
 			},
 		},
 		{

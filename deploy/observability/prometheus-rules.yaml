@@ -1,0 +1,50 @@
+# PrometheusRule alert pack for AIPlex control plane, QuotaPlex, and routing.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: aiplex-alerts
+  namespace: aiplex-system
+  labels:
+    app.kubernetes.io/part-of: aiplex
+spec:
+  groups:
+    - name: aiplex.availability
+      rules:
+        - alert: AIPlexHighServerErrorRate
+          expr: |
+            sum(rate(http_server_request_duration_seconds_count{http_response_status_code=~"5.."}[5m]))
+            /
+            clamp_min(sum(rate(http_server_request_duration_seconds_count[5m])), 1) > 0.05
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "AIPlex 5xx error rate above 5%"
+            description: "More than 5% of API requests returned 5xx over the last 5 minutes."
+
+        - alert: AIPlexQuotaUnknownExposureAging
+          expr: aiplex_quota_unknown_oldest_age_seconds > 900
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "QuotaPlex has unsettled unknown-outcome attempts older than 15m"
+            description: "Investigate stuck or unfinalized quota attempts with `aiplex quota inventory`."
+
+        - alert: AIPlexUnknownCostSpike
+          expr: sum(increase(aiplex_usage_unknown_cost_records_total[15m])) > 25
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Unpriced model exchanges detected in AIPlex usage ledger"
+            description: "Import prices from the bundled catalogue (`aiplex usage prices catalog` or Console > Usage > Prices) and run cost backfill."
+
+        - alert: AIPlexCircuitBreakerOpen
+          expr: max(aiplex_routing_breakers{aiplex_routing_breaker_state="open"}) > 0
+          for: 2m
+          labels:
+            severity: warning
+          annotations:
+            summary: "One or more upstream model circuit breakers are open"
+            description: "Inspect access point routing health in the AIPlex Console."

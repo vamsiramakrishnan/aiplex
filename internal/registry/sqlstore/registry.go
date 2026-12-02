@@ -1,0 +1,1097 @@
+package sqlstore
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/vamsiramakrishnan/aiplex/internal/models"
+	"github.com/vamsiramakrishnan/aiplex/internal/registry"
+)
+
+const (
+	kindInstance    = "instance"
+	kindTemplate    = "template"
+	kindAgent       = "agent"
+	kindUserScopes  = "user_scopes"
+	kindRoute       = "route_config"
+	kindProvider    = "provider_config"
+	kindRoleBinding = "role_binding"
+	kindDelegation  = "delegation"
+
+	evHistory     = "deploy_history"
+	evLegacyUsage = "legacy_usage"
+	evSkillInv    = "skill_invocation"
+	evPolicyDeny  = "policy_denial"
+	evQuarantine  = "quarantined_exec"
+	evOpAudit     = "operator_audit"
+)
+
+// --- helpers ----------------------------------------------------------------
+
+func (s *Store) putEntity(ctx context.Context, kind, id, groupKey string, v any) error {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	return s.withWriteTx(ctx, false, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(
+			ctx,
+			s.rebind(`INSERT INTO legacy_entities (kind, id, group_key, payload_json, updated_at_ns) VALUES (?, ?, ?, ?, ?) ON CONFLICT (kind, id) DO UPDATE SET group_key = excluded.group_key, payload_json = excluded.payload_json, updated_at_ns = excluded.updated_at_ns`),
+			kind, id, groupKey, string(raw), time.Now().UTC().UnixNano(),
+		)
+		return err
+	})
+}
+
+func (s *Store) getEntity(ctx context.Context, kind, id string, out any) error {
+	var raw string
+	err := s.db.QueryRowContext(
+		ctx,
+		s.rebind(`SELECT payload_json FROM legacy_entities WHERE kind = ? AND id = ?`),
+		kind, id,
+	).Scan(&raw)
+	if scanErrNotFound(err) {
+		return registry.ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal([]byte(raw), out)
+}
+
+func (s *Store) deleteEntity(ctx context.Context, kind, id string) error {
+	return s.withWriteTx(ctx, false, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM legacy_entities WHERE kind = ? AND id = ?`), kind, id)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return registry.ErrNotFound
+		}
+		return nil
+	})
+}
+
+func (s *Store) listEntitiesRaw(ctx context.Context, kind, groupKey string) ([]string, error) {
+	var rows *sql.Rows
+	var err error
+	if groupKey == "" {
+		rows, err = s.db.QueryContext(ctx, s.rebind(`SELECT payload_json FROM legacy_entities WHERE kind = ? ORDER BY id ASC`), kind)
+	} else {
+		rows, err = s.db.QueryContext(ctx, s.rebind(`SELECT payload_json FROM legacy_entities WHERE kind = ? AND group_key = ? ORDER BY id ASC`), kind, groupKey)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		out = append(out, raw)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) appendEvent(ctx context.Context, kind, id, scopeKey, secondaryKey string, ts time.Time, v any) error {
+	if id == "" {
+		id = fmt.Sprintf("%s_%d", kind, time.Now().UTC().UnixNano())
+	}
+	if ts.IsZero() {
+		ts = time.Now().UTC()
+	}
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	return s.withWriteTx(ctx, false, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(
+			ctx,
+			s.rebind(`INSERT INTO legacy_events (kind, id, scope_key, secondary_key, timestamp_ns, payload_json) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (kind, id) DO NOTHING`),
+			kind, id, scopeKey, secondaryKey, ts.UTC().UnixNano(), string(raw),
+		)
+		return err
+	})
+}
+
+func (s *Store) listEventsRaw(ctx context.Context, kind, scopeKey, secondaryKey string, since time.Time, limit int) ([]string, error) {
+	var where []string
+	var args []any
+	where = append(where, "kind = ?")
+	args = append(args, kind)
+	if scopeKey != "" {
+		where = append(where, "scope_key = ?")
+		args = append(args, scopeKey)
+	}
+	if secondaryKey != "" {
+		where = append(where, "secondary_key = ?")
+		args = append(args, secondaryKey)
+	}
+	if !since.IsZero() {
+		where = append(where, "timestamp_ns >= ?")
+		args = append(args, since.UTC().UnixNano())
+	}
+	q := `SELECT payload_json FROM legacy_events WHERE ` + strings.Join(where, " AND ") + ` ORDER BY timestamp_ns DESC, id DESC`
+	if limit > 0 {
+		q += ` LIMIT ?`
+		args = append(args, limit)
+	}
+	rows, err := s.db.QueryContext(ctx, s.rebind(q), args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		out = append(out, raw)
+	}
+	return out, rows.Err()
+}
+
+// --- Instances --------------------------------------------------------------
+
+func (s *Store) GetInstance(ctx context.Context, id string) (*models.Instance, error) {
+	var inst models.Instance
+	if err := s.getEntity(ctx, kindInstance, id, &inst); err != nil {
+		return nil, err
+	}
+	return &inst, nil
+}
+
+func (s *Store) ListInstances(ctx context.Context, plane models.Plane) ([]models.Instance, error) {
+	raws, err := s.listEntitiesRaw(ctx, kindInstance, string(plane))
+	if err != nil {
+		return nil, err
+	}
+	out := make([]models.Instance, 0, len(raws))
+	for _, r := range raws {
+		var inst models.Instance
+		if err := json.Unmarshal([]byte(r), &inst); err != nil {
+			return nil, err
+		}
+		out = append(out, inst)
+	}
+	return out, nil
+}
+
+func (s *Store) PutInstance(ctx context.Context, inst *models.Instance) error {
+	return s.putEntity(ctx, kindInstance, inst.ID, string(inst.Plane), inst)
+}
+
+func (s *Store) DeleteInstance(ctx context.Context, id string) error {
+	return s.deleteEntity(ctx, kindInstance, id)
+}
+
+func (s *Store) CountInstancesWithRuntime(ctx context.Context, engine models.RuntimeEngine) (int, error) {
+	list, err := s.ListInstances(ctx, "")
+	if err != nil {
+		return 0, err
+	}
+	count := 0
+	for _, inst := range list {
+		if inst.Runtime.Engine == engine {
+			count++
+		}
+	}
+	return count, nil
+}
+
+// --- Templates --------------------------------------------------------------
+
+func (s *Store) GetTemplate(ctx context.Context, id string) (*models.Template, error) {
+	var tmpl models.Template
+	if err := s.getEntity(ctx, kindTemplate, id, &tmpl); err != nil {
+		return nil, err
+	}
+	return &tmpl, nil
+}
+
+func (s *Store) ListTemplates(ctx context.Context, plane models.Plane, page, pageSize int) ([]models.Template, int, error) {
+	raws, err := s.listEntitiesRaw(ctx, kindTemplate, string(plane))
+	if err != nil {
+		return nil, 0, err
+	}
+	all := make([]models.Template, 0, len(raws))
+	for _, r := range raws {
+		var tmpl models.Template
+		if err := json.Unmarshal([]byte(r), &tmpl); err != nil {
+			return nil, 0, err
+		}
+		all = append(all, tmpl)
+	}
+	sort.Slice(all, func(i, j int) bool { return all[i].Name < all[j].Name })
+	total := len(all)
+	if page <= 0 {
+		page = 1
+	}
+	if pageSize <= 0 {
+		pageSize = 50
+	}
+	start := (page - 1) * pageSize
+	if start >= total {
+		return []models.Template{}, total, nil
+	}
+	end := start + pageSize
+	if end > total {
+		end = total
+	}
+	return all[start:end], total, nil
+}
+
+func (s *Store) PutTemplate(ctx context.Context, t *models.Template) error {
+	return s.putEntity(ctx, kindTemplate, t.ID, string(t.Plane), t)
+}
+
+// --- Agents -----------------------------------------------------------------
+
+func (s *Store) GetAgent(ctx context.Context, clientID string) (*models.Agent, error) {
+	var a models.Agent
+	if err := s.getEntity(ctx, kindAgent, clientID, &a); err != nil {
+		return nil, err
+	}
+	a.ClientSecret = ""
+	return &a, nil
+}
+
+func (s *Store) ListAgents(ctx context.Context) ([]models.Agent, error) {
+	raws, err := s.listEntitiesRaw(ctx, kindAgent, "")
+	if err != nil {
+		return nil, err
+	}
+	out := make([]models.Agent, 0, len(raws))
+	for _, r := range raws {
+		var a models.Agent
+		if err := json.Unmarshal([]byte(r), &a); err != nil {
+			return nil, err
+		}
+		a.ClientSecret = ""
+		out = append(out, a)
+	}
+	return out, nil
+}
+
+func (s *Store) PutAgent(ctx context.Context, a *models.Agent) error {
+	cp := *a
+	cp.ClientSecret = ""
+	_, err := s.putVersionedUnconditional(ctx, registry.ConfigAgent, cp.ClientID, &cp)
+	return err
+}
+
+func (s *Store) DeleteAgent(ctx context.Context, clientID string) error {
+	return s.deleteVersionedUnconditional(ctx, registry.ConfigAgent, clientID)
+}
+
+// --- Deploy History ---------------------------------------------------------
+
+func (s *Store) AppendHistory(ctx context.Context, h *models.DeployHistory) error {
+	return s.appendEvent(ctx, evHistory, h.ID, h.InstanceID, "", h.Timestamp, h)
+}
+
+func (s *Store) ListHistory(ctx context.Context, instanceID string, limit int) ([]models.DeployHistory, error) {
+	raws, err := s.listEventsRaw(ctx, evHistory, instanceID, "", time.Time{}, limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]models.DeployHistory, 0, len(raws))
+	for _, r := range raws {
+		var h models.DeployHistory
+		if err := json.Unmarshal([]byte(r), &h); err != nil {
+			return nil, err
+		}
+		out = append(out, h)
+	}
+	return out, nil
+}
+
+// --- User Scopes ------------------------------------------------------------
+
+type sqlUserScopes struct {
+	Scopes   []string `json:"scopes"`
+	Revision int64    `json:"revision"`
+}
+
+func (s *Store) GetUserScopes(ctx context.Context, userID string) ([]string, error) {
+	var rec sqlUserScopes
+	err := s.getEntity(ctx, kindUserScopes, userID, &rec)
+	if err == registry.ErrNotFound {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return append([]string(nil), rec.Scopes...), nil
+}
+
+func (s *Store) SetUserScopes(ctx context.Context, userID string, scopes []string) error {
+	rec := sqlUserScopes{Scopes: append([]string(nil), scopes...)}
+	_, err := s.putVersionedUnconditional(ctx, registry.ConfigUserScopes, userID, &rec)
+	return err
+}
+
+// --- LLM Routes & Providers -------------------------------------------------
+
+func (s *Store) GetRouteConfig(ctx context.Context, modelID string) (*models.LLMRouteConfig, error) {
+	var rc models.LLMRouteConfig
+	if err := s.getEntity(ctx, kindRoute, modelID, &rc); err != nil {
+		return nil, err
+	}
+	return &rc, nil
+}
+
+func (s *Store) ListRouteConfigs(ctx context.Context) ([]models.LLMRouteConfig, error) {
+	raws, err := s.listEntitiesRaw(ctx, kindRoute, "")
+	if err != nil {
+		return nil, err
+	}
+	out := make([]models.LLMRouteConfig, 0, len(raws))
+	for _, r := range raws {
+		var rc models.LLMRouteConfig
+		if err := json.Unmarshal([]byte(r), &rc); err != nil {
+			return nil, err
+		}
+		out = append(out, rc)
+	}
+	return out, nil
+}
+
+func (s *Store) PutRouteConfig(ctx context.Context, rc *models.LLMRouteConfig) error {
+	cp := *rc
+	_, err := s.putVersionedUnconditional(ctx, registry.ConfigRoute, cp.ModelID, &cp)
+	return err
+}
+
+func (s *Store) DeleteRouteConfig(ctx context.Context, modelID string) error {
+	return s.deleteVersionedUnconditional(ctx, registry.ConfigRoute, modelID)
+}
+
+func (s *Store) GetProviderConfig(ctx context.Context, provider string) (*models.ProviderConfig, error) {
+	var pc models.ProviderConfig
+	if err := s.getEntity(ctx, kindProvider, provider, &pc); err != nil {
+		return nil, err
+	}
+	return &pc, nil
+}
+
+func (s *Store) ListProviderConfigs(ctx context.Context) ([]models.ProviderConfig, error) {
+	raws, err := s.listEntitiesRaw(ctx, kindProvider, "")
+	if err != nil {
+		return nil, err
+	}
+	out := make([]models.ProviderConfig, 0, len(raws))
+	for _, r := range raws {
+		var pc models.ProviderConfig
+		if err := json.Unmarshal([]byte(r), &pc); err != nil {
+			return nil, err
+		}
+		out = append(out, pc)
+	}
+	return out, nil
+}
+
+func (s *Store) PutProviderConfig(ctx context.Context, pc *models.ProviderConfig) error {
+	cp := *pc
+	_, err := s.putVersionedUnconditional(ctx, registry.ConfigProvider, cp.Provider, &cp)
+	return err
+}
+
+// --- Legacy Usage -----------------------------------------------------------
+
+func (s *Store) AppendUsage(ctx context.Context, record *models.UsageRecord) error {
+	return s.appendEvent(ctx, evLegacyUsage, record.ID, record.ModelID, record.AgentID, record.Timestamp, record)
+}
+
+func (s *Store) ListUsageRecords(ctx context.Context, modelID, agentID string, since time.Time, limit int) ([]models.UsageRecord, error) {
+	raws, err := s.listEventsRaw(ctx, evLegacyUsage, modelID, agentID, since, limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]models.UsageRecord, 0, len(raws))
+	for _, r := range raws {
+		var u models.UsageRecord
+		if err := json.Unmarshal([]byte(r), &u); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, nil
+}
+
+func (s *Store) GetUsageSummary(ctx context.Context, modelID, agentID, period string) (*models.UsageSummary, error) {
+	var since time.Time
+	now := time.Now().UTC()
+	switch period {
+	case "day":
+		since = now.Add(-24 * time.Hour)
+	case "week":
+		since = now.Add(-7 * 24 * time.Hour)
+	case "month":
+		since = now.Add(-30 * 24 * time.Hour)
+	}
+	recs, err := s.ListUsageRecords(ctx, modelID, agentID, since, 0)
+	if err != nil {
+		return nil, err
+	}
+	sum := &models.UsageSummary{ModelID: modelID, AgentID: agentID, Period: period}
+	var totalLatency int64
+	for _, r := range recs {
+		sum.InputTokens += int64(r.InputTokens)
+		sum.OutputTokens += int64(r.OutputTokens)
+		sum.TotalTokens += int64(r.TotalTokens)
+		sum.TotalCostUSD += r.CostUSD
+		sum.RequestCount++
+		if r.Cached {
+			sum.CacheHits++
+		}
+		totalLatency += int64(r.LatencyMs)
+	}
+	if sum.RequestCount > 0 {
+		sum.AvgLatencyMs = float64(totalLatency) / float64(sum.RequestCount)
+	}
+	return sum, nil
+}
+
+// --- Delegations ------------------------------------------------------------
+
+func (s *Store) AppendDelegation(ctx context.Context, d *models.Delegation) error {
+	return s.putEntity(ctx, kindDelegation, d.ID, d.CallerAgentID, d)
+}
+
+func (s *Store) GetDelegation(ctx context.Context, id string) (*models.Delegation, error) {
+	var d models.Delegation
+	if err := s.getEntity(ctx, kindDelegation, id, &d); err != nil {
+		return nil, err
+	}
+	return &d, nil
+}
+
+func (s *Store) UpdateDelegation(ctx context.Context, d *models.Delegation) error {
+	return s.putEntity(ctx, kindDelegation, d.ID, d.CallerAgentID, d)
+}
+
+func (s *Store) ListDelegations(ctx context.Context, agentID string, limit int) ([]models.Delegation, error) {
+	raws, err := s.listEntitiesRaw(ctx, kindDelegation, "")
+	if err != nil {
+		return nil, err
+	}
+	out := []models.Delegation{}
+	for _, r := range raws {
+		var d models.Delegation
+		if err := json.Unmarshal([]byte(r), &d); err != nil {
+			return nil, err
+		}
+		if agentID != "" && d.CallerAgentID != agentID && d.CalleeAgentID != agentID {
+			continue
+		}
+		out = append(out, d)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].StartedAt.After(out[j].StartedAt) })
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+func (s *Store) CountDelegations(ctx context.Context) (int64, error) {
+	var n int64
+	err := s.db.QueryRowContext(ctx, s.rebind(`SELECT COUNT(*) FROM legacy_entities WHERE kind = ?`), kindDelegation).Scan(&n)
+	return n, err
+}
+
+// --- Skills & Policy Denials ------------------------------------------------
+
+func (s *Store) AppendSkillInvocation(ctx context.Context, inv *models.SkillInvocation) error {
+	return s.appendEvent(ctx, evSkillInv, inv.ID, inv.AgentID, inv.SkillName, inv.StartedAt, inv)
+}
+
+func (s *Store) ListSkillInvocations(ctx context.Context, agentID, skillName string, limit int) ([]models.SkillInvocation, error) {
+	raws, err := s.listEventsRaw(ctx, evSkillInv, agentID, skillName, time.Time{}, limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]models.SkillInvocation, 0, len(raws))
+	for _, r := range raws {
+		var inv models.SkillInvocation
+		if err := json.Unmarshal([]byte(r), &inv); err != nil {
+			return nil, err
+		}
+		out = append(out, inv)
+	}
+	return out, nil
+}
+
+func (s *Store) AppendPolicyDenial(ctx context.Context, d *models.PolicyDenial) error {
+	return s.appendEvent(ctx, evPolicyDeny, d.ID, d.Plane, d.AgentID, d.Timestamp, d)
+}
+
+func (s *Store) ListPolicyDenials(ctx context.Context, limit int) ([]models.PolicyDenial, error) {
+	raws, err := s.listEventsRaw(ctx, evPolicyDeny, "", "", time.Time{}, limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]models.PolicyDenial, 0, len(raws))
+	for _, r := range raws {
+		var d models.PolicyDenial
+		if err := json.Unmarshal([]byte(r), &d); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, nil
+}
+
+func (s *Store) CountPolicyDenials(ctx context.Context) (int64, error) {
+	var n int64
+	err := s.db.QueryRowContext(ctx, s.rebind(`SELECT COUNT(*) FROM legacy_events WHERE kind = ?`), evPolicyDeny).Scan(&n)
+	return n, err
+}
+
+func (s *Store) CountPolicyDenialsSince(ctx context.Context, since time.Time) (int64, error) {
+	var n int64
+	err := s.db.QueryRowContext(ctx, s.rebind(`SELECT COUNT(*) FROM legacy_events WHERE kind = ? AND timestamp_ns >= ?`), evPolicyDeny, since.UTC().UnixNano()).Scan(&n)
+	return n, err
+}
+
+// --- IAM Role Bindings ------------------------------------------------------
+
+func (s *Store) GetRoleBinding(ctx context.Context, id string) (*models.RoleBinding, error) {
+	var rb models.RoleBinding
+	if err := s.getEntity(ctx, kindRoleBinding, id, &rb); err != nil {
+		return nil, err
+	}
+	return &rb, nil
+}
+
+func (s *Store) ListRoleBindings(ctx context.Context) ([]models.RoleBinding, error) {
+	raws, err := s.listEntitiesRaw(ctx, kindRoleBinding, "")
+	if err != nil {
+		return nil, err
+	}
+	out := make([]models.RoleBinding, 0, len(raws))
+	for _, r := range raws {
+		var rb models.RoleBinding
+		if err := json.Unmarshal([]byte(r), &rb); err != nil {
+			return nil, err
+		}
+		out = append(out, rb)
+	}
+	return out, nil
+}
+
+func (s *Store) ListRoleBindingsByGroup(ctx context.Context, group string) ([]models.RoleBinding, error) {
+	raws, err := s.listEntitiesRaw(ctx, kindRoleBinding, group)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]models.RoleBinding, 0, len(raws))
+	for _, r := range raws {
+		var rb models.RoleBinding
+		if err := json.Unmarshal([]byte(r), &rb); err != nil {
+			return nil, err
+		}
+		out = append(out, rb)
+	}
+	return out, nil
+}
+
+func (s *Store) PutRoleBinding(ctx context.Context, rb *models.RoleBinding) error {
+	cp := *rb
+	_, err := s.putVersionedUnconditional(ctx, registry.ConfigRoleBinding, cp.ID, &cp)
+	return err
+}
+
+func (s *Store) DeleteRoleBinding(ctx context.Context, id string) error {
+	return s.deleteVersionedUnconditional(ctx, registry.ConfigRoleBinding, id)
+}
+
+// --- Tape Execution Runs & Events -------------------------------------------
+
+func (s *Store) AppendExecutionEvent(ctx context.Context, ev *models.ExecutionEvent) (bool, error) {
+	raw, err := json.Marshal(ev)
+	if err != nil {
+		return false, err
+	}
+	inserted := false
+	err = s.withWriteTx(ctx, false, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(
+			ctx,
+			s.rebind(`INSERT INTO execution_events (run_id, seq, received_at_ns, payload_json) VALUES (?, ?, ?, ?) ON CONFLICT (run_id, seq) DO NOTHING`),
+			ev.RunID, ev.Seq, time.Now().UTC().UnixNano(), string(raw),
+		)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			inserted = true
+		}
+		return nil
+	})
+	return inserted, err
+}
+
+func (s *Store) QuarantineExecutionEvent(ctx context.Context, q *models.QuarantinedExecutionEvent) error {
+	id := fmt.Sprintf("%s_%d_%d", q.Event.RunID, q.Event.Seq, q.ReceivedAt.UTC().UnixNano())
+	return s.appendEvent(ctx, evQuarantine, id, q.Event.RunID, q.Reason, q.ReceivedAt, q)
+}
+
+func (s *Store) GetExecutionRun(ctx context.Context, runID string) (*models.ExecutionRun, error) {
+	var raw string
+	err := s.db.QueryRowContext(ctx, s.rebind(`SELECT payload_json FROM execution_runs WHERE run_id = ?`), runID).Scan(&raw)
+	if scanErrNotFound(err) {
+		return nil, registry.ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	var run models.ExecutionRun
+	if err := json.Unmarshal([]byte(raw), &run); err != nil {
+		return nil, err
+	}
+	return &run, nil
+}
+
+func (s *Store) UpsertExecutionRun(ctx context.Context, run *models.ExecutionRun) error {
+	raw, err := json.Marshal(run)
+	if err != nil {
+		return err
+	}
+	ts := run.StartedAt.UTC().UnixNano()
+	if ts == 0 {
+		ts = time.Now().UTC().UnixNano()
+	}
+	return s.withWriteTx(ctx, false, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(
+			ctx,
+			s.rebind(`INSERT INTO execution_runs (run_id, tenant_id, agent_id, updated_at_ns, payload_json) VALUES (?, ?, ?, ?, ?) ON CONFLICT (run_id) DO UPDATE SET tenant_id = excluded.tenant_id, agent_id = excluded.agent_id, updated_at_ns = excluded.updated_at_ns, payload_json = excluded.payload_json`),
+			run.RunID, run.TenantID, run.AgentID, ts, string(raw),
+		)
+		return err
+	})
+}
+
+func (s *Store) DeleteExecutionRun(ctx context.Context, runID string) error {
+	return s.withWriteTx(ctx, false, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM execution_runs WHERE run_id = ?`), runID)
+		return err
+	})
+}
+
+func (s *Store) ListExecutionRuns(ctx context.Context, tenantID, agentID string, limit int) ([]models.ExecutionRun, error) {
+	var where []string
+	var args []any
+	if tenantID != "" {
+		where = append(where, "tenant_id = ?")
+		args = append(args, tenantID)
+	}
+	if agentID != "" {
+		where = append(where, "agent_id = ?")
+		args = append(args, agentID)
+	}
+	q := `SELECT payload_json FROM execution_runs`
+	if len(where) > 0 {
+		q += ` WHERE ` + strings.Join(where, " AND ")
+	}
+	q += ` ORDER BY updated_at_ns DESC, run_id DESC`
+	if limit > 0 {
+		q += ` LIMIT ?`
+		args = append(args, limit)
+	}
+	rows, err := s.db.QueryContext(ctx, s.rebind(q), args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []models.ExecutionRun{}
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		var run models.ExecutionRun
+		if err := json.Unmarshal([]byte(raw), &run); err != nil {
+			return nil, err
+		}
+		out = append(out, run)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) ListExecutionEvents(ctx context.Context, runID string, fromSeq int64, limit int) ([]models.ExecutionEvent, error) {
+	q := `SELECT payload_json FROM execution_events WHERE run_id = ? AND seq >= ? ORDER BY seq ASC`
+	args := []any{runID, fromSeq}
+	if limit > 0 {
+		q += ` LIMIT ?`
+		args = append(args, limit)
+	}
+	rows, err := s.db.QueryContext(ctx, s.rebind(q), args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []models.ExecutionEvent{}
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		var ev models.ExecutionEvent
+		if err := json.Unmarshal([]byte(raw), &ev); err != nil {
+			return nil, err
+		}
+		out = append(out, ev)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) LastIngestAt(ctx context.Context) (time.Time, error) {
+	var ns sql.NullInt64
+	err := s.db.QueryRowContext(ctx, `SELECT MAX(received_at_ns) FROM execution_events`).Scan(&ns)
+	if err != nil || !ns.Valid || ns.Int64 == 0 {
+		return time.Time{}, err
+	}
+	return time.Unix(0, ns.Int64).UTC(), nil
+}
+
+func (s *Store) AppendOperatorAudit(ctx context.Context, a *models.OperatorAudit) error {
+	return s.appendEvent(ctx, evOpAudit, a.ID, a.RunID, a.Action, a.At, a)
+}
+
+func (s *Store) ListOperatorAudit(ctx context.Context, runID string, limit int) ([]models.OperatorAudit, error) {
+	raws, err := s.listEventsRaw(ctx, evOpAudit, runID, "", time.Time{}, limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]models.OperatorAudit, 0, len(raws))
+	for _, r := range raws {
+		var a models.OperatorAudit
+		if err := json.Unmarshal([]byte(r), &a); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, nil
+}
+
+// --- VersionedConfigurationStore & ReadIdentityAccess -----------------------
+
+func configKindToEntityKind(kind string) (string, error) {
+	switch kind {
+	case registry.ConfigAgent:
+		return kindAgent, nil
+	case registry.ConfigRoute:
+		return kindRoute, nil
+	case registry.ConfigProvider:
+		return kindProvider, nil
+	case registry.ConfigRoleBinding:
+		return kindRoleBinding, nil
+	case registry.ConfigUserScopes:
+		return kindUserScopes, nil
+	default:
+		return "", fmt.Errorf("unknown configuration kind %q", kind)
+	}
+}
+
+func setRevisionOnPayload(kind string, raw json.RawMessage, rev int64) (string, string, error) {
+	switch kind {
+	case registry.ConfigAgent:
+		var v models.Agent
+		if err := json.Unmarshal(raw, &v); err != nil {
+			return "", "", err
+		}
+		v.Revision = rev
+		v.ClientSecret = ""
+		b, err := json.Marshal(v)
+		return string(b), "", err
+	case registry.ConfigRoute:
+		var v models.LLMRouteConfig
+		if err := json.Unmarshal(raw, &v); err != nil {
+			return "", "", err
+		}
+		v.Revision = rev
+		b, err := json.Marshal(v)
+		return string(b), "", err
+	case registry.ConfigProvider:
+		var v models.ProviderConfig
+		if err := json.Unmarshal(raw, &v); err != nil {
+			return "", "", err
+		}
+		v.Revision = rev
+		b, err := json.Marshal(v)
+		return string(b), "", err
+	case registry.ConfigRoleBinding:
+		var v models.RoleBinding
+		if err := json.Unmarshal(raw, &v); err != nil {
+			return "", "", err
+		}
+		v.Revision = rev
+		b, err := json.Marshal(v)
+		return string(b), v.Group, err
+	case registry.ConfigUserScopes:
+		var v sqlUserScopes
+		if err := json.Unmarshal(raw, &v); err != nil {
+			return "", "", err
+		}
+		v.Revision = rev
+		b, err := json.Marshal(v)
+		return string(b), "", err
+	default:
+		return "", "", fmt.Errorf("unknown configuration kind %q", kind)
+	}
+}
+
+func (s *Store) ConfigurationGeneration(ctx context.Context) (int64, error) {
+	var gen int64
+	err := s.db.QueryRowContext(ctx, `SELECT generation FROM configuration_head WHERE id = 1`).Scan(&gen)
+	return gen, err
+}
+
+func (s *Store) GetConfiguration(ctx context.Context, kind, id string) (registry.ConfigurationRecord, error) {
+	ek, err := configKindToEntityKind(kind)
+	if err != nil {
+		return registry.ConfigurationRecord{}, err
+	}
+	var payload string
+	err = s.db.QueryRowContext(ctx, s.rebind(`SELECT payload_json FROM legacy_entities WHERE kind = ? AND id = ?`), ek, id).Scan(&payload)
+	if scanErrNotFound(err) {
+		return registry.ConfigurationRecord{}, registry.ErrNotFound
+	}
+	if err != nil {
+		return registry.ConfigurationRecord{}, err
+	}
+	var rev int64
+	err = s.db.QueryRowContext(ctx, s.rebind(`SELECT revision FROM configuration_revisions WHERE config_key = ?`), kind+":"+id).Scan(&rev)
+	if scanErrNotFound(err) {
+		rev = 1
+	} else if err != nil {
+		return registry.ConfigurationRecord{}, err
+	}
+	return registry.ConfigurationRecord{
+		Kind:     kind,
+		ID:       id,
+		Revision: rev,
+		Spec:     json.RawMessage(payload),
+	}, nil
+}
+
+func (s *Store) PutConfiguration(ctx context.Context, rec registry.ConfigurationRecord, expectedRev, expectedGen int64) (registry.ConfigurationRecord, error) {
+	ek, err := configKindToEntityKind(rec.Kind)
+	if err != nil {
+		return registry.ConfigurationRecord{}, err
+	}
+	cfgKey := rec.Kind + ":" + rec.ID
+	var out registry.ConfigurationRecord
+	err = s.withWriteTx(ctx, true, func(tx *sql.Tx) error {
+		var curGen int64
+		if err := tx.QueryRowContext(ctx, `SELECT generation FROM configuration_head WHERE id = 1`).Scan(&curGen); err != nil {
+			return err
+		}
+		if expectedGen >= 0 && curGen != expectedGen {
+			return registry.ErrConfigurationConflict
+		}
+		var curRev int64
+		var deleted int
+		err := tx.QueryRowContext(ctx, s.rebind(`SELECT revision, deleted FROM configuration_revisions WHERE config_key = ?`), cfgKey).Scan(&curRev, &deleted)
+		exists := true
+		if scanErrNotFound(err) {
+			exists = false
+			curRev = 0
+			deleted = 0
+		} else if err != nil {
+			return err
+		}
+		if expectedRev >= 0 {
+			if (exists && deleted != 0 && expectedRev != 0) || ((!exists || deleted == 0) && curRev != expectedRev) {
+				return registry.ErrConfigurationConflict
+			}
+		}
+		nextRev := curRev + 1
+		payload, groupKey, err := setRevisionOnPayload(rec.Kind, rec.Spec, nextRev)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(
+			ctx,
+			s.rebind(`INSERT INTO legacy_entities (kind, id, group_key, payload_json, updated_at_ns) VALUES (?, ?, ?, ?, ?) ON CONFLICT (kind, id) DO UPDATE SET group_key = excluded.group_key, payload_json = excluded.payload_json, updated_at_ns = excluded.updated_at_ns`),
+			ek, rec.ID, groupKey, payload, time.Now().UTC().UnixNano(),
+		); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(
+			ctx,
+			s.rebind(`INSERT INTO configuration_revisions (config_key, revision, deleted) VALUES (?, ?, 0) ON CONFLICT (config_key) DO UPDATE SET revision = excluded.revision, deleted = 0`),
+			cfgKey, nextRev,
+		); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE configuration_head SET generation = generation + 1 WHERE id = 1`); err != nil {
+			return err
+		}
+		out = registry.ConfigurationRecord{
+			Kind:     rec.Kind,
+			ID:       rec.ID,
+			Revision: nextRev,
+			Spec:     json.RawMessage(payload),
+		}
+		return nil
+	})
+	return out, err
+}
+
+func (s *Store) DeleteConfiguration(ctx context.Context, kind, id string, expectedRev, expectedGen int64) error {
+	ek, err := configKindToEntityKind(kind)
+	if err != nil {
+		return err
+	}
+	cfgKey := kind + ":" + id
+	return s.withWriteTx(ctx, true, func(tx *sql.Tx) error {
+		var curGen int64
+		if err := tx.QueryRowContext(ctx, `SELECT generation FROM configuration_head WHERE id = 1`).Scan(&curGen); err != nil {
+			return err
+		}
+		if expectedGen >= 0 && curGen != expectedGen {
+			return registry.ErrConfigurationConflict
+		}
+		var curRev int64
+		var deleted int
+		err := tx.QueryRowContext(ctx, s.rebind(`SELECT revision, deleted FROM configuration_revisions WHERE config_key = ?`), cfgKey).Scan(&curRev, &deleted)
+		if scanErrNotFound(err) || deleted != 0 {
+			if err != nil && !scanErrNotFound(err) {
+				return err
+			}
+			return registry.ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if expectedRev >= 0 && curRev != expectedRev {
+			return registry.ErrConfigurationConflict
+		}
+		if _, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM legacy_entities WHERE kind = ? AND id = ?`), ek, id); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE configuration_revisions SET deleted = 1 WHERE config_key = ?`), cfgKey); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE configuration_head SET generation = generation + 1 WHERE id = 1`)
+		return err
+	})
+}
+
+func (s *Store) ModifyUserScopes(ctx context.Context, userID string, fn func([]string) ([]string, error)) error {
+	cfgKey := registry.ConfigUserScopes + ":" + userID
+	return s.withWriteTx(ctx, true, func(tx *sql.Tx) error {
+		var curScopes []string
+		var raw string
+		err := tx.QueryRowContext(ctx, s.rebind(`SELECT payload_json FROM legacy_entities WHERE kind = ? AND id = ?`), kindUserScopes, userID).Scan(&raw)
+		if err == nil {
+			var parsed sqlUserScopes
+			if uerr := json.Unmarshal([]byte(raw), &parsed); uerr != nil {
+				return uerr
+			}
+			curScopes = parsed.Scopes
+		} else if !scanErrNotFound(err) {
+			return err
+		}
+		nextScopes, err := fn(append([]string(nil), curScopes...))
+		if err != nil {
+			return err
+		}
+		var curRev int64
+		_ = tx.QueryRowContext(ctx, s.rebind(`SELECT revision FROM configuration_revisions WHERE config_key = ?`), cfgKey).Scan(&curRev)
+		nextRev := curRev + 1
+		b, err := json.Marshal(sqlUserScopes{Scopes: append([]string(nil), nextScopes...), Revision: nextRev})
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(
+			ctx,
+			s.rebind(`INSERT INTO legacy_entities (kind, id, group_key, payload_json, updated_at_ns) VALUES (?, ?, '', ?, ?) ON CONFLICT (kind, id) DO UPDATE SET payload_json = excluded.payload_json, updated_at_ns = excluded.updated_at_ns`),
+			kindUserScopes, userID, string(b), time.Now().UTC().UnixNano(),
+		); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(
+			ctx,
+			s.rebind(`INSERT INTO configuration_revisions (config_key, revision, deleted) VALUES (?, ?, 0) ON CONFLICT (config_key) DO UPDATE SET revision = excluded.revision, deleted = 0`),
+			cfgKey, nextRev,
+		); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE configuration_head SET generation = generation + 1 WHERE id = 1`)
+		return err
+	})
+}
+
+// ReadIdentityAccess returns role bindings, manual grants, and configuration
+// generation from one consistent SQL snapshot.
+func (s *Store) ReadIdentityAccess(ctx context.Context, principal string) ([]models.RoleBinding, []string, int64, error) {
+	if s.dialect == DialectSQLite {
+		s.sqliteMu.Lock()
+		defer s.sqliteMu.Unlock()
+	}
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var gen int64
+	if err := tx.QueryRowContext(ctx, `SELECT generation FROM configuration_head WHERE id = 1`).Scan(&gen); err != nil {
+		return nil, nil, 0, err
+	}
+	var manual []string
+	var rawScopes string
+	err = tx.QueryRowContext(ctx, s.rebind(`SELECT payload_json FROM legacy_entities WHERE kind = ? AND id = ?`), kindUserScopes, principal).Scan(&rawScopes)
+	if err == nil {
+		var parsed sqlUserScopes
+		if uerr := json.Unmarshal([]byte(rawScopes), &parsed); uerr != nil {
+			return nil, nil, 0, uerr
+		}
+		manual = parsed.Scopes
+	} else if !scanErrNotFound(err) {
+		return nil, nil, 0, err
+	}
+	rows, err := tx.QueryContext(ctx, s.rebind(`SELECT payload_json FROM legacy_entities WHERE kind = ? ORDER BY id ASC`), kindRoleBinding)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	defer rows.Close()
+	bindings := []models.RoleBinding{}
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return nil, nil, 0, err
+		}
+		var rb models.RoleBinding
+		if err := json.Unmarshal([]byte(raw), &rb); err != nil {
+			return nil, nil, 0, err
+		}
+		bindings = append(bindings, rb)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, 0, err
+	}
+	return bindings, manual, gen, nil
+}
+
+func (s *Store) putVersionedUnconditional(ctx context.Context, kind, id string, v any) (registry.ConfigurationRecord, error) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return registry.ConfigurationRecord{}, err
+	}
+	return s.PutConfiguration(ctx, registry.ConfigurationRecord{Kind: kind, ID: id, Spec: raw}, -1, -1)
+}
+
+func (s *Store) deleteVersionedUnconditional(ctx context.Context, kind, id string) error {
+	return s.DeleteConfiguration(ctx, kind, id, -1, -1)
+}

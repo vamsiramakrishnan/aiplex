@@ -59,6 +59,9 @@ var routeRules = func() []api.RouteRule {
 		// Self-service reads and static product metadata.
 		tenantRule(get, "/api/v1/iam/whoami", api.RouteAuthenticated),
 		tenantRule(get, "/api/v1/iam/roles", api.RouteAuthenticated),
+		tenantRule(get, "/api/v1/tenant", api.RouteAuthenticated),
+		tenantRule(get, "/api/v1/alerts/event-types", api.RouteAuthenticated),
+		tenantRule(get, "/api/v1/integrations/mdm/catalog", api.RouteAuthenticated),
 		tenantRule(get, "/api/v1/modules", api.RouteAuthenticated),
 		tenantRule(get, "/api/v1/agents/identity-presets", api.RouteAuthenticated),
 		tenantRule(get, "/api/v1/identity/user-provider-presets", api.RouteAuthenticated),
@@ -119,10 +122,17 @@ var routeRules = func() []api.RouteRule {
 		tenantRule(post, "/api/v1/mcp/connections/{id}/authorization/complete", api.RouteAuthenticated),
 		tenantRule(post, "/api/v1/iam/native/bindings/{id}/read", api.RouteAuthenticated),
 
-		// Tenant-wide administrative reads.
+		// Tenant-wide administrative reads and writes.
 		tenantRule(get, "/api/v1/llm/batches", api.RouteAdmin),
 		tenantRule(get, "/api/v1/llm/surfaces/{id}/capacity", api.RouteAdmin),
 		tenantPrefix(writes, "/api/v1/iam/native/", api.RouteAdmin),
+		tenantRule(get, "/api/v1/audit/export", api.RouteAdmin),
+		tenantRule(get, "/api/v1/audit", api.RouteOperator),
+		tenantPrefix(writes, "/api/v1/alerts/", api.RouteAdmin),
+		tenantPrefix(nil, "/api/v1/alerts/", api.RouteOperator),
+		tenantPrefix(nil, "/api/v1/integrations/", api.RouteOperator),
+		tenantRule(post, "/api/v1/identity/discover", api.RouteOperator),
+		tenantRule(get, "/api/v1/platform/posture", api.RouteOperator),
 
 		// Tenant-partitioned configuration: admin or deployer (the default
 		// access), plus each handler's own action grants.
@@ -145,6 +155,7 @@ var routeRules = func() []api.RouteRule {
 		tenantPrefix(nil, "/api/v1/iam/native/", api.RouteOperator),
 
 		// Deployment-wide administration (refused to other tenants).
+		{Pattern: "/api/v1/tenants", Prefix: true, Access: api.RouteAdmin},
 		globalRule(nil, "/api/v1/iam/role-bindings", api.RouteAdmin),
 		globalRule(nil, "/api/v1/iam/role-bindings/{id}", api.RouteAdmin),
 		globalRule(post, "/api/v1/iam/validate-principal", api.RouteAdmin),

@@ -1,0 +1,27 @@
+# Prometheus Operator ServiceMonitor for aiplex-api /metrics.
+# Requires a Kubernetes Secret containing AIPLEX_METRICS_TOKEN (never inline).
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: aiplex-api
+  namespace: aiplex-system
+  labels:
+    app.kubernetes.io/name: aiplex-api
+    app.kubernetes.io/part-of: aiplex
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: aiplex-api
+  namespaceSelector:
+    matchNames:
+      - aiplex-system
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 15s
+      scrapeTimeout: 10s
+      authorization:
+        type: Bearer
+        credentials:
+          name: aiplex-metrics-token
+          key: token

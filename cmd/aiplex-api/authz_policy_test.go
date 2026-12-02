@@ -45,6 +45,7 @@ var intendedRoutePolicy = map[string]string{
 	"POST /internal/tape/events":                  "internal/t",
 	"POST /internal/policy-denials":               "internal/t",
 	"POST /internal/projections/rebuild/{run_id}": "internal/t",
+	"POST /internal/envoy/authorize":              "internal/t",
 	"GET /metrics":                                "internal/t",
 
 	// Hydra consent and admin user scopes.
@@ -124,12 +125,35 @@ var intendedRoutePolicy = map[string]string{
 	// Self-service and static metadata.
 	"GET /api/v1/iam/whoami":                     "auth/t",
 	"GET /api/v1/iam/roles":                      "auth/t",
+	"GET /api/v1/tenant":                         "auth/t",
+	"GET /api/v1/alerts/event-types":             "auth/t",
+	"GET /api/v1/integrations/mdm/catalog":       "auth/t",
 	"GET /api/v1/modules":                        "auth/t",
 	"GET /api/v1/agents/identity-presets":        "auth/t",
 	"GET /api/v1/identity/user-provider-presets": "auth/t",
 	"GET /api/v1/mcp/auth-types":                 "auth/t",
 	"GET /api/v1/llm/operations":                 "auth/t",
 	"GET /api/v1/clients/profiles":               "auth/t",
+
+	// Multi-tenant directory (deployment-wide admin).
+	"GET /api/v1/tenants":              "admin/g",
+	"GET /api/v1/tenants/{id}":         "admin/g",
+	"PUT /api/v1/tenants/{id}":         "admin/g",
+	"DELETE /api/v1/tenants/{id}":      "admin/g",
+	"GET /api/v1/tenants/{id}/summary": "admin/g",
+
+	// Control-plane audit log, alerts, integrations, and platform posture.
+	"GET /api/v1/audit":                        "op/t",
+	"GET /api/v1/audit/export":                 "admin/t",
+	"GET /api/v1/alerts/webhooks":              "op/t",
+	"GET /api/v1/alerts/webhooks/{id}":         "op/t",
+	"PUT /api/v1/alerts/webhooks/{id}":         "admin/t",
+	"DELETE /api/v1/alerts/webhooks/{id}":      "admin/t",
+	"POST /api/v1/alerts/webhooks/{id}/test":   "admin/t",
+	"POST /api/v1/integrations/mdm/render":     "op/t",
+	"POST /api/v1/integrations/envoylite/render": "op/t",
+	"POST /api/v1/identity/discover":           "op/t",
+	"GET /api/v1/platform/posture":             "op/t",
 
 	// Access points: operators read the resource, others a filtered view.
 	"GET /api/v1/access-points":                   "auth/t",
@@ -164,6 +188,8 @@ var intendedRoutePolicy = map[string]string{
 	"GET /api/v1/usage/prices/{id}":            "op/t",
 	"PUT /api/v1/usage/prices/{id}":            "admin/t",
 	"DELETE /api/v1/usage/prices/{id}":         "admin/t",
+	"GET /api/v1/usage/price-catalog":          "op/t",
+	"POST /api/v1/usage/price-catalog/import":  "admin/t",
 
 	// Request-hook policies: operator only (they describe detection rules).
 	"GET /api/v1/hooks/policies":            "op/t",

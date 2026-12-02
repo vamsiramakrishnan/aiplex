@@ -54,6 +54,20 @@ type WIFIdentity struct {
 	// headers can never populate or override these keys, even when omitted from
 	// the token.
 	ReservedTagKeys []string `json:"-"`
+	// AccessLevels carries verified BeyondCorp / Context-Aware Access levels
+	// from Google Cloud IAP (google.access_levels).
+	AccessLevels []string `json:"access_levels,omitempty"`
+}
+
+// PlatformPosture summarizes deployment-level storage, observability, and
+// edge-identity capabilities returned by /api/v1/iam/whoami for the Console.
+type PlatformPosture struct {
+	StorageBackend      string `json:"storage_backend"`
+	IAPEnabled          bool   `json:"iap_enabled"`
+	OTelTracesExported  bool   `json:"otel_traces_exported"`
+	OTelMetricsExported bool   `json:"otel_metrics_exported"`
+	OTelLogsExported    bool   `json:"otel_logs_exported"`
+	DevelopmentMode     bool   `json:"development_mode"`
 }
 
 // IdentityEvidence preserves the signed lifetime and group-view facts needed by
@@ -89,13 +103,18 @@ type IdentityEvidence struct {
 // ResolvedAccess is the result of resolving a WIF identity against role bindings.
 // It contains the effective AIPlex roles and merged Dimension B scopes.
 type ResolvedAccess struct {
-	ConfigurationRevision int64       `json:"configuration_revision,omitempty"`
-	Identity              WIFIdentity `json:"identity"`
-	Roles                 []IAMRole   `json:"roles"`
-	Scopes                []string    `json:"scopes"` // effective union, evaluated for this request
-	GroupScopes           []string    `json:"group_scopes,omitempty"`
-	ManualScopes          []string    `json:"manual_scopes,omitempty"`
-	MatchedBindings       []string    `json:"matched_bindings,omitempty"`
+	ConfigurationRevision int64            `json:"configuration_revision,omitempty"`
+	Identity              WIFIdentity      `json:"identity"`
+	Roles                 []IAMRole        `json:"roles"`
+	Scopes                []string         `json:"scopes"` // effective union, evaluated for this request
+	GroupScopes           []string         `json:"group_scopes,omitempty"`
+	ManualScopes          []string         `json:"manual_scopes,omitempty"`
+	MatchedBindings       []string         `json:"matched_bindings,omitempty"`
+	TenantID              string           `json:"tenant_id,omitempty"`
+	HomeTenant            string           `json:"home_tenant,omitempty"`
+	DeploymentScoped      bool             `json:"deployment_scoped"`
+	TenancyMode           string           `json:"tenancy_mode,omitempty"`
+	Platform              *PlatformPosture `json:"platform,omitempty"`
 }
 
 // DefaultRoleScopes defines the built-in scope patterns per role.

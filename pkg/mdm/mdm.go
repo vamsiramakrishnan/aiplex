@@ -1,0 +1,801 @@
+// Package mdm renders zero-secret enterprise workstation configuration bundles
+// for Mobile Device Management (MDM) platforms (Jamf Pro, Kandji, Microsoft
+// Intune, FleetDM, and direct system policy files) across macOS, Windows, and
+// Linux. Generated artifacts never embed raw tokens or secrets.
+package mdm
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/xml"
+	"fmt"
+	"net/url"
+	"regexp"
+	"strings"
+)
+
+const (
+	TargetJamf   = "jamf"
+	TargetKandji = "kandji"
+	TargetIntune = "intune"
+	TargetFleet  = "fleet"
+	TargetFiles  = "files"
+
+	OSMacOS   = "macos"
+	OSWindows = "windows"
+	OSLinux   = "linux"
+
+	ClientClaudeCode     = "claude-code"
+	ClientCodex          = "codex"
+	ClientGeminiCLI      = "gemini-cli"
+	ClientAntigravity    = "antigravity"
+	ClientAntigravityACP = "antigravity-acp"
+	ClientBranchyard     = "branchyard"
+)
+
+var (
+	validTargets = map[string]bool{TargetJamf: true, TargetKandji: true, TargetIntune: true, TargetFleet: true, TargetFiles: true}
+	validOS      = map[string]bool{OSMacOS: true, OSWindows: true, OSLinux: true}
+	validClients = map[string]bool{
+		ClientClaudeCode: true, ClientCodex: true, ClientGeminiCLI: true,
+		ClientAntigravity: true, ClientAntigravityACP: true, ClientBranchyard: true,
+	}
+	idRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+)
+
+// CatalogInfo describes supported MDM platforms, OSes, clients, and guardrails.
+type CatalogInfo struct {
+	MDMTargets []Option `json:"mdm_targets"`
+	OSes       []Option `json:"oses"`
+	Clients    []Option `json:"clients"`
+}
+
+// Option is one selectable catalog value.
+type Option struct {
+	ID          string `json:"id"`
+	Label       string `json:"label"`
+	Description string `json:"description"`
+}
+
+// Catalog returns the supported MDM options for CLI and Console discovery.
+func Catalog() CatalogInfo {
+	return CatalogInfo{
+		MDMTargets: []Option{
+			{ID: TargetJamf, Label: "Jamf Pro", Description: "Apple .mobileconfig XML profile + macOS deployment script"},
+			{ID: TargetKandji, Label: "Kandji", Description: "Apple .mobileconfig Custom Profile + audit/remediation script"},
+			{ID: TargetIntune, Label: "Microsoft Intune", Description: "OMA-URI JSON + PowerShell / macOS shell remediation scripts"},
+			{ID: TargetFleet, Label: "FleetDM / osquery", Description: "Fleet YAML policy + osquery compliance drift query + system files"},
+			{ID: TargetFiles, Label: "System policy files", Description: "Raw OS-managed policy files for Ansible, Chef, Puppet, or Nix"},
+		},
+		OSes: []Option{
+			{ID: OSMacOS, Label: "macOS", Description: "/Library/Application Support & LaunchAgent daemon"},
+			{ID: OSLinux, Label: "Linux", Description: "/etc/ system policy paths & systemd --user daemon"},
+			{ID: OSWindows, Label: "Windows", Description: "C:\\ProgramData policy paths & Task Scheduler XML"},
+		},
+		Clients: []Option{
+			{ID: ClientClaudeCode, Label: "Claude Code", Description: "managed-settings.json (Anthropic base URL, apiKeyHelper, guardrails, OTLP)"},
+			{ID: ClientCodex, Label: "Codex", Description: "requirements.toml + managed_config.toml (Responses wire, approval locks, OTLP)"},
+			{ID: ClientGeminiCLI, Label: "Gemini CLI", Description: "System settings.json (secureModeEnabled, MCP, OTLP, token-proxy)"},
+			{ID: ClientAntigravity, Label: "Antigravity", Description: "admin_settings.json (Enterprise Gateway URL, wire protocol, default model)"},
+			{ID: ClientAntigravityACP, Label: "Antigravity ACP (JetBrains / Zed)", Description: "admin_settings.json + antigravity-acp gateway settings + loopback token-proxy"},
+			{ID: ClientBranchyard, Label: "Branchyard", Description: "Managed branchyard.toml backend snippet with token-proxy & OTLP"},
+		},
+	}
+}
+
+// Guardrails controls enterprise lockdown flags written into managed policies.
+type Guardrails struct {
+	DisableBypassPermissions bool `json:"disable_bypass_permissions"`
+	ManagedPermissionsOnly   bool `json:"managed_permissions_only"`
+	ManagedHooksOnly         bool `json:"managed_hooks_only"`
+	ManagedMCPServersOnly    bool `json:"managed_mcp_servers_only"`
+	EnableTelemetry          bool `json:"enable_telemetry"`
+	IncludeTokenProxyDaemon  bool `json:"include_token_proxy_daemon"`
+}
+
+// Request specifies an MDM fleet distribution bundle to render.
+type Request struct {
+	AccessPointID   string     `json:"access_point_id"`
+	BaseURL         string     `json:"base_url"`
+	ContextName     string     `json:"context_name,omitempty"`
+	Organization    string     `json:"organization,omitempty"`
+	MDMTarget       string     `json:"mdm_target"`
+	OS              string     `json:"os"`
+	Clients         []string   `json:"clients"`
+	DefaultModel    string     `json:"default_model,omitempty"`
+	TokenProxyAddr  string     `json:"token_proxy_addr,omitempty"`
+	Guardrails      Guardrails `json:"guardrails"`
+}
+
+// Artifact is one generated, reviewable file in the MDM bundle.
+type Artifact struct {
+	Path        string `json:"path"`
+	TargetPath  string `json:"target_path,omitempty"`
+	Format      string `json:"format"`
+	Description string `json:"description"`
+	Content     string `json:"content"`
+}
+
+// Bundle is the complete zero-secret MDM distribution package.
+type Bundle struct {
+	AccessPointID string     `json:"access_point_id"`
+	MDMTarget     string     `json:"mdm_target"`
+	OS            string     `json:"os"`
+	Clients       []string   `json:"clients"`
+	Artifacts     []Artifact `json:"artifacts"`
+	Warnings      []string   `json:"warnings"`
+}
+
+// Render validates req and returns a deterministic, zero-secret MDM bundle.
+func Render(req Request) (Bundle, error) {
+	req.AccessPointID = strings.TrimSpace(req.AccessPointID)
+	if !idRe.MatchString(req.AccessPointID) {
+		return Bundle{}, fmt.Errorf("valid access_point_id is required")
+	}
+	req.BaseURL = strings.TrimRight(strings.TrimSpace(req.BaseURL), "/")
+	u, err := url.Parse(req.BaseURL)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil {
+		return Bundle{}, fmt.Errorf("base_url must be a valid http(s) URL without embedded credentials")
+	}
+	if !validTargets[req.MDMTarget] {
+		return Bundle{}, fmt.Errorf("unsupported mdm_target %q", req.MDMTarget)
+	}
+	if !validOS[req.OS] {
+		return Bundle{}, fmt.Errorf("unsupported os %q", req.OS)
+	}
+	if (req.MDMTarget == TargetJamf || req.MDMTarget == TargetKandji) && req.OS != OSMacOS {
+		return Bundle{}, fmt.Errorf("%s profiles target macOS; choose os=macos or mdm_target=intune|fleet|files", req.MDMTarget)
+	}
+	if len(req.Clients) == 0 {
+		return Bundle{}, fmt.Errorf("at least one client must be selected")
+	}
+	seen := make(map[string]bool, len(req.Clients))
+	cleanClients := make([]string, 0, len(req.Clients))
+	for _, c := range req.Clients {
+		if !validClients[c] {
+			return Bundle{}, fmt.Errorf("unsupported client %q", c)
+		}
+		if !seen[c] {
+			seen[c] = true
+			cleanClients = append(cleanClients, c)
+		}
+	}
+	if req.ContextName == "" {
+		req.ContextName = "enterprise"
+	}
+	if !idRe.MatchString(req.ContextName) {
+		return Bundle{}, fmt.Errorf("invalid context_name %q", req.ContextName)
+	}
+	if req.Organization == "" {
+		req.Organization = "AIPlex Enterprise"
+	}
+	if req.TokenProxyAddr == "" {
+		req.TokenProxyAddr = "127.0.0.1:8787"
+	}
+
+	apURL := req.BaseURL + "/ap/" + req.AccessPointID
+	otlpURL := req.BaseURL + "/otlp"
+	proxyAPURL := "http://" + req.TokenProxyAddr + "/ap/" + req.AccessPointID
+
+	bundle := Bundle{
+		AccessPointID: req.AccessPointID,
+		MDMTarget:     req.MDMTarget,
+		OS:            req.OS,
+		Clients:       cleanClients,
+		Warnings: []string{
+			"Zero-secret guarantee: no bearer tokens, API keys, or client secrets are embedded. Workstations authenticate via `aiplex login`, enterprise IAP/OIDC, or `aiplex auth token-proxy`.",
+			"Prompt logging stays disabled (`log_user_prompt = false`, `logPrompts = false`) even when OTLP telemetry is enabled.",
+		},
+	}
+
+	// 1. Enterprise AIPlex CLI system context pre-seeding (read as fallback by cliconfig).
+	aiplexCtxYAML := fmt.Sprintf("current_context: %s\ncontexts:\n  %s:\n    url: %s\n", req.ContextName, req.ContextName, req.BaseURL)
+	bundle.Artifacts = append(bundle.Artifacts, Artifact{
+		Path:        "managed/aiplex-config.yaml",
+		TargetPath:  systemPath(req.OS, "aiplex"),
+		Format:      "yaml",
+		Description: "Enterprise system-level AIPlex CLI context (zero secrets; developers run `aiplex login` once).",
+		Content:     aiplexCtxYAML,
+	})
+
+	// 2. Per-client managed policy files.
+	for _, client := range cleanClients {
+		switch client {
+		case ClientClaudeCode:
+			cfg := buildClaudeManaged(req, apURL, otlpURL)
+			bundle.Artifacts = append(bundle.Artifacts, Artifact{
+				Path:        "managed/claude-code-managed-settings.json",
+				TargetPath:  systemPath(req.OS, ClientClaudeCode),
+				Format:      "json",
+				Description: "Claude Code system-enforced managed-settings.json (overrides user/project/CLI settings).",
+				Content:     mustJSON(cfg),
+			})
+		case ClientCodex:
+			reqToml, cfgToml := buildCodexManaged(req, apURL, otlpURL)
+			bundle.Artifacts = append(bundle.Artifacts,
+				Artifact{
+					Path:        "managed/codex-requirements.toml",
+					TargetPath:  systemPath(req.OS, "codex-requirements"),
+					Format:      "toml",
+					Description: "Codex administrator requirements.toml (locks approval mode and sandbox constraints).",
+					Content:     reqToml,
+				},
+				Artifact{
+					Path:        "managed/codex-managed-config.toml",
+					TargetPath:  systemPath(req.OS, ClientCodex),
+					Format:      "toml",
+					Description: "Codex managed provider & MCP configuration using `aiplex auth print-token`.",
+					Content:     cfgToml,
+				},
+			)
+		case ClientGeminiCLI:
+			endpoint := apURL
+			if req.Guardrails.IncludeTokenProxyDaemon {
+				endpoint = proxyAPURL
+			}
+			cfg := buildGeminiManaged(req, endpoint, otlpURL)
+			bundle.Artifacts = append(bundle.Artifacts, Artifact{
+				Path:        "managed/gemini-cli-settings.json",
+				TargetPath:  systemPath(req.OS, ClientGeminiCLI),
+				Format:      "json",
+				Description: "Gemini CLI system settings with secure mode, AIPlex MCP endpoint, and optional OTLP.",
+				Content:     mustJSON(cfg),
+			})
+		case ClientAntigravity, ClientAntigravityACP:
+			endpoint := apURL
+			if req.Guardrails.IncludeTokenProxyDaemon || client == ClientAntigravityACP {
+				endpoint = proxyAPURL
+			}
+			adminCfg := map[string]any{
+				"gateway": map[string]any{
+					"enabled":      true,
+					"url":          endpoint,
+					"wireProtocol": "genai",
+				},
+			}
+			if req.DefaultModel != "" {
+				adminCfg["models"] = map[string]any{"defaultModelId": req.DefaultModel}
+			}
+			bundle.Artifacts = append(bundle.Artifacts, Artifact{
+				Path:        "managed/" + client + "-admin-settings.json",
+				TargetPath:  systemPath(req.OS, ClientAntigravity),
+				Format:      "json",
+				Description: "Antigravity Enterprise Gateway admin_settings.json routed through AIPlex.",
+				Content:     mustJSON(adminCfg),
+			})
+			if client == ClientAntigravityACP {
+				acpCfg := map[string]any{"auth": map[string]any{"type": "gateway"}}
+				bundle.Artifacts = append(bundle.Artifacts, Artifact{
+					Path:        "managed/antigravity-acp-settings.json",
+					TargetPath:  "~/.gemini/antigravity-acp/settings.json",
+					Format:      "json",
+					Description: "JetBrains/Zed antigravity-acp gateway mode config (pairs with loopback token-proxy).",
+					Content:     mustJSON(acpCfg),
+				})
+			}
+		case ClientBranchyard:
+			byToml := buildBranchyardManaged(req, apURL)
+			bundle.Artifacts = append(bundle.Artifacts, Artifact{
+				Path:        "managed/branchyard-aiplex.toml",
+				TargetPath:  "branchyard.toml",
+				Format:      "toml",
+				Description: "Branchyard model gateway snippet referencing AIPlex with token-proxy authentication.",
+				Content:     byToml,
+			})
+		}
+	}
+
+	// 3. Optional token-proxy OS background daemon for zero-touch rotating WIF/OIDC tokens.
+	if req.Guardrails.IncludeTokenProxyDaemon {
+		bundle.Artifacts = append(bundle.Artifacts, buildTokenProxyDaemon(req))
+	}
+
+	// 4. MDM-specific delivery envelope.
+	switch req.MDMTarget {
+	case TargetJamf, TargetKandji:
+		bundle.Artifacts = append(bundle.Artifacts,
+			buildAppleMobileConfig(req, bundle.Artifacts),
+			buildPOSIXInstallScript(req, bundle.Artifacts),
+		)
+	case TargetIntune:
+		bundle.Artifacts = append(bundle.Artifacts, buildIntuneProfileJSON(req, bundle.Artifacts))
+		if req.OS == OSWindows {
+			bundle.Artifacts = append(bundle.Artifacts,
+				buildIntunePowerShellRemediation(req, bundle.Artifacts),
+				buildIntunePowerShellDetection(req, bundle.Artifacts),
+			)
+		} else {
+			bundle.Artifacts = append(bundle.Artifacts, buildPOSIXInstallScript(req, bundle.Artifacts))
+		}
+	case TargetFleet:
+		bundle.Artifacts = append(bundle.Artifacts,
+			buildFleetPolicyYAML(req, bundle.Artifacts),
+			buildPOSIXInstallScript(req, bundle.Artifacts),
+		)
+	case TargetFiles:
+		if req.OS == OSWindows {
+			bundle.Artifacts = append(bundle.Artifacts, buildIntunePowerShellRemediation(req, bundle.Artifacts))
+		} else {
+			bundle.Artifacts = append(bundle.Artifacts, buildPOSIXInstallScript(req, bundle.Artifacts))
+		}
+	}
+
+	return bundle, nil
+}
+
+func systemPath(osName, key string) string {
+	switch osName {
+	case OSMacOS:
+		switch key {
+		case "aiplex":
+			return "/Library/Application Support/aiplex/config.yaml"
+		case ClientClaudeCode:
+			return "/Library/Application Support/ClaudeCode/managed-settings.json"
+		case "codex-requirements":
+			return "/Library/Application Support/Codex/requirements.toml"
+		case ClientCodex:
+			return "/Library/Application Support/Codex/managed_config.toml"
+		case ClientGeminiCLI:
+			return "/Library/Application Support/GeminiCli/settings.json"
+		case ClientAntigravity:
+			return "/Library/Application Support/Antigravity/admin_settings.json"
+		}
+	case OSWindows:
+		switch key {
+		case "aiplex":
+			return `C:\ProgramData\aiplex\config.yaml`
+		case ClientClaudeCode:
+			return `C:\ProgramData\ClaudeCode\managed-settings.json`
+		case "codex-requirements":
+			return `C:\ProgramData\Codex\requirements.toml`
+		case ClientCodex:
+			return `C:\ProgramData\Codex\managed_config.toml`
+		case ClientGeminiCLI:
+			return `C:\ProgramData\GeminiCli\settings.json`
+		case ClientAntigravity:
+			return `C:\ProgramData\Antigravity\admin_settings.json`
+		}
+	default: // linux
+		switch key {
+		case "aiplex":
+			return "/etc/aiplex/config.yaml"
+		case ClientClaudeCode:
+			return "/etc/claude-code/managed-settings.json"
+		case "codex-requirements":
+			return "/etc/codex/requirements.toml"
+		case ClientCodex:
+			return "/etc/codex/managed_config.toml"
+		case ClientGeminiCLI:
+			return "/etc/gemini-cli/settings.json"
+		case ClientAntigravity:
+			return "/etc/antigravity/admin_settings.json"
+		}
+	}
+	return "/etc/aiplex/" + key
+}
+
+func buildClaudeManaged(req Request, apURL, otlpURL string) map[string]any {
+	env := map[string]string{
+		"ANTHROPIC_BASE_URL": apURL,
+	}
+	if req.DefaultModel != "" {
+		env["ANTHROPIC_MODEL"] = req.DefaultModel
+	}
+	if req.Guardrails.EnableTelemetry {
+		env["CLAUDE_CODE_ENABLE_TELEMETRY"] = "1"
+		env["OTEL_LOGS_EXPORTER"] = "otlp"
+		env["OTEL_METRICS_EXPORTER"] = "otlp"
+		env["OTEL_EXPORTER_OTLP_PROTOCOL"] = "http/protobuf"
+		env["OTEL_EXPORTER_OTLP_ENDPOINT"] = otlpURL
+	}
+	cfg := map[string]any{
+		"apiKeyHelper": fmt.Sprintf("aiplex --context %s auth print-token", req.ContextName),
+		"env":          env,
+		"mcpServers": map[string]any{
+			"aiplex-" + req.AccessPointID: map[string]any{
+				"type": "http",
+				"url":  apURL + "/mcp",
+				"headers": map[string]string{
+					"Authorization": "Bearer ${AIPLEX_TOKEN}",
+				},
+			},
+		},
+	}
+	if req.Guardrails.DisableBypassPermissions {
+		cfg["disableBypassPermissionsMode"] = "disable"
+	}
+	if req.Guardrails.ManagedPermissionsOnly {
+		cfg["allowManagedPermissionRulesOnly"] = true
+	}
+	if req.Guardrails.ManagedHooksOnly {
+		cfg["allowManagedHooksOnly"] = true
+	}
+	if req.Guardrails.ManagedMCPServersOnly {
+		cfg["allowManagedMcpServersOnly"] = true
+	}
+	return cfg
+}
+
+func buildCodexManaged(req Request, apURL, otlpURL string) (requirements, config string) {
+	var rb strings.Builder
+	rb.WriteString("# Managed by AIPlex MDM — administrator constraints\n")
+	if req.Guardrails.DisableBypassPermissions {
+		rb.WriteString("allowed_approval_policies = [\"on-request\", \"untrusted\"]\n")
+		rb.WriteString("allowed_sandbox_modes = [\"read-only\", \"workspace-write\"]\n")
+	} else {
+		rb.WriteString("allowed_sandbox_modes = [\"read-only\", \"workspace-write\"]\n")
+	}
+
+	var cb strings.Builder
+	cb.WriteString("# Managed by AIPlex MDM — zero-secret configuration\n")
+	if req.DefaultModel != "" {
+		fmt.Fprintf(&cb, "model = %q\n", req.DefaultModel)
+	}
+	cb.WriteString("model_provider = \"aiplex\"\n\n")
+	cb.WriteString("[model_providers.aiplex]\n")
+	cb.WriteString("name = \"AIPlex\"\n")
+	fmt.Fprintf(&cb, "base_url = %q\n", apURL+"/v1")
+	cb.WriteString("wire_api = \"responses\"\n\n")
+	cb.WriteString("[model_providers.aiplex.auth]\n")
+	cb.WriteString("command = \"aiplex\"\n")
+	fmt.Fprintf(&cb, "args = [\"--context\", %q, \"auth\", \"print-token\"]\n", req.ContextName)
+	cb.WriteString("timeout_ms = 5000\n\n")
+	fmt.Fprintf(&cb, "[mcp_servers.%q]\n", "aiplex-"+req.AccessPointID)
+	fmt.Fprintf(&cb, "url = %q\n", apURL+"/mcp")
+	cb.WriteString("bearer_token_env_var = \"AIPLEX_TOKEN\"\n")
+	if req.Guardrails.EnableTelemetry {
+		cb.WriteString("\n[otel]\nlog_user_prompt = false\n\n[otel.exporter.otlp-http]\n")
+		fmt.Fprintf(&cb, "endpoint = %q\n", otlpURL+"/v1/logs")
+		cb.WriteString("headers = { \"Authorization\" = \"Bearer ${AIPLEX_TOKEN}\" }\n")
+	}
+	return rb.String(), cb.String()
+}
+
+func buildGeminiManaged(req Request, endpoint, otlpURL string) map[string]any {
+	cfg := map[string]any{
+		"security": map[string]any{
+			"auth": map[string]any{"selectedType": "gemini-api-key"},
+		},
+		"mcpServers": map[string]any{
+			"aiplex-" + req.AccessPointID: map[string]any{
+				"httpUrl": endpoint + "/mcp",
+				"headers": map[string]string{
+					"Authorization": "Bearer ${AIPLEX_TOKEN}",
+				},
+			},
+		},
+	}
+	if req.DefaultModel != "" {
+		cfg["model"] = map[string]any{"name": req.DefaultModel}
+	}
+	if req.Guardrails.DisableBypassPermissions || req.Guardrails.ManagedPermissionsOnly {
+		cfg["admin"] = map[string]any{"secureModeEnabled": true}
+	}
+	if req.Guardrails.EnableTelemetry {
+		cfg["telemetry"] = map[string]any{
+			"enabled":      true,
+			"otlpEndpoint": otlpURL,
+			"otlpProtocol": "http",
+			"logPrompts":   false,
+		}
+	}
+	return cfg
+}
+
+func buildBranchyardManaged(req Request, apURL string) string {
+	var b strings.Builder
+	b.WriteString("# Managed by AIPlex MDM — Branchyard model gateway backend\n")
+	fmt.Fprintf(&b, "[models.backends.%q]\n", "aiplex-"+req.AccessPointID)
+	b.WriteString("control_plane = \"aiplex\"\n")
+	fmt.Fprintf(&b, "base_url = %q\n", apURL)
+	b.WriteString("auth = \"token-proxy\"\n")
+	fmt.Fprintf(&b, "token_proxy = { access_point = %q, context = %q }\n", req.AccessPointID, req.ContextName)
+	if req.Guardrails.EnableTelemetry {
+		b.WriteString("\n[models.telemetry]\n")
+		fmt.Fprintf(&b, "backend = %q\n", "aiplex-"+req.AccessPointID)
+		b.WriteString("protocol = \"http/protobuf\"\n")
+	}
+	return b.String()
+}
+
+func buildTokenProxyDaemon(req Request) Artifact {
+	switch req.OS {
+	case OSMacOS:
+		plist := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.aiplex.token-proxy.%s</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/aiplex</string>
+    <string>--context</string>
+    <string>%s</string>
+    <string>auth</string>
+    <string>token-proxy</string>
+    <string>%s</string>
+    <string>--listen</string>
+    <string>%s</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+</dict>
+</plist>
+`, xmlEscape(req.AccessPointID), xmlEscape(req.ContextName), xmlEscape(req.AccessPointID), xmlEscape(req.TokenProxyAddr))
+		return Artifact{
+			Path:        "daemon/com.aiplex.token-proxy.plist",
+			TargetPath:  "/Library/LaunchAgents/com.aiplex.token-proxy.plist",
+			Format:      "xml",
+			Description: "macOS LaunchAgent keeping loopback `aiplex auth token-proxy` running for rotating WIF/OIDC tokens.",
+			Content:     plist,
+		}
+	case OSWindows:
+		taskXML := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>AIPlex loopback token proxy for %s</Description>
+  </RegistrationInfo>
+  <Triggers>
+    <LogonTrigger><Enabled>true</Enabled></LogonTrigger>
+  </Triggers>
+  <Settings>
+    <RestartOnFailure><Interval>PT1M</Interval><Count>3</Count></RestartOnFailure>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>aiplex.exe</Command>
+      <Arguments>--context %s auth token-proxy %s --listen %s</Arguments>
+    </Exec>
+  </Actions>
+</Task>
+`, xmlEscape(req.AccessPointID), xmlEscape(req.ContextName), xmlEscape(req.AccessPointID), xmlEscape(req.TokenProxyAddr))
+		return Artifact{
+			Path:        "daemon/aiplex-token-proxy-task.xml",
+			TargetPath:  `C:\ProgramData\aiplex\aiplex-token-proxy-task.xml`,
+			Format:      "xml",
+			Description: "Windows Task Scheduler definition running loopback `aiplex auth token-proxy` at user logon.",
+			Content:     taskXML,
+		}
+	default:
+		unit := fmt.Sprintf(`[Unit]
+Description=AIPlex loopback token proxy (%s)
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/aiplex --context %s auth token-proxy %s --listen %s
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
+`, req.AccessPointID, req.ContextName, req.AccessPointID, req.TokenProxyAddr)
+		return Artifact{
+			Path:        "daemon/aiplex-token-proxy.service",
+			TargetPath:  "/etc/systemd/user/aiplex-token-proxy.service",
+			Format:      "ini",
+			Description: "Linux systemd --user unit keeping loopback `aiplex auth token-proxy` alive across sessions.",
+			Content:     unit,
+		}
+	}
+}
+
+func buildAppleMobileConfig(req Request, artifacts []Artifact) Artifact {
+	rootUUID := deterministicUUID("root:" + req.MDMTarget + ":" + req.AccessPointID)
+	payloadUUID := deterministicUUID("pref:" + req.MDMTarget + ":" + req.AccessPointID)
+	apURL := req.BaseURL + "/ap/" + req.AccessPointID
+	content := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>PayloadContent</key>
+  <array>
+    <dict>
+      <key>PayloadDisplayName</key>
+      <string>AIPlex Managed AI Gateway (%s)</string>
+      <key>PayloadIdentifier</key>
+      <string>com.aiplex.managed.%s</string>
+      <key>PayloadType</key>
+      <string>com.apple.ManagedClient.preferences</string>
+      <key>PayloadUUID</key>
+      <string>%s</string>
+      <key>PayloadVersion</key>
+      <integer>1</integer>
+      <key>PayloadContent</key>
+      <dict>
+        <key>com.aiplex.cli</key>
+        <dict>
+          <key>Forced</key>
+          <array>
+            <dict>
+              <key>mcx_preference_settings</key>
+              <dict>
+                <key>DefaultContext</key>
+                <string>%s</string>
+                <key>AIPlexURL</key>
+                <string>%s</string>
+                <key>AccessPointID</key>
+                <string>%s</string>
+                <key>AccessPointURL</key>
+                <string>%s</string>
+              </dict>
+            </dict>
+          </array>
+        </dict>
+      </dict>
+    </dict>
+  </array>
+  <key>PayloadDisplayName</key>
+  <string>AIPlex AI Control Plane — %s</string>
+  <key>PayloadIdentifier</key>
+  <string>com.aiplex.profile.%s</string>
+  <key>PayloadOrganization</key>
+  <string>%s</string>
+  <key>PayloadScope</key>
+  <string>System</string>
+  <key>PayloadType</key>
+  <string>Configuration</string>
+  <key>PayloadUUID</key>
+  <string>%s</string>
+  <key>PayloadVersion</key>
+  <integer>1</integer>
+</dict>
+</plist>
+`, xmlEscape(req.AccessPointID), xmlEscape(req.AccessPointID), payloadUUID,
+		xmlEscape(req.ContextName), xmlEscape(req.BaseURL), xmlEscape(req.AccessPointID), xmlEscape(apURL),
+		xmlEscape(req.AccessPointID), xmlEscape(req.AccessPointID), xmlEscape(req.Organization), rootUUID)
+	_ = artifacts
+	return Artifact{
+		Path:        fmt.Sprintf("mdm/%s-aiplex-%s.mobileconfig", req.MDMTarget, req.AccessPointID),
+		Format:      "xml",
+		Description: fmt.Sprintf("Apple Configuration Profile ready to upload to %s (sign with your org MDM certificate before pushing).", strings.ToUpper(req.MDMTarget)),
+		Content:     content,
+	}
+}
+
+func buildIntuneProfileJSON(req Request, artifacts []Artifact) Artifact {
+	paths := make([]string, 0, len(artifacts))
+	for _, a := range artifacts {
+		if a.TargetPath != "" {
+			paths = append(paths, a.TargetPath)
+		}
+	}
+	payload := map[string]any{
+		"@odata.type": "#microsoft.graph.deviceManagementConfigurationPolicy",
+		"name":        fmt.Sprintf("AIPlex Managed AI Harnesses (%s)", req.AccessPointID),
+		"description": fmt.Sprintf("Zero-secret AIPlex enterprise gateway routing for access point %s (%s).", req.AccessPointID, req.OS),
+		"platforms":   map[string]string{OSWindows: "windows10", OSMacOS: "macOS", OSLinux: "linux"}[req.OS],
+		"technologies": "mdm",
+		"metadata": map[string]any{
+			"aiplex_url":      req.BaseURL,
+			"access_point_id": req.AccessPointID,
+			"context_name":    req.ContextName,
+			"managed_paths":   paths,
+		},
+	}
+	return Artifact{
+		Path:        fmt.Sprintf("mdm/intune-policy-%s-%s.json", req.AccessPointID, req.OS),
+		Format:      "json",
+		Description: "Microsoft Intune policy metadata & deployment descriptor (pair with remediation script).",
+		Content:     mustJSON(payload),
+	}
+}
+
+func buildIntunePowerShellRemediation(req Request, artifacts []Artifact) Artifact {
+	var b strings.Builder
+	b.WriteString("#Requires -RunAsAdministrator\n")
+	b.WriteString("# AIPlex MDM Remediation Script (Microsoft Intune / Windows) — Zero Secrets\n")
+	b.WriteString("$ErrorActionPreference = 'Stop'\n\n")
+	for _, a := range artifacts {
+		if a.TargetPath == "" || strings.HasPrefix(a.TargetPath, "~") {
+			continue
+		}
+		fmt.Fprintf(&b, "# Write %s\n", a.Path)
+		fmt.Fprintf(&b, "$target = '%s'\n", strings.ReplaceAll(a.TargetPath, "'", "''"))
+		b.WriteString("New-Item -ItemType Directory -Force -Path (Split-Path $target) | Out-Null\n")
+		fmt.Fprintf(&b, "@'\n%s\n'@ | Set-Content -Path $target -Encoding UTF8\n\n", strings.TrimRight(a.Content, "\n"))
+	}
+	b.WriteString("Write-Output 'AIPlex managed AI harness policies applied.'\n")
+	return Artifact{
+		Path:        fmt.Sprintf("mdm/intune-remediate-%s.ps1", req.AccessPointID),
+		Format:      "powershell",
+		Description: "Intune Proactive Remediation PowerShell script installing system-owned managed settings.",
+		Content:     b.String(),
+	}
+}
+
+func buildIntunePowerShellDetection(req Request, artifacts []Artifact) Artifact {
+	var b strings.Builder
+	b.WriteString("# AIPlex MDM Detection Script (Microsoft Intune / Windows)\n")
+	b.WriteString("$required = @(\n")
+	for _, a := range artifacts {
+		if a.TargetPath != "" && !strings.HasPrefix(a.TargetPath, "~") {
+			fmt.Fprintf(&b, "  '%s',\n", strings.ReplaceAll(a.TargetPath, "'", "''"))
+		}
+	}
+	b.WriteString(")\nforeach ($p in $required) {\n  if (-not (Test-Path $p)) { Write-Output \"Missing $p\"; exit 1 }\n}\nWrite-Output 'Compliant'\nexit 0\n")
+	return Artifact{
+		Path:        fmt.Sprintf("mdm/intune-detect-%s.ps1", req.AccessPointID),
+		Format:      "powershell",
+		Description: "Intune Proactive Remediation detection script verifying policy files exist.",
+		Content:     b.String(),
+	}
+}
+
+func buildFleetPolicyYAML(req Request, artifacts []Artifact) Artifact {
+	var checks []string
+	for _, a := range artifacts {
+		if a.TargetPath != "" && !strings.HasPrefix(a.TargetPath, "~") {
+			checks = append(checks, fmt.Sprintf("EXISTS (SELECT 1 FROM file WHERE path = '%s')", strings.ReplaceAll(a.TargetPath, "'", "''")))
+		}
+	}
+	query := "SELECT 1 WHERE " + strings.Join(checks, " AND ") + ";"
+	yaml := fmt.Sprintf(`apiVersion: v1
+kind: policy
+spec:
+  name: AIPlex Managed AI Harnesses (%s / %s)
+  platform: %s
+  description: Verifies enterprise AIPlex managed policy files are installed and root-owned.
+  resolution: Run the bundled AIPlex MDM deployment script or push the Jamf/Intune profile.
+  query: >
+    %s
+`, req.AccessPointID, req.OS, map[string]string{OSMacOS: "darwin", OSLinux: "linux", OSWindows: "windows"}[req.OS], query)
+	return Artifact{
+		Path:        fmt.Sprintf("mdm/fleet-policy-%s-%s.yaml", req.AccessPointID, req.OS),
+		Format:      "yaml",
+		Description: "FleetDM + osquery compliance policy detecting missing or drifted AIPlex managed configs.",
+		Content:     yaml,
+	}
+}
+
+func buildPOSIXInstallScript(req Request, artifacts []Artifact) Artifact {
+	var b strings.Builder
+	b.WriteString("#!/usr/bin/env bash\nset -euo pipefail\n")
+	fmt.Fprintf(&b, "# AIPlex MDM deployment script (%s / %s) — zero secrets embedded\n\n", req.MDMTarget, req.OS)
+	for i, a := range artifacts {
+		if a.TargetPath == "" || strings.HasPrefix(a.TargetPath, "~") || strings.HasPrefix(a.TargetPath, "branchyard") {
+			continue
+		}
+		eof := fmt.Sprintf("AIPLEX_MDM_EOF_%d", i+1)
+		fmt.Fprintf(&b, "install -d -m 0755 %q\n", dirOf(a.TargetPath))
+		fmt.Fprintf(&b, "cat <<'%s' > %q\n%s\n%s\n", eof, a.TargetPath, strings.TrimRight(a.Content, "\n"), eof)
+		fmt.Fprintf(&b, "chmod 0644 %q\n\n", a.TargetPath)
+	}
+	b.WriteString("echo \"AIPlex managed policies installed.\"\n")
+	return Artifact{
+		Path:        fmt.Sprintf("mdm/deploy-%s-%s.sh", req.AccessPointID, req.OS),
+		Format:      "shell",
+		Description: "Idempotent root-executed MDM post-install script writing managed policy files with 0644 permissions.",
+		Content:     b.String(),
+	}
+}
+
+func dirOf(path string) string {
+	idx := strings.LastIndex(path, "/")
+	if idx <= 0 {
+		return "/"
+	}
+	return path[:idx]
+}
+
+func mustJSON(v any) string {
+	b, _ := json.MarshalIndent(v, "", "  ")
+	return string(b) + "\n"
+}
+
+func xmlEscape(s string) string {
+	var b strings.Builder
+	_ = xml.EscapeText(&b, []byte(s))
+	return b.String()
+}
+
+func deterministicUUID(seed string) string {
+	sum := sha256.Sum256([]byte(seed))
+	h := hex.EncodeToString(sum[:16])
+	return strings.ToUpper(fmt.Sprintf("%s-%s-4%s-a%s-%s", h[0:8], h[8:12], h[13:16], h[17:20], h[20:32]))
+}

@@ -1,3 +1,4 @@
+import type { PlatformPosture } from '../api/client'
 import { useOptionalAuth } from './useAuth'
 
 /** What the caller may do, from the server-verified `GET /api/v1/iam/whoami` (read once at sign-in). */
@@ -7,18 +8,39 @@ export interface Access {
   isAdmin: boolean
   /** admin or deployer: may read configuration. */
   isOperator: boolean
+  /** True when the verified identity may administer deployment-wide state (home tenant or platform-scoped). */
+  isDeploymentScoped: boolean
+  /** Verified active tenant ID from identity claim or deployment default. */
+  tenantId?: string
+  homeTenant?: string
+  tenancyMode: 'single' | 'multi'
+  platform?: PlatformPosture
   /** Why an action is unavailable, for a disabled control's title. Undefined when allowed. */
   reason: (need: 'admin' | 'operator') => string | undefined
 }
 
 export const ADMIN_REASON = 'You need the admin role for this.'
 export const OPERATOR_REASON = 'You need the admin or deployer role for this.'
+export const DEPLOYMENT_ADMIN_REASON = 'This screen manages deployment-wide state and is limited to platform administrators.'
 
-export function accessFrom(roles: readonly string[] = [], scopes: readonly string[] = []): Access {
+export function accessFrom(
+  roles: readonly string[] = [],
+  scopes: readonly string[] = [],
+  meta?: { tenantId?: string; homeTenant?: string; deploymentScoped?: boolean; tenancyMode?: string; platform?: PlatformPosture },
+): Access {
   const isAdmin = roles.includes('admin')
   const isOperator = isAdmin || roles.includes('deployer')
+  const isDeploymentScoped = meta?.deploymentScoped ?? true
   return {
-    roles: [...roles], scopes: [...scopes], isAdmin, isOperator,
+    roles: [...roles],
+    scopes: [...scopes],
+    isAdmin,
+    isOperator,
+    isDeploymentScoped,
+    tenantId: meta?.tenantId,
+    homeTenant: meta?.homeTenant,
+    tenancyMode: meta?.tenancyMode === 'multi' ? 'multi' : 'single',
+    platform: meta?.platform,
     reason: (need) => (need === 'admin' ? (isAdmin ? undefined : ADMIN_REASON) : isOperator ? undefined : OPERATOR_REASON),
   }
 }
@@ -28,5 +50,11 @@ export function useAccess(): Access {
   // Without a session provider (a screen rendered alone in a test) nothing is gated:
   // the server remains the authority and answers 403 where it must.
   if (!auth) return accessFrom(['admin'], [])
-  return accessFrom(auth.user?.roles, auth.user?.scopes)
+  return accessFrom(auth.user?.roles, auth.user?.scopes, {
+    tenantId: auth.user?.tenant_id,
+    homeTenant: auth.user?.home_tenant,
+    deploymentScoped: auth.user?.deployment_scoped,
+    tenancyMode: auth.user?.tenancy_mode,
+    platform: auth.user?.platform,
+  })
 }
