@@ -17,11 +17,14 @@ const (
 	HeaderClientRequestID = "X-Client-Request-Id"
 
 	// Well-known correlation tag keys for multi-agent swarms and DAGs.
-	TagByDAG     = "by_dag"
-	TagByBranch  = "by_branch"
-	TagByTurn    = "by_turn"
-	TagByTenant  = "by_tenant"
-	TagByHarness = "by_harness"
+	TagByDAG      = "by_dag"
+	TagByBranch   = "by_branch"
+	TagByTurn     = "by_turn"
+	TagByTenant   = "by_tenant"
+	TagByHarness  = "by_harness"
+	TagBySkillSet = "by_skill_set"
+	TagBySkills   = "by_skills"
+	TagSJRun      = "sj_run"
 
 	maxTagsHeaderBytes = 512
 )
@@ -29,7 +32,7 @@ const (
 // FormatTags validates and encodes correlation tags for the X-AIPlex-Tags
 // header in deterministic sorted-key order. Returns an empty string for an
 // empty map, or *InputError if any key/value violates usage-ledger tag rules,
-// exceeds 8 entries, or exceeds the 512-byte header budget.
+// exceeds 16 entries, or exceeds the 512-byte header budget.
 func FormatTags(tags map[string]string) (string, error) {
 	if len(tags) == 0 {
 		return "", nil

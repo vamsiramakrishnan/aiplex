@@ -90,21 +90,35 @@ func (s *MemoryStore) Append(ctx context.Context, r Record) error {
 	return nil
 }
 
-// prune drops records older than the retention window and beyond the count
-// bound; both remove the oldest records first. Callers hold the write lock.
+// prune drops records older than the retention window and beyond the per-source
+// count bound; SourceManaged and SourceReported each have an independent maxPer
+// quota so unverified reported floods can never evict managed history.
+// Callers hold the write lock.
 func (s *MemoryStore) prune(tenant string, records []Record) []Record {
 	cutoff := s.now().Add(-s.retention)
-	keep := len(records)
-	for keep > 0 && records[keep-1].StartedAt.Before(cutoff) {
-		keep--
+	var managedCount, reportedCount int
+	kept := make([]Record, 0, len(records))
+	for _, r := range records {
+		if r.StartedAt.Before(cutoff) {
+			delete(s.ids[tenant], r.ID)
+			continue
+		}
+		if r.Source == SourceReported {
+			if reportedCount >= s.maxPer {
+				delete(s.ids[tenant], r.ID)
+				continue
+			}
+			reportedCount++
+		} else {
+			if managedCount >= s.maxPer {
+				delete(s.ids[tenant], r.ID)
+				continue
+			}
+			managedCount++
+		}
+		kept = append(kept, r)
 	}
-	if keep > s.maxPer {
-		keep = s.maxPer
-	}
-	for _, dropped := range records[keep:] {
-		delete(s.ids[tenant], dropped.ID)
-	}
-	return records[:keep]
+	return kept
 }
 
 func (s *MemoryStore) expired(r Record) bool {

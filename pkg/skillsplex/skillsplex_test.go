@@ -217,8 +217,8 @@ func TestServiceLifecycleImmutabilitySharingForkAndLargeBundle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Fork: %v", err)
 	}
-	if forkedSk.Owner.PrincipalID != "p-bob" || forkedVer.Digest != ver1.Digest {
-		t.Fatalf("fork owner or digest mismatch: %+v / %+v", forkedSk, forkedVer)
+	if forkedSk.Owner.PrincipalID != "p-bob" || forkedVer.Digest != forkedSk.LatestDigest || !strings.Contains(forkedVer.Files[0].Content, "name: bob-review") {
+		t.Fatalf("fork owner, frontmatter name, or digest mismatch: %+v / %+v", forkedSk, forkedVer)
 	}
 	if forkedSk.Provenance.ForkedFrom == nil ||
 		forkedSk.Provenance.ForkedFrom.ResourceKind != skillsplex.KindSkill ||

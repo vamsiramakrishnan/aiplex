@@ -25,13 +25,17 @@ type (
 // SharedAgent combines AgentPlex metadata with optional latest Spec and digest-pinned Trust.
 type SharedAgent struct {
 	agentplex.SharedAgent
-	Spec  *SharedAgentSpec `json:"spec,omitempty"`
-	Trust TrustSummary     `json:"trust"`
+	Version string           `json:"version,omitempty"`
+	Digest  string           `json:"digest,omitempty"`
+	Spec    *SharedAgentSpec `json:"spec,omitempty"`
+	Trust   TrustSummary     `json:"trust"`
 }
 
 // SharedAgentPublishResult is returned when publishing a new immutable shared agent version.
 type SharedAgentPublishResult struct {
 	agentplex.SharedAgent
+	Version          string              `json:"version,omitempty"`
+	Digest           string              `json:"digest,omitempty"`
 	PublishedVersion *SharedAgentVersion `json:"published_version"`
 	Trust            TrustSummary        `json:"trust"`
 }

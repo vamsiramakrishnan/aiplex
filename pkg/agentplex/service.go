@@ -91,6 +91,10 @@ type TierLookup func(ctx context.Context, agentID, digest string) (string, error
 // on an existing agent-connection in caller.TenantID.
 type ConnectionAuthorizer func(ctx context.Context, caller sharing.Caller, connectionID string) (bool, error)
 
+// SkillAuthorizer verifies that the publishing caller holds VerbUse on a
+// referenced SkillPin before embedding it in a SharedAgent version.
+type SkillAuthorizer func(ctx context.Context, caller sharing.Caller, pin SkillPin) error
+
 // CreateInput holds parameters for creating a new shared agent and its initial version.
 type CreateInput struct {
 	ID         string             `json:"id"`
@@ -160,12 +164,21 @@ func WithConnectionAuthorizer(fn ConnectionAuthorizer) Option {
 	}
 }
 
+// WithSkillAuthorizer configures how SkillRefs permission is verified at
+// Create, PublishVersion, and Fork time.
+func WithSkillAuthorizer(fn SkillAuthorizer) Option {
+	return func(s *Service) {
+		s.skillAuthz = fn
+	}
+}
+
 // Service manages tenant-scoped shared agents and immutable versions over resources.Store.
 type Service struct {
-	store     resources.Store
-	now       func() time.Time
-	tierRank  func(string) (int, bool)
-	connAuthz ConnectionAuthorizer
+	store      resources.Store
+	now        func() time.Time
+	tierRank   func(string) (int, bool)
+	connAuthz  ConnectionAuthorizer
+	skillAuthz SkillAuthorizer
 }
 
 // NewService constructs an AgentPlex registry service over store.
@@ -307,42 +320,68 @@ func (s *Service) verifyDelegateConnection(ctx context.Context, caller sharing.C
 	return nil
 }
 
+func (s *Service) verifySkillRefs(ctx context.Context, caller sharing.Caller, pins []SkillPin) error {
+	if len(pins) == 0 || s.skillAuthz == nil {
+		return nil
+	}
+	for _, pin := range pins {
+		if err := s.skillAuthz(ctx, caller, pin); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+const maxSubagentGraphDepth = 256
+
 // checkSubagentCycles verifies both direct self-reference and transitive cycles
-// across the latest versions of referenced subagents in caller.TenantID.
+// across the latest versions of referenced subagents in caller.TenantID,
+// failing closed if traversal exceeds maxSubagentGraphDepth.
 func (s *Service) checkSubagentCycles(ctx context.Context, tenantID, selfID string, directRefs []string) error {
 	if len(directRefs) == 0 {
 		return nil
 	}
 	visited := make(map[string]bool)
+	inStack := map[string]bool{selfID: true}
 	var dfs func(cur string, depth int) error
 	dfs = func(cur string, depth int) error {
-		if cur == selfID {
-			return fmt.Errorf("%w: subagent reference cycle involving %q", ErrCycle, selfID)
+		if inStack[cur] {
+			return fmt.Errorf("%w: subagent reference cycle involving %q", ErrCycle, cur)
 		}
-		if visited[cur] || depth > 32 {
+		if depth > maxSubagentGraphDepth {
+			return fmt.Errorf("%w: subagent reference graph exceeds maximum depth (%d)", ErrCycle, maxSubagentGraphDepth)
+		}
+		if visited[cur] {
 			return nil
 		}
-		visited[cur] = true
+		inStack[cur] = true
+		defer func() {
+			delete(inStack, cur)
+		}()
 		rec, err := s.store.Get(ctx, tenantID, KindSharedAgent, cur)
 		if err != nil {
 			if errors.Is(err, resources.ErrNotFound) {
+				visited[cur] = true
 				return nil
 			}
 			return err
 		}
 		ag, err := decodeAgentRecord(rec, tenantID)
 		if err != nil || ag.LatestVersion == "" {
+			visited[cur] = true
 			return nil
 		}
 		verRec, err := s.store.Get(ctx, tenantID, KindSharedAgentVersion, versionRecordID(cur, ag.LatestVersion))
 		if err != nil {
 			if errors.Is(err, resources.ErrNotFound) {
+				visited[cur] = true
 				return nil
 			}
 			return err
 		}
 		ver, err := decodeAgentVersionRecord(verRec, tenantID)
 		if err != nil {
+			visited[cur] = true
 			return nil
 		}
 		for _, next := range ver.Spec.SubagentRefs {
@@ -350,10 +389,11 @@ func (s *Service) checkSubagentCycles(ctx context.Context, tenantID, selfID stri
 				return err
 			}
 		}
+		visited[cur] = true
 		return nil
 	}
 	for _, ref := range directRefs {
-		if err := dfs(ref, 0); err != nil {
+		if err := dfs(ref, 1); err != nil {
 			return err
 		}
 	}
@@ -426,6 +466,9 @@ func (s *Service) createWithLineage(ctx context.Context, caller sharing.Caller, 
 
 	now := s.now().UTC()
 	if err := s.verifyDelegateConnection(ctx, caller, normSpec.DelegateConnectionID, now); err != nil {
+		return nil, nil, err
+	}
+	if err := s.verifySkillRefs(ctx, caller, normSpec.SkillRefs); err != nil {
 		return nil, nil, err
 	}
 	if err := s.checkSubagentCycles(ctx, caller.TenantID, in.ID, normSpec.SubagentRefs); err != nil {
@@ -563,6 +606,9 @@ func (s *Service) PublishVersion(ctx context.Context, caller sharing.Caller, id 
 	}
 
 	if err := s.verifyDelegateConnection(ctx, caller, normSpec.DelegateConnectionID, now); err != nil {
+		return nil, nil, err
+	}
+	if err := s.verifySkillRefs(ctx, caller, normSpec.SkillRefs); err != nil {
 		return nil, nil, err
 	}
 	if err := s.checkSubagentCycles(ctx, caller.TenantID, id, normSpec.SubagentRefs); err != nil {
@@ -705,6 +751,18 @@ func (s *Service) PublishVersion(ctx context.Context, caller sharing.Caller, id 
 		return curAg.Clone(), publishedVer.Clone(), nil
 	}
 	return nil, nil, ErrConflict
+}
+
+// CanReadVersion reports whether caller is authorized to read a specific
+// published version/digest of ag at resolved trust tier.
+func (s *Service) CanReadVersion(caller sharing.Caller, ag *SharedAgent, verLabel, digest, tier string) bool {
+	if ag == nil {
+		return false
+	}
+	if tier == "" {
+		tier = "unverified"
+	}
+	return sharing.Authorize(caller, ag.TenantID, ag.Owner, ag.Visibility, ag.Grants, sharing.VerbRead, verLabel, digest, tier, s.tierRank, s.now().UTC()).Allowed
 }
 
 func (s *Service) canReadAgent(ctx context.Context, caller sharing.Caller, ag *SharedAgent, tierLookup TierLookup, now time.Time) (bool, error) {
@@ -947,8 +1005,14 @@ func (s *Service) UpdateSharing(
 		return nil, ErrConflict
 	}
 
+	originalOwner := ag.Owner
 	targetOwner := ag.Owner
 	if newOwner != nil {
+		isHumanOwner := originalOwner.PrincipalID != "" && caller.PrincipalID == originalOwner.PrincipalID && caller.CallerKind != sharing.CallerAgent
+		isHumanAdmin := caller.IsAdmin && caller.CallerKind != sharing.CallerAgent
+		if !isHumanOwner && !isHumanAdmin {
+			return nil, fmt.Errorf("%w: only the human owner or an administrator may transfer or modify ownership", ErrForbidden)
+		}
 		validatedOwner, oErr := sharing.ValidateOwnerForCaller(caller, *newOwner)
 		if oErr != nil {
 			return nil, oErr
@@ -957,7 +1021,7 @@ func (s *Service) UpdateSharing(
 	}
 
 	stampedGrants := stampGrants(grants, caller.PrincipalID, now)
-	if err := sharing.ValidateGrantsForCaller(caller, targetOwner, stampedGrants); err != nil {
+	if err := sharing.ValidateGrantsForCaller(caller, originalOwner, stampedGrants); err != nil {
 		return nil, err
 	}
 	vis, err := sharing.NormalizeVisibility(visibility, len(stampedGrants) > 0)
@@ -1024,6 +1088,12 @@ func (s *Service) Fork(ctx context.Context, caller sharing.Caller, sourceID stri
 	tier, err := s.resolveTier(ctx, tierLookup, src.ID, srcVer.Digest)
 	if err != nil {
 		return nil, nil, err
+	}
+	if tier == "quarantined" {
+		return nil, nil, fmt.Errorf("%w: quarantined shared agent cannot be forked", ErrForbidden)
+	}
+	if rank, ok := s.tierRank(tier); !ok || rank < 0 {
+		return nil, nil, fmt.Errorf("%w: quarantined shared agent cannot be forked", ErrForbidden)
 	}
 	dec := sharing.Authorize(caller, src.TenantID, src.Owner, src.Visibility, src.Grants, sharing.VerbFork, srcVer.Version, srcVer.Digest, tier, s.tierRank, s.now().UTC())
 	if !dec.Allowed {

@@ -713,7 +713,7 @@ version) or correlating multi-agent turns across planes. They come from three pl
   `aiplex.usage.tags_rejected`.
 
 Keys are `[a-z][a-z0-9_.-]{0,31}`, values up to 64 characters of `[A-Za-z0-9_.:/@+() -]`, at
-most 8 tags a record. Header values per key and tenant are capped at `AIPLEX_TAG_MAX_VALUES`
+most 16 tags a record. Header values per key and tenant are capped at `AIPLEX_TAG_MAX_VALUES`
 (default 500); beyond it a value is stored as `(other)` and counted with reason `overflow`.
 The cap is kept in process memory, so each replica applies it to its own view and a restart
 begins afresh. Filter with `tag.<key>=<value>`; group with `tag:<key>`.
@@ -724,8 +724,10 @@ hook refusals, a routed model with no backend, and a managed tool call). A refus
 
 ## Feedback
 
-`POST /api/v1/usage/records/{id}/feedback` takes `{"score": -1..1, "label": "helpful",
-"comment": "..."}`. `score` is required; `label` is `[a-z][a-z0-9_.-]{0,31}`. The record's own
+`POST /api/v1/usage/records/{id}/feedback` (and `/ap/{apid}/usage/records/{id}/feedback`, where
+`{id}` may be the ledger record `id` or its `request_id`) takes `{"score": -1..1, "label": "helpful",
+"comment": "..."}`. `score` is required; `label` is `[a-z][a-z0-9_.-]{0,31}`. Feedback is refused on
+`denied` records (`INVALID_FEEDBACK`). The record's own
 principal or actor, or an operator (admin or deployer), may submit it; a record the caller
 cannot see answers 404. `comment` is stored only when the operator set
 `AIPLEX_FEEDBACK_COMMENTS=true`; otherwise a request with a comment is refused

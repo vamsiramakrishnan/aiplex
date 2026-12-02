@@ -47,7 +47,9 @@ func (h *UsageHandler) feedbackRecord(w http.ResponseWriter, r *http.Request) (t
 		return "", usageledger.Record{}, false
 	}
 	if visibility != nil && HasRole(GetWIFAccess(r.Context()), models.RoleDeployer) {
-		visibility = nil
+		if id := GetWIFIdentity(r.Context()); id == nil || id.ActorID == "" {
+			visibility = nil
+		}
 	}
 	id := chi.URLParam(r, "id")
 	if id == "" {
@@ -57,13 +59,9 @@ func (h *UsageHandler) feedbackRecord(w http.ResponseWriter, r *http.Request) (t
 		Error(w, r, http.StatusNotFound, "NOT_FOUND", "usage record not found")
 		return "", usageledger.Record{}, false
 	}
-	record, err := h.Ledger.Get(r.Context(), tenant, id)
+	record, err := h.resolveRecord(r.Context(), tenant, id, visibility)
 	if err != nil {
 		h.storeError(w, r, err)
-		return "", usageledger.Record{}, false
-	}
-	if record.TenantID != tenant || !(usageledger.Filter{Visibility: visibility}).Matches(record) {
-		Error(w, r, http.StatusNotFound, "NOT_FOUND", "usage record not found")
 		return "", usageledger.Record{}, false
 	}
 	return tenant, record, true
@@ -74,6 +72,10 @@ func (h *UsageHandler) feedbackRecord(w http.ResponseWriter, r *http.Request) (t
 func (h *UsageHandler) PostFeedback(w http.ResponseWriter, r *http.Request) {
 	tenant, record, ok := h.feedbackRecord(w, r)
 	if !ok {
+		return
+	}
+	if record.Status == usageledger.StatusDenied {
+		Error(w, r, http.StatusBadRequest, "INVALID_FEEDBACK", "feedback cannot be recorded on denied requests")
 		return
 	}
 	var req feedbackRequest

@@ -16,7 +16,6 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/sharing"
 	"github.com/vamsiramakrishnan/aiplex/pkg/toolpolicy"
 	"github.com/vamsiramakrishnan/aiplex/pkg/trust"
-	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 )
 
 // AccessPointAgent exposes one saved native cloud agent connection under a
@@ -347,6 +346,7 @@ func (h *ConnectedHandler) AccessPointListAgents(w http.ResponseWriter, r *http.
 			}
 		}
 		agents = append(agents, map[string]any{
+			"id":         entry.Name,
 			"name":       entry.Name,
 			"provider":   conn.Provider,
 			"operations": allowedOps,
@@ -417,7 +417,7 @@ func (h *ConnectedHandler) AccessPointInvokeAgent(w http.ResponseWriter, r *http
 				writeAgentPlexError(w, r, tErr)
 				return
 			}
-			allowed, ruleID, errClass, denyMsg := h.checkAgentTrustAndRules(
+			allowed, _, _, denyMsg := h.checkAgentTrustAndRules(
 				r.Context(),
 				caller,
 				entry.Name,
@@ -433,21 +433,7 @@ func (h *ConnectedHandler) AccessPointInvokeAgent(w http.ResponseWriter, r *http
 					Error(w, r, http.StatusForbidden, "ACTION_DENIED", "action grant required")
 					return
 				}
-				r, _ = ensureRequestID(r)
-				func() {
-					dw, dr, usage := h.beginUsage(w, r, tenant, usageledger.PlaneA2A, entry.ConnectionRef)
-					defer usage.finish()
-					usage.set(func(rec *usageledger.Record) {
-						rec.Provider = string(conn.Provider)
-						rec.Operation = "invoke"
-						rec.ResourceDigest = connDigest
-					})
-					usage.uncosted()
-					usage.policyDecision(errClass, ruleID)
-					Error(dw, dr, http.StatusForbidden, "TRUST_POLICY_DENIED", denyMsg)
-				}()
-				h.flushLedger()
-				_, _ = h.evaluateConnectionTrust(r.Context(), tenant, entry.ConnectionRef, connDigest)
+				Error(w, r, http.StatusForbidden, "TRUST_POLICY_DENIED", denyMsg)
 				return
 			}
 			inner := delegateRequest(r, call, "/api/v1/a2a/connections/"+entry.ConnectionRef+"/invoke", entry.ConnectionRef, data)

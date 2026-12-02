@@ -1086,6 +1086,7 @@ func finalizeMappedEvent(harness, name string, ev *event, reason string, lr *log
 	}
 	if ev.latencyMS != nil && *ev.latencyMS >= 0 && *ev.latencyMS <= maxLatencyMS {
 		rec.LatencyMS = *ev.latencyMS
+		rec.LatencyKnown = true
 		rec.StartedAt = at.UTC().Add(-time.Duration(*ev.latencyMS) * time.Millisecond)
 	}
 	rec.TraceID, rec.SpanID = recordIDs(lr)

@@ -56,28 +56,42 @@ func (h *ConnectedHandler) flushLedger() {
 // SharedSkillView augments skillsplex.Skill with its current digest-pinned trust summary.
 type SharedSkillView struct {
 	*skillsplex.Skill
-	Trust trust.Summary `json:"trust"`
+	Version string        `json:"version,omitempty"`
+	Digest  string        `json:"digest,omitempty"`
+	Trust   trust.Summary `json:"trust"`
+}
+
+func newSharedSkillView(sk *skillsplex.Skill, sum trust.Summary) SharedSkillView {
+	var ver, dig string
+	if sk != nil {
+		ver = sk.LatestVersion
+		dig = sk.LatestDigest
+	}
+	return SharedSkillView{Skill: sk, Version: ver, Digest: dig, Trust: sum}
 }
 
 // SharedSkillPublishResponse returns updated skill metadata, the published version, and its trust summary.
 type SharedSkillPublishResponse struct {
 	*skillsplex.Skill
+	Version          string                   `json:"version,omitempty"`
+	Digest           string                   `json:"digest,omitempty"`
 	PublishedVersion *skillsplex.SkillVersion `json:"published_version"`
 	Trust            trust.Summary            `json:"trust"`
 }
 
 // SharedSkillBundleResponse is the managed bundle payload served on control-plane and access-point bundle fetches.
 type SharedSkillBundleResponse struct {
-	ID          string                   `json:"id"`
-	Name        string                   `json:"name"`
-	Description string                   `json:"description,omitempty"`
-	Version     string                   `json:"version"`
-	Digest      string                   `json:"digest"`
-	Owner       sharing.Owner            `json:"owner"`
-	Provenance  sharing.Provenance       `json:"provenance"`
-	Trust       trust.Summary            `json:"trust"`
-	RequestID   string                   `json:"request_id"`
-	Files       []skillsplex.SkillFile   `json:"files"`
+	ID          string                 `json:"id"`
+	Name        string                 `json:"name"`
+	Description string                 `json:"description,omitempty"`
+	Version     string                 `json:"version"`
+	Digest      string                 `json:"digest"`
+	Visibility  sharing.Visibility     `json:"visibility"`
+	Owner       sharing.Owner          `json:"owner"`
+	Provenance  sharing.Provenance     `json:"provenance"`
+	Trust       trust.Summary          `json:"trust"`
+	RequestID   string                 `json:"request_id"`
+	Files       []skillsplex.SkillFile `json:"files"`
 }
 
 func (h *ConnectedHandler) skillTierLookup(tenant string) skillsplex.TierLookup {
@@ -87,13 +101,16 @@ func (h *ConnectedHandler) skillTierLookup(tenant string) skillsplex.TierLookup 
 			return trust.TierUnverified, nil
 		}
 		var owner sharing.Owner
+		var prov sharing.Provenance
 		if h.Store != nil {
 			if rec, err := h.Store.Get(ctx, tenant, skillsplex.KindSkill, skillID); err == nil {
 				var sk struct {
-					Owner sharing.Owner `json:"owner"`
+					Owner      sharing.Owner      `json:"owner"`
+					Provenance sharing.Provenance `json:"provenance"`
 				}
 				_ = json.Unmarshal(rec.Spec, &sk)
 				owner = sk.Owner
+				prov = sk.Provenance
 			}
 		}
 		sum, err := ts.Evaluate(ctx, trust.Target{
@@ -102,6 +119,7 @@ func (h *ConnectedHandler) skillTierLookup(tenant string) skillsplex.TierLookup 
 			ResourceID:   skillID,
 			TargetDigest: digest,
 			Owner:        owner,
+			Provenance:   prov,
 		})
 		if err != nil {
 			return "", err
@@ -119,9 +137,11 @@ func (h *ConnectedHandler) evaluateSkillTrust(ctx context.Context, tenant string
 		return trust.Summary{Tier: trust.TierUnverified, Digest: digest}, nil
 	}
 	var owner sharing.Owner
+	var prov sharing.Provenance
 	var skillID string
 	if sk != nil {
 		owner = sk.Owner
+		prov = sk.Provenance
 		skillID = sk.ID
 	}
 	return ts.Evaluate(ctx, trust.Target{
@@ -130,6 +150,7 @@ func (h *ConnectedHandler) evaluateSkillTrust(ctx context.Context, tenant string
 		ResourceID:   skillID,
 		TargetDigest: digest,
 		Owner:        owner,
+		Provenance:   prov,
 	})
 }
 
@@ -138,6 +159,10 @@ func writeSkillsPlexError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, sharing.ErrUnauthorized):
 		Error(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "verified identity required")
 	case errors.Is(err, sharing.ErrForbidden), errors.Is(err, skillsplex.ErrForbidden):
+		if strings.HasSuffix(err.Error(), ": quarantined") || strings.Contains(err.Error(), "is quarantined") {
+			Error(w, r, http.StatusForbidden, "TRUST_POLICY_DENIED", err.Error())
+			return
+		}
 		Error(w, r, http.StatusForbidden, "SHARE_ACCESS_DENIED", err.Error())
 	case errors.Is(err, skillsplex.ErrVersionNotFound):
 		Error(w, r, http.StatusNotFound, "SKILL_VERSION_NOT_FOUND", err.Error())
@@ -247,7 +272,8 @@ func (h *ConnectedHandler) listVisibleSkillViews(
 	if svc == nil {
 		return []SharedSkillView{}, nil
 	}
-	items, err := svc.ListVisible(ctx, caller, filter, h.skillTierLookup(tenant))
+	tierFn := h.skillTierLookup(tenant)
+	items, err := svc.ListVisible(ctx, caller, filter, tierFn)
 	if err != nil {
 		return nil, err
 	}
@@ -258,37 +284,55 @@ func (h *ConnectedHandler) listVisibleSkillViews(
 		if createdByKind != "" && sk.Provenance.CreatedByCallerKind != createdByKind {
 			continue
 		}
-		sum, err := h.evaluateSkillTrust(ctx, tenant, sk, sk.LatestDigest)
-		if err != nil {
-			return nil, err
-		}
-		if minTrustTier != "" && !trust.MeetTier(sum.Tier, minTrustTier) {
-			continue
-		}
-		if ap != nil {
-			if sum.Quarantined || sum.Tier == trust.TierQuarantined {
+		var chosen *skillsplex.VersionSummary
+		var chosenSum trust.Summary
+		for i := len(sk.Versions) - 1; i >= 0; i-- {
+			vs := sk.Versions[i]
+			sum, err := h.evaluateSkillTrust(ctx, tenant, sk, vs.Digest)
+			if err != nil {
+				return nil, err
+			}
+			if !svc.CanReadVersion(caller, sk, vs.Version, vs.Digest, sum.Tier) {
 				continue
 			}
-			if ap.MinSkillTrustTier != "" && !trust.MeetTier(sum.Tier, ap.MinSkillTrustTier) {
+			if minTrustTier != "" && !trust.MeetTier(sum.Tier, minTrustTier) {
 				continue
 			}
-			if skillRules.Len() > 0 {
-				tf := sum.ToolPolicyFacts()
-				facts := toolpolicy.Facts{
-					ToolName:        sk.ID,
-					ToolConnection:  "skillsplex",
-					Caller:          pCaller,
-					AccessPointID:   ap.ID,
-					AccessPointTags: ap.Labels,
-					Time:            now,
-					Trust:           &tf,
-				}
-				if skillRules.Hidden(ctx, facts) {
+			if ap != nil {
+				if sum.Quarantined || sum.Tier == trust.TierQuarantined {
 					continue
 				}
+				if ap.MinSkillTrustTier != "" && !trust.MeetTier(sum.Tier, ap.MinSkillTrustTier) {
+					continue
+				}
+				if skillRules.Len() > 0 {
+					tf := sum.ToolPolicyFacts()
+					facts := toolpolicy.Facts{
+						ToolName:        sk.ID,
+						ToolConnection:  "skillsplex",
+						Caller:          pCaller,
+						AccessPointID:   ap.ID,
+						AccessPointTags: ap.Labels,
+						Time:            now,
+						Trust:           &tf,
+					}
+					if skillRules.Hidden(ctx, facts) {
+						continue
+					}
+				}
 			}
+			vsCopy := vs
+			chosen = &vsCopy
+			chosenSum = sum
+			break
 		}
-		out = append(out, SharedSkillView{Skill: sk, Trust: sum})
+		if chosen == nil {
+			continue
+		}
+		viewSk := sk.Clone()
+		viewSk.LatestVersion = chosen.Version
+		viewSk.LatestDigest = chosen.Digest
+		out = append(out, newSharedSkillView(viewSk, chosenSum))
 	}
 	return out, nil
 }
@@ -389,7 +433,7 @@ func (h *ConnectedHandler) createSharedSkillForCaller(w http.ResponseWriter, r *
 		return
 	}
 	w.Header().Set("ETag", fmt.Sprintf("%q", strconv.FormatUint(sk.Revision, 10)))
-	JSON(w, http.StatusCreated, SharedSkillView{Skill: sk, Trust: sum})
+	JSON(w, http.StatusCreated, newSharedSkillView(sk, sum))
 }
 
 // CreateSharedSkill serves POST /api/v1/skills.
@@ -426,21 +470,46 @@ func (h *ConnectedHandler) getSharedSkillForCaller(w http.ResponseWriter, r *htt
 		Error(w, r, http.StatusServiceUnavailable, "STORE_UNAVAILABLE", "skill registry unavailable")
 		return
 	}
-	sk, err := svc.Get(r.Context(), caller, id, h.skillTierLookup(tenant))
+	tierFn := h.skillTierLookup(tenant)
+	sk, err := svc.Get(r.Context(), caller, id, tierFn)
 	if err != nil {
 		writeSkillsPlexError(w, r, err)
 		return
 	}
-	sum, err := h.evaluateSkillTrust(r.Context(), tenant, sk, sk.LatestDigest)
-	if err != nil {
-		writeSkillsPlexError(w, r, err)
+	viewSk := sk.Clone()
+	var readable []skillsplex.VersionSummary
+	var topSum trust.Summary
+	for _, vs := range sk.Versions {
+		sum, tErr := h.evaluateSkillTrust(r.Context(), tenant, sk, vs.Digest)
+		if tErr != nil {
+			writeSkillsPlexError(w, r, tErr)
+			return
+		}
+		if svc.CanReadVersion(caller, sk, vs.Version, vs.Digest, sum.Tier) {
+			readable = append(readable, vs)
+			topSum = sum
+		}
+	}
+	if len(readable) == 0 {
+		writeSkillsPlexError(w, r, skillsplex.ErrForbidden)
 		return
 	}
+	top := readable[len(readable)-1]
+	viewSk.Versions = readable
+	viewSk.LatestVersion = top.Version
+	viewSk.LatestDigest = top.Digest
 	w.Header().Set("ETag", fmt.Sprintf("%q", strconv.FormatUint(sk.Revision, 10)))
-	JSON(w, http.StatusOK, SharedSkillView{Skill: sk, Trust: sum})
+	JSON(w, http.StatusOK, newSharedSkillView(viewSk, topSum))
 }
 
 type publishSkillVersionRequest struct {
+	ID               string                 `json:"id,omitempty"`
+	Name             string                 `json:"name,omitempty"`
+	Visibility       sharing.Visibility     `json:"visibility,omitempty"`
+	Owner            *sharing.Owner         `json:"owner,omitempty"`
+	Grants           []sharing.Grant        `json:"grants,omitempty"`
+	Tags             map[string]string      `json:"tags,omitempty"`
+	Triggers         []string               `json:"triggers,omitempty"`
 	Version          string                 `json:"version,omitempty"`
 	Notes            string                 `json:"notes,omitempty"`
 	Description      *string                `json:"description,omitempty"`
@@ -488,6 +557,10 @@ func (h *ConnectedHandler) publishSkillVersionForCaller(w http.ResponseWriter, r
 		writeSkillsPlexError(w, r, err)
 		return
 	}
+	if bodyID := strings.TrimSpace(req.ID); bodyID != "" && bodyID != id {
+		Error(w, r, http.StatusBadRequest, "INVALID_SKILL", fmt.Sprintf("skill id %q in body does not match path %q", bodyID, id))
+		return
+	}
 	expectedRev, _, revErr := resolveCASRevision(r, req.Revision, req.ExpectedRevision)
 	if revErr != nil {
 		Error(w, r, http.StatusBadRequest, "INVALID_REVISION", revErr.Error())
@@ -523,7 +596,13 @@ func (h *ConnectedHandler) publishSkillVersionForCaller(w http.ResponseWriter, r
 		status = http.StatusOK
 	}
 	w.Header().Set("ETag", fmt.Sprintf("%q", strconv.FormatUint(sk.Revision, 10)))
-	JSON(w, status, SharedSkillPublishResponse{Skill: sk, PublishedVersion: ver, Trust: sum})
+	JSON(w, status, SharedSkillPublishResponse{
+		Skill:            sk,
+		Version:          ver.Version,
+		Digest:           ver.Digest,
+		PublishedVersion: ver,
+		Trust:            sum,
+	})
 }
 
 // PublishSharedSkillVersion serves POST /api/v1/skills/{id}/versions.
@@ -587,7 +666,7 @@ func (h *ConnectedHandler) updateSkillSharesForCaller(w http.ResponseWriter, r *
 		return
 	}
 	w.Header().Set("ETag", fmt.Sprintf("%q", strconv.FormatUint(sk.Revision, 10)))
-	JSON(w, http.StatusOK, SharedSkillView{Skill: sk, Trust: sum})
+	JSON(w, http.StatusOK, newSharedSkillView(sk, sum))
 }
 
 // UpdateSharedSkillShares serves PUT /api/v1/skills/{id}/shares.
@@ -689,7 +768,7 @@ func (h *ConnectedHandler) forkSkillForCaller(w http.ResponseWriter, r *http.Req
 		return
 	}
 	w.Header().Set("ETag", fmt.Sprintf("%q", strconv.FormatUint(sk.Revision, 10)))
-	JSON(w, http.StatusCreated, SharedSkillView{Skill: sk, Trust: sum})
+	JSON(w, http.StatusCreated, newSharedSkillView(sk, sum))
 }
 
 // ForkSharedSkill serves POST /api/v1/skills/{id}/fork.
@@ -851,6 +930,10 @@ func (h *ConnectedHandler) AttestSharedSkill(w http.ResponseWriter, r *http.Requ
 		writeSkillsPlexError(w, r, err)
 		return
 	}
+	if caller.CallerKind == sharing.CallerAgent {
+		Error(w, r, http.StatusForbidden, "FORBIDDEN", "agent callers cannot attest skill versions")
+		return
+	}
 	caller.IsAdmin = true
 	req, err := decodeOptionalGovernanceJSON(r, h.maxControlBodyBytes())
 	if err != nil {
@@ -913,6 +996,10 @@ func (h *ConnectedHandler) RevokeSharedSkillAttestation(w http.ResponseWriter, r
 		writeSkillsPlexError(w, r, err)
 		return
 	}
+	if caller.CallerKind == sharing.CallerAgent {
+		Error(w, r, http.StatusForbidden, "FORBIDDEN", "agent callers cannot revoke skill attestations")
+		return
+	}
 	caller.IsAdmin = true
 	req, err := decodeOptionalGovernanceJSON(r, h.maxControlBodyBytes())
 	if err != nil {
@@ -972,6 +1059,10 @@ func (h *ConnectedHandler) QuarantineSharedSkill(w http.ResponseWriter, r *http.
 	caller, err := h.sharingCaller(r, tenant)
 	if err != nil {
 		writeSkillsPlexError(w, r, err)
+		return
+	}
+	if caller.CallerKind == sharing.CallerAgent {
+		Error(w, r, http.StatusForbidden, "FORBIDDEN", "agent callers cannot quarantine skills")
 		return
 	}
 	opCaller := caller
@@ -1046,6 +1137,10 @@ func (h *ConnectedHandler) ClearSharedSkillQuarantine(w http.ResponseWriter, r *
 	caller, err := h.sharingCaller(r, tenant)
 	if err != nil {
 		writeSkillsPlexError(w, r, err)
+		return
+	}
+	if caller.CallerKind == sharing.CallerAgent {
+		Error(w, r, http.StatusForbidden, "FORBIDDEN", "agent callers cannot clear skill quarantine")
 		return
 	}
 	opCaller := caller
@@ -1193,6 +1288,13 @@ func (h *ConnectedHandler) serveManagedSkillBundle(
 		Error(w, r, http.StatusForbidden, "DIGEST_MISMATCH", fmt.Sprintf("skill %q version %q has digest %s, expected %s", sk.ID, ver.Version, ver.Digest, digestParam))
 		return
 	}
+	if ap == nil {
+		isOperator := caller.IsAdmin || (caller.CallerKind != sharing.CallerAgent && privilegedOrDevelopment(r, h.Development, models.RoleAdmin, models.RoleDeployer))
+		if !isOperator && !isResourceOwnerCaller(caller, sk.Owner) {
+			Error(w, r, http.StatusForbidden, "ACCESS_POINT_REQUIRED", "non-owner skill bundle pulls must go through an access point (/ap/{apid}/skills/{id}/bundle or ?access_point=<id>)")
+			return
+		}
+	}
 
 	sum, err := h.evaluateSkillTrust(r.Context(), tenant, sk, ver.Digest)
 	if err != nil {
@@ -1204,39 +1306,16 @@ func (h *ConnectedHandler) serveManagedSkillBundle(
 	if ap != nil {
 		minTier = ap.MinSkillTrustTier
 	}
-	allowed, ruleID, errClass, denyMsg := h.checkSkillTrustAndRules(r.Context(), caller, sk, ver, sum, minTier, ap)
+	allowed, _, _, denyMsg := h.checkSkillTrustAndRules(r.Context(), caller, sk, ver, sum, minTier, ap)
+	if !allowed {
+		Error(w, r, http.StatusForbidden, "TRUST_POLICY_DENIED", denyMsg)
+		return
+	}
 
 	r, reqID := ensureRequestID(r)
 	recordedSkillName := sk.ID
 	if skillNameFromMetadata && sk.Name != "" {
 		recordedSkillName = sk.Name
-	}
-
-	if !allowed {
-		func() {
-			dw, dr, usage := h.beginUsage(w, r, tenant, usageledger.PlaneSkills, sk.ID)
-			defer usage.finish()
-			usage.set(func(rec *usageledger.Record) {
-				rec.Provider = "aiplex-skills"
-				rec.Operation = "skills/bundle"
-				rec.SkillName = recordedSkillName
-				rec.ResourceVersion = ver.Version
-				rec.ResourceDigest = ver.Digest
-				if rec.CallerKind == "" {
-					rec.CallerKind = caller.CallerKind
-				}
-				if rec.PrincipalID == "" {
-					rec.PrincipalID = caller.PrincipalID
-				}
-			})
-			usage.uncosted()
-			usage.policyDecision(errClass, ruleID)
-			Error(dw, dr, http.StatusForbidden, "TRUST_POLICY_DENIED", denyMsg)
-		}()
-		h.flushLedger()
-		// Trigger auto-quarantine persistence if policy denials reached threshold.
-		_, _ = h.evaluateSkillTrust(r.Context(), tenant, sk, ver.Digest)
-		return
 	}
 
 	sink := newBufferedResponseWriter()
@@ -1270,6 +1349,7 @@ func (h *ConnectedHandler) serveManagedSkillBundle(
 		Description: sk.Description,
 		Version:     ver.Version,
 		Digest:      ver.Digest,
+		Visibility:  sk.Visibility,
 		Owner:       sk.Owner,
 		Provenance:  sk.Provenance,
 		Trust:       updatedSum,
@@ -1284,6 +1364,16 @@ func (h *ConnectedHandler) GetSharedSkillBundle(w http.ResponseWriter, r *http.R
 	if !ok {
 		return
 	}
+	var targetAP *AccessPoint
+	if apID := strings.TrimSpace(r.URL.Query().Get("access_point")); apID != "" {
+		resolvedAP, call, status, code, msg, okAP := h.resolveExplicitAccessPoint(r, tenant, apID)
+		if !okAP {
+			Error(w, r, status, code, msg)
+			return
+		}
+		r = r.WithContext(withAccessPointCall(r.Context(), call))
+		targetAP = &resolvedAP
+	}
 	caller, err := h.sharingCaller(r, tenant)
 	if err != nil {
 		writeSkillsPlexError(w, r, err)
@@ -1293,7 +1383,7 @@ func (h *ConnectedHandler) GetSharedSkillBundle(w http.ResponseWriter, r *http.R
 	if verParam == "" {
 		verParam = r.PathValue("version")
 	}
-	h.serveManagedSkillBundle(w, r, tenant, caller, idParam(r), verParam, r.URL.Query().Get("digest"), false, nil)
+	h.serveManagedSkillBundle(w, r, tenant, caller, idParam(r), verParam, r.URL.Query().Get("digest"), false, targetAP)
 }
 
 func (h *ConnectedHandler) accessPointSkillGate(w http.ResponseWriter, r *http.Request) (string, AccessPoint, *accessPointCall, sharing.Caller, bool) {

@@ -77,7 +77,9 @@ type ConnectedHandler struct {
 	ToolCredentials *toolcredential.Provider
 	Development     bool
 	PublicURL       string
-	Ledger          *usageledger.Recorder
+	Ledger               *usageledger.Recorder
+	feedbackStore        usageledger.FeedbackStore
+	FeedbackComments     bool
 	SkillsPlex           *skillsplex.Service
 	AgentPlex            *agentplex.Service
 	Trust                *trust.Service
@@ -156,7 +158,12 @@ func NewConnectedHandler(store resources.Store, runtime *connections.Runtime, te
 	h := &ConnectedHandler{Store: store, Runtime: runtime, Tenant: tenant, Tools: tools, Development: development}
 	if store != nil {
 		h.SkillsPlex = skillsplex.NewService(store, skillsplex.WithTierRank(trust.TierRank))
-		h.AgentPlex = agentplex.NewService(store, agentplex.WithTierRank(trust.TierRank), agentplex.WithConnectionAuthorizer(h.authorizeDelegateConnection))
+		h.AgentPlex = agentplex.NewService(
+			store,
+			agentplex.WithTierRank(trust.TierRank),
+			agentplex.WithConnectionAuthorizer(h.authorizeDelegateConnection),
+			agentplex.WithSkillAuthorizer(h.authorizeAgentSkillPin),
+		)
 		h.Trust = trust.NewService(nil, store)
 	}
 	return h
@@ -786,8 +793,6 @@ func (h *ConnectedHandler) InvokeAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := idParam(r)
-	w, r, usage := h.beginUsage(w, r, tenant, usageledger.PlaneA2A, id)
-	defer usage.finish()
 	record, e := h.Store.Get(r.Context(), tenant, "agent-connection", id)
 	if e != nil {
 		resourceError(w, r, e)
@@ -799,9 +804,7 @@ func (h *ConnectedHandler) InvokeAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	connDigest := agentConnectionDigest(record.Spec)
-	usage.set(func(rec *usageledger.Record) {
-		rec.ResourceDigest = connDigest
-	})
+	r, _ = ensureRequestID(r)
 	trusted, e := h.trusted(r, id)
 	if e != nil {
 		Error(w, r, 401, "IDENTITY_REQUIRED", e.Error())
@@ -824,13 +827,29 @@ func (h *ConnectedHandler) InvokeAgent(w http.ResponseWriter, r *http.Request) {
 		Error(w, r, 400, "INVALID_INVOCATION", "operation required")
 		return
 	}
-	usage.agent(c.Provider, in.Operation)
 	if e = h.authorize(r, "a2a:agent:"+id+":"+in.Operation); e != nil {
 		if !h.authorizeAgentConnectionShareRequest(r.Context(), r, tenant, id, connDigest) {
 			Error(w, r, 403, "ACTION_DENIED", e.Error())
 			return
 		}
 	}
+	if sum, tErr := h.evaluateConnectionTrust(r.Context(), tenant, id, connDigest); tErr != nil {
+		writeAgentPlexError(w, r, tErr)
+		return
+	} else if sum.Quarantined || sum.Tier == trust.TierQuarantined {
+		reason := sum.QuarantineReason
+		if reason == "" {
+			reason = "quarantined"
+		}
+		Error(w, r, http.StatusForbidden, "TRUST_POLICY_DENIED", fmt.Sprintf("agent %q (%s) is quarantined: %s", id, connDigest, reason))
+		return
+	}
+	w, r, usage := h.beginUsage(w, r, tenant, usageledger.PlaneA2A, id)
+	defer usage.finish()
+	usage.set(func(rec *usageledger.Record) {
+		rec.ResourceDigest = connDigest
+	})
+	usage.agent(c.Provider, in.Operation)
 	if e = h.checkAgentGovernanceRef(r.Context(), tenant, c); e != nil {
 		Error(w, r, 503, "GOVERNANCE_BINDING_UNAVAILABLE", "native governance binding is unavailable or targets another runtime")
 		return

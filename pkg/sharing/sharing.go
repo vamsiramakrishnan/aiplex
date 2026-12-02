@@ -243,12 +243,15 @@ func ValidVerb(v Verb) bool {
 }
 
 // VerbImplies reports whether possessing granted satisfies requested.
-// manage implies read; use and invoke imply read.
+// manage implies read; use implies invoke and read; invoke implies read.
 func VerbImplies(granted, requested Verb) bool {
 	if !ValidVerb(granted) || !ValidVerb(requested) {
 		return false
 	}
 	if granted == requested {
+		return true
+	}
+	if granted == VerbUse && requested == VerbInvoke {
 		return true
 	}
 	if requested == VerbRead && (granted == VerbManage || granted == VerbUse || granted == VerbInvoke) {
@@ -310,6 +313,7 @@ func DefaultTierRank(tier string) (int, bool) {
 //   - Stamps PrincipalID = caller.PrincipalID when empty; rejects mismatched PrincipalID unless caller.IsAdmin.
 //   - Rejects Group != "" unless caller.IsAdmin || (caller.GroupsKnown && slices.Contains(caller.Groups, requested.Group)).
 //   - When caller.CallerKind == "agent", stamps AgentID = caller.AgentID and rejects mismatched AgentID unless caller.IsAdmin.
+//   - When caller.CallerKind != "agent", rejects non-empty AgentID unless caller.IsAdmin.
 func ValidateOwnerForCaller(caller Caller, requested Owner) (Owner, error) {
 	if !validBoundedString(caller.TenantID, MaxIDLength) {
 		return Owner{}, fmt.Errorf("%w: verified tenant_id required", ErrUnauthorized)
@@ -345,6 +349,8 @@ func ValidateOwnerForCaller(caller Caller, requested Owner) (Owner, error) {
 		} else if out.AgentID != caller.AgentID && !caller.IsAdmin {
 			return Owner{}, fmt.Errorf("%w: agent caller %q cannot set owner agent_id %q", ErrInvalidOwner, caller.AgentID, out.AgentID)
 		}
+	} else if out.AgentID != "" && !caller.IsAdmin {
+		return Owner{}, fmt.Errorf("%w: non-agent caller cannot assign owner agent_id %q", ErrInvalidOwner, out.AgentID)
 	}
 	if out.AgentID != "" && !validBoundedString(out.AgentID, MaxIDLength) {
 		return Owner{}, fmt.Errorf("%w: invalid owner agent_id", ErrInvalidOwner)
@@ -422,8 +428,9 @@ func ValidateGrants(grants []Grant) error {
 
 // ValidateGrantsForCaller enforces ValidateGrants plus caller-aware escalation
 // rules: a non-owner agent (caller.CallerKind == "agent" where owner.AgentID !=
-// caller.AgentID) can never grant VerbManage to SubjectAgent, and no agent can
-// self-grant SubjectAgent VerbManage to itself.
+// caller.AgentID) can never grant VerbManage to SubjectAgent, no agent can
+// self-grant SubjectAgent VerbManage to itself, and non-admin agents cannot
+// grant VerbManage to SubjectClient.
 func ValidateGrantsForCaller(caller Caller, owner Owner, grants []Grant) error {
 	if err := ValidateGrants(grants); err != nil {
 		return err
@@ -431,12 +438,17 @@ func ValidateGrantsForCaller(caller Caller, owner Owner, grants []Grant) error {
 	if caller.CallerKind == CallerAgent && !caller.IsAdmin {
 		isOwnerAgent := owner.AgentID != "" && owner.AgentID == caller.AgentID
 		for i, g := range grants {
-			if g.SubjectKind == SubjectAgent && slices.Contains(g.Verbs, VerbManage) {
-				if !isOwnerAgent {
-					return fmt.Errorf("%w: grant[%d] non-owner agent %q cannot grant manage to agent %q", ErrInvalidGrant, i, caller.AgentID, g.Subject)
-				}
-				if g.Subject == caller.AgentID {
-					return fmt.Errorf("%w: grant[%d] agent %q cannot grant manage to itself", ErrInvalidGrant, i, caller.AgentID)
+			if slices.Contains(g.Verbs, VerbManage) {
+				switch g.SubjectKind {
+				case SubjectAgent:
+					if !isOwnerAgent {
+						return fmt.Errorf("%w: grant[%d] non-owner agent %q cannot grant manage to agent %q", ErrInvalidGrant, i, caller.AgentID, g.Subject)
+					}
+					if g.Subject == caller.AgentID {
+						return fmt.Errorf("%w: grant[%d] agent %q cannot grant manage to itself", ErrInvalidGrant, i, caller.AgentID)
+					}
+				case SubjectClient:
+					return fmt.Errorf("%w: grant[%d] agent %q cannot grant manage to client %q", ErrInvalidGrant, i, caller.AgentID, g.Subject)
 				}
 			}
 		}
@@ -465,9 +477,26 @@ func Authorize(
 		return Decision{Allowed: false, Reason: "invalid_verb"}
 	}
 
-	// 2. Verified tenant admin bypass.
-	if caller.IsAdmin {
-		return Decision{Allowed: true, Reason: "admin"}
+	rankFn := tierRank
+	if rankFn == nil {
+		rankFn = DefaultTierRank
+	}
+	isQuarantined := targetTrustTier == "quarantined"
+	if !isQuarantined && targetTrustTier != "" {
+		if gotRank, okGot := rankFn(targetTrustTier); !okGot || gotRank < 0 {
+			isQuarantined = true
+		}
+	}
+	quarantineVeto := func(dec Decision) Decision {
+		if dec.Allowed && isQuarantined && (verb == VerbUse || verb == VerbInvoke || verb == VerbFork) {
+			return Decision{Allowed: false, Reason: "quarantined"}
+		}
+		return dec
+	}
+
+	// 2. Verified human tenant admin bypass (delegated agents never qualify).
+	if caller.IsAdmin && caller.CallerKind != CallerAgent {
+		return quarantineVeto(Decision{Allowed: true, Reason: "admin"})
 	}
 
 	// Require at least one verified caller identifier for non-admin requests.
@@ -489,11 +518,11 @@ func Authorize(
 	if isPrincipalOwner {
 		if verb == VerbManage && caller.CallerKind == CallerAgent {
 			if owner.AgentID != "" && owner.AgentID == caller.AgentID {
-				return Decision{Allowed: true, Reason: "owner"}
+				return quarantineVeto(Decision{Allowed: true, Reason: "owner"})
 			}
 			delegatedManageBlocked = true
 		} else {
-			return Decision{Allowed: true, Reason: "owner"}
+			return quarantineVeto(Decision{Allowed: true, Reason: "owner"})
 		}
 	}
 
@@ -501,27 +530,23 @@ func Authorize(
 	if isGroupOwner {
 		if verb == VerbManage && caller.CallerKind == CallerAgent {
 			if owner.AgentID != "" && owner.AgentID == caller.AgentID {
-				return Decision{Allowed: true, Reason: "group_owner"}
+				return quarantineVeto(Decision{Allowed: true, Reason: "group_owner"})
 			}
 			delegatedManageBlocked = true
 		} else {
-			return Decision{Allowed: true, Reason: "group_owner"}
+			return quarantineVeto(Decision{Allowed: true, Reason: "group_owner"})
 		}
 	}
 
 	// 4. Tenant-wide visibility allows read, use, invoke, fork (never manage).
 	if vis == VisibilityTenant && verb != VerbManage {
-		return Decision{Allowed: true, Reason: "tenant_visibility"}
+		return quarantineVeto(Decision{Allowed: true, Reason: "tenant_visibility"})
 	}
 
 	// 5. Explicit capability grants.
 	// On private resources, non-owner sharing grants are inactive; only an
 	// owner's explicit SubjectAgent delegation grant may satisfy the delegation
 	// guard above.
-	rankFn := tierRank
-	if rankFn == nil {
-		rankFn = DefaultTierRank
-	}
 	for _, g := range grants {
 		if vis == VisibilityPrivate {
 			if !(delegatedManageBlocked && g.SubjectKind == SubjectAgent) {
@@ -555,7 +580,11 @@ func Authorize(
 		case SubjectAgent:
 			subjectMatched = caller.CallerKind == CallerAgent && caller.AgentID != "" && caller.AgentID == g.Subject
 		case SubjectClient:
-			subjectMatched = caller.ClientID != "" && caller.ClientID == g.Subject
+			if verb == VerbManage && caller.CallerKind == CallerAgent {
+				subjectMatched = false
+			} else {
+				subjectMatched = caller.ClientID != "" && caller.ClientID == g.Subject
+			}
 		}
 		if !subjectMatched {
 			continue
@@ -565,6 +594,9 @@ func Authorize(
 		}
 		if g.PinnedDigest != "" && (targetDigest == "" || targetDigest != g.PinnedDigest) {
 			continue
+		}
+		if isQuarantined && (verb == VerbUse || verb == VerbInvoke || verb == VerbFork) {
+			return Decision{Allowed: false, Reason: "quarantined"}
 		}
 		if g.MinTrustTier != "" {
 			if targetTrustTier == "" {
@@ -576,7 +608,7 @@ func Authorize(
 				continue
 			}
 		}
-		return Decision{Allowed: true, Reason: "grant", GrantID: g.ID}
+		return quarantineVeto(Decision{Allowed: true, Reason: "grant", GrantID: g.ID})
 	}
 
 	if delegatedManageBlocked {

@@ -60,6 +60,8 @@ func (h *ConnectedHandler) MountAccessPointEndpoints(r chi.Router) {
 		r.Post("/agents/shared/{id}/fork", h.AccessPointForkSharedAgent)
 		r.Get("/agents/{agent}/trust", h.AccessPointGetAgentTrust)
 		r.Post("/agents/{agent}/invoke", h.AccessPointInvokeAgent)
+		r.Get("/usage/records/{id}/feedback", h.AccessPointListFeedback)
+		r.Post("/usage/records/{id}/feedback", h.AccessPointPostFeedback)
 		r.Get("/.well-known/oauth-protected-resource", h.AccessPointProtectedResource)
 		r.Get("/.well-known/oauth-protected-resource/mcp", h.AccessPointProtectedResource)
 		r.Get("/.well-known/oauth-protected-resource/mcp/{connection}", h.AccessPointProtectedResource)

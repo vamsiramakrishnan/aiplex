@@ -390,6 +390,9 @@ func (v *WIFValidator) ExtractIdentityWithContext(r *http.Request) (*models.WIFI
 		constrainRequestEvidence(r, identity.VerifiedEvidence)
 	}
 	identity.GroupsKnown = identity.VerifiedEvidence != nil && identity.VerifiedEvidence.GroupsPresent && identity.VerifiedEvidence.GroupsValid
+	if !identity.GroupsKnown {
+		identity.Groups = nil
+	}
 
 	return identity, withRawBearer(r.Context(), token, claims), nil
 }
@@ -432,6 +435,11 @@ func (v *WIFValidator) ResolveAccess(ctx context.Context, identity *models.WIFId
 	return v.resolveBindings(identity, bindings), nil
 }
 func (v *WIFValidator) resolveBindings(identity *models.WIFIdentity, bindings []models.RoleBinding) *models.ResolvedAccess {
+	access := &models.ResolvedAccess{Identity: *identity}
+	if !identity.HasKnownGroups() {
+		access.Identity.Groups = nil
+		return access
+	}
 	groupSet := make(map[string]bool, len(identity.Groups))
 	for _, g := range identity.Groups {
 		groupSet[g] = true
@@ -439,7 +447,6 @@ func (v *WIFValidator) resolveBindings(identity *models.WIFIdentity, bindings []
 
 	roleSet := make(map[models.IAMRole]bool)
 	scopeSet := make(map[string]bool)
-	access := &models.ResolvedAccess{Identity: *identity}
 
 	for _, binding := range bindings {
 		// Bare group labels are not globally unique. Multi-domain deployments must
@@ -463,8 +470,10 @@ func (v *WIFValidator) resolveBindings(identity *models.WIFIdentity, bindings []
 		}
 	}
 
-	for role := range roleSet {
-		access.Roles = append(access.Roles, role)
+	if identity.ActorID == "" {
+		for role := range roleSet {
+			access.Roles = append(access.Roles, role)
+		}
 	}
 	for scope := range scopeSet {
 		access.Scopes = append(access.Scopes, scope)
@@ -519,9 +528,10 @@ func LookupDelegatedAgent(ctx context.Context, store any, identity *models.WIFId
 // SyncUserScopes computes fresh effective scopes without persisting derived
 // grants. Historical versions mixed group grants into manual scopes; those
 // records require an explicit migration because their provenance was lost.
-// When identity carries a delegated ActorID matching a registered Agent with
-// non-empty AllowedScopes (or suspended status), effective Scopes are intersected
-// with the agent's Dimension A ceiling.
+// When identity carries a delegated ActorID, operator roles are cleared and
+// effective Scopes are intersected with the registered Agent's Dimension A
+// ceiling (failing closed for suspended, zero-scope, or unregistered workforce
+// delegated actors).
 func (v *WIFValidator) SyncUserScopes(ctx context.Context, identity *models.WIFIdentity) (*models.ResolvedAccess, error) {
 	if identity == nil || identity.Subject == "" || identity.Provider == "" || v.store == nil {
 		return nil, fmt.Errorf("verified identity and policy store required")
@@ -557,12 +567,15 @@ func (v *WIFValidator) SyncUserScopes(ctx context.Context, identity *models.WIFI
 	access.ManualScopes = mergeScopes(nil, manual)
 	access.Scopes = mergeScopes(manual, access.GroupScopes)
 	if identity.ActorID != "" {
+		access.Roles = nil
 		if ag := LookupDelegatedAgent(ctx, v.store, identity); ag != nil {
-			if ag.Status != "" && ag.Status != "active" {
+			if ag.Status != "" && ag.Status != models.AgentStatusActive {
 				access.Scopes = IntersectScopePatterns(access.Scopes, nil)
-			} else if len(ag.AllowedScopes) > 0 {
+			} else {
 				access.Scopes = IntersectScopePatterns(access.Scopes, ag.AllowedScopes)
 			}
+		} else if identity.IsWorkforce {
+			access.Scopes = IntersectScopePatterns(access.Scopes, nil)
 		}
 	}
 	return access, nil

@@ -72,13 +72,26 @@ func copyBufferedHeaders(dst, src http.Header) {
 // SharedAgentView augments agentplex.SharedAgent with its latest spec (when loaded) and trust summary.
 type SharedAgentView struct {
 	*agentplex.SharedAgent
-	Spec  *agentplex.AgentSpec `json:"spec,omitempty"`
-	Trust trust.Summary        `json:"trust"`
+	Version string               `json:"version,omitempty"`
+	Digest  string               `json:"digest,omitempty"`
+	Spec    *agentplex.AgentSpec `json:"spec,omitempty"`
+	Trust   trust.Summary        `json:"trust"`
+}
+
+func newSharedAgentView(ag *agentplex.SharedAgent, spec *agentplex.AgentSpec, sum trust.Summary) SharedAgentView {
+	var ver, dig string
+	if ag != nil {
+		ver = ag.LatestVersion
+		dig = ag.LatestDigest
+	}
+	return SharedAgentView{SharedAgent: ag, Version: ver, Digest: dig, Spec: spec, Trust: sum}
 }
 
 // SharedAgentPublishResponse returns updated agent metadata, the published version, and its trust summary.
 type SharedAgentPublishResponse struct {
 	*agentplex.SharedAgent
+	Version          string                        `json:"version,omitempty"`
+	Digest           string                        `json:"digest,omitempty"`
 	PublishedVersion *agentplex.SharedAgentVersion `json:"published_version"`
 	Trust            trust.Summary                 `json:"trust"`
 }
@@ -104,13 +117,16 @@ func (h *ConnectedHandler) agentTierLookup(tenant string) agentplex.TierLookup {
 			return trust.TierUnverified, nil
 		}
 		var owner sharing.Owner
+		var prov sharing.Provenance
 		if h.Store != nil {
 			if rec, err := h.Store.Get(ctx, tenant, agentplex.KindSharedAgent, agentID); err == nil {
 				var ag struct {
-					Owner sharing.Owner `json:"owner"`
+					Owner      sharing.Owner      `json:"owner"`
+					Provenance sharing.Provenance `json:"provenance"`
 				}
 				_ = json.Unmarshal(rec.Spec, &ag)
 				owner = ag.Owner
+				prov = ag.Provenance
 			}
 		}
 		sum, err := ts.Evaluate(ctx, trust.Target{
@@ -119,6 +135,7 @@ func (h *ConnectedHandler) agentTierLookup(tenant string) agentplex.TierLookup {
 			ResourceID:   agentID,
 			TargetDigest: digest,
 			Owner:        owner,
+			Provenance:   prov,
 		})
 		if err != nil {
 			return "", err
@@ -136,9 +153,11 @@ func (h *ConnectedHandler) evaluateAgentTrust(ctx context.Context, tenant string
 		return trust.Summary{Tier: trust.TierUnverified, Digest: digest}, nil
 	}
 	var owner sharing.Owner
+	var prov sharing.Provenance
 	var agentID string
 	if ag != nil {
 		owner = ag.Owner
+		prov = ag.Provenance
 		agentID = ag.ID
 	}
 	return ts.Evaluate(ctx, trust.Target{
@@ -147,6 +166,7 @@ func (h *ConnectedHandler) evaluateAgentTrust(ctx context.Context, tenant string
 		ResourceID:   agentID,
 		TargetDigest: digest,
 		Owner:        owner,
+		Provenance:   prov,
 	})
 }
 
@@ -173,6 +193,10 @@ func writeAgentPlexError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, sharing.ErrUnauthorized):
 		Error(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "verified identity required")
 	case errors.Is(err, sharing.ErrForbidden), errors.Is(err, agentplex.ErrForbidden):
+		if strings.HasSuffix(err.Error(), ": quarantined") || strings.Contains(err.Error(), "is quarantined") {
+			Error(w, r, http.StatusForbidden, "TRUST_POLICY_DENIED", err.Error())
+			return
+		}
 		Error(w, r, http.StatusForbidden, "SHARE_ACCESS_DENIED", err.Error())
 	case errors.Is(err, agentplex.ErrVersionNotFound):
 		Error(w, r, http.StatusNotFound, "AGENT_VERSION_NOT_FOUND", err.Error())
@@ -212,8 +236,10 @@ func (h *ConnectedHandler) UpdateAgentConnectionShares(w http.ResponseWriter, r 
 		writeAgentPlexError(w, r, err)
 		return
 	}
-	opCaller := caller
-	opCaller.IsAdmin = true
+	if caller.CallerKind == sharing.CallerAgent {
+		Error(w, r, http.StatusForbidden, "FORBIDDEN", "agent callers cannot configure agent connection sharing")
+		return
+	}
 	connID := idParam(r)
 	connRec, err := h.Store.Get(r.Context(), tenant, "agent-connection", connID)
 	if err != nil {
@@ -246,12 +272,17 @@ func (h *ConnectedHandler) UpdateAgentConnectionShares(w http.ResponseWriter, r 
 	if !explicitCAS {
 		expectedRev = existingRev
 	}
-	owner := sharing.Owner{PrincipalID: caller.PrincipalID}
+	originalOwner := sharing.Owner{PrincipalID: caller.PrincipalID}
 	if existingACL != nil {
-		owner = existingACL.Owner
+		originalOwner = existingACL.Owner
 	}
+	owner := originalOwner
 	if req.Owner != nil {
-		validatedOwner, oErr := sharing.ValidateOwnerForCaller(opCaller, *req.Owner)
+		if existingACL != nil && !caller.IsAdmin && caller.PrincipalID != existingACL.Owner.PrincipalID {
+			writeAgentPlexError(w, r, fmt.Errorf("%w: only the current human owner or an admin may transfer ownership", agentplex.ErrForbidden))
+			return
+		}
+		validatedOwner, oErr := sharing.ValidateOwnerForCaller(caller, *req.Owner)
 		if oErr != nil {
 			writeAgentPlexError(w, r, oErr)
 			return
@@ -273,7 +304,7 @@ func (h *ConnectedHandler) UpdateAgentConnectionShares(w http.ResponseWriter, r 
 		}
 		grants[i] = cp
 	}
-	if err := sharing.ValidateGrantsForCaller(opCaller, owner, grants); err != nil {
+	if err := sharing.ValidateGrantsForCaller(caller, originalOwner, grants); err != nil {
 		writeAgentPlexError(w, r, err)
 		return
 	}
@@ -405,7 +436,8 @@ func (h *ConnectedHandler) listVisibleAgentViews(
 	if svc == nil {
 		return []SharedAgentView{}, nil
 	}
-	items, err := svc.ListVisible(ctx, caller, filter, h.agentTierLookup(tenant))
+	tierFn := h.agentTierLookup(tenant)
+	items, err := svc.ListVisible(ctx, caller, filter, tierFn)
 	if err != nil {
 		return nil, err
 	}
@@ -416,37 +448,55 @@ func (h *ConnectedHandler) listVisibleAgentViews(
 		if createdByKind != "" && ag.Provenance.CreatedByCallerKind != createdByKind {
 			continue
 		}
-		sum, err := h.evaluateAgentTrust(ctx, tenant, ag, ag.LatestDigest)
-		if err != nil {
-			return nil, err
-		}
-		if minTrustTier != "" && !trust.MeetTier(sum.Tier, minTrustTier) {
-			continue
-		}
-		if ap != nil {
-			if sum.Quarantined || sum.Tier == trust.TierQuarantined {
+		var chosen *agentplex.VersionSummary
+		var chosenSum trust.Summary
+		for i := len(ag.Versions) - 1; i >= 0; i-- {
+			vs := ag.Versions[i]
+			sum, err := h.evaluateAgentTrust(ctx, tenant, ag, vs.Digest)
+			if err != nil {
+				return nil, err
+			}
+			if !svc.CanReadVersion(caller, ag, vs.Version, vs.Digest, sum.Tier) {
 				continue
 			}
-			if ap.MinAgentTrustTier != "" && !trust.MeetTier(sum.Tier, ap.MinAgentTrustTier) {
+			if minTrustTier != "" && !trust.MeetTier(sum.Tier, minTrustTier) {
 				continue
 			}
-			if agentRules.Len() > 0 {
-				tf := sum.ToolPolicyFacts()
-				facts := toolpolicy.Facts{
-					ToolName:        ag.ID,
-					ToolConnection:  "agentplex",
-					Caller:          pCaller,
-					AccessPointID:   ap.ID,
-					AccessPointTags: ap.Labels,
-					Time:            now,
-					Trust:           &tf,
-				}
-				if agentRules.Hidden(ctx, facts) {
+			if ap != nil {
+				if sum.Quarantined || sum.Tier == trust.TierQuarantined {
 					continue
 				}
+				if ap.MinAgentTrustTier != "" && !trust.MeetTier(sum.Tier, ap.MinAgentTrustTier) {
+					continue
+				}
+				if agentRules.Len() > 0 {
+					tf := sum.ToolPolicyFacts()
+					facts := toolpolicy.Facts{
+						ToolName:        ag.ID,
+						ToolConnection:  "agentplex",
+						Caller:          pCaller,
+						AccessPointID:   ap.ID,
+						AccessPointTags: ap.Labels,
+						Time:            now,
+						Trust:           &tf,
+					}
+					if agentRules.Hidden(ctx, facts) {
+						continue
+					}
+				}
 			}
+			vsCopy := vs
+			chosen = &vsCopy
+			chosenSum = sum
+			break
 		}
-		out = append(out, SharedAgentView{SharedAgent: ag, Trust: sum})
+		if chosen == nil {
+			continue
+		}
+		viewAg := ag.Clone()
+		viewAg.LatestVersion = chosen.Version
+		viewAg.LatestDigest = chosen.Digest
+		out = append(out, newSharedAgentView(viewAg, nil, chosenSum))
 	}
 	return out, nil
 }
@@ -503,7 +553,23 @@ type createSharedAgentEnvelope struct {
 
 func extractAgentSpecFromEnvelope(env createSharedAgentEnvelope) (agentplex.AgentSpec, error) {
 	if len(bytes.TrimSpace(env.Spec)) > 0 && string(bytes.TrimSpace(env.Spec)) != "null" {
-		return agentplex.DecodeAgentSpec(env.Spec)
+		spec, err := agentplex.DecodeAgentSpec(env.Spec)
+		if err != nil {
+			return agentplex.AgentSpec{}, err
+		}
+		if strings.TrimSpace(spec.Name) == "" && strings.TrimSpace(env.Name) != "" {
+			spec.Name = strings.TrimSpace(env.Name)
+		}
+		if strings.TrimSpace(spec.Description) == "" && strings.TrimSpace(env.Description) != "" {
+			spec.Description = strings.TrimSpace(env.Description)
+		}
+		if strings.TrimSpace(spec.AccessPointID) == "" && strings.TrimSpace(env.AccessPointID) != "" {
+			spec.AccessPointID = strings.TrimSpace(env.AccessPointID)
+		}
+		if len(spec.Tags) == 0 && len(env.Tags) > 0 {
+			spec.Tags = env.Tags
+		}
+		return spec, nil
 	}
 	return agentplex.AgentSpec{
 		Name:                 env.Name,
@@ -574,7 +640,7 @@ func (h *ConnectedHandler) createSharedAgentForCaller(w http.ResponseWriter, r *
 	}
 	specCopy := ver.Spec.Clone()
 	w.Header().Set("ETag", fmt.Sprintf("%q", strconv.FormatUint(ag.Revision, 10)))
-	JSON(w, http.StatusCreated, SharedAgentView{SharedAgent: ag, Spec: &specCopy, Trust: sum})
+	JSON(w, http.StatusCreated, newSharedAgentView(ag, &specCopy, sum))
 }
 
 // CreateSharedAgent serves POST /api/v1/a2a/shared.
@@ -591,11 +657,11 @@ func (h *ConnectedHandler) CreateSharedAgent(w http.ResponseWriter, r *http.Requ
 	h.createSharedAgentForCaller(w, r, tenant, caller, "")
 }
 
-func (h *ConnectedHandler) loadLatestSharedAgentSpec(ctx context.Context, tenant string, ag *agentplex.SharedAgent) *agentplex.AgentSpec {
-	if h == nil || h.Store == nil || ag == nil || ag.LatestVersion == "" {
+func (h *ConnectedHandler) loadSharedAgentSpecByVersion(ctx context.Context, tenant, agentID, version string) *agentplex.AgentSpec {
+	if h == nil || h.Store == nil || agentID == "" || version == "" {
 		return nil
 	}
-	rec, err := h.Store.Get(ctx, tenant, agentplex.KindSharedAgentVersion, ag.ID+"@"+ag.LatestVersion)
+	rec, err := h.Store.Get(ctx, tenant, agentplex.KindSharedAgentVersion, agentID+"@"+version)
 	if err != nil {
 		return nil
 	}
@@ -607,25 +673,56 @@ func (h *ConnectedHandler) loadLatestSharedAgentSpec(ctx context.Context, tenant
 	return &cp
 }
 
+func (h *ConnectedHandler) loadLatestSharedAgentSpec(ctx context.Context, tenant string, ag *agentplex.SharedAgent) *agentplex.AgentSpec {
+	if ag == nil {
+		return nil
+	}
+	return h.loadSharedAgentSpecByVersion(ctx, tenant, ag.ID, ag.LatestVersion)
+}
+
 func (h *ConnectedHandler) getSharedAgentForCaller(w http.ResponseWriter, r *http.Request, tenant string, caller sharing.Caller, id string) {
 	svc := h.agentPlexService()
 	if svc == nil {
 		Error(w, r, http.StatusServiceUnavailable, "STORE_UNAVAILABLE", "agent registry unavailable")
 		return
 	}
-	ag, err := svc.Get(r.Context(), caller, id, h.agentTierLookup(tenant))
+	tierFn := h.agentTierLookup(tenant)
+	ag, err := svc.Get(r.Context(), caller, id, tierFn)
 	if err != nil {
 		writeAgentPlexError(w, r, err)
 		return
 	}
-	sum, err := h.evaluateAgentTrust(r.Context(), tenant, ag, ag.LatestDigest)
-	if err != nil {
-		writeAgentPlexError(w, r, err)
+	viewAg := ag.Clone()
+	var readable []agentplex.VersionSummary
+	var topSum trust.Summary
+	for _, vs := range ag.Versions {
+		sum, tErr := h.evaluateAgentTrust(r.Context(), tenant, ag, vs.Digest)
+		if tErr != nil {
+			writeAgentPlexError(w, r, tErr)
+			return
+		}
+		if svc.CanReadVersion(caller, ag, vs.Version, vs.Digest, sum.Tier) {
+			readable = append(readable, vs)
+			topSum = sum
+		}
+	}
+	if len(readable) == 0 {
+		writeAgentPlexError(w, r, agentplex.ErrForbidden)
 		return
 	}
-	spec := h.loadLatestSharedAgentSpec(r.Context(), tenant, ag)
+	top := readable[len(readable)-1]
+	viewAg.Versions = readable
+	viewAg.LatestVersion = top.Version
+	viewAg.LatestDigest = top.Digest
+	spec := h.loadSharedAgentSpecByVersion(r.Context(), tenant, ag.ID, top.Version)
+	if spec != nil {
+		if spec.Name != "" {
+			viewAg.Name = spec.Name
+		}
+		viewAg.Description = spec.Description
+	}
 	w.Header().Set("ETag", fmt.Sprintf("%q", strconv.FormatUint(ag.Revision, 10)))
-	JSON(w, http.StatusOK, SharedAgentView{SharedAgent: ag, Spec: spec, Trust: sum})
+	JSON(w, http.StatusOK, newSharedAgentView(viewAg, spec, topSum))
 }
 
 // GetSharedAgent serves GET /api/v1/a2a/shared/{id}.
@@ -655,6 +752,10 @@ func (h *ConnectedHandler) publishSharedAgentVersionForCaller(w http.ResponseWri
 			return
 		}
 		writeAgentPlexError(w, r, fmt.Errorf("%w: %v", agentplex.ErrInvalid, err))
+		return
+	}
+	if bodyID := strings.TrimSpace(env.ID); bodyID != "" && bodyID != id {
+		Error(w, r, http.StatusBadRequest, "INVALID_AGENT", fmt.Sprintf("agent id %q in body does not match path %q", bodyID, id))
 		return
 	}
 	spec, err := extractAgentSpecFromEnvelope(env)
@@ -699,7 +800,13 @@ func (h *ConnectedHandler) publishSharedAgentVersionForCaller(w http.ResponseWri
 		status = http.StatusOK
 	}
 	w.Header().Set("ETag", fmt.Sprintf("%q", strconv.FormatUint(ag.Revision, 10)))
-	JSON(w, status, SharedAgentPublishResponse{SharedAgent: ag, PublishedVersion: ver, Trust: sum})
+	JSON(w, status, SharedAgentPublishResponse{
+		SharedAgent:      ag,
+		Version:          ver.Version,
+		Digest:           ver.Digest,
+		PublishedVersion: ver,
+		Trust:            sum,
+	})
 }
 
 // PublishSharedAgentVersion serves POST /api/v1/a2a/shared/{id}/versions.
@@ -756,7 +863,7 @@ func (h *ConnectedHandler) updateSharedAgentSharesForCaller(w http.ResponseWrite
 	}
 	spec := h.loadLatestSharedAgentSpec(r.Context(), tenant, ag)
 	w.Header().Set("ETag", fmt.Sprintf("%q", strconv.FormatUint(ag.Revision, 10)))
-	JSON(w, http.StatusOK, SharedAgentView{SharedAgent: ag, Spec: spec, Trust: sum})
+	JSON(w, http.StatusOK, newSharedAgentView(ag, spec, sum))
 }
 
 // UpdateSharedAgentShares serves PUT /api/v1/a2a/shared/{id}/shares.
@@ -848,7 +955,7 @@ func (h *ConnectedHandler) forkSharedAgentForCaller(w http.ResponseWriter, r *ht
 	}
 	specCopy := ver.Spec.Clone()
 	w.Header().Set("ETag", fmt.Sprintf("%q", strconv.FormatUint(ag.Revision, 10)))
-	JSON(w, http.StatusCreated, SharedAgentView{SharedAgent: ag, Spec: &specCopy, Trust: sum})
+	JSON(w, http.StatusCreated, newSharedAgentView(ag, &specCopy, sum))
 }
 
 // ForkSharedAgent serves POST /api/v1/a2a/shared/{id}/fork.
@@ -976,6 +1083,10 @@ func (h *ConnectedHandler) AttestSharedAgent(w http.ResponseWriter, r *http.Requ
 		writeAgentPlexError(w, r, err)
 		return
 	}
+	if caller.CallerKind == sharing.CallerAgent {
+		Error(w, r, http.StatusForbidden, "FORBIDDEN", "agent callers cannot attest shared agent versions")
+		return
+	}
 	caller.IsAdmin = true
 	req, err := decodeOptionalGovernanceJSON(r, h.maxControlBodyBytes())
 	if err != nil {
@@ -1037,6 +1148,10 @@ func (h *ConnectedHandler) RevokeSharedAgentAttestation(w http.ResponseWriter, r
 		writeAgentPlexError(w, r, err)
 		return
 	}
+	if caller.CallerKind == sharing.CallerAgent {
+		Error(w, r, http.StatusForbidden, "FORBIDDEN", "agent callers cannot revoke shared agent attestations")
+		return
+	}
 	caller.IsAdmin = true
 	req, err := decodeOptionalGovernanceJSON(r, h.maxControlBodyBytes())
 	if err != nil {
@@ -1095,6 +1210,10 @@ func (h *ConnectedHandler) QuarantineSharedAgent(w http.ResponseWriter, r *http.
 	caller, err := h.sharingCaller(r, tenant)
 	if err != nil {
 		writeAgentPlexError(w, r, err)
+		return
+	}
+	if caller.CallerKind == sharing.CallerAgent {
+		Error(w, r, http.StatusForbidden, "FORBIDDEN", "agent callers cannot quarantine shared agents")
 		return
 	}
 	opCaller := caller
@@ -1168,6 +1287,10 @@ func (h *ConnectedHandler) ClearSharedAgentQuarantine(w http.ResponseWriter, r *
 	caller, err := h.sharingCaller(r, tenant)
 	if err != nil {
 		writeAgentPlexError(w, r, err)
+		return
+	}
+	if caller.CallerKind == sharing.CallerAgent {
+		Error(w, r, http.StatusForbidden, "FORBIDDEN", "agent callers cannot clear shared agent quarantine")
 		return
 	}
 	opCaller := caller
@@ -1729,6 +1852,48 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 		return
 	}
 
+	// Validate user messages and resolve execution AccessPoint BEFORE any trust/CEL checks or ledger writes (F-04, F-07).
+	var userMsgs []map[string]any
+	if ver.Spec.DelegateConnectionID == "" {
+		var uErr error
+		userMsgs, uErr = extractUserMessages(inPayload)
+		if uErr != nil {
+			Error(w, r, http.StatusBadRequest, "INVALID_INVOCATION", uErr.Error())
+			return
+		}
+	}
+
+	reqAPID := strings.TrimSpace(r.URL.Query().Get("access_point"))
+	if reqAPID == "" {
+		reqAPID = strings.TrimSpace(inPayload.AccessPointID)
+	}
+	if reqAPID == "" {
+		reqAPID = ver.Spec.AccessPointID
+	}
+
+	effectiveAP := ap
+	effectiveCall := call
+	if ver.Spec.DelegateConnectionID == "" {
+		resolvedAP, resolvedCall, errStatus, errCode, errMsg, okAP := h.resolveModelExecutionAccessPoint(r, tenant, ap, call, reqAPID, ver.Spec.Model)
+		if !okAP {
+			Error(w, r, errStatus, errCode, errMsg)
+			return
+		}
+		effectiveAP = &resolvedAP
+		effectiveCall = resolvedCall
+	} else if effectiveAP == nil && reqAPID != "" {
+		resolvedAP, resolvedCall, errStatus, errCode, errMsg, okAP := h.resolveExplicitAccessPoint(r, tenant, reqAPID)
+		if !okAP {
+			Error(w, r, errStatus, errCode, errMsg)
+			return
+		}
+		effectiveAP = &resolvedAP
+		effectiveCall = resolvedCall
+	}
+	if effectiveCall != nil {
+		r = r.WithContext(withAccessPointCall(r.Context(), effectiveCall))
+	}
+
 	preTrust, err := h.evaluateAgentTrust(r.Context(), tenant, shared, ver.Digest)
 	if err != nil {
 		writeAgentPlexError(w, r, err)
@@ -1736,7 +1901,7 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 	}
 
 	r, parentReqID := ensureRequestID(r)
-	allowed, ruleID, errClass, denyMsg := h.checkAgentTrustAndRules(
+	allowed, _, _, denyMsg := h.checkAgentTrustAndRules(
 		r.Context(),
 		caller,
 		shared.ID,
@@ -1745,35 +1910,71 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 		ver.Digest,
 		preTrust,
 		rawBody,
-		ap,
+		effectiveAP,
 	)
 	if !allowed {
-		func() {
-			dw, dr, usage := h.beginUsage(w, r, tenant, usageledger.PlaneA2A, shared.ID)
-			defer usage.finish()
-			usage.set(func(rec *usageledger.Record) {
-				rec.Provider = "aiplex-agent"
-				rec.Operation = "invoke"
-				rec.ModelID = ver.Spec.Model
-				rec.ResourceVersion = ver.Version
-				rec.ResourceDigest = ver.Digest
-				if rec.CallerKind == "" {
-					rec.CallerKind = caller.CallerKind
-				}
-				if rec.PrincipalID == "" {
-					rec.PrincipalID = caller.PrincipalID
-				}
-			})
-			usage.uncosted()
-			usage.policyDecision(errClass, ruleID)
-			Error(dw, dr, http.StatusForbidden, "TRUST_POLICY_DENIED", denyMsg)
-		}()
-		h.flushLedger()
-		_, _ = h.evaluateAgentTrust(r.Context(), tenant, shared, ver.Digest)
+		Error(w, r, http.StatusForbidden, "TRUST_POLICY_DENIED", denyMsg)
 		return
 	}
 
-	// Resolve all pinned skills under the invoking caller's own permissions and trust gates.
+	// Enforce delegate connection allowlist, quarantine/trust/CEL rules, and caller authz BEFORE opening parentUsage (F-09, F-03).
+	if ver.Spec.DelegateConnectionID != "" {
+		connID := ver.Spec.DelegateConnectionID
+		exposedName := connID
+		if effectiveAP != nil {
+			exposed := false
+			for _, entry := range effectiveAP.Agents {
+				if entry.ConnectionRef == connID {
+					exposed = true
+					exposedName = entry.Name
+					break
+				}
+			}
+			if !exposed {
+				Error(w, r, http.StatusForbidden, "ACTION_DENIED", fmt.Sprintf("delegate connection %q is not exposed by access point %q", connID, effectiveAP.ID))
+				return
+			}
+		}
+		connRec, gErr := h.Store.Get(r.Context(), tenant, "agent-connection", connID)
+		if gErr != nil {
+			writeAgentPlexError(w, r, gErr)
+			return
+		}
+		connDigest := agentConnectionDigest(connRec.Spec)
+		connSum, tErr := h.evaluateConnectionTrust(r.Context(), tenant, connID, connDigest)
+		if tErr != nil {
+			writeAgentPlexError(w, r, tErr)
+			return
+		}
+		connAllowed, _, _, connDenyMsg := h.checkAgentTrustAndRules(
+			r.Context(),
+			caller,
+			exposedName,
+			connID,
+			"",
+			connDigest,
+			connSum,
+			rawBody,
+			effectiveAP,
+		)
+		if !connAllowed {
+			Error(w, r, http.StatusForbidden, "TRUST_POLICY_DENIED", connDenyMsg)
+			return
+		}
+		allowedConn, cErr := h.authorizeDelegateConnection(r.Context(), caller, connID)
+		if cErr != nil || !allowedConn {
+			Error(w, r, http.StatusForbidden, "SHARE_ACCESS_DENIED", fmt.Sprintf("caller is not authorized to invoke delegate connection %q", connID))
+			return
+		}
+	}
+
+	// Resolve all pinned skills under BOTH the SharedAgent owner's and the invoking caller's permissions & trust gates (F-08, F-03, F-07).
+	type resolvedSkillUse struct {
+		sk           *skillsplex.Skill
+		ver          *skillsplex.SkillVersion
+		recordedName string
+	}
+	var resolvedSkills []resolvedSkillUse
 	skillDigests := make(map[string]string, len(ver.Spec.SkillRefs))
 	var skillSections []string
 	if len(ver.Spec.SkillRefs) > 0 {
@@ -1782,12 +1983,18 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 			Error(w, r, http.StatusServiceUnavailable, "STORE_UNAVAILABLE", "skill registry unavailable")
 			return
 		}
+		ownerCaller := callerFromResourceOwner(tenant, shared.Owner)
+		tierFn := h.skillTierLookup(tenant)
 		for _, pin := range ver.Spec.SkillRefs {
 			pinSel := pin.Version
 			if pinSel == "" && pin.Digest != "" {
 				pinSel = pin.Digest
 			}
-			sk, skVer, skErr := skSvc.GetBundle(r.Context(), caller, pin.SkillID, pinSel, h.skillTierLookup(tenant))
+			if _, _, ownerErr := skSvc.GetBundle(r.Context(), ownerCaller, pin.SkillID, pinSel, tierFn); ownerErr != nil {
+				Error(w, r, http.StatusForbidden, "SHARE_ACCESS_DENIED", fmt.Sprintf("shared agent owner is not authorized to use referenced skill %q", pin.SkillID))
+				return
+			}
+			sk, skVer, skErr := skSvc.GetBundle(r.Context(), caller, pin.SkillID, pinSel, tierFn)
 			if skErr != nil {
 				writeSkillsPlexError(w, r, skErr)
 				return
@@ -1802,73 +2009,73 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 				return
 			}
 			effectiveMinSkillTier := pin.MinTrustTier
-			if ap != nil && ap.MinSkillTrustTier != "" {
+			if effectiveAP != nil && effectiveAP.MinSkillTrustTier != "" {
 				pRank, _ := trust.TierRank(effectiveMinSkillTier)
-				apRank, _ := trust.TierRank(ap.MinSkillTrustTier)
+				apRank, _ := trust.TierRank(effectiveAP.MinSkillTrustTier)
 				if effectiveMinSkillTier == "" || apRank > pRank {
-					effectiveMinSkillTier = ap.MinSkillTrustTier
+					effectiveMinSkillTier = effectiveAP.MinSkillTrustTier
 				}
 			}
-			skAllowed, skRuleID, skErrClass, skDenyMsg := h.checkSkillTrustAndRules(r.Context(), caller, sk, skVer, skSum, effectiveMinSkillTier, ap)
-			childSkillCtx, _ := newChildRequestContext(r.Context(), parentReqID)
-			childSkillReq := r.WithContext(childSkillCtx)
+			skAllowed, _, _, skDenyMsg := h.checkSkillTrustAndRules(r.Context(), caller, sk, skVer, skSum, effectiveMinSkillTier, effectiveAP)
+			if !skAllowed {
+				Error(w, r, http.StatusForbidden, "TRUST_POLICY_DENIED", skDenyMsg)
+				return
+			}
 			recordedName := sk.Name
 			if recordedName == "" {
 				recordedName = sk.ID
 			}
-			if !skAllowed {
-				sink := newBufferedResponseWriter()
-				func() {
-					dw, dr, usage := h.beginUsage(sink, childSkillReq, tenant, usageledger.PlaneSkills, sk.ID)
-					defer usage.finish()
-					usage.set(func(rec *usageledger.Record) {
-						rec.Provider = "aiplex-skills"
-						rec.Operation = "skills/bundle"
-						rec.SkillName = recordedName
-						rec.ResourceVersion = skVer.Version
-						rec.ResourceDigest = skVer.Digest
-						if rec.CallerKind == "" {
-							rec.CallerKind = caller.CallerKind
-						}
-						if rec.PrincipalID == "" {
-							rec.PrincipalID = caller.PrincipalID
-						}
-					})
-					usage.uncosted()
-					usage.policyDecision(skErrClass, skRuleID)
-					Error(dw, dr, http.StatusForbidden, "TRUST_POLICY_DENIED", skDenyMsg)
-				}()
-				h.flushLedger()
-				_, _ = h.evaluateSkillTrust(r.Context(), tenant, sk, skVer.Digest)
-				Error(w, r, http.StatusForbidden, "TRUST_POLICY_DENIED", skDenyMsg)
-				return
-			}
-			// Record child skillsplex bundle resolution correlated to parentReqID.
-			sink := newBufferedResponseWriter()
-			func() {
-				bw, _, usage := h.beginUsage(sink, childSkillReq, tenant, usageledger.PlaneSkills, sk.ID)
-				defer usage.finish()
-				usage.set(func(rec *usageledger.Record) {
-					rec.Provider = "aiplex-skills"
-					rec.Operation = "skills/bundle"
-					rec.SkillName = recordedName
-					rec.ResourceVersion = skVer.Version
-					rec.ResourceDigest = skVer.Digest
-					if rec.CallerKind == "" {
-						rec.CallerKind = caller.CallerKind
-					}
-					if rec.PrincipalID == "" {
-						rec.PrincipalID = caller.PrincipalID
-					}
-				})
-				usage.uncosted()
-				bw.WriteHeader(http.StatusOK)
-			}()
+			resolvedSkills = append(resolvedSkills, resolvedSkillUse{sk: sk, ver: skVer, recordedName: recordedName})
 			skillDigests[sk.ID] = skVer.Digest
 			if md := extractSkillMarkdown(sk, skVer); md != "" {
 				skillSections = append(skillSections, md)
 			}
 		}
+	}
+
+	// Build model request BEFORE parentUsage when executing via model backend.
+	var wireProto string
+	var modelReq *http.Request
+	childDispatchCtx, _ := newChildRequestContext(r.Context(), parentReqID)
+	if effectiveCall != nil {
+		childDispatchCtx = withAccessPointCall(childDispatchCtx, effectiveCall)
+	}
+	if ver.Spec.DelegateConnectionID == "" {
+		sysPrompt := composeSystemPrompt(ver.Spec.Instructions, skillSections)
+		var mStatus int
+		var mCode, mMsg string
+		var okReq bool
+		wireProto, modelReq, mStatus, mCode, mMsg, okReq = h.buildInProcessModelRequest(r, childDispatchCtx, tenant, *effectiveAP, ver.Spec, sysPrompt, userMsgs)
+		if !okReq {
+			Error(w, r, mStatus, mCode, mMsg)
+			return
+		}
+	}
+
+	// Record child skillsplex bundle resolutions correlated to parentReqID now that preflight checks passed.
+	for _, rs := range resolvedSkills {
+		childSkillCtx, _ := newChildRequestContext(r.Context(), parentReqID)
+		childSkillReq := r.WithContext(childSkillCtx)
+		sink := newBufferedResponseWriter()
+		func() {
+			bw, _, usage := h.beginUsage(sink, childSkillReq, tenant, usageledger.PlaneSkills, rs.sk.ID)
+			defer usage.finish()
+			usage.set(func(rec *usageledger.Record) {
+				rec.Provider = "aiplex-skills"
+				rec.Operation = "skills/bundle"
+				rec.SkillName = rs.recordedName
+				rec.ResourceVersion = rs.ver.Version
+				rec.ResourceDigest = rs.ver.Digest
+				if rec.CallerKind == "" {
+					rec.CallerKind = caller.CallerKind
+				}
+				if rec.PrincipalID == "" {
+					rec.PrincipalID = caller.PrincipalID
+				}
+			})
+			usage.uncosted()
+			bw.WriteHeader(http.StatusOK)
+		}()
 	}
 
 	// Execute parent A2APlex exchange into a buffer so ledger flush + trust re-evaluation complete before encoding the 200 JSON body.
@@ -1881,7 +2088,7 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 	var childFailBody []byte
 
 	func() {
-		pw, pr, parentUsage := h.beginUsage(parentBuf, r, tenant, usageledger.PlaneA2A, shared.ID)
+		pw, _, parentUsage := h.beginUsage(parentBuf, r, tenant, usageledger.PlaneA2A, shared.ID)
 		defer parentUsage.finish()
 		parentUsage.set(func(rec *usageledger.Record) {
 			rec.Provider = "aiplex-agent"
@@ -1898,24 +2105,10 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 		})
 		parentUsage.uncosted()
 
-		childCtx, _ := newChildRequestContext(pr.Context(), parentReqID)
-
 		if ver.Spec.DelegateConnectionID != "" {
-			allowedConn, cErr := h.authorizeDelegateConnection(childCtx, caller, ver.Spec.DelegateConnectionID)
-			if cErr != nil || !allowedConn {
-				childFailed = true
-				childFailStatus = http.StatusForbidden
-				errBuf := newBufferedResponseWriter()
-				Error(errBuf, r, http.StatusForbidden, "SHARE_ACCESS_DENIED", fmt.Sprintf("caller is not authorized to invoke delegate connection %q", ver.Spec.DelegateConnectionID))
-				childFailHeaders = errBuf.Header()
-				childFailBody = errBuf.body.Bytes()
-				parentUsage.policyDecision(toolpolicy.ClassDenied, "delegate_connection_authz")
-				pw.WriteHeader(http.StatusForbidden)
-				return
-			}
 			forwardBody := rawBody
 			if inPayload.Operation == "" {
-				if conn, gErr := h.accessPointAgentConnection(childCtx, tenant, ver.Spec.DelegateConnectionID); gErr == nil {
+				if conn, gErr := h.accessPointAgentConnection(childDispatchCtx, tenant, ver.Spec.DelegateConnectionID); gErr == nil {
 					ops := agentConnectionOperations(conn)
 					defOp := "invoke"
 					if len(ops) > 0 {
@@ -1935,7 +2128,7 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 					}
 				}
 			}
-			inner := delegateRequest(r.WithContext(childCtx), call, "/api/v1/a2a/connections/"+ver.Spec.DelegateConnectionID+"/invoke", ver.Spec.DelegateConnectionID, forwardBody)
+			inner := delegateRequest(r.WithContext(childDispatchCtx), effectiveCall, "/api/v1/a2a/connections/"+ver.Spec.DelegateConnectionID+"/invoke", ver.Spec.DelegateConnectionID, forwardBody)
 			childBuf := newBufferedResponseWriter()
 			h.InvokeAgent(childBuf, inner)
 			if childBuf.statusCode() >= 400 {
@@ -1956,54 +2149,6 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 				outputText = string(rawBytes)
 			}
 			pw.WriteHeader(http.StatusOK)
-			return
-		}
-
-		userMsgs, uErr := extractUserMessages(inPayload)
-		if uErr != nil {
-			childFailed = true
-			childFailStatus = http.StatusBadRequest
-			errBuf := newBufferedResponseWriter()
-			Error(errBuf, r, http.StatusBadRequest, "INVALID_INVOCATION", uErr.Error())
-			childFailHeaders = errBuf.Header()
-			childFailBody = errBuf.body.Bytes()
-			parentUsage.noteClass("invalid_invocation")
-			pw.WriteHeader(http.StatusBadRequest)
-			return
-		}
-
-		reqAPID := strings.TrimSpace(r.URL.Query().Get("access_point"))
-		if reqAPID == "" {
-			reqAPID = strings.TrimSpace(inPayload.AccessPointID)
-		}
-		if reqAPID == "" {
-			reqAPID = ver.Spec.AccessPointID
-		}
-		targetAP, targetCall, errStatus, errCode, errMsg, okAP := h.resolveModelExecutionAccessPoint(r, tenant, ap, call, reqAPID, ver.Spec.Model)
-		if !okAP {
-			childFailed = true
-			childFailStatus = errStatus
-			errBuf := newBufferedResponseWriter()
-			Error(errBuf, r, errStatus, errCode, errMsg)
-			childFailHeaders = errBuf.Header()
-			childFailBody = errBuf.body.Bytes()
-			parentUsage.noteClass(strings.ToLower(errCode))
-			pw.WriteHeader(errStatus)
-			return
-		}
-
-		sysPrompt := composeSystemPrompt(ver.Spec.Instructions, skillSections)
-		childCtx = withAccessPointCall(childCtx, targetCall)
-		wireProto, modelReq, mStatus, mCode, mMsg, okReq := h.buildInProcessModelRequest(r, childCtx, tenant, targetAP, ver.Spec, sysPrompt, userMsgs)
-		if !okReq {
-			childFailed = true
-			childFailStatus = mStatus
-			errBuf := newBufferedResponseWriter()
-			Error(errBuf, r, mStatus, mCode, mMsg)
-			childFailHeaders = errBuf.Header()
-			childFailBody = errBuf.body.Bytes()
-			parentUsage.noteClass(strings.ToLower(mCode))
-			pw.WriteHeader(mStatus)
 			return
 		}
 

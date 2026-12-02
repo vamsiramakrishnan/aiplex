@@ -3,7 +3,9 @@ package auth
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
+	"strings"
 
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 )
@@ -68,7 +70,7 @@ func IntersectScopePatterns(scopes, ceiling []string) []string {
 		}
 	}
 	for _, s := range scopes {
-		if len(s) > len("aiplex:tenant:") && s[:len("aiplex:tenant:")] == "aiplex:tenant:" {
+		if len(s) > len("aiplex:tenant:") && strings.HasPrefix(s, "aiplex:tenant:") {
 			add(s)
 			continue
 		}
@@ -77,6 +79,12 @@ func IntersectScopePatterns(scopes, ceiling []string) []string {
 		}
 	}
 	for _, c := range ceiling {
+		if strings.HasPrefix(c, "aiplex:tenant:") {
+			if slices.Contains(scopes, c) {
+				add(c)
+			}
+			continue
+		}
 		if ScopeAllowed(scopes, c) {
 			add(c)
 		}

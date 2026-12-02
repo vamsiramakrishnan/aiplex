@@ -255,6 +255,67 @@ func (h *UsageHandler) ListRecords(w http.ResponseWriter, r *http.Request) {
 	JSON(w, http.StatusOK, page)
 }
 
+// resolveRecord resolves a visible usage record by internal Record.ID ("ul_...")
+// or, when Get returns ErrNotFound and id is a valid RequestID ("req-..."), by
+// RequestID (falling back to ParentRequestID), preferring SourceManaged records.
+func (h *UsageHandler) resolveRecord(ctx context.Context, tenant, id string, visibility []string) (usageledger.Record, error) {
+	record, err := h.Ledger.Get(ctx, tenant, id)
+	if err == nil {
+		if record.TenantID != tenant || !(usageledger.Filter{Visibility: visibility}).Matches(record) {
+			return usageledger.Record{}, usageledger.ErrNotFound
+		}
+		return record, nil
+	}
+	if !errors.Is(err, usageledger.ErrNotFound) || !requestIDPattern.MatchString(id) {
+		return usageledger.Record{}, err
+	}
+	pickBest := func(recs []usageledger.Record) (usageledger.Record, bool) {
+		var best *usageledger.Record
+		for i := range recs {
+			r := &recs[i]
+			if r.TenantID != tenant || !(usageledger.Filter{Visibility: visibility}).Matches(*r) {
+				continue
+			}
+			if best == nil {
+				best = r
+				continue
+			}
+			if best.Source != usageledger.SourceManaged && r.Source == usageledger.SourceManaged {
+				best = r
+				continue
+			}
+			if best.Status == usageledger.StatusDenied && r.Status != usageledger.StatusDenied && r.Source == best.Source {
+				best = r
+			}
+		}
+		if best == nil {
+			return usageledger.Record{}, false
+		}
+		return *best, true
+	}
+	page, lErr := h.Ledger.List(ctx, tenant, usageledger.Query{
+		Filter: usageledger.Filter{RequestID: id, Visibility: visibility},
+		Limit:  50,
+	})
+	if lErr != nil {
+		return usageledger.Record{}, lErr
+	}
+	if found, ok := pickBest(page.Records); ok {
+		return found, nil
+	}
+	parentPage, pErr := h.Ledger.List(ctx, tenant, usageledger.Query{
+		Filter: usageledger.Filter{ParentRequestID: id, Visibility: visibility},
+		Limit:  50,
+	})
+	if pErr != nil {
+		return usageledger.Record{}, pErr
+	}
+	if found, ok := pickBest(parentPage.Records); ok {
+		return found, nil
+	}
+	return usageledger.Record{}, usageledger.ErrNotFound
+}
+
 // GetRecord returns one visible record.
 // GET /api/v1/usage/records/{id}
 func (h *UsageHandler) GetRecord(w http.ResponseWriter, r *http.Request) {
@@ -270,14 +331,9 @@ func (h *UsageHandler) GetRecord(w http.ResponseWriter, r *http.Request) {
 		Error(w, r, http.StatusNotFound, "NOT_FOUND", "usage record not found")
 		return
 	}
-	record, err := h.Ledger.Get(r.Context(), tenant, id)
+	record, err := h.resolveRecord(r.Context(), tenant, id, visibility)
 	if err != nil {
 		h.storeError(w, r, err)
-		return
-	}
-	// Invisible records are indistinguishable from missing ones.
-	if record.TenantID != tenant || !(usageledger.Filter{Visibility: visibility}).Matches(record) {
-		Error(w, r, http.StatusNotFound, "NOT_FOUND", "usage record not found")
 		return
 	}
 	if visibility != nil {

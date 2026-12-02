@@ -130,6 +130,8 @@ var intendedRoutePolicy = map[string]string{
 	"POST /ap/{apid}/agents/shared/{id}/fork":                          "auth/t",
 	"GET /ap/{apid}/agents/{agent}/trust":                              "auth/t",
 	"POST /ap/{apid}/agents/{agent}/invoke":                            "auth/t",
+	"GET /ap/{apid}/usage/records/{id}/feedback":                       "auth/t",
+	"POST /ap/{apid}/usage/records/{id}/feedback":                      "auth/t",
 	// MCP Streamable HTTP is mounted for every method.
 	"* /ap/{apid}/mcp":              "auth/t",
 	"* /ap/{apid}/mcp/{connection}": "auth/t",

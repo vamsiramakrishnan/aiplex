@@ -269,17 +269,21 @@ type Record struct {
 	StartedAt    time.Time `json:"started_at"`
 	FinishedAt   time.Time `json:"finished_at"`
 	LatencyMS    int64     `json:"latency_ms"`
-	Plane        string    `json:"plane"`
-	Provider     string    `json:"provider,omitempty"`
-	ResourceID      string   `json:"resource_id,omitempty"`
-	ResourceVersion string   `json:"resource_version,omitempty"`
-	ResourceDigest  string   `json:"resource_digest,omitempty"`
-	Operation       string   `json:"operation,omitempty"`
-	ModelID         string   `json:"model_id,omitempty"`
-	ModelVersion    string   `json:"model_version,omitempty"`
-	ToolName        string   `json:"tool_name,omitempty"`
-	SkillName       string   `json:"skill_name,omitempty"`
-	PrincipalID     string   `json:"principal_id,omitempty"`
+	// LatencyKnown distinguishes a measured 0ms sub-millisecond exchange from
+	// a record whose latency was not observed (such as an OTLP log without a
+	// duration attribute).
+	LatencyKnown    bool   `json:"latency_known,omitempty"`
+	Plane           string `json:"plane"`
+	Provider        string `json:"provider,omitempty"`
+	ResourceID      string `json:"resource_id,omitempty"`
+	ResourceVersion string `json:"resource_version,omitempty"`
+	ResourceDigest  string `json:"resource_digest,omitempty"`
+	Operation       string `json:"operation,omitempty"`
+	ModelID         string `json:"model_id,omitempty"`
+	ModelVersion    string `json:"model_version,omitempty"`
+	ToolName        string `json:"tool_name,omitempty"`
+	SkillName       string `json:"skill_name,omitempty"`
+	PrincipalID     string `json:"principal_id,omitempty"`
 	// PrincipalDisplay is a human label for the principal (verified email,
 	// display name or subject) recorded by the server when the identity was
 	// verified. It is for display only; PrincipalID stays the key.
@@ -291,8 +295,9 @@ type Record struct {
 	// id is attribution, not a security boundary.
 	ClientID string `json:"client_id,omitempty"`
 	// CallerGroups holds verified group identifiers for the caller when group
-	// membership is known. Nil means group membership is unknown (never empty).
-	CallerGroups []string `json:"caller_groups,omitempty"`
+	// membership is known. Nil means group membership is unknown (serialized as
+	// null); []string{} means verified membership in zero groups (serialized as []).
+	CallerGroups []string `json:"caller_groups"`
 	// AccessPointID and CallerKind are set only for exchanges that entered
 	// through an access point; CallerKind is agent, user or client.
 	AccessPointID string `json:"access_point_id,omitempty"`

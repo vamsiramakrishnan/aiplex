@@ -32,12 +32,16 @@ type (
 // SharedSkill combines SkillsPlex metadata with its digest-pinned trust summary.
 type SharedSkill struct {
 	skillsplex.Skill
-	Trust TrustSummary `json:"trust"`
+	Version string       `json:"version,omitempty"`
+	Digest  string       `json:"digest,omitempty"`
+	Trust   TrustSummary `json:"trust"`
 }
 
 // SharedSkillPublishResult is returned when publishing a new immutable skill version.
 type SharedSkillPublishResult struct {
 	skillsplex.Skill
+	Version          string        `json:"version,omitempty"`
+	Digest           string        `json:"digest,omitempty"`
 	PublishedVersion *SkillVersion `json:"published_version"`
 	Trust            TrustSummary  `json:"trust"`
 }
@@ -49,6 +53,7 @@ type SharedSkillBundle struct {
 	Description string             `json:"description,omitempty"`
 	Version     string             `json:"version"`
 	Digest      string             `json:"digest"`
+	Visibility  ResourceVisibility `json:"visibility,omitempty"`
 	Owner       ResourceOwner      `json:"owner"`
 	Provenance  ResourceProvenance `json:"provenance"`
 	Trust       TrustSummary       `json:"trust"`

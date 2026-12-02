@@ -445,7 +445,7 @@ The command starts the API with these variables. They are set by `internal/devst
 | `LOG_LEVEL` | `info` |
 | `CONSOLE_ORIGINS` | The Console's loopback origins, when the Console is served |
 | `AIPLEX_USER_FEDERATION`, `AIPLEX_AGENT_FEDERATION` | `enabled`. See [identity federation](#identity-federation). |
-| `AIPLEX_TAG_KEYS_ALLOWED` | Defaults to `by_branch,by_turn,by_harness,by_dag,sj_run` when unset in your environment, so Branchyard DAGs and Straitjacket runs correlate out of the box. If you already set `AIPLEX_TAG_KEYS_ALLOWED` in your environment (or via `devstack.Options.Env`), `aiplex dev` keeps your value. |
+| `AIPLEX_TAG_KEYS_ALLOWED` | Defaults to `by_branch,by_turn,by_harness,by_dag,by_skill_set,by_skills,sj_run` when unset in your environment, so Branchyard DAGs, skill sets, and Straitjacket runs correlate out of the box. If you already set `AIPLEX_TAG_KEYS_ALLOWED` in your environment (or via `devstack.Options.Env`), `aiplex dev` keeps your value. |
 | `AIPLEX_DEV_AGENT_TOKEN` | The mock agent's random bearer token, read through the `dev-agent-identity` profile in the connections file. |
 | `AIPLEX_TOOL_SECRET_DEV_TOOL_KEY` | The keyed tool connection's random key. `AIPLEX_TOOL_SECRET_DEV_MOCK_KEY` is a placeholder for the mock surfaces. |
 

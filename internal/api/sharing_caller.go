@@ -48,12 +48,16 @@ func (h *ConnectedHandler) ConfigureSharingAndTrust(ledger usageledger.Store, fe
 	if h == nil || h.Store == nil {
 		return
 	}
+	h.feedbackStore = feedback
 	if h.SkillsPlex == nil {
 		h.SkillsPlex = skillsplex.NewService(h.Store, skillsplex.WithTierRank(trust.TierRank))
 	}
-	if h.AgentPlex == nil {
-		h.AgentPlex = agentplex.NewService(h.Store, agentplex.WithTierRank(trust.TierRank), agentplex.WithConnectionAuthorizer(h.authorizeDelegateConnection))
-	}
+	h.AgentPlex = agentplex.NewService(
+		h.Store,
+		agentplex.WithTierRank(trust.TierRank),
+		agentplex.WithConnectionAuthorizer(h.authorizeDelegateConnection),
+		agentplex.WithSkillAuthorizer(h.authorizeAgentSkillPin),
+	)
 	var opts []trust.Option
 	if feedback != nil {
 		opts = append(opts, trust.WithFeedbackStore(feedback))
@@ -79,7 +83,12 @@ func (h *ConnectedHandler) agentPlexService() *agentplex.Service {
 	if h.AgentPlex != nil {
 		return h.AgentPlex
 	}
-	return agentplex.NewService(h.Store, agentplex.WithTierRank(trust.TierRank), agentplex.WithConnectionAuthorizer(h.authorizeDelegateConnection))
+	return agentplex.NewService(
+		h.Store,
+		agentplex.WithTierRank(trust.TierRank),
+		agentplex.WithConnectionAuthorizer(h.authorizeDelegateConnection),
+		agentplex.WithSkillAuthorizer(h.authorizeAgentSkillPin),
+	)
 }
 
 func (h *ConnectedHandler) trustService() *trust.Service {
@@ -104,7 +113,11 @@ func (h *ConnectedHandler) trustService() *trust.Service {
 	if h.Ledger != nil {
 		ledger = h.Ledger.Store()
 	}
-	return trust.NewService(ledger, h.Store)
+	var opts []trust.Option
+	if h.feedbackStore != nil {
+		opts = append(opts, trust.WithFeedbackStore(h.feedbackStore))
+	}
+	return trust.NewService(ledger, h.Store, opts...)
 }
 
 func (h *ConnectedHandler) ensureTrustLedger() *trust.Service {
@@ -118,7 +131,11 @@ func (h *ConnectedHandler) ensureTrustLedger() *trust.Service {
 	if h.Ledger != nil {
 		ledger = h.Ledger.Store()
 	}
-	return trust.NewService(ledger, h.Store)
+	var opts []trust.Option
+	if h.feedbackStore != nil {
+		opts = append(opts, trust.WithFeedbackStore(h.feedbackStore))
+	}
+	return trust.NewService(ledger, h.Store, opts...)
 }
 
 func (h *ConnectedHandler) trustHasLedger() bool {
@@ -138,15 +155,15 @@ func (h *ConnectedHandler) effectiveScopes(ctx context.Context, identity *models
 	}
 	ag := auth.LookupDelegatedAgent(ctx, h.AccessPoint.Agents, identity)
 	if ag == nil {
+		if identity.IsWorkforce {
+			return auth.IntersectScopePatterns(scopes, nil)
+		}
 		return scopes
 	}
-	if ag.Status != "" && ag.Status != "active" {
+	if ag.Status != "" && ag.Status != models.AgentStatusActive {
 		return auth.IntersectScopePatterns(scopes, nil)
 	}
-	if len(ag.AllowedScopes) > 0 {
-		return auth.IntersectScopePatterns(scopes, ag.AllowedScopes)
-	}
-	return scopes
+	return auth.IntersectScopePatterns(scopes, ag.AllowedScopes)
 }
 
 // classifyAccessPointCaller resolves verified caller kind and ClientPlex
@@ -216,7 +233,7 @@ func (h *ConnectedHandler) sharingCaller(r *http.Request, tenant string) (sharin
 		IsWorkforce: identity.IsWorkforce,
 		AgentID:     agentID,
 		ClientID:    clientID,
-		IsAdmin:     HasRole(access, models.RoleAdmin),
+		IsAdmin:     resolved.Kind != CallerAgent && identity.ActorID == "" && HasRole(access, models.RoleAdmin),
 	}
 	if identity.HasKnownGroups() {
 		caller.GroupsKnown = true
@@ -350,6 +367,152 @@ func (h *ConnectedHandler) authorizeDelegateConnection(ctx context.Context, call
 	}
 	connDigest := agentConnectionDigest(connRec.Spec)
 	return h.authorizeAgentConnectionShareCaller(ctx, caller, caller.TenantID, connID, connDigest, sharing.VerbInvoke)
+}
+
+func (h *ConnectedHandler) authorizeAgentSkillPin(ctx context.Context, caller sharing.Caller, pin agentplex.SkillPin) error {
+	skSvc := h.skillsPlexService()
+	if skSvc == nil {
+		return fmt.Errorf("%w: skill registry unavailable", agentplex.ErrForbidden)
+	}
+	pinSel := strings.TrimSpace(pin.Version)
+	if pinSel == "" && strings.TrimSpace(pin.Digest) != "" {
+		pinSel = strings.TrimSpace(pin.Digest)
+	}
+	sk, skVer, err := skSvc.GetBundle(ctx, caller, pin.SkillID, pinSel, h.skillTierLookup(caller.TenantID))
+	if err != nil {
+		return fmt.Errorf("%w: caller is not authorized to use referenced skill %q", agentplex.ErrForbidden, pin.SkillID)
+	}
+	if pin.Digest != "" && skVer.Digest != pin.Digest {
+		return fmt.Errorf("%w: referenced skill %q version %q digest mismatch", agentplex.ErrInvalid, sk.ID, skVer.Version)
+	}
+	sum, tErr := h.evaluateSkillTrust(ctx, caller.TenantID, sk, skVer.Digest)
+	if tErr != nil {
+		return tErr
+	}
+	if sum.Quarantined || sum.Tier == trust.TierQuarantined {
+		return fmt.Errorf("%w: referenced skill %q is quarantined", agentplex.ErrForbidden, sk.ID)
+	}
+	if pin.MinTrustTier != "" && !trust.MeetTier(sum.Tier, pin.MinTrustTier) {
+		return fmt.Errorf("%w: referenced skill %q does not meet min_trust_tier %q", agentplex.ErrForbidden, sk.ID, pin.MinTrustTier)
+	}
+	return nil
+}
+
+func isResourceOwnerCaller(caller sharing.Caller, owner sharing.Owner) bool {
+	if caller.PrincipalID != "" && caller.PrincipalID == owner.PrincipalID {
+		if caller.CallerKind != sharing.CallerAgent || (owner.AgentID != "" && caller.AgentID == owner.AgentID) {
+			return true
+		}
+	}
+	if owner.Group != "" && caller.GroupsKnown {
+		for _, g := range caller.Groups {
+			if g == owner.Group {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func callerFromResourceOwner(tenant string, owner sharing.Owner) sharing.Caller {
+	c := sharing.Caller{
+		TenantID:    tenant,
+		PrincipalID: owner.PrincipalID,
+		CallerKind:  sharing.CallerUser,
+		IsWorkforce: owner.AgentID == "",
+		AgentID:     owner.AgentID,
+	}
+	if owner.AgentID != "" {
+		c.CallerKind = sharing.CallerAgent
+	}
+	if owner.Group != "" {
+		c.GroupsKnown = true
+		c.Groups = []string{owner.Group}
+	}
+	return c
+}
+
+func (h *ConnectedHandler) resolveExplicitAccessPoint(r *http.Request, tenant, targetID string) (AccessPoint, *accessPointCall, int, string, string, bool) {
+	rec, loadedAP, err := h.loadAccessPointRecord(r.Context(), tenant, targetID)
+	if err != nil {
+		if errors.Is(err, resources.ErrNotFound) {
+			return AccessPoint{}, nil, http.StatusNotFound, "ACCESS_POINT_NOT_FOUND", fmt.Sprintf("access point %q not found", targetID), false
+		}
+		return AccessPoint{}, nil, http.StatusServiceUnavailable, "ACCESS_POINT_UNAVAILABLE", "access point configuration is unavailable", false
+	}
+	identity := GetWIFIdentity(r.Context())
+	var resolvedCaller accessPointCaller
+	if identity != nil && identity.PrincipalID != "" {
+		resolvedCaller, err = h.resolveAccessPointCaller(r.Context(), tenant, identity)
+		if err != nil {
+			return AccessPoint{}, nil, http.StatusServiceUnavailable, "CALLER_UNAVAILABLE", "caller resolution is unavailable", false
+		}
+		if !loadedAP.admits(identity, resolvedCaller) {
+			return AccessPoint{}, nil, http.StatusForbidden, "CALLER_NOT_ALLOWED", "caller is not admitted by access point " + targetID, false
+		}
+	} else if h.Development {
+		resolvedCaller = accessPointCaller{Kind: CallerUser}
+	} else {
+		return AccessPoint{}, nil, http.StatusUnauthorized, "UNAUTHENTICATED", "verified identity required", false
+	}
+	validatedAP, err := h.validateAccessPoint(r.Context(), tenant, targetID, rec.Spec)
+	if err != nil {
+		return AccessPoint{}, nil, http.StatusServiceUnavailable, "ACCESS_POINT_UNAVAILABLE", "access point references are unavailable", false
+	}
+	builtCall := &accessPointCall{
+		ID:         targetID,
+		CallerKind: resolvedCaller.Kind,
+		ClientID:   resolvedCaller.ClientID,
+		Revision:   rec.Revision,
+		QoS:        validatedAP.QoS != nil,
+		Project:    validatedAP.Project,
+		labels:     validatedAP.Labels,
+		Tags:       h.Tags.requestTagsForIdentity(r, tenant, validatedAP.Labels, identity),
+	}
+	if validatedAP.QoS != nil {
+		builtCall.Weight = validatedAP.QoS.Weight
+	}
+	return validatedAP, builtCall, 0, "", "", true
+}
+
+func (h *ConnectedHandler) accessPointUsageHandler(tenant string) *UsageHandler {
+	var ledger usageledger.Store
+	if h != nil && h.Ledger != nil {
+		h.Ledger.Flush()
+		ledger = h.Ledger.Store()
+	}
+	return &UsageHandler{
+		Ledger:           ledger,
+		Tenant:           func(*http.Request) (string, error) { return tenant, nil },
+		Development:      h != nil && h.Development,
+		Feedback:         h.feedbackStore,
+		FeedbackComments: h != nil && h.FeedbackComments,
+		Tags:             h.Tags,
+	}
+}
+
+// AccessPointPostFeedback serves POST /ap/{apid}/usage/records/{id}/feedback.
+func (h *ConnectedHandler) AccessPointPostFeedback(w http.ResponseWriter, r *http.Request) {
+	tenant, _, call, ok := h.accessPointGate(w, r, func(w http.ResponseWriter, r *http.Request, status int, code, message string) {
+		Error(w, r, status, code, message)
+	})
+	if !ok {
+		return
+	}
+	r = r.WithContext(withAccessPointCall(r.Context(), call))
+	h.accessPointUsageHandler(tenant).PostFeedback(w, r)
+}
+
+// AccessPointListFeedback serves GET /ap/{apid}/usage/records/{id}/feedback.
+func (h *ConnectedHandler) AccessPointListFeedback(w http.ResponseWriter, r *http.Request) {
+	tenant, _, call, ok := h.accessPointGate(w, r, func(w http.ResponseWriter, r *http.Request, status int, code, message string) {
+		Error(w, r, status, code, message)
+	})
+	if !ok {
+		return
+	}
+	r = r.WithContext(withAccessPointCall(r.Context(), call))
+	h.accessPointUsageHandler(tenant).ListFeedback(w, r)
 }
 
 func (h *ConnectedHandler) authorizeAgentConnectionShareRequest(ctx context.Context, r *http.Request, tenant, connID, connDigest string) bool {

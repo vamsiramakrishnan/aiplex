@@ -300,7 +300,7 @@ func (g *groupAccumulator) add(r Record) error {
 			}
 		}
 	}
-	if r.LatencyMS > 0 {
+	if r.LatencyKnown || r.LatencyMS > 0 || (r.Source == SourceManaged && r.FinishedAt.After(r.StartedAt)) {
 		g.latencies = append(g.latencies, r.LatencyMS)
 	}
 	if !r.Usage.Known() {

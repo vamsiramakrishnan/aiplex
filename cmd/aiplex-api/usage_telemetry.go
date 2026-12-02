@@ -44,7 +44,7 @@ func configureUsageTelemetry(store registry.Store, cfg *config.Config, usage *ap
 		if err != nil {
 			return nil, fmt.Errorf("AIPLEX_FEEDBACK_COMMENTS must be true or false")
 		}
-		usage.FeedbackComments = on
+		connected.FeedbackComments, usage.FeedbackComments = on, on
 	}
 	template := strings.TrimSpace(os.Getenv(api.TraceURLTemplateEnv))
 	if err := api.ValidateTraceURLTemplate(template); err != nil {

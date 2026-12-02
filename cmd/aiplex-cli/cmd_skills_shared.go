@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -239,8 +240,42 @@ func readSkillBundleDir(dir string) ([]aiplex.SkillFile, error) {
 	return norm, nil
 }
 
+func rejectSymlinkAncestors(absPath string) error {
+	clean := filepath.Clean(absPath)
+	vol := filepath.VolumeName(clean)
+	rest := strings.TrimPrefix(clean, vol)
+	tempClean := filepath.Clean(os.TempDir())
+	cur := vol + string(filepath.Separator)
+	for _, part := range strings.Split(strings.TrimPrefix(rest, string(filepath.Separator)), string(filepath.Separator)) {
+		if part == "" || part == "." {
+			continue
+		}
+		cur = filepath.Join(cur, part)
+		// Allow OS-level temp root symlinks (e.g. macOS /var -> /private/var) when cur is a strict prefix of os.TempDir().
+		if strings.HasPrefix(tempClean, cur+string(filepath.Separator)) {
+			continue
+		}
+		st, err := os.Lstat(cur)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				break
+			}
+			return fmt.Errorf("inspect %s: %w", cur, err)
+		}
+		if st.Mode()&fs.ModeSymlink != 0 {
+			return fmt.Errorf("refusing to write through symlink %s", cur)
+		}
+		if cur != clean && !st.IsDir() {
+			return fmt.Errorf("ancestor %s is not a directory", cur)
+		}
+	}
+	return nil
+}
+
 // writeVerifiedSkillBundle verifies the canonical SHA-256 bundle digest and path
-// safety BEFORE creating directories or writing any file to disk.
+// safety BEFORE creating directories or writing any file to disk, then stages
+// into a sibling temporary directory and atomically swaps outDir so revoked files
+// from prior versions are never retained.
 func writeVerifiedSkillBundle(outDir string, bundle *aiplex.SharedSkillBundle, expectedDigest string) error {
 	if bundle == nil {
 		return fmt.Errorf("empty skill bundle response")
@@ -262,23 +297,35 @@ func writeVerifiedSkillBundle(outDir string, bundle *aiplex.SharedSkillBundle, e
 	if err != nil {
 		return fmt.Errorf("resolve output directory: %w", err)
 	}
-	if st, err := os.Lstat(absOut); err == nil && st.Mode()&fs.ModeSymlink != 0 {
-		return fmt.Errorf("output directory %s must not be a symlink", outDir)
+	parentDir := filepath.Dir(absOut)
+	if parentDir == absOut {
+		return fmt.Errorf("refusing to write skill bundle to filesystem root %s", absOut)
+	}
+	if err := rejectSymlinkAncestors(absOut); err != nil {
+		return err
+	}
+	if st, err := os.Lstat(absOut); err == nil {
+		if st.Mode()&fs.ModeSymlink != 0 {
+			return fmt.Errorf("output directory %s must not be a symlink", outDir)
+		}
+		if !st.IsDir() {
+			return fmt.Errorf("output path %s exists and is not a directory", outDir)
+		}
 	}
 
 	type stagedFile struct {
-		target  string
+		relPath string
 		content []byte
 	}
 	staged := make([]stagedFile, 0, len(bundle.Files))
 	for _, f := range bundle.Files {
 		cleanRel := filepath.FromSlash(f.Path)
-		target := filepath.Join(absOut, cleanRel)
-		rel, err := filepath.Rel(absOut, target)
+		probe := filepath.Join(absOut, cleanRel)
+		rel, err := filepath.Rel(absOut, probe)
 		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			return fmt.Errorf("bundle file %q escapes output directory", f.Path)
 		}
-		// Reject symlinked intermediate components if outDir already exists.
+		// Also reject symlinked intermediate components if outDir already exists.
 		cur := absOut
 		for _, part := range strings.Split(rel, string(filepath.Separator)) {
 			cur = filepath.Join(cur, part)
@@ -286,20 +333,60 @@ func writeVerifiedSkillBundle(outDir string, bundle *aiplex.SharedSkillBundle, e
 				return fmt.Errorf("refusing to write through symlink %s", cur)
 			}
 		}
-		staged = append(staged, stagedFile{target: target, content: []byte(f.Content)})
+		staged = append(staged, stagedFile{relPath: rel, content: []byte(f.Content)})
 	}
 
-	if err := os.MkdirAll(absOut, 0o755); err != nil {
-		return fmt.Errorf("create output directory: %w", err)
+	if err := os.MkdirAll(parentDir, 0o755); err != nil {
+		return fmt.Errorf("create parent directory: %w", err)
 	}
+	if err := rejectSymlinkAncestors(absOut); err != nil {
+		return err
+	}
+	stageDir, err := os.MkdirTemp(parentDir, ".aiplex-skill-stage-*")
+	if err != nil {
+		return fmt.Errorf("create staging directory: %w", err)
+	}
+	cleanupStage := true
+	defer func() {
+		if cleanupStage {
+			_ = os.RemoveAll(stageDir)
+		}
+	}()
+	if err := os.Chmod(stageDir, 0o755); err != nil {
+		return fmt.Errorf("chmod staging directory: %w", err)
+	}
+
 	for _, sf := range staged {
-		if err := os.MkdirAll(filepath.Dir(sf.target), 0o755); err != nil {
+		target := filepath.Join(stageDir, sf.relPath)
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 			return fmt.Errorf("create bundle subdirectory: %w", err)
 		}
-		if err := os.WriteFile(sf.target, sf.content, 0o644); err != nil {
-			return fmt.Errorf("write %s: %w", sf.target, err)
+		if err := os.WriteFile(target, sf.content, 0o644); err != nil {
+			return fmt.Errorf("write %s: %w", sf.relPath, err)
 		}
 	}
+
+	if _, statErr := os.Lstat(absOut); errors.Is(statErr, os.ErrNotExist) {
+		if err := os.Rename(stageDir, absOut); err != nil {
+			return fmt.Errorf("activate output directory: %w", err)
+		}
+		cleanupStage = false
+		return nil
+	} else if statErr != nil {
+		return fmt.Errorf("inspect output directory: %w", statErr)
+	}
+
+	backupDir := stageDir + ".prev"
+	_ = os.RemoveAll(backupDir)
+	if err := os.Rename(absOut, backupDir); err != nil {
+		return fmt.Errorf("replace existing output directory: %w", err)
+	}
+	if err := os.Rename(stageDir, absOut); err != nil {
+		_ = os.Rename(backupDir, absOut)
+		return fmt.Errorf("activate updated output directory: %w", err)
+	}
+	cleanupStage = false
+	_ = os.RemoveAll(backupDir)
 	return nil
 }
 
@@ -320,7 +407,7 @@ func skillsCreateCmd() *cobra.Command {
 			case file != "" && dir != "":
 				return usageError("give --dir <bundle-dir> or -f <manifest>, not both")
 			case file != "":
-				if err := quotaReadFile(file, &in); err != nil {
+				if err := spReadManifest(file, cmd.InOrStdin(), skillsplex.MaxBundleBytes+(1<<20), &in); err != nil {
 					return fmt.Errorf("read skill manifest: %w", err)
 				}
 				if len(args) == 1 {

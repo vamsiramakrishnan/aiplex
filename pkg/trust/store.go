@@ -43,7 +43,7 @@ type QuarantineRecord struct {
 }
 
 func requireOperator(caller sharing.Caller) error {
-	if strings.TrimSpace(caller.TenantID) == "" || !caller.IsAdmin {
+	if strings.TrimSpace(caller.TenantID) == "" || !caller.IsAdmin || caller.CallerKind == sharing.CallerAgent {
 		return ErrUnauthorized
 	}
 	return nil
@@ -292,25 +292,37 @@ func (s *Service) ClearQuarantine(ctx context.Context, caller sharing.Caller, pl
 		return QuarantineRecord{}, err
 	}
 
-	var curDenied, curNegFB int64
-	if digest != "" {
-		records, err := s.scanResourceRecords(ctx, caller.TenantID, plane, resourceID)
-		if err != nil {
-			return QuarantineRecord{}, err
+	records, _, err := s.scanResourceRecords(ctx, caller.TenantID, plane, resourceID)
+	if err != nil {
+		return QuarantineRecord{}, err
+	}
+
+	watermarkForDigest := func(targetDigest string) (int64, int64, error) {
+		if targetDigest == "" {
+			return 0, 0, nil
 		}
 		var matchingIDs []string
+		deniedPrincipals := make(map[string]bool)
 		for _, r := range records {
-			if r.Source == usageledger.SourceManaged && r.ResourceDigest == digest {
-				matchingIDs = append(matchingIDs, r.ID)
-				if r.Status == usageledger.StatusDenied {
-					curDenied++
+			if r.Source == usageledger.SourceManaged && r.ResourceDigest == targetDigest {
+				if r.Status != usageledger.StatusDenied && !isClientRequestError(r) {
+					matchingIDs = append(matchingIDs, r.ID)
+				}
+				if r.Status == usageledger.StatusDenied && !isCallerEligibilityDenial(r) {
+					deniedPrincipals[denialPrincipalKey(r)] = true
 				}
 			}
 		}
-		_, curNegFB, err = s.countFeedbackByPrincipal(ctx, caller.TenantID, matchingIDs)
-		if err != nil {
-			return QuarantineRecord{}, err
+		_, negFB, fbErr := s.countFeedbackByPrincipal(ctx, caller.TenantID, matchingIDs)
+		if fbErr != nil {
+			return 0, 0, fbErr
 		}
+		return int64(len(deniedPrincipals)), negFB, nil
+	}
+
+	curDenied, curNegFB, err := watermarkForDigest(digest)
+	if err != nil {
+		return QuarantineRecord{}, err
 	}
 
 	now := s.now().UTC()
@@ -318,45 +330,72 @@ func (s *Service) ClearQuarantine(ctx context.Context, caller sharing.Caller, pl
 	if by == "" {
 		by = "operator"
 	}
-	q := QuarantineRecord{
-		Plane:                     plane,
-		ResourceID:                resourceID,
-		Digest:                    digest,
-		Active:                    false,
-		UpdatedBy:                 by,
-		UpdatedAt:                 now,
-		ClearedAt:                 &now,
-		ClearedBy:                 by,
-		ClearReason:               strings.TrimSpace(reason),
-		ClearedNegativePrincipals: curNegFB,
-		ClearedPolicyDenials:      curDenied,
+
+	writeClear := func(targetDigest string, cDenied, cNegFB int64) (QuarantineRecord, error) {
+		q := QuarantineRecord{
+			Plane:                     plane,
+			ResourceID:                resourceID,
+			Digest:                    targetDigest,
+			Active:                    false,
+			UpdatedBy:                 by,
+			UpdatedAt:                 now,
+			ClearedAt:                 &now,
+			ClearedBy:                 by,
+			ClearReason:               strings.TrimSpace(reason),
+			ClearedNegativePrincipals: cNegFB,
+			ClearedPolicyDenials:      cDenied,
+		}
+		raw, mErr := json.Marshal(q)
+		if mErr != nil {
+			return QuarantineRecord{}, mErr
+		}
+		recID := RecordKey(plane, resourceID, targetDigest)
+		for attempt := 0; attempt < 8; attempt++ {
+			var expected uint64
+			if existing, gErr := s.resources.Get(ctx, caller.TenantID, KindTrustQuarantine, recID); gErr == nil {
+				expected = existing.Revision
+			} else if !errors.Is(gErr, resources.ErrNotFound) {
+				return QuarantineRecord{}, gErr
+			}
+			saved, pErr := s.resources.Put(ctx, resources.Record{
+				TenantID: caller.TenantID,
+				Kind:     KindTrustQuarantine,
+				ID:       recID,
+				Spec:     raw,
+			}, expected)
+			if errors.Is(pErr, resources.ErrConflict) {
+				continue
+			}
+			if pErr != nil {
+				return QuarantineRecord{}, pErr
+			}
+			q.Revision = saved.Revision
+			return q, nil
+		}
+		return QuarantineRecord{}, resources.ErrConflict
 	}
-	raw, err := json.Marshal(q)
+
+	q, err := writeClear(digest, curDenied, curNegFB)
 	if err != nil {
 		return QuarantineRecord{}, err
 	}
-	id := RecordKey(plane, resourceID, digest)
-	for attempt := 0; attempt < 8; attempt++ {
-		var expected uint64
-		if existing, gErr := s.resources.Get(ctx, caller.TenantID, KindTrustQuarantine, id); gErr == nil {
-			expected = existing.Revision
-		} else if !errors.Is(gErr, resources.ErrNotFound) {
-			return QuarantineRecord{}, gErr
+	if digest == "" {
+		// Also clear any active per-digest quarantines for this (plane, resourceID).
+		if allQ, lErr := s.resources.List(ctx, caller.TenantID, KindTrustQuarantine); lErr == nil {
+			for _, rec := range allQ {
+				var existing QuarantineRecord
+				if json.Unmarshal(rec.Spec, &existing) == nil &&
+					existing.Plane == plane &&
+					existing.ResourceID == resourceID &&
+					existing.Digest != "" &&
+					existing.Active {
+					dDen, dNeg, wErr := watermarkForDigest(existing.Digest)
+					if wErr == nil {
+						_, _ = writeClear(existing.Digest, dDen, dNeg)
+					}
+				}
+			}
 		}
-		saved, pErr := s.resources.Put(ctx, resources.Record{
-			TenantID: caller.TenantID,
-			Kind:     KindTrustQuarantine,
-			ID:       id,
-			Spec:     raw,
-		}, expected)
-		if errors.Is(pErr, resources.ErrConflict) {
-			continue
-		}
-		if pErr != nil {
-			return QuarantineRecord{}, pErr
-		}
-		q.Revision = saved.Revision
-		return q, nil
 	}
-	return QuarantineRecord{}, resources.ErrConflict
+	return q, nil
 }

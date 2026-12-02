@@ -266,6 +266,7 @@ type Target struct {
 	ResourceID   string
 	TargetDigest string
 	Owner        sharing.Owner
+	Provenance   sharing.Provenance
 }
 
 // Option configures a Service.
@@ -325,31 +326,65 @@ func NewEvaluator(ledger usageledger.Store, resStore resources.Store, opts ...Op
 	return NewService(ledger, resStore, opts...)
 }
 
-func (s *Service) scanResourceRecords(ctx context.Context, tenantID, plane, resourceID string) ([]usageledger.Record, error) {
+func isClientRequestError(r usageledger.Record) bool {
+	if r.HTTPStatus >= 400 && r.HTTPStatus < 500 {
+		return true
+	}
+	switch r.ErrorClass {
+	case "bad_request", "invalid_invocation", "not_found":
+		return true
+	}
+	return false
+}
+
+func isCallerEligibilityDenial(r usageledger.Record) bool {
+	if r.HTTPStatus == 401 || r.HTTPStatus == 407 || r.HTTPStatus == 429 {
+		return true
+	}
+	switch r.ErrorClass {
+	case "unauthorized", "forbidden", "action_denied", "share_access_denied",
+		"caller_eligibility_denied", "rate_limited", "quota_exceeded",
+		"budget_exceeded", "capacity_shed", "tool_policy_denied":
+		return true
+	}
+	switch r.ToolPolicyRule {
+	case "min_skill_trust_tier", "min_agent_trust_tier", "delegate_connection_authz", "quarantine":
+		return true
+	}
+	return false
+}
+
+func denialPrincipalKey(r usageledger.Record) string {
+	if r.PrincipalID != "" {
+		return r.PrincipalID
+	}
+	return "anon:" + r.ID
+}
+
+func (s *Service) scanResourceRecords(ctx context.Context, tenantID, plane, resourceID string) (managed []usageledger.Record, reportedCount int64, err error) {
 	if s.ledger == nil {
-		return nil, nil
+		return nil, 0, nil
 	}
 	seen := make(map[string]bool)
-	var all []usageledger.Record
 
-	collect := func(f usageledger.Filter) error {
+	collectManaged := func(f usageledger.Filter) error {
 		cursor := ""
 		for {
-			page, err := s.ledger.List(ctx, tenantID, usageledger.Query{
+			page, lErr := s.ledger.List(ctx, tenantID, usageledger.Query{
 				Filter: f,
 				Limit:  usageledger.MaxLimit,
 				Cursor: cursor,
 			})
-			if err != nil {
-				return err
+			if lErr != nil {
+				return lErr
 			}
 			for _, r := range page.Records {
-				if seen[r.ID] {
+				if r.ResourceID != resourceID || r.Source != usageledger.SourceManaged || seen[r.ID] {
 					continue
 				}
 				seen[r.ID] = true
-				all = append(all, r)
-				if len(all) >= MaxLedgerScanRecords {
+				managed = append(managed, r)
+				if len(managed) >= MaxLedgerScanRecords {
 					return nil
 				}
 			}
@@ -360,16 +395,49 @@ func (s *Service) scanResourceRecords(ctx context.Context, tenantID, plane, reso
 		}
 	}
 
-	if err := collect(usageledger.Filter{Plane: plane, ResourceID: resourceID}); err != nil {
-		return nil, err
+	if err := collectManaged(usageledger.Filter{
+		Plane:      plane,
+		ResourceID: resourceID,
+		Source:     usageledger.SourceManaged,
+	}); err != nil {
+		return nil, 0, err
 	}
-	if plane == usageledger.PlaneSkills && len(all) < MaxLedgerScanRecords {
-		if err := collect(usageledger.Filter{Plane: plane, SkillName: resourceID}); err != nil {
-			return nil, err
+
+	// Separately count advisory reported records for this exact ResourceID so
+	// reported floods can never displace managed trust history.
+	repCursor := ""
+	seenRep := make(map[string]bool)
+	for {
+		page, rErr := s.ledger.List(ctx, tenantID, usageledger.Query{
+			Filter: usageledger.Filter{
+				Plane:      plane,
+				ResourceID: resourceID,
+				Source:     usageledger.SourceReported,
+			},
+			Limit:  usageledger.MaxLimit,
+			Cursor: repCursor,
+		})
+		if rErr != nil {
+			return nil, 0, rErr
 		}
+		for _, r := range page.Records {
+			if r.ResourceID != resourceID || r.Source != usageledger.SourceReported || seenRep[r.ID] {
+				continue
+			}
+			seenRep[r.ID] = true
+			reportedCount++
+			if reportedCount >= MaxLedgerScanRecords {
+				break
+			}
+		}
+		if page.NextCursor == "" || reportedCount >= MaxLedgerScanRecords {
+			break
+		}
+		repCursor = page.NextCursor
 	}
+
 	// Ensure deterministic newest-first order (StartedAt desc, ID desc).
-	slices.SortFunc(all, func(a, b usageledger.Record) int {
+	slices.SortFunc(managed, func(a, b usageledger.Record) int {
 		if a.ID == b.ID {
 			return 0
 		}
@@ -378,7 +446,7 @@ func (s *Service) scanResourceRecords(ctx context.Context, tenantID, plane, reso
 		}
 		return 1
 	})
-	return all, nil
+	return managed, reportedCount, nil
 }
 
 type principalFeedback struct {
@@ -446,44 +514,46 @@ func (s *Service) Evaluate(ctx context.Context, target Target) (Summary, error) 
 		Digest: target.TargetDigest,
 	}
 
-	records, err := s.scanResourceRecords(ctx, target.TenantID, target.Plane, target.ResourceID)
+	records, reportedCount, err := s.scanResourceRecords(ctx, target.TenantID, target.Plane, target.ResourceID)
 	if err != nil {
 		return Summary{}, err
 	}
+	out.ReportedUsesAdvisory = reportedCount
 
-	// Load attestation and quarantine records when target.TargetDigest is non-empty
-	// (quarantine is also checked when digest is empty if explicitly set on empty digest).
+	// Load resource-wide (all_versions, digest="") and digest-pinned quarantine
+	// records, plus digest-pinned operator attestation.
+	var allQState *QuarantineRecord
 	var qState *QuarantineRecord
 	var qRev uint64
 	if s.resources != nil {
-		if qRec, qRevision, qErr := s.getQuarantineState(ctx, target.TenantID, target.Plane, target.ResourceID, target.TargetDigest); qErr == nil {
-			qState = qRec
-			qRev = qRevision
+		if qAll, _, qErr := s.getQuarantineState(ctx, target.TenantID, target.Plane, target.ResourceID, ""); qErr == nil {
+			allQState = qAll
 		} else if !errors.Is(qErr, ErrNotFound) {
 			return Summary{}, qErr
 		}
 		if target.TargetDigest != "" {
+			if qRec, qRevision, qErr := s.getQuarantineState(ctx, target.TenantID, target.Plane, target.ResourceID, target.TargetDigest); qErr == nil {
+				qState = qRec
+				qRev = qRevision
+			} else if !errors.Is(qErr, ErrNotFound) {
+				return Summary{}, qErr
+			}
 			if att, aErr := s.GetAttestation(ctx, target.TenantID, target.Plane, target.ResourceID, target.TargetDigest); aErr == nil && att != nil {
 				out.Attested = true
 				out.AttestedBy = att.AttestedBy
 			} else if aErr != nil && !errors.Is(aErr, ErrNotFound) {
 				return Summary{}, aErr
 			}
+		} else {
+			qState = allQState
 		}
 	}
 
 	if target.TargetDigest == "" {
-		for _, r := range records {
-			switch r.Source {
-			case usageledger.SourceReported:
-				out.ReportedUsesAdvisory++
-			case usageledger.SourceManaged:
-				out.PriorLineageUses++
-			}
-		}
-		if qState != nil && qState.Active {
+		out.PriorLineageUses = int64(len(records))
+		if allQState != nil && allQState.Active {
 			out.Quarantined = true
-			out.QuarantineReason = qState.Reason
+			out.QuarantineReason = allQState.Reason
 			out.Tier = TierQuarantined
 		}
 		return out, nil
@@ -491,16 +561,24 @@ func (s *Service) Evaluate(ctx context.Context, target Target) (Summary, error) 
 
 	var (
 		okCount                    int64
+		faultDeniedCount           int64
+		peerOKCount                int64
+		peerErrors                 int64
+		peerFaultDenied            int64
+		peerDeduplicatedUses       int64
 		streakOpen                 = true
 		postClearStreakOpen        = true
 		postClearConsecutiveErrors int64
 		dailyUses                  = make(map[[2]string]int)
+		dailyPeerUses              = make(map[[2]string]int)
 		principals                 = make(map[string]bool)
 		nonOwnerPrincipals         = make(map[string]bool)
 		workforceUsers             = make(map[string]bool)
+		peerWorkforceUsers         = make(map[string]bool)
+		faultDeniedPrincipals      = make(map[string]bool)
 		groupsKnown                bool
 		groups                     = make(map[string]bool)
-		matchingManagedIDs         []string
+		feedbackEligibleIDs        []string
 	)
 
 	var clearedAt *time.Time
@@ -509,12 +587,6 @@ func (s *Service) Evaluate(ctx context.Context, target Target) (Summary, error) 
 	}
 
 	for _, r := range records {
-		// Hard invariant 1: Reported records are advisory only and NEVER influence
-		// managed counts, peer counts, error streaks, scores, or tiers.
-		if r.Source == usageledger.SourceReported {
-			out.ReportedUsesAdvisory++
-			continue
-		}
 		if r.Source != usageledger.SourceManaged {
 			continue
 		}
@@ -526,30 +598,68 @@ func (s *Service) Evaluate(ctx context.Context, target Target) (Summary, error) 
 			continue
 		}
 
+		// Owner / creator self-use detection.
+		isOwner := false
+		if target.Owner.PrincipalID != "" && r.PrincipalID == target.Owner.PrincipalID {
+			isOwner = true
+		}
+		if target.Provenance.CreatedByPrincipalID != "" && r.PrincipalID == target.Provenance.CreatedByPrincipalID {
+			isOwner = true
+		}
+		if target.Owner.AgentID != "" && (r.ActorID == target.Owner.AgentID || r.PrincipalID == target.Owner.AgentID) {
+			isOwner = true
+		}
+		if target.Provenance.CreatedByAgentID != "" && (r.ActorID == target.Provenance.CreatedByAgentID || r.PrincipalID == target.Provenance.CreatedByAgentID) {
+			isOwner = true
+		}
+		if policy.ExcludeOwnerFromPeerCount && target.Owner.Group != "" && r.CallerGroups != nil && slices.Contains(r.CallerGroups, target.Owner.Group) {
+			isOwner = true
+		}
+		// Fail closed when Owner.Group is set and CallerGroups is unknown (nil).
+		unknownGroupWhenGroupOwned := policy.ExcludeOwnerFromPeerCount && target.Owner.Group != "" && r.CallerGroups == nil
+		isEligiblePeer := !isOwner && !unknownGroupWhenGroupOwned && r.PrincipalID != ""
+
 		out.TotalManagedUses++
-		matchingManagedIDs = append(matchingManagedIDs, r.ID)
+		if r.Status != usageledger.StatusDenied && !isClientRequestError(r) {
+			feedbackEligibleIDs = append(feedbackEligibleIDs, r.ID)
+		}
 
 		switch r.Status {
 		case usageledger.StatusOK:
 			okCount++
+			if isEligiblePeer {
+				peerOKCount++
+			}
 			streakOpen = false
 			postClearStreakOpen = false
 		case usageledger.StatusError:
-			out.Errors++
-			if streakOpen {
-				out.ConsecutiveErrors++
-			}
-			if clearedAt != nil {
-				if r.StartedAt.After(*clearedAt) && postClearStreakOpen {
-					postClearConsecutiveErrors++
-				} else if !r.StartedAt.After(*clearedAt) {
-					postClearStreakOpen = false
+			if !isClientRequestError(r) {
+				out.Errors++
+				if isEligiblePeer {
+					peerErrors++
+				}
+				if streakOpen {
+					out.ConsecutiveErrors++
+				}
+				if clearedAt != nil {
+					if r.StartedAt.After(*clearedAt) && postClearStreakOpen {
+						postClearConsecutiveErrors++
+					} else if !r.StartedAt.After(*clearedAt) {
+						postClearStreakOpen = false
+					}
 				}
 			}
 		case usageledger.StatusDenied:
 			out.Denied++
-			streakOpen = false
-			postClearStreakOpen = false
+			if !isCallerEligibilityDenial(r) {
+				faultDeniedCount++
+				faultDeniedPrincipals[denialPrincipalKey(r)] = true
+				if isEligiblePeer {
+					peerFaultDenied++
+				}
+				streakOpen = false
+				postClearStreakOpen = false
+			}
 		}
 
 		// Daily per-principal Sybil/loop cap on DeduplicatedUses.
@@ -558,26 +668,25 @@ func (s *Service) Evaluate(ctx context.Context, target Target) (Summary, error) 
 			dailyUses[dayKey]++
 			out.DeduplicatedUses++
 		}
+		if isEligiblePeer && dailyPeerUses[dayKey] < policy.MaxUsesPerPrincipalPerDay {
+			dailyPeerUses[dayKey]++
+			peerDeduplicatedUses++
+		}
 
-		// Owner self-use detection.
-		isOwner := false
-		if target.Owner.PrincipalID != "" && r.PrincipalID == target.Owner.PrincipalID {
-			isOwner = true
-		}
-		if policy.ExcludeOwnerFromPeerCount && target.Owner.Group != "" && r.CallerGroups != nil && slices.Contains(r.CallerGroups, target.Owner.Group) {
-			isOwner = true
-		}
 		if isOwner {
 			out.SelfUses++
 		}
 
 		if r.PrincipalID != "" {
 			principals[r.PrincipalID] = true
-			if !isOwner {
+			if isEligiblePeer {
 				nonOwnerPrincipals[r.PrincipalID] = true
 			}
 			if r.CallerKind == sharing.CallerUser || r.CallerKind == sharing.CallerClient {
 				workforceUsers[r.PrincipalID] = true
+				if isEligiblePeer {
+					peerWorkforceUsers[r.PrincipalID] = true
+				}
 			}
 		}
 
@@ -599,20 +708,26 @@ func (s *Service) Evaluate(ctx context.Context, target Target) (Summary, error) 
 		out.DistinctGroups = &dg
 	}
 
-	posFB, negFB, err := s.countFeedbackByPrincipal(ctx, target.TenantID, matchingManagedIDs)
+	posFB, negFB, err := s.countFeedbackByPrincipal(ctx, target.TenantID, feedbackEligibleIDs)
 	if err != nil {
 		return Summary{}, err
 	}
 	out.PositiveFeedbackPrincipals = posFB
 	out.NegativeFeedbackPrincipals = negFB
 
+	faultDenialPrincipalCount := int64(len(faultDeniedPrincipals))
+
 	// Automatic & manual quarantine evaluation.
 	quarantined := false
 	quarantineReason := ""
-	if qState != nil && qState.Active {
+	switch {
+	case allQState != nil && allQState.Active:
+		quarantined = true
+		quarantineReason = allQState.Reason
+	case qState != nil && qState.Active:
 		quarantined = true
 		quarantineReason = qState.Reason
-	} else {
+	default:
 		var autoReason string
 		if clearedAt != nil {
 			// Operator explicitly cleared quarantine at qRev; only NEW breaches
@@ -622,8 +737,8 @@ func (s *Service) Evaluate(ctx context.Context, target Target) (Summary, error) 
 				autoReason = fmt.Sprintf("auto_quarantine: %d consecutive errors since operator clear", postClearConsecutiveErrors)
 			case out.NegativeFeedbackPrincipals-qState.ClearedNegativePrincipals >= policy.QuarantineNegativePrincipals:
 				autoReason = fmt.Sprintf("auto_quarantine: %d new negative feedback principals since operator clear", out.NegativeFeedbackPrincipals-qState.ClearedNegativePrincipals)
-			case out.Denied-qState.ClearedPolicyDenials >= policy.QuarantinePolicyDenials:
-				autoReason = fmt.Sprintf("auto_quarantine: %d new policy denials since operator clear", out.Denied-qState.ClearedPolicyDenials)
+			case faultDenialPrincipalCount-qState.ClearedPolicyDenials >= policy.QuarantinePolicyDenials:
+				autoReason = fmt.Sprintf("auto_quarantine: %d new policy denials since operator clear", faultDenialPrincipalCount-qState.ClearedPolicyDenials)
 			}
 		} else {
 			switch {
@@ -631,8 +746,8 @@ func (s *Service) Evaluate(ctx context.Context, target Target) (Summary, error) 
 				autoReason = fmt.Sprintf("auto_quarantine: %d consecutive errors", out.ConsecutiveErrors)
 			case out.NegativeFeedbackPrincipals >= policy.QuarantineNegativePrincipals:
 				autoReason = fmt.Sprintf("auto_quarantine: %d negative feedback principals", out.NegativeFeedbackPrincipals)
-			case out.Denied >= policy.QuarantinePolicyDenials:
-				autoReason = fmt.Sprintf("auto_quarantine: %d policy denials", out.Denied)
+			case faultDenialPrincipalCount >= policy.QuarantinePolicyDenials:
+				autoReason = fmt.Sprintf("auto_quarantine: %d policy denials", faultDenialPrincipalCount)
 			}
 		}
 		if autoReason != "" {
@@ -647,21 +762,23 @@ func (s *Service) Evaluate(ctx context.Context, target Target) (Summary, error) 
 	out.Quarantined = quarantined
 	out.QuarantineReason = quarantineReason
 
-	// Unknown-is-never-zero + Wilson 95% lower bound + TrustScore.
-	attempts := okCount + out.Errors + out.Denied
+	// Unknown-is-never-zero + Wilson 95% lower bound (peer-only) + TrustScore.
+	attempts := okCount + out.Errors + faultDeniedCount
 	if attempts > 0 {
 		sr := float64(okCount) / float64(attempts)
 		out.SuccessRate = &sr
-
-		wilsonTrials := attempts + out.NegativeFeedbackPrincipals*policy.NegativeFeedbackPenalty
-		if w, ok := WilsonLowerBound95(okCount, wilsonTrials); ok {
+	}
+	peerAttempts := peerOKCount + peerErrors + peerFaultDenied
+	if peerAttempts > 0 {
+		wilsonTrials := peerAttempts + out.NegativeFeedbackPrincipals*policy.NegativeFeedbackPenalty
+		if w, ok := WilsonLowerBound95(peerOKCount, wilsonTrials); ok {
 			out.WilsonLowerBound = &w
 			if quarantined {
 				zero := 0.0
 				out.TrustScore = &zero
 			} else {
 				peerFactor := math.Min(1.0, float64(out.DistinctNonOwnerPrincipals)/float64(policy.TrustedMinNonOwnerPrincipals))
-				volFactor := math.Min(1.0, float64(out.DeduplicatedUses)/float64(policy.TrustedMinUses))
+				volFactor := math.Min(1.0, float64(peerDeduplicatedUses)/float64(policy.TrustedMinUses))
 				score := 0.65*w + 0.20*peerFactor + 0.15*volFactor
 				if netFB := out.PositiveFeedbackPrincipals - out.NegativeFeedbackPrincipals; netFB > 0 {
 					score += math.Min(0.05, 0.01*float64(netFB))
@@ -678,27 +795,33 @@ func (s *Service) Evaluate(ctx context.Context, target Target) (Summary, error) 
 				out.TrustScore = &score
 			}
 		}
-	} else if out.Attested && !quarantined {
-		// Attested resource with 0 attempts: SuccessRate and WilsonLowerBound stay nil (unknown),
+	} else if quarantined {
+		if attempts > 0 {
+			zero := 0.0
+			out.TrustScore = &zero
+		}
+	} else if out.Attested {
+		// Attested resource with 0 peer attempts: WilsonLowerBound stays nil (unknown),
 		// while TrustScore reflects explicit operator attestation.
 		attestedScore := 1.0
 		out.TrustScore = &attestedScore
 	}
 
 	// Tier resolution: quarantined < unverified < emerging < trusted < verified.
+	// Earned promotion (emerging / trusted) requires non-owner peer uses only.
 	switch {
 	case quarantined:
 		out.Tier = TierQuarantined
 	case out.Attested:
 		out.Tier = TierVerified
 	case out.WilsonLowerBound != nil &&
-		out.DeduplicatedUses >= policy.TrustedMinUses &&
+		peerDeduplicatedUses >= policy.TrustedMinUses &&
 		out.DistinctNonOwnerPrincipals >= policy.TrustedMinNonOwnerPrincipals &&
-		out.DistinctWorkforceUsers >= policy.TrustedMinWorkforceUsers &&
+		int64(len(peerWorkforceUsers)) >= policy.TrustedMinWorkforceUsers &&
 		*out.WilsonLowerBound >= policy.TrustedMinWilson:
 		out.Tier = TierTrusted
 	case out.WilsonLowerBound != nil &&
-		out.DeduplicatedUses >= policy.EmergingMinUses &&
+		peerDeduplicatedUses >= policy.EmergingMinUses &&
 		out.DistinctNonOwnerPrincipals >= policy.EmergingMinNonOwnerPrincipals &&
 		*out.WilsonLowerBound >= policy.EmergingMinWilson:
 		out.Tier = TierEmerging

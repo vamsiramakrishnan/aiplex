@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -263,6 +264,83 @@ func validateVersionOrDefault(version string, fallback string) (string, error) {
 	return version, nil
 }
 
+func marshalNoEscapeHTML(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	out := buf.Bytes()
+	if len(out) > 0 && out[len(out)-1] == '\n' {
+		out = out[:len(out)-1]
+	}
+	return out, nil
+}
+
+func rewriteForkedSkillMarkdown(content, sourceID, sourceName, newName string) string {
+	if newName == "" || !ValidSlug(newName) {
+		return content
+	}
+	normalized := strings.ReplaceAll(content, "\r\n", "\n")
+	if !strings.HasPrefix(normalized, "---\n") {
+		return content
+	}
+	rest := strings.TrimPrefix(normalized, "---\n")
+	endIdx := -1
+	suffix := ""
+	if strings.HasPrefix(rest, "---\n") || rest == "---" {
+		return content
+	} else if i := strings.Index(rest, "\n---\n"); i >= 0 {
+		endIdx = i
+		suffix = rest[i:]
+	} else if strings.HasSuffix(rest, "\n---") {
+		endIdx = len(rest) - len("\n---")
+		suffix = "\n---"
+	}
+	if endIdx < 0 {
+		return content
+	}
+	fmText := rest[:endIdx]
+	var fm map[string]any
+	if err := yaml.Unmarshal([]byte(fmText), &fm); err != nil {
+		return content
+	}
+	curName, ok := fm["name"].(string)
+	if !ok || strings.TrimSpace(curName) == "" || curName == newName {
+		return content
+	}
+	if (sourceID != "" || sourceName != "") && curName != sourceID && curName != sourceName {
+		return content
+	}
+	lines := strings.Split(fmText, "\n")
+	replaced := false
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if !strings.HasPrefix(line, " ") && !strings.HasPrefix(line, "\t") && strings.HasPrefix(trimmed, "name:") {
+			lines[i] = "name: " + newName
+			replaced = true
+			break
+		}
+	}
+	if replaced {
+		candidate := "---\n" + strings.Join(lines, "\n") + suffix
+		if validateSkillMarkdown(candidate) == nil {
+			return candidate
+		}
+	}
+	fm["name"] = newName
+	reencoded, err := yaml.Marshal(fm)
+	if err != nil {
+		return content
+	}
+	candidate := "---\n" + strings.TrimRight(string(reencoded), "\n") + suffix
+	if validateSkillMarkdown(candidate) == nil {
+		return candidate
+	}
+	return content
+}
+
 func compressFilesGzip(rawJSON []byte) (string, error) {
 	var buf bytes.Buffer
 	zw, err := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
@@ -279,6 +357,8 @@ func compressFilesGzip(rawJSON []byte) (string, error) {
 	return base64.StdEncoding.EncodeToString(buf.Bytes()), nil
 }
 
+const maxDecompressedBundleJSONBytes = (MaxBundleBytes * 6) + 65536
+
 func decompressFilesGzip(encoded string) ([]byte, error) {
 	compressed, err := base64.StdEncoding.DecodeString(encoded)
 	if err != nil {
@@ -289,10 +369,13 @@ func decompressFilesGzip(encoded string) ([]byte, error) {
 		return nil, err
 	}
 	defer zr.Close()
-	limited := io.LimitReader(zr, (MaxBundleBytes*2)+4096)
+	limited := io.LimitReader(zr, maxDecompressedBundleJSONBytes+1)
 	out, err := io.ReadAll(limited)
 	if err != nil {
 		return nil, err
+	}
+	if int64(len(out)) > maxDecompressedBundleJSONBytes {
+		return nil, fmt.Errorf("%w: compressed bundle exceeds maximum decompressed size", ErrInvalid)
 	}
 	return out, nil
 }

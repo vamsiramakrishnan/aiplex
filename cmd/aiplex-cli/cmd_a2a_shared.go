@@ -87,7 +87,7 @@ func a2aSharedCreateCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var in aiplex.CreateSharedAgentInput
 			if file != "" {
-				if err := quotaReadFile(file, &in); err != nil {
+				if err := spReadManifest(file, cmd.InOrStdin(), 1<<20, &in); err != nil {
 					return fmt.Errorf("read shared agent manifest: %w", err)
 				}
 				if len(args) == 1 {
@@ -345,7 +345,7 @@ func a2aSharedPublishCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var in aiplex.PublishSharedAgentVersionInput
 			if file != "" {
-				if err := quotaReadFile(file, &in); err != nil {
+				if err := spReadManifest(file, cmd.InOrStdin(), 1<<20, &in); err != nil {
 					return fmt.Errorf("read shared agent manifest: %w", err)
 				}
 			}

@@ -242,14 +242,14 @@ func encodeVersionSpec(v *SkillVersion) (json.RawMessage, error) {
 		Notes:      v.Notes,
 		Provenance: v.Provenance,
 	}
-	raw, err := json.Marshal(sv)
+	raw, err := marshalNoEscapeHTML(sv)
 	if err != nil {
 		return nil, err
 	}
 	if len(raw) <= 800<<10 {
 		return raw, nil
 	}
-	filesJSON, err := json.Marshal(v.Files)
+	filesJSON, err := marshalNoEscapeHTML(v.Files)
 	if err != nil {
 		return nil, err
 	}
@@ -259,7 +259,7 @@ func encodeVersionSpec(v *SkillVersion) (json.RawMessage, error) {
 	}
 	sv.Files = nil
 	sv.CompressedFiles = compressed
-	return json.Marshal(sv)
+	return marshalNoEscapeHTML(sv)
 }
 
 func decodeVersionRecord(rec resources.Record, expectedTenant string) (*SkillVersion, error) {
@@ -655,6 +655,18 @@ func (s *Service) PublishVersion(ctx context.Context, caller sharing.Caller, id 
 	return nil, nil, ErrConflict
 }
 
+// CanReadVersion reports whether caller is authorized to read a specific
+// published version/digest of sk at resolved trust tier.
+func (s *Service) CanReadVersion(caller sharing.Caller, sk *Skill, verLabel, digest, tier string) bool {
+	if sk == nil {
+		return false
+	}
+	if tier == "" {
+		tier = "unverified"
+	}
+	return sharing.Authorize(caller, sk.TenantID, sk.Owner, sk.Visibility, sk.Grants, sharing.VerbRead, verLabel, digest, tier, s.tierRank, s.now().UTC()).Allowed
+}
+
 func (s *Service) canReadSkill(ctx context.Context, caller sharing.Caller, sk *Skill, tierLookup TierLookup, now time.Time) (bool, error) {
 	latestTier, err := s.resolveTier(ctx, tierLookup, sk.ID, sk.LatestDigest)
 	if err != nil {
@@ -901,8 +913,14 @@ func (s *Service) UpdateSharing(
 		return nil, ErrConflict
 	}
 
+	originalOwner := sk.Owner
 	targetOwner := sk.Owner
 	if newOwner != nil {
+		isHumanOwner := originalOwner.PrincipalID != "" && caller.PrincipalID == originalOwner.PrincipalID && caller.CallerKind != sharing.CallerAgent
+		isHumanAdmin := caller.IsAdmin && caller.CallerKind != sharing.CallerAgent
+		if !isHumanOwner && !isHumanAdmin {
+			return nil, fmt.Errorf("%w: only the human owner or an administrator may transfer or modify ownership", ErrForbidden)
+		}
 		validatedOwner, oErr := sharing.ValidateOwnerForCaller(caller, *newOwner)
 		if oErr != nil {
 			return nil, oErr
@@ -911,7 +929,7 @@ func (s *Service) UpdateSharing(
 	}
 
 	stampedGrants := stampGrants(grants, caller.PrincipalID, now)
-	if err := sharing.ValidateGrantsForCaller(caller, targetOwner, stampedGrants); err != nil {
+	if err := sharing.ValidateGrantsForCaller(caller, originalOwner, stampedGrants); err != nil {
 		return nil, err
 	}
 	vis, err := sharing.NormalizeVisibility(visibility, len(stampedGrants) > 0)
@@ -979,6 +997,12 @@ func (s *Service) Fork(ctx context.Context, caller sharing.Caller, sourceID stri
 	if err != nil {
 		return nil, nil, err
 	}
+	if tier == "quarantined" {
+		return nil, nil, fmt.Errorf("%w: quarantined skill cannot be forked", ErrForbidden)
+	}
+	if rank, ok := s.tierRank(tier); !ok || rank < 0 {
+		return nil, nil, fmt.Errorf("%w: quarantined skill cannot be forked", ErrForbidden)
+	}
 	dec := sharing.Authorize(caller, src.TenantID, src.Owner, src.Visibility, src.Grants, sharing.VerbFork, srcVer.Version, srcVer.Digest, tier, s.tierRank, s.now().UTC())
 	if !dec.Allowed {
 		return nil, nil, fmt.Errorf("%w: %s", ErrForbidden, dec.Reason)
@@ -991,6 +1015,17 @@ func (s *Service) Fork(ctx context.Context, caller sharing.Caller, sourceID stri
 	vis := in.Visibility
 	if vis == "" && len(in.Grants) == 0 {
 		vis = sharing.VisibilityPrivate
+	}
+	targetName := in.NewName
+	if targetName == "" {
+		targetName = in.NewID
+	}
+	forkedFiles := make([]SkillFile, len(srcVer.Files))
+	for i, f := range srcVer.Files {
+		if f.Path == SkillEntrypoint {
+			f.Content = rewriteForkedSkillMarkdown(f.Content, sourceID, src.Name, targetName)
+		}
+		forkedFiles[i] = f
 	}
 	lineage := &sharing.LineageRef{
 		ResourceKind:     KindSkill,
@@ -1005,7 +1040,7 @@ func (s *Service) Fork(ctx context.Context, caller sharing.Caller, sourceID stri
 		Description: desc,
 		Tags:        src.Tags,
 		Version:     in.InitialVersion,
-		Files:       srcVer.Files,
+		Files:       forkedFiles,
 		Owner:       in.Owner,
 		Visibility:  vis,
 		Grants:      in.Grants,

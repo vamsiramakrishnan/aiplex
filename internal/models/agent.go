@@ -32,6 +32,11 @@ type Agent struct {
 	Status          string    `json:"status"` // active, suspended
 }
 
+const (
+	AgentStatusActive    = "active"
+	AgentStatusSuspended = "suspended"
+)
+
 // AgentPermissions provides a cross-plane view of an agent's effective permissions.
 type AgentPermissions struct {
 	AgentID string                `json:"agent_id"`

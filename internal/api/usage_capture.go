@@ -608,6 +608,7 @@ func (c *usageCapture) finish() {
 	record.ID = usageledger.NewID()
 	record.StartedAt, record.FinishedAt = c.started, finishedAt
 	record.LatencyMS = finishedAt.Sub(c.started).Milliseconds()
+	record.LatencyKnown = true
 	record.HTTPStatus = status
 	record.Streaming = streaming
 	record.QuotaAttemptID = attemptID
