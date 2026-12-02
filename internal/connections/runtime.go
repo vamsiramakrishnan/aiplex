@@ -47,6 +47,8 @@ type Identity struct {
 	TokenURL            string   `json:"token_url,omitempty"`
 	IAMCredentialsURL   string   `json:"iam_credentials_url,omitempty"`
 	SubjectTokenSource  string   `json:"subject_token_source,omitempty"`
+	SubjectTokenFile    string   `json:"subject_token_file,omitempty"`
+	MetadataAudience    string   `json:"metadata_audience,omitempty"`
 	SubjectTokenType    string   `json:"subject_token_type,omitempty"`
 	AWSRoleARN          string   `json:"aws_role_arn,omitempty"`
 	AWSRegion           string   `json:"aws_region,omitempty"`
@@ -188,8 +190,18 @@ func validateSubjectTokenSource(id Identity) error {
 			return fmt.Errorf("token_env subject_token_source requires token_env")
 		}
 		return nil
+	case "token_file":
+		if strings.TrimSpace(id.SubjectTokenFile) == "" || strings.Contains(id.SubjectTokenFile, "..") || !strings.HasPrefix(id.SubjectTokenFile, "/") {
+			return fmt.Errorf("token_file subject_token_source requires an absolute subject_token_file path without '..'")
+		}
+		return nil
+	case "gcp_metadata_id_token":
+		if strings.TrimSpace(id.MetadataAudience) == "" && strings.TrimSpace(id.Audience) == "" {
+			return fmt.Errorf("gcp_metadata_id_token subject_token_source requires metadata_audience or audience")
+		}
+		return nil
 	default:
-		return fmt.Errorf("identity adapter %q requires subject_token_source in {inbound_jwt, token_env}", id.Type)
+		return fmt.Errorf("identity adapter %q requires subject_token_source in {inbound_jwt, token_env, token_file, gcp_metadata_id_token}", id.Type)
 	}
 }
 
