@@ -24,6 +24,8 @@ type GroupModelRule struct {
 // Claude apps gateway binary. Secret values are never accepted in this schema.
 type GatewayServerSpec struct {
 	OIDCExtraAuthParams map[string]string  `json:"oidc_extra_auth_params,omitempty"`
+	ListenHost          string             `json:"listen_host,omitempty"`
+	ListenPort          int                `json:"listen_port,omitempty"`
 	PublicURL           string             `json:"public_url"`
 	ProjectID           string             `json:"project_id"`
 	Location            string             `json:"location"`
@@ -54,6 +56,12 @@ type GatewayServerPlan struct {
 }
 
 func (s GatewayServerSpec) Validate() error {
+	if s.ListenHost != "" && (strings.TrimSpace(s.ListenHost) != s.ListenHost || strings.ContainsAny(s.ListenHost, " /:?#@\r\n\x00")) {
+		return fmt.Errorf("invalid gateway listen_host")
+	}
+	if s.ListenPort < 0 || s.ListenPort > 65535 {
+		return fmt.Errorf("gateway listen_port must be between 1 and 65535")
+	}
 	public, e := secureEndpoint(s.PublicURL)
 	if e != nil || public.Path != "" && public.Path != "/" {
 		return fmt.Errorf("gateway public_url must be an HTTPS origin")
@@ -143,7 +151,15 @@ func RenderClaudeGateway(s GatewayServerSpec) (GatewayServerPlan, error) {
 		return GatewayServerPlan{}, e
 	}
 	env := func(b CredentialBinding) string { return "${" + b.Environment + "}" }
-	listen := map[string]any{"host": "0.0.0.0", "port": 8080, "public_url": strings.TrimSuffix(s.PublicURL, "/")}
+	listenHost := s.ListenHost
+	if listenHost == "" {
+		listenHost = "0.0.0.0"
+	}
+	listenPort := s.ListenPort
+	if listenPort == 0 {
+		listenPort = 8080
+	}
+	listen := map[string]any{"host": listenHost, "port": listenPort, "public_url": strings.TrimSuffix(s.PublicURL, "/")}
 	if len(s.TrustedProxies) > 0 {
 		listen["trusted_proxies"] = s.TrustedProxies
 	}

@@ -156,11 +156,11 @@ func (c *Catalog) Convert(e Entry, opts Options) (Plan, error) {
 			m[usageledger.MeterReasoning] = usageledger.Rational{Numerator: 0, Denominator: 1}
 			shown = append(shown, Meter{Name: usageledger.MeterReasoning, Mtok: "0 (included in output_tokens, declared by the operator)"})
 		}
-		if out, ok := m[usageledger.MeterOutput]; ok && !opts.ReasoningIncluded && ledger == "gemini-developer" {
-			// The Gemini Developer API reports thoughtsTokenCount apart from
-			// candidatesTokenCount and bills thinking tokens at the output
-			// rate (pricing page: "Output price (including thinking
-			// tokens)"). Without this meter a thinking response stays unknown.
+		if out, ok := m[usageledger.MeterOutput]; ok && !opts.ReasoningIncluded && (ledger == "gemini-developer" || ledger == "google-businessaicode") {
+			// The Gemini Developer API and Business AI Code report
+			// thoughtsTokenCount apart from candidatesTokenCount and bill
+			// thinking tokens at the output rate. Without this meter a thinking
+			// response stays unknown.
 			m[usageledger.MeterReasoning] = out
 			for _, sm := range shown {
 				if sm.Name == usageledger.MeterOutput {

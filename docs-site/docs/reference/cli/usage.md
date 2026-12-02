@@ -498,7 +498,8 @@ Exit codes:
 ```text
 The binary carries pinned snapshots of two third-party price lists: LiteLLM's
 model_prices_and_context_window.json (the default) and the models.dev model
-database (both MIT licence). Nothing is priced from them automatically: a model
+database (both MIT licence). Pass --catalog-file (or set AIPLEX_PRICE_CATALOG_FILE)
+to load a custom JSON snapshot instead. Nothing is priced from them automatically: a model
 stays unknown until you import its price, which creates an ordinary price
 resource marked with its source and snapshot date. The cost basis stays
 "estimated": these are list prices, not invoices.
@@ -522,7 +523,8 @@ Available Commands:
   import      Create price resources from catalogue models (shows exactly what is written first)
 
 Flags:
-  -h, --help   help for catalog
+      --catalog-file string   Path to a custom JSON price catalogue snapshot (defaults to $AIPLEX_PRICE_CATALOG_FILE, then embedded snapshots)
+  -h, --help                  help for catalog
 
 Global Flags:
       --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
@@ -551,7 +553,7 @@ Lists catalogue models whose <provider>/<model> contains every word of the
 text (case-insensitive substring match only), from both sources. Prices are USD
 per million tokens, from LiteLLM when it lists the model, otherwise from
 models.dev. A model both sources list with different values for the same meter
-is flagged. Providers: anthropic, azure-openai, bedrock, deepseek, gemini-developer, google, groq, mistral, openai, vertex-anthropic, xai.
+is flagged. Providers: anthropic, azure-openai, bedrock, deepseek, gemini-developer, google, google-businessaicode, groq, mistral, openai, vertex-anthropic, xai.
 
 Usage:
   aiplex usage prices catalog search <text> [--provider p] [flags]
@@ -567,12 +569,13 @@ Flags:
       --provider string   Only this catalogue provider
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --catalog-file string   Path to a custom JSON price catalogue snapshot (defaults to $AIPLEX_PRICE_CATALOG_FILE, then embedded snapshots)
+      --context string        Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug                 Show debug output, including raw API errors
+      --no-color              Disable colour (also: NO_COLOR=1)
+  -o, --output string         Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string          Bearer token (env: AIPLEX_TOKEN)
+      --url string            AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -601,12 +604,13 @@ Flags:
   -h, --help   help for show
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --catalog-file string   Path to a custom JSON price catalogue snapshot (defaults to $AIPLEX_PRICE_CATALOG_FILE, then embedded snapshots)
+      --context string        Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug                 Show debug output, including raw API errors
+      --no-color              Disable colour (also: NO_COLOR=1)
+  -o, --output string         Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string          Bearer token (env: AIPLEX_TOKEN)
+      --url string            AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -664,12 +668,13 @@ Flags:
   -y, --yes                           Do not ask for confirmation (required when there is no terminal)
 
 Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
+      --catalog-file string   Path to a custom JSON price catalogue snapshot (defaults to $AIPLEX_PRICE_CATALOG_FILE, then embedded snapshots)
+      --context string        Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug                 Show debug output, including raw API errors
+      --no-color              Disable colour (also: NO_COLOR=1)
+  -o, --output string         Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string          Bearer token (env: AIPLEX_TOKEN)
+      --url string            AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success

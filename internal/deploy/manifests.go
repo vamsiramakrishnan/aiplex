@@ -29,6 +29,11 @@ type Manifest struct {
 // AIPLEX_* + TAPE_URL env vars injected for the Python SDK's
 // `RunIdentity.from_env()` to read.
 func GenerateManifests(inst *models.Instance, tmpl *models.Template, trustDomain string) []Manifest {
+	return GenerateManifestsWithOptions(inst, tmpl, trustDomain, Options{})
+}
+
+// GenerateManifestsWithOptions renders workload manifests using explicit deployment options.
+func GenerateManifestsWithOptions(inst *models.Instance, tmpl *models.Template, trustDomain string, opts Options) []Manifest {
 	if inst.Plane == models.PlaneLLMPlex {
 		return nil // Envoy AI Gateway handles LLM routing — no pods needed
 	}
@@ -43,12 +48,14 @@ func GenerateManifests(inst *models.Instance, tmpl *models.Template, trustDomain
 	spiffeID := fmt.Sprintf("spiffe://%s/ns/%s/sa/%s", trustDomain, ns, name)
 	extraEnv := tapeAgentEnv(inst, "")
 	configEnv := filterRuntimeEnv(inst.Config)
+	port := opts.workloadPort()
+	gwNS := opts.gatewayNamespace()
 
 	manifests := []Manifest{
 		serviceAccount(name, ns, spiffeID),
-		deployment(name, ns, image, configEnv, extraEnv, inst.Replicas),
-		service(name, ns),
-		networkPolicy(name, ns),
+		deployment(name, ns, image, configEnv, extraEnv, inst.Replicas, port),
+		service(name, ns, port),
+		networkPolicy(name, ns, gwNS, port),
 	}
 	manifests = append(manifests, tapeRuntimeManifests(inst)...)
 	return manifests
@@ -101,9 +108,12 @@ metadata:
 	}
 }
 
-func deployment(name, ns, image string, config map[string]any, extra map[string]string, replicas int) Manifest {
+func deployment(name, ns, image string, config map[string]any, extra map[string]string, replicas, port int) Manifest {
 	if replicas <= 0 {
 		replicas = 1
+	}
+	if port <= 0 {
+		port = defaultWorkloadPort
 	}
 
 	// Build env vars from config + extras. Sort both so the YAML is
@@ -158,7 +168,7 @@ spec:
       - name: %s
         image: %s
         ports:
-        - containerPort: 8080
+        - containerPort: %d
           name: http
           protocol: TCP
         env:
@@ -181,11 +191,14 @@ spec:
             port: http
           initialDelaySeconds: 3
           periodSeconds: 5
-`, name, ns, name, replicas, name, name, name, name, image, envYAML),
+`, name, ns, name, replicas, name, name, name, name, image, port, envYAML),
 	}
 }
 
-func service(name, ns string) Manifest {
+func service(name, ns string, port int) Manifest {
+	if port <= 0 {
+		port = defaultWorkloadPort
+	}
 	return Manifest{
 		APIVersion: "v1",
 		Kind:       "Service",
@@ -204,14 +217,20 @@ spec:
     app.kubernetes.io/name: %s
   ports:
   - name: http
-    port: 8080
+    port: %d
     targetPort: http
     protocol: TCP
-`, name, ns, name, name),
+`, name, ns, name, name, port),
 	}
 }
 
-func networkPolicy(name, ns string) Manifest {
+func networkPolicy(name, ns, gwNS string, port int) Manifest {
+	if gwNS == "" {
+		gwNS = defaultGatewayNamespace
+	}
+	if port <= 0 {
+		port = defaultWorkloadPort
+	}
 	return Manifest{
 		APIVersion: "networking.k8s.io/v1",
 		Kind:       "NetworkPolicy",
@@ -234,10 +253,10 @@ spec:
   - from:
     - namespaceSelector:
         matchLabels:
-          kubernetes.io/metadata.name: aiplex-system
+          kubernetes.io/metadata.name: %s
     ports:
     - protocol: TCP
-      port: 8080
-`, name, ns, name),
+      port: %d
+`, name, ns, name, gwNS, port),
 	}
 }

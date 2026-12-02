@@ -10,11 +10,12 @@ import (
 // Recorder writes records off the request path. A write failure is reported
 // to OnError and never propagates to the exchange that produced the record.
 type Recorder struct {
-	store   Store
-	onError func(Record, error)
-	timeout time.Duration
-	sem     chan struct{}
-	wg      sync.WaitGroup
+	store     Store
+	onError   func(Record, error)
+	timeout   time.Duration
+	maxTokens int64
+	sem       chan struct{}
+	wg        sync.WaitGroup
 }
 
 type RecorderOption func(*Recorder)
@@ -29,6 +30,24 @@ func WithConcurrency(n int) RecorderOption {
 	return func(r *Recorder) {
 		if n > 0 {
 			r.sem = make(chan struct{}, n)
+		}
+	}
+}
+
+// WithWriteTimeout bounds per-record background store append time.
+func WithWriteTimeout(d time.Duration) RecorderOption {
+	return func(r *Recorder) {
+		if d > 0 {
+			r.timeout = d
+		}
+	}
+}
+
+// WithRecorderMaxTokens bounds single-record token counters before appending.
+func WithRecorderMaxTokens(maxTokens int64) RecorderOption {
+	return func(r *Recorder) {
+		if maxTokens > 0 {
+			r.maxTokens = maxTokens
 		}
 	}
 }
@@ -83,6 +102,9 @@ func (r *Recorder) write(ctx context.Context, build func(context.Context) (Recor
 	bounded, cancel := context.WithTimeout(ctx, r.timeout)
 	defer cancel()
 	record, err := build(bounded)
+	if err == nil && r.maxTokens > 0 {
+		err = record.ValidateWith(ValidationOptions{MaxTokens: r.maxTokens})
+	}
 	if err == nil {
 		err = r.store.Append(bounded, record)
 	}

@@ -22,12 +22,21 @@ func TestRecordValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	cases := map[string]func(*Record){
-		"no tenant":       func(r *Record) { r.TenantID = "" },
-		"bad plane":       func(r *Record) { r.Plane = "other" },
-		"bad status":      func(r *Record) { r.Status = "fine" },
-		"bad source":      func(r *Record) { r.Source = "guessed" },
-		"time order":      func(r *Record) { r.FinishedAt = r.StartedAt.Add(-time.Second) },
-		"negative usage":  func(r *Record) { r.Usage = &Usage{InputTokens: Int64(-1)} },
+		"no tenant":      func(r *Record) { r.TenantID = "" },
+		"bad plane":      func(r *Record) { r.Plane = "other" },
+		"bad status":     func(r *Record) { r.Status = "fine" },
+		"bad source":     func(r *Record) { r.Source = "guessed" },
+		"time order":     func(r *Record) { r.FinishedAt = r.StartedAt.Add(-time.Second) },
+		"negative usage": func(r *Record) { r.Usage = &Usage{InputTokens: Int64(-1)} },
+		"over max input": func(r *Record) { r.Usage = &Usage{InputTokens: Int64(MaxRecordTokens + 1)} },
+		"over max tool use": func(r *Record) {
+			r.Usage = &Usage{UnitUsage: UnitUsage{ToolUsePromptTokens: Int64(MaxRecordTokens + 1)}}
+		},
+		"over max modality": func(r *Record) { r.Usage = &Usage{UnitUsage: UnitUsage{InputTextTokens: Int64(MaxRecordTokens + 1)}} },
+		"over max cache ttl": func(r *Record) {
+			r.Usage = &Usage{UnitUsage: UnitUsage{CacheWrite5mTokens: Int64(MaxRecordTokens + 1)}}
+		},
+		"cached > input":  func(r *Record) { r.Usage = &Usage{InputTokens: Int64(10), CacheReadTokens: Int64(11)} },
 		"control text":    func(r *Record) { r.ModelID = "a\nb" },
 		"long text":       func(r *Record) { r.ToolName = strings.Repeat("x", MaxTextLength+1) },
 		"unknown amount":  func(r *Record) { r.Cost = Cost{Basis: BasisUnknown, Amount: "1"} },
@@ -234,7 +243,7 @@ func TestSummaryKeepsUnknownDistinctAndSumsExactly(t *testing.T) {
 	eur.Cost = Cost{Basis: BasisEstimated, Currency: "EUR", Amount: "7", Scale: 0}
 	eur.Status = StatusDenied
 	other := record("t2", "foreign", base)
-	other.Usage = &Usage{InputTokens: Int64(1 << 40)}
+	other.Usage = &Usage{InputTokens: Int64(MaxRecordTokens)}
 	for _, r := range []Record{known, unknown, partial, eur, other} {
 		if err := s.Append(ctx, r); err != nil {
 			t.Fatal(err)
@@ -456,3 +465,35 @@ func TestSummaryCountsBoundedRecordsWithoutExcludingThem(t *testing.T) {
 		t.Fatalf("zero counts must be omitted: %s", raw)
 	}
 }
+
+func TestConfigurableMaxTokensValidationAndStore(t *testing.T) {
+	ctx := context.Background()
+	large := int64(2_500_000_000)
+	r := record("t", "large-tok", base)
+	r.Usage = &Usage{InputTokens: &large}
+
+	// Default MaxRecordTokens (1e9) rejects > 1e9.
+	if err := r.Validate(); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("default Validate() = %v, want ErrInvalid", err)
+	}
+	// Custom ValidationOptions{MaxTokens: 5e9} accepts 2.5e9 while still rejecting > 5e9.
+	if err := r.ValidateWith(ValidationOptions{MaxTokens: 5_000_000_000}); err != nil {
+		t.Fatalf("ValidateWith(5e9) = %v", err)
+	}
+	tooLarge := int64(6_000_000_000)
+	over := r.Clone()
+	over.Usage.InputTokens = &tooLarge
+	if err := over.ValidateWith(ValidationOptions{MaxTokens: 5_000_000_000}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("ValidateWith(5e9) for 6e9 = %v, want ErrInvalid", err)
+	}
+
+	store := NewMemoryStore(WithClock(func() time.Time { return base }), WithMaxTokens(5_000_000_000))
+	rec := NewRecorder(store, WithRecorderMaxTokens(5_000_000_000), WithWriteTimeout(2*time.Second))
+	rec.Submit(ctx, func(context.Context) (Record, error) { return r, nil })
+	rec.Flush()
+	got, err := store.Get(ctx, "t", "large-tok")
+	if err != nil || got.Usage == nil || got.Usage.InputTokens == nil || *got.Usage.InputTokens != large {
+		t.Fatalf("stored record = %+v, err = %v", got, err)
+	}
+}
+

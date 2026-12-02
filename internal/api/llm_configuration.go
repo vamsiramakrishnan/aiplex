@@ -9,9 +9,11 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -36,7 +38,129 @@ func llmReadJSON(r *http.Request, out any) error {
 	return nil
 }
 
-var llmDNSLabel = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$`)
+var (
+	llmDNSLabel      = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$`)
+	llmHostLabel     = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
+	llmPathSegment   = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+	llmHexLabel      = regexp.MustCompile(`^0[xX][0-9A-Fa-f]+$`)
+	llmNAT64Prefix   = netip.MustParsePrefix("64:ff9b::/96")
+	llmBlockedRanges = []netip.Prefix{
+		netip.MustParsePrefix("0.0.0.0/8"),
+		netip.MustParsePrefix("100.64.0.0/10"),
+		netip.MustParsePrefix("169.254.0.0/16"),
+		netip.MustParsePrefix("100.100.100.200/32"),
+		netip.MustParsePrefix("168.63.129.16/32"),
+		netip.MustParsePrefix("198.18.0.0/15"),
+		netip.MustParsePrefix("240.0.0.0/4"),
+		netip.MustParsePrefix("fd00:ec2::254/128"),
+		netip.MustParsePrefix("fd20:ce::254/128"),
+	}
+)
+
+func llmAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func validateProviderBaseURL(raw string) error {
+	if raw == "" || len(raw) > 2048 || strings.TrimSpace(raw) != raw || strings.ContainsAny(raw, " \t\r\n\\%?#") {
+		return fmt.Errorf("provider base URL must be a clean HTTP(S) endpoint without credentials, query, fragment or percent-encoding")
+	}
+	for i := 0; i < len(raw); i++ {
+		if raw[i] < 0x20 || raw[i] == 0x7f {
+			return fmt.Errorf("provider base URL contains control characters")
+		}
+	}
+	if !strings.HasPrefix(raw, "https://") && !strings.HasPrefix(raw, "http://") {
+		return fmt.Errorf("provider base URL requires canonical lowercase https:// scheme (or http:// on literal loopback)")
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.User != nil || u.Opaque != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(u.Host, "@") || strings.Contains(u.Host, "%") {
+		return fmt.Errorf("provider base URL must be an HTTP(S) endpoint without credentials, query or fragment")
+	}
+	if strings.HasSuffix(u.Host, ":") {
+		return fmt.Errorf("provider base URL has an empty port")
+	}
+	if port := u.Port(); port != "" {
+		n, perr := strconv.Atoi(port)
+		if perr != nil || n < 1 || n > 65535 || port[0] == '0' {
+			return fmt.Errorf("provider base URL has an invalid port")
+		}
+	}
+	host := u.Hostname()
+	if host == "" || len(host) > 253 || strings.HasPrefix(host, ".") || strings.HasSuffix(host, ".") || strings.Contains(host, "..") {
+		return fmt.Errorf("provider base URL has an invalid hostname")
+	}
+	lowerHost := strings.ToLower(host)
+	if lowerHost == "metadata.google.internal" || strings.HasSuffix(lowerHost, ".metadata.google.internal") ||
+		lowerHost == "metadata.goog" || strings.HasSuffix(lowerHost, ".metadata.goog") ||
+		strings.HasSuffix(lowerHost, ".localhost") {
+		return fmt.Errorf("provider base URL host is disallowed")
+	}
+	literalLoopback := false
+	if addr, aerr := netip.ParseAddr(host); aerr == nil {
+		if strings.HasPrefix(u.Host, "[") && !addr.Is6() {
+			return fmt.Errorf("provider base URL brackets a non-IPv6 literal")
+		}
+		if host == "127.0.0.1" || (host == "::1" && strings.HasPrefix(u.Host, "[::1]")) {
+			literalLoopback = true
+		}
+		check := addr.Unmap()
+		fromNAT64 := false
+		if check.Is6() && llmNAT64Prefix.Contains(check) {
+			b := check.As16()
+			check = netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]})
+			fromNAT64 = true
+		}
+		if !check.IsValid() || check.IsUnspecified() || check.IsMulticast() || check.IsLinkLocalUnicast() || check.IsLinkLocalMulticast() || (fromNAT64 && check.IsLoopback()) {
+			return fmt.Errorf("provider base URL IP address is not allowed")
+		}
+		for _, pfx := range llmBlockedRanges {
+			if pfx.Contains(check) {
+				return fmt.Errorf("provider base URL IP address is disallowed")
+			}
+		}
+	} else {
+		if strings.HasPrefix(u.Host, "[") || strings.Contains(host, ":") {
+			return fmt.Errorf("provider base URL has a malformed IP literal")
+		}
+		if lowerHost == "localhost" {
+			literalLoopback = true
+		}
+		labels := strings.Split(host, ".")
+		for _, label := range labels {
+			if !llmHostLabel.MatchString(label) {
+				return fmt.Errorf("provider base URL has an invalid hostname")
+			}
+		}
+		last := labels[len(labels)-1]
+		if llmAllDigits(last) || llmHexLabel.MatchString(last) {
+			return fmt.Errorf("provider base URL has a non-canonical numeric host")
+		}
+	}
+	if u.Scheme == "http" && !literalLoopback {
+		return fmt.Errorf("provider base URL requires https:// (plain http:// is allowed only on literal loopback)")
+	}
+	if u.Path != "" && u.Path != "/" {
+		if !strings.HasPrefix(u.Path, "/") || strings.Contains(u.Path, "//") {
+			return fmt.Errorf("provider base URL has an invalid path")
+		}
+		trimmed := strings.TrimSuffix(u.Path, "/")
+		for _, seg := range strings.Split(trimmed[1:], "/") {
+			if seg == "" || seg == "." || seg == ".." || strings.Contains(seg, "..") || !llmPathSegment.MatchString(seg) {
+				return fmt.Errorf("provider base URL has an invalid path segment")
+			}
+		}
+	}
+	return nil
+}
 
 func llmResourceName(s string) bool {
 	if s == "" || len(s) > 253 {
@@ -55,9 +179,8 @@ func (h *LLMHandler) validateProvider(ctx context.Context, p models.ProviderConf
 		return fmt.Errorf("provider and enabled provider Kubernetes credential reference must be valid resource names")
 	}
 	if p.BaseURL != "" {
-		u, err := url.Parse(p.BaseURL)
-		if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Scheme != "https" && u.Scheme != "http" || strings.ContainsAny(p.BaseURL, "\r\n") {
-			return fmt.Errorf("provider base URL must be an HTTP(S) endpoint without credentials, query or fragment")
+		if err := validateProviderBaseURL(p.BaseURL); err != nil {
+			return err
 		}
 	}
 	if len(p.DisplayName) > 512 || len(p.Region) > 128 || len(p.ProjectID) > 256 || strings.ContainsAny(p.DisplayName+p.Region+p.ProjectID, "\x00\r\n") {
@@ -134,7 +257,7 @@ func (h *LLMHandler) routeManifests(ctx context.Context, c *models.LLMRouteConfi
 		}
 		fallbacks[id] = &copy
 	}
-	return deploy.GenerateRoutesWithFallbacksChecked(c, h.gatewayName, fallbacks)
+	return deploy.GenerateRoutesWithFallbacksInNamespaceChecked(c, h.gatewayName, h.gatewayNamespace(), fallbacks)
 }
 
 func backendNames(c *models.LLMRouteConfig) []string {
@@ -222,7 +345,7 @@ func (h *LLMHandler) cleanupBackends(ctx context.Context, previous, next *models
 		if !ownedRetiredBackend(model, name) {
 			return fmt.Errorf("backend cleanup ownership mismatch")
 		}
-		if err := h.k8s.Delete(ctx, "aigateway.envoyproxy.io/v1alpha1", "AIServiceBackend", name, "aiplex-system"); err != nil {
+		if err := h.k8s.Delete(ctx, "aigateway.envoyproxy.io/v1alpha1", "AIServiceBackend", name, h.gatewayNamespace()); err != nil {
 			return err
 		}
 	}

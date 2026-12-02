@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/membership"
@@ -68,16 +70,13 @@ type userProviderRequestWire struct {
 // MarshalJSON writes the known fields and then Extra; Extra never overrides a
 // known field.
 func (r UserIdentityProviderRequest) MarshalJSON() ([]byte, error) {
-	return marshalWithExtra(userProviderRequestWire{r.Preset, r.Inputs, r.RequiredClaims, r.DisplayName, r.Disabled}, r.Extra)
+	return marshalWithExtra(userProviderRequestWire{r.Preset, r.Inputs, r.RequiredClaims, r.DisplayName, r.Disabled}, r.Extra, userProviderRequestKeys)
 }
 
 // UnmarshalJSON reads the known fields and keeps the rest in Extra.
 func (r *UserIdentityProviderRequest) UnmarshalJSON(data []byte) error {
 	var wire userProviderRequestWire
-	if err := json.Unmarshal(data, &wire); err != nil {
-		return err
-	}
-	extra, err := extraFields(data, userProviderRequestKeys)
+	extra, err := unmarshalWithExtra(data, &wire, userProviderRequestKeys)
 	if err != nil {
 		return err
 	}
@@ -85,7 +84,53 @@ func (r *UserIdentityProviderRequest) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-func marshalWithExtra(known any, extra map[string]json.RawMessage) ([]byte, error) {
+func isKnownJSONKey(key string, known map[string]bool) bool {
+	if known[key] {
+		return true
+	}
+	for k := range known {
+		if strings.EqualFold(key, k) {
+			return true
+		}
+	}
+	return false
+}
+
+func structJSONKeys(t reflect.Type) map[string]bool {
+	keys := map[string]bool{}
+	collectStructJSONKeys(t, keys)
+	return keys
+}
+
+func collectStructJSONKeys(t reflect.Type, keys map[string]bool) {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t.Kind() != reflect.Struct {
+		return
+	}
+	for i := 0; i < t.NumField(); i++ {
+		f := t.Field(i)
+		if !f.IsExported() {
+			continue
+		}
+		tag := f.Tag.Get("json")
+		if tag == "-" {
+			continue
+		}
+		name, _, _ := strings.Cut(tag, ",")
+		if f.Anonymous && name == "" {
+			collectStructJSONKeys(f.Type, keys)
+			continue
+		}
+		if name == "" {
+			name = f.Name
+		}
+		keys[name] = true
+	}
+}
+
+func marshalWithExtra(known any, extra map[string]json.RawMessage, knownKeys map[string]bool) ([]byte, error) {
 	raw, err := json.Marshal(known)
 	if err != nil {
 		return nil, err
@@ -97,12 +142,64 @@ func marshalWithExtra(known any, extra map[string]json.RawMessage) ([]byte, erro
 	if err = json.Unmarshal(raw, &merged); err != nil {
 		return nil, err
 	}
+	added := false
 	for k, v := range extra {
-		if _, taken := merged[k]; !taken {
+		if isKnownJSONKey(k, knownKeys) {
+			continue
+		}
+		taken := false
+		if _, ok := merged[k]; ok {
+			taken = true
+		} else {
+			for mk := range merged {
+				if strings.EqualFold(k, mk) {
+					taken = true
+					break
+				}
+			}
+		}
+		if !taken {
 			merged[k] = v
+			added = true
 		}
 	}
+	if !added {
+		return raw, nil
+	}
 	return json.Marshal(merged)
+}
+
+func unmarshalWithExtra(data []byte, target any, known map[string]bool) (map[string]json.RawMessage, error) {
+	var all map[string]json.RawMessage
+	if err := json.Unmarshal(data, &all); err != nil {
+		return nil, err
+	}
+	if all == nil {
+		return nil, json.Unmarshal(data, target)
+	}
+	clean := make(map[string]json.RawMessage, len(all))
+	var extra map[string]json.RawMessage
+	for k, v := range all {
+		switch {
+		case known[k]:
+			clean[k] = v
+		case isKnownJSONKey(k, known):
+			return nil, fmt.Errorf("invalid field %q (case mismatch with canonical field)", k)
+		default:
+			if extra == nil {
+				extra = map[string]json.RawMessage{}
+			}
+			extra[k] = v
+		}
+	}
+	cleanRaw, err := json.Marshal(clean)
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(cleanRaw, target); err != nil {
+		return nil, err
+	}
+	return extra, nil
 }
 
 func extraFields(data []byte, known map[string]bool) (map[string]json.RawMessage, error) {
@@ -112,7 +209,7 @@ func extraFields(data []byte, known map[string]bool) (map[string]json.RawMessage
 	}
 	var extra map[string]json.RawMessage
 	for k, v := range all {
-		if !known[k] {
+		if !isKnownJSONKey(k, known) {
 			if extra == nil {
 				extra = map[string]json.RawMessage{}
 			}
@@ -147,22 +244,12 @@ type userProviderWire struct {
 	PrincipalPool string `json:"principal_pool"`
 }
 
+var userProviderKeys = structJSONKeys(reflect.TypeOf(userProviderWire{}))
+
 // UnmarshalJSON decodes the known fields and retains every other field.
 func (p *UserIdentityProvider) UnmarshalJSON(data []byte) error {
 	var wire userProviderWire
-	if err := json.Unmarshal(data, &wire); err != nil {
-		return err
-	}
-	known := map[string]bool{"principal_pool": true}
-	if raw, err := json.Marshal(wire.Provider); err == nil {
-		var keys map[string]json.RawMessage
-		if json.Unmarshal(raw, &keys) == nil {
-			for k := range keys {
-				known[k] = true
-			}
-		}
-	}
-	extra, err := extraFields(data, known)
+	extra, err := unmarshalWithExtra(data, &wire, userProviderKeys)
 	if err != nil {
 		return err
 	}
@@ -172,7 +259,7 @@ func (p *UserIdentityProvider) UnmarshalJSON(data []byte) error {
 
 // MarshalJSON writes the provider followed by its extra fields.
 func (p UserIdentityProvider) MarshalJSON() ([]byte, error) {
-	return marshalWithExtra(userProviderWire{p.Provider, p.PrincipalPool}, p.Extra)
+	return marshalWithExtra(userProviderWire{p.Provider, p.PrincipalPool}, p.Extra, userProviderKeys)
 }
 
 // UserIdentityVerifyRequest is the dry-run body. The token is sent once and

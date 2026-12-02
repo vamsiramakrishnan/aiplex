@@ -338,7 +338,7 @@ func Compile(input Policy) (*CompiledPolicy, error) {
 			Lender, Borrower string
 		}{loan, budgetShape(lender, policy.Meters[lender.MeterID]), budgetShape(borrower, policy.Meters[borrower.MeterID])})
 	}
-	if len(compiled.lineages)+len(policy.PriceBooks)+2 > MaxTransactionRecords {
+	if len(compiled.lineages)+len(policy.PriceBooks)+2 > MaxPolicyActivationRecords {
 		return nil, fmt.Errorf("policy activation exceeds transaction record bound: %w", ErrTransactionLimit)
 	}
 	// The input's declaration order must not affect its digest or admission plan.

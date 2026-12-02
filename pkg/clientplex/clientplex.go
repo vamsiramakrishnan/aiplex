@@ -17,6 +17,7 @@ import (
 const (
 	Kind            = "client-registration"
 	GenAI           = "google-genai"
+	BusinessAICode  = "google-businessaicode"
 	OpenAIChat      = "openai-chat"
 	Responses       = "openai-responses"
 	Messages        = "anthropic-messages"
@@ -34,8 +35,8 @@ type Profile struct {
 }
 
 var builtin = []Profile{
-	{"antigravity", "Antigravity App / CLI", "app-cli", []string{"direct", "gateway"}, []string{GenAI, OpenAIChat}, []string{"https://antigravity.google/docs/enterprise/", "https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools/deploy-enterprise-gateway"}},
-	{"antigravity-acp", "Antigravity ACP", "acp", []string{"direct", "gateway"}, []string{GenAI}, []string{"https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools/deploy-enterprise-gateway"}},
+	{"antigravity", "Antigravity App / CLI", "app-cli", []string{"direct", "gateway"}, []string{GenAI, BusinessAICode, OpenAIChat}, []string{"https://antigravity.google/docs/enterprise/", "https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools-settings", "https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools/deploy-enterprise-gateway", "https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools/connect-enterprise-gateway"}},
+	{"antigravity-acp", "Antigravity ACP", "acp", []string{"direct", "gateway"}, []string{GenAI, BusinessAICode}, []string{"https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools-settings", "https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools/deploy-enterprise-gateway", "https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools/connect-enterprise-gateway"}},
 	{"codex", "Codex", "cli", []string{"direct", "gateway"}, []string{Responses}, []string{"https://learn.chatgpt.com/docs/config-file/config-advanced", "https://learn.chatgpt.com/docs/enterprise/connect-to-a-gateway"}},
 	{"claude-code", "Claude Code", "cli", []string{"direct", "gateway", "claude-apps-gateway"}, []string{Messages, VertexAnthropic, ClaudeApps}, []string{"https://code.claude.com/docs/en/google-vertex-ai", "https://code.claude.com/docs/en/llm-gateway-connect", "https://code.claude.com/docs/en/claude-apps-gateway"}},
 	{"gemini-cli", "Gemini CLI", "cli", []string{"gateway"}, []string{GenAI}, []string{"https://github.com/google-gemini/gemini-cli/blob/main/docs/get-started/configuration.md"}},
@@ -121,7 +122,7 @@ func (r Registration) validateProfile(p Profile) error {
 		return fmt.Errorf("native Claude apps protocol requires managed gateway sign-in")
 	}
 	if r.Mode == "direct" {
-		if strings.HasPrefix(r.ProfileID, "antigravity") && r.Protocol != GenAI {
+		if strings.HasPrefix(r.ProfileID, "antigravity") && r.Protocol != GenAI && r.Protocol != BusinessAICode {
 			return fmt.Errorf("Antigravity direct mode uses the Google GenAI client flow")
 		}
 		if r.DestinationRef != "" {
@@ -130,7 +131,10 @@ func (r Registration) validateProfile(p Profile) error {
 		if !projectPattern.MatchString(r.ProjectID) || !locationPattern.MatchString(r.Location) {
 			return fmt.Errorf("direct Google Cloud mode requires valid project_id and location")
 		}
-		if r.AuthMode != "adc" && !(strings.HasPrefix(r.ProfileID, "antigravity") && r.AuthMode == "workforce") {
+		if r.ProfileID == "antigravity-acp" && r.AuthMode == "workforce" {
+			return fmt.Errorf("antigravity-acp has no interactive workforce sign-in UI in direct mode; use auth_mode adc, or use gateway mode through AIPlex")
+		}
+		if r.AuthMode != "adc" && !(r.ProfileID == "antigravity" && r.AuthMode == "workforce") {
 			return fmt.Errorf("direct mode requires ADC or supported workforce sign-in")
 		}
 		if r.ProfileID == "claude-code" && r.Protocol != VertexAnthropic {
@@ -301,7 +305,7 @@ func buildPlan(ctx context.Context, tenant string, r Registration, resolver Dest
 		if e != nil {
 			return Plan{}, fmt.Errorf("resolve destination: %w", e)
 		}
-		if d.ID != r.DestinationRef || !slices.Contains(d.Protocols, r.Protocol) {
+		if d.ID != r.DestinationRef || !protocolSupported(r, d.Protocols) {
 			return Plan{}, fmt.Errorf("destination does not advertise required native protocol %s", r.Protocol)
 		}
 		if r.Protocol == VertexAnthropic {
@@ -412,6 +416,15 @@ func modelList(r Registration) []map[string]string {
 		out = append(out, map[string]string{"modelId": m})
 	}
 	return out
+}
+func protocolSupported(r Registration, destProtocols []string) bool {
+	if slices.Contains(destProtocols, r.Protocol) {
+		return true
+	}
+	if strings.HasPrefix(r.ProfileID, "antigravity") && (r.Protocol == GenAI || r.Protocol == BusinessAICode) {
+		return slices.Contains(destProtocols, GenAI) || slices.Contains(destProtocols, BusinessAICode)
+	}
+	return false
 }
 func googleModelHost(location string) string {
 	if location == "global" {

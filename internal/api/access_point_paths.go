@@ -1,6 +1,8 @@
 package api
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -78,6 +80,8 @@ func accessPointWireSample(wire, native string) string {
 	switch wire {
 	case WireGenAI:
 		return "/v1beta/models/" + native + ":generateContent"
+	case WireBusinessAICode:
+		return "/v1beta/projects/probe/locations/global:generateContent"
 	case WireBedrockConverse:
 		return "/model/" + native + "/converse"
 	case WireBedrockInvoke:
@@ -92,6 +96,105 @@ func accessPointWireSample(wire, native string) string {
 // the wire for the native model, i.e. the surface installs an operation the
 // wire translates to.
 func accessPointWireServes(s modelapi.Surface, wire, native string) error {
+	if s.IsBusinessAICode() {
+		has := func(id string) bool {
+			for _, op := range s.Operations {
+				if op.ID == id {
+					return true
+				}
+			}
+			return false
+		}
+		hasGen := has(modelapi.BusinessAICodeGenerateOperation)
+		hasStream := has(modelapi.BusinessAICodeStreamGenerateOperation)
+		switch wire {
+		case WireGenAI:
+			tier := ""
+			if s.BusinessAICode != nil {
+				if s.BusinessAICode.UserTier != "" {
+					tier = s.BusinessAICode.UserTier
+				} else if len(s.BusinessAICode.AllowedUserTiers) > 0 {
+					tier = s.BusinessAICode.AllowedUserTiers[0]
+				}
+			}
+			if tier == "" {
+				return fmt.Errorf("business_ai_code surface %q requires business_ai_code.user_tier or allowed_user_tiers to serve %s", s.ID, WireGenAI)
+			}
+			if !hasGen && !hasStream {
+				return fmt.Errorf("business_ai_code surface %q installs no generation operation", s.ID)
+			}
+			sample := "/v1beta/models/" + native + ":generateContent"
+			if !hasGen && hasStream {
+				sample = "/v1beta/models/" + native + ":streamGenerateContent"
+			}
+			probeDoc := map[string]any{
+				"contents": []map[string]any{{"role": "user", "parts": []map[string]any{{"text": "hi"}}}},
+			}
+			if s.BusinessAICode.UserTier == "" {
+				probeDoc["entitlement"] = map[string]string{"userTier": tier}
+			}
+			probeBody, _ := json.Marshal(probeDoc)
+			probe := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(probeBody))
+			nativePath, _, err := clientNativePath(s, probe, sample)
+			if err != nil {
+				return err
+			}
+			if _, _, ok := s.OperationFor(http.MethodPost, nativePath); !ok {
+				return fmt.Errorf("surface %q installs no operation for POST %s", s.ID, nativePath)
+			}
+			return nil
+		case WireBusinessAICode:
+			if !hasGen && !hasStream {
+				return fmt.Errorf("business_ai_code surface %q installs no generation operation", s.ID)
+			}
+			if _, err := s.ModelID(native); err != nil {
+				return err
+			}
+			tier := ""
+			if s.BusinessAICode != nil {
+				if s.BusinessAICode.UserTier != "" {
+					tier = s.BusinessAICode.UserTier
+				} else if len(s.BusinessAICode.AllowedUserTiers) > 0 {
+					tier = s.BusinessAICode.AllowedUserTiers[0]
+				}
+			}
+			if tier == "" {
+				return fmt.Errorf("business_ai_code surface %q configures no user_tier or allowed_user_tiers", s.ID)
+			}
+			ver := s.APIVersion
+			if ver == "" {
+				ver = "v1beta"
+			}
+			proj := s.Project
+			if proj == "" {
+				proj = "probe"
+			}
+			loc := s.Location
+			if loc == "" {
+				loc = "global"
+			}
+			sample := "/" + ver + "/projects/" + proj + "/locations/" + loc + ":generateContent"
+			if !hasGen && hasStream {
+				sample = "/" + ver + "/projects/" + proj + "/locations/" + loc + ":streamGenerateContent"
+			}
+			probeBody, _ := json.Marshal(map[string]any{
+				"contents":    []map[string]any{{"role": "user", "parts": []map[string]any{{"text": "hi"}}}},
+				"aicode":      map[string]string{"experience": native},
+				"entitlement": map[string]string{"userTier": tier},
+			})
+			probe := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(probeBody))
+			nativePath, _, err := clientNativePath(s, probe, sample)
+			if err != nil {
+				return err
+			}
+			if _, _, ok := s.OperationFor(http.MethodPost, nativePath); !ok {
+				return fmt.Errorf("surface %q installs no operation for POST %s", s.ID, nativePath)
+			}
+			return nil
+		default:
+			return fmt.Errorf("business_ai_code surface %q does not serve %s", s.ID, wire)
+		}
+	}
 	method := http.MethodPost
 	if accessPointWebSocket(wire) {
 		method = http.MethodGet

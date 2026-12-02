@@ -130,6 +130,9 @@ type QuotaHost struct {
 	configurationDigests map[string]string
 	// budgets resolves a tenant's budget tree; nil means no tenant budgets.
 	budgets BudgetSource
+	// MaxBudgetDraws bounds the budget windows one request may draw from;
+	// <= 0 defaults to budgets.MaxPerTenant * budgets.MaxWindowsPerBudget (1024).
+	MaxBudgetDraws int
 }
 
 // QuotaInvocation is constructed by a trusted model/tool adapter. BeforeDispatch

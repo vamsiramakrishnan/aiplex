@@ -273,6 +273,19 @@ overwritten). The file may be the bare specification or the record printed by
 	return cmd
 }
 
+func spStrictDecodeAccessPointSpec(raw []byte) (aiplex.AccessPoint, error) {
+	type strictAccessPoint aiplex.AccessPoint
+	var strict strictAccessPoint
+	if err := spStrictDecode(raw, &strict); err != nil {
+		return aiplex.AccessPoint{}, err
+	}
+	var spec aiplex.AccessPoint
+	if err := json.Unmarshal(raw, &spec); err != nil {
+		return aiplex.AccessPoint{}, err
+	}
+	return spec, nil
+}
+
 // spDecodeAccessPoint accepts a bare specification or a record with "spec".
 func spDecodeAccessPoint(raw []byte) (aiplex.AccessPoint, error) {
 	var probe map[string]json.RawMessage
@@ -285,8 +298,8 @@ func spDecodeAccessPoint(raw []byte) (aiplex.AccessPoint, error) {
 		}
 		_ = json.Unmarshal(raw, &envelope)
 		raw = spec
-		var inner aiplex.AccessPoint
-		if err := spStrictDecode(raw, &inner); err != nil {
+		inner, err := spStrictDecodeAccessPointSpec(raw)
+		if err != nil {
 			return aiplex.AccessPoint{}, err
 		}
 		if inner.ID != envelope.ID {
@@ -294,8 +307,8 @@ func spDecodeAccessPoint(raw []byte) (aiplex.AccessPoint, error) {
 		}
 		return inner, nil
 	}
-	var spec aiplex.AccessPoint
-	if err := spStrictDecode(raw, &spec); err != nil {
+	spec, err := spStrictDecodeAccessPointSpec(raw)
+	if err != nil {
 		return aiplex.AccessPoint{}, err
 	}
 	if spec.ID == "" {
@@ -434,6 +447,9 @@ antigravity's model and gateway settings, and antigravity-acp, stay print-only.
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if wf.undo {
+				if len(args) > 0 {
+					return usageError("--undo does not take an access point ID", "Run: aiplex connect --undo [--client <client>]")
+				}
 				return runConnectUndo(cmd, client, &wf)
 			}
 			if len(args) != 1 {
@@ -493,7 +509,7 @@ antigravity's model and gateway settings, and antigravity-acp, stay print-only.
 func spRenderConnect(out io.Writer, c *aiplex.AccessPointConnect) {
 	fmt.Fprintf(out, "Connect to access point %s as %s\n\n", c.AccessPointID, c.Client)
 	rows := [][]string{}
-	for _, family := range []string{"openai", "anthropic", "genai"} {
+	for _, family := range []string{"openai", "anthropic", "genai", "businessaicode"} {
 		if u, ok := c.BaseURLs[family]; ok {
 			rows = append(rows, []string{family + " base URL", u})
 		}

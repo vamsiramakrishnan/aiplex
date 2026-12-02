@@ -26,7 +26,14 @@ var publicProviderOrigins = []string{"https://api.openai.com", "https://api.anth
 
 // devAllowedOrigins normalises --allow-origin values to scheme://host[:port].
 func devAllowedOrigins(values []string) ([]string, error) {
-	out := append([]string{}, publicProviderOrigins...)
+	return devAllowedOriginsWithDefaults(values, true)
+}
+
+func devAllowedOriginsWithDefaults(values []string, includeDefaults bool) ([]string, error) {
+	out := []string{}
+	if includeDefaults {
+		out = append(out, publicProviderOrigins...)
+	}
 	for _, v := range values {
 		u, err := url.Parse(strings.TrimSpace(v))
 		if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {

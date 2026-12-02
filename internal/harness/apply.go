@@ -205,15 +205,49 @@ func writeManifest(dir string, m *Manifest) error {
 	return writeAtomic(filepath.Join(dir, "manifest.json"), append(b, '\n'), 0o600)
 }
 
+func canonicalTargetPath(path string) string {
+	clean := filepath.Clean(path)
+	if real, err := filepath.EvalSymlinks(clean); err == nil {
+		return real
+	}
+	if realDir, err := filepath.EvalSymlinks(filepath.Dir(clean)); err == nil {
+		return filepath.Join(realDir, filepath.Base(clean))
+	}
+	return clean
+}
+
+func manifestMatchesTarget(m *Manifest, wantTarget string) bool {
+	if len(m.Files) == 0 {
+		return false
+	}
+	for _, f := range m.Files {
+		if canonicalTargetPath(f.Path) != wantTarget {
+			return false
+		}
+	}
+	return true
+}
+
 // LatestBackup finds the newest backup set that has not been undone, for one
 // client (or any client when client is empty).
 func LatestBackup(root, client string) (string, *Manifest, error) {
+	return LatestBackupForTarget(root, client, "")
+}
+
+// LatestBackupForTarget finds the newest backup set that has not been undone
+// matching client (when non-empty) and targetPath (when non-empty, compared
+// after Clean and EvalSymlinks).
+func LatestBackupForTarget(root, client, targetPath string) (string, *Manifest, error) {
 	entries, err := os.ReadDir(root)
 	if errors.Is(err, os.ErrNotExist) {
 		return "", nil, fmt.Errorf("no connect backups found under %s", root)
 	}
 	if err != nil {
 		return "", nil, err
+	}
+	wantTarget := ""
+	if targetPath != "" {
+		wantTarget = canonicalTargetPath(targetPath)
 	}
 	names := make([]string, 0, len(entries))
 	for _, e := range entries {
@@ -232,9 +266,16 @@ func LatestBackup(root, client string) (string, *Manifest, error) {
 		if json.Unmarshal(b, &m) != nil || m.Undone {
 			continue
 		}
-		if client == "" || m.Client == client {
-			return dir, &m, nil
+		if client != "" && m.Client != client {
+			continue
 		}
+		if wantTarget != "" && !manifestMatchesTarget(&m, wantTarget) {
+			continue
+		}
+		return dir, &m, nil
+	}
+	if targetPath != "" {
+		return "", nil, fmt.Errorf("no connect backup to undo for %s under %s", targetPath, root)
 	}
 	if client != "" {
 		return "", nil, fmt.Errorf("no connect backup to undo for client %q under %s", client, root)

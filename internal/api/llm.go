@@ -20,6 +20,7 @@ type LLMHandler struct {
 	store       registry.LLMPlexStore
 	k8s         deploy.K8sClient
 	gatewayName string
+	gatewayNS   string
 	secrets     *secrets.Manager
 	configMu    sync.Mutex
 	ledger      reportedUsageLedger
@@ -28,6 +29,19 @@ type LLMHandler struct {
 // NewLLMHandler creates an LLMPlex API handler.
 func NewLLMHandler(store registry.LLMPlexStore, k8s deploy.K8sClient, gatewayName string, sm *secrets.Manager) *LLMHandler {
 	return &LLMHandler{store: store, k8s: k8s, gatewayName: gatewayName, secrets: sm}
+}
+
+// WithGatewayNamespace sets the Kubernetes namespace where LLMRoute and AIServiceBackend resources live.
+func (h *LLMHandler) WithGatewayNamespace(ns string) *LLMHandler {
+	h.gatewayNS = ns
+	return h
+}
+
+func (h *LLMHandler) gatewayNamespace() string {
+	if h != nil && h.gatewayNS != "" {
+		return h.gatewayNS
+	}
+	return "aiplex-system"
 }
 
 // ── Route Configs ──
@@ -232,7 +246,7 @@ func (h *LLMHandler) DeleteRouteConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.k8s.Delete(r.Context(), "aigateway.envoyproxy.io/v1alpha1", "LLMRoute", "llm-"+modelID, "aiplex-system"); err != nil {
+	if err := h.k8s.Delete(r.Context(), "aigateway.envoyproxy.io/v1alpha1", "LLMRoute", "llm-"+modelID, h.gatewayNamespace()); err != nil {
 		Error(w, r, http.StatusBadGateway, "ROUTE_DELETE_FAILED", "desired configuration retained; route deletion failed")
 		return
 	}

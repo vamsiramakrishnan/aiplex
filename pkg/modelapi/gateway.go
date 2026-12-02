@@ -150,14 +150,20 @@ func NewGateway(s Surface, opts Options) (*Gateway, error) {
 	if opts.HTTPClient == nil || opts.Context == nil || opts.Authorize == nil || opts.TokenSource == nil {
 		return nil, fmt.Errorf("native gateway requires safe HTTP client, trusted context, authorizer, and token source")
 	}
-	if opts.MaxBodyBytes == 0 {
-		opts.MaxBodyBytes = 8 << 20
+	if s.Limits != nil && s.Limits.MaxBodyBytes > 0 {
+		opts.MaxBodyBytes = s.Limits.MaxBodyBytes
 	}
-	if opts.MaxBodyBytes < 1 || opts.MaxBodyBytes > 64<<20 {
+	if opts.MaxBodyBytes == 0 {
+		opts.MaxBodyBytes = DefaultMaxBodyBytes
+	}
+	if opts.MaxBodyBytes < 1 || opts.MaxBodyBytes > MaxMaxBodyBytes {
 		return nil, fmt.Errorf("invalid body bound")
 	}
+	if s.Limits != nil && s.Limits.MaxStreamSeconds > 0 {
+		opts.MaxStreamDuration = time.Duration(s.Limits.MaxStreamSeconds) * time.Second
+	}
 	if opts.MaxStreamDuration == 0 {
-		opts.MaxStreamDuration = 30 * time.Minute
+		opts.MaxStreamDuration = time.Duration(DefaultMaxStreamSeconds) * time.Second
 	}
 	if opts.MaxStreamDuration < time.Second || opts.MaxStreamDuration > 24*time.Hour {
 		return nil, fmt.Errorf("stream duration must be between one second and 24 hours")
@@ -192,17 +198,27 @@ func NewGateway(s Surface, opts Options) (*Gateway, error) {
 	}
 	return g, nil
 }
+func (g *Gateway) maxSSEFrameBytes() int {
+	if g.surface.Limits != nil && g.surface.Limits.MaxSSEFrameBytes > 0 {
+		return int(g.surface.Limits.MaxSSEFrameBytes)
+	}
+	return int(DefaultMaxSSEFrameBytes)
+}
 func compileOperation(s Surface, o Operation) (compiledOperation, error) {
 	fixed := map[string]string{"version": s.APIVersion, "project": s.Project, "location": s.Location, "publisher": s.Publisher, "endpoint": s.Endpoint}
+	opPath := o.Path
 	if s.Provider != nil {
 		fixed = map[string]string{"base": s.Provider.BasePath}
 		if fixed["base"] == "" {
 			fixed["base"] = "/v1"
 		}
+		if s.Provider.ID == ProviderGeminiDeveloper {
+			opPath = geminiOperationPathForVersion(opPath, s.Provider.APIVersion)
+		}
 	}
 	pattern := "^"
 	params := []string{}
-	remaining := o.Path
+	remaining := opPath
 	for {
 		match := placeholderPattern.FindStringIndex(remaining)
 		if match == nil {
@@ -292,12 +308,30 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		errorcode.Refuse(w, http.StatusBadRequest, "INVALID_REQUEST", "invalid or oversized request body")
 		return
 	}
-	opaque := (strings.HasSuffix(op.ID, "rawPredict") || strings.HasSuffix(op.ID, "streamRawPredict")) && !strings.Contains(strings.ToLower(r.Header.Get("Content-Type")), "json")
-	if !opaque {
-		e = g.validateBody(r.Context(), owner, op, &metadata, body)
+	if g.surface.IsBusinessAICode() {
+		body, e = g.validateBusinessAICodeBody(op, &metadata, body)
+		if e != nil {
+			writeProviderRequestError(w, e)
+			return
+		}
+	} else {
+		opaque := (strings.HasSuffix(op.ID, "rawPredict") || strings.HasSuffix(op.ID, "streamRawPredict")) && !strings.Contains(strings.ToLower(r.Header.Get("Content-Type")), "json")
+		if !opaque {
+			e = g.validateBody(r.Context(), owner, op, &metadata, body)
+		}
+		if e != nil {
+			errorcode.Refuse(w, http.StatusForbidden, "FORBIDDEN", "request resource or model denied")
+			return
+		}
 	}
+	requestHeaders := forwardRequestHeaders(r.Header)
+	if e = applyBusinessAICodeHeaders(g.surface, requestHeaders, r.Header); e != nil {
+		writeProviderRequestError(w, e)
+		return
+	}
+	upstreamRawQuery, e := sanitizeGoogleQuery(g.surface, op, r.URL.RawQuery)
 	if e != nil {
-		errorcode.Refuse(w, http.StatusForbidden, "FORBIDDEN", "request resource or model denied")
+		errorcode.Refuse(w, http.StatusBadRequest, "INVALID_REQUEST", e.Error())
 		return
 	}
 	if e = g.options.Authorize(r.Context(), trusted, g.Surface(), op, metadata); e != nil {
@@ -313,7 +347,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if lease != nil {
 		run = &executionRun{lease: lease, ctx: r.Context()}
 		if embeddingOperation(op) {
-			// Embedding responses carry no model identifier.
+			// Embedding responses may omit modelVersion.
 			run.dispatchedModel = g.normalizeModel(metadata.Model)
 		}
 		defer run.close()
@@ -339,17 +373,13 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		errorcode.Refuse(w, 400, "INVALID_REQUEST", "invalid upstream request")
 		return
 	}
-	query := r.URL.Query()
-	for _, key := range []string{"key", "access_token", "oauth_token"} {
-		query.Del(key)
-	}
-	upstream.RawQuery = query.Encode()
+	upstream.RawQuery = upstreamRawQuery
 	request, e := http.NewRequestWithContext(r.Context(), r.Method, upstream.String(), bytes.NewReader(body))
 	if e != nil {
 		errorcode.Refuse(w, 400, "INVALID_REQUEST", "invalid upstream request")
 		return
 	}
-	request.Header = forwardRequestHeaders(r.Header)
+	request.Header = requestHeaders
 	applyTrustedHeaders(request.Header, g.options.UpstreamHeaders)
 	request.Header.Set("Authorization", "Bearer "+token)
 	if e = run.beforeDispatch(r.Context()); e != nil {
@@ -386,6 +416,10 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	jsonResponse := mediaType == "application/json" || strings.HasSuffix(mediaType, "+json")
 	if success && mediaType == "text/event-stream" {
 		copyResponseHeaders(w.Header(), response.Header)
+		if w.Header().Get("Cache-Control") == "" {
+			w.Header().Set("Cache-Control", "no-cache, no-transform")
+		}
+		w.Header().Set("X-Accel-Buffering", "no")
 		w.WriteHeader(response.StatusCode)
 		if run != nil {
 			g.copyControlledSSE(w, r, response.Body, owner, op, run, response.StatusCode)
@@ -420,9 +454,13 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if store != nil && success && jsonResponse {
 			store(response.StatusCode, response.Header, data)
 		}
+		out := data
+		if success && jsonResponse && shouldUnwrapBusinessAICodeResponse(r.Context(), g.surface) {
+			out = UnwrapBusinessAICodeJSON(out)
+		}
 		copyResponseHeaders(w.Header(), response.Header)
 		w.WriteHeader(response.StatusCode)
-		_, _ = w.Write(data)
+		_, _ = w.Write(out)
 		return
 	}
 	// Creation responses must be examined and durably bound before delivery.
@@ -440,9 +478,13 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if store != nil && jsonResponse {
 			store(response.StatusCode, response.Header, data)
 		}
+		out := data
+		if jsonResponse && shouldUnwrapBusinessAICodeResponse(r.Context(), g.surface) {
+			out = UnwrapBusinessAICodeJSON(out)
+		}
 		copyResponseHeaders(w.Header(), response.Header)
 		w.WriteHeader(response.StatusCode)
-		_, _ = w.Write(data)
+		_, _ = w.Write(out)
 		return
 	}
 	copyResponseHeaders(w.Header(), response.Header)
@@ -470,7 +512,7 @@ func (g *Gateway) match(method, path string) (Operation, map[string]string, bool
 	return Operation{}, nil, false
 }
 func (g *Gateway) allowedModel(model string) bool {
-	if g.surface.Provider != nil {
+	if g.surface.Provider != nil || g.surface.IsBusinessAICode() {
 		for _, allowed := range g.surface.Models {
 			if model == allowed {
 				return true
@@ -723,7 +765,7 @@ func BoundedContext(ctx context.Context) (context.Context, context.CancelFunc) {
 }
 
 func (g *Gateway) normalizeModel(model string) string {
-	if g.surface.Provider != nil {
+	if g.surface.Provider != nil || g.surface.IsBusinessAICode() {
 		return model
 	}
 	prefix := "projects/" + g.surface.Project + "/locations/" + g.surface.Location + "/publishers/" + g.surface.Publisher + "/models/"
@@ -766,8 +808,12 @@ func (g *Gateway) validateDataURIs(body []byte, metadata *Metadata) error {
 				}
 			}
 		case string:
-			if strings.HasPrefix(v, "gs://") {
-				candidate, e := normalizeDataURI(v)
+			trimmed := strings.TrimSpace(v)
+			if len(trimmed) >= 5 && strings.EqualFold(trimmed[:5], "gs://") {
+				if trimmed != v {
+					return errors.New("invalid Cloud Storage URI")
+				}
+				candidate, e := normalizeDataURI("gs://" + trimmed[5:])
 				if e != nil {
 					return e
 				}

@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -37,6 +38,8 @@ type Identity struct {
 	TenantID            string   `json:"tenant_id"`
 	Type                string   `json:"type"`
 	Scopes              []string `json:"scopes,omitempty"`
+	BaseScopes          []string `json:"base_scopes,omitempty"`
+	TokenLifetime       string   `json:"token_lifetime,omitempty"`
 	TokenEnv            string   `json:"token_env,omitempty"`
 	Audience            string   `json:"audience,omitempty"`
 	ServiceAccountEmail string   `json:"service_account_email,omitempty"`
@@ -50,11 +53,20 @@ type Identity struct {
 	AzureTenantID       string   `json:"azure_tenant_id,omitempty"`
 	AzureClientID       string   `json:"azure_client_id,omitempty"`
 }
+
+// TokenCacheConfig bounds STS/WIF/impersonation token caches and exchange response sizes.
+type TokenCacheConfig struct {
+	MaxEntries       int           `json:"max_entries,omitempty"`
+	RefreshLead      time.Duration `json:"refresh_lead,omitempty"`
+	MaxResponseBytes int64         `json:"max_response_bytes,omitempty"`
+}
+
 type Config struct {
 	GovernanceProviders []GovernanceProvider      `json:"governance_providers,omitempty"`
 	DeploymentProviders []DeploymentProvider      `json:"deployment_providers,omitempty"`
 	Network             endpointpolicy.Config     `json:"network"`
 	Identities          []Identity                `json:"identities"`
+	TokenCache          TokenCacheConfig          `json:"token_cache,omitempty"`
 	MetadataDocuments   []toolauth.ClientMetadata `json:"metadata_documents,omitempty"`
 	PreRegistered       []toolauth.Registration   `json:"pre_registered,omitempty"`
 }
@@ -78,7 +90,33 @@ var (
 	awsRegionRe           = regexp.MustCompile(`^[a-z0-9-]+$`)
 	azureTenantIDRe       = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 	serviceAccountEmailRe = regexp.MustCompile(`^[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+$`)
+	tokenLifetimeRe       = regexp.MustCompile(`^[1-9][0-9]*s$`)
 )
+
+const maxAllowedTokenLifetimeSeconds = 43200
+
+func validateTokenLifetime(raw string) (int64, error) {
+	if raw == "" {
+		return 0, nil
+	}
+	if !tokenLifetimeRe.MatchString(raw) {
+		return 0, fmt.Errorf("invalid token_lifetime %q (expected positive whole seconds such as \"1800s\")", raw)
+	}
+	sec, err := strconv.ParseInt(strings.TrimSuffix(raw, "s"), 10, 64)
+	if err != nil || sec < 1 || sec > maxAllowedTokenLifetimeSeconds {
+		return 0, fmt.Errorf("token_lifetime %q must be between 1s and %ds", raw, maxAllowedTokenLifetimeSeconds)
+	}
+	return sec, nil
+}
+
+func validateScopeList(scopes []string, field string) error {
+	for _, s := range scopes {
+		if s == "" || len(s) > 512 || strings.TrimSpace(s) != s || strings.ContainsAny(s, " \t\r\n") {
+			return fmt.Errorf("invalid %s entry %q", field, s)
+		}
+	}
+	return nil
+}
 
 func validateAWSRegion(region string) error {
 	if !awsRegionRe.MatchString(region) || strings.HasPrefix(region, "-") || strings.HasSuffix(region, "-") || strings.Contains(region, "--") {
@@ -101,6 +139,16 @@ func validateServiceAccountEmail(email string) error {
 	return nil
 }
 
+func isMetadataPrefixIP(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	for _, block := range []string{"169.254.0.0/16", "100.100.100.200/32", "168.63.129.16/32", "fd00:ec2::254/128", "fd20:ce::254/128"} {
+		if netip.MustParsePrefix(block).Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
 func validateAdapterEndpointURL(raw string, netPolicy *endpointpolicy.Policy, allowLoopback bool) error {
 	if raw == "" {
 		return nil
@@ -113,7 +161,7 @@ func validateAdapterEndpointURL(raw string, netPolicy *endpointpolicy.Policy, al
 	ip, ipErr := netip.ParseAddr(host)
 	if ipErr == nil {
 		unmapped := ip.Unmap()
-		if unmapped.IsLinkLocalUnicast() || unmapped.IsLinkLocalMulticast() || unmapped.IsMulticast() || unmapped.IsUnspecified() {
+		if unmapped.IsLinkLocalUnicast() || unmapped.IsLinkLocalMulticast() || unmapped.IsMulticast() || unmapped.IsUnspecified() || isMetadataPrefixIP(unmapped) {
 			return fmt.Errorf("adapter endpoint IP address is not allowed")
 		}
 	}
@@ -146,9 +194,13 @@ func validateSubjectTokenSource(id Identity) error {
 }
 
 func New(cfg Config, sm *secrets.Manager) (*Runtime, error) {
+	if cfg.TokenCache.MaxEntries < 0 || cfg.TokenCache.RefreshLead < 0 || cfg.TokenCache.MaxResponseBytes < 0 || cfg.TokenCache.MaxResponseBytes > 16<<20 {
+		return nil, fmt.Errorf("invalid token_cache bounds")
+	}
 	cfg.Identities = append([]Identity(nil), cfg.Identities...)
 	for i := range cfg.Identities {
 		cfg.Identities[i].Scopes = append([]string(nil), cfg.Identities[i].Scopes...)
+		cfg.Identities[i].BaseScopes = append([]string(nil), cfg.Identities[i].BaseScopes...)
 		cfg.Identities[i].AllowedOrigins = append([]string(nil), cfg.Identities[i].AllowedOrigins...)
 		cfg.Identities[i].Delegates = append([]string(nil), cfg.Identities[i].Delegates...)
 	}
@@ -170,6 +222,15 @@ func New(cfg Config, sm *secrets.Manager) (*Runtime, error) {
 			return nil, fmt.Errorf("invalid duplicate identity profile")
 		}
 		seen[k] = true
+		if _, err := validateTokenLifetime(id.TokenLifetime); err != nil {
+			return nil, err
+		}
+		if err := validateScopeList(id.Scopes, "scopes"); err != nil {
+			return nil, err
+		}
+		if err := validateScopeList(id.BaseScopes, "base_scopes"); err != nil {
+			return nil, err
+		}
 		switch id.Type {
 		case "gcp-adc", "azure-default":
 		case "bearer-env":
@@ -245,10 +306,10 @@ func New(cfg Config, sm *secrets.Manager) (*Runtime, error) {
 		Secrets:            sm,
 		sources:            map[string]oauth2.TokenSource{},
 		azure:              map[string]*azidentity.DefaultAzureCredential{},
-		impersonatedTokens: newBoundedTokenCache[string](maxTokenCacheEntries),
-		stsTokens:          newBoundedTokenCache[string](maxTokenCacheEntries),
-		azureWIFTokens:     newBoundedTokenCache[string](maxTokenCacheEntries),
-		awsSTSCreds:        newBoundedTokenCache[aws.Credentials](maxTokenCacheEntries),
+		impersonatedTokens: newBoundedTokenCacheWithLead[string](cfg.TokenCache.MaxEntries, cfg.TokenCache.RefreshLead),
+		stsTokens:          newBoundedTokenCacheWithLead[string](cfg.TokenCache.MaxEntries, cfg.TokenCache.RefreshLead),
+		azureWIFTokens:     newBoundedTokenCacheWithLead[string](cfg.TokenCache.MaxEntries, cfg.TokenCache.RefreshLead),
+		awsSTSCreds:        newBoundedTokenCacheWithLead[aws.Credentials](cfg.TokenCache.MaxEntries, cfg.TokenCache.RefreshLead),
 	}
 	if netPolicy != nil {
 		runtime.Policy = netPolicy
@@ -338,10 +399,17 @@ func (r *Runtime) httpClient() *http.Client {
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 }
+func (r *Runtime) maxTokenResponseBytes() int64 {
+	if r != nil && r.Config.TokenCache.MaxResponseBytes > 0 {
+		return r.Config.TokenCache.MaxResponseBytes
+	}
+	return maxTokenResponseBytes
+}
 func (r *Runtime) Identity(tenant, ref string) (Identity, error) {
 	for _, id := range r.Config.Identities {
 		if id.TenantID == tenant && id.ID == ref {
 			id.Scopes = append([]string(nil), id.Scopes...)
+			id.BaseScopes = append([]string(nil), id.BaseScopes...)
 			id.AllowedOrigins = append([]string(nil), id.AllowedOrigins...)
 			id.Delegates = append([]string(nil), id.Delegates...)
 			return id, nil
@@ -407,7 +475,7 @@ func (r *Runtime) gcpADCToken(_ context.Context, tenant, ref string, configuredS
 		if len(scopes) == 0 {
 			scopes = []string{defaultGCPScope}
 		}
-		credentials, e := google.FindDefaultCredentials(context.WithValue(context.Background(), oauth2.HTTPClient, &http.Client{Timeout: 10 * time.Second}), scopes...)
+		credentials, e := google.FindDefaultCredentials(context.WithValue(context.Background(), oauth2.HTTPClient, r.httpClient()), scopes...)
 		if e != nil {
 			r.mu.Unlock()
 			return "", fmt.Errorf("Google ADC unavailable")

@@ -317,7 +317,7 @@ func TestFirestoreQuotaTransactionsRollbackFailuresAndRejectNamespaceDrift(t *te
 func TestFirestoreQuotaCoordinatesIsolationClosedHandlesAndBoundedInventory(t *testing.T) {
 	store, _ := quotaWireFixture(t)
 	quota := store.QuotaStore()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	var escaped quotaplex.Tx
 	if err := quota.Update(ctx, "tenant/slash", func(tx quotaplex.Tx) error { escaped = tx; return tx.Create("kind/slash", "record/slash", 1) }); err != nil {

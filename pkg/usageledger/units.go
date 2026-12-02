@@ -204,10 +204,41 @@ func (u *UnitUsage) fromCounters(counters map[string]int64) {
 	}
 }
 
+func isHeldTokenCounter(name string) bool {
+	if name == CounterToolUsePrompt {
+		return true
+	}
+	for _, c := range ModalityCounters {
+		if c == name {
+			return true
+		}
+	}
+	for _, c := range CacheSubsetCounters {
+		if c == name {
+			return true
+		}
+	}
+	return false
+}
+
 func (u *UnitUsage) validate() error {
+	return u.validateWith(MaxRecordTokens)
+}
+
+func (u *UnitUsage) validateWith(maxTokens int64) error {
+	if maxTokens <= 0 {
+		maxTokens = MaxRecordTokens
+	}
 	for _, name := range heldCounters() {
-		if v := *u.field(name); v != nil && *v < 0 {
+		v := *u.field(name)
+		if v == nil {
+			continue
+		}
+		if *v < 0 {
 			return invalid("usage counter %s is negative", name)
+		}
+		if isHeldTokenCounter(name) && *v > maxTokens {
+			return invalid("usage counter %s exceeds max record tokens (%d)", name, maxTokens)
 		}
 	}
 	return nil

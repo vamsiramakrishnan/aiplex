@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -41,12 +42,21 @@ func NewLiveDialer(policy SafeNetworkDialer, tlsConfig *tls.Config) (*websocket.
 }
 
 func websocketEndpoint(origin, path, rawQuery string) string {
-	endpoint := strings.TrimSuffix(origin, "/") + path
-	if strings.HasPrefix(endpoint, "https://") {
-		endpoint = "wss://" + strings.TrimPrefix(endpoint, "https://")
-	} else {
-		endpoint = "ws://" + strings.TrimPrefix(endpoint, "http://")
+	u, err := url.Parse(strings.TrimSuffix(origin, "/"))
+	if err != nil || u.Host == "" || u.User != nil || u.Opaque != "" || u.RawQuery != "" || u.Fragment != "" {
+		return ""
 	}
+	var scheme string
+	switch {
+	case strings.EqualFold(u.Scheme, "https"):
+		scheme = "wss"
+	case strings.EqualFold(u.Scheme, "http"):
+		scheme = "ws"
+	default:
+		return ""
+	}
+	basePath := strings.TrimSuffix(u.EscapedPath(), "/")
+	endpoint := scheme + "://" + u.Host + basePath + path
 	if rawQuery != "" {
 		endpoint += "?" + rawQuery
 	}
@@ -152,7 +162,7 @@ func (g *Gateway) serveLive(w http.ResponseWriter, r *http.Request, trusted cont
 	// The upstream URL is the surface origin and the operation path, with no
 	// query: caller parameters (key=, access_token=, the ?model= selector)
 	// never cross, and no credential is ever placed in it.
-	upstream, response, e := g.options.LiveDialer.DialContext(r.Context(), websocketEndpoint(g.surface.Origin, r.URL.EscapedPath(), ""), headers)
+	upstream, response, e := g.options.LiveDialer.DialContext(r.Context(), websocketEndpoint(g.upstreamOrigin(), r.URL.EscapedPath(), ""), headers)
 	if e != nil && response != nil && response.Body != nil {
 		response.Body.Close()
 	}
@@ -197,7 +207,7 @@ func (g *Gateway) liveUpstreamHeaders(r *http.Request) (http.Header, error) {
 		return nil, err
 	}
 	headers.Del("Content-Type")
-	target := strings.TrimSuffix(g.surface.Origin, "/") + r.URL.EscapedPath()
+	target := g.upstreamOrigin() + r.URL.EscapedPath()
 	signing, err := http.NewRequestWithContext(r.Context(), http.MethodGet, target, nil)
 	if err != nil {
 		return nil, fmt.Errorf("invalid upstream request")

@@ -199,9 +199,10 @@ func (x *extendedExchange) serveMediaSSE() {
 		_, err := flushWriter{x.w}.Write(data)
 		return err
 	}
+	maxFrame := x.g.maxSSEFrameBytes()
 	for {
 		chunk, readErr := input.ReadSlice('\n')
-		if frame.Len()+tail.Len()+len(chunk) > 1<<20 && x.spec.kind != kindSpeech {
+		if frame.Len()+tail.Len()+len(chunk) > maxFrame {
 			_ = x.run.finish(execution.Result{StatusCode: x.response.StatusCode, Err: fmt.Errorf("SSE observation bound exceeded")})
 			return
 		}

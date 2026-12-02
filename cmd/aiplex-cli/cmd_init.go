@@ -686,13 +686,9 @@ func ensureTools() error {
 		home, _ := os.UserHomeDir()
 		misePath = filepath.Join(home, ".local", "bin", "mise")
 		if _, err := os.Stat(misePath); err != nil {
-			fmt.Println("  Installing mise (tool version manager)...")
-			installCmd := exec.Command("bash", "-c", "curl -fsSL https://mise.run | sh")
-			installCmd.Stdout = os.Stdout
-			installCmd.Stderr = os.Stderr
-			if err := installCmd.Run(); err != nil {
-				return fmt.Errorf("failed to install mise: %w", err)
-			}
+			fmt.Println("  mise (tool version manager) is not installed.")
+			fmt.Println("  Install mise manually via your OS package manager or from https://mise.jdx.dev/getting-started.html, then rerun `aiplex init`.")
+			return fmt.Errorf("mise is not installed; refusing to execute unverified remote installer scripts automatically")
 		}
 	}
 

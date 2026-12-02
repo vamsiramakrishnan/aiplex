@@ -132,15 +132,17 @@ func TestProviderSurfaceValidation(t *testing.T) {
 		}
 		return Surface{ID: "s", Protocol: protocol, Origin: "https://api.example.com", Models: models, Operations: ops, Provider: &p}
 	}
-	bedrock := ok(Provider{ID: ProviderBedrock, Region: "us-east-1"}, ProtocolBedrockConverse, []string{"anthropic.claude-3-5-sonnet-20240620-v1:0"}, "bedrock.converse", "bedrock.converse-stream")
-	bedrock.Origin = "https://bedrock-runtime.us-east-1.amazonaws.com"
-	azure := ok(Provider{ID: ProviderAzureOpenAI, APIVersion: "2024-10-21"}, ProtocolOpenAIChat, []string{"gpt-dep"}, "azure.v1.chat-completions", "azure.deployments.chat-completions")
-	azure.Origin = "https://res.openai.azure.com"
+	bedrock := ok(Provider{ID: ProviderBedrock, Region: "us-east-1"}, ProtocolBedrockConverse, []string{"anthropic.claude-3-5-sonnet-20240620-v1:0", "arn:aws-iso:bedrock:us-iso-east-1:123456789012:inference-profile/us-iso.anthropic.claude-v1"}, "bedrock.converse", "bedrock.converse-stream")
+	bedrock.Origin = "https://vpce-12345.bedrock-runtime.us-east-1.vpce.amazonaws.com:8443"
+	bedrockISO := ok(Provider{ID: ProviderBedrock, Region: "us-iso-east-1"}, ProtocolBedrockConverse, []string{"arn:aws-iso:bedrock:us-iso-east-1:123456789012:foundation-model/anthropic.claude-v1"}, "bedrock.converse")
+	bedrockISO.Origin = "https://bedrock-runtime.us-iso-east-1.c2s.ic.gov"
+	azure := ok(Provider{ID: ProviderAzureOpenAI, APIVersion: "2024-10-21", BasePath: "/apim"}, ProtocolOpenAIChat, []string{"gpt-dep"}, "azure.v1.chat-completions", "azure.deployments.chat-completions")
+	azure.Origin = "https://res.openai.azure.us:8443"
 	valid := []Surface{
-		ok(Provider{ID: ProviderOpenAI, Organization: "org-1", Project: "proj_1"}, ProtocolOpenAIChat, []string{"gpt-x", "ft:gpt-x:org:custom:id"}, "openai.v1.chat-completions", "openai.v1.responses"),
+		ok(Provider{ID: ProviderOpenAI, Organization: "org-1", Project: "proj_1", BasePath: "/proxy"}, ProtocolOpenAIChat, []string{"gpt-x", "ft:gpt-x:org:custom:id"}, "openai.v1.chat-completions", "openai.v1.responses"),
 		ok(Provider{ID: ProviderAnthropic, AnthropicVersion: "2023-06-01", AnthropicBetas: []string{"prompt-caching-2024-07-31"}}, ProtocolAnthropicMessages, []string{"claude-x"}, "anthropic.messages"),
 		ok(Provider{ID: ProviderOpenAICompatible, BasePath: "/openai/v1", StreamUsage: StreamUsageInject}, ProtocolOpenAIChat, []string{"meta-llama/Llama-3.1-8B"}, "compat.chat-completions"),
-		bedrock, azure,
+		bedrock, bedrockISO, azure,
 	}
 	for i, s := range valid {
 		if err := s.Validate(); err != nil {
@@ -157,6 +159,9 @@ func TestProviderSurfaceValidation(t *testing.T) {
 		"protocol mismatch":        mutate(valid[0], func(s *Surface) { s.Protocol = ProtocolBedrockConverse }),
 		"google fields":            mutate(valid[0], func(s *Surface) { s.Project = "p" }),
 		"origin path":              mutate(valid[0], func(s *Surface) { s.Origin = "https://api.example.com/v1" }),
+		"origin http non-loopback": mutate(valid[0], func(s *Surface) { s.Origin = "http://api.example.com" }),
+		"origin trailing dot":      mutate(valid[0], func(s *Surface) { s.Origin = "https://api.example.com." }),
+		"origin empty port":        mutate(valid[0], func(s *Surface) { s.Origin = "https://api.example.com:" }),
 		"foreign operation":        mutate(valid[0], func(s *Surface) { s.Operations = append(s.Operations, AnthropicOperations()[0]) }),
 		"altered operation":        mutate(valid[0], func(s *Surface) { s.Operations[0].Path = "/v1/other" }),
 		"duplicate operation":      mutate(valid[0], func(s *Surface) { s.Operations = append(s.Operations, s.Operations[0]) }),
@@ -166,12 +171,10 @@ func TestProviderSurfaceValidation(t *testing.T) {
 		"stream usage value":       mutate(valid[0], func(s *Surface) { s.Provider.StreamUsage = "maybe" }),
 		"anthropic version":        mutate(valid[1], func(s *Surface) { s.Provider.AnthropicVersion = "" }),
 		"anthropic stream usage":   mutate(valid[1], func(s *Surface) { s.Provider.StreamUsage = StreamUsageInject }),
-		"base path elsewhere":      mutate(valid[0], func(s *Surface) { s.Provider.BasePath = "/v1" }),
 		"bad base path":            mutate(valid[2], func(s *Surface) { s.Provider.BasePath = "/../x" }),
+		"bad api version":          mutate(valid[0], func(s *Surface) { s.Provider.APIVersion = "v1/../bad" }),
 		"bedrock region":           mutate(bedrock, func(s *Surface) { s.Provider.Region = "" }),
-		"bedrock origin region":    mutate(bedrock, func(s *Surface) { s.Origin = "https://bedrock-runtime.us-west-2.amazonaws.com" }),
 		"bedrock slash model":      mutate(bedrock, func(s *Surface) { s.Models = []string{"arn:aws:bedrock:x/y"} }),
-		"azure origin":             mutate(azure, func(s *Surface) { s.Origin = "https://example.com" }),
 		"azure missing apiversion": mutate(azure, func(s *Surface) { s.Provider.APIVersion = "" }),
 		"region elsewhere":         mutate(valid[0], func(s *Surface) { s.Provider.Region = "us-east-1" }),
 	}

@@ -61,10 +61,50 @@ func TestModelSurfaceSpecRoundTripKeepsUnknownFields(t *testing.T) {
 
 func TestModelSurfaceSpecOmitsUnsetBlocks(t *testing.T) {
 	out, _ := json.Marshal(aiplex.ModelSurfaceSpec{Surface: aiplex.ModelSurface{ID: "s", Protocol: "p", Origin: "https://o", Provider: &aiplex.ModelProvider{ID: "anthropic", AnthropicVersion: "2023-06-01"}}, IdentityRef: "x"})
-	for _, absent := range []string{"websocket", "capacity_policy", "auth", "billing_project", "api_version"} {
+	for _, absent := range []string{"websocket", "business_ai_code", "capacity_policy", "auth", "billing_project", "api_version"} {
 		if strings.Contains(string(out), absent) {
 			t.Errorf("%s present in %s", absent, out)
 		}
+	}
+}
+
+func TestModelBusinessAICodeRoundTripAndExtraPreservation(t *testing.T) {
+	const raw = `{"surface":{"id":"agy-ge","protocol":"google-businessaicode","origin":"https://businessaicode.googleapis.com","api_version":"v1beta","project":"ent-proj","location":"global","models":["gemini-2.5-pro","claude-sonnet-4-5"],
+"operations":[{"id":"businessaicode.generateContent","method":"POST","path":"/{version}/projects/{project}/locations/{location}:generateContent","transport":"http","action":"invoke","source_url":"https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools-settings"}],
+"business_ai_code":{"user_tier":"gcp-ge-plus-tier","allowed_user_tiers":["gcp-ge-standard-tier","gcp-ge-plus-tier"],"client_user_agent":"antigravity/cli/1.2.15 (aidev_client; auth_method=gcp)","future_bac_field":{"nested":42}}},
+"identity_ref":"gcp-sa"}`
+
+	var spec aiplex.ModelSurfaceSpec
+	if err := json.Unmarshal([]byte(raw), &spec); err != nil {
+		t.Fatal(err)
+	}
+	b := spec.Surface.BusinessAICode
+	if b == nil || b.UserTier != "gcp-ge-plus-tier" || len(b.AllowedUserTiers) != 2 || b.AllowedUserTiers[0] != "gcp-ge-standard-tier" || b.AllowedUserTiers[1] != "gcp-ge-plus-tier" || b.ClientUserAgent != "antigravity/cli/1.2.15 (aidev_client; auth_method=gcp)" {
+		t.Fatalf("typed business_ai_code fields not decoded: %+v", b)
+	}
+	if len(b.Extra) != 1 || string(b.Extra["future_bac_field"]) != `{"nested":42}` {
+		t.Fatalf("business_ai_code extra = %+v", b.Extra)
+	}
+	if len(spec.Surface.Extra) != 0 {
+		t.Fatalf("business_ai_code leaked into surface extra: %+v", spec.Surface.Extra)
+	}
+	out, err := json.Marshal(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"user_tier":"gcp-ge-plus-tier"`, `"allowed_user_tiers":["gcp-ge-standard-tier","gcp-ge-plus-tier"]`, `"client_user_agent":"antigravity/cli/1.2.15 (aidev_client; auth_method=gcp)"`, `"future_bac_field":{"nested":42}`} {
+		if !strings.Contains(string(out), want) {
+			t.Errorf("missing %s in %s", want, out)
+		}
+	}
+	// Known fields on ModelBusinessAICode cannot be overridden by Extra.
+	b.Extra["user_tier"] = json.RawMessage(`"spoofed-tier"`)
+	out, err = json.Marshal(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(out), "spoofed-tier") {
+		t.Fatalf("Extra overrode user_tier: %s", out)
 	}
 }
 
@@ -241,3 +281,100 @@ func TestLedgerSummaryAndPriceDecodeNewFields(t *testing.T) {
 		t.Fatal("absent batch selector must stay nil, distinct from false")
 	}
 }
+
+func TestAccessPointPreservesAgentsTelemetryAckVerbsAndMaxBodyBytes(t *testing.T) {
+	storedSpec := `{"id":"ide","caller_kinds":["user"],"subjects":{},"models":[{"name":"gemini","surface_ref":"baic","native_model":"gemini-2.5-pro"}],"agents":[{"name":"corp-agent","connection_ref":"gem-ent"}],"telemetry_ack_verbs":[],"max_telemetry_body_bytes":4096,"future_ap_field":{"keep":true}}`
+	var putBody string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/access-points/ide":
+			w.Write([]byte(`{"tenant_id":"t","kind":"access-point","id":"ide","revision":7,"spec":` + storedSpec + `}`))
+		case r.Method == http.MethodPut && r.URL.Path == "/api/v1/access-points/ide":
+			putBody, _ = readAll(r)
+			w.Write([]byte(`{"tenant_id":"t","kind":"access-point","id":"ide","revision":8,"spec":` + putBody + `}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	c := aiplex.NewClient(server.URL)
+	ctx := context.Background()
+
+	got, err := c.GetAccessPoint(ctx, "ide")
+	if err != nil {
+		t.Fatalf("GetAccessPoint: %v", err)
+	}
+	if len(got.Spec.Agents) != 1 || got.Spec.Agents[0].Name != "corp-agent" || got.Spec.Agents[0].ConnectionRef != "gem-ent" {
+		t.Fatalf("Agents lost on GetAccessPoint: %+v", got.Spec.Agents)
+	}
+	if got.Spec.TelemetryAckVerbs == nil || len(got.Spec.TelemetryAckVerbs) != 0 {
+		t.Fatalf("explicit empty telemetry_ack_verbs [] must stay non-nil empty slice, got %#v", got.Spec.TelemetryAckVerbs)
+	}
+	if got.Spec.MaxTelemetryBodyBytes != 4096 {
+		t.Fatalf("MaxTelemetryBodyBytes lost: got %d", got.Spec.MaxTelemetryBodyBytes)
+	}
+
+	if _, err := c.PutAccessPoint(ctx, got.Spec, got.Revision); err != nil {
+		t.Fatalf("PutAccessPoint: %v", err)
+	}
+	for _, want := range []string{
+		`"agents":[{"name":"corp-agent","connection_ref":"gem-ent"}]`,
+		`"telemetry_ack_verbs":[]`,
+		`"max_telemetry_body_bytes":4096`,
+		`"future_ap_field":{"keep":true}`,
+	} {
+		if !strings.Contains(putBody, want) {
+			t.Fatalf("PutAccessPoint dropped %s in body: %s", want, putBody)
+		}
+	}
+
+	// Nil TelemetryAckVerbs omits telemetry_ack_verbs so server defaults apply.
+	nilVerbsOut, err := json.Marshal(aiplex.AccessPoint{
+		ID:          "ide",
+		CallerKinds: []string{aiplex.CallerKindUser},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(nilVerbsOut), "telemetry_ack_verbs") {
+		t.Fatalf("nil TelemetryAckVerbs must be omitted, got %s", nilVerbsOut)
+	}
+}
+
+func TestUnmarshalWithExtraRejectsCaseMismatchedPolicyFields(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		into func([]byte) error
+		want string
+	}{
+		{
+			name: "Allowed_User_Tiers on ModelBusinessAICode",
+			raw:  `{"surface":{"id":"baic","protocol":"google-businessaicode","origin":"https://businessaicode.googleapis.com","business_ai_code":{"Allowed_User_Tiers":["gcp-ge-enterprise-tier"]}}}`,
+			into: func(b []byte) error { var s aiplex.ModelSurfaceSpec; return json.Unmarshal(b, &s) },
+			want: "Allowed_User_Tiers",
+		},
+		{
+			name: "Max_Body_Bytes on ModelSurfaceLimits",
+			raw:  `{"surface":{"id":"baic","protocol":"google-businessaicode","origin":"https://businessaicode.googleapis.com","limits":{"Max_Body_Bytes":65536}}}`,
+			into: func(b []byte) error { var s aiplex.ModelSurfaceSpec; return json.Unmarshal(b, &s) },
+			want: "Max_Body_Bytes",
+		},
+		{
+			name: "Telemetry_Ack_Verbs on AccessPoint",
+			raw:  `{"id":"ide","caller_kinds":["user"],"subjects":{},"Telemetry_Ack_Verbs":["recordTelemetry"]}`,
+			into: func(b []byte) error { var ap aiplex.AccessPoint; return json.Unmarshal(b, &ap) },
+			want: "Telemetry_Ack_Verbs",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.into([]byte(tc.raw))
+			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "case mismatch") {
+				t.Fatalf("expected case mismatch error mentioning %q, got %v", tc.want, err)
+			}
+		})
+	}
+}
+

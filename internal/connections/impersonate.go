@@ -28,13 +28,21 @@ func (r *Runtime) gcpSAImpersonationToken(ctx context.Context, tenant, ref strin
 			return "", fmt.Errorf("operator base credential unavailable")
 		}
 	} else {
-		baseToken, err = r.gcpADCToken(ctx, tenant, ref, []string{defaultGCPScope})
+		baseScopes := append([]string(nil), id.BaseScopes...)
+		if len(baseScopes) == 0 {
+			baseScopes = []string{defaultGCPScope}
+		}
+		baseToken, err = r.gcpADCToken(ctx, tenant, ref, baseScopes)
 		if err != nil {
 			return "", err
 		}
 	}
 
-	key := tokenCacheKey(append([]string{tenant, ref, id.ServiceAccountEmail, sha256Hex(baseToken)}, scopes...)...)
+	lifetime := id.TokenLifetime
+	if lifetime == "" {
+		lifetime = defaultIAMTokenLifetime
+	}
+	key := tokenCacheKey(append([]string{tenant, ref, id.ServiceAccountEmail, lifetime, sha256Hex(baseToken)}, scopes...)...)
 	if r.impersonatedTokens != nil {
 		if tok, ok := r.impersonatedTokens.get(key, now); ok {
 			return tok, nil
@@ -45,7 +53,7 @@ func (r *Runtime) gcpSAImpersonationToken(ctx context.Context, tenant, ref strin
 	if iamURL == "" {
 		iamURL = defaultIAMCredentialsURL
 	}
-	token, exp, err := generateIAMAccessToken(ctx, r.httpClient(), iamURL, baseToken, id.ServiceAccountEmail, id.Delegates, scopes)
+	token, exp, err := generateIAMAccessToken(ctx, r.httpClient(), iamURL, baseToken, id.ServiceAccountEmail, id.Delegates, scopes, lifetime, r.maxTokenResponseBytes())
 	if err != nil {
 		return "", err
 	}
@@ -55,12 +63,20 @@ func (r *Runtime) gcpSAImpersonationToken(ctx context.Context, tenant, ref strin
 	return token, nil
 }
 
-func generateIAMAccessToken(ctx context.Context, client *http.Client, iamCredentialsURL, baseToken, serviceAccountEmail string, delegates, scopes []string) (string, time.Time, error) {
+const defaultIAMTokenLifetime = "3600s"
+
+func generateIAMAccessToken(ctx context.Context, client *http.Client, iamCredentialsURL, baseToken, serviceAccountEmail string, delegates, scopes []string, lifetime string, maxRespBytes int64) (string, time.Time, error) {
 	if serviceAccountEmail == "" {
 		return "", time.Time{}, fmt.Errorf("service account email required for impersonation")
 	}
 	if len(scopes) == 0 {
 		scopes = []string{defaultGCPScope}
+	}
+	if lifetime == "" {
+		lifetime = defaultIAMTokenLifetime
+	}
+	if maxRespBytes <= 0 {
+		maxRespBytes = maxTokenResponseBytes
 	}
 	endpoint := strings.TrimRight(iamCredentialsURL, "/") + "/v1/projects/-/serviceAccounts/" + url.PathEscape(serviceAccountEmail) + ":generateAccessToken"
 
@@ -71,7 +87,7 @@ func generateIAMAccessToken(ctx context.Context, client *http.Client, iamCredent
 	}{
 		Delegates: delegates,
 		Scope:     scopes,
-		Lifetime:  "3600s",
+		Lifetime:  lifetime,
 	}
 	encoded, err := json.Marshal(reqBody)
 	if err != nil {
@@ -93,8 +109,8 @@ func generateIAMAccessToken(ctx context.Context, client *http.Client, iamCredent
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return "", time.Time{}, fmt.Errorf("IAM generateAccessToken returned HTTP %d", resp.StatusCode)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxTokenResponseBytes+1))
-	if err != nil || len(body) > maxTokenResponseBytes {
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRespBytes+1))
+	if err != nil || int64(len(body)) > maxRespBytes {
 		return "", time.Time{}, fmt.Errorf("IAM generateAccessToken response invalid or too large")
 	}
 	var doc struct {

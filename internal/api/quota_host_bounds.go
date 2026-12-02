@@ -95,24 +95,27 @@ func quotaOnlyFields(object map[string]json.RawMessage, allowed ...string) bool 
 	return true
 }
 
+func isJSONNull(raw json.RawMessage) bool {
+	return bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
+}
+
 func quotaTextParts(raw json.RawMessage, system bool) error {
 	var content map[string]json.RawMessage
-	if json.Unmarshal(raw, &content) != nil || content == nil || !quotaOnlyFields(content, "role", "parts") {
+	if isJSONNull(raw) || json.Unmarshal(raw, &content) != nil || content == nil || !quotaOnlyFields(content, "role", "parts") {
 		return fmt.Errorf("text-only content required")
 	}
 	if roleRaw := content["role"]; roleRaw != nil {
 		var role string
-		if json.Unmarshal(roleRaw, &role) != nil || (!system && role != "user") || (system && role != "system" && role != "user") {
+		if isJSONNull(roleRaw) || json.Unmarshal(roleRaw, &role) != nil || (!system && role != "user") || (system && role != "system" && role != "user") {
 			return fmt.Errorf("unsupported conversation role")
 		}
 	}
 	var parts []map[string]json.RawMessage
-	if json.Unmarshal(content["parts"], &parts) != nil || len(parts) == 0 || len(parts) > 1024 {
+	if isJSONNull(content["parts"]) || json.Unmarshal(content["parts"], &parts) != nil || len(parts) == 0 || len(parts) > 1024 {
 		return fmt.Errorf("bounded text parts required")
 	}
 	for _, part := range parts {
-		var text string
-		if len(part) != 1 || part["text"] == nil || json.Unmarshal(part["text"], &text) != nil {
+		if len(part) != 1 || !quotaTextValue(part["text"]) {
 			return fmt.Errorf("external, media and function parts are unsupported")
 		}
 	}
@@ -121,24 +124,51 @@ func quotaTextParts(raw json.RawMessage, system bool) error {
 
 func quotaPositiveInteger(raw json.RawMessage) (int64, error) {
 	var value int64
-	if raw == nil || json.Unmarshal(raw, &value) != nil || value <= 0 {
+	if raw == nil || isJSONNull(raw) || json.Unmarshal(raw, &value) != nil || value <= 0 {
 		return 0, fmt.Errorf("positive explicit integer required")
 	}
 	return value, nil
 }
 
+func quotaBusinessAICodeEnvelope(object map[string]json.RawMessage, boundModel string) error {
+	if raw := object["aicode"]; raw != nil {
+		var aicode map[string]json.RawMessage
+		var experience string
+		if isJSONNull(raw) || json.Unmarshal(raw, &aicode) != nil || aicode == nil || !quotaOnlyFields(aicode, "experience") || !quotaTextValue(aicode["experience"]) || json.Unmarshal(aicode["experience"], &experience) != nil || !quotaText(experience, true) {
+			return fmt.Errorf("invalid aicode.experience")
+		}
+		if boundModel != "" && experience != boundModel {
+			return fmt.Errorf("aicode.experience must match bound model")
+		}
+	}
+	if raw := object["entitlement"]; raw != nil {
+		var ent map[string]json.RawMessage
+		var tier string
+		if isJSONNull(raw) || json.Unmarshal(raw, &ent) != nil || ent == nil || !quotaOnlyFields(ent, "userTier") || !quotaTextValue(ent["userTier"]) || json.Unmarshal(ent["userTier"], &tier) != nil || !quotaText(tier, true) {
+			return fmt.Errorf("invalid entitlement.userTier")
+		}
+	}
+	return nil
+}
+
 // quotaGeminiTextOutput rejects unbounded modalities, caches, tool work and
 // alternative model routing. It does not estimate input tokens from bytes.
-func quotaGeminiTextOutput(body []byte) (int64, error) {
+func quotaGeminiTextOutput(binding QuotaBinding, body []byte) (int64, error) {
 	object, err := quotaJSONObject(body)
 	if err != nil {
 		return 0, err
 	}
-	if !quotaOnlyFields(object, "contents", "systemInstruction", "generationConfig", "safetySettings", "model") {
+	if !quotaOnlyFields(object, "contents", "systemInstruction", "generationConfig", "safetySettings", "model", "aicode", "entitlement") {
 		return 0, fmt.Errorf("unsupported Gemini exposure feature")
 	}
+	if raw := object["model"]; raw != nil && !quotaTextValue(raw) {
+		return 0, fmt.Errorf("invalid model field")
+	}
+	if err = quotaBusinessAICodeEnvelope(object, binding.Model); err != nil {
+		return 0, err
+	}
 	var contents []json.RawMessage
-	if json.Unmarshal(object["contents"], &contents) != nil || len(contents) != 1 {
+	if isJSONNull(object["contents"]) || json.Unmarshal(object["contents"], &contents) != nil || len(contents) != 1 {
 		return 0, fmt.Errorf("one text-only user content is required")
 	}
 	if err = quotaTextParts(contents[0], false); err != nil {
@@ -150,7 +180,7 @@ func quotaGeminiTextOutput(body []byte) (int64, error) {
 		}
 	}
 	var generation map[string]json.RawMessage
-	if json.Unmarshal(object["generationConfig"], &generation) != nil || generation == nil || !quotaOnlyFields(generation, "maxOutputTokens", "candidateCount", "thinkingConfig", "temperature", "topP", "topK", "seed", "stopSequences", "responseMimeType", "responseModalities") {
+	if isJSONNull(object["generationConfig"]) || json.Unmarshal(object["generationConfig"], &generation) != nil || generation == nil || !quotaOnlyFields(generation, "maxOutputTokens", "candidateCount", "thinkingConfig", "temperature", "topP", "topK", "seed", "stopSequences", "responseMimeType", "responseModalities") {
 		return 0, fmt.Errorf("explicit supported generation configuration required")
 	}
 	output, err := quotaPositiveInteger(generation["maxOutputTokens"])
@@ -165,18 +195,18 @@ func quotaGeminiTextOutput(body []byte) (int64, error) {
 	}
 	if raw := generation["thinkingConfig"]; raw != nil {
 		var thinking map[string]json.RawMessage
-		if json.Unmarshal(raw, &thinking) != nil || thinking == nil || !quotaOnlyFields(thinking, "thinkingBudget", "includeThoughts") {
+		if isJSONNull(raw) || json.Unmarshal(raw, &thinking) != nil || thinking == nil || !quotaOnlyFields(thinking, "thinkingBudget", "includeThoughts") {
 			return 0, fmt.Errorf("unsupported thinking configuration")
 		}
 		if raw := thinking["thinkingBudget"]; raw != nil {
 			var value int64
-			if json.Unmarshal(raw, &value) != nil || value < 0 || value > output {
+			if isJSONNull(raw) || json.Unmarshal(raw, &value) != nil || value < 0 || value > output {
 				return 0, fmt.Errorf("thinking budget exceeds protected output exposure")
 			}
 		}
 		if raw := thinking["includeThoughts"]; raw != nil {
 			var value bool
-			if json.Unmarshal(raw, &value) != nil {
+			if isJSONNull(raw) || json.Unmarshal(raw, &value) != nil {
 				return 0, fmt.Errorf("invalid thought visibility")
 			}
 		}
@@ -188,7 +218,7 @@ func quotaGeminiTextOutput(body []byte) (int64, error) {
 			if key == "topP" {
 				maximum = 1
 			}
-			if json.Unmarshal(raw, &value) != nil || math.IsNaN(value) || math.IsInf(value, 0) || value < 0 || value > maximum {
+			if isJSONNull(raw) || json.Unmarshal(raw, &value) != nil || math.IsNaN(value) || math.IsInf(value, 0) || value < 0 || value > maximum {
 				return 0, fmt.Errorf("invalid sampling configuration")
 			}
 		}
@@ -201,13 +231,13 @@ func quotaGeminiTextOutput(body []byte) (int64, error) {
 	}
 	if raw := generation["seed"]; raw != nil {
 		var value int32
-		if json.Unmarshal(raw, &value) != nil {
+		if isJSONNull(raw) || json.Unmarshal(raw, &value) != nil {
 			return 0, fmt.Errorf("invalid seed")
 		}
 	}
 	if raw := generation["stopSequences"]; raw != nil {
 		var values []string
-		if json.Unmarshal(raw, &values) != nil || len(values) > 16 {
+		if isJSONNull(raw) || json.Unmarshal(raw, &values) != nil || len(values) > 16 {
 			return 0, fmt.Errorf("invalid stop sequences")
 		}
 		for _, value := range values {
@@ -218,19 +248,19 @@ func quotaGeminiTextOutput(body []byte) (int64, error) {
 	}
 	if raw := generation["responseMimeType"]; raw != nil {
 		var value string
-		if json.Unmarshal(raw, &value) != nil || (value != "text/plain" && value != "application/json") {
+		if isJSONNull(raw) || json.Unmarshal(raw, &value) != nil || (value != "text/plain" && value != "application/json") {
 			return 0, fmt.Errorf("text response required")
 		}
 	}
 	if raw := generation["responseModalities"]; raw != nil {
 		var values []string
-		if json.Unmarshal(raw, &values) != nil || len(values) != 1 || values[0] != "TEXT" {
+		if isJSONNull(raw) || json.Unmarshal(raw, &values) != nil || len(values) != 1 || values[0] != "TEXT" {
 			return 0, fmt.Errorf("text response modality required")
 		}
 	}
 	if raw := object["safetySettings"]; raw != nil {
 		var settings []map[string]json.RawMessage
-		if json.Unmarshal(raw, &settings) != nil || len(settings) > 16 {
+		if isJSONNull(raw) || json.Unmarshal(raw, &settings) != nil || len(settings) > 16 {
 			return 0, fmt.Errorf("invalid safety settings")
 		}
 		for _, setting := range settings {
@@ -309,13 +339,13 @@ func (h *QuotaHost) nativeBounds(ctx context.Context, binding QuotaBinding, targ
 	}
 	// streamGenerateContent is admitted with alt=sse (SSE frames) or without
 	// it (one JSON array, buffered and observed whole before delivery).
-	if (in.OperationID == "models.generateContent" || in.OperationID == "endpoints.generateContent" || in.OperationID == "gemini.models.generateContent") && query.Get("alt") == "sse" {
+	if (in.OperationID == "models.generateContent" || in.OperationID == "endpoints.generateContent" || in.OperationID == "gemini.models.generateContent" || in.OperationID == modelapi.BusinessAICodeGenerateOperation) && query.Get("alt") == "sse" {
 		return nil, nil, quotaStatus(400, "QUOTA_QUERY_UNSUPPORTED", "request transport does not match protected native response semantics")
 	}
 	var output int64
 	var err error
 	if binding.Profile == quotaProfileGemini {
-		output, err = quotaGeminiTextOutput(in.Body)
+		output, err = quotaGeminiTextOutput(binding, in.Body)
 	} else if quotaAgenticProfile(binding.Profile) {
 		output, err = quotaAgenticTextOutput(binding, in.Body)
 	} else if binding.Profile == quotaProfileEmbedding {

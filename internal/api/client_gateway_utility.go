@@ -59,6 +59,26 @@ func utilityClientPath(s modelapi.Surface, method, path string) (string, bool) {
 	return native, true
 }
 
+func geminiDeveloperVersionedPath(s modelapi.Surface, path string) (canon, rewritten string) {
+	ver := "v1beta"
+	if s.Provider != nil && s.Provider.APIVersion != "" {
+		ver = s.Provider.APIVersion
+	}
+	versionedLive := strings.Replace(geminiDeveloperLivePath, ".v1beta.", "."+ver+".", 1)
+	if path == geminiDeveloperLivePath || path == versionedLive {
+		return geminiDeveloperLivePath, versionedLive
+	}
+	canon = path
+	if ver != "v1beta" && strings.HasPrefix(path, "/"+ver+"/") {
+		canon = "/v1beta/" + strings.TrimPrefix(path, "/"+ver+"/")
+	}
+	rewritten = canon
+	if ver != "v1beta" && strings.HasPrefix(canon, "/v1beta/") {
+		rewritten = "/" + ver + "/" + strings.TrimPrefix(canon, "/v1beta/")
+	}
+	return canon, rewritten
+}
+
 func utilityNativePath(s modelapi.Surface, path string) (string, bool) {
 	switch s.Provider.ID {
 	case modelapi.ProviderOpenAI:
@@ -75,8 +95,9 @@ func utilityNativePath(s modelapi.Surface, path string) (string, bool) {
 			return path, true
 		}
 	case modelapi.ProviderGeminiDeveloper:
-		if geminiModelPath.MatchString(path) || geminiCachePath.MatchString(path) || geminiInteractions.MatchString(path) || path == geminiDeveloperLivePath {
-			return path, true
+		canon, rewritten := geminiDeveloperVersionedPath(s, path)
+		if geminiModelPath.MatchString(canon) || geminiCachePath.MatchString(canon) || geminiInteractions.MatchString(canon) || canon == geminiDeveloperLivePath {
+			return rewritten, true
 		}
 	}
 	return "", false
@@ -164,8 +185,9 @@ func (h *ConnectedHandler) AccessPointResource(protocol string) http.HandlerFunc
 			fail(w, r, http.StatusBadRequest, "INVALID_PATH", "invalid request path")
 			return
 		}
-		data, err := io.ReadAll(io.LimitReader(r.Body, (1<<20)+1))
-		if err != nil || len(data) > 1<<20 {
+		maxBody := h.maxControlBodyBytes()
+		data, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
+		if err != nil || int64(len(data)) > maxBody {
 			fail(w, r, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", "request body exceeds 1 MiB")
 			return
 		}

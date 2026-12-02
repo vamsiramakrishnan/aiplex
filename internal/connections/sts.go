@@ -3,6 +3,7 @@ package connections
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
@@ -80,19 +81,28 @@ type cachedTokenEntry[V any] struct {
 }
 
 type boundedTokenCache[V any] struct {
-	mu      sync.Mutex
-	maxSize int
-	seq     uint64
-	entries map[string]cachedTokenEntry[V]
+	mu          sync.Mutex
+	maxSize     int
+	refreshLead time.Duration
+	seq         uint64
+	entries     map[string]cachedTokenEntry[V]
 }
 
 func newBoundedTokenCache[V any](maxSize int) *boundedTokenCache[V] {
+	return newBoundedTokenCacheWithLead[V](maxSize, 0)
+}
+
+func newBoundedTokenCacheWithLead[V any](maxSize int, refreshLead time.Duration) *boundedTokenCache[V] {
 	if maxSize <= 0 {
 		maxSize = maxTokenCacheEntries
 	}
+	if refreshLead <= 0 {
+		refreshLead = tokenRefreshLead
+	}
 	return &boundedTokenCache[V]{
-		maxSize: maxSize,
-		entries: make(map[string]cachedTokenEntry[V]),
+		maxSize:     maxSize,
+		refreshLead: refreshLead,
+		entries:     make(map[string]cachedTokenEntry[V]),
 	}
 }
 
@@ -100,7 +110,11 @@ func (c *boundedTokenCache[V]) isValid(e cachedTokenEntry[V], now time.Time) boo
 	if !e.expiresAt.IsZero() && !now.Before(e.expiresAt) {
 		return false
 	}
-	if !e.upstreamExpiresAt.IsZero() && !now.Add(tokenRefreshLead).Before(e.upstreamExpiresAt) {
+	lead := c.refreshLead
+	if lead <= 0 {
+		lead = tokenRefreshLead
+	}
+	if !e.upstreamExpiresAt.IsZero() && !now.Add(lead).Before(e.upstreamExpiresAt) {
 		return false
 	}
 	return true
@@ -130,7 +144,7 @@ func (c *boundedTokenCache[V]) put(key string, value V, expiresAt, upstreamExpir
 				delete(c.entries, k)
 			}
 		}
-		for len(c.entries) >= c.maxSize {
+		for len(c.entries) >= max(c.maxSize, 1) {
 			var oldestKey string
 			var oldestSeq uint64
 			first := true
@@ -172,12 +186,60 @@ func sha256Hex(s string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// IsCompactSignedJWT reports whether raw is a syntactically valid three-part
+// base64url-encoded JWS compact serialization (header.payload.signature) with a
+// non-empty signing algorithm other than "none". Opaque tokens (AIPlex keys,
+// Hydra opaque access tokens, etc.) return false so they are never sent to
+// external cloud STS endpoints.
+func IsCompactSignedJWT(raw string) bool {
+	return isCompactSignedJWT(raw)
+}
+
+func isCompactSignedJWT(raw string) bool {
+	if raw == "" || len(raw) > 64*1024 || strings.TrimSpace(raw) != raw {
+		return false
+	}
+	parts := strings.Split(raw, ".")
+	if len(parts) != 3 || parts[0] == "" || parts[1] == "" || parts[2] == "" {
+		return false
+	}
+	hdrBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil || len(hdrBytes) == 0 {
+		return false
+	}
+	payloadBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil || len(payloadBytes) == 0 {
+		return false
+	}
+	sigBytes, err := base64.RawURLEncoding.DecodeString(parts[2])
+	if err != nil || len(sigBytes) == 0 {
+		return false
+	}
+	var hdr map[string]any
+	if err := json.Unmarshal(hdrBytes, &hdr); err != nil || hdr == nil {
+		return false
+	}
+	alg, ok := hdr["alg"].(string)
+	alg = strings.TrimSpace(alg)
+	if !ok || alg == "" || strings.EqualFold(alg, "none") {
+		return false
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(payloadBytes, &payload); err != nil || payload == nil {
+		return false
+	}
+	return true
+}
+
 func resolveSubjectToken(ctx context.Context, id Identity, now time.Time) (principalID, token string, expiresAt time.Time, err error) {
 	switch id.SubjectTokenSource {
 	case "inbound_jwt":
 		st, ok := SubjectTokenFromContext(ctx)
 		if !ok || st.PrincipalID == "" || st.Token == "" {
 			return "", "", time.Time{}, fmt.Errorf("verified caller subject token required")
+		}
+		if !isCompactSignedJWT(st.Token) {
+			return "", "", time.Time{}, fmt.Errorf("inbound subject token must be a compact signed JWT")
 		}
 		if st.ExpiresAt.IsZero() {
 			return "", "", time.Time{}, fmt.Errorf("inbound subject token requires a verified expiry")
@@ -217,7 +279,16 @@ func (r *Runtime) gcpWIFSTSToken(ctx context.Context, tenant, ref string, id Ide
 	if len(scopes) == 0 {
 		scopes = []string{defaultGCPScope}
 	}
-	key := tokenCacheKey(append([]string{tenant, ref, principalID, sha256Hex(subjectToken)}, scopes...)...)
+	lifetime := id.TokenLifetime
+	if lifetime == "" {
+		lifetime = defaultIAMTokenLifetime
+	}
+	keyParts := append([]string{tenant, ref, principalID, lifetime, sha256Hex(subjectToken)}, scopes...)
+	if len(id.BaseScopes) > 0 {
+		keyParts = append(keyParts, "|base|")
+		keyParts = append(keyParts, id.BaseScopes...)
+	}
+	key := tokenCacheKey(keyParts...)
 	if r.stsTokens != nil {
 		if tok, ok := r.stsTokens.get(key, now); ok {
 			return tok, nil
@@ -234,11 +305,16 @@ func (r *Runtime) gcpWIFSTSToken(ctx context.Context, tenant, ref string, id Ide
 	}
 	stsScopes := scopes
 	if id.ServiceAccountEmail != "" {
-		stsScopes = []string{defaultGCPScope}
+		if len(id.BaseScopes) > 0 {
+			stsScopes = append([]string(nil), id.BaseScopes...)
+		} else {
+			stsScopes = []string{defaultGCPScope}
+		}
 	}
 
+	maxResp := r.maxTokenResponseBytes()
 	client := r.httpClient()
-	stsToken, stsExp, err := exchangeGCPSTS(ctx, client, tokenURL, id.Audience, subjectToken, subjectTokenType, stsScopes)
+	stsToken, stsExp, err := exchangeGCPSTS(ctx, client, tokenURL, id.Audience, subjectToken, subjectTokenType, stsScopes, maxResp)
 	if err != nil {
 		return "", err
 	}
@@ -250,7 +326,7 @@ func (r *Runtime) gcpWIFSTSToken(ctx context.Context, tenant, ref string, id Ide
 		if iamURL == "" {
 			iamURL = defaultIAMCredentialsURL
 		}
-		saToken, saExp, err := generateIAMAccessToken(ctx, client, iamURL, stsToken, id.ServiceAccountEmail, id.Delegates, scopes)
+		saToken, saExp, err := generateIAMAccessToken(ctx, client, iamURL, stsToken, id.ServiceAccountEmail, id.Delegates, scopes, lifetime, maxResp)
 		if err != nil {
 			return "", err
 		}
@@ -270,7 +346,10 @@ func (r *Runtime) gcpWIFSTSToken(ctx context.Context, tenant, ref string, id Ide
 	return finalToken, nil
 }
 
-func exchangeGCPSTS(ctx context.Context, client *http.Client, tokenURL, audience, subjectToken, subjectTokenType string, scopes []string) (string, time.Time, error) {
+func exchangeGCPSTS(ctx context.Context, client *http.Client, tokenURL, audience, subjectToken, subjectTokenType string, scopes []string, maxRespBytes int64) (string, time.Time, error) {
+	if maxRespBytes <= 0 {
+		maxRespBytes = maxTokenResponseBytes
+	}
 	form := url.Values{
 		"grant_type":           {grantTypeTokenExchange},
 		"audience":             {audience},
@@ -294,8 +373,8 @@ func exchangeGCPSTS(ctx context.Context, client *http.Client, tokenURL, audience
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return "", time.Time{}, fmt.Errorf("GCP STS token exchange returned HTTP %d", resp.StatusCode)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxTokenResponseBytes+1))
-	if err != nil || len(body) > maxTokenResponseBytes {
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRespBytes+1))
+	if err != nil || int64(len(body)) > maxRespBytes {
 		return "", time.Time{}, fmt.Errorf("GCP STS response invalid or too large")
 	}
 	var doc struct {
@@ -357,8 +436,9 @@ func (r *Runtime) azureWIFToken(ctx context.Context, tenant, ref string, id Iden
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return "", fmt.Errorf("Azure WIF token exchange returned HTTP %d", resp.StatusCode)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxTokenResponseBytes+1))
-	if err != nil || len(body) > maxTokenResponseBytes {
+	maxResp := r.maxTokenResponseBytes()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResp+1))
+	if err != nil || int64(len(body)) > maxResp {
 		return "", fmt.Errorf("Azure WIF response invalid or too large")
 	}
 	var doc struct {
@@ -434,7 +514,7 @@ func (r *Runtime) awsSTSWebIdentity(ctx context.Context, tenant, ref string, id 
 	if err != nil {
 		return aws.Credentials{}, "", err
 	}
-	key := tokenCacheKey(tenant, ref, principalID, sha256Hex(subjectToken))
+	key := tokenCacheKey(tenant, ref, principalID, id.TokenLifetime, sha256Hex(subjectToken))
 	if r.awsSTSCreds != nil {
 		if creds, ok := r.awsSTSCreds.get(key, now); ok {
 			return creds, id.AWSRegion, nil
@@ -452,6 +532,13 @@ func (r *Runtime) awsSTSWebIdentity(ctx context.Context, tenant, ref string, id 
 		"RoleSessionName":  {sanitizeAWSRoleSessionName(principalID)},
 		"WebIdentityToken": {subjectToken},
 	}
+	if id.TokenLifetime != "" {
+		sec, lerr := validateTokenLifetime(id.TokenLifetime)
+		if lerr != nil {
+			return aws.Credentials{}, "", lerr
+		}
+		form.Set("DurationSeconds", strconv.FormatInt(sec, 10))
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, tokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
 		return aws.Credentials{}, "", fmt.Errorf("invalid AWS STS request")
@@ -467,8 +554,9 @@ func (r *Runtime) awsSTSWebIdentity(ctx context.Context, tenant, ref string, id 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return aws.Credentials{}, "", fmt.Errorf("AWS STS returned HTTP %d", resp.StatusCode)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxTokenResponseBytes+1))
-	if err != nil || len(body) > maxTokenResponseBytes {
+	maxResp := r.maxTokenResponseBytes()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResp+1))
+	if err != nil || int64(len(body)) > maxResp {
 		return aws.Credentials{}, "", fmt.Errorf("AWS STS response invalid or too large")
 	}
 	var parsed awsAssumeRoleWithWebIdentityResponse
@@ -528,21 +616,27 @@ func sanitizeAWSRoleSessionName(principalID string) string {
 	return b.String()
 }
 
+const maxSTSExpiresInSeconds int64 = 31557600
+
 func parsePositiveInt64(raw any) (int64, bool) {
 	switch v := raw.(type) {
 	case json.Number:
 		n, err := v.Int64()
-		return n, err == nil && n > 0
+		return n, err == nil && n > 0 && n <= maxSTSExpiresInSeconds
 	case float64:
+		if !(v > 0 && v <= float64(maxSTSExpiresInSeconds)) {
+			return 0, false
+		}
 		n := int64(v)
-		return n, float64(n) == v && n > 0
+		return n, float64(n) == v && n > 0 && n <= maxSTSExpiresInSeconds
 	case int64:
-		return v, v > 0
+		return v, v > 0 && v <= maxSTSExpiresInSeconds
 	case int:
-		return int64(v), v > 0
+		n := int64(v)
+		return n, n > 0 && n <= maxSTSExpiresInSeconds
 	case string:
 		n, err := strconv.ParseInt(v, 10, 64)
-		return n, err == nil && n > 0
+		return n, err == nil && n > 0 && n <= maxSTSExpiresInSeconds
 	default:
 		return 0, false
 	}

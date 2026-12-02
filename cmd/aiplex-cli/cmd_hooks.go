@@ -10,7 +10,6 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	"gopkg.in/yaml.v3"
 
 	"github.com/vamsiramakrishnan/aiplex/sdk/aiplex"
 )
@@ -288,7 +287,7 @@ output after masking. http hooks call their sidecar. Nothing is recorded.`,
 }
 
 // readSpecFile reads one YAML or JSON document into out, refusing unknown
-// fields. YAML is converted to JSON first so the JSON field names apply.
+// fields, multi-document streams, and duplicate keys.
 func readSpecFile(path string, out any) error {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -297,15 +296,19 @@ func readSpecFile(path string, out any) error {
 	if len(data) > 1<<20 {
 		return fmt.Errorf("file exceeds 1 MiB")
 	}
-	raw := data
-	if ext := strings.ToLower(filepath.Ext(path)); ext != ".json" {
-		var doc any
-		if err := yaml.Unmarshal(data, &doc); err != nil {
-			return fmt.Errorf("invalid YAML: %w", err)
-		}
-		if raw, err = json.Marshal(yamlToJSON(doc)); err != nil {
-			return fmt.Errorf("invalid YAML: %w", err)
-		}
+	if strings.EqualFold(filepath.Ext(path), ".json") && !json.Valid(data) {
+		return fmt.Errorf("invalid JSON")
+	}
+	doc, err := decodeSingleYAMLDoc(data)
+	if err != nil {
+		return fmt.Errorf("invalid spec: %w", err)
+	}
+	if doc == nil {
+		return fmt.Errorf("empty spec")
+	}
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		return fmt.Errorf("invalid spec: %w", err)
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()

@@ -205,9 +205,10 @@ func CacheKey(p CacheKeyParts) string {
 
 // CanonicalJSON re-encodes a JSON object with sorted keys, no insignificant
 // whitespace and numbers spelled as sent, and with the top-level "model"
-// (when present) replaced by model, so the key does not depend on which
-// backend's native name the body carries. The body must already be
-// unambiguous: the gateway refuses duplicate keys before this runs.
+// (or Business AI Code "aicode"/"entitlement" / Gemini generation selector)
+// normalized to model, so the key does not depend on which backend's native
+// name or tier the body carries. The body must already be unambiguous: the
+// gateway refuses duplicate keys before this runs.
 func CanonicalJSON(body []byte, model string) ([]byte, error) {
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.UseNumber()
@@ -222,7 +223,23 @@ func CanonicalJSON(body []byte, model string) ([]byte, error) {
 	if !ok {
 		return nil, errors.New("not a JSON object")
 	}
-	if _, present := object["model"]; present {
+	hasAICodeExp := false
+	if _, hasModel := object["model"]; !hasModel {
+		if aicode, ok := object["aicode"].(map[string]any); ok && len(aicode) == 1 {
+			if _, hasExp := aicode["experience"]; hasExp {
+				hasAICodeExp = true
+				delete(object, "aicode")
+				if ent, ok := object["entitlement"].(map[string]any); ok && len(ent) == 1 {
+					if _, hasTier := ent["userTier"]; hasTier {
+						delete(object, "entitlement")
+					}
+				}
+			}
+		}
+	}
+	_, hasModel := object["model"]
+	_, hasContents := object["contents"]
+	if hasModel || hasAICodeExp || hasContents {
 		object["model"] = model
 	}
 	// encoding/json sorts map keys and keeps json.Number spelling.

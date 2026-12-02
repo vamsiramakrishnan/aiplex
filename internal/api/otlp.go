@@ -62,8 +62,9 @@ const (
 	EnvOTLPMaxBodyBytes  = "AIPLEX_OTLP_MAX_BODY_BYTES"
 	EnvOTLPRequestsPerS  = "AIPLEX_OTLP_REQUESTS_PER_SECOND"
 	EnvOTLPRecordsPerS   = "AIPLEX_OTLP_RECORDS_PER_SECOND"
+	EnvUsageRetention    = "AIPLEX_USAGE_RETENTION"
 	defaultOTLPMaxRecord = 1000
-	defaultOTLPMaxWire   = 4 << 20
+	defaultOTLPMaxWire   = 8 << 20
 	otlpDecodedFactor    = 4
 )
 
@@ -100,6 +101,14 @@ func NewOTLPHandler(ledger usageledger.Store, tenant TenantResolver, development
 	if err != nil {
 		return nil, err
 	}
+	retention := usageledger.DefaultRetention
+	if raw := strings.TrimSpace(getenv(EnvUsageRetention)); raw != "" {
+		d, dErr := time.ParseDuration(raw)
+		if dErr != nil || d <= 0 {
+			return nil, errors.New(EnvUsageRetention + " must be a positive duration")
+		}
+		retention = d
+	}
 	cfg := otlpingest.LimiterConfig{RequestsPerSecond: float64(rps), RecordsPerSecond: float64(recps)}
 	if recps > 0 && recps*2 > int64(otlpingest.DefaultLimiterConfig().RecordBurst) {
 		cfg.RecordBurst = int(recps * 2)
@@ -108,7 +117,7 @@ func NewOTLPHandler(ledger usageledger.Store, tenant TenantResolver, development
 		Ledger: ledger, Tenant: tenant, Development: development,
 		Limiter:    otlpingest.NewLimiter(cfg, 0),
 		MaxRecords: int(maxRecords), MaxWireBytes: maxWire, MaxDecodedBytes: maxWire * otlpDecodedFactor,
-		Retention: usageledger.DefaultRetention, Now: time.Now,
+		Retention: retention, Now: time.Now,
 	}, nil
 }
 
@@ -201,8 +210,9 @@ func (h *OTLPHandler) prepare(w http.ResponseWriter, r *http.Request, signal otl
 		return nil, false
 	}
 	body, err := otlpingest.ReadBody(r.Body, r.Header.Get("Content-Encoding"), h.MaxWireBytes, h.MaxDecodedBytes)
+	var maxBytesErr *http.MaxBytesError
 	switch {
-	case errors.Is(err, otlpingest.ErrTooLarge):
+	case errors.Is(err, otlpingest.ErrTooLarge) || errors.As(err, &maxBytesErr):
 		telemetry.Metrics().RecordOTLP(r.Context(), string(signal), otlpingest.HarnessUnknown, telemetry.OTLPTooLarge, 1)
 		h.fail(w, kind, http.StatusRequestEntityTooLarge, otlpingest.CodeInvalidArgument, "export is too large; send smaller batches", 0)
 		return nil, false

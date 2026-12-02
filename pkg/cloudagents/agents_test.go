@@ -287,10 +287,18 @@ func TestGeminiEnterpriseValidationAndOperations(t *testing.T) {
 		t.Fatalf("GoogleRuntime with valid BillingProject rejected: %v", err)
 	}
 
+	geV2 := baseConnection(GeminiEnterprise, "https://discoveryengine.googleapis.com")
+	geV2.ResourceID = "projects/p/locations/global/engines/eng"
+	geV2.APIVersion = "v2"
+	if err := geV2.Validate(); err != nil {
+		t.Fatalf("GeminiEnterprise with configurable APIVersion v2 rejected: %v", err)
+	}
+
 	invalidConns := []func(*Connection){
 		func(c *Connection) { c.ResourceID = "projects/p/locations/global/reasoningEngines/e" },
 		func(c *Connection) { c.ResourceID = "projects/p/locations/global/engines/e/../bad" },
-		func(c *Connection) { c.APIVersion = "v2" },
+		func(c *Connection) { c.APIVersion = "1.0" },
+		func(c *Connection) { c.APIVersion = "v1/../evil" },
 		func(c *Connection) { c.BillingProject = "bad/project" },
 		func(c *Connection) { c.BillingProject = "bad\nproject" },
 		func(c *Connection) {
@@ -432,3 +440,77 @@ func TestGeminiEnterpriseValidationAndOperations(t *testing.T) {
 	})
 }
 
+func TestConfigurableGoogleRuntimeAPIVersionSovereignARNAndPayloadBounds(t *testing.T) {
+	var gotPath string
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	}))
+	defer server.Close()
+	creds := BearerCredentials{Token: func(context.Context) (string, error) { return "tok", nil }}
+
+	// 1. GoogleRuntime honors configured APIVersion (and rejects malformed versions).
+	rt := baseConnection(GoogleRuntime, server.URL)
+	rt.ResourceID = "projects/p/locations/us-central1/reasoningEngines/re-9"
+	rt.APIVersion = "v1beta1"
+	rt.MaxPayloadBytes = 64
+	inv, err := NewInvoker(rt, AuthorizeFunc(allow), server.Client(), creds)
+	if err != nil {
+		t.Fatalf("NewInvoker GoogleRuntime v1beta1: %v", err)
+	}
+	resp, err := inv.Invoke(context.Background(), requestContext(), Invocation{Operation: "query", Payload: []byte(`{"q":1}`)})
+	if err != nil {
+		t.Fatalf("Invoke GoogleRuntime v1beta1: %v", err)
+	}
+	resp.Body.Close()
+	if gotPath != "/v1beta1/projects/p/locations/us-central1/reasoningEngines/re-9:query" {
+		t.Fatalf("got path %q, want /v1beta1/...", gotPath)
+	}
+
+	// MaxPayloadBytes blocks oversized payloads before dispatch.
+	if _, err := inv.Invoke(context.Background(), requestContext(), Invocation{Operation: "query", Payload: []byte(`{"q":"` + strings.Repeat("x", 100) + `"}`)}); err == nil {
+		t.Fatal("expected payload > MaxPayloadBytes to be rejected")
+	}
+
+	badVer := rt
+	badVer.APIVersion = "v1/../evil"
+	if badVer.Validate() == nil {
+		t.Fatal("expected malformed GoogleRuntime APIVersion to fail validation")
+	}
+
+	// 2. GeminiEnterprise honors DefaultAssistant and DefaultServingConfig.
+	ge := baseConnection(GeminiEnterprise, server.URL)
+	ge.ResourceID = "projects/p/locations/global/engines/eng-custom"
+	ge.APIVersion = "v1main"
+	ge.DefaultAssistant = "corp_assistant"
+	ge.DefaultServingConfig = "corp_search"
+	geInv, err := NewInvoker(ge, AuthorizeFunc(allow), server.Client(), creds)
+	if err != nil {
+		t.Fatalf("NewInvoker GeminiEnterprise custom defaults: %v", err)
+	}
+	resp, err = geInv.Invoke(context.Background(), requestContext(), Invocation{Operation: "assist", Payload: []byte(`{}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if gotPath != "/v1main/projects/p/locations/global/engines/eng-custom/assistants/corp_assistant:assist" {
+		t.Fatalf("got assist path %q", gotPath)
+	}
+	resp, err = geInv.Invoke(context.Background(), requestContext(), Invocation{Operation: "search", Payload: []byte(`{}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if gotPath != "/v1main/projects/p/locations/global/engines/eng-custom/servingConfigs/corp_search:search" {
+		t.Fatalf("got search path %q", gotPath)
+	}
+
+	// 3. AWS AgentCore accepts AWS ISO / sovereign partition ARNs.
+	ac := baseConnection(AgentCoreRuntime, "https://bedrock-agentcore.us-iso-east-1.c2s.ic.gov")
+	ac.Region = "us-iso-east-1"
+	ac.ResourceID = "arn:aws-iso:bedrock-agentcore:us-iso-east-1:123456789012:runtime/agent-iso"
+	if err := ac.Validate(); err != nil {
+		t.Fatalf("AWS ISO AgentCore runtime ARN rejected: %v", err)
+	}
+}

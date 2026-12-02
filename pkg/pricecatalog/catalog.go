@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -19,6 +21,14 @@ import (
 const (
 	SourceLiteLLM   = "litellm"
 	SourceModelsDev = "models.dev"
+
+	// EnvCatalogFile optionally points Embedded() at an operator-supplied JSON
+	// snapshot file on disk so custom or updated price catalogs can be loaded
+	// without recompiling.
+	EnvCatalogFile = "AIPLEX_PRICE_CATALOG_FILE"
+
+	// MaxCatalogFileBytes bounds external price catalog files read by LoadFile.
+	MaxCatalogFileBytes = 64 << 20
 )
 
 // SourceNames lists the catalogue sources in display order.
@@ -43,17 +53,18 @@ var snapshotSum string
 // OpenAI-compatible vendor is recorded as openai-compatible, whatever endpoint
 // the operator pointed that surface at.
 var Providers = map[string]string{
-	"openai":           "openai",
-	"anthropic":        "anthropic",
-	"azure-openai":     "azure-openai",
-	"bedrock":          "bedrock",
-	"gemini-developer": "gemini-developer",
-	"google":           "google",
-	"vertex-anthropic": "anthropic",
-	"deepseek":         "openai-compatible",
-	"groq":             "openai-compatible",
-	"mistral":          "openai-compatible",
-	"xai":              "openai-compatible",
+	"openai":                "openai",
+	"anthropic":             "anthropic",
+	"azure-openai":          "azure-openai",
+	"bedrock":               "bedrock",
+	"gemini-developer":      "gemini-developer",
+	"google":                "google",
+	"google-businessaicode": "google-businessaicode",
+	"vertex-anthropic":      "anthropic",
+	"deepseek":              "openai-compatible",
+	"groq":                  "openai-compatible",
+	"mistral":               "openai-compatible",
+	"xai":                   "openai-compatible",
 }
 
 // LedgerProvider returns the provider id a usage record carries for entries of
@@ -95,15 +106,36 @@ func Parse(raw []byte) (*Catalog, error) {
 	return c, nil
 }
 
+// LoadFile reads, validates, and indexes an external JSON price catalog snapshot.
+func LoadFile(path string) (*Catalog, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("price catalogue file: %w", err)
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, MaxCatalogFileBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("price catalogue file: %w", err)
+	}
+	if len(raw) > MaxCatalogFileBytes {
+		return nil, fmt.Errorf("price catalogue file exceeds %d bytes", MaxCatalogFileBytes)
+	}
+	return Parse(raw)
+}
+
 var (
 	loadOnce sync.Once
 	loaded   *Catalog
 	loadErr  error
 )
 
-// Embedded returns the snapshot compiled into the binary, after checking it
-// against its recorded checksum.
+// Embedded returns the active default price catalogue: the external file named
+// by AIPLEX_PRICE_CATALOG_FILE when set, or the snapshot compiled into the
+// binary (verified against its recorded checksum).
 func Embedded() (*Catalog, error) {
+	if path := strings.TrimSpace(os.Getenv(EnvCatalogFile)); path != "" {
+		return LoadFile(path)
+	}
 	loadOnce.Do(func() {
 		if err := VerifyEmbedded(); err != nil {
 			loadErr = err

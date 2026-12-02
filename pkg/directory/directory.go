@@ -24,10 +24,12 @@ import (
 	"fmt"
 	"io"
 	"mime"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -75,6 +77,14 @@ type Spec struct {
 	// default) or "name" (profile.name, which is what Okta's groups claim
 	// carries by default). Okta only.
 	GroupID string `json:"group_id,omitempty"`
+	// LoginEndpoint overrides the OAuth token authority origin for entra-graph
+	// (for example https://login.microsoftonline.us in Azure Government or
+	// https://login.chinacloudapi.cn in Azure China). Empty uses DefaultEndpoints.EntraLogin.
+	LoginEndpoint string `json:"login_endpoint,omitempty"`
+	// APIEndpoint overrides the directory API origin for entra-graph (for
+	// example https://graph.microsoft.us) or google-cloud-identity (for example
+	// a Private Service Connect origin). Empty uses DefaultEndpoints.
+	APIEndpoint string `json:"api_endpoint,omitempty"`
 }
 
 // Credential holds references only, never secret values.
@@ -92,9 +102,10 @@ type Credential struct {
 }
 
 var (
-	guid       = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
-	profileRef = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
-	opaqueID   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
+	guid            = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+	profileRef      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
+	opaqueID        = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
+	dirHostLabelPat = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
 )
 
 // Normalize validates the block's shape and fills defaults. Preset-specific
@@ -146,6 +157,20 @@ func (s Spec) Normalize() (Spec, error) {
 		if err := secretRef("client_secret_ref", c.ClientSecretRef); err != nil {
 			return Spec{}, err
 		}
+		if s.LoginEndpoint != "" {
+			orig, err := directoryEndpointOrigin("login_endpoint", s.LoginEndpoint)
+			if err != nil {
+				return Spec{}, err
+			}
+			s.LoginEndpoint = orig
+		}
+		if s.APIEndpoint != "" {
+			orig, err := directoryEndpointOrigin("api_endpoint", s.APIEndpoint)
+			if err != nil {
+				return Spec{}, err
+			}
+			s.APIEndpoint = orig
+		}
 	case KindGoogleCloudIdentity:
 		if err := allow(s.Kind, "identity_ref"); err != nil {
 			return Spec{}, err
@@ -153,7 +178,20 @@ func (s Spec) Normalize() (Spec, error) {
 		if !profileRef.MatchString(c.IdentityRef) {
 			return Spec{}, fmt.Errorf("directory.credential.identity_ref must name a gcp-adc identity profile configured for this tenant")
 		}
+		if s.LoginEndpoint != "" {
+			return Spec{}, fmt.Errorf("directory.login_endpoint applies to directory kind %s only", KindEntraGraph)
+		}
+		if s.APIEndpoint != "" {
+			orig, err := directoryEndpointOrigin("api_endpoint", s.APIEndpoint)
+			if err != nil {
+				return Spec{}, err
+			}
+			s.APIEndpoint = orig
+		}
 	case KindOkta:
+		if s.LoginEndpoint != "" || s.APIEndpoint != "" {
+			return Spec{}, fmt.Errorf("directory.login_endpoint and directory.api_endpoint do not apply to directory kind %s; use directory.org_url", KindOkta)
+		}
 		if err := allow(s.Kind, "api_token_ref", "client_id", "private_key_ref", "key_id"); err != nil {
 			return Spec{}, err
 		}
@@ -194,6 +232,39 @@ func (s Spec) Normalize() (Spec, error) {
 		return Spec{}, fmt.Errorf("directory.kind must be %s, %s or %s", KindEntraGraph, KindGoogleCloudIdentity, KindOkta)
 	}
 	return s, nil
+}
+
+func directoryEndpointOrigin(field, raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if raw == "" || err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil || u.Opaque != "" || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" || strings.ContainsAny(raw, " \t\r\n\\") || strings.Contains(u.Host, "%") || strings.HasSuffix(u.Host, ":") {
+		return "", fmt.Errorf("directory.%s must be a clean https origin without a path", field)
+	}
+	if port := u.Port(); port != "" {
+		n, perr := strconv.Atoi(port)
+		if perr != nil || n < 1 || n > 65535 || port[0] == '0' {
+			return "", fmt.Errorf("directory.%s has an invalid port", field)
+		}
+	}
+	host := u.Hostname()
+	if host == "" || strings.HasSuffix(host, ".") || strings.HasPrefix(host, ".") || strings.Contains(host, "..") {
+		return "", fmt.Errorf("directory.%s has an invalid hostname", field)
+	}
+	ip := net.ParseIP(host)
+	if ip != nil {
+		if ip.IsUnspecified() || ip.IsMulticast() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+			return "", fmt.Errorf("directory.%s IP address is not allowed", field)
+		}
+	} else {
+		for _, label := range strings.Split(host, ".") {
+			if !dirHostLabelPat.MatchString(label) {
+				return "", fmt.Errorf("directory.%s has an invalid hostname", field)
+			}
+		}
+	}
+	if u.Scheme == "http" && !strings.EqualFold(host, "localhost") && (ip == nil || !ip.IsLoopback()) {
+		return "", fmt.Errorf("directory.%s requires https (plain http is accepted only on a loopback host)", field)
+	}
+	return u.Scheme + "://" + strings.ToLower(u.Host), nil
 }
 
 func orgOrigin(raw string) (string, error) {
@@ -331,6 +402,17 @@ func New(spec Spec, target Target, deps Deps) (*Authority, error) {
 	}
 	if deps.Endpoints.CloudIdentity != "" {
 		endpoints.CloudIdentity = deps.Endpoints.CloudIdentity
+	}
+	if spec.LoginEndpoint != "" {
+		endpoints.EntraLogin = spec.LoginEndpoint
+	}
+	if spec.APIEndpoint != "" {
+		switch spec.Kind {
+		case KindEntraGraph:
+			endpoints.Graph = spec.APIEndpoint
+		case KindGoogleCloudIdentity:
+			endpoints.CloudIdentity = spec.APIEndpoint
+		}
 	}
 	a := &Authority{spec: spec, target: target, deps: deps, name: "directory:" + spec.Kind, endpoints: endpoints}
 	switch spec.Kind {

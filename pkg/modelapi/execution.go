@@ -63,9 +63,7 @@ func (g *Gateway) lease(r *http.Request, trusted contracts.RequestContext, op Op
 		}
 	}
 	query := r.URL.Query()
-	for _, key := range []string{"key", "access_token", "oauth_token"} {
-		query.Del(key)
-	}
+	stripCredentialQueryParams(query)
 	metadata.References = append([]Resource(nil), metadata.References...)
 	metadata.DataURIs = append([]string(nil), metadata.DataURIs...)
 	if trusted.MembershipSnapshotRef != nil {

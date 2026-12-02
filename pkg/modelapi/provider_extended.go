@@ -167,9 +167,18 @@ func BatchCreateOperation(id string) bool {
 func ExtendedOperation(id string) bool { _, ok := extendedSpecs[id]; return ok }
 
 func (g *Gateway) maxUploadBytes() int64 {
+	var surfaceLimit int64
+	if g.surface.Limits != nil && g.surface.Limits.MaxBodyBytes > 0 {
+		surfaceLimit = min(g.surface.Limits.MaxBodyBytes, MaxMaxBodyBytes)
+	}
 	limit := g.options.MaxUploadBytes
 	if limit <= 0 {
+		if surfaceLimit > 0 {
+			return surfaceLimit
+		}
 		limit = DefaultMaxUploadBytes
+	} else if surfaceLimit > 0 {
+		limit = min(limit, surfaceLimit)
 	}
 	if limit > 1<<30 {
 		limit = 1 << 30

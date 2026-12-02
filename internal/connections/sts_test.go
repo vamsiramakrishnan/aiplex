@@ -2,6 +2,7 @@ package connections
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -110,9 +111,22 @@ func TestRuntimeValidationForNewAdapters(t *testing.T) {
 	}
 }
 
+func testCompactJWT(sub string) string {
+	hdr := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256","typ":"JWT"}`))
+	payloadBytes, _ := json.Marshal(map[string]any{"sub": sub})
+	payload := base64.RawURLEncoding.EncodeToString(payloadBytes)
+	sig := base64.RawURLEncoding.EncodeToString([]byte("sig-" + sub))
+	return hdr + "." + payload + "." + sig
+}
+
 func TestGCPWIFSTSInboundJWTIsolationClampingAndChaining(t *testing.T) {
 	var stsCalls atomic.Int32
 	var iamCalls atomic.Int32
+
+	triggerErrJWT := testCompactJWT("trigger-error")
+	aliceJWT := testCompactJWT("alice-1")
+	bobJWT := testCompactJWT("bob-1")
+	shortJWT := testCompactJWT("short-1")
 
 	var stsServer *httptest.Server
 	var iamServer *httptest.Server
@@ -131,7 +145,7 @@ func TestGCPWIFSTSInboundJWTIsolationClampingAndChaining(t *testing.T) {
 			t.Fatalf("unexpected STS form: %v", r.Form)
 		}
 		subjectTok := r.Form.Get("subject_token")
-		if subjectTok == "trigger-error" {
+		if subjectTok == triggerErrJWT {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
@@ -213,10 +227,29 @@ func TestGCPWIFSTSInboundJWTIsolationClampingAndChaining(t *testing.T) {
 		t.Fatal("expected failure without SubjectToken")
 	}
 
+	// Non-JWT opaque SubjectToken fails closed locally with 0 STS calls.
+	for _, opaque := range []string{
+		"aiplex_sk_opaque_secret_123",
+		"ory_at_hydra_opaque.token",
+		base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none"}`)) + "." + base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"alice"}`)) + ".sig",
+	} {
+		opaqueCtx := WithSubjectToken(context.Background(), SubjectToken{
+			PrincipalID: "principal-opaque",
+			Token:       opaque,
+			ExpiresAt:   time.Now().UTC().Add(5 * time.Minute),
+		})
+		if _, err := rt.Token(opaqueCtx, "tenant-a", "wif-direct"); err == nil {
+			t.Fatalf("expected opaque/unsigned token %q to be rejected", opaque)
+		}
+	}
+	if stsCalls.Load() != 0 {
+		t.Fatalf("expected 0 STS calls for rejected non-JWT tokens, got %d", stsCalls.Load())
+	}
+
 	// Expired SubjectToken fails closed.
 	expiredCtx := WithSubjectToken(context.Background(), SubjectToken{
 		PrincipalID: "principal-expired",
-		Token:       "secret-expired-token",
+		Token:       testCompactJWT("expired"),
 		ExpiresAt:   time.Now().UTC().Add(-time.Second),
 	})
 	if _, err := rt.Token(expiredCtx, "tenant-a", "wif-chained"); err == nil {
@@ -226,27 +259,27 @@ func TestGCPWIFSTSInboundJWTIsolationClampingAndChaining(t *testing.T) {
 	// Upstream error must never leak raw subject token.
 	errCtx := WithSubjectToken(context.Background(), SubjectToken{
 		PrincipalID: "principal-err",
-		Token:       "trigger-error",
+		Token:       triggerErrJWT,
 		ExpiresAt:   time.Now().UTC().Add(5 * time.Minute),
 	})
-	if _, err := rt.Token(errCtx, "tenant-a", "wif-direct"); err == nil || strings.Contains(err.Error(), "trigger-error") {
+	if _, err := rt.Token(errCtx, "tenant-a", "wif-direct"); err == nil || strings.Contains(err.Error(), triggerErrJWT) {
 		t.Fatalf("expected error without token leak, got: %v", err)
 	}
 
 	// Alice and Bob tokens must stay isolated in cache.
 	aliceCtx := WithSubjectToken(context.Background(), SubjectToken{
 		PrincipalID: "principal-alice",
-		Token:       "alice-jwt-1",
+		Token:       aliceJWT,
 		ExpiresAt:   time.Now().UTC().Add(5 * time.Minute),
 	})
 	bobCtx := WithSubjectToken(context.Background(), SubjectToken{
 		PrincipalID: "principal-bob",
-		Token:       "bob-jwt-1",
+		Token:       bobJWT,
 		ExpiresAt:   time.Now().UTC().Add(5 * time.Minute),
 	})
 
 	tokAlice, err := rt.Token(aliceCtx, "tenant-a", "wif-chained")
-	if err != nil || tokAlice != "sa-for-alice-jwt-1" {
+	if err != nil || tokAlice != "sa-for-"+aliceJWT {
 		t.Fatalf("alice token=%q err=%v", tokAlice, err)
 	}
 	tokAliceCached, err := rt.Token(aliceCtx, "tenant-a", "wif-chained")
@@ -258,7 +291,7 @@ func TestGCPWIFSTSInboundJWTIsolationClampingAndChaining(t *testing.T) {
 	}
 
 	tokBob, err := rt.Token(bobCtx, "tenant-a", "wif-chained")
-	if err != nil || tokBob != "sa-for-bob-jwt-1" {
+	if err != nil || tokBob != "sa-for-"+bobJWT {
 		t.Fatalf("bob token=%q err=%v", tokBob, err)
 	}
 	if stsCalls.Load() != 3 || iamCalls.Load() != 2 {
@@ -268,11 +301,11 @@ func TestGCPWIFSTSInboundJWTIsolationClampingAndChaining(t *testing.T) {
 	// Short caller expiry clamps cached lifetime so expired caller sessions do not reuse upstream 3600s token.
 	shortCtx := WithSubjectToken(context.Background(), SubjectToken{
 		PrincipalID: "principal-short",
-		Token:       "short-jwt",
+		Token:       shortJWT,
 		ExpiresAt:   time.Now().UTC().Add(80 * time.Millisecond),
 	})
 	tokShort, err := rt.Token(shortCtx, "tenant-a", "wif-direct")
-	if err != nil || tokShort != "sts-short-jwt" {
+	if err != nil || tokShort != "sts-"+shortJWT {
 		t.Fatalf("short token=%q err=%v", tokShort, err)
 	}
 	time.Sleep(100 * time.Millisecond)
@@ -347,6 +380,7 @@ func TestAzureWIFAndAWSSTSWebIdentity(t *testing.T) {
 	}))
 	defer azureServer.Close()
 
+	callerOIDCJWT := testCompactJWT("caller-oidc")
 	var awsCalls atomic.Int32
 	awsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		awsCalls.Add(1)
@@ -356,7 +390,7 @@ func TestAzureWIFAndAWSSTSWebIdentity(t *testing.T) {
 		if r.Form.Get("Action") != "AssumeRoleWithWebIdentity" ||
 			r.Form.Get("Version") != "2011-06-15" ||
 			r.Form.Get("RoleArn") != "arn:aws:iam::123456789012:role/bedrock" ||
-			r.Form.Get("WebIdentityToken") != "caller-oidc-jwt" {
+			r.Form.Get("WebIdentityToken") != callerOIDCJWT {
 			t.Fatalf("unexpected AWS STS form: %v", r.Form)
 		}
 		exp := time.Now().UTC().Add(15 * time.Minute).Format(time.RFC3339)
@@ -417,7 +451,7 @@ func TestAzureWIFAndAWSSTSWebIdentity(t *testing.T) {
 	callerExp := time.Now().UTC().Add(5 * time.Minute).Truncate(time.Second)
 	awsCtx := WithSubjectToken(context.Background(), SubjectToken{
 		PrincipalID: "principal-alice",
-		Token:       "caller-oidc-jwt",
+		Token:       callerOIDCJWT,
 		ExpiresAt:   callerExp,
 	})
 	creds, region, err := rt.AWSCredentials(awsCtx, "t1", "aws-wif")
@@ -553,7 +587,7 @@ func TestConnectionsSTSSecurityHardening(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctxValid := WithSubjectToken(context.Background(), SubjectToken{
-		PrincipalID: "p-alice", Token: "tok-1", ExpiresAt: time.Now().UTC().Add(5 * time.Minute),
+		PrincipalID: "p-alice", Token: testCompactJWT("alice-loopback"), ExpiresAt: time.Now().UTC().Add(5 * time.Minute),
 	})
 	if _, err := rtNoLoopback.Token(ctxValid, "t1", "gcp-https-loopback"); err == nil {
 		t.Fatal("expected httpClient without AllowLoopback to block loopback dial")
@@ -585,7 +619,7 @@ func TestConnectionsSTSSecurityHardening(t *testing.T) {
 
 	// F-07: inbound_jwt with zero ExpiresAt must fail closed.
 	ctxZeroExp := WithSubjectToken(context.Background(), SubjectToken{
-		PrincipalID: "p-zero", Token: "tok-zero", ExpiresAt: time.Time{},
+		PrincipalID: "p-zero", Token: testCompactJWT("zero-exp"), ExpiresAt: time.Time{},
 	})
 	if _, err := rtLoopback.Token(ctxZeroExp, "t1", "wif"); err == nil || !strings.Contains(err.Error(), "verified expiry") {
 		t.Fatalf("expected zero-ExpiresAt inbound_jwt to fail closed, got: %v", err)
@@ -607,5 +641,108 @@ func TestConnectionsSTSSecurityHardening(t *testing.T) {
 	}
 	if proxyHits.Load() != 0 {
 		t.Fatalf("httpClient used ambient proxy (%d hits)", proxyHits.Load())
+	}
+}
+
+func TestConfigurableTokenLifetimeBaseScopesAndTokenCache(t *testing.T) {
+	// Reject invalid token_lifetime, base_scopes, and negative token_cache bounds.
+	for _, bad := range []Config{
+		{Identities: []Identity{{ID: "i1", TenantID: "t1", Type: "bearer-env", TokenEnv: "E", TokenLifetime: "0s"}}},
+		{Identities: []Identity{{ID: "i1", TenantID: "t1", Type: "bearer-env", TokenEnv: "E", TokenLifetime: "43201s"}}},
+		{Identities: []Identity{{ID: "i1", TenantID: "t1", Type: "bearer-env", TokenEnv: "E", TokenLifetime: "1h"}}},
+		{Identities: []Identity{{ID: "i1", TenantID: "t1", Type: "bearer-env", TokenEnv: "E", BaseScopes: []string{"bad scope"}}}},
+		{TokenCache: TokenCacheConfig{MaxEntries: -1}},
+		{TokenCache: TokenCacheConfig{RefreshLead: -time.Second}},
+		{TokenCache: TokenCacheConfig{MaxResponseBytes: -1}},
+	} {
+		if _, err := New(bad, nil); err == nil {
+			t.Fatalf("expected invalid config %+v to fail validation", bad)
+		}
+	}
+
+	var gotSTSScope, gotIAMLifetime, gotAWSDur string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/v1/token"):
+			_ = r.ParseForm()
+			gotSTSScope = r.Form.Get("scope")
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprint(w, `{"access_token":"sts-base","expires_in":1800}`)
+		case strings.HasSuffix(r.URL.Path, ":generateAccessToken"):
+			var body struct {
+				Lifetime string `json:"lifetime"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			gotIAMLifetime = body.Lifetime
+			exp := time.Now().UTC().Add(30 * time.Minute).Format(time.RFC3339)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{"accessToken":"sa-short","expireTime":%q}`, exp)
+		case r.URL.Path == "/aws-sts":
+			_ = r.ParseForm()
+			gotAWSDur = r.Form.Get("DurationSeconds")
+			exp := time.Now().UTC().Add(30 * time.Minute).Format(time.RFC3339)
+			w.Header().Set("Content-Type", "application/xml")
+			_, _ = fmt.Fprintf(w, `<AssumeRoleWithWebIdentityResponse><AssumeRoleWithWebIdentityResult><Credentials><AccessKeyId>AKIA_GOV</AccessKeyId><SecretAccessKey>SEC</SecretAccessKey><SessionToken>TOK</SessionToken><Expiration>%s</Expiration></Credentials></AssumeRoleWithWebIdentityResult></AssumeRoleWithWebIdentityResponse>`, exp)
+		}
+	}))
+	defer srv.Close()
+
+	rt, err := New(Config{
+		Network: endpointpolicy.Config{
+			AllowedOrigins: []string{srv.URL},
+			AllowLoopback:  true,
+		},
+		TokenCache: TokenCacheConfig{
+			MaxEntries:       16,
+			RefreshLead:      10 * time.Second,
+			MaxResponseBytes: 8192,
+		},
+		Identities: []Identity{
+			{
+				ID:                  "wif-custom",
+				TenantID:            "t1",
+				Type:                "gcp-wif-sts",
+				Audience:            "//iam.googleapis.com/locations/global/workforcePools/p/providers/idp",
+				SubjectTokenSource:  "inbound_jwt",
+				TokenURL:            srv.URL + "/v1/token",
+				IAMCredentialsURL:   srv.URL,
+				ServiceAccountEmail: "sa@proj.iam.gserviceaccount.com",
+				BaseScopes:          []string{"https://www.googleapis.com/auth/iam"},
+				Scopes:              []string{"https://www.googleapis.com/auth/aiplatform"},
+				TokenLifetime:       "1800s",
+				AllowedOrigins:      []string{"https://aiplatform-psc.p.googleapis.com"},
+			},
+			{
+				ID:                 "aws-iso",
+				TenantID:           "t1",
+				Type:               "aws-sts-web-identity",
+				AWSRoleARN:         "arn:aws-iso:iam::123456789012:role/bedrock",
+				AWSRegion:          "us-iso-east-1",
+				SubjectTokenSource: "inbound_jwt",
+				TokenURL:           srv.URL + "/aws-sts",
+				TokenLifetime:      "1800s",
+				AllowedOrigins:     []string{"https://bedrock-runtime.us-iso-east-1.c2s.ic.gov"},
+			},
+		},
+	}, nil)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	ctx := WithSubjectToken(context.Background(), SubjectToken{
+		PrincipalID: "p-alice",
+		Token:       testCompactJWT("alice-custom"),
+		ExpiresAt:   time.Now().UTC().Add(10 * time.Minute),
+	})
+	tok, err := rt.Token(ctx, "t1", "wif-custom")
+	if err != nil || tok != "sa-short" {
+		t.Fatalf("Token wif-custom = %q, %v", tok, err)
+	}
+	if gotSTSScope != "https://www.googleapis.com/auth/iam" || gotIAMLifetime != "1800s" {
+		t.Fatalf("got STS scope=%q IAM lifetime=%q", gotSTSScope, gotIAMLifetime)
+	}
+
+	if _, _, err := rt.AWSCredentials(ctx, "t1", "aws-iso"); err != nil || gotAWSDur != "1800" {
+		t.Fatalf("AWSCredentials aws-iso err=%v DurationSeconds=%q", err, gotAWSDur)
 	}
 }

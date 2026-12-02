@@ -1,6 +1,6 @@
 # Harness onboarding
 
-How to point a coding agent (Claude Code, Codex, Gemini CLI), or Branchyard's model gateway, at an AIPlex access point, and how to let that agent inspect AIPlex itself. Three pieces:
+How to point a coding agent (Claude Code, Codex, Gemini CLI, Antigravity), or Branchyard's model gateway, at an AIPlex access point, and how to let that agent inspect AIPlex itself. Three pieces:
 
 | Piece | What it is |
 | --- | --- |
@@ -22,12 +22,12 @@ Supported clients and the files they touch (user scope; paths are under your hom
 
 | Client | Files | What is merged |
 | --- | --- | --- |
-| `claude-code` | `~/.claude/settings.json`, `~/.claude.json` | `env.ANTHROPIC_BASE_URL`, `env.ANTHROPIC_MODEL`; the access point's MCP server under top-level `mcpServers` |
+| `claude-code` | `~/.claude/settings.json`, `~/.claude.json` (or `$CLAUDE_CONFIG_DIR/settings.json` and `$CLAUDE_CONFIG_DIR/.claude.json` when `CLAUDE_CONFIG_DIR` is set) | `env.ANTHROPIC_BASE_URL`, `env.ANTHROPIC_MODEL`; the access point's MCP server under top-level `mcpServers` |
 | `claude-code --scope project` | `./.claude/settings.local.json`, `./.mcp.json` | The same, for this project only |
 | `codex` | `~/.codex/config.toml` (or `$CODEX_HOME/config.toml`) | `model_provider`, `model`, `[model_providers.aiplex]`, `[mcp_servers.aiplex-<id>]` |
 | `gemini-cli` | `~/.gemini/settings.json` (`./.gemini/settings.json` with `--scope project`) | `mcpServers.aiplex-<id>`, `security.auth.selectedType = "gemini-api-key"`, `model.name` (the first Google GenAI model of the access point, or `--model`) |
 | `antigravity` | `~/.gemini/config/mcp_config.json` (`./.agents/mcp_config.json` with `--scope project`) | MCP only: `mcpServers.aiplex` = the stdio server `aiplex mcp serve`. The access point's own MCP endpoint is not written (see below). Model and gateway settings stay print-only |
-| `branchyard` | `./branchyard.toml` (must exist), or the file named with `--file` (created when missing) | `[secrets] aiplex`, `[models.backends.aiplex-<id>-anthropic]` and `-openai`, and one `[[models.routes]]` per model. See [Branchyard](#branchyard) |
+| `branchyard` | `./branchyard.toml` (must exist), or the file named with `--file` (created when missing) | `[secrets] aiplex` (or `auth = "token-proxy"` with `--token-helper`), `[models.backends.aiplex-<id>-{anthropic,openai,genai,google-businessaicode}]`, optional `[models.telemetry]` (`--with-telemetry aiplex`), and one `[[models.routes]]` per model. See [Branchyard](#branchyard) |
 
 ### What it does to your files
 
@@ -49,7 +49,7 @@ Configuration refers to a token and never contains one. The model-side credentia
 - The MCP entries use `Authorization: Bearer ${AIPLEX_TOKEN}` (Claude Code, Gemini CLI) or `bearer_token_env_var = "AIPLEX_TOKEN"` (Codex).
 - Codex's provider uses `env_key = "AIPLEX_TOKEN"`.
 - Claude Code settings files cannot reference an environment variable, and its model credential comes from `ANTHROPIC_AUTH_TOKEN` or `apiKeyHelper`. Without `--token-helper`, the command prints the remaining step (`export ANTHROPIC_AUTH_TOKEN="$AIPLEX_TOKEN"`) instead of writing a value.
-- `--token-helper` writes `apiKeyHelper: "aiplex --context NAME auth print-token"` for Claude Code and `[model_providers.aiplex.auth]` with `command = "aiplex"`, `args = ["--context", "NAME", "auth", "print-token"]` for Codex, where NAME is the context in effect for the `connect` command (`--context`, `AIPLEX_CONTEXT` or the current context). The client runs the helper later, where it would otherwise resolve the default context and return the wrong token. The name is shell-quoted in the single-string form. Because the helper reads a stored token, `--token-helper` is refused when the context in effect has none (credentials from `--token`, `AIPLEX_TOKEN` or `AIPLEX_URL` only): create and sign in to a context first with `aiplex config set-context NAME --url URL` and `aiplex login --context NAME`. Re-running with the same context is a no-op; a different context is a visible diff. `aiplex --context NAME auth print-token` prints that context's token (flag, `AIPLEX_TOKEN`, or the stored token, refreshed) and exits 3 if there is none. `aiplex` must be on the client's `PATH`; the shell quoting is for POSIX shells.
+- `--token-helper` writes `apiKeyHelper: "aiplex --context NAME auth print-token"` for Claude Code, `[model_providers.aiplex.auth]` with `command = "aiplex"`, `args = ["--context", "NAME", "auth", "print-token"]` for Codex, and `auth = "token-proxy"` with `token_proxy = { access_point = "<id>" }` (omitting `[secrets]`) for Branchyard. For Claude Code and Codex, NAME is the context in effect for the `connect` command (`--context`, `AIPLEX_CONTEXT` or the current context): the client runs the helper later, where it would otherwise resolve the default context and return the wrong token. The name is shell-quoted in the single-string form. Because the helper reads a stored token, `--token-helper` on Claude Code and Codex is refused when the context in effect has none (credentials from `--token`, `AIPLEX_TOKEN` or `AIPLEX_URL` only): create and sign in to a context first with `aiplex config set-context NAME --url URL` and `aiplex login --context NAME`. Re-running with the same context is a no-op; a different context is a visible diff. `aiplex --context NAME auth print-token` prints that context's token (flag, `AIPLEX_TOKEN`, or the stored token, refreshed) and exits 3 if there is none. `aiplex` must be on the client's `PATH`; the shell quoting is for POSIX shells.
 
 Gemini CLI and Antigravity have no file-based credential helper setting. For static or short-lived environment tokens, `aiplex connect` prints `export GOOGLE_GEMINI_BASE_URL=<genai base URL>` and `export GEMINI_API_KEY="$AIPLEX_TOKEN"` (Gemini CLI). For rotating OIDC / WIF tokens, run the loopback-only token proxy (`aiplex auth token-proxy <access-point> --listen 127.0.0.1:0`), which confines paths strictly to `/ap/<access-point>/` and `/otlp/v1/`, strips placeholder client API keys (`x-goog-api-key`, `x-api-key`, `api-key`), and injects a fresh `Authorization: Bearer` token from the CLI's signed-in context on each request without installing a local TLS CA. Antigravity log events (`antigravity.*`) sent to `/otlp/v1/logs` are also mapped into `source=reported` usage records.
 
@@ -59,7 +59,7 @@ The command ends with a "Still to do by hand" list of exactly the parts a file c
 
 What is displayed is redacted; what is written is not. Where a file parses (JSON, or TOML) the walk is structure-aware; otherwise it falls back to lines.
 
-- A string under a key whose name contains (case-insensitive) `token`, `secret`, `password`, `passwd`, `passphrase`, `api_key`, `apikey`, `api-key`, `authorization`, `credential`, `cookie`, `session`, `private_key`, `client_secret`, `refresh`, `bearer` or `oauth`, or has `auth` as a whole segment (`auth`, `x-auth`, `userAuth`; not `author`), is shown as `[redacted]`. Everything below such a key is redacted too, except under a bare `auth` table, where only strings with sensitive names or credential shapes are (so `command` and `args` stay readable).
+- A string under a key whose name contains (case-insensitive) `token`, `secret`, `password`, `passwd`, `passphrase`, `api_key`, `apikey`, `api-key`, `authorization`, `credential`, `cookie`, `session`, `private_key`, `client_secret`, `refresh`, `bearer` or `oauth`, or has `auth` as a whole segment (`auth`, `x-auth`, `userAuth`; not `author`), is shown as `[redacted]`. Everything below such a key is redacted too, except under a bare `auth` table or `token_proxy` table, where only strings with sensitive names or credential shapes are (so `command`, `args`, `access_point`, and `auth = "token-proxy"` stay readable).
 - A string that looks like a credential is redacted under any key: `Bearer` or `Basic` followed by a literal, `sk-`, `sk-ant-`, `ghp_`/`gho_`/`ghs_`/`ghu_`/`ghr_`, `github_pat_`, `AIza`, `xox*-`, `glpat-`, `AKIA`, `ya29.`, a JWT shape (`eyJ...`), and any 32-or-more-character string of letters, digits and `_-+/=.` that mixes letters and digits and has high entropy (not a URL or path). Such tokens inside a longer string (a URL or command line) are replaced in place. The heuristic leans toward redacting, so a long identifier may be hidden unnecessarily.
 - A value that is only an environment reference stays visible: `${AIPLEX_TOKEN}`, `$VAR`, `Bearer ${VAR}`. So do `apiKeyHelper` (a command), and values of `env_key` and `*_env_var`/`*_env` keys (names of variables). Numbers and booleans are not redacted.
 - JSON is pretty-printed identically on both sides for display, so a compact file does not appear as one line. In TOML, every secret value found by the parse is also removed wherever it occurs in the text (multi-line strings included), and `key = value` pairs, inline tables included, are redacted by name.
@@ -74,7 +74,7 @@ TOML libraries drop comments and reorder keys, so the Codex file is edited as te
 
 ### Branchyard
 
-`--client branchyard` is not a harness: Branchyard runs harnesses, and its model gateway is what talks to AIPlex. The command writes the `[models]` tables that make the access point a Branchyard backend (`control_plane = "aiplex"`), with the token named as `AIPLEX_TOKEN` and never written. It differs from the other targets in three ways: the default file is `./branchyard.toml`, which must exist (otherwise the tables are printed and nothing is created; `--file PATH` creates one); `--scope user`, `--model`, `--token-helper` and `--with-telemetry` do not apply and are refused; and the TOML is edited in place, entry by entry, rather than as AIPlex-owned blocks, so you may keep your own routes next to the AIPlex ones. A route that would mix an AIPlex backend with a plain one is refused by name. The whole integration, including what AIPlex records for a Branchyard call, is in [Branchyard](branchyard.md).
+`--client branchyard` is not a harness: Branchyard runs harnesses, and its model gateway is what talks to AIPlex. The command writes the `[models]` tables that make the access point a Branchyard backend (`control_plane = "aiplex"` across `anthropic`, `openai`, `genai` and `google-businessaicode`), with the token named as `AIPLEX_TOKEN` (or managed via `auth = "token-proxy"` with `--token-helper`) and never written. `--with-telemetry aiplex` adds `[models.telemetry]` pointing at the first AIPlex backend over `http/protobuf`. It differs from the other targets in three ways: the default file is `./branchyard.toml`, which must exist (otherwise the tables are printed and nothing is created; `--file PATH` creates one); `--scope user`, `--model`, and `--with-telemetry` values other than `aiplex` do not apply and are refused; and the TOML is edited in place, entry by entry, rather than as AIPlex-owned blocks, so you may keep your own routes next to the AIPlex ones. A route that would mix an AIPlex backend with a plain one is refused by name. The whole integration, including what AIPlex records for a Branchyard call, is in [Branchyard](branchyard.md).
 
 ### `--with-telemetry <otlp-endpoint>`
 
@@ -85,8 +85,9 @@ Also sets the client's own OpenTelemetry export, where it has one. Prompt text i
 | `claude-code` | `CLAUDE_CODE_ENABLE_TELEMETRY=1`, `OTEL_METRICS_EXPORTER=otlp`, `OTEL_LOGS_EXPORTER=otlp`, `OTEL_EXPORTER_OTLP_PROTOCOL`, `OTEL_EXPORTER_OTLP_ENDPOINT` in `env`. User scope only: Claude Code ignores these variables in project settings, so `--scope project` with this flag is refused |
 | `codex` | `[otel]` with `log_user_prompt = false` and an `otlp-http` (default, `/v1/logs` added when the endpoint has no path) or `otlp-grpc` (port 4317) exporter. Codex's `[otel]` exports log events |
 | `gemini-cli` | `telemetry.enabled`, `otlpEndpoint`, `otlpProtocol` (`grpc` or `http`), `logPrompts: false` |
+| `branchyard` | (`--with-telemetry aiplex` only) `[models.telemetry]` with `backend = "aiplex-<id>-<first_api>"` and `protocol = "http/protobuf"` |
 
-The protocol is chosen from the endpoint: port `4317` is treated as gRPC, anything else as OTLP over HTTP. Whether the endpoint accepts that is not checked.
+The protocol is chosen from `--telemetry-protocol` (`http` or `grpc`) when passed, else inferred from the endpoint: port `4317` is treated as gRPC, anything else as OTLP over HTTP. Whether an external endpoint accepts that is not checked.
 
 This is the client's own telemetry. AIPlex's telemetry (its spans and metrics, and the
 collector a Helm install runs) is described in [observability](observability.md). Pointing it
@@ -108,12 +109,101 @@ a file, the command writes nothing for the header and prints the step:
 | `claude-code` | The usual `--with-telemetry` environment, with `OTEL_EXPORTER_OTLP_ENDPOINT` set to `<AIPlex URL>/otlp`. | `export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer $AIPLEX_TOKEN"`. Claude Code's settings `env` holds literal values, so the header is not written. |
 | `codex` | `[otel]` with an `otlp-http` exporter at `<AIPlex URL>/otlp/v1/logs` and `headers = { "Authorization" = "Bearer ${AIPLEX_TOKEN}" }`. Codex posts to the endpoint exactly as given, so the logs route is named. | Nothing extra. The `${...}` form is Codex's documented placeholder for header values; the combination `Bearer ${AIPLEX_TOKEN}` has not been run against a live Codex. If it does not expand, the export is refused with `401`, and nothing leaks. |
 | `gemini-cli` | `telemetry` with `otlpEndpoint` set to `<AIPlex URL>/otlp` and `otlpProtocol` `http`. | `export GEMINI_TELEMETRY_OTLP_HEADERS="Authorization=Bearer $AIPLEX_TOKEN"`. Whether Gemini CLI appends `/v1/logs` to the endpoint has not been checked. |
+| `branchyard` | `[models.telemetry]` routing OTLP HTTP protobuf telemetry through the access point's first AIPlex backend (`aiplex-<id>-<first_api>`). | Nothing extra beyond the backend's credential (`AIPLEX_TOKEN` or `--token-helper`). |
 
 `antigravity` is print-only for model traffic and writes only its MCP server list, so
 `--with-telemetry` (including `aiplex`) is refused for it; it has no documented telemetry export
 to point at AIPlex.
 
 Prompt text stays off, as with any `--with-telemetry` target.
+
+## Gemini Enterprise AI developer tools and Antigravity
+
+AIPlex fronts [Gemini Enterprise AI developer tools](https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools-settings)
+for Antigravity App, `agy` CLI and `antigravity-acp` (JetBrains and Zed) across both
+enterprise deployment modes (see [Google native agent governance](google-agent-governance.md#gemini-enterprise-ai-developer-tools-governance)
+and [Business AI Code surfaces](model-surfaces.md#google-cloud-business-ai-code-surfaces)):
+
+### Antigravity Enterprise Gateway mode
+
+When an organization deploys AIPlex as an [Antigravity Enterprise Gateway](https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools/deploy-enterprise-gateway),
+an access point (`/ap/<id>`) serves every wire and control-plane path Antigravity
+clients call:
+
+- **Short GenAI paths:** `/ap/<id>/v1beta/models/<model>:*` (generation, streaming
+  generation, token counting) and `GET /ap/<id>/v1beta/models`.
+- **Full Gemini Platform paths:**
+  `/ap/<id>/v1beta1/projects/<project>/locations/<location>/publishers/<publisher>/models/<model>:*`
+  and `/ap/<id>/v1/projects/<project>/locations/<location>/publishers/<publisher>/models/<model>:*`.
+- **Native `businessaicode` paths:**
+  `/ap/<id>/<version>/projects/<project>/locations/<location>:*` (`v1`, `v1alpha`,
+  `v1beta`, `v1main`, etc.) plus `GET /ap/<id>/<version>:fetchLicenses`.
+- **Telemetry acknowledgment and unbuffered SSE:** `POST /ap/<id>/<version>:*`
+  (such as `:recordTelemetry` and `:sendTelemetry`, or custom `telemetry_ack_verbs`) verifies caller admission and
+  bounded JSON (default `<= 256 KiB`, configurable via `max_telemetry_body_bytes`), answering `200 {}` with zero model quota draw, while
+  streamed SSE responses emit `X-Accel-Buffering: no` (and
+  `Cache-Control: no-cache, no-transform`) and flush every frame immediately.
+
+**JetBrains and Zed `antigravity-acp` workaround (WIF and `$0` Vertex spend caps).**
+`antigravity-acp` in JetBrains and Zed does not support interactive Workforce
+Identity Federation (WIF) login, and direct `aiplatform.googleapis.com` projects
+either hit `$0` Vertex PAYG spend-cap blocks or lack synchronous per-team/per-model
+spend caps (Cloud Billing budgets only alert asynchronously). Run the loopback
+token proxy on the workstation, set `{"auth":{"type":"gateway"}}` in
+`~/.gemini/antigravity-acp/settings.json` alongside `AGY_LLM_GATEWAY_URL` and a
+placeholder `AGY_LLM_GATEWAY_API_KEY` (using the `genai` wire protocol), and apply
+the `antigravity-acp` fragment:
+
+```bash
+aiplex login --context prod
+aiplex auth token-proxy ide-ge --listen 127.0.0.1:8787
+export AGY_LLM_GATEWAY_URL="http://127.0.0.1:8787/ap/ide-ge"
+export AGY_LLM_GATEWAY_API_KEY="$AIPLEX_TOKEN"
+aiplex connect ide-ge --client antigravity-acp
+```
+
+```json
+{
+  "auth": {"type": "gateway"},
+  "gateway": {
+    "enabled": true,
+    "url": "http://127.0.0.1:8787/ap/ide-ge",
+    "wireProtocol": "genai"
+  },
+  "models": {
+    "defaultModelId": "gemini-3.8-flash-low"
+  }
+}
+```
+
+`aiplex auth token-proxy` binds strictly to loopback, confines paths to
+`/ap/ide-ge/` and `/otlp/v1/`, strips placeholder `x-goog-api-key` / `x-api-key`
+headers, and injects a refreshed `Authorization: Bearer` WIF/OIDC token on every
+request without installing a local TLS CA (supporting `--ca-file` for enterprise internal PKI on the target AIPlex URL), while AIPlex routes to
+`businessaicode.googleapis.com` (or Vertex) and QuotaPlex enforces hard `$0` or
+bounded USD caps synchronously before dispatch.
+
+### Business AI Code seat + overage mode (`businessaicode.googleapis.com`)
+
+To preserve included Gemini Enterprise seat entitlements while still enforcing
+team model allowlists and hard overage caps:
+
+1. Point the access point's models at a `google-businessaicode` surface configured
+   with `identity_ref` set to a `gcp-wif-sts` profile (`subject_token_source: "inbound_jwt"`)
+   and `billing_project` set to the overage billing project (sent as
+   `X-Goog-User-Project`).
+2. Authenticate developer workstations through `aiplex auth token-proxy` (or
+   `AGY_LLM_GATEWAY_API_KEY` holding a short-lived federated JWT). AIPlex exchanges
+   the caller's federated token via Google STS so `businessaicode.googleapis.com`
+   (or regional `businessaicode.<location>.rep.googleapis.com`) validates the
+   developer's seat license (`gcp-ge-standard-tier` / `gcp-ge-plus-tier`).
+3. Enforce multi-interval [QuotaPlex budgets](budgets.md): for example, a 7-day
+   (`168h`) rolling budget (`window: {"kind": "rolling", "hours": 168}`) per user
+   or team mirroring the Gemini Enterprise 7-day rolling seat pool, paired with a
+   separate strict daily or monthly PAYG cost budget on third-party partner models
+   (`claude-opus-5-5`, `claude-sonnet-5-5`) via `members.models`, plus per-team
+   model allowlists (`surface.models` and `llm:model:<experience>`) and omitting
+   `businessaicode.selfAssignLicense` so developers cannot self-assign seats.
 
 ## `aiplex mcp serve`
 
@@ -147,9 +237,9 @@ A test walks the CLI's command tree and fails if any `aiplex` command or flag in
 
 ## Validation status
 
-Config shapes follow the vendors' documentation for Claude Code (settings, MCP, monitoring, authentication, plugins), Codex (config file and reference), Gemini CLI (MCP, configuration, extensions), Antigravity (MCP) and the MCP specification.
+Config shapes follow the vendors' documentation for Claude Code (settings, MCP, monitoring, authentication, plugins), Codex (config file and reference), Gemini CLI (MCP, configuration, extensions), Antigravity (`antigravity` and `antigravity-acp`, Enterprise Gateway and Business AI Code settings) and the MCP specification.
 
-Tested: file merging, diffs, backup, undo, idempotence and token absence (unit and end-to-end tests against `aiplex dev` with an isolated home), and the MCP handshake, `tools/list` and tool calls over stdio.
+Tested: file merging, diffs, backup, undo, idempotence and token absence (unit and end-to-end tests against `aiplex dev` with an isolated home), the MCP handshake, `tools/list` and tool calls over stdio, and `google-businessaicode` / Antigravity Enterprise Gateway routing, WIF STS token exchange, `aiplex auth token-proxy` and OTLP log ingestion against hermetic mock upstreams under `-race`. Live Google Cloud `businessaicode.googleapis.com` subscription endpoints and live JetBrains/Zed `antigravity-acp` sessions were not called in CI.
 
 ### Observed with real clients
 
@@ -178,4 +268,4 @@ By default a Claude Code reported record has no key shared with the managed reco
 
 ### Telemetry for other collectors
 
-`--with-telemetry aiplex` points a client at the receiver without writing the token to a file. The settings for other collectors have not been checked against a client that exports, or received by an external collector. `~/.claude.json` is also written by Claude Code itself; the command warns to run it while no session is open. `CLAUDE_CONFIG_DIR` is not supported: if it is set, the Claude Code write is refused rather than guessing.
+`--with-telemetry aiplex` points a client at the receiver without writing the token to a file. The settings for other collectors have not been checked against a client that exports, or received by an external collector. `~/.claude.json` (or `$CLAUDE_CONFIG_DIR/.claude.json` when `CLAUDE_CONFIG_DIR` is set to an absolute path) is also written by Claude Code itself; the command warns to run it while no session is open.

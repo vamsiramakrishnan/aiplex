@@ -105,6 +105,10 @@ func (a *Authority) entraToken(ctx context.Context) (string, time.Duration, erro
 		return "", 0, err
 	}
 	endpoint := strings.TrimSuffix(a.endpoints.EntraLogin, "/") + "/" + a.target.EntraTenant + "/oauth2/v2.0/token"
-	form := url.Values{"client_id": {a.spec.Credential.ClientID}, "scope": {"https://graph.microsoft.com/.default"}, "client_secret": {secret}, "grant_type": {"client_credentials"}}
+	scope := "https://graph.microsoft.com/.default"
+	if a.spec.APIEndpoint != "" {
+		scope = strings.TrimSuffix(a.spec.APIEndpoint, "/") + "/.default"
+	}
+	form := url.Values{"client_id": {a.spec.Credential.ClientID}, "scope": {scope}, "client_secret": {secret}, "grant_type": {"client_credentials"}}
 	return a.postToken(ctx, endpoint, form)
 }

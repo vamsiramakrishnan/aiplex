@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/internal/api"
@@ -77,6 +78,7 @@ type quotaSchedulingDeployment struct {
 	PollInterval   time.Duration             `json:"poll_interval,omitempty"`
 }
 type configuredSchedule struct {
+	mu         sync.Mutex
 	deployment quotaSchedulingDeployment
 	scheduler  *quotaplex.AtomicScheduler
 	policy     *quotaplex.CompiledPolicy
@@ -177,6 +179,8 @@ func (a *quotaScheduledAdmission) Recheck(ctx context.Context, e *quotaplex.Engi
 		if entry.scheduler == nil {
 			return fmt.Errorf("scheduler not initialized")
 		}
+		entry.mu.Lock()
+		defer entry.mu.Unlock()
 		return entry.scheduler.Ready(ctx)
 	}
 	return nil
@@ -217,7 +221,10 @@ func (a *quotaScheduledAdmission) Admit(ctx context.Context, e *quotaplex.Engine
 	if stop, ok := ctx.Deadline(); ok && stop.Before(deadline) {
 		deadline = stop
 	}
-	if previous, getErr := entry.scheduler.Get(ctx, d.AttemptID); getErr == nil {
+	entry.mu.Lock()
+	previous, getErr := entry.scheduler.Get(ctx, d.AttemptID)
+	entry.mu.Unlock()
+	if getErr == nil {
 		if previous.Decision != nil {
 			return e.Admit(ctx, d)
 		}
@@ -225,7 +232,9 @@ func (a *quotaScheduledAdmission) Admit(ctx context.Context, e *quotaplex.Engine
 	} else if !errors.Is(getErr, quotaplex.ErrNotFound) {
 		return quotaplex.Decision{}, getErr
 	}
+	entry.mu.Lock()
 	status, err := entry.scheduler.Enqueue(ctx, quotaplex.ScheduledRequest{Demand: d, FlowID: flow, Deadline: deadline})
+	entry.mu.Unlock()
 	if err != nil {
 		return quotaplex.Decision{}, err
 	}
@@ -234,7 +243,9 @@ func (a *quotaScheduledAdmission) Admit(ctx context.Context, e *quotaplex.Engine
 		if !finished {
 			bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cancel()
+			entry.mu.Lock()
 			_, _ = entry.scheduler.Cancel(bounded, d.AttemptID)
+			entry.mu.Unlock()
 			_ = e.Abort(bounded, d.Context.TenantID, d.AttemptID)
 		}
 	}()
@@ -258,11 +269,12 @@ func (a *quotaScheduledAdmission) Admit(ctx context.Context, e *quotaplex.Engine
 		if _, err = rand.Read(nonce[:]); err != nil {
 			return quotaplex.Decision{}, err
 		}
+		entry.mu.Lock()
 		_, err = entry.scheduler.Next(ctx, hex.EncodeToString(nonce[:]))
-		if err != nil {
-			return quotaplex.Decision{}, err
+		if err == nil {
+			status, err = entry.scheduler.Get(ctx, d.AttemptID)
 		}
-		status, err = entry.scheduler.Get(ctx, d.AttemptID)
+		entry.mu.Unlock()
 		if err != nil {
 			return quotaplex.Decision{}, err
 		}

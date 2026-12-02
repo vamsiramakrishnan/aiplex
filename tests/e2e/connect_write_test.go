@@ -266,14 +266,14 @@ func TestConnectWriteBranchyard(t *testing.T) {
 	if cfg.Secrets["aiplex"] != "AIPLEX_TOKEN" {
 		t.Errorf("secrets: %v", cfg.Secrets)
 	}
-	// The AIPlex backends are exactly the two expected, with exactly these keys.
+	// The AIPlex backends are the expected anthropic, openai and genai wires, with these exact keys.
 	aiplexBackends := map[string]bool{}
 	for name, b := range cfg.Models.Backends {
 		if b["control_plane"] == "aiplex" {
 			aiplexBackends[name] = true
 		}
 	}
-	wantBackends := map[string]string{"aiplex-local-anthropic": "anthropic", "aiplex-local-openai": "openai"}
+	wantBackends := map[string]string{"aiplex-local-anthropic": "anthropic", "aiplex-local-openai": "openai", "aiplex-local-genai": "genai"}
 	if len(aiplexBackends) != len(wantBackends) {
 		t.Errorf("AIPlex backends: %v", aiplexBackends)
 	}
@@ -295,7 +295,7 @@ func TestConnectWriteBranchyard(t *testing.T) {
 			}
 		}
 	}
-	wantPairs := map[string]string{"mock-claude": "aiplex-local-anthropic", "mock-gpt": "aiplex-local-openai", "mock-responses": "aiplex-local-openai"}
+	wantPairs := map[string]string{"mock-claude": "aiplex-local-anthropic", "mock-gpt": "aiplex-local-openai", "mock-responses": "aiplex-local-openai", "mock-gemini": "aiplex-local-genai"}
 	if len(gotPairs) != len(wantPairs) {
 		t.Errorf("AIPlex routes: %v", gotPairs)
 	}

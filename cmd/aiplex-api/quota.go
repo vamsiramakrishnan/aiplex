@@ -21,6 +21,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/internal/api"
 	"github.com/vamsiramakrishnan/aiplex/internal/config"
 	"github.com/vamsiramakrishnan/aiplex/internal/registry"
+	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modules"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/telemetry"
@@ -94,11 +95,11 @@ func quotaDigest(value any) string {
 func quotaCoordinate(tenant, id string) string { return quotaDigest([]string{tenant, id}) }
 
 func providerLimitRequiresBillingAccount(provider string) bool {
-	return provider == "google"
+	return provider == "google" || provider == modelapi.ProviderBusinessAICode
 }
 
 func providerLimitRequiresRegion(provider string) bool {
-	return provider == "google" || provider == "bedrock"
+	return provider == "google" || provider == "bedrock" || provider == modelapi.ProviderBusinessAICode
 }
 
 func newDeclaredProviderLimits(entries []providerLimitEvidence, now time.Time) (*declaredProviderLimits, error) {

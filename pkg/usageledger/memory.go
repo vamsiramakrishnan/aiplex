@@ -18,6 +18,7 @@ type MemoryStore struct {
 	ids       map[string]map[string]bool
 	retention time.Duration
 	maxPer    int
+	maxTokens int64
 	now       func() time.Time
 }
 
@@ -41,6 +42,15 @@ func WithMaxRecordsPerTenant(n int) MemoryOption {
 	}
 }
 
+// WithMaxTokens overrides MaxRecordTokens for records appended to this store.
+func WithMaxTokens(maxTokens int64) MemoryOption {
+	return func(s *MemoryStore) {
+		if maxTokens > 0 {
+			s.maxTokens = maxTokens
+		}
+	}
+}
+
 // WithClock replaces the retention clock (tests).
 func WithClock(now func() time.Time) MemoryOption {
 	return func(s *MemoryStore) {
@@ -59,7 +69,7 @@ func NewMemoryStore(opts ...MemoryOption) *MemoryStore {
 }
 
 func (s *MemoryStore) Append(ctx context.Context, r Record) error {
-	if err := r.Validate(); err != nil {
+	if err := r.ValidateWith(ValidationOptions{MaxTokens: s.maxTokens}); err != nil {
 		return err
 	}
 	s.mu.Lock()

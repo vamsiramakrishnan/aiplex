@@ -23,7 +23,11 @@ const (
 )
 
 const (
-	maxDrawsPerDemand   = 64
+	// MaxDrawsPerDemand bounds the budget draws on one Demand so up to 32
+	// simultaneous 8-window budgets admit atomically alongside policy buckets
+	// within MaxTransactionRecords (and Cloud Firestore's 500-write limit).
+	MaxDrawsPerDemand   = 256
+	maxDrawsPerDemand   = MaxDrawsPerDemand
 	maxDrawThresholds   = 8
 	maxCrossedThreshold = 8
 )
@@ -107,7 +111,14 @@ func ValidateDraw(d BudgetDraw) error {
 		return fmt.Errorf("budget draw needs a bounded id and a nonnegative limit")
 	}
 	switch d.Partition {
-	case "", "shared", "per_principal", "per_actor":
+	case "", "shared":
+		if d.ScopeKey != "" {
+			return fmt.Errorf("shared budget draw cannot set scope_key")
+		}
+	case "per_principal", "per_actor":
+		if d.ScopeKey == "" {
+			return fmt.Errorf("partitioned budget draw requires scope_key")
+		}
 	default:
 		return fmt.Errorf("budget draw partition must be shared, per_principal or per_actor")
 	}
@@ -131,10 +142,15 @@ func ValidateDraw(d BudgetDraw) error {
 	if len(d.Thresholds) > maxDrawThresholds {
 		return fmt.Errorf("at most %d thresholds", maxDrawThresholds)
 	}
+	seenThresholds := map[int]bool{}
 	for _, t := range d.Thresholds {
 		if t < 1 || t > 100 {
 			return fmt.Errorf("thresholds are percentages from 1 to 100")
 		}
+		if seenThresholds[t] {
+			return fmt.Errorf("duplicate threshold %d", t)
+		}
+		seenThresholds[t] = true
 	}
 	return d.Period.Validate()
 }
@@ -221,6 +237,7 @@ func crossThresholds(state budgetRecord, limit BudgetLimit, now time.Time) []Thr
 		rhs := new(big.Int).Mul(big.NewInt(limit.Limit), big.NewInt(int64(t)))
 		if lhs.Cmp(rhs) >= 0 {
 			out = append(out, ThresholdCross{Percent: t, At: now.UTC(), Consumed: state.Consumed})
+			have[t] = true
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Percent < out[j].Percent })
@@ -396,13 +413,11 @@ func (e *Engine) DrawBalance(ctx context.Context, tenant string, d BudgetDraw, a
 			return DrawBalance{}, err
 		}
 	}
-	out := DrawBalance{Key: key, Window: window, Limit: d.Limit, Held: record.Held, Consumed: record.Consumed, UnknownCost: record.UnknownCost, Crossed: record.Crossed}
-	available := new(big.Int).SetInt64(d.Limit)
-	available.Sub(available, big.NewInt(record.Held))
-	available.Sub(available, big.NewInt(record.Consumed))
-	if available.IsInt64() {
-		out.Available = available.Int64()
+	available, err := budgetAvailable(record, d.Limit)
+	if err != nil {
+		return DrawBalance{}, err
 	}
+	out := DrawBalance{Key: key, Window: window, Limit: d.Limit, Held: record.Held, Consumed: record.Consumed, Available: available, UnknownCost: record.UnknownCost, Crossed: record.Crossed}
 	return out, nil
 }
 

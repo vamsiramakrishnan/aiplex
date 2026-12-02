@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/spf13/cobra"
+
+	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 )
 
 func runLLMX(t *testing.T, server *httptest.Server, format string, args ...string) (string, error) {
@@ -266,6 +268,119 @@ func TestConnectListsUtilityMediaAndSessionEndpoints(t *testing.T) {
 	for _, want := range []string{"https://x/ap/ide/v1/embeddings", "Image generation [openai-images, http]", "Speech synthesis", "ConverseStream [bedrock-converse, http-stream]", "wss://x/ap/ide/v1/realtime (requires ?model=…)"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in\n%s", want, out)
+		}
+	}
+}
+
+func TestLLMSurfacesBusinessAICodeSpecAndRendering(t *testing.T) {
+	const bacYAML = `
+surface:
+  id: agy-enterprise
+  protocol: google-businessaicode
+  origin: https://businessaicode.googleapis.com
+  api_version: v1beta
+  project: acme-ge-prod
+  location: global
+  models:
+    - gemini-2.5-pro
+    - claude-sonnet-4-5
+  operations:
+    - businessaicode.generateContent
+    - businessaicode.streamGenerateContent
+  business_ai_code:
+    user_tier: gcp-ge-plus-tier
+    allowed_user_tiers:
+      - gcp-ge-standard-tier
+      - gcp-ge-plus-tier
+identity_ref: gcp-aidev-sa
+`
+	catalog := func(provider string) ([]modelapi.Operation, error) {
+		if provider != "" {
+			t.Fatalf("businessaicode surface must query the Google Cloud catalog, got provider=%q", provider)
+		}
+		return modelapi.Operations(), nil
+	}
+	spec, err := llmxReadSpec(strings.NewReader(bacYAML), catalog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(spec.Surface.Operations) != 2 ||
+		spec.Surface.Operations[0].ID != modelapi.BusinessAICodeGenerateOperation ||
+		spec.Surface.Operations[1].ID != modelapi.BusinessAICodeStreamGenerateOperation ||
+		spec.Surface.Operations[1].Transport != modelapi.SSE {
+		t.Fatalf("expanded operations: %+v", spec.Surface.Operations)
+	}
+	if spec.Surface.BusinessAICode == nil || spec.Surface.BusinessAICode.UserTier != "gcp-ge-plus-tier" || len(spec.Surface.BusinessAICode.AllowedUserTiers) != 2 {
+		t.Fatalf("business_ai_code block: %+v", spec.Surface.BusinessAICode)
+	}
+
+	// Verify JSON input with operation IDs expands identically.
+	const bacJSON = `{"surface":{"id":"agy-enterprise","protocol":"google-businessaicode","origin":"https://businessaicode.googleapis.com","api_version":"v1beta","project":"acme-ge-prod","location":"global","models":["gemini-2.5-pro"],"operations":["businessaicode.generateContent","businessaicode.streamGenerateContent"],"business_ai_code":{"allowed_user_tiers":["gcp-ge-standard-tier"]}},"identity_ref":"gcp-aidev-sa"}`
+	specFromJSON, err := llmxReadSpec(strings.NewReader(bacJSON), catalog)
+	if err != nil || len(specFromJSON.Surface.Operations) != 2 || specFromJSON.Surface.BusinessAICode == nil {
+		t.Fatalf("json spec: %+v %v", specFromJSON, err)
+	}
+
+	var stored json.RawMessage
+	opsRaw, _ := json.Marshal(modelapi.Operations())
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == "GET" && r.URL.Path == "/api/v1/llm/operations":
+			w.Write(opsRaw)
+		case r.Method == "GET" && r.URL.Path == "/api/v1/llm/surfaces/agy-enterprise":
+			if stored == nil {
+				w.WriteHeader(404)
+				w.Write([]byte(`{"error":{"code":"NOT_FOUND","message":"resource not found"}}`))
+				return
+			}
+			w.Write([]byte(`{"tenant_id":"t","kind":"model-surface","id":"agy-enterprise","revision":1,"spec":` + string(stored) + `}`))
+		case r.Method == "GET" && r.URL.Path == "/api/v1/llm/surfaces/":
+			w.Write([]byte(`[{"tenant_id":"t","kind":"model-surface","id":"agy-enterprise","revision":1,"spec":` + string(stored) + `}]`))
+		case r.Method == "PUT" && r.URL.Path == "/api/v1/llm/surfaces/agy-enterprise":
+			stored, _ = io.ReadAll(r.Body)
+			w.Write([]byte(`{"tenant_id":"t","kind":"model-surface","id":"agy-enterprise","revision":1,"spec":` + string(stored) + `}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	file := filepath.Join(t.TempDir(), "bac.yaml")
+	if err := os.WriteFile(file, []byte(bacYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runLLMX(t, server, "table", "llm", "surfaces", "apply", "-f", file); err != nil || !strings.Contains(out, "revision 1") {
+		t.Fatal(out, err)
+	}
+
+	listOut, err := runLLMX(t, server, "table", "llm", "surfaces", "list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(listOut, "google-businessaicode") || !strings.Contains(listOut, "identity-ref:gcp-aidev-sa") {
+		t.Fatalf("list table missing google-businessaicode:\n%s", listOut)
+	}
+	for _, line := range strings.Split(listOut, "\n") {
+		if strings.Contains(line, "agy-enterprise") {
+			fields := strings.Fields(line)
+			if len(fields) < 3 || fields[1] != "google-businessaicode" || fields[2] != "google-businessaicode" {
+				t.Fatalf("row fields = %v in:\n%s", fields, listOut)
+			}
+		}
+	}
+
+	descOut, err := runLLMX(t, server, "table", "llm", "surfaces", "get", "agy-enterprise")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"Provider:    google-businessaicode (protocol google-businessaicode)",
+		"Operations:  businessaicode.generateContent, businessaicode.streamGenerateContent",
+		"User tier:   gcp-ge-plus-tier",
+		"Allowed tiers: gcp-ge-standard-tier, gcp-ge-plus-tier",
+	} {
+		if !strings.Contains(descOut, want) {
+			t.Errorf("describe output missing %q:\n%s", want, descOut)
 		}
 	}
 }

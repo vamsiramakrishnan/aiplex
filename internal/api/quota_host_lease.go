@@ -8,6 +8,7 @@ import (
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/enforcement"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
+	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 )
 
@@ -270,6 +271,19 @@ func (l *quotaHostLease) quotaUnmeteredCacheWrites(native map[string]int64) erro
 	return nil
 }
 
+func (l *quotaHostLease) observedModelVersion() string {
+	if l.modelVersion != "" {
+		return l.modelVersion
+	}
+	if l.binding.Provider == modelapi.ProviderBusinessAICode {
+		if l.binding.ModelVersion != "" {
+			return l.binding.ModelVersion
+		}
+		return l.binding.Model
+	}
+	return ""
+}
+
 func (l *quotaHostLease) terminalLocked(ctx context.Context, native map[string]int64) error {
 	if l.claim == nil {
 		return quotaplex.ErrDispatchNotClaimed
@@ -303,7 +317,8 @@ func (l *quotaHostLease) terminalLocked(ctx context.Context, native map[string]i
 		producer = "native-agent"
 	}
 	eventID, _ := quotaDigest([]string{l.demand.Context.TenantID, l.demand.AttemptID, producer, "terminal"})
-	evidence := quotaplex.TerminalEvidence{Version: quotaplex.Version, ProducerID: producer, ConfigurationDigest: l.demand.Target.ConfigurationDigest, Settlement: quotaplex.Settlement{TenantID: l.demand.Context.TenantID, AttemptID: l.demand.AttemptID, EventID: eventID, Claim: *l.claim, Usage: usage, ProviderResourceID: l.resource, Unpriced: l.unpriced}, ObservedModelVersion: l.modelVersion, RequireModelVersion: quotaStrictProfile(l.binding.Profile)}
+	observedVer := l.observedModelVersion()
+	evidence := quotaplex.TerminalEvidence{Version: quotaplex.Version, ProducerID: producer, ConfigurationDigest: l.demand.Target.ConfigurationDigest, Settlement: quotaplex.Settlement{TenantID: l.demand.Context.TenantID, AttemptID: l.demand.AttemptID, EventID: eventID, Claim: *l.claim, Usage: usage, ProviderResourceID: l.resource, Unpriced: l.unpriced}, ObservedModelVersion: observedVer, RequireModelVersion: quotaStrictProfile(l.binding.Profile)}
 	if l.evidence != nil {
 		oldDigest, _ := quotaDigest(l.evidence)
 		newDigest, _ := quotaDigest(evidence)
@@ -320,9 +335,10 @@ func (l *quotaHostLease) flushTerminalLocked(ctx context.Context) error {
 	if l.evidence == nil {
 		return quotaplex.ErrTerminalEvidenceRequired
 	}
-	mismatch := (quotaStrictProfile(l.binding.Profile) && l.modelVersion == "") || (l.modelVersion != "" && l.binding.ModelVersion != "" && l.modelVersion != l.binding.ModelVersion)
+	observedVer := l.observedModelVersion()
+	mismatch := (quotaStrictProfile(l.binding.Profile) && observedVer == "") || (observedVer != "" && l.binding.ModelVersion != "" && observedVer != l.binding.ModelVersion)
 	if mismatch || l.exposureViolation {
-		observed := l.modelVersion
+		observed := observedVer
 		if observed == "" {
 			observed = "<missing>"
 		}
@@ -344,7 +360,7 @@ func (l *quotaHostLease) flushTerminalLocked(ctx context.Context) error {
 		if processErr == nil && processed.Status == quotaplex.UsageSettled && !l.completed {
 			// The durable outbox is authoritative. These idempotent calls complete
 			// the in-process pipeline too; failures cannot undo its settled ledger.
-			if _, err = l.bound.SettleTerminalWithModelVersion(ctx, l.evidence.Settlement.EventID, l.evidence.Settlement.Usage, l.resource, l.modelVersion); err == nil {
+			if _, err = l.bound.SettleTerminalWithModelVersion(ctx, l.evidence.Settlement.EventID, l.evidence.Settlement.Usage, l.resource, observedVer); err == nil {
 				if err = l.ticket.Complete(ctx, enforcement.Outcome{Successful: true, Usage: l.evidence.Settlement.Usage}); err == nil {
 					l.completed = true
 				}

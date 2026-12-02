@@ -35,24 +35,132 @@ const (
 	ResourceClient    = "aiplex.client.id"
 )
 
+// Default forwarder bounds when ForwarderConfig fields are unset.
+const (
+	DefaultForwardQueueSize  = 256
+	DefaultForwardWorkers    = 2
+	DefaultForwardTimeout    = 5 * time.Second
+	DefaultForwardDrainBytes = 1 << 16
+)
+
+// ForwarderConfig configures an OTLP http/protobuf Forwarder directly from
+// structured config without requiring environment variables.
+type ForwarderConfig struct {
+	Enabled       bool               `json:"enabled,omitempty"`
+	BaseEndpoint  string             `json:"base_endpoint,omitempty"`
+	Endpoints     map[Signal]string  `json:"endpoints,omitempty"`
+	Headers       map[string]string  `json:"headers,omitempty"`
+	QueueSize     int                `json:"queue_size,omitempty"`
+	Workers       int                `json:"workers,omitempty"`
+	SendTimeout   time.Duration      `json:"send_timeout,omitempty"`
+	MaxDrainBytes int64              `json:"max_drain_bytes,omitempty"`
+	Client        *http.Client       `json:"-"`
+	OnResult      func(Signal, bool) `json:"-"`
+}
+
 // Forwarder sends telemetry AIPlex does not record to the operator's OTLP
 // collector (OTEL_EXPORTER_OTLP_ENDPOINT and friends) over http/protobuf. It
 // sends the operator's configured headers only: the sender's Authorization
 // header is never forwarded. Forwarding is best effort: a full queue or a
 // failing collector drops the data and never fails the sender's export.
 type Forwarder struct {
-	endpoints map[Signal]string
-	headers   map[string]string
-	client    *http.Client
-	queue     chan forwardJob
-	onResult  func(Signal, bool)
-	wg        sync.WaitGroup
-	once      sync.Once
+	endpoints     map[Signal]string
+	headers       map[string]string
+	client        *http.Client
+	queue         chan forwardJob
+	onResult      func(Signal, bool)
+	sendTimeout   time.Duration
+	maxDrainBytes int64
+	wg            sync.WaitGroup
+	once          sync.Once
 }
 
 type forwardJob struct {
 	signal Signal
 	body   []byte
+}
+
+func validateForwardEndpoint(raw string) (*url.URL, error) {
+	if raw == "" || strings.ContainsAny(raw, " \t\r\n\\?#") {
+		return nil, fmt.Errorf("invalid OTLP endpoint")
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.Opaque != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return nil, fmt.Errorf("invalid OTLP endpoint")
+	}
+	return u, nil
+}
+
+// NewForwarderFromConfig constructs an OTLP http/protobuf Forwarder from cfg.
+// It returns (nil, nil) when cfg.Enabled is false.
+func NewForwarderFromConfig(cfg ForwarderConfig) (*Forwarder, error) {
+	if !cfg.Enabled {
+		return nil, nil
+	}
+	queueSize := cfg.QueueSize
+	if queueSize <= 0 {
+		queueSize = DefaultForwardQueueSize
+	}
+	workers := cfg.Workers
+	if workers <= 0 {
+		workers = DefaultForwardWorkers
+	}
+	sendTimeout := cfg.SendTimeout
+	if sendTimeout <= 0 {
+		sendTimeout = DefaultForwardTimeout
+	}
+	maxDrainBytes := cfg.MaxDrainBytes
+	if maxDrainBytes <= 0 {
+		maxDrainBytes = DefaultForwardDrainBytes
+	}
+	var client http.Client
+	if cfg.Client != nil {
+		client = *cfg.Client
+	} else {
+		client = http.Client{Timeout: sendTimeout}
+	}
+	client.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	f := &Forwarder{
+		endpoints:     map[Signal]string{},
+		headers:       map[string]string{},
+		client:        &client,
+		queue:         make(chan forwardJob, queueSize),
+		onResult:      cfg.OnResult,
+		sendTimeout:   sendTimeout,
+		maxDrainBytes: maxDrainBytes,
+	}
+	base := strings.TrimRight(strings.TrimSpace(cfg.BaseEndpoint), "/")
+	if base != "" {
+		if _, err := validateForwardEndpoint(base); err != nil {
+			return nil, fmt.Errorf("%s: OTEL_EXPORTER_OTLP_ENDPOINT must be a clean http(s) URL without userinfo, query, or fragment", EnvForward)
+		}
+	}
+	for _, s := range []Signal{SignalLogs, SignalMetrics, SignalTraces} {
+		endpoint := strings.TrimSpace(cfg.Endpoints[s])
+		if endpoint == "" {
+			if base == "" {
+				return nil, fmt.Errorf("%s=true needs OTEL_EXPORTER_OTLP_ENDPOINT (or a per-signal endpoint)", EnvForward)
+			}
+			endpoint = base + "/v1/" + string(s)
+		}
+		if _, err := validateForwardEndpoint(endpoint); err != nil {
+			return nil, fmt.Errorf("%s: the OTLP endpoint for %s must be a clean http(s) URL without userinfo, query, or fragment", EnvForward, s)
+		}
+		f.endpoints[s] = endpoint
+	}
+	for k, v := range cfg.Headers {
+		key := strings.TrimSpace(k)
+		if key != "" {
+			f.headers[key] = v
+		}
+	}
+	for i := 0; i < workers; i++ {
+		f.wg.Add(1)
+		go f.run()
+	}
+	return f, nil
 }
 
 // NewForwarder reads AIPLEX_OTLP_FORWARD and the standard OTEL_EXPORTER_OTLP_*
@@ -74,29 +182,17 @@ func NewForwarder(getenv func(string) string, client *http.Client, onResult func
 	if !on {
 		return nil, nil
 	}
-	f := &Forwarder{endpoints: map[Signal]string{}, headers: map[string]string{}, client: client, queue: make(chan forwardJob, 256), onResult: onResult}
-	if f.client == nil {
-		f.client = &http.Client{Timeout: 5 * time.Second}
-	}
+	endpoints := map[Signal]string{}
 	for _, s := range []Signal{SignalLogs, SignalMetrics, SignalTraces} {
 		protocol := firstNonEmpty(getenv("OTEL_EXPORTER_OTLP_"+strings.ToUpper(string(s))+"_PROTOCOL"), getenv("OTEL_EXPORTER_OTLP_PROTOCOL"))
 		if protocol != "" && protocol != "http/protobuf" {
 			return nil, fmt.Errorf("%s=true needs the http/protobuf protocol; %s is not supported for forwarding", EnvForward, protocol)
 		}
-		endpoint := strings.TrimSpace(getenv("OTEL_EXPORTER_OTLP_" + strings.ToUpper(string(s)) + "_ENDPOINT"))
-		if endpoint == "" {
-			base := strings.TrimRight(strings.TrimSpace(getenv("OTEL_EXPORTER_OTLP_ENDPOINT")), "/")
-			if base == "" {
-				return nil, fmt.Errorf("%s=true needs OTEL_EXPORTER_OTLP_ENDPOINT (or a per-signal endpoint)", EnvForward)
-			}
-			endpoint = base + "/v1/" + string(s)
+		if ep := strings.TrimSpace(getenv("OTEL_EXPORTER_OTLP_" + strings.ToUpper(string(s)) + "_ENDPOINT")); ep != "" {
+			endpoints[s] = ep
 		}
-		u, err := url.Parse(endpoint)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			return nil, fmt.Errorf("%s: the OTLP endpoint for %s must be an http(s) URL", EnvForward, s)
-		}
-		f.endpoints[s] = endpoint
 	}
+	headers := map[string]string{}
 	for _, pair := range strings.Split(firstNonEmpty(getenv("OTEL_EXPORTER_OTLP_HEADERS")), ",") {
 		k, v, ok := strings.Cut(strings.TrimSpace(pair), "=")
 		if !ok || strings.TrimSpace(k) == "" {
@@ -105,13 +201,16 @@ func NewForwarder(getenv func(string) string, client *http.Client, onResult func
 		if value, err := url.PathUnescape(strings.TrimSpace(v)); err == nil {
 			v = value
 		}
-		f.headers[strings.TrimSpace(k)] = v
+		headers[strings.TrimSpace(k)] = v
 	}
-	for i := 0; i < 2; i++ {
-		f.wg.Add(1)
-		go f.run()
-	}
-	return f, nil
+	return NewForwarderFromConfig(ForwarderConfig{
+		Enabled:      true,
+		BaseEndpoint: getenv("OTEL_EXPORTER_OTLP_ENDPOINT"),
+		Endpoints:    endpoints,
+		Headers:      headers,
+		Client:       client,
+		OnResult:     onResult,
+	})
 }
 
 func firstNonEmpty(values ...string) string {
@@ -172,7 +271,15 @@ func (f *Forwarder) run() {
 }
 
 func (f *Forwarder) send(job forwardJob) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	timeout := f.sendTimeout
+	if timeout <= 0 {
+		timeout = DefaultForwardTimeout
+	}
+	drain := f.maxDrainBytes
+	if drain <= 0 {
+		drain = DefaultForwardDrainBytes
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, f.endpoints[job.signal], bytes.NewReader(job.body))
 	if err != nil {
@@ -187,7 +294,7 @@ func (f *Forwarder) send(job forwardJob) bool {
 		return false
 	}
 	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, drain))
 	return resp.StatusCode >= 200 && resp.StatusCode < 300
 }
 

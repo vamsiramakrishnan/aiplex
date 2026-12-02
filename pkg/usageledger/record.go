@@ -53,6 +53,9 @@ const (
 	MaxTextLength = 512
 	// MaxScale bounds fixed-point money precision, matching QuotaPlex meters.
 	MaxScale = 18
+	// MaxRecordTokens bounds any single-record token counter so malformed or
+	// hostile reported telemetry cannot overflow 64-bit group sums in Summarize.
+	MaxRecordTokens int64 = 1_000_000_000
 )
 
 var (
@@ -121,6 +124,46 @@ func (u *Usage) Known() bool {
 		}
 	}
 	return u.UnitUsage.known()
+}
+
+// ValidationOptions configures optional overrides for Record and Usage validation.
+type ValidationOptions struct {
+	// MaxTokens bounds any single-record token counter. Zero or negative uses MaxRecordTokens.
+	MaxTokens int64 `json:"max_tokens,omitempty"`
+}
+
+func (o ValidationOptions) effectiveMaxTokens() int64 {
+	if o.MaxTokens > 0 {
+		return o.MaxTokens
+	}
+	return MaxRecordTokens
+}
+
+// Validate checks token and unit counter bounds and included-cache invariants.
+func (u *Usage) Validate() error {
+	return u.ValidateWith(ValidationOptions{})
+}
+
+// ValidateWith checks token and unit counter bounds using opts.
+func (u *Usage) ValidateWith(opts ValidationOptions) error {
+	if u == nil {
+		return nil
+	}
+	maxTokens := opts.effectiveMaxTokens()
+	for _, name := range TokenCounters {
+		if v := u.Counter(name); v != nil {
+			if *v < 0 {
+				return invalid("usage counter %s is negative", name)
+			}
+			if *v > maxTokens {
+				return invalid("usage counter %s exceeds max record tokens (%d)", name, maxTokens)
+			}
+		}
+	}
+	if u.InputTokens != nil && u.CacheReadTokens != nil && *u.CacheReadTokens > *u.InputTokens {
+		return invalid("cached tokens exceed included input tokens")
+	}
+	return u.UnitUsage.validateWith(maxTokens)
 }
 
 // Cost is a fixed-point monetary amount: Amount minor units at Scale decimal
@@ -372,6 +415,11 @@ func invalid(format string, args ...any) error {
 
 // Validate checks the record before it is stored.
 func (r Record) Validate() error {
+	return r.ValidateWith(ValidationOptions{})
+}
+
+// ValidateWith checks the record using optional configurable bounds.
+func (r Record) ValidateWith(opts ValidationOptions) error {
 	for name, value := range map[string]string{"id": r.ID, "tenant_id": r.TenantID} {
 		if !validText(value, true) {
 			return invalid("%s required", name)
@@ -421,15 +469,8 @@ func (r Record) Validate() error {
 	if r.LatencyMS < 0 || r.Requests < 0 || r.HTTPStatus < 0 || r.HTTPStatus > 999 {
 		return invalid("latency, requests and http_status must be nonnegative")
 	}
-	if r.Usage != nil {
-		for _, name := range TokenCounters {
-			if v := r.Usage.Counter(name); v != nil && *v < 0 {
-				return invalid("usage counter %s is negative", name)
-			}
-		}
-		if err := r.Usage.UnitUsage.validate(); err != nil {
-			return err
-		}
+	if err := r.Usage.ValidateWith(opts); err != nil {
+		return err
 	}
 	if err := r.validateTelemetryFields(); err != nil {
 		return err
@@ -440,7 +481,7 @@ func (r Record) Validate() error {
 	if err := validateServerTools(r.ServerTools); err != nil {
 		return err
 	}
-	if err := r.validateRouting(); err != nil {
+	if err := r.validateRoutingWith(opts); err != nil {
 		return err
 	}
 	return r.Cost.Validate()

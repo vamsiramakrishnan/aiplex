@@ -47,17 +47,18 @@ Examples:
   aiplex connect ide -o json
 
 Flags:
-      --client string           Client profile ID, gemini-cli, branchyard, or generic (default "generic")
-      --dry-run                 With --write or --undo: show the diff and write nothing
-      --file string             With --write and --client branchyard: the branchyard.toml to edit, created when missing (default: ./branchyard.toml, which must exist)
-  -h, --help                    help for connect
-      --model string            With --write: model to select, instead of the first one the access point offers on the client's API
-      --scope string            With --write: user (home directory files) or project (this directory's files; claude-code and gemini-cli) (default "user")
-      --token-helper            With --write: let the client fetch its token from "aiplex --context NAME auth print-token" for the context in effect (needs a stored token; claude-code, codex)
-      --undo                    Restore the most recent backup made by --write (for --client, or the latest of any)
-      --with-telemetry string   With --write: also point the client's own OpenTelemetry export at this OTLP endpoint, or 'aiplex' for this deployment's own receiver, which records the client's usage events as reported records (prompts stay redacted; the token is never written)
-      --write                   Merge the configuration into the client's own config file (shows a diff, backs up first)
-  -y, --yes                     Do not ask for confirmation (required without a terminal)
+      --client string               Client profile ID, gemini-cli, branchyard, or generic (default "generic")
+      --dry-run                     With --write or --undo: show the diff and write nothing
+      --file string                 With --write and --client branchyard: the branchyard.toml to edit, created when missing (default: ./branchyard.toml, which must exist)
+  -h, --help                        help for connect
+      --model string                With --write: model to select, instead of the first one the access point offers on the client's API
+      --scope string                With --write: user (home directory files) or project (this directory's files; claude-code and gemini-cli) (default "user")
+      --telemetry-protocol string   With --write and --with-telemetry: override OTLP protocol inference ('http' or 'grpc')
+      --token-helper                With --write: let the client fetch its token dynamically via credential helper / token-proxy (claude-code, codex, branchyard)
+      --undo                        Restore the most recent backup made by --write (for --client, or the latest of any)
+      --with-telemetry string       With --write: also point the client's own OpenTelemetry export at this OTLP endpoint, or 'aiplex' for this deployment's own receiver, which records the client's usage events as reported records (prompts stay redacted; the token is never written)
+      --write                       Merge the configuration into the client's own config file (shows a diff, backs up first)
+  -y, --yes                         Do not ask for confirmation (required without a terminal)
 
 Global Flags:
       --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)

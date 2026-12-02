@@ -1,5 +1,7 @@
 package api
 
+import "github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
+
 const (
 	quotaProfileOpenAI      = "openai-text"
 	quotaProfileAnthropic   = "anthropic-text"
@@ -93,7 +95,7 @@ func quotaProfileOutputCounters(profile string) []string {
 // cache write (fail closed).
 func quotaProfileCacheWriteOptions(profile string) [][]string {
 	switch profile {
-	case quotaProfileAnthropic, quotaProfileAnthropicAgentic, quotaProfileBedrockConverse, quotaProfileBedrockConverseAgentic:
+	case quotaProfileAnthropic, quotaProfileAnthropicAgentic, quotaProfileBedrockConverse, quotaProfileBedrockConverseAgentic, quotaProfileGemini, quotaProfileGeminiAgentic:
 		return [][]string{{"cache_write_tokens"}, {"cache_write_5m_tokens", "cache_write_1h_tokens"}}
 	case quotaProfileOpenAI, quotaProfileOpenAIAgentic:
 		return [][]string{{"cache_write_tokens"}, {"cache_write_30m_tokens", "cache_write_12h_tokens"}}
@@ -168,6 +170,9 @@ func quotaProfileOperation(binding QuotaBinding) bool {
 		if binding.Provider == "gemini-developer" {
 			// Gemini Developer API: same GenerateContentResponse usage.
 			return binding.OperationID == "gemini.models.generateContent" || binding.OperationID == "gemini.models.streamGenerateContent"
+		}
+		if binding.Provider == modelapi.ProviderBusinessAICode {
+			return binding.OperationID == modelapi.BusinessAICodeGenerateOperation || binding.OperationID == modelapi.BusinessAICodeStreamGenerateOperation
 		}
 		return binding.Provider == "google" && (binding.OperationID == "models.generateContent" || binding.OperationID == "models.streamGenerateContent" || binding.OperationID == "endpoints.generateContent" || binding.OperationID == "endpoints.streamGenerateContent")
 	case quotaProfileOpenAI, quotaProfileOpenAIAgentic:

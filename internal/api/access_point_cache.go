@@ -39,7 +39,7 @@ type routeCache struct {
 // cacheableWires are the client wires whose non-streamed answers may be
 // kept: generation and embeddings in JSON. Responses API requests are
 // listed but its operation is stateful (stored responses), so they bypass.
-var cacheableWires = map[string]bool{WireOpenAIChat: true, WireOpenAIResponses: true, WireAnthropic: true, WireGenAI: true, WireBedrockConverse: true, WireOpenAIEmbeddings: true}
+var cacheableWires = map[string]bool{WireOpenAIChat: true, WireOpenAIResponses: true, WireAnthropic: true, WireGenAI: true, WireBusinessAICode: true, WireBedrockConverse: true, WireOpenAIEmbeddings: true}
 
 // cacheBypass returns why a request is not served from or kept in the
 // cache, or "" when it is eligible. The rule is conservative: only
@@ -54,7 +54,7 @@ func (x *routeExchange) cacheBypass(op modelapi.Operation, metadata modelapi.Met
 		}
 	}
 	switch {
-	case !cacheableWires[x.in.protocol] || (x.in.protocol == WireGenAI && x.in.method != "generateContent"):
+	case !cacheableWires[x.in.protocol] || ((x.in.protocol == WireGenAI || x.in.protocol == WireBusinessAICode) && x.in.method != "generateContent"):
 		return "operation"
 	case x.stateful || op.Stateful:
 		return "stateful"
@@ -87,7 +87,7 @@ func (x *routeExchange) cacheBypass(op modelapi.Operation, metadata modelapi.Met
 			}
 		}
 	}
-	for _, key := range []string{"tools", "toolConfig"} {
+	for _, key := range []string{"tools", "toolConfig", "tool_config"} {
 		if raw, ok := doc[key]; ok && !functionToolsOnly(raw) {
 			return "server_tools"
 		}
@@ -210,7 +210,11 @@ func (c *routeCache) Lookup(ctx context.Context, hx modelapi.HookExchange, body 
 			x.setCacheInfo(ctx, usageledger.CacheBypass, reason)
 			return nil, nil
 		}
-		canonical, err := routing.CanonicalJSON(body, x.entry.Name)
+		keyBody := body
+		if norm, _, _, aicode := withoutModel(body); aicode {
+			keyBody = norm
+		}
+		canonical, err := routing.CanonicalJSON(keyBody, x.entry.Name)
 		if err != nil {
 			x.setCacheInfo(ctx, usageledger.CacheBypass, "operation")
 			return nil, nil
@@ -268,9 +272,17 @@ func (c *routeCache) Lookup(ctx context.Context, hx modelapi.HookExchange, body 
 		if c.usage != nil {
 			counters = c.usage.usage.Snapshot()
 			c.usage.mu.Lock()
+			leases := append([]*usageLease(nil), c.usage.leases...)
 			anthropic := c.usage.anthropicRaw
 			version = c.usage.record.ModelVersion
 			c.usage.mu.Unlock()
+			for _, l := range leases {
+				l.mu.Lock()
+				for k, v := range l.raw {
+					counters[k] += v
+				}
+				l.mu.Unlock()
+			}
 			if anthropic {
 				normalizeExclusiveInput(counters)
 			}

@@ -100,25 +100,76 @@ func (r *RouteRegistry) Generate(inst *models.Instance, tmpl *models.Template, g
 	return manifests, nil
 }
 
+const (
+	defaultGatewayNamespace = "aiplex-system"
+	defaultOAuthIssuer      = "https://aiplex.example.com/auth/realms/aiplex"
+	defaultClusterDomain    = "cluster.local"
+	defaultWorkloadPort     = 8080
+)
+
+// Options configures environment-specific Kubernetes and OAuth values for
+// deployment manifest and route generation. Zero fields fall back to standard
+// AIPlex defaults.
+type Options struct {
+	GatewayNamespace string
+	OAuthIssuer      string
+	ClusterDomain    string
+	WorkloadPort     int
+}
+
+func (o Options) gatewayNamespace() string {
+	if ns := strings.TrimSpace(o.GatewayNamespace); ns != "" {
+		return ns
+	}
+	return defaultGatewayNamespace
+}
+
+func (o Options) oauthIssuer() string {
+	if iss := strings.TrimSpace(o.OAuthIssuer); iss != "" {
+		return iss
+	}
+	return defaultOAuthIssuer
+}
+
+func (o Options) clusterDomain() string {
+	if dom := strings.Trim(strings.TrimSpace(o.ClusterDomain), "."); dom != "" {
+		return dom
+	}
+	return defaultClusterDomain
+}
+
+func (o Options) workloadPort() int {
+	if o.WorkloadPort > 0 && o.WorkloadPort <= 65535 {
+		return o.WorkloadPort
+	}
+	return defaultWorkloadPort
+}
+
 // NewBuiltinRouteRegistry composes the bundled module route generators. A
 // deployment can instead supply a registry containing only enabled modules.
 func NewBuiltinRouteRegistry() *RouteRegistry {
+	return NewBuiltinRouteRegistryWithOptions(Options{})
+}
+
+// NewBuiltinRouteRegistryWithOptions composes the bundled module route
+// generators using explicit deployment options.
+func NewBuiltinRouteRegistryWithOptions(opts Options) *RouteRegistry {
 	r := NewRouteRegistry()
 	for _, registration := range []struct {
 		plane    models.Plane
 		generate RouteGenerator
 	}{
 		{models.PlaneMCPlex, func(i *models.Instance, _ *models.Template, gateway string) ([]Manifest, error) {
-			return []Manifest{mcpRoute(i, gateway)}, nil
+			return mcpRoute(i, gateway, opts)
 		}},
 		{models.PlaneA2APlex, func(i *models.Instance, _ *models.Template, gateway string) ([]Manifest, error) {
-			return []Manifest{httpRoute(i, gateway)}, nil
+			return httpRoute(i, gateway, opts)
 		}},
 		{models.PlaneLLMPlex, func(i *models.Instance, t *models.Template, gateway string) ([]Manifest, error) {
-			return llmRoute(i, t, gateway), nil
+			return llmRoute(i, t, gateway, opts)
 		}},
 		{models.PlaneSkillsPlex, func(i *models.Instance, _ *models.Template, gateway string) ([]Manifest, error) {
-			return []Manifest{skillRoute(i, gateway)}, nil
+			return skillRoute(i, gateway, opts)
 		}},
 	} {
 		// Registrations above are unique constants with non-nil generators.
@@ -132,7 +183,13 @@ func NewBuiltinRouteRegistry() *RouteRegistry {
 // NewRouteRegistryForPlanes enables only the selected bundled modules. Unknown
 // names and duplicate selections are configuration errors.
 func NewRouteRegistryForPlanes(planes ...models.Plane) (*RouteRegistry, error) {
-	all := NewBuiltinRouteRegistry()
+	return NewRouteRegistryForPlanesWithOptions(Options{}, planes...)
+}
+
+// NewRouteRegistryForPlanesWithOptions enables only the selected bundled
+// modules using explicit deployment options.
+func NewRouteRegistryForPlanesWithOptions(opts Options, planes ...models.Plane) (*RouteRegistry, error) {
+	all := NewBuiltinRouteRegistryWithOptions(opts)
 	selected := NewRouteRegistry()
 	for _, plane := range planes {
 		generator, exists := all.generators[plane]
@@ -154,8 +211,24 @@ func GenerateRoute(inst *models.Instance, tmpl *models.Template, gatewayName str
 	return routes
 }
 
-func mcpRoute(inst *models.Instance, gatewayName string) Manifest {
-	return Manifest{
+func validateRouteOptions(opts Options) (string, string, int, error) {
+	gwNS := opts.gatewayNamespace()
+	if !validRouteName(gwNS) {
+		return "", "", 0, fmt.Errorf("invalid gateway namespace %q", gwNS)
+	}
+	issuer := opts.oauthIssuer()
+	if strings.ContainsAny(issuer, "\r\n\x00") {
+		return "", "", 0, fmt.Errorf("invalid OAuth issuer")
+	}
+	return gwNS, issuer, opts.workloadPort(), nil
+}
+
+func mcpRoute(inst *models.Instance, gatewayName string, opts Options) ([]Manifest, error) {
+	gwNS, issuer, _, err := validateRouteOptions(opts)
+	if err != nil {
+		return nil, err
+	}
+	return []Manifest{{
 		APIVersion: "aigateway.envoyproxy.io/v1alpha1",
 		Kind:       "MCPRoute",
 		Name:       "mcp-" + inst.ID,
@@ -171,7 +244,7 @@ metadata:
 spec:
   parentRefs:
   - name: %s
-    namespace: aiplex-system
+    namespace: %s
   path: "/mcp/%s"
   backendRefs:
   - name: %s
@@ -179,13 +252,17 @@ spec:
     path: "/mcp"
   securityPolicy:
     oauth:
-      issuer: "https://aiplex.example.com/auth/realms/aiplex"
-`, inst.ID, inst.Namespace, inst.ID, gatewayName, inst.ID, inst.ID, inst.Namespace),
-	}
+      issuer: %q
+`, inst.ID, inst.Namespace, inst.ID, gatewayName, gwNS, inst.ID, inst.ID, inst.Namespace, issuer),
+	}}, nil
 }
 
-func httpRoute(inst *models.Instance, gatewayName string) Manifest {
-	return Manifest{
+func httpRoute(inst *models.Instance, gatewayName string, opts Options) ([]Manifest, error) {
+	gwNS, _, port, err := validateRouteOptions(opts)
+	if err != nil {
+		return nil, err
+	}
+	return []Manifest{{
 		APIVersion: "gateway.networking.k8s.io/v1",
 		Kind:       "HTTPRoute",
 		Name:       "a2a-" + inst.ID,
@@ -201,7 +278,7 @@ metadata:
 spec:
   parentRefs:
   - name: %s
-    namespace: aiplex-system
+    namespace: %s
   rules:
   - matches:
     - path:
@@ -210,13 +287,17 @@ spec:
     backendRefs:
     - name: %s
       namespace: %s
-      port: 8080
-`, inst.ID, inst.Namespace, inst.ID, gatewayName, inst.ID, inst.ID, inst.Namespace),
-	}
+      port: %d
+`, inst.ID, inst.Namespace, inst.ID, gatewayName, gwNS, inst.ID, inst.ID, inst.Namespace, port),
+	}}, nil
 }
 
-func skillRoute(inst *models.Instance, gatewayName string) Manifest {
-	return Manifest{
+func skillRoute(inst *models.Instance, gatewayName string, opts Options) ([]Manifest, error) {
+	gwNS, _, port, err := validateRouteOptions(opts)
+	if err != nil {
+		return nil, err
+	}
+	return []Manifest{{
 		APIVersion: "gateway.networking.k8s.io/v1",
 		Kind:       "HTTPRoute",
 		Name:       "skill-" + inst.ID,
@@ -233,7 +314,7 @@ metadata:
 spec:
   parentRefs:
   - name: %s
-    namespace: aiplex-system
+    namespace: %s
   rules:
   - matches:
     - path:
@@ -242,12 +323,16 @@ spec:
     backendRefs:
     - name: %s
       namespace: %s
-      port: 8080
-`, inst.ID, inst.Namespace, inst.ID, gatewayName, inst.ID, inst.ID, inst.Namespace),
-	}
+      port: %d
+`, inst.ID, inst.Namespace, inst.ID, gatewayName, gwNS, inst.ID, inst.ID, inst.Namespace, port),
+	}}, nil
 }
 
-func llmRoute(inst *models.Instance, tmpl *models.Template, gatewayName string) []Manifest {
+func llmRoute(inst *models.Instance, tmpl *models.Template, gatewayName string, opts Options) ([]Manifest, error) {
+	gwNS, _, _, err := validateRouteOptions(opts)
+	if err != nil {
+		return nil, err
+	}
 	provider := tmpl.Provider
 	if provider == "" {
 		provider = "google"
@@ -263,19 +348,19 @@ func llmRoute(inst *models.Instance, tmpl *models.Template, gatewayName string) 
 			APIVersion: "aigateway.envoyproxy.io/v1alpha1",
 			Kind:       "LLMRoute",
 			Name:       "llm-" + inst.ID,
-			Namespace:  "aiplex-system",
+			Namespace:  gwNS,
 			YAML: fmt.Sprintf(`apiVersion: aigateway.envoyproxy.io/v1alpha1
 kind: LLMRoute
 metadata:
   name: llm-%s
-  namespace: aiplex-system
+  namespace: %s
   labels:
     app.kubernetes.io/managed-by: aiplex
     aiplex.io/instance-id: %s
 spec:
   parentRefs:
   - name: %s
-    namespace: aiplex-system
+    namespace: %s
   rules:
   - matches:
     - headers:
@@ -284,18 +369,18 @@ spec:
     backendRefs:
     - name: %s
       weight: 100
-`, inst.ID, inst.ID, gatewayName, modelID, backendName),
+`, inst.ID, gwNS, inst.ID, gatewayName, gwNS, modelID, backendName),
 		},
 		{
 			APIVersion: "aigateway.envoyproxy.io/v1alpha1",
 			Kind:       "AIServiceBackend",
 			Name:       backendName,
-			Namespace:  "aiplex-system",
+			Namespace:  gwNS,
 			YAML: fmt.Sprintf(`apiVersion: aigateway.envoyproxy.io/v1alpha1
 kind: AIServiceBackend
 metadata:
   name: %s
-  namespace: aiplex-system
+  namespace: %s
   labels:
     app.kubernetes.io/managed-by: aiplex
     aiplex.io/instance-id: %s
@@ -305,9 +390,9 @@ spec:
   apiKey:
     secretRef:
       name: %s
-`, backendName, inst.ID, provider, modelID, secretName),
+`, backendName, gwNS, inst.ID, provider, modelID, secretName),
 		},
-	}
+	}, nil
 }
 
 var routeNamePattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$`)
@@ -368,6 +453,16 @@ func GenerateRoutesFromConfigChecked(config *models.LLMRouteConfig, gatewayName 
 // actual provider backend names owned by their saved route configurations. A
 // fallback is never rendered as a guessed, nonexistent model-only backend.
 func GenerateRoutesWithFallbacksChecked(config *models.LLMRouteConfig, gatewayName string, fallbacks map[string]*models.LLMRouteConfig) ([]Manifest, error) {
+	return GenerateRoutesWithFallbacksInNamespaceChecked(config, gatewayName, "", fallbacks)
+}
+
+// GenerateRoutesWithFallbacksInNamespaceChecked renders LLMRoute and
+// AIServiceBackend manifests in gatewayNamespace (defaulting to aiplex-system).
+func GenerateRoutesWithFallbacksInNamespaceChecked(config *models.LLMRouteConfig, gatewayName, gatewayNamespace string, fallbacks map[string]*models.LLMRouteConfig) ([]Manifest, error) {
+	ns := Options{GatewayNamespace: gatewayNamespace}.gatewayNamespace()
+	if !validRouteName(ns) {
+		return nil, fmt.Errorf("invalid gateway namespace %q", ns)
+	}
 	if err := validateLLMRouteConfig(config, gatewayName); err != nil {
 		return nil, err
 	}
@@ -392,7 +487,7 @@ func GenerateRoutesWithFallbacksChecked(config *models.LLMRouteConfig, gatewayNa
 			}
 		}
 	}
-	manifests := renderRoutesFromConfig(config, gatewayName, refs)
+	manifests := renderRoutesFromConfig(config, gatewayName, ns, refs)
 	for _, manifest := range manifests {
 		if _, err := marshalManifest(manifest); err != nil {
 			return nil, fmt.Errorf("invalid generated route: %w", err)
@@ -462,9 +557,9 @@ func validRouteName(value string) bool {
 	return true
 }
 
-// GenerateRoutesFromConfig creates Envoy LLMRoute + AIServiceBackend manifests
+// renderRoutesFromConfig creates Envoy LLMRoute + AIServiceBackend manifests
 // from a route configuration with weighted backends and fallbacks.
-func renderRoutesFromConfig(config *models.LLMRouteConfig, gatewayName string, fallbackRefs []string) []Manifest {
+func renderRoutesFromConfig(config *models.LLMRouteConfig, gatewayName, gatewayNamespace string, fallbackRefs []string) []Manifest {
 	var manifests []Manifest
 	var backendRefs []string
 
@@ -483,19 +578,19 @@ func renderRoutesFromConfig(config *models.LLMRouteConfig, gatewayName string, f
 kind: AIServiceBackend
 metadata:
   name: %s
-  namespace: aiplex-system
+  namespace: %s
 spec:
   provider: %s
   model: %s
   apiKey:
     secretRef:
-      name: %s`, backendName, backend.Provider, backend.ModelID, secretName)
+      name: %s`, backendName, gatewayNamespace, backend.Provider, backend.ModelID, secretName)
 
 		manifests = append(manifests, Manifest{
 			APIVersion: "aigateway.envoyproxy.io/v1alpha1",
 			Kind:       "AIServiceBackend",
 			Name:       backendName,
-			Namespace:  "aiplex-system",
+			Namespace:  gatewayNamespace,
 			YAML:       backendYAML,
 		})
 
@@ -506,7 +601,7 @@ spec:
 kind: LLMRoute
 metadata:
   name: llm-%s
-  namespace: aiplex-system
+  namespace: %s
 spec:
   parentRefs:
     - name: %s
@@ -516,7 +611,7 @@ spec:
             - name: x-model-id
               value: %s
       backendRefs:
-%s`, config.ModelID, gatewayName, config.ModelID, strings.Join(backendRefs, "\n"))
+%s`, config.ModelID, gatewayNamespace, gatewayName, config.ModelID, strings.Join(backendRefs, "\n"))
 
 	if len(fallbackRefs) > 0 {
 		var fallbackLines []string
@@ -530,7 +625,7 @@ spec:
 		APIVersion: "aigateway.envoyproxy.io/v1alpha1",
 		Kind:       "LLMRoute",
 		Name:       "llm-" + config.ModelID,
-		Namespace:  "aiplex-system",
+		Namespace:  gatewayNamespace,
 		YAML:       routeYAML,
 	}}, manifests...)
 

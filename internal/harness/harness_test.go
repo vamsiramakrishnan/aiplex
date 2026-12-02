@@ -726,7 +726,7 @@ func TestBranchyardRefusalsLeaveTheFileAlone(t *testing.T) {
 	if _, err := PlanBranchyard(connectFixture(), o); err == nil {
 		t.Error("user scope must be refused")
 	}
-	for _, o := range []Options{{Model: "m"}, {TokenHelper: true}, {Telemetry: "http://x"}} {
+	for _, o := range []Options{{Model: "m"}, {Telemetry: "http://x"}, {TelemetryAIPlex: true, TelemetryProtocol: "grpc"}} {
 		o.Home, o.Cwd, o.Scope = home, home, "project"
 		if _, err := PlanBranchyard(connectFixture(), o); err == nil {
 			t.Errorf("%+v must be refused", o)
@@ -737,21 +737,21 @@ func TestBranchyardRefusalsLeaveTheFileAlone(t *testing.T) {
 func TestBranchyardUnsupportedWiresAreListedNotAnError(t *testing.T) {
 	home := isolate(t)
 	c := connectFixture()
-	c.Models = append(c.Models, aiplex.ConnectModel{Name: "gem", Protocols: []string{"google-genai"}}, aiplex.ConnectModel{Name: "br", Protocols: []string{"bedrock-converse", "anthropic-messages"}})
+	c.Models = append(c.Models, aiplex.ConnectModel{Name: "emb", Protocols: []string{"openai-embeddings"}}, aiplex.ConnectModel{Name: "br", Protocols: []string{"bedrock-converse", "anthropic-messages"}})
 	p, err := BranchyardFragment(c, Options{Home: home})
 	if err != nil {
 		t.Fatal(err)
 	}
 	notes := strings.Join(p.Notes, "\n")
-	if !strings.Contains(notes, "not written: google-genai (models: gem): Branchyard's gateway speaks Anthropic's and OpenAI's APIs") || !strings.Contains(notes, "not written: bedrock-converse (models: br)") {
+	if !strings.Contains(notes, "not written: openai-embeddings (models: emb): Branchyard's gateway speaks Anthropic, OpenAI, Google GenAI and Business AI Code APIs") || !strings.Contains(notes, "not written: bedrock-converse (models: br)") {
 		t.Errorf("notes: %v", p.Notes)
 	}
-	if strings.Contains(p.Print, `"gem"`) || !strings.Contains(p.Print, `model = "br"`) {
+	if strings.Contains(p.Print, `"emb"`) || !strings.Contains(p.Print, `model = "br"`) {
 		t.Errorf("fragment:\n%s", p.Print)
 	}
 	// Only unsupported wires: nothing to write.
-	c.Models = []aiplex.ConnectModel{{Name: "gem", Protocols: []string{"google-genai"}}}
-	if _, err := BranchyardFragment(c, Options{Home: home}); err == nil || !strings.Contains(err.Error(), "not written: google-genai") {
+	c.Models = []aiplex.ConnectModel{{Name: "emb", Protocols: []string{"openai-embeddings"}}}
+	if _, err := BranchyardFragment(c, Options{Home: home}); err == nil || !strings.Contains(err.Error(), "not written: openai-embeddings") {
 		t.Errorf("want an error naming the skipped wire, got %v", err)
 	}
 	// One wire only: one backend.

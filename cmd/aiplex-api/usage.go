@@ -15,7 +15,7 @@ import (
 func configureUsageLedger(store registry.Store, cfg *config.Config, connected *api.ConnectedHandler, llm *api.LLMHandler) *api.UsageHandler {
 	var ledger usageledger.Store
 	if firestore, ok := store.(*registry.FirestoreStore); ok {
-		ledger = firestore.UsageLedger(usageledger.DefaultRetention)
+		ledger = firestore.UsageLedger(cfg.EffectiveUsageRetention())
 	} else {
 		ledger = usageledger.NewMemoryStore()
 	}

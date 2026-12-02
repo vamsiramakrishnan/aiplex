@@ -34,17 +34,41 @@ var (
 		"authorization", "credential", "cookie", "session", "private_key", "privatekey",
 		"client_secret", "refresh", "bearer", "oauth",
 	}
-	// Keys whose value is a command or an environment-variable name, not a secret.
-	exemptKeys = map[string]bool{"apikeyhelper": true, "env_key": true}
+	// Keys whose value is a command, table of non-secret config, or an environment-variable name, not a secret.
+	exemptKeys = map[string]bool{"apikeyhelper": true, "env_key": true, "token_proxy": true}
 
-	envRef     = regexp.MustCompile(`^\$(\{[A-Za-z_][A-Za-z0-9_]*(:-[^}]*)?\}|[A-Za-z_][A-Za-z0-9_]*)$`)
-	bearerRef  = regexp.MustCompile(`^(?i:bearer|basic)\s+\$(\{[A-Za-z_][A-Za-z0-9_]*(:-[^}]*)?\}|[A-Za-z_][A-Za-z0-9_]*)$`)
-	bearerLit  = regexp.MustCompile(`(?i)\b(bearer|basic)\s+(\$\{[^}]*\}|[^\s"',;}]+)`)
-	tokenInStr = regexp.MustCompile(`\b(sk-ant-[A-Za-z0-9_\-]{6,}|sk-[A-Za-z0-9_\-]{8,}|gh[pousr]_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|AIza[0-9A-Za-z_\-]{16,}|xox[abprs]-[A-Za-z0-9\-]{8,}|glpat-[A-Za-z0-9_\-]{8,}|AKIA[0-9A-Z]{12,}|ya29\.[A-Za-z0-9_\-]{8,}|eyJ[A-Za-z0-9_\-]{4,}\.[A-Za-z0-9_\-]{4,}\.[A-Za-z0-9_\-]*)`)
-	entropyOK  = regexp.MustCompile(`^[A-Za-z0-9_\-+/=.]{32,}$`)
-	kvPair     = regexp.MustCompile(`("[^"\\]+"|'[^']+'|[A-Za-z0-9_.\-]+)(\s*[:=]\s*)("(?:[^"\\]|\\.)*"|'[^']*'|[^\s,}\]]+)`)
-	camelSplit = regexp.MustCompile(`([a-z0-9])([A-Z])`)
+	envRef      = regexp.MustCompile(`^\$(\{[A-Za-z_][A-Za-z0-9_]*(:-)?\}|[A-Za-z_][A-Za-z0-9_]*)$`)
+	bearerRef   = regexp.MustCompile(`^(?i:bearer|basic)\s+\$(\{[A-Za-z_][A-Za-z0-9_]*(:-)?\}|[A-Za-z_][A-Za-z0-9_]*)$`)
+	envFallback = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*):-([^}]+)\}`)
+	bearerLit   = regexp.MustCompile(`(?i)\b(bearer|basic)\s+(\$\{[^}]*\}|[^\s"',;}]+)`)
+	urlUserinfo = regexp.MustCompile(`(?i)\b(https?|wss?)://([^/\s"'@#?]+)@`)
+	tokenInStr  = regexp.MustCompile(`\b(sk-ant-[A-Za-z0-9_\-]{6,}|sk-[A-Za-z0-9_\-]{8,}|tok-[A-Za-z0-9_\-]{8,}|gsk_[A-Za-z0-9_\-]{8,}|csk-[A-Za-z0-9_\-]{8,}|pplx-[A-Za-z0-9_\-]{7,}|gh[pousr]_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|AIza[0-9A-Za-z_\-]{16,}|xox[abprs]-[A-Za-z0-9\-]{8,}|glpat-[A-Za-z0-9_\-]{8,}|AKIA[0-9A-Z]{12,}|ya29\.[A-Za-z0-9_\-]{8,}|eyJ[A-Za-z0-9_\-]{4,}\.[A-Za-z0-9_\-]{4,}\.[A-Za-z0-9_\-]*)`)
+	entropyOK   = regexp.MustCompile(`^[A-Za-z0-9_\-+/=.]{32,}$`)
+	kvPair      = regexp.MustCompile(`("[^"\\]+"|'[^']+'|[A-Za-z0-9_.\-]+)(\s*[:=]\s*)("(?:[^"\\]|\\.)*"|'[^']*'|[^\s,}\]]+)`)
+	camelSplit  = regexp.MustCompile(`([a-z0-9])([A-Z])`)
 )
+
+func isSafeAuthMode(key, val string) bool {
+	if !strings.EqualFold(strings.Trim(key, `"' `), "auth") {
+		return false
+	}
+	switch strings.TrimSpace(val) {
+	case "token-proxy", "turn-token", "none":
+		return true
+	}
+	return false
+}
+
+func isUnsafeKeyField(key, val string) bool {
+	if !strings.EqualFold(strings.Trim(key, `"' `), "key") {
+		return false
+	}
+	v := strings.TrimSpace(val)
+	if v == "" || v == redacted || isEnvRef(v) {
+		return false
+	}
+	return !varName.MatchString(v)
+}
 
 // keyClass: 0 not sensitive, 1 weak (an "auth" segment), 2 strong.
 func keyClass(key string) int {
@@ -86,6 +110,18 @@ func shannon(s string) float64 {
 	return h
 }
 
+func hasSensitiveEnvFallback(v string) bool {
+	for _, m := range envFallback.FindAllStringSubmatch(v, -1) {
+		if len(m) == 3 {
+			varName, fallback := m[1], m[2]
+			if keyClass(varName) > 0 || strings.Contains(strings.ToLower(varName), "key") || looksLikeCredential(fallback) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // looksLikeCredential applies the value heuristics to a whole string.
 func looksLikeCredential(v string) bool {
 	v = strings.TrimSpace(v)
@@ -96,6 +132,9 @@ func looksLikeCredential(v string) bool {
 		return true
 	}
 	if tokenInStr.MatchString(v) {
+		return true
+	}
+	if hasSensitiveEnvFallback(v) {
 		return true
 	}
 	if entropyOK.MatchString(v) && !strings.Contains(v, "://") && !strings.HasPrefix(v, "/") && !strings.HasPrefix(v, "./") {
@@ -115,6 +154,16 @@ func scrubString(v string) string {
 	if isEnvRef(v) {
 		return v
 	}
+	v = urlUserinfo.ReplaceAllStringFunc(v, func(m string) string {
+		sub := urlUserinfo.FindStringSubmatch(m)
+		if len(sub) == 3 && (sub[2] == redacted || isEnvRef(sub[2])) {
+			return m
+		}
+		if len(sub) == 3 {
+			return sub[1] + "://" + redacted + "@"
+		}
+		return m
+	})
 	v = bearerLit.ReplaceAllStringFunc(v, func(m string) string {
 		if isEnvRef(m) {
 			return m
@@ -144,7 +193,7 @@ func redactTree(key string, v any, inherit bool) any {
 		}
 		return out
 	case string:
-		if isEnvRef(t) {
+		if isEnvRef(t) || (!inherit && isSafeAuthMode(key, t)) {
 			return t
 		}
 		if inherit || keyClass(key) > 0 || looksLikeCredential(t) {
@@ -182,8 +231,14 @@ func collectSecrets(key string, v any, inherit bool, out *[]string) {
 			collectSecrets(key, e, inherit || class == 2, out)
 		}
 	case string:
-		if !isEnvRef(t) && strings.TrimSpace(t) != "" && (inherit || keyClass(key) > 0 || looksLikeCredential(t)) {
+		if !isEnvRef(t) && !(!inherit && isSafeAuthMode(key, t)) && strings.TrimSpace(t) != "" && (inherit || keyClass(key) > 0 || isUnsafeKeyField(key, t) || looksLikeCredential(t)) {
 			*out = append(*out, t)
+			return
+		}
+		for _, m := range urlUserinfo.FindAllStringSubmatch(t, -1) {
+			if len(m) == 3 && m[2] != "" && m[2] != redacted && !isEnvRef(m[2]) {
+				*out = append(*out, m[2])
+			}
 		}
 	}
 }
@@ -205,8 +260,10 @@ func redactLines(text string, secrets []string) string {
 				text = strings.ReplaceAll(text, part, redacted)
 			}
 		}
-		if enc, err := json.Marshal(s); err == nil && len(enc) > 2 {
-			text = strings.ReplaceAll(text, string(enc[1:len(enc)-1]), redacted)
+		if len(strings.TrimSpace(s)) >= 6 {
+			if enc, err := json.Marshal(s); err == nil && len(enc) > 2 {
+				text = strings.ReplaceAll(text, string(enc[1:len(enc)-1]), redacted)
+			}
 		}
 	}
 	lines := strings.Split(text, "\n")
@@ -221,7 +278,7 @@ func redactLine(line string) string {
 		sub := kvPair.FindStringSubmatch(m)
 		key, sep, val := sub[1], sub[2], sub[3]
 		bare := strings.Trim(val, `"'`)
-		if isEnvRef(bare) || bare == redacted || bare == "" {
+		if isEnvRef(bare) || isSafeAuthMode(key, bare) || bare == redacted || bare == "" {
 			return m
 		}
 		// Documented: numbers and booleans are not redacted. Without this a
@@ -230,7 +287,7 @@ func redactLine(line string) string {
 		if val == bare && (bare == "true" || bare == "false" || numberLiteral.MatchString(bare)) {
 			return m
 		}
-		if keyClass(key) > 0 || looksLikeCredential(bare) {
+		if keyClass(key) > 0 || isUnsafeKeyField(key, bare) || looksLikeCredential(bare) {
 			q := ""
 			if len(val) > 0 && (val[0] == '"' || val[0] == '\'') {
 				q = string(val[0])

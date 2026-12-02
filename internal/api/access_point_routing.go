@@ -22,6 +22,7 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/pkg/contracts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/errorcode"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
@@ -513,7 +514,9 @@ func (x *routeExchange) prices(ctx context.Context) []routing.Price {
 			continue
 		}
 		provider := connection.Surface.Publisher
-		if connection.Surface.Provider != nil {
+		if connection.Surface.IsBusinessAICode() {
+			provider = modelapi.ProviderBusinessAICode
+		} else if connection.Surface.Provider != nil {
 			provider = connection.Surface.Provider.ID
 		}
 		now := time.Now().UTC()
@@ -648,11 +651,14 @@ backends:
 				asked = true
 			}
 			if outcome == routing.OutcomeNotGranted {
-				x.mu.Lock()
-				if x.firstMissingGrant == "" {
-					x.firstMissingGrant = call.missingGrant
+				isOperator := HasRole(GetWIFAccess(r.Context()), models.RoleAdmin, models.RoleDeployer)
+				if isOperator || (len(x.backends) > 0 && backend == x.backends[0]) {
+					x.mu.Lock()
+					if x.firstMissingGrant == "" {
+						x.firstMissingGrant = call.missingGrant
+					}
+					x.mu.Unlock()
 				}
-				x.mu.Unlock()
 				breakers.Release(key, admission)
 			} else if outcome == routing.OutcomeBodyMismatch {
 				breakers.Release(key, admission)
@@ -669,7 +675,9 @@ backends:
 				final = attempt
 				break backends
 			}
-			held, heldWriter = attempt, rw
+			if held == nil || (outcome != routing.OutcomeNotGranted && outcome != routing.OutcomeBodyMismatch) {
+				held, heldWriter = attempt, rw
+			}
 			retry := x.policy.Retries(outcome) && number < x.policy.MaxAttempts && (!x.stateful || outcome == routing.OutcomeConnectError)
 			if retry {
 				var hinted time.Duration
@@ -700,6 +708,7 @@ backends:
 		if heldWriter != nil {
 			// The exchange ends with the last answer that was held back:
 			// the last upstream error, in the provider's own shape.
+			call.missingGrant = ""
 			if held.outcome == routing.OutcomeNotGranted || held.outcome == routing.OutcomeBodyMismatch {
 				x.mu.Lock()
 				call.missingGrant = x.firstMissingGrant
@@ -874,22 +883,33 @@ func (a *routeAttempt) spanAttributes() []attribute.KeyValue {
 // reused without running the hooks again.
 var errRouteBodyMismatch = &modelapi.HookRefusal{Status: http.StatusServiceUnavailable, Code: "ROUTE_BODY_MISMATCH", Message: "this backend needs a different request body; it was skipped"}
 
-// withoutModel blanks the top-level model of a JSON body, when present.
-func withoutModel(body []byte) ([]byte, string) {
-	model, err := bodyModel(body)
-	if err != nil {
-		return body, ""
+// withoutModel blanks the top-level model or Business AI Code experience (and
+// entitlement.userTier) of a JSON body, when present.
+func withoutModel(body []byte) ([]byte, string, string, bool) {
+	if model, err := bodyModel(body); err == nil {
+		if out, err := rewriteBodyModel(body, ""); err == nil {
+			return out, model, "", false
+		}
 	}
-	out, err := rewriteBodyModel(body, "")
-	if err != nil {
-		return body, ""
+	if exp, err := bodyBusinessAICodeExperience(body); err == nil {
+		if out, err := rewriteBusinessAICodeExperience(body, "_"); err == nil {
+			tier := ""
+			if t, tErr := bodyBusinessAICodeUserTier(out); tErr == nil {
+				if out2, rErr := rewriteBusinessAICodeUserTier(out, "_"); rErr == nil {
+					out = out2
+					tier = t
+				}
+			}
+			return out, exp, tier, true
+		}
 	}
-	return out, model
+	return body, "", "", false
 }
 
 // routedRequest runs the request hooks of a routed exchange once: the first
 // attempt runs them (with the union of every backend's surface policies) and
-// keeps the result; a later attempt reuses it, rewriting only the model.
+// keeps the result; a later attempt reuses it, rewriting only the model (and
+// Business AI Code entitlement.userTier when present).
 func (m *modelHooks) routedRequest(ctx context.Context, x modelapi.HookExchange, body []byte, run func() ([]byte, bool, error)) ([]byte, bool, error) {
 	rx := m.route
 	rx.mu.Lock()
@@ -908,9 +928,9 @@ func (m *modelHooks) routedRequest(ctx context.Context, x modelapi.HookExchange,
 	}
 	m.resolved, m.format, m.streaming, m.meta = prior.m.resolved, prior.m.format, prior.m.streaming, prior.m.meta
 	m.loaded = true
-	current, model := withoutModel(body)
-	first, _ := withoutModel(prior.in)
-	if !bytes.Equal(current, first) {
+	current, model, tier, aicode := withoutModel(body)
+	first, _, firstTier, firstAICode := withoutModel(prior.in)
+	if aicode != firstAICode || (tier != "") != (firstTier != "") || !bytes.Equal(current, first) {
 		if a := routeAttemptFrom(ctx); a != nil {
 			a.set(func(a *routeAttempt) { a.bodyMismatch = true })
 		}
@@ -918,7 +938,18 @@ func (m *modelHooks) routedRequest(ctx context.Context, x modelapi.HookExchange,
 	}
 	out := prior.out
 	if model != "" {
-		rewritten, err := rewriteBodyModel(out, model)
+		var (
+			rewritten []byte
+			err       error
+		)
+		if aicode {
+			rewritten, err = rewriteBusinessAICodeExperience(out, model)
+			if err == nil && tier != "" {
+				rewritten, err = rewriteBusinessAICodeUserTier(rewritten, tier)
+			}
+		} else {
+			rewritten, err = rewriteBodyModel(out, model)
+		}
 		if err != nil {
 			return nil, false, errRouteBodyMismatch
 		}

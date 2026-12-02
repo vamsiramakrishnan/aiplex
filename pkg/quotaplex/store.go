@@ -18,11 +18,13 @@ var (
 )
 
 const (
-	MaxTransactionRecords = 128
-	MaxRecordBytes        = 256 << 10
+	MaxPolicyActivationRecords = 128
+	MaxTransactionRecords      = 448
+	MaxRecordBytes             = 512 << 10
 	// MaxTransactionBytes bounds the sum of original record payloads touched
-	// plus final staged write payloads, excluding fixed coordinate metadata.
-	MaxTransactionBytes = 4 << 20
+	// plus final staged write payloads, excluding fixed coordinate metadata,
+	// staying strictly within Cloud Firestore's 500-document / 10 MiB limits.
+	MaxTransactionBytes = 8 << 20
 )
 
 // Record is a snapshot of one module-owned record. Kind and ID are coordinates

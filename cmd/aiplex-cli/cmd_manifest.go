@@ -7,21 +7,21 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-
-	"gopkg.in/yaml.v3"
 )
 
 // manifestPlanes are the planes a manifest instance may name.
 var manifestPlanes = []string{"mcplex", "a2aplex", "llmplex", "skillsplex"}
 
-// loadManifest reads a manifest file. YAML is converted to JSON first so that
-// one set of field names (the JSON tags, which the SDK types also use) applies
-// to both formats; a field the manifest type does not know is an error rather
-// than being ignored.
+// loadManifest reads a manifest file. Both JSON and YAML are decoded through
+// the strict single-document, duplicate-key-rejecting YAML 1.2 reader and
+// validated against the manifest's JSON tags with DisallowUnknownFields.
 func loadManifest(path string) (*AiplexManifest, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
+	}
+	if len(data) > 1<<20 {
+		return nil, fmt.Errorf("manifest exceeds 1 MiB")
 	}
 	ext := strings.ToLower(filepath.Ext(path))
 	switch ext {
@@ -29,15 +29,19 @@ func loadManifest(path string) (*AiplexManifest, error) {
 	default:
 		return nil, fmt.Errorf("unsupported file extension %q (expected .yaml, .yml or .json)", ext)
 	}
-	raw := data
-	if ext != ".json" {
-		var doc any
-		if err := yaml.Unmarshal(data, &doc); err != nil {
-			return nil, fmt.Errorf("invalid YAML: %w", err)
-		}
-		if raw, err = json.Marshal(yamlToJSON(doc)); err != nil {
-			return nil, fmt.Errorf("invalid YAML: %w", err)
-		}
+	if ext == ".json" && !json.Valid(data) {
+		return nil, fmt.Errorf("invalid manifest: invalid JSON")
+	}
+	doc, err := decodeSingleYAMLDoc(data)
+	if err != nil {
+		return nil, fmt.Errorf("invalid manifest: %w", err)
+	}
+	if doc == nil {
+		return nil, fmt.Errorf("invalid manifest: empty manifest")
+	}
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		return nil, fmt.Errorf("invalid manifest: %w", err)
 	}
 	var manifest AiplexManifest
 	dec := json.NewDecoder(bytes.NewReader(raw))
@@ -45,33 +49,13 @@ func loadManifest(path string) (*AiplexManifest, error) {
 	if err := dec.Decode(&manifest); err != nil {
 		return nil, fmt.Errorf("invalid manifest: %w", err)
 	}
+	if dec.More() {
+		return nil, fmt.Errorf("invalid manifest: one document required")
+	}
 	if manifest.Version == "" {
 		manifest.Version = "v1"
 	}
 	return &manifest, nil
-}
-
-// yamlToJSON turns yaml.v3's generic values into ones encoding/json accepts.
-func yamlToJSON(v any) any {
-	switch x := v.(type) {
-	case map[string]any:
-		for k, e := range x {
-			x[k] = yamlToJSON(e)
-		}
-		return x
-	case map[any]any:
-		out := map[string]any{}
-		for k, e := range x {
-			out[fmt.Sprint(k)] = yamlToJSON(e)
-		}
-		return out
-	case []any:
-		for i, e := range x {
-			x[i] = yamlToJSON(e)
-		}
-		return x
-	}
-	return v
 }
 
 // validateManifest is every check `aiplex apply` makes before it writes

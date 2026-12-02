@@ -200,6 +200,10 @@ func (g *Gateway) serveProvider(w http.ResponseWriter, r *http.Request) {
 	jsonResponse := mediaType == "application/json" || strings.HasSuffix(mediaType, "+json")
 	if success && mediaType == "text/event-stream" {
 		g.copyProviderResponseHeaders(w.Header(), response.Header, response.StatusCode)
+		if w.Header().Get("Cache-Control") == "" {
+			w.Header().Set("Cache-Control", "no-cache, no-transform")
+		}
+		w.Header().Set("X-Accel-Buffering", "no")
 		w.WriteHeader(response.StatusCode)
 		if run != nil {
 			g.copyControlledSSE(w, r, response.Body, owner, op, run, response.StatusCode)
@@ -375,16 +379,20 @@ func (g *Gateway) providerRequestHeaders(in http.Header) (http.Header, error) {
 		if !g.surface.BedrockMantle() {
 			break
 		}
-		// Mantle Messages: the documented anthropic-version header, pinned.
-		for _, version := range in.Values("Anthropic-Version") {
-			if strings.TrimSpace(version) != BedrockMantleAnthropicVersion {
-				return nil, badRequest("anthropic-version is pinned to %s on bedrock-mantle", BedrockMantleAnthropicVersion)
+		// Mantle Messages: configured anthropic-version header (defaulting to documented value).
+		version := p.AnthropicVersion
+		if version == "" {
+			version = BedrockMantleAnthropicVersion
+		}
+		for _, callerVersion := range in.Values("Anthropic-Version") {
+			if strings.TrimSpace(callerVersion) != version {
+				return nil, badRequest("anthropic-version is pinned to %s on bedrock-mantle", version)
 			}
 		}
 		if err := applyBetas(p.AnthropicBetas, "anthropic-beta is not enabled on this surface"); err != nil {
 			return nil, err
 		}
-		out.Set("Anthropic-Version", BedrockMantleAnthropicVersion)
+		out.Set("Anthropic-Version", version)
 	}
 	return out, nil
 }

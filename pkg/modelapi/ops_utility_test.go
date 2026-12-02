@@ -430,15 +430,24 @@ func TestAzureEmbeddingsPaths(t *testing.T) {
 }
 
 func TestUtilitySurfaceValidation(t *testing.T) {
-	s := Surface{ID: "da", Protocol: ProtocolGoogleGenAI, Origin: "https://example.com", Models: []string{"gemini-x"}, Provider: &Provider{ID: ProviderGeminiDeveloper}}
+	s := Surface{ID: "da", Protocol: ProtocolGoogleGenAI, Origin: "http://example.com", Models: []string{"gemini-x"}, Provider: &Provider{ID: ProviderGeminiDeveloper}}
 	ops, _ := SelectProviderOperations(ProviderGeminiDeveloper, "gemini.models.generateContent")
 	s.Operations = ops
 	if s.Validate() == nil {
-		t.Fatal("foreign origin accepted for the Developer API")
+		t.Fatal("plain HTTP non-loopback origin accepted for the Developer API")
 	}
-	s.Origin = "https://generativelanguage.googleapis.com"
+	s.Origin = "https://generativelanguage-psc.p.googleapis.com:8443"
+	s.Provider.APIVersion = "v1"
 	if err := s.Validate(); err != nil {
 		t.Fatal(err)
+	}
+	up := newProviderUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"candidates":[{"content":{"parts":[{"text":"ok"}]}}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":1,"totalTokenCount":2}}`)
+	})
+	v1Surface := providerSurface(t, up.URL, Provider{ID: ProviderGeminiDeveloper, APIVersion: "v1"}, ProtocolGoogleGenAI, []string{"gemini-x"}, "gemini.models.generateContent")
+	if w := providerServe(providerGateway(t, v1Surface, headerCredential("x-goog-api-key", ""), nil, nil), "POST", "/v1/models/gemini-x:generateContent", `{"contents":[]}`, nil); w.Code != 200 || up.calls()[0].path != "/v1/models/gemini-x:generateContent" {
+		t.Fatalf("gemini-developer api_version v1 dispatch: %d %+v", w.Code, up.calls())
 	}
 	d, _ := ProviderByID(ProviderGeminiDeveloper)
 	if d.APIKeyHeader != "x-goog-api-key" || len(d.CredentialSchemes) != 1 || d.CredentialSchemes[0] != SchemeHeader {

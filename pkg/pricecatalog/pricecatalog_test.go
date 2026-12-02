@@ -311,3 +311,82 @@ func TestSearch(t *testing.T) {
 		t.Fatal("unexpected match")
 	}
 }
+
+func TestBusinessAICodeProviderAndExternalCatalogFile(t *testing.T) {
+	if got := LedgerProvider("google-businessaicode"); got != "google-businessaicode" {
+		t.Fatalf("LedgerProvider(google-businessaicode) = %q, want google-businessaicode", got)
+	}
+
+	extSnap := Snapshot{
+		Meta: Meta{
+			Catalog:        "operator-custom",
+			Commit:         strings.Repeat("b", 40),
+			RetrievedAt:    "2026-12-01",
+			SourceURL:      "https://internal.example/prices.json",
+			UpstreamSHA256: strings.Repeat("c", 64),
+		},
+		Entries: []Entry{
+			{
+				Provider: "google-businessaicode",
+				Model:    "gemini-2.5-pro",
+				Mode:     "chat",
+				Upstream: "gemini-2.5-pro",
+				Rates:    Rates{Input: "1.25", Output: "10", CacheRead: "0.3125"},
+			},
+		},
+	}
+	raw, err := json.Marshal(extSnap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "custom-prices.json")
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	loadedCat, err := LoadFile(path)
+	if err != nil {
+		t.Fatalf("LoadFile: %v", err)
+	}
+	entry, ok := loadedCat.Lookup("google-businessaicode", "gemini-2.5-pro")
+	if !ok {
+		t.Fatal("missing google-businessaicode/gemini-2.5-pro in loaded catalog")
+	}
+	plan, err := loadedCat.Convert(entry, Options{})
+	if err != nil {
+		t.Fatalf("Convert: %v", err)
+	}
+	// When CacheRead is priced separately from Input, leaving CacheReadTokens nil (unknown) must stay BasisUnknown.
+	in, out, think := int64(1_000_000), int64(100_000), int64(50_000)
+	if unknownCache := usageledger.Estimate(plan.Prices, usageledger.Record{
+		Provider: "google-businessaicode",
+		ModelID:  "gemini-2.5-pro",
+		Requests: 1,
+		Usage:    &usageledger.Usage{InputTokens: &in, OutputTokens: &out, ReasoningTokens: &think},
+	}); unknownCache.Basis != usageledger.BasisUnknown {
+		t.Fatalf("unknown cache_read_tokens must stay unknown, got %+v", unknownCache)
+	}
+
+	// Thinking tokens on google-businessaicode are billed at the output rate when CacheReadTokens is known.
+	cached := int64(0)
+	cost := usageledger.Estimate(plan.Prices, usageledger.Record{
+		Provider: "google-businessaicode",
+		ModelID:  "gemini-2.5-pro",
+		Requests: 1,
+		Usage:    &usageledger.Usage{InputTokens: &in, OutputTokens: &out, ReasoningTokens: &think, CacheReadTokens: &cached},
+	})
+	// 1M * $1.25 + (0.1M + 0.05M) * $10 = $1.25 + $1.50 = $2.75 = 2,750,000 micros.
+	if cost.Basis != usageledger.BasisEstimated || cost.Amount != "2750000" || cost.Scale != 6 {
+		t.Fatalf("google-businessaicode cost = %+v, want estimated 2750000 at scale 6", cost)
+	}
+
+	t.Setenv(EnvCatalogFile, path)
+	fromEnv, err := Embedded()
+	if err != nil {
+		t.Fatalf("Embedded with %s: %v", EnvCatalogFile, err)
+	}
+	if fromEnv.Meta.Catalog != "operator-custom" {
+		t.Fatalf("Embedded Meta.Catalog = %q, want operator-custom", fromEnv.Meta.Catalog)
+	}
+}
+

@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -14,6 +16,7 @@ import (
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
 
+	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/sdk/aiplex"
 )
 
@@ -46,6 +49,25 @@ func llmxMachine() bool { return output == "json" || output == "yaml" }
 // llmxOperationCatalog returns the server's operations for a provider ("" is
 // a Google Cloud surface).
 type llmxOperationCatalog func(provider string) ([]aiplex.ModelOperation, error)
+
+func llmxOperationIDList(ops []aiplex.ModelOperation) []string {
+	ids := make([]string, 0, len(ops))
+	for _, op := range ops {
+		ids = append(ids, op.ID)
+	}
+	return ids
+}
+
+func llmxGoogleOperations() []aiplex.ModelOperation {
+	all := modelapi.Operations()
+	out := make([]aiplex.ModelOperation, 0, len(all))
+	for _, op := range all {
+		if !strings.HasPrefix(op.ID, "businessaicode.") {
+			out = append(out, op)
+		}
+	}
+	return out
+}
 
 // llmxExpandOperationIDs replaces operation IDs given as plain strings with
 // the catalog's operation objects, so a surface file can say
@@ -84,11 +106,19 @@ func llmxExpandOperationIDs(generic map[string]any, catalog llmxOperationCatalog
 		}
 		resolved, found := byID[id]
 		if !found {
-			name := provider
-			if name == "" {
-				name = "google"
+			if provider != "" {
+				return fmt.Errorf("operation %q is not in the %s catalog; list valid IDs with: aiplex llm providers %s", id, provider, provider)
 			}
-			return fmt.Errorf("operation %q is not in the %s catalog; list valid IDs with: aiplex llm providers %s", id, name, provider)
+			protocol, _ := surface["protocol"].(string)
+			if protocol == "google-businessaicode" || surface["business_ai_code"] != nil {
+				valid := llmxOperationIDList(modelapi.BusinessAICodeOperations())
+				return fmt.Errorf("operation %q is not in the google-businessaicode catalog; valid IDs: %s (or run: aiplex llm providers google-businessaicode)", id, strings.Join(valid, ", "))
+			}
+			valid := llmxOperationIDList(llmxGoogleOperations())
+			if protocol != "" {
+				return fmt.Errorf("operation %q is not in the google catalog (protocol %s); valid IDs: %s", id, protocol, strings.Join(valid, ", "))
+			}
+			return fmt.Errorf("operation %q is not in the google catalog; valid IDs: %s", id, strings.Join(valid, ", "))
 		}
 		raw, err := json.Marshal(resolved)
 		if err != nil {
@@ -118,41 +148,207 @@ func llmxClientCatalog(ctx context.Context, c *aiplex.Client) llmxOperationCatal
 	}
 }
 
+const maxYAMLNodes = 10_000
+
+func decodeSingleYAMLDoc(raw []byte) (any, error) {
+	dec := yaml.NewDecoder(bytes.NewReader(raw))
+	var doc yaml.Node
+	if err := dec.Decode(&doc); err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var extra yaml.Node
+	if err := dec.Decode(&extra); err == nil {
+		return nil, fmt.Errorf("multiple YAML documents are not supported")
+	} else if !errors.Is(err, io.EOF) {
+		return nil, err
+	}
+	return yamlNodeToValue(&doc, 0)
+}
+
+func yamlNodeToValue(n *yaml.Node, depth int) (any, error) {
+	visited := 0
+	return yamlNodeToValueCounted(n, depth, &visited)
+}
+
+func yamlNodeToValueCounted(n *yaml.Node, depth int, visited *int) (any, error) {
+	if n == nil || n.Kind == 0 {
+		return nil, nil
+	}
+	*visited++
+	if *visited > maxYAMLNodes {
+		return nil, fmt.Errorf("YAML document exceeds maximum expanded node limit (%d)", maxYAMLNodes)
+	}
+	if depth > 64 {
+		return nil, fmt.Errorf("YAML nesting or alias depth exceeds limit")
+	}
+	switch n.Kind {
+	case yaml.DocumentNode:
+		if len(n.Content) == 0 {
+			return nil, nil
+		}
+		return yamlNodeToValueCounted(n.Content[0], depth+1, visited)
+	case yaml.AliasNode:
+		return yamlNodeToValueCounted(n.Alias, depth+1, visited)
+	case yaml.MappingNode:
+		out := make(map[string]any, len(n.Content)/2)
+		var merges []map[string]any
+		sawMerge := false
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			kNode, vNode := n.Content[i], n.Content[i+1]
+			if kNode.Kind == yaml.ScalarNode && kNode.ShortTag() == "!!merge" {
+				if sawMerge {
+					return nil, fmt.Errorf("duplicate YAML merge key \"<<\"")
+				}
+				sawMerge = true
+				val, err := yamlNodeToValueCounted(vNode, depth+1, visited)
+				if err != nil {
+					return nil, err
+				}
+				switch mv := val.(type) {
+				case map[string]any:
+					merges = append(merges, mv)
+				case []any:
+					for _, elem := range mv {
+						em, ok := elem.(map[string]any)
+						if !ok {
+							return nil, fmt.Errorf("YAML merge sequence element must be a mapping")
+						}
+						merges = append(merges, em)
+					}
+				default:
+					return nil, fmt.Errorf("YAML merge value must be a mapping or sequence of mappings")
+				}
+				continue
+			}
+			if kNode.Kind != yaml.ScalarNode {
+				return nil, fmt.Errorf("YAML mapping key must be a scalar")
+			}
+			if kNode.ShortTag() != "!!str" {
+				return nil, fmt.Errorf("YAML mapping key %q must be a string", kNode.Value)
+			}
+			if _, exists := out[kNode.Value]; exists {
+				return nil, fmt.Errorf("duplicate YAML mapping key %q", kNode.Value)
+			}
+			val, err := yamlNodeToValueCounted(vNode, depth+1, visited)
+			if err != nil {
+				return nil, err
+			}
+			out[kNode.Value] = val
+		}
+		for _, m := range merges {
+			for k, v := range m {
+				if _, exists := out[k]; !exists {
+					out[k] = v
+				}
+			}
+		}
+		return out, nil
+	case yaml.SequenceNode:
+		out := make([]any, len(n.Content))
+		for i, elem := range n.Content {
+			val, err := yamlNodeToValueCounted(elem, depth+1, visited)
+			if err != nil {
+				return nil, err
+			}
+			out[i] = val
+		}
+		return out, nil
+	case yaml.ScalarNode:
+		if n.ShortTag() == "!!timestamp" {
+			return n.Value, nil
+		}
+		var v any
+		if err := n.Decode(&v); err != nil {
+			return nil, err
+		}
+		return v, nil
+	default:
+		return nil, fmt.Errorf("unsupported YAML node kind %v", n.Kind)
+	}
+}
+
+func llmxParseWrapperRevision(v any) (uint64, bool) {
+	switch n := v.(type) {
+	case int:
+		if n < 0 {
+			return 0, false
+		}
+		return uint64(n), true
+	case int64:
+		if n < 0 {
+			return 0, false
+		}
+		return uint64(n), true
+	case uint64:
+		return n, true
+	case float64:
+		if n < 0 || n > float64(math.MaxInt64) || math.Trunc(n) != n {
+			return 0, false
+		}
+		return uint64(n), true
+	default:
+		return 0, false
+	}
+}
+
 // llmxReadSpec reads a surface file in JSON or YAML. It accepts the bare spec
 // or the record `llm surfaces get -o json` prints ({"id","revision","spec"}).
 // Operations may be given as catalog IDs (strings), resolved through catalog.
 func llmxReadSpec(r io.Reader, catalog ...llmxOperationCatalog) (aiplex.ModelSurfaceSpec, error) {
+	spec, _, err := llmxReadSpecWithRevision(r, catalog...)
+	return spec, err
+}
+
+func llmxReadSpecWithRevision(r io.Reader, catalog ...llmxOperationCatalog) (aiplex.ModelSurfaceSpec, uint64, error) {
 	var spec aiplex.ModelSurfaceSpec
 	raw, err := io.ReadAll(io.LimitReader(r, (1<<20)+1))
 	if err != nil || len(raw) > 1<<20 {
-		return spec, fmt.Errorf("surface file exceeds 1MiB")
+		return spec, 0, fmt.Errorf("surface file exceeds 1MiB")
 	}
-	var generic map[string]any
-	if err := yaml.Unmarshal(raw, &generic); err != nil {
-		return spec, fmt.Errorf("surface file is neither JSON nor YAML: %w", err)
+	decoded, err := decodeSingleYAMLDoc(raw)
+	if err != nil {
+		return spec, 0, fmt.Errorf("surface file is neither JSON nor YAML: %w", err)
 	}
+	if decoded == nil {
+		return spec, 0, fmt.Errorf("surface file is empty")
+	}
+	generic, ok := decoded.(map[string]any)
+	if !ok {
+		return spec, 0, fmt.Errorf("surface file is neither JSON nor YAML: expected a mapping")
+	}
+	var wrapperRevision uint64
 	if inner, ok := generic["spec"].(map[string]any); ok && generic["surface"] == nil {
+		if revVal, hasRev := generic["revision"]; hasRev && revVal != nil {
+			rev, valid := llmxParseWrapperRevision(revVal)
+			if !valid {
+				return spec, 0, fmt.Errorf("surface file: invalid revision %v", revVal)
+			}
+			wrapperRevision = rev
+		}
 		generic = inner
 	}
 	if generic == nil {
-		return spec, fmt.Errorf("surface file is empty")
+		return spec, 0, fmt.Errorf("surface file is empty")
 	}
 	if len(catalog) == 1 {
 		if err := llmxExpandOperationIDs(generic, catalog[0]); err != nil {
-			return spec, err
+			return spec, 0, err
 		}
 	}
 	encoded, err := json.Marshal(generic)
 	if err != nil {
-		return spec, fmt.Errorf("surface file is not representable as JSON: %w", err)
+		return spec, 0, fmt.Errorf("surface file is not representable as JSON: %w", err)
 	}
 	if err := json.Unmarshal(encoded, &spec); err != nil {
-		return spec, fmt.Errorf("surface file: %w", err)
+		return spec, 0, fmt.Errorf("surface file: %w", err)
 	}
 	if spec.Surface.ID == "" {
-		return spec, fmt.Errorf("surface.id is required")
+		return spec, 0, fmt.Errorf("surface.id is required")
 	}
-	return spec, nil
+	return spec, wrapperRevision, nil
 }
 
 func llmxAuthCell(s aiplex.ModelSurfaceSpec) string {
@@ -170,6 +366,9 @@ func llmxAuthCell(s aiplex.ModelSurfaceSpec) string {
 func llmxProviderCell(s aiplex.ModelSurfaceSpec) string {
 	if s.Surface.Provider != nil {
 		return s.Surface.Provider.ID
+	}
+	if s.Surface.Protocol == "google-businessaicode" || s.Surface.BusinessAICode != nil {
+		return "google-businessaicode"
 	}
 	return "google"
 }
@@ -271,6 +470,8 @@ func llmxRenderSurface(out io.Writer, id string, revision uint64, c aiplex.Model
 	provider := s.Publisher
 	if s.Provider != nil {
 		provider = s.Provider.ID
+	} else if s.Protocol == "google-businessaicode" || s.BusinessAICode != nil {
+		provider = "google-businessaicode"
 	}
 	if provider == "" {
 		provider = "google"
@@ -283,6 +484,14 @@ func llmxRenderSurface(out io.Writer, id string, revision uint64, c aiplex.Model
 		ops = append(ops, o.ID)
 	}
 	fmt.Fprintf(out, "  Operations:  %s\n", usageDash(strings.Join(ops, ", ")))
+	if s.BusinessAICode != nil {
+		if s.BusinessAICode.UserTier != "" {
+			fmt.Fprintf(out, "  User tier:   %s\n", s.BusinessAICode.UserTier)
+		}
+		if len(s.BusinessAICode.AllowedUserTiers) > 0 {
+			fmt.Fprintf(out, "  Allowed tiers: %s\n", strings.Join(s.BusinessAICode.AllowedUserTiers, ", "))
+		}
+	}
 	switch {
 	case c.Auth != nil && c.Auth.SecretRef != "":
 		fmt.Fprintf(out, "  Credential:  %s (secret reference %s)\n", c.Auth.Type, c.Auth.SecretRef)
@@ -297,7 +506,7 @@ func llmxRenderSurface(out io.Writer, id string, revision uint64, c aiplex.Model
 		fmt.Fprintf(out, "  Network:     profile %s\n", c.NetworkProfileRef)
 	}
 	if c.CapacityPolicy != nil {
-		fmt.Fprintln(out, "  Capacity:    advisory policy on (aiplex llm surfaces capacity "+id+")")
+		fmt.Fprintln(out, "  Capacity:    advisory policy on (aiplex llm capacity "+id+")")
 	}
 	fmt.Fprintf(out, "Full specification: aiplex llm surfaces get %s -o json\n", id)
 }
@@ -311,7 +520,8 @@ func llmxSurfacesApplyCmd() *cobra.Command {
 		Short: "Create a surface, or replace it with the file's content",
 		Long: `Reads a surface specification (JSON or YAML) and writes it under surface.id.
 When the surface exists it is replaced at the revision read just before the
-write; pass --revision to require a specific revision instead. A stale revision
+write; a revision in a "surfaces get -o json" wrapper or --revision requires
+that specific revision instead. A stale revision
 fails with a conflict and changes nothing. The server validates the whole
 specification (provider block, operations, websocket and capacity_policy).
 Operations may be listed by ID (for example "openai.v1.chat-completions"); the
@@ -333,11 +543,15 @@ CLI fills each one in from the server's catalog (aiplex llm providers <id>).
 				in = f
 			}
 			client := newClient()
-			spec, err := llmxReadSpec(in, llmxClientCatalog(cmd.Context(), client))
+			spec, wrapperRevision, err := llmxReadSpecWithRevision(in, llmxClientCatalog(cmd.Context(), client))
 			if err != nil {
 				return err
 			}
 			haveRevision = cmd.Flags().Changed("revision")
+			if !haveRevision && wrapperRevision > 0 {
+				revision = wrapperRevision
+				haveRevision = true
+			}
 			saved, err := llmxApply(cmd.Context(), client, spec, revision, haveRevision)
 			if err != nil {
 				return err
@@ -417,6 +631,53 @@ func llmxSurfacesDeleteCmd() *cobra.Command {
 
 // ---- provider descriptors ---------------------------------------------------
 
+func llmxBuiltinGoogleDescriptor(ctx context.Context, c *aiplex.Client, id string) (*aiplex.ModelProviderDescriptor, bool) {
+	switch id {
+	case "google-businessaicode":
+		ops := modelapi.BusinessAICodeOperations()
+		if serverOps, err := c.ListGoogleModelOperations(ctx); err == nil {
+			var filtered []aiplex.ModelOperation
+			for _, op := range serverOps {
+				if strings.HasPrefix(op.ID, "businessaicode.") {
+					filtered = append(filtered, op)
+				}
+			}
+			if len(filtered) > 0 {
+				ops = filtered
+			}
+		}
+		return &aiplex.ModelProviderDescriptor{
+			ID:         "google-businessaicode",
+			Protocols:  []string{"google-businessaicode"},
+			Operations: ops,
+		}, true
+	case "google", "google-vertex", "google-genai":
+		ops := llmxGoogleOperations()
+		if serverOps, err := c.ListGoogleModelOperations(ctx); err == nil {
+			var filtered []aiplex.ModelOperation
+			for _, op := range serverOps {
+				if !strings.HasPrefix(op.ID, "businessaicode.") {
+					filtered = append(filtered, op)
+				}
+			}
+			if len(filtered) > 0 {
+				ops = filtered
+			}
+		}
+		protocols := []string{"google-genai", "vertex-anthropic", "openai-chat"}
+		if id == "google-genai" {
+			protocols = []string{"google-genai"}
+		}
+		return &aiplex.ModelProviderDescriptor{
+			ID:         id,
+			Protocols:  protocols,
+			Operations: ops,
+		}, true
+	default:
+		return nil, false
+	}
+}
+
 func llmxProviderDescriptorsCmd() *cobra.Command {
 	var configured bool
 	cmd := &cobra.Command{
@@ -441,6 +702,12 @@ this catalog does. With a provider id, lists that provider's operations.
 			for _, id := range ids {
 				d, err := c.ListModelOperations(cmd.Context(), id)
 				if err != nil {
+					if llmxIsNotFound(err) {
+						if gd, ok := llmxBuiltinGoogleDescriptor(cmd.Context(), c, id); ok {
+							descriptors = append(descriptors, *gd)
+							continue
+						}
+					}
 					return fmt.Errorf("provider %s: %w", id, err)
 				}
 				descriptors = append(descriptors, *d)
@@ -487,6 +754,9 @@ func llmxSchemes(d aiplex.ModelProviderDescriptor) string {
 	}
 	if d.APIKeyHeader != "" {
 		parts = append(parts, "header:"+d.APIKeyHeader)
+	}
+	if len(parts) == 0 && strings.HasPrefix(d.ID, "google") {
+		return "identity_ref"
 	}
 	return strings.Join(parts, ", ")
 }
