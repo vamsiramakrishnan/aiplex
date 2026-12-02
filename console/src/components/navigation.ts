@@ -14,8 +14,14 @@ export function resolveNav(modules: readonly Pick<ConsoleModule, 'path' | 'label
 
 /** An operator-only entry is hidden from everyone else. */
 export const visibleTo = (item: NavItem, access: Pick<Access, 'isOperator'>) => item.need !== 'operator' || access.isOperator
-/** An admin-only entry is shown to operators as unavailable; only an admin can open it. */
-export const openableBy = (item: NavItem, access: Pick<Access, 'isOperator' | 'isAdmin'>) => visibleTo(item, access) && (item.need !== 'admin' || access.isAdmin)
+
+/** An admin-only or deployment-wide entry is shown as unavailable unless the caller holds the right role and deployment scope. */
+export const openableBy = (item: NavItem, access: Pick<Access, 'isOperator' | 'isAdmin' | 'isDeploymentScoped'>) => {
+  if (!visibleTo(item, access)) return false
+  if (item.need === 'admin' && !access.isAdmin) return false
+  if (item.deploymentOnly && access.isDeploymentScoped === false) return false
+  return true
+}
 
 /** Shared by the side navigation and the command palette so the two cannot drift. */
 export function useNavigation() {

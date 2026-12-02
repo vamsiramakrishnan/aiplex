@@ -43,7 +43,7 @@ export function ErrorNotice({ error, need = 'operator', what, onRetry }: { error
     )
   }
   return (
-    <p role="alert" className="text-sm text-status-error">
+    <p role="alert" className="text-sm text-status-denied-fg">
       {error instanceof Error ? error.message : 'Request failed.'}
       {onRetry && <button type="button" onClick={onRetry} className="ml-2 underline">Retry</button>}
     </p>
