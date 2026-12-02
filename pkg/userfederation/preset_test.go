@@ -6,7 +6,7 @@ import (
 )
 
 func TestCatalogStable(t *testing.T) {
-	want := []string{PresetGoogleWorkforcePool, PresetGoogleWorkspace, PresetEntraID, PresetOkta, PresetOIDC}
+	want := []string{PresetGoogleWorkforcePool, PresetGoogleWorkspace, PresetGoogleIAP, PresetEntraID, PresetOkta, PresetOIDC}
 	got := Catalog()
 	if len(got) != len(want) {
 		t.Fatalf("catalog = %d presets", len(got))
@@ -26,7 +26,7 @@ func TestCatalogStable(t *testing.T) {
 				groups = f.Required && f.Default == ""
 			}
 		}
-		if !groups && p.ID != PresetGoogleWorkspace {
+		if !groups && p.ID != PresetGoogleWorkspace && p.ID != PresetGoogleIAP {
 			t.Fatalf("%s must require an explicit groups_from", p.ID)
 		}
 	}

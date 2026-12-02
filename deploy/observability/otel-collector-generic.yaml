@@ -1,0 +1,53 @@
+# Vendor-neutral OpenTelemetry Collector configuration for AIPlex.
+# Receives OTLP/gRPC (4317) and OTLP/HTTP (4318) from aiplex-api and coding
+# harnesses, scrapes /metrics if desired, and fans out to Prometheus / Tempo /
+# Jaeger / Loki or any OTLP-compatible backend.
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  memory_limiter:
+    check_interval: 2s
+    limit_mib: 512
+    spike_limit_mib: 128
+  batch:
+    send_batch_size: 1024
+    timeout: 5s
+  resource:
+    attributes:
+      - key: service.namespace
+        value: aiplex
+        action: upsert
+
+exporters:
+  prometheus:
+    endpoint: 0.0.0.0:8889
+    namespace: aiplex
+    resource_to_telemetry_conversion:
+      enabled: true
+  otlp/traces:
+    endpoint: ${env:OTEL_TRACES_BACKEND:-tempo:4317}
+    tls:
+      insecure: true
+  debug:
+    verbosity: basic
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, resource, batch]
+      exporters: [otlp/traces]
+    metrics:
+      receivers: [otlp]
+      processors: [memory_limiter, resource, batch]
+      exporters: [prometheus]
+    logs:
+      receivers: [otlp]
+      processors: [memory_limiter, resource, batch]
+      exporters: [debug]

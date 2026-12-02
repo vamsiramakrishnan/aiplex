@@ -75,6 +75,11 @@ type Config struct {
 	KratosAdminURL  string `env:"KRATOS_ADMIN_URL,default=http://kratos-admin:4434"`
 	KratosPublicURL string `env:"KRATOS_PUBLIC_URL,default=http://kratos-public:4433"`
 
+	// Pluggable persistence backend: auto | memory | sqlite | postgres | firestore
+	StorageBackend string `env:"AIPLEX_STORAGE_BACKEND,default=auto"`
+	DatabaseURL    string `env:"AIPLEX_DATABASE_URL,default="`
+	SQLitePath     string `env:"AIPLEX_SQLITE_PATH,default="`
+
 	// Firestore (production persistence)
 	GCPProject  string `env:"GCP_PROJECT,default="`
 	FirestoreDB string `env:"FIRESTORE_DATABASE,default=(default)"`
@@ -104,6 +109,11 @@ type Config struct {
 	JWTJWKSURL            string   `env:"JWT_JWKS_URL,default="`
 	IdentityWorkforce     bool     `env:"IDENTITY_WORKFORCE,default=true"`
 
+	// Google Cloud Identity-Aware Proxy (IAP) edge assertion verification.
+	IAPEnabled      bool     `env:"AIPLEX_IAP_ENABLED,default=false"`
+	IAPAudience     string   `env:"AIPLEX_IAP_AUDIENCE,default="`
+	IAPAccessLevels []string `env:"AIPLEX_IAP_ACCESS_LEVELS,default="`
+
 	// Connected module providers and trusted single-tenant binding.
 	ConnectionsFile string `env:"AIPLEX_CONNECTIONS_FILE,default="`
 	QuotaFile       string `env:"AIPLEX_QUOTA_FILE,default="`
@@ -121,7 +131,8 @@ type Config struct {
 	// Observability. OpenTelemetry is configured by the standard OTEL_*
 	// variables, read by pkg/telemetry (OTEL_ENDPOINT is a deprecated alias of
 	// OTEL_EXPORTER_OTLP_ENDPOINT handled there).
-	LogLevel string `env:"LOG_LEVEL,default=info"`
+	LogLevel  string `env:"LOG_LEVEL,default=info"`
+	LogFormat string `env:"LOG_FORMAT,default=auto"`
 
 	// Console SPA origins allowed by CORS. Comma-separated list of full origins
 	// (scheme + host[:port]). When empty, CORS is permissive ("*") only in

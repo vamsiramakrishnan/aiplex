@@ -90,6 +90,38 @@ spec:
           value: {{ .Values.global.trustDomain | quote }}
         - name: LOG_LEVEL
           value: "info"
+        - name: LOG_FORMAT
+          value: "json"
+        {{- with .Values.api.storage }}
+        {{- if .backend }}
+        - name: AIPLEX_STORAGE_BACKEND
+          value: {{ .backend | quote }}
+        {{- end }}
+        {{- if .sqlitePath }}
+        - name: AIPLEX_SQLITE_PATH
+          value: {{ .sqlitePath | quote }}
+        {{- end }}
+        {{- if and .databaseUrlSecret .databaseUrlSecret.name }}
+        - name: AIPLEX_DATABASE_URL
+          valueFrom:
+            secretKeyRef:
+              name: {{ .databaseUrlSecret.name | quote }}
+              key: {{ .databaseUrlSecret.key | default "url" | quote }}
+        {{- end }}
+        {{- end }}
+        {{- with .Values.api.iap }}
+        {{- if .enabled }}
+        {{- $_ := required "api.iap.audience is required when api.iap.enabled" .audience }}
+        - name: AIPLEX_IAP_ENABLED
+          value: "true"
+        - name: AIPLEX_IAP_AUDIENCE
+          value: {{ .audience | quote }}
+        {{- if .accessLevels }}
+        - name: AIPLEX_IAP_ACCESS_LEVELS
+          value: {{ join "," .accessLevels | quote }}
+        {{- end }}
+        {{- end }}
+        {{- end }}
         - name: GATEWAY_NAME
           value: "aiplex-gateway"
         {{- if .Values.otel.enabled }}
