@@ -82,11 +82,13 @@ func TestCompletionIsBounded(t *testing.T) {
 // missing from both, and on an entry here that is stale.
 var cannotCompleteIDs = map[string]string{
 	// A new id the caller chooses: there is nothing to complete.
+	"a2a shared create":      "creates a shared agent under a new id",
 	"access-points create":   "creates an access point under a new id",
 	"agents register":        "registers an agent under a new client id",
 	"budgets create":         "creates a budget under a new id",
 	"llm surfaces create":    "creates a surface under a new id",
 	"mcp connections create": "creates a tool connection under a new id",
+	"skills create":          "creates a shared skill under a new id",
 	"usage prices set":       "sets the price of a model the caller names; the id is new or free text",
 
 	// Free text, a file, or a value that is not a stored id.

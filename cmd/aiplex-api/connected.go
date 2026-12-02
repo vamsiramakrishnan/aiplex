@@ -150,7 +150,40 @@ func extendConnectedModules(available map[string]*httpModule, h *api.ConnectedHa
 	a2a := available["a2aplex"].mount
 	available["a2aplex"].mount = func(r chi.Router) {
 		a2a(r)
-		r.Route("/a2a/connections", func(r chi.Router) { resourceRoutes(r, h, "agent-connection"); r.Post("/{id}/invoke", h.InvokeAgent) })
+		r.Route("/a2a/connections", func(r chi.Router) {
+			resourceRoutes(r, h, "agent-connection")
+			r.Post("/{id}/invoke", h.InvokeAgent)
+			r.Put("/{id}/shares", h.UpdateAgentConnectionShares)
+			r.Get("/{id}/trust", h.GetAgentConnectionTrust)
+		})
+		r.Get("/a2a/shared", h.ListSharedAgents)
+		r.Post("/a2a/shared", h.CreateSharedAgent)
+		r.Get("/a2a/shared/{id}", h.GetSharedAgent)
+		r.Post("/a2a/shared/{id}/versions", h.PublishSharedAgentVersion)
+		r.Put("/a2a/shared/{id}/shares", h.UpdateSharedAgentShares)
+		r.Post("/a2a/shared/{id}/fork", h.ForkSharedAgent)
+		r.Get("/a2a/shared/{id}/trust", h.GetSharedAgentTrust)
+		r.Post("/a2a/shared/{id}/attest", h.AttestSharedAgent)
+		r.Delete("/a2a/shared/{id}/attest", h.RevokeSharedAgentAttestation)
+		r.Post("/a2a/shared/{id}/quarantine", h.QuarantineSharedAgent)
+		r.Delete("/a2a/shared/{id}/quarantine", h.ClearSharedAgentQuarantine)
+		r.Post("/a2a/shared/{id}/invoke", h.InvokeSharedAgent)
+	}
+	skills := available["skillsplex"].mount
+	available["skillsplex"].mount = func(r chi.Router) {
+		skills(r)
+		r.Get("/skills", h.ListSharedSkills)
+		r.Post("/skills", h.CreateSharedSkill)
+		r.Get("/skills/{id}", h.GetSharedSkill)
+		r.Post("/skills/{id}/versions", h.PublishSharedSkillVersion)
+		r.Get("/skills/{id}/versions/{version}", h.GetSharedSkillBundle)
+		r.Put("/skills/{id}/shares", h.UpdateSharedSkillShares)
+		r.Post("/skills/{id}/fork", h.ForkSharedSkill)
+		r.Get("/skills/{id}/trust", h.GetSharedSkillTrust)
+		r.Post("/skills/{id}/attest", h.AttestSharedSkill)
+		r.Delete("/skills/{id}/attest", h.RevokeSharedSkillAttestation)
+		r.Post("/skills/{id}/quarantine", h.QuarantineSharedSkill)
+		r.Delete("/skills/{id}/quarantine", h.ClearSharedSkillQuarantine)
 	}
 	available["mcplex"].descriptor.APIPrefixes = []string{"/api/v1/mcp"}
 	available["mcplex"].descriptor.Commands = []modules.Command{
@@ -273,9 +306,27 @@ func agentInvocation(r *http.Request) bool {
 		id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/a2a/connections/"), "/invoke")
 		return id != "" && !strings.ContainsAny(id, "/%\\")
 	}
+	if strings.HasPrefix(r.URL.Path, "/api/v1/a2a/shared/") && strings.HasSuffix(r.URL.Path, "/invoke") {
+		id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/a2a/shared/"), "/invoke")
+		return id != "" && !strings.ContainsAny(id, "/%\\")
+	}
 	if strings.HasPrefix(r.URL.Path, "/ap/") && strings.HasSuffix(r.URL.Path, "/invoke") {
 		parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/ap/"), "/")
 		return len(parts) == 4 && parts[0] != "" && parts[1] == "agents" && parts[2] != "" && parts[3] == "invoke"
+	}
+	return false
+}
+
+func skillBundleUpload(r *http.Request) bool {
+	if r.Method != http.MethodPost {
+		return false
+	}
+	if r.URL.Path == "/api/v1/skills" {
+		return true
+	}
+	if strings.HasPrefix(r.URL.Path, "/api/v1/skills/") && strings.HasSuffix(r.URL.Path, "/versions") {
+		id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/skills/"), "/versions")
+		return id != "" && !strings.ContainsAny(id, "/%\\")
 	}
 	return false
 }

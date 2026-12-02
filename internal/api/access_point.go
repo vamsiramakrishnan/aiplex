@@ -20,6 +20,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/routing"
 	"github.com/vamsiramakrishnan/aiplex/pkg/toolexec"
 	"github.com/vamsiramakrishnan/aiplex/pkg/toolpolicy"
+	"github.com/vamsiramakrishnan/aiplex/pkg/trust"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 )
 
@@ -41,15 +42,19 @@ const SkillTenantLabel = "aiplex.tenant"
 
 // AccessPoint is the saved specification. Unknown fields are rejected.
 type AccessPoint struct {
-	ID          string              `json:"id"`
-	DisplayName string              `json:"display_name,omitempty"`
-	CallerKinds []string            `json:"caller_kinds"`
-	Subjects    AccessPointSubjects `json:"subjects"`
-	Models      []AccessPointModel  `json:"models,omitempty"`
-	Tools       []AccessPointTool   `json:"tools,omitempty"`
-	Skills      []AccessPointSkill  `json:"skills,omitempty"`
-	Agents      []AccessPointAgent  `json:"agents,omitempty"`
-	QoS         *AccessPointQoS     `json:"qos,omitempty"`
+	ID                string              `json:"id"`
+	DisplayName       string              `json:"display_name,omitempty"`
+	CallerKinds       []string            `json:"caller_kinds"`
+	Subjects          AccessPointSubjects `json:"subjects"`
+	Models            []AccessPointModel  `json:"models,omitempty"`
+	Tools             []AccessPointTool   `json:"tools,omitempty"`
+	Skills            []AccessPointSkill  `json:"skills,omitempty"`
+	Agents            []AccessPointAgent  `json:"agents,omitempty"`
+	MinSkillTrustTier string              `json:"min_skill_trust_tier,omitempty"`
+	MinAgentTrustTier string              `json:"min_agent_trust_tier,omitempty"`
+	SkillRules        []toolpolicy.Rule   `json:"skill_rules,omitempty"`
+	AgentRules        []toolpolicy.Rule   `json:"agent_rules,omitempty"`
+	QoS               *AccessPointQoS     `json:"qos,omitempty"`
 	// Project is a free-form label an administrator sets here. Tenant budgets
 	// may select it as a member (members.projects); it is trusted because only
 	// an administrator can set it, and it is never read from a request.
@@ -174,6 +179,8 @@ const (
 type AccessPointOptions struct {
 	// Skills resolves skill server instances; nil rejects skill references.
 	Skills registry.SkillsPlexStore
+	// Agents resolves registered OAuth/WIF agents for delegated ceiling enforcement.
+	Agents registry.AgentStore
 	// AuthorizationServers are advertised in RFC 9728 metadata.
 	AuthorizationServers []string
 	// AllowedOrigins are browser origins accepted on MCP endpoints in addition
@@ -340,8 +347,28 @@ func (h *ConnectedHandler) validateAccessPoint(ctx context.Context, tenant, id s
 	if err = h.validateAccessPointSubjects(ctx, tenant, ap.Subjects); err != nil {
 		return ap, err
 	}
-	if len(ap.Models)+len(ap.Tools)+len(ap.Skills)+len(ap.Agents) == 0 {
+	if len(ap.Models)+len(ap.Tools)+len(ap.Skills)+len(ap.Agents) == 0 && ap.MinSkillTrustTier == "" && ap.MinAgentTrustTier == "" && len(ap.SkillRules) == 0 && len(ap.AgentRules) == 0 {
 		return ap, fmt.Errorf("an access point exposes at least one model, tool connection, skill or agent")
+	}
+	if ap.MinSkillTrustTier != "" {
+		if rank, ok := trust.TierRank(ap.MinSkillTrustTier); !ok || rank < 0 {
+			return ap, withField("min_skill_trust_tier", fmt.Errorf("min_skill_trust_tier must be one of unverified, emerging, trusted, verified"))
+		}
+	}
+	if ap.MinAgentTrustTier != "" {
+		if rank, ok := trust.TierRank(ap.MinAgentTrustTier); !ok || rank < 0 {
+			return ap, withField("min_agent_trust_tier", fmt.Errorf("min_agent_trust_tier must be one of unverified, emerging, trusted, verified"))
+		}
+	}
+	if len(ap.SkillRules) > 0 {
+		if _, err = toolpolicy.CompileCached(ap.SkillRules); err != nil {
+			return ap, withField("skill_rules", err)
+		}
+	}
+	if len(ap.AgentRules) > 0 {
+		if _, err = toolpolicy.CompileCached(ap.AgentRules); err != nil {
+			return ap, withField("agent_rules", err)
+		}
 	}
 	if err = h.validateAccessPointModels(ctx, tenant, ap.Models); err != nil {
 		return ap, err

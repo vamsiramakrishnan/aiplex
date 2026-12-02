@@ -35,7 +35,7 @@ to another, not that the call was authorized or that the reporter is who it says
   aiplex a2a delegations list --agent research-agent`,
 	}
 
-	cmd.AddCommand(a2aAgentsCmd(), a2aDelegateCmd(), a2aCardCmd(), a2aInvokeCmd(), a2aDelegationsCmd(), a2aConnectionsCmd())
+	cmd.AddCommand(a2aAgentsCmd(), a2aDelegateCmd(), a2aCardCmd(), a2aInvokeCmd(), a2aDelegationsCmd(), a2aConnectionsCmd(), a2aSharedCmd())
 	return cmd
 }
 
@@ -217,10 +217,10 @@ func shortIOError(err error) string {
 
 func a2aInvokeCmd() *cobra.Command {
 	var f struct {
-		operation, session, payload, payloadFile, contentType, accept, qualifier, watermark, tags string
+		operation, session, payload, payloadFile, contentType, accept, qualifier, watermark, tags, accessPoint string
 	}
 	cmd := &cobra.Command{
-		Use:   "invoke <connection> --operation <operation> [--payload '<json>' | --payload-file <file>|-]",
+		Use:   "invoke <connection> --operation <operation> [--access-point <ap>] [--payload '<json>' | --payload-file <file>|-]",
 		Short: "Invoke the cloud agent behind an agent connection",
 		Long: `Sends one invocation through the gateway to the agent an agent connection
 points at, with the connection's identity reference. The reply is the provider's
@@ -230,11 +230,14 @@ reply appears incrementally. The payload is sent as given and is not logged.
 The operation is the provider's: 'invoke' for Google Agent Runtime and AWS
 AgentCore Runtime, 'agent-responses' for Foundry agents, 'start-conversation'
 and others for Copilot Studio. The caller needs the grant
-a2a:agent:<connection>:<operation>; without it the call is refused (exit 3).
+a2a:agent:<connection>:<operation> (or an authorized share grant on the
+connection when invoked through --access-point); without it the call is refused
+(exit 3).
 
 With -o json (or yaml) the whole reply is read first and printed as one object
 with the HTTP status, content type, request id and body.`,
 		Example: `  aiplex a2a invoke bedrock --operation invoke --payload '{"input":"hello"}'
+  aiplex a2a invoke bedrock --access-point local --operation invoke --payload '{"input":"hello"}'
   aiplex a2a invoke vertex --operation invoke --session s-1 --payload-file request.json
   echo '{"input":"hi"}' | aiplex a2a invoke bedrock --operation invoke --payload-file - -o json`,
 		Args: cobra.ExactArgs(1),
@@ -246,10 +249,16 @@ with the HTTP status, content type, request id and body.`,
 			if err != nil {
 				return err
 			}
-			resp, err := newClient().InvokeAgent(cmd.Context(), args[0], aiplex.InvokeAgentRequest{
+			req := aiplex.InvokeAgentRequest{
 				Operation: f.operation, SessionID: f.session, Payload: payload, ContentType: f.contentType,
 				Accept: f.accept, Qualifier: f.qualifier, Watermark: f.watermark, Tags: f.tags,
-			})
+			}
+			var resp *aiplex.AgentResponse
+			if f.accessPoint != "" {
+				resp, err = newClient().InvokeAccessPointAgent(cmd.Context(), f.accessPoint, args[0], req)
+			} else {
+				resp, err = newClient().InvokeAgent(cmd.Context(), args[0], req)
+			}
 			if err != nil {
 				return a2aErr("invoke agent "+args[0], err)
 			}
@@ -283,6 +292,7 @@ with the HTTP status, content type, request id and body.`,
 		},
 	}
 	cmd.Flags().StringVar(&f.operation, "operation", "", "The provider's operation, such as invoke (required)")
+	cmd.Flags().StringVar(&f.accessPoint, "access-point", "", "Invoke through an access point (/ap/<id>/agents/<agent>/invoke)")
 	cmd.Flags().StringVar(&f.session, "session", "", "Provider session ID to continue")
 	cmd.Flags().StringVar(&f.payload, "payload", "", "JSON payload, sent as given")
 	cmd.Flags().StringVar(&f.payloadFile, "payload-file", "", "Read the JSON payload from a file, or - for stdin")
@@ -550,7 +560,7 @@ invoke it with 'aiplex a2a invoke':
   aiplex resources apply agent-connection bedrock -f connection.yaml`,
 		Example: "  aiplex a2a connections list\n  aiplex a2a connections get bedrock",
 	}
-	cmd.AddCommand(a2aConnListCmd(), a2aConnGetCmd(), a2aConnDeleteCmd())
+	cmd.AddCommand(a2aConnListCmd(), a2aConnGetCmd(), a2aConnDeleteCmd(), a2aConnShareCmd(), a2aConnTrustCmd())
 	registerLister("a2a connections", func(ctx context.Context, c *aiplex.Client) ([]string, error) {
 		return resourceIDs(ctx, c, aiplex.AgentConnections)
 	})

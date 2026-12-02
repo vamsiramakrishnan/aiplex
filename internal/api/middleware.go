@@ -491,7 +491,7 @@ func ValidatePlane(next http.Handler) http.Handler {
 		plane := strings.ToLower(r.URL.Query().Get("plane"))
 		if !validPlanes[plane] {
 			Error(w, r, http.StatusBadRequest, "INVALID_PLANE",
-				"plane must be one of: mcplex, a2aplex, llmplex")
+				"plane must be one of: mcplex, a2aplex, llmplex, skillsplex")
 			return
 		}
 		next.ServeHTTP(w, r)

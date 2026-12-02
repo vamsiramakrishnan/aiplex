@@ -116,6 +116,10 @@ type Budget struct {
 	// calls (the a2aplex plane). Refused on requests budgets since request
 	// budgets already count every plane.
 	IncludeAgentCalls bool `json:"include_agent_calls,omitempty"`
+	// IncludeSkillCalls makes a cost or tokens budget also count managed skill
+	// calls (the skillsplex plane). Refused on requests budgets since request
+	// budgets already count every plane.
+	IncludeSkillCalls bool `json:"include_skill_calls,omitempty"`
 	// Thresholds are percentages of the limit that are recorded as events when
 	// consumption crosses them. Default 50, 80, 100.
 	Thresholds []int `json:"thresholds,omitempty"`
@@ -416,6 +420,9 @@ func (b Budget) Validate() error {
 	}
 	if b.IncludeAgentCalls && unit == UnitRequests {
 		return fieldErr("include_agent_calls", "include_agent_calls applies only to cost and tokens limits: a requests budget already counts agent calls, as it counts every plane")
+	}
+	if b.IncludeSkillCalls && unit == UnitRequests {
+		return fieldErr("include_skill_calls", "include_skill_calls applies only to cost and tokens limits: a requests budget already counts skill calls, as it counts every plane")
 	}
 	if len(b.Thresholds) > MaxThresholds {
 		return fieldErr("thresholds", "at most %d thresholds", MaxThresholds)
@@ -1128,9 +1135,10 @@ func (t *Tree) ResolveStrictForPlane(facts Facts, plane string, deployment bool)
 
 // Applies reports whether the budget can be drawn by a request on the plane:
 // request budgets count every plane; token budgets count model traffic (and
-// agent calls when IncludeAgentCalls is set); cost budgets count model traffic,
-// tool calls (mcplex) when IncludeToolCalls is set, and agent calls (a2aplex)
-// when IncludeAgentCalls is set.
+// agent/skill calls when IncludeAgentCalls/IncludeSkillCalls is set); cost
+// budgets count model traffic, tool calls (mcplex) when IncludeToolCalls is
+// set, agent calls (a2aplex) when IncludeAgentCalls is set, and skill calls
+// (skillsplex) when IncludeSkillCalls is set.
 func (b Budget) Applies(plane string) bool {
 	unit := b.EffectiveUnit()
 	switch {
@@ -1142,6 +1150,8 @@ func (b Budget) Applies(plane string) bool {
 		return unit == UnitCost && b.IncludeToolCalls
 	case plane == PlaneAgents:
 		return (unit == UnitCost || unit == UnitTokens) && b.IncludeAgentCalls
+	case plane == PlaneSkills:
+		return (unit == UnitCost || unit == UnitTokens) && b.IncludeSkillCalls
 	}
 	return false
 }
@@ -1159,6 +1169,7 @@ const (
 	PlaneModels = "llmplex"
 	PlaneTools  = "mcplex"
 	PlaneAgents = "a2aplex"
+	PlaneSkills = "skillsplex"
 )
 
 // NotApplied explains why the budget does not count a request on the plane,
@@ -1172,6 +1183,8 @@ func (b Budget) NotApplied(plane string) string {
 		return "this cost budget counts model traffic only; set include_tool_calls to count tool calls"
 	case plane == PlaneAgents && (unit == UnitCost || unit == UnitTokens):
 		return fmt.Sprintf("this %s budget does not count agent calls; set include_agent_calls to count agent calls", unit)
+	case plane == PlaneSkills && (unit == UnitCost || unit == UnitTokens):
+		return fmt.Sprintf("this %s budget does not count skill calls; set include_skill_calls to count skill calls", unit)
 	case unit == UnitCost && b.IncludeToolCalls:
 		return fmt.Sprintf("cost budgets count model and tool traffic only; this request is on %s", plane)
 	}

@@ -519,3 +519,77 @@ func TestBadIDsInOtherCommandsExitWithUsageCode(t *testing.T) {
 		t.Fatalf("requests were sent: %+v", *calls)
 	}
 }
+
+func TestA2ASharedAgentsAccessPointInvokeAndSkillsPlexUsage(t *testing.T) {
+	var calls []spCall
+	spServer(t, &calls, map[string]string{
+		"POST /api/v1/a2a/shared": `{"id":"pr-reviewer","name":"pr-reviewer","revision":1,"visibility":"shared","latest_version":"1.0.0","latest_digest":"sha256:111","trust":{"tier":"unverified","total_managed_uses":0}}`,
+		"POST /ap/local/agents/pr-reviewer/invoke": `{"agent_id":"pr-reviewer","version":"1.0.0","digest":"sha256:111","request_id":"req-ag-1","output":"Patch looks clean.","trust":{"tier":"emerging","total_managed_uses":6}}`,
+		"GET /api/v1/a2a/shared/pr-reviewer/trust": `{"tier":"unverified","digest":"sha256:111","total_managed_uses":0}`,
+		"POST /ap/local/agents/bedrock/invoke": `{"reply":"from-ap"}`,
+		"PUT /api/v1/a2a/connections/bedrock/shares": `{"connection_id":"bedrock","tenant_id":"t","visibility":"shared","revision":2,"grants":[{"subject_kind":"group","subject":"eng","verbs":["read","invoke"]}],"trust":{"tier":"trusted","total_managed_uses":22}}`,
+		"GET /api/v1/a2a/connections/bedrock/trust": `{"tier":"trusted","total_managed_uses":22}`,
+		"GET /api/v1/usage/summary": `{"group_by":["skill","resource_digest"],"records_scanned":3,"groups":[{"key":{"skill":"go-review","resource_digest":"sha256:abc"},"records":3,"requests":3,"distinct_principals":2,"tokens":{},"tokens_unknown":{},"cost":[]}]}`,
+		"GET /api/v1/usage/records": `{"records":[{"id":"ul_child","plane":"skillsplex","skill_name":"go-review","resource_digest":"sha256:abc","parent_request_id":"req-ag-1","status":"ok","source":"managed","requests":1,"started_at":"2026-11-01T10:00:00Z","finished_at":"2026-11-01T10:00:01Z","cost":{"basis":"unknown"}}]}`,
+	})
+
+	out, err := runSP(t, "", a2aCmd(), "shared", "create", "pr-reviewer", "--model", "mock-gpt", "--instructions", "Check Go diffs.", "--skill-pin", "go-review@1.0.0|emerging", "--visibility", "shared")
+	if err != nil || !strings.Contains(out, "Created shared agent pr-reviewer") {
+		t.Fatalf("a2a shared create: %v\n%s", err, out)
+	}
+
+	out, err = runSP(t, "", a2aCmd(), "shared", "invoke", "pr-reviewer", "--access-point", "local", "--input", "Review this diff")
+	if err != nil || !strings.Contains(out, "Patch looks clean.") {
+		t.Fatalf("a2a shared invoke: %v\n%s", err, out)
+	}
+
+	out, err = runSP(t, "", a2aCmd(), "shared", "trust", "pr-reviewer")
+	if err != nil || !strings.Contains(out, "Success rate:          unknown") {
+		t.Fatalf("a2a shared trust: %v\n%s", err, out)
+	}
+
+	out, err = runSP(t, "", a2aCmd(), "invoke", "bedrock", "--access-point", "local", "--operation", "invoke", "--payload", `{"input":"hi"}`)
+	if err != nil || !strings.Contains(out, `"from-ap"`) {
+		t.Fatalf("a2a invoke --access-point: %v\n%s", err, out)
+	}
+
+	out, err = runSP(t, "", a2aCmd(), "connections", "share", "bedrock", "--visibility", "shared", "--grant", "group:eng:read,invoke")
+	if err != nil || !strings.Contains(out, "Updated sharing on agent connection bedrock") {
+		t.Fatalf("a2a connections share: %v\n%s", err, out)
+	}
+
+	out, err = runSP(t, "", a2aCmd(), "connections", "trust", "bedrock")
+	if err != nil || !strings.Contains(out, "trusted") {
+		t.Fatalf("a2a connections trust: %v\n%s", err, out)
+	}
+
+	// Verify usage summary --plane skillsplex --by skill,digest & unknown success_rate in wide output.
+	runUsageCapture := func(outMode string, args ...string) string {
+		output = outMode
+		old := os.Stdout
+		r, w, _ := os.Pipe()
+		os.Stdout = w
+		_, uerr := runSP(t, "", usageCmd(), args...)
+		_ = w.Close()
+		os.Stdout = old
+		if uerr != nil {
+			t.Fatalf("usage %v: %v", args, uerr)
+		}
+		var b bytes.Buffer
+		_, _ = b.ReadFrom(r)
+		return b.String()
+	}
+	sumOut := runUsageCapture("wide", "summary", "--plane", "skillsplex", "--by", "skill,digest")
+	if last := calls[len(calls)-1]; !strings.Contains(last.query, "plane=skillsplex") || !strings.Contains(last.query, "group_by=skill%2Cresource_digest") {
+		t.Fatalf("unexpected usage summary query: %+v", last)
+	}
+	if !strings.Contains(sumOut, "SUCCESS RATE") || !strings.Contains(sumOut, "unknown") || strings.Contains(sumOut, "0.0%") {
+		t.Fatalf("expected unknown success rate in wide summary:\n%s", sumOut)
+	}
+
+	recOut := runUsageCapture("json", "records", "--parent-request-id", "req-ag-1", "--plane", "skillsplex")
+	if !strings.Contains(recOut, `"skill_name": "go-review"`) {
+		t.Fatalf("usage records --parent-request-id:\n%s", recOut)
+	}
+}
+

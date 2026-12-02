@@ -1,0 +1,2186 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/vamsiramakrishnan/aiplex/internal/models"
+	"github.com/vamsiramakrishnan/aiplex/pkg/agentplex"
+	"github.com/vamsiramakrishnan/aiplex/pkg/clientplex"
+	"github.com/vamsiramakrishnan/aiplex/pkg/cloudagents"
+	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
+	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
+	"github.com/vamsiramakrishnan/aiplex/pkg/sharing"
+	"github.com/vamsiramakrishnan/aiplex/pkg/skillsplex"
+	"github.com/vamsiramakrishnan/aiplex/pkg/telemetry"
+	"github.com/vamsiramakrishnan/aiplex/pkg/toolpolicy"
+	"github.com/vamsiramakrishnan/aiplex/pkg/trust"
+	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
+)
+
+type bufferedResponseWriter struct {
+	header http.Header
+	body   bytes.Buffer
+	status int
+}
+
+func newBufferedResponseWriter() *bufferedResponseWriter {
+	return &bufferedResponseWriter{header: make(http.Header)}
+}
+
+func (b *bufferedResponseWriter) Header() http.Header {
+	return b.header
+}
+
+func (b *bufferedResponseWriter) WriteHeader(code int) {
+	if b.status == 0 {
+		b.status = code
+	}
+}
+
+func (b *bufferedResponseWriter) Write(p []byte) (int, error) {
+	if b.status == 0 {
+		b.status = http.StatusOK
+	}
+	return b.body.Write(p)
+}
+
+func (b *bufferedResponseWriter) statusCode() int {
+	if b.status == 0 {
+		return http.StatusOK
+	}
+	return b.status
+}
+
+func copyBufferedHeaders(dst, src http.Header) {
+	for k, vals := range src {
+		dst.Del(k)
+		for _, v := range vals {
+			dst.Add(k, v)
+		}
+	}
+}
+
+// SharedAgentView augments agentplex.SharedAgent with its latest spec (when loaded) and trust summary.
+type SharedAgentView struct {
+	*agentplex.SharedAgent
+	Spec  *agentplex.AgentSpec `json:"spec,omitempty"`
+	Trust trust.Summary        `json:"trust"`
+}
+
+// SharedAgentPublishResponse returns updated agent metadata, the published version, and its trust summary.
+type SharedAgentPublishResponse struct {
+	*agentplex.SharedAgent
+	PublishedVersion *agentplex.SharedAgentVersion `json:"published_version"`
+	Trust            trust.Summary                 `json:"trust"`
+}
+
+// SharedAgentInvokeResponse is the wire payload of a managed SharedAgent invocation.
+type SharedAgentInvokeResponse struct {
+	AgentID              string            `json:"agent_id"`
+	Version              string            `json:"version"`
+	Digest               string            `json:"digest"`
+	RequestID            string            `json:"request_id"`
+	Model                string            `json:"model,omitempty"`
+	DelegateConnectionID string            `json:"delegate_connection_id,omitempty"`
+	SkillDigests         map[string]string `json:"skill_digests,omitempty"`
+	Output               string            `json:"output"`
+	Response             json.RawMessage   `json:"response,omitempty"`
+	Trust                trust.Summary     `json:"trust"`
+}
+
+func (h *ConnectedHandler) agentTierLookup(tenant string) agentplex.TierLookup {
+	return func(ctx context.Context, agentID, digest string) (string, error) {
+		ts := h.trustService()
+		if ts == nil {
+			return trust.TierUnverified, nil
+		}
+		var owner sharing.Owner
+		if h.Store != nil {
+			if rec, err := h.Store.Get(ctx, tenant, agentplex.KindSharedAgent, agentID); err == nil {
+				var ag struct {
+					Owner sharing.Owner `json:"owner"`
+				}
+				_ = json.Unmarshal(rec.Spec, &ag)
+				owner = ag.Owner
+			}
+		}
+		sum, err := ts.Evaluate(ctx, trust.Target{
+			TenantID:     tenant,
+			Plane:        usageledger.PlaneA2A,
+			ResourceID:   agentID,
+			TargetDigest: digest,
+			Owner:        owner,
+		})
+		if err != nil {
+			return "", err
+		}
+		return sum.Tier, nil
+	}
+}
+
+func (h *ConnectedHandler) evaluateAgentTrust(ctx context.Context, tenant string, ag *agentplex.SharedAgent, digest string) (trust.Summary, error) {
+	if digest == "" && ag != nil {
+		digest = ag.LatestDigest
+	}
+	ts := h.trustService()
+	if ts == nil {
+		return trust.Summary{Tier: trust.TierUnverified, Digest: digest}, nil
+	}
+	var owner sharing.Owner
+	var agentID string
+	if ag != nil {
+		owner = ag.Owner
+		agentID = ag.ID
+	}
+	return ts.Evaluate(ctx, trust.Target{
+		TenantID:     tenant,
+		Plane:        usageledger.PlaneA2A,
+		ResourceID:   agentID,
+		TargetDigest: digest,
+		Owner:        owner,
+	})
+}
+
+func (h *ConnectedHandler) evaluateConnectionTrust(ctx context.Context, tenant, connID, connDigest string) (trust.Summary, error) {
+	var owner sharing.Owner
+	if acl, _, err := h.loadAgentConnectionACL(ctx, tenant, connID); err == nil && acl != nil {
+		owner = acl.Owner
+	}
+	ts := h.trustService()
+	if ts == nil {
+		return trust.Summary{Tier: trust.TierUnverified, Digest: connDigest}, nil
+	}
+	return ts.Evaluate(ctx, trust.Target{
+		TenantID:     tenant,
+		Plane:        usageledger.PlaneA2A,
+		ResourceID:   connID,
+		TargetDigest: connDigest,
+		Owner:        owner,
+	})
+}
+
+func writeAgentPlexError(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, sharing.ErrUnauthorized):
+		Error(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "verified identity required")
+	case errors.Is(err, sharing.ErrForbidden), errors.Is(err, agentplex.ErrForbidden):
+		Error(w, r, http.StatusForbidden, "SHARE_ACCESS_DENIED", err.Error())
+	case errors.Is(err, agentplex.ErrVersionNotFound):
+		Error(w, r, http.StatusNotFound, "AGENT_VERSION_NOT_FOUND", err.Error())
+	case errors.Is(err, agentplex.ErrNotFound), errors.Is(err, resources.ErrNotFound), errors.Is(err, trust.ErrNotFound):
+		Error(w, r, http.StatusNotFound, "AGENT_NOT_FOUND", "agent not found")
+	case errors.Is(err, agentplex.ErrAlreadyExists):
+		Error(w, r, http.StatusConflict, "ALREADY_EXISTS", err.Error())
+	case errors.Is(err, agentplex.ErrVersionImmutable):
+		Error(w, r, http.StatusConflict, "VERSION_IMMUTABLE", err.Error())
+	case errors.Is(err, agentplex.ErrConflict), errors.Is(err, resources.ErrConflict):
+		Error(w, r, http.StatusConflict, "REVISION_CONFLICT", err.Error())
+	case errors.Is(err, agentplex.ErrCycle):
+		Error(w, r, http.StatusBadRequest, "SUBAGENT_CYCLE", err.Error())
+	case errors.Is(err, agentplex.ErrInvalid),
+		errors.Is(err, sharing.ErrInvalidOwner),
+		errors.Is(err, sharing.ErrInvalidGrant),
+		errors.Is(err, sharing.ErrInvalidVisibility),
+		errors.Is(err, trust.ErrInvalid):
+		Error(w, r, http.StatusBadRequest, "INVALID_AGENT", err.Error())
+	default:
+		Error(w, r, http.StatusInternalServerError, "INTERNAL", "shared agent operation failed")
+	}
+}
+
+// UpdateAgentConnectionShares serves PUT /api/v1/a2a/connections/{id}/shares (RouteOperator).
+func (h *ConnectedHandler) UpdateAgentConnectionShares(w http.ResponseWriter, r *http.Request) {
+	if !privilegedOrDevelopment(r, h.Development, models.RoleAdmin, models.RoleDeployer) {
+		Error(w, r, http.StatusForbidden, "FORBIDDEN", "operator role required to configure agent connection sharing")
+		return
+	}
+	tenant, ok := h.tenant(w, r)
+	if !ok {
+		return
+	}
+	caller, err := h.sharingCaller(r, tenant)
+	if err != nil {
+		writeAgentPlexError(w, r, err)
+		return
+	}
+	opCaller := caller
+	opCaller.IsAdmin = true
+	connID := idParam(r)
+	connRec, err := h.Store.Get(r.Context(), tenant, "agent-connection", connID)
+	if err != nil {
+		writeAgentPlexError(w, r, err)
+		return
+	}
+	var req updateSharesRequest
+	if err := decodeControlJSON(r, h.maxControlBodyBytes(), &req); err != nil {
+		if errors.Is(err, errBodyTooLarge) {
+			Error(w, r, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", err.Error())
+			return
+		}
+		writeAgentPlexError(w, r, err)
+		return
+	}
+	expectedRev, explicitCAS, revErr := resolveCASRevision(r, req.Revision, req.ExpectedRevision)
+	if revErr != nil {
+		Error(w, r, http.StatusBadRequest, "INVALID_REVISION", revErr.Error())
+		return
+	}
+	existingACL, existingRev, loadErr := h.loadAgentConnectionACL(r.Context(), tenant, connID)
+	if loadErr != nil && !errors.Is(loadErr, resources.ErrNotFound) {
+		writeAgentPlexError(w, r, loadErr)
+		return
+	}
+	if explicitCAS && expectedRev != existingRev {
+		Error(w, r, http.StatusConflict, "REVISION_CONFLICT", "agent connection sharing revision changed")
+		return
+	}
+	if !explicitCAS {
+		expectedRev = existingRev
+	}
+	owner := sharing.Owner{PrincipalID: caller.PrincipalID}
+	if existingACL != nil {
+		owner = existingACL.Owner
+	}
+	if req.Owner != nil {
+		validatedOwner, oErr := sharing.ValidateOwnerForCaller(opCaller, *req.Owner)
+		if oErr != nil {
+			writeAgentPlexError(w, r, oErr)
+			return
+		}
+		owner = validatedOwner
+	}
+	now := h.now()
+	grants := make([]sharing.Grant, len(req.Grants))
+	for i, g := range req.Grants {
+		cp := g.Clone()
+		if cp.ID == "" {
+			cp.ID = sharing.NewGrantID()
+		}
+		if cp.GrantedBy == "" {
+			cp.GrantedBy = caller.PrincipalID
+		}
+		if cp.GrantedAt.IsZero() {
+			cp.GrantedAt = now
+		}
+		grants[i] = cp
+	}
+	if err := sharing.ValidateGrantsForCaller(opCaller, owner, grants); err != nil {
+		writeAgentPlexError(w, r, err)
+		return
+	}
+	vis, err := sharing.NormalizeVisibility(req.Visibility, len(grants) > 0)
+	if err != nil {
+		writeAgentPlexError(w, r, err)
+		return
+	}
+	acl := AgentConnectionACL{
+		ConnectionID: connID,
+		TenantID:     tenant,
+		Owner:        owner,
+		Visibility:   vis,
+		Grants:       grants,
+	}
+	raw, err := json.Marshal(acl)
+	if err != nil {
+		writeAgentPlexError(w, r, err)
+		return
+	}
+	saved, err := h.Store.Put(r.Context(), resources.Record{
+		TenantID: tenant,
+		Kind:     KindAgentConnectionACL,
+		ID:       connID,
+		Spec:     raw,
+	}, expectedRev)
+	if err != nil {
+		writeAgentPlexError(w, r, err)
+		return
+	}
+	connDigest := agentConnectionDigest(connRec.Spec)
+	sum, err := h.evaluateConnectionTrust(r.Context(), tenant, connID, connDigest)
+	if err != nil {
+		writeAgentPlexError(w, r, err)
+		return
+	}
+	w.Header().Set("ETag", fmt.Sprintf("%q", strconv.FormatUint(saved.Revision, 10)))
+	JSON(w, http.StatusOK, map[string]any{
+		"connection_id": acl.ConnectionID,
+		"tenant_id":     acl.TenantID,
+		"owner":         acl.Owner,
+		"visibility":    acl.Visibility,
+		"grants":        acl.Grants,
+		"revision":      saved.Revision,
+		"trust":         sum,
+	})
+}
+
+func (h *ConnectedHandler) canInspectAgentConnection(r *http.Request, tenant, connID, connDigest string, conn cloudagents.Connection) bool {
+	if privilegedOrDevelopment(r, h.Development, models.RoleAdmin, models.RoleDeployer) {
+		return true
+	}
+	if h.authorize(r, "a2a:agent:"+connID+":invoke") == nil {
+		return true
+	}
+	for _, op := range agentConnectionOperations(conn) {
+		if h.authorize(r, "a2a:agent:"+connID+":"+op) == nil {
+			return true
+		}
+	}
+	caller, err := h.sharingCaller(r, tenant)
+	if err != nil {
+		return false
+	}
+	if ok, err := h.authorizeAgentConnectionShareCaller(r.Context(), caller, tenant, connID, connDigest, sharing.VerbRead); err == nil && ok {
+		return true
+	}
+	if ok, err := h.authorizeAgentConnectionShareCaller(r.Context(), caller, tenant, connID, connDigest, sharing.VerbInvoke); err == nil && ok {
+		return true
+	}
+	return false
+}
+
+// GetAgentConnectionTrust serves GET /api/v1/a2a/connections/{id}/trust (RouteAuthenticated).
+func (h *ConnectedHandler) GetAgentConnectionTrust(w http.ResponseWriter, r *http.Request) {
+	tenant, ok := h.tenant(w, r)
+	if !ok {
+		return
+	}
+	connID := idParam(r)
+	connRec, err := h.Store.Get(r.Context(), tenant, "agent-connection", connID)
+	if err != nil {
+		writeAgentPlexError(w, r, err)
+		return
+	}
+	var conn cloudagents.Connection
+	if err := json.Unmarshal(connRec.Spec, &conn); err != nil {
+		Error(w, r, http.StatusServiceUnavailable, "AGENT_UNAVAILABLE", "agent connection is invalid")
+		return
+	}
+	connDigest := agentConnectionDigest(connRec.Spec)
+	if !h.canInspectAgentConnection(r, tenant, connID, connDigest, conn) {
+		Error(w, r, http.StatusForbidden, "SHARE_ACCESS_DENIED", "caller is not authorized to inspect this agent connection")
+		return
+	}
+	sum, err := h.evaluateConnectionTrust(r.Context(), tenant, connID, connDigest)
+	if err != nil {
+		writeAgentPlexError(w, r, err)
+		return
+	}
+	JSON(w, http.StatusOK, sum)
+}
+
+func parseAgentListFilter(r *http.Request) (agentplex.ListFilter, string, string, error) {
+	skFilter, createdByKind, minTrustTier, err := parseSkillListFilter(r)
+	if err != nil {
+		return agentplex.ListFilter{}, "", "", err
+	}
+	return agentplex.ListFilter{
+		OwnerPrincipalID: skFilter.OwnerPrincipalID,
+		OwnerGroup:       skFilter.OwnerGroup,
+		Visibility:       skFilter.Visibility,
+		Tags:             skFilter.Tags,
+		Query:            skFilter.Query,
+	}, createdByKind, minTrustTier, nil
+}
+
+func (h *ConnectedHandler) listVisibleAgentViews(
+	ctx context.Context,
+	tenant string,
+	caller sharing.Caller,
+	filter agentplex.ListFilter,
+	createdByKind string,
+	minTrustTier string,
+	ap *AccessPoint,
+	agentRules *toolpolicy.Set,
+) ([]SharedAgentView, error) {
+	svc := h.agentPlexService()
+	if svc == nil {
+		return []SharedAgentView{}, nil
+	}
+	items, err := svc.ListVisible(ctx, caller, filter, h.agentTierLookup(tenant))
+	if err != nil {
+		return nil, err
+	}
+	out := make([]SharedAgentView, 0, len(items))
+	pCaller := policyCallerFromSharing(caller)
+	now := h.now()
+	for _, ag := range items {
+		if createdByKind != "" && ag.Provenance.CreatedByCallerKind != createdByKind {
+			continue
+		}
+		sum, err := h.evaluateAgentTrust(ctx, tenant, ag, ag.LatestDigest)
+		if err != nil {
+			return nil, err
+		}
+		if minTrustTier != "" && !trust.MeetTier(sum.Tier, minTrustTier) {
+			continue
+		}
+		if ap != nil {
+			if sum.Quarantined || sum.Tier == trust.TierQuarantined {
+				continue
+			}
+			if ap.MinAgentTrustTier != "" && !trust.MeetTier(sum.Tier, ap.MinAgentTrustTier) {
+				continue
+			}
+			if agentRules.Len() > 0 {
+				tf := sum.ToolPolicyFacts()
+				facts := toolpolicy.Facts{
+					ToolName:        ag.ID,
+					ToolConnection:  "agentplex",
+					Caller:          pCaller,
+					AccessPointID:   ap.ID,
+					AccessPointTags: ap.Labels,
+					Time:            now,
+					Trust:           &tf,
+				}
+				if agentRules.Hidden(ctx, facts) {
+					continue
+				}
+			}
+		}
+		out = append(out, SharedAgentView{SharedAgent: ag, Trust: sum})
+	}
+	return out, nil
+}
+
+// ListSharedAgents serves GET /api/v1/a2a/shared.
+func (h *ConnectedHandler) ListSharedAgents(w http.ResponseWriter, r *http.Request) {
+	tenant, ok := h.tenant(w, r)
+	if !ok {
+		return
+	}
+	caller, err := h.sharingCaller(r, tenant)
+	if err != nil {
+		writeAgentPlexError(w, r, err)
+		return
+	}
+	filter, createdByKind, minTrustTier, err := parseAgentListFilter(r)
+	if err != nil {
+		Error(w, r, http.StatusBadRequest, "INVALID_FILTER", err.Error())
+		return
+	}
+	views, err := h.listVisibleAgentViews(r.Context(), tenant, caller, filter, createdByKind, minTrustTier, nil, nil)
+	if err != nil {
+		writeAgentPlexError(w, r, err)
+		return
+	}
+	JSON(w, http.StatusOK, map[string]any{"shared_agents": views})
+}
+
+type createSharedAgentEnvelope struct {
+	ID                   string                `json:"id,omitempty"`
+	Version              string                `json:"version,omitempty"`
+	Notes                string                `json:"notes,omitempty"`
+	Owner                sharing.Owner         `json:"owner,omitempty"`
+	Visibility           sharing.Visibility    `json:"visibility,omitempty"`
+	Grants               []sharing.Grant       `json:"grants,omitempty"`
+	Spec                 json.RawMessage       `json:"spec,omitempty"`
+	Name                 string                `json:"name,omitempty"`
+	Description          string                `json:"description,omitempty"`
+	Instructions         string                `json:"instructions,omitempty"`
+	Model                string                `json:"model,omitempty"`
+	AccessPointID        string                `json:"access_point_id,omitempty"`
+	DelegateConnectionID string                `json:"delegate_connection_id,omitempty"`
+	SkillRefs            []agentplex.SkillPin  `json:"skill_refs,omitempty"`
+	ToolRefs             []string              `json:"tool_refs,omitempty"`
+	SubagentRefs         []string              `json:"subagent_refs,omitempty"`
+	MaxTokens            int                   `json:"max_tokens,omitempty"`
+	Temperature          *float64              `json:"temperature,omitempty"`
+	InputSchema          map[string]any        `json:"input_schema,omitempty"`
+	OutputSchema         map[string]any        `json:"output_schema,omitempty"`
+	Tags                 map[string]string     `json:"tags,omitempty"`
+	Revision             *uint64               `json:"revision,omitempty"`
+	ExpectedRevision     *uint64               `json:"expected_revision,omitempty"`
+}
+
+func extractAgentSpecFromEnvelope(env createSharedAgentEnvelope) (agentplex.AgentSpec, error) {
+	if len(bytes.TrimSpace(env.Spec)) > 0 && string(bytes.TrimSpace(env.Spec)) != "null" {
+		return agentplex.DecodeAgentSpec(env.Spec)
+	}
+	return agentplex.AgentSpec{
+		Name:                 env.Name,
+		Description:          env.Description,
+		Instructions:         env.Instructions,
+		Model:                env.Model,
+		AccessPointID:        env.AccessPointID,
+		DelegateConnectionID: env.DelegateConnectionID,
+		SkillRefs:            env.SkillRefs,
+		ToolRefs:             env.ToolRefs,
+		SubagentRefs:         env.SubagentRefs,
+		MaxTokens:            env.MaxTokens,
+		Temperature:          env.Temperature,
+		InputSchema:          env.InputSchema,
+		OutputSchema:         env.OutputSchema,
+		Tags:                 env.Tags,
+	}, nil
+}
+
+func (h *ConnectedHandler) createSharedAgentForCaller(w http.ResponseWriter, r *http.Request, tenant string, caller sharing.Caller, defaultAccessPointID string) {
+	svc := h.agentPlexService()
+	if svc == nil {
+		Error(w, r, http.StatusServiceUnavailable, "STORE_UNAVAILABLE", "agent registry unavailable")
+		return
+	}
+	var env createSharedAgentEnvelope
+	if err := decodeControlJSON(r, h.maxControlBodyBytes(), &env); err != nil {
+		if errors.Is(err, errBodyTooLarge) {
+			Error(w, r, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", err.Error())
+			return
+		}
+		writeAgentPlexError(w, r, fmt.Errorf("%w: %v", agentplex.ErrInvalid, err))
+		return
+	}
+	spec, err := extractAgentSpecFromEnvelope(env)
+	if err != nil {
+		writeAgentPlexError(w, r, err)
+		return
+	}
+	id := strings.TrimSpace(env.ID)
+	if id == "" && agentplex.ValidSlug(strings.TrimSpace(spec.Name)) {
+		id = strings.TrimSpace(spec.Name)
+	}
+	if id == "shared" || id == "connections" || id == "invocations" {
+		Error(w, r, http.StatusBadRequest, "INVALID_AGENT", fmt.Sprintf("agent id %q is reserved", id))
+		return
+	}
+	if spec.AccessPointID == "" && defaultAccessPointID != "" && spec.DelegateConnectionID == "" {
+		spec.AccessPointID = defaultAccessPointID
+	}
+	ag, ver, err := svc.Create(r.Context(), caller, agentplex.CreateInput{
+		ID:         id,
+		Version:    env.Version,
+		Notes:      env.Notes,
+		Spec:       spec,
+		Owner:      env.Owner,
+		Visibility: env.Visibility,
+		Grants:     env.Grants,
+	})
+	if err != nil {
+		writeAgentPlexError(w, r, err)
+		return
+	}
+	sum, err := h.evaluateAgentTrust(r.Context(), tenant, ag, ver.Digest)
+	if err != nil {
+		writeAgentPlexError(w, r, err)
+		return
+	}
+	specCopy := ver.Spec.Clone()
+	w.Header().Set("ETag", fmt.Sprintf("%q", strconv.FormatUint(ag.Revision, 10)))
+	JSON(w, http.StatusCreated, SharedAgentView{SharedAgent: ag, Spec: &specCopy, Trust: sum})
+}
+
+// CreateSharedAgent serves POST /api/v1/a2a/shared.
+func (h *ConnectedHandler) CreateSharedAgent(w http.ResponseWriter, r *http.Request) {
+	tenant, ok := h.tenant(w, r)
+	if !ok {
+		return
+	}
+	caller, err := h.sharingCaller(r, tenant)
+	if err != nil {
+		writeAgentPlexError(w, r, err)
+		return
+	}
+	h.createSharedAgentForCaller(w, r, tenant, caller, "")
+}
+
+func (h *ConnectedHandler) loadLatestSharedAgentSpec(ctx context.Context, tenant string, ag *agentplex.SharedAgent) *agentplex.AgentSpec {
+	if h == nil || h.Store == nil || ag == nil || ag.LatestVersion == "" {
+		return nil
+	}
+	rec, err := h.Store.Get(ctx, tenant, agentplex.KindSharedAgentVersion, ag.ID+"@"+ag.LatestVersion)
+	if err != nil {
+		return nil
+	}
+	var ver agentplex.SharedAgentVersion
+	if err := json.Unmarshal(rec.Spec, &ver); err != nil {
+		return nil
+	}
+	cp := ver.Spec.Clone()
+	return &cp
+}
+
+func (h *ConnectedHandler) getSharedAgentForCaller(w http.ResponseWriter, r *http.Request, tenant string, caller sharing.Caller, id string) {
+	svc := h.agentPlexService()
+	if svc == nil {
+		Error(w, r, http.StatusServiceUnavailable, "STORE_UNAVAILABLE", "agent registry unavailable")
+		return
+	}
+	ag, err := svc.Get(r.Context(), caller, id, h.agentTierLookup(tenant))
+	if err != nil {
+		writeAgentPlexError(w, r, err)
+		return
+	}
+	sum, err := h.evaluateAgentTrust(r.Context(), tenant, ag, ag.LatestDigest)
+	if err != nil {
+		writeAgentPlexError(w, r, err)
+		return
+	}
+	spec := h.loadLatestSharedAgentSpec(r.Context(), tenant, ag)
+	w.Header().Set("ETag", fmt.Sprintf("%q", strconv.FormatUint(ag.Revision, 10)))
+	JSON(w, http.StatusOK, SharedAgentView{SharedAgent: ag, Spec: spec, Trust: sum})
+}
+
+// GetSharedAgent serves GET /api/v1/a2a/shared/{id}.
+func (h *ConnectedHandler) GetSharedAgent(w http.ResponseWriter, r *http.Request) {
+	tenant, ok := h.tenant(w, r)
+	if !ok {
+		return
+	}
+	caller, err := h.sharingCaller(r, tenant)
+	if err != nil {
+		writeAgentPlexError(w, r, err)
+		return
+	}
+	h.getSharedAgentForCaller(w, r, tenant, caller, idParam(r))
+}
+
+func (h *ConnectedHandler) publishSharedAgentVersionForCaller(w http.ResponseWriter, r *http.Request, tenant string, caller sharing.Caller, id, defaultAccessPointID string) {
+	svc := h.agentPlexService()
+	if svc == nil {
+		Error(w, r, http.StatusServiceUnavailable, "STORE_UNAVAILABLE", "agent registry unavailable")
+		return
+	}
+	var env createSharedAgentEnvelope
+	if err := decodeControlJSON(r, h.maxControlBodyBytes(), &env); err != nil {
+		if errors.Is(err, errBodyTooLarge) {
+			Error(w, r, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", err.Error())
+			return
+		}
+		writeAgentPlexError(w, r, fmt.Errorf("%w: %v", agentplex.ErrInvalid, err))
+		return
+	}
+	spec, err := extractAgentSpecFromEnvelope(env)
+	if err != nil {
+		writeAgentPlexError(w, r, err)
+		return
+	}
+	if spec.AccessPointID == "" && defaultAccessPointID != "" && spec.DelegateConnectionID == "" {
+		spec.AccessPointID = defaultAccessPointID
+	}
+	expectedRev, _, revErr := resolveCASRevision(r, env.Revision, env.ExpectedRevision)
+	if revErr != nil {
+		Error(w, r, http.StatusBadRequest, "INVALID_REVISION", revErr.Error())
+		return
+	}
+	existedBefore := false
+	if existing, gErr := svc.Get(r.Context(), caller, id, h.agentTierLookup(tenant)); gErr == nil && env.Version != "" {
+		for _, vs := range existing.Versions {
+			if vs.Version == env.Version {
+				existedBefore = true
+				break
+			}
+		}
+	}
+	ag, ver, err := svc.PublishVersion(r.Context(), caller, id, agentplex.PublishVersionInput{
+		Version:          env.Version,
+		Notes:            env.Notes,
+		Spec:             spec,
+		ExpectedRevision: expectedRev,
+	})
+	if err != nil {
+		writeAgentPlexError(w, r, err)
+		return
+	}
+	sum, err := h.evaluateAgentTrust(r.Context(), tenant, ag, ver.Digest)
+	if err != nil {
+		writeAgentPlexError(w, r, err)
+		return
+	}
+	status := http.StatusCreated
+	if existedBefore {
+		status = http.StatusOK
+	}
+	w.Header().Set("ETag", fmt.Sprintf("%q", strconv.FormatUint(ag.Revision, 10)))
+	JSON(w, status, SharedAgentPublishResponse{SharedAgent: ag, PublishedVersion: ver, Trust: sum})
+}
+
+// PublishSharedAgentVersion serves POST /api/v1/a2a/shared/{id}/versions.
+func (h *ConnectedHandler) PublishSharedAgentVersion(w http.ResponseWriter, r *http.Request) {
+	tenant, ok := h.tenant(w, r)
+	if !ok {
+		return
+	}
+	caller, err := h.sharingCaller(r, tenant)
+	if err != nil {
+		writeAgentPlexError(w, r, err)
+		return
+	}
+	h.publishSharedAgentVersionForCaller(w, r, tenant, caller, idParam(r), "")
+}
+
+func (h *ConnectedHandler) updateSharedAgentSharesForCaller(w http.ResponseWriter, r *http.Request, tenant string, caller sharing.Caller, id string) {
+	svc := h.agentPlexService()
+	if svc == nil {
+		Error(w, r, http.StatusServiceUnavailable, "STORE_UNAVAILABLE", "agent registry unavailable")
+		return
+	}
+	var req updateSharesRequest
+	if err := decodeControlJSON(r, h.maxControlBodyBytes(), &req); err != nil {
+		if errors.Is(err, errBodyTooLarge) {
+			Error(w, r, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", err.Error())
+			return
+		}
+		writeAgentPlexError(w, r, fmt.Errorf("%w: %v", agentplex.ErrInvalid, err))
+		return
+	}
+	expectedRev, explicitCAS, revErr := resolveCASRevision(r, req.Revision, req.ExpectedRevision)
+	if revErr != nil {
+		Error(w, r, http.StatusBadRequest, "INVALID_REVISION", revErr.Error())
+		return
+	}
+	if !explicitCAS {
+		rec, err := h.Store.Get(r.Context(), tenant, agentplex.KindSharedAgent, id)
+		if err != nil {
+			writeAgentPlexError(w, r, err)
+			return
+		}
+		expectedRev = rec.Revision
+	}
+	ag, err := svc.UpdateSharing(r.Context(), caller, id, expectedRev, req.Visibility, req.Grants, req.Owner)
+	if err != nil {
+		writeAgentPlexError(w, r, err)
+		return
+	}
+	sum, err := h.evaluateAgentTrust(r.Context(), tenant, ag, ag.LatestDigest)
+	if err != nil {
+		writeAgentPlexError(w, r, err)
+		return
+	}
+	spec := h.loadLatestSharedAgentSpec(r.Context(), tenant, ag)
+	w.Header().Set("ETag", fmt.Sprintf("%q", strconv.FormatUint(ag.Revision, 10)))
+	JSON(w, http.StatusOK, SharedAgentView{SharedAgent: ag, Spec: spec, Trust: sum})
+}
+
+// UpdateSharedAgentShares serves PUT /api/v1/a2a/shared/{id}/shares.
+func (h *ConnectedHandler) UpdateSharedAgentShares(w http.ResponseWriter, r *http.Request) {
+	tenant, ok := h.tenant(w, r)
+	if !ok {
+		return
+	}
+	caller, err := h.sharingCaller(r, tenant)
+	if err != nil {
+		writeAgentPlexError(w, r, err)
+		return
+	}
+	h.updateSharedAgentSharesForCaller(w, r, tenant, caller, idParam(r))
+}
+
+func resolveAgentForkVersions(src *agentplex.SharedAgent, req forkResourceRequest) (sourceVer, initialVer string) {
+	sourceVer = strings.TrimSpace(req.SourceVersion)
+	initialVer = strings.TrimSpace(req.InitialVersion)
+	ver := strings.TrimSpace(req.Version)
+	if ver == "" {
+		return sourceVer, initialVer
+	}
+	if sourceVer != "" {
+		if initialVer == "" {
+			initialVer = ver
+		}
+		return sourceVer, initialVer
+	}
+	if strings.HasPrefix(ver, "sha256:") || ver == "latest" {
+		return ver, initialVer
+	}
+	if src != nil {
+		for _, vs := range src.Versions {
+			if vs.Version == ver {
+				if initialVer == "" {
+					initialVer = ver
+				}
+				return ver, initialVer
+			}
+		}
+	}
+	if initialVer == "" {
+		initialVer = ver
+	}
+	return sourceVer, initialVer
+}
+
+func (h *ConnectedHandler) forkSharedAgentForCaller(w http.ResponseWriter, r *http.Request, tenant string, caller sharing.Caller, sourceID string) {
+	svc := h.agentPlexService()
+	if svc == nil {
+		Error(w, r, http.StatusServiceUnavailable, "STORE_UNAVAILABLE", "agent registry unavailable")
+		return
+	}
+	var req forkResourceRequest
+	if err := decodeControlJSON(r, h.maxControlBodyBytes(), &req); err != nil {
+		if errors.Is(err, errBodyTooLarge) {
+			Error(w, r, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", err.Error())
+			return
+		}
+		writeAgentPlexError(w, r, fmt.Errorf("%w: %v", agentplex.ErrInvalid, err))
+		return
+	}
+	newID := strings.TrimSpace(req.NewID)
+	if newID == "shared" || newID == "connections" || newID == "invocations" {
+		Error(w, r, http.StatusBadRequest, "INVALID_AGENT", fmt.Sprintf("agent id %q is reserved", newID))
+		return
+	}
+	src, _ := svc.Get(r.Context(), caller, sourceID, h.agentTierLookup(tenant))
+	srcVer, initVer := resolveAgentForkVersions(src, req)
+	ag, ver, err := svc.Fork(r.Context(), caller, sourceID, agentplex.ForkInput{
+		NewID:          newID,
+		NewName:        req.NewName,
+		Description:    req.Description,
+		SourceVersion:  srcVer,
+		InitialVersion: initVer,
+		Owner:          req.Owner,
+		Visibility:     req.Visibility,
+		Grants:         req.Grants,
+	}, h.agentTierLookup(tenant))
+	if err != nil {
+		writeAgentPlexError(w, r, err)
+		return
+	}
+	sum, err := h.evaluateAgentTrust(r.Context(), tenant, ag, ver.Digest)
+	if err != nil {
+		writeAgentPlexError(w, r, err)
+		return
+	}
+	specCopy := ver.Spec.Clone()
+	w.Header().Set("ETag", fmt.Sprintf("%q", strconv.FormatUint(ag.Revision, 10)))
+	JSON(w, http.StatusCreated, SharedAgentView{SharedAgent: ag, Spec: &specCopy, Trust: sum})
+}
+
+// ForkSharedAgent serves POST /api/v1/a2a/shared/{id}/fork.
+func (h *ConnectedHandler) ForkSharedAgent(w http.ResponseWriter, r *http.Request) {
+	tenant, ok := h.tenant(w, r)
+	if !ok {
+		return
+	}
+	caller, err := h.sharingCaller(r, tenant)
+	if err != nil {
+		writeAgentPlexError(w, r, err)
+		return
+	}
+	h.forkSharedAgentForCaller(w, r, tenant, caller, idParam(r))
+}
+
+func resolveAgentTargetDigest(ag *agentplex.SharedAgent, versionParam, digestParam string) (string, error) {
+	versionParam = strings.TrimSpace(versionParam)
+	digestParam = strings.TrimSpace(digestParam)
+	if digestParam != "" {
+		if !sharing.ValidDigest(digestParam) {
+			return "", fmt.Errorf("%w: invalid sha256 digest", agentplex.ErrInvalid)
+		}
+		if versionParam != "" {
+			for _, vs := range ag.Versions {
+				if vs.Version == versionParam {
+					if vs.Digest != digestParam {
+						return "", fmt.Errorf("%w: version %q does not match digest %s", agentplex.ErrInvalid, versionParam, digestParam)
+					}
+					return digestParam, nil
+				}
+			}
+			return "", agentplex.ErrVersionNotFound
+		}
+		for _, vs := range ag.Versions {
+			if vs.Digest == digestParam {
+				return digestParam, nil
+			}
+		}
+		return "", agentplex.ErrVersionNotFound
+	}
+	if versionParam == "" || versionParam == "latest" {
+		return ag.LatestDigest, nil
+	}
+	if strings.HasPrefix(versionParam, "sha256:") {
+		return resolveAgentTargetDigest(ag, "", versionParam)
+	}
+	for _, vs := range ag.Versions {
+		if vs.Version == versionParam {
+			return vs.Digest, nil
+		}
+	}
+	return "", agentplex.ErrVersionNotFound
+}
+
+func (h *ConnectedHandler) getSharedAgentTrustForCaller(w http.ResponseWriter, r *http.Request, tenant string, caller sharing.Caller, id string) {
+	svc := h.agentPlexService()
+	if svc == nil {
+		Error(w, r, http.StatusServiceUnavailable, "STORE_UNAVAILABLE", "agent registry unavailable")
+		return
+	}
+	ag, err := svc.Get(r.Context(), caller, id, h.agentTierLookup(tenant))
+	if err != nil {
+		writeAgentPlexError(w, r, err)
+		return
+	}
+	targetDigest, err := resolveAgentTargetDigest(ag, r.URL.Query().Get("version"), r.URL.Query().Get("digest"))
+	if err != nil {
+		writeAgentPlexError(w, r, err)
+		return
+	}
+	sum, err := h.evaluateAgentTrust(r.Context(), tenant, ag, targetDigest)
+	if err != nil {
+		writeAgentPlexError(w, r, err)
+		return
+	}
+	JSON(w, http.StatusOK, sum)
+}
+
+// GetSharedAgentTrust serves GET /api/v1/a2a/shared/{id}/trust.
+func (h *ConnectedHandler) GetSharedAgentTrust(w http.ResponseWriter, r *http.Request) {
+	tenant, ok := h.tenant(w, r)
+	if !ok {
+		return
+	}
+	caller, err := h.sharingCaller(r, tenant)
+	if err != nil {
+		writeAgentPlexError(w, r, err)
+		return
+	}
+	h.getSharedAgentTrustForCaller(w, r, tenant, caller, idParam(r))
+}
+
+func (h *ConnectedHandler) loadAgentRecordForGovernance(ctx context.Context, tenant, id string) (*agentplex.SharedAgent, error) {
+	if h == nil || h.Store == nil {
+		return nil, agentplex.ErrNotFound
+	}
+	rec, err := h.Store.Get(ctx, tenant, agentplex.KindSharedAgent, id)
+	if err != nil {
+		if errors.Is(err, resources.ErrNotFound) {
+			return nil, agentplex.ErrNotFound
+		}
+		return nil, err
+	}
+	var ag agentplex.SharedAgent
+	if err := json.Unmarshal(rec.Spec, &ag); err != nil || ag.TenantID != tenant || ag.ID != id {
+		return nil, agentplex.ErrInvalid
+	}
+	ag.Revision = rec.Revision
+	return &ag, nil
+}
+
+// AttestSharedAgent serves POST /api/v1/a2a/shared/{id}/attest (RouteAdmin).
+func (h *ConnectedHandler) AttestSharedAgent(w http.ResponseWriter, r *http.Request) {
+	if !privilegedOrDevelopment(r, h.Development, models.RoleAdmin) {
+		Error(w, r, http.StatusForbidden, "FORBIDDEN", "administrator role required to attest shared agent versions")
+		return
+	}
+	tenant, ok := h.tenant(w, r)
+	if !ok {
+		return
+	}
+	caller, err := h.sharingCaller(r, tenant)
+	if err != nil {
+		writeAgentPlexError(w, r, err)
+		return
+	}
+	caller.IsAdmin = true
+	req, err := decodeOptionalGovernanceJSON(r, h.maxControlBodyBytes())
+	if err != nil {
+		if errors.Is(err, errBodyTooLarge) {
+			Error(w, r, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", err.Error())
+			return
+		}
+		writeAgentPlexError(w, r, err)
+		return
+	}
+	ag, err := h.loadAgentRecordForGovernance(r.Context(), tenant, idParam(r))
+	if err != nil {
+		writeAgentPlexError(w, r, err)
+		return
+	}
+	verParam := req.Version
+	if verParam == "" {
+		verParam = r.URL.Query().Get("version")
+	}
+	digParam := req.Digest
+	if digParam == "" {
+		digParam = r.URL.Query().Get("digest")
+	}
+	targetDigest, err := resolveAgentTargetDigest(ag, verParam, digParam)
+	if err != nil {
+		writeAgentPlexError(w, r, err)
+		return
+	}
+	ts := h.trustService()
+	if ts == nil {
+		Error(w, r, http.StatusServiceUnavailable, "STORE_UNAVAILABLE", "trust service unavailable")
+		return
+	}
+	att, err := ts.Attest(r.Context(), caller, usageledger.PlaneA2A, ag.ID, targetDigest, req.Notes)
+	if err != nil {
+		writeAgentPlexError(w, r, err)
+		return
+	}
+	sum, err := h.evaluateAgentTrust(r.Context(), tenant, ag, targetDigest)
+	if err != nil {
+		writeAgentPlexError(w, r, err)
+		return
+	}
+	JSON(w, http.StatusOK, map[string]any{"attestation": att, "trust": sum})
+}
+
+// RevokeSharedAgentAttestation serves DELETE /api/v1/a2a/shared/{id}/attest (RouteAdmin).
+func (h *ConnectedHandler) RevokeSharedAgentAttestation(w http.ResponseWriter, r *http.Request) {
+	if !privilegedOrDevelopment(r, h.Development, models.RoleAdmin) {
+		Error(w, r, http.StatusForbidden, "FORBIDDEN", "administrator role required to revoke shared agent attestations")
+		return
+	}
+	tenant, ok := h.tenant(w, r)
+	if !ok {
+		return
+	}
+	caller, err := h.sharingCaller(r, tenant)
+	if err != nil {
+		writeAgentPlexError(w, r, err)
+		return
+	}
+	caller.IsAdmin = true
+	req, err := decodeOptionalGovernanceJSON(r, h.maxControlBodyBytes())
+	if err != nil {
+		if errors.Is(err, errBodyTooLarge) {
+			Error(w, r, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", err.Error())
+			return
+		}
+		writeAgentPlexError(w, r, err)
+		return
+	}
+	ag, err := h.loadAgentRecordForGovernance(r.Context(), tenant, idParam(r))
+	if err != nil {
+		writeAgentPlexError(w, r, err)
+		return
+	}
+	verParam := req.Version
+	if verParam == "" {
+		verParam = r.URL.Query().Get("version")
+	}
+	digParam := req.Digest
+	if digParam == "" {
+		digParam = r.URL.Query().Get("digest")
+	}
+	targetDigest, err := resolveAgentTargetDigest(ag, verParam, digParam)
+	if err != nil {
+		writeAgentPlexError(w, r, err)
+		return
+	}
+	ts := h.trustService()
+	if ts == nil {
+		Error(w, r, http.StatusServiceUnavailable, "STORE_UNAVAILABLE", "trust service unavailable")
+		return
+	}
+	if err := ts.RevokeAttestation(r.Context(), caller, usageledger.PlaneA2A, ag.ID, targetDigest); err != nil {
+		writeAgentPlexError(w, r, err)
+		return
+	}
+	sum, err := h.evaluateAgentTrust(r.Context(), tenant, ag, targetDigest)
+	if err != nil {
+		writeAgentPlexError(w, r, err)
+		return
+	}
+	JSON(w, http.StatusOK, map[string]any{"revoked": true, "digest": targetDigest, "trust": sum})
+}
+
+// QuarantineSharedAgent serves POST /api/v1/a2a/shared/{id}/quarantine (RouteOperator).
+func (h *ConnectedHandler) QuarantineSharedAgent(w http.ResponseWriter, r *http.Request) {
+	if !privilegedOrDevelopment(r, h.Development, models.RoleAdmin, models.RoleDeployer) {
+		Error(w, r, http.StatusForbidden, "FORBIDDEN", "operator role required to quarantine shared agents")
+		return
+	}
+	tenant, ok := h.tenant(w, r)
+	if !ok {
+		return
+	}
+	caller, err := h.sharingCaller(r, tenant)
+	if err != nil {
+		writeAgentPlexError(w, r, err)
+		return
+	}
+	opCaller := caller
+	opCaller.IsAdmin = true
+	req, err := decodeOptionalGovernanceJSON(r, h.maxControlBodyBytes())
+	if err != nil {
+		if errors.Is(err, errBodyTooLarge) {
+			Error(w, r, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", err.Error())
+			return
+		}
+		writeAgentPlexError(w, r, err)
+		return
+	}
+	ag, err := h.loadAgentRecordForGovernance(r.Context(), tenant, idParam(r))
+	if err != nil {
+		writeAgentPlexError(w, r, err)
+		return
+	}
+	var targetDigest string
+	if !req.AllVersions && r.URL.Query().Get("all_versions") != "true" {
+		verParam := req.Version
+		if verParam == "" {
+			verParam = r.URL.Query().Get("version")
+		}
+		digParam := req.Digest
+		if digParam == "" {
+			digParam = r.URL.Query().Get("digest")
+		}
+		targetDigest, err = resolveAgentTargetDigest(ag, verParam, digParam)
+		if err != nil {
+			writeAgentPlexError(w, r, err)
+			return
+		}
+	}
+	ts := h.trustService()
+	if ts == nil {
+		Error(w, r, http.StatusServiceUnavailable, "STORE_UNAVAILABLE", "trust service unavailable")
+		return
+	}
+	reason := req.Reason
+	if reason == "" {
+		reason = req.Notes
+	}
+	q, err := ts.Quarantine(r.Context(), opCaller, usageledger.PlaneA2A, ag.ID, targetDigest, reason)
+	if err != nil {
+		writeAgentPlexError(w, r, err)
+		return
+	}
+	evalDigest := targetDigest
+	if evalDigest == "" {
+		evalDigest = ag.LatestDigest
+	}
+	sum, err := h.evaluateAgentTrust(r.Context(), tenant, ag, evalDigest)
+	if err != nil {
+		writeAgentPlexError(w, r, err)
+		return
+	}
+	JSON(w, http.StatusOK, map[string]any{"quarantine": q, "trust": sum})
+}
+
+// ClearSharedAgentQuarantine serves DELETE /api/v1/a2a/shared/{id}/quarantine (RouteOperator).
+func (h *ConnectedHandler) ClearSharedAgentQuarantine(w http.ResponseWriter, r *http.Request) {
+	if !privilegedOrDevelopment(r, h.Development, models.RoleAdmin, models.RoleDeployer) {
+		Error(w, r, http.StatusForbidden, "FORBIDDEN", "operator role required to clear shared agent quarantine")
+		return
+	}
+	tenant, ok := h.tenant(w, r)
+	if !ok {
+		return
+	}
+	caller, err := h.sharingCaller(r, tenant)
+	if err != nil {
+		writeAgentPlexError(w, r, err)
+		return
+	}
+	opCaller := caller
+	opCaller.IsAdmin = true
+	req, err := decodeOptionalGovernanceJSON(r, h.maxControlBodyBytes())
+	if err != nil {
+		if errors.Is(err, errBodyTooLarge) {
+			Error(w, r, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", err.Error())
+			return
+		}
+		writeAgentPlexError(w, r, err)
+		return
+	}
+	ag, err := h.loadAgentRecordForGovernance(r.Context(), tenant, idParam(r))
+	if err != nil {
+		writeAgentPlexError(w, r, err)
+		return
+	}
+	var targetDigest string
+	if !req.AllVersions && r.URL.Query().Get("all_versions") != "true" {
+		verParam := req.Version
+		if verParam == "" {
+			verParam = r.URL.Query().Get("version")
+		}
+		digParam := req.Digest
+		if digParam == "" {
+			digParam = r.URL.Query().Get("digest")
+		}
+		targetDigest, err = resolveAgentTargetDigest(ag, verParam, digParam)
+		if err != nil {
+			writeAgentPlexError(w, r, err)
+			return
+		}
+	}
+	ts := h.trustService()
+	if ts == nil {
+		Error(w, r, http.StatusServiceUnavailable, "STORE_UNAVAILABLE", "trust service unavailable")
+		return
+	}
+	reason := req.Reason
+	if reason == "" {
+		reason = req.Notes
+	}
+	q, err := ts.ClearQuarantine(r.Context(), opCaller, usageledger.PlaneA2A, ag.ID, targetDigest, reason)
+	if err != nil {
+		writeAgentPlexError(w, r, err)
+		return
+	}
+	evalDigest := targetDigest
+	if evalDigest == "" {
+		evalDigest = ag.LatestDigest
+	}
+	sum, err := h.evaluateAgentTrust(r.Context(), tenant, ag, evalDigest)
+	if err != nil {
+		writeAgentPlexError(w, r, err)
+		return
+	}
+	JSON(w, http.StatusOK, map[string]any{"quarantine": q, "trust": sum})
+}
+
+func (h *ConnectedHandler) checkAgentTrustAndRules(
+	ctx context.Context,
+	caller sharing.Caller,
+	agentName string,
+	connLabel string,
+	version string,
+	digest string,
+	sum trust.Summary,
+	rawArgs []byte,
+	ap *AccessPoint,
+) (allowed bool, ruleID, errClass, message string) {
+	if sum.Quarantined || sum.Tier == trust.TierQuarantined {
+		reason := sum.QuarantineReason
+		if reason == "" {
+			reason = "quarantined"
+		}
+		return false, "quarantine", toolpolicy.ClassDenied, fmt.Sprintf("agent %q (%s) is quarantined: %s", agentName, digest, reason)
+	}
+	if ap != nil && ap.MinAgentTrustTier != "" && !trust.MeetTier(sum.Tier, ap.MinAgentTrustTier) {
+		return false, "min_agent_trust_tier", toolpolicy.ClassDenied, fmt.Sprintf(
+			"agent %q has earned trust tier %q (%d deduplicated uses, %d non-owner principals); access point requires at least %q",
+			agentName, sum.Tier, sum.DeduplicatedUses, sum.DistinctNonOwnerPrincipals, ap.MinAgentTrustTier,
+		)
+	}
+	if ap != nil && len(ap.AgentRules) > 0 {
+		set, err := toolpolicy.CompileCached(ap.AgentRules)
+		if err != nil {
+			return false, "", toolpolicy.ClassError, "access point agent policy rules could not be evaluated; the request was refused"
+		}
+		args, err := toolpolicy.ParseArgs(rawArgs)
+		if err != nil {
+			args = map[string]any{}
+		}
+		tf := sum.ToolPolicyFacts()
+		facts := toolpolicy.Facts{
+			ToolName:        agentName,
+			ToolConnection:  connLabel,
+			HasArgs:         true,
+			Args:            args,
+			Caller:          policyCallerFromSharing(caller),
+			AccessPointID:   ap.ID,
+			AccessPointTags: ap.Labels,
+			Time:            h.now(),
+			Trust:           &tf,
+		}
+		dec := set.Evaluate(ctx, facts)
+		telemetry.Metrics().RecordToolPolicy(ctx, decisionLabel(dec))
+		if !dec.Allowed {
+			msg := dec.Message
+			if msg == "" {
+				msg = fmt.Sprintf("agent %q (version %q, tier %q, %d deduplicated uses) denied by access point agent policy", agentName, version, sum.Tier, sum.DeduplicatedUses)
+			}
+			return false, dec.RuleID, dec.Class, msg
+		}
+	}
+	return true, "", "", ""
+}
+
+type sharedAgentInvokePayload struct {
+	Input         string           `json:"input,omitempty"`
+	Prompt        string           `json:"prompt,omitempty"`
+	Messages      []map[string]any `json:"messages,omitempty"`
+	Operation     string           `json:"operation,omitempty"`
+	Payload       json.RawMessage  `json:"payload,omitempty"`
+	SessionID     string           `json:"session_id,omitempty"`
+	AccessPointID string           `json:"access_point_id,omitempty"`
+	Version       string           `json:"version,omitempty"`
+	Digest        string           `json:"digest,omitempty"`
+}
+
+func extractSkillMarkdown(sk *skillsplex.Skill, ver *skillsplex.SkillVersion) string {
+	for _, f := range ver.Files {
+		if f.Path == "SKILL.md" {
+			return fmt.Sprintf("<skill id=%q version=%q digest=%q>\n%s\n</skill>", sk.ID, ver.Version, ver.Digest, strings.TrimSpace(f.Content))
+		}
+	}
+	return ""
+}
+
+func composeSystemPrompt(base string, skillSections []string) string {
+	var parts []string
+	if strings.TrimSpace(base) != "" {
+		parts = append(parts, strings.TrimSpace(base))
+	}
+	parts = append(parts, skillSections...)
+	return strings.Join(parts, "\n\n")
+}
+
+func extractUserMessages(in sharedAgentInvokePayload) ([]map[string]any, error) {
+	if len(in.Messages) > 0 {
+		out := make([]map[string]any, 0, len(in.Messages))
+		for _, m := range in.Messages {
+			role, _ := m["role"].(string)
+			if strings.EqualFold(role, "system") {
+				// System instructions come strictly from the immutable AgentSpec + pinned skills.
+				continue
+			}
+			if role == "" {
+				role = "user"
+			}
+			cp := make(map[string]any, len(m)+1)
+			for k, v := range m {
+				cp[k] = v
+			}
+			cp["role"] = role
+			out = append(out, cp)
+		}
+		if len(out) > 0 {
+			return out, nil
+		}
+	}
+	text := strings.TrimSpace(in.Input)
+	if text == "" {
+		text = strings.TrimSpace(in.Prompt)
+	}
+	if text == "" && len(bytes.TrimSpace(in.Payload)) > 0 && string(bytes.TrimSpace(in.Payload)) != "null" {
+		var s string
+		if json.Unmarshal(in.Payload, &s) == nil && strings.TrimSpace(s) != "" {
+			text = strings.TrimSpace(s)
+		} else {
+			text = string(bytes.TrimSpace(in.Payload))
+		}
+	}
+	if text == "" {
+		return nil, fmt.Errorf("shared agent invocation requires non-empty input or messages")
+	}
+	return []map[string]any{{"role": "user", "content": text}}, nil
+}
+
+func extractModelOutputText(protocol string, raw []byte) string {
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return strings.TrimSpace(string(raw))
+	}
+	switch protocol {
+	case WireAnthropic:
+		if content, ok := doc["content"].([]any); ok {
+			var parts []string
+			for _, item := range content {
+				if m, ok := item.(map[string]any); ok {
+					if t, ok := m["text"].(string); ok && t != "" {
+						parts = append(parts, t)
+					}
+				}
+			}
+			if len(parts) > 0 {
+				return strings.Join(parts, "\n")
+			}
+		}
+	case WireGenAI:
+		if cands, ok := doc["candidates"].([]any); ok && len(cands) > 0 {
+			if c0, ok := cands[0].(map[string]any); ok {
+				if content, ok := c0["content"].(map[string]any); ok {
+					if parts, ok := content["parts"].([]any); ok {
+						var texts []string
+						for _, p := range parts {
+							if pm, ok := p.(map[string]any); ok {
+								if t, ok := pm["text"].(string); ok && t != "" {
+									texts = append(texts, t)
+								}
+							}
+						}
+						if len(texts) > 0 {
+							return strings.Join(texts, "\n")
+						}
+					}
+				}
+			}
+		}
+	case WireOpenAIResponses:
+		if ot, ok := doc["output_text"].(string); ok && ot != "" {
+			return ot
+		}
+		if outArr, ok := doc["output"].([]any); ok {
+			var texts []string
+			for _, item := range outArr {
+				if im, ok := item.(map[string]any); ok {
+					if content, ok := im["content"].([]any); ok {
+						for _, c := range content {
+							if cm, ok := c.(map[string]any); ok {
+								if t, ok := cm["text"].(string); ok && t != "" {
+									texts = append(texts, t)
+								}
+							}
+						}
+					}
+				}
+			}
+			if len(texts) > 0 {
+				return strings.Join(texts, "\n")
+			}
+		}
+	default:
+		if choices, ok := doc["choices"].([]any); ok && len(choices) > 0 {
+			if c0, ok := choices[0].(map[string]any); ok {
+				if msg, ok := c0["message"].(map[string]any); ok {
+					if content, ok := msg["content"].(string); ok {
+						return content
+					}
+				}
+			}
+		}
+	}
+	if out, ok := doc["output"].(string); ok && out != "" {
+		return out
+	}
+	if txt, ok := doc["text"].(string); ok && txt != "" {
+		return txt
+	}
+	return ""
+}
+
+func (h *ConnectedHandler) resolveModelExecutionAccessPoint(
+	r *http.Request,
+	tenant string,
+	ap *AccessPoint,
+	call *accessPointCall,
+	requestedAPID string,
+	modelName string,
+) (AccessPoint, *accessPointCall, int, string, string, bool) {
+	if ap != nil && call != nil {
+		return *ap, call, 0, "", "", true
+	}
+	identity := GetWIFIdentity(r.Context())
+	targetID := strings.TrimSpace(requestedAPID)
+	if targetID == "" && h.Store != nil {
+		// Look for a unique access point in tenant that exposes modelName and admits caller.
+		if recs, err := h.Store.List(r.Context(), tenant, AccessPointKind); err == nil {
+			for _, rec := range recs {
+				candAP, vErr := h.validateAccessPoint(r.Context(), tenant, rec.ID, rec.Spec)
+				if vErr != nil {
+					continue
+				}
+				hasModel := false
+				for _, m := range candAP.Models {
+					if m.Name == modelName {
+						hasModel = true
+						break
+					}
+				}
+				if !hasModel {
+					continue
+				}
+				if identity != nil && identity.PrincipalID != "" {
+					if resolved, cErr := h.resolveAccessPointCaller(r.Context(), tenant, identity); cErr == nil && candAP.admits(identity, resolved) {
+						targetID = candAP.ID
+						break
+					}
+				} else if h.Development {
+					targetID = candAP.ID
+					break
+				}
+			}
+		}
+	}
+	if targetID == "" {
+		return AccessPoint{}, nil, http.StatusBadRequest, "ACCESS_POINT_REQUIRED", "invoke through /ap/{apid}/agents/{agent}/invoke or configure spec.access_point_id", false
+	}
+	rec, loadedAP, err := h.loadAccessPointRecord(r.Context(), tenant, targetID)
+	if err != nil {
+		if errors.Is(err, resources.ErrNotFound) {
+			return AccessPoint{}, nil, http.StatusNotFound, "ACCESS_POINT_NOT_FOUND", fmt.Sprintf("access point %q not found", targetID), false
+		}
+		return AccessPoint{}, nil, http.StatusServiceUnavailable, "ACCESS_POINT_UNAVAILABLE", "access point configuration is unavailable", false
+	}
+	var resolvedCaller accessPointCaller
+	if identity != nil && identity.PrincipalID != "" {
+		resolvedCaller, err = h.resolveAccessPointCaller(r.Context(), tenant, identity)
+		if err != nil {
+			return AccessPoint{}, nil, http.StatusServiceUnavailable, "CALLER_UNAVAILABLE", "caller resolution is unavailable", false
+		}
+		if !loadedAP.admits(identity, resolvedCaller) {
+			return AccessPoint{}, nil, http.StatusForbidden, "CALLER_NOT_ALLOWED", "caller is not admitted by access point " + targetID, false
+		}
+	} else if h.Development {
+		resolvedCaller = accessPointCaller{Kind: CallerUser}
+	} else {
+		return AccessPoint{}, nil, http.StatusUnauthorized, "UNAUTHENTICATED", "verified identity required", false
+	}
+	validatedAP, err := h.validateAccessPoint(r.Context(), tenant, targetID, rec.Spec)
+	if err != nil {
+		return AccessPoint{}, nil, http.StatusServiceUnavailable, "ACCESS_POINT_UNAVAILABLE", "access point references are unavailable", false
+	}
+	builtCall := &accessPointCall{
+		ID:         targetID,
+		CallerKind: resolvedCaller.Kind,
+		ClientID:   resolvedCaller.ClientID,
+		Revision:   rec.Revision,
+		QoS:        validatedAP.QoS != nil,
+		Project:    validatedAP.Project,
+		labels:     validatedAP.Labels,
+		Tags:       h.Tags.requestTagsForIdentity(r, tenant, validatedAP.Labels, identity),
+	}
+	if validatedAP.QoS != nil {
+		builtCall.Weight = validatedAP.QoS.Weight
+	}
+	return validatedAP, builtCall, 0, "", "", true
+}
+
+func (h *ConnectedHandler) buildInProcessModelRequest(
+	baseReq *http.Request,
+	childCtx context.Context,
+	tenant string,
+	targetAP AccessPoint,
+	spec agentplex.AgentSpec,
+	systemPrompt string,
+	userMessages []map[string]any,
+) (wireProtocol string, req *http.Request, status int, code, msg string, ok bool) {
+	var entry *AccessPointModel
+	for i := range targetAP.Models {
+		if targetAP.Models[i].Name == spec.Model {
+			entry = &targetAP.Models[i]
+			break
+		}
+	}
+	if entry == nil {
+		return "", nil, http.StatusNotFound, "MODEL_NOT_FOUND", fmt.Sprintf("model %q is not available through access point %q", spec.Model, targetAP.ID), false
+	}
+	conn, err := h.accessPointSurface(childCtx, tenant, entry.primary().SurfaceRef)
+	if err != nil {
+		return "", nil, http.StatusServiceUnavailable, "SURFACE_UNAVAILABLE", "model surface is unavailable", false
+	}
+
+	var localPath string
+	var payload map[string]any
+
+	switch conn.Surface.Protocol {
+	case clientplex.Messages:
+		wireProtocol = WireAnthropic
+		localPath = "/v1/messages"
+		maxTok := spec.MaxTokens
+		if maxTok <= 0 {
+			maxTok = 1024
+		}
+		payload = map[string]any{
+			"model":      spec.Model,
+			"max_tokens": maxTok,
+			"messages":   userMessages,
+		}
+		if systemPrompt != "" {
+			payload["system"] = systemPrompt
+		}
+		if spec.Temperature != nil {
+			payload["temperature"] = *spec.Temperature
+		}
+	case clientplex.GenAI, modelapi.ProtocolBusinessAICode:
+		wireProtocol = WireGenAI
+		localPath = "/v1beta/models/" + spec.Model + ":generateContent"
+		contents := make([]map[string]any, 0, len(userMessages))
+		for _, m := range userMessages {
+			role, _ := m["role"].(string)
+			if role == "assistant" {
+				role = "model"
+			} else {
+				role = "user"
+			}
+			text, _ := m["content"].(string)
+			contents = append(contents, map[string]any{
+				"role":  role,
+				"parts": []map[string]any{{"text": text}},
+			})
+		}
+		payload = map[string]any{"contents": contents}
+		if systemPrompt != "" {
+			payload["systemInstruction"] = map[string]any{
+				"parts": []map[string]any{{"text": systemPrompt}},
+			}
+		}
+		genCfg := map[string]any{}
+		if spec.MaxTokens > 0 {
+			genCfg["maxOutputTokens"] = spec.MaxTokens
+		}
+		if spec.Temperature != nil {
+			genCfg["temperature"] = *spec.Temperature
+		}
+		if len(genCfg) > 0 {
+			payload["generationConfig"] = genCfg
+		}
+	case clientplex.Responses:
+		wireProtocol = WireOpenAIResponses
+		localPath = "/v1/responses"
+		payload = map[string]any{
+			"model": spec.Model,
+			"input": userMessages,
+		}
+		if systemPrompt != "" {
+			payload["instructions"] = systemPrompt
+		}
+		if spec.MaxTokens > 0 {
+			payload["max_output_tokens"] = spec.MaxTokens
+		}
+		if spec.Temperature != nil {
+			payload["temperature"] = *spec.Temperature
+		}
+	default:
+		wireProtocol = WireOpenAIChat
+		localPath = "/v1/chat/completions"
+		msgs := make([]map[string]any, 0, len(userMessages)+1)
+		if systemPrompt != "" {
+			msgs = append(msgs, map[string]any{"role": "system", "content": systemPrompt})
+		}
+		msgs = append(msgs, userMessages...)
+		payload = map[string]any{
+			"model":    spec.Model,
+			"messages": msgs,
+		}
+		if spec.MaxTokens > 0 {
+			payload["max_tokens"] = spec.MaxTokens
+		}
+		if spec.Temperature != nil {
+			payload["temperature"] = *spec.Temperature
+		}
+	}
+
+	rawBody, err := json.Marshal(payload)
+	if err != nil {
+		return "", nil, http.StatusInternalServerError, "INTERNAL", "failed to encode model request", false
+	}
+
+	route := chi.NewRouteContext()
+	route.URLParams.Add("apid", targetAP.ID)
+	if wireProtocol == WireGenAI {
+		route.URLParams.Add("target", spec.Model+":generateContent")
+	}
+	ctxWithRoute := context.WithValue(childCtx, chi.RouteCtxKey, route)
+	cloned := baseReq.Clone(ctxWithRoute)
+	copiedURL := *baseReq.URL
+	cloned.URL = &copiedURL
+	cloned.Method = http.MethodPost
+	cloned.URL.Path = "/ap/" + targetAP.ID + localPath
+	cloned.URL.RawPath = ""
+	cloned.URL.RawQuery = ""
+	cloned.RequestURI = ""
+	cloned.Body = readCloser(rawBody)
+	cloned.ContentLength = int64(len(rawBody))
+	cloned.Header = baseReq.Header.Clone()
+	cloned.Header.Set("Content-Type", "application/json")
+	cloned.Header.Del("Content-Length")
+	if wireProtocol == WireAnthropic && cloned.Header.Get("anthropic-version") == "" {
+		cloned.Header.Set("anthropic-version", "2023-06-01")
+	}
+	return wireProtocol, cloned, 0, "", "", true
+}
+
+func (h *ConnectedHandler) executeSharedAgentInvocation(
+	w http.ResponseWriter,
+	r *http.Request,
+	tenant string,
+	caller sharing.Caller,
+	agentID string,
+	rawBody []byte,
+	ap *AccessPoint,
+	call *accessPointCall,
+	notFoundAsAccessPoint bool,
+) {
+	svc := h.agentPlexService()
+	if svc == nil {
+		Error(w, r, http.StatusServiceUnavailable, "STORE_UNAVAILABLE", "agent registry unavailable")
+		return
+	}
+
+	var inPayload sharedAgentInvokePayload
+	if len(bytes.TrimSpace(rawBody)) > 0 {
+		dec := json.NewDecoder(bytes.NewReader(rawBody))
+		if err := dec.Decode(&inPayload); err != nil {
+			Error(w, r, http.StatusBadRequest, "INVALID_INVOCATION", "invocation body must be valid JSON")
+			return
+		}
+	}
+
+	versionParam := strings.TrimSpace(r.URL.Query().Get("version"))
+	if versionParam == "" {
+		versionParam = strings.TrimSpace(inPayload.Version)
+	}
+	digestParam := strings.TrimSpace(r.URL.Query().Get("digest"))
+	if digestParam == "" {
+		digestParam = strings.TrimSpace(inPayload.Digest)
+	}
+	if digestParam != "" && !sharing.ValidDigest(digestParam) {
+		Error(w, r, http.StatusBadRequest, "INVALID_AGENT", "invalid sha256 digest parameter")
+		return
+	}
+	selector := versionParam
+	if selector == "" && digestParam != "" {
+		selector = digestParam
+	}
+
+	shared, ver, err := svc.ResolveForInvoke(r.Context(), caller, agentID, selector, h.agentTierLookup(tenant))
+	if err != nil {
+		if notFoundAsAccessPoint && errors.Is(err, agentplex.ErrNotFound) {
+			Error(w, r, http.StatusNotFound, "AGENT_NOT_FOUND", "agent not exposed by this access point")
+			return
+		}
+		writeAgentPlexError(w, r, err)
+		return
+	}
+	if digestParam != "" && ver.Digest != digestParam {
+		Error(w, r, http.StatusForbidden, "DIGEST_MISMATCH", fmt.Sprintf("agent %q version %q has digest %s, expected %s", shared.ID, ver.Version, ver.Digest, digestParam))
+		return
+	}
+
+	preTrust, err := h.evaluateAgentTrust(r.Context(), tenant, shared, ver.Digest)
+	if err != nil {
+		writeAgentPlexError(w, r, err)
+		return
+	}
+
+	r, parentReqID := ensureRequestID(r)
+	allowed, ruleID, errClass, denyMsg := h.checkAgentTrustAndRules(
+		r.Context(),
+		caller,
+		shared.ID,
+		"agentplex",
+		ver.Version,
+		ver.Digest,
+		preTrust,
+		rawBody,
+		ap,
+	)
+	if !allowed {
+		func() {
+			dw, dr, usage := h.beginUsage(w, r, tenant, usageledger.PlaneA2A, shared.ID)
+			defer usage.finish()
+			usage.set(func(rec *usageledger.Record) {
+				rec.Provider = "aiplex-agent"
+				rec.Operation = "invoke"
+				rec.ModelID = ver.Spec.Model
+				rec.ResourceVersion = ver.Version
+				rec.ResourceDigest = ver.Digest
+				if rec.CallerKind == "" {
+					rec.CallerKind = caller.CallerKind
+				}
+				if rec.PrincipalID == "" {
+					rec.PrincipalID = caller.PrincipalID
+				}
+			})
+			usage.uncosted()
+			usage.policyDecision(errClass, ruleID)
+			Error(dw, dr, http.StatusForbidden, "TRUST_POLICY_DENIED", denyMsg)
+		}()
+		h.flushLedger()
+		_, _ = h.evaluateAgentTrust(r.Context(), tenant, shared, ver.Digest)
+		return
+	}
+
+	// Resolve all pinned skills under the invoking caller's own permissions and trust gates.
+	skillDigests := make(map[string]string, len(ver.Spec.SkillRefs))
+	var skillSections []string
+	if len(ver.Spec.SkillRefs) > 0 {
+		skSvc := h.skillsPlexService()
+		if skSvc == nil {
+			Error(w, r, http.StatusServiceUnavailable, "STORE_UNAVAILABLE", "skill registry unavailable")
+			return
+		}
+		for _, pin := range ver.Spec.SkillRefs {
+			pinSel := pin.Version
+			if pinSel == "" && pin.Digest != "" {
+				pinSel = pin.Digest
+			}
+			sk, skVer, skErr := skSvc.GetBundle(r.Context(), caller, pin.SkillID, pinSel, h.skillTierLookup(tenant))
+			if skErr != nil {
+				writeSkillsPlexError(w, r, skErr)
+				return
+			}
+			if pin.Digest != "" && skVer.Digest != pin.Digest {
+				Error(w, r, http.StatusForbidden, "TRUST_POLICY_DENIED", fmt.Sprintf("pinned skill %q resolved digest %s, expected %s", sk.ID, skVer.Digest, pin.Digest))
+				return
+			}
+			skSum, tErr := h.evaluateSkillTrust(r.Context(), tenant, sk, skVer.Digest)
+			if tErr != nil {
+				writeSkillsPlexError(w, r, tErr)
+				return
+			}
+			effectiveMinSkillTier := pin.MinTrustTier
+			if ap != nil && ap.MinSkillTrustTier != "" {
+				pRank, _ := trust.TierRank(effectiveMinSkillTier)
+				apRank, _ := trust.TierRank(ap.MinSkillTrustTier)
+				if effectiveMinSkillTier == "" || apRank > pRank {
+					effectiveMinSkillTier = ap.MinSkillTrustTier
+				}
+			}
+			skAllowed, skRuleID, skErrClass, skDenyMsg := h.checkSkillTrustAndRules(r.Context(), caller, sk, skVer, skSum, effectiveMinSkillTier, ap)
+			childSkillCtx, _ := newChildRequestContext(r.Context(), parentReqID)
+			childSkillReq := r.WithContext(childSkillCtx)
+			recordedName := sk.Name
+			if recordedName == "" {
+				recordedName = sk.ID
+			}
+			if !skAllowed {
+				sink := newBufferedResponseWriter()
+				func() {
+					dw, dr, usage := h.beginUsage(sink, childSkillReq, tenant, usageledger.PlaneSkills, sk.ID)
+					defer usage.finish()
+					usage.set(func(rec *usageledger.Record) {
+						rec.Provider = "aiplex-skills"
+						rec.Operation = "skills/bundle"
+						rec.SkillName = recordedName
+						rec.ResourceVersion = skVer.Version
+						rec.ResourceDigest = skVer.Digest
+						if rec.CallerKind == "" {
+							rec.CallerKind = caller.CallerKind
+						}
+						if rec.PrincipalID == "" {
+							rec.PrincipalID = caller.PrincipalID
+						}
+					})
+					usage.uncosted()
+					usage.policyDecision(skErrClass, skRuleID)
+					Error(dw, dr, http.StatusForbidden, "TRUST_POLICY_DENIED", skDenyMsg)
+				}()
+				h.flushLedger()
+				_, _ = h.evaluateSkillTrust(r.Context(), tenant, sk, skVer.Digest)
+				Error(w, r, http.StatusForbidden, "TRUST_POLICY_DENIED", skDenyMsg)
+				return
+			}
+			// Record child skillsplex bundle resolution correlated to parentReqID.
+			sink := newBufferedResponseWriter()
+			func() {
+				bw, _, usage := h.beginUsage(sink, childSkillReq, tenant, usageledger.PlaneSkills, sk.ID)
+				defer usage.finish()
+				usage.set(func(rec *usageledger.Record) {
+					rec.Provider = "aiplex-skills"
+					rec.Operation = "skills/bundle"
+					rec.SkillName = recordedName
+					rec.ResourceVersion = skVer.Version
+					rec.ResourceDigest = skVer.Digest
+					if rec.CallerKind == "" {
+						rec.CallerKind = caller.CallerKind
+					}
+					if rec.PrincipalID == "" {
+						rec.PrincipalID = caller.PrincipalID
+					}
+				})
+				usage.uncosted()
+				bw.WriteHeader(http.StatusOK)
+			}()
+			skillDigests[sk.ID] = skVer.Digest
+			if md := extractSkillMarkdown(sk, skVer); md != "" {
+				skillSections = append(skillSections, md)
+			}
+		}
+	}
+
+	// Execute parent A2APlex exchange into a buffer so ledger flush + trust re-evaluation complete before encoding the 200 JSON body.
+	parentBuf := newBufferedResponseWriter()
+	var outputText string
+	var rawRespJSON json.RawMessage
+	var childFailed bool
+	var childFailStatus int
+	var childFailHeaders http.Header
+	var childFailBody []byte
+
+	func() {
+		pw, pr, parentUsage := h.beginUsage(parentBuf, r, tenant, usageledger.PlaneA2A, shared.ID)
+		defer parentUsage.finish()
+		parentUsage.set(func(rec *usageledger.Record) {
+			rec.Provider = "aiplex-agent"
+			rec.Operation = "invoke"
+			rec.ModelID = ver.Spec.Model
+			rec.ResourceVersion = ver.Version
+			rec.ResourceDigest = ver.Digest
+			if rec.CallerKind == "" {
+				rec.CallerKind = caller.CallerKind
+			}
+			if rec.PrincipalID == "" {
+				rec.PrincipalID = caller.PrincipalID
+			}
+		})
+		parentUsage.uncosted()
+
+		childCtx, _ := newChildRequestContext(pr.Context(), parentReqID)
+
+		if ver.Spec.DelegateConnectionID != "" {
+			allowedConn, cErr := h.authorizeDelegateConnection(childCtx, caller, ver.Spec.DelegateConnectionID)
+			if cErr != nil || !allowedConn {
+				childFailed = true
+				childFailStatus = http.StatusForbidden
+				errBuf := newBufferedResponseWriter()
+				Error(errBuf, r, http.StatusForbidden, "SHARE_ACCESS_DENIED", fmt.Sprintf("caller is not authorized to invoke delegate connection %q", ver.Spec.DelegateConnectionID))
+				childFailHeaders = errBuf.Header()
+				childFailBody = errBuf.body.Bytes()
+				parentUsage.policyDecision(toolpolicy.ClassDenied, "delegate_connection_authz")
+				pw.WriteHeader(http.StatusForbidden)
+				return
+			}
+			forwardBody := rawBody
+			if inPayload.Operation == "" {
+				if conn, gErr := h.accessPointAgentConnection(childCtx, tenant, ver.Spec.DelegateConnectionID); gErr == nil {
+					ops := agentConnectionOperations(conn)
+					defOp := "invoke"
+					if len(ops) > 0 {
+						defOp = ops[0]
+					}
+					payloadBytes := inPayload.Payload
+					if len(bytes.TrimSpace(payloadBytes)) == 0 {
+						payloadBytes, _ = json.Marshal(map[string]any{"input": inPayload.Input})
+					}
+					synthesized, mErr := json.Marshal(cloudagents.Invocation{
+						Operation: defOp,
+						SessionID: inPayload.SessionID,
+						Payload:   payloadBytes,
+					})
+					if mErr == nil {
+						forwardBody = synthesized
+					}
+				}
+			}
+			inner := delegateRequest(r.WithContext(childCtx), call, "/api/v1/a2a/connections/"+ver.Spec.DelegateConnectionID+"/invoke", ver.Spec.DelegateConnectionID, forwardBody)
+			childBuf := newBufferedResponseWriter()
+			h.InvokeAgent(childBuf, inner)
+			if childBuf.statusCode() >= 400 {
+				childFailed = true
+				childFailStatus = childBuf.statusCode()
+				childFailHeaders = childBuf.Header()
+				childFailBody = childBuf.body.Bytes()
+				parentUsage.noteClass("delegate_invocation_failed")
+				pw.WriteHeader(childFailStatus)
+				return
+			}
+			rawBytes := bytes.TrimSpace(childBuf.body.Bytes())
+			if json.Valid(rawBytes) {
+				rawRespJSON = append(json.RawMessage(nil), rawBytes...)
+			}
+			outputText = extractModelOutputText("", rawBytes)
+			if outputText == "" && len(rawBytes) > 0 {
+				outputText = string(rawBytes)
+			}
+			pw.WriteHeader(http.StatusOK)
+			return
+		}
+
+		userMsgs, uErr := extractUserMessages(inPayload)
+		if uErr != nil {
+			childFailed = true
+			childFailStatus = http.StatusBadRequest
+			errBuf := newBufferedResponseWriter()
+			Error(errBuf, r, http.StatusBadRequest, "INVALID_INVOCATION", uErr.Error())
+			childFailHeaders = errBuf.Header()
+			childFailBody = errBuf.body.Bytes()
+			parentUsage.noteClass("invalid_invocation")
+			pw.WriteHeader(http.StatusBadRequest)
+			return
+		}
+
+		reqAPID := strings.TrimSpace(r.URL.Query().Get("access_point"))
+		if reqAPID == "" {
+			reqAPID = strings.TrimSpace(inPayload.AccessPointID)
+		}
+		if reqAPID == "" {
+			reqAPID = ver.Spec.AccessPointID
+		}
+		targetAP, targetCall, errStatus, errCode, errMsg, okAP := h.resolveModelExecutionAccessPoint(r, tenant, ap, call, reqAPID, ver.Spec.Model)
+		if !okAP {
+			childFailed = true
+			childFailStatus = errStatus
+			errBuf := newBufferedResponseWriter()
+			Error(errBuf, r, errStatus, errCode, errMsg)
+			childFailHeaders = errBuf.Header()
+			childFailBody = errBuf.body.Bytes()
+			parentUsage.noteClass(strings.ToLower(errCode))
+			pw.WriteHeader(errStatus)
+			return
+		}
+
+		sysPrompt := composeSystemPrompt(ver.Spec.Instructions, skillSections)
+		childCtx = withAccessPointCall(childCtx, targetCall)
+		wireProto, modelReq, mStatus, mCode, mMsg, okReq := h.buildInProcessModelRequest(r, childCtx, tenant, targetAP, ver.Spec, sysPrompt, userMsgs)
+		if !okReq {
+			childFailed = true
+			childFailStatus = mStatus
+			errBuf := newBufferedResponseWriter()
+			Error(errBuf, r, mStatus, mCode, mMsg)
+			childFailHeaders = errBuf.Header()
+			childFailBody = errBuf.body.Bytes()
+			parentUsage.noteClass(strings.ToLower(mCode))
+			pw.WriteHeader(mStatus)
+			return
+		}
+
+		childBuf := newBufferedResponseWriter()
+		h.AccessPointModel(wireProto)(childBuf, modelReq)
+		if childBuf.statusCode() >= 400 {
+			childFailed = true
+			childFailStatus = childBuf.statusCode()
+			childFailHeaders = childBuf.Header()
+			childFailBody = childBuf.body.Bytes()
+			parentUsage.noteClass("model_invocation_failed")
+			pw.WriteHeader(childFailStatus)
+			return
+		}
+		rawBytes := bytes.TrimSpace(childBuf.body.Bytes())
+		if json.Valid(rawBytes) {
+			rawRespJSON = append(json.RawMessage(nil), rawBytes...)
+		}
+		outputText = extractModelOutputText(wireProto, rawBytes)
+		pw.WriteHeader(http.StatusOK)
+	}()
+
+	h.flushLedger()
+	updatedTrust, err := h.evaluateAgentTrust(r.Context(), tenant, shared, ver.Digest)
+	if err != nil {
+		updatedTrust = preTrust
+	}
+
+	if childFailed {
+		copyBufferedHeaders(w.Header(), childFailHeaders)
+		w.WriteHeader(childFailStatus)
+		_, _ = w.Write(childFailBody)
+		return
+	}
+
+	if len(skillDigests) == 0 {
+		skillDigests = nil
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	JSON(w, http.StatusOK, SharedAgentInvokeResponse{
+		AgentID:              shared.ID,
+		Version:              ver.Version,
+		Digest:               ver.Digest,
+		RequestID:            parentReqID,
+		Model:                ver.Spec.Model,
+		DelegateConnectionID: ver.Spec.DelegateConnectionID,
+		SkillDigests:         skillDigests,
+		Output:               outputText,
+		Response:             rawRespJSON,
+		Trust:                updatedTrust,
+	})
+}
+
+// InvokeSharedAgent serves POST /api/v1/a2a/shared/{id}/invoke.
+func (h *ConnectedHandler) InvokeSharedAgent(w http.ResponseWriter, r *http.Request) {
+	tenant, ok := h.tenant(w, r)
+	if !ok {
+		return
+	}
+	caller, err := h.sharingCaller(r, tenant)
+	if err != nil {
+		writeAgentPlexError(w, r, err)
+		return
+	}
+	maxBody := h.maxAgentBodyBytes()
+	data, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
+	if err != nil || int64(len(data)) > maxBody {
+		Error(w, r, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", "request body exceeds 8 MiB")
+		return
+	}
+	h.executeSharedAgentInvocation(w, r, tenant, caller, idParam(r), data, nil, nil, false)
+}
+
+func (h *ConnectedHandler) accessPointAgentGate(w http.ResponseWriter, r *http.Request) (string, AccessPoint, *accessPointCall, sharing.Caller, bool) {
+	fail := func(w http.ResponseWriter, r *http.Request, status int, code, message string) {
+		Error(w, r, status, code, message)
+	}
+	tenant, ap, call, ok := h.accessPointGate(w, r, fail)
+	if !ok {
+		return "", AccessPoint{}, nil, sharing.Caller{}, false
+	}
+	r = r.WithContext(withAccessPointCall(r.Context(), call))
+	if !h.moduleEnabled("a2aplex") {
+		Error(w, r, http.StatusNotFound, "MODULE_DISABLED", "agent endpoints are disabled")
+		return "", AccessPoint{}, nil, sharing.Caller{}, false
+	}
+	caller, err := h.sharingCaller(r, tenant)
+	if err != nil {
+		writeAgentPlexError(w, r, err)
+		return "", AccessPoint{}, nil, sharing.Caller{}, false
+	}
+	return tenant, ap, call, caller, true
+}
+
+// AccessPointCreateSharedAgent serves POST /ap/{apid}/agents/shared.
+func (h *ConnectedHandler) AccessPointCreateSharedAgent(w http.ResponseWriter, r *http.Request) {
+	tenant, ap, call, caller, ok := h.accessPointAgentGate(w, r)
+	if !ok {
+		return
+	}
+	r = r.WithContext(withAccessPointCall(r.Context(), call))
+	h.createSharedAgentForCaller(w, r, tenant, caller, ap.ID)
+}
+
+// AccessPointGetSharedAgent serves GET /ap/{apid}/agents/shared/{id}.
+func (h *ConnectedHandler) AccessPointGetSharedAgent(w http.ResponseWriter, r *http.Request) {
+	tenant, _, call, caller, ok := h.accessPointAgentGate(w, r)
+	if !ok {
+		return
+	}
+	r = r.WithContext(withAccessPointCall(r.Context(), call))
+	h.getSharedAgentForCaller(w, r, tenant, caller, idParam(r))
+}
+
+// AccessPointPublishSharedAgentVersion serves POST /ap/{apid}/agents/shared/{id}/versions.
+func (h *ConnectedHandler) AccessPointPublishSharedAgentVersion(w http.ResponseWriter, r *http.Request) {
+	tenant, ap, call, caller, ok := h.accessPointAgentGate(w, r)
+	if !ok {
+		return
+	}
+	r = r.WithContext(withAccessPointCall(r.Context(), call))
+	h.publishSharedAgentVersionForCaller(w, r, tenant, caller, idParam(r), ap.ID)
+}
+
+// AccessPointUpdateSharedAgentShares serves PUT /ap/{apid}/agents/shared/{id}/shares.
+func (h *ConnectedHandler) AccessPointUpdateSharedAgentShares(w http.ResponseWriter, r *http.Request) {
+	tenant, _, call, caller, ok := h.accessPointAgentGate(w, r)
+	if !ok {
+		return
+	}
+	r = r.WithContext(withAccessPointCall(r.Context(), call))
+	h.updateSharedAgentSharesForCaller(w, r, tenant, caller, idParam(r))
+}
+
+// AccessPointForkSharedAgent serves POST /ap/{apid}/agents/shared/{id}/fork.
+func (h *ConnectedHandler) AccessPointForkSharedAgent(w http.ResponseWriter, r *http.Request) {
+	tenant, _, call, caller, ok := h.accessPointAgentGate(w, r)
+	if !ok {
+		return
+	}
+	r = r.WithContext(withAccessPointCall(r.Context(), call))
+	h.forkSharedAgentForCaller(w, r, tenant, caller, idParam(r))
+}
+
+// AccessPointGetAgentTrust serves GET /ap/{apid}/agents/{agent}/trust.
+func (h *ConnectedHandler) AccessPointGetAgentTrust(w http.ResponseWriter, r *http.Request) {
+	tenant, ap, call, caller, ok := h.accessPointAgentGate(w, r)
+	if !ok {
+		return
+	}
+	r = r.WithContext(withAccessPointCall(r.Context(), call))
+	agentName := chi.URLParam(r, "agent")
+	for _, entry := range ap.Agents {
+		if entry.Name == agentName {
+			connRec, err := h.Store.Get(r.Context(), tenant, "agent-connection", entry.ConnectionRef)
+			if err != nil {
+				Error(w, r, http.StatusNotFound, "AGENT_NOT_FOUND", "agent connection not found")
+				return
+			}
+			var conn cloudagents.Connection
+			if err := json.Unmarshal(connRec.Spec, &conn); err != nil {
+				Error(w, r, http.StatusServiceUnavailable, "AGENT_UNAVAILABLE", "agent connection is invalid")
+				return
+			}
+			connDigest := agentConnectionDigest(connRec.Spec)
+			if !h.canInspectAgentConnection(r, tenant, entry.ConnectionRef, connDigest, conn) {
+				Error(w, r, http.StatusForbidden, "SHARE_ACCESS_DENIED", "caller is not authorized to inspect this agent")
+				return
+			}
+			sum, err := h.evaluateConnectionTrust(r.Context(), tenant, entry.ConnectionRef, connDigest)
+			if err != nil {
+				writeAgentPlexError(w, r, err)
+				return
+			}
+			JSON(w, http.StatusOK, sum)
+			return
+		}
+	}
+	h.getSharedAgentTrustForCaller(w, r, tenant, caller, agentName)
+}

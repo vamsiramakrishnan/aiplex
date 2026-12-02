@@ -20,6 +20,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/internal/auth"
 	"github.com/vamsiramakrishnan/aiplex/internal/connections"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
+	"github.com/vamsiramakrishnan/aiplex/pkg/agentplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/clientplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/cloudagents"
 	"github.com/vamsiramakrishnan/aiplex/pkg/contracts"
@@ -33,10 +34,12 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/providerlimits"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/routing"
+	"github.com/vamsiramakrishnan/aiplex/pkg/skillsplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/telemetry"
 	"github.com/vamsiramakrishnan/aiplex/pkg/toolauth"
 	"github.com/vamsiramakrishnan/aiplex/pkg/toolcredential"
 	"github.com/vamsiramakrishnan/aiplex/pkg/toolexec"
+	"github.com/vamsiramakrishnan/aiplex/pkg/trust"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 )
 
@@ -75,7 +78,11 @@ type ConnectedHandler struct {
 	Development     bool
 	PublicURL       string
 	Ledger          *usageledger.Recorder
-	AccessPoint     AccessPointOptions
+	SkillsPlex           *skillsplex.Service
+	AgentPlex            *agentplex.Service
+	Trust                *trust.Service
+	trustWiredWithLedger bool
+	AccessPoint          AccessPointOptions
 	// Capacity holds the last provider limit observation per tenant+surface.
 	Capacity *providerlimits.Store
 	// CapacityGate acts on Capacity for surfaces with a capacity_policy.
@@ -146,7 +153,13 @@ func (h *ConnectedHandler) allowLoopback() bool {
 }
 
 func NewConnectedHandler(store resources.Store, runtime *connections.Runtime, tenant TenantResolver, tools *toolauth.Service, development bool) *ConnectedHandler {
-	return &ConnectedHandler{Store: store, Runtime: runtime, Tenant: tenant, Tools: tools, Development: development}
+	h := &ConnectedHandler{Store: store, Runtime: runtime, Tenant: tenant, Tools: tools, Development: development}
+	if store != nil {
+		h.SkillsPlex = skillsplex.NewService(store, skillsplex.WithTierRank(trust.TierRank))
+		h.AgentPlex = agentplex.NewService(store, agentplex.WithTierRank(trust.TierRank), agentplex.WithConnectionAuthorizer(h.authorizeDelegateConnection))
+		h.Trust = trust.NewService(nil, store)
+	}
+	return h
 }
 
 // WithEnabledModules binds cross-Plex plans to the same explicit module set as
@@ -594,7 +607,11 @@ func scopeAllowed(scopes []string, required string) bool {
 }
 func (h *ConnectedHandler) authorize(r *http.Request, required string) error {
 	access := GetWIFAccess(r.Context())
-	if access == nil || !scopeAllowed(access.Scopes, required) {
+	if access == nil {
+		return fmt.Errorf("action grant required")
+	}
+	scopes := h.effectiveScopes(r.Context(), GetWIFIdentity(r.Context()), access.Scopes)
+	if !scopeAllowed(scopes, required) {
 		return fmt.Errorf("action grant required")
 	}
 	return nil
@@ -633,8 +650,9 @@ func (h *ConnectedHandler) authorizeAllCurrent(ctx context.Context, r *http.Requ
 	if err != nil || access == nil || access.Identity.PrincipalID != identity.PrincipalID || access.Identity.ActorID != identity.ActorID {
 		return fmt.Errorf("current execution grant required")
 	}
+	scopes := h.effectiveScopes(ctx, identity, access.Scopes)
 	for _, scope := range required {
-		if !scopeAllowed(access.Scopes, scope) {
+		if !scopeAllowed(scopes, scope) {
 			return fmt.Errorf("current execution grant required")
 		}
 	}
@@ -780,6 +798,10 @@ func (h *ConnectedHandler) InvokeAgent(w http.ResponseWriter, r *http.Request) {
 		resourceError(w, r, e)
 		return
 	}
+	connDigest := agentConnectionDigest(record.Spec)
+	usage.set(func(rec *usageledger.Record) {
+		rec.ResourceDigest = connDigest
+	})
 	trusted, e := h.trusted(r, id)
 	if e != nil {
 		Error(w, r, 401, "IDENTITY_REQUIRED", e.Error())
@@ -804,8 +826,10 @@ func (h *ConnectedHandler) InvokeAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	usage.agent(c.Provider, in.Operation)
 	if e = h.authorize(r, "a2a:agent:"+id+":"+in.Operation); e != nil {
-		Error(w, r, 403, "ACTION_DENIED", e.Error())
-		return
+		if !h.authorizeAgentConnectionShareRequest(r.Context(), r, tenant, id, connDigest) {
+			Error(w, r, 403, "ACTION_DENIED", e.Error())
+			return
+		}
 	}
 	if e = h.checkAgentGovernanceRef(r.Context(), tenant, c); e != nil {
 		Error(w, r, 503, "GOVERNANCE_BINDING_UNAVAILABLE", "native governance binding is unavailable or targets another runtime")
@@ -852,7 +876,9 @@ func (h *ConnectedHandler) InvokeAgent(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if err := h.authorizeCurrent(ctx, r, "a2a:agent:"+id+":"+a.Operation); err != nil {
-			return quotaStatus(403, "ACTION_DENIED", "current native agent action grant required")
+			if !h.authorizeAgentConnectionShareRequest(ctx, r, tenant, id, connDigest) {
+				return quotaStatus(403, "ACTION_DENIED", "current native agent action grant required")
+			}
 		}
 		return nil
 	}), telemetry.Client(h.Runtime.Streaming), credential, options...)

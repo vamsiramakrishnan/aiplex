@@ -13,9 +13,10 @@ import (
 func skillsCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "skills",
-		Short: "SkillsPlex — manage skill servers and invocations",
+		Short: "SkillsPlex — create, share, pull and govern skills, servers and invocations",
 	}
 	cmd.AddCommand(skillsServersCmd(), skillsInvokeCmd(), skillsInvocationsCmd())
+	addSharedSkillSubcommands(cmd)
 	return cmd
 }
 

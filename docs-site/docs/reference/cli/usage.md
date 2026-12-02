@@ -86,16 +86,21 @@ Flags:
       --client-request-id string   The record of one call, by the caller's X-Client-Request-Id
       --cost-basis string          Cost basis: settled, estimated, reported, cached or unknown (cost_basis)
       --cursor string              Continue from a next_cursor value
+      --digest string              Resource content digest (resource_digest, sha256:...)
       --error-class string         Error class (error_class)
       --harness string             Reported records from one harness: claude-code, codex or gemini-cli
   -h, --help                       help for records
       --hook-decision string       Request-hook decision: allow, deny, transform, error, skipped or none (hook_decision)
       --limit int                  Page size, 1 to 1000 (default 100)
       --model string               Model ID (model_id)
-      --plane string               Plane: llmplex, mcplex or a2aplex
+      --operation string           Operation (for example skills/bundle, tools/call or invoke)
+      --parent-request-id string   Child records triggered by one parent exchange (parent_request_id)
+      --plane string               Plane: llmplex, mcplex, a2aplex or skillsplex
       --provider string            Provider
       --request-id string          The record of one call, by AIPlex's request id (the X-Aiplex-Request-Id response header)
+      --resource-id string         Resource ID (resource_id)
       --since string               Start of window: duration like 24h, 7d, or an RFC3339 time
+      --skill string               Skill ID or name (skill_name)
       --source string              Source: managed or reported
       --status string              Status: ok, error, denied or unknown
       --tag stringArray            Records carrying a tag, key=value (repeatable)
@@ -160,16 +165,17 @@ Exit codes:
 ### `aiplex usage summary`
 
 ```text
-Aggregate usage. --by takes plane, provider, model, tool, agent, user, client,
-access-point, caller-kind, budget, status, source, error-class, bound (usage_bound),
-hook-decision (hook_decision), harness, batch or tag:<key> (a record tag, for example
-tag:by_dag or tag:experiment) (aliases: model=model_id, agent=actor_id,
-user=principal_id, client=client_id, tool=tool_name, access-point=access_point_id,
-caller-kind=caller_kind, hook-decision=hook_decision). Records whose usage is bounded
-(lower_bound, ambiguous or partial) are included in the sums and counted in the BOUNDED
-column; their totals are not final. Costs are never summed across currencies
-or bases. When the scan limit is reached the totals cover only the newest
-records and the command says so.
+Aggregate usage. --by takes plane, provider, resource-id, operation, model, tool,
+skill, digest, agent, user, client, access-point, caller-kind, budget, status,
+source, error-class, bound (usage_bound), hook-decision (hook_decision),
+harness, batch or tag:<key> (a record tag, for example tag:by_dag or
+tag:experiment) (aliases: model=model_id, agent=actor_id, user=principal_id,
+client=client_id, tool=tool_name, resource-id=resource_id, digest=resource_digest,
+access-point=access_point_id, caller-kind=caller_kind, hook-decision=hook_decision).
+Records whose usage is bounded (lower_bound, ambiguous or partial) are included
+in the sums and counted in the BOUNDED column; their totals are not final. Costs
+are never summed across currencies or bases. When the scan limit is reached the
+totals cover only the newest records and the command says so.
 
 Managed and reported records are separate rows (a SOURCE column) unless you
 filter with --source. Reported records that share a trace, client request id
@@ -185,6 +191,7 @@ Examples:
   aiplex usage summary --by model,agent --since 7d
   aiplex usage summary --by access-point,caller-kind --since 7d
   aiplex usage summary --by budget --since 7d
+  aiplex usage summary --plane skillsplex --by skill,digest --since 7d -o wide
   aiplex usage summary --by tag:by_dag --since 7d -o wide
   aiplex usage summary --by model --bucket day --since 30d -o json
   aiplex usage summary --by tag:experiment --since 7d -o wide
@@ -197,21 +204,26 @@ Flags:
       --bound string               Usage bound: lower_bound, ambiguous, partial or none (usage_bound)
       --bucket string              Time bucket: hour or day
       --budget string              Tenant budget ID: exchanges that drew from that budget
-      --by strings                 Group by (comma separated): plane,provider,model,tool,agent,user,client,access-point,caller-kind,budget,status,source,error-class,bound,hook-decision,batch,harness,tag:<key>
+      --by strings                 Group by (comma separated): plane,provider,resource-id,operation,model,tool,skill,digest,agent,user,client,access-point,caller-kind,budget,status,source,error-class,bound,hook-decision,batch,harness,tag:<key>
       --caller-kind string         Caller kind: agent, user or client (caller_kind)
       --client string              Client ID (client_id)
       --client-request-id string   The record of one call, by the caller's X-Client-Request-Id
       --cost-basis string          Cost basis: settled, estimated, reported, cached or unknown (cost_basis)
+      --digest string              Resource content digest (resource_digest, sha256:...)
       --error-class string         Error class (error_class)
       --harness string             Reported records from one harness: claude-code, codex or gemini-cli
   -h, --help                       help for summary
       --hook-decision string       Request-hook decision: allow, deny, transform, error, skipped or none (hook_decision)
       --merge-sources              Add managed and reported records together (may count a request twice)
       --model string               Model ID (model_id)
-      --plane string               Plane: llmplex, mcplex or a2aplex
+      --operation string           Operation (for example skills/bundle, tools/call or invoke)
+      --parent-request-id string   Child records triggered by one parent exchange (parent_request_id)
+      --plane string               Plane: llmplex, mcplex, a2aplex or skillsplex
       --provider string            Provider
       --request-id string          The record of one call, by AIPlex's request id (the X-Aiplex-Request-Id response header)
+      --resource-id string         Resource ID (resource_id)
       --since string               Start of window: duration like 24h, 7d, or an RFC3339 time
+      --skill string               Skill ID or name (skill_name)
       --source string              Source: managed or reported
       --status string              Status: ok, error, denied or unknown
       --tag stringArray            Records carrying a tag, key=value (repeatable)

@@ -60,6 +60,7 @@ func usageLedgerDocument(r usageledger.Record, retention time.Duration) (usageLe
 	if err := r.Validate(); err != nil {
 		return usageLedgerDoc{}, err
 	}
+	r = r.Clone()
 	raw, err := json.Marshal(r)
 	if err != nil {
 		return usageLedgerDoc{}, err

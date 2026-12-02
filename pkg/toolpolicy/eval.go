@@ -48,6 +48,24 @@ type Caller struct {
 	Client      string
 }
 
+// TrustFacts are the verified telemetry-backed trust properties of the
+// invoked tool, skill or agent version. Optional pointer metrics (nil when
+// unknown) are omitted from the CEL trust map so unguarded access fails
+// closed rather than treating unknown as zero.
+type TrustFacts struct {
+	Tier                       string   `json:"tier"`
+	Digest                     string   `json:"digest,omitempty"`
+	Attested                   bool     `json:"attested"`
+	Quarantined                bool     `json:"quarantined"`
+	DeduplicatedUses           int64    `json:"deduplicated_uses"`
+	DistinctPrincipals         int64    `json:"distinct_principals"`
+	DistinctNonOwnerPrincipals int64    `json:"distinct_non_owner_principals"`
+	DistinctGroups             *int64   `json:"distinct_groups,omitempty"`
+	SuccessRate                *float64 `json:"success_rate,omitempty"`
+	WilsonLowerBound           *float64 `json:"wilson_lower_bound,omitempty"`
+	TrustScore                 *float64 `json:"trust_score,omitempty"`
+}
+
 // Facts is everything an expression can see.
 type Facts struct {
 	ToolName       string
@@ -61,7 +79,12 @@ type Facts struct {
 	AccessPointID   string
 	AccessPointTags map[string]string
 	Time            time.Time
+	// Trust holds optional telemetry-backed trust facts for the target version.
+	Trust *TrustFacts
 }
+
+// EvalInput aliases Facts for policy evaluation callers.
+type EvalInput = Facts
 
 // ParseArgs decodes params.arguments (a JSON object, or absent) for
 // evaluation. Arguments over MaxArgsBytes are an error; the caller must deny.
@@ -128,6 +151,20 @@ var topLevelFields = map[string]map[string]bool{
 	"caller":       {"kind": true, "principal": true, "groups": true, "groups_known": true, "agent": true, "client": true},
 	"access_point": {"id": true, "labels": true},
 	"request":      {"time": true},
+	"trust": {
+		"tier":                          true,
+		"digest":                        true,
+		"attested":                      true,
+		"quarantined":                   true,
+		"deduplicated_uses":             true,
+		"distinct_principals":           true,
+		"distinct_non_owner_principals": true,
+		"distinct_groups":               true,
+		"success_rate":                  true,
+		"wilson_lower_bound":            true,
+		"trust_score":                   true,
+		"has_metrics":                   true,
+	},
 }
 
 var annotationFields = map[string]bool{"read_only": true, "destructive": true, "idempotent": true, "open_world": true}
@@ -141,6 +178,7 @@ func environment() (*cel.Env, error) {
 			cel.Variable("caller", dynMap),
 			cel.Variable("access_point", dynMap),
 			cel.Variable("request", dynMap),
+			cel.Variable("trust", dynMap),
 			cel.CrossTypeNumericComparisons(true),
 			cel.ParserExpressionSizeLimit(MaxExpressionBytes),
 			cel.ParserRecursionLimit(24),
@@ -423,11 +461,48 @@ func (f Facts) activation() (map[string]any, bool) {
 	if encoded, err := json.Marshal(args); err != nil || len(encoded) > MaxArgsBytes {
 		return nil, false
 	}
+	trust := map[string]any{
+		"tier":                          "unverified",
+		"digest":                        "",
+		"attested":                      false,
+		"quarantined":                   false,
+		"deduplicated_uses":             int64(0),
+		"distinct_principals":           int64(0),
+		"distinct_non_owner_principals": int64(0),
+		"has_metrics":                   false,
+	}
+	if f.Trust != nil {
+		tier := f.Trust.Tier
+		if tier == "" {
+			tier = "unverified"
+		}
+		trust["tier"] = tier
+		trust["digest"] = f.Trust.Digest
+		trust["attested"] = f.Trust.Attested
+		trust["quarantined"] = f.Trust.Quarantined
+		trust["deduplicated_uses"] = f.Trust.DeduplicatedUses
+		trust["distinct_principals"] = f.Trust.DistinctPrincipals
+		trust["distinct_non_owner_principals"] = f.Trust.DistinctNonOwnerPrincipals
+		trust["has_metrics"] = f.Trust.SuccessRate != nil && f.Trust.TrustScore != nil
+		if f.Trust.DistinctGroups != nil {
+			trust["distinct_groups"] = *f.Trust.DistinctGroups
+		}
+		if f.Trust.SuccessRate != nil {
+			trust["success_rate"] = *f.Trust.SuccessRate
+		}
+		if f.Trust.WilsonLowerBound != nil {
+			trust["wilson_lower_bound"] = *f.Trust.WilsonLowerBound
+		}
+		if f.Trust.TrustScore != nil {
+			trust["trust_score"] = *f.Trust.TrustScore
+		}
+	}
 	return map[string]any{
 		"tool":         map[string]any{"name": f.ToolName, "connection": f.ToolConnection, "annotations": annotations},
 		"args":         args,
 		"caller":       caller,
 		"access_point": map[string]any{"id": f.AccessPointID, "labels": labels},
 		"request":      map[string]any{"time": f.Time.UTC()},
+		"trust":        trust,
 	}, true
 }

@@ -389,6 +389,7 @@ func (v *WIFValidator) ExtractIdentityWithContext(r *http.Request) (*models.WIFI
 	if requestBound {
 		constrainRequestEvidence(r, identity.VerifiedEvidence)
 	}
+	identity.GroupsKnown = identity.VerifiedEvidence != nil && identity.VerifiedEvidence.GroupsPresent && identity.VerifiedEvidence.GroupsValid
 
 	return identity, withRawBearer(r.Context(), token, claims), nil
 }
@@ -475,9 +476,52 @@ func (v *WIFValidator) resolveBindings(identity *models.WIFIdentity, bindings []
 	return access
 }
 
+// LookupDelegatedAgent resolves a registered models.Agent matching a verified
+// delegated actor (by direct ClientID, ActorSubject, or canonical ActorID).
+func LookupDelegatedAgent(ctx context.Context, store any, identity *models.WIFIdentity) *models.Agent {
+	if identity == nil || identity.ActorID == "" || store == nil {
+		return nil
+	}
+	getter, hasGetter := store.(interface {
+		GetAgent(context.Context, string) (*models.Agent, error)
+	})
+	if hasGetter {
+		if ag, err := getter.GetAgent(ctx, identity.ActorID); err == nil && ag != nil {
+			return ag
+		}
+		if identity.ActorSubject != "" {
+			if ag, err := getter.GetAgent(ctx, identity.ActorSubject); err == nil && ag != nil {
+				if CanonicalPrincipalID(identity.Provider, identity.PoolID, AgentActorSubject(ag)) == identity.ActorID || ag.ClientID == identity.ActorSubject {
+					return ag
+				}
+			}
+		}
+	}
+	lister, hasLister := store.(interface {
+		ListAgents(context.Context) ([]models.Agent, error)
+	})
+	if hasLister {
+		if agents, err := lister.ListAgents(ctx); err == nil {
+			for i := range agents {
+				ag := &agents[i]
+				if ag.ClientID == identity.ActorID ||
+					(identity.ActorSubject != "" && AgentActorSubject(ag) == identity.ActorSubject) ||
+					CanonicalPrincipalID(identity.Provider, identity.PoolID, AgentActorSubject(ag)) == identity.ActorID {
+					cp := *ag
+					return &cp
+				}
+			}
+		}
+	}
+	return nil
+}
+
 // SyncUserScopes computes fresh effective scopes without persisting derived
 // grants. Historical versions mixed group grants into manual scopes; those
 // records require an explicit migration because their provenance was lost.
+// When identity carries a delegated ActorID matching a registered Agent with
+// non-empty AllowedScopes (or suspended status), effective Scopes are intersected
+// with the agent's Dimension A ceiling.
 func (v *WIFValidator) SyncUserScopes(ctx context.Context, identity *models.WIFIdentity) (*models.ResolvedAccess, error) {
 	if identity == nil || identity.Subject == "" || identity.Provider == "" || v.store == nil {
 		return nil, fmt.Errorf("verified identity and policy store required")
@@ -512,6 +556,15 @@ func (v *WIFValidator) SyncUserScopes(ctx context.Context, identity *models.WIFI
 	access.GroupScopes = append([]string(nil), access.Scopes...)
 	access.ManualScopes = mergeScopes(nil, manual)
 	access.Scopes = mergeScopes(manual, access.GroupScopes)
+	if identity.ActorID != "" {
+		if ag := LookupDelegatedAgent(ctx, v.store, identity); ag != nil {
+			if ag.Status != "" && ag.Status != "active" {
+				access.Scopes = IntersectScopePatterns(access.Scopes, nil)
+			} else if len(ag.AllowedScopes) > 0 {
+				access.Scopes = IntersectScopePatterns(access.Scopes, ag.AllowedScopes)
+			}
+		}
+	}
 	return access, nil
 }
 

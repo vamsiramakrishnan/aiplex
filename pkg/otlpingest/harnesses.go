@@ -451,3 +451,157 @@ func customEvent(name string, spec EventSpec, a attrSet) (*event, string) {
 	return ev, ""
 }
 
+func parseReportedStatus(a attrSet) (status, errClass string, httpCode int, ok bool) {
+	raw := strings.ToLower(strings.TrimSpace(a.str("status", "aiplex.status", "outcome")))
+	switch raw {
+	case "", "ok", "success", "succeeded":
+		status = usageledger.StatusOK
+	case "error", "failed", "failure":
+		status = usageledger.StatusError
+		errClass = "upstream_error"
+	case "denied", "forbidden", "rejected":
+		status = usageledger.StatusDenied
+	case "unknown":
+		status = usageledger.StatusUnknown
+	default:
+		return "", "", 0, false
+	}
+	if code, hasCode := a.integer("status_code", "http.response.status_code", "aiplex.response.status_code"); hasCode && code >= 100 && code <= 599 {
+		httpCode = int(code)
+		switch {
+		case code == 429 && status == usageledger.StatusOK:
+			status, errClass = usageledger.StatusError, "rate_limited"
+		case code == 403 && status == usageledger.StatusOK:
+			status = usageledger.StatusDenied
+		case code >= 400 && status == usageledger.StatusOK:
+			status, errClass = usageledger.StatusError, "upstream_error"
+		}
+	}
+	if explicitErr := boundedText(a.str("error_class", "error.type", "aiplex.error_class"), 128); explicitErr != "" && status != usageledger.StatusOK {
+		errClass = explicitErr
+	}
+	return status, errClass, httpCode, true
+}
+
+// skillInvocationEvent maps reported skill invocation / usage events
+// (aiplex.skill_invocation, branchyard.skill_usage, skill_invocation) onto
+// PlaneSkills with SourceReported.
+func skillInvocationEvent(name string, a attrSet) (*event, string) {
+	skillName := boundedText(a.str("skill_name", "skill.name", "aiplex.skill.name", "skill"), usageledger.MaxTextLength)
+	resourceID := boundedText(a.str("resource_id", "aiplex.resource.id", "skill_id", "skill.id", "aiplex.skill.id"), usageledger.MaxTextLength)
+	if skillName == "" {
+		skillName = resourceID
+	}
+	if resourceID == "" {
+		resourceID = skillName
+	}
+	if skillName == "" && resourceID == "" {
+		return nil, "missing skill_name or resource_id"
+	}
+	status, errClass, httpCode, ok := parseReportedStatus(a)
+	if !ok {
+		return nil, "invalid status"
+	}
+	ev := &event{
+		name:            name,
+		plane:           usageledger.PlaneSkills,
+		skillName:       skillName,
+		resourceID:      resourceID,
+		resourceVersion: boundedText(a.str("resource_version", "aiplex.resource.version", "skill_version", "skill.version", "version"), 128),
+		resourceDigest:  boundedText(a.str("resource_digest", "aiplex.resource.digest", "skill_digest", "skill.digest", "digest"), 128),
+		status:          status,
+		errClass:        errClass,
+		http:            httpCode,
+		session:         a.str("session.id", "conversation.id", "session_id"),
+		sequence:        a.str("event.sequence"),
+		promptID:        a.str("prompt.id", "prompt_id"),
+		requestID:       a.str("request_id", "aiplex.request.id"),
+		clientReq:       a.str("client_request_id"),
+		parentReq:       a.str("parent_request_id", "aiplex.parent_request.id"),
+		extra:           map[string]string{},
+	}
+	ev.latencyMS = optionalNonNeg(a, "duration_ms", "latency_ms", "duration")
+	var bad bool
+	counter := func(keys ...string) *int64 {
+		p, valid := a.tokenCounter(keys...)
+		bad = bad || !valid
+		return p
+	}
+	u := &usageledger.Usage{
+		InputTokens:      counter("input_tokens", "input_token_count", "gen_ai.usage.input_tokens"),
+		OutputTokens:     counter("output_tokens", "output_token_count", "gen_ai.usage.output_tokens"),
+		CacheReadTokens:  counter("cache_read_tokens", "cached_token_count", "gen_ai.usage.cache_read.input_tokens"),
+		CacheWriteTokens: counter("cache_write_tokens", "cache_creation_tokens", "gen_ai.usage.cache_write.input_tokens"),
+		ReasoningTokens:  counter("reasoning_tokens", "thoughts_token_count", "gen_ai.usage.reasoning.output_tokens"),
+		TotalTokens:      counter("total_tokens", "total_token_count"),
+	}
+	if bad {
+		return nil, "invalid token count"
+	}
+	if u.InputTokens != nil && u.CacheReadTokens != nil && *u.CacheReadTokens > *u.InputTokens {
+		return nil, "cached token count exceeds input token count"
+	}
+	if u.Known() {
+		ev.usage = u
+	}
+	ev.cost = claudeCost(a)
+	return ev, ""
+}
+
+// agentInvocationEvent maps reported agent invocation events
+// (aiplex.agent_invocation, agent_invocation) onto PlaneA2A with SourceReported.
+func agentInvocationEvent(name string, a attrSet) (*event, string) {
+	resourceID := boundedText(a.str("resource_id", "aiplex.resource.id", "agent_id", "gen_ai.agent.id", "agent.id", "aiplex.agent.id", "agent_name", "gen_ai.agent.name", "agent"), usageledger.MaxTextLength)
+	if resourceID == "" {
+		return nil, "missing resource_id or agent_id"
+	}
+	status, errClass, httpCode, ok := parseReportedStatus(a)
+	if !ok {
+		return nil, "invalid status"
+	}
+	ev := &event{
+		name:            name,
+		plane:           usageledger.PlaneA2A,
+		resourceID:      resourceID,
+		resourceVersion: boundedText(a.str("resource_version", "aiplex.resource.version", "agent_version", "agent.version", "version"), 128),
+		resourceDigest:  boundedText(a.str("resource_digest", "aiplex.resource.digest", "agent_digest", "agent.digest", "digest"), 128),
+		model:           a.str("model", "model_id", "gen_ai.response.model", "gen_ai.request.model"),
+		status:          status,
+		errClass:        errClass,
+		http:            httpCode,
+		session:         a.str("session.id", "conversation.id", "session_id"),
+		sequence:        a.str("event.sequence"),
+		promptID:        a.str("prompt.id", "prompt_id"),
+		requestID:       a.str("request_id", "aiplex.request.id", "gen_ai.response.id"),
+		clientReq:       a.str("client_request_id"),
+		parentReq:       a.str("parent_request_id", "aiplex.parent_request.id"),
+		extra:           map[string]string{},
+	}
+	ev.latencyMS = optionalNonNeg(a, "duration_ms", "latency_ms", "duration")
+	var bad bool
+	counter := func(keys ...string) *int64 {
+		p, valid := a.tokenCounter(keys...)
+		bad = bad || !valid
+		return p
+	}
+	u := &usageledger.Usage{
+		InputTokens:      counter("input_tokens", "input_token_count", "gen_ai.usage.input_tokens"),
+		OutputTokens:     counter("output_tokens", "output_token_count", "gen_ai.usage.output_tokens"),
+		CacheReadTokens:  counter("cache_read_tokens", "cached_token_count", "gen_ai.usage.cache_read.input_tokens"),
+		CacheWriteTokens: counter("cache_write_tokens", "cache_creation_tokens", "gen_ai.usage.cache_write.input_tokens"),
+		ReasoningTokens:  counter("reasoning_tokens", "thoughts_token_count", "gen_ai.usage.reasoning.output_tokens"),
+		TotalTokens:      counter("total_tokens", "total_token_count"),
+	}
+	if bad {
+		return nil, "invalid token count"
+	}
+	if u.InputTokens != nil && u.CacheReadTokens != nil && *u.CacheReadTokens > *u.InputTokens {
+		return nil, "cached token count exceeds input token count"
+	}
+	if u.Known() {
+		ev.usage = u
+	}
+	ev.cost = claudeCost(a)
+	return ev, ""
+}
+

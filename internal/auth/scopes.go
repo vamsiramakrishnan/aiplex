@@ -53,3 +53,34 @@ func AgentActorSubject(agent *models.Agent) string {
 	}
 	return agent.ClientID
 }
+
+// IntersectScopePatterns computes the exact lattice meet of capability scopes
+// granted to the user (scopes) and the delegated agent's Dimension A ceiling
+// (ceiling), supporting terminal ":*" namespace wildcards on either side while
+// preserving verified "aiplex:tenant:" tenancy-binding scopes.
+func IntersectScopePatterns(scopes, ceiling []string) []string {
+	seen := make(map[string]bool)
+	var out []string
+	add := func(s string) {
+		if s != "" && !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	for _, s := range scopes {
+		if len(s) > len("aiplex:tenant:") && s[:len("aiplex:tenant:")] == "aiplex:tenant:" {
+			add(s)
+			continue
+		}
+		if ScopeAllowed(ceiling, s) {
+			add(s)
+		}
+	}
+	for _, c := range ceiling {
+		if ScopeAllowed(scopes, c) {
+			add(c)
+		}
+	}
+	sort.Strings(out)
+	return out
+}

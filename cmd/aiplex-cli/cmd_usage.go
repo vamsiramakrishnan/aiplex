@@ -25,6 +25,7 @@ const usageUnknown = "unknown"
 
 type usageFilterFlags struct {
 	plane, provider, model, tool, agent, user, client, status, source string
+	skill, resourceID, operation, digest, parentRequestID             string
 	accessPoint, callerKind, budget                                   string
 	since, until                                                      string
 	errorClass, bound, batch                                          string
@@ -39,18 +40,22 @@ type usageFilterFlags struct {
 // the person asked for one call by request id, client request id or trace id.
 const usageExactScanPages = 50
 
-// exact reports whether one of the three exact correlation filters is set.
+// exact reports whether one of the exact correlation filters is set.
 func (f *usageFilterFlags) exact() bool {
-	return f.requestID != "" || f.clientRequestID != "" || f.traceID != ""
+	return f.requestID != "" || f.clientRequestID != "" || f.traceID != "" || f.parentRequestID != ""
 }
 
 func (f *usageFilterFlags) bind(cmd *cobra.Command) {
 	f.cmd = cmd
 	fl := cmd.Flags()
-	fl.StringVar(&f.plane, "plane", "", "Plane: llmplex, mcplex or a2aplex")
+	fl.StringVar(&f.plane, "plane", "", "Plane: llmplex, mcplex, a2aplex or skillsplex")
 	fl.StringVar(&f.provider, "provider", "", "Provider")
 	fl.StringVar(&f.model, "model", "", "Model ID (model_id)")
 	fl.StringVar(&f.tool, "tool", "", "Tool name (tool_name)")
+	fl.StringVar(&f.skill, "skill", "", "Skill ID or name (skill_name)")
+	fl.StringVar(&f.resourceID, "resource-id", "", "Resource ID (resource_id)")
+	fl.StringVar(&f.operation, "operation", "", "Operation (for example skills/bundle, tools/call or invoke)")
+	fl.StringVar(&f.digest, "digest", "", "Resource content digest (resource_digest, sha256:...)")
 	fl.StringVar(&f.agent, "agent", "", "Agent / actor ID (actor_id)")
 	fl.StringVar(&f.user, "user", "", "User / principal ID (principal_id)")
 	fl.StringVar(&f.client, "client", "", "Client ID (client_id)")
@@ -66,6 +71,7 @@ func (f *usageFilterFlags) bind(cmd *cobra.Command) {
 	fl.StringVar(&f.hookDecision, "hook-decision", "", "Request-hook decision: allow, deny, transform, error, skipped or none (hook_decision)")
 	fl.StringVar(&f.costBasis, "cost-basis", "", "Cost basis: settled, estimated, reported, cached or unknown (cost_basis)")
 	fl.StringVar(&f.requestID, "request-id", "", "The record of one call, by AIPlex's request id (the X-Aiplex-Request-Id response header)")
+	fl.StringVar(&f.parentRequestID, "parent-request-id", "", "Child records triggered by one parent exchange (parent_request_id)")
 	fl.StringVar(&f.clientRequestID, "client-request-id", "", "The record of one call, by the caller's X-Client-Request-Id")
 	fl.StringVar(&f.traceID, "trace-id", "", "Records of one trace, by W3C trace id (32 hexadecimal characters)")
 	fl.StringVar(&f.batch, "batch", "", "Provider batch records only (true) or excluding them (false)")
@@ -75,7 +81,12 @@ func (f *usageFilterFlags) bind(cmd *cobra.Command) {
 }
 
 func (f *usageFilterFlags) filter(now time.Time) (aiplex.UsageFilter, error) {
-	out := aiplex.UsageFilter{Plane: f.plane, Provider: f.provider, ModelID: f.model, ToolName: f.tool, ActorID: f.agent, PrincipalID: f.user, ClientID: f.client, AccessPointID: f.accessPoint, CallerKind: f.callerKind, BudgetID: f.budget, Status: f.status, Source: f.source}
+	out := aiplex.UsageFilter{
+		Plane: f.plane, Provider: f.provider, ModelID: f.model, ToolName: f.tool,
+		SkillName: f.skill, ResourceID: f.resourceID, Operation: f.operation, ResourceDigest: f.digest,
+		ActorID: f.agent, PrincipalID: f.user, ClientID: f.client, AccessPointID: f.accessPoint,
+		CallerKind: f.callerKind, BudgetID: f.budget, Status: f.status, Source: f.source,
+	}
 	out.ErrorClass, out.UsageBound, out.HookDecision, out.CostBasis = f.errorClass, f.bound, f.hookDecision, f.costBasis
 	switch f.costBasis {
 	case "", usageledger.BasisSettled, usageledger.BasisEstimated, usageledger.BasisReported, usageledger.BasisCached, usageledger.BasisUnknown:
@@ -83,9 +94,9 @@ func (f *usageFilterFlags) filter(now time.Time) (aiplex.UsageFilter, error) {
 		return out, fmt.Errorf("--cost-basis must be settled, estimated, reported, cached or unknown")
 	}
 	out.Harness = f.harness
-	out.RequestID, out.ClientRequestID, out.TraceID = f.requestID, f.clientRequestID, f.traceID
+	out.RequestID, out.ParentRequestID, out.ClientRequestID, out.TraceID = f.requestID, f.parentRequestID, f.clientRequestID, f.traceID
 	if f.cmd != nil {
-		for flag, value := range map[string]string{"request-id": f.requestID, "client-request-id": f.clientRequestID, "trace-id": f.traceID} {
+		for flag, value := range map[string]string{"request-id": f.requestID, "parent-request-id": f.parentRequestID, "client-request-id": f.clientRequestID, "trace-id": f.traceID} {
 			if f.cmd.Flags().Changed(flag) && value == "" {
 				return out, usageError("--"+flag+" is empty", "An empty id would match no call in particular; nothing was sent. Check the variable that holds it.")
 			}
@@ -390,16 +401,17 @@ func usageSummaryCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "summary",
 		Short: "Totals of requests, tokens and cost, optionally grouped",
-		Long: `Aggregate usage. --by takes plane, provider, model, tool, agent, user, client,
-access-point, caller-kind, budget, status, source, error-class, bound (usage_bound),
-hook-decision (hook_decision), harness, batch or tag:<key> (a record tag, for example
-tag:by_dag or tag:experiment) (aliases: model=model_id, agent=actor_id,
-user=principal_id, client=client_id, tool=tool_name, access-point=access_point_id,
-caller-kind=caller_kind, hook-decision=hook_decision). Records whose usage is bounded
-(lower_bound, ambiguous or partial) are included in the sums and counted in the BOUNDED
-column; their totals are not final. Costs are never summed across currencies
-or bases. When the scan limit is reached the totals cover only the newest
-records and the command says so.
+		Long: `Aggregate usage. --by takes plane, provider, resource-id, operation, model, tool,
+skill, digest, agent, user, client, access-point, caller-kind, budget, status,
+source, error-class, bound (usage_bound), hook-decision (hook_decision),
+harness, batch or tag:<key> (a record tag, for example tag:by_dag or
+tag:experiment) (aliases: model=model_id, agent=actor_id, user=principal_id,
+client=client_id, tool=tool_name, resource-id=resource_id, digest=resource_digest,
+access-point=access_point_id, caller-kind=caller_kind, hook-decision=hook_decision).
+Records whose usage is bounded (lower_bound, ambiguous or partial) are included
+in the sums and counted in the BOUNDED column; their totals are not final. Costs
+are never summed across currencies or bases. When the scan limit is reached the
+totals cover only the newest records and the command says so.
 
 Managed and reported records are separate rows (a SOURCE column) unless you
 filter with --source. Reported records that share a trace, client request id
@@ -410,6 +422,7 @@ shows the average score of records that have feedback and how many do not.`,
 		Example: `  aiplex usage summary --by model,agent --since 7d
   aiplex usage summary --by access-point,caller-kind --since 7d
   aiplex usage summary --by budget --since 7d
+  aiplex usage summary --plane skillsplex --by skill,digest --since 7d -o wide
   aiplex usage summary --by tag:by_dag --since 7d -o wide
   aiplex usage summary --by model --bucket day --since 30d -o json
   aiplex usage summary --by tag:experiment --since 7d -o wide
@@ -460,7 +473,7 @@ shows the average score of records that have feedback and how many do not.`,
 		},
 	}
 	flags.bind(cmd)
-	cmd.Flags().StringSliceVar(&by, "by", nil, "Group by (comma separated): plane,provider,model,tool,agent,user,client,access-point,caller-kind,budget,status,source,error-class,bound,hook-decision,batch,harness,tag:<key>")
+	cmd.Flags().StringSliceVar(&by, "by", nil, "Group by (comma separated): plane,provider,resource-id,operation,model,tool,skill,digest,agent,user,client,access-point,caller-kind,budget,status,source,error-class,bound,hook-decision,batch,harness,tag:<key>")
 	cmd.Flags().StringVar(&bucket, "bucket", "", "Time bucket: hour or day")
 	cmd.Flags().BoolVar(&merge, "merge-sources", false, "Add managed and reported records together (may count a request twice)")
 	return cmd
@@ -601,6 +614,8 @@ func usageTarget(r usageledger.Record) string {
 		return r.ModelID
 	case r.ToolName != "":
 		return r.ToolName
+	case r.SkillName != "":
+		return r.SkillName
 	case r.ResourceID != "":
 		if what := usageExchangeLabel(r.Operation); what != "" {
 			return r.ResourceID + " (" + what + ")"
@@ -933,8 +948,9 @@ func usageRecordDetail(r usageledger.Record) [][2]string {
 	rows := [][2]string{
 		{"id", r.ID}, {"started_at", r.StartedAt.UTC().Format(time.RFC3339Nano)}, {"finished_at", r.FinishedAt.UTC().Format(time.RFC3339Nano)},
 		{"latency", fmt.Sprintf("%dms", r.LatencyMS)}, {"plane", r.Plane}, {"provider", usageDash(r.Provider)}, {"resource_id", usageDash(r.ResourceID)},
-		{"operation", usageDash(r.Operation)}, {"model_id", usageDash(r.ModelID)}, {"model_version", usageDash(r.ModelVersion)}, {"tool_name", usageDash(r.ToolName)},
-		{"principal_id", usageDash(r.PrincipalID)}, {"principal_display", usageDash(r.PrincipalDisplay)}, {"actor_id", usageDash(r.ActorID)}, {"actor_display", usageDash(r.ActorDisplay)}, {"client_id", usageDash(r.ClientID)}, {"request_id", usageDash(r.RequestID)},
+		{"resource_version", usageDash(r.ResourceVersion)}, {"resource_digest", usageDash(r.ResourceDigest)},
+		{"operation", usageDash(r.Operation)}, {"model_id", usageDash(r.ModelID)}, {"model_version", usageDash(r.ModelVersion)}, {"tool_name", usageDash(r.ToolName)}, {"skill_name", usageDash(r.SkillName)},
+		{"principal_id", usageDash(r.PrincipalID)}, {"principal_display", usageDash(r.PrincipalDisplay)}, {"actor_id", usageDash(r.ActorID)}, {"actor_display", usageDash(r.ActorDisplay)}, {"client_id", usageDash(r.ClientID)}, {"request_id", usageDash(r.RequestID)}, {"parent_request_id", usageDash(r.ParentRequestID)},
 		{"access_point_id", usageDash(r.AccessPointID)}, {"caller_kind", usageDash(r.CallerKind)}, {"budget_ids", usageDash(strings.Join(r.BudgetIDs, ", "))},
 		{"trace_id", usageDash(r.TraceID)}, {"span_id", usageDash(r.SpanID)}, {"quota_attempt_id", usageDash(r.QuotaAttemptID)}, {"streaming", strconv.FormatBool(r.Streaming)}, {"session", strconv.FormatBool(r.Session)},
 		{"usage_bound", usageDash(r.UsageBound)},
@@ -1091,7 +1107,8 @@ func usageLimitRows(l *providerlimits.Limits) [][2]string {
 }
 
 var usageGroupHeader = map[string]string{
-	"plane": "PLANE", "provider": "PROVIDER", "model_id": "MODEL", "tool_name": "TOOL", "actor_id": "AGENT",
+	"plane": "PLANE", "provider": "PROVIDER", "resource_id": "RESOURCE", "operation": "OPERATION",
+	"model_id": "MODEL", "tool_name": "TOOL", "skill": "SKILL", "resource_digest": "DIGEST", "actor_id": "AGENT",
 	"principal_id": "USER", "client_id": "CLIENT", "access_point_id": "ACCESS POINT", "caller_kind": "CALLER KIND", "status": "STATUS",
 	"source": "SOURCE", "error_class": "ERROR CLASS", "usage_bound": "BOUND", "batch": "BATCH", "harness": "HARNESS", "hook_decision": "HOOKS",
 }
@@ -1196,9 +1213,17 @@ func usageUncachedInput(g usageledger.SummaryGroup) string {
 	return strconv.FormatInt(*g.UncachedInputTokens, 10)
 }
 
+func usageSuccessRate(g usageledger.SummaryGroup) string {
+	if g.SuccessRate == nil {
+		return usageUnknown
+	}
+	return fmt.Sprintf("%.1f%%", *g.SuccessRate*100)
+}
+
 // usageSummaryTable renders summary groups: requests, errors, tokens, cache hit
-// ratio and cost by default; -o wide adds cache reads/writes, uncached input,
-// modalities, units, batch and the unknown/bounded counts.
+// ratio and cost by default; -o wide adds distinct principals, success rate,
+// cache reads/writes, uncached input, modalities, units, batch and the
+// unknown/bounded counts.
 func usageSummaryTable(s *usageledger.Summary) *outTable {
 	var cols []column
 	for _, field := range s.GroupBy {
@@ -1210,7 +1235,7 @@ func usageSummaryTable(s *usageledger.Summary) *outTable {
 			name = strings.ToUpper(field)
 		}
 		c := col(name)
-		if field == "principal_id" || field == "actor_id" {
+		if field == "principal_id" || field == "actor_id" || field == "resource_digest" {
 			c = c.trunc(truncMiddle)
 		}
 		cols = append(cols, c)
@@ -1218,7 +1243,7 @@ func usageSummaryTable(s *usageledger.Summary) *outTable {
 	if s.Bucket != "" {
 		cols = append(cols, col("BUCKET"))
 	}
-	cols = append(cols, col("REQUESTS"), col("ERRORS"), col("DENIED"), col("IN"), col("OUT"), wideCol("CACHE-R"), wideCol("CACHE-W"), col("CACHE HIT"), wideCol("UNCACHED IN"), wideCol("MODALITY"), wideCol("UNITS"), wideCol("BATCH"), col("COST"), wideCol("UNKNOWN"), wideCol("BOUNDED"))
+	cols = append(cols, col("REQUESTS"), col("ERRORS"), col("DENIED"), col("IN"), col("OUT"), wideCol("CACHE-R"), wideCol("CACHE-W"), col("CACHE HIT"), wideCol("UNCACHED IN"), wideCol("MODALITY"), wideCol("UNITS"), wideCol("BATCH"), col("COST"), wideCol("UNKNOWN"), wideCol("BOUNDED"), wideCol("DISTINCT PRINCIPALS"), wideCol("SUCCESS RATE"))
 	withFeedback := false
 	for _, g := range s.Groups {
 		withFeedback = withFeedback || g.Feedback != nil
@@ -1244,6 +1269,10 @@ func usageSummaryTable(s *usageledger.Summary) *outTable {
 					v = "(no model)"
 				case "tool_name":
 					v = "(no tool)"
+				case "skill":
+					v = "(no skill)"
+				case "resource_digest":
+					v = "(no digest)"
 				}
 			}
 			row = append(row, usageDash(v))
@@ -1258,7 +1287,8 @@ func usageSummaryTable(s *usageledger.Summary) *outTable {
 		row = append(row, strconv.FormatInt(g.Requests, 10), strconv.FormatInt(g.Errors, 10), strconv.FormatInt(g.Denied, 10),
 			usageTokens(g, usageledger.CounterInput), usageTokens(g, usageledger.CounterOutput),
 			usageTokens(g, usageledger.CounterCacheRead), usageGroupCacheWrite(g), usageCacheHitRatio(g), usageUncachedInput(g),
-			usageGroupModality(g), usageGroupUnits(g), usageGroupBatch(g), usageCostTotals(g), usageUnknownCounts(g), usageBoundedCounts(g))
+			usageGroupModality(g), usageGroupUnits(g), usageGroupBatch(g), usageCostTotals(g), usageUnknownCounts(g), usageBoundedCounts(g),
+			strconv.Itoa(g.DistinctPrincipals), usageSuccessRate(g))
 		if withFeedback {
 			row = append(row, usageFeedbackCell(g))
 		}

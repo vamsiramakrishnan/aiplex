@@ -6,11 +6,11 @@ AIPlex groups its capabilities into modules. Start with the thing you want to us
 
 | Work with | Module | What you can do | CLI | Managed API |
 | --- | --- | --- | --- | --- |
-| Agents | **A2APlex** | Invoke a registered cloud agent or delegate work over the Agent2Agent protocol (A2A). | `aiplex a2a` | `/api/v1/a2a` |
+| Agents | **A2APlex** | Invoke a registered cloud agent, publish and share versioned reusable agents with pinned skills and earned trust tiers, or delegate work over the Agent2Agent protocol (A2A). | `aiplex a2a` | `/api/v1/a2a` |
 | Models | **LLMPlex** | Offer model endpoints across providers and forward requests in the provider's native protocol. | `aiplex llm` | `/api/v1/llm` |
 | Tools | **MCPlex** | Expose selected tools from MCP servers at one access point and control who can call them. | `aiplex mcp`, `aiplex tools`, `aiplex tool-auth` | `/api/v1/mcp` |
 | Harnesses and other clients | **ClientPlex** | Choose a profile, register a client and review its configuration. Use `connect` to point an installed harness at an access point. | `aiplex clients`, `aiplex connect` | `/api/v1/clients` |
-| Skills | **SkillsPlex** | List deployed skills and inspect their invocation history. | `aiplex skills` | `/api/v1/skills` |
+| Skills | **SkillsPlex** | Publish, share, fork, pull and govern content-addressed skill bundles with earned trust tiers, plus list deployed skill servers and invocation history. | `aiplex skills` | `/api/v1/skills` |
 | Budgets and limits | **QuotaPlex** | Admit a supported managed call against its limits and settle it from usage evidence. | `aiplex budgets`, `aiplex quota` | `/api/v1/budgets`, `/api/v1/quota` |
 
 Run `aiplex modules list` to check which modules your API enables. Code and Console filters also use **plane** for the module handling a request. Identity, access points and the usage ledger are shared across modules.
@@ -54,9 +54,10 @@ Run `aiplex modules list` to check which modules your API enables. Code and Cons
 | Term | Meaning |
 | --- | --- |
 | **Usage ledger** | The record of every managed exchange: caller, resource, counts and cost. See [the usage ledger](usage-ledger.md). |
-| **Unknown** | A count, price or cost AIPlex could not establish. It is shown as unknown, never as zero. |
+| **Unknown** | A count, price, cost or trust ratio AIPlex could not establish. It is shown as unknown, never as zero. |
 | **Estimated** | A cost computed from a price you set or imported, as opposed to one a provider reported. |
-| **Reported** | A ledger record that a harness or agent sent about its own work, as opposed to one AIPlex observed on the managed path. A report is not proof the work was authorized. |
+| **Reported** | A ledger record that a harness or agent sent about its own work, as opposed to one AIPlex observed on the managed path. A report is not proof the work was authorized and never promotes an earned trust tier. |
+| **Trust tier** | Digest-pinned earned trust (`quarantined`, `unverified`, `emerging`, `trusted`, `verified`) computed deterministically from managed usage telemetry, Sybil-capped non-owner peer breadth, Wilson 95% confidence bounds, operator attestations, and quarantine triggers. |
 | **Settlement** | Recording what a request actually used against the budget that admitted it, after the response. |
 | **Admission** | The decision to let a request proceed: caller kind and identity at the access point, then quota when QuotaPlex is enabled. |
 | **Scope** | A permission string in the caller's token, such as `llm:model:{model_id}` or `mcp:tools:{tool_name}`. |

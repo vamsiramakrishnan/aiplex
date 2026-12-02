@@ -13,7 +13,7 @@ import (
 )
 
 // GroupByFields are the record fields a summary may group by.
-var GroupByFields = []string{"plane", "provider", "model_id", "tool_name", "actor_id", "principal_id", "client_id", "access_point_id", "caller_kind", "budget", "status", "source", "error_class", "usage_bound", "batch", "hook_decision", "harness"}
+var GroupByFields = []string{"plane", "provider", "resource_id", "operation", "model_id", "tool_name", "skill", "resource_digest", "actor_id", "principal_id", "client_id", "access_point_id", "caller_kind", "budget", "status", "source", "error_class", "usage_bound", "batch", "hook_decision", "harness"}
 
 const (
 	BucketHour = "hour"
@@ -63,16 +63,23 @@ type SummaryGroup struct {
 	Key map[string]string `json:"key"`
 	// Labels holds display labels for identity keys (principal_id,
 	// actor_id), taken from the newest record of the group that carried one.
-	Labels              map[string]string `json:"labels,omitempty"`
-	BucketStart         *time.Time        `json:"bucket_start,omitempty"`
-	Records             int64             `json:"records"`
-	Requests            int64             `json:"requests"`
-	Errors              int64             `json:"errors"`
-	Denied              int64             `json:"denied"`
-	UnknownStatus       int64             `json:"unknown_status"`
-	Tokens              map[string]int64  `json:"tokens"`
-	TokensUnknown       map[string]int64  `json:"tokens_unknown"`
-	UnknownUsageRecords int64             `json:"unknown_usage_records"`
+	Labels                 map[string]string `json:"labels,omitempty"`
+	BucketStart            *time.Time        `json:"bucket_start,omitempty"`
+	Records                int64             `json:"records"`
+	Requests               int64             `json:"requests"`
+	Errors                 int64             `json:"errors"`
+	Denied                 int64             `json:"denied"`
+	UnknownStatus          int64             `json:"unknown_status"`
+	DistinctPrincipals     int               `json:"distinct_principals"`
+	DistinctWorkforceUsers int               `json:"distinct_workforce_users"`
+	DistinctActors         int               `json:"distinct_actors"`
+	DistinctGroups         *int              `json:"distinct_groups,omitempty"`
+	SuccessRate            *float64          `json:"success_rate,omitempty"`
+	P50LatencyMS           *int64            `json:"p50_latency_ms,omitempty"`
+	P95LatencyMS           *int64            `json:"p95_latency_ms,omitempty"`
+	Tokens                 map[string]int64  `json:"tokens"`
+	TokensUnknown          map[string]int64  `json:"tokens_unknown"`
+	UnknownUsageRecords    int64             `json:"unknown_usage_records"`
 	// BoundedUsageRecords counts records whose usage_bound is set; their
 	// counters are included in Tokens but are not final. The per-bound counts
 	// sum to it.
@@ -179,10 +186,18 @@ func groupValue(r Record, field string) string {
 		return r.Plane
 	case "provider":
 		return r.Provider
+	case "resource_id":
+		return r.ResourceID
+	case "operation":
+		return r.Operation
 	case "model_id":
 		return r.ModelID
 	case "tool_name":
 		return r.ToolName
+	case "skill":
+		return r.SkillName
+	case "resource_digest":
+		return r.ResourceDigest
 	case "actor_id":
 		return r.ActorID
 	case "principal_id":
@@ -223,12 +238,33 @@ type costAccumulator struct {
 }
 
 type groupAccumulator struct {
-	group    SummaryGroup
-	costs    map[[2]string]*costAccumulator
-	feedback feedbackAccumulator
+	group          SummaryGroup
+	costs          map[[2]string]*costAccumulator
+	feedback       feedbackAccumulator
+	okCount        int64
+	principals     map[string]struct{}
+	workforceUsers map[string]struct{}
+	actors         map[string]struct{}
+	groupsKnown    bool
+	groups         map[string]struct{}
+	latencies      []int64
 }
 
 func pow10(n uint8) *big.Int { return new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(n)), nil) }
+
+func nearestRankPercentile(sorted []int64, p float64) int64 {
+	if len(sorted) == 0 {
+		return 0
+	}
+	idx := int(math.Ceil(p*float64(len(sorted)))) - 1
+	if idx < 0 {
+		idx = 0
+	}
+	if idx >= len(sorted) {
+		idx = len(sorted) - 1
+	}
+	return sorted[idx]
+}
 
 func (g *groupAccumulator) add(r Record) error {
 	s := &g.group
@@ -238,12 +274,34 @@ func (g *groupAccumulator) add(r Record) error {
 	}
 	s.Requests += r.Requests
 	switch r.Status {
+	case StatusOK:
+		g.okCount++
 	case StatusError:
 		s.Errors++
 	case StatusDenied:
 		s.Denied++
 	case StatusUnknown:
 		s.UnknownStatus++
+	}
+	if r.PrincipalID != "" {
+		g.principals[r.PrincipalID] = struct{}{}
+		if r.CallerKind == "user" || r.CallerKind == "client" {
+			g.workforceUsers[r.PrincipalID] = struct{}{}
+		}
+	}
+	if r.ActorID != "" {
+		g.actors[r.ActorID] = struct{}{}
+	}
+	if r.CallerGroups != nil {
+		g.groupsKnown = true
+		for _, grp := range r.CallerGroups {
+			if grp != "" {
+				g.groups[grp] = struct{}{}
+			}
+		}
+	}
+	if r.LatencyMS > 0 {
+		g.latencies = append(g.latencies, r.LatencyMS)
 	}
 	if !r.Usage.Known() {
 		s.UnknownUsageRecords++
@@ -380,7 +438,14 @@ func (a *Aggregator) fold(r Record, fb *Feedback) error {
 			a.truncated = true
 			return nil
 		}
-		g = &groupAccumulator{group: SummaryGroup{Key: values, BucketStart: start, Tokens: map[string]int64{}, TokensUnknown: map[string]int64{}, Cost: []CostTotal{}}, costs: map[[2]string]*costAccumulator{}}
+		g = &groupAccumulator{
+			group:          SummaryGroup{Key: values, BucketStart: start, Tokens: map[string]int64{}, TokensUnknown: map[string]int64{}, Cost: []CostTotal{}},
+			costs:          map[[2]string]*costAccumulator{},
+			principals:     map[string]struct{}{},
+			workforceUsers: map[string]struct{}{},
+			actors:         map[string]struct{}{},
+			groups:         map[string]struct{}{},
+		}
 		a.groups[joined] = g
 	}
 	for field, label := range map[string]string{"principal_id": r.PrincipalDisplay, "actor_id": r.ActorDisplay} {
@@ -406,6 +471,26 @@ func (a *Aggregator) Result() Summary {
 		group := g.group
 		if a.trackFeedback {
 			group.Feedback = g.feedback.result()
+		}
+		group.DistinctPrincipals = len(g.principals)
+		group.DistinctWorkforceUsers = len(g.workforceUsers)
+		group.DistinctActors = len(g.actors)
+		if g.groupsKnown {
+			dg := len(g.groups)
+			group.DistinctGroups = &dg
+		}
+		if attempts := g.okCount + group.Errors + group.Denied; attempts > 0 {
+			sr := float64(g.okCount) / float64(attempts)
+			group.SuccessRate = &sr
+		}
+		if len(g.latencies) > 0 {
+			lat := make([]int64, len(g.latencies))
+			copy(lat, g.latencies)
+			sort.Slice(lat, func(i, j int) bool { return lat[i] < lat[j] })
+			p50 := nearestRankPercentile(lat, 0.50)
+			p95 := nearestRankPercentile(lat, 0.95)
+			group.P50LatencyMS = &p50
+			group.P95LatencyMS = &p95
 		}
 		inputTokens, hasInput := group.Tokens[CounterInput]
 		cacheRead, hasCacheRead := group.Tokens[CounterCacheRead]

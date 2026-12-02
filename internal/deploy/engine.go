@@ -72,7 +72,92 @@ func (e *Engine) WithRouteRegistry(routes *RouteRegistry) *Engine {
 // in the request config to bypass for ops escape hatches.
 var ErrRuntimeMutation = fmt.Errorf("runtime config is immutable after first deploy; undeploy + redeploy to change")
 
+// TenantLabel is the instance label binding a deployed instance to a tenant.
+const TenantLabel = "aiplex.tenant"
+
+type tenantContextKey struct{}
+
+// WithTenant attaches a verified tenant identifier to ctx for Deploy.
+func WithTenant(ctx context.Context, tenantID string) context.Context {
+	return context.WithValue(ctx, tenantContextKey{}, tenantID)
+}
+
+// TenantFromContext returns the verified tenant identifier attached with WithTenant.
+func TenantFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	v, _ := ctx.Value(tenantContextKey{}).(string)
+	return v
+}
+
+func validTenantLabelValue(v string) bool {
+	if len(v) == 0 || len(v) > 256 {
+		return false
+	}
+	for _, r := range v {
+		if r <= 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+func extractDeployLabelsAndConfig(ctx context.Context, config map[string]any, explicitLabels map[string]string) (map[string]string, map[string]any) {
+	labels := map[string]string{}
+	var cleaned map[string]any
+	if config != nil {
+		cleaned = make(map[string]any, len(config))
+		for k, v := range config {
+			switch k {
+			case TenantLabel:
+				if s, ok := v.(string); ok && validTenantLabelValue(s) {
+					labels[TenantLabel] = s
+				}
+			case "labels":
+				switch m := v.(type) {
+				case map[string]string:
+					if s := m[TenantLabel]; validTenantLabelValue(s) {
+						labels[TenantLabel] = s
+					}
+				case map[string]any:
+					if s, ok := m[TenantLabel].(string); ok && validTenantLabelValue(s) {
+						labels[TenantLabel] = s
+					}
+				}
+			default:
+				cleaned[k] = v
+			}
+		}
+		if len(cleaned) == 0 {
+			cleaned = nil
+		}
+	}
+	for k, v := range explicitLabels {
+		if k == "" || v == "" {
+			continue
+		}
+		if k == TenantLabel && !validTenantLabelValue(v) {
+			continue
+		}
+		labels[k] = v
+	}
+	if ctxTenant := TenantFromContext(ctx); validTenantLabelValue(ctxTenant) {
+		labels[TenantLabel] = ctxTenant
+	}
+	if len(labels) == 0 {
+		labels = nil
+	}
+	return labels, cleaned
+}
+
 func (e *Engine) Deploy(ctx context.Context, plane models.Plane, templateID string, config map[string]any, owner, displayName string) (*models.Instance, error) {
+	return e.DeployWithLabels(ctx, plane, templateID, config, nil, owner, displayName)
+}
+
+// DeployWithLabels provisions an instance with optional trusted labels, preserving
+// or setting aiplex.tenant when provided via context, labels, or deploy config.
+func (e *Engine) DeployWithLabels(ctx context.Context, plane models.Plane, templateID string, config map[string]any, explicitLabels map[string]string, owner, displayName string) (*models.Instance, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -92,12 +177,14 @@ func (e *Engine) Deploy(ctx context.Context, plane models.Plane, templateID stri
 		return nil, fmt.Errorf("template plane %q does not match requested plane %q", template.Plane, plane)
 	}
 
+	labels, cleanedConfig := extractDeployLabelsAndConfig(ctx, config, explicitLabels)
+
 	// refuse to change the runtime config of an existing
 	// logical instance in place. We look up by (plane, template_id,
 	// display_name) — the natural key from the deploy request — and
 	// compare the persisted Runtime to the incoming spec. A `force`
 	// flag bypasses the check for ops use.
-	if err := e.checkRuntimeMutation(ctx, plane, templateID, displayName, config); err != nil {
+	if err := e.checkRuntimeMutation(ctx, plane, templateID, displayName, cleanedConfig); err != nil {
 		return nil, err
 	}
 
@@ -148,7 +235,8 @@ func (e *Engine) Deploy(ctx context.Context, plane models.Plane, templateID stri
 		Namespace:   namespace,
 		SpiffeID:    spiffeID,
 		Scopes:      scopes,
-		Config:      config,
+		Config:      cleanedConfig,
+		Labels:      labels,
 		Status:      models.StatusProvisioning,
 		Replicas:    1,
 		DisplayName: displayName,
@@ -159,7 +247,7 @@ func (e *Engine) Deploy(ctx context.Context, plane models.Plane, templateID stri
 		// the tape-server resources when Runtime.Engine == "tape"; otherwise
 		// the config defaults to the explicit "no durable runtime" value so
 		// the field round-trips cleanly through storage and the API.
-		Runtime: runtimeFromConfig(config),
+		Runtime: runtimeFromConfig(cleanedConfig),
 	}
 	routes, err := e.routes.Generate(inst, template, e.gatewayName)
 	if err != nil {

@@ -75,6 +75,25 @@ type usageCapture struct {
 	cacheHit *routing.CacheEntry
 }
 
+type parentRequestIDKey struct{}
+
+// withParentRequestID attaches a parent AIPlex request ID to ctx so nested
+// in-process skill bundle and model/agent calls link back to the parent exchange.
+func withParentRequestID(ctx context.Context, parentReqID string) context.Context {
+	if parentReqID == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, parentRequestIDKey{}, parentReqID)
+}
+
+func parentRequestIDFrom(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	v, _ := ctx.Value(parentRequestIDKey{}).(string)
+	return v
+}
+
 // beginUsage starts capturing an exchange for a verified tenant. The returned
 // writer and request must be used for the rest of the handler (the request
 // carries the exchange's CLIENT span, whose context upstream requests
@@ -89,13 +108,20 @@ func (h *ConnectedHandler) beginUsage(w http.ResponseWriter, r *http.Request, te
 	r = r.WithContext(ctx)
 	c := &usageCapture{h: h, r: r, started: time.Now().UTC(), span: span}
 	c.writer = &usageWriter{ResponseWriter: w}
-	c.record = usageledger.Record{TenantID: tenant, Plane: plane, ResourceID: resourceID, Source: usageledger.SourceManaged, Requests: 1, RequestID: GetRequestID(r.Context()), TraceID: telemetry.TraceID(ctx), SpanID: telemetry.SpanID(ctx)}
+	c.record = usageledger.Record{TenantID: tenant, Plane: plane, ResourceID: resourceID, Source: usageledger.SourceManaged, Requests: 1, RequestID: GetRequestID(r.Context()), ParentRequestID: parentRequestIDFrom(r.Context()), TraceID: telemetry.TraceID(ctx), SpanID: telemetry.SpanID(ctx)}
 	if identity := GetWIFIdentity(r.Context()); identity != nil {
 		c.record.PrincipalID = identity.PrincipalID
 		c.record.PrincipalDisplay = principalDisplay(identity)
 		c.record.ActorID = identity.ActorID
 		c.record.ActorDisplay = boundedDisplay(identity.ActorSubject)
 		c.record.ClientID = identity.AuthorizedParty
+		if identity.HasKnownGroups() {
+			groups := identity.Groups
+			if groups == nil {
+				groups = []string{}
+			}
+			c.record.CallerGroups = usageledger.DeduplicateCallerGroups(groups)
+		}
 	}
 	if call := accessPointCallFrom(r.Context()); call != nil {
 		c.record.AccessPointID = call.ID
@@ -706,8 +732,9 @@ func (h *ConnectedHandler) submitExchange(parent context.Context, span trace.Spa
 func endExchangeSpan(ctx context.Context, span trace.Span, record usageledger.Record, genAIProvider string, firstWrite time.Time) {
 	e := telemetry.Exchange{
 		Plane: record.Plane, Operation: record.Operation, Provider: record.Provider, ProviderName: genAIProvider,
-		RequestModel: record.ModelID, ResponseModel: record.ModelVersion, ToolName: record.ToolName,
-		ResourceID: record.ResourceID, AccessPointID: record.AccessPointID, CallerKind: record.CallerKind,
+		RequestModel: record.ModelID, ResponseModel: record.ModelVersion, ToolName: record.ToolName, SkillName: record.SkillName,
+		ResourceID: record.ResourceID, ResourceVersion: record.ResourceVersion, ResourceDigest: record.ResourceDigest,
+		AccessPointID: record.AccessPointID, CallerKind: record.CallerKind,
 		PrincipalID: record.PrincipalID, ActorID: record.ActorID, ClientID: record.ClientID, RequestID: record.RequestID, RecordID: record.ID,
 		Status: record.Status, HTTPStatus: record.HTTPStatus, Streaming: record.Streaming, Session: record.Session,
 		Duration: record.FinishedAt.Sub(record.StartedAt), Usage: record.Usage, UsageBound: record.UsageBound, Cost: record.Cost,
@@ -730,6 +757,8 @@ func endExchangeSpan(ctx context.Context, span trace.Span, record usageledger.Re
 		e.Provider = ""
 	case usageledger.PlaneA2A:
 		e.OperationName = telemetry.OpInvokeAgent
+	case usageledger.PlaneSkills:
+		e.OperationName = telemetry.OpInvokeSkill
 	}
 	if !firstWrite.IsZero() && firstWrite.After(record.StartedAt) {
 		e.TimeToFirstChunk = firstWrite.Sub(record.StartedAt)

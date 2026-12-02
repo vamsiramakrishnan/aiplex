@@ -21,21 +21,28 @@ const (
 type Filter struct {
 	Plane       string
 	Provider    string
+	ResourceID  string
+	Operation   string
 	ModelID     string
 	ToolName    string
+	SkillName   string
 	ActorID     string
 	PrincipalID string
 	ClientID    string
 	// AccessPointID and CallerKind select access-point exchanges.
 	AccessPointID string
 	CallerKind    string
-	// RequestID, ClientRequestID and TraceID each select the records that carry
-	// exactly that value: AIPlex's own request id (the X-Aiplex-Request-Id of a
-	// call), the caller's X-Client-Request-Id, and the W3C trace id. They find
-	// the record of one call; they are exact matches, never prefixes, and the
-	// visibility rule applies on top of them.
+	// ResourceDigest selects records targeting an exact resource digest.
+	ResourceDigest string
+	// RequestID, ClientRequestID, ParentRequestID and TraceID each select the
+	// records that carry exactly that value: AIPlex's own request id (the
+	// X-Aiplex-Request-Id of a call), the caller's X-Client-Request-Id, a
+	// parent request id for nested skill/agent calls, and the W3C trace id.
+	// They find the record of one call; they are exact matches, never prefixes,
+	// and the visibility rule applies on top of them.
 	RequestID       string
 	ClientRequestID string
+	ParentRequestID string
 	TraceID         string
 	// BudgetID selects records that drew from that tenant budget.
 	BudgetID string
@@ -67,7 +74,30 @@ type Filter struct {
 
 // Matches applies every filter field, including visibility and the window.
 func (f Filter) Matches(r Record) bool {
-	for _, c := range [][2]string{{f.Plane, r.Plane}, {f.Provider, r.Provider}, {f.ModelID, r.ModelID}, {f.ToolName, r.ToolName}, {f.ActorID, r.ActorID}, {f.PrincipalID, r.PrincipalID}, {f.ClientID, r.ClientID}, {f.AccessPointID, r.AccessPointID}, {f.CallerKind, r.CallerKind}, {f.RequestID, r.RequestID}, {f.ClientRequestID, r.ClientRequestID}, {f.TraceID, r.TraceID}, {f.Status, r.Status}, {f.Source, r.Source}, {f.ErrorClass, r.ErrorClass}, {f.Harness, r.Harness}, {f.CostBasis, r.Cost.Basis}} {
+	for _, c := range [][2]string{
+		{f.Plane, r.Plane},
+		{f.Provider, r.Provider},
+		{f.ResourceID, r.ResourceID},
+		{f.Operation, r.Operation},
+		{f.ModelID, r.ModelID},
+		{f.ToolName, r.ToolName},
+		{f.SkillName, r.SkillName},
+		{f.ResourceDigest, r.ResourceDigest},
+		{f.ActorID, r.ActorID},
+		{f.PrincipalID, r.PrincipalID},
+		{f.ClientID, r.ClientID},
+		{f.AccessPointID, r.AccessPointID},
+		{f.CallerKind, r.CallerKind},
+		{f.RequestID, r.RequestID},
+		{f.ClientRequestID, r.ClientRequestID},
+		{f.ParentRequestID, r.ParentRequestID},
+		{f.TraceID, r.TraceID},
+		{f.Status, r.Status},
+		{f.Source, r.Source},
+		{f.ErrorClass, r.ErrorClass},
+		{f.Harness, r.Harness},
+		{f.CostBasis, r.Cost.Basis},
+	} {
 		if c[0] != "" && c[0] != c[1] {
 			return false
 		}

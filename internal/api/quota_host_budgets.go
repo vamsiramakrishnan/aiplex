@@ -426,6 +426,8 @@ func (h *QuotaHost) budgetAdmissionError(ctx context.Context, tenant quotaTenant
 			what = "this tool call has"
 		case budgets.PlaneAgents:
 			what = "this agent call has"
+		case budgets.PlaneSkills:
+			what = "this skill call has"
 		}
 		base.Message = fmt.Sprintf("budget %s is a cost budget and %s no price, so the request cannot be costed", name, what)
 	case "unsupported_meter":

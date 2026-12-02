@@ -235,8 +235,8 @@ func TestUsageSummaryAliasesTableUnknownsAndTruncation(t *testing.T) {
 			unknownRow = l
 		}
 	}
-	if unknownRow == "" || strings.Count(unknownRow, "unknown") != 7 || !strings.Contains(unknownRow, "—") {
-		t.Errorf("fully unknown group must say unknown for in/out/cache-r/cache-w/cache-hit/uncached-in/cost and (none) agent: %q", unknownRow)
+	if unknownRow == "" || strings.Count(unknownRow, "unknown") != 8 || !strings.Contains(unknownRow, "—") {
+		t.Errorf("fully unknown group must say unknown for in/out/cache-r/cache-w/cache-hit/uncached-in/cost/success-rate and (none) agent: %q", unknownRow)
 	}
 	if _, err = runUsage(t, server, "wide", "summary", "--by", "colour"); err == nil {
 		t.Fatal("unknown group field accepted")

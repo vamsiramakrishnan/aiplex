@@ -215,12 +215,16 @@ A stdio MCP server. Configure a client with the command `aiplex mcp serve` (for 
 | `list_access_points` | The access points visible to the caller (uses the overview roll-up for operators and falls back to caller-visible access points on `403` for non-operators) |
 | `get_connect_config` | What `aiplex connect` prints, for an access point and client |
 | `list_models` | The models an access point offers, their protocols and the base URLs |
-| `usage_summary` | Totals of the caller's own usage (including `cache_hit_ratio` and `uncached_input_tokens` when known), with filters (`tags`, `budget_id`, `plane`, `model_id`, `access_point_id`, `status`, `source`, `error_class`, `harness`, `since`, `until`, `merge_sources`, `feedback`) and optional `group_by` |
-| `usage_records` | A page (at most 100) of the caller's own records, with filters (`tags`, `trace_id`, `request_id`, `client_request_id`, `budget_id`, `plane`, `model_id`, `tool_name`, `access_point_id`, `status`, `source`, `error_class`, `harness`, `cost_basis`, `usage_bound`, `batch`, `hook_decision`, `since`, `until`; `since` defaults to 7d unless an exact correlation ID is given) |
+| `usage_summary` | Totals of the caller's own usage (including `cache_hit_ratio` and `uncached_input_tokens` when known), with filters (`tags`, `budget_id`, `plane`, `model_id`, `skill`, `resource_id`, `operation`, `resource_digest`, `access_point_id`, `status`, `source`, `error_class`, `harness`, `since`, `until`, `merge_sources`, `feedback`) and optional `group_by` |
+| `usage_records` | A page (at most 100) of the caller's own records, with filters (`tags`, `trace_id`, `request_id`, `parent_request_id`, `client_request_id`, `budget_id`, `plane`, `model_id`, `tool_name`, `skill`, `resource_id`, `operation`, `resource_digest`, `access_point_id`, `status`, `source`, `error_class`, `harness`, `cost_basis`, `usage_bound`, `batch`, `hook_decision`, `since`, `until`; `since` defaults to 7d unless an exact correlation ID is given) |
 | `get_usage_record` | Full detail for one usage record by ID, including `budget_ids`, routing `attempts`, `hooks`, `tool_policy_rule`, `tags` and `feedback` |
 | `get_usage_config` | The deployment's usage settings, including `tag_keys_allowed` (for example `by_dag`, `by_branch`) |
 | `budget_status` | Spent, reserved, remaining and window for one budget ID (works for budget members and operators) |
 | `list_budgets` | Tenant budgets (operators; non-operators receive an actionable hint to call `budget_status` with the budget ID) |
+| `list_shared_skills` | Shared skills visible to the caller, optionally filtered by `access_point`, `owner`, `owner_group`, `visibility`, `min_trust_tier`, `query` and `tags`, with digest-pinned `trust` summaries |
+| `get_skill_trust` | Earned trust summary (tier, attestation, quarantine, deduplicated uses, distinct non-owner principals, Wilson 95% lower bound, feedback) for a skill version or digest |
+| `list_shared_agents` | Shared agents visible to the caller, optionally filtered by `access_point`, `owner`, `owner_group`, `visibility`, `min_trust_tier`, `query` and `tags`, with digest-pinned `trust` summaries |
+| `get_agent_trust` | Earned trust summary for a shared agent or access-point agent |
 
 Every tool is annotated read-only (`readOnlyHint`), and there are no mutating tools. Usage queries are filtered to the caller's own principal. Unknown counts, costs, `cache_hit_ratio` and `uncached_input_tokens` stay unknown, as in the CLI. Tool errors carry the API's message and next steps, and tokens are scrubbed from both `content` and `structuredContent`. Diagnostics go to stderr; stdout carries only protocol messages.
 

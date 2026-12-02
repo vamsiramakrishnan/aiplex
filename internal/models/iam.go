@@ -33,6 +33,9 @@ type WIFIdentity struct {
 	// VerifiedEvidence is populated only after a configured verifier accepts
 	// the credential. It is not accepted from or exposed as an identity JSON field.
 	VerifiedEvidence *IdentityEvidence `json:"-"`
+	// GroupsKnown is true when group membership was verified from token or
+	// directory claims; never accepted from untrusted JSON.
+	GroupsKnown      bool              `json:"-"`
 	ActorID          string            `json:"actor_id,omitempty"`
 	ActorSubject     string            `json:"actor_subject,omitempty"`
 	AuthorizedParty  string            `json:"authorized_party,omitempty"`
@@ -54,6 +57,19 @@ type WIFIdentity struct {
 	// headers can never populate or override these keys, even when omitted from
 	// the token.
 	ReservedTagKeys []string `json:"-"`
+}
+
+// HasKnownGroups reports whether the identity's group membership was verified.
+// When VerifiedEvidence is present, both GroupsPresent and GroupsValid are required;
+// otherwise GroupsKnown or an explicit non-nil Groups slice establishes membership.
+func (i *WIFIdentity) HasKnownGroups() bool {
+	if i == nil {
+		return false
+	}
+	if i.VerifiedEvidence != nil {
+		return i.VerifiedEvidence.GroupsPresent && i.VerifiedEvidence.GroupsValid
+	}
+	return i.GroupsKnown || i.Groups != nil
 }
 
 // IdentityEvidence preserves the signed lifetime and group-view facts needed by
@@ -108,6 +124,9 @@ var DefaultRoleScopes = map[IAMRole][]string{
 		"a2a:agent:*",
 		"llm:model:*",
 		"llm:capability:*",
+		"skill:invoke:*",
+		"skill:bundle:*",
+		"skill:*",
 	},
 	RoleDeployer: {
 		"mcp:tools:*",
@@ -115,6 +134,9 @@ var DefaultRoleScopes = map[IAMRole][]string{
 		"a2a:task:*",
 		"a2a:agent:*",
 		"llm:model:*",
+		"skill:invoke:*",
+		"skill:bundle:*",
+		"skill:*",
 	},
 	RoleViewer: {
 		// Viewers can list/read but not execute — enforced at API level.

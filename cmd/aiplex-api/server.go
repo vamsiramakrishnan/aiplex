@@ -354,6 +354,8 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 				if otlpH != nil && otlpH.MaxWireBytes > limit {
 					limit = otlpH.MaxWireBytes
 				}
+			case skillBundleUpload(r):
+				limit = max(cfg.EffectiveMaxControlBodyBytes(), 5<<20)
 			case agentInvocation(r):
 				limit = cfg.EffectiveMaxAgentBodyBytes()
 			case nativeInvocation(r):

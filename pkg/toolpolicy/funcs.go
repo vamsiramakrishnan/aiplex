@@ -127,6 +127,43 @@ func anyInBinding(a, b ref.Val) ref.Val {
 	return types.False
 }
 
+func policyTierRank(tier string) (int, bool) {
+	switch tier {
+	case "quarantined":
+		return -1, true
+	case "unverified":
+		return 0, true
+	case "emerging":
+		return 1, true
+	case "trusted":
+		return 2, true
+	case "verified":
+		return 3, true
+	default:
+		return 0, false
+	}
+}
+
+func tierAtLeastBinding(actual, required ref.Val) ref.Val {
+	aStr, e1 := stringArg(actual, "tier_at_least")
+	if e1 != nil {
+		return e1
+	}
+	rStr, e2 := stringArg(required, "tier_at_least")
+	if e2 != nil {
+		return e2
+	}
+	aRank, okA := policyTierRank(aStr)
+	rRank, okR := policyTierRank(rStr)
+	if !okA || !okR || rRank < 0 {
+		return types.NewErr("tier_at_least: invalid trust tier")
+	}
+	if aRank < 0 {
+		return types.False
+	}
+	return types.Bool(aRank >= rRank)
+}
+
 // functions returns the environment options that declare the helpers. The
 // standard matches (RE2) is kept; inspect requires its pattern to be a string
 // literal of at most MaxPatternBytes.
@@ -137,5 +174,6 @@ func functions() []cel.EnvOption {
 		cel.Function("path_under", cel.Overload("path_under_string_string", []*cel.Type{str, str}, cel.BoolType, cel.BinaryBinding(pathUnderBinding))),
 		cel.Function("url_host", cel.Overload("url_host_string", []*cel.Type{str}, str, cel.UnaryBinding(urlHostBinding))),
 		cel.Function("any_in", cel.Overload("any_in_list_list", []*cel.Type{cel.ListType(dyn), cel.ListType(dyn)}, cel.BoolType, cel.BinaryBinding(anyInBinding))),
+		cel.Function("tier_at_least", cel.Overload("tier_at_least_string_string", []*cel.Type{str, str}, cel.BoolType, cel.BinaryBinding(tierAtLeastBinding))),
 	}
 }

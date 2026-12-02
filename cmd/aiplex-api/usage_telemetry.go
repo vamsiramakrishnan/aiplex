@@ -38,6 +38,7 @@ func configureUsageTelemetry(store registry.Store, cfg *config.Config, usage *ap
 	} else {
 		usage.Feedback = usageledger.NewMemoryFeedbackStore(0)
 	}
+	connected.ConfigureSharingAndTrust(usage.Ledger, usage.Feedback)
 	if raw := strings.TrimSpace(os.Getenv("AIPLEX_FEEDBACK_COMMENTS")); raw != "" {
 		on, err := strconv.ParseBool(raw)
 		if err != nil {

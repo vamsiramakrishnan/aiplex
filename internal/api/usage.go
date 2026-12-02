@@ -45,9 +45,9 @@ func NewUsageHandler(ledger usageledger.Store, tenant TenantResolver, developmen
 var traceIDPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
 var (
-	usageFilterParams  = []string{"plane", "provider", "model_id", "tool_name", "actor_id", "principal_id", "client_id", "access_point_id", "caller_kind", "budget_id", "status", "source", "error_class", "usage_bound", "batch", "harness", "hook_decision", "cost_basis", "request_id", "client_request_id", "trace_id", "since", "until"}
+	usageFilterParams  = []string{"plane", "provider", "resource_id", "operation", "model_id", "tool_name", "skill", "resource_digest", "actor_id", "principal_id", "client_id", "access_point_id", "caller_kind", "budget_id", "status", "source", "error_class", "usage_bound", "batch", "harness", "hook_decision", "cost_basis", "request_id", "client_request_id", "parent_request_id", "trace_id", "since", "until"}
 	usageListParams    = append(append([]string{}, usageFilterParams...), "limit", "cursor")
-	usageSummaryParams = append(append([]string{}, usageFilterParams...), "group_by", "bucket", "merge_sources", "feedback")
+	usageSummaryParams = append(append([]string{}, usageFilterParams...), "group_by", "by", "bucket", "merge_sources", "feedback")
 )
 
 // scope resolves the tenant and the caller's visibility. A nil visibility
@@ -96,7 +96,7 @@ func parseUsageFilter(r *http.Request, allowed []string) (usageledger.Filter, er
 		// match filter that is dropped matches every record.
 		return usageledger.Filter{}, errors.New("the query string is malformed")
 	}
-	for _, name := range []string{"request_id", "client_request_id", "trace_id"} {
+	for _, name := range []string{"request_id", "client_request_id", "parent_request_id", "trace_id"} {
 		// Present but empty must not read as "no filter": it would return an
 		// unrelated record as the record of one call.
 		if v, present := values[name]; present && len(v) == 1 && v[0] == "" {
@@ -126,14 +126,26 @@ func parseUsageFilter(r *http.Request, allowed []string) (usageledger.Filter, er
 			return usageledger.Filter{}, errors.New("query parameter " + strconv.Quote(name) + " is too long")
 		}
 	}
-	f := usageledger.Filter{Plane: values.Get("plane"), Provider: values.Get("provider"), ModelID: values.Get("model_id"), ToolName: values.Get("tool_name"), ActorID: values.Get("actor_id"), PrincipalID: values.Get("principal_id"), ClientID: values.Get("client_id"), AccessPointID: values.Get("access_point_id"), CallerKind: values.Get("caller_kind"), BudgetID: values.Get("budget_id"), Status: values.Get("status"), Source: values.Get("source"), ErrorClass: values.Get("error_class"), UsageBound: values.Get("usage_bound"), Harness: values.Get("harness"), HookDecision: values.Get("hook_decision"), CostBasis: values.Get("cost_basis"), RequestID: values.Get("request_id"), ClientRequestID: values.Get("client_request_id"), TraceID: values.Get("trace_id")}
+	f := usageledger.Filter{
+		Plane: values.Get("plane"), Provider: values.Get("provider"),
+		ResourceID: values.Get("resource_id"), Operation: values.Get("operation"),
+		ModelID: values.Get("model_id"), ToolName: values.Get("tool_name"),
+		SkillName: values.Get("skill"), ResourceDigest: values.Get("resource_digest"),
+		ActorID: values.Get("actor_id"), PrincipalID: values.Get("principal_id"), ClientID: values.Get("client_id"),
+		AccessPointID: values.Get("access_point_id"), CallerKind: values.Get("caller_kind"),
+		BudgetID: values.Get("budget_id"), Status: values.Get("status"), Source: values.Get("source"),
+		ErrorClass: values.Get("error_class"), UsageBound: values.Get("usage_bound"),
+		Harness: values.Get("harness"), HookDecision: values.Get("hook_decision"), CostBasis: values.Get("cost_basis"),
+		RequestID: values.Get("request_id"), ClientRequestID: values.Get("client_request_id"),
+		ParentRequestID: values.Get("parent_request_id"), TraceID: values.Get("trace_id"),
+	}
 	if len(tags) > 0 {
 		f.Tags = tags
 	}
 	switch f.Plane {
-	case "", usageledger.PlaneLLM, usageledger.PlaneMCP, usageledger.PlaneA2A:
+	case "", usageledger.PlaneLLM, usageledger.PlaneMCP, usageledger.PlaneA2A, usageledger.PlaneSkills:
 	default:
-		return f, errors.New("plane must be llmplex, mcplex or a2aplex")
+		return f, errors.New("plane must be llmplex, mcplex, a2aplex or skillsplex")
 	}
 	switch f.CallerKind {
 	case "", "agent", "user", "client":
@@ -160,6 +172,9 @@ func parseUsageFilter(r *http.Request, allowed []string) (usageledger.Filter, er
 	// X-Client-Request-Id, and a W3C trace id.
 	if f.RequestID != "" && !requestIDPattern.MatchString(f.RequestID) {
 		return f, errors.New("request_id must be 1 to 128 characters of A-Z a-z 0-9 . _ : -")
+	}
+	if f.ParentRequestID != "" && !requestIDPattern.MatchString(f.ParentRequestID) {
+		return f, errors.New("parent_request_id must be 1 to 128 characters of A-Z a-z 0-9 . _ : -")
 	}
 	if f.ClientRequestID != "" && clientRequestID(f.ClientRequestID) == "" {
 		return f, errors.New("client_request_id must be 1 to 128 characters of A-Z a-z 0-9 . _ : -")
@@ -298,7 +313,16 @@ func (h *UsageHandler) Summary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	filter.Visibility = visibility
-	groupBy, err := usageledger.ParseGroupBy(r.URL.Query().Get("group_by"))
+	rawGroupBy := r.URL.Query().Get("group_by")
+	rawBy := r.URL.Query().Get("by")
+	if rawGroupBy != "" && rawBy != "" && rawGroupBy != rawBy {
+		usageQueryError(w, r, "specify group_by or by, not conflicting values")
+		return
+	}
+	if rawGroupBy == "" {
+		rawGroupBy = rawBy
+	}
+	groupBy, err := usageledger.ParseGroupBy(rawGroupBy)
 	if err != nil {
 		usageQueryError(w, r, "group_by must be a comma-separated subset of "+strings.Join(usageledger.GroupByFields, ",")+" or tag:<key>")
 		return

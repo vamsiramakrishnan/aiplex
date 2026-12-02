@@ -746,12 +746,13 @@ Capture needs no switch. Each completed exchange on these paths writes one recor
 | Path | Record |
 | --- | --- |
 | `/api/v1/llm/native/{id}/*` and `/api/v1/llm/gateway/{id}/*` | `plane=llmplex`, `source=managed` |
-| `/api/v1/a2a/connections/{id}/invoke` | `plane=a2aplex`, `source=managed` |
+| `/api/v1/a2a/connections/{id}/invoke` and `/api/v1/a2a/shared/{id}/invoke` | `plane=a2aplex`, `source=managed` (stamping `resource_digest`; shared-agent runs correlate child `skillsplex`/`llmplex` exchanges via `parent_request_id`) |
+| `/api/v1/skills/{id}/versions/{version}` and `/ap/{id}/skills/{id}/bundle` | `plane=skillsplex`, `source=managed`, `operation=skills/bundle`, `skill_name`, `resource_version`, `resource_digest` |
 | `/api/v1/mcp/connections/{id}/invoke` | `plane=mcplex`, `source=managed` |
 | `POST /api/v1/llm/usage` | `plane=llmplex`, `source=reported`. The route requires the admin role, and a verified tenant is needed to mirror the report. |
 | `POST /otlp/v1/logs` | `plane=llmplex`, `source=reported`, one record per recognized harness usage event. Any verified caller reports its own telemetry. |
 
-The access-point model and tool endpoints call the same handlers, so their
+The access-point model, tool, skill and agent endpoints call the same handlers, so their
 exchanges are recorded with `access_point_id` and `caller_kind` set.
 
 The ledger uses Firestore when the registry store is Firestore. Otherwise it uses
@@ -762,14 +763,14 @@ not change the response to the client.
 
 ## CLI
 
-`aiplex usage records` and `aiplex usage summary` take the same filters: `--plane`,
-`--provider`, `--model`, `--tool`, `--agent`, `--user`, `--client`, `--access-point`,
-`--caller-kind`, `--budget`, `--status`, `--source`, `--error-class`, `--bound`, `--batch`, `--hook-decision`, `--cost-basis`, `--since` and `--until`.
+`aiplex usage records` and `aiplex usage summary` take the same filters: `--plane` (`llmplex`, `mcplex`, `a2aplex` or `skillsplex`),
+`--provider`, `--resource-id`, `--operation`, `--model`, `--tool`, `--skill`, `--digest`, `--agent`, `--user`, `--client`, `--access-point`,
+`--caller-kind`, `--budget`, `--status`, `--source`, `--error-class`, `--bound`, `--batch`, `--hook-decision`, `--cost-basis`, `--request-id`, `--parent-request-id`, `--client-request-id`, `--trace-id`, `--since` and `--until`.
 `--error-class` and `--bound` pass through to `error_class` and `usage_bound`. `--bound` accepts
 `lower_bound`, `ambiguous`, `partial` or `none`. `--batch` takes `true` or `false`. Given alone,
 `--batch` means `--batch=true`. `--since` and `--until` also accept a duration such as `24h` or
 `7d`, measured back from now. `--until` is exclusive. `records` also takes
-`--limit`, `--cursor` and `--all`. `summary` takes `--by` and `--bucket` (`hour` or `day`).
+`--limit`, `--cursor` and `--all`. `summary` takes `--by` (including `skill`, `resource-id`, `operation`, `digest`) and `--bucket` (`hour` or `day`), and `-o wide` adds `DISTINCT PRINCIPALS` and `SUCCESS RATE` (`unknown` when zero attempts were observed, never `0%`).
 
 `aiplex usage records` prints one row per record. Tables fit the terminal width (from `$COLUMNS`, then the
 terminal size). When standard output is not a terminal, nothing is shortened. `-o wide` prints every column,
