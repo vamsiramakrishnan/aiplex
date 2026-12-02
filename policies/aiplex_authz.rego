@@ -4,14 +4,50 @@ import rego.v1
 
 default allow := false
 
-token := io.jwt.decode_verify(
-    input.attributes.request.http.headers.authorization,
-    {"iss": "https://aiplex.example.com/auth/realms/aiplex"}
-)
-claims := token[2]
-scopes := split(claims.scope, " ")
-body := json.unmarshal(input.attributes.request.http.body)
+# Extract Bearer token strictly; fail closed on missing or malformed header.
+bearer_token := raw if {
+    auth := input.attributes.request.http.headers.authorization
+    startswith(auth, "Bearer ")
+    raw := trim_prefix(auth, "Bearer ")
+    raw != ""
+}
+
+# Verify signature, issuer, audience, and expiry against operator-supplied JWKS.
+# Fails closed when data.aiplex.jwks or data.aiplex.issuer is unset.
+verified_token := result if {
+    jwks := data.aiplex.jwks
+    issuer := data.aiplex.issuer
+    jwks != ""
+    issuer != ""
+    result := io.jwt.decode_verify(
+        bearer_token,
+        {
+            "jwks": jwks,
+            "iss": issuer,
+            "aud": data.aiplex.audience,
+            "time": time.now_ns(),
+        },
+    )
+    result[0] == true
+}
+
+claims := verified_token[2]
+scopes := split(object.get(claims, "scope", ""), " ")
+body := parsed if {
+    raw := object.get(input.attributes.request.http, "body", "")
+    raw != ""
+    parsed := json.unmarshal(raw)
+}
 path := input.attributes.request.http.path
+
+# ── Access Points (/ap/<id>/...) ──
+# Authenticated callers pass through to aiplex-api for per-access-point subject
+# admission, budget accounting, hooks, and model allowlists.
+allow if {
+    verified_token[0] == true
+    startswith(path, "/ap/")
+    count(split(trim_prefix(path, "/ap/"), "/")) >= 2
+}
 
 # ── MCPlex: tool calls ──
 allow if {
