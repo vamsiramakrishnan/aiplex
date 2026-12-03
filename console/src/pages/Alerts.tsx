@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { Fragment, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   deleteAlertWebhook,
@@ -10,10 +10,11 @@ import {
   type AlertFormat,
   type AlertWebhookRecord,
 } from '../api/alerts'
-import { ErrorNotice } from '../components/Forbidden'
+import { ErrorNotice, isForbidden } from '../components/Forbidden'
+import { errorStatus, isRevisionConflict } from '../api/roleBindings'
 import { useToast } from '../components/Toast'
 import {
-  Badge, Button, Code, EmptyState, Field, Loading, Page, PageHeader, Panel, Section, StatusBadge,
+  Badge, Button, Code, EmptyState, Field, LoadError, Loading, Notice, Page, PageHeader, Panel, Section, StatusBadge,
   Table, Td, Th, checkboxClass, inputClass, selectClass,
 } from '../components/ui'
 import { useAccess } from '../hooks/useAccess'
@@ -30,6 +31,17 @@ const EMPTY_FORM = {
   timeout_ms: '5000',
 }
 
+/** The origin and the start of the path: Slack and PagerDuty put the secret in the rest of the path. */
+function shortUrl(raw: string): string {
+  try {
+    const u = new URL(raw)
+    const first = u.pathname.split('/').filter(Boolean)[0]
+    return `${u.host}${first ? '/' + first : ''}${u.pathname.length > 1 + (first?.length ?? 0) || u.search ? '/…' : ''}`
+  } catch {
+    return 'unknown'
+  }
+}
+
 export default function Alerts() {
   const qc = useQueryClient()
   const toast = useToast()
@@ -37,6 +49,7 @@ export default function Alerts() {
   const [showForm, setShowForm] = useState(false)
   const [editing, setEditing] = useState<AlertWebhookRecord | null>(null)
   const [form, setForm] = useState(EMPTY_FORM)
+  const [confirming, setConfirming] = useState<string | null>(null)
   const [lastTest, setLastTest] = useState<Record<string, AlertDeliveryResult>>({})
 
   const typesQuery = useQuery({ queryKey: ['alert-event-types'], queryFn: listAlertEventTypes, retry: false })
@@ -75,9 +88,9 @@ export default function Alerts() {
     mutationFn: (rec: AlertWebhookRecord) => deleteAlertWebhook(rec.id, rec.revision),
     onSuccess: (_, rec) => {
       qc.invalidateQueries({ queryKey: ['alert-webhooks'] })
+      setConfirming(null)
       toast.success(`Webhook "${rec.id}" deleted.`)
     },
-    onError: (err) => toast.error(err instanceof Error ? err.message : 'Failed to delete webhook.'),
   })
 
   const testMut = useMutation({
@@ -134,12 +147,14 @@ export default function Alerts() {
   return (
     <Page>
       <PageHeader
-        title="Proactive alerts"
-        description="Webhook notifications to Slack, PagerDuty or a generic HTTPS receiver when QuotaPlex budgets cross thresholds or unknown exposure ages."
+        title="Alerts"
+        description="Webhooks for QuotaPlex budget and policy alerts."
         actions={access.isAdmin && (
           <Button variant="primary" onClick={() => { setEditing(null); setForm(EMPTY_FORM); setShowForm(true) }}>Add webhook</Button>
         )}
       />
+
+      <Notice tone="warning" role="note">Nothing sends these events yet: only Send test ping delivers.</Notice>
 
       {showForm && (
         <Section title={editing ? `Edit webhook ${editing.id}` : 'New webhook'}>
@@ -211,13 +226,16 @@ export default function Alerts() {
       )}
 
       <Section title="Webhooks">
-        {webhooksQuery.isError && <ErrorNotice error={webhooksQuery.error} need="operator" what="alert webhooks" onRetry={() => webhooksQuery.refetch()} />}
-        {webhooksQuery.isLoading ? (
+        {webhooksQuery.isError ? (
+          isForbidden(webhooksQuery.error)
+            ? <ErrorNotice error={webhooksQuery.error} need="operator" what="alert webhooks" />
+            : <LoadError what="alert webhooks" error={webhooksQuery.error} onRetry={() => webhooksQuery.refetch()} />
+        ) : !webhooksQuery.data ? (
           <Loading label="Loading alert webhooks" />
         ) : webhooks.length === 0 ? (
           <EmptyState>
             {access.isAdmin
-              ? 'No alert webhooks yet. Add a Slack, PagerDuty or generic HTTPS endpoint to be told when budgets approach exhaustion.'
+              ? 'No alert webhooks yet. Add a Slack, PagerDuty or generic HTTPS endpoint.'
               : 'No alert webhooks yet. An administrator can add one.'}
           </EmptyState>
         ) : (
@@ -235,20 +253,26 @@ export default function Alerts() {
             <tbody>
               {webhooks.map((rec) => {
                 const ping = lastTest[rec.id]
+                const isConfirming = confirming === rec.id
+                const conflict = isConfirming && delMut.isError && (isRevisionConflict(delMut.error) || errorStatus(delMut.error) === 404)
                 return (
-                  <tr key={rec.id} className="align-top">
+                  <Fragment key={rec.id}>
+                  <tr className="align-top">
                     <Td>
                       <p className="font-medium">{rec.spec.display_name}</p>
                       <Code>{rec.id}</Code>
                       {ping && (
-                        <p className={`mt-1 text-xs ${ping.delivered ? 'text-status-ok-fg' : 'text-status-denied-fg'}`}>
-                          Last test ping: HTTP {ping.status_code || 'err'} ({ping.duration_ms} ms){ping.error ? ` — ${ping.error}` : ''}
+                        <p className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-muted">
+                          <StatusBadge status={ping.delivered ? 'delivered' : 'failed'} tone={ping.delivered ? 'ok' : 'denied'} />
+                          {ping.delivered
+                            ? `Last test: HTTP ${ping.status_code} in ${ping.duration_ms} ms`
+                            : `Last test failed: ${ping.error || (ping.status_code ? `HTTP ${ping.status_code}` : 'no response')}`}
                         </p>
                       )}
                     </Td>
                     <Td><Badge>{rec.spec.format}</Badge></Td>
-                    <Td>{rec.spec.enabled ? <StatusBadge status="Enabled" tone="ok" /> : <Badge>Paused</Badge>}</Td>
-                    <Td className="whitespace-nowrap"><Code>{rec.spec.url}</Code></Td>
+                    <Td>{rec.spec.enabled ? <StatusBadge status="Enabled" tone="ok" /> : <StatusBadge status="paused" tone="unknown" />}</Td>
+                    <Td><Code title={access.isAdmin ? rec.spec.url : undefined}>{shortUrl(rec.spec.url)}</Code></Td>
                     <Td>
                       <div className="flex flex-wrap gap-1">
                         {rec.spec.events.map((ev) => <Code key={ev}>{ev}</Code>)}
@@ -257,13 +281,37 @@ export default function Alerts() {
                     {access.isAdmin && (
                       <Td>
                         <div className="flex justify-end gap-2 whitespace-nowrap">
-                          <Button size="sm" variant="secondary" onClick={() => testMut.mutate(rec.id)} disabled={testMut.isPending}>Send test ping</Button>
+                          <Button size="sm" variant="secondary" aria-label={`Send test ping to ${rec.id}`} onClick={() => testMut.mutate(rec.id)} disabled={testMut.isPending && testMut.variables === rec.id}>Send test ping</Button>
                           <Button size="sm" variant="ghost" aria-label={`Edit webhook ${rec.id}`} onClick={() => openEdit(rec)}>Edit</Button>
-                          <Button size="sm" variant="danger" aria-label={`Delete webhook ${rec.id}`} onClick={() => delMut.mutate(rec)}>Delete</Button>
+                          <Button size="sm" variant="danger" aria-label={`Delete webhook ${rec.id}`} onClick={() => { delMut.reset(); setConfirming(rec.id) }}>Delete</Button>
                         </div>
                       </Td>
                     )}
                   </tr>
+                  {isConfirming && (
+                    <tr>
+                      <Td colSpan={access.isAdmin ? 6 : 5} className="bg-surface">
+                        <div className="space-y-2">
+                          {conflict ? (
+                            <Notice tone="denied" role="alert">
+                              <p>This webhook changed or no longer exists. Nothing was deleted.</p>
+                              <div className="mt-2"><Button size="sm" variant="secondary" onClick={() => { setConfirming(null); delMut.reset(); void webhooksQuery.refetch() }}>Reload</Button></div>
+                            </Notice>
+                          ) : (
+                            <>
+                              <p>Delete alert webhook <strong>{rec.id}</strong>? Alerts stop going to this endpoint.</p>
+                              {delMut.isError && <Notice tone="denied" role="alert">Could not delete: {delMut.error instanceof Error ? delMut.error.message : String(delMut.error)}</Notice>}
+                              <div className="flex gap-2">
+                                <Button variant="danger" disabled={delMut.isPending} onClick={() => delMut.mutate(rec)}>{delMut.isPending ? 'Deleting…' : 'Confirm delete'}</Button>
+                                <Button variant="secondary" disabled={delMut.isPending} onClick={() => { setConfirming(null); delMut.reset() }}>Cancel</Button>
+                              </div>
+                            </>
+                          )}
+                        </div>
+                      </Td>
+                    </tr>
+                  )}
+                  </Fragment>
                 )
               })}
             </tbody>

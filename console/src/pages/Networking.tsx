@@ -1,83 +1,78 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
 import {
-  approveNetworkPlan,
-  executeNetworkPlan,
   listDeploymentIntents,
   listNetworkPlans,
   listNetworkProfiles,
-  observeNetworkPlan,
-  planDeploymentIntent,
+  type ResourceItem,
 } from '../api/networking'
-import { ErrorNotice } from '../components/Forbidden'
-import { useToast } from '../components/Toast'
+import { ErrorNotice, isForbidden } from '../components/Forbidden'
+import ShortId from '../components/ShortId'
 import {
-  Badge, Button, EmptyState, Loading, Page, PageHeader, Section, Table, Td, Th,
+  Badge, Code, CodeBlock, EmptyState, LoadError, Loading, Page, PageHeader, Section, Table, Td, Th,
 } from '../components/ui'
 
-export default function Networking() {
-  const qc = useQueryClient()
-  const toast = useToast()
+/** What GET /network/plans returns: a stored record whose spec holds the plan and the intent it came from. */
+interface SavedPlan {
+  intent_id?: string
+  plan?: { state?: string }
+}
+interface Profile {
+  kind?: string
+}
 
+const asRecords = <T,>(rows: unknown): ResourceItem<T>[] => rows as ResourceItem<T>[]
+
+const PLAN_STEPS = `aiplex resources plan deployment-intent <id> --idempotency-key <key>
+aiplex infra approve <plan-id> --digest <digest> --reason <text>
+aiplex infra execute <plan-id> --digest <digest> --approval <approval-id>
+aiplex infra observe <plan-id> --idempotency-key <key>`
+
+function Failed({ what, query }: { what: string; query: { error: unknown; refetch: () => unknown } }) {
+  return isForbidden(query.error)
+    ? <ErrorNotice error={query.error} need="operator" what={what} />
+    : <LoadError what={what} error={query.error} onRetry={() => void query.refetch()} />
+}
+
+export default function Networking() {
   const profilesQuery = useQuery({ queryKey: ['network-profiles'], queryFn: listNetworkProfiles, retry: false })
   const intentsQuery = useQuery({ queryKey: ['network-intents'], queryFn: listDeploymentIntents, retry: false })
   const plansQuery = useQuery({ queryKey: ['network-plans'], queryFn: listNetworkPlans, retry: false })
 
-  const planMut = useMutation({
-    mutationFn: (id: string) => planDeploymentIntent(id),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['network-plans'] }); toast.success('Deployment plan generated.') },
-    onError: (e) => toast.error(e instanceof Error ? e.message : 'Plan failed.'),
-  })
-  const approveMut = useMutation({
-    mutationFn: (id: string) => approveNetworkPlan(id),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['network-plans'] }); toast.success('Plan approved.') },
-    onError: (e) => toast.error(e instanceof Error ? e.message : 'Approval failed.'),
-  })
-  const execMut = useMutation({
-    mutationFn: (id: string) => executeNetworkPlan(id),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['network-plans'] }); toast.success('Plan execution recorded.') },
-    onError: (e) => toast.error(e instanceof Error ? e.message : 'Execution failed.'),
-  })
-  const obsMut = useMutation({
-    mutationFn: (id: string) => observeNetworkPlan(id),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['network-plans'] }); toast.success('Live observation updated.') },
-    onError: (e) => toast.error(e instanceof Error ? e.message : 'Observation failed.'),
-  })
+  const profiles = profilesQuery.data ? asRecords<Profile>(profilesQuery.data) : undefined
+  const plans = plansQuery.data ? asRecords<SavedPlan>(plansQuery.data) : undefined
 
   return (
     <Page>
       <PageHeader
         title="Networking and deployment plans"
-        description="Inspect network profiles and deployment intents, and move each plan through approve, execute and observe."
+        description="Network profiles, deployment intents and the plans made from them; plans are approved and run with aiplex infra."
       />
 
       <div className="grid grid-cols-1 gap-8 lg:grid-cols-2">
         <Section title="Network profiles">
           {profilesQuery.isError ? (
-            <ErrorNotice error={profilesQuery.error} need="operator" what="network profiles" />
-          ) : profilesQuery.isLoading ? (
+            <Failed what="network profiles" query={profilesQuery} />
+          ) : !profiles ? (
             <Loading label="Loading network profiles" />
-          ) : (profilesQuery.data?.length ?? 0) === 0 ? (
-            <EmptyState>No network profiles are configured.</EmptyState>
+          ) : profiles.length === 0 ? (
+            <EmptyState>No network profiles. Create one with <Code>aiplex resources apply network-profile {'<id>'} -f {'<file>'}</Code>.</EmptyState>
           ) : (
             <Table caption="Network profiles">
               <thead>
                 <tr>
                   <Th>ID</Th>
                   <Th align="right">Revision</Th>
-                  <Th>Provider</Th>
+                  <Th>Kind</Th>
                 </tr>
               </thead>
               <tbody>
-                {profilesQuery.data!.map((p) => {
-                  const provider = (p.spec as { provider?: string }).provider
-                  return (
-                    <tr key={p.id}>
-                      <Td mono>{p.id}</Td>
-                      <Td numeric>{p.revision}</Td>
-                      <Td>{provider ? <Badge>{String(provider)}</Badge> : 'unknown'}</Td>
-                    </tr>
-                  )
-                })}
+                {profiles.map((p) => (
+                  <tr key={p.id}>
+                    <Td mono>{p.id}</Td>
+                    <Td numeric>{p.revision}</Td>
+                    <Td>{p.spec?.kind ? <Badge>{p.spec.kind}</Badge> : 'unknown'}</Td>
+                  </tr>
+                ))}
               </tbody>
             </Table>
           )}
@@ -85,30 +80,24 @@ export default function Networking() {
 
         <Section title="Deployment intents">
           {intentsQuery.isError ? (
-            <ErrorNotice error={intentsQuery.error} need="operator" what="deployment intents" />
-          ) : intentsQuery.isLoading ? (
+            <Failed what="deployment intents" query={intentsQuery} />
+          ) : !intentsQuery.data ? (
             <Loading label="Loading deployment intents" />
-          ) : (intentsQuery.data?.length ?? 0) === 0 ? (
-            <EmptyState>No deployment intents are defined for this tenant.</EmptyState>
+          ) : intentsQuery.data.length === 0 ? (
+            <EmptyState>No deployment intents. Create one with <Code>aiplex resources apply deployment-intent {'<id>'} -f {'<file>'}</Code>.</EmptyState>
           ) : (
             <Table caption="Deployment intents">
               <thead>
                 <tr>
                   <Th>ID</Th>
                   <Th align="right">Revision</Th>
-                  <Th><span className="sr-only">Actions</span></Th>
                 </tr>
               </thead>
               <tbody>
-                {intentsQuery.data!.map((intent) => (
+                {intentsQuery.data.map((intent) => (
                   <tr key={intent.id}>
                     <Td mono>{intent.id}</Td>
                     <Td numeric>{intent.revision}</Td>
-                    <Td className="whitespace-nowrap">
-                      <div className="flex justify-end">
-                        <Button size="sm" variant="secondary" disabled={planMut.isPending} onClick={() => planMut.mutate(intent.id)}>Generate plan</Button>
-                      </div>
-                    </Td>
                   </tr>
                 ))}
               </tbody>
@@ -117,13 +106,14 @@ export default function Networking() {
         </Section>
       </div>
 
-      <Section title="Execution plans">
+      <Section title="Execution plans" description="Each step needs the plan's digest and an idempotency key or approval, so the steps run from the CLI.">
+        <CodeBlock copyText={PLAN_STEPS} copyLabel="plan steps" label="Plan commands">{PLAN_STEPS}</CodeBlock>
         {plansQuery.isError ? (
-          <ErrorNotice error={plansQuery.error} need="operator" what="network plans" />
-        ) : plansQuery.isLoading ? (
+          <Failed what="network plans" query={plansQuery} />
+        ) : !plans ? (
           <Loading label="Loading plans" />
-        ) : (plansQuery.data?.length ?? 0) === 0 ? (
-          <EmptyState>No deployment plans have been generated yet. Generate one from a deployment intent above.</EmptyState>
+        ) : plans.length === 0 ? (
+          <EmptyState>No plans. Make one with <Code>aiplex resources plan deployment-intent {'<id>'} --idempotency-key {'<key>'}</Code>.</EmptyState>
         ) : (
           <Table caption="Execution plans">
             <thead>
@@ -131,22 +121,14 @@ export default function Networking() {
                 <Th>Plan ID</Th>
                 <Th>Intent</Th>
                 <Th>State</Th>
-                <Th align="right">Actions</Th>
               </tr>
             </thead>
             <tbody>
-              {plansQuery.data!.map((plan) => (
+              {plans.map((plan) => (
                 <tr key={plan.id}>
-                  <Td mono>{plan.id}</Td>
-                  <Td mono muted>{plan.intent_id || 'unknown'}</Td>
-                  <Td><Badge>{plan.state || 'unknown'}</Badge></Td>
-                  <Td>
-                    <div className="flex justify-end gap-4 whitespace-nowrap">
-                      <Button size="sm" variant="link" onClick={() => approveMut.mutate(plan.id)}>Approve</Button>
-                      <Button size="sm" variant="link" onClick={() => execMut.mutate(plan.id)}>Execute</Button>
-                      <Button size="sm" variant="link" onClick={() => obsMut.mutate(plan.id)}>Observe</Button>
-                    </div>
-                  </Td>
+                  <Td mono><ShortId value={plan.id} /></Td>
+                  <Td mono muted>{plan.spec?.intent_id || 'unknown'}</Td>
+                  <Td><Badge>{plan.spec?.plan?.state || 'unknown'}</Badge></Td>
                 </tr>
               ))}
             </tbody>
