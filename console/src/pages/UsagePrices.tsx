@@ -45,7 +45,7 @@ export function priceFromDraft(draft: PriceDraft): { price?: api.ModelPrice; err
   const id = draft.id.trim()
   if (!id || id.length > 512) errors.push('Price ID is required (up to 512 characters).')
   if (!draft.model_id.trim()) errors.push('Model ID is required.')
-  if (!/^[A-Z]{3}$/.test(draft.currency)) errors.push('Currency must be three uppercase letters, e.g. USD.')
+  if (!/^[A-Z]{3}$/.test(draft.currency)) errors.push('Currency must be three capital letters, e.g. USD.')
   if (!/^\d+$/.test(draft.scale) || Number(draft.scale) > 18) errors.push('Scale must be a whole number from 0 to 18.')
   const meters: api.ModelPrice['meters'] = {}
   for (const name of api.ALL_PRICE_METERS) {

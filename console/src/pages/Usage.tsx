@@ -310,24 +310,19 @@ const DETAIL_FIELDS: [string, (r: api.UsageRecord) => string][] = [
 ]
 
 
-/** An identifier row with a copy button (and an optional link). The button reports its outcome in text, so it does not rely on the clipboard working. */
-function idItem(label: string, value: string | undefined, link?: ReactNode) {
-  return { term: label, detail: <IdValue label={label} value={value} link={link} /> }
-}
-function IdValue({ label, value, link }: { label: string; value?: string; link?: ReactNode }) {
+/** A copy button (and an optional link) for an identifier. The button reports its outcome in text, so it does not rely on the clipboard working. */
+function IdActions({ label, value, link }: { label: string; value?: string; link?: ReactNode }) {
   const [state, setState] = useState<'' | 'copied' | 'failed'>('')
   const copy = () => {
     if (!value) return
     const done = (ok: boolean) => setState(ok ? 'copied' : 'failed')
     try { void navigator.clipboard.writeText(value).then(() => done(true), () => done(false)) } catch { done(false) }
   }
-  return <div className="space-y-1">
-    <div className="break-all font-mono text-xs leading-5">{value || none}</div>
-    {value && <div className="flex flex-wrap items-center gap-2 text-xs">
-      <Button size="sm" aria-label={`Copy ${label}`} onClick={copy}>Copy</Button>
-      {state && <span role="status" className={muted}>{state === 'copied' ? 'Copied' : 'Could not copy'}</span>}
-      {link}
-    </div>}
+  if (!value) return null
+  return <div className="flex flex-wrap items-center gap-2 text-xs">
+    <Button size="sm" aria-label={`Copy ${label}`} onClick={copy}>{label === 'Trace ID' ? 'Copy trace ID' : 'Copy span ID'}</Button>
+    {state && <span role="status" className={muted}>{state === 'copied' ? 'Copied' : 'Could not copy'}</span>}
+    {link}
   </div>
 }
 
@@ -354,9 +349,13 @@ export function RecordDrawer({ record, onClose, traceUrlTemplate, feedback, onRa
     <p className="text-sm"><SourceBadge r={record} />{record.source === 'reported' && <span className={`${muted} ml-2`}>Reported by the client; AIPlex did not measure this request{record.access_point_id ? '' : ' and it did not go through an access point'}.</span>}</p>
     <div role="group" aria-label="Correlation identifiers">
       <DescriptionList items={[
-        idItem('Trace ID', record.trace_id, traceLink && <a className="text-brand-600 hover:underline" href={traceLink} target="_blank" rel="noopener noreferrer">Open in trace viewer</a>),
-        idItem('Span ID', record.span_id),
+        { term: 'Trace ID', detail: <span className="break-all font-mono text-xs leading-5">{record.trace_id || none}</span> },
+        { term: 'Span ID', detail: <span className="break-all font-mono text-xs leading-5">{record.span_id || none}</span> },
       ]} />
+      <div className="mt-2 flex flex-wrap items-center gap-3">
+        <IdActions label="Trace ID" value={record.trace_id} link={traceLink && <a className="text-brand-600 hover:underline" href={traceLink} target="_blank" rel="noopener noreferrer">Open in trace viewer</a>} />
+        <IdActions label="Span ID" value={record.span_id} />
+      </div>
     </div>
     <DescriptionList items={DETAIL_FIELDS.map(([label, read]) => ({ term: label, detail: <span className="break-all font-mono text-xs leading-5">{read(record)}</span> }))} />
     <Section level={3} title="Feedback" description={feedback ? `Latest: ${feedback.score > 0 ? '+' : ''}${feedback.score}${feedback.label ? ` (${feedback.label})` : ''}, ${when(feedback.created_at)}. Earlier entries stay in the history.` : 'No feedback yet. No feedback is not a neutral score.'}>
