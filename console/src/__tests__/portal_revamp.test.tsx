@@ -171,7 +171,7 @@ describe('Revamped Single-Pane-of-Glass Admin Portal screens', () => {
     await waitFor(() => expect(screen.getByText(/HTTP 200 \(32 ms\)/)).toBeInTheDocument())
   })
 
-  it('renders Integrations Studio tabs (IAP, EnvoyLite, MDM) and generates artifacts', async () => {
+  it('renders the Integrations tabs (IAP, EnvoyLite, MDM) and generates artifacts', async () => {
     vi.mocked(integrationsApi.renderMDMBundle).mockResolvedValue({
       access_point_id: 'local',
       mdm_target: 'jamf',
@@ -181,15 +181,14 @@ describe('Revamped Single-Pane-of-Glass Admin Portal screens', () => {
       warnings: ['Zero secrets embedded.'],
     })
     mount(<IntegrationsHub />, '/integrations?tab=mdm')
-    expect(await screen.findByText('Enterprise MDM Fleet Studio')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Generate zero-secret MDM bundle' }))
+    expect(await screen.findByRole('heading', { name: 'Generate an MDM bundle' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Generate MDM bundle' }))
     expect(await screen.findByText('<plist></plist>')).toBeInTheDocument()
   })
 
-  it('displays live storage backend, subsystem probes, and Apache-2.0 posture on Platform screen', async () => {
+  it('displays live storage backend, and subsystem readiness on Platform screen', async () => {
     mount(<Platform />)
-    expect(await screen.findByText('Active: sqlite')).toBeInTheDocument()
-    expect(screen.getByText('Apache-2.0 Forever')).toBeInTheDocument()
-    expect(screen.getByText('storage')).toBeInTheDocument()
+    expect(await screen.findByText('Active backend:', { exact: false })).toHaveTextContent('Active backend: sqlite')
+    expect(screen.getByText('Storage')).toBeInTheDocument()
   })
 })

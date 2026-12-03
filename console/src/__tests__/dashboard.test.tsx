@@ -33,35 +33,35 @@ describe('Dashboard: unknown is never zero', () => {
     show()
     const alert = await screen.findByText(/Could not load dashboard stats: stats backend down/)
     expect(alert).toBeInTheDocument()
-    expect(within(card('Total Instances')).getByText('unknown')).toBeInTheDocument()
-    expect(within(card('Registered Agents')).queryByText('0')).not.toBeInTheDocument()
+    expect(within(card('Total instances')).getByText('unknown')).toBeInTheDocument()
+    expect(within(card('Registered agents')).queryByText('0')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
-    await waitFor(() => expect(within(card('Total Instances')).getByText('4')).toBeInTheDocument())
+    await waitFor(() => expect(within(card('Total instances')).getByText('4')).toBeInTheDocument())
     expect(screen.queryByText(/Could not load dashboard stats/)).not.toBeInTheDocument()
   })
 
   it('shows unknown for a field the server did not send', async () => {
     route(() => Promise.resolve({ total_instances: 3 }), () => Promise.resolve([]))
     show()
-    await waitFor(() => expect(within(card('Total Instances')).getByText('3')).toBeInTheDocument())
+    await waitFor(() => expect(within(card('Total instances')).getByText('3')).toBeInTheDocument())
     expect(within(card('Running')).getByText('unknown')).toBeInTheDocument()
-    expect(within(card('Active Planes')).getByText('unknown')).toBeInTheDocument()
+    expect(within(card('Modules in use')).getByText('unknown')).toBeInTheDocument()
   })
 
   it('shows unknown for a null field', async () => {
     route(() => Promise.resolve({ ...zeroStats, registered_agents: null }), () => Promise.resolve([]))
     show()
-    await waitFor(() => expect(within(card('Total Instances')).getByText('0')).toBeInTheDocument())
-    expect(within(card('Registered Agents')).getByText('unknown')).toBeInTheDocument()
+    await waitFor(() => expect(within(card('Total instances')).getByText('0')).toBeInTheDocument())
+    expect(within(card('Registered agents')).getByText('unknown')).toBeInTheDocument()
   })
 
   it('still shows a real zero as 0', async () => {
     route(() => Promise.resolve(zeroStats), () => Promise.resolve([]))
     show()
-    await waitFor(() => expect(within(card('Total Instances')).getByText('0')).toBeInTheDocument())
+    await waitFor(() => expect(within(card('Total instances')).getByText('0')).toBeInTheDocument())
     expect(within(card('Running')).getByText('0')).toBeInTheDocument()
-    expect(within(card('Registered Agents')).getByText('0')).toBeInTheDocument()
-    expect(within(card('Active Planes')).getByText('0')).toBeInTheDocument()
+    expect(within(card('Registered agents')).getByText('0')).toBeInTheDocument()
+    expect(within(card('Modules in use')).getByText('0')).toBeInTheDocument()
     expect(screen.queryByText('unknown')).not.toBeInTheDocument()
     expect(await screen.findByText('No policy denials recorded.')).toBeInTheDocument()
   })
@@ -95,17 +95,17 @@ describe('Dashboard: a failed refresh after a good load', () => {
     let fail = false
     route(() => (fail ? Promise.reject(new Error('refresh failed')) : Promise.resolve({ ...zeroStats, total_instances: 4 })), () => Promise.resolve([]))
     const client = show()
-    await waitFor(() => expect(within(card('Total Instances')).getByText('4')).toBeInTheDocument())
+    await waitFor(() => expect(within(card('Total instances')).getByText('4')).toBeInTheDocument())
     fail = true
     await client.invalidateQueries({ queryKey: ['dashboard-stats'] })
     const alert = await screen.findByText(/The latest refresh of dashboard stats failed \(refresh failed\)\. The figures shown are from the last successful refresh at /)
     expect(alert.textContent).not.toMatch(/shown as unknown/)
-    expect(within(card('Total Instances')).getByText('4')).toBeInTheDocument()
-    expect(within(card('Total Instances')).queryByText('unknown')).not.toBeInTheDocument()
+    expect(within(card('Total instances')).getByText('4')).toBeInTheDocument()
+    expect(within(card('Total instances')).queryByText('unknown')).not.toBeInTheDocument()
     fail = false
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     await waitFor(() => expect(screen.queryByText(/latest refresh/)).not.toBeInTheDocument())
-    expect(within(card('Total Instances')).getByText('4')).toBeInTheDocument()
+    expect(within(card('Total instances')).getByText('4')).toBeInTheDocument()
   })
 
   it('does the same for the denials panel', async () => {
@@ -137,7 +137,7 @@ describe('Dashboard: a failed refresh after a good load', () => {
 
 describe('Dashboard: every rendered figure', () => {
   const planes = ['MCPlex', 'A2APlex', 'LLMPlex', 'SkillsPlex']
-  const plane = (label: string) => screen.getByText(label).parentElement as HTMLElement
+  const plane = (label: string) => screen.getByText(label).closest('tr') as HTMLElement
 
   it('shows unknown for each plane row, A2A delegations and spend/tokens when nothing was loaded', async () => {
     route(() => Promise.reject(new Error('down')), () => Promise.resolve([]))
@@ -145,9 +145,9 @@ describe('Dashboard: every rendered figure', () => {
     show()
     await screen.findByText(/Could not load dashboard stats/)
     for (const p of planes) expect(within(plane(p)).getByText('unknown')).toBeInTheDocument()
-    expect(within(card('A2A Delegations')).getByText('unknown')).toBeInTheDocument()
+    expect(within(card('A2A delegations')).getByText('unknown')).toBeInTheDocument()
     await screen.findByText(/usage ledger unavailable/)
-    expect(within(card('Total Spend')).getByText(/unknown/)).toBeInTheDocument()
+    expect(within(card('LLM spend')).getByText(/unknown/)).toBeInTheDocument()
     expect(within(card('Tokens')).getByText('unknown')).toBeInTheDocument()
   })
 
@@ -156,8 +156,8 @@ describe('Dashboard: every rendered figure', () => {
     show()
     await waitFor(() => expect(within(plane('MCPlex')).getByText('0')).toBeInTheDocument())
     for (const p of planes) expect(within(plane(p)).getByText('0')).toBeInTheDocument()
-    expect(within(card('A2A Delegations')).getByText('0')).toBeInTheDocument()
-    await waitFor(() => expect(within(card('Total Spend')).getByText('0')).toBeInTheDocument())
+    expect(within(card('A2A delegations')).getByText('0')).toBeInTheDocument()
+    await waitFor(() => expect(within(card('LLM spend')).getByText('0')).toBeInTheDocument())
     expect(within(card('Tokens')).getByText('0')).toBeInTheDocument()
   })
 

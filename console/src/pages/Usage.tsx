@@ -207,7 +207,7 @@ function Breakdown({ summary }: { summary: api.UsageSummary }) {
       <tbody>{rows.map(({ g }, i) => {
         const width = maxRequests > 0 ? Math.max(2, Math.round((Number(g.requests) / maxRequests) * 100)) : 0
         return <tr key={`${groupLabel(g, summary.group_by)}-${g.bucket_start ?? ''}-${i}`}>
-          <th scope="row" className="border-b border-line px-3 py-2 text-left align-top font-normal text-fg">{groupLabel(g, summary.group_by)}</th>
+          <th scope="row" className="min-w-40 border-b border-line px-3 py-2 text-left align-top font-normal text-fg">{groupLabel(g, summary.group_by)}</th>
           {bucketed && <Td mono>{g.bucket_start ?? '—'}</Td>}
           <Td numeric><div>{api.formatCount(g.requests)}</div><div aria-hidden="true" className="ml-auto mt-1 h-1.5 w-24 rounded-md bg-surface"><div className="h-1.5 rounded-md bg-brand-600" style={{ width: `${width}%` }} /></div></Td>
           <Td numeric>{tokenCell(g, 'input_tokens')}</Td>
@@ -216,7 +216,7 @@ function Breakdown({ summary }: { summary: api.UsageSummary }) {
           <Td className="text-xs">{modalityCell(g)}</Td>
           <Td className="text-xs">{unitsCell(g)}</Td>
           <Td numeric>{g.batch_records === undefined ? '—' : api.formatCount(g.batch_records)}</Td>
-          <Td numeric>{g.cost.length === 0 ? api.UNKNOWN : g.cost.map((c) => <div key={`${c.currency}-${c.basis}`}>{api.formatTotal(c)} <span className={muted}>{c.basis}</span></div>)}</Td>
+          <Td numeric className="whitespace-nowrap">{g.cost.length === 0 ? api.UNKNOWN : g.cost.map((c) => <div key={`${c.currency}-${c.basis}`}>{api.formatTotal(c)} <span className={muted}>{c.basis}</span></div>)}</Td>
           <Td numeric>{api.formatCount(g.errors)} / {api.formatCount(g.denied)}</Td>
           {hasFeedback && <Td className="text-xs">{api.feedbackText(g.feedback)}</Td>}
           <Td className="text-xs">{api.toBig(g.unknown_usage_records) === 0n && api.toBig(g.unknown_cost_records) === 0n && boundedOf(g) === 0n ? '—' : <span>{(api.toBig(g.unknown_usage_records) > 0n || api.toBig(g.unknown_cost_records) > 0n) && <>usage: {api.formatCount(g.unknown_usage_records)}<br />cost: {api.formatCount(g.unknown_cost_records)}</>}{boundedOf(g) > 0n && <><br />bounded: {api.formatCount(boundedOf(g).toString())} ({boundedBreakdown([g])})</>}</span>}</Td>

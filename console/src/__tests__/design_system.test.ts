@@ -20,7 +20,6 @@ type RuleId = 'palette' | 'dark' | 'headings' | 'buttons' | 'arbitrary' | 'shape
 const PENDING: Record<RuleId, string[]> = {
   palette: [
     'pages/AuditLog.tsx',
-    'pages/IntegrationsHub.tsx',
   ],
   dark: [
   ],
@@ -39,13 +38,10 @@ const PENDING: Record<RuleId, string[]> = {
     'pages/Alerts.tsx',
     'pages/AuditLog.tsx',
     'pages/ClientPlex.tsx',
-    'pages/Dashboard.tsx',
     'pages/Hooks.tsx',
-    'pages/IntegrationsHub.tsx',
     'pages/LLMPlex.tsx',
     'pages/MCPlex.tsx',
     'pages/Networking.tsx',
-    'pages/Platform.tsx',
     'pages/SkillsPlex.tsx',
   ],
   buttons: [
@@ -64,21 +60,16 @@ const PENDING: Record<RuleId, string[]> = {
     'pages/Alerts.tsx',
     'pages/AuditLog.tsx',
     'pages/ClientPlex.tsx',
-    'pages/Dashboard.tsx',
     'pages/Hooks.tsx',
-    'pages/IntegrationsHub.tsx',
     'pages/LLMPlex.tsx',
     'pages/MCPlex.tsx',
     'pages/Networking.tsx',
-    'pages/Platform.tsx',
     'pages/SkillsPlex.tsx',
   ],
   arbitrary: [
     'components/SurfaceCapacityPanel.tsx',
     'pages/Alerts.tsx',
     'pages/AuditLog.tsx',
-    'pages/IntegrationsHub.tsx',
-    'pages/Platform.tsx',
   ],
   shape: [
   ],

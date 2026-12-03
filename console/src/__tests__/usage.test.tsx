@@ -291,7 +291,7 @@ describe('Model prices', () => {
     const draft = blankDraft()
     expect(priceFromDraft(draft).errors).toEqual(expect.arrayContaining(['Price ID is required (up to 512 characters).', 'Model ID is required.', 'Price at least one meter.']))
     const ok = { ...draft, id: 'p', model_id: 'm', currency: 'usd' }
-    expect(priceFromDraft(ok).errors).toContain('Currency must be three uppercase letters, e.g. USD.')
+    expect(priceFromDraft(ok).errors).toContain('Currency must be three capital letters, e.g. USD.')
     const meter = (numerator: string, denominator: string) => ({ ...draft, id: 'p', model_id: 'm', meters: { ...draft.meters, requests: { numerator, denominator } } })
     expect(priceFromDraft(meter('0', '1')).price?.meters).toEqual({ requests: { numerator: 0, denominator: 1 } }) // free meter is valid
     expect(priceFromDraft(meter('1', '0')).errors[0]).toMatch(/denominator/)

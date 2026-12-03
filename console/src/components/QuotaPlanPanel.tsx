@@ -54,9 +54,7 @@ function PlanView({ plan }: { plan: QuotaPlan }) {
           <ul className={'ml-5 list-disc text-sm ' + toneText('warning')}>{plan.warnings.map(w => <li key={w}>{w}</li>)}</ul>
         </Section>
       )}
-      <div aria-label="Quota policy fragment" role="group">
-        <CodeBlock copyText={fragment} copyLabel="quota policy fragment">{fragment}</CodeBlock>
-      </div>
+      <CodeBlock label="Quota policy fragment" copyText={fragment} copyLabel="quota policy fragment">{fragment}</CodeBlock>
     </div>
   )
 }

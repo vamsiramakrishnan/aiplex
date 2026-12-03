@@ -139,6 +139,13 @@ describe('EmptyState, Loading, LoadError, CodeBlock', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     expect(retry).toHaveBeenCalled()
   })
+  it('CodeBlock is a named tab stop so a keyboard can scroll it', () => {
+    render(<CodeBlock label="Quota plan">{'x'.repeat(400)}</CodeBlock>)
+    const pre = screen.getByLabelText('Quota plan')
+    expect(pre.tagName).toBe('PRE')
+    expect(pre).toHaveAttribute('tabindex', '0')
+  })
+
   it('CodeBlock shows copy only with copyText', () => {
     const { rerender } = render(<CodeBlock>x</CodeBlock>)
     expect(screen.queryByRole('button')).toBeNull()
