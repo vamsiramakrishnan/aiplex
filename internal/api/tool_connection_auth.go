@@ -7,10 +7,10 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
-	"strings"
 	"sync"
 	"time"
 
+	"github.com/vamsiramakrishnan/aiplex/internal/auth"
 	"github.com/vamsiramakrishnan/aiplex/pkg/contracts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/endpointpolicy"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
@@ -165,25 +165,17 @@ func (h *ConnectedHandler) toolCredentials() (*toolcredential.Provider, error) {
 	return provider, nil
 }
 
-// verifiedSubjectToken returns the inbound token the request's verified
-// identity was established from, using the same selection order as the
-// identity middleware. Without a verified identity there is no subject token.
+// verifiedSubjectToken returns only the credential the identity middleware
+// actually verified. Raw headers can include ignored credentials or can change
+// after authentication; re-selecting one here would break the identity binding.
 func verifiedSubjectToken(r *http.Request) (string, time.Time) {
 	identity := GetWIFIdentity(r.Context())
 	if identity == nil || identity.PrincipalID == "" {
 		return "", time.Time{}
 	}
-	token := r.Header.Get("X-Goog-Iap-Jwt-Assertion")
-	if token == "" {
-		authorization := r.Header.Get("Authorization")
-		if !strings.HasPrefix(authorization, "Bearer ") {
-			return "", time.Time{}
-		}
-		token = strings.TrimPrefix(authorization, "Bearer ")
-	}
-	expires := time.Time{}
-	if identity.VerifiedEvidence != nil {
-		expires = identity.VerifiedEvidence.ExpiresAt
+	token, expires, ok := auth.RawBearerFromContext(r.Context())
+	if !ok {
+		return "", time.Time{}
 	}
 	return token, expires
 }
@@ -312,8 +304,8 @@ func (h *ConnectedHandler) governToolExecution(r *http.Request, tenant string, r
 }
 
 type toolAnnotations struct {
-	ConnectionID string          `json:"connection_id"`
-	Revision     uint64          `json:"connection_revision"`
+	ConnectionID string `json:"connection_id"`
+	Revision     uint64 `json:"connection_revision"`
 	// ObservedAt is when the record was last written. Hint validity is per
 	// tool (ObservedBy); records written before per-tool times existed have
 	// ObservedBy == nil and their tools count as observed at ObservedAt.

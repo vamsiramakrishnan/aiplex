@@ -51,13 +51,15 @@ type JWKSConfig struct {
 // its configuration names. Other signature algorithms can be supplied through
 // TokenVerifier without changing WIF logic.
 type JWKSVerifier struct {
-	cfg         JWKSConfig
-	algorithms  []string
-	accepted    string // the algorithms, as named in errors
-	mu          sync.Mutex
-	keys        map[string]any
-	refreshed   time.Time
-	lastAttempt time.Time
+	cfg           JWKSConfig
+	algorithms    []string
+	accepted      string // the algorithms, as named in errors
+	mu            sync.Mutex
+	refreshMu     sync.Mutex // coalesces refreshes without blocking cached-key reads
+	keys          map[string]any
+	refreshed     time.Time
+	lastAttempt   time.Time
+	refreshFailed bool
 }
 
 func NewJWKSVerifier(cfg JWKSConfig) (*JWKSVerifier, error) {
@@ -264,23 +266,53 @@ func hasAudience(raw any, want string) bool {
 	return false
 }
 
-func (v *JWKSVerifier) key(ctx context.Context, kid string) (any, error) {
+func (v *JWKSVerifier) cachedKey(kid string) any {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if time.Since(v.refreshed) < v.cfg.CacheTTL {
+		return v.keys[kid]
+	}
+	return nil
+}
+
+// beginRefresh is called with refreshMu held and no usable cached key. It
+// rate-limits unknown-key probes and failed fetches while allowing an expired
+// short-TTL cache to refresh on schedule.
+func (v *JWKSVerifier) beginRefresh() error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	now := time.Now()
 	if v.keys != nil && now.Sub(v.refreshed) < v.cfg.CacheTTL {
-		if key := v.keys[kid]; key != nil {
-			return key, nil
-		}
 		// Bound attacker-controlled unknown-kid refreshes while allowing rotation.
 		if now.Sub(v.refreshed) < time.Minute {
-			return nil, fmt.Errorf("unknown JWT signing key")
+			return fmt.Errorf("unknown JWT signing key")
 		}
 	}
-	if !v.lastAttempt.IsZero() && now.Sub(v.lastAttempt) < time.Minute {
-		return nil, fmt.Errorf("JWKS refresh is cooling down")
+	cooldown := min(time.Minute, v.cfg.CacheTTL)
+	if v.refreshFailed {
+		cooldown = time.Minute
+	}
+	if !v.lastAttempt.IsZero() && now.Sub(v.lastAttempt) < cooldown {
+		return fmt.Errorf("JWKS refresh is cooling down")
 	}
 	v.lastAttempt = now
+	v.refreshFailed = true // cleared only after a complete valid key set is read
+	return nil
+}
+
+func (v *JWKSVerifier) key(ctx context.Context, kid string) (any, error) {
+	if key := v.cachedKey(kid); key != nil {
+		return key, nil
+	}
+	v.refreshMu.Lock()
+	defer v.refreshMu.Unlock()
+	// Another request may have completed a refresh while we waited.
+	if key := v.cachedKey(kid); key != nil {
+		return key, nil
+	}
+	if err := v.beginRefresh(); err != nil {
+		return nil, err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, v.cfg.JWKSURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("create JWKS request: %w", err)
@@ -389,7 +421,10 @@ func (v *JWKSVerifier) key(ctx context.Context, kid string) (any, error) {
 	if len(keys) == 0 {
 		return nil, fmt.Errorf("JWKS contains no supported signing keys")
 	}
-	v.keys, v.refreshed = keys, now
+	v.mu.Lock()
+	v.keys, v.refreshed = keys, time.Now()
+	v.refreshFailed = false
+	v.mu.Unlock()
 	key := keys[kid]
 	if key == nil {
 		return nil, fmt.Errorf("unknown JWT signing key")

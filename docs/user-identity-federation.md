@@ -9,7 +9,10 @@ bindings and quota eligibility can use.
 
 Membership sources for quota are described in [membership authority](membership-authority.md).
 Agent workloads use the parallel mechanism in [agent identity federation](agent-identity-federation.md).
-A provider grants no scopes by itself. Access comes from the normal role bindings
+A provider grants no scopes by itself. When federation is enabled, group role bindings must pin both
+the issuer (`provider`) and pool (`pool_id`, `user-federation/<tenant>`); add those pins to existing
+bindings before enabling it. Bare group labels cannot carry privileges between identity providers.
+Access comes from the normal role bindings
 and grants.
 
 ## Routes
