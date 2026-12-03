@@ -2326,3 +2326,139 @@ func TestCodexPR27_SkillAndAgentTrustEndpointsEnforcePerVersionReadAuthorization
 		}
 	}
 }
+
+// Codex PR #27 Round-10 P1: Connected and delegated shared-agent invocations
+// must reject non-canonical capitalized or duplicate JSON field spellings so
+// callers cannot bypass operation-dependent AgentRules (e.g. "Operation" or
+// duplicate "operation"+"Operation").
+func TestCodexPR27_AgentInvocationRejectsNonCanonicalAndDuplicateFieldSpellings(t *testing.T) {
+	env := newSharingTrustEnv(t)
+
+	var seenOpsMu sync.Mutex
+	var seenOps []string
+	strictUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenOpsMu.Lock()
+		seenOps = append(seenOps, r.URL.Path)
+		seenOpsMu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"output":"upstream-ok"}`))
+	}))
+	t.Cleanup(strictUpstream.Close)
+
+	rt, err := connections.New(connections.Config{
+		Identities: []connections.Identity{{
+			ID:             "agent-id",
+			TenantID:       "tenant-a",
+			Type:           "bearer-env",
+			TokenEnv:       "TEST_AGENT_BEARER",
+			AllowedOrigins: []string{strictUpstream.URL},
+		}},
+		Network: endpointpolicy.Config{
+			AllowedOrigins: []string{strictUpstream.URL},
+			AllowLoopback:  true,
+			Timeout:        3 * time.Second,
+		},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.h.Runtime = rt
+
+	conn := cloudagents.Connection{
+		ID:             "dual-op-conn",
+		TenantID:       "tenant-a",
+		Provider:       cloudagents.GeminiEnterprise,
+		Endpoint:       strictUpstream.URL,
+		ResourceID:     "projects/p1/locations/us-central1/engines/e1",
+		IdentityRef:    "agent-id",
+		GovernanceMode: "invocation",
+	}
+	connSpec, _ := json.Marshal(conn)
+	if _, err := env.store.Put(context.Background(), resources.Record{
+		TenantID: "tenant-a",
+		Kind:     "agent-connection",
+		ID:       "dual-op-conn",
+		Spec:     connSpec,
+	}, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	env.putAccessPoint(AccessPoint{
+		ID:          "agent-guard-ap",
+		CallerKinds: []string{CallerUser, CallerAgent},
+		Agents:      []AccessPointAgent{{Name: "dual-op", ConnectionRef: "dual-op-conn"}},
+		AgentRules: []toolpolicy.Rule{{
+			ID:      "deny-answer-op",
+			When:    "'operation' in args && args.operation == 'answer'",
+			Effect:  toolpolicy.Deny,
+			Message: "answer operation is prohibited",
+		}},
+	})
+
+	env.asUser("alice", nil, []string{"eng"}, "a2a:agent:dual-op-conn:*")
+	wDel := env.do(http.MethodPost, "/api/v1/a2a/shared", `{
+		"id": "delegated-dual-op",
+		"visibility": "tenant",
+		"spec": {
+			"name": "Delegated Dual Op",
+			"delegate_connection_id": "dual-op-conn"
+		}
+	}`)
+	if wDel.Code != http.StatusCreated {
+		t.Fatalf("create delegated shared agent: %d %s", wDel.Code, wDel.Body.String())
+	}
+
+	// 1. Canonical "search" succeeds on both connected and delegated paths:
+	for _, path := range []string{
+		"/ap/agent-guard-ap/agents/dual-op/invoke",
+		"/ap/agent-guard-ap/agents/delegated-dual-op/invoke",
+	} {
+		wOK := env.do(http.MethodPost, path, `{"operation":"search","payload":{"query":"allowed"}}`)
+		if wOK.Code != http.StatusOK {
+			t.Fatalf("POST %s canonical search expected 200, got %d %s", path, wOK.Code, wOK.Body.String())
+		}
+	}
+
+	// 2. Canonical "answer" is denied 403 by AgentRules on both paths:
+	seenOpsMu.Lock()
+	beforeBlocked := len(seenOps)
+	seenOpsMu.Unlock()
+
+	for _, path := range []string{
+		"/ap/agent-guard-ap/agents/dual-op/invoke",
+		"/ap/agent-guard-ap/agents/delegated-dual-op/invoke",
+	} {
+		wDeny := env.do(http.MethodPost, path, `{"operation":"answer","payload":{"query":"blocked"}}`)
+		if wDeny.Code != http.StatusForbidden {
+			t.Fatalf("POST %s canonical answer expected 403, got %d %s", path, wDeny.Code, wDeny.Body.String())
+		}
+	}
+
+	// 3. Capitalized and duplicate-key smuggling attempts MUST all be rejected and NEVER reach strictUpstream!
+	bypassPayloads := []string{
+		`{"Operation":"answer","payload":{"query":"bypass-cap"}}`,
+		`{"operation":"search","Operation":"answer","payload":{"query":"bypass-shadow"}}`,
+		`{"operation":"search","operation":"answer","payload":{"query":"bypass-dup"}}`,
+		`{"operation":"search","Payload":{"query":"bypass-payload-cap"}}`,
+		`{"operation":"search","payload":{"query":"a","query":"b"}}`,
+	}
+	for _, path := range []string{
+		"/ap/agent-guard-ap/agents/dual-op/invoke",
+		"/ap/agent-guard-ap/agents/delegated-dual-op/invoke",
+		"/api/v1/a2a/connections/dual-op-conn/invoke",
+	} {
+		for _, body := range bypassPayloads {
+			w := env.do(http.MethodPost, path, body)
+			if w.Code < 400 {
+				t.Fatalf("POST %s bypassed canonical invocation check for %s: got %d %s", path, body, w.Code, w.Body.String())
+			}
+		}
+	}
+
+	seenOpsMu.Lock()
+	afterBlocked := len(seenOps)
+	seenOpsMu.Unlock()
+	if afterBlocked != beforeBlocked {
+		t.Fatalf("expected 0 upstream calls during blocked/smuggled payloads, observed %d new upstream hits (%v)", afterBlocked-beforeBlocked, seenOps[beforeBlocked:])
+	}
+}

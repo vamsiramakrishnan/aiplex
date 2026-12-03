@@ -1474,6 +1474,10 @@ func (h *ConnectedHandler) checkAgentTrustAndRules(
 		if len(bytes.TrimSpace(rawArgs)) == 0 {
 			args = map[string]any{}
 		} else {
+			if err = validateCanonicalAgentInvocationJSON(rawArgs); err != nil {
+				telemetry.Metrics().RecordToolPolicy(ctx, "error")
+				return false, "", toolpolicy.ClassError, "access point agent policy rules rejected non-canonical or ambiguous invocation fields"
+			}
 			args, err = toolpolicy.ParseArgs(rawArgs)
 			if err != nil {
 				telemetry.Metrics().RecordToolPolicy(ctx, "error")
@@ -1503,6 +1507,136 @@ func (h *ConnectedHandler) checkAgentTrustAndRules(
 		}
 	}
 	return true, "", "", ""
+}
+
+var canonicalInvocationFieldList = []string{
+	"operation",
+	"session_id",
+	"payload",
+	"content_type",
+	"accept",
+	"qualifier",
+	"watermark",
+	"input",
+	"prompt",
+	"messages",
+	"access_point_id",
+	"version",
+	"digest",
+}
+
+const maxAgentInvocationJSONDepth = 64
+
+// validateCanonicalAgentInvocationJSON ensures raw (when non-empty) is a single
+// JSON object with no trailing data, no duplicate object keys at any nesting
+// depth, and strictly canonical lowercase spellings for all top-level agent
+// invocation fields matched case-insensitively by encoding/json.
+func validateCanonicalAgentInvocationJSON(raw []byte) error {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.UseNumber()
+	tok, err := dec.Token()
+	if err != nil {
+		return fmt.Errorf("invocation body must be valid JSON")
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok || delim != '{' {
+		return fmt.Errorf("invocation body must be a JSON object")
+	}
+	if err := validateCanonicalJSONObject(dec, true, 1); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return fmt.Errorf("invocation body must contain a single JSON object")
+	}
+	return nil
+}
+
+func validateCanonicalJSONObject(dec *json.Decoder, topLevel bool, depth int) error {
+	if depth > maxAgentInvocationJSONDepth {
+		return fmt.Errorf("invocation JSON exceeds maximum nesting depth")
+	}
+	seenExact := make(map[string]bool)
+	var seenCanonical map[string]bool
+	if topLevel {
+		seenCanonical = make(map[string]bool, len(canonicalInvocationFieldList))
+	}
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return fmt.Errorf("invocation body must be valid JSON")
+		}
+		key, ok := keyTok.(string)
+		if !ok {
+			return fmt.Errorf("invalid JSON object key")
+		}
+		if seenExact[key] {
+			return fmt.Errorf("duplicate JSON key %q is not allowed", key)
+		}
+		seenExact[key] = true
+		if topLevel {
+			for _, canon := range canonicalInvocationFieldList {
+				if strings.EqualFold(key, canon) {
+					if key != canon {
+						return fmt.Errorf("non-canonical invocation field %q; use %q", key, canon)
+					}
+					if seenCanonical[canon] {
+						return fmt.Errorf("duplicate invocation field %q is not allowed", canon)
+					}
+					seenCanonical[canon] = true
+					break
+				}
+			}
+		}
+		if err := validateCanonicalJSONValue(dec, depth); err != nil {
+			return err
+		}
+	}
+	endTok, err := dec.Token()
+	if err != nil {
+		return fmt.Errorf("invocation body must be valid JSON")
+	}
+	if d, ok := endTok.(json.Delim); !ok || d != '}' {
+		return fmt.Errorf("invocation body must be valid JSON")
+	}
+	return nil
+}
+
+func validateCanonicalJSONValue(dec *json.Decoder, depth int) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return fmt.Errorf("invocation body must be valid JSON")
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok {
+		return nil
+	}
+	switch delim {
+	case '{':
+		return validateCanonicalJSONObject(dec, false, depth+1)
+	case '[':
+		if depth+1 > maxAgentInvocationJSONDepth {
+			return fmt.Errorf("invocation JSON exceeds maximum nesting depth")
+		}
+		for dec.More() {
+			if err := validateCanonicalJSONValue(dec, depth+1); err != nil {
+				return err
+			}
+		}
+		endTok, err := dec.Token()
+		if err != nil {
+			return fmt.Errorf("invocation body must be valid JSON")
+		}
+		if d, ok := endTok.(json.Delim); !ok || d != ']' {
+			return fmt.Errorf("invocation body must be valid JSON")
+		}
+		return nil
+	default:
+		return fmt.Errorf("invocation body must be valid JSON")
+	}
 }
 
 type sharedAgentInvokePayload struct {
@@ -1908,10 +2042,18 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 		return
 	}
 
+	if err := validateCanonicalAgentInvocationJSON(rawBody); err != nil {
+		Error(w, r, http.StatusBadRequest, "INVALID_INVOCATION", err.Error())
+		return
+	}
 	var inPayload sharedAgentInvokePayload
+	var nativeInv cloudagents.Invocation
 	if len(bytes.TrimSpace(rawBody)) > 0 {
-		dec := json.NewDecoder(bytes.NewReader(rawBody))
-		if err := dec.Decode(&inPayload); err != nil {
+		if err := json.NewDecoder(bytes.NewReader(rawBody)).Decode(&inPayload); err != nil {
+			Error(w, r, http.StatusBadRequest, "INVALID_INVOCATION", "invocation body must be valid JSON")
+			return
+		}
+		if err := json.NewDecoder(bytes.NewReader(rawBody)).Decode(&nativeInv); err != nil {
 			Error(w, r, http.StatusBadRequest, "INVALID_INVOCATION", "invocation body must be valid JSON")
 			return
 		}
@@ -2018,32 +2160,36 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 			writeAgentPlexError(w, r, gErr)
 			return
 		}
-		if strings.TrimSpace(inPayload.Operation) == "" {
+		if inPayload.Operation != strings.TrimSpace(inPayload.Operation) {
+			Error(w, r, http.StatusBadRequest, "INVALID_INVOCATION", "operation must not contain leading or trailing whitespace")
+			return
+		}
+		op := inPayload.Operation
+		if op == "" {
 			ops := agentConnectionOperations(conn)
-			defOp := "invoke"
+			op = "invoke"
 			if len(ops) > 0 {
-				defOp = ops[0]
+				op = ops[0]
 			}
-			payloadBytes := inPayload.Payload
-			if len(bytes.TrimSpace(payloadBytes)) == 0 {
-				var pErr error
-				payloadBytes, pErr = json.Marshal(map[string]any{"input": inPayload.Input})
-				if pErr != nil {
-					Error(w, r, http.StatusBadRequest, "INVALID_AGENT_PAYLOAD", "invalid delegate invocation input")
-					return
-				}
-			}
-			synthesized, mErr := json.Marshal(cloudagents.Invocation{
-				Operation: defOp,
-				SessionID: inPayload.SessionID,
-				Payload:   payloadBytes,
-			})
-			if mErr != nil {
-				Error(w, r, http.StatusBadRequest, "INVALID_AGENT_PAYLOAD", "invalid delegate invocation payload")
+		}
+		payloadBytes := inPayload.Payload
+		if len(bytes.TrimSpace(payloadBytes)) == 0 {
+			var pErr error
+			payloadBytes, pErr = json.Marshal(map[string]any{"input": inPayload.Input})
+			if pErr != nil {
+				Error(w, r, http.StatusBadRequest, "INVALID_AGENT_PAYLOAD", "invalid delegate invocation input")
 				return
 			}
-			delegateForwardBody = synthesized
 		}
+		nativeInv.Operation = op
+		nativeInv.SessionID = inPayload.SessionID
+		nativeInv.Payload = payloadBytes
+		synthesized, mErr := json.Marshal(nativeInv)
+		if mErr != nil {
+			Error(w, r, http.StatusBadRequest, "INVALID_AGENT_PAYLOAD", "invalid delegate invocation payload")
+			return
+		}
+		delegateForwardBody = synthesized
 	}
 
 	allowed, _, _, denyMsg := h.checkAgentTrustAndRules(

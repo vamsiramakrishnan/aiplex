@@ -816,6 +816,10 @@ func (h *ConnectedHandler) InvokeAgent(w http.ResponseWriter, r *http.Request) {
 		Error(w, r, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", "agent invocation body exceeds limit")
 		return
 	}
+	if e = validateCanonicalAgentInvocationJSON(rawInv); e != nil {
+		Error(w, r, 400, "INVALID_INVOCATION", e.Error())
+		return
+	}
 	var in cloudagents.Invocation
 	if e = json.NewDecoder(bytes.NewReader(rawInv)).Decode(&in); e != nil {
 		Error(w, r, 400, "INVALID_INVOCATION", "invalid native invocation")

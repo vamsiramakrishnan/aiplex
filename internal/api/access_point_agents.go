@@ -412,6 +412,14 @@ func (h *ConnectedHandler) AccessPointInvokeAgent(w http.ResponseWriter, r *http
 			var conn cloudagents.Connection
 			_ = json.Unmarshal(connRec.Spec, &conn)
 			connDigest := agentConnectionDigest(connRec.Spec)
+			if vErr := validateCanonicalAgentInvocationJSON(data); vErr != nil {
+				if !h.canInspectAgentConnection(r, tenant, entry.ConnectionRef, connDigest, conn) {
+					Error(w, r, http.StatusForbidden, "ACTION_DENIED", "action grant required")
+					return
+				}
+				Error(w, r, http.StatusBadRequest, "INVALID_INVOCATION", vErr.Error())
+				return
+			}
 			sum, tErr := h.evaluateConnectionTrust(r.Context(), tenant, entry.ConnectionRef, connDigest)
 			if tErr != nil {
 				writeAgentPlexError(w, r, tErr)
