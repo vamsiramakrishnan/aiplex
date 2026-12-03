@@ -70,22 +70,27 @@ describe('InstanceDetail: undeploy asks first', () => {
 })
 
 describe('InstanceDetail: history', () => {
-  it('shows unknown for a missing timestamp or details, and keeps real values', async () => {
+  it('shows the API fields, and unknown for what the server did not send', async () => {
     vi.mocked(getInstance).mockResolvedValue(base as never)
     vi.mocked(getInstanceHistory).mockResolvedValue([
-      { action: 'deploy', actor: 'alice', details: 'first' },
-      { action: 'scale', actor: 'bob', timestamp: '2026-01-02T03:04:05Z', details: '0 replicas' },
-      { action: 'noop', actor: 'carol', timestamp: '2026-01-02T03:04:05Z' },
+      { action: 'deploy', performed_by: 'alice' },
+      { action: 'scale', performed_by: 'bob', timestamp: '2026-01-02T03:04:05Z', success: true, duration_ms: 0 },
+      { action: 'noop', performed_by: 'carol', timestamp: '2026-01-02T03:04:05Z', success: false, duration_ms: 12 },
     ] as never)
     show()
     const rowOf = async (action: string) => (await screen.findByText(action)).closest('tr') as HTMLElement
     const missing = await rowOf('deploy')
     expect(missing.textContent).not.toMatch(/Invalid Date/)
-    expect(within(missing).getAllByText('unknown')).toHaveLength(1)
-    expect(missing.textContent).toContain('first')
+    expect(missing.textContent).toContain('alice')
+    // time, outcome and duration are all unknown
+    expect(within(missing).getAllByText('unknown')).toHaveLength(3)
     const full = await rowOf('scale')
     expect(within(full).queryByText('unknown')).not.toBeInTheDocument()
-    expect(full.textContent).toContain('0 replicas')
-    expect(within(await rowOf('noop')).getAllByText('unknown')).toHaveLength(1)
+    expect(within(full).getByText('succeeded')).toBeInTheDocument()
+    expect(full.textContent).toContain('bob')
+    expect(full.textContent).toContain('0 ms')
+    const failed = await rowOf('noop')
+    expect(within(failed).getByText('failed')).toBeInTheDocument()
+    expect(failed.textContent).toContain('12 ms')
   })
 })

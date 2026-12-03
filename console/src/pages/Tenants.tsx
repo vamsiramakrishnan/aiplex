@@ -42,6 +42,7 @@ export default function Tenants() {
   const [form, setForm] = useState(EMPTY_FORM)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [search, setSearch] = useState('')
+  const [confirmingId, setConfirmingId] = useState<string | null>(null)
 
   const query = useQuery({
     queryKey: ['tenants'],
@@ -93,9 +94,13 @@ export default function Tenants() {
     onSuccess: (_, t) => {
       qc.invalidateQueries({ queryKey: ['tenants'] })
       if (selectedId === t.id) setSelectedId(null)
+      setConfirmingId(null)
       toast.success(`Tenant "${t.id}" deleted.`)
     },
-    onError: (err) => toast.error(err instanceof Error ? err.message : 'Failed to delete tenant.'),
+    onError: (err) => {
+      setConfirmingId(null)
+      toast.error(err instanceof Error ? err.message : 'Failed to delete tenant.')
+    },
   })
 
   function openCreate() {
@@ -178,7 +183,7 @@ export default function Tenants() {
                   </select>
                 )}
               </Field>
-              <Field label="Status">
+              <Field label="Status" hint="Recorded only. AIPlex does not yet block callers of a suspended tenant.">
                 {(c) => (
                   <select {...c} value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value as TenantStatus })} className={selectClass}>
                     <option value="active">Active</option>
@@ -196,9 +201,9 @@ export default function Tenants() {
                 {(c) => <input {...c} type="text" value={form.description} onChange={field('description')} placeholder="PCI-scoped AI coding & agent workloads" className={inputClass} />}
               </Field>
             </div>
-            <div className="flex justify-end gap-2">
-              <Button onClick={() => setShowForm(false)}>Cancel</Button>
+            <div className="flex gap-2">
               <Button type="submit" variant="primary" disabled={saveMut.isPending}>{saveMut.isPending ? 'Saving…' : editing ? 'Update tenant' : 'Create tenant'}</Button>
+              <Button onClick={() => setShowForm(false)}>Cancel</Button>
             </div>
           </form>
         </Panel>
@@ -206,10 +211,8 @@ export default function Tenants() {
 
       {query.isError && <ErrorNotice error={query.error} need="admin" what="tenant directory" onRetry={() => query.refetch()} />}
 
-      <Section
-        title="Tenant directory"
-        actions={<Field label="Filter tenants">{(c) => <input {...c} type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="ID, name or domain" className={inputClass + ' sm:w-64'} />}</Field>}
-      >
+      <Section title="Tenant directory">
+        <Field label="Filter tenants">{(c) => <input {...c} type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="ID, name or domain" className={inputClass} />}</Field>
         {query.isLoading ? (
           <Loading label="Loading tenants" />
         ) : all.length === 0 ? (
@@ -243,7 +246,12 @@ export default function Tenants() {
                       </div>
                       <Code>{t.id}</Code>
                     </Td>
-                    <Td><StatusBadge status={t.spec.status || 'active'} /></Td>
+                    <Td>
+                      {t.registered && t.spec.status
+                        ? <StatusBadge status={t.spec.status} tone={t.spec.status === 'suspended' ? 'unknown' : undefined} />
+                        : <StatusBadge status="not registered" tone="unknown" />}
+                      {t.spec.status === 'suspended' && <div className="mt-1 text-xs text-muted">Recorded only; not enforced</div>}
+                    </Td>
                     <Td muted>{ISOLATION_LABELS[t.spec.isolation_tier]?.label ?? t.spec.isolation_tier}</Td>
                     <Td numeric>{t.counts.access_points}</Td>
                     <Td numeric>{t.counts.budgets}</Td>
@@ -255,14 +263,21 @@ export default function Tenants() {
                           ? <span className="text-status-warning-fg">unknown ({unknownCosts})</span>
                           : <span className="text-muted">{t.usage_24h ? 'none' : 'unknown'}</span>}
                     </Td>
-                    <Td className="whitespace-nowrap">
-                      <div className="flex justify-end gap-2">
+                    <Td>
+                      <div className="flex flex-wrap justify-end gap-2">
                         <Button size="sm" aria-label={`Inspect ${t.id}`} onClick={() => setSelectedId(t.id)}>Inspect</Button>
                         <Button size="sm" aria-label={`Edit ${t.id}`} onClick={() => openEdit(t)}>Edit</Button>
                         {!t.is_home && t.registered && (
-                          <Button size="sm" variant="danger" aria-label={`Delete ${t.id}`} disabled={delMut.isPending} onClick={() => delMut.mutate(t)}>Delete</Button>
+                          <Button size="sm" variant="danger" aria-label={`Delete ${t.id}`} disabled={delMut.isPending} onClick={() => setConfirmingId(t.id)}>Delete</Button>
                         )}
                       </div>
+                      {confirmingId === t.id && (
+                        <div role="alertdialog" aria-label={`Confirm deletion of ${t.id}`} className="mt-2 flex flex-wrap items-center justify-end gap-2 text-xs">
+                          <span>Delete tenant {t.id}? Its registration is removed; resources keep their tenant label.</span>
+                          <Button size="sm" variant="danger" autoFocus disabled={delMut.isPending} onClick={() => delMut.mutate(t)}>Delete tenant</Button>
+                          <Button size="sm" onClick={() => setConfirmingId(null)}>Cancel</Button>
+                        </div>
+                      )}
                     </Td>
                   </tr>
                 )
@@ -276,7 +291,7 @@ export default function Tenants() {
         <Section
           title="Tenant inspection"
           description={<>Resource footprint for <Code>{selectedId}</Code>.</>}
-          actions={<Button variant="ghost" onClick={() => setSelectedId(null)}>Close</Button>}
+          actions={<Button onClick={() => setSelectedId(null)}>Close</Button>}
         >
           {summaryQuery.isLoading ? (
             <Loading label="Loading tenant summary" />

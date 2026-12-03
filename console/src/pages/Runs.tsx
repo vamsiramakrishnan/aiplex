@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import ShortId from '../components/ShortId'
 import { useRunTimelineSSE } from '../hooks/useRunTimelineSSE'
 import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query'
 import {
@@ -27,22 +28,23 @@ import type { Tone } from '../components/ui'
 
 // Each journal entry from Tape gets a status tone so a reader can scan a long timeline and spot what is
 // unknown, denied or waiting. The kinds are typed in the wire contract.
-const KIND_STYLE: Record<ExecutionEventKind, { tone: Tone; label: string }> = {
-  'run.started':        { tone: 'unknown', label: 'run started' },
+// 'neutral' kinds are plain journal entries: they get a bordered Badge, and the 'unknown' tone is kept for effect.unknown.
+const KIND_STYLE: Record<ExecutionEventKind, { tone: Tone | 'neutral'; label: string }> = {
+  'run.started':        { tone: 'neutral', label: 'run started' },
   'run.completed':      { tone: 'ok', label: 'completed' },
   'run.failed':         { tone: 'denied', label: 'failed' },
-  'decision.recorded':  { tone: 'unknown', label: 'decision' },
-  'effect.begin':       { tone: 'warning', label: 'effect begin' },
+  'decision.recorded':  { tone: 'neutral', label: 'decision' },
+  'effect.begin':       { tone: 'neutral', label: 'effect begin' },
   'effect.confirmed':   { tone: 'ok', label: 'effect confirmed' },
   'effect.failed':      { tone: 'denied', label: 'effect failed' },
-  'effect.unknown':     { tone: 'warning', label: 'unknown' },
+  'effect.unknown':     { tone: 'unknown', label: 'unknown' },
   'effect.duplicate':   { tone: 'warning', label: 'duplicate' },
-  'obligation.created': { tone: 'unknown', label: 'obligation' },
+  'obligation.created': { tone: 'neutral', label: 'obligation' },
   'gate.waiting':       { tone: 'warning', label: 'waiting on gate' },
-  'timer.scheduled':    { tone: 'unknown', label: 'timer' },
-  'budget.charged':     { tone: 'unknown', label: 'budget' },
+  'timer.scheduled':    { tone: 'neutral', label: 'timer' },
+  'budget.charged':     { tone: 'neutral', label: 'budget' },
   'policy.violation':   { tone: 'denied', label: 'policy violation' },
-  'run.compacted':      { tone: 'unknown', label: 'archived' },
+  'run.compacted':      { tone: 'neutral', label: 'archived' },
 }
 
 const STATUS_TONE: Record<ExecutionRunStatus, Tone> = {
@@ -56,7 +58,7 @@ const STATUS_TONE: Record<ExecutionRunStatus, Tone> = {
   cancelled: 'unknown',
 }
 
-const EFFECT_TONE: Record<string, Tone> = { confirmed: 'ok', failed: 'denied', started: 'warning', duplicate: 'warning', [UNKNOWN]: 'warning' }
+const EFFECT_TONE: Record<string, Tone> = { confirmed: 'ok', failed: 'denied', duplicate: 'warning', [UNKNOWN]: 'unknown' }
 
 const TAPE_GUIDE = 'https://github.com/vamsiramakrishnan/aiplex/blob/main/docs-site/docs/guides/tape-runtime.md'
 
@@ -67,13 +69,11 @@ interface Filters {
   has_obligations: boolean
 }
 
+const NO_FILTERS: Filters = { tenant_id: '', agent_id: '', has_unknown_effects: false, has_obligations: false }
+
 export default function Runs() {
-  const [filters, setFilters] = useState<Filters>({
-    tenant_id: '',
-    agent_id: '',
-    has_unknown_effects: false,
-    has_obligations: false,
-  })
+  const [filters, setFilters] = useState<Filters>(NO_FILTERS)
+  const filtered = filters.tenant_id !== '' || filters.agent_id !== '' || filters.has_unknown_effects || filters.has_obligations
   const [selected, setSelected] = useState<string | null>(null)
 
   const runs = useQuery({
@@ -98,14 +98,20 @@ export default function Runs() {
 
       {runs.isLoading && <Loading label="Loading runs" />}
       {runs.isError && <LoadError what="runs" error={runs.error} onRetry={() => void runs.refetch()} />}
-      {runs.data && runs.data.runs.length === 0 && <EmptyRunsChecklist />}
+      {runs.data && runs.data.runs.length === 0 && (filtered
+        ? (
+          <EmptyState action={<Button onClick={() => setFilters(NO_FILTERS)}>Clear filters</Button>}>
+            No runs match these filters.
+          </EmptyState>
+        )
+        : <EmptyRunsChecklist />)}
 
       {runs.data && runs.data.runs.length > 0 && (
         <div className="grid gap-6 lg:grid-cols-12">
-          <div className="lg:col-span-7">
+          <div className="min-w-0 lg:col-span-7">
             <RunList runs={runs.data.runs} selected={selected} onSelect={setSelected} />
           </div>
-          <div className="lg:col-span-5">
+          <div className="min-w-0 lg:col-span-5">
             {selected ? (
               <RunDetail
                 runID={selected}
@@ -166,17 +172,19 @@ function RunList({
           <Th>Status</Th>
           <Th align="right">Effects</Th>
           <Th align="right">Unknown</Th>
+          <Th align="right">Obligations</Th>
+          <Th align="right">Denials</Th>
         </tr>
       </thead>
       <tbody>
         {runs.map(r => (
           <tr key={r.run_id} className={selected === r.run_id ? 'bg-surface' : ''}>
             <Td>
-              <Button variant="link" aria-pressed={selected === r.run_id} onClick={() => onSelect(r.run_id)} className="font-mono text-xs">{r.run_id}</Button>
+              <Button variant="link" aria-pressed={selected === r.run_id} onClick={() => onSelect(r.run_id)} aria-label={`Run ${r.run_id}`} className="font-mono text-xs"><ShortId value={r.run_id} head={8} tail={4} /></Button>
             </Td>
             <Td>
               <div className="font-medium">{r.agent_id || 'no agent'}</div>
-              <div className="text-xs text-muted">{r.tenant_id || 'no tenant'} · {r.subject || 'no subject'}</div>
+              <div className="text-xs text-muted">{r.tenant_id || 'no tenant'} · <ShortId value={r.subject} empty="no subject" /></div>
             </Td>
             <Td>
               <div className="flex flex-wrap items-center gap-1">
@@ -186,6 +194,8 @@ function RunList({
             </Td>
             <Td numeric>{r.effects_count}</Td>
             <Td numeric>{r.unknown_effects}</Td>
+            <Td numeric>{r.obligations}</Td>
+            <Td numeric>{r.policy_violations}</Td>
           </tr>
         ))}
       </tbody>
@@ -228,7 +238,7 @@ function RunDetail({ runID, run }: { runID: string; run: ExecutionRun | null }) 
   }
 
   return (
-    <Panel className="space-y-6">
+    <Panel className="space-y-8">
       <Section
         level={3}
         title="Timeline"
@@ -257,12 +267,12 @@ function RunDetail({ runID, run }: { runID: string; run: ExecutionRun | null }) 
               </thead>
               <tbody>
                 {events.map(ev => {
-                  const s = KIND_STYLE[ev.kind] ?? { tone: 'unknown' as Tone, label: ev.kind }
+                  const s = KIND_STYLE[ev.kind] ?? { tone: 'neutral' as const, label: ev.kind }
                   return (
                     <tr key={ev.seq}>
                       <Td numeric mono>{ev.seq}</Td>
                       <Td>
-                        <StatusBadge status={s.label} tone={s.tone} />
+                        {s.tone === 'neutral' ? <Badge>{s.label}</Badge> : <StatusBadge status={s.label} tone={s.tone} />}
                         {(ev.tool || ev.scope) && <div className="mt-1 text-xs text-muted">{[ev.tool, ev.scope].filter(Boolean).join(' · ')}</div>}
                       </Td>
                       <Td mono muted className="max-w-xs truncate" title={ev.payload_json ?? undefined}>{ev.payload_json}</Td>
@@ -287,7 +297,7 @@ function RunDetail({ runID, run }: { runID: string; run: ExecutionRun | null }) 
                   return (
                     <tr key={e.seq}>
                       <Td numeric mono>{e.seq}</Td>
-                      <Td><StatusBadge status={outcome} tone={EFFECT_TONE[outcome] ?? 'unknown'} /></Td>
+                      <Td>{outcome === 'started' ? <Badge>{outcome}</Badge> : <StatusBadge status={outcome} tone={EFFECT_TONE[outcome] ?? 'unknown'} />}</Td>
                       <Td mono>{e.tool || '-'}</Td>
                       <Td muted>{e.scope || '-'}</Td>
                     </tr>
@@ -360,7 +370,7 @@ function RunDetail({ runID, run }: { runID: string; run: ExecutionRun | null }) 
             { term: 'Decisions', detail: run.decisions_count },
             { term: 'Obligations', detail: run.obligations },
             { term: 'Policy denials', detail: run.policy_violations },
-            ...(run.budget_usd_charged > 0 ? [{ term: 'Budget charged', detail: `$${run.budget_usd_charged.toFixed(2)}` }] : []),
+            ...budgetSummary(run.budget_usd_charged, budgetsQ.data?.budgets.map(e => chargedUSD(e.payload_json) === null) ?? null),
           ]} />
         </Section>
       )}
@@ -427,6 +437,16 @@ function effectOutcome(kind: string): string {
   return EFFECT_OUTCOMES[kind] ?? kind
 }
 
+// budgetSummary is the run summary's budget row. The server sums only charges with a known amount, so when
+// the charge list shows unknown amounts the figure is a lower bound, and with only unknown charges it is unknown.
+function budgetSummary(charged: number, unknownFlags: boolean[] | null): { term: string; detail: string }[] {
+  const unknown = unknownFlags ? unknownFlags.filter(Boolean).length : 0
+  if (unknownFlags && unknownFlags.length > 0 && unknown === unknownFlags.length) return [{ term: 'Budget charged', detail: `${UNKNOWN} (${unknown} charge(s) with unknown amount)` }]
+  if (unknown > 0) return [{ term: 'Budget charged', detail: `at least $${charged.toFixed(2)} (${unknown} charge(s) unknown)` }]
+  if (charged > 0) return [{ term: 'Budget charged', detail: `$${charged.toFixed(2)}` }]
+  return []
+}
+
 // chargedUSD reads usd_charged from a budget event's payload. Null means the amount is unknown, never zero.
 function chargedUSD(payload?: string): number | null {
   if (!payload) return null
@@ -485,7 +505,7 @@ function OperatorToolbar({ runID, onActionTaken }: { runID: string; onActionTake
     { label: 'Reconcile',  onClick: () => fire('Reconcile', () => runReconcile(runID)) },
     { label: 'Signal',     onClick: () => setSignalForm({ open: true, gate: '', resolution: '' }) },
     {
-      label: 'Cancel', destructive: true,
+      label: 'Cancel run', destructive: true,
       onClick: () => setCancelForm({ open: true, reason: '' }),
     },
     {
@@ -527,7 +547,7 @@ function OperatorToolbar({ runID, onActionTaken }: { runID: string; onActionTake
               size="sm"
               variant="danger"
               onClick={() => {
-                void fire('Cancel', () => runCancel(runID, cancelForm.reason))
+                void fire('Cancel run', () => runCancel(runID, cancelForm.reason))
                 setCancelForm({ open: false, reason: '' })
               }}
             >Send cancel</Button>
@@ -557,7 +577,7 @@ function OperatorToolbar({ runID, onActionTaken }: { runID: string; onActionTake
                 setSignalForm({ open: false, gate: '', resolution: '' })
               }}
             >Send signal</Button>
-            <Button size="sm" onClick={() => setSignalForm({ open: false, gate: '', resolution: '' })}>Cancel</Button>
+            <Button size="sm" onClick={() => setSignalForm({ open: false, gate: '', resolution: '' })}>Close signal form</Button>
           </div>
         </Panel>
       )}
@@ -565,7 +585,7 @@ function OperatorToolbar({ runID, onActionTaken }: { runID: string; onActionTake
   )
 }
 
-function ChecklistRow({ ok, title, body, href }: { ok: boolean; title: string; body: React.ReactNode; href: string }) {
+function ChecklistRow({ ok, title, body, href }: { ok: boolean | undefined; title: string; body: React.ReactNode; href: string }) {
   return (
     <li>
       <Panel>
@@ -573,9 +593,9 @@ function ChecklistRow({ ok, title, body, href }: { ok: boolean; title: string; b
           <div className="min-w-0 space-y-1">
             <p className="text-sm font-medium text-fg">{title}</p>
             <p className="text-sm text-muted">{body}</p>
-            {!ok && <a href={href} className={buttonClass('link')}>How to fix</a>}
+            {ok !== true && <a href={href} className={buttonClass('link')}>How to fix</a>}
           </div>
-          <StatusBadge status={ok ? 'met' : 'missing'} tone={ok ? 'ok' : 'warning'} />
+          {ok === undefined ? <StatusBadge status={UNKNOWN} tone="unknown" /> : <StatusBadge status={ok ? 'met' : 'missing'} tone={ok ? 'ok' : 'warning'} />}
         </div>
       </Panel>
     </li>
@@ -595,20 +615,19 @@ function EmptyRunsChecklist() {
   // showing zero.
   const tapeCount = healthQ.data?.tape_instances_count
   const ingestKnown = healthQ.data?.last_ingest_at !== undefined
-  const tapeOK = (tapeCount ?? 0) > 0
-  const ingestRecent = (() => {
-    if (!healthQ.data?.last_ingest_at) return false
-    const last = new Date(healthQ.data.last_ingest_at).getTime()
-    return Date.now() - last < 5 * 60 * 1000
-  })()
-  const hasRuns = healthQ.data?.has_runs ?? false
+  const tapeOK = tapeCount === undefined ? undefined : tapeCount > 0
+  const lastIngest = healthQ.data?.last_ingest_at
+  const ingestRecent = !ingestKnown ? undefined : (lastIngest ? Date.now() - new Date(lastIngest).getTime() < 5 * 60 * 1000 : false)
+  const hasRuns = healthQ.data?.has_runs
 
   return (
     <Section
       title="No runs yet"
       description="Three things must be true for runs to appear. The first row not met is what is missing."
     >
-      <ol className="space-y-3">
+      {healthQ.isPending && <Loading label="Loading Tape health" />}
+      {healthQ.isError && <LoadError what="Tape health" error={healthQ.error} onRetry={() => void healthQ.refetch()} />}
+      {healthQ.data && <ol className="space-y-3">
         <ChecklistRow
           ok={tapeOK}
           title="At least one instance with runtime.engine=tape"
@@ -633,7 +652,7 @@ function EmptyRunsChecklist() {
           body="A Tape-backed agent has started at least one durable run."
           href="https://github.com/vamsiramakrishnan/aiplex/blob/main/examples/aiplex-tape-treasury/README.md"
         />
-      </ol>
+      </ol>}
     </Section>
   )
 }
