@@ -28,11 +28,16 @@ case "$cmd" in
     echo "$work/harness.json"
     ;;
   stop)
+    # Stops only this workdir's processes. The API started by the harness exits with it
+    # (AIPLEX_EXIT_WITH_PARENT), so other stacks on the machine are left running.
     for f in harness serve; do
-      [ -f "$work/$f.pid" ] && kill "$(cat "$work/$f.pid")" 2>/dev/null || true
+      if [ -f "$work/$f.pid" ]; then
+        pid="$(cat "$work/$f.pid")"
+        kill "$pid" 2>/dev/null || true
+        for _ in $(seq 1 20); do kill -0 "$pid" 2>/dev/null || break; sleep 0.5; done
+      fi
       rm -f "$work/$f.pid"
     done
-    pkill -f "$root/bin/aiplex-api" 2>/dev/null || true
     ;;
   *) echo "usage: $0 start|stop [workdir]" >&2; exit 2 ;;
 esac
