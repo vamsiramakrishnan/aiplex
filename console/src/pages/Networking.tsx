@@ -10,6 +10,9 @@ import {
 } from '../api/networking'
 import { ErrorNotice } from '../components/Forbidden'
 import { useToast } from '../components/Toast'
+import {
+  Badge, Button, EmptyState, Loading, Page, PageHeader, Section, Table, Td, Th,
+} from '../components/ui'
 
 export default function Networking() {
   const qc = useQueryClient()
@@ -41,119 +44,115 @@ export default function Networking() {
   })
 
   return (
-    <div className="space-y-6">
-      <header className="space-y-1">
-        <h1 className="text-2xl font-bold tracking-tight">Networking &amp; Deployment Plans</h1>
-        <p className="text-sm text-muted">
-          Inspect PSC/PrivateLink network profiles, tenant deployment intents, and audited plan → approve → execute → observe workflows.
-        </p>
-      </header>
+    <Page>
+      <PageHeader
+        title="Networking and deployment plans"
+        description="Inspect network profiles and deployment intents, and move each plan through approve, execute and observe."
+      />
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <section className="rounded-md border border-line bg-canvas overflow-hidden">
-          <div className="border-b border-line px-4 py-3 flex items-center justify-between">
-            <h2 className="text-sm font-semibold">Network profiles</h2>
-            <span className="text-xs text-muted tabular-nums">{profilesQuery.data?.length ?? 0}</span>
-          </div>
+      <div className="grid grid-cols-1 gap-8 lg:grid-cols-2">
+        <Section title="Network profiles">
           {profilesQuery.isError ? (
-            <div className="p-4"><ErrorNotice error={profilesQuery.error} need="operator" what="network profiles" /></div>
+            <ErrorNotice error={profilesQuery.error} need="operator" what="network profiles" />
           ) : profilesQuery.isLoading ? (
-            <p role="status" className="p-4 text-sm text-muted">Loading network profiles…</p>
+            <Loading label="Loading network profiles" />
           ) : (profilesQuery.data?.length ?? 0) === 0 ? (
-            <p className="p-4 text-sm text-muted">No network profiles configured yet. Define profiles via <code className="font-mono text-xs">aiplex infra</code> or API.</p>
+            <EmptyState>No network profiles are configured.</EmptyState>
           ) : (
-            <ul className="divide-y divide-line">
-              {profilesQuery.data!.map((p) => (
-                <li key={p.id} className="px-4 py-3 flex items-center justify-between text-sm">
-                  <div>
-                    <p className="font-mono text-xs font-medium">{p.id}</p>
-                    <p className="text-xs text-muted">rev {p.revision}</p>
-                  </div>
-                  <span className="rounded-md bg-surface px-2 py-0.5 text-xs font-mono">
-                    {String((p.spec as { provider?: string }).provider || 'profile')}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-
-        <section className="rounded-md border border-line bg-canvas overflow-hidden">
-          <div className="border-b border-line px-4 py-3 flex items-center justify-between">
-            <h2 className="text-sm font-semibold">Deployment intents</h2>
-            <span className="text-xs text-muted tabular-nums">{intentsQuery.data?.length ?? 0}</span>
-          </div>
-          {intentsQuery.isError ? (
-            <div className="p-4"><ErrorNotice error={intentsQuery.error} need="operator" what="deployment intents" /></div>
-          ) : intentsQuery.isLoading ? (
-            <p role="status" className="p-4 text-sm text-muted">Loading deployment intents…</p>
-          ) : (intentsQuery.data?.length ?? 0) === 0 ? (
-            <p className="p-4 text-sm text-muted">No deployment intents defined for this tenant.</p>
-          ) : (
-            <ul className="divide-y divide-line">
-              {intentsQuery.data!.map((intent) => (
-                <li key={intent.id} className="px-4 py-3 flex items-center justify-between gap-3 text-sm">
-                  <div>
-                    <p className="font-mono text-xs font-medium">{intent.id}</p>
-                    <p className="text-xs text-muted">rev {intent.revision}</p>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={planMut.isPending}
-                    onClick={() => planMut.mutate(intent.id)}
-                    className="rounded-md border border-line px-2.5 py-1 text-xs font-medium hover:bg-surface"
-                  >
-                    Generate plan
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-      </div>
-
-      <section className="rounded-md border border-line bg-canvas overflow-hidden">
-        <div className="border-b border-line px-4 py-3 flex items-center justify-between">
-          <h2 className="text-sm font-semibold">Execution plans &amp; receipts</h2>
-          <span className="text-xs text-muted tabular-nums">{plansQuery.data?.length ?? 0}</span>
-        </div>
-        {plansQuery.isError ? (
-          <div className="p-4"><ErrorNotice error={plansQuery.error} need="operator" what="network plans" /></div>
-        ) : plansQuery.isLoading ? (
-          <p role="status" className="p-4 text-sm text-muted">Loading plans…</p>
-        ) : (plansQuery.data?.length ?? 0) === 0 ? (
-          <p className="p-4 text-sm text-muted">No deployment plans generated yet.</p>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead className="border-b border-line bg-surface text-xs font-medium text-muted">
+            <Table caption="Network profiles">
+              <thead>
                 <tr>
-                  <th className="px-4 py-2.5">Plan ID</th>
-                  <th className="px-4 py-2.5">Intent</th>
-                  <th className="px-4 py-2.5">State</th>
-                  <th className="px-4 py-2.5 text-right">Workflow</th>
+                  <Th>ID</Th>
+                  <Th align="right">Revision</Th>
+                  <Th>Provider</Th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-line">
-                {plansQuery.data!.map((plan) => (
-                  <tr key={plan.id}>
-                    <td className="px-4 py-3 font-mono text-xs">{plan.id}</td>
-                    <td className="px-4 py-3 font-mono text-xs text-muted">{plan.intent_id || '—'}</td>
-                    <td className="px-4 py-3">
-                      <span className="rounded-full bg-status-unknown-bg text-status-unknown-fg px-2 py-0.5 text-xs font-medium">{plan.state || 'planned'}</span>
-                    </td>
-                    <td className="px-4 py-3 text-right space-x-2">
-                      <button type="button" onClick={() => approveMut.mutate(plan.id)} className="text-xs text-brand-600 hover:underline">Approve</button>
-                      <button type="button" onClick={() => execMut.mutate(plan.id)} className="text-xs text-fg hover:underline">Execute</button>
-                      <button type="button" onClick={() => obsMut.mutate(plan.id)} className="text-xs text-muted hover:underline">Observe</button>
-                    </td>
+              <tbody>
+                {profilesQuery.data!.map((p) => {
+                  const provider = (p.spec as { provider?: string }).provider
+                  return (
+                    <tr key={p.id}>
+                      <Td mono>{p.id}</Td>
+                      <Td numeric>{p.revision}</Td>
+                      <Td>{provider ? <Badge>{String(provider)}</Badge> : 'unknown'}</Td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </Table>
+          )}
+        </Section>
+
+        <Section title="Deployment intents">
+          {intentsQuery.isError ? (
+            <ErrorNotice error={intentsQuery.error} need="operator" what="deployment intents" />
+          ) : intentsQuery.isLoading ? (
+            <Loading label="Loading deployment intents" />
+          ) : (intentsQuery.data?.length ?? 0) === 0 ? (
+            <EmptyState>No deployment intents are defined for this tenant.</EmptyState>
+          ) : (
+            <Table caption="Deployment intents">
+              <thead>
+                <tr>
+                  <Th>ID</Th>
+                  <Th align="right">Revision</Th>
+                  <Th><span className="sr-only">Actions</span></Th>
+                </tr>
+              </thead>
+              <tbody>
+                {intentsQuery.data!.map((intent) => (
+                  <tr key={intent.id}>
+                    <Td mono>{intent.id}</Td>
+                    <Td numeric>{intent.revision}</Td>
+                    <Td className="whitespace-nowrap">
+                      <div className="flex justify-end">
+                        <Button size="sm" variant="secondary" disabled={planMut.isPending} onClick={() => planMut.mutate(intent.id)}>Generate plan</Button>
+                      </div>
+                    </Td>
                   </tr>
                 ))}
               </tbody>
-            </table>
-          </div>
+            </Table>
+          )}
+        </Section>
+      </div>
+
+      <Section title="Execution plans">
+        {plansQuery.isError ? (
+          <ErrorNotice error={plansQuery.error} need="operator" what="network plans" />
+        ) : plansQuery.isLoading ? (
+          <Loading label="Loading plans" />
+        ) : (plansQuery.data?.length ?? 0) === 0 ? (
+          <EmptyState>No deployment plans have been generated yet. Generate one from a deployment intent above.</EmptyState>
+        ) : (
+          <Table caption="Execution plans">
+            <thead>
+              <tr>
+                <Th>Plan ID</Th>
+                <Th>Intent</Th>
+                <Th>State</Th>
+                <Th align="right">Actions</Th>
+              </tr>
+            </thead>
+            <tbody>
+              {plansQuery.data!.map((plan) => (
+                <tr key={plan.id}>
+                  <Td mono>{plan.id}</Td>
+                  <Td mono muted>{plan.intent_id || 'unknown'}</Td>
+                  <Td><Badge>{plan.state || 'unknown'}</Badge></Td>
+                  <Td>
+                    <div className="flex justify-end gap-4 whitespace-nowrap">
+                      <Button size="sm" variant="link" onClick={() => approveMut.mutate(plan.id)}>Approve</Button>
+                      <Button size="sm" variant="link" onClick={() => execMut.mutate(plan.id)}>Execute</Button>
+                      <Button size="sm" variant="link" onClick={() => obsMut.mutate(plan.id)}>Observe</Button>
+                    </div>
+                  </Td>
+                </tr>
+              ))}
+            </tbody>
+          </Table>
         )}
-      </section>
-    </div>
+      </Section>
+    </Page>
   )
 }
