@@ -325,7 +325,18 @@ func Start(ctx context.Context, opts Options) (*Stack, error) {
 }
 
 func (s *Stack) launch() error {
-	s.cmd = exec.Command(s.opts.APIBinary)
+	// Resolve the executable before switching the child into its generated
+	// configuration directory. Keep that absolute path for later restarts.
+	binary, err := exec.LookPath(s.opts.APIBinary)
+	if err != nil {
+		return fmt.Errorf("find API binary %q: %w", s.opts.APIBinary, err)
+	}
+	binary, err = filepath.Abs(binary)
+	if err != nil {
+		return fmt.Errorf("resolve API binary %q: %w", s.opts.APIBinary, err)
+	}
+	s.opts.APIBinary = binary
+	s.cmd = exec.Command(binary)
 	// The API exits when this process does, even if this process is killed
 	// with SIGKILL (see watchParent in cmd/aiplex-api).
 	s.cmd.Env = append(append([]string{}, s.env...), "AIPLEX_EXIT_WITH_PARENT="+strconv.Itoa(os.Getpid()))
@@ -373,6 +384,11 @@ func portFree(port int) error {
 // (for example a cloud project that switches the store to Firestore).
 func filterEnv(in []string) []string {
 	drop := map[string]bool{"GCP_PROJECT": true, "GCP_PROJECT_ID": true, "FIRESTORE_PROJECT_ID": true, "FIRESTORE_DATABASE": true, "HYDRA_ADMIN_URL": true, "AIPLEX_TENANT_ID": true, "AIPLEX_ROLE_BINDINGS_FILE": true, "AIPLEX_CONNECTIONS_FILE": true, "JWT_ISSUER": true, "JWT_AUDIENCE": true, "JWT_JWKS_URL": true, "FIRESTORE_EMULATOR_HOST": true, "KUBERNETES_SERVICE_HOST": true, "AIPLEX_IDENTITY_PROVIDERS_FILE": true, "AIPLEX_QUOTA_FILE": true, "AIPLEX_USER_FEDERATION": true, "AIPLEX_AGENT_FEDERATION": true, "AIPLEX_AGENT_FEDERATION_AUDIENCE": true, "AIPLEX_MODULE_MANIFEST": true, "TLS_CERT_FILE": true, "TLS_KEY_FILE": true, "CLIENT_CA_FILE": true, "CONSOLE_ORIGINS": true, "AIPLEX_MODULES": true, "AIPLEX_EXIT_WITH_PARENT": true}
+	// Development is unauthenticated on loopback. Never inherit a production
+	// SQL connection; explicit --persist settings are merged afterwards.
+	for _, name := range []string{"AIPLEX_STORAGE_BACKEND", "AIPLEX_DATABASE_URL", "AIPLEX_SQLITE_PATH"} {
+		drop[name] = true
+	}
 	out := make([]string, 0, len(in))
 	for _, kv := range in {
 		name, _, _ := strings.Cut(kv, "=")
