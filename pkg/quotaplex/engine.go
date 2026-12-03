@@ -343,10 +343,10 @@ func (e *Engine) Admit(ctx context.Context, demand Demand) (Decision, error) {
 		decision.PayerID = plan.PayerID
 		// Known control coordinates are loaded together by durable backends.
 		// Native transactions still recheck all of them before committing.
-		keys := make([]Key, 0, len(plan.Budgets)+len(plan.Rates)+len(plan.Concurrency)+2)
+		keys := make([]Key, 0, len(plan.Budgets)+len(plan.Rates)+len(plan.Concurrency)+len(demand.ParentAttemptIDs)+1)
 		keys = append(keys, Key{Kind: ledgerKind, ID: quotaHash(demand.AttemptID, "admit")})
-		if demand.ParentAttemptID != "" {
-			keys = append(keys, Key{Kind: attemptKind, ID: demand.ParentAttemptID})
+		for _, pid := range demand.ParentAttemptIDs {
+			keys = append(keys, Key{Kind: attemptKind, ID: pid})
 		}
 		for _, limit := range plan.Budgets {
 			keys = append(keys, Key{Kind: budgetKind, ID: limit.Key})
@@ -361,20 +361,22 @@ func (e *Engine) Admit(ctx context.Context, demand Demand) (Decision, error) {
 			return err
 		}
 		var parentHeldConcurrency map[string]bool
-		if demand.ParentAttemptID != "" {
-			var parentRec attemptRecord
-			if err := tx.Get(attemptKind, demand.ParentAttemptID, &parentRec); err != nil {
-				return fmt.Errorf("parent attempt %s: %w", demand.ParentAttemptID, err)
-			}
-			if parentRec.Demand.Context.TenantID != demand.Context.TenantID ||
-				parentRec.Demand.Principal.ID != demand.Principal.ID ||
-				parentRec.Demand.Context.ActorID != demand.Context.ActorID ||
-				(parentRec.Decision.State != "admitted" && parentRec.Decision.State != "dispatching") {
-				return fmt.Errorf("parent attempt %s is not active for caller: %w", demand.ParentAttemptID, ErrConflict)
-			}
-			parentHeldConcurrency = make(map[string]bool, len(parentRec.Plan.Concurrency))
-			for _, pl := range parentRec.Plan.Concurrency {
-				parentHeldConcurrency[pl.Key] = true
+		if len(demand.ParentAttemptIDs) > 0 {
+			parentHeldConcurrency = make(map[string]bool)
+			for _, pid := range demand.ParentAttemptIDs {
+				var parentRec attemptRecord
+				if err := tx.Get(attemptKind, pid, &parentRec); err != nil {
+					return fmt.Errorf("parent attempt %s: %w", pid, err)
+				}
+				if parentRec.Demand.Context.TenantID != demand.Context.TenantID ||
+					parentRec.Demand.Principal.ID != demand.Principal.ID ||
+					parentRec.Demand.Context.ActorID != demand.Context.ActorID ||
+					(parentRec.Decision.State != "admitted" && parentRec.Decision.State != "dispatching") {
+					return fmt.Errorf("parent attempt %s is not active for caller: %w", pid, ErrConflict)
+				}
+				for _, pl := range parentRec.Plan.Concurrency {
+					parentHeldConcurrency[pl.Key] = true
+				}
 			}
 		}
 		budgets := make(map[string]budgetRecord, len(plan.Budgets))
@@ -671,6 +673,10 @@ func demandFingerprint(demand Demand) (string, error) {
 	// RequestID is correlation and may change across transport retries. Group
 	// membership is a set; ordering cannot create another accounting identity.
 	demand.Context.RequestID = ""
+	if len(demand.ParentAttemptIDs) > 0 {
+		demand.ParentAttemptIDs = append([]string(nil), demand.ParentAttemptIDs...)
+		sort.Strings(demand.ParentAttemptIDs)
+	}
 	demand.Principal.Membership.Groups = append([]GroupRef(nil), demand.Principal.Membership.Groups...)
 	sort.Slice(demand.Principal.Membership.Groups, func(i, j int) bool {
 		a, b := demand.Principal.Membership.Groups[i], demand.Principal.Membership.Groups[j]
