@@ -114,12 +114,9 @@ function DeployWizard() {
   if (modulesError) return <LoadError what="modules" error={modulesError} />
   if (deployable.length === 0) return <EmptyState>No deployable modules are enabled.</EmptyState>
 
-  const stepHeader = (text: string, back?: { to: Step; label?: string }) => (
-    <div className="flex items-center justify-between gap-3">
-      <p className="text-sm text-muted">{text}</p>
-      {back && <Button variant="link" onClick={() => setStep(back.to)}>Back</Button>}
-    </div>
-  )
+  const stepHeader = (text: string) => <p className="text-sm text-muted">{text}</p>
+  const backButton = (to: Step) => <Button onClick={() => setStep(to)}>Back</Button>
+  const planeLabel = deployable.find((d) => d.name === plane)?.label ?? plane
 
   return (
     <div className="space-y-6">
@@ -129,20 +126,12 @@ function DeployWizard() {
         </Notice>
       )}
 
-      <ol aria-label="Steps" className="flex flex-wrap gap-x-4 gap-y-2">
-        {steps.map((s, i) => {
-          const current = step === s.key
-          const done = stepIndex > i
-          return (
-            <li key={s.key} aria-current={current ? 'step' : undefined} className="flex items-center gap-2">
-              <span className={'flex h-6 w-6 items-center justify-center rounded-full text-xs font-medium '
-                + (current ? 'bg-brand-600 text-brand-contrast' : done ? 'bg-surface text-fg' : 'border border-line text-muted')}>
-                {done ? '\u2713' : i + 1}
-              </span>
-              <span className={'text-sm ' + (current ? 'font-medium text-fg' : 'text-muted')}>{s.label}</span>
-            </li>
-          )
-        })}
+      <ol aria-label="Steps" className="flex flex-wrap gap-x-6 gap-y-1 text-sm">
+        {steps.map((s, i) => (
+          <li key={s.key} aria-current={step === s.key ? 'step' : undefined} className={step === s.key ? 'font-medium text-fg' : 'text-muted'}>
+            {i + 1}. {s.label}{stepIndex > i ? ' (done)' : ''}
+          </li>
+        ))}
       </ol>
 
       {step === 'plane' && (
@@ -150,7 +139,7 @@ function DeployWizard() {
           <p className="text-sm text-muted">What do you want to deploy?</p>
           <div role="radiogroup" aria-label="Module to deploy to" className="grid gap-3">
             {deployable.map(({ name: p, label }) => (
-              <Panel key={p} className={plane === p ? 'border-brand-600' : ''}>
+              <div key={p} className={'rounded-md border bg-canvas p-4 ' + (plane === p ? 'border-brand-600' : 'border-line')}>
                 <label className="flex cursor-pointer items-start gap-3">
                   <input
                     type="radio"
@@ -165,7 +154,7 @@ function DeployWizard() {
                     <span className="mt-1 block text-sm text-muted">{planeDescriptions[p]}</span>
                   </span>
                 </label>
-              </Panel>
+              </div>
             ))}
           </div>
           <Button variant="primary" disabledReason={plane ? undefined : 'Choose a module first.'} onClick={() => setStep('template')}>Choose template</Button>
@@ -174,15 +163,15 @@ function DeployWizard() {
 
       {step === 'template' && (
         <div className="space-y-4">
-          {stepHeader(`Choose a template from the ${plane} catalog`, { to: 'plane' })}
+          {stepHeader(`Choose a template from the ${planeLabel} catalog`)}
           {isLoading ? (
             <Loading label="Loading catalog" />
           ) : (catalog?.templates ?? []).length === 0 ? (
-            <EmptyState>No templates found for {plane}.</EmptyState>
+            <EmptyState>No templates found for {planeLabel}.</EmptyState>
           ) : (
             <div className="grid gap-3">
               {(catalog?.templates ?? []).map(t => (
-                <Panel key={t.id} className={selectedTemplate?.id === t.id ? 'border-brand-600' : ''}>
+                <div key={t.id} className={'rounded-md border bg-canvas p-4 ' + (selectedTemplate?.id === t.id ? 'border-brand-600' : 'border-line')}>
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0 space-y-1">
                       <div className="flex items-center gap-2">
@@ -194,16 +183,17 @@ function DeployWizard() {
                     </div>
                     <Button size="sm" aria-label={`Use template ${t.name}`} onClick={() => { setSelectedTemplate(t); setStep('config') }}>Use template</Button>
                   </div>
-                </Panel>
+                </div>
               ))}
             </div>
           )}
+          <div className="flex gap-2">{backButton('plane')}</div>
         </div>
       )}
 
       {step === 'config' && selectedTemplate && (
         <div className="space-y-4">
-          {stepHeader(`Configure ${selectedTemplate.name}`, { to: 'template' })}
+          {stepHeader(`Configure ${selectedTemplate.name}`)}
           <Field label="Display name">
             {(control) => (
               <input {...control} value={displayName} onChange={e => setDisplayName(e.target.value)} className={inputClass} placeholder={selectedTemplate.name} />
@@ -220,16 +210,19 @@ function DeployWizard() {
             </Panel>
           )}
 
-          <Button variant="primary" onClick={() => setStep('review')}>Review</Button>
+          <div className="flex gap-2">
+            {backButton('template')}
+            <Button variant="primary" onClick={() => setStep('review')}>Review</Button>
+          </div>
         </div>
       )}
 
       {step === 'review' && selectedTemplate && (
         <div className="space-y-4">
-          {stepHeader('Review your deployment', { to: 'config' })}
+          {stepHeader('Review your deployment')}
           <Panel>
             <DescriptionList items={[
-              { term: 'Module', detail: plane },
+              { term: 'Module', detail: planeLabel },
               { term: 'Template', detail: selectedTemplate.name },
               ...(displayName ? [{ term: 'Name', detail: displayName }] : []),
               ...(selectedTemplate.provider ? [{ term: 'Provider', detail: selectedTemplate.provider }] : []),
@@ -245,6 +238,8 @@ function DeployWizard() {
 
           {deploy.error && <Notice tone="denied" role="alert">{deploy.error.message}</Notice>}
 
+          <div className="flex gap-2">
+          {backButton('config')}
           <Button
             variant="primary"
             onClick={() => deploy.mutate({
@@ -257,6 +252,7 @@ function DeployWizard() {
           >
             {deploy.isPending ? 'Deploying…' : 'Deploy'}
           </Button>
+          </div>
         </div>
       )}
     </div>

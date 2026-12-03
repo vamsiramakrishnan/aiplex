@@ -197,7 +197,7 @@ describe('Run detail: cancel reason', () => {
   it('collects the cancel reason in an inline input and never calls window.prompt', async () => {
     const prompt = vi.spyOn(window, 'prompt').mockReturnValue('from-prompt')
     show(); await openRun()
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel run' }))
     fireEvent.change(screen.getByLabelText('Cancel reason'), { target: { value: 'user requested' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send cancel' }))
     await waitFor(() => expect(runCancel).toHaveBeenCalledWith('run-1', 'user requested'))
@@ -207,7 +207,7 @@ describe('Run detail: cancel reason', () => {
   it('dismisses the cancel form without cancelling the run', async () => {
     const prompt = vi.spyOn(window, 'prompt').mockReturnValue(null)
     show(); await openRun()
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel run' }))
     fireEvent.click(screen.getByRole('button', { name: 'Keep run' }))
     expect(screen.queryByLabelText('Cancel reason')).not.toBeInTheDocument()
     expect(runCancel).not.toHaveBeenCalled()

@@ -419,7 +419,7 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 			{Name: "modules", Healthy: modHealthy, Detail: modDetail},
 			{Name: "otel", Healthy: true, Detail: otelDetail},
 			{Name: "iap", Healthy: true, Detail: iapDetail},
-			{Name: "audit", Healthy: auditStore != nil, Detail: storageBackend},
+			{Name: "audit", Healthy: auditStore != nil, Detail: auditProbeDetail(auditStore, storageBackend)},
 		}
 	}
 
@@ -770,4 +770,13 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 
 	s.handler = r
 	return s, nil
+}
+
+// auditProbeDetail names where the audit log is kept. Only the SQL backends persist it; with any other backend,
+// Firestore included, it stays in memory and is lost on restart, so the probe must not name the storage backend.
+func auditProbeDetail(store audit.Store, storageBackend string) string {
+	if _, inMemory := store.(*audit.MemoryStore); inMemory {
+		return "memory"
+	}
+	return storageBackend
 }

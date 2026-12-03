@@ -66,7 +66,7 @@ describe('Agent identities section', () => {
     expect(within(row).getByText('github')).toBeInTheDocument()
     expect(within(row).getByText(binding.issuer)).toBeInTheDocument()
     expect(within(row).getByText(binding.subject)).toBeInTheDocument()
-    expect(within(row).getByText('Disabled')).toBeInTheDocument()
+    expect(within(row).getByText('disabled')).toBeInTheDocument()
     expect(await screen.findByText(/Live authentication is not enabled/)).toBeInTheDocument()
   })
 
@@ -180,9 +180,9 @@ describe('Agent identities section', () => {
     await within(panel).findByText('aud does not match')
     expect(api.verifyAgentIdentityToken).toHaveBeenCalledWith(SECRET, { client_id: 'tutor-agent', binding_id: 'gh-ci' })
     expect(within(panel).getByText('Token is not valid.')).toBeInTheDocument()
-    expect(within(panel).getByText('Fail')).toBeInTheDocument()
-    expect(within(panel).getByText('Pass')).toBeInTheDocument()
-    expect(within(panel).getByText('Skipped')).toBeInTheDocument()
+    expect(within(panel).getByText('fail')).toBeInTheDocument()
+    expect(within(panel).getByText('pass')).toBeInTheDocument()
+    expect(within(panel).getByText('skipped')).toBeInTheDocument()
     expect(within(panel).getByText('earlier failure')).toBeInTheDocument()
     // not retained in DOM (text or form values), storage, URL or console
     expect(box.value).toBe('')

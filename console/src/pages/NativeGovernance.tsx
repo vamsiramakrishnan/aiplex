@@ -36,6 +36,7 @@ export default function NativeGovernance() {
   const discoveryError = providers.error ?? bindings.error
   const applyReason = !plan ? undefined
     : attempted ? 'Apply was already attempted for this plan. Inspect the receipt instead.'
+    : receipt ? 'This plan already has a receipt. Inspect it instead of applying again.'
     : !provider?.apply_enabled ? 'Native apply is disabled by the operator for this provider.'
     : !currentPlan ? 'The binding changed. Review a new plan.'
     : expired ? 'The plan expired. Create and review a current plan.'
@@ -44,7 +45,6 @@ export default function NativeGovernance() {
   return <Section
     title="Native agent governance"
     description="Inspect cloud resources and review saved desired actions. Registration and successful API calls do not prove that cloud enforcement or runtime readiness is active."
-    className="space-y-6"
   >
     {discoveryError && <Notice tone="denied" role="alert">Native governance unavailable: {discoveryError.message}</Notice>}
     {(providers.isLoading || bindings.isLoading) && <Loading label="Loading configured providers and saved bindings" />}
@@ -113,7 +113,7 @@ export default function NativeGovernance() {
             </Field>
             <div className="flex flex-wrap gap-2">
               <Button variant="primary" disabled={busy} disabledReason={!busy ? applyReason : undefined} onClick={() => void action(async () => { setAttempted(true); try { setReceipt(await applyNativePlan(plan, approval)) } catch (failure) { try { setReceipt(await getNativeReceipt(plan.id)) } catch { /* outcome remains explicitly unknown */ }; throw failure } })}>Apply reviewed plan</Button>
-              <Button disabled={busy} onClick={() => void action(async () => { setReceipt(await getNativeReceipt(plan.id)); setAttempted(true) })}>Inspect receipt</Button>
+              <Button disabled={busy} onClick={() => void action(async () => { setReceipt(await getNativeReceipt(plan.id)) })}>Inspect receipt</Button>
             </div>
             {!provider?.apply_enabled && <p className="text-sm text-muted">Native apply is disabled by the operator for this provider.</p>}
             {attempted && !receipt && <p role="status" className="text-sm">Outcome not confirmed. Inspect the saved receipt before taking another action; this panel will not retry apply.</p>}

@@ -1,4 +1,4 @@
-import { Fragment, useState } from 'react'
+import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { listAgents, listInstances, registerAgent, deleteAgent, type Agent } from '../api/client'
 import { countOf } from '../api/counts'
@@ -33,6 +33,7 @@ export default function Agents() {
     agent.client_id?.toLowerCase().includes(search.toLowerCase()) ||
     agent.display_name?.toLowerCase().includes(search.toLowerCase())
   ) || []
+  const selectedAgent = expanded ? agents.data?.find(agent => agent.client_id === expanded) : undefined
 
   return (
     <Page>
@@ -63,7 +64,6 @@ export default function Agents() {
       {issued && (
         <Panel as="section">
           <Section
-            level={3}
             title={`Credential issued for ${issued.clientId}`}
             description="Store this client secret in your approved secret manager now. It is returned once and cannot be retrieved from the client list."
           >
@@ -78,13 +78,13 @@ export default function Agents() {
         </Panel>
       )}
 
-      <div className="space-y-3">
+      <Section title="Registered agents">
         <Field label="Search agents">
           {(c) => <input {...c} type="search" placeholder="Name or client ID" value={search} onChange={(e) => setSearch(e.target.value)} className={inputClass} />}
         </Field>
 
         {agents.isLoading && <Loading label="Loading registered OAuth clients" />}
-        {agents.error && <LoadError what="agents" error={agents.error} />}
+        {agents.error && <LoadError what="agents" error={agents.error} onRetry={() => void agents.refetch()} />}
         {remove.error && <Notice tone="denied" role="alert">Could not delete agent: {remove.error.message}</Notice>}
         {!agents.isLoading && !agents.error && filteredAgents.length === 0 && (
           <EmptyState>
@@ -107,9 +107,8 @@ export default function Agents() {
             </thead>
             <tbody>
               {filteredAgents.map((agent) => (
-                <Fragment key={agent.client_id}>
-                  <tr
-                    className="cursor-pointer hover:bg-surface"
+                  <tr key={agent.client_id}
+                    className={'cursor-pointer hover:bg-surface' + (expanded === agent.client_id ? ' bg-surface' : '')}
                     onClick={() => setExpanded(expanded === agent.client_id ? null : agent.client_id)}
                   >
                     <Td className="font-medium">
@@ -121,7 +120,7 @@ export default function Agents() {
                       >{agent.display_name}</Button>
                     </Td>
                     <Td mono muted>{agent.client_id}</Td>
-                    <Td muted>{agent.auth_method}</Td>
+                    <Td muted>{AUTH_METHODS.find(m => m.value === agent.auth_method)?.label ?? agent.auth_method}</Td>
                     <Td muted>{countOf(agent.allowed_scopes, 'scope')}</Td>
                     <Td><StatusBadge status={agent.status} /></Td>
                     <Td>
@@ -140,30 +139,35 @@ export default function Agents() {
                       </Button>
                     </Td>
                   </tr>
-                  {expanded === agent.client_id && (
-                    <tr id={`agent-detail-${agent.client_id}`}>
-                      <Td colSpan={6} className="space-y-3 bg-surface">
-                        {agent.description && <p className="text-sm text-muted">{agent.description}</p>}
-                        <Section level={3} title="Allowed scopes">
-                          {agent.allowed_scopes?.length ? (
-                            <div className="flex flex-wrap gap-1">
-                              {agent.allowed_scopes.map(scope => <Badge key={scope}>{scope}</Badge>)}
-                            </div>
-                          ) : (
-                            <p className="text-sm text-muted">{countOf(agent.allowed_scopes, 'scope')}</p>
-                          )}
-                        </Section>
-                        <p className="text-xs text-muted">Registered {new Date(agent.registered_at).toLocaleDateString()}</p>
-                        <AgentIdentities agentId={agent.client_id} />
-                      </Td>
-                    </tr>
-                  )}
-                </Fragment>
               ))}
             </tbody>
           </Table>
         )}
-      </div>
+      </Section>
+
+      {selectedAgent && (
+        <div id={`agent-detail-${selectedAgent.client_id}`}>
+          <Section
+            title={`Agent ${selectedAgent.display_name || selectedAgent.client_id}`}
+            description={selectedAgent.description || undefined}
+            actions={<Button onClick={() => setExpanded(null)}>Close agent</Button>}
+          >
+            <Panel className="space-y-6">
+              <Section level={3} title="Allowed scopes">
+                {selectedAgent.allowed_scopes?.length ? (
+                  <div className="flex flex-wrap gap-1">
+                    {selectedAgent.allowed_scopes.map(scope => <Badge key={scope}>{scope}</Badge>)}
+                  </div>
+                ) : (
+                  <p className="text-sm text-muted">{countOf(selectedAgent.allowed_scopes, 'scope')}</p>
+                )}
+              </Section>
+              <p className="text-xs text-muted">Registered {new Date(selectedAgent.registered_at).toLocaleDateString()}</p>
+              <AgentIdentities agentId={selectedAgent.client_id} />
+            </Panel>
+          </Section>
+        </div>
+      )}
     </Page>
   )
 }
@@ -193,7 +197,7 @@ function RegisterAgentForm({ onSuccess }: { onSuccess: (agent: Agent) => void })
 
   return (
     <Panel as="section" className="space-y-5">
-      <Section level={3} title="Agent registration">
+      <Section title="Agent registration">
         <ol aria-label="Registration steps" className="flex flex-wrap gap-x-6 gap-y-1 text-sm">
           {['Identity', 'Auth method', 'Permissions', 'Review'].map((label, i) => (
             <li key={label} aria-current={step === i + 1 ? 'step' : undefined} className={step === i + 1 ? 'font-medium text-fg' : 'text-muted'}>
@@ -222,7 +226,7 @@ function RegisterAgentForm({ onSuccess }: { onSuccess: (agent: Agent) => void })
           <Field label="Description (optional)">
             {(c) => <textarea {...c} value={description} onChange={e => setDescription(e.target.value)} className={textareaClass + ' font-sans text-sm'} rows={2} placeholder="What does this agent do?" />}
           </Field>
-          <Button variant="primary" disabled={!clientId || !displayName} onClick={() => setStep(2)}>Next</Button>
+          <Button variant="primary" disabledReason={!clientId || !displayName ? 'Enter a client ID and display name first.' : undefined} onClick={() => setStep(2)}>Next</Button>
         </div>
       )}
 
@@ -247,7 +251,7 @@ function RegisterAgentForm({ onSuccess }: { onSuccess: (agent: Agent) => void })
           )}
           <div className="flex gap-2">
             <Button onClick={() => setStep(1)}>Back</Button>
-            <Button variant="primary" disabled={authMethod === 'authorization_code' && redirectURIs.length === 0} onClick={() => setStep(3)}>Next</Button>
+            <Button variant="primary" disabledReason={authMethod === 'authorization_code' && redirectURIs.length === 0 ? 'Add at least one callback URI.' : undefined} onClick={() => setStep(3)}>Next</Button>
           </div>
         </div>
       )}
@@ -272,7 +276,7 @@ function RegisterAgentForm({ onSuccess }: { onSuccess: (agent: Agent) => void })
           <DescriptionList items={[
             { term: 'Client ID', detail: <Code>{clientId}</Code> },
             { term: 'Name', detail: displayName },
-            { term: 'Auth method', detail: authMethod },
+            { term: 'Auth method', detail: AUTH_METHODS.find(m => m.value === authMethod)?.label ?? authMethod },
             {
               term: `Scopes (${scopes.length})`,
               detail: scopes.length > 0

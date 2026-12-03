@@ -18,7 +18,7 @@ function PlanView({ plan, onClose }: { plan: UserPlan; onClose: () => void }) {
       <Section
         level={3}
         title={`Setup plan: ${plan.provider.id} (${plan.vendor})`}
-        actions={<Button variant="ghost" size="sm" onClick={onClose}>Close plan</Button>}
+        actions={<Button size="sm" onClick={onClose}>Close plan</Button>}
       >
         <DescriptionList items={[
           { term: 'Issuer', detail: <Code>{plan.issuer}</Code> },
@@ -67,7 +67,7 @@ export default function UserIdentity() {
       <PageHeader
         title="User identity"
         description="Trust your organisation's identity provider so people sign in to AIPlex-governed models and tools with their own accounts."
-        actions={<Button variant={form ? 'secondary' : 'primary'} disabled={!catalog} onClick={() => setForm(form ? null : { mode: 'add' })}>{form ? 'Cancel' : 'Add provider'}</Button>}
+        actions={<Button variant={form ? 'secondary' : 'primary'} disabledReason={catalog ? undefined : presets.error ? 'The provider catalog could not be loaded.' : 'The provider catalog has not loaded.'} onClick={() => setForm(form ? null : { mode: 'add' })}>{form ? 'Cancel' : 'Add provider'}</Button>}
       />
 
       {catalog && !catalog.live_authentication && (
@@ -100,7 +100,10 @@ export default function UserIdentity() {
       {planMutation.error && <Notice tone="denied" role="alert">{describeProviderError(planMutation.error, 'Could not build the setup plan')}</Notice>}
 
       {providers.data && !providers.error && (
-        <Section title="Providers">
+        <Section
+          title="Providers"
+          actions={<Button onClick={() => setTesting(testing === null ? '' : null)}>{testing === null ? 'Test a token' : 'Close token test'}</Button>}
+        >
           {providers.data.length === 0 ? (
             <EmptyState>No user identity providers yet. Add one to let people from Google Workspace, Microsoft Entra ID, Okta or any OIDC issuer sign in.</EmptyState>
           ) : (
@@ -118,7 +121,7 @@ export default function UserIdentity() {
                     <Td mono className="break-all">{p.issuer}</Td>
                     <Td mono className="break-all">{p.audience}</Td>
                     <Td mono>{p.subject_claim}</Td>
-                    <Td><StatusBadge status={p.disabled ? 'Disabled' : 'Enabled'} tone={p.disabled ? 'unknown' : 'ok'} /></Td>
+                    <Td><StatusBadge status={p.disabled ? 'disabled' : 'enabled'} tone={p.disabled ? 'unknown' : 'ok'} /></Td>
                     <Td>
                       <div className="flex flex-wrap items-center gap-2">
                         <Button size="sm" aria-label={`Edit provider ${p.id}`} onClick={() => setForm({ mode: 'edit', provider: p })}>Edit</Button>
@@ -131,7 +134,7 @@ export default function UserIdentity() {
                         <div role="alertdialog" aria-label={`Confirm removal of ${p.id}`} className="mt-2 flex flex-wrap items-center gap-2 text-xs">
                           Users from this provider can no longer sign in.
                           <Button variant="danger" size="sm" onClick={() => { setConfirming(null); remove.mutate(p) }}>Confirm remove</Button>
-                          <Button variant="ghost" size="sm" onClick={() => setConfirming(null)}>Cancel</Button>
+                          <Button size="sm" onClick={() => setConfirming(null)}>Cancel</Button>
                         </div>
                       )}
                     </Td>
@@ -145,11 +148,7 @@ export default function UserIdentity() {
 
       {refreshing && <RefreshGroups provider={refreshing} onClose={() => setRefreshing(null)} />}
       {plan && <PlanView plan={plan} onClose={() => setPlan(null)} />}
-      {providers.data && !providers.error && (
-        testing === null
-          ? <div><Button variant="link" onClick={() => setTesting('')}>Test a token</Button></div>
-          : <div className="space-y-2"><UserTokenTest providers={providers.data} initialProvider={testing} /><Button variant="ghost" size="sm" onClick={() => setTesting(null)}>Close token test</Button></div>
-      )}
+      {providers.data && !providers.error && testing !== null && <UserTokenTest providers={providers.data} initialProvider={testing} />}
     </Page>
   )
 }

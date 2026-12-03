@@ -62,10 +62,10 @@ export default function AgentIdentities({ agentId }: { agentId: string }) {
       description="Let this agent authenticate from another cloud with its native workload identity instead of a stored secret."
       actions={
         <>
-          <Button variant="ghost" onClick={() => setTesting(testing === null ? '' : null)}>
+          <Button onClick={() => setTesting(testing === null ? '' : null)}>
             {testing === null ? 'Test a token' : 'Close token test'}
           </Button>
-          <Button disabled={!catalog} onClick={() => setAdding(!adding)}>
+          <Button disabledReason={catalog ? undefined : presets.error ? 'The identity presets could not be loaded.' : 'The identity presets have not loaded.'} onClick={() => setAdding(!adding)}>
             {adding ? 'Cancel' : 'Add identity'}
           </Button>
         </>
@@ -113,7 +113,7 @@ export default function AgentIdentities({ agentId }: { agentId: string }) {
                   <Td>{preset?.cloud ?? 'unknown'}</Td>
                   <Td mono className="break-all">{b.issuer}</Td>
                   <Td mono className="break-all">{b.subject}</Td>
-                  <Td><StatusBadge status={b.disabled ? 'Disabled' : 'Enabled'} tone={b.disabled ? 'unknown' : 'ok'} /></Td>
+                  <Td><StatusBadge status={b.disabled ? 'disabled' : 'enabled'} tone={b.disabled ? 'unknown' : 'ok'} /></Td>
                   <Td>
                     <div className="flex flex-wrap items-center gap-2">
                       <Button size="sm" aria-label={`Show setup plan for ${b.id}`} onClick={() => planMutation.mutate(b.id)}>Plan</Button>
@@ -279,7 +279,7 @@ function PlanView({ plan, onClose }: { plan: IdentityPlan; onClose: () => void }
       <Section
         level={3}
         title={`Setup plan: ${plan.binding.id} (${plan.cloud})`}
-        actions={<Button variant="ghost" size="sm" onClick={onClose}>Close plan</Button>}
+        actions={<Button size="sm" onClick={onClose}>Close plan</Button>}
       >
         <DescriptionList items={[
           { term: 'Issuer', detail: <Code>{plan.issuer}</Code> },
@@ -296,7 +296,6 @@ function PlanView({ plan, onClose }: { plan: IdentityPlan; onClose: () => void }
   )
 }
 
-const CHECK_LABEL = { pass: 'Pass', fail: 'Fail', skipped: 'Skipped' } as const
 const CHECK_TONE: Record<string, Tone> = { pass: 'ok', fail: 'denied', skipped: 'unknown' }
 
 function TokenTest({ agentId, bindings, initialBinding }: { agentId: string; bindings: IdentityBinding[]; initialBinding: string }) {
@@ -370,7 +369,7 @@ function TokenTest({ agentId, bindings, initialBinding }: { agentId: string; bin
             <ul className="space-y-1 text-sm">
               {result.checks.map((c, i) => (
                 <li key={`${i}-${c.name}`} className="flex flex-wrap items-center gap-2">
-                  <StatusBadge status={CHECK_LABEL[c.status] ?? c.status} tone={CHECK_TONE[c.status] ?? 'unknown'} />
+                  <StatusBadge status={c.status} tone={CHECK_TONE[c.status] ?? 'unknown'} />
                   <Code>{c.name}</Code>
                   <span className="text-muted">{c.reason}</span>
                 </li>

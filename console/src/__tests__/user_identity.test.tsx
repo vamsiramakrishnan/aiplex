@@ -70,7 +70,7 @@ describe('user providers list', () => {
     const row = (await screen.findByText('Corp Okta (corp-okta)')).closest('tr')!
     expect(within(row).getByText('Okta')).toBeInTheDocument()
     expect(within(row).getByText(provider.issuer)).toBeInTheDocument()
-    expect(within(row).getByText('Enabled')).toBeInTheDocument()
+    expect(within(row).getByText('enabled')).toBeInTheDocument()
     expect(await screen.findByText(/Live authentication is not enabled/)).toBeInTheDocument()
   })
 
@@ -220,8 +220,8 @@ describe('test a token', () => {
     const result = await screen.findByLabelText('Token test result')
     expect(within(result).getByText('Token is not valid.')).toBeInTheDocument()
     expect(within(result).getByText('audience does not match')).toBeInTheDocument()
-    expect(within(result).getByText('Fail')).toBeInTheDocument()
-    expect(within(result).getByText('Skipped')).toBeInTheDocument()
+    expect(within(result).getByText('fail')).toBeInTheDocument()
+    expect(within(result).getByText('skipped')).toBeInTheDocument()
 
     expect(document.body.innerHTML).not.toContain('USERSIGNATURE')
     expect(JSON.stringify({ ...localStorage })).not.toContain('USERSIGNATURE')

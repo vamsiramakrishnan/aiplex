@@ -3,7 +3,6 @@ import { Button, Code, DescriptionList, Field, Notice, Panel, Section, StatusBad
 import type { Tone } from './ui'
 import { verifyUserToken, type UserProvider, type UserVerifyResult } from '../api/userIdentity'
 
-const CHECK_LABEL = { pass: 'Pass', fail: 'Fail', skipped: 'Skipped' } as const
 const CHECK_TONE: Record<string, Tone> = { pass: 'ok', fail: 'denied', skipped: 'unknown' }
 
 function describe(error: unknown): string {
@@ -91,7 +90,7 @@ export function VerifyResult({ result }: { result: UserVerifyResult }) {
       <ul className="space-y-1 text-sm">
         {result.checks.map((c, i) => (
           <li key={`${i}-${c.name}`} className="flex flex-wrap items-center gap-2">
-            <StatusBadge status={CHECK_LABEL[c.status] ?? c.status} tone={CHECK_TONE[c.status] ?? 'unknown'} />
+            <StatusBadge status={c.status} tone={CHECK_TONE[c.status] ?? 'unknown'} />
             <Code>{c.name}</Code>
             <span className="text-muted">{c.reason}</span>
           </li>

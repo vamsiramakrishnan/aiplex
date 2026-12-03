@@ -73,8 +73,8 @@ function Row({ binding: b, stale, editing, onEdit, onChanged, onReload }: { bind
       <Td numeric>{known ? b.revision : <span className="text-muted">unknown</span>}</Td>
       <Td className="whitespace-nowrap">
         <div className="flex gap-2">
-          <Button size="sm" disabled={editing} disabledReason={blocked} aria-label={`Edit ${b.group} ${b.role}`} onClick={onEdit}>Edit</Button>
-          <Button size="sm" variant="danger" disabled={confirming} disabledReason={blocked} aria-label={`Delete ${b.group} ${b.role}`} onClick={() => { remove.reset(); setConfirming(true) }}>Delete</Button>
+          <Button size="sm" disabledReason={blocked ?? (editing ? 'This binding is open in the edit form.' : undefined)} aria-label={`Edit ${b.group} ${b.role}`} onClick={onEdit}>Edit</Button>
+          <Button size="sm" variant="danger" disabledReason={blocked ?? (confirming ? 'Confirm or cancel the deletion below.' : undefined)} aria-label={`Delete ${b.group} ${b.role}`} onClick={() => { remove.reset(); setConfirming(true) }}>Delete</Button>
         </div>
       </Td>
     </tr>
