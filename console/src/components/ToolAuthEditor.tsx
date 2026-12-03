@@ -145,7 +145,7 @@ export default function ToolAuthEditor({ record, catalog, onSaved, onReload, onC
             pattern={catalog.secret_references.pattern} namespace={catalog.secret_references.namespace} />
         ))}
 
-        <fieldset className="space-y-4 border-t border-line pt-4" disabled={!managed || conflict}>
+        <fieldset className="space-y-4" disabled={!managed || conflict}>
           <legend className="text-sm font-semibold text-fg">Tool policy</legend>
           {!managed && <p className="text-xs text-muted">A tool policy needs managed execution, which this connection does not have.</p>}
           <Field label="Allowed tools" hint="One per line. Exact tool names or prefixes ending in *, such as files.*. Leave empty to allow every tool the caller is granted.">

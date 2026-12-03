@@ -44,7 +44,7 @@ export default function MCPlex() {
 
         {tab === 'instances' && !instances.isLoading && !instances.error && (
           <Section title="Instances" description="MCP servers deployed from the catalog.">
-            {instances.data?.length === 0 ? (
+            {!instances.data?.length ? (
               <EmptyState action={<Button onClick={() => setTab('catalog')}>Browse the catalog</Button>}>
                 No MCP server instances yet. Instances are MCP servers deployed from the catalog to a cluster.
               </EmptyState>

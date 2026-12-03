@@ -19,6 +19,13 @@ export function Tabs<T extends string>({ label, items, value, onChange, children
 }) {
   const base = useId()
   const refs = useRef<Record<string, HTMLButtonElement | null>>({})
+  // Picking a tab keeps it in view when the strip scrolls sideways on a narrow screen.
+  const choose = (id: T, focus: boolean) => {
+    onChange(id)
+    const el = refs.current[id]
+    if (focus) el?.focus()
+    el?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+  }
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (items.length === 0) return
     const current = Math.max(0, items.findIndex((i) => i.id === value))
@@ -31,13 +38,11 @@ export function Tabs<T extends string>({ label, items, value, onChange, children
       default: return
     }
     e.preventDefault()
-    const target = items[next]
-    onChange(target.id)
-    refs.current[target.id]?.focus()
+    choose(items[next].id, true)
   }
   return (
     <div className={className}>
-      <div role="tablist" aria-label={label} onKeyDown={onKeyDown} className="flex gap-6 overflow-x-auto border-b border-line">
+      <div role="tablist" aria-label={label} onKeyDown={onKeyDown} className="flex gap-4 overflow-x-auto border-b border-line sm:gap-6">
         {items.map((item) => {
           const selected = item.id === value
           return (
@@ -51,7 +56,7 @@ export function Tabs<T extends string>({ label, items, value, onChange, children
               aria-controls={`${base}-panel`}
               tabIndex={selected ? 0 : -1}
               aria-label={tabLabel(item.label, item.count)}
-              onClick={() => onChange(item.id)}
+              onClick={() => choose(item.id, false)}
               className={tabClass(selected)}
             >
               {item.label}
@@ -68,7 +73,7 @@ export function Tabs<T extends string>({ label, items, value, onChange, children
 export function TabNav({ label, items }: { label: string; items: readonly { to: string; label: string; end?: boolean }[] }) {
   return (
     <nav aria-label={label}>
-      <ul className="flex gap-6 overflow-x-auto border-b border-line">
+      <ul className="flex gap-4 overflow-x-auto border-b border-line sm:gap-6">
         {items.map((item) => (
           <li key={item.to}>
             <NavLink to={item.to} end={item.end} className={({ isActive }) => tabClass(isActive)}>{item.label}</NavLink>
