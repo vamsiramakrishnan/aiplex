@@ -46,7 +46,7 @@ export default function Login() {
           </div>
 
           <form onSubmit={handleSubmit} className="space-y-4">
-            <Field label="Bearer token">
+            <Field label="Bearer token" error={error || sessionError || undefined}>
               {(c) => (
                 <textarea
                   {...c}
@@ -56,23 +56,22 @@ export default function Login() {
                     setToken(e.target.value)
                     setError('')
                   }}
-                  placeholder="Paste your JWT token here…"
+                  placeholder="Paste a bearer token (JWT)"
                   className={textareaClass}
                 />
               )}
             </Field>
-            {(error || sessionError) && <Notice tone="denied" role="alert">{error || sessionError}</Notice>}
             <Button type="submit" variant="primary" disabled={verifying} className="w-full">
               {verifying ? 'Verifying identity…' : 'Sign in'}
             </Button>
           </form>
 
-          <div className="space-y-1 rounded-md border border-line bg-surface p-3 text-xs text-muted">
-            <p className="font-medium text-fg">Sign in without a token</p>
+          <Notice tone="unknown" role="note">
+            <p className="font-medium">Other ways to sign in</p>
             <p>
-              Behind Google Cloud IAP or an authenticated reverse proxy, AIPlex signs you in automatically without pasting a token. For local development, open the Console URL printed by <Code>aiplex dev</Code>, or obtain a token via <Code>aiplex dev env</Code>.
+              Behind Google Cloud IAP or an authenticated reverse proxy, AIPlex signs you in automatically. For local development, open the Console URL printed by <Code>aiplex dev</Code>, or run <Code>aiplex dev env</Code> to get a token.
             </p>
-          </div>
+          </Notice>
         </Panel>
       </div>
     </main>

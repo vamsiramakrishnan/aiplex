@@ -1,6 +1,9 @@
 import { useState } from 'react'
+import type { ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { Link } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { useFocusTrap } from '../hooks/useFocusTrap'
 import LedgerCosts from '../components/LedgerCosts'
 import { getCatalog, listInstances, putLLMRoute, deleteLLMRoute, authenticatedRequest, type LLMBackend } from '../api/client'
 import { Badge, Button, EmptyState, Field, LinkButton, Loading, LoadError, Notice, Page, PageHeader, Panel, Section, StatusBadge, Table, Tabs, Td, Th, checkboxClass, inputClass, selectClass } from '../components/ui'
@@ -9,7 +12,7 @@ import OpenBatches from '../components/OpenBatches'
 import { UNKNOWN } from '../api/usage'
 import { PROVIDER_IDS, PROVIDER_LABELS, type ProviderId } from '../api/modelSurfaces'
 
-/** Proper names for provider ids the catalogue uses that are not surface providers. */
+/** Proper names for provider ids the catalog uses that are not surface providers. */
 const EXTRA_PROVIDER_LABELS: Record<string, string> = { google: 'Google' }
 const providerLabel = (id: string) => PROVIDER_LABELS[id as ProviderId] ?? EXTRA_PROVIDER_LABELS[id] ?? id
 
@@ -31,6 +34,17 @@ interface RouteConfig {
   budget?: { max_daily_cost_usd?: number; max_monthly_cost_usd?: number; max_daily_tokens?: number; alert_threshold_pct?: number }
 }
 
+
+/** A modal dialog: portalled to the body so nothing stays clickable above the scrim, with focus kept inside until Escape or Cancel. */
+function Modal({ label, onClose, scroll, children }: { label: string; onClose: () => void; scroll?: boolean; children: ReactNode }) {
+  const ref = useFocusTrap<HTMLDivElement>(true, onClose)
+  return createPortal(
+    <div ref={ref} tabIndex={-1} role="dialog" aria-modal="true" aria-label={label} className={'fixed inset-0 z-50 flex justify-center scrim ' + (scroll ? 'items-start overflow-y-auto' : 'items-center')}>
+      {children}
+    </div>,
+    document.body,
+  )
+}
 
 const getRoutes = () => authenticatedRequest<RouteConfig[]>('/api/v1/llm/routes')
 
@@ -213,7 +227,7 @@ export default function LLMPlex() {
 
         {tab === 'providers' && !activeLoading && !activeError && (
           <div className="space-y-8">
-            <Section title="Model catalogue" description="Templates you can deploy as LLM instances, with list prices per million tokens.">
+            <Section title="Model catalog" description="Templates you can deploy as LLM instances, with list prices per million tokens.">
               {templates.length > 0 ? (
                 <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                   {templates.map((t) => (
@@ -237,7 +251,7 @@ export default function LLMPlex() {
                   ))}
                 </div>
               ) : (
-                <EmptyState>The catalogue has no model templates.</EmptyState>
+                <EmptyState>The catalog has no model templates.</EmptyState>
               )}
             </Section>
 
@@ -263,7 +277,7 @@ export default function LLMPlex() {
                 </Table>
               ) : (
                 <EmptyState action={<LinkButton to="/deploy">Deploy an instance</LinkButton>}>
-                  No LLM instances are deployed. Deploying one needs a template from the catalogue and the admin or deployer role.
+                  No LLM instances are deployed. Deploying one needs a template from the catalog and the admin or deployer role.
                 </EmptyState>
               )}
             </Section>
@@ -325,22 +339,22 @@ export default function LLMPlex() {
             )}
 
             {deleteConfirm && (
-              <div role="dialog" aria-modal="true" aria-label="Delete route" className="fixed inset-0 z-50 flex items-center justify-center scrim">
+              <Modal label="Delete route" onClose={() => setDeleteConfirm(null)}>
                 <Panel className="mx-4 w-full max-w-md space-y-4">
                   <Section level={3} title="Delete route" description={<>Delete the route for <strong>{deleteConfirm}</strong>? This cannot be undone.</>} />
                   {deleteError && <Notice tone="denied" role="alert">{deleteError}</Notice>}
-                  <div className="flex justify-end gap-2">
-                    <Button onClick={() => setDeleteConfirm(null)}>Cancel</Button>
+                  <div className="flex gap-2">
                     <Button variant="danger" onClick={() => deleteRouteMutation.mutate(deleteConfirm)} disabled={deleteRouteMutation.isPending}>
                       {deleteRouteMutation.isPending ? 'Deleting…' : 'Delete route'}
                     </Button>
+                    <Button onClick={() => setDeleteConfirm(null)}>Cancel</Button>
                   </div>
                 </Panel>
-              </div>
+              </Modal>
             )}
 
             {showRouteForm && (
-              <div role="dialog" aria-modal="true" aria-label={editingRoute ? `Edit route ${editingRoute.model_id}` : 'Add route'} className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto scrim">
+              <Modal label={editingRoute ? `Edit route ${editingRoute.model_id}` : 'Add route'} scroll onClose={() => { setShowRouteForm(false); setEditingRoute(null) }}>
                 <Panel className="mx-4 my-8 w-full max-w-2xl space-y-5">
                   <Section level={3} title={editingRoute ? `Edit route ${editingRoute.model_id}` : 'Add route'} />
 
@@ -364,33 +378,43 @@ export default function LLMPlex() {
                     actions={<Button size="sm" onClick={addBackend}>Add backend</Button>}
                   >
                     {formData.backends.map((backend, idx) => (
-                      <div key={idx} className="flex flex-wrap items-center gap-2 rounded-md border border-line p-3">
-                        <div className="w-48">
-                          <select
-                            aria-label="Provider"
-                            value={backend.provider}
-                            onChange={(e) => updateBackend(idx, 'provider', e.target.value)}
-                            className={selectClass}
-                          >
-                            {!(PROVIDER_IDS as readonly string[]).includes(backend.provider) && <option value={backend.provider}>{backend.provider}</option>}
-                            {PROVIDER_IDS.map(p => <option key={p} value={p}>{providerLabel(p)}</option>)}
-                          </select>
-                        </div>
-                        <input
-                          type="text"
-                          value={backend.model_id}
-                          onChange={(e) => updateBackend(idx, 'model_id', e.target.value)}
-                          aria-label="Model ID" placeholder="Model ID"
-                          className={inputClass + ' min-w-40 flex-1'}
-                        />
-                        <input
-                          type="number"
-                          value={backend.weight}
-                          onChange={(e) => updateBackend(idx, 'weight', parseInt(e.target.value) || 0)}
-                          aria-label="Weight" placeholder="Weight"
-                          className={inputClass + ' w-24'}
-                        />
-                        <label className="flex items-center gap-1.5 text-sm text-fg">
+                      <div key={idx} className="flex flex-wrap items-end gap-2 rounded-md border border-line p-3">
+                        <Field label="Provider" className="w-48">
+                          {(c) => (
+                            <select
+                              {...c}
+                              value={backend.provider}
+                              onChange={(e) => updateBackend(idx, 'provider', e.target.value)}
+                              className={selectClass}
+                            >
+                              {!(PROVIDER_IDS as readonly string[]).includes(backend.provider) && <option value={backend.provider}>{backend.provider}</option>}
+                              {PROVIDER_IDS.map(p => <option key={p} value={p}>{providerLabel(p)}</option>)}
+                            </select>
+                          )}
+                        </Field>
+                        <Field label="Backend model ID" className="min-w-40 flex-1">
+                          {(c) => (
+                            <input
+                              {...c}
+                              type="text"
+                              value={backend.model_id}
+                              onChange={(e) => updateBackend(idx, 'model_id', e.target.value)}
+                              className={inputClass}
+                            />
+                          )}
+                        </Field>
+                        <Field label="Weight (%)" className="w-24">
+                          {(c) => (
+                            <input
+                              {...c}
+                              type="number"
+                              value={backend.weight}
+                              onChange={(e) => updateBackend(idx, 'weight', parseInt(e.target.value) || 0)}
+                              className={inputClass}
+                            />
+                          )}
+                        </Field>
+                        <label className="flex h-9 items-center gap-1.5 text-sm text-fg">
                           <input
                             type="checkbox"
                             className={checkboxClass}
@@ -471,7 +495,10 @@ export default function LLMPlex() {
 
                   {formError && <Notice tone="denied" role="alert">{formError}</Notice>}
 
-                  <div className="flex justify-end gap-2">
+                  <div className="flex gap-2">
+                    <Button variant="primary" onClick={saveRoute} disabled={putRouteMutation.isPending}>
+                      {putRouteMutation.isPending ? 'Saving…' : 'Save route'}
+                    </Button>
                     <Button
                       onClick={() => {
                         setShowRouteForm(false)
@@ -480,12 +507,9 @@ export default function LLMPlex() {
                     >
                       Cancel
                     </Button>
-                    <Button variant="primary" onClick={saveRoute} disabled={putRouteMutation.isPending}>
-                      {putRouteMutation.isPending ? 'Saving…' : 'Save route'}
-                    </Button>
                   </div>
                 </Panel>
-              </div>
+              </Modal>
             )}
           </Section>
         )}

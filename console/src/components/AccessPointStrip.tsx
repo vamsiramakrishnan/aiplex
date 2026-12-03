@@ -2,10 +2,9 @@ import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { listAccessPoints } from '../api/accessPoints'
 import { listAllOverviewAccessPoints } from '../api/overview'
-import AccessPointSummaryCard from './AccessPointSummaryCard'
 import ConnectWizard from './ConnectWizard'
 import { CoverageBadge } from './SubjectDetailPanel'
-import { Button, EmptyState, LinkButton, LoadError, Loading, Notice, Section } from './ui'
+import { Button, Code, EmptyState, LinkButton, LoadError, Loading, Notice, Section, Table, Td, Th } from './ui'
 
 /** Access points with their quota coverage. Uncovered ones reject requests and are flagged first. */
 export default function AccessPointStrip() {
@@ -32,27 +31,36 @@ export default function AccessPointStrip() {
           No access points yet. Create one to give a team its models and tools.
         </EmptyState>
       )}
-      <ul className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-        {aps.map(r => {
-          const cov = coverageById.get(r.id)
-          return (
-            <li key={r.id}>
-              <AccessPointSummaryCard spec={r.spec} revision={r.revision} footer={
-                <div className="space-y-2">
-                  {coverageList.isLoading && <p role="status" className="text-xs text-muted">Checking quota coverage…</p>}
-                  {coverageList.isError && <p className="text-xs text-status-warning-fg">Quota coverage unknown: {(coverageList.error as Error).message}</p>}
-                  {coverageList.isSuccess && !cov && <p className="text-xs text-status-warning-fg">Quota coverage unknown: access point is not in the overview list.</p>}
-                  {cov && <div aria-label={`Quota coverage for ${r.id}`}><CoverageBadge coverage={cov} /><p className="mt-1 text-xs text-muted">{cov.detail}</p></div>}
-                  <div className="flex gap-3">
-                    <LinkButton to={`/access-points/${encodeURIComponent(r.id)}`} variant="link" aria-label={`Open ${r.spec.display_name || r.id}`}>Open</LinkButton>
-                    <Button variant="link" aria-label={`Connect a client to ${r.id}`} onClick={() => setConnecting(r.id)}>Connect</Button>
-                  </div>
-                </div>
-              } />
-            </li>
-          )
-        })}
-      </ul>
+      {aps.length > 0 && (
+        <Table caption="Access points and quota coverage">
+          <thead><tr><Th>Access point</Th><Th>Quota coverage</Th><Th><span className="sr-only">Actions</span></Th></tr></thead>
+          <tbody>
+            {aps.map(r => {
+              const cov = coverageById.get(r.id)
+              return (
+                <tr key={r.id}>
+                  <Td>
+                    <div className="font-medium">{r.spec.display_name || r.id}</div>
+                    {r.spec.display_name && <div><Code>{r.id}</Code></div>}
+                  </Td>
+                  <Td>
+                    {coverageList.isLoading && <p role="status" className="text-xs text-muted">Checking quota coverage…</p>}
+                    {coverageList.isError && <p className="text-xs text-status-warning-fg">Quota coverage unknown: {(coverageList.error as Error).message}</p>}
+                    {coverageList.isSuccess && !cov && <p className="text-xs text-status-warning-fg">Quota coverage unknown: access point is not in the overview list.</p>}
+                    {cov && <div aria-label={`Quota coverage for ${r.id}`}><CoverageBadge coverage={cov} /><p className="mt-1 text-xs text-muted">{cov.detail}</p></div>}
+                  </Td>
+                  <Td className="whitespace-nowrap">
+                    <span className="inline-flex gap-3">
+                      <LinkButton to={`/access-points/${encodeURIComponent(r.id)}`} variant="link" aria-label={`Open ${r.spec.display_name || r.id}`}>Open</LinkButton>
+                      <Button variant="link" aria-label={`Connect a client to ${r.id}`} onClick={() => setConnecting(r.id)}>Connect</Button>
+                    </span>
+                  </Td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </Table>
+      )}
       {connecting && <ConnectWizard accessPointId={connecting} onClose={() => setConnecting(null)} />}
     </Section>
   )

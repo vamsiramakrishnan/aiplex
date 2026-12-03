@@ -75,7 +75,7 @@ describe('Usage summary', () => {
     show()
     const table = await screen.findByRole('table', { name: 'Usage breakdown' })
     const m1 = rowOf(table, 'm1'), m2 = rowOf(table, 'm2')
-    expect(m1).toHaveTextContent('120 (+1 unknown)')
+    expect(m1).toHaveTextContent('120 (+1 record unreported)')
     expect(within(m1).getByText('0')).toBeInTheDocument()
     expect(m1).toHaveTextContent('USD 0.001135 estimated')
     expect(m1).toHaveTextContent('USD 2.50 settled')
@@ -161,11 +161,16 @@ describe('Usage requests', () => {
     show()
     const table = await within(region('Requests')).findByRole('table')
     const cells = (id: string) => within(rowOf(table, id)).getAllByRole('cell').map((c) => c.textContent)
-    // time, plane, model/tool, agent, principal, client, status, in, out, cache write, modality, units, cost, latency
+    // time, model / tool with its plane, caller, status, in, out, cost, latency; the rest is in the drawer
     const known = cells('gemini-2.5-flash')
-    expect(known.slice(1, 14)).toEqual(['llmplex', 'gemini-2.5-flash', 'tutor-agent', 'student-1', 'cursor', 'ok', '0', 'unknown', 'unknown', '—', '—', 'USD 0.001135estimated', '1200 ms'])
+    expect(known.slice(1)).toEqual(['gemini-2.5-flashllmplex', 'student-1via tutor-agent', 'ok', '0', 'unknown', 'USD 0.001135estimated', '1200 ms'])
     const denied = cells('search_curriculum')
-    expect(denied.slice(1, 14)).toEqual(['mcplex', 'search_curriculum', '—', '—', '—', 'denied', 'unknown', 'unknown', 'unknown', '—', '—', 'unknown', '5 ms'])
+    expect(denied.slice(1)).toEqual(['search_curriculummcplex', '—', 'denied', 'unknown', 'unknown', 'unknown', '5 ms'])
+    // Cache write, the client and the plane moved to the drawer.
+    fireEvent.click(within(rowOf(table, 'gemini-2.5-flash')).getByRole('button', { name: /Open details for record/ }))
+    const drawer = screen.getByRole('dialog', { name: 'Usage record detail' })
+    const fields = Object.fromEntries(within(drawer).getAllByRole('term').map((t) => [t.textContent, t.nextElementSibling?.textContent]))
+    expect(fields).toMatchObject({ 'Cache write tokens': 'unknown', Plane: 'llmplex', Client: 'cursor', Principal: 'student-1', Agent: 'tutor-agent' })
   })
 
   it('opens a drawer with every metadata field and closes on Escape', async () => {

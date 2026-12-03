@@ -41,7 +41,7 @@ describe('SkillsPlex tab counts', () => {
     vi.mocked(authenticatedRequest).mockImplementation((path: string) => (path.endsWith('/servers') ? Promise.resolve([server]) : Promise.resolve([])) as never)
     show()
     expect(await screen.findByRole('tab', { name: 'Servers (1)' })).toBeInTheDocument()
-    expect(await screen.findByRole('tab', { name: 'Invocations (0)' })).toBeInTheDocument()
+    expect(await screen.findByRole('tab', { name: 'Invocations' })).toBeInTheDocument()  // the server caps the list, so the tab shows no count
     expect(screen.getByRole('tab', { name: 'Catalog (0)' })).toBeInTheDocument()
   })
 })
@@ -66,9 +66,9 @@ describe('SkillsPlex tabs', () => {
     show()
     fireEvent.click(await screen.findByRole('tab', { name: /Invocations/ }))
     const rowOf = async (skill: string) => (await screen.findByText(skill)).closest('tr') as HTMLElement
-    expect((await rowOf('sk-absent')).textContent).not.toMatch(/\dms/)
+    expect((await rowOf('sk-absent')).textContent).not.toMatch(/\d ms/)
     expect((await rowOf('sk-absent')).textContent).toMatch(/unknown.*unknown.*unknown/)
-    expect((await rowOf('sk-some')).textContent).toContain('42ms')
-    expect((await rowOf('sk-zero')).textContent).toContain('0ms')
+    expect((await rowOf('sk-some')).textContent).toContain('42 ms')
+    expect((await rowOf('sk-zero')).textContent).toContain('0 ms')
   })
 })

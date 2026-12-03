@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { listSubjects, type OverviewSubject, type SubjectKind } from '../api/overview'
 import { errorStatus } from '../api/accessPoints'
 import SubjectTable, { type SubjectRow } from './SubjectTable'
-import { CostText, RequestsText, TokensText, lastSeenText } from './OverviewUsageCells'
+import { CostText, RequestsText, TokensText, lastSeenShort, lastSeenText } from './OverviewUsageCells'
 import { Button, LoadError, Loading, Notice } from './ui'
 
 const KIND_NOUN: Record<SubjectKind, string> = { agent: 'agents', user: 'users', client: 'clients' }
@@ -24,7 +24,8 @@ export default function SubjectsPanel({ kind, since, onOpen }: { kind: SubjectKi
   const byId = new Map(page.subjects.map(s => [s.id, s]))
   const rows: SubjectRow[] = page.subjects.map(s => ({
     kind: s.kind, id: s.id, label: s.display_name,
-    detail: <><div>{s.identity.source}</div>{s.identity.detail && <div className="text-xs text-muted">{s.identity.detail}</div>}</>,
+    // The long explanation of the source is in the Details panel; here it is the tooltip.
+    detail: <span title={s.identity.detail || undefined}>{s.identity.source}</span>,
   }))
   // The server's limitations and the derivation of users, said once.
   const limitations = [
@@ -43,14 +44,15 @@ export default function SubjectsPanel({ kind, since, onOpen }: { kind: SubjectKi
         caption={`${KIND_NOUN[kind]} overview`}
         empty={`No ${KIND_NOUN[kind]} found for this range; choose a longer range to look further back.`}
         detailHeader="Identity"
+        hideKind
         columns={[
-          { header: 'Access points', cell: r => { const aps = byId.get(r.id)?.access_points ?? []; return aps.length ? aps.map(a => <div key={a} className="whitespace-nowrap">{a}</div>) : '—' } },
-          { header: 'Last seen', cell: r => (page.usage_available ? lastSeenText(byId.get(r.id)?.last_seen) : 'unknown') },
+          { header: 'Access points', cell: r => { const aps = byId.get(r.id)?.access_points ?? []; return aps.length ? aps.join(', ') : '—' } },
+          { header: 'Last seen', cell: r => (page.usage_available ? <span className="whitespace-nowrap" title={lastSeenText(byId.get(r.id)?.last_seen)}>{lastSeenShort(byId.get(r.id)?.last_seen)}</span> : 'unknown') },
           { header: 'Requests', numeric: true, cell: r => <RequestsText usage={page.usage_available ? byId.get(r.id)?.usage : null} /> },
           { header: 'Tokens', numeric: true, cell: r => <TokensText usage={page.usage_available ? byId.get(r.id)?.usage : null} /> },
           { header: 'Cost', numeric: true, cell: r => <CostText usage={page.usage_available ? byId.get(r.id)?.usage : null} /> },
         ]}
-        actions={r => <Button variant="link" aria-label={`Details for ${r.id}`} onClick={() => onOpen(byId.get(r.id)!)}>Details</Button>}
+        actions={r => <Button variant="link" aria-label={`Details for ${r.id}`} data-details-for={r.id} onClick={() => onOpen(byId.get(r.id)!)}>Details</Button>}
       />
       {rows.length > 0 && (
         <div className="flex items-center gap-3">

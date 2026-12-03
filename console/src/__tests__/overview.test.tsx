@@ -7,12 +7,14 @@ import ConnectWizard from '../components/ConnectWizard'
 import { accessLabel } from '../components/SubjectDetailPanel'
 import * as api from '../api/overview'
 import * as aps from '../api/accessPoints'
+import * as usageApi from '../api/usage'
 import { connectErrorMessage } from '../api/overview'
 
 vi.mock('../api/overview', async (original) => ({
   ...(await original<typeof import('../api/overview')>()),
   listSubjects: vi.fn(), getSubject: vi.fn(), getAccessPointOverview: vi.fn(), listAllOverviewAccessPoints: vi.fn(), getConnect: vi.fn(), listClientProfiles: vi.fn(),
 }))
+vi.mock('../api/usage', async (original) => ({ ...(await original<typeof import('../api/usage')>()), usageSummary: vi.fn() }))
 vi.mock('../api/accessPoints', async (original) => ({ ...(await original<typeof import('../api/accessPoints')>()), listAccessPoints: vi.fn() }))
 
 const usage = (over: Partial<api.OverviewUsage> = {}): api.OverviewUsage => ({
@@ -68,7 +70,7 @@ describe('subject tabs', () => {
     show()
     const row = (await screen.findByText('Tutor')).closest('tr')!
     expect(within(row).getByText('workload identity')).toBeInTheDocument()
-    expect(within(row).getByText(/github-actions binding/)).toBeInTheDocument()
+    expect(within(row).getByTitle(/github-actions binding/)).toBeInTheDocument()  // the long explanation is the tooltip
     expect(within(row).getByText('ide-team')).toBeInTheDocument()
     expect(within(row).getByText('10')).toBeInTheDocument()
     expect(within(row).getByText('100 in · 50 out')).toBeInTheDocument()
@@ -88,7 +90,7 @@ describe('subject tabs', () => {
     expect(within(a).getAllByText('unknown')).toHaveLength(2)    // tokens and cost; requests were reported
     const b = screen.getByText('b').closest('tr')!
     expect(b).toHaveTextContent('0 in · 0 out')
-    expect(b).toHaveTextContent('+3 output unreported')  // reported zero stays 0, missing is flagged
+    expect(b).toHaveTextContent('Output +3 records unreported')  // reported zero stays 0, missing is flagged
     const c = screen.getByText('c').closest('tr')!
     expect(within(c).getAllByText('unknown').length).toBeGreaterThanOrEqual(3)
   })
@@ -118,7 +120,7 @@ describe('subject tabs', () => {
     const row = (await screen.findByText('Tutor')).closest('tr')!
     expect(row).toHaveTextContent('USD 1.00')
     expect(row).toHaveTextContent('EUR 0.05')
-    expect(row).toHaveTextContent('+2 records with unknown cost')
+    expect(row).toHaveTextContent('+2 records unpriced')
   })
 
   it('pages with the server cursor and passes the chosen range', async () => {
@@ -177,8 +179,16 @@ describe('subject detail', () => {
     const panel = await open()
     const quota = await within(panel).findByRole('region', { name: 'Quota' })
     expect(within(quota).getByText(/uncovered/)).toBeInTheDocument()
-    expect(within(quota).getByText(/0 budgets, 1 rate limits, 0 concurrency limits/)).toBeInTheDocument()
+    expect(within(quota).getByText(/0 budgets, 1 rate limit, 0 concurrency limits/)).toBeInTheDocument()
     expect(within(quota).getByText(/Balance unavailable: balances are not tracked per subject/)).toBeInTheDocument()
+  })
+
+  it('says allocations are unknown, not zero, when no quota policy is visible', async () => {
+    vi.mocked(api.getSubject).mockResolvedValue(detail({ quota: { access_points: [{ access_point_id: 'ide-team', qos_class: 'interactive', coverage: { state: 'unknown', detail: 'no policy' }, allocations: { budgets: [], rates: [], concurrency: [] } }], balance: { available: false, reason: 'x' } } }))
+    const panel = await open()
+    const quota = await within(panel).findByRole('region', { name: 'Quota' })
+    expect(within(quota).getByText(/Allocations: unknown \(no quota policy is visible to this server\)/)).toBeInTheDocument()
+    expect(within(quota).queryByText(/0 budgets/)).toBeNull()
   })
 
   it('shows unknown usage as unknown in the detail too, plus identity and notes', async () => {
@@ -205,6 +215,34 @@ describe('subject detail', () => {
     show()
     fireEvent.click(await screen.findByRole('button', { name: 'Details for tutor-agent' }))
     expect(await screen.findByText(/Could not load details: boom/)).toBeInTheDocument()
+  })
+})
+
+describe('summary figures', () => {
+  const group = (over: Partial<usageApi.SummaryGroup> = {}): usageApi.SummaryGroup => ({
+    key: {}, records: 12, requests: 10, errors: 1, denied: 2, unknown_status: 0, tokens: {}, tokens_unknown: {}, unknown_usage_records: 0, cost: [], unknown_cost_records: 3, ...over,
+  })
+  it('takes traffic, denials and unpriced records from one ledger summary, not from the caller lists', async () => {
+    vi.mocked(usageApi.usageSummary).mockResolvedValue({ group_by: [], groups: [group()], records_scanned: 12, truncated: false })
+    // Every list reports the same request: summing the lists would triple it.
+    vi.mocked(api.listSubjects).mockImplementation(async (kind) => page({ kind, subjects: [subject({ id: `${kind}-1` })] }))
+    show()
+    const traffic = (await screen.findByText(/Managed traffic/)).closest('div')!
+    await waitFor(() => expect(traffic).toHaveTextContent(/^Managed traffic \(24h\)10/))
+    expect(traffic).toHaveTextContent('2 denied · 1 errors')
+    const unpriced = screen.getByText('Unpriced records').closest('div')!
+    expect(unpriced).toHaveTextContent('3')
+    expect(unpriced).toHaveTextContent('of 12 records in this window')
+    expect(screen.getByRole('link', { name: 'Import prices' })).toHaveAttribute('href', '/usage#model-prices')
+    expect(usageApi.usageSummary).toHaveBeenCalledWith(expect.objectContaining({ since: expect.any(String) }), [])
+  })
+
+  it('shows unknown with the reason when the usage summary cannot be loaded', async () => {
+    vi.mocked(usageApi.usageSummary).mockRejectedValue(new Error('503 Service Unavailable'))
+    show()
+    const traffic = (await screen.findByText(/Managed traffic/)).closest('div')!
+    await waitFor(() => expect(traffic).toHaveTextContent('Could not load usage: 503 Service Unavailable'))
+    expect(traffic).toHaveTextContent('unknown')
   })
 })
 

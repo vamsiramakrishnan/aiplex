@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { errorStatus, getAccessPointRouting, purgeAccessPointCache, type AccessPointRouting, type RoutedBackend, type RoutingOutcome } from '../api/accessPoints'
 import { UNKNOWN } from '../api/usage'
@@ -38,6 +38,10 @@ export default function AccessPointRoutingPanel({ accessPointId, isAdmin }: { ac
   const queryClient = useQueryClient()
   const [confirming, setConfirming] = useState(false)
   const routing = useQuery({ queryKey: ['ap-routing', accessPointId], queryFn: () => getAccessPointRouting(accessPointId) })
+  const purgeRef = useRef<HTMLButtonElement>(null)
+  const confirmRef = useRef<HTMLButtonElement>(null)
+  // Opening the confirmation moves focus to its button; cancelling returns it to Purge cache.
+  useEffect(() => { if (confirming) confirmRef.current?.focus() }, [confirming])
   const purge = useMutation({
     mutationFn: () => purgeAccessPointCache(accessPointId),
     onSuccess: () => { void queryClient.invalidateQueries({ queryKey: ['ap-routing', accessPointId] }) },
@@ -51,7 +55,7 @@ export default function AccessPointRoutingPanel({ accessPointId, isAdmin }: { ac
       title="Routing"
       actions={<>
         <Button onClick={() => void routing.refetch()} disabled={routing.isFetching}>Refresh routing state</Button>
-        {isAdmin && !confirming && <Button onClick={() => setConfirming(true)} disabled={purge.isPending}>Purge cache</Button>}
+        {isAdmin && routing.data?.cache_store && <Button ref={purgeRef} onClick={() => setConfirming(true)} disabled={purge.isPending} aria-expanded={confirming}>Purge cache</Button>}
       </>}
     >
       {isAdmin && confirming && (
@@ -60,10 +64,10 @@ export default function AccessPointRoutingPanel({ accessPointId, isAdmin }: { ac
             Remove the cached answers of {accessPointId}?
             {routing.data?.process_local === true && ' This clears only the API process that answers; other replicas keep their own cache.'}
           </span>
-          <Button variant="danger" onClick={() => purge.mutate()} disabled={purge.isPending}>
+          <Button ref={confirmRef} variant="danger" onClick={() => purge.mutate()} disabled={purge.isPending}>
             {purge.isPending ? 'Purging…' : 'Confirm purge'}
           </Button>
-          <Button onClick={() => setConfirming(false)} disabled={purge.isPending}>Cancel</Button>
+          <Button onClick={() => { setConfirming(false); setTimeout(() => purgeRef.current?.focus(), 0) }} disabled={purge.isPending}>Cancel</Button>
         </div>
       )}
       {purge.isError && (

@@ -94,7 +94,7 @@ export default function ToolConnectionsPanel() {
                 <Td className="whitespace-nowrap text-right">
                   <div className="flex justify-end gap-2">
                     <Button size="sm" disabledReason={!catalog.data ? 'The auth types did not load.' : rowWhy(r)} disabled={rowOff(r)} title={stale ? staleWhy : undefined} onClick={() => setView({ kind: 'auth', id: r.id })} aria-label={`Edit auth for ${r.id}`}>Edit auth</Button>
-                    <Button size="sm" onClick={() => setView({ kind: 'tools', id: r.id })} aria-label={`List tools of ${r.id}`}>List tools</Button>
+                    <Button size="sm" onClick={() => setView({ kind: 'tools', id: r.id })} aria-label={`List tools of ${r.id}`}>Tools</Button>
                     <Button size="sm" onClick={() => setView({ kind: 'rules', id: r.id })} aria-label={`Rules of ${r.id}`}>Rules</Button>
                     <Button size="sm" variant="danger" disabledReason={rowWhy(r)} disabled={rowOff(r)} title={stale ? staleWhy : undefined} onClick={() => setView({ kind: 'delete', id: r.id })} aria-label={`Delete ${r.id}`}>Delete</Button>
                   </div>

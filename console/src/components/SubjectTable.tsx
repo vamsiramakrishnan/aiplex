@@ -22,13 +22,15 @@ const KIND_LABEL: Record<SubjectKind, string> = {
  * value in the tooltip, with its kind on a muted second line. Used for an access
  * point's subject constraints and for the Overview lists, which add columns.
  */
-export default function SubjectTable({ rows, caption, empty, columns, actions, detailHeader = 'Detail' }: {
+export default function SubjectTable({ rows, caption, empty, columns, actions, detailHeader = 'Detail', hideKind = false }: {
   rows: SubjectRow[]
   caption: string
   empty: ReactNode
   columns?: { header: string; numeric?: boolean; cell: (row: SubjectRow) => ReactNode }[]
   actions?: (row: SubjectRow) => ReactNode
   detailHeader?: string
+  /** Leave out the kind line when every row has the same kind (a single-kind tab). */
+  hideKind?: boolean
 }) {
   if (rows.length === 0) return <EmptyState>{empty}</EmptyState>
   return (
@@ -48,7 +50,7 @@ export default function SubjectTable({ rows, caption, empty, columns, actions, d
             <tr key={`${row.kind}:${row.id}`}>
               <Td>
                 <div className="font-medium">{labelled ? <span title={row.id}>{row.label}</span> : <ShortId value={row.id} />}</div>
-                <div className="text-xs text-muted">{KIND_LABEL[row.kind]}{labelled && <> · <span className="whitespace-nowrap"><ShortId value={row.id} /></span></>}</div>
+                {(!hideKind || labelled) && <div className="text-xs text-muted">{!hideKind && KIND_LABEL[row.kind]}{labelled && <>{!hideKind && ' · '}<span className="whitespace-nowrap"><ShortId value={row.id} /></span></>}</div>}
               </Td>
               <Td className="min-w-48">{row.detail ?? '—'}</Td>
               {columns?.map(c => <Td key={c.header} numeric={c.numeric}>{c.cell(row)}</Td>)}

@@ -32,7 +32,7 @@ describe('Module discovery', () => {
     unmount()
     vi.mocked(listModules).mockRejectedValue(new Error('unavailable'))
     render(<ModuleProvider><RequireModule name="llmplex"><p>Protected module</p></RequireModule></ModuleProvider>)
-    await screen.findByText('Module discovery unavailable: unavailable')
+    await screen.findByText('Could not load modules: unavailable')
     expect(screen.queryByText('Protected module')).toBeNull()
   })
 

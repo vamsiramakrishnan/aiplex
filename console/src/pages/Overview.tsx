@@ -16,7 +16,7 @@ import SubjectDetailPanel from '../components/SubjectDetailPanel'
 import SubjectsPanel from '../components/SubjectsPanel'
 import { Field, LinkButton, Loading, Notice, Page, PageHeader, Section, Stat, StatusBadge, Tabs, selectClass } from '../components/ui'
 import { useAccess } from '../hooks/useAccess'
-import { UNKNOWN } from '../api/usage'
+import { UNKNOWN, countNoun, presetSince, sumCounts, usageSummary } from '../api/usage'
 import Home from './Home'
 
 const TAB_LABEL: Record<SubjectKind, string> = { agent: 'Agents', user: 'Users', client: 'Clients' }
@@ -73,22 +73,23 @@ function OperatorOverview() {
   const kind: SubjectKind | null = chosen ?? (decided.current?.since === since ? decided.current.kind : null)
   const [open, setOpen] = useState<{ kind: SubjectKind; id: string } | null>(null)
 
-  // Metrics never coerce unknown usage or cost to zero.
-  const toNum = (v: number | string | null | undefined): number => {
-    const n = typeof v === 'number' ? v : typeof v === 'string' ? Number(v) : 0
-    return Number.isFinite(n) ? n : 0
-  }
-  const allLoadedSubjects = probes.flatMap((p) => p.data?.subjects ?? [])
+  // Traffic, denials, errors and unpriced records come from one ledger summary for the window. Summing the
+  // agent, user and client lists would count a request that appears in more than one list more than once.
+  const summary = useQuery({
+    queryKey: ['overview-usage-summary', since],
+    queryFn: () => usageSummary({ since: presetSince(since) }, []),
+    retry: false,
+  })
+  const groups = summary.data?.groups ?? []
   const probesReady = probes.every((p) => !p.isLoading)
-  // Usage is known only when every list answered and the ledger is configured behind each.
-  const usageKnown = probesReady && probes.every((p) => p.data?.usage_available === true)
-  const usagePartial = probes.some((p) => p.data?.usage_truncated)
   const listsPaged = probes.some((p) => !!p.data?.next_cursor)
-  const totalCallers = allLoadedSubjects.length
-  const totalRequests = allLoadedSubjects.reduce((sum, s) => sum + toNum(s.usage?.requests), 0)
-  const totalDenied = allLoadedSubjects.reduce((sum, s) => sum + toNum(s.usage?.denied), 0)
-  const totalErrors = allLoadedSubjects.reduce((sum, s) => sum + toNum(s.usage?.errors), 0)
-  const unpricedRecords = allLoadedSubjects.reduce((sum, s) => sum + toNum(s.usage?.unknown_cost_records), 0)
+  const totalCallers = probes.flatMap((p) => p.data?.subjects ?? []).length
+  const totalRequests = sumCounts(groups.map((g) => g.requests))
+  const totalRecords = sumCounts(groups.map((g) => g.records))
+  const totalDenied = sumCounts(groups.map((g) => g.denied))
+  const totalErrors = sumCounts(groups.map((g) => g.errors))
+  const unpricedRecords = sumCounts(groups.map((g) => g.unknown_cost_records))
+  const usageError = summary.isError ? (summary.error instanceof Error ? summary.error.message : String(summary.error)) : null
 
   const apRows = apOverviewQuery.data ?? []
   const uncoveredAPs = apRows.filter((r) => r.quota_coverage?.state === 'uncovered')
@@ -105,18 +106,18 @@ function OperatorOverview() {
       cta: 'Review coverage',
     })
   }
-  if (unpricedRecords > 0) {
+  if (unknownAPs.length > 0) {
     attentionItems.push({
       tone: 'warning',
-      text: `${unpricedRecords} usage record${unpricedRecords === 1 ? '' : 's'} in this window have unknown cost.`,
-      to: '/usage',
-      cta: 'Import prices',
+      text: `${countNoun(unknownAPs.length, 'access point')} ${unknownAPs.length === 1 ? 'has' : 'have'} unknown quota coverage; requests through ${unknownAPs.length === 1 ? 'it' : 'them'} may be rejected (${unknownAPs.slice(0, 3).map((a) => a.id).join(', ')}).`,
+      to: '/access-points',
+      cta: 'Review coverage',
     })
   }
-  if (totalDenied > 0) {
+  if (summary.isSuccess && totalDenied > 0n) {
     attentionItems.push({
       tone: 'denied',
-      text: `${totalDenied} request${totalDenied === 1 ? '' : 's'} denied in this window across tracked callers.`,
+      text: `${countNoun(totalDenied.toString(), 'request')} denied in this window.`,
       to: '/audit',
       cta: 'Inspect audit log',
     })
@@ -141,7 +142,7 @@ function OperatorOverview() {
       <section aria-label="Summary" className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <Stat
           label="Tracked callers"
-          value={probesReady ? totalCallers.toLocaleString() : '—'}
+          value={probesReady ? `${totalCallers.toLocaleString()}${listsPaged ? '+' : ''}` : '—'}
           detail={`${shownCount('agent')} ${shownCount('agent') === '1' ? 'agent' : 'agents'} · ${shownCount('user')} ${shownCount('user') === '1' ? 'user' : 'users'} · ${shownCount('client')} ${shownCount('client') === '1' ? 'client' : 'clients'}${listsPaged ? '. Counts cover the first page of each list.' : ''}`}
         />
         <Stat
@@ -153,20 +154,22 @@ function OperatorOverview() {
         />
         <Stat
           label={`Managed traffic (${since})`}
-          value={!probesReady ? '—' : usageKnown ? totalRequests.toLocaleString() : UNKNOWN}
-          detail={usageKnown ? `${totalDenied} denied · ${totalErrors} errors${usagePartial ? ' · partial: usage is truncated' : ''}` : probesReady ? 'The usage ledger is not available' : undefined}
+          value={summary.isPending ? '—' : summary.isError ? UNKNOWN : totalRequests.toLocaleString()}
+          detail={summary.isSuccess
+            ? `${totalDenied.toLocaleString()} denied · ${totalErrors.toLocaleString()} errors${summary.data.truncated ? ' · partial: usage is truncated' : ''}`
+            : usageError ? `Could not load usage: ${usageError}` : undefined}
         />
         <Stat
-          label="Cost completeness"
-          value={!probesReady ? '—' : !usageKnown ? UNKNOWN : unpricedRecords === 0 ? 'Complete' : `${unpricedRecords} unknown`}
-          detail={access.platform?.storage_backend ? `Store: ${access.platform.storage_backend}` : undefined}
+          label="Unpriced records"
+          value={summary.isPending ? '—' : summary.isError ? UNKNOWN : unpricedRecords.toLocaleString()}
+          detail={summary.isSuccess ? (unpricedRecords === 0n ? 'All records priced' : <>of {countNoun(totalRecords.toString(), 'record')} in this window. <Link to="/usage#model-prices" className="text-brand-600 underline underline-offset-2">Import prices</Link></>) : undefined}
         />
       </section>
 
       {attentionItems.length > 0 && (
         <section aria-label="Needs attention" className="space-y-2">
           {attentionItems.map((item) => (
-            <Notice key={item.to} tone={item.tone} className="flex flex-wrap items-center justify-between gap-2">
+            <Notice key={item.text} tone={item.tone} className="flex flex-wrap items-center justify-between gap-2">
               <span>{item.text}</span>
               <Link to={item.to} className="shrink-0 font-medium underline underline-offset-2">{item.cta}</Link>
             </Notice>
@@ -190,7 +193,7 @@ function OperatorOverview() {
                   </div>
                   <p className="mt-1 truncate font-mono text-xs text-muted" title={t.id}>{t.id} · {t.spec.isolation_tier}</p>
                   <p className="mt-2 text-xs text-muted tabular-nums">
-                    {t.counts.access_points} access points · {t.usage_24h ? `${t.usage_24h.requests.toLocaleString()} requests in 24 hours` : `requests ${UNKNOWN}`}
+                    {countNoun(t.counts.access_points, 'access point')} · {t.usage_24h ? `${t.usage_24h.requests.toLocaleString()} requests in 24 hours` : `requests ${UNKNOWN}`}
                   </p>
                 </Link>
               </li>

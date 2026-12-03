@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import { useAccess, ADMIN_REASON, OPERATOR_REASON } from '../hooks/useAccess'
-import { Button, Page, PageHeader } from './ui'
+import { LoadError, Notice, Page, PageHeader } from './ui'
 
 export type Need = 'admin' | 'operator'
 
@@ -41,15 +41,10 @@ export function RequireRole({ need, what, children }: { need: Need; what?: strin
 export function ErrorNotice({ error, need = 'operator', what, onRetry }: { error: unknown; need?: Need; what?: string; onRetry?: () => void }) {
   if (isForbidden(error)) {
     return (
-      <p role="alert" className="text-sm text-fg">
+      <Notice tone="unknown" role="alert">
         {need === 'admin' ? ADMIN_REASON : OPERATOR_REASON}{what ? ` (${what})` : ''}
-      </p>
+      </Notice>
     )
   }
-  return (
-    <p role="alert" className="text-sm text-status-denied-fg">
-      {error instanceof Error ? error.message : 'Request failed.'}
-      {onRetry && <>{' '}<Button variant="link" onClick={onRetry}>Retry</Button></>}
-    </p>
-  )
+  return <LoadError what={what ?? 'this'} error={error instanceof Error ? error : 'Request failed.'} onRetry={onRetry} />
 }

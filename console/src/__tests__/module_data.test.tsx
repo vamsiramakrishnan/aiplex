@@ -45,6 +45,13 @@ describe('MCPlex: unknown is never zero', () => {
     expect(screen.getByRole('tab', { name: 'Catalog (0)' })).toBeInTheDocument()
   })
 
+  it('shows a known zero when the instance list is null, which is how the API says there are none', async () => {
+    vi.mocked(getCatalog).mockResolvedValue({ templates: [], total: 0, page: 0, page_size: 20 })
+    vi.mocked(listInstances).mockResolvedValue(null as never)
+    mount(<MCPlex />)
+    expect(await screen.findByRole('tab', { name: 'Instances (0)' })).toBeInTheDocument()
+  })
+
   it('omits the tab counts when the requests fail', async () => {
     vi.mocked(getCatalog).mockRejectedValue(new Error('down'))
     vi.mocked(listInstances).mockRejectedValue(new Error('down'))
@@ -63,10 +70,10 @@ describe('A2APlex: delegation duration', () => {
     mount(<A2APlex />)
     fireEvent.click(await screen.findByRole('tab', { name: /Delegations/ }))
     const row = async (id: string) => (await screen.findByText('caller-' + id)).closest('tr') as HTMLElement
-    expect((await row('absent')).textContent).not.toMatch(/\dms/)
+    expect((await row('absent')).textContent).not.toMatch(/\d ms/)
     expect((await row('absent')).textContent).toContain('unknown')
     expect((await row('zero')).textContent).toContain('abcdef12')
-    expect((await row('zero')).textContent).toContain('0ms')
+    expect((await row('zero')).textContent).toContain('0 ms')
   })
 })
 
@@ -85,9 +92,9 @@ describe('A2APlex: tab counts', () => {
     vi.mocked(authenticatedRequest).mockImplementation((path: string) => (path.endsWith('/agents') ? Promise.resolve([{ instance_id: 'a', name: 'a', url: 'u', task_types: [], status: 'running' }]) : Promise.resolve([])) as never)
     mount(<A2APlex />)
     expect(await screen.findByRole('tab', { name: 'Agents (1)' })).toBeInTheDocument()
-    expect(await screen.findByRole('tab', { name: 'Delegations (0)' })).toBeInTheDocument()
+    expect(await screen.findByRole('tab', { name: 'Delegations' })).toBeInTheDocument()
     expect(screen.getByRole('tab', { name: 'Catalog (0)' })).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('tab', { name: 'Delegations (0)' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Delegations' }))
     expect(await screen.findByText('No delegations recorded.')).toBeInTheDocument()
   })
 })

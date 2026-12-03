@@ -1,14 +1,14 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, Route, Routes, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   accessPointView, qosScopeLabel, deleteAccessPoint, errorStatus, fieldIssue, type FieldIssue, getAccessPoint, isRevisionConflict, listAccessPoints, putAccessPoint,
   type AccessPointRecord, type AccessPointSpec,
 } from '../api/accessPoints'
-import { connectErrorMessage, getConnect } from '../api/overview'
+import { connectErrorMessage, getConnect, listAllOverviewAccessPoints } from '../api/overview'
+import { CoverageBadge } from '../components/SubjectDetailPanel'
 import ConnectWizard from '../components/ConnectWizard'
 import AccessPointForm from '../components/AccessPointForm'
-import AccessPointSummaryCard from '../components/AccessPointSummaryCard'
 import AccessPointUsagePanel from '../components/AccessPointUsagePanel'
 import EndpointList from '../components/EndpointList'
 import QuotaPlanPanel from '../components/QuotaPlanPanel'
@@ -51,6 +51,9 @@ function ReducedList() {
 function OperatorList() {
   const access = useAccess()
   const list = useQuery({ queryKey: ['access-points'], queryFn: listAccessPoints })
+  // The same one-call coverage list the Overview uses.
+  const coverage = useQuery({ queryKey: ['overview-access-point-list'], queryFn: listAllOverviewAccessPoints, retry: false })
+  const coverageById = new Map((coverage.data ?? []).map(row => [row.id, row.quota_coverage]))
   const create = access.isAdmin
     ? <LinkButton to="/access-points/new" variant="primary">Create access point</LinkButton>
     : <Button variant="primary" disabledReason={ADMIN_REASON}>Create access point</Button>
@@ -76,6 +79,7 @@ function OperatorList() {
               <Th align="right">Tools</Th>
               <Th align="right">Skills</Th>
               <Th>QoS class</Th>
+              <Th>Quota coverage</Th>
               <Th align="right">Revision</Th>
             </tr>
           </thead>
@@ -93,6 +97,11 @@ function OperatorList() {
                 <Td muted={!r.spec.qos}>
                   {r.spec.qos ? r.spec.qos.class : 'none'}
                   {r.spec.qos && <div className="text-xs text-muted">{qosScopeLabel(r.spec.qos.scope)}</div>}
+                </Td>
+                <Td>
+                  {coverageById.get(r.id)
+                    ? <><CoverageBadge coverage={coverageById.get(r.id)!} /><div className="mt-1 text-xs text-muted">{coverageById.get(r.id)!.detail}</div></>
+                    : <span className="text-muted">{coverage.isLoading ? 'checking…' : 'unknown'}</span>}
                 </Td>
                 <Td numeric>{r.revision}</Td>
               </tr>
@@ -246,6 +255,10 @@ function OperatorDetail() {
   const [confirming, setConfirming] = useState(false)
   const [conflict, setConflict] = useState(false)
   const [connecting, setConnecting] = useState(false)
+  const deleteRef = useRef<HTMLButtonElement>(null)
+  const confirmRef = useRef<HTMLButtonElement>(null)
+  // Opening the confirmation moves focus to its button, so the keyboard does not fall back to the page.
+  useEffect(() => { if (confirming) confirmRef.current?.focus() }, [confirming])
   const connect = useQuery({ queryKey: ['ap-connect', id, 'generic'], queryFn: () => getConnect(id, 'generic'), retry: false })
 
   const remove = useMutation({
@@ -265,6 +278,8 @@ function OperatorDetail() {
   const rows = subjectRows(spec)
   const limits = spec.qos?.limits
   const qosFacts = spec.qos ? [
+    { term: 'Class', detail: spec.qos.class },
+    { term: 'Limit scope', detail: qosScopeLabel(spec.qos.scope) },
     ...(spec.qos.weight ? [{ term: 'Weight', detail: spec.qos.weight }] : []),
     ...(limits?.requests_per_minute ? [{ term: 'Requests per minute', detail: limits.requests_per_minute }] : []),
     ...(limits?.tokens_per_minute ? [{ term: 'Tokens per minute', detail: limits.tokens_per_minute }] : []),
@@ -277,16 +292,16 @@ function OperatorDetail() {
       <PageHeader
         title={spec.display_name || spec.id}
         back={{ to: '/access-points', label: 'All access points' }}
-        meta={spec.display_name ? <Code>{spec.id}</Code> : undefined}
+        description={<>Who may call this access point, what it exposes, and how its traffic is routed and used.{!access.isAdmin && ' Editing and deleting need the admin role.'}</>}
+        meta={<>{spec.display_name && <Code>{spec.id}</Code>}<span className="text-xs text-muted">Revision {r.revision}</span></>}
         actions={<>
           <Button variant="primary" onClick={() => setConnecting(true)}>Connect a client</Button>
           {access.isAdmin
             ? <LinkButton to={`/access-points/${encodeURIComponent(id)}/edit`}>Edit</LinkButton>
             : <Button disabledReason={ADMIN_REASON}>Edit</Button>}
-          <Button variant="danger" onClick={() => setConfirming(true)} disabled={confirming} disabledReason={access.reason('admin')}>Delete</Button>
+          <Button ref={deleteRef} variant="danger" onClick={() => setConfirming(true)} aria-expanded={confirming} disabledReason={access.reason('admin')}>Delete</Button>
         </>}
       />
-      {!access.isAdmin && <p className="-mt-4 text-xs text-muted">Editing and deleting need the admin role.</p>}
 
       {connecting && <ConnectWizard accessPointId={id} onClose={() => setConnecting(false)} />}
       {confirming && (
@@ -294,10 +309,10 @@ function OperatorDetail() {
           <Panel className="space-y-3">
           <p>Delete access point <strong>{spec.id}</strong>? Clients using <Code>/ap/{spec.id}</Code> will stop working. This cannot be undone.</p>
           <div className="flex gap-2">
-            <Button variant="danger" disabled={remove.isPending} onClick={() => remove.mutate(r)}>
+            <Button ref={confirmRef} variant="danger" disabled={remove.isPending} onClick={() => remove.mutate(r)}>
               {remove.isPending ? 'Deleting…' : 'Confirm delete'}
             </Button>
-            <Button onClick={() => { setConfirming(false); setConflict(false); remove.reset() }}>Cancel</Button>
+            <Button onClick={() => { setConfirming(false); setConflict(false); remove.reset(); setTimeout(() => deleteRef.current?.focus(), 0) }}>Cancel</Button>
           </div>
           </Panel>
         </div>
@@ -312,9 +327,7 @@ function OperatorDetail() {
         <Notice tone="denied" role="alert">{errorStatus(remove.error) === 403 ? 'Deleting access points requires the admin role.' : `Could not delete: ${(remove.error as Error).message}`}</Notice>
       )}
 
-      <AccessPointSummaryCard spec={spec} revision={r.revision} titled={false} />
-
-      <Section title="Who may call" description={<>Caller kinds: <strong>{spec.caller_kinds.join(', ')}</strong>. Principals, groups and agents form one identity constraint; client registrations are a separate constraint that is AND-ed with it.</>}>
+      <Section title="Who may call" description={<>Caller kinds: <strong>{spec.caller_kinds.join(', ') || 'none'}</strong>. Principals, groups and agents form one identity constraint; client registrations are a separate constraint that is AND-ed with it.</>}>
         <SubjectTable rows={rows} caption="Subject constraints" empty="No subject constraints: every caller of an allowed kind is admitted." />
       </Section>
 
@@ -344,11 +357,11 @@ function OperatorDetail() {
           </Section>
         )}
         {!spec.models?.length && !spec.tools?.length && !spec.skills?.length && <p className="text-sm text-muted">This access point exposes no models, tools or skills.</p>}
-        {qosFacts.length > 0 && (
-          <Section level={3} title="Quality of service limits">
-            <DescriptionList items={qosFacts} />
-          </Section>
-        )}
+        <Section level={3} title="Quality of service">
+          {qosFacts.length > 0
+            ? <DescriptionList items={qosFacts} />
+            : <p className="text-sm text-muted">No QoS block: requests are not subject to access-point limits.</p>}
+        </Section>
       </Section>
 
       {/* Keyed by access point: switching to another one remounts the panel, so no success message or open confirmation carries over. */}

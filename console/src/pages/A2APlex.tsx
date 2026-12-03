@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
 import { getCatalog, authenticatedRequest } from '../api/client'
+import ShortId from '../components/ShortId'
 import { Badge, Button, EmptyState, Field, LoadError, Loading, Page, PageHeader, Panel, Section, StatusBadge, Table, Td, Th, Tabs, inputClass } from '../components/ui'
 
 interface Delegation {
@@ -17,6 +18,7 @@ interface Delegation {
   trace_id?: string
   span_id?: string
   parent_span_id?: string
+  reported_by?: string
 }
 
 interface AgentCardSummary {
@@ -63,11 +65,11 @@ export default function A2APlex() {
         items={[
           { id: 'agents', label: 'Agents', count: agentCards.data?.length },
           { id: 'catalog', label: 'Catalog', count: catalog.data?.total },
-          { id: 'delegations', label: 'Delegations', count: delegations.data?.length },
+          { id: 'delegations', label: 'Delegations' },
         ]}
       >
         {activeQuery.isLoading && <Loading label="Loading A2APlex data" />}
-        {activeQuery.error && <LoadError what="A2APlex data" error={activeQuery.error} />}
+        {activeQuery.error && <LoadError what={tab === 'delegations' ? 'delegations' : tab === 'catalog' ? 'the catalog' : 'agents'} error={activeQuery.error} onRetry={() => void activeQuery.refetch()} />}
 
         {tab === 'agents' && !activeQuery.isLoading && !activeQuery.error && (
           <Section title="Running A2A agents" description="Agents that are deployed and reachable through A2APlex.">
@@ -122,7 +124,7 @@ export default function A2APlex() {
         )}
 
         {tab === 'delegations' && !activeQuery.isLoading && !activeQuery.error && (
-          <Section title="Recent delegations" description="Calls from one agent to another, with the trace to follow.">
+          <Section title="Recent delegations" description="The 50 most recent delegations reported by agents. These are reports, not verified calls.">
             {delegations.data && delegations.data.length > 0 ? (
               <Table caption="Recent delegations">
                 <thead>
@@ -134,6 +136,7 @@ export default function A2APlex() {
                     <Th align="right">Duration</Th>
                     <Th>Trace</Th>
                     <Th>User</Th>
+                    <Th>Reported by</Th>
                   </tr>
                 </thead>
                 <tbody>
@@ -143,9 +146,10 @@ export default function A2APlex() {
                       <Td mono>{d.callee_agent_id}</Td>
                       <Td><Badge>{d.task_type}</Badge></Td>
                       <Td><StatusBadge status={d.status} /></Td>
-                      <Td numeric muted>{d.duration_ms != null ? `${d.duration_ms}ms` : 'unknown'}</Td>
-                      <Td mono muted>{d.trace_id ? d.trace_id.slice(0, 8) : 'unknown'}</Td>
+                      <Td numeric muted>{d.duration_ms != null ? `${d.duration_ms.toLocaleString('en-US')} ms` : 'unknown'}</Td>
+                      <Td mono muted><ShortId value={d.trace_id} empty="unknown" /></Td>
                       <Td muted>{d.user_id || 'unknown'}</Td>
+                      <Td muted>{d.reported_by || 'unknown'}</Td>
                     </tr>
                   ))}
                 </tbody>

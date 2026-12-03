@@ -167,9 +167,11 @@ export default function ToolConnectionCreate({ catalog, onCreated, onCancel }: P
                   {(c) => <textarea {...c} className={textareaClass} rows={12} value={pasted} onChange={(e) => setPasted(e.target.value)} spellCheck={false} />}
                 </Field>
                 {specErrors.length > 0 && (
-                  <ul role="alert" className="list-disc pl-5 text-xs text-status-denied-fg">
-                    {specErrors.map((e) => <li key={e} className="whitespace-pre-wrap">{e}</li>)}
-                  </ul>
+                  <Notice tone="denied" role="alert">
+                    <ul className="list-disc pl-5">
+                      {specErrors.map((e) => <li key={e} className="whitespace-pre-wrap">{e}</li>)}
+                    </ul>
+                  </Notice>
                 )}
                 {actions}
               </form>

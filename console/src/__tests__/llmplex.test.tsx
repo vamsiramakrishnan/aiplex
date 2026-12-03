@@ -40,6 +40,22 @@ describe('LLMPlex providers tab', () => {
   })
 })
 
+describe('LLMPlex route dialog', () => {
+  it('is a real modal: focus moves in, Escape closes it, focus returns to the opener, and it sits outside the page flow', async () => {
+    show()
+    fireEvent.click(screen.getByRole('tab', { name: 'Routes' }))
+    const opener = await screen.findByRole('button', { name: 'Add route' })
+    opener.focus()
+    fireEvent.click(opener)
+    const dialog = await screen.findByRole('dialog', { name: 'Add route' })
+    expect(dialog.parentElement).toBe(document.body)
+    expect(dialog).toContainElement(document.activeElement as HTMLElement)
+    fireEvent.keyDown(window, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(opener).toHaveFocus()
+  })
+})
+
 describe('LLMPlex route form', () => {
   it('offers exactly the shared provider list', async () => {
     show(); await openNewRoute()
@@ -56,7 +72,7 @@ describe('LLMPlex route form', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Add fallback' }))
     expect(screen.getByText('backup-model')).toBeInTheDocument()
     expect(screen.getByLabelText('Fallback model ID')).toHaveValue('')
-    fireEvent.change(screen.getByPlaceholderText('Model ID'), { target: { value: 'upstream' } })
+    fireEvent.change(screen.getByLabelText('Backend model ID'), { target: { value: 'upstream' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save route' }))
     await waitFor(() => expect(putLLMRoute).toHaveBeenCalled())
     expect(vi.mocked(putLLMRoute).mock.calls[0][1]).toMatchObject({ fallbacks: ['backup-model'] })
@@ -66,7 +82,7 @@ describe('LLMPlex route form', () => {
   it('ignores an empty fallback', async () => {
     show(); await openNewRoute()
     fireEvent.click(screen.getByRole('button', { name: 'Add fallback' }))
-    fireEvent.change(screen.getByPlaceholderText('Model ID'), { target: { value: 'upstream' } })
+    fireEvent.change(screen.getByLabelText('Backend model ID'), { target: { value: 'upstream' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save route' }))
     await waitFor(() => expect(putLLMRoute).toHaveBeenCalled())
     expect(vi.mocked(putLLMRoute).mock.calls[0][1].fallbacks).toBeUndefined()
@@ -74,7 +90,7 @@ describe('LLMPlex route form', () => {
 
   it('refuses a budget of 0 with a message instead of silently dropping it', async () => {
     show(); await openNewRoute()
-    fireEvent.change(screen.getByPlaceholderText('Model ID'), { target: { value: 'upstream' } })
+    fireEvent.change(screen.getByLabelText('Backend model ID'), { target: { value: 'upstream' } })
     fireEvent.change(screen.getByLabelText('Max daily cost (USD)'), { target: { value: '0' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save route' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('Max daily cost must be greater than 0')
@@ -83,7 +99,7 @@ describe('LLMPlex route form', () => {
 
   it('sends no budget when the cost is left empty', async () => {
     show(); await openNewRoute()
-    fireEvent.change(screen.getByPlaceholderText('Model ID'), { target: { value: 'upstream' } })
+    fireEvent.change(screen.getByLabelText('Backend model ID'), { target: { value: 'upstream' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save route' }))
     await waitFor(() => expect(putLLMRoute).toHaveBeenCalledTimes(1))
     expect(vi.mocked(putLLMRoute).mock.calls[0][1].budget).toBeUndefined()
@@ -91,7 +107,7 @@ describe('LLMPlex route form', () => {
 
   it('sends a positive budget', async () => {
     show(); await openNewRoute()
-    fireEvent.change(screen.getByPlaceholderText('Model ID'), { target: { value: 'upstream' } })
+    fireEvent.change(screen.getByLabelText('Backend model ID'), { target: { value: 'upstream' } })
     fireEvent.change(screen.getByLabelText('Max daily cost (USD)'), { target: { value: '12.5' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save route' }))
     await waitFor(() => expect(putLLMRoute).toHaveBeenCalledTimes(1))

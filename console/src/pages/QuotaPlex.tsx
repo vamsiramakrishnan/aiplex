@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react'
 import * as api from '../api/quota'
 import { useAuth } from '../hooks/useAuth'
-import { Button, Code, CodeBlock, EmptyState, Field, Notice, Page, Panel, Section, Stat, Table, Td, Th, inputClass, selectClass, textareaClass } from '../components/ui'
+import ShortId from '../components/ShortId'
+import { Button, Code, CodeBlock, EmptyState, Field, LoadError, Loading, Notice, Page, Panel, Section, Stat, Table, Td, Th, inputClass, selectClass, textareaClass } from '../components/ui'
 
 function Details({ value }: { value: unknown }) { return <CodeBlock>{JSON.stringify(value, null, 2)}</CodeBlock> }
 const KINDS = ['budgets', 'loans', 'attempts', 'terminal-work', 'reconciliations', 'schedulers', 'scheduled-jobs', 'audit']
+const KIND_LABEL: Record<string, string> = { budgets: 'Budgets', loans: 'Loans', attempts: 'Attempts', 'terminal-work': 'Terminal work', reconciliations: 'Reconciliations', schedulers: 'Schedulers', 'scheduled-jobs': 'Scheduled jobs', audit: 'Audit' }
 const BUSY = 'Another operation is in progress.'
 const NO_POLICY = 'The active policy has not loaded.'
 export default function QuotaPlex() {
@@ -16,6 +18,7 @@ export default function QuotaPlex() {
   const [after, setAfter] = useState('')
   const [detail, setDetail] = useState<unknown>(null)
   const [error, setError] = useState('')
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [revision, setRevision] = useState(0)
   const [attemptID, setAttemptID] = useState('')
@@ -37,11 +40,11 @@ export default function QuotaPlex() {
   const [applyStarted, setApplyStarted] = useState(false)
   useEffect(() => {
     let active = true
-    setPage(null)
+    setPage(null); setLoadError(null)
     Promise.all([api.quotaPolicy(), api.quotaInventory(kind, after)]).then(([p, rows]) => {
       if (!active) return
-      setPolicy(p); setPage(rows); setError('')
-    }).catch(e => { if (active) setError(String(e instanceof Error ? e.message : e)) })
+      setPolicy(p); setPage(rows); setLoadError(null)
+    }).catch(e => { if (active) setLoadError(String(e instanceof Error ? e.message : e)) })
     return () => { active = false }
   }, [kind, after, revision])
   const operationOwner = JSON.stringify([user?.sub, user?.actor_id, policy?.policy.tenant_id])
@@ -76,19 +79,19 @@ export default function QuotaPlex() {
     </section>}
     <Section title="Records" description="Inspect what QuotaPlex holds for your tenant, one page at a time.">
       <div className="flex flex-wrap items-end gap-3">
-        <Field label="Inventory" className="w-56">{c => <select {...c} className={selectClass} value={kind} onChange={e => { setKind(e.target.value); setAfter('') }}>{KINDS.map(k => <option key={k}>{k}</option>)}</select>}</Field>
+        <Field label="Inventory" className="w-56">{c => <select {...c} className={selectClass} value={kind} onChange={e => { setKind(e.target.value); setAfter('') }}>{KINDS.map(k => <option key={k} value={k}>{KIND_LABEL[k] ?? k}</option>)}</select>}</Field>
         <Button disabled={busy} onClick={() => setRevision(v => v + 1)}>Refresh</Button>
       </div>
-      {!page ? <p role="status" className="text-sm text-muted">{error ? 'Quota inventory unavailable.' : 'Loading quota inventory…'}</p> : <>
+      {!page ? (loadError !== null ? <LoadError what="quota inventory" error={loadError} onRetry={() => setRevision(v => v + 1)} /> : <Loading label="Loading quota inventory" />) : <>
         <p className="text-xs text-muted">As of {new Date(page.as_of).toLocaleString()}</p>
         {page.records.length === 0 ? <EmptyState>No records in this page.</EmptyState> : <Table caption="Quota records">
           <thead><tr><Th>Record</Th><Th align="right"><span className="sr-only">Actions</span></Th></tr></thead>
           <tbody>{page.records.map(record => <tr key={record.id}>
-            <Td mono className="max-w-sm truncate">{record.id}</Td>
+            <Td mono><ShortId value={record.id} /></Td>
             <Td align="right"><Button variant="ghost" size="sm" aria-label={`Show details of ${record.id}`} onClick={() => { setDetail(record.value); if (kind === 'reconciliations') void run(() => inspectPlan(record.id)) }}>Details</Button></Td>
           </tr>)}</tbody>
         </Table>}
-        <div><Button disabled={page.done || busy} onClick={() => setAfter(page.next_after_id ?? '')}>Next page</Button></div>
+        {(!page.done || after !== '') && <div><Button disabled={page.done || busy} disabledReason={page.done ? 'This is the last page.' : undefined} onClick={() => setAfter(page.next_after_id ?? '')}>Next page</Button></div>}
       </>}
       {detail !== null && <Details value={detail} />}
     </Section>

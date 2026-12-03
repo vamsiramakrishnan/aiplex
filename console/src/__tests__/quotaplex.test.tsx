@@ -22,5 +22,7 @@ it('requires the exact reviewed digest and inspects failed apply once without re
   expect(screen.getByText('Apply reviewed reconciliation')).toBeDisabled(); expect(api.quotaMutation).toHaveBeenCalledTimes(1); expect(api.quotaReconciliation).toHaveBeenCalledTimes(2)
 })
 it('surfaces denied quota administration without inventing inventory', async () => {
-  vi.mocked(api.quotaPolicy).mockRejectedValue(new Error('Quota read grant required')); render(<QuotaPlex />); expect(await screen.findByRole('alert')).toHaveTextContent('Quota read grant required'); expect(screen.getByRole('status')).toHaveTextContent('unavailable')
+  vi.mocked(api.quotaPolicy).mockRejectedValue(new Error('Quota read grant required')); render(<QuotaPlex />); expect(await screen.findByRole('alert')).toHaveTextContent('Quota read grant required')
+  expect(screen.getAllByRole('alert').some((a) => /Could not load quota inventory/.test(a.textContent ?? ''))).toBe(true)
+  expect(screen.queryByText('No records in this page.')).toBeNull(); expect(screen.queryByRole('table', { name: 'Quota records' })).toBeNull()
 })

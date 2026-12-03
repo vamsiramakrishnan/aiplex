@@ -1,6 +1,6 @@
 import { endpointGroupsFromConnect, type AccessPointSpec } from '../api/accessPoints'
 import type { ConnectInfo } from '../api/overview'
-import { Code, CopyButton, Loading, Notice, Section } from './ui'
+import { Code, CopyButton, Loading, Notice, Panel, Section } from './ui'
 
 /** Endpoint URLs of an access point, grouped by protocol, each with a copy button. The URLs come from the server. */
 export default function EndpointList({ spec, connect, connectError, connectLoading }: {
@@ -26,8 +26,9 @@ export default function EndpointList({ spec, connect, connectError, connectLoadi
         ))}
       {connect && groups.length === 0 && <p className="text-sm text-muted">This access point exposes no models, tools or skills yet.</p>}
       {groups.map(g => (
-        <div key={g.id} role="group" aria-label={g.title} className="space-y-2 rounded-md border border-line p-3">
-          <p className="text-sm font-semibold text-fg">{g.title}</p>
+        <Panel key={g.id} className="space-y-2 p-3">
+         <div role="group" aria-label={g.title} className="space-y-2">
+          <Section level={3} title={g.title} />
           {g.note && <p className="text-xs text-status-warning-fg">{g.note}</p>}
           <ul className="space-y-1">
             {g.urls.map(u => (
@@ -38,7 +39,8 @@ export default function EndpointList({ spec, connect, connectError, connectLoadi
               </li>
             ))}
           </ul>
-        </div>
+         </div>
+        </Panel>
       ))}
     </Section>
   )

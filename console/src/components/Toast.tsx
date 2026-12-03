@@ -29,7 +29,8 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     (type: ToastType, message: string) => {
       const id = nextId++
       setToasts((prev) => [...prev, { id, type, message }])
-      setTimeout(() => remove(id), 4000)
+      // An error stays until it is dismissed, so it cannot vanish before it is read.
+      if (type === 'success') setTimeout(() => remove(id), 4000)
     },
     [remove],
   )
@@ -45,10 +46,14 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   return (
     <ToastContext.Provider value={value}>
       {children}
-      <div className="pointer-events-none fixed bottom-4 right-4 z-50 flex max-w-sm flex-col gap-2">
-        {toasts.map((t) => (
-          <ToastMessage key={t.id} toast={t} onDismiss={() => remove(t.id)} />
-        ))}
+      <div className="pointer-events-none fixed inset-x-4 bottom-4 z-50 flex flex-col gap-2 sm:left-auto sm:w-96">
+        {/* Two live regions that stay mounted, so a toast added to them is announced. */}
+        <div aria-live="polite" className="flex flex-col gap-2">
+          {toasts.filter((t) => t.type === 'success').map((t) => <ToastMessage key={t.id} toast={t} onDismiss={() => remove(t.id)} />)}
+        </div>
+        <div aria-live="assertive" className="flex flex-col gap-2">
+          {toasts.filter((t) => t.type === 'error').map((t) => <ToastMessage key={t.id} toast={t} onDismiss={() => remove(t.id)} />)}
+        </div>
       </div>
     </ToastContext.Provider>
   )

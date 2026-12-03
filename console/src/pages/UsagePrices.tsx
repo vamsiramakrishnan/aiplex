@@ -184,7 +184,7 @@ export default function UsagePrices() {
   const textField = (label: string, name: Parameters<typeof text>[0], extra: { readOnly?: boolean; maxLength?: number; inputMode?: 'numeric'; placeholder?: string } = {}) =>
     <Field label={label}>{(c) => <input {...c} className={inputClass} {...text(name)} {...extra} />}</Field>
 
-  return <Section title="Model prices"
+  return <Section title="Model prices" id="model-prices"
     description="Prices turn reported token usage into an estimated cost. Without a matching price, a request’s cost stays unknown unless QuotaPlex settles it. Only administrators can change prices."
     actions={<>
       <Button onClick={() => setCatalogOpen((v) => !v)}>{catalogOpen ? 'Close price catalogue' : 'Import from catalogue'}</Button>
@@ -215,11 +215,11 @@ export default function UsagePrices() {
             <Table className="max-h-60 overflow-y-auto" caption="Catalogue prices">
               <thead>
                 <tr>
-                  <Th><span className="sr-only">Select</span></Th>
-                  <Th>Provider / model</Th>
-                  <Th align="right">Input / 1M</Th>
-                  <Th align="right">Output / 1M</Th>
-                  <Th align="right">Cache read / 1M</Th>
+                  <Th className="sticky top-0"><span className="sr-only">Select</span></Th>
+                  <Th className="sticky top-0">Provider / model</Th>
+                  <Th align="right" className="sticky top-0">Input / 1M</Th>
+                  <Th align="right" className="sticky top-0">Output / 1M</Th>
+                  <Th align="right" className="sticky top-0">Cache read / 1M</Th>
                 </tr>
               </thead>
               <tbody>
@@ -265,7 +265,7 @@ export default function UsagePrices() {
       : <Table caption="Configured model prices">
         <thead><tr><Th>ID</Th><Th>Model</Th><Th>Provider</Th><Th>Currency / scale</Th><Th title="Rates in minor units per quantity">Meters</Th><Th>Selectors</Th><Th>Effective</Th><Th align="right">Revision</Th><Th>Actions</Th></tr></thead>
         <tbody>{query.data.map((p) => <tr key={p.id}>
-          <th scope="row" className="border-b border-line px-3 py-2 text-left align-top font-normal text-fg">{p.id}</th>
+          <th scope="row" className="px-3 py-2 text-left align-top font-normal text-fg [tr:not(:last-child)>&]:border-b [tr:not(:last-child)>&]:border-line">{p.id}</th>
           <Td>{p.spec.model_id}{p.spec.source && <div className={muted}>imported from {p.spec.source.catalog}{p.spec.source.retrieved_at ? `, snapshot ${p.spec.source.retrieved_at}` : ''}: list price, can be stale</div>}</Td>
           <Td>{p.spec.provider || '—'}</Td>
           <Td>{p.spec.currency} / {p.spec.scale}</Td><Td mono>{describeMeters(p.spec)}</Td>
@@ -273,8 +273,8 @@ export default function UsagePrices() {
           <Td className="text-xs">{p.spec.effective_from || p.spec.effective_until ? `${p.spec.effective_from ?? '…'} → ${p.spec.effective_until ?? '…'}` : 'always'}</Td>
           <Td numeric>{p.revision}</Td>
           <Td className="whitespace-nowrap">{confirmDelete?.id === p.id
-            ? <span className="inline-flex flex-wrap items-center gap-2">Delete {p.id}? <Button variant="danger" size="sm" disabled={busy} onClick={() => void remove(p)}>Confirm delete</Button> <Button variant="ghost" size="sm" onClick={() => setConfirmDelete(null)}>Cancel</Button></span>
-            : <span className="inline-flex items-center gap-2"><Button size="sm" disabledReason={adminReason} aria-label={`Edit price ${p.id}`} onClick={() => open({ mode: 'edit', revision: p.revision }, draftFromPrice(p.spec))}>Edit</Button><Button variant="danger" size="sm" disabledReason={adminReason} aria-label={`Delete price ${p.id}`} onClick={() => { setConfirmDelete(p); setMessage(''); setConflict(false) }}>Delete</Button></span>}</Td>
+            ? <span className="inline-flex flex-wrap items-center gap-2">Delete {p.id}? <Button ref={(el) => el?.focus()} variant="danger" size="sm" disabled={busy} onClick={() => void remove(p)}>Confirm delete</Button> <Button variant="ghost" size="sm" onClick={() => { setConfirmDelete(null); setTimeout(() => document.querySelector<HTMLElement>(`[data-delete-price="${p.id}"]`)?.focus(), 0) }}>Cancel</Button></span>
+            : <span className="inline-flex items-center gap-2"><Button size="sm" disabledReason={adminReason} aria-label={`Edit price ${p.id}`} onClick={() => open({ mode: 'edit', revision: p.revision }, draftFromPrice(p.spec))}>Edit</Button><Button variant="danger" size="sm" disabledReason={adminReason} aria-label={`Delete price ${p.id}`} data-delete-price={p.id} onClick={() => { setConfirmDelete(p); setMessage(''); setConflict(false) }}>Delete</Button></span>}</Td>
         </tr>)}</tbody>
       </Table>}
 

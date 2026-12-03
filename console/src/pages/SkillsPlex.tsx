@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
 import { getCatalog, authenticatedRequest } from '../api/client'
+import ShortId from '../components/ShortId'
 import { Badge, Button, Code, EmptyState, Field, LoadError, Loading, Page, PageHeader, Panel, Section, StatusBadge, Table, Td, Th, Tabs, inputClass } from '../components/ui'
 
 interface SkillServer {
@@ -64,11 +65,11 @@ export default function SkillsPlex() {
         items={[
           { id: 'servers', label: 'Servers', count: servers.data?.length },
           { id: 'catalog', label: 'Catalog', count: catalog.data?.total },
-          { id: 'invocations', label: 'Invocations', count: invocations.data?.length },
+          { id: 'invocations', label: 'Invocations' },
         ]}
       >
         {activeQuery.isLoading && <Loading label="Loading SkillsPlex data" />}
-        {activeQuery.error && <LoadError what="SkillsPlex data" error={activeQuery.error} />}
+        {activeQuery.error && <LoadError what={tab === 'invocations' ? 'invocations' : tab === 'catalog' ? 'the catalog' : 'skill servers'} error={activeQuery.error} onRetry={() => void activeQuery.refetch()} />}
 
         {tab === 'servers' && !activeQuery.isLoading && !activeQuery.error && (
           <Section title="Running skill servers" description="Skill servers that are deployed and reachable through SkillsPlex.">
@@ -124,7 +125,7 @@ export default function SkillsPlex() {
         )}
 
         {tab === 'invocations' && !activeQuery.isLoading && !activeQuery.error && (
-          <Section title="Recent invocations" description="Skills that agents called, with the trace to follow.">
+          <Section title="Recent invocations" description="The 100 most recent skill invocations reported by agents. These are reports, not verified calls.">
             {invocations.data && invocations.data.length > 0 ? (
               <Table caption="Recent skill invocations">
                 <thead>
@@ -145,8 +146,8 @@ export default function SkillsPlex() {
                       <Td><Badge>{inv.skill_name}</Badge></Td>
                       <Td mono>{inv.instance_id}</Td>
                       <Td><StatusBadge status={inv.status} /></Td>
-                      <Td numeric muted>{inv.duration_ms != null ? `${inv.duration_ms}ms` : 'unknown'}</Td>
-                      <Td mono muted>{inv.trace_id ? inv.trace_id.slice(0, 8) : 'unknown'}</Td>
+                      <Td numeric muted>{inv.duration_ms != null ? `${inv.duration_ms.toLocaleString('en-US')} ms` : 'unknown'}</Td>
+                      <Td mono muted><ShortId value={inv.trace_id} empty="unknown" /></Td>
                       <Td muted>{inv.user_id ?? 'unknown'}</Td>
                     </tr>
                   ))}

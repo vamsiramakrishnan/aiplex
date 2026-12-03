@@ -13,11 +13,11 @@ const SECTIONS = [
 // QuotaPlex sections share one header and tab strip: allocations, budgets and the usage ledger.
 function QuotaTabs({ children }: { children: ReactNode }) {
   return <Page>
-    <div className="space-y-4">
-      <PageHeader title="QuotaPlex" module="quotaplex" description="Allocations, held exposure and reviewed reconciliation for your tenant." />
+    <PageHeader title="QuotaPlex" module="quotaplex" description="Allocations, held exposure and reviewed reconciliation for your tenant." />
+    <div>
       <TabNav label="QuotaPlex sections" items={SECTIONS} />
+      <div className="pt-6">{children}</div>
     </div>
-    {children}
   </Page>
 }
 

@@ -4,7 +4,7 @@ import { Link, useNavigate } from 'react-router-dom'
 import { getCatalog, listInstances } from '../api/client'
 import { countOf } from '../api/counts'
 import ToolConnectionsPanel from '../components/ToolConnectionsPanel'
-import { Button, EmptyState, LoadError, Loading, Page, PageHeader, Panel, Section, StatusBadge, Table, Tabs, Td, Th, inputClass } from '../components/ui'
+import { Badge, Button, EmptyState, Field, LoadError, Loading, Page, PageHeader, Panel, Section, StatusBadge, Table, Tabs, Td, Th, inputClass } from '../components/ui'
 
 type Tab = 'instances' | 'catalog' | 'connections'
 
@@ -33,7 +33,7 @@ export default function MCPlex() {
         value={tab}
         onChange={setTab}
         items={[
-          { id: 'instances', label: 'Instances', count: instances.data?.length },
+          { id: 'instances', label: 'Instances', count: instances.isSuccess ? (instances.data ?? []).length : undefined },
           { id: 'catalog', label: 'Catalog', count: catalog.data?.total },
           { id: 'connections', label: 'Tool connections' },
         ]}
@@ -43,21 +43,16 @@ export default function MCPlex() {
         {tab !== 'connections' && activeQuery.error && <LoadError what={tab === 'catalog' ? 'the catalog' : 'instances'} error={activeQuery.error} onRetry={() => void activeQuery.refetch()} />}
 
         {tab === 'instances' && !instances.isLoading && !instances.error && (
-          <Section title="Instances" description="MCP servers deployed from the catalog.">
+          <Section title="Deployed MCP servers" description="MCP servers deployed from the catalog.">
             {!instances.data?.length ? (
               <EmptyState action={<Button onClick={() => setTab('catalog')}>Browse the catalog</Button>}>
                 No MCP server instances yet. Instances are MCP servers deployed from the catalog to a cluster.
               </EmptyState>
             ) : (
               <>
-                <input
-                  type="search"
-                  aria-label="Search instances"
-                  placeholder="Search instances…"
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  className={inputClass + ' max-w-sm'}
-                />
+                <Field label="Search instances" className="max-w-sm">
+                  {(control) => <input {...control} type="search" placeholder="Name or template" value={search} onChange={(e) => setSearch(e.target.value)} className={inputClass} />}
+                </Field>
                 {filteredInstances.length === 0 ? (
                   <EmptyState>No instance matches &ldquo;{search}&rdquo;.</EmptyState>
                 ) : (
@@ -83,19 +78,18 @@ export default function MCPlex() {
         )}
 
         {tab === 'catalog' && !catalog.isLoading && !catalog.error && (
-          <Section title="Catalog" description="MCP server templates you can deploy.">
+          <Section title="MCP server templates" description="Templates you can deploy as MCP servers.">
             {!catalog.data?.templates?.length ? (
               <EmptyState>The catalog has no MCP server templates.</EmptyState>
             ) : (
               <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                 {catalog.data.templates.map((t) => (
-                  <Panel key={t.id} className="space-y-3">
-                    <Section
-                      level={3}
-                      title={t.name}
-                      description={t.description}
-                      actions={t.verified ? <StatusBadge status="Verified" tone="ok" /> : undefined}
-                    />
+                  <Panel key={t.id} className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-medium text-fg">{t.name}</span>
+                      {t.verified && <Badge>Verified</Badge>}
+                    </div>
+                    <p className="text-sm text-muted">{t.description}</p>
                     <Button onClick={() => navigate(`/deploy?plane=mcplex&template=${t.id}`)} aria-label={`Deploy ${t.name}`}>Deploy</Button>
                   </Panel>
                 ))}

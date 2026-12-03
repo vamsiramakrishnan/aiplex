@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useLocation } from 'react-router-dom'
 import * as api from '../api/usage'
 import UsagePrices from './UsagePrices'
 import { useAccess } from '../hooks/useAccess'
 import { ErrorPanel } from '../components/UsageError'
+import { unreportedText } from '../components/OverviewUsageCells'
 import { useFocusTrap } from '../hooks/useFocusTrap'
 import ShortId from '../components/ShortId'
 import { Badge, Button, CodeBlock, DescriptionList, EmptyState, Field, Loading, Notice, Page, PageHeader, Panel, Section, Stat, StatusBadge, Table, Td, Th, checkboxClass, inputClass, selectClass } from '../components/ui'
@@ -100,7 +102,7 @@ function tokenCell(g: api.SummaryGroup, name: api.TokenCounter): string {
   const sum = g.tokens[name]
   if (sum === undefined) return api.UNKNOWN
   const missing = g.tokens_unknown[name]
-  const text = missing !== undefined && api.toBig(missing) > 0n ? `${api.formatCount(sum)} (+${api.formatCount(missing)} unknown)` : api.formatCount(sum)
+  const text = missing !== undefined && api.toBig(missing) > 0n ? `${api.formatCount(sum)} (${unreportedText(missing)})` : api.formatCount(sum)
   // The sum includes counters that are not final; never show it bare.
   return boundedOf(g) > 0n ? `${text} (incl. ${api.formatCount(boundedOf(g).toString())} bounded)` : text
 }
@@ -163,7 +165,7 @@ function Headline({ summary }: { summary: api.UsageSummary }) {
   const units = api.unitHeadlines(summary.groups)
   const unitNames = api.UNIT_COUNTERS.filter((n) => units[n])
   const batchRecords = api.sumCounts(summary.groups.map((g) => g.batch_records))
-  const tokenLine = (label: string, t: api.TokenHeadline) => <p>{label} <strong className="tabular-nums">{t.reported ? api.formatCount(t.total.toString()) : api.UNKNOWN}</strong>{t.reported && t.unknownRecords > 0n && <span className={muted}> (+{api.countNoun(t.unknownRecords.toString(), 'record')} unreported)</span>}</p>
+  const tokenLine = (label: string, t: api.TokenHeadline) => <p>{label} <strong className="tabular-nums">{t.reported ? api.formatCount(t.total.toString()) : api.UNKNOWN}</strong>{t.reported && t.unknownRecords > 0n && <span className={muted}> ({unreportedText(t.unknownRecords.toString())})</span>}</p>
   return <section aria-label="Usage totals" className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
     <div role="group" aria-label="Requests"><Stat label="Requests" value={api.formatCount(requests.toString())} detail={`${api.countNoun(errors.toString(), 'error')} · ${api.formatCount(denied.toString())} denied · ${api.countNoun(summary.records_scanned, 'record')} scanned`} /></div>
     <Panel className="space-y-1"><div role="group" aria-label="Tokens" className="space-y-1"><p className={muted}>Tokens</p>{tokenLine('Input', input)}{tokenLine('Output', output)}{unknownUsage > 0n && <p className={muted}>{api.countNoun(unknownUsage.toString(), 'record')} reported no usage at all</p>}{bounded > 0n && <Notice tone="warning" role="note" className="text-xs">Not final: includes {api.countNoun(bounded.toString(), 'bounded record')} ({boundedBreakdown(summary.groups)}). Their counters are summed as reported.</Notice>}</div></Panel>
@@ -207,9 +209,9 @@ function Breakdown({ summary }: { summary: api.UsageSummary }) {
       <tbody>{rows.map(({ g }, i) => {
         const width = maxRequests > 0 ? Math.max(2, Math.round((Number(g.requests) / maxRequests) * 100)) : 0
         return <tr key={`${groupLabel(g, summary.group_by)}-${g.bucket_start ?? ''}-${i}`}>
-          <th scope="row" className="min-w-40 border-b border-line px-3 py-2 text-left align-top font-normal text-fg">{groupLabel(g, summary.group_by)}</th>
+          <th scope="row" className="min-w-40 px-3 py-2 text-left align-top font-normal text-fg [tr:not(:last-child)>&]:border-b [tr:not(:last-child)>&]:border-line">{groupLabel(g, summary.group_by)}</th>
           {bucketed && <Td mono>{g.bucket_start ?? '—'}</Td>}
-          <Td numeric><div>{api.formatCount(g.requests)}</div><div aria-hidden="true" className="ml-auto mt-1 h-1.5 w-24 rounded-md bg-surface"><div className="h-1.5 rounded-md bg-brand-600" style={{ width: `${width}%` }} /></div></Td>
+          <Td numeric><div>{api.formatCount(g.requests)}</div><div aria-hidden="true" className="ml-auto mt-1 h-1.5 w-24 rounded-md bg-surface"><div className="h-1.5 rounded-md bg-muted" style={{ width: `${width}%` }} /></div></Td>
           <Td numeric>{tokenCell(g, 'input_tokens')}</Td>
           <Td numeric>{tokenCell(g, 'output_tokens')}</Td>
           <Td numeric>{tokenCell(g, 'cache_write_tokens')}</Td>
@@ -275,18 +277,19 @@ const counter = (r: api.UsageRecord, name: api.TokenCounter) => {
   // A bounded count is never shown bare: it is not a final exact figure.
   return r.usage_bound === 'lower_bound' ? `≥ ${text} (lower bound)` : `${text} (${api.USAGE_BOUND_LABEL[r.usage_bound]})`
 }
-const unitsText = (r: api.UsageRecord): string => {
-  const parts = api.UNIT_COUNTERS.filter((n) => r.usage?.[n] !== undefined && r.usage?.[n] !== null).map((n) => `${n === 'generated_images' ? '' : `${api.UNIT_LABEL[n]} `}${api.formatUnit(n, r.usage![n], r.image_size, r.image_quality)}`)
-  return parts.length ? parts.join(', ') : '—'
-}
-const modalityText = (r: api.UsageRecord): string => {
-  const parts = api.MODALITY_COUNTERS.filter((n) => r.usage?.[n] !== undefined && r.usage?.[n] !== null).map((n) => `${api.MODALITY_LABEL[n]} ${api.formatCount(r.usage![n])}`)
-  return parts.length ? parts.join(', ') : '—'
-}
 /** Status plus, for capacity rejections, the distinct reason. */
 function StatusCell({ r }: { r: api.UsageRecord }) {
   const reason = r.error_class ? api.CAPACITY_REASONS[r.error_class] : undefined
   return <><StatusBadge status={r.status} />{reason && <span className="ml-1"><Badge title={reason.text}>{reason.label}</Badge></span>}</>
+}
+/** The principal, else the agent, else the client; the agent on a second line when it acts for a principal. */
+function CallerCell({ r }: { r: api.UsageRecord }) {
+  const main = r.principal_id || r.actor_id || r.client_id
+  if (!main) return <>{none}</>
+  return <>
+    <div><ShortId value={main} /></div>
+    {r.principal_id && r.actor_id && <div className={muted}>via <ShortId value={r.actor_id} /></div>}
+  </>
 }
 const when = (iso: string) => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? iso : d.toLocaleString() }
 
@@ -384,17 +387,18 @@ function RecordsSection({ filter }: { filter: api.UsageFilter }) {
       : query.isError ? <ErrorPanel error={query.error} what="usage records" onRetry={() => void query.refetch()} />
       : !page || page.records.length === 0 ? <EmptyState>{cursors.length > 1 ? 'No older requests.' : 'No requests match these filters.'}</EmptyState>
       : <Table caption="Usage records, newest first">
-        <thead><tr>{['Time', 'Plane', 'Model / tool', 'Agent', 'Principal', 'Client', 'Status'].map((h) => <Th key={h}>{h}</Th>)}{['Tokens in', 'Tokens out', 'Cache write'].map((h) => <Th key={h} align="right">{h}</Th>)}<Th>Modality tokens</Th><Th>Units</Th><Th align="right">Cost</Th><Th align="right">Latency</Th><Th>Source</Th></tr></thead>
+        <thead><tr><Th>Time</Th><Th>Model / tool</Th><Th>Caller</Th><Th>Status</Th><Th align="right">Tokens in</Th><Th align="right">Tokens out</Th><Th align="right">Cost</Th><Th align="right">Latency</Th></tr></thead>
         <tbody>{page?.records.map((r) => <tr key={r.id}>
           <Td className="whitespace-nowrap"><Button variant="link" aria-label={`Open details for record ${r.id}`} onClick={() => setSelected(r)}>{when(r.started_at)}</Button></Td>
-          <Td>{r.plane}</Td>
-          <Td>{target(r)}{api.isSessionRecord(r) && <span className="ml-1"><Badge title="WebSocket session: metered as one request; usage is advisory">session</Badge></span>}{r.batch && <span className="ml-1"><Badge title="Part of a provider batch job">batch</Badge></span>}</Td>
-          <Td><ShortId value={r.actor_id} /></Td><Td><ShortId value={r.principal_id} /></Td><Td><ShortId value={r.client_id} /></Td>
+          <Td>
+            <div className="break-words">{target(r)}{api.isSessionRecord(r) && <span className="ml-1"><Badge title="WebSocket session: metered as one request; usage is advisory">session</Badge></span>}{r.batch && <span className="ml-1"><Badge title="Part of a provider batch job">batch</Badge></span>}{r.source === 'reported' && <span className="ml-1"><SourceBadge r={r} /></span>}</div>
+            <div className={muted}>{r.plane}</div>
+          </Td>
+          <Td><CallerCell r={r} /></Td>
           <Td><StatusCell r={r} /></Td>
-          <Td numeric>{counter(r, 'input_tokens')}</Td><Td numeric>{counter(r, 'output_tokens')}</Td><Td numeric>{counter(r, 'cache_write_tokens')}</Td>
-          <Td className="text-xs">{modalityText(r)}</Td><Td className="text-xs">{unitsText(r)}</Td>
-          <Td numeric className="whitespace-nowrap">{api.formatCost(r.cost)}{r.usage_bound && <span className={`${muted} ml-1`}>(from bounded usage)</span>}{(r.cost.basis === 'settled' || r.cost.basis === 'estimated' || r.cost.basis === 'reported') && <span className={`${muted} ml-1`}>{r.cost.basis}{r.cost.backfilled_at ? ', backfilled' : ''}</span>}</Td>
-          <Td numeric className="whitespace-nowrap">{r.latency_ms} ms</Td><Td><SourceBadge r={r} /></Td>
+          <Td numeric>{counter(r, 'input_tokens')}</Td><Td numeric>{counter(r, 'output_tokens')}</Td>
+          <Td numeric className="whitespace-nowrap"><div>{api.formatCost(r.cost)}{r.usage_bound && <span className={`${muted} ml-1`}>(from bounded usage)</span>}</div>{(r.cost.basis === 'settled' || r.cost.basis === 'estimated' || r.cost.basis === 'reported') && <div className={muted}>{r.cost.basis}{r.cost.backfilled_at ? ', backfilled' : ''}</div>}</Td>
+          <Td numeric className="whitespace-nowrap">{r.latency_ms} ms</Td>
         </tr>)}</tbody>
       </Table>}
     {page && <div className="flex items-center gap-3"><Button disabled={cursors.length <= 1} onClick={() => setCursors((c) => c.slice(0, -1))}>Newer</Button><span className={muted}>Page {cursors.length}</span><Button disabled={!page.next_cursor} onClick={() => setCursors((c) => [...c, page.next_cursor!])}>Older</Button></div>}
@@ -408,8 +412,14 @@ export default function Usage() {
   const access = useAccess()
   const [draft, setDraft] = useState<FilterDraft>(emptyDraft)
   const [applied, setApplied] = useState<api.UsageFilter>(() => buildFilter(emptyDraft))
+  const { hash } = useLocation()
+  // /usage#model-prices lands on the prices, which sit below the records.
+  useEffect(() => {
+    if (hash !== '#model-prices' || !access.isOperator) return
+    document.getElementById('model-prices')?.scrollIntoView?.()
+  }, [hash, access.isOperator])
   return <Page>
-    <PageHeader title="Usage" description={`Requests, tokens and cost of every model and tool call, by any client or agent. Unknown usage and cost are shown as “unknown”, never as zero. ${access.isAdmin ? 'You see every record in the tenant.' : 'You see only the requests where you are the principal or the agent.'}`} />
+    <PageHeader title="Usage" description={access.isAdmin ? 'Requests, tokens and cost of every model and tool call in this tenant.' : 'Requests, tokens and cost of your own model and tool calls.'} />
     <FilterBar draft={draft} onChange={setDraft} onApply={() => setApplied(buildFilter(draft))} />
     <SummarySection filter={applied} />
     <RecordsSection filter={applied} />

@@ -26,7 +26,7 @@ export default function ToolConnectionTools({ id, onClose }: { id: string; onClo
         description="Sends a real tools/list to the server with the connection’s credential and tools policy applied, and shows the tools callers can see. It does not call any tool."
         actions={(
           <>
-            <Button onClick={() => list.mutate()} disabled={list.isPending}>{list.isPending ? 'Listing…' : list.data ? 'List again' : 'List tools'}</Button>
+            <Button autoFocus onClick={() => list.mutate()} disabled={list.isPending}>{list.isPending ? 'Listing…' : list.data ? 'List again' : 'List tools'}</Button>
             <Button variant="ghost" onClick={onClose}>Close</Button>
           </>
         )}

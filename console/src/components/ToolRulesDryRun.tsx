@@ -98,7 +98,7 @@ export default function ToolRulesDryRun({ connectionId }: { connectionId: string
         <Field label="Candidate rules instead of the saved ones (optional JSON)" hint="Try rules before saving them. They replace the saved rules for this test only.">
           {(c) => <textarea {...c} className={textareaClass} rows={4} value={f.candidate} onChange={set('candidate')} spellCheck={false} />}
         </Field>
-        {localError && <p role="alert" className="text-xs text-status-denied-fg">{localError}</p>}
+        {localError && <Notice tone="denied" role="alert">{localError}</Notice>}
         <div><Button type="submit" disabled={run.isPending}>{run.isPending ? 'Testing…' : 'Run dry run'}</Button></div>
         {run.isError && (
           <Notice tone="denied" role="alert" className="space-y-1">
@@ -123,7 +123,7 @@ export default function ToolRulesDryRun({ connectionId }: { connectionId: string
                     {result.trace.map((t, i) => (
                       <tr key={`${t.set}-${t.id}-${i}`}>
                         <Td>{t.set}</Td><Td mono>{t.id}</Td><Td>{t.effect}</Td>
-                        <Td>{t.result}</Td><Td className="whitespace-pre-wrap">{t.error || '-'}</Td>
+                        <Td>{t.result}</Td><Td className="whitespace-pre-wrap">{t.error || 'none'}</Td>
                       </tr>
                     ))}
                   </tbody>

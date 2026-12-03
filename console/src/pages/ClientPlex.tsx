@@ -94,7 +94,8 @@ export default function ClientPlex() {
   })
   // A profile prefills a new registration from the fields the API returned for it: its ID, its first mode and protocol.
   const prefill = (profile: Profile) => changeEditor(JSON.stringify(registrationFromProfile(profile), null, 2), '', 0)
-  const actionError = save.error ?? render.error ?? remove.error
+  const [confirming, setConfirming] = useState<string | null>(null)
+  const tableError = render.error ?? remove.error
   const startOver = () => changeEditor(JSON.stringify(starter, null, 2), '', 0)
   return (
     <Page>
@@ -103,7 +104,6 @@ export default function ClientPlex() {
         title="ClientPlex"
         description="Register coding harnesses and other clients, and review the configuration and network access each one needs."
       />
-      {actionError && <Notice tone="denied" role="alert">{actionError.message}</Notice>}
 
       <Section title="Supported profiles" description="A profile describes a client and the modes and wire protocols it supports. Use one to prefill a registration.">
         {profiles.isPending && <Loading label="Loading profiles" />}
@@ -132,6 +132,7 @@ export default function ClientPlex() {
       <Section title="Registrations" description="A registration binds a client profile to a principal and a destination.">
         {registrations.isPending && <Loading label="Loading registrations" />}
         {registrations.isError && <LoadError what="registrations" error={registrations.error} onRetry={() => { void registrations.refetch() }} />}
+        {tableError && <Notice tone="denied" role="alert">{tableError.message}</Notice>}
         {registrations.data?.length === 0 && <EmptyState>No registrations yet. Use a profile above or start a new registration below.</EmptyState>}
         {!!registrations.data?.length && (
           <Table caption="Registrations">
@@ -147,9 +148,19 @@ export default function ClientPlex() {
                   <Td numeric>{record.revision}</Td>
                   <Td align="right">
                     <div className="flex justify-end gap-2">
-                      <Button size="sm" onClick={() => changeEditor(JSON.stringify(record.spec, null, 2), record.id, record.revision)}>Edit</Button>
-                      <Button size="sm" onClick={() => requestPlan(record.id)}>Plan</Button>
-                      <Button size="sm" variant="danger" onClick={() => remove.mutate({ record, generation: draftGeneration.current })} disabled={remove.isPending}>Delete</Button>
+                      {confirming === record.id ? (
+                        <>
+                          <span className="self-center text-xs text-muted">Delete {record.id}?</span>
+                          <Button size="sm" variant="danger" autoFocus onClick={() => { remove.mutate({ record, generation: draftGeneration.current }); setConfirming(null) }} disabled={remove.isPending}>Confirm delete</Button>
+                          <Button size="sm" onClick={() => setConfirming(null)}>Cancel</Button>
+                        </>
+                      ) : (
+                        <>
+                          <Button size="sm" aria-label={`Edit ${record.id}`} onClick={() => changeEditor(JSON.stringify(record.spec, null, 2), record.id, record.revision)}>Edit</Button>
+                          <Button size="sm" aria-label={`Plan ${record.id}`} onClick={() => requestPlan(record.id)}>Plan</Button>
+                          <Button size="sm" variant="danger" aria-label={`Delete ${record.id}`} onClick={() => setConfirming(record.id)} disabled={remove.isPending}>Delete</Button>
+                        </>
+                      )}
                     </div>
                   </Td>
                 </tr>
@@ -159,15 +170,16 @@ export default function ClientPlex() {
         )}
       </Section>
 
-      <Section
-        title={revision ? `Edit registration ${selected}, revision ${revision}` : 'New registration'}
-        actions={<Button variant="ghost" onClick={startOver}>Start over</Button>}
-      >
+      <Section title={revision ? `Edit registration ${selected}, revision ${revision}` : 'New registration'}>
         <Panel className="max-w-3xl space-y-3">
           <Field label="Registration JSON" hint="Use credential references and environment-variable names. Do not paste tokens or keys.">
             {(control) => <textarea {...control} className={textareaClass} rows={16} value={editor} onChange={(event) => updateEditor(event.target.value)} />}
           </Field>
-          <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate({ editor, revision, selected, session: editorSession.current })}>{save.isPending ? 'Saving…' : 'Save registration'}</Button>
+          {save.error && <Notice tone="denied" role="alert">{save.error.message}</Notice>}
+          <div className="flex gap-2">
+            <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate({ editor, revision, selected, session: editorSession.current })}>{save.isPending ? 'Saving…' : 'Save registration'}</Button>
+            <Button onClick={startOver}>Start over</Button>
+          </div>
         </Panel>
       </Section>
 

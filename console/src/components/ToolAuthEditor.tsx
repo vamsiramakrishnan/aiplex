@@ -116,7 +116,7 @@ export default function ToolAuthEditor({ record, catalog, onSaved, onReload, onC
           <Notice tone="warning" role="alert" className="space-y-2">
             <p className="font-medium">This connection was changed by someone else.</p>
             <p>Your edits were not saved. Reload the latest version, then review it and make your changes again.</p>
-            <Button variant="primary" onClick={reload} disabled={reloading}>{reloading ? 'Reloading…' : 'Reload latest'}</Button>
+            <Button onClick={reload} disabled={reloading}>{reloading ? 'Reloading…' : 'Reload latest'}</Button>
           </Notice>
         )}
         {failure && <Notice tone="denied" role="alert">Could not save: {failure}</Notice>}
@@ -129,7 +129,7 @@ export default function ToolAuthEditor({ record, catalog, onSaved, onReload, onC
           </>}
         >
           {(c) => (
-            <select {...c} value={authType} onChange={(e) => changeType(e.target.value)} className={selectClass} disabled={conflict}>
+            <select {...c} autoFocus value={authType} onChange={(e) => changeType(e.target.value)} className={selectClass} disabled={conflict}>
               <option value="" disabled={lockedToAuth}>Default for this connection ({catalog.default_type})</option>
               {catalog.types.map((t) => (
                 <option key={t.type} value={t.type} disabled={!managed && t.execution_credential_mode === CONNECTION_AUTH}>{t.title} ({t.type})</option>
@@ -160,7 +160,7 @@ export default function ToolAuthEditor({ record, catalog, onSaved, onReload, onC
         </fieldset>
 
         <div className="flex gap-2">
-          <Button type="submit" variant="primary" disabled={saving || conflict}>{saving ? 'Saving…' : 'Save'}</Button>
+          <Button type="submit" variant="primary" disabled={saving || conflict}>{saving ? 'Saving…' : 'Save authentication'}</Button>
           <Button onClick={onCancel}>Cancel</Button>
         </div>
       </form>

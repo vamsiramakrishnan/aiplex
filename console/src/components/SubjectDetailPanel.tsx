@@ -1,6 +1,8 @@
+import { useEffect, useRef } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { getSubject, type OverviewAccessItem, type OverviewAccessPointQuota, type SubjectDetail, type SubjectKind } from '../api/overview'
 import { errorStatus } from '../api/accessPoints'
+import { countNoun } from '../api/usage'
 import { CostText, RequestsText, TokensText, UsageGroupsTable, lastSeenText } from './OverviewUsageCells'
 import { Button, Code, DescriptionList, EmptyState, Loading, LoadError, Notice, Panel, Section, StatusBadge, Table, Td, Th, toneText, type Tone } from './ui'
 
@@ -72,10 +74,17 @@ export function CoverageBadge({ coverage }: { coverage: OverviewAccessPointQuota
 /** Everything the overview knows about one subject: identity, access with reasons, quota, usage. */
 export default function SubjectDetailPanel({ kind, id, since, onClose }: { kind: SubjectKind; id: string; since: string; onClose: () => void }) {
   const q = useQuery({ queryKey: ['overview-subject', kind, id, since], queryFn: () => getSubject(kind, id, since) })
+  const ref = useRef<HTMLElement>(null)
+  // The panel opens below the table: move focus to it so a keyboard or screen reader user lands on it.
+  useEffect(() => { ref.current?.focus() }, [])
+  const close = () => {
+    onClose()
+    setTimeout(() => [...document.querySelectorAll<HTMLElement>('[data-details-for]')].find(el => el.dataset.detailsFor === id)?.focus(), 0)
+  }
   return (
-    <aside aria-label={`Details for ${id}`}>
+    <aside ref={ref} tabIndex={-1} aria-label={`Details for ${id}`} className="focus:outline-none">
       <Panel className="space-y-4">
-        <Section level={3} title={q.data?.display_name || id} actions={<Button variant="ghost" size="sm" onClick={onClose}>Close</Button>} />
+        <Section title={q.data?.display_name || id} actions={<Button variant="ghost" size="sm" onClick={close}>Close</Button>} />
         {q.isLoading && <Loading label="Loading details…" />}
         {q.isError && (errorStatus(q.error) === 403
           ? <Notice tone="denied" role="alert">You do not have access to subject details.</Notice>
@@ -119,7 +128,9 @@ function Body({ d }: { d: SubjectDetail }) {
         {(d.quota.access_points ?? []).map(a => (
           <div key={a.access_point_id} className="text-sm">
             <Code>{a.access_point_id}</Code>{a.qos_class ? ` (${a.qos_class})` : ''}: <CoverageBadge coverage={a.coverage} /> <span className="text-xs text-muted">{a.coverage.detail}</span>
-            <div className="text-xs text-muted">Allocations: {a.allocations?.budgets?.length ?? 0} budgets, {a.allocations?.rates?.length ?? 0} rate limits, {a.allocations?.concurrency?.length ?? 0} concurrency limits</div>
+            <div className="text-xs text-muted">{a.coverage.state === 'unknown'
+              ? 'Allocations: unknown (no quota policy is visible to this server)'
+              : `Allocations: ${countNoun(a.allocations?.budgets?.length ?? 0, 'budget')}, ${countNoun(a.allocations?.rates?.length ?? 0, 'rate limit')}, ${countNoun(a.allocations?.concurrency?.length ?? 0, 'concurrency limit')}`}</div>
           </div>
         ))}
         <p className="text-sm text-fg">{d.quota.balance.available ? 'Balance is available.' : <>Balance unavailable: {d.quota.balance.reason || 'no reason given'}</>}</p>

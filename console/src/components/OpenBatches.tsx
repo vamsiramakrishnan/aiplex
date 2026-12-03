@@ -40,8 +40,9 @@ export default function OpenBatches() {
   const q = useQuery({ queryKey: ['model-batches', state, order, olderThan ?? '', cursor], queryFn: () => api.listBatches({ state: state || undefined, order, older_than: olderThan, cursor, limit: 50 }), retry: false })
   const reset = () => setCursors([''])
   const now = Date.now()
-  return <Section title={state === 'open' ? 'Open batches' : state === 'settled' ? 'Settled batches' : 'All batches'} description="Provider batch jobs created through AIPlex, newest first by default.">
-    <Notice tone="warning" role="note">An open batch holds quota exposure and a concurrency slot until its results are fetched through AIPlex. Until then its usage and cost stay unknown. Batches open for more than a day are highlighted: their results were probably never fetched.</Notice>
+  const staleCount = q.data ? q.data.batches.filter(b => isStaleOpen(b, now)).length : 0
+  return <Section title={state === 'open' ? 'Open batches' : state === 'settled' ? 'Settled batches' : 'All batches'} description="Provider batch jobs created through AIPlex, newest first by default. An open batch holds quota exposure and a concurrency slot until its results are fetched through AIPlex. Until then its usage and cost stay unknown.">
+    {staleCount > 0 && <Notice tone="warning" role="note">{staleCount === 1 ? '1 open batch has' : `${staleCount} open batches have`} been open for more than a day and {staleCount === 1 ? 'is' : 'are'} highlighted: the results were probably never fetched.</Notice>}
     <div className="flex flex-wrap gap-4">
       <Field label="Show" className="w-64">{(c) => <select {...c} className={selectClass} value={state} onChange={e => { setState(e.target.value as StateFilter); reset() }}><option value="open">Open (awaiting results)</option><option value="settled">Settled</option><option value="">All</option></select>}</Field>
       <Field label="Order" className="w-64">{(c) => <select {...c} className={selectClass} value={order} onChange={e => { setOrder(e.target.value as 'newest' | 'id'); reset() }}><option value="newest">Newest first</option><option value="id">By record ID</option></select>}</Field>
@@ -65,10 +66,10 @@ export default function OpenBatches() {
           </tr>
         })}</tbody>
       </Table>}
-    {q.data && <div className="flex items-center gap-3">
-      <Button disabled={cursors.length <= 1} onClick={() => setCursors(c => c.slice(0, -1))}>Previous</Button>
+    {q.data && (cursors.length > 1 || !!q.data.next_cursor) && <div className="flex items-center gap-3">
+      <Button disabledReason={cursors.length <= 1 ? 'This is the first page' : undefined} onClick={() => setCursors(c => c.slice(0, -1))}>Previous</Button>
       <span className="text-xs text-muted">Page {cursors.length}</span>
-      <Button disabled={!q.data.next_cursor} onClick={() => setCursors(c => [...c, q.data!.next_cursor!])}>Next</Button>
+      <Button disabledReason={!q.data.next_cursor ? 'No more batches' : undefined} onClick={() => setCursors(c => [...c, q.data!.next_cursor!])}>Next</Button>
     </div>}
   </Section>
 }

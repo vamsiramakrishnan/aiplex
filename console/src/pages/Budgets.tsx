@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ADMIN_REASON, useAccess } from '../hooks/useAccess'
 import {
@@ -377,9 +377,9 @@ function problems(f: FormValues, creating: boolean, keep: Set<string>): string[]
 
 function GroupRows({ prefix, groups, disabled, onChange }: { prefix: string; groups: GroupRef[]; disabled: boolean; onChange: (g: GroupRef[]) => void }) {
   return <div className="space-y-2">
-    {groups.map((g, i) => <div key={i} className="flex flex-wrap gap-2">
-      <input aria-label={`${prefix} group source ${i + 1}`} className={`${inputClass} flex-1`} placeholder="Source (issuer or provider)" value={g.source} disabled={disabled} onChange={(e) => onChange(groups.map((x, j) => (j === i ? { ...x, source: e.target.value } : x)))} />
-      <input aria-label={`${prefix} group ID ${i + 1}`} className={`${inputClass} flex-1`} placeholder="Group ID" value={g.id} disabled={disabled} onChange={(e) => onChange(groups.map((x, j) => (j === i ? { ...x, id: e.target.value } : x)))} />
+    {groups.map((g, i) => <div key={i} className="flex flex-wrap items-end gap-2">
+      <Field label="Source (issuer or provider)" className="min-w-40 flex-1">{(c) => <input {...c} aria-label={`${prefix} group source ${i + 1}`} className={inputClass} value={g.source} disabled={disabled} onChange={(e) => onChange(groups.map((x, j) => (j === i ? { ...x, source: e.target.value } : x)))} />}</Field>
+      <Field label="Group ID" className="min-w-40 flex-1">{(c) => <input {...c} aria-label={`${prefix} group ID ${i + 1}`} className={inputClass} value={g.id} disabled={disabled} onChange={(e) => onChange(groups.map((x, j) => (j === i ? { ...x, id: e.target.value } : x)))} />}</Field>
       <Button disabled={disabled} aria-label={`Remove ${prefix.toLowerCase()} group ${i + 1}`} onClick={() => onChange(groups.filter((_, j) => j !== i))}>Remove</Button>
     </div>)}
     <Button size="sm" disabled={disabled} onClick={() => onChange([...groups, { source: '', id: '' }])}>Add {prefix.toLowerCase()} group</Button>
@@ -394,6 +394,12 @@ function BudgetForm({ form, others, onClose, onSaved, onReload }: {
   const [f, setF] = useState<FormValues>(() => initial(editing?.spec ?? null))
   const set = <K extends keyof FormValues>(k: K, v: FormValues[K]) => { setF((p) => ({ ...p, [k]: v })); save.reset(); setConflict(false) }
   const [conflict, setConflict] = useState(false)
+  // The form opens below the table: move focus into it so a keyboard user is not left at the top of the page.
+  const first = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    first.current?.querySelector<HTMLElement>('input:not([disabled]), select:not([disabled])')?.focus()
+    first.current?.scrollIntoView?.({ block: 'nearest' })
+  }, [])
   const save = useMutation({
     mutationFn: () => putBudget(buildSpec(editing?.spec ?? null, f), editing ? (editing.revision as number) : 0),
     onSuccess: onSaved,
@@ -414,7 +420,7 @@ function BudgetForm({ form, others, onClose, onSaved, onReload }: {
     keep.has(`members.${KEEP_OF[key]}`) ? kept(label, (stored?.members as Record<string, unknown> | undefined)?.[KEEP_OF[key] as string])
     : <Field label={label}>{(c) => <textarea {...c} rows={2} className={textareaClass} value={f[key]} disabled={locked} placeholder="One per line" onChange={(e) => set(key, e.target.value)} />}</Field>
   return <Section title={editing ? `Edit budget ${editing.id}` : 'Add budget'}><Panel className="space-y-4">
-    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+    <div ref={first} className="grid grid-cols-1 gap-3 sm:grid-cols-2">
       {input('Budget ID', 'id', { disabled: !!editing, placeholder: 'For example platform-eng-monthly' })}
       {input('Display name, optional', 'displayName')}
       {keep.has('parent') ? kept('Parent budget', stored?.parent) : <Field label="Parent budget, optional">{(c) => <select {...c} className={selectClass} value={f.parent} disabled={locked} onChange={(e) => set('parent', e.target.value)}>

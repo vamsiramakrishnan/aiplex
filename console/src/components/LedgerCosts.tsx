@@ -12,7 +12,7 @@ export default function LedgerCosts() {
   const q = useQuery({ queryKey: ['llm-ledger-costs', since], queryFn: () => usageSummary({ since, plane: 'llmplex' }, ['model_id']) })
   return (
     <Section level={3} title="Cost tracking (last 24 hours)"
-      description={<>Unknown usage and cost are shown as &quot;unknown&quot;, never as zero. <Link to="/usage" className="text-brand-600 hover:underline">Open the full usage ledger</Link>.</>}>
+      description={<>Model requests, tokens and cost recorded in the usage ledger. <Link to="/usage" className="text-brand-600 hover:underline">Open the full usage ledger</Link>.</>}>
       {q.isLoading && <Loading label="Loading usage…" />}
       {q.isError && <ErrorNotice error={q.error} need="operator" what="usage" onRetry={() => void q.refetch()} />}
       {q.data && (q.data.groups.length === 0

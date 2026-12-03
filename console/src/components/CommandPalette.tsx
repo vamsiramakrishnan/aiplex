@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useId, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useNavigation } from './navigation'
-import { Button } from './ui'
+import { useFocusTrap } from '../hooks/useFocusTrap'
 
 interface Command {
   id: string
@@ -17,6 +17,8 @@ export default function CommandPalette() {
   const [selected, setSelected] = useState(0)
   const inputRef = useRef<HTMLInputElement>(null)
   const resultId = useId()
+  const listId = `${resultId}-list`
+  const dialogRef = useFocusTrap<HTMLDivElement>(open, () => setOpen(false))
   const navigate = useNavigate()
   // The same list, role filter and module filter as the side navigation. An entry the
   // navigation shows as unavailable (admin only, for an operator) is not offered here.
@@ -49,23 +51,23 @@ export default function CommandPalette() {
         setQuery('')
         setSelected(0)
       }
-      if (e.key === 'Escape') {
-        setOpen(false)
-      }
     }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
   }, [])
 
   useEffect(() => {
-    if (open) {
-      setTimeout(() => inputRef.current?.focus(), 0)
-    }
+    if (open) inputRef.current?.focus()
   }, [open])
 
   useEffect(() => {
     setSelected(0)
   }, [query])
+
+  // Keep the option that Enter will run in view when the list scrolls.
+  useEffect(() => {
+    if (open) document.getElementById(`${resultId}-opt-${selected}`)?.scrollIntoView?.({ block: 'nearest' })
+  }, [open, selected, resultId])
 
   function handleKeyDown(e: React.KeyboardEvent) {
     if (e.key === 'ArrowDown') {
@@ -90,7 +92,7 @@ export default function CommandPalette() {
       <div className="absolute inset-0 scrim" onClick={() => setOpen(false)} />
 
       {/* Palette */}
-      <div role="dialog" aria-modal="true" aria-label="Command palette" className="relative w-full max-w-lg overflow-hidden rounded-md border border-line bg-raised shadow-lg">
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-label="Command palette" className="relative w-full max-w-lg overflow-hidden rounded-md border border-line bg-raised shadow-lg">
         {/* Search input */}
         <div className="flex items-center border-b border-line px-4">
           <input
@@ -98,6 +100,11 @@ export default function CommandPalette() {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={handleKeyDown}
+            role="combobox"
+            aria-expanded="true"
+            aria-controls={listId}
+            aria-autocomplete="list"
+            aria-activedescendant={filtered[selected] ? `${resultId}-opt-${selected}` : undefined}
             aria-label="Command" placeholder="Type a command…"
             className="h-11 flex-1 bg-transparent text-sm text-fg placeholder:text-muted focus:outline-none"
           />
@@ -107,33 +114,35 @@ export default function CommandPalette() {
         </div>
 
         {/* Results */}
-        <div className="max-h-72 overflow-y-auto p-2">
+        <div id={listId} role="listbox" aria-label="Commands" className="max-h-72 overflow-y-auto p-2">
           {filtered.length === 0 ? (
             <p className="px-2 py-6 text-center text-sm text-muted">No matching commands.</p>
           ) : (
             sections.map((section) => {
               const items = filtered.filter((c) => c.section === section)
               return (
-                <div key={section}>
-                  <p className="px-2 pb-1 pt-2 text-xs font-medium text-muted">
+                <div key={section} role="group" aria-label={section}>
+                  <p aria-hidden="true" className="px-2 pb-1 pt-2 text-xs font-medium text-muted">
                     {section}
                   </p>
                   {items.map((cmd) => {
                     const idx = filtered.indexOf(cmd)
                     const purposeId = cmd.purpose ? `${resultId}-${idx}-purpose` : undefined
                     return (
-                      <Button
+                      <div
                         key={cmd.id}
-                        variant="ghost"
+                        id={`${resultId}-opt-${idx}`}
+                        role="option"
+                        aria-selected={idx === selected}
                         aria-label={cmd.label}
                         aria-describedby={purposeId}
                         onClick={() => run(cmd)}
                         onMouseEnter={() => setSelected(idx)}
-                        className={`w-full !justify-between font-normal ${idx === selected ? '!bg-surface' : ''}`}
+                        className={`flex min-h-9 cursor-pointer items-center justify-between gap-3 rounded-md border-l-2 px-3 text-sm text-fg ${idx === selected ? 'border-brand-600 bg-surface' : 'border-transparent'}`}
                       >
                         <span>{cmd.label}</span>
                         {cmd.purpose && <span id={purposeId} className="text-right text-xs text-muted">{cmd.purpose}</span>}
-                      </Button>
+                      </div>
                     )
                   })}
                 </div>

@@ -346,7 +346,8 @@ describe('Open batches', () => {
       ? { body: { batches: [batch({ id: 'i3', batch_id: 'batch_3', expected: 9 })] } }
       : { body: { batches: [batch({ attempt_id: 'att-1' }), batch({ id: 'i2', batch_id: 'batch_2', expected: 0, ended: true, provider_status: 'completed' })], next_cursor: 'i2' } })
     show(<OpenBatches />)
-    expect(await screen.findByRole('note')).toHaveTextContent('An open batch holds quota exposure and a concurrency slot until its results are fetched through AIPlex')
+    expect(await screen.findByText(/An open batch holds quota exposure and a concurrency slot until its results are fetched through AIPlex/)).toBeInTheDocument()
+    expect(screen.queryByRole('note')).not.toBeInTheDocument()
     expect(calls[0].url.searchParams.get('state')).toBe('open')
     const rows = within(await screen.findByRole('table')).getAllByRole('row')
     const one = rows.find((r) => r.textContent?.includes('batch_1'))!

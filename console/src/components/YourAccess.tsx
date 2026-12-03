@@ -26,7 +26,7 @@ export function IdentityCard() {
         <DescriptionList items={[
           { term: 'Name', detail: user.display_name || user.email },
           { term: 'Email', detail: <span className="break-all">{user.email}</span> },
-          { term: 'Principal', detail: <span className="flex flex-wrap items-center gap-2"><Code>{user.sub}</Code><CopyButton text={user.sub} label="your principal ID" /></span> },
+          { term: 'Principal', detail: <span className="flex flex-wrap items-center gap-2"><span className="min-w-0 break-all"><Code>{user.sub}</Code></span><CopyButton text={user.sub} label="your principal ID" /></span> },
           { term: 'Role', detail: user.roles.length ? user.roles.join(', ') : 'none (you can use the access points that admit you)' },
           { term: 'Grants', detail: user.scopes.length ? <span className="break-all font-mono text-xs">{user.scopes.join(' ')}</span> : 'none yet. Ask an administrator for model and tool grants.' },
           ...(ambient ? [{ term: 'Session', detail: 'Signed in by this server.' }] : []),
@@ -50,7 +50,7 @@ export function YourAccessPoints({ hideHeading }: { hideHeading?: boolean } = {}
         {views.map((v) => (
           <li key={v.id}>
             <Panel className="space-y-3">
-              <Section level={3} title={v.display_name || v.id} description={<span className="font-mono text-xs">{v.id}</span>} />
+              <Section level={hideHeading ? 2 : 3} title={v.display_name || v.id} description={<span className="font-mono text-xs">{v.id}</span>} />
               <ul className="space-y-1">
                 {v.endpoints.slice(0, 3).map((e) => (
                   <li key={e.url} className="flex flex-wrap items-center gap-2">

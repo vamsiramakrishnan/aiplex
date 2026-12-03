@@ -1,6 +1,7 @@
 import * as usage from '../api/usage'
 import type { APSummaryGroup } from '../api/accessPointUsage'
-import { Panel, Stat, Table, Td, Th } from './ui'
+import { unreportedText } from './OverviewUsageCells'
+import { Stat, Table, Td, Th } from './ui'
 
 const muted = 'text-xs text-muted'
 const UNKNOWN = usage.UNKNOWN
@@ -9,7 +10,7 @@ function tokenCell(g: APSummaryGroup, name: usage.TokenCounter): string {
   const sum = g.tokens[name]
   if (sum === undefined) return UNKNOWN
   const missing = g.tokens_unknown[name]
-  return missing !== undefined && usage.toBig(missing) > 0n ? `${usage.formatCount(sum)} (+${usage.formatCount(missing)} unknown)` : usage.formatCount(sum)
+  return missing !== undefined && usage.toBig(missing) > 0n ? `${usage.formatCount(sum)} (${unreportedText(missing)})` : usage.formatCount(sum)
 }
 
 /** Headline totals over groups that partition the records. Unknown stays unknown; currencies are never merged. */
@@ -19,23 +20,20 @@ export function UsageHeadline({ groups, label }: { groups: APSummaryGroup[]; lab
   const output = usage.tokenHeadline(groups, 'output_tokens')
   const requests = usage.sumCounts(groups.map(g => g.requests))
   const unknownCost = usage.sumCounts(groups.map(g => g.unknown_cost_records))
-  const tokenLine = (name: string, t: usage.TokenHeadline) => (
-    <p>{name} <strong>{t.reported ? usage.formatCount(t.total.toString()) : UNKNOWN}</strong>
-      {t.reported && t.unknownRecords > 0n && <span className={muted}> (+{usage.countNoun(t.unknownRecords.toString(), 'record')} unreported)</span>}</p>
-  )
+  const unreported = (t: usage.TokenHeadline) => (t.reported && t.unknownRecords > 0n ? unreportedText(t.unknownRecords.toString()) : null)
+  const tokenNotes = [unreported(input) && `Input ${unreported(input)}`, unreported(output) && `Output ${unreported(output)}`].filter(Boolean)
+  const tokenValue = input.reported || output.reported
+    ? `${input.reported ? usage.formatCount(input.total.toString()) : UNKNOWN} in · ${output.reported ? usage.formatCount(output.total.toString()) : UNKNOWN} out`
+    : UNKNOWN
   return (
     <div aria-label={label} className="grid gap-4 md:grid-cols-3">
       <div role="group" aria-label="Requests"><Stat label="Requests" value={usage.formatCount(requests.toString())} /></div>
-      <Panel><div role="group" aria-label="Tokens" className="space-y-1">
-        <p className={muted}>Tokens</p>{tokenLine('Input', input)}{tokenLine('Output', output)}
-      </div></Panel>
-      <Panel><div role="group" aria-label="Cost" className="space-y-1">
-        <p className={muted}>Cost (per currency and basis)</p>
-        {costs.length === 0 ? <p>{UNKNOWN}</p> : (
-          <ul>{costs.map(c => <li key={`${c.currency}-${c.basis}`}><strong className="tabular-nums">{usage.formatTotal(c)}</strong> <span className={muted}>{c.basis}</span></li>)}</ul>
-        )}
-        {unknownCost > 0n && <p className={muted}>{usage.countNoun(unknownCost.toString(), 'record')} {usage.countVerb(unknownCost.toString())} unknown cost and are not counted above.</p>}
-      </div></Panel>
+      <div role="group" aria-label="Tokens"><Stat label="Tokens" value={tokenValue} detail={tokenNotes.length > 0 ? tokenNotes.join(' · ') : undefined} /></div>
+      <div role="group" aria-label="Cost"><Stat
+        label="Cost (per currency and basis)"
+        value={costs.length === 0 ? UNKNOWN : <ul className="text-base">{costs.map(c => <li key={`${c.currency}-${c.basis}`}>{usage.formatTotal(c)} <span className={muted + ' font-normal'}>{c.basis}</span></li>)}</ul>}
+        detail={unknownCost > 0n ? `${usage.countNoun(unknownCost.toString(), 'record')} ${usage.countVerb(unknownCost.toString())} unknown cost and are not counted above.` : undefined}
+      /></div>
     </div>
   )
 }
@@ -65,10 +63,10 @@ export default function UsageSummaryTable({ groups, keyField, heading }: {
           const unknownUsage = usage.toBig(g.unknown_usage_records), unknownCost = usage.toBig(g.unknown_cost_records)
           return (
             <tr key={`${g.key[keyField] ?? ''}-${i}`}>
-              <th scope="row" className="border-b border-line px-3 py-2 text-left align-top font-normal text-fg">{g.key[keyField] || '(none)'}</th>
+              <th scope="row" className="px-3 py-2 text-left align-top font-normal text-fg [tr:not(:last-child)>&]:border-b [tr:not(:last-child)>&]:border-line">{g.key[keyField] || '(none)'}</th>
               <Td numeric>
                 <div>{usage.formatCount(g.requests)}</div>
-                <div aria-hidden="true" className="ml-auto mt-1 h-1.5 w-24 rounded-md bg-surface"><div className="h-1.5 rounded-md bg-brand-600" style={{ width: `${width}%` }} /></div>
+                <div aria-hidden="true" className="ml-auto mt-1 h-1.5 w-24 rounded-md bg-surface"><div className="h-1.5 rounded-md bg-muted" style={{ width: `${width}%` }} /></div>
               </Td>
               <Td numeric>{tokenCell(g, 'input_tokens')}</Td>
               <Td numeric>{tokenCell(g, 'output_tokens')}</Td>

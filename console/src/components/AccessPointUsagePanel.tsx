@@ -39,7 +39,7 @@ export default function AccessPointUsagePanel({ accessPointId }: { accessPointId
   return (
     <Section
       title="Usage"
-      description={'Unknown usage and cost are shown as "unknown", never as zero. Costs are shown per currency and basis and never added across currencies.'}
+      description={`Requests, tokens and cost of this access point in the ${TIME_PRESETS.find(p => p.id === preset)?.label.toLowerCase() ?? 'selected window'}.`}
       actions={
         <Field label="Time range">
           {c => (

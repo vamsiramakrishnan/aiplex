@@ -3,6 +3,7 @@ import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-do
 import { Button, Notice, Code, Badge } from './ui'
 import { useAuth } from '../hooks/useAuth'
 import { useModules } from '../hooks/useModules'
+import { consoleModules } from '../modules'
 import { ADMIN_REASON, DEPLOYMENT_ADMIN_REASON } from '../hooks/useAccess'
 import { openableBy, useNavigation } from './navigation'
 import { useFocusTrap } from '../hooks/useFocusTrap'
@@ -27,6 +28,9 @@ const routeLabels: Record<string, string> = {
   permissions: 'Permissions',
   deploy: 'Deploy',
   instances: 'Instances',
+  new: 'New',
+  edit: 'Edit',
+  budgets: 'Budgets',
   hooks: 'Hooks',
   tenants: 'Tenants',
   integrations: 'Integrations',
@@ -45,25 +49,31 @@ const MODULE_DOT: Record<string, string> = {
   '/skillsplex': 'bg-module-skillsplex',
 }
 
+/** Prefixes that are not a route: /instances and /identity have no screen of their own. */
+const NO_SCREEN = new Set(['instances', 'identity'])
+
 function Breadcrumbs() {
   const location = useLocation()
   const segments = location.pathname.split('/').filter(Boolean)
   // A top-level screen is named by its own title; breadcrumbs only help on nested routes.
-  if (segments.length < 2) return null
+  if (segments.length < 2 || location.pathname === '/identity/users') return null
   const crumbs = segments.map((seg, i) => ({
     path: '/' + segments.slice(0, i + 1).join('/'),
     label: routeLabels[seg] ?? decodeURIComponent(seg),
     isLast: i === segments.length - 1,
+    linked: !NO_SCREEN.has(seg),
   }))
   return (
-    <nav aria-label="Breadcrumb" className="hidden min-w-0 flex-wrap items-center text-sm text-muted sm:flex">
+    <nav aria-label="Breadcrumb" className="hidden min-w-0 flex-nowrap items-center text-sm text-muted lg:flex">
       {crumbs.map((crumb, i) => (
-        <span key={crumb.path} className="flex items-center">
+        <span key={crumb.path} className={`flex items-center ${crumb.isLast ? 'min-w-0' : 'shrink-0'}`}>
           {i > 0 && <span className="mx-1.5" aria-hidden="true">/</span>}
           {crumb.isLast ? (
-            <span aria-current="page" className="font-medium text-fg">{crumb.label}</span>
+            <span aria-current="page" title={crumb.label} className="truncate font-medium text-fg">{crumb.label}</span>
+          ) : crumb.linked ? (
+            <NavLink to={crumb.path} className="max-w-40 truncate underline-offset-2 hover:text-fg hover:underline">{crumb.label}</NavLink>
           ) : (
-            <NavLink to={crumb.path} className="underline-offset-2 hover:text-fg hover:underline">{crumb.label}</NavLink>
+            <span>{crumb.label}</span>
           )}
         </span>
       ))}
@@ -72,19 +82,22 @@ function Breadcrumbs() {
 }
 
 /** Ghost buttons on the always-dark navigation use the ink roles instead of the page roles. */
-const inkButton = '!text-ink-muted hover:!bg-ink-raised hover:!text-ink-fg'
-const navItem = 'flex h-8 items-center justify-between gap-2 rounded-md px-2 text-sm whitespace-nowrap'
+const inkButton = '!text-ink-muted hover:!bg-ink-raised hover:!text-ink-fg focus-visible:outline-ink-fg'
+const navItem = 'flex h-8 items-center justify-between gap-2 rounded-md px-2 text-sm whitespace-nowrap focus-visible:outline-ink-fg'
+
+const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
 
 export default function Layout() {
   const { user, logout, ambient } = useAuth()
   const { error } = useModules()
+  const location = useLocation()
+  // A module route reports the failure itself (RequireModule), so the banner is for the other screens.
+  const onModuleRoute = consoleModules.some((m) => location.pathname === m.path || location.pathname.startsWith(m.path + '/'))
   const { groups, hiddenForRole, access } = useNavigation()
   const [dark, toggleDark] = useDarkMode()
   const [open, setOpen] = useState(false)
   const navId = useId()
   const navigate = useNavigate()
-  const location = useLocation()
-
   // A phone shows the navigation as a drawer: modal while open, closed after navigating.
   useEffect(() => { setOpen(false) }, [location.pathname])
   const drawerRef = useFocusTrap<HTMLElement>(open, () => setOpen(false))
@@ -118,7 +131,7 @@ export default function Layout() {
       >
         <div className="flex h-12 shrink-0 items-center justify-between gap-2 px-4">
           {/* The sidebar is always dark, so it uses the reversed lockup in both themes. */}
-          <Link to="/overview" aria-label="AIPlex overview" onClick={() => setOpen(false)} className="rounded-md">
+          <Link to="/overview" aria-label="AIPlex overview" onClick={() => setOpen(false)} className="rounded-md focus-visible:outline-ink-fg">
             <img src={logoReversed} alt="" className="h-6 w-auto" />
           </Link>
           <Button variant="ghost" size="sm" aria-label="Close menu" onClick={() => setOpen(false)} className={`${inkButton} md:hidden`}>Close</Button>
@@ -176,7 +189,7 @@ export default function Layout() {
             </div>
           </div>
           <div className="flex items-center gap-1">
-            <Button variant="ghost" size="sm" onClick={toggleDark} className={inkButton}>{dark ? 'Light mode' : 'Dark mode'}</Button>
+            <Button variant="ghost" size="sm" onClick={toggleDark} className={inkButton}>{dark ? 'Use light theme' : 'Use dark theme'}</Button>
             {ambient
               ? <span className="px-2 text-xs text-ink-muted">Signed in by this server.</span>
               : <Button variant="ghost" size="sm" onClick={handleLogout} className={inkButton}>Sign out</Button>}
@@ -197,9 +210,9 @@ export default function Layout() {
             {activeTenant && (() => {
               const scope = (
                 <>
-                  <span className="hidden text-muted md:inline">Tenant</span>
+                  <span className="sr-only text-muted lg:not-sr-only">Tenant</span>
                   <Code>{activeTenant}</Code>
-                  {access.isAdmin && access.isDeploymentScoped && <span className="hidden md:inline"><Badge>{access.tenancyMode === 'multi' ? 'Multi' : 'Single'}</Badge></span>}
+                  {access.isAdmin && access.isDeploymentScoped && <span className="hidden lg:inline"><Badge>{access.tenancyMode === 'multi' ? 'Multi-tenant' : 'Single-tenant'}</Badge></span>}
                 </>
               )
               return access.isAdmin && access.isDeploymentScoped
@@ -207,19 +220,19 @@ export default function Layout() {
                 : <span title={tenantTitle} className="inline-flex items-center gap-1.5">{scope}</span>
             })()}
             {posture?.storage_backend && access.isOperator && (
-              <Link to="/platform" title="Active control-plane storage backend" className="hidden items-center text-muted hover:text-fg sm:inline-flex">
-                Store:&nbsp;<span className="font-mono text-fg">{posture.storage_backend}</span>
+              <Link to="/platform" title="Active control-plane storage backend" className="hidden items-center text-muted hover:text-fg lg:inline-flex">
+                Store&nbsp;<span className="font-mono text-fg">{posture.storage_backend}</span>
               </Link>
             )}
-            <Button size="sm" onClick={triggerCommandPalette}>
+            <Button size="sm" aria-keyshortcuts="Control+K Meta+K" onClick={triggerCommandPalette}>
               Search
-              <kbd className="hidden font-mono text-xs text-muted sm:inline">⌘K</kbd>
+              <kbd aria-hidden="true" className="hidden font-mono text-xs text-muted sm:inline">{isMac ? '⌘K' : 'Ctrl K'}</kbd>
             </Button>
           </div>
         </header>
 
         <main id="main" tabIndex={-1} className="min-w-0 flex-1 bg-canvas px-4 py-4 text-sm md:px-8 md:py-6 focus:outline-none">
-          {error && <Notice tone="denied" role="alert" className="mb-4">Module discovery unavailable. Module navigation is hidden.</Notice>}
+          {error && !onModuleRoute && <Notice tone="denied" role="alert" className="mb-4">Could not load modules: {error}. Module navigation is hidden.</Notice>}
           <Outlet />
         </main>
       </div>

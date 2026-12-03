@@ -10,14 +10,14 @@ export default function QuotaPlanPanel({ spec }: { spec: AccessPointSpec }) {
   const render = useMutation({ mutationFn: () => getQuotaPlan(spec.id), onSuccess: setPlan })
   const forbidden = errorStatus(render.error) === 403
 
+  // Without a QoS block there is no plan; the access point page says so under Quality of service.
+  if (!spec.qos) return null
   return (
     <Section title="Quota plan">
-      {!spec.qos ? (
-        <p className="text-sm text-muted">This access point has no QoS block, so there is nothing to render. Requests are not subject to access-point limits.</p>
-      ) : (
+      {
         <>
           <Notice tone="warning" role="note">
-            This access point has a QoS block, so requests through it are rejected until a matching quota binding is active.
+            This access point has a QoS block. If no active quota binding matches it, requests are rejected.
             Rendering a plan does not create one.
           </Notice>
           <p className="text-sm text-muted">
@@ -36,7 +36,7 @@ export default function QuotaPlanPanel({ spec }: { spec: AccessPointSpec }) {
           )}
           {plan && <PlanView plan={plan} />}
         </>
-      )}
+      }
     </Section>
   )
 }
@@ -54,7 +54,9 @@ function PlanView({ plan }: { plan: QuotaPlan }) {
           <ul className={'ml-5 list-disc text-sm ' + toneText('warning')}>{plan.warnings.map(w => <li key={w}>{w}</li>)}</ul>
         </Section>
       )}
-      <CodeBlock label="Quota policy fragment" copyText={fragment} copyLabel="quota policy fragment">{fragment}</CodeBlock>
+      <div className="max-h-96 overflow-y-auto rounded-md">
+        <CodeBlock label="Quota policy fragment" copyText={fragment} copyLabel="quota policy fragment">{fragment}</CodeBlock>
+      </div>
     </div>
   )
 }

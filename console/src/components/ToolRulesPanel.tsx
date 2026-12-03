@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { isRevisionConflict, type ToolConnectionRecord } from '../api/toolAuth'
 import { errorCode, errorMessage, knownRevision, parseRulesInput, putRules, rulesOf, type ToolRule } from '../api/toolConnections'
 import ToolRulesDryRun from './ToolRulesDryRun'
-import { Badge, Button, Code, Field, Notice, Panel, Section, Table, Td, Th, checkboxClass, inputClass, selectClass, textareaClass } from './ui'
+import { Button, Code, EmptyState, Field, Notice, Panel, Section, StatusBadge, Table, Td, Th, checkboxClass, inputClass, selectClass, textareaClass } from './ui'
 
 interface Props {
   record: ToolConnectionRecord
@@ -110,7 +110,7 @@ export default function ToolRulesPanel({ record, stale, onSaved, onReload, onClo
         level={3}
         title={`Policy rules of ${record.id}`}
         description={`Revision ${revisionKnown ? record.revision : 'unknown'}`}
-        actions={<Button variant="ghost" onClick={onClose}>Close</Button>}
+        actions={<Button variant="ghost" autoFocus onClick={onClose}>Close</Button>}
       >
         <p className="text-sm text-muted">
           Rules decide allow or deny on a tool call from the tool, its arguments, the caller and the time. They run in order after the allow and deny lists, the caller&rsquo;s
@@ -133,7 +133,7 @@ export default function ToolRulesPanel({ record, stale, onSaved, onReload, onClo
           </Notice>
         )}
 
-        {rules.length === 0 ? <p role="status" className="text-sm text-muted">No rules on {record.id}.</p> : (
+        {rules.length === 0 ? <EmptyState>No rules on {record.id}. Add one below.</EmptyState> : (
           <Table caption={`Rules of ${record.id} in evaluation order`}>
             <thead><tr>
               <Th align="right">#</Th><Th>ID</Th><Th>Effect</Th><Th>When</Th><Th>Message</Th><Th><span className="sr-only">Actions</span></Th>
@@ -143,7 +143,7 @@ export default function ToolRulesPanel({ record, stale, onSaved, onReload, onClo
                 <tr key={`${r.id}-${i}`}>
                   <Td numeric muted>{i + 1}</Td>
                   <Td mono>{String(r.id)}</Td>
-                  <Td><Badge>{String(r.effect)}</Badge></Td>
+                  <Td><StatusBadge status={String(r.effect)} tone={r.effect === 'deny' ? 'denied' : r.effect === 'allow' ? 'ok' : 'unknown'} /></Td>
                   <Td><Code>{String(r.when)}</Code></Td>
                   <Td muted>{r.message ? String(r.message) : 'none'}</Td>
                   <Td className="text-right">
@@ -196,7 +196,7 @@ export default function ToolRulesPanel({ record, stale, onSaved, onReload, onClo
             </Field>
           </div>
           <label className="flex items-center gap-2 text-sm text-fg"><input type="checkbox" className={checkboxClass} checked={draft.replace} onChange={(e) => setDraft({ ...draft, replace: e.target.checked })} /> Replace the rule with this ID</label>
-          {draftError && <p role="alert" className="text-xs text-status-denied-fg">{draftError}</p>}
+          {draftError && <Notice tone="denied" role="alert">{draftError}</Notice>}
           <div><Button type="submit" variant="primary" disabledReason={!writable ? why : undefined} disabled={busy}>{busy && !removing && !replacing?.parsed ? 'Saving…' : 'Add rule'}</Button></div>
         </Section>
       </form>
@@ -210,7 +210,7 @@ export default function ToolRulesPanel({ record, stale, onSaved, onReload, onClo
               <Field label="Rules (JSON list, or an object with a “rules” list)">
                 {(c) => <textarea {...c} className={textareaClass} rows={10} value={replacing.text} onChange={(e) => setReplacing({ text: e.target.value, parsed: null })} spellCheck={false} />}
               </Field>
-              {replaceError && <p role="alert" className="text-xs text-status-denied-fg">{replaceError}</p>}
+              {replaceError && <Notice tone="denied" role="alert">{replaceError}</Notice>}
               <div className="flex gap-2">
                 <Button type="submit">Review replacement</Button>
                 <Button variant="ghost" onClick={() => { setReplacing(null); setReplaceError(null) }}>Cancel</Button>

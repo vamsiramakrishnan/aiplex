@@ -55,9 +55,10 @@ function NotFound() {
 }
 
 function AppRoutes() {
+  const { isAuthenticated } = useAuth()
   return (
     <>
-      <CommandPalette />
+      {isAuthenticated && <CommandPalette />}
       <Routes>
         <Route path="/login" element={<Login />} />
         <Route

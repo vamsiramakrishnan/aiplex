@@ -30,7 +30,7 @@ function show() {
   </MemoryRouter>)
   fireEvent.keyDown(document, { key: 'k', ctrlKey: true })
 }
-const paletteLabels = () => within(screen.getByLabelText('Command').closest('div')!.parentElement!).queryAllByRole('button').map((b) => b.getAttribute('aria-label'))
+const paletteLabels = () => within(screen.getByLabelText('Command').closest('div')!.parentElement!).queryAllByRole('option').map((b) => b.getAttribute('aria-label'))
 const mainNav = () => within(screen.getByRole('navigation', { name: 'Main' }))
 const navLinks = () => mainNav().queryAllByRole('link')
 // Entries the navigation lets this role open: a link that is not marked disabled.
@@ -105,7 +105,7 @@ describe('Command palette', () => {
     expect(modelModule).toHaveAccessibleDescription('Models')
     fireEvent.change(screen.getByLabelText('Command'), { target: { value: 'models' } })
     expect(paletteLabels()).toEqual(['Go to LLMPlex'])
-    expect(screen.getByRole('button', { name: 'Go to LLMPlex' })).toHaveAccessibleDescription('Models')
+    expect(screen.getByRole('option', { name: 'Go to LLMPlex' })).toHaveAccessibleDescription('Models')
   })
 
   it('finds coding harnesses under the canonical ClientPlex route', () => {
@@ -138,5 +138,29 @@ describe('Command palette', () => {
     fireEvent.click(menu)
     fireEvent.click(screen.getByRole('button', { name: 'Close menu' }))
     expect(menu).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('exposes the palette as a combobox over options and returns focus on Escape', () => {
+    access = accessFrom(['admin'])
+    render(<MemoryRouter initialEntries={['/overview']}><CommandPalette /><Layout /></MemoryRouter>)
+    const opener = screen.getByRole('button', { name: 'Search' })
+    opener.focus()
+    fireEvent.click(opener)
+    const input = screen.getByRole('combobox', { name: 'Command' })
+    fireEvent.keyDown(input, { key: 'ArrowDown' })
+    const selected = screen.getAllByRole('option').filter((o) => o.getAttribute('aria-selected') === 'true')
+    expect(selected).toHaveLength(1)
+    expect(input).toHaveAttribute('aria-activedescendant', selected[0].id)
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(opener).toHaveFocus()
+  })
+
+  it('links a crumb only when its prefix is a screen', () => {
+    access = accessFrom(['admin'])
+    render(<MemoryRouter initialEntries={['/instances/abc']}><Routes><Route element={<Layout />}><Route path="*" element={<p>page</p>} /></Route></Routes></MemoryRouter>)
+    const crumbs = screen.getByRole('navigation', { name: 'Breadcrumb' })
+    expect(within(crumbs).queryByRole('link')).toBeNull()
+    expect(crumbs).toHaveTextContent('Instances/abc')
   })
 })

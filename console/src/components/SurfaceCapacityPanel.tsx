@@ -21,9 +21,8 @@ export default function SurfaceCapacityPanel({ surfaceId }: { surfaceId: string 
     <Section
       level={3}
       title={`Capacity of ${surfaceId}`}
-      description={`${c.scope}. Each server replica keeps its own last observation, so another replica may show a different one.`}
+      description="Advisory. Each server replica keeps its own last observation, so another replica may show a different one."
       actions={<Button size="sm" onClick={() => void q.refetch()}>Refresh</Button>}
-      className="space-y-4"
     >
 
     <div role="group" aria-label="Last observed limits" className="space-y-2">

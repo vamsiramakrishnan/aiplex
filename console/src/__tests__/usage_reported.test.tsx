@@ -181,7 +181,7 @@ describe('usage page with reported records', () => {
     const requests = await screen.findByRole('region', { name: 'Requests' })
     await within(requests).findAllByText('claude-sonnet-4-5')
     expect(within(requests).getByText('reported · claude-code')).toBeInTheDocument()
-    expect(within(requests).getByText('managed')).toBeInTheDocument()
+    expect(within(requests).queryByText('managed')).toBeNull()  // managed is the default and carries no badge
     fireEvent.click(within(requests).getByRole('button', { name: 'Open details for record ul_reported' }))
     const drawer = await screen.findByRole('dialog', { name: 'Usage record detail' })
     const link = await within(drawer).findByRole('link', { name: 'Open in trace viewer' })
