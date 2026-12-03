@@ -1655,7 +1655,234 @@ func TestCodexPR27_SkillBundleUploadAllowsWorstCaseJSONEscapingUnder1MiBContentB
 	}
 }
 
+type createRaceBarrierStore struct {
+	resources.Store
+	versionKind string
+	parentKind  string
+	mu          sync.Mutex
+	armed       bool
+	verPutDone  chan struct{}
+	parentDone  chan struct{}
+}
 
+func (s *createRaceBarrierStore) Put(ctx context.Context, rec resources.Record, expected uint64) (resources.Record, error) {
+	s.mu.Lock()
+	if s.armed && rec.Kind == s.versionKind && expected == 0 {
+		s.armed = false
+		verDone := s.verPutDone
+		parentDone := s.parentDone
+		s.mu.Unlock()
+		saved, err := s.Store.Put(ctx, rec, expected)
+		close(verDone)
+		<-parentDone
+		return saved, err
+	}
+	parentDone := s.parentDone
+	isParent := rec.Kind == s.parentKind && expected == 0
+	s.mu.Unlock()
 
+	saved, err := s.Store.Put(ctx, rec, expected)
+	if isParent && err == nil {
+		s.mu.Lock()
+		if s.parentDone != nil && s.parentDone == parentDone {
+			close(s.parentDone)
+			s.parentDone = nil
+		}
+		s.mu.Unlock()
+	}
+	return saved, err
+}
 
+// Codex PR #27 Round-7 P1: Concurrent Create calls for the same resource with
+// identical content must never delete the immutable version record adopted by
+// the winning creator when the losing creator's parent Put conflicts.
+func TestCodexPR27_ConcurrentIdenticalCreatePreservesWinnerVersionRecord(t *testing.T) {
+	ctx := context.Background()
+	owner := sharing.Caller{
+		TenantID:    "tenant-a",
+		PrincipalID: "user:alice",
+		CallerKind:  CallerUser,
+	}
+
+	// 1. SkillsPlex concurrent identical Create race:
+	skStore := &createRaceBarrierStore{
+		Store:       resources.NewMemoryStore(),
+		versionKind: skillsplex.KindSkillVersion,
+		parentKind:  skillsplex.KindSkill,
+		armed:       true,
+		verPutDone:  make(chan struct{}),
+		parentDone:  make(chan struct{}),
+	}
+	skSvc := skillsplex.NewService(skStore)
+	skIn := skillsplex.CreateInput{
+		ID:         "race-create-skill",
+		Name:       "race-create-skill",
+		Version:    "v1",
+		Visibility: sharing.VisibilityTenant,
+		Files:      []skillsplex.SkillFile{{Path: "SKILL.md", Content: "---\nname: race-create-skill\ndescription: race\n---\nbody\n"}},
+	}
+
+	var skErr1, skErr2 error
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_, _, skErr1 = skSvc.Create(ctx, owner, skIn)
+	}()
+	go func() {
+		defer wg.Done()
+		<-skStore.verPutDone
+		_, _, skErr2 = skSvc.Create(ctx, owner, skIn)
+	}()
+	wg.Wait()
+
+	if skErr2 != nil || skErr1 != skillsplex.ErrAlreadyExists {
+		t.Fatalf("expected creator 2 nil and creator 1 ErrAlreadyExists, got err1=%v err2=%v", skErr1, skErr2)
+	}
+	for _, sel := range []string{"v1", ""} {
+		_, gotVer, rErr := skSvc.GetBundle(ctx, owner, "race-create-skill", sel, nil)
+		if rErr != nil {
+			t.Fatalf("SkillsPlex GetBundle(%q) failed after concurrent Create race: %v", sel, rErr)
+		}
+		if gotVer.Version != "v1" || len(gotVer.Files) != 1 {
+			t.Fatalf("unexpected resolved skill version: %+v", gotVer)
+		}
+	}
+
+	// 2. AgentPlex concurrent identical Create race:
+	agStore := &createRaceBarrierStore{
+		Store:       resources.NewMemoryStore(),
+		versionKind: agentplex.KindSharedAgentVersion,
+		parentKind:  agentplex.KindSharedAgent,
+		armed:       true,
+		verPutDone:  make(chan struct{}),
+		parentDone:  make(chan struct{}),
+	}
+	agSvc := agentplex.NewService(agStore)
+	agIn := agentplex.CreateInput{
+		ID:         "race-create-agent",
+		Version:    "v1",
+		Visibility: sharing.VisibilityTenant,
+		Spec: agentplex.AgentSpec{
+			Name:         "Race Create Agent",
+			Model:        "mock-gpt",
+			Instructions: "v1 instructions",
+		},
+	}
+
+	var agErr1, agErr2 error
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_, _, agErr1 = agSvc.Create(ctx, owner, agIn)
+	}()
+	go func() {
+		defer wg.Done()
+		<-agStore.verPutDone
+		_, _, agErr2 = agSvc.Create(ctx, owner, agIn)
+	}()
+	wg.Wait()
+
+	if agErr2 != nil || agErr1 != agentplex.ErrAlreadyExists {
+		t.Fatalf("expected agent creator 2 nil and creator 1 ErrAlreadyExists, got err1=%v err2=%v", agErr1, agErr2)
+	}
+	for _, sel := range []string{"v1", ""} {
+		_, gotAgVer, rErr := agSvc.ResolveForInvoke(ctx, owner, "race-create-agent", sel, nil)
+		if rErr != nil {
+			t.Fatalf("AgentPlex ResolveForInvoke(%q) failed after concurrent Create race: %v", sel, rErr)
+		}
+		if gotAgVer.Version != "v1" || gotAgVer.Spec.Instructions != "v1 instructions" {
+			t.Fatalf("unexpected resolved agent version: %+v", gotAgVer)
+		}
+	}
+}
+
+// Codex PR #27 Round-7 P2: GetSharedAgent and UpdateSharedAgentShares must load
+// agent specs from digest-addressed version records (agentID@version@digest),
+// with fallback to legacy agentID@version records.
+func TestCodexPR27_GetAndShareSharedAgentLoadsDigestAddressedSpec(t *testing.T) {
+	env := newSharingTrustEnv(t)
+	env.putAccessPoint(AccessPoint{
+		ID:          "team-ap",
+		CallerKinds: []string{CallerUser, CallerAgent},
+		Models:      []AccessPointModel{{Name: "mock-gpt", SurfaceRef: "openai-surf", NativeModel: "mock-gpt"}},
+	})
+	env.asUser("alice", nil, []string{"eng"})
+
+	for _, sk := range []struct{ id, ver string }{{"lint-helper", "1.0.0"}, {"sec-audit", "2.0.0"}} {
+		skBody, _ := json.Marshal(map[string]any{
+			"id":         sk.id,
+			"name":       sk.id,
+			"version":    sk.ver,
+			"visibility": "tenant",
+			"files":      []skillsplex.SkillFile{{Path: "SKILL.md", Content: fmt.Sprintf("---\nname: %s\ndescription: %s\n---\nbody\n", sk.id, sk.id)}},
+		})
+		if w := env.do(http.MethodPost, "/ap/team-ap/skills", string(skBody)); w.Code != http.StatusCreated {
+			t.Fatalf("seed skill %s: %d %s", sk.id, w.Code, w.Body.String())
+		}
+	}
+
+	createBody, _ := json.Marshal(map[string]any{
+		"id":         "spec-detail-bot",
+		"version":    "v1",
+		"visibility": "private",
+		"spec": map[string]any{
+			"name":         "Spec Detail Bot",
+			"description":  "v1 description",
+			"model":        "mock-gpt",
+			"instructions": "v1 instructions",
+			"skill_refs":   []map[string]any{{"skill_id": "lint-helper", "version": "1.0.0"}},
+		},
+	})
+	wCreate := env.do(http.MethodPost, "/api/v1/a2a/shared", string(createBody))
+	if wCreate.Code != http.StatusCreated {
+		t.Fatalf("CreateSharedAgent expected 201, got %d %s", wCreate.Code, wCreate.Body.String())
+	}
+
+	for _, path := range []string{"/api/v1/a2a/shared/spec-detail-bot", "/ap/team-ap/agents/shared/spec-detail-bot"} {
+		wGet := env.do(http.MethodGet, path, "")
+		if wGet.Code != http.StatusOK {
+			t.Fatalf("GET %s expected 200, got %d %s", path, wGet.Code, wGet.Body.String())
+		}
+		var view SharedAgentView
+		if err := json.Unmarshal(wGet.Body.Bytes(), &view); err != nil {
+			t.Fatalf("unmarshal %s: %v", path, err)
+		}
+		if view.Spec == nil || view.Spec.Model != "mock-gpt" || len(view.Spec.SkillRefs) != 1 || view.Spec.SkillRefs[0].SkillID != "lint-helper" {
+			t.Fatalf("GET %s missing or incomplete spec: %+v", path, view.Spec)
+		}
+	}
+
+	// Publish v2 and update shares; both responses and subsequent GET must return v2 spec!
+	v2Body, _ := json.Marshal(map[string]any{
+		"version": "v2",
+		"spec": map[string]any{
+			"name":         "Spec Detail Bot v2",
+			"description":  "v2 description",
+			"model":        "mock-gpt",
+			"instructions": "v2 instructions",
+			"skill_refs":   []map[string]any{{"skill_id": "sec-audit", "version": "2.0.0"}},
+		},
+	})
+	wPub := env.do(http.MethodPost, "/api/v1/a2a/shared/spec-detail-bot/versions", string(v2Body))
+	if wPub.Code != http.StatusCreated {
+		t.Fatalf("PublishSharedAgentVersion expected 201, got %d %s", wPub.Code, wPub.Body.String())
+	}
+
+	shareBody, _ := json.Marshal(map[string]any{
+		"visibility": "tenant",
+		"grants":     []any{},
+	})
+	wShare := env.do(http.MethodPut, "/api/v1/a2a/shared/spec-detail-bot/shares", string(shareBody))
+	if wShare.Code != http.StatusOK {
+		t.Fatalf("UpdateSharedAgentShares expected 200, got %d %s", wShare.Code, wShare.Body.String())
+	}
+	var sharedView SharedAgentView
+	if err := json.Unmarshal(wShare.Body.Bytes(), &sharedView); err != nil {
+		t.Fatal(err)
+	}
+	if sharedView.Spec == nil || len(sharedView.Spec.SkillRefs) != 1 || sharedView.Spec.SkillRefs[0].SkillID != "sec-audit" {
+		t.Fatalf("UpdateSharedAgentShares missing v2 spec: %+v", sharedView.Spec)
+	}
+}
 

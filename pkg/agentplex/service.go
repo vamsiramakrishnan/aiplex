@@ -567,7 +567,9 @@ func (s *Service) createWithLineage(ctx context.Context, caller sharing.Caller, 
 		Spec:     agBytes,
 	}, 0)
 	if err != nil {
-		_ = s.store.Delete(ctx, caller.TenantID, KindSharedAgentVersion, verRecID, savedVer.Revision)
+		// Never delete verRecID here: it is immutable and digest-addressed, so a
+		// concurrent creator of the same (id, version, digest) may have just won
+		// the parent Put and committed a reference to savedVer.
 		if errors.Is(err, resources.ErrConflict) {
 			return nil, nil, ErrAlreadyExists
 		}

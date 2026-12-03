@@ -662,16 +662,30 @@ func (h *ConnectedHandler) CreateSharedAgent(w http.ResponseWriter, r *http.Requ
 	h.createSharedAgentForCaller(w, r, tenant, caller, "")
 }
 
-func (h *ConnectedHandler) loadSharedAgentSpecByVersion(ctx context.Context, tenant, agentID, version string) *agentplex.AgentSpec {
+func (h *ConnectedHandler) loadSharedAgentSpecByVersion(ctx context.Context, tenant, agentID, version, digest string) *agentplex.AgentSpec {
 	if h == nil || h.Store == nil || agentID == "" || version == "" {
 		return nil
 	}
-	rec, err := h.Store.Get(ctx, tenant, agentplex.KindSharedAgentVersion, agentID+"@"+version)
+	var (
+		rec resources.Record
+		err error
+	)
+	if digest != "" {
+		rec, err = h.Store.Get(ctx, tenant, agentplex.KindSharedAgentVersion, agentID+"@"+version+"@"+digest)
+		if errors.Is(err, resources.ErrNotFound) {
+			rec, err = h.Store.Get(ctx, tenant, agentplex.KindSharedAgentVersion, agentID+"@"+version)
+		}
+	} else {
+		rec, err = h.Store.Get(ctx, tenant, agentplex.KindSharedAgentVersion, agentID+"@"+version)
+	}
 	if err != nil {
 		return nil
 	}
 	var ver agentplex.SharedAgentVersion
 	if err := json.Unmarshal(rec.Spec, &ver); err != nil {
+		return nil
+	}
+	if digest != "" && ver.Digest != digest {
 		return nil
 	}
 	cp := ver.Spec.Clone()
@@ -682,7 +696,7 @@ func (h *ConnectedHandler) loadLatestSharedAgentSpec(ctx context.Context, tenant
 	if ag == nil {
 		return nil
 	}
-	return h.loadSharedAgentSpecByVersion(ctx, tenant, ag.ID, ag.LatestVersion)
+	return h.loadSharedAgentSpecByVersion(ctx, tenant, ag.ID, ag.LatestVersion, ag.LatestDigest)
 }
 
 func (h *ConnectedHandler) getSharedAgentForCaller(w http.ResponseWriter, r *http.Request, tenant string, caller sharing.Caller, id string) {
@@ -719,7 +733,7 @@ func (h *ConnectedHandler) getSharedAgentForCaller(w http.ResponseWriter, r *htt
 	viewAg.Versions = readable
 	viewAg.LatestVersion = top.Version
 	viewAg.LatestDigest = top.Digest
-	spec := h.loadSharedAgentSpecByVersion(r.Context(), tenant, ag.ID, top.Version)
+	spec := h.loadSharedAgentSpecByVersion(r.Context(), tenant, ag.ID, top.Version, top.Digest)
 	if spec != nil {
 		if spec.Name != "" {
 			viewAg.Name = spec.Name
