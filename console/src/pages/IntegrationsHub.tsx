@@ -12,6 +12,7 @@ import {
   type MDMBundle,
   type RenderedArtifact,
 } from '../api/integrations'
+import { FALLBACK_MDM_CLIENTS, FALLBACK_MDM_TARGETS } from '../api/mdmFallback'
 import { listAccessPoints } from '../api/accessPoints'
 import { ErrorNotice } from '../components/Forbidden'
 import {
@@ -22,7 +23,7 @@ import {
 type HubTab = 'iap' | 'wif' | 'envoylite' | 'mdm' | 'otel'
 
 const TABS: Array<{ id: HubTab; label: string }> = [
-  { id: 'iap', label: 'Google Cloud IAP' },
+  { id: 'iap', label: 'Google IAP' },
   { id: 'wif', label: 'WIF and OIDC' },
   { id: 'envoylite', label: 'EnvoyLite' },
   { id: 'mdm', label: 'MDM fleet' },
@@ -229,7 +230,7 @@ spec:
             </Panel>
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
               <Section title="Helm values" level={3}><CodeBlock copyText={iapHelmSnippet} copyLabel="IAP Helm values">{iapHelmSnippet}</CodeBlock></Section>
-              <Section title="GKE Gateway backend policy" level={3}><CodeBlock copyText={iapPolicySnippet} copyLabel="GKE IAP GCPBackendPolicy">{iapPolicySnippet}</CodeBlock></Section>
+              <Section title="GKE gateway backend policy" level={3}><CodeBlock copyText={iapPolicySnippet} copyLabel="GKE IAP GCPBackendPolicy">{iapPolicySnippet}</CodeBlock></Section>
             </div>
             <div className="flex flex-wrap items-center gap-4">
               <LinkButton to="/identity/users" variant="link">Configure the google-iap user provider</LinkButton>
@@ -338,13 +339,7 @@ spec:
                   <Field label="MDM vendor">
                     {(c) => (
                       <select {...c} value={mdmTarget} onChange={(e) => setMdmTarget(e.target.value)} className={selectClass}>
-                        {(mdmCatalogQuery.data?.mdm_targets ?? [
-                          { id: 'jamf', label: 'Jamf Pro' },
-                          { id: 'kandji', label: 'Kandji' },
-                          { id: 'intune', label: 'Microsoft Intune' },
-                          { id: 'fleet', label: 'FleetDM / osquery' },
-                          { id: 'files', label: 'Raw system policy files' },
-                        ]).map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
+                        {(mdmCatalogQuery.data?.mdm_targets ?? FALLBACK_MDM_TARGETS).map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
                       </select>
                     )}
                   </Field>
@@ -374,14 +369,7 @@ spec:
                 <fieldset className="space-y-2">
                   <legend className="text-sm font-medium text-fg">Developer harnesses and clients</legend>
                   <div className="flex flex-wrap gap-x-5 gap-y-2">
-                    {(mdmCatalogQuery.data?.clients ?? [
-                      { id: 'claude-code', label: 'Claude Code' },
-                      { id: 'codex', label: 'Codex' },
-                      { id: 'gemini-cli', label: 'Gemini CLI' },
-                      { id: 'antigravity', label: 'Antigravity' },
-                      { id: 'antigravity-acp', label: 'Antigravity ACP' },
-                      { id: 'branchyard', label: 'Branchyard' },
-                    ]).map((c) => (
+                    {(mdmCatalogQuery.data?.clients ?? FALLBACK_MDM_CLIENTS).map((c) => (
                       <label key={c.id} className="inline-flex items-center gap-2 text-sm">
                         <input type="checkbox" className={checkboxClass} checked={mdmClients.includes(c.id)} onChange={() => toggleClient(c.id)} />{c.label}
                       </label>

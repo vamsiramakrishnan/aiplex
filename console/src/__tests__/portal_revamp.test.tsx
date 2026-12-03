@@ -188,7 +188,7 @@ describe('Revamped Single-Pane-of-Glass Admin Portal screens', () => {
 
   it('displays live storage backend, and subsystem readiness on Platform screen', async () => {
     mount(<Platform />)
-    expect(await screen.findByText('Active backend:', { exact: false })).toHaveTextContent('Active backend: sqlite')
+    await waitFor(() => expect(screen.getByText('Active backend:', { exact: false })).toHaveTextContent('Active backend: sqlite'))
     expect(screen.getByText('Storage')).toBeInTheDocument()
   })
 })
