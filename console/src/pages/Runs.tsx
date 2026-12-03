@@ -19,40 +19,46 @@ import {
   runSignal,
 } from '../api/client'
 import { UNKNOWN } from '../api/usage'
+import {
+  Page, PageHeader, Section, Panel, Button, Table, Th, Td, EmptyState, Loading, LoadError, Field, inputClass,
+  checkboxClass, buttonClass, DescriptionList, Code, Badge, StatusBadge, Notice,
+} from '../components/ui'
+import type { Tone } from '../components/ui'
 
-// Visual priority for the run-timeline view. Each entry from Tape's
-// journal gets a colour + glyph so a Console reader can scan a wall of
-// rows and spot the interesting things (UNKNOWNs, denials, gates) at a
-// glance. Stable across SDK versions because the kinds are typed in
-// the wire contract.
-const KIND_STYLE: Record<ExecutionEventKind, { colour: string; glyph: string; label: string }> = {
-  'run.started':         { colour: 'bg-surface text-fg',   glyph: '▶', label: 'run started' },
-  'run.completed':       { colour: 'bg-status-ok-bg  text-status-ok-fg',  glyph: '✓', label: 'completed' },
-  'run.failed':          { colour: 'bg-status-denied-bg  text-status-denied-fg',    glyph: '✗', label: 'failed' },
-  'decision.recorded':   { colour: 'bg-brand-100  text-brand-700',   glyph: '◆', label: 'decision' },
-  'effect.begin':        { colour: 'bg-status-warning-bg  text-status-warning-fg',  glyph: '⟶', label: 'effect begin' },
-  'effect.confirmed':    { colour: 'bg-status-ok-bg  text-status-ok-fg',  glyph: '✓', label: 'effect confirmed' },
-  'effect.failed':       { colour: 'bg-status-denied-bg  text-status-denied-fg',    glyph: '✗', label: 'effect failed' },
-  'effect.unknown':      { colour: 'bg-status-warning-bg text-status-warning-fg', glyph: '?', label: 'UNKNOWN' },
-  'effect.duplicate':    { colour: 'bg-status-warning-bg text-status-warning-fg', glyph: '⚠', label: 'duplicate' },
-  'obligation.created':  { colour: 'bg-brand-100 text-brand-800', glyph: '↺', label: 'obligation' },
-  'gate.waiting':        { colour: 'bg-brand-100 text-brand-700', glyph: '⏸', label: 'waiting on gate' },
-  'timer.scheduled':     { colour: 'bg-surface text-muted',   glyph: '⏲', label: 'timer' },
-  'budget.charged':      { colour: 'bg-brand-50  text-brand-600',   glyph: '$', label: 'budget' },
-  'policy.violation':    { colour: 'bg-status-denied-bg  text-status-denied-fg',    glyph: '✦', label: 'POLICY' },
-  'run.compacted':       { colour: 'bg-surface text-fg',   glyph: '▣', label: 'archived' },
+// Each journal entry from Tape gets a status tone so a reader can scan a long timeline and spot what is
+// unknown, denied or waiting. The kinds are typed in the wire contract.
+const KIND_STYLE: Record<ExecutionEventKind, { tone: Tone; label: string }> = {
+  'run.started':        { tone: 'unknown', label: 'run started' },
+  'run.completed':      { tone: 'ok', label: 'completed' },
+  'run.failed':         { tone: 'denied', label: 'failed' },
+  'decision.recorded':  { tone: 'unknown', label: 'decision' },
+  'effect.begin':       { tone: 'warning', label: 'effect begin' },
+  'effect.confirmed':   { tone: 'ok', label: 'effect confirmed' },
+  'effect.failed':      { tone: 'denied', label: 'effect failed' },
+  'effect.unknown':     { tone: 'warning', label: 'unknown' },
+  'effect.duplicate':   { tone: 'warning', label: 'duplicate' },
+  'obligation.created': { tone: 'unknown', label: 'obligation' },
+  'gate.waiting':       { tone: 'warning', label: 'waiting on gate' },
+  'timer.scheduled':    { tone: 'unknown', label: 'timer' },
+  'budget.charged':     { tone: 'unknown', label: 'budget' },
+  'policy.violation':   { tone: 'denied', label: 'policy violation' },
+  'run.compacted':      { tone: 'unknown', label: 'archived' },
 }
 
-const STATUS_STYLE: Record<ExecutionRunStatus, string> = {
-  runnable:     'bg-surface text-muted',
-  running:      'bg-brand-100  text-brand-700',
-  waiting:      'bg-brand-100  text-brand-700',
-  terminal:     'bg-status-ok-bg  text-status-ok-fg',
-  failed:       'bg-status-denied-bg  text-status-denied-fg',
-  compensating: 'bg-brand-100  text-brand-700',
-  stuck:        'bg-status-denied-bg  text-status-denied-fg',
-  cancelled:    'bg-line text-fg',
+const STATUS_TONE: Record<ExecutionRunStatus, Tone> = {
+  runnable: 'unknown',
+  running: 'ok',
+  waiting: 'warning',
+  terminal: 'ok',
+  failed: 'denied',
+  compensating: 'warning',
+  stuck: 'denied',
+  cancelled: 'unknown',
 }
+
+const EFFECT_TONE: Record<string, Tone> = { confirmed: 'ok', failed: 'denied', started: 'warning', duplicate: 'warning', [UNKNOWN]: 'warning' }
+
+const TAPE_GUIDE = 'https://github.com/vamsiramakrishnan/aiplex/blob/main/docs-site/docs/guides/tape-runtime.md'
 
 interface Filters {
   tenant_id: string
@@ -82,86 +88,69 @@ export default function Runs() {
   })
 
   return (
-    <div>
-      <div className="flex items-center justify-between mb-2">
-        <h1 className="text-2xl font-bold">Runs</h1>
-      </div>
-      <p className="text-muted mb-6">
-        Durable agent runs (Tape-backed). What the agent decided, attempted,
-        confirmed, replayed, compensated, or left UNKNOWN. See the{' '}
-        <a className="underline" href="https://github.com/vamsiramakrishnan/aiplex/blob/main/docs-site/docs/guides/tape-runtime.md">
-          Tape runtime guide
-        </a>{' '}for the wire contract.
-      </p>
+    <Page>
+      <PageHeader
+        title="Runs"
+        description={<>Durable agent runs recorded by Tape: what each agent decided, attempted, confirmed, replayed, compensated or left unknown. See the <a className={buttonClass('link')} href={TAPE_GUIDE}>Tape runtime guide</a> for the wire contract.</>}
+      />
 
       <FiltersBar filters={filters} onChange={setFilters} />
 
-      {runs.isLoading && <div className="text-muted py-8">Loading runs…</div>}
-      {runs.isError && (
-        <EmptyState
-          title="Couldn't load runs"
-          body={String((runs.error as Error)?.message || 'Unknown error')}
-        />
-      )}
+      {runs.isLoading && <Loading label="Loading runs" />}
+      {runs.isError && <LoadError what="runs" error={runs.error} onRetry={() => void runs.refetch()} />}
       {runs.data && runs.data.runs.length === 0 && <EmptyRunsChecklist />}
 
       {runs.data && runs.data.runs.length > 0 && (
-        <div className="grid grid-cols-12 gap-4">
-          <div className="col-span-7">
+        <div className="grid gap-6 lg:grid-cols-12">
+          <div className="lg:col-span-7">
             <RunList runs={runs.data.runs} selected={selected} onSelect={setSelected} />
           </div>
-          <div className="col-span-5">
+          <div className="lg:col-span-5">
             {selected ? (
               <RunDetail
                 runID={selected}
                 run={runs.data.runs.find(r => r.run_id === selected) ?? null}
               />
             ) : (
-              <div className="text-muted italic p-6 border rounded-md">
-                Select a run to see its timeline.
-              </div>
+              <EmptyState>Select a run to see its timeline.</EmptyState>
             )}
           </div>
         </div>
       )}
-    </div>
+    </Page>
   )
 }
 
 function FiltersBar({ filters, onChange }: { filters: Filters; onChange: (f: Filters) => void }) {
   return (
-    <div className="flex flex-wrap items-center gap-3 mb-4 p-3 bg-surface rounded-md">
-      <input
-        type="text"
-        aria-label="Tenant ID" placeholder="tenant_id"
-        value={filters.tenant_id}
-        onChange={e => onChange({ ...filters, tenant_id: e.target.value })}
-        className="px-3 py-1.5 border rounded-md text-sm"
-      />
-      <input
-        type="text"
-        aria-label="Agent ID" placeholder="agent_id"
-        value={filters.agent_id}
-        onChange={e => onChange({ ...filters, agent_id: e.target.value })}
-        className="px-3 py-1.5 border rounded-md text-sm"
-      />
-      <label className="flex items-center gap-1 text-sm">
-        <input
-          type="checkbox"
-          checked={filters.has_unknown_effects}
-          onChange={e => onChange({ ...filters, has_unknown_effects: e.target.checked })}
-        />
-        only runs with UNKNOWN effects
-      </label>
-      <label className="flex items-center gap-1 text-sm">
-        <input
-          type="checkbox"
-          checked={filters.has_obligations}
-          onChange={e => onChange({ ...filters, has_obligations: e.target.checked })}
-        />
-        only runs with obligations
-      </label>
-    </div>
+    <Panel>
+      <div className="flex flex-wrap items-end gap-4">
+        <Field label="Tenant ID" className="w-56">
+          {(control) => <input {...control} type="text" className={inputClass} value={filters.tenant_id} onChange={e => onChange({ ...filters, tenant_id: e.target.value })} />}
+        </Field>
+        <Field label="Agent ID" className="w-56">
+          {(control) => <input {...control} type="text" className={inputClass} value={filters.agent_id} onChange={e => onChange({ ...filters, agent_id: e.target.value })} />}
+        </Field>
+        <label className="flex h-9 items-center gap-2 text-sm text-fg">
+          <input
+            type="checkbox"
+            className={checkboxClass}
+            checked={filters.has_unknown_effects}
+            onChange={e => onChange({ ...filters, has_unknown_effects: e.target.checked })}
+          />
+          Only runs with unknown effects
+        </label>
+        <label className="flex h-9 items-center gap-2 text-sm text-fg">
+          <input
+            type="checkbox"
+            className={checkboxClass}
+            checked={filters.has_obligations}
+            onChange={e => onChange({ ...filters, has_obligations: e.target.checked })}
+          />
+          Only runs with obligations
+        </label>
+      </div>
+    </Panel>
   )
 }
 
@@ -169,57 +158,38 @@ function RunList({
   runs, selected, onSelect,
 }: { runs: ExecutionRun[]; selected: string | null; onSelect: (id: string) => void }) {
   return (
-    <div className="space-y-2">
-      {runs.map(r => (
-        <button
-          key={r.run_id}
-          onClick={() => onSelect(r.run_id)}
-          className={`block w-full text-left p-3 border rounded-md hover:bg-surface ${
-            selected === r.run_id ? 'border-brand-600 bg-brand-50' : ''
-          }`}
-        >
-          <div className="flex items-center justify-between gap-2 mb-1">
-            <code className="text-xs font-mono text-muted truncate">{r.run_id}</code>
-            <div className="flex items-center gap-1">
-              {r.compacted && (
-                <span
-                  className="px-2 py-0.5 text-xs rounded-md bg-line text-fg"
-                  title={r.compacted_at ? `Compacted ${r.compacted_at}` : 'Compacted'}
-                >
-                  archived
-                </span>
-              )}
-              <span className={`px-2 py-0.5 text-xs rounded-md ${STATUS_STYLE[r.status]}`}>
-                {r.status}
-              </span>
-            </div>
-          </div>
-          <div className="text-sm text-fg">
-            <span className="font-medium">{r.agent_id || '(no agent)'}</span>
-            {' · '}
-            <span className="text-muted">{r.tenant_id || 'no tenant'}</span>
-            {' · '}
-            <span className="text-muted">{r.subject || '(no subject)'}</span>
-          </div>
-          <div className="flex items-center gap-3 mt-1 text-xs text-muted">
-            <span>{r.decisions_count} decisions</span>
-            <span>{r.effects_count} effects</span>
-            {r.unknown_effects > 0 && (
-              <span className="text-status-warning-fg">{r.unknown_effects} UNKNOWN</span>
-            )}
-            {r.obligations > 0 && (
-              <span className="text-brand-700">{r.obligations} obligations</span>
-            )}
-            {r.policy_violations > 0 && (
-              <span className="text-status-denied-fg">{r.policy_violations} denials</span>
-            )}
-            {r.budget_usd_charged > 0 && (
-              <span>${r.budget_usd_charged.toFixed(2)}</span>
-            )}
-          </div>
-        </button>
-      ))}
-    </div>
+    <Table caption="Runs">
+      <thead>
+        <tr>
+          <Th>Run</Th>
+          <Th>Agent</Th>
+          <Th>Status</Th>
+          <Th align="right">Effects</Th>
+          <Th align="right">Unknown</Th>
+        </tr>
+      </thead>
+      <tbody>
+        {runs.map(r => (
+          <tr key={r.run_id} className={selected === r.run_id ? 'bg-surface' : ''}>
+            <Td>
+              <Button variant="link" aria-pressed={selected === r.run_id} onClick={() => onSelect(r.run_id)} className="font-mono text-xs">{r.run_id}</Button>
+            </Td>
+            <Td>
+              <div className="font-medium">{r.agent_id || 'no agent'}</div>
+              <div className="text-xs text-muted">{r.tenant_id || 'no tenant'} · {r.subject || 'no subject'}</div>
+            </Td>
+            <Td>
+              <div className="flex flex-wrap items-center gap-1">
+                <StatusBadge status={r.status} tone={STATUS_TONE[r.status]} />
+                {r.compacted && <Badge title={r.compacted_at ? `Compacted ${r.compacted_at}` : 'Compacted'}>archived</Badge>}
+              </div>
+            </Td>
+            <Td numeric>{r.effects_count}</Td>
+            <Td numeric>{r.unknown_effects}</Td>
+          </tr>
+        ))}
+      </tbody>
+    </Table>
   )
 }
 
@@ -258,65 +228,74 @@ function RunDetail({ runID, run }: { runID: string; run: ExecutionRun | null }) 
   }
 
   return (
-    <div className="border rounded-md p-3 sticky top-4">
-      <div className="flex items-center justify-between mb-3">
-        <h3 className="font-semibold">Timeline {live && <span className="text-xs text-status-ok-fg ml-2">● live</span>}</h3>
-        <code className="text-xs text-muted font-mono truncate max-w-[18ch]">{runID}</code>
-      </div>
+    <Panel className="space-y-6">
+      <Section
+        level={3}
+        title="Timeline"
+        description={<Code>{runID}</Code>}
+        actions={live ? <StatusBadge status="live" tone="ok" /> : undefined}
+      >
+        {compacted ? (
+          <Notice tone="unknown" role="note">
+            <p className="font-medium">Run archived</p>
+            <p>
+              Details were compacted on <Code>{run?.compacted_at ?? 'an earlier date'}</Code>. The audit
+              envelope (status, counts, decisions and effects metadata) is preserved, but request and
+              response payloads have been zeroed. Operator actions are disabled.
+            </p>
+          </Notice>
+        ) : (
+          <OperatorToolbar runID={runID} onActionTaken={invalidate} />
+        )}
 
-      {compacted ? (
-        <div className="text-xs p-3 mb-3 bg-surface text-fg rounded-md">
-          <div className="font-medium mb-1">Run archived</div>
-          <div>
-            Details were compacted on{' '}
-            <code>{run?.compacted_at ?? 'an earlier date'}</code>. The audit
-            envelope (status, counts, decisions/effects metadata) is preserved,
-            but request and response payloads have been zeroed. Operator
-            actions are disabled.
+        {events.length === 0 && !compacted && <EmptyState>No events yet.</EmptyState>}
+        {events.length > 0 && (
+          <div className="max-h-96 overflow-y-auto rounded-md">
+            <Table caption="Run timeline">
+              <thead>
+                <tr><Th align="right">#</Th><Th>Event</Th><Th>Payload</Th></tr>
+              </thead>
+              <tbody>
+                {events.map(ev => {
+                  const s = KIND_STYLE[ev.kind] ?? { tone: 'unknown' as Tone, label: ev.kind }
+                  return (
+                    <tr key={ev.seq}>
+                      <Td numeric mono>{ev.seq}</Td>
+                      <Td>
+                        <StatusBadge status={s.label} tone={s.tone} />
+                        {(ev.tool || ev.scope) && <div className="mt-1 text-xs text-muted">{[ev.tool, ev.scope].filter(Boolean).join(' · ')}</div>}
+                      </Td>
+                      <Td mono muted className="max-w-xs truncate" title={ev.payload_json ?? undefined}>{ev.payload_json}</Td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </Table>
           </div>
-        </div>
-      ) : (
-        <OperatorToolbar runID={runID} onActionTaken={invalidate} />
-      )}
-
-      {events.length === 0 && !compacted && (
-        <div className="text-muted italic text-sm">No events yet.</div>
-      )}
-      <ol className="space-y-1 max-h-[28rem] overflow-y-auto mt-3">
-        {events.map(ev => {
-          const s = KIND_STYLE[ev.kind] ?? { colour: 'bg-surface text-fg', glyph: '·', label: ev.kind }
-          return (
-            <li key={ev.seq} className={`flex items-start gap-2 text-xs p-2 rounded-md ${s.colour}`}>
-              <span className="font-mono flex-shrink-0 w-5 text-center">{s.glyph}</span>
-              <span className="font-mono flex-shrink-0 w-6 text-right">{ev.seq}</span>
-              <div className="min-w-0 flex-1">
-                <div className="font-medium">{s.label}{ev.tool ? ` · ${ev.tool}` : ''}{ev.scope ? ` · ${ev.scope}` : ''}</div>
-                {ev.payload_json && (
-                  <div className="font-mono text-[10px] text-muted truncate">
-                    {ev.payload_json}
-                  </div>
-                )}
-              </div>
-            </li>
-          )
-        })}
-      </ol>
+        )}
+      </Section>
 
       <RunSection title="Effects" label="effects" query={effectsQ} archived={archivedEffects} isEmpty={d => d.effects.length === 0} emptyText="No effects recorded for this run.">
         {d => {
           const unknown = d.effects.filter(e => effectOutcome(e.kind) === UNKNOWN).length
           return <>
-            <ol className="space-y-1">
-              {d.effects.map(e => (
-                <li key={e.seq} className="flex items-baseline gap-2 text-xs">
-                  <span className="font-mono w-6 text-right">{e.seq}</span>
-                  <span className={effectOutcome(e.kind) === UNKNOWN ? 'font-medium text-status-warning-fg' : ''}>{effectOutcome(e.kind)}</span>
-                  <span className="font-mono truncate">{e.tool || '-'}</span>
-                  <span className="text-muted truncate">{e.scope || '-'}</span>
-                </li>
-              ))}
-            </ol>
-            <p className="text-xs text-muted mt-1">
+            <Table caption="Effects">
+              <thead><tr><Th align="right">#</Th><Th>Outcome</Th><Th>Tool</Th><Th>Scope</Th></tr></thead>
+              <tbody>
+                {d.effects.map(e => {
+                  const outcome = effectOutcome(e.kind)
+                  return (
+                    <tr key={e.seq}>
+                      <Td numeric mono>{e.seq}</Td>
+                      <Td><StatusBadge status={outcome} tone={EFFECT_TONE[outcome] ?? 'unknown'} /></Td>
+                      <Td mono>{e.tool || '-'}</Td>
+                      <Td muted>{e.scope || '-'}</Td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </Table>
+            <p className="text-xs text-muted">
               {d.effects.length} effect(s){unknown > 0 ? `, ${unknown} with unknown outcome` : ''}
             </p>
           </>
@@ -325,17 +304,20 @@ function RunDetail({ runID, run }: { runID: string; run: ExecutionRun | null }) 
 
       <RunSection title="Obligations" label="obligations" query={obligationsQ} archived={archivedObligations} isEmpty={d => d.obligations.length === 0} emptyText="No obligations recorded for this run.">
         {d => <>
-          <ol className="space-y-1">
-            {d.obligations.map(e => (
-              <li key={e.seq} className="flex items-baseline gap-2 text-xs">
-                <span className="font-mono w-6 text-right">{e.seq}</span>
-                <span className="font-mono truncate">{e.tool || '-'}</span>
-                <span className="text-muted truncate">{e.scope || '-'}</span>
-                {e.payload_json && <span className="font-mono text-[10px] text-muted truncate">{e.payload_json}</span>}
-              </li>
-            ))}
-          </ol>
-          <p className="text-xs text-muted mt-1">{d.obligations.length} obligation(s)</p>
+          <Table caption="Obligations">
+            <thead><tr><Th align="right">#</Th><Th>Tool</Th><Th>Scope</Th><Th>Payload</Th></tr></thead>
+            <tbody>
+              {d.obligations.map(e => (
+                <tr key={e.seq}>
+                  <Td numeric mono>{e.seq}</Td>
+                  <Td mono>{e.tool || '-'}</Td>
+                  <Td muted>{e.scope || '-'}</Td>
+                  <Td mono muted className="max-w-xs truncate" title={e.payload_json ?? undefined}>{e.payload_json}</Td>
+                </tr>
+              ))}
+            </tbody>
+          </Table>
+          <p className="text-xs text-muted">{d.obligations.length} obligation(s)</p>
         </>}
       </RunSection>
 
@@ -351,33 +333,49 @@ function RunDetail({ runID, run }: { runID: string; run: ExecutionRun | null }) 
               ? `Total charged: $${total.toFixed(2)} (excludes ${unknown} charge(s) with unknown amount)`
               : `Total charged: $${total.toFixed(2)}`
           return <>
-            <ol className="space-y-1">
-              {charges.map(c => (
-                <li key={c.seq} className="flex items-baseline gap-2 text-xs">
-                  <span className="font-mono w-6 text-right">{c.seq}</span>
-                  {c.usd === null
-                    ? <span className="font-medium text-status-warning-fg">{UNKNOWN}</span>
-                    : <span className="font-mono">${c.usd.toFixed(2)}</span>}
-                </li>
-              ))}
-            </ol>
-            <p className="text-xs text-muted mt-1">{charges.length} charge(s)</p>
-            <p className="text-xs font-medium mt-1">{totalLine}</p>
+            <Table caption="Budget charges">
+              <thead><tr><Th align="right">#</Th><Th align="right">Amount</Th></tr></thead>
+              <tbody>
+                {charges.map(c => (
+                  <tr key={c.seq}>
+                    <Td numeric mono>{c.seq}</Td>
+                    <Td numeric>
+                      {c.usd === null
+                        ? <StatusBadge status={UNKNOWN} tone="warning" />
+                        : <span>${c.usd.toFixed(2)}</span>}
+                    </Td>
+                  </tr>
+                ))}
+              </tbody>
+            </Table>
+            <p className="text-xs text-muted">{charges.length} charge(s)</p>
+            <p className="text-xs font-medium text-fg">{totalLine}</p>
           </>
         }}
       </RunSection>
 
-      {auditQ.data && auditQ.data.audit.length > 0 && (
-        <div className="mt-4 pt-3 border-t">
-          <h4 className="text-xs font-semibold text-fg mb-2">
-            Operator audit
-          </h4>
-          <ol className="space-y-1">
-            {auditQ.data.audit.map(a => <OperatorAuditRow key={a.id} a={a} />)}
-          </ol>
-        </div>
+      {run && (
+        <Section level={3} title="Run summary">
+          <DescriptionList items={[
+            { term: 'Decisions', detail: run.decisions_count },
+            { term: 'Obligations', detail: run.obligations },
+            { term: 'Policy denials', detail: run.policy_violations },
+            ...(run.budget_usd_charged > 0 ? [{ term: 'Budget charged', detail: `$${run.budget_usd_charged.toFixed(2)}` }] : []),
+          ]} />
+        </Section>
       )}
-    </div>
+
+      {auditQ.data && auditQ.data.audit.length > 0 && (
+        <Section level={3} title="Operator audit">
+          <Table caption="Operator audit">
+            <thead><tr><Th>Time</Th><Th>Action</Th><Th>Actor</Th><Th>Note</Th></tr></thead>
+            <tbody>
+              {auditQ.data.audit.map(a => <OperatorAuditRow key={a.id} a={a} />)}
+            </tbody>
+          </Table>
+        </Section>
+      )}
+    </Panel>
   )
 }
 
@@ -395,23 +393,16 @@ function RunSection<T>({ title, label, query, archived, isEmpty, emptyText, chil
 }) {
   let body: React.ReactNode
   if (archived) {
-    body = <p className="text-xs text-fg">{archived}</p>
+    body = <p className="text-sm text-fg">{archived}</p>
   } else if (query.isPending) {
-    body = <p role="status" className="text-xs text-muted">Loading {label}…</p>
+    body = <Loading label={`Loading ${label}`} />
   } else if (query.isError) {
-    body = <p role="alert" className="text-xs text-status-denied-fg">Could not load {label}: {query.error?.message || 'unknown error'}</p>
+    body = <LoadError what={label} error={query.error?.message || 'unknown error'} onRetry={() => void query.refetch()} />
   } else {
     const data = query.data as T
-    body = isEmpty(data)
-      ? <p className="text-xs italic text-muted">{emptyText}</p>
-      : children(data)
+    body = isEmpty(data) ? <EmptyState>{emptyText}</EmptyState> : children(data)
   }
-  return (
-    <div className="mt-4 pt-3 border-t">
-      <h4 className="text-xs font-semibold text-fg mb-2">{title}</h4>
-      {body}
-    </div>
-  )
+  return <Section level={3} title={title}>{body}</Section>
 }
 
 // detailRefetchInterval polls a run's effect, obligation and budget lists every 5 s only while the run can
@@ -448,21 +439,21 @@ function chargedUSD(payload?: string): number | null {
 }
 
 function OperatorAuditRow({ a }: { a: OperatorAudit }) {
-  const colour = a.status === 'accepted' ? 'text-muted' : 'text-status-denied-fg'
+  const note = [a.reason && `(${a.reason})`, a.gate_name && `gate=${a.gate_name}`].filter(Boolean).join(' ')
   return (
-    <li className={`text-xs ${colour} flex items-baseline gap-2`}>
-      <span className="font-mono">{new Date(a.at).toLocaleTimeString()}</span>
-      <span className="font-semibold">{a.action}</span>
-      <span>by {a.actor}</span>
-      {a.reason && <span className="italic">({a.reason})</span>}
-      {a.gate_name && <span className="italic">gate={a.gate_name}</span>}
-      {a.status === 'failed' && <span className="text-status-denied-fg font-medium">FAILED: {a.error}</span>}
-    </li>
+    <tr>
+      <Td mono muted>{new Date(a.at).toLocaleTimeString()}</Td>
+      <Td>{a.action}</Td>
+      <Td muted>{a.actor}</Td>
+      <Td muted>
+        {note}
+        {a.status === 'failed' && <> <StatusBadge status="failed" tone="denied" /> {a.error}</>}
+      </Td>
+    </tr>
   )
 }
 
-// Operator action toolbar. Destructive actions
-// (cancel, compensate) gated behind a confirm dialog.
+// Operator action toolbar. Destructive actions (cancel, compensate) are gated behind a confirmation.
 function OperatorToolbar({ runID, onActionTaken }: { runID: string; onActionTaken: () => void }) {
   const [pending, setPending] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -504,84 +495,94 @@ function OperatorToolbar({ runID, onActionTaken }: { runID: string; onActionTake
   ]
 
   return (
-    <div className="space-y-2 mb-3">
+    <div className="space-y-3">
       <div className="flex flex-wrap gap-2">
         {buttons.map(b => (
-          <button
+          <Button
             key={b.label}
+            size="sm"
+            variant={b.destructive ? 'danger' : 'secondary'}
             disabled={!!pending}
             onClick={b.onClick}
-            className={`px-2 py-1 text-xs rounded-md border ${
-              b.destructive
-                ? 'border-status-denied-fg text-status-denied-fg hover:bg-status-denied-bg'
-                : 'border-line text-fg hover:bg-surface'
-            } disabled:opacity-50`}
           >
-            {pending === b.label ? '…' : b.label}
-          </button>
+            {pending === b.label ? `${b.label}…` : b.label}
+          </Button>
         ))}
       </div>
-      {error && <div className="text-xs text-status-denied-fg">{error}</div>}
+      {error && <Notice tone="denied" role="alert">{error}</Notice>}
       {cancelForm.open && (
-        <div className="p-2 border rounded-md border-status-denied-fg space-y-2 text-xs">
-          <input
-            aria-label="Cancel reason" placeholder="Reason for cancel (optional)"
-            className="block w-full border rounded-md px-2 py-1"
-            value={cancelForm.reason}
-            onChange={e => setCancelForm({ open: true, reason: e.target.value })}
-          />
+        <Panel className="space-y-3">
+          <Field label="Cancel reason" hint="Optional.">
+            {(control) => (
+              <input
+                {...control}
+                className={inputClass}
+                value={cancelForm.reason}
+                onChange={e => setCancelForm({ open: true, reason: e.target.value })}
+              />
+            )}
+          </Field>
           <div className="flex gap-2">
-            <button
-              className="px-2 py-1 rounded-md border border-status-denied-fg text-status-denied-fg"
+            <Button
+              size="sm"
+              variant="danger"
               onClick={() => {
                 void fire('Cancel', () => runCancel(runID, cancelForm.reason))
                 setCancelForm({ open: false, reason: '' })
               }}
-            >Send cancel</button>
-            <button
-              className="px-2 py-1 rounded-md border"
-              onClick={() => setCancelForm({ open: false, reason: '' })}
-            >Keep run</button>
+            >Send cancel</Button>
+            <Button size="sm" onClick={() => setCancelForm({ open: false, reason: '' })}>Keep run</Button>
           </div>
-        </div>
+        </Panel>
       )}
       {signalForm.open && (
-        <div className="p-2 border rounded-md bg-brand-50 space-y-2 text-xs">
-          <input
-            aria-label="Gate name" placeholder="gate_name (required)"
-            className="block w-full border rounded-md px-2 py-1"
-            value={signalForm.gate}
-            onChange={e => setSignalForm({ ...signalForm, gate: e.target.value })}
-          />
-          <input
-            aria-label="Resolution JSON" placeholder='resolution_json e.g. {"approved":true}'
-            className="block w-full border rounded-md px-2 py-1 font-mono"
-            value={signalForm.resolution}
-            onChange={e => setSignalForm({ ...signalForm, resolution: e.target.value })}
-          />
+        <Panel className="space-y-3">
+          <Field label="Gate name" hint="Required.">
+            {(control) => (
+              <input {...control} className={inputClass} value={signalForm.gate} onChange={e => setSignalForm({ ...signalForm, gate: e.target.value })} />
+            )}
+          </Field>
+          <Field label="Resolution JSON" hint={'For example {"approved":true}.'}>
+            {(control) => (
+              <input {...control} className={inputClass + ' font-mono text-xs'} value={signalForm.resolution} onChange={e => setSignalForm({ ...signalForm, resolution: e.target.value })} />
+            )}
+          </Field>
           <div className="flex gap-2">
-            <button
-              className="px-2 py-1 rounded-md bg-brand-600 text-brand-contrast"
-              disabled={!signalForm.gate}
+            <Button
+              size="sm"
+              variant="primary"
+              disabledReason={signalForm.gate ? undefined : 'Enter a gate name.'}
               onClick={() => {
                 void fire('Signal', () => runSignal(runID, signalForm.gate, signalForm.resolution))
                 setSignalForm({ open: false, gate: '', resolution: '' })
               }}
-            >Send signal</button>
-            <button
-              className="px-2 py-1 rounded-md border"
-              onClick={() => setSignalForm({ open: false, gate: '', resolution: '' })}
-            >Cancel</button>
+            >Send signal</Button>
+            <Button size="sm" onClick={() => setSignalForm({ open: false, gate: '', resolution: '' })}>Cancel</Button>
           </div>
-        </div>
+        </Panel>
       )}
     </div>
   )
 }
 
-// EmptyRunsChecklist — diagnostic checklist explaining
-// what's missing for runs to appear. Each row links to the doc that
-// fixes it.
+function ChecklistRow({ ok, title, body, href }: { ok: boolean; title: string; body: React.ReactNode; href: string }) {
+  return (
+    <li>
+      <Panel>
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0 space-y-1">
+            <p className="text-sm font-medium text-fg">{title}</p>
+            <p className="text-sm text-muted">{body}</p>
+            {!ok && <a href={href} className={buttonClass('link')}>How to fix</a>}
+          </div>
+          <StatusBadge status={ok ? 'met' : 'not met'} tone={ok ? 'ok' : 'warning'} />
+        </div>
+      </Panel>
+    </li>
+  )
+}
+
+// EmptyRunsChecklist explains what is missing for runs to appear. Each unmet row links to the doc that fixes it.
 function EmptyRunsChecklist() {
   const healthQ = useQuery({
     queryKey: ['runs-health'],
@@ -602,36 +603,19 @@ function EmptyRunsChecklist() {
   })()
   const hasRuns = healthQ.data?.has_runs ?? false
 
-  const Row = ({ ok, title, body, href }: { ok: boolean; title: string; body: React.ReactNode; href: string }) => (
-    <li className={`flex items-start gap-3 p-3 border rounded-md ${ok ? 'bg-status-ok-bg border-status-ok-fg' : 'bg-canvas'}`}>
-      <span className={`font-mono text-lg flex-shrink-0 ${ok ? 'text-status-ok-fg' : 'text-muted'}`}>
-        {ok ? '✓' : '○'}
-      </span>
-      <div className="flex-1">
-        <div className="font-medium">{title}</div>
-        <div className="text-sm text-muted">{body}</div>
-        {!ok && (
-          <a href={href} className="text-sm text-brand-600 underline">How to fix</a>
-        )}
-      </div>
-    </li>
-  )
-
   return (
-    <div className="max-w-2xl mx-auto py-8">
-      <h3 className="font-medium text-fg mb-2">No runs yet</h3>
-      <p className="text-sm text-muted mb-4">
-        Three things must be true for runs to appear. The first row tells you
-        what's missing.
-      </p>
-      <ol className="space-y-2">
-        <Row
+    <Section
+      title="No runs yet"
+      description="Three things must be true for runs to appear. The first row not met is what is missing."
+    >
+      <ol className="space-y-3">
+        <ChecklistRow
           ok={tapeOK}
-          title="At least one Instance with runtime.engine=tape"
+          title="At least one instance with runtime.engine=tape"
           body={tapeCount === undefined ? 'Unknown: the number of Tape-backed instances is not available to you.' : `${tapeCount} Tape-backed instance(s) deployed.`}
-          href="https://github.com/vamsiramakrishnan/aiplex/blob/main/docs-site/docs/guides/tape-runtime.md"
+          href={TAPE_GUIDE}
         />
-        <Row
+        <ChecklistRow
           ok={ingestRecent}
           title="Tape ingestion seen recently"
           body={
@@ -639,26 +623,17 @@ function EmptyRunsChecklist() {
               ? 'Unknown: the last ingest time is not available to you.'
               : healthQ.data?.last_ingest_at
               ? (new Date(healthQ.data.last_ingest_at).getFullYear() <= 1 ? 'No event has ever been ingested.' : `Last event at ${new Date(healthQ.data.last_ingest_at).toLocaleString()}.`)
-              : 'No events ingested yet — has the AIPlex outbox sink been wired into Tape?'
+              : 'No events ingested yet. Has the AIPlex outbox sink been wired into Tape?'
           }
           href="https://github.com/vamsiramakrishnan/durable-agents/blob/main/tape/docs/integrations/aiplex.md"
         />
-        <Row
+        <ChecklistRow
           ok={hasRuns}
           title="At least one run has occurred"
           body="A Tape-backed agent has started at least one durable run."
           href="https://github.com/vamsiramakrishnan/aiplex/blob/main/examples/aiplex-tape-treasury/README.md"
         />
       </ol>
-    </div>
-  )
-}
-
-function EmptyState({ title, body }: { title: string; body: React.ReactNode }) {
-  return (
-    <div className="text-center py-12 px-6 border-2 border-dashed border-line rounded-md">
-      <h3 className="font-medium text-fg">{title}</h3>
-      <p className="text-sm text-muted mt-2 max-w-md mx-auto">{body}</p>
-    </div>
+    </Section>
   )
 }

@@ -76,7 +76,7 @@ export default function ConnectWizard({ accessPointId, onClose }: { accessPointI
   const ref = useFocusTrap<HTMLElement>(true, onClose)
   return (
     <div className="fixed inset-0 z-40 flex items-start justify-center overflow-y-auto scrim p-4" onMouseDown={e => { if (e.target === e.currentTarget) onClose() }}>
-      <section ref={ref} role="dialog" aria-modal="true" aria-label={`Connect a client to ${accessPointId}`} tabIndex={-1} className="w-full max-w-3xl space-y-4 rounded-md border border-line bg-raised p-4 shadow-lg">
+      <section ref={ref} role="dialog" aria-modal="true" aria-label={`Connect a client to ${accessPointId}`} tabIndex={-1} className="w-full max-w-3xl space-y-4 rounded-md border border-line bg-raised p-4">
         <div className="flex items-start justify-between gap-3">
           <Section title={`Connect a client to ${accessPointId}`} className="min-w-0" />
           <Button variant="ghost" onClick={onClose}>Close</Button>
