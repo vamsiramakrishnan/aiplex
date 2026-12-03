@@ -48,7 +48,7 @@ const bareRecord: ToolConnectionRecord = { id: 'bare', revision: 1, spec: { id: 
 function show() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(<QueryClientProvider client={client}><MemoryRouter><MCPlex /></MemoryRouter></QueryClientProvider>)
-  fireEvent.click(screen.getByRole('button', { name: 'Tool connections' }))
+  fireEvent.click(screen.getByRole('tab', { name: 'Tool connections' }))
 }
 
 beforeEach(() => {
@@ -72,14 +72,14 @@ describe('MCPlex tool connection auth', () => {
     vi.mocked(api.listToolConnections).mockResolvedValue([])
     show()
     expect(screen.getByRole('status')).toHaveTextContent('Loading tool connections')
-    expect(await screen.findByText('No tool connections yet.')).toBeInTheDocument()
+    expect(await screen.findByText(/^No tool connections yet\./)).toBeInTheDocument()
   })
 
   it('shows a load failure instead of an empty list', async () => {
     vi.mocked(api.listToolConnections).mockRejectedValue(new Error('Tool read grant required'))
     show()
     expect(await screen.findByRole('alert')).toHaveTextContent('Tool read grant required')
-    expect(screen.queryByText('No tool connections yet.')).toBeNull()
+    expect(screen.queryByText(/^No tool connections yet\./)).toBeNull()
   })
 
   it('renders fields from the catalog and labels secret fields as references', async () => {

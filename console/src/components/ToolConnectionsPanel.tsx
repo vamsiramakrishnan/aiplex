@@ -34,8 +34,10 @@ export default function ToolConnectionsPanel() {
   if (connections.isError && !rows) return <LoadError what="tool connections" error={connections.error} onRetry={() => void connections.refetch()} />
 
   const staleWhy = 'Reload first: the list may be out of date.'
-  const rowWhy = (r: ToolConnectionRecord) => (stale ? staleWhy : !knownRevision(r.revision) ? 'The revision is unknown. Reload first.' : undefined)
-  const addWhy = stale ? staleWhy : !catalog.data ? 'The auth types did not load.' : view?.kind === 'create' ? 'The form is already open.' : undefined
+  // While the list is stale the alert above says so in words; a row whose revision is unknown has no such sentence, so it carries its reason.
+  const rowWhy = (r: ToolConnectionRecord) => (!stale && !knownRevision(r.revision) ? 'The revision is unknown. Reload first.' : undefined)
+  const rowOff = (r: ToolConnectionRecord) => stale || !knownRevision(r.revision)
+  const addWhy = !stale && !catalog.data ? 'The auth types did not load.' : !stale && view?.kind === 'create' ? 'The form is already open.' : undefined
 
   return (
     <Section
@@ -44,7 +46,7 @@ export default function ToolConnectionsPanel() {
       actions={(
         <>
           <Button disabled={connections.isFetching} onClick={() => void connections.refetch()}>{connections.isFetching ? 'Loading…' : 'Reload'}</Button>
-          <Button variant="primary" disabledReason={addWhy} onClick={() => setView({ kind: 'create' })}>Add connection</Button>
+          <Button variant="primary" disabledReason={addWhy} disabled={stale} title={stale ? staleWhy : undefined} onClick={() => setView({ kind: 'create' })}>Add connection</Button>
         </>
       )}
     >
@@ -91,10 +93,10 @@ export default function ToolConnectionsPanel() {
                 <Td numeric muted>{rulesOf(r.spec).length}</Td>
                 <Td className="whitespace-nowrap text-right">
                   <div className="flex justify-end gap-2">
-                    <Button size="sm" disabledReason={!catalog.data ? 'The auth types did not load.' : rowWhy(r)} onClick={() => setView({ kind: 'auth', id: r.id })} aria-label={`Edit auth for ${r.id}`}>Edit auth</Button>
+                    <Button size="sm" disabledReason={!catalog.data ? 'The auth types did not load.' : rowWhy(r)} disabled={rowOff(r)} title={stale ? staleWhy : undefined} onClick={() => setView({ kind: 'auth', id: r.id })} aria-label={`Edit auth for ${r.id}`}>Edit auth</Button>
                     <Button size="sm" onClick={() => setView({ kind: 'tools', id: r.id })} aria-label={`List tools of ${r.id}`}>List tools</Button>
                     <Button size="sm" onClick={() => setView({ kind: 'rules', id: r.id })} aria-label={`Rules of ${r.id}`}>Rules</Button>
-                    <Button size="sm" variant="danger" disabledReason={rowWhy(r)} onClick={() => setView({ kind: 'delete', id: r.id })} aria-label={`Delete ${r.id}`}>Delete</Button>
+                    <Button size="sm" variant="danger" disabledReason={rowWhy(r)} disabled={rowOff(r)} title={stale ? staleWhy : undefined} onClick={() => setView({ kind: 'delete', id: r.id })} aria-label={`Delete ${r.id}`}>Delete</Button>
                   </div>
                 </Td>
               </tr>

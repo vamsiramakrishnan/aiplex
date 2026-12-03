@@ -55,7 +55,7 @@ export default function ToolRulesDryRun({ connectionId }: { connectionId: string
   const result = run.data
   const set = <K extends keyof typeof f>(key: K) => (e: { target: { value: string } }) => setF({ ...f, [key]: e.target.value })
   return (
-    <form onSubmit={submit} aria-label="Rules dry run" noValidate className="border-t border-line pt-6">
+    <form onSubmit={submit} aria-label="Rules dry run" noValidate className="border-t border-line pt-4">
       <Section
         level={3}
         title="Dry run"

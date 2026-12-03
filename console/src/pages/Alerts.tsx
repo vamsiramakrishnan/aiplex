@@ -248,7 +248,7 @@ export default function Alerts() {
                     </Td>
                     <Td><Badge>{rec.spec.format}</Badge></Td>
                     <Td>{rec.spec.enabled ? <StatusBadge status="Enabled" tone="ok" /> : <Badge>Paused</Badge>}</Td>
-                    <Td className="max-w-64 break-all"><Code>{rec.spec.url}</Code></Td>
+                    <Td className="whitespace-nowrap"><Code>{rec.spec.url}</Code></Td>
                     <Td>
                       <div className="flex flex-wrap gap-1">
                         {rec.spec.events.map((ev) => <Code key={ev}>{ev}</Code>)}

@@ -32,7 +32,7 @@ export default function ModelSurfacesPanel() {
 
   return <Section
     title="Model surfaces"
-    description="A surface connects AIPlex to a provider endpoint and fixes which operations and models callers may use. Credentials are references; no key is stored or shown here."
+    description="A surface fixes which operations and models callers may use on one provider endpoint. Credentials are references, never values."
     actions={<Button variant="primary" onClick={() => setEditing({})}>Add surface</Button>}
   >
     {message && <Notice tone="denied" role="alert">{message}</Notice>}
@@ -44,11 +44,11 @@ export default function ModelSurfacesPanel() {
         <thead><tr>{['ID', 'Provider', 'Protocol', 'Operations', 'Models', 'Credential (reference)', 'Capacity policy'].map(h => <Th key={h}>{h}</Th>)}<Th align="right">Revision</Th><Th>Actions</Th></tr></thead>
         <tbody>{query.data.map(r => {
           const provider = r.spec.surface.provider?.id
-          return <tr key={r.id}>
-            <th scope="row" className="border-b border-line px-3 py-2 text-left align-top font-normal text-fg">{r.id}</th>
-            <Td>{provider ?? 'google-cloud'}</Td><Td>{r.spec.surface.protocol}</Td>
+          return <tr key={r.id} className="border-b border-line last:border-b-0">
+            <th scope="row" className="whitespace-nowrap px-3 py-2 text-left align-top font-normal text-fg">{r.id}</th>
+            <Td className="whitespace-nowrap">{provider ?? 'google-cloud'}</Td><Td>{r.spec.surface.protocol}</Td>
             <Td numeric>{r.spec.surface.operations ? r.spec.surface.operations.length : api.UNKNOWN}</Td><Td>{(r.spec.surface.models ?? []).join(', ') || '—'}</Td>
-            <Td>{authCell(r.spec)}</Td><Td>{r.spec.capacity_policy ? 'on' : 'off'}</Td><Td numeric>{r.revision}</Td>
+            <Td className="whitespace-nowrap">{authCell(r.spec)}</Td><Td>{r.spec.capacity_policy ? 'on' : 'off'}</Td><Td numeric>{r.revision}</Td>
             <Td className="whitespace-nowrap">{confirmDelete?.id === r.id
               ? <span className="inline-flex flex-wrap items-center gap-2">Delete {r.id}? <Button size="sm" variant="danger" disabled={busy} onClick={() => void remove(r)}>Confirm delete</Button> <Button variant="link" onClick={() => setConfirmDelete(null)}>Cancel</Button></span>
               : <span className="inline-flex items-center gap-3">

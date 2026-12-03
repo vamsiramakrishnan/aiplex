@@ -103,7 +103,7 @@ describe('create a connection (part A)', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Add connection' }))
   }
   const fillBase = (id = 'docs') => {
-    fireEvent.change(screen.getByLabelText(/^Connection id/), { target: { value: id } })
+    fireEvent.change(screen.getByLabelText(/^Connection ID/), { target: { value: id } })
     fireEvent.change(screen.getByLabelText(/^MCP server URL/), { target: { value: 'https://docs.example/mcp' } })
     fireEvent.change(screen.getByLabelText(/^Allowed tools/), { target: { value: 'search, fetch\nlookup' } })
   }
@@ -192,7 +192,7 @@ describe('create a connection (part A)', () => {
 
   it('requires the allowed tools and the auth fields the catalog marks required', async () => {
     await openForm()
-    fireEvent.change(screen.getByLabelText(/^Connection id/), { target: { value: 'docs' } })
+    fireEvent.change(screen.getByLabelText(/^Connection ID/), { target: { value: 'docs' } })
     fireEvent.change(screen.getByLabelText(/^MCP server URL/), { target: { value: 'https://docs.example/mcp' } })
     fireEvent.change(screen.getByLabelText('Auth type'), { target: { value: 'api_key' } })
     fireEvent.click(screen.getByRole('button', { name: 'Create connection' }))
@@ -223,7 +223,7 @@ describe('create a connection (part A)', () => {
   describe('paste a full specification', () => {
     const paste = async (spec: unknown) => {
       await openForm()
-      fireEvent.click(screen.getByRole('button', { name: 'Paste a full specification' }))
+      fireEvent.click(screen.getByRole('tab', { name: 'Paste a full specification' }))
       fireEvent.change(screen.getByLabelText('Full specification (JSON)'), { target: { value: typeof spec === 'string' ? spec : JSON.stringify(spec) } })
       fireEvent.click(screen.getByRole('button', { name: 'Create connection' }))
     }
@@ -419,7 +419,7 @@ describe('policy rules (part C)', () => {
 
   it('adds a rule at a position, sending the whole connection with the revision and keeping fields it does not know', async () => {
     const panel = await openRules()
-    fireEvent.change(within(panel).getByLabelText('Rule id'), { target: { value: 'no-force' } })
+    fireEvent.change(within(panel).getByLabelText('Rule ID'), { target: { value: 'no-force' } })
     fireEvent.change(within(panel).getByLabelText('Position'), { target: { value: 'eng-only' } })
     fireEvent.change(within(panel).getByLabelText('Expression (when)'), { target: { value: 'has(args.force) && args.force == true' } })
     fireEvent.change(within(panel).getByLabelText(/^Message to the caller/), { target: { value: 'no force' } })
@@ -444,7 +444,7 @@ describe('policy rules (part C)', () => {
     const message = 'tools.rules[no-force].when: ERROR: <input>:1:5: undeclared reference to \'arg\'\n | arg.force\n | ....^'
     overrides['PUT /api/v1/mcp/connections/search'] = () => { throw err(400, message) }
     const panel = await openRules()
-    fireEvent.change(within(panel).getByLabelText('Rule id'), { target: { value: 'no-force' } })
+    fireEvent.change(within(panel).getByLabelText('Rule ID'), { target: { value: 'no-force' } })
     fireEvent.change(within(panel).getByLabelText('Expression (when)'), { target: { value: 'arg.force' } })
     fireEvent.click(within(panel).getByRole('button', { name: 'Add rule' }))
     const alert = await screen.findByText((_, el) => el?.tagName === 'PRE' && el.textContent === message)
@@ -457,7 +457,7 @@ describe('policy rules (part C)', () => {
 
   it('does not evaluate or pre-validate an expression: it is sent as typed', async () => {
     const panel = await openRules()
-    fireEvent.change(within(panel).getByLabelText('Rule id'), { target: { value: 'bad' } })
+    fireEvent.change(within(panel).getByLabelText('Rule ID'), { target: { value: 'bad' } })
     fireEvent.change(within(panel).getByLabelText('Expression (when)'), { target: { value: 'this is not ((( cel' } })
     fireEvent.click(within(panel).getByRole('button', { name: 'Add rule' }))
     await waitFor(() => expect(calls('PUT')).toHaveLength(1))
@@ -466,12 +466,12 @@ describe('policy rules (part C)', () => {
 
   it('refuses a duplicate id unless replacing, and replaces in place of the old rule', async () => {
     const panel = await openRules()
-    fireEvent.change(within(panel).getByLabelText('Rule id'), { target: { value: 'no-etc' } })
+    fireEvent.change(within(panel).getByLabelText('Rule ID'), { target: { value: 'no-etc' } })
     fireEvent.change(within(panel).getByLabelText('Expression (when)'), { target: { value: "path_under(args.path, '/root')" } })
     fireEvent.click(within(panel).getByRole('button', { name: 'Add rule' }))
     expect(await within(panel).findByText(/A rule no-etc already exists/)).toBeInTheDocument()
     expect(calls('PUT')).toHaveLength(0)
-    fireEvent.click(within(panel).getByLabelText('Replace the rule with this id'))
+    fireEvent.click(within(panel).getByLabelText('Replace the rule with this ID'))
     fireEvent.click(within(panel).getByRole('button', { name: 'Add rule' }))
     await waitFor(() => expect(calls('PUT')).toHaveLength(1))
     expect(body(lastPut()).tools.rules.map((r: { id: string; when: string }) => [r.id, r.when])).toEqual([['eng-only', "caller.groups_known && 'eng' in caller.groups"], ['no-etc', "path_under(args.path, '/root')"]])
@@ -619,14 +619,14 @@ describe('list states and unknown fields', () => {
     listFails = true
     show()
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not load tool connections: store down')
-    expect(screen.queryByText('No tool connections yet.')).toBeNull()
+    expect(screen.queryByText(/^No tool connections yet\./)).toBeNull()
     expect(screen.queryByRole('button', { name: 'Add connection' })).toBeNull()
   })
 
   it('treats a null list as empty', async () => {
     overrides['GET /api/v1/mcp/connections/'] = () => null
     show()
-    expect(await screen.findByText('No tool connections yet.')).toBeInTheDocument()
+    expect(await screen.findByText(/^No tool connections yet\./)).toBeInTheDocument()
   })
 
   it('marks rows from an earlier fetch as possibly out of date after a failed reload, and blocks writes until it succeeds', async () => {
@@ -698,7 +698,7 @@ describe('credential shapes (points 2 to 5)', () => {
   it('applies one list to every reference field of the guided form', async () => {
     show()
     fireEvent.click(await screen.findByRole('button', { name: 'Add connection' }))
-    fireEvent.change(screen.getByLabelText(/^Connection id/), { target: { value: 'docs' } })
+    fireEvent.change(screen.getByLabelText(/^Connection ID/), { target: { value: 'docs' } })
     fireEvent.change(screen.getByLabelText(/^MCP server URL/), { target: { value: 'https://docs.example/mcp' } })
     fireEvent.change(screen.getByLabelText(/^Allowed tools/), { target: { value: 'a' } })
     fireEvent.change(screen.getByLabelText('Auth type'), { target: { value: 'bearer' } })
@@ -716,7 +716,7 @@ describe('credential shapes (points 2 to 5)', () => {
       show()
       return screen.findByRole('button', { name: 'Add connection' }).then((b) => {
         fireEvent.click(b)
-        fireEvent.click(screen.getByRole('button', { name: 'Paste a full specification' }))
+        fireEvent.click(screen.getByRole('tab', { name: 'Paste a full specification' }))
         fireEvent.change(screen.getByLabelText('Full specification (JSON)'), { target: { value: typeof spec === 'string' ? spec : JSON.stringify(spec) } })
         fireEvent.click(screen.getByRole('button', { name: 'Create connection' }))
       })
@@ -762,7 +762,7 @@ describe('credential shapes (points 2 to 5)', () => {
   it('holds the guided form token endpoint to the URL check', async () => {
     show()
     fireEvent.click(await screen.findByRole('button', { name: 'Add connection' }))
-    fireEvent.change(screen.getByLabelText(/^Connection id/), { target: { value: 'docs' } })
+    fireEvent.change(screen.getByLabelText(/^Connection ID/), { target: { value: 'docs' } })
     fireEvent.change(screen.getByLabelText(/^MCP server URL/), { target: { value: 'https://docs.example/mcp' } })
     fireEvent.change(screen.getByLabelText(/^Allowed tools/), { target: { value: 'a' } })
     fireEvent.change(screen.getByLabelText('Auth type'), { target: { value: 'oauth_client_credentials' } })
@@ -860,7 +860,7 @@ describe('codes and refused writes (points 9 to 11)', () => {
     overrides['PUT /api/v1/mcp/connections/docs'] = () => { throw err(409, 'resource revision changed', 'REVISION_CONFLICT') }
     show()
     fireEvent.click(await screen.findByRole('button', { name: 'Add connection' }))
-    fireEvent.change(screen.getByLabelText(/^Connection id/), { target: { value: 'docs' } })
+    fireEvent.change(screen.getByLabelText(/^Connection ID/), { target: { value: 'docs' } })
     fireEvent.change(screen.getByLabelText(/^MCP server URL/), { target: { value: 'https://docs.example/mcp' } })
     fireEvent.change(screen.getByLabelText(/^Allowed tools/), { target: { value: 'a, b' } })
     fireEvent.click(screen.getByRole('button', { name: 'Create connection' }))
@@ -868,7 +868,7 @@ describe('codes and refused writes (points 9 to 11)', () => {
     expect(alert).toHaveTextContent('Nothing was saved')
     expect(alert).toHaveTextContent('exists now')
     expect(alert).toHaveTextContent('REVISION_CONFLICT')
-    expect(screen.getByLabelText(/^Connection id/)).toHaveValue('docs')
+    expect(screen.getByLabelText(/^Connection ID/)).toHaveValue('docs')
     expect(screen.getByLabelText(/^Allowed tools/)).toHaveValue('a, b')
     expect(screen.getByRole('button', { name: 'Create connection' })).toBeEnabled()
   })
@@ -901,10 +901,10 @@ describe('replacing a rule (points 12 and 13)', () => {
   }
   const sentIds = () => (body(calls('PUT').at(-1)!).tools.rules as { id: string }[]).map((r) => r.id)
   const fill = (panel: ReturnType<typeof within>, id: string, before = '') => {
-    fireEvent.change(panel.getByLabelText('Rule id'), { target: { value: id } })
+    fireEvent.change(panel.getByLabelText('Rule ID'), { target: { value: id } })
     fireEvent.change(panel.getByLabelText('Expression (when)'), { target: { value: 'args.x == 1' } })
     fireEvent.change(panel.getByLabelText('Position'), { target: { value: before } })
-    fireEvent.click(panel.getByLabelText('Replace the rule with this id'))
+    fireEvent.click(panel.getByLabelText('Replace the rule with this ID'))
     fireEvent.click(panel.getByRole('button', { name: 'Add rule' }))
   }
 
@@ -963,7 +963,7 @@ describe('credential shapes never refuse prose (round 2)', () => {
   it('accepts the prose as a description of a pasted specification', async () => {
     show()
     fireEvent.click(await screen.findByRole('button', { name: 'Add connection' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Paste a full specification' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Paste a full specification' }))
     const spec = { id: 'p', resource_url: 'https://u.example/mcp', description: 'Bearer tokens are issued by the IdP; uses a bearer token', execution: { id: 'p', endpoint: 'https://u.example/mcp', credential_mode: 'connection-auth', allowed_tools: ['a'], protocol_version: '2025-06-18', mode: 'stateless-json' }, auth: { type: 'bearer', secret_ref: 'ok-ref' } }
     fireEvent.change(screen.getByLabelText('Full specification (JSON)'), { target: { value: JSON.stringify(spec) } })
     fireEvent.click(screen.getByRole('button', { name: 'Create connection' }))
