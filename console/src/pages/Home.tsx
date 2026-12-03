@@ -6,7 +6,7 @@ export default function Home() {
     <div className="space-y-8">
       <header>
         <h1 className="text-2xl font-bold">Overview</h1>
-        <p className="text-gray-600 dark:text-gray-400">Who you are, the access points that admit you, and your own usage.</p>
+        <p className="text-muted">Who you are, the access points that admit you, and your own usage.</p>
       </header>
       <IdentityCard />
       <YourAccessPoints />

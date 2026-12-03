@@ -14,19 +14,19 @@ export default function QuotaPlanPanel({ spec }: { spec: AccessPointSpec }) {
     <section aria-label="Quota plan" className="space-y-3">
       <h3 className="text-lg font-medium">Quota plan</h3>
       {!spec.qos ? (
-        <p className="text-sm text-gray-600 dark:text-gray-400">This access point has no QoS block, so there is nothing to render. Requests are not subject to access-point limits.</p>
+        <p className="text-sm text-muted">This access point has no QoS block, so there is nothing to render. Requests are not subject to access-point limits.</p>
       ) : (
         <>
-          <p role="note" className="text-sm rounded border border-status-warning-fg bg-status-warning-bg text-status-warning-fg p-3">
+          <p role="note" className="text-sm rounded-md border border-status-warning-fg bg-status-warning-bg text-status-warning-fg p-3">
             This access point has a QoS block, so requests through it are rejected until a matching quota binding is active.
             Rendering a plan does not create one.
           </p>
-          <p className="text-sm text-gray-600 dark:text-gray-400">
+          <p className="text-sm text-muted">
             Render the QuotaPlex policy fragment for QoS class <strong>{spec.qos.class}</strong> to review it. <strong>Nothing is applied</strong> by this
             view: copy the fragment into the QuotaPlex policy flow (<Link className="underline" to="/quotaplex">QuotaPlex</Link>) to activate it.
           </p>
           <button type="button" onClick={() => render.mutate()} disabled={render.isPending}
-            className="px-3 py-1.5 text-sm bg-brand-600 text-brand-contrast rounded disabled:opacity-50">
+            className="px-3 py-1.5 text-sm bg-brand-600 text-brand-contrast rounded-md disabled:opacity-50">
             {render.isPending ? 'Rendering…' : plan ? 'Render again' : 'Render quota plan'}
           </button>
           {render.isError && (
@@ -56,8 +56,8 @@ function PlanView({ plan }: { plan: QuotaPlan }) {
         </div>
       )}
       <div className="relative">
-        <pre tabIndex={0} aria-label="Quota policy fragment" className="bg-gray-900 text-gray-100 text-xs rounded p-3 pr-16 overflow-x-auto max-h-96">{fragment}</pre>
-        <div className="absolute top-2 right-2"><CopyButton text={fragment} label="quota policy fragment" className="text-xs bg-gray-700 text-white rounded px-2 py-0.5" /></div>
+        <pre tabIndex={0} aria-label="Quota policy fragment" className="bg-gray-900 text-gray-100 text-xs rounded-md p-3 pr-16 overflow-x-auto max-h-96">{fragment}</pre>
+        <div className="absolute top-2 right-2"><CopyButton text={fragment} label="quota policy fragment" className="text-xs bg-brand-600 text-brand-contrast rounded-md px-2 py-0.5" /></div>
       </div>
     </div>
   )

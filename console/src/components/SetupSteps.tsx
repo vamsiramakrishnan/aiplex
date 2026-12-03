@@ -6,8 +6,8 @@ export function StepCode({ step }: { step: IdentityStep }) {
   if (!step.content) return null
   return (
     <div className="relative mt-1">
-      <pre className="bg-gray-900 text-gray-100 text-xs rounded p-2 pr-16 overflow-x-auto" data-language={step.language}><code>{step.content}</code></pre>
-      <div className="absolute top-1 right-1"><CopyButton text={step.content} label={`code for ${step.title}`} className="text-xs bg-gray-700 text-white rounded px-2 py-0.5" /></div>
+      <pre className="bg-gray-900 text-gray-100 text-xs rounded-md p-2 pr-16 overflow-x-auto" data-language={step.language}><code>{step.content}</code></pre>
+      <div className="absolute top-1 right-1"><CopyButton text={step.content} label={`code for ${step.title}`} className="text-xs bg-brand-600 text-brand-contrast rounded-md px-2 py-0.5" /></div>
     </div>
   )
 }
@@ -19,7 +19,7 @@ export function StepList({ steps, numbered }: { steps: IdentityStep[]; numbered?
       {steps.map((s, i) => (
         <li key={`${i}-${s.title}`}>
           <div className="text-sm font-medium">{s.title}</div>
-          {s.description && <p className="text-xs text-gray-600 dark:text-gray-400">{s.description}</p>}
+          {s.description && <p className="text-xs text-muted">{s.description}</p>}
           <StepCode step={s} />
         </li>
       ))}

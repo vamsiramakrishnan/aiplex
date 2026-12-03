@@ -6,9 +6,9 @@ import {
 } from '../api/toolConnections'
 import { FieldInput } from './ToolAuthEditor'
 
-const inputClass = 'w-full border rounded px-3 py-2 text-sm'
-const btn = 'px-4 py-2 bg-gray-100 text-sm rounded dark:bg-gray-800 disabled:opacity-50'
-const primary = 'px-4 py-2 bg-brand-600 text-brand-contrast text-sm rounded hover:bg-brand-700 disabled:opacity-50'
+const inputClass = 'w-full border rounded-md px-3 py-2 text-sm'
+const btn = 'px-4 py-2 bg-surface text-sm rounded-md disabled:opacity-50'
+const primary = 'px-4 py-2 bg-brand-600 text-brand-contrast text-sm rounded-md hover:bg-brand-700 disabled:opacity-50'
 
 // Sensible starting values for enum fields, as the CLI defaults them.
 const DEFAULTS: Record<string, string> = { in: 'header', client_auth_method: 'client_secret_basic' }
@@ -92,7 +92,7 @@ export default function ToolConnectionCreate({ catalog, onCreated, onCancel }: P
   }
 
   const referenceHelp = (
-    <p className="text-xs text-gray-600 dark:text-gray-400 mb-3">
+    <p className="text-xs text-muted mb-3">
       Credentials are entered as <strong>secret references</strong>: the name of a secret that already exists in the tenant secret store
       {catalog.secret_references.namespace ? ` (${catalog.secret_references.namespace})` : ''}. This form never takes a secret value. Store the secret first
       (with <code>aiplex dev</code>, set <code>AIPLEX_TOOL_SECRET_&lt;NAME&gt;</code> in the environment of the API process); the gateway checks the reference exists when
@@ -101,7 +101,7 @@ export default function ToolConnectionCreate({ catalog, onCreated, onCancel }: P
   )
 
   return (
-    <section aria-label="Add tool connection" className="bg-white rounded-lg shadow p-4 mb-4 dark:bg-gray-900">
+    <section aria-label="Add tool connection" className="bg-canvas rounded-md p-4 mb-4 border">
       <h3 className="font-semibold mb-2">Add a tool connection</h3>
       <div role="group" aria-label="How to describe the connection" className="flex gap-2 mb-3">
         <button type="button" aria-pressed={mode === 'form'} className={`${btn} ${mode === 'form' ? 'ring-2 ring-brand-600' : ''}`} onClick={() => { setMode('form'); setFailure(null) }}>Guided form</button>
@@ -120,7 +120,7 @@ export default function ToolConnectionCreate({ catalog, onCreated, onCancel }: P
           <div className="mb-3">
             <label htmlFor={ids.url} className="block text-sm font-medium mb-1">MCP server URL <span aria-hidden="true">*</span></label>
             <input id={ids.url} className={inputClass} value={url} onChange={(e) => setUrl(e.target.value)} autoComplete="off" spellCheck={false} placeholder="https://mcp.example.com/mcp" aria-invalid={!!errors.url} />
-            <p className="text-xs text-gray-600 dark:text-gray-400 mt-1">The streamable HTTP endpoint. No credentials in the URL.</p>
+            <p className="text-xs text-muted mt-1">The streamable HTTP endpoint. No credentials in the URL.</p>
             {errors.url && <p role="alert" className="text-xs text-status-denied-fg mt-1">url: {errors.url}</p>}
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3">
@@ -142,7 +142,7 @@ export default function ToolConnectionCreate({ catalog, onCreated, onCancel }: P
             <select id={ids.type} className={inputClass} value={authType} onChange={(e) => changeType(e.target.value)}>
               {offered.map((t) => <option key={t.type} value={t.type}>{t.title} ({t.type})</option>)}
             </select>
-            <p className="text-xs text-gray-600 dark:text-gray-400 mt-1">
+            <p className="text-xs text-muted mt-1">
               {type?.description}
               {' '}Other types (delegated user OAuth, token exchange, Google ID token) go through &ldquo;Paste a full specification&rdquo;.
             </p>
@@ -156,7 +156,7 @@ export default function ToolConnectionCreate({ catalog, onCreated, onCancel }: P
           <div className="mb-3">
             <label htmlFor={ids.tools} className="block text-sm font-medium mb-1">Allowed tools <span aria-hidden="true">*</span></label>
             <textarea id={ids.tools} className={inputClass} rows={3} value={tools} onChange={(e) => setTools(e.target.value)} spellCheck={false} aria-invalid={!!errors.tools} />
-            <p className="text-xs text-gray-600 dark:text-gray-400 mt-1">The tools callers may use (execution.allowed_tools), one per line or comma separated.</p>
+            <p className="text-xs text-muted mt-1">The tools callers may use (execution.allowed_tools), one per line or comma separated.</p>
             {errors.tools && <p role="alert" className="text-xs text-status-denied-fg mt-1">tools: {errors.tools}</p>}
           </div>
           <div className="flex gap-2">
@@ -169,7 +169,7 @@ export default function ToolConnectionCreate({ catalog, onCreated, onCancel }: P
           {referenceHelp}
           <label htmlFor={ids.paste} className="block text-sm font-medium mb-1">Full specification (JSON)</label>
           <textarea id={ids.paste} className={`${inputClass} font-mono`} rows={12} value={pasted} onChange={(e) => setPasted(e.target.value)} spellCheck={false} />
-          <p className="text-xs text-gray-600 dark:text-gray-400 mt-1">
+          <p className="text-xs text-muted mt-1">
             Credentials in the auth block must be references (<code>secret_ref</code>, <code>client_secret_ref</code>). A specification that carries a secret value is refused here, before anything is sent.
           </p>
           {specErrors.length > 0 && (

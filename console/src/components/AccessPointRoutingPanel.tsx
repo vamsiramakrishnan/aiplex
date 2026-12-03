@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { errorStatus, getAccessPointRouting, purgeAccessPointCache, type AccessPointRouting, type RoutedBackend, type RoutingOutcome } from '../api/accessPoints'
 import { UNKNOWN } from '../api/usage'
 
-const btn = 'px-3 py-1.5 text-sm rounded border border-gray-300 dark:border-gray-700 hover:bg-gray-100 dark:hover:bg-gray-800'
+const btn = 'px-3 py-1.5 text-sm rounded-md border border-line hover:bg-surface'
 
 /** A value the API did not send is unknown: never 0, never blank, never "healthy" or "closed". */
 const text = (v: unknown): string => (typeof v === 'string' && v !== '' ? v : UNKNOWN)
@@ -63,7 +63,7 @@ export default function AccessPointRoutingPanel({ accessPointId, isAdmin }: { ac
             Remove the cached answers of {accessPointId}?
             {routing.data?.process_local === true && ' This clears only the API process that answers; other replicas keep their own cache.'}
           </span>
-          <button type="button" onClick={() => purge.mutate()} disabled={purge.isPending} className="px-3 py-1.5 text-sm bg-status-denied-fg text-status-denied-bg rounded disabled:opacity-50">
+          <button type="button" onClick={() => purge.mutate()} disabled={purge.isPending} className="px-3 py-1.5 text-sm bg-status-denied-fg text-status-denied-bg rounded-md disabled:opacity-50">
             {purge.isPending ? 'Purging…' : 'Confirm purge'}
           </button>
           <button type="button" className={btn} onClick={() => setConfirming(false)} disabled={purge.isPending}>Cancel</button>
@@ -82,9 +82,9 @@ export default function AccessPointRoutingPanel({ accessPointId, isAdmin }: { ac
         </p>
       )}
 
-      {routing.isPending && <p role="status" className="text-sm text-gray-600 dark:text-gray-400">Loading routing state…</p>}
+      {routing.isPending && <p role="status" className="text-sm text-muted">Loading routing state…</p>}
       {routing.isError && (
-        <div role="alert" className="flex items-center gap-3 rounded border border-status-denied-fg p-3 text-sm text-status-denied-fg">
+        <div role="alert" className="flex items-center gap-3 rounded-md border border-status-denied-fg p-3 text-sm text-status-denied-fg">
           <span>
             {routing.data
               ? `The latest refresh of routing state failed (${messageOf(routing.error)}). The figures shown are from the last successful refresh at ${new Date(routing.dataUpdatedAt).toLocaleTimeString()}.`
@@ -104,17 +104,17 @@ function RoutingView({ view }: { view: AccessPointRouting }) {
     <div className="space-y-4">
       {!Array.isArray(models) && <p className="text-sm">Routed models: {UNKNOWN}</p>}
       {Array.isArray(models) && models.length === 0 && (
-        <p className="text-sm text-gray-600 dark:text-gray-400">No routed models: this access point has no backends, routing or cache.</p>
+        <p className="text-sm text-muted">No routed models: this access point has no backends, routing or cache.</p>
       )}
       {Array.isArray(models) && models.map((m, i) => (
         <div key={`${m.name ?? 'model'}-${i}`} className="space-y-1">
           <h4 className="font-mono text-sm">{text(m.name)}</h4>
           <p className="text-sm">Strategy: <span className="font-semibold">{text(m.strategy)}</span></p>
-          {!Array.isArray(m.backends) ? <p className="text-sm">Backends: {UNKNOWN}</p> : m.backends.length === 0 ? <p className="text-sm text-gray-600 dark:text-gray-400">No backends.</p> : (
+          {!Array.isArray(m.backends) ? <p className="text-sm">Backends: {UNKNOWN}</p> : m.backends.length === 0 ? <p className="text-sm text-muted">No backends.</p> : (
             <table className="w-full text-left text-sm">
               <caption className="sr-only">{`Backends of ${text(m.name)}`}</caption>
               <thead>
-                <tr className="text-xs text-gray-600 dark:text-gray-400">
+                <tr className="text-xs text-muted">
                   <th scope="col" className="py-1 pr-4">Order</th>
                   <th scope="col" className="pr-4">Backend</th>
                   <th scope="col" className="pr-4">Weight</th>
@@ -126,7 +126,7 @@ function RoutingView({ view }: { view: AccessPointRouting }) {
               </thead>
               <tbody>
                 {m.backends.map((b, j) => (
-                  <tr key={j} className="border-t border-gray-200 dark:border-gray-800">
+                  <tr key={j} className="border-t border-line">
                     <td className="py-1 pr-4">{j + 1}</td>
                     <td className="pr-4 font-mono text-xs">{`${text(b.surface_ref)}/${text(b.native_model)}`}</td>
                     <td className="pr-4">{num(b.weight)}</td>
@@ -144,8 +144,8 @@ function RoutingView({ view }: { view: AccessPointRouting }) {
       {view.cache_store && (
         <p className="text-sm">Response cache (this process): {num(view.cache_store.entries)} entries, {num(view.cache_store.bytes)} of {num(view.cache_store.max_bytes)} bytes</p>
       )}
-      {view.process_local === true && <p className="text-xs text-gray-600 dark:text-gray-400">State is per API process and in memory: other replicas keep their own.</p>}
-      {typeof view.process_local !== 'boolean' && <p className="text-xs text-gray-600 dark:text-gray-400">Scope of this state: unknown.</p>}
+      {view.process_local === true && <p className="text-xs text-muted">State is per API process and in memory: other replicas keep their own.</p>}
+      {typeof view.process_local !== 'boolean' && <p className="text-xs text-muted">Scope of this state: unknown.</p>}
     </div>
   )
 }

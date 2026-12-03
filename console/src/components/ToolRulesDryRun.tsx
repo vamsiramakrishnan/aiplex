@@ -3,8 +3,8 @@ import { useMutation } from '@tanstack/react-query'
 import { errorCode, errorMessage, parseRulesInput, testToolRules, type RulesTestSample } from '../api/toolConnections'
 import { notValidJson, splitList } from '../api/toolAuth'
 
-const inputClass = 'w-full border rounded px-3 py-2 text-sm'
-const primary = 'px-3 py-1.5 text-sm bg-brand-600 text-brand-contrast rounded disabled:opacity-50'
+const inputClass = 'w-full border rounded-md px-3 py-2 text-sm'
+const primary = 'px-3 py-1.5 text-sm bg-brand-600 text-brand-contrast rounded-md disabled:opacity-50'
 const ANNOTATIONS = ['read_only', 'destructive', 'idempotent', 'open_world'] as const
 
 /**
@@ -58,7 +58,7 @@ export default function ToolRulesDryRun({ connectionId }: { connectionId: string
   return (
     <form onSubmit={submit} aria-label="Rules dry run" noValidate className="border-t pt-3 space-y-3">
       <h4 className="text-sm font-medium">Dry run</h4>
-      <p className="text-xs text-gray-600 dark:text-gray-400">
+      <p className="text-xs text-muted">
         The gateway evaluates the rules against a sample call and shows which rule decided. Only rules are evaluated: the tool lists, the caller&rsquo;s scope, read-only, quota and hooks are not part of it.
         Nothing is stored or recorded. Use sample values, not real data or credentials.
       </p>
@@ -96,7 +96,7 @@ export default function ToolRulesDryRun({ connectionId }: { connectionId: string
       </fieldset>
       <div><label htmlFor="dr-candidate" className="block text-sm font-medium mb-1">Candidate rules instead of the saved ones (optional JSON)</label>
         <textarea id="dr-candidate" className={`${inputClass} font-mono`} rows={4} value={f.candidate} onChange={(e) => setF({ ...f, candidate: e.target.value })} spellCheck={false} />
-        <p className="text-xs text-gray-600 dark:text-gray-400 mt-1">Try rules before saving them. They replace the saved rules for this test only.</p></div>
+        <p className="text-xs text-muted mt-1">Try rules before saving them. They replace the saved rules for this test only.</p></div>
       {localError && <p role="alert" className="text-xs text-status-denied-fg">{localError}</p>}
       <button type="submit" className={primary} disabled={run.isPending}>{run.isPending ? 'Testing…' : 'Run dry run'}</button>
       {run.isError && (
@@ -107,7 +107,7 @@ export default function ToolRulesDryRun({ connectionId }: { connectionId: string
         </div>
       )}
       {result && (
-        <div aria-label="Dry run result" role="region" className="border rounded p-3 text-sm space-y-2">
+        <div aria-label="Dry run result" role="region" className="border rounded-md p-3 text-sm space-y-2">
           <p>Decision: <strong>{result.decision}</strong>
             {result.error_class ? ` (${result.error_class}${result.rule ? `, rule ${result.rule}` : ''}${result.reason ? `, ${result.reason}` : ''})` : ''}</p>
           {!result.error_class && result.rule && <p>Decided by rule <code>{result.rule}</code></p>}
@@ -128,7 +128,7 @@ export default function ToolRulesDryRun({ connectionId }: { connectionId: string
               </tbody>
             </table>
           )}
-          {result.note && <p className="text-xs text-gray-600 dark:text-gray-400">{result.note}</p>}
+          {result.note && <p className="text-xs text-muted">{result.note}</p>}
         </div>
       )}
     </form>

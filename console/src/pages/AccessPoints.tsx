@@ -19,13 +19,13 @@ import { YourAccessPoints, endpointLabel } from '../components/YourAccess'
 import CopyButton from '../components/CopyButton'
 import SubjectTable, { type SubjectRow } from '../components/SubjectTable'
 
-const btn = 'px-3 py-1.5 text-sm rounded border border-gray-300 dark:border-gray-700 hover:bg-gray-100 dark:hover:bg-gray-800'
-const primary = 'px-3 py-1.5 text-sm bg-brand-600 text-brand-contrast rounded disabled:opacity-50'
+const btn = 'px-3 py-1.5 text-sm rounded-md border border-line hover:bg-surface'
+const primary = 'px-3 py-1.5 text-sm bg-brand-600 text-brand-contrast rounded-md disabled:opacity-50'
 
 function LoadError({ error, what, onRetry }: { error: unknown; what: string; onRetry?: () => void }) {
   const status = errorStatus(error)
   return (
-    <div role="alert" className="rounded border border-status-denied-fg p-3 text-sm text-status-denied-fg">
+    <div role="alert" className="rounded-md border border-status-denied-fg p-3 text-sm text-status-denied-fg">
       {status === 403 ? <p>You do not have access to {what}.</p>
         : status === 404 ? <p>{what[0].toUpperCase() + what.slice(1)} not found. It may have been deleted.</p>
         : <p>Could not load {what}: {error instanceof Error ? error.message : String(error)}</p>}
@@ -47,7 +47,7 @@ function ReducedList() {
     <div className="space-y-4">
       <div>
         <h1 className="text-2xl font-bold">Access points</h1>
-        <p className="text-gray-600 dark:text-gray-400">The access points that admit you, with their endpoint URLs.</p>
+        <p className="text-muted">The access points that admit you, with their endpoint URLs.</p>
       </div>
       <YourAccessPoints hideHeading />
     </div>
@@ -62,16 +62,16 @@ function OperatorList() {
       <div className="flex items-center justify-between mb-6">
         <div>
           <h1 className="text-2xl font-bold">Access points</h1>
-          <p className="text-gray-600 dark:text-gray-400">One stable URL per team, tool or client that enforces who can reach which models, tools and skills.</p>
+          <p className="text-muted">One stable URL per team, tool or client that enforces who can reach which models, tools and skills.</p>
         </div>
         {access.isAdmin
           ? <Link to="/access-points/new" className={primary}>Create access point</Link>
-          : <span className="flex flex-col items-end"><button type="button" disabled aria-disabled="true" title={ADMIN_REASON} className={primary}>Create access point</button><span className="text-xs text-gray-600 dark:text-gray-400">{ADMIN_REASON}</span></span>}
+          : <span className="flex flex-col items-end"><button type="button" disabled aria-disabled="true" title={ADMIN_REASON} className={primary}>Create access point</button><span className="text-xs text-muted">{ADMIN_REASON}</span></span>}
       </div>
       {list.isLoading && <p role="status">Loading access points…</p>}
       {list.isError && <LoadError error={list.error} what="access points" onRetry={() => void list.refetch()} />}
       {list.data && list.data.length === 0 && (
-        <p className="text-gray-600 dark:text-gray-400">No access points yet. Create one to give IDEs, agents and users a single URL for models and tools.</p>
+        <p className="text-muted">No access points yet. Create one to give IDEs, agents and users a single URL for models and tools.</p>
       )}
       {!!list.data?.length && (
         <ul className="grid gap-4 md:grid-cols-2 xl:grid-cols-3" aria-label="Access points">
@@ -149,7 +149,7 @@ function AccessPointEditorForm() {
       {editing && record.isLoading && <p role="status">Loading access point…</p>}
       {editing && record.isError && <LoadError error={record.error} what="this access point" onRetry={() => void record.refetch()} />}
       {conflict && (
-        <div role="alert" className="mb-4 rounded border border-status-warning-fg bg-status-warning-bg p-3 text-sm text-status-warning-fg">
+        <div role="alert" className="mb-4 rounded-md border border-status-warning-fg bg-status-warning-bg p-3 text-sm text-status-warning-fg">
           <p>{conflict}</p>
           {editing && <button type="button" className={`${btn} mt-2`} onClick={() => void reload()}>Reload latest version</button>}
         </div>
@@ -199,21 +199,21 @@ function ReducedDetail() {
       <p className="text-sm"><Link to="/access-points" className="text-brand-600 hover:underline">← All access points</Link></p>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-bold">{view.display_name || view.id}</h1>
-        <button type="button" onClick={() => setConnecting(true)} className="px-3 py-1.5 text-sm bg-brand-600 text-brand-contrast rounded">Connect a client</button>
+        <button type="button" onClick={() => setConnecting(true)} className="px-3 py-1.5 text-sm bg-brand-600 text-brand-contrast rounded-md">Connect a client</button>
       </div>
       <section aria-label="Endpoints" className="space-y-1">
         <h2 className="text-lg font-medium">Endpoints</h2>
-        <p className="text-xs text-gray-600 dark:text-gray-400">Send your AIPlex token on every request as <code>Authorization: Bearer $AIPLEX_TOKEN</code>. The access point decides what your token may reach.</p>
+        <p className="text-xs text-muted">Send your AIPlex token on every request as <code>Authorization: Bearer $AIPLEX_TOKEN</code>. The access point decides what your token may reach.</p>
         <ul className="space-y-1">
           {view.endpoints.map((e) => (
             <li key={`${e.kind}-${e.url}`} className="flex flex-wrap items-center gap-2 text-sm">
-              <span className="text-xs text-gray-600 dark:text-gray-400 min-w-40">{endpointLabel(e)}</span>
+              <span className="text-xs text-muted min-w-40">{endpointLabel(e)}</span>
               <code className="font-mono text-xs break-all">{e.url}</code>
               <CopyButton text={e.url} label={`${endpointLabel(e)} URL of ${view.id}`} />
             </li>
           ))}
         </ul>
-        {view.endpoints.length === 0 && <p className="text-sm text-gray-600 dark:text-gray-400">This access point has no endpoints for you yet.</p>}
+        {view.endpoints.length === 0 && <p className="text-sm text-muted">This access point has no endpoints for you yet.</p>}
       </section>
       {connecting && <ConnectWizard accessPointId={view.id} onClose={() => setConnecting(false)} />}
       <AccessPointUsagePanel accessPointId={view.id} />
@@ -262,15 +262,15 @@ function OperatorDetail() {
             <button type="button" className={`${btn} text-status-denied-fg disabled:opacity-50`} onClick={() => setConfirming(true)} disabled={confirming || !access.isAdmin} title={access.reason('admin')}>Delete</button>
           </div>
         </div>
-        {!access.isAdmin && <p className="mt-1 text-xs text-gray-600 dark:text-gray-400 text-right">Editing and deleting need the admin role.</p>}
+        {!access.isAdmin && <p className="mt-1 text-xs text-muted text-right">Editing and deleting need the admin role.</p>}
       </div>
 
       {connecting && <ConnectWizard accessPointId={id} onClose={() => setConnecting(false)} />}
       {confirming && (
-        <div role="alertdialog" aria-label={`Confirm delete of ${spec.id}`} className="rounded border border-status-denied-fg p-3 text-sm">
+        <div role="alertdialog" aria-label={`Confirm delete of ${spec.id}`} className="rounded-md border border-status-denied-fg p-3 text-sm">
           <p>Delete access point <strong>{spec.id}</strong>? Clients using <code>/ap/{spec.id}</code> will stop working. This cannot be undone.</p>
           <div className="mt-2 flex gap-2">
-            <button type="button" className="px-3 py-1.5 text-sm bg-status-denied-fg text-status-denied-bg rounded disabled:opacity-50" disabled={remove.isPending} onClick={() => remove.mutate(r)}>
+            <button type="button" className="px-3 py-1.5 text-sm bg-status-denied-fg text-status-denied-bg rounded-md disabled:opacity-50" disabled={remove.isPending} onClick={() => remove.mutate(r)}>
               {remove.isPending ? 'Deleting…' : 'Confirm delete'}
             </button>
             <button type="button" className={btn} onClick={() => { setConfirming(false); setConflict(false); remove.reset() }}>Cancel</button>
@@ -278,7 +278,7 @@ function OperatorDetail() {
         </div>
       )}
       {conflict && (
-        <div role="alert" className="rounded border border-status-warning-fg bg-status-warning-bg p-3 text-sm text-status-warning-fg">
+        <div role="alert" className="rounded-md border border-status-warning-fg bg-status-warning-bg p-3 text-sm text-status-warning-fg">
           <p>This access point was changed by someone else, so it was not deleted. Reload to review the latest version before deleting.</p>
           <button type="button" className={`${btn} mt-2`} onClick={() => { setConflict(false); setConfirming(false); remove.reset(); void record.refetch() }}>Reload latest version</button>
         </div>
@@ -291,7 +291,7 @@ function OperatorDetail() {
 
       <section aria-label="Who may call" className="space-y-2">
         <h3 className="text-lg font-medium">Who may call</h3>
-        <p className="text-sm text-gray-600 dark:text-gray-400">Caller kinds: <strong>{spec.caller_kinds.join(', ')}</strong>. Principals, groups and agents form one identity constraint; client registrations are a separate constraint that is AND-ed with it.</p>
+        <p className="text-sm text-muted">Caller kinds: <strong>{spec.caller_kinds.join(', ')}</strong>. Principals, groups and agents form one identity constraint; client registrations are a separate constraint that is AND-ed with it.</p>
         <SubjectTable rows={rows} caption="Subject constraints" empty="No subject constraints: every caller of an allowed kind is admitted." />
       </section>
 
@@ -300,15 +300,15 @@ function OperatorDetail() {
         {!!spec.models?.length && (
           <table className="w-full text-left text-sm">
             <caption className="sr-only">Models</caption>
-            <thead><tr className="text-xs text-gray-600 dark:text-gray-400"><th scope="col" className="py-1 pr-4">Model name</th><th scope="col" className="pr-4">Surface</th><th scope="col">Native model</th></tr></thead>
-            <tbody>{spec.models.map(m => <tr key={m.name} className="border-t border-gray-200 dark:border-gray-800"><th scope="row" className="py-1 pr-4 font-mono text-xs font-normal">{m.name}</th><td className="pr-4 font-mono text-xs">{m.surface_ref}</td><td className="font-mono text-xs">{m.native_model}</td></tr>)}</tbody>
+            <thead><tr className="text-xs text-muted"><th scope="col" className="py-1 pr-4">Model name</th><th scope="col" className="pr-4">Surface</th><th scope="col">Native model</th></tr></thead>
+            <tbody>{spec.models.map(m => <tr key={m.name} className="border-t border-line"><th scope="row" className="py-1 pr-4 font-mono text-xs font-normal">{m.name}</th><td className="pr-4 font-mono text-xs">{m.surface_ref}</td><td className="font-mono text-xs">{m.native_model}</td></tr>)}</tbody>
           </table>
         )}
         {!!spec.tools?.length && (
           <table className="w-full text-left text-sm">
             <caption className="sr-only">Tool connections</caption>
-            <thead><tr className="text-xs text-gray-600 dark:text-gray-400"><th scope="col" className="py-1 pr-4">Tool connection</th><th scope="col">Exposed tools</th></tr></thead>
-            <tbody>{spec.tools.map(t => <tr key={t.connection_ref} className="border-t border-gray-200 dark:border-gray-800"><th scope="row" className="py-1 pr-4 font-mono text-xs font-normal">{t.connection_ref}</th><td className="font-mono text-xs">{t.expose?.length ? t.expose.join(', ') : 'everything the connection permits'}</td></tr>)}</tbody>
+            <thead><tr className="text-xs text-muted"><th scope="col" className="py-1 pr-4">Tool connection</th><th scope="col">Exposed tools</th></tr></thead>
+            <tbody>{spec.tools.map(t => <tr key={t.connection_ref} className="border-t border-line"><th scope="row" className="py-1 pr-4 font-mono text-xs font-normal">{t.connection_ref}</th><td className="font-mono text-xs">{t.expose?.length ? t.expose.join(', ') : 'everything the connection permits'}</td></tr>)}</tbody>
           </table>
         )}
         {!!spec.skills?.length && <p className="text-sm">Skills: {spec.skills.map(s => s.instance_ref).join(', ')}</p>}

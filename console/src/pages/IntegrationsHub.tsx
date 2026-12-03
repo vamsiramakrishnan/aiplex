@@ -41,27 +41,27 @@ function ArtifactViewer({ artifacts, notes, labelPrefix }: { artifacts: Rendered
   const active = artifacts[idx] ?? artifacts[0]
   if (!active) return null
   return (
-    <div className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 overflow-hidden">
+    <div className="rounded-md border border-line bg-canvas overflow-hidden">
       <div className="grid grid-cols-1 lg:grid-cols-4">
-        <div className="border-b lg:border-b-0 lg:border-r border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-950/60 p-3 space-y-1">
-          <p className="px-2 pb-1 text-xs font-medium text-gray-500">Generated artifacts ({artifacts.length})</p>
+        <div className="border-b lg:border-b-0 lg:border-r border-line bg-surface p-3 space-y-1">
+          <p className="px-2 pb-1 text-xs font-medium text-muted">Generated artifacts ({artifacts.length})</p>
           {artifacts.map((art, i) => (
             <button
               key={art.path}
               type="button"
               onClick={() => setIdx(i)}
-              className={`w-full text-left rounded-lg px-2.5 py-2 text-xs transition-colors ${i === idx ? 'bg-brand-600 text-brand-contrast font-medium' : 'text-gray-700 dark:text-gray-300 hover:bg-gray-200/70 dark:hover:bg-gray-800'}`}
+              className={`w-full text-left rounded-md px-2.5 py-2 text-xs transition-colors ${i === idx ? 'bg-brand-600 text-brand-contrast font-medium' : 'text-fg hover:bg-gray-200/70'}`}
             >
               <span className="block font-mono truncate">{art.path}</span>
-              <span className={`block text-[11px] truncate ${i === idx ? 'text-brand-contrast/80' : 'text-gray-500'}`}>{art.format}</span>
+              <span className={`block text-[11px] truncate ${i === idx ? 'text-brand-contrast/80' : 'text-muted'}`}>{art.format}</span>
             </button>
           ))}
         </div>
         <div className="lg:col-span-3 flex flex-col">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-200 dark:border-gray-800 px-4 py-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-2.5">
             <div className="min-w-0">
               <p className="font-mono text-xs font-medium truncate">{active.path}</p>
-              <p className="text-xs text-gray-500 truncate">
+              <p className="text-xs text-muted truncate">
                 {active.description}
                 {active.target_path ? ` · Target: ${active.target_path}` : ''}
               </p>
@@ -71,7 +71,7 @@ function ArtifactViewer({ artifacts, notes, labelPrefix }: { artifacts: Rendered
               <button
                 type="button"
                 onClick={() => downloadArtifact(active)}
-                className="text-xs rounded border border-gray-300 dark:border-gray-600 px-2 py-0.5 hover:bg-gray-100 dark:hover:bg-gray-800"
+                className="text-xs rounded-md border border-line px-2 py-0.5 hover:bg-surface"
               >
                 Download
               </button>
@@ -81,9 +81,9 @@ function ArtifactViewer({ artifacts, notes, labelPrefix }: { artifacts: Rendered
         </div>
       </div>
       {notes && notes.length > 0 && (
-        <div className="border-t border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-950/50 px-4 py-3 space-y-1">
+        <div className="border-t border-line bg-surface px-4 py-3 space-y-1">
           {notes.map((n, i) => (
-            <p key={i} className="text-xs text-gray-600 dark:text-gray-400">• {n}</p>
+            <p key={i} className="text-xs text-muted">• {n}</p>
           ))}
         </div>
       )}
@@ -211,11 +211,11 @@ spec:
       <header className="space-y-1">
         <div className="flex flex-wrap items-center gap-2.5">
           <h1 className="text-2xl font-bold tracking-tight">Integrations Studio</h1>
-          <span className="rounded-md border border-gray-200 dark:border-gray-700 bg-gray-100 dark:bg-gray-800 px-2 py-0.5 text-xs font-medium text-gray-700 dark:text-gray-300">
+          <span className="rounded-md border border-line bg-surface px-2 py-0.5 text-xs font-medium text-fg">
             Apache 2.0 · Zero-Secret Generators
           </span>
         </div>
-        <p className="text-sm text-gray-600 dark:text-gray-400">
+        <p className="text-sm text-muted">
           Turnkey control-plane primitives for Google Cloud IAP, Workforce &amp; Workload Identity Federation, standalone EnvoyLite edge proxies, enterprise MDM fleet distribution, and OpenTelemetry observability.
         </p>
       </header>
@@ -230,10 +230,10 @@ spec:
               type="button"
               onClick={() => setParams({ tab: t.id })}
               aria-current={active ? 'page' : undefined}
-              className={`rounded-xl border p-3 text-left transition-colors ${active ? 'border-brand-600 bg-brand-600 text-brand-contrast' : 'border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 hover:border-gray-300 dark:hover:border-gray-700'}`}
+              className={`rounded-md border p-3 text-left transition-colors ${active ? 'border-brand-600 bg-brand-600 text-brand-contrast' : 'border-line bg-canvas hover:border-line'}`}
             >
               <span className="block text-sm font-semibold">{t.label}</span>
-              <span className={`block text-xs mt-0.5 ${active ? 'text-brand-contrast/80' : 'text-gray-500 dark:text-gray-400'}`}>{t.subtitle}</span>
+              <span className={`block text-xs mt-0.5 ${active ? 'text-brand-contrast/80' : 'text-muted'}`}>{t.subtitle}</span>
             </button>
           )
         })}
@@ -242,11 +242,11 @@ spec:
       {/* TAB 1: GOOGLE CLOUD IAP */}
       {tab === 'iap' && (
         <section aria-label="Google Cloud IAP" className="space-y-5">
-          <div className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-5 space-y-4">
+          <div className="rounded-md border border-line bg-canvas p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="text-base font-semibold">Google Cloud Identity-Aware Proxy (IAP)</h2>
-                <p className="text-xs text-gray-500">Zero-trust edge verification with ES256 JWKS, audience pinning, and BeyondCorp Context-Aware Access levels.</p>
+                <p className="text-xs text-muted">Zero-trust edge verification with ES256 JWKS, audience pinning, and BeyondCorp Context-Aware Access levels.</p>
               </div>
               <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium ${postureQuery.data?.posture.iap_enabled ? 'bg-status-ok-bg text-status-ok-fg' : 'bg-status-unknown-bg text-status-unknown-fg'}`}>
                 {postureQuery.data?.posture.iap_enabled ? 'IAP verification active' : 'IAP opt-in disabled'}
@@ -262,7 +262,7 @@ spec:
                   value={iapAudience}
                   onChange={(e) => setIapAudience(e.target.value)}
                   placeholder={effectiveAudience}
-                  className="w-full rounded-lg border border-gray-300 dark:border-gray-700 bg-transparent px-3 py-1.5 text-sm font-mono"
+                  className="w-full rounded-md border border-line bg-transparent px-3 py-1.5 text-sm font-mono"
                 />
               </div>
               <div>
@@ -273,21 +273,21 @@ spec:
                   value={iapLevels}
                   onChange={(e) => setIapLevels(e.target.value)}
                   placeholder="accessPolicies/123456/accessLevels/corp_managed_device"
-                  className="w-full rounded-lg border border-gray-300 dark:border-gray-700 bg-transparent px-3 py-1.5 text-sm font-mono"
+                  className="w-full rounded-md border border-line bg-transparent px-3 py-1.5 text-sm font-mono"
                 />
               </div>
             </div>
 
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-              <div className="rounded-lg border border-gray-200 dark:border-gray-800 overflow-hidden">
-                <div className="flex items-center justify-between px-3 py-2 bg-gray-50 dark:bg-gray-950 border-b border-gray-200 dark:border-gray-800">
+              <div className="rounded-md border border-line overflow-hidden">
+                <div className="flex items-center justify-between px-3 py-2 bg-surface border-b border-line">
                   <span className="text-xs font-medium">Helm values (API + Rust authz sidecar)</span>
                   <CopyButton text={iapHelmSnippet} label="IAP Helm values" />
                 </div>
                 <pre className="p-3 text-xs font-mono bg-gray-950 text-gray-100 overflow-x-auto">{iapHelmSnippet}</pre>
               </div>
-              <div className="rounded-lg border border-gray-200 dark:border-gray-800 overflow-hidden">
-                <div className="flex items-center justify-between px-3 py-2 bg-gray-50 dark:bg-gray-950 border-b border-gray-200 dark:border-gray-800">
+              <div className="rounded-md border border-line overflow-hidden">
+                <div className="flex items-center justify-between px-3 py-2 bg-surface border-b border-line">
                   <span className="text-xs font-medium">GKE Gateway GCPBackendPolicy</span>
                   <CopyButton text={iapPolicySnippet} label="GKE IAP GCPBackendPolicy" />
                 </div>
@@ -295,7 +295,7 @@ spec:
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-3 text-xs text-gray-600 dark:text-gray-400">
+            <div className="flex flex-wrap items-center gap-3 text-xs text-muted">
               <span>Need per-tenant user federation with IAP?</span>
               <Link to="/identity/users" className="text-brand-600 hover:underline font-medium">Configure google-iap User Provider →</Link>
               <button type="button" onClick={() => setParams({ tab: 'envoylite' })} className="text-brand-600 hover:underline font-medium">Generate EnvoyLite with IAP filter →</button>
@@ -309,30 +309,30 @@ spec:
         <section aria-label="WIF and OIDC Discovery" className="space-y-5">
           <form
             onSubmit={(e: FormEvent) => { e.preventDefault(); discoverMut.mutate() }}
-            className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-5 space-y-4"
+            className="rounded-md border border-line bg-canvas p-5 space-y-4"
           >
             <div>
               <h2 className="text-base font-semibold">OIDC Discovery &amp; Multi-Cloud WIF IaC Generator</h2>
-              <p className="text-xs text-gray-500">
+              <p className="text-xs text-muted">
                 Inspect any HTTPS OIDC issuer (Google Workforce/IAP, Okta, Microsoft Entra ID, GitHub Actions, AWS STS, Kubernetes) via SSRF-guarded discovery and generate copy-paste Terraform, Helm, gcloud, AWS IAM, and Azure CLI setup snippets.
               </p>
             </div>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
                 <label htmlFor="oidc-issuer" className="block text-xs font-medium mb-1">OIDC Issuer URL</label>
-                <input id="oidc-issuer" required value={oidcIssuer} onChange={(e) => setOidcIssuer(e.target.value)} className="w-full rounded-lg border border-gray-300 dark:border-gray-700 bg-transparent px-3 py-1.5 text-sm font-mono" />
+                <input id="oidc-issuer" required value={oidcIssuer} onChange={(e) => setOidcIssuer(e.target.value)} className="w-full rounded-md border border-line bg-transparent px-3 py-1.5 text-sm font-mono" />
               </div>
               <div>
                 <label htmlFor="oidc-aud" className="block text-xs font-medium mb-1">Expected Audience</label>
-                <input id="oidc-aud" value={oidcAudience} onChange={(e) => setOidcAudience(e.target.value)} className="w-full rounded-lg border border-gray-300 dark:border-gray-700 bg-transparent px-3 py-1.5 text-sm font-mono" />
+                <input id="oidc-aud" value={oidcAudience} onChange={(e) => setOidcAudience(e.target.value)} className="w-full rounded-md border border-line bg-transparent px-3 py-1.5 text-sm font-mono" />
               </div>
               <div>
                 <label htmlFor="oidc-acct" className="block text-xs font-medium mb-1">Cloud Project / Account ID</label>
-                <input id="oidc-acct" value={oidcAccount} onChange={(e) => setOidcAccount(e.target.value)} className="w-full rounded-lg border border-gray-300 dark:border-gray-700 bg-transparent px-3 py-1.5 text-sm font-mono" />
+                <input id="oidc-acct" value={oidcAccount} onChange={(e) => setOidcAccount(e.target.value)} className="w-full rounded-md border border-line bg-transparent px-3 py-1.5 text-sm font-mono" />
               </div>
               <div>
                 <label htmlFor="oidc-pool" className="block text-xs font-medium mb-1">WIF Pool / Binding ID</label>
-                <input id="oidc-pool" value={oidcPool} onChange={(e) => setOidcPool(e.target.value)} className="w-full rounded-lg border border-gray-300 dark:border-gray-700 bg-transparent px-3 py-1.5 text-sm font-mono" />
+                <input id="oidc-pool" value={oidcPool} onChange={(e) => setOidcPool(e.target.value)} className="w-full rounded-md border border-line bg-transparent px-3 py-1.5 text-sm font-mono" />
               </div>
             </div>
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -342,12 +342,12 @@ spec:
                   ['GitHub Actions', 'https://token.actions.githubusercontent.com'],
                   ['Google Accounts', 'https://accounts.google.com'],
                 ].map(([label, url]) => (
-                  <button key={label} type="button" onClick={() => setOidcIssuer(url)} className="rounded border border-gray-300 dark:border-gray-700 px-2 py-0.5 hover:bg-gray-100 dark:hover:bg-gray-800">
+                  <button key={label} type="button" onClick={() => setOidcIssuer(url)} className="rounded-md border border-line px-2 py-0.5 hover:bg-surface">
                     {label}
                   </button>
                 ))}
               </div>
-              <button type="submit" disabled={discoverMut.isPending} className="rounded-lg bg-brand-600 px-4 py-1.5 text-sm font-medium text-brand-contrast hover:bg-brand-700 disabled:opacity-60">
+              <button type="submit" disabled={discoverMut.isPending} className="rounded-md bg-brand-600 px-4 py-1.5 text-sm font-medium text-brand-contrast hover:bg-brand-700 disabled:opacity-60">
                 {discoverMut.isPending ? 'Discovering…' : 'Discover & render IaC'}
               </button>
             </div>
@@ -355,21 +355,21 @@ spec:
           </form>
 
           {discovered && (
-            <div className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-5 space-y-4">
+            <div className="rounded-md border border-line bg-canvas p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <p className="text-sm font-semibold">Suggested preset: <code className="font-mono text-brand-600">{discovered.discovery.suggested_preset}</code></p>
-                  <p className="text-xs text-gray-500 font-mono">JWKS: {discovered.discovery.jwks_uri}</p>
+                  <p className="text-xs text-muted font-mono">JWKS: {discovered.discovery.jwks_uri}</p>
                 </div>
                 {discovered.discovery.algorithms && (
                   <div className="flex gap-1.5">
                     {discovered.discovery.algorithms.map((alg) => (
-                      <span key={alg} className="rounded bg-status-ok-bg text-status-ok-fg px-2 py-0.5 text-xs font-mono">{alg}</span>
+                      <span key={alg} className="rounded-md bg-status-ok-bg text-status-ok-fg px-2 py-0.5 text-xs font-mono">{alg}</span>
                     ))}
                   </div>
                 )}
               </div>
-              <div className="flex flex-wrap gap-2 border-b border-gray-200 dark:border-gray-800 pb-2">
+              <div className="flex flex-wrap gap-2 border-b border-line pb-2">
                 {([
                   ['terraform', 'Terraform'],
                   ['helm_values', 'Helm values'],
@@ -382,7 +382,7 @@ spec:
                       key={key}
                       type="button"
                       onClick={() => setIacTab(key)}
-                      className={`rounded-md px-2.5 py-1 text-xs font-medium ${iacTab === key ? 'bg-brand-600 text-brand-contrast' : 'text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800'}`}
+                      className={`rounded-md px-2.5 py-1 text-xs font-medium ${iacTab === key ? 'bg-brand-600 text-brand-contrast' : 'text-muted hover:bg-surface'}`}
                     >
                       {label}
                     </button>
@@ -390,8 +390,8 @@ spec:
                 ))}
               </div>
               {discovered.iac[iacTab] && (
-                <div className="rounded-lg border border-gray-200 dark:border-gray-800 overflow-hidden">
-                  <div className="flex justify-end px-3 py-1.5 bg-gray-50 dark:bg-gray-950 border-b border-gray-200 dark:border-gray-800">
+                <div className="rounded-md border border-line overflow-hidden">
+                  <div className="flex justify-end px-3 py-1.5 bg-surface border-b border-line">
                     <CopyButton text={discovered.iac[iacTab]!} label={`${iacTab} snippet`} />
                   </div>
                   <pre className="p-4 text-xs font-mono bg-gray-950 text-gray-100 overflow-x-auto max-h-96">{discovered.iac[iacTab]}</pre>
@@ -407,22 +407,22 @@ spec:
         <section aria-label="EnvoyLite Studio" className="space-y-5">
           <form
             onSubmit={(e: FormEvent) => { e.preventDefault(); envoyMut.mutate() }}
-            className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-5 space-y-4"
+            className="rounded-md border border-line bg-canvas p-5 space-y-4"
           >
             <div>
               <h2 className="text-base font-semibold">EnvoyLite Edge &amp; Sidecar Studio</h2>
-              <p className="text-xs text-gray-500">
+              <p className="text-xs text-muted">
                 Render zero-Kubernetes Envoy v3 bootstrap configs, Docker Compose stacks, or Envoy Gateway manifests tuned for SSE streaming (<code className="font-mono">timeout: 0s</code>), WebSocket upgrades, fail-closed <code className="font-mono">ext_authz</code>, and IAP JWT checks.
               </p>
             </div>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <div>
                 <label htmlFor="ev-name" className="block text-xs font-medium mb-1">Deployment name</label>
-                <input id="ev-name" value={envoyName} onChange={(e) => setEnvoyName(e.target.value)} className="w-full rounded-lg border border-gray-300 dark:border-gray-700 bg-transparent px-3 py-1.5 text-sm font-mono" />
+                <input id="ev-name" value={envoyName} onChange={(e) => setEnvoyName(e.target.value)} className="w-full rounded-md border border-line bg-transparent px-3 py-1.5 text-sm font-mono" />
               </div>
               <div>
                 <label htmlFor="ev-mode" className="block text-xs font-medium mb-1">Output mode</label>
-                <select id="ev-mode" value={envoyMode} onChange={(e) => setEnvoyMode(e.target.value as typeof envoyMode)} className="w-full rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 px-3 py-1.5 text-sm">
+                <select id="ev-mode" value={envoyMode} onChange={(e) => setEnvoyMode(e.target.value as typeof envoyMode)} className="w-full rounded-md border border-line bg-canvas px-3 py-1.5 text-sm">
                   <option value="standalone">Standalone Envoy (envoy.yaml)</option>
                   <option value="docker-compose">Docker Compose sidecar stack</option>
                   <option value="envoy-gateway">Kubernetes Envoy Gateway</option>
@@ -430,11 +430,11 @@ spec:
               </div>
               <div>
                 <label htmlFor="ev-up" className="block text-xs font-medium mb-1">Upstream aiplex-api URL</label>
-                <input id="ev-up" value={envoyUpstream} onChange={(e) => setEnvoyUpstream(e.target.value)} className="w-full rounded-lg border border-gray-300 dark:border-gray-700 bg-transparent px-3 py-1.5 text-sm font-mono" />
+                <input id="ev-up" value={envoyUpstream} onChange={(e) => setEnvoyUpstream(e.target.value)} className="w-full rounded-md border border-line bg-transparent px-3 py-1.5 text-sm font-mono" />
               </div>
               <div>
                 <label htmlFor="ev-authz" className="block text-xs font-medium mb-1">ext_authz mode</label>
-                <select id="ev-authz" value={envoyAuthz} onChange={(e) => setEnvoyAuthz(e.target.value as typeof envoyAuthz)} className="w-full rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 px-3 py-1.5 text-sm">
+                <select id="ev-authz" value={envoyAuthz} onChange={(e) => setEnvoyAuthz(e.target.value as typeof envoyAuthz)} className="w-full rounded-md border border-line bg-canvas px-3 py-1.5 text-sm">
                   <option value="aiplex-authz">Rust aiplex-authz sidecar (fastest)</option>
                   <option value="aiplex-api">Unified aiplex-api (/internal/envoy/authorize)</option>
                   <option value="none">Direct to aiplex-api (no ext_authz)</option>
@@ -453,12 +453,12 @@ spec:
               {envoyIAP && (
                 <div className="md:col-span-3">
                   <label htmlFor="ev-iap-aud" className="block text-xs font-medium mb-1">IAP Audience</label>
-                  <input id="ev-iap-aud" value={envoyIAPAud} onChange={(e) => setEnvoyIAPAud(e.target.value)} className="w-full rounded-lg border border-gray-300 dark:border-gray-700 bg-transparent px-3 py-1.5 text-sm font-mono" />
+                  <input id="ev-iap-aud" value={envoyIAPAud} onChange={(e) => setEnvoyIAPAud(e.target.value)} className="w-full rounded-md border border-line bg-transparent px-3 py-1.5 text-sm font-mono" />
                 </div>
               )}
             </div>
             <div className="flex justify-end">
-              <button type="submit" disabled={envoyMut.isPending} className="rounded-lg bg-brand-600 px-4 py-1.5 text-sm font-medium text-brand-contrast hover:bg-brand-700">
+              <button type="submit" disabled={envoyMut.isPending} className="rounded-md bg-brand-600 px-4 py-1.5 text-sm font-medium text-brand-contrast hover:bg-brand-700">
                 {envoyMut.isPending ? 'Rendering…' : 'Render EnvoyLite bundle'}
               </button>
             </div>
@@ -474,18 +474,18 @@ spec:
         <section aria-label="Enterprise MDM Fleet Studio" className="space-y-5">
           <form
             onSubmit={(e: FormEvent) => { e.preventDefault(); mdmMut.mutate() }}
-            className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-5 space-y-4"
+            className="rounded-md border border-line bg-canvas p-5 space-y-4"
           >
             <div>
               <h2 className="text-base font-semibold">Enterprise MDM Fleet Studio</h2>
-              <p className="text-xs text-gray-500">
+              <p className="text-xs text-muted">
                 Generate zero-secret MDM packages for Jamf Pro, Kandji, Microsoft Intune, FleetDM/osquery, or raw OS system policy files across coding harnesses and the loopback <code className="font-mono">aiplex auth token-proxy</code> daemon.
               </p>
             </div>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <div>
                 <label htmlFor="mdm-target" className="block text-xs font-medium mb-1">MDM vendor</label>
-                <select id="mdm-target" value={mdmTarget} onChange={(e) => setMdmTarget(e.target.value)} className="w-full rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 px-3 py-1.5 text-sm">
+                <select id="mdm-target" value={mdmTarget} onChange={(e) => setMdmTarget(e.target.value)} className="w-full rounded-md border border-line bg-canvas px-3 py-1.5 text-sm">
                   {(mdmCatalogQuery.data?.mdm_targets ?? [
                     { id: 'jamf', label: 'Jamf Pro' },
                     { id: 'kandji', label: 'Kandji' },
@@ -497,7 +497,7 @@ spec:
               </div>
               <div>
                 <label htmlFor="mdm-os" className="block text-xs font-medium mb-1">Target OS</label>
-                <select id="mdm-os" value={mdmOS} onChange={(e) => setMdmOS(e.target.value)} className="w-full rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 px-3 py-1.5 text-sm">
+                <select id="mdm-os" value={mdmOS} onChange={(e) => setMdmOS(e.target.value)} className="w-full rounded-md border border-line bg-canvas px-3 py-1.5 text-sm">
                   <option value="macos">macOS (.mobileconfig + LaunchAgent)</option>
                   <option value="windows">Windows (OMA-URI + PowerShell + Task Scheduler)</option>
                   <option value="linux">Linux (/etc policy files + systemd)</option>
@@ -505,18 +505,18 @@ spec:
               </div>
               <div>
                 <label htmlFor="mdm-ap" className="block text-xs font-medium mb-1">Access point ID</label>
-                <input id="mdm-ap" list="mdm-ap-options" value={mdmAP} onChange={(e) => setMdmAP(e.target.value)} className="w-full rounded-lg border border-gray-300 dark:border-gray-700 bg-transparent px-3 py-1.5 text-sm font-mono" />
+                <input id="mdm-ap" list="mdm-ap-options" value={mdmAP} onChange={(e) => setMdmAP(e.target.value)} className="w-full rounded-md border border-line bg-transparent px-3 py-1.5 text-sm font-mono" />
                 <datalist id="mdm-ap-options">
                   {accessPointIDs.map((id) => <option key={id} value={id} />)}
                 </datalist>
               </div>
               <div className="md:col-span-2">
                 <label htmlFor="mdm-url" className="block text-xs font-medium mb-1">AIPlex Public URL (blank uses server default)</label>
-                <input id="mdm-url" value={mdmBaseURL} onChange={(e) => setMdmBaseURL(e.target.value)} placeholder={postureQuery.data?.public_url || 'https://aiplex.example.com'} className="w-full rounded-lg border border-gray-300 dark:border-gray-700 bg-transparent px-3 py-1.5 text-sm font-mono" />
+                <input id="mdm-url" value={mdmBaseURL} onChange={(e) => setMdmBaseURL(e.target.value)} placeholder={postureQuery.data?.public_url || 'https://aiplex.example.com'} className="w-full rounded-md border border-line bg-transparent px-3 py-1.5 text-sm font-mono" />
               </div>
               <div>
                 <label htmlFor="mdm-org" className="block text-xs font-medium mb-1">Organization</label>
-                <input id="mdm-org" value={mdmOrg} onChange={(e) => setMdmOrg(e.target.value)} className="w-full rounded-lg border border-gray-300 dark:border-gray-700 bg-transparent px-3 py-1.5 text-sm" />
+                <input id="mdm-org" value={mdmOrg} onChange={(e) => setMdmOrg(e.target.value)} className="w-full rounded-md border border-line bg-transparent px-3 py-1.5 text-sm" />
               </div>
             </div>
 
@@ -537,7 +537,7 @@ spec:
                       key={c.id}
                       type="button"
                       onClick={() => toggleClient(c.id)}
-                      className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${selected ? 'border-brand-600 bg-brand-600 text-brand-contrast' : 'border-gray-300 dark:border-gray-700 text-gray-700 dark:text-gray-300'}`}
+                      className={`rounded-md border px-3 py-1.5 text-xs font-medium transition-colors ${selected ? 'border-brand-600 bg-brand-600 text-brand-contrast' : 'border-line text-fg'}`}
                     >
                       {c.label}
                     </button>
@@ -554,7 +554,7 @@ spec:
             </div>
 
             <div className="flex justify-end">
-              <button type="submit" disabled={mdmMut.isPending || mdmClients.length === 0} className="rounded-lg bg-brand-600 px-4 py-1.5 text-sm font-medium text-brand-contrast hover:bg-brand-700 disabled:opacity-60">
+              <button type="submit" disabled={mdmMut.isPending || mdmClients.length === 0} className="rounded-md bg-brand-600 px-4 py-1.5 text-sm font-medium text-brand-contrast hover:bg-brand-700 disabled:opacity-60">
                 {mdmMut.isPending ? 'Generating bundle…' : 'Generate zero-secret MDM bundle'}
               </button>
             </div>
@@ -574,7 +574,7 @@ spec:
               ['Metrics export', postureQuery.data?.posture.otel_metrics_exported],
               ['Logs export', postureQuery.data?.posture.otel_logs_exported],
             ].map(([label, enabled]) => (
-              <div key={String(label)} className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-4 flex items-center justify-between">
+              <div key={String(label)} className="rounded-md border border-line bg-canvas p-4 flex items-center justify-between">
                 <span className="text-sm font-medium">{label}</span>
                 <span className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${enabled ? 'bg-status-ok-bg text-status-ok-fg' : 'bg-status-unknown-bg text-status-unknown-fg'}`}>
                   {enabled ? 'Active' : 'Pull / Local only'}
@@ -582,21 +582,21 @@ spec:
               </div>
             ))}
           </div>
-          <div className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-5 space-y-3 text-sm">
+          <div className="rounded-md border border-line bg-canvas p-5 space-y-3 text-sm">
             <h2 className="text-base font-semibold">Built-in Observability Pack (Apache 2.0)</h2>
-            <p className="text-xs text-gray-600 dark:text-gray-400">
+            <p className="text-xs text-muted">
               AIPlex emits OpenTelemetry GenAI semantic conventions (<code className="font-mono">gen_ai.client.inference.duration</code>, <code className="font-mono">gen_ai.client.inference.usage.*</code>), accepts harness telemetry at <code className="font-mono">/otlp/v1/{'{logs,metrics,traces}'}</code>, and serves Prometheus metrics at <code className="font-mono">/metrics</code>.
             </p>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs font-mono">
-              <div className="rounded-lg bg-gray-50 dark:bg-gray-950 border border-gray-200 dark:border-gray-800 p-3">
-                <p className="font-sans font-semibold text-gray-900 dark:text-gray-100 mb-1">Deployable Manifests</p>
+              <div className="rounded-md bg-surface border border-line p-3">
+                <p className="font-sans font-semibold text-fg mb-1">Deployable Manifests</p>
                 <p>deploy/observability/otel-collector-generic.yaml</p>
                 <p>deploy/observability/servicemonitor.yaml</p>
                 <p>deploy/observability/prometheus-rules.yaml</p>
                 <p>deploy/observability/grafana-dashboard-aiplex.json</p>
               </div>
-              <div className="rounded-lg bg-gray-50 dark:bg-gray-950 border border-gray-200 dark:border-gray-800 p-3">
-                <p className="font-sans font-semibold text-gray-900 dark:text-gray-100 mb-1">Local Development Quickstart</p>
+              <div className="rounded-md bg-surface border border-line p-3">
+                <p className="font-sans font-semibold text-fg mb-1">Local Development Quickstart</p>
                 <p>aiplex dev --otel http://127.0.0.1:4318 --persist</p>
                 <p>aiplex connect local --client claude-code --with-telemetry aiplex</p>
               </div>

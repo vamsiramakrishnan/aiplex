@@ -10,7 +10,7 @@ import ToolRulesPanel from './ToolRulesPanel'
 
 type View = { kind: 'create' } | { kind: 'auth' | 'tools' | 'rules' | 'delete'; id: string }
 
-const btn = 'px-3 py-1.5 bg-gray-100 text-sm rounded hover:bg-gray-200 disabled:opacity-50 dark:bg-gray-800'
+const btn = 'px-3 py-1.5 bg-surface text-sm rounded-md hover:bg-line disabled:opacity-50'
 
 export default function ToolConnectionsPanel() {
   const queryClient = useQueryClient()
@@ -58,7 +58,7 @@ export default function ToolConnectionsPanel() {
         </div>
       )}
       <div className="flex gap-2 mb-4">
-        <button type="button" className="px-3 py-1.5 bg-brand-600 text-brand-contrast text-sm rounded disabled:opacity-50" disabled={!catalog.data || stale || view?.kind === 'create'}
+        <button type="button" className="px-3 py-1.5 bg-brand-600 text-brand-contrast text-sm rounded-md disabled:opacity-50" disabled={!catalog.data || stale || view?.kind === 'create'}
           title={stale ? 'Reload first: the list may be out of date.' : catalog.data ? undefined : 'The auth types did not load'} onClick={() => setView({ kind: 'create' })}>Add connection</button>
         <button type="button" className={btn} disabled={connections.isFetching} onClick={() => void connections.refetch()}>{connections.isFetching ? 'Loading…' : 'Reload'}</button>
       </div>
@@ -73,12 +73,12 @@ export default function ToolConnectionsPanel() {
       )}
 
       {rows?.length === 0 ? (
-        <p className="text-gray-600 dark:text-gray-400">No tool connections yet.</p>
+        <p className="text-muted">No tool connections yet.</p>
       ) : (
-        <div className="bg-white rounded-lg shadow dark:bg-gray-900 overflow-x-auto">
+        <div className="bg-canvas rounded-md overflow-x-auto border">
           <table className="w-full text-sm">
             <caption className="sr-only">{stale ? 'Tool connections (possibly out of date)' : 'Tool connections with their auth type and tool policy'}</caption>
-            <thead className="bg-gray-50 dark:bg-gray-900">
+            <thead className="bg-surface">
               <tr>
                 <th scope="col" className="text-left px-4 py-3">Connection</th>
                 <th scope="col" className="text-left px-4 py-3">Auth</th>
@@ -91,9 +91,9 @@ export default function ToolConnectionsPanel() {
               {rows?.map((r) => (
                 <tr key={r.id} className="border-t">
                   <td className="px-4 py-3 font-medium">{r.id}</td>
-                  <td className="px-4 py-3 text-gray-700 dark:text-gray-300">{describeAuth(r.spec, catalog.data)}</td>
-                  <td className="px-4 py-3 text-gray-600 dark:text-gray-400">{describePolicy(r.spec.tools)}</td>
-                  <td className="px-4 py-3 text-gray-600 dark:text-gray-400">{rulesOf(r.spec).length}</td>
+                  <td className="px-4 py-3 text-fg">{describeAuth(r.spec, catalog.data)}</td>
+                  <td className="px-4 py-3 text-muted">{describePolicy(r.spec.tools)}</td>
+                  <td className="px-4 py-3 text-muted">{rulesOf(r.spec).length}</td>
                   <td className="px-4 py-3 text-right whitespace-nowrap space-x-2">
                     <button type="button" disabled={!catalog.data || stale || !knownRevision(r.revision)} title={rowWhy(r)} onClick={() => setView({ kind: 'auth', id: r.id })} aria-label={`Edit auth for ${r.id}`} className={btn}>Edit auth</button>
                     <button type="button" onClick={() => setView({ kind: 'tools', id: r.id })} aria-label={`List tools of ${r.id}`} className={btn}>List tools</button>

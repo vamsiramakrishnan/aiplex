@@ -5,9 +5,9 @@ import { importPriceCatalog, searchPriceCatalog, type PriceCatalogImportResponse
 import { ErrorPanel } from '../components/UsageError'
 import { useAccess } from '../hooks/useAccess'
 
-const field = 'w-full rounded border border-gray-300 bg-transparent px-3 py-2 text-sm dark:border-gray-700'
-const button = 'rounded bg-gray-900 px-4 py-2 text-sm text-white disabled:opacity-40 dark:bg-gray-200 dark:text-gray-900'
-const muted = 'text-xs text-gray-600 dark:text-gray-400'
+const field = 'w-full rounded-md border border-line bg-transparent px-3 py-2 text-sm'
+const button = 'rounded-md bg-brand-600 px-4 py-2 text-sm text-brand-contrast disabled:opacity-40'
+const muted = 'text-xs text-muted'
 
 export interface PriceDraft {
   id: string
@@ -182,51 +182,51 @@ export default function UsagePrices() {
     <div className="flex flex-wrap items-center justify-between gap-3">
       <h2 className="text-lg font-medium">Model prices</h2>
       <div className="flex items-center gap-2">
-        <button type="button" className="rounded border border-gray-300 dark:border-gray-700 px-3 py-2 text-sm hover:bg-gray-50 dark:hover:bg-gray-800" onClick={() => setCatalogOpen((v) => !v)}>
+        <button type="button" className="rounded-md border border-line px-3 py-2 text-sm hover:bg-surface" onClick={() => setCatalogOpen((v) => !v)}>
           {catalogOpen ? 'Close price catalogue' : 'Import from catalogue'}
         </button>
         <button type="button" className={button} disabled={!access.isAdmin} title={access.reason('admin')} onClick={() => open({ mode: 'create' }, blankDraft())}>Add price</button>
       </div>
     </div>
-    <p className="text-sm text-gray-600 dark:text-gray-400">Prices turn reported token usage into an estimated cost. Without a matching price, a request’s cost stays unknown unless QuotaPlex settles it. Only administrators can change prices.</p>
+    <p className="text-sm text-muted">Prices turn reported token usage into an estimated cost. Without a matching price, a request’s cost stays unknown unless QuotaPlex settles it. Only administrators can change prices.</p>
 
     {catalogOpen && (
-      <div aria-label="Bundled price catalogue" className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-4 space-y-3">
+      <div aria-label="Bundled price catalogue" className="rounded-md border border-line bg-canvas p-4 space-y-3">
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div className="flex flex-wrap items-end gap-3 flex-1">
             <div>
               <label htmlFor="cat-src" className="block text-xs font-medium mb-1">Catalogue source</label>
-              <select id="cat-src" value={catalogSource} onChange={(e) => { setCatalogSource(e.target.value); setSelectedIDs([]) }} className="rounded border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 px-2.5 py-1.5 text-sm">
+              <select id="cat-src" value={catalogSource} onChange={(e) => { setCatalogSource(e.target.value); setSelectedIDs([]) }} className="rounded-md border border-line bg-canvas px-2.5 py-1.5 text-sm">
                 <option value="litellm">LiteLLM snapshot</option>
                 <option value="models.dev">models.dev snapshot</option>
               </select>
             </div>
             <div className="flex-1 min-w-[200px]">
               <label htmlFor="cat-q" className="block text-xs font-medium mb-1">Search model or provider</label>
-              <input id="cat-q" type="search" value={catalogQ} onChange={(e) => setCatalogQ(e.target.value)} placeholder="claude-sonnet, gpt-4o, gemini-2.5…" className="w-full rounded border border-gray-300 dark:border-gray-700 bg-transparent px-3 py-1.5 text-sm" />
+              <input id="cat-q" type="search" value={catalogQ} onChange={(e) => setCatalogQ(e.target.value)} placeholder="claude-sonnet, gpt-4o, gemini-2.5…" className="w-full rounded-md border border-line bg-transparent px-3 py-1.5 text-sm" />
             </div>
           </div>
           <div className="flex items-center gap-2">
-            <button type="button" disabled={!access.isAdmin || selectedIDs.length === 0 || importMut.isPending} onClick={() => importMut.mutate(true)} className="rounded border border-gray-300 dark:border-gray-700 px-3 py-1.5 text-xs font-medium disabled:opacity-40">
+            <button type="button" disabled={!access.isAdmin || selectedIDs.length === 0 || importMut.isPending} onClick={() => importMut.mutate(true)} className="rounded-md border border-line px-3 py-1.5 text-xs font-medium disabled:opacity-40">
               Dry run ({selectedIDs.length})
             </button>
-            <button type="button" disabled={!access.isAdmin || selectedIDs.length === 0 || importMut.isPending} onClick={() => importMut.mutate(false)} className="rounded bg-brand-600 px-3 py-1.5 text-xs font-medium text-brand-contrast hover:bg-brand-700 disabled:opacity-40">
+            <button type="button" disabled={!access.isAdmin || selectedIDs.length === 0 || importMut.isPending} onClick={() => importMut.mutate(false)} className="rounded-md bg-brand-600 px-3 py-1.5 text-xs font-medium text-brand-contrast hover:bg-brand-700 disabled:opacity-40">
               {importMut.isPending ? 'Importing…' : `Import selected (${selectedIDs.length})`}
             </button>
           </div>
         </div>
-        <div className="flex flex-wrap gap-4 text-xs text-gray-600 dark:text-gray-400">
+        <div className="flex flex-wrap gap-4 text-xs text-muted">
           <label className="inline-flex items-center gap-1.5"><input type="checkbox" checked={acceptPartial} onChange={(e) => setAcceptPartial(e.target.checked)} /> Accept partial conversions (import supported meters)</label>
           <label className="inline-flex items-center gap-1.5"><input type="checkbox" checked={replaceExisting} onChange={(e) => setReplaceExisting(e.target.checked)} /> Overwrite existing price IDs</label>
         </div>
         {catalogQuery.isPending ? (
-          <p role="status" className="text-xs text-gray-500">Searching bundled catalogue…</p>
+          <p role="status" className="text-xs text-muted">Searching bundled catalogue…</p>
         ) : catalogQuery.isError ? (
           <ErrorPanel error={catalogQuery.error} what="price catalogue" onRetry={() => void catalogQuery.refetch()} />
         ) : (
-          <div className="max-h-60 overflow-y-auto border border-gray-200 dark:border-gray-800 rounded-lg">
+          <div className="max-h-60 overflow-y-auto border border-line rounded-md">
             <table className="w-full text-left text-xs">
-              <thead className="bg-gray-50 dark:bg-gray-950 border-b border-gray-200 dark:border-gray-800 sticky top-0">
+              <thead className="bg-surface border-b border-line sticky top-0">
                 <tr>
                   <th className="p-2 w-8"></th>
                   <th className="p-2">Provider / Model</th>
@@ -235,11 +235,11 @@ export default function UsagePrices() {
                   <th className="p-2 text-right">Cache read / 1M</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-gray-200 dark:divide-gray-800">
+              <tbody className="divide-y divide-line">
                 {(catalogQuery.data?.entries ?? []).map((entry) => {
                   const cid = `${entry.provider}/${entry.model}`
                   return (
-                    <tr key={cid} className="hover:bg-gray-50 dark:hover:bg-gray-800/40">
+                    <tr key={cid} className="hover:bg-surface">
                       <td className="p-2"><input type="checkbox" aria-label={`Select ${cid}`} checked={selectedIDs.includes(cid)} onChange={() => toggleSelected(cid)} /></td>
                       <td className="p-2 font-mono">{cid}</td>
                       <td className="p-2 text-right tabular-nums">{entry.input_per_mtok ? `$${entry.input_per_mtok}` : '—'}</td>
@@ -253,7 +253,7 @@ export default function UsagePrices() {
           </div>
         )}
         {importRes && (
-          <div role="status" className="rounded border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-950 p-2.5 text-xs space-y-1">
+          <div role="status" className="rounded-md border border-line bg-surface p-2.5 text-xs space-y-1">
             <p className="font-medium">{importRes.dry_run ? 'Dry-run preview:' : 'Import complete:'} {importRes.imported} price(s) processed from {importRes.source}.</p>
             {importRes.results.map((r) => (
               <p key={r.catalog_id} className="font-mono text-[11px]">{r.catalog_id} → {r.action}{r.price_id ? ` (${r.price_id})` : ''}{r.error ? ` — ${r.error}` : ''}</p>
@@ -262,16 +262,16 @@ export default function UsagePrices() {
         )}
       </div>
     )}
-    {message && <p role="alert" className="rounded border border-status-denied-fg p-3 text-sm text-status-denied-fg">{message}</p>}
-    {conflict && <div role="alert" className="rounded border border-status-warning-fg p-3 text-sm text-status-warning-fg"><p>This price was changed by someone else (or already exists), so nothing was saved.</p>{editing ? <button type="button" className="mt-2 underline" disabled={busy} onClick={() => void loadLatest()}>Load latest revision</button> : <p className="mt-1">The list below has been refreshed.</p>}</div>}
+    {message && <p role="alert" className="rounded-md border border-status-denied-fg p-3 text-sm text-status-denied-fg">{message}</p>}
+    {conflict && <div role="alert" className="rounded-md border border-status-warning-fg p-3 text-sm text-status-warning-fg"><p>This price was changed by someone else (or already exists), so nothing was saved.</p>{editing ? <button type="button" className="mt-2 underline" disabled={busy} onClick={() => void loadLatest()}>Load latest revision</button> : <p className="mt-1">The list below has been refreshed.</p>}</div>}
 
     {query.isPending ? <p role="status">Loading prices…</p>
       : query.isError ? <ErrorPanel error={query.error} what="model prices" onRetry={() => void query.refetch()} />
       : query.data.length === 0 ? <p role="status">No prices configured. Cost is unknown until a price is configured or quota settles it.</p>
       : <div className="overflow-x-auto"><table className="w-full text-left text-sm">
         <caption className="sr-only">Configured model prices</caption>
-        <thead><tr className="border-b border-gray-200 dark:border-gray-800">{['ID', 'Model', 'Provider', 'Currency / scale', 'Meters (minor units per quantity)', 'Selectors', 'Effective', 'Revision', 'Actions'].map((h) => <th key={h} scope="col" className="py-2 pr-4">{h}</th>)}</tr></thead>
-        <tbody>{query.data.map((p) => <tr key={p.id} className="border-t border-gray-200 align-top dark:border-gray-800">
+        <thead><tr className="border-b border-line">{['ID', 'Model', 'Provider', 'Currency / scale', 'Meters (minor units per quantity)', 'Selectors', 'Effective', 'Revision', 'Actions'].map((h) => <th key={h} scope="col" className="py-2 pr-4">{h}</th>)}</tr></thead>
+        <tbody>{query.data.map((p) => <tr key={p.id} className="border-t border-line align-top">
           <th scope="row" className="py-2 pr-4 font-normal">{p.id}</th><td className="pr-4">{p.spec.model_id}{p.spec.source && <div className={muted}>imported from {p.spec.source.catalog}{p.spec.source.retrieved_at ? `, snapshot ${p.spec.source.retrieved_at}` : ''}: list price, can be stale</div>}</td><td className="pr-4">{p.spec.provider || '—'}</td>
           <td className="pr-4">{p.spec.currency} / {p.spec.scale}</td><td className="pr-4 font-mono text-xs">{describeMeters(p.spec)}</td>
           <td className="pr-4 text-xs">{describeSelectors(p.spec)}</td>
@@ -283,7 +283,7 @@ export default function UsagePrices() {
         </tr>)}</tbody>
       </table></div>}
 
-    {editing && <form ref={formRef} aria-label={editing.mode === 'create' ? 'Add price' : `Edit price ${draft.id}`} onSubmit={(e) => void save(e)} className="space-y-4 rounded border border-gray-200 p-4 dark:border-gray-800">
+    {editing && <form ref={formRef} aria-label={editing.mode === 'create' ? 'Add price' : `Edit price ${draft.id}`} onSubmit={(e) => void save(e)} className="space-y-4 rounded-md border border-line p-4">
       <h3 className="font-medium">{editing.mode === 'create' ? 'Add price' : `Edit price (revision ${editing.revision})`}</h3>
       {problems.length > 0 && <ul role="alert" className="list-disc pl-5 text-sm text-status-denied-fg">{problems.map((p) => <li key={p}>{p}</li>)}</ul>}
       <div className="grid gap-3 sm:grid-cols-3">

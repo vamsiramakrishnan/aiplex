@@ -60,14 +60,14 @@ export default function Platform() {
               {data?.license || 'Apache-2.0'} Forever
             </span>
           </div>
-          <p className="text-sm text-gray-600 dark:text-gray-400">
+          <p className="text-sm text-muted">
             Live deployment posture, subsystem readiness probes, pluggable database options, and GitOps export controls.
           </p>
         </div>
         <button
           type="button"
           onClick={() => query.refetch()}
-          className="rounded-lg border border-gray-300 dark:border-gray-700 px-3 py-1.5 text-sm hover:bg-gray-50 dark:hover:bg-gray-800"
+          className="rounded-md border border-line px-3 py-1.5 text-sm hover:bg-surface"
         >
           Refresh probes
         </button>
@@ -78,31 +78,31 @@ export default function Platform() {
       {/* Live Subsystem Probes */}
       <section aria-label="Subsystem readiness probes" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
         {(data?.probes ?? []).map((p) => (
-          <div key={p.name} className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-4 space-y-1">
+          <div key={p.name} className="rounded-md border border-line bg-canvas p-4 space-y-1">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold uppercase tracking-wider text-gray-500">{p.name}</span>
+              <span className="text-xs font-semibold text-muted">{p.name}</span>
               <span className={`inline-block w-2 h-2 rounded-full ${p.healthy ? 'bg-status-ok-fg' : 'bg-status-denied-fg'}`} aria-label={p.healthy ? 'healthy' : 'unhealthy'} />
             </div>
-            <p className="text-sm font-medium text-gray-900 dark:text-white">{p.healthy ? 'Healthy' : 'Degraded'}</p>
-            <p className="text-xs font-mono text-gray-500 truncate" title={p.detail}>{p.detail || '—'}</p>
+            <p className="text-sm font-medium text-fg">{p.healthy ? 'Healthy' : 'Degraded'}</p>
+            <p className="text-xs font-mono text-muted truncate" title={p.detail}>{p.detail || '—'}</p>
           </div>
         ))}
       </section>
 
       {/* Pluggable Storage Matrix */}
-      <section className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 overflow-hidden">
-        <div className="border-b border-gray-200 dark:border-gray-800 px-5 py-3.5 flex flex-wrap items-center justify-between gap-2">
+      <section className="rounded-md border border-line bg-canvas overflow-hidden">
+        <div className="border-b border-line px-5 py-3.5 flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-sm font-semibold">Pluggable Storage &amp; Managed Database Options</h2>
-            <p className="text-xs text-gray-500">Zero vendor lock-in: start on zero-config SQLite WAL and scale seamlessly to managed PostgreSQL or Firestore.</p>
+            <p className="text-xs text-muted">Zero vendor lock-in: start on zero-config SQLite WAL and scale seamlessly to managed PostgreSQL or Firestore.</p>
           </div>
-          <span className="rounded-md bg-brand-50 dark:bg-brand-950/60 px-2.5 py-1 text-xs font-mono font-medium text-brand-700 dark:text-brand-300">
+          <span className="rounded-md bg-brand-50 px-2.5 py-1 text-xs font-mono font-medium text-brand-700">
             Active: {activeBackend}
           </span>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-left text-sm">
-            <thead className="border-b border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-950/50 text-xs font-medium text-gray-500">
+            <thead className="border-b border-line bg-surface text-xs font-medium text-muted">
               <tr>
                 <th className="px-4 py-2.5">Backend</th>
                 <th className="px-4 py-2.5">Best for</th>
@@ -110,18 +110,18 @@ export default function Platform() {
                 <th className="px-4 py-2.5">Configuration</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-gray-200 dark:divide-gray-800">
+            <tbody className="divide-y divide-line">
               {STORAGE_OPTIONS.map((opt) => {
                 const isActive = activeBackend === opt.id
                 return (
-                  <tr key={opt.id} className={isActive ? 'bg-brand-50/40 dark:bg-brand-950/20' : ''}>
+                  <tr key={opt.id} className={isActive ? 'bg-brand-50/40' : ''}>
                     <td className="px-4 py-3 font-medium whitespace-nowrap">
                       {opt.name}
                       {isActive && <span className="ml-2 rounded-full bg-status-ok-bg text-status-ok-fg px-2 py-0.5 text-[11px]">Active</span>}
                     </td>
-                    <td className="px-4 py-3 text-xs text-gray-600 dark:text-gray-400">{opt.fit}</td>
-                    <td className="px-4 py-3 text-xs text-gray-600 dark:text-gray-400">{opt.managed}</td>
-                    <td className="px-4 py-3 font-mono text-xs text-gray-700 dark:text-gray-300">
+                    <td className="px-4 py-3 text-xs text-muted">{opt.fit}</td>
+                    <td className="px-4 py-3 text-xs text-muted">{opt.managed}</td>
+                    <td className="px-4 py-3 font-mono text-xs text-fg">
                       <div className="flex items-center gap-2">
                         <span className="truncate max-w-[260px]" title={opt.env}>{opt.env}</span>
                         <CopyButton text={opt.env} label={`${opt.name} env`} />
@@ -137,21 +137,21 @@ export default function Platform() {
 
       {/* Apache 2.0 Forever Capabilities & GitOps */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <section className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-5 space-y-3">
+        <section className="rounded-md border border-line bg-canvas p-5 space-y-3">
           <h2 className="text-sm font-semibold">Zero-Paywall Enterprise Core (Apache 2.0 Forever)</h2>
-          <ul className="divide-y divide-gray-200 dark:divide-gray-800 text-xs">
+          <ul className="divide-y divide-line text-xs">
             {APACHE2_CAPABILITIES.map(([feat, badge]) => (
               <li key={feat} className="py-2 flex items-center justify-between gap-3">
-                <span className="text-gray-700 dark:text-gray-300">{feat}</span>
-                <span className="shrink-0 rounded bg-status-ok-bg text-status-ok-fg px-2 py-0.5 font-medium">{badge}</span>
+                <span className="text-fg">{feat}</span>
+                <span className="shrink-0 rounded-md bg-status-ok-bg text-status-ok-fg px-2 py-0.5 font-medium">{badge}</span>
               </li>
             ))}
           </ul>
         </section>
 
-        <section className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-5 space-y-4">
+        <section className="rounded-md border border-line bg-canvas p-5 space-y-4">
           <h2 className="text-sm font-semibold">Declarative GitOps &amp; CLI Primitives</h2>
-          <p className="text-xs text-gray-600 dark:text-gray-400">
+          <p className="text-xs text-muted">
             Export your entire tenant configuration for GitOps reviews, render offline MDM bundles, or run a persistent local stack with SQLite WAL.
           </p>
           <div className="space-y-2.5 text-xs font-mono">
@@ -161,9 +161,9 @@ export default function Platform() {
               ['Offline Jamf MDM bundle', 'aiplex mdm export --target jamf --os macos --out-dir ./mdm'],
               ['Offline EnvoyLite + IAP', 'aiplex envoylite render --mode docker-compose --iap --iap-audience /projects/...'],
             ].map(([label, cmd]) => (
-              <div key={label} className="rounded-lg border border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-950 p-2.5 flex items-center justify-between gap-2">
+              <div key={label} className="rounded-md border border-line bg-surface p-2.5 flex items-center justify-between gap-2">
                 <div className="min-w-0">
-                  <span className="block font-sans text-[11px] text-gray-500">{label}</span>
+                  <span className="block font-sans text-[11px] text-muted">{label}</span>
                   <span className="block truncate">{cmd}</span>
                 </div>
                 <CopyButton text={cmd} label={label} />

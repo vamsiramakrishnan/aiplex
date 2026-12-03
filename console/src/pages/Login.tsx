@@ -29,21 +29,21 @@ export default function Login() {
   }
 
   return (
-    <main className="min-h-screen flex items-center justify-center bg-gray-50 dark:bg-gray-950 px-4">
-      <div className="w-full max-w-md bg-white dark:bg-gray-900 rounded-xl shadow-lg p-8">
+    <main className="min-h-screen flex items-center justify-center bg-surface px-4">
+      <div className="w-full max-w-md bg-canvas rounded-md p-8 border">
         <div className="mb-6 text-center">
           <h1 className="flex justify-center">
             <img src={logoLight} alt="AIPlex" className="h-10 w-auto dark:hidden" />
             <img src={logoReversed} alt="AIPlex" className="h-10 w-auto hidden dark:block" />
           </h1>
-          <p className="text-sm text-gray-600 dark:text-gray-400 mt-1">
+          <p className="text-sm text-muted mt-1">
             A control plane for agent interactions across models, tools, agents and skills
           </p>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label htmlFor="token" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+            <label htmlFor="token" className="block text-sm font-medium text-fg mb-1">
               Bearer Token
             </label>
             <textarea
@@ -55,7 +55,7 @@ export default function Login() {
                 setError('')
               }}
               placeholder="Paste your JWT token here..."
-              className="w-full rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 px-3 py-2 text-sm text-gray-900 dark:text-gray-100 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-brand-500 focus:border-transparent font-mono"
+              className="w-full rounded-md border border-line bg-canvas px-3 py-2 text-sm text-fg placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-brand-500 focus:border-transparent font-mono"
             />
           </div>
 
@@ -66,14 +66,14 @@ export default function Login() {
           <button
             type="submit"
             disabled={verifying}
-            className="w-full py-2.5 bg-brand-600 hover:bg-brand-700 text-brand-contrast text-sm font-medium rounded-lg transition-colors"
+            className="w-full py-2.5 bg-brand-600 hover:bg-brand-700 text-brand-contrast text-sm font-medium rounded-md transition-colors"
           >
             {verifying ? 'Verifying identity…' : 'Sign In'}
           </button>
         </form>
 
-        <div className="mt-6 rounded-lg border border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-950/60 p-3 text-xs text-gray-600 dark:text-gray-400 space-y-1">
-          <p className="font-medium text-gray-800 dark:text-gray-200">Zero-token enterprise sign-in</p>
+        <div className="mt-6 rounded-md border border-line bg-surface p-3 text-xs text-muted space-y-1">
+          <p className="font-medium text-fg">Zero-token enterprise sign-in</p>
           <p>
             Behind Google Cloud IAP or an authenticated reverse proxy, AIPlex signs you in automatically without pasting a token. For local development, open the Console URL printed by <code className="font-mono">aiplex dev</code>, or obtain a token via <code className="font-mono">aiplex dev env</code>.
           </p>

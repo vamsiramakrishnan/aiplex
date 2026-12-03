@@ -6,9 +6,9 @@ import {
   type BudgetPreview, type BudgetRecord, type BudgetSpec, type BudgetStatus, type GroupRef,
 } from '../api/budgets'
 
-const btn = 'px-3 py-1.5 text-sm rounded border border-gray-300 dark:border-gray-700 hover:bg-gray-100 dark:hover:bg-gray-800 disabled:opacity-50'
-const primary = 'px-3 py-1.5 text-sm bg-brand-600 text-brand-contrast rounded disabled:opacity-50'
-const field = 'border rounded px-3 py-2 text-sm w-full bg-transparent'
+const btn = 'px-3 py-1.5 text-sm rounded-md border border-line hover:bg-surface disabled:opacity-50'
+const primary = 'px-3 py-1.5 text-sm bg-brand-600 text-brand-contrast rounded-md disabled:opacity-50'
+const field = 'border rounded-md px-3 py-2 text-sm w-full bg-transparent'
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 export const QUOTAPLEX_OFF = 'QuotaPlex is not enabled on this server. Budgets are enforced by QuotaPlex, so none can be listed, saved or measured until it is enabled.'
@@ -130,12 +130,12 @@ export default function Budgets() {
   const sorted = rows ? [...rows].sort((a, b) => a.id.localeCompare(b.id)) : undefined
   const detail = selected && sorted ? sorted.find((r) => r.id === selected) : undefined
   return <section className="space-y-4" aria-label="Budgets">
-    <p className="text-sm text-gray-600 dark:text-gray-400">A budget caps spend, tokens or requests for a team or project, above each caller's own quota. QuotaPlex enforces it.</p>
+    <p className="text-sm text-muted">A budget caps spend, tokens or requests for a team or project, above each caller's own quota. QuotaPlex enforces it.</p>
     <div className="flex gap-2">
       {access.isAdmin && <button type="button" className={primary} disabled={!!form || off} onClick={() => setForm({ mode: 'create' })}>Add budget</button>}
       <button type="button" className={btn} disabled={list.isFetching} onClick={reload}>{list.isFetching ? 'Loading…' : 'Reload'}</button>
     </div>
-    {!access.isAdmin && <p className="text-xs text-gray-600 dark:text-gray-400">{ADMIN_REASON} You can read budgets but not change them.</p>}
+    {!access.isAdmin && <p className="text-xs text-muted">{ADMIN_REASON} You can read budgets but not change them.</p>}
     {access.isAdmin && form && <BudgetForm key={form.mode === 'edit' ? `${form.record.id}@${form.record.revision ?? '?'}` : 'create'} form={form}
       others={(sorted ?? []).filter((r) => form.mode !== 'edit' || r.id !== form.record.id).map((r) => r.id)}
       onClose={() => setForm(null)} onSaved={() => { setForm(null); refresh() }} onReload={() => { setForm(null); reload() }} />}
@@ -214,7 +214,7 @@ function Row({ record: r, stale, admin, editing, open, onToggle, onEdit, onChang
         {admin && <button type="button" className={btn} disabled={!known || stale || confirming} title={why} aria-label={`Delete ${r.id}`} onClick={() => { remove.reset(); setConfirming(true) }}>Delete</button>}
       </td>
     </tr>
-    {admin && (confirming || remove.isError) && <tr><td colSpan={9} className="pb-3"><div className="border rounded p-3 space-y-2">
+    {admin && (confirming || remove.isError) && <tr><td colSpan={9} className="pb-3"><div className="border rounded-md p-3 space-y-2">
       {confirming && !conflict && <p>Delete the budget <strong>{r.id}</strong>? Members stop drawing from it at once; its counters stay in the quota store until their windows end.</p>}
       {conflict && <div role="alert" className="text-status-denied-fg"><p>{gone ? 'This budget no longer exists. Nothing was deleted.' : CHANGED}</p>
         <button type="button" className={`${btn} mt-2`} onClick={() => { setConfirming(false); remove.reset(); onReload() }}>Reload latest version</button></div>}
@@ -243,7 +243,7 @@ function Detail({ record: r }: { record: BudgetRecord }) {
   const full = !!s && fullView(s)
   const childNote = !!notes?.some((n) => /counters are unavailable/.test(n))
   const onUnknown = unit === 'cost' ? (str(r.spec.on_unknown_cost) ?? 'deny (default)') : 'not applicable'
-  return <div className="border rounded-lg p-4 space-y-3" role="region" aria-label={`Budget ${r.id}`}>
+  return <div className="border rounded-md p-4 space-y-3" role="region" aria-label={`Budget ${r.id}`}>
     <h2 className="font-semibold">Budget {r.id}</h2>
     <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1 text-sm">
       <div><dt className="inline font-medium">Members: </dt><dd className="inline">{membersDetail(r.spec.members)}</dd></div>
@@ -415,7 +415,7 @@ function BudgetForm({ form, others, onClose, onSaved, onReload }: {
     keep.has(`members.${KEEP_OF[key]}`) ? kept(label, (stored?.members as Record<string, unknown> | undefined)?.[KEEP_OF[key] as string])
     : <div><label htmlFor={id} className="block text-sm font-medium mb-1">{label}</label>
       <textarea id={id} rows={2} className={field} value={f[key]} disabled={locked} placeholder="One per line" onChange={(e) => set(key, e.target.value)} /></div>
-  return <div className="border rounded-lg p-4 space-y-3" role="group" aria-label={editing ? 'Edit budget' : 'Add budget'}>
+  return <div className="border rounded-md p-4 space-y-3" role="group" aria-label={editing ? 'Edit budget' : 'Add budget'}>
     <h2 className="font-semibold">{editing ? `Edit budget ${editing.id}` : 'Add budget'}</h2>
     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
       {input('bd-id', 'Budget id', 'id', { disabled: !!editing, placeholder: 'For example platform-eng-monthly' })}
@@ -498,7 +498,7 @@ function Preview({ base, f, issues }: { base: BudgetSpec | null; f: FormValues; 
     onSuccess: (result, v) => { if (v.seq === latest.current) setAnswer({ snapshot: v.snapshot, result }) },
   })
   const current = answer !== null && answer.snapshot === snapshot
-  return <fieldset className="border rounded p-3 space-y-3">
+  return <fieldset className="border rounded-md p-3 space-y-3">
     <legend className="text-sm font-medium px-1">Preview this draft</legend>
     <p className="text-xs">Ask the server which budgets a hypothetical request would draw from, with this draft included. Nothing is saved and nothing in the caller is verified. Name a caller or an access point: with neither, no member selector can match.</p>
     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

@@ -12,9 +12,9 @@ const roleText = (need: Need) => (need === 'admin' ? 'the admin role' : 'the adm
 export function ForbiddenNotice({ need = 'admin', what }: { need?: Need; what?: string }) {
   const access = useAccess()
   return (
-    <section role="alert" aria-label="Access denied" className="max-w-xl rounded-lg border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-6 space-y-2">
+    <section role="alert" aria-label="Access denied" className="max-w-xl rounded-md border border-line bg-canvas p-6 space-y-2">
       <h1 className="text-xl font-semibold">You need {roleText(need)} for this</h1>
-      <p className="text-sm text-gray-600 dark:text-gray-400">
+      <p className="text-sm text-muted">
         {what ? `${what} is ` : 'This is '}limited to people with {roleText(need)}.
         {access.roles.length ? ` You have: ${access.roles.join(', ')}.` : ' You are signed in without a role.'} Ask an administrator to grant it, then sign in again.
       </p>
@@ -37,7 +37,7 @@ export function RequireRole({ need, what, children }: { need: Need; what?: strin
 export function ErrorNotice({ error, need = 'operator', what, onRetry }: { error: unknown; need?: Need; what?: string; onRetry?: () => void }) {
   if (isForbidden(error)) {
     return (
-      <p role="alert" className="text-sm text-gray-700 dark:text-gray-300">
+      <p role="alert" className="text-sm text-fg">
         {need === 'admin' ? ADMIN_REASON : OPERATOR_REASON}{what ? ` (${what})` : ''}
       </p>
     )

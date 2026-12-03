@@ -26,7 +26,7 @@ import { UNKNOWN } from '../api/usage'
 // glance. Stable across SDK versions because the kinds are typed in
 // the wire contract.
 const KIND_STYLE: Record<ExecutionEventKind, { colour: string; glyph: string; label: string }> = {
-  'run.started':         { colour: 'bg-gray-100   text-gray-700 dark:bg-gray-800 dark:text-gray-300',   glyph: '▶', label: 'run started' },
+  'run.started':         { colour: 'bg-surface text-fg',   glyph: '▶', label: 'run started' },
   'run.completed':       { colour: 'bg-status-ok-bg  text-status-ok-fg',  glyph: '✓', label: 'completed' },
   'run.failed':          { colour: 'bg-status-denied-bg  text-status-denied-fg',    glyph: '✗', label: 'failed' },
   'decision.recorded':   { colour: 'bg-brand-100  text-brand-700',   glyph: '◆', label: 'decision' },
@@ -37,21 +37,21 @@ const KIND_STYLE: Record<ExecutionEventKind, { colour: string; glyph: string; la
   'effect.duplicate':    { colour: 'bg-status-warning-bg text-status-warning-fg', glyph: '⚠', label: 'duplicate' },
   'obligation.created':  { colour: 'bg-brand-100 text-brand-800', glyph: '↺', label: 'obligation' },
   'gate.waiting':        { colour: 'bg-brand-100 text-brand-700', glyph: '⏸', label: 'waiting on gate' },
-  'timer.scheduled':     { colour: 'bg-gray-100   text-gray-600 dark:bg-gray-800 dark:text-gray-400',   glyph: '⏲', label: 'timer' },
+  'timer.scheduled':     { colour: 'bg-surface text-muted',   glyph: '⏲', label: 'timer' },
   'budget.charged':      { colour: 'bg-brand-50  text-brand-600',   glyph: '$', label: 'budget' },
   'policy.violation':    { colour: 'bg-status-denied-bg  text-status-denied-fg',    glyph: '✦', label: 'POLICY' },
-  'run.compacted':       { colour: 'bg-gray-100   text-gray-700 dark:bg-gray-800 dark:text-gray-300',   glyph: '▣', label: 'archived' },
+  'run.compacted':       { colour: 'bg-surface text-fg',   glyph: '▣', label: 'archived' },
 }
 
 const STATUS_STYLE: Record<ExecutionRunStatus, string> = {
-  runnable:     'bg-gray-100    text-gray-600 dark:bg-gray-800 dark:text-gray-400',
+  runnable:     'bg-surface text-muted',
   running:      'bg-brand-100  text-brand-700',
   waiting:      'bg-brand-100  text-brand-700',
   terminal:     'bg-status-ok-bg  text-status-ok-fg',
   failed:       'bg-status-denied-bg  text-status-denied-fg',
   compensating: 'bg-brand-100  text-brand-700',
   stuck:        'bg-status-denied-bg  text-status-denied-fg',
-  cancelled:    'bg-gray-200    text-gray-700 dark:bg-gray-700 dark:text-gray-300',
+  cancelled:    'bg-line text-fg',
 }
 
 interface Filters {
@@ -86,7 +86,7 @@ export default function Runs() {
       <div className="flex items-center justify-between mb-2">
         <h1 className="text-2xl font-bold">Runs</h1>
       </div>
-      <p className="text-gray-600 dark:text-gray-400 mb-6">
+      <p className="text-muted mb-6">
         Durable agent runs (Tape-backed). What the agent decided, attempted,
         confirmed, replayed, compensated, or left UNKNOWN. See the{' '}
         <a className="underline" href="https://github.com/vamsiramakrishnan/aiplex/blob/main/docs-site/docs/guides/tape-runtime.md">
@@ -96,7 +96,7 @@ export default function Runs() {
 
       <FiltersBar filters={filters} onChange={setFilters} />
 
-      {runs.isLoading && <div className="text-gray-600 dark:text-gray-400 py-8">Loading runs…</div>}
+      {runs.isLoading && <div className="text-muted py-8">Loading runs…</div>}
       {runs.isError && (
         <EmptyState
           title="Couldn't load runs"
@@ -117,7 +117,7 @@ export default function Runs() {
                 run={runs.data.runs.find(r => r.run_id === selected) ?? null}
               />
             ) : (
-              <div className="text-gray-600 dark:text-gray-400 italic p-6 border rounded">
+              <div className="text-muted italic p-6 border rounded-md">
                 Select a run to see its timeline.
               </div>
             )}
@@ -130,20 +130,20 @@ export default function Runs() {
 
 function FiltersBar({ filters, onChange }: { filters: Filters; onChange: (f: Filters) => void }) {
   return (
-    <div className="flex flex-wrap items-center gap-3 mb-4 p-3 bg-gray-50 rounded dark:bg-gray-900">
+    <div className="flex flex-wrap items-center gap-3 mb-4 p-3 bg-surface rounded-md">
       <input
         type="text"
         aria-label="Tenant ID" placeholder="tenant_id"
         value={filters.tenant_id}
         onChange={e => onChange({ ...filters, tenant_id: e.target.value })}
-        className="px-3 py-1.5 border rounded text-sm"
+        className="px-3 py-1.5 border rounded-md text-sm"
       />
       <input
         type="text"
         aria-label="Agent ID" placeholder="agent_id"
         value={filters.agent_id}
         onChange={e => onChange({ ...filters, agent_id: e.target.value })}
-        className="px-3 py-1.5 border rounded text-sm"
+        className="px-3 py-1.5 border rounded-md text-sm"
       />
       <label className="flex items-center gap-1 text-sm">
         <input
@@ -174,34 +174,34 @@ function RunList({
         <button
           key={r.run_id}
           onClick={() => onSelect(r.run_id)}
-          className={`block w-full text-left p-3 border rounded hover:bg-gray-50 ${
+          className={`block w-full text-left p-3 border rounded-md hover:bg-surface ${
             selected === r.run_id ? 'border-brand-600 bg-brand-50' : ''
           }`}
         >
           <div className="flex items-center justify-between gap-2 mb-1">
-            <code className="text-xs font-mono text-gray-600 truncate dark:text-gray-400">{r.run_id}</code>
+            <code className="text-xs font-mono text-muted truncate">{r.run_id}</code>
             <div className="flex items-center gap-1">
               {r.compacted && (
                 <span
-                  className="px-2 py-0.5 text-xs rounded bg-gray-200 text-gray-700 dark:bg-gray-700 dark:text-gray-300"
+                  className="px-2 py-0.5 text-xs rounded-md bg-line text-fg"
                   title={r.compacted_at ? `Compacted ${r.compacted_at}` : 'Compacted'}
                 >
                   archived
                 </span>
               )}
-              <span className={`px-2 py-0.5 text-xs rounded ${STATUS_STYLE[r.status]}`}>
+              <span className={`px-2 py-0.5 text-xs rounded-md ${STATUS_STYLE[r.status]}`}>
                 {r.status}
               </span>
             </div>
           </div>
-          <div className="text-sm text-gray-700 dark:text-gray-300">
+          <div className="text-sm text-fg">
             <span className="font-medium">{r.agent_id || '(no agent)'}</span>
             {' · '}
-            <span className="text-gray-600 dark:text-gray-400">{r.tenant_id || 'no tenant'}</span>
+            <span className="text-muted">{r.tenant_id || 'no tenant'}</span>
             {' · '}
-            <span className="text-gray-600 dark:text-gray-400">{r.subject || '(no subject)'}</span>
+            <span className="text-muted">{r.subject || '(no subject)'}</span>
           </div>
-          <div className="flex items-center gap-3 mt-1 text-xs text-gray-600 dark:text-gray-400">
+          <div className="flex items-center gap-3 mt-1 text-xs text-muted">
             <span>{r.decisions_count} decisions</span>
             <span>{r.effects_count} effects</span>
             {r.unknown_effects > 0 && (
@@ -258,14 +258,14 @@ function RunDetail({ runID, run }: { runID: string; run: ExecutionRun | null }) 
   }
 
   return (
-    <div className="border rounded p-3 sticky top-4">
+    <div className="border rounded-md p-3 sticky top-4">
       <div className="flex items-center justify-between mb-3">
         <h3 className="font-semibold">Timeline {live && <span className="text-xs text-status-ok-fg ml-2">● live</span>}</h3>
-        <code className="text-xs text-gray-600 dark:text-gray-400 font-mono truncate max-w-[18ch]">{runID}</code>
+        <code className="text-xs text-muted font-mono truncate max-w-[18ch]">{runID}</code>
       </div>
 
       {compacted ? (
-        <div className="text-xs p-3 mb-3 bg-gray-100 text-gray-700 rounded dark:bg-gray-800 dark:text-gray-300">
+        <div className="text-xs p-3 mb-3 bg-surface text-fg rounded-md">
           <div className="font-medium mb-1">Run archived</div>
           <div>
             Details were compacted on{' '}
@@ -280,19 +280,19 @@ function RunDetail({ runID, run }: { runID: string; run: ExecutionRun | null }) 
       )}
 
       {events.length === 0 && !compacted && (
-        <div className="text-gray-600 dark:text-gray-400 italic text-sm">No events yet.</div>
+        <div className="text-muted italic text-sm">No events yet.</div>
       )}
       <ol className="space-y-1 max-h-[28rem] overflow-y-auto mt-3">
         {events.map(ev => {
-          const s = KIND_STYLE[ev.kind] ?? { colour: 'bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-300', glyph: '·', label: ev.kind }
+          const s = KIND_STYLE[ev.kind] ?? { colour: 'bg-surface text-fg', glyph: '·', label: ev.kind }
           return (
-            <li key={ev.seq} className={`flex items-start gap-2 text-xs p-2 rounded ${s.colour}`}>
+            <li key={ev.seq} className={`flex items-start gap-2 text-xs p-2 rounded-md ${s.colour}`}>
               <span className="font-mono flex-shrink-0 w-5 text-center">{s.glyph}</span>
               <span className="font-mono flex-shrink-0 w-6 text-right">{ev.seq}</span>
               <div className="min-w-0 flex-1">
                 <div className="font-medium">{s.label}{ev.tool ? ` · ${ev.tool}` : ''}{ev.scope ? ` · ${ev.scope}` : ''}</div>
                 {ev.payload_json && (
-                  <div className="font-mono text-[10px] text-gray-600 truncate dark:text-gray-400">
+                  <div className="font-mono text-[10px] text-muted truncate">
                     {ev.payload_json}
                   </div>
                 )}
@@ -312,11 +312,11 @@ function RunDetail({ runID, run }: { runID: string; run: ExecutionRun | null }) 
                   <span className="font-mono w-6 text-right">{e.seq}</span>
                   <span className={effectOutcome(e.kind) === UNKNOWN ? 'font-medium text-status-warning-fg' : ''}>{effectOutcome(e.kind)}</span>
                   <span className="font-mono truncate">{e.tool || '-'}</span>
-                  <span className="text-gray-600 dark:text-gray-400 truncate">{e.scope || '-'}</span>
+                  <span className="text-muted truncate">{e.scope || '-'}</span>
                 </li>
               ))}
             </ol>
-            <p className="text-xs text-gray-600 dark:text-gray-400 mt-1">
+            <p className="text-xs text-muted mt-1">
               {d.effects.length} effect(s){unknown > 0 ? `, ${unknown} with unknown outcome` : ''}
             </p>
           </>
@@ -330,12 +330,12 @@ function RunDetail({ runID, run }: { runID: string; run: ExecutionRun | null }) 
               <li key={e.seq} className="flex items-baseline gap-2 text-xs">
                 <span className="font-mono w-6 text-right">{e.seq}</span>
                 <span className="font-mono truncate">{e.tool || '-'}</span>
-                <span className="text-gray-600 dark:text-gray-400 truncate">{e.scope || '-'}</span>
-                {e.payload_json && <span className="font-mono text-[10px] text-gray-600 dark:text-gray-400 truncate">{e.payload_json}</span>}
+                <span className="text-muted truncate">{e.scope || '-'}</span>
+                {e.payload_json && <span className="font-mono text-[10px] text-muted truncate">{e.payload_json}</span>}
               </li>
             ))}
           </ol>
-          <p className="text-xs text-gray-600 dark:text-gray-400 mt-1">{d.obligations.length} obligation(s)</p>
+          <p className="text-xs text-muted mt-1">{d.obligations.length} obligation(s)</p>
         </>}
       </RunSection>
 
@@ -361,7 +361,7 @@ function RunDetail({ runID, run }: { runID: string; run: ExecutionRun | null }) 
                 </li>
               ))}
             </ol>
-            <p className="text-xs text-gray-600 dark:text-gray-400 mt-1">{charges.length} charge(s)</p>
+            <p className="text-xs text-muted mt-1">{charges.length} charge(s)</p>
             <p className="text-xs font-medium mt-1">{totalLine}</p>
           </>
         }}
@@ -369,7 +369,7 @@ function RunDetail({ runID, run }: { runID: string; run: ExecutionRun | null }) 
 
       {auditQ.data && auditQ.data.audit.length > 0 && (
         <div className="mt-4 pt-3 border-t">
-          <h4 className="text-xs font-semibold text-gray-700 uppercase tracking-wide mb-2 dark:text-gray-300">
+          <h4 className="text-xs font-semibold text-fg mb-2">
             Operator audit
           </h4>
           <ol className="space-y-1">
@@ -395,20 +395,20 @@ function RunSection<T>({ title, label, query, archived, isEmpty, emptyText, chil
 }) {
   let body: React.ReactNode
   if (archived) {
-    body = <p className="text-xs text-gray-700 dark:text-gray-300">{archived}</p>
+    body = <p className="text-xs text-fg">{archived}</p>
   } else if (query.isPending) {
-    body = <p role="status" className="text-xs text-gray-600 dark:text-gray-400">Loading {label}…</p>
+    body = <p role="status" className="text-xs text-muted">Loading {label}…</p>
   } else if (query.isError) {
     body = <p role="alert" className="text-xs text-status-denied-fg">Could not load {label}: {query.error?.message || 'unknown error'}</p>
   } else {
     const data = query.data as T
     body = isEmpty(data)
-      ? <p className="text-xs italic text-gray-600 dark:text-gray-400">{emptyText}</p>
+      ? <p className="text-xs italic text-muted">{emptyText}</p>
       : children(data)
   }
   return (
     <div className="mt-4 pt-3 border-t">
-      <h4 className="text-xs font-semibold text-gray-700 uppercase tracking-wide mb-2 dark:text-gray-300">{title}</h4>
+      <h4 className="text-xs font-semibold text-fg mb-2">{title}</h4>
       {body}
     </div>
   )
@@ -448,7 +448,7 @@ function chargedUSD(payload?: string): number | null {
 }
 
 function OperatorAuditRow({ a }: { a: OperatorAudit }) {
-  const colour = a.status === 'accepted' ? 'text-gray-600 dark:text-gray-400' : 'text-status-denied-fg'
+  const colour = a.status === 'accepted' ? 'text-muted' : 'text-status-denied-fg'
   return (
     <li className={`text-xs ${colour} flex items-baseline gap-2`}>
       <span className="font-mono">{new Date(a.at).toLocaleTimeString()}</span>
@@ -511,10 +511,10 @@ function OperatorToolbar({ runID, onActionTaken }: { runID: string; onActionTake
             key={b.label}
             disabled={!!pending}
             onClick={b.onClick}
-            className={`px-2 py-1 text-xs rounded border ${
+            className={`px-2 py-1 text-xs rounded-md border ${
               b.destructive
                 ? 'border-status-denied-fg text-status-denied-fg hover:bg-status-denied-bg'
-                : 'border-gray-300 text-gray-700 hover:bg-gray-50 dark:text-gray-300 dark:border-gray-700 dark:hover:bg-gray-800'
+                : 'border-line text-fg hover:bg-surface'
             } disabled:opacity-50`}
           >
             {pending === b.label ? '…' : b.label}
@@ -523,45 +523,45 @@ function OperatorToolbar({ runID, onActionTaken }: { runID: string; onActionTake
       </div>
       {error && <div className="text-xs text-status-denied-fg">{error}</div>}
       {cancelForm.open && (
-        <div className="p-2 border rounded border-status-denied-fg space-y-2 text-xs">
+        <div className="p-2 border rounded-md border-status-denied-fg space-y-2 text-xs">
           <input
             aria-label="Cancel reason" placeholder="Reason for cancel (optional)"
-            className="block w-full border rounded px-2 py-1"
+            className="block w-full border rounded-md px-2 py-1"
             value={cancelForm.reason}
             onChange={e => setCancelForm({ open: true, reason: e.target.value })}
           />
           <div className="flex gap-2">
             <button
-              className="px-2 py-1 rounded border border-status-denied-fg text-status-denied-fg"
+              className="px-2 py-1 rounded-md border border-status-denied-fg text-status-denied-fg"
               onClick={() => {
                 void fire('Cancel', () => runCancel(runID, cancelForm.reason))
                 setCancelForm({ open: false, reason: '' })
               }}
             >Send cancel</button>
             <button
-              className="px-2 py-1 rounded border"
+              className="px-2 py-1 rounded-md border"
               onClick={() => setCancelForm({ open: false, reason: '' })}
             >Keep run</button>
           </div>
         </div>
       )}
       {signalForm.open && (
-        <div className="p-2 border rounded bg-brand-50 space-y-2 text-xs">
+        <div className="p-2 border rounded-md bg-brand-50 space-y-2 text-xs">
           <input
             aria-label="Gate name" placeholder="gate_name (required)"
-            className="block w-full border rounded px-2 py-1"
+            className="block w-full border rounded-md px-2 py-1"
             value={signalForm.gate}
             onChange={e => setSignalForm({ ...signalForm, gate: e.target.value })}
           />
           <input
             aria-label="Resolution JSON" placeholder='resolution_json e.g. {"approved":true}'
-            className="block w-full border rounded px-2 py-1 font-mono"
+            className="block w-full border rounded-md px-2 py-1 font-mono"
             value={signalForm.resolution}
             onChange={e => setSignalForm({ ...signalForm, resolution: e.target.value })}
           />
           <div className="flex gap-2">
             <button
-              className="px-2 py-1 rounded bg-brand-600 text-brand-contrast"
+              className="px-2 py-1 rounded-md bg-brand-600 text-brand-contrast"
               disabled={!signalForm.gate}
               onClick={() => {
                 void fire('Signal', () => runSignal(runID, signalForm.gate, signalForm.resolution))
@@ -569,7 +569,7 @@ function OperatorToolbar({ runID, onActionTaken }: { runID: string; onActionTake
               }}
             >Send signal</button>
             <button
-              className="px-2 py-1 rounded border"
+              className="px-2 py-1 rounded-md border"
               onClick={() => setSignalForm({ open: false, gate: '', resolution: '' })}
             >Cancel</button>
           </div>
@@ -603,13 +603,13 @@ function EmptyRunsChecklist() {
   const hasRuns = healthQ.data?.has_runs ?? false
 
   const Row = ({ ok, title, body, href }: { ok: boolean; title: string; body: React.ReactNode; href: string }) => (
-    <li className={`flex items-start gap-3 p-3 border rounded ${ok ? 'bg-status-ok-bg border-status-ok-fg' : 'bg-white dark:bg-gray-900'}`}>
-      <span className={`font-mono text-lg flex-shrink-0 ${ok ? 'text-status-ok-fg' : 'text-gray-600 dark:text-gray-400'}`}>
+    <li className={`flex items-start gap-3 p-3 border rounded-md ${ok ? 'bg-status-ok-bg border-status-ok-fg' : 'bg-canvas'}`}>
+      <span className={`font-mono text-lg flex-shrink-0 ${ok ? 'text-status-ok-fg' : 'text-muted'}`}>
         {ok ? '✓' : '○'}
       </span>
       <div className="flex-1">
         <div className="font-medium">{title}</div>
-        <div className="text-sm text-gray-600 dark:text-gray-400">{body}</div>
+        <div className="text-sm text-muted">{body}</div>
         {!ok && (
           <a href={href} className="text-sm text-brand-600 underline">How to fix</a>
         )}
@@ -619,8 +619,8 @@ function EmptyRunsChecklist() {
 
   return (
     <div className="max-w-2xl mx-auto py-8">
-      <h3 className="font-medium text-gray-700 mb-2 dark:text-gray-300">No runs yet</h3>
-      <p className="text-sm text-gray-600 dark:text-gray-400 mb-4">
+      <h3 className="font-medium text-fg mb-2">No runs yet</h3>
+      <p className="text-sm text-muted mb-4">
         Three things must be true for runs to appear. The first row tells you
         what's missing.
       </p>
@@ -656,9 +656,9 @@ function EmptyRunsChecklist() {
 
 function EmptyState({ title, body }: { title: string; body: React.ReactNode }) {
   return (
-    <div className="text-center py-12 px-6 border-2 border-dashed border-gray-200 rounded dark:border-gray-800">
-      <h3 className="font-medium text-gray-700 dark:text-gray-300">{title}</h3>
-      <p className="text-sm text-gray-600 dark:text-gray-400 mt-2 max-w-md mx-auto">{body}</p>
+    <div className="text-center py-12 px-6 border-2 border-dashed border-line rounded-md">
+      <h3 className="font-medium text-fg">{title}</h3>
+      <p className="text-sm text-muted mt-2 max-w-md mx-auto">{body}</p>
     </div>
   )
 }

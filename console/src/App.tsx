@@ -43,7 +43,7 @@ function NotFound() {
   return (
     <section role="alert" className="max-w-xl space-y-2">
       <h1 className="text-xl font-semibold">Page not found</h1>
-      <p className="text-sm text-gray-600 dark:text-gray-400">There is no screen at <code>{pathname}</code>.</p>
+      <p className="text-sm text-muted">There is no screen at <code>{pathname}</code>.</p>
       <p><Link to="/overview" className="text-sm text-brand-600 hover:underline">Go to Overview</Link></p>
     </section>
   )

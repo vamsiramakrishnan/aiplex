@@ -1,7 +1,7 @@
 import * as usage from '../api/usage'
 import type { APSummaryGroup } from '../api/accessPointUsage'
 
-const muted = 'text-xs text-gray-600 dark:text-gray-400'
+const muted = 'text-xs text-muted'
 const UNKNOWN = usage.UNKNOWN
 
 function tokenCell(g: APSummaryGroup, name: usage.TokenCounter): string {
@@ -24,13 +24,13 @@ export function UsageHeadline({ groups, label }: { groups: APSummaryGroup[]; lab
   )
   return (
     <div aria-label={label} className="grid gap-4 md:grid-cols-3">
-      <div role="group" aria-label="Requests" className="rounded border border-gray-200 dark:border-gray-800 p-3">
+      <div role="group" aria-label="Requests" className="rounded-md border border-line p-3">
         <p className={muted}>Requests</p><p className="text-2xl font-semibold">{usage.formatCount(requests.toString())}</p>
       </div>
-      <div role="group" aria-label="Tokens" className="rounded border border-gray-200 dark:border-gray-800 p-3">
+      <div role="group" aria-label="Tokens" className="rounded-md border border-line p-3">
         <p className={muted}>Tokens</p>{tokenLine('Input', input)}{tokenLine('Output', output)}
       </div>
-      <div role="group" aria-label="Cost" className="rounded border border-gray-200 dark:border-gray-800 p-3">
+      <div role="group" aria-label="Cost" className="rounded-md border border-line p-3">
         <p className={muted}>Cost (per currency and basis)</p>
         {costs.length === 0 ? <p>{UNKNOWN}</p> : (
           <ul>{costs.map(c => <li key={`${c.currency}-${c.basis}`}><strong>{usage.formatTotal(c)}</strong> <span className={muted}>{c.basis}</span></li>)}</ul>
@@ -53,7 +53,7 @@ export default function UsageSummaryTable({ groups, keyField, heading }: {
       <table className="w-full text-left text-sm">
         <caption className="sr-only">{`Usage by ${heading}`}</caption>
         <thead>
-          <tr className="border-b border-gray-200 dark:border-gray-800 text-xs text-gray-600 dark:text-gray-400">
+          <tr className="border-b border-line text-xs text-muted">
             <th scope="col" className="py-1 pr-4">{heading}</th>
             <th scope="col" className="pr-4">Requests</th>
             <th scope="col" className="pr-4">Input tokens</th>
@@ -67,11 +67,11 @@ export default function UsageSummaryTable({ groups, keyField, heading }: {
             const width = max > 0 ? Math.max(2, Math.round((Number(g.requests) / max) * 100)) : 0
             const unknownUsage = usage.toBig(g.unknown_usage_records), unknownCost = usage.toBig(g.unknown_cost_records)
             return (
-              <tr key={`${g.key[keyField] ?? ''}-${i}`} className="border-t border-gray-200 dark:border-gray-800 align-top">
+              <tr key={`${g.key[keyField] ?? ''}-${i}`} className="border-t border-line align-top">
                 <th scope="row" className="py-1 pr-4 font-normal">{g.key[keyField] || '(none)'}</th>
                 <td className="pr-4">
                   <div>{usage.formatCount(g.requests)}</div>
-                  <div aria-hidden="true" className="mt-1 h-1.5 w-28 rounded bg-gray-100 dark:bg-gray-800"><div className="h-1.5 rounded bg-brand-500" style={{ width: `${width}%` }} /></div>
+                  <div aria-hidden="true" className="mt-1 h-1.5 w-28 rounded-md bg-surface"><div className="h-1.5 rounded-md bg-brand-500" style={{ width: `${width}%` }} /></div>
                 </td>
                 <td className="pr-4">{tokenCell(g, 'input_tokens')}</td>
                 <td className="pr-4">{tokenCell(g, 'output_tokens')}</td>

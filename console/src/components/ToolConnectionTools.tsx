@@ -2,7 +2,7 @@ import { useMutation } from '@tanstack/react-query'
 import { ToolListFailure, errorWithCode, errorStatus, listConnectionTools } from '../api/toolConnections'
 import { UNKNOWN } from '../api/usage'
 
-const btn = 'px-3 py-1.5 text-sm rounded border border-gray-300 dark:border-gray-700 hover:bg-gray-100 dark:hover:bg-gray-800 disabled:opacity-50'
+const btn = 'px-3 py-1.5 text-sm rounded-md border border-line hover:bg-surface disabled:opacity-50'
 
 function explain(e: unknown): string {
   if (e instanceof ToolListFailure) return `The tool server refused tools/list through the gateway: ${errorWithCode(e)}`
@@ -20,9 +20,9 @@ export default function ToolConnectionTools({ id, onClose }: { id: string; onClo
   const list = useMutation({ mutationFn: () => listConnectionTools(id) })
   const tools = list.data?.tools
   return (
-    <section aria-label={`Tools of ${id}`} className="bg-white rounded-lg shadow p-4 mt-4 dark:bg-gray-900">
+    <section aria-label={`Tools of ${id}`} className="bg-canvas rounded-md p-4 mt-4 border">
       <h3 className="font-semibold mb-1">Tools through the gateway: {id}</h3>
-      <p className="text-xs text-gray-600 dark:text-gray-400 mb-3">
+      <p className="text-xs text-muted mb-3">
         Sends a real tools/list to the server with the connection&rsquo;s credential and tools policy applied, and shows the tools callers can see. It does not call any tool.
       </p>
       <div className="flex gap-2 mb-3">

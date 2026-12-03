@@ -86,13 +86,13 @@ export default function CommandPalette() {
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center pt-[20vh]">
       {/* Backdrop */}
-      <div className="absolute inset-0 bg-black/50" onClick={() => setOpen(false)} />
+      <div className="absolute inset-0 scrim" onClick={() => setOpen(false)} />
 
       {/* Palette */}
-      <div className="relative w-full max-w-lg bg-white dark:bg-gray-900 rounded-xl shadow-2xl overflow-hidden">
+      <div className="relative w-full max-w-lg bg-canvas rounded-md shadow-2xl overflow-hidden">
         {/* Search input */}
-        <div className="flex items-center border-b border-gray-200 dark:border-gray-700 px-4">
-          <svg className="w-5 h-5 text-gray-600 dark:text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <div className="flex items-center border-b border-line px-4">
+          <svg className="w-5 h-5 text-muted" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
           </svg>
           <input
@@ -101,9 +101,9 @@ export default function CommandPalette() {
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={handleKeyDown}
             aria-label="Command" placeholder="Type a command..."
-            className="flex-1 px-3 py-3 text-sm bg-transparent text-gray-900 dark:text-white placeholder-gray-400 focus:outline-none"
+            className="flex-1 px-3 py-3 text-sm bg-transparent text-fg placeholder:text-muted focus:outline-none"
           />
-          <kbd className="hidden sm:inline-block px-1.5 py-0.5 text-xs bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-400 rounded">
+          <kbd className="hidden sm:inline-block px-1.5 py-0.5 text-xs bg-surface text-muted rounded-md">
             Esc
           </kbd>
         </div>
@@ -111,13 +111,13 @@ export default function CommandPalette() {
         {/* Results */}
         <div className="max-h-72 overflow-y-auto py-2">
           {filtered.length === 0 ? (
-            <p className="px-4 py-6 text-sm text-gray-600 dark:text-gray-400 text-center">No matching commands.</p>
+            <p className="px-4 py-6 text-sm text-muted text-center">No matching commands.</p>
           ) : (
             sections.map((section) => {
               const items = filtered.filter((c) => c.section === section)
               return (
                 <div key={section}>
-                  <p className="px-4 pt-2 pb-1 text-xs font-semibold text-gray-600 dark:text-gray-500 uppercase tracking-wider">
+                  <p className="px-4 pt-2 pb-1 text-xs font-semibold text-muted">
                     {section}
                   </p>
                   {items.map((cmd) => {
@@ -134,7 +134,7 @@ export default function CommandPalette() {
                         className={`flex w-full items-baseline justify-between gap-3 px-4 py-2 text-left text-sm transition-colors ${
                           idx === selected
                             ? 'bg-brand-600 text-brand-contrast'
-                            : 'text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800'
+                            : 'text-fg hover:bg-surface'
                         }`}
                       >
                         <span>{cmd.label}</span>

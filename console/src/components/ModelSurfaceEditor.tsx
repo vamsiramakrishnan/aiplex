@@ -2,9 +2,9 @@ import { useEffect, useId, useState, type FormEvent, type ReactNode } from 'reac
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import * as api from '../api/modelSurfaces'
 
-const input = 'w-full rounded border border-gray-300 bg-transparent px-3 py-2 text-sm dark:border-gray-700'
-const muted = 'text-xs text-gray-600 dark:text-gray-400'
-const button = 'rounded bg-gray-900 px-4 py-2 text-sm text-white disabled:opacity-40 dark:bg-gray-200 dark:text-gray-900'
+const input = 'w-full rounded-md border border-line bg-transparent px-3 py-2 text-sm'
+const muted = 'text-xs text-muted'
+const button = 'rounded-md bg-brand-600 px-4 py-2 text-sm text-brand-contrast disabled:opacity-40'
 
 function Labeled({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
   // The hint sits beside the label, not inside it, so the control's accessible name is just the label.
@@ -87,11 +87,11 @@ export default function ModelSurfaceEditor({ record, onClose }: { record?: api.S
     } finally { setBusy(false) }
   }
 
-  return <form aria-label={editing ? `Edit model surface ${draft.id}` : 'Add model surface'} onSubmit={e => void save(e)} className="space-y-5 rounded border border-gray-200 p-4 dark:border-gray-800">
+  return <form aria-label={editing ? `Edit model surface ${draft.id}` : 'Add model surface'} onSubmit={e => void save(e)} className="space-y-5 rounded-md border border-line p-4">
     <h3 className="text-lg font-medium">{editing ? `Edit model surface (revision ${current!.revision})` : 'Add model surface'}</h3>
     {problems.length > 0 && <ul role="alert" className="list-disc pl-5 text-sm text-status-denied-fg">{problems.map(p => <li key={p}>{p}</li>)}</ul>}
-    {message && <p role="alert" className="rounded border border-status-denied-fg p-3 text-sm text-status-denied-fg">{message}</p>}
-    {conflict && <div role="alert" className="rounded border border-status-warning-fg p-3 text-sm text-status-warning-fg"><p>This surface was changed by someone else (or already exists), so nothing was saved.</p><button type="button" className="mt-2 underline" disabled={busy} onClick={() => void loadLatest()}>Load latest revision</button></div>}
+    {message && <p role="alert" className="rounded-md border border-status-denied-fg p-3 text-sm text-status-denied-fg">{message}</p>}
+    {conflict && <div role="alert" className="rounded-md border border-status-warning-fg p-3 text-sm text-status-warning-fg"><p>This surface was changed by someone else (or already exists), so nothing was saved.</p><button type="button" className="mt-2 underline" disabled={busy} onClick={() => void loadLatest()}>Load latest revision</button></div>}
 
     <div className="grid gap-3 sm:grid-cols-2">
       <Labeled label="Surface ID"><input className={input} {...bind('id')} readOnly={editing} /></Labeled>
@@ -100,7 +100,7 @@ export default function ModelSurfaceEditor({ record, onClose }: { record?: api.S
       </Labeled>
     </div>
 
-    {descriptor.isPending && <p role="status" className="text-sm text-gray-600 dark:text-gray-400">Loading the {draft.provider} catalog…</p>}
+    {descriptor.isPending && <p role="status" className="text-sm text-muted">Loading the {draft.provider} catalog…</p>}
     {descriptor.isError && <p role="alert" className="text-sm text-status-denied-fg">Could not load the provider catalog: {(descriptor.error as Error).message}</p>}
 
     {d && <>

@@ -7,10 +7,10 @@ import { ErrorPanel } from '../components/UsageError'
 import { useFocusTrap } from '../hooks/useFocusTrap'
 import ShortId from '../components/ShortId'
 
-const field = 'w-full rounded border border-gray-300 bg-transparent px-3 py-2 text-sm dark:border-gray-700'
-const button = 'rounded bg-gray-900 px-4 py-2 text-sm text-white disabled:opacity-40 dark:bg-gray-200 dark:text-gray-900'
-const card = 'rounded border border-gray-200 p-4 dark:border-gray-800'
-const muted = 'text-xs text-gray-600 dark:text-gray-400'
+const field = 'w-full rounded-md border border-line bg-transparent px-3 py-2 text-sm'
+const button = 'rounded-md bg-brand-600 px-4 py-2 text-sm text-brand-contrast disabled:opacity-40'
+const card = 'rounded-md border border-line p-4'
+const muted = 'text-xs text-muted'
 
 export const GROUP_LABELS: Record<string, string> = {
   plane: 'Plane', provider: 'Provider', model_id: 'Model', tool_name: 'Tool', actor_id: 'Agent', principal_id: 'Principal', client_id: 'Client', access_point_id: 'Access point', caller_kind: 'Caller kind', status: 'Status', source: 'Source', error_class: 'Error class', usage_bound: 'Usage bound', batch: 'Batch', hook_decision: 'Hooks', harness: 'Harness',
@@ -50,7 +50,7 @@ export function buildFilter(draft: FilterDraft, now: Date = new Date()): api.Usa
 }
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
-  return <label className="block text-sm"><span className="mb-1 block text-xs text-gray-600 dark:text-gray-400">{label}</span>{children}</label>
+  return <label className="block text-sm"><span className="mb-1 block text-xs text-muted">{label}</span>{children}</label>
 }
 
 /** Filters kept behind "More filters"; the six most used stay visible. */
@@ -172,7 +172,7 @@ function Headline({ summary }: { summary: api.UsageSummary }) {
       {unitNames.length === 0 ? <p className="mt-1 text-sm">No unit usage reported</p> : <ul className="mt-1 space-y-1">{unitNames.map((n) => <li key={n}>{api.UNIT_LABEL[n]} <strong>{api.formatUnit(n, units[n]!.total.toString())}</strong> <span className={muted}>({api.countNoun(units[n]!.records.toString(), 'record')})</span></li>)}</ul>}
       <p className={`${muted} mt-1`}>Durations and image counts are separate from token totals and are never added to them.{batchRecords > 0n && ` ${api.countNoun(batchRecords.toString(), 'batch record')}.`}</p></div>}
     <div className={card} role="group" aria-label="Cost"><p className={muted}>Cost (per currency and basis)</p>
-      {costs.length === 0 ? <p className="mt-1 text-lg">unknown</p> : <ul className="mt-1 space-y-1">{costs.map((c) => <li key={`${c.currency}-${c.basis}`} className="text-lg"><strong>{api.formatTotal(c)}</strong> <span className={`rounded px-1.5 py-0.5 text-xs ${c.basis === 'settled' ? 'bg-status-ok-bg text-status-ok-fg' : 'bg-status-warning-bg text-status-warning-fg'}`}>{c.basis}</span> <span className={muted}>{api.countNoun(c.records, 'record')}</span></li>)}</ul>}
+      {costs.length === 0 ? <p className="mt-1 text-lg">unknown</p> : <ul className="mt-1 space-y-1">{costs.map((c) => <li key={`${c.currency}-${c.basis}`} className="text-lg"><strong>{api.formatTotal(c)}</strong> <span className={`rounded-md px-1.5 py-0.5 text-xs ${c.basis === 'settled' ? 'bg-status-ok-bg text-status-ok-fg' : 'bg-status-warning-bg text-status-warning-fg'}`}>{c.basis}</span> <span className={muted}>{api.countNoun(c.records, 'record')}</span></li>)}</ul>}
       {unknownCost > 0n && <p className={`${muted} mt-1`}>{api.countNoun(unknownCost.toString(), 'record')} {api.countVerb(unknownCost.toString())} unknown cost (no price configured and not settled by quota); they are not counted above.</p>}
     </div>
   </section>
@@ -200,7 +200,7 @@ function Breakdown({ summary }: { summary: api.UsageSummary }) {
     {currencies.length > 1 && <Field label="Sort cost by currency"><select className={`${field} max-w-xs`} value={sortCurrency} onChange={(e) => setCurrency(e.target.value)}>{currencies.map((c) => <option key={c}>{c}</option>)}</select></Field>}
     <div className="overflow-x-auto"><table className="w-full text-left text-sm">
       <caption className="sr-only">Usage breakdown</caption>
-      <thead><tr className="border-b border-gray-200 dark:border-gray-800">
+      <thead><tr className="border-b border-line">
         <th scope="col" className="py-2 pr-4">{summary.group_by.length ? summary.group_by.map(groupName).join(' · ') : 'Group'}</th>
         {bucketed && <th scope="col" className="py-2 pr-4">Bucket</th>}
         {header('requests', 'Requests')}{header('input', 'Input tokens')}{header('output', 'Output tokens')}<th scope="col" className="py-2 pr-4">Cache write tokens</th><th scope="col" className="py-2 pr-4">Modality tokens (part of input / output)</th><th scope="col" className="py-2 pr-4">Units (not tokens)</th><th scope="col" className="py-2 pr-4">Batch</th>{header('cost', 'Cost')}
@@ -208,10 +208,10 @@ function Breakdown({ summary }: { summary: api.UsageSummary }) {
       </tr></thead>
       <tbody>{rows.map(({ g }, i) => {
         const width = maxRequests > 0 ? Math.max(2, Math.round((Number(g.requests) / maxRequests) * 100)) : 0
-        return <tr key={`${groupLabel(g, summary.group_by)}-${g.bucket_start ?? ''}-${i}`} className="border-t border-gray-200 align-top dark:border-gray-800">
+        return <tr key={`${groupLabel(g, summary.group_by)}-${g.bucket_start ?? ''}-${i}`} className="border-t border-line align-top">
           <th scope="row" className="py-2 pr-4 font-normal">{groupLabel(g, summary.group_by)}</th>
           {bucketed && <td className="pr-4 font-mono text-xs">{g.bucket_start ?? '—'}</td>}
-          <td className="pr-4"><div>{api.formatCount(g.requests)}</div><div aria-hidden="true" className="mt-1 h-1.5 w-32 rounded bg-gray-100 dark:bg-gray-800"><div className="h-1.5 rounded bg-brand-500" style={{ width: `${width}%` }} /></div></td>
+          <td className="pr-4"><div>{api.formatCount(g.requests)}</div><div aria-hidden="true" className="mt-1 h-1.5 w-32 rounded-md bg-surface"><div className="h-1.5 rounded-md bg-brand-500" style={{ width: `${width}%` }} /></div></td>
           <td className="pr-4">{tokenCell(g, 'input_tokens')}</td>
           <td className="pr-4">{tokenCell(g, 'output_tokens')}</td>
           <td className="pr-4">{tokenCell(g, 'cache_write_tokens')}</td>
@@ -241,7 +241,7 @@ function SummarySection({ filter }: { filter: api.UsageFilter }) {
   return <section className="space-y-4" aria-label="Usage summary">
     <h2 className="text-lg font-medium">Summary</h2>
     <div className="flex flex-wrap items-end gap-6">
-      <fieldset><legend className="mb-1 text-xs text-gray-600 dark:text-gray-400">Group by</legend><div className="flex flex-wrap gap-x-4 gap-y-1">{api.GROUP_FIELDS.map((f) => <label key={f} className="flex items-center gap-1 text-sm"><input type="checkbox" checked={groupBy.includes(f)} onChange={() => toggle(f)} />{GROUP_LABELS[f]}</label>)}</div></fieldset>
+      <fieldset><legend className="mb-1 text-xs text-muted">Group by</legend><div className="flex flex-wrap gap-x-4 gap-y-1">{api.GROUP_FIELDS.map((f) => <label key={f} className="flex items-center gap-1 text-sm"><input type="checkbox" checked={groupBy.includes(f)} onChange={() => toggle(f)} />{GROUP_LABELS[f]}</label>)}</div></fieldset>
       <Field label="Group by tag"><input className={field} value={tagKey} onChange={(e) => setTagKey(e.target.value)} placeholder="experiment" aria-invalid={tagKey !== '' && !tagField} /></Field>
       <label className="flex items-center gap-1 text-sm"><input type="checkbox" checked={withFeedback} onChange={(e) => setWithFeedback(e.target.checked)} />Show feedback</label>
       <Field label="Time bucket"><select className={field} value={bucket} onChange={(e) => setBucket(e.target.value as api.Bucket)}><option value="">No buckets</option><option value="hour">Hourly</option><option value="day">Daily</option></select></Field>
@@ -249,9 +249,9 @@ function SummarySection({ filter }: { filter: api.UsageFilter }) {
     {query.isPending ? <p role="status">Loading usage summary…</p>
       : query.isError ? <ErrorPanel error={query.error} what="usage summaries" onRetry={() => void query.refetch()} />
       : <>
-        {query.data.truncated && <p role="alert" className="rounded border border-status-warning-fg p-3 text-sm text-status-warning-fg">Truncated: totals cover only the newest {api.countNoun(query.data.records_scanned, 'record')} scanned. Narrow the time range or add filters for complete totals.</p>}
+        {query.data.truncated && <p role="alert" className="rounded-md border border-status-warning-fg p-3 text-sm text-status-warning-fg">Truncated: totals cover only the newest {api.countNoun(query.data.records_scanned, 'record')} scanned. Narrow the time range or add filters for complete totals.</p>}
         {query.data.groups.length === 0 ? <p>No usage recorded for this selection.</p> : <>{!query.data.source_split && <Headline summary={query.data} />}<Breakdown summary={query.data} /></>}
-        {(query.data.notes ?? []).map((note) => <p key={note} role="note" className="rounded border border-gray-300 p-2 text-sm dark:border-gray-700">{note}</p>)}
+        {(query.data.notes ?? []).map((note) => <p key={note} role="note" className="rounded-md border border-line p-2 text-sm">{note}</p>)}
         {query.data.excluded_correlated_reported !== undefined && api.toBig(query.data.excluded_correlated_reported) > 0n && <p className={muted}>{api.countNoun(query.data.excluded_correlated_reported, 'reported record')} {api.countVerb(query.data.excluded_correlated_reported)} been left out because {String(query.data.excluded_correlated_reported) === '1' ? 'it describes' : 'they describe'} a request that has a managed record.</p>}
       </>}
   </section>
@@ -259,7 +259,7 @@ function SummarySection({ filter }: { filter: api.UsageFilter }) {
 
 // ---- records -------------------------------------------------------------
 
-const statusClass: Record<string, string> = { ok: 'text-status-ok-fg', error: 'text-status-denied-fg', denied: 'text-status-warning-fg', unknown: 'text-gray-600 dark:text-gray-400' }
+const statusClass: Record<string, string> = { ok: 'text-status-ok-fg', error: 'text-status-denied-fg', denied: 'text-status-warning-fg', unknown: 'text-muted' }
 const none = '—'
 /** What the request was for: the model, the tool called, or for discovery the connection and what was done ("local-tools (list)"). Same rule as `aiplex usage records`. */
 export function recordTarget(r: Pick<api.UsageRecord, 'model_id' | 'tool_name' | 'resource_id' | 'operation'>): string {
@@ -287,7 +287,7 @@ const modalityText = (r: api.UsageRecord): string => {
 /** Status plus, for capacity rejections, the distinct reason. */
 function StatusCell({ r }: { r: api.UsageRecord }) {
   const reason = r.error_class ? api.CAPACITY_REASONS[r.error_class] : undefined
-  return <>{r.status}{reason && <span className={`${muted} ml-1 rounded border px-1`} title={reason.text}>{reason.label}</span>}</>
+  return <>{r.status}{reason && <span className={`${muted} ml-1 rounded-md border px-1`} title={reason.text}>{reason.label}</span>}</>
 }
 const when = (iso: string) => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? iso : d.toLocaleString() }
 
@@ -319,10 +319,10 @@ function IdRow({ label, value, link }: { label: string; value?: string; link?: R
     try { void navigator.clipboard.writeText(value).then(() => done(true), () => done(false)) } catch { done(false) }
   }
   return <>
-    <dt className="text-gray-600 dark:text-gray-400">{label}</dt>
+    <dt className="text-muted">{label}</dt>
     <dd className="break-all font-mono text-xs leading-5">{value || none}</dd>
     {value && <dd className="col-start-2 flex flex-wrap items-center gap-2 text-xs">
-      <button type="button" className="rounded border border-gray-300 px-1 dark:border-gray-700" aria-label={`Copy ${label}`} onClick={copy}>Copy</button>
+      <button type="button" className="rounded-md border border-line px-1" aria-label={`Copy ${label}`} onClick={copy}>Copy</button>
       {state && <span role="status" className={muted}>{state === 'copied' ? 'Copied' : 'Could not copy'}</span>}
       {link}
     </dd>}
@@ -332,8 +332,8 @@ function IdRow({ label, value, link }: { label: string; value?: string; link?: R
 /** Where a record came from: managed through AIPlex, or reported by a client's own telemetry. */
 export function SourceBadge({ r }: { r: Pick<api.UsageRecord, 'source' | 'harness'> }) {
   return r.source === 'reported'
-    ? <span className={`${muted} rounded border px-1`} title="Reported by the client's own telemetry, not measured by AIPlex. It can describe a request that also has a managed record.">reported{r.harness ? ` · ${r.harness}` : ''}</span>
-    : <span className={`${muted} rounded border px-1`} title="A request AIPlex admitted and measured through an access point">managed</span>
+    ? <span className={`${muted} rounded-md border px-1`} title="Reported by the client's own telemetry, not measured by AIPlex. It can describe a request that also has a managed record.">reported{r.harness ? ` · ${r.harness}` : ''}</span>
+    : <span className={`${muted} rounded-md border px-1`} title="A request AIPlex admitted and measured through an access point">managed</span>
 }
 
 const SCORES: [string, number][] = [['Helpful', 1], ['Not helpful', -1]]
@@ -341,25 +341,25 @@ const SCORES: [string, number][] = [['Helpful', 1], ['Not helpful', -1]]
 export function RecordDrawer({ record, onClose, traceUrlTemplate, feedback, onRate }: { record: api.UsageRecord; onClose: () => void; traceUrlTemplate?: string; feedback?: api.UsageFeedback | null; onRate?: (score: number) => void }) {
   const ref = useFocusTrap<HTMLElement>(true, onClose)
   const traceLink = api.traceURL(traceUrlTemplate, record.trace_id)
-  return <aside ref={ref} role="dialog" aria-modal="true" aria-label="Usage record detail" tabIndex={-1} className="fixed inset-y-0 right-0 z-20 w-full max-w-md overflow-y-auto border-l border-gray-200 bg-white p-6 shadow-xl dark:border-gray-800 dark:bg-gray-950">
+  return <aside ref={ref} role="dialog" aria-modal="true" aria-label="Usage record detail" tabIndex={-1} className="fixed inset-y-0 right-0 z-20 w-full max-w-md overflow-y-auto border-l border-line bg-canvas p-6">
     <div className="mb-4 flex items-start justify-between gap-3"><h3 className="text-lg font-medium">Usage record</h3><button type="button" className="underline" onClick={onClose}>Close</button></div>
-    {record.usage_bound && <p role="note" className="mb-3 rounded border border-status-warning-fg p-2 text-sm text-status-warning-fg"><strong>Not a final count.</strong> {api.USAGE_BOUND_TEXT[record.usage_bound]} Any cost computed from these counters is not final either.</p>}
-    {api.isSessionRecord(record) && <p role="note" className="mb-3 rounded border border-gray-300 p-2 text-sm dark:border-gray-700"><strong>WebSocket session.</strong> One request was admitted and settled for the whole session; token usage reported during the session is advisory.</p>}
-    {record.error_class && api.CAPACITY_REASONS[record.error_class] && <p role="note" className="mb-3 rounded border border-gray-300 p-2 text-sm dark:border-gray-700"><strong>{api.CAPACITY_REASONS[record.error_class].label}.</strong> {api.CAPACITY_REASONS[record.error_class].text}</p>}
-    {record.batch && <p role="note" className="mb-3 rounded border border-gray-300 p-2 text-sm dark:border-gray-700"><strong>Provider batch.</strong> This exchange created a batch job or fetched the results that settled it. Batch usage arrives only when the results are fetched through AIPlex.</p>}
-    {record.usage === null && <p className="mb-3 rounded border border-gray-300 p-2 text-sm dark:border-gray-700">No usage was reported for this request. Token counts are unknown, not zero.</p>}
+    {record.usage_bound && <p role="note" className="mb-3 rounded-md border border-status-warning-fg p-2 text-sm text-status-warning-fg"><strong>Not a final count.</strong> {api.USAGE_BOUND_TEXT[record.usage_bound]} Any cost computed from these counters is not final either.</p>}
+    {api.isSessionRecord(record) && <p role="note" className="mb-3 rounded-md border border-line p-2 text-sm"><strong>WebSocket session.</strong> One request was admitted and settled for the whole session; token usage reported during the session is advisory.</p>}
+    {record.error_class && api.CAPACITY_REASONS[record.error_class] && <p role="note" className="mb-3 rounded-md border border-line p-2 text-sm"><strong>{api.CAPACITY_REASONS[record.error_class].label}.</strong> {api.CAPACITY_REASONS[record.error_class].text}</p>}
+    {record.batch && <p role="note" className="mb-3 rounded-md border border-line p-2 text-sm"><strong>Provider batch.</strong> This exchange created a batch job or fetched the results that settled it. Batch usage arrives only when the results are fetched through AIPlex.</p>}
+    {record.usage === null && <p className="mb-3 rounded-md border border-line p-2 text-sm">No usage was reported for this request. Token counts are unknown, not zero.</p>}
     <p className="mb-3 text-sm"><SourceBadge r={record} />{record.source === 'reported' && <span className={`${muted} ml-2`}>Reported by the client; AIPlex did not measure this request{record.access_point_id ? '' : ' and it did not go through an access point'}.</span>}</p>
     <dl className="mb-3 grid grid-cols-[10rem_1fr] gap-x-3 gap-y-1 text-sm" aria-label="Correlation identifiers">
       <IdRow label="Trace ID" value={record.trace_id} link={traceLink && <a className="underline" href={traceLink} target="_blank" rel="noopener noreferrer">Open in trace viewer</a>} />
       <IdRow label="Span ID" value={record.span_id} />
     </dl>
-    <dl className="grid grid-cols-[10rem_1fr] gap-x-3 gap-y-1 text-sm">{DETAIL_FIELDS.map(([label, read]) => <div key={label} className="contents"><dt className="text-gray-600 dark:text-gray-400">{label}</dt><dd className="break-all font-mono text-xs leading-5">{read(record)}</dd></div>)}</dl>
+    <dl className="grid grid-cols-[10rem_1fr] gap-x-3 gap-y-1 text-sm">{DETAIL_FIELDS.map(([label, read]) => <div key={label} className="contents"><dt className="text-muted">{label}</dt><dd className="break-all font-mono text-xs leading-5">{read(record)}</dd></div>)}</dl>
     <section aria-label="Feedback" className="mt-4"><h4 className="text-sm font-medium">Feedback</h4>
-      <p className="text-xs text-gray-600 dark:text-gray-400">{feedback ? `Latest: ${feedback.score > 0 ? '+' : ''}${feedback.score}${feedback.label ? ` (${feedback.label})` : ''}, ${when(feedback.created_at)}. Earlier entries stay in the history.` : 'No feedback yet. No feedback is not a neutral score.'}</p>
-      {onRate && <div className="mt-1 flex gap-2">{SCORES.map(([label, score]) => <button key={label} type="button" className="rounded border border-gray-300 px-2 py-1 text-sm dark:border-gray-700" onClick={() => onRate(score)}>{label}</button>)}</div>}
+      <p className="text-xs text-muted">{feedback ? `Latest: ${feedback.score > 0 ? '+' : ''}${feedback.score}${feedback.label ? ` (${feedback.label})` : ''}, ${when(feedback.created_at)}. Earlier entries stay in the history.` : 'No feedback yet. No feedback is not a neutral score.'}</p>
+      {onRate && <div className="mt-1 flex gap-2">{SCORES.map(([label, score]) => <button key={label} type="button" className="rounded-md border border-line px-2 py-1 text-sm" onClick={() => onRate(score)}>{label}</button>)}</div>}
     </section>
-    {record.provider_limits && <section aria-label="Provider limits" className="mt-4"><h4 className="text-sm font-medium">Provider limits</h4><p className="text-xs text-gray-600 dark:text-gray-400">Rate-limit signals the upstream provider returned for this request, as received.</p><pre className="mt-1 max-h-48 overflow-auto rounded bg-gray-100 p-2 text-xs dark:bg-gray-900">{JSON.stringify(record.provider_limits, null, 2)}</pre></section>}
-    <details className="mt-4"><summary className="cursor-pointer text-sm">Raw record</summary><pre className="mt-2 max-h-72 overflow-auto rounded bg-gray-100 p-3 text-xs dark:bg-gray-900">{JSON.stringify(record, null, 2)}</pre></details>
+    {record.provider_limits && <section aria-label="Provider limits" className="mt-4"><h4 className="text-sm font-medium">Provider limits</h4><p className="text-xs text-muted">Rate-limit signals the upstream provider returned for this request, as received.</p><pre className="mt-1 max-h-48 overflow-auto rounded-md bg-surface p-2 text-xs">{JSON.stringify(record.provider_limits, null, 2)}</pre></section>}
+    <details className="mt-4"><summary className="cursor-pointer text-sm">Raw record</summary><pre className="mt-2 max-h-72 overflow-auto rounded-md bg-surface p-3 text-xs">{JSON.stringify(record, null, 2)}</pre></details>
   </aside>
 }
 
@@ -383,10 +383,10 @@ function RecordsSection({ filter }: { filter: api.UsageFilter }) {
       : !page || page.records.length === 0 ? <p>{cursors.length > 1 ? 'No older requests.' : 'No requests match these filters.'}</p>
       : <div className="overflow-x-auto"><table className="w-full text-left text-sm">
         <caption className="sr-only">Usage records, newest first</caption>
-        <thead><tr className="border-b border-gray-200 dark:border-gray-800">{['Time', 'Plane', 'Model / tool', 'Agent', 'Principal', 'Client', 'Status', 'Tokens in', 'Tokens out', 'Cache write', 'Modality tokens', 'Units', 'Cost', 'Latency', 'Source'].map((h) => <th key={h} scope="col" className="py-2 pr-4">{h}</th>)}</tr></thead>
-        <tbody>{page?.records.map((r) => <tr key={r.id} className="border-t border-gray-200 dark:border-gray-800">
+        <thead><tr className="border-b border-line">{['Time', 'Plane', 'Model / tool', 'Agent', 'Principal', 'Client', 'Status', 'Tokens in', 'Tokens out', 'Cache write', 'Modality tokens', 'Units', 'Cost', 'Latency', 'Source'].map((h) => <th key={h} scope="col" className="py-2 pr-4">{h}</th>)}</tr></thead>
+        <tbody>{page?.records.map((r) => <tr key={r.id} className="border-t border-line">
           <td className="py-2 pr-4 whitespace-nowrap"><button type="button" className="underline" aria-label={`Open details for record ${r.id}`} onClick={() => setSelected(r)}>{when(r.started_at)}</button></td>
-          <td className="pr-4">{r.plane}</td><td className="pr-4">{target(r)}{api.isSessionRecord(r) && <span className={`${muted} ml-1 rounded border px-1`} title="WebSocket session: metered as one request; usage is advisory">session</span>}{r.batch && <span className={`${muted} ml-1 rounded border px-1`} title="Part of a provider batch job">batch</span>}</td><td className="pr-4"><ShortId value={r.actor_id} /></td><td className="pr-4"><ShortId value={r.principal_id} /></td><td className="pr-4"><ShortId value={r.client_id} /></td>
+          <td className="pr-4">{r.plane}</td><td className="pr-4">{target(r)}{api.isSessionRecord(r) && <span className={`${muted} ml-1 rounded-md border px-1`} title="WebSocket session: metered as one request; usage is advisory">session</span>}{r.batch && <span className={`${muted} ml-1 rounded-md border px-1`} title="Part of a provider batch job">batch</span>}</td><td className="pr-4"><ShortId value={r.actor_id} /></td><td className="pr-4"><ShortId value={r.principal_id} /></td><td className="pr-4"><ShortId value={r.client_id} /></td>
           <td className={`pr-4 ${statusClass[r.status] ?? ''}`}><StatusCell r={r} /></td>
           <td className="pr-4">{counter(r, 'input_tokens')}</td><td className="pr-4">{counter(r, 'output_tokens')}</td><td className="pr-4">{counter(r, 'cache_write_tokens')}</td>
           <td className="pr-4 text-xs">{modalityText(r)}</td><td className="pr-4 text-xs">{unitsText(r)}</td>
@@ -408,7 +408,7 @@ export default function Usage() {
   return <div className="space-y-8">
     <header>
       <h1 className="text-2xl font-semibold">Usage</h1>
-      <p className="mt-2 text-sm text-gray-600 dark:text-gray-400">What each request to any model or tool, by any client or agent, cost in requests, tokens and dollars. Unknown usage and cost are shown as “unknown”, never as zero. {access.isAdmin ? 'You see every record in the tenant.' : 'You see only the requests where you are the principal or the agent.'}</p>
+      <p className="mt-2 text-sm text-muted">What each request to any model or tool, by any client or agent, cost in requests, tokens and dollars. Unknown usage and cost are shown as “unknown”, never as zero. {access.isAdmin ? 'You see every record in the tenant.' : 'You see only the requests where you are the principal or the agent.'}</p>
     </header>
     <FilterBar draft={draft} onChange={setDraft} onApply={() => setApplied(buildFilter(draft))} />
     <SummarySection filter={applied} />

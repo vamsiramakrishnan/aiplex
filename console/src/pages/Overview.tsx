@@ -116,23 +116,23 @@ function OperatorOverview() {
           <div className="flex flex-wrap items-center gap-2.5">
             <h1 className="text-2xl font-bold tracking-tight">Overview</h1>
             {access.tenantId && (
-              <span className="rounded-md border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 px-2 py-0.5 text-xs font-mono text-gray-600 dark:text-gray-300">
+              <span className="rounded-md border border-line bg-canvas px-2 py-0.5 text-xs font-mono text-muted">
                 {access.tenancyMode === 'multi' ? `Multi-tenant · ${access.tenantId}` : `Tenant · ${access.tenantId}`}
               </span>
             )}
           </div>
-          <p className="text-sm text-gray-600 dark:text-gray-400">
+          <p className="text-sm text-muted">
             Single pane of glass across caller identities, access points, quota coverage, and recorded usage.
           </p>
         </div>
         <div className="flex items-end gap-3">
           <div>
-            <label htmlFor={`${uid}-since`} className="block text-xs text-gray-600 dark:text-gray-400 mb-1">Time range</label>
+            <label htmlFor={`${uid}-since`} className="block text-xs text-muted mb-1">Time range</label>
             <select
               id={`${uid}-since`}
               value={since}
               onChange={(e) => setSince(e.target.value as SincePreset)}
-              className="rounded-lg border border-gray-300 bg-white dark:bg-gray-900 px-2.5 py-1.5 text-sm dark:border-gray-700"
+              className="rounded-md border border-line bg-canvas px-2.5 py-1.5 text-sm"
             >
               {SINCE_PRESETS.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
             </select>
@@ -142,33 +142,33 @@ function OperatorOverview() {
 
       {/* Executive KPI Strip */}
       <section aria-label="Control plane summary" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-        <div className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-4">
-          <p className="text-xs font-medium text-gray-500 dark:text-gray-400">Tracked callers</p>
+        <div className="rounded-md border border-line bg-canvas p-4">
+          <p className="text-xs font-medium text-muted">Tracked callers</p>
           <p className="mt-1 text-2xl font-semibold tabular-nums">{probesReady ? totalCallers.toLocaleString() : '—'}</p>
-          <p className="mt-1 text-xs text-gray-500 dark:text-gray-400 tabular-nums">
+          <p className="mt-1 text-xs text-muted tabular-nums">
             {counts.agent ?? '—'} agents · {counts.user ?? '—'} users · {counts.client ?? '—'} clients
           </p>
         </div>
-        <div className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-4">
-          <p className="text-xs font-medium text-gray-500 dark:text-gray-400">Access points</p>
+        <div className="rounded-md border border-line bg-canvas p-4">
+          <p className="text-xs font-medium text-muted">Access points</p>
           <p className="mt-1 text-2xl font-semibold tabular-nums">{apOverviewQuery.isLoading ? '—' : apRows.length}</p>
-          <p className="mt-1 text-xs text-gray-500 dark:text-gray-400 tabular-nums">
+          <p className="mt-1 text-xs text-muted tabular-nums">
             {coveredAPs.length} covered · {uncoveredAPs.length} uncovered
           </p>
         </div>
-        <div className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-4">
-          <p className="text-xs font-medium text-gray-500 dark:text-gray-400">Managed traffic ({since})</p>
+        <div className="rounded-md border border-line bg-canvas p-4">
+          <p className="text-xs font-medium text-muted">Managed traffic ({since})</p>
           <p className="mt-1 text-2xl font-semibold tabular-nums">{probesReady ? totalRequests.toLocaleString() : '—'}</p>
-          <p className="mt-1 text-xs text-gray-500 dark:text-gray-400 tabular-nums">
+          <p className="mt-1 text-xs text-muted tabular-nums">
             {totalDenied} denied · {totalErrors} errors
           </p>
         </div>
-        <div className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-4">
-          <p className="text-xs font-medium text-gray-500 dark:text-gray-400">Cost completeness</p>
+        <div className="rounded-md border border-line bg-canvas p-4">
+          <p className="text-xs font-medium text-muted">Cost completeness</p>
           <p className="mt-1 text-2xl font-semibold tabular-nums">
             {!probesReady ? '—' : unpricedRecords === 0 ? 'Complete' : `${unpricedRecords} unknown`}
           </p>
-          <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+          <p className="mt-1 text-xs text-muted">
             {access.platform?.storage_backend ? `Store: ${access.platform.storage_backend}` : 'Unknown cost never shown as $0'}
           </p>
         </div>
@@ -176,12 +176,12 @@ function OperatorOverview() {
 
       {/* Actionable Attention Queue */}
       {attentionItems.length > 0 && (
-        <section aria-label="Attention queue" className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 divide-y divide-gray-200 dark:divide-gray-800">
+        <section aria-label="Attention queue" className="rounded-md border border-line bg-canvas divide-y divide-line">
           {attentionItems.map((item, idx) => (
             <div key={idx} className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-xs">
               <div className="flex items-center gap-2">
                 <span className={`inline-block w-2 h-2 rounded-full shrink-0 ${item.tone === 'denied' ? 'bg-status-denied-fg' : 'bg-status-warning-fg'}`} aria-hidden="true" />
-                <span className="text-gray-700 dark:text-gray-300">{item.text}</span>
+                <span className="text-fg">{item.text}</span>
               </div>
               <Link to={item.to} className="font-medium text-brand-600 hover:underline shrink-0">{item.cta} →</Link>
             </div>
@@ -191,11 +191,11 @@ function OperatorOverview() {
 
       {/* Multi-Tenant Fleet Strip (visible to deployment-scoped admins in multi-tenant mode) */}
       {tenantsQuery.data && tenantsQuery.data.tenants.length > 1 && (
-        <section aria-label="Multi-tenant fleet" className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-4 space-y-3">
+        <section aria-label="Multi-tenant fleet" className="rounded-md border border-line bg-canvas p-4 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <div>
               <h2 className="text-sm font-semibold">Multi-tenant fleet ({tenantsQuery.data.tenants.length})</h2>
-              <p className="text-xs text-gray-500">Registered tenants and 24h traffic across this deployment.</p>
+              <p className="text-xs text-muted">Registered tenants and 24h traffic across this deployment.</p>
             </div>
             <Link to="/tenants" className="text-xs font-medium text-brand-600 hover:underline">Manage tenants →</Link>
           </div>
@@ -204,7 +204,7 @@ function OperatorOverview() {
               <Link
                 key={t.id}
                 to="/tenants"
-                className="rounded-lg border border-gray-200 dark:border-gray-800 bg-gray-50/70 dark:bg-gray-950/50 p-3 hover:border-brand-500 transition-colors"
+                className="rounded-md border border-line bg-gray-50/70 p-3 hover:border-brand-500 transition-colors"
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold truncate">{t.spec.display_name || t.id}</span>
@@ -212,8 +212,8 @@ function OperatorOverview() {
                     {t.spec.status || 'active'}
                   </span>
                 </div>
-                <p className="mt-1 font-mono text-[11px] text-gray-500 truncate">{t.id} · {t.spec.isolation_tier}</p>
-                <p className="mt-1.5 text-xs text-gray-600 dark:text-gray-400 tabular-nums">
+                <p className="mt-1 font-mono text-[11px] text-muted truncate">{t.id} · {t.spec.isolation_tier}</p>
+                <p className="mt-1.5 text-xs text-muted tabular-nums">
                   {t.counts.access_points} APs · {t.usage_24h ? `${t.usage_24h.requests.toLocaleString()} reqs/24h` : '—'}
                 </p>
               </Link>
@@ -224,17 +224,17 @@ function OperatorOverview() {
 
       {/* Quick Launchpad */}
       <section aria-label="Quick operations" className="flex flex-wrap items-center gap-2 text-xs">
-        <span className="text-gray-500 dark:text-gray-400 font-medium mr-1">Quick studios:</span>
-        <Link to="/integrations?tab=mdm" className="rounded-lg border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 px-3 py-1.5 font-medium hover:border-brand-500 transition-colors">MDM Fleet Export</Link>
-        <Link to="/integrations?tab=envoylite" className="rounded-lg border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 px-3 py-1.5 font-medium hover:border-brand-500 transition-colors">EnvoyLite Edge</Link>
-        <Link to="/integrations?tab=wif" className="rounded-lg border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 px-3 py-1.5 font-medium hover:border-brand-500 transition-colors">WIF &amp; IAP Setup</Link>
-        <Link to="/alerts" className="rounded-lg border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 px-3 py-1.5 font-medium hover:border-brand-500 transition-colors">Budget Webhooks</Link>
-        <Link to="/audit" className="rounded-lg border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 px-3 py-1.5 font-medium hover:border-brand-500 transition-colors">Audit &amp; SIEM</Link>
+        <span className="text-muted font-medium mr-1">Quick studios:</span>
+        <Link to="/integrations?tab=mdm" className="rounded-md border border-line bg-canvas px-3 py-1.5 font-medium hover:border-brand-500 transition-colors">MDM Fleet Export</Link>
+        <Link to="/integrations?tab=envoylite" className="rounded-md border border-line bg-canvas px-3 py-1.5 font-medium hover:border-brand-500 transition-colors">EnvoyLite Edge</Link>
+        <Link to="/integrations?tab=wif" className="rounded-md border border-line bg-canvas px-3 py-1.5 font-medium hover:border-brand-500 transition-colors">WIF &amp; IAP Setup</Link>
+        <Link to="/alerts" className="rounded-md border border-line bg-canvas px-3 py-1.5 font-medium hover:border-brand-500 transition-colors">Budget Webhooks</Link>
+        <Link to="/audit" className="rounded-md border border-line bg-canvas px-3 py-1.5 font-medium hover:border-brand-500 transition-colors">Audit &amp; SIEM</Link>
       </section>
 
       {/* Callers Matrix */}
-      <section aria-label="Callers" className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-5 space-y-4">
-        <div role="tablist" aria-label="Caller kind" className="flex gap-6 border-b border-gray-200 dark:border-gray-800">
+      <section aria-label="Callers" className="rounded-md border border-line bg-canvas p-5 space-y-4">
+        <div role="tablist" aria-label="Caller kind" className="flex gap-6 border-b border-line">
           {SUBJECT_KINDS.map((k) => (
             <button
               key={k}
@@ -244,7 +244,7 @@ function OperatorOverview() {
               aria-controls={`${uid}-panel`}
               type="button"
               onClick={() => { setChosen(k); setOpen(null) }}
-              className={`border-b-2 px-1 pb-2.5 text-sm transition-colors ${kind === k ? 'border-brand-600 font-medium text-gray-900 dark:text-white' : 'border-transparent text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-200'}`}
+              className={`border-b-2 px-1 pb-2.5 text-sm transition-colors ${kind === k ? 'border-brand-600 font-medium text-fg' : 'border-transparent text-muted hover:text-fg'}`}
             >
               {TAB_LABEL[k]}
             </button>

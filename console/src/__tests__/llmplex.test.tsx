@@ -133,7 +133,7 @@ describe('LLMPlex routing rules and prices: unknown is never zero', () => {
       { id: 'y', name: 'Free', provider: 'p', description: 'd', pricing: { input: 0, output: 0 } },
     ], total: 2, page: 0, page_size: 20 } as never)
     show()
-    expect((await screen.findByText('Missing price')).closest('div.bg-white')!.textContent).toContain('unknown/M input · $3/M output')
-    expect((await screen.findByText('Free')).closest('div.bg-white')!.textContent).toContain('$0/M input · $0/M output')
+    expect((await screen.findByText('Missing price')).closest('div.bg-canvas')!.textContent).toContain('unknown/M input · $3/M output')
+    expect((await screen.findByText('Free')).closest('div.bg-canvas')!.textContent).toContain('$0/M input · $0/M output')
   })
 })

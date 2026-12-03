@@ -27,13 +27,13 @@ export default function SubjectTable({ rows, caption, empty, columns, actions }:
   columns?: { header: string; cell: (row: SubjectRow) => ReactNode }[]
   actions?: (row: SubjectRow) => ReactNode
 }) {
-  if (rows.length === 0) return <p className="text-sm text-gray-600 dark:text-gray-400">{empty}</p>
+  if (rows.length === 0) return <p className="text-sm text-muted">{empty}</p>
   return (
     <div className="overflow-x-auto">
       <table className="w-full text-left text-sm">
         <caption className="sr-only">{caption}</caption>
         <thead>
-          <tr className="border-b border-gray-200 dark:border-gray-800 text-xs text-gray-600 dark:text-gray-400">
+          <tr className="border-b border-line text-xs text-muted">
             <th scope="col" className="py-1 pr-4">Type</th>
             <th scope="col" className="pr-4">Subject</th>
             <th scope="col" className="pr-4">Detail</th>
@@ -43,10 +43,10 @@ export default function SubjectTable({ rows, caption, empty, columns, actions }:
         </thead>
         <tbody>
           {rows.map(row => (
-            <tr key={`${row.kind}:${row.id}`} className="border-t border-gray-200 dark:border-gray-800 align-top">
+            <tr key={`${row.kind}:${row.id}`} className="border-t border-line align-top">
               <td className="py-1 pr-4">{KIND_LABEL[row.kind]}</td>
               <th scope="row" className="pr-4 font-normal font-mono text-xs break-all">{row.label && row.label !== row.id ? `${row.label} (${row.id})` : row.id}</th>
-              <td className="pr-4 text-xs text-gray-600 dark:text-gray-400">{row.detail ?? '—'}</td>
+              <td className="pr-4 text-xs text-muted">{row.detail ?? '—'}</td>
               {columns?.map(c => <td key={c.header} className="pr-4">{c.cell(row)}</td>)}
               {actions && <td className="whitespace-nowrap">{actions(row)}</td>}
             </tr>

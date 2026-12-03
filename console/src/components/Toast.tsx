@@ -75,7 +75,7 @@ function ToastMessage({ toast, onDismiss }: { toast: ToastItem; onDismiss: () =>
 
   return (
     <div
-      className={`pointer-events-auto flex items-center gap-3 px-4 py-3 rounded-lg shadow-lg text-white text-sm transition-all duration-300 ${bg} ${enterClass}`}
+      className={`pointer-events-auto flex items-center gap-3 px-4 py-3 rounded-md shadow-lg text-white text-sm transition-all duration-300 ${bg} ${enterClass}`}
     >
       <span className="flex-1">{toast.message}</span>
       <button

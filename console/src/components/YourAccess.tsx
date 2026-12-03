@@ -22,17 +22,17 @@ export function IdentityCard() {
   const { user, ambient } = useAuth()
   if (!user) return null
   return (
-    <section aria-label="Your identity" className="rounded-lg border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-4 space-y-2">
+    <section aria-label="Your identity" className="rounded-md border border-line bg-canvas p-4 space-y-2">
       <h2 className="text-lg font-medium">You</h2>
       <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-sm">
-        <dt className="text-gray-600 dark:text-gray-400">Name</dt><dd>{user.display_name || user.email}</dd>
-        <dt className="text-gray-600 dark:text-gray-400">Email</dt><dd className="break-all">{user.email}</dd>
-        <dt className="text-gray-600 dark:text-gray-400">Principal</dt>
+        <dt className="text-muted">Name</dt><dd>{user.display_name || user.email}</dd>
+        <dt className="text-muted">Email</dt><dd className="break-all">{user.email}</dd>
+        <dt className="text-muted">Principal</dt>
         <dd className="flex flex-wrap items-center gap-2"><code className="font-mono text-xs break-all">{user.sub}</code><CopyButton text={user.sub} label="your principal ID" /></dd>
-        <dt className="text-gray-600 dark:text-gray-400">Role</dt><dd>{user.roles.length ? user.roles.join(', ') : 'none (you can use the access points that admit you)'}</dd>
-        <dt className="text-gray-600 dark:text-gray-400">Grants</dt>
+        <dt className="text-muted">Role</dt><dd>{user.roles.length ? user.roles.join(', ') : 'none (you can use the access points that admit you)'}</dd>
+        <dt className="text-muted">Grants</dt>
         <dd>{user.scopes.length ? <span className="font-mono text-xs break-all">{user.scopes.join(' ')}</span> : 'none yet. Ask an administrator for model and tool grants.'}</dd>
-        {ambient && <><dt className="text-gray-600 dark:text-gray-400">Session</dt><dd>Signed in by this server.</dd></>}
+        {ambient && <><dt className="text-muted">Session</dt><dd>Signed in by this server.</dd></>}
       </dl>
     </section>
   )
@@ -53,16 +53,16 @@ export function YourAccessPoints({ hideHeading }: { hideHeading?: boolean } = {}
           <Link to="/access-points" className="text-sm text-brand-600 hover:underline">All access points</Link>
         </div>
       )}
-      {views.length === 0 && <p className="text-sm text-gray-600 dark:text-gray-400">No access point admits you yet. Ask an administrator to add you to one.</p>}
+      {views.length === 0 && <p className="text-sm text-muted">No access point admits you yet. Ask an administrator to add you to one.</p>}
       <ul className="grid gap-4 md:grid-cols-2">
         {views.map((v) => (
-          <li key={v.id} className="rounded-lg border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-4 space-y-2">
+          <li key={v.id} className="rounded-md border border-line bg-canvas p-4 space-y-2">
             <h3 className="font-medium">{v.display_name || v.id}</h3>
-            <p className="font-mono text-xs text-gray-600 dark:text-gray-400">{v.id}</p>
+            <p className="font-mono text-xs text-muted">{v.id}</p>
             <ul className="space-y-1">
               {v.endpoints.slice(0, 3).map((e) => (
                 <li key={e.url} className="flex flex-wrap items-center gap-2 text-sm">
-                  <span className="text-xs text-gray-600 dark:text-gray-400">{endpointLabel(e)}</span>
+                  <span className="text-xs text-muted">{endpointLabel(e)}</span>
                   <CopyButton text={e.url} label={`${endpointLabel(e)} URL of ${v.id}`} />
                 </li>
               ))}
@@ -89,8 +89,8 @@ export function YourUsage() {
       <div className="flex flex-wrap items-end justify-between gap-3">
         <h2 className="text-lg font-medium">Your usage</h2>
         <div>
-          <label htmlFor="own-usage-range" className="block text-xs text-gray-600 dark:text-gray-400 mb-1">Time range</label>
-          <select id="own-usage-range" value={preset} onChange={(e) => { const p = e.target.value as TimePreset; setPreset(p); setSince(presetSince(p)) }} className="rounded border border-gray-300 bg-transparent px-2 py-1 text-sm dark:border-gray-700">
+          <label htmlFor="own-usage-range" className="block text-xs text-muted mb-1">Time range</label>
+          <select id="own-usage-range" value={preset} onChange={(e) => { const p = e.target.value as TimePreset; setPreset(p); setSince(presetSince(p)) }} className="rounded-md border border-line bg-transparent px-2 py-1 text-sm">
             {TIME_PRESETS.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
           </select>
         </div>
@@ -98,7 +98,7 @@ export function YourUsage() {
       {q.isLoading && <p role="status">Loading your usage…</p>}
       {q.isError && <ErrorNotice error={q.error} what="usage" onRetry={() => void q.refetch()} />}
       {q.data && (q.data.groups.length === 0
-        ? <p className="text-sm text-gray-600 dark:text-gray-400">No requests in this window.</p>
+        ? <p className="text-sm text-muted">No requests in this window.</p>
         : <><UsageHeadline groups={q.data.groups} label="Your usage totals" /><UsageSummaryTable groups={q.data.groups} keyField="access_point_id" heading="Access point" /></>)}
       <p className="text-sm"><Link to="/usage" className="text-brand-600 hover:underline">See every request</Link></p>
     </section>

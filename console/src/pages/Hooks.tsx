@@ -7,10 +7,10 @@ import {
   type HookPhase, type HookPlane, type HookPolicyRecord, type HookResult, type HookTestResult,
 } from '../api/hooks'
 
-const btn = 'px-3 py-1.5 text-sm rounded border border-gray-300 dark:border-gray-700 hover:bg-gray-100 dark:hover:bg-gray-800 disabled:opacity-50'
-const primary = 'px-3 py-1.5 text-sm bg-brand-600 text-brand-contrast rounded disabled:opacity-50'
-const field = 'border rounded px-3 py-2 text-sm w-full'
-const mono = 'border rounded px-3 py-2 text-xs w-full font-mono'
+const btn = 'px-3 py-1.5 text-sm rounded-md border border-line hover:bg-surface disabled:opacity-50'
+const primary = 'px-3 py-1.5 text-sm bg-brand-600 text-brand-contrast rounded-md disabled:opacity-50'
+const field = 'border rounded-md px-3 py-2 text-sm w-full'
+const mono = 'border rounded-md px-3 py-2 text-xs w-full font-mono'
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 const CHANGED = 'This hook policy changed since this page read it. Nothing was saved or deleted. Reload to see the current version, then try again.'
@@ -47,15 +47,15 @@ export default function Hooks() {
   const [dryId, setDryId] = useState<string | null>(null)
   const policies = useQuery({ queryKey: ['hook-policies'], queryFn: listHookPolicies, enabled: access.isOperator })
   if (!access.isOperator) {
-    return <section className="space-y-2"><p role="status" className="text-sm text-gray-600 dark:text-gray-400">{OPERATOR_REASON} Hook policies are visible to operators only.</p></section>
+    return <section className="space-y-2"><p role="status" className="text-sm text-muted">{OPERATOR_REASON} Hook policies are visible to operators only.</p></section>
   }
   const refresh = () => cache.invalidateQueries({ queryKey: ['hook-policies'] })
   const rows = policies.data
   const loadFailed = policies.isError
   const dryTarget = dryId !== null && rows?.some((p) => p.id === dryId) ? dryId : null
   return <section className="space-y-4" aria-label="Hooks">
-    <p className="text-sm text-gray-600 dark:text-gray-400">A hook policy binds an ordered list of hooks (redact, size limit, HTTP sidecar) to a scope: the tenant, an access point, a model surface or a tool connection. Narrower scopes add hooks; they never remove a broader one.</p>
-    <ul className="text-xs text-gray-600 dark:text-gray-400 list-disc pl-5 space-y-0.5" aria-label="Limits">
+    <p className="text-sm text-muted">A hook policy binds an ordered list of hooks (redact, size limit, HTTP sidecar) to a scope: the tenant, an access point, a model surface or a tool connection. Narrower scopes add hooks; they never remove a broader one.</p>
+    <ul className="text-xs text-muted list-disc pl-5 space-y-0.5" aria-label="Limits">
       <li>Streaming: when a response hook applies and the request streams, the policy&apos;s <code>streaming</code> setting decides. <code>deny</code> (the default) refuses the request before it is sent, with a message asking for a non-streaming request. <code>buffer</code> reads the whole response (up to 8 MiB) before re-emitting it, so time to first token becomes the time to the whole response, and only OpenAI Chat, Anthropic Messages, OpenAI Responses and Gemini streams are accepted: any other streamed format is refused. <code>passthrough_uninspected</code> relays the stream unchanged and uninspected.</li>
       <li>Hook decisions are not part of QuotaPlex replay: a retried request with the same idempotency key runs the hooks again.</li>
       <li>Redaction is pattern matching, not a guarantee that personal data or secrets are removed.</li>
@@ -82,14 +82,14 @@ export default function Hooks() {
       <tbody>{rows.map((p) => <Row key={p.id} record={p} stale={loadFailed} editing={editor?.mode === 'edit' && editor.record.id === p.id}
         onEdit={() => setEditor({ mode: 'edit', record: p })} onTest={() => setDryId(p.id)} onChanged={() => void refresh()} onReload={() => void policies.refetch()} />)}</tbody>
     </table></div>}
-    {rows && rows.length > 0 && <div className="border rounded-lg p-4 space-y-3" role="group" aria-label="Dry run">
+    {rows && rows.length > 0 && <div className="border rounded-md p-4 space-y-3" role="group" aria-label="Dry run">
       <h2 className="font-semibold">Dry run</h2>
       <div><label htmlFor="hk-dry-policy" className="block text-sm font-medium mb-1">Policy</label>
         <select id="hk-dry-policy" className={field} value={dryTarget ?? ''} onChange={(e) => setDryId(e.target.value || null)}>
           <option value="">Choose a policy…</option>
           {rows.map((p) => <option key={p.id} value={p.id}>{p.id}</option>)}
         </select></div>
-      {dryTarget ? <DryRun key={dryTarget} id={dryTarget} /> : <p className="text-sm text-gray-600 dark:text-gray-400">Choose a policy to try it on a sample.</p>}
+      {dryTarget ? <DryRun key={dryTarget} id={dryTarget} /> : <p className="text-sm text-muted">Choose a policy to try it on a sample.</p>}
     </div>}
   </section>
 }
@@ -117,7 +117,7 @@ function Row({ record: p, stale, editing, onEdit, onTest, onChanged, onReload }:
         <button type="button" className={btn} disabled={!known || stale || confirming} title={why ?? staleWhy} aria-label={`Delete ${p.id}`} onClick={() => { remove.reset(); setConfirming(true) }}>Delete</button>
       </td>
     </tr>
-    {(confirming || remove.isError) && <tr><td colSpan={5} className="pb-3"><div className="border rounded p-3 space-y-2">
+    {(confirming || remove.isError) && <tr><td colSpan={5} className="pb-3"><div className="border rounded-md p-3 space-y-2">
       {confirming && !conflict && <p>Delete hook policy <strong>{p.id}</strong>? Traffic it covers is no longer inspected by its hooks.</p>}
       {conflict && <div role="alert" className="text-status-denied-fg"><p>{errorStatus(remove.error) === 404 ? 'This hook policy no longer exists. Nothing was deleted.' : CHANGED}</p>
         <button type="button" className={`${btn} mt-2`} onClick={() => { setConfirming(false); remove.reset(); onReload() }}>Reload latest version</button></div>}
@@ -168,7 +168,7 @@ function PolicyEditor({ editor, onClose, onSaved, onReload }: { editor: { mode: 
   }
   const exists = save.isError && record === null && isRevisionConflict(save.error)
   const refused = save.isError && !conflict && !exists && errorStatus(save.error) === 400
-  return <div className="border rounded-lg p-4 space-y-3" role="group" aria-label={record ? `Edit hook policy ${record.id}` : 'Add hook policy'}>
+  return <div className="border rounded-md p-4 space-y-3" role="group" aria-label={record ? `Edit hook policy ${record.id}` : 'Add hook policy'}>
     <h2 className="font-semibold">{record ? `Edit hook policy ${record.id}` : 'Add hook policy'}</h2>
     {record && record.spec === undefined && <p role="alert" className="text-status-denied-fg text-sm">The stored document is unknown. Write the complete policy below; nothing is kept implicitly.</p>}
     <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
@@ -179,7 +179,7 @@ function PolicyEditor({ editor, onClose, onSaved, onReload }: { editor: { mode: 
       </div>
       <div aria-live="polite" className="space-y-2">
         <h3 className="text-sm font-medium">Server validation</h3>
-        {!local && !refused && <p className="text-xs text-gray-600 dark:text-gray-400">Nothing yet. The server&apos;s answer appears here when you save.</p>}
+        {!local && !refused && <p className="text-xs text-muted">Nothing yet. The server&apos;s answer appears here when you save.</p>}
         {local && <p role="alert" className="text-status-denied-fg text-sm whitespace-pre-wrap break-words">{local}</p>}
         {refused && <p role="alert" className="text-status-denied-fg text-sm whitespace-pre-wrap break-words">{validationMessage(save.error)}</p>}
         {exists && <p role="alert" className="text-status-denied-fg text-sm">A hook policy with this id already exists. Nothing was saved. Change the id here, or edit the existing policy from the list.</p>}
@@ -213,7 +213,7 @@ function DryRun({ id }: { id: string }) {
   useEffect(() => () => reset(), [reset])
   const result: HookTestResult | undefined = test.data
   return <div className="space-y-3">
-    <p className="text-xs text-gray-600 dark:text-gray-400">The sample is sent only to this policy&apos;s test route and the server does not store or log it. The Console keeps it in memory only, and clears it when you leave this screen or choose another policy. An <code>http</code> hook sends the sample to its sidecar.</p>
+    <p className="text-xs text-muted">The sample is sent only to this policy&apos;s test route and the server does not store or log it. The Console keeps it in memory only, and clears it when you leave this screen or choose another policy. An <code>http</code> hook sends the sample to its sidecar.</p>
     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
       <div><label htmlFor="hk-phase" className="block text-sm font-medium mb-1">Phase</label>
         <select id="hk-phase" className={field} value={phase} onChange={(e) => { setPhase(e.target.value as HookPhase); reset() }}><option value="request">request</option><option value="response">response</option></select></div>
@@ -235,7 +235,7 @@ function Decision({ result }: { result: HookTestResult }) {
   const failedOpen = hookResults.filter((r) => r.fail_open_used)
   const outputs = result.texts ?? []
   const names = failedOpen.map(hookName).join(', ')
-  return <div role="status" aria-label="Dry run result" className="border rounded p-3 space-y-2 text-sm">
+  return <div role="status" aria-label="Dry run result" className="border rounded-md p-3 space-y-2 text-sm">
     <p className="text-xs">Policy {result.policy || 'unknown'}, phase {result.phase || 'unknown'}.</p>
     {decision === 'allow' && failedOpen.length === 0 && <p><strong>Allowed.</strong> The sample passed unchanged.</p>}
     {decision === 'allow' && failedOpen.length > 0 && <p><strong>Allowed only because a hook failed open: {names}.</strong> That hook could not decide, so its check did not apply to this sample. Do not treat this policy as working until it is fixed.</p>}
@@ -245,7 +245,7 @@ function Decision({ result }: { result: HookTestResult }) {
     {decision !== 'allow' && failedOpen.length > 0 && <p role="alert" className="text-status-denied-fg">A hook failed open on this sample and its check did not apply: {names}.</p>}
     {decision === 'deny' && <p>Reason: {result.message || 'unknown'}{result.code ? ` (${result.code})` : ''}</p>}
     {decision !== 'deny' && (outputs.length > 0
-      ? <div><p className="font-medium">Output text</p>{outputs.map((t, i) => <pre key={i} className="font-mono text-xs whitespace-pre-wrap break-words border rounded p-2">{t}</pre>)}</div>
+      ? <div><p className="font-medium">Output text</p>{outputs.map((t, i) => <pre key={i} className="font-mono text-xs whitespace-pre-wrap break-words border rounded-md p-2">{t}</pre>)}</div>
       : <p>Output text: unknown</p>)}
     <div><p className="font-medium">Hooks that ran</p>
       {hookResults.length === 0 ? <p>none reported</p> : <div className="overflow-x-auto"><table className="w-full text-xs text-left">

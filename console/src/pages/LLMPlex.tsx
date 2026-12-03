@@ -192,14 +192,14 @@ export default function LLMPlex() {
   return (
     <div>
       <h1 className="text-2xl font-bold mb-2">LLMPlex</h1>
-      <p className="text-gray-600 dark:text-gray-400 mb-6">Agent &harr; Model (LLM providers)</p>
+      <p className="text-muted mb-6">Agent &harr; Model (LLM providers)</p>
 
       <div className="flex flex-wrap gap-2 mb-6">
         {(['providers', 'routes', 'costs', 'surfaces', 'batches'] as const).map((t) => (
           <button
             key={t}
             onClick={() => setTab(t)}
-            className={`px-4 py-2 rounded text-sm capitalize ${tab === t ? 'bg-brand-600 text-brand-contrast' : 'bg-gray-100 dark:bg-gray-800'}`}
+            className={`px-4 py-2 rounded-md text-sm capitalize ${tab === t ? 'bg-brand-600 text-brand-contrast' : 'bg-surface'}`}
           >
             {t}
           </button>
@@ -217,21 +217,21 @@ export default function LLMPlex() {
           <h3 className="font-semibold text-lg mb-3">Available Models</h3>
           <div className="grid grid-cols-3 gap-4 mb-8">
             {catalog.data?.templates?.map((t) => (
-              <div key={t.id} className="bg-white rounded-lg shadow p-4 dark:bg-gray-900">
+              <div key={t.id} className="bg-canvas rounded-md p-4 border">
                 <div className="flex items-center justify-between mb-2">
                   <h4 className="font-semibold">{t.name}</h4>
-                  <span className="text-xs text-gray-600 dark:text-gray-400 capitalize">{t.provider}</span>
+                  <span className="text-xs text-muted capitalize">{t.provider}</span>
                 </div>
-                <p className="text-sm text-gray-600 dark:text-gray-400 mb-2">{t.description}</p>
+                <p className="text-sm text-muted mb-2">{t.description}</p>
                 {t.pricing && (
-                  <p className="text-xs text-gray-600 dark:text-gray-400">
+                  <p className="text-xs text-muted">
                     {t.pricing.input == null ? UNKNOWN : `$${t.pricing.input}`}/M input &middot; {t.pricing.output == null ? UNKNOWN : `$${t.pricing.output}`}/M output
                   </p>
                 )}
                 {t.capabilities && (
                   <div className="flex gap-1 mt-2 flex-wrap">
                     {t.capabilities.map((cap) => (
-                      <span key={cap} className="px-1.5 py-0.5 bg-brand-50 text-brand-700 text-xs rounded">
+                      <span key={cap} className="px-1.5 py-0.5 bg-brand-50 text-brand-700 text-xs rounded-md">
                         {cap}
                       </span>
                     ))}
@@ -243,9 +243,9 @@ export default function LLMPlex() {
 
           <h3 className="font-semibold text-lg mb-3">Deployed LLM instances</h3>
           {instances.data && instances.data.length > 0 ? (
-            <div className="bg-white rounded-lg shadow dark:bg-gray-900">
+            <div className="bg-canvas rounded-md border">
               <table className="w-full text-sm">
-                <thead className="bg-gray-50 dark:bg-gray-900">
+                <thead className="bg-surface">
                   <tr>
                     <th className="text-left px-4 py-3">Model</th>
                     <th className="text-left px-4 py-3">Provider</th>
@@ -256,7 +256,7 @@ export default function LLMPlex() {
                   {instances.data.map((inst) => (
                     <tr key={inst.id} className="border-t">
                       <td className="px-4 py-3 font-medium"><Link to={`/instances/${encodeURIComponent(inst.id)}`} className="hover:underline">{inst.display_name || inst.id}</Link></td>
-                      <td className="px-4 py-3 text-gray-600 dark:text-gray-400">{inst.template_id}</td>
+                      <td className="px-4 py-3 text-muted">{inst.template_id}</td>
                       <td className="px-4 py-3"><StatusBadge status={inst.status} /></td>
                     </tr>
                   ))}
@@ -264,7 +264,7 @@ export default function LLMPlex() {
               </table>
             </div>
           ) : (
-            <p className="text-gray-600 dark:text-gray-400 text-sm">No LLM instances deployed yet.</p>
+            <p className="text-muted text-sm">No LLM instances deployed yet.</p>
           )}
         </div>
       )}
@@ -275,14 +275,14 @@ export default function LLMPlex() {
             <h3 className="font-semibold text-lg">Routing Rules</h3>
             <button
               onClick={openNewRouteForm}
-              className="px-4 py-2 bg-brand-600 text-brand-contrast rounded text-sm hover:bg-brand-700"
+              className="px-4 py-2 bg-brand-600 text-brand-contrast rounded-md text-sm hover:bg-brand-700"
             >
               + New Route
             </button>
           </div>
 
           {feedback && (
-            <div className={`mb-4 p-3 rounded ${feedback.type === 'success' ? 'bg-status-ok-bg text-status-ok-fg' : 'bg-status-denied-bg text-status-denied-fg'}`}>
+            <div className={`mb-4 p-3 rounded-md ${feedback.type === 'success' ? 'bg-status-ok-bg text-status-ok-fg' : 'bg-status-denied-bg text-status-denied-fg'}`}>
               {feedback.message}
             </div>
           )}
@@ -290,19 +290,19 @@ export default function LLMPlex() {
           {routes.data && routes.data.length > 0 ? (
             <div className="space-y-4">
               {routes.data.map((rc) => (
-                <div key={rc.model_id} className="bg-white rounded-lg shadow p-4 dark:bg-gray-900">
+                <div key={rc.model_id} className="bg-canvas rounded-md p-4 border">
                   <div className="flex justify-between items-start mb-3">
                     <h4 className="font-semibold">{rc.model_id}</h4>
                     <div className="flex gap-2">
                       <button
                         onClick={() => openEditRouteForm(rc)}
-                        className="px-3 py-1 text-sm bg-gray-100 hover:bg-gray-200 rounded dark:bg-gray-800"
+                        className="px-3 py-1 text-sm bg-surface hover:bg-line rounded-md"
                       >
                         Edit
                       </button>
                       <button
                         onClick={() => setDeleteConfirm(rc.model_id)}
-                        className="px-3 py-1 text-sm bg-status-denied-bg text-status-denied-fg hover:bg-status-denied-bg rounded"
+                        className="px-3 py-1 text-sm bg-status-denied-bg text-status-denied-fg hover:bg-status-denied-bg rounded-md"
                       >
                         Delete
                       </button>
@@ -311,25 +311,25 @@ export default function LLMPlex() {
                   <div className="space-y-2">
                     {rc.backends.map((b, i) => (
                       <div key={i} className="flex items-center gap-3 text-sm">
-                        <span className={`w-2 h-2 rounded-full ${b.enabled ? 'bg-status-ok-fg' : 'bg-gray-300'}`} />
+                        <span className={`w-2 h-2 rounded-full ${b.enabled ? 'bg-status-ok-fg' : 'bg-line'}`} />
                         <span className="font-medium capitalize">{b.provider}</span>
-                        <span className="text-gray-600 dark:text-gray-400">{b.model_id}</span>
+                        <span className="text-muted">{b.model_id}</span>
                         <div className="flex-1">
-                          <div className="bg-gray-100 rounded-full h-2 dark:bg-gray-800">
+                          <div className="bg-surface rounded-full h-2">
                             <div className="bg-brand-600 rounded-full h-2" style={{ width: `${b.weight ?? 0}%` }} />
                           </div>
                         </div>
-                        <span className="text-gray-600 dark:text-gray-400 w-12 text-right">{b.weight == null ? UNKNOWN : `${b.weight}%`}</span>
+                        <span className="text-muted w-12 text-right">{b.weight == null ? UNKNOWN : `${b.weight}%`}</span>
                       </div>
                     ))}
                   </div>
                   {rc.fallbacks && rc.fallbacks.length > 0 && (
-                    <p className="text-xs text-gray-600 dark:text-gray-400 mt-2">
+                    <p className="text-xs text-muted mt-2">
                       Fallback: {rc.fallbacks.join(' → ')}
                     </p>
                   )}
                   {rc.budget && (
-                    <p className="text-xs text-gray-600 dark:text-gray-400 mt-1">
+                    <p className="text-xs text-muted mt-1">
                       Budget: {rc.budget.max_daily_cost_usd == null ? 'no daily cap' : `$${rc.budget.max_daily_cost_usd}/day`}
                       {rc.budget.max_monthly_cost_usd != null && `, $${rc.budget.max_monthly_cost_usd}/month`}
                       {rc.budget.max_daily_tokens != null && `, ${rc.budget.max_daily_tokens} tokens/day`}
@@ -340,27 +340,27 @@ export default function LLMPlex() {
               ))}
             </div>
           ) : (
-            <p className="text-gray-600 dark:text-gray-400 text-sm">No routing rules configured. Click "New Route" to get started.</p>
+            <p className="text-muted text-sm">No routing rules configured. Click "New Route" to get started.</p>
           )}
 
           {/* Delete confirmation modal */}
           {deleteConfirm && (
-            <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
-              <div className="bg-white rounded-lg p-6 max-w-md w-full mx-4 dark:bg-gray-900">
+            <div className="fixed inset-0 scrim flex items-center justify-center z-50">
+              <div className="bg-canvas rounded-md p-6 max-w-md w-full mx-4">
                 <h3 className="font-semibold text-lg mb-2">Delete Route</h3>
-                <p className="text-gray-600 mb-4 dark:text-gray-400">
+                <p className="text-muted mb-4">
                   Are you sure you want to delete the route for <strong>{deleteConfirm}</strong>? This action cannot be undone.
                 </p>
                 <div className="flex justify-end gap-2">
                   <button
                     onClick={() => setDeleteConfirm(null)}
-                    className="px-4 py-2 bg-gray-100 hover:bg-gray-200 rounded dark:bg-gray-800"
+                    className="px-4 py-2 bg-surface hover:bg-line rounded-md"
                   >
                     Cancel
                   </button>
                   <button
                     onClick={() => deleteRouteMutation.mutate(deleteConfirm)}
-                    className="px-4 py-2 bg-status-denied-fg text-status-denied-bg hover:bg-status-denied-fg rounded"
+                    className="px-4 py-2 bg-status-denied-fg text-status-denied-bg hover:bg-status-denied-fg rounded-md"
                     disabled={deleteRouteMutation.isPending}
                   >
                     {deleteRouteMutation.isPending ? 'Deleting...' : 'Delete'}
@@ -372,8 +372,8 @@ export default function LLMPlex() {
 
           {/* Route form modal */}
           {showRouteForm && (
-            <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 overflow-y-auto">
-              <div className="bg-white rounded-lg p-6 max-w-2xl w-full mx-4 my-8 dark:bg-gray-900">
+            <div className="fixed inset-0 scrim flex items-center justify-center z-50 overflow-y-auto">
+              <div className="bg-canvas rounded-md p-6 max-w-2xl w-full mx-4 my-8">
                 <h3 className="font-semibold text-lg mb-4">
                   {editingRoute ? `Edit Route: ${editingRoute.model_id}` : 'New Route'}
                 </h3>
@@ -387,7 +387,7 @@ export default function LLMPlex() {
                       value={formData.model_id}
                       onChange={(e) => setFormData({ ...formData, model_id: e.target.value })}
                       disabled={!!editingRoute}
-                      className="w-full px-3 py-2 border rounded disabled:bg-gray-100"
+                      className="w-full px-3 py-2 border rounded-md disabled:bg-surface"
                       aria-label="Model ID" placeholder="e.g., gemini-2.5-flash"
                     />
                   </div>
@@ -398,20 +398,20 @@ export default function LLMPlex() {
                       <label className="block text-sm font-medium">Backends</label>
                       <button
                         onClick={addBackend}
-                        className="px-3 py-1 bg-brand-600 text-brand-contrast text-sm rounded hover:bg-brand-700"
+                        className="px-3 py-1 bg-brand-600 text-brand-contrast text-sm rounded-md hover:bg-brand-700"
                       >
                         + Add Backend
                       </button>
                     </div>
                     <div className="space-y-2">
                       {formData.backends.map((backend, idx) => (
-                        <div key={idx} className="bg-gray-50 p-3 rounded space-y-2 dark:bg-gray-900">
+                        <div key={idx} className="bg-surface p-3 rounded-md space-y-2">
                           <div className="flex gap-2">
                             <select
                               aria-label="Provider"
                               value={backend.provider}
                               onChange={(e) => updateBackend(idx, 'provider', e.target.value)}
-                              className="px-2 py-1 border rounded text-sm"
+                              className="px-2 py-1 border rounded-md text-sm"
                             >
                               {!(PROVIDER_IDS as readonly string[]).includes(backend.provider) && <option value={backend.provider}>{backend.provider}</option>}
                               {PROVIDER_IDS.map(p => <option key={p} value={p}>{providerLabel(p)}</option>)}
@@ -421,14 +421,14 @@ export default function LLMPlex() {
                               value={backend.model_id}
                               onChange={(e) => updateBackend(idx, 'model_id', e.target.value)}
                               aria-label="Model ID" placeholder="Model ID"
-                              className="flex-1 px-2 py-1 border rounded text-sm"
+                              className="flex-1 px-2 py-1 border rounded-md text-sm"
                             />
                             <input
                               type="number"
                               value={backend.weight}
                               onChange={(e) => updateBackend(idx, 'weight', parseInt(e.target.value) || 0)}
                               aria-label="Weight" placeholder="Weight"
-                              className="w-20 px-2 py-1 border rounded text-sm"
+                              className="w-20 px-2 py-1 border rounded-md text-sm"
                             />
                             <label className="flex items-center gap-1 text-sm">
                               <input
@@ -440,7 +440,7 @@ export default function LLMPlex() {
                             </label>
                             <button
                               onClick={() => removeBackend(idx)}
-                              className="px-2 py-1 bg-status-denied-bg text-status-denied-fg text-sm rounded hover:bg-status-denied-bg"
+                              className="px-2 py-1 bg-status-denied-bg text-status-denied-fg text-sm rounded-md hover:bg-status-denied-bg"
                             >
                               Remove
                             </button>
@@ -448,7 +448,7 @@ export default function LLMPlex() {
                         </div>
                       ))}
                       {formData.backends.length === 0 && (
-                        <p className="text-sm text-gray-600 dark:text-gray-400">No backends added yet. Click "Add Backend" to start.</p>
+                        <p className="text-sm text-muted">No backends added yet. Click "Add Backend" to start.</p>
                       )}
                     </div>
                   </div>
@@ -459,7 +459,7 @@ export default function LLMPlex() {
                       <label className="block text-sm font-medium">Fallback Models (optional)</label>
                       <button
                         onClick={addFallback}
-                        className="px-3 py-1 bg-gray-200 text-sm rounded hover:bg-gray-300 dark:bg-gray-700"
+                        className="px-3 py-1 bg-line text-sm rounded-md hover:bg-line"
                       >
                         + Add Fallback
                       </button>
@@ -471,13 +471,13 @@ export default function LLMPlex() {
                         onChange={(e) => setFallbackDraft(e.target.value)}
                         onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addFallback() } }}
                         aria-label="Fallback model ID" placeholder="Fallback model ID"
-                        className="flex-1 px-2 py-1 border rounded text-sm"
+                        className="flex-1 px-2 py-1 border rounded-md text-sm"
                       />
                     </div>
                     <div className="space-y-1">
                       {formData.fallbacks.map((fb, idx) => (
                         <div key={idx} className="flex items-center gap-2">
-                          <span className="text-sm text-gray-600 dark:text-gray-400">{fb}</span>
+                          <span className="text-sm text-muted">{fb}</span>
                           <button
                             onClick={() => removeFallback(idx)}
                             className="text-xs text-status-denied-fg hover:text-status-denied-fg"
@@ -494,7 +494,7 @@ export default function LLMPlex() {
                     <label className="block text-sm font-medium mb-2">Budget (optional)</label>
                     <div className="grid grid-cols-2 gap-3">
                       <div>
-                        <label htmlFor="route-max-daily-cost" className="block text-xs text-gray-600 mb-1 dark:text-gray-400">Max Daily Cost (USD)</label>
+                        <label htmlFor="route-max-daily-cost" className="block text-xs text-muted mb-1">Max Daily Cost (USD)</label>
                         <input
                           id="route-max-daily-cost"
                           type="number"
@@ -503,13 +503,13 @@ export default function LLMPlex() {
                             ...formData,
                             budget: { ...formData.budget, max_daily_cost_usd: e.target.value }
                           })}
-                          className="w-full px-3 py-2 border rounded"
+                          className="w-full px-3 py-2 border rounded-md"
                           placeholder="empty = no budget"
                           step="0.01"
                         />
                       </div>
                       <div>
-                        <label className="block text-xs text-gray-600 mb-1 dark:text-gray-400">Alert Threshold (%)</label>
+                        <label className="block text-xs text-muted mb-1">Alert Threshold (%)</label>
                         <input
                           type="number"
                           value={formData.budget.alert_threshold_pct}
@@ -517,7 +517,7 @@ export default function LLMPlex() {
                             ...formData,
                             budget: { ...formData.budget, alert_threshold_pct: parseInt(e.target.value) || 0 }
                           })}
-                          className="w-full px-3 py-2 border rounded"
+                          className="w-full px-3 py-2 border rounded-md"
                           placeholder="80"
                         />
                       </div>
@@ -533,13 +533,13 @@ export default function LLMPlex() {
                       setShowRouteForm(false)
                       setEditingRoute(null)
                     }}
-                    className="px-4 py-2 bg-gray-100 hover:bg-gray-200 rounded dark:bg-gray-800"
+                    className="px-4 py-2 bg-surface hover:bg-line rounded-md"
                   >
                     Cancel
                   </button>
                   <button
                     onClick={saveRoute}
-                    className="px-4 py-2 bg-brand-600 text-brand-contrast hover:bg-brand-700 rounded"
+                    className="px-4 py-2 bg-brand-600 text-brand-contrast hover:bg-brand-700 rounded-md"
                     disabled={putRouteMutation.isPending}
                   >
                     {putRouteMutation.isPending ? 'Saving...' : 'Save Route'}

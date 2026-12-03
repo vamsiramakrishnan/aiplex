@@ -76,11 +76,11 @@ export default function ScopeSelector({ available, selected, onChange, disabled 
         aria-label="Filter scopes" placeholder="Filter scopes..."
         value={search}
         onChange={(e) => setSearch(e.target.value)}
-        className="w-full border rounded px-3 py-2 text-sm"
+        className="w-full border rounded-md px-3 py-2 text-sm"
       />
 
       {Object.entries(filtered).map(([plane, scopes]) => (
-        <div key={plane} className="border rounded-lg p-3">
+        <div key={plane} className="border rounded-md p-3">
           <div className="flex items-center justify-between mb-2">
             <h4 className="font-semibold text-sm">{plane}</h4>
             <button
@@ -97,10 +97,10 @@ export default function ScopeSelector({ available, selected, onChange, disabled 
                   type="checkbox"
                   checked={selected.includes(scope)}
                   onChange={() => toggle(scope)}
-                  className="rounded"
+                  className="rounded-md"
                 />
-                <code className="text-xs bg-gray-100 px-1 py-0.5 rounded dark:bg-gray-800">{scopeLabel(scope)}</code>
-                <span className="text-gray-600 dark:text-gray-400 text-xs">{scope}</span>
+                <code className="text-xs bg-surface px-1 py-0.5 rounded-md">{scopeLabel(scope)}</code>
+                <span className="text-muted text-xs">{scope}</span>
               </label>
             ))}
           </div>
@@ -115,18 +115,18 @@ export default function ScopeSelector({ available, selected, onChange, disabled 
           value={customScope}
           onChange={(e) => setCustomScope(e.target.value)}
           onKeyDown={(e) => e.key === 'Enter' && addCustom()}
-          className="flex-1 border rounded px-3 py-2 text-sm font-mono"
+          className="flex-1 border rounded-md px-3 py-2 text-sm font-mono"
         />
         <button
           onClick={addCustom}
           disabled={!customScope.trim()}
-          className="px-3 py-2 border rounded text-sm hover:bg-gray-50 disabled:opacity-50 dark:hover:bg-gray-800"
+          className="px-3 py-2 border rounded-md text-sm hover:bg-surface disabled:opacity-50"
         >
           Add
         </button>
       </div>
 
-      <div className="text-xs text-gray-600 dark:text-gray-400">
+      <div className="text-xs text-muted">
         {selected.length} scope{selected.length !== 1 ? 's' : ''} selected
       </div>
     </fieldset>

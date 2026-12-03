@@ -3,9 +3,9 @@ import { isRevisionConflict, type ToolConnectionRecord } from '../api/toolAuth'
 import { errorCode, errorMessage, knownRevision, parseRulesInput, putRules, rulesOf, type ToolRule } from '../api/toolConnections'
 import ToolRulesDryRun from './ToolRulesDryRun'
 
-const inputClass = 'w-full border rounded px-3 py-2 text-sm'
-const btn = 'px-3 py-1.5 text-sm rounded border border-gray-300 dark:border-gray-700 hover:bg-gray-100 dark:hover:bg-gray-800 disabled:opacity-50'
-const primary = 'px-3 py-1.5 text-sm bg-brand-600 text-brand-contrast rounded disabled:opacity-50'
+const inputClass = 'w-full border rounded-md px-3 py-2 text-sm'
+const btn = 'px-3 py-1.5 text-sm rounded-md border border-line hover:bg-surface disabled:opacity-50'
+const primary = 'px-3 py-1.5 text-sm bg-brand-600 text-brand-contrast rounded-md disabled:opacity-50'
 
 interface Props {
   record: ToolConnectionRecord
@@ -108,22 +108,22 @@ export default function ToolRulesPanel({ record, stale, onSaved, onReload, onClo
   }
 
   return (
-    <section aria-label={`Policy rules of ${record.id}`} className="bg-white rounded-lg shadow p-4 mt-4 dark:bg-gray-900 space-y-4">
+    <section aria-label={`Policy rules of ${record.id}`} className="bg-canvas rounded-md p-4 mt-4 space-y-4 border">
       <div className="flex items-center justify-between">
         <div>
           <h3 className="font-semibold">Policy rules: {record.id}</h3>
-          <p className="text-xs text-gray-600 dark:text-gray-400">Revision {revisionKnown ? record.revision : 'unknown'}</p>
+          <p className="text-xs text-muted">Revision {revisionKnown ? record.revision : 'unknown'}</p>
         </div>
         <button type="button" className={btn} onClick={onClose}>Close</button>
       </div>
-      <p className="text-xs text-gray-600 dark:text-gray-400">
+      <p className="text-xs text-muted">
         Rules decide allow or deny on a tool call from the tool, its arguments, the caller and the time. They run in order after the allow and deny lists, the caller&rsquo;s
         scope and read-only. The first matching deny refuses; once any allow rule exists, a call that matches none is refused. A rule that cannot be evaluated refuses the call.
         Expressions are checked by the server when saved: this page does not evaluate them.
       </p>
       {stale && <p role="alert" className="text-status-denied-fg text-sm">This connection was read earlier and may be out of date. Reload before changing rules.</p>}
       {conflict && (
-        <div role="alert" className="border border-status-warning-fg bg-status-warning-bg text-status-warning-fg rounded p-3 text-sm">
+        <div role="alert" className="border border-status-warning-fg bg-status-warning-bg text-status-warning-fg rounded-md p-3 text-sm">
           <p className="font-medium">This connection was changed by someone else.</p>
           <p className="mb-2">Your change was not saved. Reload the latest version, review it, then make the change again.</p>
           <button type="button" className={btn} onClick={reload} disabled={busy}>Reload latest version</button>
@@ -161,7 +161,7 @@ export default function ToolRulesPanel({ record, stale, onSaved, onReload, onClo
         </table>
       )}
       {removing && (
-        <div role="group" aria-label="Confirm rule removal" className="border rounded p-3 text-sm space-y-2">
+        <div role="group" aria-label="Confirm rule removal" className="border rounded-md p-3 text-sm space-y-2">
           <p>Remove rule <strong>{removing}</strong> from {record.id}? Calls it refused are no longer refused.</p>
           <div className="flex gap-2">
             <button type="button" className={primary} disabled={busy || !writable} onClick={() => void remove(removing)}>{busy ? 'Removing…' : 'Confirm remove'}</button>
@@ -186,13 +186,13 @@ export default function ToolRulesPanel({ record, stale, onSaved, onReload, onClo
           </div>
           <div><label htmlFor="rule-when" className="block text-sm font-medium mb-1">Expression (when)</label>
             <textarea id="rule-when" className={`${inputClass} font-mono`} rows={3} value={draft.when} onChange={(e) => setDraft({ ...draft, when: e.target.value })} spellCheck={false} aria-describedby="rule-when-hint" />
-            <p id="rule-when-hint" className="text-xs text-gray-600 dark:text-gray-400 mt-1">
+            <p id="rule-when-hint" className="text-xs text-muted mt-1">
               A CEL boolean over tool, args, caller, access_point and request, for example <code>path_under(args.path, &#39;/etc&#39;)</code>. The server checks it when you save and refuses one that does not type-check.
             </p></div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div><label htmlFor="rule-message" className="block text-sm font-medium mb-1">Message to the caller (optional)</label>
               <input id="rule-message" className={inputClass} value={draft.message} onChange={(e) => setDraft({ ...draft, message: e.target.value })} autoComplete="off" />
-              <p className="text-xs text-gray-600 dark:text-gray-400 mt-1">Shown to the caller when this rule refuses a call. Write it as something safe to publish.</p></div>
+              <p className="text-xs text-muted mt-1">Shown to the caller when this rule refuses a call. Write it as something safe to publish.</p></div>
             <div><label htmlFor="rule-description" className="block text-sm font-medium mb-1">Description (optional, operators only)</label>
               <input id="rule-description" className={inputClass} value={draft.description} onChange={(e) => setDraft({ ...draft, description: e.target.value })} autoComplete="off" /></div>
           </div>
@@ -220,7 +220,7 @@ export default function ToolRulesPanel({ record, stale, onSaved, onReload, onClo
               </div>
             </form>
           ) : (
-            <div role="group" aria-label="Confirm replacement" className="border rounded p-3 text-sm space-y-2">
+            <div role="group" aria-label="Confirm replacement" className="border rounded-md p-3 text-sm space-y-2">
               <p>Replace all {rules.length} rules of {record.id} with the {replacing.parsed.length} you entered? Rules that are not in the list are removed{replacing.parsed.length === 0 ? ' (an empty list removes every rule)' : ''}.</p>
               <div className="flex gap-2">
                 <button type="button" className={primary} disabled={busy || !writable} onClick={() => void confirmReplace()}>{busy ? 'Replacing…' : 'Confirm replace'}</button>

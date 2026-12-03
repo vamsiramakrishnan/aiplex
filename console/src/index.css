@@ -14,12 +14,15 @@ body {
 }
 .dark body { background: var(--aiplex-color-bg); }
 
-/* Borders without an explicit colour use the token border colour in dark mode. */
 @layer base {
   /* A table wider than its card scrolls inside the card, not the page. */
   div:has(> table) { overflow-x: auto; position: relative; }
-  .dark *, .dark ::before, .dark ::after { border-color: var(--aiplex-color-border); }
+  /* Borders without an explicit colour use the token border colour in both themes. */
+  *, ::before, ::after { border-color: var(--aiplex-color-border); }
 }
+
+/* The dimmed backdrop behind a drawer or dialog. */
+.scrim { background: rgb(11 13 19 / 0.5); }
 
 /* Every interactive control shows where keyboard focus is. */
 :where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
@@ -61,3 +64,7 @@ body {
   animation: shimmer 1.5s ease-in-out infinite;
 }
 
+/* No shimmer for people who ask for reduced motion, in either theme. */
+@media (prefers-reduced-motion: reduce) {
+  .skeleton-shimmer, .dark .skeleton-shimmer { animation: none; }
+}
