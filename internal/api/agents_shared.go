@@ -1041,17 +1041,88 @@ func (h *ConnectedHandler) getSharedAgentTrustForCaller(w http.ResponseWriter, r
 		writeAgentPlexError(w, r, err)
 		return
 	}
-	targetDigest, err := resolveAgentTargetDigest(ag, r.URL.Query().Get("version"), r.URL.Query().Get("digest"))
+	verQuery := strings.TrimSpace(r.URL.Query().Get("version"))
+	digQuery := strings.TrimSpace(r.URL.Query().Get("digest"))
+	if (verQuery == "" || verQuery == "latest") && digQuery == "" {
+		var chosenSum trust.Summary
+		found := false
+		for _, vs := range ag.Versions {
+			sum, tErr := h.evaluateAgentTrust(r.Context(), tenant, ag, vs.Digest)
+			if tErr != nil {
+				writeAgentPlexError(w, r, tErr)
+				return
+			}
+			if svc.CanReadVersion(caller, ag, vs.Version, vs.Digest, sum.Tier) {
+				chosenSum = sum
+				found = true
+			}
+		}
+		if !found {
+			writeAgentPlexError(w, r, agentplex.ErrForbidden)
+			return
+		}
+		JSON(w, http.StatusOK, chosenSum)
+		return
+	}
+	if digQuery != "" && !sharing.ValidDigest(digQuery) {
+		writeAgentPlexError(w, r, fmt.Errorf("%w: invalid sha256 digest", agentplex.ErrInvalid))
+		return
+	}
+	if strings.HasPrefix(verQuery, "sha256:") {
+		if !sharing.ValidDigest(verQuery) {
+			writeAgentPlexError(w, r, fmt.Errorf("%w: invalid sha256 digest", agentplex.ErrInvalid))
+			return
+		}
+		if digQuery != "" && digQuery != verQuery {
+			writeAgentPlexError(w, r, fmt.Errorf("%w: version %q does not match digest %s", agentplex.ErrInvalid, verQuery, digQuery))
+			return
+		}
+		digQuery = verQuery
+		verQuery = ""
+	}
+	if verQuery != "" {
+		for _, vs := range ag.Versions {
+			if vs.Version == verQuery {
+				sum, tErr := h.evaluateAgentTrust(r.Context(), tenant, ag, vs.Digest)
+				if tErr != nil {
+					writeAgentPlexError(w, r, tErr)
+					return
+				}
+				if !svc.CanReadVersion(caller, ag, vs.Version, vs.Digest, sum.Tier) {
+					writeAgentPlexError(w, r, agentplex.ErrForbidden)
+					return
+				}
+				if digQuery != "" && vs.Digest != digQuery {
+					writeAgentPlexError(w, r, fmt.Errorf("%w: version %q does not match digest %s", agentplex.ErrInvalid, verQuery, digQuery))
+					return
+				}
+				JSON(w, http.StatusOK, sum)
+				return
+			}
+		}
+		writeAgentPlexError(w, r, agentplex.ErrVersionNotFound)
+		return
+	}
+	sum, err := h.evaluateAgentTrust(r.Context(), tenant, ag, digQuery)
 	if err != nil {
 		writeAgentPlexError(w, r, err)
 		return
 	}
-	sum, err := h.evaluateAgentTrust(r.Context(), tenant, ag, targetDigest)
-	if err != nil {
-		writeAgentPlexError(w, r, err)
+	matchedAny := false
+	for _, vs := range ag.Versions {
+		if vs.Digest == digQuery {
+			matchedAny = true
+			if svc.CanReadVersion(caller, ag, vs.Version, vs.Digest, sum.Tier) {
+				JSON(w, http.StatusOK, sum)
+				return
+			}
+		}
+	}
+	if matchedAny {
+		writeAgentPlexError(w, r, agentplex.ErrForbidden)
 		return
 	}
-	JSON(w, http.StatusOK, sum)
+	writeAgentPlexError(w, r, agentplex.ErrVersionNotFound)
 }
 
 // GetSharedAgentTrust serves GET /api/v1/a2a/shared/{id}/trust.

@@ -14,6 +14,7 @@ import (
 type InstanceHandler struct {
 	store  registry.Store
 	engine *deploy.Engine
+	Tenant TenantResolver
 }
 
 // NewInstanceHandler creates an instance API handler.
@@ -52,6 +53,16 @@ func (h *InstanceHandler) Get(w http.ResponseWriter, r *http.Request) {
 // Deploy creates a new instance from a template.
 // POST /api/v1/instances
 func (h *InstanceHandler) Deploy(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	if h.Tenant != nil {
+		tenant, err := h.Tenant(r)
+		if err != nil || tenant == "" {
+			Error(w, r, http.StatusForbidden, "TENANT_REQUIRED", "verified tenant binding required")
+			return
+		}
+		ctx = deploy.WithTenant(ctx, tenant)
+	}
+
 	var req models.DeployRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		Error(w, r, http.StatusBadRequest, "BAD_REQUEST", "invalid request body")
@@ -64,8 +75,12 @@ func (h *InstanceHandler) Deploy(w http.ResponseWriter, r *http.Request) {
 
 	owner := extractOwner(r)
 
-	inst, err := h.engine.Deploy(r.Context(), req.Plane, req.TemplateID, req.Config, owner, req.DisplayName)
+	inst, err := h.engine.Deploy(ctx, req.Plane, req.TemplateID, req.Config, owner, req.DisplayName)
 	if err != nil {
+		if errors.Is(err, deploy.ErrInvalidTenantConfig) {
+			Error(w, r, http.StatusBadRequest, "INVALID_TENANT", err.Error())
+			return
+		}
 		// runtime mutation rejection surfaces as 409.
 		if errors.Is(err, deploy.ErrRuntimeMutation) {
 			Error(w, r, http.StatusConflict, "RUNTIME_IMMUTABLE", err.Error())

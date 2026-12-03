@@ -839,17 +839,88 @@ func (h *ConnectedHandler) getSkillTrustForCaller(w http.ResponseWriter, r *http
 		writeSkillsPlexError(w, r, err)
 		return
 	}
-	targetDigest, err := resolveSkillTargetDigest(sk, r.URL.Query().Get("version"), r.URL.Query().Get("digest"))
+	verQuery := strings.TrimSpace(r.URL.Query().Get("version"))
+	digQuery := strings.TrimSpace(r.URL.Query().Get("digest"))
+	if (verQuery == "" || verQuery == "latest") && digQuery == "" {
+		var chosenSum trust.Summary
+		found := false
+		for _, vs := range sk.Versions {
+			sum, tErr := h.evaluateSkillTrust(r.Context(), tenant, sk, vs.Digest)
+			if tErr != nil {
+				writeSkillsPlexError(w, r, tErr)
+				return
+			}
+			if svc.CanReadVersion(caller, sk, vs.Version, vs.Digest, sum.Tier) {
+				chosenSum = sum
+				found = true
+			}
+		}
+		if !found {
+			writeSkillsPlexError(w, r, skillsplex.ErrForbidden)
+			return
+		}
+		JSON(w, http.StatusOK, chosenSum)
+		return
+	}
+	if digQuery != "" && !sharing.ValidDigest(digQuery) {
+		writeSkillsPlexError(w, r, fmt.Errorf("%w: invalid sha256 digest", skillsplex.ErrInvalid))
+		return
+	}
+	if strings.HasPrefix(verQuery, "sha256:") {
+		if !sharing.ValidDigest(verQuery) {
+			writeSkillsPlexError(w, r, fmt.Errorf("%w: invalid sha256 digest", skillsplex.ErrInvalid))
+			return
+		}
+		if digQuery != "" && digQuery != verQuery {
+			writeSkillsPlexError(w, r, fmt.Errorf("%w: version %q does not match digest %s", skillsplex.ErrInvalid, verQuery, digQuery))
+			return
+		}
+		digQuery = verQuery
+		verQuery = ""
+	}
+	if verQuery != "" {
+		for _, vs := range sk.Versions {
+			if vs.Version == verQuery {
+				sum, tErr := h.evaluateSkillTrust(r.Context(), tenant, sk, vs.Digest)
+				if tErr != nil {
+					writeSkillsPlexError(w, r, tErr)
+					return
+				}
+				if !svc.CanReadVersion(caller, sk, vs.Version, vs.Digest, sum.Tier) {
+					writeSkillsPlexError(w, r, skillsplex.ErrForbidden)
+					return
+				}
+				if digQuery != "" && vs.Digest != digQuery {
+					writeSkillsPlexError(w, r, fmt.Errorf("%w: version %q does not match digest %s", skillsplex.ErrInvalid, verQuery, digQuery))
+					return
+				}
+				JSON(w, http.StatusOK, sum)
+				return
+			}
+		}
+		writeSkillsPlexError(w, r, skillsplex.ErrVersionNotFound)
+		return
+	}
+	sum, err := h.evaluateSkillTrust(r.Context(), tenant, sk, digQuery)
 	if err != nil {
 		writeSkillsPlexError(w, r, err)
 		return
 	}
-	sum, err := h.evaluateSkillTrust(r.Context(), tenant, sk, targetDigest)
-	if err != nil {
-		writeSkillsPlexError(w, r, err)
+	matchedAny := false
+	for _, vs := range sk.Versions {
+		if vs.Digest == digQuery {
+			matchedAny = true
+			if svc.CanReadVersion(caller, sk, vs.Version, vs.Digest, sum.Tier) {
+				JSON(w, http.StatusOK, sum)
+				return
+			}
+		}
+	}
+	if matchedAny {
+		writeSkillsPlexError(w, r, skillsplex.ErrForbidden)
 		return
 	}
-	JSON(w, http.StatusOK, sum)
+	writeSkillsPlexError(w, r, skillsplex.ErrVersionNotFound)
 }
 
 // GetSharedSkillTrust serves GET /api/v1/skills/{id}/trust.

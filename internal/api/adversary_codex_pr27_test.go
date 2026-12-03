@@ -13,7 +13,9 @@ import (
 
 	"github.com/vamsiramakrishnan/aiplex/internal/auth"
 	"github.com/vamsiramakrishnan/aiplex/internal/connections"
+	"github.com/vamsiramakrishnan/aiplex/internal/deploy"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
+	"github.com/vamsiramakrishnan/aiplex/internal/registry"
 	"github.com/vamsiramakrishnan/aiplex/pkg/agentplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/budgets"
 	"github.com/vamsiramakrishnan/aiplex/pkg/clientplex"
@@ -28,6 +30,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/skillsplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/toolcredential"
 	"github.com/vamsiramakrishnan/aiplex/pkg/toolpolicy"
+	"github.com/vamsiramakrishnan/aiplex/pkg/trust"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 )
 
@@ -2164,5 +2167,162 @@ func TestCodexPR27_GroupAndClientGrantedSkillWorksOnPersonallyOwnedSharedAgent(t
 	wBobAfterRevoke := env.do(http.MethodPost, "/ap/team-ap/agents/alice-eng-helper/invoke", `{"input":"check"}`)
 	if wBobAfterRevoke.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 after skill grant revoked, got %d %s", wBobAfterRevoke.Code, wBobAfterRevoke.Body.String())
+	}
+}
+
+// Codex PR #27 Round-9 P1: InstanceHandler.Deploy and deploy.Engine must stamp
+// aiplex.tenant strictly from verified caller identity and reject any
+// conflicting or unverified aiplex.tenant in deploy config.
+func TestCodexPR27_InstanceDeployStampsVerifiedTenantAndRejectsCallerTenantConfig(t *testing.T) {
+	store := registry.NewMemoryStore()
+	if err := store.PutTemplate(context.Background(), &models.Template{
+		ID:    "skills-srv",
+		Plane: models.PlaneSkillsPlex,
+		Name:  "Skills Server",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	eng := deploy.NewEngine(store, "test.local")
+	instH := NewInstanceHandler(store, eng)
+	instH.Tenant = func(_ *http.Request) (string, error) {
+		return "verified-tenant-a", nil
+	}
+
+	// 1. Conflicting caller-supplied config["aiplex.tenant"] MUST be rejected 400!
+	for _, spoofBody := range []string{
+		`{"plane":"skillsplex","template_id":"skills-srv","config":{"aiplex.tenant":"victim-tenant"}}`,
+		`{"plane":"skillsplex","template_id":"skills-srv","config":{"labels":{"aiplex.tenant":"victim-tenant"}}}`,
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/instances", strings.NewReader(spoofBody))
+		w := httptest.NewRecorder()
+		instH.Deploy(w, req)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 INVALID_TENANT for spoofed payload %s, got %d %s", spoofBody, w.Code, w.Body.String())
+		}
+	}
+
+	// 2. Valid deploy without caller tenant config stamps verified-tenant-a!
+	reqOK := httptest.NewRequest(http.MethodPost, "/api/v1/instances", strings.NewReader(`{"plane":"skillsplex","template_id":"skills-srv","display_name":"Tenant Skills"}`))
+	wOK := httptest.NewRecorder()
+	instH.Deploy(wOK, reqOK)
+	if wOK.Code != http.StatusCreated {
+		t.Fatalf("expected 201 Created, got %d %s", wOK.Code, wOK.Body.String())
+	}
+	var deployed models.Instance
+	if err := json.Unmarshal(wOK.Body.Bytes(), &deployed); err != nil {
+		t.Fatal(err)
+	}
+	if deployed.Labels[deploy.TenantLabel] != "verified-tenant-a" {
+		t.Fatalf("expected deployed instance label %s=verified-tenant-a, got %+v", deploy.TenantLabel, deployed.Labels)
+	}
+
+	// 3. Direct engine.Deploy without verified tenant context also rejects config["aiplex.tenant"]!
+	if _, err := eng.Deploy(context.Background(), models.PlaneSkillsPlex, "skills-srv", map[string]any{"aiplex.tenant": "spoofed"}, "alice", "Spoofed"); err == nil {
+		t.Fatalf("expected engine.Deploy without WithTenant to reject caller-supplied aiplex.tenant")
+	}
+}
+
+// Codex PR #27 Round-9 P2: Skill and SharedAgent trust endpoints must enforce
+// per-version CanReadVersion authorization so a caller pinned to v1 only sees
+// v1 trust by default and receives 403 when querying unauthorized v2 trust.
+func TestCodexPR27_SkillAndAgentTrustEndpointsEnforcePerVersionReadAuthorization(t *testing.T) {
+	env := newSharingTrustEnv(t)
+	env.putAccessPoint(AccessPoint{
+		ID:          "team-ap",
+		CallerKinds: []string{CallerUser, CallerAgent},
+		Models:      []AccessPointModel{{Name: "mock-gpt", SurfaceRef: "openai-surf", NativeModel: "mock-gpt"}},
+	})
+
+	// Alice publishes v1 and v2 of both a shared skill and a shared agent, granting Bob read ONLY on v1!
+	env.asUser("alice", nil, []string{"eng"}, "llm:surface:*", "llm:model:*")
+	bobID := auth.CanonicalPrincipalID(apIssuer, "people", "bob")
+
+	wSk1 := env.do(http.MethodPost, "/api/v1/skills", fmt.Sprintf(`{
+		"id": "pinned-skill",
+		"name": "pinned-skill",
+		"version": "v1",
+		"visibility": "shared",
+		"grants": [{"subject_kind": "principal", "subject": %q, "verbs": ["read"], "pinned_version": "v1"}],
+		"files": [{"path": "SKILL.md", "content": "---\nname: pinned-skill\ndescription: v1\n---\nv1\n"}]
+	}`, bobID))
+	if wSk1.Code != http.StatusCreated {
+		t.Fatalf("create skill v1: %d %s", wSk1.Code, wSk1.Body.String())
+	}
+	var skV1 SharedSkillView
+	_ = json.Unmarshal(wSk1.Body.Bytes(), &skV1)
+
+	wSk2 := env.do(http.MethodPost, "/api/v1/skills/pinned-skill/versions", `{
+		"version": "v2",
+		"files": [{"path": "SKILL.md", "content": "---\nname: pinned-skill\ndescription: v2\n---\nv2 secret\n"}]
+	}`)
+	if wSk2.Code != http.StatusCreated {
+		t.Fatalf("publish skill v2: %d %s", wSk2.Code, wSk2.Body.String())
+	}
+	var skV2 SharedSkillPublishResponse
+	_ = json.Unmarshal(wSk2.Body.Bytes(), &skV2)
+
+	wAg1 := env.do(http.MethodPost, "/api/v1/a2a/shared", fmt.Sprintf(`{
+		"id": "pinned-agent",
+		"version": "v1",
+		"visibility": "shared",
+		"grants": [{"subject_kind": "principal", "subject": %q, "verbs": ["read"], "pinned_version": "v1"}],
+		"spec": {"name": "Pinned Agent", "model": "mock-gpt", "instructions": "v1"}
+	}`, bobID))
+	if wAg1.Code != http.StatusCreated {
+		t.Fatalf("create agent v1: %d %s", wAg1.Code, wAg1.Body.String())
+	}
+	var agV1 SharedAgentView
+	_ = json.Unmarshal(wAg1.Body.Bytes(), &agV1)
+
+	wAg2 := env.do(http.MethodPost, "/api/v1/a2a/shared/pinned-agent/versions", `{
+		"version": "v2",
+		"spec": {"name": "Pinned Agent", "model": "mock-gpt", "instructions": "v2 secret"}
+	}`)
+	if wAg2.Code != http.StatusCreated {
+		t.Fatalf("publish agent v2: %d %s", wAg2.Code, wAg2.Body.String())
+	}
+	var agV2 SharedAgentPublishResponse
+	_ = json.Unmarshal(wAg2.Body.Bytes(), &agV2)
+
+	// Switch to Bob (pinned strictly to v1):
+	env.asUser("bob", nil, []string{"peers"})
+
+	// 1. Omitting version returns v1's trust (Bob's latest readable version), NOT v2's digest!
+	for _, p := range []string{"/api/v1/skills/pinned-skill/trust", "/ap/team-ap/skills/pinned-skill/trust"} {
+		w := env.do(http.MethodGet, p, "")
+		if w.Code != http.StatusOK {
+			t.Fatalf("GET %s expected 200 for v1-pinned caller, got %d %s", p, w.Code, w.Body.String())
+		}
+		var sum trust.Summary
+		_ = json.Unmarshal(w.Body.Bytes(), &sum)
+		if sum.Digest != skV1.Digest {
+			t.Fatalf("GET %s leaked digest %s instead of v1 digest %s", p, sum.Digest, skV1.Digest)
+		}
+	}
+	for _, p := range []string{"/api/v1/a2a/shared/pinned-agent/trust", "/ap/team-ap/agents/pinned-agent/trust"} {
+		w := env.do(http.MethodGet, p, "")
+		if w.Code != http.StatusOK {
+			t.Fatalf("GET %s expected 200 for v1-pinned caller, got %d %s", p, w.Code, w.Body.String())
+		}
+		var sum trust.Summary
+		_ = json.Unmarshal(w.Body.Bytes(), &sum)
+		if sum.Digest != agV1.Digest {
+			t.Fatalf("GET %s leaked digest %s instead of v1 digest %s", p, sum.Digest, agV1.Digest)
+		}
+	}
+
+	// 2. Explicit v2 version or v2 digest queries MUST return 403 Forbidden!
+	for _, deniedPath := range []string{
+		"/api/v1/skills/pinned-skill/trust?version=v2",
+		"/api/v1/skills/pinned-skill/trust?digest=" + skV2.Digest,
+		"/ap/team-ap/skills/pinned-skill/trust?version=v2",
+		"/api/v1/a2a/shared/pinned-agent/trust?version=v2",
+		"/api/v1/a2a/shared/pinned-agent/trust?digest=" + agV2.Digest,
+		"/ap/team-ap/agents/pinned-agent/trust?version=v2",
+	} {
+		w := env.do(http.MethodGet, deniedPath, "")
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("GET %s expected 403 Forbidden for unauthorized v2, got %d %s", deniedPath, w.Code, w.Body.String())
+		}
 	}
 }
