@@ -2075,7 +2075,7 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 			Error(w, r, http.StatusServiceUnavailable, "STORE_UNAVAILABLE", "skill registry unavailable")
 			return
 		}
-		ownerCaller = callerFromResourceOwner(tenant, shared.Owner)
+		ownerCaller = resolveSharedAgentOwnerCaller(tenant, shared.Owner, ver, caller)
 		tierFn := h.skillTierLookup(tenant)
 		for _, pin := range ver.Spec.SkillRefs {
 			pinSel := pin.Version
@@ -2270,20 +2270,21 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 				rec.PrincipalID = caller.PrincipalID
 			}
 		})
+		var parentLease execution.Lease
 		if rawParentLease == nil {
 			parentUsage.uncosted()
 		} else {
-			var settleErr error
-			parentAttemptID, settleErr = settleSharedAgentQuotaLease(r.Context(), parentUsage, rawParentLease, shared, ver)
-			if settleErr != nil {
+			var dispErr error
+			parentLease, parentAttemptID, dispErr = beginSharedAgentQuotaLease(r.Context(), parentUsage, rawParentLease)
+			if dispErr != nil {
 				for _, ps := range prepared {
 					if ps.lease != nil {
 						_ = ps.lease.Abort(ps.req.Context())
 					}
 				}
-				quotaFailedErr = settleErr
-				parentUsage.noteError(settleErr)
-				pw.WriteHeader(quotaErrorStatus(settleErr))
+				quotaFailedErr = dispErr
+				parentUsage.noteError(dispErr)
+				pw.WriteHeader(quotaErrorStatus(dispErr))
 				return
 			}
 		}
@@ -2325,6 +2326,9 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 						_ = prepared[rem].lease.Abort(prepared[rem].req.Context())
 					}
 				}
+				if parentLease != nil {
+					_ = parentLease.Finish(r.Context(), execution.Result{Err: settleErr, NotSent: true})
+				}
 				quotaFailedErr = settleErr
 				parentUsage.noteError(settleErr)
 				pw.WriteHeader(quotaErrorStatus(settleErr))
@@ -2342,8 +2346,16 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 				childFailStatus = childBuf.statusCode()
 				childFailHeaders = childBuf.Header()
 				childFailBody = childBuf.body.Bytes()
-				parentUsage.noteClass(childInvocationErrorClass(childFailStatus, childFailHeaders, childFailBody, "delegate_invocation_failed"))
+				errClass := childInvocationErrorClass(childFailStatus, childFailHeaders, childFailBody, "delegate_invocation_failed")
+				_ = finishSharedAgentQuotaLease(r.Context(), parentLease, shared, ver, childFailStatus, errors.New(errClass))
+				parentUsage.noteClass(errClass)
 				pw.WriteHeader(childFailStatus)
+				return
+			}
+			if finErr := finishSharedAgentQuotaLease(r.Context(), parentLease, shared, ver, http.StatusOK, nil); finErr != nil {
+				quotaFailedErr = finErr
+				parentUsage.noteError(finErr)
+				pw.WriteHeader(quotaErrorStatus(finErr))
 				return
 			}
 			rawBytes := bytes.TrimSpace(childBuf.body.Bytes())
@@ -2365,8 +2377,16 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 			childFailStatus = childBuf.statusCode()
 			childFailHeaders = childBuf.Header()
 			childFailBody = childBuf.body.Bytes()
-			parentUsage.noteClass(childInvocationErrorClass(childFailStatus, childFailHeaders, childFailBody, "model_invocation_failed"))
+			errClass := childInvocationErrorClass(childFailStatus, childFailHeaders, childFailBody, "model_invocation_failed")
+			_ = finishSharedAgentQuotaLease(r.Context(), parentLease, shared, ver, childFailStatus, errors.New(errClass))
+			parentUsage.noteClass(errClass)
 			pw.WriteHeader(childFailStatus)
+			return
+		}
+		if finErr := finishSharedAgentQuotaLease(r.Context(), parentLease, shared, ver, http.StatusOK, nil); finErr != nil {
+			quotaFailedErr = finErr
+			parentUsage.noteError(finErr)
+			pw.WriteHeader(quotaErrorStatus(finErr))
 			return
 		}
 		rawBytes := bytes.TrimSpace(childBuf.body.Bytes())
@@ -2517,13 +2537,11 @@ func (h *ConnectedHandler) prepareSharedAgentQuotaLease(
 	})
 }
 
-func settleSharedAgentQuotaLease(
+func beginSharedAgentQuotaLease(
 	ctx context.Context,
 	usage *usageCapture,
 	rawLease execution.Lease,
-	shared *agentplex.SharedAgent,
-	ver *agentplex.SharedAgentVersion,
-) (string, error) {
+) (execution.Lease, string, error) {
 	var attemptID string
 	if receipt, ok := rawLease.(execution.Receipt); ok {
 		attemptID = receipt.AttemptID()
@@ -2534,7 +2552,29 @@ func settleSharedAgentQuotaLease(
 	}
 	if dispErr := lease.BeforeDispatch(ctx); dispErr != nil {
 		_ = lease.Finish(ctx, execution.Result{Err: dispErr, NotSent: true})
-		return attemptID, dispErr
+		return nil, attemptID, dispErr
+	}
+	return lease, attemptID, nil
+}
+
+func finishSharedAgentQuotaLease(
+	ctx context.Context,
+	lease execution.Lease,
+	shared *agentplex.SharedAgent,
+	ver *agentplex.SharedAgentVersion,
+	statusCode int,
+	cause error,
+) error {
+	if lease == nil {
+		return nil
+	}
+	if execution.RejectedBeforeProcessing(statusCode) {
+		return lease.Finish(ctx, execution.Result{
+			StatusCode:       statusCode,
+			ResponseComplete: true,
+			Rejected:         true,
+			Err:              cause,
+		})
 	}
 	if obsErr := lease.Observe(ctx, execution.Observation{
 		Source:     "upstream",
@@ -2543,17 +2583,18 @@ func settleSharedAgentQuotaLease(
 		Cumulative: true,
 		Terminal:   true,
 	}); obsErr != nil {
-		_ = lease.Finish(ctx, execution.Result{Err: obsErr})
-		return attemptID, obsErr
+		return errors.Join(obsErr, lease.Finish(ctx, execution.Result{
+			StatusCode:       statusCode,
+			ResponseComplete: true,
+			Err:              obsErr,
+		}))
 	}
-	if finErr := lease.Finish(ctx, execution.Result{
-		StatusCode:       http.StatusOK,
+	return lease.Finish(ctx, execution.Result{
+		StatusCode:       statusCode,
 		ResponseComplete: true,
 		Terminal:         true,
-	}); finErr != nil {
-		return attemptID, finErr
-	}
-	return attemptID, nil
+		Err:              cause,
+	})
 }
 
 // InvokeSharedAgent serves POST /api/v1/a2a/shared/{id}/invoke.

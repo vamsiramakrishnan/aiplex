@@ -60,6 +60,51 @@ func (a *SharedAgent) Clone() *SharedAgent {
 	return &cp
 }
 
+// AuthorizerContext records the server-verified authorization context of the
+// caller that published a SharedAgentVersion. It is persisted inside the
+// version store record for off-request owner skill checks and omitted from
+// public SharedAgentVersion JSON responses.
+type AuthorizerContext struct {
+	PrincipalID string   `json:"principal_id,omitempty"`
+	AgentID     string   `json:"agent_id,omitempty"`
+	IsWorkforce bool     `json:"is_workforce,omitempty"`
+	GroupSource string   `json:"group_source,omitempty"`
+	Groups      []string `json:"groups,omitempty"`
+	GroupsKnown bool     `json:"groups_known,omitempty"`
+	ClientID    string   `json:"client_id,omitempty"`
+}
+
+// Clone returns a deep copy of AuthorizerContext.
+func (a *AuthorizerContext) Clone() *AuthorizerContext {
+	if a == nil {
+		return nil
+	}
+	cp := *a
+	if a.Groups != nil {
+		cp.Groups = append([]string(nil), a.Groups...)
+	}
+	return &cp
+}
+
+func authorizerFromCaller(caller sharing.Caller) *AuthorizerContext {
+	var groups []string
+	if caller.GroupsKnown {
+		groups = sharing.QualifyGroups(caller.GroupSource, caller.Groups)
+		if groups == nil {
+			groups = []string{}
+		}
+	}
+	return &AuthorizerContext{
+		PrincipalID: caller.PrincipalID,
+		AgentID:     caller.AgentID,
+		IsWorkforce: caller.IsWorkforce,
+		GroupSource: caller.GroupSource,
+		Groups:      groups,
+		GroupsKnown: caller.GroupsKnown,
+		ClientID:    caller.ClientID,
+	}
+}
+
 // SharedAgentVersion is one immutable published agent version (KindSharedAgentVersion = "shared-agent-version").
 type SharedAgentVersion struct {
 	AgentID    string             `json:"agent_id"`
@@ -70,6 +115,7 @@ type SharedAgentVersion struct {
 	Notes      string             `json:"notes,omitempty"`
 	Provenance sharing.Provenance `json:"provenance"`
 	Revision   uint64             `json:"revision"`
+	Authorizer *AuthorizerContext `json:"-"`
 }
 
 // Clone returns a deep copy of SharedAgentVersion.
@@ -80,6 +126,7 @@ func (v *SharedAgentVersion) Clone() *SharedAgentVersion {
 	cp := *v
 	cp.Spec = v.Spec.Clone()
 	cp.Provenance = v.Provenance.Clone()
+	cp.Authorizer = v.Authorizer.Clone()
 	return &cp
 }
 
@@ -422,14 +469,28 @@ func decodeAgentRecord(rec resources.Record, expectedTenant string) (*SharedAgen
 	return &ag, nil
 }
 
+type storedSharedAgentVersion struct {
+	SharedAgentVersion
+	Authorizer *AuthorizerContext `json:"authorizer,omitempty"`
+}
+
+func encodeAgentVersionRecord(ver *SharedAgentVersion) ([]byte, error) {
+	return json.Marshal(storedSharedAgentVersion{
+		SharedAgentVersion: *ver,
+		Authorizer:         ver.Authorizer,
+	})
+}
+
 func decodeAgentVersionRecord(rec resources.Record, expectedTenant string) (*SharedAgentVersion, error) {
 	if rec.TenantID != expectedTenant || rec.Kind != KindSharedAgentVersion {
 		return nil, fmt.Errorf("%w: shared agent version namespace mismatch", ErrInvalid)
 	}
-	var ver SharedAgentVersion
-	if err := json.Unmarshal(rec.Spec, &ver); err != nil {
+	var stored storedSharedAgentVersion
+	if err := json.Unmarshal(rec.Spec, &stored); err != nil {
 		return nil, fmt.Errorf("%w: malformed shared agent version record: %v", ErrInvalid, err)
 	}
+	ver := stored.SharedAgentVersion
+	ver.Authorizer = stored.Authorizer.Clone()
 	if ver.TenantID != expectedTenant {
 		return nil, fmt.Errorf("%w: shared agent version tenant mismatch", ErrInvalid)
 	}
@@ -441,7 +502,7 @@ func decodeAgentVersionRecord(rec resources.Record, expectedTenant string) (*Sha
 	return &ver, nil
 }
 
-// Create creates a new tenant-scoped shared agent and its immutable initial version.
+// Create creates a new tenant-scoped shared agent and its initial version.
 func (s *Service) Create(ctx context.Context, caller sharing.Caller, in CreateInput) (*SharedAgent, *SharedAgentVersion, error) {
 	return s.createWithLineage(ctx, caller, in, nil)
 }
@@ -510,8 +571,9 @@ func (s *Service) createWithLineage(ctx context.Context, caller sharing.Caller, 
 		Spec:       normSpec,
 		Notes:      in.Notes,
 		Provenance: prov,
+		Authorizer: authorizerFromCaller(caller),
 	}
-	verBytes, err := json.Marshal(ver)
+	verBytes, err := encodeAgentVersionRecord(ver)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -528,6 +590,11 @@ func (s *Service) createWithLineage(ctx context.Context, caller sharing.Caller, 
 			if rErr != nil {
 				return nil, nil, ErrAlreadyExists
 			}
+			rVer, dErr := decodeAgentVersionRecord(reread, caller.TenantID)
+			if dErr != nil {
+				return nil, nil, dErr
+			}
+			ver = rVer
 			savedVer = reread
 		} else {
 			return nil, nil, err
@@ -674,8 +741,9 @@ func (s *Service) PublishVersion(ctx context.Context, caller sharing.Caller, id 
 			Spec:       normSpec,
 			Notes:      in.Notes,
 			Provenance: prov,
+			Authorizer: authorizerFromCaller(caller),
 		}
-		verBytes, mErr := json.Marshal(newVer)
+		verBytes, mErr := encodeAgentVersionRecord(newVer)
 		if mErr != nil {
 			return nil, nil, mErr
 		}

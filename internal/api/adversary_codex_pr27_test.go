@@ -5,22 +5,28 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/internal/auth"
+	"github.com/vamsiramakrishnan/aiplex/internal/connections"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/pkg/agentplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/budgets"
+	"github.com/vamsiramakrishnan/aiplex/pkg/clientplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/cloudagents"
+	"github.com/vamsiramakrishnan/aiplex/pkg/endpointpolicy"
 	"github.com/vamsiramakrishnan/aiplex/pkg/errorcode"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
+	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/sharing"
 	"github.com/vamsiramakrishnan/aiplex/pkg/skillsplex"
+	"github.com/vamsiramakrishnan/aiplex/pkg/toolcredential"
 	"github.com/vamsiramakrishnan/aiplex/pkg/toolpolicy"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 )
@@ -1301,13 +1307,21 @@ func TestCodexPR27_SharedAgentParentExchangeAdmittedAndSettledThroughQuotaHost(t
 			"usd":      {ID: "usd", Unit: "money", Currency: "USD", Scale: 6},
 		},
 		Accounts: []quotaplex.Account{{ID: "team", Priority: 10, TenantWide: true}},
-		// Limit concurrency to 1 to also prove settling parent before child model
-		// dispatch never self-deadlocks under ConcurrencyRule{Limit: 1}!
-		Concurrency: []quotaplex.ConcurrencyRule{{
-			ID:    "strict-serial",
-			Scope: quotaplex.Scope{Kind: "tenant"},
-			Limit: 1,
-		}},
+		// Limit aiplex-agent concurrency to 1 while parent holds its lease across
+		// child model execution, with a tenant-wide ceiling covering child planes.
+		Concurrency: []quotaplex.ConcurrencyRule{
+			{
+				ID:    "tenant-cap",
+				Scope: quotaplex.Scope{Kind: "tenant"},
+				Limit: 64,
+			},
+			{
+				ID:    "strict-serial",
+				Scope: quotaplex.Scope{Kind: "tenant"},
+				Match: quotaplex.Match{Provider: "aiplex-agent"},
+				Limit: 1,
+			},
+		},
 	}
 	explicitBinding := QuotaBinding{
 		ID:               "explicit-quarantined-shared-agent",
@@ -1886,3 +1900,269 @@ func TestCodexPR27_GetAndShareSharedAgentLoadsDigestAddressedSpec(t *testing.T) 
 	}
 }
 
+// Codex PR #27 Round-8 P1: Parent shared-agent quota lease must remain active
+// across child model/delegate execution so a provider="aiplex-agent"
+// concurrency limit of 1 rejects overlapping shared-agent invocations while a
+// downstream model call is in flight, and releases once child execution ends.
+func TestCodexPR27_SharedAgentParentHoldsConcurrencyPermitUntilChildCompletes(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Minute)
+	env := newSharingTrustEnv(t)
+
+	inFlight := make(chan struct{})
+	releaseGate := make(chan struct{})
+	var gateOnce sync.Once
+
+	gatedLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gateOnce.Do(func() {
+			close(inFlight)
+			<-releaseGate
+		})
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"chatcmpl-1","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"gated-ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}`))
+	}))
+	t.Cleanup(gatedLLM.Close)
+
+	rt, err := connections.New(connections.Config{
+		Network: endpointpolicy.Config{
+			AllowedOrigins: []string{gatedLLM.URL},
+			AllowLoopback:  true,
+			Timeout:        5 * time.Second,
+		},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	credProv, err := toolcredential.NewProvider(toolcredential.Config{
+		HTTPClient: rt.HTTP,
+		Policy:     rt.Policy,
+		Secrets:    providerTestSecrets{"tenant-a/provider-key": providerTestSecret},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.h.Runtime = rt
+	env.h.ToolCredentials = credProv
+
+	gatedSurf := providerConnection(
+		t,
+		gatedLLM.URL,
+		modelapi.Provider{ID: modelapi.ProviderOpenAICompatible, UsageSemantics: modelapi.UsageSemanticsOpenAI},
+		"openai-chat",
+		bearerRef,
+		"compat.chat-completions",
+	)
+	gatedSurf.Surface.ID = "gated-surf"
+	gatedSurf.Surface.Models = []string{"gated-gpt"}
+	rawSurf, _ := json.Marshal(gatedSurf)
+	if _, err := env.store.Put(context.Background(), resources.Record{
+		TenantID: "tenant-a",
+		Kind:     "model-surface",
+		ID:       "gated-surf",
+		Spec:     rawSurf,
+	}, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	env.putAccessPoint(AccessPoint{
+		ID:          "team-ap",
+		CallerKinds: []string{CallerUser, CallerAgent},
+		Models:      []AccessPointModel{{Name: "gated-gpt", SurfaceRef: "gated-surf", NativeModel: "gated-gpt"}},
+	})
+
+	policy := quotaplex.Policy{
+		Version:     quotaplex.Version,
+		TenantID:    "tenant-a",
+		ID:          "shared-agent-concurrency-policy",
+		Revision:    1,
+		EffectiveAt: now.Add(-time.Hour),
+		Meters: map[string]quotaplex.Meter{
+			"requests": {ID: "requests", Unit: "requests"},
+			"usd":      {ID: "usd", Unit: "money", Currency: "USD", Scale: 6},
+		},
+		Accounts: []quotaplex.Account{{ID: "team", Priority: 10, TenantWide: true}},
+		Concurrency: []quotaplex.ConcurrencyRule{
+			{
+				ID:    "tenant-cap",
+				Scope: quotaplex.Scope{Kind: "tenant"},
+				Limit: 64,
+			},
+			{
+				ID:    "one-shared-agent-at-a-time",
+				Scope: quotaplex.Scope{Kind: "tenant"},
+				Match: quotaplex.Match{Provider: "aiplex-agent"},
+				Limit: 1,
+			},
+		},
+	}
+	qHost, err := NewQuotaHost(context.Background(), QuotaHostConfig{
+		MaxMembershipAge: time.Hour,
+		Tenants:          []QuotaTenantConfig{{Policy: policy, Activate: true}},
+		Bindings: []QuotaBinding{{
+			ID:               "gated-openai",
+			TenantID:         "tenant-a",
+			Plane:            "llmplex",
+			ResourceID:       "gated-surf",
+			OperationID:      "compat.chat-completions",
+			Model:            "gated-gpt",
+			Profile:          quotaProfileRequests,
+			FundingAccountID: "team",
+			Provider:         "openai-compatible",
+			Meters:           map[string]string{"requests": "requests"},
+		}},
+	}, quotaplex.NewMemoryStore(), func() time.Time { return now }, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.h.Quota = qHost
+	env.h.ResolveAccess = func(_ context.Context, id *models.WIFIdentity) (*models.ResolvedAccess, error) {
+		env.mu.Lock()
+		roles := append([]models.IAMRole(nil), env.roles...)
+		scopes := append([]string(nil), env.scopes...)
+		env.mu.Unlock()
+		return &models.ResolvedAccess{Identity: *id, Roles: roles, Scopes: scopes}, nil
+	}
+
+	asVerifiedQuotaUser(env, now, "alice", nil, []string{"eng"}, "llm:surface:*", "llm:model:*")
+	createBody := `{"id":"serial-bot","visibility":"tenant","spec":{"name":"Serial Bot","model":"gated-gpt","instructions":"be brief"}}`
+	if w := env.do(http.MethodPost, "/api/v1/a2a/shared", createBody); w.Code != http.StatusCreated {
+		t.Fatalf("create serial-bot: %d %s", w.Code, w.Body.String())
+	}
+
+	var firstCode int
+	var firstBody string
+	firstDone := make(chan struct{})
+	go func() {
+		defer close(firstDone)
+		w1 := env.do(http.MethodPost, "/ap/team-ap/agents/serial-bot/invoke", `{"input":"first"}`)
+		firstCode = w1.Code
+		firstBody = w1.Body.String()
+	}()
+
+	// Wait until Invocation 1 is blocked inside the downstream model call (or fail fast if w1 returned early).
+	select {
+	case <-inFlight:
+	case <-firstDone:
+		t.Fatalf("first invocation returned before reaching gatedLLM: %d %s", firstCode, firstBody)
+	}
+
+	// Invocation 2 arrives while Invocation 1's child model call is still in-flight:
+	// MUST be rejected 429 because parent lease still holds the single concurrency permit!
+	wOverlap := env.do(http.MethodPost, "/ap/team-ap/agents/serial-bot/invoke", `{"input":"second-overlapping"}`)
+	if wOverlap.Code != http.StatusTooManyRequests {
+		close(releaseGate)
+		<-firstDone
+		t.Fatalf("expected overlapping shared-agent invocation to be rejected 429 while child model is in-flight, got %d %s", wOverlap.Code, wOverlap.Body.String())
+	}
+
+	// Release Invocation 1 and verify it finishes 200, then Invocation 3 succeeds 200!
+	close(releaseGate)
+	<-firstDone
+	if firstCode != http.StatusOK {
+		t.Fatalf("expected first invocation 200 OK, got %d %s", firstCode, firstBody)
+	}
+	wAfter := env.do(http.MethodPost, "/ap/team-ap/agents/serial-bot/invoke", `{"input":"third-after-release"}`)
+	if wAfter.Code != http.StatusOK {
+		t.Fatalf("expected invocation after permit release to succeed 200, got %d %s", wAfter.Code, wAfter.Body.String())
+	}
+}
+
+// Codex PR #27 Round-8 P2: Personally owned shared agents referencing skills
+// accessible via group or client grants must succeed when invoked by the owner
+// or another authorized caller, while failing closed when the owner's live
+// group membership is removed or the skill grant is revoked.
+func TestCodexPR27_GroupAndClientGrantedSkillWorksOnPersonallyOwnedSharedAgent(t *testing.T) {
+	env := newSharingTrustEnv(t)
+	env.putAccessPoint(AccessPoint{
+		ID:          "team-ap",
+		CallerKinds: []string{CallerUser, CallerAgent, CallerClient},
+		Models:      []AccessPointModel{{Name: "mock-gpt", SurfaceRef: "openai-surf", NativeModel: "mock-gpt"}},
+	})
+
+	regSpec, _ := json.Marshal(clientplex.Registration{ID: "ide-cli"})
+	if _, err := env.store.Put(context.Background(), resources.Record{
+		TenantID: "tenant-a",
+		Kind:     clientplex.Kind,
+		ID:       "ide-cli",
+		Spec:     regSpec,
+	}, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	setUserWithClient := func(user string, groups []string, azp string) {
+		env.asUser(user, nil, groups, "llm:surface:*", "llm:model:*")
+		env.mu.Lock()
+		env.identity.AuthorizedParty = azp
+		env.mu.Unlock()
+	}
+
+	// Carol creates one skill granted to group "eng" and one granted to client "ide-cli".
+	setUserWithClient("carol", []string{"platform"}, "")
+	wGroupSk := env.do(http.MethodPost, "/ap/team-ap/skills", `{
+		"id": "eng-playbook",
+		"name": "eng-playbook",
+		"visibility": "shared",
+		"grants": [{"subject_kind": "group", "subject": "eng", "verbs": ["read", "use"]}],
+		"files": [{"path": "SKILL.md", "content": "---\nname: eng-playbook\ndescription: eng\n---\neng rules\n"}]
+	}`)
+	if wGroupSk.Code != http.StatusCreated {
+		t.Fatalf("create eng-playbook: %d %s", wGroupSk.Code, wGroupSk.Body.String())
+	}
+	wClientSk := env.do(http.MethodPost, "/ap/team-ap/skills", `{
+		"id": "ide-conventions",
+		"name": "ide-conventions",
+		"visibility": "shared",
+		"grants": [{"subject_kind": "client", "subject": "ide-cli", "verbs": ["read", "use"]}],
+		"files": [{"path": "SKILL.md", "content": "---\nname: ide-conventions\ndescription: ide\n---\nide rules\n"}]
+	}`)
+	if wClientSk.Code != http.StatusCreated {
+		t.Fatalf("create ide-conventions: %d %s", wClientSk.Code, wClientSk.Body.String())
+	}
+
+	// Alice (in group "eng", using client "ide-cli") creates a personally owned SharedAgent referencing both skills.
+	setUserWithClient("alice", []string{"eng"}, "ide-cli")
+	wAg := env.do(http.MethodPost, "/ap/team-ap/agents/shared", `{
+		"id": "alice-eng-helper",
+		"visibility": "shared",
+		"grants": [{"subject_kind": "group", "subject": "eng", "verbs": ["read", "invoke"]}],
+		"spec": {
+			"name": "Alice Eng Helper",
+			"model": "mock-gpt",
+			"instructions": "follow playbooks",
+			"skill_refs": [{"skill_id": "eng-playbook"}, {"skill_id": "ide-conventions"}]
+		}
+	}`)
+	if wAg.Code != http.StatusCreated {
+		t.Fatalf("alice create shared agent: %d %s", wAg.Code, wAg.Body.String())
+	}
+
+	// 1. Alice herself invokes her personally owned agent -> 200 OK!
+	wAlice := env.do(http.MethodPost, "/ap/team-ap/agents/alice-eng-helper/invoke", `{"input":"check"}`)
+	if wAlice.Code != http.StatusOK {
+		t.Fatalf("expected owner Alice invoke 200 OK, got %d %s", wAlice.Code, wAlice.Body.String())
+	}
+
+	// 2. Bob (also in group "eng", using client "ide-cli") invokes Alice's agent -> 200 OK!
+	setUserWithClient("bob", []string{"eng"}, "ide-cli")
+	wBob := env.do(http.MethodPost, "/ap/team-ap/agents/alice-eng-helper/invoke", `{"input":"check"}`)
+	if wBob.Code != http.StatusOK {
+		t.Fatalf("expected peer Bob invoke 200 OK, got %d %s", wBob.Code, wBob.Body.String())
+	}
+
+	// 3. Alice is removed from group "eng" in her live token -> live owner check fails closed 403!
+	setUserWithClient("alice", []string{"sales"}, "ide-cli")
+	wAliceRemoved := env.do(http.MethodPost, "/ap/team-ap/agents/alice-eng-helper/invoke", `{"input":"check"}`)
+	if wAliceRemoved.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when owner Alice lost live 'eng' group membership, got %d %s", wAliceRemoved.Code, wAliceRemoved.Body.String())
+	}
+
+	// 4. Carol revokes the client grant on ide-conventions -> Bob's invocation fails closed 403!
+	setUserWithClient("carol", []string{"platform"}, "")
+	if wRev := env.do(http.MethodPut, "/ap/team-ap/skills/ide-conventions/shares", `{"visibility":"shared","grants":[]}`); wRev.Code != http.StatusOK {
+		t.Fatalf("revoke ide-conventions grant: %d %s", wRev.Code, wRev.Body.String())
+	}
+	setUserWithClient("bob", []string{"eng"}, "ide-cli")
+	wBobAfterRevoke := env.do(http.MethodPost, "/ap/team-ap/agents/alice-eng-helper/invoke", `{"input":"check"}`)
+	if wBobAfterRevoke.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 after skill grant revoked, got %d %s", wBobAfterRevoke.Code, wBobAfterRevoke.Body.String())
+	}
+}

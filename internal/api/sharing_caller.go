@@ -442,6 +442,63 @@ func callerFromResourceOwner(tenant string, owner sharing.Owner) sharing.Caller 
 	return c
 }
 
+// resolveSharedAgentOwnerCaller constructs the verified authorization context of
+// a SharedAgent's owner when checking referenced skills. When the invoking
+// caller is the owner principal, their live verified groups and client context
+// are used directly (so IdP group removal takes immediate effect). Otherwise,
+// when the version's verified publisher still matches the current owner, the
+// publisher's verified publish-time group/client context is preserved.
+func resolveSharedAgentOwnerCaller(
+	tenant string,
+	owner sharing.Owner,
+	ver *agentplex.SharedAgentVersion,
+	invokingCaller sharing.Caller,
+) sharing.Caller {
+	c := callerFromResourceOwner(tenant, owner)
+	if owner.PrincipalID != "" && invokingCaller.PrincipalID == owner.PrincipalID {
+		c.IsWorkforce = invokingCaller.IsWorkforce && owner.AgentID == ""
+		c.GroupSource = invokingCaller.GroupSource
+		c.Groups = append([]string(nil), invokingCaller.Groups...)
+		c.RawGroups = append([]string(nil), invokingCaller.RawGroups...)
+		c.GroupsKnown = invokingCaller.GroupsKnown
+		if owner.AgentID == invokingCaller.AgentID {
+			c.ClientID = invokingCaller.ClientID
+			c.IsAdmin = invokingCaller.IsAdmin && invokingCaller.CallerKind != sharing.CallerAgent
+		}
+		return c
+	}
+	if ver != nil && ver.Authorizer != nil {
+		authz := ver.Authorizer
+		if owner.PrincipalID != "" && authz.PrincipalID == owner.PrincipalID && authz.AgentID == owner.AgentID {
+			c.IsWorkforce = authz.IsWorkforce && owner.AgentID == ""
+			if authz.GroupsKnown {
+				c.GroupSource = authz.GroupSource
+				c.Groups = append([]string(nil), authz.Groups...)
+				c.GroupsKnown = true
+			}
+			c.ClientID = authz.ClientID
+			return c
+		}
+		if owner.PrincipalID == "" && owner.Group != "" && authz.AgentID == owner.AgentID {
+			authCaller := sharing.Caller{
+				TenantID:    tenant,
+				GroupSource: authz.GroupSource,
+				Groups:      authz.Groups,
+				GroupsKnown: authz.GroupsKnown,
+			}
+			if sharing.CallerMatchesGroup(authCaller, owner.Group) {
+				if authz.GroupsKnown {
+					c.GroupSource = authz.GroupSource
+					c.Groups = append([]string(nil), authz.Groups...)
+					c.GroupsKnown = true
+				}
+				c.ClientID = authz.ClientID
+			}
+		}
+	}
+	return c
+}
+
 func (h *ConnectedHandler) resolveExplicitAccessPoint(r *http.Request, tenant, targetID string) (AccessPoint, *accessPointCall, int, string, string, bool) {
 	rec, loadedAP, err := h.loadAccessPointRecord(r.Context(), tenant, targetID)
 	if err != nil {
