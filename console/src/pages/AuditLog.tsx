@@ -1,30 +1,33 @@
 import { Fragment, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { exportAuditNDJSON, listAuditEvents, type AuditEvent, type AuditFilter } from '../api/audit'
-import { ErrorNotice } from '../components/Forbidden'
+import { ErrorNotice, isForbidden } from '../components/Forbidden'
 import { useToast } from '../components/Toast'
 import {
-  Button, Code, DescriptionList, EmptyState, Field, Loading, Page, PageHeader, Panel, Section,
+  Button, Code, DescriptionList, EmptyState, Field, LoadError, Loading, Page, PageHeader, Panel, Section,
   StatusBadge, Table, Td, Th, inputClass, selectClass, type Tone,
 } from '../components/ui'
 import { useAccess } from '../hooks/useAccess'
 
-const RESOURCE_KINDS = [
-  '',
-  'access-point',
-  'budget',
-  'model-surface',
-  'tool-connection',
-  'agent-connection',
-  'hook-policy',
-  'alert-webhook',
-  'model-price',
-  'role-binding',
-  'tenant',
-  'user-provider',
-  'agent-identity',
-  'quota-policy',
+/** The resource kinds and action verbs the server records (pkg/audit ClassifyMutation); the filter matches them exactly. */
+export const RESOURCE_KINDS = [
+  'access_point', 'agent', 'agent_connection', 'agent_identity', 'alert_webhook', 'budget', 'client_destination',
+  'client_registration', 'delegation', 'deployment_intent', 'deployment_plan', 'deployment_provider', 'envoylite_bundle',
+  'execution_run', 'hook_policy', 'instance', 'llm_provider', 'llm_route', 'mdm_bundle', 'model_price', 'model_surface',
+  'network_profile', 'quota_loan', 'quota_policy', 'quota_reconciliation', 'role_binding', 'tenant', 'tool_connection',
+  'user_identity_provider',
 ]
+export const ACTIONS = [
+  'create', 'upsert', 'update', 'delete', 'test', 'verify', 'plan', 'preview', 'validate', 'render', 'import',
+  'purge', 'return', 'apply', 'approve', 'execute', 'observe', 'invalidate', 'redrive', 'reconcile', 'cancel',
+  'signal', 'compensate', 'compact', 'feedback',
+]
+const WORDS: Record<string, string> = { llm: 'LLM', mdm: 'MDM' }
+const kindLabel = (k: string) => {
+  const words = k.split('_').map((w) => WORDS[w] ?? w)
+  const text = words.join(' ')
+  return text.charAt(0).toUpperCase() + text.slice(1)
+}
 
 function codeTone(code: number): Tone {
   if (code >= 500) return 'denied'
@@ -101,7 +104,8 @@ export default function AuditLog() {
           {(control) => (
             <select {...control} value={filter.resource_kind ?? ''} className={selectClass}
               onChange={(e) => { setCursors([]); setFilter((f) => ({ ...f, resource_kind: e.target.value || undefined, cursor: undefined })) }}>
-              {RESOURCE_KINDS.map((k) => <option key={k || 'all'} value={k}>{k || 'All resources'}</option>)}
+              <option value="">All resources</option>
+              {RESOURCE_KINDS.map((k) => <option key={k} value={k}>{kindLabel(k)}</option>)}
             </select>
           )}
         </Field>
@@ -110,10 +114,7 @@ export default function AuditLog() {
             <select {...control} value={filter.action ?? ''} className={selectClass}
               onChange={(e) => { setCursors([]); setFilter((f) => ({ ...f, action: e.target.value || undefined, cursor: undefined })) }}>
               <option value="">All actions</option>
-              <option value="create">create</option>
-              <option value="upsert">upsert</option>
-              <option value="update">update</option>
-              <option value="delete">delete</option>
+              {ACTIONS.map((a) => <option key={a} value={a}>{a}</option>)}
             </select>
           )}
         </Field>
@@ -125,10 +126,12 @@ export default function AuditLog() {
         </Field>
       </Panel>
 
-      {query.isError && <ErrorNotice error={query.error} need="operator" what="audit log" onRetry={() => query.refetch()} />}
-
       <Section title="Events">
-        {query.isLoading ? (
+        {query.isError ? (
+          isForbidden(query.error)
+            ? <ErrorNotice error={query.error} need="operator" what="audit log" />
+            : <LoadError what="audit events" error={query.error} onRetry={() => void query.refetch()} />
+        ) : !query.data ? (
           <Loading label="Loading audit events" />
         ) : events.length === 0 ? (
           <EmptyState>No control-plane changes are recorded for this filter.</EmptyState>
@@ -188,7 +191,7 @@ export default function AuditLog() {
             </tbody>
           </Table>
         )}
-        {query.data && (
+        {query.data && !query.isError && (
           <div className="flex items-center justify-between gap-4 text-sm text-muted">
             <span>{events.length} {events.length === 1 ? 'event' : 'events'} on this page</span>
             <div className="flex gap-2">

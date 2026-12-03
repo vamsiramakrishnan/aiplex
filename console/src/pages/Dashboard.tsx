@@ -70,14 +70,13 @@ export default function Dashboard() {
   const tokenTotal = input.total + output.total
   // A failed refresh keeps the last good data; it is shown, labelled with when it was fetched (see FailedRefresh).
   const ledgerKnown = !!ledger.data
-  const statsDenied = s.policy_denials_24h
 
   const spend = !ledger.data
     ? <>{UNKNOWN}{ledger.isError && <span className="block text-xs font-normal text-muted">usage ledger unavailable</span>}</>
     : costs.length === 0 ? (groups.length ? UNKNOWN : '0')
     : costs.map(c => <span key={`${c.currency}-${c.basis}`} className="block">{formatTotal(c)} <span className="text-xs font-normal text-muted">{c.basis}</span></span>)
   const tokens = !ledgerKnown ? UNKNOWN : input.reported || output.reported ? formatCount(tokenTotal.toString()) : groups.length ? UNKNOWN : '0'
-  const deniedCount = denied > 0n ? formatCount(denied.toString()) : statsDenied != null ? formatCount(statsDenied) : ledgerKnown ? formatCount(denied.toString()) : UNKNOWN
+  const deniedCount = ledgerKnown ? formatCount(denied.toString()) : UNKNOWN
   const modules: Array<{ label: string; dot: string; count: number | null | undefined }> = [
     { label: 'MCPlex', dot: 'bg-module-mcplex', count: s.mcplex_instances },
     { label: 'A2APlex', dot: 'bg-module-a2aplex', count: s.a2aplex_instances },
@@ -96,7 +95,7 @@ export default function Dashboard() {
         <Stat label="Total instances" value={s.total_instances ?? UNKNOWN} />
         <Stat label="Running" value={s.running_instances ?? UNKNOWN} />
         <Stat label="Registered agents" value={s.registered_agents ?? UNKNOWN} />
-        <Stat label="Modules in use" value={s.active_planes ?? UNKNOWN} detail="Modules with at least one instance" />
+        <Stat label="A2A delegations (all time)" value={formatCount(s.a2a_delegations_24h)} detail="Every delegation recorded, not a 24-hour count" />
       </div>
 
       <Section title="Instances by module">
@@ -114,16 +113,18 @@ export default function Dashboard() {
       </Section>
 
       <Section title="Last 24 hours" description="From the usage ledger. Cost is shown with its basis, estimated or settled; unknown means the ledger holds no figure.">
-        <div className="grid grid-cols-2 gap-4 lg:grid-cols-5">
+        <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
           <Stat label="LLM spend" value={spend} />
           <Stat label="Tokens" value={tokens} />
           <Stat label="Requests" value={ledgerKnown ? formatCount(requests.toString()) : UNKNOWN} />
           <Stat label="Denied requests" value={deniedCount} />
-          <Stat label="A2A delegations" value={formatCount(s.a2a_delegations_24h)} />
         </div>
       </Section>
 
-      <Section title="Recent policy denials">
+      <Section title="Recent policy denials" description="The latest denials of any age, newest first.">
+        <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+          <Stat label="Policy denials (24 h)" value={formatCount(s.policy_denials_24h)} detail="From the registry, not the usage ledger" />
+        </div>
         {denials.isError && <FailedRefresh what="policy denials" error={denials.error as Error} hasData={!!denials.data} updatedAt={denials.dataUpdatedAt} onRetry={() => void denials.refetch()} />}
         {denials.isError && !denials.data ? null : denials.isPending ? (
           <Loading label="Loading policy denials" />
@@ -135,7 +136,7 @@ export default function Dashboard() {
             <tbody>
               {denials.data.map((d) => (
                 <tr key={d.id}>
-                  <Td muted>{d.timestamp ? new Date(d.timestamp).toLocaleTimeString() : UNKNOWN}</Td>
+                  <Td muted>{d.timestamp ? new Date(d.timestamp).toLocaleString() : UNKNOWN}</Td>
                   <Td><Badge>{d.plane}</Badge></Td>
                   <Td mono>{d.agent_id}</Td>
                   <Td mono>{d.action}</Td>

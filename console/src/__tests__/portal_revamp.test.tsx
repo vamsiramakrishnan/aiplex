@@ -167,8 +167,8 @@ describe('Revamped Single-Pane-of-Glass Admin Portal screens', () => {
     })
     mount(<Alerts />)
     expect(await screen.findByText('FinOps Slack')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Send test ping' }))
-    await waitFor(() => expect(screen.getByText(/HTTP 200 \(32 ms\)/)).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: 'Send test ping to finops-slack' }))
+    await waitFor(() => expect(screen.getByText(/Last test: HTTP 200 in 32 ms/)).toBeInTheDocument())
   })
 
   it('renders the Integrations tabs (IAP, EnvoyLite, MDM) and generates artifacts', async () => {

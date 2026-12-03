@@ -86,6 +86,7 @@ export default function Hooks() {
 
       <Section title="Limits">
         <ul className="list-disc space-y-1 pl-5 text-sm text-muted">
+          <li>Scopes add hooks and never remove them: a narrower policy (access point, model surface, tool connection) runs after the tenant policy and cannot turn it off.</li>
           <li>Streaming: when a response hook applies and the request streams, the policy&apos;s <Code>streaming</Code> setting decides. <Code>deny</Code> (the default) refuses the request before it is sent, with a message asking for a non-streaming request. <Code>buffer</Code> reads the whole response (up to 8 MiB) before re-emitting it, so time to first token becomes the time to the whole response, and only OpenAI Chat, Anthropic Messages, OpenAI Responses and Gemini streams are accepted: any other streamed format is refused. <Code>passthrough_uninspected</Code> relays the stream unchanged and uninspected.</li>
           <li>Hook decisions are not part of QuotaPlex replay: a retried request with the same idempotency key runs the hooks again.</li>
           <li>Redaction is pattern matching, not a guarantee that personal data or secrets are removed.</li>
