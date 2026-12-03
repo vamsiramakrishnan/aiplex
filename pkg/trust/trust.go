@@ -676,6 +676,14 @@ func (s *Service) Evaluate(ctx context.Context, target Target) (Summary, error) 
 			}
 		}
 
+		// Eligibility denials (caller quota/scope/grant refusals) and malformed
+		// client requests never executed the resource: retain their status counts
+		// above, but exclude them from promotion uses and peer-breadth evidence.
+		if (r.Status == usageledger.StatusDenied && isCallerEligibilityDenial(r)) ||
+			(r.Status == usageledger.StatusError && isClientRequestError(r)) {
+			continue
+		}
+
 		// Daily per-principal Sybil/loop cap on DeduplicatedUses.
 		dayKey := [2]string{r.PrincipalID, r.StartedAt.UTC().Format("2006-01-02")}
 		if dailyUses[dayKey] < policy.MaxUsesPerPrincipalPerDay {

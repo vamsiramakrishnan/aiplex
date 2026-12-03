@@ -835,4 +835,196 @@ func TestCodexPR27_UncommittedRejectedVersionsAreNeverResolvableAcrossSkillsAndA
 	}
 }
 
+// Codex PR #27 Round 4 P1 #1: Managed ledger records with StatusDenied caused
+// by caller-eligibility refusals (such as quota_exceeded) must retain their
+// Denied count without contributing to DeduplicatedUses, peerDeduplicatedUses,
+// or DistinctNonOwnerPrincipals (so 1 real peer + 4 quota-denied callers never
+// promotes a resource to trusted).
+func TestCodexPR27_CallerEligibilityDenialsExcludedFromTrustPromotionWhileRetainingDeniedCount(t *testing.T) {
+	env := newSharingTrustEnv(t)
+	env.putAccessPoint(AccessPoint{
+		ID:          "team-ap",
+		CallerKinds: []string{CallerUser, CallerAgent},
+		Models:      []AccessPointModel{{Name: "mock-gpt", SurfaceRef: "openai-surf", NativeModel: "mock-gpt"}},
+	})
+
+	env.asUser("alice", nil, []string{"authors"})
+	wCreate := env.do(http.MethodPost, "/ap/team-ap/skills", `{
+		"id": "promo-guard-skill",
+		"name": "promo-guard-skill",
+		"version": "v1",
+		"visibility": "tenant",
+		"files": [{"path": "SKILL.md", "content": "---\nname: promo-guard-skill\ndescription: v1\n---\n# v1\n"}]
+	}`)
+	if wCreate.Code != http.StatusCreated {
+		t.Fatalf("create skill: %d %s", wCreate.Code, wCreate.Body.String())
+	}
+	var pub SharedSkillPublishResponse
+	if err := json.Unmarshal(wCreate.Body.Bytes(), &pub); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Date(2026, 12, 2, 18, 0, 0, 0, time.UTC)
+	// 1 real peer ("peer-ok") makes 20 successful pulls:
+	for i := 0; i < 20; i++ {
+		started := now.Add(time.Duration(i) * time.Second)
+		if err := env.ledger.Append(context.Background(), usageledger.Record{
+			ID:             fmt.Sprintf("ok-%02d", i),
+			TenantID:       "tenant-a",
+			Plane:          usageledger.PlaneSkills,
+			Source:         usageledger.SourceManaged,
+			Status:         usageledger.StatusOK,
+			ResourceID:     "promo-guard-skill",
+			ResourceDigest: pub.Digest,
+			PrincipalID:    "principal-peer-ok",
+			CallerKind:     CallerUser,
+			CallerGroups:   []string{"peers-1"},
+			Requests:       1,
+			StartedAt:      started,
+			FinishedAt:     started.Add(5 * time.Millisecond),
+			LatencyMS:      5,
+			Cost:           usageledger.UnknownCost(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 4 distinct peers each make 5 quota-denied calls (20 denied calls total):
+	for p := 1; p <= 4; p++ {
+		for j := 0; j < 5; j++ {
+			started := now.Add(time.Duration(100+p*10+j) * time.Second)
+			if err := env.ledger.Append(context.Background(), usageledger.Record{
+				ID:             fmt.Sprintf("denied-%d-%d", p, j),
+				TenantID:       "tenant-a",
+				Plane:          usageledger.PlaneSkills,
+				Source:         usageledger.SourceManaged,
+				Status:         usageledger.StatusDenied,
+				ErrorClass:     "quota_exceeded",
+				ResourceID:     "promo-guard-skill",
+				ResourceDigest: pub.Digest,
+				PrincipalID:    fmt.Sprintf("principal-denied-%d", p),
+				CallerKind:     CallerUser,
+				CallerGroups:   []string{fmt.Sprintf("denied-grp-%d", p)},
+				Requests:       1,
+				StartedAt:      started,
+				FinishedAt:     started.Add(2 * time.Millisecond),
+				LatencyMS:      2,
+				Cost:           usageledger.UnknownCost(),
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	wTrust := env.do(http.MethodGet, "/ap/team-ap/skills/promo-guard-skill/trust", "")
+	if wTrust.Code != http.StatusOK {
+		t.Fatalf("get trust: %d %s", wTrust.Code, wTrust.Body.String())
+	}
+	var sum struct {
+		Tier                       string `json:"tier"`
+		Denied                     int64  `json:"denied"`
+		DeduplicatedUses           int64  `json:"deduplicated_uses"`
+		DistinctNonOwnerPrincipals int64  `json:"distinct_non_owner_principals"`
+	}
+	if err := json.Unmarshal(wTrust.Body.Bytes(), &sum); err != nil {
+		t.Fatal(err)
+	}
+	if sum.Denied != 20 {
+		t.Fatalf("expected Denied=20 to be retained, got %+v", sum)
+	}
+	if sum.DistinctNonOwnerPrincipals != 1 || sum.DeduplicatedUses != 5 {
+		t.Fatalf("expected only the 1 executing peer (5 daily-capped deduplicated uses) to count toward promotion, got %+v", sum)
+	}
+	if sum.Tier == "trusted" || sum.Tier == "verified" {
+		t.Fatalf("quota-denied callers MUST NOT promote skill to %q; full summary=%+v", sum.Tier, sum)
+	}
+}
+
+// Codex PR #27 Round 4 P2 #2: Discovery endpoints (/api/v1/skills,
+// /ap/{apid}/skills, /api/v1/a2a/shared, /ap/{apid}/agents) must filter
+// Versions through CanReadVersion so a grantee pinned to v1 never sees v2's
+// digest, publisher, timestamp, or release notes.
+func TestCodexPR27_VersionPinnedDiscoveryFiltersUnreadableVersionsAcrossSkillsAndAgents(t *testing.T) {
+	env := newSharingTrustEnv(t)
+	env.putAccessPoint(AccessPoint{
+		ID:          "team-ap",
+		CallerKinds: []string{CallerUser, CallerAgent},
+		Models:      []AccessPointModel{{Name: "mock-gpt", SurfaceRef: "openai-surf", NativeModel: "mock-gpt"}},
+	})
+
+	bob := env.asUser("bob", nil, []string{"grantees"}, "llm:surface:*", "llm:model:*")
+	env.asUser("alice", nil, []string{"authors"}, "llm:surface:*", "llm:model:*")
+
+	// Alice publishes v1 shared with Bob (pinned_version="v1"), then publishes secret v2!
+	skCreate := fmt.Sprintf(`{
+		"id": "pinned-disc-skill",
+		"name": "pinned-disc-skill",
+		"version": "v1",
+		"visibility": "shared",
+		"grants": [{"subject_kind": "principal", "subject": %q, "verbs": ["read", "use"], "pinned_version": "v1"}],
+		"files": [{"path": "SKILL.md", "content": "---\nname: pinned-disc-skill\ndescription: v1\n---\n# v1\n"}]
+	}`, bob.PrincipalID)
+	if w := env.do(http.MethodPost, "/ap/team-ap/skills", skCreate); w.Code != http.StatusCreated {
+		t.Fatalf("create skill v1: %d %s", w.Code, w.Body.String())
+	}
+	if w := env.do(http.MethodPost, "/ap/team-ap/skills/pinned-disc-skill/versions", `{
+		"version": "v2",
+		"notes": "TOP-SECRET-SKILL-V2-NOTES",
+		"files": [{"path": "SKILL.md", "content": "---\nname: pinned-disc-skill\ndescription: v2\n---\n# v2\n"}]
+	}`); w.Code != http.StatusCreated {
+		t.Fatalf("publish skill v2: %d %s", w.Code, w.Body.String())
+	}
+
+	agCreate := fmt.Sprintf(`{
+		"id": "pinned-disc-agent",
+		"name": "Pinned Disc Agent",
+		"version": "v1",
+		"visibility": "shared",
+		"model": "mock-gpt",
+		"instructions": "v1",
+		"grants": [{"subject_kind": "principal", "subject": %q, "verbs": ["read", "invoke"], "pinned_version": "v1"}]
+	}`, bob.PrincipalID)
+	if w := env.do(http.MethodPost, "/ap/team-ap/agents/shared", agCreate); w.Code != http.StatusCreated {
+		t.Fatalf("create agent v1: %d %s", w.Code, w.Body.String())
+	}
+	if w := env.do(http.MethodPost, "/ap/team-ap/agents/shared/pinned-disc-agent/versions", `{
+		"version": "v2",
+		"notes": "TOP-SECRET-AGENT-V2-NOTES",
+		"name": "Pinned Disc Agent",
+		"model": "mock-gpt",
+		"instructions": "v2"
+	}`); w.Code != http.StatusCreated {
+		t.Fatalf("publish agent v2: %d %s", w.Code, w.Body.String())
+	}
+
+	// Bob lists both control-plane and access-point discovery surfaces:
+	env.asUser("bob", nil, []string{"grantees"}, "llm:surface:*", "llm:model:*")
+	for _, path := range []string{"/api/v1/skills", "/ap/team-ap/skills"} {
+		w := env.do(http.MethodGet, path, "")
+		if w.Code != http.StatusOK {
+			t.Fatalf("GET %s failed: %d %s", path, w.Code, w.Body.String())
+		}
+		body := w.Body.String()
+		if !strings.Contains(body, `"pinned-disc-skill"`) {
+			t.Fatalf("expected pinned-disc-skill in %s, got %s", path, body)
+		}
+		if strings.Contains(body, "TOP-SECRET-SKILL-V2-NOTES") || strings.Contains(body, `"version":"v2"`) {
+			t.Fatalf("GET %s leaked unauthorized v2 metadata to v1-pinned caller: %s", path, body)
+		}
+	}
+	for _, path := range []string{"/api/v1/a2a/shared", "/ap/team-ap/agents"} {
+		w := env.do(http.MethodGet, path, "")
+		if w.Code != http.StatusOK {
+			t.Fatalf("GET %s failed: %d %s", path, w.Code, w.Body.String())
+		}
+		body := w.Body.String()
+		if !strings.Contains(body, `"pinned-disc-agent"`) {
+			t.Fatalf("expected pinned-disc-agent in %s, got %s", path, body)
+		}
+		if strings.Contains(body, "TOP-SECRET-AGENT-V2-NOTES") || strings.Contains(body, `"version":"v2"`) {
+			t.Fatalf("GET %s leaked unauthorized v2 metadata to v1-pinned caller: %s", path, body)
+		}
+	}
+}
+
+
 

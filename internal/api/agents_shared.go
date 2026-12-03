@@ -451,10 +451,10 @@ func (h *ConnectedHandler) listVisibleAgentViews(
 		if createdByKind != "" && ag.Provenance.CreatedByCallerKind != createdByKind {
 			continue
 		}
+		var readable []agentplex.VersionSummary
 		var chosen *agentplex.VersionSummary
 		var chosenSum trust.Summary
-		for i := len(ag.Versions) - 1; i >= 0; i-- {
-			vs := ag.Versions[i]
+		for _, vs := range ag.Versions {
 			sum, err := h.evaluateAgentTrust(ctx, tenant, ag, vs.Digest)
 			if err != nil {
 				return nil, err
@@ -462,6 +462,7 @@ func (h *ConnectedHandler) listVisibleAgentViews(
 			if !svc.CanReadVersion(caller, ag, vs.Version, vs.Digest, sum.Tier) {
 				continue
 			}
+			readable = append(readable, vs)
 			if minTrustTier != "" && !trust.MeetTier(sum.Tier, minTrustTier) {
 				continue
 			}
@@ -491,12 +492,12 @@ func (h *ConnectedHandler) listVisibleAgentViews(
 			vsCopy := vs
 			chosen = &vsCopy
 			chosenSum = sum
-			break
 		}
-		if chosen == nil {
+		if chosen == nil || len(readable) == 0 {
 			continue
 		}
 		viewAg := ag.Clone()
+		viewAg.Versions = readable
 		viewAg.LatestVersion = chosen.Version
 		viewAg.LatestDigest = chosen.Digest
 		out = append(out, newSharedAgentView(viewAg, nil, chosenSum))

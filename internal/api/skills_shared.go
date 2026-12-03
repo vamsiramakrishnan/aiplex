@@ -287,10 +287,10 @@ func (h *ConnectedHandler) listVisibleSkillViews(
 		if createdByKind != "" && sk.Provenance.CreatedByCallerKind != createdByKind {
 			continue
 		}
+		var readable []skillsplex.VersionSummary
 		var chosen *skillsplex.VersionSummary
 		var chosenSum trust.Summary
-		for i := len(sk.Versions) - 1; i >= 0; i-- {
-			vs := sk.Versions[i]
+		for _, vs := range sk.Versions {
 			sum, err := h.evaluateSkillTrust(ctx, tenant, sk, vs.Digest)
 			if err != nil {
 				return nil, err
@@ -298,6 +298,7 @@ func (h *ConnectedHandler) listVisibleSkillViews(
 			if !svc.CanReadVersion(caller, sk, vs.Version, vs.Digest, sum.Tier) {
 				continue
 			}
+			readable = append(readable, vs)
 			if minTrustTier != "" && !trust.MeetTier(sum.Tier, minTrustTier) {
 				continue
 			}
@@ -327,12 +328,12 @@ func (h *ConnectedHandler) listVisibleSkillViews(
 			vsCopy := vs
 			chosen = &vsCopy
 			chosenSum = sum
-			break
 		}
-		if chosen == nil {
+		if chosen == nil || len(readable) == 0 {
 			continue
 		}
 		viewSk := sk.Clone()
+		viewSk.Versions = readable
 		viewSk.LatestVersion = chosen.Version
 		viewSk.LatestDigest = chosen.Digest
 		out = append(out, newSharedSkillView(viewSk, chosenSum))
