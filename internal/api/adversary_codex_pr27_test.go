@@ -11,11 +11,14 @@ import (
 
 	"github.com/vamsiramakrishnan/aiplex/internal/auth"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
+	"github.com/vamsiramakrishnan/aiplex/pkg/agentplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/budgets"
+	"github.com/vamsiramakrishnan/aiplex/pkg/cloudagents"
 	"github.com/vamsiramakrishnan/aiplex/pkg/errorcode"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
+	"github.com/vamsiramakrishnan/aiplex/pkg/skillsplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/toolpolicy"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 )
@@ -647,4 +650,189 @@ func TestCodexPR27_ManageGrantWithMinTrustTierHonoredOnceVerifiedAcrossSkillsAnd
 		t.Fatalf("expected verified agent PublishVersion 201 Created, got %d %s", w.Code, w.Body.String())
 	}
 }
+
+// Codex PR #27 Round 3 P1 #1: When a delegate-backed SharedAgent caller omits
+// `operation` (so execution synthesizes the provider's default operation, such
+// as `query` on GoogleRuntime), access-point AgentRules must evaluate the
+// normalized forwarded invocation body rather than only the raw omitted-field body.
+func TestCodexPR27_DelegateSharedAgentNormalizesDefaultOperationBeforePolicyEvaluation(t *testing.T) {
+	env := newSharingTrustEnv(t)
+
+	conn := cloudagents.Connection{
+		ID:             "vertex-helper",
+		TenantID:       "tenant-a",
+		Provider:       cloudagents.GoogleRuntime,
+		Endpoint:       env.mockAgent.URL,
+		ResourceID:     "projects/p1/locations/us-central1/reasoningEngines/re1",
+		IdentityRef:    "agent-id",
+		GovernanceMode: "invocation",
+	}
+	rawConn, err := json.Marshal(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.store.Put(context.Background(), resources.Record{
+		TenantID: "tenant-a",
+		Kind:     "agent-connection",
+		ID:       "vertex-helper",
+		Spec:     rawConn,
+	}, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	env.putAccessPoint(AccessPoint{
+		ID:          "delegate-rules-ap",
+		CallerKinds: []string{CallerUser, CallerAgent},
+		Models:      []AccessPointModel{{Name: "mock-gpt", SurfaceRef: "openai-surf", NativeModel: "mock-gpt"}},
+		Agents:      []AccessPointAgent{{Name: "vertex-helper", ConnectionRef: "vertex-helper"}},
+		AgentRules: []toolpolicy.Rule{{
+			ID:      "deny-default-query-op",
+			When:    "'operation' in args && args.operation == 'query'",
+			Effect:  toolpolicy.Deny,
+			Message: "query operation is denied by policy",
+		}},
+	})
+
+	env.asUser("alice", nil, []string{"eng"}, "a2a:agent:vertex-helper:*")
+	wCreate := env.do(http.MethodPost, "/ap/delegate-rules-ap/agents/shared", `{
+		"id": "vertex-delegate",
+		"name": "Vertex Delegate",
+		"visibility": "tenant",
+		"delegate_connection_id": "vertex-helper",
+		"instructions": "Forward to Vertex."
+	}`)
+	if wCreate.Code != http.StatusCreated {
+		t.Fatalf("create delegate shared agent: %d %s", wCreate.Code, wCreate.Body.String())
+	}
+
+	// Caller omits `operation`; GoogleRuntime defaults to `query`, which MUST be caught by deny-default-query-op (403)!
+	wOmitted := env.do(http.MethodPost, "/ap/delegate-rules-ap/agents/vertex-delegate/invoke", `{"input": "try bypassing query rule"}`)
+	if wOmitted.Code != http.StatusForbidden || wOmitted.Header().Get("X-Aiplex-Error-Code") != "TRUST_POLICY_DENIED" {
+		t.Fatalf("expected omitted operation defaulting to 'query' to be denied (403 TRUST_POLICY_DENIED), got %d %s", wOmitted.Code, wOmitted.Body.String())
+	}
+}
+
+// Codex PR #27 Round 3 P1 #2: Version resolution in both SkillsPlex and
+// AgentPlex must reject version labels and digests that do not appear in the
+// committed parent resource Versions list (and failed CAS/authz publishes must
+// clean up newly written version records).
+func TestCodexPR27_UncommittedRejectedVersionsAreNeverResolvableAcrossSkillsAndAgents(t *testing.T) {
+	env := newSharingTrustEnv(t)
+	env.putAccessPoint(AccessPoint{
+		ID:          "team-ap",
+		CallerKinds: []string{CallerUser, CallerAgent},
+		Models:      []AccessPointModel{{Name: "mock-gpt", SurfaceRef: "openai-surf", NativeModel: "mock-gpt"}},
+	})
+
+	env.asUser("alice", nil, []string{"eng"}, "llm:surface:*", "llm:model:*")
+	if w := env.do(http.MethodPost, "/ap/team-ap/skills", `{
+		"id": "cas-skill",
+		"name": "cas-skill",
+		"version": "v1",
+		"visibility": "tenant",
+		"files": [{"path": "SKILL.md", "content": "---\nname: cas-skill\ndescription: v1\n---\n# v1\n"}]
+	}`); w.Code != http.StatusCreated {
+		t.Fatalf("create cas-skill: %d %s", w.Code, w.Body.String())
+	}
+	if w := env.do(http.MethodPost, "/ap/team-ap/agents/shared", `{
+		"id": "cas-agent",
+		"name": "CAS Agent",
+		"version": "v1",
+		"visibility": "tenant",
+		"model": "mock-gpt",
+		"instructions": "v1"
+	}`); w.Code != http.StatusCreated {
+		t.Fatalf("create cas-agent: %d %s", w.Code, w.Body.String())
+	}
+
+	// 1. Stale expected_revision (999) fails with 409; v2 must NOT be resolvable:
+	if w := env.do(http.MethodPost, "/ap/team-ap/skills/cas-skill/versions", `{
+		"version": "v2",
+		"expected_revision": 999,
+		"files": [{"path": "SKILL.md", "content": "---\nname: cas-skill\ndescription: v2\n---\n# v2\n"}]
+	}`); w.Code != http.StatusConflict {
+		t.Fatalf("expected 409 on stale skill revision, got %d %s", w.Code, w.Body.String())
+	}
+	if w := env.do(http.MethodPost, "/ap/team-ap/agents/shared/cas-agent/versions", `{
+		"version": "v2",
+		"expected_revision": 999,
+		"name": "CAS Agent",
+		"model": "mock-gpt",
+		"instructions": "v2"
+	}`); w.Code != http.StatusConflict {
+		t.Fatalf("expected 409 on stale agent revision, got %d %s", w.Code, w.Body.String())
+	}
+
+	// 2. Also plant orphaned v3 records directly into the store without adding v3 to committed Skill.Versions / SharedAgent.Versions:
+	filesV3, digV3, sizeV3, err := skillsplex.ValidateBundle([]skillsplex.SkillFile{{
+		Path:    "SKILL.md",
+		Content: "---\nname: cas-skill\ndescription: v3\n---\n# v3\n",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawSkillV3, err := json.Marshal(skillsplex.SkillVersion{
+		SkillID:   "cas-skill",
+		TenantID:  "tenant-a",
+		Version:   "v3",
+		Digest:    digV3,
+		Files:     filesV3,
+		SizeBytes: sizeV3,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.store.Put(context.Background(), resources.Record{
+		TenantID: "tenant-a",
+		Kind:     skillsplex.KindSkillVersion,
+		ID:       "cas-skill@v3",
+		Spec:     rawSkillV3,
+	}, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	normV3, err := agentplex.ValidateAndNormalizeSpec("cas-agent", agentplex.AgentSpec{
+		Name:         "CAS Agent",
+		Model:        "mock-gpt",
+		Instructions: "v3",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	agDigV3, err := agentplex.CanonicalDigest(normV3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawAgentV3, err := json.Marshal(agentplex.SharedAgentVersion{
+		AgentID:  "cas-agent",
+		TenantID: "tenant-a",
+		Version:  "v3",
+		Digest:   agDigV3,
+		Spec:     normV3,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.store.Put(context.Background(), resources.Record{
+		TenantID: "tenant-a",
+		Kind:     agentplex.KindSharedAgentVersion,
+		ID:       "cas-agent@v3",
+		Spec:     rawAgentV3,
+	}, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	// Neither rejected v2 nor orphaned v3 may resolve via bundle fetch or invoke!
+	for _, badVer := range []string{"v2", "v3"} {
+		wSk := env.do(http.MethodGet, "/ap/team-ap/skills/cas-skill/bundle?version="+badVer, "")
+		if wSk.Code != http.StatusNotFound {
+			t.Fatalf("expected uncommitted skill version %q to fail 404, got %d %s", badVer, wSk.Code, wSk.Body.String())
+		}
+		wAg := env.do(http.MethodPost, "/ap/team-ap/agents/cas-agent/invoke?version="+badVer, `{"input":"hi"}`)
+		if wAg.Code != http.StatusNotFound {
+			t.Fatalf("expected uncommitted agent version %q to fail 404, got %d %s", badVer, wAg.Code, wAg.Body.String())
+		}
+	}
+}
+
 

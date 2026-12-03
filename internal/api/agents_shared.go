@@ -1910,6 +1910,55 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 	}
 
 	r, parentReqID := ensureRequestID(r)
+	delegateForwardBody := rawBody
+	if ver.Spec.DelegateConnectionID != "" {
+		connID := ver.Spec.DelegateConnectionID
+		if effectiveAP != nil {
+			exposed := false
+			for _, entry := range effectiveAP.Agents {
+				if entry.ConnectionRef == connID {
+					exposed = true
+					break
+				}
+			}
+			if !exposed {
+				Error(w, r, http.StatusForbidden, "ACTION_DENIED", fmt.Sprintf("delegate connection %q is not exposed by access point %q", connID, effectiveAP.ID))
+				return
+			}
+		}
+		conn, gErr := h.accessPointAgentConnection(r.Context(), tenant, connID)
+		if gErr != nil {
+			writeAgentPlexError(w, r, gErr)
+			return
+		}
+		if strings.TrimSpace(inPayload.Operation) == "" {
+			ops := agentConnectionOperations(conn)
+			defOp := "invoke"
+			if len(ops) > 0 {
+				defOp = ops[0]
+			}
+			payloadBytes := inPayload.Payload
+			if len(bytes.TrimSpace(payloadBytes)) == 0 {
+				var pErr error
+				payloadBytes, pErr = json.Marshal(map[string]any{"input": inPayload.Input})
+				if pErr != nil {
+					Error(w, r, http.StatusBadRequest, "INVALID_AGENT_PAYLOAD", "invalid delegate invocation input")
+					return
+				}
+			}
+			synthesized, mErr := json.Marshal(cloudagents.Invocation{
+				Operation: defOp,
+				SessionID: inPayload.SessionID,
+				Payload:   payloadBytes,
+			})
+			if mErr != nil {
+				Error(w, r, http.StatusBadRequest, "INVALID_AGENT_PAYLOAD", "invalid delegate invocation payload")
+				return
+			}
+			delegateForwardBody = synthesized
+		}
+	}
+
 	allowed, _, _, denyMsg := h.checkAgentTrustAndRules(
 		r.Context(),
 		caller,
@@ -1918,12 +1967,29 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 		ver.Version,
 		ver.Digest,
 		preTrust,
-		rawBody,
+		delegateForwardBody,
 		effectiveAP,
 	)
 	if !allowed {
 		Error(w, r, http.StatusForbidden, "TRUST_POLICY_DENIED", denyMsg)
 		return
+	}
+	if ver.Spec.DelegateConnectionID != "" && !bytes.Equal(rawBody, delegateForwardBody) {
+		rawAllowed, _, _, rawDenyMsg := h.checkAgentTrustAndRules(
+			r.Context(),
+			caller,
+			shared.ID,
+			"agentplex",
+			ver.Version,
+			ver.Digest,
+			preTrust,
+			rawBody,
+			effectiveAP,
+		)
+		if !rawAllowed {
+			Error(w, r, http.StatusForbidden, "TRUST_POLICY_DENIED", rawDenyMsg)
+			return
+		}
 	}
 
 	// Enforce delegate connection allowlist, quarantine/trust/CEL rules, and caller authz BEFORE opening parentUsage (F-09, F-03).
@@ -1931,17 +1997,11 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 		connID := ver.Spec.DelegateConnectionID
 		exposedName := connID
 		if effectiveAP != nil {
-			exposed := false
 			for _, entry := range effectiveAP.Agents {
 				if entry.ConnectionRef == connID {
-					exposed = true
 					exposedName = entry.Name
 					break
 				}
-			}
-			if !exposed {
-				Error(w, r, http.StatusForbidden, "ACTION_DENIED", fmt.Sprintf("delegate connection %q is not exposed by access point %q", connID, effectiveAP.ID))
-				return
 			}
 		}
 		connRec, gErr := h.Store.Get(r.Context(), tenant, "agent-connection", connID)
@@ -1963,7 +2023,7 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 			"",
 			connDigest,
 			connSum,
-			rawBody,
+			delegateForwardBody,
 			effectiveAP,
 		)
 		if !connAllowed {
@@ -2198,29 +2258,7 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 		parentUsage.uncosted()
 
 		if ver.Spec.DelegateConnectionID != "" {
-			forwardBody := rawBody
-			if inPayload.Operation == "" {
-				if conn, gErr := h.accessPointAgentConnection(childDispatchCtx, tenant, ver.Spec.DelegateConnectionID); gErr == nil {
-					ops := agentConnectionOperations(conn)
-					defOp := "invoke"
-					if len(ops) > 0 {
-						defOp = ops[0]
-					}
-					payloadBytes := inPayload.Payload
-					if len(bytes.TrimSpace(payloadBytes)) == 0 {
-						payloadBytes, _ = json.Marshal(map[string]any{"input": inPayload.Input})
-					}
-					synthesized, mErr := json.Marshal(cloudagents.Invocation{
-						Operation: defOp,
-						SessionID: inPayload.SessionID,
-						Payload:   payloadBytes,
-					})
-					if mErr == nil {
-						forwardBody = synthesized
-					}
-				}
-			}
-			inner := delegateRequest(r.WithContext(childDispatchCtx), effectiveCall, "/api/v1/a2a/connections/"+ver.Spec.DelegateConnectionID+"/invoke", ver.Spec.DelegateConnectionID, forwardBody)
+			inner := delegateRequest(r.WithContext(childDispatchCtx), effectiveCall, "/api/v1/a2a/connections/"+ver.Spec.DelegateConnectionID+"/invoke", ver.Spec.DelegateConnectionID, delegateForwardBody)
 			childBuf := newBufferedResponseWriter()
 			h.InvokeAgent(childBuf, inner)
 			if childBuf.statusCode() >= 400 {
