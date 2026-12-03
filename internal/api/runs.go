@@ -470,6 +470,20 @@ func (UnavailableTapeAdmin) CompactRun(_ context.Context, _ string) (TapeCompact
 	return TapeCompactResult{}, ErrTapeUnavailable
 }
 
+// NoopTapeAdmin answers success for every action without sending anything to
+// Tape. It is a simulation: the server uses it only in explicit development
+// mode, and tests inject it to reach a handler's success path.
+type NoopTapeAdmin struct{}
+
+func (NoopTapeAdmin) Redrive(_ context.Context, _ string) error      { return nil }
+func (NoopTapeAdmin) Reconcile(_ context.Context, _ string) error    { return nil }
+func (NoopTapeAdmin) Cancel(_ context.Context, _, _ string) error    { return nil }
+func (NoopTapeAdmin) Signal(_ context.Context, _, _, _ string) error { return nil }
+func (NoopTapeAdmin) Compensate(_ context.Context, _ string) error   { return nil }
+func (NoopTapeAdmin) CompactRun(_ context.Context, _ string) (TapeCompactResult, error) {
+	return TapeCompactResult{}, nil
+}
+
 // WithTapeAdmin returns a copy of the handler bound to a Tape admin
 // client. Optional — uncalled, the handler falls back to UnavailableTapeAdmin, which refuses every action.
 func (h *RunsHandler) WithTapeAdmin(admin TapeAdmin) *RunsHandler {

@@ -38,6 +38,8 @@ type serverOptions struct {
 	store registry.Store
 	// identity replaces the identity validator built from configuration.
 	identity *auth.WIFValidator
+	// tapeAdmin replaces the runtime admin client; simulations are explicit.
+	tapeAdmin api.TapeAdmin
 	// officialRegistryURL replaces the public MCP registry origin.
 	officialRegistryURL string
 	// metrics serves GET /metrics (main passes the telemetry exporter's
@@ -67,6 +69,18 @@ func (s *server) close() {
 		s.closers[i]()
 	}
 	s.closers = nil
+}
+
+// Development is an explicit mode, not an inference from where the API runs.
+// The live client resolves credentials lazily, so API-only deployments can
+// start without Kubernetes and report deployment failures when work is requested.
+func newDeploymentK8sClient(developmentMode bool) deploy.K8sClient {
+	if developmentMode {
+		log.Info().Msg("using no-op K8s client (dev mode)")
+		return deploy.NewNoOpK8sClient()
+	}
+	log.Info().Msg("using live K8s client (in-cluster or kubeconfig)")
+	return deploy.NewLiveK8sClientConfigured()
 }
 
 // newServer builds the router exactly as the process serves it: the same
@@ -221,15 +235,7 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 	}
 	aggregator := catalog.NewAggregator(sources)
 
-	// Deploy engine — use live K8s client in production, no-op in dev
-	var k8sClient deploy.K8sClient
-	if os.Getenv("KUBERNETES_SERVICE_HOST") != "" {
-		k8sClient = deploy.NewLiveK8sClientConfigured()
-		log.Info().Msg("using live K8s client (in-cluster)")
-	} else {
-		k8sClient = deploy.NewNoOpK8sClient()
-		log.Info().Msg("using no-op K8s client (dev mode)")
-	}
+	k8sClient := newDeploymentK8sClient(cfg.DevelopmentMode)
 	deployOpts := deploy.Options{
 		GatewayNamespace: cfg.GatewayNamespace,
 		OAuthIssuer:      cfg.JWTIssuer,
@@ -483,10 +489,11 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 	if api.TenantOptional() {
 		log.Warn().Msg(api.RequireTenantEnv + "=0 — callers with no tenant see every tenant's runs; use only on a single-tenant deployment")
 	}
-	// Real Tape admin client when TAPE_URL is set.
-	// Without TAPE_URL the handler keeps UnavailableTapeAdmin: the API still
-	// starts, and every operator action is refused with 503 TAPE_UNAVAILABLE.
-	if tapeAdmin, ok := api.NewGRPCTapeAdmin(); ok {
+	// Missing Tape configuration leaves run reads available, but only explicit
+	// development mode may simulate successful operator actions.
+	if opts.tapeAdmin != nil {
+		runsH = runsH.WithTapeAdmin(opts.tapeAdmin)
+	} else if tapeAdmin, ok := api.NewGRPCTapeAdmin(); ok {
 		runsH = runsH.WithTapeAdmin(tapeAdmin)
 		s.closers = append(s.closers, func() { tapeAdmin.Close() })
 		log.Info().Str("tape_url", os.Getenv("TAPE_URL")).
@@ -504,7 +511,11 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 			s.closers = append(s.closers, func() { retention.Close() })
 			log.Info().Dur("interval", interval).Msg("retention reactor started")
 		}
+	} else if cfg.DevelopmentMode {
+		runsH = runsH.WithTapeAdmin(api.NoopTapeAdmin{})
+		log.Warn().Msg("TAPE_URL not set — operator actions are no-ops (NoopTapeAdmin)")
 	} else {
+		runsH = runsH.WithTapeAdmin(api.UnavailableTapeAdmin{})
 		log.Warn().Msg("TAPE_URL not set — operator actions are refused (503 TAPE_UNAVAILABLE)")
 	}
 

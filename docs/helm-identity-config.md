@@ -81,9 +81,40 @@ behaviours:
 - Browser origins are not restricted when `CONSOLE_ORIGINS` is empty.
 - The per-caller rate limit is 1200 requests per minute, not 200.
 - Connection configuration may allow loopback upstreams (`network.allow_loopback`).
+- Instance deployment uses a no-op Kubernetes client, even when the shell inherits
+  Kubernetes service environment variables. It records simulated instances without
+  applying workload manifests or discovering capabilities.
 
 Startup logs record the `CONSOLE_ORIGINS` choice. Do not set `AIPLEX_DEV_MODE` in a Helm values
 file for a shared or networked deployment.
+
+## Kubernetes deployment credentials
+
+With development mode off, instance deployment always uses the live Kubernetes
+client. Inside a cluster it uses the pod's service account. Outside a cluster it
+uses the current context from `KUBECONFIG` (the first file if a list is provided),
+or `~/.kube/config` when that variable is unset. Kubeconfigs must use a token, a
+token file or a client certificate with verified TLS; executable credential
+plugins and legacy auth-provider helpers are not supported by the API client.
+
+The client resolves its connection when Kubernetes work is requested. An API used
+only for models or existing connections can still start without Kubernetes
+credentials. A request to deploy an instance without usable credentials returns
+`500 DEPLOY_ERROR` and records a failed instance and deployment history. The
+absence of `KUBERNETES_SERVICE_HOST` does not enable simulated deployments.
+
+## Tape operator actions
+
+Set `TAPE_URL` to enable run actions against a Tape server. The API creates the
+client at startup and connects on demand. With development mode off and no
+`TAPE_URL`, run reads remain available; redrive, reconcile, cancel, signal,
+compensate and compact return `503 TAPE_UNAVAILABLE`. These attempts record failed
+operator audit entries and do not mark a run compacted or report an accepted
+runtime mutation.
+
+With `AIPLEX_DEV_MODE=true` and no `TAPE_URL`, operator actions use the local
+no-op implementation. A successful response in that mode is a simulation. Setting
+`TAPE_URL` selects the live client in either mode.
 
 ## Federation environment variables
 

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/vamsiramakrishnan/aiplex/internal/api"
 	"github.com/vamsiramakrishnan/aiplex/internal/auth"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
@@ -177,7 +178,9 @@ func TestAccessPointLoadFailuresMapConsistently(t *testing.T) {
 // same scopes the gateway policy requires), and a run of another tenant is
 // indistinguishable from a missing one.
 func TestRunsRequireScopesAndHideOtherTenants(t *testing.T) {
-	s := newAuthzServer(t)
+	// Keep the successful-action control explicit while testing the real
+	// production authorization middleware without a live Tape backend.
+	s := newAuthzServerWithOptions(t, resources.NewMemoryStore(), serverOptions{tapeAdmin: api.NoopTapeAdmin{}})
 	ctx := context.Background()
 	for _, run := range []models.ExecutionRun{{RunID: "mine", TenantID: authzHomeTenant, Status: models.ExecutionRunRunnable}, {RunID: "theirs", TenantID: "another-tape-tenant", Status: models.ExecutionRunRunnable}} {
 		run := run
@@ -199,8 +202,7 @@ func TestRunsRequireScopesAndHideOtherTenants(t *testing.T) {
 		{"GET", "/api/v1/runs/theirs/operator-audit", "runs-operator", 404},
 		{"POST", "/api/v1/runs/theirs/cancel", "runs-operator", 404},
 		{"GET", "/api/v1/runs/never", "runs-operator", 404},
-		// Authorised, then refused: this server has no Tape admin client (TAPE_URL unset).
-		{"POST", "/api/v1/runs/mine/cancel", "runs-operator", 503},
+		{"POST", "/api/v1/runs/mine/cancel", "runs-operator", 202},
 		{"POST", "/api/v1/runs/mine/redrive", "runs-operator", 403},
 		{"GET", "/api/v1/runs/mine", string(callerAdmin), 403},
 		{"GET", "/api/v1/runs", string(callerAdmin), 403},
