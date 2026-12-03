@@ -25,7 +25,6 @@ const PENDING: Record<RuleId, string[]> = {
   dark: [
   ],
   headings: [
-    'components/LedgerCosts.tsx',
     'components/ModelSurfaceEditor.tsx',
     'components/ModelSurfacesPanel.tsx',
     'components/OpenBatches.tsx',
@@ -48,8 +47,6 @@ const PENDING: Record<RuleId, string[]> = {
     'pages/Networking.tsx',
     'pages/Platform.tsx',
     'pages/SkillsPlex.tsx',
-    'pages/Usage.tsx',
-    'pages/UsagePrices.tsx',
   ],
   buttons: [
     'components/ModelSurfaceEditor.tsx',
@@ -63,7 +60,6 @@ const PENDING: Record<RuleId, string[]> = {
     'components/ToolConnectionsPanel.tsx',
     'components/ToolRulesDryRun.tsx',
     'components/ToolRulesPanel.tsx',
-    'components/UsageError.tsx',
     'pages/A2APlex.tsx',
     'pages/Alerts.tsx',
     'pages/AuditLog.tsx',
@@ -76,8 +72,6 @@ const PENDING: Record<RuleId, string[]> = {
     'pages/Networking.tsx',
     'pages/Platform.tsx',
     'pages/SkillsPlex.tsx',
-    'pages/Usage.tsx',
-    'pages/UsagePrices.tsx',
   ],
   arbitrary: [
     'components/SurfaceCapacityPanel.tsx',
@@ -85,11 +79,8 @@ const PENDING: Record<RuleId, string[]> = {
     'pages/AuditLog.tsx',
     'pages/IntegrationsHub.tsx',
     'pages/Platform.tsx',
-    'pages/Usage.tsx',
-    'pages/UsagePrices.tsx',
   ],
   shape: [
-    'pages/UsagePrices.tsx',
   ],
   'sentence-case': [
   ],
