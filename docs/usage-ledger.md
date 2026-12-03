@@ -757,11 +757,22 @@ Capture needs no switch. Each completed exchange on these paths writes one recor
 The access-point model, tool, skill and agent endpoints call the same handlers, so their
 exchanges are recorded with `access_point_id` and `caller_kind` set.
 
-The ledger uses Firestore when the registry store is Firestore. Otherwise it uses
-an in-process memory store that keeps up to 100,000 records per tenant and loses
-them on restart. The bundled stores bound retention to 90 days. Records are
-written in the background. A failed write is logged with the record ID and does
-not change the response to the client.
+The ledger follows the selected storage backend: memory, SQLite, PostgreSQL or
+Firestore. The memory store keeps up to 100,000 records per tenant **per source**
+(managed and reported independently) and loses them on restart. The default
+retention window is 90 days (`AIPLEX_USAGE_RETENTION`). Expired SQL records are
+excluded from reads and backfill; expired feedback is excluded from latest and
+history queries. Physical deletion of expired SQL rows is not automated. See
+[storage backends](storage-and-databases.md).
+
+Sparse SQL filters can return an empty page with `next_cursor` after scanning
+10,000 candidates. Continue until the cursor is absent. The Go, Python and
+TypeScript SDK pagers continue across empty cursor pages and reject repeated
+cursor cycles. Cost backfill requires a valid known cost; an unknown value is
+never reported as a successful estimate.
+
+Records are written in the background. A failed write is logged with the record
+ID and does not change the response to the client.
 
 ## CLI
 
