@@ -3,13 +3,24 @@ import { Link } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import LedgerCosts from '../components/LedgerCosts'
 import { getCatalog, listInstances, putLLMRoute, deleteLLMRoute, authenticatedRequest, type LLMBackend } from '../api/client'
-import StatusBadge from '../components/StatusBadge'
+import { Badge, Button, EmptyState, Field, LinkButton, Loading, LoadError, Notice, Page, PageHeader, Panel, Section, StatusBadge, Table, Tabs, Td, Th, checkboxClass, inputClass, selectClass } from '../components/ui'
 import ModelSurfacesPanel from '../components/ModelSurfacesPanel'
 import OpenBatches from '../components/OpenBatches'
 import { UNKNOWN } from '../api/usage'
 import { PROVIDER_IDS, PROVIDER_LABELS, type ProviderId } from '../api/modelSurfaces'
 
-const providerLabel = (id: string) => PROVIDER_LABELS[id as ProviderId] ?? id
+/** Proper names for provider ids the catalogue uses that are not surface providers. */
+const EXTRA_PROVIDER_LABELS: Record<string, string> = { google: 'Google' }
+const providerLabel = (id: string) => PROVIDER_LABELS[id as ProviderId] ?? EXTRA_PROVIDER_LABELS[id] ?? id
+
+type TabId = 'providers' | 'routes' | 'costs' | 'surfaces' | 'batches'
+const TABS = [
+  { id: 'providers', label: 'Providers' },
+  { id: 'routes', label: 'Routes' },
+  { id: 'costs', label: 'Costs' },
+  { id: 'surfaces', label: 'Surfaces' },
+  { id: 'batches', label: 'Batches' },
+] as const
 
 interface RouteConfig {
  revision?: number
@@ -35,7 +46,7 @@ interface RouteFormData {
 }
 
 export default function LLMPlex() {
-  const [tab, setTab] = useState<'providers' | 'routes' | 'costs' | 'surfaces' | 'batches'>('providers')
+  const [tab, setTab] = useState<TabId>('providers')
   const [showRouteForm, setShowRouteForm] = useState(false)
   const [editingRoute, setEditingRoute] = useState<RouteConfig | null>(null)
   const [formData, setFormData] = useState<RouteFormData>({
@@ -48,6 +59,7 @@ export default function LLMPlex() {
   const [formError, setFormError] = useState('')
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error', message: string } | null>(null)
   const [deleteConfirm, setDeleteConfirm] = useState<string | null>(null)
+  const [deleteError, setDeleteError] = useState('')
 
   const queryClient = useQueryClient()
   const catalog = useQuery({ queryKey: ['catalog', 'llmplex'], queryFn: () => getCatalog('llmplex') })
@@ -62,29 +74,23 @@ export default function LLMPlex() {
       putLLMRoute(modelId, config),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['llm-routes'] })
-      setFeedback({ type: 'success', message: 'Route saved successfully' })
+      setFeedback({ type: 'success', message: 'Route saved.' })
       setShowRouteForm(false)
       setEditingRoute(null)
       setTimeout(() => setFeedback(null), 3000)
     },
-    onError: (error: Error) => {
-      setFeedback({ type: 'error', message: error.message })
-      setTimeout(() => setFeedback(null), 5000)
-    },
+    onError: (error: Error) => setFormError(error.message),
   })
 
   const deleteRouteMutation = useMutation({
     mutationFn: (modelId: string) => deleteLLMRoute(modelId, routes.data?.find(route => route.model_id === modelId)?.revision),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['llm-routes'] })
-      setFeedback({ type: 'success', message: 'Route deleted successfully' })
+      setFeedback({ type: 'success', message: 'Route deleted.' })
       setDeleteConfirm(null)
       setTimeout(() => setFeedback(null), 3000)
     },
-    onError: (error: Error) => {
-      setFeedback({ type: 'error', message: error.message })
-      setTimeout(() => setFeedback(null), 5000)
-    },
+    onError: (error: Error) => setDeleteError(error.message),
   })
 
   const openNewRouteForm = () => {
@@ -154,13 +160,11 @@ export default function LLMPlex() {
 
   const saveRoute = () => {
     if (!formData.model_id) {
-      setFeedback({ type: 'error', message: 'Model ID is required' })
-      setTimeout(() => setFeedback(null), 3000)
+      setFormError('Model ID is required.')
       return
     }
     if (formData.backends.length === 0) {
-      setFeedback({ type: 'error', message: 'At least one backend is required' })
-      setTimeout(() => setFeedback(null), 3000)
+      setFormError('At least one backend is required.')
       return
     }
 
@@ -189,369 +193,305 @@ export default function LLMPlex() {
     })
   }
 
+  const retryActive = () => { if (tab === 'providers') { void catalog.refetch(); void instances.refetch() } else void routes.refetch() }
+  const templates = catalog.data?.templates ?? []
+
   return (
-    <div>
-      <h1 className="text-2xl font-bold mb-2">LLMPlex</h1>
-      <p className="text-muted mb-6">Agent &harr; Model (LLM providers)</p>
+    <Page>
+      <PageHeader
+        module="llmplex"
+        title="LLMPlex"
+        description="Model providers behind AIPlex: which models are available, how requests are routed to them, and what they cost."
+      />
 
-      <div className="flex flex-wrap gap-2 mb-6">
-        {(['providers', 'routes', 'costs', 'surfaces', 'batches'] as const).map((t) => (
-          <button
-            key={t}
-            onClick={() => setTab(t)}
-            className={`px-4 py-2 rounded-md text-sm capitalize ${tab === t ? 'bg-brand-600 text-brand-contrast' : 'bg-surface'}`}
-          >
-            {t}
-          </button>
-        ))}
-      </div>
+      <Tabs label="LLMPlex views" items={TABS} value={tab} onChange={setTab}>
+        {activeLoading && <Loading label={tab === 'routes' ? 'Loading routes' : 'Loading providers'} />}
+        {activeError && <LoadError what={tab === 'routes' ? 'routes' : 'providers'} error={activeError} onRetry={retryActive} />}
 
-      {activeLoading && <p role="status">Loading module data…</p>}
-      {activeError && <p role="alert" className="text-status-denied-fg mb-4">Could not load module data: {activeError.message}</p>}
+        {tab === 'surfaces' && <ModelSurfacesPanel />}
+        {tab === 'batches' && <OpenBatches />}
 
-      {tab === 'surfaces' && <ModelSurfacesPanel />}
-      {tab === 'batches' && <OpenBatches />}
-
-      {tab === 'providers' && !activeLoading && !activeError && (
-        <div>
-          <h3 className="font-semibold text-lg mb-3">Available Models</h3>
-          <div className="grid grid-cols-3 gap-4 mb-8">
-            {catalog.data?.templates?.map((t) => (
-              <div key={t.id} className="bg-canvas rounded-md p-4 border">
-                <div className="flex items-center justify-between mb-2">
-                  <h4 className="font-semibold">{t.name}</h4>
-                  <span className="text-xs text-muted capitalize">{t.provider}</span>
-                </div>
-                <p className="text-sm text-muted mb-2">{t.description}</p>
-                {t.pricing && (
-                  <p className="text-xs text-muted">
-                    {t.pricing.input == null ? UNKNOWN : `$${t.pricing.input}`}/M input &middot; {t.pricing.output == null ? UNKNOWN : `$${t.pricing.output}`}/M output
-                  </p>
-                )}
-                {t.capabilities && (
-                  <div className="flex gap-1 mt-2 flex-wrap">
-                    {t.capabilities.map((cap) => (
-                      <span key={cap} className="px-1.5 py-0.5 bg-brand-50 text-brand-700 text-xs rounded-md">
-                        {cap}
-                      </span>
-                    ))}
-                  </div>
-                )}
-              </div>
-            ))}
-          </div>
-
-          <h3 className="font-semibold text-lg mb-3">Deployed LLM instances</h3>
-          {instances.data && instances.data.length > 0 ? (
-            <div className="bg-canvas rounded-md border">
-              <table className="w-full text-sm">
-                <thead className="bg-surface">
-                  <tr>
-                    <th className="text-left px-4 py-3">Model</th>
-                    <th className="text-left px-4 py-3">Provider</th>
-                    <th className="text-left px-4 py-3">Status</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {instances.data.map((inst) => (
-                    <tr key={inst.id} className="border-t">
-                      <td className="px-4 py-3 font-medium"><Link to={`/instances/${encodeURIComponent(inst.id)}`} className="hover:underline">{inst.display_name || inst.id}</Link></td>
-                      <td className="px-4 py-3 text-muted">{inst.template_id}</td>
-                      <td className="px-4 py-3"><StatusBadge status={inst.status} /></td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ) : (
-            <p className="text-muted text-sm">No LLM instances deployed yet.</p>
-          )}
-        </div>
-      )}
-
-      {tab === 'routes' && !activeLoading && !activeError && (
-        <div>
-          <div className="flex justify-between items-center mb-3">
-            <h3 className="font-semibold text-lg">Routing Rules</h3>
-            <button
-              onClick={openNewRouteForm}
-              className="px-4 py-2 bg-brand-600 text-brand-contrast rounded-md text-sm hover:bg-brand-700"
-            >
-              + New Route
-            </button>
-          </div>
-
-          {feedback && (
-            <div className={`mb-4 p-3 rounded-md ${feedback.type === 'success' ? 'bg-status-ok-bg text-status-ok-fg' : 'bg-status-denied-bg text-status-denied-fg'}`}>
-              {feedback.message}
-            </div>
-          )}
-
-          {routes.data && routes.data.length > 0 ? (
-            <div className="space-y-4">
-              {routes.data.map((rc) => (
-                <div key={rc.model_id} className="bg-canvas rounded-md p-4 border">
-                  <div className="flex justify-between items-start mb-3">
-                    <h4 className="font-semibold">{rc.model_id}</h4>
-                    <div className="flex gap-2">
-                      <button
-                        onClick={() => openEditRouteForm(rc)}
-                        className="px-3 py-1 text-sm bg-surface hover:bg-line rounded-md"
-                      >
-                        Edit
-                      </button>
-                      <button
-                        onClick={() => setDeleteConfirm(rc.model_id)}
-                        className="px-3 py-1 text-sm bg-status-denied-bg text-status-denied-fg hover:bg-status-denied-bg rounded-md"
-                      >
-                        Delete
-                      </button>
-                    </div>
-                  </div>
-                  <div className="space-y-2">
-                    {rc.backends.map((b, i) => (
-                      <div key={i} className="flex items-center gap-3 text-sm">
-                        <span className={`w-2 h-2 rounded-full ${b.enabled ? 'bg-status-ok-fg' : 'bg-line'}`} />
-                        <span className="font-medium capitalize">{b.provider}</span>
-                        <span className="text-muted">{b.model_id}</span>
-                        <div className="flex-1">
-                          <div className="bg-surface rounded-full h-2">
-                            <div className="bg-brand-600 rounded-full h-2" style={{ width: `${b.weight ?? 0}%` }} />
-                          </div>
-                        </div>
-                        <span className="text-muted w-12 text-right">{b.weight == null ? UNKNOWN : `${b.weight}%`}</span>
+        {tab === 'providers' && !activeLoading && !activeError && (
+          <div className="space-y-8">
+            <Section title="Model catalogue" description="Templates you can deploy as LLM instances, with list prices per million tokens.">
+              {templates.length > 0 ? (
+                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  {templates.map((t) => (
+                    <Panel key={t.id} className="space-y-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <p className="font-medium text-fg">{t.name}</p>
+                        <span className="text-xs text-muted">{t.provider ? providerLabel(t.provider) : UNKNOWN}</span>
                       </div>
+                      <p className="text-sm text-muted">{t.description}</p>
+                      {t.pricing && (
+                        <p className="text-xs text-muted">
+                          {t.pricing.input == null ? UNKNOWN : `$${t.pricing.input}`}/M input &middot; {t.pricing.output == null ? UNKNOWN : `$${t.pricing.output}`}/M output
+                        </p>
+                      )}
+                      {t.capabilities && t.capabilities.length > 0 && (
+                        <div className="flex flex-wrap gap-1">
+                          {t.capabilities.map((cap) => <Badge key={cap}>{cap}</Badge>)}
+                        </div>
+                      )}
+                    </Panel>
+                  ))}
+                </div>
+              ) : (
+                <EmptyState>The catalogue has no model templates.</EmptyState>
+              )}
+            </Section>
+
+            <Section title="Deployed LLM instances">
+              {instances.data && instances.data.length > 0 ? (
+                <Table caption="Deployed LLM instances">
+                  <thead>
+                    <tr>
+                      <Th>Model</Th>
+                      <Th>Template</Th>
+                      <Th>Status</Th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {instances.data.map((inst) => (
+                      <tr key={inst.id}>
+                        <Td><Link to={`/instances/${encodeURIComponent(inst.id)}`} className="font-medium text-brand-600 hover:underline">{inst.display_name || inst.id}</Link></Td>
+                        <Td muted>{inst.template_id}</Td>
+                        <Td><StatusBadge status={inst.status} /></Td>
+                      </tr>
                     ))}
-                  </div>
-                  {rc.fallbacks && rc.fallbacks.length > 0 && (
-                    <p className="text-xs text-muted mt-2">
-                      Fallback: {rc.fallbacks.join(' → ')}
-                    </p>
-                  )}
-                  {rc.budget && (
-                    <p className="text-xs text-muted mt-1">
-                      Budget: {rc.budget.max_daily_cost_usd == null ? 'no daily cap' : `$${rc.budget.max_daily_cost_usd}/day`}
-                      {rc.budget.max_monthly_cost_usd != null && `, $${rc.budget.max_monthly_cost_usd}/month`}
-                      {rc.budget.max_daily_tokens != null && `, ${rc.budget.max_daily_tokens} tokens/day`}
-                      {(rc.budget.alert_threshold_pct ?? 0) > 0 && ` (alert at ${rc.budget.alert_threshold_pct}%)`}
-                    </p>
-                  )}
-                </div>
-              ))}
-            </div>
-          ) : (
-            <p className="text-muted text-sm">No routing rules configured. Click "New Route" to get started.</p>
-          )}
+                  </tbody>
+                </Table>
+              ) : (
+                <EmptyState action={<LinkButton to="/deploy">Deploy an instance</LinkButton>}>
+                  No LLM instances are deployed. Deploying one needs a template from the catalogue and the admin or deployer role.
+                </EmptyState>
+              )}
+            </Section>
+          </div>
+        )}
 
-          {/* Delete confirmation modal */}
-          {deleteConfirm && (
-            <div className="fixed inset-0 scrim flex items-center justify-center z-50">
-              <div className="bg-canvas rounded-md p-6 max-w-md w-full mx-4">
-                <h3 className="font-semibold text-lg mb-2">Delete Route</h3>
-                <p className="text-muted mb-4">
-                  Are you sure you want to delete the route for <strong>{deleteConfirm}</strong>? This action cannot be undone.
-                </p>
-                <div className="flex justify-end gap-2">
-                  <button
-                    onClick={() => setDeleteConfirm(null)}
-                    className="px-4 py-2 bg-surface hover:bg-line rounded-md"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    onClick={() => deleteRouteMutation.mutate(deleteConfirm)}
-                    className="px-4 py-2 bg-status-denied-fg text-status-denied-bg hover:bg-status-denied-fg rounded-md"
-                    disabled={deleteRouteMutation.isPending}
-                  >
-                    {deleteRouteMutation.isPending ? 'Deleting...' : 'Delete'}
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
+        {tab === 'routes' && !activeLoading && !activeError && (
+          <Section
+            title="Routing rules"
+            description="Each rule sends requests for a model to weighted backends, with optional fallbacks and a daily budget."
+            actions={<Button variant="primary" onClick={openNewRouteForm}>Add route</Button>}
+          >
+            {feedback && <Notice tone={feedback.type === 'success' ? 'ok' : 'denied'} role="status">{feedback.message}</Notice>}
 
-          {/* Route form modal */}
-          {showRouteForm && (
-            <div className="fixed inset-0 scrim flex items-center justify-center z-50 overflow-y-auto">
-              <div className="bg-canvas rounded-md p-6 max-w-2xl w-full mx-4 my-8">
-                <h3 className="font-semibold text-lg mb-4">
-                  {editingRoute ? `Edit Route: ${editingRoute.model_id}` : 'New Route'}
-                </h3>
-
-                <div className="space-y-4">
-                  {/* Model ID */}
-                  <div>
-                    <label className="block text-sm font-medium mb-1">Model ID</label>
-                    <input
-                      type="text"
-                      value={formData.model_id}
-                      onChange={(e) => setFormData({ ...formData, model_id: e.target.value })}
-                      disabled={!!editingRoute}
-                      className="w-full px-3 py-2 border rounded-md disabled:bg-surface"
-                      aria-label="Model ID" placeholder="e.g., gemini-2.5-flash"
-                    />
-                  </div>
-
-                  {/* Backends */}
-                  <div>
-                    <div className="flex justify-between items-center mb-2">
-                      <label className="block text-sm font-medium">Backends</label>
-                      <button
-                        onClick={addBackend}
-                        className="px-3 py-1 bg-brand-600 text-brand-contrast text-sm rounded-md hover:bg-brand-700"
-                      >
-                        + Add Backend
-                      </button>
+            {routes.data && routes.data.length > 0 ? (
+              <div className="space-y-4">
+                {routes.data.map((rc) => (
+                  <Panel key={rc.model_id} className="space-y-3">
+                    <div className="flex items-start justify-between gap-3">
+                      <p className="min-w-0 break-words font-medium text-fg">{rc.model_id}</p>
+                      <div className="flex shrink-0 gap-2">
+                        <Button size="sm" aria-label={`Edit route ${rc.model_id}`} onClick={() => openEditRouteForm(rc)}>Edit</Button>
+                        <Button size="sm" variant="danger" aria-label={`Delete route ${rc.model_id}`} onClick={() => { setDeleteError(''); setDeleteConfirm(rc.model_id) }}>Delete</Button>
+                      </div>
                     </div>
                     <div className="space-y-2">
-                      {formData.backends.map((backend, idx) => (
-                        <div key={idx} className="bg-surface p-3 rounded-md space-y-2">
-                          <div className="flex gap-2">
-                            <select
-                              aria-label="Provider"
-                              value={backend.provider}
-                              onChange={(e) => updateBackend(idx, 'provider', e.target.value)}
-                              className="px-2 py-1 border rounded-md text-sm"
-                            >
-                              {!(PROVIDER_IDS as readonly string[]).includes(backend.provider) && <option value={backend.provider}>{backend.provider}</option>}
-                              {PROVIDER_IDS.map(p => <option key={p} value={p}>{providerLabel(p)}</option>)}
-                            </select>
-                            <input
-                              type="text"
-                              value={backend.model_id}
-                              onChange={(e) => updateBackend(idx, 'model_id', e.target.value)}
-                              aria-label="Model ID" placeholder="Model ID"
-                              className="flex-1 px-2 py-1 border rounded-md text-sm"
-                            />
-                            <input
-                              type="number"
-                              value={backend.weight}
-                              onChange={(e) => updateBackend(idx, 'weight', parseInt(e.target.value) || 0)}
-                              aria-label="Weight" placeholder="Weight"
-                              className="w-20 px-2 py-1 border rounded-md text-sm"
-                            />
-                            <label className="flex items-center gap-1 text-sm">
-                              <input
-                                type="checkbox"
-                                checked={backend.enabled}
-                                onChange={(e) => updateBackend(idx, 'enabled', e.target.checked)}
-                              />
-                              Enabled
-                            </label>
-                            <button
-                              onClick={() => removeBackend(idx)}
-                              className="px-2 py-1 bg-status-denied-bg text-status-denied-fg text-sm rounded-md hover:bg-status-denied-bg"
-                            >
-                              Remove
-                            </button>
+                      {rc.backends.map((b, i) => (
+                        <div key={i} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+                          <StatusBadge status={b.enabled ? 'enabled' : 'disabled'} />
+                          <span className="font-medium text-fg">{providerLabel(b.provider)}</span>
+                          <span className="text-muted">{b.model_id}</span>
+                          <div className="hidden min-w-16 flex-1 sm:block">
+                            <div className="h-1.5 rounded-full bg-surface">
+                              <div className="h-1.5 rounded-full bg-fg" style={{ width: `${b.weight ?? 0}%` }} />
+                            </div>
                           </div>
-                        </div>
-                      ))}
-                      {formData.backends.length === 0 && (
-                        <p className="text-sm text-muted">No backends added yet. Click "Add Backend" to start.</p>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Fallbacks */}
-                  <div>
-                    <div className="flex justify-between items-center mb-2">
-                      <label className="block text-sm font-medium">Fallback Models (optional)</label>
-                      <button
-                        onClick={addFallback}
-                        className="px-3 py-1 bg-line text-sm rounded-md hover:bg-line"
-                      >
-                        + Add Fallback
-                      </button>
-                    </div>
-                    <div className="flex gap-2 mb-2">
-                      <input
-                        type="text"
-                        value={fallbackDraft}
-                        onChange={(e) => setFallbackDraft(e.target.value)}
-                        onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addFallback() } }}
-                        aria-label="Fallback model ID" placeholder="Fallback model ID"
-                        className="flex-1 px-2 py-1 border rounded-md text-sm"
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      {formData.fallbacks.map((fb, idx) => (
-                        <div key={idx} className="flex items-center gap-2">
-                          <span className="text-sm text-muted">{fb}</span>
-                          <button
-                            onClick={() => removeFallback(idx)}
-                            className="text-xs text-status-denied-fg hover:text-status-denied-fg"
-                          >
-                            Remove
-                          </button>
+                          <span className="ml-auto w-12 text-right tabular-nums text-muted sm:ml-0">{b.weight == null ? UNKNOWN : `${b.weight}%`}</span>
                         </div>
                       ))}
                     </div>
-                  </div>
-
-                  {/* Budget */}
-                  <div className="border-t pt-4">
-                    <label className="block text-sm font-medium mb-2">Budget (optional)</label>
-                    <div className="grid grid-cols-2 gap-3">
-                      <div>
-                        <label htmlFor="route-max-daily-cost" className="block text-xs text-muted mb-1">Max Daily Cost (USD)</label>
-                        <input
-                          id="route-max-daily-cost"
-                          type="number"
-                          value={formData.budget.max_daily_cost_usd}
-                          onChange={(e) => setFormData({
-                            ...formData,
-                            budget: { ...formData.budget, max_daily_cost_usd: e.target.value }
-                          })}
-                          className="w-full px-3 py-2 border rounded-md"
-                          placeholder="empty = no budget"
-                          step="0.01"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs text-muted mb-1">Alert Threshold (%)</label>
-                        <input
-                          type="number"
-                          value={formData.budget.alert_threshold_pct}
-                          onChange={(e) => setFormData({
-                            ...formData,
-                            budget: { ...formData.budget, alert_threshold_pct: parseInt(e.target.value) || 0 }
-                          })}
-                          className="w-full px-3 py-2 border rounded-md"
-                          placeholder="80"
-                        />
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                {formError && <p role="alert" className="mt-4 text-sm text-status-denied-fg">{formError}</p>}
-
-                <div className="flex justify-end gap-2 mt-6">
-                  <button
-                    onClick={() => {
-                      setShowRouteForm(false)
-                      setEditingRoute(null)
-                    }}
-                    className="px-4 py-2 bg-surface hover:bg-line rounded-md"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    onClick={saveRoute}
-                    className="px-4 py-2 bg-brand-600 text-brand-contrast hover:bg-brand-700 rounded-md"
-                    disabled={putRouteMutation.isPending}
-                  >
-                    {putRouteMutation.isPending ? 'Saving...' : 'Save Route'}
-                  </button>
-                </div>
+                    {rc.fallbacks && rc.fallbacks.length > 0 && (
+                      <p className="text-xs text-muted">
+                        Fallback: {rc.fallbacks.join(' → ')}
+                      </p>
+                    )}
+                    {rc.budget && (
+                      <p className="text-xs text-muted">
+                        Budget: {rc.budget.max_daily_cost_usd == null ? 'no daily cap' : `$${rc.budget.max_daily_cost_usd}/day`}
+                        {rc.budget.max_monthly_cost_usd != null && `, $${rc.budget.max_monthly_cost_usd}/month`}
+                        {rc.budget.max_daily_tokens != null && `, ${rc.budget.max_daily_tokens} tokens/day`}
+                        {(rc.budget.alert_threshold_pct ?? 0) > 0 && ` (alert at ${rc.budget.alert_threshold_pct}%)`}
+                      </p>
+                    )}
+                  </Panel>
+                ))}
               </div>
-            </div>
-          )}
-        </div>
-      )}
+            ) : (
+              <EmptyState>No routing rules are configured. Add a route to send a model's requests to one or more backends.</EmptyState>
+            )}
 
-      {tab === 'costs' && <LedgerCosts />}
-    </div>
+            {deleteConfirm && (
+              <div role="dialog" aria-modal="true" aria-label="Delete route" className="fixed inset-0 z-50 flex items-center justify-center scrim">
+                <Panel className="mx-4 w-full max-w-md space-y-4">
+                  <Section level={3} title="Delete route" description={<>Delete the route for <strong>{deleteConfirm}</strong>? This cannot be undone.</>} />
+                  {deleteError && <Notice tone="denied" role="alert">{deleteError}</Notice>}
+                  <div className="flex justify-end gap-2">
+                    <Button onClick={() => setDeleteConfirm(null)}>Cancel</Button>
+                    <Button variant="danger" onClick={() => deleteRouteMutation.mutate(deleteConfirm)} disabled={deleteRouteMutation.isPending}>
+                      {deleteRouteMutation.isPending ? 'Deleting…' : 'Delete route'}
+                    </Button>
+                  </div>
+                </Panel>
+              </div>
+            )}
+
+            {showRouteForm && (
+              <div role="dialog" aria-modal="true" aria-label={editingRoute ? `Edit route ${editingRoute.model_id}` : 'Add route'} className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto scrim">
+                <Panel className="mx-4 my-8 w-full max-w-2xl space-y-5">
+                  <Section level={3} title={editingRoute ? `Edit route ${editingRoute.model_id}` : 'Add route'} />
+
+                  <Field label="Model ID" hint={editingRoute ? 'The model ID of an existing route cannot be changed.' : undefined}>
+                    {(c) => (
+                      <input
+                        {...c}
+                        type="text"
+                        value={formData.model_id}
+                        onChange={(e) => setFormData({ ...formData, model_id: e.target.value })}
+                        disabled={!!editingRoute}
+                        className={inputClass}
+                        placeholder="e.g., gemini-2.5-flash"
+                      />
+                    )}
+                  </Field>
+
+                  <Section
+                    level={3}
+                    title="Backends"
+                    actions={<Button size="sm" onClick={addBackend}>Add backend</Button>}
+                  >
+                    {formData.backends.map((backend, idx) => (
+                      <div key={idx} className="flex flex-wrap items-center gap-2 rounded-md border border-line p-3">
+                        <div className="w-48">
+                          <select
+                            aria-label="Provider"
+                            value={backend.provider}
+                            onChange={(e) => updateBackend(idx, 'provider', e.target.value)}
+                            className={selectClass}
+                          >
+                            {!(PROVIDER_IDS as readonly string[]).includes(backend.provider) && <option value={backend.provider}>{backend.provider}</option>}
+                            {PROVIDER_IDS.map(p => <option key={p} value={p}>{providerLabel(p)}</option>)}
+                          </select>
+                        </div>
+                        <input
+                          type="text"
+                          value={backend.model_id}
+                          onChange={(e) => updateBackend(idx, 'model_id', e.target.value)}
+                          aria-label="Model ID" placeholder="Model ID"
+                          className={inputClass + ' min-w-40 flex-1'}
+                        />
+                        <input
+                          type="number"
+                          value={backend.weight}
+                          onChange={(e) => updateBackend(idx, 'weight', parseInt(e.target.value) || 0)}
+                          aria-label="Weight" placeholder="Weight"
+                          className={inputClass + ' w-24'}
+                        />
+                        <label className="flex items-center gap-1.5 text-sm text-fg">
+                          <input
+                            type="checkbox"
+                            className={checkboxClass}
+                            checked={backend.enabled}
+                            onChange={(e) => updateBackend(idx, 'enabled', e.target.checked)}
+                          />
+                          Enabled
+                        </label>
+                        <Button size="sm" variant="danger" aria-label={`Remove backend ${idx + 1}`} onClick={() => removeBackend(idx)}>Remove</Button>
+                      </div>
+                    ))}
+                    {formData.backends.length === 0 && (
+                      <p className="text-sm text-muted">No backends yet. Add one to say where this model's requests go.</p>
+                    )}
+                  </Section>
+
+                  <Section level={3} title="Fallback models (optional)">
+                    <Field label="Fallback model ID" hint="Press Enter or choose Add fallback.">
+                      {(c) => (
+                        <div className="flex gap-2">
+                          <input
+                            {...c}
+                            type="text"
+                            value={fallbackDraft}
+                            onChange={(e) => setFallbackDraft(e.target.value)}
+                            onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addFallback() } }}
+                            className={inputClass}
+                          />
+                          <Button onClick={addFallback}>Add fallback</Button>
+                        </div>
+                      )}
+                    </Field>
+                    {formData.fallbacks.length > 0 && (
+                      <ul className="space-y-1">
+                        {formData.fallbacks.map((fb, idx) => (
+                          <li key={idx} className="flex items-center gap-2 text-sm">
+                            <span className="text-muted">{fb}</span>
+                            <Button variant="link" aria-label={`Remove fallback ${fb}`} onClick={() => removeFallback(idx)}>Remove</Button>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </Section>
+
+                  <Section level={3} title="Budget (optional)">
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <Field label="Max daily cost (USD)" hint="Leave empty for no budget.">
+                        {(c) => (
+                          <input
+                            {...c}
+                            type="number"
+                            value={formData.budget.max_daily_cost_usd}
+                            onChange={(e) => setFormData({
+                              ...formData,
+                              budget: { ...formData.budget, max_daily_cost_usd: e.target.value }
+                            })}
+                            className={inputClass}
+                            step="0.01"
+                          />
+                        )}
+                      </Field>
+                      <Field label="Alert threshold (%)">
+                        {(c) => (
+                          <input
+                            {...c}
+                            type="number"
+                            value={formData.budget.alert_threshold_pct}
+                            onChange={(e) => setFormData({
+                              ...formData,
+                              budget: { ...formData.budget, alert_threshold_pct: parseInt(e.target.value) || 0 }
+                            })}
+                            className={inputClass}
+                          />
+                        )}
+                      </Field>
+                    </div>
+                  </Section>
+
+                  {formError && <Notice tone="denied" role="alert">{formError}</Notice>}
+
+                  <div className="flex justify-end gap-2">
+                    <Button
+                      onClick={() => {
+                        setShowRouteForm(false)
+                        setEditingRoute(null)
+                      }}
+                    >
+                      Cancel
+                    </Button>
+                    <Button variant="primary" onClick={saveRoute} disabled={putRouteMutation.isPending}>
+                      {putRouteMutation.isPending ? 'Saving…' : 'Save route'}
+                    </Button>
+                  </div>
+                </Panel>
+              </div>
+            )}
+          </Section>
+        )}
+
+        {tab === 'costs' && <LedgerCosts />}
+      </Tabs>
+    </Page>
   )
 }
