@@ -2809,6 +2809,41 @@ func TestCodexPR27_SharedAgentTwoSkillsCoordinateSkillsPlexConcurrencyLimit1(t *
 	if wDirect.Code != http.StatusOK {
 		t.Fatalf("expected direct skill bundle pull after agent invoke to succeed (no leaked slot), got %d %s", wDirect.Code, wDirect.Body.String())
 	}
+
+	// Also verify a claimed skillsplex lease finished with NotSent=true settles at zero
+	// rather than falling through to MarkUnknown and stranding the Limit:1 slot.
+	reqNotSent := httptest.NewRequest(http.MethodGet, "/ap/team-ap/skills/skill-alpha/bundle", nil)
+	env.mu.Lock()
+	idCopy := *env.identity
+	rolesCopy := append([]models.IAMRole(nil), env.roles...)
+	scopesCopy := append([]string(nil), env.scopes...)
+	env.mu.Unlock()
+	nsCtx := context.WithValue(reqNotSent.Context(), keyWIFIdentity, &idCopy)
+	nsCtx = context.WithValue(nsCtx, keyWIFAccess, &models.ResolvedAccess{Identity: idCopy, Roles: rolesCopy, Scopes: scopesCopy})
+	nsCtx, _ = newChildRequestContext(nsCtx, "req-notsent-test")
+	reqNotSent = reqNotSent.WithContext(nsCtx)
+	callerAlice, err := env.h.sharingCaller(reqNotSent, "tenant-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	skAlpha, verAlpha, err := env.h.skillsPlexService().GetBundle(context.Background(), callerAlice, "skill-alpha", "1.0.0", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawLease, err := env.h.prepareSkillQuotaLease(reqNotSent.Context(), reqNotSent, "tenant-a", callerAlice, nil, skAlpha, verAlpha, "", nil, "notsent-check")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rawLease.BeforeDispatch(reqNotSent.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := rawLease.Finish(reqNotSent.Context(), execution.Result{Err: fmt.Errorf("aborted before send"), NotSent: true}); err != nil {
+		t.Fatalf("expected skillsplex NotSent Finish to settle at zero, got %v", err)
+	}
+	wAfterNotSent := env.do(http.MethodGet, "/ap/team-ap/skills/skill-alpha/bundle", "")
+	if wAfterNotSent.Code != http.StatusOK {
+		t.Fatalf("expected skillsplex Limit:1 slot to be released after NotSent Finish, got %d %s", wAfterNotSent.Code, wAfterNotSent.Body.String())
+	}
 }
 
 

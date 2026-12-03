@@ -400,7 +400,7 @@ func (l *quotaHostLease) Finish(ctx context.Context, result execution.Result) er
 	// exchange (pkg/execution dispatch.go); a request-count tool binding
 	// keeps its contract, so its result never carries these.
 	toolUsage := l.binding.Profile == quotaProfileToolUsage
-	if result.NotSent && (l.binding.Plane == "llmplex" || l.binding.Plane == "a2aplex" || toolUsage) {
+	if result.NotSent && (l.binding.Plane == "llmplex" || l.binding.Plane == "a2aplex" || l.binding.Plane == "skillsplex" || toolUsage) {
 		// No request byte reached the provider (connection never
 		// established): the attempt consumed nothing, not even a request, so
 		// it settles at zero instead of leaving uncertain exposure. A routed
