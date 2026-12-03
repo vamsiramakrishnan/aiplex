@@ -161,7 +161,7 @@ export default function AuditLog() {
                   <Fragment key={ev.id}>
                     <tr onClick={() => setExpanded(isOpen ? null : ev.id)} className="cursor-pointer hover:bg-surface">
                       <Td className="whitespace-nowrap">
-                        <Button variant="ghost" size="sm" aria-expanded={isOpen} aria-controls={detailId} className="font-mono tabular-nums">{time}</Button>
+                        <Button variant="ghost" size="sm" aria-expanded={isOpen} aria-controls={detailId} className="-ml-2.5 font-mono tabular-nums">{time}</Button>
                       </Td>
                       <Td>
                         <span className="font-mono text-xs font-medium">{ev.method}</span>

@@ -17,13 +17,14 @@ export default function SurfaceCapacityPanel({ surfaceId }: { surfaceId: string 
   const c = q.data
   const l = c.limits
   const policy = c.capacity_policy
-  return <Panel className="space-y-4">
+  return <Panel>
     <Section
       level={3}
       title={`Capacity of ${surfaceId}`}
       description={`${c.scope}. Each server replica keeps its own last observation, so another replica may show a different one.`}
       actions={<Button size="sm" onClick={() => void q.refetch()}>Refresh</Button>}
-    />
+      className="space-y-4"
+    >
 
     <div role="group" aria-label="Last observed limits" className="space-y-2">
       <p className="text-sm font-medium text-fg">Last observed provider limits</p>
@@ -47,5 +48,6 @@ export default function SurfaceCapacityPanel({ surfaceId }: { surfaceId: string 
         <p className="text-xs text-muted">Cooldown {policy.policy.cooldown_enabled ? `on (up to ${policy.policy.max_cooldown_seconds}s)` : 'off'} · headroom {policy.policy.headroom_fraction ? `${policy.policy.headroom_fraction} (minimum weight ${policy.policy.min_weight}, default weight ${policy.policy.default_weight})` : 'off'} · signals used for up to {policy.policy.signal_max_age_seconds}s</p>
       </>}
     </div>
+    </Section>
   </Panel>
 }

@@ -7,7 +7,7 @@ import ToolConnectionCreate from './ToolConnectionCreate'
 import ToolConnectionDelete from './ToolConnectionDelete'
 import ToolConnectionTools from './ToolConnectionTools'
 import ToolRulesPanel from './ToolRulesPanel'
-import { Button, EmptyState, LoadError, Loading, Notice, Table, Td, Th } from './ui'
+import { Button, EmptyState, LoadError, Loading, Notice, Section, Table, Td, Th } from './ui'
 
 type View = { kind: 'create' } | { kind: 'auth' | 'tools' | 'rules' | 'delete'; id: string }
 
@@ -38,7 +38,16 @@ export default function ToolConnectionsPanel() {
   const addWhy = stale ? staleWhy : !catalog.data ? 'The auth types did not load.' : view?.kind === 'create' ? 'The form is already open.' : undefined
 
   return (
-    <div className="space-y-6">
+    <Section
+      title="Tool connections"
+      description="Connections to MCP servers, each with its auth type, tool policy and rules."
+      actions={(
+        <>
+          <Button disabled={connections.isFetching} onClick={() => void connections.refetch()}>{connections.isFetching ? 'Loading…' : 'Reload'}</Button>
+          <Button variant="primary" disabledReason={addWhy} onClick={() => setView({ kind: 'create' })}>Add connection</Button>
+        </>
+      )}
+    >
       {catalog.error && (
         <Notice tone="denied" role="alert">
           Could not load auth types, so connections cannot be created or their auth edited: {catalog.error.message}{' '}
@@ -51,11 +60,6 @@ export default function ToolConnectionsPanel() {
           <Button variant="link" onClick={() => void connections.refetch()}>Retry</Button>
         </Notice>
       )}
-      <div className="flex flex-wrap items-center gap-2">
-        <Button variant="primary" disabledReason={addWhy} onClick={() => setView({ kind: 'create' })}>Add connection</Button>
-        <Button disabled={connections.isFetching} onClick={() => void connections.refetch()}>{connections.isFetching ? 'Loading…' : 'Reload'}</Button>
-      </div>
-
       {view?.kind === 'create' && catalog.data && (
         <ToolConnectionCreate catalog={catalog.data} onCancel={() => setView(null)}
           onCreated={(created) => {
@@ -128,6 +132,6 @@ export default function ToolConnectionsPanel() {
           onCancel={() => setView(null)} />
       )}
       {view && view.kind !== 'create' && !record && <Notice tone="denied" role="alert">{view.id} is no longer in the list. Reload the list.</Notice>}
-    </div>
+    </Section>
   )
 }

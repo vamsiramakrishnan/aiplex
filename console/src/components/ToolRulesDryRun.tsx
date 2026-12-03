@@ -2,9 +2,7 @@ import { useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { errorCode, errorMessage, parseRulesInput, testToolRules, type RulesTestSample } from '../api/toolConnections'
 import { notValidJson, splitList } from '../api/toolAuth'
-
-const inputClass = 'w-full border rounded-md px-3 py-2 text-sm'
-const primary = 'px-3 py-1.5 text-sm bg-brand-600 text-brand-contrast rounded-md disabled:opacity-50'
+import { Button, Code, Field, Notice, Panel, Section, Table, Td, Th, checkboxClass, inputClass, selectClass, textareaClass } from './ui'
 const ANNOTATIONS = ['read_only', 'destructive', 'idempotent', 'open_world'] as const
 
 /**
@@ -55,82 +53,87 @@ export default function ToolRulesDryRun({ connectionId }: { connectionId: string
   }
 
   const result = run.data
+  const set = <K extends keyof typeof f>(key: K) => (e: { target: { value: string } }) => setF({ ...f, [key]: e.target.value })
   return (
-    <form onSubmit={submit} aria-label="Rules dry run" noValidate className="border-t pt-3 space-y-3">
-      <h4 className="text-sm font-medium">Dry run</h4>
-      <p className="text-xs text-muted">
-        The gateway evaluates the rules against a sample call and shows which rule decided. Only rules are evaluated: the tool lists, the caller&rsquo;s scope, read-only, quota and hooks are not part of it.
-        Nothing is stored or recorded. Use sample values, not real data or credentials.
-      </p>
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <div><label htmlFor="dr-tool" className="block text-sm font-medium mb-1">Tool name</label>
-          <input id="dr-tool" className={inputClass} value={f.tool} onChange={(e) => setF({ ...f, tool: e.target.value })} autoComplete="off" spellCheck={false} /></div>
-        <div><label htmlFor="dr-kind" className="block text-sm font-medium mb-1">Caller kind</label>
-          <select id="dr-kind" className={inputClass} value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value })}>
-            <option value="">Not set</option><option value="user">user</option><option value="agent">agent</option><option value="client">client</option></select></div>
-      </div>
-      <div><label htmlFor="dr-args" className="block text-sm font-medium mb-1">Sample arguments (JSON object)</label>
-        <textarea id="dr-args" className={`${inputClass} font-mono`} rows={3} value={f.args} onChange={(e) => setF({ ...f, args: e.target.value })} spellCheck={false} /></div>
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <div><label htmlFor="dr-principal" className="block text-sm font-medium mb-1">Caller principal</label>
-          <input id="dr-principal" className={inputClass} value={f.principal} onChange={(e) => setF({ ...f, principal: e.target.value })} autoComplete="off" /></div>
-        <div><label htmlFor="dr-groups" className="block text-sm font-medium mb-1">Caller groups (comma separated)</label>
-          <input id="dr-groups" className={inputClass} value={f.groups} onChange={(e) => setF({ ...f, groups: e.target.value })} autoComplete="off" />
-          <label className="flex items-center gap-2 text-xs mt-1"><input type="checkbox" checked={f.groupsUnknown} onChange={(e) => setF({ ...f, groupsUnknown: e.target.checked })} /> Group membership unknown</label></div>
-        <div><label htmlFor="dr-agent" className="block text-sm font-medium mb-1">Caller agent</label>
-          <input id="dr-agent" className={inputClass} value={f.agent} onChange={(e) => setF({ ...f, agent: e.target.value })} autoComplete="off" /></div>
-        <div><label htmlFor="dr-client" className="block text-sm font-medium mb-1">Caller client</label>
-          <input id="dr-client" className={inputClass} value={f.client} onChange={(e) => setF({ ...f, client: e.target.value })} autoComplete="off" /></div>
-        <div><label htmlFor="dr-ap" className="block text-sm font-medium mb-1">Access point (optional)</label>
-          <input id="dr-ap" className={inputClass} value={f.accessPoint} onChange={(e) => setF({ ...f, accessPoint: e.target.value })} autoComplete="off" /></div>
-        <div><label htmlFor="dr-time" className="block text-sm font-medium mb-1">request.time (RFC 3339, default now)</label>
-          <input id="dr-time" className={inputClass} value={f.time} onChange={(e) => setF({ ...f, time: e.target.value })} autoComplete="off" placeholder="2026-11-10T12:00:00Z" /></div>
-      </div>
-      <fieldset className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-        <legend className="text-sm font-medium">Simulated tool annotations</legend>
-        {ANNOTATIONS.map((name) => (
-          <div key={name}><label htmlFor={`dr-ann-${name}`} className="block text-xs mb-1">{name}</label>
-            <select id={`dr-ann-${name}`} className={inputClass} value={ann[name] ?? ''} onChange={(e) => setAnn({ ...ann, [name]: e.target.value })}>
-              <option value="">Not set (use observed)</option><option value="true">true</option><option value="false">false</option></select></div>
-        ))}
-      </fieldset>
-      <div><label htmlFor="dr-candidate" className="block text-sm font-medium mb-1">Candidate rules instead of the saved ones (optional JSON)</label>
-        <textarea id="dr-candidate" className={`${inputClass} font-mono`} rows={4} value={f.candidate} onChange={(e) => setF({ ...f, candidate: e.target.value })} spellCheck={false} />
-        <p className="text-xs text-muted mt-1">Try rules before saving them. They replace the saved rules for this test only.</p></div>
-      {localError && <p role="alert" className="text-xs text-status-denied-fg">{localError}</p>}
-      <button type="submit" className={primary} disabled={run.isPending}>{run.isPending ? 'Testing…' : 'Run dry run'}</button>
-      {run.isError && (
-        <div role="alert" className="text-status-denied-fg text-sm">
-          <p className="font-medium">The dry run failed. The server said:</p>
-          <pre className="whitespace-pre-wrap font-mono text-xs mt-1">{errorMessage(run.error)}</pre>
-          {errorCode(run.error) && <p className="text-xs mt-1">Code: {errorCode(run.error)}</p>}
+    <form onSubmit={submit} aria-label="Rules dry run" noValidate className="border-t border-line pt-6">
+      <Section
+        level={3}
+        title="Dry run"
+        description="The gateway evaluates the rules against a sample call and shows which rule decided. Only rules are evaluated: the tool lists, the caller’s scope, read-only, quota and hooks are not part of it. Nothing is stored or recorded. Use sample values, not real data or credentials."
+      >
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <Field label="Tool name">{(c) => <input {...c} className={inputClass} value={f.tool} onChange={set('tool')} autoComplete="off" spellCheck={false} />}</Field>
+          <Field label="Caller kind">
+            {(c) => (
+              <select {...c} className={selectClass} value={f.kind} onChange={set('kind')}>
+                <option value="">Not set</option><option value="user">user</option><option value="agent">agent</option><option value="client">client</option>
+              </select>
+            )}
+          </Field>
         </div>
-      )}
-      {result && (
-        <div aria-label="Dry run result" role="region" className="border rounded-md p-3 text-sm space-y-2">
-          <p>Decision: <strong>{result.decision}</strong>
-            {result.error_class ? ` (${result.error_class}${result.rule ? `, rule ${result.rule}` : ''}${result.reason ? `, ${result.reason}` : ''})` : ''}</p>
-          {!result.error_class && result.rule && <p>Decided by rule <code>{result.rule}</code></p>}
-          {result.message && <p>Caller sees: {result.message}</p>}
-          {result.list_hidden === true && <p>tools/list hides this tool for this caller.</p>}
-          {typeof result.list_hidden !== 'boolean' && <p>Whether tools/list hides this tool: not reported.</p>}
-          {!Array.isArray(result.trace) ? <p>Rule results: not reported.</p> : result.trace.length === 0 ? <p>No rules to evaluate.</p> : (
-            <table className="w-full text-sm">
-              <caption className="sr-only">Result of each rule</caption>
-              <thead><tr><th scope="col" className="text-left pr-3">Set</th><th scope="col" className="text-left pr-3">Rule</th><th scope="col" className="text-left pr-3">Effect</th><th scope="col" className="text-left pr-3">Result</th><th scope="col" className="text-left">Error</th></tr></thead>
-              <tbody>
-                {result.trace.map((t, i) => (
-                  <tr key={`${t.set}-${t.id}-${i}`} className="border-t align-top">
-                    <td className="pr-3">{t.set}</td><td className="pr-3 font-mono text-xs">{t.id}</td><td className="pr-3">{t.effect}</td>
-                    <td className="pr-3">{t.result}</td><td className="whitespace-pre-wrap">{t.error || '-'}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-          {result.note && <p className="text-xs text-muted">{result.note}</p>}
+        <Field label="Sample arguments (JSON object)">{(c) => <textarea {...c} className={textareaClass} rows={3} value={f.args} onChange={set('args')} spellCheck={false} />}</Field>
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <Field label="Caller principal">{(c) => <input {...c} className={inputClass} value={f.principal} onChange={set('principal')} autoComplete="off" />}</Field>
+          <Field label="Caller groups (comma separated)">
+            {(c) => <input {...c} className={inputClass} value={f.groups} onChange={set('groups')} autoComplete="off" />}
+          </Field>
+          <Field label="Caller agent">{(c) => <input {...c} className={inputClass} value={f.agent} onChange={set('agent')} autoComplete="off" />}</Field>
+          <Field label="Caller client">{(c) => <input {...c} className={inputClass} value={f.client} onChange={set('client')} autoComplete="off" />}</Field>
+          <Field label="Access point (optional)">{(c) => <input {...c} className={inputClass} value={f.accessPoint} onChange={set('accessPoint')} autoComplete="off" />}</Field>
+          <Field label="request.time (RFC 3339, default now)">{(c) => <input {...c} className={inputClass} value={f.time} onChange={set('time')} autoComplete="off" placeholder="2026-11-10T12:00:00Z" />}</Field>
         </div>
-      )}
+        <label className="flex items-center gap-2 text-sm text-fg"><input type="checkbox" className={checkboxClass} checked={f.groupsUnknown} onChange={(e) => setF({ ...f, groupsUnknown: e.target.checked })} /> Group membership unknown</label>
+        <fieldset className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+          <legend className="mb-1.5 text-sm font-medium text-fg">Simulated tool annotations</legend>
+          {ANNOTATIONS.map((name) => (
+            <Field key={name} label={name}>
+              {(c) => (
+                <select {...c} className={selectClass} value={ann[name] ?? ''} onChange={(e) => setAnn({ ...ann, [name]: e.target.value })}>
+                  <option value="">Not set (use observed)</option><option value="true">true</option><option value="false">false</option>
+                </select>
+              )}
+            </Field>
+          ))}
+        </fieldset>
+        <Field label="Candidate rules instead of the saved ones (optional JSON)" hint="Try rules before saving them. They replace the saved rules for this test only.">
+          {(c) => <textarea {...c} className={textareaClass} rows={4} value={f.candidate} onChange={set('candidate')} spellCheck={false} />}
+        </Field>
+        {localError && <p role="alert" className="text-xs text-status-denied-fg">{localError}</p>}
+        <div><Button type="submit" disabled={run.isPending}>{run.isPending ? 'Testing…' : 'Run dry run'}</Button></div>
+        {run.isError && (
+          <Notice tone="denied" role="alert" className="space-y-1">
+            <p className="font-medium">The dry run failed. The server said:</p>
+            <pre className="whitespace-pre-wrap font-mono text-xs">{errorMessage(run.error)}</pre>
+            {errorCode(run.error) && <p className="text-xs">Code: {errorCode(run.error)}</p>}
+          </Notice>
+        )}
+        {result && (
+          <Panel>
+            <div aria-label="Dry run result" role="region" className="space-y-3 text-sm">
+              <p>Decision: <strong>{result.decision}</strong>
+                {result.error_class ? ` (${result.error_class}${result.rule ? `, rule ${result.rule}` : ''}${result.reason ? `, ${result.reason}` : ''})` : ''}</p>
+              {!result.error_class && result.rule && <p>Decided by rule <Code>{result.rule}</Code></p>}
+              {result.message && <p>Caller sees: {result.message}</p>}
+              {result.list_hidden === true && <p>tools/list hides this tool for this caller.</p>}
+              {typeof result.list_hidden !== 'boolean' && <p>Whether tools/list hides this tool: not reported.</p>}
+              {!Array.isArray(result.trace) ? <p>Rule results: not reported.</p> : result.trace.length === 0 ? <p>No rules to evaluate.</p> : (
+                <Table caption="Result of each rule">
+                  <thead><tr><Th>Set</Th><Th>Rule</Th><Th>Effect</Th><Th>Result</Th><Th>Error</Th></tr></thead>
+                  <tbody>
+                    {result.trace.map((t, i) => (
+                      <tr key={`${t.set}-${t.id}-${i}`}>
+                        <Td>{t.set}</Td><Td mono>{t.id}</Td><Td>{t.effect}</Td>
+                        <Td>{t.result}</Td><Td className="whitespace-pre-wrap">{t.error || '-'}</Td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </Table>
+              )}
+              {result.note && <p className="text-xs text-muted">{result.note}</p>}
+            </div>
+          </Panel>
+        )}
+      </Section>
     </form>
   )
 }

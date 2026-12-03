@@ -17,10 +17,10 @@ function show() {
 }
 
 async function openNewRoute() {
-  fireEvent.click(screen.getByRole('button', { name: 'routes' }))
-  fireEvent.click(await screen.findByRole('button', { name: '+ New Route' }))
+  fireEvent.click(screen.getByRole('tab', { name: 'Routes' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Add route' }))
   fireEvent.change(screen.getByLabelText('Model ID', { selector: 'input[placeholder^="e.g."]' }), { target: { value: 'my-model' } })
-  fireEvent.click(screen.getByRole('button', { name: '+ Add Backend' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Add backend' }))
 }
 
 beforeEach(() => {
@@ -53,11 +53,11 @@ describe('LLMPlex route form', () => {
     const prompt = vi.spyOn(window, 'prompt').mockReturnValue('from-prompt')
     show(); await openNewRoute()
     fireEvent.change(screen.getByLabelText('Fallback model ID'), { target: { value: 'backup-model' } })
-    fireEvent.click(screen.getByRole('button', { name: '+ Add Fallback' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Add fallback' }))
     expect(screen.getByText('backup-model')).toBeInTheDocument()
     expect(screen.getByLabelText('Fallback model ID')).toHaveValue('')
     fireEvent.change(screen.getByPlaceholderText('Model ID'), { target: { value: 'upstream' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Save Route' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save route' }))
     await waitFor(() => expect(putLLMRoute).toHaveBeenCalled())
     expect(vi.mocked(putLLMRoute).mock.calls[0][1]).toMatchObject({ fallbacks: ['backup-model'] })
     expect(prompt).not.toHaveBeenCalled()
@@ -65,9 +65,9 @@ describe('LLMPlex route form', () => {
 
   it('ignores an empty fallback', async () => {
     show(); await openNewRoute()
-    fireEvent.click(screen.getByRole('button', { name: '+ Add Fallback' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Add fallback' }))
     fireEvent.change(screen.getByPlaceholderText('Model ID'), { target: { value: 'upstream' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Save Route' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save route' }))
     await waitFor(() => expect(putLLMRoute).toHaveBeenCalled())
     expect(vi.mocked(putLLMRoute).mock.calls[0][1].fallbacks).toBeUndefined()
   })
@@ -75,8 +75,8 @@ describe('LLMPlex route form', () => {
   it('refuses a budget of 0 with a message instead of silently dropping it', async () => {
     show(); await openNewRoute()
     fireEvent.change(screen.getByPlaceholderText('Model ID'), { target: { value: 'upstream' } })
-    fireEvent.change(screen.getByLabelText('Max Daily Cost (USD)'), { target: { value: '0' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Save Route' }))
+    fireEvent.change(screen.getByLabelText('Max daily cost (USD)'), { target: { value: '0' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save route' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('Max daily cost must be greater than 0')
     expect(putLLMRoute).not.toHaveBeenCalled()
   })
@@ -84,7 +84,7 @@ describe('LLMPlex route form', () => {
   it('sends no budget when the cost is left empty', async () => {
     show(); await openNewRoute()
     fireEvent.change(screen.getByPlaceholderText('Model ID'), { target: { value: 'upstream' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Save Route' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save route' }))
     await waitFor(() => expect(putLLMRoute).toHaveBeenCalledTimes(1))
     expect(vi.mocked(putLLMRoute).mock.calls[0][1].budget).toBeUndefined()
   })
@@ -92,8 +92,8 @@ describe('LLMPlex route form', () => {
   it('sends a positive budget', async () => {
     show(); await openNewRoute()
     fireEvent.change(screen.getByPlaceholderText('Model ID'), { target: { value: 'upstream' } })
-    fireEvent.change(screen.getByLabelText('Max Daily Cost (USD)'), { target: { value: '12.5' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Save Route' }))
+    fireEvent.change(screen.getByLabelText('Max daily cost (USD)'), { target: { value: '12.5' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save route' }))
     await waitFor(() => expect(putLLMRoute).toHaveBeenCalledTimes(1))
     expect(vi.mocked(putLLMRoute).mock.calls[0][1].budget).toEqual({ max_daily_cost_usd: 12.5, alert_threshold_pct: 80 })
   })
@@ -107,7 +107,7 @@ describe('LLMPlex routing rules and prices: unknown is never zero', () => {
       { model_id: 'daily', backends: [], budget: { max_daily_cost_usd: 5, alert_threshold_pct: 80 } },
     ])
     show()
-    fireEvent.click(screen.getByRole('button', { name: 'routes' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Routes' }))
     await screen.findByText('no-budget')
     expect(screen.getAllByText(/Budget:/)).toHaveLength(2)
     expect(screen.getByText(/Budget: no daily cap, \$300\/month/)).toBeInTheDocument()
@@ -120,7 +120,7 @@ describe('LLMPlex routing rules and prices: unknown is never zero', () => {
       { model_id: 'm', backends: [{ provider: 'openai', model_id: 'a', enabled: true }, { provider: 'anthropic', model_id: 'b', weight: 0, enabled: true }, { provider: 'bedrock', model_id: 'c', weight: 40, enabled: true }] },
     ])
     show()
-    fireEvent.click(screen.getByRole('button', { name: 'routes' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Routes' }))
     const rowOf = async (model: string) => (await screen.findByText(model)).closest('div.flex') as HTMLElement
     expect((await rowOf('a')).textContent).toMatch(/unknown$/)
     expect((await rowOf('b')).textContent).toMatch(/0%$/)

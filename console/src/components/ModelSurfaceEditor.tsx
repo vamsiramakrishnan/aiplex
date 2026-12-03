@@ -1,14 +1,14 @@
-import { useEffect, useId, useState, type FormEvent, type ReactNode } from 'react'
+import { cloneElement, useEffect, useId, useState, type FormEvent, type ReactElement } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import * as api from '../api/modelSurfaces'
+import { Button, Code, Field, LoadError, Loading, Notice, Panel, Section, checkboxClass, inputClass, selectClass, textareaClass } from './ui'
 
-const input = 'w-full rounded-md border border-line bg-transparent px-3 py-2 text-sm'
 const muted = 'text-xs text-muted'
-const button = 'rounded-md bg-brand-600 px-4 py-2 text-sm text-brand-contrast disabled:opacity-40'
+const legend = 'text-sm font-medium text-fg'
 
-function Labeled({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
-  // The hint sits beside the label, not inside it, so the control's accessible name is just the label.
-  return <div className="text-sm"><label className="block"><span className="mb-1 block">{label}</span>{children}</label>{hint && <p className={`${muted} mt-1`}>{hint}</p>}</div>
+/** A Field around one control. The hint sits beside the label, so the control's accessible name is just the label. */
+function Labeled({ label, hint, children }: { label: string; hint?: string; children: ReactElement<Record<string, unknown>> }) {
+  return <Field label={label} hint={hint}>{(control) => cloneElement(children, control)}</Field>
 }
 
 const STREAM_USAGE_TEXT: Record<string, string> = {
@@ -87,96 +87,96 @@ export default function ModelSurfaceEditor({ record, onClose }: { record?: api.S
     } finally { setBusy(false) }
   }
 
-  return <form aria-label={editing ? `Edit model surface ${draft.id}` : 'Add model surface'} onSubmit={e => void save(e)} className="space-y-5 rounded-md border border-line p-4">
-    <h3 className="text-lg font-medium">{editing ? `Edit model surface (revision ${current!.revision})` : 'Add model surface'}</h3>
-    {problems.length > 0 && <ul role="alert" className="list-disc pl-5 text-sm text-status-denied-fg">{problems.map(p => <li key={p}>{p}</li>)}</ul>}
-    {message && <p role="alert" className="rounded-md border border-status-denied-fg p-3 text-sm text-status-denied-fg">{message}</p>}
-    {conflict && <div role="alert" className="rounded-md border border-status-warning-fg p-3 text-sm text-status-warning-fg"><p>This surface was changed by someone else (or already exists), so nothing was saved.</p><button type="button" className="mt-2 underline" disabled={busy} onClick={() => void loadLatest()}>Load latest revision</button></div>}
+  return <Panel><form aria-label={editing ? `Edit model surface ${draft.id}` : 'Add model surface'} onSubmit={e => void save(e)} className="space-y-5">
+    <Section level={3} title={editing ? `Edit model surface (revision ${current!.revision})` : 'Add model surface'} />
+    {problems.length > 0 && <Notice tone="denied" role="alert"><ul className="list-disc pl-5">{problems.map(p => <li key={p}>{p}</li>)}</ul></Notice>}
+    {message && <Notice tone="denied" role="alert">{message}</Notice>}
+    {conflict && <Notice tone="warning" role="alert"><p>This surface was changed by someone else (or already exists), so nothing was saved.</p><div className="mt-2"><Button size="sm" disabled={busy} onClick={() => void loadLatest()}>Load latest revision</Button></div></Notice>}
 
     <div className="grid gap-3 sm:grid-cols-2">
-      <Labeled label="Surface ID"><input className={input} {...bind('id')} readOnly={editing} /></Labeled>
+      <Labeled label="Surface ID"><input className={inputClass} {...bind('id')} readOnly={editing} /></Labeled>
       <Labeled label="Provider" hint="The form below follows the provider's catalog from the server.">
-        <select className={input} value={draft.provider} disabled={editing} onChange={e => chooseProvider(e.target.value as api.ProviderId)}>{api.PROVIDER_IDS.map(p => <option key={p} value={p}>{api.PROVIDER_LABELS[p]}</option>)}</select>
+        <select className={selectClass} value={draft.provider} disabled={editing} onChange={e => chooseProvider(e.target.value as api.ProviderId)}>{api.PROVIDER_IDS.map(p => <option key={p} value={p}>{api.PROVIDER_LABELS[p]}</option>)}</select>
       </Labeled>
     </div>
 
-    {descriptor.isPending && <p role="status" className="text-sm text-muted">Loading the {draft.provider} catalog…</p>}
-    {descriptor.isError && <p role="alert" className="text-sm text-status-denied-fg">Could not load the provider catalog: {(descriptor.error as Error).message}</p>}
+    {descriptor.isPending && <Loading label={`Loading the ${api.PROVIDER_LABELS[draft.provider]} catalog`} />}
+    {descriptor.isError && <LoadError what="the provider catalog" error={descriptor.error} />}
 
     {d && <>
       <div className="grid gap-3 sm:grid-cols-2">
-        <Labeled label="Protocol"><select className={input} value={draft.protocol} onChange={e => set('protocol', e.target.value)}>{d.protocols.map(p => <option key={p}>{p}</option>)}</select></Labeled>
-        <Labeled label="Origin" hint="Scheme and host only. Use the provider block for path settings."><input className={input} placeholder={api.ORIGIN_HINTS[draft.provider]} {...bind('origin')} /></Labeled>
-        <Labeled label="Allowed models (one per line)"><textarea className={input} rows={3} {...bind('models')} /></Labeled>
-        <Labeled label="Network profile reference (optional)"><input className={input} {...bind('networkProfileRef')} /></Labeled>
+        <Labeled label="Protocol"><select className={selectClass} value={draft.protocol} onChange={e => set('protocol', e.target.value)}>{d.protocols.map(p => <option key={p}>{p}</option>)}</select></Labeled>
+        <Labeled label="Origin" hint="Scheme and host only. Use the provider block for path settings."><input className={inputClass} placeholder={api.ORIGIN_HINTS[draft.provider]} {...bind('origin')} /></Labeled>
+        <Labeled label="Allowed models (one per line)"><textarea className={textareaClass} rows={3} {...bind('models')} /></Labeled>
+        <Labeled label="Network profile reference (optional)"><input className={inputClass} {...bind('networkProfileRef')} /></Labeled>
       </div>
 
-      <fieldset className="space-y-3"><legend className="text-sm font-medium">Provider settings</legend>
+      <fieldset className="space-y-3"><legend className={legend}>Provider settings</legend>
         <div className="grid gap-3 sm:grid-cols-2">
-          {fields.includes('base_path') && <Labeled label="Base path" hint="Path prefix of the server's OpenAI-style routes. Defaults to /v1."><input className={input} placeholder="/v1" {...bind('base_path')} /></Labeled>}
-          {fields.includes('api_version') && <Labeled label="API version" hint={api.azureDeploymentSelected(draft.operationIds) ? 'Required for deployment-scoped operations.' : 'Used only by deployment-scoped operations (select one below to enable it).'}><input className={input} disabled={!api.azureDeploymentSelected(draft.operationIds)} placeholder="2024-10-21" {...bind('api_version')} /></Labeled>}
-          {fields.includes('region') && <Labeled label="Signing region" hint="Must match the Bedrock Runtime origin."><input className={input} placeholder="us-east-1" {...bind('region')} /></Labeled>}
-          {fields.includes('organization') && <Labeled label="Organization (optional)" hint="Pinned as OpenAI-Organization on every request."><input className={input} {...bind('organization')} /></Labeled>}
-          {fields.includes('project') && <Labeled label="Project (optional)" hint="Pinned as OpenAI-Project on every request."><input className={input} {...bind('project')} /></Labeled>}
-          {fields.includes('anthropic_version') && <Labeled label="Anthropic version" hint="Pinned as the anthropic-version header."><input className={input} placeholder="2023-06-01" {...bind('anthropic_version')} /></Labeled>}
-          {fields.includes('anthropic_betas') && <Labeled label="Allowed beta flags (one per line)" hint="Callers may send only these anthropic-beta values."><textarea className={input} rows={2} {...bind('anthropic_betas')} /></Labeled>}
-          {fields.includes('usage_semantics') && <Labeled label="Usage semantics" hint="Declare usage semantics only if this server reports usage exactly as that provider documents: openai, or deepseek for DeepSeek's cache-hit and cache-miss fields. Otherwise requests are counted, not metered by tokens."><select className={input} {...bind('usage_semantics')}><option value="">Not declared (request-count metering)</option><option value="openai">openai</option><option value="deepseek">deepseek</option></select></Labeled>}
+          {fields.includes('base_path') && <Labeled label="Base path" hint="Path prefix of the server's OpenAI-style routes. Defaults to /v1."><input className={inputClass} placeholder="/v1" {...bind('base_path')} /></Labeled>}
+          {fields.includes('api_version') && <Labeled label="API version" hint={api.azureDeploymentSelected(draft.operationIds) ? 'Required for deployment-scoped operations.' : 'Used only by deployment-scoped operations (select one below to enable it).'}><input className={inputClass} disabled={!api.azureDeploymentSelected(draft.operationIds)} placeholder="2024-10-21" {...bind('api_version')} /></Labeled>}
+          {fields.includes('region') && <Labeled label="Signing region" hint="Must match the Bedrock Runtime origin."><input className={inputClass} placeholder="us-east-1" {...bind('region')} /></Labeled>}
+          {fields.includes('organization') && <Labeled label="Organization (optional)" hint="Pinned as OpenAI-Organization on every request."><input className={inputClass} {...bind('organization')} /></Labeled>}
+          {fields.includes('project') && <Labeled label="Project (optional)" hint="Pinned as OpenAI-Project on every request."><input className={inputClass} {...bind('project')} /></Labeled>}
+          {fields.includes('anthropic_version') && <Labeled label="Anthropic version" hint="Pinned as the anthropic-version header."><input className={inputClass} placeholder="2023-06-01" {...bind('anthropic_version')} /></Labeled>}
+          {fields.includes('anthropic_betas') && <Labeled label="Allowed beta flags (one per line)" hint="Callers may send only these anthropic-beta values."><textarea className={textareaClass} rows={2} {...bind('anthropic_betas')} /></Labeled>}
+          {fields.includes('usage_semantics') && <Labeled label="Usage semantics" hint="Declare usage semantics only if this server reports usage exactly as that provider documents: openai, or deepseek for DeepSeek's cache-hit and cache-miss fields. Otherwise requests are counted, not metered by tokens."><select className={selectClass} {...bind('usage_semantics')}><option value="">Not declared (request-count metering)</option><option value="openai">openai</option><option value="deepseek">deepseek</option></select></Labeled>}
           {fields.includes('stream_usage') && <Labeled label="Streaming usage (stream_usage)" hint={STREAM_USAGE_TEXT[draft.stream_usage || d.default_stream_usage || ''] ?? undefined}>
-            <select className={input} {...bind('stream_usage')}><option value="">Provider default{d.default_stream_usage ? ` (${d.default_stream_usage})` : ''}</option>{['require', 'inject', 'off'].map(v => <option key={v} value={v}>{v}</option>)}</select>
+            <select className={selectClass} {...bind('stream_usage')}><option value="">Provider default{d.default_stream_usage ? ` (${d.default_stream_usage})` : ''}</option>{['require', 'inject', 'off'].map(v => <option key={v} value={v}>{v}</option>)}</select>
           </Labeled>}
         </div>
-        <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={draft.limit_header_passthrough} onChange={e => set('limit_header_passthrough', e.target.checked)} /><span>Pass the provider&apos;s rate-limit headers to callers<span className={`${muted} block`}>Off by default: those headers describe the shared upstream credential, not the caller.</span></span></label>
+        <label className="flex items-start gap-2 text-sm"><input type="checkbox" className={checkboxClass} checked={draft.limit_header_passthrough} onChange={e => set('limit_header_passthrough', e.target.checked)} /><span>Pass the provider&apos;s rate-limit headers to callers<span className={`${muted} block`}>Off by default: those headers describe the shared upstream credential, not the caller.</span></span></label>
       </fieldset>
 
-      <fieldset className="space-y-2"><legend className="text-sm font-medium">Operations</legend>
+      <fieldset className="space-y-2"><legend className={legend}>Operations</legend>
         <p className={muted}>The operations this provider offers. Callers can use only the ones selected here.</p>
         <ul className="grid gap-1 sm:grid-cols-2">{d.operations.map(o => <li key={o.id}><label className="flex items-start gap-2 text-sm">
-          <input type="checkbox" checked={draft.operationIds.includes(o.id)} onChange={() => toggleOperation(o.id)} />
+          <input type="checkbox" className={checkboxClass} checked={draft.operationIds.includes(o.id)} onChange={() => toggleOperation(o.id)} />
           <span><span className="font-mono text-xs">{o.id}</span><span className={`${muted} block`}>{o.method} {o.path} · {o.transport}</span></span>
         </label></li>)}</ul>
         {draft.operationIds.filter(id => !d.operations.some(o => o.id === id)).map(id => <p key={id} className="text-xs text-status-warning-fg">{id} is selected but is not in this provider&apos;s catalog; the server will reject it unless you clear it.</p>)}
       </fieldset>
 
-      <fieldset className="space-y-2"><legend className="text-sm font-medium">Credential (a reference, never a value)</legend>
+      <fieldset className="space-y-2"><legend className={legend}>Credential (a reference, never a value)</legend>
         <p className={muted}>AIPlex looks the credential up when it calls the provider. Store the secret in your secret manager and enter only its reference name here; this form has no field for a key or token.</p>
         <div role="radiogroup" aria-label="Credential reference type" className="flex flex-wrap gap-4 text-sm">
-          {modes.includes('secret') && <label className="flex items-center gap-1"><input type="radio" name={`${uid}-auth`} checked={draft.authMode === 'secret'} onChange={() => set('authMode', 'secret')} />Secret reference</label>}
-          {modes.includes('identity') && <label className="flex items-center gap-1"><input type="radio" name={`${uid}-auth`} checked={draft.authMode === 'identity'} onChange={() => set('authMode', 'identity')} />Identity reference</label>}
-          {modes.includes('none') && <label className="flex items-center gap-1"><input type="radio" name={`${uid}-auth`} checked={draft.authMode === 'none'} onChange={() => set('authMode', 'none')} />No credential</label>}
+          {modes.includes('secret') && <label className="flex items-center gap-1"><input type="radio" className={checkboxClass} name={`${uid}-auth`} checked={draft.authMode === 'secret'} onChange={() => set('authMode', 'secret')} />Secret reference</label>}
+          {modes.includes('identity') && <label className="flex items-center gap-1"><input type="radio" className={checkboxClass} name={`${uid}-auth`} checked={draft.authMode === 'identity'} onChange={() => set('authMode', 'identity')} />Identity reference</label>}
+          {modes.includes('none') && <label className="flex items-center gap-1"><input type="radio" className={checkboxClass} name={`${uid}-auth`} checked={draft.authMode === 'none'} onChange={() => set('authMode', 'none')} />No credential</label>}
         </div>
-        {draft.authMode === 'secret' && <Labeled label="Secret reference name" hint={d.credential_schemes.includes('api-key') && d.api_key_header ? `Sent upstream in the ${d.api_key_header} header.` : 'Sent upstream as a bearer token.'}><input className={input} autoComplete="off" {...bind('secretRef')} /></Labeled>}
-        {draft.authMode === 'identity' && <Labeled label="Identity reference name" hint={`Names ${api.IDENTITY_HINT[draft.provider] ?? 'an operator identity profile'}. The profile must approve this origin.`}><input className={input} autoComplete="off" {...bind('identityRef')} /></Labeled>}
+        {draft.authMode === 'secret' && <Labeled label="Secret reference name" hint={d.credential_schemes.includes('api-key') && d.api_key_header ? `Sent upstream in the ${d.api_key_header} header.` : 'Sent upstream as a bearer token.'}><input className={inputClass} autoComplete="off" {...bind('secretRef')} /></Labeled>}
+        {draft.authMode === 'identity' && <Labeled label="Identity reference name" hint={`Names ${api.IDENTITY_HINT[draft.provider] ?? 'an operator identity profile'}. The profile must approve this origin.`}><input className={inputClass} autoComplete="off" {...bind('identityRef')} /></Labeled>}
         {draft.authMode === 'none' && <p className={muted}>No credential is sent upstream. Use this only for a server inside your network that needs none.</p>}
       </fieldset>
 
-      {wsApplies && <fieldset className="space-y-2" aria-label="WebSocket sessions"><legend className="text-sm font-medium">WebSocket sessions</legend>
+      {wsApplies && <fieldset className="space-y-2" aria-label="WebSocket sessions"><legend className={legend}>WebSocket sessions</legend>
         <p className={muted}><strong>Session metering</strong> admits the whole WebSocket session once, as a single request, however long it runs.</p>
         <p className={muted}><strong>Token metering</strong> admits each response (or each renewable token allowance window) by the tokens it uses.</p>
-        <p className={muted}><strong>Seconds metering</strong> (Live voice only) reserves the maximum session length when a session starts and settles the length the provider confirms. It needs a maximum session length and a quota binding with the <code>voice-seconds</code> profile.</p>
+        <p className={muted}><strong>Seconds metering</strong> (Live voice only) reserves the maximum session length when a session starts and settles the length the provider confirms. It needs a maximum session length and a quota binding with the <Code>voice-seconds</Code> profile.</p>
         <div className="grid gap-3 sm:grid-cols-3">
           <Labeled label="Metering" hint={tokenBlocked ? 'Token metering is unavailable for Live voice: it is billed by session seconds.' : undefined}>
-            <select className={input} value={draft.wsMetering} onChange={e => set('wsMetering', e.target.value as api.SurfaceDraft['wsMetering'])}><option value="">Default (session)</option><option value="session">session</option><option value="token" disabled={tokenBlocked}>token</option><option value="seconds" disabled={!secondsAvailable}>seconds</option></select>
+            <select className={selectClass} value={draft.wsMetering} onChange={e => set('wsMetering', e.target.value as api.SurfaceDraft['wsMetering'])}><option value="">Default (session)</option><option value="session">session</option><option value="token" disabled={tokenBlocked}>token</option><option value="seconds" disabled={!secondsAvailable}>seconds</option></select>
           </Labeled>
-          <Labeled label={draft.wsMetering === 'seconds' ? 'Maximum session seconds' : 'Maximum session seconds (optional)'} hint="60 to 86400."><input className={input} inputMode="numeric" {...bind('wsMaxSessionSeconds')} /></Labeled>
-          {draft.wsMetering === 'token' && <Labeled label="Token allowance (optional)" hint="1,024 to 4,194,304 tokens per window."><input className={input} inputMode="numeric" {...bind('wsTokenAllowance')} /></Labeled>}
+          <Labeled label={draft.wsMetering === 'seconds' ? 'Maximum session seconds' : 'Maximum session seconds (optional)'} hint="60 to 86400."><input className={inputClass} inputMode="numeric" {...bind('wsMaxSessionSeconds')} /></Labeled>
+          {draft.wsMetering === 'token' && <Labeled label="Token allowance (optional)" hint="1,024 to 4,194,304 tokens per window."><input className={inputClass} inputMode="numeric" {...bind('wsTokenAllowance')} /></Labeled>}
         </div>
       </fieldset>}
 
-      <fieldset className="space-y-2"><legend className="text-sm font-medium">Capacity policy</legend>
-        <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={draft.capacityEnabled} onChange={e => set('capacityEnabled', e.target.checked)} /><span>Enforce capacity signals from this provider<span className={`${muted} block`}>Off by default. When on, the policy applies per surface and per server replica: each replica acts only on the last provider response it saw itself, so replicas can differ briefly. It is advisory; it stops sending requests the provider just said it would refuse.</span></span></label>
+      <fieldset className="space-y-2"><legend className={legend}>Capacity policy</legend>
+        <label className="flex items-start gap-2 text-sm"><input type="checkbox" className={checkboxClass} checked={draft.capacityEnabled} onChange={e => set('capacityEnabled', e.target.checked)} /><span>Enforce capacity signals from this provider<span className={`${muted} block`}>Off by default. When on, the policy applies per surface and per server replica: each replica acts only on the last provider response it saw itself, so replicas can differ briefly. It is advisory; it stops sending requests the provider just said it would refuse.</span></span></label>
         {draft.capacityEnabled && <div className="space-y-3 pl-6">
-          <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={draft.cooldownEnabled} onChange={e => set('cooldownEnabled', e.target.checked)} /><span>Cooldown<span className={`${muted} block`}>Reject new requests while the provider&apos;s last response was a throttle or overload with a retry time.</span></span></label>
+          <label className="flex items-start gap-2 text-sm"><input type="checkbox" className={checkboxClass} checked={draft.cooldownEnabled} onChange={e => set('cooldownEnabled', e.target.checked)} /><span>Cooldown<span className={`${muted} block`}>Reject new requests while the provider&apos;s last response was a throttle or overload with a retry time.</span></span></label>
           <div className="grid gap-3 sm:grid-cols-3">
-            <Labeled label="Maximum cooldown seconds (optional)" hint="1 to 3600; default 60."><input className={input} inputMode="numeric" disabled={!draft.cooldownEnabled} {...bind('maxCooldownSeconds')} /></Labeled>
-            <Labeled label="Headroom fraction (optional)" hint="0 to 1. When remaining capacity falls below this share, low-weight callers are shed."><input className={input} inputMode="decimal" {...bind('headroomFraction')} /></Labeled>
-            <Labeled label="Signal maximum age seconds (optional)" hint="1 to 3600; default 60."><input className={input} inputMode="numeric" {...bind('signalMaxAgeSeconds')} /></Labeled>
-            <Labeled label="Minimum weight" hint="Lowest weight still admitted under low headroom (1 to 1000)."><input className={input} inputMode="numeric" {...bind('minWeight')} /></Labeled>
-            <Labeled label="Default weight (optional)" hint="Weight of callers with no access-point weight (default 1)."><input className={input} inputMode="numeric" {...bind('defaultWeight')} /></Labeled>
+            <Labeled label="Maximum cooldown seconds (optional)" hint="1 to 3600; default 60."><input className={inputClass} inputMode="numeric" disabled={!draft.cooldownEnabled} {...bind('maxCooldownSeconds')} /></Labeled>
+            <Labeled label="Headroom fraction (optional)" hint="0 to 1. When remaining capacity falls below this share, low-weight callers are shed."><input className={inputClass} inputMode="decimal" {...bind('headroomFraction')} /></Labeled>
+            <Labeled label="Signal maximum age seconds (optional)" hint="1 to 3600; default 60."><input className={inputClass} inputMode="numeric" {...bind('signalMaxAgeSeconds')} /></Labeled>
+            <Labeled label="Minimum weight" hint="Lowest weight still admitted under low headroom (1 to 1000)."><input className={inputClass} inputMode="numeric" {...bind('minWeight')} /></Labeled>
+            <Labeled label="Default weight (optional)" hint="Weight of callers with no access-point weight (default 1)."><input className={inputClass} inputMode="numeric" {...bind('defaultWeight')} /></Labeled>
           </div>
         </div>}
       </fieldset>
     </>}
 
-    <div className="flex gap-3"><button type="submit" className={button} disabled={busy || !d}>Save surface</button><button type="button" className="underline" onClick={onClose}>Cancel</button></div>
-  </form>
+    <div className="flex gap-2"><Button type="submit" variant="primary" disabled={busy || !d}>Save surface</Button><Button onClick={onClose}>Cancel</Button></div>
+  </form></Panel>
 }
