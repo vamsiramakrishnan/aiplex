@@ -12,16 +12,16 @@ import (
 
 func TestClassifyMutation(t *testing.T) {
 	cases := []struct {
-		method, path       string
-		kind, id, action   string
-		wantSkip           bool
+		method, path     string
+		kind, id, action string
+		wantSkip         bool
 	}{
 		{http.MethodPost, "/ap/team-a/v1/chat/completions", "", "", "", true},
 		{http.MethodPost, "/otlp/v1/logs", "", "", "", true},
 		{http.MethodPost, "/internal/envoy/authorize", "", "", "", true},
 		{http.MethodPut, "/api/v1/access-points/eng-prod", "access_point", "eng-prod", "upsert", false},
 		{http.MethodDelete, "/api/v1/budgets/monthly-cap", "budget", "monthly-cap", "delete", false},
-		{http.MethodPost, "/api/v1/budgets/preview", "budget", "preview", "create", false},
+		{http.MethodPost, "/api/v1/budgets/preview", "budget", "", "preview", false},
 		{http.MethodPut, "/api/v1/llm/surfaces/vertex-us", "model_surface", "vertex-us", "upsert", false},
 		{http.MethodPost, "/api/v1/mcp/connections/github/rules/test", "tool_connection", "github", "test", false},
 		{http.MethodPut, "/api/v1/hooks/policies/pii-guard", "hook_policy", "pii-guard", "upsert", false},
@@ -29,9 +29,14 @@ func TestClassifyMutation(t *testing.T) {
 		{http.MethodPut, "/api/v1/tenants/acme", "tenant", "acme", "upsert", false},
 		{http.MethodPost, "/api/v1/alerts/webhooks/slack-ops/test", "alert_webhook", "slack-ops", "test", false},
 		{http.MethodPut, "/api/v1/agents/bot-1/identities/gha", "agent_identity", "bot-1/gha", "upsert", false},
-		{http.MethodPost, "/api/v1/usage/price-catalog/import", "price_catalog", "import", "create", false},
-		{http.MethodPost, "/api/v1/integrations/mdm/render", "mdm_bundle", "render", "create", false},
-		{http.MethodPost, "/api/v1/integrations/envoylite/render", "envoylite_bundle", "render", "create", false},
+		{http.MethodPost, "/api/v1/usage/price-catalog/import", "price_catalog", "", "import", false},
+		{http.MethodPost, "/api/v1/integrations/mdm/render", "mdm_bundle", "", "render", false},
+		{http.MethodPost, "/api/v1/integrations/envoylite/render", "envoylite_bundle", "", "render", false},
+		{http.MethodPost, "/api/v1/quota/preview", "quota", "", "preview", false},
+		{http.MethodPost, "/api/v1/quota/policy/validate", "quota_policy", "", "validate", false},
+		{http.MethodPost, "/api/v1/agents/identities/verify", "agent_identity", "", "verify", false},
+		{http.MethodPost, "/api/v1/identity/user-providers/verify", "user_identity_provider", "", "verify", false},
+		{http.MethodPut, "/api/v1/access-points/test", "access_point", "test", "upsert", false},
 	}
 	for _, tc := range cases {
 		kind, id, action, skip := ClassifyMutation(tc.method, tc.path)

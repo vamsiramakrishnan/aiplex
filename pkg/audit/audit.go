@@ -299,6 +299,21 @@ func (s *MemoryStore) List(ctx context.Context, tenant string, f Filter) (Page, 
 	return page, nil
 }
 
+// actionOnlyRoutes lists the control-plane routes whose single segment under a
+// rule prefix is an action verb rather than a resource identifier. Only these
+// exact paths are affected: a single segment elsewhere (for example
+// PUT /api/v1/access-points/test) still names a resource.
+var actionOnlyRoutes = map[string]string{
+	"/api/v1/integrations/mdm/render":        "render",
+	"/api/v1/integrations/envoylite/render":  "render",
+	"/api/v1/usage/price-catalog/import":     "import",
+	"/api/v1/budgets/preview":                "preview",
+	"/api/v1/quota/preview":                  "preview",
+	"/api/v1/quota/policy/validate":          "validate",
+	"/api/v1/agents/identities/verify":       "verify",
+	"/api/v1/identity/user-providers/verify": "verify",
+}
+
 // ClassifyMutation maps a control-plane HTTP method and path to a structured
 // resource kind, optional resource identifier, and action verb. Data-plane
 // invocations (/ap/*, /otlp/*) return skip=true because they are recorded in
@@ -374,6 +389,10 @@ func ClassifyMutation(method, path string) (resourceKind, resourceID, action str
 	for _, r := range rules {
 		if path == r.prefix || strings.HasPrefix(path, r.prefix+"/") {
 			resourceKind = r.kind
+			if verb, ok := actionOnlyRoutes[path]; ok {
+				// The single segment is an action verb, not a resource ID.
+				return resourceKind, "", verb, false
+			}
 			rest := strings.TrimPrefix(path, r.prefix)
 			rest = strings.TrimPrefix(rest, "/")
 			if rest != "" {
