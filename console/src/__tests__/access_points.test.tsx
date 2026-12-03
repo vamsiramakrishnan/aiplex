@@ -89,11 +89,13 @@ beforeEach(() => {
 describe('access point list', () => {
   it('shows name, caller kinds, resource counts and QoS class, and no URL the server did not provide', async () => {
     show('/access-points')
-    const card = await screen.findByRole('article', { name: 'Access point IDE team' })
-    expect(within(card).getByText('user, client')).toBeInTheDocument()
-    expect(within(card).getByText('interactive')).toBeInTheDocument()
-    expect(within(card).queryByText(`${window.location.origin}/ap/ide-team`)).toBeNull()
-    expect(within(card).getByText('Tools').nextSibling).toHaveTextContent('2')
+    const table = await screen.findByRole('table', { name: 'Access points' })
+    expect(within(table).getByRole('link', { name: 'IDE team' })).toHaveAttribute('href', '/access-points/ide-team')
+    const row = within(table).getByRole('link', { name: 'IDE team' }).closest('tr')!
+    const cells = within(row).getAllByRole('cell').map(c => c.textContent)
+    // name and ID, callers, models, tools, skills, QoS class and limit scope, revision
+    expect(cells).toEqual(['IDE teamide-team', 'user, client', '1', '2', '1', 'interactiveper caller (default)', '3'])
+    expect(within(row).queryByText(`${window.location.origin}/ap/ide-team`)).toBeNull()
   })
 
   it('explains an empty list and a forbidden list', async () => {

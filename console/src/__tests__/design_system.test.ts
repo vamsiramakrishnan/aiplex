@@ -19,22 +19,16 @@ type RuleId = 'palette' | 'dark' | 'headings' | 'buttons' | 'arbitrary' | 'shape
 // Files not yet converted to console/DESIGN.md. Remove a file when you convert it; the lists only shrink.
 const PENDING: Record<RuleId, string[]> = {
   palette: [
-    'components/QuotaPlanPanel.tsx',
     'pages/AuditLog.tsx',
     'pages/IntegrationsHub.tsx',
   ],
   dark: [
   ],
   headings: [
-    'components/AccessPointRoutingPanel.tsx',
-    'components/AccessPointUsagePanel.tsx',
-    'components/ConnectWizard.tsx',
-    'components/EndpointList.tsx',
     'components/LedgerCosts.tsx',
     'components/ModelSurfaceEditor.tsx',
     'components/ModelSurfacesPanel.tsx',
     'components/OpenBatches.tsx',
-    'components/QuotaPlanPanel.tsx',
     'components/SurfaceCapacityPanel.tsx',
     'components/ToolAuthEditor.tsx',
     'components/ToolConnectionCreate.tsx',
@@ -43,7 +37,6 @@ const PENDING: Record<RuleId, string[]> = {
     'components/ToolRulesDryRun.tsx',
     'components/ToolRulesPanel.tsx',
     'pages/A2APlex.tsx',
-    'pages/AccessPoints.tsx',
     'pages/Alerts.tsx',
     'pages/AuditLog.tsx',
     'pages/ClientPlex.tsx',
@@ -59,13 +52,9 @@ const PENDING: Record<RuleId, string[]> = {
     'pages/UsagePrices.tsx',
   ],
   buttons: [
-    'components/AccessPointForm.tsx',
-    'components/AccessPointRoutingPanel.tsx',
-    'components/ConnectWizard.tsx',
     'components/ModelSurfaceEditor.tsx',
     'components/ModelSurfacesPanel.tsx',
     'components/OpenBatches.tsx',
-    'components/QuotaPlanPanel.tsx',
     'components/SurfaceCapacityPanel.tsx',
     'components/ToolAuthEditor.tsx',
     'components/ToolConnectionCreate.tsx',
@@ -76,7 +65,6 @@ const PENDING: Record<RuleId, string[]> = {
     'components/ToolRulesPanel.tsx',
     'components/UsageError.tsx',
     'pages/A2APlex.tsx',
-    'pages/AccessPoints.tsx',
     'pages/Alerts.tsx',
     'pages/AuditLog.tsx',
     'pages/ClientPlex.tsx',
@@ -92,8 +80,6 @@ const PENDING: Record<RuleId, string[]> = {
     'pages/UsagePrices.tsx',
   ],
   arbitrary: [
-    'components/AccessPointForm.tsx',
-    'components/AccessPointSummaryCard.tsx',
     'components/SurfaceCapacityPanel.tsx',
     'hooks/useAuth.tsx',
     'pages/Alerts.tsx',
