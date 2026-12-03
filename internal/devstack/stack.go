@@ -39,6 +39,10 @@ const (
 // action on this local API.
 var DevScopes = []string{"llm:*", "mcp:*", "a2a:*", "skill:*", "aiplex:*"}
 
+// DefaultTagKeysAllowed is the default X-AIPlex-Tags allowlist for aiplex dev,
+// covering Branchyard DAGs, skill sets, and Straitjacket runs.
+const DefaultTagKeysAllowed = "by_branch,by_turn,by_harness,by_dag,by_skill_set,by_skills,sj_run"
+
 // Options configures a local stack.
 type Options struct {
 	// APIBinary is the aiplex-api executable to run.
@@ -282,8 +286,8 @@ func Start(ctx context.Context, opts Options) (*Stack, error) {
 		AgentTokenEnv+"="+s.Agent.Token,
 	)
 	if _, set := os.LookupEnv("AIPLEX_TAG_KEYS_ALLOWED"); !set {
-		// Default correlation tags for Branchyard DAGs and Straitjacket runs.
-		env = append(env, "AIPLEX_TAG_KEYS_ALLOWED=by_branch,by_turn,by_harness,by_dag,sj_run")
+		// Default correlation tags for Branchyard DAGs, skill sets, and Straitjacket runs.
+		env = append(env, "AIPLEX_TAG_KEYS_ALLOWED="+DefaultTagKeysAllowed)
 	}
 	if s.providerE != "" {
 		// Hand the key to the API process only, under the development secret

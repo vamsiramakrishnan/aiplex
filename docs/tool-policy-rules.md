@@ -86,6 +86,7 @@ controls.
 | `caller.client` | string | The ClientPlex registration id the token's authorized party matches; `""` when none. |
 | `access_point.id` | string | The access point the call came through; `""` for a call to `/api/v1/mcp/connections/{id}/invoke` directly. |
 | `access_point.labels` | map of string | The access point's operator-set `labels` (the same trusted labels stamped on usage records as tags); empty for a direct call. Reading a missing key is an evaluation error, so guard it: `'env' in access_point.labels && access_point.labels.env == 'prod'`. Callers cannot set these (`X-AIPlex-Tags` is not a label). |
+| `trust` | map | Earned trust facts for the target version/digest (populated on access-point `skill_rules` and `agent_rules`, empty `{}` when unevaluated): `tier` (`string`), `rank` (`int`: `-1`..`3`), `attested` (`bool`), `quarantined` (`bool`), `total_uses` (`int`), `deduplicated_uses` (`int`), `distinct_principals` (`int`), `distinct_non_owner_principals` (`int`), plus optional `distinct_groups`, `success_rate`, `wilson_lower_bound`, and `trust_score` (**absent when unknown**; guard with `'wilson_lower_bound' in trust`). |
 | `request.time` | timestamp | The gateway's clock at evaluation (UTC). The only time source: there is no `now()`. |
 
 Unknown fields are rejected when you save: `tool.nme`, `caller.email` or

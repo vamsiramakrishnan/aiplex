@@ -72,12 +72,134 @@ func (e *Engine) WithRouteRegistry(routes *RouteRegistry) *Engine {
 // in the request config to bypass for ops escape hatches.
 var ErrRuntimeMutation = fmt.Errorf("runtime config is immutable after first deploy; undeploy + redeploy to change")
 
+// TenantLabel is the instance label binding a deployed instance to a tenant.
+const TenantLabel = "aiplex.tenant"
+
+type tenantContextKey struct{}
+
+// WithTenant attaches a verified tenant identifier to ctx for Deploy.
+func WithTenant(ctx context.Context, tenantID string) context.Context {
+	return context.WithValue(ctx, tenantContextKey{}, tenantID)
+}
+
+// TenantFromContext returns the verified tenant identifier attached with WithTenant.
+func TenantFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	v, _ := ctx.Value(tenantContextKey{}).(string)
+	return v
+}
+
+func validTenantLabelValue(v string) bool {
+	if len(v) == 0 || len(v) > 256 {
+		return false
+	}
+	for _, r := range v {
+		if r <= 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+// ErrInvalidTenantConfig is returned when deploy config attempts to set or
+// override aiplex.tenant instead of deriving it from verified identity.
+var ErrInvalidTenantConfig = errors.New("aiplex.tenant must match the verified caller tenant and cannot be set from request config")
+
+func checkCallerTenantClaim(verifiedTenant string, raw any) error {
+	s, ok := raw.(string)
+	if !ok || !validTenantLabelValue(s) || verifiedTenant == "" || s != verifiedTenant {
+		return ErrInvalidTenantConfig
+	}
+	return nil
+}
+
+func extractDeployLabelsAndConfig(ctx context.Context, config map[string]any, explicitLabels map[string]string) (map[string]string, map[string]any, error) {
+	ctxTenant := TenantFromContext(ctx)
+	if ctxTenant != "" && !validTenantLabelValue(ctxTenant) {
+		return nil, nil, ErrInvalidTenantConfig
+	}
+	verifiedTenant := ctxTenant
+
+	labels := map[string]string{}
+	for k, v := range explicitLabels {
+		if k == "" || v == "" {
+			continue
+		}
+		if k == TenantLabel {
+			if !validTenantLabelValue(v) {
+				return nil, nil, ErrInvalidTenantConfig
+			}
+			if ctxTenant != "" && v != ctxTenant {
+				return nil, nil, ErrInvalidTenantConfig
+			}
+			verifiedTenant = v
+			continue
+		}
+		labels[k] = v
+	}
+
+	var cleaned map[string]any
+	if config != nil {
+		cleaned = make(map[string]any, len(config))
+		for k, v := range config {
+			switch k {
+			case TenantLabel:
+				if err := checkCallerTenantClaim(verifiedTenant, v); err != nil {
+					return nil, nil, err
+				}
+			case "labels":
+				switch m := v.(type) {
+				case map[string]string:
+					if raw, exists := m[TenantLabel]; exists {
+						if err := checkCallerTenantClaim(verifiedTenant, raw); err != nil {
+							return nil, nil, err
+						}
+					}
+				case map[string]any:
+					if raw, exists := m[TenantLabel]; exists {
+						if err := checkCallerTenantClaim(verifiedTenant, raw); err != nil {
+							return nil, nil, err
+						}
+					}
+				}
+			default:
+				cleaned[k] = v
+			}
+		}
+		if len(cleaned) == 0 {
+			cleaned = nil
+		}
+	}
+
+	if verifiedTenant != "" {
+		labels[TenantLabel] = verifiedTenant
+	}
+	if len(labels) == 0 {
+		labels = nil
+	}
+	return labels, cleaned, nil
+}
+
 func (e *Engine) Deploy(ctx context.Context, plane models.Plane, templateID string, config map[string]any, owner, displayName string) (*models.Instance, error) {
+	return e.DeployWithLabels(ctx, plane, templateID, config, nil, owner, displayName)
+}
+
+// DeployWithLabels provisions an instance with optional trusted labels, stamping
+// aiplex.tenant strictly from verified context or trusted explicitLabels and
+// rejecting unverified or conflicting config tenant claims.
+func (e *Engine) DeployWithLabels(ctx context.Context, plane models.Plane, templateID string, config map[string]any, explicitLabels map[string]string, owner, displayName string) (*models.Instance, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	start := time.Now()
 	logger := log.Ctx(ctx).With().Str("plane", string(plane)).Str("template", templateID).Logger()
+
+	labels, cleanedConfig, err := extractDeployLabelsAndConfig(ctx, config, explicitLabels)
+	if err != nil {
+		return nil, err
+	}
 
 	// 1. Resolve template
 	template, err := e.store.GetTemplate(ctx, templateID)
@@ -97,7 +219,7 @@ func (e *Engine) Deploy(ctx context.Context, plane models.Plane, templateID stri
 	// display_name) — the natural key from the deploy request — and
 	// compare the persisted Runtime to the incoming spec. A `force`
 	// flag bypasses the check for ops use.
-	if err := e.checkRuntimeMutation(ctx, plane, templateID, displayName, config); err != nil {
+	if err := e.checkRuntimeMutation(ctx, plane, templateID, displayName, cleanedConfig); err != nil {
 		return nil, err
 	}
 
@@ -148,7 +270,8 @@ func (e *Engine) Deploy(ctx context.Context, plane models.Plane, templateID stri
 		Namespace:   namespace,
 		SpiffeID:    spiffeID,
 		Scopes:      scopes,
-		Config:      config,
+		Config:      cleanedConfig,
+		Labels:      labels,
 		Status:      models.StatusProvisioning,
 		Replicas:    1,
 		DisplayName: displayName,
@@ -159,7 +282,7 @@ func (e *Engine) Deploy(ctx context.Context, plane models.Plane, templateID stri
 		// the tape-server resources when Runtime.Engine == "tape"; otherwise
 		// the config defaults to the explicit "no durable runtime" value so
 		// the field round-trips cleanly through storage and the API.
-		Runtime: runtimeFromConfig(config),
+		Runtime: runtimeFromConfig(cleanedConfig),
 	}
 	routes, err := e.routes.Generate(inst, template, e.gatewayName)
 	if err != nil {

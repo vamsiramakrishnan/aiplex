@@ -42,6 +42,8 @@ const UsageMaxPageSize = usageledger.MaxLimit
 // inclusive and Until exclusive, both on the record start time.
 type UsageFilter struct {
 	Plane, Provider, ModelID, ToolName string
+	ResourceID, Operation, SkillName   string
+	ResourceDigest, ParentRequestID    string
 	ActorID, PrincipalID, ClientID     string
 	// AccessPointID and CallerKind (agent, user or client) select exchanges
 	// that entered through an access point.
@@ -74,7 +76,15 @@ type UsageFilter struct {
 
 func (f UsageFilter) values() url.Values {
 	q := url.Values{}
-	for name, value := range map[string]string{"plane": f.Plane, "provider": f.Provider, "model_id": f.ModelID, "tool_name": f.ToolName, "actor_id": f.ActorID, "principal_id": f.PrincipalID, "client_id": f.ClientID, "access_point_id": f.AccessPointID, "caller_kind": f.CallerKind, "budget_id": f.BudgetID, "status": f.Status, "source": f.Source, "error_class": f.ErrorClass, "usage_bound": f.UsageBound, "harness": f.Harness, "hook_decision": f.HookDecision, "cost_basis": f.CostBasis, "request_id": f.RequestID, "client_request_id": f.ClientRequestID, "trace_id": f.TraceID} {
+	for name, value := range map[string]string{
+		"plane": f.Plane, "provider": f.Provider, "resource_id": f.ResourceID, "operation": f.Operation,
+		"model_id": f.ModelID, "tool_name": f.ToolName, "skill": f.SkillName, "resource_digest": f.ResourceDigest,
+		"actor_id": f.ActorID, "principal_id": f.PrincipalID, "client_id": f.ClientID, "access_point_id": f.AccessPointID,
+		"caller_kind": f.CallerKind, "budget_id": f.BudgetID, "status": f.Status, "source": f.Source,
+		"error_class": f.ErrorClass, "usage_bound": f.UsageBound, "harness": f.Harness, "hook_decision": f.HookDecision,
+		"cost_basis": f.CostBasis, "request_id": f.RequestID, "parent_request_id": f.ParentRequestID,
+		"client_request_id": f.ClientRequestID, "trace_id": f.TraceID,
+	} {
 		if value != "" {
 			q.Set(name, value)
 		}
@@ -102,10 +112,10 @@ type UsageRecordsQuery struct {
 }
 
 // UsageSummaryQuery groups the records selected by the filter. GroupBy takes
-// wire names (plane, provider, model_id, tool_name, actor_id, principal_id,
-// client_id, access_point_id, caller_kind, status, source, error_class,
-// usage_bound, batch); NormalizeUsageGroupBy accepts friendly aliases and is
-// applied by SummarizeUsage.
+// wire names (plane, provider, resource_id, operation, model_id, tool_name,
+// skill, resource_digest, actor_id, principal_id, client_id, access_point_id,
+// caller_kind, status, source, error_class, usage_bound, batch);
+// NormalizeUsageGroupBy accepts friendly aliases and is applied by SummarizeUsage.
 //
 // With no Source filter, managed and reported records are separate groups
 // (the "source" key is added) and reported records that share a correlation
@@ -123,6 +133,8 @@ type UsageSummaryQuery struct {
 var usageGroupAliases = map[string]string{
 	"model": "model_id", "agent": "actor_id", "actor": "actor_id", "user": "principal_id",
 	"principal": "principal_id", "client": "client_id", "tool": "tool_name",
+	"skills": "skill", "resource": "resource_id", "resource-id": "resource_id",
+	"digest": "resource_digest", "resource-digest": "resource_digest",
 	"access-point": "access_point_id", "access_point": "access_point_id", "accesspoint": "access_point_id",
 	"error-class": "error_class", "errorclass": "error_class", "bound": "usage_bound", "usage-bound": "usage_bound",
 	"hook": "hook_decision", "hooks": "hook_decision", "hook-decision": "hook_decision",

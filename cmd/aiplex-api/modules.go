@@ -64,21 +64,17 @@ func builtinModules(llmH *api.LLMHandler, a2aH *api.A2AHandler, skillsH *api.Ski
 			})
 		}),
 		"a2aplex": makeModule("a2aplex", "A2APlex", "/a2a", "a2a", func(r chi.Router) {
-			r.Route("/a2a", func(r chi.Router) {
-				r.Get("/agents", a2aH.ListAgentCards)
-				r.Post("/delegations", a2aH.RecordDelegation)
-				r.Get("/delegations", a2aH.ListDelegations)
-				r.Get("/delegations/{id}", a2aH.GetDelegation)
-				r.Patch("/delegations/{id}", a2aH.UpdateDelegation)
-				r.Get("/delegations/{id}/chain", a2aH.GetDelegationChain)
-			})
+			r.Get("/a2a/agents", a2aH.ListAgentCards)
+			r.Post("/a2a/delegations", a2aH.RecordDelegation)
+			r.Get("/a2a/delegations", a2aH.ListDelegations)
+			r.Get("/a2a/delegations/{id}", a2aH.GetDelegation)
+			r.Patch("/a2a/delegations/{id}", a2aH.UpdateDelegation)
+			r.Get("/a2a/delegations/{id}/chain", a2aH.GetDelegationChain)
 		}),
 		"skillsplex": makeModule("skillsplex", "SkillsPlex", "/skills", "skills", func(r chi.Router) {
-			r.Route("/skills", func(r chi.Router) {
-				r.Get("/servers", skillsH.ListSkillServers)
-				r.Post("/invocations", skillsH.RecordInvocation)
-				r.Get("/invocations", skillsH.ListInvocations)
-			})
+			r.Get("/skills/servers", skillsH.ListSkillServers)
+			r.Post("/skills/invocations", skillsH.RecordInvocation)
+			r.Get("/skills/invocations", skillsH.ListInvocations)
 		}),
 	}
 }

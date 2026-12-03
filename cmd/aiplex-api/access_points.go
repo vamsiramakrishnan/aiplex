@@ -12,6 +12,9 @@ import (
 // browser origins accepted on MCP endpoints.
 func accessPointOptions(cfg *config.Config, skills registry.SkillsPlexStore) api.AccessPointOptions {
 	options := api.AccessPointOptions{Skills: skills, AllowedOrigins: cfg.AllowedOrigins}
+	if agents, ok := skills.(registry.AgentStore); ok {
+		options.Agents = agents
+	}
 	switch {
 	case cfg.JWTIssuer != "":
 		options.AuthorizationServers = []string{cfg.JWTIssuer}

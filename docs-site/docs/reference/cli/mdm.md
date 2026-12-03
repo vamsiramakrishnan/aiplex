@@ -1,0 +1,93 @@
+---
+title: aiplex mdm
+sidebar_label: mdm
+description: "Render zero-secret enterprise MDM bundles for developer fleets"
+---
+
+This page is generated from the output of `aiplex --help` for the CLI built from `cmd/aiplex-cli`. Regenerate it with `npm run gen:cli` in `docs-site/`.
+
+```text
+Render deterministic, zero-secret enterprise MDM packages (Jamf Pro,
+Kandji, Microsoft Intune, FleetDM/osquery, or raw OS system policy files)
+for coding harnesses and the loopback aiplex auth token-proxy daemon.
+
+Usage:
+  aiplex mdm [flags]
+  aiplex mdm [command]
+
+Examples:
+  aiplex mdm export --target jamf --os macos --access-point eng --base-url https://ai.example.com
+
+Available Commands:
+  export      Export a zero-secret MDM fleet bundle
+
+Flags:
+  -h, --help   help for mdm
+
+Global Flags:
+      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug            Show debug output, including raw API errors
+      --no-color         Disable colour (also: NO_COLOR=1)
+  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string     Bearer token (env: AIPLEX_TOKEN)
+      --url string       AIPlex API URL (env: AIPLEX_URL)
+
+Use "aiplex mdm [command] --help" for more information about a command.
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+
+### `aiplex mdm export`
+
+```text
+Export a zero-secret MDM fleet bundle
+
+Usage:
+  aiplex mdm export [flags]
+
+Examples:
+  aiplex mdm export --target jamf --os macos --access-point eng --base-url https://ai.example.com --clients claude-code,codex
+  aiplex mdm export --target intune --os windows --access-point eng --base-url https://ai.example.com --out-dir ./mdm-intune
+
+Flags:
+      --access-point string          AIPlex access point ID (default "default")
+      --base-url string              AIPlex public HTTPS URL (defaults to current CLI context)
+      --clients strings              Clients to include (claude-code,codex,gemini-cli,antigravity,antigravity-acp,branchyard)
+      --context-name string          Managed CLI context name (default "enterprise")
+      --default-model string         Optional default model ID
+      --disable-bypass-permissions   Lock out dangerous permission bypass modes (default true)
+  -h, --help                         help for export
+      --managed-only                 Enforce managed-only hooks, MCP servers, and permissions (default true)
+      --organization string          Organization name placed in MDM profiles (default "AIPlex Enterprise")
+      --os string                    Target OS: macos, windows, or linux (default "macos")
+      --out-dir string               Write rendered artifacts under this directory
+      --target string                MDM platform: jamf, kandji, intune, fleet, or files (default "jamf")
+      --telemetry                    Point client OTel export at AIPlex /otlp (default true)
+      --token-proxy                  Include launchd/systemd/Task Scheduler token-proxy daemon (default true)
+      --token-proxy-addr string      Loopback listen address for aiplex auth token-proxy (default "127.0.0.1:18443")
+
+Global Flags:
+      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug            Show debug output, including raw API errors
+      --no-color         Disable colour (also: NO_COLOR=1)
+  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string     Bearer token (env: AIPLEX_TOKEN)
+      --url string       AIPlex API URL (env: AIPLEX_URL)
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+

@@ -665,7 +665,7 @@ backends:
 			} else {
 				breakers.Record(key, x.policy, admission, outcome, upstream)
 			}
-			summary := usageledger.Attempt{SurfaceRef: backend.SurfaceRef, NativeModel: backend.NativeModel, Outcome: outcome, UpstreamStatus: upstream, DurationMS: time.Since(attempt.started).Milliseconds(), BreakerState: admission.State, Reason: choice.Reason}
+			summary := usageledger.Attempt{SurfaceRef: backend.SurfaceRef, NativeModel: backend.NativeModel, Outcome: outcome, UpstreamStatus: upstream, DurationMS: max(int64(0), time.Since(attempt.started).Milliseconds()), BreakerState: admission.State, Reason: choice.Reason}
 			if hint != nil {
 				ms := hint.Milliseconds()
 				summary.RetryAfterMS = &ms

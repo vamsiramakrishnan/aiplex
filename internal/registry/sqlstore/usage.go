@@ -137,9 +137,10 @@ func (a *usageAdapter) List(ctx context.Context, tenant string, q usageledger.Qu
 		args = append(args, ns, ns, cursor.ID)
 	}
 
-	// Pull in batches so post-filters (tags, budget_ids, visibility, usage_bound, hook_decision)
+	// Pull in batches so post-filters (tags, budget_ids, visibility, usage_bound, hook_decision, resource/skill filters)
 	// never artificially truncate a page.
-	needsPostFilter := f.BudgetID != "" || f.UsageBound != "" || len(f.Tags) > 0 || f.HookDecision != "" || f.Batch != nil || len(f.Visibility) > 0
+	needsPostFilter := f.BudgetID != "" || f.UsageBound != "" || len(f.Tags) > 0 || f.HookDecision != "" || f.Batch != nil || len(f.Visibility) > 0 ||
+		f.ResourceID != "" || f.Operation != "" || f.ResourceDigest != "" || f.SkillName != "" || f.ParentRequestID != ""
 	sqlLimit := limit + 1
 	if needsPostFilter {
 		sqlLimit = 10_000

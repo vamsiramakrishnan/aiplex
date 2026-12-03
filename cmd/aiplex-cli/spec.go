@@ -11,21 +11,33 @@ import (
 
 // spReadSpec reads a JSON or YAML document from a file or stdin ("-").
 func spReadSpec(path string, stdin io.Reader) ([]byte, error) {
+	return spReadSpecMax(path, stdin, 1<<20)
+}
+
+func spReadSpecMax(path string, stdin io.Reader, maxBytes int) ([]byte, error) {
 	if path == "" {
 		return nil, fmt.Errorf("-f <file> is required (use '-' for stdin)")
+	}
+	if maxBytes <= 0 {
+		maxBytes = 1 << 20
 	}
 	var raw []byte
 	var err error
 	if path == "-" {
-		raw, err = io.ReadAll(io.LimitReader(stdin, 1<<20+1))
+		raw, err = io.ReadAll(io.LimitReader(stdin, int64(maxBytes)+1))
 	} else {
-		raw, err = os.ReadFile(path)
+		f, oErr := os.Open(path)
+		if oErr != nil {
+			return nil, fmt.Errorf("read %s: %w", path, oErr)
+		}
+		defer f.Close()
+		raw, err = io.ReadAll(io.LimitReader(f, int64(maxBytes)+1))
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
-	if len(raw) > 1<<20 {
-		return nil, fmt.Errorf("%s exceeds 1 MiB", path)
+	if len(raw) > maxBytes {
+		return nil, fmt.Errorf("%s exceeds %d MiB", path, max(1, maxBytes>>20))
 	}
 	if path != "-" && strings.EqualFold(filepath.Ext(path), ".json") && !json.Valid(raw) {
 		return nil, fmt.Errorf("parse %s: invalid JSON", path)
@@ -45,4 +57,12 @@ func spReadSpec(path string, stdin io.Reader) ([]byte, error) {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
 	}
 	return out, nil
+}
+
+func spReadManifest(path string, stdin io.Reader, maxBytes int, into any) error {
+	raw, err := spReadSpecMax(path, stdin, maxBytes)
+	if err != nil {
+		return err
+	}
+	return spStrictDecode(raw, into)
 }

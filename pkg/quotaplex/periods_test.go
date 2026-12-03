@@ -105,7 +105,7 @@ func TestInvalidAndAmbiguousCalendarConfigurationFailsExplicitly(t *testing.T) {
 		year  int
 		month time.Month
 		day   int
-	}{{"America/Sao_Paulo", 2018, time.November, 4}, {"Pacific/Apia", 2011, time.December, 30}, {"America/Havana", 2026, time.November, 1}} {
+	}{{"America/Sao_Paulo", 2018, time.November, 4}, {"Pacific/Apia", 2011, time.December, 30}, {"America/Havana", 2020, time.November, 1}} {
 		zone, err := time.LoadLocation(test.zone)
 		if err != nil {
 			t.Fatal(err)

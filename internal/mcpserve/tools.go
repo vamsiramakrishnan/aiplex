@@ -44,13 +44,15 @@ func objectSchema(required []string, props map[string]any) map[string]any {
 var (
 	sinceDesc      = "Start of the window: a duration such as 24h or 7d, or an RFC 3339 time. Default 7d (omitted automatically when an exact request_id, client_request_id, or trace_id is given)."
 	untilDesc      = "End of the window (exclusive): a duration such as 1h or an RFC 3339 time."
-	clientEnumVals = []string{"generic", "claude-code", "codex", "gemini-cli", "antigravity", "antigravity-acp", "branchyard"}
-	planeEnumVals  = []string{"llmplex", "mcplex", "a2aplex"}
-	statusEnumVals = []string{"ok", "error", "denied", "unknown"}
-	bucketEnumVals = []string{"hour", "day"}
-	sourceEnumVals = []string{"managed", "reported"}
-	costEnumVals   = []string{"settled", "estimated", "reported", "cached", "unknown"}
-	boundEnumVals  = []string{"lower_bound", "ambiguous", "partial", "none"}
+	clientEnumVals     = []string{"generic", "claude-code", "codex", "gemini-cli", "antigravity", "antigravity-acp", "branchyard"}
+	planeEnumVals      = []string{"llmplex", "mcplex", "a2aplex", "skillsplex"}
+	statusEnumVals     = []string{"ok", "error", "denied", "unknown"}
+	bucketEnumVals     = []string{"hour", "day"}
+	sourceEnumVals     = []string{"managed", "reported"}
+	costEnumVals       = []string{"settled", "estimated", "reported", "cached", "unknown"}
+	boundEnumVals      = []string{"lower_bound", "ambiguous", "partial", "none"}
+	visibilityEnumVals = []string{"private", "shared", "tenant"}
+	trustTierEnumVals  = []string{"unverified", "emerging", "trusted", "verified"}
 )
 
 var tools = []tool{
@@ -194,14 +196,18 @@ var tools = []tool{
 	},
 	{
 		name: "usage_summary", title: "Summarize my usage",
-		description: "Totals of requests, tokens, cache_hit_ratio, uncached_input_tokens, and cost for the caller's own usage, optionally grouped (including tag:by_dag, tag:by_branch, budget). Unknown counts, costs, cache_hit_ratio, and uncached_input_tokens are omitted/unknown, never zero; window defaults to since=7d.",
+		description: "Totals of requests, tokens, cache_hit_ratio, uncached_input_tokens, and cost for the caller's own usage, optionally grouped (including skill, resource_digest, tag:by_dag, tag:by_branch, budget). Unknown counts, costs, cache_hit_ratio, and uncached_input_tokens are omitted/unknown, never zero; window defaults to since=7d.",
 		schema: objectSchema(nil, map[string]any{
 			"since":           str(sinceDesc),
 			"until":           str(untilDesc),
-			"group_by":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Dimensions: model, provider, tool, access-point, status, error-class, caller-kind, source, bound, budget, plane, harness, hook_decision, or tag:<key> (e.g. tag:by_dag, tag:by_branch)."},
+			"group_by":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Dimensions: model, provider, tool, skill, resource_id, operation, resource_digest, access-point, status, error-class, caller-kind, source, bound, budget, plane, harness, hook_decision, or tag:<key> (e.g. tag:by_dag, tag:by_branch)."},
 			"bucket":          strEnum("Time bucket.", bucketEnumVals...),
 			"model_id":        str("Only this model ID."),
 			"model":           str("Alias for model_id."),
+			"skill":           str("Only records for this skill ID or name."),
+			"resource_id":     str("Only records for this resource ID."),
+			"operation":       str("Only records for this operation (e.g. skills/bundle, tools/call, invoke)."),
+			"resource_digest": str("Only records for this canonical sha256:... resource digest."),
 			"access_point_id": str("Only this access point ID."),
 			"access_point":    str("Alias for access_point_id."),
 			"status":          strEnum("Only this status.", statusEnumVals...),
@@ -216,23 +222,27 @@ var tools = []tool{
 		}),
 		run: func(ctx context.Context, s *Server, args json.RawMessage) (any, error) {
 			var a struct {
-				Since         string            `json:"since"`
-				Until         string            `json:"until"`
-				GroupBy       []string          `json:"group_by"`
-				Bucket        string            `json:"bucket"`
-				ModelID       string            `json:"model_id"`
-				Model         string            `json:"model"`
-				AccessPointID string            `json:"access_point_id"`
-				AccessPoint   string            `json:"access_point"`
-				Status        string            `json:"status"`
-				Source        string            `json:"source"`
-				ErrorClass    string            `json:"error_class"`
-				Harness       string            `json:"harness"`
-				Tags          map[string]string `json:"tags"`
-				BudgetID      string            `json:"budget_id"`
-				Plane         string            `json:"plane"`
-				MergeSources  bool              `json:"merge_sources"`
-				Feedback      bool              `json:"feedback"`
+				Since          string            `json:"since"`
+				Until          string            `json:"until"`
+				GroupBy        []string          `json:"group_by"`
+				Bucket         string            `json:"bucket"`
+				ModelID        string            `json:"model_id"`
+				Model          string            `json:"model"`
+				Skill          string            `json:"skill"`
+				ResourceID     string            `json:"resource_id"`
+				Operation      string            `json:"operation"`
+				ResourceDigest string            `json:"resource_digest"`
+				AccessPointID  string            `json:"access_point_id"`
+				AccessPoint    string            `json:"access_point"`
+				Status         string            `json:"status"`
+				Source         string            `json:"source"`
+				ErrorClass     string            `json:"error_class"`
+				Harness        string            `json:"harness"`
+				Tags           map[string]string `json:"tags"`
+				BudgetID       string            `json:"budget_id"`
+				Plane          string            `json:"plane"`
+				MergeSources   bool              `json:"merge_sources"`
+				Feedback       bool              `json:"feedback"`
 			}
 			if err := decodeArgs(args, &a); err != nil {
 				return nil, err
@@ -256,6 +266,7 @@ var tools = []tool{
 				return nil, err
 			}
 			f.ModelID, f.AccessPointID, f.Status, f.Source = modelID, apID, a.Status, a.Source
+			f.SkillName, f.ResourceID, f.Operation, f.ResourceDigest = a.Skill, a.ResourceID, a.Operation, a.ResourceDigest
 			f.ErrorClass, f.Harness = a.ErrorClass, a.Harness
 			f.Tags, f.BudgetID, f.Plane = a.Tags, a.BudgetID, a.Plane
 			return s.Client.SummarizeUsage(ctx, aiplex.UsageSummaryQuery{
@@ -269,7 +280,7 @@ var tools = []tool{
 	},
 	{
 		name: "usage_records", title: "List my usage records",
-		description: "List the caller's own usage ledger records, newest first, one bounded page at a time. Useful for finding why a request failed or was denied (filter by status denied or error and read error_class, or look up by exact request_id/client_request_id/trace_id without a since window).",
+		description: "List the caller's own usage ledger records, newest first, one bounded page at a time. Useful for finding why a request failed or was denied (filter by status denied or error and read error_class, or look up by exact request_id/parent_request_id/client_request_id/trace_id without a since window).",
 		schema: objectSchema(nil, map[string]any{
 			"since":             str(sinceDesc),
 			"until":             str(untilDesc),
@@ -279,6 +290,10 @@ var tools = []tool{
 			"access_point_id":   str("Alias for access_point."),
 			"model":             str("Only this model ID."),
 			"model_id":          str("Alias for model."),
+			"skill":             str("Only records for this skill ID or name."),
+			"resource_id":       str("Only records for this resource ID."),
+			"operation":         str("Only records for this operation."),
+			"resource_digest":   str("Only records for this canonical sha256:... resource digest."),
 			"status":            strEnum("Only this status.", statusEnumVals...),
 			"error_class":       str("Only this error class."),
 			"source":            strEnum("Only this record source.", sourceEnumVals...),
@@ -290,6 +305,7 @@ var tools = []tool{
 			"tags":              map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}, "description": "Match records carrying all given tag key/value pairs (e.g. {\"by_dag\": \"dag-1\", \"by_branch\": \"main\"})."},
 			"trace_id":          str("Only records with this W3C trace ID."),
 			"request_id":        str("Only records with this AIPlex request ID (X-Aiplex-Request-Id)."),
+			"parent_request_id": str("Only child records correlated to this parent request ID."),
 			"client_request_id": str("Only records with this caller request ID (X-Client-Request-Id)."),
 			"budget_id":         str("Only records that drew from this budget ID."),
 			"plane":             strEnum("Only this plane.", planeEnumVals...),
@@ -305,6 +321,10 @@ var tools = []tool{
 				AccessPointID   string            `json:"access_point_id"`
 				Model           string            `json:"model"`
 				ModelID         string            `json:"model_id"`
+				Skill           string            `json:"skill"`
+				ResourceID      string            `json:"resource_id"`
+				Operation       string            `json:"operation"`
+				ResourceDigest  string            `json:"resource_digest"`
 				Status          string            `json:"status"`
 				ErrorClass      string            `json:"error_class"`
 				Source          string            `json:"source"`
@@ -316,6 +336,7 @@ var tools = []tool{
 				Tags            map[string]string `json:"tags"`
 				TraceID         string            `json:"trace_id"`
 				RequestID       string            `json:"request_id"`
+				ParentRequestID string            `json:"parent_request_id"`
 				ClientRequestID string            `json:"client_request_id"`
 				BudgetID        string            `json:"budget_id"`
 				Plane           string            `json:"plane"`
@@ -344,17 +365,156 @@ var tools = []tool{
 			if apID == "" {
 				apID = a.AccessPointID
 			}
-			hasExactID := a.RequestID != "" || a.ClientRequestID != "" || a.TraceID != ""
+			hasExactID := a.RequestID != "" || a.ParentRequestID != "" || a.ClientRequestID != "" || a.TraceID != ""
 			f, err := s.ownFilter(ctx, a.Since, a.Until, hasExactID)
 			if err != nil {
 				return nil, err
 			}
 			f.AccessPointID, f.ModelID, f.Status, f.ErrorClass = apID, modelID, a.Status, a.ErrorClass
+			f.SkillName, f.ResourceID, f.Operation, f.ResourceDigest = a.Skill, a.ResourceID, a.Operation, a.ResourceDigest
 			f.Source, f.Harness, f.CostBasis, f.UsageBound = a.Source, a.Harness, a.CostBasis, a.UsageBound
 			f.Batch, f.HookDecision = a.Batch, a.HookDecision
-			f.Tags, f.TraceID, f.RequestID, f.ClientRequestID = a.Tags, a.TraceID, a.RequestID, a.ClientRequestID
+			f.Tags, f.TraceID, f.RequestID, f.ParentRequestID, f.ClientRequestID = a.Tags, a.TraceID, a.RequestID, a.ParentRequestID, a.ClientRequestID
 			f.BudgetID, f.Plane, f.ToolName = a.BudgetID, a.Plane, a.ToolName
 			return s.Client.QueryUsageRecords(ctx, aiplex.UsageRecordsQuery{UsageFilter: f, Limit: a.Limit, Cursor: a.Cursor})
+		},
+	},
+	{
+		name: "list_shared_skills", title: "List shared skills",
+		description: "List shared skills visible to the caller with their versions, ownership, visibility, and digest-pinned earned trust summaries.",
+		schema: objectSchema(nil, map[string]any{
+			"access_point":   str("Optional access point ID to apply access-point trust and CEL rules."),
+			"owner":          str("Filter by owner principal ID."),
+			"owner_group":    str("Filter by owner workforce group."),
+			"visibility":     strEnum("Filter by visibility.", visibilityEnumVals...),
+			"min_trust_tier": strEnum("Only skills meeting at least this trust tier.", trustTierEnumVals...),
+			"query":          str("Substring search on ID, name, or description."),
+			"tags":           map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}, "description": "Match skill metadata tags."},
+		}),
+		run: func(ctx context.Context, s *Server, args json.RawMessage) (any, error) {
+			var a struct {
+				AccessPoint  string            `json:"access_point"`
+				Owner        string            `json:"owner"`
+				OwnerGroup   string            `json:"owner_group"`
+				Visibility   string            `json:"visibility"`
+				MinTrustTier string            `json:"min_trust_tier"`
+				Query        string            `json:"query"`
+				Tags         map[string]string `json:"tags"`
+			}
+			if err := decodeArgs(args, &a); err != nil {
+				return nil, err
+			}
+			skills, err := s.Client.ListSharedSkills(ctx, aiplex.ListSharedSkillsOptions{
+				AccessPoint:  a.AccessPoint,
+				Owner:        a.Owner,
+				OwnerGroup:   a.OwnerGroup,
+				Visibility:   a.Visibility,
+				MinTrustTier: a.MinTrustTier,
+				Query:        a.Query,
+				Tags:         a.Tags,
+			})
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"shared_skills": skills}, nil
+		},
+	},
+	{
+		name: "get_skill_trust", title: "Inspect skill trust",
+		description: "Return the earned trust summary (tier, attestation, quarantine, deduplicated uses, distinct non-owner principals, Wilson 95% lower bound, feedback) for a shared skill version or digest. Unknown ratios on zero attempts are omitted, never zero.",
+		schema: objectSchema([]string{"skill_id"}, map[string]any{
+			"skill_id":     str("Shared skill ID."),
+			"access_point": str("Optional access point ID."),
+			"version":      str("Optional immutable version label (defaults to latest)."),
+			"digest":       str("Optional canonical sha256:... digest."),
+		}),
+		run: func(ctx context.Context, s *Server, args json.RawMessage) (any, error) {
+			var a struct{ SkillID, AccessPoint, Version, Digest string }
+			if err := decodeArgsNamed(args, map[string]*string{
+				"skill_id":     &a.SkillID,
+				"access_point": &a.AccessPoint,
+				"version":      &a.Version,
+				"digest":       &a.Digest,
+			}); err != nil {
+				return nil, err
+			}
+			if strings.TrimSpace(a.SkillID) == "" {
+				return nil, fmt.Errorf("skill_id is required")
+			}
+			return s.Client.GetSharedSkillTrust(ctx, a.SkillID, aiplex.TrustTargetQuery{
+				AccessPoint: a.AccessPoint,
+				Version:     a.Version,
+				Digest:      a.Digest,
+			})
+		},
+	},
+	{
+		name: "list_shared_agents", title: "List shared agents",
+		description: "List shared agents visible to the caller with their versions, ownership, visibility, and digest-pinned earned trust summaries.",
+		schema: objectSchema(nil, map[string]any{
+			"access_point":   str("Optional access point ID to apply access-point trust and CEL rules."),
+			"owner":          str("Filter by owner principal ID."),
+			"owner_group":    str("Filter by owner workforce group."),
+			"visibility":     strEnum("Filter by visibility.", visibilityEnumVals...),
+			"min_trust_tier": strEnum("Only agents meeting at least this trust tier.", trustTierEnumVals...),
+			"query":          str("Substring search on ID, name, or description."),
+			"tags":           map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}, "description": "Match agent metadata tags."},
+		}),
+		run: func(ctx context.Context, s *Server, args json.RawMessage) (any, error) {
+			var a struct {
+				AccessPoint  string            `json:"access_point"`
+				Owner        string            `json:"owner"`
+				OwnerGroup   string            `json:"owner_group"`
+				Visibility   string            `json:"visibility"`
+				MinTrustTier string            `json:"min_trust_tier"`
+				Query        string            `json:"query"`
+				Tags         map[string]string `json:"tags"`
+			}
+			if err := decodeArgs(args, &a); err != nil {
+				return nil, err
+			}
+			agents, err := s.Client.ListSharedAgents(ctx, aiplex.ListSharedAgentsOptions{
+				AccessPoint:  a.AccessPoint,
+				Owner:        a.Owner,
+				OwnerGroup:   a.OwnerGroup,
+				Visibility:   a.Visibility,
+				MinTrustTier: a.MinTrustTier,
+				Query:        a.Query,
+				Tags:         a.Tags,
+			})
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"shared_agents": agents}, nil
+		},
+	},
+	{
+		name: "get_agent_trust", title: "Inspect agent trust",
+		description: "Return the earned trust summary (tier, attestation, quarantine, deduplicated uses, distinct non-owner principals, Wilson 95% lower bound, feedback) for a shared agent or access-point agent. Unknown ratios on zero attempts are omitted, never zero.",
+		schema: objectSchema([]string{"agent_id"}, map[string]any{
+			"agent_id":     str("Shared agent or access-point agent ID."),
+			"access_point": str("Optional access point ID."),
+			"version":      str("Optional immutable version label (defaults to latest)."),
+			"digest":       str("Optional canonical sha256:... digest."),
+		}),
+		run: func(ctx context.Context, s *Server, args json.RawMessage) (any, error) {
+			var a struct{ AgentID, AccessPoint, Version, Digest string }
+			if err := decodeArgsNamed(args, map[string]*string{
+				"agent_id":     &a.AgentID,
+				"access_point": &a.AccessPoint,
+				"version":      &a.Version,
+				"digest":       &a.Digest,
+			}); err != nil {
+				return nil, err
+			}
+			if strings.TrimSpace(a.AgentID) == "" {
+				return nil, fmt.Errorf("agent_id is required")
+			}
+			return s.Client.GetSharedAgentTrust(ctx, a.AgentID, aiplex.TrustTargetQuery{
+				AccessPoint: a.AccessPoint,
+				Version:     a.Version,
+				Digest:      a.Digest,
+			})
 		},
 	},
 }

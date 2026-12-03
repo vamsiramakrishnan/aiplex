@@ -115,12 +115,35 @@ var routeRules = func() []api.RouteRule {
 		tenantRule(nil, "/api/v1/llm/native/{id}/*", api.RouteAuthenticated),
 		tenantRule(nil, "/api/v1/llm/gateway/{id}/*", api.RouteAuthenticated),
 		tenantRule(post, "/api/v1/a2a/connections/{id}/invoke", api.RouteAuthenticated),
+		tenantRule(get, "/api/v1/a2a/connections/{id}/trust", api.RouteAuthenticated),
 		tenantRule(post, "/api/v1/mcp/connections/{id}/invoke", api.RouteAuthenticated),
 		// Policy-rule dry run: describes the connection's rules, so operators only.
 		tenantRule(post, "/api/v1/mcp/connections/{id}/rules/test", api.RouteOperator),
 		tenantRule([]string{http.MethodGet, http.MethodPost, http.MethodDelete}, "/api/v1/mcp/connections/{id}/authorization", api.RouteAuthenticated),
 		tenantRule(post, "/api/v1/mcp/connections/{id}/authorization/complete", api.RouteAuthenticated),
 		tenantRule(post, "/api/v1/iam/native/bindings/{id}/read", api.RouteAuthenticated),
+
+		// SkillsPlex shared skills and AgentPlex shared agents: tenant-scoped,
+		// with handler-enforced ownership/sharing grants and admin/operator trust governance.
+		tenantRule([]string{http.MethodPost, http.MethodDelete}, "/api/v1/skills/{id}/attest", api.RouteAdmin),
+		tenantRule([]string{http.MethodPost, http.MethodDelete}, "/api/v1/skills/{id}/quarantine", api.RouteOperator),
+		tenantRule([]string{http.MethodGet, http.MethodPost}, "/api/v1/skills", api.RouteAuthenticated),
+		tenantRule(get, "/api/v1/skills/{id}", api.RouteAuthenticated),
+		tenantRule(post, "/api/v1/skills/{id}/versions", api.RouteAuthenticated),
+		tenantRule(get, "/api/v1/skills/{id}/versions/{version}", api.RouteAuthenticated),
+		tenantRule([]string{http.MethodPut}, "/api/v1/skills/{id}/shares", api.RouteAuthenticated),
+		tenantRule(post, "/api/v1/skills/{id}/fork", api.RouteAuthenticated),
+		tenantRule(get, "/api/v1/skills/{id}/trust", api.RouteAuthenticated),
+
+		tenantRule([]string{http.MethodPost, http.MethodDelete}, "/api/v1/a2a/shared/{id}/attest", api.RouteAdmin),
+		tenantRule([]string{http.MethodPost, http.MethodDelete}, "/api/v1/a2a/shared/{id}/quarantine", api.RouteOperator),
+		tenantRule([]string{http.MethodGet, http.MethodPost}, "/api/v1/a2a/shared", api.RouteAuthenticated),
+		tenantRule(get, "/api/v1/a2a/shared/{id}", api.RouteAuthenticated),
+		tenantRule(post, "/api/v1/a2a/shared/{id}/versions", api.RouteAuthenticated),
+		tenantRule([]string{http.MethodPut}, "/api/v1/a2a/shared/{id}/shares", api.RouteAuthenticated),
+		tenantRule(post, "/api/v1/a2a/shared/{id}/fork", api.RouteAuthenticated),
+		tenantRule(get, "/api/v1/a2a/shared/{id}/trust", api.RouteAuthenticated),
+		tenantRule(post, "/api/v1/a2a/shared/{id}/invoke", api.RouteAuthenticated),
 
 		// Tenant-wide administrative reads and writes.
 		tenantRule(get, "/api/v1/llm/batches", api.RouteAdmin),

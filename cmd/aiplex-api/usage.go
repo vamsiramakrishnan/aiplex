@@ -28,6 +28,7 @@ func configureUsageLedger(store registry.Store, cfg *config.Config, connected *a
 		log.Error().Err(err).Str("usage_record", record.ID).Str("tenant", record.TenantID).Str("plane", record.Plane).Msg("usage ledger write failed")
 	}))
 	connected.Ledger = recorder
+	connected.ConfigureSharingAndTrust(ledger, nil)
 	llm.WithUsageLedger(recorder, connected.Tenant, connected.ModelPrices)
 	handler := api.NewUsageHandler(ledger, connected.Tenant, cfg.DevelopmentMode)
 	handler.Prices = connected.ModelPrices

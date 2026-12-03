@@ -12,7 +12,7 @@ const (
 	// MaxReportedAttributes bounds reported_attributes on one record.
 	MaxReportedAttributes = 16
 	// MaxTags bounds tags on one record.
-	MaxTags = 8
+	MaxTags = 16
 	// MaxLabelValueLength bounds a reported attribute value.
 	MaxLabelValueLength = 256
 	// MaxTagValueLength bounds a tag value.

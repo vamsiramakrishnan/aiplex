@@ -1,0 +1,93 @@
+---
+title: aiplex envoylite
+sidebar_label: envoylite
+description: "Render standalone EnvoyLite or Envoy Gateway edge bundles"
+---
+
+This page is generated from the output of `aiplex --help` for the CLI built from `cmd/aiplex-cli`. Regenerate it with `npm run gen:cli` in `docs-site/`.
+
+```text
+Generate fail-closed Envoy v3 bootstrap configs, Docker Compose sidecar
+stacks, or Envoy Gateway manifests tuned for AI SSE/WebSocket streaming,
+Google Cloud IAP JWT verification, and OpenTelemetry tracing.
+
+Usage:
+  aiplex envoylite [flags]
+  aiplex envoylite [command]
+
+Examples:
+  aiplex envoylite render --mode standalone --upstream http://aiplex-api:8081
+
+Available Commands:
+  render      Render EnvoyLite configuration artifacts
+
+Flags:
+  -h, --help   help for envoylite
+
+Global Flags:
+      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug            Show debug output, including raw API errors
+      --no-color         Disable colour (also: NO_COLOR=1)
+  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string     Bearer token (env: AIPLEX_TOKEN)
+      --url string       AIPlex API URL (env: AIPLEX_URL)
+
+Use "aiplex envoylite [command] --help" for more information about a command.
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+
+### `aiplex envoylite render`
+
+```text
+Render EnvoyLite configuration artifacts
+
+Usage:
+  aiplex envoylite render [flags]
+
+Examples:
+  aiplex envoylite render --mode standalone --upstream http://aiplex-api:8081 --out-dir ./envoy
+  aiplex envoylite render --mode docker-compose --upstream http://aiplex-api:8081 --iap --iap-audience /projects/123/global/backendServices/456
+
+Flags:
+      --access-point string     Optional access point ID for route annotations
+      --admin-port int          Envoy loopback admin port (default 9901)
+      --authz-mode string       ext_authz target: aiplex-authz, aiplex-api, or none (default "aiplex-authz")
+      --authz-upstream string   Upstream ext_authz URL (default "http://127.0.0.1:9191")
+  -h, --help                    help for render
+      --iap                     Enable Google Cloud IAP JWT verification filter
+      --iap-audience string     Required Google Cloud IAP audience when --iap is set
+      --listen-port int         Envoy listener port (default 8080)
+      --mode string             Output mode: standalone, docker-compose, or envoy-gateway (default "standalone")
+      --name string             Deployment or Gateway name (default "aiplex-edge")
+      --namespace string        Kubernetes namespace (envoy-gateway mode) (default "aiplex-system")
+      --otlp                    Enable Envoy OpenTelemetry tracing export
+      --otlp-endpoint string    OTLP gRPC collector address (default "http://otel-collector:4317")
+      --out-dir string          Write rendered artifacts under this directory
+      --upstream string         Upstream aiplex-api URL (default "http://127.0.0.1:8081")
+
+Global Flags:
+      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug            Show debug output, including raw API errors
+      --no-color         Disable colour (also: NO_COLOR=1)
+  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string     Bearer token (env: AIPLEX_TOKEN)
+      --url string       AIPlex API URL (env: AIPLEX_URL)
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+

@@ -371,6 +371,7 @@ type BudgetStatus struct {
 	// so spent and reserved include them.
 	IncludeToolCalls  bool `json:"include_tool_calls,omitempty"`
 	IncludeAgentCalls bool `json:"include_agent_calls,omitempty"`
+	IncludeSkillCalls bool `json:"include_skill_calls,omitempty"`
 	// The fields below are operator-only.
 	OverrideGroup       string                 `json:"override_group,omitempty"`
 	Precedence          int                    `json:"precedence,omitempty"`
@@ -459,6 +460,7 @@ func (h *ConnectedHandler) budgetStatus(ctx context.Context, tenant string, tree
 		ScopeKey:          scopeKey,
 		IncludeToolCalls:  b.IncludeToolCalls,
 		IncludeAgentCalls: b.IncludeAgentCalls,
+		IncludeSkillCalls: b.IncludeSkillCalls,
 	}
 	st.Limit = budgetAmount(b, bal.Limit, scale)
 	st.Spent = budgetAmount(b, bal.Consumed, scale)
@@ -836,6 +838,7 @@ type BudgetPreviewDraw struct {
 	// IncludeToolCalls is set on a cost budget that also counts tool calls.
 	IncludeToolCalls  bool `json:"include_tool_calls,omitempty"`
 	IncludeAgentCalls bool `json:"include_agent_calls,omitempty"`
+	IncludeSkillCalls bool `json:"include_skill_calls,omitempty"`
 }
 
 // BudgetPreviewSkipped is a matched budget that does not count this plane.
@@ -884,6 +887,7 @@ func previewDraw(m budgets.Match, draft bool) BudgetPreviewDraw {
 		Draft:             draft,
 		IncludeToolCalls:  b.IncludeToolCalls,
 		IncludeAgentCalls: b.IncludeAgentCalls,
+		IncludeSkillCalls: b.IncludeSkillCalls,
 	}
 }
 
@@ -911,9 +915,9 @@ func (h *ConnectedHandler) budgetPreview(w http.ResponseWriter, r *http.Request)
 	switch plane {
 	case "":
 		plane = "llmplex"
-	case "llmplex", "mcplex", "a2aplex":
+	case "llmplex", "mcplex", "a2aplex", "skillsplex":
 	default:
-		Error(w, r, http.StatusBadRequest, "INVALID_SPEC", "plane must be llmplex, mcplex or a2aplex")
+		Error(w, r, http.StatusBadRequest, "INVALID_SPEC", "plane must be llmplex, mcplex, a2aplex or skillsplex")
 		return
 	}
 	all, err := LoadBudgets(r.Context(), h.Store, tenant)

@@ -23,6 +23,7 @@ type Instruments struct {
 	timeToFirstChunk    metric.Float64Histogram
 	invokeAgentDuration metric.Float64Histogram
 	mcpDuration         metric.Float64Histogram
+	skillsDuration      metric.Float64Histogram
 	inputTokens         metric.Int64Counter
 	outputTokens        metric.Int64Counter
 	cacheReadTokens     metric.Int64Counter
@@ -70,6 +71,7 @@ func newInstruments(m metric.Meter) *Instruments {
 		timeToFirstChunk:       histogram(MetricGenAITimeToFirstChunk, "s", "Time from the start of a streamed model exchange to the first bytes written to the caller.", genAIDurationBuckets),
 		invokeAgentDuration:    histogram(MetricGenAIInvokeAgentDur, "s", "Duration of managed agent invocations.", genAIDurationBuckets),
 		mcpDuration:            histogram(MetricMCPClientDuration, "s", "Duration of managed MCP tool requests.", mcpDurationBuckets),
+		skillsDuration:         histogram(MetricSkillsClientDuration, "s", "Duration of managed skill operations.", mcpDurationBuckets),
 		inputTokens:            counter(MetricGenAIUsageInput, "{token}", "Input tokens of managed model exchanges with known final usage, including cached tokens."),
 		outputTokens:           counter(MetricGenAIUsageOutput, "{token}", "Output tokens of managed model exchanges with known final usage."),
 		cacheReadTokens:        counter(MetricGenAIUsageCacheRead, "{token}", "Input tokens served from a provider cache."),

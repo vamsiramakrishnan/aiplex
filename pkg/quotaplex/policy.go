@@ -461,6 +461,11 @@ func ValidateDemand(demand Demand) error {
 	} else if demand.Context.ActorID != "" {
 		return fmt.Errorf("trusted actor snapshot is missing")
 	}
+	if demand.ParentAttemptID != "" {
+		if policyText(demand.ParentAttemptID, true) != nil || demand.ParentAttemptID == demand.AttemptID {
+			return fmt.Errorf("invalid parent attempt identifier")
+		}
+	}
 	if len(demand.Bounds) == 0 || len(demand.Bounds) > 64 {
 		return fmt.Errorf("bounded meter exposure required")
 	}

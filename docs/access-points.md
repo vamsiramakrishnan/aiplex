@@ -85,7 +85,7 @@ not flags: use `aiplex access-points apply -f <file>` for them, and the [specifi
 | `agents[]` | `name` is the client-facing agent name and `connection_ref` names a saved native cloud agent connection (`agent-connection`, including `google-gemini-enterprise` and Vertex Reasoning Engines). Requires the `a2aplex` module. |
 | `project` | Optional label, `[A-Za-z0-9._-]` up to 128 characters, set by an administrator. A [tenant budget](budgets.md) may select it in `members.projects`. It is trusted because only an administrator can set it; it is never read from a request. |
 | `qos` | `class` (lower-case, up to 63 characters), `weight`, `limits` (`requests_per_minute`, `tokens_per_minute`, `concurrency`) and `budget_refs`. Rendered into QuotaPlex controls. See [QoS and quota](#qos-and-quota). |
-| `labels` | Up to 8 trusted experiment tags (`key: value`), stored as `tags` on every usage record of an exchange through this access point. Keys are `[a-z][a-z0-9_.-]{0,31}`; values up to 64 characters of `[A-Za-z0-9_.:/@+() -]`, not `(other)`. A caller can add tags only with the `X-AIPlex-Tags` header for keys the operator allowed (`AIPLEX_TAG_KEYS_ALLOWED`), and cannot override a label. Filter and group usage by tag: see the [usage ledger](usage-ledger.md#tags). Invalid labels are refused on save as `labels`. |
+| `labels` | Up to 16 trusted experiment tags (`key: value`), stored as `tags` on every usage record of an exchange through this access point. Keys are `[a-z][a-z0-9_.-]{0,31}`; values up to 64 characters of `[A-Za-z0-9_.:/@+() -]`, not `(other)`. A caller can add tags only with the `X-AIPlex-Tags` header for keys the operator allowed (`AIPLEX_TAG_KEYS_ALLOWED`), and cannot override a label. Filter and group usage by tag: see the [usage ledger](usage-ledger.md#tags). Invalid labels are refused on save as `labels`. |
 
 Unknown fields are rejected. The API returns a validation error for any reference that
 does not resolve in the tenant.
@@ -146,8 +146,8 @@ caller's own bearer token. A request without a verified identity is refused.
 | `POST /mcp` | MCP Streamable HTTP | Aggregates every exposed tool as `{connection}__{tool}`. See [aggregate tools/list](#aggregate-toolslist). |
 | `POST /mcp/{connection}` | MCP Streamable HTTP | One connection, with original tool names. |
 | `GET /v0.1/servers` | MCP registry listing | For clients that take a catalog URL. Served in the MCP Registry response shape (`servers[]` of `{server, _meta}`, `metadata.count`; server.json schema 2025-12-11) next to the AIPlex catalog members (`templates`, `total`, `page`, `page_size`). See [MCP Registry import](mcp-registry-import.md#related-the-access-points-own-registry-shaped-listing). |
-| `GET /skills` | Skill manifest | Exposed skills. Requires `skillsplex`. |
-| `GET /agents`, `POST /agents/{agent}/invoke` | Native cloud agents | Lists and invokes exposed `agents[]` connections (including `google-gemini-enterprise` and Vertex Reasoning Engines) under access-point admission, project/label attribution, and QuotaPlex budgets. Requires `a2aplex`. |
+| `GET /skills`, `POST /skills`, `GET /skills/{id}/bundle`, `GET /skills/{id}/trust`, `POST /skills/{id}/versions`, `PUT /skills/{id}/shares`, `POST /skills/{id}/fork` | Skill manifests & shared bundles | Lists exposed deployed skill servers alongside `shared_skills[]` filtered by caller sharing grants, `min_skill_trust_tier` and `skill_rules`; pulls digest-verified `SKILL.md` bundles (`403 SHARE_ACCESS_DENIED` or `TRUST_POLICY_DENIED` when refused) and records `plane=skillsplex` usage. Requires `skillsplex`. |
+| `GET /agents`, `POST /agents/{agent}/invoke`, `GET /agents/{agent}/trust`, `POST /agents/shared`, `POST /agents/shared/{id}/versions`, `PUT /agents/shared/{id}/shares`, `POST /agents/shared/{id}/fork` | Native cloud & shared agents | Lists and invokes exposed `agents[]` connections and visible `shared_agents[]` under access-point admission, `min_agent_trust_tier`, `agent_rules`, pinned skill trust gates, project/label attribution, and QuotaPlex budgets. Requires `a2aplex`. |
 | `GET /.well-known/oauth-protected-resource`, `…/mcp`, `…/mcp/{connection}` | RFC 9728 metadata | Public. Points at the operator's authorization server. |
 
 Batch and file operations (`/v1/batches`, `/v1/files`, `/v1/messages/batches`,
@@ -733,7 +733,7 @@ connection: `TestWebSocketUpgradeCarriesTheRequestIDs`).
 | MCP (HTTP 200 JSON-RPC errors) | Unknown method; invalid params; QoS without quota; listing unavailable | 200 | `METHOD_NOT_FOUND`, `INVALID_PARAMS`, `QUOTA_UNAVAILABLE`, `TOOL_LISTING_UNAVAILABLE` |
 | MCP tools | A governed denial: grant, connection policy, tool policy, hook (the reason in upper case, for example `SCOPE`, `HOOK_DENIED`, `TOOL_POLICY_DENIED`) | 200, 403 | the denial's reason |
 | MCP tools | Tool quota, configuration, upstream unavailable or invalid, credential unavailable, bad request (an answer of the managed tool path that has no code of its own is `TOOL_CALL_FAILED`) | 200 | `QUOTA_*`, `TOOL_CONFIGURATION_UNAVAILABLE`, `UPSTREAM_UNAVAILABLE`, `UPSTREAM_RESPONSE_INVALID`, `CREDENTIAL_UNAVAILABLE`, `INVALID_REQUEST`, `TOOL_CALL_FAILED` |
-| Discovery | `/v0.1/servers` and `/skills` use the gate rows above, plus `MODULE_DISABLED`; protected-resource metadata under `/ap/{id}/.well-known/...` with a bad id or no configuration | 404 | `NOT_FOUND`, `NOT_CONFIGURED` |
+| Discovery & shared skills/agents | `/v0.1/servers`, `/skills` and `/agents` use the gate rows above, plus `MODULE_DISABLED`; shared skill bundle pulls and agent invocations return `403` when caller sharing grants (`SHARE_ACCESS_DENIED`) or access-point trust / CEL rules (`TRUST_POLICY_DENIED`) refuse; protected-resource metadata under `/ap/{id}/.well-known/...` with a bad id or no configuration returns `404` | 403, 404 | `SHARE_ACCESS_DENIED`, `TRUST_POLICY_DENIED`, `NOT_FOUND`, `NOT_CONFIGURED` |
 
 The provider's own errors (the provider answered `400`, `429`, `500` and so on) are relayed as they
 are and carry no code, including a plain-text provider error that AIPlex renders in the caller's
@@ -748,8 +748,9 @@ answer that is finally delivered, with that answer's header or none.
   provider calls and other paths are unaffected.
 - A client ID from a public OAuth client is attribution only. Do not use it as the sole
   control for a sensitive access point.
-- Skills are exposed as manifests through `/skills`. This page does not describe skill
-  invocation.
+- Deployed skill servers are exposed as manifests through `/skills`, while content-addressed
+  shared `SKILL.md` bundles are pulled through `/skills/{id}/bundle` (and never execute
+  bundle scripts inside the AIPlex server).
 - The `connect` output is built from the configured public URL. It does not check that
   the client can reach that URL.
 - Overview data is read from the usage ledger and resource store. Its usage roll-ups are

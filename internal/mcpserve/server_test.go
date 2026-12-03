@@ -425,3 +425,105 @@ func TestBudgetStatusScopeKeyAndEnterpriseFields(t *testing.T) {
 	}
 }
 
+func TestSharedSkillsAndAgentsTrustTools(t *testing.T) {
+	var seenSkillListQuery, seenSkillTrustQuery, seenAgentListQuery, seenAgentTrustQuery, seenRecordsQuery, seenSummaryQuery string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/iam/whoami", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"identity":{"principal_id":"principal-abc","email":"dev@localhost"},"roles":["admin"],"scopes":[]}`))
+	})
+	mux.HandleFunc("/ap/local/skills", func(w http.ResponseWriter, r *http.Request) {
+		seenSkillListQuery = r.URL.RawQuery
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_point_id":"local","servers":[],"shared_skills":[{"id":"go-review","name":"go-review","latest_version":"1.0.0","trust":{"tier":"trusted","total_managed_uses":25}}]}`))
+	})
+	mux.HandleFunc("/ap/local/skills/go-review/trust", func(w http.ResponseWriter, r *http.Request) {
+		seenSkillTrustQuery = r.URL.RawQuery
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"tier":"trusted","digest":"sha256:abc","total_managed_uses":25}`))
+	})
+	mux.HandleFunc("/ap/local/agents", func(w http.ResponseWriter, r *http.Request) {
+		seenAgentListQuery = r.URL.RawQuery
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_point_id":"local","agents":[],"shared_agents":[{"id":"pr-reviewer","name":"pr-reviewer","latest_version":"1.0.0","trust":{"tier":"verified","attested":true}}]}`))
+	})
+	mux.HandleFunc("/ap/local/agents/pr-reviewer/trust", func(w http.ResponseWriter, r *http.Request) {
+		seenAgentTrustQuery = r.URL.RawQuery
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"tier":"verified","attested":true,"digest":"sha256:def","total_managed_uses":12}`))
+	})
+	mux.HandleFunc("/api/v1/usage/records", func(w http.ResponseWriter, r *http.Request) {
+		seenRecordsQuery = r.URL.RawQuery
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"records":[]}`))
+	})
+	mux.HandleFunc("/api/v1/usage/summary", func(w http.ResponseWriter, r *http.Request) {
+		seenSummaryQuery = r.URL.RawQuery
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"groups":[]}`))
+	})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	s := &Server{Client: aiplex.NewClient(ts.URL, aiplex.WithToken(secret)), Version: "test", Secrets: []string{secret}}
+	res := roundTrip(t, s,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_shared_skills","arguments":{"access_point":"local","min_trust_tier":"emerging","tags":{"lang":"go"}}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_skill_trust","arguments":{"skill_id":"go-review","access_point":"local","version":"1.0.0"}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"list_shared_agents","arguments":{"access_point":"local","min_trust_tier":"trusted"}}}`,
+		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"get_agent_trust","arguments":{"agent_id":"pr-reviewer","access_point":"local","version":"1.0.0"}}}`,
+		`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"usage_records","arguments":{"plane":"skillsplex","skill":"go-review","resource_digest":"sha256:abc","parent_request_id":"req-parent-1"}}}`,
+		`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"usage_summary","arguments":{"plane":"skillsplex","skill":"go-review","resource_digest":"sha256:abc","group_by":["skill","resource_digest"]}}}`,
+	)
+
+	listed := res[0]["result"].(map[string]any)["tools"].([]any)
+	byName := map[string]map[string]any{}
+	for _, raw := range listed {
+		tl := raw.(map[string]any)
+		byName[tl["name"].(string)] = tl
+		ann := tl["annotations"].(map[string]any)
+		if ann["readOnlyHint"] != true || ann["destructiveHint"] != false {
+			t.Fatalf("tool %v must be read-only: %+v", tl["name"], ann)
+		}
+		if tl["inputSchema"].(map[string]any)["additionalProperties"] != false {
+			t.Fatalf("tool %v must set additionalProperties=false", tl["name"])
+		}
+	}
+	for _, want := range []string{"list_shared_skills", "get_skill_trust", "list_shared_agents", "get_agent_trust"} {
+		if _, ok := byName[want]; !ok {
+			t.Fatalf("missing tool %q in tools/list", want)
+		}
+	}
+	for i := 1; i < len(res); i++ {
+		if res[i]["result"].(map[string]any)["isError"] != false {
+			t.Fatalf("call %d failed: %v", i, res[i])
+		}
+	}
+	if !strings.Contains(seenSkillListQuery, "min_trust_tier=emerging") || !strings.Contains(seenSkillListQuery, "tag.lang=go") {
+		t.Errorf("unexpected list_shared_skills query: %q", seenSkillListQuery)
+	}
+	if seenSkillTrustQuery != "version=1.0.0" {
+		t.Errorf("unexpected get_skill_trust query: %q", seenSkillTrustQuery)
+	}
+	if !strings.Contains(seenAgentListQuery, "min_trust_tier=trusted") {
+		t.Errorf("unexpected list_shared_agents query: %q", seenAgentListQuery)
+	}
+	if seenAgentTrustQuery != "version=1.0.0" {
+		t.Errorf("unexpected get_agent_trust query: %q", seenAgentTrustQuery)
+	}
+	for _, want := range []string{"plane=skillsplex", "skill=go-review", "resource_digest=sha256%3Aabc", "parent_request_id=req-parent-1"} {
+		if !strings.Contains(seenRecordsQuery, want) {
+			t.Errorf("usage_records query %q missing %q", seenRecordsQuery, want)
+		}
+	}
+	if strings.Contains(seenRecordsQuery, "since=") {
+		t.Errorf("parent_request_id exact lookup should omit default since, got %q", seenRecordsQuery)
+	}
+	for _, want := range []string{"plane=skillsplex", "skill=go-review", "resource_digest=sha256%3Aabc", "group_by=skill%2Cresource_digest"} {
+		if !strings.Contains(seenSummaryQuery, want) {
+			t.Errorf("usage_summary query %q missing %q", seenSummaryQuery, want)
+		}
+	}
+}
+
+

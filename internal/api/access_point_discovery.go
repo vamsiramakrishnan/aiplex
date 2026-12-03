@@ -6,6 +6,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/pkg/errorcode"
+	"github.com/vamsiramakrishnan/aiplex/pkg/toolpolicy"
 )
 
 // MountAccessPointEndpoints mounts the client-facing access-point URLs at the
@@ -44,8 +45,23 @@ func (h *ConnectedHandler) MountAccessPointEndpoints(r chi.Router) {
 		r.HandleFunc("/mcp/{connection}", h.AccessPointMCP)
 		r.Get("/v0.1/servers", h.AccessPointServers)
 		r.Get("/skills", h.AccessPointSkills)
+		r.Post("/skills", h.AccessPointCreateSkill)
+		r.Get("/skills/{id}", h.AccessPointGetSkill)
+		r.Post("/skills/{id}/versions", h.AccessPointPublishSkillVersion)
+		r.Put("/skills/{id}/shares", h.AccessPointUpdateSkillShares)
+		r.Post("/skills/{id}/fork", h.AccessPointForkSkill)
+		r.Get("/skills/{id}/trust", h.AccessPointGetSkillTrust)
+		r.Get("/skills/{id}/bundle", h.AccessPointGetSkillBundle)
 		r.Get("/agents", h.AccessPointListAgents)
+		r.Post("/agents/shared", h.AccessPointCreateSharedAgent)
+		r.Get("/agents/shared/{id}", h.AccessPointGetSharedAgent)
+		r.Post("/agents/shared/{id}/versions", h.AccessPointPublishSharedAgentVersion)
+		r.Put("/agents/shared/{id}/shares", h.AccessPointUpdateSharedAgentShares)
+		r.Post("/agents/shared/{id}/fork", h.AccessPointForkSharedAgent)
+		r.Get("/agents/{agent}/trust", h.AccessPointGetAgentTrust)
 		r.Post("/agents/{agent}/invoke", h.AccessPointInvokeAgent)
+		r.Get("/usage/records/{id}/feedback", h.AccessPointListFeedback)
+		r.Post("/usage/records/{id}/feedback", h.AccessPointPostFeedback)
 		r.Get("/.well-known/oauth-protected-resource", h.AccessPointProtectedResource)
 		r.Get("/.well-known/oauth-protected-resource/mcp", h.AccessPointProtectedResource)
 		r.Get("/.well-known/oauth-protected-resource/mcp/{connection}", h.AccessPointProtectedResource)
@@ -121,22 +137,45 @@ func (h *ConnectedHandler) AccessPointServers(w http.ResponseWriter, r *http.Req
 }
 
 // AccessPointSkills returns the manifests of the skill servers an access
-// point exposes, reduced to the skills the caller may invoke.
+// point exposes, reduced to the skills the caller may invoke, plus visible
+// SkillsPlex shared skills passing access-point trust and CEL policy gates.
 func (h *ConnectedHandler) AccessPointSkills(w http.ResponseWriter, r *http.Request) {
-	tenant, ap, _, ok := h.accessPointGate(w, r, func(w http.ResponseWriter, r *http.Request, status int, code, message string) {
+	tenant, ap, call, ok := h.accessPointGate(w, r, func(w http.ResponseWriter, r *http.Request, status int, code, message string) {
 		Error(w, r, status, code, message)
 	})
 	if !ok {
 		return
 	}
+	r = r.WithContext(withAccessPointCall(r.Context(), call))
 	if !h.moduleEnabled("skillsplex") {
 		Error(w, r, http.StatusNotFound, "MODULE_DISABLED", "skill endpoints are disabled")
 		return
 	}
+	skillRules, err := toolpolicy.CompileCached(ap.SkillRules)
+	if err != nil {
+		Error(w, r, http.StatusServiceUnavailable, "ACCESS_POINT_UNAVAILABLE", "access point skill policy rules are invalid")
+		return
+	}
+	filter, createdByKind, minTrustTier, err := parseSkillListFilter(r)
+	if err != nil {
+		Error(w, r, http.StatusBadRequest, "INVALID_FILTER", err.Error())
+		return
+	}
+	caller, err := h.sharingCaller(r, tenant)
+	if err != nil {
+		writeSkillsPlexError(w, r, err)
+		return
+	}
+	sharedSkills, err := h.listVisibleSkillViews(r.Context(), tenant, caller, filter, createdByKind, minTrustTier, &ap, skillRules)
+	if err != nil {
+		writeSkillsPlexError(w, r, err)
+		return
+	}
+
 	access := GetWIFAccess(r.Context())
 	var scopes []string
 	if access != nil {
-		scopes = access.Scopes
+		scopes = h.effectiveScopes(r.Context(), GetWIFIdentity(r.Context()), access.Scopes)
 	}
 	manifests := []map[string]any{}
 	unavailable := []string{}
@@ -159,7 +198,12 @@ func (h *ConnectedHandler) AccessPointSkills(w http.ResponseWriter, r *http.Requ
 		}
 		manifests = append(manifests, skillsManifest(instance, template, visible))
 	}
-	JSON(w, http.StatusOK, map[string]any{"access_point_id": ap.ID, "servers": manifests, "unavailable": unavailable})
+	JSON(w, http.StatusOK, map[string]any{
+		"access_point_id": ap.ID,
+		"servers":         manifests,
+		"unavailable":     unavailable,
+		"shared_skills":   sharedSkills,
+	})
 }
 
 // markUnservedRoutes marks the router's own 404 and 405 below /ap/{id} as

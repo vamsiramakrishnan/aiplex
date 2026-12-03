@@ -343,8 +343,11 @@ func (e *Engine) Admit(ctx context.Context, demand Demand) (Decision, error) {
 		decision.PayerID = plan.PayerID
 		// Known control coordinates are loaded together by durable backends.
 		// Native transactions still recheck all of them before committing.
-		keys := make([]Key, 0, len(plan.Budgets)+len(plan.Rates)+len(plan.Concurrency)+1)
+		keys := make([]Key, 0, len(plan.Budgets)+len(plan.Rates)+len(plan.Concurrency)+2)
 		keys = append(keys, Key{Kind: ledgerKind, ID: quotaHash(demand.AttemptID, "admit")})
+		if demand.ParentAttemptID != "" {
+			keys = append(keys, Key{Kind: attemptKind, ID: demand.ParentAttemptID})
+		}
 		for _, limit := range plan.Budgets {
 			keys = append(keys, Key{Kind: budgetKind, ID: limit.Key})
 		}
@@ -356,6 +359,23 @@ func (e *Engine) Admit(ctx context.Context, demand Demand) (Decision, error) {
 		}
 		if err := tx.Prefetch(keys); err != nil {
 			return err
+		}
+		var parentHeldConcurrency map[string]bool
+		if demand.ParentAttemptID != "" {
+			var parentRec attemptRecord
+			if err := tx.Get(attemptKind, demand.ParentAttemptID, &parentRec); err != nil {
+				return fmt.Errorf("parent attempt %s: %w", demand.ParentAttemptID, err)
+			}
+			if parentRec.Demand.Context.TenantID != demand.Context.TenantID ||
+				parentRec.Demand.Principal.ID != demand.Principal.ID ||
+				parentRec.Demand.Context.ActorID != demand.Context.ActorID ||
+				(parentRec.Decision.State != "admitted" && parentRec.Decision.State != "dispatching") {
+				return fmt.Errorf("parent attempt %s is not active for caller: %w", demand.ParentAttemptID, ErrConflict)
+			}
+			parentHeldConcurrency = make(map[string]bool, len(parentRec.Plan.Concurrency))
+			for _, pl := range parentRec.Plan.Concurrency {
+				parentHeldConcurrency[pl.Key] = true
+			}
 		}
 		budgets := make(map[string]budgetRecord, len(plan.Budgets))
 		rates := make(map[string]rateRecord, len(plan.Rates))
@@ -432,7 +452,8 @@ func (e *Engine) Admit(ctx context.Context, demand Demand) (Decision, error) {
 			}
 			rates[limit.Key] = state
 		}
-		for _, limit := range plan.Concurrency {
+		for i := range plan.Concurrency {
+			limit := &plan.Concurrency[i]
 			var state concurrencyRecord
 			if err := tx.Get(concurrencyKind, limit.Key, &state); errors.Is(err, ErrNotFound) {
 				state.Shape = limit.Shape
@@ -441,6 +462,13 @@ func (e *Engine) Admit(ctx context.Context, demand Demand) (Decision, error) {
 			}
 			if state.Shape != limit.Shape || state.Active < 0 {
 				return fmt.Errorf("concurrency state shape mismatch: %w", ErrConflict)
+			}
+			if parentHeldConcurrency[limit.Key] {
+				if state.Active < 1 || state.Active > limit.Limit {
+					return persistDenial("concurrency_exhausted", 0)
+				}
+				limit.Demand = 0
+				continue
 			}
 			if state.Active > limit.Limit || limit.Demand > limit.Limit-state.Active {
 				return persistDenial("concurrency_exhausted", 0)

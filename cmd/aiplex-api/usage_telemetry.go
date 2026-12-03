@@ -41,12 +41,13 @@ func configureUsageTelemetry(store registry.Store, cfg *config.Config, usage *ap
 	} else {
 		usage.Feedback = usageledger.NewMemoryFeedbackStore(0)
 	}
+	connected.ConfigureSharingAndTrust(usage.Ledger, usage.Feedback)
 	if raw := strings.TrimSpace(os.Getenv("AIPLEX_FEEDBACK_COMMENTS")); raw != "" {
 		on, err := strconv.ParseBool(raw)
 		if err != nil {
 			return nil, fmt.Errorf("AIPLEX_FEEDBACK_COMMENTS must be true or false")
 		}
-		usage.FeedbackComments = on
+		connected.FeedbackComments, usage.FeedbackComments = on, on
 	}
 	template := strings.TrimSpace(os.Getenv(api.TraceURLTemplateEnv))
 	if err := api.ValidateTraceURLTemplate(template); err != nil {

@@ -30,15 +30,19 @@ type AccessPointAgent struct {
 
 // AccessPoint is the saved specification of an access point.
 type AccessPoint struct {
-	ID          string              `json:"id"`
-	DisplayName string              `json:"display_name,omitempty"`
-	CallerKinds []string            `json:"caller_kinds"`
-	Subjects    AccessPointSubjects `json:"subjects"`
-	Models      []AccessPointModel  `json:"models,omitempty"`
-	Tools       []AccessPointTool   `json:"tools,omitempty"`
-	Skills      []AccessPointSkill  `json:"skills,omitempty"`
-	Agents      []AccessPointAgent  `json:"agents,omitempty"`
-	QoS         *AccessPointQoS     `json:"qos,omitempty"`
+	ID                string              `json:"id"`
+	DisplayName       string              `json:"display_name,omitempty"`
+	CallerKinds       []string            `json:"caller_kinds"`
+	Subjects          AccessPointSubjects `json:"subjects"`
+	Models            []AccessPointModel  `json:"models,omitempty"`
+	Tools             []AccessPointTool   `json:"tools,omitempty"`
+	Skills            []AccessPointSkill  `json:"skills,omitempty"`
+	Agents            []AccessPointAgent  `json:"agents,omitempty"`
+	MinSkillTrustTier string              `json:"min_skill_trust_tier,omitempty"`
+	MinAgentTrustTier string              `json:"min_agent_trust_tier,omitempty"`
+	SkillRules        []ToolRule          `json:"skill_rules,omitempty"`
+	AgentRules        []ToolRule          `json:"agent_rules,omitempty"`
+	QoS               *AccessPointQoS     `json:"qos,omitempty"`
 	// Project is a label an administrator sets; tenant budgets may select it.
 	Project string `json:"project,omitempty"`
 	// Labels are operator-configured tags applied to every usage record
@@ -56,8 +60,9 @@ type AccessPoint struct {
 
 var accessPointKeys = keySet(
 	"id", "display_name", "caller_kinds", "subjects",
-	"models", "tools", "skills", "agents", "qos",
-	"project", "labels", "telemetry_ack_verbs", "max_telemetry_body_bytes",
+	"models", "tools", "skills", "agents",
+	"min_skill_trust_tier", "min_agent_trust_tier", "skill_rules", "agent_rules",
+	"qos", "project", "labels", "telemetry_ack_verbs", "max_telemetry_body_bytes",
 )
 
 // MarshalJSON writes known AccessPoint fields (preserving an explicit empty

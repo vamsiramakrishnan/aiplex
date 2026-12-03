@@ -150,6 +150,7 @@ type BudgetStatus struct {
 	// IncludeToolCalls is set on a cost budget that also counts tool calls.
 	IncludeToolCalls  bool `json:"include_tool_calls,omitempty"`
 	IncludeAgentCalls bool `json:"include_agent_calls,omitempty"`
+	IncludeSkillCalls bool `json:"include_skill_calls,omitempty"`
 
 	OverrideGroup       string                 `json:"override_group,omitempty"`
 	Precedence          int                    `json:"precedence,omitempty"`
@@ -227,6 +228,7 @@ type BudgetPreviewDraw struct {
 	// IncludeToolCalls is set on a cost budget that also counts tool calls.
 	IncludeToolCalls  bool `json:"include_tool_calls,omitempty"`
 	IncludeAgentCalls bool `json:"include_agent_calls,omitempty"`
+	IncludeSkillCalls bool `json:"include_skill_calls,omitempty"`
 }
 
 // BudgetPreviewSkipped is a matched budget that does not count this plane.

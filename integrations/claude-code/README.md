@@ -7,7 +7,7 @@ A Claude Code plugin with three skills and one MCP server.
 | `skills/aiplex-onboard` | Install check, start `aiplex dev` or point at a remote AIPlex, run `aiplex connect --write`, verify with one request, show the usage |
 | `skills/aiplex-usage` | Answers "what did I spend" and "why was I denied" from your own usage ledger |
 | `skills/aiplex-gcp-setup` | Walks `aiplex init` and `aiplex platform` for a Google Cloud deployment |
-| `.mcp.json` | Starts `aiplex mcp serve`, a stdio MCP server with read-only tools: `whoami`, `list_access_points`, `get_connect_config`, `list_models`, `usage_summary`, `usage_records` |
+| `.mcp.json` | Starts `aiplex mcp serve`, a stdio MCP server with read-only tools: `whoami`, `list_access_points`, `get_connect_config`, `list_models`, `usage_summary`, `usage_records`, `get_usage_record`, `get_usage_config`, `budget_status`, `list_budgets`, `list_shared_skills`, `get_skill_trust`, `list_shared_agents`, `get_agent_trust` |
 
 The `aiplex` binary must be on `PATH`. The plugin does not install it.
 

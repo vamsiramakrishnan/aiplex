@@ -28,6 +28,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modules"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
+	"github.com/vamsiramakrishnan/aiplex/pkg/skillsplex"
 )
 
 // serverOptions are test seams. Production leaves every field zero and gets
@@ -286,6 +287,7 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 	if err != nil {
 		return nil, fmt.Errorf("connected module configuration failed: %w", err)
 	}
+	instanceH.Tenant = connectedH.Tenant
 	connectedH.ResolveAccess = wifValidator.SyncUserScopes
 	connectedH.AccessPoint = accessPointOptions(cfg, store)
 	federationH, err := agentFederation(cfg, store, resourceStore, connectedH.Runtime.Config.Network, connectedH.Tenant, wifValidator)
@@ -532,6 +534,8 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 				if otlpH != nil && otlpH.MaxWireBytes > limit {
 					limit = otlpH.MaxWireBytes
 				}
+			case skillBundleUpload(r):
+				limit = max(cfg.EffectiveMaxControlBodyBytes(), int64(skillsplex.MaxBundleJSONBytes))
 			case agentInvocation(r):
 				limit = cfg.EffectiveMaxAgentBodyBytes()
 			case nativeInvocation(r):

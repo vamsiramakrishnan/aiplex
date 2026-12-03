@@ -10,8 +10,8 @@ This page is generated from the output of `aiplex --help` for the CLI built from
 Run a mock agent, model providers and MCP tools locally. Connect an existing
 coding harness with "aiplex connect local --client codex".
 
-What runs, all on 127.0.0.1 and in memory (nothing persists after Ctrl+C):
-  - aiplex-api in development mode (in-memory stores, loopback only)
+What runs, all on 127.0.0.1 and in memory (or SQLite WAL when --persist is set):
+  - aiplex-api in development mode (in-memory stores by default, or SQLite WAL with --persist)
   - a local token issuer: you are "developer@localhost" with the admin role
   - a built-in mock agent runtime (Google Agent Runtime query wire, deterministic)
     behind the agent connection "local-agent"; its bearer token is random per run
@@ -68,6 +68,7 @@ Usage:
 
 Examples:
   aiplex dev
+  aiplex dev --persist        # keep resources, usage ledger and audit log in SQLite WAL
   aiplex dev --quota          # count mock requests
   aiplex dev --quota-tariff   # price model and tool calls for a shared USD budget
   aiplex dev --detach && aiplex dev status
@@ -97,6 +98,7 @@ Flags:
       --no-tools               Do not start the built-in MCP server's tool connection
       --open                   Open the Console in a browser
       --otel string            Export OpenTelemetry traces and metrics (OTLP/HTTP) to this collector endpoint, e.g. http://127.0.0.1:4318
+      --persist                Persist local resources, usage ledger, quotas, and audit log in SQLite WAL (~/.aiplex/dev/aiplex.db)
       --port int               API port on 127.0.0.1 (default 8080)
       --provider string        Model provider: mock, openai, anthropic or gemini (default "mock")
       --quota                  Turn QuotaPlex on for the mock surfaces and tools so budgets that count requests work (mock provider only; counters reset when the API restarts)

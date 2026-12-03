@@ -140,7 +140,8 @@ func RoutePolicy(router chi.Routes, cfg RoutePolicyConfig) func(http.Handler) ht
 			// browser caches. Handlers may still set their own value.
 			w.Header().Set("Cache-Control", "no-store")
 			access := GetWIFAccess(r.Context())
-			if access == nil || GetWIFIdentity(r.Context()) == nil {
+			identity := GetWIFIdentity(r.Context())
+			if access == nil || identity == nil {
 				if cfg.Development {
 					next.ServeHTTP(w, r)
 					return
@@ -162,7 +163,7 @@ func RoutePolicy(router chi.Routes, cfg RoutePolicyConfig) func(http.Handler) ht
 			default:
 				allowed = []models.IAMRole{models.RoleAdmin, models.RoleDeployer}
 			}
-			if !HasRole(access, allowed...) {
+			if identity.ActorID != "" || !HasRole(access, allowed...) {
 				Error(w, r, http.StatusForbidden, "ROLE_REQUIRED", "insufficient role; required one of: "+formatRoles(allowed))
 				return
 			}
@@ -187,8 +188,8 @@ func HasRole(access *models.ResolvedAccess, roles ...models.IAMRole) bool {
 }
 
 // privilegedOrDevelopment reports whether the request may use an
-// administrative view: a verified caller holding one of roles, or an
-// unverified request in explicit local development mode (the same rule
+// administrative view: a verified non-delegated caller holding one of roles,
+// or an unverified request in explicit local development mode (the same rule
 // RequireRole applies).
 func privilegedOrDevelopment(r *http.Request, development bool, roles ...models.IAMRole) bool {
 	access := GetWIFAccess(r.Context())
@@ -198,6 +199,9 @@ func privilegedOrDevelopment(r *http.Request, development bool, roles ...models.
 		}
 		dev, _ := r.Context().Value(keyDevelopment).(bool)
 		return dev
+	}
+	if id := GetWIFIdentity(r.Context()); id != nil && id.ActorID != "" {
+		return false
 	}
 	return HasRole(access, roles...)
 }

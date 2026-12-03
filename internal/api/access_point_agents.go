@@ -13,6 +13,9 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/cloudagents"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
+	"github.com/vamsiramakrishnan/aiplex/pkg/sharing"
+	"github.com/vamsiramakrishnan/aiplex/pkg/toolpolicy"
+	"github.com/vamsiramakrishnan/aiplex/pkg/trust"
 )
 
 // AccessPointAgent exposes one saved native cloud agent connection under a
@@ -256,53 +259,12 @@ func (h *ConnectedHandler) AccessPointResponsesWebSocket(w http.ResponseWriter, 
 	h.ClientGateway(writer, inner)
 }
 
-// AccessPointListAgents lists the native cloud agents exposed by an access
-// point that the caller has at least one operation grant for.
+// AccessPointListAgents lists the native cloud agents and shared agents
+// exposed by an access point that pass caller authorization and trust policy.
 func (h *ConnectedHandler) AccessPointListAgents(w http.ResponseWriter, r *http.Request) {
-	tenant, ap, _, ok := h.accessPointGate(w, r, func(w http.ResponseWriter, r *http.Request, status int, code, message string) {
+	tenant, ap, call, ok := h.accessPointGate(w, r, func(w http.ResponseWriter, r *http.Request, status int, code, message string) {
 		Error(w, r, status, code, message)
 	})
-	if !ok {
-		return
-	}
-	if !h.moduleEnabled("a2aplex") {
-		Error(w, r, http.StatusNotFound, "MODULE_DISABLED", "agent endpoints are disabled")
-		return
-	}
-	agents := []map[string]any{}
-	for _, entry := range ap.Agents {
-		conn, err := h.accessPointAgentConnection(r.Context(), tenant, entry.ConnectionRef)
-		if err != nil {
-			continue
-		}
-		allowedOps := []string{}
-		for _, op := range agentConnectionOperations(conn) {
-			if h.authorize(r, "a2a:agent:"+entry.ConnectionRef+":"+op) == nil {
-				allowedOps = append(allowedOps, op)
-			}
-		}
-		if len(allowedOps) == 0 {
-			continue
-		}
-		agents = append(agents, map[string]any{
-			"name":       entry.Name,
-			"provider":   conn.Provider,
-			"operations": allowedOps,
-		})
-	}
-	w.Header().Set("Cache-Control", "no-store")
-	JSON(w, http.StatusOK, map[string]any{"access_point_id": ap.ID, "agents": agents})
-}
-
-// AccessPointInvokeAgent invokes a native cloud agent exposed by an access
-// point (including Google Gemini Enterprise assist/stream-assist/search/answer
-// and Vertex Reasoning Engines), propagating access-point identity, labels,
-// project, QoS and QuotaPlex budget admission to InvokeAgent.
-func (h *ConnectedHandler) AccessPointInvokeAgent(w http.ResponseWriter, r *http.Request) {
-	fail := func(w http.ResponseWriter, r *http.Request, status int, code, message string) {
-		Error(w, r, status, code, message)
-	}
-	_, ap, call, ok := h.accessPointGate(w, r, fail)
 	if !ok {
 		return
 	}
@@ -311,16 +273,114 @@ func (h *ConnectedHandler) AccessPointInvokeAgent(w http.ResponseWriter, r *http
 		Error(w, r, http.StatusNotFound, "MODULE_DISABLED", "agent endpoints are disabled")
 		return
 	}
-	name := chi.URLParam(r, "agent")
-	var entry *AccessPointAgent
-	for i := range ap.Agents {
-		if ap.Agents[i].Name == name {
-			entry = &ap.Agents[i]
-			break
-		}
+	caller, err := h.sharingCaller(r, tenant)
+	if err != nil {
+		writeAgentPlexError(w, r, err)
+		return
 	}
-	if entry == nil {
-		Error(w, r, http.StatusNotFound, "AGENT_NOT_FOUND", "agent not exposed by this access point")
+	agentRules, err := toolpolicy.CompileCached(ap.AgentRules)
+	if err != nil {
+		Error(w, r, http.StatusServiceUnavailable, "ACCESS_POINT_UNAVAILABLE", "access point agent policy rules are invalid")
+		return
+	}
+	filter, createdByKind, minTrustTier, err := parseAgentListFilter(r)
+	if err != nil {
+		Error(w, r, http.StatusBadRequest, "INVALID_FILTER", err.Error())
+		return
+	}
+
+	pCaller := policyCallerFromSharing(caller)
+	now := h.now()
+	agents := []map[string]any{}
+	for _, entry := range ap.Agents {
+		connRec, gErr := h.Store.Get(r.Context(), tenant, "agent-connection", entry.ConnectionRef)
+		if gErr != nil {
+			continue
+		}
+		conn, cErr := h.accessPointAgentConnection(r.Context(), tenant, entry.ConnectionRef)
+		if cErr != nil {
+			continue
+		}
+		connDigest := agentConnectionDigest(connRec.Spec)
+		allowedOps := []string{}
+		if h.authorize(r, "a2a:agent:"+entry.ConnectionRef+":invoke") == nil {
+			allowedOps = agentConnectionOperations(conn)
+		} else {
+			for _, op := range agentConnectionOperations(conn) {
+				if h.authorize(r, "a2a:agent:"+entry.ConnectionRef+":"+op) == nil {
+					allowedOps = append(allowedOps, op)
+				}
+			}
+		}
+		if len(allowedOps) == 0 {
+			if sharedOK, sErr := h.authorizeAgentConnectionShareCaller(r.Context(), caller, tenant, entry.ConnectionRef, connDigest, sharing.VerbInvoke); sErr == nil && sharedOK {
+				allowedOps = agentConnectionOperations(conn)
+			}
+		}
+		if len(allowedOps) == 0 {
+			continue
+		}
+		sum, tErr := h.evaluateConnectionTrust(r.Context(), tenant, entry.ConnectionRef, connDigest)
+		if tErr != nil || sum.Quarantined || sum.Tier == trust.TierQuarantined {
+			continue
+		}
+		if minTrustTier != "" && !trust.MeetTier(sum.Tier, minTrustTier) {
+			continue
+		}
+		if ap.MinAgentTrustTier != "" && !trust.MeetTier(sum.Tier, ap.MinAgentTrustTier) {
+			continue
+		}
+		if agentRules.Len() > 0 {
+			tf := sum.ToolPolicyFacts()
+			facts := toolpolicy.Facts{
+				ToolName:        entry.Name,
+				ToolConnection:  entry.ConnectionRef,
+				Caller:          pCaller,
+				AccessPointID:   ap.ID,
+				AccessPointTags: ap.Labels,
+				Time:            now,
+				Trust:           &tf,
+			}
+			if agentRules.Hidden(r.Context(), facts) {
+				continue
+			}
+		}
+		agents = append(agents, map[string]any{
+			"id":         entry.Name,
+			"name":       entry.Name,
+			"provider":   conn.Provider,
+			"operations": allowedOps,
+			"trust":      sum,
+		})
+	}
+
+	sharedAgents, err := h.listVisibleAgentViews(r.Context(), tenant, caller, filter, createdByKind, minTrustTier, &ap, agentRules)
+	if err != nil {
+		writeAgentPlexError(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	JSON(w, http.StatusOK, map[string]any{
+		"access_point_id": ap.ID,
+		"agents":          agents,
+		"shared_agents":   sharedAgents,
+	})
+}
+
+// AccessPointInvokeAgent invokes a native cloud agent exposed by an access
+// point or a visible SharedAgent in AgentPlex, enforcing sharing, trust tiers,
+// CEL agent_rules, QoS and QuotaPlex budget admission.
+func (h *ConnectedHandler) AccessPointInvokeAgent(w http.ResponseWriter, r *http.Request) {
+	fail := func(w http.ResponseWriter, r *http.Request, status int, code, message string) {
+		Error(w, r, status, code, message)
+	}
+	tenant, ap, call, ok := h.accessPointGate(w, r, fail)
+	if !ok {
+		return
+	}
+	r = r.WithContext(withAccessPointCall(r.Context(), call))
+	if !h.moduleEnabled("a2aplex") {
+		Error(w, r, http.StatusNotFound, "MODULE_DISABLED", "agent endpoints are disabled")
 		return
 	}
 	if ap.QoS != nil && h.Quota == nil {
@@ -333,6 +393,64 @@ func (h *ConnectedHandler) AccessPointInvokeAgent(w http.ResponseWriter, r *http
 		Error(w, r, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", "request body exceeds 8 MiB")
 		return
 	}
-	inner := delegateRequest(r, call, "/api/v1/a2a/connections/"+entry.ConnectionRef+"/invoke", entry.ConnectionRef, data)
-	h.InvokeAgent(w, inner)
+	caller, err := h.sharingCaller(r, tenant)
+	if err != nil {
+		writeAgentPlexError(w, r, err)
+		return
+	}
+	name := chi.URLParam(r, "agent")
+	var entry *AccessPointAgent
+	for i := range ap.Agents {
+		if ap.Agents[i].Name == name {
+			entry = &ap.Agents[i]
+			break
+		}
+	}
+	if entry != nil {
+		connRec, gErr := h.Store.Get(r.Context(), tenant, "agent-connection", entry.ConnectionRef)
+		if gErr == nil {
+			var conn cloudagents.Connection
+			_ = json.Unmarshal(connRec.Spec, &conn)
+			connDigest := agentConnectionDigest(connRec.Spec)
+			if vErr := validateCanonicalAgentInvocationJSON(data); vErr != nil {
+				if !h.canInspectAgentConnection(r, tenant, entry.ConnectionRef, connDigest, conn) {
+					Error(w, r, http.StatusForbidden, "ACTION_DENIED", "action grant required")
+					return
+				}
+				Error(w, r, http.StatusBadRequest, "INVALID_INVOCATION", vErr.Error())
+				return
+			}
+			sum, tErr := h.evaluateConnectionTrust(r.Context(), tenant, entry.ConnectionRef, connDigest)
+			if tErr != nil {
+				writeAgentPlexError(w, r, tErr)
+				return
+			}
+			allowed, _, _, denyMsg := h.checkAgentTrustAndRules(
+				r.Context(),
+				caller,
+				entry.Name,
+				entry.ConnectionRef,
+				"",
+				connDigest,
+				sum,
+				data,
+				&ap,
+			)
+			if !allowed {
+				if !h.canInspectAgentConnection(r, tenant, entry.ConnectionRef, connDigest, conn) {
+					Error(w, r, http.StatusForbidden, "ACTION_DENIED", "action grant required")
+					return
+				}
+				Error(w, r, http.StatusForbidden, "TRUST_POLICY_DENIED", denyMsg)
+				return
+			}
+			inner := delegateRequest(r, call, "/api/v1/a2a/connections/"+entry.ConnectionRef+"/invoke", entry.ConnectionRef, data)
+			h.InvokeAgent(w, inner)
+			h.flushLedger()
+			_, _ = h.evaluateConnectionTrust(r.Context(), tenant, entry.ConnectionRef, connDigest)
+			return
+		}
+	}
+
+	h.executeSharedAgentInvocation(w, r, tenant, caller, name, data, &ap, call, true)
 }

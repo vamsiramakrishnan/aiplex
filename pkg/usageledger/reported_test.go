@@ -144,8 +144,8 @@ func TestTagsFilterGroupAndValidation(t *testing.T) {
 	}
 	tooMany := rec("e", SourceManaged, "alice", now, func(r *Record) {
 		r.Tags = map[string]string{}
-		for _, k := range []string{"a", "b", "c", "d", "e", "f", "g", "h", "i"} {
-			r.Tags[k] = "v"
+		for i := 0; i <= MaxTags; i++ {
+			r.Tags["k"+string(rune('a'+i))] = "v"
 		}
 	})
 	if err := s.Append(context.Background(), tooMany); err == nil {

@@ -351,6 +351,16 @@ var (
 		}
 		return resourceIDs(ctx, c, kind)
 	}
+	// GET /api/v1/skills
+	srcSharedSkills idSource = func(ctx context.Context, c *aiplex.Client, _ []string) ([]string, error) {
+		list, err := c.ListSharedSkills(ctx, aiplex.ListSharedSkillsOptions{})
+		return idsOf(list, err, func(s aiplex.SharedSkill) string { return s.ID })
+	}
+	// GET /api/v1/a2a/shared
+	srcSharedAgents idSource = func(ctx context.Context, c *aiplex.Client, _ []string) ([]string, error) {
+		list, err := c.ListSharedAgents(ctx, aiplex.ListSharedAgentsOptions{})
+		return idsOf(list, err, func(a aiplex.SharedAgent) string { return a.ID })
+	}
 )
 
 // completionTable maps a command path (without "aiplex ") to the source of
@@ -386,13 +396,32 @@ var completionTable = map[string][]idSource{
 	"tool-auth register":           {srcToolConnections},
 	"tool-auth complete":           {srcToolConnections},
 
+	"skills get":        {srcSharedSkills},
+	"skills pull":       {srcSharedSkills},
+	"skills publish":    {srcSharedSkills},
+	"skills share":      {srcSharedSkills},
+	"skills fork":       {srcSharedSkills}, // the forked skill id after it is new
+	"skills trust":      {srcSharedSkills},
+	"skills attest":     {srcSharedSkills},
+	"skills quarantine": {srcSharedSkills},
+
 	"a2a connections get":    {srcAgentConnections},
 	"a2a connections delete": {srcAgentConnections},
+	"a2a connections share":  {srcAgentConnections},
+	"a2a connections trust":  {srcAgentConnections},
 	"a2a invoke":             {srcAgentConnections},
 	"a2a card":               {srcInstances},
 	"a2a delegations get":    {srcDelegations},
 	"a2a delegations chain":  {srcDelegations},
 	"a2a delegations update": {srcDelegations},
+	"a2a shared get":         {srcSharedAgents},
+	"a2a shared publish":     {srcSharedAgents},
+	"a2a shared share":       {srcSharedAgents},
+	"a2a shared fork":        {srcSharedAgents}, // the forked agent id after it is new
+	"a2a shared invoke":      {srcSharedAgents},
+	"a2a shared trust":       {srcSharedAgents},
+	"a2a shared attest":      {srcSharedAgents},
+	"a2a shared quarantine":  {srcSharedAgents},
 
 	"budgets get":    {srcBudgets},
 	"budgets delete": {srcBudgets},

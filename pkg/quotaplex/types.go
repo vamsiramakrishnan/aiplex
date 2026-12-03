@@ -204,6 +204,7 @@ type Demand struct {
 	Actor               *Subject                 `json:"actor,omitempty"`
 	LogicalOperationID  string                   `json:"logical_operation_id"`
 	AttemptID           string                   `json:"attempt_id"`
+	ParentAttemptID     string                   `json:"parent_attempt_id,omitempty"`
 	PayloadDigest       string                   `json:"payload_digest"`
 	Target              Target                   `json:"target"`
 	FundingAccountID    string                   `json:"funding_account_id,omitempty"`

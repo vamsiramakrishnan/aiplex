@@ -23,6 +23,8 @@ const (
 	HarnessCodex       = "codex"
 	HarnessGeminiCLI   = "gemini-cli"
 	HarnessAntigravity = "antigravity"
+	HarnessBranchyard  = "branchyard"
+	HarnessAIPlex      = "aiplex"
 	// HarnessUnknown labels counters for events no harness claims.
 	HarnessUnknown = "unknown"
 )
@@ -909,6 +911,15 @@ func matchExtraEvent(lr *logspb.LogRecord, attrs attrSet, mappings map[string]Ev
 	return EventSpec{}, "", "", false
 }
 
+func resolveInvocationHarness(attrs attrSet, fallback string) string {
+	for _, k := range []string{"harness", "aiplex.harness", "service.name"} {
+		if h := boundedText(attrs.str(k), 64); h != "" {
+			return h
+		}
+	}
+	return fallback
+}
+
 // classify names the harness and the event (without the harness prefix).
 func classify(lr *logspb.LogRecord, attrs attrSet) (harness, event string) {
 	explicitName := strings.TrimSpace(lr.GetEventName())
@@ -921,11 +932,23 @@ func classify(lr *logspb.LogRecord, attrs attrSet) (harness, event string) {
 			name = s.StringValue
 		}
 	}
+	switch name {
+	case "aiplex.skill_invocation":
+		return resolveInvocationHarness(attrs, HarnessAIPlex), "skill_invocation"
+	case "branchyard.skill_usage":
+		return HarnessBranchyard, "skill_usage"
+	case "skill_invocation":
+		return resolveInvocationHarness(attrs, HarnessAIPlex), "skill_invocation"
+	case "aiplex.agent_invocation":
+		return resolveInvocationHarness(attrs, HarnessAIPlex), "agent_invocation"
+	case "agent_invocation":
+		return resolveInvocationHarness(attrs, HarnessAIPlex), "agent_invocation"
+	}
 	if exact := classifyBusinessAICodeEventName(name); exact != "" {
 		return HarnessAntigravity, exact
 	}
 	if !strings.HasPrefix(name, "businessaicode.") && !strings.HasPrefix(name, "antigravity.businessaicode.") {
-		for _, h := range []struct{ prefix, harness string }{{"claude_code.", HarnessClaudeCode}, {"codex.", HarnessCodex}, {"gemini_cli.", HarnessGeminiCLI}, {"antigravity.", HarnessAntigravity}} {
+		for _, h := range []struct{ prefix, harness string }{{"claude_code.", HarnessClaudeCode}, {"codex.", HarnessCodex}, {"gemini_cli.", HarnessGeminiCLI}, {"antigravity.", HarnessAntigravity}, {"branchyard.", HarnessBranchyard}, {"aiplex.", HarnessAIPlex}} {
 			if strings.HasPrefix(name, h.prefix) {
 				return h.harness, strings.TrimPrefix(name, h.prefix)
 			}
@@ -950,23 +973,29 @@ func classify(lr *logspb.LogRecord, attrs attrSet) (harness, event string) {
 
 // event is what a harness event tells us, before it becomes a record.
 type event struct {
-	name      string
-	model     string
-	status    string
-	errClass  string
-	http      int
-	usage     *usageledger.Usage
-	cost      usageledger.Cost
-	latencyMS *int64
-	session   string
-	sequence  string
-	promptID  string
-	requestID string
-	clientReq string
-	insertID  string
-	traceID   string
-	spanID    string
-	extra     map[string]string
+	name            string
+	plane           string
+	resourceID      string
+	resourceVersion string
+	resourceDigest  string
+	skillName       string
+	parentReq       string
+	model           string
+	status          string
+	errClass        string
+	http            int
+	usage           *usageledger.Usage
+	cost            usageledger.Cost
+	latencyMS       *int64
+	session         string
+	sequence        string
+	promptID        string
+	requestID       string
+	clientReq       string
+	insertID        string
+	traceID         string
+	spanID          string
+	extra           map[string]string
 }
 
 // mapEvent returns a record for a usage-bearing event, (nil,"") for an
@@ -979,6 +1008,14 @@ func mapEvent(harness, name string, lr *logspb.LogRecord, attrs attrSet, sender 
 func mapEventWithBounds(harness, name string, lr *logspb.LogRecord, attrs attrSet, sender Sender, now time.Time, retention, futureBound, maxLatency time.Duration, maxTokens int64) (*usageledger.Record, string) {
 	var ev *event
 	var reason string
+	switch name {
+	case "skill_invocation", "skill_usage":
+		ev, reason = skillInvocationEvent(name, attrs)
+		return finalizeMappedEvent(harness, name, ev, reason, lr, attrs, sender, now, retention, futureBound, maxLatency, maxTokens)
+	case "agent_invocation":
+		ev, reason = agentInvocationEvent(name, attrs)
+		return finalizeMappedEvent(harness, name, ev, reason, lr, attrs, sender, now, retention, futureBound, maxLatency, maxTokens)
+	}
 	switch harness {
 	case HarnessClaudeCode:
 		ev, reason = claudeEvent(name, attrs)
@@ -1024,11 +1061,20 @@ func finalizeMappedEvent(harness, name string, ev *event, reason string, lr *log
 	if s := lr.GetSpanId(); len(s) > 0 && !allZero(s) {
 		ev.spanID = hex.EncodeToString(s)
 	}
+	plane := ev.plane
+	if plane == "" {
+		plane = usageledger.PlaneLLM
+	}
 	rec := usageledger.Record{
 		TenantID: sender.TenantID, PrincipalID: sender.PrincipalID, PrincipalDisplay: sender.PrincipalDisplay,
 		ActorID: sender.ActorID, ActorDisplay: sender.ActorDisplay, ClientID: sender.ClientID, CallerKind: sender.CallerKind,
-		Plane: usageledger.PlaneLLM, Operation: harness + "." + name, ModelID: ev.model,
-		Source: usageledger.SourceReported, Requests: 1,
+		Plane: plane, Operation: harness + "." + name, ModelID: ev.model,
+		ResourceID:      boundedText(ev.resourceID, usageledger.MaxTextLength),
+		ResourceVersion: boundedText(ev.resourceVersion, 128),
+		ResourceDigest:  boundedText(ev.resourceDigest, 128),
+		SkillName:       boundedText(ev.skillName, usageledger.MaxTextLength),
+		ParentRequestID: validRequestID(ev.parentReq),
+		Source:          usageledger.SourceReported, Requests: 1,
 		Status: ev.status, ErrorClass: ev.errClass, HTTPStatus: ev.http,
 		Usage: ev.usage, Cost: ev.cost,
 		Harness: harness, HarnessVersion: boundedText(attrs.str("service.version", "app.version"), 64),
@@ -1040,6 +1086,7 @@ func finalizeMappedEvent(harness, name string, ev *event, reason string, lr *log
 	}
 	if ev.latencyMS != nil && *ev.latencyMS >= 0 && *ev.latencyMS <= maxLatencyMS {
 		rec.LatencyMS = *ev.latencyMS
+		rec.LatencyKnown = true
 		rec.StartedAt = at.UTC().Add(-time.Duration(*ev.latencyMS) * time.Millisecond)
 	}
 	rec.TraceID, rec.SpanID = recordIDs(lr)
@@ -1061,6 +1108,12 @@ func RecordID(tenant, principal, harness string, ev *event, at time.Time) string
 	for _, part := range []string{tenant, principal, harness, ev.session, strconv.FormatInt(at.UnixNano(), 10), ev.name, ev.sequence, ev.promptID, ev.requestID, ev.clientReq, ev.model, ev.insertID, ev.traceID, ev.spanID} {
 		h.Write([]byte(part))
 		h.Write([]byte{0})
+	}
+	if ev.plane != "" && ev.plane != usageledger.PlaneLLM {
+		for _, part := range []string{ev.plane, ev.resourceID, ev.skillName, ev.resourceVersion, ev.resourceDigest, ev.parentReq} {
+			h.Write([]byte(part))
+			h.Write([]byte{0})
+		}
 	}
 	return "ul_" + hex.EncodeToString(h.Sum(nil)[:16])
 }

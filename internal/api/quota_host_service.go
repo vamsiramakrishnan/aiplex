@@ -132,7 +132,7 @@ func NewQuotaHost(ctx context.Context, cfg QuotaHostConfig, store quotaplex.Stor
 				return nil, fmt.Errorf("quota bindings require exact selectors, not wildcard patterns")
 			}
 		}
-		if binding.Plane != "llmplex" && binding.Plane != "mcplex" && binding.Plane != "a2aplex" {
+		if binding.Plane != "llmplex" && binding.Plane != "mcplex" && binding.Plane != "a2aplex" && binding.Plane != "skillsplex" {
 			return nil, fmt.Errorf("quota binding plane is unsupported")
 		}
 		idKey := binding.TenantID + "\x00" + binding.ID
@@ -422,6 +422,40 @@ func (h *QuotaHost) prepare(ctx context.Context, r *http.Request, in QuotaInvoca
 	}
 	key := quotaBindingKey(in.Context.TenantID, in.Plane, in.ResourceID, in.OperationID, in.Model)
 	binding, ok := h.bindings[key]
+	if !ok && in.Plane == "a2aplex" && in.OperationID == "invoke" && in.Target.Provider == "aiplex-agent" && in.Model != "" {
+		binding, ok = h.bindings[quotaBindingKey(in.Context.TenantID, in.Plane, in.ResourceID, in.OperationID, "")]
+	}
+	if !ok && in.Plane == "skillsplex" && in.OperationID == "skills/bundle" && in.Model == "" {
+		if reqMeter, hasMeter, _ := meterOfUnit(tenant.policy.Policy().Meters, "requests", "requests"); hasMeter {
+			binding = QuotaBinding{
+				ID:          "skillsplex:" + in.ResourceID + ":" + in.OperationID,
+				TenantID:    in.Context.TenantID,
+				Plane:       "skillsplex",
+				ResourceID:  in.ResourceID,
+				OperationID: in.OperationID,
+				Profile:     quotaProfileRequests,
+				Provider:    "aiplex-skills",
+				Meters:      map[string]string{"requests": reqMeter},
+			}
+			ok = true
+		}
+	}
+	if !ok && in.Plane == "a2aplex" && in.OperationID == "invoke" && in.Target.Provider == "aiplex-agent" {
+		if reqMeter, hasMeter, _ := meterOfUnit(tenant.policy.Policy().Meters, "requests", "requests"); hasMeter {
+			binding = QuotaBinding{
+				ID:          "a2aplex:shared:" + in.ResourceID + ":" + in.OperationID,
+				TenantID:    in.Context.TenantID,
+				Plane:       "a2aplex",
+				ResourceID:  in.ResourceID,
+				OperationID: in.OperationID,
+				Model:       in.Model,
+				Profile:     quotaProfileRequests,
+				Provider:    "aiplex-agent",
+				Meters:      map[string]string{"requests": reqMeter},
+			}
+			ok = true
+		}
+	}
 	if !ok {
 		return nil, quotaStatus(503, "QUOTA_COVERAGE_UNAVAILABLE", "operation has no protected quota binding")
 	}
@@ -523,7 +557,14 @@ func (h *QuotaHost) prepare(ctx context.Context, r *http.Request, in QuotaInvoca
 	if err != nil {
 		return nil, err
 	}
-	demand := quotaplex.Demand{Version: quotaplex.Version, Context: request, Principal: principal, Actor: actor, LogicalOperationID: logical, AttemptID: attempt, PayloadDigest: payloadDigest, Target: target, FundingAccountID: requestedFunding, Bounds: bounds, RequireModelVersion: quotaStrictProfile(binding.Profile), Budgets: budgetSet.Draws}
+	parentAttempt := parentQuotaAttemptFrom(ctx)
+	if parentAttempt == "" && r != nil {
+		parentAttempt = parentQuotaAttemptFrom(r.Context())
+	}
+	if parentAttempt == attempt {
+		parentAttempt = ""
+	}
+	demand := quotaplex.Demand{Version: quotaplex.Version, Context: request, Principal: principal, Actor: actor, LogicalOperationID: logical, AttemptID: attempt, ParentAttemptID: parentAttempt, PayloadDigest: payloadDigest, Target: target, FundingAccountID: requestedFunding, Bounds: bounds, RequireModelVersion: quotaStrictProfile(binding.Profile), Budgets: budgetSet.Draws}
 	authorize := func(callCtx context.Context, pinned quotaplex.Demand) error {
 		if err := h.assertBindingActive(callCtx, request.TenantID, binding.ID); err != nil {
 			return quotaStatus(503, "QUOTA_CONFIGURATION_INACTIVE", "quota host configuration changed")
@@ -589,4 +630,21 @@ func (h *QuotaHost) prepare(ctx context.Context, r *http.Request, in QuotaInvoca
 		return nil, denial(err)
 	}
 	return newQuotaHostLease(h, tenant.engine, bound, ticket, demand, binding, proof), nil
+}
+
+type parentQuotaAttemptKey struct{}
+
+func withParentQuotaAttempt(ctx context.Context, attemptID string) context.Context {
+	if ctx == nil || attemptID == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, parentQuotaAttemptKey{}, attemptID)
+}
+
+func parentQuotaAttemptFrom(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	v, _ := ctx.Value(parentQuotaAttemptKey{}).(string)
+	return v
 }

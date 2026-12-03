@@ -22,11 +22,12 @@ type Exchange struct {
 	// ProviderName is gen_ai.provider.name; Provider is AIPlex's own label.
 	ProviderName, Provider        string
 	RequestModel, ResponseModel   string
-	MCPMethod, ToolName           string
-	ResourceID, AccessPointID     string
-	CallerKind                    string
-	PrincipalID, ActorID          string
-	ClientID, RequestID, RecordID string
+	MCPMethod, ToolName, SkillName     string
+	ResourceID, AccessPointID          string
+	ResourceVersion, ResourceDigest    string
+	CallerKind                         string
+	PrincipalID, ActorID               string
+	ClientID, RequestID, RecordID      string
 	// Status is the ledger status; ErrorType is set only when it is not ok.
 	Status, ErrorType  string
 	HTTPStatus         int
@@ -43,7 +44,7 @@ type Exchange struct {
 
 // SpanName follows the conventions: "{gen_ai.operation.name}
 // {gen_ai.request.model}" for model calls, "{mcp.method.name} {tool}" for
-// MCP and "invoke_agent" for agents.
+// MCP, "{op} {skill}" for skills and "invoke_agent" for agents.
 func (e Exchange) SpanName() string {
 	switch e.Plane {
 	case usageledger.PlaneMCP:
@@ -57,6 +58,19 @@ func (e Exchange) SpanName() string {
 		return method
 	case usageledger.PlaneA2A:
 		return OpInvokeAgent
+	case usageledger.PlaneSkills:
+		op := e.OperationName
+		if op == "" {
+			op = OpInvokeSkill
+		}
+		target := e.SkillName
+		if target == "" {
+			target = e.ResourceID
+		}
+		if target != "" {
+			return op + " " + target
+		}
+		return op
 	}
 	name := e.OperationName
 	if name == "" {
@@ -90,7 +104,10 @@ func (e Exchange) Attributes() []attribute.KeyValue {
 	str(AttrGenAIResponseModel, e.ResponseModel)
 	str(AttrMCPMethodName, e.MCPMethod)
 	str(AttrGenAIToolName, e.ToolName)
+	str(AttrSkillName, e.SkillName)
 	str(AttrResourceID, e.ResourceID)
+	str(AttrResourceVersion, e.ResourceVersion)
+	str(AttrResourceDigest, e.ResourceDigest)
 	if e.Plane == usageledger.PlaneA2A {
 		str(AttrAgentID, e.ResourceID)
 	}
@@ -198,12 +215,14 @@ func (in *Instruments) RecordExchange(ctx context.Context, e Exchange) {
 		in.mcpDuration.Record(ctx, seconds, e.metricAttributes(errorType...))
 	case usageledger.PlaneA2A:
 		in.invokeAgentDuration.Record(ctx, seconds, e.metricAttributes(errorType...))
+	case usageledger.PlaneSkills:
+		in.skillsDuration.Record(ctx, seconds, e.metricAttributes(errorType...))
 	}
 	attrs := e.metricAttributes()
 	finalUsage := e.Usage != nil && (e.UsageBound == "" || e.UsageBound == usageledger.UsagePartial)
 	// The conventions' token counters apply to any GenAI operation, told apart
 	// by gen_ai.operation.name (chat, invoke_agent, ...); MCP has no tokens.
-	if (e.Plane == usageledger.PlaneLLM || e.Plane == usageledger.PlaneA2A) && finalUsage {
+	if (e.Plane == usageledger.PlaneLLM || e.Plane == usageledger.PlaneA2A || e.Plane == usageledger.PlaneSkills) && finalUsage {
 		for _, c := range []struct {
 			counter metric.Int64Counter
 			value   *int64

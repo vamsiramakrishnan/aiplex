@@ -23,9 +23,10 @@ import (
 )
 
 const (
-	PlaneLLM = "llmplex"
-	PlaneMCP = "mcplex"
-	PlaneA2A = "a2aplex"
+	PlaneLLM    = "llmplex"
+	PlaneMCP    = "mcplex"
+	PlaneA2A    = "a2aplex"
+	PlaneSkills = "skillsplex"
 
 	StatusOK      = "ok"
 	StatusError   = "error"
@@ -51,12 +52,19 @@ const (
 
 	// MaxTextLength bounds every identifier stored on a record.
 	MaxTextLength = 512
+	// MaxCallerGroups bounds caller_groups on one record, matching WIF claim bounds.
+	MaxCallerGroups = 1024
+	// MaxCallerGroupLength bounds a single caller_groups entry (72-byte source prefix + 1024-byte WIF claim).
+	MaxCallerGroupLength = 1100
 	// MaxScale bounds fixed-point money precision, matching QuotaPlex meters.
 	MaxScale = 18
 	// MaxRecordTokens bounds any single-record token counter so malformed or
 	// hostile reported telemetry cannot overflow 64-bit group sums in Summarize.
 	MaxRecordTokens int64 = 1_000_000_000
 )
+
+// ValidPlanes lists the supported AIPlex planes in wire order.
+var ValidPlanes = []string{PlaneLLM, PlaneMCP, PlaneA2A, PlaneSkills}
 
 var (
 	ErrNotFound = errors.New("usage record not found")
@@ -263,14 +271,21 @@ type Record struct {
 	StartedAt    time.Time `json:"started_at"`
 	FinishedAt   time.Time `json:"finished_at"`
 	LatencyMS    int64     `json:"latency_ms"`
-	Plane        string    `json:"plane"`
-	Provider     string    `json:"provider,omitempty"`
-	ResourceID   string    `json:"resource_id,omitempty"`
-	Operation    string    `json:"operation,omitempty"`
-	ModelID      string    `json:"model_id,omitempty"`
-	ModelVersion string    `json:"model_version,omitempty"`
-	ToolName     string    `json:"tool_name,omitempty"`
-	PrincipalID  string    `json:"principal_id,omitempty"`
+	// LatencyKnown distinguishes a measured 0ms sub-millisecond exchange from
+	// a record whose latency was not observed (such as an OTLP log without a
+	// duration attribute).
+	LatencyKnown    bool   `json:"latency_known,omitempty"`
+	Plane           string `json:"plane"`
+	Provider        string `json:"provider,omitempty"`
+	ResourceID      string `json:"resource_id,omitempty"`
+	ResourceVersion string `json:"resource_version,omitempty"`
+	ResourceDigest  string `json:"resource_digest,omitempty"`
+	Operation       string `json:"operation,omitempty"`
+	ModelID         string `json:"model_id,omitempty"`
+	ModelVersion    string `json:"model_version,omitempty"`
+	ToolName        string `json:"tool_name,omitempty"`
+	SkillName       string `json:"skill_name,omitempty"`
+	PrincipalID     string `json:"principal_id,omitempty"`
 	// PrincipalDisplay is a human label for the principal (verified email,
 	// display name or subject) recorded by the server when the identity was
 	// verified. It is for display only; PrincipalID stays the key.
@@ -281,14 +296,19 @@ type Record struct {
 	// ClientID is the verified token's authorized party. A public OAuth client
 	// id is attribution, not a security boundary.
 	ClientID string `json:"client_id,omitempty"`
+	// CallerGroups holds verified group identifiers for the caller when group
+	// membership is known. Nil means group membership is unknown (serialized as
+	// null); []string{} means verified membership in zero groups (serialized as []).
+	CallerGroups []string `json:"caller_groups"`
 	// AccessPointID and CallerKind are set only for exchanges that entered
 	// through an access point; CallerKind is agent, user or client.
 	AccessPointID string `json:"access_point_id,omitempty"`
 	CallerKind    string `json:"caller_kind,omitempty"`
 	// BudgetIDs are the tenant budgets the exchange drew from (its own and
 	// every ancestor), recorded only for an attempt that was dispatched.
-	BudgetIDs []string `json:"budget_ids,omitempty"`
-	RequestID string   `json:"request_id,omitempty"`
+	BudgetIDs       []string `json:"budget_ids,omitempty"`
+	RequestID       string   `json:"request_id,omitempty"`
+	ParentRequestID string   `json:"parent_request_id,omitempty"`
 	// TraceID and SpanID are the W3C identifiers of the exchange's span (the
 	// CLIENT span of a managed exchange; for a record reported through the
 	// legacy usage report, the SERVER span of the request that reported it;
@@ -425,7 +445,17 @@ func (r Record) ValidateWith(opts ValidationOptions) error {
 			return invalid("%s required", name)
 		}
 	}
-	for name, value := range map[string]string{"provider": r.Provider, "resource_id": r.ResourceID, "operation": r.Operation, "model_id": r.ModelID, "model_version": r.ModelVersion, "tool_name": r.ToolName, "principal_id": r.PrincipalID, "principal_display": r.PrincipalDisplay, "actor_id": r.ActorID, "actor_display": r.ActorDisplay, "client_id": r.ClientID, "access_point_id": r.AccessPointID, "request_id": r.RequestID, "trace_id": r.TraceID, "span_id": r.SpanID, "quota_attempt_id": r.QuotaAttemptID, "error_class": r.ErrorClass, "tool_policy_rule": r.ToolPolicyRule, "image_size": r.ImageSize, "image_quality": r.ImageQuality, "service_tier": r.ServiceTier} {
+	for name, value := range map[string]string{
+		"provider": r.Provider, "resource_id": r.ResourceID, "resource_version": r.ResourceVersion,
+		"resource_digest": r.ResourceDigest, "operation": r.Operation, "model_id": r.ModelID,
+		"model_version": r.ModelVersion, "tool_name": r.ToolName, "skill_name": r.SkillName,
+		"principal_id": r.PrincipalID, "principal_display": r.PrincipalDisplay,
+		"actor_id": r.ActorID, "actor_display": r.ActorDisplay, "client_id": r.ClientID,
+		"access_point_id": r.AccessPointID, "request_id": r.RequestID, "parent_request_id": r.ParentRequestID,
+		"trace_id": r.TraceID, "span_id": r.SpanID, "quota_attempt_id": r.QuotaAttemptID,
+		"error_class": r.ErrorClass, "tool_policy_rule": r.ToolPolicyRule,
+		"image_size": r.ImageSize, "image_quality": r.ImageQuality, "service_tier": r.ServiceTier,
+	} {
 		if !validText(value, false) {
 			return invalid("%s is not bounded printable text", name)
 		}
@@ -434,6 +464,14 @@ func (r Record) ValidateWith(opts ValidationOptions) error {
 	case "", "agent", "user", "client":
 	default:
 		return invalid("caller_kind must be agent, user or client")
+	}
+	if len(r.CallerGroups) > MaxCallerGroups {
+		return invalid("caller_groups is bounded to %d entries", MaxCallerGroups)
+	}
+	for _, grp := range r.CallerGroups {
+		if !ValidCallerGroup(grp) {
+			return invalid("caller_groups entries are bounded printable text")
+		}
 	}
 	if len(r.BudgetIDs) > 64 {
 		return invalid("budget_ids is bounded to 64 entries")
@@ -449,9 +487,9 @@ func (r Record) ValidateWith(opts ValidationOptions) error {
 		return invalid("usage_bound must be lower_bound, ambiguous or partial")
 	}
 	switch r.Plane {
-	case PlaneLLM, PlaneMCP, PlaneA2A:
+	case PlaneLLM, PlaneMCP, PlaneA2A, PlaneSkills:
 	default:
-		return invalid("plane must be llmplex, mcplex or a2aplex")
+		return invalid("plane must be llmplex, mcplex, a2aplex or skillsplex")
 	}
 	switch r.Status {
 	case StatusOK, StatusError, StatusDenied, StatusUnknown:
@@ -485,6 +523,54 @@ func (r Record) ValidateWith(opts ValidationOptions) error {
 		return err
 	}
 	return r.Cost.Validate()
+}
+
+// DeduplicateCallerGroups returns nil when groups is nil (unknown membership),
+// or a newly allocated deduplicated slice (preserving known-empty []string{}).
+func DeduplicateCallerGroups(groups []string) []string {
+	if groups == nil {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(groups))
+	out := make([]string, 0, len(groups))
+	for _, g := range groups {
+		if _, dup := seen[g]; !dup {
+			seen[g] = struct{}{}
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
+// ValidCallerGroup checks that a single group identifier is non-empty, bounded
+// to MaxCallerGroupLength, trimmed, valid UTF-8, and free of control characters.
+func ValidCallerGroup(value string) bool {
+	if value == "" || len(value) > MaxCallerGroupLength || strings.TrimSpace(value) != value || !utf8.ValidString(value) {
+		return false
+	}
+	for _, r := range value {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+// SanitizeCallerGroups deduplicates groups and verifies every entry and total
+// count fit ledger bounds. If groups is nil or exceeds ledger bounds, it
+// returns nil (explicitly unknown, never truncated, so group-owner peer
+// exclusion fails closed without discarding the exchange record).
+func SanitizeCallerGroups(groups []string) []string {
+	deduped := DeduplicateCallerGroups(groups)
+	if deduped == nil || len(deduped) > MaxCallerGroups {
+		return nil
+	}
+	for _, g := range deduped {
+		if !ValidCallerGroup(g) {
+			return nil
+		}
+	}
+	return deduped
 }
 
 // Validate checks the cost basis and fixed-point amount.
@@ -553,6 +639,7 @@ func (r Record) Clone() Record {
 		r.Cost.BackfilledAt = &at
 	}
 	cloneRouting(&r)
+	r.CallerGroups = DeduplicateCallerGroups(r.CallerGroups)
 	r.BudgetIDs = append([]string(nil), r.BudgetIDs...)
 	if len(r.BudgetIDs) == 0 {
 		r.BudgetIDs = nil

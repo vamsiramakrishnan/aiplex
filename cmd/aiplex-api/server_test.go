@@ -16,7 +16,7 @@ func TestServerCloseNil(t *testing.T) {
 }
 
 func TestNewServerErrorClosesEarlierResourcesWithoutPanic(t *testing.T) {
-	t.Setenv("AIPLEX_TAG_KEYS_ALLOWED", "k1,k2,k3,k4,k5,k6,k7,k8,k9")
+	t.Setenv("AIPLEX_TAG_KEYS_ALLOWED", "k1,k2,k3,k4,k5,k6,k7,k8,k9,k10,k11,k12,k13,k14,k15,k16,k17")
 
 	var closed []string
 	cfg, err := config.Load(context.Background())
@@ -33,12 +33,12 @@ func TestNewServerErrorClosesEarlierResourcesWithoutPanic(t *testing.T) {
 	})
 	if err == nil {
 		srv.close()
-		t.Fatal("expected newServer to fail with 9 tag keys")
+		t.Fatal("expected newServer to fail with 17 tag keys")
 	}
 	if srv != nil {
 		t.Fatalf("expected nil server on error, got %+v", srv)
 	}
-	if !strings.Contains(err.Error(), "at most 8 keys") {
+	if !strings.Contains(err.Error(), "at most 16 keys") {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	wantClosed := []string{"second", "first"}
