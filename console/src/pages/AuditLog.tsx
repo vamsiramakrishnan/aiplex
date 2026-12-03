@@ -3,6 +3,10 @@ import { useQuery } from '@tanstack/react-query'
 import { exportAuditNDJSON, listAuditEvents, type AuditEvent, type AuditFilter } from '../api/audit'
 import { ErrorNotice } from '../components/Forbidden'
 import { useToast } from '../components/Toast'
+import {
+  Button, Code, DescriptionList, EmptyState, Field, Loading, Page, PageHeader, Panel, Section,
+  StatusBadge, Table, Td, Th, inputClass, selectClass, type Tone,
+} from '../components/ui'
 import { useAccess } from '../hooks/useAccess'
 
 const RESOURCE_KINDS = [
@@ -22,10 +26,10 @@ const RESOURCE_KINDS = [
   'quota-policy',
 ]
 
-function statusTone(code: number): string {
-  if (code >= 500) return 'bg-status-denied-bg text-status-denied-fg'
-  if (code >= 400) return 'bg-status-warning-bg text-status-warning-fg'
-  return 'bg-status-ok-bg text-status-ok-fg'
+function codeTone(code: number): Tone {
+  if (code >= 500) return 'denied'
+  if (code >= 400) return 'warning'
+  return 'ok'
 }
 
 export default function AuditLog() {
@@ -78,155 +82,122 @@ export default function AuditLog() {
   const events: AuditEvent[] = query.data?.events ?? []
 
   return (
-    <div className="space-y-6">
-      <header className="flex flex-wrap items-start justify-between gap-4">
-        <div className="space-y-1">
-          <h1 className="text-2xl font-bold tracking-tight">Audit log</h1>
-          <p className="text-sm text-muted">
-            Persistent, content-free record of control-plane mutations bound to verified principal, tenant, request ID, and W3C trace ID. Secrets and prompt payloads are never logged.
-          </p>
-        </div>
-        {access.isAdmin && (
-          <button
-            type="button"
-            disabled={exporting}
-            onClick={handleExport}
-            className="rounded-md border border-line bg-canvas px-3.5 py-2 text-sm font-medium hover:bg-surface disabled:opacity-60"
-          >
-            {exporting ? 'Exporting…' : 'Export SIEM NDJSON'}
-          </button>
-        )}
-      </header>
+    <Page>
+      <PageHeader
+        title="Audit log"
+        description="A content-free record of control-plane changes, each tied to its principal, tenant, request ID and trace ID; secrets and prompts are never logged."
+        actions={<>
+          <Button variant="ghost" onClick={() => query.refetch()}>Refresh</Button>
+          {access.isAdmin && (
+            <Button variant="secondary" disabled={exporting} onClick={handleExport}>
+              {exporting ? 'Exporting…' : 'Export SIEM NDJSON'}
+            </Button>
+          )}
+        </>}
+      />
 
-      {/* Filters */}
-      <section aria-label="Audit filters" className="rounded-md border border-line bg-canvas p-4 flex flex-wrap items-end gap-3">
-        <div>
-          <label htmlFor="audit-kind" className="block text-xs font-medium text-muted mb-1">Resource kind</label>
-          <select
-            id="audit-kind"
-            value={filter.resource_kind ?? ''}
-            onChange={(e) => { setCursors([]); setFilter((f) => ({ ...f, resource_kind: e.target.value || undefined, cursor: undefined })) }}
-            className="rounded-md border border-line bg-canvas px-2.5 py-1.5 text-sm"
-          >
-            {RESOURCE_KINDS.map((k) => <option key={k || 'all'} value={k}>{k || 'All resources'}</option>)}
-          </select>
-        </div>
-        <div>
-          <label htmlFor="audit-action" className="block text-xs font-medium text-muted mb-1">Action</label>
-          <select
-            id="audit-action"
-            value={filter.action ?? ''}
-            onChange={(e) => { setCursors([]); setFilter((f) => ({ ...f, action: e.target.value || undefined, cursor: undefined })) }}
-            className="rounded-md border border-line bg-canvas px-2.5 py-1.5 text-sm"
-          >
-            <option value="">All actions</option>
-            <option value="create">create</option>
-            <option value="upsert">upsert</option>
-            <option value="update">update</option>
-            <option value="delete">delete</option>
-          </select>
-        </div>
-        <div className="flex-1 min-w-[200px]">
-          <label htmlFor="audit-q" className="block text-xs font-medium text-muted mb-1">Search path, resource, or principal</label>
-          <input
-            id="audit-q"
-            type="search"
-            value={filter.q ?? ''}
-            onChange={(e) => { setCursors([]); setFilter((f) => ({ ...f, q: e.target.value || undefined, cursor: undefined })) }}
-            placeholder="/api/v1/budgets or principal…"
-            className="w-full rounded-md border border-line bg-transparent px-3 py-1.5 text-sm"
-          />
-        </div>
-        <button
-          type="button"
-          onClick={() => query.refetch()}
-          className="rounded-md border border-line px-3 py-1.5 text-sm hover:bg-surface"
-        >
-          Refresh
-        </button>
-      </section>
+      <Panel className="flex flex-wrap items-end gap-4">
+        <Field label="Resource kind" className="w-44">
+          {(control) => (
+            <select {...control} value={filter.resource_kind ?? ''} className={selectClass}
+              onChange={(e) => { setCursors([]); setFilter((f) => ({ ...f, resource_kind: e.target.value || undefined, cursor: undefined })) }}>
+              {RESOURCE_KINDS.map((k) => <option key={k || 'all'} value={k}>{k || 'All resources'}</option>)}
+            </select>
+          )}
+        </Field>
+        <Field label="Action" className="w-44">
+          {(control) => (
+            <select {...control} value={filter.action ?? ''} className={selectClass}
+              onChange={(e) => { setCursors([]); setFilter((f) => ({ ...f, action: e.target.value || undefined, cursor: undefined })) }}>
+              <option value="">All actions</option>
+              <option value="create">create</option>
+              <option value="upsert">upsert</option>
+              <option value="update">update</option>
+              <option value="delete">delete</option>
+            </select>
+          )}
+        </Field>
+        <Field label="Search path, resource, or principal" className="min-w-64 flex-1">
+          {(control) => (
+            <input {...control} type="search" value={filter.q ?? ''} placeholder="/api/v1/budgets or principal…" className={inputClass}
+              onChange={(e) => { setCursors([]); setFilter((f) => ({ ...f, q: e.target.value || undefined, cursor: undefined })) }} />
+          )}
+        </Field>
+      </Panel>
 
       {query.isError && <ErrorNotice error={query.error} need="operator" what="audit log" onRetry={() => query.refetch()} />}
 
-      <section className="rounded-md border border-line bg-canvas overflow-hidden">
+      <Section title="Events">
         {query.isLoading ? (
-          <p role="status" className="p-6 text-sm text-muted">Loading audit events…</p>
+          <Loading label="Loading audit events" />
         ) : events.length === 0 ? (
-          <p className="p-6 text-sm text-muted">No control-plane mutations recorded yet for this filter.</p>
+          <EmptyState>No control-plane changes are recorded for this filter.</EmptyState>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead className="border-b border-line bg-surface text-xs font-medium text-muted">
-                <tr>
-                  <th className="px-4 py-2.5">Time (UTC)</th>
-                  <th className="px-4 py-2.5">Action</th>
-                  <th className="px-4 py-2.5">Resource</th>
-                  <th className="px-4 py-2.5">Principal</th>
-                  <th className="px-4 py-2.5">Status</th>
-                  <th className="px-4 py-2.5 text-right">Duration</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-line">
-                {events.map((ev) => {
-                  const isOpen = expanded === ev.id
-                  return (
-                    <Fragment key={ev.id}>
-                      <tr
-                        onClick={() => setExpanded(isOpen ? null : ev.id)}
-                        className="cursor-pointer hover:bg-surface"
-                      >
-                        <td className="px-4 py-2.5 font-mono text-xs text-muted whitespace-nowrap tabular-nums">
-                          {ev.timestamp.replace('T', ' ').slice(0, 19)}
-                        </td>
-                        <td className="px-4 py-2.5">
-                          <span className="font-mono text-xs font-medium">{ev.method}</span>
-                          <span className="ml-1.5 text-xs text-muted">{ev.action}</span>
-                        </td>
-                        <td className="px-4 py-2.5">
-                          <span className="text-xs font-medium text-fg">{ev.resource_kind}</span>
-                          {ev.resource_id && <code className="ml-1.5 font-mono text-xs text-muted">{ev.resource_id}</code>}
-                        </td>
-                        <td className="px-4 py-2.5 font-mono text-xs text-fg max-w-[200px] truncate" title={ev.principal_id}>
-                          {ev.principal_id}
-                        </td>
-                        <td className="px-4 py-2.5">
-                          <span className={`inline-flex rounded-full px-2 py-0.5 text-xs font-medium tabular-nums ${statusTone(ev.status_code)}`}>
-                            {ev.status_code}
-                          </span>
-                        </td>
-                        <td className="px-4 py-2.5 text-right font-mono text-xs tabular-nums text-muted">
-                          {ev.duration_ms} ms
-                        </td>
+          <Table caption="Audit events">
+            <thead>
+              <tr>
+                <Th>Time (UTC)</Th>
+                <Th>Action</Th>
+                <Th>Resource</Th>
+                <Th>Principal</Th>
+                <Th>Status</Th>
+                <Th align="right">Duration</Th>
+              </tr>
+            </thead>
+            <tbody>
+              {events.map((ev) => {
+                const isOpen = expanded === ev.id
+                const detailId = `audit-detail-${ev.id}`
+                const time = ev.timestamp.replace('T', ' ').slice(0, 19)
+                const details = [
+                  { term: 'Path', detail: <Code>{ev.path}</Code> },
+                  { term: 'Tenant ID', detail: <Code>{ev.tenant_id}</Code> },
+                  { term: 'Audit ID', detail: <Code>{ev.id}</Code> },
+                  { term: 'Request ID', detail: ev.request_id ? <Code>{ev.request_id}</Code> : 'unknown' },
+                  { term: 'Trace ID', detail: ev.trace_id ? <Code>{ev.trace_id}</Code> : 'unknown' },
+                  ...(ev.actor_id ? [{ term: 'Actor ID', detail: <Code>{ev.actor_id}</Code> }] : []),
+                ]
+                return (
+                  <Fragment key={ev.id}>
+                    <tr onClick={() => setExpanded(isOpen ? null : ev.id)} className="cursor-pointer hover:bg-surface">
+                      <Td className="whitespace-nowrap">
+                        <Button variant="ghost" size="sm" aria-expanded={isOpen} aria-controls={detailId} className="font-mono tabular-nums">{time}</Button>
+                      </Td>
+                      <Td>
+                        <span className="font-mono text-xs font-medium">{ev.method}</span>
+                        <span className="ml-1.5 text-muted">{ev.action}</span>
+                      </Td>
+                      <Td>
+                        <span className="font-medium">{ev.resource_kind}</span>
+                        {ev.resource_id && <span className="ml-1.5"><Code>{ev.resource_id}</Code></span>}
+                      </Td>
+                      <Td mono className="max-w-48 truncate" title={ev.principal_id}>{ev.principal_id}</Td>
+                      <Td><StatusBadge status={String(ev.status_code)} tone={codeTone(ev.status_code)} /></Td>
+                      <Td numeric mono muted>{ev.duration_ms} ms</Td>
+                    </tr>
+                    {isOpen && (
+                      <tr id={detailId}>
+                        <Td colSpan={6} className="bg-surface">
+                          <DescriptionList items={details} />
+                        </Td>
                       </tr>
-                      {isOpen && (
-                        <tr className="bg-gray-50/70">
-                          <td colSpan={6} className="px-4 py-3 text-xs font-mono space-y-1 text-muted">
-                            <div><span className="text-muted">path:</span> {ev.path}</div>
-                            <div><span className="text-muted">tenant_id:</span> {ev.tenant_id} · <span className="text-muted">audit_id:</span> {ev.id}</div>
-                            <div><span className="text-muted">request_id:</span> {ev.request_id || '—'} · <span className="text-muted">trace_id:</span> {ev.trace_id || '—'}</div>
-                            {ev.actor_id && <div><span className="text-muted">actor_id:</span> {ev.actor_id}</div>}
-                          </td>
-                        </tr>
-                      )}
-                    </Fragment>
-                  )
-                })}
-              </tbody>
-            </table>
+                    )}
+                  </Fragment>
+                )
+              })}
+            </tbody>
+          </Table>
+        )}
+        {query.data && (
+          <div className="flex items-center justify-between gap-4 text-sm text-muted">
+            <span>{events.length} {events.length === 1 ? 'event' : 'events'} on this page</span>
+            <div className="flex gap-2">
+              {cursors.length > 0 && <Button size="sm" variant="secondary" onClick={prevPage}>Newer</Button>}
+              {query.data.next_cursor && <Button size="sm" variant="secondary" onClick={() => nextPage(query.data!.next_cursor!)}>Older</Button>}
+            </div>
           </div>
         )}
-        <div className="flex items-center justify-between border-t border-line px-4 py-2.5 text-xs text-muted">
-          <span>Showing {events.length} event(s)</span>
-          <div className="flex gap-2">
-            {cursors.length > 0 && (
-              <button type="button" onClick={prevPage} className="rounded-md border border-line px-2.5 py-1 hover:bg-surface">Newer</button>
-            )}
-            {query.data?.next_cursor && (
-              <button type="button" onClick={() => nextPage(query.data!.next_cursor!)} className="rounded-md border border-line px-2.5 py-1 hover:bg-surface">Older</button>
-            )}
-          </div>
-        </div>
-      </section>
-    </div>
+      </Section>
+    </Page>
   )
 }

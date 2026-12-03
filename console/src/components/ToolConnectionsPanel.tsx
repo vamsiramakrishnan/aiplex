@@ -7,10 +7,9 @@ import ToolConnectionCreate from './ToolConnectionCreate'
 import ToolConnectionDelete from './ToolConnectionDelete'
 import ToolConnectionTools from './ToolConnectionTools'
 import ToolRulesPanel from './ToolRulesPanel'
+import { Button, EmptyState, LoadError, Loading, Notice, Table, Td, Th } from './ui'
 
 type View = { kind: 'create' } | { kind: 'auth' | 'tools' | 'rules' | 'delete'; id: string }
-
-const btn = 'px-3 py-1.5 bg-surface text-sm rounded-md hover:bg-line disabled:opacity-50'
 
 export default function ToolConnectionsPanel() {
   const queryClient = useQueryClient()
@@ -31,36 +30,30 @@ export default function ToolConnectionsPanel() {
   }
   const refreshList = () => queryClient.invalidateQueries({ queryKey: ['tool-connections'] })
 
-  if (connections.isLoading || catalog.isLoading) return <p role="status">Loading tool connections…</p>
-  if (connections.isError && !rows) {
-    return (
-      <div role="alert" className="text-status-denied-fg mb-4">
-        <p>Could not load tool connections: {connections.error.message}. This is an error, not an empty list.</p>
-        <button type="button" className="underline" onClick={() => void connections.refetch()}>Retry</button>
-      </div>
-    )
-  }
+  if (connections.isLoading || catalog.isLoading) return <Loading label="Loading tool connections" />
+  if (connections.isError && !rows) return <LoadError what="tool connections" error={connections.error} onRetry={() => void connections.refetch()} />
 
-  const rowWhy = (r: ToolConnectionRecord) => (stale ? 'Reload first: the list may be out of date.' : !knownRevision(r.revision) ? 'The revision is unknown. Reload first.' : undefined)
+  const staleWhy = 'Reload first: the list may be out of date.'
+  const rowWhy = (r: ToolConnectionRecord) => (stale ? staleWhy : !knownRevision(r.revision) ? 'The revision is unknown. Reload first.' : undefined)
+  const addWhy = stale ? staleWhy : !catalog.data ? 'The auth types did not load.' : view?.kind === 'create' ? 'The form is already open.' : undefined
 
   return (
-    <div>
+    <div className="space-y-6">
       {catalog.error && (
-        <p role="alert" className="text-status-denied-fg mb-4">
+        <Notice tone="denied" role="alert">
           Could not load auth types, so connections cannot be created or their auth edited: {catalog.error.message}{' '}
-          <button type="button" className="underline" onClick={() => catalog.refetch()}>Retry</button>
-        </p>
+          <Button variant="link" onClick={() => void catalog.refetch()}>Retry</Button>
+        </Notice>
       )}
       {stale && (
-        <div role="alert" className="text-status-denied-fg mb-4">
-          <p>Could not refresh tool connections: {connections.error?.message}. The rows below were read earlier and may be out of date.</p>
-          <button type="button" className="underline" onClick={() => void connections.refetch()}>Retry</button>
-        </div>
+        <Notice tone="denied" role="alert">
+          Could not refresh tool connections: {connections.error?.message}. The rows below were read earlier and may be out of date.{' '}
+          <Button variant="link" onClick={() => void connections.refetch()}>Retry</Button>
+        </Notice>
       )}
-      <div className="flex gap-2 mb-4">
-        <button type="button" className="px-3 py-1.5 bg-brand-600 text-brand-contrast text-sm rounded-md disabled:opacity-50" disabled={!catalog.data || stale || view?.kind === 'create'}
-          title={stale ? 'Reload first: the list may be out of date.' : catalog.data ? undefined : 'The auth types did not load'} onClick={() => setView({ kind: 'create' })}>Add connection</button>
-        <button type="button" className={btn} disabled={connections.isFetching} onClick={() => void connections.refetch()}>{connections.isFetching ? 'Loading…' : 'Reload'}</button>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button variant="primary" disabledReason={addWhy} onClick={() => setView({ kind: 'create' })}>Add connection</Button>
+        <Button disabled={connections.isFetching} onClick={() => void connections.refetch()}>{connections.isFetching ? 'Loading…' : 'Reload'}</Button>
       </div>
 
       {view?.kind === 'create' && catalog.data && (
@@ -73,38 +66,37 @@ export default function ToolConnectionsPanel() {
       )}
 
       {rows?.length === 0 ? (
-        <p className="text-muted">No tool connections yet.</p>
+        <EmptyState>No tool connections yet. Add one to let access points offer the tools of an MCP server.</EmptyState>
       ) : (
-        <div className="bg-canvas rounded-md overflow-x-auto border">
-          <table className="w-full text-sm">
-            <caption className="sr-only">{stale ? 'Tool connections (possibly out of date)' : 'Tool connections with their auth type and tool policy'}</caption>
-            <thead className="bg-surface">
-              <tr>
-                <th scope="col" className="text-left px-4 py-3">Connection</th>
-                <th scope="col" className="text-left px-4 py-3">Auth</th>
-                <th scope="col" className="text-left px-4 py-3">Tool policy</th>
-                <th scope="col" className="text-left px-4 py-3">Rules</th>
-                <th scope="col" className="text-left px-4 py-3"><span className="sr-only">Actions</span></th>
+        <Table caption={stale ? 'Tool connections (possibly out of date)' : 'Tool connections with their auth type and tool policy'}>
+          <thead>
+            <tr>
+              <Th>Connection</Th>
+              <Th>Auth</Th>
+              <Th>Tool policy</Th>
+              <Th align="right">Rules</Th>
+              <Th><span className="sr-only">Actions</span></Th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows?.map((r) => (
+              <tr key={r.id}>
+                <Td className="font-medium">{r.id}</Td>
+                <Td>{describeAuth(r.spec, catalog.data)}</Td>
+                <Td muted>{describePolicy(r.spec.tools)}</Td>
+                <Td numeric muted>{rulesOf(r.spec).length}</Td>
+                <Td className="whitespace-nowrap text-right">
+                  <div className="flex justify-end gap-2">
+                    <Button size="sm" disabledReason={!catalog.data ? 'The auth types did not load.' : rowWhy(r)} onClick={() => setView({ kind: 'auth', id: r.id })} aria-label={`Edit auth for ${r.id}`}>Edit auth</Button>
+                    <Button size="sm" onClick={() => setView({ kind: 'tools', id: r.id })} aria-label={`List tools of ${r.id}`}>List tools</Button>
+                    <Button size="sm" onClick={() => setView({ kind: 'rules', id: r.id })} aria-label={`Rules of ${r.id}`}>Rules</Button>
+                    <Button size="sm" variant="danger" disabledReason={rowWhy(r)} onClick={() => setView({ kind: 'delete', id: r.id })} aria-label={`Delete ${r.id}`}>Delete</Button>
+                  </div>
+                </Td>
               </tr>
-            </thead>
-            <tbody>
-              {rows?.map((r) => (
-                <tr key={r.id} className="border-t">
-                  <td className="px-4 py-3 font-medium">{r.id}</td>
-                  <td className="px-4 py-3 text-fg">{describeAuth(r.spec, catalog.data)}</td>
-                  <td className="px-4 py-3 text-muted">{describePolicy(r.spec.tools)}</td>
-                  <td className="px-4 py-3 text-muted">{rulesOf(r.spec).length}</td>
-                  <td className="px-4 py-3 text-right whitespace-nowrap space-x-2">
-                    <button type="button" disabled={!catalog.data || stale || !knownRevision(r.revision)} title={rowWhy(r)} onClick={() => setView({ kind: 'auth', id: r.id })} aria-label={`Edit auth for ${r.id}`} className={btn}>Edit auth</button>
-                    <button type="button" onClick={() => setView({ kind: 'tools', id: r.id })} aria-label={`List tools of ${r.id}`} className={btn}>List tools</button>
-                    <button type="button" onClick={() => setView({ kind: 'rules', id: r.id })} aria-label={`Rules of ${r.id}`} className={btn}>Rules</button>
-                    <button type="button" disabled={stale || !knownRevision(r.revision)} title={rowWhy(r)} onClick={() => setView({ kind: 'delete', id: r.id })} aria-label={`Delete ${r.id}`} className={btn}>Delete</button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+            ))}
+          </tbody>
+        </Table>
       )}
 
       {record && view?.kind === 'auth' && catalog.data && (
@@ -135,7 +127,7 @@ export default function ToolConnectionsPanel() {
           }}
           onCancel={() => setView(null)} />
       )}
-      {view && view.kind !== 'create' && !record && <p role="alert" className="text-status-denied-fg mt-4">{view.id} is no longer in the list. Reload the list.</p>}
+      {view && view.kind !== 'create' && !record && <Notice tone="denied" role="alert">{view.id} is no longer in the list. Reload the list.</Notice>}
     </div>
   )
 }

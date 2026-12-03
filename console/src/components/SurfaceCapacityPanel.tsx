@@ -1,7 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import * as api from '../api/modelSurfaces'
-
-const muted = 'text-xs text-muted'
+import { Button, DescriptionList, Loading, Notice, Panel, Section } from './ui'
 
 /**
  * Last provider limits a server replica observed for a surface, and the
@@ -10,39 +9,43 @@ const muted = 'text-xs text-muted'
  */
 export default function SurfaceCapacityPanel({ surfaceId }: { surfaceId: string }) {
   const q = useQuery({ queryKey: ['surface-capacity', surfaceId], queryFn: () => api.getSurfaceCapacity(surfaceId), retry: false })
-  if (q.isPending) return <p role="status" className="text-sm text-muted">Loading capacity…</p>
+  if (q.isPending) return <Loading label="Loading capacity" />
   if (q.isError) {
     const status = (q.error as { status?: number }).status
-    return <p role="alert" className="text-sm text-status-denied-fg">{status === 403 ? 'Capacity details need an administrator.' : `Could not load capacity: ${(q.error as Error).message}`}</p>
+    return <Notice tone={status === 403 ? 'unknown' : 'denied'} role="alert">{status === 403 ? 'Capacity details need an administrator.' : `Could not load capacity: ${(q.error as Error).message}`}</Notice>
   }
   const c = q.data
   const l = c.limits
   const policy = c.capacity_policy
-  return <section aria-label={`Capacity of ${surfaceId}`} className="space-y-3 rounded-md border border-line p-4">
-    <div className="flex items-center justify-between gap-3"><h4 className="font-medium">Capacity of {surfaceId}</h4><button type="button" className="text-sm underline" onClick={() => void q.refetch()}>Refresh</button></div>
-    <p className={muted}>{c.scope}. Each server replica keeps its own last observation, so another replica may show a different one.</p>
+  return <Panel className="space-y-4">
+    <Section
+      level={3}
+      title={`Capacity of ${surfaceId}`}
+      description={`${c.scope}. Each server replica keeps its own last observation, so another replica may show a different one.`}
+      actions={<Button size="sm" onClick={() => void q.refetch()}>Refresh</Button>}
+    />
 
-    <div role="group" aria-label="Last observed limits">
-      <h5 className="text-sm font-medium">Last observed provider limits</h5>
-      {!c.observed || !l ? <p className="text-sm">No provider limit has been observed on this replica yet.</p> : <dl className="mt-1 grid grid-cols-[10rem_1fr] gap-x-3 gap-y-1 text-sm">
-        <dt className="text-muted">Observed</dt><dd>{l.observed_at} ({l.provider})</dd>
-        <dt className="text-muted">Classification</dt><dd>{l.classification || 'none'}</dd>
-        {l.http_status !== undefined && <><dt className="text-muted">HTTP status</dt><dd>{l.http_status}</dd></>}
-        <dt className="text-muted">Retry after</dt><dd>{l.retry_after_ms === undefined ? api.UNKNOWN : `${l.retry_after_ms.toLocaleString('en-US')} ms`}</dd>
-        <dt className="text-muted">Requests</dt><dd>{api.describeWindow(l.requests)}</dd>
-        <dt className="text-muted">Tokens</dt><dd>{api.describeWindow(l.tokens)}</dd>
-        <dt className="text-muted">Input tokens</dt><dd>{api.describeWindow(l.input_tokens)}</dd>
-        <dt className="text-muted">Output tokens</dt><dd>{api.describeWindow(l.output_tokens)}</dd>
-      </dl>}
+    <div role="group" aria-label="Last observed limits" className="space-y-2">
+      <p className="text-sm font-medium text-fg">Last observed provider limits</p>
+      {!c.observed || !l ? <p className="text-sm text-muted">No provider limit has been observed on this replica yet.</p> : <DescriptionList items={[
+        { term: 'Observed', detail: `${l.observed_at} (${l.provider})` },
+        { term: 'Classification', detail: l.classification || 'none' },
+        ...(l.http_status !== undefined ? [{ term: 'HTTP status', detail: l.http_status }] : []),
+        { term: 'Retry after', detail: l.retry_after_ms === undefined ? api.UNKNOWN : `${l.retry_after_ms.toLocaleString('en-US')} ms` },
+        { term: 'Requests', detail: api.describeWindow(l.requests) },
+        { term: 'Tokens', detail: api.describeWindow(l.tokens) },
+        { term: 'Input tokens', detail: api.describeWindow(l.input_tokens) },
+        { term: 'Output tokens', detail: api.describeWindow(l.output_tokens) },
+      ]} />}
     </div>
 
-    <div role="group" aria-label="Capacity policy state">
-      <h5 className="text-sm font-medium">Capacity policy</h5>
-      {!policy.enabled || !policy.policy ? <p className="text-sm">Off. Limits are observed but nothing is enforced.</p> : <>
-        <p className="text-sm">Cooldown phase: <strong>{policy.cooldown?.phase ?? 'none'}</strong>{policy.cooldown?.until ? ` until ${policy.cooldown.until}` : ''}{policy.cooldown?.retry_after_ms ? ` (retry after ${policy.cooldown.retry_after_ms.toLocaleString('en-US')} ms)` : ''}</p>
-        <p className={muted}>{api.PHASE_TEXT[policy.cooldown?.phase ?? 'none'] ?? ''}</p>
-        <p className={`${muted} mt-1`}>Cooldown {policy.policy.cooldown_enabled ? `on (up to ${policy.policy.max_cooldown_seconds}s)` : 'off'} · headroom {policy.policy.headroom_fraction ? `${policy.policy.headroom_fraction} (minimum weight ${policy.policy.min_weight}, default weight ${policy.policy.default_weight})` : 'off'} · signals used for up to {policy.policy.signal_max_age_seconds}s</p>
+    <div role="group" aria-label="Capacity policy state" className="space-y-1">
+      <p className="text-sm font-medium text-fg">Capacity policy</p>
+      {!policy.enabled || !policy.policy ? <p className="text-sm text-muted">Off. Limits are observed but nothing is enforced.</p> : <>
+        <p className="text-sm text-fg">Cooldown phase: <strong className="font-medium">{policy.cooldown?.phase ?? 'none'}</strong>{policy.cooldown?.until ? ` until ${policy.cooldown.until}` : ''}{policy.cooldown?.retry_after_ms ? ` (retry after ${policy.cooldown.retry_after_ms.toLocaleString('en-US')} ms)` : ''}</p>
+        <p className="text-xs text-muted">{api.PHASE_TEXT[policy.cooldown?.phase ?? 'none'] ?? ''}</p>
+        <p className="text-xs text-muted">Cooldown {policy.policy.cooldown_enabled ? `on (up to ${policy.policy.max_cooldown_seconds}s)` : 'off'} · headroom {policy.policy.headroom_fraction ? `${policy.policy.headroom_fraction} (minimum weight ${policy.policy.min_weight}, default weight ${policy.policy.default_weight})` : 'off'} · signals used for up to {policy.policy.signal_max_age_seconds}s</p>
       </>}
     </div>
-  </section>
+  </Panel>
 }

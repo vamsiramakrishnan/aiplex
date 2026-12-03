@@ -3,10 +3,9 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import * as api from '../api/modelSurfaces'
 import ModelSurfaceEditor from './ModelSurfaceEditor'
 import SurfaceCapacityPanel from './SurfaceCapacityPanel'
+import { Button, EmptyState, Loading, LoadError, Notice, Section, Table, Td, Th } from './ui'
 
-const button = 'rounded-md bg-brand-600 px-4 py-2 text-sm text-brand-contrast disabled:opacity-40'
-
-const authCell = (s: api.SurfaceSpec) => s.identity_ref ? `identity reference: ${s.identity_ref}` : s.auth?.secret_ref ? `secret reference: ${s.auth.secret_ref}` : s.auth ? `credential: ${s.auth.type}` : '—'
+const authCell = (s: api.SurfaceSpec) => s.identity_ref ? `identity reference: ${s.identity_ref}` : s.auth?.secret_ref ? `secret reference: ${s.auth.secret_ref}` : s.auth ? `credential: ${s.auth.type}` : api.UNKNOWN
 
 /** Model surfaces: list, add/edit with the provider-driven editor, capacity, delete. */
 export default function ModelSurfacesPanel() {
@@ -31,36 +30,37 @@ export default function ModelSurfacesPanel() {
     } finally { setBusy(false) }
   }
 
-  return <section aria-label="Model surfaces" className="space-y-4">
-    <div className="flex items-center justify-between gap-3"><h3 className="text-lg font-semibold">Model surfaces</h3><button type="button" className={button} onClick={() => setEditing({})}>Add surface</button></div>
-    <p className="text-sm text-muted">A surface connects AIPlex to a provider endpoint (OpenAI, Anthropic, Azure OpenAI, Bedrock, an OpenAI-compatible server or the Gemini Developer API) and fixes which operations and models callers may use. Credentials are references; no key is stored or shown here.</p>
-    {message && <p role="alert" className="rounded-md border border-status-denied-fg p-3 text-sm text-status-denied-fg">{message}</p>}
+  return <Section
+    title="Model surfaces"
+    description="A surface connects AIPlex to a provider endpoint and fixes which operations and models callers may use. Credentials are references; no key is stored or shown here."
+    actions={<Button variant="primary" onClick={() => setEditing({})}>Add surface</Button>}
+  >
+    {message && <Notice tone="denied" role="alert">{message}</Notice>}
 
-    {query.isPending ? <p role="status">Loading model surfaces…</p>
-      : query.isError ? <p role="alert" className="text-status-denied-fg">Could not load model surfaces: {(query.error as Error).message}</p>
-      : query.data.length === 0 ? <p className="text-sm text-muted">No model surfaces yet.</p>
-      : <div className="overflow-x-auto"><table className="w-full text-left text-sm">
-        <caption className="sr-only">Model surfaces</caption>
-        <thead><tr className="border-b border-line">{['ID', 'Provider', 'Protocol', 'Operations', 'Models', 'Credential (reference)', 'Capacity policy', 'Revision', 'Actions'].map(h => <th key={h} scope="col" className="py-2 pr-4">{h}</th>)}</tr></thead>
+    {query.isPending ? <Loading label="Loading model surfaces" />
+      : query.isError ? <LoadError what="model surfaces" error={query.error} onRetry={() => void query.refetch()} />
+      : query.data.length === 0 ? <EmptyState>No model surfaces are configured. Add one to let callers reach a provider.</EmptyState>
+      : <Table caption="Model surfaces">
+        <thead><tr>{['ID', 'Provider', 'Protocol', 'Operations', 'Models', 'Credential (reference)', 'Capacity policy'].map(h => <Th key={h}>{h}</Th>)}<Th align="right">Revision</Th><Th>Actions</Th></tr></thead>
         <tbody>{query.data.map(r => {
           const provider = r.spec.surface.provider?.id
-          return <tr key={r.id} className="border-t border-line align-top">
-            <th scope="row" className="py-2 pr-4 font-normal">{r.id}</th>
-            <td className="pr-4">{provider ?? 'google-cloud'}</td><td className="pr-4">{r.spec.surface.protocol}</td>
-            <td className="pr-4">{r.spec.surface.operations ? r.spec.surface.operations.length : api.UNKNOWN}</td><td className="pr-4">{(r.spec.surface.models ?? []).join(', ') || '—'}</td>
-            <td className="pr-4">{authCell(r.spec)}</td><td className="pr-4">{r.spec.capacity_policy ? 'on' : 'off'}</td><td className="pr-4">{r.revision}</td>
-            <td className="whitespace-nowrap">{confirmDelete?.id === r.id
-              ? <span>Delete {r.id}? <button type="button" className="underline" disabled={busy} onClick={() => void remove(r)}>Confirm delete</button> <button type="button" className="underline" onClick={() => setConfirmDelete(null)}>Cancel</button></span>
-              : <>
-                {provider ? <button type="button" className="mr-3 underline" aria-label={`Edit surface ${r.id}`} onClick={() => { setEditing({ record: r }); setMessage('') }}>Edit</button> : <span className="mr-3 text-xs text-muted" title="Google Cloud surfaces are edited with the CLI or API">Google Cloud</span>}
-                {provider && <button type="button" className="mr-3 underline" aria-label={`Capacity of surface ${r.id}`} onClick={() => setCapacityOf(capacityOf === r.id ? null : r.id)}>Capacity</button>}
-                <button type="button" className="underline" aria-label={`Delete surface ${r.id}`} onClick={() => { setConfirmDelete(r); setMessage('') }}>Delete</button>
-              </>}</td>
+          return <tr key={r.id}>
+            <th scope="row" className="border-b border-line px-3 py-2 text-left align-top font-normal text-fg">{r.id}</th>
+            <Td>{provider ?? 'google-cloud'}</Td><Td>{r.spec.surface.protocol}</Td>
+            <Td numeric>{r.spec.surface.operations ? r.spec.surface.operations.length : api.UNKNOWN}</Td><Td>{(r.spec.surface.models ?? []).join(', ') || '—'}</Td>
+            <Td>{authCell(r.spec)}</Td><Td>{r.spec.capacity_policy ? 'on' : 'off'}</Td><Td numeric>{r.revision}</Td>
+            <Td className="whitespace-nowrap">{confirmDelete?.id === r.id
+              ? <span className="inline-flex flex-wrap items-center gap-2">Delete {r.id}? <Button size="sm" variant="danger" disabled={busy} onClick={() => void remove(r)}>Confirm delete</Button> <Button variant="link" onClick={() => setConfirmDelete(null)}>Cancel</Button></span>
+              : <span className="inline-flex items-center gap-3">
+                {provider ? <Button variant="link" aria-label={`Edit surface ${r.id}`} onClick={() => { setEditing({ record: r }); setMessage('') }}>Edit</Button> : <span className="text-xs text-muted" title="Google Cloud surfaces are edited with the CLI or API">Google Cloud</span>}
+                {provider && <Button variant="link" aria-label={`Capacity of surface ${r.id}`} onClick={() => setCapacityOf(capacityOf === r.id ? null : r.id)}>Capacity</Button>}
+                <Button variant="link" aria-label={`Delete surface ${r.id}`} onClick={() => { setConfirmDelete(r); setMessage('') }}>Delete</Button>
+              </span>}</Td>
           </tr>
         })}</tbody>
-      </table></div>}
+      </Table>}
 
     {capacityOf && <SurfaceCapacityPanel key={capacityOf} surfaceId={capacityOf} />}
     {editing && <ModelSurfaceEditor key={editing.record ? `${editing.record.id}@${editing.record.revision}` : 'new'} record={editing.record} onClose={() => setEditing(null)} />}
-  </section>
+  </Section>
 }

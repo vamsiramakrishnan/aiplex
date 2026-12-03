@@ -107,6 +107,15 @@ const titleCaseWords = (text: string): string[] => text
     })
   })
 
+// The string literals of a file that read as class lists: every word is a lowercase class-like token. The shape
+// rule looks only at these, so copy such as "three uppercase letters" or "rounded to the nearest cent" is not
+// mistaken for a class.
+const CLASS_TOKEN = /^!?-?[a-z0-9][a-z0-9:\-[\]/.%#&_()>~+*=,]*$/
+const classStrings = (text: string): string => [...text.matchAll(/"([^"\n]*)"|'([^'\n]*)'|`([^`]*)`/g)]
+  .map((m) => (m[1] ?? m[2] ?? m[3]).replace(/\$\{[^}]*\}/g, ' ').trim())
+  .filter((s) => s !== '' && s.split(/\s+/).every((t) => CLASS_TOKEN.test(t)))
+  .join('\n')
+
 const OPEN_TAG = String.raw`(?:=>|[^>])*?`
 const labelStrings = (rel: string, text: string): string[] => {
   const out: string[] = []
@@ -127,10 +136,11 @@ const violations: Record<RuleId, (rel: string, text: string) => string[]> = {
   arbitrary: (rel, text) => (inUi(rel) ? [] : ARBITRARY.some((re) => re.test(text)) ? ['arbitrary value'] : []),
   shape: (rel, text) => {
     if (inUi(rel)) return []
+    const classes = classStrings(text)
     const out: string[] = []
-    if (BAD_RADIUS.test(text)) out.push('radius')
-    if (!/^components\/(CommandPalette|Toast)\.tsx$/.test(rel) && SHADOW.test(text)) out.push('shadow')
-    if (UPPERCASE.test(text)) out.push('uppercase')
+    if (BAD_RADIUS.test(classes)) out.push('radius')
+    if (!/^components\/(CommandPalette|Toast)\.tsx$/.test(rel) && SHADOW.test(classes)) out.push('shadow')
+    if (UPPERCASE.test(classes)) out.push('uppercase')
     return out
   },
   'sentence-case': (rel, text) => labelStrings(rel, text).map((s) => `"${s}"`),
@@ -169,6 +179,17 @@ describe('Console follows console/DESIGN.md', () => {
 
   it('keeps the PENDING lists sorted and free of duplicates', () => {
     for (const list of Object.values(PENDING)) expect(list).toEqual([...new Set(list)].sort())
+  })
+
+  it('looks for shape classes only in class lists, not in copy or regular expressions', () => {
+    const shape = (text: string) => violations.shape('pages/X.tsx', text)
+    expect(shape(`<p className="rounded-lg p-2">x</p>`)).toEqual(['radius'])
+    expect(shape("const c = cond ? 'shadow-sm border' : 'border'")).toEqual(['shadow'])
+    expect(shape('<span className={`uppercase ${tone}`}>x</span>')).toEqual(['uppercase'])
+    expect(shape(`setError('Currency must be three uppercase letters')`)).toEqual([])
+    expect(shape(`<Field hint="Shadow traffic is rounded to the nearest cent.">`)).toEqual([])
+    expect(violations.arbitrary('pages/X.tsx', 'const id = /^principal-[0-9a-f]{64}$/')).toEqual([])
+    expect(violations.arbitrary('pages/X.tsx', `<p className="text-[11px]">x</p>`)).toEqual(['arbitrary value'])
   })
 
   it('checks sentence case on known cases', () => {
