@@ -40,6 +40,20 @@ api:
   metricsTokenSecret:
     name: ""
     key: token
+  # Pluggable storage backend: auto | memory | sqlite | postgres | firestore
+  # For PostgreSQL (Cloud SQL, AlloyDB, RDS/Aurora, Azure, Neon), reference an
+  # existing Kubernetes Secret holding the DSN — never embed passwords in values.
+  storage:
+    backend: auto
+    sqlitePath: ""
+    databaseUrlSecret:
+      name: ""
+      key: url
+  # Google Cloud IAP edge identity (opt-in; requires audience when enabled).
+  iap:
+    enabled: false
+    audience: ""
+    accessLevels: []
   # JWT_ISSUER: https://your-issuer.example
   # JWT_AUDIENCE: aiplex-api
   # JWT_JWKS_URL: https://your-issuer.example/.well-known/jwks.json

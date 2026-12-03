@@ -60,15 +60,17 @@ func withRawBearer(ctx context.Context, token string, claims map[string]any) con
 // Federation tokens, extracts identity claims, and resolves AIPlex roles
 // from group memberships.
 type WIFValidator struct {
-	store           IdentityStore
-	workforcePoolID string
-	workloadPoolID  string
-	trustedIssuers  map[string]bool
-	verifier        TokenVerifier
-	isWorkforce     bool
-	sources         []IdentitySource
-	configErr       error
-	federation      FederatedVerifier
+	store                   IdentityStore
+	workforcePoolID         string
+	workloadPoolID          string
+	trustedIssuers          map[string]bool
+	verifier                TokenVerifier
+	isWorkforce             bool
+	sources                 []IdentitySource
+	configErr               error
+	federation              FederatedVerifier
+	acceptIAPHeader         bool
+	requiredIAPAccessLevels []string
 }
 
 // IdentityStore is the persistence surface required by identity resolution.
@@ -90,12 +92,14 @@ type IdentitySource struct {
 
 // WIFConfig configures the WIF validator.
 type WIFConfig struct {
-	WorkforcePoolID string
-	WorkloadPoolID  string
-	TrustedIssuers  []string
-	Verifier        TokenVerifier
-	IsWorkforce     bool
-	Sources         []IdentitySource
+	WorkforcePoolID         string
+	WorkloadPoolID          string
+	TrustedIssuers          []string
+	Verifier                TokenVerifier
+	IsWorkforce             bool
+	Sources                 []IdentitySource
+	AcceptIAPHeader         bool
+	RequiredIAPAccessLevels []string
 }
 
 // NewWIFValidator creates a WIF validator.
@@ -104,14 +108,29 @@ func NewWIFValidator(store IdentityStore, cfg WIFConfig) *WIFValidator {
 	for _, iss := range cfg.TrustedIssuers {
 		issuers[iss] = true
 	}
+	acceptIAP := cfg.AcceptIAPHeader
+	if !acceptIAP {
+		for _, src := range cfg.Sources {
+			if src.Issuer == "https://cloud.google.com/iap" {
+				acceptIAP = true
+				break
+			}
+		}
+		// Keep legacy single-verifier test/direct configurations compatible.
+		if len(cfg.Sources) == 0 && cfg.Verifier != nil {
+			acceptIAP = true
+		}
+	}
 	v := &WIFValidator{
-		store:           store,
-		workforcePoolID: cfg.WorkforcePoolID,
-		workloadPoolID:  cfg.WorkloadPoolID,
-		trustedIssuers:  issuers,
-		verifier:        cfg.Verifier,
-		isWorkforce:     cfg.IsWorkforce,
-		sources:         append([]IdentitySource(nil), cfg.Sources...),
+		store:                   store,
+		workforcePoolID:         cfg.WorkforcePoolID,
+		workloadPoolID:          cfg.WorkloadPoolID,
+		trustedIssuers:          issuers,
+		verifier:                cfg.Verifier,
+		isWorkforce:             cfg.IsWorkforce,
+		sources:                 append([]IdentitySource(nil), cfg.Sources...),
+		acceptIAPHeader:         acceptIAP,
+		requiredIAPAccessLevels: append([]string(nil), cfg.RequiredIAPAccessLevels...),
 	}
 	v.configErr = validateSources(v.sources)
 	return v
@@ -125,6 +144,12 @@ func NewWIFValidatorFromSources(store IdentityStore, sources []IdentitySource) (
 		return nil, err
 	}
 	return NewWIFValidator(store, WIFConfig{Sources: sources}), nil
+}
+
+// SetRequiredIAPAccessLevels configures BeyondCorp access levels required on
+// verified Google Cloud IAP assertions (e.g., accessPolicies/123/accessLevels/corp).
+func (v *WIFValidator) SetRequiredIAPAccessLevels(levels []string) {
+	v.requiredIAPAccessLevels = append([]string(nil), levels...)
 }
 
 func validateSources(sources []IdentitySource) error {
@@ -160,8 +185,17 @@ func (v *WIFValidator) ExtractIdentity(r *http.Request) (*models.WIFIdentity, er
 // context carrying the verified raw bearer assertion and expiry (never populated
 // when verification fails or no token is present).
 func (v *WIFValidator) ExtractIdentityWithContext(r *http.Request) (*models.WIFIdentity, context.Context, error) {
-	// Try IAP JWT first, then standard Authorization header
-	token := r.Header.Get("X-Goog-Iap-Jwt-Assertion")
+	// Only trust X-Goog-Iap-Jwt-Assertion when an IAP identity source or
+	// federation verifier is configured, so an unconfigured deployment never lets
+	// a spoofed IAP header shadow a valid Authorization: Bearer credential.
+	token := ""
+	fromIAPHeader := false
+	if v.acceptIAPHeader || v.federation != nil {
+		if iapTok := r.Header.Get("X-Goog-Iap-Jwt-Assertion"); iapTok != "" {
+			token = iapTok
+			fromIAPHeader = true
+		}
+	}
 	if token == "" {
 		auth := r.Header.Get("Authorization")
 		if !strings.HasPrefix(auth, "Bearer ") {
@@ -169,6 +203,7 @@ func (v *WIFValidator) ExtractIdentityWithContext(r *http.Request) (*models.WIFI
 		}
 		token = strings.TrimPrefix(auth, "Bearer ")
 	}
+	_ = fromIAPHeader
 
 	if v.configErr != nil {
 		return nil, r.Context(), v.configErr
@@ -303,7 +338,7 @@ func (v *WIFValidator) ExtractIdentityWithContext(r *http.Request) (*models.WIFI
 		identity.DisplayName = name
 	}
 
-	// Google WIF-specific claims
+	// Google WIF & IAP-specific claims
 	groupsMalformed := false
 	if gcip, ok := claims["google"].(map[string]any); ok {
 		if sign, ok := gcip["sign_in_attributes"].(map[string]any); ok {
@@ -314,6 +349,11 @@ func (v *WIFValidator) ExtractIdentityWithContext(r *http.Request) (*models.WIFI
 					groupsMalformed = true
 					identity.Groups = nil
 				}
+			}
+		}
+		if rawLevels, exists := gcip["access_levels"]; exists && rawLevels != nil {
+			if parsed, valid := extractStringGroups(rawLevels); valid {
+				identity.AccessLevels = mergeScopes(nil, parsed)
 			}
 		}
 	}
@@ -340,6 +380,23 @@ func (v *WIFValidator) ExtractIdentityWithContext(r *http.Request) (*models.WIFI
 	issuer, _ := claims["iss"].(string)
 	if issuer == "" || (len(v.trustedIssuers) > 0 && !v.trustedIssuers[issuer]) {
 		return nil, r.Context(), fmt.Errorf("untrusted identity issuer")
+	}
+	if issuer == "https://cloud.google.com/iap" && len(v.requiredIAPAccessLevels) > 0 {
+		matchedLevel := false
+		for _, want := range v.requiredIAPAccessLevels {
+			for _, got := range identity.AccessLevels {
+				if got == want {
+					matchedLevel = true
+					break
+				}
+			}
+			if matchedLevel {
+				break
+			}
+		}
+		if !matchedLevel {
+			return nil, r.Context(), fmt.Errorf("IAP token missing required BeyondCorp access level")
+		}
 	}
 	identity.Provider = issuer
 	identity.IsWorkforce = isWorkforce

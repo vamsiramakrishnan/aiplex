@@ -1,0 +1,133 @@
+// Package tenants models first-class tenant metadata for single- and
+// multi-tenant AIPlex control-plane administration. Tenant identity on
+// data-plane and tenant-scoped API calls is still derived exclusively from
+// verified credentials; this package stores operator-managed tenant directory
+// records and posture metadata.
+package tenants
+
+import (
+	"fmt"
+	"math/big"
+	"regexp"
+	"strings"
+	"time"
+)
+
+const (
+	// Kind is the resources.Store kind for tenant directory entries.
+	Kind = "tenant"
+	// PlatformNamespace is the reserved resources.Store partition holding
+	// deployment-wide tenant directory records (managed only by deployment-scoped admins).
+	PlatformNamespace = "__platform__"
+
+	StatusActive    = "active"
+	StatusSuspended = "suspended"
+
+	IsolationShared          = "shared"
+	IsolationDedicatedSchema = "dedicated-schema"
+	IsolationDedicatedDB     = "dedicated-db"
+)
+
+var (
+	idPattern     = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
+	domainPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$`)
+	tagKeyPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+)
+
+// Spec is the persisted tenant directory specification.
+type Spec struct {
+	ID               string            `json:"id"`
+	DisplayName      string            `json:"display_name"`
+	Description      string            `json:"description,omitempty"`
+	Status           string            `json:"status"`
+	IsolationTier    string            `json:"isolation_tier"`
+	AllowedDomains   []string          `json:"allowed_domains,omitempty"`
+	DefaultBudgetUSD string            `json:"default_budget_usd,omitempty"`
+	ContactEmail     string            `json:"contact_email,omitempty"`
+	Tags             map[string]string `json:"tags,omitempty"`
+	CreatedAt        time.Time         `json:"created_at,omitempty"`
+	UpdatedAt        time.Time         `json:"updated_at,omitempty"`
+}
+
+// Validate normalizes defaults and checks every field strictly.
+func (s *Spec) Validate() error {
+	if s == nil {
+		return fmt.Errorf("tenant specification is required")
+	}
+	s.ID = strings.TrimSpace(s.ID)
+	if !idPattern.MatchString(s.ID) || s.ID == PlatformNamespace || strings.HasPrefix(s.ID, "__") {
+		return fmt.Errorf("tenant id must match [a-z0-9][a-z0-9._-]{0,62} and cannot start with __")
+	}
+	s.DisplayName = strings.TrimSpace(s.DisplayName)
+	if s.DisplayName == "" {
+		s.DisplayName = s.ID
+	}
+	if len(s.DisplayName) > 128 || hasControlChars(s.DisplayName) {
+		return fmt.Errorf("display_name must be <= 128 characters without control characters")
+	}
+	if len(s.Description) > 1024 || hasControlChars(s.Description) {
+		return fmt.Errorf("description must be <= 1024 characters without control characters")
+	}
+	if s.Status == "" {
+		s.Status = StatusActive
+	}
+	if s.Status != StatusActive && s.Status != StatusSuspended {
+		return fmt.Errorf("status must be %q or %q", StatusActive, StatusSuspended)
+	}
+	if s.IsolationTier == "" {
+		s.IsolationTier = IsolationShared
+	}
+	switch s.IsolationTier {
+	case IsolationShared, IsolationDedicatedSchema, IsolationDedicatedDB:
+	default:
+		return fmt.Errorf("isolation_tier must be one of %s, %s, %s", IsolationShared, IsolationDedicatedSchema, IsolationDedicatedDB)
+	}
+	if len(s.AllowedDomains) > 32 {
+		return fmt.Errorf("allowed_domains may contain at most 32 domains")
+	}
+	seenDomains := make(map[string]bool, len(s.AllowedDomains))
+	cleanDomains := make([]string, 0, len(s.AllowedDomains))
+	for _, d := range s.AllowedDomains {
+		norm := strings.ToLower(strings.TrimSpace(d))
+		if !domainPattern.MatchString(norm) {
+			return fmt.Errorf("invalid domain %q", d)
+		}
+		if !seenDomains[norm] {
+			seenDomains[norm] = true
+			cleanDomains = append(cleanDomains, norm)
+		}
+	}
+	s.AllowedDomains = cleanDomains
+
+	if s.DefaultBudgetUSD != "" {
+		s.DefaultBudgetUSD = strings.TrimSpace(s.DefaultBudgetUSD)
+		rat, ok := new(big.Rat).SetString(s.DefaultBudgetUSD)
+		if !ok || rat.Sign() <= 0 {
+			return fmt.Errorf("default_budget_usd must be a positive decimal amount")
+		}
+	}
+	if s.ContactEmail != "" {
+		s.ContactEmail = strings.TrimSpace(s.ContactEmail)
+		if len(s.ContactEmail) > 254 || !strings.Contains(s.ContactEmail, "@") || hasControlChars(s.ContactEmail) {
+			return fmt.Errorf("invalid contact_email")
+		}
+	}
+	if len(s.Tags) > 32 {
+		return fmt.Errorf("tags may contain at most 32 entries")
+	}
+	for k, v := range s.Tags {
+		if !tagKeyPattern.MatchString(k) || len(v) > 256 || hasControlChars(v) {
+			return fmt.Errorf("invalid tag %q", k)
+		}
+	}
+	return nil
+}
+
+func hasControlChars(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}

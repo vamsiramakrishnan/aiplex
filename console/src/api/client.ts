@@ -494,11 +494,35 @@ export interface RunsHealth {
 
 export const getRunsHealth = () => request<RunsHealth>('/runs/_health')
 
+export interface PlatformPosture {
+  storage_backend: string
+  iap_enabled: boolean
+  otel_traces_exported: boolean
+  otel_metrics_exported: boolean
+  otel_logs_exported: boolean
+  development_mode: boolean
+}
+
 export interface ResolvedAccess {
-  identity: { principal_id: string; subject: string; email: string; display_name?: string; groups?: string[]; actor_id?: string; authorized_party?: string }
+  identity: {
+    principal_id: string
+    subject: string
+    email: string
+    display_name?: string
+    groups?: string[]
+    actor_id?: string
+    authorized_party?: string
+    access_levels?: string[]
+    provider?: string
+  }
   /** null for a caller with no role. */
   roles: string[] | null
   scopes: string[]
   group_scopes?: string[]
   manual_scopes?: string[]
+  tenant_id?: string
+  home_tenant?: string
+  deployment_scoped?: boolean
+  tenancy_mode?: 'single' | 'multi' | string
+  platform?: PlatformPosture
 }

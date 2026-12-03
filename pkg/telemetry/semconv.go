@@ -240,6 +240,20 @@ const (
 	MetricQuotaUnknownScanAge    = "aiplex.quota.unknown.scan_age"
 )
 
+// Control-plane governance, proactive alerting, and IAP edge verification.
+// Labels are strictly bounded enums — never tenant, principal, or resource IDs.
+const (
+	AttrBudgetThreshold   = "aiplex.budget.threshold"
+	AttrAuditResourceKind = "aiplex.audit.resource_kind"
+	AttrAuditAction       = "aiplex.audit.action"
+	AttrAuditOutcome      = "aiplex.audit.outcome"
+	AttrIAPOutcome        = "aiplex.iap.outcome"
+
+	MetricBudgetThresholdCrosses = "aiplex.budget.threshold_crosses"
+	MetricAuditMutations         = "aiplex.audit.mutations"
+	MetricIAPVerifications       = "aiplex.iap.verifications"
+)
+
 // Configuration environment variables AIPlex reads in addition to the
 // standard OTEL_* variables the SDK and exporters read themselves.
 const (

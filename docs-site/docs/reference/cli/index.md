@@ -16,6 +16,7 @@ description: Every aiplex command, generated from the CLI's own help output.
 | [`aiplex tool-auth`](./tool-auth.md) | Authorize a downstream tool for yourself (OAuth sign-in to the tool) |
 | [`aiplex skills`](./skills.md) | Inspect skill servers and skill invocations |
 | [`aiplex connect`](./connect.md) | Print an access point configuration for your coding harness or SDK |
+| [`aiplex mdm`](./mdm.md) | Render zero-secret enterprise MDM bundles for developer fleets |
 | [`aiplex clients`](./clients.md) | Register a coding harness or IDE and review its connection plan |
 | [`aiplex dev`](./dev.md) | Start a local stack with a mock agent, models and MCP tools |
 | [`aiplex login`](./login.md) | Sign in to an AIPlex API and store the token for the current context |
@@ -40,6 +41,8 @@ description: Every aiplex command, generated from the CLI's own help output.
 | [`aiplex status`](./status.md) | Show a dashboard summary of the platform |
 | [`aiplex resources`](./resources.md) | Low-level access to any resource kind (prefer the guided commands) |
 | [`aiplex apply`](./apply.md) | Apply a declarative AIPlex configuration file |
+| [`aiplex export`](./export.md) | Export tenant configuration as declarative JSON for GitOps |
+| [`aiplex envoylite`](./envoylite.md) | Render standalone EnvoyLite or Envoy Gateway edge bundles |
 | [`aiplex validate`](./validate.md) | Check an AIPlex configuration file without applying it |
 | [`aiplex modules`](./modules.md) | List the modules this API has enabled |
 | [`aiplex platform`](./platform.md) | Deploy, inspect or destroy the AIPlex platform on Google Cloud |
@@ -99,6 +102,7 @@ Tools:
 
 Harnesses:
   connect       Print an access point configuration for your coding harness or SDK
+  mdm           Render zero-secret enterprise MDM bundles for developer fleets
   clients       Register a coding harness or IDE and review its connection plan
 
 Get started:
@@ -131,6 +135,8 @@ Operate:
   status        Show a dashboard summary of the platform
   resources     Low-level access to any resource kind (prefer the guided commands)
   apply         Apply a declarative AIPlex configuration file
+  export        Export tenant configuration as declarative JSON for GitOps
+  envoylite     Render standalone EnvoyLite or Envoy Gateway edge bundles
   validate      Check an AIPlex configuration file without applying it
   modules       List the modules this API has enabled
   platform      Deploy, inspect or destroy the AIPlex platform on Google Cloud

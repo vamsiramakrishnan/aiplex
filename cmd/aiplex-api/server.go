@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
@@ -19,7 +20,10 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/internal/deploy"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/internal/registry"
+	"github.com/vamsiramakrishnan/aiplex/internal/registry/sqlstore"
 	"github.com/vamsiramakrishnan/aiplex/internal/secrets"
+	"github.com/vamsiramakrishnan/aiplex/pkg/alerts"
+	"github.com/vamsiramakrishnan/aiplex/pkg/audit"
 	"github.com/vamsiramakrishnan/aiplex/pkg/endpointpolicy"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modules"
@@ -38,6 +42,10 @@ type serverOptions struct {
 	// metrics serves GET /metrics (main passes the telemetry exporter's
 	// handler; nil serves an empty exposition).
 	metrics http.Handler
+	// OTel signal export flags reported in posture and whoami.
+	tracesExported  bool
+	metricsExported bool
+	logsExported    bool
 	// closers are extra cleanup functions seeded into server.closers for tests.
 	closers []func()
 }
@@ -72,10 +80,17 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 		}
 	}()
 
-	// Store — use Firestore when configured, otherwise in-memory
+	// Store — explicit AIPLEX_STORAGE_BACKEND (auto | memory | sqlite | postgres | firestore)
 	var store registry.Store
 	var resourceStore resources.Store = resources.NewMemoryStore()
+	var auditStore audit.Store = audit.NewMemoryStore(0)
+	storageBackend := "memory"
 	projectID, databaseID := firestoreConfiguration(cfg)
+
+	backendChoice := strings.ToLower(strings.TrimSpace(cfg.StorageBackend))
+	if backendChoice == "" {
+		backendChoice = "auto"
+	}
 
 	switch {
 	case opts.store != nil:
@@ -83,18 +98,60 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 		if withResources, ok := opts.store.(interface{ ModuleResources() resources.Store }); ok {
 			resourceStore = withResources.ModuleResources()
 		}
-	case projectID != "":
-		fs, err := registry.NewFirestoreStore(projectID, databaseID)
-		if err != nil {
-			return nil, fmt.Errorf("firestore init failed: %w", err)
+		if withAudit, ok := opts.store.(interface{ AuditStore() audit.Store }); ok {
+			auditStore = withAudit.AuditStore()
+		}
+		if withDialect, ok := opts.store.(interface{ Dialect() sqlstore.Dialect }); ok {
+			storageBackend = string(withDialect.Dialect())
+		}
+	case backendChoice == "postgres" || (backendChoice == "auto" && strings.TrimSpace(cfg.DatabaseURL) != ""):
+		if strings.TrimSpace(cfg.DatabaseURL) == "" {
+			return nil, fmt.Errorf("AIPLEX_STORAGE_BACKEND=postgres requires AIPLEX_DATABASE_URL")
+		}
+		pg, perr := sqlstore.Open(ctx, sqlstore.DialectPostgres, cfg.DatabaseURL)
+		if perr != nil {
+			return nil, fmt.Errorf("postgres store init failed: %w", perr)
+		}
+		s.closers = append(s.closers, func() { _ = pg.Close() })
+		store = pg
+		resourceStore = pg.ModuleResources()
+		auditStore = pg.AuditStore()
+		storageBackend = "postgres"
+		log.Info().Msg("using PostgreSQL store")
+	case backendChoice == "sqlite" || (backendChoice == "auto" && strings.TrimSpace(cfg.SQLitePath) != ""):
+		sqlitePath := strings.TrimSpace(cfg.SQLitePath)
+		if sqlitePath == "" {
+			return nil, fmt.Errorf("AIPLEX_STORAGE_BACKEND=sqlite requires AIPLEX_SQLITE_PATH")
+		}
+		sq, serr := sqlstore.Open(ctx, sqlstore.DialectSQLite, sqlitePath)
+		if serr != nil {
+			return nil, fmt.Errorf("sqlite store init failed: %w", serr)
+		}
+		s.closers = append(s.closers, func() { _ = sq.Close() })
+		store = sq
+		resourceStore = sq.ModuleResources()
+		auditStore = sq.AuditStore()
+		storageBackend = "sqlite"
+		log.Info().Str("path", sqlitePath).Msg("using SQLite WAL store")
+	case backendChoice == "firestore" || (backendChoice == "auto" && projectID != ""):
+		if projectID == "" {
+			return nil, fmt.Errorf("AIPLEX_STORAGE_BACKEND=firestore requires GCP_PROJECT")
+		}
+		fs, ferr := registry.NewFirestoreStore(projectID, databaseID)
+		if ferr != nil {
+			return nil, fmt.Errorf("firestore init failed: %w", ferr)
 		}
 		s.closers = append(s.closers, func() { fs.Close() })
 		store = fs
 		resourceStore = fs.ModuleResources()
+		storageBackend = "firestore"
 		log.Info().Str("project", projectID).Str("database", databaseID).Msg("using Firestore store")
-	default:
+	case backendChoice == "memory" || backendChoice == "auto":
 		store = registry.NewMemoryStore()
+		storageBackend = "memory"
 		log.Warn().Msg("using in-memory store — data will not persist across restarts")
+	default:
+		return nil, fmt.Errorf("unsupported AIPLEX_STORAGE_BACKEND %q (expected auto, memory, sqlite, postgres, or firestore)", cfg.StorageBackend)
 	}
 	s.store = store
 
@@ -298,6 +355,127 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 			log.Error().Err(err).Msg("module shutdown failed")
 		}
 	})
+
+	homeTenant := cfg.TenantID
+	if homeTenant == "" && cfg.DevelopmentMode {
+		homeTenant = "development"
+	}
+	enabledModuleNames := make([]string, 0, len(enabledModules))
+	for _, m := range enabledModules {
+		enabledModuleNames = append(enabledModuleNames, m.descriptor.Name)
+	}
+	sort.Strings(enabledModuleNames)
+
+	platformPosture := func() models.PlatformPosture {
+		return models.PlatformPosture{
+			StorageBackend:      storageBackend,
+			IAPEnabled:          cfg.IAPEnabled,
+			OTelTracesExported:  opts.tracesExported,
+			OTelMetricsExported: opts.metricsExported,
+			OTelLogsExported:    opts.logsExported,
+			DevelopmentMode:     cfg.DevelopmentMode,
+		}
+	}
+	subsystemProbes := func(pctx context.Context) []api.SubsystemProbe {
+		storeHealthy := true
+		storeDetail := storageBackend
+		if pinger, ok := store.(interface{ Ping(context.Context) error }); ok {
+			if err := pinger.Ping(pctx); err != nil {
+				storeHealthy = false
+				storeDetail = storageBackend + ": unreachable"
+			}
+		} else if _, err := store.ListInstances(pctx, ""); err != nil {
+			storeHealthy = false
+			storeDetail = storageBackend + ": unreachable"
+		}
+		modHealthy := true
+		modDetail := fmt.Sprintf("%d enabled", len(enabledModuleNames))
+		if err := runtime.Ready(pctx); err != nil {
+			modHealthy = false
+			modDetail = "module unavailable"
+		}
+		otelDetail := "otlp receiver only"
+		if opts.tracesExported || opts.metricsExported || opts.logsExported {
+			parts := []string{}
+			if opts.tracesExported {
+				parts = append(parts, "traces")
+			}
+			if opts.metricsExported {
+				parts = append(parts, "metrics")
+			}
+			if opts.logsExported {
+				parts = append(parts, "logs")
+			}
+			otelDetail = "exporting " + strings.Join(parts, ",")
+		}
+		iapDetail := "disabled"
+		if cfg.IAPEnabled {
+			iapDetail = "enabled"
+		}
+		return []api.SubsystemProbe{
+			{Name: "storage", Healthy: storeHealthy, Detail: storeDetail},
+			{Name: "modules", Healthy: modHealthy, Detail: modDetail},
+			{Name: "otel", Healthy: true, Detail: otelDetail},
+			{Name: "iap", Healthy: true, Detail: iapDetail},
+			{Name: "audit", Healthy: auditStore != nil, Detail: storageBackend},
+		}
+	}
+
+	tenantsH := &api.TenantsHandler{
+		Store:       resourceStore,
+		Ledger:      usageH.Ledger,
+		Audit:       auditStore,
+		Tenant:      connectedH.Tenant,
+		HomeTenant:  homeTenant,
+		Development: cfg.DevelopmentMode,
+	}
+	auditH := &api.AuditHandler{
+		Store:  auditStore,
+		Tenant: connectedH.Tenant,
+	}
+	alertsH := &api.AlertsHandler{
+		Store:       resourceStore,
+		Tenant:      connectedH.Tenant,
+		Development: cfg.DevelopmentMode,
+	}
+	alertSecretResolver := func(rctx context.Context, _, ref string) (string, error) {
+		if sm == nil {
+			return "", fmt.Errorf("secret manager not configured")
+		}
+		if !strings.HasPrefix(ref, secrets.IDPrefix) {
+			return "", fmt.Errorf("secret reference must start with %s", secrets.IDPrefix)
+		}
+		val, err := sm.GetLatest(rctx, ref)
+		if err != nil {
+			return "", err
+		}
+		return string(val), nil
+	}
+	alertsDispatcher := alerts.NewDispatcher(alertsH.ListTenantWebhooks, alertSecretResolver, cfg.DevelopmentMode)
+	alertsH.Dispatcher = alertsDispatcher
+	s.closers = append(s.closers, alertsDispatcher.Close)
+
+	priceCatalogH := &api.PriceCatalogHandler{
+		Store:  resourceStore,
+		Tenant: connectedH.Tenant,
+	}
+	integrationsH := &api.IntegrationsHandler{
+		PublicURL:       cfg.PublicURL,
+		Development:     cfg.DevelopmentMode,
+		WIF:             wifValidator,
+		Tenant:          connectedH.Tenant,
+		Posture:         func(context.Context) models.PlatformPosture { return platformPosture() },
+		TenancyMode:     tenantsH.TenancyMode,
+		EnabledModules:  enabledModuleNames,
+		IAPAudienceHint: cfg.IAPAudience,
+		Probes:          subsystemProbes,
+	}
+	iamH.Tenant = connectedH.Tenant
+	iamH.HomeTenant = homeTenant
+	iamH.DeploymentScoped = deploymentScope(cfg)
+	iamH.TenancyMode = func() string { return tenantsH.TenancyMode(context.Background()) }
+	iamH.PlatformPosture = platformPosture
+
 	sseH := api.NewSSEHandler(store)
 	runsH := api.NewRunsHandler(store)
 	if api.TenantOptional() {
@@ -370,15 +548,15 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 	// proxy (the loopback-only API has been exposed).
 	r.Use(api.RefuseProxiedAnonymousInDevelopment(cfg.DevelopmentMode))
 	api.SetTrustedProxyHops(cfg.TrustedProxyHops)
-	r.Use(api.AuditLog) // Log all mutations
+	r.Use(api.AuditLogWithStore(auditStore, connectedH.Tenant)) // Log and persist all control-plane mutations
 	r.Use(api.RateLimit(cfg.EffectiveCallerRateLimitRPM()))
 	r.Use(api.Compress) // Response compression hints
 	// Route authorization by mounted pattern (route_policy.go). It needs the
 	// verified identity, so it runs after WIFAuthMode.
 	r.Use(api.RoutePolicy(r, routePolicy(cfg)))
 
-	// Health (readyz checks store connectivity)
-	healthH := api.NewHealthHandler(store)
+	// Health (readyz checks store connectivity; ?verbose=true adds subsystem probes)
+	healthH := api.NewHealthHandler(store).WithProbes(subsystemProbes)
 	r.Get("/healthz", healthH.Liveness)
 	r.Get("/readyz", func(w http.ResponseWriter, r *http.Request) {
 		probe, cancel := context.WithTimeout(r.Context(), 3*time.Second)
@@ -427,10 +605,14 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 			module.mount(r)
 		}
 		r.Get("/modules", moduleDiscovery(moduleRegistry))
-		mountUsageLedger(r, usageH, connectedH)
+		mountUsageLedger(r, usageH, connectedH, priceCatalogH)
 		mountHookPolicies(r, connectedH) // /api/v1/hooks/policies
 		connectedH.MountAccessPoints(r)  // /api/v1/access-points
 		connectedH.MountBudgets(r)       // /api/v1/budgets
+		tenantsH.Mount(r)                // /api/v1/tenant, /api/v1/tenants*
+		auditH.Mount(r)                  // /api/v1/audit, /api/v1/audit/export
+		alertsH.Mount(r)                 // /api/v1/alerts/*
+		integrationsH.MountAPI(r)        // /api/v1/integrations/*, /api/v1/identity/discover, /api/v1/platform/posture
 		// Single-pane overview: /api/v1/overview
 		overviewH := api.NewOverviewHandler(connectedH, usageH.Ledger, store, federationH.Bindings)
 		overviewH.Retention = cfg.EffectiveUsageRetention()
@@ -542,6 +724,16 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 		r.Use(api.BearerToken(api.DenialTokenEnv))
 		r.Use(api.IPRateLimit(parseFloatEnv("AIPLEX_DENIAL_RPS", 20), parseIntEnv("AIPLEX_DENIAL_BURST", 100)))
 		r.Post("/internal/policy-denials", dashH.RecordPolicyDenial)
+	})
+
+	// Unified EnvoyLite / Envoy Gateway HTTP ext_authz endpoint.
+	// Shared-secret protected (ENVOY_AUTHZ_TOKEN; 503 when unset), fails closed
+	// on missing/invalid caller credentials and emits X-Jwt-Sub,
+	// X-Aiplex-Caller-Kind, and X-Aiplex-Tenant headers.
+	r.Group(func(r chi.Router) {
+		r.Use(api.BearerToken("ENVOY_AUTHZ_TOKEN"))
+		r.Use(api.IPRateLimit(parseFloatEnv("ENVOY_AUTHZ_RPS", 500), parseIntEnv("ENVOY_AUTHZ_BURST", 1000)))
+		r.Post("/internal/envoy/authorize", integrationsH.EnvoyAuthorize)
 	})
 
 	// MCP sub-registry (v0.1 spec)

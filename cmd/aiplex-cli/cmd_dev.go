@@ -65,6 +65,7 @@ func devCmd() *cobra.Command {
 		noTools, detach    bool
 		noDefaultOrigins   bool
 		quota, quotaTariff bool
+		persist            bool
 		allowOrigins       []string
 		otelEndpoint       string
 	)
@@ -74,8 +75,8 @@ func devCmd() *cobra.Command {
 		Long: `Run a mock agent, model providers and MCP tools locally. Connect an existing
 coding harness with "aiplex connect local --client codex".
 
-What runs, all on 127.0.0.1 and in memory (nothing persists after Ctrl+C):
-  - aiplex-api in development mode (in-memory stores, loopback only)
+What runs, all on 127.0.0.1 and in memory (or SQLite WAL when --persist is set):
+  - aiplex-api in development mode (in-memory stores by default, or SQLite WAL with --persist)
   - a local token issuer: you are "developer@localhost" with the admin role
   - a built-in mock agent runtime (Google Agent Runtime query wire, deterministic)
     behind the agent connection "local-agent"; its bearer token is random per run
@@ -126,6 +127,7 @@ A real provider key is read from the environment variable you name with
 --api-key-env. It is passed only to the local API process's environment; it
 is never printed, accepted as a flag value, or written to disk.`,
 		Example: `  aiplex dev
+  aiplex dev --persist        # keep resources, usage ledger and audit log in SQLite WAL
   aiplex dev --quota          # count mock requests
   aiplex dev --quota-tariff   # price model and tool calls for a shared USD budget
   aiplex dev --detach && aiplex dev status
@@ -135,7 +137,7 @@ is never printed, accepted as a flag value, or written to disk.`,
   eval "$(aiplex dev env)"    # in another terminal: AIPLEX_URL, AIPLEX_TOKEN, OPENAI_BASE_URL, ...`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			o := devOptions{port: port, consolePort: consolePort, provider: provider, keyEnv: keyEnv, model: model, apiBin: apiBin, contextName: contextName, noConsole: noConsole, open: open, noTools: noTools, noDefaultOrigins: noDefaultOrigins, allowOrigins: allowOrigins, otel: otelEndpoint, quota: quota, quotaTariff: quotaTariff}
+			o := devOptions{port: port, consolePort: consolePort, provider: provider, keyEnv: keyEnv, model: model, apiBin: apiBin, contextName: contextName, noConsole: noConsole, open: open, noTools: noTools, noDefaultOrigins: noDefaultOrigins, allowOrigins: allowOrigins, otel: otelEndpoint, quota: quota, quotaTariff: quotaTariff, persist: persist}
 			if err := refuseIfDevRunning(); err != nil {
 				return err
 			}
@@ -156,6 +158,7 @@ is never printed, accepted as a flag value, or written to disk.`,
 	cmd.Flags().BoolVar(&open, "open", false, "Open the Console in a browser")
 	cmd.Flags().BoolVar(&quota, "quota", false, "Turn QuotaPlex on for the mock surfaces and tools so budgets that count requests work (mock provider only; counters reset when the API restarts)")
 	cmd.Flags().BoolVar(&quotaTariff, "quota-tariff", false, "Enable QuotaPlex with mock USD prices per call across seeded mock model surfaces (0.001) and tool connections (0.002)")
+	cmd.Flags().BoolVar(&persist, "persist", false, "Persist local resources, usage ledger, quotas, and audit log in SQLite WAL (~/.aiplex/dev/aiplex.db)")
 	cmd.Flags().BoolVar(&noTools, "no-tools", false, "Do not start the built-in MCP server's tool connection")
 	cmd.Flags().BoolVar(&noDefaultOrigins, "no-default-origins", false, "Do not pre-allow public OpenAI, Anthropic and Gemini API origins (only loopback and explicit --allow-origin values)")
 	cmd.Flags().BoolVarP(&detach, "detach", "d", false, "Run in the background; stop with: aiplex dev stop")
@@ -174,6 +177,7 @@ type devOptions struct {
 	noTools            bool
 	noDefaultOrigins   bool
 	quota, quotaTariff bool
+	persist            bool
 	allowOrigins       []string
 	otel               string
 }
@@ -220,12 +224,24 @@ func runDev(parent context.Context, o devOptions) error {
 	if err != nil {
 		return err
 	}
+	if o.persist {
+		dir, err := cliconfig.Dir()
+		if err != nil {
+			return err
+		}
+		dbDir := filepath.Join(dir, "dev")
+		if err := os.MkdirAll(dbDir, 0o700); err != nil {
+			return fmt.Errorf("create dev storage dir: %w", err)
+		}
+		dbPath := filepath.Join(dbDir, "aiplex.db")
+		apiEnv = append(apiEnv, "AIPLEX_STORAGE_BACKEND=sqlite", "AIPLEX_SQLITE_PATH="+dbPath)
+	}
 	stack, err := devstack.Start(ctx, devstack.Options{APIBinary: bin, Port: o.port, Provider: o.provider, APIKeyEnv: o.keyEnv, Log: logFile, ConsoleOrigins: origins, ExtraOrigins: extra, Env: apiEnv, Quota: o.quota, QuotaNoTools: o.noTools, QuotaTariff: o.quotaTariff})
 	if err != nil {
 		return fmt.Errorf("%w\n  API log: %s", err, logPath)
 	}
 	defer stack.Stop()
-	seeded, err := stack.Seed(ctx, devstack.SeedOptions{Provider: o.provider, Model: o.model, NoTools: o.noTools})
+	seeded, err := stack.Seed(ctx, devstack.SeedOptions{Provider: o.provider, Model: o.model, NoTools: o.noTools, Upsert: o.persist})
 	if err != nil {
 		return fmt.Errorf("seed local resources: %w\n  API log: %s", err, logPath)
 	}
@@ -465,7 +481,11 @@ func startDevConsole(ctx context.Context, apiURL, tok string, port int) (string,
 
 func printDevSummary(s *devstack.Stack, seeded *devstack.Seeded, o devOptions, previous, consoleURL, consoleNote, logPath string, took time.Duration, detached bool) {
 	row := func(label, value string) { fmt.Printf("  %-14s %s\n", label, value) }
-	row("API", s.APIURL+"  (development mode, in memory, loopback only)")
+	storageNote := "in memory"
+	if o.persist {
+		storageNote = "sqlite WAL"
+	}
+	row("API", s.APIURL+"  (development mode, "+storageNote+", loopback only)")
 	row("You", devstack.DevEmail+"  (admin; token from a local issuer, valid 12h)")
 	if seeded.AgentConnection != "" {
 		row("Agent", seeded.AgentConnection+"  (mock agent runtime on loopback; try: aiplex a2a invoke "+seeded.AgentConnection+" --operation query)")
@@ -577,6 +597,8 @@ func printDevSummary(s *devstack.Stack, seeded *devstack.Seeded, o devOptions, p
 
 	if detached {
 		fmt.Println("  Running in the background. Stop it with: aiplex dev stop")
+	} else if o.persist {
+		fmt.Println("  Press Ctrl+C to stop. State is persisted in SQLite WAL (~/.aiplex/dev/aiplex.db).")
 	} else {
 		fmt.Println("  Press Ctrl+C to stop. State is in memory and is discarded on stop.")
 	}

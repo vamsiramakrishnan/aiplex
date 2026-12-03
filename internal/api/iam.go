@@ -17,8 +17,13 @@ import (
 
 // IAMHandler serves IAM role binding and WIF identity resolution endpoints.
 type IAMHandler struct {
-	store registry.RoleBindingStore
-	wif   *auth.WIFValidator
+	store            registry.RoleBindingStore
+	wif              *auth.WIFValidator
+	Tenant           TenantResolver
+	HomeTenant       string
+	DeploymentScoped func(*http.Request) bool
+	TenancyMode      func() string
+	PlatformPosture  func() models.PlatformPosture
 }
 
 // NewIAMHandler creates an IAM handler.
@@ -234,7 +239,27 @@ func (h *IAMHandler) ResolveIdentity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	JSON(w, http.StatusOK, nonNullAccess(access))
+	out := nonNullAccess(access)
+	out.HomeTenant = h.HomeTenant
+	if h.Tenant != nil {
+		if tid, terr := h.Tenant(r); terr == nil {
+			out.TenantID = tid
+		}
+	}
+	if h.DeploymentScoped != nil {
+		out.DeploymentScoped = h.DeploymentScoped(r)
+	} else {
+		out.DeploymentScoped = true
+	}
+	if h.TenancyMode != nil {
+		out.TenancyMode = h.TenancyMode()
+	}
+	if h.PlatformPosture != nil {
+		p := h.PlatformPosture()
+		out.Platform = &p
+	}
+
+	JSON(w, http.StatusOK, out)
 }
 
 // nonNullAccess makes the list fields of a whoami answer empty arrays rather

@@ -17,6 +17,18 @@ pub fn check_authorization(
         return (true, None);
     }
 
+    // Access points (/ap/<id>/<subpath>) — caller identity has been verified at
+    // the edge; aiplex-api enforces per-access-point subject admission, budgets,
+    // request hooks, and model/tool allowlists.
+    if let Some((ap_id, tail)) = path
+        .strip_prefix("/ap/")
+        .and_then(|rest| rest.split_once('/'))
+    {
+        if !ap_id.is_empty() && !tail.is_empty() {
+            return (true, None);
+        }
+    }
+
     // Discovery requires authentication and a matching protocol path.
     if let Some(body_val) = body {
         if let Some(method) = body_val.get("method").and_then(|v| v.as_str()) {

@@ -17,6 +17,12 @@ import InstanceDetail from './pages/InstanceDetail'
 import Runs from './pages/Runs'
 import { QuotaBudgets, QuotaUsage } from './pages/QuotaTabs'
 import Usage from './pages/Usage'
+import Tenants from './pages/Tenants'
+import IntegrationsHub from './pages/IntegrationsHub'
+import AuditLog from './pages/AuditLog'
+import Alerts from './pages/Alerts'
+import Networking from './pages/Networking'
+import Platform from './pages/Platform'
 import { RequireRole } from './components/Forbidden'
 import CommandPalette from './components/CommandPalette'
 
@@ -74,6 +80,12 @@ function AppRoutes() {
           <Route path="/deploy" element={<RequireRole need="operator" what="Deploy"><Deploy /></RequireRole>} />
           <Route path="/permissions" element={<RequireRole need="admin" what="Permissions"><Permissions /></RequireRole>} />
           <Route path="/instances/:id" element={<RequireRole need="operator" what="Instances"><InstanceDetail /></RequireRole>} />
+          <Route path="/tenants" element={<RequireRole need="admin" what="Tenant management"><Tenants /></RequireRole>} />
+          <Route path="/integrations" element={<RequireRole need="operator" what="Integrations Studio"><IntegrationsHub /></RequireRole>} />
+          <Route path="/audit" element={<RequireRole need="operator" what="Audit log"><AuditLog /></RequireRole>} />
+          <Route path="/alerts" element={<RequireRole need="operator" what="Proactive alerts"><Alerts /></RequireRole>} />
+          <Route path="/networking" element={<RequireRole need="operator" what="Networking"><Networking /></RequireRole>} />
+          <Route path="/platform" element={<RequireRole need="operator" what="Platform"><Platform /></RequireRole>} />
           <Route path="*" element={<NotFound />} />
         </Route>
       </Routes>

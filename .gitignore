@@ -63,8 +63,9 @@ docker-compose.override.yml
 *.key
 *.p12
 *secret*
-# Public regression fixture; referenced only from Rust #[cfg(test)] modules.
+# Public regression fixtures; referenced only from Rust #[cfg(test)] modules.
 !authz/tests/fixtures/test-only-private.pem
+!authz/tests/fixtures/test-only-ec-p256.pem
 !deploy/terraform/terraform.tfvars.example
 docs-site/node_modules/
 docs-site/build/

@@ -257,6 +257,54 @@ func resolveSubjectToken(ctx context.Context, id Identity, now time.Time) (princ
 			return "", "", time.Time{}, fmt.Errorf("subject token environment credential unavailable")
 		}
 		return "env:" + id.TokenEnv, val, time.Time{}, nil
+	case "token_file":
+		if id.SubjectTokenFile == "" {
+			return "", "", time.Time{}, fmt.Errorf("subject_token_file path required")
+		}
+		data, rerr := os.ReadFile(id.SubjectTokenFile)
+		if rerr != nil {
+			return "", "", time.Time{}, fmt.Errorf("read subject_token_file: %w", rerr)
+		}
+		val := strings.TrimSpace(string(data))
+		if !isCompactSignedJWT(val) {
+			return "", "", time.Time{}, fmt.Errorf("subject_token_file must contain a compact signed JWT")
+		}
+		return "file:" + id.SubjectTokenFile, val, time.Time{}, nil
+	case "gcp_metadata_id_token":
+		aud := strings.TrimSpace(id.MetadataAudience)
+		if aud == "" {
+			aud = strings.TrimSpace(id.Audience)
+		}
+		if aud == "" {
+			return "", "", time.Time{}, fmt.Errorf("metadata_audience required for gcp_metadata_id_token")
+		}
+		metaURL := "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity?format=full&audience=" + url.QueryEscape(aud)
+		if override := strings.TrimSpace(os.Getenv("AIPLEX_GCP_METADATA_URL")); override != "" {
+			metaURL = strings.TrimRight(override, "/") + "/computeMetadata/v1/instance/service-accounts/default/identity?format=full&audience=" + url.QueryEscape(aud)
+		}
+		req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, metaURL, nil)
+		if rerr != nil {
+			return "", "", time.Time{}, rerr
+		}
+		req.Header.Set("Metadata-Flavor", "Google")
+		httpClient := &http.Client{Timeout: 5 * time.Second}
+		resp, rerr := httpClient.Do(req)
+		if rerr != nil {
+			return "", "", time.Time{}, fmt.Errorf("fetch gcp metadata id token: %w", rerr)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return "", "", time.Time{}, fmt.Errorf("gcp metadata id token returned HTTP %d", resp.StatusCode)
+		}
+		body, rerr := io.ReadAll(io.LimitReader(resp.Body, 64*1024+1))
+		if rerr != nil {
+			return "", "", time.Time{}, rerr
+		}
+		val := strings.TrimSpace(string(body))
+		if !isCompactSignedJWT(val) {
+			return "", "", time.Time{}, fmt.Errorf("gcp metadata response is not a compact signed JWT")
+		}
+		return "gcp-metadata:" + aud, val, time.Time{}, nil
 	default:
 		return "", "", time.Time{}, fmt.Errorf("unsupported subject_token_source %q", id.SubjectTokenSource)
 	}

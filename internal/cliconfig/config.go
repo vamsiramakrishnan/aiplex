@@ -10,8 +10,52 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"sync/atomic"
 )
+
+// EnvEnterpriseConfig overrides the OS-managed enterprise config path for
+// testing or custom MDM staging locations.
+const EnvEnterpriseConfig = "AIPLEX_ENTERPRISE_CONFIG"
+
+// EnterpriseConfigPath returns the read-only OS-managed CLI config path
+// deployed by MDM (Jamf, Kandji, Intune, FleetDM, Ansible).
+func EnterpriseConfigPath() string {
+	if custom := strings.TrimSpace(os.Getenv(EnvEnterpriseConfig)); custom != "" {
+		return custom
+	}
+	switch runtime.GOOS {
+	case "darwin":
+		return "/Library/Application Support/aiplex/config.json"
+	case "windows":
+		if pd := os.Getenv("ProgramData"); pd != "" {
+			return filepath.Join(pd, "aiplex", "config.json")
+		}
+		return `C:\ProgramData\aiplex\config.json`
+	default:
+		return "/etc/aiplex/config.json"
+	}
+}
+
+func loadEnterpriseConfig() *Config {
+	path := EnterpriseConfigPath()
+	if path == "" {
+		return nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var cfg Config
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return nil
+	}
+	if cfg.Contexts == nil {
+		cfg.Contexts = make(map[string]*Context)
+	}
+	return &cfg
+}
 
 // Config is the top-level CLI configuration stored in ~/.aiplex/config.json.
 type Config struct {
@@ -88,7 +132,8 @@ func Dir() (string, error) {
 	return dir, nil
 }
 
-// Load reads the config from ~/.aiplex/config.json.
+// Load reads the config from ~/.aiplex/config.json, merging any missing
+// contexts or default current_context from the read-only MDM enterprise config.
 func Load() (*Config, error) {
 	dir, err := Dir()
 	if err != nil {
@@ -96,20 +141,29 @@ func Load() (*Config, error) {
 	}
 	path := filepath.Join(dir, "config.json")
 	data, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		cfg := &Config{Contexts: make(map[string]*Context)}
-		cfg.applyOverride()
-		return cfg, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("read config: %w", err)
-	}
 	var cfg Config
-	if err := json.Unmarshal(data, &cfg); err != nil {
-		return nil, fmt.Errorf("parse config: %w", err)
+	if errors.Is(err, os.ErrNotExist) {
+		cfg = Config{Contexts: make(map[string]*Context)}
+	} else if err != nil {
+		return nil, fmt.Errorf("read config: %w", err)
+	} else {
+		if err := json.Unmarshal(data, &cfg); err != nil {
+			return nil, fmt.Errorf("parse config: %w", err)
+		}
+		if cfg.Contexts == nil {
+			cfg.Contexts = make(map[string]*Context)
+		}
 	}
-	if cfg.Contexts == nil {
-		cfg.Contexts = make(map[string]*Context)
+	if ent := loadEnterpriseConfig(); ent != nil {
+		for name, ctx := range ent.Contexts {
+			if _, exists := cfg.Contexts[name]; !exists && ctx != nil {
+				cp := *ctx
+				cfg.Contexts[name] = &cp
+			}
+		}
+		if cfg.CurrentContext == "" && ent.CurrentContext != "" {
+			cfg.CurrentContext = ent.CurrentContext
+		}
 	}
 	cfg.applyOverride()
 	return &cfg, nil
