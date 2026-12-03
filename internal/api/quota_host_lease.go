@@ -316,6 +316,9 @@ func (l *quotaHostLease) terminalLocked(ctx context.Context, native map[string]i
 	if l.binding.Plane == "a2aplex" {
 		producer = "native-agent"
 	}
+	if l.binding.Plane == "skillsplex" {
+		producer = "native-skill"
+	}
 	eventID, _ := quotaDigest([]string{l.demand.Context.TenantID, l.demand.AttemptID, producer, "terminal"})
 	observedVer := l.observedModelVersion()
 	evidence := quotaplex.TerminalEvidence{Version: quotaplex.Version, ProducerID: producer, ConfigurationDigest: l.demand.Target.ConfigurationDigest, Settlement: quotaplex.Settlement{TenantID: l.demand.Context.TenantID, AttemptID: l.demand.AttemptID, EventID: eventID, Claim: *l.claim, Usage: usage, ProviderResourceID: l.resource, Unpriced: l.unpriced}, ObservedModelVersion: observedVer, RequireModelVersion: quotaStrictProfile(l.binding.Profile)}

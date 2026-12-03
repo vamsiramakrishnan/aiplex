@@ -16,6 +16,8 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/agentplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/clientplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/cloudagents"
+	"github.com/vamsiramakrishnan/aiplex/pkg/errorcode"
+	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/sharing"
@@ -1968,13 +1970,20 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 		}
 	}
 
+	if effectiveAP != nil && effectiveAP.QoS != nil && h.Quota == nil {
+		Error(w, r, http.StatusServiceUnavailable, "QUOTA_UNAVAILABLE", "access point QoS requires quota enforcement, which is not configured")
+		return
+	}
+
 	// Resolve all pinned skills under BOTH the SharedAgent owner's and the invoking caller's permissions & trust gates (F-08, F-03, F-07).
 	type resolvedSkillUse struct {
 		sk           *skillsplex.Skill
 		ver          *skillsplex.SkillVersion
 		recordedName string
+		minTier      string
 	}
 	var resolvedSkills []resolvedSkillUse
+	var ownerCaller sharing.Caller
 	skillDigests := make(map[string]string, len(ver.Spec.SkillRefs))
 	var skillSections []string
 	if len(ver.Spec.SkillRefs) > 0 {
@@ -1983,7 +1992,7 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 			Error(w, r, http.StatusServiceUnavailable, "STORE_UNAVAILABLE", "skill registry unavailable")
 			return
 		}
-		ownerCaller := callerFromResourceOwner(tenant, shared.Owner)
+		ownerCaller = callerFromResourceOwner(tenant, shared.Owner)
 		tierFn := h.skillTierLookup(tenant)
 		for _, pin := range ver.Spec.SkillRefs {
 			pinSel := pin.Version
@@ -2025,7 +2034,12 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 			if recordedName == "" {
 				recordedName = sk.ID
 			}
-			resolvedSkills = append(resolvedSkills, resolvedSkillUse{sk: sk, ver: skVer, recordedName: recordedName})
+			resolvedSkills = append(resolvedSkills, resolvedSkillUse{
+				sk:           sk,
+				ver:          skVer,
+				recordedName: recordedName,
+				minTier:      effectiveMinSkillTier,
+			})
 			skillDigests[sk.ID] = skVer.Digest
 			if md := extractSkillMarkdown(sk, skVer); md != "" {
 				skillSections = append(skillSections, md)
@@ -2052,30 +2066,101 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 		}
 	}
 
-	// Record child skillsplex bundle resolutions correlated to parentReqID now that preflight checks passed.
-	for _, rs := range resolvedSkills {
-		childSkillCtx, _ := newChildRequestContext(r.Context(), parentReqID)
-		childSkillReq := r.WithContext(childSkillCtx)
-		sink := newBufferedResponseWriter()
-		func() {
-			bw, _, usage := h.beginUsage(sink, childSkillReq, tenant, usageledger.PlaneSkills, rs.sk.ID)
-			defer usage.finish()
-			usage.set(func(rec *usageledger.Record) {
-				rec.Provider = "aiplex-skills"
-				rec.Operation = "skills/bundle"
-				rec.SkillName = rs.recordedName
-				rec.ResourceVersion = rs.ver.Version
-				rec.ResourceDigest = rs.ver.Digest
-				if rec.CallerKind == "" {
-					rec.CallerKind = caller.CallerKind
+	// Admit and settle child skillsplex bundle resolutions through QuotaHost BEFORE executing the agent or model.
+	if len(resolvedSkills) > 0 {
+		type preparedSkill struct {
+			rs    resolvedSkillUse
+			req   *http.Request
+			lease execution.Lease
+		}
+		prepared := make([]preparedSkill, 0, len(resolvedSkills))
+		for idx, rs := range resolvedSkills {
+			childSkillCtx, _ := newChildRequestContext(r.Context(), parentReqID)
+			if effectiveCall != nil {
+				childSkillCtx = withAccessPointCall(childSkillCtx, effectiveCall)
+			}
+			childSkillReq := r.WithContext(childSkillCtx)
+			if h.Quota != nil {
+				suffix := strconv.Itoa(idx) + ":" + rs.sk.ID
+				rawLease, prepErr := h.prepareSkillQuotaLease(childSkillCtx, childSkillReq, tenant, caller, &ownerCaller, rs.sk, rs.ver, rs.minTier, effectiveAP, suffix)
+				if prepErr != nil {
+					for _, prev := range prepared {
+						if prev.lease != nil {
+							_ = prev.lease.Abort(prev.req.Context())
+						}
+					}
+					sink := newBufferedResponseWriter()
+					func() {
+						bw, _, usage := h.beginUsage(sink, childSkillReq, tenant, usageledger.PlaneSkills, rs.sk.ID)
+						defer usage.finish()
+						usage.set(func(rec *usageledger.Record) {
+							rec.Provider = "aiplex-skills"
+							rec.Operation = "skills/bundle"
+							rec.SkillName = rs.recordedName
+							rec.ResourceVersion = rs.ver.Version
+							rec.ResourceDigest = rs.ver.Digest
+							if rec.CallerKind == "" {
+								rec.CallerKind = caller.CallerKind
+							}
+							if rec.PrincipalID == "" {
+								rec.PrincipalID = caller.PrincipalID
+							}
+						})
+						usage.noteError(prepErr)
+						bw.WriteHeader(quotaErrorStatus(prepErr))
+					}()
+					h.flushLedger()
+					writeQuotaFailure(w, r, prepErr)
+					return
 				}
-				if rec.PrincipalID == "" {
-					rec.PrincipalID = caller.PrincipalID
+				prepared = append(prepared, preparedSkill{rs: rs, req: childSkillReq, lease: rawLease})
+			} else {
+				prepared = append(prepared, preparedSkill{rs: rs, req: childSkillReq})
+			}
+		}
+
+		for idx, ps := range prepared {
+			sink := newBufferedResponseWriter()
+			var settleErr error
+			func() {
+				bw, _, usage := h.beginUsage(sink, ps.req, tenant, usageledger.PlaneSkills, ps.rs.sk.ID)
+				defer usage.finish()
+				usage.set(func(rec *usageledger.Record) {
+					rec.Provider = "aiplex-skills"
+					rec.Operation = "skills/bundle"
+					rec.SkillName = ps.rs.recordedName
+					rec.ResourceVersion = ps.rs.ver.Version
+					rec.ResourceDigest = ps.rs.ver.Digest
+					if rec.CallerKind == "" {
+						rec.CallerKind = caller.CallerKind
+					}
+					if rec.PrincipalID == "" {
+						rec.PrincipalID = caller.PrincipalID
+					}
+				})
+				if ps.lease == nil {
+					usage.uncosted()
+					bw.WriteHeader(http.StatusOK)
+					return
 				}
-			})
-			usage.uncosted()
-			bw.WriteHeader(http.StatusOK)
-		}()
+				_, settleErr = settleSkillQuotaLease(ps.req.Context(), usage, ps.lease, ps.rs.sk, ps.rs.ver)
+				if settleErr != nil {
+					bw.WriteHeader(quotaErrorStatus(settleErr))
+					return
+				}
+				bw.WriteHeader(http.StatusOK)
+			}()
+			if settleErr != nil {
+				for rem := idx + 1; rem < len(prepared); rem++ {
+					if prepared[rem].lease != nil {
+						_ = prepared[rem].lease.Abort(prepared[rem].req.Context())
+					}
+				}
+				h.flushLedger()
+				writeQuotaFailure(w, r, settleErr)
+				return
+			}
+		}
 	}
 
 	// Execute parent A2APlex exchange into a buffer so ledger flush + trust re-evaluation complete before encoding the 200 JSON body.
@@ -2136,7 +2221,7 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 				childFailStatus = childBuf.statusCode()
 				childFailHeaders = childBuf.Header()
 				childFailBody = childBuf.body.Bytes()
-				parentUsage.noteClass("delegate_invocation_failed")
+				parentUsage.noteClass(childInvocationErrorClass(childFailStatus, childFailHeaders, childFailBody, "delegate_invocation_failed"))
 				pw.WriteHeader(childFailStatus)
 				return
 			}
@@ -2159,7 +2244,7 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 			childFailStatus = childBuf.statusCode()
 			childFailHeaders = childBuf.Header()
 			childFailBody = childBuf.body.Bytes()
-			parentUsage.noteClass("model_invocation_failed")
+			parentUsage.noteClass(childInvocationErrorClass(childFailStatus, childFailHeaders, childFailBody, "model_invocation_failed"))
 			pw.WriteHeader(childFailStatus)
 			return
 		}
@@ -2328,4 +2413,36 @@ func (h *ConnectedHandler) AccessPointGetAgentTrust(w http.ResponseWriter, r *ht
 		}
 	}
 	h.getSharedAgentTrustForCaller(w, r, tenant, caller, agentName)
+}
+
+func childInvocationErrorClass(status int, header http.Header, body []byte, fallback string) string {
+	code := strings.ToUpper(strings.TrimSpace(header.Get(errorcode.Header)))
+	if code == "" {
+		if bodyCode, _, ok := aiplexError(header.Get("Content-Type"), body); ok && bodyCode != "" {
+			code = strings.ToUpper(strings.TrimSpace(bodyCode))
+		}
+	}
+	if hookCode(code) {
+		return strings.ToLower(code)
+	}
+	if strings.HasPrefix(code, "QUOTA_") {
+		return strings.ToLower(code)
+	}
+	switch status {
+	case http.StatusUnauthorized:
+		return "unauthenticated"
+	case http.StatusProxyAuthRequired:
+		return "unauthorized"
+	case http.StatusTooManyRequests:
+		return "rate_limited"
+	case http.StatusForbidden:
+		switch code {
+		case "PERMISSION_DENIED", "ACTION_DENIED", "CALLER_NOT_ALLOWED",
+			"SHARE_ACCESS_DENIED", "TRUST_POLICY_DENIED", "TOOL_POLICY_DENIED":
+			return strings.ToLower(code)
+		default:
+			return "forbidden"
+		}
+	}
+	return fallback
 }

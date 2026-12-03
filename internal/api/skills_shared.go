@@ -10,9 +10,12 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
+	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
+	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/sharing"
 	"github.com/vamsiramakrishnan/aiplex/pkg/skillsplex"
@@ -1312,6 +1315,11 @@ func (h *ConnectedHandler) serveManagedSkillBundle(
 		return
 	}
 
+	if ap != nil && ap.QoS != nil && h.Quota == nil {
+		Error(w, r, http.StatusServiceUnavailable, "QUOTA_UNAVAILABLE", "access point QoS requires quota enforcement, which is not configured")
+		return
+	}
+
 	r, reqID := ensureRequestID(r)
 	recordedSkillName := sk.ID
 	if skillNameFromMetadata && sk.Name != "" {
@@ -1319,6 +1327,8 @@ func (h *ConnectedHandler) serveManagedSkillBundle(
 	}
 
 	sink := newBufferedResponseWriter()
+	var quotaErr error
+	var attemptID string
 	func() {
 		bw, _, usage := h.beginUsage(sink, r, tenant, usageledger.PlaneSkills, sk.ID)
 		defer usage.finish()
@@ -1335,10 +1345,33 @@ func (h *ConnectedHandler) serveManagedSkillBundle(
 				rec.PrincipalID = caller.PrincipalID
 			}
 		})
-		usage.uncosted()
+		if h.Quota == nil {
+			usage.uncosted()
+			bw.WriteHeader(http.StatusOK)
+			return
+		}
+		rawLease, prepErr := h.prepareSkillQuotaLease(r.Context(), r, tenant, caller, nil, sk, ver, minTier, ap, "")
+		if prepErr != nil {
+			quotaErr = prepErr
+			usage.noteError(prepErr)
+			bw.WriteHeader(quotaErrorStatus(prepErr))
+			return
+		}
+		attemptID, quotaErr = settleSkillQuotaLease(r.Context(), usage, rawLease, sk, ver)
+		if quotaErr != nil {
+			bw.WriteHeader(quotaErrorStatus(quotaErr))
+			return
+		}
 		bw.WriteHeader(http.StatusOK)
 	}()
 	h.flushLedger()
+	if quotaErr != nil {
+		writeQuotaFailure(w, r, quotaErr)
+		return
+	}
+	if attemptID != "" {
+		w.Header().Set(execution.AttemptHeader, attemptID)
+	}
 	updatedSum, evalErr := h.evaluateSkillTrust(r.Context(), tenant, sk, ver.Digest)
 	if evalErr != nil {
 		updatedSum = sum
@@ -1356,6 +1389,145 @@ func (h *ConnectedHandler) serveManagedSkillBundle(
 		RequestID:   reqID,
 		Files:       ver.Files,
 	})
+}
+
+func quotaErrorStatus(err error) int {
+	var failure *execution.StatusError
+	if errors.As(err, &failure) && failure.Status >= 400 {
+		return failure.Status
+	}
+	return http.StatusServiceUnavailable
+}
+
+func writeQuotaFailure(w http.ResponseWriter, r *http.Request, err error) {
+	var failure *execution.StatusError
+	if errors.As(err, &failure) {
+		if failure.RetryAfter > 0 {
+			seconds := failure.RetryAfter / time.Second
+			if failure.RetryAfter%time.Second != 0 {
+				seconds++
+			}
+			w.Header().Set("Retry-After", strconv.FormatInt(int64(seconds), 10))
+		}
+		Error(w, r, failure.Status, failure.Code, failure.Message)
+		return
+	}
+	Error(w, r, http.StatusServiceUnavailable, "QUOTA_UNAVAILABLE", "quota admission unavailable")
+}
+
+func (h *ConnectedHandler) prepareSkillQuotaLease(
+	ctx context.Context,
+	r *http.Request,
+	tenant string,
+	caller sharing.Caller,
+	ownerCaller *sharing.Caller,
+	sk *skillsplex.Skill,
+	ver *skillsplex.SkillVersion,
+	minTier string,
+	ap *AccessPoint,
+	idempotencySuffix string,
+) (execution.Lease, error) {
+	if h.Quota == nil {
+		return nil, nil
+	}
+	trustedCtx, err := h.trusted(r, sk.ID)
+	if err != nil {
+		return nil, quotaStatus(http.StatusUnauthorized, "QUOTA_IDENTITY_REQUIRED", "verified quota identity required")
+	}
+	headers := http.Header{}
+	for _, key := range []string{"Idempotency-Key", "X-Aiplex-Funding-Account", "X-Aiplex-Operation-Id"} {
+		if values := r.Header.Values(key); len(values) > 0 {
+			copied := append([]string(nil), values...)
+			if key == "Idempotency-Key" && idempotencySuffix != "" && len(copied) == 1 && copied[0] != "" {
+				copied[0] = copied[0] + ":" + idempotencySuffix
+			}
+			headers[key] = copied
+		}
+	}
+	configSnap := struct {
+		SkillID  string `json:"skill_id"`
+		Revision uint64 `json:"revision"`
+		Version  string `json:"version"`
+		Digest   string `json:"digest"`
+	}{sk.ID, sk.Revision, ver.Version, ver.Digest}
+	svc := h.skillsPlexService()
+	reauthorize := func(callCtx context.Context) error {
+		if svc == nil {
+			return quotaStatus(http.StatusServiceUnavailable, "QUOTA_SKILL_UNAVAILABLE", "skill registry unavailable")
+		}
+		tierFn := h.skillTierLookup(tenant)
+		if ownerCaller != nil {
+			if _, _, oErr := svc.GetBundle(callCtx, *ownerCaller, sk.ID, ver.Version, tierFn); oErr != nil {
+				return quotaStatus(http.StatusForbidden, "QUOTA_SKILL_GRANT_REVOKED", "shared agent owner skill access revoked")
+			}
+		}
+		freshSk, freshVer, gErr := svc.GetBundle(callCtx, caller, sk.ID, ver.Version, tierFn)
+		if gErr != nil || freshVer.Digest != ver.Digest {
+			return quotaStatus(http.StatusForbidden, "QUOTA_SKILL_GRANT_REVOKED", "current skill access required")
+		}
+		freshSum, tErr := h.evaluateSkillTrust(callCtx, tenant, freshSk, freshVer.Digest)
+		if tErr != nil {
+			return quotaStatus(http.StatusServiceUnavailable, "QUOTA_SKILL_UNAVAILABLE", "skill trust evaluation unavailable")
+		}
+		stillAllowed, _, _, _ := h.checkSkillTrustAndRules(callCtx, caller, freshSk, freshVer, freshSum, minTier, ap)
+		if !stillAllowed {
+			return quotaStatus(http.StatusForbidden, "QUOTA_SKILL_POLICY_DENIED", "skill trust or policy check denied dispatch")
+		}
+		return nil
+	}
+	return h.Quota.Prepare(ctx, r, QuotaInvocation{
+		Context:       trustedCtx,
+		Plane:         usageledger.PlaneSkills,
+		ResourceID:    sk.ID,
+		OperationID:   "skills/bundle",
+		Target:        quotaplex.Target{Provider: "aiplex-skills"},
+		Method:        r.Method,
+		Path:          r.URL.Path,
+		RawQuery:      r.URL.RawQuery,
+		Body:          []byte(ver.Digest),
+		Headers:       headers,
+		Configuration: configSnap,
+		Reauthorize:   reauthorize,
+	})
+}
+
+func settleSkillQuotaLease(
+	ctx context.Context,
+	usage *usageCapture,
+	rawLease execution.Lease,
+	sk *skillsplex.Skill,
+	ver *skillsplex.SkillVersion,
+) (string, error) {
+	var attemptID string
+	if receipt, ok := rawLease.(execution.Receipt); ok {
+		attemptID = receipt.AttemptID()
+	}
+	lease := rawLease
+	if usage != nil {
+		lease = usage.wrapLease(rawLease)
+	}
+	if dispErr := lease.BeforeDispatch(ctx); dispErr != nil {
+		_ = lease.Finish(ctx, execution.Result{Err: dispErr, NotSent: true})
+		return attemptID, dispErr
+	}
+	if obsErr := lease.Observe(ctx, execution.Observation{
+		Source:     "upstream",
+		ResourceID: sk.ID + "@" + ver.Version,
+		Counters:   map[string]int64{"requests": 1},
+		Cumulative: true,
+		Terminal:   true,
+	}); obsErr != nil {
+		_ = lease.Finish(ctx, execution.Result{Err: obsErr})
+		return attemptID, obsErr
+	}
+	if finErr := lease.Finish(ctx, execution.Result{
+		StatusCode:       http.StatusOK,
+		ResponseComplete: true,
+		Terminal:         true,
+	}); finErr != nil {
+		return attemptID, finErr
+	}
+	return attemptID, nil
 }
 
 // GetSharedSkillBundle serves GET /api/v1/skills/{id}/versions/{version}.

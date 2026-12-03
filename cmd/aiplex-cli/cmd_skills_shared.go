@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -215,6 +216,9 @@ func readSkillBundleDir(dir string) ([]aiplex.SkillFile, error) {
 			return err
 		}
 		rel = filepath.ToSlash(rel)
+		if rel == skillBundleReceiptFile {
+			return nil
+		}
 		raw, err := os.ReadFile(path)
 		if err != nil {
 			return err
@@ -238,6 +242,67 @@ func readSkillBundleDir(dir string) ([]aiplex.SkillFile, error) {
 		return nil, usageError(err.Error())
 	}
 	return norm, nil
+}
+
+const skillBundleReceiptFile = ".aiplex-skill-bundle.json"
+
+type skillBundleReceipt struct {
+	ManagedBy string `json:"managed_by"`
+	ID        string `json:"id"`
+	Version   string `json:"version"`
+	Digest    string `json:"digest"`
+}
+
+func isManagedSkillBundleDir(absOut string) bool {
+	receiptPath := filepath.Join(absOut, skillBundleReceiptFile)
+	st, err := os.Lstat(receiptPath)
+	if err != nil || !st.Mode().IsRegular() || st.Size() <= 0 || st.Size() > 8192 {
+		return false
+	}
+	raw, err := os.ReadFile(receiptPath)
+	if err != nil {
+		return false
+	}
+	var receipt skillBundleReceipt
+	if json.Unmarshal(raw, &receipt) != nil {
+		return false
+	}
+	return receipt.ManagedBy == "aiplex-skills-pull" && sharing.ValidDigest(receipt.Digest)
+}
+
+func preflightSkillPullDestination(outDir string, force bool) (string, error) {
+	absOut, err := filepath.Abs(outDir)
+	if err != nil {
+		return "", fmt.Errorf("resolve output directory: %w", err)
+	}
+	parentDir := filepath.Dir(absOut)
+	if parentDir == absOut {
+		return "", fmt.Errorf("refusing to write skill bundle to filesystem root %s", absOut)
+	}
+	if err := rejectSymlinkAncestors(absOut); err != nil {
+		return "", err
+	}
+	st, err := os.Lstat(absOut)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return absOut, nil
+		}
+		return "", fmt.Errorf("inspect output directory: %w", err)
+	}
+	if st.Mode()&fs.ModeSymlink != 0 {
+		return "", fmt.Errorf("output directory %s must not be a symlink", outDir)
+	}
+	if !st.IsDir() {
+		return "", fmt.Errorf("output path %s exists and is not a directory", outDir)
+	}
+	entries, err := os.ReadDir(absOut)
+	if err != nil {
+		return "", fmt.Errorf("read output directory %s: %w", outDir, err)
+	}
+	if len(entries) > 0 && !force && !isManagedSkillBundleDir(absOut) {
+		return "", fmt.Errorf("refusing to replace non-empty directory %s that was not created by 'aiplex skills pull' (pass --force to replace its contents)", outDir)
+	}
+	return absOut, nil
 }
 
 func rejectSymlinkAncestors(absPath string) error {
@@ -274,9 +339,13 @@ func rejectSymlinkAncestors(absPath string) error {
 
 // writeVerifiedSkillBundle verifies the canonical SHA-256 bundle digest and path
 // safety BEFORE creating directories or writing any file to disk, then stages
-// into a sibling temporary directory and atomically swaps outDir so revoked files
-// from prior versions are never retained.
+// into a sibling temporary directory and atomically swaps outDir when outDir is
+// empty or previously managed by aiplex skills pull.
 func writeVerifiedSkillBundle(outDir string, bundle *aiplex.SharedSkillBundle, expectedDigest string) error {
+	return writeVerifiedSkillBundleWithOptions(outDir, bundle, expectedDigest, false)
+}
+
+func writeVerifiedSkillBundleWithOptions(outDir string, bundle *aiplex.SharedSkillBundle, expectedDigest string, force bool) error {
 	if bundle == nil {
 		return fmt.Errorf("empty skill bundle response")
 	}
@@ -293,25 +362,11 @@ func writeVerifiedSkillBundle(outDir string, bundle *aiplex.SharedSkillBundle, e
 	if want := strings.TrimSpace(expectedDigest); want != "" && computed != want {
 		return fmt.Errorf("bundle digest verification failed: pinned %q does not match %q; refusing to write files", want, computed)
 	}
-	absOut, err := filepath.Abs(outDir)
+	absOut, err := preflightSkillPullDestination(outDir, force)
 	if err != nil {
-		return fmt.Errorf("resolve output directory: %w", err)
-	}
-	parentDir := filepath.Dir(absOut)
-	if parentDir == absOut {
-		return fmt.Errorf("refusing to write skill bundle to filesystem root %s", absOut)
-	}
-	if err := rejectSymlinkAncestors(absOut); err != nil {
 		return err
 	}
-	if st, err := os.Lstat(absOut); err == nil {
-		if st.Mode()&fs.ModeSymlink != 0 {
-			return fmt.Errorf("output directory %s must not be a symlink", outDir)
-		}
-		if !st.IsDir() {
-			return fmt.Errorf("output path %s exists and is not a directory", outDir)
-		}
-	}
+	parentDir := filepath.Dir(absOut)
 
 	type stagedFile struct {
 		relPath string
@@ -324,6 +379,9 @@ func writeVerifiedSkillBundle(outDir string, bundle *aiplex.SharedSkillBundle, e
 		rel, err := filepath.Rel(absOut, probe)
 		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			return fmt.Errorf("bundle file %q escapes output directory", f.Path)
+		}
+		if filepath.ToSlash(rel) == skillBundleReceiptFile {
+			return fmt.Errorf("bundle file %q is reserved for pull metadata", f.Path)
 		}
 		// Also reject symlinked intermediate components if outDir already exists.
 		cur := absOut
@@ -339,7 +397,7 @@ func writeVerifiedSkillBundle(outDir string, bundle *aiplex.SharedSkillBundle, e
 	if err := os.MkdirAll(parentDir, 0o755); err != nil {
 		return fmt.Errorf("create parent directory: %w", err)
 	}
-	if err := rejectSymlinkAncestors(absOut); err != nil {
+	if _, err := preflightSkillPullDestination(outDir, force); err != nil {
 		return err
 	}
 	stageDir, err := os.MkdirTemp(parentDir, ".aiplex-skill-stage-*")
@@ -364,6 +422,18 @@ func writeVerifiedSkillBundle(outDir string, bundle *aiplex.SharedSkillBundle, e
 		if err := os.WriteFile(target, sf.content, 0o644); err != nil {
 			return fmt.Errorf("write %s: %w", sf.relPath, err)
 		}
+	}
+	receiptBytes, err := json.MarshalIndent(skillBundleReceipt{
+		ManagedBy: "aiplex-skills-pull",
+		ID:        bundle.ID,
+		Version:   bundle.Version,
+		Digest:    computed,
+	}, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode bundle receipt: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(stageDir, skillBundleReceiptFile), append(receiptBytes, '\n'), 0o644); err != nil {
+		return fmt.Errorf("write bundle receipt: %w", err)
 	}
 
 	if _, statErr := os.Lstat(absOut); errors.Is(statErr, os.ErrNotExist) {
@@ -626,8 +696,9 @@ func skillsGetCmd() *cobra.Command {
 
 func skillsPullCmd() *cobra.Command {
 	var outDir, accessPoint, version, digest string
+	var force bool
 	cmd := &cobra.Command{
-		Use:   "pull <id> --out <dir> [--access-point <ap>] [--version <ver>] [--digest <sha256:...>] ",
+		Use:   "pull <id> --out <dir> [--access-point <ap>] [--version <ver>] [--digest <sha256:...>] [--force]",
 		Short: "Fetch a skill bundle, verify its canonical SHA-256 digest and write it to a directory",
 		Example: `  aiplex skills pull go-review --access-point local --out ./skills/go-review
   aiplex skills pull go-review --version 1.0.0 --out ./skills/go-review -o json`,
@@ -635,6 +706,9 @@ func skillsPullCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if strings.TrimSpace(outDir) == "" {
 				return usageError("--out <dir> is required")
+			}
+			if _, err := preflightSkillPullDestination(outDir, force); err != nil {
+				return err
 			}
 			bundle, err := newClient().GetSharedSkillBundle(cmd.Context(), args[0], aiplex.GetSkillBundleOptions{
 				AccessPoint: accessPoint,
@@ -644,7 +718,7 @@ func skillsPullCmd() *cobra.Command {
 			if err != nil {
 				return a2aErr("pull skill "+args[0], err)
 			}
-			if err := writeVerifiedSkillBundle(outDir, bundle, digest); err != nil {
+			if err := writeVerifiedSkillBundleWithOptions(outDir, bundle, digest, force); err != nil {
 				return err
 			}
 			if spStructured(cmd, bundle) {
@@ -660,6 +734,7 @@ func skillsPullCmd() *cobra.Command {
 	fl.StringVar(&accessPoint, "access-point", "", "Pull through an access point (enforces trust & CEL rules)")
 	fl.StringVar(&version, "version", "", "Immutable version to pull (default latest)")
 	fl.StringVar(&digest, "digest", "", "Expected canonical sha256:... digest to verify")
+	fl.BoolVar(&force, "force", false, "Replace an existing non-empty directory not created by 'aiplex skills pull'")
 	_ = cmd.MarkFlagRequired("out")
 	return cmd
 }

@@ -120,7 +120,7 @@ func (h *ConnectedHandler) beginUsage(w http.ResponseWriter, r *http.Request, te
 			if groups == nil {
 				groups = []string{}
 			}
-			c.record.CallerGroups = usageledger.DeduplicateCallerGroups(groups)
+			c.record.CallerGroups = usageledger.SanitizeCallerGroups(groups)
 		}
 	}
 	if call := accessPointCallFrom(r.Context()); call != nil {

@@ -52,8 +52,10 @@ const (
 
 	// MaxTextLength bounds every identifier stored on a record.
 	MaxTextLength = 512
-	// MaxCallerGroups bounds caller_groups on one record.
-	MaxCallerGroups = 128
+	// MaxCallerGroups bounds caller_groups on one record, matching WIF claim bounds.
+	MaxCallerGroups = 1024
+	// MaxCallerGroupLength bounds a single caller_groups entry, matching WIF claim bounds.
+	MaxCallerGroupLength = 1024
 	// MaxScale bounds fixed-point money precision, matching QuotaPlex meters.
 	MaxScale = 18
 	// MaxRecordTokens bounds any single-record token counter so malformed or
@@ -467,7 +469,7 @@ func (r Record) ValidateWith(opts ValidationOptions) error {
 		return invalid("caller_groups is bounded to %d entries", MaxCallerGroups)
 	}
 	for _, grp := range r.CallerGroups {
-		if !validText(grp, true) {
+		if !ValidCallerGroup(grp) {
 			return invalid("caller_groups entries are bounded printable text")
 		}
 	}
@@ -538,6 +540,37 @@ func DeduplicateCallerGroups(groups []string) []string {
 		}
 	}
 	return out
+}
+
+// ValidCallerGroup checks that a single group identifier is non-empty, bounded
+// to MaxCallerGroupLength, trimmed, valid UTF-8, and free of control characters.
+func ValidCallerGroup(value string) bool {
+	if value == "" || len(value) > MaxCallerGroupLength || strings.TrimSpace(value) != value || !utf8.ValidString(value) {
+		return false
+	}
+	for _, r := range value {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+// SanitizeCallerGroups deduplicates groups and verifies every entry and total
+// count fit ledger bounds. If groups is nil or exceeds ledger bounds, it
+// returns nil (explicitly unknown, never truncated, so group-owner peer
+// exclusion fails closed without discarding the exchange record).
+func SanitizeCallerGroups(groups []string) []string {
+	deduped := DeduplicateCallerGroups(groups)
+	if deduped == nil || len(deduped) > MaxCallerGroups {
+		return nil
+	}
+	for _, g := range deduped {
+		if !ValidCallerGroup(g) {
+			return nil
+		}
+	}
+	return deduped
 }
 
 // Validate checks the cost basis and fixed-point amount.

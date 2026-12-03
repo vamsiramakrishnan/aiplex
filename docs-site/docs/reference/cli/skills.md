@@ -294,7 +294,7 @@ Exit codes:
 Fetch a skill bundle, verify its canonical SHA-256 digest and write it to a directory
 
 Usage:
-  aiplex skills pull <id> --out <dir> [--access-point <ap>] [--version <ver>] [--digest <sha256:...>]  [flags]
+  aiplex skills pull <id> --out <dir> [--access-point <ap>] [--version <ver>] [--digest <sha256:...>] [--force] [flags]
 
 Examples:
   aiplex skills pull go-review --access-point local --out ./skills/go-review
@@ -303,6 +303,7 @@ Examples:
 Flags:
       --access-point string   Pull through an access point (enforces trust & CEL rules)
       --digest string         Expected canonical sha256:... digest to verify
+      --force                 Replace an existing non-empty directory not created by 'aiplex skills pull'
   -h, --help                  help for pull
       --out string            Destination directory for verified bundle files (required)
       --version string        Immutable version to pull (default latest)

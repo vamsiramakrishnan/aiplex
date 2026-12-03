@@ -132,7 +132,7 @@ func NewQuotaHost(ctx context.Context, cfg QuotaHostConfig, store quotaplex.Stor
 				return nil, fmt.Errorf("quota bindings require exact selectors, not wildcard patterns")
 			}
 		}
-		if binding.Plane != "llmplex" && binding.Plane != "mcplex" && binding.Plane != "a2aplex" {
+		if binding.Plane != "llmplex" && binding.Plane != "mcplex" && binding.Plane != "a2aplex" && binding.Plane != "skillsplex" {
 			return nil, fmt.Errorf("quota binding plane is unsupported")
 		}
 		idKey := binding.TenantID + "\x00" + binding.ID
@@ -422,6 +422,21 @@ func (h *QuotaHost) prepare(ctx context.Context, r *http.Request, in QuotaInvoca
 	}
 	key := quotaBindingKey(in.Context.TenantID, in.Plane, in.ResourceID, in.OperationID, in.Model)
 	binding, ok := h.bindings[key]
+	if !ok && in.Plane == "skillsplex" && in.OperationID == "skills/bundle" && in.Model == "" {
+		if reqMeter, hasMeter, _ := meterOfUnit(tenant.policy.Policy().Meters, "requests", "requests"); hasMeter {
+			binding = QuotaBinding{
+				ID:          "skillsplex:" + in.ResourceID + ":" + in.OperationID,
+				TenantID:    in.Context.TenantID,
+				Plane:       "skillsplex",
+				ResourceID:  in.ResourceID,
+				OperationID: in.OperationID,
+				Profile:     quotaProfileRequests,
+				Provider:    "aiplex-skills",
+				Meters:      map[string]string{"requests": reqMeter},
+			}
+			ok = true
+		}
+	}
 	if !ok {
 		return nil, quotaStatus(503, "QUOTA_COVERAGE_UNAVAILABLE", "operation has no protected quota binding")
 	}

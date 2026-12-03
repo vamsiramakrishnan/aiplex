@@ -341,10 +341,14 @@ func isCallerEligibilityDenial(r usageledger.Record) bool {
 	if r.HTTPStatus == 401 || r.HTTPStatus == 407 || r.HTTPStatus == 429 {
 		return true
 	}
+	if strings.HasPrefix(r.ErrorClass, "quota_") {
+		return true
+	}
 	switch r.ErrorClass {
-	case "unauthorized", "forbidden", "action_denied", "share_access_denied",
-		"caller_eligibility_denied", "rate_limited", "quota_exceeded",
-		"budget_exceeded", "capacity_shed", "tool_policy_denied":
+	case "unauthenticated", "unauthorized", "forbidden", "permission_denied",
+		"action_denied", "caller_not_allowed", "share_access_denied",
+		"trust_policy_denied", "caller_eligibility_denied", "rate_limited",
+		"quota_exceeded", "budget_exceeded", "capacity_shed", "tool_policy_denied":
 		return true
 	}
 	switch r.ToolPolicyRule {
