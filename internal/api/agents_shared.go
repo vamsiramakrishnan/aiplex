@@ -306,6 +306,7 @@ func (h *ConnectedHandler) UpdateAgentConnectionShares(w http.ResponseWriter, r 
 		}
 		grants[i] = cp
 	}
+	grants = sharing.QualifyGrantsForCaller(caller, grants)
 	if err := sharing.ValidateGrantsForCaller(caller, originalOwner, grants); err != nil {
 		writeAgentPlexError(w, r, err)
 		return
@@ -787,7 +788,7 @@ func (h *ConnectedHandler) publishSharedAgentVersionForCaller(w http.ResponseWri
 		Notes:            env.Notes,
 		Spec:             spec,
 		ExpectedRevision: expectedRev,
-	})
+	}, h.agentTierLookup(tenant))
 	if err != nil {
 		writeAgentPlexError(w, r, err)
 		return
@@ -853,7 +854,7 @@ func (h *ConnectedHandler) updateSharedAgentSharesForCaller(w http.ResponseWrite
 		}
 		expectedRev = rec.Revision
 	}
-	ag, err := svc.UpdateSharing(r.Context(), caller, id, expectedRev, req.Visibility, req.Grants, req.Owner)
+	ag, err := svc.UpdateSharing(r.Context(), caller, id, expectedRev, req.Visibility, req.Grants, req.Owner, h.agentTierLookup(tenant))
 	if err != nil {
 		writeAgentPlexError(w, r, err)
 		return
@@ -1382,9 +1383,15 @@ func (h *ConnectedHandler) checkAgentTrustAndRules(
 		if err != nil {
 			return false, "", toolpolicy.ClassError, "access point agent policy rules could not be evaluated; the request was refused"
 		}
-		args, err := toolpolicy.ParseArgs(rawArgs)
-		if err != nil {
+		var args map[string]any
+		if len(bytes.TrimSpace(rawArgs)) == 0 {
 			args = map[string]any{}
+		} else {
+			args, err = toolpolicy.ParseArgs(rawArgs)
+			if err != nil {
+				telemetry.Metrics().RecordToolPolicy(ctx, "error")
+				return false, "", toolpolicy.ClassError, "access point agent policy rules could not inspect the invocation body; the request was refused"
+			}
 		}
 		tf := sum.ToolPolicyFacts()
 		facts := toolpolicy.Facts{

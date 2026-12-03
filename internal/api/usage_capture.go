@@ -21,6 +21,7 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/vamsiramakrishnan/aiplex/internal/auth"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/pkg/cloudagents"
 	"github.com/vamsiramakrishnan/aiplex/pkg/contracts"
@@ -29,6 +30,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/providerlimits"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/routing"
+	"github.com/vamsiramakrishnan/aiplex/pkg/sharing"
 	"github.com/vamsiramakrishnan/aiplex/pkg/telemetry"
 	"github.com/vamsiramakrishnan/aiplex/pkg/toolexec"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
@@ -120,7 +122,8 @@ func (h *ConnectedHandler) beginUsage(w http.ResponseWriter, r *http.Request, te
 			if groups == nil {
 				groups = []string{}
 			}
-			c.record.CallerGroups = usageledger.SanitizeCallerGroups(groups)
+			qualified := sharing.QualifyGroups(auth.MembershipSource(identity.Provider, identity.PoolID), groups)
+			c.record.CallerGroups = usageledger.SanitizeCallerGroups(qualified)
 		}
 	}
 	if call := accessPointCallFrom(r.Context()); call != nil {

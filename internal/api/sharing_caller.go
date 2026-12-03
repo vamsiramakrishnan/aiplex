@@ -201,7 +201,9 @@ func (h *ConnectedHandler) sharingCaller(r *http.Request, tenant string) (sharin
 				PrincipalID: DevLocalPrincipalID,
 				CallerKind:  sharing.CallerUser,
 				IsWorkforce: true,
+				GroupSource: auth.MembershipSource("dev-local", tenant),
 				Groups:      []string{},
+				RawGroups:   []string{},
 				GroupsKnown: true,
 				IsAdmin:     true,
 			}, nil
@@ -226,24 +228,28 @@ func (h *ConnectedHandler) sharingCaller(r *http.Request, tenant string) (sharin
 	if clientID == "" && identity.AuthorizedParty != "" {
 		clientID = identity.AuthorizedParty
 	}
+	groupSource := auth.MembershipSource(identity.Provider, identity.PoolID)
 	caller := sharing.Caller{
 		TenantID:    tenant,
 		PrincipalID: identity.PrincipalID,
 		CallerKind:  resolved.Kind,
 		IsWorkforce: identity.IsWorkforce,
+		GroupSource: groupSource,
 		AgentID:     agentID,
 		ClientID:    clientID,
 		IsAdmin:     resolved.Kind != CallerAgent && identity.ActorID == "" && HasRole(access, models.RoleAdmin),
 	}
 	if identity.HasKnownGroups() {
 		caller.GroupsKnown = true
-		caller.Groups = append([]string{}, identity.Groups...)
+		caller.RawGroups = append([]string{}, identity.Groups...)
+		caller.Groups = sharing.QualifyGroups(groupSource, identity.Groups)
 	}
 	return caller, nil
 }
 
 // policyCallerFromSharing converts a verified sharing.Caller into toolpolicy.Caller
-// for CEL evaluation on SkillRules and AgentRules.
+// for CEL evaluation on SkillRules and AgentRules. Per docs/tool-policy-rules.md,
+// CEL caller.groups holds raw IdP group IDs (unqualified by membership source).
 func policyCallerFromSharing(c sharing.Caller) toolpolicy.Caller {
 	out := toolpolicy.Caller{
 		Kind:        c.CallerKind,
@@ -253,7 +259,14 @@ func policyCallerFromSharing(c sharing.Caller) toolpolicy.Caller {
 		Client:      c.ClientID,
 	}
 	if c.GroupsKnown {
-		out.Groups = append([]string{}, c.Groups...)
+		if c.RawGroups != nil {
+			out.Groups = append([]string{}, c.RawGroups...)
+		} else {
+			out.Groups = make([]string, len(c.Groups))
+			for i, g := range c.Groups {
+				out.Groups[i] = sharing.StripGroupSource(g)
+			}
+		}
 	}
 	return out
 }
@@ -404,14 +417,7 @@ func isResourceOwnerCaller(caller sharing.Caller, owner sharing.Owner) bool {
 			return true
 		}
 	}
-	if owner.Group != "" && caller.GroupsKnown {
-		for _, g := range caller.Groups {
-			if g == owner.Group {
-				return true
-			}
-		}
-	}
-	return false
+	return sharing.CallerMatchesGroup(caller, owner.Group)
 }
 
 func callerFromResourceOwner(tenant string, owner sharing.Owner) sharing.Caller {
@@ -428,6 +434,10 @@ func callerFromResourceOwner(tenant string, owner sharing.Owner) sharing.Caller 
 	if owner.Group != "" {
 		c.GroupsKnown = true
 		c.Groups = []string{owner.Group}
+		if sharing.IsSourceQualifiedGroup(owner.Group) {
+			c.GroupSource = owner.Group[:71]
+			c.RawGroups = []string{owner.Group[72:]}
+		}
 	}
 	return c
 }

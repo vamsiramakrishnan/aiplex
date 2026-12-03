@@ -584,7 +584,7 @@ func (h *ConnectedHandler) publishSkillVersionForCaller(w http.ResponseWriter, r
 		Description:      req.Description,
 		Files:            req.Files,
 		ExpectedRevision: expectedRev,
-	})
+	}, h.skillTierLookup(tenant))
 	if err != nil {
 		writeSkillsPlexError(w, r, err)
 		return
@@ -658,7 +658,7 @@ func (h *ConnectedHandler) updateSkillSharesForCaller(w http.ResponseWriter, r *
 		}
 		expectedRev = rec.Revision
 	}
-	sk, err := svc.UpdateSharing(r.Context(), caller, id, expectedRev, req.Visibility, req.Grants, req.Owner)
+	sk, err := svc.UpdateSharing(r.Context(), caller, id, expectedRev, req.Visibility, req.Grants, req.Owner, h.skillTierLookup(tenant))
 	if err != nil {
 		writeSkillsPlexError(w, r, err)
 		return

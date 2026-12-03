@@ -616,8 +616,18 @@ func (s *Service) Evaluate(ctx context.Context, target Target) (Summary, error) 
 		if target.Provenance.CreatedByAgentID != "" && (r.ActorID == target.Provenance.CreatedByAgentID || r.PrincipalID == target.Provenance.CreatedByAgentID) {
 			isOwner = true
 		}
-		if policy.ExcludeOwnerFromPeerCount && target.Owner.Group != "" && r.CallerGroups != nil && slices.Contains(r.CallerGroups, target.Owner.Group) {
-			isOwner = true
+		if policy.ExcludeOwnerFromPeerCount && target.Owner.Group != "" && r.CallerGroups != nil {
+			if slices.Contains(r.CallerGroups, target.Owner.Group) {
+				isOwner = true
+			} else if sharing.IsSourceQualifiedGroup(target.Owner.Group) {
+				rawOwnerGroup := sharing.StripGroupSource(target.Owner.Group)
+				for _, cg := range r.CallerGroups {
+					if !sharing.IsSourceQualifiedGroup(cg) && cg == rawOwnerGroup {
+						isOwner = true
+						break
+					}
+				}
+			}
 		}
 		// Fail closed when Owner.Group is set and CallerGroups is unknown (nil).
 		unknownGroupWhenGroupOwned := policy.ExcludeOwnerFromPeerCount && target.Owner.Group != "" && r.CallerGroups == nil

@@ -54,8 +54,8 @@ const (
 	MaxTextLength = 512
 	// MaxCallerGroups bounds caller_groups on one record, matching WIF claim bounds.
 	MaxCallerGroups = 1024
-	// MaxCallerGroupLength bounds a single caller_groups entry, matching WIF claim bounds.
-	MaxCallerGroupLength = 1024
+	// MaxCallerGroupLength bounds a single caller_groups entry (72-byte source prefix + 1024-byte WIF claim).
+	MaxCallerGroupLength = 1100
 	// MaxScale bounds fixed-point money precision, matching QuotaPlex meters.
 	MaxScale = 18
 	// MaxRecordTokens bounds any single-record token counter so malformed or

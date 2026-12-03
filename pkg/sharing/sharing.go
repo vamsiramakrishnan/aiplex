@@ -61,6 +61,7 @@ const (
 	MaxGrants       = 128
 	MaxVerbsPerRule = 8
 	MaxIDLength     = 256
+	MaxGroupLength  = 1100
 )
 
 var (
@@ -70,8 +71,9 @@ var (
 	ErrInvalidGrant      = errors.New("sharing: invalid grant")
 	ErrInvalidVisibility = errors.New("sharing: invalid visibility")
 
-	digestPattern  = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
-	versionPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+	digestPattern       = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	versionPattern      = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+	sourcePrefixPattern = regexp.MustCompile(`^source-[0-9a-f]{64}:`)
 )
 
 // Owner identifies the verified principal, optional group, and optional
@@ -181,11 +183,95 @@ type Caller struct {
 	PrincipalID string   `json:"principal_id"`
 	CallerKind  string   `json:"caller_kind"`
 	IsWorkforce bool     `json:"is_workforce,omitempty"`
+	GroupSource string   `json:"group_source,omitempty"`
 	Groups      []string `json:"groups,omitempty"`
+	RawGroups   []string `json:"raw_groups,omitempty"`
 	GroupsKnown bool     `json:"groups_known,omitempty"`
 	AgentID     string   `json:"agent_id,omitempty"`
 	ClientID    string   `json:"client_id,omitempty"`
 	IsAdmin     bool     `json:"is_admin,omitempty"`
+}
+
+// IsSourceQualifiedGroup reports whether group carries a canonical
+// "source-<64hex>:<id>" membership source prefix.
+func IsSourceQualifiedGroup(group string) bool {
+	return len(group) > 72 && sourcePrefixPattern.MatchString(group)
+}
+
+// StripGroupSource removes a canonical "source-<64hex>:" prefix when present.
+func StripGroupSource(group string) string {
+	if IsSourceQualifiedGroup(group) {
+		return group[72:]
+	}
+	return group
+}
+
+// QualifyGroup namespaces a raw group ID under source ("source-<64hex>:<group>")
+// when source is non-empty and group is not already source-qualified.
+func QualifyGroup(source, group string) string {
+	if source == "" || group == "" || IsSourceQualifiedGroup(group) {
+		return group
+	}
+	return source + ":" + group
+}
+
+// QualifyGroups returns a copy of groups with each entry qualified under source.
+// Preserves nil vs empty slice semantics.
+func QualifyGroups(source string, groups []string) []string {
+	if groups == nil {
+		return nil
+	}
+	out := make([]string, len(groups))
+	for i, g := range groups {
+		out[i] = QualifyGroup(source, g)
+	}
+	return out
+}
+
+// QualifyGrantsForCaller canonicalizes SubjectGroup grant subjects with
+// caller.GroupSource when caller is bound to a verified membership source.
+func QualifyGrantsForCaller(caller Caller, grants []Grant) []Grant {
+	if len(grants) == 0 || caller.GroupSource == "" {
+		return grants
+	}
+	out := make([]Grant, len(grants))
+	for i, g := range grants {
+		cp := g.Clone()
+		if cp.SubjectKind == SubjectGroup && cp.Subject != "" {
+			cp.Subject = QualifyGroup(caller.GroupSource, cp.Subject)
+		}
+		out[i] = cp
+	}
+	return out
+}
+
+// CallerMatchesGroup reports whether caller is a verified member of storedGroup.
+// When caller.GroupSource is set, storedGroup must be source-qualified and match
+// caller's own membership source (failing closed on unqualified legacy groups or
+// groups from a different identity provider or pool).
+func CallerMatchesGroup(caller Caller, storedGroup string) bool {
+	if storedGroup == "" || !caller.GroupsKnown || len(caller.Groups) == 0 {
+		return false
+	}
+	if caller.GroupSource != "" {
+		if !IsSourceQualifiedGroup(storedGroup) {
+			return false
+		}
+		prefix := caller.GroupSource + ":"
+		for _, g := range caller.Groups {
+			qg := g
+			if !IsSourceQualifiedGroup(qg) {
+				qg = prefix + qg
+			} else if !strings.HasPrefix(qg, prefix) {
+				continue
+			}
+			if qg == storedGroup {
+				return true
+			}
+		}
+		return false
+	}
+	return slices.Contains(caller.Groups, storedGroup)
 }
 
 // Decision describes an authorization outcome and why it was reached.
@@ -332,10 +418,16 @@ func ValidateOwnerForCaller(caller Caller, requested Owner) (Owner, error) {
 	}
 
 	if out.Group != "" {
-		if !validBoundedString(out.Group, MaxIDLength) {
+		if !validBoundedString(out.Group, MaxGroupLength) {
 			return Owner{}, fmt.Errorf("%w: invalid owner group", ErrInvalidOwner)
 		}
-		if !caller.IsAdmin && (!caller.GroupsKnown || !slices.Contains(caller.Groups, out.Group)) {
+		if caller.GroupSource != "" {
+			out.Group = QualifyGroup(caller.GroupSource, out.Group)
+			if !validBoundedString(out.Group, MaxGroupLength) {
+				return Owner{}, fmt.Errorf("%w: invalid owner group", ErrInvalidOwner)
+			}
+		}
+		if !caller.IsAdmin && !CallerMatchesGroup(caller, out.Group) {
 			return Owner{}, fmt.Errorf("%w: caller is not a verified member of group %q", ErrInvalidOwner, out.Group)
 		}
 	}
@@ -380,7 +472,11 @@ func ValidateGrants(grants []Grant) error {
 		if !ValidSubjectKind(g.SubjectKind) {
 			return fmt.Errorf("%w: grant[%d] invalid subject_kind %q", ErrInvalidGrant, i, g.SubjectKind)
 		}
-		if !validBoundedString(g.Subject, MaxIDLength) {
+		maxSubjLen := MaxIDLength
+		if g.SubjectKind == SubjectGroup {
+			maxSubjLen = MaxGroupLength
+		}
+		if !validBoundedString(g.Subject, maxSubjLen) {
 			return fmt.Errorf("%w: grant[%d] subject required", ErrInvalidGrant, i)
 		}
 		if len(g.Verbs) == 0 || len(g.Verbs) > MaxVerbsPerRule {
@@ -526,7 +622,7 @@ func Authorize(
 		}
 	}
 
-	isGroupOwner := owner.Group != "" && caller.GroupsKnown && slices.Contains(caller.Groups, owner.Group)
+	isGroupOwner := CallerMatchesGroup(caller, owner.Group)
 	if isGroupOwner {
 		if verb == VerbManage && caller.CallerKind == CallerAgent {
 			if owner.AgentID != "" && owner.AgentID == caller.AgentID {
@@ -575,7 +671,7 @@ func Authorize(
 			if verb == VerbManage && caller.CallerKind == CallerAgent {
 				subjectMatched = false
 			} else {
-				subjectMatched = caller.GroupsKnown && g.Subject != "" && slices.Contains(caller.Groups, g.Subject)
+				subjectMatched = CallerMatchesGroup(caller, g.Subject)
 			}
 		case SubjectAgent:
 			subjectMatched = caller.CallerKind == CallerAgent && caller.AgentID != "" && caller.AgentID == g.Subject

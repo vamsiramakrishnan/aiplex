@@ -16,6 +16,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
+	"github.com/vamsiramakrishnan/aiplex/pkg/toolpolicy"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 )
 
@@ -401,3 +402,249 @@ func TestCodexPR27_ChildModelMissingGrantsDoNotQuarantineAttestedSharedAgent(t *
 		t.Fatalf("expected authorized Alice invocation to succeed with 200 OK, got %d %s", wAlice.Code, wAlice.Body.String())
 	}
 }
+
+// Codex PR #27 Round 2 P1 #1: When access point AgentRules are configured and
+// toolpolicy.ParseArgs fails (for example on a >64 KiB JSON payload),
+// checkAgentTrustAndRules must fail closed rather than evaluating rules against
+// an empty args map {}.
+func TestCodexPR27_AgentRulesRejectOversizedBodyInsteadOfBypassingArgRules(t *testing.T) {
+	env := newSharingTrustEnv(t)
+	env.putAccessPoint(AccessPoint{
+		ID:          "agent-rules-ap",
+		CallerKinds: []string{CallerUser, CallerAgent},
+		Models:      []AccessPointModel{{Name: "mock-gpt", SurfaceRef: "openai-surf", NativeModel: "mock-gpt"}},
+		AgentRules: []toolpolicy.Rule{{
+			ID:      "deny-secret-op",
+			When:    "'operation' in args && args.operation == 'secret'",
+			Effect:  toolpolicy.Deny,
+			Message: "secret operation forbidden",
+		}},
+	})
+
+	env.asUser("alice", nil, []string{"eng"}, "llm:surface:*", "llm:model:*")
+	wCreate := env.do(http.MethodPost, "/ap/agent-rules-ap/agents/shared", `{
+		"id": "guarded-agent",
+		"name": "Guarded Agent",
+		"visibility": "tenant",
+		"model": "mock-gpt",
+		"instructions": "Help safely."
+	}`)
+	if wCreate.Code != http.StatusCreated {
+		t.Fatalf("create shared agent: %d %s", wCreate.Code, wCreate.Body.String())
+	}
+
+	// Small benign request succeeds:
+	if wOK := env.do(http.MethodPost, "/ap/agent-rules-ap/agents/guarded-agent/invoke", `{"input":"hello","operation":"public"}`); wOK.Code != http.StatusOK {
+		t.Fatalf("expected benign small body 200 OK, got %d %s", wOK.Code, wOK.Body.String())
+	}
+	// Small forbidden operation is denied:
+	if wDeny := env.do(http.MethodPost, "/ap/agent-rules-ap/agents/guarded-agent/invoke", `{"input":"hello","operation":"secret"}`); wDeny.Code != http.StatusForbidden {
+		t.Fatalf("expected small secret op 403, got %d %s", wDeny.Code, wDeny.Body.String())
+	}
+	// Oversized (>64 KiB) body carrying operation="secret" MUST fail closed (403), NEVER slip through as args={}!
+	oversized := fmt.Sprintf(`{"operation":"secret","input":%q}`, strings.Repeat("A", 70_000))
+	wOversized := env.do(http.MethodPost, "/ap/agent-rules-ap/agents/guarded-agent/invoke", oversized)
+	if wOversized.Code != http.StatusForbidden {
+		t.Fatalf("expected >64 KiB invocation body to fail closed (403) when AgentRules are active, got %d %s", wOversized.Code, wOversized.Body.String())
+	}
+}
+
+// Codex PR #27 Round 2 P1 #2: Group ownership, SubjectGroup grants, and trust
+// owner-group peer exclusion must be source-qualified by (Provider, PoolID) so
+// two identity pools in the same tenant with the same raw group name ("eng")
+// never collide, while CEL caller.groups continues to expose raw IdP group IDs.
+func TestCodexPR27_MultiPoolSameGroupNameIsolatedAcrossOwnershipSharingAndTrust(t *testing.T) {
+	env := newSharingTrustEnv(t)
+	env.putAccessPoint(AccessPoint{
+		ID:          "cel-ap",
+		CallerKinds: []string{CallerUser, CallerAgent},
+		Models:      []AccessPointModel{{Name: "mock-gpt", SurfaceRef: "openai-surf", NativeModel: "mock-gpt"}},
+		SkillRules: []toolpolicy.Rule{{
+			ID:      "require-raw-eng-group",
+			When:    "!(caller.groups_known && 'eng' in caller.groups)",
+			Effect:  toolpolicy.Deny,
+			Message: "raw eng group required by CEL",
+		}},
+	})
+
+	setPoolUser := func(issuer, pool, subject string, groups []string) *models.WIFIdentity {
+		id := &models.WIFIdentity{
+			PrincipalID: auth.CanonicalPrincipalID(issuer, pool, subject),
+			Subject:     subject,
+			Provider:    issuer,
+			PoolID:      pool,
+			IsWorkforce: true,
+			Groups:      groups,
+			GroupsKnown: true,
+		}
+		env.mu.Lock()
+		env.identity = id
+		env.roles = nil
+		env.scopes = nil
+		env.mu.Unlock()
+		return id
+	}
+
+	// Pool A Alice ("eng") creates a private group-owned skill, a group-shared skill, and a tenant-visible group-owned skill.
+	setPoolUser("https://idp-a.example", "pool-a", "alice", []string{"eng"})
+	if w := env.do(http.MethodPost, "/ap/cel-ap/skills", `{
+		"id": "pool-a-owned",
+		"name": "pool-a-owned",
+		"visibility": "private",
+		"owner": {"group": "eng"},
+		"files": [{"path": "SKILL.md", "content": "---\nname: pool-a-owned\ndescription: d\n---\n# Body\n"}]
+	}`); w.Code != http.StatusCreated {
+		t.Fatalf("create pool-a-owned: %d %s", w.Code, w.Body.String())
+	}
+	if w := env.do(http.MethodPost, "/ap/cel-ap/skills", `{
+		"id": "pool-a-shared",
+		"name": "pool-a-shared",
+		"visibility": "shared",
+		"grants": [{"subject_kind": "group", "subject": "eng", "verbs": ["read", "use", "fork"]}],
+		"files": [{"path": "SKILL.md", "content": "---\nname: pool-a-shared\ndescription: d\n---\n# Body\n"}]
+	}`); w.Code != http.StatusCreated {
+		t.Fatalf("create pool-a-shared: %d %s", w.Code, w.Body.String())
+	}
+	if w := env.do(http.MethodPost, "/ap/cel-ap/skills", `{
+		"id": "pool-a-tenant-skill",
+		"name": "pool-a-tenant-skill",
+		"visibility": "tenant",
+		"owner": {"group": "eng"},
+		"files": [{"path": "SKILL.md", "content": "---\nname: pool-a-tenant-skill\ndescription: d\n---\n# Body\n"}]
+	}`); w.Code != http.StatusCreated {
+		t.Fatalf("create pool-a-tenant-skill: %d %s", w.Code, w.Body.String())
+	}
+
+	// Pool A Bob ("eng") succeeds on both AND passes CEL `'eng' in caller.groups`:
+	setPoolUser("https://idp-a.example", "pool-a", "bob", []string{"eng"})
+	if w := env.do(http.MethodGet, "/ap/cel-ap/skills/pool-a-owned/bundle", ""); w.Code != http.StatusOK {
+		t.Fatalf("pool-a bob pull pool-a-owned failed: %d %s", w.Code, w.Body.String())
+	}
+	if w := env.do(http.MethodGet, "/ap/cel-ap/skills/pool-a-shared/bundle", ""); w.Code != http.StatusOK {
+		t.Fatalf("pool-a bob pull pool-a-shared failed: %d %s", w.Code, w.Body.String())
+	}
+	if w := env.do(http.MethodGet, "/ap/cel-ap/skills/pool-a-tenant-skill/bundle", ""); w.Code != http.StatusOK {
+		t.Fatalf("pool-a bob pull pool-a-tenant-skill failed: %d %s", w.Code, w.Body.String())
+	}
+	wListBob := env.do(http.MethodGet, "/api/v1/skills?owner_group=eng", "")
+	if wListBob.Code != http.StatusOK || !strings.Contains(wListBob.Body.String(), `"pool-a-owned"`) {
+		t.Fatalf("expected pool-a bob owner_group=eng filter to return pool-a-owned, got %d %s", wListBob.Code, wListBob.Body.String())
+	}
+
+	// Pool B Mallory ALSO has group "eng", but from https://idp-b.example / pool-b!
+	// Mallory MUST be denied on pool-a-owned and pool-a-shared, and ?owner_group=eng must NOT match pool-a's group!
+	setPoolUser("https://idp-b.example", "pool-b", "mallory", []string{"eng"})
+	if w := env.do(http.MethodGet, "/ap/cel-ap/skills/pool-a-owned/bundle", ""); w.Code != http.StatusForbidden {
+		t.Fatalf("pool-b mallory MUST NOT match pool-a owner group 'eng', got %d %s", w.Code, w.Body.String())
+	}
+	if w := env.do(http.MethodGet, "/ap/cel-ap/skills/pool-a-shared/bundle", ""); w.Code != http.StatusForbidden {
+		t.Fatalf("pool-b mallory MUST NOT match pool-a SubjectGroup grant 'eng', got %d %s", w.Code, w.Body.String())
+	}
+	wListMallory := env.do(http.MethodGet, "/api/v1/skills?owner_group=eng", "")
+	if wListMallory.Code != http.StatusOK || strings.Contains(wListMallory.Body.String(), `"pool-a-owned"`) || strings.Contains(wListMallory.Body.String(), `"pool-a-tenant-skill"`) {
+		t.Fatalf("pool-b mallory ?owner_group=eng MUST NOT match pool-a skills, got %s", wListMallory.Body.String())
+	}
+
+	// Mallory CAN pull tenant-visible pool-a-tenant-skill (passing CEL `'eng' in caller.groups`),
+	// and Mallory counts as 1 non-owner peer while Pool A Bob was excluded as same-source group owner!
+	if w := env.do(http.MethodGet, "/ap/cel-ap/skills/pool-a-tenant-skill/bundle", ""); w.Code != http.StatusOK {
+		t.Fatalf("pool-b mallory pull tenant-visible skill failed: %d %s", w.Code, w.Body.String())
+	}
+	wTrust := env.do(http.MethodGet, "/ap/cel-ap/skills/pool-a-tenant-skill/trust", "")
+	if wTrust.Code != http.StatusOK {
+		t.Fatalf("get trust: %d %s", wTrust.Code, wTrust.Body.String())
+	}
+	var sum struct {
+		TotalManagedUses           int64 `json:"total_managed_uses"`
+		DistinctNonOwnerPrincipals int64 `json:"distinct_non_owner_principals"`
+	}
+	if err := json.Unmarshal(wTrust.Body.Bytes(), &sum); err != nil {
+		t.Fatal(err)
+	}
+	if sum.TotalManagedUses != 2 || sum.DistinctNonOwnerPrincipals != 1 {
+		t.Fatalf("expected TotalManagedUses=2 and DistinctNonOwnerPrincipals=1 (Mallory from pool-b only; Bob from pool-a excluded as owner group), got %+v", sum)
+	}
+}
+
+// Codex PR #27 Round 2 P2 #3: Non-owner callers holding a VerbManage grant with
+// min_trust_tier ("verified") must be refused while the resource is unverified
+// and allowed to call UpdateSharing and PublishVersion once the latest digest
+// reaches that trust tier, across both SkillsPlex and AgentPlex.
+func TestCodexPR27_ManageGrantWithMinTrustTierHonoredOnceVerifiedAcrossSkillsAndAgents(t *testing.T) {
+	env := newSharingTrustEnv(t)
+	env.putAccessPoint(AccessPoint{
+		ID:          "team-ap",
+		CallerKinds: []string{CallerUser, CallerAgent},
+		Models:      []AccessPointModel{{Name: "mock-gpt", SurfaceRef: "openai-surf", NativeModel: "mock-gpt"}},
+	})
+
+	bob := env.asUser("bob", nil, []string{"maintainers"}, "llm:surface:*", "llm:model:*")
+	env.asUser("alice", nil, []string{"authors"}, "llm:surface:*", "llm:model:*")
+
+	skillCreate := fmt.Sprintf(`{
+		"id": "tier-managed-skill",
+		"name": "tier-managed-skill",
+		"visibility": "shared",
+		"grants": [{"subject_kind": "principal", "subject": %q, "verbs": ["read", "manage"], "min_trust_tier": "verified"}],
+		"files": [{"path": "SKILL.md", "content": "---\nname: tier-managed-skill\ndescription: v1\n---\n# v1\n"}]
+	}`, bob.PrincipalID)
+	if w := env.do(http.MethodPost, "/ap/team-ap/skills", skillCreate); w.Code != http.StatusCreated {
+		t.Fatalf("create tier-managed-skill: %d %s", w.Code, w.Body.String())
+	}
+
+	agentCreate := fmt.Sprintf(`{
+		"id": "tier-managed-agent",
+		"name": "Tier Managed Agent",
+		"visibility": "shared",
+		"model": "mock-gpt",
+		"instructions": "v1 instructions",
+		"grants": [{"subject_kind": "principal", "subject": %q, "verbs": ["read", "manage"], "min_trust_tier": "verified"}]
+	}`, bob.PrincipalID)
+	if w := env.do(http.MethodPost, "/ap/team-ap/agents/shared", agentCreate); w.Code != http.StatusCreated {
+		t.Fatalf("create tier-managed-agent: %d %s", w.Code, w.Body.String())
+	}
+
+	// While unverified, Bob's UpdateSharing and PublishVersion MUST fail 403 on both:
+	env.asUser("bob", nil, []string{"maintainers"}, "llm:surface:*", "llm:model:*")
+	shareUpdate := fmt.Sprintf(`{
+		"visibility": "tenant",
+		"grants": [{"subject_kind": "principal", "subject": %q, "verbs": ["read", "manage"], "min_trust_tier": "verified"}]
+	}`, bob.PrincipalID)
+	if w := env.do(http.MethodPut, "/ap/team-ap/skills/tier-managed-skill/shares", shareUpdate); w.Code != http.StatusForbidden {
+		t.Fatalf("expected unverified skill UpdateSharing 403, got %d %s", w.Code, w.Body.String())
+	}
+	if w := env.do(http.MethodPost, "/ap/team-ap/skills/tier-managed-skill/versions", `{"version":"v2","files":[{"path":"SKILL.md","content":"---\nname: tier-managed-skill\ndescription: v2\n---\n# v2\n"}]}`); w.Code != http.StatusForbidden {
+		t.Fatalf("expected unverified skill PublishVersion 403, got %d %s", w.Code, w.Body.String())
+	}
+	if w := env.do(http.MethodPut, "/ap/team-ap/agents/shared/tier-managed-agent/shares", shareUpdate); w.Code != http.StatusForbidden {
+		t.Fatalf("expected unverified agent UpdateSharing 403, got %d %s", w.Code, w.Body.String())
+	}
+	if w := env.do(http.MethodPost, "/ap/team-ap/agents/shared/tier-managed-agent/versions", `{"version":"v2","name":"Tier Managed Agent","model":"mock-gpt","instructions":"v2 instructions"}`); w.Code != http.StatusForbidden {
+		t.Fatalf("expected unverified agent PublishVersion 403, got %d %s", w.Code, w.Body.String())
+	}
+
+	// Admin attests both v1 digests -> tier becomes "verified":
+	env.asUser("admin-user", []models.IAMRole{models.RoleAdmin}, []string{"admins"})
+	if w := env.do(http.MethodPost, "/api/v1/skills/tier-managed-skill/attest", `{}`); w.Code != http.StatusOK {
+		t.Fatalf("attest skill: %d %s", w.Code, w.Body.String())
+	}
+	if w := env.do(http.MethodPost, "/api/v1/a2a/shared/tier-managed-agent/attest", `{}`); w.Code != http.StatusOK {
+		t.Fatalf("attest agent: %d %s", w.Code, w.Body.String())
+	}
+
+	// Now Bob CAN exercise his verified-gated VerbManage grant on BOTH UpdateSharing and PublishVersion!
+	env.asUser("bob", nil, []string{"maintainers"}, "llm:surface:*", "llm:model:*")
+	if w := env.do(http.MethodPut, "/ap/team-ap/skills/tier-managed-skill/shares", shareUpdate); w.Code != http.StatusOK {
+		t.Fatalf("expected verified skill UpdateSharing 200 OK, got %d %s", w.Code, w.Body.String())
+	}
+	if w := env.do(http.MethodPost, "/ap/team-ap/skills/tier-managed-skill/versions", `{"version":"v2","files":[{"path":"SKILL.md","content":"---\nname: tier-managed-skill\ndescription: v2\n---\n# v2\n"}]}`); w.Code != http.StatusCreated {
+		t.Fatalf("expected verified skill PublishVersion 201 Created, got %d %s", w.Code, w.Body.String())
+	}
+	if w := env.do(http.MethodPut, "/ap/team-ap/agents/shared/tier-managed-agent/shares", shareUpdate); w.Code != http.StatusOK {
+		t.Fatalf("expected verified agent UpdateSharing 200 OK, got %d %s", w.Code, w.Body.String())
+	}
+	if w := env.do(http.MethodPost, "/ap/team-ap/agents/shared/tier-managed-agent/versions", `{"version":"v2","name":"Tier Managed Agent","model":"mock-gpt","instructions":"v2 instructions"}`); w.Code != http.StatusCreated {
+		t.Fatalf("expected verified agent PublishVersion 201 Created, got %d %s", w.Code, w.Body.String())
+	}
+}
+

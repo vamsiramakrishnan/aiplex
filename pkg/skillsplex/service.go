@@ -374,7 +374,7 @@ func (s *Service) createWithLineage(ctx context.Context, caller sharing.Caller, 
 		return nil, nil, err
 	}
 	now := s.now().UTC()
-	grants := stampGrants(in.Grants, caller.PrincipalID, now)
+	grants := sharing.QualifyGrantsForCaller(caller, stampGrants(in.Grants, caller.PrincipalID, now))
 	if err := sharing.ValidateGrantsForCaller(caller, owner, grants); err != nil {
 		return nil, nil, err
 	}
@@ -470,7 +470,7 @@ func (s *Service) createWithLineage(ctx context.Context, caller sharing.Caller, 
 // PublishVersion publishes a new immutable version of skill id (requires VerbManage).
 // Re-publishing an existing version label with different bundle content fails with
 // ErrVersionImmutable; identical content on the same version label is idempotent.
-func (s *Service) PublishVersion(ctx context.Context, caller sharing.Caller, id string, in PublishVersionInput) (*Skill, *SkillVersion, error) {
+func (s *Service) PublishVersion(ctx context.Context, caller sharing.Caller, id string, in PublishVersionInput, tierLookup ...TierLookup) (*Skill, *SkillVersion, error) {
 	if err := s.requireCallerTenant(caller); err != nil {
 		return nil, nil, err
 	}
@@ -489,6 +489,10 @@ func (s *Service) PublishVersion(ctx context.Context, caller sharing.Caller, id 
 	if err != nil {
 		return nil, nil, err
 	}
+	var lookup TierLookup
+	if len(tierLookup) > 0 {
+		lookup = tierLookup[0]
+	}
 
 	now := s.now().UTC()
 	skRec, err := s.store.Get(ctx, caller.TenantID, KindSkill, id)
@@ -502,7 +506,11 @@ func (s *Service) PublishVersion(ctx context.Context, caller sharing.Caller, id 
 	if err != nil {
 		return nil, nil, err
 	}
-	dec := sharing.Authorize(caller, sk.TenantID, sk.Owner, sk.Visibility, sk.Grants, sharing.VerbManage, sk.LatestVersion, sk.LatestDigest, "unverified", s.tierRank, now)
+	latestTier, err := s.resolveTier(ctx, lookup, sk.ID, sk.LatestDigest)
+	if err != nil {
+		return nil, nil, err
+	}
+	dec := sharing.Authorize(caller, sk.TenantID, sk.Owner, sk.Visibility, sk.Grants, sharing.VerbManage, sk.LatestVersion, sk.LatestDigest, latestTier, s.tierRank, now)
 	if !dec.Allowed {
 		return nil, nil, fmt.Errorf("%w: %s", ErrForbidden, dec.Reason)
 	}
@@ -595,7 +603,11 @@ func (s *Service) PublishVersion(ctx context.Context, caller sharing.Caller, id 
 		if in.ExpectedRevision != 0 && curRec.Revision != in.ExpectedRevision {
 			return nil, nil, ErrConflict
 		}
-		reDec := sharing.Authorize(caller, curSkill.TenantID, curSkill.Owner, curSkill.Visibility, curSkill.Grants, sharing.VerbManage, curSkill.LatestVersion, curSkill.LatestDigest, "unverified", s.tierRank, now)
+		curTier, tErr := s.resolveTier(ctx, lookup, curSkill.ID, curSkill.LatestDigest)
+		if tErr != nil {
+			return nil, nil, tErr
+		}
+		reDec := sharing.Authorize(caller, curSkill.TenantID, curSkill.Owner, curSkill.Visibility, curSkill.Grants, sharing.VerbManage, curSkill.LatestVersion, curSkill.LatestDigest, curTier, s.tierRank, now)
 		if !reDec.Allowed {
 			return nil, nil, fmt.Errorf("%w: %s", ErrForbidden, reDec.Reason)
 		}
@@ -839,7 +851,9 @@ func (s *Service) ListVisible(ctx context.Context, caller sharing.Caller, filter
 		if filter.OwnerPrincipalID != "" && sk.Owner.PrincipalID != filter.OwnerPrincipalID {
 			continue
 		}
-		if filter.OwnerGroup != "" && sk.Owner.Group != filter.OwnerGroup {
+		if filter.OwnerGroup != "" &&
+			sk.Owner.Group != filter.OwnerGroup &&
+			(caller.GroupSource == "" || sk.Owner.Group != sharing.QualifyGroup(caller.GroupSource, filter.OwnerGroup)) {
 			continue
 		}
 		if filter.Visibility != "" && sk.Visibility != filter.Visibility {
@@ -883,6 +897,7 @@ func (s *Service) UpdateSharing(
 	visibility sharing.Visibility,
 	grants []sharing.Grant,
 	newOwner *sharing.Owner,
+	tierLookup ...TierLookup,
 ) (*Skill, error) {
 	if err := s.requireCallerTenant(caller); err != nil {
 		return nil, err
@@ -892,6 +907,10 @@ func (s *Service) UpdateSharing(
 	}
 	if expectedRevision == 0 {
 		return nil, fmt.Errorf("%w: expected_revision is required", ErrConflict)
+	}
+	var lookup TierLookup
+	if len(tierLookup) > 0 {
+		lookup = tierLookup[0]
 	}
 	rec, err := s.store.Get(ctx, caller.TenantID, KindSkill, id)
 	if err != nil {
@@ -905,7 +924,11 @@ func (s *Service) UpdateSharing(
 		return nil, err
 	}
 	now := s.now().UTC()
-	dec := sharing.Authorize(caller, sk.TenantID, sk.Owner, sk.Visibility, sk.Grants, sharing.VerbManage, sk.LatestVersion, sk.LatestDigest, "unverified", s.tierRank, now)
+	latestTier, err := s.resolveTier(ctx, lookup, sk.ID, sk.LatestDigest)
+	if err != nil {
+		return nil, err
+	}
+	dec := sharing.Authorize(caller, sk.TenantID, sk.Owner, sk.Visibility, sk.Grants, sharing.VerbManage, sk.LatestVersion, sk.LatestDigest, latestTier, s.tierRank, now)
 	if !dec.Allowed {
 		return nil, fmt.Errorf("%w: %s", ErrForbidden, dec.Reason)
 	}
@@ -928,7 +951,7 @@ func (s *Service) UpdateSharing(
 		targetOwner = validatedOwner
 	}
 
-	stampedGrants := stampGrants(grants, caller.PrincipalID, now)
+	stampedGrants := sharing.QualifyGrantsForCaller(caller, stampGrants(grants, caller.PrincipalID, now))
 	if err := sharing.ValidateGrantsForCaller(caller, originalOwner, stampedGrants); err != nil {
 		return nil, err
 	}
