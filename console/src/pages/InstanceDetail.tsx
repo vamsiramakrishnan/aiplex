@@ -7,6 +7,22 @@ import {
 } from '../components/ui'
 import { useToast } from '../components/Toast'
 import { UNKNOWN } from '../api/usage'
+import ShortId from '../components/ShortId'
+
+/** What GET /instances/{id}/history returns. The shared HistoryEntry type in api/client.ts is older; every field is optional here because the server may omit it. */
+interface HistoryRow {
+  timestamp?: string
+  action?: string
+  performed_by?: string
+  success?: boolean
+  duration_ms?: number
+  template_id?: string
+}
+
+const MODULE_LABEL: Record<string, string> = {
+  mcplex: 'MCPlex', a2aplex: 'A2APlex', llmplex: 'LLMPlex', skillsplex: 'SkillsPlex', clientplex: 'ClientPlex', quotaplex: 'QuotaPlex',
+}
+const moduleLabel = (plane: string | null | undefined) => (plane ? MODULE_LABEL[plane] ?? plane : UNKNOWN)
 
 /** A timestamp the server did not send (or sent unparseable) is unknown, never the epoch or "Invalid Date". */
 const when = (v: string | null | undefined): string => {
@@ -57,7 +73,7 @@ export default function InstanceDetail() {
     <Page>
       <PageHeader
         title={inst.display_name || inst.id}
-        description={<>{inst.display_name && <><Code>{inst.id}</Code>{' · '}</>}Deployed from template <Code>{text(inst.template_id)}</Code> in module {text(inst.plane)}.</>}
+        description={inst.display_name ? <>Instance <Code>{inst.id}</Code>.</> : 'Where this instance came from, how it is doing and what happened to it.'}
         meta={<StatusBadge status={inst.status} />}
         actions={confirming ? (
           <div role="group" aria-label="Confirm undeploy" className="flex flex-wrap items-center gap-2 text-sm">
@@ -79,11 +95,11 @@ export default function InstanceDetail() {
       <div className="grid gap-8 lg:grid-cols-2">
         <Section title="Instance info">
           <DescriptionList items={[
-            { term: 'Module', detail: text(inst.plane) },
+            { term: 'Module', detail: moduleLabel(inst.plane) },
             { term: 'Template', detail: text(inst.template_id) },
             { term: 'Namespace', detail: text(inst.namespace) },
-            { term: 'Owner', detail: text(inst.owner) },
-            { term: 'Deployed by', detail: text(inst.deployed_by) },
+            { term: 'Owner', detail: <ShortId value={inst.owner} empty={UNKNOWN} /> },
+            { term: 'Deployed by', detail: <ShortId value={inst.deployed_by} empty={UNKNOWN} /> },
             { term: 'Deployed at', detail: when(inst.deployed_at) },
             { term: 'Updated at', detail: when(inst.updated_at) },
             { term: 'Replicas', detail: inst.replicas === null || inst.replicas === undefined ? UNKNOWN : String(inst.replicas) },
@@ -134,16 +150,22 @@ export default function InstanceDetail() {
                 <Th>Time</Th>
                 <Th>Action</Th>
                 <Th>Actor</Th>
-                <Th>Details</Th>
+                <Th>Outcome</Th>
+                <Th align="right">Duration</Th>
               </tr>
             </thead>
             <tbody>
-              {history.data.map((entry, i) => (
+              {(history.data as HistoryRow[]).map((entry, i) => (
                 <tr key={i}>
                   <Td muted>{when(entry.timestamp)}</Td>
-                  <Td>{entry.action}</Td>
-                  <Td mono muted>{entry.actor}</Td>
-                  <Td muted>{entry.details ?? UNKNOWN}</Td>
+                  <Td>{entry.action || UNKNOWN}</Td>
+                  <Td muted><ShortId value={entry.performed_by} empty={UNKNOWN} /></Td>
+                  <Td>
+                    {entry.success === undefined
+                      ? <StatusBadge status={UNKNOWN} tone="unknown" />
+                      : <StatusBadge status={entry.success ? 'succeeded' : 'failed'} tone={entry.success ? 'ok' : 'denied'} />}
+                  </Td>
+                  <Td numeric muted>{entry.duration_ms === undefined || entry.duration_ms === null ? UNKNOWN : `${entry.duration_ms} ms`}</Td>
                 </tr>
               ))}
             </tbody>
