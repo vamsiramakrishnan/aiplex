@@ -69,6 +69,8 @@ func TestReliabilityAndRouting(t *testing.T) {
 	t.Cleanup(func() { srv.Close() })
 	e := start(t, withProviderSecrets, func(o *devstack.Options) {
 		o.Env = append(o.Env, "OTEL_EXPORTER_OTLP_ENDPOINT="+receiverURL, "OTEL_BSP_SCHEDULE_DELAY=100", "OTEL_METRIC_EXPORT_INTERVAL=500")
+		// The route-span assertion requires every local test request sampled.
+		o.Env = append(o.Env, "OTEL_TRACES_SAMPLER=always_on")
 	})
 	a, b := e.stack.Models, e.stack.ModelsB
 	models := "[fo, fo-fault-s503, rt-fault-s503-n1, st, st-fault-dropafter, ra-fault-s429-n1-ra1, cap-fault-s429-ra9, cap, br, br-fault-s503, lc-a, lc-b, ca, hk, hk-fault-s503]"

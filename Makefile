@@ -31,8 +31,8 @@ BINARY_CLI  := bin/aiplex
 GO          := go
 GOFLAGS     := -trimpath
 VERSION     := $(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
-COMMIT      := $(shell git rev-parse --short HEAD 2>/dev/null || echo "unknown")
-LDFLAGS     := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT)
+AIPLEX_BUILD_COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null || echo "unknown")
+LDFLAGS     := -s -w -X main.version=$(VERSION) -X main.commit=$(AIPLEX_BUILD_COMMIT)
 
 # ─── Help ───────────────────────────────────────────────
 
@@ -177,7 +177,7 @@ console-screenshots: build ## Regenerate the Console screenshots in docs-site/st
 	  node console/e2e/docs-screens.mjs --harness "$$work/harness.json" --console http://127.0.0.1:19170 $(SCREENSHOT_ARGS)
 
 console-dev: ## Start React dev server
-	cd console && npm start
+	cd console && npm run dev
 
 # ─── Infrastructure (Terraform) ─────────────────────────
 
