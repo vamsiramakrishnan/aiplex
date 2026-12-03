@@ -28,6 +28,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modules"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
+	"github.com/vamsiramakrishnan/aiplex/pkg/skillsplex"
 )
 
 // serverOptions are test seams. Production leaves every field zero and gets
@@ -533,7 +534,7 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 					limit = otlpH.MaxWireBytes
 				}
 			case skillBundleUpload(r):
-				limit = max(cfg.EffectiveMaxControlBodyBytes(), 5<<20)
+				limit = max(cfg.EffectiveMaxControlBodyBytes(), int64(skillsplex.MaxBundleJSONBytes))
 			case agentInvocation(r):
 				limit = cfg.EffectiveMaxAgentBodyBytes()
 			case nativeInvocation(r):

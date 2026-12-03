@@ -1476,6 +1476,186 @@ func TestCodexPR27_SharedAgentParentExchangeAdmittedAndSettledThroughQuotaHost(t
 	}
 }
 
+// Codex PR #27 Round-6 P1: Concurrent publishers submitting the SAME version
+// label ("v2") with DIFFERENT digests must write disjoint digest-addressed
+// immutable records so the loser can never overwrite or invalidate the winner's
+// committed version record.
+func TestCodexPR27_ConcurrentConflictingDigestVersionPublishPreservesCommittedWinner(t *testing.T) {
+	ctx := context.Background()
+	owner := sharing.Caller{
+		TenantID:    "tenant-a",
+		PrincipalID: "user:alice",
+		CallerKind:  CallerUser,
+	}
+
+	// 1. SkillsPlex concurrent v2 publish with digestA vs digestB:
+	skSvc := skillsplex.NewService(resources.NewMemoryStore())
+	if _, _, err := skSvc.Create(ctx, owner, skillsplex.CreateInput{
+		ID:         "conflict-digest-skill",
+		Name:       "conflict-digest-skill",
+		Version:    "v1",
+		Visibility: sharing.VisibilityTenant,
+		Files:      []skillsplex.SkillFile{{Path: "SKILL.md", Content: "---\nname: conflict-digest-skill\ndescription: v1\n---\n# v1\n"}},
+	}); err != nil {
+		t.Fatalf("Create skill: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	errs := make([]error, 8)
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			content := fmt.Sprintf("---\nname: conflict-digest-skill\ndescription: candidate-%d\n---\n# candidate %d\n", idx, idx)
+			_, _, errs[idx] = skSvc.PublishVersion(ctx, owner, "conflict-digest-skill", skillsplex.PublishVersionInput{
+				Version: "v2",
+				Files:   []skillsplex.SkillFile{{Path: "SKILL.md", Content: content}},
+			})
+		}(i)
+	}
+	wg.Wait()
+
+	successes := 0
+	immutables := 0
+	for _, err := range errs {
+		switch {
+		case err == nil:
+			successes++
+		case strings.Contains(err.Error(), "immutable"):
+			immutables++
+		default:
+			t.Fatalf("unexpected concurrent skill publish error: %v", err)
+		}
+	}
+	if successes != 1 || immutables != 7 {
+		t.Fatalf("expected strictly 1 committed v2 winner and 7 ErrVersionImmutable losers, got successes=%d immutables=%d", successes, immutables)
+	}
+	for _, sel := range []string{"v2", ""} {
+		skMeta, gotVer, gErr := skSvc.GetBundle(ctx, owner, "conflict-digest-skill", sel, nil)
+		if gErr != nil {
+			t.Fatalf("GetBundle(%q) failed after concurrent different-digest race: %v", sel, gErr)
+		}
+		if gotVer.Version != "v2" || gotVer.Digest != skMeta.LatestDigest {
+			t.Fatalf("committed v2 bundle mismatch (%q): ver=%+v meta=%+v", sel, gotVer, skMeta)
+		}
+	}
+
+	// 2. AgentPlex concurrent v2 publish with different specs/digests:
+	agSvc := agentplex.NewService(resources.NewMemoryStore())
+	if _, _, err := agSvc.Create(ctx, owner, agentplex.CreateInput{
+		ID:         "conflict-digest-agent",
+		Version:    "v1",
+		Visibility: sharing.VisibilityTenant,
+		Spec: agentplex.AgentSpec{
+			Name:         "Conflict Agent",
+			Model:        "mock-gpt",
+			Instructions: "v1",
+		},
+	}); err != nil {
+		t.Fatalf("Create agent: %v", err)
+	}
+	agErrs := make([]error, 8)
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			_, _, agErrs[idx] = agSvc.PublishVersion(ctx, owner, "conflict-digest-agent", agentplex.PublishVersionInput{
+				Version: "v2",
+				Spec: agentplex.AgentSpec{
+					Name:         "Conflict Agent",
+					Model:        "mock-gpt",
+					Instructions: fmt.Sprintf("candidate instructions %d", idx),
+				},
+			})
+		}(i)
+	}
+	wg.Wait()
+
+	agSuccesses := 0
+	agImmutables := 0
+	for _, err := range agErrs {
+		switch {
+		case err == nil:
+			agSuccesses++
+		case strings.Contains(err.Error(), "immutable"):
+			agImmutables++
+		default:
+			t.Fatalf("unexpected concurrent agent publish error: %v", err)
+		}
+	}
+	if agSuccesses != 1 || agImmutables != 7 {
+		t.Fatalf("expected strictly 1 committed agent v2 winner and 7 ErrVersionImmutable losers, got successes=%d immutables=%d", agSuccesses, agImmutables)
+	}
+	for _, sel := range []string{"v2", ""} {
+		agMeta, gotAgVer, rErr := agSvc.ResolveForInvoke(ctx, owner, "conflict-digest-agent", sel, nil)
+		if rErr != nil {
+			t.Fatalf("ResolveForInvoke(%q) failed after concurrent different-digest race: %v", sel, rErr)
+		}
+		if gotAgVer.Version != "v2" || gotAgVer.Digest != agMeta.LatestDigest {
+			t.Fatalf("committed agent v2 mismatch (%q): ver=%+v meta=%+v", sel, gotAgVer, agMeta)
+		}
+	}
+}
+
+// Codex PR #27 Round-6 P2: Valid skill bundles <= 1 MiB whose json.Marshal
+// representation expands above 2 MiB (e.g. 450,000 '<' characters -> ~2.7 MB
+// of \u003c JSON) must succeed on both create and version publish while decoded
+// bundles > 1 MiB continue failing ValidateBundle.
+func TestCodexPR27_SkillBundleUploadAllowsWorstCaseJSONEscapingUnder1MiBContentBound(t *testing.T) {
+	env := newSharingTrustEnv(t)
+	env.putAccessPoint(AccessPoint{
+		ID:          "team-ap",
+		CallerKinds: []string{CallerUser, CallerAgent},
+		Models:      []AccessPointModel{{Name: "mock-gpt", SurfaceRef: "openai-surf", NativeModel: "mock-gpt"}},
+	})
+	env.asUser("alice", nil, []string{"eng"})
+
+	// 450,000 '<' characters = ~450 KB decoded (< 1 MiB), ~2.7 MB after json.Marshal (\u003c)!
+	heavyHTML := "---\nname: html-heavy-skill\ndescription: escaped json test\n---\n" + strings.Repeat("<", 450_000)
+	createPayload, err := json.Marshal(map[string]any{
+		"id":         "html-heavy-skill",
+		"name":       "html-heavy-skill",
+		"version":    "v1",
+		"visibility": "tenant",
+		"files":      []skillsplex.SkillFile{{Path: "SKILL.md", Content: heavyHTML}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(createPayload) <= 2<<20 {
+		t.Fatalf("expected json.Marshal payload to exceed 2 MiB, got %d bytes", len(createPayload))
+	}
+
+	wCreate := env.do(http.MethodPost, "/ap/team-ap/skills", string(createPayload))
+	if wCreate.Code != http.StatusCreated {
+		t.Fatalf("expected 201 Created for valid <1MiB bundle with >2MiB JSON encoding, got %d %s", wCreate.Code, wCreate.Body.String())
+	}
+
+	v2Payload, err := json.Marshal(map[string]any{
+		"version": "v2",
+		"files":   []skillsplex.SkillFile{{Path: "SKILL.md", Content: heavyHTML + "\n"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wPub := env.do(http.MethodPost, "/ap/team-ap/skills/html-heavy-skill/versions", string(v2Payload))
+	if wPub.Code != http.StatusCreated {
+		t.Fatalf("expected 201 Created on version publish with >2MiB JSON encoding, got %d %s", wPub.Code, wPub.Body.String())
+	}
+
+	// Decoded content > 1 MiB MUST still be rejected by ValidateBundle (400 INVALID_SKILL)!
+	over1MiB := "---\nname: html-heavy-skill\ndescription: too big\n---\n" + strings.Repeat("x", (1<<20)+1024)
+	overPayload, _ := json.Marshal(map[string]any{
+		"version": "v3",
+		"files":   []skillsplex.SkillFile{{Path: "SKILL.md", Content: over1MiB}},
+	})
+	wOver := env.do(http.MethodPost, "/ap/team-ap/skills/html-heavy-skill/versions", string(overPayload))
+	if wOver.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 BadRequest when decoded bundle exceeds 1 MiB, got %d %s", wOver.Code, wOver.Body.String())
+	}
+}
+
+
 
 
 

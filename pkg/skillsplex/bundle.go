@@ -29,7 +29,8 @@ const (
 	KindSkillVersion = "skill-version"
 
 	MaxFilesPerBundle   = 200
-	MaxBundleBytes      = 1 << 20 // 1 MiB
+	MaxBundleBytes      = 1 << 20 // 1 MiB decoded content bound
+	MaxBundleJSONBytes  = 8 << 20 // 8 MiB wire JSON bound (6x \uXXXX escaping + metadata)
 	MaxPathLength       = 256
 	MaxDescriptionBytes = 2048
 	MaxNotesBytes       = 2048

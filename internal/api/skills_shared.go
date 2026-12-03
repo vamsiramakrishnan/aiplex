@@ -386,7 +386,7 @@ func (h *ConnectedHandler) createSharedSkillForCaller(w http.ResponseWriter, r *
 		return
 	}
 	var req createSkillRequest
-	maxBytes := int64(skillsplex.MaxBundleBytes + (1 << 20))
+	maxBytes := int64(skillsplex.MaxBundleJSONBytes)
 	if err := decodeControlJSON(r, maxBytes, &req); err != nil {
 		if errors.Is(err, errBodyTooLarge) {
 			Error(w, r, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", err.Error())
@@ -552,7 +552,7 @@ func (h *ConnectedHandler) publishSkillVersionForCaller(w http.ResponseWriter, r
 		return
 	}
 	var req publishSkillVersionRequest
-	maxBytes := int64(skillsplex.MaxBundleBytes + (1 << 20))
+	maxBytes := int64(skillsplex.MaxBundleJSONBytes)
 	if err := decodeControlJSON(r, maxBytes, &req); err != nil {
 		if errors.Is(err, errBodyTooLarge) {
 			Error(w, r, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", err.Error())

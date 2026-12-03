@@ -328,5 +328,14 @@ func skillBundleUpload(r *http.Request) bool {
 		id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/skills/"), "/versions")
 		return id != "" && !strings.ContainsAny(id, "/%\\")
 	}
+	if strings.HasPrefix(r.URL.Path, "/ap/") {
+		parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/ap/"), "/")
+		if len(parts) == 2 && parts[0] != "" && parts[1] == "skills" {
+			return true
+		}
+		if len(parts) == 4 && parts[0] != "" && parts[1] == "skills" && parts[2] != "" && parts[3] == "versions" {
+			return !strings.ContainsAny(parts[2], "/%\\")
+		}
+	}
 	return false
 }

@@ -187,7 +187,11 @@ func NewService(store resources.Store, opts ...Option) *Service {
 	return s
 }
 
-func versionRecordID(skillID, version string) string {
+func versionRecordID(skillID, version, digest string) string {
+	return skillID + "@" + version + "@" + digest
+}
+
+func legacyVersionRecordID(skillID, version string) string {
 	return skillID + "@" + version
 }
 
@@ -408,7 +412,7 @@ func (s *Service) createWithLineage(ctx context.Context, caller sharing.Caller, 
 	if err != nil {
 		return nil, nil, err
 	}
-	verRecID := versionRecordID(in.ID, verLabel)
+	verRecID := versionRecordID(in.ID, verLabel, digest)
 	verSaved, err := s.store.Put(ctx, resources.Record{
 		TenantID: caller.TenantID,
 		Kind:     KindSkillVersion,
@@ -417,9 +421,14 @@ func (s *Service) createWithLineage(ctx context.Context, caller sharing.Caller, 
 	}, 0)
 	if err != nil {
 		if errors.Is(err, resources.ErrConflict) {
-			return nil, nil, ErrAlreadyExists
+			reread, rErr := s.store.Get(ctx, caller.TenantID, KindSkillVersion, verRecID)
+			if rErr != nil {
+				return nil, nil, ErrAlreadyExists
+			}
+			verSaved = reread
+		} else {
+			return nil, nil, err
 		}
-		return nil, nil, err
 	}
 	ver.Revision = verSaved.Revision
 
@@ -531,35 +540,26 @@ func (s *Service) PublishVersion(ctx context.Context, caller sharing.Caller, id 
 		}
 	}
 
-	verRecID := versionRecordID(id, verLabel)
+	// Version records are keyed by (id, verLabel, digest) so concurrent publishers
+	// with different digests write to disjoint immutable records and can never
+	// overwrite or delete a version committed by another publisher.
+	verRecID := versionRecordID(id, verLabel, digest)
 	var publishedVer *SkillVersion
 
-	checkCommittedDigest := func() error {
-		checkRec, gErr := s.store.Get(ctx, caller.TenantID, KindSkill, id)
-		if gErr != nil {
-			if errors.Is(gErr, resources.ErrNotFound) {
-				return ErrNotFound
-			}
-			return gErr
+	existingVerRec, err := s.store.Get(ctx, caller.TenantID, KindSkillVersion, verRecID)
+	switch {
+	case err == nil:
+		existingVer, decErr := decodeVersionRecord(existingVerRec, caller.TenantID)
+		if decErr != nil {
+			return nil, nil, decErr
 		}
-		checkSkill, dErr := decodeSkillRecord(checkRec, caller.TenantID)
-		if dErr != nil {
-			return dErr
+		if existingVer.Digest != digest {
+			return nil, nil, ErrVersionImmutable
 		}
-		for _, vs := range checkSkill.Versions {
-			if vs.Version == verLabel {
-				if vs.Digest != digest {
-					return ErrVersionImmutable
-				}
-				return ErrConflict
-			}
-		}
-		return nil
-	}
-
-	buildNewVersion := func() (*SkillVersion, []byte, error) {
+		publishedVer = existingVer
+	case errors.Is(err, resources.ErrNotFound):
 		prov := sharing.NewProvenance(caller, now, nil)
-		nv := &SkillVersion{
+		newVer := &SkillVersion{
 			SkillID:    id,
 			TenantID:   caller.TenantID,
 			Version:    verLabel,
@@ -569,49 +569,9 @@ func (s *Service) PublishVersion(ctx context.Context, caller sharing.Caller, id 
 			Notes:      in.Notes,
 			Provenance: prov,
 		}
-		spec, encErr := encodeVersionSpec(nv)
+		verSpec, encErr := encodeVersionSpec(newVer)
 		if encErr != nil {
 			return nil, nil, encErr
-		}
-		return nv, spec, nil
-	}
-
-	existingVerRec, err := s.store.Get(ctx, caller.TenantID, KindSkillVersion, verRecID)
-	switch {
-	case err == nil:
-		existingVer, decErr := decodeVersionRecord(existingVerRec, caller.TenantID)
-		if decErr != nil {
-			return nil, nil, decErr
-		}
-		if existingVer.Digest == digest {
-			publishedVer = existingVer
-		} else {
-			if cErr := checkCommittedDigest(); cErr != nil {
-				return nil, nil, cErr
-			}
-			newVer, verSpec, bErr := buildNewVersion()
-			if bErr != nil {
-				return nil, nil, bErr
-			}
-			savedVerRec, putErr := s.store.Put(ctx, resources.Record{
-				TenantID: caller.TenantID,
-				Kind:     KindSkillVersion,
-				ID:       verRecID,
-				Spec:     verSpec,
-			}, existingVerRec.Revision)
-			if putErr != nil {
-				if errors.Is(putErr, resources.ErrConflict) {
-					return nil, nil, ErrConflict
-				}
-				return nil, nil, putErr
-			}
-			newVer.Revision = savedVerRec.Revision
-			publishedVer = newVer
-		}
-	case errors.Is(err, resources.ErrNotFound):
-		newVer, verSpec, bErr := buildNewVersion()
-		if bErr != nil {
-			return nil, nil, bErr
 		}
 		savedVerRec, putErr := s.store.Put(ctx, resources.Record{
 			TenantID: caller.TenantID,
@@ -630,10 +590,7 @@ func (s *Service) PublishVersion(ctx context.Context, caller sharing.Caller, id 
 					return nil, nil, dErr
 				}
 				if rVer.Digest != digest {
-					if cErr := checkCommittedDigest(); cErr != nil {
-						return nil, nil, cErr
-					}
-					return nil, nil, ErrConflict
+					return nil, nil, ErrVersionImmutable
 				}
 				publishedVer = rVer
 			} else {
@@ -647,9 +604,6 @@ func (s *Service) PublishVersion(ctx context.Context, caller sharing.Caller, id 
 		return nil, nil, err
 	}
 
-	// Update Skill metadata via optimistic CAS loop so concurrent publishes of
-	// distinct versions never drop entries from Versions, without ever deleting a
-	// version record another publisher may have adopted.
 	for attempt := 0; attempt < 16; attempt++ {
 		curRec, gErr := s.store.Get(ctx, caller.TenantID, KindSkill, id)
 		if gErr != nil {
@@ -683,21 +637,6 @@ func (s *Service) PublishVersion(ctx context.Context, caller sharing.Caller, id 
 				break
 			}
 		}
-		curVerRec, vErr := s.store.Get(ctx, caller.TenantID, KindSkillVersion, verRecID)
-		if vErr != nil {
-			if errors.Is(vErr, resources.ErrNotFound) {
-				return nil, nil, ErrConflict
-			}
-			return nil, nil, vErr
-		}
-		curVer, vdErr := decodeVersionRecord(curVerRec, caller.TenantID)
-		if vdErr != nil {
-			return nil, nil, vdErr
-		}
-		if curVer.Digest != digest {
-			return nil, nil, ErrConflict
-		}
-		publishedVer = curVer
 		if alreadyListed && in.Description == nil {
 			return curSkill.Clone(), publishedVer.Clone(), nil
 		}
@@ -858,7 +797,10 @@ func (s *Service) resolveSkillVersion(ctx context.Context, tenantID string, sk *
 		return nil, ErrVersionNotFound
 	}
 
-	verRec, err := s.store.Get(ctx, tenantID, KindSkillVersion, versionRecordID(sk.ID, targetVer))
+	verRec, err := s.store.Get(ctx, tenantID, KindSkillVersion, versionRecordID(sk.ID, targetVer, committed.Digest))
+	if errors.Is(err, resources.ErrNotFound) {
+		verRec, err = s.store.Get(ctx, tenantID, KindSkillVersion, legacyVersionRecordID(sk.ID, targetVer))
+	}
 	if err != nil {
 		if errors.Is(err, resources.ErrNotFound) {
 			return nil, ErrVersionNotFound
