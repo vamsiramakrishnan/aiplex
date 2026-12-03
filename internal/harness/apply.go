@@ -8,6 +8,7 @@
 package harness
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -28,6 +29,8 @@ type Change struct {
 	After   []byte // ignored when Delete is set
 	Delete  bool   // the file is removed (undo of a file that did not exist)
 	Mode    os.FileMode
+	// Undo may restore permissions different from the ones in its preview.
+	previewMode *os.FileMode
 }
 
 // Changed reports whether applying the change would alter the file system.
@@ -135,6 +138,29 @@ func sum(b []byte) string {
 	return hex.EncodeToString(h[:])
 }
 
+// validatePreview refuses to overwrite an edit made after the displayed diff
+// was prepared. Check the whole plan before starting, then each file immediately
+// before replacement. The rename is atomic; the plan is not a filesystem lock.
+func validatePreview(changes []Change) error {
+	for _, c := range changes {
+		if !c.Changed() {
+			continue
+		}
+		current, existed, mode, err := readFile(c.Path)
+		if err != nil {
+			return fmt.Errorf("check %s before writing: %w", c.Path, err)
+		}
+		expectedMode := c.Mode.Perm()
+		if c.previewMode != nil {
+			expectedMode = c.previewMode.Perm()
+		}
+		if existed != c.Existed || !bytes.Equal(current, c.Before) || (existed && mode != expectedMode) {
+			return fmt.Errorf("%s changed since the preview; rerun the command to review the current file", c.Path)
+		}
+	}
+	return nil
+}
+
 // Apply backs up and then writes every changed file. It returns the backup
 // directory, or "" when nothing changed.
 func Apply(root, client, accessPoint string, changes []Change, now time.Time) (string, error) {
@@ -146,6 +172,9 @@ func Apply(root, client, accessPoint string, changes []Change, now time.Time) (s
 	}
 	if len(todo) == 0 {
 		return "", nil
+	}
+	if err := validatePreview(todo); err != nil {
+		return "", err
 	}
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		return "", err
@@ -170,6 +199,9 @@ func Apply(root, client, accessPoint string, changes []Change, now time.Time) (s
 		return dir, err
 	}
 	for _, c := range todo {
+		if err := validatePreview([]Change{c}); err != nil {
+			return dir, err
+		}
 		if err := writeAtomic(c.Path, c.After, c.Mode); err != nil {
 			return dir, fmt.Errorf("write %s: %w (originals are in %s)", c.Path, err, dir)
 		}
@@ -294,7 +326,7 @@ func PlanUndo(dir string, m *Manifest) ([]Change, error) {
 		if !existed {
 			mode = os.FileMode(f.Mode)
 		}
-		c := Change{Path: f.Path, Before: cur, Existed: existed, Mode: mode}
+		c := Change{Path: f.Path, Before: cur, Existed: existed, Mode: mode, previewMode: &mode}
 		if f.Existed {
 			if filepath.IsAbs(f.Backup) || strings.Contains(f.Backup, "..") {
 				return nil, fmt.Errorf("manifest %s names a backup outside its directory", dir)
@@ -315,9 +347,15 @@ func PlanUndo(dir string, m *Manifest) ([]Change, error) {
 
 // ApplyUndo writes the restoring changes and marks the backup set undone.
 func ApplyUndo(dir string, m *Manifest, changes []Change) error {
+	if err := validatePreview(changes); err != nil {
+		return err
+	}
 	for _, c := range changes {
 		if !c.Changed() {
 			continue
+		}
+		if err := validatePreview([]Change{c}); err != nil {
+			return err
 		}
 		if c.Delete {
 			if err := os.Remove(resolveLink(c.Path)); err != nil && !errors.Is(err, os.ErrNotExist) {
