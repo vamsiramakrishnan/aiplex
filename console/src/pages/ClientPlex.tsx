@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { authenticatedRequest } from '../api/client'
+import { Button, Code, CodeBlock, EmptyState, Field, LoadError, Loading, Notice, Page, PageHeader, Panel, Section, Table, Td, Th, textareaClass } from '../components/ui'
 
 interface Profile { id: string; name: string; surface: string; modes: string[]; protocols: string[] }
 interface Registration { id: string; profile_id: string; mode: string; protocol: string; principal_binding: string; [key: string]: unknown }
@@ -93,13 +94,110 @@ export default function ClientPlex() {
   })
   // A profile prefills a new registration from the fields the API returned for it: its ID, its first mode and protocol.
   const prefill = (profile: Profile) => changeEditor(JSON.stringify(registrationFromProfile(profile), null, 2), '', 0)
-  const error = profiles.error ?? registrations.error ?? save.error ?? render.error ?? remove.error
-  return <div className="space-y-6">
-    <div><h1 className="text-2xl font-bold">ClientPlex</h1><p className="text-muted">Register harnesses and other clients. Review protocol compatibility, configuration plans, and network requirements.</p></div>
-    {error && <p role="alert" className="text-status-denied-fg">{error.message}</p>}
-    <section><h3 className="font-semibold mb-2">Supported profiles</h3><div className="grid md:grid-cols-3 gap-3">{profiles.data?.map((profile) => <div className="border rounded-md p-3" key={profile.id}><h4 className="font-medium">{profile.name}</h4><p className="text-sm text-muted">{profile.surface} · {profile.modes.join(', ')}</p><p className="text-xs mt-1">{profile.protocols.join(', ')}</p><button type="button" className="mt-2 text-sm text-brand-600 underline disabled:opacity-50" disabled={!profile.modes.length || !profile.protocols.length} onClick={() => prefill(profile)}>Use this profile</button></div>)}</div></section>
-    <section><h3 className="font-semibold mb-2">Registrations</h3><table className="w-full text-sm"><thead><tr className="text-left"><th>ID</th><th>Profile</th><th>Mode</th><th>Revision</th><th>Actions</th></tr></thead><tbody>{registrations.isPending && <tr><td colSpan={5} className="py-2 text-muted">Loading registrations…</td></tr>}{registrations.isError && <tr><td colSpan={5} className="py-2 text-status-denied-fg">Could not load registrations: {registrations.error.message}</td></tr>}{registrations.data?.length === 0 && <tr><td colSpan={5} className="py-2 text-muted">No registrations yet. Use a profile above or start a new registration.</td></tr>}{registrations.data?.map((record) => <tr key={record.id} className="border-t"><td className="py-2">{record.id}</td><td>{record.spec.profile_id}</td><td>{record.spec.mode}</td><td>{record.revision}</td><td className="space-x-3"><button onClick={() => changeEditor(JSON.stringify(record.spec, null, 2), record.id, record.revision)}>Edit</button><button onClick={() => requestPlan(record.id)}>Plan</button><button onClick={() => remove.mutate({ record, generation: draftGeneration.current })} disabled={remove.isPending}>Delete</button></td></tr>)}</tbody></table></section>
-    <section className="max-w-3xl"><div className="flex items-center gap-4 mb-2"><h3 className="font-semibold">{revision ? `Edit ${selected}, revision ${revision}` : 'New registration'}</h3><button onClick={() => changeEditor(JSON.stringify(starter, null, 2), '', 0)} className="text-sm">New</button></div><label htmlFor="client-registration" className="text-sm text-muted">Use credential references and environment-variable names. Do not paste tokens or keys.</label><textarea id="client-registration" className="block w-full border rounded-md p-3 mt-2 font-mono text-sm" rows={16} value={editor} onChange={(event) => updateEditor(event.target.value)} /><button className="mt-3 bg-brand-600 text-brand-contrast rounded-md px-4 py-2" disabled={save.isPending} onClick={() => save.mutate({ editor, revision, selected, session: editorSession.current })}>{save.isPending ? 'Saving…' : 'Save registration'}</button></section>
-    {plan && <section className="space-y-4"><h3 className="font-semibold">Connection plan · {plan.support_status}</h3>{plan.version_requirements?.map((requirement) => <p key={requirement} className="text-sm">{requirement}</p>)}{plan.commands?.map((command) => <pre key={command.join(" ")} className="text-sm bg-surface rounded-md p-3">{command.join(" ")}</pre>)}{plan.warnings.map((warning) => <p key={warning} className="text-sm text-muted">{warning}</p>)}{plan.credential_bindings?.map((binding) => <p key={binding.environment} className="text-sm">Credential reference <code>{binding.reference}</code> → environment <code>{binding.environment}</code></p>)}{plan.artifacts.map((artifact) => <div key={artifact.target}><h4 className="font-medium">{artifact.target}</h4><p className="text-xs text-muted">{artifact.format} · {artifact.merge_strategy}</p><pre className="text-sm overflow-auto bg-surface rounded-md p-3 mt-1">{artifact.content}</pre></div>)}<table className="w-full text-sm"><thead><tr className="text-left"><th>Host</th><th>Purpose</th><th>Required</th></tr></thead><tbody>{plan.services.map((service) => <tr key={`${service.host}:${service.purpose}`} className="border-t"><td className="py-2">{service.host}</td><td>{service.purpose}</td><td>{service.required ? 'Yes' : 'When configured'}</td></tr>)}</tbody></table></section>}
-  </div>
+  const actionError = save.error ?? render.error ?? remove.error
+  const startOver = () => changeEditor(JSON.stringify(starter, null, 2), '', 0)
+  return (
+    <Page>
+      <PageHeader
+        module="clientplex"
+        title="ClientPlex"
+        description="Register coding harnesses and other clients, and review the configuration and network access each one needs."
+      />
+      {actionError && <Notice tone="denied" role="alert">{actionError.message}</Notice>}
+
+      <Section title="Supported profiles" description="A profile describes a client and the modes and wire protocols it supports. Use one to prefill a registration.">
+        {profiles.isPending && <Loading label="Loading profiles" />}
+        {profiles.isError && <LoadError what="profiles" error={profiles.error} onRetry={() => { void profiles.refetch() }} />}
+        {profiles.data?.length === 0 && <EmptyState>The API returned no client profiles.</EmptyState>}
+        {!!profiles.data?.length && (
+          <div className="grid gap-3 md:grid-cols-3">
+            {profiles.data.map((profile) => (
+              <Panel key={profile.id} className="space-y-2">
+                <p className="font-medium text-fg">{profile.name}</p>
+                <p className="text-sm text-muted">{profile.surface} · {profile.modes.join(', ')}</p>
+                <div className="flex flex-wrap gap-1">{profile.protocols.map((protocol) => <Code key={protocol}>{protocol}</Code>)}</div>
+                <Button
+                  size="sm"
+                  disabledReason={!profile.modes.length || !profile.protocols.length ? 'This profile lists no modes or no wire protocols, so it cannot prefill a registration.' : undefined}
+                  onClick={() => prefill(profile)}
+                >
+                  Use profile
+                </Button>
+              </Panel>
+            ))}
+          </div>
+        )}
+      </Section>
+
+      <Section title="Registrations" description="A registration binds a client profile to a principal and a destination.">
+        {registrations.isPending && <Loading label="Loading registrations" />}
+        {registrations.isError && <LoadError what="registrations" error={registrations.error} onRetry={() => { void registrations.refetch() }} />}
+        {registrations.data?.length === 0 && <EmptyState>No registrations yet. Use a profile above or start a new registration below.</EmptyState>}
+        {!!registrations.data?.length && (
+          <Table caption="Registrations">
+            <thead>
+              <tr><Th>ID</Th><Th>Profile</Th><Th>Mode</Th><Th align="right">Revision</Th><Th align="right">Actions</Th></tr>
+            </thead>
+            <tbody>
+              {registrations.data.map((record) => (
+                <tr key={record.id}>
+                  <Td mono>{record.id}</Td>
+                  <Td>{record.spec.profile_id}</Td>
+                  <Td>{record.spec.mode}</Td>
+                  <Td numeric>{record.revision}</Td>
+                  <Td align="right">
+                    <div className="flex justify-end gap-2">
+                      <Button size="sm" onClick={() => changeEditor(JSON.stringify(record.spec, null, 2), record.id, record.revision)}>Edit</Button>
+                      <Button size="sm" onClick={() => requestPlan(record.id)}>Plan</Button>
+                      <Button size="sm" variant="danger" onClick={() => remove.mutate({ record, generation: draftGeneration.current })} disabled={remove.isPending}>Delete</Button>
+                    </div>
+                  </Td>
+                </tr>
+              ))}
+            </tbody>
+          </Table>
+        )}
+      </Section>
+
+      <Section
+        title={revision ? `Edit registration ${selected}, revision ${revision}` : 'New registration'}
+        actions={<Button variant="ghost" onClick={startOver}>Start over</Button>}
+      >
+        <Panel className="max-w-3xl space-y-3">
+          <Field label="Registration JSON" hint="Use credential references and environment-variable names. Do not paste tokens or keys.">
+            {(control) => <textarea {...control} className={textareaClass} rows={16} value={editor} onChange={(event) => updateEditor(event.target.value)} />}
+          </Field>
+          <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate({ editor, revision, selected, session: editorSession.current })}>{save.isPending ? 'Saving…' : 'Save registration'}</Button>
+        </Panel>
+      </Section>
+
+      {plan && (
+        <Section title="Connection plan" description={`Support status: ${plan.support_status}`}>
+          {plan.version_requirements?.map((requirement) => <p key={requirement} className="text-sm text-fg">{requirement}</p>)}
+          {plan.commands?.map((command) => <CodeBlock key={command.join(' ')} label="Command" copyText={command.join(' ')} copyLabel="command">{command.join(' ')}</CodeBlock>)}
+          {plan.warnings.map((warning) => <Notice key={warning} tone="warning" role="note">{warning}</Notice>)}
+          {plan.credential_bindings?.map((binding) => <p key={binding.environment} className="text-sm text-fg">Credential reference <Code>{binding.reference}</Code> → environment <Code>{binding.environment}</Code></p>)}
+          {plan.artifacts.map((artifact) => (
+            <Section key={artifact.target} level={3} title={artifact.target} description={`${artifact.format} · ${artifact.merge_strategy}`}>
+              <CodeBlock label={artifact.target} copyText={artifact.content} copyLabel={artifact.target}>{artifact.content}</CodeBlock>
+            </Section>
+          ))}
+          {plan.services.length > 0 && (
+            <Table caption="Hosts this client contacts">
+              <thead><tr><Th>Host</Th><Th>Purpose</Th><Th>Required</Th></tr></thead>
+              <tbody>
+                {plan.services.map((service) => (
+                  <tr key={`${service.host}:${service.purpose}`}>
+                    <Td mono>{service.host}</Td>
+                    <Td>{service.purpose}</Td>
+                    <Td>{service.required ? 'Yes' : 'When configured'}</Td>
+                  </tr>
+                ))}
+              </tbody>
+            </Table>
+          )}
+        </Section>
+      )}
+    </Page>
+  )
 }

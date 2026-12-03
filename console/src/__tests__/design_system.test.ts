@@ -23,14 +23,8 @@ const PENDING: Record<RuleId, string[]> = {
   dark: [
   ],
   headings: [
-    'pages/A2APlex.tsx',
-    'pages/ClientPlex.tsx',
-    'pages/SkillsPlex.tsx',
   ],
   buttons: [
-    'pages/A2APlex.tsx',
-    'pages/ClientPlex.tsx',
-    'pages/SkillsPlex.tsx',
   ],
   arbitrary: [
   ],

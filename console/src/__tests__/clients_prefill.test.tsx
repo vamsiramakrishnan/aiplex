@@ -13,7 +13,7 @@ function show() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
   return render(<QueryClientProvider client={client}><ClientPlex /></QueryClientProvider>)
 }
-const editor = () => document.getElementById('client-registration') as HTMLTextAreaElement
+const editor = () => screen.getByLabelText('Registration JSON') as HTMLTextAreaElement
 const card = (name: string) => screen.getByText(name).closest('div') as HTMLElement
 beforeEach(() => { request.mockReset(); request.mockImplementation(async (path) => (path.endsWith('/profiles') ? profiles : [])) })
 
@@ -21,7 +21,7 @@ describe('ClientPlex profile prefill', () => {
   it('fills the editor from the profile the API returned, not a hard-coded client', async () => {
     show()
     await screen.findByText('Claude Code')
-    fireEvent.click(within(card('Claude Code')).getByRole('button', { name: 'Use this profile' }))
+    fireEvent.click(within(card('Claude Code')).getByRole('button', { name: 'Use profile' }))
     const spec = JSON.parse(editor().value)
     expect(spec).toMatchObject({ id: 'developer-claude-code', profile_id: 'claude-code', mode: 'gateway', protocol: 'anthropic-messages' })
     expect(editor().value).not.toContain('openai-responses')
@@ -31,7 +31,7 @@ describe('ClientPlex profile prefill', () => {
   it('prefills a gateway mode and its protocol, not direct mode', async () => {
     show()
     await screen.findByText('Codex CLI')
-    fireEvent.click(within(card('Codex CLI')).getByRole('button', { name: 'Use this profile' }))
+    fireEvent.click(within(card('Codex CLI')).getByRole('button', { name: 'Use profile' }))
     expect(JSON.parse(editor().value)).toMatchObject({ profile_id: 'codex', mode: 'gateway', protocol: 'openai-responses' })
   })
 
@@ -46,7 +46,7 @@ describe('ClientPlex profile prefill', () => {
     request.mockImplementation(async (path) => (path.endsWith('/profiles') ? [profile] : []))
     show()
     await screen.findByText(profile.name)
-    fireEvent.click(within(card(profile.name)).getByRole('button', { name: 'Use this profile' }))
+    fireEvent.click(within(card(profile.name)).getByRole('button', { name: 'Use profile' }))
     const spec = JSON.parse(editor().value) as Record<string, string>
     for (const key of keys) expect(spec, `missing ${key}`).toHaveProperty(key)
     expect(spec).toMatchObject({ mode, auth_mode: auth })
@@ -59,7 +59,7 @@ describe('ClientPlex profile prefill', () => {
     request.mockImplementation(async (path) => (path.endsWith('/profiles') ? [{ id: 'antigravity', name: 'Antigravity', surface: 'app-cli', modes: ['direct'], protocols: ['google-genai'] }] : []))
     show()
     await screen.findByText('Antigravity')
-    fireEvent.click(within(card('Antigravity')).getByRole('button', { name: 'Use this profile' }))
+    fireEvent.click(within(card('Antigravity')).getByRole('button', { name: 'Use profile' }))
     const spec = JSON.parse(editor().value) as Record<string, string>
     for (const key of ['id', 'profile_id', 'mode', 'protocol', 'principal_binding', 'auth_mode', 'project_id', 'location']) expect(spec, `missing ${key}`).toHaveProperty(key)
     expect(spec).toMatchObject({ mode: 'direct', auth_mode: 'adc', project_id: expect.stringMatching(/replace/) })
@@ -68,7 +68,7 @@ describe('ClientPlex profile prefill', () => {
   it('refuses to save a prefilled registration until its placeholders are replaced', async () => {
     show()
     await screen.findByText('Codex CLI')
-    fireEvent.click(within(card('Codex CLI')).getByRole('button', { name: 'Use this profile' }))
+    fireEvent.click(within(card('Codex CLI')).getByRole('button', { name: 'Use profile' }))
     fireEvent.click(screen.getByText('Save registration'))
     expect(await screen.findByText(/Replace the placeholder values before saving: .*destination_ref/)).toBeInTheDocument()
     expect(request.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(false)
