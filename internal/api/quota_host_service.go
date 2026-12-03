@@ -557,7 +557,14 @@ func (h *QuotaHost) prepare(ctx context.Context, r *http.Request, in QuotaInvoca
 	if err != nil {
 		return nil, err
 	}
-	demand := quotaplex.Demand{Version: quotaplex.Version, Context: request, Principal: principal, Actor: actor, LogicalOperationID: logical, AttemptID: attempt, PayloadDigest: payloadDigest, Target: target, FundingAccountID: requestedFunding, Bounds: bounds, RequireModelVersion: quotaStrictProfile(binding.Profile), Budgets: budgetSet.Draws}
+	parentAttempt := parentQuotaAttemptFrom(ctx)
+	if parentAttempt == "" && r != nil {
+		parentAttempt = parentQuotaAttemptFrom(r.Context())
+	}
+	if parentAttempt == attempt {
+		parentAttempt = ""
+	}
+	demand := quotaplex.Demand{Version: quotaplex.Version, Context: request, Principal: principal, Actor: actor, LogicalOperationID: logical, AttemptID: attempt, ParentAttemptID: parentAttempt, PayloadDigest: payloadDigest, Target: target, FundingAccountID: requestedFunding, Bounds: bounds, RequireModelVersion: quotaStrictProfile(binding.Profile), Budgets: budgetSet.Draws}
 	authorize := func(callCtx context.Context, pinned quotaplex.Demand) error {
 		if err := h.assertBindingActive(callCtx, request.TenantID, binding.ID); err != nil {
 			return quotaStatus(503, "QUOTA_CONFIGURATION_INACTIVE", "quota host configuration changed")
@@ -623,4 +630,21 @@ func (h *QuotaHost) prepare(ctx context.Context, r *http.Request, in QuotaInvoca
 		return nil, denial(err)
 	}
 	return newQuotaHostLease(h, tenant.engine, bound, ticket, demand, binding, proof), nil
+}
+
+type parentQuotaAttemptKey struct{}
+
+func withParentQuotaAttempt(ctx context.Context, attemptID string) context.Context {
+	if ctx == nil || attemptID == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, parentQuotaAttemptKey{}, attemptID)
+}
+
+func parentQuotaAttemptFrom(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	v, _ := ctx.Value(parentQuotaAttemptKey{}).(string)
+	return v
 }

@@ -1673,19 +1673,48 @@ func extractUserMessages(in sharedAgentInvokePayload) ([]map[string]any, error) 
 	if len(in.Messages) > 0 {
 		out := make([]map[string]any, 0, len(in.Messages))
 		for _, m := range in.Messages {
-			role, _ := m["role"].(string)
-			if strings.EqualFold(role, "system") {
-				// System instructions come strictly from the immutable AgentSpec + pinned skills.
-				continue
+			var role string
+			seenRoleKey := false
+			cp := make(map[string]any, len(m)+1)
+			for k, v := range m {
+				if strings.EqualFold(k, "role") {
+					if k != "role" || seenRoleKey {
+						return nil, fmt.Errorf("message role field must use canonical lowercase key \"role\"")
+					}
+					s, ok := v.(string)
+					if !ok {
+						return nil, fmt.Errorf("message role must be a string")
+					}
+					role = strings.TrimSpace(s)
+					seenRoleKey = true
+					continue
+				}
+				if strings.EqualFold(k, "type") {
+					if k != "type" {
+						return nil, fmt.Errorf("message type field must use canonical lowercase key \"type\"")
+					}
+					s, ok := v.(string)
+					if !ok || (strings.TrimSpace(s) != "" && strings.TrimSpace(s) != "message") {
+						return nil, fmt.Errorf("unsupported message item type; only \"message\" is permitted")
+					}
+					if strings.TrimSpace(s) == "message" {
+						cp["type"] = "message"
+					}
+					continue
+				}
+				cp[k] = v
 			}
 			if role == "" {
 				role = "user"
 			}
-			cp := make(map[string]any, len(m)+1)
-			for k, v := range m {
-				cp[k] = v
+			switch {
+			case strings.EqualFold(role, "user"):
+				cp["role"] = "user"
+			case strings.EqualFold(role, "assistant"):
+				cp["role"] = "assistant"
+			default:
+				return nil, fmt.Errorf("unsupported message role %q; only \"user\" and \"assistant\" are permitted", role)
 			}
-			cp["role"] = role
 			out = append(out, cp)
 		}
 		if len(out) > 0 {
@@ -2405,6 +2434,16 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 			return
 		}
 	}
+	var parentQuotaAttemptID string
+	if receipt, ok := rawParentLease.(execution.Receipt); ok {
+		parentQuotaAttemptID = receipt.AttemptID()
+	}
+	if parentQuotaAttemptID != "" {
+		childDispatchCtx = withParentQuotaAttempt(childDispatchCtx, parentQuotaAttemptID)
+		if modelReq != nil {
+			modelReq = modelReq.WithContext(withParentQuotaAttempt(modelReq.Context(), parentQuotaAttemptID))
+		}
+	}
 
 	var prepared []preparedSkill
 	if len(resolvedSkills) > 0 {
@@ -2413,6 +2452,9 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 			childSkillCtx, _ := newChildRequestContext(r.Context(), parentReqID)
 			if effectiveCall != nil {
 				childSkillCtx = withAccessPointCall(childSkillCtx, effectiveCall)
+			}
+			if parentQuotaAttemptID != "" {
+				childSkillCtx = withParentQuotaAttempt(childSkillCtx, parentQuotaAttemptID)
 			}
 			childSkillReq := r.WithContext(childSkillCtx)
 			if h.Quota != nil {
