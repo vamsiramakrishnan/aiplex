@@ -1416,6 +1416,30 @@ func writeQuotaFailure(w http.ResponseWriter, r *http.Request, err error) {
 	Error(w, r, http.StatusServiceUnavailable, "QUOTA_UNAVAILABLE", "quota admission unavailable")
 }
 
+func deriveChildIdempotencyKey(parentKey, suffix string) string {
+	if parentKey == "" || suffix == "" {
+		return parentKey
+	}
+	combined := parentKey + ":" + suffix
+	if len(combined) <= 256 && quotaText(combined, true) {
+		return combined
+	}
+	if digest, err := quotaDigest([]string{parentKey, suffix}); err == nil && digest != "" {
+		return "derived-" + digest
+	}
+	return parentKey
+}
+
+func namespaceChildIdempotencyHeader(h http.Header, suffix string) {
+	if h == nil || suffix == "" {
+		return
+	}
+	values := h.Values("Idempotency-Key")
+	if len(values) == 1 && values[0] != "" {
+		h.Set("Idempotency-Key", deriveChildIdempotencyKey(values[0], suffix))
+	}
+}
+
 func (h *ConnectedHandler) prepareSkillQuotaLease(
 	ctx context.Context,
 	r *http.Request,
@@ -1440,7 +1464,7 @@ func (h *ConnectedHandler) prepareSkillQuotaLease(
 		if values := r.Header.Values(key); len(values) > 0 {
 			copied := append([]string(nil), values...)
 			if key == "Idempotency-Key" && idempotencySuffix != "" && len(copied) == 1 && copied[0] != "" {
-				copied[0] = copied[0] + ":" + idempotencySuffix
+				copied[0] = deriveChildIdempotencyKey(copied[0], idempotencySuffix)
 			}
 			headers[key] = copied
 		}

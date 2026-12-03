@@ -19,6 +19,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/errorcode"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
+	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/sharing"
 	"github.com/vamsiramakrishnan/aiplex/pkg/skillsplex"
@@ -2132,16 +2133,51 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 			Error(w, r, mStatus, mCode, mMsg)
 			return
 		}
+		namespaceChildIdempotencyHeader(modelReq.Header, "child-model:"+shared.ID)
 	}
 
-	// Admit and settle child skillsplex bundle resolutions through QuotaHost BEFORE executing the agent or model.
-	if len(resolvedSkills) > 0 {
-		type preparedSkill struct {
-			rs    resolvedSkillUse
-			req   *http.Request
-			lease execution.Lease
+	type preparedSkill struct {
+		rs    resolvedSkillUse
+		req   *http.Request
+		lease execution.Lease
+	}
+
+	// Admit the parent A2APlex exchange through QuotaHost BEFORE preparing child
+	// skills or dispatching any child model or delegate call.
+	var rawParentLease execution.Lease
+	if h.Quota != nil {
+		var prepErr error
+		rawParentLease, prepErr = h.prepareSharedAgentQuotaLease(r.Context(), r, tenant, caller, shared, ver, delegateForwardBody, rawBody, effectiveAP)
+		if prepErr != nil {
+			sink := newBufferedResponseWriter()
+			func() {
+				pw, _, parentUsage := h.beginUsage(sink, r, tenant, usageledger.PlaneA2A, shared.ID)
+				defer parentUsage.finish()
+				parentUsage.set(func(rec *usageledger.Record) {
+					rec.Provider = "aiplex-agent"
+					rec.Operation = "invoke"
+					rec.ModelID = ver.Spec.Model
+					rec.ResourceVersion = ver.Version
+					rec.ResourceDigest = ver.Digest
+					if rec.CallerKind == "" {
+						rec.CallerKind = caller.CallerKind
+					}
+					if rec.PrincipalID == "" {
+						rec.PrincipalID = caller.PrincipalID
+					}
+				})
+				parentUsage.noteError(prepErr)
+				pw.WriteHeader(quotaErrorStatus(prepErr))
+			}()
+			h.flushLedger()
+			writeQuotaFailure(w, r, prepErr)
+			return
 		}
-		prepared := make([]preparedSkill, 0, len(resolvedSkills))
+	}
+
+	var prepared []preparedSkill
+	if len(resolvedSkills) > 0 {
+		prepared = make([]preparedSkill, 0, len(resolvedSkills))
 		for idx, rs := range resolvedSkills {
 			childSkillCtx, _ := newChildRequestContext(r.Context(), parentReqID)
 			if effectiveCall != nil {
@@ -2152,6 +2188,9 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 				suffix := strconv.Itoa(idx) + ":" + rs.sk.ID
 				rawLease, prepErr := h.prepareSkillQuotaLease(childSkillCtx, childSkillReq, tenant, caller, &ownerCaller, rs.sk, rs.ver, rs.minTier, effectiveAP, suffix)
 				if prepErr != nil {
+					if rawParentLease != nil {
+						_ = rawParentLease.Abort(r.Context())
+					}
 					for _, prev := range prepared {
 						if prev.lease != nil {
 							_ = prev.lease.Abort(prev.req.Context())
@@ -2184,6 +2223,54 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 				prepared = append(prepared, preparedSkill{rs: rs, req: childSkillReq, lease: rawLease})
 			} else {
 				prepared = append(prepared, preparedSkill{rs: rs, req: childSkillReq})
+			}
+		}
+	}
+
+	// Execute parent A2APlex exchange into a buffer so parent quota settlement,
+	// child skill settlements, child model/delegate execution, ledger flush, and
+	// trust re-evaluation complete before encoding the 200 JSON body.
+	parentBuf := newBufferedResponseWriter()
+	var parentAttemptID string
+	var quotaFailedErr error
+	var outputText string
+	var rawRespJSON json.RawMessage
+	var childFailed bool
+	var childFailStatus int
+	var childFailHeaders http.Header
+	var childFailBody []byte
+
+	func() {
+		pw, _, parentUsage := h.beginUsage(parentBuf, r, tenant, usageledger.PlaneA2A, shared.ID)
+		defer parentUsage.finish()
+		parentUsage.set(func(rec *usageledger.Record) {
+			rec.Provider = "aiplex-agent"
+			rec.Operation = "invoke"
+			rec.ModelID = ver.Spec.Model
+			rec.ResourceVersion = ver.Version
+			rec.ResourceDigest = ver.Digest
+			if rec.CallerKind == "" {
+				rec.CallerKind = caller.CallerKind
+			}
+			if rec.PrincipalID == "" {
+				rec.PrincipalID = caller.PrincipalID
+			}
+		})
+		if rawParentLease == nil {
+			parentUsage.uncosted()
+		} else {
+			var settleErr error
+			parentAttemptID, settleErr = settleSharedAgentQuotaLease(r.Context(), parentUsage, rawParentLease, shared, ver)
+			if settleErr != nil {
+				for _, ps := range prepared {
+					if ps.lease != nil {
+						_ = ps.lease.Abort(ps.req.Context())
+					}
+				}
+				quotaFailedErr = settleErr
+				parentUsage.noteError(settleErr)
+				pw.WriteHeader(quotaErrorStatus(settleErr))
+				return
 			}
 		}
 
@@ -2224,42 +2311,16 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 						_ = prepared[rem].lease.Abort(prepared[rem].req.Context())
 					}
 				}
-				h.flushLedger()
-				writeQuotaFailure(w, r, settleErr)
+				quotaFailedErr = settleErr
+				parentUsage.noteError(settleErr)
+				pw.WriteHeader(quotaErrorStatus(settleErr))
 				return
 			}
 		}
-	}
-
-	// Execute parent A2APlex exchange into a buffer so ledger flush + trust re-evaluation complete before encoding the 200 JSON body.
-	parentBuf := newBufferedResponseWriter()
-	var outputText string
-	var rawRespJSON json.RawMessage
-	var childFailed bool
-	var childFailStatus int
-	var childFailHeaders http.Header
-	var childFailBody []byte
-
-	func() {
-		pw, _, parentUsage := h.beginUsage(parentBuf, r, tenant, usageledger.PlaneA2A, shared.ID)
-		defer parentUsage.finish()
-		parentUsage.set(func(rec *usageledger.Record) {
-			rec.Provider = "aiplex-agent"
-			rec.Operation = "invoke"
-			rec.ModelID = ver.Spec.Model
-			rec.ResourceVersion = ver.Version
-			rec.ResourceDigest = ver.Digest
-			if rec.CallerKind == "" {
-				rec.CallerKind = caller.CallerKind
-			}
-			if rec.PrincipalID == "" {
-				rec.PrincipalID = caller.PrincipalID
-			}
-		})
-		parentUsage.uncosted()
 
 		if ver.Spec.DelegateConnectionID != "" {
 			inner := delegateRequest(r.WithContext(childDispatchCtx), effectiveCall, "/api/v1/a2a/connections/"+ver.Spec.DelegateConnectionID+"/invoke", ver.Spec.DelegateConnectionID, delegateForwardBody)
+			namespaceChildIdempotencyHeader(inner.Header, "child-delegate:"+shared.ID)
 			childBuf := newBufferedResponseWriter()
 			h.InvokeAgent(childBuf, inner)
 			if childBuf.statusCode() >= 400 {
@@ -2303,6 +2364,11 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 	}()
 
 	h.flushLedger()
+	if quotaFailedErr != nil {
+		writeQuotaFailure(w, r, quotaFailedErr)
+		return
+	}
+
 	updatedTrust, err := h.evaluateAgentTrust(r.Context(), tenant, shared, ver.Digest)
 	if err != nil {
 		updatedTrust = preTrust
@@ -2315,6 +2381,9 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 		return
 	}
 
+	if parentAttemptID != "" {
+		w.Header().Set(execution.AttemptHeader, parentAttemptID)
+	}
 	if len(skillDigests) == 0 {
 		skillDigests = nil
 	}
@@ -2331,6 +2400,146 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 		Response:             rawRespJSON,
 		Trust:                updatedTrust,
 	})
+}
+
+func (h *ConnectedHandler) prepareSharedAgentQuotaLease(
+	ctx context.Context,
+	r *http.Request,
+	tenant string,
+	caller sharing.Caller,
+	shared *agentplex.SharedAgent,
+	ver *agentplex.SharedAgentVersion,
+	delegateForwardBody []byte,
+	rawBody []byte,
+	ap *AccessPoint,
+) (execution.Lease, error) {
+	if h.Quota == nil {
+		return nil, nil
+	}
+	trustedCtx, err := h.trusted(r, shared.ID)
+	if err != nil {
+		return nil, quotaStatus(http.StatusUnauthorized, "QUOTA_IDENTITY_REQUIRED", "verified quota identity required")
+	}
+	headers := http.Header{}
+	for _, key := range []string{"Idempotency-Key", "X-Aiplex-Funding-Account", "X-Aiplex-Operation-Id"} {
+		if values := r.Header.Values(key); len(values) > 0 {
+			headers[key] = append([]string(nil), values...)
+		}
+	}
+	configSnap := struct {
+		AgentID  string `json:"agent_id"`
+		Revision uint64 `json:"revision"`
+		Version  string `json:"version"`
+		Digest   string `json:"digest"`
+	}{shared.ID, shared.Revision, ver.Version, ver.Digest}
+	svc := h.agentPlexService()
+	reauthorize := func(callCtx context.Context) error {
+		if svc == nil {
+			return quotaStatus(http.StatusServiceUnavailable, "QUOTA_AGENT_UNAVAILABLE", "agent registry unavailable")
+		}
+		freshAg, freshVer, rErr := svc.ResolveForInvoke(callCtx, caller, shared.ID, ver.Version, h.agentTierLookup(tenant))
+		if rErr != nil || freshVer.Digest != ver.Digest {
+			return quotaStatus(http.StatusForbidden, "QUOTA_AGENT_GRANT_REVOKED", "current shared agent access required")
+		}
+		freshSum, tErr := h.evaluateAgentTrust(callCtx, tenant, freshAg, freshVer.Digest)
+		if tErr != nil {
+			return quotaStatus(http.StatusServiceUnavailable, "QUOTA_AGENT_UNAVAILABLE", "shared agent trust evaluation unavailable")
+		}
+		stillAllowed, _, _, _ := h.checkAgentTrustAndRules(callCtx, caller, freshAg.ID, "agentplex", freshVer.Version, freshVer.Digest, freshSum, delegateForwardBody, ap)
+		if !stillAllowed {
+			return quotaStatus(http.StatusForbidden, "QUOTA_AGENT_POLICY_DENIED", "shared agent trust or policy check denied dispatch")
+		}
+		if freshVer.Spec.DelegateConnectionID != "" && !bytes.Equal(rawBody, delegateForwardBody) {
+			rawAllowed, _, _, _ := h.checkAgentTrustAndRules(callCtx, caller, freshAg.ID, "agentplex", freshVer.Version, freshVer.Digest, freshSum, rawBody, ap)
+			if !rawAllowed {
+				return quotaStatus(http.StatusForbidden, "QUOTA_AGENT_POLICY_DENIED", "shared agent trust or policy check denied dispatch")
+			}
+		}
+		if freshVer.Spec.DelegateConnectionID != "" {
+			connID := freshVer.Spec.DelegateConnectionID
+			exposedName := connID
+			if ap != nil {
+				for _, entry := range ap.Agents {
+					if entry.ConnectionRef == connID {
+						exposedName = entry.Name
+						break
+					}
+				}
+			}
+			connRec, gErr := h.Store.Get(callCtx, tenant, "agent-connection", connID)
+			if gErr != nil {
+				return quotaStatus(http.StatusForbidden, "QUOTA_AGENT_GRANT_REVOKED", "delegate connection unavailable")
+			}
+			connDigest := agentConnectionDigest(connRec.Spec)
+			connSum, ctErr := h.evaluateConnectionTrust(callCtx, tenant, connID, connDigest)
+			if ctErr != nil {
+				return quotaStatus(http.StatusServiceUnavailable, "QUOTA_AGENT_UNAVAILABLE", "delegate connection trust evaluation unavailable")
+			}
+			connAllowed, _, _, _ := h.checkAgentTrustAndRules(callCtx, caller, exposedName, connID, "", connDigest, connSum, delegateForwardBody, ap)
+			if !connAllowed {
+				return quotaStatus(http.StatusForbidden, "QUOTA_AGENT_POLICY_DENIED", "delegate connection trust or policy check denied dispatch")
+			}
+			allowedConn, cErr := h.authorizeDelegateConnection(callCtx, caller, connID)
+			if cErr != nil || !allowedConn {
+				return quotaStatus(http.StatusForbidden, "QUOTA_AGENT_GRANT_REVOKED", "delegate connection authorization revoked")
+			}
+		}
+		return nil
+	}
+	return h.Quota.Prepare(ctx, r, QuotaInvocation{
+		Context:       trustedCtx,
+		Plane:         usageledger.PlaneA2A,
+		ResourceID:    shared.ID,
+		OperationID:   "invoke",
+		Model:         ver.Spec.Model,
+		Target:        quotaplex.Target{Provider: "aiplex-agent"},
+		Method:        r.Method,
+		Path:          r.URL.Path,
+		RawQuery:      r.URL.RawQuery,
+		Body:          delegateForwardBody,
+		Headers:       headers,
+		Configuration: configSnap,
+		Reauthorize:   reauthorize,
+	})
+}
+
+func settleSharedAgentQuotaLease(
+	ctx context.Context,
+	usage *usageCapture,
+	rawLease execution.Lease,
+	shared *agentplex.SharedAgent,
+	ver *agentplex.SharedAgentVersion,
+) (string, error) {
+	var attemptID string
+	if receipt, ok := rawLease.(execution.Receipt); ok {
+		attemptID = receipt.AttemptID()
+	}
+	lease := rawLease
+	if usage != nil {
+		lease = usage.wrapLease(rawLease)
+	}
+	if dispErr := lease.BeforeDispatch(ctx); dispErr != nil {
+		_ = lease.Finish(ctx, execution.Result{Err: dispErr, NotSent: true})
+		return attemptID, dispErr
+	}
+	if obsErr := lease.Observe(ctx, execution.Observation{
+		Source:     "upstream",
+		ResourceID: shared.ID + "@" + ver.Version,
+		Counters:   map[string]int64{"requests": 1},
+		Cumulative: true,
+		Terminal:   true,
+	}); obsErr != nil {
+		_ = lease.Finish(ctx, execution.Result{Err: obsErr})
+		return attemptID, obsErr
+	}
+	if finErr := lease.Finish(ctx, execution.Result{
+		StatusCode:       http.StatusOK,
+		ResponseComplete: true,
+		Terminal:         true,
+	}); finErr != nil {
+		return attemptID, finErr
+	}
+	return attemptID, nil
 }
 
 // InvokeSharedAgent serves POST /api/v1/a2a/shared/{id}/invoke.

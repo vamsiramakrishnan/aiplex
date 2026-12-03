@@ -720,7 +720,7 @@ func (h *ConnectedHandler) submitExchange(parent context.Context, span trace.Spa
 		if record.UsageBound == usageledger.UsageLowerBound || record.UsageBound == usageledger.UsageAmbiguous {
 			return record, nil
 		}
-		if record.ModelID != "" {
+		if record.Plane == usageledger.PlaneLLM && record.ModelID != "" {
 			prices, err := h.ModelPrices(ctx, record.TenantID)
 			if err == nil {
 				record.Cost = usageledger.Estimate(prices, record)

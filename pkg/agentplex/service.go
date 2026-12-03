@@ -630,24 +630,41 @@ func (s *Service) PublishVersion(ctx context.Context, caller sharing.Caller, id 
 		return nil, nil, fmt.Errorf("%w: invalid version %q", ErrInvalid, verLabel)
 	}
 
-	verRecID := versionRecordID(id, verLabel)
-	var publishedVer *SharedAgentVersion
-	createdVersionRec := false
-
-	existingVerRec, err := s.store.Get(ctx, caller.TenantID, KindSharedAgentVersion, verRecID)
-	switch {
-	case err == nil:
-		existingVer, decErr := decodeAgentVersionRecord(existingVerRec, caller.TenantID)
-		if decErr != nil {
-			return nil, nil, decErr
-		}
-		if existingVer.Digest != digest {
+	for _, vs := range ag.Versions {
+		if vs.Version == verLabel && vs.Digest != digest {
 			return nil, nil, ErrVersionImmutable
 		}
-		publishedVer = existingVer
-	case errors.Is(err, resources.ErrNotFound):
+	}
+
+	verRecID := versionRecordID(id, verLabel)
+	var publishedVer *SharedAgentVersion
+
+	checkCommittedDigest := func() error {
+		checkRec, gErr := s.store.Get(ctx, caller.TenantID, KindSharedAgent, id)
+		if gErr != nil {
+			if errors.Is(gErr, resources.ErrNotFound) {
+				return ErrNotFound
+			}
+			return gErr
+		}
+		checkAg, dErr := decodeAgentRecord(checkRec, caller.TenantID)
+		if dErr != nil {
+			return dErr
+		}
+		for _, vs := range checkAg.Versions {
+			if vs.Version == verLabel {
+				if vs.Digest != digest {
+					return ErrVersionImmutable
+				}
+				return ErrConflict
+			}
+		}
+		return nil
+	}
+
+	buildNewVersion := func() (*SharedAgentVersion, []byte, error) {
 		prov := sharing.NewProvenance(caller, now, nil)
-		newVer := &SharedAgentVersion{
+		nv := &SharedAgentVersion{
 			AgentID:    id,
 			TenantID:   caller.TenantID,
 			Version:    verLabel,
@@ -656,9 +673,49 @@ func (s *Service) PublishVersion(ctx context.Context, caller sharing.Caller, id 
 			Notes:      in.Notes,
 			Provenance: prov,
 		}
-		verBytes, mErr := json.Marshal(newVer)
+		verBytes, mErr := json.Marshal(nv)
 		if mErr != nil {
 			return nil, nil, mErr
+		}
+		return nv, verBytes, nil
+	}
+
+	existingVerRec, err := s.store.Get(ctx, caller.TenantID, KindSharedAgentVersion, verRecID)
+	switch {
+	case err == nil:
+		existingVer, decErr := decodeAgentVersionRecord(existingVerRec, caller.TenantID)
+		if decErr != nil {
+			return nil, nil, decErr
+		}
+		if existingVer.Digest == digest {
+			publishedVer = existingVer
+		} else {
+			if cErr := checkCommittedDigest(); cErr != nil {
+				return nil, nil, cErr
+			}
+			newVer, verBytes, bErr := buildNewVersion()
+			if bErr != nil {
+				return nil, nil, bErr
+			}
+			savedVerRec, pErr := s.store.Put(ctx, resources.Record{
+				TenantID: caller.TenantID,
+				Kind:     KindSharedAgentVersion,
+				ID:       verRecID,
+				Spec:     verBytes,
+			}, existingVerRec.Revision)
+			if pErr != nil {
+				if errors.Is(pErr, resources.ErrConflict) {
+					return nil, nil, ErrConflict
+				}
+				return nil, nil, pErr
+			}
+			newVer.Revision = savedVerRec.Revision
+			publishedVer = newVer
+		}
+	case errors.Is(err, resources.ErrNotFound):
+		newVer, verBytes, bErr := buildNewVersion()
+		if bErr != nil {
+			return nil, nil, bErr
 		}
 		savedVerRec, pErr := s.store.Put(ctx, resources.Record{
 			TenantID: caller.TenantID,
@@ -670,14 +727,17 @@ func (s *Service) PublishVersion(ctx context.Context, caller sharing.Caller, id 
 			if errors.Is(pErr, resources.ErrConflict) {
 				reread, rErr := s.store.Get(ctx, caller.TenantID, KindSharedAgentVersion, verRecID)
 				if rErr != nil {
-					return nil, nil, pErr
+					return nil, nil, ErrConflict
 				}
 				rVer, dErr := decodeAgentVersionRecord(reread, caller.TenantID)
 				if dErr != nil {
 					return nil, nil, dErr
 				}
 				if rVer.Digest != digest {
-					return nil, nil, ErrVersionImmutable
+					if cErr := checkCommittedDigest(); cErr != nil {
+						return nil, nil, cErr
+					}
+					return nil, nil, ErrConflict
 				}
 				publishedVer = rVer
 			} else {
@@ -686,22 +746,14 @@ func (s *Service) PublishVersion(ctx context.Context, caller sharing.Caller, id 
 		} else {
 			newVer.Revision = savedVerRec.Revision
 			publishedVer = newVer
-			createdVersionRec = true
 		}
 	default:
 		return nil, nil, err
 	}
 
-	cleanupUncommitted := func() {
-		if createdVersionRec && publishedVer != nil {
-			_ = s.store.Delete(ctx, caller.TenantID, KindSharedAgentVersion, verRecID, publishedVer.Revision)
-		}
-	}
-
 	for attempt := 0; attempt < 16; attempt++ {
 		curRec, gErr := s.store.Get(ctx, caller.TenantID, KindSharedAgent, id)
 		if gErr != nil {
-			cleanupUncommitted()
 			if errors.Is(gErr, resources.ErrNotFound) {
 				return nil, nil, ErrNotFound
 			}
@@ -709,21 +761,17 @@ func (s *Service) PublishVersion(ctx context.Context, caller sharing.Caller, id 
 		}
 		curAg, dErr := decodeAgentRecord(curRec, caller.TenantID)
 		if dErr != nil {
-			cleanupUncommitted()
 			return nil, nil, dErr
 		}
 		if in.ExpectedRevision != 0 && curRec.Revision != in.ExpectedRevision {
-			cleanupUncommitted()
 			return nil, nil, ErrConflict
 		}
 		curTier, tErr := s.resolveTier(ctx, lookup, curAg.ID, curAg.LatestDigest)
 		if tErr != nil {
-			cleanupUncommitted()
 			return nil, nil, tErr
 		}
 		reDec := sharing.Authorize(caller, curAg.TenantID, curAg.Owner, curAg.Visibility, curAg.Grants, sharing.VerbManage, curAg.LatestVersion, curAg.LatestDigest, curTier, s.tierRank, now)
 		if !reDec.Allowed {
-			cleanupUncommitted()
 			return nil, nil, fmt.Errorf("%w: %s", ErrForbidden, reDec.Reason)
 		}
 		alreadyListed := false
@@ -736,6 +784,21 @@ func (s *Service) PublishVersion(ctx context.Context, caller sharing.Caller, id 
 				break
 			}
 		}
+		curVerRec, vErr := s.store.Get(ctx, caller.TenantID, KindSharedAgentVersion, verRecID)
+		if vErr != nil {
+			if errors.Is(vErr, resources.ErrNotFound) {
+				return nil, nil, ErrConflict
+			}
+			return nil, nil, vErr
+		}
+		curVer, vdErr := decodeAgentVersionRecord(curVerRec, caller.TenantID)
+		if vdErr != nil {
+			return nil, nil, vdErr
+		}
+		if curVer.Digest != digest {
+			return nil, nil, ErrConflict
+		}
+		publishedVer = curVer
 		if alreadyListed {
 			return curAg.Clone(), publishedVer.Clone(), nil
 		}
@@ -755,7 +818,6 @@ func (s *Service) PublishVersion(ctx context.Context, caller sharing.Caller, id 
 		curAg.Revision = 0
 		specBytes, mErr := json.Marshal(curAg)
 		if mErr != nil {
-			cleanupUncommitted()
 			return nil, nil, mErr
 		}
 		savedRec, pErr := s.store.Put(ctx, resources.Record{
@@ -766,19 +828,16 @@ func (s *Service) PublishVersion(ctx context.Context, caller sharing.Caller, id 
 		}, curRec.Revision)
 		if errors.Is(pErr, resources.ErrConflict) {
 			if in.ExpectedRevision != 0 {
-				cleanupUncommitted()
 				return nil, nil, ErrConflict
 			}
 			continue
 		}
 		if pErr != nil {
-			cleanupUncommitted()
 			return nil, nil, pErr
 		}
 		curAg.Revision = savedRec.Revision
 		return curAg.Clone(), publishedVer.Clone(), nil
 	}
-	cleanupUncommitted()
 	return nil, nil, ErrConflict
 }
 

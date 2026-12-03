@@ -525,24 +525,41 @@ func (s *Service) PublishVersion(ctx context.Context, caller sharing.Caller, id 
 		return nil, nil, fmt.Errorf("%w: invalid version %q", ErrInvalid, verLabel)
 	}
 
-	verRecID := versionRecordID(id, verLabel)
-	var publishedVer *SkillVersion
-	createdVersionRec := false
-
-	existingVerRec, err := s.store.Get(ctx, caller.TenantID, KindSkillVersion, verRecID)
-	switch {
-	case err == nil:
-		existingVer, decErr := decodeVersionRecord(existingVerRec, caller.TenantID)
-		if decErr != nil {
-			return nil, nil, decErr
-		}
-		if existingVer.Digest != digest {
+	for _, vs := range sk.Versions {
+		if vs.Version == verLabel && vs.Digest != digest {
 			return nil, nil, ErrVersionImmutable
 		}
-		publishedVer = existingVer
-	case errors.Is(err, resources.ErrNotFound):
+	}
+
+	verRecID := versionRecordID(id, verLabel)
+	var publishedVer *SkillVersion
+
+	checkCommittedDigest := func() error {
+		checkRec, gErr := s.store.Get(ctx, caller.TenantID, KindSkill, id)
+		if gErr != nil {
+			if errors.Is(gErr, resources.ErrNotFound) {
+				return ErrNotFound
+			}
+			return gErr
+		}
+		checkSkill, dErr := decodeSkillRecord(checkRec, caller.TenantID)
+		if dErr != nil {
+			return dErr
+		}
+		for _, vs := range checkSkill.Versions {
+			if vs.Version == verLabel {
+				if vs.Digest != digest {
+					return ErrVersionImmutable
+				}
+				return ErrConflict
+			}
+		}
+		return nil
+	}
+
+	buildNewVersion := func() (*SkillVersion, []byte, error) {
 		prov := sharing.NewProvenance(caller, now, nil)
-		newVer := &SkillVersion{
+		nv := &SkillVersion{
 			SkillID:    id,
 			TenantID:   caller.TenantID,
 			Version:    verLabel,
@@ -552,9 +569,49 @@ func (s *Service) PublishVersion(ctx context.Context, caller sharing.Caller, id 
 			Notes:      in.Notes,
 			Provenance: prov,
 		}
-		verSpec, encErr := encodeVersionSpec(newVer)
+		spec, encErr := encodeVersionSpec(nv)
 		if encErr != nil {
 			return nil, nil, encErr
+		}
+		return nv, spec, nil
+	}
+
+	existingVerRec, err := s.store.Get(ctx, caller.TenantID, KindSkillVersion, verRecID)
+	switch {
+	case err == nil:
+		existingVer, decErr := decodeVersionRecord(existingVerRec, caller.TenantID)
+		if decErr != nil {
+			return nil, nil, decErr
+		}
+		if existingVer.Digest == digest {
+			publishedVer = existingVer
+		} else {
+			if cErr := checkCommittedDigest(); cErr != nil {
+				return nil, nil, cErr
+			}
+			newVer, verSpec, bErr := buildNewVersion()
+			if bErr != nil {
+				return nil, nil, bErr
+			}
+			savedVerRec, putErr := s.store.Put(ctx, resources.Record{
+				TenantID: caller.TenantID,
+				Kind:     KindSkillVersion,
+				ID:       verRecID,
+				Spec:     verSpec,
+			}, existingVerRec.Revision)
+			if putErr != nil {
+				if errors.Is(putErr, resources.ErrConflict) {
+					return nil, nil, ErrConflict
+				}
+				return nil, nil, putErr
+			}
+			newVer.Revision = savedVerRec.Revision
+			publishedVer = newVer
+		}
+	case errors.Is(err, resources.ErrNotFound):
+		newVer, verSpec, bErr := buildNewVersion()
+		if bErr != nil {
+			return nil, nil, bErr
 		}
 		savedVerRec, putErr := s.store.Put(ctx, resources.Record{
 			TenantID: caller.TenantID,
@@ -566,14 +623,17 @@ func (s *Service) PublishVersion(ctx context.Context, caller sharing.Caller, id 
 			if errors.Is(putErr, resources.ErrConflict) {
 				reread, rErr := s.store.Get(ctx, caller.TenantID, KindSkillVersion, verRecID)
 				if rErr != nil {
-					return nil, nil, putErr
+					return nil, nil, ErrConflict
 				}
 				rVer, dErr := decodeVersionRecord(reread, caller.TenantID)
 				if dErr != nil {
 					return nil, nil, dErr
 				}
 				if rVer.Digest != digest {
-					return nil, nil, ErrVersionImmutable
+					if cErr := checkCommittedDigest(); cErr != nil {
+						return nil, nil, cErr
+					}
+					return nil, nil, ErrConflict
 				}
 				publishedVer = rVer
 			} else {
@@ -582,24 +642,17 @@ func (s *Service) PublishVersion(ctx context.Context, caller sharing.Caller, id 
 		} else {
 			newVer.Revision = savedVerRec.Revision
 			publishedVer = newVer
-			createdVersionRec = true
 		}
 	default:
 		return nil, nil, err
 	}
 
-	cleanupUncommitted := func() {
-		if createdVersionRec && publishedVer != nil {
-			_ = s.store.Delete(ctx, caller.TenantID, KindSkillVersion, verRecID, publishedVer.Revision)
-		}
-	}
-
 	// Update Skill metadata via optimistic CAS loop so concurrent publishes of
-	// distinct versions never drop entries from Versions.
+	// distinct versions never drop entries from Versions, without ever deleting a
+	// version record another publisher may have adopted.
 	for attempt := 0; attempt < 16; attempt++ {
 		curRec, gErr := s.store.Get(ctx, caller.TenantID, KindSkill, id)
 		if gErr != nil {
-			cleanupUncommitted()
 			if errors.Is(gErr, resources.ErrNotFound) {
 				return nil, nil, ErrNotFound
 			}
@@ -607,21 +660,17 @@ func (s *Service) PublishVersion(ctx context.Context, caller sharing.Caller, id 
 		}
 		curSkill, dErr := decodeSkillRecord(curRec, caller.TenantID)
 		if dErr != nil {
-			cleanupUncommitted()
 			return nil, nil, dErr
 		}
 		if in.ExpectedRevision != 0 && curRec.Revision != in.ExpectedRevision {
-			cleanupUncommitted()
 			return nil, nil, ErrConflict
 		}
 		curTier, tErr := s.resolveTier(ctx, lookup, curSkill.ID, curSkill.LatestDigest)
 		if tErr != nil {
-			cleanupUncommitted()
 			return nil, nil, tErr
 		}
 		reDec := sharing.Authorize(caller, curSkill.TenantID, curSkill.Owner, curSkill.Visibility, curSkill.Grants, sharing.VerbManage, curSkill.LatestVersion, curSkill.LatestDigest, curTier, s.tierRank, now)
 		if !reDec.Allowed {
-			cleanupUncommitted()
 			return nil, nil, fmt.Errorf("%w: %s", ErrForbidden, reDec.Reason)
 		}
 		alreadyListed := false
@@ -634,6 +683,21 @@ func (s *Service) PublishVersion(ctx context.Context, caller sharing.Caller, id 
 				break
 			}
 		}
+		curVerRec, vErr := s.store.Get(ctx, caller.TenantID, KindSkillVersion, verRecID)
+		if vErr != nil {
+			if errors.Is(vErr, resources.ErrNotFound) {
+				return nil, nil, ErrConflict
+			}
+			return nil, nil, vErr
+		}
+		curVer, vdErr := decodeVersionRecord(curVerRec, caller.TenantID)
+		if vdErr != nil {
+			return nil, nil, vdErr
+		}
+		if curVer.Digest != digest {
+			return nil, nil, ErrConflict
+		}
+		publishedVer = curVer
 		if alreadyListed && in.Description == nil {
 			return curSkill.Clone(), publishedVer.Clone(), nil
 		}
@@ -657,7 +721,6 @@ func (s *Service) PublishVersion(ctx context.Context, caller sharing.Caller, id 
 		curSkill.Revision = 0
 		specBytes, mErr := json.Marshal(curSkill)
 		if mErr != nil {
-			cleanupUncommitted()
 			return nil, nil, mErr
 		}
 		savedSkillRec, pErr := s.store.Put(ctx, resources.Record{
@@ -668,19 +731,16 @@ func (s *Service) PublishVersion(ctx context.Context, caller sharing.Caller, id 
 		}, curRec.Revision)
 		if errors.Is(pErr, resources.ErrConflict) {
 			if in.ExpectedRevision != 0 {
-				cleanupUncommitted()
 				return nil, nil, ErrConflict
 			}
 			continue
 		}
 		if pErr != nil {
-			cleanupUncommitted()
 			return nil, nil, pErr
 		}
 		curSkill.Revision = savedSkillRec.Revision
 		return curSkill.Clone(), publishedVer.Clone(), nil
 	}
-	cleanupUncommitted()
 	return nil, nil, ErrConflict
 }
 

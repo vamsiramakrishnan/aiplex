@@ -422,6 +422,9 @@ func (h *QuotaHost) prepare(ctx context.Context, r *http.Request, in QuotaInvoca
 	}
 	key := quotaBindingKey(in.Context.TenantID, in.Plane, in.ResourceID, in.OperationID, in.Model)
 	binding, ok := h.bindings[key]
+	if !ok && in.Plane == "a2aplex" && in.OperationID == "invoke" && in.Target.Provider == "aiplex-agent" && in.Model != "" {
+		binding, ok = h.bindings[quotaBindingKey(in.Context.TenantID, in.Plane, in.ResourceID, in.OperationID, "")]
+	}
 	if !ok && in.Plane == "skillsplex" && in.OperationID == "skills/bundle" && in.Model == "" {
 		if reqMeter, hasMeter, _ := meterOfUnit(tenant.policy.Policy().Meters, "requests", "requests"); hasMeter {
 			binding = QuotaBinding{
@@ -432,6 +435,22 @@ func (h *QuotaHost) prepare(ctx context.Context, r *http.Request, in QuotaInvoca
 				OperationID: in.OperationID,
 				Profile:     quotaProfileRequests,
 				Provider:    "aiplex-skills",
+				Meters:      map[string]string{"requests": reqMeter},
+			}
+			ok = true
+		}
+	}
+	if !ok && in.Plane == "a2aplex" && in.OperationID == "invoke" && in.Target.Provider == "aiplex-agent" {
+		if reqMeter, hasMeter, _ := meterOfUnit(tenant.policy.Policy().Meters, "requests", "requests"); hasMeter {
+			binding = QuotaBinding{
+				ID:          "a2aplex:shared:" + in.ResourceID + ":" + in.OperationID,
+				TenantID:    in.Context.TenantID,
+				Plane:       "a2aplex",
+				ResourceID:  in.ResourceID,
+				OperationID: in.OperationID,
+				Model:       in.Model,
+				Profile:     quotaProfileRequests,
+				Provider:    "aiplex-agent",
 				Meters:      map[string]string{"requests": reqMeter},
 			}
 			ok = true

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
+	"github.com/vamsiramakrishnan/aiplex/pkg/sharing"
 	"github.com/vamsiramakrishnan/aiplex/pkg/skillsplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/toolpolicy"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
@@ -1025,6 +1027,455 @@ func TestCodexPR27_VersionPinnedDiscoveryFiltersUnreadableVersionsAcrossSkillsAn
 		}
 	}
 }
+
+type adoptedVersionRaceStore struct {
+	resources.Store
+	versionKind string
+	parentKind  string
+
+	mu            sync.Mutex
+	armed         bool
+	createdSignal chan struct{}
+	commitDone    chan struct{}
+}
+
+func (s *adoptedVersionRaceStore) Put(ctx context.Context, r resources.Record, expectedRevision uint64) (resources.Record, error) {
+	saved, err := s.Store.Put(ctx, r, expectedRevision)
+	if err != nil {
+		return saved, err
+	}
+	s.mu.Lock()
+	if s.armed && r.Kind == s.versionKind && expectedRevision == 0 {
+		s.armed = false
+		createdSig := s.createdSignal
+		commitDone := s.commitDone
+		s.mu.Unlock()
+		close(createdSig)
+		<-commitDone
+		return saved, nil
+	}
+	if s.commitDone != nil && r.Kind == s.parentKind && expectedRevision > 0 {
+		select {
+		case <-s.commitDone:
+		default:
+			close(s.commitDone)
+		}
+	}
+	s.mu.Unlock()
+	return saved, nil
+}
+
+// Codex PR #27 Round-5 P1 #1: When two concurrent publishers submit the same
+// version and digest with the same ExpectedRevision, Publisher 2 adopts the
+// immutable version record created by Publisher 1 and commits it into parent
+// metadata; Publisher 1 losing the parent CAS must NOT delete that committed
+// version record, while uncommitted version records remain invisible and
+// overwritable.
+func TestCodexPR27_ConcurrentIdenticalVersionPublishPreservesAdoptedRecord(t *testing.T) {
+	ctx := context.Background()
+	owner := sharing.Caller{
+		TenantID:    "tenant-a",
+		PrincipalID: "user:alice",
+		CallerKind:  CallerUser,
+	}
+
+	// 1. SkillsPlex: deterministic concurrent identical v2 publish race + uncommitted v3 overwrite check.
+	baseSkillStore := resources.NewMemoryStore()
+	raceSkillStore := &adoptedVersionRaceStore{
+		Store:       baseSkillStore,
+		versionKind: skillsplex.KindSkillVersion,
+		parentKind:  skillsplex.KindSkill,
+	}
+	skSvc := skillsplex.NewService(raceSkillStore)
+	v1Files := []skillsplex.SkillFile{{Path: "SKILL.md", Content: "---\nname: race-skill\ndescription: v1\n---\n# v1\n"}}
+	sk, _, err := skSvc.Create(ctx, owner, skillsplex.CreateInput{
+		ID:         "race-skill",
+		Name:       "race-skill",
+		Version:    "v1",
+		Visibility: sharing.VisibilityTenant,
+		Files:      v1Files,
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	raceSkillStore.mu.Lock()
+	raceSkillStore.armed = true
+	raceSkillStore.createdSignal = make(chan struct{})
+	raceSkillStore.commitDone = make(chan struct{})
+	createdSig := raceSkillStore.createdSignal
+	raceSkillStore.mu.Unlock()
+
+	v2Files := []skillsplex.SkillFile{{Path: "SKILL.md", Content: "---\nname: race-skill\ndescription: v2\n---\n# v2 adopted\n"}}
+	pubIn := skillsplex.PublishVersionInput{
+		Version:          "v2",
+		Files:            v2Files,
+		ExpectedRevision: sk.Revision,
+	}
+
+	var pub1Err, pub2Err error
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_, _, pub1Err = skSvc.PublishVersion(ctx, owner, "race-skill", pubIn, nil)
+	}()
+	go func() {
+		defer wg.Done()
+		<-createdSig
+		_, _, pub2Err = skSvc.PublishVersion(ctx, owner, "race-skill", pubIn, nil)
+	}()
+	wg.Wait()
+
+	if pub2Err != nil {
+		t.Fatalf("adopting publisher 2 expected success, got: %v", pub2Err)
+	}
+	if !strings.Contains(fmt.Sprint(pub1Err), "conflict") {
+		t.Fatalf("losing publisher 1 expected ErrConflict, got: %v", pub1Err)
+	}
+
+	// Both explicit v2 and latest ("") MUST remain readable after Publisher 1's CAS failure!
+	for _, sel := range []string{"v2", ""} {
+		_, gotVer, gErr := skSvc.GetBundle(ctx, owner, "race-skill", sel, nil)
+		if gErr != nil {
+			t.Fatalf("GetBundle(%q) failed after concurrent identical publish: %v", sel, gErr)
+		}
+		if gotVer.Version != "v2" || !strings.Contains(gotVer.Files[0].Content, "# v2 adopted") {
+			t.Fatalf("unexpected v2 bundle (%q): %+v", sel, gotVer)
+		}
+	}
+
+	// Also verify an uncommitted orphan version record for v3 does not squat on v3:
+	orphanFiles := []skillsplex.SkillFile{{Path: "SKILL.md", Content: "---\nname: race-skill\ndescription: orphan\n---\n# orphan\n"}}
+	orphanDigest, dErr := skillsplex.CanonicalDigest(orphanFiles)
+	if dErr != nil {
+		t.Fatalf("CanonicalDigest: %v", dErr)
+	}
+	uncommittedV3, _ := json.Marshal(skillsplex.SkillVersion{
+		SkillID:   "race-skill",
+		TenantID:  "tenant-a",
+		Version:   "v3",
+		Digest:    orphanDigest,
+		Files:     orphanFiles,
+		SizeBytes: int64(len(orphanFiles[0].Content)),
+	})
+	if _, pErr := baseSkillStore.Put(ctx, resources.Record{
+		TenantID: "tenant-a",
+		Kind:     skillsplex.KindSkillVersion,
+		ID:       "race-skill@v3",
+		Spec:     uncommittedV3,
+	}, 0); pErr != nil {
+		t.Fatalf("seed uncommitted v3: %v", pErr)
+	}
+	if _, _, gErr := skSvc.GetBundle(ctx, owner, "race-skill", "v3", nil); gErr == nil {
+		t.Fatalf("expected uncommitted v3 to be invisible to GetBundle")
+	}
+	v3Real := []skillsplex.SkillFile{{Path: "SKILL.md", Content: "---\nname: race-skill\ndescription: v3\n---\n# v3 real\n"}}
+	if _, _, pErr := skSvc.PublishVersion(ctx, owner, "race-skill", skillsplex.PublishVersionInput{
+		Version: "v3",
+		Files:   v3Real,
+	}, nil); pErr != nil {
+		t.Fatalf("expected uncommitted orphan v3 to be overwritten cleanly, got: %v", pErr)
+	}
+	// Once committed, v3 is immutable against a different digest:
+	v3Mutated := []skillsplex.SkillFile{{Path: "SKILL.md", Content: "---\nname: race-skill\ndescription: v3-mutated\n---\n# mutated\n"}}
+	if _, _, mErr := skSvc.PublishVersion(ctx, owner, "race-skill", skillsplex.PublishVersionInput{
+		Version: "v3",
+		Files:   v3Mutated,
+	}, nil); mErr == nil || !strings.Contains(mErr.Error(), "immutable") {
+		t.Fatalf("expected committed v3 to enforce ErrVersionImmutable, got: %v", mErr)
+	}
+
+	// 2. AgentPlex: deterministic concurrent identical v2 publish race.
+	baseAgentStore := resources.NewMemoryStore()
+	raceAgentStore := &adoptedVersionRaceStore{
+		Store:       baseAgentStore,
+		versionKind: agentplex.KindSharedAgentVersion,
+		parentKind:  agentplex.KindSharedAgent,
+	}
+	agSvc := agentplex.NewService(raceAgentStore)
+	ag, _, err := agSvc.Create(ctx, owner, agentplex.CreateInput{
+		ID:         "race-agent",
+		Version:    "v1",
+		Visibility: sharing.VisibilityTenant,
+		Spec: agentplex.AgentSpec{
+			Name:         "Race Agent",
+			Model:        "mock-gpt",
+			Instructions: "v1 instructions",
+		},
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	raceAgentStore.mu.Lock()
+	raceAgentStore.armed = true
+	raceAgentStore.createdSignal = make(chan struct{})
+	raceAgentStore.commitDone = make(chan struct{})
+	agCreatedSig := raceAgentStore.createdSignal
+	raceAgentStore.mu.Unlock()
+
+	agPubIn := agentplex.PublishVersionInput{
+		Version: "v2",
+		Spec: agentplex.AgentSpec{
+			Name:         "Race Agent",
+			Model:        "mock-gpt",
+			Instructions: "v2 adopted instructions",
+		},
+		ExpectedRevision: ag.Revision,
+	}
+
+	var agPub1Err, agPub2Err error
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_, _, agPub1Err = agSvc.PublishVersion(ctx, owner, "race-agent", agPubIn, nil)
+	}()
+	go func() {
+		defer wg.Done()
+		<-agCreatedSig
+		_, _, agPub2Err = agSvc.PublishVersion(ctx, owner, "race-agent", agPubIn, nil)
+	}()
+	wg.Wait()
+
+	if agPub2Err != nil {
+		t.Fatalf("agent publisher 2 expected success, got: %v", agPub2Err)
+	}
+	if !strings.Contains(fmt.Sprint(agPub1Err), "conflict") {
+		t.Fatalf("agent publisher 1 expected ErrConflict, got: %v", agPub1Err)
+	}
+
+	for _, sel := range []string{"v2", ""} {
+		_, gotAgVer, rErr := agSvc.ResolveForInvoke(ctx, owner, "race-agent", sel, nil)
+		if rErr != nil {
+			t.Fatalf("ResolveForInvoke(%q) failed after concurrent identical publish: %v", sel, rErr)
+		}
+		if gotAgVer.Version != "v2" || gotAgVer.Spec.Instructions != "v2 adopted instructions" {
+			t.Fatalf("unexpected v2 agent version (%q): %+v", sel, gotAgVer)
+		}
+	}
+}
+
+// Codex PR #27 Round-5 P1 #2: SharedAgent parent A2APlex exchanges
+// (provider="aiplex-agent") must be admitted and settled through QuotaHost
+// BEFORE dispatching child skills, models, or delegate connections, honoring
+// both provider-filtered aiplex-agent budgets and explicit a2aplex bindings.
+func TestCodexPR27_SharedAgentParentExchangeAdmittedAndSettledThroughQuotaHost(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Minute)
+	env := newSharingTrustEnv(t)
+	env.putAccessPoint(AccessPoint{
+		ID:          "team-ap",
+		CallerKinds: []string{CallerUser, CallerAgent},
+		Models:      []AccessPointModel{{Name: "mock-gpt", SurfaceRef: "openai-surf", NativeModel: "mock-gpt"}},
+	})
+
+	bobID := auth.CanonicalPrincipalID(apIssuer, "people", "bob")
+	carolID := auth.CanonicalPrincipalID(apIssuer, "people", "carol")
+
+	// Bob has a 1-request budget scoped strictly to provider "aiplex-agent"
+	// (child model provider "openai-compatible" is NOT capped by this budget).
+	sharedAgentBudget := budgets.Budget{
+		ID: "bob-shared-agent-cap",
+		Limit: budgets.Limit{
+			Amount: "1",
+			Unit:   budgets.UnitRequests,
+		},
+		Window: budgets.Window{
+			Kind:  "rolling",
+			Hours: 1,
+		},
+		Members: budgets.Members{
+			Principals: []string{bobID},
+			Providers:  []string{"aiplex-agent"},
+		},
+	}
+
+	policy := quotaplex.Policy{
+		Version:     quotaplex.Version,
+		TenantID:    "tenant-a",
+		ID:          "shared-agent-quota-policy",
+		Revision:    1,
+		EffectiveAt: now.Add(-time.Hour),
+		Meters: map[string]quotaplex.Meter{
+			"requests": {ID: "requests", Unit: "requests"},
+			"usd":      {ID: "usd", Unit: "money", Currency: "USD", Scale: 6},
+		},
+		Accounts: []quotaplex.Account{{ID: "team", Priority: 10, TenantWide: true}},
+		// Limit concurrency to 1 to also prove settling parent before child model
+		// dispatch never self-deadlocks under ConcurrencyRule{Limit: 1}!
+		Concurrency: []quotaplex.ConcurrencyRule{{
+			ID:    "strict-serial",
+			Scope: quotaplex.Scope{Kind: "tenant"},
+			Limit: 1,
+		}},
+	}
+	explicitBinding := QuotaBinding{
+		ID:               "explicit-quarantined-shared-agent",
+		TenantID:         "tenant-a",
+		Plane:            "a2aplex",
+		ResourceID:       "quarantined-binding-bot",
+		OperationID:      "invoke",
+		Model:            "mock-gpt",
+		Profile:          quotaProfileRequests,
+		FundingAccountID: "team",
+		Provider:         "aiplex-agent",
+		Meters:           map[string]string{"requests": "requests"},
+	}
+	cfg := QuotaHostConfig{
+		MaxMembershipAge: time.Hour,
+		Tenants:          []QuotaTenantConfig{{Policy: policy, Activate: true}},
+		Bindings: []QuotaBinding{
+			{
+				ID:               "openai-chat",
+				TenantID:         "tenant-a",
+				Plane:            "llmplex",
+				ResourceID:       "openai-surf",
+				OperationID:      "compat.chat-completions",
+				Model:            "mock-gpt",
+				Profile:          quotaProfileRequests,
+				FundingAccountID: "team",
+				Provider:         "openai-compatible",
+				Meters:           map[string]string{"requests": "requests"},
+			},
+			explicitBinding,
+		},
+	}
+	qHost, err := NewQuotaHost(context.Background(), cfg, quotaplex.NewMemoryStore(), func() time.Time { return now }, nil, nil)
+	if err != nil {
+		t.Fatalf("NewQuotaHost: %v", err)
+	}
+	if qErr := qHost.quarantineBinding(context.Background(), explicitBinding, "<missing>", "operator_quarantine_test"); qErr != nil {
+		t.Fatalf("quarantineBinding: %v", qErr)
+	}
+	rawBudget, err := json.Marshal(sharedAgentBudget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.store.Put(context.Background(), resources.Record{
+		TenantID: "tenant-a",
+		Kind:     budgets.Kind,
+		ID:       sharedAgentBudget.ID,
+		Spec:     rawBudget,
+	}, 0); err != nil {
+		t.Fatal(err)
+	}
+	// Seed a per-request ModelPrice for mock-gpt to verify parent PlaneA2A record
+	// does NOT double-estimate PlaneLLM model prices when QuotaHost has no agent pricebook.
+	priceSpec, _ := json.Marshal(usageledger.Price{
+		ID:       "mock-gpt-price",
+		ModelID:  "mock-gpt",
+		Currency: "USD",
+		Scale:    6,
+		Meters:   map[string]usageledger.Rational{usageledger.MeterRequests: {Numerator: 25000, Denominator: 1}},
+	})
+	if _, err := env.store.Put(context.Background(), resources.Record{
+		TenantID: "tenant-a",
+		Kind:     usageledger.PriceKind,
+		ID:       "mock-gpt-price",
+		Spec:     priceSpec,
+	}, 0); err != nil {
+		t.Fatal(err)
+	}
+	env.h.Quota = qHost
+	env.h.AttachBudgets()
+	env.h.ResolveAccess = func(_ context.Context, id *models.WIFIdentity) (*models.ResolvedAccess, error) {
+		env.mu.Lock()
+		roles := append([]models.IAMRole(nil), env.roles...)
+		scopes := append([]string(nil), env.scopes...)
+		env.mu.Unlock()
+		return &models.ResolvedAccess{Identity: *id, Roles: roles, Scopes: scopes}, nil
+	}
+
+	// Alice creates budgeted-bot and quarantined-binding-bot.
+	asVerifiedQuotaUser(env, now, "alice", nil, []string{"eng"}, "llm:surface:*", "llm:model:*")
+	for _, agID := range []string{"budgeted-bot", "quarantined-binding-bot"} {
+		wAg := env.do(http.MethodPost, "/ap/team-ap/agents/shared", fmt.Sprintf(`{
+			"id": %q,
+			"name": %q,
+			"visibility": "tenant",
+			"model": "mock-gpt",
+			"instructions": "Answer concisely."
+		}`, agID, agID))
+		if wAg.Code != http.StatusCreated {
+			t.Fatalf("create %s: %d %s", agID, wAg.Code, wAg.Body.String())
+		}
+	}
+
+	// 1. Bob's 1st invocation of budgeted-bot (with a 250-char Idempotency-Key) succeeds 200 OK.
+	asVerifiedQuotaUser(env, now, "bob", nil, []string{"peers"}, "llm:surface:*", "llm:model:*")
+	longIdemKey := "idem-" + strings.Repeat("k", 245)
+	wFirst := env.do(http.MethodPost, "/ap/team-ap/agents/budgeted-bot/invoke", `{"input": "first turn"}`, "Idempotency-Key", longIdemKey)
+	if wFirst.Code != http.StatusOK {
+		t.Fatalf("expected 1st SharedAgent invoke to succeed 200 OK, got %d %s", wFirst.Code, wFirst.Body.String())
+	}
+	if wFirst.Header().Get(execution.AttemptHeader) == "" {
+		t.Fatalf("expected %s header on 200 SharedAgent invoke", execution.AttemptHeader)
+	}
+
+	// 2. Bob's 2nd invocation of budgeted-bot MUST fail 429 QUOTA_BUDGET_EXHAUSTED
+	// BEFORE dispatching any child PlaneLLM model call!
+	wSecond := env.do(http.MethodPost, "/ap/team-ap/agents/budgeted-bot/invoke", `{"input": "second turn"}`)
+	if wSecond.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 2nd SharedAgent invoke to fail 429 QUOTA_BUDGET_EXHAUSTED, got %d %s", wSecond.Code, wSecond.Body.String())
+	}
+	if gotCode := wSecond.Header().Get(errorcode.Header); gotCode != "QUOTA_BUDGET_EXHAUSTED" {
+		t.Fatalf("expected error code QUOTA_BUDGET_EXHAUSTED, got %q (%s)", gotCode, wSecond.Body.String())
+	}
+
+	// 3. Carol invoking quarantined-binding-bot MUST hit its explicit a2aplex
+	// QuotaBinding and fail closed with 503 QUOTA_CONFIGURATION_INACTIVE before child dispatch!
+	_ = carolID
+	asVerifiedQuotaUser(env, now, "carol", nil, []string{"peers"}, "llm:surface:*", "llm:model:*")
+	wQuarantined := env.do(http.MethodPost, "/ap/team-ap/agents/quarantined-binding-bot/invoke", `{"input": "should not run"}`)
+	if wQuarantined.Code != http.StatusServiceUnavailable || wQuarantined.Header().Get(errorcode.Header) != "QUOTA_CONFIGURATION_INACTIVE" {
+		t.Fatalf("expected 503 QUOTA_CONFIGURATION_INACTIVE for quarantined explicit shared-agent binding, got %d code=%q body=%s",
+			wQuarantined.Code, wQuarantined.Header().Get(errorcode.Header), wQuarantined.Body.String())
+	}
+
+	// 4. Verify PlaneLLM only ran ONCE (for Bob's 1st allowed invocation) and
+	// parent PlaneA2A record carries BudgetIDs without double-counting ModelPrices!
+	env.h.flushLedger()
+	llmPage, err := env.ledger.List(context.Background(), "tenant-a", usageledger.Query{
+		Filter: usageledger.Filter{Plane: usageledger.PlaneLLM},
+		Limit:  20,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(llmPage.Records) != 1 {
+		t.Fatalf("expected child PlaneLLM model to run strictly once (blocked on 2nd + 3rd parent refusal), got %d records", len(llmPage.Records))
+	}
+
+	a2aPage, err := env.ledger.List(context.Background(), "tenant-a", usageledger.Query{
+		Filter: usageledger.Filter{Plane: usageledger.PlaneA2A, ResourceID: "budgeted-bot"},
+		Limit:  20,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(a2aPage.Records) != 2 {
+		t.Fatalf("expected 2 parent PlaneA2A ledger records (1 ok, 1 denied), got %d", len(a2aPage.Records))
+	}
+	foundSettledParent := false
+	for _, rec := range a2aPage.Records {
+		if rec.Status == usageledger.StatusOK {
+			foundSettledParent = true
+			if len(rec.BudgetIDs) != 1 || rec.BudgetIDs[0] != "bob-shared-agent-cap" {
+				t.Fatalf("expected parent PlaneA2A record to carry BudgetIDs=[bob-shared-agent-cap], got %v", rec.BudgetIDs)
+			}
+			if rec.QuotaAttemptID == "" {
+				t.Fatalf("expected parent PlaneA2A record to carry QuotaAttemptID")
+			}
+			if rec.Cost.Basis != usageledger.BasisUnknown {
+				t.Fatalf("expected parent PlaneA2A record without agent pricebook to keep unknown cost rather than double-counting ModelPrices, got %+v", rec.Cost)
+			}
+		}
+	}
+	if !foundSettledParent {
+		t.Fatalf("missing StatusOK parent PlaneA2A record")
+	}
+}
+
 
 
 
