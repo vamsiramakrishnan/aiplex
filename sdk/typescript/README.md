@@ -38,6 +38,19 @@ Errors throw `AiplexError` with `statusCode`, `code`, `message`, `details`, `req
 
 The client does not follow redirects: every request is sent with `redirect: "manual"`. Node's `fetch` follows redirects by default; Node 22 drops `Authorization` when the target is another origin (another host or port) but still sends the request there (a 307 or 308 repeats the method and body), and other runtimes differ. The API never redirects, so a 301, 302, 303, 307 or 308 answer (or a browser's opaque redirect) is a wrong `AIPLEX_URL` or a proxy that rewrites requests; it throws `AiplexError` with code `redirect_refused`, the status (`null` for an opaque redirect), and only the scheme and host of the `Location` (never its path or query). A 304 is not a redirect and throws the usual `unknown` error. A `fetch` you pass in is called as given, with `redirect: "manual"` in its init; if it ignores that and follows redirects, its redirect policy is yours, and the SDK cannot tell.
 
+## Request boundaries and pagination
+
+Resource IDs must name one path segment. The client rejects dot segments, slashes,
+backslashes, NUL or newline characters, surrounding whitespace and invalid or
+excessively nested percent encoding before sending a request. IDs are limited to
+512 UTF-8 bytes, matching the Go client. Subject identities that contain `/`
+(such as a SPIFFE ID) use the overview endpoint's `id` query parameter instead.
+
+Pagination iterators follow `next_cursor` even when a page contains no records.
+They stop with `pagination_stalled` if the server returns any previously visited
+cursor, including a cycle across multiple pages. The client does not silently
+retry or restart the query.
+
 ## Covered operations
 
 - `whoami()`
