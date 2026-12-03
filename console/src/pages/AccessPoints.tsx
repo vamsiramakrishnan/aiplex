@@ -16,21 +16,18 @@ import AccessPointRoutingPanel from '../components/AccessPointRoutingPanel'
 import { useAccess, ADMIN_REASON } from '../hooks/useAccess'
 import { ForbiddenNotice } from '../components/Forbidden'
 import { YourAccessPoints, endpointLabel } from '../components/YourAccess'
-import CopyButton from '../components/CopyButton'
 import SubjectTable, { type SubjectRow } from '../components/SubjectTable'
-
-const btn = 'px-3 py-1.5 text-sm rounded-md border border-line hover:bg-surface'
-const primary = 'px-3 py-1.5 text-sm bg-brand-600 text-brand-contrast rounded-md disabled:opacity-50'
+import { Button, Code, CopyButton, DescriptionList, EmptyState, Loading, LinkButton, Notice, Page, PageHeader, Panel, Section, Table, Td, Th } from '../components/ui'
 
 function LoadError({ error, what, onRetry }: { error: unknown; what: string; onRetry?: () => void }) {
   const status = errorStatus(error)
   return (
-    <div role="alert" className="rounded-md border border-status-denied-fg p-3 text-sm text-status-denied-fg">
+    <Notice tone="denied" role="alert">
       {status === 403 ? <p>You do not have access to {what}.</p>
         : status === 404 ? <p>{what[0].toUpperCase() + what.slice(1)} not found. It may have been deleted.</p>
         : <p>Could not load {what}: {error instanceof Error ? error.message : String(error)}</p>}
-      {status !== 403 && onRetry && <button type="button" className="mt-2 underline" onClick={onRetry}>Retry</button>}
-    </div>
+      {status !== 403 && onRetry && <Button variant="link" className="mt-2" onClick={onRetry}>Retry</Button>}
+    </Notice>
   )
 }
 
@@ -44,49 +41,66 @@ function AccessPointList() {
 
 function ReducedList() {
   return (
-    <div className="space-y-4">
-      <div>
-        <h1 className="text-2xl font-bold">Access points</h1>
-        <p className="text-muted">The access points that admit you, with their endpoint URLs.</p>
-      </div>
+    <Page>
+      <PageHeader title="Access points" description="The access points that admit you, with their endpoint URLs." />
       <YourAccessPoints hideHeading />
-    </div>
+    </Page>
   )
 }
 
 function OperatorList() {
   const access = useAccess()
   const list = useQuery({ queryKey: ['access-points'], queryFn: listAccessPoints })
+  const create = access.isAdmin
+    ? <LinkButton to="/access-points/new" variant="primary">Create access point</LinkButton>
+    : <Button variant="primary" disabledReason={ADMIN_REASON}>Create access point</Button>
   return (
-    <div>
-      <div className="flex items-center justify-between mb-6">
-        <div>
-          <h1 className="text-2xl font-bold">Access points</h1>
-          <p className="text-muted">One stable URL per team, tool or client that enforces who can reach which models, tools and skills.</p>
-        </div>
-        {access.isAdmin
-          ? <Link to="/access-points/new" className={primary}>Create access point</Link>
-          : <span className="flex flex-col items-end"><button type="button" disabled aria-disabled="true" title={ADMIN_REASON} className={primary}>Create access point</button><span className="text-xs text-muted">{ADMIN_REASON}</span></span>}
-      </div>
-      {list.isLoading && <p role="status">Loading access points…</p>}
+    <Page>
+      <PageHeader
+        title="Access points"
+        description="One stable URL per team, tool or client that enforces who can reach which models, tools and skills."
+        actions={create}
+      />
+      {list.isLoading && <Loading label="Loading access points" />}
       {list.isError && <LoadError error={list.error} what="access points" onRetry={() => void list.refetch()} />}
       {list.data && list.data.length === 0 && (
-        <p className="text-muted">No access points yet. Create one to give IDEs, agents and users a single URL for models and tools.</p>
+        <EmptyState>No access points yet. Create one to give IDEs, agents and users a single URL for models and tools.</EmptyState>
       )}
       {!!list.data?.length && (
-        <ul className="grid gap-4 md:grid-cols-2 xl:grid-cols-3" aria-label="Access points">
-          {list.data.map(r => (
-            <li key={r.id}>
-              <AccessPointSummaryCard spec={r.spec} revision={r.revision} footer={
-                <div className="space-y-2">
-                  <Link to={`/access-points/${encodeURIComponent(r.id)}`} className="text-sm text-brand-600 hover:underline" aria-label={`Open ${r.spec.display_name || r.id}`}>Open</Link>
-                </div>
-              } />
-            </li>
-          ))}
-        </ul>
+        <Table caption="Access points">
+          <thead>
+            <tr>
+              <Th>Access point</Th>
+              <Th>Callers</Th>
+              <Th align="right">Models</Th>
+              <Th align="right">Tools</Th>
+              <Th align="right">Skills</Th>
+              <Th>QoS class</Th>
+              <Th align="right">Revision</Th>
+            </tr>
+          </thead>
+          <tbody>
+            {list.data.map(r => (
+              <tr key={r.id}>
+                <Td>
+                  <Link to={`/access-points/${encodeURIComponent(r.id)}`} className="font-medium text-brand-600 underline-offset-2 hover:underline">{r.spec.display_name || r.id}</Link>
+                  {r.spec.display_name && <div><Code>{r.id}</Code></div>}
+                </Td>
+                <Td>{r.spec.caller_kinds.join(', ') || '—'}</Td>
+                <Td numeric>{r.spec.models?.length ?? 0}</Td>
+                <Td numeric>{r.spec.tools?.length ?? 0}</Td>
+                <Td numeric>{r.spec.skills?.length ?? 0}</Td>
+                <Td muted={!r.spec.qos}>
+                  {r.spec.qos ? r.spec.qos.class : 'none'}
+                  {r.spec.qos && <div className="text-xs text-muted">{qosScopeLabel(r.spec.qos.scope)}</div>}
+                </Td>
+                <Td numeric>{r.revision}</Td>
+              </tr>
+            ))}
+          </tbody>
+        </Table>
       )}
-    </div>
+    </Page>
   )
 }
 
@@ -143,16 +157,19 @@ function AccessPointEditorForm() {
 
   const title = editing ? `Edit ${id}` : 'Create access point'
   return (
-    <div>
-      <p className="mb-2 text-sm"><Link to={editing ? `/access-points/${encodeURIComponent(id!)}` : '/access-points'} className="text-brand-600 hover:underline">← Back</Link></p>
-      <h1 className="text-2xl font-bold mb-4">{title}</h1>
-      {editing && record.isLoading && <p role="status">Loading access point…</p>}
+    <Page>
+      <PageHeader
+        title={title}
+        back={editing ? { to: `/access-points/${encodeURIComponent(id!)}`, label: 'Back to access point' } : { to: '/access-points', label: 'All access points' }}
+        description={editing ? 'Change who may call it and which models, tools and skills it exposes. The ID cannot change.' : 'Choose who may call it and which models, tools and skills it exposes.'}
+      />
+      {editing && record.isLoading && <Loading label="Loading access point" />}
       {editing && record.isError && <LoadError error={record.error} what="this access point" onRetry={() => void record.refetch()} />}
       {conflict && (
-        <div role="alert" className="mb-4 rounded-md border border-status-warning-fg bg-status-warning-bg p-3 text-sm text-status-warning-fg">
+        <Notice tone="warning" role="alert">
           <p>{conflict}</p>
-          {editing && <button type="button" className={`${btn} mt-2`} onClick={() => void reload()}>Reload latest version</button>}
-        </div>
+          {editing && <Button className="mt-2" onClick={() => void reload()}>Reload latest version</Button>}
+        </Notice>
       )}
       {(!editing || record.data) && (
         <AccessPointForm
@@ -165,7 +182,7 @@ function AccessPointEditorForm() {
           onCancel={() => navigate(editing ? `/access-points/${encodeURIComponent(id!)}` : '/access-points')}
         />
       )}
-    </div>
+    </Page>
   )
 }
 
@@ -191,33 +208,32 @@ function ReducedDetail() {
   const { id = '' } = useParams()
   const [connecting, setConnecting] = useState(false)
   const record = useQuery({ queryKey: ['access-point', id], queryFn: () => getAccessPoint(id) })
-  if (record.isLoading) return <p role="status">Loading access point…</p>
-  if (record.isError) return <LoadError error={record.error} what="this access point" onRetry={() => void record.refetch()} />
+  if (record.isLoading) return <Loading label="Loading access point" />
+  if (record.isError) return <Page><PageHeader title="Access point" back={{ to: '/access-points', label: 'All access points' }} /><LoadError error={record.error} what="this access point" onRetry={() => void record.refetch()} /></Page>
   const view = accessPointView(record.data as never)
   return (
-    <div className="space-y-6">
-      <p className="text-sm"><Link to="/access-points" className="text-brand-600 hover:underline">← All access points</Link></p>
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-2xl font-bold">{view.display_name || view.id}</h1>
-        <button type="button" onClick={() => setConnecting(true)} className="px-3 py-1.5 text-sm bg-brand-600 text-brand-contrast rounded-md">Connect a client</button>
-      </div>
-      <section aria-label="Endpoints" className="space-y-1">
-        <h2 className="text-lg font-medium">Endpoints</h2>
-        <p className="text-xs text-muted">Send your AIPlex token on every request as <code>Authorization: Bearer $AIPLEX_TOKEN</code>. The access point decides what your token may reach.</p>
+    <Page>
+      <PageHeader
+        title={view.display_name || view.id}
+        back={{ to: '/access-points', label: 'All access points' }}
+        meta={view.display_name ? <Code>{view.id}</Code> : undefined}
+        actions={<Button variant="primary" onClick={() => setConnecting(true)}>Connect a client</Button>}
+      />
+      <Section title="Endpoints" description={<>Send your AIPlex token on every request as <Code>Authorization: Bearer $AIPLEX_TOKEN</Code>. The access point decides what your token may reach.</>}>
         <ul className="space-y-1">
           {view.endpoints.map((e) => (
             <li key={`${e.kind}-${e.url}`} className="flex flex-wrap items-center gap-2 text-sm">
-              <span className="text-xs text-muted min-w-40">{endpointLabel(e)}</span>
-              <code className="font-mono text-xs break-all">{e.url}</code>
+              <span className="min-w-40 text-xs text-muted">{endpointLabel(e)}</span>
+              <Code>{e.url}</Code>
               <CopyButton text={e.url} label={`${endpointLabel(e)} URL of ${view.id}`} />
             </li>
           ))}
         </ul>
         {view.endpoints.length === 0 && <p className="text-sm text-muted">This access point has no endpoints for you yet.</p>}
-      </section>
+      </Section>
       {connecting && <ConnectWizard accessPointId={view.id} onClose={() => setConnecting(false)} />}
       <AccessPointUsagePanel accessPointId={view.id} />
-    </div>
+    </Page>
   )
 }
 
@@ -242,93 +258,99 @@ function OperatorDetail() {
     onError: (e) => { if (isRevisionConflict(e)) setConflict(true) },
   })
 
-  if (record.isLoading) return <p role="status">Loading access point…</p>
-  if (record.isError) return <LoadError error={record.error} what="this access point" onRetry={() => void record.refetch()} />
+  if (record.isLoading) return <Loading label="Loading access point" />
+  if (record.isError) return <Page><PageHeader title="Access point" back={{ to: '/access-points', label: 'All access points' }} /><LoadError error={record.error} what="this access point" onRetry={() => void record.refetch()} /></Page>
   const r = record.data!
   const spec = r.spec
   const rows = subjectRows(spec)
+  const limits = spec.qos?.limits
+  const qosFacts = spec.qos ? [
+    ...(spec.qos.weight ? [{ term: 'Weight', detail: spec.qos.weight }] : []),
+    ...(limits?.requests_per_minute ? [{ term: 'Requests per minute', detail: limits.requests_per_minute }] : []),
+    ...(limits?.tokens_per_minute ? [{ term: 'Tokens per minute', detail: limits.tokens_per_minute }] : []),
+    ...(limits?.concurrency ? [{ term: 'Concurrency', detail: limits.concurrency }] : []),
+    ...(spec.qos.budget_refs?.length ? [{ term: 'Budgets', detail: spec.qos.budget_refs.join(', ') }] : []),
+  ] : []
 
   return (
-    <div className="space-y-8">
-      <div>
-        <p className="mb-2 text-sm"><Link to="/access-points" className="text-brand-600 hover:underline">← All access points</Link></p>
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <h1 className="text-2xl font-bold">{spec.display_name || spec.id}</h1>
-          <div className="flex gap-2">
-            <button type="button" className={btn} onClick={() => setConnecting(true)}>Connect a client</button>
-            {access.isAdmin
-              ? <Link to={`/access-points/${encodeURIComponent(id)}/edit`} className={btn}>Edit</Link>
-              : <button type="button" disabled title={ADMIN_REASON} className={`${btn} opacity-50`}>Edit</button>}
-            <button type="button" className={`${btn} text-status-denied-fg disabled:opacity-50`} onClick={() => setConfirming(true)} disabled={confirming || !access.isAdmin} title={access.reason('admin')}>Delete</button>
-          </div>
-        </div>
-        {!access.isAdmin && <p className="mt-1 text-xs text-muted text-right">Editing and deleting need the admin role.</p>}
-      </div>
+    <Page>
+      <PageHeader
+        title={spec.display_name || spec.id}
+        back={{ to: '/access-points', label: 'All access points' }}
+        meta={spec.display_name ? <Code>{spec.id}</Code> : undefined}
+        actions={<>
+          <Button variant="primary" onClick={() => setConnecting(true)}>Connect a client</Button>
+          {access.isAdmin
+            ? <LinkButton to={`/access-points/${encodeURIComponent(id)}/edit`}>Edit</LinkButton>
+            : <Button disabledReason={ADMIN_REASON}>Edit</Button>}
+          <Button variant="danger" onClick={() => setConfirming(true)} disabled={confirming} disabledReason={access.reason('admin')}>Delete</Button>
+        </>}
+      />
+      {!access.isAdmin && <p className="-mt-4 text-xs text-muted">Editing and deleting need the admin role.</p>}
 
       {connecting && <ConnectWizard accessPointId={id} onClose={() => setConnecting(false)} />}
       {confirming && (
-        <div role="alertdialog" aria-label={`Confirm delete of ${spec.id}`} className="rounded-md border border-status-denied-fg p-3 text-sm">
-          <p>Delete access point <strong>{spec.id}</strong>? Clients using <code>/ap/{spec.id}</code> will stop working. This cannot be undone.</p>
-          <div className="mt-2 flex gap-2">
-            <button type="button" className="px-3 py-1.5 text-sm bg-status-denied-fg text-status-denied-bg rounded-md disabled:opacity-50" disabled={remove.isPending} onClick={() => remove.mutate(r)}>
+        <div role="alertdialog" aria-label={`Confirm delete of ${spec.id}`}>
+          <Panel className="space-y-3">
+          <p>Delete access point <strong>{spec.id}</strong>? Clients using <Code>/ap/{spec.id}</Code> will stop working. This cannot be undone.</p>
+          <div className="flex gap-2">
+            <Button variant="danger" disabled={remove.isPending} onClick={() => remove.mutate(r)}>
               {remove.isPending ? 'Deleting…' : 'Confirm delete'}
-            </button>
-            <button type="button" className={btn} onClick={() => { setConfirming(false); setConflict(false); remove.reset() }}>Cancel</button>
+            </Button>
+            <Button onClick={() => { setConfirming(false); setConflict(false); remove.reset() }}>Cancel</Button>
           </div>
+          </Panel>
         </div>
       )}
       {conflict && (
-        <div role="alert" className="rounded-md border border-status-warning-fg bg-status-warning-bg p-3 text-sm text-status-warning-fg">
+        <Notice tone="warning" role="alert">
           <p>This access point was changed by someone else, so it was not deleted. Reload to review the latest version before deleting.</p>
-          <button type="button" className={`${btn} mt-2`} onClick={() => { setConflict(false); setConfirming(false); remove.reset(); void record.refetch() }}>Reload latest version</button>
-        </div>
+          <Button className="mt-2" onClick={() => { setConflict(false); setConfirming(false); remove.reset(); void record.refetch() }}>Reload latest version</Button>
+        </Notice>
       )}
       {remove.isError && !conflict && (
-        <p role="alert" className="text-sm text-status-denied-fg">{errorStatus(remove.error) === 403 ? 'Deleting access points requires the admin role.' : `Could not delete: ${(remove.error as Error).message}`}</p>
+        <Notice tone="denied" role="alert">{errorStatus(remove.error) === 403 ? 'Deleting access points requires the admin role.' : `Could not delete: ${(remove.error as Error).message}`}</Notice>
       )}
 
-      <AccessPointSummaryCard spec={spec} revision={r.revision} headingLevel={3} />
+      <AccessPointSummaryCard spec={spec} revision={r.revision} titled={false} />
 
-      <section aria-label="Who may call" className="space-y-2">
-        <h3 className="text-lg font-medium">Who may call</h3>
-        <p className="text-sm text-muted">Caller kinds: <strong>{spec.caller_kinds.join(', ')}</strong>. Principals, groups and agents form one identity constraint; client registrations are a separate constraint that is AND-ed with it.</p>
+      <Section title="Who may call" description={<>Caller kinds: <strong>{spec.caller_kinds.join(', ')}</strong>. Principals, groups and agents form one identity constraint; client registrations are a separate constraint that is AND-ed with it.</>}>
         <SubjectTable rows={rows} caption="Subject constraints" empty="No subject constraints: every caller of an allowed kind is admitted." />
-      </section>
+      </Section>
 
-      <section aria-label="Resources" className="space-y-3">
-        <h3 className="text-lg font-medium">Resources</h3>
+      <Section title="Resources">
         {!!spec.models?.length && (
-          <table className="w-full text-left text-sm">
-            <caption className="sr-only">Models</caption>
-            <thead><tr className="text-xs text-muted"><th scope="col" className="py-1 pr-4">Model name</th><th scope="col" className="pr-4">Surface</th><th scope="col">Native model</th></tr></thead>
-            <tbody>{spec.models.map(m => <tr key={m.name} className="border-t border-line"><th scope="row" className="py-1 pr-4 font-mono text-xs font-normal">{m.name}</th><td className="pr-4 font-mono text-xs">{m.surface_ref}</td><td className="font-mono text-xs">{m.native_model}</td></tr>)}</tbody>
-          </table>
+          <Table caption="Models">
+            <thead><tr><Th>Model name</Th><Th>Surface</Th><Th>Native model</Th></tr></thead>
+            <tbody>{spec.models.map(m => <tr key={m.name}><Td mono>{m.name}</Td><Td mono>{m.surface_ref}</Td><Td mono>{m.native_model}</Td></tr>)}</tbody>
+          </Table>
         )}
         {!!spec.tools?.length && (
-          <table className="w-full text-left text-sm">
-            <caption className="sr-only">Tool connections</caption>
-            <thead><tr className="text-xs text-muted"><th scope="col" className="py-1 pr-4">Tool connection</th><th scope="col">Exposed tools</th></tr></thead>
-            <tbody>{spec.tools.map(t => <tr key={t.connection_ref} className="border-t border-line"><th scope="row" className="py-1 pr-4 font-mono text-xs font-normal">{t.connection_ref}</th><td className="font-mono text-xs">{t.expose?.length ? t.expose.join(', ') : 'everything the connection permits'}</td></tr>)}</tbody>
-          </table>
+          <Table caption="Tool connections">
+            <thead><tr><Th>Tool connection</Th><Th>Exposed tools</Th></tr></thead>
+            <tbody>{spec.tools.map(t => <tr key={t.connection_ref}><Td mono>{t.connection_ref}</Td><Td mono={!!t.expose?.length} muted={!t.expose?.length}>{t.expose?.length ? t.expose.join(', ') : 'everything the connection permits'}</Td></tr>)}</tbody>
+          </Table>
         )}
-        {!!spec.skills?.length && <p className="text-sm">Skills: {spec.skills.map(s => s.instance_ref).join(', ')}</p>}
-        {spec.qos && (
-          <p className="text-sm">QoS class <strong>{spec.qos.class}</strong>{spec.qos.weight ? `, weight ${spec.qos.weight}` : ''}, limit scope <strong>{qosScopeLabel(spec.qos.scope)}</strong>
-            {spec.qos.limits && `, limits: ${[
-              spec.qos.limits.requests_per_minute && `${spec.qos.limits.requests_per_minute} requests/min`,
-              spec.qos.limits.tokens_per_minute && `${spec.qos.limits.tokens_per_minute} tokens/min`,
-              spec.qos.limits.concurrency && `${spec.qos.limits.concurrency} concurrent`,
-            ].filter(Boolean).join(', ')}`}
-            {spec.qos.budget_refs?.length ? `, budgets: ${spec.qos.budget_refs.join(', ')}` : ''}</p>
+        {!!spec.skills?.length && (
+          <Table caption="Skills">
+            <thead><tr><Th>Skill instance</Th></tr></thead>
+            <tbody>{spec.skills.map(sk => <tr key={sk.instance_ref}><Td mono>{sk.instance_ref}</Td></tr>)}</tbody>
+          </Table>
         )}
-      </section>
+        {!spec.models?.length && !spec.tools?.length && !spec.skills?.length && <p className="text-sm text-muted">This access point exposes no models, tools or skills.</p>}
+        {qosFacts.length > 0 && (
+          <Section level={3} title="Quality of service limits">
+            <DescriptionList items={qosFacts} />
+          </Section>
+        )}
+      </Section>
 
       {/* Keyed by access point: switching to another one remounts the panel, so no success message or open confirmation carries over. */}
       <AccessPointRoutingPanel key={spec.id} accessPointId={spec.id} isAdmin={access.isAdmin} />
       <EndpointList spec={spec} connect={connect.data} connectLoading={connect.isLoading} connectError={connect.isError ? connectErrorMessage(connect.error) : undefined} />
       <QuotaPlanPanel spec={spec} />
       <AccessPointUsagePanel accessPointId={spec.id} />
-    </div>
+    </Page>
   )
 }
 

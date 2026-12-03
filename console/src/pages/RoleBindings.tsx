@@ -67,8 +67,8 @@ function Row({ binding: b, stale, editing, onEdit, onChanged, onReload }: { bind
   const blocked = why ?? (stale ? 'Reload first: the list may be out of date.' : undefined)
   return <>
     <tr className="align-top">
-      <Td className="break-all">{b.group}</Td><Td>{b.role}</Td>
-      <Td className="break-all">{b.provider || 'any'}</Td><Td className="break-all">{b.pool_id || 'any'}</Td>
+      <Td className="break-words">{b.group}</Td><Td>{b.role}</Td>
+      <Td className="break-words">{b.provider || 'any'}</Td><Td className="break-words">{b.pool_id || 'any'}</Td>
       <Td>{scopesCell(b.scopes)}</Td><Td>{b.description || 'none'}</Td>
       <Td numeric>{known ? b.revision : <span className="text-muted">unknown</span>}</Td>
       <Td className="whitespace-nowrap">

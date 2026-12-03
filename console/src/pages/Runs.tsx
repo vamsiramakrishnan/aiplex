@@ -575,7 +575,7 @@ function ChecklistRow({ ok, title, body, href }: { ok: boolean; title: string; b
             <p className="text-sm text-muted">{body}</p>
             {!ok && <a href={href} className={buttonClass('link')}>How to fix</a>}
           </div>
-          <StatusBadge status={ok ? 'met' : 'not met'} tone={ok ? 'ok' : 'warning'} />
+          <StatusBadge status={ok ? 'met' : 'missing'} tone={ok ? 'ok' : 'warning'} />
         </div>
       </Panel>
     </li>

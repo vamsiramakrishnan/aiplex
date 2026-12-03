@@ -177,7 +177,6 @@ export default function AccessPointForm({ initial, saving, serverError, locked, 
   const rowMsg = (section: string, index: number, leaf?: string) => (where?.section === section && where.index === index && (leaf === undefined || where.leaf === leaf) ? serverError?.message : undefined)
   const sectionMsg = (section: string) => (where?.section === section ? serverError?.message : undefined)
   const wholeSectionMsg = (section: string) => (where?.section === section && where.index === undefined ? serverError?.message : undefined)
-  const serverField = where?.section
   const formLevel = serverError && !where ? serverError.message : undefined
 
   const idValid = ID_PATTERN.test(d.id)
@@ -197,3 +196,190 @@ export default function AccessPointForm({ initial, saving, serverError, locked, 
   const updateTool = (i: number, p: Partial<ToolRow>) => patch({ tools: d.tools.map((t, j) => (j === i ? { ...t, ...p } : t)) })
   const updateGroup = (i: number, p: Partial<GroupRef>) => patch({ groups: d.groups.map((g, j) => (j === i ? { ...g, ...p } : g)) })
 
+
+  const blocker = saving ? undefined
+    : locked ? 'reload the latest version before saving.'
+    : !idValid ? 'enter a valid access point ID.'
+    : !kindsOk ? 'select a caller kind.'
+    : !qosOk ? 'enter a valid QoS class.'
+    : !modelsOk ? 'complete every model entry and pick an available surface.'
+    : !toolsOk ? 'pick a connection for every tool entry.'
+    : resources === 0 ? 'add at least one model, tool connection or skill.'
+    : undefined
+  const blockerText = blocker && (`Cannot save yet: ${blocker}`)
+  const blockerId = `${uid}-blocker`
+
+  return (
+    <form onSubmit={submit} aria-label={editing ? `Edit access point ${initial!.id}` : 'Create access point'} className="max-w-3xl space-y-6">
+      <Panel className="grid gap-4 sm:grid-cols-2">
+        <Field label="Access point ID" error={(!!d.id && !idValid ? 'Use letters, digits, dots, hyphens and underscores, starting with a letter or digit.' : undefined) ?? sectionMsg('id')}
+          hint={<>Required. Becomes the URL prefix <Code>/ap/{d.id || '{id}'}</Code>. Cannot be changed after creation.</>}>
+          {c => <input {...c} value={d.id} required aria-required="true" readOnly={editing} onChange={e => patch({ id: e.target.value })} placeholder="ide-platform-team" className={`${inputClass} font-mono ${editing ? 'opacity-70' : ''}`} />}
+        </Field>
+        <Field label="Display name" error={sectionMsg('display_name')}>
+          {c => <input {...c} value={d.display_name} onChange={e => patch({ display_name: e.target.value })} className={inputClass} />}
+        </Field>
+      </Panel>
+
+      <FormGroup title="Caller kinds" errorId={`${uid}-kinds-err`} error={sectionMsg('caller_kinds') ?? (!kindsOk ? 'Choose at least one caller kind.' : undefined)}
+        hint="Which kinds of caller may use this access point. The kind is derived from the verified identity, never from the request.">
+        <div className="flex gap-4">
+          {CALLER_KINDS.map(k => (
+            <label key={k} className="flex items-center gap-2 text-sm text-fg">
+              <input type="checkbox" className={checkboxClass} checked={d.caller_kinds.includes(k)}
+                onChange={() => patch({ caller_kinds: d.caller_kinds.includes(k) ? d.caller_kinds.filter(x => x !== k) : [...d.caller_kinds, k] })} /> {k}
+            </label>
+          ))}
+        </div>
+      </FormGroup>
+
+      <FormGroup title="Who may call (subject constraints)" errorId={`${uid}-subj-err`}
+        error={sectionMsg('subjects')}
+        hint={<>Leave everything empty to admit every caller of an allowed kind. <strong>Principals, groups and agents are one identity constraint</strong>: a caller matching any one of them passes it. <strong>Client registrations are a separate constraint</strong>: when both are set, a caller must satisfy <strong>both</strong> (they are AND-ed). A registration identified only by a public OAuth client id is attribution, not a security boundary.</>}>
+        <Field label="Principals (one per line)" hint="Canonical principal IDs. There is no directory to pick from, so these are typed.">
+          {c => <textarea {...c} rows={2} value={d.principals} onChange={e => patch({ principals: e.target.value })} className={textareaClass} />}
+        </Field>
+        <div className="space-y-2">
+          <p className="text-sm font-medium text-fg">Groups (source and ID)</p>
+          {d.groups.map((g, i) => (
+            <div key={i} className="flex gap-2">
+              <input aria-label={`Group ${i + 1} source`} value={g.source} onChange={e => updateGroup(i, { source: e.target.value })} placeholder="source" className={`${inputClass} font-mono`} />
+              <input aria-label={`Group ${i + 1} ID`} value={g.id} onChange={e => updateGroup(i, { id: e.target.value })} placeholder="group id" className={`${inputClass} font-mono`} />
+              <Button aria-label={`Remove group ${i + 1}`} onClick={() => patch({ groups: d.groups.filter((_, j) => j !== i) })}>Remove</Button>
+            </div>
+          ))}
+          <Button onClick={() => patch({ groups: [...d.groups, { source: '', id: '' }] })}>Add group</Button>
+        </div>
+        <div className="space-y-2">
+          <p className="text-sm font-medium text-fg">Agents</p>
+          <CheckList legend="Agents" selected={d.agents} onChange={a => patch({ agents: a })} loading={agents.isLoading} error={agents.error}
+            options={(agents.data ?? []).map(a => ({ id: a.client_id, label: a.display_name && a.display_name !== a.client_id ? `${a.display_name} (${a.client_id})` : a.client_id }))}
+            empty="No agents are registered." />
+        </div>
+        <div className="space-y-2">
+          <p className="text-sm font-medium text-fg">Client registrations (AND-ed with the identity constraint above)</p>
+          <CheckList legend="Client registrations" selected={d.registrations} onChange={r => patch({ registrations: r })} loading={registrations.isLoading} error={registrations.error}
+            options={(registrations.data ?? []).map(r => ({ id: r.id, label: r.spec.profile_id ? `${r.id} (${r.spec.profile_id})` : r.id }))}
+            empty="No client registrations exist." />
+        </div>
+      </FormGroup>
+
+      <FormGroup title="Models" errorId={`${uid}-models-err`} error={wholeSectionMsg('models')}
+        hint={`Each entry maps a client-facing model name to a saved model surface and the provider-native model. A model is reachable only through the wire protocols its surface speaks natively. Wires an access point can serve: ${WIRES.map(w => w.label).join(', ')}.`}>
+        {surfaces.isLoading && <Loading label="Loading model surfaces" />}
+        {surfaces.error && <Notice tone="denied" role="alert">Could not load model surfaces: {(surfaces.error as Error).message}</Notice>}
+        {d.models.map((m, i) => {
+          const surf = surfaces.data?.find(x => x.id === m.surface_ref)
+          const why = surf && surfaceUnroutableReason(surf.spec.surface)
+          return (
+            <div key={i} role="group" aria-label={`Model ${i + 1}`} className="grid items-end gap-3 sm:grid-cols-4">
+              <Field label="Model surface">
+                {c => (
+                  <select {...c} aria-invalid={!!rowMsg('models', i, 'surface_ref') || undefined} value={m.surface_ref} onChange={e => updateModel(i, { surface_ref: e.target.value })} className={selectClass}>
+                    <option value="">Choose a surface…</option>
+                    {(surfaces.data ?? []).map(s => <option key={s.id} value={s.id} disabled={!!surfaceUnroutableReason(s.spec.surface)}>{surfaceOptionLabel(s.spec.surface)}</option>)}
+                    {m.surface_ref && !(surfaces.data ?? []).some(s => s.id === m.surface_ref) && <option value={m.surface_ref}>{m.surface_ref} (not found)</option>}
+                  </select>
+                )}
+              </Field>
+              <Field label="Native model">
+                {c => (
+                  <>
+                    <input {...c} aria-invalid={!!rowMsg('models', i, 'native_model') || undefined} list={`${c.id}-list`} value={m.native_model} onChange={e => updateModel(i, { native_model: e.target.value, ...(m.name === '' || m.name === m.native_model ? { name: e.target.value } : {}) })} className={`${inputClass} font-mono`} />
+                    <datalist id={`${c.id}-list`}>{surfaceModels(m.surface_ref).filter(x => !x.includes('*')).map(x => <option key={x} value={x} />)}</datalist>
+                  </>
+                )}
+              </Field>
+              <Field label="Name clients use">
+                {c => <input {...c} aria-invalid={!!rowMsg('models', i, 'name') || undefined} value={m.name} onChange={e => updateModel(i, { name: e.target.value })} className={`${inputClass} font-mono`} />}
+              </Field>
+              <div><Button aria-label={`Remove model ${i + 1}`} onClick={() => patch({ models: d.models.filter((_, j) => j !== i) })}>Remove</Button></div>
+              {surf && !why && <p className="text-xs text-muted sm:col-span-4">Reachable through: {wiresForProtocol(surf.spec.surface.protocol).map(w => w.label).join(', ')}.</p>}
+              {why && <p role="alert" className="text-xs text-status-denied-fg sm:col-span-4">Surface {m.surface_ref} is unavailable for access points: {why}. Choose another surface.</p>}
+              {rowMsg('models', i) && <p role="alert" className="text-xs text-status-denied-fg sm:col-span-4">{rowMsg('models', i)}</p>}
+            </div>
+          )
+        })}
+        <Button onClick={() => patch({ models: [...d.models, { name: '', surface_ref: '', native_model: '' }] })}>Add model</Button>
+      </FormGroup>
+
+      <FormGroup title="Tools" errorId={`${uid}-tools-err`} error={wholeSectionMsg('tools')}
+        hint="Expose saved tool connections (managed execution connections only). Expose patterns narrow the tools: names or prefixes ending in *, one per line. Empty exposes every tool the connection itself permits.">
+        {connections.isLoading && <Loading label="Loading tool connections" />}
+        {connections.error && <Notice tone="denied" role="alert">Could not load tool connections: {(connections.error as Error).message}</Notice>}
+        {d.tools.map((t, i) => {
+          const taken = new Set(d.tools.filter((_, j) => j !== i).map(x => x.connection_ref))
+          return (
+            <div key={i} role="group" aria-label={`Tool ${i + 1}`} className="grid items-end gap-3 sm:grid-cols-4">
+              <Field label="Tool connection">
+                {c => (
+                  <select {...c} aria-invalid={!!rowMsg('tools', i, 'connection_ref') || undefined} value={t.connection_ref} onChange={e => updateTool(i, { connection_ref: e.target.value })} className={selectClass}>
+                    <option value="">Choose a connection…</option>
+                    {managedConnections.filter(c => !taken.has(c.id)).map(c => <option key={c.id} value={c.id}>{c.id}</option>)}
+                    {t.connection_ref && !managedConnections.some(c => c.id === t.connection_ref) && <option value={t.connection_ref}>{t.connection_ref} (not found)</option>}
+                  </select>
+                )}
+              </Field>
+              <Field label="Expose patterns (optional)" className="sm:col-span-2">
+                {c => <textarea {...c} rows={2} value={t.expose} onChange={e => updateTool(i, { expose: e.target.value })} placeholder="search*" className={textareaClass} />}
+              </Field>
+              <div><Button aria-label={`Remove tool ${i + 1}`} onClick={() => patch({ tools: d.tools.filter((_, j) => j !== i) })}>Remove</Button></div>
+              {rowMsg('tools', i) && <p role="alert" className="text-xs text-status-denied-fg sm:col-span-4">{rowMsg('tools', i)}</p>}
+            </div>
+          )
+        })}
+        <Button onClick={() => patch({ tools: [...d.tools, { connection_ref: '', expose: '' }] })}>Add tool connection</Button>
+      </FormGroup>
+
+      <FormGroup title="Skills" errorId={`${uid}-skills-err`} error={sectionMsg('skills')} hint="Deployed skill servers. Each must carry the aiplex.tenant label for this tenant.">
+        <CheckList legend="Skill instances" selected={d.skills} onChange={s => patch({ skills: s })} loading={skillInstances.isLoading} error={skillInstances.error}
+          options={(skillInstances.data ?? []).map(i => ({ id: i.id, label: i.display_name && i.display_name !== i.id ? `${i.display_name} (${i.id})` : i.id }))}
+          empty="No skill instances are deployed." />
+      </FormGroup>
+
+      <FormGroup title="Quality of service" errorId={`${uid}-qos-err`}
+        error={sectionMsg('qos')}
+        hint="A QoS block is rendered into a QuotaPlex policy fragment for review. With a QoS block, requests are rejected until a matching quota binding is active.">
+        <label className="flex items-center gap-2 text-sm text-fg"><input type="checkbox" className={checkboxClass} checked={d.qosOn} onChange={e => patch({ qosOn: e.target.checked })} /> Set a QoS class for this access point</label>
+        {d.qosOn && (
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Class" error={d.qosClass && !CLASS_PATTERN.test(d.qosClass) ? 'Lower-case letters, digits and hyphens, starting with a letter.' : undefined}>
+              {c => <input {...c} value={d.qosClass} required aria-required="true" onChange={e => patch({ qosClass: e.target.value })} placeholder="interactive" className={`${inputClass} font-mono`} />}
+            </Field>
+            <Field label="Weight (1-1000)">
+              {c => <input {...c} type="number" min={1} max={1000} value={d.qosWeight} onChange={e => patch({ qosWeight: e.target.value })} className={inputClass} />}
+            </Field>
+            <Field label="Limit scope" hint="Applies to the rate and concurrency limits.">
+              {c => (
+                <select {...c} value={d.qosScope} onChange={e => patch({ qosScope: e.target.value as '' | QoSScope })} className={selectClass}>
+                  <option value="">Server default</option>
+                  <option value="principal">Per caller: each principal gets the full limits</option>
+                  <option value="access_point">Shared pool: every caller draws from one set of limits</option>
+                </select>
+              )}
+            </Field>
+            <Field label="Requests per minute">
+              {c => <input {...c} type="number" min={1} value={d.rpm} onChange={e => patch({ rpm: e.target.value })} className={inputClass} />}
+            </Field>
+            <Field label="Tokens per minute">
+              {c => <input {...c} type="number" min={1} value={d.tpm} onChange={e => patch({ tpm: e.target.value })} className={inputClass} />}
+            </Field>
+            <Field label="Concurrency">
+              {c => <input {...c} type="number" min={1} value={d.concurrency} onChange={e => patch({ concurrency: e.target.value })} className={inputClass} />}
+            </Field>
+            <Field label="Budget references (one per line)" hint="IDs of budgets in the tenant's quota policy; the server checks they exist.">
+              {c => <textarea {...c} rows={2} value={d.budgets} onChange={e => patch({ budgets: e.target.value })} className={textareaClass} />}
+            </Field>
+          </div>
+        )}
+      </FormGroup>
+
+      {formLevel && <Notice tone="denied" role="alert">{formLevel}</Notice>}
+      <div className="flex flex-wrap items-center gap-3">
+        <Button type="submit" variant="primary" disabled={!canSave} aria-describedby={blockerText ? blockerId : undefined}>{saving ? 'Saving…' : editing ? 'Save changes' : 'Create access point'}</Button>
+        <Button onClick={onCancel}>Cancel</Button>
+        {blockerText && <p id={blockerId} className="text-xs text-muted">{blockerText}</p>}
+      </div>
+    </form>
+  )
+}

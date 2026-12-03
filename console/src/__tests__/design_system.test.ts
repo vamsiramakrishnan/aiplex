@@ -100,7 +100,6 @@ const PENDING: Record<RuleId, string[]> = {
     'pages/AuditLog.tsx',
     'pages/IntegrationsHub.tsx',
     'pages/Platform.tsx',
-    'pages/Runs.tsx',
     'pages/Usage.tsx',
     'pages/UsagePrices.tsx',
   ],
@@ -108,7 +107,6 @@ const PENDING: Record<RuleId, string[]> = {
     'pages/UsagePrices.tsx',
   ],
   'sentence-case': [
-    'pages/InstanceDetail.tsx',
   ],
 }
 

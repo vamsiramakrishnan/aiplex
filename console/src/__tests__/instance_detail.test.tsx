@@ -14,7 +14,7 @@ function show() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
   return render(<MemoryRouter initialEntries={['/instances/inst-1']}><QueryClientProvider client={client}><Routes><Route path="/instances/:id" element={<InstanceDetail />} /></Routes></QueryClientProvider></MemoryRouter>)
 }
-const row = (label: string) => screen.getByText(label).parentElement as HTMLElement
+const row = (label: string) => screen.getByText(label).nextElementSibling as HTMLElement
 
 beforeEach(() => {
   vi.resetAllMocks()
@@ -28,10 +28,10 @@ describe('InstanceDetail: unknown is never zero', () => {
     show()
     await screen.findByRole('heading', { name: 'inst-1' })
     expect(within(row('Replicas')).getByText('unknown')).toBeInTheDocument()
-    expect(within(row('Deployed At')).getByText('unknown')).toBeInTheDocument()
-    expect(within(row('Updated At')).getByText('unknown')).toBeInTheDocument()
+    expect(within(row('Deployed at')).getByText('unknown')).toBeInTheDocument()
+    expect(within(row('Updated at')).getByText('unknown')).toBeInTheDocument()
     expect(within(row('Latency')).getByText('unknown')).toBeInTheDocument()
-    expect(within(row('Last Check')).getByText('unknown')).toBeInTheDocument()
+    expect(within(row('Last check')).getByText('unknown')).toBeInTheDocument()
     expect(screen.getByText('Scopes not reported.')).toBeInTheDocument()
     expect(screen.queryByText('No scopes registered.')).not.toBeInTheDocument()
     expect(screen.queryByText(/Invalid Date/)).not.toBeInTheDocument()

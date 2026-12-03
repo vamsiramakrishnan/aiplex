@@ -43,7 +43,7 @@ function show() {
   return render(<QueryClientProvider client={client}><Runs /></QueryClientProvider>)
 }
 async function openRun() { fireEvent.click(await screen.findByText('run-1')) }
-const section = (title: string) => screen.getByRole('heading', { name: title }).parentElement as HTMLElement
+const section = (title: string) => screen.getByRole('heading', { name: title }).closest('section') as HTMLElement
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -66,8 +66,8 @@ describe('Run detail: effects', () => {
     show(); await openRun()
     const effects = section('Effects')
     expect(await within(effects).findByText('confirmed')).toBeInTheDocument()
-    expect(within(within(effects).getByText('pay').closest('li') as HTMLElement).getByText('unknown')).toBeInTheDocument()
-    expect(within(within(effects).getByText('refund').closest('li') as HTMLElement).getByText('unknown')).toBeInTheDocument()
+    expect(within(within(effects).getByText('pay').closest('tr') as HTMLElement).getByText('unknown')).toBeInTheDocument()
+    expect(within(within(effects).getByText('refund').closest('tr') as HTMLElement).getByText('unknown')).toBeInTheDocument()
     expect(within(effects).getByText(/3 effect\(s\), 2 with unknown outcome/)).toBeInTheDocument()
   })
 
