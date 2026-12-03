@@ -1,8 +1,9 @@
 import type { ReactNode } from 'react'
 import CopyButton from './CopyButton'
 
+/** An identifier, path or URL. Long values wrap at any character instead of widening the page. */
 export function Code({ children, title }: { children: ReactNode; title?: string }) {
-  return <code title={title} className="rounded-md bg-surface px-1 py-0.5 font-mono text-xs text-fg">{children}</code>
+  return <code title={title} className="rounded-md bg-surface px-1 py-0.5 font-mono text-xs text-fg [overflow-wrap:anywhere]">{children}</code>
 }
 
 /** A block of monospace text. It is a tab stop so a keyboard can scroll a long line; `label` names it for screen readers. */
