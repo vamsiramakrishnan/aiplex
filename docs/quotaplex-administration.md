@@ -40,6 +40,14 @@ no quota engine is configured for the tenant it answers `404 NOT_FOUND`. A missi
 `404 QUOTA_ATTEMPT_UNAVAILABLE`. A store failure answers `503 QUOTA_ATTEMPT_UNAVAILABLE`.
 The role alone does not grant the read.
 
+An attempt's `plan.concurrency[].owner_attempt_id` identifies an inherited permit.
+The owner's `concurrency_references` map counts live descendants by concurrency
+key. An owner may be `settled` or `aborted` while those references keep its permit
+reserved. Reconcile the child whose provider work remains unknown; parent
+completion alone cannot release its exposure. See the
+[shared-permit upgrade boundary](quotaplex-core.md) before upgrading an existing
+deployment with active nested attempts.
+
 Inventory kinds are `budgets`, `loans`, `attempts`, `reconciliations`, `audit` and
 `terminal-work`. Limits range from 1 to 64. Continue strictly after
 `next_after_id`; periodically begin another scan because separate pages are

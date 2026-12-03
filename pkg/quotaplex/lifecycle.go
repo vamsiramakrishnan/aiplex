@@ -415,21 +415,8 @@ func releaseAttempt(tx Tx, record attemptRecord, actual Vector, now time.Time) (
 		}
 		changes = append(changes, budgetMutation{Key: limit.Key, MeterID: limit.MeterID, Held: -limit.Demand, Consumed: consumed})
 	}
-	for _, limit := range record.Plan.Concurrency {
-		if limit.Demand == 0 {
-			continue
-		}
-		var state concurrencyRecord
-		if err := tx.Get(concurrencyKind, limit.Key, &state); err != nil {
-			return nil, err
-		}
-		if state.Shape != limit.Shape || state.Active < limit.Demand {
-			return nil, fmt.Errorf("concurrency permit underflow: %w", ErrConflict)
-		}
-		state.Active -= limit.Demand
-		if err := tx.Put(concurrencyKind, limit.Key, state); err != nil {
-			return nil, err
-		}
+	if err := releaseConcurrency(tx, record); err != nil {
+		return nil, err
 	}
 	return changes, nil
 }

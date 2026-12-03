@@ -73,6 +73,10 @@ type attemptRecord struct {
 	SettlementDigest string        `json:"settlement_digest,omitempty"`
 	Actual           Vector        `json:"actual,omitempty"`
 	ProviderResource string        `json:"provider_resource,omitempty"`
+	// ConcurrencyReferences counts live descendants sharing each permit owned
+	// by this attempt. A terminal owner retains its permit until the last child
+	// settles or aborts; unknown children continue to hold their references.
+	ConcurrencyReferences map[string]int64 `json:"concurrency_references,omitempty"`
 }
 
 type rollingBucket struct {
@@ -139,15 +143,16 @@ type ledgerEntry struct {
 // AttemptInfo is a stored snapshot for authorized recovery workers. Reading an
 // admitted result never creates another dispatch claim or refunds exposure.
 type AttemptInfo struct {
-	Demand           Demand        `json:"demand"`
-	Plan             Plan          `json:"plan"`
-	Decision         Decision      `json:"decision"`
-	AdmittedAt       time.Time     `json:"admitted_at"`
-	Claim            DispatchClaim `json:"claim"`
-	DispatchAt       time.Time     `json:"dispatch_at"`
-	UnknownReason    string        `json:"unknown_reason,omitempty"`
-	Actual           Vector        `json:"actual,omitempty"`
-	ProviderResource string        `json:"provider_resource,omitempty"`
+	Demand                Demand           `json:"demand"`
+	Plan                  Plan             `json:"plan"`
+	Decision              Decision         `json:"decision"`
+	AdmittedAt            time.Time        `json:"admitted_at"`
+	Claim                 DispatchClaim    `json:"claim"`
+	DispatchAt            time.Time        `json:"dispatch_at"`
+	UnknownReason         string           `json:"unknown_reason,omitempty"`
+	Actual                Vector           `json:"actual,omitempty"`
+	ProviderResource      string           `json:"provider_resource,omitempty"`
+	ConcurrencyReferences map[string]int64 `json:"concurrency_references,omitempty"`
 }
 
 // BudgetBalance includes the last committed limit snapshot. A newly activated
@@ -360,25 +365,11 @@ func (e *Engine) Admit(ctx context.Context, demand Demand) (Decision, error) {
 		if err := tx.Prefetch(keys); err != nil {
 			return err
 		}
-		var parentHeldConcurrency map[string]bool
-		if len(demand.ParentAttemptIDs) > 0 {
-			parentHeldConcurrency = make(map[string]bool)
-			for _, pid := range demand.ParentAttemptIDs {
-				var parentRec attemptRecord
-				if err := tx.Get(attemptKind, pid, &parentRec); err != nil {
-					return fmt.Errorf("parent attempt %s: %w", pid, err)
-				}
-				if parentRec.Demand.Context.TenantID != demand.Context.TenantID ||
-					parentRec.Demand.Principal.ID != demand.Principal.ID ||
-					parentRec.Demand.Context.ActorID != demand.Context.ActorID ||
-					(parentRec.Decision.State != "admitted" && parentRec.Decision.State != "dispatching") {
-					return fmt.Errorf("parent attempt %s is not active for caller: %w", pid, ErrConflict)
-				}
-				for _, pl := range parentRec.Plan.Concurrency {
-					parentHeldConcurrency[pl.Key] = true
-				}
-			}
+		parentHeldConcurrency, err := sharedConcurrencyOwners(tx, demand)
+		if err != nil {
+			return err
 		}
+		permitOwners := make(map[string]*attemptRecord)
 		budgets := make(map[string]budgetRecord, len(plan.Budgets))
 		rates := make(map[string]rateRecord, len(plan.Rates))
 		concurrency := make(map[string]concurrencyRecord, len(plan.Concurrency))
@@ -465,10 +456,23 @@ func (e *Engine) Admit(ctx context.Context, demand Demand) (Decision, error) {
 			if state.Shape != limit.Shape || state.Active < 0 {
 				return fmt.Errorf("concurrency state shape mismatch: %w", ErrConflict)
 			}
-			if parentHeldConcurrency[limit.Key] {
+			if ownerID := parentHeldConcurrency[limit.Key]; ownerID != "" {
 				if state.Active < 1 || state.Active > limit.Limit {
 					return persistDenial("concurrency_exhausted", 0)
 				}
+				owner, _, err := loadConcurrencyOwner(tx, permitOwners, ownerID, demand, *limit)
+				if err != nil {
+					return err
+				}
+				if owner.ConcurrencyReferences == nil {
+					owner.ConcurrencyReferences = make(map[string]int64)
+				}
+				refs, err := checkedAdd(owner.ConcurrencyReferences[limit.Key], 1)
+				if err != nil {
+					return err
+				}
+				owner.ConcurrencyReferences[limit.Key] = refs
+				limit.OwnerAttemptID = ownerID
 				limit.Demand = 0
 				continue
 			}
@@ -494,6 +498,11 @@ func (e *Engine) Admit(ctx context.Context, demand Demand) (Decision, error) {
 		}
 		for _, key := range sortedEngineKeys(concurrency) {
 			if err := tx.Put(concurrencyKind, key, concurrency[key]); err != nil {
+				return err
+			}
+		}
+		for _, id := range sortedEngineKeys(permitOwners) {
+			if err := tx.Put(attemptKind, id, permitOwners[id]); err != nil {
 				return err
 			}
 		}
@@ -763,7 +772,7 @@ func (e *Engine) GetAttempt(ctx context.Context, tenant, attempt string) (Attemp
 	if err != nil {
 		return AttemptInfo{}, err
 	}
-	return AttemptInfo{Demand: record.Demand, Plan: record.Plan, Decision: record.Decision, AdmittedAt: record.AdmittedAt, Claim: record.DispatchClaim, DispatchAt: record.DispatchAt, UnknownReason: record.UnknownReason, Actual: record.Actual, ProviderResource: record.ProviderResource}, nil
+	return AttemptInfo{Demand: record.Demand, Plan: record.Plan, Decision: record.Decision, AdmittedAt: record.AdmittedAt, Claim: record.DispatchClaim, DispatchAt: record.DispatchAt, UnknownReason: record.UnknownReason, Actual: record.Actual, ProviderResource: record.ProviderResource, ConcurrencyReferences: record.ConcurrencyReferences}, nil
 }
 
 func (e *Engine) BudgetBalance(ctx context.Context, tenant, key string) (BudgetBalance, error) {
