@@ -66,12 +66,13 @@ beforeEach(() => {
 describe('subject tabs', () => {
   it('shows who, how they authenticate, access points, last seen, requests, tokens and cost', async () => {
     show()
-    const row = (await screen.findByText('Tutor (tutor-agent)')).closest('tr')!
+    const row = (await screen.findByText('Tutor')).closest('tr')!
     expect(within(row).getByText('workload identity')).toBeInTheDocument()
     expect(within(row).getByText(/github-actions binding/)).toBeInTheDocument()
     expect(within(row).getByText('ide-team')).toBeInTheDocument()
     expect(within(row).getByText('10')).toBeInTheDocument()
-    expect(within(row).getByText(/in 100 \/ out 50/)).toBeInTheDocument()
+    expect(within(row).getByText('100 in · 50 out')).toBeInTheDocument()
+    expect(within(row).getByText(/tutor-agent/)).toBeInTheDocument()  // the ID sits under the name, with the kind
     expect(within(row).getByText('USD 0.001500')).toBeInTheDocument()
     expect(api.listSubjects).toHaveBeenCalledWith('agent', '24h', '')
   })
@@ -84,10 +85,10 @@ describe('subject tabs', () => {
     ] }))
     show()
     const a = (await screen.findByText('a')).closest('tr')!
-    expect(a).toHaveTextContent('in unknown / out unknown')
-    expect(a).toHaveTextContent(/out unknown\s*unknown/)    // cost
+    expect(within(a).getAllByText('unknown')).toHaveLength(2)    // tokens and cost; requests were reported
     const b = screen.getByText('b').closest('tr')!
-    expect(b).toHaveTextContent('in 0 / out 0 (+3 unreported)')  // reported zero stays 0, missing is flagged
+    expect(b).toHaveTextContent('0 in · 0 out')
+    expect(b).toHaveTextContent('+3 output unreported')  // reported zero stays 0, missing is flagged
     const c = screen.getByText('c').closest('tr')!
     expect(within(c).getAllByText('unknown').length).toBeGreaterThanOrEqual(3)
   })
@@ -114,7 +115,7 @@ describe('subject tabs', () => {
       { currency: 'USD', basis: 'settled', amount: '100', scale: 2 }, { currency: 'EUR', basis: 'estimated', amount: '5', scale: 2 },
     ], unknown_cost_records: 2 }) })] }))
     show()
-    const row = (await screen.findByText('Tutor (tutor-agent)')).closest('tr')!
+    const row = (await screen.findByText('Tutor')).closest('tr')!
     expect(row).toHaveTextContent('USD 1.00')
     expect(row).toHaveTextContent('EUR 0.05')
     expect(row).toHaveTextContent('+2 records with unknown cost')
@@ -123,12 +124,12 @@ describe('subject tabs', () => {
   it('pages with the server cursor and passes the chosen range', async () => {
     vi.mocked(api.listSubjects).mockImplementation(async (kind, _since, cursor) => kind !== 'agent' ? page({ kind, subjects: [] }) : cursor === 'abc' ? page({ subjects: [subject({ id: 'second', display_name: undefined })] }) : page({ next_cursor: 'abc' }))
     show()
-    await screen.findByText('Tutor (tutor-agent)')
+    await screen.findByText('Tutor')
     fireEvent.click(screen.getByRole('button', { name: 'Next' }))
     expect(await screen.findByText('second')).toBeInTheDocument()
     expect(api.listSubjects).toHaveBeenLastCalledWith('agent', '24h', 'abc')
     fireEvent.click(screen.getByRole('button', { name: 'Previous' }))
-    await screen.findByText('Tutor (tutor-agent)')
+    await screen.findByText('Tutor')
     fireEvent.change(screen.getByLabelText('Time range'), { target: { value: '7d' } })
     await waitFor(() => expect(api.listSubjects).toHaveBeenLastCalledWith('agent', '7d', ''))
   })
@@ -175,7 +176,7 @@ describe('subject detail', () => {
   it('shows quota coverage, allocations and the reason a balance is unavailable', async () => {
     const panel = await open()
     const quota = await within(panel).findByRole('region', { name: 'Quota' })
-    expect(within(quota).getByText(/UNCOVERED/)).toBeInTheDocument()
+    expect(within(quota).getByText(/uncovered/)).toBeInTheDocument()
     expect(within(quota).getByText(/0 budgets, 1 rate limits, 0 concurrency limits/)).toBeInTheDocument()
     expect(within(quota).getByText(/Balance unavailable: balances are not tracked per subject/)).toBeInTheDocument()
   })
@@ -183,7 +184,7 @@ describe('subject detail', () => {
   it('shows unknown usage as unknown in the detail too, plus identity and notes', async () => {
     const panel = await open()
     const u = await within(panel).findByRole('region', { name: 'Usage' })
-    expect(u).toHaveTextContent('in unknown / out unknown')
+    expect(within(u).getAllByText('unknown').length).toBeGreaterThanOrEqual(2)  // tokens and cost
     const byModel = within(u).getByRole('table', { name: 'Usage by model' })
     expect(within(byModel).getByText('gemini').closest('tr')).toHaveTextContent('unknown')
     expect(within(panel).getByText('a server note')).toBeInTheDocument()
@@ -214,7 +215,7 @@ describe('access point strip', () => {
     expect(alert.closest('[role="alert"]')).toHaveTextContent(/ide-team/)
     expect(alert.closest('[role="alert"]')).not.toHaveTextContent(/batch/)
     const ideCoverage = await screen.findByLabelText('Quota coverage for ide-team')
-    expect(ideCoverage).toHaveTextContent('Quota UNCOVERED: requests are rejected')
+    expect(ideCoverage).toHaveTextContent('Quota uncovered: requests are rejected')
     expect(ideCoverage).toHaveTextContent('no active quota binding matches')
     expect(await screen.findByLabelText('Quota coverage for batch')).toHaveTextContent('Quota covered')
     // One list call for the whole strip, never one detail call per access point.
@@ -227,7 +228,7 @@ describe('access point strip', () => {
     show()
     expect(await screen.findAllByText(/Quota coverage unknown/)).toHaveLength(2)
     expect(screen.queryByText('Quota covered')).toBeNull()
-    expect(screen.queryByText(/UNCOVERED/)).toBeNull()
+    expect(screen.queryByText(/uncovered/)).toBeNull()
   })
 
   it('opens the connect wizard from a card', async () => {

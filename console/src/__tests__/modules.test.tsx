@@ -27,7 +27,7 @@ describe('Module discovery', () => {
   it('blocks disabled routes and failed discovery', async () => {
     vi.mocked(listModules).mockResolvedValue([])
     const { unmount } = render(<ModuleProvider><RequireModule name="llmplex"><p>Protected module</p></RequireModule></ModuleProvider>)
-    await screen.findByText('This module is not enabled on this Aiplex server.')
+    await screen.findByText('This module is not enabled on this AIPlex server.')
     expect(screen.queryByText('Protected module')).toBeNull()
     unmount()
     vi.mocked(listModules).mockRejectedValue(new Error('unavailable'))

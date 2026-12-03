@@ -132,7 +132,7 @@ describe('Role bindings tab', () => {
     expect(screen.getByLabelText(/mcp:tools:read/)).toBeChecked()
     expect(screen.queryByLabelText(/llm:model:x/)).not.toBeInTheDocument()
     fireEvent.change(screen.getByLabelText('Add custom scope'), { target: { value: 'llm:model:y' } })
-    fireEvent.click(screen.getByText('Add'))
+    fireEvent.click(screen.getByText('Add scope'))
     fireEvent.click(screen.getByText('Save changes'))
     await waitFor(() => expect(api.updateRoleBinding).toHaveBeenLastCalledWith('rb-1', 4, expect.objectContaining({ scopes: ['mcp:tools:read', 'llm:model:y'] })))
   })

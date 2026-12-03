@@ -1,15 +1,13 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import ScopeSelector from '../components/ScopeSelector'
+import { Button, EmptyState, Field, Loading, LoadError, Notice, Panel, Section, Table, Td, Th, checkboxClass, inputClass, selectClass } from '../components/ui'
 import { ADMIN_REASON, useAccess } from '../hooks/useAccess'
 import {
   ROLES, createRoleBinding, deleteRoleBinding, errorStatus, isRevisionConflict, listRoleBindings, listRoles, updateRoleBinding,
   type IAMRole, type RoleBinding, type RoleInfo,
 } from '../api/roleBindings'
 
-const btn = 'px-3 py-1.5 text-sm rounded-md border border-line hover:bg-surface disabled:opacity-50'
-const primary = 'px-3 py-1.5 text-sm bg-brand-600 text-brand-contrast rounded-md disabled:opacity-50'
-const field = 'border rounded-md px-3 py-2 text-sm w-full'
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 const CHANGED = 'This role binding changed since this page read it. Nothing was saved or deleted. Reload to see the current version, then try again.'
@@ -22,41 +20,39 @@ export default function RoleBindings() {
   const bindings = useQuery({ queryKey: ['role-bindings'], queryFn: listRoleBindings, enabled: access.isAdmin })
   const roles = useQuery({ queryKey: ['iam-roles'], queryFn: listRoles, enabled: access.isAdmin })
   if (!access.isAdmin) {
-    return <section className="space-y-2"><p role="status" className="text-sm text-muted">{ADMIN_REASON} Role bindings are visible to admins only.</p></section>
+    return <p role="status" className="text-sm text-muted">{ADMIN_REASON} Role bindings are visible to admins only.</p>
   }
   const refresh = () => cache.invalidateQueries({ queryKey: ['role-bindings'] })
   const rows = bindings.data
   const loadFailed = bindings.isError
-  return <section className="space-y-4" aria-label="Role bindings">
-    <p className="text-sm text-muted">A role binding gives every member of an identity-provider group an AIPlex role and scopes. Bindings decide who is an admin: review changes carefully.</p>
-    <div className="flex gap-2">
-      <button type="button" className={primary} disabled={!!form} onClick={() => setForm({ mode: 'create' })}>Add role binding</button>
-      <button type="button" className={btn} disabled={bindings.isFetching} onClick={() => void bindings.refetch()}>{bindings.isFetching ? 'Loading…' : 'Reload'}</button>
-    </div>
+  return <Section
+    title="Group role bindings"
+    description="A role binding gives every member of an identity-provider group an AIPlex role and scopes. Bindings decide who is an admin, so review changes carefully."
+    actions={<>
+      <Button variant="primary" disabled={!!form} onClick={() => setForm({ mode: 'create' })}>Add role binding</Button>
+      <Button disabled={bindings.isFetching} onClick={() => void bindings.refetch()}>{bindings.isFetching ? 'Loading…' : 'Reload'}</Button>
+    </>}
+  >
     {form && <BindingForm key={form.mode === 'edit' ? `${form.binding.id}@${form.binding.revision ?? '?'}` : 'create'} form={form} roles={roles.data} rolesError={roles.isError ? msg(roles.error) : undefined}
       onClose={() => setForm(null)} onSaved={() => { setForm(null); void refresh() }} onReload={() => { setForm(null); void bindings.refetch() }} />}
-    {bindings.isPending && <p role="status">Loading role bindings…</p>}
-    {loadFailed && !rows && <div role="alert" className="text-status-denied-fg">
-      <p>Could not load role bindings: {msg(bindings.error)}. This is an error, not an empty list.</p>
-      <button type="button" className={`${btn} mt-2`} onClick={() => void bindings.refetch()}>Retry</button>
-    </div>}
-    {loadFailed && rows && <div role="alert" className="text-status-denied-fg">
-      <p>Could not refresh role bindings: {msg(bindings.error)}. The rows below were read earlier and may be out of date.</p>
-      <button type="button" className={`${btn} mt-2`} onClick={() => void bindings.refetch()}>Retry</button>
-    </div>}
-    {rows && rows.length === 0 && !loadFailed && <p role="status">No role bindings. No group is granted a role through bindings.</p>}
-    {rows && rows.length > 0 && <div className="overflow-x-auto"><table className="w-full text-sm text-left">
-      <caption className="sr-only">{loadFailed ? 'Role bindings (possibly out of date)' : 'Role bindings'}</caption>
-      <thead><tr><th className="py-2 pr-3">Group</th><th className="pr-3">Role</th><th className="pr-3">Provider</th><th className="pr-3">Pool</th><th className="pr-3">Scopes</th><th className="pr-3">Description</th><th className="pr-3">Revision</th><th><span className="sr-only">Actions</span></th></tr></thead>
+    {bindings.isPending && <Loading label="Loading role bindings" />}
+    {loadFailed && !rows && <LoadError what="role bindings" error={bindings.error} onRetry={() => void bindings.refetch()} />}
+    {loadFailed && rows && <Notice tone="denied" role="alert">
+      Could not refresh role bindings: {msg(bindings.error)}. The rows below were read earlier and may be out of date.{' '}
+      <Button variant="link" onClick={() => void bindings.refetch()}>Retry</Button>
+    </Notice>}
+    {rows && rows.length === 0 && !loadFailed && <EmptyState><span role="status">No role bindings. No group is granted a role through bindings.</span></EmptyState>}
+    {rows && rows.length > 0 && <Table caption={loadFailed ? 'Role bindings (possibly out of date)' : 'Role bindings'}>
+      <thead><tr><Th>Group</Th><Th>Role</Th><Th>Provider</Th><Th>Pool</Th><Th>Scopes</Th><Th>Description</Th><Th align="right">Revision</Th><Th><span className="sr-only">Actions</span></Th></tr></thead>
       <tbody>{rows.map((b) => <Row key={b.id} binding={b} stale={loadFailed} editing={form?.mode === 'edit' && form.binding.id === b.id} onEdit={() => setForm({ mode: 'edit', binding: b })} onChanged={() => void refresh()} onReload={() => void bindings.refetch()} />)}</tbody>
-    </table></div>}
-  </section>
+    </Table>}
+  </Section>
 }
 
 function scopesCell(scopes: string[] | null | undefined) {
-  if (!Array.isArray(scopes)) return <span>unknown</span>
-  if (scopes.length === 0) return <span>none</span>
-  return <ul className="font-mono text-xs space-y-0.5">{scopes.map((s) => <li key={s}>{s}</li>)}</ul>
+  if (!Array.isArray(scopes)) return <span className="text-muted">unknown</span>
+  if (scopes.length === 0) return <span className="text-muted">none</span>
+  return <ul className="space-y-0.5 font-mono text-xs">{scopes.map((s) => <li key={s}>{s}</li>)}</ul>
 }
 
 function Row({ binding: b, stale, editing, onEdit, onChanged, onReload }: { binding: RoleBinding; stale: boolean; editing: boolean; onEdit: () => void; onChanged: () => void; onReload: () => void }) {
@@ -68,25 +64,28 @@ function Row({ binding: b, stale, editing, onEdit, onChanged, onReload }: { bind
   })
   const conflict = remove.isError && (isRevisionConflict(remove.error) || errorStatus(remove.error) === 404)
   const why = known ? undefined : 'The revision is unknown, so a change cannot be checked against it. Reload first.'
+  const blocked = why ?? (stale ? 'Reload first: the list may be out of date.' : undefined)
   return <>
-    <tr className="border-t align-top">
-      <td className="py-2 pr-3 break-all">{b.group}</td><td className="pr-3">{b.role}</td>
-      <td className="pr-3 break-all">{b.provider || 'any'}</td><td className="pr-3 break-all">{b.pool_id || 'any'}</td>
-      <td className="pr-3">{scopesCell(b.scopes)}</td><td className="pr-3">{b.description || 'none'}</td>
-      <td className="pr-3">{known ? b.revision : 'unknown'}</td>
-      <td className="whitespace-nowrap space-x-2">
-        <button type="button" className={btn} disabled={!known || stale || editing} title={why ?? (stale ? 'Reload first: the list may be out of date.' : undefined)} aria-label={`Edit ${b.group} ${b.role}`} onClick={onEdit}>Edit</button>
-        <button type="button" className={btn} disabled={!known || stale || confirming} title={why ?? (stale ? 'Reload first: the list may be out of date.' : undefined)} aria-label={`Delete ${b.group} ${b.role}`} onClick={() => { remove.reset(); setConfirming(true) }}>Delete</button>
-      </td>
+    <tr className="align-top">
+      <Td className="break-all">{b.group}</Td><Td>{b.role}</Td>
+      <Td className="break-all">{b.provider || 'any'}</Td><Td className="break-all">{b.pool_id || 'any'}</Td>
+      <Td>{scopesCell(b.scopes)}</Td><Td>{b.description || 'none'}</Td>
+      <Td numeric>{known ? b.revision : <span className="text-muted">unknown</span>}</Td>
+      <Td className="whitespace-nowrap">
+        <div className="flex gap-2">
+          <Button size="sm" disabled={editing} disabledReason={blocked} aria-label={`Edit ${b.group} ${b.role}`} onClick={onEdit}>Edit</Button>
+          <Button size="sm" variant="danger" disabled={confirming} disabledReason={blocked} aria-label={`Delete ${b.group} ${b.role}`} onClick={() => { remove.reset(); setConfirming(true) }}>Delete</Button>
+        </div>
+      </Td>
     </tr>
-    {(confirming || remove.isError) && <tr><td colSpan={8} className="pb-3"><div className="border rounded-md p-3 space-y-2">
-      {confirming && !conflict && <p>Delete the role binding for group <strong>{b.group}</strong> ({b.role})? Members of the group lose the role this binding gives them.</p>}
-      {conflict && <div role="alert" className="text-status-denied-fg"><p>{errorStatus(remove.error) === 404 ? 'This role binding no longer exists. Nothing was deleted.' : CHANGED}</p>
-        <button type="button" className={`${btn} mt-2`} onClick={() => { setConfirming(false); remove.reset(); onReload() }}>Reload latest version</button></div>}
-      {remove.isError && !conflict && <p role="alert" className="text-status-denied-fg">Could not delete: {msg(remove.error)}</p>}
+    {(confirming || remove.isError) && <tr><td colSpan={8} className="border-b border-line p-3"><div className="space-y-3">
+      {confirming && !conflict && <p className="text-sm">Delete the role binding for group <strong>{b.group}</strong> ({b.role})? Members of the group lose the role this binding gives them.</p>}
+      {conflict && <Notice tone="denied" role="alert"><p>{errorStatus(remove.error) === 404 ? 'This role binding no longer exists. Nothing was deleted.' : CHANGED}</p>
+        <Button className="mt-2" onClick={() => { setConfirming(false); remove.reset(); onReload() }}>Reload latest version</Button></Notice>}
+      {remove.isError && !conflict && <Notice tone="denied" role="alert">Could not delete: {msg(remove.error)}</Notice>}
       {confirming && !conflict && <div className="flex gap-2">
-        <button type="button" className={primary} disabled={remove.isPending} onClick={() => remove.mutate()}>{remove.isPending ? 'Deleting…' : 'Confirm delete'}</button>
-        <button type="button" className={btn} disabled={remove.isPending} onClick={() => { setConfirming(false); remove.reset() }}>Cancel</button>
+        <Button variant="danger" disabled={remove.isPending} onClick={() => remove.mutate()}>{remove.isPending ? 'Deleting…' : 'Confirm delete'}</Button>
+        <Button disabled={remove.isPending} onClick={() => { setConfirming(false); remove.reset() }}>Cancel</Button>
       </div>}
     </div></td></tr>}
   </>
@@ -131,41 +130,45 @@ function BindingForm({ form, roles, rolesError, onClose, onSaved, onReload }: { 
   }
   const submit = () => { setConflict(false); save.mutate() }
   const stateScopes = (values: string[]) => { setScopes(values); save.reset(); setConflict(false) }
-  return <div className="border rounded-md p-4 space-y-3" role="group" aria-label={editing ? 'Edit role binding' : 'Add role binding'}>
-    <h2 className="font-semibold">{editing ? 'Edit role binding' : 'Add role binding'}</h2>
-    <div><label htmlFor="rb-group" className="block text-sm font-medium mb-1">Group</label><input id="rb-group" className={field} value={group} disabled={locked} onChange={(e) => setGroup(e.target.value)} placeholder="Identity provider group, for example aiplex-admins" /></div>
-    <div><label htmlFor="rb-role" className="block text-sm font-medium mb-1">Role</label>
-      <select id="rb-role" className={field} value={role} disabled={locked} onChange={(e) => changeRole(e.target.value as IAMRole)}>{ROLES.map((r) => <option key={r} value={r}>{r}</option>)}</select>
+  const title = editing ? 'Edit role binding' : 'Add role binding'
+  const invalidReason = !valid && !locked ? (group.trim() === '' ? 'Enter a group first.' : 'State the scopes first.') : undefined
+  return <Panel className="space-y-4">
+    <div role="group" aria-label={title} className="space-y-4">
+    <Section level={3} title={title} />
+    <Field label="Group">{(c) => <input {...c} className={inputClass} value={group} disabled={locked} onChange={(e) => setGroup(e.target.value)} placeholder="Identity provider group, for example aiplex-admins" />}</Field>
+    <div className="space-y-1.5">
+      <Field label="Role">{(c) => <select {...c} className={selectClass} value={role} disabled={locked} onChange={(e) => changeRole(e.target.value as IAMRole)}>{ROLES.map((r) => <option key={r} value={r}>{r}</option>)}</select>}</Field>
       {editing && reset && (defaultsFor(reset)
-        ? <p role="status" className="text-xs mt-1">Scopes were reset to the default scopes for {reset}. Adjust them below before saving.</p>
-        : <p className="text-xs mt-1">The default scopes for {reset} are unavailable{rolesError ? ` (${rolesError})` : ''}, so none are assumed.</p>)}
+        ? <p role="status" className="text-xs text-muted">Scopes were reset to the default scopes for {reset}. Adjust them below before saving.</p>
+        : <p className="text-xs text-muted">The default scopes for {reset} are unavailable{rolesError ? ` (${rolesError})` : ''}, so none are assumed.</p>)}
     </div>
-    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-      <div><label htmlFor="rb-provider" className="block text-sm font-medium mb-1">Provider (issuer), optional</label><input id="rb-provider" className={field} value={provider} disabled={locked} onChange={(e) => setProvider(e.target.value)} placeholder="Empty: any issuer" /></div>
-      <div><label htmlFor="rb-pool" className="block text-sm font-medium mb-1">Pool ID, optional</label><input id="rb-pool" className={field} value={poolId} disabled={locked} onChange={(e) => setPoolId(e.target.value)} placeholder="Empty: any pool" /></div>
+    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+      <Field label="Provider (issuer), optional">{(c) => <input {...c} className={inputClass} value={provider} disabled={locked} onChange={(e) => setProvider(e.target.value)} placeholder="Empty: any issuer" />}</Field>
+      <Field label="Pool ID, optional">{(c) => <input {...c} className={inputClass} value={poolId} disabled={locked} onChange={(e) => setPoolId(e.target.value)} placeholder="Empty: any pool" />}</Field>
     </div>
-    <div><label htmlFor="rb-description" className="block text-sm font-medium mb-1">Description, optional</label><input id="rb-description" className={field} value={description} disabled={locked} onChange={(e) => setDescription(e.target.value)} /></div>
+    <Field label="Description, optional">{(c) => <input {...c} className={inputClass} value={description} disabled={locked} onChange={(e) => setDescription(e.target.value)} />}</Field>
     <fieldset className="space-y-2" disabled={locked}>
-      <legend className="text-sm font-medium">Scopes</legend>
+      <legend className="text-sm font-medium text-fg">Scopes</legend>
       {!editing && <>
-        <label className="flex items-center gap-2 text-sm"><input type="radio" name="rb-scope-mode" checked={!explicit} onChange={() => { setExplicit(false); setScopes(null) }} /> Use the role's default scopes</label>
-        <label className="flex items-center gap-2 text-sm"><input type="radio" name="rb-scope-mode" checked={explicit} onChange={() => { setExplicit(true); setScopes([...(defaultsFor(role) ?? [])]) }} /> Choose the scopes (an empty choice grants none)</label>
-        {!explicit && <p className="text-xs">{defaultsFor(role) ? `Defaults for ${role}: ${defaultsFor(role)!.length ? defaultsFor(role)!.join(', ') : 'none'}.` : `The server applies the defaults for ${role}${rolesError ? ` (could not list them: ${rolesError})` : ''}.`}</p>}
+        <label className="flex items-center gap-2 text-sm"><input type="radio" className={checkboxClass} name="rb-scope-mode" checked={!explicit} onChange={() => { setExplicit(false); setScopes(null) }} /> Use the role's default scopes</label>
+        <label className="flex items-center gap-2 text-sm"><input type="radio" className={checkboxClass} name="rb-scope-mode" checked={explicit} onChange={() => { setExplicit(true); setScopes([...(defaultsFor(role) ?? [])]) }} /> Choose the scopes (an empty choice grants none)</label>
+        {!explicit && <p className="text-xs text-muted">{defaultsFor(role) ? `Defaults for ${role}: ${defaultsFor(role)!.length ? defaultsFor(role)!.join(', ') : 'none'}.` : `The server applies the defaults for ${role}${rolesError ? ` (could not list them: ${rolesError})` : ''}.`}</p>}
       </>}
-      {editing && scopes === null && <p role="alert" className="text-status-denied-fg text-sm">The stored scopes are unknown. State the scopes below before saving; nothing is kept implicitly.</p>}
-      {editing && scopes === null && <button type="button" className={btn} onClick={() => stateScopes([])}>Grant no scopes</button>}
-      {editing && scopes !== null && !dirtyScopes && <p className="text-xs">Scopes are unchanged: the {scopes.length} stored scope{scopes.length === 1 ? '' : 's'} are sent as shown.</p>}
+      {editing && scopes === null && <Notice tone="denied" role="alert">The stored scopes are unknown. State the scopes below before saving; nothing is kept implicitly.</Notice>}
+      {editing && scopes === null && <Button onClick={() => stateScopes([])}>Grant no scopes</Button>}
+      {editing && scopes !== null && !dirtyScopes && <p className="text-xs text-muted">Scopes are unchanged: the {scopes.length} stored scope{scopes.length === 1 ? '' : 's'} are sent as shown.</p>}
       {(editing || explicit) && <>
         {scopes !== null && scopes.length === 0 && <p role="status" className="text-sm">This binding will grant no scopes.</p>}
         <ScopeSelector available={[...new Set([...(roles?.flatMap((r) => r.default_scopes) ?? []), ...(scopes ?? [])])]} selected={scopes ?? []} disabled={locked} onChange={stateScopes} />
       </>}
     </fieldset>
-    {conflict && <div role="alert" className="text-status-denied-fg"><p>{editing && save.error && errorStatus(save.error) === 404 ? 'This role binding no longer exists. Nothing was saved.' : CHANGED}</p>
-      <button type="button" className={`${btn} mt-2`} onClick={onReload}>Reload latest version</button></div>}
-    {save.isError && !conflict && <p role="alert" className="text-status-denied-fg">{!editing && errorStatus(save.error) === 409 ? 'A role binding for this provider, pool, group and role already exists. Edit that one instead.' : `Could not save: ${msg(save.error)}`}</p>}
+    {conflict && <Notice tone="denied" role="alert"><p>{editing && save.error && errorStatus(save.error) === 404 ? 'This role binding no longer exists. Nothing was saved.' : CHANGED}</p>
+      <Button className="mt-2" onClick={onReload}>Reload latest version</Button></Notice>}
+    {save.isError && !conflict && <Notice tone="denied" role="alert">{!editing && errorStatus(save.error) === 409 ? 'A role binding for this provider, pool, group and role already exists. Edit that one instead.' : `Could not save: ${msg(save.error)}`}</Notice>}
     <div className="flex gap-2">
-      <button type="button" className={primary} disabled={!valid || locked} onClick={submit}>{save.isPending ? 'Saving…' : editing ? 'Save changes' : 'Create role binding'}</button>
-      <button type="button" className={btn} disabled={save.isPending} onClick={onClose}>Cancel</button>
+      <Button variant="primary" disabled={locked} disabledReason={invalidReason} onClick={submit}>{save.isPending ? 'Saving…' : editing ? 'Save changes' : 'Create role binding'}</Button>
+      <Button disabled={save.isPending} onClick={onClose}>Cancel</Button>
     </div>
-  </div>
+    </div>
+  </Panel>
 }

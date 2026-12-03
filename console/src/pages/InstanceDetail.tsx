@@ -2,8 +2,9 @@ import { useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { getInstance, undeployInstance, getInstanceHistory } from '../api/client'
-import StatusBadge from '../components/StatusBadge'
-import { SkeletonCard, SkeletonTable } from '../components/Skeleton'
+import {
+  Page, PageHeader, Section, Button, Table, Th, Td, EmptyState, Loading, LoadError, DescriptionList, Code, CodeBlock, StatusBadge,
+} from '../components/ui'
 import { useToast } from '../components/Toast'
 import { UNKNOWN } from '../api/usage'
 
@@ -45,171 +46,112 @@ export default function InstanceDetail() {
     },
   })
 
-  if (instance.isLoading) {
-    return (
-      <div className="space-y-6">
-        <SkeletonCard />
-        <SkeletonTable />
-      </div>
-    )
-  }
+  if (instance.isLoading) return <Page><Loading label="Loading instance" /></Page>
 
-  if (instance.error) {
-    return (
-      <div className="text-center py-12">
-        <p className="text-status-denied-fg">
-          Failed to load instance: {(instance.error as Error).message}
-        </p>
-      </div>
-    )
-  }
+  if (instance.error) return <Page><LoadError what="instance" error={instance.error} onRetry={() => void instance.refetch()} /></Page>
 
   const inst = instance.data!
+  const text = (v: string | null | undefined) => v || UNKNOWN
 
   return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-bold text-fg">
-            {inst.display_name || inst.id}
-          </h1>
-          <p className="text-sm text-muted mt-1 font-mono">{inst.id}</p>
-        </div>
-        <div className="flex items-center gap-3">
-          <StatusBadge status={inst.status} />
-          {confirming ? (
-            <span role="group" aria-label="Confirm undeploy" className="flex items-center gap-2 text-sm">
-              <span>Undeploy {inst.id}? This cannot be undone.</span>
-              <button
-                onClick={() => undeploy.mutate(undefined, { onSettled: () => setConfirming(false) })}
-                disabled={undeploy.isPending}
-                className="px-4 py-2 bg-status-denied-fg hover:bg-status-denied-fg disabled:opacity-50 text-status-denied-bg text-sm rounded-md transition-colors"
-              >
-                {undeploy.isPending ? 'Undeploying...' : 'Confirm undeploy'}
-              </button>
-              <button onClick={() => setConfirming(false)} disabled={undeploy.isPending} className="px-3 py-2 text-sm rounded-md bg-surface">Cancel</button>
-            </span>
-          ) : (
-            <button
-              onClick={() => setConfirming(true)}
-              className="px-4 py-2 bg-status-denied-fg hover:bg-status-denied-fg disabled:opacity-50 text-status-denied-bg text-sm rounded-md transition-colors"
+    <Page>
+      <PageHeader
+        title={inst.display_name || inst.id}
+        description={<>{inst.display_name && <><Code>{inst.id}</Code>{' · '}</>}Deployed from template <Code>{text(inst.template_id)}</Code> in module {text(inst.plane)}.</>}
+        meta={<StatusBadge status={inst.status} />}
+        actions={confirming ? (
+          <div role="group" aria-label="Confirm undeploy" className="flex flex-wrap items-center gap-2 text-sm">
+            <span>Undeploy {inst.id}? This cannot be undone.</span>
+            <Button
+              variant="danger"
+              onClick={() => undeploy.mutate(undefined, { onSettled: () => setConfirming(false) })}
+              disabled={undeploy.isPending}
             >
-              Undeploy
-            </button>
-          )}
-        </div>
-      </div>
+              {undeploy.isPending ? 'Undeploying…' : 'Confirm undeploy'}
+            </Button>
+            <Button onClick={() => setConfirming(false)} disabled={undeploy.isPending}>Cancel</Button>
+          </div>
+        ) : (
+          <Button variant="danger" onClick={() => setConfirming(true)}>Undeploy</Button>
+        )}
+      />
 
-      {/* Info grid */}
-      <div className="grid grid-cols-2 gap-6">
-        <Section title="Instance Info">
-          <InfoRow label="Plane" value={inst.plane} />
-          <InfoRow label="Template" value={inst.template_id} />
-          <InfoRow label="Namespace" value={inst.namespace} />
-          <InfoRow label="Owner" value={inst.owner} />
-          <InfoRow label="Deployed By" value={inst.deployed_by} />
-          <InfoRow label="Deployed At" value={when(inst.deployed_at)} />
-          <InfoRow label="Updated At" value={when(inst.updated_at)} />
-          <InfoRow label="Replicas" value={inst.replicas === null || inst.replicas === undefined ? UNKNOWN : String(inst.replicas)} />
-          {inst.spiffe_id && <InfoRow label="SPIFFE ID" value={inst.spiffe_id} mono />}
+      <div className="grid gap-8 lg:grid-cols-2">
+        <Section title="Instance info">
+          <DescriptionList items={[
+            { term: 'Module', detail: text(inst.plane) },
+            { term: 'Template', detail: text(inst.template_id) },
+            { term: 'Namespace', detail: text(inst.namespace) },
+            { term: 'Owner', detail: text(inst.owner) },
+            { term: 'Deployed by', detail: text(inst.deployed_by) },
+            { term: 'Deployed at', detail: when(inst.deployed_at) },
+            { term: 'Updated at', detail: when(inst.updated_at) },
+            { term: 'Replicas', detail: inst.replicas === null || inst.replicas === undefined ? UNKNOWN : String(inst.replicas) },
+            ...(inst.spiffe_id ? [{ term: 'SPIFFE ID', detail: <Code>{inst.spiffe_id}</Code> }] : []),
+          ]} />
         </Section>
 
         <Section title="Health">
           {inst.health ? (
-            <>
-              <InfoRow label="Status" value={inst.health.status || UNKNOWN} />
-              <InfoRow label="Last Check" value={when(inst.health.last_check)} />
-              <InfoRow label="Latency" value={inst.health.latency_ms === null || inst.health.latency_ms === undefined ? UNKNOWN : `${inst.health.latency_ms}ms`} />
-            </>
+            <DescriptionList items={[
+              { term: 'Status', detail: inst.health.status ? <StatusBadge status={inst.health.status} /> : UNKNOWN },
+              { term: 'Last check', detail: when(inst.health.last_check) },
+              { term: 'Latency', detail: inst.health.latency_ms === null || inst.health.latency_ms === undefined ? UNKNOWN : `${inst.health.latency_ms}ms` },
+            ]} />
           ) : (
-            <p className="text-sm text-muted">No health data available.</p>
+            <EmptyState>No health data available.</EmptyState>
           )}
         </Section>
       </div>
 
-      {/* Scopes */}
       <Section title="Scopes">
         {inst.scopes === null || inst.scopes === undefined ? (
-          <p className="text-sm text-muted">Scopes not reported.</p>
+          <EmptyState>Scopes not reported.</EmptyState>
         ) : inst.scopes.length > 0 ? (
           <div className="flex flex-wrap gap-2">
-            {inst.scopes.map((scope) => (
-              <span
-                key={scope}
-                className="px-2 py-1 bg-brand-50 text-brand-700 text-xs rounded-md font-mono"
-              >
-                {scope}
-              </span>
-            ))}
+            {inst.scopes.map((scope) => <Code key={scope}>{scope}</Code>)}
           </div>
         ) : (
-          <p className="text-sm text-muted">No scopes registered.</p>
+          <EmptyState>No scopes registered.</EmptyState>
         )}
       </Section>
 
-      {/* Config */}
       {inst.config && Object.keys(inst.config).length > 0 && (
         <Section title="Configuration">
-          <pre className="text-xs bg-surface rounded-md p-4 overflow-x-auto font-mono text-fg">
-            {JSON.stringify(inst.config, null, 2)}
-          </pre>
+          <CodeBlock>{JSON.stringify(inst.config, null, 2)}</CodeBlock>
         </Section>
       )}
 
-      {/* Deploy history */}
-      <Section title="Deploy History">
+      <Section title="Deploy history">
         {history.isLoading ? (
-          <SkeletonTable />
+          <Loading label="Loading history" />
+        ) : history.error ? (
+          <LoadError what="history" error={history.error} onRetry={() => void history.refetch()} />
         ) : history.data && history.data.length > 0 ? (
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead className="bg-surface">
-                <tr>
-                  <th className="text-left px-4 py-3 text-muted">Time</th>
-                  <th className="text-left px-4 py-3 text-muted">Action</th>
-                  <th className="text-left px-4 py-3 text-muted">Actor</th>
-                  <th className="text-left px-4 py-3 text-muted">Details</th>
+          <Table caption="Deploy history">
+            <thead>
+              <tr>
+                <Th>Time</Th>
+                <Th>Action</Th>
+                <Th>Actor</Th>
+                <Th>Details</Th>
+              </tr>
+            </thead>
+            <tbody>
+              {history.data.map((entry, i) => (
+                <tr key={i}>
+                  <Td muted>{when(entry.timestamp)}</Td>
+                  <Td>{entry.action}</Td>
+                  <Td mono muted>{entry.actor}</Td>
+                  <Td muted>{entry.details ?? UNKNOWN}</Td>
                 </tr>
-              </thead>
-              <tbody>
-                {history.data.map((entry, i) => (
-                  <tr key={i} className="border-t border-line">
-                    <td className="px-4 py-3 text-muted text-xs">
-                      {when(entry.timestamp)}
-                    </td>
-                    <td className="px-4 py-3 font-medium text-fg">{entry.action}</td>
-                    <td className="px-4 py-3 font-mono text-xs text-muted">{entry.actor}</td>
-                    <td className="px-4 py-3 text-xs text-muted">{entry.details ?? UNKNOWN}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+              ))}
+            </tbody>
+          </Table>
         ) : (
-          <p className="text-sm text-muted">No history entries.</p>
+          <EmptyState>No history entries.</EmptyState>
         )}
       </Section>
-    </div>
-  )
-}
-
-function Section({ title, children }: { title: string; children: React.ReactNode }) {
-  return (
-    <div className="bg-canvas rounded-md p-6 border">
-      <h3 className="font-semibold text-lg text-fg mb-4">{title}</h3>
-      {children}
-    </div>
-  )
-}
-
-function InfoRow({ label, value, mono }: { label: string; value: string | null | undefined; mono?: boolean }) {
-  return (
-    <div className="flex items-start py-1.5">
-      <span className="text-sm text-muted w-32 shrink-0">{label}</span>
-      <span className={`text-sm text-fg break-all ${mono ? 'font-mono text-xs' : ''}`}>
-        {value || UNKNOWN}
-      </span>
-    </div>
+    </Page>
   )
 }

@@ -5,10 +5,11 @@ import {
   PLANES, deleteBudget, errorStatus, getBudgetStatus, invalidField, isQuotaplexRequired, isRevisionConflict, listBudgets, previewBudgets, putBudget,
   type BudgetPreview, type BudgetRecord, type BudgetSpec, type BudgetStatus, type GroupRef,
 } from '../api/budgets'
+import {
+  Button, Code, DescriptionList, EmptyState, Field, LoadError, Loading, Notice, Page, Panel, Section, StatusBadge, Table, Td, Th,
+  checkboxClass, inputClass, selectClass, textareaClass,
+} from '../components/ui'
 
-const btn = 'px-3 py-1.5 text-sm rounded-md border border-line hover:bg-surface disabled:opacity-50'
-const primary = 'px-3 py-1.5 text-sm bg-brand-600 text-brand-contrast rounded-md disabled:opacity-50'
-const field = 'border rounded-md px-3 py-2 text-sm w-full bg-transparent'
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 export const QUOTAPLEX_OFF = 'QuotaPlex is not enabled on this server. Budgets are enforced by QuotaPlex, so none can be listed, saved or measured until it is enabled.'
@@ -55,7 +56,7 @@ function membersDetail(m: BudgetSpec['members']) {
   const rows = MEMBER_LABELS.flatMap(([k, , many]) => {
     const v = (m as Record<string, unknown>)[k]
     const items = k === 'groups' ? groupsOf(v).map((g) => `${g.source} / ${g.id}`) : strings(v)
-    return items.length ? [<li key={k}><span className="font-medium">{many}:</span> <span className="break-all">{items.join(', ')}</span></li>] : []
+    return items.length ? [<li key={k}><span className="text-muted">{many}:</span> <span className="break-all">{items.join(', ')}</span></li>] : []
   })
   return rows.length ? <ul className="space-y-0.5">{rows}</ul> : <span>none</span>
 }
@@ -64,9 +65,9 @@ function usedLine(s: BudgetStatus, unit: string | undefined) {
   // Only a cost budget has a count of requests it could not price. Absent on a cost budget is unknown, not 0.
   if (unit !== 'cost') return null
   const n = s.unknown_cost_requests
-  if (typeof n !== 'number') return <span className="block text-xs">Requests of unknown cost: unknown. The amount used may be understated.</span>
-  if (n === 0) return <span className="block text-xs">0 requests of unknown cost.</span>
-  return <span className="block text-xs text-status-denied-fg">{n} request{n === 1 ? '' : 's'} of unknown cost in this window; their cost is not in this amount.</span>
+  if (typeof n !== 'number') return <span className="block text-xs text-muted">Requests of unknown cost: unknown. The amount used may be understated.</span>
+  if (n === 0) return <span className="block text-xs text-muted">0 requests of unknown cost.</span>
+  return <span className="block text-xs font-medium">{n} request{n === 1 ? '' : 's'} of unknown cost in this window; their cost is not in this amount.</span>
 }
 
 /**
@@ -129,35 +130,30 @@ export default function Budgets() {
   const refresh = () => { void cache.invalidateQueries({ queryKey: ['budgets'] }); void cache.invalidateQueries({ queryKey: ['budget-status'] }) }
   const sorted = rows ? [...rows].sort((a, b) => a.id.localeCompare(b.id)) : undefined
   const detail = selected && sorted ? sorted.find((r) => r.id === selected) : undefined
-  return <section className="space-y-4" aria-label="Budgets">
-    <p className="text-sm text-muted">A budget caps spend, tokens or requests for a team or project, above each caller's own quota. QuotaPlex enforces it.</p>
-    <div className="flex gap-2">
-      {access.isAdmin && <button type="button" className={primary} disabled={!!form || off} onClick={() => setForm({ mode: 'create' })}>Add budget</button>}
-      <button type="button" className={btn} disabled={list.isFetching} onClick={reload}>{list.isFetching ? 'Loading…' : 'Reload'}</button>
+  return <Page>
+    <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
+      <p className="max-w-3xl text-sm text-muted">A budget caps spend, tokens or requests for a team or project, above each caller's own quota. QuotaPlex enforces it.</p>
+      <div className="flex flex-wrap items-center gap-2">
+        {access.isAdmin && <Button variant="primary" disabled={off} disabledReason={form ? 'The budget form is already open.' : undefined} onClick={() => setForm({ mode: 'create' })}>Add budget</Button>}
+        <Button disabled={list.isFetching} onClick={reload}>{list.isFetching ? 'Loading…' : 'Reload'}</Button>
+      </div>
     </div>
     {!access.isAdmin && <p className="text-xs text-muted">{ADMIN_REASON} You can read budgets but not change them.</p>}
     {access.isAdmin && form && <BudgetForm key={form.mode === 'edit' ? `${form.record.id}@${form.record.revision ?? '?'}` : 'create'} form={form}
       others={(sorted ?? []).filter((r) => form.mode !== 'edit' || r.id !== form.record.id).map((r) => r.id)}
       onClose={() => setForm(null)} onSaved={() => { setForm(null); refresh() }} onReload={() => { setForm(null); reload() }} />}
-    {list.isPending && <p role="status">Loading budgets…</p>}
-    {off && <div role="alert" className="text-status-denied-fg"><p>{QUOTAPLEX_OFF}</p></div>}
-    {loadFailed && !rows && <div role="alert" className="text-status-denied-fg">
-      <p>Could not load budgets: {msg(list.error)}. This is an error, not an empty list.</p>
-      <button type="button" className={`${btn} mt-2`} onClick={() => void list.refetch()}>Retry</button>
-    </div>}
-    {loadFailed && rows && <div role="alert" className="text-status-denied-fg">
-      <p>Could not refresh budgets: {msg(list.error)}. The rows below were read earlier and may be out of date.</p>
-      <button type="button" className={`${btn} mt-2`} onClick={() => void list.refetch()}>Retry</button>
-    </div>}
-    {sorted && !off && sorted.length === 0 && !loadFailed && <p role="status">No budgets. Nothing limits a team or project beyond each caller's own quota.</p>}
-    {sorted && !off && sorted.length > 0 && <div className="overflow-x-auto"><table className="w-full text-sm text-left">
-      <caption className="sr-only">{loadFailed ? 'Budgets (possibly out of date)' : 'Budgets'}</caption>
-      <thead><tr><th className="py-2 pr-3">Budget</th><th className="pr-3">Limit</th><th className="pr-3">Window</th><th className="pr-3">Members</th><th className="pr-3">Used</th><th className="pr-3">Remaining</th><th className="pr-3">Thresholds reached</th><th className="pr-3">Revision</th><th><span className="sr-only">Actions</span></th></tr></thead>
+    {list.isPending && <Loading label="Loading budgets…" />}
+    {off && <Notice tone="denied" role="alert">{QUOTAPLEX_OFF}</Notice>}
+    {loadFailed && !rows && <LoadError what="budgets" error={`${msg(list.error)}. This is an error, not an empty list.`} onRetry={() => void list.refetch()} />}
+    {loadFailed && rows && <LoadError what="budgets" error={`${msg(list.error)}. The rows below were read earlier and may be out of date.`} onRetry={() => void list.refetch()} />}
+    {sorted && !off && sorted.length === 0 && !loadFailed && <EmptyState>No budgets. Nothing limits a team or project beyond each caller's own quota.</EmptyState>}
+    {sorted && !off && sorted.length > 0 && <Table caption={loadFailed ? 'Budgets (possibly out of date)' : 'Budgets'}>
+      <thead><tr><Th>Budget</Th><Th align="right">Limit</Th><Th>Window</Th><Th>Members</Th><Th align="right">Used</Th><Th align="right">Remaining</Th><Th>Thresholds reached</Th><Th align="right">Revision</Th><Th><span className="sr-only">Actions</span></Th></tr></thead>
       <tbody>{sorted.map((r) => <Row key={r.id} record={r} stale={loadFailed} admin={access.isAdmin} editing={form?.mode === 'edit' && form.record.id === r.id} open={selected === r.id}
         onToggle={() => setSelected(selected === r.id ? null : r.id)} onEdit={() => setForm({ mode: 'edit', record: r })} onChanged={refresh} onReload={reload} />)}</tbody>
-    </table></div>}
+    </Table>}
     {detail && <Detail key={detail.id} record={detail} />}
-  </section>
+  </Page>
 }
 
 function useStatus(id: string) {
@@ -169,21 +165,21 @@ function StatusCells({ record }: { record: BudgetRecord }) {
   const unit = str(record.spec.limit?.unit)
   const currency = str(record.spec.limit?.currency)
   const s = q.data
-  if (q.isPending) return <td colSpan={3} className="pr-3" role="status">Loading status…</td>
+  if (q.isPending) return <Td colSpan={3} muted role="status">Loading status…</Td>
   if (!s) {
     const why = isQuotaplexRequired(q.error) ? QUOTAPLEX_OFF : `Status unavailable: ${msg(q.error)}.`
-    return <td colSpan={3} className="pr-3 text-status-denied-fg">{why} Used, remaining and thresholds are unknown.</td>
+    return <Td colSpan={3}><Notice tone="denied">{why} Used, remaining and thresholds are unknown.</Notice></Td>
   }
   return <>
-    <td className="pr-3">
+    <Td numeric>
       <span>{amountText(s.spent, unit, currency)}</span>
-      {s.over_limit === true && <span className="block text-xs text-status-denied-fg">over the limit</span>}
+      {s.over_limit === true && <span className="mt-1 block"><StatusBadge status="over the limit" tone="denied" /></span>}
       {usedLine(s, unit)}
-      {record.spec.include_tool_calls === true && <span className="block text-xs">includes tool calls</span>}
-      {q.isError && <span role="alert" className="block text-xs text-status-denied-fg">The latest refresh of this status failed ({msg(q.error)}). Shown from the last successful refresh at {new Date(q.dataUpdatedAt).toLocaleTimeString()}.</span>}
-    </td>
-    <td className="pr-3">{amountText(s.remaining, unit, currency)}</td>
-    <td className="pr-3">{thresholdsReached(s)}</td>
+      {record.spec.include_tool_calls === true && <span className="block text-xs text-muted">includes tool calls</span>}
+      {q.isError && <Notice tone="denied" role="alert" className="mt-1 text-left text-xs">The latest refresh of this status failed ({msg(q.error)}). Shown from the last successful refresh at {new Date(q.dataUpdatedAt).toLocaleTimeString()}.</Notice>}
+    </Td>
+    <Td numeric>{amountText(s.remaining, unit, currency)}</Td>
+    <Td>{thresholdsReached(s)}</Td>
   </>
 }
 
@@ -201,29 +197,31 @@ function Row({ record: r, stale, admin, editing, open, onToggle, onEdit, onChang
   const why = known ? (stale ? STALE : undefined) : 'The revision is unknown, so a change cannot be checked against it. Reload first.'
   const lim = r.spec.limit
   return <>
-    <tr className="border-t align-top">
-      <td className="py-2 pr-3"><span className="font-medium">{nameOf(r)}</span>{nameOf(r) !== r.id && <span className="block text-xs break-all">{r.id}</span>}{str(r.spec.parent) && <span className="block text-xs">under {r.spec.parent}</span>}</td>
-      <td className="pr-3">{amountText(lim?.amount, str(lim?.unit), str(lim?.currency))}</td>
-      <td className="pr-3">{windowText(r.spec.window)}</td>
-      <td className="pr-3">{membersSummary(r.spec.members)}</td>
+    <tr>
+      <Td><span className="font-medium">{nameOf(r)}</span>{nameOf(r) !== r.id && <span className="block break-all text-xs text-muted">{r.id}</span>}{str(r.spec.parent) && <span className="block text-xs text-muted">under {r.spec.parent}</span>}</Td>
+      <Td numeric>{amountText(lim?.amount, str(lim?.unit), str(lim?.currency))}</Td>
+      <Td>{windowText(r.spec.window)}</Td>
+      <Td>{membersSummary(r.spec.members)}</Td>
       <StatusCells record={r} />
-      <td className="pr-3">{known ? r.revision : 'unknown'}</td>
-      <td className="whitespace-nowrap space-x-2">
-        <button type="button" className={btn} aria-expanded={open} aria-label={`${open ? 'Hide' : 'Show'} details of ${r.id}`} onClick={onToggle}>{open ? 'Hide' : 'Details'}</button>
-        {admin && <button type="button" className={btn} disabled={!known || stale || editing} title={why} aria-label={`Edit ${r.id}`} onClick={onEdit}>Edit</button>}
-        {admin && <button type="button" className={btn} disabled={!known || stale || confirming} title={why} aria-label={`Delete ${r.id}`} onClick={() => { remove.reset(); setConfirming(true) }}>Delete</button>}
-      </td>
+      <Td numeric>{known ? r.revision : 'unknown'}</Td>
+      <Td className="whitespace-nowrap">
+        <span className="inline-flex items-center gap-2">
+          <Button variant="ghost" size="sm" aria-expanded={open} aria-label={`${open ? 'Hide' : 'Show'} details of ${r.id}`} onClick={onToggle}>{open ? 'Hide' : 'Details'}</Button>
+          {admin && <Button size="sm" disabled={editing} disabledReason={why} aria-label={`Edit ${r.id}`} onClick={onEdit}>Edit</Button>}
+          {admin && <Button variant="danger" size="sm" disabled={confirming} disabledReason={why} aria-label={`Delete ${r.id}`} onClick={() => { remove.reset(); setConfirming(true) }}>Delete</Button>}
+        </span>
+      </Td>
     </tr>
-    {admin && (confirming || remove.isError) && <tr><td colSpan={9} className="pb-3"><div className="border rounded-md p-3 space-y-2">
-      {confirming && !conflict && <p>Delete the budget <strong>{r.id}</strong>? Members stop drawing from it at once; its counters stay in the quota store until their windows end.</p>}
-      {conflict && <div role="alert" className="text-status-denied-fg"><p>{gone ? 'This budget no longer exists. Nothing was deleted.' : CHANGED}</p>
-        <button type="button" className={`${btn} mt-2`} onClick={() => { setConfirming(false); remove.reset(); onReload() }}>Reload latest version</button></div>}
-      {remove.isError && !conflict && <p role="alert" className="text-status-denied-fg">{isQuotaplexRequired(remove.error) ? QUOTAPLEX_OFF : `Could not delete: ${msg(remove.error)}`}</p>}
+    {admin && (confirming || remove.isError) && <tr><Td colSpan={9}><Panel className="space-y-3">
+      {confirming && !conflict && <p className="text-sm">Delete the budget <strong>{r.id}</strong>? Members stop drawing from it at once; its counters stay in the quota store until their windows end.</p>}
+      {conflict && <><Notice tone="denied" role="alert">{gone ? 'This budget no longer exists. Nothing was deleted.' : CHANGED}</Notice>
+        <Button onClick={() => { setConfirming(false); remove.reset(); onReload() }}>Reload latest version</Button></>}
+      {remove.isError && !conflict && <Notice tone="denied" role="alert">{isQuotaplexRequired(remove.error) ? QUOTAPLEX_OFF : `Could not delete: ${msg(remove.error)}`}</Notice>}
       {confirming && !conflict && <div className="flex gap-2">
-        <button type="button" className={primary} disabled={remove.isPending} onClick={() => remove.mutate()}>{remove.isPending ? 'Deleting…' : 'Confirm delete'}</button>
-        <button type="button" className={btn} disabled={remove.isPending} onClick={() => { setConfirming(false); remove.reset() }}>Cancel</button>
+        <Button variant="danger" disabled={remove.isPending} onClick={() => remove.mutate()}>{remove.isPending ? 'Deleting…' : 'Confirm delete'}</Button>
+        <Button disabled={remove.isPending} onClick={() => { setConfirming(false); remove.reset() }}>Cancel</Button>
       </div>}
-    </div></td></tr>}
+    </Panel></Td></tr>}
   </>
 }
 
@@ -243,34 +241,36 @@ function Detail({ record: r }: { record: BudgetRecord }) {
   const full = !!s && fullView(s)
   const childNote = !!notes?.some((n) => /counters are unavailable/.test(n))
   const onUnknown = unit === 'cost' ? (str(r.spec.on_unknown_cost) ?? 'deny (default)') : 'not applicable'
-  return <div className="border rounded-md p-4 space-y-3" role="region" aria-label={`Budget ${r.id}`}>
-    <h2 className="font-semibold">Budget {r.id}</h2>
-    <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1 text-sm">
-      <div><dt className="inline font-medium">Members: </dt><dd className="inline">{membersDetail(r.spec.members)}</dd></div>
-      <div><dt className="inline font-medium">Parent: </dt><dd className="inline">{str(r.spec.parent) ?? 'none'}</dd></div>
-      <div><dt className="inline font-medium">When a cost is unknown: </dt><dd className="inline">{onUnknown}</dd></div>
-      <div><dt className="inline font-medium">Counts tool calls: </dt><dd className="inline">{unit === 'cost' ? (r.spec.include_tool_calls === true ? 'yes' : 'no, model calls only') : 'not applicable'}</dd></div>
-      <div><dt className="inline font-medium">Thresholds: </dt><dd className="inline">{isList(r.spec.thresholds) && r.spec.thresholds.length ? r.spec.thresholds.map((t) => `${t}%`).join(', ') : '50%, 80%, 100% (default)'}</dd></div>
-      <div><dt className="inline font-medium">Current window: </dt><dd className="inline">{w && typeof w.start === 'string' && typeof w.end === 'string' ? `${w.start} to ${w.end}` : 'unknown'}</dd></div>
-      <div><dt className="inline font-medium">Reserved: </dt><dd className="inline">{amountText(s?.reserved, unit, currency)}</dd></div>
-    </dl>
-    {q.isPending && <p role="status">Loading status…</p>}
-    {q.isError && <p role="alert" className="text-status-denied-fg">{isQuotaplexRequired(q.error) ? QUOTAPLEX_OFF : `Could not load this budget's status: ${msg(q.error)}.`}{s ? ` Shown from the last successful refresh at ${new Date(q.dataUpdatedAt).toLocaleTimeString()}.` : ' Its counters are unknown.'}</p>}
+  return <Section title={`Budget ${r.id}`}>
+    <DescriptionList items={[
+      { term: 'Members', detail: membersDetail(r.spec.members) },
+      { term: 'Parent', detail: str(r.spec.parent) ?? 'none' },
+      { term: 'When a cost is unknown', detail: onUnknown },
+      { term: 'Counts tool calls', detail: unit === 'cost' ? (r.spec.include_tool_calls === true ? 'yes' : 'no, model calls only') : 'not applicable' },
+      { term: 'Thresholds', detail: isList(r.spec.thresholds) && r.spec.thresholds.length ? r.spec.thresholds.map((t) => `${t}%`).join(', ') : '50%, 80%, 100% (default)' },
+      { term: 'Current window', detail: w && typeof w.start === 'string' && typeof w.end === 'string' ? `${w.start} to ${w.end}` : 'unknown' },
+      { term: 'Reserved', detail: amountText(s?.reserved, unit, currency) },
+    ]} />
+    {q.isPending && <Loading label="Loading status…" />}
+    {q.isError && <Notice tone="denied" role="alert">{isQuotaplexRequired(q.error) ? QUOTAPLEX_OFF : `Could not load this budget's status: ${msg(q.error)}.`}{s ? ` Shown from the last successful refresh at ${new Date(q.dataUpdatedAt).toLocaleTimeString()}.` : ' Its counters are unknown.'}</Notice>}
     {s && <>
-      <div><h3 className="text-sm font-medium">Threshold events</h3>
+      <Section level={3} title="Threshold events">
         {events ? (events.length ? <ul className="text-sm">{events.map((e) => <li key={e.percent}>{e.percent}% reached{e.at ? ` at ${e.at}` : ''}{typeof e.consumed === 'string' ? `, ${e.consumed} used` : ''}</li>)}</ul> : <p className="text-sm">none</p>)
-          : <p className="text-sm">{full ? 'none' : 'unknown: this view does not include them'}</p>}</div>
-      <div><h3 className="text-sm font-medium">Child budgets</h3>
+          : <p className="text-sm">{full ? 'none' : 'unknown: this view does not include them'}</p>}
+      </Section>
+      <Section level={3} title="Child budgets">
         {/* children is omitempty and a child whose counters could not be read is skipped with a note (budgets.go budgetStatus), so absent means none only without such a note. */}
         {children ? (children.length ? <ul className="text-sm">{children.map((c) => <li key={c.id}>{c.display_name || c.id}: {amountText(c.spent, c.unit, c.currency)} used of {amountText(c.limit, c.unit, c.currency)}, {amountText(c.remaining, c.unit, c.currency)} remaining</li>)}</ul> : <p className="text-sm">none</p>)
-          : <p className="text-sm">{!full ? 'unknown: this view does not include them' : childNote ? 'unknown: some child counters are unavailable (see the notes)' : 'none'}</p>}</div>
-      <div><h3 className="text-sm font-medium">Top spenders</h3>
+          : <p className="text-sm">{!full ? 'unknown: this view does not include them' : childNote ? 'unknown: some child counters are unavailable (see the notes)' : 'none'}</p>}
+      </Section>
+      <Section level={3} title="Top spenders">
         {/* top_spenders is omitted both when nobody spent and when the ledger is unavailable or the caller is not an admin (budgets.go: budgetSpenders, `spenders` flag), so absent is unknown. */}
         {spenders ? (spenders.length ? <ul className="text-sm">{spenders.map((p) => <li key={p.principal_id}>{p.display || p.principal_id}: {spenderText(p, unit, currency)}</li>)}</ul> : <p className="text-sm">none in this window</p>)
-          : <p className="text-sm">unknown: not reported (admins only, and the usage ledger must be readable)</p>}</div>
-      {notes && notes.length > 0 && <ul className="text-sm list-disc pl-5">{notes.map((n) => <li key={n}>{n}</li>)}</ul>}
+          : <p className="text-sm">unknown: not reported (admins only, and the usage ledger must be readable)</p>}
+      </Section>
+      {notes && notes.length > 0 && <ul className="list-disc pl-5 text-sm">{notes.map((n) => <li key={n}>{n}</li>)}</ul>}
     </>}
-  </div>
+  </Section>
 }
 
 // ── form ──
@@ -366,7 +366,7 @@ function buildSpec(base: BudgetSpec | null, f: FormValues): BudgetSpec {
 
 function problems(f: FormValues, creating: boolean, keep: Set<string>): string[] {
   const out: string[] = []
-  if (creating && !f.id.trim()) out.push('Enter an id.')
+  if (creating && !f.id.trim()) out.push('Enter an ID.')
   if (!f.amount.trim()) out.push('Enter the limit amount.')
   if (f.unit === 'cost' && !f.currency.trim()) out.push('A cost limit needs a currency.')
   if (!keep.has('window') && f.windowKind === 'calendar' && !f.timeZone.trim()) out.push('A calendar window needs a time zone.')
@@ -377,12 +377,12 @@ function problems(f: FormValues, creating: boolean, keep: Set<string>): string[]
 
 function GroupRows({ prefix, groups, disabled, onChange }: { prefix: string; groups: GroupRef[]; disabled: boolean; onChange: (g: GroupRef[]) => void }) {
   return <div className="space-y-2">
-    {groups.map((g, i) => <div key={i} className="flex gap-2">
-      <input aria-label={`${prefix} group source ${i + 1}`} className={field} placeholder="Source (issuer or provider)" value={g.source} disabled={disabled} onChange={(e) => onChange(groups.map((x, j) => (j === i ? { ...x, source: e.target.value } : x)))} />
-      <input aria-label={`${prefix} group id ${i + 1}`} className={field} placeholder="Group id" value={g.id} disabled={disabled} onChange={(e) => onChange(groups.map((x, j) => (j === i ? { ...x, id: e.target.value } : x)))} />
-      <button type="button" className={btn} disabled={disabled} aria-label={`Remove ${prefix.toLowerCase()} group ${i + 1}`} onClick={() => onChange(groups.filter((_, j) => j !== i))}>Remove</button>
+    {groups.map((g, i) => <div key={i} className="flex flex-wrap gap-2">
+      <input aria-label={`${prefix} group source ${i + 1}`} className={`${inputClass} flex-1`} placeholder="Source (issuer or provider)" value={g.source} disabled={disabled} onChange={(e) => onChange(groups.map((x, j) => (j === i ? { ...x, source: e.target.value } : x)))} />
+      <input aria-label={`${prefix} group ID ${i + 1}`} className={`${inputClass} flex-1`} placeholder="Group ID" value={g.id} disabled={disabled} onChange={(e) => onChange(groups.map((x, j) => (j === i ? { ...x, id: e.target.value } : x)))} />
+      <Button disabled={disabled} aria-label={`Remove ${prefix.toLowerCase()} group ${i + 1}`} onClick={() => onChange(groups.filter((_, j) => j !== i))}>Remove</Button>
     </div>)}
-    <button type="button" className={btn} disabled={disabled} onClick={() => onChange([...groups, { source: '', id: '' }])}>Add {prefix.toLowerCase()} group</button>
+    <Button size="sm" disabled={disabled} onClick={() => onChange([...groups, { source: '', id: '' }])}>Add {prefix.toLowerCase()} group</Button>
   </div>
 }
 
@@ -405,72 +405,64 @@ function BudgetForm({ form, others, onClose, onSaved, onReload }: {
   const locked = save.isPending || conflict
   const cost = f.unit === 'cost'
   const parents = f.parent && !others.includes(f.parent) ? [...others, f.parent] : others
-  const kept = (label: string, raw: unknown) => <p className="text-sm"><span className="font-medium">{label}:</span> <code className="break-all">{rawJSON(raw)}</code> <span className="text-xs">This value is not one the form can edit. It is kept as stored.</span></p>
+  const kept = (label: string, raw: unknown) => <p className="text-sm"><span className="font-medium">{label}:</span> <span className="break-all"><Code>{rawJSON(raw)}</Code></span> <span className="text-xs text-muted">This value is not one the form can edit. It is kept as stored.</span></p>
   const stored = editing?.spec as BudgetSpec | undefined
-  const input = (id: string, label: string, key: 'id' | 'displayName' | 'currency' | 'amount' | 'timeZone' | 'hours' | 'thresholds', extra?: { placeholder?: string; disabled?: boolean }) =>
+  const input = (label: string, key: 'id' | 'displayName' | 'currency' | 'amount' | 'timeZone' | 'hours' | 'thresholds', extra?: { placeholder?: string; disabled?: boolean }) =>
     keep.has(KEEP_OF[key] ?? '') ? kept(label, stored?.[KEEP_OF[key] as string])
-    : <div><label htmlFor={id} className="block text-sm font-medium mb-1">{label}</label>
-      <input id={id} className={field} value={f[key]} disabled={locked || extra?.disabled} placeholder={extra?.placeholder} onChange={(e) => set(key, e.target.value)} /></div>
-  const area = (id: string, label: string, key: 'principals' | 'agents' | 'clients' | 'accessPoints' | 'projects') =>
+    : <Field label={label}>{(c) => <input {...c} className={inputClass} value={f[key]} disabled={locked || extra?.disabled} placeholder={extra?.placeholder} onChange={(e) => set(key, e.target.value)} />}</Field>
+  const area = (label: string, key: 'principals' | 'agents' | 'clients' | 'accessPoints' | 'projects') =>
     keep.has(`members.${KEEP_OF[key]}`) ? kept(label, (stored?.members as Record<string, unknown> | undefined)?.[KEEP_OF[key] as string])
-    : <div><label htmlFor={id} className="block text-sm font-medium mb-1">{label}</label>
-      <textarea id={id} rows={2} className={field} value={f[key]} disabled={locked} placeholder="One per line" onChange={(e) => set(key, e.target.value)} /></div>
-  return <div className="border rounded-md p-4 space-y-3" role="group" aria-label={editing ? 'Edit budget' : 'Add budget'}>
-    <h2 className="font-semibold">{editing ? `Edit budget ${editing.id}` : 'Add budget'}</h2>
-    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-      {input('bd-id', 'Budget id', 'id', { disabled: !!editing, placeholder: 'For example platform-eng-monthly' })}
-      {input('bd-name', 'Display name, optional', 'displayName')}
-      <div><label htmlFor="bd-parent" className="block text-sm font-medium mb-1">Parent budget, optional</label>
-        {keep.has('parent') ? kept('Parent budget', stored?.parent) : <select id="bd-parent" className={field} value={f.parent} disabled={locked} onChange={(e) => set('parent', e.target.value)}>
-          <option value="">none</option>{parents.map((p) => <option key={p} value={p}>{p}</option>)}</select>}</div>
+    : <Field label={label}>{(c) => <textarea {...c} rows={2} className={textareaClass} value={f[key]} disabled={locked} placeholder="One per line" onChange={(e) => set(key, e.target.value)} />}</Field>
+  return <Section title={editing ? `Edit budget ${editing.id}` : 'Add budget'}><Panel className="space-y-4">
+    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+      {input('Budget ID', 'id', { disabled: !!editing, placeholder: 'For example platform-eng-monthly' })}
+      {input('Display name, optional', 'displayName')}
+      {keep.has('parent') ? kept('Parent budget', stored?.parent) : <Field label="Parent budget, optional">{(c) => <select {...c} className={selectClass} value={f.parent} disabled={locked} onChange={(e) => set('parent', e.target.value)}>
+        <option value="">none</option>{parents.map((p) => <option key={p} value={p}>{p}</option>)}</select>}</Field>}
     </div>
-    <fieldset className="grid grid-cols-1 sm:grid-cols-3 gap-3" disabled={locked}>
-      <legend className="text-sm font-medium">Limit</legend>
-      <div><label htmlFor="bd-unit" className="block text-sm font-medium mb-1">Limit unit</label>
-        <select id="bd-unit" className={field} value={f.unit} onChange={(e) => set('unit', e.target.value)}>{UNITS.map((u) => <option key={u} value={u}>{u}</option>)}{!UNITS.includes(f.unit) && <option value={f.unit}>{f.unit} {UNKNOWN_CONSOLE}</option>}</select></div>
-      {cost && input('bd-currency', 'Currency', 'currency', { placeholder: 'USD' })}
-      {input('bd-amount', 'Limit amount', 'amount', { placeholder: cost ? '250.00' : 'A whole number' })}
+    <fieldset className="grid grid-cols-1 gap-3 sm:grid-cols-3" disabled={locked}>
+      <legend className="mb-2 text-sm font-medium text-fg">Limit</legend>
+      <Field label="Limit unit">{(c) => <select {...c} className={selectClass} value={f.unit} onChange={(e) => set('unit', e.target.value)}>{UNITS.map((u) => <option key={u} value={u}>{u}</option>)}{!UNITS.includes(f.unit) && <option value={f.unit}>{f.unit} {UNKNOWN_CONSOLE}</option>}</select>}</Field>
+      {cost && input('Currency', 'currency', { placeholder: 'USD' })}
+      {input('Limit amount', 'amount', { placeholder: cost ? '250.00' : 'A whole number' })}
     </fieldset>
     {keep.has('window') ? kept('Window', stored?.window) : <>
-    <fieldset className="grid grid-cols-1 sm:grid-cols-3 gap-3" disabled={locked}>
-      <legend className="text-sm font-medium">Window</legend>
-      <div><label htmlFor="bd-wkind" className="block text-sm font-medium mb-1">Window kind</label>
-        <select id="bd-wkind" className={field} value={f.windowKind} onChange={(e) => set('windowKind', e.target.value)}><option value="calendar">calendar</option><option value="tumbling">tumbling</option></select></div>
+    <fieldset className="grid grid-cols-1 gap-3 sm:grid-cols-3" disabled={locked}>
+      <legend className="mb-2 text-sm font-medium text-fg">Window</legend>
+      <Field label="Window kind">{(c) => <select {...c} className={selectClass} value={f.windowKind} onChange={(e) => set('windowKind', e.target.value)}><option value="calendar">calendar</option><option value="tumbling">tumbling</option></select>}</Field>
       {f.windowKind === 'calendar' ? <>
-        <div><label htmlFor="bd-wunit" className="block text-sm font-medium mb-1">Window unit</label>
-          <select id="bd-wunit" className={field} value={f.windowUnit} onChange={(e) => set('windowUnit', e.target.value)}>{WINDOW_UNITS.map((u) => <option key={u} value={u}>{u}</option>)}{!WINDOW_UNITS.includes(f.windowUnit) && <option value={f.windowUnit}>{f.windowUnit} {UNKNOWN_CONSOLE}</option>}</select></div>
-        {input('bd-tz', 'Time zone', 'timeZone', { placeholder: 'An IANA zone, for example Europe/Berlin' })}
-      </> : input('bd-hours', 'Window hours', 'hours', { placeholder: 'Length of each window in hours' })}
+        <Field label="Window unit">{(c) => <select {...c} className={selectClass} value={f.windowUnit} onChange={(e) => set('windowUnit', e.target.value)}>{WINDOW_UNITS.map((u) => <option key={u} value={u}>{u}</option>)}{!WINDOW_UNITS.includes(f.windowUnit) && <option value={f.windowUnit}>{f.windowUnit} {UNKNOWN_CONSOLE}</option>}</select>}</Field>
+        {input('Time zone', 'timeZone', { placeholder: 'An IANA zone, for example Europe/Berlin' })}
+      </> : input('Window hours', 'hours', { placeholder: 'Length of each window in hours' })}
     </fieldset>
     </>}
     <fieldset className="space-y-3" disabled={locked}>
-      <legend className="text-sm font-medium">Members (a request draws from the budget when any selector matches)</legend>
-      {keep.has('members.groups') ? kept('Groups', (stored?.members as Record<string, unknown> | undefined)?.groups) : <div><span className="block text-sm font-medium mb-1">Groups</span><GroupRows prefix="Member" groups={f.groups} disabled={locked} onChange={(g) => set('groups', g)} /></div>}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        {area('bd-principals', 'Principals', 'principals')}{area('bd-agents', 'Agents', 'agents')}{area('bd-clients', 'Client registrations', 'clients')}
-        {area('bd-aps', 'Access points', 'accessPoints')}{area('bd-projects', 'Projects', 'projects')}
+      <legend className="mb-2 text-sm font-medium text-fg">Members (a request draws from the budget when any selector matches)</legend>
+      {keep.has('members.groups') ? kept('Groups', (stored?.members as Record<string, unknown> | undefined)?.groups) : <div className="space-y-1.5"><p className="text-sm font-medium text-fg">Groups</p><GroupRows prefix="Member" groups={f.groups} disabled={locked} onChange={(g) => set('groups', g)} /></div>}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        {area('Principals', 'principals')}{area('Agents', 'agents')}{area('Client registrations', 'clients')}
+        {area('Access points', 'accessPoints')}{area('Projects', 'projects')}
       </div>
     </fieldset>
-    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-      {cost && <div><label htmlFor="bd-unknown" className="block text-sm font-medium mb-1">On unknown cost</label>
-        <select id="bd-unknown" className={field} value={f.onUnknown} disabled={locked} onChange={(e) => set('onUnknown', e.target.value)}>
-          <option value="">default (deny)</option><option value="deny">deny: refuse a request whose cost cannot be computed</option><option value="allow_and_flag">allow_and_flag: admit it and count it as unknown cost</option>{!['', 'deny', 'allow_and_flag'].includes(f.onUnknown) && <option value={f.onUnknown}>{f.onUnknown} {UNKNOWN_CONSOLE}</option>}</select></div>}
-      {input('bd-thresholds', 'Thresholds (percent), optional', 'thresholds', { placeholder: 'Empty: 50, 80, 100' })}
+    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+      {cost && <Field label="On unknown cost">{(c) => <select {...c} className={selectClass} value={f.onUnknown} disabled={locked} onChange={(e) => set('onUnknown', e.target.value)}>
+          <option value="">default (deny)</option><option value="deny">deny: refuse a request whose cost cannot be computed</option><option value="allow_and_flag">allow_and_flag: admit it and count it as unknown cost</option>{!['', 'deny', 'allow_and_flag'].includes(f.onUnknown) && <option value={f.onUnknown}>{f.onUnknown} {UNKNOWN_CONSOLE}</option>}</select>}</Field>}
+      {input('Thresholds (percent), optional', 'thresholds', { placeholder: 'Empty: 50, 80, 100' })}
     </div>
-    {cost && <label className="flex items-start gap-2 text-sm"><input type="checkbox" className="mt-1" checked={f.includeTools} disabled={locked} onChange={(e) => set('includeTools', e.target.checked)} />
+    {cost && <label className="flex items-start gap-2 text-sm"><input type="checkbox" className={`${checkboxClass} mt-0.5`} checked={f.includeTools} disabled={locked} onChange={(e) => set('includeTools', e.target.checked)} />
       <span>Include tool calls: also count managed tool calls at the quota policy's price. Without it a cost budget counts model calls only.</span></label>}
-    {!cost && UNITS.includes(f.unit) && <p className="text-xs">Currency, unknown-cost handling and tool-call counting apply to cost budgets only and are not sent for a {f.unit} budget.</p>}
+    {!cost && UNITS.includes(f.unit) && <p className="text-xs text-muted">Currency, unknown-cost handling and tool-call counting apply to cost budgets only and are not sent for a {f.unit} budget.</p>}
     <Preview base={editing?.spec ?? null} f={f} issues={issues} />
-    {conflict && <div role="alert" className="text-status-denied-fg"><p>{editing && errorStatus(save.error) === 404 ? 'This budget no longer exists. Nothing was saved.' : CHANGED}</p>
-      <button type="button" className={`${btn} mt-2`} onClick={onReload}>Reload latest version</button></div>}
-    {save.isError && !conflict && !(!editing && isRevisionConflict(save.error)) && <p role="alert" className="text-status-denied-fg">{isQuotaplexRequired(save.error) ? QUOTAPLEX_OFF : `Could not save: ${msg(save.error)}${invalidField(save.error) ? ` (field ${invalidField(save.error)})` : ''}`}</p>}
-    {save.isError && !editing && isRevisionConflict(save.error) && <p role="alert" className="text-status-denied-fg">A budget with this id already exists. Edit that one instead.</p>}
-    {issues.length > 0 && <ul className="text-xs list-disc pl-5">{issues.map((i) => <li key={i}>{i}</li>)}</ul>}
+    {conflict && <><Notice tone="denied" role="alert">{editing && errorStatus(save.error) === 404 ? 'This budget no longer exists. Nothing was saved.' : CHANGED}</Notice>
+      <Button onClick={onReload}>Reload latest version</Button></>}
+    {save.isError && !conflict && !(!editing && isRevisionConflict(save.error)) && <Notice tone="denied" role="alert">{isQuotaplexRequired(save.error) ? QUOTAPLEX_OFF : `Could not save: ${msg(save.error)}${invalidField(save.error) ? ` (field ${invalidField(save.error)})` : ''}`}</Notice>}
+    {save.isError && !editing && isRevisionConflict(save.error) && <Notice tone="denied" role="alert">A budget with this ID already exists. Edit that one instead.</Notice>}
+    {issues.length > 0 && <ul className="list-disc pl-5 text-xs text-muted">{issues.map((i) => <li key={i}>{i}</li>)}</ul>}
     <div className="flex gap-2">
-      <button type="button" className={primary} disabled={issues.length > 0 || locked} onClick={() => { setConflict(false); save.mutate() }}>{save.isPending ? 'Saving…' : editing ? 'Save changes' : 'Create budget'}</button>
-      <button type="button" className={btn} disabled={save.isPending} onClick={onClose}>Cancel</button>
+      <Button variant="primary" disabled={issues.length > 0 || locked} onClick={() => { setConflict(false); save.mutate() }}>{save.isPending ? 'Saving…' : editing ? 'Save changes' : 'Create budget'}</Button>
+      <Button disabled={save.isPending} onClick={onClose}>Cancel</Button>
     </div>
-  </div>
+  </Panel></Section>
 }
 
 // ── preview ──
@@ -498,22 +490,21 @@ function Preview({ base, f, issues }: { base: BudgetSpec | null; f: FormValues; 
     onSuccess: (result, v) => { if (v.seq === latest.current) setAnswer({ snapshot: v.snapshot, result }) },
   })
   const current = answer !== null && answer.snapshot === snapshot
-  return <fieldset className="border rounded-md p-3 space-y-3">
-    <legend className="text-sm font-medium px-1">Preview this draft</legend>
-    <p className="text-xs">Ask the server which budgets a hypothetical request would draw from, with this draft included. Nothing is saved and nothing in the caller is verified. Name a caller or an access point: with neither, no member selector can match.</p>
-    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-      <div><label htmlFor="pv-principal" className="block text-sm font-medium mb-1">Preview principal</label><input id="pv-principal" className={field} value={principal} onChange={(e) => setPrincipal(e.target.value)} /></div>
-      <div><label htmlFor="pv-agent" className="block text-sm font-medium mb-1">Preview agent</label><input id="pv-agent" className={field} value={agent} onChange={(e) => setAgent(e.target.value)} /></div>
-      <div><label htmlFor="pv-client" className="block text-sm font-medium mb-1">Preview client registration</label><input id="pv-client" className={field} value={client} onChange={(e) => setClient(e.target.value)} /></div>
-      <div><label htmlFor="pv-ap" className="block text-sm font-medium mb-1">Preview access point</label><input id="pv-ap" className={field} value={accessPoint} onChange={(e) => setAccessPoint(e.target.value)} /></div>
-      <div><label htmlFor="pv-plane" className="block text-sm font-medium mb-1">Preview plane</label>
-        <select id="pv-plane" className={field} value={plane} onChange={(e) => setPlane(e.target.value)}>{PLANES.map((p) => <option key={p} value={p}>{p}</option>)}</select></div>
+  return <fieldset className="space-y-3 rounded-md border border-line p-3">
+    <legend className="px-1 text-sm font-medium text-fg">Preview this draft</legend>
+    <p className="text-xs text-muted">Ask the server which budgets a hypothetical request would draw from, with this draft included. Nothing is saved and nothing in the caller is verified. Name a caller or an access point: with neither, no member selector can match.</p>
+    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+      <Field label="Preview principal">{(c) => <input {...c} className={inputClass} value={principal} onChange={(e) => setPrincipal(e.target.value)} />}</Field>
+      <Field label="Preview agent">{(c) => <input {...c} className={inputClass} value={agent} onChange={(e) => setAgent(e.target.value)} />}</Field>
+      <Field label="Preview client registration">{(c) => <input {...c} className={inputClass} value={client} onChange={(e) => setClient(e.target.value)} />}</Field>
+      <Field label="Preview access point">{(c) => <input {...c} className={inputClass} value={accessPoint} onChange={(e) => setAccessPoint(e.target.value)} />}</Field>
+      <Field label="Preview plane">{(c) => <select {...c} className={selectClass} value={plane} onChange={(e) => setPlane(e.target.value)}>{PLANES.map((p) => <option key={p} value={p}>{p}</option>)}</select>}</Field>
     </div>
-    <div><span className="block text-sm font-medium mb-1">Preview groups</span><GroupRows prefix="Preview" groups={groups} disabled={false} onChange={setGroups} /></div>
-    <button type="button" className={btn} disabled={issues.length > 0} title={issues[0]} onClick={() => { latest.current += 1; run.mutate({ req: request(), snapshot, seq: latest.current }) }}>Preview</button>
-    {run.isPending && <p role="status" className="text-sm">Previewing…</p>}
-    {run.isError && <p role="alert" className="text-status-denied-fg text-sm">{isQuotaplexRequired(run.error) ? QUOTAPLEX_OFF : `Could not preview: ${msg(run.error)}`}</p>}
-    {answer && !current && <p role="status" className="text-sm">The form changed since this preview. Preview again.</p>}
+    <div className="space-y-1.5"><p className="text-sm font-medium text-fg">Preview groups</p><GroupRows prefix="Preview" groups={groups} disabled={false} onChange={setGroups} /></div>
+    <Button disabled={issues.length > 0} disabledReason={issues.length > 0 ? `Complete the form first: ${issues[0]}` : undefined} onClick={() => { latest.current += 1; run.mutate({ req: request(), snapshot, seq: latest.current }) }}>Preview</Button>
+    {run.isPending && <Loading label="Previewing…" />}
+    {run.isError && <Notice tone="denied" role="alert">{isQuotaplexRequired(run.error) ? QUOTAPLEX_OFF : `Could not preview: ${msg(run.error)}`}</Notice>}
+    {answer && !current && <p role="status" className="text-sm text-muted">The form changed since this preview. Preview again.</p>}
     {current && answer && <PreviewResult p={answer.result} />}
   </fieldset>
 }
@@ -525,19 +516,21 @@ function PreviewResult({ p }: { p: BudgetPreview }) {
   return <div className="space-y-2 text-sm" role="region" aria-label="Preview result">
     {p.draft ? (p.draft.valid
       ? <p>The draft is valid.</p>
-      : <p role="alert" className="text-status-denied-fg">The draft is not valid{p.draft.field ? ` (field ${p.draft.field})` : ''}: {p.draft.error ?? 'no reason given'}. It is not part of the answer below and could not be saved.</p>)
+      : <Notice tone="denied" role="alert">The draft is not valid{p.draft.field ? ` (field ${p.draft.field})` : ''}: {p.draft.error ?? 'no reason given'}. It is not part of the answer below and could not be saved.</Notice>)
       : <p>The server did not report whether the draft is valid.</p>}
     <p>Plane {p.plane ?? 'unknown'}{p.access_point ? `, access point ${p.access_point}` : ''}{p.project ? `, project ${p.project}` : ''}.</p>
-    <div><h4 className="font-medium">Would draw from</h4>
+    <Section level={3} title="Would draw from">
       {draws ? (draws.length ? <ul className="space-y-1">{draws.map((d) => <li key={d.id}>
         <strong>{d.display_name || d.id}</strong>{d.draft && ' (this draft)'}: {amountText(d.limit, d.unit, d.currency)}, {windowText(d.window)}
         {d.parent ? `, under ${d.parent}` : ''}
         {d.direct === true ? ', matched directly' : d.via_child ? `, through its child ${d.via_child}` : ''}
         {d.include_tool_calls === true && ', counts tool calls'}
-        {isList(d.reasons) && d.reasons.length > 0 && <span className="block text-xs">Matched by {d.reasons.join('; ')}</span>}
-      </li>)}</ul> : <p>No budget would count this request.</p>) : <p>unknown: the server did not list the budgets.</p>}</div>
-    <div><h4 className="font-medium">Matched but not counted</h4>
-      {skipped ? (skipped.length ? <ul>{skipped.map((s) => <li key={s.id}><strong>{s.id}</strong>: {s.reason}</li>)}</ul> : <p>none</p>) : <p>unknown</p>}</div>
+        {isList(d.reasons) && d.reasons.length > 0 && <span className="block text-xs text-muted">Matched by {d.reasons.join('; ')}</span>}
+      </li>)}</ul> : <p>No budget would count this request.</p>) : <p>unknown: the server did not list the budgets.</p>}
+    </Section>
+    <Section level={3} title="Matched but not counted">
+      {skipped ? (skipped.length ? <ul>{skipped.map((s) => <li key={s.id}><strong>{s.id}</strong>: {s.reason}</li>)}</ul> : <p>none</p>) : <p>unknown</p>}
+    </Section>
     {notes && notes.length > 0 && <ul className="list-disc pl-5">{notes.map((n) => <li key={n}>{n}</li>)}</ul>}
   </div>
 }

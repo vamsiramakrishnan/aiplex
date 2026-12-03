@@ -5,8 +5,9 @@ import { authenticatedRequest, listInstances } from '../api/client'
 import { useAuth } from '../hooks/useAuth'
 import NativeGovernance from './NativeGovernance'
 import RoleBindings from './RoleBindings'
+import { Button, Code, Field, Notice, Page, PageHeader, Section, Tabs, inputClass } from '../components/ui'
 
-const canonicalPrincipal = /^principal-[0-9a-f]{64}$/
+const canonicalPrincipal = /^principal-\p{Hex_Digit}{64}$/u
 interface UserScopes { user_id: string; scopes: string[]; by_plane: Record<string, string[]>; revision?: number }
 export default function Permissions() {
   const cache = useQueryClient()
@@ -29,22 +30,43 @@ export default function Permissions() {
   })
   function changePrincipal(value: string) { setPrincipal(value); setLoadedPrincipal(''); setSelected([]); load.reset(); save.reset() }
   const busy = load.isPending || save.isPending
-  return <div className="max-w-4xl space-y-5">
-    <div><h1 className="text-2xl font-bold">Permissions</h1><p className="text-muted">Manage manual user ceilings, IAM role bindings and native cloud governance.</p></div>
-    <div className="flex gap-2" role="tablist" aria-label="Permission settings"><button role="tab" aria-selected={tab === 'users'} onClick={() => setTab('users')} className={`border rounded-md px-4 py-2 text-sm ${tab === 'users' ? 'bg-brand-600 border-brand-600 text-brand-contrast' : ''}`}>User scopes</button><button role="tab" aria-selected={tab === 'bindings'} onClick={() => setTab('bindings')} className={`border rounded-md px-4 py-2 text-sm ${tab === 'bindings' ? 'bg-brand-600 border-brand-600 text-brand-contrast' : ''}`}>Role bindings</button><button role="tab" aria-selected={tab === 'native'} onClick={() => setTab('native')} className={`border rounded-md px-4 py-2 text-sm ${tab === 'native' ? 'bg-brand-600 border-brand-600 text-brand-contrast' : ''}`}>Native governance</button></div>
-    {tab === 'native' ? <NativeGovernance /> : tab === 'bindings' ? <RoleBindings /> : <section className="space-y-4">
-      <p className="text-sm text-muted">Admin access is required. Manual scopes are keyed by the server's canonical principal ID; email addresses and native cloud principal URIs are separate identifiers. Group-derived grants are controlled by IAM role bindings (see the Role bindings tab).</p>
-      <div><label htmlFor="permission-principal" className="block text-sm font-medium mb-1">Canonical principal ID</label><input id="permission-principal" value={principal} disabled={busy} onChange={(e) => changePrincipal(e.target.value.trim())} placeholder="principal- followed by 64 lowercase hex characters" className="border rounded-md px-3 py-2 text-sm w-full font-mono" /></div>
-      <div className="flex gap-2"><button disabled={busy || !canonicalPrincipal.test(principal)} onClick={() => { setLoadedPrincipal(''); setSelected([]); save.reset(); load.mutate(principal) }} className="border rounded-md px-3 py-2 text-sm disabled:opacity-50">{load.isPending ? 'Loading…' : 'Load scopes'}</button>{canonicalPrincipal.test(user?.sub ?? '') && <button className="border rounded-md px-3 py-2 text-sm" disabled={busy} onClick={() => changePrincipal(user!.sub)}>Use my principal</button>}</div>
-      {load.error && <p role="alert" className="text-status-denied-fg">{load.error.message}</p>}
-      {loadedPrincipal !== '' && loadedPrincipal === principal && <>
-        <p className="text-sm break-all">Editing manual grants for <code>{loadedPrincipal}</code>.</p>
-        <p className="text-xs text-muted">Options come from deployed instance scopes. Add exact scopes for other configured capabilities.</p>
-        {scopes.error && <p role="alert">Scope discovery unavailable: {scopes.error.message}. Existing scopes and explicit custom scopes remain available.</p>}
-        <ScopeSelector available={available} selected={selected} disabled={busy} onChange={(values) => { setSelected(values); save.reset() }} />
-        <button onClick={() => save.mutate({ id: loadedPrincipal, values: [...selected] })} disabled={busy} className="bg-brand-600 text-brand-contrast rounded-md px-4 py-2 text-sm disabled:opacity-50">{save.isPending ? 'Saving…' : 'Save permissions'}</button>
-        {save.isSuccess && <p role="status" className="text-status-ok-fg">Manual grants saved.</p>}{save.error && <p role="alert" className="text-status-denied-fg">{save.error.message}</p>}
-      </>}
-    </section>}
-  </div>
+  const principalValid = canonicalPrincipal.test(principal)
+  return <Page>
+    <PageHeader title="Permissions" description="Set the scopes a user may be granted, bind identity-provider groups to roles, and review native cloud governance. Admin access is required." />
+    <Tabs
+      label="Permission settings"
+      value={tab}
+      onChange={setTab}
+      items={[{ id: 'users', label: 'User scopes' }, { id: 'bindings', label: 'Role bindings' }, { id: 'native', label: 'Native governance' }]}
+    >
+      {tab === 'native' ? <NativeGovernance /> : tab === 'bindings' ? <RoleBindings /> : <Section
+        title="Manual grants for a user"
+        description="Grants are keyed by the server's canonical principal ID, not an email address or a cloud principal URI. Groups get their grants from role bindings."
+      >
+        <Field label="Canonical principal ID" hint="principal- followed by 64 lowercase hex characters.">
+          {(c) => <input {...c} value={principal} disabled={busy} onChange={(e) => changePrincipal(e.target.value.trim())} placeholder="principal-…" className={inputClass + ' font-mono text-xs'} />}
+        </Field>
+        <div className="flex flex-wrap gap-2">
+          <Button
+            disabled={busy}
+            disabledReason={!busy && !principalValid ? 'Enter a canonical principal ID first: principal- followed by 64 lowercase hex characters.' : undefined}
+            onClick={() => { setLoadedPrincipal(''); setSelected([]); save.reset(); load.mutate(principal) }}
+          >{load.isPending ? 'Loading…' : 'Load scopes'}</Button>
+          {canonicalPrincipal.test(user?.sub ?? '') && <Button disabled={busy} onClick={() => changePrincipal(user!.sub)}>Use my principal</Button>}
+        </div>
+        {load.error && <Notice tone="denied" role="alert">{load.error.message}</Notice>}
+        {loadedPrincipal !== '' && loadedPrincipal === principal && <div className="space-y-3">
+          <p className="break-all text-sm">Editing manual grants for <Code>{loadedPrincipal}</Code>.</p>
+          <p className="text-xs text-muted">Options come from deployed instance scopes. Add exact scopes for other configured capabilities.</p>
+          {scopes.error && <Notice tone="warning" role="alert">Scope discovery unavailable: {scopes.error.message}. Existing scopes and explicit custom scopes remain available.</Notice>}
+          <ScopeSelector available={available} selected={selected} disabled={busy} onChange={(values) => { setSelected(values); save.reset() }} />
+          <div className="flex flex-wrap items-center gap-3">
+            <Button variant="primary" onClick={() => save.mutate({ id: loadedPrincipal, values: [...selected] })} disabled={busy}>{save.isPending ? 'Saving…' : 'Save permissions'}</Button>
+            {save.isSuccess && <p role="status" className="text-sm text-status-ok-fg">Manual grants saved.</p>}
+          </div>
+          {save.error && <Notice tone="denied" role="alert">{save.error.message}</Notice>}
+        </div>}
+      </Section>}
+    </Tabs>
+  </Page>
 }

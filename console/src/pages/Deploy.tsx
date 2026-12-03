@@ -3,34 +3,31 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router-dom'
 import { deployInstance, getCatalog, type Template, type Manifest, applyManifest } from '../api/client'
 import { useModules } from '../hooks/useModules'
+import {
+  Page, PageHeader, Panel, Button, Tabs, EmptyState, Loading, LoadError, Field, inputClass, textareaClass, checkboxClass,
+  DescriptionList, CodeBlock, Notice, StatusBadge,
+} from '../components/ui'
 
 type Step = 'plane' | 'template' | 'config' | 'review'
 
 export default function Deploy() {
-  const [mode, setMode] = useState<'wizard' | 'yaml'>('wizard')
+  const [mode, setMode] = useState<'wizard' | 'manifest'>('wizard')
 
   return (
-    <div className="max-w-2xl">
-      <div className="flex items-center justify-between mb-6">
-        <h1 className="text-2xl font-bold">Deploy</h1>
-        <div className="flex gap-1 bg-surface rounded-md p-1">
-          <button
-            onClick={() => setMode('wizard')}
-            className={`px-3 py-1 text-sm rounded-md ${mode === 'wizard' ? 'bg-canvas border' : ''}`}
-          >
-            Wizard
-          </button>
-          <button
-            onClick={() => setMode('yaml')}
-            className={`px-3 py-1 text-sm rounded-md ${mode === 'yaml' ? 'bg-canvas border' : ''}`}
-          >
-            JSON manifest
-          </button>
-        </div>
-      </div>
-
-      {mode === 'wizard' ? <DeployWizard /> : <ManifestApply />}
-    </div>
+    <Page>
+      <PageHeader
+        title="Deploy"
+        description="Deploy a template from a module catalog, or apply a JSON manifest."
+      />
+      <Tabs
+        label="Deploy method"
+        items={[{ id: 'wizard', label: 'Wizard' }, { id: 'manifest', label: 'JSON manifest' }] as const}
+        value={mode}
+        onChange={setMode}
+      >
+        <div className="max-w-2xl">{mode === 'wizard' ? <DeployWizard /> : <ManifestApply />}</div>
+      </Tabs>
+    </Page>
   )
 }
 
@@ -99,11 +96,12 @@ function DeployWizard() {
   })
 
   const steps: { key: Step; label: string }[] = [
-    { key: 'plane', label: 'Choose Plane' },
-    { key: 'template', label: 'Pick Template' },
+    { key: 'plane', label: 'Choose module' },
+    { key: 'template', label: 'Pick template' },
     { key: 'config', label: 'Configure' },
-    { key: 'review', label: 'Review & Deploy' },
+    { key: 'review', label: 'Review and deploy' },
   ]
+  const stepIndex = steps.findIndex((x) => x.key === step)
 
   const planeDescriptions: Record<string, string> = {
     mcplex: 'Deploy MCP servers that expose tools to AI agents (search, database, APIs)',
@@ -112,183 +110,143 @@ function DeployWizard() {
     skillsplex: 'Deploy skill servers that host invokable skill bundles for agents',
   }
 
-  if (modulesLoading) return <p role="status">Loading modules…</p>
-  if (modulesError) return <p role="alert">Module discovery unavailable: {modulesError}</p>
-  if (deployable.length === 0) return <p role="status">No deployable modules are enabled.</p>
+  if (modulesLoading) return <Loading label="Loading modules" />
+  if (modulesError) return <LoadError what="modules" error={modulesError} />
+  if (deployable.length === 0) return <EmptyState>No deployable modules are enabled.</EmptyState>
+
+  const stepHeader = (text: string, back?: { to: Step; label?: string }) => (
+    <div className="flex items-center justify-between gap-3">
+      <p className="text-sm text-muted">{text}</p>
+      {back && <Button variant="link" onClick={() => setStep(back.to)}>Back</Button>}
+    </div>
+  )
 
   return (
-    <div>
-      {deploy.isSuccess && deploy.data && <p role="status" className="mb-4 text-sm">Deployment request completed for <Link className="underline" to={`/instances/${encodeURIComponent(deploy.data.id)}`}>{deploy.data.id}</Link>. Reported status: {deploy.data.status}.</p>}
-      {/* Step indicator */}
-      <div className="flex flex-wrap gap-2 mb-6">
-        {steps.map((s, i) => (
-          <div key={s.key} className="flex items-center gap-2">
-            <div className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-medium
-              ${step === s.key ? 'bg-brand-600 text-brand-contrast' :
-                steps.findIndex(x => x.key === step) > i ? 'bg-status-ok-bg text-status-ok-fg' :
-                'bg-surface text-muted'}`}>
-              {steps.findIndex(x => x.key === step) > i ? '\u2713' : i + 1}
-            </div>
-            <span className={`text-sm ${step === s.key ? 'font-medium' : 'text-muted'}`}>
-              {s.label}
-            </span>
-            {i < steps.length - 1 && <div className="w-8 h-px bg-line" />}
-          </div>
-        ))}
-      </div>
+    <div className="space-y-6">
+      {deploy.isSuccess && deploy.data && (
+        <Notice tone="ok" role="status">
+          Deployment request completed for <Link className="underline" to={`/instances/${encodeURIComponent(deploy.data.id)}`}>{deploy.data.id}</Link>. Reported status: {deploy.data.status}.
+        </Notice>
+      )}
 
-      {/* Step 1: Plane */}
+      <ol aria-label="Steps" className="flex flex-wrap gap-x-4 gap-y-2">
+        {steps.map((s, i) => {
+          const current = step === s.key
+          const done = stepIndex > i
+          return (
+            <li key={s.key} aria-current={current ? 'step' : undefined} className="flex items-center gap-2">
+              <span className={'flex h-6 w-6 items-center justify-center rounded-full text-xs font-medium '
+                + (current ? 'bg-brand-600 text-brand-contrast' : done ? 'bg-surface text-fg' : 'border border-line text-muted')}>
+                {done ? '\u2713' : i + 1}
+              </span>
+              <span className={'text-sm ' + (current ? 'font-medium text-fg' : 'text-muted')}>{s.label}</span>
+            </li>
+          )
+        })}
+      </ol>
+
       {step === 'plane' && (
         <div className="space-y-4">
           <p className="text-sm text-muted">What do you want to deploy?</p>
-          <div className="grid gap-3">
+          <div role="radiogroup" aria-label="Module to deploy to" className="grid gap-3">
             {deployable.map(({ name: p, label }) => (
-              <button
-                key={p}
-                onClick={() => { setPlane(p); setStep('template') }}
-                className={`text-left p-4 border-2 rounded-md transition-colors
- ${plane === p ? 'border-brand-500 bg-brand-50' : 'border-line hover:border-line'}`}
-              >
-                <div className="font-medium">
-                  {label}
-                </div>
-                <div className="text-sm text-muted mt-1">{planeDescriptions[p]}</div>
-              </button>
+              <Panel key={p} className={plane === p ? 'border-brand-600' : ''}>
+                <label className="flex cursor-pointer items-start gap-3">
+                  <input
+                    type="radio"
+                    name="deploy-module"
+                    value={p}
+                    checked={plane === p}
+                    onChange={() => setPlane(p)}
+                    className={checkboxClass + ' mt-0.5'}
+                  />
+                  <span className="min-w-0">
+                    <span className="block text-sm font-medium text-fg">{label}</span>
+                    <span className="mt-1 block text-sm text-muted">{planeDescriptions[p]}</span>
+                  </span>
+                </label>
+              </Panel>
             ))}
           </div>
+          <Button variant="primary" disabledReason={plane ? undefined : 'Choose a module first.'} onClick={() => setStep('template')}>Choose template</Button>
         </div>
       )}
 
-      {/* Step 2: Template */}
       {step === 'template' && (
         <div className="space-y-4">
-          <div className="flex items-center justify-between">
-            <p className="text-sm text-muted">
-              Choose a template from the {plane} catalog
-            </p>
-            <button onClick={() => setStep('plane')} className="text-sm text-brand-600 hover:underline">
-              Back
-            </button>
-          </div>
-
+          {stepHeader(`Choose a template from the ${plane} catalog`, { to: 'plane' })}
           {isLoading ? (
-            <div className="text-sm text-muted">Loading catalog...</div>
+            <Loading label="Loading catalog" />
+          ) : (catalog?.templates ?? []).length === 0 ? (
+            <EmptyState>No templates found for {plane}.</EmptyState>
           ) : (
-            <div className="grid gap-2">
+            <div className="grid gap-3">
               {(catalog?.templates ?? []).map(t => (
-                <button
-                  key={t.id}
-                  onClick={() => { setSelectedTemplate(t); setStep('config') }}
-                  className={`text-left p-3 border rounded-md hover:border-brand-300 transition-colors
- ${selectedTemplate?.id === t.id ? 'border-brand-500 bg-brand-50' : 'border-line'}`}
-                >
-                  <div className="flex items-center gap-2">
-                    <span className="font-medium text-sm">{t.name}</span>
-                    {t.verified && (
-                      <span className="text-xs bg-status-ok-bg text-status-ok-fg px-1.5 py-0.5 rounded-md">verified</span>
-                    )}
+                <Panel key={t.id} className={selectedTemplate?.id === t.id ? 'border-brand-600' : ''}>
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex items-center gap-2">
+                        <span className="text-sm font-medium text-fg">{t.name}</span>
+                        {t.verified && <StatusBadge status="verified" tone="ok" />}
+                      </div>
+                      <p className="text-xs text-muted">{t.description}</p>
+                      {t.provider && <p className="text-xs text-muted">Provider: {t.provider}</p>}
+                    </div>
+                    <Button size="sm" aria-label={`Use template ${t.name}`} onClick={() => { setSelectedTemplate(t); setStep('config') }}>Use template</Button>
                   </div>
-                  <div className="text-xs text-muted mt-0.5">{t.description}</div>
-                  {t.provider && (
-                    <div className="text-xs text-muted mt-1">Provider: {t.provider}</div>
-                  )}
-                </button>
+                </Panel>
               ))}
-              {(catalog?.templates ?? []).length === 0 && (
-                <p className="text-sm text-muted">No templates found for {plane}.</p>
-              )}
             </div>
           )}
         </div>
       )}
 
-      {/* Step 3: Configure */}
       {step === 'config' && selectedTemplate && (
         <div className="space-y-4">
-          <div className="flex items-center justify-between">
-            <p className="text-sm text-muted">Configure {selectedTemplate.name}</p>
-            <button onClick={() => setStep('template')} className="text-sm text-brand-600 hover:underline">
-              Back
-            </button>
-          </div>
-
-          <div>
-            <label className="block text-sm font-medium mb-1">Display Name</label>
-            <input
-              value={displayName}
-              onChange={e => setDisplayName(e.target.value)}
-              className="w-full border rounded-md px-3 py-2 text-sm"
-              placeholder={selectedTemplate.name}
-            />
-          </div>
+          {stepHeader(`Configure ${selectedTemplate.name}`, { to: 'template' })}
+          <Field label="Display name">
+            {(control) => (
+              <input {...control} value={displayName} onChange={e => setDisplayName(e.target.value)} className={inputClass} placeholder={selectedTemplate.name} />
+            )}
+          </Field>
 
           {selectedTemplate.pricing && (
-            <div className="text-sm bg-brand-50 border border-brand-200 rounded-md p-3">
-              <div className="font-medium text-brand-800">Pricing</div>
-              <div className="text-brand-600">
-                {selectedTemplate.pricing.input == null ? 'unknown' : `$${selectedTemplate.pricing.input}`}/M input tokens,
+            <Panel>
+              <p className="text-sm font-medium text-fg">Pricing</p>
+              <p className="text-sm text-muted">
+                {selectedTemplate.pricing.input == null ? 'unknown' : `$${selectedTemplate.pricing.input}`}/M input tokens,{' '}
                 {selectedTemplate.pricing.output == null ? 'unknown' : `$${selectedTemplate.pricing.output}`}/M output tokens
-              </div>
-            </div>
+              </p>
+            </Panel>
           )}
 
-          <button
-            onClick={() => setStep('review')}
-            className="px-4 py-2 bg-brand-600 text-brand-contrast text-sm rounded-md hover:bg-brand-700"
-          >
-            Review
-          </button>
+          <Button variant="primary" onClick={() => setStep('review')}>Review</Button>
         </div>
       )}
 
-      {/* Step 4: Review & Deploy */}
       {step === 'review' && selectedTemplate && (
         <div className="space-y-4">
-          <div className="flex items-center justify-between">
-            <p className="text-sm text-muted">Review your deployment</p>
-            <button onClick={() => setStep('config')} className="text-sm text-brand-600 hover:underline">
-              Back
-            </button>
-          </div>
+          {stepHeader('Review your deployment', { to: 'config' })}
+          <Panel>
+            <DescriptionList items={[
+              { term: 'Module', detail: plane },
+              { term: 'Template', detail: selectedTemplate.name },
+              ...(displayName ? [{ term: 'Name', detail: displayName }] : []),
+              ...(selectedTemplate.provider ? [{ term: 'Provider', detail: selectedTemplate.provider }] : []),
+            ]} />
+          </Panel>
 
-          <div className="bg-surface rounded-md p-4 text-sm space-y-2">
-            <div className="flex justify-between">
-              <span className="text-muted">Plane</span>
-              <span className="font-medium">{plane}</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-muted">Template</span>
-              <span className="font-medium">{selectedTemplate.name}</span>
-            </div>
-            {displayName && (
-              <div className="flex justify-between">
-                <span className="text-muted">Name</span>
-                <span className="font-medium">{displayName}</span>
-              </div>
-            )}
-            {selectedTemplate.provider && (
-              <div className="flex justify-between">
-                <span className="text-muted">Provider</span>
-                <span className="font-medium">{selectedTemplate.provider}</span>
-              </div>
-            )}
-          </div>
-
-          {/* Show equivalent YAML */}
           <details className="text-sm">
-            <summary className="cursor-pointer text-muted hover:text-fg">
-              View as JSON
-            </summary>
-            <pre className="mt-2 bg-gray-900 text-gray-100 p-3 rounded-md text-xs overflow-x-auto">
-{JSON.stringify({ version: 'v1', instances: [{ name: displayName || selectedTemplate.name, plane, template: selectedTemplate.id, config: Object.keys(config).length > 0 ? config : undefined }] }, null, 2)}
-            </pre>
+            <summary className="cursor-pointer text-muted hover:text-fg">View as JSON</summary>
+            <div className="mt-2">
+              <CodeBlock>{JSON.stringify({ version: 'v1', instances: [{ name: displayName || selectedTemplate.name, plane, template: selectedTemplate.id, config: Object.keys(config).length > 0 ? config : undefined }] }, null, 2)}</CodeBlock>
+            </div>
           </details>
 
-          {deploy.error && (
-            <p className="text-sm text-status-denied-fg">{deploy.error.message}</p>
-          )}
+          {deploy.error && <Notice tone="denied" role="alert">{deploy.error.message}</Notice>}
 
-          <button
+          <Button
+            variant="primary"
             onClick={() => deploy.mutate({
               plane,
               template_id: selectedTemplate.id,
@@ -296,11 +254,9 @@ function DeployWizard() {
               config: Object.keys(config).length > 0 ? config : undefined,
             })}
             disabled={deploy.isPending}
-            className="w-full px-4 py-2 bg-brand-600 text-brand-contrast text-sm rounded-md hover:bg-brand-700 disabled:opacity-50"
           >
-            {deploy.isPending ? 'Deploying...' : 'Deploy'}
-          </button>
-
+            {deploy.isPending ? 'Deploying…' : 'Deploy'}
+          </Button>
         </div>
       )}
     </div>
@@ -310,14 +266,14 @@ function DeployWizard() {
 function ManifestApply() {
   const queryClient = useQueryClient()
   const { enabled } = useModules()
-  const [yamlInput, setYamlInput] = useState('')
+  const [manifestInput, setManifestInput] = useState('')
   const [result, setResult] = useState<{ applied: number; failed: string[] } | null>(null)
 
   const apply = useMutation({
     mutationFn: async () => {
       let manifest: Manifest
       try {
-        manifest = JSON.parse(yamlInput) as Manifest
+        manifest = JSON.parse(manifestInput) as Manifest
       } catch {
         throw new Error('Invalid JSON. Paste a valid JSON manifest.')
       }
@@ -340,43 +296,40 @@ function ManifestApply() {
         Paste a JSON manifest to request deployments, register public OAuth clients, and configure routes. Resources are applied sequentially; each failure is reported.
       </p>
 
-      <div className="flex gap-2 flex-wrap">
-        <button className="px-3 py-1 text-xs border rounded-md" onClick={() => { setYamlInput(JSON.stringify({ version: 'v1', instances: [], agents: [], routes: [] }, null, 2)); setResult(null) }}>Insert empty schema</button>
-      </div>
+      <Field label="Deployment manifest">
+        {(control) => (
+          <textarea
+            {...control}
+            value={manifestInput}
+            onChange={e => setManifestInput(e.target.value)}
+            rows={16}
+            className={textareaClass}
+            placeholder="Paste a JSON manifest using template IDs and modules available on this server."
+          />
+        )}
+      </Field>
 
-      <textarea
-        value={yamlInput}
-        onChange={e => setYamlInput(e.target.value)}
-        rows={16}
-        className="w-full font-mono text-xs border rounded-md p-3 bg-surface"
-        aria-label="Deployment manifest" placeholder="Paste a JSON manifest using template IDs and modules available on this server."
-      />
-
-      {apply.error && (
-        <p className="text-sm text-status-denied-fg">{(apply.error as Error).message}</p>
-      )}
+      {apply.error && <Notice tone="denied" role="alert">{(apply.error as Error).message}</Notice>}
 
       {result && (
-        <div className={`text-sm rounded-md p-3 ${result.failed.length > 0
-          ? 'bg-status-warning-bg border border-status-warning-fg'
-          : 'bg-status-ok-bg border border-status-ok-fg'}`}>
-          <div className={result.failed.length > 0 ? 'text-status-warning-fg' : 'text-status-ok-fg'}>
+        <Notice tone={result.failed.length > 0 ? 'warning' : 'ok'} role="status">
+          <p>
             Applied {result.applied} resource(s)
             {result.failed.length > 0 && `, ${result.failed.length} failed`}
-          </div>
+          </p>
           {result.failed.map((f, i) => (
-            <div key={i} className="text-xs text-status-denied-fg mt-1">{f}</div>
+            <p key={i} className="mt-1 text-xs">{f}</p>
           ))}
-        </div>
+        </Notice>
       )}
 
-      <button
-        onClick={() => apply.mutate()}
-        disabled={!yamlInput.trim() || apply.isPending}
-        className="px-4 py-2 bg-brand-600 text-brand-contrast text-sm rounded-md hover:bg-brand-700 disabled:opacity-50"
-      >
-        {apply.isPending ? 'Applying...' : 'Apply Manifest'}
-      </button>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button variant="primary" onClick={() => apply.mutate()} disabled={apply.isPending}
+          disabledReason={manifestInput.trim() ? undefined : 'Paste a JSON manifest to apply it.'}>
+          {apply.isPending ? 'Applying…' : 'Apply manifest'}
+        </Button>
+        <Button onClick={() => { setManifestInput(JSON.stringify({ version: 'v1', instances: [], agents: [], routes: [] }, null, 2)); setResult(null) }}>Insert empty schema</Button>
+      </div>
     </div>
   )
 }

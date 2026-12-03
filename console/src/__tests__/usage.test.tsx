@@ -47,9 +47,9 @@ beforeEach(() => {
 })
 afterEach(() => vi.unstubAllGlobals())
 
-function show(ui = <Usage />) {
+function show(ui = <Usage />, route = '/') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
-  return render(<MemoryRouter><QueryClientProvider client={client}>{ui}</QueryClientProvider></MemoryRouter>)
+  return render(<MemoryRouter initialEntries={[route]}><QueryClientProvider client={client}>{ui}</QueryClientProvider></MemoryRouter>)
 }
 const region = (name: string) => screen.getByRole('region', { name })
 const lastCall = (path: string) => calls.filter((c) => c.url.pathname === path).at(-1)!
@@ -311,7 +311,7 @@ describe('Model prices', () => {
 
 describe('QuotaPlex navigation', () => {
   it('links the Overview tab to the Usage sub-route', async () => {
-    show(<QuotaOverview />)
+    show(<QuotaOverview />, '/quotaplex')
     const nav = screen.getByRole('navigation', { name: 'QuotaPlex sections' })
     expect(within(nav).getByRole('link', { name: 'Overview' })).toHaveAttribute('aria-current', 'page')
     expect(within(nav).getByRole('link', { name: 'Usage' })).toHaveAttribute('href', '/quotaplex/usage')

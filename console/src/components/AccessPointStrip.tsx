@@ -1,11 +1,11 @@
 import { useState } from 'react'
-import { Link } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { listAccessPoints } from '../api/accessPoints'
 import { listAllOverviewAccessPoints } from '../api/overview'
 import AccessPointSummaryCard from './AccessPointSummaryCard'
 import ConnectWizard from './ConnectWizard'
 import { CoverageBadge } from './SubjectDetailPanel'
+import { Button, EmptyState, LinkButton, LoadError, Loading, Notice, Section } from './ui'
 
 /** Access points with their quota coverage. Uncovered ones reject requests and are flagged first. */
 export default function AccessPointStrip() {
@@ -16,22 +16,22 @@ export default function AccessPointStrip() {
   const coverageById = new Map((coverageList.data ?? []).map(row => [row.id, row.quota_coverage]))
   const [connecting, setConnecting] = useState<string | null>(null)
 
-  if (list.isLoading) return <p role="status">Loading access points…</p>
-  if (list.isError) return <p role="alert" className="text-sm text-status-denied-fg">Could not load access points: {(list.error as Error).message}</p>
+  if (list.isLoading) return <Loading label="Loading access points…" />
+  if (list.isError) return <LoadError what="access points" error={list.error} onRetry={() => void list.refetch()} />
 
   const uncovered = aps.filter(r => coverageById.get(r.id)?.state === 'uncovered')
   return (
-    <section aria-label="Access points" className="space-y-3">
-      <div className="flex items-center justify-between">
-        <h3 className="text-lg font-medium">Access points</h3>
-        <Link to="/access-points" className="text-sm text-brand-600 hover:underline">Manage access points</Link>
-      </div>
+    <Section title="Access points" actions={<LinkButton to="/access-points" variant="link">Manage access points</LinkButton>}>
       {uncovered.length > 0 && (
-        <p role="alert" className="rounded-md border-2 border-status-denied-fg bg-status-denied-bg p-3 text-sm text-status-denied-fg">
+        <Notice tone="denied" role="alert">
           <strong>{uncovered.length === 1 ? '1 access point rejects' : `${uncovered.length} access points reject`} requests</strong> because no active quota binding covers {uncovered.length === 1 ? 'it' : 'them'}: {uncovered.map(r => r.id).join(', ')}.
-        </p>
+        </Notice>
       )}
-      {aps.length === 0 && <p className="text-sm text-muted">No access points yet.</p>}
+      {aps.length === 0 && (
+        <EmptyState action={<LinkButton to="/access-points/new">Create access point</LinkButton>}>
+          No access points yet. Create one to give a team its models and tools.
+        </EmptyState>
+      )}
       <ul className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
         {aps.map(r => {
           const cov = coverageById.get(r.id)
@@ -43,9 +43,9 @@ export default function AccessPointStrip() {
                   {coverageList.isError && <p className="text-xs text-status-warning-fg">Quota coverage unknown: {(coverageList.error as Error).message}</p>}
                   {coverageList.isSuccess && !cov && <p className="text-xs text-status-warning-fg">Quota coverage unknown: access point is not in the overview list.</p>}
                   {cov && <div aria-label={`Quota coverage for ${r.id}`}><CoverageBadge coverage={cov} /><p className="mt-1 text-xs text-muted">{cov.detail}</p></div>}
-                  <div className="flex gap-3 text-sm">
-                    <Link to={`/access-points/${encodeURIComponent(r.id)}`} className="text-brand-600 hover:underline" aria-label={`Open ${r.spec.display_name || r.id}`}>Open</Link>
-                    <button type="button" className="text-brand-600 hover:underline" aria-label={`Connect a client to ${r.id}`} onClick={() => setConnecting(r.id)}>Connect</button>
+                  <div className="flex gap-3">
+                    <LinkButton to={`/access-points/${encodeURIComponent(r.id)}`} variant="link" aria-label={`Open ${r.spec.display_name || r.id}`}>Open</LinkButton>
+                    <Button variant="link" aria-label={`Connect a client to ${r.id}`} onClick={() => setConnecting(r.id)}>Connect</Button>
                   </div>
                 </div>
               } />
@@ -54,6 +54,6 @@ export default function AccessPointStrip() {
         })}
       </ul>
       {connecting && <ConnectWizard accessPointId={connecting} onClose={() => setConnecting(null)} />}
-    </section>
+    </Section>
   )
 }

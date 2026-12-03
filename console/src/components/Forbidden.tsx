@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
-import { Link } from 'react-router-dom'
 import { useAccess, ADMIN_REASON, OPERATOR_REASON } from '../hooks/useAccess'
+import { Button, Page, PageHeader } from './ui'
 
 export type Need = 'admin' | 'operator'
 
@@ -12,14 +12,18 @@ const roleText = (need: Need) => (need === 'admin' ? 'the admin role' : 'the adm
 export function ForbiddenNotice({ need = 'admin', what }: { need?: Need; what?: string }) {
   const access = useAccess()
   return (
-    <section role="alert" aria-label="Access denied" className="max-w-xl rounded-md border border-line bg-canvas p-6 space-y-2">
-      <h1 className="text-xl font-semibold">You need {roleText(need)} for this</h1>
-      <p className="text-sm text-muted">
-        {what ? `${what} is ` : 'This is '}limited to people with {roleText(need)}.
-        {access.roles.length ? ` You have: ${access.roles.join(', ')}.` : ' You are signed in without a role.'} Ask an administrator to grant it, then sign in again.
-      </p>
-      <p><Link to="/overview" className="text-sm text-brand-600 hover:underline">Back to your home</Link></p>
-    </section>
+    <div role="alert" aria-label="Access denied">
+      <Page>
+        <PageHeader
+          title={`You need ${roleText(need)} for this`}
+          back={{ to: '/overview', label: 'Back to your home' }}
+          description={<>
+            {what ? `${what} is ` : 'This is '}limited to people with {roleText(need)}.
+            {access.roles.length ? ` You have: ${access.roles.join(', ')}.` : ' You are signed in without a role.'} Ask an administrator to grant it, then sign in again.
+          </>}
+        />
+      </Page>
+    </div>
   )
 }
 
@@ -45,7 +49,7 @@ export function ErrorNotice({ error, need = 'operator', what, onRetry }: { error
   return (
     <p role="alert" className="text-sm text-status-denied-fg">
       {error instanceof Error ? error.message : 'Request failed.'}
-      {onRetry && <button type="button" onClick={onRetry} className="ml-2 underline">Retry</button>}
+      {onRetry && <>{' '}<Button variant="link" onClick={onRetry}>Retry</Button></>}
     </p>
   )
 }

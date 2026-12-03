@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from '../hooks/useAuth'
+import { Button, Code, Field, Notice, Panel, textareaClass } from '../components/ui'
 import logoLight from '../brand/aiplex-lockup-horizontal.svg'
 import logoReversed from '../brand/aiplex-lockup-horizontal-reversed.svg'
 
@@ -15,7 +16,7 @@ export default function Login() {
     e.preventDefault()
     const raw = token.trim()
     if (!raw) {
-      setError('Please enter a token.')
+      setError('Enter a token.')
       return
     }
 
@@ -28,56 +29,51 @@ export default function Login() {
     }
   }
 
-  return (
-    <main className="min-h-screen flex items-center justify-center bg-surface px-4">
-      <div className="w-full max-w-md bg-canvas rounded-md p-8 border">
-        <div className="mb-6 text-center">
-          <h1 className="flex justify-center">
-            <img src={logoLight} alt="AIPlex" className="h-10 w-auto dark:hidden" />
-            <img src={logoReversed} alt="AIPlex" className="h-10 w-auto hidden dark:block" />
-          </h1>
-          <p className="text-sm text-muted mt-1">
-            A control plane for agent interactions across models, tools, agents and skills
-          </p>
-        </div>
+  // The theme is applied to the document before the first render (theme.ts), so read it from there.
+  const dark = document.documentElement.classList.contains('dark')
 
-        <form onSubmit={handleSubmit} className="space-y-4">
-          <div>
-            <label htmlFor="token" className="block text-sm font-medium text-fg mb-1">
-              Bearer Token
-            </label>
-            <textarea
-              id="token"
-              rows={4}
-              value={token}
-              onChange={(e) => {
-                setToken(e.target.value)
-                setError('')
-              }}
-              placeholder="Paste your JWT token here..."
-              className="w-full rounded-md border border-line bg-canvas px-3 py-2 text-sm text-fg placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-brand-500 focus:border-transparent font-mono"
-            />
+  return (
+    <main className="flex min-h-screen items-center justify-center bg-surface px-4 text-sm text-fg">
+      <div className="w-full max-w-md">
+        <Panel className="space-y-6 !p-8">
+          <div className="space-y-2 text-center">
+            <h1 className="flex justify-center">
+              <img src={dark ? logoReversed : logoLight} alt="AIPlex" className="h-10 w-auto" />
+            </h1>
+            <p className="text-sm text-muted">
+              A control plane for agent interactions across models, tools, agents and skills
+            </p>
           </div>
 
-          {(error || sessionError) && (
-            <p role="alert" className="text-sm text-status-denied-fg">{error || sessionError}</p>
-          )}
+          <form onSubmit={handleSubmit} className="space-y-4">
+            <Field label="Bearer token">
+              {(c) => (
+                <textarea
+                  {...c}
+                  rows={4}
+                  value={token}
+                  onChange={(e) => {
+                    setToken(e.target.value)
+                    setError('')
+                  }}
+                  placeholder="Paste your JWT token here…"
+                  className={textareaClass}
+                />
+              )}
+            </Field>
+            {(error || sessionError) && <Notice tone="denied" role="alert">{error || sessionError}</Notice>}
+            <Button type="submit" variant="primary" disabled={verifying} className="w-full">
+              {verifying ? 'Verifying identity…' : 'Sign in'}
+            </Button>
+          </form>
 
-          <button
-            type="submit"
-            disabled={verifying}
-            className="w-full py-2.5 bg-brand-600 hover:bg-brand-700 text-brand-contrast text-sm font-medium rounded-md transition-colors"
-          >
-            {verifying ? 'Verifying identity…' : 'Sign In'}
-          </button>
-        </form>
-
-        <div className="mt-6 rounded-md border border-line bg-surface p-3 text-xs text-muted space-y-1">
-          <p className="font-medium text-fg">Zero-token enterprise sign-in</p>
-          <p>
-            Behind Google Cloud IAP or an authenticated reverse proxy, AIPlex signs you in automatically without pasting a token. For local development, open the Console URL printed by <code className="font-mono">aiplex dev</code>, or obtain a token via <code className="font-mono">aiplex dev env</code>.
-          </p>
-        </div>
+          <div className="space-y-1 rounded-md border border-line bg-surface p-3 text-xs text-muted">
+            <p className="font-medium text-fg">Sign in without a token</p>
+            <p>
+              Behind Google Cloud IAP or an authenticated reverse proxy, AIPlex signs you in automatically without pasting a token. For local development, open the Console URL printed by <Code>aiplex dev</Code>, or obtain a token via <Code>aiplex dev env</Code>.
+            </p>
+          </div>
+        </Panel>
       </div>
     </main>
   )

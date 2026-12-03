@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from '
 import { listModules, type ModuleDescriptor } from '../api/client'
 import { useAuth } from './useAuth'
 import { consoleModules, enabledConsoleModules } from '../modules'
+import { Loading, Notice, Page, PageHeader } from '../components/ui'
 
 interface ModuleState {
   descriptors: ModuleDescriptor[]
@@ -44,8 +45,8 @@ export function useModules() {
 
 export function RequireModule({ name, children }: { name: string; children: ReactNode }) {
   const { enabled, loading, error } = useModules()
-  if (loading) return <p role="status">Loading modules…</p>
-  if (error) return <p role="alert">Module discovery unavailable: {error}</p>
-  if (!enabled.some((module) => module.name === name)) return <div><h1 className="text-xl font-semibold mb-2">{consoleModules.find((m) => m.name === name)?.label ?? name}</h1><p role="alert">This module is not enabled on this Aiplex server.</p></div>
+  if (loading) return <Loading label="Loading modules" />
+  if (error) return <Notice tone="denied" role="alert">Module discovery unavailable: {error}</Notice>
+  if (!enabled.some((module) => module.name === name)) return <Page><PageHeader title={consoleModules.find((m) => m.name === name)?.label ?? name} description="This module is not enabled on this AIPlex server." /></Page>
   return <>{children}</>
 }

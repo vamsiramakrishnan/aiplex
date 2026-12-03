@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useQueries, useQuery } from '@tanstack/react-query'
 import {
@@ -14,19 +14,21 @@ import { listTenants } from '../api/tenants'
 import AccessPointStrip from '../components/AccessPointStrip'
 import SubjectDetailPanel from '../components/SubjectDetailPanel'
 import SubjectsPanel from '../components/SubjectsPanel'
+import { Field, LinkButton, Loading, Notice, Page, PageHeader, Section, Stat, StatusBadge, Tabs, selectClass } from '../components/ui'
 import { useAccess } from '../hooks/useAccess'
+import { UNKNOWN } from '../api/usage'
 import Home from './Home'
 
 const TAB_LABEL: Record<SubjectKind, string> = { agent: 'Agents', user: 'Users', client: 'Clients' }
+const TABS = SUBJECT_KINDS.map((k) => ({ id: k, label: TAB_LABEL[k] }))
 
-/** Landing page: single-pane-of-glass command center for single- & multi-tenant AIPlex systems. */
+/** Landing page: callers, access points, quota coverage and recorded usage for operators; the reduced Home for everyone else. */
 export default function Overview() {
   const access = useAccess()
   return access.isOperator ? <OperatorOverview /> : <Home />
 }
 
 function OperatorOverview() {
-  const uid = useId()
   const access = useAccess()
   const [chosen, setChosen] = useState<SubjectKind | null>(null)
   const [since, setSince] = useState<SincePreset>('24h')
@@ -45,6 +47,11 @@ function OperatorOverview() {
   const counts = Object.fromEntries(
     SUBJECT_KINDS.map((k, i) => [k, probes[i].isError ? 0 : probes[i].data?.subjects.length]),
   ) as Partial<Record<SubjectKind, number | undefined>>
+  // What the summary shows: a list that failed is unknown, one still loading is not shown yet.
+  const shownCount = (k: SubjectKind): string => {
+    const p = probes[SUBJECT_KINDS.indexOf(k)]
+    return p.isError ? UNKNOWN : p.data ? String(p.data.subjects.length) : '—'
+  }
 
   const apOverviewQuery = useQuery({
     queryKey: ['overview-access-point-list'],
@@ -66,13 +73,17 @@ function OperatorOverview() {
   const kind: SubjectKind | null = chosen ?? (decided.current?.since === since ? decided.current.kind : null)
   const [open, setOpen] = useState<{ kind: SubjectKind; id: string } | null>(null)
 
-  // Derive honest single-pane KPI metrics without ever coercing unknown cost/usage to zero.
+  // Metrics never coerce unknown usage or cost to zero.
   const toNum = (v: number | string | null | undefined): number => {
     const n = typeof v === 'number' ? v : typeof v === 'string' ? Number(v) : 0
     return Number.isFinite(n) ? n : 0
   }
   const allLoadedSubjects = probes.flatMap((p) => p.data?.subjects ?? [])
   const probesReady = probes.every((p) => !p.isLoading)
+  // Usage is known only when every list answered and the ledger is configured behind each.
+  const usageKnown = probesReady && probes.every((p) => p.data?.usage_available === true)
+  const usagePartial = probes.some((p) => p.data?.usage_truncated)
+  const listsPaged = probes.some((p) => !!p.data?.next_cursor)
   const totalCallers = allLoadedSubjects.length
   const totalRequests = allLoadedSubjects.reduce((sum, s) => sum + toNum(s.usage?.requests), 0)
   const totalDenied = allLoadedSubjects.reduce((sum, s) => sum + toNum(s.usage?.denied), 0)
@@ -82,6 +93,8 @@ function OperatorOverview() {
   const apRows = apOverviewQuery.data ?? []
   const uncoveredAPs = apRows.filter((r) => r.quota_coverage?.state === 'uncovered')
   const coveredAPs = apRows.filter((r) => r.quota_coverage?.state === 'covered')
+  const unknownAPs = apRows.filter((r) => r.quota_coverage?.state === 'unknown' || !r.quota_coverage)
+  const noQuotaAPs = apRows.filter((r) => r.quota_coverage?.state === 'not_required')
 
   const attentionItems: Array<{ tone: 'warning' | 'denied'; text: string; to: string; cta: string }> = []
   if (uncoveredAPs.length > 0) {
@@ -110,153 +123,94 @@ function OperatorOverview() {
   }
 
   return (
-    <div className="space-y-6">
-      <header className="flex flex-wrap items-end justify-between gap-3">
-        <div className="space-y-1">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <h1 className="text-2xl font-bold tracking-tight">Overview</h1>
-            {access.tenantId && (
-              <span className="rounded-md border border-line bg-canvas px-2 py-0.5 text-xs font-mono text-muted">
-                {access.tenancyMode === 'multi' ? `Multi-tenant · ${access.tenantId}` : `Tenant · ${access.tenantId}`}
-              </span>
+    <Page>
+      <PageHeader
+        title="Overview"
+        description="Callers, access points, quota coverage and recorded usage for this deployment."
+        actions={
+          <Field label="Time range" className="w-40">
+            {(c) => (
+              <select {...c} value={since} onChange={(e) => setSince(e.target.value as SincePreset)} className={selectClass}>
+                {SINCE_PRESETS.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
+              </select>
             )}
-          </div>
-          <p className="text-sm text-muted">
-            Single pane of glass across caller identities, access points, quota coverage, and recorded usage.
-          </p>
-        </div>
-        <div className="flex items-end gap-3">
-          <div>
-            <label htmlFor={`${uid}-since`} className="block text-xs text-muted mb-1">Time range</label>
-            <select
-              id={`${uid}-since`}
-              value={since}
-              onChange={(e) => setSince(e.target.value as SincePreset)}
-              className="rounded-md border border-line bg-canvas px-2.5 py-1.5 text-sm"
-            >
-              {SINCE_PRESETS.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
-            </select>
-          </div>
-        </div>
-      </header>
+          </Field>
+        }
+      />
 
-      {/* Executive KPI Strip */}
-      <section aria-label="Control plane summary" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-        <div className="rounded-md border border-line bg-canvas p-4">
-          <p className="text-xs font-medium text-muted">Tracked callers</p>
-          <p className="mt-1 text-2xl font-semibold tabular-nums">{probesReady ? totalCallers.toLocaleString() : '—'}</p>
-          <p className="mt-1 text-xs text-muted tabular-nums">
-            {counts.agent ?? '—'} agents · {counts.user ?? '—'} users · {counts.client ?? '—'} clients
-          </p>
-        </div>
-        <div className="rounded-md border border-line bg-canvas p-4">
-          <p className="text-xs font-medium text-muted">Access points</p>
-          <p className="mt-1 text-2xl font-semibold tabular-nums">{apOverviewQuery.isLoading ? '—' : apRows.length}</p>
-          <p className="mt-1 text-xs text-muted tabular-nums">
-            {coveredAPs.length} covered · {uncoveredAPs.length} uncovered
-          </p>
-        </div>
-        <div className="rounded-md border border-line bg-canvas p-4">
-          <p className="text-xs font-medium text-muted">Managed traffic ({since})</p>
-          <p className="mt-1 text-2xl font-semibold tabular-nums">{probesReady ? totalRequests.toLocaleString() : '—'}</p>
-          <p className="mt-1 text-xs text-muted tabular-nums">
-            {totalDenied} denied · {totalErrors} errors
-          </p>
-        </div>
-        <div className="rounded-md border border-line bg-canvas p-4">
-          <p className="text-xs font-medium text-muted">Cost completeness</p>
-          <p className="mt-1 text-2xl font-semibold tabular-nums">
-            {!probesReady ? '—' : unpricedRecords === 0 ? 'Complete' : `${unpricedRecords} unknown`}
-          </p>
-          <p className="mt-1 text-xs text-muted">
-            {access.platform?.storage_backend ? `Store: ${access.platform.storage_backend}` : 'Unknown cost never shown as $0'}
-          </p>
-        </div>
+      <section aria-label="Summary" className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <Stat
+          label="Tracked callers"
+          value={probesReady ? totalCallers.toLocaleString() : '—'}
+          detail={`${shownCount('agent')} ${shownCount('agent') === '1' ? 'agent' : 'agents'} · ${shownCount('user')} ${shownCount('user') === '1' ? 'user' : 'users'} · ${shownCount('client')} ${shownCount('client') === '1' ? 'client' : 'clients'}${listsPaged ? '. Counts cover the first page of each list.' : ''}`}
+        />
+        <Stat
+          label="Access points"
+          value={apOverviewQuery.isLoading ? '—' : apOverviewQuery.isError ? UNKNOWN : apRows.length}
+          detail={apOverviewQuery.isSuccess
+            ? [`${coveredAPs.length} covered`, `${uncoveredAPs.length} uncovered`, ...(noQuotaAPs.length > 0 ? [`${noQuotaAPs.length} need no quota`] : []), ...(unknownAPs.length > 0 ? [`${unknownAPs.length} unknown`] : [])].join(' · ')
+            : undefined}
+        />
+        <Stat
+          label={`Managed traffic (${since})`}
+          value={!probesReady ? '—' : usageKnown ? totalRequests.toLocaleString() : UNKNOWN}
+          detail={usageKnown ? `${totalDenied} denied · ${totalErrors} errors${usagePartial ? ' · partial: usage is truncated' : ''}` : probesReady ? 'The usage ledger is not available' : undefined}
+        />
+        <Stat
+          label="Cost completeness"
+          value={!probesReady ? '—' : !usageKnown ? UNKNOWN : unpricedRecords === 0 ? 'Complete' : `${unpricedRecords} unknown`}
+          detail={access.platform?.storage_backend ? `Store: ${access.platform.storage_backend}` : undefined}
+        />
       </section>
 
-      {/* Actionable Attention Queue */}
       {attentionItems.length > 0 && (
-        <section aria-label="Attention queue" className="rounded-md border border-line bg-canvas divide-y divide-line">
-          {attentionItems.map((item, idx) => (
-            <div key={idx} className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-xs">
-              <div className="flex items-center gap-2">
-                <span className={`inline-block w-2 h-2 rounded-full shrink-0 ${item.tone === 'denied' ? 'bg-status-denied-fg' : 'bg-status-warning-fg'}`} aria-hidden="true" />
-                <span className="text-fg">{item.text}</span>
-              </div>
-              <Link to={item.to} className="font-medium text-brand-600 hover:underline shrink-0">{item.cta} →</Link>
-            </div>
+        <section aria-label="Needs attention" className="space-y-2">
+          {attentionItems.map((item) => (
+            <Notice key={item.to} tone={item.tone} className="flex flex-wrap items-center justify-between gap-2">
+              <span>{item.text}</span>
+              <Link to={item.to} className="shrink-0 font-medium underline underline-offset-2">{item.cta}</Link>
+            </Notice>
           ))}
         </section>
       )}
 
-      {/* Multi-Tenant Fleet Strip (visible to deployment-scoped admins in multi-tenant mode) */}
       {tenantsQuery.data && tenantsQuery.data.tenants.length > 1 && (
-        <section aria-label="Multi-tenant fleet" className="rounded-md border border-line bg-canvas p-4 space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <h2 className="text-sm font-semibold">Multi-tenant fleet ({tenantsQuery.data.tenants.length})</h2>
-              <p className="text-xs text-muted">Registered tenants and 24h traffic across this deployment.</p>
-            </div>
-            <Link to="/tenants" className="text-xs font-medium text-brand-600 hover:underline">Manage tenants →</Link>
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+        <Section
+          title="Tenants"
+          description={`${tenantsQuery.data.tenants.length} registered tenants and their traffic in the last 24 hours across this deployment.`}
+          actions={<LinkButton to="/tenants" variant="link">Manage tenants</LinkButton>}
+        >
+          <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
             {tenantsQuery.data.tenants.slice(0, 8).map((t) => (
-              <Link
-                key={t.id}
-                to="/tenants"
-                className="rounded-md border border-line bg-gray-50/70 p-3 hover:border-brand-500 transition-colors"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold truncate">{t.spec.display_name || t.id}</span>
-                  <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-medium ${t.spec.status === 'suspended' ? 'bg-status-denied-bg text-status-denied-fg' : 'bg-status-ok-bg text-status-ok-fg'}`}>
-                    {t.spec.status || 'active'}
-                  </span>
-                </div>
-                <p className="mt-1 font-mono text-[11px] text-muted truncate">{t.id} · {t.spec.isolation_tier}</p>
-                <p className="mt-1.5 text-xs text-muted tabular-nums">
-                  {t.counts.access_points} APs · {t.usage_24h ? `${t.usage_24h.requests.toLocaleString()} reqs/24h` : '—'}
-                </p>
-              </Link>
+              <li key={t.id}>
+                <Link to="/tenants" className="block rounded-md border border-line p-3 hover:bg-surface">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate text-sm font-medium text-fg">{t.spec.display_name || t.id}</span>
+                    <StatusBadge status={t.spec.status || 'active'} />
+                  </div>
+                  <p className="mt-1 truncate font-mono text-xs text-muted" title={t.id}>{t.id} · {t.spec.isolation_tier}</p>
+                  <p className="mt-2 text-xs text-muted tabular-nums">
+                    {t.counts.access_points} access points · {t.usage_24h ? `${t.usage_24h.requests.toLocaleString()} requests in 24 hours` : `requests ${UNKNOWN}`}
+                  </p>
+                </Link>
+              </li>
             ))}
-          </div>
-        </section>
+          </ul>
+        </Section>
       )}
 
-      {/* Quick Launchpad */}
-      <section aria-label="Quick operations" className="flex flex-wrap items-center gap-2 text-xs">
-        <span className="text-muted font-medium mr-1">Quick studios:</span>
-        <Link to="/integrations?tab=mdm" className="rounded-md border border-line bg-canvas px-3 py-1.5 font-medium hover:border-brand-500 transition-colors">MDM Fleet Export</Link>
-        <Link to="/integrations?tab=envoylite" className="rounded-md border border-line bg-canvas px-3 py-1.5 font-medium hover:border-brand-500 transition-colors">EnvoyLite Edge</Link>
-        <Link to="/integrations?tab=wif" className="rounded-md border border-line bg-canvas px-3 py-1.5 font-medium hover:border-brand-500 transition-colors">WIF &amp; IAP Setup</Link>
-        <Link to="/alerts" className="rounded-md border border-line bg-canvas px-3 py-1.5 font-medium hover:border-brand-500 transition-colors">Budget Webhooks</Link>
-        <Link to="/audit" className="rounded-md border border-line bg-canvas px-3 py-1.5 font-medium hover:border-brand-500 transition-colors">Audit &amp; SIEM</Link>
-      </section>
-
-      {/* Callers Matrix */}
-      <section aria-label="Callers" className="rounded-md border border-line bg-canvas p-5 space-y-4">
-        <div role="tablist" aria-label="Caller kind" className="flex gap-6 border-b border-line">
-          {SUBJECT_KINDS.map((k) => (
-            <button
-              key={k}
-              role="tab"
-              id={`${uid}-tab-${k}`}
-              aria-selected={kind === k}
-              aria-controls={`${uid}-panel`}
-              type="button"
-              onClick={() => { setChosen(k); setOpen(null) }}
-              className={`border-b-2 px-1 pb-2.5 text-sm transition-colors ${kind === k ? 'border-brand-600 font-medium text-fg' : 'border-transparent text-muted hover:text-fg'}`}
-            >
-              {TAB_LABEL[k]}
-            </button>
-          ))}
-        </div>
-        <div role="tabpanel" id={`${uid}-panel`} aria-labelledby={kind ? `${uid}-tab-${kind}` : undefined} className="space-y-4">
-          {kind === null ? <p role="status">Loading callers…</p> : <SubjectsPanel kind={kind} since={since} onOpen={(s) => setOpen({ kind: s.kind, id: s.id })} />}
-          {open && <SubjectDetailPanel key={`${open.kind}:${open.id}`} kind={open.kind} id={open.id} since={since} onClose={() => setOpen(null)} />}
-        </div>
-      </section>
+      <Section title="Callers">
+        {kind === null ? <Loading label="Loading callers…" /> : (
+          <Tabs label="Caller kind" items={TABS} value={kind} onChange={(k) => { setChosen(k); setOpen(null) }}>
+            <div className="space-y-4">
+              <SubjectsPanel kind={kind} since={since} onOpen={(s) => setOpen({ kind: s.kind, id: s.id })} />
+              {open && <SubjectDetailPanel key={`${open.kind}:${open.id}`} kind={open.kind} id={open.id} since={since} onClose={() => setOpen(null)} />}
+            </div>
+          </Tabs>
+        )}
+      </Section>
 
       <AccessPointStrip />
-    </div>
+    </Page>
   )
 }

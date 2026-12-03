@@ -1,4 +1,6 @@
 import type { ReactNode } from 'react'
+import ShortId from './ShortId'
+import { EmptyState, Table, Td, Th } from './ui'
 
 export type SubjectKind = 'agent' | 'user' | 'client' | 'group' | 'principal' | 'registration'
 
@@ -16,43 +18,45 @@ const KIND_LABEL: Record<SubjectKind, string> = {
 }
 
 /**
- * Table of callers. Used for an access point's subject constraints; shaped so
- * a subjects overview (agents / users / clients) can reuse it with extra
- * columns via `columns`.
+ * Table of callers. The subject is its label, or its ID shortened with the full
+ * value in the tooltip, with its kind on a muted second line. Used for an access
+ * point's subject constraints and for the Overview lists, which add columns.
  */
-export default function SubjectTable({ rows, caption, empty, columns, actions }: {
+export default function SubjectTable({ rows, caption, empty, columns, actions, detailHeader = 'Detail' }: {
   rows: SubjectRow[]
   caption: string
   empty: ReactNode
-  columns?: { header: string; cell: (row: SubjectRow) => ReactNode }[]
+  columns?: { header: string; numeric?: boolean; cell: (row: SubjectRow) => ReactNode }[]
   actions?: (row: SubjectRow) => ReactNode
+  detailHeader?: string
 }) {
-  if (rows.length === 0) return <p className="text-sm text-muted">{empty}</p>
+  if (rows.length === 0) return <EmptyState>{empty}</EmptyState>
   return (
-    <div className="overflow-x-auto">
-      <table className="w-full text-left text-sm">
-        <caption className="sr-only">{caption}</caption>
-        <thead>
-          <tr className="border-b border-line text-xs text-muted">
-            <th scope="col" className="py-1 pr-4">Type</th>
-            <th scope="col" className="pr-4">Subject</th>
-            <th scope="col" className="pr-4">Detail</th>
-            {columns?.map(c => <th key={c.header} scope="col" className="pr-4">{c.header}</th>)}
-            {actions && <th scope="col"><span className="sr-only">Actions</span></th>}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map(row => (
-            <tr key={`${row.kind}:${row.id}`} className="border-t border-line align-top">
-              <td className="py-1 pr-4">{KIND_LABEL[row.kind]}</td>
-              <th scope="row" className="pr-4 font-normal font-mono text-xs break-all">{row.label && row.label !== row.id ? `${row.label} (${row.id})` : row.id}</th>
-              <td className="pr-4 text-xs text-muted">{row.detail ?? '—'}</td>
-              {columns?.map(c => <td key={c.header} className="pr-4">{c.cell(row)}</td>)}
-              {actions && <td className="whitespace-nowrap">{actions(row)}</td>}
+    <Table caption={caption}>
+      <thead>
+        <tr>
+          <Th>Subject</Th>
+          <Th>{detailHeader}</Th>
+          {columns?.map(c => <Th key={c.header} align={c.numeric ? 'right' : undefined}>{c.header}</Th>)}
+          {actions && <Th><span className="sr-only">Actions</span></Th>}
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map(row => {
+          const labelled = !!row.label && row.label !== row.id
+          return (
+            <tr key={`${row.kind}:${row.id}`}>
+              <Td>
+                <div className="font-medium">{labelled ? <span title={row.id}>{row.label}</span> : <ShortId value={row.id} />}</div>
+                <div className="text-xs text-muted">{KIND_LABEL[row.kind]}{labelled && <> · <span className="whitespace-nowrap"><ShortId value={row.id} /></span></>}</div>
+              </Td>
+              <Td className="min-w-48">{row.detail ?? '—'}</Td>
+              {columns?.map(c => <Td key={c.header} numeric={c.numeric}>{c.cell(row)}</Td>)}
+              {actions && <Td className="whitespace-nowrap">{actions(row)}</Td>}
             </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+          )
+        })}
+      </tbody>
+    </Table>
   )
 }

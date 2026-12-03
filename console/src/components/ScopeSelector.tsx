@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Button, Code, Field, Panel, Section, checkboxClass, inputClass } from './ui'
 
 interface ScopeSelectorProps {
   available?: string[]
@@ -70,65 +71,55 @@ export default function ScopeSelector({ available, selected, onChange, disabled 
     : groups
 
   return (
-    <fieldset disabled={disabled} className="space-y-4 min-w-0">
-      <input
-        type="text"
-        aria-label="Filter scopes" placeholder="Filter scopes..."
-        value={search}
-        onChange={(e) => setSearch(e.target.value)}
-        className="w-full border rounded-md px-3 py-2 text-sm"
-      />
+    <fieldset disabled={disabled} className="min-w-0 space-y-4">
+      <Field label="Filter scopes">
+        {(c) => <input {...c} type="text" placeholder="Filter scopes" value={search} onChange={(e) => setSearch(e.target.value)} className={inputClass} />}
+      </Field>
 
       {Object.entries(filtered).map(([plane, scopes]) => (
-        <div key={plane} className="border rounded-md p-3">
-          <div className="flex items-center justify-between mb-2">
-            <h4 className="font-semibold text-sm">{plane}</h4>
-            <button
-              onClick={() => toggleAll(scopes as string[])}
-              className="text-xs text-brand-600 hover:underline"
-            >
-              {(scopes as string[]).every((s) => selected.includes(s)) ? 'Deselect all' : 'Select all'}
-            </button>
-          </div>
-          <div className="space-y-1">
-            {(scopes as string[]).map((scope) => (
-              <label key={scope} className="flex items-center gap-2 text-sm cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={selected.includes(scope)}
-                  onChange={() => toggle(scope)}
-                  className="rounded-md"
-                />
-                <code className="text-xs bg-surface px-1 py-0.5 rounded-md">{scopeLabel(scope)}</code>
-                <span className="text-muted text-xs">{scope}</span>
-              </label>
-            ))}
-          </div>
-        </div>
+        <Panel key={plane}>
+          <Section
+            level={3}
+            title={plane}
+            actions={
+              <Button variant="link" onClick={() => toggleAll(scopes as string[])}>
+                {(scopes as string[]).every((s) => selected.includes(s)) ? 'Deselect all' : 'Select all'}
+              </Button>
+            }
+          >
+            <div className="space-y-1">
+              {(scopes as string[]).map((scope) => (
+                <label key={scope} className="flex cursor-pointer items-center gap-2 text-sm">
+                  <input type="checkbox" checked={selected.includes(scope)} onChange={() => toggle(scope)} className={checkboxClass} />
+                  <Code>{scopeLabel(scope)}</Code>
+                  <span className="break-all text-xs text-muted">{scope}</span>
+                </label>
+              ))}
+            </div>
+          </Section>
+        </Panel>
       ))}
 
-      {/* Custom scope entry */}
-      <div className="flex gap-2">
-        <input
-          type="text"
-          aria-label="Add custom scope" placeholder="Add custom scope (e.g. mcp:tools:my_tool)"
-          value={customScope}
-          onChange={(e) => setCustomScope(e.target.value)}
-          onKeyDown={(e) => e.key === 'Enter' && addCustom()}
-          className="flex-1 border rounded-md px-3 py-2 text-sm font-mono"
-        />
-        <button
-          onClick={addCustom}
-          disabled={!customScope.trim()}
-          className="px-3 py-2 border rounded-md text-sm hover:bg-surface disabled:opacity-50"
-        >
-          Add
-        </button>
-      </div>
+      <Field label="Add custom scope" hint="For example mcp:tools:my_tool. Press Enter or choose Add scope.">
+        {(c) => (
+          <div className="flex gap-2">
+            <input
+              {...c}
+              type="text"
+              placeholder="mcp:tools:my_tool"
+              value={customScope}
+              onChange={(e) => setCustomScope(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && addCustom()}
+              className={inputClass + ' flex-1 font-mono text-xs'}
+            />
+            <Button onClick={addCustom} disabled={!customScope.trim()}>Add scope</Button>
+          </div>
+        )}
+      </Field>
 
-      <div className="text-xs text-muted">
+      <p className="text-xs text-muted">
         {selected.length} scope{selected.length !== 1 ? 's' : ''} selected
-      </div>
+      </p>
     </fieldset>
   )
 }

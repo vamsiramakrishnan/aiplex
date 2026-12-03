@@ -2,14 +2,17 @@ import { Fragment, useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { listAgents, listInstances, registerAgent, deleteAgent, type Agent } from '../api/client'
 import { countOf } from '../api/counts'
-import StatusBadge from '../components/StatusBadge'
 import ScopeSelector from '../components/ScopeSelector'
 import AgentIdentities from '../components/AgentIdentities'
+import {
+  Badge, Button, Code, CodeBlock, DescriptionList, EmptyState, Field, LoadError, Loading, Notice, Page, PageHeader, Panel, Section,
+  StatusBadge, Table, Td, Th, checkboxClass, inputClass, textareaClass,
+} from '../components/ui'
 
 const AUTH_METHODS = [
-  { value: 'client_credentials', label: 'Client Credentials', desc: 'Server-to-server (internal agents, CI/CD)' },
-  { value: 'authorization_code', label: 'Authorization Code + PKCE', desc: 'IDE integrations (Cursor, VS Code)' },
-  { value: 'device_code', label: 'Device Grant', desc: 'CLI tools (Claude Code, terminal agents)' },
+  { value: 'client_credentials', label: 'Client credentials', desc: 'Server-to-server (internal agents, CI/CD)' },
+  { value: 'authorization_code', label: 'Authorization code + PKCE', desc: 'IDE integrations (Cursor, VS Code)' },
+  { value: 'device_code', label: 'Device grant', desc: 'CLI tools (Claude Code, terminal agents)' },
 ]
 
 export default function Agents() {
@@ -32,20 +35,20 @@ export default function Agents() {
   ) || []
 
   return (
-    <div>
-      <div className="flex items-center justify-between mb-6">
-        <div>
-          <h1 className="text-2xl font-bold">Agents</h1>
-          <p className="text-muted">Registered OAuth clients across all planes</p>
-        </div>
-        <button
-          onClick={() => setShowRegister(!showRegister)}
-          disabled={issued !== null && !showRegister}
-          className="px-4 py-2 bg-brand-600 text-brand-contrast text-sm rounded-md hover:bg-brand-700 disabled:opacity-50"
-        >
-          {showRegister ? 'Cancel' : 'Register Agent'}
-        </button>
-      </div>
+    <Page>
+      <PageHeader
+        title="Agents"
+        description="OAuth clients registered with AIPlex: the agents, IDE integrations and CLI tools that can call it."
+        actions={
+          <Button
+            variant={showRegister ? 'secondary' : 'primary'}
+            onClick={() => setShowRegister(!showRegister)}
+            disabledReason={issued !== null && !showRegister ? 'Dismiss the issued credential first.' : undefined}
+          >
+            {showRegister ? 'Cancel' : 'Register agent'}
+          </Button>
+        }
+      />
 
       {showRegister && (
         <RegisterAgentForm
@@ -57,110 +60,111 @@ export default function Agents() {
         />
       )}
 
-      {issued && <section className="border rounded-md p-4 mb-5 space-y-2" aria-label="Issued OAuth credential"><h3 className="font-semibold">Credential issued for {issued.clientId}</h3><p className="text-sm">Store this client secret in your approved secret manager now. It is returned once and cannot be retrieved from the client list.</p><input aria-label="Issued client secret" type={showSecret ? 'text' : 'password'} readOnly value={issued.secret} className="border rounded-md p-2 w-full font-mono text-sm" /><div className="flex gap-3 text-sm"><button onClick={() => setShowSecret(!showSecret)}>{showSecret ? 'Hide secret' : 'Show secret'}</button><button onClick={() => { setIssued(null); setShowSecret(false) }}>Dismiss credential</button></div></section>}
+      {issued && (
+        <Panel as="section">
+          <Section
+            level={3}
+            title={`Credential issued for ${issued.clientId}`}
+            description="Store this client secret in your approved secret manager now. It is returned once and cannot be retrieved from the client list."
+          >
+            <Field label="Issued client secret">
+              {(c) => <input {...c} type={showSecret ? 'text' : 'password'} readOnly value={issued.secret} className={inputClass + ' font-mono text-xs'} />}
+            </Field>
+            <div className="flex gap-2">
+              <Button onClick={() => setShowSecret(!showSecret)}>{showSecret ? 'Hide secret' : 'Show secret'}</Button>
+              <Button onClick={() => { setIssued(null); setShowSecret(false) }}>Dismiss credential</Button>
+            </div>
+          </Section>
+        </Panel>
+      )}
 
-      <div className="mb-4">
-        <input
-          type="text"
-          aria-label="Search agents" placeholder="Search agents..."
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          className="w-full border rounded-md px-3 py-2 text-sm"
-        />
-      </div>
+      <div className="space-y-3">
+        <Field label="Search agents">
+          {(c) => <input {...c} type="search" placeholder="Name or client ID" value={search} onChange={(e) => setSearch(e.target.value)} className={inputClass} />}
+        </Field>
 
-      <div className="bg-canvas rounded-md border">
-        {agents.isLoading && <p role="status" className="p-4">Loading registered OAuth clients…</p>}
-        {agents.error && <p role="alert" className="p-4 text-status-denied-fg">Could not load agents: {agents.error.message}</p>}
-        {remove.error && <p role="alert" className="p-4 text-status-denied-fg">Could not delete agent: {remove.error.message}</p>}
-        <table className="w-full text-sm">
-          <thead className="bg-surface">
-            <tr>
-              <th className="text-left px-4 py-3">Name</th>
-              <th className="text-left px-4 py-3">Client ID</th>
-              <th className="text-left px-4 py-3">Auth Method</th>
-              <th className="text-left px-4 py-3">Scopes</th>
-              <th className="text-left px-4 py-3">Status</th>
-              <th className="text-left px-4 py-3"></th>
-            </tr>
-          </thead>
-          <tbody>
-            {filteredAgents.map((agent) => (
-              <Fragment key={agent.client_id}>
-                <tr
-                  key={agent.client_id}
-                  className="border-t cursor-pointer hover:bg-surface"
-                  onClick={() => setExpanded(expanded === agent.client_id ? null : agent.client_id)}
-                >
-                  <td className="px-4 py-3 font-medium">
-                    <button type="button" aria-expanded={expanded === agent.client_id} aria-controls={`agent-detail-${agent.client_id}`} onClick={(e) => { e.stopPropagation(); setExpanded(expanded === agent.client_id ? null : agent.client_id) }} className="text-left hover:underline">{agent.display_name}</button>
-                  </td>
-                  <td className="px-4 py-3 text-muted font-mono text-xs">{agent.client_id}</td>
-                  <td className="px-4 py-3 text-muted">{agent.auth_method}</td>
-                  <td className="px-4 py-3 text-muted">{countOf(agent.allowed_scopes, 'scope')}</td>
-                  <td className="px-4 py-3"><StatusBadge status={agent.status} /></td>
-                  <td className="px-4 py-3">
-                    <button
-                      aria-label={`Delete agent ${agent.client_id}`}
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        if (confirm(`Delete agent ${agent.client_id}?`)) {
-                          remove.mutate(agent.client_id)
-                        }
-                      }}
-                      className="text-xs text-status-denied-fg hover:text-status-denied-fg"
-                    >
-                      Delete
-                    </button>
-                  </td>
-                </tr>
-                {expanded === agent.client_id && (
-                  <tr key={agent.client_id + '-detail'} id={`agent-detail-${agent.client_id}`} className="bg-surface">
-                    <td colSpan={6} className="px-4 py-3">
-                      {agent.description && (
-                        <p className="text-sm text-muted mb-2">{agent.description}</p>
-                      )}
-                      <div className="text-xs font-medium text-muted mb-1">Allowed Scopes (Dimension A):</div>
-                      <div className="flex flex-wrap gap-1">
-                        {agent.allowed_scopes?.map(scope => {
-                          const plane = scope.startsWith('mcp:') ? 'mcp' :
-                                       scope.startsWith('a2a:') ? 'a2a' :
-                                       scope.startsWith('llm:') ? 'llm' : 'other'
-                          const colors: Record<string, string> = {
-                            mcp: 'bg-brand-100 text-brand-700',
-                            a2a: 'bg-brand-100 text-brand-700',
-                            llm: 'bg-status-ok-bg text-status-ok-fg',
-                            other: 'bg-surface text-fg',
-                          }
-                          return (
-                            <span key={scope} className={`px-2 py-0.5 rounded-md text-xs ${colors[plane]}`}>
-                              {scope}
-                            </span>
-                          )
-                        })}
-                      </div>
-                      <div className="mt-2 text-xs text-muted">
-                        Registered: {new Date(agent.registered_at).toLocaleDateString()}
-                      </div>
-                      <AgentIdentities agentId={agent.client_id} />
-                    </td>
-                  </tr>
-                )}
-              </Fragment>
-            ))}
-            {!agents.isLoading && !agents.error && filteredAgents.length === 0 && (
+        {agents.isLoading && <Loading label="Loading registered OAuth clients" />}
+        {agents.error && <LoadError what="agents" error={agents.error} />}
+        {remove.error && <Notice tone="denied" role="alert">Could not delete agent: {remove.error.message}</Notice>}
+        {!agents.isLoading && !agents.error && filteredAgents.length === 0 && (
+          <EmptyState>
+            {agents.data?.length === 0
+              ? 'No agents registered yet. Choose Register agent to add one.'
+              : 'No agents match your search.'}
+          </EmptyState>
+        )}
+        {filteredAgents.length > 0 && (
+          <Table caption="Registered agents">
+            <thead>
               <tr>
-                <td colSpan={6} className="px-4 py-8 text-center text-muted">
-                  {agents.data?.length === 0
-                    ? 'No agents registered yet. Click "Register Agent" to get started.'
-                    : 'No agents match your search.'}
-                </td>
+                <Th>Name</Th>
+                <Th>Client ID</Th>
+                <Th>Auth method</Th>
+                <Th>Scopes</Th>
+                <Th>Status</Th>
+                <Th><span className="sr-only">Actions</span></Th>
               </tr>
-            )}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {filteredAgents.map((agent) => (
+                <Fragment key={agent.client_id}>
+                  <tr
+                    className="cursor-pointer hover:bg-surface"
+                    onClick={() => setExpanded(expanded === agent.client_id ? null : agent.client_id)}
+                  >
+                    <Td className="font-medium">
+                      <Button
+                        variant="link"
+                        aria-expanded={expanded === agent.client_id}
+                        aria-controls={`agent-detail-${agent.client_id}`}
+                        onClick={(e) => { e.stopPropagation(); setExpanded(expanded === agent.client_id ? null : agent.client_id) }}
+                      >{agent.display_name}</Button>
+                    </Td>
+                    <Td mono muted>{agent.client_id}</Td>
+                    <Td muted>{agent.auth_method}</Td>
+                    <Td muted>{countOf(agent.allowed_scopes, 'scope')}</Td>
+                    <Td><StatusBadge status={agent.status} /></Td>
+                    <Td>
+                      <Button
+                        variant="danger"
+                        size="sm"
+                        aria-label={`Delete agent ${agent.client_id}`}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          if (confirm(`Delete agent ${agent.client_id}?`)) {
+                            remove.mutate(agent.client_id)
+                          }
+                        }}
+                      >
+                        Delete
+                      </Button>
+                    </Td>
+                  </tr>
+                  {expanded === agent.client_id && (
+                    <tr id={`agent-detail-${agent.client_id}`}>
+                      <Td colSpan={6} className="space-y-3 bg-surface">
+                        {agent.description && <p className="text-sm text-muted">{agent.description}</p>}
+                        <Section level={3} title="Allowed scopes">
+                          {agent.allowed_scopes?.length ? (
+                            <div className="flex flex-wrap gap-1">
+                              {agent.allowed_scopes.map(scope => <Badge key={scope}>{scope}</Badge>)}
+                            </div>
+                          ) : (
+                            <p className="text-sm text-muted">{countOf(agent.allowed_scopes, 'scope')}</p>
+                          )}
+                        </Section>
+                        <p className="text-xs text-muted">Registered {new Date(agent.registered_at).toLocaleDateString()}</p>
+                        <AgentIdentities agentId={agent.client_id} />
+                      </Td>
+                    </tr>
+                  )}
+                </Fragment>
+              ))}
+            </tbody>
+          </Table>
+        )}
       </div>
-    </div>
+    </Page>
   )
 }
 
@@ -188,154 +192,109 @@ function RegisterAgentForm({ onSuccess }: { onSuccess: (agent: Agent) => void })
   const redirectURIs = redirects.split('\n').map((uri) => uri.trim()).filter(Boolean)
 
   return (
-    <div className="bg-canvas rounded-md p-6 mb-6 border">
-      <h3 className="text-lg font-bold mb-4">Register New Agent</h3>
+    <Panel as="section" className="space-y-5">
+      <Section level={3} title="Agent registration">
+        <ol aria-label="Registration steps" className="flex flex-wrap gap-x-6 gap-y-1 text-sm">
+          {['Identity', 'Auth method', 'Permissions', 'Review'].map((label, i) => (
+            <li key={label} aria-current={step === i + 1 ? 'step' : undefined} className={step === i + 1 ? 'font-medium text-fg' : 'text-muted'}>
+              {i + 1}. {label}{step > i + 1 ? ' (done)' : ''}
+            </li>
+          ))}
+        </ol>
+      </Section>
 
-      {/* Step indicators */}
-      <div className="flex gap-4 mb-6">
-        {['Identity', 'Auth Method', 'Permissions', 'Review'].map((label, i) => (
-          <div key={label} className="flex items-center gap-2">
-            <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs
-              ${step > i + 1 ? 'bg-status-ok-bg text-status-ok-fg' :
-                step === i + 1 ? 'bg-brand-600 text-brand-contrast' :
-                'bg-surface text-muted'}`}>
-              {step > i + 1 ? '\u2713' : i + 1}
-            </div>
-            <span className={`text-sm ${step === i + 1 ? 'font-medium' : 'text-muted'}`}>
-              {label}
-            </span>
-          </div>
-        ))}
-      </div>
-
-      {/* Step 1: Identity */}
       {step === 1 && (
-        <div className="space-y-3">
-          <div>
-            <label className="block text-sm font-medium mb-1">Client ID</label>
-            <input
-              value={clientId}
-              onChange={e => setClientId(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '-'))}
-              className="w-full border rounded-md px-3 py-2 text-sm font-mono"
-              placeholder="tutor-agent"
-            />
-            <p className="text-xs text-muted mt-1">Unique identifier. Lowercase, hyphens only.</p>
-          </div>
-          <div>
-            <label className="block text-sm font-medium mb-1">Display Name</label>
-            <input
-              value={displayName}
-              onChange={e => setDisplayName(e.target.value)}
-              className="w-full border rounded-md px-3 py-2 text-sm"
-              placeholder="Tutor Agent"
-            />
-          </div>
-          <div>
-            <label className="block text-sm font-medium mb-1">Description (optional)</label>
-            <textarea
-              value={description}
-              onChange={e => setDescription(e.target.value)}
-              className="w-full border rounded-md px-3 py-2 text-sm"
-              rows={2}
-              placeholder="What does this agent do?"
-            />
-          </div>
-          <button
-            disabled={!clientId || !displayName}
-            onClick={() => setStep(2)}
-            className="px-4 py-2 bg-brand-600 text-brand-contrast text-sm rounded-md disabled:opacity-50"
-          >
-            Next
-          </button>
+        <div className="space-y-4">
+          <Field label="Client ID" hint="Unique identifier. Lowercase letters, digits and hyphens only.">
+            {(c) => (
+              <input
+                {...c}
+                value={clientId}
+                onChange={e => setClientId(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '-'))}
+                className={inputClass + ' font-mono text-xs'}
+                placeholder="tutor-agent"
+              />
+            )}
+          </Field>
+          <Field label="Display name">
+            {(c) => <input {...c} value={displayName} onChange={e => setDisplayName(e.target.value)} className={inputClass} placeholder="Tutor Agent" />}
+          </Field>
+          <Field label="Description (optional)">
+            {(c) => <textarea {...c} value={description} onChange={e => setDescription(e.target.value)} className={textareaClass + ' font-sans text-sm'} rows={2} placeholder="What does this agent do?" />}
+          </Field>
+          <Button variant="primary" disabled={!clientId || !displayName} onClick={() => setStep(2)}>Next</Button>
         </div>
       )}
 
-      {/* Step 2: Auth Method */}
       {step === 2 && (
-        <div className="space-y-3">
-          <p className="text-sm text-muted">How will this agent authenticate?</p>
-          <div className="grid gap-2">
+        <div className="space-y-4">
+          <fieldset className="space-y-2">
+            <legend className="text-sm font-medium text-fg">How will this agent authenticate?</legend>
             {AUTH_METHODS.map(m => (
-              <button
-                key={m.value}
-                onClick={() => setAuthMethod(m.value)}
-                className={`text-left p-3 border-2 rounded-md ${
-                  authMethod === m.value ? 'border-brand-500 bg-brand-50' : 'border-line'}`}
-              >
-                <div className="text-sm font-medium">{m.label}</div>
-                <div className="text-xs text-muted">{m.desc}</div>
-              </button>
+              <label key={m.value} className={'flex cursor-pointer items-start gap-3 rounded-md border p-3 ' + (authMethod === m.value ? 'border-brand-600' : 'border-line')}>
+                <input type="radio" name="agent-auth-method" value={m.value} checked={authMethod === m.value} onChange={() => setAuthMethod(m.value)} className={checkboxClass + " mt-0.5"} />
+                <span>
+                  <span className="block text-sm font-medium text-fg">{m.label}</span>
+                  <span className="block text-xs text-muted">{m.desc}</span>
+                </span>
+              </label>
             ))}
-          </div>
-          {authMethod === 'authorization_code' && <div><label htmlFor="agent-redirects" className="block text-sm font-medium">OAuth callback URIs</label><textarea id="agent-redirects" value={redirects} onChange={(event) => setRedirects(event.target.value)} rows={3} className="w-full border rounded-md p-2 text-sm font-mono" placeholder="One HTTPS or approved local callback URI per line" /><p className="text-xs text-muted">The server validates callbacks before registering the authorization-code client.</p></div>}
+          </fieldset>
+          {authMethod === 'authorization_code' && (
+            <Field label="OAuth callback URIs" hint="The server validates callbacks before registering the authorization-code client.">
+              {(c) => <textarea {...c} value={redirects} onChange={(event) => setRedirects(event.target.value)} rows={3} className={textareaClass} placeholder="One HTTPS or approved local callback URI per line" />}
+            </Field>
+          )}
           <div className="flex gap-2">
-            <button onClick={() => setStep(1)} className="px-4 py-2 border text-sm rounded-md">Back</button>
-            <button disabled={authMethod === 'authorization_code' && redirectURIs.length === 0} onClick={() => setStep(3)} className="px-4 py-2 bg-brand-600 text-brand-contrast text-sm rounded-md disabled:opacity-50">
-              Next
-            </button>
+            <Button onClick={() => setStep(1)}>Back</Button>
+            <Button variant="primary" disabled={authMethod === 'authorization_code' && redirectURIs.length === 0} onClick={() => setStep(3)}>Next</Button>
           </div>
         </div>
       )}
 
-      {/* Step 3: Permissions */}
       {step === 3 && (
-        <div className="space-y-3">
+        <div className="space-y-4">
           <p className="text-sm text-muted">
-            Set the maximum scopes this agent can ever request (Dimension A ceiling).
-            Users can further restrict these at consent time.
+            Set the maximum scopes this agent can request. Users can restrict these further at consent time.
+            Options come from deployed instances; add exact scopes for other configured capabilities.
           </p>
-          <p className="text-xs text-muted">Options come from deployed instances. Add exact scopes for other configured capabilities.</p>
-          {instances.error && <p role="alert" className="text-status-denied-fg">Scope discovery unavailable: {instances.error.message}</p>}
+          {instances.error && <Notice tone="warning" role="alert">Scope discovery unavailable: {instances.error.message}</Notice>}
           <ScopeSelector available={availableScopes} selected={scopes} onChange={setScopes} />
           <div className="flex gap-2">
-            <button onClick={() => setStep(2)} className="px-4 py-2 border text-sm rounded-md">Back</button>
-            <button onClick={() => setStep(4)} className="px-4 py-2 bg-brand-600 text-brand-contrast text-sm rounded-md">
-              Review
-            </button>
+            <Button onClick={() => setStep(2)}>Back</Button>
+            <Button variant="primary" onClick={() => setStep(4)}>Review</Button>
           </div>
         </div>
       )}
 
-      {/* Step 4: Review */}
       {step === 4 && (
-        <div className="space-y-3">
-          <div className="bg-surface rounded-md p-4 text-sm space-y-2">
-            <div className="flex justify-between">
-              <span className="text-muted">Client ID</span>
-              <span className="font-mono">{clientId}</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-muted">Name</span>
-              <span>{displayName}</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-muted">Auth</span>
-              <span>{authMethod}</span>
-            </div>
-            <div>
-              <span className="text-muted">Scopes ({scopes.length}):</span>
-              <div className="flex flex-wrap gap-1 mt-1">
-                {scopes.map(s => (
-                  <span key={s} className="px-2 py-0.5 bg-line rounded-md text-xs">{s}</span>
-                ))}
-                {scopes.length === 0 && <span className="text-muted text-xs">No scopes selected</span>}
-              </div>
-            </div>
-          </div>
+        <div className="space-y-4">
+          <DescriptionList items={[
+            { term: 'Client ID', detail: <Code>{clientId}</Code> },
+            { term: 'Name', detail: displayName },
+            { term: 'Auth method', detail: authMethod },
+            {
+              term: `Scopes (${scopes.length})`,
+              detail: scopes.length > 0
+                ? <span className="flex flex-wrap gap-1">{scopes.map(s => <Badge key={s}>{s}</Badge>)}</span>
+                : <span className="text-muted">No scopes selected</span>,
+            },
+          ]} />
 
           {/* JSON preserves user-entered strings without YAML interpolation. */}
           <details className="text-sm">
             <summary className="cursor-pointer text-muted">View as JSON</summary>
-            <pre className="mt-2 bg-gray-900 text-gray-100 p-3 rounded-md text-xs">
-{JSON.stringify({ agents: [{ client_id: clientId, display_name: displayName, description: description || undefined, auth_method: authMethod, grant_types: grantTypes, allowed_scopes: scopes, redirect_uris: authMethod === 'authorization_code' ? redirectURIs : undefined }] }, null, 2)}
-            </pre>
+            <div className="mt-2">
+              <CodeBlock>{JSON.stringify({ agents: [{ client_id: clientId, display_name: displayName, description: description || undefined, auth_method: authMethod, grant_types: grantTypes, allowed_scopes: scopes, redirect_uris: authMethod === 'authorization_code' ? redirectURIs : undefined }] }, null, 2)}</CodeBlock>
+            </div>
           </details>
 
-          {error && <p className="text-sm text-status-denied-fg">{error}</p>}
+          {error && <Notice tone="denied" role="alert">{error}</Notice>}
 
           <div className="flex gap-2">
-            <button onClick={() => setStep(3)} className="px-4 py-2 border text-sm rounded-md">Back</button>
-            <button
+            <Button onClick={() => setStep(3)}>Back</Button>
+            <Button
+              variant="primary"
               onClick={() => register.mutate({
                 client_id: clientId,
                 display_name: displayName,
@@ -346,13 +305,12 @@ function RegisterAgentForm({ onSuccess }: { onSuccess: (agent: Agent) => void })
                 redirect_uris: authMethod === 'authorization_code' ? redirectURIs : undefined,
               })}
               disabled={register.isPending}
-              className="px-4 py-2 bg-brand-600 text-brand-contrast text-sm rounded-md disabled:opacity-50"
             >
-              {register.isPending ? 'Registering...' : 'Register Agent'}
-            </button>
+              {register.isPending ? 'Registering…' : 'Register agent'}
+            </Button>
           </div>
         </div>
       )}
-    </div>
+    </Panel>
   )
 }

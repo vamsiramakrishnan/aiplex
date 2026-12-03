@@ -1,8 +1,10 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { Button, Code, DescriptionList, Field, Notice, Panel, Section, StatusBadge, selectClass, textareaClass } from './ui'
+import type { Tone } from './ui'
 import { verifyUserToken, type UserProvider, type UserVerifyResult } from '../api/userIdentity'
 
 const CHECK_LABEL = { pass: 'Pass', fail: 'Fail', skipped: 'Skipped' } as const
-const CHECK_STYLE = { pass: 'text-status-ok-fg', fail: 'text-status-denied-fg', skipped: 'text-muted' } as const
+const CHECK_TONE: Record<string, Tone> = { pass: 'ok', fail: 'denied', skipped: 'unknown' }
 
 function describe(error: unknown): string {
   const status = (error as { status?: number } | null)?.status
@@ -19,7 +21,6 @@ function describe(error: unknown): string {
  * outside useMutation, which would retain its variables.
  */
 export default function UserTokenTest({ providers, initialProvider = '' }: { providers: UserProvider[]; initialProvider?: string }) {
-  const uid = useId()
   const [token, setToken] = useState('')
   const [provider, setProvider] = useState(initialProvider)
   const [result, setResult] = useState<UserVerifyResult | null>(null)
@@ -49,28 +50,30 @@ export default function UserTokenTest({ providers, initialProvider = '' }: { pro
   }
 
   return (
-    <section aria-label="Test a token" className="rounded-md border border-line p-3 space-y-2">
-      <h3 className="text-sm font-semibold">Test a token</h3>
-      <p className="text-xs text-muted">Paste a user&apos;s ID or access token to see which checks pass and who it would authenticate as. It is sent once for this test, never stored, and the box is cleared on submit.</p>
-      <form onSubmit={submit} className="space-y-2">
-        <div>
-          <label htmlFor={`${uid}-provider`} className="block text-xs font-medium mb-1">Check against</label>
-          <select id={`${uid}-provider`} value={provider} onChange={e => setProvider(e.target.value)} className="border rounded-md px-2 py-1 text-sm bg-transparent">
-            <option value="">Any provider (match by issuer)</option>
-            {providers.map(p => <option key={p.id} value={p.id}>{p.display_name ? `${p.display_name} (${p.id})` : p.id}</option>)}
-          </select>
-        </div>
-        <div>
-          <label htmlFor={`${uid}-token`} className="block text-xs font-medium mb-1">User token</label>
-          <textarea id={`${uid}-token`} rows={3} value={token} onChange={e => setToken(e.target.value)}
-            autoComplete="off" autoCorrect="off" autoCapitalize="off" spellCheck={false} name="user-token-test"
-            className="w-full border rounded-md px-2 py-1 text-xs font-mono bg-transparent" />
-        </div>
-        <button type="submit" disabled={!token.trim() || busy} className="px-3 py-1 text-sm bg-brand-600 text-brand-contrast rounded-md disabled:opacity-50">{busy ? 'Testing…' : 'Test token'}</button>
-      </form>
-      {error && <p role="alert" className="text-xs text-status-denied-fg">{error}</p>}
-      {result && <VerifyResult result={result} />}
-    </section>
+    <Panel>
+      <Section level={3} title="Test a token" description="Paste a user's ID or access token to see which checks pass and who it would authenticate as. It is sent once for this test, never stored, and the box is cleared on submit.">
+        <form onSubmit={submit} className="space-y-3">
+          <Field label="Check against">
+            {(c) => (
+              <select {...c} value={provider} onChange={e => setProvider(e.target.value)} className={selectClass}>
+                <option value="">Any provider (match by issuer)</option>
+                {providers.map(p => <option key={p.id} value={p.id}>{p.display_name ? `${p.display_name} (${p.id})` : p.id}</option>)}
+              </select>
+            )}
+          </Field>
+          <Field label="User token">
+            {(c) => (
+              <textarea {...c} rows={3} value={token} onChange={e => setToken(e.target.value)}
+                autoComplete="off" autoCorrect="off" autoCapitalize="off" spellCheck={false} name="user-token-test"
+                className={textareaClass} />
+            )}
+          </Field>
+          <Button type="submit" variant="primary" disabled={!token.trim() || busy}>{busy ? 'Testing…' : 'Test token'}</Button>
+        </form>
+        {error && <Notice tone="denied" role="alert">{error}</Notice>}
+        {result && <VerifyResult result={result} />}
+      </Section>
+    </Panel>
   )
 }
 
@@ -83,34 +86,33 @@ function groupsSource(src: string): string {
 
 export function VerifyResult({ result }: { result: UserVerifyResult }) {
   return (
-    <div aria-label="Token test result" className="space-y-2">
-      <p className={`text-sm font-medium ${result.valid ? 'text-status-ok-fg' : 'text-status-denied-fg'}`}>{result.valid ? 'Token is valid for this provider.' : 'Token is not valid.'}</p>
-      <ul className="text-xs space-y-1">
+    <div aria-label="Token test result" className="space-y-3">
+      <Notice tone={result.valid ? 'ok' : 'denied'}>{result.valid ? 'Token is valid for this provider.' : 'Token is not valid.'}</Notice>
+      <ul className="space-y-1 text-sm">
         {result.checks.map((c, i) => (
-          <li key={`${i}-${c.name}`} className="flex flex-wrap gap-2">
-            <span className={`w-14 font-semibold ${CHECK_STYLE[c.status] ?? ''}`}>{CHECK_LABEL[c.status] ?? c.status}</span>
-            <span className="font-mono">{c.name}</span>
+          <li key={`${i}-${c.name}`} className="flex flex-wrap items-center gap-2">
+            <StatusBadge status={CHECK_LABEL[c.status] ?? c.status} tone={CHECK_TONE[c.status] ?? 'unknown'} />
+            <Code>{c.name}</Code>
             <span className="text-muted">{c.reason}</span>
           </li>
         ))}
       </ul>
       {result.valid && (
-        <dl className="text-xs grid grid-cols-[auto,1fr] gap-x-3 gap-y-1">
-          <dt className="text-muted">Principal</dt>
-          <dd>{result.principal_id ? <code className="break-all">{result.principal_id}</code> : 'unknown'}</dd>
-          {result.client_id && <><dt className="text-muted">Client application</dt><dd><code className="break-all">{result.client_id}</code></dd></>}
-          <dt className="text-muted">Groups</dt>
-          <dd>
-            {result.groups_available
+        <DescriptionList items={[
+          { term: 'Principal', detail: result.principal_id ? <Code>{result.principal_id}</Code> : 'unknown' },
+          ...(result.client_id ? [{ term: 'Client application', detail: <Code>{result.client_id}</Code> }] : []),
+          {
+            term: 'Groups',
+            detail: result.groups_available
               ? (result.groups && result.groups.length > 0
-                ? <ul className="list-disc ml-4">{result.groups.map(g => <li key={g}><code>{g}</code></li>)}</ul>
+                ? <ul className="list-disc pl-4">{result.groups.map(g => <li key={g}><Code>{g}</Code></li>)}</ul>
                 : 'The token carries an empty group list (verified: this user is in no groups).')
-              : <span role="note" className="text-status-warning-fg">Groups unavailable. {result.groups_note || 'This token did not provide verified group membership.'} Unavailable is not the same as empty: group-based access will not match.</span>}
-          </dd>
-          {result.groups_source && <><dt className="text-muted">Groups came from</dt><dd>{groupsSource(result.groups_source)}</dd></>}
-        </dl>
+              : <span role="note" className="text-status-warning-fg">Groups unavailable. {result.groups_note || 'This token did not provide verified group membership.'} Unavailable is not the same as empty: group-based access will not match.</span>,
+          },
+          ...(result.groups_source ? [{ term: 'Groups came from', detail: groupsSource(result.groups_source) }] : []),
+        ]} />
       )}
-      {!result.live_authentication && <p className="text-xs text-status-warning-fg">Live authentication is off: this is a dry run and the token would not yet authenticate real requests.</p>}
+      {!result.live_authentication && <Notice tone="warning">Live authentication is off: this is a dry run and the token would not yet authenticate real requests.</Notice>}
     </div>
   )
 }

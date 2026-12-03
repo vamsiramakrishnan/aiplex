@@ -1,5 +1,6 @@
 import { UNKNOWN, countNoun, formatCount, formatTotal } from '../api/usage'
 import type { OverviewUsage, OverviewUsageGroup } from '../api/overview'
+import { EmptyState, Table, Td, Th } from './ui'
 
 const hasRecords = (u: OverviewUsage) => Number(u.records) > 0 || (typeof u.records === 'string' && u.records !== '0')
 
@@ -8,29 +9,42 @@ export function RequestsText({ usage }: { usage: OverviewUsage | null | undefine
   return <>{usage ? formatCount(usage.requests) : UNKNOWN}</>
 }
 
-function counter(u: OverviewUsage, name: string): string {
+/** A counter nobody reported is unknown, never 0. */
+const counterValue = (u: OverviewUsage, name: string): string => {
   const v = u.tokens?.[name]
-  if (v === undefined || v === null) return UNKNOWN // not reported is unknown, never 0
+  return v === undefined || v === null ? UNKNOWN : formatCount(v)
+}
+const unreported = (u: OverviewUsage, name: string, label: string): string | null => {
   const missing = u.tokens_unknown?.[name]
-  return missing !== undefined && Number(missing) > 0 ? `${formatCount(v)} (+${formatCount(missing)} unreported)` : formatCount(v)
+  return missing !== undefined && Number(missing) > 0 ? `+${formatCount(missing)} ${label}` : null
 }
 
-/** Input / output tokens; a counter nobody reported reads "unknown". */
+/** "4 in · 20 out"; records that did not report a counter are called out on a muted second line. */
 export function TokensText({ usage }: { usage: OverviewUsage | null | undefined }) {
   if (!usage) return <>{UNKNOWN}</>
   if (!hasRecords(usage)) return <>—</>
-  return <>in {counter(usage, 'input_tokens')} / out {counter(usage, 'output_tokens')}</>
+  const input = counterValue(usage, 'input_tokens')
+  const output = counterValue(usage, 'output_tokens')
+  const missing = [unreported(usage, 'input_tokens', 'input'), unreported(usage, 'output_tokens', 'output')].filter(Boolean)
+  return (
+    <>
+      <div>{input === UNKNOWN && output === UNKNOWN ? UNKNOWN : `${input} in · ${output} out`}</div>
+      {missing.length > 0 && <div className="whitespace-nowrap text-xs text-muted">{missing.join(', ')} unreported</div>}
+    </>
+  )
 }
 
-/** One line per currency and basis. Currencies are never summed; unpriced records are called out. */
+/** One amount per currency; the basis (settled, estimated) and any unpriced records are called out on a muted second line. Currencies are never summed. */
 export function CostText({ usage }: { usage: OverviewUsage | null | undefined }) {
   if (!usage) return <>{UNKNOWN}</>
   const costs = usage.cost ?? []
   if (costs.length === 0) return <>{hasRecords(usage) ? UNKNOWN : '—'}</>
+  const notes = costs.map(c => (costs.length > 1 ? `${c.currency} ${c.basis}` : c.basis))
+  if (Number(usage.unknown_cost_records) > 0) notes.push(`+${countNoun(usage.unknown_cost_records, 'record')} with unknown cost`)
   return (
     <>
-      {costs.map(c => <div key={`${c.currency}-${c.basis}`}>{formatTotal(c)} <span className="text-xs text-muted">{c.basis}</span></div>)}
-      {Number(usage.unknown_cost_records) > 0 && <div className="text-xs text-muted">+{countNoun(usage.unknown_cost_records, 'record')} with unknown cost</div>}
+      {costs.map(c => <div key={`${c.currency}-${c.basis}`} className="whitespace-nowrap">{formatTotal(c)}</div>)}
+      {notes.map(n => <div key={n} className="whitespace-nowrap text-xs text-muted">{n}</div>)}
     </>
   )
 }
@@ -43,23 +57,22 @@ export function lastSeenText(iso: string | null | undefined): string {
 
 /** Usage grouped by model or tool, with the same unknown-vs-zero rules. */
 export function UsageGroupsTable({ groups, field, heading }: { groups: OverviewUsageGroup[] | null; field: string; heading: string }) {
-  if (!groups || groups.length === 0) return <p className="text-sm text-muted">No {heading.toLowerCase()} usage in this window.</p>
+  if (!groups || groups.length === 0) return <EmptyState>No {heading.toLowerCase()} usage in this window.</EmptyState>
   return (
-    <div className="overflow-x-auto">
-      <table className="w-full text-left text-sm">
-        <caption className="sr-only">{`Usage by ${heading.toLowerCase()}`}</caption>
-        <thead><tr className="text-xs text-muted border-b border-line"><th scope="col" className="py-1 pr-4">{heading}</th><th scope="col" className="pr-4">Requests</th><th scope="col" className="pr-4">Tokens</th><th scope="col">Cost</th></tr></thead>
-        <tbody>
-          {groups.map((g, i) => (
-            <tr key={`${g.key[field]}-${i}`} className="border-t border-line align-top">
-              <th scope="row" className="py-1 pr-4 font-normal font-mono text-xs">{g.key[field] || '(none)'}</th>
-              <td className="pr-4"><RequestsText usage={g.usage} /></td>
-              <td className="pr-4"><TokensText usage={g.usage} /></td>
-              <td><CostText usage={g.usage} /></td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+    <Table caption={`Usage by ${heading.toLowerCase()}`}>
+      <thead>
+        <tr><Th>{heading}</Th><Th align="right">Requests</Th><Th align="right">Tokens</Th><Th align="right">Cost</Th></tr>
+      </thead>
+      <tbody>
+        {groups.map((g, i) => (
+          <tr key={`${g.key[field]}-${i}`}>
+            <Td mono>{g.key[field] || '(none)'}</Td>
+            <Td numeric><RequestsText usage={g.usage} /></Td>
+            <Td numeric><TokensText usage={g.usage} /></Td>
+            <Td numeric><CostText usage={g.usage} /></Td>
+          </tr>
+        ))}
+      </tbody>
+    </Table>
   )
 }

@@ -1,4 +1,5 @@
-// The one list of screens the side navigation and the command palette both show.
+// The one list of screens the side navigation and the command palette both show. A purpose is shown in the palette,
+// and in the navigation only for module entries (the module list in modules.ts supplies theirs).
 // To add a screen, add it here (and its route in App.tsx): nothing else lists screens.
 export type Need = 'operator' | 'admin' | undefined
 export const NAV_GROUPS = ['Workspace', 'Modules', 'Governance', 'Operations'] as const

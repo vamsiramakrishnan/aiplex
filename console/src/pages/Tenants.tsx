@@ -13,6 +13,8 @@ import { formatTotal } from '../api/usage'
 import { ErrorNotice } from '../components/Forbidden'
 import { useToast } from '../components/Toast'
 import { useAccess } from '../hooks/useAccess'
+import StatusBadge from '../components/StatusBadge'
+import { Badge, Button, Code, EmptyState, Field, Loading, Page, PageHeader, Panel, Section, Stat, Table, Td, Th, inputClass, selectClass } from '../components/ui'
 
 const ISOLATION_LABELS: Record<IsolationTier, { label: string; hint: string }> = {
   shared: { label: 'Shared tables', hint: 'Partitioned by verified tenant_id column' },
@@ -123,307 +125,181 @@ export default function Tenants() {
   }
 
   const data = query.data
-  const tenants = (data?.tenants ?? []).filter((t) => {
-    if (!search.trim()) return true
-    const q = search.toLowerCase()
-    return (
-      t.id.toLowerCase().includes(q) ||
-      (t.spec.display_name ?? '').toLowerCase().includes(q) ||
-      (t.spec.allowed_domains ?? []).some((d) => d.toLowerCase().includes(q))
-    )
-  })
-  const totalAPs = tenants.reduce((s, t) => s + t.counts.access_points, 0)
-  const totalBudgets = tenants.reduce((s, t) => s + t.counts.budgets, 0)
-  const total24hReqs = tenants.reduce((s, t) => s + (t.usage_24h?.requests ?? 0), 0)
+  const all = data?.tenants ?? []
+  const needle = search.trim().toLowerCase()
+  const tenants = all.filter((t) => !needle
+    || t.id.toLowerCase().includes(needle)
+    || (t.spec.display_name ?? '').toLowerCase().includes(needle)
+    || (t.spec.allowed_domains ?? []).some((d) => d.toLowerCase().includes(needle)))
+  // Fleet totals cover every listed tenant, not the filtered rows, and a tenant without usage data is unknown, not zero.
+  const totalAPs = all.reduce((sum, t) => sum + t.counts.access_points, 0)
+  const totalBudgets = all.reduce((sum, t) => sum + t.counts.budgets, 0)
+  const withUsage = all.filter((t) => t.usage_24h)
+  const total24hReqs = withUsage.reduce((sum, t) => sum + (t.usage_24h?.requests ?? 0), 0)
+  const field = (key: keyof typeof EMPTY_FORM) => (e: { target: { value: string } }) => setForm({ ...form, [key]: e.target.value })
 
   return (
-    <div className="space-y-6">
-      <header className="flex flex-wrap items-start justify-between gap-4">
-        <div className="space-y-1">
-          <div className="flex items-center gap-2.5">
-            <h1 className="text-2xl font-bold tracking-tight">Tenants</h1>
-            <span className="inline-flex items-center rounded-md border border-line bg-surface px-2 py-0.5 text-xs font-medium text-fg">
-              {data?.tenancy_mode === 'multi' ? 'Multi-tenant mode' : 'Single-tenant mode'}
-            </span>
-          </div>
-          <p className="text-sm text-muted">
-            Manage single-tenant and multi-tenant isolation posture from one pane of glass. Tenant boundaries are always enforced from verified <code className="font-mono text-xs">aiplex:tenant:&lt;id&gt;</code> identity claims — never from untrusted headers.
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={openCreate}
-          className="rounded-md bg-brand-600 px-4 py-2 text-sm font-medium text-brand-contrast hover:bg-brand-700 transition-colors"
-        >
-          Register tenant
-        </button>
-      </header>
+    <Page>
+      <PageHeader
+        title="Tenants"
+        description={<>Register tenants and review their resources and usage. Tenant boundaries come from verified <Code>aiplex:tenant:&lt;id&gt;</Code> identity claims, never from request headers.</>}
+        meta={data ? <Badge>{data.tenancy_mode === 'multi' ? 'Multi-tenant mode' : 'Single-tenant mode'}</Badge> : undefined}
+        actions={<Button variant="primary" onClick={openCreate}>Register tenant</Button>}
+      />
 
-      {/* Fleet KPI strip */}
-      <section aria-label="Tenant fleet summary" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="rounded-md border border-line bg-canvas p-4">
-          <p className="text-xs font-medium text-muted">Active tenants</p>
-          <p className="mt-1 text-2xl font-semibold tabular-nums">{data ? data.tenants.length : '—'}</p>
-          <p className="mt-1 text-xs text-muted">
-            Home tenant: <code className="font-mono">{data?.home_tenant || access.homeTenant || 'default'}</code>
-          </p>
-        </div>
-        <div className="rounded-md border border-line bg-canvas p-4">
-          <p className="text-xs font-medium text-muted">Access points (fleet)</p>
-          <p className="mt-1 text-2xl font-semibold tabular-nums">{data ? totalAPs : '—'}</p>
-          <p className="mt-1 text-xs text-muted">Across all visible tenants</p>
-        </div>
-        <div className="rounded-md border border-line bg-canvas p-4">
-          <p className="text-xs font-medium text-muted">Configured budgets</p>
-          <p className="mt-1 text-2xl font-semibold tabular-nums">{data ? totalBudgets : '—'}</p>
-          <p className="mt-1 text-xs text-muted">QuotaPlex cost &amp; rate guardrails</p>
-        </div>
-        <div className="rounded-md border border-line bg-canvas p-4">
-          <p className="text-xs font-medium text-muted">Requests (24h)</p>
-          <p className="mt-1 text-2xl font-semibold tabular-nums">{data ? total24hReqs.toLocaleString() : '—'}</p>
-          <p className="mt-1 text-xs text-muted">Verified ledger traffic</p>
-        </div>
-      </section>
+      {data && (
+        <section aria-label="Tenant fleet summary" className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <Stat label="Tenants" value={all.length} detail={<>Home tenant: <Code>{data.home_tenant || access.homeTenant || 'default'}</Code></>} />
+          <Stat label="Access points" value={totalAPs} detail="Across all listed tenants" />
+          <Stat label="Budgets" value={totalBudgets} detail="Configured in QuotaPlex" />
+          <Stat
+            label="Requests, 24h"
+            value={withUsage.length ? total24hReqs.toLocaleString() : 'unknown'}
+            detail={withUsage.length < all.length ? `${all.length - withUsage.length} of ${all.length} tenants have no usage data` : 'From the usage ledger'}
+          />
+        </section>
+      )}
 
       {showForm && (
-        <form
-          onSubmit={handleSubmit}
-          aria-label={editing ? 'Edit tenant' : 'Register tenant'}
-          className="rounded-md border border-line bg-canvas p-5 space-y-4"
-        >
-          <div className="flex items-center justify-between">
-            <h2 className="text-base font-semibold">{editing ? `Edit tenant: ${editing.id}` : 'Register new tenant'}</h2>
-            <button type="button" onClick={() => setShowForm(false)} className="text-xs text-muted hover:text-fg">Cancel</button>
-          </div>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div>
-              <label htmlFor="tenant-id" className="block text-xs font-medium text-fg mb-1">Tenant ID</label>
-              <input
-                id="tenant-id"
-                type="text"
-                required
-                disabled={!!editing}
-                value={form.id}
-                onChange={(e) => setForm({ ...form, id: e.target.value })}
-                placeholder="payments-org"
-                className="w-full rounded-md border border-line bg-transparent px-3 py-1.5 text-sm font-mono disabled:opacity-60"
-              />
+        <Panel>
+          <form onSubmit={handleSubmit} aria-label={editing ? 'Edit tenant' : 'Register tenant'} className="space-y-4">
+            <Section level={3} title={editing ? `Edit tenant ${editing.id}` : 'New tenant'} />
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              <Field label="Tenant ID">
+                {(c) => <input {...c} type="text" required disabled={!!editing} value={form.id} onChange={field('id')} placeholder="payments-org" className={inputClass + ' font-mono text-xs'} />}
+              </Field>
+              <Field label="Display name">
+                {(c) => <input {...c} type="text" required value={form.display_name} onChange={field('display_name')} placeholder="Payments Engineering" className={inputClass} />}
+              </Field>
+              <Field label="Isolation tier">
+                {(c) => (
+                  <select {...c} value={form.isolation_tier} onChange={(e) => setForm({ ...form, isolation_tier: e.target.value as IsolationTier })} className={selectClass}>
+                    {Object.entries(ISOLATION_LABELS).map(([k, v]) => <option key={k} value={k}>{v.label} — {v.hint}</option>)}
+                  </select>
+                )}
+              </Field>
+              <Field label="Status">
+                {(c) => (
+                  <select {...c} value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value as TenantStatus })} className={selectClass}>
+                    <option value="active">Active</option>
+                    <option value="suspended">Suspended</option>
+                  </select>
+                )}
+              </Field>
+              <Field label="Allowed IdP domains" hint="Comma-separated.">
+                {(c) => <input {...c} type="text" value={form.allowed_domains} onChange={field('allowed_domains')} placeholder="payments.example.com" className={inputClass + ' font-mono text-xs'} />}
+              </Field>
+              <Field label="Default monthly budget hint (USD)" hint="Optional.">
+                {(c) => <input {...c} type="number" min="0" step="0.01" value={form.default_budget_usd} onChange={field('default_budget_usd')} placeholder="5000" className={inputClass + ' tabular-nums'} />}
+              </Field>
+              <Field label="Description" className="md:col-span-2">
+                {(c) => <input {...c} type="text" value={form.description} onChange={field('description')} placeholder="PCI-scoped AI coding & agent workloads" className={inputClass} />}
+              </Field>
             </div>
-            <div>
-              <label htmlFor="tenant-name" className="block text-xs font-medium text-fg mb-1">Display name</label>
-              <input
-                id="tenant-name"
-                type="text"
-                required
-                value={form.display_name}
-                onChange={(e) => setForm({ ...form, display_name: e.target.value })}
-                placeholder="Payments Engineering"
-                className="w-full rounded-md border border-line bg-transparent px-3 py-1.5 text-sm"
-              />
+            <div className="flex justify-end gap-2">
+              <Button onClick={() => setShowForm(false)}>Cancel</Button>
+              <Button type="submit" variant="primary" disabled={saveMut.isPending}>{saveMut.isPending ? 'Saving…' : editing ? 'Update tenant' : 'Create tenant'}</Button>
             </div>
-            <div>
-              <label htmlFor="tenant-isolation" className="block text-xs font-medium text-fg mb-1">Isolation tier</label>
-              <select
-                id="tenant-isolation"
-                value={form.isolation_tier}
-                onChange={(e) => setForm({ ...form, isolation_tier: e.target.value as IsolationTier })}
-                className="w-full rounded-md border border-line bg-canvas px-3 py-1.5 text-sm"
-              >
-                {Object.entries(ISOLATION_LABELS).map(([k, v]) => (
-                  <option key={k} value={k}>{v.label} — {v.hint}</option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label htmlFor="tenant-status" className="block text-xs font-medium text-fg mb-1">Status</label>
-              <select
-                id="tenant-status"
-                value={form.status}
-                onChange={(e) => setForm({ ...form, status: e.target.value as TenantStatus })}
-                className="w-full rounded-md border border-line bg-canvas px-3 py-1.5 text-sm"
-              >
-                <option value="active">Active</option>
-                <option value="suspended">Suspended</option>
-              </select>
-            </div>
-            <div>
-              <label htmlFor="tenant-domains" className="block text-xs font-medium text-fg mb-1">Allowed IdP domains (comma-separated)</label>
-              <input
-                id="tenant-domains"
-                type="text"
-                value={form.allowed_domains}
-                onChange={(e) => setForm({ ...form, allowed_domains: e.target.value })}
-                placeholder="payments.example.com"
-                className="w-full rounded-md border border-line bg-transparent px-3 py-1.5 text-sm font-mono"
-              />
-            </div>
-            <div>
-              <label htmlFor="tenant-budget" className="block text-xs font-medium text-fg mb-1">Default monthly budget hint (USD, optional)</label>
-              <input
-                id="tenant-budget"
-                type="number"
-                min="0"
-                step="0.01"
-                value={form.default_budget_usd}
-                onChange={(e) => setForm({ ...form, default_budget_usd: e.target.value })}
-                placeholder="5000"
-                className="w-full rounded-md border border-line bg-transparent px-3 py-1.5 text-sm tabular-nums"
-              />
-            </div>
-            <div className="md:col-span-2">
-              <label htmlFor="tenant-desc" className="block text-xs font-medium text-fg mb-1">Description</label>
-              <input
-                id="tenant-desc"
-                type="text"
-                value={form.description}
-                onChange={(e) => setForm({ ...form, description: e.target.value })}
-                placeholder="PCI-scoped AI coding & agent workloads"
-                className="w-full rounded-md border border-line bg-transparent px-3 py-1.5 text-sm"
-              />
-            </div>
-          </div>
-          <div className="flex justify-end gap-2">
-            <button type="button" onClick={() => setShowForm(false)} className="rounded-md border border-line px-3 py-1.5 text-sm">Cancel</button>
-            <button
-              type="submit"
-              disabled={saveMut.isPending}
-              className="rounded-md bg-brand-600 px-4 py-1.5 text-sm font-medium text-brand-contrast hover:bg-brand-700 disabled:opacity-60"
-            >
-              {saveMut.isPending ? 'Saving…' : editing ? 'Update tenant' : 'Create tenant'}
-            </button>
-          </div>
-        </form>
+          </form>
+        </Panel>
       )}
 
       {query.isError && <ErrorNotice error={query.error} need="admin" what="tenant directory" onRetry={() => query.refetch()} />}
 
-      <section className="rounded-md border border-line bg-canvas overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-3">
-          <h2 className="text-sm font-semibold">Tenant directory</h2>
-          <input
-            type="search"
-            aria-label="Filter tenants"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Filter by ID, name, or domain…"
-            className="w-64 rounded-md border border-line bg-transparent px-3 py-1 text-sm"
-          />
-        </div>
+      <Section
+        title="Tenant directory"
+        actions={<Field label="Filter tenants">{(c) => <input {...c} type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="ID, name or domain" className={inputClass + ' sm:w-64'} />}</Field>}
+      >
         {query.isLoading ? (
-          <p role="status" className="p-6 text-sm text-muted">Loading tenants…</p>
+          <Loading label="Loading tenants" />
+        ) : all.length === 0 ? (
+          !query.isError && <EmptyState action={<Button onClick={openCreate}>Register tenant</Button>}>No tenants are registered.</EmptyState>
         ) : tenants.length === 0 ? (
-          <p className="p-6 text-sm text-muted">No tenants match the current filter.</p>
+          <EmptyState>No tenants match the filter.</EmptyState>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead className="border-b border-line bg-surface text-xs font-medium text-muted">
-                <tr>
-                  <th className="px-4 py-2.5">Tenant</th>
-                  <th className="px-4 py-2.5">Status</th>
-                  <th className="px-4 py-2.5">Isolation</th>
-                  <th className="px-4 py-2.5 text-right">APs</th>
-                  <th className="px-4 py-2.5 text-right">Budgets</th>
-                  <th className="px-4 py-2.5 text-right">24h Requests</th>
-                  <th className="px-4 py-2.5 text-right">24h Spend</th>
-                  <th className="px-4 py-2.5 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-line">
-                {tenants.map((t) => {
-                  const costs = t.usage_24h?.cost_totals ?? []
-                  const unknownCosts = t.usage_24h?.unknown_cost_records ?? 0
-                  return (
-                    <tr key={t.id} className="hover:bg-surface">
-                      <td className="px-4 py-3">
-                        <button
-                          type="button"
-                          onClick={() => setSelectedId(selectedId === t.id ? null : t.id)}
-                          className="text-left group"
-                        >
-                          <div className="flex items-center gap-2">
-                            <span className="font-medium text-fg group-hover:text-brand-600">{t.spec.display_name || t.id}</span>
-                            {t.is_home && (
-                              <span className="rounded-md bg-brand-50 px-1.5 py-0.5 text-[11px] font-medium text-brand-700">Home</span>
-                            )}
-                          </div>
-                          <span className="block font-mono text-xs text-muted">{t.id}</span>
-                        </button>
-                      </td>
-                      <td className="px-4 py-3">
-                        <span className={`inline-flex rounded-full px-2 py-0.5 text-xs font-medium ${t.spec.status === 'suspended' ? 'bg-status-denied-bg text-status-denied-fg' : 'bg-status-ok-bg text-status-ok-fg'}`}>
-                          {t.spec.status || 'active'}
-                        </span>
-                      </td>
-                      <td className="px-4 py-3 text-xs text-muted">
-                        {ISOLATION_LABELS[t.spec.isolation_tier]?.label ?? t.spec.isolation_tier}
-                      </td>
-                      <td className="px-4 py-3 text-right tabular-nums">{t.counts.access_points}</td>
-                      <td className="px-4 py-3 text-right tabular-nums">{t.counts.budgets}</td>
-                      <td className="px-4 py-3 text-right tabular-nums">{t.usage_24h ? t.usage_24h.requests.toLocaleString() : '—'}</td>
-                      <td className="px-4 py-3 text-right tabular-nums text-xs">
-                        {costs.length > 0 ? costs.map((c, i) => <div key={i}>{formatTotal(c)}</div>) : unknownCosts > 0 ? <span className="text-status-warning-fg">unknown ({unknownCosts})</span> : <span className="text-muted">—</span>}
-                      </td>
-                      <td className="px-4 py-3 text-right space-x-2 whitespace-nowrap">
-                        <button type="button" onClick={() => setSelectedId(t.id)} className="text-xs text-brand-600 hover:underline">Inspect</button>
-                        <button type="button" onClick={() => openEdit(t)} className="text-xs text-muted hover:underline">Edit</button>
+          <Table caption="Tenant directory">
+            <thead>
+              <tr>
+                <Th>Tenant</Th>
+                <Th>Status</Th>
+                <Th>Isolation</Th>
+                <Th align="right">Access points</Th>
+                <Th align="right">Budgets</Th>
+                <Th align="right">24h requests</Th>
+                <Th align="right">24h spend</Th>
+                <Th><span className="sr-only">Actions</span></Th>
+              </tr>
+            </thead>
+            <tbody>
+              {tenants.map((t) => {
+                const costs = t.usage_24h?.cost_totals ?? []
+                const unknownCosts = t.usage_24h?.unknown_cost_records ?? 0
+                return (
+                  <tr key={t.id} className="hover:bg-surface">
+                    <Td>
+                      <div className="flex items-center gap-2">
+                        <span className="font-medium">{t.spec.display_name || t.id}</span>
+                        {t.is_home && <Badge>Home</Badge>}
+                      </div>
+                      <Code>{t.id}</Code>
+                    </Td>
+                    <Td><StatusBadge status={t.spec.status || 'active'} /></Td>
+                    <Td muted>{ISOLATION_LABELS[t.spec.isolation_tier]?.label ?? t.spec.isolation_tier}</Td>
+                    <Td numeric>{t.counts.access_points}</Td>
+                    <Td numeric>{t.counts.budgets}</Td>
+                    <Td numeric>{t.usage_24h ? t.usage_24h.requests.toLocaleString() : <span className="text-muted">unknown</span>}</Td>
+                    <Td numeric>
+                      {costs.length > 0
+                        ? costs.map((c, i) => <div key={i}>{formatTotal(c)}</div>)
+                        : unknownCosts > 0
+                          ? <span className="text-status-warning-fg">unknown ({unknownCosts})</span>
+                          : <span className="text-muted">{t.usage_24h ? 'none' : 'unknown'}</span>}
+                    </Td>
+                    <Td className="whitespace-nowrap">
+                      <div className="flex justify-end gap-2">
+                        <Button size="sm" aria-label={`Inspect ${t.id}`} onClick={() => setSelectedId(t.id)}>Inspect</Button>
+                        <Button size="sm" aria-label={`Edit ${t.id}`} onClick={() => openEdit(t)}>Edit</Button>
                         {!t.is_home && t.registered && (
-                          <button
-                            type="button"
-                            onClick={() => delMut.mutate(t)}
-                            disabled={delMut.isPending}
-                            className="text-xs text-status-denied-fg hover:underline"
-                          >
-                            Delete
-                          </button>
+                          <Button size="sm" variant="danger" aria-label={`Delete ${t.id}`} disabled={delMut.isPending} onClick={() => delMut.mutate(t)}>Delete</Button>
                         )}
-                      </td>
-                    </tr>
-                  )
-                })}
-              </tbody>
-            </table>
-          </div>
+                      </div>
+                    </Td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </Table>
         )}
-      </section>
+      </Section>
 
       {selectedId && (
-        <section aria-label="Tenant summary detail" className="rounded-md border border-line bg-canvas p-5 space-y-4">
-          <div className="flex items-center justify-between">
-            <div>
-              <h2 className="text-base font-semibold">Tenant inspection: <code className="font-mono">{selectedId}</code></h2>
-              <p className="text-xs text-muted">Resource footprint, 24h ledger rollups, and recent control-plane mutations.</p>
-            </div>
-            <button type="button" onClick={() => setSelectedId(null)} className="text-xs text-muted hover:text-fg">Close</button>
-          </div>
+        <Section
+          title="Tenant inspection"
+          description={<>Resource footprint for <Code>{selectedId}</Code>.</>}
+          actions={<Button variant="ghost" onClick={() => setSelectedId(null)}>Close</Button>}
+        >
           {summaryQuery.isLoading ? (
-            <p role="status" className="text-sm text-muted">Loading tenant summary…</p>
+            <Loading label="Loading tenant summary" />
           ) : summaryQuery.isError ? (
             <ErrorNotice error={summaryQuery.error} need="admin" />
           ) : summaryQuery.data ? (
             <div className="space-y-4">
-              <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2 text-center">
-                {[
-                  ['Access points', summaryQuery.data.tenant.counts.access_points],
-                  ['Budgets', summaryQuery.data.tenant.counts.budgets],
-                  ['Models', summaryQuery.data.tenant.counts.model_surfaces],
-                  ['Tools', summaryQuery.data.tenant.counts.tool_connections],
-                  ['Agents', summaryQuery.data.tenant.counts.agent_connections],
-                  ['Hooks', summaryQuery.data.tenant.counts.hook_policies],
-                  ['Alerts', summaryQuery.data.tenant.counts.alert_webhooks],
-                ].map(([label, val]) => (
-                  <div key={String(label)} className="rounded-md border border-line p-2.5">
-                    <p className="text-[11px] text-muted">{label}</p>
-                    <p className="mt-0.5 text-lg font-semibold tabular-nums">{val}</p>
-                  </div>
-                ))}
+              <div className="grid grid-cols-2 gap-4 sm:grid-cols-4 lg:grid-cols-7">
+                <Stat label="Access points" value={summaryQuery.data.tenant.counts.access_points} />
+                <Stat label="Budgets" value={summaryQuery.data.tenant.counts.budgets} />
+                <Stat label="Models" value={summaryQuery.data.tenant.counts.model_surfaces} />
+                <Stat label="Tools" value={summaryQuery.data.tenant.counts.tool_connections} />
+                <Stat label="Agents" value={summaryQuery.data.tenant.counts.agent_connections} />
+                <Stat label="Hooks" value={summaryQuery.data.tenant.counts.hook_policies} />
+                <Stat label="Alerts" value={summaryQuery.data.tenant.counts.alert_webhooks} />
               </div>
-              <div className="rounded-md bg-surface border border-line p-3 text-xs text-muted">
-                <strong className="text-fg">Binding callers to this tenant:</strong> grant <code className="font-mono">aiplex:tenant:{selectedId}</code> in the caller&apos;s RoleBinding or Identity Provider scope mapping. AIPlex rejects multi-tenant ambiguity and never accepts tenant overrides from request headers.
-              </div>
+              <p className="text-sm text-muted">
+                To bind callers to this tenant, grant <Code>aiplex:tenant:{selectedId}</Code> in the caller&apos;s role binding or identity provider scope mapping. AIPlex rejects ambiguous multi-tenant callers and never accepts a tenant from request headers.
+              </p>
             </div>
           ) : null}
-        </section>
+        </Section>
       )}
-    </div>
+    </Page>
   )
 }

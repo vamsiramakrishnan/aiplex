@@ -4,6 +4,7 @@ import { listSubjects, type OverviewSubject, type SubjectKind } from '../api/ove
 import { errorStatus } from '../api/accessPoints'
 import SubjectTable, { type SubjectRow } from './SubjectTable'
 import { CostText, RequestsText, TokensText, lastSeenText } from './OverviewUsageCells'
+import { Button, LoadError, Loading, Notice } from './ui'
 
 const KIND_NOUN: Record<SubjectKind, string> = { agent: 'agents', user: 'users', client: 'clients' }
 
@@ -14,50 +15,48 @@ export default function SubjectsPanel({ kind, since, onOpen }: { kind: SubjectKi
   const cursor = cursors[cursors.length - 1]
   const q = useQuery({ queryKey: ['overview-subjects', kind, since, cursor], queryFn: () => listSubjects(kind, since, cursor) })
 
-  if (q.isLoading) return <p role="status">Loading {KIND_NOUN[kind]}…</p>
+  if (q.isLoading) return <Loading label={`Loading ${KIND_NOUN[kind]}…`} />
   if (q.isError) {
-    const status = errorStatus(q.error)
-    return (
-      <div role="alert" className="rounded-md border border-status-denied-fg p-3 text-sm text-status-denied-fg">
-        <p>{status === 403 ? 'The overview is available to administrators and deployers only.' : `Could not load ${KIND_NOUN[kind]}: ${(q.error as Error).message}`}</p>
-        {status !== 403 && <button type="button" className="mt-2 underline" onClick={() => void q.refetch()}>Retry</button>}
-      </div>
-    )
+    if (errorStatus(q.error) === 403) return <Notice tone="denied" role="alert">The overview is available to administrators and deployers only.</Notice>
+    return <LoadError what={KIND_NOUN[kind]} error={q.error} onRetry={() => void q.refetch()} />
   }
   const page = q.data!
   const byId = new Map(page.subjects.map(s => [s.id, s]))
   const rows: SubjectRow[] = page.subjects.map(s => ({
     kind: s.kind, id: s.id, label: s.display_name,
-    detail: <><span className="font-medium">{s.identity.source}</span>{s.identity.detail ? `: ${s.identity.detail}` : ''}</>,
+    detail: <><div>{s.identity.source}</div>{s.identity.detail && <div className="text-xs text-muted">{s.identity.detail}</div>}</>,
   }))
+  // The server's limitations and the derivation of users, said once.
+  const limitations = [
+    ...(page.limitations ?? []),
+    ...(page.derived_from && page.derived_from.length > 0 && kind === 'user' ? [`Users are derived from: ${page.derived_from.join(', ')}.`] : []),
+  ]
   return (
     <div className="space-y-3">
-      {!!page.limitations?.length && (
-        <ul aria-label="Limitations" className="list-disc ml-5 text-xs text-muted">{page.limitations.map(l => <li key={l}>{l}</li>)}</ul>
-      )}
-      {page.derived_from && page.derived_from.length > 0 && kind === 'user' && <p className="text-xs text-muted">Users are derived from: {page.derived_from.join(', ')}.</p>}
+      {limitations.length > 0 && <p className="text-xs text-muted">{limitations.join(' ')}</p>}
       {page.usage_truncated && (
-        <p role="alert" className="rounded-md border border-status-warning-fg p-2 text-sm text-status-warning-fg">Usage is truncated: totals cover only the newest ledger records scanned. Choose a shorter range for complete numbers.</p>
+        <Notice tone="warning" role="alert">Usage is truncated: totals cover only the newest ledger records scanned. Choose a shorter range for complete numbers.</Notice>
       )}
-      {!page.usage_available && <p role="note" className="text-sm text-status-warning-fg">The usage ledger is not configured, so usage and last seen are unavailable (shown as unknown).</p>}
+      {!page.usage_available && <Notice tone="warning" role="note">The usage ledger is not configured, so usage and last seen are unavailable (shown as unknown).</Notice>}
       <SubjectTable
         rows={rows}
         caption={`${KIND_NOUN[kind]} overview`}
-        empty={`No ${KIND_NOUN[kind]} found for this range.`}
+        empty={`No ${KIND_NOUN[kind]} found for this range; choose a longer range to look further back.`}
+        detailHeader="Identity"
         columns={[
-          { header: 'Access points', cell: r => (byId.get(r.id)?.access_points ?? []).join(', ') || '—' },
+          { header: 'Access points', cell: r => { const aps = byId.get(r.id)?.access_points ?? []; return aps.length ? aps.map(a => <div key={a} className="whitespace-nowrap">{a}</div>) : '—' } },
           { header: 'Last seen', cell: r => (page.usage_available ? lastSeenText(byId.get(r.id)?.last_seen) : 'unknown') },
-          { header: 'Requests', cell: r => <RequestsText usage={page.usage_available ? byId.get(r.id)?.usage : null} /> },
-          { header: 'Tokens', cell: r => <TokensText usage={page.usage_available ? byId.get(r.id)?.usage : null} /> },
-          { header: 'Cost', cell: r => <CostText usage={page.usage_available ? byId.get(r.id)?.usage : null} /> },
+          { header: 'Requests', numeric: true, cell: r => <RequestsText usage={page.usage_available ? byId.get(r.id)?.usage : null} /> },
+          { header: 'Tokens', numeric: true, cell: r => <TokensText usage={page.usage_available ? byId.get(r.id)?.usage : null} /> },
+          { header: 'Cost', numeric: true, cell: r => <CostText usage={page.usage_available ? byId.get(r.id)?.usage : null} /> },
         ]}
-        actions={r => <button type="button" className="text-brand-600 hover:underline" aria-label={`Details for ${r.id}`} onClick={() => onOpen(byId.get(r.id)!)}>Details</button>}
+        actions={r => <Button variant="link" aria-label={`Details for ${r.id}`} onClick={() => onOpen(byId.get(r.id)!)}>Details</Button>}
       />
       {rows.length > 0 && (
         <div className="flex items-center gap-3">
-          <button type="button" className="px-3 py-1 text-sm rounded-md border border-line disabled:opacity-40" disabled={cursors.length <= 1} onClick={() => setCursors(c => c.slice(0, -1))}>Previous</button>
+          <Button size="sm" disabled={cursors.length <= 1} onClick={() => setCursors(c => c.slice(0, -1))}>Previous</Button>
           <span className="text-xs text-muted">Page {cursors.length}</span>
-          <button type="button" className="px-3 py-1 text-sm rounded-md border border-line disabled:opacity-40" disabled={!page.next_cursor} onClick={() => setCursors(c => [...c, page.next_cursor!])}>Next</button>
+          <Button size="sm" disabled={!page.next_cursor} onClick={() => setCursors(c => [...c, page.next_cursor!])}>Next</Button>
         </div>
       )}
     </div>
