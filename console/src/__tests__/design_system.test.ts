@@ -81,7 +81,6 @@ const PENDING: Record<RuleId, string[]> = {
   ],
   arbitrary: [
     'components/SurfaceCapacityPanel.tsx',
-    'hooks/useAuth.tsx',
     'pages/Alerts.tsx',
     'pages/AuditLog.tsx',
     'pages/IntegrationsHub.tsx',
@@ -101,7 +100,9 @@ const BW = /\b(?:text|bg|border|divide|ring|from|via|to)-(?:white|black)\b/
 const DARK = /(^|[\s"'`{])dark:/
 const HEADING = /<h[1-4]\b/
 const BUTTON = /<button\b/
-const ARBITRARY = [/\b[a-z-]+-\[[^\]\s]+\]/, /\[&[^\]\s]*\]:/]
+// A class token sits between whitespace, a quote, a backtick or a variant colon and the next of those, so a
+// regular expression such as /^principal-[0-9a-f]{64}$/ is not mistaken for one.
+const ARBITRARY = [/(?<=^|[\s"'`:{])!?-?[a-z][a-z0-9-]*-\[[^\]\s]+\](?=$|[\s"'`}])/m, /\[&[^\]\s]*\]:/]
 const BAD_RADIUS = /(?<![\w-])rounded(?:-(?:sm|lg|xl|2xl|3xl))?(?![\w-])/
 const SHADOW = /(?<![\w-])shadow(?:-[a-z0-9]+)?(?![\w-])/
 const UPPERCASE = /(?<![\w-])uppercase(?![\w-])/

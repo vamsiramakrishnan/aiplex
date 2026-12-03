@@ -7,7 +7,7 @@ import NativeGovernance from './NativeGovernance'
 import RoleBindings from './RoleBindings'
 import { Button, Code, Field, Notice, Page, PageHeader, Section, Tabs, inputClass } from '../components/ui'
 
-const canonicalPrincipal = /^principal-(?:[0-9a-f]{64})$/
+const canonicalPrincipal = /^principal-[0-9a-f]{64}$/
 interface UserScopes { user_id: string; scopes: string[]; by_plane: Record<string, string[]>; revision?: number }
 export default function Permissions() {
   const cache = useQueryClient()

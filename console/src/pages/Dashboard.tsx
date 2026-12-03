@@ -2,6 +2,7 @@ import { useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useSSE } from '../hooks/useSSE'
 import { authenticatedRequest } from '../api/client'
+import { Badge, Button, EmptyState, Loading, Notice, Page, PageHeader, Section, Stat, StatusBadge, Table, Td, Th } from '../components/ui'
 import { presetSince, sumCosts, sumCounts, tokenHeadline, formatTotal, formatCount, usageSummary, UNKNOWN } from '../api/usage'
 
 /** A field the server did not send is unknown, never zero. */
@@ -71,150 +72,94 @@ export default function Dashboard() {
   const ledgerKnown = !!ledger.data
   const statsDenied = s.policy_denials_24h
 
+  const spend = !ledger.data
+    ? <>{UNKNOWN}{ledger.isError && <span className="block text-xs font-normal text-muted">usage ledger unavailable</span>}</>
+    : costs.length === 0 ? (groups.length ? UNKNOWN : '0')
+    : costs.map(c => <span key={`${c.currency}-${c.basis}`} className="block">{formatTotal(c)} <span className="text-xs font-normal text-muted">{c.basis}</span></span>)
+  const tokens = !ledgerKnown ? UNKNOWN : input.reported || output.reported ? formatCount(tokenTotal.toString()) : groups.length ? UNKNOWN : '0'
+  const deniedCount = denied > 0n ? formatCount(denied.toString()) : statsDenied != null ? formatCount(statsDenied) : ledgerKnown ? formatCount(denied.toString()) : UNKNOWN
+  const modules: Array<{ label: string; dot: string; count: number | null | undefined }> = [
+    { label: 'MCPlex', dot: 'bg-module-mcplex', count: s.mcplex_instances },
+    { label: 'A2APlex', dot: 'bg-module-a2aplex', count: s.a2aplex_instances },
+    { label: 'LLMPlex', dot: 'bg-module-llmplex', count: s.llmplex_instances },
+    { label: 'SkillsPlex', dot: 'bg-module-skillsplex', count: s.skillsplex_instances },
+  ]
+
   return (
-    <div>
-      <h1 className="text-2xl font-bold mb-6">Dashboard</h1>
+    <Page>
+      <PageHeader title="Dashboard" description="Deployed instances, usage ledger figures for the last 24 hours and recent policy denials." />
 
       {statsQuery.isError && <FailedRefresh what="dashboard stats" error={statsQuery.error as Error} hasData={!!statsQuery.data} updatedAt={statsQuery.dataUpdatedAt} onRetry={() => void statsQuery.refetch()} />}
       {ledger.isError && <FailedRefresh what="usage ledger figures" error={ledger.error as Error} hasData={!!ledger.data} updatedAt={ledger.dataUpdatedAt} onRetry={() => void ledger.refetch()} />}
 
-      {/* Top-level stats */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
-        <StatCard label="Total Instances" value={s.total_instances} />
-        <StatCard label="Running" value={s.running_instances} color="green" />
-        <StatCard label="Registered Agents" value={s.registered_agents} />
-        <StatCard label="Active Planes" value={s.active_planes} />
+      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+        <Stat label="Total instances" value={s.total_instances ?? UNKNOWN} />
+        <Stat label="Running" value={s.running_instances ?? UNKNOWN} />
+        <Stat label="Registered agents" value={s.registered_agents ?? UNKNOWN} />
+        <Stat label="Modules in use" value={s.active_planes ?? UNKNOWN} detail="Modules with at least one instance" />
       </div>
 
-      {/* Per-plane + costs */}
-      <div className="grid md:grid-cols-3 gap-6 mb-8">
-        <div className="bg-canvas rounded-md p-4 border">
-          <h3 className="font-semibold text-lg mb-3">Per Plane</h3>
-          <div className="space-y-2">
-            <PlaneRow label="MCPlex" count={s.mcplex_instances} color="mcplex" />
-            <PlaneRow label="A2APlex" count={s.a2aplex_instances} color="a2aplex" />
-            <PlaneRow label="LLMPlex" count={s.llmplex_instances} color="llmplex" />
-            <PlaneRow label="SkillsPlex" count={s.skillsplex_instances} color="skillsplex" />
-          </div>
-        </div>
-
-        <div className="bg-canvas rounded-md p-4 border">
-          <h3 className="font-semibold text-lg mb-3">LLM Costs (24h)</h3>
-          <div className="space-y-3">
-            <div>
-              <p className="text-sm text-muted">Total Spend</p>
-              {!ledger.data ? <p className="text-2xl font-bold">{UNKNOWN}{ledger.isError && <span className="text-sm font-normal text-muted"> (usage ledger unavailable)</span>}</p>
-                : costs.length === 0 ? <p className="text-2xl font-bold">{groups.length ? UNKNOWN : '0'}</p>
-                : <ul>{costs.map(c => <li key={`${c.currency}-${c.basis}`} className="text-2xl font-bold">{formatTotal(c)} <span className="text-xs font-normal text-muted">{c.basis}</span></li>)}</ul>}
-            </div>
-            <div className="flex gap-4">
-              <div>
-                <p className="text-xs text-muted">Tokens</p>
-                <p className="font-semibold">{!ledgerKnown ? UNKNOWN : input.reported || output.reported ? formatCount(tokenTotal.toString()) : groups.length ? UNKNOWN : '0'}</p>
-              </div>
-              <div>
-                <p className="text-xs text-muted">Requests</p>
-                <p className="font-semibold">{ledgerKnown ? formatCount(requests.toString()) : UNKNOWN}</p>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div className="bg-canvas rounded-md p-4 border">
-          <h3 className="font-semibold text-lg mb-3">Activity (24h)</h3>
-          <div className="space-y-2">
-            <div className="flex justify-between text-sm">
-              <span className="text-muted">A2A Delegations</span>
-              <span className="font-semibold">{formatCount(s.a2a_delegations_24h)}</span>
-            </div>
-            <div className="flex justify-between text-sm">
-              <span className="text-muted">Denied requests</span>
-              <span className={`font-semibold ${(denied > 0n || (statsDenied ?? 0) > 0) ? 'text-status-denied-fg' : ''}`}>
-                {denied > 0n ? formatCount(denied.toString()) : statsDenied != null ? formatCount(statsDenied) : ledgerKnown ? formatCount(denied.toString()) : UNKNOWN}
-              </span>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* Policy denials */}
-      <h3 className="font-semibold text-lg mb-3">Recent Policy Denials</h3>
-      {denials.isError && <FailedRefresh what="policy denials" error={denials.error as Error} hasData={!!denials.data} updatedAt={denials.dataUpdatedAt} onRetry={() => void denials.refetch()} />}
-      {denials.isError && !denials.data ? null : denials.isPending ? (
-        <p role="status" className="text-muted text-sm">Loading policy denials…</p>
-      ) : denials.data && denials.data.length > 0 ? (
-        <div className="bg-canvas rounded-md border">
-          <table className="w-full text-sm">
-            <thead className="bg-surface">
-              <tr>
-                <th className="text-left px-4 py-3">Time</th>
-                <th className="text-left px-4 py-3">Plane</th>
-                <th className="text-left px-4 py-3">Agent</th>
-                <th className="text-left px-4 py-3">Action</th>
-                <th className="text-left px-4 py-3">Reason</th>
+      <Section title="Instances by module">
+        <Table caption="Instances by module">
+          <thead><tr><Th>Module</Th><Th align="right">Instances</Th></tr></thead>
+          <tbody>
+            {modules.map(m => (
+              <tr key={m.label}>
+                <Td><span className="inline-flex items-center gap-2"><span aria-hidden="true" className={`h-2 w-2 rounded-full ${m.dot}`} />{m.label}</span></Td>
+                <Td numeric>{m.count ?? UNKNOWN}</Td>
               </tr>
+            ))}
+          </tbody>
+        </Table>
+      </Section>
+
+      <Section title="Last 24 hours" description="From the usage ledger. Cost is shown with its basis, estimated or settled; unknown means the ledger holds no figure.">
+        <div className="grid grid-cols-2 gap-4 lg:grid-cols-5">
+          <Stat label="LLM spend" value={spend} />
+          <Stat label="Tokens" value={tokens} />
+          <Stat label="Requests" value={ledgerKnown ? formatCount(requests.toString()) : UNKNOWN} />
+          <Stat label="Denied requests" value={deniedCount} />
+          <Stat label="A2A delegations" value={formatCount(s.a2a_delegations_24h)} />
+        </div>
+      </Section>
+
+      <Section title="Recent policy denials">
+        {denials.isError && <FailedRefresh what="policy denials" error={denials.error as Error} hasData={!!denials.data} updatedAt={denials.dataUpdatedAt} onRetry={() => void denials.refetch()} />}
+        {denials.isError && !denials.data ? null : denials.isPending ? (
+          <Loading label="Loading policy denials" />
+        ) : denials.data && denials.data.length > 0 ? (
+          <Table caption="Recent policy denials">
+            <thead>
+              <tr><Th>Time</Th><Th>Module</Th><Th>Agent</Th><Th>Action</Th><Th>Reason</Th></tr>
             </thead>
             <tbody>
               {denials.data.map((d) => (
-                <tr key={d.id} className="border-t">
-                  <td className="px-4 py-3 text-muted text-xs">
-                    {d.timestamp ? new Date(d.timestamp).toLocaleTimeString() : UNKNOWN}
-                  </td>
-                  <td className="px-4 py-3">
-                    <span className="px-1.5 py-0.5 bg-surface text-fg text-xs rounded-md">{d.plane}</span>
-                  </td>
-                  <td className="px-4 py-3 font-mono text-xs">{d.agent_id}</td>
-                  <td className="px-4 py-3 font-mono text-xs">{d.action}</td>
-                  <td className="px-4 py-3">
-                    <span className="px-1.5 py-0.5 bg-status-denied-bg text-status-denied-fg text-xs rounded-md">{d.reason}</span>
-                  </td>
+                <tr key={d.id}>
+                  <Td muted>{d.timestamp ? new Date(d.timestamp).toLocaleTimeString() : UNKNOWN}</Td>
+                  <Td><Badge>{d.plane}</Badge></Td>
+                  <Td mono>{d.agent_id}</Td>
+                  <Td mono>{d.action}</Td>
+                  <Td><StatusBadge status={d.reason} tone="denied" /></Td>
                 </tr>
               ))}
             </tbody>
-          </table>
-        </div>
-      ) : (
-        <p className="text-muted text-sm">No policy denials recorded.</p>
-      )}
-    </div>
+          </Table>
+        ) : (
+          <EmptyState>No policy denials recorded.</EmptyState>
+        )}
+      </Section>
+    </Page>
   )
 }
 
 /** Says what is true after a failed fetch: nothing was ever loaded (figures are unknown), or the figures shown are from the last good refresh. */
 function FailedRefresh({ what, error, hasData, updatedAt, onRetry }: { what: string; error: Error; hasData: boolean; updatedAt: number; onRetry: () => void }) {
   return (
-    <div role="alert" className="mb-4 flex items-center gap-3 text-sm text-status-denied-fg">
-      <span>
-        {hasData
-          ? `The latest refresh of ${what} failed (${error.message}). The figures shown are from the last successful refresh at ${new Date(updatedAt).toLocaleTimeString()}.`
-          : `Could not load ${what}: ${error.message}. Figures that depend on them are shown as unknown.`}
-      </span>
-      <button type="button" onClick={onRetry} className="px-3 py-1 text-sm rounded-md bg-surface text-fg">Retry</button>
-    </div>
-  )
-}
-
-function StatCard({ label, value, color }: { label: string; value: number | null | undefined; color?: string }) {
-  return (
-    <div className="bg-canvas rounded-md p-4 border">
-      <p className="text-sm text-muted">{label}</p>
-      <p className={`text-3xl font-bold mt-1 ${color === 'green' && value != null ? 'text-status-ok-fg' : ''}`}>{value ?? UNKNOWN}</p>
-    </div>
-  )
-}
-
-function PlaneRow({ label, count, color }: { label: string; count: number | null | undefined; color: string }) {
-  const colors: Record<string, string> = {
-    mcplex: 'bg-module-mcplex',
-    a2aplex: 'bg-module-a2aplex',
-    llmplex: 'bg-module-llmplex',
-    skillsplex: 'bg-module-skillsplex',
-  }
-  return (
-    <div className="flex items-center gap-3">
-      <span aria-hidden="true" className={`w-3 h-3 rounded-full ${colors[color]}`} />
-      <span className="text-sm flex-1">{label}</span>
-      <span className="font-semibold">{count ?? UNKNOWN}</span>
-    </div>
+    <Notice tone="denied" role="alert">
+      {hasData
+        ? `The latest refresh of ${what} failed (${error.message}). The figures shown are from the last successful refresh at ${new Date(updatedAt).toLocaleTimeString()}.`
+        : `Could not load ${what}: ${error.message}. Figures that depend on them are shown as unknown.`}
+      {' '}<Button variant="link" onClick={onRetry}>Retry</Button>
+    </Notice>
   )
 }

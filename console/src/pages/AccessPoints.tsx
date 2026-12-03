@@ -320,22 +320,28 @@ function OperatorDetail() {
 
       <Section title="Resources">
         {!!spec.models?.length && (
-          <Table caption="Models">
-            <thead><tr><Th>Model name</Th><Th>Surface</Th><Th>Native model</Th></tr></thead>
-            <tbody>{spec.models.map(m => <tr key={m.name}><Td mono>{m.name}</Td><Td mono>{m.surface_ref}</Td><Td mono>{m.native_model}</Td></tr>)}</tbody>
-          </Table>
+          <Section level={3} title="Models">
+            <Table caption="Models">
+              <thead><tr><Th>Model name</Th><Th>Surface</Th><Th>Native model</Th></tr></thead>
+              <tbody>{spec.models.map(m => <tr key={m.name}><Td mono>{m.name}</Td><Td mono>{m.surface_ref}</Td><Td mono>{m.native_model}</Td></tr>)}</tbody>
+            </Table>
+          </Section>
         )}
         {!!spec.tools?.length && (
-          <Table caption="Tool connections">
-            <thead><tr><Th>Tool connection</Th><Th>Exposed tools</Th></tr></thead>
-            <tbody>{spec.tools.map(t => <tr key={t.connection_ref}><Td mono>{t.connection_ref}</Td><Td mono={!!t.expose?.length} muted={!t.expose?.length}>{t.expose?.length ? t.expose.join(', ') : 'everything the connection permits'}</Td></tr>)}</tbody>
-          </Table>
+          <Section level={3} title="Tools">
+            <Table caption="Tool connections">
+              <thead><tr><Th>Tool connection</Th><Th>Exposed tools</Th></tr></thead>
+              <tbody>{spec.tools.map(t => <tr key={t.connection_ref}><Td mono>{t.connection_ref}</Td><Td mono={!!t.expose?.length} muted={!t.expose?.length}>{t.expose?.length ? t.expose.join(', ') : 'everything the connection permits'}</Td></tr>)}</tbody>
+            </Table>
+          </Section>
         )}
         {!!spec.skills?.length && (
-          <Table caption="Skills">
-            <thead><tr><Th>Skill instance</Th></tr></thead>
-            <tbody>{spec.skills.map(sk => <tr key={sk.instance_ref}><Td mono>{sk.instance_ref}</Td></tr>)}</tbody>
-          </Table>
+          <Section level={3} title="Skills">
+            <Table caption="Skills">
+              <thead><tr><Th>Skill instance</Th></tr></thead>
+              <tbody>{spec.skills.map(sk => <tr key={sk.instance_ref}><Td mono>{sk.instance_ref}</Td></tr>)}</tbody>
+            </Table>
+          </Section>
         )}
         {!spec.models?.length && !spec.tools?.length && !spec.skills?.length && <p className="text-sm text-muted">This access point exposes no models, tools or skills.</p>}
         {qosFacts.length > 0 && (

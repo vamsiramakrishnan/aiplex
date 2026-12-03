@@ -1,5 +1,6 @@
 import * as usage from '../api/usage'
 import type { APSummaryGroup } from '../api/accessPointUsage'
+import { Panel, Stat, Table, Td, Th } from './ui'
 
 const muted = 'text-xs text-muted'
 const UNKNOWN = usage.UNKNOWN
@@ -24,19 +25,17 @@ export function UsageHeadline({ groups, label }: { groups: APSummaryGroup[]; lab
   )
   return (
     <div aria-label={label} className="grid gap-4 md:grid-cols-3">
-      <div role="group" aria-label="Requests" className="rounded-md border border-line p-3">
-        <p className={muted}>Requests</p><p className="text-2xl font-semibold">{usage.formatCount(requests.toString())}</p>
-      </div>
-      <div role="group" aria-label="Tokens" className="rounded-md border border-line p-3">
+      <div role="group" aria-label="Requests"><Stat label="Requests" value={usage.formatCount(requests.toString())} /></div>
+      <Panel><div role="group" aria-label="Tokens" className="space-y-1">
         <p className={muted}>Tokens</p>{tokenLine('Input', input)}{tokenLine('Output', output)}
-      </div>
-      <div role="group" aria-label="Cost" className="rounded-md border border-line p-3">
+      </div></Panel>
+      <Panel><div role="group" aria-label="Cost" className="space-y-1">
         <p className={muted}>Cost (per currency and basis)</p>
         {costs.length === 0 ? <p>{UNKNOWN}</p> : (
-          <ul>{costs.map(c => <li key={`${c.currency}-${c.basis}`}><strong>{usage.formatTotal(c)}</strong> <span className={muted}>{c.basis}</span></li>)}</ul>
+          <ul>{costs.map(c => <li key={`${c.currency}-${c.basis}`}><strong className="tabular-nums">{usage.formatTotal(c)}</strong> <span className={muted}>{c.basis}</span></li>)}</ul>
         )}
         {unknownCost > 0n && <p className={muted}>{usage.countNoun(unknownCost.toString(), 'record')} {usage.countVerb(unknownCost.toString())} unknown cost and are not counted above.</p>}
-      </div>
+      </div></Panel>
     </div>
   )
 }
@@ -49,39 +48,36 @@ export default function UsageSummaryTable({ groups, keyField, heading }: {
 }) {
   const max = groups.reduce((m, g) => Math.max(m, Number(g.requests)), 0)
   return (
-    <div className="overflow-x-auto">
-      <table className="w-full text-left text-sm">
-        <caption className="sr-only">{`Usage by ${heading}`}</caption>
-        <thead>
-          <tr className="border-b border-line text-xs text-muted">
-            <th scope="col" className="py-1 pr-4">{heading}</th>
-            <th scope="col" className="pr-4">Requests</th>
-            <th scope="col" className="pr-4">Input tokens</th>
-            <th scope="col" className="pr-4">Output tokens</th>
-            <th scope="col" className="pr-4">Cost</th>
-            <th scope="col">Unknown</th>
-          </tr>
-        </thead>
-        <tbody>
-          {groups.map((g, i) => {
-            const width = max > 0 ? Math.max(2, Math.round((Number(g.requests) / max) * 100)) : 0
-            const unknownUsage = usage.toBig(g.unknown_usage_records), unknownCost = usage.toBig(g.unknown_cost_records)
-            return (
-              <tr key={`${g.key[keyField] ?? ''}-${i}`} className="border-t border-line align-top">
-                <th scope="row" className="py-1 pr-4 font-normal">{g.key[keyField] || '(none)'}</th>
-                <td className="pr-4">
-                  <div>{usage.formatCount(g.requests)}</div>
-                  <div aria-hidden="true" className="mt-1 h-1.5 w-28 rounded-md bg-surface"><div className="h-1.5 rounded-md bg-brand-500" style={{ width: `${width}%` }} /></div>
-                </td>
-                <td className="pr-4">{tokenCell(g, 'input_tokens')}</td>
-                <td className="pr-4">{tokenCell(g, 'output_tokens')}</td>
-                <td className="pr-4">{g.cost.length === 0 ? UNKNOWN : g.cost.map(c => <div key={`${c.currency}-${c.basis}`}>{usage.formatTotal(c)} <span className={muted}>{c.basis}</span></div>)}</td>
-                <td>{unknownUsage === 0n && unknownCost === 0n ? '—' : <span>usage: {usage.formatCount(g.unknown_usage_records)}<br />cost: {usage.formatCount(g.unknown_cost_records)}</span>}</td>
-              </tr>
-            )
-          })}
-        </tbody>
-      </table>
-    </div>
+    <Table caption={`Usage by ${heading}`}>
+      <thead>
+        <tr>
+          <Th>{heading}</Th>
+          <Th align="right">Requests</Th>
+          <Th align="right">Input tokens</Th>
+          <Th align="right">Output tokens</Th>
+          <Th align="right">Cost</Th>
+          <Th>Unknown</Th>
+        </tr>
+      </thead>
+      <tbody>
+        {groups.map((g, i) => {
+          const width = max > 0 ? Math.max(2, Math.round((Number(g.requests) / max) * 100)) : 0
+          const unknownUsage = usage.toBig(g.unknown_usage_records), unknownCost = usage.toBig(g.unknown_cost_records)
+          return (
+            <tr key={`${g.key[keyField] ?? ''}-${i}`}>
+              <th scope="row" className="border-b border-line px-3 py-2 text-left align-top font-normal text-fg">{g.key[keyField] || '(none)'}</th>
+              <Td numeric>
+                <div>{usage.formatCount(g.requests)}</div>
+                <div aria-hidden="true" className="ml-auto mt-1 h-1.5 w-24 rounded-md bg-surface"><div className="h-1.5 rounded-md bg-brand-600" style={{ width: `${width}%` }} /></div>
+              </Td>
+              <Td numeric>{tokenCell(g, 'input_tokens')}</Td>
+              <Td numeric>{tokenCell(g, 'output_tokens')}</Td>
+              <Td numeric>{g.cost.length === 0 ? UNKNOWN : g.cost.map(c => <div key={`${c.currency}-${c.basis}`}>{usage.formatTotal(c)} <span className={muted}>{c.basis}</span></div>)}</Td>
+              <Td className="text-xs">{unknownUsage === 0n && unknownCost === 0n ? '—' : <span>usage: {usage.formatCount(g.unknown_usage_records)}<br />cost: {usage.formatCount(g.unknown_cost_records)}</span>}</Td>
+            </tr>
+          )
+        })}
+      </tbody>
+    </Table>
   )
 }

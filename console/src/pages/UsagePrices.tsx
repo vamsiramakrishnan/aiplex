@@ -4,9 +4,8 @@ import * as api from '../api/usage'
 import { importPriceCatalog, searchPriceCatalog, type PriceCatalogImportResponse } from '../api/integrations'
 import { ErrorPanel } from '../components/UsageError'
 import { useAccess } from '../hooks/useAccess'
+import { Button, EmptyState, Field, Loading, Notice, Panel, Section, Table, Td, Th, checkboxClass, inputClass, selectClass } from '../components/ui'
 
-const field = 'w-full rounded-md border border-line bg-transparent px-3 py-2 text-sm'
-const button = 'rounded-md bg-brand-600 px-4 py-2 text-sm text-brand-contrast disabled:opacity-40'
 const muted = 'text-xs text-muted'
 
 export interface PriceDraft {
@@ -174,143 +173,141 @@ export default function UsagePrices() {
   const setMeter = (name: api.PriceMeter, part: 'numerator' | 'denominator', value: string) => setDraft((d) => ({ ...d, meters: { ...d.meters, [name]: { ...d.meters[name], [part]: value } } }))
   const text = (name: 'id' | 'model_id' | 'provider' | 'currency' | 'scale' | 'effective_from' | 'effective_until' | 'image_size' | 'image_quality') => ({ value: draft[name], onChange: (e: { target: { value: string } }) => setDraft((d) => ({ ...d, [name]: e.target.value })) })
 
-  const meterInputs = (m: api.PriceMeter) => <div key={m} className="grid grid-cols-[1fr_1fr] gap-2"><label className="text-sm">{m} numerator<input className={field} inputMode="numeric" value={draft.meters[m].numerator} onChange={(e) => setMeter(m, 'numerator', e.target.value)} /></label><label className="text-sm">{m} denominator<input className={field} inputMode="numeric" value={draft.meters[m].denominator} onChange={(e) => setMeter(m, 'denominator', e.target.value)} /></label></div>
+  const meterInputs = (m: api.PriceMeter) => <div key={m} className="grid grid-cols-2 gap-3">
+    <Field label={`${m} numerator`}>{(c) => <input {...c} className={inputClass} inputMode="numeric" value={draft.meters[m].numerator} onChange={(e) => setMeter(m, 'numerator', e.target.value)} />}</Field>
+    <Field label={`${m} denominator`}>{(c) => <input {...c} className={inputClass} inputMode="numeric" value={draft.meters[m].denominator} onChange={(e) => setMeter(m, 'denominator', e.target.value)} />}</Field>
+  </div>
 
   const toggleSelected = (cid: string) => setSelectedIDs((prev) => (prev.includes(cid) ? prev.filter((x) => x !== cid) : [...prev, cid]))
 
-  return <section className="space-y-3" aria-label="Model prices">
-    <div className="flex flex-wrap items-center justify-between gap-3">
-      <h2 className="text-lg font-medium">Model prices</h2>
-      <div className="flex items-center gap-2">
-        <button type="button" className="rounded-md border border-line px-3 py-2 text-sm hover:bg-surface" onClick={() => setCatalogOpen((v) => !v)}>
-          {catalogOpen ? 'Close price catalogue' : 'Import from catalogue'}
-        </button>
-        <button type="button" className={button} disabled={!access.isAdmin} title={access.reason('admin')} onClick={() => open({ mode: 'create' }, blankDraft())}>Add price</button>
-      </div>
-    </div>
-    <p className="text-sm text-muted">Prices turn reported token usage into an estimated cost. Without a matching price, a request’s cost stays unknown unless QuotaPlex settles it. Only administrators can change prices.</p>
+  const adminReason = access.isAdmin ? undefined : access.reason('admin')
+  const textField = (label: string, name: Parameters<typeof text>[0], extra: { readOnly?: boolean; maxLength?: number; inputMode?: 'numeric'; placeholder?: string } = {}) =>
+    <Field label={label}>{(c) => <input {...c} className={inputClass} {...text(name)} {...extra} />}</Field>
+
+  return <Section title="Model prices"
+    description="Prices turn reported token usage into an estimated cost. Without a matching price, a request’s cost stays unknown unless QuotaPlex settles it. Only administrators can change prices."
+    actions={<>
+      <Button onClick={() => setCatalogOpen((v) => !v)}>{catalogOpen ? 'Close price catalogue' : 'Import from catalogue'}</Button>
+      <Button variant="primary" disabledReason={adminReason} onClick={() => open({ mode: 'create' }, blankDraft())}>Add price</Button>
+    </>}>
 
     {catalogOpen && (
-      <div aria-label="Bundled price catalogue" className="rounded-md border border-line bg-canvas p-4 space-y-3">
-        <div className="flex flex-wrap items-end justify-between gap-3">
-          <div className="flex flex-wrap items-end gap-3 flex-1">
-            <div>
-              <label htmlFor="cat-src" className="block text-xs font-medium mb-1">Catalogue source</label>
-              <select id="cat-src" value={catalogSource} onChange={(e) => { setCatalogSource(e.target.value); setSelectedIDs([]) }} className="rounded-md border border-line bg-canvas px-2.5 py-1.5 text-sm">
-                <option value="litellm">LiteLLM snapshot</option>
-                <option value="models.dev">models.dev snapshot</option>
-              </select>
-            </div>
-            <div className="flex-1 min-w-[200px]">
-              <label htmlFor="cat-q" className="block text-xs font-medium mb-1">Search model or provider</label>
-              <input id="cat-q" type="search" value={catalogQ} onChange={(e) => setCatalogQ(e.target.value)} placeholder="claude-sonnet, gpt-4o, gemini-2.5…" className="w-full rounded-md border border-line bg-transparent px-3 py-1.5 text-sm" />
-            </div>
+      <div role="group" aria-label="Bundled price catalogue">
+        <Panel className="space-y-4">
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Catalogue source">{(c) => <select {...c} className={selectClass} value={catalogSource} onChange={(e) => { setCatalogSource(e.target.value); setSelectedIDs([]) }}>
+              <option value="litellm">LiteLLM snapshot</option>
+              <option value="models.dev">models.dev snapshot</option>
+            </select>}</Field>
+            <Field label="Search model or provider">{(c) => <input {...c} type="search" className={inputClass} value={catalogQ} onChange={(e) => setCatalogQ(e.target.value)} placeholder="claude-sonnet, gpt-4o, gemini-2.5…" />}</Field>
           </div>
-          <div className="flex items-center gap-2">
-            <button type="button" disabled={!access.isAdmin || selectedIDs.length === 0 || importMut.isPending} onClick={() => importMut.mutate(true)} className="rounded-md border border-line px-3 py-1.5 text-xs font-medium disabled:opacity-40">
-              Dry run ({selectedIDs.length})
-            </button>
-            <button type="button" disabled={!access.isAdmin || selectedIDs.length === 0 || importMut.isPending} onClick={() => importMut.mutate(false)} className="rounded-md bg-brand-600 px-3 py-1.5 text-xs font-medium text-brand-contrast hover:bg-brand-700 disabled:opacity-40">
-              {importMut.isPending ? 'Importing…' : `Import selected (${selectedIDs.length})`}
-            </button>
+          <div className="flex flex-wrap gap-x-6 gap-y-2 text-sm text-muted">
+            <label className="inline-flex items-center gap-2"><input type="checkbox" className={checkboxClass} checked={acceptPartial} onChange={(e) => setAcceptPartial(e.target.checked)} /> Accept partial conversions (import supported meters)</label>
+            <label className="inline-flex items-center gap-2"><input type="checkbox" className={checkboxClass} checked={replaceExisting} onChange={(e) => setReplaceExisting(e.target.checked)} /> Overwrite existing price IDs</label>
           </div>
-        </div>
-        <div className="flex flex-wrap gap-4 text-xs text-muted">
-          <label className="inline-flex items-center gap-1.5"><input type="checkbox" checked={acceptPartial} onChange={(e) => setAcceptPartial(e.target.checked)} /> Accept partial conversions (import supported meters)</label>
-          <label className="inline-flex items-center gap-1.5"><input type="checkbox" checked={replaceExisting} onChange={(e) => setReplaceExisting(e.target.checked)} /> Overwrite existing price IDs</label>
-        </div>
-        {catalogQuery.isPending ? (
-          <p role="status" className="text-xs text-muted">Searching bundled catalogue…</p>
-        ) : catalogQuery.isError ? (
-          <ErrorPanel error={catalogQuery.error} what="price catalogue" onRetry={() => void catalogQuery.refetch()} />
-        ) : (
-          <div className="max-h-60 overflow-y-auto border border-line rounded-md">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-surface border-b border-line sticky top-0">
+          {catalogQuery.isPending ? (
+            <Loading label="Searching bundled catalogue…" />
+          ) : catalogQuery.isError ? (
+            <ErrorPanel error={catalogQuery.error} what="price catalogue" onRetry={() => void catalogQuery.refetch()} />
+          ) : (catalogQuery.data?.entries ?? []).length === 0 ? (
+            <EmptyState>No catalogue entries match this search. Try a shorter model or provider name.</EmptyState>
+          ) : (
+            <Table className="max-h-60 overflow-y-auto" caption="Catalogue prices">
+              <thead>
                 <tr>
-                  <th className="p-2 w-8"></th>
-                  <th className="p-2">Provider / Model</th>
-                  <th className="p-2 text-right">Input / 1M</th>
-                  <th className="p-2 text-right">Output / 1M</th>
-                  <th className="p-2 text-right">Cache read / 1M</th>
+                  <Th><span className="sr-only">Select</span></Th>
+                  <Th>Provider / model</Th>
+                  <Th align="right">Input / 1M</Th>
+                  <Th align="right">Output / 1M</Th>
+                  <Th align="right">Cache read / 1M</Th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-line">
+              <tbody>
                 {(catalogQuery.data?.entries ?? []).map((entry) => {
                   const cid = `${entry.provider}/${entry.model}`
                   return (
-                    <tr key={cid} className="hover:bg-surface">
-                      <td className="p-2"><input type="checkbox" aria-label={`Select ${cid}`} checked={selectedIDs.includes(cid)} onChange={() => toggleSelected(cid)} /></td>
-                      <td className="p-2 font-mono">{cid}</td>
-                      <td className="p-2 text-right tabular-nums">{entry.input_per_mtok ? `$${entry.input_per_mtok}` : '—'}</td>
-                      <td className="p-2 text-right tabular-nums">{entry.output_per_mtok ? `$${entry.output_per_mtok}` : '—'}</td>
-                      <td className="p-2 text-right tabular-nums">{entry.cache_read_per_mtok ? `$${entry.cache_read_per_mtok}` : '—'}</td>
+                    <tr key={cid}>
+                      <Td><input type="checkbox" className={checkboxClass} aria-label={`Select ${cid}`} checked={selectedIDs.includes(cid)} onChange={() => toggleSelected(cid)} /></Td>
+                      <Td mono>{cid}</Td>
+                      <Td numeric>{entry.input_per_mtok ? `$${entry.input_per_mtok}` : '—'}</Td>
+                      <Td numeric>{entry.output_per_mtok ? `$${entry.output_per_mtok}` : '—'}</Td>
+                      <Td numeric>{entry.cache_read_per_mtok ? `$${entry.cache_read_per_mtok}` : '—'}</Td>
                     </tr>
                   )
                 })}
               </tbody>
-            </table>
+            </Table>
+          )}
+          <div className="flex flex-wrap items-center gap-2">
+            <Button disabledReason={adminReason} disabled={selectedIDs.length === 0 || importMut.isPending} onClick={() => importMut.mutate(true)}>Dry run ({selectedIDs.length})</Button>
+            <Button disabledReason={adminReason} disabled={selectedIDs.length === 0 || importMut.isPending} onClick={() => importMut.mutate(false)}>
+              {importMut.isPending ? 'Importing…' : `Import selected (${selectedIDs.length})`}
+            </Button>
+            {selectedIDs.length === 0 && <span className={muted}>Select at least one catalogue entry to import.</span>}
           </div>
-        )}
-        {importRes && (
-          <div role="status" className="rounded-md border border-line bg-surface p-2.5 text-xs space-y-1">
-            <p className="font-medium">{importRes.dry_run ? 'Dry-run preview:' : 'Import complete:'} {importRes.imported} price(s) processed from {importRes.source}.</p>
-            {importRes.results.map((r) => (
-              <p key={r.catalog_id} className="font-mono text-[11px]">{r.catalog_id} → {r.action}{r.price_id ? ` (${r.price_id})` : ''}{r.error ? ` — ${r.error}` : ''}</p>
-            ))}
-          </div>
-        )}
+          {importRes && (
+            <div role="status" className="space-y-1 rounded-md border border-line bg-surface p-3 text-sm">
+              <p className="font-medium">{importRes.dry_run ? 'Dry run preview:' : 'Import complete:'} {importRes.imported} price(s) processed from {importRes.source}.</p>
+              {importRes.results.map((r) => (
+                <p key={r.catalog_id} className="font-mono text-xs">{r.catalog_id} → {r.action}{r.price_id ? ` (${r.price_id})` : ''}{r.error ? ` — ${r.error}` : ''}</p>
+              ))}
+            </div>
+          )}
+        </Panel>
       </div>
     )}
-    {message && <p role="alert" className="rounded-md border border-status-denied-fg p-3 text-sm text-status-denied-fg">{message}</p>}
-    {conflict && <div role="alert" className="rounded-md border border-status-warning-fg p-3 text-sm text-status-warning-fg"><p>This price was changed by someone else (or already exists), so nothing was saved.</p>{editing ? <button type="button" className="mt-2 underline" disabled={busy} onClick={() => void loadLatest()}>Load latest revision</button> : <p className="mt-1">The list below has been refreshed.</p>}</div>}
+    {message && <Notice tone="denied" role="alert">{message}</Notice>}
+    {conflict && <Notice tone="warning" role="alert"><p>This price was changed by someone else (or already exists), so nothing was saved.</p>{editing ? <p className="mt-2"><Button variant="link" disabled={busy} onClick={() => void loadLatest()}>Load latest revision</Button></p> : <p className="mt-1">The list below has been refreshed.</p>}</Notice>}
 
-    {query.isPending ? <p role="status">Loading prices…</p>
+    {query.isPending ? <Loading label="Loading prices…" />
       : query.isError ? <ErrorPanel error={query.error} what="model prices" onRetry={() => void query.refetch()} />
-      : query.data.length === 0 ? <p role="status">No prices configured. Cost is unknown until a price is configured or quota settles it.</p>
-      : <div className="overflow-x-auto"><table className="w-full text-left text-sm">
-        <caption className="sr-only">Configured model prices</caption>
-        <thead><tr className="border-b border-line">{['ID', 'Model', 'Provider', 'Currency / scale', 'Meters (minor units per quantity)', 'Selectors', 'Effective', 'Revision', 'Actions'].map((h) => <th key={h} scope="col" className="py-2 pr-4">{h}</th>)}</tr></thead>
-        <tbody>{query.data.map((p) => <tr key={p.id} className="border-t border-line align-top">
-          <th scope="row" className="py-2 pr-4 font-normal">{p.id}</th><td className="pr-4">{p.spec.model_id}{p.spec.source && <div className={muted}>imported from {p.spec.source.catalog}{p.spec.source.retrieved_at ? `, snapshot ${p.spec.source.retrieved_at}` : ''}: list price, can be stale</div>}</td><td className="pr-4">{p.spec.provider || '—'}</td>
-          <td className="pr-4">{p.spec.currency} / {p.spec.scale}</td><td className="pr-4 font-mono text-xs">{describeMeters(p.spec)}</td>
-          <td className="pr-4 text-xs">{describeSelectors(p.spec)}</td>
-          <td className="pr-4 text-xs">{p.spec.effective_from || p.spec.effective_until ? `${p.spec.effective_from ?? '…'} → ${p.spec.effective_until ?? '…'}` : 'always'}</td>
-          <td className="pr-4">{p.revision}</td>
-          <td className="whitespace-nowrap">{confirmDelete?.id === p.id
-            ? <span>Delete {p.id}? <button type="button" className="underline" disabled={busy} onClick={() => void remove(p)}>Confirm delete</button> <button type="button" className="underline" onClick={() => setConfirmDelete(null)}>Cancel</button></span>
-            : <><button type="button" className="mr-3 underline disabled:opacity-50" disabled={!access.isAdmin} title={access.reason('admin')} aria-label={`Edit price ${p.id}`} onClick={() => open({ mode: 'edit', revision: p.revision }, draftFromPrice(p.spec))}>Edit</button><button type="button" className="underline disabled:opacity-50" disabled={!access.isAdmin} title={access.reason('admin')} aria-label={`Delete price ${p.id}`} onClick={() => { setConfirmDelete(p); setMessage(''); setConflict(false) }}>Delete</button></>}</td>
+      : query.data.length === 0 ? <EmptyState>No prices configured. Cost is unknown until a price is configured or quota settles it.</EmptyState>
+      : <Table caption="Configured model prices">
+        <thead><tr><Th>ID</Th><Th>Model</Th><Th>Provider</Th><Th>Currency / scale</Th><Th title="Rates in minor units per quantity">Meters</Th><Th>Selectors</Th><Th>Effective</Th><Th align="right">Revision</Th><Th>Actions</Th></tr></thead>
+        <tbody>{query.data.map((p) => <tr key={p.id}>
+          <th scope="row" className="border-b border-line px-3 py-2 text-left align-top font-normal text-fg">{p.id}</th>
+          <Td>{p.spec.model_id}{p.spec.source && <div className={muted}>imported from {p.spec.source.catalog}{p.spec.source.retrieved_at ? `, snapshot ${p.spec.source.retrieved_at}` : ''}: list price, can be stale</div>}</Td>
+          <Td>{p.spec.provider || '—'}</Td>
+          <Td>{p.spec.currency} / {p.spec.scale}</Td><Td mono>{describeMeters(p.spec)}</Td>
+          <Td className="text-xs">{describeSelectors(p.spec)}</Td>
+          <Td className="text-xs">{p.spec.effective_from || p.spec.effective_until ? `${p.spec.effective_from ?? '…'} → ${p.spec.effective_until ?? '…'}` : 'always'}</Td>
+          <Td numeric>{p.revision}</Td>
+          <Td className="whitespace-nowrap">{confirmDelete?.id === p.id
+            ? <span className="inline-flex flex-wrap items-center gap-2">Delete {p.id}? <Button variant="danger" size="sm" disabled={busy} onClick={() => void remove(p)}>Confirm delete</Button> <Button variant="ghost" size="sm" onClick={() => setConfirmDelete(null)}>Cancel</Button></span>
+            : <span className="inline-flex items-center gap-2"><Button size="sm" disabledReason={adminReason} aria-label={`Edit price ${p.id}`} onClick={() => open({ mode: 'edit', revision: p.revision }, draftFromPrice(p.spec))}>Edit</Button><Button variant="danger" size="sm" disabledReason={adminReason} aria-label={`Delete price ${p.id}`} onClick={() => { setConfirmDelete(p); setMessage(''); setConflict(false) }}>Delete</Button></span>}</Td>
         </tr>)}</tbody>
-      </table></div>}
+      </Table>}
 
-    {editing && <form ref={formRef} aria-label={editing.mode === 'create' ? 'Add price' : `Edit price ${draft.id}`} onSubmit={(e) => void save(e)} className="space-y-4 rounded-md border border-line p-4">
-      <h3 className="font-medium">{editing.mode === 'create' ? 'Add price' : `Edit price (revision ${editing.revision})`}</h3>
-      {problems.length > 0 && <ul role="alert" className="list-disc pl-5 text-sm text-status-denied-fg">{problems.map((p) => <li key={p}>{p}</li>)}</ul>}
-      <div className="grid gap-3 sm:grid-cols-3">
-        <label className="text-sm">Price ID<input className={field} {...text('id')} readOnly={editing.mode === 'edit'} /></label>
-        <label className="text-sm">Model ID<input className={field} {...text('model_id')} /></label>
-        <label className="text-sm">Provider (optional)<input className={field} {...text('provider')} /></label>
-        <label className="text-sm">Currency<input className={field} {...text('currency')} maxLength={3} /></label>
-        <label className="text-sm">Scale (decimal places of the minor unit)<input className={field} inputMode="numeric" {...text('scale')} /></label>
-      </div>
-      <fieldset><legend className="text-sm font-medium">Token and request meters</legend><p className={muted}>Rate = numerator minor units (at the scale above) per denominator raw units. A numerator of 0 declares a meter free; leave both blank if it is not priced.</p>
-        <div className="mt-2 grid gap-2 sm:grid-cols-2">{api.PRICE_METERS.map(meterInputs)}</div>
-      </fieldset>
-      <fieldset><legend className="text-sm font-medium">Modality token meters</legend><p className={muted}>Audio, image, video and text splits are part of the input or output tokens. A split you price here is charged at its own rate and taken out of the parent total, so it is not counted twice. If a modality is priced and cache reads or writes are priced too, a record whose cache counters are unknown cannot be priced.</p>
-        <div className="mt-2 grid gap-2 sm:grid-cols-2">{api.MODALITY_METERS.map(meterInputs)}</div>
-      </fieldset>
-      <fieldset><legend className="text-sm font-medium">Unit meters</legend><p className={muted}>Milliseconds of audio, voice session or video, and the count of generated images. These are separate quantities, never tokens: a rate of 1 per 1000 on a milliseconds meter means 1 minor unit per second.</p>
-        <div className="mt-2 grid gap-2 sm:grid-cols-2">{api.UNIT_METERS.map(meterInputs)}</div>
-      </fieldset>
-      <fieldset><legend className="text-sm font-medium">Selectors (optional)</legend><p className={muted}>Narrow the price to some exchanges. A price without a selector matches any value; when several prices match, the one with the most selectors wins, and an exact tie prices nothing.</p>
-        <div className="mt-2 grid gap-3 sm:grid-cols-3">
-          <label className="text-sm">Batch<select className={field} value={draft.batch} onChange={(e) => setDraft((d) => ({ ...d, batch: e.target.value as PriceDraft['batch'] }))}><option value="">Any exchange</option><option value="true">Batch exchanges only</option><option value="false">Non-batch exchanges only</option></select></label>
-          <label className="text-sm">Image size<input className={field} placeholder="1024x1024" {...text('image_size')} /></label>
-          <label className="text-sm">Image quality<input className={field} placeholder="high" {...text('image_quality')} /></label>
+    {editing && <form ref={formRef} aria-label={editing.mode === 'create' ? 'Add price' : `Edit price ${draft.id}`} onSubmit={(e) => void save(e)}>
+      <Panel className="space-y-4">
+        <Section level={3} title={editing.mode === 'create' ? 'Add price' : `Edit price (revision ${editing.revision})`} />
+        {problems.length > 0 && <ul role="alert" className="list-disc pl-5 text-sm text-status-denied-fg">{problems.map((p) => <li key={p}>{p}</li>)}</ul>}
+        <div className="grid gap-4 sm:grid-cols-3">
+          {textField('Price ID', 'id', { readOnly: editing.mode === 'edit' })}
+          {textField('Model ID', 'model_id')}
+          {textField('Provider (optional)', 'provider')}
+          {textField('Currency', 'currency', { maxLength: 3 })}
+          {textField('Scale (decimal places of the minor unit)', 'scale', { inputMode: 'numeric' })}
         </div>
-      </fieldset>
-      <div className="grid gap-3 sm:grid-cols-2"><label className="text-sm">Effective from (RFC 3339, optional)<input className={field} placeholder="2026-11-01T00:00:00Z" {...text('effective_from')} /></label><label className="text-sm">Effective until (RFC 3339, optional)<input className={field} placeholder="2027-01-01T00:00:00Z" {...text('effective_until')} /></label></div>
-      <div className="flex gap-3"><button type="submit" className={button} disabled={busy}>Save price</button><button type="button" className="underline" onClick={close}>Cancel</button></div>
+        <fieldset className="space-y-2"><legend className="text-sm font-medium text-fg">Token and request meters</legend><p className={muted}>Rate = numerator minor units (at the scale above) per denominator raw units. A numerator of 0 declares a meter free; leave both blank if it is not priced.</p>
+          <div className="grid gap-3 sm:grid-cols-2">{api.PRICE_METERS.map(meterInputs)}</div>
+        </fieldset>
+        <fieldset className="space-y-2"><legend className="text-sm font-medium text-fg">Modality token meters</legend><p className={muted}>Audio, image, video and text splits are part of the input or output tokens. A split you price here is charged at its own rate and taken out of the parent total, so it is not counted twice. If a modality is priced and cache reads or writes are priced too, a record whose cache counters are unknown cannot be priced.</p>
+          <div className="grid gap-3 sm:grid-cols-2">{api.MODALITY_METERS.map(meterInputs)}</div>
+        </fieldset>
+        <fieldset className="space-y-2"><legend className="text-sm font-medium text-fg">Unit meters</legend><p className={muted}>Milliseconds of audio, voice session or video, and the count of generated images. These are separate quantities, never tokens: a rate of 1 per 1000 on a milliseconds meter means 1 minor unit per second.</p>
+          <div className="grid gap-3 sm:grid-cols-2">{api.UNIT_METERS.map(meterInputs)}</div>
+        </fieldset>
+        <fieldset className="space-y-2"><legend className="text-sm font-medium text-fg">Selectors (optional)</legend><p className={muted}>Narrow the price to some exchanges. A price without a selector matches any value; when several prices match, the one with the most selectors wins, and an exact tie prices nothing.</p>
+          <div className="grid gap-4 sm:grid-cols-3">
+            <Field label="Batch">{(c) => <select {...c} className={selectClass} value={draft.batch} onChange={(e) => setDraft((d) => ({ ...d, batch: e.target.value as PriceDraft['batch'] }))}><option value="">Any exchange</option><option value="true">Batch exchanges only</option><option value="false">Non-batch exchanges only</option></select>}</Field>
+            {textField('Image size', 'image_size', { placeholder: '1024x1024' })}
+            {textField('Image quality', 'image_quality', { placeholder: 'high' })}
+          </div>
+        </fieldset>
+        <div className="grid gap-4 sm:grid-cols-2">{textField('Effective from (RFC 3339, optional)', 'effective_from', { placeholder: '2026-11-01T00:00:00Z' })}{textField('Effective until (RFC 3339, optional)', 'effective_until', { placeholder: '2027-01-01T00:00:00Z' })}</div>
+        <div className="flex gap-3"><Button type="submit" variant="primary" disabled={busy}>Save price</Button><Button variant="ghost" onClick={close}>Cancel</Button></div>
+      </Panel>
     </form>}
-  </section>
+  </Section>
 }
