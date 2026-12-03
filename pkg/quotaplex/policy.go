@@ -461,9 +461,16 @@ func ValidateDemand(demand Demand) error {
 	} else if demand.Context.ActorID != "" {
 		return fmt.Errorf("trusted actor snapshot is missing")
 	}
-	if demand.ParentAttemptID != "" {
-		if policyText(demand.ParentAttemptID, true) != nil || demand.ParentAttemptID == demand.AttemptID {
-			return fmt.Errorf("invalid parent attempt identifier")
+	if len(demand.ParentAttemptIDs) > 8 {
+		return fmt.Errorf("too many parent attempt identifiers")
+	}
+	if len(demand.ParentAttemptIDs) > 0 {
+		seenParents := make(map[string]bool, len(demand.ParentAttemptIDs))
+		for _, pid := range demand.ParentAttemptIDs {
+			if pid == "" || policyText(pid, true) != nil || pid == demand.AttemptID || seenParents[pid] {
+				return fmt.Errorf("invalid parent attempt identifier")
+			}
+			seenParents[pid] = true
 		}
 	}
 	if len(demand.Bounds) == 0 || len(demand.Bounds) > 64 {

@@ -1587,13 +1587,11 @@ func (h *ConnectedHandler) prepareSkillQuotaLease(
 	})
 }
 
-func settleSkillQuotaLease(
+func beginSkillQuotaLease(
 	ctx context.Context,
 	usage *usageCapture,
 	rawLease execution.Lease,
-	sk *skillsplex.Skill,
-	ver *skillsplex.SkillVersion,
-) (string, error) {
+) (execution.Lease, string, error) {
 	var attemptID string
 	if receipt, ok := rawLease.(execution.Receipt); ok {
 		attemptID = receipt.AttemptID()
@@ -1604,7 +1602,19 @@ func settleSkillQuotaLease(
 	}
 	if dispErr := lease.BeforeDispatch(ctx); dispErr != nil {
 		_ = lease.Finish(ctx, execution.Result{Err: dispErr, NotSent: true})
-		return attemptID, dispErr
+		return nil, attemptID, dispErr
+	}
+	return lease, attemptID, nil
+}
+
+func finishSkillQuotaLease(
+	ctx context.Context,
+	lease execution.Lease,
+	sk *skillsplex.Skill,
+	ver *skillsplex.SkillVersion,
+) error {
+	if lease == nil {
+		return nil
 	}
 	if obsErr := lease.Observe(ctx, execution.Observation{
 		Source:     "upstream",
@@ -1614,13 +1624,27 @@ func settleSkillQuotaLease(
 		Terminal:   true,
 	}); obsErr != nil {
 		_ = lease.Finish(ctx, execution.Result{Err: obsErr})
-		return attemptID, obsErr
+		return obsErr
 	}
-	if finErr := lease.Finish(ctx, execution.Result{
+	return lease.Finish(ctx, execution.Result{
 		StatusCode:       http.StatusOK,
 		ResponseComplete: true,
 		Terminal:         true,
-	}); finErr != nil {
+	})
+}
+
+func settleSkillQuotaLease(
+	ctx context.Context,
+	usage *usageCapture,
+	rawLease execution.Lease,
+	sk *skillsplex.Skill,
+	ver *skillsplex.SkillVersion,
+) (string, error) {
+	lease, attemptID, dispErr := beginSkillQuotaLease(ctx, usage, rawLease)
+	if dispErr != nil {
+		return attemptID, dispErr
+	}
+	if finErr := finishSkillQuotaLease(ctx, lease, sk, ver); finErr != nil {
 		return attemptID, finErr
 	}
 	return attemptID, nil

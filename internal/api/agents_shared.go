@@ -2439,22 +2439,23 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 		parentQuotaAttemptID = receipt.AttemptID()
 	}
 	if parentQuotaAttemptID != "" {
-		childDispatchCtx = withParentQuotaAttempt(childDispatchCtx, parentQuotaAttemptID)
+		childDispatchCtx = withParentQuotaAttempts(childDispatchCtx, parentQuotaAttemptID)
 		if modelReq != nil {
-			modelReq = modelReq.WithContext(withParentQuotaAttempt(modelReq.Context(), parentQuotaAttemptID))
+			modelReq = modelReq.WithContext(withParentQuotaAttempts(modelReq.Context(), parentQuotaAttemptID))
 		}
 	}
 
 	var prepared []preparedSkill
 	if len(resolvedSkills) > 0 {
 		prepared = make([]preparedSkill, 0, len(resolvedSkills))
+		var firstSkillQuotaAttemptID string
 		for idx, rs := range resolvedSkills {
 			childSkillCtx, _ := newChildRequestContext(r.Context(), parentReqID)
 			if effectiveCall != nil {
 				childSkillCtx = withAccessPointCall(childSkillCtx, effectiveCall)
 			}
-			if parentQuotaAttemptID != "" {
-				childSkillCtx = withParentQuotaAttempt(childSkillCtx, parentQuotaAttemptID)
+			if parentQuotaAttemptID != "" || firstSkillQuotaAttemptID != "" {
+				childSkillCtx = withParentQuotaAttempts(childSkillCtx, parentQuotaAttemptID, firstSkillQuotaAttemptID)
 			}
 			childSkillReq := r.WithContext(childSkillCtx)
 			if h.Quota != nil {
@@ -2464,9 +2465,9 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 					if rawParentLease != nil {
 						_ = rawParentLease.Abort(r.Context())
 					}
-					for _, prev := range prepared {
-						if prev.lease != nil {
-							_ = prev.lease.Abort(prev.req.Context())
+					for prevIdx := len(prepared) - 1; prevIdx >= 0; prevIdx-- {
+						if prepared[prevIdx].lease != nil {
+							_ = prepared[prevIdx].lease.Abort(prepared[prevIdx].req.Context())
 						}
 					}
 					sink := newBufferedResponseWriter()
@@ -2492,6 +2493,11 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 					h.flushLedger()
 					writeQuotaFailure(w, r, prepErr)
 					return
+				}
+				if idx == 0 {
+					if receipt, ok := rawLease.(execution.Receipt); ok {
+						firstSkillQuotaAttemptID = receipt.AttemptID()
+					}
 				}
 				prepared = append(prepared, preparedSkill{rs: rs, req: childSkillReq, lease: rawLease})
 			} else {
@@ -2536,9 +2542,9 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 			var dispErr error
 			parentLease, parentAttemptID, dispErr = beginSharedAgentQuotaLease(r.Context(), parentUsage, rawParentLease)
 			if dispErr != nil {
-				for _, ps := range prepared {
-					if ps.lease != nil {
-						_ = ps.lease.Abort(ps.req.Context())
+				for prevIdx := len(prepared) - 1; prevIdx >= 0; prevIdx-- {
+					if prepared[prevIdx].lease != nil {
+						_ = prepared[prevIdx].lease.Abort(prepared[prevIdx].req.Context())
 					}
 				}
 				quotaFailedErr = dispErr
@@ -2548,12 +2554,15 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 			}
 		}
 
-		for idx, ps := range prepared {
-			sink := newBufferedResponseWriter()
-			var settleErr error
-			func() {
-				bw, _, usage := h.beginUsage(sink, ps.req, tenant, usageledger.PlaneSkills, ps.rs.sk.ID)
-				defer usage.finish()
+		if len(prepared) > 0 {
+			type activeSkillExchange struct {
+				ps      preparedSkill
+				bw      http.ResponseWriter
+				usage   *usageCapture
+				wrapped execution.Lease
+			}
+			exchanges := make([]activeSkillExchange, len(prepared))
+			setSkillMeta := func(usage *usageCapture, ps preparedSkill) {
 				usage.set(func(rec *usageledger.Record) {
 					rec.Provider = "aiplex-skills"
 					rec.Operation = "skills/bundle"
@@ -2567,24 +2576,59 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 						rec.PrincipalID = caller.PrincipalID
 					}
 				})
+			}
+			for idx, ps := range prepared {
 				if ps.lease == nil {
-					usage.uncosted()
-					bw.WriteHeader(http.StatusOK)
-					return
+					exchanges[idx] = activeSkillExchange{ps: ps}
+					continue
 				}
-				_, settleErr = settleSkillQuotaLease(ps.req.Context(), usage, ps.lease, ps.rs.sk, ps.rs.ver)
-				if settleErr != nil {
-					bw.WriteHeader(quotaErrorStatus(settleErr))
-					return
-				}
-				bw.WriteHeader(http.StatusOK)
-			}()
-			if settleErr != nil {
-				for rem := idx + 1; rem < len(prepared); rem++ {
-					if prepared[rem].lease != nil {
-						_ = prepared[rem].lease.Abort(prepared[rem].req.Context())
+				sink := newBufferedResponseWriter()
+				bw, _, usage := h.beginUsage(sink, ps.req, tenant, usageledger.PlaneSkills, ps.rs.sk.ID)
+				setSkillMeta(usage, ps)
+				wrapped, _, dispErr := beginSkillQuotaLease(ps.req.Context(), usage, ps.lease)
+				if dispErr != nil {
+					bw.WriteHeader(quotaErrorStatus(dispErr))
+					usage.finish()
+					for rem := len(prepared) - 1; rem > idx; rem-- {
+						if prepared[rem].lease != nil {
+							_ = prepared[rem].lease.Abort(prepared[rem].req.Context())
+						}
 					}
+					for prev := idx - 1; prev >= 0; prev-- {
+						if exchanges[prev].wrapped != nil {
+							_ = exchanges[prev].wrapped.Finish(exchanges[prev].ps.req.Context(), execution.Result{Err: dispErr, NotSent: true})
+						}
+					}
+					if parentLease != nil {
+						_ = parentLease.Finish(r.Context(), execution.Result{Err: dispErr, NotSent: true})
+					}
+					quotaFailedErr = dispErr
+					parentUsage.noteError(dispErr)
+					pw.WriteHeader(quotaErrorStatus(dispErr))
+					return
 				}
+				exchanges[idx] = activeSkillExchange{ps: ps, bw: bw, usage: usage, wrapped: wrapped}
+			}
+			var settleErr error
+			failedIdx := -1
+			for idx := len(exchanges) - 1; idx >= 0; idx-- {
+				ex := &exchanges[idx]
+				if ex.wrapped == nil {
+					continue
+				}
+				if settleErr != nil {
+					_ = ex.wrapped.Finish(ex.ps.req.Context(), execution.Result{Err: settleErr, NotSent: true})
+					continue
+				}
+				if finErr := finishSkillQuotaLease(ex.ps.req.Context(), ex.wrapped, ex.ps.rs.sk, ex.ps.rs.ver); finErr != nil {
+					settleErr = finErr
+					failedIdx = idx
+				}
+			}
+			if settleErr != nil {
+				ex := &exchanges[failedIdx]
+				ex.bw.WriteHeader(quotaErrorStatus(settleErr))
+				ex.usage.finish()
 				if parentLease != nil {
 					_ = parentLease.Finish(r.Context(), execution.Result{Err: settleErr, NotSent: true})
 				}
@@ -2592,6 +2636,20 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 				parentUsage.noteError(settleErr)
 				pw.WriteHeader(quotaErrorStatus(settleErr))
 				return
+			}
+			for idx := range exchanges {
+				ex := &exchanges[idx]
+				if ex.ps.lease == nil {
+					sink := newBufferedResponseWriter()
+					bw, _, usage := h.beginUsage(sink, ex.ps.req, tenant, usageledger.PlaneSkills, ex.ps.rs.sk.ID)
+					setSkillMeta(usage, ex.ps)
+					usage.uncosted()
+					bw.WriteHeader(http.StatusOK)
+					usage.finish()
+					continue
+				}
+				ex.bw.WriteHeader(http.StatusOK)
+				ex.usage.finish()
 			}
 		}
 

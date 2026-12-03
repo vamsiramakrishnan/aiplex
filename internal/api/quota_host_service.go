@@ -557,14 +557,17 @@ func (h *QuotaHost) prepare(ctx context.Context, r *http.Request, in QuotaInvoca
 	if err != nil {
 		return nil, err
 	}
-	parentAttempt := parentQuotaAttemptFrom(ctx)
-	if parentAttempt == "" && r != nil {
-		parentAttempt = parentQuotaAttemptFrom(r.Context())
+	parentAttempts := parentQuotaAttemptsFrom(ctx)
+	if len(parentAttempts) == 0 && r != nil {
+		parentAttempts = parentQuotaAttemptsFrom(r.Context())
 	}
-	if parentAttempt == attempt {
-		parentAttempt = ""
+	var filteredParents []string
+	for _, pid := range parentAttempts {
+		if pid != "" && pid != attempt {
+			filteredParents = append(filteredParents, pid)
+		}
 	}
-	demand := quotaplex.Demand{Version: quotaplex.Version, Context: request, Principal: principal, Actor: actor, LogicalOperationID: logical, AttemptID: attempt, ParentAttemptID: parentAttempt, PayloadDigest: payloadDigest, Target: target, FundingAccountID: requestedFunding, Bounds: bounds, RequireModelVersion: quotaStrictProfile(binding.Profile), Budgets: budgetSet.Draws}
+	demand := quotaplex.Demand{Version: quotaplex.Version, Context: request, Principal: principal, Actor: actor, LogicalOperationID: logical, AttemptID: attempt, ParentAttemptIDs: filteredParents, PayloadDigest: payloadDigest, Target: target, FundingAccountID: requestedFunding, Bounds: bounds, RequireModelVersion: quotaStrictProfile(binding.Profile), Budgets: budgetSet.Draws}
 	authorize := func(callCtx context.Context, pinned quotaplex.Demand) error {
 		if err := h.assertBindingActive(callCtx, request.TenantID, binding.ID); err != nil {
 			return quotaStatus(503, "QUOTA_CONFIGURATION_INACTIVE", "quota host configuration changed")
@@ -634,17 +637,38 @@ func (h *QuotaHost) prepare(ctx context.Context, r *http.Request, in QuotaInvoca
 
 type parentQuotaAttemptKey struct{}
 
-func withParentQuotaAttempt(ctx context.Context, attemptID string) context.Context {
-	if ctx == nil || attemptID == "" {
+func withParentQuotaAttempts(ctx context.Context, attemptIDs ...string) context.Context {
+	if ctx == nil || len(attemptIDs) == 0 {
 		return ctx
 	}
-	return context.WithValue(ctx, parentQuotaAttemptKey{}, attemptID)
+	existing := parentQuotaAttemptsFrom(ctx)
+	merged := make([]string, 0, len(existing)+len(attemptIDs))
+	seen := make(map[string]bool, len(existing)+len(attemptIDs))
+	for _, id := range existing {
+		if id != "" && !seen[id] {
+			seen[id] = true
+			merged = append(merged, id)
+		}
+	}
+	for _, id := range attemptIDs {
+		if id != "" && !seen[id] {
+			seen[id] = true
+			merged = append(merged, id)
+		}
+	}
+	if len(merged) == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, parentQuotaAttemptKey{}, merged)
 }
 
-func parentQuotaAttemptFrom(ctx context.Context) string {
+func parentQuotaAttemptsFrom(ctx context.Context) []string {
 	if ctx == nil {
-		return ""
+		return nil
 	}
-	v, _ := ctx.Value(parentQuotaAttemptKey{}).(string)
-	return v
+	v, _ := ctx.Value(parentQuotaAttemptKey{}).([]string)
+	if len(v) == 0 {
+		return nil
+	}
+	return append([]string(nil), v...)
 }
