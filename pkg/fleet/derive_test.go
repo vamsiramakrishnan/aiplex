@@ -249,6 +249,47 @@ func TestDeriveContentPolicyVerified(t *testing.T) {
 	}
 }
 
+// Content-policy evidence counts only for a rollout that names the rule it
+// was judged against: a generic rehearsal, another rule or another revision
+// never satisfies a named gate, and a named rehearsal does not stand in for
+// a generic one.
+func TestDeriveContentPolicyBoundToTheRolloutsRule(t *testing.T) {
+	dlp := &ContentPolicyRule{Hook: "dlp/armor", PolicyRevision: 7, Phase: "request", Rule: "sdp_match"}
+	other := func(f func(*ContentPolicyRule)) *ContentPolicyRule { c := *dlp; f(&c); return &c }
+	cases := []struct {
+		name    string
+		rollout *ContentPolicyRule
+		judged  *ContentPolicyRule
+		claim   string
+		want    State
+		reason  string
+	}{
+		{"named rule rehearsed", dlp, dlp, ClaimRuleMatched, StateVerified, ""},
+		{"generic evidence under a named rollout", dlp, nil, ClaimHookDenied, StatePending, ReasonRuleNotRehearsed},
+		{"another hook", dlp, other(func(c *ContentPolicyRule) { c.Hook = "size/limit" }), ClaimRuleMatched, StatePending, ReasonRuleNotRehearsed},
+		{"another revision", dlp, other(func(c *ContentPolicyRule) { c.PolicyRevision = 6 }), ClaimRuleMatched, StatePending, ReasonRuleNotRehearsed},
+		{"another phase", dlp, other(func(c *ContentPolicyRule) { c.Phase = "response" }), ClaimRuleMatched, StatePending, ReasonRuleNotRehearsed},
+		{"another rule", dlp, other(func(c *ContentPolicyRule) { c.Rule = "malicious_uris" }), ClaimRuleMatched, StatePending, ReasonRuleNotRehearsed},
+		{"generic rollout, generic evidence", nil, nil, ClaimHookDenied, StateVerified, ""},
+		{"generic rollout, named evidence", nil, dlp, ClaimRuleMatched, StatePending, ReasonRuleNotRehearsed},
+	}
+	for _, c := range cases {
+		r := activeRollout(0, StateActive)
+		r.RequiredEvidence = []EvidenceKind{EvidenceFiles, EvidenceContentPolicy}
+		r.ContentPolicy = c.rollout
+		ev := goodEvidence()
+		ev.ContentPolicy = &ExchangeEvidence{Observation: Observation{Outcome: OutcomeEnforced, ObservedAt: t0.Add(-time.Minute)}, PrincipalID: devl, Claim: c.claim, Hook: "dlp/armor", ContentPolicy: c.judged}
+		rep := DeriveDevice(Device{ID: "dev-a", Ring: "canary", OS: OSMacOS}, &ev, &r, t0)
+		s := status(rep, EvidenceContentPolicy)
+		if s.State != c.want || s.Reason != c.reason || s.Claim != c.claim {
+			t.Errorf("%s: content_policy %+v", c.name, s)
+		}
+		if c.want != StateVerified && rep.State == StateVerified {
+			t.Errorf("%s: the device is verified on another rule's rehearsal: %+v", c.name, rep)
+		}
+	}
+}
+
 func evalFixture(n int) (Rollout, map[string]Ring, []Device, map[string]Evidence) {
 	r := activeRollout(0, StateActive)
 	rings := map[string]Ring{"canary": {ID: "canary", Gate: Gate{MinVerifiedPercent: 50, MinVerifiedDevices: 1, MaxFailedDevices: 0}}, "early": {ID: "early", Gate: goodGate()}}

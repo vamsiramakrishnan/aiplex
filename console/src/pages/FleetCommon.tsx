@@ -68,6 +68,7 @@ export const REASON_TEXT: Record<string, string> = {
   UNRELATED_DENY: 'Another hook, phase or rule, or a built-in check, denied the exchange, not the one the rollout names.',
   POLICY_REVISION_UNKNOWN: 'The named hook result does not say which policy revision it ran from, so it cannot match.',
   POLICY_REVISION_MISMATCH: 'The named hook ran from another policy revision than the rollout names.',
+  RULE_NOT_REHEARSED: 'The stored rehearsal was judged against another content-policy rule, or none, than this rollout names. Rehearse this rollout\'s rule again.',
   HOOK_NOT_DECIDED: 'The named hook errored or was skipped, so it made no decision.',
   MULTIPLE_ATTEMPTS: 'The exchange had more than one attempt, so a final response denial cannot be credited to the named hook.',
   EXCHANGE_AMBIGUOUS: 'More than one managed record matches this request ID, so none is taken as the rehearsal.',

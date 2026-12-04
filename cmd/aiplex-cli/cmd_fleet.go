@@ -1258,6 +1258,8 @@ func fleetReasonText(code string) string {
 		return "the named hook's result carries no policy revision, so it cannot be tied to the rollout's revision"
 	case fleet.ReasonPolicyRevisionMismatch:
 		return "the named hook ran at a different policy revision than the rollout names"
+	case fleet.ReasonRuleNotRehearsed:
+		return "the stored rehearsal was judged against another content-policy rule, or none, than this rollout names; report a new rehearsal"
 	case fleet.ReasonHookNotDecided:
 		return "the named hook errored or was skipped, so it made no decision"
 	case fleet.ReasonMultipleAttempts:

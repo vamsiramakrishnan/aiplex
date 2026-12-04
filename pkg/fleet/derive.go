@@ -127,7 +127,7 @@ func deriveStatuses(ev *Evidence, r *Rollout, covered bool, expected string, tar
 	out := []EvidenceStatus{files,
 		deriveSignIn(ev.SignIn),
 		deriveExchange(EvidenceInference, ev.Inference, ev, filesReported),
-		deriveExchange(EvidenceContentPolicy, ev.ContentPolicy, ev, filesReported),
+		deriveContentPolicy(ev.ContentPolicy, r, ev, filesReported),
 		deriveNetwork(ev.Network),
 	}
 	for i := range out {
@@ -208,6 +208,31 @@ func deriveExchange(kind EvidenceKind, x *ExchangeEvidence, ev *Evidence, filesR
 		s.State = StateFailed
 	}
 	return s
+}
+
+// deriveContentPolicy is deriveExchange for content-policy evidence, which
+// counts for a rollout only if it was judged against the rule the rollout
+// names (or, for a generic rollout, against none). A rehearsal judged under
+// another rule, another revision or no rule shows its claim but stays
+// pending with RULE_NOT_REHEARSED until the rollout's own rule is rehearsed.
+func deriveContentPolicy(x *ExchangeEvidence, r *Rollout, ev *Evidence, filesReported bool) EvidenceStatus {
+	s := deriveExchange(EvidenceContentPolicy, x, ev, filesReported)
+	if x == nil || r == nil {
+		return s
+	}
+	if !sameRule(x.ContentPolicy, r.ContentPolicy) {
+		s.State, s.Reason = StatePending, ReasonRuleNotRehearsed
+	}
+	return s
+}
+
+// sameRule reports whether two content-policy rules are both absent or
+// equal in every field.
+func sameRule(a, b *ContentPolicyRule) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
 }
 
 func deriveNetwork(n []NetworkEvidence) EvidenceStatus {

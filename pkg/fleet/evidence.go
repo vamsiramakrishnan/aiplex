@@ -63,6 +63,10 @@ func cloneEvidence(ev Evidence) Evidence {
 	}
 	if ev.ContentPolicy != nil {
 		x := *ev.ContentPolicy
+		if x.ContentPolicy != nil {
+			rule := *x.ContentPolicy
+			x.ContentPolicy = &rule
+		}
 		out.ContentPolicy = &x
 	}
 	if ev.Network != nil {
@@ -236,11 +240,17 @@ func Ingest(ev Evidence, rec Receipt, ctx IngestContext) (Evidence, ReceiptResul
 			if ap == "" && ctx.Rollout != nil {
 				ap = ctx.Rollout.AccessPoint
 			}
-			*current = &ExchangeEvidence{
+			x := &ExchangeEvidence{
 				Observation: obs, RequestID: report.RequestID, Harness: report.Harness,
 				PrincipalID: ctx.PrincipalID, AccessPoint: ap, RecordID: v.RecordID,
 				Claim: v.Claim, Hook: v.Hook,
 			}
+			if kind == EvidenceContentPolicy && ctx.Rollout != nil && ctx.Rollout.ContentPolicy != nil {
+				// The rule the handler classified this receipt against.
+				rule := *ctx.Rollout.ContentPolicy
+				x.ContentPolicy = &rule
+			}
+			*current = x
 		}
 	case EvidenceNetwork:
 		n := rec.Network

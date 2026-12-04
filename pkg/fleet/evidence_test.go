@@ -366,3 +366,42 @@ func TestIngestNotFoundDoesNotDowngradeVerified(t *testing.T) {
 		t.Fatalf("%+v %+v", res, ev.Inference)
 	}
 }
+
+// A content-policy receipt stores the rule it was judged against, copied so
+// a later change to the rollout value cannot alter stored evidence; an
+// inference receipt and a generic rollout store none.
+func TestIngestContentPolicyKeepsTheJudgedRule(t *testing.T) {
+	ev := Evidence{SignIn: &SignInEvidence{PrincipalID: devl}}
+	ro := testRollout()
+	ro.ContentPolicy = &ContentPolicyRule{Hook: "dlp/armor", PolicyRevision: 7, Phase: "request", Rule: "sdp_match"}
+	c := devlCtx(t0, &ExchangeVerdict{Outcome: OutcomeEnforced, Claim: ClaimRuleMatched, Hook: "dlp/armor"})
+	c.Rollout = &ro
+	cp := Receipt{ReceiptID: "receipt-c", Kind: EvidenceContentPolicy, ObservedAt: t0, ContentPolicy: &ExchangeReport{RequestID: "req"}}
+	out, res := mustIngest(t, ev, cp, c)
+	if res.Claim != ClaimRuleMatched || res.Hook != "dlp/armor" {
+		t.Fatalf("result %+v", res)
+	}
+	got := out.ContentPolicy.ContentPolicy
+	if got == nil || *got != *ro.ContentPolicy || got == ro.ContentPolicy {
+		t.Fatalf("stored rule %+v", got)
+	}
+	ro.ContentPolicy.PolicyRevision = 8
+	if got.PolicyRevision != 7 {
+		t.Fatal("the stored rule follows the rollout value")
+	}
+	if cl := cloneEvidence(out); cl.ContentPolicy.ContentPolicy == got {
+		t.Fatal("clone shares the stored rule")
+	}
+	infr := Receipt{ReceiptID: "receipt-i", Kind: EvidenceInference, ObservedAt: t0, Inference: &ExchangeReport{RequestID: "req"}}
+	c.Exchange = &ExchangeVerdict{Outcome: OutcomeVerified}
+	if out, _ = mustIngest(t, out, infr, c); out.Inference.ContentPolicy != nil {
+		t.Fatalf("inference stored a rule: %+v", out.Inference)
+	}
+	generic := testRollout()
+	c.Rollout, c.Exchange = &generic, &ExchangeVerdict{Outcome: OutcomeEnforced, Claim: ClaimHookDenied, Hook: "size/limit"}
+	cp.ReceiptID, cp.ObservedAt = "receipt-c2", t0.Add(time.Minute)
+	c.Now = t0.Add(time.Minute)
+	if out, _ = mustIngest(t, out, cp, c); out.ContentPolicy.ContentPolicy != nil || out.ContentPolicy.Claim != ClaimHookDenied {
+		t.Fatalf("generic stored %+v", out.ContentPolicy)
+	}
+}

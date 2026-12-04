@@ -452,6 +452,7 @@ const (
 	ReasonUnrelatedDeny          = "UNRELATED_DENY"           // another hook, phase or rule denied the exchange
 	ReasonPolicyRevisionUnknown  = "POLICY_REVISION_UNKNOWN"  // the named hook's result carries no policy revision
 	ReasonPolicyRevisionMismatch = "POLICY_REVISION_MISMATCH" // the named hook ran at another policy revision
+	ReasonRuleNotRehearsed       = "RULE_NOT_REHEARSED"       // the stored rehearsal was judged against another content-policy rule than the rollout names
 	ReasonHookNotDecided         = "HOOK_NOT_DECIDED"         // the named hook errored or was skipped
 	ReasonMultipleAttempts       = "MULTIPLE_ATTEMPTS"        // a response-phase claim on an exchange with more than one attempt
 	ReasonExchangeAmbiguous      = "EXCHANGE_AMBIGUOUS"       // more than one managed record for the request ID
@@ -519,6 +520,10 @@ type ExchangeEvidence struct {
 	// ClaimRuleMatched (the rollout's named rule), and the denying hook.
 	Claim string `json:"claim,omitempty"`
 	Hook  string `json:"hook,omitempty"`
+	// ContentPolicy is the named rule a content-policy receipt was judged
+	// against, nil for a generic rehearsal. Evidence counts only for a
+	// rollout that names the same rule (or, when nil, none).
+	ContentPolicy *ContentPolicyRule `json:"content_policy,omitempty"`
 }
 
 // Content-policy claims.
