@@ -184,7 +184,7 @@ func (x *hookExchange) skipResponse(ctx context.Context, reason string) {
 	for _, h := range x.resolved.Hooks {
 		for _, phase := range h.Phases {
 			if phase == hooks.PhaseResponse {
-				out.Results = append(out.Results, usageledger.HookResult{ID: h.Name(), Type: h.Type, Phase: phase, Decision: usageledger.HookSkipped, Rules: []usageledger.HookRuleCount{{ID: reason, Count: 1}}})
+				out.Results = append(out.Results, usageledger.HookResult{ID: h.Name(), Type: h.Type, Phase: phase, PolicyRevision: h.PolicyRevision, Decision: usageledger.HookSkipped, Rules: []usageledger.HookRuleCount{{ID: reason, Count: 1}}})
 			}
 		}
 	}
@@ -392,7 +392,7 @@ func (m *modelHooks) WithholdErrorResponse(ctx context.Context, _ modelapi.HookE
 		}
 		for _, phase := range hook.Phases {
 			if phase == hooks.PhaseResponse {
-				out.Results = append(out.Results, usageledger.HookResult{ID: hook.Name(), Type: hook.Type, Phase: phase, Decision: usageledger.HookSkipped, Rules: []usageledger.HookRuleCount{{ID: "provider_error_withheld", Count: 1}}})
+				out.Results = append(out.Results, usageledger.HookResult{ID: hook.Name(), Type: hook.Type, Phase: phase, PolicyRevision: hook.PolicyRevision, Decision: usageledger.HookSkipped, Rules: []usageledger.HookRuleCount{{ID: "provider_error_withheld", Count: 1}}})
 			}
 		}
 	}

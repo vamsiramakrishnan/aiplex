@@ -411,3 +411,43 @@ func TestLLMGuardAdapter(t *testing.T) {
 		t.Fatalf("output: %+v %v", out, paths)
 	}
 }
+
+func TestResultsCarryPolicyRevision(t *testing.T) {
+	size := Hook{ID: "size", Type: TypeSizeLimit, Phases: []string{PhaseRequest, PhaseResponse}, SizeLimit: &SizeLimitConfig{MaxChars: 5}}
+	p := Policy{Revision: 9, ID: "p", Scope: Scope{Kind: ScopeTenant}, Hooks: []Hook{size, redactHook("pii", mask("email", "email"))}}
+	resolved := Resolve([]Policy{p}, Target{Plane: PlaneModels})
+	for _, phase := range []string{PhaseRequest, PhaseResponse} {
+		allowed := run(t, Runtime{}, resolved, phase, "hi")
+		if len(allowed.Results) != 2 {
+			t.Fatalf("%s: %+v", phase, allowed.Results)
+		}
+		for _, res := range allowed.Results {
+			if res.PolicyRevision != 9 {
+				t.Errorf("%s allow %s: revision %d", phase, res.ID, res.PolicyRevision)
+			}
+		}
+		denied := run(t, Runtime{}, resolved, phase, "far too long")
+		if !denied.Refused() || denied.Results[0].ID != "p/size" || denied.Results[0].PolicyRevision != 9 {
+			t.Errorf("%s deny: %+v", phase, denied.Results)
+		}
+	}
+	// An uninspectable skip of a configured hook is still that hook's result.
+	lenient := redactHook("pii", mask("email", "email"))
+	lenient.OnUninspectable = "allow"
+	lp := Policy{Revision: 4, ID: "p", Scope: Scope{Kind: ScopeTenant}, Hooks: []Hook{lenient}}
+	out := Run(context.Background(), Runtime{}, Resolve([]Policy{lp}, Target{Plane: PlaneModels}), Meta{}, PhaseRequest, nil, ErrUninspectable)
+	if out.Results[0].PolicyRevision != 4 {
+		t.Errorf("skipped: %+v", out.Results)
+	}
+	// Synthetic policy results carry none.
+	content, _ := ExtractRequest(FormatOpenAIChat, []byte(`{"messages":[{"role":"user","content":[{"type":"text","text":"x"},{"type":"image_url","image_url":{"url":"u"}}]}]}`))
+	resolved.NonText = "deny"
+	refused := Run(context.Background(), Runtime{}, resolved, Meta{}, PhaseRequest, content, nil)
+	if !refused.Refused() || refused.Results[0].Type != "policy" || refused.Results[0].PolicyRevision != 0 {
+		t.Errorf("synthetic: %+v", refused.Results)
+	}
+	// A policy resolved without a stored revision records none, not a guess.
+	if out := run(t, Runtime{}, resolvedOf(size), PhaseRequest, "far too long"); out.Results[0].PolicyRevision != 0 {
+		t.Errorf("unknown revision: %+v", out.Results)
+	}
+}

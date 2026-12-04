@@ -514,3 +514,43 @@ func TestConfigurableMaxTokensValidationAndStore(t *testing.T) {
 		t.Fatalf("stored record = %+v, err = %v", got, err)
 	}
 }
+
+func TestHookResultPolicyRevision(t *testing.T) {
+	r := record("t", "a", base)
+	r.Hooks = &HookSummary{Results: []HookResult{
+		{ID: "p/h", Type: "model_armor", Phase: "request", Decision: HookDeny, PolicyRevision: 12, Rules: []HookRuleCount{{ID: "sdp_match", Count: 1}}},
+		{ID: "policy/non_text", Type: "policy", Phase: "request", Decision: HookDeny},
+	}}
+	r.Hooks.Summarize()
+	if err := r.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(r.Hooks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"policy_revision":12`) || strings.Count(string(raw), "policy_revision") != 1 {
+		t.Fatalf("an unknown revision must be omitted: %s", raw)
+	}
+	var back HookSummary
+	if err := json.Unmarshal(raw, &back); err != nil {
+		t.Fatal(err)
+	}
+	if back.Results[0].PolicyRevision != 12 || back.Results[1].PolicyRevision != 0 {
+		t.Fatalf("%+v", back.Results)
+	}
+	s := NewMemoryStore(WithClock(func() time.Time { return base.Add(time.Hour) }))
+	if err := s.Append(context.Background(), r); err != nil {
+		t.Fatal(err)
+	}
+	page, err := s.List(context.Background(), "t", Query{})
+	if err != nil || len(page.Records) != 1 || page.Records[0].Hooks.Results[0].PolicyRevision != 12 {
+		t.Fatalf("%+v %v", page, err)
+	}
+	// The stored copy does not alias the caller's results.
+	r.Hooks.Results[0].PolicyRevision = 1
+	page, _ = s.List(context.Background(), "t", Query{})
+	if page.Records[0].Hooks.Results[0].PolicyRevision != 12 {
+		t.Fatal("stored hook results alias the input")
+	}
+}

@@ -33,13 +33,17 @@ type HookSummary struct {
 
 // HookResult is one hook run in one phase.
 type HookResult struct {
-	ID           string          `json:"id"`
-	Type         string          `json:"type"`
-	Phase        string          `json:"phase"`
-	Decision     string          `json:"decision"`
-	Rules        []HookRuleCount `json:"rules,omitempty"`
-	DurationMS   int64           `json:"duration_ms"`
-	FailOpenUsed bool            `json:"fail_open_used,omitempty"`
+	ID       string `json:"id"`
+	Type     string `json:"type"`
+	Phase    string `json:"phase"`
+	Decision string `json:"decision"`
+	// PolicyRevision is the AIPlex hook policy revision the hook ran from.
+	// Absent (0) means unknown, never a match. Synthetic "policy" results
+	// carry none.
+	PolicyRevision uint64          `json:"policy_revision,omitempty"`
+	Rules          []HookRuleCount `json:"rules,omitempty"`
+	DurationMS     int64           `json:"duration_ms"`
+	FailOpenUsed   bool            `json:"fail_open_used,omitempty"`
 }
 
 // HookRuleCount is a rule identifier and how many times it matched.

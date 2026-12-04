@@ -2728,6 +2728,7 @@ class HookResult(_WireModel):
     rules: list[HookRuleCount] = _list_field()
     duration_ms: int | None = None
     fail_open_used: bool | None = None
+    policy_revision: int | None = None
     raw: dict[str, Any] = _raw_field()
     _FIELDS = {
         "id": ("id", "str"),
@@ -2737,6 +2738,7 @@ class HookResult(_WireModel):
         "rules": ("rules", [HookRuleCount]),
         "duration_ms": ("duration_ms", "int"),
         "fail_open_used": ("fail_open_used", "bool"),
+        "policy_revision": ("policy_revision", "int"),
     }
 
 

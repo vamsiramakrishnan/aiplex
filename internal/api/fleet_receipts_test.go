@@ -230,7 +230,7 @@ func TestFleetExchangeReceipts(t *testing.T) {
 	f.ledgerRecord("ta", "l2", "req-reported", dev1, "eng", llm, reported, ok, nil)
 	f.ledgerRecord("ta", "l3", "req-mcp", dev1, "eng", mcp, managed, ok, nil)
 	f.ledgerRecord("ta", "l4", "req-other", dev1, "other", llm, managed, ok, nil)
-	f.ledgerRecord("ta", "l5", "req-denied", dev1, "eng", llm, managed, usageledger.StatusDenied, &usageledger.HookSummary{Decision: usageledger.HookDeny})
+	f.ledgerRecord("ta", "l5", "req-denied", dev1, "eng", llm, managed, usageledger.StatusDenied, fleetDenySummary("p/h", "http", "request", 1, "blocked"))
 	f.ledgerRecord("ta", "l6", "req-theirs", dev2, "eng", llm, managed, ok, nil)
 	f.ledgerRecord("tb", "l7", "req-tenantb", dev1, "eng", llm, managed, ok, nil)
 

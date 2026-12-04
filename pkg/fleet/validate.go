@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -189,6 +190,33 @@ func (r Rollout) Validate() error {
 	}
 	if offline < stale || offline > 3*int64(MaxStaleAfter/time.Second) {
 		return fieldErr("freshness.offline_after_seconds", "offline_after_seconds must be from stale_after_seconds to %d", 3*int64(MaxStaleAfter/time.Second))
+	}
+	if r.ContentPolicy != nil {
+		if err := r.ContentPolicy.validate(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// hookIdentifier mirrors the hook and policy ID rules of pkg/hooks.
+var hookIdentifier = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{0,62}$`)
+
+var ruleIdentifier = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,64}$`)
+
+func (c *ContentPolicyRule) validate() error {
+	parts := strings.Split(c.Hook, "/")
+	if len(parts) != 2 || !hookIdentifier.MatchString(parts[0]) || !hookIdentifier.MatchString(parts[1]) {
+		return fieldErr("content_policy.hook", "hook must be policy/hook, each part 1 to 63 lowercase letters, digits, dots, underscores or hyphens")
+	}
+	if c.PolicyRevision == 0 {
+		return fieldErr("content_policy.policy_revision", "policy_revision must be the hook policy's revision, above 0")
+	}
+	if c.Phase != "request" && c.Phase != "response" {
+		return fieldErr("content_policy.phase", "phase must be request or response")
+	}
+	if !ruleIdentifier.MatchString(c.Rule) {
+		return fieldErr("content_policy.rule", "rule must be 1 to 64 letters, digits, dots, underscores, colons or hyphens")
 	}
 	return nil
 }

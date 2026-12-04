@@ -432,6 +432,9 @@ func (h *ConnectedHandler) fleetRolloutPut(w http.ResponseWriter, r *http.Reques
 		fleetFieldErr(w, r, "INVALID_SPEC", err)
 		return
 	}
+	if expected == 0 && ro.ContentPolicy != nil && h.fleetRejectContentPolicy(w, r, tenant, ro.ContentPolicy) {
+		return
+	}
 	if expected > 0 {
 		h.fleetRolloutUpdate(w, r, tenant, ro, expected)
 		return
@@ -1503,7 +1506,7 @@ func (h *ConnectedHandler) fleetReceipt(w http.ResponseWriter, r *http.Request) 
 			Error(w, r, http.StatusServiceUnavailable, "USAGE_LEDGER_UNAVAILABLE", "the usage ledger could not be read, so the exchange cannot be checked")
 			return
 		}
-		v := fleet.ClassifyExchange(rec.Kind, tenant, ro.AccessPoint, identity.PrincipalID, requestID, page.Records)
+		v := fleet.ClassifyExchange(rec.Kind, tenant, ro.AccessPoint, identity.PrincipalID, requestID, ro.ContentPolicy, page.Records)
 		verdict = &v
 	}
 

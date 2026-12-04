@@ -326,3 +326,44 @@ func TestBodyHashAndOrigin(t *testing.T) {
 		t.Fatal("OriginOf")
 	}
 }
+
+func TestRolloutContentPolicyValidate(t *testing.T) {
+	good := func() *ContentPolicyRule {
+		return &ContentPolicyRule{Hook: "dlp/armor", PolicyRevision: 7, Phase: "response", Rule: "sdp_match"}
+	}
+	r := testRollout()
+	r.ContentPolicy = good()
+	if err := r.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	mut := map[string]struct {
+		f     func(*ContentPolicyRule)
+		field string
+	}{
+		"no slash":      {func(c *ContentPolicyRule) { c.Hook = "armor" }, "content_policy.hook"},
+		"three parts":   {func(c *ContentPolicyRule) { c.Hook = "a/b/c" }, "content_policy.hook"},
+		"empty part":    {func(c *ContentPolicyRule) { c.Hook = "dlp/" }, "content_policy.hook"},
+		"upper case":    {func(c *ContentPolicyRule) { c.Hook = "DLP/armor" }, "content_policy.hook"},
+		"long part":     {func(c *ContentPolicyRule) { c.Hook = strings.Repeat("a", 64) + "/b" }, "content_policy.hook"},
+		"zero revision": {func(c *ContentPolicyRule) { c.PolicyRevision = 0 }, "content_policy.policy_revision"},
+		"bad phase":     {func(c *ContentPolicyRule) { c.Phase = "stream" }, "content_policy.phase"},
+		"empty phase":   {func(c *ContentPolicyRule) { c.Phase = "" }, "content_policy.phase"},
+		"empty rule":    {func(c *ContentPolicyRule) { c.Rule = "" }, "content_policy.rule"},
+		"long rule":     {func(c *ContentPolicyRule) { c.Rule = strings.Repeat("r", 65) }, "content_policy.rule"},
+		"rule space":    {func(c *ContentPolicyRule) { c.Rule = "sdp match" }, "content_policy.rule"},
+	}
+	for name, m := range mut {
+		x := testRollout()
+		x.ContentPolicy = good()
+		m.f(x.ContentPolicy)
+		if err := x.Validate(); err == nil || fieldOf(t, err) != m.field {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	long := testRollout()
+	long.ContentPolicy = good()
+	long.ContentPolicy.Rule = strings.Repeat("r", 64)
+	if err := long.Validate(); err != nil {
+		t.Errorf("64-character rule: %v", err)
+	}
+}

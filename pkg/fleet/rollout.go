@@ -117,9 +117,23 @@ func Update(current, next Rollout) (Rollout, error) {
 			return Rollout{}, ErrImmutable
 		}
 	}
+	if !sameContentPolicy(current.ContentPolicy, next.ContentPolicy) {
+		return Rollout{}, ErrImmutable
+	}
 	out := cloneRollout(next)
+	if next.ContentPolicy != nil {
+		rule := *next.ContentPolicy
+		out.ContentPolicy = &rule
+	}
 	out.Status = cloneRollout(current).Status
 	return out, nil
+}
+
+func sameContentPolicy(a, b *ContentPolicyRule) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
 }
 
 func gateOver(report RolloutReport, upTo int) GateResult {

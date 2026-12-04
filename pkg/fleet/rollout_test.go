@@ -321,3 +321,43 @@ func TestSameSpec(t *testing.T) {
 		t.Fatal("content policy")
 	}
 }
+
+func TestUpdateContentPolicyImmutable(t *testing.T) {
+	rule := func() *ContentPolicyRule {
+		return &ContentPolicyRule{Hook: "dlp/armor", PolicyRevision: 7, Phase: "request", Rule: "sdp_match"}
+	}
+	named := testRollout()
+	named.ContentPolicy = rule()
+	cur := Create(named, "p1", "agent1", "", t0)
+	same := testRollout()
+	same.ContentPolicy = rule()
+	same.DisplayName = "renamed"
+	out, err := Update(cur, same)
+	if err != nil || out.ContentPolicy == nil || *out.ContentPolicy != *rule() {
+		t.Fatalf("unchanged rule: %+v %v", out.ContentPolicy, err)
+	}
+	if out.ContentPolicy == same.ContentPolicy {
+		t.Fatal("Update must copy the rule")
+	}
+	changes := map[string]func(*Rollout){
+		"removed":  func(r *Rollout) { r.ContentPolicy = nil },
+		"hook":     func(r *Rollout) { r.ContentPolicy.Hook = "dlp/other" },
+		"revision": func(r *Rollout) { r.ContentPolicy.PolicyRevision = 8 },
+		"phase":    func(r *Rollout) { r.ContentPolicy.Phase = "response" },
+		"rule":     func(r *Rollout) { r.ContentPolicy.Rule = "model_armor_match" },
+	}
+	for name, f := range changes {
+		n := testRollout()
+		n.ContentPolicy = rule()
+		f(&n)
+		if _, err := Update(cur, n); !errors.Is(err, ErrImmutable) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	generic := Create(testRollout(), "p1", "agent1", "", t0)
+	n := testRollout()
+	n.ContentPolicy = rule()
+	if _, err := Update(generic, n); !errors.Is(err, ErrImmutable) {
+		t.Errorf("added: %v", err)
+	}
+}
