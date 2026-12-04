@@ -159,7 +159,7 @@ The device ID is derived from the tenant and that principal (`dev-` and 24 hex c
 - the operating system;
 - when it was enrolled, and by whom.
 
-It holds no hostname, serial number, user name or machine inventory. To bind a different credential, delete the device and enroll the new binding. Enroll and device update check that the ring exists and is not retired before writing, and check again after the write (see [Retiring and deleting a ring](#retiring-and-deleting-a-ring)). Re-enrolling after a delete starts with no evidence, and the earlier enrollment's presence codes stop working.
+It holds no hostname, serial number, user name or machine inventory. To bind a different credential, delete the device and enroll the new binding. Enroll checks that the ring exists and is not retired before writing, and checks again after the write. A device update does both checks only when it moves the device to another ring; an update that keeps the ring, such as an operating system change, does not, so a device can stay in a ring retired after it joined (see [Retiring and deleting a ring](#retiring-and-deleting-a-ring)). Re-enrolling after a delete starts with no evidence, and the earlier enrollment's presence codes stop working.
 
 A device that was stored without an agent, a binding or an enrollment ID is treated as not enrolled: its receipts are refused with `403 FLEET_DEVICE_NOT_ENROLLED` and a message to enroll it again, and reports show it with no evidence.
 
@@ -317,7 +317,7 @@ A rehearsal sends a request that a managed hook is meant to deny, and reports it
 
 There are two kinds of claim.
 
-**Generic.** A rollout with no `content_policy` accepts any denial by a configured hook. The evidence is enforced with the claim `hook_denied` and the hook ID of the first denying result, and the exchange is labeled exactly "a managed hook denied the exchange". That is all it says. It does not say which policy or rule denied, or why. A size limit is a hook denial, so a request that exceeded a size limit qualifies and the generic claim does not show that data loss prevention (DLP) ran. A denial that came only from a synthetic `policy` result (a refusal of non-text or uninspectable input or of a stream) is `UNRELATED_DENY`, not a match, and a record with no denial is `POLICY_NOT_ENFORCED`.
+**Generic.** A rollout with no `content_policy` accepts any denial by a configured hook. The evidence is enforced with the claim `hook_denied` and the hook ID of the first denying result, and the exchange is labeled exactly "a managed hook denied the exchange". That is all it says. It does not say which policy or rule denied, or why. A size limit is a hook denial, so a request that exceeded a size limit qualifies and the generic claim does not show that data loss prevention (DLP) ran. A denial that came only from a synthetic `policy` result (a refusal of non-text or uninspectable input or of a stream) is `UNRELATED_DENY`, not a match. A completed record (`status: ok`) with no denial is `not_enforced` with `POLICY_NOT_ENFORCED`; a record with no denial that did not complete is `EXCHANGE_NOT_COMPLETED`.
 
 **Named.** A rollout can name the rule it expects:
 
@@ -527,7 +527,7 @@ aiplex fleet report content-policy --request-id <X-Aiplex-Request-Id>
 | `REVISION_CONFLICT` | 409 | `If-Match` is not the current revision. |
 | `FLEET_UNAVAILABLE` | 503 | The resource store failed, enrollment could not read the binding store or generate an enrollment ID, or a create with `content_policy` could not read the hook policies. A preparing rollout stays; repeat the create. |
 
-The API returns these codes unchanged and the Console shows them. The CLI explains each refusal in words, prints the code in parentheses at the end of the message and sets its exit code, so the CLI and the Console show the same codes.
+The API returns these codes unchanged and the Console shows them. For the `FLEET_*` codes and `USAGE_LEDGER_UNAVAILABLE`, the CLI explains the refusal in words, prints the code in parentheses at the end of the message and sets its exit code, so the CLI and the Console show the same codes. The generic codes in the table (`INVALID_SPEC`, `INVALID_REVISION`, `INVALID_PAGE`, `NOT_FOUND`, `UNAUTHENTICATED`, `ROLE_REQUIRED`, `FORBIDDEN`, `REVISION_REQUIRED`, `REVISION_CONFLICT`) go through the CLI's general error handling, which sets the exit code from the status and shows the code only with `--debug`.
 
 ## Routes
 
@@ -696,7 +696,7 @@ Expect `enforced`. For a rollout without `content_policy` that claim is "a manag
 
 ```bash
 for p in openai anthropic google; do
-  aiplex fleet report network --provider $p --token-file <device token file>
+  aiplex fleet report network --provider $p --presence-user <assigned user> --token-file <device token file>
 done
 ```
 
@@ -739,7 +739,7 @@ Nothing in this repository validates these. Treat each as unqualified until your
 
 - **Live MDM delivery.** No Jamf, Kandji, Intune or Fleet tenant has delivered a bundle or run `fleet report` in this repository's tests.
 - **Real device token issuers.** The tests use a loopback issuer. A production issuer's lifetimes, refresh, RS256 keys and subject stability are untested.
-- **macOS and Windows permissions on `fleet-device.json`.** The macOS ACL and the Windows protected DACL are cross-compiled and unit-tested in CI's workstation job, which reads the result back. They have not run on real devices under a real MDM service identity, and the two-local-users check is skipped on those platforms because hosted runners have no second account. The Linux check that the assigned user reads the file and another account is refused ran as root on a CI Linux runner, which also did not use a live MDM.
+- **macOS and Windows permissions on `fleet-device.json`.** The macOS ACL and the Windows protected DACL are built and unit-tested natively on GitHub-hosted macOS and Windows runners in CI's workstation job, which reads the result back. They have not run on real devices under a real MDM service identity, and the two-local-users check is skipped on those platforms because hosted runners have no second account. The Linux check that the assigned user reads the file and another account is refused ran as root on a CI Linux runner, which also did not use a live MDM.
 - **Directory accounts.** A reader name that the process running the report cannot resolve fails closed. How `--presence-user` behaves with LDAP or SSSD accounts on managed Linux hosts has not been run.
 - **Live Model Armor.** A named rehearsal with `sdp_match` is tested against ledger records produced by this code and test doubles. A live Model Armor sensitive-data-protection result has not been validated.
 - **TLS-inspecting proxies and the network probe.** The probe cannot tell a proxy that forwards from one that blocks, and has not been run behind one.

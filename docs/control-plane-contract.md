@@ -162,7 +162,7 @@ the handler that sends it.
 | `receipt_replay` | the same device receipt twice (`replayed: true` the second time) and a changed body (409 `FLEET_RECEIPT_CONFLICT`) |
 | `refused_promotion` | a promotion with an unmet gate: 409 `FLEET_GATE_UNMET` with `details.gate`, and the rollout unchanged |
 
-Four tests read the file, so it cannot drift:
+Five tests read the file, so it cannot drift:
 
 - `TestFleetSharedContractFixture` (`internal/api`) runs every step through the
   real router and handlers and requires the whole response to equal the recorded
