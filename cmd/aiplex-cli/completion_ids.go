@@ -435,6 +435,8 @@ var completionTable = map[string][]idSource{
 	"fleet rings get":         {srcFleetRings},
 	"fleet rings update":      {srcFleetRings},
 	"fleet rings delete":      {srcFleetRings},
+	"fleet rings retire":      {srcFleetRings},
+	"fleet rings reinstate":   {srcFleetRings},
 	"fleet rollouts get":      {srcFleetRollouts},
 	"fleet rollouts update":   {srcFleetRollouts},
 	"fleet rollouts delete":   {srcFleetRollouts},

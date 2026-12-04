@@ -289,7 +289,7 @@ func TestFleetReportDeviceNotEnrolledNamesTheEnrollCommand(t *testing.T) {
 	bundle := writeBundle(t, dir, "bundle.json", enrollment)
 	srv := newFleetServer(t, map[string]string{"POST /api/v1/fleet/receipts": `ERR 403 {"code":"FLEET_DEVICE_NOT_ENROLLED","message":"this principal is not enrolled","details":{"principal_id":"spiffe://corp/laptop-1"}}`})
 	out, code := runFleet(t, "", "--url", srv.URL, "fleet", "report", "files", "--presence-user", testPresenceUser(t), "--bundle", bundle)
-	want := "Ask an administrator to enroll this device: aiplex fleet devices enroll --principal spiffe://corp/laptop-1 --ring <ring> --os " + enrollment.OS
+	want := "Ask an administrator to enroll this device: aiplex fleet devices enroll --agent <agent> --binding <binding> --ring <ring> --os " + enrollment.OS
 	if code != 3 || !strings.Contains(out, want) || !strings.Contains(out, "(FLEET_DEVICE_NOT_ENROLLED)") {
 		t.Fatalf("files %d:\n%s", code, out)
 	}
@@ -302,7 +302,7 @@ func TestFleetReportDeviceNotEnrolledNamesTheEnrollCommand(t *testing.T) {
 	fleetProbe = stub
 	t.Cleanup(func() { fleetProbe = old })
 	out, code = runFleet(t, "", "--url", srv.URL, "fleet", "report", "network", "--presence-user", testPresenceUser(t), "--provider", "openai")
-	if code != 3 || !strings.Contains(out, "--principal spiffe://corp/laptop-1 --ring <ring> --os "+fleetLocalOS()) {
+	if code != 3 || !strings.Contains(out, "--agent <agent> --binding <binding> --ring <ring> --os "+fleetLocalOS()) {
 		t.Fatalf("network %d:\n%s", code, out)
 	}
 }

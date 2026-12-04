@@ -509,7 +509,7 @@ func TestFleetRevisionConflictKeepsTheExistingExplanation(t *testing.T) {
 }
 
 func fleetDeviceRecord(t *testing.T, rev uint64) string {
-	return fleetRecord(t, fleet.KindDevice, "dev-aaa", rev, fleet.Device{ID: "dev-aaa", PrincipalID: "spiffe://corp/laptop-1", Ring: "canary", OS: "macos", EnrolledAt: time.Now().Add(-2 * time.Hour), EnrolledBy: "admin-1"})
+	return fleetRecord(t, fleet.KindDevice, "dev-aaa", rev, fleet.Device{ID: "dev-aaa", PrincipalID: "spiffe://corp/laptop-1", Agent: "fleet-devices", Binding: "laptop-1", EnrollmentID: "0123456789abcdef0123456789abcdef", Ring: "canary", OS: "macos", EnrolledAt: time.Now().Add(-2 * time.Hour), EnrolledBy: "admin-1"})
 }
 
 func TestFleetDevicesCommands(t *testing.T) {
@@ -532,19 +532,19 @@ func TestFleetDevicesCommands(t *testing.T) {
 		"DELETE /api/v1/fleet/devices/dev-aaa": "204",
 	})
 	out, code := runFleet(t, "", fleetFlags(srv.URL, "fleet", "devices", "list")...)
-	for _, want := range []string{"ID", "RING", "OS", "ENROLLED", "REV", "dev-aaa", "2h ago", "canary"} {
+	for _, want := range []string{"ID", "AGENT", "BINDING", "ENROLLMENT", "RING", "OS", "ENROLLED", "REV", "dev-aaa", "fleet-devices", "laptop-1", "0123456789abcdef0123456789abcdef", "2h ago", "canary"} {
 		if code != 0 || !strings.Contains(out, want) {
 			t.Fatalf("list %d missing %q:\n%s", code, want, out)
 		}
 	}
 	for _, line := range strings.Split(out, "\n") {
-		if f := strings.Fields(line); len(f) > 0 && f[0] == "dev-bbb" && (f[1] != "-" || f[3] != "-") {
+		if f := strings.Fields(line); len(f) > 0 && f[0] == "dev-bbb" && (f[1] != "-" || f[2] != "-" || f[3] != "-" || f[4] != "-" || f[6] != "-") {
 			t.Fatalf("empty values must show a dash, not a made-up value: %q", line)
 		}
 	}
 	out, code = runFleet(t, "", fleetFlags(srv.URL, "fleet", "devices", "get", "dev-aaa")...)
-	for _, want := range []string{"Enrolled device dev-aaa (revision 2)", "Rollout:   q1", "State:     pending",
-		"checked by AIPlex", "reported by the device", "reported by the developer", "reason EXCHANGE_NOT_FOUND", "not observed yet", "(not required)"} {
+	for _, want := range []string{"Enrolled device dev-aaa (revision 2)", "Rollout:    q1", "State:      pending", "Agent:      fleet-devices", "Binding:    laptop-1", "Enrollment: 0123456789abcdef0123456789abcdef",
+		"checked by AIPlex", "reported by the device", "reported by the developer", "reason EXCHANGE_NOT_FOUND", "EXCHANGE_NOT_FOUND: no usage record for this request ID is visible yet", "not observed yet", "(not required)"} {
 		if code != 0 || !strings.Contains(out, want) {
 			t.Fatalf("get %d missing %q:\n%s", code, want, out)
 		}

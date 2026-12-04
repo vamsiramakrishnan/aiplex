@@ -48,8 +48,24 @@ func explainFleetRefusal(cmd *cobra.Command, args []string, apiErr *aiplex.Error
 		ce.msg = what(ce.msg)
 		return ce
 	case "FLEET_DEVICE_CREDENTIAL_REQUIRED":
-		return refuse(exitAuth, "File and network reports come from the device's own credential, not a signed-in user.",
-			"Run: aiplex fleet report files --bundle <enrollment.json> --token-file <device token>")
+		return refuse(exitAuth, "A device receipt must carry the verified credential of the agent identity binding the device was enrolled with, not a signed-in user, a workforce login or another kind of credential.",
+			"See the device's agent and binding with: aiplex fleet devices get <device id>",
+			"Run: aiplex fleet report files --bundle <enrollment.json> --presence-user <user> --token-file <device token>")
+	case "FLEET_DEVICE_BINDING_MISMATCH":
+		return refuse(exitAuth, "The credential is a verified agent identity binding, but not the one this device was enrolled with. Use the device's own binding credential.",
+			"See the agent and binding the device is pinned to with: aiplex fleet devices get <device id>",
+			"To pin a different binding, enroll it as a new device: aiplex fleet devices enroll --agent <agent> --binding <binding> --ring <ring> --os <os>",
+			"Nothing was recorded.")
+	case "FLEET_BINDING_NOT_FOUND":
+		return refuse(exitUsage, "No agent identity binding with that agent and binding ID exists for this tenant. Nothing was enrolled.",
+			"See an agent's bindings with: aiplex agents identity list <agent>",
+			"Create one with: aiplex agents identity bind <agent> <binding> ...")
+	case "FLEET_BINDING_DISABLED":
+		return refuse(exitConflict, "The agent identity binding is disabled, so no device can be pinned to it. Nothing was enrolled.",
+			"Enable the binding, or enroll a different one. See: aiplex agents identity list <agent>")
+	case "FLEET_BINDING_UNSUITABLE":
+		return refuse(exitConflict, "The binding does not name one workload principal (it needs an issuer and a subject), so a device principal cannot be derived from it. Nothing was enrolled.",
+			"Bind a workload identity for the device: aiplex agents identity bind <agent> <binding> ...")
 	case "FLEET_DEVICE_MISMATCH":
 		return refuse(exitAuth, "The receipt names a device other than the one this credential is enrolled as.",
 			"Run the device report with this device's own token file.")
@@ -63,8 +79,9 @@ func explainFleetRefusal(cmd *cobra.Command, args []string, apiErr *aiplex.Error
 		return refuse(exitConflict, "Run aiplex fleet report sign-in first.",
 			"Then report the model turn again.")
 	case "FLEET_DEVICE_NOT_IN_ROLLOUT":
-		return refuse(exitConflict, "No fleet rollout covers this device's ring and operating system, so there is no access point to check the request against.",
-			"See the device with: aiplex fleet devices get <device id>   Create a rollout with: aiplex fleet rollouts create <id> -f rollout.yaml")
+		return refuse(exitConflict, "No active fleet rollout covers this device's ring and operating system, so there is no access point to check the request against. A rollout that is still preparing covers nothing yet.",
+			"See the device with: aiplex fleet devices get <device id>   Create a rollout with: aiplex fleet rollouts create <id> -f rollout.yaml",
+			"A preparing rollout is finished by repeating its create.")
 	case "FLEET_RECEIPT_CONFLICT":
 		return refuse(exitConflict, "A receipt ID was reused with a different body. Run the report again: each run makes a new receipt ID.")
 	case "FLEET_RECEIPT_INVALID":
@@ -87,20 +104,59 @@ func explainFleetRefusal(cmd *cobra.Command, args []string, apiErr *aiplex.Error
 		return refuse(exitError, "The usage ledger is not configured or not readable, so the request could not be checked. Nothing was recorded.",
 			"Ask the operator to check the usage ledger, then run the report again.")
 	case "FLEET_DEVICE_ALREADY_ENROLLED":
-		return refuse(exitConflict, "This principal is already enrolled. See it with: aiplex fleet devices list",
-			"To move it to another ring: aiplex fleet devices update <device id> --ring <ring>")
+		return refuse(exitConflict, "This agent identity binding is already enrolled as a device (one binding is one device). See it with: aiplex fleet devices list",
+			"To move it to another ring: aiplex fleet devices update <device id> --ring <ring>",
+			"To enroll it again, delete the device first: aiplex fleet devices delete <device id>. The new enrollment starts with no evidence.")
 	case "FLEET_ROLLOUT_IMMUTABLE":
-		return refuse(exitConflict, "access_point, bundles and rings cannot change after creation. Create a new rollout for a new bundle.",
+		return refuse(exitConflict, "access_point, bundles, rings and content_policy cannot change after creation. Create a new rollout for a new bundle.",
 			"Nothing was changed.")
 	case "FLEET_ROLLOUT_OVERLAP":
 		return refuse(exitConflict, "Complete or roll back the other rollout first.",
-			"See the rollouts with: aiplex fleet rollouts list")
+			"See the rollouts with: aiplex fleet rollouts list",
+			"If this create had started, it was abandoned and its claims were released.")
+	case "FLEET_ROLLOUT_EXISTS":
+		state, _ := apiErr.Details["state"].(string)
+		if state == "" {
+			state = "unknown"
+		}
+		return refuse(exitConflict, "A rollout with this ID already exists with a different specification, or has moved on since the same create finished (it is "+state+"). A repeated create finishes a rollout only when the specification is the same and the rollout is still preparing.",
+			"See it with: aiplex fleet rollouts get "+id,
+			"To change it, use update. For a new bundle, create a new rollout with another ID.")
+	case "FLEET_ROLLOUT_PREPARING":
+		return refuse(exitConflict, "The rollout is still preparing: its ring claims are not all verified, so it cannot be updated. Nothing was changed.",
+			"Repeat the same create to finish it: aiplex fleet rollouts create "+id+" -f rollout.yaml",
+			"Or delete it: aiplex fleet rollouts delete "+id)
+	case "FLEET_ROLLOUT_INTERRUPTED":
+		return refuse(exitConflict, "The create could not finish activating the rollout, for example because a claim was lost while it was verified. The rollout stays preparing and holds the claims it took.",
+			"Repeat the same create to resume it: aiplex fleet rollouts create "+id+" -f rollout.yaml",
+			"Or delete it to release its claims: aiplex fleet rollouts delete "+id)
+	case "FLEET_CONTENT_POLICY_UNKNOWN":
+		reason, _ := apiErr.Details["reason"].(string)
+		return refuse(exitConflict, fleetContentPolicyUnknownText(reason),
+			"The rollout names a content-policy rule: hook (policy/hook), policy_revision, phase (request or response) and rule. See the policies with: aiplex hooks policies list",
+			"Nothing was created.")
+	case "FLEET_RING_RETIRED":
+		ring, _ := apiErr.Details["ring"].(string)
+		if ring == "" {
+			ring = "<ring>"
+		}
+		return refuse(exitConflict, "Ring "+ring+" is retired, so it takes no new rollouts, enrollments or device moves. Devices and rollouts that already use it are unaffected. If a create was under way it was abandoned and its claims released.",
+			"Use another ring, or bring this one back with: aiplex fleet rings reinstate "+ring)
+	case "FLEET_RING_NOT_RETIRED":
+		ring, _ := apiErr.Details["ring"].(string)
+		if ring == "" {
+			ring = id
+		}
+		return refuse(exitConflict, "A ring is retired before it is deleted, so that what still names it keeps resolving. Nothing was deleted.",
+			"Run: aiplex fleet rings retire "+ring,
+			"Then delete it: aiplex fleet rings delete "+ring+" --yes")
 	case "FLEET_ROLLOUT_ACTIVE":
-		return refuse(exitConflict, "Complete or roll back the rollout first: aiplex fleet rollouts rollback "+id+" --reason <why>",
+		return refuse(exitConflict, "Only a preparing, completed or rolled-back rollout can be deleted. Complete or roll back this one first: aiplex fleet rollouts rollback "+id+" --reason <why>",
 			"Then delete it.")
 	case "FLEET_RING_IN_USE":
-		return refuse(exitConflict, "A rollout that is not completed or rolled back lists this ring. Complete or roll back that rollout first.",
-			"See the rollouts with: aiplex fleet rollouts list")
+		return refuse(exitConflict, "A device, or a rollout in any state (completed and rolled-back ones included), still lists this ring, or the lists could not be read in full. Nothing was deleted.",
+			"See the rollouts with: aiplex fleet rollouts list   and the devices with: aiplex fleet devices list",
+			"Delete the rollouts that list it and move or delete the devices in it, then delete the ring.")
 	case "FLEET_TRANSITION_INVALID":
 		return refuse(exitConflict, "That action does not apply to the rollout's current state. See its state with: aiplex fleet rollouts get "+id,
 			"Completed and rolled-back rollouts accept no decisions.")
@@ -118,6 +174,22 @@ func explainFleetRefusal(cmd *cobra.Command, args []string, apiErr *aiplex.Error
 		return refuse(exitError, "The fleet resource store failed. The change may not have been made: check with get before running it again.")
 	}
 	return nil
+}
+
+// fleetContentPolicyUnknownText says what a content_policy rejection's
+// details.reason means.
+func fleetContentPolicyUnknownText(reason string) string {
+	switch reason {
+	case "policy_not_found":
+		return "The rollout's content_policy names a hook policy that is not stored for this tenant."
+	case "revision_mismatch":
+		return "The policy_revision in the rollout's content_policy is not the hook policy's current revision. Read the current revision and name it."
+	case "hook_not_found":
+		return "The hook in the rollout's content_policy is not in the stored hook policy."
+	case "phase_not_configured":
+		return "The hook in the rollout's content_policy does not run on the named phase."
+	}
+	return "The rollout's content_policy does not match a stored hook policy, its current revision, a hook in it and a phase that hook runs on."
 }
 
 func explainGateUnmet(apiErr *aiplex.Error, what func(string) string) *cliError {
