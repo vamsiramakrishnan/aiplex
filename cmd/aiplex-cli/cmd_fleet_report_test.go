@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/user"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -16,6 +17,24 @@ import (
 )
 
 const testPresenceCode = "fpc_SECRETCODE0123456789"
+
+// testPresenceUser is the account the tests name as the device's assigned user:
+// the current user, or on Linux as root an unused numeric ID (the reader cannot
+// be root).
+func testPresenceUser(t *testing.T) string {
+	t.Helper()
+	u, err := user.Current()
+	if err != nil {
+		t.Skip("no current user: " + err.Error())
+	}
+	if u.Uid == "0" {
+		if runtime.GOOS == "linux" {
+			return "61001"
+		}
+		t.Skip("running as root; the reader of the fleet file cannot be root")
+	}
+	return u.Username
+}
 
 // fleetDeviceEnv points the system CLI configuration, and so the fleet file,
 // at a temporary directory and keeps the developer's own profile out of it.
@@ -88,7 +107,7 @@ func TestFleetReportFilesSendsThePlanAndWritesTheFleetFile(t *testing.T) {
 	}
 	srv := receiptServer(t, "pending")
 	before := time.Now().Add(-time.Second)
-	out, code := runFleet(t, "", "--url", srv.URL, "fleet", "report", "files", "--bundle", bundle, "--token-file", tokenFile)
+	out, code := runFleet(t, "", "--url", srv.URL, "fleet", "report", "files", "--presence-user", testPresenceUser(t), "--bundle", bundle, "--token-file", tokenFile)
 	if code != 0 {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
@@ -128,8 +147,13 @@ func TestFleetReportFilesSendsThePlanAndWritesTheFleetFile(t *testing.T) {
 	if err := json.Unmarshal(raw, &f); err != nil || f.Version != "fleet-device-v1" || f.DeviceID != "dev-aaa" || f.PresenceCode != testPresenceCode || f.ExpiresAt == nil {
 		t.Fatalf("fleet file %s: %v", raw, err)
 	}
+	if err := mdm.CheckReadableFile(file, mdm.FileReader{User: testPresenceUser(t)}); err != nil {
+		t.Fatalf("the fleet file is not limited to the reader: %v", err)
+	}
 	if runtime.GOOS != "windows" {
-		if info, err := os.Stat(file); err != nil || info.Mode().Perm() != 0o644 {
+		// The mode is never the old world-readable 0644: the group bits are
+		// the access-list mask (Linux user mode) or absent (macOS).
+		if info, err := os.Stat(file); err != nil || info.Mode().Perm()&0o007 != 0 || info.Mode().Perm() == 0o644 {
 			t.Fatalf("fleet file mode %v %v", info, err)
 		}
 	}
@@ -137,7 +161,7 @@ func TestFleetReportFilesSendsThePlanAndWritesTheFleetFile(t *testing.T) {
 		t.Fatalf("temporary files left behind: %v", entries)
 	}
 	// -o json is the result without the presence code.
-	out, code = runFleet(t, "", "-o", "json", "--url", srv.URL, "fleet", "report", "files", "--bundle", bundle, "--token-file", tokenFile)
+	out, code = runFleet(t, "", "-o", "json", "--url", srv.URL, "fleet", "report", "files", "--presence-user", testPresenceUser(t), "--bundle", bundle, "--token-file", tokenFile)
 	if code != 0 || strings.Contains(out, testPresenceCode) || strings.Contains(out, "presence_code") || !strings.Contains(out, `"outcome": "pending"`) {
 		t.Fatalf("json %d:\n%s", code, out)
 	}
@@ -150,7 +174,7 @@ func TestFleetReportFilesWithPreviousSendsBothDigestsAndRefusesATransitionWithPr
 	bundle := writeBundle(t, dir, "bundle.json", enrollment)
 	prev := writeBundle(t, dir, "previous.json", previous)
 	srv := receiptServer(t, "pending")
-	out, code := runFleet(t, "", "--url", srv.URL, "--token", "admin", "fleet", "report", "files", "--bundle", bundle, "--previous", prev)
+	out, code := runFleet(t, "", "--url", srv.URL, "--token", "admin", "fleet", "report", "files", "--presence-user", testPresenceUser(t), "--bundle", bundle, "--previous", prev)
 	if code != 0 {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
@@ -163,12 +187,12 @@ func TestFleetReportFilesWithPreviousSendsBothDigestsAndRefusesATransitionWithPr
 	raw, _ := json.Marshal(map[string]any{"version": "transition-v1", "desired": enrollment, "previous": previous})
 	_ = os.WriteFile(transition, raw, 0o600)
 	srv2 := receiptServer(t, "pending")
-	out, code = runFleet(t, "", "--url", srv2.URL, "fleet", "report", "files", "--bundle", transition, "--previous", prev)
+	out, code = runFleet(t, "", "--url", srv2.URL, "fleet", "report", "files", "--presence-user", testPresenceUser(t), "--bundle", transition, "--previous", prev)
 	if code != 2 || srv2.sent("POST") {
 		t.Fatalf("a transition with --previous: exit %d, calls %v:\n%s", code, srv2.calls, out)
 	}
 	// A transition alone carries both digests.
-	if out, code = runFleet(t, "", "--url", srv2.URL, "fleet", "report", "files", "--bundle", transition); code != 0 {
+	if out, code = runFleet(t, "", "--url", srv2.URL, "fleet", "report", "files", "--presence-user", testPresenceUser(t), "--bundle", transition); code != 0 {
 		t.Fatalf("transition %d:\n%s", code, out)
 	}
 	if r, _ = lastReceipt(t, srv2); r.Files.Digest != mdm.Digest(enrollment) || r.Files.PreviousDigest != mdm.Digest(previous) {
@@ -188,7 +212,7 @@ func TestFleetReportFilesMapsFailuresToReasonCodesWithoutErrorText(t *testing.T)
 	}
 	bundle := writeBundle(t, dir, "wrong-os.json", wrongOS)
 	srv := receiptServer(t, "failed")
-	out, code := runFleet(t, "", "--url", srv.URL, "fleet", "report", "files", "--bundle", bundle)
+	out, code := runFleet(t, "", "--url", srv.URL, "fleet", "report", "files", "--presence-user", testPresenceUser(t), "--bundle", bundle)
 	if code != 0 {
 		t.Fatalf("a failed check is still a recorded receipt: %d\n%s", code, out)
 	}
@@ -206,7 +230,7 @@ func TestFleetReportFilesMapsFailuresToReasonCodesWithoutErrorText(t *testing.T)
 	bad := filepath.Join(dir, "bad.json")
 	_ = os.WriteFile(bad, []byte(`{"version":"v9","os":"linux","files":[]}`), 0o600)
 	srv2 := receiptServer(t, "failed")
-	if out, code = runFleet(t, "", "--url", srv2.URL, "fleet", "report", "files", "--bundle", bad); code != 0 {
+	if out, code = runFleet(t, "", "--url", srv2.URL, "fleet", "report", "files", "--presence-user", testPresenceUser(t), "--bundle", bad); code != 0 {
 		t.Fatalf("bad bundle %d:\n%s", code, out)
 	}
 	r, call = lastReceipt(t, srv2)
@@ -215,7 +239,7 @@ func TestFleetReportFilesMapsFailuresToReasonCodesWithoutErrorText(t *testing.T)
 	}
 	// A bundle that cannot be read at all sends nothing.
 	srv3 := receiptServer(t, "failed")
-	if out, code = runFleet(t, "", "--url", srv3.URL, "fleet", "report", "files", "--bundle", filepath.Join(dir, "missing.json")); code == 0 || srv3.sent("POST") {
+	if out, code = runFleet(t, "", "--url", srv3.URL, "fleet", "report", "files", "--presence-user", testPresenceUser(t), "--bundle", filepath.Join(dir, "missing.json")); code == 0 || srv3.sent("POST") {
 		t.Fatalf("missing bundle %d:\n%s", code, out)
 	}
 }
@@ -250,7 +274,7 @@ func TestFleetReportFilesFleetFileWriteFailureIsExitOneWithoutTheCode(t *testing
 		t.Fatal(err)
 	}
 	srv := receiptServer(t, "pending")
-	out, code := runFleet(t, "", "--url", srv.URL, "fleet", "report", "files", "--bundle", bundle)
+	out, code := runFleet(t, "", "--url", srv.URL, "fleet", "report", "files", "--presence-user", testPresenceUser(t), "--bundle", bundle)
 	if code != 1 || !strings.Contains(out, "The receipt was recorded, but the fleet file could not be written: "+blocker) || strings.Contains(out, testPresenceCode) {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
@@ -264,7 +288,7 @@ func TestFleetReportDeviceNotEnrolledNamesTheEnrollCommand(t *testing.T) {
 	enrollment, _ := localEnrollment("{}")
 	bundle := writeBundle(t, dir, "bundle.json", enrollment)
 	srv := newFleetServer(t, map[string]string{"POST /api/v1/fleet/receipts": `ERR 403 {"code":"FLEET_DEVICE_NOT_ENROLLED","message":"this principal is not enrolled","details":{"principal_id":"spiffe://corp/laptop-1"}}`})
-	out, code := runFleet(t, "", "--url", srv.URL, "fleet", "report", "files", "--bundle", bundle)
+	out, code := runFleet(t, "", "--url", srv.URL, "fleet", "report", "files", "--presence-user", testPresenceUser(t), "--bundle", bundle)
 	want := "Ask an administrator to enroll this device: aiplex fleet devices enroll --principal spiffe://corp/laptop-1 --ring <ring> --os " + enrollment.OS
 	if code != 3 || !strings.Contains(out, want) || !strings.Contains(out, "(FLEET_DEVICE_NOT_ENROLLED)") {
 		t.Fatalf("files %d:\n%s", code, out)
@@ -277,7 +301,7 @@ func TestFleetReportDeviceNotEnrolledNamesTheEnrollCommand(t *testing.T) {
 	old := fleetProbe
 	fleetProbe = stub
 	t.Cleanup(func() { fleetProbe = old })
-	out, code = runFleet(t, "", "--url", srv.URL, "fleet", "report", "network", "--provider", "openai")
+	out, code = runFleet(t, "", "--url", srv.URL, "fleet", "report", "network", "--presence-user", testPresenceUser(t), "--provider", "openai")
 	if code != 3 || !strings.Contains(out, "--principal spiffe://corp/laptop-1 --ring <ring> --os "+fleetLocalOS()) {
 		t.Fatalf("network %d:\n%s", code, out)
 	}
@@ -293,7 +317,7 @@ func TestFleetReportNetworkUsesTheProbeAndWritesTheFleetFile(t *testing.T) {
 		return fleet.NetworkBlocked, ""
 	}
 	srv := receiptServer(t, "blocked")
-	out, code := runFleet(t, "", "--url", srv.URL, "fleet", "report", "network", "--provider", "anthropic")
+	out, code := runFleet(t, "", "--url", srv.URL, "fleet", "report", "network", "--presence-user", testPresenceUser(t), "--provider", "anthropic")
 	if code != 0 || strings.Contains(out, testPresenceCode) || !strings.Contains(out, "Outcome: blocked") {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
@@ -306,7 +330,7 @@ func TestFleetReportNetworkUsesTheProbeAndWritesTheFleetFile(t *testing.T) {
 	}
 	// A probe that could not run is failed with PROBE_FAILED.
 	fleetProbe = func(context.Context, string) (string, string) { return fleet.NetworkFailed, fleet.ReasonProbeFailed }
-	if out, code = runFleet(t, "", "--url", srv.URL, "fleet", "report", "network", "--provider", "google"); code != 0 {
+	if out, code = runFleet(t, "", "--url", srv.URL, "fleet", "report", "network", "--presence-user", testPresenceUser(t), "--provider", "google"); code != 0 {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
 	if r, _ = lastReceipt(t, srv); *r.Network != (fleet.NetworkReport{Provider: "google", Outcome: "failed", Reason: "PROBE_FAILED"}) {
@@ -314,7 +338,7 @@ func TestFleetReportNetworkUsesTheProbeAndWritesTheFleetFile(t *testing.T) {
 	}
 	// An unknown provider sends nothing.
 	n := len(srv.calls)
-	if out, code = runFleet(t, "", "--url", srv.URL, "fleet", "report", "network", "--provider", "other"); code != 2 || len(srv.calls) != n {
+	if out, code = runFleet(t, "", "--url", srv.URL, "fleet", "report", "network", "--presence-user", testPresenceUser(t), "--provider", "other"); code != 2 || len(srv.calls) != n {
 		t.Fatalf("unknown provider %d:\n%s", code, out)
 	}
 }
@@ -329,7 +353,7 @@ func TestFleetProbeReportsAnUnknownProviderAsFailed(t *testing.T) {
 func writeFleetFileForTest(t *testing.T) {
 	t.Helper()
 	exp := time.Now().Add(time.Hour)
-	if err := writeFleetFile(fleetFilePath(), fleetDeviceFile{Version: fleetFileVersion, DeviceID: "dev-aaa", PresenceCode: testPresenceCode, ExpiresAt: &exp}); err != nil {
+	if err := writeFleetFile(fleetFilePath(), fleetDeviceFile{Version: fleetFileVersion, DeviceID: "dev-aaa", PresenceCode: testPresenceCode, ExpiresAt: &exp}, mdm.FileReader{User: testPresenceUser(t)}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -361,7 +385,7 @@ func TestFleetReportDeveloperCommandsNeedTheFleetFile(t *testing.T) {
 		t.Fatalf("invalid file %d:\n%s", code, out)
 	}
 	past := time.Now().Add(-time.Hour)
-	if err := writeFleetFile(file, fleetDeviceFile{Version: fleetFileVersion, DeviceID: "dev-aaa", PresenceCode: testPresenceCode, ExpiresAt: &past}); err != nil {
+	if err := writeFleetFile(file, fleetDeviceFile{Version: fleetFileVersion, DeviceID: "dev-aaa", PresenceCode: testPresenceCode, ExpiresAt: &past}, mdm.FileReader{User: testPresenceUser(t)}); err != nil {
 		t.Fatal(err)
 	}
 	if out, code := runFleet(t, "", "--url", srv.URL, "fleet", "report", "inference", "--request-id", "req-1"); code != 2 || !strings.Contains(out, "has expired") {
@@ -504,4 +528,79 @@ func pollingExplanationServer(t *testing.T, misses int, result string) *fleetSer
 		}
 		return 404, `{"code":"NOT_FOUND","message":"nope"}`
 	})
+}
+
+func TestFleetReportDeviceCommandsNeedExactlyOnePresenceReader(t *testing.T) {
+	dir := fleetDeviceEnv(t)
+	enrollment, _ := localEnrollment("{}")
+	bundle := writeBundle(t, dir, "bundle.json", enrollment)
+	srv := receiptServer(t, "pending")
+	for name, tc := range map[string]struct {
+		args []string
+		want string
+	}{
+		"files, none":    {[]string{"files", "--bundle", bundle}, "name who may read the fleet file"},
+		"network, none":  {[]string{"network", "--provider", "openai"}, "name who may read the fleet file"},
+		"files, both":    {[]string{"files", "--bundle", bundle, "--presence-user", "a", "--presence-group", "b"}, "not both"},
+		"files, unknown": {[]string{"files", "--bundle", bundle, "--presence-user", "no-such-user-aiplex"}, "cannot be used"},
+		"network, group": {[]string{"network", "--provider", "openai", "--presence-group", "no-such-group-aiplex"}, "cannot be used"},
+	} {
+		out, code := runFleet(t, "", append([]string{"--url", srv.URL, "fleet", "report"}, tc.args...)...)
+		if code != 2 || !strings.Contains(out, tc.want) || !strings.Contains(out, "Nothing was sent.") {
+			t.Fatalf("%s: exit %d:\n%s", name, code, out)
+		}
+	}
+	if len(srv.calls) != 0 {
+		t.Fatalf("a misconfigured reader still sent a receipt: %v", srv.calls)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "fleet-device.json")); err == nil {
+		t.Fatal("a fleet file was written without a valid reader")
+	}
+}
+
+// A code from a prior enrollment is replaced by the next device report, which
+// carries the code the server issued for the current enrollment.
+func TestFleetReportDeviceReplacesACodeFromAPriorEnrollment(t *testing.T) {
+	dir := fleetDeviceEnv(t)
+	reader := mdm.FileReader{User: testPresenceUser(t)}
+	exp := time.Now().Add(time.Hour)
+	file := fleetFilePath()
+	if err := writeFleetFile(file, fleetDeviceFile{Version: fleetFileVersion, DeviceID: "dev-old", PresenceCode: "fpc_PRIORENROLLMENT", ExpiresAt: &exp}, reader); err != nil {
+		t.Skipf("the filesystem cannot limit the file to one reader: %v", err)
+	}
+	enrollment, path := localEnrollment("{}")
+	if _, err := os.Stat(path); err == nil {
+		t.Skip("the managed path exists on this machine")
+	}
+	bundle := writeBundle(t, dir, "bundle.json", enrollment)
+	srv := receiptServer(t, "pending") // issues dev-aaa and testPresenceCode
+	if out, code := runFleet(t, "", "--url", srv.URL, "fleet", "report", "files", "--presence-user", reader.User, "--bundle", bundle); code != 0 {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "PRIORENROLLMENT") || strings.Contains(string(raw), "dev-old") || !strings.Contains(string(raw), testPresenceCode) {
+		t.Fatalf("the fleet file still holds the prior enrollment's code:\n%s", raw)
+	}
+	if err := mdm.CheckReadableFile(file, reader); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFleetReportDeveloperWithAnUnreadableFleetFileSaysSo(t *testing.T) {
+	if os.Geteuid() == 0 || runtime.GOOS == "windows" {
+		t.Skip("needs a non-root account on a POSIX system; the TwoLocalUsers test covers root")
+	}
+	dir := fleetDeviceEnv(t)
+	file := filepath.Join(dir, "fleet-device.json")
+	if err := os.WriteFile(file, []byte(`{"version":"fleet-device-v1","device_id":"dev-aaa","presence_code":"`+testPresenceCode+`"}`), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	srv := newFleetServer(t, map[string]string{})
+	out, code := runFleet(t, "", "--url", srv.URL, "fleet", "report", "inference", "--request-id", "req-1")
+	if code != 2 || !strings.Contains(out, "this account cannot read the device's fleet file") || !strings.Contains(out, "only the device's assigned user") || strings.Contains(out, "has not reported yet") || strings.Contains(out, testPresenceCode) || len(srv.calls) != 0 {
+		t.Fatalf("exit %d, calls %v:\n%s", code, srv.calls, out)
+	}
 }

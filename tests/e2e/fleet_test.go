@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -15,6 +16,21 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/fleet"
 	"github.com/vamsiramakrishnan/aiplex/pkg/mdm"
 )
+
+// e2ePresenceUser is the OS user the device report names as the device's
+// assigned user: the account running the test, or an unused numeric ID when the
+// test runs as root (the reader cannot be root).
+func e2ePresenceUser(t *testing.T) string {
+	t.Helper()
+	u, err := user.Current()
+	if err != nil {
+		t.Skip("no current user: " + err.Error())
+	}
+	if u.Uid == "0" {
+		return "61001"
+	}
+	return u.Username
+}
 
 // fleetStatus runs `aiplex fleet rollouts status <id> -o json` as the admin.
 func (e *env) fleetStatus(id string) fleet.RolloutReport {
@@ -192,7 +208,8 @@ func TestFleetRolloutEvidenceEndToEnd(t *testing.T) {
 	}))
 
 	// 4. As the device: the files report, pending or failed as decided above.
-	files := e.cliEnv(deviceEnv, "fleet", "report", "files", "--bundle", bundle, "-o", "json")
+	presenceUser := e2ePresenceUser(t)
+	files := e.cliEnv(deviceEnv, "fleet", "report", "files", "--presence-user", presenceUser, "--bundle", bundle, "-o", "json")
 	if files.Code != 0 {
 		t.Fatalf("fleet report files: %s", files)
 	}
@@ -209,8 +226,12 @@ func TestFleetRolloutEvidenceEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the device report wrote no fleet file next to the enterprise config: %v", err)
 	}
-	if st.Mode().Perm() != 0o644 {
-		t.Fatalf("fleet-device.json mode %v, want 0644", st.Mode().Perm())
+	// Readable by the assigned user only, never world-readable.
+	if st.Mode().Perm()&0o007 != 0 || st.Mode().Perm() == 0o644 {
+		t.Fatalf("fleet-device.json mode %v lets other accounts read the presence code", st.Mode().Perm())
+	}
+	if err := mdm.CheckReadableFile(fleetFile, mdm.FileReader{User: presenceUser}); err != nil {
+		t.Fatalf("fleet-device.json is not limited to %s: %v", presenceUser, err)
 	}
 	raw, _ = os.ReadFile(fleetFile)
 	var ff struct {
