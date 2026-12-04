@@ -872,54 +872,58 @@ func (r *responseRecorder) Write(b []byte) (int, error) {
 // Unwrap lets http.NewResponseController reach the underlying writer.
 func (r *responseRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
 
-// TenantFromContext returns the caller's tenant id and a flag
-// indicating whether they have the cross-tenant scope. Sources:
-//
-//  1. ResolvedAccess.Scopes — looks for `aiplex:tenant:<id>` and
-//     `aiplex:runs:read:cross_tenant`.
-//  2. WIFIdentity.Domain — the workforce identity's `hd` claim,
-//     mapped via env AIPLEX_DOMAIN_TENANT_MAP (k=v,k=v).
-//
-// The domain map is consulted only when no tenant scope is present. Repeats
-// of one tenant count as one. More than one distinct tenant, from the scopes
-// or from the domain map, returns ErrAmbiguousTenant: no grant is ever
-// preferred over another. Returns ("", false, nil) when no tenant info is
-// available; the runs routes then refuse unless the operator opted out
-// (see RequireTenant).
-func TenantFromContext(ctx context.Context) (tenantID string, crossTenant bool, err error) {
+type tenantPolicyContextKey struct{}
+
+// WithTenantPolicy pins the deployment's immutable selection policy to a request.
+// It is installed by server wiring, never selected from request input.
+func WithTenantPolicy(ctx context.Context, policy *auth.TenantPolicy) context.Context {
+	return context.WithValue(ctx, tenantPolicyContextKey{}, policy)
+}
+
+// TenantBindingFromContext applies the shared grant > workforce-domain > home
+// policy. Only explicit local development may select home without an identity.
+func TenantBindingFromContext(ctx context.Context) (auth.TenantBinding, error) {
+	policy, configured := ctx.Value(tenantPolicyContextKey{}).(*auth.TenantPolicy)
+	if !configured {
+		// Compatibility for standalone API adapters. Production server wiring
+		// pins a startup-validated policy, including home, before authentication.
+		var err error
+		policy, err = auth.NewTenantPolicy("", os.Getenv("AIPLEX_DOMAIN_TENANT_MAP"))
+		if err != nil {
+			return auth.TenantBinding{}, err
+		}
+	}
 	access := GetWIFAccess(ctx)
 	if access == nil {
-		return "", false, nil
+		if development, _ := ctx.Value(keyDevelopment).(bool); development {
+			access = &models.ResolvedAccess{}
+		}
 	}
-	tenants := map[string]bool{}
-	for _, scope := range access.Scopes {
-		switch {
-		case scope == "aiplex:runs:read:cross_tenant":
-			crossTenant = true
-		case strings.HasPrefix(scope, "aiplex:tenant:"):
-			if id := scope[len("aiplex:tenant:"):]; id != "" {
-				tenants[id] = true
+	return policy.Resolve(access)
+}
+
+// TenantFromContext retains the explicit cross-tenant runs-read flag while using
+// the same tenant policy as execution. Only a missing binding may use the runs
+// API's explicitly configured legacy tenantless behavior; invalid grants cannot.
+func TenantFromContext(ctx context.Context) (tenantID string, crossTenant bool, err error) {
+	if access := GetWIFAccess(ctx); access != nil {
+		for _, scope := range access.Scopes {
+			if scope == "aiplex:runs:read:cross_tenant" {
+				crossTenant = true
 			}
 		}
 	}
-	if len(tenants) == 0 && access.Identity.Domain != "" {
-		// Optional convention: map workforce domain → tenant via env.
-		for _, pair := range strings.Split(os.Getenv("AIPLEX_DOMAIN_TENANT_MAP"), ",") {
-			if i := strings.IndexByte(pair, '='); i > 0 {
-				d, t := strings.TrimSpace(pair[:i]), strings.TrimSpace(pair[i+1:])
-				if d == access.Identity.Domain && t != "" {
-					tenants[t] = true
-				}
-			}
-		}
+	binding, err := TenantBindingFromContext(ctx)
+	if errors.Is(err, auth.ErrTenantRequired) {
+		return "", crossTenant, nil
 	}
-	if len(tenants) > 1 {
+	if errors.Is(err, auth.ErrAmbiguousTenant) {
 		return "", crossTenant, ErrAmbiguousTenant
 	}
-	for id := range tenants {
-		tenantID = id
+	if err != nil {
+		return "", crossTenant, err
 	}
-	return tenantID, crossTenant, nil
+	return binding.ID, crossTenant, nil
 }
 
 // RequireTenant guards every /api/v1/runs route (wired in

@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -13,6 +14,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/vamsiramakrishnan/aiplex/pkg/errorcode"
+	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
+	"github.com/vamsiramakrishnan/aiplex/pkg/tenants"
 	"github.com/vamsiramakrishnan/aiplex/pkg/toolexec"
 )
 
@@ -372,6 +375,68 @@ func (b *bufferedResponse) refusalCode() string {
 	return "TOOL_CALL_FAILED"
 }
 
+// authorityFailure distinguishes a request-wide refusal from an optional
+// connection's failure. The managed path produces this header itself and never
+// relays upstream errors. Do not depend on its JSON/plain-text representation or
+// expose a backend diagnostic while reconstructing the typed public error.
+func (b *bufferedResponse) authorityFailure() error {
+	code := b.header.Get(errorcode.Header)
+	var message string
+	switch code {
+	case tenants.CodeRequired:
+		message = "a valid verified tenant is required"
+	case tenants.CodeNotRegistered:
+		message = "tenant is not registered"
+	case tenants.CodeSuspended:
+		message = "tenant is suspended"
+	case tenants.CodeChanged:
+		message = "tenant directory changed; start a new request"
+	case tenants.CodeUnavailable:
+		message = "tenant directory is unavailable"
+	case "AUTHORIZATION_CHANGED":
+		message = "execution authority changed after admission; submit a new request"
+	case "AUTHORIZATION_UNAVAILABLE":
+		message = "current execution authority is unavailable"
+	case "ACCESS_POINT_REQUIRED":
+		message = "access point admission is required"
+	case "ACCESS_POINT_CHANGED":
+		message = "access point changed after admission; start a new request"
+	case "ACCESS_POINT_UNAVAILABLE":
+		message = "access point configuration is unavailable"
+	case "CALLER_NOT_ALLOWED":
+		message = "caller is no longer admitted by this access point"
+	case "CALLER_UNAVAILABLE":
+		message = "caller resolution is unavailable"
+	default:
+		// A newer request-wide authority refusal must not become an empty or
+		// partial successful catalogue when this wrapper has an older vocabulary.
+		if !strings.HasPrefix(code, "TENANT_") && !strings.HasPrefix(code, "AUTHORIZATION_") {
+			return nil
+		}
+		message = "execution authority is unavailable"
+	}
+	status := b.status
+	if status < 400 || status > 599 {
+		status = http.StatusServiceUnavailable
+	}
+	return &execution.StatusError{Status: status, Code: code, Message: message}
+}
+
+func writeMCPAuthorityFailure(w http.ResponseWriter, id json.RawMessage, err error) bool {
+	var failure *execution.StatusError
+	if !errors.As(err, &failure) {
+		return false
+	}
+	rpcCode := rpcInternalError
+	if failure.Status == http.StatusForbidden {
+		rpcCode = toolexec.RPCForbidden
+	}
+	writeRPCError(w, failure.Status, id, rpcCode, failure.Code, failure.Message, map[string]any{
+		"http_status": failure.Status, "reason": strings.ToLower(failure.Code),
+	})
+	return true
+}
+
 // managedList returns a connection's governed tool entries, or an error that
 // is safe to show; upstream error details are not returned.
 func (h *ConnectedHandler) managedList(r *http.Request, call *accessPointCall, connection string, id json.RawMessage, cursor *string, meta json.RawMessage) (listedEntries, json.RawMessage, string, error) {
@@ -388,6 +453,9 @@ func (h *ConnectedHandler) managedList(r *http.Request, call *accessPointCall, c
 	}
 	body, _ := json.Marshal(request)
 	out := h.invokeManagedTool(r, call, connection, body)
+	if err := out.authorityFailure(); err != nil {
+		return listedEntries{}, nil, out.refusalCode(), err
+	}
 	var envelope struct {
 		Result *listedEntries  `json:"result"`
 		Error  json.RawMessage `json:"error"`
@@ -439,6 +507,9 @@ func (h *ConnectedHandler) mcpToolsList(w http.ResponseWriter, r *http.Request, 
 	}
 	if connection != "" {
 		listed, rpcErr, refusal, err := h.managedList(r, call, connection, id, params.Cursor, meta)
+		if writeMCPAuthorityFailure(w, id, err) {
+			return
+		}
 		if len(rpcErr) > 0 {
 			writeRPCMember(w, id, "error", refusal, rpcErr)
 			return
@@ -464,10 +535,15 @@ func (h *ConnectedHandler) mcpToolsList(w http.ResponseWriter, r *http.Request, 
 		writeRPCError(w, http.StatusOK, id, rpcInvalidParams, "INVALID_PARAMS", "the aggregate endpoint returns a single page; cursors are not supported", nil)
 		return
 	}
-	// A connection that fails, is denied or is unavailable is omitted; its
-	// upstream error is never relayed through the aggregate. Pagination is
-	// followed within bounds; see aggregateTools.
-	tools, truncated, upstreamMeta := h.aggregateTools(r, call, ap, meta)
+	// Optional connection failures are omitted. A request-wide authority
+	// failure terminates the aggregate, including already gathered entries.
+	tools, truncated, upstreamMeta, err := h.aggregateTools(r, call, ap, meta)
+	if err != nil {
+		if !writeMCPAuthorityFailure(w, id, err) {
+			writeRPCError(w, http.StatusServiceUnavailable, id, rpcInternalError, "TOOL_LISTING_UNAVAILABLE", "tool listing unavailable", nil)
+		}
+		return
+	}
 	result := map[string]any{"tools": tools}
 	if len(upstreamMeta) > 0 || len(truncated) > 0 {
 		merged := map[string]any{}
@@ -541,6 +617,9 @@ func (h *ConnectedHandler) mcpToolsCall(w http.ResponseWriter, r *http.Request, 
 	}
 	if attempt := out.header.Get("X-Aiplex-Attempt-ID"); attempt != "" {
 		w.Header().Set("X-Aiplex-Attempt-ID", attempt)
+	}
+	if writeMCPAuthorityFailure(w, id, out.authorityFailure()) {
+		return
 	}
 	media, _, _ := mime.ParseMediaType(out.header.Get("Content-Type"))
 	if out.status >= 200 && out.status < 300 {

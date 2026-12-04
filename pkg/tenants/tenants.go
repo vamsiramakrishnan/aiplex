@@ -1,8 +1,8 @@
 // Package tenants models first-class tenant metadata for single- and
 // multi-tenant AIPlex control-plane administration. Tenant identity on
 // data-plane and tenant-scoped API calls is still derived exclusively from
-// verified credentials; this package stores operator-managed tenant directory
-// records and posture metadata.
+// verified credentials. Operator-managed directory records supply posture
+// metadata and the authoritative lifecycle state checked by Gate.
 package tenants
 
 import (
@@ -49,13 +49,20 @@ type Spec struct {
 	UpdatedAt        time.Time         `json:"updated_at,omitempty"`
 }
 
+// ValidID reports whether id is a canonical tenant identity. Unlike Spec.Validate,
+// it does not normalize whitespace or other caller-supplied values. Authentication
+// adapters must validate an explicit identity before using it to select a tenant.
+func ValidID(id string) bool {
+	return idPattern.MatchString(id) && id != PlatformNamespace && !strings.HasPrefix(id, "__")
+}
+
 // Validate normalizes defaults and checks every field strictly.
 func (s *Spec) Validate() error {
 	if s == nil {
 		return fmt.Errorf("tenant specification is required")
 	}
 	s.ID = strings.TrimSpace(s.ID)
-	if !idPattern.MatchString(s.ID) || s.ID == PlatformNamespace || strings.HasPrefix(s.ID, "__") {
+	if !ValidID(s.ID) {
 		return fmt.Errorf("tenant id must match [a-z0-9][a-z0-9._-]{0,62} and cannot start with __")
 	}
 	s.DisplayName = strings.TrimSpace(s.DisplayName)

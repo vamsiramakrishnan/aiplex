@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/internal/auth"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
@@ -239,10 +240,10 @@ func (h *ConnectedHandler) sharingCaller(r *http.Request, tenant string) (sharin
 		ClientID:    clientID,
 		IsAdmin:     resolved.Kind != CallerAgent && identity.ActorID == "" && HasRole(access, models.RoleAdmin),
 	}
-	if identity.HasKnownGroups() {
+	if view, known := auth.VerifiedIdentityGroups(identity, time.Now()); known {
 		caller.GroupsKnown = true
-		caller.RawGroups = append([]string{}, identity.Groups...)
-		caller.Groups = sharing.QualifyGroups(groupSource, identity.Groups)
+		caller.RawGroups = append([]string{}, view.IDs...)
+		caller.Groups = sharing.QualifyGroups(view.Source, view.IDs)
 	}
 	return caller, nil
 }

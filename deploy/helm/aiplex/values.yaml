@@ -51,6 +51,9 @@ api:
       key: url
   # Require internally admitted /ap/<id>/ routes for managed model/tool/agent execution.
   requireAccessPoint: false
+  # Require an active directory entry for home as well as foreign tenants.
+  # Suspended registered tenants are always denied managed execution.
+  requireRegisteredTenant: false
   # Google Cloud IAP edge identity (opt-in; requires audience when enabled).
   iap:
     enabled: false

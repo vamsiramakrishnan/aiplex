@@ -69,7 +69,7 @@ func newToolUsageFixture(t *testing.T, o toolUsageOptions) *toolUsageFixture {
 		endpoint = o.endpoint
 	}
 	t.Setenv("COHESION_HOST_CREDENTIAL", "operator-tool-token")
-	now := time.Date(2026, 11, 9, 0, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Truncate(time.Second)
 	policy := quotaplex.Policy{Version: quotaplex.Version, TenantID: "tenant", ID: "tool-usage-policy", Revision: 1, EffectiveAt: now.Add(-time.Hour),
 		Meters:      map[string]quotaplex.Meter{"requests": {ID: "requests", Unit: "requests"}, "calls": {ID: "calls", Unit: "calls"}, "tool_bytes": {ID: "tool_bytes", Unit: "bytes", Billable: true}, "tool_ms": {ID: "tool_ms", Unit: "milliseconds"}, "usd": {ID: "usd", Unit: "money", Currency: "USD", Scale: 6}},
 		Accounts:    []quotaplex.Account{{ID: "team", TenantWide: true}},

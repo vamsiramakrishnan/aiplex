@@ -72,6 +72,7 @@ type WIFValidator struct {
 	acceptIAPHeader         bool
 	requiredIAPAccessLevels []string
 	requiredIAPAudience     string
+	now                     func() time.Time
 }
 
 // IdentityStore is the persistence surface required by identity resolution.
@@ -105,10 +106,17 @@ type WIFConfig struct {
 	// must identify an explicitly configured IAP source; other bearer sources
 	// and federation fallback cannot satisfy this edge requirement.
 	RequiredIAPAudience string
+	// Now supplies the clock for authorization evidence freshness. It defaults
+	// to time.Now; injected federation/directory clocks should use the same time.
+	Now func() time.Time
 }
 
 // NewWIFValidator creates a WIF validator.
 func NewWIFValidator(store IdentityStore, cfg WIFConfig) *WIFValidator {
+	now := cfg.Now
+	if now == nil {
+		now = time.Now
+	}
 	issuers := make(map[string]bool, len(cfg.TrustedIssuers))
 	for _, iss := range cfg.TrustedIssuers {
 		issuers[iss] = true
@@ -137,6 +145,7 @@ func NewWIFValidator(store IdentityStore, cfg WIFConfig) *WIFValidator {
 		acceptIAPHeader:         acceptIAP,
 		requiredIAPAccessLevels: append([]string(nil), cfg.RequiredIAPAccessLevels...),
 		requiredIAPAudience:     cfg.RequiredIAPAudience,
+		now:                     now,
 	}
 	v.configErr = validateSources(v.sources)
 	if v.configErr == nil && cfg.RequiredIAPAudience != "" {
@@ -513,12 +522,14 @@ func (v *WIFValidator) ResolveAccess(ctx context.Context, identity *models.WIFId
 }
 func (v *WIFValidator) resolveBindings(identity *models.WIFIdentity, bindings []models.RoleBinding) *models.ResolvedAccess {
 	access := &models.ResolvedAccess{Identity: *identity}
-	if !identity.HasKnownGroups() {
+	groups, known := VerifiedIdentityGroups(identity, v.now())
+	if !known {
 		access.Identity.Groups = nil
 		return access
 	}
-	groupSet := make(map[string]bool, len(identity.Groups))
-	for _, g := range identity.Groups {
+	access.Identity.Groups = groups.IDs
+	groupSet := make(map[string]bool, len(groups.IDs))
+	for _, g := range groups.IDs {
 		groupSet[g] = true
 	}
 

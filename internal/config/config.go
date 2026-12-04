@@ -117,6 +117,9 @@ type Config struct {
 	// RequireAccessPoint disables direct model, tool and agent execution. The
 	// access-point gate must establish an internal, caller-bound admission.
 	RequireAccessPoint bool `env:"AIPLEX_REQUIRE_ACCESS_POINT,default=false"`
+	// RequireRegisteredTenant requires an active directory entry even for the
+	// deployment home tenant. Registered suspensions are always enforced.
+	RequireRegisteredTenant bool `env:"AIPLEX_REQUIRE_REGISTERED_TENANT,default=false"`
 
 	// Connected module providers and trusted single-tenant binding.
 	ConnectionsFile string `env:"AIPLEX_CONNECTIONS_FILE,default="`

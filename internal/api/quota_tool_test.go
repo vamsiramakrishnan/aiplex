@@ -25,9 +25,12 @@ func managedToolConnection(endpoint string) ToolConnection {
 	return ToolConnection{ID: "surface", ResourceURL: endpoint, Execution: &toolexec.Connection{ID: "surface", Endpoint: endpoint, IdentityRef: "host", AllowedTools: []string{"search"}, ProtocolVersion: "2025-03-26", Mode: toolexec.StatelessJSON}}
 }
 
-func protectedToolFixture(t *testing.T, endpoint string) (*ConnectedHandler, *QuotaHost, func(string) *http.Request) {
+func protectedToolFixture(t *testing.T, endpoint string, frozen ...time.Time) (*ConnectedHandler, *QuotaHost, func(string) *http.Request) {
 	t.Helper()
-	now := time.Date(2026, 11, 9, 0, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Truncate(time.Second)
+	if len(frozen) > 0 {
+		now = frozen[0]
+	}
 	policy := quotaplex.Policy{Version: quotaplex.Version, TenantID: "tenant", ID: "tool-policy", Revision: 1, EffectiveAt: now.Add(-time.Hour), Meters: map[string]quotaplex.Meter{"requests": {ID: "requests", Unit: "requests"}, "calls": {ID: "calls", Unit: "calls"}}, Accounts: []quotaplex.Account{{ID: "team", TenantWide: true}}, Budgets: []quotaplex.BudgetRule{{ID: "team-calls", Scope: quotaplex.Scope{Kind: "account", ID: "team"}, MeterID: "calls", Limit: 1, Period: quotaplex.Period{Kind: "fixed", Start: now.Add(-time.Hour), End: now.Add(time.Hour)}}}, Concurrency: []quotaplex.ConcurrencyRule{{ID: "active", Scope: quotaplex.Scope{Kind: "tenant"}, Limit: 1}}}
 	config := QuotaHostConfig{Tenants: []QuotaTenantConfig{{Policy: policy, Activate: true}}, Bindings: []QuotaBinding{{ID: "tool-search", TenantID: "tenant", Plane: "mcplex", ResourceID: "surface", OperationID: "tools/call:search", Profile: "request-count", FundingAccountID: "team", Provider: "mcp", Meters: map[string]string{"requests": "requests", "tool_calls": "calls"}}}}
 	quota, err := NewQuotaHost(context.Background(), config, quotaplex.NewMemoryStore(), func() time.Time { return now }, nil, nil)
@@ -37,6 +40,9 @@ func protectedToolFixture(t *testing.T, endpoint string) (*ConnectedHandler, *Qu
 	store := resources.NewMemoryStore()
 	origin := strings.TrimSuffix(endpoint, "/mcp")
 	h := cohesionHandler(t, store, origin)
+	if len(frozen) > 0 {
+		h.authorizationClock = func() time.Time { return now }
+	}
 	h.Quota = quota
 	cohesionRecord(t, store, "tool-connection", "surface", managedToolConnection(endpoint))
 	identity := models.WIFIdentity{PrincipalID: auth.CanonicalPrincipalID("https://identity.example", "people", "subject"), Subject: "subject", Provider: "https://identity.example", PoolID: "people", IsWorkforce: true, VerifiedEvidence: &models.IdentityEvidence{Issuer: "https://identity.example", PoolID: "people", Subject: "subject", IssuedAt: now.Add(-time.Minute), ExpiresAt: now.Add(time.Hour), LifetimeValid: true, GroupsPresent: true, GroupsValid: true, Groups: []string{}}}

@@ -9,6 +9,7 @@ import (
 
 	"go.opentelemetry.io/otel/attribute"
 
+	"github.com/vamsiramakrishnan/aiplex/internal/auth"
 	"github.com/vamsiramakrishnan/aiplex/pkg/contracts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/telemetry"
@@ -75,9 +76,9 @@ func (h *ConnectedHandler) toolPolicyCaller(ctx context.Context, tenant string) 
 	}
 	// Same rule as access point subjects and role bindings: a group view the
 	// verifier recorded as missing or invalid is unknown, not empty.
-	if e := identity.VerifiedEvidence; e == nil || (e.GroupsPresent && e.GroupsValid) {
+	if view, known := auth.VerifiedIdentityGroups(identity, time.Now()); known {
 		caller.GroupsKnown = true
-		caller.Groups = append([]string(nil), identity.Groups...)
+		caller.Groups = view.IDs
 	}
 	return caller, nil
 }

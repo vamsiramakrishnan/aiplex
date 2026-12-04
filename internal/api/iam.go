@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -222,22 +223,29 @@ func (h *IAMHandler) DeleteRoleBinding(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// ResolveIdentity extracts the caller's WIF identity from the request token,
-// resolves group→role mappings, syncs Dimension B scopes, and returns the result.
+// ResolveIdentity returns the middleware's coherent verified access snapshot.
+// Direct adapters without authentication middleware resolve a snapshot here.
 // GET /api/v1/iam/whoami
 func (h *IAMHandler) ResolveIdentity(w http.ResponseWriter, r *http.Request) {
-	identity, err := h.wif.ExtractIdentity(r)
-	if err != nil {
-		Error(w, r, http.StatusUnauthorized, "AUTH_ERROR", err.Error())
-		return
+	access := GetWIFAccess(r.Context())
+	if access == nil {
+		identity, err := h.wif.ExtractIdentity(r)
+		if err != nil {
+			Error(w, r, http.StatusUnauthorized, "AUTH_ERROR", err.Error())
+			return
+		}
+		access, err = h.wif.SyncUserScopes(r.Context(), identity)
+		if err != nil {
+			Error(w, r, http.StatusInternalServerError, "RESOLVE_ERROR",
+				"failed to resolve access: "+err.Error())
+			return
+		}
 	}
-
-	access, err := h.wif.SyncUserScopes(r.Context(), identity)
-	if err != nil {
-		Error(w, r, http.StatusInternalServerError, "RESOLVE_ERROR",
-			"failed to resolve access: "+err.Error())
-		return
-	}
+	// Tenant and deployment callbacks must read the same snapshot we return,
+	// including when this handler is used without the server middleware.
+	ctx := context.WithValue(r.Context(), keyWIFAccess, access)
+	ctx = context.WithValue(ctx, keyWIFIdentity, &access.Identity)
+	r = r.WithContext(ctx)
 
 	out := nonNullAccess(access)
 	out.HomeTenant = h.HomeTenant

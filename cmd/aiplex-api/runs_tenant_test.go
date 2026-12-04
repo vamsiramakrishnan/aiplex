@@ -31,6 +31,7 @@ const (
 const (
 	rtNone   = "group.rt-none"            // runs grants, no tenant
 	rtA      = "group.rt-a"               // tenant A by scope
+	rtB      = "group.rt-b"               // tenant B by scope
 	rtATwice = "group.rt-a-twice"         // tenant A, granted twice
 	rtAB     = "group.rt-ab"              // tenants A and B by scope
 	rtCross  = "group.rt-cross"           // the cross-tenant scope, no tenant
@@ -70,6 +71,7 @@ func newRunsTenantServer(t *testing.T, mutate ...func(*config.Config)) *authzSer
 	for _, b := range []*models.RoleBinding{
 		{ID: "rt-none", Group: "rt-none", Role: models.RoleDeployer, Scopes: runs},
 		{ID: "rt-a", Group: "rt-a", Role: models.RoleDeployer, Scopes: append([]string{"aiplex:tenant:" + runsTenantA}, runs...)},
+		{ID: "rt-b", Group: "rt-b", Role: models.RoleDeployer, Scopes: append([]string{"aiplex:tenant:" + runsTenantB}, runs...)},
 		{ID: "rt-a-twice-1", Group: "rt-a-twice", Role: models.RoleDeployer, Scopes: append([]string{"aiplex:tenant:" + runsTenantA, "aiplex:tenant:" + runsTenantA}, runs...)},
 		{ID: "rt-a-twice-2", Group: "rt-a-twice", Role: models.RoleDeployer, Scopes: []string{"aiplex:tenant:" + runsTenantA}},
 		{ID: "rt-ab", Group: "rt-ab", Role: models.RoleDeployer, Scopes: append([]string{"aiplex:tenant:" + runsTenantA, "aiplex:tenant:" + runsTenantB}, runs...)},
@@ -178,14 +180,13 @@ func (s *authzServer) runsCall(t *testing.T, method, target, token string) (int,
 	return rec.Code, authzErrorCode(rec.Body.Bytes()), rec.Body.String()
 }
 
-// TestRunsTenantRefusals: a tenantless caller is refused under default
-// configuration (with no variable set) and every value but "0"; an identity
-// naming two tenants is refused under every setting, "0" included.
+// With no configured home, a tenantless caller is refused under every setting
+// but "0". Ambiguous grants and domains are refused even with that opt-out.
 func TestRunsTenantRefusals(t *testing.T) {
 	for _, setting := range requireTenantSettings {
 		t.Run("setting="+setting, func(t *testing.T) {
 			setRequireTenant(t, setting)
-			s := newRunsTenantServer(t)
+			s := newRunsTenantServer(t, func(c *config.Config) { c.TenantID = "" })
 			for _, route := range mountedRunsRoutes(t, s) {
 				target := route.path(runA)
 				if route.pattern == "/events/stream" {
@@ -204,8 +205,8 @@ func TestRunsTenantRefusals(t *testing.T) {
 				if status != http.StatusForbidden || (code != "TENANT_AMBIGUOUS" && code != "DEPLOYMENT_SCOPE_REQUIRED") {
 					t.Errorf("%s %s as two-tenant identity: %d %s", route.method, target, status, body)
 				}
-				// A domain mapped to two tenants reaches the runs layer.
-				if status, code, body := s.runsCall(t, route.method, target, rtDomAmb); status != http.StatusForbidden || code != "TENANT_AMBIGUOUS" {
+				// Domain and explicit grants share the deployment boundary.
+				if status, code, body := s.runsCall(t, route.method, target, rtDomAmb); status != http.StatusForbidden || (code != "TENANT_AMBIGUOUS" && code != "DEPLOYMENT_SCOPE_REQUIRED") {
 					t.Errorf("%s %s as ambiguously mapped domain: %d %s", route.method, target, status, body)
 				}
 				// No tenant, no cross-tenant scope.
@@ -238,7 +239,7 @@ func TestRunsTenantIsolationOnEveryRoute(t *testing.T) {
 				{rtA, runsTenantA, runA, runsTenantB, runB},
 				{rtATwice, runsTenantA, runA, runsTenantB, runB},
 				{rtDomA, runsTenantA, runA, runsTenantB, runB},
-				{rtDomB, runsTenantB, runB, runsTenantA, runA},
+				{rtNone, runsTenantA, runA, runsTenantB, runB}, // configured home fallback
 			} {
 				for _, route := range routes {
 					if !route.perRun {
@@ -271,12 +272,8 @@ func TestRunsTenantIsolationOnEveryRoute(t *testing.T) {
 			if err != nil || len(audit) != 0 {
 				t.Fatalf("an operator action reached another tenant's run: %v %+v", err, audit)
 			}
-			// has_runs is scoped: tenant C has none although others do.
-			if status, _, body := s.runsCall(t, "GET", "/api/v1/runs/_health", rtDomC); status != 200 || !strings.Contains(body, `"has_runs":false`) {
-				t.Errorf("health for a tenant with no runs: %d %s", status, body)
-			}
 			// Deployment-wide pipeline values go only to the all-tenants view.
-			for _, token := range []string{rtA, rtATwice, rtDomA, rtDomB, rtDomC} {
+			for _, token := range []string{rtA, rtATwice, rtDomA, rtNone} {
 				status, _, body := s.runsCall(t, "GET", "/api/v1/runs/_health", token)
 				if status != 200 || strings.Contains(body, "last_ingest_at") || strings.Contains(body, "tape_instances_count") {
 					t.Errorf("health for confined caller %s: %d %s", token, status, body)
@@ -288,10 +285,6 @@ func TestRunsTenantIsolationOnEveryRoute(t *testing.T) {
 			if status, _, body := s.runsCall(t, "GET", "/api/v1/runs/_health", rtCross); status != 200 || !strings.Contains(body, "last_ingest_at") || !strings.Contains(body, `"tape_instances_count":`) {
 				t.Errorf("health for the cross-tenant scope: %d %s", status, body)
 			}
-			status, _, body := s.runsCall(t, "GET", "/api/v1/runs/_health", rtNone)
-			if setting == "0" && (status != 200 || !strings.Contains(body, `"tape_instances_count":`)) {
-				t.Errorf("health for a tenantless caller with the opt-out: %d %s", status, body)
-			}
 			// The cross-tenant scope sees both tenants.
 			if status, _, body := s.runsCall(t, "GET", "/api/v1/runs", rtCross); status != 200 || !strings.Contains(body, runA) || !strings.Contains(body, runB) {
 				t.Errorf("cross-tenant list: %d %s", status, body)
@@ -299,12 +292,40 @@ func TestRunsTenantIsolationOnEveryRoute(t *testing.T) {
 			if status, _, body := s.runsCall(t, "GET", "/api/v1/runs/"+runB, rtCross); status != 200 {
 				t.Errorf("cross-tenant get: %d %s", status, body)
 			}
-			// With the opt-out, a tenantless caller sees every run, as before.
-			status, _, body = s.runsCall(t, "GET", "/api/v1/runs", rtNone)
-			if setting == "0" && (status != 200 || !strings.Contains(body, runA) || !strings.Contains(body, runB)) {
-				t.Errorf("tenantless list with the opt-out: %d %s", status, body)
-			}
 		})
+	}
+}
+
+func TestRunsForeignGrantAndDomainShareDeploymentBoundary(t *testing.T) {
+	s := newRunsTenantServer(t)
+	for _, token := range []string{rtB, rtDomB, rtDomC} {
+		for _, route := range mountedRunsRoutes(t, s) {
+			for _, targetRun := range []string{runA, runB} {
+				r := hostileRunsRequest(route.method, route.path(targetRun), token, runsTenantA)
+				rec := s.do2(r)
+				if rec.Code != http.StatusForbidden || authzErrorCode(rec.Body.Bytes()) != "DEPLOYMENT_SCOPE_REQUIRED" || strings.Contains(rec.Body.String(), `"tenant_id"`) {
+					t.Errorf("%s %s as %s: %d %s", route.method, r.URL.Path, token, rec.Code, rec.Body)
+				}
+			}
+		}
+	}
+}
+
+func TestRunsTenantlessOptOutRequiresAbsentHome(t *testing.T) {
+	setRequireTenant(t, "0")
+	s := newRunsTenantServer(t, func(c *config.Config) { c.TenantID = "" })
+	if status, _, body := s.runsCall(t, "GET", "/api/v1/runs", rtNone); status != 200 || !strings.Contains(body, runA) || !strings.Contains(body, runB) {
+		t.Fatalf("explicit tenantless opt-out: %d %s", status, body)
+	}
+	if status, _, body := s.runsCall(t, "GET", "/api/v1/runs/_health", rtNone); status != 200 || !strings.Contains(body, `"tape_instances_count":`) {
+		t.Fatalf("explicit tenantless health view: %d %s", status, body)
+	}
+}
+
+func TestRunsHomeTenantWithNoRunsDoesNotExposeOtherTenants(t *testing.T) {
+	s := newRunsTenantServer(t, func(c *config.Config) { c.TenantID = runsTenantC })
+	if status, _, body := s.runsCall(t, "GET", "/api/v1/runs/_health", rtDomC); status != 200 || !strings.Contains(body, `"has_runs":false`) || strings.Contains(body, "tape_instances_count") {
+		t.Fatalf("health for home tenant without runs: %d %s", status, body)
 	}
 }
 
@@ -329,10 +350,14 @@ func TestRunsTenantDevelopmentMode(t *testing.T) {
 			t.Errorf("development %s: %d %s", route.path(runB), status, body)
 		}
 	}
-	if status, _, body := s.runsCall(t, "GET", "/api/v1/runs", rtNone); status != 200 || !strings.Contains(body, runB) {
-		t.Errorf("development list as a verified tenantless developer: %d %s", status, body)
+	const developmentRun = "run-of-development-home"
+	if err := s.store.UpsertExecutionRun(context.Background(), &models.ExecutionRun{RunID: developmentRun, TenantID: "development", Status: models.ExecutionRunRunnable}); err != nil {
+		t.Fatal(err)
 	}
-	if status, code, body := s.runsCall(t, "GET", "/api/v1/runs", rtDomAmb); status != 403 || code != "TENANT_AMBIGUOUS" {
+	if status, _, body := s.runsCall(t, "GET", "/api/v1/runs", rtNone); status != 200 || !strings.Contains(body, developmentRun) || strings.Contains(body, runA) || strings.Contains(body, runB) {
+		t.Errorf("verified developer did not retain home tenant isolation: %d %s", status, body)
+	}
+	if status, code, body := s.runsCall(t, "GET", "/api/v1/runs", rtDomAmb); status != 403 || code != "DEPLOYMENT_SCOPE_REQUIRED" {
 		t.Errorf("development list as an ambiguous identity: %d %s", status, body)
 	}
 }

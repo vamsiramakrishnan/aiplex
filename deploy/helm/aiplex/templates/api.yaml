@@ -113,6 +113,10 @@ spec:
         - name: AIPLEX_REQUIRE_ACCESS_POINT
           value: "true"
         {{- end }}
+        {{- if .Values.api.requireRegisteredTenant }}
+        - name: AIPLEX_REQUIRE_REGISTERED_TENANT
+          value: "true"
+        {{- end }}
         {{- with .Values.api.iap }}
         {{- if and .required (not .enabled) }}
         {{- fail "api.iap.required requires api.iap.enabled" }}

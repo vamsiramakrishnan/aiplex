@@ -20,6 +20,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/contracts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
+	"github.com/vamsiramakrishnan/aiplex/pkg/tenants"
 )
 
 const quotaProfileRequests = "request-count"
@@ -405,6 +406,18 @@ func (h *QuotaHost) prepare(ctx context.Context, r *http.Request, in QuotaInvoca
 	if err := in.Context.Validate(); err != nil {
 		return nil, quotaStatus(401, "QUOTA_IDENTITY_REQUIRED", "verified execution context required")
 	}
+	lifecycle, hasLifecycle := tenantExecutionFenceFrom(r.Context())
+	if ctx != nil {
+		if callLifecycle, present := tenantExecutionFenceFrom(ctx); present {
+			if hasLifecycle && callLifecycle != lifecycle {
+				return nil, quotaStatus(http.StatusConflict, tenants.CodeChanged, "tenant authority changed between request contexts")
+			}
+			lifecycle, hasLifecycle = callLifecycle, true
+		}
+	}
+	if hasLifecycle && lifecycle.TenantID != in.Context.TenantID {
+		return nil, quotaStatus(http.StatusForbidden, tenants.CodeRequired, "tenant authority does not match verified execution context")
+	}
 	tenant, ok := h.tenants[in.Context.TenantID]
 	if !ok {
 		return nil, quotaStatus(503, "QUOTA_TENANT_UNAVAILABLE", "quota tenant unavailable")
@@ -517,6 +530,19 @@ func (h *QuotaHost) prepare(ctx context.Context, r *http.Request, in QuotaInvoca
 	if err != nil {
 		return nil, quotaStatus(503, "QUOTA_CONFIGURATION_UNAVAILABLE", "quota configuration cannot be pinned")
 	}
+	if hasLifecycle {
+		// A fresh HTTP request may otherwise replay an old admitted attempt or
+		// queue entry after suspend/reactivate. Pin the original directory
+		// generation before both replay fingerprints and bounds attestation.
+		// Embedders without a lifecycle proof retain their existing digest.
+		baseDigest, err = quotaDigest(struct {
+			Configuration string               `json:"configuration"`
+			Tenant        tenantExecutionFence `json:"tenant_lifecycle"`
+		}{baseDigest, lifecycle})
+		if err != nil {
+			return nil, quotaStatus(503, "QUOTA_CONFIGURATION_UNAVAILABLE", "quota configuration cannot be pinned")
+		}
+	}
 	target.ConfigurationDigest = baseDigest
 	nativeBounds, proof, err := h.nativeBounds(ctx, binding, target, in, now)
 	if err != nil {
@@ -567,9 +593,15 @@ func (h *QuotaHost) prepare(ctx context.Context, r *http.Request, in QuotaInvoca
 			}
 		}
 		if err := in.Reauthorize(callCtx); err != nil {
+			if isExecutionAuthorityError(err) {
+				return err
+			}
 			return quotaStatus(403, "QUOTA_EXECUTION_REVOKED", "execution authority or configuration changed")
 		}
 		if err := accessPoint.recheckCall(callCtx); err != nil {
+			if isExecutionAuthorityError(err) {
+				return err
+			}
 			var failure *execution.StatusError
 			if errors.As(err, &failure) && failure.Status == http.StatusServiceUnavailable {
 				return err

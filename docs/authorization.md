@@ -211,16 +211,20 @@ Other codes a caller can see:
 
 ## Tenant rules
 
-Tenant-scoped routes resolve the caller's tenant in this order (`cmd/aiplex-api/connected.go`):
+Tenant-scoped routes share the startup-pinned `auth.TenantPolicy`:
 
 1. Exactly one `aiplex:tenant:<id>` scope in the verified access. That tenant is used.
 2. More than one `aiplex:tenant:<id>` scope. The request is refused with `403 TENANT_REQUIRED`.
-3. No tenant scope. The value of `AIPLEX_TENANT_ID` is used.
-4. No tenant scope and no `AIPLEX_TENANT_ID`, in development mode. The tenant is `development`.
+3. No tenant scope. An operator mapping in `AIPLEX_DOMAIN_TENANT_MAP` selects the
+   verified workforce domain's tenant. Workload `hd` claims cannot use this path;
+   a conflicting mapping is refused.
+4. No explicit or mapped tenant. The value of `AIPLEX_TENANT_ID` is used for a
+   verified identity, or `development` in explicit local development mode.
 5. Otherwise the request is refused with `403 TENANT_REQUIRED`.
 
-Deployment-wide routes are allowed when the caller has no tenant scope. They are also allowed when the
-caller has exactly one tenant scope and it equals the deployment's home tenant. The home tenant is
+Deployment-wide routes require the same selected tenant to equal the deployment's
+home, in addition to the route's role/scope checks. An unbound verified deployment
+administrator remains possible when the deployment has no home. The home tenant is
 `AIPLEX_TENANT_ID`, or `development` in development mode when that variable is empty. Any other caller
 gets `403 DEPLOYMENT_SCOPE_REQUIRED`.
 
@@ -229,13 +233,14 @@ The runs API resolves the tenant from the verified identity only (`TenantFromCon
 on every runs route: `/api/v1/runs`, `/api/v1/runs/_health`, every `/api/v1/runs/{run_id}` read and
 action, and the per-run mode of `GET /events/stream?run_id=`.
 
-- The tenant comes from the `aiplex:tenant:<id>` scopes. If there are none, it comes from the identity's
-  domain (`hd` claim), through `AIPLEX_DOMAIN_TENANT_MAP` (a comma-separated list of `domain=tenant`).
-  Repeats of the same tenant count as one.
+- The tenant comes from the same explicit grant, verified workforce-domain map,
+  then home precedence used by connected execution. Repeats of the same tenant
+  count as one. A home fallback is a tenant binding, not an all-tenants view.
 - **Two tenants are always refused.** Scopes that name more than one distinct tenant, or a domain that
   the map sends to more than one tenant, get `403 TENANT_AMBIGUOUS`, whatever the configuration and
-  even with the cross-tenant grant. Neither tenant is chosen. (An identity with two tenant scopes is
-  usually stopped one step earlier by the route policy with `403 DEPLOYMENT_SCOPE_REQUIRED`, because
+  even with the cross-tenant grant. Neither tenant is chosen. (An identity with
+  two tenant scopes or a foreign/ambiguous domain mapping is usually stopped one step earlier by
+  the route policy with `403 DEPLOYMENT_SCOPE_REQUIRED`, because
   the runs routes are deployment-wide; either way it sees no run.)
 - `aiplex:runs:read:cross_tenant` sees the runs of every tenant.
 - **A caller with no tenant is refused by default.** A verified caller with neither a tenant nor the
@@ -254,10 +259,18 @@ action, and the per-run mode of `GET /events/stream?run_id=`.
   cross-tenant grant, or the opt-out with no tenant) and omitted, as unknown, for a confined caller.
 - No header, query parameter or body field can name or widen the tenant.
 
-**This is a change of default.** Before, a caller with no tenant saw every tenant's runs unless the
-operator set `AIPLEX_REQUIRE_TENANT=1`, and an identity with two tenant scopes was resolved to the last
-one. A deployment whose run readers have no tenant grant must now give them an `aiplex:tenant:<id>`
-scope or the cross-tenant grant, or set `AIPLEX_REQUIRE_TENANT=0` if it serves one tenant.
+**Migration:** connected execution and runs previously used separate domain/home
+fallbacks. They now agree. Run readers with a configured home are confined to
+that home unless they have the cross-tenant read grant. Foreign domain mappings
+cannot bypass deployment-wide route isolation. Tenantless deployments still
+need an explicit/mapped tenant, the cross-tenant grant, or their deliberate legacy
+opt-out. See [tenant authority](tenant-authority.md) for the full selection and
+lifecycle contract.
+
+Registered tenant suspension is enforced at managed execution admission and
+dispatch, independent of quotas and required access-point mode. The strict
+registration flag additionally requires a home directory entry. This gate does
+not disable administrator recovery or revoke work already dispatched.
 
 `cmd/aiplex-api/runs_tenant_test.go` walks every mounted `/api/v1/runs` route of the production router;
 a runs route it cannot classify fails the test.

@@ -71,7 +71,7 @@ func quotaHostModelConfig(now time.Time, gemini bool) QuotaHostConfig {
 
 func quotaHostModelNew(t *testing.T, gemini bool, upstreamHandler http.HandlerFunc, mutate func(*QuotaHostConfig)) *quotaHostModelFixture {
 	t.Helper()
-	f := &quotaHostModelFixture{now: time.Date(2026, 11, 9, 0, 0, 0, 0, time.UTC), store: quotaplex.NewMemoryStore(), resources: resources.NewMemoryStore()}
+	f := &quotaHostModelFixture{now: time.Now().UTC().Truncate(time.Second), store: quotaplex.NewMemoryStore(), resources: resources.NewMemoryStore()}
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.calls.Add(1)
 		f.upstream.Lock()
@@ -341,14 +341,20 @@ func TestQuotaHostModelRefreshesConfigurationAndAccessBeforeDispatch(t *testing.
 	for _, changed := range []string{"surface revision", "model access revoked"} {
 		t.Run(changed, func(t *testing.T) {
 			f := quotaHostModelNew(t, false, func(http.ResponseWriter, *http.Request) { t.Error("revoked configuration reached provider") }, nil)
+			rec := httptest.NewRecorder()
 			if changed == "surface revision" {
 				f.handler.Store = &quotaHostModelChangingStore{Store: f.resources}
 			} else {
 				f.handler.ResolveAccess = func(context.Context, *models.WIFIdentity) (*models.ResolvedAccess, error) {
+					// Admission now refreshes authority before allocating quota as
+					// well. Revoke after the canonical receipt exists to exercise
+					// the held-reservation cleanup boundary this test guarantees.
+					if rec.Header().Get(execution.AttemptHeader) == "" {
+						return f.access(), nil
+					}
 					return &models.ResolvedAccess{Identity: *f.identity, Scopes: []string{"llm:surface:surface:*"}}, nil
 				}
 			}
-			rec := httptest.NewRecorder()
 			f.handler.NativeModel(rec, f.request("generateContent", "stale-permission", quotaHostModelBody, false))
 			if rec.Code < 400 || f.calls.Load() != 0 {
 				t.Fatal("stale authority dispatched", rec.Code, rec.Body.String(), f.calls.Load())

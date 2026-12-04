@@ -12,6 +12,7 @@ import (
 
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
+	"github.com/vamsiramakrishnan/aiplex/internal/auth"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/toolcredential"
@@ -46,7 +47,9 @@ func newRuleFixture(t *testing.T, tools *toolexec.ToolPolicy) *ruleFixture {
 	return &ruleFixture{t: t, h: h, store: store, upstream: upstream, records: attachLedger(t, h), logs: logs}
 }
 
-func rulesOf(rules ...toolpolicy.Rule) *toolexec.ToolPolicy { return &toolexec.ToolPolicy{Rules: rules} }
+func rulesOf(rules ...toolpolicy.Rule) *toolexec.ToolPolicy {
+	return &toolexec.ToolPolicy{Rules: rules}
+}
 
 func denyRule(id, when, message string) toolpolicy.Rule {
 	return toolpolicy.Rule{ID: id, When: when, Effect: toolpolicy.Deny, Message: message}
@@ -64,11 +67,12 @@ type ruleCaller struct {
 func (f *ruleFixture) request(body string, caller ruleCaller) *http.Request {
 	r := trustedConnectedRequest("/api/v1/mcp/connections/surface/invoke", body, allScopes)
 	r.Header.Set("Content-Type", "application/json")
-	identity := models.WIFIdentity{PrincipalID: "principal-a", Subject: "subject", Groups: caller.groups, IsWorkforce: true}
-	if caller.unknown {
-		identity.VerifiedEvidence = &models.IdentityEvidence{GroupsPresent: false}
-	} else if caller.groups != nil {
-		identity.VerifiedEvidence = &models.IdentityEvidence{GroupsPresent: true, GroupsValid: true, Groups: caller.groups}
+	identity := models.WIFIdentity{PrincipalID: auth.CanonicalPrincipalID("https://identity.example", "people", "subject"), Provider: "https://identity.example", PoolID: "people", Subject: "subject", Groups: caller.groups, IsWorkforce: true}
+	known := !caller.unknown && caller.groups != nil
+	identity.VerifiedEvidence = &models.IdentityEvidence{
+		Issuer: identity.Provider, PoolID: identity.PoolID, Subject: identity.Subject,
+		ExpiresAt: time.Now().Add(time.Hour), GroupsPresent: known, GroupsValid: known,
+		Groups: append([]string(nil), caller.groups...),
 	}
 	ctx := context.WithValue(r.Context(), keyWIFIdentity, &identity)
 	ctx = context.WithValue(ctx, keyWIFAccess, &models.ResolvedAccess{Identity: identity, Scopes: allScopes})
