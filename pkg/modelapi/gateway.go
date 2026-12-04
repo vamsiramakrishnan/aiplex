@@ -75,6 +75,11 @@ type Options struct {
 	Ownership       Ownership
 	Observe         func(context.Context, Owner, UsageObservation)
 	Execution       ExecutionPreparer
+	// BeforeDispatch rechecks host admission after request hooks, before
+	// credentials and again at dispatch (including cache hits and session
+	// exchanges). It runs without an Execution preparer as well. The callback
+	// must be safe to repeat; a StatusError is returned to the caller.
+	BeforeDispatch func(context.Context) error
 	// LiveDialer is a separately configured transport adapter. Its network dialer
 	// must enforce the same endpoint policy as HTTPClient.
 	LiveDialer        LiveDialer
@@ -382,7 +387,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	request.Header = requestHeaders
 	applyTrustedHeaders(request.Header, g.options.UpstreamHeaders)
 	request.Header.Set("Authorization", "Bearer "+token)
-	if e = run.beforeDispatch(r.Context()); e != nil {
+	if e = g.beforeDispatch(r.Context(), run); e != nil {
 		writeExecutionError(w, e)
 		return
 	}
@@ -405,6 +410,9 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		errorcode.Refuse(w, http.StatusBadGateway, "UPSTREAM_REDIRECT_REFUSED", "upstream redirects are not supported")
+		return
+	}
+	if g.withholdHookError(w, r, response, op, metadata, run) {
 		return
 	}
 	success := response.StatusCode >= 200 && response.StatusCode < 300

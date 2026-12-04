@@ -54,7 +54,7 @@ returning `"google-businessaicode"`.
 | `project`, `location` | Required Google Cloud project ID and location token (such as `"global"`, `"us"`, `"eu"`). `publisher`, `endpoint` and `agents` are not used and are rejected. |
 | `origin` | Canonical HTTPS origin (`"https://businessaicode.googleapis.com"` for `global`, `"https://businessaicode.<location>.rep.googleapis.com"` for regional endpoints, or a Private Service Connect / VPC-SC / sovereign cloud origin approved in `endpointpolicy`). |
 | `models` | Allowed experience/model IDs (required when generation operations are enabled), such as `"gemini-3.8-flash-low"`, `"claude-opus-5-5"` or `"claude-sonnet-5-5"`. |
-| `business_ai_code.user_tier` | Optional pinned seat entitlement (`entitlement.userTier`), for example `"gcp-ge-standard-tier"` or `"gcp-ge-plus-tier"`. Injected automatically when a caller uses the GenAI client wire or omits `entitlement`, and enforced as an exact match when a caller supplies `entitlement.userTier`. |
+| `business_ai_code.user_tier` | Optional pinned requested entitlement tier (`entitlement.userTier`), for example `"gcp-ge-standard-tier"` or `"gcp-ge-plus-tier"`. Injected when the supported wire omits it and enforced against caller-supplied values. Google independently determines the upstream identity's entitlement and billing; this field does not prove seat access. |
 | `business_ai_code.allowed_user_tiers` | Optional allowlist of caller-supplied `entitlement.userTier` values (for example `["gcp-ge-standard-tier", "gcp-ge-plus-tier"]`) when `user_tier` is not pinned. Generation operations require `user_tier` or at least one `allowed_user_tiers` entry; when both are set, `user_tier` must appear in `allowed_user_tiers`. |
 | `business_ai_code.client_user_agent` | Optional operator-configured `User-Agent` value (no hardcoded binary version is injected when unset). |
 | `business_ai_code.user_agent_policy` | Optional `User-Agent` policy: `"passthrough"`, `"default"` (set `client_user_agent` when inbound `User-Agent` is absent), `"override"` (always set `client_user_agent`), or `"require_substring"` (set `client_user_agent` when `required_user_agent_substring` is absent). |
@@ -223,6 +223,10 @@ or reservation protocol. Admission, budgets and settlement are the job of
 [QuotaPlex](quotaplex-core.md), a separate, opt-in module.
 
 ## Validation status
+
+For client steering, mandatory access-point admission, IAP and inspection, see
+[enforced egress](enforced-egress.md). Native BAIC protocol support does not
+redirect an installed client's Google requests or preserve its original login.
 
 Google Cloud and `google-businessaicode` surface validation, GenAI-to-Business-AI-Code
 translation, response-wrapped SSE unwrapping, seat-tier enforcement and QuotaPlex

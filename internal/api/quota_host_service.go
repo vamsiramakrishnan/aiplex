@@ -570,6 +570,10 @@ func (h *QuotaHost) prepare(ctx context.Context, r *http.Request, in QuotaInvoca
 			return quotaStatus(403, "QUOTA_EXECUTION_REVOKED", "execution authority or configuration changed")
 		}
 		if err := accessPoint.recheckCall(callCtx); err != nil {
+			var failure *execution.StatusError
+			if errors.As(err, &failure) && failure.Status == http.StatusServiceUnavailable {
+				return err
+			}
 			return quotaStatus(403, "QUOTA_ACCESS_POINT_CHANGED", "access point configuration or caller admission changed")
 		}
 		freshPrincipal, freshActor, err := h.subjects(callCtx, r, request.TenantID, h.clock().UTC())

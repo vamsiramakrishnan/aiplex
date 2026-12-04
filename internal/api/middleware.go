@@ -231,7 +231,8 @@ func WIFAuth(wif *auth.WIFValidator) func(http.Handler) http.Handler { return WI
 // foreign token) is refused with 401, so the caller is never silently given
 // admin data under a token that does not work. Credentials for internal
 // callbacks (/internal/, /auth/token-hook) use their independent route guard
-// and are not verified here.
+// and are not verified here. Required-IAP mode instead rejects an absent or
+// invalid edge assertion immediately, except for independent routes and probes.
 func WIFAuthMode(wif *auth.WIFValidator, development bool) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -247,6 +248,10 @@ func WIFAuthMode(wif *auth.WIFValidator, development bool) func(http.Handler) ht
 			}
 			if err != nil {
 				ctx := context.WithValue(r.Context(), keyDevelopment, development)
+				if wif.RequiresIAPAssertion() && !iapIndependentRoute(r) {
+					Error(w, r, http.StatusUnauthorized, "IAP_ASSERTION_REQUIRED", "a verified IAP edge assertion for this backend is required")
+					return
+				}
 				if development && credentialPresented(r) && anonymousDeveloperPath(r.URL.Path) && !independentCredentialPath(r.URL.Path) {
 					Error(w, r, http.StatusUnauthorized, "INVALID_CREDENTIAL",
 						"the credential you sent was not accepted. Send a valid token, or send none to use the anonymous local developer. With aiplex dev, run: eval \"$(aiplex dev env)\"")
@@ -268,6 +273,16 @@ func WIFAuthMode(wif *auth.WIFValidator, development bool) func(http.Handler) ht
 	}
 }
 
+// Health probes and independently authenticated internal callbacks must remain
+// usable without passing through the public IAP edge. No execution or public
+// discovery route is exempt; the internal routes keep their own secret guards.
+func iapIndependentRoute(r *http.Request) bool {
+	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && (r.URL.Path == "/healthz" || r.URL.Path == "/readyz") {
+		return true
+	}
+	return independentCredentialPath(r.URL.Path)
+}
+
 // credentialPresented reports whether the request carries any credential the
 // identity extractor reads.
 func credentialPresented(r *http.Request) bool {
@@ -287,6 +302,9 @@ func credentialPresented(r *http.Request) bool {
 // independentCredentialPath lists routes whose Authorization header is a
 // shared secret checked by the route's own guard, not an identity token.
 func independentCredentialPath(path string) bool {
+	if path == EnvoyAuthorizationPath || strings.HasPrefix(path, EnvoyAuthorizationPath+"/") {
+		return false // ext_authz validates the caller identity, including required IAP
+	}
 	return strings.HasPrefix(path, "/internal/") || path == "/auth/token-hook" || path == "/metrics"
 }
 

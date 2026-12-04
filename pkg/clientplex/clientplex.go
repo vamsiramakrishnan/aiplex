@@ -268,6 +268,16 @@ type CredentialBinding struct {
 	Environment string `json:"environment"`
 }
 
+// TrafficCoverage describes the scope of a configuration plan. Its states are
+// declarations about the generated artifacts, never a connection, inspection or
+// network-enforcement attestation about a developer's installed client.
+type TrafficCoverage struct {
+	ModelRouting       string `json:"model_routing"`       // gateway-plan or direct-provider
+	OtherTraffic       string `json:"other_traffic"`       // outside-plan
+	ClientVerification string `json:"client_verification"` // not-observed
+	BypassEnforcement  string `json:"bypass_enforcement"`  // not-established
+}
+
 type Plan struct {
 	NetworkProfileRef   string              `json:"network_profile_ref,omitempty"`
 	Commands            [][]string          `json:"commands,omitempty"`
@@ -277,6 +287,7 @@ type Plan struct {
 	RegistrationID      string              `json:"registration_id"`
 	ProfileID           string              `json:"profile_id"`
 	SupportStatus       string              `json:"support_status"`
+	Coverage            TrafficCoverage     `json:"coverage"`
 	Artifacts           []Artifact          `json:"artifacts"`
 	Services            []ServiceEndpoint   `json:"services"`
 	PreserveHeaders     []string            `json:"preserve_headers,omitempty"`
@@ -294,7 +305,10 @@ func buildPlan(ctx context.Context, tenant string, r Registration, resolver Dest
 	if e := r.validateProfile(profile); e != nil {
 		return Plan{}, e
 	}
-	p := Plan{NetworkProfileRef: r.NetworkProfileRef, Version: "v1", RegistrationID: r.ID, ProfileID: r.ProfileID, SupportStatus: "configured-unverified", Sources: profile.Sources, Warnings: []string{"Configuration plan only; upstream model availability, IAM, billing, and installed client version require verification.", "Merge reviewed fragments into existing configuration; no workstation files or cloud resources were modified."}}
+	p := Plan{NetworkProfileRef: r.NetworkProfileRef, Version: "v1", RegistrationID: r.ID, ProfileID: r.ProfileID, SupportStatus: "configured-unverified", Sources: profile.Sources, Warnings: []string{"Configuration plan only; upstream model availability, IAM, billing, and installed client version require verification.", "Merge reviewed fragments into existing configuration; no workstation files or cloud resources were modified.", "This plan covers the selected model route. MCP connectivity, reported telemetry, and generated settings do not prove model routing, mandatory inspection, or prevention of direct-provider bypass."}, Coverage: TrafficCoverage{ModelRouting: "gateway-plan", OtherTraffic: "outside-plan", ClientVerification: "not-observed", BypassEnforcement: "not-established"}}
+	if r.Mode == "direct" {
+		p.Coverage.ModelRouting = "direct-provider"
+	}
 	var d Destination
 	if r.Mode != "direct" {
 		if resolver == nil {

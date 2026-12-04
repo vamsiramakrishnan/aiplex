@@ -13,6 +13,10 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/mdm"
 )
 
+// EnvoyAuthorizationPath is the identity-only HTTP ext_authz endpoint. Envoy
+// prepends it to the original request path and preserves the original method.
+const EnvoyAuthorizationPath = "/internal/envoy/authorize"
+
 // SubsystemProbe checks one platform subsystem for /api/v1/platform/posture and /readyz?verbose.
 type SubsystemProbe struct {
 	Name    string `json:"name"`
@@ -148,10 +152,16 @@ func (h *IntegrationsHandler) PlatformPosture(w http.ResponseWriter, r *http.Req
 // EnvoyAuthorize serves as a unified fail-closed HTTP ext_authz endpoint for
 // EnvoyLite / Envoy Gateway (/internal/envoy/authorize), reusing AIPlex's full
 // WIFValidator (RS256, ES256/IAP, ES384, EdDSA, STS introspection, dynamic
-// federation) and emitting verified upstream identity headers.
+// federation) and emitting verified upstream identity headers. The original
+// path suffix and body never select another handler or authorize execution:
+// the downstream API still enforces route grants and access-point admission.
 func (h *IntegrationsHandler) EnvoyAuthorize(w http.ResponseWriter, r *http.Request) {
 	if h.WIF == nil {
 		Error(w, r, http.StatusServiceUnavailable, "AUTH_UNAVAILABLE", "identity validator unavailable")
+		return
+	}
+	if len(r.Header.Values("Authorization")) > 1 || len(r.Header.Values("X-Goog-Iap-Jwt-Assertion")) > 1 {
+		Error(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "ambiguous credentials")
 		return
 	}
 	identity, _, err := h.WIF.ExtractIdentityWithContext(r)
@@ -161,7 +171,7 @@ func (h *IntegrationsHandler) EnvoyAuthorize(w http.ResponseWriter, r *http.Requ
 	}
 	access, err := h.WIF.SyncUserScopes(r.Context(), identity)
 	if err != nil {
-		Error(w, r, http.StatusForbidden, "AUTHZ_FAILED", "access resolution failed")
+		Error(w, r, http.StatusServiceUnavailable, "AUTHZ_UNAVAILABLE", "access resolution unavailable")
 		return
 	}
 	callerKind := "agent"

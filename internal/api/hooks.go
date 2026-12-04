@@ -9,6 +9,7 @@ import (
 
 	"go.opentelemetry.io/otel/attribute"
 
+	"github.com/vamsiramakrishnan/aiplex/pkg/endpointpolicy"
 	"github.com/vamsiramakrishnan/aiplex/pkg/hooks"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/telemetry"
@@ -65,7 +66,58 @@ func (h *ConnectedHandler) hookRuntime(tenant string) hooks.Runtime {
 		}
 		return provider.ResolveSecret(ctx, tenant, ref)
 	}
+	rt.GoogleToken = func(ctx context.Context, ref, origin string) (string, error) {
+		if err := h.validateModelArmorIdentity(tenant, ref, origin); err != nil {
+			return "", err
+		}
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		// Deliberately do not call outboundTokenContext: the scanner uses its
+		// dedicated operator identity, never the incoming user's token.
+		return h.Runtime.Token(ctx, tenant, ref)
+	}
 	return rt
+}
+
+// validateModelArmorIdentity is shared by policy saves and every inspection.
+// A network allowlist is not authority to send a tenant's credential: both the
+// global policy and the dedicated identity's allowed origins must approve it.
+func (h *ConnectedHandler) validateModelArmorIdentity(tenant, ref, origin string) error {
+	if h.Runtime == nil || h.Runtime.HTTP == nil {
+		return errors.New("Model Armor credential runtime unavailable")
+	}
+	if err := h.Runtime.CheckDestination(tenant, ref, origin); err != nil {
+		return errors.New("Model Armor identity destination is not approved")
+	}
+	network, err := endpointpolicy.New(h.Runtime.Config.Network)
+	if err != nil || network.ValidateURL(origin) != nil {
+		return errors.New("Model Armor regional origin is not approved by the outbound policy")
+	}
+	identity, err := h.Runtime.Identity(tenant, ref)
+	if err != nil {
+		return errors.New("Model Armor scanner identity unavailable")
+	}
+	switch identity.Type {
+	case "gcp-adc", "gcp-sa-impersonation":
+	case "gcp-wif-sts":
+		switch identity.SubjectTokenSource {
+		case "token_env", "token_file", "gcp_metadata_id_token":
+		default:
+			return errors.New("Model Armor requires a server workload identity; inbound caller tokens are not supported")
+		}
+	default:
+		return errors.New("Model Armor requires a dedicated Google scanner identity")
+	}
+	if len(identity.Scopes) != 0 {
+		for _, scope := range identity.Scopes {
+			if scope == "https://www.googleapis.com/auth/cloud-platform" {
+				return nil
+			}
+		}
+		return errors.New("Model Armor identity requires the cloud-platform OAuth scope")
+	}
+	return nil
 }
 
 // hookExchange is the per-exchange hook state shared by the request and
@@ -288,7 +340,7 @@ func (m *modelHooks) request(ctx context.Context, x modelapi.HookExchange, body 
 			}
 		}
 	}
-	if !m.resolved.HasPhase(hooks.PhaseRequest) || len(body) == 0 {
+	if !m.resolved.HasPhase(hooks.PhaseRequest) || (len(body) == 0 && !m.resolved.HasHook(hooks.TypeModelArmor, hooks.PhaseRequest)) {
 		return body, inspectResponse, nil
 	}
 	var content *hooks.Content
@@ -323,6 +375,28 @@ func (m *modelHooks) Response(ctx context.Context, x modelapi.HookExchange, medi
 		return out.Body, nil
 	}
 	return body, nil
+}
+
+// WithholdErrorResponse opts strict Model Armor response policies into safe
+// replacement of provider error bodies. The ledger explicitly records that
+// inspection did not run; withholding never manufactures a clean SDP verdict.
+func (m *modelHooks) WithholdErrorResponse(ctx context.Context, _ modelapi.HookExchange) bool {
+	if !m.resolved.HasHook(hooks.TypeModelArmor, hooks.PhaseResponse) {
+		return false
+	}
+	out := hooks.Outcome{Action: hooks.Allow, Uninspected: 1}
+	for _, hook := range m.resolved.Hooks {
+		if hook.Type != hooks.TypeModelArmor {
+			continue
+		}
+		for _, phase := range hook.Phases {
+			if phase == hooks.PhaseResponse {
+				out.Results = append(out.Results, usageledger.HookResult{ID: hook.Name(), Type: hook.Type, Phase: phase, Decision: usageledger.HookSkipped, Rules: []usageledger.HookRuleCount{{ID: "provider_error_withheld", Count: 1}}})
+			}
+		}
+	}
+	m.record(ctx, out)
+	return true
 }
 
 // ── tools ─────────────────────────────────────────────────────────────────

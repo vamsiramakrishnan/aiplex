@@ -161,20 +161,23 @@ the responsibility of the explicitly injected Google runtime credential adapter.
 
 ## Gemini Enterprise AI developer tools governance
 
-AIPlex fronts [Gemini Enterprise AI developer tools](https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools-settings)
-across both Google Cloud deployment modes without requiring custom GCP IAM roles
-or relying on asynchronous Cloud Billing alerts:
+AIPlex has adapters for [Gemini Enterprise AI developer tools](https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools-settings)
+when the client routes supported requests to an AIPlex access point. Client
+sign-in, traffic steering, upstream entitlement and gateway budget enforcement
+are separate mechanisms. Start with [enforced egress](enforced-egress.md) before
+claiming complete client coverage.
 
-### Business AI Code seat + overage mode (`businessaicode.googleapis.com`)
+### Business AI Code surfaces (`businessaicode.googleapis.com`)
 
 Gemini Enterprise subscriptions expose AI developer tools on
 `businessaicode.googleapis.com` (global and `:fetchLicenses`) and
 `businessaicode.<location>.rep.googleapis.com` (regional locations such as `us`
-and `eu`), alongside `discoveryengine.googleapis.com`. Upstream enforces seat
-entitlements (`gcp-ge-standard-tier`, `gcp-ge-plus-tier`) against the calling
-user's Google identity and bills overage usage — including third-party partner
-models such as Anthropic `claude-opus-5-5` and `claude-sonnet-5-5` — on a
-pay-as-you-go basis.
+and `eu`), alongside `discoveryengine.googleapis.com`. AIPlex constrains the
+configured experience and requested entitlement tier; Google determines whether
+the actual upstream identity has access and how usage is billed. Configuring a
+tier or billing project is not evidence that a gateway request consumes a user's
+included seat allowance. Live subscription and invoice behavior has not been
+qualified in this repository.
 
 - **Delegated WIF user token exchange (`gcp-wif-sts`).** Configure a
   [`google-businessaicode` surface](model-surfaces.md#google-cloud-business-ai-code-surfaces)
@@ -182,14 +185,16 @@ pay-as-you-go basis.
   and `subject_token_source: "inbound_jwt"` (plus optional `billing_project` sent
   as `X-Goog-User-Project`). AIPlex verifies the caller's federated workforce
   token first, exchanges it through Google STS for a user-scoped access token
-  whose cached lifetime is clamped to `min(upstream_exp, caller_exp)`, and sends
-  that token upstream so `businessaicode.googleapis.com` validates the user's
-  seat license.
+  whose cached lifetime is clamped to `min(upstream_exp, caller_exp)`. Google must
+  independently accept that federated identity for the configured BAIC resource.
+  An opaque gateway key cannot supply this assertion; service-account
+  impersonation changes the upstream identity to the service account. Required
+  IAP authentication does not verify a second bearer token for delegated STS.
 - **Multi-interval rolling seat-pool and partner-model PAYG budgets.**
   [QuotaPlex budgets](budgets.md) run synchronously before upstream credential
   exchange. Operators can pair a 7-day (`168h`) rolling budget per user or team
   (`window: {"kind": "rolling", "hours": 168}`, `partition: "per_principal"` or
-  `"shared"`) that mirrors the Gemini Enterprise 7-day rolling seat pool with a
+  `"shared"`) with a
   separate strict daily or monthly PAYG cost budget scoped to third-party partner
   models via `members.models: ["claude-opus-5-5", "claude-sonnet-5-5"]`:
 
@@ -241,11 +246,12 @@ pay-as-you-go basis.
 
 ### Antigravity Enterprise Gateway mode
 
-When deploying AIPlex as an [Antigravity Enterprise Gateway](https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools/deploy-enterprise-gateway)
-(using centralized service-account PAYG credentials such as `gcp-adc` or
-`gcp-sa-impersonation`, or delegated `gcp-wif-sts`), an access point (`/ap/<id>`)
-serves the full set of client wire and control-plane routes expected across
-Antigravity App, `agy` CLI and `antigravity-acp`:
+Google's documented [Antigravity Enterprise Gateway](https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools/deploy-enterprise-gateway)
+uses centralized service-account PAYG rather than the included seat allowance.
+AIPlex also implements custom GenAI-to-BAIC and delegated-STS mechanisms, but
+those are not proof of a different vendor billing contract. An access point
+implements the following explicitly configured routes; installed Antigravity
+model turns and complete control-plane coverage still need live qualification:
 
 - **Short GenAI paths:** `POST /ap/<id>/v1beta/models/<model>:*` and
   `GET /ap/<id>/v1beta/models`.
@@ -257,20 +263,17 @@ Antigravity App, `agy` CLI and `antigravity-acp`:
   `:generateContent`, `:streamGenerateContent`, `:queryConfig`,
   `:fetchQuotaStatus`, `:fetchConfig` and `:sendTelemetry`, plus `v1alpha` /
   `v1main` variants where supported) and `GET /ap/<id>/v1beta:fetchLicenses`.
-- **Telemetry acknowledgment and unbuffered SSE:** `POST /ap/<id>/v1beta:*`
-  telemetry endpoints (such as `:recordTelemetry` and `:sendTelemetry`) validate
-  caller admission and bounded JSON with zero model quota draw, and all streamed
-  `text/event-stream` responses emit `X-Accel-Buffering: no` (and
-  `Cache-Control: no-cache, no-transform`) with per-event flushing.
-- **JetBrains and Zed `antigravity-acp` WIF and `$0` Vertex spend-cap workaround:**
-  `antigravity-acp` in JetBrains and Zed lacks native interactive WIF sign-in, and
-  Google Cloud projects have no synchronous `$0` per-team or per-model Vertex AI
-  spend cap. Configuring `{"auth":{"type":"gateway"}}` pointed at
-  `aiplex auth token-proxy <access-point>` (see
-  [harness onboarding](harness-onboarding.md#gemini-enterprise-ai-developer-tools-and-antigravity))
-  injects rotating WIF/OIDC bearer tokens over loopback while QuotaPlex enforces
-  hard `$0` or bounded USD budgets synchronously before any upstream request is
-  dispatched.
+- **Selected telemetry and streaming:** explicitly configured acknowledgment
+  verbs validate caller admission and bounded JSON before returning a local
+  response. Native `sendTelemetry` requires its installed BAIC operation and
+  follows managed request accounting. Unbuffered streams flush events, while
+  mandatory response hooks can buffer or refuse them. `X-Accel-Buffering: no`
+  does not override content policy.
+- **ACP and rotating caller credentials:** the loopback token proxy injects a
+  signed-in AIPlex token for clients configured to use it. It is not a universal
+  proxy, an IAP credential broker, or proof of included subscription access.
+  QuotaPlex enforces configured limits only on supported admitted execution.
+  See [harness onboarding](harness-onboarding.md#gemini-enterprise-ai-developer-tools-and-antigravity).
 
 ## Operational boundaries
 

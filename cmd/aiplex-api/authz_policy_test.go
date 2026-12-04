@@ -45,8 +45,11 @@ var intendedRoutePolicy = map[string]string{
 	"POST /internal/tape/events":                  "internal/t",
 	"POST /internal/policy-denials":               "internal/t",
 	"POST /internal/projections/rebuild/{run_id}": "internal/t",
-	"POST /internal/envoy/authorize":              "internal/t",
 	"GET /metrics":                                "internal/t",
+
+	// Envoy's identity-only check retains the original method and path suffix.
+	"* /internal/envoy/authorize":   "auth/t",
+	"* /internal/envoy/authorize/*": "auth/t",
 
 	// Hydra consent and admin user scopes.
 	"GET /auth/consent":               "auth/t",

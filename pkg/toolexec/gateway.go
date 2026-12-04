@@ -62,10 +62,13 @@ type Options struct {
 	// credential it was sent, so cached tokens can be invalidated.
 	Unauthorized func(context.Context, Credential)
 	// List enables governed tools/list. Nil keeps tools/call only.
-	List           *ListOptions
-	Context        func(*http.Request) (contracts.RequestContext, error)
-	Authorize      func(context.Context, contracts.RequestContext, Connection, Request) error
-	Prepare        func(context.Context, Invocation) (execution.Lease, error)
+	List      *ListOptions
+	Context   func(*http.Request) (contracts.RequestContext, error)
+	Authorize func(context.Context, contracts.RequestContext, Connection, Request) error
+	Prepare   func(context.Context, Invocation) (execution.Lease, error)
+	// BeforeDispatch rechecks current tools/call admission before credentials
+	// and each dispatch, including transport retries. It must be safe to repeat
+	// and also runs when Prepare is nil. Listing has its separate authorizer.
 	BeforeDispatch func(context.Context) error
 	// InspectRequest runs once after authorization and before the quota
 	// lease and dispatch. It returns the request body to send (the caller's
@@ -250,6 +253,12 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// The credential is checked before the dispatch claim; send acquires it
 	// again for each try.
+	if g.options.BeforeDispatch != nil {
+		if err = g.options.BeforeDispatch(r.Context()); err != nil {
+			executionError(w, err, "tool authorization changed")
+			return
+		}
+	}
 	if _, _, err = g.upstreamRequest(r.Context(), upstreamBody); err != nil {
 		errorcode.Refuse(w, http.StatusServiceUnavailable, "CREDENTIAL_UNAVAILABLE", "operator tool credential unavailable")
 		return
@@ -286,6 +295,11 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if _, ok := err.(errCredential); ok {
 			errorcode.Refuse(w, http.StatusServiceUnavailable, "CREDENTIAL_UNAVAILABLE", "operator tool credential unavailable")
+			return
+		}
+		var failure *execution.StatusError
+		if errors.As(err, &failure) {
+			executionError(w, err, "tool authorization changed")
 			return
 		}
 		errorcode.Refuse(w, http.StatusBadGateway, "UPSTREAM_UNAVAILABLE", "tool upstream unavailable")

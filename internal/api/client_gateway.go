@@ -62,6 +62,9 @@ func (h *ConnectedHandler) ClientGateway(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
+	if !h.requireAccessPointExecution(w, r, tenant) {
+		return
+	}
 	id := idParam(r)
 	rec, e := h.Store.Get(r.Context(), tenant, "model-surface", id)
 	if e != nil {

@@ -41,6 +41,10 @@ var routeRules = func() []api.RouteRule {
 		tenantPrefix(get, "/ap/{apid}/.well-known/oauth-protected-resource", api.RoutePublic),
 		tenantPrefix(nil, "/mcp/client-metadata/", api.RoutePublic),
 
+		// Envoy HTTP ext_authz forwards the caller's identity credential. This
+		// authenticates identity only; the suffix never grants execution access.
+		tenantRule(nil, api.EnvoyAuthorizationPath, api.RouteAuthenticated),
+		tenantRule(nil, api.EnvoyAuthorizationPath+"/*", api.RouteAuthenticated),
 		// Shared-secret callbacks; each route group carries its own BearerToken guard.
 		tenantRule(post, "/auth/token-hook", api.RouteInternal),
 		tenantPrefix(post, "/internal/", api.RouteInternal),

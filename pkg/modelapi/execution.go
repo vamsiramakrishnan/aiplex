@@ -52,8 +52,12 @@ func (g *Gateway) admit(r *http.Request, trusted contracts.RequestContext, op Op
 	return nil
 }
 
-// lease prepares the quota lease for the body that will be dispatched.
+// lease rechecks the host's admission even when quota control is disabled,
+// then prepares any quota lease for the body that will be dispatched.
 func (g *Gateway) lease(r *http.Request, trusted contracts.RequestContext, op Operation, metadata Metadata, body []byte) (execution.Lease, error) {
+	if err := g.recheckDispatch(r.Context()); err != nil {
+		return nil, err
+	}
 	if g.options.Execution == nil {
 		return nil, nil
 	}
@@ -76,6 +80,20 @@ func (g *Gateway) lease(r *http.Request, trusted contracts.RequestContext, op Op
 		return nil, errors.New("execution preparer returned no lease")
 	}
 	return lease, err
+}
+
+func (g *Gateway) recheckDispatch(ctx context.Context) error {
+	if g.options.BeforeDispatch != nil {
+		return g.options.BeforeDispatch(ctx)
+	}
+	return nil
+}
+
+func (g *Gateway) beforeDispatch(ctx context.Context, run *executionRun) error {
+	if err := g.recheckDispatch(ctx); err != nil {
+		return err
+	}
+	return run.beforeDispatch(ctx)
 }
 
 func executionContext(ctx context.Context) (context.Context, context.CancelFunc) {

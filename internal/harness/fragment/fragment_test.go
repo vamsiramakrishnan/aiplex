@@ -1,6 +1,7 @@
 package fragment
 
 import (
+	"os/exec"
 	"strings"
 	"testing"
 )
@@ -33,5 +34,22 @@ func TestGeminiCLISettings(t *testing.T) {
 func TestShellCommandQuoting(t *testing.T) {
 	if got := ShellCommand([]string{"/bin/a", "x y", "it's", "$HOME"}); got != `/bin/a 'x y' 'it'\''s' '$HOME'` {
 		t.Fatalf("got %s", got)
+	}
+}
+
+func TestExportLinePreservesLiteralValues(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("POSIX shell required")
+	}
+	for _, value := range []string{"", "/Library/Application Support/GeminiCli/settings.json", "https://example.invalid/ap/team", "$(printf injected); $AIPLEX_OTHER", "it's quoted\nand multiline"} {
+		cmd := exec.Command("sh", "-c", ExportLine("AIPLEX_LITERAL", value)+"\nprintf '%s' \"$AIPLEX_LITERAL\"")
+		got, err := cmd.CombinedOutput()
+		if err != nil || string(got) != value {
+			t.Errorf("literal export %q became %q: %v", value, got, err)
+		}
+	}
+	cmd := exec.Command("sh", "-c", ExportLine("AIPLEX_SOURCE", "fixture with spaces")+"\n"+CopyLine("AIPLEX_COPY", "AIPLEX_SOURCE")+"\nprintf '%s' \"$AIPLEX_COPY\"")
+	if got, err := cmd.CombinedOutput(); err != nil || string(got) != "fixture with spaces" {
+		t.Fatalf("variable copy became literal syntax: %q %v", got, err)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/contracts"
@@ -30,6 +31,14 @@ import (
 type ContentHooks interface {
 	Request(ctx context.Context, x HookExchange, body []byte) (out []byte, inspectResponse bool, err error)
 	Response(ctx context.Context, x HookExchange, mediaType string, body []byte) ([]byte, error)
+}
+
+// ErrorResponseHooks is optional for policies requiring complete inspection.
+// Native provider error bodies are outside model response extractors. Returning
+// true requests a static response in their place, preserving status/retry and
+// execution accounting. It must not classify uninspected errors as PII-free.
+type ErrorResponseHooks interface {
+	WithholdErrorResponse(context.Context, HookExchange) bool
 }
 
 // HookExchange describes the exchange to the hooks without content.
@@ -74,6 +83,42 @@ func writeDispatchError(w http.ResponseWriter, err error) {
 		return
 	}
 	writeExecutionError(w, err)
+}
+
+// withholdHookError preserves the existing bounded read and finish contract of
+// a provider rejection while keeping uninspected bytes and echoable provider
+// headers from the caller. Existing auth and redirect handling runs first.
+func (g *Gateway) withholdHookError(w http.ResponseWriter, r *http.Request, response *http.Response, op Operation, metadata Metadata, run *executionRun) bool {
+	if response.StatusCode < 400 {
+		return false
+	}
+	hooks, ok := g.options.Hooks.(ErrorResponseHooks)
+	if !ok || !hooks.WithholdErrorResponse(r.Context(), HookExchange{Surface: g.Surface(), Operation: op, Metadata: metadata}) {
+		return false
+	}
+	n, err := io.Copy(io.Discard, io.LimitReader(response.Body, g.options.MaxBodyBytes+1))
+	if err != nil || n > g.options.MaxBodyBytes {
+		if err == nil {
+			err = errors.New("response observation bound exceeded")
+		}
+		_ = run.finish(execution.Result{StatusCode: response.StatusCode, Err: err})
+		errorcode.Refuse(w, http.StatusBadGateway, "UPSTREAM_RESPONSE_TOO_LARGE", "upstream response exceeds observation bound")
+		return true
+	}
+	if err = run.finish(execution.Result{StatusCode: response.StatusCode, ResponseComplete: true, Rejected: g.rejectedBeforeProcessing(response.StatusCode)}); err != nil {
+		writeExecutionError(w, err)
+		return true
+	}
+	if values := response.Header.Values("Retry-After"); len(values) == 1 {
+		value := strings.TrimSpace(values[0])
+		if seconds, err := strconv.ParseUint(value, 10, 32); err == nil {
+			w.Header().Set("Retry-After", strconv.FormatUint(seconds, 10))
+		} else if date, err := http.ParseTime(value); err == nil {
+			w.Header().Set("Retry-After", date.UTC().Format(http.TimeFormat))
+		}
+	}
+	writeHookRefusal(w, &HookRefusal{Status: response.StatusCode, Code: "UPSTREAM_ERROR_WITHHELD", Message: "the upstream provider returned an error; its uninspected response body was withheld by the content policy"})
+	return true
 }
 
 // prepareDispatch is the request side of an exchange: capacity admission,

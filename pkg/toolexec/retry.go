@@ -40,6 +40,7 @@ func (g *Gateway) send(ctx context.Context, body []byte, retry bool) (Credential
 		tries = g.options.Retry.attempts()
 	}
 	var lastErr error
+	recheck := !isListRequest(body) && g.options.BeforeDispatch != nil
 	for i := 0; i < tries; i++ {
 		if i > 0 {
 			timer := time.NewTimer(g.options.Retry.Backoff)
@@ -50,9 +51,19 @@ func (g *Gateway) send(ctx context.Context, body []byte, retry bool) (Credential
 			case <-timer.C:
 			}
 		}
+		if recheck {
+			if err := g.options.BeforeDispatch(ctx); err != nil {
+				return nil, nil, err
+			}
+		}
 		credential, upstream, err := g.upstreamRequest(ctx, body)
 		if err != nil {
 			return nil, nil, errCredential{err}
+		}
+		if recheck {
+			if err := g.options.BeforeDispatch(ctx); err != nil {
+				return nil, nil, err
+			}
 		}
 		response, err := g.client.Do(upstream)
 		if err == nil {

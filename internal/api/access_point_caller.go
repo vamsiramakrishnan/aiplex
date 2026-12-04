@@ -134,6 +134,9 @@ func (ap AccessPoint) admits(identity *models.WIFIdentity, caller accessPointCal
 // accessPointCall travels in the request context from the access-point gate
 // to the managed handlers, quota host and usage ledger.
 type accessPointCall struct {
+	// admission is minted only by accessPointGate after verified caller and
+	// tenant admission. Attribution-only calls cannot authorize execution.
+	admission *accessPointAdmission
 	// Project is the access point's administrator-set project label.
 	Project    string
 	ID         string
@@ -265,14 +268,27 @@ func (h *ConnectedHandler) accessPointGate(w http.ResponseWriter, r *http.Reques
 	call.Tags = h.Tags.requestTagsForIdentity(r, tenant, ap.Labels, identity)
 	call.recheck = func(ctx context.Context) error {
 		current, currentAP, err := h.loadAccessPointRecord(ctx, tenant, id)
-		if err != nil || current.Revision != revision {
-			return fmt.Errorf("access point changed")
+		if errors.Is(err, resources.ErrNotFound) {
+			return quotaStatus(http.StatusConflict, "ACCESS_POINT_CHANGED", "access point was removed after admission")
+		}
+		if err != nil {
+			return quotaStatus(http.StatusServiceUnavailable, "ACCESS_POINT_UNAVAILABLE", "access point configuration is unavailable")
+		}
+		if current.Revision != revision {
+			return quotaStatus(http.StatusConflict, "ACCESS_POINT_CHANGED", "access point changed after admission")
 		}
 		now, err := h.resolveAccessPointCaller(ctx, tenant, identity)
-		if err != nil || now != caller || !currentAP.admits(identity, now) {
-			return fmt.Errorf("caller no longer admitted")
+		if err != nil {
+			return quotaStatus(http.StatusServiceUnavailable, "CALLER_UNAVAILABLE", "caller resolution is unavailable")
+		}
+		if now != caller || !currentAP.admits(identity, now) {
+			return quotaStatus(http.StatusForbidden, "CALLER_NOT_ALLOWED", "caller is no longer admitted by this access point")
 		}
 		return nil
+	}
+	call.admission = &accessPointAdmission{
+		handler: h, tenant: tenant, principal: identity.PrincipalID, actor: identity.ActorID,
+		id: id, revision: revision,
 	}
 	return tenant, ap, call, true
 }

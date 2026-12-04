@@ -57,21 +57,26 @@ Examples:
   aiplex envoylite render --mode docker-compose --upstream http://aiplex-api:8081 --iap --iap-audience /projects/123/global/backendServices/456
 
 Flags:
-      --access-point string     Optional access point ID for route annotations
-      --admin-port int          Envoy loopback admin port (default 9901)
-      --authz-mode string       ext_authz target: aiplex-authz, aiplex-api, or none (default "aiplex-authz")
-      --authz-upstream string   Upstream ext_authz URL (default "http://127.0.0.1:9191")
-  -h, --help                    help for render
-      --iap                     Enable Google Cloud IAP JWT verification filter
-      --iap-audience string     Required Google Cloud IAP audience when --iap is set
-      --listen-port int         Envoy listener port (default 8080)
-      --mode string             Output mode: standalone, docker-compose, or envoy-gateway (default "standalone")
-      --name string             Deployment or Gateway name (default "aiplex-edge")
-      --namespace string        Kubernetes namespace (envoy-gateway mode) (default "aiplex-system")
-      --otlp                    Enable Envoy OpenTelemetry tracing export
-      --otlp-endpoint string    OTLP gRPC collector address (default "http://otel-collector:4317")
-      --out-dir string          Write rendered artifacts under this directory
-      --upstream string         Upstream aiplex-api URL (default "http://127.0.0.1:8081")
+      --access-point string             Optional access point ID for route annotations
+      --admin-port int                  Envoy loopback admin port (default 9901)
+      --authz-mode string               ext_authz target: aiplex-authz, aiplex-api, or none (default "aiplex-authz")
+      --authz-upstream string           Upstream ext_authz origin (defaults to API upstream for aiplex-api, localhost:9191 for Rust)
+      --ext-proc-max-body-bytes int     External processing connection buffer limit in bytes (1024..67108864) (default 8388608)
+      --ext-proc-response-mode string   Response inspection: buffer or explicit passthrough_uninspected (default "buffer")
+      --ext-proc-timeout-ms int         Deadline for each external processing decision (1..30000 ms) (default 2000)
+      --ext-proc-upstream string        Operator-managed gRPC ext_proc HTTPS origin (HTTP allowed on loopback); requires --require-access-point
+  -h, --help                            help for render
+      --iap                             Enable Google Cloud IAP JWT verification filter
+      --iap-audience string             Required Google Cloud IAP audience when --iap is set
+      --listen-port int                 Envoy listener port (default 8080)
+      --mode string                     Output mode: standalone, docker-compose, or envoy-gateway (default "standalone")
+      --name string                     Deployment or Gateway name (default "aiplex-edge")
+      --namespace string                Kubernetes namespace (envoy-gateway mode) (default "aiplex-system")
+      --otlp                            Enable Envoy OpenTelemetry tracing export
+      --otlp-endpoint string            OTLP gRPC collector address (default "http://otel-collector:4317")
+      --out-dir string                  Write rendered artifacts under this directory
+      --require-access-point            Expose only access-point paths and exact health probes; also requires API-side enforcement
+      --upstream string                 Upstream aiplex-api origin (defaults to localhost:8080, or aiplex-api:8080 in Compose)
 
 Global Flags:
       --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)

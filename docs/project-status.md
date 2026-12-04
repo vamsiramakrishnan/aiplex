@@ -35,7 +35,8 @@ The shared identity layer verifies workforce, workload, native-agent, opt-in Goo
 
 | Feature | What it does | Guide |
 | --- | --- | --- |
-| Request hooks | Redact, size-limit or refuse prompts, responses and tool calls; HTTP sidecar hooks; buffered inspection of streamed Chat Completions, Messages, Responses and Gemini responses | [request hooks](request-hooks.md) |
+| Request hooks | Redact, size-limit or refuse prompts, responses and tool calls; HTTP sidecar hooks; dedicated-identity Model Armor block decisions; buffered inspection of supported responses | [request hooks](request-hooks.md) |
+| Enforced ingress | Opt-in required access-point admission and pinned IAP assertions; Envoy AP-only routes and external-processing configuration | [enforced egress](enforced-egress.md) |
 | Routing, retry, fallback, cache | Priority, weighted or lowest-cost backend order; retries and fallback; circuit breakers; opt-in exact-match response cache | [reliability and routing](reliability-and-routing.md) |
 | Budgets | Multi-interval (rolling, tumbling, custom-anchor calendar), shared or per-principal/per-actor budgets with override precedence across models, tools (`include_tool_calls`), native/shared agents (`include_agent_calls`) and skill pulls (`include_skill_calls`) | [budgets](budgets.md) |
 | Tool, skill & agent policy rules | CEL expressions over tool calls, skill bundles (`skill_rules`) and agents (`agent_rules`), including `trust` facts and dry runs | [policy rules on tool calls](tool-policy-rules.md) |
@@ -90,6 +91,14 @@ Exercised against live services ([details](model-providers.md#exercised-against-
 - Branchyard's real `by` against a real `aiplex dev` on 14 November 2026, with mock providers and a stand-in agent (no model): the configuration `connect --client branchyard --write` produces, the ledger join by Branchyard's call id, the tags, a refusal being final, an outage failing closed, and a Branchyard server (`by serve` on loopback) authenticating with a token it signs, verified through the `branchyard` federation preset. The records are in the Branchyard repository ([details](branchyard.md#status-what-was-tested)).
 
 Not validated:
+
+- A fleet-wide Antigravity native-sign-in interception deployment, included BAIC
+  seat/billing preservation through a gateway, a live IAP credential broker,
+  live Model Armor/SDP results, or a live Envoy `ext_proc` deployment. Content
+  decisions are tested against generated-client protocol fixtures and mock
+  Google authentication. Envoy configuration is checked with official protobuf
+  types; the processor service is separately deployed. Network enforcement and
+  installed-client behavior need the [acceptance checks](enforced-egress.md#prove-enforcement-before-enabling-it-for-a-fleet).
 
 - Any run against live OpenAI or Anthropic first-party endpoints, or against Azure, Bedrock or Vertex.
 - Any comparison of AIPlex's usage or cost figures against a provider invoice, and the Presidio and LLM Guard adapters against the real services.

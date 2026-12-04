@@ -48,6 +48,43 @@ jobs:
           AIPLEX_TEST_POSTGRES_DSN: postgres://aiplex_test:local-test-only@127.0.0.1:5432/aiplex_test?sslmode=disable
         run: go test -race ./internal/registry/sqlstore -run '^TestPostgres' -count=1 -v
 
+  envoy-ingress:
+    name: Envoy ingress and inspection
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      # Match the Compose renderer. Resolve to a digest before running so this
+      # qualification records and uses one exact image throughout the job.
+      AIPLEX_TEST_ENVOY_IMAGE: envoyproxy/envoy:v1.34-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Pull and record the Envoy runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker pull "$AIPLEX_TEST_ENVOY_IMAGE"
+          envoy_digest="$(docker image inspect --format '{{index .RepoDigests 0}}' "$AIPLEX_TEST_ENVOY_IMAGE")"
+          test -n "$envoy_digest"
+          echo "AIPLEX_TEST_ENVOY_IMAGE=$envoy_digest" >> "$GITHUB_ENV"
+          docker image inspect --format '{{.Id}} {{json .RepoDigests}}' "$envoy_digest" > "$RUNNER_TEMP/envoy-image.txt"
+      - name: Qualify generated config and actual forwarding behavior
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -race ./pkg/envoylite -run '^TestEnvoyProxyIntegration$' -count=1 -timeout=5m -v | tee "$RUNNER_TEMP/envoy-tests.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: envoy-ingress-qualification
+          path: |
+            ${{ runner.temp }}/envoy-image.txt
+            ${{ runner.temp }}/envoy-tests.log
+          retention-days: 7
+
   sdk-contracts:
     name: SDK and control-plane contracts
     runs-on: ubuntu-latest
