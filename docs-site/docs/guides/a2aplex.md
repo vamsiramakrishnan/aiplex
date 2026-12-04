@@ -43,7 +43,7 @@ aiplex a2a delegations update ID --status failed --error 'upstream timeout'
 
 `update` replaces the stored error text, so a record that already has one needs `--error TEXT` or `--clear-error`. A completed or failed record cannot change.
 
-`aiplex a2a delegate` records a delegation. The record is reported history: it does not execute a task or authenticate the reported subject, and it does not prove a policy decision. Read [A2A and Skills discovery and reported history](../library/a2a-skills-audit.md).
+`aiplex a2a delegations record` records a delegation. The record is reported history: it does not execute a task or authenticate the reported subject, and it does not prove a policy decision. The older spelling `aiplex a2a delegate` still works; it is hidden from help and prints a note on stderr. Read [A2A and Skills discovery and reported history](../library/a2a-skills-audit.md).
 
 ## Native agent connections
 

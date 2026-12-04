@@ -86,11 +86,11 @@ change the operation's semantics.
 | --- | --- |
 | **Create** | Assert absence and write a new resource. `resources create` sends expected revision `0`; an existing record conflicts. It does not fetch and replace an existing record. |
 | **Replace** | Replace the complete spec at a positive, explicit expected revision. `resources replace --expected-revision N` does not fetch a newer revision on the caller's behalf. Omitted spec fields are removed. |
-| **Apply** | The CLI convenience path for a complete desired spec. `resources apply` reads the current revision when none is supplied, then performs one compare-and-swap write. A concurrent change conflicts. It is not a field merge. The legacy `put` spelling remains supported. |
+| **Apply** | The CLI convenience path for a complete desired spec. `resources apply` reads the current revision when none is supplied, then performs one compare-and-swap write. A concurrent change conflicts. It is not a field merge. The legacy `put` spelling and the positional `<file> <revision>` form remain supported and print a note on stderr naming `apply`, `-f` and `--expected-revision`; a positional revision is pinned. |
 | **Patch / update** | Describe the actual fields or domain transition being changed. Do not imply that a full-spec replacement merges fields. Existing commands named `update` retain their documented domain behavior. |
 | **Delete** | Remove the named resource under its revision and policy preconditions; deletion retains the storage tombstone needed to prevent stale writers from recreating an old revision. |
 | **Invoke** | Dispatch work to a configured provider, tool or agent through its authorized execution path. |
-| **Record** | Submit reported evidence or history. `a2a delegations record` records caller-supplied delegation history; it never invokes the callee. `a2a delegate` remains a compatibility spelling for that recording operation. |
+| **Record** | Submit reported evidence or history. `a2a delegations record` records caller-supplied delegation history; it never invokes the callee. `a2a delegate` remains a compatibility spelling for that recording operation; it is hidden from help and says on stderr that it only records. |
 | **Validate** | Check syntax, shape and invariants. Validation alone establishes neither backend readiness nor permission to execute. |
 | **Plan** | Produce a qualified proposal with its own scope, described below. A plan is not an execution acknowledgement. |
 

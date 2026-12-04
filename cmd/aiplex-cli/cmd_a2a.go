@@ -73,12 +73,21 @@ func a2aAgentsCmd() *cobra.Command {
 	}
 }
 
-// a2aDelegateCmd preserves the historical spelling without implying execution.
+// a2aDelegateCmd preserves the historical spelling. "delegate" reads as if it
+// hands work to the callee, so it is hidden from help and says, on stderr,
+// that it only records reported history (docs/naming.md, Record).
 func a2aDelegateCmd() *cobra.Command {
 	cmd := a2aRecordDelegationCmd()
 	cmd.Use = "delegate"
-	cmd.Short = "Record delegation history (alias for delegations record)"
-	cmd.Example = "  aiplex a2a delegate --caller orchestrator --callee researcher --task research"
+	cmd.Short = "Record delegation history (older spelling of delegations record)"
+	cmd.Example = "  aiplex a2a delegations record --caller orchestrator --callee researcher --task research"
+	cmd.Hidden = true
+	record := cmd.RunE
+	cmd.RunE = func(cmd *cobra.Command, args []string) error {
+		legacyNote(cmd, `"aiplex a2a delegate"`, `"aiplex a2a delegations record"`,
+			"It records reported delegation history; it does not invoke the callee.")
+		return record(cmd, args)
+	}
 	return cmd
 }
 
