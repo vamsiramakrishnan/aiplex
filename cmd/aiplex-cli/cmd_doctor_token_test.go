@@ -278,3 +278,23 @@ func doctorJWT(exp time.Time) string {
 	claims := base64.RawURLEncoding.EncodeToString([]byte(`{"exp":` + strconv.FormatInt(exp.Unix(), 10) + `}`))
 	return "eyJhbGciOiJub25lIn0." + claims + ".sig"
 }
+
+// A config.json whose current_context names no defined context (edited by
+// hand) is reported as a failure; doctor used to panic on it.
+func TestDoctorUndefinedCurrentContext(t *testing.T) {
+	server, _ := doctorAPI(t, doctorStoredToken)
+	doctorStoredHome(t, server.URL, storedCreds(``))
+	home := os.Getenv("HOME")
+	config := `{"current_context":"gone","contexts":{"c":{"name":"c","url":"` + server.URL + `"}}}`
+	if err := os.WriteFile(filepath.Join(home, ".aiplex", "config.json"), []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	root := newRootCmd()
+	root.SetArgs([]string{"doctor"})
+	root.SetErr(&strings.Builder{})
+	out, _ := captureStdout(t, root.Execute)
+	if !strings.Contains(out, `[FAIL] The current context "gone" is not defined in config.json`) {
+		t.Errorf("missing the undefined-context failure:\n%s", out)
+	}
+	assertNoDoctorSecrets(t, out)
+}

@@ -73,6 +73,9 @@ func doctorCmd() *cobra.Command {
 			case cfg.CurrentContext == "":
 				fmt.Println("  [FAIL] No active context — run: aiplex dev (local) or aiplex init (cloud)")
 				issues++
+			case cfg.Contexts[cfg.CurrentContext] == nil:
+				fmt.Printf("  [FAIL] The current context %q is not defined in config.json — run: aiplex config use-context <name> (aiplex config show lists them)\n", cfg.CurrentContext)
+				issues++
 			default:
 				ctx := cfg.Contexts[cfg.CurrentContext]
 				fmt.Printf("  [pass] Context: %s → %s\n", cfg.CurrentContext, ctx.URL)
@@ -145,7 +148,7 @@ func doctorCmd() *cobra.Command {
 
 				// 3. GCP project
 				fmt.Println("[3/7] GCP Project")
-				if cfg != nil && cfg.CurrentContext != "" {
+				if cfg != nil && cfg.Contexts[cfg.CurrentContext] != nil {
 					ctx := cfg.Contexts[cfg.CurrentContext]
 					if ctx.Project != "" {
 						out, err := exec.Command("gcloud", "projects", "describe", ctx.Project,
@@ -271,7 +274,7 @@ func doctorCmd() *cobra.Command {
 			fmt.Println("[6/7] Certificate & DNS")
 			if local {
 				fmt.Println("  [SKIP] Local API")
-			} else if cfg != nil && cfg.CurrentContext != "" {
+			} else if cfg != nil && cfg.Contexts[cfg.CurrentContext] != nil {
 				ctx := cfg.Contexts[cfg.CurrentContext]
 				if ctx.Domain != "" {
 					// Try HTTPS
