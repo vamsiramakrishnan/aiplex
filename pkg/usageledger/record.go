@@ -52,6 +52,10 @@ const (
 
 	// MaxTextLength bounds every identifier stored on a record.
 	MaxTextLength = 512
+
+	// MaxBudgetIDs bounds saved-budget attribution. Every budget in a tenant
+	// inventory may match the same managed exchange.
+	MaxBudgetIDs = 128
 	// MaxCallerGroups bounds caller_groups on one record, matching WIF claim bounds.
 	MaxCallerGroups = 1024
 	// MaxCallerGroupLength bounds a single caller_groups entry (72-byte source prefix + 1024-byte WIF claim).
@@ -478,8 +482,8 @@ func (r Record) ValidateWith(opts ValidationOptions) error {
 			return invalid("caller_groups entries are bounded printable text")
 		}
 	}
-	if len(r.BudgetIDs) > 64 {
-		return invalid("budget_ids is bounded to 64 entries")
+	if len(r.BudgetIDs) > MaxBudgetIDs {
+		return invalid("budget_ids is bounded to %d entries", MaxBudgetIDs)
 	}
 	for _, id := range r.BudgetIDs {
 		if !validText(id, true) {

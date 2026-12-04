@@ -11,7 +11,9 @@ import (
 )
 
 const organizationNamespace = "__org_quota__"
-const organizationBudget = "__organization_allocation__"
+
+// OrganizationBudgetID identifies the pool draw in a quota attempt. Saved tenant budgets use a separate ID namespace.
+const OrganizationBudgetID = "__organization_allocation__"
 
 var ErrOrganizationCapacity = errors.New("insufficient unallocated organization capacity")
 var ErrOrganizationExposure = errors.New("tenant consumption and outstanding holds exceed requested allocation")
@@ -27,7 +29,7 @@ type OrganizationPolicy struct {
 }
 
 func (p OrganizationPolicy) draw(amount int64) BudgetDraw {
-	return BudgetDraw{ID: organizationBudget, WindowID: p.ID, Unit: p.Unit, Currency: p.Currency, Scale: p.Scale, Period: p.Period, Limit: amount}
+	return BudgetDraw{ID: OrganizationBudgetID, WindowID: p.ID, Unit: p.Unit, Currency: p.Currency, Scale: p.Scale, Period: p.Period, Limit: amount}
 }
 
 func (p OrganizationPolicy) validate() error {
@@ -116,7 +118,7 @@ func (e *Engine) organizationDraw(tx Tx, at time.Time) (BudgetDraw, error) {
 	p := e.policy.policy.Organization
 	window, err := p.Period.Resolve(at)
 	if err != nil {
-		return BudgetDraw{}, drawDenied("organization_window_inactive", "organization allocation window is inactive", organizationBudget)
+		return BudgetDraw{}, drawDenied("organization_window_inactive", "organization allocation window is inactive", OrganizationBudgetID)
 	}
 	grant, err := allocationRecord[OrganizationGrant](tx, "org-local", quotaHash(p.ID, window))
 	if err != nil {
@@ -126,7 +128,7 @@ func (e *Engine) organizationDraw(tx Tx, at time.Time) (BudgetDraw, error) {
 		return BudgetDraw{}, fmt.Errorf("invalid tenant organization grant: %w", ErrConflict)
 	}
 	if grant.Revision < 1 || grant.Amount <= 0 {
-		return BudgetDraw{}, drawDenied("organization_unfunded", "no organization allocation in this window", organizationBudget)
+		return BudgetDraw{}, drawDenied("organization_unfunded", "no organization allocation in this window", OrganizationBudgetID)
 	}
 	return p.draw(grant.Amount), nil
 }

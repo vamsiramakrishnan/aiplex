@@ -28,6 +28,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/providerlimits"
+	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/routing"
 	"github.com/vamsiramakrishnan/aiplex/pkg/sharing"
@@ -887,7 +888,7 @@ func (h *QuotaHost) budgetsDrawn(ctx context.Context, tenant, attempt string) []
 	seen := map[string]bool{}
 	var ids []string
 	for _, b := range info.Plan.Budgets {
-		if b.BudgetID != "" && !strings.HasPrefix(b.BudgetID, "delegation/") && !seen[b.BudgetID] {
+		if b.BudgetID != "" && b.BudgetID != quotaplex.OrganizationBudgetID && !strings.HasPrefix(b.BudgetID, "delegation/") && !seen[b.BudgetID] {
 			seen[b.BudgetID] = true
 			ids = append(ids, b.BudgetID)
 		}
