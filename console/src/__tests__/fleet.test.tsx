@@ -377,6 +377,7 @@ describe('Fleet rollouts, merge conditions', () => {
     await waitFor(() => expect(api.putRollout).toHaveBeenCalledWith(expect.objectContaining({ content_policy: { hook: 'pol/armor', policy_revision: 7, phase: 'response', rule: 'sdp_match' } }), 0))
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent(/policy is now at another revision than the one named/)
+    expect(alert).toHaveTextContent(/Nothing new was stored. A rollout left preparing by an earlier attempt keeps its claims/)
     expect(alert).toHaveTextContent('FLEET_CONTENT_POLICY_UNKNOWN')
   })
 

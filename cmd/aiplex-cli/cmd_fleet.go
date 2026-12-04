@@ -487,7 +487,7 @@ policies (FLEET_CONTENT_POLICY_UNKNOWN). For Model Armor sensitive-data
 protection the positive rule is sdp_match. Without content_policy the rehearsal is
 generic and shows only that a managed hook denied the exchange. content_policy
 cannot change after create.`,
-	resumeNote: "The rollout is still preparing, so this create resumes it: it takes any claims it is missing and then activates the rollout.",
+	resumeNote: "The rollout is still preparing from an earlier attempt. If this file has the same specification, this create resumes it: it takes any claims it is missing and then activates the rollout.",
 }
 
 const (

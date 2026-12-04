@@ -224,7 +224,7 @@ func TestFleetRolloutCreateResumesAPreparingRollout(t *testing.T) {
 	})
 	out, code := runFleet(t, "", fleetFlags(srv.URL, "fleet", "rollouts", "create", "q1", "-f", file)...)
 	puts := srv.callsTo("PUT", "/api/v1/fleet/rollouts/q1")
-	if code != 0 || len(puts) != 1 || puts[0].ifMatch != "0" || !strings.Contains(out, "still preparing, so this create resumes it") || !strings.Contains(out, "Finished fleet rollout q1 (revision 2)") {
+	if code != 0 || len(puts) != 1 || puts[0].ifMatch != "0" || !strings.Contains(out, "still preparing from an earlier attempt. If this file has the same specification, this create resumes it") || !strings.Contains(out, "Finished fleet rollout q1 (revision 2)") {
 		t.Fatalf("resume %d %+v:\n%s", code, puts, out)
 	}
 	// An active rollout is still refused before any write.

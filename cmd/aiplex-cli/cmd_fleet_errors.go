@@ -134,14 +134,15 @@ func explainFleetRefusal(cmd *cobra.Command, args []string, apiErr *aiplex.Error
 		reason, _ := apiErr.Details["reason"].(string)
 		return refuse(exitConflict, fleetContentPolicyUnknownText(reason),
 			"The rollout names a content-policy rule: hook (policy/hook), policy_revision, phase (request or response) and rule. See the policies with: aiplex hooks policies list",
-			"Nothing was created.")
+			"Nothing new was created. If an earlier attempt left this rollout preparing, it still holds its ring claims: fix the rule and repeat the create, or delete it with: aiplex fleet rollouts delete "+id)
 	case "FLEET_RING_RETIRED":
 		ring, _ := apiErr.Details["ring"].(string)
 		if ring == "" {
 			ring = "<ring>"
 		}
-		return refuse(exitConflict, "Ring "+ring+" is retired, so it takes no new rollouts, enrollments or device moves. Devices and rollouts that already use it are unaffected. If a create was under way it was abandoned and its claims released.",
-			"Use another ring, or bring this one back with: aiplex fleet rings reinstate "+ring)
+		return refuse(exitConflict, "Ring "+ring+" is retired, so it takes no new rollouts, enrollments or device moves. Devices and rollouts that already use it are unaffected. A create that found it retired after taking its claims was abandoned and released them.",
+			"Use another ring, or bring this one back with: aiplex fleet rings reinstate "+ring,
+			"If an earlier attempt left a rollout preparing on this ring, it still holds its claims: repeat its create once the ring is back, or delete it with: aiplex fleet rollouts delete <rollout id>")
 	case "FLEET_RING_NOT_RETIRED":
 		ring, _ := apiErr.Details["ring"].(string)
 		if ring == "" {

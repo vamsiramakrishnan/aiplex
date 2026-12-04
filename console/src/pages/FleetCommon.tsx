@@ -101,7 +101,7 @@ const CONTENT_POLICY_REASON: Record<string, string> = {
 
 /** Plain messages for the refusals of the fleet routes. The code is still shown beside them. */
 export const REFUSAL_TEXT: Record<string, string> = {
-  FLEET_RING_RETIRED: 'This ring is retired, so no new rollout, enrollment or device move can use it. Reinstate the ring or choose another.',
+  FLEET_RING_RETIRED: 'This ring is retired, so no new rollout, enrollment or device move can use it. Reinstate the ring or choose another. A rollout left preparing by an earlier attempt keeps its claims until its create is repeated or it is deleted.',
   FLEET_RING_NOT_RETIRED: 'Only a retired ring can be deleted. Retire it first.',
   FLEET_RING_IN_USE: 'The ring cannot be deleted while any device is in it or any rollout lists it, in any state, completed and rolled back included. Delete or move those first.',
   FLEET_ROLLOUT_EXISTS: 'A rollout with this ID already exists with different contents, or has already moved on. Nothing was changed. Choose another ID.',
@@ -126,7 +126,7 @@ export function refusalText(error: unknown): string {
   if (code === 'FLEET_CONTENT_POLICY_UNKNOWN') {
     const reason = (error as { details?: { reason?: unknown } } | null)?.details?.reason
     const why = typeof reason === 'string' ? CONTENT_POLICY_REASON[reason] : undefined
-    return `The content policy does not match this tenant's hook policies. ${why ?? msg(error)} Nothing was stored.`
+    return `The content policy does not match this tenant's hook policies. ${why ?? msg(error)} Nothing new was stored. A rollout left preparing by an earlier attempt keeps its claims until its create is repeated or it is deleted.`
   }
   return (typeof code === 'string' && REFUSAL_TEXT[code]) || msg(error)
 }

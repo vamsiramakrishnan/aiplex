@@ -71,6 +71,24 @@ func TestWindowsReaderRefusesBroadGroups(t *testing.T) {
 	}
 }
 
+// A user reader must be a user account and a group reader a group, so a
+// group named as the assigned user does not silently widen the file.
+func TestWindowsReaderKindMatchesTheFlag(t *testing.T) {
+	u, err := user.Current()
+	if err != nil {
+		t.Skip(err)
+	}
+	if err := ValidateFileReader(FileReader{User: `BUILTIN\Administrators`}); err == nil {
+		t.Error("a group accepted as the assigned user")
+	}
+	if err := ValidateFileReader(FileReader{Group: u.Username}); err == nil {
+		t.Error("a user account accepted as the group")
+	}
+	if err := ValidateFileReader(FileReader{User: u.Username}); err != nil {
+		t.Errorf("the current user refused: %v", err)
+	}
+}
+
 // TestTwoLocalUsersWindows would need a second local account to log on as.
 func TestTwoLocalUsersWindows(t *testing.T) {
 	t.Skip("hosted Windows runners have no second local account; TestWriteReadableFileDACL reads the DACL back to show that only SYSTEM, Administrators and the reader have entries")

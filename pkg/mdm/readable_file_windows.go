@@ -13,9 +13,11 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// resolveWindowsReader returns the SID of the named account or group. The broad
-// well-known groups are refused: a file readable by Everyone, Users or
-// Authenticated Users is not readable by one reader.
+// resolveWindowsReader returns the SID of the named account or group. A user
+// reader must resolve to a user account and a group reader to a group, so a
+// group given as the assigned user is refused. The broad well-known groups are
+// refused: a file readable by Everyone, Users or Authenticated Users is not
+// readable by one reader.
 func resolveWindowsReader(reader FileReader) (*windows.SID, error) {
 	name := reader.User
 	if name == "" {
@@ -30,6 +32,16 @@ func resolveWindowsReader(reader FileReader) (*windows.SID, error) {
 	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: unknown account or group %q", ErrFileReader, name)
+	}
+	_, _, kind, err := sid.LookupAccount("")
+	if err != nil {
+		return nil, fmt.Errorf("%w: unknown account or group %q", ErrFileReader, name)
+	}
+	if reader.User != "" && kind != windows.SidTypeUser {
+		return nil, fmt.Errorf("%w: %q is not a user account; name a shared group with the group reader", ErrFileReader, name)
+	}
+	if reader.User == "" && kind != windows.SidTypeGroup && kind != windows.SidTypeAlias && kind != windows.SidTypeWellKnownGroup {
+		return nil, fmt.Errorf("%w: %q is not a group", ErrFileReader, name)
 	}
 	for _, wk := range []windows.WELL_KNOWN_SID_TYPE{windows.WinWorldSid, windows.WinBuiltinUsersSid, windows.WinAuthenticatedUserSid, windows.WinLocalSystemSid} {
 		if sid.IsWellKnown(wk) {
