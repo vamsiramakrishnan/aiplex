@@ -4,12 +4,83 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
 
 permissions:
   contents: read
 
 jobs:
+  sql-contracts:
+    name: SQL migrations and generated queries
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: aiplex_test
+          POSTGRES_PASSWORD: local-test-only
+          POSTGRES_DB: aiplex_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U aiplex_test -d aiplex_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Install the pinned SQL generator
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location https://github.com/sqlc-dev/sqlc/releases/download/v1.31.1/sqlc_1.31.1_linux_amd64.tar.gz -o "$RUNNER_TEMP/sqlc.tar.gz"
+          echo "497ae4fcdfa64c5b0c311ffe4c2bd991e43991e82e5367792ed78bc2dca27354  $RUNNER_TEMP/sqlc.tar.gz" | sha256sum --check
+          mkdir "$RUNNER_TEMP/sqlc"
+          tar -xzf "$RUNNER_TEMP/sqlc.tar.gz" -C "$RUNNER_TEMP/sqlc"
+          echo "$RUNNER_TEMP/sqlc" >> "$GITHUB_PATH"
+      - name: Check committed SQL accessors for both dialects
+        run: bash tools/check-sql-generated.sh
+      - name: Qualify PostgreSQL migrations, locks, projections and CAS
+        env:
+          AIPLEX_TEST_POSTGRES_DSN: postgres://aiplex_test:local-test-only@127.0.0.1:5432/aiplex_test?sslmode=disable
+        run: go test -race ./internal/registry/sqlstore -run '^TestPostgres' -count=1 -v
+
+  sdk-contracts:
+    name: SDK and control-plane contracts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: sdk/typescript/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Verify generated control-plane contract
+        run: |
+          go run ./tools/controlplanecontract --check
+          go test ./tools/controlplanecontract
+      - name: Verify TypeScript contract and SDK
+        run: |
+          npm --prefix sdk/typescript ci
+          npm --prefix sdk/typescript run check:contract
+          npm --prefix sdk/typescript run build
+          npm --prefix sdk/typescript test
+      - name: Verify Python SDK
+        run: |
+          python -m venv "$RUNNER_TEMP/sdk-python"
+          "$RUNNER_TEMP/sdk-python/bin/python" -m pip install -e './sdk/python[test]'
+          "$RUNNER_TEMP/sdk-python/bin/python" -m pytest sdk/python/tests
+
   test:
     name: Test & Build
     runs-on: ubuntu-latest
@@ -191,7 +262,7 @@ jobs:
           else:
               raise SystemExit('Firestore emulator did not become ready within 60 seconds')
           PY
-          go test -race ./internal/registry -count=1 -timeout=4m -json -run '^(TestFirestore(Instance|Agent|Template|DeployHistory|UserScopes|LLMRouteConfig|RoleBinding)|TestQuotaEmulator.*)$' | tee "$RUNNER_TEMP/firestore-tests.jsonl"
+          go test -race ./internal/registry -count=1 -timeout=4m -json -run '^(TestFirestore(Instance|Agent|Template|DeployHistory|UserScopes|LLMRouteConfig|RoleBinding)|TestFirestoreResourcePagesEmulator|TestUsageLedger(Backfill)?FirestoreEmulator|TestQuotaEmulator.*)$' | tee "$RUNNER_TEMP/firestore-tests.jsonl"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
