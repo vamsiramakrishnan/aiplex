@@ -45,7 +45,7 @@ export {
   parseSurfaceCapacity,
   parseUsageConfig,
 } from "./admin.js";
-export { AiplexError,type AiplexErrorInit } from "./errors.js";
+export { AiplexError, type AiplexErrorInit, isRevisionConflict, isRevisionRequired, parseRetryAfter, PRECONDITION_REQUIRED, REVISION_CONFLICT, REVISION_REQUIRED } from "./errors.js";
 export {
   type AccessPointAgent,
   type AccessPointModel,

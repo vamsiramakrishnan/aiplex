@@ -2,7 +2,9 @@
  * This module never reads process.env, localStorage, window or session state.
  */
 import { parse, stringify, toSafeNumberOrThrow } from "lossless-json";
-import { redactText, redactValue } from "./errors.js";
+import { parseRetryAfter, redactText, redactValue } from "./errors.js";
+
+export { isRevisionConflict, isRevisionRequired, parseRetryAfter, PRECONDITION_REQUIRED, REVISION_CONFLICT, REVISION_REQUIRED } from "./errors.js";
 
 export type Revision = number | bigint;
 export type IntegerMode = "bigint" | "string" | "safe-integer";
@@ -96,9 +98,11 @@ export class HTTPError extends Error {
   readonly details: unknown;
   readonly requestId: string | null;
   readonly traceId: string | null;
-  constructor(message: string, status: number | null, code: string, details?: unknown, requestId?: string | null, traceId?: string | null) {
+  /** Milliseconds the server asked the caller to wait (Retry-After), or null. */
+  readonly retryAfterMs: number | null;
+  constructor(message: string, status: number | null, code: string, details?: unknown, requestId?: string | null, traceId?: string | null, retryAfterMs?: number | null) {
     super(message); this.name = "HTTPError"; this.status = status; this.code = code; this.details = details;
-    this.requestId = requestId ?? null; this.traceId = traceId ?? null;
+    this.requestId = requestId ?? null; this.traceId = traceId ?? null; this.retryAfterMs = retryAfterMs ?? null;
   }
 }
 
@@ -110,7 +114,12 @@ async function responseText(response: Response): Promise<string | undefined> {
   return typeof response.text === "function" ? response.text() : undefined;
 }
 
-/** Supports the API envelope, JSON-RPC refusals, and opt-in bounded plain text. */
+/**
+ * Supports the API envelope, JSON-RPC refusals, and opt-in bounded plain text.
+ * The code comes from the body, else from X-Aiplex-Error-Code (a plain-text
+ * refusal AIPlex produced), else "unknown"; the request ID from the body, else
+ * X-Aiplex-Request-Id or X-Request-Id. Retry-After becomes retryAfterMs.
+ */
 export async function readHTTPError(response: Response, token = "", plainText = false): Promise<HTTPError> {
   let raw: string | undefined;
   let body: unknown;
@@ -128,11 +137,14 @@ export async function readHTTPError(response: Response, token = "", plainText = 
     const line = (raw ?? "").replace(/\s+/g, " ").trim();
     if (line) message = line.length > 300 ? `${line.slice(0, 299)}…` : line;
   }
+  const header = (name: string): string | undefined => response.headers?.get(name)?.trim() || undefined;
+  const requestId = typeof obj["request_id"] === "string" ? obj["request_id"] : header("X-Aiplex-Request-Id") ?? header("X-Request-Id");
   return new HTTPError(
     redactText(message || response.statusText || `HTTP ${response.status}`, token), response.status,
-    redactText(scalar(obj["code"]) ?? scalar(rpc["code"]) ?? "unknown", token), redactValue(obj["details"], token),
-    typeof obj["request_id"] === "string" ? redactText(obj["request_id"], token) : null,
+    redactText(scalar(obj["code"]) ?? scalar(rpc["code"]) ?? header("X-Aiplex-Error-Code") ?? "unknown", token), redactValue(obj["details"], token),
+    requestId !== undefined ? redactText(requestId, token) : null,
     typeof obj["trace_id"] === "string" ? redactText(obj["trace_id"], token) : null,
+    parseRetryAfter(response.headers?.get("Retry-After")),
   );
 }
 

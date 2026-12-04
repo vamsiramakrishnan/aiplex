@@ -122,7 +122,7 @@ Every command exits with one of these codes. Scripts can branch on them.
 | 2 | invalid input: bad flags or arguments, or a specification the server rejected |
 | 3 | not signed in, token rejected, or not permitted |
 | 4 | not found |
-| 5 | conflict: the resource changed since it was read, or already exists |
+| 5 | conflict: the resource changed since it was read, already exists, needs its revision, or is in a state that refuses the change (the message says which, and whether running the command again can help) |
 | 6 | the API could not be reached |
 
 A few examples. A mistyped access point ID exits 4:

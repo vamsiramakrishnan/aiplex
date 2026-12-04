@@ -304,13 +304,27 @@ describe("AiplexClient", () => {
 
     api.route("DELETE", "/api/v1/access-points/local", {
       status: 409,
-      json: { code: "CONFLICT", message: "revision mismatch" },
+      json: { code: "REVISION_CONFLICT", message: "resource revision changed" },
     });
     await expect(client.deleteAccessPoint("local", 1)).rejects.toSatisfy(
       (err: unknown) => {
         const ae = err as AiplexError;
         expect(ae.statusCode).toBe(409);
         expect(ae.isRevisionConflict).toBe(true);
+        return true;
+      },
+    );
+
+    // A 409 that is not about a revision is not a revision conflict.
+    api.route("DELETE", "/api/v1/access-points/other", {
+      status: 409,
+      json: { code: "CONFLICT", message: "role binding already exists" },
+    });
+    await expect(client.deleteAccessPoint("other", 1)).rejects.toSatisfy(
+      (err: unknown) => {
+        const ae = err as AiplexError;
+        expect(ae.statusCode).toBe(409);
+        expect(ae.isRevisionConflict).toBe(false);
         return true;
       },
     );
