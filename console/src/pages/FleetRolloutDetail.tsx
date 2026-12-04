@@ -3,11 +3,11 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useAccess } from '../hooks/useAccess'
 import {
   ROLLBACK_NOTICE, MAX_REASON_LENGTH, decide, gateUnmet, isRevisionConflict, knownRevision, rolloutStatus,
-  type DecisionAction, type DecisionResult, type FleetRecord, type GateResult, type Rollout, type RolloutReport,
+  HOOK_DENIED_LABEL, type ContentPolicy, type Decision, type DecisionAction, type DecisionResult, type FleetRecord, type GateResult, type Rollout, type RolloutReport,
 } from '../api/fleet'
 import { Button, Code, ConfirmAction, Field, LoadError, Loading, Notice, Panel, StatusBadge, Table, Td, Th, Time, checkboxClass, textareaClass } from '../components/ui'
 import DeviceEvidence from './FleetEvidence'
-import { CHANGED, KIND_LABEL, KindBadge, ReloadLatest, UNKNOWN_REVISION, evidenceOf, msg, osLabel } from './FleetCommon'
+import { CHANGED, KIND_LABEL, KindBadge, ReloadLatest, UNKNOWN_REVISION, evidenceOf, osLabel, refusalLine } from './FleetCommon'
 
 const ACTIONS: { action: DecisionAction; label: string; confirm: string }[] = [
   { action: 'promote', label: 'Promote', confirm: 'Confirm promote' },
@@ -22,6 +22,7 @@ export function actionUnavailable(action: DecisionAction, rollout: Rollout): str
   const status = rollout.status
   if (!status) return 'The rollout state is unknown, so no decision can be made.'
   const { state, stage } = status
+  if (state === 'preparing') return 'A preparing rollout accepts no decision. Repeat the same create to finish it, or delete it.'
   if (state === 'completed' || state === 'rolled_back') return `A ${state === 'completed' ? 'completed' : 'rolled back'} rollout accepts no decisions.`
   const last = stage >= rollout.rings.length - 1
   switch (action) {
@@ -38,6 +39,33 @@ export function actionUnavailable(action: DecisionAction, rollout: Rollout): str
       if (state !== 'active') return 'Only an active rollout on its last ring, or one rolling back, can be completed.'
       return last ? undefined : 'Complete needs the rollout on its last ring. Promote it first.'
   }
+}
+
+export const PREPARING_NOTICE = 'This rollout is preparing: its ring claims are not all verified yet. No device is targeted by it and no gate is evaluated. Repeat the same create to finish it, or delete the rollout.'
+
+/** The rehearsal a rollout's content-policy evidence is judged against: the named rule, or the generic one. */
+export function rehearsalText(cp: ContentPolicy | undefined): string {
+  return cp
+    ? `Named rule ${cp.rule} of hook ${cp.hook} on the ${cp.phase} phase, at policy revision ${cp.policy_revision}`
+    : `Generic rehearsal: ${HOOK_DENIED_LABEL}`
+}
+
+const DECISION_LABEL: Record<string, string> = {
+  create: 'Create', activate: 'Activate', promote: 'Promote', pause: 'Pause', resume: 'Resume', rollback: 'Roll back', complete: 'Complete',
+}
+const stateText = (s: string | undefined) => (s ? s.replace(/_/g, ' ') : 'none')
+
+function DecisionHistory({ decisions }: { decisions: Decision[] }) {
+  if (decisions.length === 0) return <p className="text-xs text-muted">No decision is recorded.</p>
+  return <Table caption="Decision history">
+    <thead><tr><Th>When</Th><Th>Decision</Th><Th>State</Th><Th>Reason</Th></tr></thead>
+    <tbody>{decisions.map((d, i) => <tr key={i}>
+      <Td><Time value={d.at} /></Td>
+      <Td>{DECISION_LABEL[d.action] ?? d.action}{d.gate_overridden && <span className="text-xs text-muted"> (gate overridden)</span>}</Td>
+      <Td>{stateText(d.from_state)} to {stateText(d.to_state)}</Td>
+      <Td>{d.reason || <span className="text-muted">none</span>}</Td>
+    </tr>)}</tbody>
+  </Table>
 }
 
 const GATE_FALLBACK = 'The gate is not met, for example because the report was truncated or a ring is missing from it.'
@@ -115,6 +143,7 @@ export default function RolloutDetail({ record, onChanged, onReload }: { record:
         {(done.result.notices ?? []).map((n) => <Notice key={n} tone="unknown">{n}</Notice>)}
       </>}
     </div>
+    {state === 'preparing' && <Notice tone="warning" role="status">{PREPARING_NOTICE}</Notice>}
     {chosen && !conflict && <Panel className="space-y-3">
       <Field label="Reason" hint={`Recorded with the decision. At most ${MAX_REASON_LENGTH} characters.`}>
         {(c) => <textarea {...c} rows={2} maxLength={MAX_REASON_LENGTH} className={textareaClass} value={reason} disabled={run.isPending} onChange={(e) => { setReason(e.target.value); setOverride(false); if (run.isError) run.reset() }} />}
@@ -131,9 +160,18 @@ export default function RolloutDetail({ record, onChanged, onReload }: { record:
         onConfirm={() => run.mutate({ action: chosen.action, overrideGate: overrideApplies })} onCancel={close}
         error={run.isError ? (unmet
           ? <div className="space-y-1"><p>The gate is not met (FLEET_GATE_UNMET). Nothing was changed.</p><ul className="list-disc pl-5">{gateText(unmet, chosen.action, state).map((t) => <li key={t}>{t}</li>)}</ul></div>
-          : `Could not decide: ${msg(run.error)}`) : undefined} />
+          : `Could not decide: ${refusalLine(run.error)}`) : undefined} />
     </Panel>}
     {conflict && <div className="space-y-2"><Notice tone="denied" role="alert">{CHANGED}</Notice><ReloadLatest onReload={reload} /></div>}
+
+    <div className="space-y-2">
+      <p className="text-sm font-medium text-fg">Content-policy rehearsal</p>
+      <p className="text-sm">{rehearsalText(spec.content_policy)}.</p>
+    </div>
+    <div className="space-y-2">
+      <p className="text-sm font-medium text-fg">Decision history</p>
+      <DecisionHistory decisions={spec.status?.decisions ?? []} />
+    </div>
 
     <div className="space-y-2">
       <p className="text-sm font-medium text-fg">Ring progress</p>
@@ -142,15 +180,16 @@ export default function RolloutDetail({ record, onChanged, onReload }: { record:
         <LoadError what="rollout status" error={status.error} onRetry={() => void status.refetch()} />
         <Notice tone="unknown">The device counts are unknown: they did not load.</Notice>
       </div>}
-      {status.data && <Report report={status.data} />}
+      {status.data && <Report report={status.data} contentPolicy={spec.content_policy} />}
     </div>
   </div>
 }
 
-function Report({ report }: { report: RolloutReport }) {
+function Report({ report, contentPolicy }: { report: RolloutReport; contentPolicy?: ContentPolicy }) {
   const [open, setOpen] = useState<string | null>(null)
   const notices = [...(report.notices ?? [])]
   return <div className="space-y-3">
+    {report.state === 'preparing' && <Notice tone="warning">{PREPARING_NOTICE}</Notice>}
     {report.truncated && <Notice tone="warning">Only the first {report.devices.length} devices are shown; counts cover those devices.</Notice>}
     {notices.map((n) => <Notice key={n} tone="unknown">{n}</Notice>)}
     <Table caption={`Ring progress of rollout ${report.rollout_id}`}>
@@ -178,7 +217,7 @@ function Report({ report }: { report: RolloutReport }) {
               {(['files', 'sign_in', 'inference', 'content_policy', 'network'] as const).map((k) => <Td key={k}><KindCell report={d} kind={k} /></Td>)}
               <Td><Time value={d.last_seen_at} /></Td>
             </tr>
-            {isOpen && <tr><td colSpan={11} className="border-b border-line px-3 py-3"><DeviceEvidence report={d} /></td></tr>}
+            {isOpen && <tr><td colSpan={11} className="border-b border-line px-3 py-3"><DeviceEvidence report={d} contentPolicy={contentPolicy} rolloutId={report.rollout_id} /></td></tr>}
           </Fragment>
         })}</tbody>
       </Table>}

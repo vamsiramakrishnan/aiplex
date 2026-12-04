@@ -10,10 +10,12 @@ export type EvidenceKind = 'files' | 'sign_in' | 'inference' | 'content_policy' 
 export const EVIDENCE_KINDS: readonly EvidenceKind[] = ['files', 'sign_in', 'inference', 'content_policy', 'network']
 export type FleetOS = 'macos' | 'linux' | 'windows'
 export const FLEET_OSES: readonly FleetOS[] = ['macos', 'linux', 'windows']
-export type RolloutState = 'active' | 'paused' | 'rolling_back' | 'rolled_back' | 'completed'
+export type RolloutState = 'preparing' | 'active' | 'paused' | 'rolling_back' | 'rolled_back' | 'completed'
 export type FleetState = 'verified' | 'reported' | 'pending' | 'conflict' | 'failed' | 'stale' | 'offline' | 'unknown'
-export type DecisionAction = 'promote' | 'pause' | 'resume' | 'rollback' | 'complete'
+export type DecisionAction = 'promote' | 'pause' | 'resume' | 'rollback' | 'complete' | 'activate'
 export type Verification = 'aiplex' | 'reporter'
+/** The exact label of the generic content-policy claim: it names no policy, rule or reason. */
+export const HOOK_DENIED_LABEL = 'a managed hook denied the exchange'
 export const MAX_BUNDLES = 3
 export const MAX_REASON_LENGTH = 512
 
@@ -21,22 +23,28 @@ export const MAX_REASON_LENGTH = 512
 export const ROLLBACK_NOTICE = 'Rollback restores the previous approved endpoint policy files on devices that apply the previous bundle. Network policies administered independently, such as mandatory egress routing or provider allowlists, are not changed by this rollback and may still be active.'
 
 export interface Gate { min_verified_percent: number; min_verified_devices: number; max_failed_devices: number }
-export interface Ring { id: string; display_name?: string; description?: string; gate: Gate }
+/** A retired ring refuses new references (rollout create, enroll, device move) but keeps resolving for what already uses it. */
+export interface Ring { id: string; display_name?: string; description?: string; gate: Gate; retired?: boolean }
 export interface Bundle { os: string; digest: string; previous_digest?: string }
 export interface Freshness { stale_after_seconds: number; offline_after_seconds: number }
 export interface Decision {
   action: string; from_state?: string; to_state: string; from_stage: number; to_stage: number; from_revision: number
   principal_id: string; actor_id?: string; at: string; reason: string; gate_overridden?: boolean; gate?: GateResult
 }
+/** A named content-policy rule a rollout's rehearsal must match (pkg/fleet ContentPolicyRule). Absent means the generic rehearsal. */
+export interface ContentPolicy { hook: string; policy_revision: number; phase: string; rule: string }
 export interface RolloutStatusSpec { state: RolloutState; stage: number; decisions: Decision[] }
 export interface Rollout {
   id: string; display_name?: string; access_point: string; bundles: Bundle[]; rings: string[]
-  required_evidence: EvidenceKind[]; freshness: Freshness; status?: RolloutStatusSpec
+  required_evidence: EvidenceKind[]; freshness: Freshness; content_policy?: ContentPolicy; status?: RolloutStatusSpec
 }
 /** What the form sends: a rollout's status is written only by decisions. */
 export type RolloutInput = Omit<Rollout, 'status'>
-export interface Device { id: string; principal_id: string; ring: string; os: string; enrolled_at: string; enrolled_by: string }
-export interface EnrollRequest { principal_id: string; ring: string; os: string }
+/** agent and binding are pinned at enrollment; the principal is derived from the binding, never supplied. A device without them is not enrolled. */
+export interface Device {
+  id: string; principal_id: string; agent?: string; binding?: string; enrollment_id?: string; ring: string; os: string; enrolled_at: string; enrolled_by: string
+}
+export interface EnrollRequest { agent: string; binding: string; ring: string; os: string }
 export interface DeviceUpdate { ring: string; os: string }
 export interface DecisionRequest { action: DecisionAction; reason: string; override_gate?: boolean }
 
@@ -46,9 +54,10 @@ export interface Counts {
 }
 export interface RingReport { ring: string; targeted: boolean; gate?: Gate; gate_met?: boolean | null; counts: Counts }
 export interface GateResult { met: boolean; rings: RingReport[] }
+export type ContentPolicyClaim = 'hook_denied' | 'rule_matched'
 export interface EvidenceStatus {
   kind: EvidenceKind; required: boolean; state: string; outcome?: string; reason?: string; observed_at?: string | null
-  verification?: Verification | ''; digest?: string; request_id?: string; record_id?: string; harness?: string; principal_id?: string; provider?: string
+  verification?: Verification | ''; claim?: ContentPolicyClaim; hook?: string; digest?: string; request_id?: string; record_id?: string; harness?: string; principal_id?: string; provider?: string
 }
 export interface DeviceReport {
   device_id: string; ring: string; os: string; targeted: boolean; expected_digest?: string; state: string; reason?: string

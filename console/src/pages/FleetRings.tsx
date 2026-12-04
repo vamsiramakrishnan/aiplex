@@ -2,14 +2,14 @@ import { Fragment, useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useAccess } from '../hooks/useAccess'
 import { deleteRing, errorStatus, invalidField, isRevisionConflict, knownRevision, listRings, putRing, type FleetRecord, type Gate, type Ring } from '../api/fleet'
-import { Button, ConfirmAction, EmptyState, Field, LoadError, Loading, Notice, Panel, ReloadButton, Section, Table, Td, Th, inputClass } from '../components/ui'
-import { ConflictNotice, STALE, UNKNOWN_REVISION, fieldMessage, msg, revisionText } from './FleetCommon'
+import { Badge, Button, ConfirmAction, EmptyState, Field, LoadError, Loading, Notice, Panel, ReloadButton, Section, Table, Td, Th, inputClass } from '../components/ui'
+import { ConflictNotice, STALE, UNKNOWN_REVISION, fieldMessage, msg, refusalLine, revisionText } from './FleetCommon'
 
 export const gateText = (g: Gate | undefined) =>
   g && [g.min_verified_percent, g.min_verified_devices, g.max_failed_devices].every((n) => typeof n === 'number')
     ? `${g.min_verified_percent}% verified, at least ${g.min_verified_devices}, at most ${g.max_failed_devices} failed` : 'unknown'
 
-const codeOf = (e: unknown) => (e as { code?: string } | null)?.code
+export const RETIRED_NOTE = 'A retired ring refuses new rollouts, enrollments and device moves. Devices and rollouts already using it keep working. Delete is offered only for a retired ring.'
 
 export default function Rings() {
   const access = useAccess()
@@ -20,7 +20,7 @@ export default function Rings() {
   const failed = list.isError
   const refresh = () => { void cache.invalidateQueries({ queryKey: ['fleet', 'rings'] }) }
   const adminReason = access.reason('admin')
-  return <Section title="Rings" description="A ring is a named cohort of enrolled devices and the gate a rollout must meet before it moves past the ring."
+  return <Section title="Rings" description={`A ring is a named cohort of enrolled devices and the gate a rollout must meet before it moves past the ring. ${RETIRED_NOTE}`}
     actions={<>
       <Button variant="primary" disabledReason={adminReason ?? (form ? 'The ring form is already open.' : undefined)} onClick={() => setForm({ mode: 'create' })}>Add ring</Button>
       <ReloadButton onClick={() => void list.refetch()} fetching={list.isFetching} />
@@ -42,26 +42,30 @@ function Row({ record: r, stale, adminReason, editing, onEdit, onChanged, onRelo
   record: FleetRecord<Ring>; stale: boolean; adminReason: string | undefined; editing: boolean; onEdit: () => void; onChanged: () => void; onReload: () => void
 }) {
   const [confirming, setConfirming] = useState(false)
+  const retired = r.spec.retired === true
+  const toggle = useMutation({ mutationFn: () => putRing({ ...r.spec, retired: !retired }, r.revision as number), onSuccess: onChanged })
   const remove = useMutation({ mutationFn: () => deleteRing(r.id, r.revision as number), onSuccess: () => { setConfirming(false); onChanged() } })
-  const gone = remove.isError && errorStatus(remove.error) === 404
-  const conflict = remove.isError && (isRevisionConflict(remove.error) || gone)
+  const gone = (remove.isError && errorStatus(remove.error) === 404) || (toggle.isError && errorStatus(toggle.error) === 404)
+  const conflict = (remove.isError && isRevisionConflict(remove.error)) || (toggle.isError && isRevisionConflict(toggle.error)) || gone
   const why = adminReason ?? (knownRevision(r) ? (stale ? STALE : undefined) : UNKNOWN_REVISION)
   return <Fragment>
     <tr>
-      <Td mono>{r.id}</Td>
+      <Td mono>{r.id}{retired && <> <Badge title="Retired: refuses new references">retired</Badge></>}</Td>
       <Td>{r.spec.display_name || <span className="text-muted">none</span>}</Td>
       <Td>{gateText(r.spec.gate)}</Td>
       <Td numeric>{revisionText(r)}</Td>
       <Td className="whitespace-nowrap"><span className="inline-flex items-center gap-2">
         <Button size="sm" disabled={editing} disabledReason={why} aria-label={`Edit ${r.id}`} onClick={onEdit}>Edit</Button>
-        <Button variant="danger" size="sm" disabledReason={why} aria-expanded={confirming} aria-label={`Delete ${r.id}`} onClick={() => { remove.reset(); setConfirming(true) }}>Delete</Button>
+        <Button size="sm" disabled={toggle.isPending} disabledReason={why} aria-label={`${retired ? 'Reinstate' : 'Retire'} ${r.id}`} onClick={() => { toggle.reset(); setConfirming(false); toggle.mutate() }}>{retired ? 'Reinstate' : 'Retire'}</Button>
+        {retired && <Button variant="danger" size="sm" disabledReason={why} aria-expanded={confirming} aria-label={`Delete ${r.id}`} onClick={() => { remove.reset(); setConfirming(true) }}>Delete</Button>}
       </span></Td>
     </tr>
-    {conflict && <tr><Td colSpan={5}><ConflictNotice gone={gone} onReload={() => { setConfirming(false); remove.reset(); onReload() }} /></Td></tr>}
+    {toggle.isError && !conflict && <tr><Td colSpan={5}><Notice tone="denied" role="alert">Could not {retired ? 'reinstate' : 'retire'} the ring: {refusalLine(toggle.error)}</Notice></Td></tr>}
+    {conflict && <tr><Td colSpan={5}><ConflictNotice gone={gone} onReload={() => { setConfirming(false); remove.reset(); toggle.reset(); onReload() }} /></Td></tr>}
     {confirming && !conflict && <ConfirmAction colSpan={5}
-      message={<>Delete the ring <strong>{r.id}</strong> at revision {r.revision}? A ring that a rollout still lists cannot be deleted.</>}
+      message={<>Delete the ring <strong>{r.id}</strong> at revision {r.revision}? A ring that any device is in or any rollout lists, in any state, cannot be deleted.</>}
       pending={remove.isPending} pendingLabel="Deleting…" onConfirm={() => remove.mutate()} onCancel={() => { setConfirming(false); remove.reset() }}
-      error={remove.isError ? `Could not delete: ${msg(remove.error)}${codeOf(remove.error) ? ` (${codeOf(remove.error)})` : ''}` : undefined} />}
+      error={remove.isError ? `Could not delete: ${refusalLine(remove.error)}` : undefined} />}
   </Fragment>
 }
 
@@ -88,6 +92,7 @@ function RingForm({ form, onClose, onSaved, onReload }: {
     mutationFn: () => putRing({
       id: id.trim(), ...(displayName.trim() ? { display_name: displayName.trim() } : {}), ...(description.trim() ? { description: description.trim() } : {}),
       gate: { min_verified_percent: Number(percent), min_verified_devices: Number(devices), max_failed_devices: Number(failed) },
+      ...(editing?.spec.retired ? { retired: true } : {}),
     }, editing ? (editing.revision as number) : 0),
   })
   const run = () => save.mutate(undefined, { onSuccess: onSaved })
@@ -112,7 +117,7 @@ function RingForm({ form, onClose, onSaved, onReload }: {
     </fieldset>
     {conflict && <ConflictNotice gone={errorStatus(save.error) === 404} onReload={onReload} />}
     {exists && <Notice tone="denied" role="alert">A ring with this ID already exists. Edit that one instead.</Notice>}
-    {save.isError && !conflict && !exists && !named && <Notice tone="denied" role="alert">Could not save: {msg(save.error)}{codeOf(save.error) ? ` (${codeOf(save.error)})` : ''}</Notice>}
+    {save.isError && !conflict && !exists && !named && <Notice tone="denied" role="alert">Could not save: {refusalLine(save.error)}</Notice>}
     {issues.length > 0 && <ul className="list-disc pl-5 text-xs text-muted">{issues.map((i) => <li key={i}>{i}</li>)}</ul>}
     <div className="flex gap-2">
       <Button variant="primary" disabled={issues.length > 0 || locked} onClick={run}>{save.isPending ? 'Saving…' : editing ? 'Save changes' : 'Create ring'}</Button>

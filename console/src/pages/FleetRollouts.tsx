@@ -3,14 +3,14 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useAccess } from '../hooks/useAccess'
 import {
   EVIDENCE_KINDS, FLEET_OSES, MAX_BUNDLES, deleteRollout, errorStatus, invalidField, isRevisionConflict, knownRevision, listRollouts, putRollout,
-  type Bundle, type EvidenceKind, type FleetRecord, type Rollout, type RolloutInput,
+  type Bundle, type ContentPolicy, type EvidenceKind, type FleetRecord, type Rollout, type RolloutInput,
 } from '../api/fleet'
 import {
   Button, ConfirmAction, EmptyState, Field, FieldError, LoadError, Loading, Notice, Panel, ReloadButton, Section, StatusBadge, Table, Td, Th,
   checkboxClass, inputClass, selectClass,
 } from '../components/ui'
-import RolloutDetail from './FleetRolloutDetail'
-import { ConflictNotice, KIND_LABEL, STALE, UNKNOWN_REVISION, fieldMessage, msg, osLabel, revisionText } from './FleetCommon'
+import RolloutDetail, { PREPARING_NOTICE } from './FleetRolloutDetail'
+import { ConflictNotice, KIND_LABEL, STALE, UNKNOWN_REVISION, fieldMessage, msg, osLabel, refusalLine, revisionText } from './FleetCommon'
 
 const nameOf = (r: FleetRecord<Rollout>) => r.spec.display_name || r.id
 
@@ -70,11 +70,12 @@ function Row({ record: r, stale, adminReason, open, onToggle, onChanged, onReloa
         <Button variant="danger" size="sm" disabledReason={why} aria-expanded={confirming} aria-label={`Delete ${r.id}`} onClick={() => { remove.reset(); setConfirming(true) }}>Delete</Button>
       </Td>
     </tr>
+    {state === 'preparing' && <tr><Td colSpan={7}><Notice tone="warning">{PREPARING_NOTICE}</Notice></Td></tr>}
     {conflict && <tr><Td colSpan={7}><ConflictNotice gone={gone} onReload={() => { setConfirming(false); remove.reset(); onReload() }} /></Td></tr>}
     {confirming && !conflict && <ConfirmAction colSpan={7}
-      message={<>Delete the fleet rollout <strong>{r.id}</strong> at revision {r.revision}? Its decision history is deleted with it. Only a completed or rolled back rollout can be deleted.</>}
+      message={<>Delete the fleet rollout <strong>{r.id}</strong> at revision {r.revision}? Its decision history is deleted with it. Only a preparing, completed or rolled back rollout can be deleted.{state === 'preparing' && ' Deleting a preparing rollout releases the ring claims it took.'}</>}
       pending={remove.isPending} pendingLabel="Deleting…" onConfirm={() => remove.mutate()} onCancel={() => { setConfirming(false); remove.reset() }}
-      error={remove.isError ? `Could not delete: ${msg(remove.error)}${(remove.error as { code?: string }).code ? ` (${(remove.error as { code?: string }).code})` : ''}` : undefined} />}
+      error={remove.isError ? `Could not delete: ${refusalLine(remove.error)}` : undefined} />}
     {open && <tr><td colSpan={7} className="border-b border-line px-3 py-3"><RolloutDetail record={r} onChanged={onChanged} onReload={onReload} /></td></tr>}
   </Fragment>
 }
@@ -91,10 +92,16 @@ function RolloutForm({ onClose, onSaved }: { onClose: () => void; onSaved: () =>
   const [evidence, setEvidence] = useState<EvidenceKind[]>(['files'])
   const [staleHours, setStaleHours] = useState('24')
   const [offlineHours, setOfflineHours] = useState('72')
+  const [cpHook, setCpHook] = useState('')
+  const [cpRevision, setCpRevision] = useState('')
+  const [cpPhase, setCpPhase] = useState('request')
+  const [cpRule, setCpRule] = useState('')
   const first = useRef<HTMLDivElement>(null)
   useEffect(() => { first.current?.querySelector<HTMLElement>('input')?.focus(); first.current?.scrollIntoView?.({ block: 'nearest' }) }, [])
   const ringIds = rings.split(',').map((x) => x.trim()).filter(Boolean)
   const stale = Number(staleHours), offline = Number(offlineHours)
+  const cpAny = cpHook.trim() !== '' || cpRevision.trim() !== '' || cpRule.trim() !== ''
+  const cpRev = Number(cpRevision)
   const issues = [
     id.trim() === '' && 'Give the rollout an ID.',
     accessPoint.trim() === '' && 'Give the access point that evidence must use.',
@@ -102,6 +109,7 @@ function RolloutForm({ onClose, onSaved }: { onClose: () => void; onSaved: () =>
     new Set(bundles.map((b) => b.os)).size !== bundles.length && 'Each operating system can have one bundle.',
     ringIds.length === 0 && 'List at least one ring.',
     (!(stale > 0) || !(offline > 0)) && 'The stale and offline hours must be positive numbers.',
+    cpAny && (cpHook.trim() === '' || cpRule.trim() === '' || !(Number.isInteger(cpRev) && cpRev > 0)) && 'A named content-policy rule needs the hook (policy/hook), a policy revision above 0 and the rule. Clear all three for the generic rehearsal.',
   ].filter((x): x is string => !!x)
   const save = useMutation({
     mutationFn: () => {
@@ -110,6 +118,7 @@ function RolloutForm({ onClose, onSaved }: { onClose: () => void; onSaved: () =>
         bundles: bundles.map((b): Bundle => ({ os: b.os, digest: b.digest.trim(), ...(b.previous.trim() ? { previous_digest: b.previous.trim() } : {}) })),
         rings: ringIds, required_evidence: EVIDENCE_KINDS.filter((k) => k === 'files' || evidence.includes(k)),
         freshness: { stale_after_seconds: Math.round(stale * HOURS), offline_after_seconds: Math.round(offline * HOURS) },
+        ...(cpAny ? { content_policy: { hook: cpHook.trim(), policy_revision: cpRev, phase: cpPhase, rule: cpRule.trim() } satisfies ContentPolicy } : {}),
       }
       return putRollout(spec, 0)
     },
@@ -117,11 +126,13 @@ function RolloutForm({ onClose, onSaved }: { onClose: () => void; onSaved: () =>
   })
   const field = invalidField(save.error)
   const fe = (...names: string[]) => (save.isError ? fieldMessage(save.error, field, ...names) : undefined)
-  const named = save.isError && !!field && ['id', 'display_name', 'access_point', 'bundles', 'rings', 'required_evidence', 'freshness', 'stale_after_seconds', 'offline_after_seconds', 'digest', 'previous_digest', 'os']
+  const named = save.isError && !!field && ['id', 'display_name', 'access_point', 'bundles', 'rings', 'required_evidence', 'freshness', 'stale_after_seconds', 'offline_after_seconds', 'digest', 'previous_digest', 'os', 'content_policy', 'hook', 'policy_revision', 'phase', 'rule']
     .some((n) => fieldMessage(save.error, field, n))
   const setBundle = (i: number, patch: Partial<BundleRow>) => { setBundles((p) => p.map((b, j) => (j === i ? { ...b, ...patch } : b))); save.reset() }
   const changed = <T,>(set: (v: T) => void) => (v: T) => { set(v); save.reset() }
   const exists = save.isError && isRevisionConflict(save.error)
+  const code = (save.error as { code?: string } | null)?.code
+  const interrupted = save.isError && code === 'FLEET_ROLLOUT_INTERRUPTED'
   return <Section title="Add rollout" as="div"><Panel className="space-y-4">
     <div ref={first} className="grid grid-cols-1 gap-3 sm:grid-cols-2">
       <Field label="Rollout ID" error={fe('id')}>{(c) => <input {...c} className={inputClass} value={id} disabled={save.isPending} placeholder="For example claude-code-2026-12" onChange={(e) => changed(setId)(e.target.value)} />}</Field>
@@ -151,12 +162,20 @@ function RolloutForm({ onClose, onSaved }: { onClose: () => void; onSaved: () =>
       </label>)}
       {fe('required_evidence') && <FieldError>{fe('required_evidence')}</FieldError>}
     </fieldset>
+    <fieldset className="grid grid-cols-1 gap-3 sm:grid-cols-4" disabled={save.isPending}>
+      <legend className="mb-2 text-sm font-medium text-fg">Content-policy rule, optional (empty means the generic rehearsal: a managed hook denied the exchange)</legend>
+      <Field label="Content-policy hook" hint="The ledger hook ID, policy/hook." error={fe('content_policy', 'hook')}>{(c) => <input {...c} className={inputClass} value={cpHook} onChange={(e) => changed(setCpHook)(e.target.value)} />}</Field>
+      <Field label="Content-policy revision" error={fe('policy_revision')}>{(c) => <input {...c} type="number" min={1} className={inputClass} value={cpRevision} onChange={(e) => changed(setCpRevision)(e.target.value)} />}</Field>
+      <Field label="Content-policy phase" error={fe('phase')}>{(c) => <select {...c} className={selectClass} value={cpPhase} onChange={(e) => changed(setCpPhase)(e.target.value)}><option value="request">request</option><option value="response">response</option></select>}</Field>
+      <Field label="Content-policy rule" error={fe('rule')}>{(c) => <input {...c} className={inputClass} value={cpRule} onChange={(e) => changed(setCpRule)(e.target.value)} />}</Field>
+    </fieldset>
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
       <Field label="Stale after, hours" hint="An observation older than this is stale." error={fe('freshness', 'stale_after_seconds')}>{(c) => <input {...c} type="number" min={0} step="any" className={inputClass} value={staleHours} disabled={save.isPending} onChange={(e) => changed(setStaleHours)(e.target.value)} />}</Field>
       <Field label="Offline after, hours" hint="A device with no device receipt for this long is offline." error={fe('offline_after_seconds')}>{(c) => <input {...c} type="number" min={0} step="any" className={inputClass} value={offlineHours} disabled={save.isPending} onChange={(e) => changed(setOfflineHours)(e.target.value)} />}</Field>
     </div>
     {exists && <Notice tone="denied" role="alert">A rollout with this ID already exists. Choose another ID.</Notice>}
-    {save.isError && !exists && !named && <Notice tone="denied" role="alert">Could not save: {msg(save.error)}{(save.error as { code?: string }).code ? ` (${(save.error as { code?: string }).code})` : ''}</Notice>}
+    {save.isError && !exists && !named && <Notice tone="denied" role="alert">Could not save: {refusalLine(save.error)}</Notice>}
+    {interrupted && <Notice tone="warning">The rollout is stored as preparing. Press Create rollout again with the same contents to finish it.</Notice>}
     {issues.length > 0 && <ul className="list-disc pl-5 text-xs text-muted">{issues.map((i) => <li key={i}>{i}</li>)}</ul>}
     <div className="flex gap-2">
       <Button variant="primary" disabled={issues.length > 0 || save.isPending} onClick={() => save.mutate()}>{save.isPending ? 'Saving…' : 'Create rollout'}</Button>

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -7,6 +7,8 @@ import { accessFrom } from '../hooks/useAccess'
 import * as api from '../api/fleet'
 import StatusBadge, { statusPresentation, statusTone } from '../components/StatusBadge'
 import * as client from '../api/client'
+import { REASON_TEXT, refusalText } from '../pages/FleetCommon'
+import { PREPARING_NOTICE } from '../pages/FleetRolloutDetail'
 
 vi.mock('../api/client', async (orig) => ({ ...(await orig<typeof import('../api/client')>()), authenticatedRequest: vi.fn() }))
 vi.mock('../hooks/useAuth', () => ({ useAuth: () => ({ user: null }), useOptionalAuth: () => null }))
@@ -318,6 +320,129 @@ describe('Fleet rollouts', () => {
   })
 })
 
+describe('Fleet rollouts, merge conditions', () => {
+  const preparing = () => rollout({ status: { state: 'preparing', stage: 0, decisions: [{ ...decision('create', 'preparing'), from_state: undefined, from_stage: 0, to_stage: 0, from_revision: 0 }] } }, 1)
+
+  it('shows a preparing rollout with its explanation, no decision available, and a delete offer', async () => {
+    vi.mocked(api.listRollouts).mockResolvedValue([preparing()])
+    vi.mocked(api.rolloutStatus).mockResolvedValue(report({ state: 'preparing', rings: [], devices: [] }))
+    show()
+    const row = (await screen.findByRole('button', { name: /Show details of claude-2026-12/ })).closest('tr')!
+    expect(within(row).getByText('preparing')).toBeInTheDocument()
+    expect(PREPARING_NOTICE).toMatch(/claims are not all verified.*No device is targeted.*no gate is evaluated.*Repeat the same create to finish it, or delete the rollout/)
+    expect((await screen.findAllByText(PREPARING_NOTICE)).length).toBeGreaterThan(0)
+    fireEvent.click(screen.getByRole('button', { name: /Show details of claude-2026-12/ }))
+    for (const label of ['Promote', 'Pause', 'Resume', 'Roll back', 'Complete']) expect(await screen.findByRole('button', { name: label })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Promote' })).toHaveAttribute('title', expect.stringContaining('A preparing rollout accepts no decision'))
+    fireEvent.click(screen.getByRole('button', { name: 'Delete claude-2026-12' }))
+    expect(screen.getByRole('alertdialog')).toHaveTextContent(/Deleting a preparing rollout releases the ring claims it took/)
+  })
+
+  it('lists the decision history, including activate', async () => {
+    vi.mocked(api.listRollouts).mockResolvedValue([rollout({ status: { state: 'active', stage: 0, decisions: [
+      { ...decision('create', 'preparing'), from_stage: 0, to_stage: 0, from_revision: 0, reason: 'created' },
+      { ...decision('activate', 'active'), from_state: 'preparing', from_stage: 0, to_stage: 0, from_revision: 1, reason: 'claims verified' },
+    ] } }, 2)])
+    await openRollout()
+    const table = screen.getByRole('table', { name: 'Decision history' })
+    expect(within(table).getByText('Activate')).toBeInTheDocument()
+    expect(within(table).getByText('preparing to active')).toBeInTheDocument()
+    expect(within(table).getByText('claims verified')).toBeInTheDocument()
+  })
+
+  it('says a rollout without content_policy is a generic rehearsal and shows a named rule otherwise', async () => {
+    await openRollout()
+    expect(screen.getByText('Generic rehearsal: a managed hook denied the exchange.')).toBeInTheDocument()
+    cleanup()
+    vi.mocked(api.listRollouts).mockResolvedValue([rollout({ content_policy: { hook: 'pol/armor', policy_revision: 7, phase: 'request', rule: 'sdp_match' } })])
+    await openRollout()
+    expect(screen.getByText('Named rule sdp_match of hook pol/armor on the request phase, at policy revision 7.')).toBeInTheDocument()
+  })
+
+  it('sends a named content_policy on create and explains FLEET_CONTENT_POLICY_UNKNOWN', async () => {
+    vi.mocked(api.putRollout).mockRejectedValue(err(409, 'FLEET_CONTENT_POLICY_UNKNOWN', 'server text', { reason: 'revision_mismatch' }))
+    show()
+    fireEvent.click(await screen.findByRole('button', { name: 'Add rollout' }))
+    fireEvent.change(screen.getByLabelText('Rollout ID'), { target: { value: 'r1' } })
+    fireEvent.change(screen.getByLabelText('Access point'), { target: { value: 'eng' } })
+    fireEvent.change(screen.getByLabelText('Rings'), { target: { value: 'canary' } })
+    fireEvent.change(screen.getByLabelText('Bundle 1 digest'), { target: { value: 'a'.repeat(64) } })
+    fireEvent.change(screen.getByLabelText('Content-policy hook'), { target: { value: 'pol/armor' } })
+    expect(screen.getByText(/needs the hook \(policy\/hook\), a policy revision above 0 and the rule/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Create rollout' })).toBeDisabled()
+    fireEvent.change(screen.getByLabelText('Content-policy revision'), { target: { value: '7' } })
+    fireEvent.change(screen.getByLabelText('Content-policy phase'), { target: { value: 'response' } })
+    fireEvent.change(screen.getByLabelText('Content-policy rule'), { target: { value: 'sdp_match' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Create rollout' }))
+    await waitFor(() => expect(api.putRollout).toHaveBeenCalledWith(expect.objectContaining({ content_policy: { hook: 'pol/armor', policy_revision: 7, phase: 'response', rule: 'sdp_match' } }), 0))
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(/policy is now at another revision than the one named/)
+    expect(alert).toHaveTextContent('FLEET_CONTENT_POLICY_UNKNOWN')
+  })
+
+  it('omits content_policy for the generic rehearsal', async () => {
+    vi.mocked(api.putRollout).mockResolvedValue(rollout())
+    show()
+    fireEvent.click(await screen.findByRole('button', { name: 'Add rollout' }))
+    fireEvent.change(screen.getByLabelText('Rollout ID'), { target: { value: 'r1' } })
+    fireEvent.change(screen.getByLabelText('Access point'), { target: { value: 'eng' } })
+    fireEvent.change(screen.getByLabelText('Rings'), { target: { value: 'canary' } })
+    fireEvent.change(screen.getByLabelText('Bundle 1 digest'), { target: { value: 'a'.repeat(64) } })
+    fireEvent.click(screen.getByRole('button', { name: 'Create rollout' }))
+    await waitFor(() => expect(api.putRollout).toHaveBeenCalled())
+    expect(vi.mocked(api.putRollout).mock.calls[0][0]).not.toHaveProperty('content_policy')
+  })
+
+  it('tells how to finish an interrupted create and explains an existing rollout', async () => {
+    vi.mocked(api.putRollout).mockRejectedValueOnce(err(409, 'FLEET_ROLLOUT_INTERRUPTED', 'x', { rollout: 'r1' })).mockRejectedValueOnce(err(409, 'FLEET_ROLLOUT_EXISTS', 'x', { state: 'paused' }))
+    show()
+    fireEvent.click(await screen.findByRole('button', { name: 'Add rollout' }))
+    fireEvent.change(screen.getByLabelText('Rollout ID'), { target: { value: 'r1' } })
+    fireEvent.change(screen.getByLabelText('Access point'), { target: { value: 'eng' } })
+    fireEvent.change(screen.getByLabelText('Rings'), { target: { value: 'canary' } })
+    fireEvent.change(screen.getByLabelText('Bundle 1 digest'), { target: { value: 'a'.repeat(64) } })
+    fireEvent.click(screen.getByRole('button', { name: 'Create rollout' }))
+    expect(await screen.findByText(/Repeat the same create to finish it, or delete the rollout\. \(FLEET_ROLLOUT_INTERRUPTED\)/)).toBeInTheDocument()
+    expect(screen.getByText(/Press Create rollout again with the same contents to finish it/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Create rollout' }))
+    expect(await screen.findByText(/already exists with different contents, or has already moved on.*\(FLEET_ROLLOUT_EXISTS\)/)).toBeInTheDocument()
+  })
+
+  it('explains FLEET_ROLLOUT_PREPARING', () => {
+    expect(refusalText(err(409, 'FLEET_ROLLOUT_PREPARING', 'x'))).toMatch(/still preparing and cannot be changed.*Repeat the same create to finish it, or delete it/)
+  })
+
+  it('renders the generic claim exactly, and the named rule from the rollout', async () => {
+    vi.mocked(api.listRollouts).mockResolvedValue([rollout({ content_policy: { hook: 'pol/armor', policy_revision: 7, phase: 'request', rule: 'sdp_match' } })])
+    vi.mocked(api.rolloutStatus).mockResolvedValue(report({ devices: [
+      device({ device_id: 'dev-gen', evidence: [ev({ kind: 'content_policy', state: 'verified', outcome: 'enforced', verification: 'aiplex', claim: 'hook_denied', hook: 'pol/other' })] }),
+      device({ device_id: 'dev-rule', evidence: [ev({ kind: 'content_policy', state: 'verified', outcome: 'enforced', verification: 'aiplex', claim: 'rule_matched', hook: 'pol/armor' })] }),
+    ] }))
+    await openRollout()
+    fireEvent.click(screen.getByRole('button', { name: /Show evidence of dev-gen/ }))
+    expect(screen.getByText('Claim: a managed hook denied the exchange', { exact: false })).toBeInTheDocument()
+    expect(screen.queryByText(/policy enforced/i)).not.toBeInTheDocument()
+    expect(screen.getByText('pol/other')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Show evidence of dev-rule/ }))
+    expect(screen.getByText('sdp_match', { selector: 'code' })).toBeInTheDocument()
+    expect(screen.getByText(/request phase, policy revision 7/)).toBeInTheDocument()
+  })
+
+  it.each(['HOOK_RESULT_MISSING', 'UNRELATED_DENY', 'POLICY_REVISION_UNKNOWN', 'POLICY_REVISION_MISMATCH', 'HOOK_NOT_DECIDED', 'MULTIPLE_ATTEMPTS', 'EXCHANGE_AMBIGUOUS'])('explains the unverified reason %s', async (code) => {
+    expect(REASON_TEXT[code]).toBeTruthy()
+    vi.mocked(api.rolloutStatus).mockResolvedValue(report({ devices: [device({ evidence: [ev({ kind: 'content_policy', state: 'failed', outcome: 'unverified', reason: code, verification: 'aiplex' })] })] }))
+    await openRollout()
+    fireEvent.click(screen.getByRole('button', { name: /Show evidence of dev-aaaa/ }))
+    expect(screen.getAllByText(code, { selector: 'code' }).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(REASON_TEXT[code]).length).toBeGreaterThan(0)
+  })
+
+  it('has a plain explanation for every reason code the server can send', () => {
+    for (const code of ['OS_MISMATCH', 'BUNDLE_INVALID', 'UNTRUSTED_PATH', 'CHECK_FAILED', 'PROBE_FAILED', 'CONTEXT_SHADOWED', 'CONTEXT_NOT_ACTIVE', 'EXCHANGE_NOT_FOUND', 'EXCHANGE_NOT_MANAGED', 'WRONG_PLANE', 'WRONG_ACCESS_POINT', 'EXCHANGE_NOT_COMPLETED', 'POLICY_NOT_ENFORCED', 'DIRECT_EGRESS_REACHABLE', 'DIGEST_PENDING', 'UNEXPECTED_DIGEST', 'STALE', 'BEFORE_CONVERGENCE', 'NO_ROLLOUT', 'DEVELOPER_CHANGED', 'NOT_TARGETED', 'NO_DEVICE_RECEIPT', 'OFFLINE'])
+      expect(REASON_TEXT[code], code).toBeTruthy()
+  })
+})
+
 describe('Fleet rings', () => {
   it('lists rings with their gate text and revision', async () => {
     show(<FleetRings />)
@@ -340,19 +465,52 @@ describe('Fleet rings', () => {
   it('edits a ring with its revision and keeps FLEET_RING_IN_USE in the confirmation', async () => {
     vi.mocked(api.putRing).mockResolvedValue({ id: 'canary', revision: 2, spec: { id: 'canary', gate } })
     vi.mocked(api.deleteRing).mockRejectedValue(err(409, 'FLEET_RING_IN_USE', 'a rollout lists this ring'))
+    vi.mocked(api.listRings).mockResolvedValue([{ id: 'canary', revision: 1, spec: { id: 'canary', gate } }, { id: 'old', revision: 3, spec: { id: 'old', gate, retired: true } }])
     show(<FleetRings />)
     fireEvent.click(await screen.findByRole('button', { name: 'Edit canary' }))
     fireEvent.change(screen.getByLabelText('Display name, optional'), { target: { value: 'Canary' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
     await waitFor(() => expect(api.putRing).toHaveBeenCalledWith({ id: 'canary', display_name: 'Canary', gate }, 1))
-    fireEvent.click(await screen.findByRole('button', { name: 'Delete canary' }))
+    expect(screen.queryByRole('button', { name: 'Delete canary' })).not.toBeInTheDocument()
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete old' }))
     fireEvent.click(screen.getByRole('button', { name: 'Confirm delete' }))
-    expect(await screen.findByRole('alertdialog')).toHaveTextContent('FLEET_RING_IN_USE')
+    await waitFor(() => expect(api.deleteRing).toHaveBeenCalledWith('old', 3))
+    const dialog = await screen.findByRole('alertdialog')
+    expect(dialog).toHaveTextContent('FLEET_RING_IN_USE')
+    expect(dialog).toHaveTextContent(/any device is in it or any rollout lists it, in any state, completed and rolled back included/)
+  })
+
+  it('retires a ring with its revision and reinstates a retired one, keeping the retired flag when editing', async () => {
+    vi.mocked(api.listRings).mockResolvedValue([{ id: 'canary', revision: 1, spec: { id: 'canary', gate } }, { id: 'old', revision: 3, spec: { id: 'old', gate, retired: true } }])
+    vi.mocked(api.putRing).mockResolvedValue({ id: 'canary', revision: 2, spec: { id: 'canary', gate, retired: true } })
+    show(<FleetRings />)
+    expect(await screen.findByText('retired')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Retire canary' }))
+    await waitFor(() => expect(api.putRing).toHaveBeenCalledWith({ id: 'canary', gate, retired: true }, 1))
+    fireEvent.click(screen.getByRole('button', { name: 'Reinstate old' }))
+    await waitFor(() => expect(api.putRing).toHaveBeenCalledWith({ id: 'old', gate, retired: false }, 3))
+    fireEvent.click(screen.getByRole('button', { name: 'Edit old' }))
+    fireEvent.change(screen.getByLabelText('Display name, optional'), { target: { value: 'Old' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+    await waitFor(() => expect(api.putRing).toHaveBeenCalledWith({ id: 'old', display_name: 'Old', gate, retired: true }, 3))
+  })
+
+  it('reports a stale retire as a revision conflict and explains FLEET_RING_NOT_RETIRED', async () => {
+    vi.mocked(api.putRing).mockRejectedValue(err(409, 'REVISION_CONFLICT', 'revision mismatch'))
+    show(<FleetRings />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Retire canary' }))
+    expect(await screen.findByText(/This record changed since/)).toBeInTheDocument()
+    expect(api.putRing).toHaveBeenCalledTimes(1)
+  })
+
+  it('explains FLEET_RING_RETIRED and FLEET_RING_NOT_RETIRED in plain words', () => {
+    expect(refusalText(err(409, 'FLEET_RING_RETIRED', 'x'))).toMatch(/ring is retired.*Reinstate the ring or choose another/)
+    expect(refusalText(err(409, 'FLEET_RING_NOT_RETIRED', 'x'))).toMatch(/Only a retired ring can be deleted/)
   })
 })
 
 describe('Fleet devices', () => {
-  const rec: api.FleetRecord<api.Device> = { id: 'dev-aaaa', revision: 7, spec: { id: 'dev-aaaa', principal_id: 'principal-' + '1'.repeat(64), ring: 'canary', os: 'macos', enrolled_at: '2026-12-01T09:00:00Z', enrolled_by: 'admin' } }
+  const rec: api.FleetRecord<api.Device> = { id: 'dev-aaaa', revision: 7, spec: { id: 'dev-aaaa', principal_id: 'principal-' + '1'.repeat(64), agent: 'agent-1', binding: 'bind-1', enrollment_id: 'e'.repeat(32), ring: 'canary', os: 'macos', enrolled_at: '2026-12-01T09:00:00Z', enrolled_by: 'admin' } }
   beforeEach(() => { vi.mocked(api.listDevices).mockResolvedValue([rec]) })
 
   it('lists devices and opens the evidence with the rollout ID', async () => {
@@ -372,16 +530,59 @@ describe('Fleet devices', () => {
   })
 
   it('enrolls a device and shows a field error beside its field', async () => {
-    vi.mocked(api.enrollDevice).mockRejectedValue(err(400, 'INVALID_SPEC', 'principal must start with principal-', { field: 'principal_id' }))
+    vi.mocked(api.enrollDevice).mockRejectedValue(err(400, 'INVALID_SPEC', 'binding must be a lowercase DNS label', { field: 'binding' }))
     show(<FleetDevices />)
     fireEvent.click(await screen.findByRole('button', { name: 'Enroll device' }))
-    fireEvent.change(screen.getByLabelText('Principal ID'), { target: { value: 'bad' } })
+    expect(screen.getByText(/principal is derived from the binding's issuer and subject; it is never typed/)).toBeInTheDocument()
+    expect(screen.queryByLabelText('Principal ID')).not.toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('Agent'), { target: { value: 'agent-1' } })
+    fireEvent.change(screen.getByLabelText('Binding'), { target: { value: 'Bad' } })
     await waitFor(() => expect((screen.getByLabelText('Ring') as HTMLSelectElement).options.length).toBeGreaterThan(1))
     fireEvent.change(screen.getByLabelText('Ring'), { target: { value: 'canary' } })
     fireEvent.click(screen.getAllByRole('button', { name: 'Enroll device' }).at(-1)!)
-    expect(await screen.findByText('principal must start with principal-')).toBeInTheDocument()
-    expect(screen.getByLabelText('Principal ID')).toHaveAccessibleDescription(/principal must start with/)
-    expect(api.enrollDevice).toHaveBeenCalledWith({ principal_id: 'bad', ring: 'canary', os: 'macos' })
+    expect(await screen.findByText('binding must be a lowercase DNS label')).toBeInTheDocument()
+    expect(screen.getByLabelText('Binding')).toHaveAccessibleDescription(/lowercase DNS label/)
+    expect(api.enrollDevice).toHaveBeenCalledWith({ agent: 'agent-1', binding: 'Bad', ring: 'canary', os: 'macos' })
+  })
+
+  it.each([
+    ['FLEET_BINDING_NOT_FOUND', /No agent identity binding with this agent and binding exists/],
+    ['FLEET_BINDING_DISABLED', /binding is disabled/],
+    ['FLEET_BINDING_UNSUITABLE', /no issuer or subject/],
+    ['FLEET_DEVICE_ALREADY_ENROLLED', /already enrolled as a device. Nothing was changed/],
+    ['FLEET_RING_RETIRED', /ring is retired/],
+  ])('shows a plain message and the code for the enroll refusal %s', async (code, text) => {
+    vi.mocked(api.enrollDevice).mockRejectedValue(err(409, code, 'server text'))
+    show(<FleetDevices />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Enroll device' }))
+    fireEvent.change(screen.getByLabelText('Agent'), { target: { value: 'a' } })
+    fireEvent.change(screen.getByLabelText('Binding'), { target: { value: 'b' } })
+    await waitFor(() => expect((screen.getByLabelText('Ring') as HTMLSelectElement).options.length).toBeGreaterThan(1))
+    fireEvent.change(screen.getByLabelText('Ring'), { target: { value: 'canary' } })
+    fireEvent.click(screen.getAllByRole('button', { name: 'Enroll device' }).at(-1)!)
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(text)
+    expect(alert).toHaveTextContent(code)
+    expect(alert).not.toHaveTextContent('server text')
+  })
+
+  it('shows the agent, binding and enrollment ID of a device, and says a device without them is not enrolled', async () => {
+    vi.mocked(api.getDevice).mockResolvedValue({ device: rec, report: device() })
+    show(<FleetDevices />)
+    fireEvent.click(await screen.findByRole('button', { name: /Show details of dev-aaaa/ }))
+    expect(await screen.findByText('agent-1')).toBeInTheDocument()
+    expect(screen.getByText('bind-1')).toBeInTheDocument()
+    expect(screen.getByText('e'.repeat(32))).toBeInTheDocument()
+    expect(screen.getByText(/Principal \(derived from the binding\)/)).toBeInTheDocument()
+  })
+
+  it('warns when a stored device has no agent, binding or enrollment ID', async () => {
+    const bare = { ...rec, spec: { ...rec.spec, agent: undefined, binding: undefined, enrollment_id: undefined } }
+    vi.mocked(api.listDevices).mockResolvedValue([bare])
+    vi.mocked(api.getDevice).mockResolvedValue({ device: bare, report: device() })
+    show(<FleetDevices />)
+    fireEvent.click(await screen.findByRole('button', { name: /Show details of dev-aaaa/ }))
+    expect(await screen.findByText(/is not enrolled: it cannot report/)).toBeInTheDocument()
   })
 
   it('takes a typed ring when the rings did not load', async () => {
