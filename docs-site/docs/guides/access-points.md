@@ -18,9 +18,9 @@ aiplex access-points quota-plan ide-platform-team
 aiplex access-points delete ide-platform-team --yes
 ```
 
-`create` builds the access point from flags: `--model name=surface` (a saved model surface, under a client-facing name), `--tool` (a tool connection) and the `--allow-*` flags. It needs at least one `--model` or `--tool`. With no `--allow-*` flag, every verified caller of the kinds in `--callers` is admitted. `--update` replaces an existing access point. QoS classes and expose lists are not flags; use `apply -f` for them.
+`create` builds the access point from flags: `--model name=surface` (a saved model surface, under a client-facing name), `--tool` (a tool connection) and the `--allow-*` flags. It needs at least one `--model` or `--tool`. With no `--allow-*` flag, every verified caller of the kinds in `--callers` is admitted. `--update` replaces the whole specification of an existing access point at its current revision, so anything you do not give again is removed: `--callers` returns to its default (`user,agent,client`), and with no `--allow-*` flag every verified caller of those kinds is admitted. The output says `Replaced`. QoS classes and expose lists are not flags; use `apply -f` for them.
 
-`apply` creates the access point named by the file's `id`, or replaces it using the current revision so a concurrent change is not overwritten. `delete` needs `--yes` when there is no terminal. `quota-plan` renders the QoS block as QuotaPlex controls for review and activates nothing. Specification fields and rules: [Access points and the single pane](../library/access-points.md#specification).
+`apply` creates the access point named by the file's `id`, or replaces its whole specification using the current revision so a concurrent change is not overwritten; fields the file omits are removed. `delete` needs `--yes` when there is no terminal. `quota-plan` renders the QoS block as QuotaPlex controls for review and activates nothing. Specification fields and rules: [Access points and the single pane](../library/access-points.md#specification).
 
 ## Connect a client
 

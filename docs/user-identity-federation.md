@@ -151,7 +151,9 @@ aiplex identity user-providers verify --provider okta --token-file token.txt
 aiplex identity user-providers list
 ```
 
-`apply` takes a JSON or YAML file and creates or replaces the provider. `verify`
+`apply` takes a JSON or YAML file and creates the provider, or replaces its whole
+definition at the current revision (fields the file omits are removed; the output says
+`Replaced`). `verify`
 reads the token from a file or from stdin (`--token-file -`) and never accepts it as
 a flag. Use `--provider` to pin the check to one provider. The global `--token`
 flag is your AIPlex API token, not the user token under test.

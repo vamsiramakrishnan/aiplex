@@ -55,9 +55,13 @@ turns on the exact-match response cache (scope principal by default;
 access_point shares cached answers between callers: only for prompts that
 hold no personal data).
 
-The access point is created new; --update replaces an existing one (its
-revision is read for you). For QoS classes, expose lists, weights and the
-other routing settings use apply -f.`,
+The access point is created new. --update replaces the whole specification of
+an existing one at its current revision (the CLI reads it for you): models,
+tools, allowed callers and settings you do not give again, including those set
+with apply -f, are removed. --callers returns to its default (user, agent,
+client), and with no --allow-* flag every verified caller of those kinds is
+admitted. The output says Replaced. For QoS classes, expose
+lists, weights and the other routing settings use apply -f.`,
 		Example: `  aiplex access-points create team --model mock-gpt=local-models --tool local-tools
   aiplex access-points create ide --model gpt-4o-mini=openai --model claude=claude:claude-sonnet-4-5 --allow-groups eng
   aiplex access-points create ci --model gpt-4o-mini=openai --callers agent --allow-agents ci-bot
@@ -81,7 +85,7 @@ other routing settings use apply -f.`,
 	fl.StringArrayVar(&f.strategies, "strategy", nil, "Routing strategy of a model: name=priority|weighted|lowest_cost (repeatable)")
 	fl.StringArrayVar(&f.retries, "retry", nil, "Turn on same-backend retries (defaults) for a model name (repeatable)")
 	fl.StringArrayVar(&f.caches, "cache", nil, "Exact-match response cache for a model: name=ttl[:principal|access_point] (repeatable)")
-	fl.BoolVar(&f.update, "update", false, "Replace the access point if it exists")
+	fl.BoolVar(&f.update, "update", false, "If the access point exists, replace its whole specification at the current revision (fields you omit are removed)")
 	return cmd
 }
 
@@ -151,7 +155,8 @@ func runAPCreate(cmd *cobra.Command, id string, f apCreateFlags) error {
 	case err == nil:
 		if !f.update {
 			return newCLIError(exitConflict, fmt.Sprintf("access point %q already exists (revision %d)", id, existing.Revision),
-				"Replace it with the same command and --update", "Or edit it: aiplex access-points get "+id+" -o yaml > ap.yaml; aiplex access-points apply -f ap.yaml")
+				"Replace its whole specification with the same command and --update (fields you omit are removed)",
+				"Or edit it: aiplex access-points get "+id+" -o yaml > ap.yaml; aiplex access-points apply -f ap.yaml")
 		}
 		expected = existing.Revision
 	case spIsNotFound(err):
@@ -166,9 +171,10 @@ func runAPCreate(cmd *cobra.Command, id string, f apCreateFlags) error {
 		return nil
 	}
 	out := cmd.OutOrStdout()
+	// A write at a positive revision replaced the whole specification.
 	verb := "Created"
 	if expected > 0 {
-		verb = "Updated"
+		verb = "Replaced"
 	}
 	fmt.Fprintf(out, "%s access point %s (revision %d): %s\n", verb, saved.ID, saved.Revision, resolveAPIURL()+"/ap/"+saved.ID)
 	fmt.Fprintf(out, "\nNext:\n  aiplex connect %s                 # client configuration\n  aiplex access-points get %s\n", saved.ID, saved.ID)

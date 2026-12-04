@@ -122,7 +122,7 @@ func TestAccessPointsApplyCreatesThenReplacesAtRevision(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, err = runSP(t, "", accessPointsCmd(), "apply", "-f", record)
-	if err != nil || !strings.Contains(out, "Updated access point ide (revision 3)") {
+	if err != nil || !strings.Contains(out, "Replaced access point ide (revision 3)") {
 		t.Fatal(out, err)
 	}
 	put = spCall{}
@@ -344,7 +344,7 @@ func TestUserProvidersCRUDKeepsUnknownFields(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, err = runSP(t, "", cmd(), "user-providers", "apply", "-f", file)
-	if err != nil || !strings.Contains(out, "Updated user identity provider okta (revision 2)") {
+	if err != nil || !strings.Contains(out, "Replaced user identity provider okta (revision 2)") {
 		t.Fatal(out, err)
 	}
 	var put spCall

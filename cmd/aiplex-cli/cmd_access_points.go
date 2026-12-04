@@ -245,10 +245,11 @@ func spAPApplyCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "apply -f <file>",
 		Short: "Create or replace an access point from a JSON or YAML file",
-		Long: `Create the access point named by the file's id, or replace it when it already
-exists (the current revision is read first, so a concurrent change is not
-overwritten). The file may be the bare specification or the record printed by
-'access-points get -o yaml'. Use '-f -' to read stdin.`,
+		Long: `Create the access point named by the file's id, or replace its whole
+specification when it already exists (the current revision is read first, so a
+concurrent change is not overwritten). Fields the file omits are removed. The
+output says Created or Replaced. The file may be the bare specification or the
+record printed by 'access-points get -o yaml'. Use '-f -' to read stdin.`,
 		Example: "  aiplex access-points apply -f ide.yaml\n  aiplex access-points get local -o yaml | aiplex access-points apply -f -",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -279,7 +280,7 @@ overwritten). The file may be the bare specification or the record printed by
 			}
 			verb := "Created"
 			if expected > 0 {
-				verb = "Updated"
+				verb = "Replaced"
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "%s access point %s (revision %d)\n", verb, saved.ID, saved.Revision)
 			if saved.Spec.QoS != nil {

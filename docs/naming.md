@@ -101,6 +101,20 @@ use `--expected-revision`; `--revision` remains an alias on `resources apply` an
 `replace`. Supplying both is rejected. `clients register` is a full registration
 replacement at the supplied revision, despite its historical name.
 
+`--update` on `budgets create`, `access-points create` and `llm surfaces add` is
+apply under a create spelling: the CLI reads the current revision and replaces the
+whole spec, so fields not given again are removed. Like `resources apply`, these
+commands and the other full-spec writes (`access-points apply`,
+`identity user-providers apply`, `budgets update -f` and
+`agents identity bind --replace`) print **Replaced** for a write at a positive
+revision and **Created** when nothing existed. **Updated** is kept for commands that
+change named fields of the record they read, such as `budgets update --amount`.
+
+Top-level `aiplex apply -f` converges a manifest of instances, agents and routes, and
+reports a differing route as updated: the manifest's backends, fallbacks and budget
+replace the saved ones, while the saved cache TTL and rate limit, which a manifest
+cannot express, are kept.
+
 ### Qualify plans by their effects
 
 | Plan | What it describes |

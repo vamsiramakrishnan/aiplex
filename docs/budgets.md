@@ -226,6 +226,8 @@ aiplex budgets delete platform --yes
 aiplex who user <principal-id>          # includes the budgets that apply
 ```
 
+`create` refuses an ID that already exists. `create --update` replaces the whole specification of the existing budget at its current revision (the CLI reads it for you): members, the parent and any other field you do not give again are removed, a field with a default (such as the alert thresholds) returns to it, and the output says `Replaced budget …`. `update` changes only the fields you name and keeps the rest; the output says `Updated budget …`. `update -f <file>` replaces the whole specification from the file (then applies any other flags), and the output says `Replaced budget …`. Every write is conditional: a new budget is written at revision 0 (it must not exist), and the others at the revision the CLI read (`If-Match`), so a concurrent change is rejected rather than overwritten. With `-o json` each prints the saved record.
+
 `--group` names are qualified with the identity provider you are signed in to, as for `access-points create --allow-groups`. `delete` needs `--yes` without a terminal. The generated CLI reference lists every flag (`aiplex budgets --help`).
 
 ## Replicas and restart

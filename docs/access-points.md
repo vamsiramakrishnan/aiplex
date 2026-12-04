@@ -43,9 +43,14 @@ Next:
   aiplex access-points get team
 ```
 
-The access point is created new. `--update` replaces an existing one; the CLI reads the current revision for you
-and writes against it. `--name` sets the display name. QoS classes and expose lists are
-not flags: use `aiplex access-points apply -f <file>` for them, and the [specification](#specification) below for the fields.
+The access point is created new; an existing ID is refused. `--update` replaces the whole specification of an
+existing one at its current revision, which the CLI reads for you, so a concurrent change is rejected rather than
+overwritten. Models, tools, allowed callers and other settings you do not give again are removed, including QoS
+classes and expose lists set with `apply -f`. `--callers` returns to its default (`user,agent,client`), and with no
+`--allow-*` flag every verified caller of those kinds is admitted. The output then says `Replaced access point …` instead of
+`Created access point …`; `-o json` prints the saved record either way. `--name` sets the display name. QoS classes
+and expose lists are not flags: use `aiplex access-points apply -f <file>` for them, and the
+[specification](#specification) below for the fields.
 
 ## Specification
 
@@ -630,7 +635,8 @@ snippet contains a token or secret value. The caller still needs a token that th
 access point admits.
 
 `aiplex access-points` also has `list`, `get`, `create` (see [Create one with the CLI](#create-one-with-the-cli)),
-`apply -f <file>` (JSON or YAML), and `delete <id>`. `apply` creates or replaces the access point from the full specification.
+`apply -f <file>` (JSON or YAML), and `delete <id>`. `apply` creates or replaces the access point from the full specification:
+fields the file omits are removed, and the output says `Created` or `Replaced`.
 
 ## Response headers
 

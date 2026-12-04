@@ -275,7 +275,7 @@ func (f *budgetSpecFlags) bind(cmd *cobra.Command, forCreate bool) {
 		fl.StringSliceVar(&f.projects, "project", nil, "Member project label (set on an access point with its project field), repeatable")
 		fl.StringSliceVar(&f.providers, "provider", nil, "Restrict matches to provider ID, repeatable")
 		fl.StringSliceVar(&f.models, "model", nil, "Restrict matches to model ID, repeatable")
-		fl.BoolVar(&f.update, "update", false, "Replace the budget if it already exists")
+		fl.BoolVar(&f.update, "update", false, "If the budget exists, replace its whole specification at the current revision (fields you omit are removed)")
 	}
 }
 
@@ -384,6 +384,12 @@ func budgetsCreateCmd() *cobra.Command {
 --amount, and --currency for cost), a window and, usually, members. Without
 members a budget draws only through its child budgets.
 
+--update replaces the whole specification of an existing budget at its current
+revision (the CLI reads it for you): members, the parent and any other field
+you do not give again are removed, and a field with a default (such as the
+alert thresholds) returns to it. The output says Replaced. To change some
+fields and keep the rest, use 'aiplex budgets update'.
+
 Group names are qualified with the identity provider you are signed in to. Use
 'aiplex budgets create -f budget.yaml' to give the full specification.`,
 		Example: `  aiplex budgets create platform --name "Platform team" --unit cost --currency USD --amount 250.00 --window month --group platform-eng
@@ -441,7 +447,8 @@ Group names are qualified with the identity provider you are signed in to. Use
 			case err == nil:
 				if !f.update {
 					return newCLIError(exitConflict, fmt.Sprintf("budget %q already exists (revision %d)", id, existing.Revision),
-						"Replace it with the same command and --update", "Or change it: aiplex budgets update "+id+" --amount ...")
+						"Replace its whole specification with the same command and --update (fields you omit are removed)",
+						"Or change only some fields: aiplex budgets update "+id+" --amount ...")
 				}
 				expected = existing.Revision
 			case spIsNotFound(err):
@@ -455,9 +462,10 @@ Group names are qualified with the identity provider you are signed in to. Use
 			if spStructured(cmd, saved) {
 				return nil
 			}
+			// A write at a positive revision replaced the whole specification.
 			verb := "Created"
 			if expected > 0 {
-				verb = "Updated"
+				verb = "Replaced"
 			}
 			limitText, winText := budgetSummaryLimitAndWindow(spec)
 			fmt.Fprintf(cmd.OutOrStdout(), "%s budget %s (revision %d): %s per %s\n", verb, saved.ID, saved.Revision, limitText, winText)
@@ -478,11 +486,14 @@ func budgetsUpdateCmd() *cobra.Command {
 		Use:   "update <id>",
 		Short: "Change a budget's limit, window, parent or members",
 		Long: `Reads the budget, applies the flags you give and saves it with the revision it
-read, so a concurrent change is not overwritten. Members are changed with
---add KIND=VALUE and --remove KIND=VALUE, where KIND is group, user, agent,
-client, access-point, project, provider or model. Changing the unit, currency,
-partition or window starts a new counter; changing only the amount keeps the
-spend so far.`,
+read, so a concurrent change is not overwritten. Fields you do not name are
+kept. Members are changed with --add KIND=VALUE and --remove KIND=VALUE, where
+KIND is group, user, agent, client, access-point, project, provider or model.
+Changing the unit, currency, partition or window starts a new counter; changing
+only the amount keeps the spend so far.
+
+With -f the file replaces the whole specification instead (fields it omits are
+removed), then any other flags are applied to it; the output says Replaced.`,
 		Example: `  aiplex budgets update platform --amount 400.00
   aiplex budgets update platform --add group=data-eng --remove project=old
   aiplex budgets update platform --include-tool-calls
@@ -610,15 +621,21 @@ spend so far.`,
 			if spStructured(cmd, saved) {
 				return nil
 			}
+			// -f sends the file's whole specification; without it only the
+			// named fields of the budget just read changed.
+			verb := "Updated"
+			if file != "" {
+				verb = "Replaced"
+			}
 			limitText, winText := budgetSummaryLimitAndWindow(spec)
-			fmt.Fprintf(cmd.OutOrStdout(), "Updated budget %s (revision %d): %s per %s\n", saved.ID, saved.Revision, limitText, winText)
+			fmt.Fprintf(cmd.OutOrStdout(), "%s budget %s (revision %d): %s per %s\n", verb, saved.ID, saved.Revision, limitText, winText)
 			return nil
 		},
 	}
 	f.bind(cmd, false)
 	cmd.Flags().StringArrayVar(&adds, "add", nil, "Add a member: KIND=VALUE (group, user, agent, client, access-point, project, provider, model), repeatable")
 	cmd.Flags().StringArrayVar(&removes, "remove", nil, "Remove a member: KIND=VALUE, repeatable")
-	cmd.Flags().StringVarP(&file, "file", "f", "", "Replace the specification from a JSON or YAML file, or - for stdin")
+	cmd.Flags().StringVarP(&file, "file", "f", "", "Replace the whole specification from a JSON or YAML file (fields it omits are removed), or - for stdin")
 	return cmd
 }
 
