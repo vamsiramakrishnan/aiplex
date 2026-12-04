@@ -25,11 +25,23 @@ the usage ledger knows, or a `principal-…` ID), `--allow-groups`, `--allow-age
 On `aiplex dev`, a second caller from `aiplex dev token --user bob` has the email `bob@localhost`, so
 `--allow-users bob@localhost` admits it. A caller that is not admitted gets `not found` from `aiplex connect team`.
 
+`--allow-groups` names and `--allow-users` subjects are qualified with the identity provider you are signed in
+with, and the output names it: `Allowed groups and users were resolved against your own identity provider <issuer>
+(pool <pool>); use --group-provider <user-provider-id> for another.` A group matches on `{source, id}`, so a group
+from one identity provider never matches a same-named group of another. To admit the groups or users of another
+configured [user identity provider](user-identity-federation.md), add `--group-provider <user-provider-id>`: the
+CLI reads the provider's `issuer` and `principal_pool` and qualifies every group and subject with them, as the
+server does for a user that provider verified. A provider that does not exist is refused with exit code 4 before
+anything is written. With `--group-provider`, give users by subject or `principal-…` ID; an email known to the usage
+ledger cannot be tied to a provider, so any value containing `@` is refused, and a subject that contains `@` must be
+given as its `principal-…` ID.
+
 ```sh
 aiplex access-points create team --model mock-gpt=local-models --tool local-tools
 aiplex access-points create ide --model gpt-4o-mini=openai --model claude=claude:claude-sonnet-4-5 --allow-groups eng
 aiplex access-points create ci --model gpt-4o-mini=openai --callers agent --allow-agents ci-bot
 aiplex access-points create bob-only --model mock-gpt=local-models --allow-users bob --update
+aiplex access-points create entra-eng --model gpt-4o-mini=openai --allow-groups eng --group-provider entra
 ```
 
 The output of the first command on `aiplex dev`, which has the `local-models` surface and the `local-tools`

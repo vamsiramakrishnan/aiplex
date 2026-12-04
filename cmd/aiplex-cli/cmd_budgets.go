@@ -8,11 +8,9 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/spf13/cobra"
 
-	"github.com/vamsiramakrishnan/aiplex/internal/auth"
 	"github.com/vamsiramakrishnan/aiplex/pkg/budgets"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 	"github.com/vamsiramakrishnan/aiplex/sdk/aiplex"
@@ -246,6 +244,12 @@ type budgetSpecFlags struct {
 	providers, models                                                 []string
 	thresholds                                                        []int
 	update, includeToolCalls, includeAgentCalls                       bool
+	// groupProvider is --group-provider; source is the member source resolved
+	// from it (or from the caller's own identity), once per command, and
+	// sourceUsed records whether a group or user was qualified with it.
+	groupProvider string
+	source        *memberSource
+	sourceUsed    bool
 }
 
 func (f *budgetSpecFlags) bind(cmd *cobra.Command, forCreate bool) {
@@ -266,9 +270,10 @@ func (f *budgetSpecFlags) bind(cmd *cobra.Command, forCreate bool) {
 	fl.IntSliceVar(&f.thresholds, "threshold", nil, "Alert threshold in percent, repeatable (default 50, 80, 100)")
 	fl.BoolVar(&f.includeToolCalls, "include-tool-calls", false, "Cost budgets: also count managed tool calls at their price (off by default: model calls only; deployment actions are never counted by it); --include-tool-calls=false turns it off")
 	fl.BoolVar(&f.includeAgentCalls, "include-agent-calls", false, "Cost and tokens budgets: also count agent-to-agent calls (a2aplex); --include-agent-calls=false turns it off")
+	fl.StringVar(&f.groupProvider, "group-provider", "", groupProviderHelp)
 	if forCreate {
-		fl.StringSliceVar(&f.groups, "group", nil, "Member group name from your identity provider, repeatable")
-		fl.StringSliceVar(&f.users, "user", nil, "Member user (principal id, or name@localhost in aiplex dev), repeatable")
+		fl.StringSliceVar(&f.groups, "group", nil, "Member group name from your identity provider (or the one named by --group-provider), repeatable")
+		fl.StringSliceVar(&f.users, "user", nil, "Member user (subject at the identity provider, principal id, or name@localhost in aiplex dev), repeatable")
 		fl.StringSliceVar(&f.agents, "agent", nil, "Member agent ID, repeatable")
 		fl.StringSliceVar(&f.clients, "client", nil, "Member client registration ID, repeatable")
 		fl.StringSliceVar(&f.accessPoints, "access-point", nil, "Member access point ID, repeatable")
@@ -333,35 +338,57 @@ func parseBudgetWindowWithDuration(window, zone string, hours, minutes int) (bud
 	return budgets.Window{}, usageError("--window must be month, week, day, rolling (with --hours/--minutes), or a tumbling window such as 6h")
 }
 
-// membershipSource finds the group source of the signed-in identity provider.
-func budgetGroupSource(ctx context.Context, c *aiplex.Client) (provider, pool string, err error) {
-	lctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	me, err := c.GetIdentity(lctx)
-	if err != nil {
-		return "", "", fmt.Errorf("resolve your identity provider for --group/--user: %w", err)
+// memberSource resolves, once, the identity provider and pool that group and
+// user members are qualified with (--group-provider, or the caller's own).
+func (f *budgetSpecFlags) memberSource(ctx context.Context, c *aiplex.Client) (memberSource, error) {
+	if f.source == nil {
+		src, err := resolveMemberSource(ctx, c, f.groupProvider, "--group/--user")
+		if err != nil {
+			return memberSource{}, err
+		}
+		f.source = &src
 	}
-	return me.Identity.Provider, me.Identity.PoolID, nil
+	return *f.source, nil
 }
 
-func (f *budgetSpecFlags) addMembers(ctx context.Context, c *aiplex.Client, m *budgets.Members, groups, users, agents, clients, aps, projects, providers, models []string) error {
-	if len(groups)+len(users) > 0 {
-		provider, pool, err := budgetGroupSource(ctx, c)
+// sourceNote is the human-output line naming the identity provider members
+// were resolved against, or "" when no group or user was qualified.
+func (f *budgetSpecFlags) sourceNote(what string) string {
+	if f.source == nil || !f.sourceUsed {
+		return ""
+	}
+	return f.source.note(what)
+}
+
+// checkGroupProvider refuses a --group-provider that no group or user used.
+func (f *budgetSpecFlags) checkGroupProvider() error {
+	if f.groupProvider != "" && f.source == nil {
+		return usageError("--group-provider applies to group and user members; none were given")
+	}
+	return nil
+}
+
+// addMembers qualifies and appends members. userFlag names the flag the
+// users came from, for error messages ("--user", or "--add user").
+func (f *budgetSpecFlags) addMembers(ctx context.Context, c *aiplex.Client, m *budgets.Members, userFlag string, groups, users, agents, clients, aps, projects, providers, models []string) error {
+	if len(nonEmpty(groups))+len(nonEmpty(users)) > 0 {
+		src, err := f.memberSource(ctx, c)
 		if err != nil {
 			return err
 		}
-		if len(groups) > 0 && provider == "" {
-			return usageError("--group needs a signed-in identity to know which identity provider the groups belong to", "Sign in (aiplex login, or eval \"$(aiplex dev env)\") or use a file with members.groups")
+		if len(nonEmpty(groups)) > 0 && src.issuer == "" {
+			return usageError("--group needs a signed-in identity to know which identity provider the groups belong to", "Sign in (aiplex login, or eval \"$(aiplex dev env)\"), name the provider with --group-provider, or use a file with members.groups")
 		}
-		source := auth.MembershipSource(provider, pool)
 		for _, g := range nonEmpty(groups) {
-			m.Groups = append(m.Groups, quotaplex.GroupRef{Source: source, ID: g})
+			m.Groups = append(m.Groups, src.group(g))
+			f.sourceUsed = true
 		}
 		for _, u := range nonEmpty(users) {
-			p, err := resolveUserPrincipal(ctx, c, u, provider, pool)
+			p, derived, err := resolveUserPrincipal(ctx, c, u, userFlag, src)
 			if err != nil {
 				return err
 			}
+			f.sourceUsed = f.sourceUsed || derived
 			m.Principals = append(m.Principals, p)
 		}
 	}
@@ -392,7 +419,11 @@ alert thresholds) returns to it. The output says Replaced and which revision
 the write expected. To change some fields and keep the rest, use
 'aiplex budgets update'.
 
-Group names are qualified with the identity provider you are signed in to. Use
+Group names and user subjects are qualified with the identity provider you are
+signed in with, and the output names it. For the groups or users of another
+configured user identity provider, name it with --group-provider
+<user-provider-id> (see: aiplex identity user-providers list); a provider that
+does not exist is refused before anything is written. Use
 'aiplex budgets create -f budget.yaml' to give the full specification. The file
 may be a bare specification or, with --update, the record printed by
 'aiplex budgets get -o yaml'. A record's revision is pinned: the write is
@@ -403,7 +434,8 @@ positive one needs --update, and 0 requires that the budget does not exist.`,
   aiplex budgets create engineering --unit tokens --amount 50000000 --window month
   aiplex budgets create platform-chat --parent engineering --unit tokens --amount 10000000 --window week --access-point ide
   aiplex budgets create ci --unit requests --amount 5000 --window 6h --agent spiffe://example/ci
-  aiplex budgets create seat --unit cost --currency USD --amount 10.00 --window rolling --hours 5 --partition per_principal`,
+  aiplex budgets create seat --unit cost --currency USD --amount 10.00 --window rolling --hours 5 --partition per_principal
+  aiplex budgets create entra-eng --unit tokens --amount 5000000 --window month --group eng --group-provider entra`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id := args[0]
@@ -455,9 +487,12 @@ positive one needs --update, and 0 requires that the budget does not exist.`,
 			}
 			c := newClient()
 			if file == "" {
-				if err := f.addMembers(cmd.Context(), c, &spec.Members, f.groups, f.users, f.agents, f.clients, f.accessPoints, f.projects, f.providers, f.models); err != nil {
+				if err := f.addMembers(cmd.Context(), c, &spec.Members, "--user", f.groups, f.users, f.agents, f.clients, f.accessPoints, f.projects, f.providers, f.models); err != nil {
 					return err
 				}
+			}
+			if err := f.checkGroupProvider(); err != nil {
+				return err
 			}
 			if !rev.pinned {
 				existing, err := c.GetBudget(cmd.Context(), id)
@@ -489,6 +524,9 @@ positive one needs --update, and 0 requires that the budget does not exist.`,
 			limitText, winText := budgetSummaryLimitAndWindow(spec)
 			fmt.Fprintf(cmd.OutOrStdout(), "%s budget %s (revision %d): %s per %s\n", verb, saved.ID, saved.Revision, limitText, winText)
 			rev.print(cmd.OutOrStdout())
+			if note := f.sourceNote("Group and user members were"); note != "" {
+				fmt.Fprintln(cmd.OutOrStdout(), note)
+			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Next: aiplex budgets preview --access-point <id>    aiplex budgets status %s\n", saved.ID)
 			return nil
 		},
@@ -511,6 +549,9 @@ func budgetsUpdateCmd() *cobra.Command {
 read, so a concurrent change is not overwritten. Fields you do not name are
 kept. Members are changed with --add KIND=VALUE and --remove KIND=VALUE, where
 KIND is group, user, agent, client, access-point, project, provider or model.
+Groups and user subjects are qualified with the identity provider you are
+signed in with; --group-provider <user-provider-id> names another configured
+user identity provider for every group= and user= value.
 Changing the unit, currency, partition or window starts a new counter; changing
 only the amount keeps the spend so far.
 
@@ -524,6 +565,7 @@ for -f explicitly. A bare specification is written at the revision read just
 before the write.`,
 		Example: `  aiplex budgets update platform --amount 400.00
   aiplex budgets update platform --add group=data-eng --remove project=old
+  aiplex budgets update platform --add group=eng --group-provider entra
   aiplex budgets update platform --include-tool-calls
   aiplex budgets get platform -o yaml > budget.yaml   # edit, then:
   aiplex budgets update platform -f budget.yaml`,
@@ -656,7 +698,10 @@ before the write.`,
 					return err
 				}
 			}
-			if err = budgetApplyMembers(cmd.Context(), c, f.addMembers, &spec.Members, adds, removes); err != nil {
+			if err = budgetApplyMembers(cmd.Context(), c, &f, &spec.Members, adds, removes); err != nil {
+				return err
+			}
+			if err = f.checkGroupProvider(); err != nil {
 				return err
 			}
 			saved, err := c.PutBudget(cmd.Context(), spec, rev.value)
@@ -676,6 +721,9 @@ before the write.`,
 			fmt.Fprintf(cmd.OutOrStdout(), "%s budget %s (revision %d): %s per %s\n", verb, saved.ID, saved.Revision, limitText, winText)
 			if file != "" {
 				rev.print(cmd.OutOrStdout())
+			}
+			if note := f.sourceNote("Group and user members were"); note != "" {
+				fmt.Fprintln(cmd.OutOrStdout(), note)
 			}
 			return nil
 		},
@@ -709,7 +757,7 @@ func spDecodeBudget(raw []byte, id string) (budgets.Budget, *uint64, error) {
 	return spec, file.revision, nil
 }
 
-func budgetApplyMembers(ctx context.Context, c *aiplex.Client, add func(context.Context, *aiplex.Client, *budgets.Members, []string, []string, []string, []string, []string, []string, []string, []string) error, m *budgets.Members, adds, removes []string) error {
+func budgetApplyMembers(ctx context.Context, c *aiplex.Client, f *budgetSpecFlags, m *budgets.Members, adds, removes []string) error {
 	split := func(kv string) (string, string, error) {
 		kind, value, ok := strings.Cut(kv, "=")
 		if !ok || kind == "" || value == "" {
@@ -745,7 +793,7 @@ func budgetApplyMembers(ctx context.Context, c *aiplex.Client, add func(context.
 		}
 	}
 	if len(removes) > 0 {
-		var provider, pool string
+		var src memberSource
 		for _, kv := range removes {
 			kind, value, err := split(kv)
 			if err != nil {
@@ -753,22 +801,20 @@ func budgetApplyMembers(ctx context.Context, c *aiplex.Client, add func(context.
 			}
 			switch kind {
 			case "group", "user":
-				if provider == "" {
-					var gerr error
-					if provider, pool, gerr = budgetGroupSource(ctx, c); gerr != nil {
-						return gerr
-					}
+				if src, err = f.memberSource(ctx, c); err != nil {
+					return err
 				}
 			}
 			switch kind {
 			case "group":
-				source := auth.MembershipSource(provider, pool)
-				m.Groups = removeGroup(m.Groups, quotaplex.GroupRef{Source: source, ID: value})
+				m.Groups = removeGroup(m.Groups, src.group(value))
+				f.sourceUsed = true
 			case "user":
-				p, err := resolveUserPrincipal(ctx, c, value, provider, pool)
+				p, derived, err := resolveUserPrincipal(ctx, c, value, "--remove user", src)
 				if err != nil {
 					return err
 				}
+				f.sourceUsed = f.sourceUsed || derived
 				m.Principals = removeString(m.Principals, p)
 			case "agent":
 				m.Agents = removeString(m.Agents, value)
@@ -787,7 +833,7 @@ func budgetApplyMembers(ctx context.Context, c *aiplex.Client, add func(context.
 			}
 		}
 	}
-	return add(ctx, c, m, groups, users, agents, clients, aps, projects, providers, models)
+	return f.addMembers(ctx, c, m, "--add user", groups, users, agents, clients, aps, projects, providers, models)
 }
 
 func removeString(list []string, v string) []string {
@@ -981,6 +1027,7 @@ func budgetsPreviewCmd() *cobra.Command {
 		plane           string
 		provider, model string
 		draft           string
+		groupProvider   string
 	)
 	cmd := &cobra.Command{
 		Use:   "preview",
@@ -991,7 +1038,9 @@ which selector matched. With -f a draft budget is validated as if saved and
 included, so you can review a change before applying it with create or update.
 
 The caller is hypothetical: nothing in it is verified. A real request uses the
-groups of its verified token.`,
+groups of its verified token. --group and --user are qualified with the
+identity provider you are signed in with, or with the user identity provider
+named by --group-provider, and the output names it.`,
 		Example: "  aiplex budgets preview --group platform-eng --access-point ide\n  aiplex budgets preview --user alice@localhost --plane mcplex\n  aiplex budgets preview --group platform-eng --provider openai --model gpt-4o\n  aiplex budgets preview --group platform-eng -f new-budget.yaml",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -1002,7 +1051,11 @@ groups of its verified token.`,
 			if user != "" {
 				userList = []string{user}
 			}
-			if err := (&budgetSpecFlags{}).addMembers(cmd.Context(), c, &members, groups, userList, nil, nil, nil, nil, nil, nil); err != nil {
+			sf := &budgetSpecFlags{groupProvider: groupProvider}
+			if err := sf.addMembers(cmd.Context(), c, &members, "--user", groups, userList, nil, nil, nil, nil, nil, nil); err != nil {
+				return err
+			}
+			if err := sf.checkGroupProvider(); err != nil {
 				return err
 			}
 			req.Subject.Groups = members.Groups
@@ -1075,6 +1128,9 @@ groups of its verified token.`,
 			for _, n := range p.Notes {
 				fmt.Fprintf(out, "\nNote: %s\n", n)
 			}
+			if note := sf.sourceNote("The caller's groups and user were"); note != "" {
+				fmt.Fprintf(out, "\nNote: %s\n", note)
+			}
 			return nil
 		},
 	}
@@ -1087,6 +1143,7 @@ groups of its verified token.`,
 	cmd.Flags().StringVar(&provider, "provider", "", "Target provider ID")
 	cmd.Flags().StringVar(&model, "model", "", "Target model ID")
 	cmd.Flags().StringVarP(&draft, "file", "f", "", "A draft budget (JSON or YAML) to validate and include; not saved")
+	cmd.Flags().StringVar(&groupProvider, "group-provider", "", "User identity provider ID the caller's --group and --user belong to (see: aiplex identity user-providers list); default: the identity provider you are signed in with")
 	return cmd
 }
 

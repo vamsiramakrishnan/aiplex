@@ -4,12 +4,9 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/spf13/cobra"
 
-	"github.com/vamsiramakrishnan/aiplex/internal/auth"
-	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 	"github.com/vamsiramakrishnan/aiplex/sdk/aiplex"
 )
 
@@ -20,6 +17,7 @@ type apCreateFlags struct {
 	retries, caches        []string
 	users, groups, agents  []string
 	clients                []string
+	groupProvider          string
 	update                 bool
 	expectedRevision       uint64
 }
@@ -47,6 +45,13 @@ must match one of:
   --allow-agents  an agent ID (see: aiplex agents identity list <agent>)
 --allow-clients additionally requires a registered client ID.
 
+Groups and user subjects are qualified with the identity provider you are
+signed in with, and the output names it. To admit the groups or users of
+another configured user identity provider, name it with --group-provider
+<user-provider-id> (see: aiplex identity user-providers list); its issuer and
+principal pool are read from the API, and a provider that does not exist is
+refused before anything is written.
+
 Routing (see docs/reliability-and-routing.md): --backend name=surface[:native]
 adds a backend to model <name>; repeat it to list backends in priority order
 (the first is tried first; the others are fallbacks). --strategy
@@ -70,6 +75,7 @@ routing settings use apply -f.`,
   aiplex access-points create ide --model gpt-4o-mini=openai --model claude=claude:claude-sonnet-4-5 --allow-groups eng
   aiplex access-points create ci --model gpt-4o-mini=openai --callers agent --allow-agents ci-bot
   aiplex access-points create bob-only --model mock-gpt=local-models --allow-users bob --update
+  aiplex access-points create entra-eng --model gpt-4o-mini=openai --allow-groups eng --group-provider entra
   aiplex access-points create ha --backend gpt=openai:gpt-4o-mini --backend gpt=azure:gpt-4o-mini --retry gpt --cache gpt=10m`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -85,6 +91,7 @@ routing settings use apply -f.`,
 	fl.StringSliceVar(&f.groups, "allow-groups", nil, "Groups admitted (comma separated)")
 	fl.StringSliceVar(&f.agents, "allow-agents", nil, "Agent IDs admitted (comma separated)")
 	fl.StringSliceVar(&f.clients, "allow-clients", nil, "Registered client IDs required (comma separated)")
+	fl.StringVar(&f.groupProvider, "group-provider", "", groupProviderHelp)
 	fl.StringArrayVar(&f.backends, "backend", nil, "Backend of a routed model: name=surface[:native-model] (repeatable, in priority order)")
 	fl.StringArrayVar(&f.strategies, "strategy", nil, "Routing strategy of a model: name=priority|weighted|lowest_cost (repeatable)")
 	fl.StringArrayVar(&f.retries, "retry", nil, "Turn on same-backend retries (defaults) for a model name (repeatable)")
@@ -134,30 +141,35 @@ func runAPCreate(cmd *cobra.Command, id string, f apCreateFlags) error {
 	}
 	c := newClient()
 	ctx := cmd.Context()
-	if len(f.users)+len(f.groups) > 0 {
-		lctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		me, err := c.GetIdentity(lctx)
-		cancel()
+	var src *memberSource
+	if len(nonEmpty(f.users))+len(nonEmpty(f.groups)) > 0 {
+		resolved, err := resolveMemberSource(ctx, c, f.groupProvider, "--allow-users/--allow-groups")
 		if err != nil {
-			return fmt.Errorf("resolve your identity provider for --allow-users/--allow-groups: %w", err)
+			return err
 		}
-		provider, pool := me.Identity.Provider, me.Identity.PoolID
+		used := false
 		for _, u := range nonEmpty(f.users) {
-			p, err := resolveUserPrincipal(ctx, c, u, provider, pool)
+			p, derived, err := resolveUserPrincipal(ctx, c, u, "--allow-users", resolved)
 			if err != nil {
 				return err
 			}
+			used = used || derived
 			spec.Subjects.Principals = append(spec.Subjects.Principals, p)
 		}
-		if len(f.groups) > 0 {
-			if provider == "" {
-				return usageError("--allow-groups needs a signed-in identity to know which identity provider the groups belong to", "Sign in (aiplex login, or eval \"$(aiplex dev env)\") or use apply -f with subjects.groups")
+		if len(nonEmpty(f.groups)) > 0 {
+			if resolved.issuer == "" {
+				return usageError("--allow-groups needs a signed-in identity to know which identity provider the groups belong to", "Sign in (aiplex login, or eval \"$(aiplex dev env)\"), name the provider with --group-provider, or use apply -f with subjects.groups")
 			}
-			source := auth.MembershipSource(provider, pool)
 			for _, g := range nonEmpty(f.groups) {
-				spec.Subjects.Groups = append(spec.Subjects.Groups, quotaplex.GroupRef{Source: source, ID: g})
+				spec.Subjects.Groups = append(spec.Subjects.Groups, resolved.group(g))
 			}
+			used = true
 		}
+		if used {
+			src = &resolved
+		}
+	} else if f.groupProvider != "" {
+		return usageError("--group-provider applies to --allow-groups and --allow-users; neither was given")
 	}
 	spec.Subjects.Agents = nonEmpty(f.agents)
 	spec.Subjects.ClientRegistrations = nonEmpty(f.clients)
@@ -192,29 +204,46 @@ func runAPCreate(cmd *cobra.Command, id string, f apCreateFlags) error {
 	}
 	fmt.Fprintf(out, "%s access point %s (revision %d): %s\n", verb, saved.ID, saved.Revision, resolveAPIURL()+"/ap/"+saved.ID)
 	rev.print(out)
+	if src != nil {
+		fmt.Fprintln(out, src.note("Allowed groups and users were"))
+	}
 	fmt.Fprintf(out, "\nNext:\n  aiplex connect %s                 # client configuration\n  aiplex access-points get %s\n", saved.ID, saved.ID)
 	return nil
 }
 
 // resolveUserPrincipal turns a subject, a known email or a principal ID into
-// the canonical principal ID the access point matches on.
-func resolveUserPrincipal(ctx context.Context, c *aiplex.Client, value, provider, pool string) (string, error) {
+// the canonical principal ID the access point matches on. derived reports
+// whether the ID was derived from src (a subject at src's issuer and pool),
+// rather than given or looked up. flag names the flag for error messages.
+func resolveUserPrincipal(ctx context.Context, c *aiplex.Client, value, flag string, src memberSource) (principal string, derived bool, err error) {
 	if strings.HasPrefix(value, "principal-") {
-		return value, nil
+		return value, false, nil
 	}
 	if strings.Contains(value, "@") {
+		if src.providerID != "" {
+			// A known email comes from the usage ledger, whose principal IDs do
+			// not reveal their issuer, so it cannot be tied to the named
+			// provider. The provider identifies users by its subject claim.
+			claim := src.subjectClaim
+			if claim == "" {
+				claim = "subject"
+			}
+			return "", false, usageError(fmt.Sprintf("%s %q: user identity provider %s identifies a user by their %q claim, not their email", flag, value, src.providerID, claim),
+				"Pass the user's subject (the value of that claim in their token), for example "+flag+" 00u1abcdEXAMPLE",
+				"Or pass their principal-... ID, which `aiplex who --kind user` shows after their first request")
+		}
 		page, err := c.ListOverviewSubjects(ctx, aiplex.OverviewSubjectsQuery{Kind: "user", Since: "30d"})
 		if err == nil {
 			for _, s := range page.Subjects {
 				if strings.EqualFold(s.DisplayName, value) {
-					return s.ID, nil
+					return s.ID, false, nil
 				}
 			}
 		}
 		// Local mode: the dev issuer names a user "name" with the email
 		// "name@localhost", so the subject is the part before the @.
-		if name, domain, _ := strings.Cut(value, "@"); localDevAPI() && strings.EqualFold(domain, "localhost") && name != "" && provider != "" {
-			return auth.CanonicalPrincipalID(provider, pool, name), nil
+		if name, domain, _ := strings.Cut(value, "@"); localDevAPI() && strings.EqualFold(domain, "localhost") && name != "" && src.issuer != "" {
+			return src.principal(name), true, nil
 		}
 		// A configured user identity provider identifies users by the sub or oid
 		// claim, never the email, so no principal can be derived from an email
@@ -224,19 +253,19 @@ func resolveUserPrincipal(ctx context.Context, c *aiplex.Client, value, provider
 			for _, p := range providers {
 				described = append(described, fmt.Sprintf("%s (issuer %s, subject claim %q)", p.ID, p.Issuer, p.SubjectClaim))
 			}
-			return "", usageError(fmt.Sprintf("--allow-users %q: this deployment's user identity providers identify a user by their subject claim, not their email: %s", value, strings.Join(described, "; ")),
-				"Pass the user's subject (the value of that claim in their token), for example --allow-users 00u1abcdEXAMPLE",
+			return "", false, usageError(fmt.Sprintf("%s %q: this deployment's user identity providers identify a user by their subject claim, not their email: %s", flag, value, strings.Join(described, "; ")),
+				"Pass the user's subject (the value of that claim in their token) with --group-provider <id>, for example "+flag+" 00u1abcdEXAMPLE --group-provider "+providers[0].ID,
 				"Or pass their principal-... ID, which `aiplex who --kind user` shows after their first request")
 		}
-		return "", usageError(fmt.Sprintf("--allow-users %q: no known user has this email", value),
+		return "", false, usageError(fmt.Sprintf("%s %q: no known user has this email", flag, value),
 			"Users become known after their first request; give their subject (the token's sub) or principal ID instead",
-			"Under aiplex dev, a user from `aiplex dev token --user <name>` has the email <name>@localhost, so --allow-users <name>@localhost works",
+			"Under aiplex dev, a user from `aiplex dev token --user <name>` has the email <name>@localhost, so "+flag+" <name>@localhost works",
 			"See known users with: aiplex who --kind user")
 	}
-	if provider == "" {
-		return "", usageError(fmt.Sprintf("--allow-users %q: sign in first so the subject can be resolved at your identity provider, or pass a principal-... ID", value))
+	if src.issuer == "" {
+		return "", false, usageError(fmt.Sprintf("%s %q: sign in first so the subject can be resolved at your identity provider, name the provider with --group-provider, or pass a principal-... ID", flag, value))
 	}
-	return auth.CanonicalPrincipalID(provider, pool, value), nil
+	return src.principal(value), true, nil
 }
 
 // applyRoutingFlags turns --backend, --strategy, --retry and --cache into

@@ -12,13 +12,14 @@ An [access point](../concepts/access-points.md) is one stable URL in front of mo
 ```bash
 aiplex access-points list
 aiplex access-points create ide-platform-team --model gpt-4o-mini=openai --tool search --allow-groups eng
+aiplex access-points create entra-eng --model gpt-4o-mini=openai --allow-groups eng --group-provider entra
 aiplex access-points apply -f ide.yaml
 aiplex access-points get ide-platform-team
 aiplex access-points quota-plan ide-platform-team
 aiplex access-points delete ide-platform-team --yes
 ```
 
-`create` builds the access point from flags: `--model name=surface` (a saved model surface, under a client-facing name), `--tool` (a tool connection) and the `--allow-*` flags. It needs at least one `--model` or `--tool`. With no `--allow-*` flag, every verified caller of the kinds in `--callers` is admitted. `--update` replaces the whole specification of an existing access point at its current revision, so anything you do not give again is removed: `--callers` returns to its default (`user,agent,client`), and with no `--allow-*` flag every verified caller of those kinds is admitted. The output says `Replaced`. QoS classes and expose lists are not flags; use `apply -f` for them.
+`create` builds the access point from flags: `--model name=surface` (a saved model surface, under a client-facing name), `--tool` (a tool connection) and the `--allow-*` flags. It needs at least one `--model` or `--tool`. With no `--allow-*` flag, every verified caller of the kinds in `--callers` is admitted. `--allow-groups` and `--allow-users` subjects are qualified with the identity provider you are signed in with, and the output names it; a same-named group of another identity provider does not match. `--group-provider <user-provider-id>` qualifies them with a configured [user identity provider](../library/user-identity-federation.md) instead, and a provider that does not exist is refused before anything is written. `--update` replaces the whole specification of an existing access point at its current revision, so anything you do not give again is removed: `--callers` returns to its default (`user,agent,client`), and with no `--allow-*` flag every verified caller of those kinds is admitted. The output says `Replaced`. QoS classes and expose lists are not flags; use `apply -f` for them.
 
 `apply` creates the access point named by the file's `id`, or replaces its whole specification; fields the file omits are removed. A file that is the record printed by `aiplex access-points get <id> -o yaml` carries its revision, and `apply` sends that revision as it is, so a change made since the record was read is refused (exit 5) instead of overwritten. A bare specification is written at the revision read just before the write. `--expected-revision N` pins a revision explicitly and must agree with the record's. `delete` needs `--yes` when there is no terminal. `quota-plan` renders the QoS block as QuotaPlex controls for review and activates nothing. Specification fields and rules: [Access points and the single pane](../library/access-points.md#specification).
 

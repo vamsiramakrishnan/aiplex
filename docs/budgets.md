@@ -216,6 +216,7 @@ The ledger and the counters agree on requests and on cost when both come from th
 ```sh
 aiplex budgets create platform --name "Platform team" --unit cost --currency USD --amount 250.00 --window month --group platform-eng
 aiplex budgets create platform-chat --parent platform --unit tokens --amount 20000000 --window week --access-point ide
+aiplex budgets create entra-eng --unit tokens --amount 5000000 --window month --group eng --group-provider entra
 aiplex budgets list
 aiplex budgets get platform
 aiplex budgets update platform --amount 400.00 --add group=data-eng
@@ -236,7 +237,7 @@ The expected revision of a whole-specification write (`update -f`, `create --upd
 
 The output of these writes adds a line such as `Expected revision 4, from the file (pinned).` or `Expected revision 4, read just before the write.` `update` without `-f` changes the named fields of the budget it reads and writes at that revision; it takes no `--expected-revision`.
 
-`--group` names are qualified with the identity provider you are signed in to, as for `access-points create --allow-groups`. `delete` needs `--yes` without a terminal. The generated CLI reference lists every flag (`aiplex budgets --help`).
+Group names and user subjects (`create --group/--user`, `update --add/--remove group=…/user=…` and `preview --group/--user`) are qualified with the identity provider you are signed in to, as for `access-points create --allow-groups`: a group's `source` is derived from that provider's issuer and principal pool, and a subject becomes the principal ID the server derives from the same issuer and pool. The human output names them: `Group and user members were resolved against your own identity provider <issuer> (pool <pool>); use --group-provider <user-provider-id> for another.` A group from one identity provider never matches a same-named group of another, so a budget for another provider's group must name that provider. `--group-provider <user-provider-id>` does: the CLI reads the [user identity provider](user-identity-federation.md)'s `issuer` and `principal_pool` (`GET /api/v1/identity/user-providers/{id}`) and qualifies every group and user subject of the command with them, as the server does for a user that provider verified. A provider that does not exist is refused with exit code 4 before anything is written. With `--group-provider`, give users by subject or `principal-…` ID: an email known to the usage ledger cannot be tied to a provider, so any value containing `@` is refused, and a subject that contains `@` must be given as its `principal-…` ID. The flag without any group or user is a usage error. `delete` needs `--yes` without a terminal. The generated CLI reference lists every flag (`aiplex budgets --help`).
 
 ## Replicas and restart
 

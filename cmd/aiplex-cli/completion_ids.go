@@ -556,6 +556,9 @@ func registerCompletions(root *cobra.Command) {
 		if f := c.Flags().Lookup("tool"); f != nil && strings.HasPrefix(path, "access-points") {
 			_ = c.RegisterFlagCompletionFunc("tool", completeWith(listers["mcp connections"]))
 		}
+		if f := c.Flags().Lookup("group-provider"); f != nil {
+			_ = c.RegisterFlagCompletionFunc("group-provider", completeWith(listers["identity user-providers"]))
+		}
 	}
 	_ = root.RegisterFlagCompletionFunc("context", completeContexts)
 	_ = root.RegisterFlagCompletionFunc("output", func(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective) {
