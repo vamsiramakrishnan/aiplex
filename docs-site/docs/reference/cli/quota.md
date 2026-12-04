@@ -98,6 +98,9 @@ Usage:
   aiplex quota organization [flags]
   aiplex quota organization [command]
 
+Examples:
+  aiplex quota organization get displays
+
 Available Commands:
   get         Inspect the tenant grant and unallocated organization capacity
   set         Assign an absolute allowance for one organization window
@@ -137,6 +140,9 @@ Usage:
 Aliases:
   get, show, describe
 
+Examples:
+  aiplex quota organization get displays
+
 Flags:
   -h, --help   help for get
 
@@ -166,6 +172,9 @@ Assign an absolute allowance for one organization window
 
 Usage:
   aiplex quota organization set <tenant> [flags]
+
+Examples:
+  aiplex quota organization set displays --window-start 2026-11-30T15:00:00Z --expected-revision 0 --amount 20000000000
 
 Flags:
       --amount int              Absolute integer allowance in the configured unit and scale (default -1)

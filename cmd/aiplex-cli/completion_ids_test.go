@@ -82,6 +82,8 @@ func TestCompletionIsBounded(t *testing.T) {
 // here. TestEveryIDArgumentCompletesOrIsListedWithAReason fails on a command
 // missing from both, and on an entry here that is stale.
 var cannotCompleteIDs = map[string]string{
+	"quota organization get": "Tenant IDs come from the deployment inventory. Quota read permission does not grant tenant directory access.",
+	"quota organization set": "Tenant IDs come from the deployment inventory. Allocation permission does not grant tenant directory access.",
 	// A new id the caller chooses: there is nothing to complete.
 	"a2a shared create":      "creates a shared agent under a new id",
 	"access-points create":   "creates an access point under a new id",
