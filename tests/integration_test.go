@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -37,9 +38,11 @@ func (integrationClaimsVerifier) Verify(_ context.Context, token string) (map[st
 	if token != integrationIdentityToken {
 		return nil, errors.New("unverified integration credential")
 	}
+	now := time.Now()
 	return map[string]any{
 		"iss": integrationIdentityIssuer, "sub": integrationIdentitySubject,
 		"email": "admin@school.edu", "groups": []any{"integration-admins"},
+		"iat": now.Add(-time.Minute).Unix(), "exp": now.Add(time.Hour).Unix(),
 	}, nil
 }
 
