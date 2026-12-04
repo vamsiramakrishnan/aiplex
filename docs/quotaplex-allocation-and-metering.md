@@ -96,9 +96,13 @@ a reduction below commitments blocks new work.
 Carryover requires its own source-window identity and expiry. Storage TTL is
 cleanup, never the authority for a reset, refund or release.
 
-Rolling budgets require authoritative usage-time events, late-event handling and
-active-hold treatment. A strict rolling policy remains unsupported until its
-backend implements those semantics. A token bucket does not substitute for it.
+Exact event-time rolling budgets require authoritative usage-time events,
+late-event handling and active-hold treatment; that exact contract is not
+implemented. The current core supports aligned rolling accounting across at most
+32 sub-buckets, with retained outstanding exposure. Settled usage can expire up to
+one bucket earlier than its exact trailing duration. Select that explicit contract
+only when it meets policy; neither a token bucket nor a reporting summary
+substitutes for exact rolling enforcement.
 
 Keep raw provider counters separate from billable meters. Total tokens and their
 input/output/cached/reasoning subsets cannot be summed indiscriminately. Prices

@@ -213,9 +213,10 @@ a client directly behind IAP or a conflicting IAM invoker layer.
 
 IAP supports a separate `Proxy-Authorization` credential when the application
 needs its own `Authorization` header. A separately implemented, approved broker
-could attach that credential, refresh it, and retain the app credential. The
-current `aiplex auth token-proxy` does not implement such an IAP credential
-broker. Do not imply that configuring `--iap` makes stock Antigravity work.
+could attach that credential, refresh it, and retain the app header. Keeping both
+headers does not make AIPlex verify or link both identities. The current
+`aiplex auth token-proxy` does not implement such an IAP credential broker.
+Do not imply that configuring `--iap` makes stock Antigravity work.
 See [programmatic IAP authentication](https://docs.cloud.google.com/iap/docs/authentication-howto).
 
 Two audiences are involved: the credential presented **to IAP** and the signed
@@ -225,11 +226,18 @@ support Workforce Identity Federation users for that flow. A service-account
 broker authenticates as that service account, which is not automatic proof of
 the developer's identity or included seat entitlement.
 
-Required-IAP mode does not treat a second arbitrary bearer JWT as a verified
-delegated workforce token. Use a separately designed identity binding if the
-upstream BAIC connection also needs delegated user identity. For stock gateway
-clients without a compatible broker, use private ingress and supported network/
-device authentication with AIPlex's own verified caller authentication.
+In current required-IAP mode, the signed IAP assertion determines AIPlex's
+application principal. A separate app bearer does not supply the caller's user,
+groups, or tenant, and is not available as a delegated outbound workforce JWT.
+A broker authenticating to IAP with one service account therefore makes its users
+share that service account's AIPlex principal; it does not preserve per-user
+group authorization or quota attribution. Preserving the human principal requires
+IAP to authenticate that human, or a separately designed and verified bridge
+between the edge identity and the application identity. That dual-identity bridge
+is not implemented. Delegated BAIC identity would also need an explicit binding.
+For stock gateway clients without a compatible identity flow, use private ingress
+and supported network/device authentication with AIPlex's own verified caller
+authentication.
 
 ## Decide content policy from inspection evidence
 

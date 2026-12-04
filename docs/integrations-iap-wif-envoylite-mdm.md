@@ -23,15 +23,20 @@ AIPlex verifies Google Cloud IAP edge assertions (`X-Goog-Iap-Jwt-Assertion`) us
   one valid assertion from the explicitly pinned IAP source. Ordinary bearer-only
   requests cannot use a directly reachable backend. Restrict backend ingress as
   well; signed assertion verification does not prove a network perimeter.
-- **BeyondCorp Context-Aware Access**: optional `AIPLEX_IAP_ACCESS_LEVELS` requires every listed `google.access_levels` entry on the verified IAP JWT before granting access.
+- **BeyondCorp Context-Aware Access**: optional `AIPLEX_IAP_ACCESS_LEVELS` requires at least one configured level in the verified IAP JWT's `google.access_levels` (any-of).
 - **Rust edge sidecar (`authz/`)**: supports ES256 and ES384 in addition to RS256, opt-in `IAP_ENABLED=true` + `IAP_AUDIENCE`, `/ap/<id>/...` edge authentication, and injects `x-jwt-sub` and `x-aiplex-auth-source` upstream headers.
 - **Helm**: configure `api.iap.enabled`, `api.iap.required`, `api.iap.audience`,
   and `api.iap.accessLevels` in `deploy/helm/aiplex/values.yaml`.
 
 Stock Antigravity gateway keys are not Google IAP credentials. A separate
 compatible IAP authentication flow/broker is required; `aiplex auth token-proxy`
-does not supply that broker. IAP protects the selected AIPlex path, not native
-Google traffic that never reaches it.
+does not supply that broker. Although IAP supports a separate
+`Proxy-Authorization` credential, current required-IAP mode uses the IAP assertion
+as the application identity and does not verify or link a second app bearer.
+A service-account broker therefore makes callers share the broker's principal;
+preserving the human principal requires IAP to authenticate that human or a new
+verified dual-identity bridge, which is not implemented. IAP protects the selected
+AIPlex path, not native Google traffic that never reaches it.
 
 ---
 

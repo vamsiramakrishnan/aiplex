@@ -23,8 +23,11 @@ export GCP_PROJECT=example-project
 export FIRESTORE_DATABASE='(default)'
 ```
 
-Production requires the configured shared durable Firestore quota store. A
-process-local reference store is accepted only in explicit development mode.
+The example selects Firestore. Durable quota adapters are also available for
+PostgreSQL and SQLite; see [storage backends](storage-and-databases.md) for configuration
+and qualification limits. Multi-replica deployments need shared accounting state
+through PostgreSQL or Firestore; SQLite uses a local database file. A process-local
+reference store is accepted only in explicit development mode.
 Missing files, unknown/duplicate configuration fields, expired evidence and
 incompatible policy/binding revisions fail startup rather than disabling controls.
 Mount the file through the existing read-only [Helm configuration](helm-identity-config.md).

@@ -102,6 +102,7 @@ const sidebars: SidebarsConfig = {
         L('request-lifecycle', 'Request lifecycle (order of checks)'),
         L('request-hooks', 'Request hooks'),
         L('enforced-egress', 'Enforce model and tool traffic'),
+        L('enterprise-enforcement', 'Enterprise tenants and delegation'),
         L('reliability-and-routing', 'Reliability and routing'),
         {
           type: 'category',

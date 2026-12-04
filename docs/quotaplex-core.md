@@ -26,9 +26,9 @@ Default traffic does not acquire quotas by registering the library. See the
 | Usage recovery | Immutable terminal outbox, fenced/backoff settlement work, bounded recovery pages and retained mismatched-model evidence |
 | Allocation loans | Explicit policy-authorized transfers between compatible fixed, interval, or calendar account budgets (rolling budgets are refused); source/destination windows, floors and outstanding limits are pinned |
 | Weighted selection | Bounded DRR primitive plus opt-in atomic queue/admission/capacity scheduler with protected partitions, deadline/cancellation and retained replay history |
-| Storage | Snapshot-isolated memory reference backend and a native multi-document Firestore transaction adapter |
+| Storage | Snapshot-isolated memory reference backend, native Firestore transactions, and SQL adapters for PostgreSQL and SQLite |
 
-Rolling windows discretize consumption into at most 32 aligned sub-buckets (`duration >= 1m`); when several budgets are exhausted, `Admit` reports the longest `RetryAfter` needed for all of them to recover. Calendar configurations with unsupported anchors (`day_of_month > 28`) or ambiguous/nonexistent DST boundaries are rejected rather than approximated.
+Rolling windows discretize consumption into at most 32 aligned sub-buckets (`duration >= 1m`). They do not implement an exact trailing window over individual event timestamps: settled consumption expires at bucket boundaries, up to one bucket earlier than its exact trailing duration. Active holds and retained unknown exposure do not expire merely because a bucket ends. When several budgets are exhausted, `Admit` reports the longest `RetryAfter` needed for all of them to recover. Calendar configurations with unsupported anchors (`day_of_month > 28`) or ambiguous/nonexistent DST boundaries are rejected rather than approximated.
 An admitted token rate controls accepted demand; it is not a provider decoding
 rate, minimum throughput commitment or latency guarantee. Concurrency holds are
 not automatically reclaimed because a process, request deadline or lease expires.
@@ -47,14 +47,19 @@ and changes the tenant's active head. First activation uses an empty expected
 digest; an upgrade uses the prior active digest and a strictly increasing revision.
 `Ready` requires that exact policy to remain active and effective.
 
-Budget keys exclude policy revisions. Quantity reductions retain prior usage and
-holds; a reduction below committed exposure blocks new work. Structural changes
+Operator-policy budget keys exclude policy revisions. Quantity reductions retain
+prior usage and holds; a reduction below committed exposure blocks new work. Structural changes
 to a saved rule's scope, meter or period fail through persistent lineage guards.
 Every meter definition is guarded, including raw units referenced only by prices;
 changing a definition under the same meter ID cannot reinterpret old balances.
 Rate/interval/burst changes and sharing-term changes also require a future explicit
 migration. Old engines cannot admit against a replaced active head; already
 committed attempts settle against their original plan and prices.
+
+Saved [Budget resources](budgets.md#windows) have a separate counter identity:
+changing a unit, currency, partition, window or window ID selects a new counter,
+without transferring existing consumption or holds. The operator-policy lineage
+guard is not a migration guarantee for those resource edits.
 
 The host must authenticate and authorize configuration, funding selection and
 loan administration. A valid struct is not evidence of authority. Memberships
@@ -174,12 +179,18 @@ ID. Pinning grants no additional dispatch and releases no exposure.
 
 ## Storage and module lifecycle
 
-Use `existingFirestoreStore.QuotaStore()` to obtain the backend adapter from
-[the configured registry store](../internal/registry/quota_store.go). It uses
-tenant-scoped opaque coordinates, checks stored namespace metadata, stages writes
-until reads finish, and retries native Firestore transactions from clean state.
-Admission prefetches its known control/ledger records in one native batch read,
-then checks cached snapshots. Unused loan indexes do not add reads to accounts
+The configured registry store exposes `QuotaStore()` for
+[Firestore](../internal/registry/quota_store.go) and
+[PostgreSQL or SQLite](../internal/registry/sqlstore/quota.go). The adapters preserve
+the tenant-scoped transaction contract; PostgreSQL uses serializable writes with
+bounded retries, while SQLite uses a durable local database file. SQLite is not
+a shared multi-host database deployment. See [storage backends](storage-and-databases.md)
+for selection, transaction behavior and qualification limits.
+
+The Firestore adapter checks stored namespace metadata, stages writes until reads
+finish, and retries native transactions from clean state. Admission prefetches
+its known control/ledger records in one native batch read, then checks cached
+snapshots. Unused loan indexes do not add reads to accounts
 without borrowed credit. No directory lookup, native provider call or per-token
 durable write is added to the admission transaction.
 Construction enables no quota policy or enforcement. SDK wire tests cover commit,
@@ -201,9 +212,11 @@ does not implement remote admission/reservation/settlement RPC.
 | Bound | Behavior when exceeded |
 | --- | --- |
 | 32 combined budget/rate/concurrency/sharing rules | Compilation fails |
-| 128 distinct transaction records | Transaction fails atomically |
-| 256 KiB per serialized record | Encoding fails; policy compilation checks its activation envelope |
-| 4 MiB touched-original plus final staged payloads | Transaction fails atomically |
+| 128 policy activation records | Compilation fails |
+| 256 saved-budget window draws per demand | Admission fails |
+| 448 distinct transaction records | Transaction fails atomically |
+| 512 KiB per serialized record | Encoding fails; policy compilation checks its activation envelope |
+| 8 MiB touched-original plus final staged payloads | Transaction fails atomically |
 | Queue `MaxEntries` / `MaxWait` / `MaxCost` | Admission to the queue fails or expired entries are removed |
 | Queue `MaxReceipts` | New queue identities fail closed; replay history is never silently evicted |
 | Bounded borrower loan indexes | Further loans fail closed instead of creating unbounded admission fanout |
