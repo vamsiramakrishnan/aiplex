@@ -169,7 +169,7 @@ func configUseContextCmd() *cobra.Command {
 			if _, ok := cfg.Contexts[name]; !ok {
 				return fmt.Errorf("context %q not found — available: %v", name, contextNames(cfg))
 			}
-			cfg.CurrentContext = name
+			cfg.UseContext(name)
 			if err := cfg.Save(); err != nil {
 				return fmt.Errorf("save config: %w", err)
 			}
@@ -276,7 +276,7 @@ Examples:
 				return newCLIError(exitUsage, fmt.Sprintf("context %q does not exist", name), hints...)
 			}
 
-			cfg.CurrentContext = name
+			cfg.UseContext(name)
 			if err := cfg.Save(); err != nil {
 				return fmt.Errorf("save config: %w", err)
 			}

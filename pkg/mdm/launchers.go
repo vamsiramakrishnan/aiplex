@@ -55,6 +55,8 @@ func validateTokenProxyAddr(addr string) error {
 // buildGeminiLauncher sets the process environment that settings.json cannot
 // carry. The wrapper has a distinct name so it never recursively executes itself
 // or claims that users cannot invoke another installed Gemini binary.
+const macGeminiLauncher = "/Library/Application Support/aiplex/bin/aiplex-gemini"
+
 func buildGeminiLauncher(req Request, endpoint string) Artifact {
 	if req.OS == OSWindows {
 		return buildGeminiPowerShellLauncher(req, endpoint)
@@ -78,8 +80,12 @@ func buildGeminiLauncher(req Request, endpoint string) Artifact {
 		b.WriteString("export GEMINI_TELEMETRY_OTLP_HEADERS=\"Authorization=Bearer $AIPLEX_TOKEN\"\n")
 	}
 	b.WriteString("exec gemini \"$@\"\n")
+	target := "/usr/local/bin/aiplex-gemini"
+	if req.OS == OSMacOS {
+		target = macGeminiLauncher
+	}
 	return Artifact{
-		Path: "launchers/aiplex-gemini.sh", TargetPath: "/usr/local/bin/aiplex-gemini", Format: "shell",
+		Path: "launchers/aiplex-gemini.sh", TargetPath: target, Format: "shell",
 		Description: "Developer launcher setting Gemini model routing and resolving the selected AIPlex credential at runtime; no token is stored in this file.",
 		Content:     b.String(),
 	}
@@ -91,7 +97,7 @@ func buildGeminiPowerShellLauncher(req Request, endpoint string) Artifact {
 	var b strings.Builder
 	b.WriteString("# Run as the developer after aiplex login. Use your organization's script signing policy.\n# This configures this process; mandatory egress enforcement is separate.\n$ErrorActionPreference = 'Stop'\n")
 	b.WriteString("$names = @('GOOGLE_GEMINI_BASE_URL', 'GEMINI_CLI_SYSTEM_SETTINGS_PATH', 'AIPLEX_TOKEN', 'AIPLEX_URL', 'AIPLEX_CONTEXT', 'GEMINI_API_KEY', 'GEMINI_TELEMETRY_OTLP_HEADERS', 'GEMINI_TELEMETRY_OTLP_ENDPOINT', 'GEMINI_TELEMETRY_OTLP_PROTOCOL', 'GEMINI_TELEMETRY_LOG_PROMPTS', 'GEMINI_TELEMETRY_ENABLED')\n$previous = @{}\nforeach ($name in $names) { $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }\ntry {\n")
-	fmt.Fprintf(&b, "  $env:GOOGLE_GEMINI_BASE_URL = %s\n  $env:GEMINI_CLI_SYSTEM_SETTINGS_PATH = %s\n", powerShellLiteral(endpoint), powerShellLiteral(systemPath(req.OS, ClientGeminiCLI)))
+	fmt.Fprintf(&b, "  $env:GOOGLE_GEMINI_BASE_URL = %s\n  $env:GEMINI_CLI_SYSTEM_SETTINGS_PATH = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'gemini-cli\\settings.json'\n", powerShellLiteral(endpoint))
 	if req.Guardrails.IncludeTokenProxyDaemon {
 		b.WriteString("  # Non-secret marker: the separately activated loopback proxy replaces it.\n  $env:AIPLEX_TOKEN = 'aiplex-loopback'\n")
 	} else {

@@ -24,26 +24,27 @@ Kandji, Microsoft Intune, FleetDM/osquery, or raw OS system policy files)
 for coding harnesses and the loopback aiplex auth token-proxy daemon.`,
 		Example: `  aiplex mdm export --target jamf --os macos --access-point eng --base-url https://ai.example.com`,
 	}
-	cmd.AddCommand(mdmExportCmd())
+	cmd.AddCommand(mdmVerifyUserCmd(), mdmExportCmd(), mdmEnrollmentCmd("plan", "Preview system file changes and conflicting existing policy"), mdmEnrollmentCmd("apply", "Apply an approved system-file enrollment"), mdmEnrollmentCmd("verify", "Verify system files against an approved enrollment"))
 	return cmd
 }
 
 func mdmExportCmd() *cobra.Command {
 	var (
-		vendor       string
-		osTarget     string
-		accessPoint  string
-		baseURL      string
-		contextName  string
-		org          string
-		defaultModel string
-		tokenAddr    string
-		clients      []string
-		outDir       string
-		noBypass     bool
-		managedOnly  bool
-		telemetryOn  bool
-		tokenProxy   bool
+		vendor         string
+		osTarget       string
+		accessPoint    string
+		baseURL        string
+		contextName    string
+		org            string
+		defaultModel   string
+		tokenAddr      string
+		clients        []string
+		previousBundle string
+		outDir         string
+		noBypass       bool
+		managedOnly    bool
+		telemetryOn    bool
+		tokenProxy     bool
 	)
 	cmd := &cobra.Command{
 		Use:   "export",
@@ -62,16 +63,28 @@ func mdmExportCmd() *cobra.Command {
 			if len(clients) == 0 {
 				clients = []string{mdm.ClientClaudeCode, mdm.ClientCodex, mdm.ClientGeminiCLI}
 			}
+			var previous *mdm.Enrollment
+			if previousBundle != "" {
+				e, prior, err := readEnrollment(cmd, previousBundle)
+				if err != nil {
+					return err
+				}
+				if prior != nil {
+					return usageError("export --previous needs the previous enrollment.json")
+				}
+				previous = &e
+			}
 			bundle, err := mdm.Render(mdm.Request{
-				AccessPointID:  accessPoint,
-				BaseURL:        baseURL,
-				ContextName:    contextName,
-				Organization:   org,
-				MDMTarget:      vendor,
-				OS:             osTarget,
-				Clients:        clients,
-				DefaultModel:   defaultModel,
-				TokenProxyAddr: tokenAddr,
+				PreviousEnrollment: previous,
+				AccessPointID:      accessPoint,
+				BaseURL:            baseURL,
+				ContextName:        contextName,
+				Organization:       org,
+				MDMTarget:          vendor,
+				OS:                 osTarget,
+				Clients:            clients,
+				DefaultModel:       defaultModel,
+				TokenProxyAddr:     tokenAddr,
 				Guardrails: mdm.Guardrails{
 					DisableBypassPermissions: noBypass,
 					ManagedPermissionsOnly:   managedOnly,
@@ -128,6 +141,7 @@ func mdmExportCmd() *cobra.Command {
 	cmd.Flags().StringVar(&defaultModel, "default-model", "", "Optional default model ID")
 	cmd.Flags().StringVar(&tokenAddr, "token-proxy-addr", "127.0.0.1:18443", "Loopback listen address for aiplex auth token-proxy")
 	cmd.Flags().StringSliceVar(&clients, "clients", nil, "Clients to include (claude-code,codex,gemini-cli,antigravity,antigravity-acp,branchyard)")
+	cmd.Flags().StringVar(&previousBundle, "previous", "", "Previous enrollment.json to embed in installers and drift checks")
 	cmd.Flags().StringVar(&outDir, "out-dir", "", "Write rendered artifacts under this directory")
 	cmd.Flags().BoolVar(&noBypass, "disable-bypass-permissions", true, "Lock out dangerous permission bypass modes")
 	cmd.Flags().BoolVar(&managedOnly, "managed-only", true, "Enforce managed-only hooks, MCP servers, and permissions")

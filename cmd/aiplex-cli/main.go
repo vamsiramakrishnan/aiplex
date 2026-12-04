@@ -114,7 +114,10 @@ Try these commands locally with the built-in mocks:
 				name = os.Getenv("AIPLEX_CONTEXT")
 			}
 			if name != "" && cmd.Flags().Lookup("context") == cmd.Root().PersistentFlags().Lookup("context") {
+				// Selecting a context can precede a read-only command on a fresh laptop.
+				restore := cliconfig.SetReadOnly()
 				cfg, err := cliconfig.Load()
+				restore()
 				if err != nil {
 					return err
 				}

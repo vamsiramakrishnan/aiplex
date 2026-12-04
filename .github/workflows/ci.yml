@@ -9,6 +9,23 @@ permissions:
   contents: read
 
 jobs:
+  workstation-enrollment:
+    name: Workstation enrollment (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Exercise native managed-file and configuration behavior
+        run: go test ./pkg/mdm ./internal/cliconfig -count=1
+
   sql-contracts:
     name: SQL migrations and generated queries
     runs-on: ubuntu-latest

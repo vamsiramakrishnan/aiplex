@@ -31,6 +31,19 @@ const defaultAPIURL = "http://localhost:8080"
 // contextFlag is the global --context flag.
 var contextFlag string
 
+func targetURL(ctx *cliconfig.Context, name string) (string, string) {
+	switch {
+	case apiURL != "":
+		return apiURL, "--url"
+	case os.Getenv("AIPLEX_URL") != "":
+		return os.Getenv("AIPLEX_URL"), "AIPLEX_URL"
+	case ctx != nil && ctx.URL != "":
+		return ctx.URL, "context " + name
+	default:
+		return defaultAPIURL, "default"
+	}
+}
+
 func resolveTarget() target { return resolveTargetOpts(true) }
 
 // resolveTargetOpts is resolveTarget; refresh says whether an expired token may
@@ -44,16 +57,7 @@ func resolveTargetOpts(refresh bool) target {
 		t.Context = cfg.CurrentContext
 		ctx, _ = cfg.Current()
 	}
-	switch {
-	case apiURL != "":
-		t.URL, t.URLSource = apiURL, "--url"
-	case os.Getenv("AIPLEX_URL") != "":
-		t.URL, t.URLSource = os.Getenv("AIPLEX_URL"), "AIPLEX_URL"
-	case ctx != nil && ctx.URL != "":
-		t.URL, t.URLSource = ctx.URL, "context "+t.Context
-	default:
-		t.URL, t.URLSource = defaultAPIURL, "default"
-	}
+	t.URL, t.URLSource = targetURL(ctx, t.Context)
 	switch {
 	case token != "":
 		t.Token, t.TokenSource = token, "--token"

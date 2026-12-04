@@ -19,7 +19,11 @@ Examples:
   aiplex mdm export --target jamf --os macos --access-point eng --base-url https://ai.example.com
 
 Available Commands:
+  verify-user Check this developer's effective CLI endpoint against enrollment
   export      Export a zero-secret MDM fleet bundle
+  plan        Preview system file changes and conflicting existing policy
+  apply       Apply an approved system-file enrollment
+  verify      Verify system files against an approved enrollment
 
 Flags:
   -h, --help   help for mdm
@@ -33,6 +37,39 @@ Global Flags:
       --url string       AIPlex API URL (env: AIPLEX_URL)
 
 Use "aiplex mdm [command] --help" for more information about a command.
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+
+### `aiplex mdm verify-user`
+
+```text
+Check this developer's effective CLI endpoint against enrollment
+
+Usage:
+  aiplex mdm verify-user [flags]
+
+Examples:
+  aiplex mdm verify-user --bundle enrollment.json
+
+Flags:
+      --bundle string   Enrollment JSON from mdm export, or - for stdin
+  -h, --help            help for verify-user
+
+Global Flags:
+      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug            Show debug output, including raw API errors
+      --no-color         Disable colour (also: NO_COLOR=1)
+  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string     Bearer token (env: AIPLEX_TOKEN)
+      --url string       AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success
@@ -68,10 +105,113 @@ Flags:
       --organization string          Organization name placed in MDM profiles (default "AIPlex Enterprise")
       --os string                    Target OS: macos, windows, or linux (default "macos")
       --out-dir string               Write rendered artifacts under this directory
+      --previous string              Previous enrollment.json to embed in installers and drift checks
       --target string                MDM platform: jamf, kandji, intune, fleet, or files (default "jamf")
       --telemetry                    Point client OTel export at AIPlex /otlp (default true)
       --token-proxy                  Include launchd/systemd/Task Scheduler token-proxy daemon (default true)
       --token-proxy-addr string      Loopback listen address for aiplex auth token-proxy (default "127.0.0.1:18443")
+
+Global Flags:
+      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug            Show debug output, including raw API errors
+      --no-color         Disable colour (also: NO_COLOR=1)
+  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string     Bearer token (env: AIPLEX_TOKEN)
+      --url string       AIPlex API URL (env: AIPLEX_URL)
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+
+### `aiplex mdm plan`
+
+```text
+Preview system file changes and conflicting existing policy
+
+Usage:
+  aiplex mdm plan [flags]
+
+Examples:
+  aiplex mdm plan --bundle enrollment.json
+
+Flags:
+      --bundle string     Enrollment JSON from mdm export, or - for stdin
+  -h, --help              help for plan
+      --previous string   Previously approved enrollment JSON for upgrades, removals or rollback
+
+Global Flags:
+      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug            Show debug output, including raw API errors
+      --no-color         Disable colour (also: NO_COLOR=1)
+  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string     Bearer token (env: AIPLEX_TOKEN)
+      --url string       AIPlex API URL (env: AIPLEX_URL)
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+
+### `aiplex mdm apply`
+
+```text
+Apply an approved system-file enrollment
+
+Usage:
+  aiplex mdm apply [flags]
+
+Examples:
+  aiplex mdm apply --bundle enrollment.json
+
+Flags:
+      --bundle string     Enrollment JSON from mdm export, or - for stdin
+  -h, --help              help for apply
+      --previous string   Previously approved enrollment JSON for upgrades, removals or rollback
+
+Global Flags:
+      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug            Show debug output, including raw API errors
+      --no-color         Disable colour (also: NO_COLOR=1)
+  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string     Bearer token (env: AIPLEX_TOKEN)
+      --url string       AIPlex API URL (env: AIPLEX_URL)
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+
+### `aiplex mdm verify`
+
+```text
+Verify system files against an approved enrollment
+
+Usage:
+  aiplex mdm verify [flags]
+
+Examples:
+  aiplex mdm verify --bundle enrollment.json
+
+Flags:
+      --bundle string     Enrollment JSON from mdm export, or - for stdin
+  -h, --help              help for verify
+      --previous string   Previously approved enrollment JSON for upgrades, removals or rollback
 
 Global Flags:
       --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)

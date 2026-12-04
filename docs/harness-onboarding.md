@@ -267,7 +267,8 @@ aiplex mdm export --target files --os linux --access-point eng \
 
 The bundle now includes a `README.md`, structured `next_steps`, system settings,
 and a Gemini launcher. Review the files before deploying them. The launcher is
-installed as `/usr/local/bin/aiplex-gemini` on Linux/macOS or
+installed as `/usr/local/bin/aiplex-gemini` on Linux,
+`/Library/Application Support/aiplex/bin/aiplex-gemini` on macOS, or
 `C:\ProgramData\aiplex\bin\aiplex-gemini.ps1` on Windows. It sets the model URL and
 system-settings path for the child process, selects API-key authentication,
 and forwards normal Gemini arguments. It never writes credential values.

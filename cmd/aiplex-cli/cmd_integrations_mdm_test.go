@@ -2,10 +2,16 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/vamsiramakrishnan/aiplex/internal/cliconfig"
+	"github.com/vamsiramakrishnan/aiplex/pkg/mdm"
 )
 
 func TestMDMExportPreservesActivationStepsAndRoutingBoundary(t *testing.T) {
@@ -43,5 +49,65 @@ func TestMDMExportPreservesActivationStepsAndRoutingBoundary(t *testing.T) {
 	launcher, err := os.ReadFile(filepath.Join(outDir, "launchers", "aiplex-gemini.sh"))
 	if err != nil || !strings.Contains(string(launcher), "GOOGLE_GEMINI_BASE_URL=https://ai.example.com/ap/eng") {
 		t.Fatalf("Gemini export missing model URL launcher: %v", err)
+	}
+}
+
+func TestMDMUserContextDetectsLocalShadowAndEnvironmentOverride(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("USERPROFILE", dir)
+	t.Setenv("AIPLEX_URL", "")
+	sys := filepath.Join(dir, "enterprise.json")
+	t.Setenv("AIPLEX_ENTERPRISE_CONFIG", sys)
+	managed := `{"current_context":"corp","contexts":{"corp":{"name":"corp","url":"https://managed.example.com"}}}`
+	if err := os.WriteFile(sys, []byte(managed), 0600); err != nil {
+		t.Fatal(err)
+	}
+	osTarget, path := mdm.OSLinux, "/etc/aiplex/config.json"
+	switch runtime.GOOS {
+	case "windows":
+		osTarget, path = mdm.OSWindows, `C:\ProgramData\aiplex\config.json`
+	case "darwin":
+		osTarget, path = mdm.OSMacOS, "/Library/Application Support/aiplex/config.json"
+	}
+	payload, _ := json.Marshal(mdm.Enrollment{Version: "v1", OS: osTarget, Files: []mdm.ManagedFile{{Path: path, Content: managed}}})
+	run := func() error {
+		cmd := mdmVerifyUserCmd()
+		cmd.SilenceUsage = true
+		cmd.SilenceErrors = true
+		cmd.SetArgs([]string{"--bundle", "-"})
+		cmd.SetIn(bytes.NewReader(payload))
+		cmd.SetOut(io.Discard)
+		return cmd.Execute()
+	}
+	if err := run(); err != nil {
+		t.Fatal(err)
+	}
+	// Exercise the global context flag too. Its validation precedes RunE.
+	priorContext := cliconfig.ContextOverride()
+	t.Cleanup(func() { cliconfig.SetContextOverride(priorContext) })
+	root := newRootCmd()
+	root.SetArgs([]string{"--context", "corp", "mdm", "verify-user", "--bundle", "-"})
+	root.SetIn(bytes.NewReader(payload))
+	root.SetOut(io.Discard)
+	if err := root.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".aiplex")); !os.IsNotExist(err) {
+		t.Fatal("read-only user check wrote to the profile")
+	}
+	t.Setenv("AIPLEX_URL", "https://different.example.com")
+	if err := run(); err == nil {
+		t.Fatal("endpoint override treated as enrolled")
+	}
+	t.Setenv("AIPLEX_URL", "")
+	if err := os.MkdirAll(filepath.Join(dir, ".aiplex"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".aiplex", "config.json"), []byte(strings.ReplaceAll(managed, "managed.example.com", "old.example.com")), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(); err == nil {
+		t.Fatal("same-name local context hid old target")
 	}
 }
