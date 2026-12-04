@@ -67,6 +67,7 @@ Fields:
 - `digest` is the `Bundle SHA-256` that `aiplex mdm plan|apply|verify` prints for the bundle. It is computed from the desired enrollment only.
 - `previous_digest` is the approved predecessor. Rollback needs it.
 - `access_point` is where a managed model turn or content-policy rehearsal must have happened to count as evidence.
+- `freshness` is required. `stale_after_seconds` is from 300 (five minutes) to 2,592,000 (30 days). `offline_after_seconds` is from `stale_after_seconds` to 7,776,000 (90 days).
 - `required_evidence` must include `files`.
 
 After creation:
@@ -186,7 +187,7 @@ Each evidence kind on a device has one state:
 | --- | --- |
 | `verified` | AIPlex verified it: a verified sign-in with a matching context, or a matching managed exchange. |
 | `reported` | An authenticated report AIPlex cannot check says it is fine: files converged on the expected bundle, or direct egress blocked. |
-| `pending` | Not yet satisfied. Examples: files waiting for delivery (`DIGEST_PENDING`), an exchange not found yet, or an exchange older than convergence. |
+| `pending` | Not yet satisfied. Examples: files not yet converged (no reason code), files converged on a bundle that is not yet the expected one (`DIGEST_PENDING`), an exchange not found yet, or an exchange older than convergence (`BEFORE_CONVERGENCE`). |
 | `conflict` | Files differ from both the desired and the approved previous bundle. Resolve the conflict with the file's owner. |
 | `failed` | A check failed. Examples: an unexpected digest, a shadowed context, an unverified exchange, or reachable direct egress. |
 | `stale` | The observation is older than the rollout's `stale_after_seconds`. |
@@ -309,7 +310,7 @@ aiplex fleet report content-policy --request-id <X-Aiplex-Request-Id>
 | `REVISION_CONFLICT` | 409 | `If-Match` is not the current revision. |
 | `FLEET_UNAVAILABLE` | 503 | The resource store failed. |
 
-The CLI and Console show these codes unchanged.
+The API returns these codes unchanged and the Console shows them. The CLI explains each refusal in words and sets its exit code; it prints the API code with `--debug`.
 
 ## Routes
 
@@ -348,4 +349,150 @@ Receipts are evidence, not control-plane changes. They are not written to the au
 
 ## Staging procedure
 
-<!-- Filled in by the staging slice. -->
+Run this procedure once per supported operating system, on one real device each, before you roll a bundle out to a ring of employees. Nothing in this repository has run it: the unit, API, simulation and end-to-end tests use a loopback token issuer, mock upstreams and a Linux test environment where the bundle's system paths do not exist. The procedure is how you replace that gap with evidence of your own.
+
+You, the deployment operator, own the parts this repository cannot reach: the live MDM tenant and its credentials, the device token issuer, the employee devices and the people who sign in on them. AIPlex records the evidence you send it. It does not enroll devices in your MDM, deliver files or run the commands below.
+
+Use one device per operating system (macOS, Windows, Linux) and one developer who has volunteered, with an account that your access point admits.
+
+### Prerequisites
+
+- **The reviewed CLI at the protected path.** `/opt/aiplex/bin/aiplex` on macOS and Linux, `Program Files\AIPlex\bin\aiplex.exe` on Windows, delivered by your package manager. See [managed workstation paths](managed-client-paths.md#management-executable). The developer also has `aiplex` on `PATH`. Record `aiplex version` from both.
+- **A device token issuer** that you control, with a public JWKS.
+  - It issues one short-lived token per device, with a stable `sub` for that device.
+  - Use RS256 if device tokens cross the gateway: the `aiplex-authz` check on the gateway path verifies RS256 only. The `oidc` preset on its own also accepts ES256 and ES384.
+  - A device token is a bearer token. Deliver it to a file that only root or SYSTEM can read, and refresh it before it expires.
+- **One agent registration for devices.** For example `aiplex agents register fleet-devices --name "Fleet devices"`. Receipts are checked by the fleet route's origin rules, not by a model grant, so the device credential needs no model scopes: give it the narrowest scopes your registration requires and no model or tool scopes.
+- **One agent identity binding per device.** Use the `oidc` preset (or `spiffe-oidc`) and pin the issuer, JWKS, audience and the device's subject. See [agent identity federation](agent-identity-federation.md). Bindings authenticate only from the deployment's home tenant.
+- **A ring and a rollout** that you will use for the exercise (see [Ring exercise](#ring-exercise)).
+- **An access point for the exercise** that admits the volunteer developer and has a request hook you can trip on purpose, for a content-policy rehearsal.
+
+### Per device
+
+Run the steps in this order. Record the result of each in the [results table](#what-to-record).
+
+**1. Bind the device credential, find its principal and enroll it.** As an administrator:
+
+```bash
+aiplex agents identity bind fleet-devices laptop-0001 --preset oidc \
+  --input issuer=https://devices.example.com \
+  --input jwks_url=https://devices.example.com/.well-known/jwks.json \
+  --input audience=aiplex-fleet \
+  --input subject=laptop-0001
+
+AIPLEX_TOKEN="$(cat /path/to/device-token)" aiplex whoami -o json   # read identity.principal_id
+aiplex fleet devices enroll --principal <principal> --ring canary --os macos
+```
+
+`whoami` with the device token must show the `fleet-devices` agent. A 401 means the binding does not match the token.
+
+**2. Export the bundle and take its digest.** On an administrator's workstation:
+
+```bash
+aiplex mdm export --target jamf --os macos --access-point eng \
+  --base-url https://aiplex.example.com --out-dir ./approved/v2
+aiplex mdm plan --bundle ./approved/v2/enrollment.json -o json   # the digest is the rollout's bundle digest
+```
+
+Create the rollout with that digest (and the approved predecessor's digest as `previous_digest`; see [Rollouts](#rollouts)).
+
+**3. Deliver the bundle by your MDM.** Deliver the generated installer script and `enrollment.json` as you would for any bundle. The delivered installer runs `aiplex mdm apply` under the MDM's identity. Check the device with `aiplex mdm verify --bundle enrollment.json` before you report: a device that reports before delivery shows as pending, which is correct but wastes a check.
+
+**4. Run `fleet report files` in the MDM context.** The generated MDM scripts do not run `fleet report`. Add one script per MDM that runs the pinned CLI with the device token file, with the context your MDM uses for its own scripts:
+
+| MDM | Where it runs | Notes |
+| --- | --- | --- |
+| Jamf Pro | A policy that runs a script as root | Run `/opt/aiplex/bin/aiplex fleet report files --bundle <path to enrollment.json> --token-file <device token file>`. Set the policy to run on recurring check-in. |
+| Microsoft Intune | A PowerShell script assigned to the device, run as SYSTEM in 64-bit PowerShell | Run `& "$env:ProgramFiles\AIPlex\bin\aiplex.exe" fleet report files --bundle <path> --token-file <path>`. Intune's default is a 32-bit host that redirects `Program Files`; set 64-bit. |
+| Kandji | A custom script that runs as root | Same command as Jamf. Set its run frequency to every check-in. |
+| Fleet (osquery) | A script run through Fleet's script feature as root | Same command as Jamf, or the Windows command on Windows. Fleet's file-hash policy is not a device receipt. |
+
+Keep the bundle file and the token file readable only by root or SYSTEM. The command prints the outcome and never the presence code. A non-zero exit leaves the MDM's own failure record; read its log for the CLI's message, which never contains a token.
+
+**5. Check `fleet-device.json`.** It sits next to the system CLI configuration:
+
+- macOS: `/Library/Application Support/aiplex/fleet-device.json`
+- Linux: `/etc/aiplex/fleet-device.json`
+- Windows: `%ProgramData%\aiplex\fleet-device.json`
+
+On macOS and Linux its mode must be 0644 (`ls -l`) and its owner root. Check that it has a `device_id` and that the developer can read it but not write it. On Windows, read its ACL (`icacls`): the file is created by the MDM service identity, and what Users can do with it depends on the inherited ACL of `ProgramData\aiplex`; record what you see. The file holds a presence code, which shows local access to the device and grants no API access.
+
+**6. The developer signs in.** As the developer, in a normal shell:
+
+```bash
+aiplex mdm verify-user --bundle enrollment.json
+aiplex --context enterprise login
+aiplex fleet report sign-in --bundle enrollment.json
+```
+
+If `verify-user` exits non-zero, the developer's own configuration shadows the managed context. Resolve it with the developer before continuing: a sign-in receipt then records a context mismatch, and the device fails.
+
+**7. Restart the harness and make a model call.** Restart the actual harness (Claude Code, Codex or Gemini CLI), make one authorized model request through the access point, and read its request ID from `X-Aiplex-Request-Id` (the harness's debug log, or the request IDs that `aiplex usage records` lists for the developer). Do not use a curl call for this step: it proves the access point, not the harness.
+
+**8. Report the inference.**
+
+```bash
+aiplex fleet report inference --request-id <X-Aiplex-Request-Id> --harness claude-code
+```
+
+Expect `verified`. If the outcome is `unverified`, the reason code says why (see [Verifying a model turn](#verifying-a-model-turn)). The usage ledger can lag: run the command again after a minute and record the delay.
+
+**9. Rehearse the content policy.** Send a request the access point's request hook is designed to deny (for example text matching a deny rule you wrote for the exercise), then:
+
+```bash
+aiplex fleet report content-policy --request-id <X-Aiplex-Request-Id>
+```
+
+Expect `enforced`. A completed exchange is `not_enforced` with `POLICY_NOT_ENFORCED`: the hook did not deny it.
+
+**10. Report the network probe, once per provider.** In the management context, with the device token:
+
+```bash
+for p in openai anthropic google; do
+  aiplex fleet report network --provider $p --token-file <device token file>
+done
+```
+
+Expect `blocked` for every provider your egress policy forbids. `reachable` fails the check. If the device sits behind a TLS-inspecting proxy that it trusts, the probe reports `reachable` whether or not the proxy forwards the traffic; record the proxy and that result. Test the egress policy separately (see [enforced egress](enforced-egress.md)).
+
+**11. Read the rollout status.**
+
+```bash
+aiplex fleet rollouts status <rollout> -o wide
+```
+
+For this device, expect `files` reported, `sign_in` verified, `inference` verified and `content_policy` verified. The inference and content-policy turns count only if they happened after files converged. If you made them first, make them again and report again.
+
+### Ring exercise
+
+Run this with at least one device in `canary` and a second ring behind it. Use two canary devices where you can, so that one can be the deliberate failure.
+
+1. **Gate refusal.** Create a conflicting file on the canary device before delivery: for example a different `/etc/claude-code/managed-settings.json` that was not installed by you. Deliver the bundle and report. The device is in conflict. Run `aiplex fleet rollouts promote <rollout> --reason "exercise"`. It must be refused with exit 5 and `FLEET_GATE_UNMET` (shown with `--debug`), naming the ring and its counts. Do not override. Resolve the conflict with the file's owner, deliver again, report and see the device verified.
+2. **Promotion.** Promote with the gate met. Deliver the bundle to the next ring and read its counts.
+3. **Interrupted rollback.** Run `aiplex fleet rollouts rollback <rollout> --reason "exercise"` and deliver the reversed bundles to only some devices. Read the status: devices on both bundles stay visible, and the rollback is not complete. Leave the rest undelivered until you have seen those devices counted as pending, and, if you wait past the rollout's freshness windows, as stale or offline, never as verified. Then deliver to the rest.
+4. **Completion.** Run `aiplex fleet rollouts complete <rollout> --reason "exercise"` on the rolling-back rollout once every promoted ring's devices report the previous bundle, and check that it reaches `rolled_back`. Then run a second rollout to completion on the last ring.
+
+The rollback does not change network policy. Check that your egress controls are still in the state you expect after step 3 and record it.
+
+### What to record
+
+One row per device and operating system. Keep the CLI output, the request IDs and the record IDs with it.
+
+| OS | MDM | CLI version | Files outcome | Sign-in | Inference (request ID, record ID) | Content policy | Network (per provider) | Rollback | Notes |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| macOS |  |  |  |  |  |  |  |  |  |
+| Windows |  |  |  |  |  |  |  |  |  |
+| Linux |  |  |  |  |  |  |  |  |  |
+
+Add the time you delivered, the time of each report and the ledger delay. Do not record tokens, presence codes, prompts or user names.
+
+### Gaps that remain until this is run
+
+Nothing in this repository validates these. Treat each as unqualified until your own run shows otherwise.
+
+- **Live MDM delivery.** No Jamf, Kandji, Intune or Fleet tenant has delivered a bundle or run `fleet report` in this repository's tests.
+- **Real device token issuers.** The tests use a loopback issuer. A production issuer's lifetimes, refresh, RS256 keys and subject stability are untested.
+- **Windows ACLs on `fleet-device.json`** under the MDM service identity. The file is written with mode 0644; Windows ignores mode bits, and the resulting ACL has not been observed.
+- **TLS-inspecting proxies and the network probe.** The probe cannot tell a proxy that forwards from one that blocks, and has not been run behind one.
+- **Ledger write delay.** An inference report sent before the ledger write is recorded as pending. The delay under real load, and the CLI's ten-second wait, are unmeasured.
+- **Clock skew on devices.** A device clock more than five minutes ahead is refused. How many real devices drift that far, and the effect of a slow clock on freshness windows, is unmeasured.

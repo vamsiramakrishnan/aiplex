@@ -4,7 +4,7 @@
 points, budgets, usage queries and capability availability. It describes 14
 operations, including their stable operation IDs, request and response shapes,
 query parameters, revision headers and access-policy metadata. It is a declared
-subset of the API; routes outside that manifest are not covered by this artifact.
+subset of the API; routes outside that manifest are not covered by this artifact. The [fleet routes](fleet-rollouts.md#routes) are not yet in the generated contract or the Python and TypeScript SDKs.
 
 ## Source and regeneration
 

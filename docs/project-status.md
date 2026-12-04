@@ -119,6 +119,14 @@ Not validated:
 
 See [SECURITY.md](../SECURITY.md) for the security model's current limits.
 
+## Fleet rollouts and device evidence
+
+[Fleet rollouts](fleet-rollouts.md) record which enrolled devices received an approved enrollment bundle, which developers signed in and which harness made a managed model turn, and gate a staged rollout by ring. Implemented: rings, rollouts, enrolled devices and receipts under `/api/v1/fleet`, authenticated device and developer receipt origins with presence codes, inference and content-policy verification against the usage ledger, operator decisions with a recorded history, the `aiplex fleet` commands, the Go SDK and a Console view. The fleet routes are not in the generated control-plane contract or the Python and TypeScript SDKs.
+
+Validated by unit tests of the derivation rules and receipt ingestion, API tests of the handlers and route policy, a simulation of 100 devices against the real handlers and usage ledger in one process, and `tests/e2e/fleet_test.go`, which runs the real `aiplex-api` and `aiplex` binaries with one workload device credential and one developer against the dev stack. That test reports files, sign-in and an inference turn and checks the resulting evidence, a refused promotion and a rollback. It does not converge files (the bundle's system paths are not writable there), so it does not exercise verified rollout completion, the content-policy rehearsal or the network probe.
+
+Not validated against live services: delivery by Jamf, Kandji, Intune or Fleet, real device token issuers, macOS and Windows devices (including the ACL on `fleet-device.json`), TLS-inspecting proxies, usage ledger write delay on a deployed store and device clock skew. The [staging procedure](fleet-rollouts.md#staging-procedure) is the plan for those checks; it has not been run.
+
 ## Managed shared-agent delegation
 
 A2APlex can invoke a bounded tree of digest-pinned shared agents under one admitted access point. Local mounted API tests cover lineage, partial completion, replay refusal and a USD ceiling across two mock model calls. Concurrent QuotaPlex tests cover root and tenant holds. Separate worker credentials and live provider billing require additional qualification. See [pinned child agents](a2a-skills-audit.md#invoke-pinned-child-agents).
