@@ -117,7 +117,13 @@ aiplex mdm export \
 - **Validated hermetically (automated unit & integration tests)**:
   - Go tests (`go test -race`) covering `pkg/mdm`, `pkg/envoylite`, `pkg/identitydiscover`, `pkg/userfederation` (`google-iap`), `internal/auth` IAP opt-in + BeyondCorp access levels, `internal/api` MDM/EnvoyLite/OIDC/EnvoyAuthorize handlers, and `cmd/aiplex-cli` offline `mdm export` / `envoylite render`.
   - Rust `authz/` tests (`cargo test --locked`) covering ES256 P-256 verification, algorithm-confusion rejection, opt-in `X-Goog-Iap-Jwt-Assertion`, `/ap/<id>/...` paths, and `x-jwt-sub` header injection.
-- **Not validated against live external services**: live Google Cloud IAP load balancer, live Jamf Pro / Kandji / Intune / FleetDM enrollment, live AWS/Azure/GCP WIF exchanges, or live Envoy proxy container traffic.
+- **Validated with actual Envoy and local fixtures**: the `envoy-ingress` CI job
+  runs the generated bootstrap in the renderer's Envoy image, pinned to its
+  resolved digest for the job. It checks a 128 KiB prompt, empty API authz body,
+  original method/path handling, credential/query isolation, request and buffered
+  response denial, AP-only routing, exact health exceptions, and processor
+  outage. The job retains the image identity and test log as an artifact.
+- **Not validated against live external services**: live Google Cloud IAP load balancer, live Jamf Pro / Kandji / Intune / FleetDM enrollment, live AWS/Azure/GCP WIF exchanges, or a production Envoy/processor deployment.
 
 Generated Envoy bootstraps are decoded and validated against official Envoy v3
 protobuf types in regression tests. This checks configuration structure and

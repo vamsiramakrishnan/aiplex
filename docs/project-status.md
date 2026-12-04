@@ -81,6 +81,11 @@ What has been validated, from the repository's own tests and CI:
 - Provider usage formats replayed from fixtures built from provider documentation.
 - Firestore transactions and recovery against the official Firestore emulator, and budgets on the Firestore stores with two engines sharing them (no overshoot under concurrent admission, one settlement or release per hold, one threshold event, unknown cost counted as unknown, the same balances after a restart).
 - Console tests and build, Helm lint, Rust tests, and JSON schema checks.
+- Generated Envoy configuration in an actual Envoy container against local HTTP
+  and gRPC fixtures: large prompts, credential/query isolation, original-method
+  authorization, request and buffered-response denial, AP-only routes, exact
+  health exceptions, and processor outage. The dedicated CI job records the
+  runtime image digest; it does not deploy a production inspection service.
 - Config merge, diff, backup and undo for the three client files, the stdio MCP server, OpenTelemetry export to an in-process OTLP receiver, the Google Cloud preflight against a fake Google API, and the price catalogue import. Each uses isolated homes, fixtures or fakes.
 
 Exercised against live services ([details](model-providers.md#exercised-against-live-providers), [harness onboarding](harness-onboarding.md#validation-status)):
@@ -94,10 +99,11 @@ Not validated:
 
 - A fleet-wide Antigravity native-sign-in interception deployment, included BAIC
   seat/billing preservation through a gateway, a live IAP credential broker,
-  live Model Armor/SDP results, or a live Envoy `ext_proc` deployment. Content
+  live Model Armor/SDP results, or a production Envoy `ext_proc` deployment. Content
   decisions are tested against generated-client protocol fixtures and mock
   Google authentication. Envoy configuration is checked with official protobuf
-  types; the processor service is separately deployed. Network enforcement and
+  types and an actual container with mock services; the production processor is
+  separately deployed. Network enforcement and
   installed-client behavior need the [acceptance checks](enforced-egress.md#prove-enforcement-before-enabling-it-for-a-fleet).
 
 - Any run against live OpenAI or Anthropic first-party endpoints, or against Azure, Bedrock or Vertex.
