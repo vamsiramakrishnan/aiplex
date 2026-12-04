@@ -72,6 +72,13 @@ type fleetOps[S any, R any] struct {
 	updateEx    string
 	deleteEx    string
 	deleteQuery string
+	// resumable reports a stored record that a repeated create finishes
+	// instead of refusing (a rollout that is still preparing).
+	resumable func(*R) bool
+	// resumeNote is printed before a resumed create is sent.
+	resumeNote string
+	// createLong is the create command's long help, when it has one.
+	createLong string
 }
 
 // decode reads a resource file: a bare specification or the record that
@@ -104,6 +111,7 @@ func (o fleetOps[S, R]) createCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "create <id>",
 		Short:   "Create a fleet " + o.noun + " from a file",
+		Long:    o.createLong,
 		Example: o.createEx,
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -123,7 +131,11 @@ func (o fleetOps[S, R]) createCmd() *cobra.Command {
 			}
 			c := newClient()
 			existing, err := o.get(cmd.Context(), c, id)
+			resuming := false
 			switch {
+			case err == nil && o.resumable != nil && o.resumable(existing):
+				resuming = true
+				fmt.Fprintln(cmd.ErrOrStderr(), o.resumeNote)
 			case err == nil:
 				return newCLIError(exitConflict, fmt.Sprintf("fleet %s %q already exists (revision %d)", o.noun, id, o.recordRev(existing)),
 					"Change it with: "+o.cmdPath+" update "+id+" -f <file>")
@@ -136,6 +148,10 @@ func (o fleetOps[S, R]) createCmd() *cobra.Command {
 				return fmt.Errorf("save fleet %s: %w", o.noun, err)
 			}
 			if spStructured(cmd, saved) {
+				return nil
+			}
+			if resuming {
+				fmt.Fprintf(cmd.OutOrStdout(), "Finished fleet %s %s (revision %d)\n", o.noun, o.recordID(saved), o.recordRev(saved))
 				return nil
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Created fleet %s %s (revision %d)\n", o.noun, o.recordID(saved), o.recordRev(saved))
@@ -271,14 +287,95 @@ where ring.yaml is:
 
   id: canary
   display_name: Canary laptops
-  gate: {min_verified_percent: 100, min_verified_devices: 1, max_failed_devices: 0}`,
+  gate: {min_verified_percent: 100, min_verified_devices: 1, max_failed_devices: 0}
+
+A ring is removed in two steps. 'retire' refuses new references to it (rollout
+creates, device enrollments and device moves) while existing devices and rollouts
+keep resolving it. 'delete' then removes a retired ring that no device and no
+rollout, in any state, still lists.
+
+  aiplex fleet rings retire canary
+  aiplex fleet rings delete canary --yes`,
 		Example: "  aiplex fleet rings list\n  aiplex fleet rings get canary",
 	}
 	cmd.AddCommand(fleetRingsListCmd(), fleetRingsGetCmd(),
 		fleetRingOps.createCmd(),
-		fleetRingOps.updateCmd("Replaces a ring's gate and names."),
-		fleetRingOps.deleteCmd("Deletes a ring that no fleet rollout lists. Enrolled devices keep their ring name until you change them."))
+		fleetRingOps.updateCmd("Replaces a ring's gate, names and retired flag. A specification file without retired reinstates a retired ring, so start from 'get -o yaml'."),
+		fleetRingRetireCmd(true), fleetRingRetireCmd(false),
+		fleetRingOps.deleteCmd("Deletes a ring that is retired and that no device and no rollout lists, in any state (completed and rolled-back rollouts included). Retire the ring first, then delete or move the devices and rollouts that still list it. Enrolled devices keep their ring name until you change them."))
 	return cmd
+}
+
+// fleetRingRetireCmd retires or reinstates a ring: it reads the ring, sets
+// retired and writes it back at the revision read, or at --expected-revision.
+func fleetRingRetireCmd(retire bool) *cobra.Command {
+	var expected uint64
+	verb, past, short, long := "reinstate", "reinstated", "Allow new references to a retired ring again", `Clears the ring's retired flag, so rollout creates, device enrollments and device moves may name it again.`
+	if retire {
+		verb, past, short = "retire", "retired", "Refuse new references to a ring so it can be deleted"
+		long = `Marks the ring retired. A retired ring is refused by rollout create, device
+enroll and device move (FLEET_RING_RETIRED). Devices and rollouts that already
+list it keep resolving it and its gate still applies. This is the step before
+'aiplex fleet rings delete', which also needs every device and rollout that lists
+the ring to be gone. 'aiplex fleet rings reinstate' undoes it.`
+	}
+	cmd := &cobra.Command{
+		Use:   verb + " <id>",
+		Short: short,
+		Long: long + `
+
+The write is made at the ring's current revision, read just before it, or at
+--expected-revision; a ring that changed since is refused (exit 5).`,
+		Example: "  aiplex fleet rings " + verb + " canary",
+		Args:    cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			id := args[0]
+			rev, err := spPinRevision(cmd, expected, nil)
+			if err != nil {
+				return err
+			}
+			if rev.pinned && rev.value == 0 {
+				return usageError(verb + " changes an existing fleet ring, so its expected revision must be positive")
+			}
+			c := newClient()
+			cur, err := c.GetFleetRing(cmd.Context(), id)
+			if err != nil {
+				return fmt.Errorf("read fleet ring: %w", err)
+			}
+			if cur.Spec.Retired == retire {
+				fmt.Fprintf(cmd.OutOrStdout(), "Fleet ring %s is already %s (revision %d); nothing was changed\n", id, past, cur.Revision)
+				return nil
+			}
+			if !rev.pinned {
+				rev.read(cur.Revision)
+			}
+			spec := cur.Spec
+			spec.Retired = retire
+			saved, err := c.PutFleetRing(cmd.Context(), spec, rev.value)
+			if err != nil {
+				return fmt.Errorf("%s fleet ring: %w", verb, err)
+			}
+			if spStructured(cmd, saved) {
+				return nil
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Fleet ring %s %s (revision %d)\n", saved.ID, past, saved.Revision)
+			rev.print(cmd.OutOrStdout())
+			if retire {
+				fmt.Fprintf(cmd.OutOrStdout(), "Next: aiplex fleet rings delete %s, once no device or rollout lists it\n", saved.ID)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().Uint64Var(&expected, "expected-revision", 0, "Revision the ring must be at (pinned, not read for you). Default: the current revision, read just before the write")
+	return cmd
+}
+
+// fleetRingState says whether a ring accepts new references.
+func fleetRingState(r fleet.Ring) string {
+	if r.Retired {
+		return "retired"
+	}
+	return "active"
 }
 
 func fleetGateText(g fleet.Gate) string {
@@ -303,9 +400,9 @@ func fleetRingsListCmd() *cobra.Command {
 				fmt.Fprintln(cmd.OutOrStdout(), "No fleet rings. Create one with: aiplex fleet rings create <id> -f ring.yaml")
 				return nil
 			}
-			t := newTable(keyCol("ID"), col("NAME"), col("GATE"), col("REV"))
+			t := newTable(keyCol("ID"), col("NAME"), col("STATE"), col("GATE"), col("REV"))
 			for _, r := range list {
-				t.add(r.ID, spDash(r.Spec.DisplayName), fleetGateText(r.Spec.Gate), fleetRev(r.Revision))
+				t.add(r.ID, spDash(r.Spec.DisplayName), fleetRingState(r.Spec), fleetGateText(r.Spec.Gate), fleetRev(r.Revision))
 			}
 			t.render(cmd.OutOrStdout())
 			return nil
@@ -336,6 +433,12 @@ func fleetRingsGetCmd() *cobra.Command {
 				fmt.Fprintf(out, "  Description: %s\n", r.Spec.Description)
 			}
 			fmt.Fprintf(out, "  Gate:        %s\n", fleetGateText(r.Spec.Gate))
+			if r.Spec.Retired {
+				fmt.Fprintln(out, "  State:       retired: new rollouts, enrollments and device moves are refused; existing references still resolve")
+				fmt.Fprintf(out, "Next: aiplex fleet rings delete %s, once no device or rollout lists it, or aiplex fleet rings reinstate %s\n", r.ID, r.ID)
+			} else {
+				fmt.Fprintln(out, "  State:       active")
+			}
 			return nil
 		},
 	}
@@ -365,6 +468,45 @@ var fleetRolloutOps = fleetOps[fleet.Rollout, aiplex.FleetRolloutRecord]{
 	updateEx:    "  aiplex fleet rollouts update q1-policy -f rollout.yaml\n  aiplex fleet rollouts get q1-policy -o yaml > rollout.yaml   # edit, then:\n  aiplex fleet rollouts update q1-policy -f rollout.yaml",
 	deleteEx:    "  aiplex fleet rollouts delete q1-policy --yes",
 	deleteQuery: "Delete fleet rollout",
+	resumable: func(r *aiplex.FleetRolloutRecord) bool {
+		return r.Spec.Status != nil && r.Spec.Status.State == fleet.StatePreparing
+	},
+	createLong: `Creates the rollout from a specification file. The create records the rollout as
+preparing, takes one claim per ring and operating system, verifies them and then
+activates the rollout in one revision-checked write. If it is interrupted, run
+the same create again: it finishes the same rollout. A different specification
+for the same ID is refused (FLEET_ROLLOUT_EXISTS).
+
+The specification may name the rule a content-policy rehearsal must show:
+
+  content_policy: {hook: policy/hook, policy_revision: 3, phase: request, rule: sdp_match}
+
+hook is the usage-ledger hook ID, policy_revision the hook policy's current
+revision, phase request or response. AIPlex checks them against the tenant's hook
+policies (FLEET_CONTENT_POLICY_UNKNOWN). For Model Armor sensitive-data
+protection the positive rule is sdp_match. Without content_policy the rehearsal is
+generic and shows only that a managed hook denied the exchange. content_policy
+cannot change after create.`,
+	resumeNote: "The rollout is still preparing, so this create resumes it: it takes any claims it is missing and then activates the rollout.",
+}
+
+const (
+	fleetHookDeniedText = "a managed hook denied the exchange"
+	fleetPreparingText  = "preparing: the rollout's ring claims are not all verified yet. No device targets it and no gate is evaluated."
+)
+
+// fleetContentPolicyText says what the rollout's content-policy rehearsal
+// must show.
+func fleetContentPolicyText(cp *fleet.ContentPolicyRule) string {
+	if cp == nil {
+		return "generic rehearsal: " + fleetHookDeniedText
+	}
+	return fmt.Sprintf("named content-policy rule: %s from hook %s, policy revision %d, %s phase", cp.Rule, cp.Hook, cp.PolicyRevision, cp.Phase)
+}
+
+// fleetPreparingNext says how to leave the preparing state.
+func fleetPreparingNext(id string) string {
+	return "Repeat the same create to finish it: aiplex fleet rollouts create " + id + " -f rollout.yaml   Or delete it: aiplex fleet rollouts delete " + id
 }
 
 func fleetRolloutsCmd() *cobra.Command {
@@ -383,14 +525,30 @@ device needs before it counts as verified.
 Each decision (promote, pause, resume, rollback, complete) needs a reason and is
 recorded with the revision it was made against. A decision that would move past
 a ring whose gate is not met is refused unless you add --override-gate; the
-override is recorded. access_point, bundles and rings cannot change after
-creation: create a new rollout for a new bundle.`,
+override is recorded. access_point, bundles, rings and content_policy cannot
+change after creation: create a new rollout for a new bundle.
+
+A create first records the rollout as preparing, takes one claim per ring and
+operating system, then activates it in one revision-checked write. While it is
+preparing no device targets it and no gate is evaluated. If a create is
+interrupted, repeating the same create finishes it; a different specification
+for the same ID is refused (FLEET_ROLLOUT_EXISTS), and so is any change to a
+preparing rollout. Delete a preparing rollout to give up on it.
+
+A rollout names the evidence its content-policy rehearsal must show. Without
+content_policy the rehearsal is generic: it shows that a managed hook denied the
+exchange, not which hook or why. To name the rule, add to the specification:
+
+  content_policy: {hook: policy/hook, policy_revision: 3, phase: request, rule: sdp_match}
+
+AIPlex checks the hook, revision and phase against the tenant's hook policies at
+create. For Model Armor sensitive-data protection the positive rule is sdp_match.`,
 		Example: "  aiplex fleet rollouts list\n  aiplex fleet rollouts status q1-policy",
 	}
 	cmd.AddCommand(fleetRolloutsListCmd(), fleetRolloutsGetCmd(),
 		fleetRolloutOps.createCmd(),
 		fleetRolloutOps.updateCmd("Changes a rollout's name, required evidence or freshness. A file that carries status is sent as it is and the server refuses it; a record printed by get has its status removed."),
-		fleetRolloutOps.deleteCmd("Deletes a rollout that is completed or rolled back."),
+		fleetRolloutOps.deleteCmd("Deletes a rollout that is preparing, completed or rolled back. An active, paused or rolling-back rollout cannot be deleted. Deleting a preparing rollout releases the ring claims it took."),
 		fleetRolloutsStatusCmd(),
 		fleetDecisionCmd(fleet.ActionPromote, "Move the rollout to the next ring", "Promotes the rollout so the next ring receives the desired bundle. Every ring that already receives it must meet its gate, or the decision is refused (exit 5) unless you add --override-gate with a reason that explains the override."),
 		fleetDecisionCmd(fleet.ActionPause, "Pause an active rollout", "Pauses the rollout. Rings that already received the bundle keep their expected bundle."),
@@ -471,6 +629,9 @@ func fleetRolloutsGetCmd() *cobra.Command {
 			}
 			if s.Status != nil {
 				fmt.Fprintf(out, "  State:        %s, %s\n", s.Status.State, fleetStageText(s.Rings, s.Status.Stage))
+				if s.Status.State == fleet.StatePreparing {
+					fmt.Fprintf(out, "                %s\n", fleetPreparingText)
+				}
 			}
 			fmt.Fprintf(out, "  Access point: %s\n", spDash(s.AccessPoint))
 			fmt.Fprintf(out, "  Rings:        %s\n", spJoin(s.Rings))
@@ -486,6 +647,7 @@ func fleetRolloutsGetCmd() *cobra.Command {
 				kinds[i] = string(k)
 			}
 			fmt.Fprintf(out, "  Evidence:     %s\n", spJoin(kinds))
+			fmt.Fprintf(out, "  Rehearsal:    %s\n", fleetContentPolicyText(s.ContentPolicy))
 			fmt.Fprintf(out, "  Freshness:    stale after %s, offline after %s\n",
 				time.Duration(s.Freshness.StaleAfterSeconds)*time.Second, time.Duration(s.Freshness.OfflineAfterSeconds)*time.Second)
 			if s.Status != nil && len(s.Status.Decisions) > 0 {
@@ -509,6 +671,10 @@ func fleetRolloutsGetCmd() *cobra.Command {
 					t.add(relTime(d.At), action, string(d.FromState)+" "+strconv.Itoa(d.FromStage), string(d.ToState)+" "+strconv.Itoa(d.ToStage), spDash(by), d.Reason)
 				}
 				t.render(out)
+			}
+			if s.Status != nil && s.Status.State == fleet.StatePreparing {
+				fmt.Fprintf(out, "Next: %s\n", fleetPreparingNext(r.ID))
+				return nil
 			}
 			fmt.Fprintf(out, "Next: aiplex fleet rollouts status %s\n", r.ID)
 			return nil
@@ -548,7 +714,58 @@ func fleetEvidenceCell(d fleet.DeviceReport, kind fleet.EvidenceKind) string {
 	return spJoin(parts)
 }
 
-func fleetStatusCmdOutput(out io.Writer, rep *fleet.RolloutReport) {
+// fleetStatusCmdOutput prints a rollout report. cp is the rollout's
+// content-policy rule, nil for a generic rehearsal.
+// fleetEvidenceDetail explains one evidence record beyond its state: the
+// claim an enforced content-policy rehearsal supports, and the plain meaning
+// of its reason code. It returns nothing for evidence with neither.
+func fleetEvidenceDetail(e fleet.EvidenceStatus, cp *fleet.ContentPolicyRule) []string {
+	var lines []string
+	if e.Kind == fleet.EvidenceContentPolicy {
+		switch e.Claim {
+		case fleet.ClaimHookDenied:
+			line := fleetHookDeniedText
+			if e.Hook != "" {
+				line += " (hook " + e.Hook + ")"
+			}
+			lines = append(lines, line+"; it does not say which policy, rule or reason")
+		case fleet.ClaimRuleMatched:
+			if cp != nil {
+				lines = append(lines, "the named rule matched: "+fleetContentPolicyText(cp))
+			} else {
+				lines = append(lines, "the rollout's named content-policy rule matched (hook "+spDash(e.Hook)+")")
+			}
+		}
+	}
+	if e.Reason != "" {
+		if text := fleetReasonText(e.Reason); text != "" {
+			lines = append(lines, e.Reason+": "+text)
+		}
+	}
+	return lines
+}
+
+// fleetEvidenceNotes lists, under the devices table, what each device's
+// content-policy and inference evidence supports or lacks.
+func fleetEvidenceNotes(out io.Writer, rep *fleet.RolloutReport, cp *fleet.ContentPolicyRule) {
+	header := false
+	for _, d := range rep.Devices {
+		for _, e := range d.Evidence {
+			if e.Kind != fleet.EvidenceContentPolicy && e.Kind != fleet.EvidenceInference {
+				continue
+			}
+			for _, line := range fleetEvidenceDetail(e, cp) {
+				if !header {
+					fmt.Fprintln(out, "\nEvidence notes")
+					header = true
+				}
+				fmt.Fprintf(out, "  %s %s: %s\n", d.DeviceID, e.Kind, line)
+			}
+		}
+	}
+}
+
+func fleetStatusCmdOutput(out io.Writer, rep *fleet.RolloutReport, cp *fleet.ContentPolicyRule) {
 	fmt.Fprintf(out, "Fleet rollout %s (revision %d): %s", rep.RolloutID, rep.Revision, rep.State)
 	names := make([]string, len(rep.Rings))
 	for i, r := range rep.Rings {
@@ -556,6 +773,10 @@ func fleetStatusCmdOutput(out io.Writer, rep *fleet.RolloutReport) {
 	}
 	fmt.Fprintf(out, ", %s\n", fleetStageText(names, rep.Stage))
 	fmt.Fprintf(out, "  Access point: %s\n", spDash(rep.AccessPoint))
+	fmt.Fprintf(out, "  Rehearsal:    %s\n", fleetContentPolicyText(cp))
+	if rep.State == fleet.StatePreparing {
+		fmt.Fprintf(out, "  %s\n  %s\n", fleetPreparingText, fleetPreparingNext(rep.RolloutID))
+	}
 	if !rep.GeneratedAt.IsZero() {
 		fmt.Fprintf(out, "  Generated:    %s\n", relTime(rep.GeneratedAt))
 	}
@@ -589,6 +810,7 @@ func fleetStatusCmdOutput(out io.Writer, rep *fleet.RolloutReport) {
 				fleetEvidenceCell(d, fleet.EvidenceContentPolicy), fleetEvidenceCell(d, fleet.EvidenceNetwork), seen)
 		}
 		dt.render(out)
+		fleetEvidenceNotes(out, rep, cp)
 	}
 	if rep.Truncated {
 		fmt.Fprintf(out, "\nOnly the first %d devices are shown; counts cover those devices.\n", len(rep.Devices))
@@ -616,7 +838,13 @@ the content-policy and network columns.`,
 			if spStructured(cmd, rep) {
 				return nil
 			}
-			fleetStatusCmdOutput(cmd.OutOrStdout(), rep)
+			// The report does not carry the rollout's named rule; read it so
+			// the rehearsal evidence is described against what it must show.
+			var cp *fleet.ContentPolicyRule
+			if ro, err := newClient().GetFleetRollout(cmd.Context(), args[0]); err == nil {
+				cp = ro.Spec.ContentPolicy
+			}
+			fleetStatusCmdOutput(cmd.OutOrStdout(), rep, cp)
 			return nil
 		},
 	}
@@ -718,14 +946,18 @@ func fleetDevicesCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "devices",
 		Short: "Enrolled devices: bind a device credential to a ring and an operating system",
-		Long: `An enrolled device binds the verified principal of one device credential to a
-pseudonymous device ID, a ring and an operating system. It holds no hostname,
-serial number or user name. Devices are enrolled one principal at a time.
+		Long: `An enrolled device pins one agent identity binding (an agent and a binding ID)
+to a pseudonymous device ID, a ring and an operating system. The device's
+principal is derived from the binding. It holds no hostname, serial number or
+user name. Devices are enrolled one binding at a time, and each enrollment has
+its own ID that its evidence is kept under, so enrolling a device again starts
+with no evidence.
 
   aiplex fleet devices enroll --agent fleet-devices --binding laptop-17 --ring canary --os macos
 
-Find a device's principal with 'aiplex whoami' run with the device's token. A device that reports before it is enrolled is refused, and the refusal names its
-principal so you can enroll it.`,
+The device reports with that binding's credential. A device that reports before
+it is enrolled is refused (FLEET_DEVICE_NOT_ENROLLED). A shared service credential
+is one identity: any number of machines using it report as one device.`,
 		Example: "  aiplex fleet devices list\n  aiplex fleet devices get dev-0123456789abcdef01234567",
 	}
 	cmd.AddCommand(fleetDevicesListCmd(), fleetDevicesGetCmd(), fleetDevicesEnrollCmd(), fleetDevicesUpdateCmd(), fleetDevicesDeleteCmd())
@@ -750,13 +982,13 @@ func fleetDevicesListCmd() *cobra.Command {
 				fmt.Fprintln(cmd.OutOrStdout(), "No enrolled devices. Enroll one with: aiplex fleet devices enroll --agent <agent> --binding <binding> --ring <ring> --os <os>")
 				return nil
 			}
-			t := newTable(keyCol("ID"), col("RING"), col("OS"), col("ENROLLED"), col("REV"))
+			t := newTable(keyCol("ID"), col("AGENT"), col("BINDING"), idCol("ENROLLMENT"), col("RING"), col("OS"), col("ENROLLED"), col("REV"))
 			for _, r := range list {
 				enrolled := "-"
 				if !r.Spec.EnrolledAt.IsZero() {
 					enrolled = relTime(r.Spec.EnrolledAt)
 				}
-				t.add(r.ID, spDash(r.Spec.Ring), spDash(r.Spec.OS), enrolled, fleetRev(r.Revision))
+				t.add(r.ID, spDash(r.Spec.Agent), spDash(r.Spec.Binding), spDash(r.Spec.EnrollmentID), spDash(r.Spec.Ring), spDash(r.Spec.OS), enrolled, fleetRev(r.Revision))
 			}
 			t.render(cmd.OutOrStdout())
 			return nil
@@ -794,27 +1026,41 @@ func fleetDevicesGetCmd() *cobra.Command {
 			}
 			out, s := cmd.OutOrStdout(), d.Device.Spec
 			fmt.Fprintf(out, "Enrolled device %s (revision %d)\n", d.Device.ID, d.Device.Revision)
-			fmt.Fprintf(out, "  Principal: %s\n", spDash(s.PrincipalID))
-			fmt.Fprintf(out, "  Ring:      %s\n", spDash(s.Ring))
-			fmt.Fprintf(out, "  OS:        %s\n", spDash(s.OS))
+			fmt.Fprintf(out, "  Agent:      %s\n", spDash(s.Agent))
+			fmt.Fprintf(out, "  Binding:    %s\n", spDash(s.Binding))
+			fmt.Fprintf(out, "  Enrollment: %s\n", spDash(s.EnrollmentID))
+			fmt.Fprintf(out, "  Principal:  %s\n", spDash(s.PrincipalID))
+			fmt.Fprintf(out, "  Ring:       %s\n", spDash(s.Ring))
+			fmt.Fprintf(out, "  OS:         %s\n", spDash(s.OS))
 			if !s.EnrolledAt.IsZero() {
-				fmt.Fprintf(out, "  Enrolled:  %s by %s\n", relTime(s.EnrolledAt), spDash(s.EnrolledBy))
+				fmt.Fprintf(out, "  Enrolled:   %s by %s\n", relTime(s.EnrolledAt), spDash(s.EnrolledBy))
 			}
 			if d.RolloutID == "" {
-				fmt.Fprintln(out, "  Rollout:   none covers this device's ring and operating system")
+				fmt.Fprintln(out, "  Rollout:    none covers this device's ring and operating system")
 			} else {
-				fmt.Fprintf(out, "  Rollout:   %s\n", d.RolloutID)
+				fmt.Fprintf(out, "  Rollout:    %s\n", d.RolloutID)
 			}
 			rep := d.Report
 			state := string(rep.State)
 			if rep.Reason != "" {
 				state += " (" + rep.Reason + ")"
 			}
-			fmt.Fprintf(out, "  State:     %s\n", spDash(state))
+			fmt.Fprintf(out, "  State:      %s\n", spDash(state))
 			if rep.LastSeenAt != nil {
-				fmt.Fprintf(out, "  Last seen: %s\n", relTime(*rep.LastSeenAt))
+				fmt.Fprintf(out, "  Last seen:  %s\n", relTime(*rep.LastSeenAt))
 			} else {
-				fmt.Fprintln(out, "  Last seen: never (no device receipt)")
+				fmt.Fprintln(out, "  Last seen:  never (no device receipt)")
+			}
+			var cp *fleet.ContentPolicyRule
+			if d.RolloutID != "" {
+				for _, e := range rep.Evidence {
+					if e.Kind == fleet.EvidenceContentPolicy && e.Claim == fleet.ClaimRuleMatched {
+						if ro, err := newClient().GetFleetRollout(cmd.Context(), d.RolloutID); err == nil {
+							cp = ro.Spec.ContentPolicy
+						}
+						break
+					}
+				}
 			}
 			fmt.Fprintln(out, "\nEvidence")
 			if len(rep.Evidence) == 0 {
@@ -838,6 +1084,9 @@ func fleetDevicesGetCmd() *cobra.Command {
 					line += " (not required)"
 				}
 				fmt.Fprintln(out, line)
+				for _, detail := range fleetEvidenceDetail(e, cp) {
+					fmt.Fprintln(out, "      "+detail)
+				}
 			}
 			return nil
 		},
@@ -853,8 +1102,13 @@ func fleetDevicesEnrollCmd() *cobra.Command {
 identity') to a ring and an operating system (macos, linux or windows). The
 device's principal is derived from the binding, never supplied, and the device ID
 from the tenant and that principal, so enrolling the same binding twice is
-refused. The device reports with the binding's own credential. A disabled or
-unknown binding is refused.`,
+refused (FLEET_DEVICE_ALREADY_ENROLLED). The device reports with the binding's
+own credential, and a device receipt is refused unless it carries that
+binding's verified evidence. An unknown (FLEET_BINDING_NOT_FOUND), disabled
+(FLEET_BINDING_DISABLED) or unsuitable (FLEET_BINDING_UNSUITABLE) binding is
+refused, and so is a retired ring (FLEET_RING_RETIRED). Each enrollment gets its
+own enrollment ID; deleting and enrolling the device again starts with no
+evidence and a new presence code.`,
 		Example: "  aiplex fleet devices enroll --agent fleet-devices --binding laptop-17 --ring canary --os macos",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -961,4 +1215,73 @@ func fleetDevicesDeleteCmd() *cobra.Command {
 	}
 	addYesFlag(cmd, &yes)
 	return cmd
+}
+
+// fleetReasonText is the plain meaning of a reason code on evidence or a
+// receipt. It returns "" for a code it does not know, so a new server code is
+// shown as the code alone and never as a wrong explanation.
+func fleetReasonText(code string) string {
+	switch code {
+	case fleet.ReasonOSMismatch:
+		return "the bundle is for another operating system than this device's"
+	case fleet.ReasonBundleInvalid:
+		return "the enrollment bundle could not be read or is not valid"
+	case fleet.ReasonUntrustedPath:
+		return "a managed file is in a location that is not protected from the developer"
+	case fleet.ReasonCheckFailed:
+		return "the file check could not run"
+	case fleet.ReasonProbeFailed:
+		return "the network probe could not run"
+	case fleet.ReasonDirectEgressOpen:
+		return "the provider was reachable directly, not only through AIPlex"
+	case fleet.ReasonContextShadowed:
+		return "the named context differs from the one the bundle sets"
+	case fleet.ReasonContextNotActive:
+		return "the effective context or URL differs from the bundle's"
+	case fleet.ReasonExchangeNotFound:
+		return "no usage record for this request ID is visible yet"
+	case fleet.ReasonExchangeNotManaged:
+		return "only a client-reported record exists, not one AIPlex made"
+	case fleet.ReasonWrongPlane:
+		return "the record is a managed call that is not a model call, such as a tool call"
+	case fleet.ReasonWrongAccessPoint:
+		return "the record is a model call at another access point than the rollout's"
+	case fleet.ReasonExchangeNotCompleted:
+		return "the managed exchange was refused or failed for a reason other than the checked hook"
+	case fleet.ReasonPolicyNotEnforced:
+		return "the exchange was not denied by the hook it was supposed to trigger"
+	case fleet.ReasonHookResultMissing:
+		return "the usage record has no result from the named hook on the named phase, so the named rule cannot be confirmed"
+	case fleet.ReasonUnrelatedDeny:
+		return "a different hook, phase or rule denied the exchange (a size limit counts), so it does not confirm the claim"
+	case fleet.ReasonPolicyRevisionUnknown:
+		return "the named hook's result carries no policy revision, so it cannot be tied to the rollout's revision"
+	case fleet.ReasonPolicyRevisionMismatch:
+		return "the named hook ran at a different policy revision than the rollout names"
+	case fleet.ReasonHookNotDecided:
+		return "the named hook errored or was skipped, so it made no decision"
+	case fleet.ReasonMultipleAttempts:
+		return "a response-phase denial on an exchange with more than one attempt cannot be attributed to the hook; rehearse again with a single attempt"
+	case fleet.ReasonExchangeAmbiguous:
+		return "more than one managed model record at the access point matches this request ID, so none is chosen"
+	case fleet.ReasonDigestPending:
+		return "the device converged on the previous bundle and is waiting for delivery"
+	case fleet.ReasonUnexpectedDigest:
+		return "the device converged on a bundle this rollout does not name"
+	case fleet.ReasonStale:
+		return "the last observation is older than the rollout's stale window"
+	case fleet.ReasonBeforeConvergence:
+		return "the exchange happened before the device converged on the expected bundle"
+	case fleet.ReasonNoRollout:
+		return "no rollout covers the device's ring and operating system"
+	case fleet.ReasonDeveloperChanged:
+		return "the exchange was made by a developer other than the current sign-in"
+	case fleet.ReasonNotTargeted:
+		return "the device's ring has not been promoted to yet"
+	case fleet.ReasonNoDeviceReceipt:
+		return "the device has never reported"
+	case fleet.ReasonOffline:
+		return "the device's last receipt is older than the offline window"
+	}
+	return ""
 }

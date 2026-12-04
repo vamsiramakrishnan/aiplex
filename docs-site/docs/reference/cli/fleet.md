@@ -16,7 +16,7 @@ devices or change network policy.
 
   aiplex fleet rings create canary -f ring.yaml
   aiplex fleet rollouts create q1-policy -f rollout.yaml
-  aiplex fleet devices enroll --principal spiffe://corp/device/laptop-17 --ring canary --os macos
+  aiplex fleet devices enroll --agent fleet-devices --binding laptop-17 --ring canary --os macos
   aiplex fleet rollouts status q1-policy
   aiplex fleet rollouts promote q1-policy --reason "canary met its gate"
 
@@ -75,6 +75,14 @@ where ring.yaml is:
   display_name: Canary laptops
   gate: {min_verified_percent: 100, min_verified_devices: 1, max_failed_devices: 0}
 
+A ring is removed in two steps. 'retire' refuses new references to it (rollout
+creates, device enrollments and device moves) while existing devices and rollouts
+keep resolving it. 'delete' then removes a retired ring that no device and no
+rollout, in any state, still lists.
+
+  aiplex fleet rings retire canary
+  aiplex fleet rings delete canary --yes
+
 Usage:
   aiplex fleet rings [flags]
   aiplex fleet rings [command]
@@ -88,6 +96,8 @@ Available Commands:
   get         Show one ring
   create      Create a fleet ring from a file
   update      Replace a fleet ring from a file
+  retire      Refuse new references to a ring so it can be deleted
+  reinstate   Allow new references to a retired ring again
   delete      Delete a fleet ring
 
 Flags:
@@ -221,7 +231,7 @@ Exit codes:
 #### `aiplex fleet rings update`
 
 ```text
-Replaces a ring's gate and names.
+Replaces a ring's gate, names and retired flag. A specification file without retired reinstates a retired ring, so start from 'get -o yaml'.
 
 The file replaces the whole specification. It may be a bare specification or the
 record printed by 'aiplex fleet rings get -o yaml'. A record's revision is pinned: the
@@ -260,10 +270,86 @@ Exit codes:
   6  the API could not be reached
 ```
 
+#### `aiplex fleet rings retire`
+
+```text
+Marks the ring retired. A retired ring is refused by rollout create, device
+enroll and device move (FLEET_RING_RETIRED). Devices and rollouts that already
+list it keep resolving it and its gate still applies. This is the step before
+'aiplex fleet rings delete', which also needs every device and rollout that lists
+the ring to be gone. 'aiplex fleet rings reinstate' undoes it.
+
+The write is made at the ring's current revision, read just before it, or at
+--expected-revision; a ring that changed since is refused (exit 5).
+
+Usage:
+  aiplex fleet rings retire <id> [flags]
+
+Examples:
+  aiplex fleet rings retire canary
+
+Flags:
+      --expected-revision uint   Revision the ring must be at (pinned, not read for you). Default: the current revision, read just before the write
+  -h, --help                     help for retire
+
+Global Flags:
+      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug            Show debug output, including raw API errors
+      --no-color         Disable colour (also: NO_COLOR=1)
+  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string     Bearer token (env: AIPLEX_TOKEN)
+      --url string       AIPlex API URL (env: AIPLEX_URL)
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+
+#### `aiplex fleet rings reinstate`
+
+```text
+Clears the ring's retired flag, so rollout creates, device enrollments and device moves may name it again.
+
+The write is made at the ring's current revision, read just before it, or at
+--expected-revision; a ring that changed since is refused (exit 5).
+
+Usage:
+  aiplex fleet rings reinstate <id> [flags]
+
+Examples:
+  aiplex fleet rings reinstate canary
+
+Flags:
+      --expected-revision uint   Revision the ring must be at (pinned, not read for you). Default: the current revision, read just before the write
+  -h, --help                     help for reinstate
+
+Global Flags:
+      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug            Show debug output, including raw API errors
+      --no-color         Disable colour (also: NO_COLOR=1)
+  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string     Bearer token (env: AIPLEX_TOKEN)
+      --url string       AIPlex API URL (env: AIPLEX_URL)
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+
 #### `aiplex fleet rings delete`
 
 ```text
-Deletes a ring that no fleet rollout lists. Enrolled devices keep their ring name until you change them.
+Deletes a ring that is retired and that no device and no rollout lists, in any state (completed and rolled-back rollouts included). Retire the ring first, then delete or move the devices and rollouts that still list it. Enrolled devices keep their ring name until you change them.
 
 Usage:
   aiplex fleet rings delete <id> [flags]
@@ -311,8 +397,24 @@ device needs before it counts as verified.
 Each decision (promote, pause, resume, rollback, complete) needs a reason and is
 recorded with the revision it was made against. A decision that would move past
 a ring whose gate is not met is refused unless you add --override-gate; the
-override is recorded. access_point, bundles and rings cannot change after
-creation: create a new rollout for a new bundle.
+override is recorded. access_point, bundles, rings and content_policy cannot
+change after creation: create a new rollout for a new bundle.
+
+A create first records the rollout as preparing, takes one claim per ring and
+operating system, then activates it in one revision-checked write. While it is
+preparing no device targets it and no gate is evaluated. If a create is
+interrupted, repeating the same create finishes it; a different specification
+for the same ID is refused (FLEET_ROLLOUT_EXISTS), and so is any change to a
+preparing rollout. Delete a preparing rollout to give up on it.
+
+A rollout names the evidence its content-policy rehearsal must show. Without
+content_policy the rehearsal is generic: it shows that a managed hook denied the
+exchange, not which hook or why. To name the rule, add to the specification:
+
+  content_policy: {hook: policy/hook, policy_revision: 3, phase: request, rule: sdp_match}
+
+AIPlex checks the hook, revision and phase against the tenant's hook policies at
+create. For Model Armor sensitive-data protection the positive rule is sdp_match.
 
 Usage:
   aiplex fleet rollouts [flags]
@@ -433,7 +535,22 @@ Exit codes:
 #### `aiplex fleet rollouts create`
 
 ```text
-Create a fleet rollout from a file
+Creates the rollout from a specification file. The create records the rollout as
+preparing, takes one claim per ring and operating system, verifies them and then
+activates the rollout in one revision-checked write. If it is interrupted, run
+the same create again: it finishes the same rollout. A different specification
+for the same ID is refused (FLEET_ROLLOUT_EXISTS).
+
+The specification may name the rule a content-policy rehearsal must show:
+
+  content_policy: {hook: policy/hook, policy_revision: 3, phase: request, rule: sdp_match}
+
+hook is the usage-ledger hook ID, policy_revision the hook policy's current
+revision, phase request or response. AIPlex checks them against the tenant's hook
+policies (FLEET_CONTENT_POLICY_UNKNOWN). For Model Armor sensitive-data
+protection the positive rule is sdp_match. Without content_policy the rehearsal is
+generic and shows only that a managed hook denied the exchange. content_policy
+cannot change after create.
 
 Usage:
   aiplex fleet rollouts create <id> [flags]
@@ -508,7 +625,7 @@ Exit codes:
 #### `aiplex fleet rollouts delete`
 
 ```text
-Deletes a rollout that is completed or rolled back.
+Deletes a rollout that is preparing, completed or rolled back. An active, paused or rolling-back rollout cannot be deleted. Deleting a preparing rollout releases the ring claims it took.
 
 Usage:
   aiplex fleet rollouts delete <id> [flags]
@@ -785,14 +902,18 @@ Exit codes:
 ### `aiplex fleet devices`
 
 ```text
-An enrolled device binds the verified principal of one device credential to a
-pseudonymous device ID, a ring and an operating system. It holds no hostname,
-serial number or user name. Devices are enrolled one principal at a time.
+An enrolled device pins one agent identity binding (an agent and a binding ID)
+to a pseudonymous device ID, a ring and an operating system. The device's
+principal is derived from the binding. It holds no hostname, serial number or
+user name. Devices are enrolled one binding at a time, and each enrollment has
+its own ID that its evidence is kept under, so enrolling a device again starts
+with no evidence.
 
-  aiplex fleet devices enroll --principal spiffe://corp/device/laptop-17 --ring canary --os macos
+  aiplex fleet devices enroll --agent fleet-devices --binding laptop-17 --ring canary --os macos
 
-Find a device's principal with 'aiplex whoami' run with the device's token. A device that reports before it is enrolled is refused, and the refusal names its
-principal so you can enroll it.
+The device reports with that binding's credential. A device that reports before
+it is enrolled is refused (FLEET_DEVICE_NOT_ENROLLED). A shared service credential
+is one identity: any number of machines using it report as one device.
 
 Usage:
   aiplex fleet devices [flags]
@@ -805,7 +926,7 @@ Examples:
 Available Commands:
   list        List enrolled devices
   get         Show an enrolled device and the state of each kind of evidence
-  enroll      Enroll a device credential's principal in a ring
+  enroll      Enroll a device's agent identity binding in a ring
   update      Change an enrolled device's ring or operating system
   delete      Remove an enrolled device
 
@@ -907,23 +1028,30 @@ Exit codes:
 #### `aiplex fleet devices enroll`
 
 ```text
-Binds the verified principal of a device credential to a ring and an operating
-system (macos, linux or windows). The device ID is derived from the tenant and
-the principal, so enrolling the same principal twice is refused. Find a device's
-principal with 'aiplex whoami' run with the device's token, or read it from the
-refusal the device receives on its first report.
+Pins one agent identity binding (an agent and a binding ID, see 'aiplex agents
+identity') to a ring and an operating system (macos, linux or windows). The
+device's principal is derived from the binding, never supplied, and the device ID
+from the tenant and that principal, so enrolling the same binding twice is
+refused (FLEET_DEVICE_ALREADY_ENROLLED). The device reports with the binding's
+own credential, and a device receipt is refused unless it carries that
+binding's verified evidence. An unknown (FLEET_BINDING_NOT_FOUND), disabled
+(FLEET_BINDING_DISABLED) or unsuitable (FLEET_BINDING_UNSUITABLE) binding is
+refused, and so is a retired ring (FLEET_RING_RETIRED). Each enrollment gets its
+own enrollment ID; deleting and enrolling the device again starts with no
+evidence and a new presence code.
 
 Usage:
-  aiplex fleet devices enroll --principal <principal> --ring <ring> --os <os> [flags]
+  aiplex fleet devices enroll --agent <agent> --binding <binding> --ring <ring> --os <os> [flags]
 
 Examples:
-  aiplex fleet devices enroll --principal spiffe://corp/device/laptop-17 --ring canary --os macos
+  aiplex fleet devices enroll --agent fleet-devices --binding laptop-17 --ring canary --os macos
 
 Flags:
-  -h, --help               help for enroll
-      --os string          Operating system: macos, linux or windows
-      --principal string   Verified principal of the device credential
-      --ring string        Ring ID
+      --agent string     Agent registration (client ID) the binding belongs to
+      --binding string   Agent identity binding ID
+  -h, --help             help for enroll
+      --os string        Operating system: macos, linux or windows
+      --ring string      Ring ID
 
 Global Flags:
       --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
@@ -1022,11 +1150,12 @@ Exit codes:
 A device receipt is one observation sent to AIPlex. The device sends two kinds,
 with the device credential, in the system management context:
 
-  aiplex fleet report files --bundle enrollment.json --token-file /path/to/device-token
-  aiplex fleet report network --provider openai --token-file /path/to/device-token
+  aiplex fleet report files --bundle enrollment.json --presence-user alice --token-file /path/to/device-token
+  aiplex fleet report network --provider openai --presence-user alice --token-file /path/to/device-token
 
 The first writes fleet-device.json, next to the system CLI configuration, with the
-device ID and a presence code. The developer sends the other kinds from that
+device ID and a presence code, readable only by the device's assigned OS user
+(--presence-user) or by one configured group (--presence-group). The developer sends the other kinds from that
 device, as themselves, after aiplex login:
 
   aiplex fleet report sign-in --bundle enrollment.json
@@ -1037,12 +1166,17 @@ AIPlex checks sign-in against the developer's verified credential, and inference
 and content-policy against its own usage ledger. File and network results are
 what the device says about itself.
 
+The presence code in that file shows that the authenticated developer presented
+the code the device's last report wrote. It is a bearer code, so a copy can be
+presented elsewhere. It does not show physical presence, device ownership or
+where a model call came from.
+
 Usage:
   aiplex fleet report [flags]
   aiplex fleet report [command]
 
 Examples:
-  aiplex fleet report files --bundle enrollment.json --token-file /path/to/device-token
+  aiplex fleet report files --bundle enrollment.json --presence-user alice --token-file /path/to/device-token
   aiplex fleet report sign-in --bundle enrollment.json
 
 Available Commands:
@@ -1085,21 +1219,34 @@ UNTRUSTED_PATH, BUNDLE_INVALID or CHECK_FAILED), never the error text.
 
 Run it in the device's system management context with the device credential.
 It then writes fleet-device.json next to the system CLI configuration with the
-device ID and a presence code; the code is not printed. The token comes from
---token-file (or - for stdin); it is never a flag value.
+device ID and a presence code; the code is not printed. The file is owned by the
+account that runs the command and readable only by the device's assigned OS user
+(--presence-user) or, on a shared workstation, by one configured group
+(--presence-group). One of the two is required, and a reader that does not exist
+is refused before anything is sent. Every device report replaces the file, so a
+re-enrolled device's new code overwrites the old one.
+
+The presence code in that file shows that the authenticated developer presented
+the code the device's last report wrote. It is a bearer code, so a copy can be
+presented elsewhere. It does not show physical presence, device ownership or
+where a model call came from.
+
+The token comes from --token-file (or - for stdin); it is never a flag value.
 
 Usage:
   aiplex fleet report files --bundle FILE|- [flags]
 
 Examples:
-  aiplex fleet report files --bundle enrollment.json --token-file /path/to/device-token
-  aiplex fleet report files --bundle enrollment.json --previous previous.json --token-file /path/to/device-token
+  aiplex fleet report files --bundle enrollment.json --presence-user alice --token-file /path/to/device-token
+  aiplex fleet report files --bundle enrollment.json --previous previous.json --presence-group dev-workstation --token-file /path/to/device-token
 
 Flags:
-      --bundle string       Enrollment JSON from mdm export, or - for stdin
-  -h, --help                help for files
-      --previous string     Previously approved enrollment JSON, when the bundle is not a transition
-      --token-file string   File containing the device token, or - for stdin (default: the normal credentials)
+      --bundle string           Enrollment JSON from mdm export, or - for stdin
+  -h, --help                    help for files
+      --presence-group string   OS group that may read fleet-device.json, for shared workstations: a group of exactly the users to allow
+      --presence-user string    OS user who may read fleet-device.json: the device's assigned user (one of --presence-user and --presence-group is required)
+      --previous string         Previously approved enrollment JSON, when the bundle is not a transition
+      --token-file string       File containing the device token, or - for stdin (default: the normal credentials)
 
 Global Flags:
       --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
@@ -1133,17 +1280,26 @@ Tries a direct TLS connection to the provider's public API host
 A completed connection through a TLS-inspecting proxy that the device trusts is
 reported as reachable: the probe cannot see where the proxy sends the traffic.
 Run it in the device's system management context with the device credential.
+Like the files report it rewrites fleet-device.json, so it takes the same
+--presence-user or --presence-group, and one of them is required.
+
+The presence code in that file shows that the authenticated developer presented
+the code the device's last report wrote. It is a bearer code, so a copy can be
+presented elsewhere. It does not show physical presence, device ownership or
+where a model call came from.
 
 Usage:
   aiplex fleet report network --provider openai|anthropic|google [flags]
 
 Examples:
-  aiplex fleet report network --provider openai --token-file /path/to/device-token
+  aiplex fleet report network --provider openai --presence-user alice --token-file /path/to/device-token
 
 Flags:
-  -h, --help                help for network
-      --provider string     Provider to probe: openai, anthropic or google
-      --token-file string   File containing the device token, or - for stdin (default: the normal credentials)
+  -h, --help                    help for network
+      --presence-group string   OS group that may read fleet-device.json, for shared workstations: a group of exactly the users to allow
+      --presence-user string    OS user who may read fleet-device.json: the device's assigned user (one of --presence-user and --presence-group is required)
+      --provider string         Provider to probe: openai, anthropic or google
+      --token-file string       File containing the device token, or - for stdin (default: the normal credentials)
 
 Global Flags:
       --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)

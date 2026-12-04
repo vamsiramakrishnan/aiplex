@@ -231,6 +231,14 @@ func fleetPrintReceipt(cmd *cobra.Command, r *fleet.ReceiptResult, extra ...stri
 	fmt.Fprintf(out, "  Outcome: %s\n", spDash(r.Outcome))
 	if r.Reason != "" {
 		fmt.Fprintf(out, "  Reason:  %s\n", r.Reason)
+		if text := fleetReasonText(r.Reason); text != "" {
+			fmt.Fprintf(out, "           %s\n", text)
+		}
+	}
+	if r.Kind == fleet.EvidenceContentPolicy && r.Outcome == fleet.OutcomeEnforced {
+		// The receipt does not carry the claim; rollouts status and devices
+		// get show whether the rollout's named rule matched.
+		fmt.Fprintf(out, "  Claim:   %s. Whether the rollout's named rule matched is shown by: aiplex fleet devices get %s\n", fleetHookDeniedText, r.DeviceID)
 	}
 	for _, l := range extra {
 		fmt.Fprintln(out, "  "+l)
@@ -241,20 +249,21 @@ func fleetPrintReceipt(cmd *cobra.Command, r *fleet.ReceiptResult, extra ...stri
 // enrolled, naming the command an administrator runs.
 func fleetNotEnrolled(apiErr *aiplex.Error, osName string) *cliError {
 	principal, _ := apiErr.Details["principal_id"].(string)
-	if principal == "" {
-		principal = "<principal>"
-	}
 	if osName == "" {
 		osName = "<os>"
 	}
+	hints := []string{
+		"Ask an administrator to enroll this device: aiplex fleet devices enroll --agent <agent> --binding <binding> --ring <ring> --os " + osName,
+		"The device must report with the credential of the agent identity binding it is enrolled with.",
+	}
+	if principal != "" {
+		hints = append(hints, "This credential's principal is "+principal+".")
+	}
 	return &cliError{
-		msg:  "this device is not enrolled",
-		code: exitAuth,
-		err:  apiErr,
-		hints: []string{
-			"Ask an administrator to enroll this device: aiplex fleet devices enroll --principal " + principal + " --ring <ring> --os " + osName,
-			"Nothing was recorded.",
-		},
+		msg:   "this device is not enrolled",
+		code:  exitAuth,
+		err:   apiErr,
+		hints: append(hints, "Nothing was recorded."),
 	}
 }
 
