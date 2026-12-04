@@ -6,6 +6,7 @@ import { FleetDevices, FleetRings, FleetRollouts } from '../pages/Fleet'
 import { accessFrom } from '../hooks/useAccess'
 import * as api from '../api/fleet'
 import StatusBadge, { statusPresentation, statusTone } from '../components/StatusBadge'
+import * as client from '../api/client'
 
 vi.mock('../api/client', async (orig) => ({ ...(await orig<typeof import('../api/client')>()), authenticatedRequest: vi.fn() }))
 vi.mock('../hooks/useAuth', () => ({ useAuth: () => ({ user: null }), useOptionalAuth: () => null }))
@@ -211,8 +212,12 @@ describe('Fleet rollouts', () => {
     // A content policy kind the device never reported is unknown, not passed.
     const cp = within(evidence).getByText('Content policy').closest('tr')!
     expect(within(cp).getByText('unknown', { selector: '[data-status-domain="fleet"]' })).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Explain a request' }))
+    // The reported request ID opens the request explainer already looked up.
+    vi.mocked(client.authenticatedRequest).mockResolvedValue({ request_id: 'req-123', truncated: false, exchanges: [] })
+    fireEvent.click(within(evidence).getByRole('button', { name: 'Explain request req-123' }))
     expect(screen.getByText('Explain a request', { selector: 'h2' })).toBeInTheDocument()
+    expect(screen.getByLabelText('Request ID')).toHaveValue('req-123')
+    await waitFor(() => expect(client.authenticatedRequest).toHaveBeenCalledWith('/api/v1/usage/requests/req-123/explanation', expect.anything()))
   })
 
   it('shows an absent last seen as unknown', async () => {

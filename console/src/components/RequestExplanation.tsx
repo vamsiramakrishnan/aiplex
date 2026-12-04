@@ -5,9 +5,10 @@ import { authenticatedRequest, pathSegment } from '../api/client'
 import { ErrorPanel } from './UsageError'
 import { Button, Field, Loading, Notice, Section, Table, Td, Th, inputClass } from './ui'
 
-export function RequestExplanation() {
-  const [draft, setDraft] = useState('')
-  const [id, setId] = useState('')
+/** Explains a request by ID. requestId, when given, is looked up at once and stays editable. */
+export function RequestExplanation({ requestId = '' }: { requestId?: string } = {}) {
+  const [draft, setDraft] = useState(requestId)
+  const [id, setId] = useState(requestId)
   const result = useQuery({
     queryKey: ['usage', 'request-explanation', id],
     enabled: !!id,

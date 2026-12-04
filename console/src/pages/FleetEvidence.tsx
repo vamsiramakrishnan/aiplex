@@ -6,12 +6,10 @@ import { KIND_LABEL, establishedBy, evidenceOf, osLabel } from './FleetCommon'
 
 /**
  * One device's evidence, kind by kind: state, outcome, reason, when it was observed and who established it. A kind the
- * report does not carry reads "unknown", never as passed. The request ID of a verified exchange can be traced with the
- * request explainer.
+ * report does not carry reads "unknown", never as passed. Each reported request ID opens the request explainer for it.
  */
 export default function DeviceEvidence({ report }: { report: DeviceReport }) {
-  const [explain, setExplain] = useState(false)
-  const requestIds = (report.evidence ?? []).flatMap((e) => (e.request_id ? [e.request_id] : []))
+  const [explainId, setExplainId] = useState('')
   return <div className="space-y-3">
     <p className="text-sm text-muted">
       {osLabel(report.os)} device in ring {report.ring}.
@@ -36,15 +34,13 @@ export default function DeviceEvidence({ report }: { report: DeviceReport }) {
             {e.digest && <div>Digest <Code>{e.digest}</Code></div>}
             {e.provider && <div>Provider {e.provider}</div>}
             {e.harness && <div>Harness {e.harness} (as the reporter states)</div>}
-            {e.request_id && <div>Request <Code copyText={e.request_id} copyLabel="request ID">{e.request_id}</Code></div>}
+            {e.request_id && <div className="flex flex-wrap items-center gap-2">Request <Code copyText={e.request_id} copyLabel="request ID">{e.request_id}</Code>
+              <Button size="sm" aria-label={`Explain request ${e.request_id}`} aria-pressed={explainId === e.request_id} onClick={() => setExplainId(explainId === e.request_id ? '' : e.request_id!)}>{explainId === e.request_id ? 'Hide explanation' : 'Explain'}</Button></div>}
             {!e.digest && !e.provider && !e.harness && !e.request_id && <span className="text-muted">none</span>}
           </Td>
         </tr>)
       })}</tbody>
     </Table>
-    {requestIds.length > 0 && <div className="space-y-2">
-      <Button size="sm" aria-expanded={explain} onClick={() => setExplain(!explain)}>{explain ? 'Hide request explainer' : 'Explain a request'}</Button>
-      {explain && <RequestExplanation />}
-    </div>}
+    {explainId && <RequestExplanation key={explainId} requestId={explainId} />}
   </div>
 }
