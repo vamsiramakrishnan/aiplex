@@ -137,6 +137,7 @@ made.
 | `cache` | Set when the access-point model has a response cache: `status` (`hit`, `miss`, `bypass`), `reason` (why it bypassed or was not stored) and `scope`. |
 | `cached_response_usage` | On a cache hit, the usage of the original exchange whose answer was replayed. It is not provider usage of this exchange: on a hit `usage` is all zero and the cost is `{"basis": "cached", "amount": "0"}`. Summaries never add it to token totals. |
 | `tool_policy_rule` | The identifier of the [policy rule](tool-policy-rules.md) that refused a tool call (`error_class` `tool_policy_denied` or `tool_policy_error`). Omitted otherwise and for the default deny. Never the arguments. |
+| `delegation_run_id`, `root_request_id` | Shared across managed descendants of a digest-pinned shared-agent delegation. The run ID is server-issued. The root request ID and immediate `parent_request_id` correlate the exchange with its caller. |
 | `quota_attempt_id` | QuotaPlex attempt, when quota admitted the exchange. |
 | `session` | `true` for a WebSocket session. One record covers the whole session, and its usage is final only with a terminal observation. Omitted otherwise. |
 | `request_id` | The request's correlation identifier (`X-Request-Id`). |

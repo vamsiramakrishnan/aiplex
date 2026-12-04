@@ -28,6 +28,8 @@ discovery endpoint, `GET /api/v1/modules`.
 | ClientPlex | `clients` | `GET /api/v1/clients/profiles` |
 | QuotaPlex | `quota`, `budgets` | `GET /api/v1/quota/policy` |
 
+A2APlex publishes `a2aplex.managed-delegation` for [pinned in-process child agents](a2a-skills-audit.md#invoke-pinned-child-agents). The access point and caller authorize each invocation. An optional subtree cost ceiling requires QuotaPlex.
+
 QuotaPlex publishes `quota.managed-agent` for request-count accounting on
 bound native agent connections. It meters the HTTP exchange. Token use and
 downstream calls inside the remote agent require separate instrumentation.

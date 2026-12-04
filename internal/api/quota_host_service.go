@@ -588,6 +588,11 @@ func (h *QuotaHost) prepare(ctx context.Context, r *http.Request, in QuotaInvoca
 			filteredParents = append(filteredParents, pid)
 		}
 	}
+	delegationDraws, err := delegationFrom(r.Context()).costDraws(in, tenant.policy.Policy().Meters)
+	if err != nil {
+		return nil, err
+	}
+	budgetSet.Draws = append(budgetSet.Draws, delegationDraws...)
 	demand := quotaplex.Demand{Version: quotaplex.Version, Context: request, Principal: principal, Actor: actor, LogicalOperationID: logical, AttemptID: attempt, ParentAttemptIDs: filteredParents, PayloadDigest: payloadDigest, Target: target, FundingAccountID: requestedFunding, Bounds: bounds, RequireModelVersion: quotaStrictProfile(binding.Profile), Budgets: budgetSet.Draws}
 	authorize := func(callCtx context.Context, pinned quotaplex.Demand) error {
 		if err := h.assertBindingActive(callCtx, request.TenantID, binding.ID); err != nil {

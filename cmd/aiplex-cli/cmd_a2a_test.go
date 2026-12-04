@@ -738,3 +738,25 @@ func TestA2ASharedAgentFlagsSayWhatRunsAndWhatIsOnlyDeclared(t *testing.T) {
 		t.Errorf("--delegate is an invocation, not a delegation record:\n%s", out)
 	}
 }
+
+func TestA2ASharedPartialDelegationRecoveryKeepsRoot(t *testing.T) {
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		fmt.Fprint(w, `{"code":"DELEGATION_DENIED","message":"pinned child access refused","request_id":"req-root","details":{"delegation_run_id":"run-server","completed_children":[{"agent_id":"first","request_id":"req-first"}]}}`)
+	}))
+	defer server.Close()
+	t.Setenv("AIPLEX_URL", server.URL)
+	cmd := a2aCmd()
+	_, err := runSP(t, "", cmd, "shared", "invoke", "review", "--access-point", "team", "--input", "hello")
+	if err == nil {
+		t.Fatal("partial run appeared successful")
+	}
+	ce := explain(cmd, nil, err)
+	text := strings.Join(ce.hints, " ")
+	if ce.code != exitAuth || calls != 1 || !strings.Contains(text, "Earlier children may have completed") || !strings.Contains(text, "--request-id req-root") || strings.Contains(text, "role binding") {
+		t.Fatalf("unsafe recovery: %d %d %s", calls, ce.code, text)
+	}
+}

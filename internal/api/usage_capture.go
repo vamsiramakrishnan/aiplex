@@ -111,6 +111,10 @@ func (h *ConnectedHandler) beginUsage(w http.ResponseWriter, r *http.Request, te
 	c := &usageCapture{h: h, r: r, started: time.Now().UTC(), span: span}
 	c.writer = &usageWriter{ResponseWriter: w}
 	c.record = usageledger.Record{TenantID: tenant, Plane: plane, ResourceID: resourceID, Source: usageledger.SourceManaged, Requests: 1, RequestID: GetRequestID(r.Context()), ParentRequestID: parentRequestIDFrom(r.Context()), TraceID: telemetry.TraceID(ctx), SpanID: telemetry.SpanID(ctx)}
+	if grant := delegationFrom(r.Context()); grant != nil {
+		c.record.RootRequestID = grant.run.rootRequest
+		c.record.DelegationRunID = grant.run.id
+	}
 	if identity := GetWIFIdentity(r.Context()); identity != nil {
 		c.record.PrincipalID = identity.PrincipalID
 		c.record.PrincipalDisplay = principalDisplay(identity)
@@ -874,7 +878,7 @@ func (h *QuotaHost) budgetsDrawn(ctx context.Context, tenant, attempt string) []
 	seen := map[string]bool{}
 	var ids []string
 	for _, b := range info.Plan.Budgets {
-		if b.BudgetID != "" && !seen[b.BudgetID] {
+		if b.BudgetID != "" && !strings.HasPrefix(b.BudgetID, "delegation/") && !seen[b.BudgetID] {
 			seen[b.BudgetID] = true
 			ids = append(ids, b.BudgetID)
 		}

@@ -699,11 +699,12 @@ Exit codes:
 ```text
 Creates a shared agent and publishes its first immutable version.
 
-When invoked, a version runs one of two ways. With --model it calls that model
+With --model the version calls that model
 through an access point. With --delegate it instead sends one managed invocation
 to that saved agent connection, which the invoking caller must be allowed to
 invoke. That is an invocation, not a delegation record: it records no
-delegation history.
+delegation history. A manifest with delegation.children runs its digest-pinned
+shared agents in order through the same access point.
 
 --tool-ref and --subagent-ref are descriptive references stored with the
 version and shown by 'aiplex a2a shared get' as declared. Nothing calls those
@@ -842,11 +843,12 @@ Exit codes:
 ```text
 Publishes a new immutable version of a shared agent.
 
-When invoked, a version runs one of two ways. With --model it calls that model
+With --model the version calls that model
 through an access point. With --delegate it instead sends one managed invocation
 to that saved agent connection, which the invoking caller must be allowed to
 invoke. That is an invocation, not a delegation record: it records no
-delegation history.
+delegation history. A manifest with delegation.children runs its digest-pinned
+shared agents in order through the same access point.
 
 --tool-ref and --subagent-ref are descriptive references stored with the
 version and shown by 'aiplex a2a shared get' as declared. Nothing calls those

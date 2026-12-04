@@ -961,6 +961,8 @@ export interface UsageRecord {
   clientId?: string | null;
   callerGroups?: string[] | null;
   parentRequestId?: string | null;
+  rootRequestId?: string | null;
+  delegationRunId?: string | null;
   quotaAttemptId?: string | null;
   session?: boolean | null;
   errorClass?: string | null;
@@ -1028,6 +1030,8 @@ export function parseUsageRecord(value: unknown): UsageRecord {
     clientId: optString(obj, "client_id", "UsageRecord"),
     callerGroups: obj["caller_groups"] == null ? null : stringList(obj, "caller_groups", "UsageRecord"),
     parentRequestId: optString(obj, "parent_request_id", "UsageRecord"),
+    rootRequestId: optString(obj, "root_request_id", "UsageRecord"),
+    delegationRunId: optString(obj, "delegation_run_id", "UsageRecord"),
     quotaAttemptId: optString(obj, "quota_attempt_id", "UsageRecord"),
     session: optBoolean(obj, "session", "UsageRecord"),
     errorClass: optString(obj, "error_class", "UsageRecord"),

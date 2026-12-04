@@ -101,16 +101,19 @@ type SharedAgentPublishResponse struct {
 
 // SharedAgentInvokeResponse is the wire payload of a managed SharedAgent invocation.
 type SharedAgentInvokeResponse struct {
-	AgentID              string            `json:"agent_id"`
-	Version              string            `json:"version"`
-	Digest               string            `json:"digest"`
-	RequestID            string            `json:"request_id"`
-	Model                string            `json:"model,omitempty"`
-	DelegateConnectionID string            `json:"delegate_connection_id,omitempty"`
-	SkillDigests         map[string]string `json:"skill_digests,omitempty"`
-	Output               string            `json:"output"`
-	Response             json.RawMessage   `json:"response,omitempty"`
-	Trust                trust.Summary     `json:"trust"`
+	RootRequestID        string                      `json:"root_request_id,omitempty"`
+	DelegationRunID      string                      `json:"delegation_run_id,omitempty"`
+	Children             []agentplex.ChildInvocation `json:"children,omitempty"`
+	AgentID              string                      `json:"agent_id"`
+	Version              string                      `json:"version"`
+	Digest               string                      `json:"digest"`
+	RequestID            string                      `json:"request_id"`
+	Model                string                      `json:"model,omitempty"`
+	DelegateConnectionID string                      `json:"delegate_connection_id,omitempty"`
+	SkillDigests         map[string]string           `json:"skill_digests,omitempty"`
+	Output               string                      `json:"output"`
+	Response             json.RawMessage             `json:"response,omitempty"`
+	Trust                trust.Summary               `json:"trust"`
 }
 
 func (h *ConnectedHandler) agentTierLookup(tenant string) agentplex.TierLookup {
@@ -531,29 +534,30 @@ func (h *ConnectedHandler) ListSharedAgents(w http.ResponseWriter, r *http.Reque
 }
 
 type createSharedAgentEnvelope struct {
-	ID                   string               `json:"id,omitempty"`
-	Version              string               `json:"version,omitempty"`
-	Notes                string               `json:"notes,omitempty"`
-	Owner                sharing.Owner        `json:"owner,omitempty"`
-	Visibility           sharing.Visibility   `json:"visibility,omitempty"`
-	Grants               []sharing.Grant      `json:"grants,omitempty"`
-	Spec                 json.RawMessage      `json:"spec,omitempty"`
-	Name                 string               `json:"name,omitempty"`
-	Description          string               `json:"description,omitempty"`
-	Instructions         string               `json:"instructions,omitempty"`
-	Model                string               `json:"model,omitempty"`
-	AccessPointID        string               `json:"access_point_id,omitempty"`
-	DelegateConnectionID string               `json:"delegate_connection_id,omitempty"`
-	SkillRefs            []agentplex.SkillPin `json:"skill_refs,omitempty"`
-	ToolRefs             []string             `json:"tool_refs,omitempty"`
-	SubagentRefs         []string             `json:"subagent_refs,omitempty"`
-	MaxTokens            int                  `json:"max_tokens,omitempty"`
-	Temperature          *float64             `json:"temperature,omitempty"`
-	InputSchema          map[string]any       `json:"input_schema,omitempty"`
-	OutputSchema         map[string]any       `json:"output_schema,omitempty"`
-	Tags                 map[string]string    `json:"tags,omitempty"`
-	Revision             *uint64              `json:"revision,omitempty"`
-	ExpectedRevision     *uint64              `json:"expected_revision,omitempty"`
+	ID                   string                `json:"id,omitempty"`
+	Version              string                `json:"version,omitempty"`
+	Notes                string                `json:"notes,omitempty"`
+	Owner                sharing.Owner         `json:"owner,omitempty"`
+	Visibility           sharing.Visibility    `json:"visibility,omitempty"`
+	Grants               []sharing.Grant       `json:"grants,omitempty"`
+	Spec                 json.RawMessage       `json:"spec,omitempty"`
+	Name                 string                `json:"name,omitempty"`
+	Description          string                `json:"description,omitempty"`
+	Instructions         string                `json:"instructions,omitempty"`
+	Model                string                `json:"model,omitempty"`
+	AccessPointID        string                `json:"access_point_id,omitempty"`
+	DelegateConnectionID string                `json:"delegate_connection_id,omitempty"`
+	Delegation           *agentplex.Delegation `json:"delegation,omitempty"`
+	SkillRefs            []agentplex.SkillPin  `json:"skill_refs,omitempty"`
+	ToolRefs             []string              `json:"tool_refs,omitempty"`
+	SubagentRefs         []string              `json:"subagent_refs,omitempty"`
+	MaxTokens            int                   `json:"max_tokens,omitempty"`
+	Temperature          *float64              `json:"temperature,omitempty"`
+	InputSchema          map[string]any        `json:"input_schema,omitempty"`
+	OutputSchema         map[string]any        `json:"output_schema,omitempty"`
+	Tags                 map[string]string     `json:"tags,omitempty"`
+	Revision             *uint64               `json:"revision,omitempty"`
+	ExpectedRevision     *uint64               `json:"expected_revision,omitempty"`
 }
 
 func extractAgentSpecFromEnvelope(env createSharedAgentEnvelope) (agentplex.AgentSpec, error) {
@@ -583,6 +587,7 @@ func extractAgentSpecFromEnvelope(env createSharedAgentEnvelope) (agentplex.Agen
 		Model:                env.Model,
 		AccessPointID:        env.AccessPointID,
 		DelegateConnectionID: env.DelegateConnectionID,
+		Delegation:           env.Delegation,
 		SkillRefs:            env.SkillRefs,
 		ToolRefs:             env.ToolRefs,
 		SubagentRefs:         env.SubagentRefs,
@@ -633,7 +638,7 @@ func (h *ConnectedHandler) createSharedAgentForCaller(w http.ResponseWriter, r *
 		Owner:      env.Owner,
 		Visibility: env.Visibility,
 		Grants:     env.Grants,
-	})
+	}, h.agentTierLookup(tenant))
 	if err != nil {
 		writeAgentPlexError(w, r, err)
 		return
@@ -2121,7 +2126,7 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 
 	// Validate user messages and resolve execution AccessPoint BEFORE any trust/CEL checks or ledger writes (F-04, F-07).
 	var userMsgs []map[string]any
-	if ver.Spec.DelegateConnectionID == "" {
+	if ver.Spec.DelegateConnectionID == "" && ver.Spec.Delegation == nil {
 		var uErr error
 		userMsgs, uErr = extractUserMessages(inPayload)
 		if uErr != nil {
@@ -2140,7 +2145,7 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 
 	effectiveAP := ap
 	effectiveCall := call
-	if ver.Spec.DelegateConnectionID == "" {
+	if ver.Spec.DelegateConnectionID == "" && ver.Spec.Delegation == nil {
 		resolvedAP, resolvedCall, errStatus, errCode, errMsg, okAP := h.resolveModelExecutionAccessPoint(r, tenant, ap, call, reqAPID, ver.Spec.Model)
 		if !okAP {
 			Error(w, r, errStatus, errCode, errMsg)
@@ -2161,6 +2166,30 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 		r = r.WithContext(withAccessPointCall(r.Context(), effectiveCall))
 	}
 
+	if ver.Spec.Delegation != nil {
+		if effectiveCall == nil || effectiveCall.admission == nil {
+			Error(w, r, http.StatusForbidden, "ACCESS_POINT_REQUIRED", "invoke managed delegation through an admitted access point")
+			return
+		}
+		if ver.Spec.Delegation.MaxCostUSD != "" && h.Quota == nil {
+			Error(w, r, http.StatusServiceUnavailable, "QUOTA_UNAVAILABLE", "delegation has a cost ceiling and requires QuotaPlex")
+			return
+		}
+		// Managed delegation forwards a single text input. Disallow fields it cannot faithfully forward.
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(rawBody, &fields); err != nil || strings.TrimSpace(inPayload.Input) == "" {
+			Error(w, r, 400, "INVALID_INVOCATION", "managed delegation requires input text")
+			return
+		}
+		for name := range fields {
+			switch name {
+			case "input", "version", "digest":
+			default:
+				Error(w, r, 400, "INVALID_INVOCATION", "managed delegation accepts only input, version and digest")
+				return
+			}
+		}
+	}
 	preTrust, err := h.evaluateAgentTrust(r.Context(), tenant, shared, ver.Digest)
 	if err != nil {
 		writeAgentPlexError(w, r, err)
@@ -2168,6 +2197,11 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 	}
 
 	r, parentReqID := ensureRequestID(r)
+	if ver.Spec.Delegation != nil && delegationFrom(r.Context()) == nil {
+		var cancel context.CancelFunc
+		r, cancel = startDelegation(r, h.now(), parentReqID)
+		defer cancel()
+	}
 	delegateForwardBody := rawBody
 	if ver.Spec.DelegateConnectionID != "" {
 		connID := ver.Spec.DelegateConnectionID
@@ -2383,7 +2417,7 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 	if effectiveCall != nil {
 		childDispatchCtx = withAccessPointCall(childDispatchCtx, effectiveCall)
 	}
-	if ver.Spec.DelegateConnectionID == "" {
+	if ver.Spec.DelegateConnectionID == "" && ver.Spec.Delegation == nil {
 		sysPrompt := composeSystemPrompt(ver.Spec.Instructions, skillSections)
 		var mStatus int
 		var mCode, mMsg string
@@ -2447,6 +2481,8 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 	var quotaFailedErr error
 	var outputText string
 	var rawRespJSON json.RawMessage
+	var children []agentplex.ChildInvocation
+	var rootRequestID string
 	var childFailed bool
 	var childFailStatus int
 	var childFailHeaders http.Header
@@ -2540,6 +2576,27 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 			}
 		}
 
+		if ver.Spec.Delegation != nil {
+			childBuf := newBufferedResponseWriter()
+			var delegationErr error
+			children, outputText, rootRequestID, delegationErr = h.invokeDelegateChildren(childBuf, r.WithContext(childDispatchCtx), tenant, caller, shared, ver, effectiveAP, effectiveCall, parentReqID, parentAttemptID, inPayload.Input, rawBody)
+			status := childBuf.statusCode()
+			if delegationErr != nil {
+				childFailed, childFailStatus, childFailHeaders, childFailBody = true, status, childBuf.Header(), childBuf.body.Bytes()
+				parentUsage.noteClass(childInvocationErrorClass(status, childFailHeaders, childFailBody, "child_invocation_failed"))
+			}
+			// The parent ran its orchestration even when a later sibling was refused.
+			// Account for its local invocation separately from each child's provider usage.
+			if finErr := finishSharedAgentQuotaLease(r.Context(), parentLease, shared, ver, http.StatusOK, delegationErr); finErr != nil {
+				quotaFailedErr = finErr
+				parentUsage.noteError(finErr)
+				pw.WriteHeader(quotaErrorStatus(finErr))
+				return
+			}
+			pw.WriteHeader(status)
+			return
+		}
+
 		if ver.Spec.DelegateConnectionID != "" {
 			inner := delegateRequest(r.WithContext(childDispatchCtx), effectiveCall, "/api/v1/a2a/connections/"+ver.Spec.DelegateConnectionID+"/invoke", ver.Spec.DelegateConnectionID, delegateForwardBody)
 			namespaceChildIdempotencyHeader(inner.Header, "child-delegate:"+shared.ID)
@@ -2602,7 +2659,16 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 	}()
 
 	h.flushLedger()
+	if ver.Spec.Delegation != nil && parentAttemptID != "" {
+		w.Header().Set(execution.AttemptHeader, parentAttemptID)
+	}
 	if quotaFailedErr != nil {
+		if ver.Spec.Delegation != nil && parentAttemptID != "" {
+			failure := newBufferedResponseWriter()
+			writeQuotaFailure(failure, r, quotaFailedErr)
+			writeDelegationFailure(w, r, failure.statusCode(), failure.Header(), failure.body.Bytes(), children)
+			return
+		}
 		writeQuotaFailure(w, r, quotaFailedErr)
 		return
 	}
@@ -2613,6 +2679,10 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 	}
 
 	if childFailed {
+		if ver.Spec.Delegation != nil {
+			writeDelegationFailure(w, r, childFailStatus, childFailHeaders, childFailBody, children)
+			return
+		}
 		copyBufferedHeaders(w.Header(), childFailHeaders)
 		w.WriteHeader(childFailStatus)
 		_, _ = w.Write(childFailBody)
@@ -2625,8 +2695,15 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 	if len(skillDigests) == 0 {
 		skillDigests = nil
 	}
+	var runID string
+	if grant := delegationFrom(r.Context()); grant != nil {
+		runID = grant.run.id
+		rootRequestID = grant.run.rootRequest
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	JSON(w, http.StatusOK, SharedAgentInvokeResponse{
+		DelegationRunID: runID,
+		RootRequestID:   rootRequestID, Children: children,
 		AgentID:              shared.ID,
 		Version:              ver.Version,
 		Digest:               ver.Digest,
