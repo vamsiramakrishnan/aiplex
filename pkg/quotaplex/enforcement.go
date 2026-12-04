@@ -52,6 +52,7 @@ func copyDemand(d Demand) Demand {
 		d.Actor = &actor
 	}
 	d.Bounds = CloneVector(d.Bounds)
+	d.ParentAttemptIDs = slices.Clone(d.ParentAttemptIDs)
 	return d
 }
 

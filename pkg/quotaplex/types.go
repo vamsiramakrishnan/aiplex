@@ -257,6 +257,10 @@ type ConcurrencyLimit struct {
 	RuleID     string `json:"rule_id"`
 	Limit      int64  `json:"limit"`
 	Demand     int64  `json:"demand"`
+	// OwnerAttemptID identifies the root attempt whose permit this child
+	// shares. Its durable reference survives either attempt finishing first.
+	// Empty means this attempt acquired its own permit.
+	OwnerAttemptID string `json:"owner_attempt_id,omitempty"`
 }
 
 type Plan struct {

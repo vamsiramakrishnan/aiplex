@@ -609,7 +609,7 @@ func (r *Recovery) resolveAttempt(ctx context.Context, tenant, id string) (bool,
 		if err := tx.Put(attemptRecoveryKind, id, state); err != nil {
 			return err
 		}
-		info = AttemptInfo{Demand: attempt.Demand, Plan: attempt.Plan, Decision: attempt.Decision, AdmittedAt: attempt.AdmittedAt, Claim: attempt.DispatchClaim, DispatchAt: attempt.DispatchAt, UnknownReason: attempt.UnknownReason, Actual: attempt.Actual, ProviderResource: attempt.ProviderResource}
+		info = AttemptInfo{Demand: attempt.Demand, Plan: attempt.Plan, Decision: attempt.Decision, AdmittedAt: attempt.AdmittedAt, Claim: attempt.DispatchClaim, DispatchAt: attempt.DispatchAt, UnknownReason: attempt.UnknownReason, Actual: attempt.Actual, ProviderResource: attempt.ProviderResource, ConcurrencyReferences: attempt.ConcurrencyReferences}
 		return nil
 	})
 	if err != nil {
