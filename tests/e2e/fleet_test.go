@@ -13,6 +13,7 @@ import (
 
 	"github.com/vamsiramakrishnan/aiplex/internal/devstack"
 	"github.com/vamsiramakrishnan/aiplex/pkg/fleet"
+	"github.com/vamsiramakrishnan/aiplex/pkg/mdm"
 )
 
 // fleetStatus runs `aiplex fleet rollouts status <id> -o json` as the admin.
@@ -105,8 +106,7 @@ func TestFleetRolloutEvidenceEndToEnd(t *testing.T) {
 		t.Fatalf("whoami principal %q, the mint answer said %q", principal, device.PrincipalID)
 	}
 
-	// 2. A real bundle: render a Linux enrollment for the seeded access point
-	// and take its digest from `aiplex mdm plan`.
+	// 2. A real bundle: render a Linux enrollment for the seeded access point.
 	outDir := filepath.Join(work, "bundle")
 	e.mustCLI("mdm", "export", "--target", "fleet", "--os", "linux", "--access-point", devstack.SeedAccessPoint,
 		"--base-url", e.stack.APIURL, "--out-dir", outDir)
@@ -118,17 +118,43 @@ func TestFleetRolloutEvidenceEndToEnd(t *testing.T) {
 	if err := os.WriteFile(enterprise, cfg, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// The digest is pkg/mdm's, which `aiplex mdm plan` and `aiplex fleet
+	// report files` both print and send. `mdm plan` also refuses when a
+	// managed system directory is not administrator-owned with trusted
+	// parents. That depends on the host (a GitHub-hosted runner's
+	// /usr/local/bin is not), and it decides the files outcome below.
+	raw, err := os.ReadFile(bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enrollment, err := mdm.DecodeEnrollment(strings.NewReader(string(raw)))
+	if err != nil {
+		t.Fatalf("the exported bundle does not decode: %v", err)
+	}
+	digest := mdm.Digest(enrollment)
+	untrustedHost := false
 	plan := e.cliEnv(deviceEnv, "mdm", "plan", "--bundle", bundle, "-o", "json")
-	if plan.Code != 0 {
+	switch {
+	case plan.Code == 0:
+		var planned struct {
+			Digest string `json:"digest"`
+		}
+		if err := json.Unmarshal([]byte(plan.Out), &planned); err != nil || planned.Digest != digest {
+			t.Fatalf("mdm plan digest %q, want %q: %v\n%s", planned.Digest, digest, err, plan.Out)
+		}
+	case strings.Contains(plan.Err, "managed path requires administrator ownership and trusted parents"):
+		untrustedHost = true
+		t.Logf("this host's managed system directories are not trusted, so the files report fails with %s: %s", fleet.ReasonUntrustedPath, strings.TrimSpace(plan.Err))
+	default:
 		t.Fatalf("mdm plan: %s", plan)
 	}
-	var planned struct {
-		Digest string `json:"digest"`
+	// On a trusted host the system paths are absent, so the check cannot
+	// converge and the files outcome is pending. On an untrusted host the
+	// device refuses to check and reports UNTRUSTED_PATH, which is failed.
+	wantFiles, wantFilesReason, wantFilesState := fleet.OutcomePending, "", fleet.StatePending
+	if untrustedHost {
+		wantFiles, wantFilesReason, wantFilesState = fleet.OutcomeFailed, fleet.ReasonUntrustedPath, fleet.StateFailed
 	}
-	if err := json.Unmarshal([]byte(plan.Out), &planned); err != nil || len(planned.Digest) != 64 {
-		t.Fatalf("mdm plan digest: %v\n%s", err, plan.Out)
-	}
-	digest := planned.Digest
 	previous := strings.Repeat("a", 64)
 
 	// 3. As the admin: a ring, the device, a rollout.
@@ -156,8 +182,7 @@ func TestFleetRolloutEvidenceEndToEnd(t *testing.T) {
 		"freshness":         map[string]any{"stale_after_seconds": 86400, "offline_after_seconds": 259200},
 	}))
 
-	// 4. As the device: the files report. The system paths are absent, so the
-	// check cannot converge and the outcome is pending.
+	// 4. As the device: the files report, pending or failed as decided above.
 	files := e.cliEnv(deviceEnv, "fleet", "report", "files", "--bundle", bundle, "-o", "json")
 	if files.Code != 0 {
 		t.Fatalf("fleet report files: %s", files)
@@ -167,7 +192,7 @@ func TestFleetRolloutEvidenceEndToEnd(t *testing.T) {
 	if err := json.Unmarshal([]byte(files.Out), &filesRes); err != nil {
 		t.Fatalf("files report is not JSON: %v\n%s", err, files.Out)
 	}
-	if filesRes.DeviceID != dev.ID || filesRes.Kind != fleet.EvidenceFiles || !filesRes.Applied || filesRes.Outcome != fleet.OutcomePending {
+	if filesRes.DeviceID != dev.ID || filesRes.Kind != fleet.EvidenceFiles || !filesRes.Applied || filesRes.Outcome != wantFiles || filesRes.Reason != wantFilesReason {
 		t.Fatalf("files receipt: %+v", filesRes)
 	}
 	fleetFile := filepath.Join(work, "fleet-device.json")
@@ -178,7 +203,7 @@ func TestFleetRolloutEvidenceEndToEnd(t *testing.T) {
 	if st.Mode().Perm() != 0o644 {
 		t.Fatalf("fleet-device.json mode %v, want 0644", st.Mode().Perm())
 	}
-	raw, _ := os.ReadFile(fleetFile)
+	raw, _ = os.ReadFile(fleetFile)
 	var ff struct {
 		DeviceID string `json:"device_id"`
 	}
@@ -222,7 +247,7 @@ func TestFleetRolloutEvidenceEndToEnd(t *testing.T) {
 		t.Fatalf("status devices: %+v", rep.Devices)
 	}
 	d := rep.Devices[0]
-	if f := evidenceOf(t, d, fleet.EvidenceFiles); f.State != fleet.StatePending {
+	if f := evidenceOf(t, d, fleet.EvidenceFiles); f.State != wantFilesState || f.Reason != wantFilesReason {
 		t.Fatalf("files evidence: %+v", f)
 	}
 	if s := evidenceOf(t, d, fleet.EvidenceSignIn); s.State != fleet.StateVerified {
@@ -231,10 +256,16 @@ func TestFleetRolloutEvidenceEndToEnd(t *testing.T) {
 	if x := evidenceOf(t, d, fleet.EvidenceInference); x.State != fleet.StatePending || x.Reason != fleet.ReasonBeforeConvergence || x.RequestID != requestID || x.RecordID == "" {
 		t.Fatalf("inference evidence: %+v", x)
 	}
-	if d.State != fleet.StatePending {
-		t.Fatalf("device state %s, want pending: %+v", d.State, d)
+	// The device state follows its worst required evidence: failed outranks
+	// pending, so an untrusted host's device is failed.
+	if d.State != wantFilesState {
+		t.Fatalf("device state %s, want %s: %+v", d.State, wantFilesState, d)
 	}
-	if rep.Rings[0].GateMet == nil || *rep.Rings[0].GateMet || rep.Rings[0].Counts.Verified != 0 || rep.Rings[0].Counts.Pending != 1 {
+	wantCounts := fleet.Counts{Devices: 1, Pending: 1}
+	if untrustedHost {
+		wantCounts = fleet.Counts{Devices: 1, Failed: 1}
+	}
+	if rep.Rings[0].GateMet == nil || *rep.Rings[0].GateMet || rep.Rings[0].Counts != wantCounts {
 		t.Fatalf("canary ring report: %+v", rep.Rings[0])
 	}
 
