@@ -39,7 +39,7 @@ Use the gateway’s `X-Aiplex-Request-Id` response value. The CLI, Console and S
 | `delivery=unknown` | The gateway has no end-client receipt proving delivery. A successful HTTP status or provider response cannot establish stream completion at the client. |
 | `usage_bound` | `recorded` means saved counters with no incomplete-bound qualifier. `lower_bound`, `partial` and `ambiguous` preserve ledger uncertainty. Missing usage is `unknown`. Present zero counters are valid evidence. |
 | `quota_state` | Current QuotaPlex state for a separately authorized attempt lookup. `unknown` covers absent receipts, unavailable quota data and undisclosed attempts. A reservation or settlement is accounting evidence. |
-| `inspection` | The redacted hook summary recorded during this exchange, including skipped, denied or errored decisions when present. Content and credentials are excluded. |
+| `inspection` | The redacted hook summary recorded during this exchange, including skipped, denied or errored decisions when present. Each hook result carries the `policy_revision` it ran from, or none when the revision is unknown (absent is never a match; synthetic policy results have none). Content and credentials are excluded. |
 
 The endpoint bounds correlation at 64 ledger reads and 128 visible records. When `truncated` is true, repeat the lookup for a specific child. An empty result means the retained ledger has no visible managed exchange for that ID. Calls that bypass AIPlex, delayed or failed ledger writes and retention expiry can yield empty results. Correlation describes visible recorded relationships. It does not certify the absence of other execution.
 

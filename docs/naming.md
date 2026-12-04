@@ -99,10 +99,15 @@ These coordinates stay separate ([enterprise enforcement](enterprise-enforcement
 | --- | --- |
 | **Fleet rollout** | A saved tenant resource (`kind: fleet-rollout`, managed with `aiplex fleet rollouts`) that moves one approved enrollment bundle digest per operating system through an ordered list of rings, with its operator decisions. It records what each ring should have; an MDM product delivers the files. See [fleet rollouts](fleet-rollouts.md). |
 | **Ring** | A saved tenant resource (`kind: fleet-ring`) naming a cohort of enrolled devices and the gate a rollout must meet before it moves past them. |
-| **Enrolled device** | A saved tenant resource (`kind: fleet-device`) binding a pseudonymous device ID to the verified principal of one device credential, a ring and an operating system. It holds no hostname, serial number or user name. |
+| **Retired (ring)** | A ring with `retired: true`. It accepts no new rollout, enrollment or device move, and existing references keep resolving. A ring is retired before it can be deleted. |
+| **Preparing (rollout)** | The state a fleet rollout has from its first write until it is activated. It holds its ring and operating system claims but targets no ring and meets no gate. A repeated create finishes it. |
+| **Enrolled device** | A saved tenant resource (`kind: fleet-device`) binding a pseudonymous device ID to one agent identity binding pinned at enrollment (the device credential), the principal that binding names, a ring and an operating system. It holds no hostname, serial number or user name. |
+| **Enrollment ID** | A random identifier an enrolled device gets each time it is enrolled. A device's evidence is stored under its device ID and enrollment ID, so a re-enrollment starts with new evidence and a late write from the earlier enrollment cannot reach it. |
 | **Device evidence** | The latest observation of each evidence kind for one enrolled device (`files`, `sign_in`, `inference`, `content_policy`, `network`), each evaluated separately. |
 | **Device receipt** | A report sent to `POST /api/v1/fleet/receipts` by an enrolled device's credential or by a developer on that device. It is not an attempt receipt or a reservation receipt. |
-| **Presence code** | A short-lived value returned to an enrolled device's report and written to a local file its users can read. A developer's report presents it to show local access to that device. It grants no API access. |
+| **Presence code** | A short-lived value returned to an enrolled device's report and written to a local file only the assigned OS user (or one configured group) can read. A developer's report presents it, which supports "this authenticated developer presented the code the device's last report wrote". It belongs to one enrollment, can be copied and presented elsewhere, and grants no API access. |
+| **Named content-policy rule** | The `content_policy` on a fleet rollout: the hook, AIPlex policy revision, phase and rule that a content-policy rehearsal must match in the usage ledger record's hook results. Without it the rehearsal is generic. |
+| **Content-policy claim** | What a verified content-policy rehearsal says. `hook_denied` is the generic claim, "a managed hook denied the exchange", and does not say which rule or why. `rule_matched` is the named claim: the named hook, revision, phase and rule matched. |
 
 ## Mutation and execution verbs
 
