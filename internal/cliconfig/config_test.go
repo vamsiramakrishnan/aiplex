@@ -3,6 +3,7 @@ package cliconfig
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -10,6 +11,7 @@ func TestConfigRoundTrip(t *testing.T) {
 	// Use a temp dir as home
 	tmp := t.TempDir()
 	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
 
 	// Load empty config
 	cfg, err := Load()
@@ -39,7 +41,7 @@ func TestConfigRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0600 {
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0600 {
 		t.Errorf("expected 0600 permissions, got %o", info.Mode().Perm())
 	}
 
@@ -62,6 +64,7 @@ func TestConfigRoundTrip(t *testing.T) {
 func TestConfigCurrent(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
 
 	cfg, _ := Load()
 
@@ -85,6 +88,7 @@ func TestConfigCurrent(t *testing.T) {
 func TestCredentialsRoundTrip(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
 
 	// Ensure dir exists
 	Dir()
@@ -105,8 +109,11 @@ func TestCredentialsRoundTrip(t *testing.T) {
 
 	// Verify file permissions
 	path := filepath.Join(tmp, ".aiplex", "credentials.json")
-	info, _ := os.Stat(path)
-	if info.Mode().Perm() != 0600 {
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0600 {
 		t.Errorf("expected 0600, got %o", info.Mode().Perm())
 	}
 
@@ -132,6 +139,7 @@ func TestCredentialsRoundTrip(t *testing.T) {
 func TestEnterpriseConfigFallback(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
 	entPath := filepath.Join(tmp, "enterprise-config.json")
 	if err := os.WriteFile(entPath, []byte(`{"current_context":"corp","contexts":{"corp":{"name":"corp","url":"https://ai.corp.example.com"}}}`), 0644); err != nil {
 		t.Fatal(err)
