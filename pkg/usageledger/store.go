@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"github.com/vamsiramakrishnan/aiplex/pkg/pagination"
 	"time"
 )
 
@@ -165,10 +166,7 @@ type Query struct {
 }
 
 // Page is one page of records. NextCursor is empty on the last page.
-type Page struct {
-	Records    []Record `json:"records"`
-	NextCursor string   `json:"next_cursor,omitempty"`
-}
+type Page = pagination.Page[Record]
 
 // Store persists records. Implementations must scope every operation to the
 // tenant argument and must never return another tenant's record.

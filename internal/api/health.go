@@ -9,12 +9,12 @@ import (
 
 // HealthHandler provides liveness and readiness checks.
 type HealthHandler struct {
-	store  registry.Store
+	store  registry.InstanceLister
 	probes func(context.Context) []SubsystemProbe
 }
 
 // NewHealthHandler creates a health check handler that verifies dependencies.
-func NewHealthHandler(store registry.Store) *HealthHandler {
+func NewHealthHandler(store registry.InstanceLister) *HealthHandler {
 	return &HealthHandler{store: store}
 }
 

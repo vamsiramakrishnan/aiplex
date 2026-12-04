@@ -29,6 +29,63 @@ type InstanceReader interface {
 	ListInstances(context.Context, models.Plane) ([]models.Instance, error)
 }
 
+type InstanceLister interface {
+	ListInstances(context.Context, models.Plane) ([]models.Instance, error)
+}
+
+type InstanceHistoryStore interface {
+	InstanceReader
+	ListHistory(context.Context, string, int) ([]models.DeployHistory, error)
+}
+
+// IdentityReader is the consent/token read boundary. Revisioned mutations remain
+// an explicit VersionedConfigurationStore capability, not unconditional writes.
+type IdentityReader interface {
+	GetAgent(context.Context, string) (*models.Agent, error)
+	GetUserScopes(context.Context, string) ([]string, error)
+}
+
+type DashboardStore interface {
+	InstanceLister
+	ListAgents(context.Context) ([]models.Agent, error)
+	CountDelegations(context.Context) (int64, error)
+	CountPolicyDenialsSince(context.Context, time.Time) (int64, error)
+	GetUsageSummary(context.Context, string, string, string) (*models.UsageSummary, error)
+	ListPolicyDenials(context.Context, int) ([]models.PolicyDenial, error)
+	AppendPolicyDenial(context.Context, *models.PolicyDenial) error
+}
+
+type SSEStore interface {
+	InstanceLister
+	ListAgents(context.Context) ([]models.Agent, error)
+	CountDelegations(context.Context) (int64, error)
+	CountPolicyDenialsSince(context.Context, time.Time) (int64, error)
+	GetExecutionRun(context.Context, string) (*models.ExecutionRun, error)
+	ListExecutionEvents(context.Context, string, int64, int) ([]models.ExecutionEvent, error)
+}
+
+type RetentionStore interface {
+	GetInstance(context.Context, string) (*models.Instance, error)
+	ListExecutionRuns(context.Context, string, string, int) ([]models.ExecutionRun, error)
+	ListExecutionEvents(context.Context, string, int64, int) ([]models.ExecutionEvent, error)
+	UpsertExecutionRun(context.Context, *models.ExecutionRun) error
+	DeleteExecutionRun(context.Context, string) error
+}
+
+type RunStore interface {
+	GetInstance(context.Context, string) (*models.Instance, error)
+	GetExecutionRun(context.Context, string) (*models.ExecutionRun, error)
+	ListExecutionRuns(context.Context, string, string, int) ([]models.ExecutionRun, error)
+	ListExecutionEvents(context.Context, string, int64, int) ([]models.ExecutionEvent, error)
+	UpsertExecutionRun(context.Context, *models.ExecutionRun) error
+	AppendExecutionEvent(context.Context, *models.ExecutionEvent) (bool, error)
+	QuarantineExecutionEvent(context.Context, *models.QuarantinedExecutionEvent) error
+	AppendOperatorAudit(context.Context, *models.OperatorAudit) error
+	ListOperatorAudit(context.Context, string, int) ([]models.OperatorAudit, error)
+	LastIngestAt(context.Context) (time.Time, error)
+	CountInstancesWithRuntime(context.Context, models.RuntimeEngine) (int, error)
+}
+
 // DeploymentStore is the orchestration boundary. Deployment does not require
 // model usage, agent delegation, or identity-provider persistence.
 type DeploymentStore interface {

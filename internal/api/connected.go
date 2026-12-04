@@ -63,20 +63,20 @@ type ToolConnection struct {
 	Provenance *mcpregistry.Provenance `json:"provenance,omitempty"`
 }
 type ConnectedHandler struct {
-	ToolSessions    *toolauth.Runtime
-	Quota           *QuotaHost
-	ResolveAccess   func(context.Context, *models.WIFIdentity) (*models.ResolvedAccess, error)
-	EnabledModules  map[string]bool
-	Governance      *governance.Controller
-	NativeProviders map[string]NativeProviderInfo
-	Deployments     map[string]*deployment.Anvil
-	Store           resources.Store
-	Runtime         *connections.Runtime
-	Tenant          TenantResolver
-	Tools           *toolauth.Service
-	ToolCredentials *toolcredential.Provider
-	Development     bool
-	PublicURL       string
+	ToolSessions         *toolauth.Runtime
+	Quota                *QuotaHost
+	ResolveAccess        func(context.Context, *models.WIFIdentity) (*models.ResolvedAccess, error)
+	EnabledModules       map[string]bool
+	Governance           *governance.Controller
+	NativeProviders      map[string]NativeProviderInfo
+	Deployments          map[string]*deployment.Anvil
+	Store                resources.Store
+	Runtime              *connections.Runtime
+	Tenant               TenantResolver
+	Tools                *toolauth.Service
+	ToolCredentials      *toolcredential.Provider
+	Development          bool
+	PublicURL            string
 	Ledger               *usageledger.Recorder
 	feedbackStore        usageledger.FeedbackStore
 	FeedbackComments     bool
@@ -208,11 +208,8 @@ func resourceError(w http.ResponseWriter, r *http.Request, e error) {
 	}
 }
 func revision(r *http.Request) (uint64, error) {
-	raw := strings.Trim(r.Header.Get("If-Match"), "\"")
-	if raw == "" {
-		return 0, nil
-	}
-	return strconv.ParseUint(raw, 10, 63)
+	precondition, err := resources.ParseIfMatch(r.Header.Values("If-Match"))
+	return precondition.ExpectedRevision(), err
 }
 func (h *ConnectedHandler) Resources(kind string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -249,6 +246,9 @@ func (h *ConnectedHandler) Resources(kind string) http.HandlerFunc {
 		switch r.Method {
 		case http.MethodGet:
 			if id == "" {
+				if h.resourcePage(w, r, tenant, kind) {
+					return
+				}
 				records, e := h.Store.List(r.Context(), tenant, kind)
 				if e != nil {
 					resourceError(w, r, e)

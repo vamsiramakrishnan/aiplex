@@ -1,0 +1,22 @@
+version: "2"
+sql:
+  - engine: sqlite
+    schema: migrations/sqlite/00001_baseline.sql
+    queries: queries/sqlite
+    gen:
+      go:
+        package: sqlitequeries
+        out: internal/sqlitequeries
+        sql_package: database/sql
+        emit_empty_slices: true
+        omit_unused_structs: true
+  - engine: postgresql
+    schema: migrations/postgres/00001_baseline.sql
+    queries: queries/postgres
+    gen:
+      go:
+        package: postgresqueries
+        out: internal/postgresqueries
+        sql_package: database/sql
+        emit_empty_slices: true
+        omit_unused_structs: true

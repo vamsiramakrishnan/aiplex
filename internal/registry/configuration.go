@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
+	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 )
 
 var ErrConfigurationConflict = errors.New("configuration revision conflict")
@@ -157,11 +158,26 @@ func configurationRecord(kind, id string, value any) (ConfigurationRecord, error
 	raw, err := json.Marshal(value)
 	return ConfigurationRecord{Kind: kind, ID: id, Revision: configurationVersion(value), Spec: raw}, err
 }
+
+// NormalizeConfiguration is shared by persistence adapters. It validates the
+// identity and bounded object, strips write-only agent credentials, and stamps
+// every representation of the revision consistently before persistence.
+func NormalizeConfiguration(record ConfigurationRecord, revision int64) (ConfigurationRecord, error) {
+	if revision <= 0 {
+		return ConfigurationRecord{}, ErrConfigurationConflict
+	}
+	value, err := decodeConfiguration(record, revision)
+	if err != nil {
+		return ConfigurationRecord{}, err
+	}
+	return configurationRecord(record.Kind, record.ID, value)
+}
 func validateConfigurationWrite(expected, generation int64) error {
-	if expected < 0 || generation < -1 {
+	if expected < 0 {
 		return fmt.Errorf("invalid configuration precondition")
 	}
-	return nil
+	_, err := resources.ParseGeneration(generation)
+	return err
 }
 func nextConfigurationRevision(current int64) (int64, error) {
 	if current < 0 || current >= math.MaxInt64 {
@@ -227,7 +243,8 @@ func (m *MemoryStore) putConfigurationLocked(record ConfigurationRecord, expecte
 	if err := validateConfigurationWrite(expected, generation); err != nil {
 		return ConfigurationRecord{}, err
 	}
-	if generation >= 0 && generation != m.configurationGeneration {
+	fence, _ := resources.ParseGeneration(generation)
+	if !fence.Matches(m.configurationGeneration) {
 		return ConfigurationRecord{}, ErrConfigurationConflict
 	}
 	current, err := m.configurationLocked(record.Kind, record.ID)
@@ -302,7 +319,8 @@ func (m *MemoryStore) DeleteConfiguration(ctx context.Context, kind, id string, 
 	if err != nil {
 		return err
 	}
-	if expected == 0 || current.Revision != expected || (generation >= 0 && generation != m.configurationGeneration) {
+	fence, _ := resources.ParseGeneration(generation)
+	if expected == 0 || current.Revision != expected || !fence.Matches(m.configurationGeneration) {
 		return ErrConfigurationConflict
 	}
 	next, err := nextConfigurationRevision(current.Revision)

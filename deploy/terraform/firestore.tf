@@ -13,6 +13,25 @@ resource "google_firestore_database" "aiplex" {
 }
 
 # Composite indexes for common queries
+resource "google_firestore_index" "module_resources_by_namespace_id" {
+  project    = var.project_id
+  database   = google_firestore_database.aiplex.name
+  collection = "module_resources"
+
+  fields {
+    field_path = "tenant_id"
+    order      = "ASCENDING"
+  }
+  fields {
+    field_path = "kind"
+    order      = "ASCENDING"
+  }
+  fields {
+    field_path = "id"
+    order      = "ASCENDING"
+  }
+}
+
 resource "google_firestore_index" "instances_by_plane" {
   project    = var.project_id
   database   = google_firestore_database.aiplex.name

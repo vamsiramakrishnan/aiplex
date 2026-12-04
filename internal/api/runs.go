@@ -49,13 +49,13 @@ func writeStoreError(w http.ResponseWriter, err error) {
 // the operator actions that mutate runtime state via Tape's
 // admin gRPC surface.
 type RunsHandler struct {
-	store registry.Store
+	store registry.RunStore
 	admin TapeAdmin // optional; defaults to NoopTapeAdmin
 }
 
 // NewRunsHandler constructs the handler with Noop admin (default).
 // Wire a real Tape admin client via WithTapeAdmin in main.go.
-func NewRunsHandler(store registry.Store) *RunsHandler {
+func NewRunsHandler(store registry.RunStore) *RunsHandler {
 	return &RunsHandler{store: store}
 }
 
@@ -77,11 +77,11 @@ type IngestResponse struct {
 
 // Ingest handles POST /internal/tape/events. Behaviour:
 //
-//   * Idempotent on (RunID, Seq) — duplicate events return a typed
+//   - Idempotent on (RunID, Seq) — duplicate events return a typed
 //     no-op counted in the response.
-//   * Unknown AIPlexInstanceID → quarantined in a separate collection
+//   - Unknown AIPlexInstanceID → quarantined in a separate collection
 //     for operator triage; the rest of the batch still lands.
-//   * Empty events array is a valid 200 (lets the outbox relay's
+//   - Empty events array is a valid 200 (lets the outbox relay's
 //     polling loop hold a connection open without errors).
 func (h *RunsHandler) Ingest(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -253,7 +253,8 @@ func compactedAtFromPayload(payload string, fallback time.Time) time.Time {
 // reconcile / cancel / signal / compensate) are listed with the operator actions below.
 
 // List returns the most recent runs for a tenant / agent.
-//   GET /api/v1/runs?tenant_id=...&agent_id=...&limit=100
+//
+//	GET /api/v1/runs?tenant_id=...&agent_id=...&limit=100
 //
 // Multi-tenant enforcement (runsTenant): a caller bound to one tenant sees
 // only that tenant's runs unless they also hold
@@ -308,7 +309,8 @@ func (h *RunsHandler) List(w http.ResponseWriter, r *http.Request) {
 }
 
 // Get returns one run's projected summary.
-//   GET /api/v1/runs/{run_id}
+//
+//	GET /api/v1/runs/{run_id}
 func (h *RunsHandler) Get(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	runID := pathParam(r, "run_id")
@@ -321,7 +323,8 @@ func (h *RunsHandler) Get(w http.ResponseWriter, r *http.Request) {
 }
 
 // Events returns the ordered timeline for one run.
-//   GET /api/v1/runs/{run_id}/events?from_seq=0&limit=1000
+//
+//	GET /api/v1/runs/{run_id}/events?from_seq=0&limit=1000
 func (h *RunsHandler) Events(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	runID := pathParam(r, "run_id")
@@ -339,19 +342,22 @@ func (h *RunsHandler) Events(w http.ResponseWriter, r *http.Request) {
 // Effects returns just the effect-kind events for a run. Useful for the
 // Console's "what did this agent attempt to do" panel without
 // shuttling decision / gate / budget noise.
-//   GET /api/v1/runs/{run_id}/effects
+//
+//	GET /api/v1/runs/{run_id}/effects
 func (h *RunsHandler) Effects(w http.ResponseWriter, r *http.Request) {
 	h.filteredEvents(w, r, isEffectKind, "effects")
 }
 
 // Obligations returns the obligation.* events for a run.
-//   GET /api/v1/runs/{run_id}/obligations
+//
+//	GET /api/v1/runs/{run_id}/obligations
 func (h *RunsHandler) Obligations(w http.ResponseWriter, r *http.Request) {
 	h.filteredEvents(w, r, isObligationKind, "obligations")
 }
 
 // Budgets returns the budget.* events for a run.
-//   GET /api/v1/runs/{run_id}/budgets
+//
+//	GET /api/v1/runs/{run_id}/budgets
 func (h *RunsHandler) Budgets(w http.ResponseWriter, r *http.Request) {
 	h.filteredEvents(w, r, isBudgetKind, "budgets")
 }
@@ -448,11 +454,11 @@ type TapeAdmin interface {
 // when AIPlex is wired up without a live tape-server (tests, dev).
 type NoopTapeAdmin struct{}
 
-func (NoopTapeAdmin) Redrive(_ context.Context, _ string) error                   { return nil }
-func (NoopTapeAdmin) Reconcile(_ context.Context, _ string) error                 { return nil }
-func (NoopTapeAdmin) Cancel(_ context.Context, _, _ string) error                 { return nil }
-func (NoopTapeAdmin) Signal(_ context.Context, _, _, _ string) error              { return nil }
-func (NoopTapeAdmin) Compensate(_ context.Context, _ string) error                { return nil }
+func (NoopTapeAdmin) Redrive(_ context.Context, _ string) error      { return nil }
+func (NoopTapeAdmin) Reconcile(_ context.Context, _ string) error    { return nil }
+func (NoopTapeAdmin) Cancel(_ context.Context, _, _ string) error    { return nil }
+func (NoopTapeAdmin) Signal(_ context.Context, _, _, _ string) error { return nil }
+func (NoopTapeAdmin) Compensate(_ context.Context, _ string) error   { return nil }
 func (NoopTapeAdmin) CompactRun(_ context.Context, _ string) (TapeCompactResult, error) {
 	return TapeCompactResult{}, nil
 }
@@ -695,7 +701,8 @@ func (h *RunsHandler) Health(w http.ResponseWriter, r *http.Request) {
 // ListOperatorAudit returns the operator-action trail for a run —
 // parallel timeline. Distinct from /events (Tape's
 // journal projection).
-//   GET /api/v1/runs/{run_id}/operator-audit
+//
+//	GET /api/v1/runs/{run_id}/operator-audit
 func (h *RunsHandler) ListOperatorAudit(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	runID := pathParam(r, "run_id")
@@ -711,7 +718,8 @@ func (h *RunsHandler) ListOperatorAudit(w http.ResponseWriter, r *http.Request) 
 // applyEventToRun from scratch, replacing the cached ExecutionRun.
 // Behind the same auth as ingestion (TAPE_INGEST_TOKEN) — drift fixes
 // shouldn't be reachable from the front door.
-//   POST /internal/projections/rebuild/{run_id}
+//
+//	POST /internal/projections/rebuild/{run_id}
 func (h *RunsHandler) RebuildProjection(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	runID := pathParam(r, "run_id")
@@ -746,8 +754,8 @@ func (h *RunsHandler) RebuildProjection(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"rebuilt":      true,
-		"events_seen":  len(events),
-		"run_status":   string(run.Status),
+		"rebuilt":     true,
+		"events_seen": len(events),
+		"run_status":  string(run.Status),
 	})
 }

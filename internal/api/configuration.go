@@ -5,9 +5,9 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
-	"strings"
 
 	"github.com/vamsiramakrishnan/aiplex/internal/registry"
+	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 )
 
 func configurationETag(w http.ResponseWriter, revision int64) {
@@ -38,24 +38,16 @@ func configurationExpected(w http.ResponseWriter, r *http.Request, current int64
 		Error(w, r, 428, "PRECONDITION_REQUIRED", "read the current revision and supply If-Match")
 		return 0, false
 	}
-	if len(values) != 1 {
+	precondition, err := resources.ParseIfMatch(values)
+	if err != nil {
 		Error(w, r, 400, "INVALID_PRECONDITION", "one exact configuration revision is required")
 		return 0, false
 	}
-	raw := values[0]
-	if strings.HasPrefix(raw, "\"") && strings.HasSuffix(raw, "\"") {
-		raw = raw[1 : len(raw)-1]
-	}
-	rev, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil || rev < 0 || strconv.FormatInt(rev, 10) != raw {
-		Error(w, r, 400, "INVALID_PRECONDITION", "one exact configuration revision is required")
-		return 0, false
-	}
-	if rev != current {
+	if !precondition.Matches(resources.Revision(current)) {
 		Error(w, r, 412, "REVISION_CONFLICT", "configuration changed; reload before retrying")
 		return 0, false
 	}
-	return rev, true
+	return int64(precondition.ExpectedRevision()), true
 }
 func configurationError(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, registry.ErrConfigurationConflict) {

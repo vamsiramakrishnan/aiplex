@@ -4,9 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"math"
 	"time"
 
+	"github.com/vamsiramakrishnan/aiplex/internal/registry/sqlstore/internal/postgresqueries"
+	"github.com/vamsiramakrishnan/aiplex/internal/registry/sqlstore/internal/sqlitequeries"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 )
 
@@ -16,65 +19,92 @@ type resourceAdapter struct {
 
 var _ resources.Store = (*resourceAdapter)(nil)
 
-func (a *resourceAdapter) Get(ctx context.Context, tenant, kind, id string) (resources.Record, error) {
-	if err := ctx.Err(); err != nil {
-		return resources.Record{}, err
+// The generated accessors keep SQL parameter and row types checked for each
+// dialect; domain revision validation and error semantics remain in this adapter.
+func resourceRecord(tenant, kind, id string, revision int64, spec string) (resources.Record, error) {
+	if revision <= 0 {
+		return resources.Record{}, fmt.Errorf("invalid persisted resource revision")
 	}
-	var rev int64
-	var deleted int
-	var spec string
-	err := a.s.db.QueryRowContext(
-		ctx,
-		a.s.rebind(`SELECT revision, deleted, spec_json FROM module_resources WHERE tenant_id = ? AND kind = ? AND id = ?`),
-		tenant, kind, id,
-	).Scan(&rev, &deleted, &spec)
-	if scanErrNotFound(err) || deleted != 0 {
-		if err != nil && !scanErrNotFound(err) {
-			return resources.Record{}, err
+	r := resources.Record{TenantID: tenant, Kind: kind, ID: id, Revision: uint64(revision), Spec: json.RawMessage(spec)}
+	return r, r.Validate()
+}
+func (a *resourceAdapter) Get(ctx context.Context, tenant, kind, id string) (resources.Record, error) {
+	var record resources.Record
+	var err error
+	if a.s.dialect == DialectPostgres {
+		row, e := postgresqueries.New(a.s.db).GetResource(ctx, postgresqueries.GetResourceParams{TenantID: tenant, Kind: kind, ID: id})
+		err = e
+		if err == nil {
+			record, err = resourceRecord(row.TenantID, row.Kind, row.ID, row.Revision, row.SpecJson)
 		}
+	} else {
+		row, e := sqlitequeries.New(a.s.db).GetResource(ctx, sqlitequeries.GetResourceParams{TenantID: tenant, Kind: kind, ID: id})
+		err = e
+		if err == nil {
+			record, err = resourceRecord(row.TenantID, row.Kind, row.ID, row.Revision, row.SpecJson)
+		}
+	}
+	if scanErrNotFound(err) {
 		return resources.Record{}, resources.ErrNotFound
 	}
-	if err != nil {
-		return resources.Record{}, err
-	}
-	return resources.Record{
-		TenantID: tenant,
-		Kind:     kind,
-		ID:       id,
-		Revision: uint64(rev),
-		Spec:     json.RawMessage(spec),
-	}, nil
+	return record, err
 }
-
 func (a *resourceAdapter) List(ctx context.Context, tenant, kind string) ([]resources.Record, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	rows, err := a.s.db.QueryContext(
-		ctx,
-		a.s.rebind(`SELECT id, revision, spec_json FROM module_resources WHERE tenant_id = ? AND kind = ? AND deleted = 0 ORDER BY id ASC`),
-		tenant, kind,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
 	out := []resources.Record{}
-	for rows.Next() {
-		var id, spec string
-		var rev int64
-		if err := rows.Scan(&id, &rev, &spec); err != nil {
+	cursor := ""
+	for {
+		page, err := a.ListPage(ctx, tenant, kind, resources.Query{Limit: resources.MaxLimit, Cursor: cursor})
+		if err != nil {
 			return nil, err
 		}
-		out = append(out, resources.Record{
-			TenantID: tenant,
-			Kind:     kind,
-			ID:       id,
-			Revision: uint64(rev),
-			Spec:     json.RawMessage(spec),
-		})
+		out = append(out, page.Records...)
+		if page.NextCursor == "" {
+			return out, nil
+		}
+		cursor = page.NextCursor
 	}
-	return out, rows.Err()
+}
+func (a *resourceAdapter) ListPage(ctx context.Context, tenant, kind string, q resources.Query) (resources.Page, error) {
+	limit, after, err := resources.NormalizeQuery(tenant, kind, q)
+	if err != nil {
+		return resources.Page{}, err
+	}
+	page := resources.Page{Records: []resources.Record{}}
+	add := func(t, k, id string, revision int64, spec string) error {
+		record, err := resourceRecord(t, k, id, revision, spec)
+		if err != nil {
+			return err
+		}
+		page.Scanned++
+		if len(page.Records) == limit {
+			page.NextCursor = resources.EncodeCursor(tenant, kind, page.Records[len(page.Records)-1].ID)
+			return nil
+		}
+		page.Records = append(page.Records, record)
+		return nil
+	}
+	if a.s.dialect == DialectPostgres {
+		rows, err := postgresqueries.New(a.s.db).ListResourcePage(ctx, postgresqueries.ListResourcePageParams{TenantID: tenant, Kind: kind, AfterID: after, PageLimit: int32(limit + 1)})
+		if err != nil {
+			return resources.Page{}, err
+		}
+		for _, row := range rows {
+			if err = add(row.TenantID, row.Kind, row.ID, row.Revision, row.SpecJson); err != nil {
+				return resources.Page{}, err
+			}
+		}
+	} else {
+		rows, err := sqlitequeries.New(a.s.db).ListResourcePage(ctx, sqlitequeries.ListResourcePageParams{TenantID: tenant, Kind: kind, AfterID: after, PageLimit: int64(limit + 1)})
+		if err != nil {
+			return resources.Page{}, err
+		}
+		for _, row := range rows {
+			if err = add(row.TenantID, row.Kind, row.ID, row.Revision, row.SpecJson); err != nil {
+				return resources.Page{}, err
+			}
+		}
+	}
+	return page, nil
 }
 
 func (a *resourceAdapter) Put(ctx context.Context, rec resources.Record, expected uint64) (resources.Record, error) {
