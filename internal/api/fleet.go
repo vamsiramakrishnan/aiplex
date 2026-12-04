@@ -406,6 +406,11 @@ func (h *ConnectedHandler) fleetRingDelete(w http.ResponseWriter, r *http.Reques
 
 type fleetClaimSpec struct {
 	Rollout string `json:"rollout"`
+	// Previous is the stale rollout this claim was taken from. If the
+	// rollout that took it is abandoned or deleted before it activates,
+	// the claim goes back to Previous, so a create that does not finish
+	// never changes what another rollout's devices resolve to.
+	Previous string `json:"previous,omitempty"`
 }
 
 func (h *ConnectedHandler) fleetRolloutPut(w http.ResponseWriter, r *http.Request) {
@@ -501,42 +506,77 @@ func fleetClaimRefs(ro fleet.Rollout) []fleetClaimRef {
 }
 
 func fleetClaimOwner(rec resources.Record) string {
+	return fleetClaimOf(rec).Rollout
+}
+
+func fleetClaimOf(rec resources.Record) fleetClaimSpec {
 	var cs fleetClaimSpec
 	if json.Unmarshal(rec.Spec, &cs) != nil {
-		return ""
+		return fleetClaimSpec{}
 	}
-	return cs.Rollout
+	return cs
+}
+
+// fleetClaimsFree reports the first (ring, OS) claim that a live rollout
+// other than ro holds, or nil. It only reads, so a create that overlaps is
+// refused before it writes anything.
+func (h *ConnectedHandler) fleetClaimsFree(ctx context.Context, tenant string, ro fleet.Rollout) (*fleetClaimRef, error) {
+	for _, c := range fleetClaimRefs(ro) {
+		existing, err := h.Store.Get(ctx, tenant, fleet.KindClaim, fleet.ClaimID(c.ring, c.os))
+		if errors.Is(err, resources.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		owner := fleetClaimOwner(existing)
+		if owner == ro.ID {
+			continue
+		}
+		stale, err := h.fleetClaimStale(ctx, tenant, owner, c.ring, c.os)
+		if err != nil {
+			return nil, err
+		}
+		if !stale {
+			return &c, nil
+		}
+	}
+	return nil, nil
 }
 
 // fleetAcquireClaims takes every (ring, OS) claim for ro idempotently. A claim
-// that already names ro is kept; one that names a stale rollout is taken over
-// by revision. It returns the first claim another rollout holds, or nil.
+// that names a stale rollout is taken over by revision and remembers that
+// rollout as Previous. A claim that already names ro is rewritten at its
+// revision, so a takeover that judged it stale before ro's record existed
+// loses its revision check instead of taking a claim ro is about to
+// activate on. It returns the first claim another rollout holds, or nil.
 func (h *ConnectedHandler) fleetAcquireClaims(ctx context.Context, tenant string, ro fleet.Rollout) (*fleetClaimRef, error) {
-	claimSpec, _ := json.Marshal(fleetClaimSpec{Rollout: ro.ID})
 	for _, c := range fleetClaimRefs(ro) {
 		cid := fleet.ClaimID(c.ring, c.os)
 		held := false
 		for attempt := 0; attempt < 4 && !held; attempt++ {
 			existing, err := h.Store.Get(ctx, tenant, fleet.KindClaim, cid)
 			var put uint64
+			next := fleetClaimSpec{Rollout: ro.ID}
 			switch {
 			case errors.Is(err, resources.ErrNotFound):
 				put = 0
 			case err != nil:
 				return nil, err
 			case fleetClaimOwner(existing) == ro.ID:
-				held = true
-				continue
+				next, put = fleetClaimOf(existing), existing.Revision
 			default:
-				stale, err := h.fleetClaimStale(ctx, tenant, fleetClaimOwner(existing), c.ring, c.os)
+				owner := fleetClaimOwner(existing)
+				stale, err := h.fleetClaimStale(ctx, tenant, owner, c.ring, c.os)
 				if err != nil {
 					return nil, err
 				}
 				if !stale {
 					return &c, nil
 				}
-				put = existing.Revision
+				next.Previous, put = owner, existing.Revision
 			}
+			claimSpec, _ := json.Marshal(next)
 			_, err = h.Store.Put(ctx, resources.Record{TenantID: tenant, Kind: fleet.KindClaim, ID: cid, Spec: claimSpec}, put)
 			switch {
 			case err == nil:
@@ -571,13 +611,28 @@ func (h *ConnectedHandler) fleetVerifyClaims(ctx context.Context, tenant string,
 	return nil, nil
 }
 
-// fleetReleaseClaims deletes, best effort, every claim that names ro.
+// fleetReleaseClaims releases, best effort, every claim that names ro, a
+// rollout that never activated: a claim it took from a rollout that still
+// exists goes back to that rollout, and any other is deleted. The writes are
+// revision-checked, so a claim taken in between is left alone.
 func (h *ConnectedHandler) fleetReleaseClaims(ctx context.Context, tenant string, ro fleet.Rollout) {
 	for _, c := range fleetClaimRefs(ro) {
 		rec, err := h.Store.Get(ctx, tenant, fleet.KindClaim, fleet.ClaimID(c.ring, c.os))
-		if err == nil && fleetClaimOwner(rec) == ro.ID {
-			_ = h.Store.Delete(ctx, tenant, fleet.KindClaim, rec.ID, rec.Revision)
+		if err != nil {
+			continue
 		}
+		cs := fleetClaimOf(rec)
+		if cs.Rollout != ro.ID {
+			continue
+		}
+		if cs.Previous != "" && cs.Previous != ro.ID {
+			if _, err := h.Store.Get(ctx, tenant, fleet.KindRollout, cs.Previous); err == nil {
+				spec, _ := json.Marshal(fleetClaimSpec{Rollout: cs.Previous})
+				_, _ = h.Store.Put(ctx, resources.Record{TenantID: tenant, Kind: fleet.KindClaim, ID: rec.ID, Spec: spec}, rec.Revision)
+				continue
+			}
+		}
+		_ = h.Store.Delete(ctx, tenant, fleet.KindClaim, rec.ID, rec.Revision)
 	}
 }
 
@@ -631,6 +686,23 @@ func (h *ConnectedHandler) fleetRolloutCreate(w http.ResponseWriter, r *http.Req
 			fleetErr(w, r, http.StatusBadRequest, "INVALID_SPEC", fmt.Sprintf("access point %q does not exist", ro.AccessPoint), map[string]any{"field": "access_point"})
 			return
 		}
+		fleetStoreErr(w, r, err)
+		return
+	}
+
+	// A fresh create that overlaps a live rollout is refused before it
+	// writes anything. A resume goes on to step 1, which abandons its
+	// preparing record on overlap. Acquisition checks again in either case,
+	// since another create may race.
+	if _, err := h.Store.Get(ctx, tenant, fleet.KindRollout, ro.ID); errors.Is(err, resources.ErrNotFound) {
+		if lost, err := h.fleetClaimsFree(ctx, tenant, ro); err != nil {
+			fleetStoreErr(w, r, err)
+			return
+		} else if lost != nil {
+			fleetOverlapErr(w, r, *lost)
+			return
+		}
+	} else if err != nil {
 		fleetStoreErr(w, r, err)
 		return
 	}
@@ -855,6 +927,12 @@ func (h *ConnectedHandler) fleetRolloutDelete(w http.ResponseWriter, r *http.Req
 	}
 	if err := h.Store.Delete(ctx, tenant, fleet.KindRollout, ro.ID, expected); err != nil {
 		fleetStoreErr(w, r, err)
+		return
+	}
+	if ro.Status.State == fleet.StatePreparing {
+		// It never activated: claims it took go back to their rollout.
+		h.fleetReleaseClaims(ctx, tenant, ro)
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	for _, ring := range ro.Rings {

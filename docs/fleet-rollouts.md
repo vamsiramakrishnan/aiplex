@@ -110,7 +110,7 @@ A rollout's `status` is written only by decisions. A create or update body that 
 A rollout is created in the `preparing` state and becomes `active` only after every claim it needs is held. `PUT /api/v1/fleet/rollouts/{id}` without `If-Match` does this in steps:
 
 1. It writes the rollout as `preparing` (revision 1, decision `create`).
-2. It takes one claim for each ring and operating system, idempotently. A claim already held by this rollout is not an error.
+2. It takes one claim for each ring and operating system, idempotently. A claim already held by this rollout is not an error; it is rewritten at its revision, so a concurrent create that judged the claim stale before this rollout's record existed loses its revision check. A claim held by a completed or rolled-back rollout, or by a rollout that no longer exists or no longer covers the ring, is taken over, and the claim remembers the rollout it came from.
 3. It verifies that every claim names this rollout and that every ring still exists and is not retired.
 4. It activates the rollout with one write against the preparing revision (decision `activate`, `preparing` to `active`). The result is revision 2 with the decisions `create` and `activate`. If you send `If-Match` on the first update or decision, send 2.
 
@@ -121,7 +121,7 @@ While a rollout is `preparing` it targets nothing:
 - the status report shows the state `preparing`, no ring targeted and no gate met;
 - every decision is refused with `409 FLEET_TRANSITION_INVALID` (`details.state` is `preparing`), and an update with `If-Match` is refused with `409 FLEET_ROLLOUT_PREPARING`.
 
-A preparing rollout still covers its rings, so another rollout over them is refused with `FLEET_ROLLOUT_OVERLAP`.
+A preparing rollout still covers its rings, so another rollout over them is refused with `FLEET_ROLLOUT_OVERLAP`. A new create that overlaps a live rollout is refused before it writes anything.
 
 **Retrying a create.** Repeat the same `PUT` to finish or confirm it.
 
@@ -131,12 +131,12 @@ A preparing rollout still covers its rings, so another rollout over them is refu
 | The create already finished and nothing has touched the rollout | `200` with the same revision. |
 | Two identical creates at the same moment | Both get `200` with the same final revision. |
 | The ID exists with a different spec, or the same spec after the rollout moved on (paused, promoted, completed and so on) | `409 FLEET_ROLLOUT_EXISTS` (`details.state`). |
-| Another rollout holds a claim the resume needs | The preparing rollout is deleted first and its claims are released, then `409 FLEET_ROLLOUT_OVERLAP`. |
+| Another rollout holds a claim the resume needs | The preparing rollout is deleted first and its claims are released, then `409 FLEET_ROLLOUT_OVERLAP`. A claim it had taken from a completed or rolled-back rollout goes back to that rollout, so that rollout's devices resolve it again. |
 | A ring is retired or deleted while the create runs | The same abandon, then `409 FLEET_RING_RETIRED`. |
 | A claim is lost twice during verification, or the preparing record disappeared or changed at activation | `409 FLEET_ROLLOUT_INTERRUPTED` (`details.rollout`). The preparing rollout stays. Repeat the same create. |
 | The store is unavailable | `503 FLEET_UNAVAILABLE`. The preparing rollout stays. Repeat the create. |
 
-**What a crash leaves.** A crash after the first claim leaves a `preparing` rollout that holds the claims it took, and it reserves those rings until the same create is repeated or an administrator deletes the preparing rollout. Nothing sweeps it. Delete it with `DELETE /api/v1/fleet/rollouts/{id}` and the current `If-Match`: only `preparing`, completed and rolled-back rollouts can be deleted, and deleting a preparing rollout releases its claims. An active, paused or rolling-back rollout is refused with `409 FLEET_ROLLOUT_ACTIVE`.
+**What a crash leaves.** A crash after the first claim leaves a `preparing` rollout that holds the claims it took, and it reserves those rings until the same create is repeated or an administrator deletes the preparing rollout. Nothing sweeps it. Delete it with `DELETE /api/v1/fleet/rollouts/{id}` and the current `If-Match`: only `preparing`, completed and rolled-back rollouts can be deleted. Deleting a preparing rollout releases its claims, and gives a claim it took from a completed or rolled-back rollout back to that rollout. Deleting a completed or rolled-back rollout deletes its claims. An active, paused or rolling-back rollout is refused with `409 FLEET_ROLLOUT_ACTIVE`.
 
 The guarantees come from single-record writes. Activation is one revision-checked write that happens only after every claim has been verified, so a rollout targets rings only once it is active. The claims themselves are separate records, and the store has no multi-record transaction.
 
