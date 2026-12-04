@@ -2,6 +2,7 @@ package hooks
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -18,14 +19,10 @@ const (
 	FormatOpenAIEmbeddings = "openai-embeddings"
 )
 
+var supportedWireFormats = []string{FormatOpenAIChat, FormatOpenAIResponses, FormatAnthropicMessages, FormatGemini, FormatBedrockConverse, FormatMCPToolCall, FormatOpenAIEmbeddings}
+
 // Inspectable reports whether a format has request and response extractors.
-func Inspectable(format string) bool {
-	switch format {
-	case FormatOpenAIChat, FormatOpenAIResponses, FormatAnthropicMessages, FormatGemini, FormatBedrockConverse, FormatMCPToolCall, FormatOpenAIEmbeddings:
-		return true
-	}
-	return false
-}
+func Inspectable(format string) bool { return slices.Contains(supportedWireFormats, format) }
 
 // StreamBufferable reports whether a streamed response in this format can be
 // buffered, inspected and re-emitted as a valid stream.

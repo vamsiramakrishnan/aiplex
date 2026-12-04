@@ -3214,6 +3214,158 @@
         ],
         "additionalProperties": false
       },
+      "InspectionCoverage": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "string"
+          },
+          "adapter": {
+            "type": "string"
+          },
+          "wires": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "wire": {
+                  "type": "string"
+                },
+                "request": {
+                  "type": "string"
+                },
+                "response": {
+                  "type": "string"
+                },
+                "stream": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "wire",
+                "request",
+                "response",
+                "stream"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "title": "InspectionCoverage",
+        "required": [
+          "version",
+          "adapter",
+          "wires"
+        ],
+        "additionalProperties": false
+      },
+      "InspectionPreview": {
+        "type": "object",
+        "properties": {
+          "plane": {
+            "type": "string"
+          },
+          "access_point": {
+            "type": "string"
+          },
+          "access_point_revision": {
+            "type": "integer",
+            "minimum": 0,
+            "format": "uint64"
+          },
+          "surfaces": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "connection": {
+            "type": "string"
+          },
+          "streaming": {
+            "type": "string"
+          },
+          "non_text": {
+            "type": "string"
+          },
+          "hooks": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "type": {
+                  "type": "string"
+                },
+                "policy_revision": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "format": "uint64"
+                },
+                "scope": {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "string"
+                    },
+                    "id": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind"
+                  ],
+                  "additionalProperties": false
+                },
+                "phases": {
+                  "type": [
+                    "null",
+                    "array"
+                  ],
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "on_uninspectable": {
+                  "type": "string"
+                },
+                "fail_open": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "name",
+                "type",
+                "policy_revision",
+                "scope",
+                "phases",
+                "on_uninspectable",
+                "fail_open"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "title": "InspectionPreview",
+        "required": [
+          "plane",
+          "streaming",
+          "non_text",
+          "hooks"
+        ],
+        "additionalProperties": false
+      },
       "PolicyRule": {
         "type": "object",
         "properties": {
@@ -3238,6 +3390,402 @@
           "id",
           "when",
           "effect"
+        ],
+        "additionalProperties": false
+      },
+      "RequestExplanation": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "type": "string"
+          },
+          "exchanges": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "record_id": {
+                  "type": "string"
+                },
+                "request_id": {
+                  "type": "string"
+                },
+                "parent_request_id": {
+                  "type": "string"
+                },
+                "root_request_id": {
+                  "type": "string"
+                },
+                "delegation_run_id": {
+                  "type": "string"
+                },
+                "plane": {
+                  "type": "string"
+                },
+                "operation": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "dispatch": {
+                  "type": "string"
+                },
+                "delivery": {
+                  "type": "string"
+                },
+                "provider_status": {
+                  "type": "integer"
+                },
+                "usage_bound": {
+                  "type": "string"
+                },
+                "usage": {
+                  "type": [
+                    "null",
+                    "object"
+                  ],
+                  "properties": {
+                    "input_tokens": {
+                      "type": [
+                        "null",
+                        "integer"
+                      ],
+                      "format": "int64"
+                    },
+                    "output_tokens": {
+                      "type": [
+                        "null",
+                        "integer"
+                      ],
+                      "format": "int64"
+                    },
+                    "cache_read_tokens": {
+                      "type": [
+                        "null",
+                        "integer"
+                      ],
+                      "format": "int64"
+                    },
+                    "cache_write_tokens": {
+                      "type": [
+                        "null",
+                        "integer"
+                      ],
+                      "format": "int64"
+                    },
+                    "reasoning_tokens": {
+                      "type": [
+                        "null",
+                        "integer"
+                      ],
+                      "format": "int64"
+                    },
+                    "total_tokens": {
+                      "type": [
+                        "null",
+                        "integer"
+                      ],
+                      "format": "int64"
+                    },
+                    "input_text_tokens": {
+                      "type": [
+                        "null",
+                        "integer"
+                      ],
+                      "format": "int64"
+                    },
+                    "input_audio_tokens": {
+                      "type": [
+                        "null",
+                        "integer"
+                      ],
+                      "format": "int64"
+                    },
+                    "input_image_tokens": {
+                      "type": [
+                        "null",
+                        "integer"
+                      ],
+                      "format": "int64"
+                    },
+                    "input_video_tokens": {
+                      "type": [
+                        "null",
+                        "integer"
+                      ],
+                      "format": "int64"
+                    },
+                    "output_text_tokens": {
+                      "type": [
+                        "null",
+                        "integer"
+                      ],
+                      "format": "int64"
+                    },
+                    "output_audio_tokens": {
+                      "type": [
+                        "null",
+                        "integer"
+                      ],
+                      "format": "int64"
+                    },
+                    "output_image_tokens": {
+                      "type": [
+                        "null",
+                        "integer"
+                      ],
+                      "format": "int64"
+                    },
+                    "audio_input_milliseconds": {
+                      "type": [
+                        "null",
+                        "integer"
+                      ],
+                      "format": "int64"
+                    },
+                    "voice_session_milliseconds": {
+                      "type": [
+                        "null",
+                        "integer"
+                      ],
+                      "format": "int64"
+                    },
+                    "video_output_milliseconds": {
+                      "type": [
+                        "null",
+                        "integer"
+                      ],
+                      "format": "int64"
+                    },
+                    "generated_images": {
+                      "type": [
+                        "null",
+                        "integer"
+                      ],
+                      "format": "int64"
+                    },
+                    "tool_response_bytes": {
+                      "type": [
+                        "null",
+                        "integer"
+                      ],
+                      "format": "int64"
+                    },
+                    "tool_duration_milliseconds": {
+                      "type": [
+                        "null",
+                        "integer"
+                      ],
+                      "format": "int64"
+                    },
+                    "cache_write_5m_tokens": {
+                      "type": [
+                        "null",
+                        "integer"
+                      ],
+                      "format": "int64"
+                    },
+                    "cache_write_1h_tokens": {
+                      "type": [
+                        "null",
+                        "integer"
+                      ],
+                      "format": "int64"
+                    },
+                    "cache_write_30m_tokens": {
+                      "type": [
+                        "null",
+                        "integer"
+                      ],
+                      "format": "int64"
+                    },
+                    "cache_write_12h_tokens": {
+                      "type": [
+                        "null",
+                        "integer"
+                      ],
+                      "format": "int64"
+                    },
+                    "tool_use_prompt_tokens": {
+                      "type": [
+                        "null",
+                        "integer"
+                      ],
+                      "format": "int64"
+                    }
+                  },
+                  "required": [
+                    "input_tokens",
+                    "output_tokens",
+                    "cache_read_tokens",
+                    "cache_write_tokens",
+                    "reasoning_tokens",
+                    "total_tokens"
+                  ],
+                  "additionalProperties": false
+                },
+                "inspection": {
+                  "type": [
+                    "null",
+                    "object"
+                  ],
+                  "properties": {
+                    "decision": {
+                      "type": "string"
+                    },
+                    "uninspected_parts": {
+                      "type": "integer"
+                    },
+                    "fail_open_used": {
+                      "type": "boolean"
+                    },
+                    "results": {
+                      "type": [
+                        "null",
+                        "array"
+                      ],
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "type": {
+                            "type": "string"
+                          },
+                          "phase": {
+                            "type": "string"
+                          },
+                          "decision": {
+                            "type": "string"
+                          },
+                          "rules": {
+                            "type": [
+                              "null",
+                              "array"
+                            ],
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "id": {
+                                  "type": "string"
+                                },
+                                "count": {
+                                  "type": "integer"
+                                }
+                              },
+                              "required": [
+                                "id",
+                                "count"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
+                          "duration_ms": {
+                            "type": "integer",
+                            "format": "int64"
+                          },
+                          "fail_open_used": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "type",
+                          "phase",
+                          "decision",
+                          "duration_ms"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "decision",
+                    "uninspected_parts",
+                    "results"
+                  ],
+                  "additionalProperties": false
+                },
+                "attempt_id": {
+                  "type": "string"
+                },
+                "quota_state": {
+                  "type": "string"
+                },
+                "attempts": {
+                  "type": [
+                    "null",
+                    "array"
+                  ],
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "surface_ref": {
+                        "type": "string"
+                      },
+                      "native_model": {
+                        "type": "string"
+                      },
+                      "outcome": {
+                        "type": "string"
+                      },
+                      "upstream_status": {
+                        "type": "integer"
+                      },
+                      "retry_after_ms": {
+                        "type": [
+                          "null",
+                          "integer"
+                        ],
+                        "format": "int64"
+                      },
+                      "duration_ms": {
+                        "type": "integer",
+                        "format": "int64"
+                      },
+                      "breaker_state": {
+                        "type": "string"
+                      },
+                      "reason": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "outcome",
+                      "duration_ms"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "required": [
+                "record_id",
+                "request_id",
+                "plane",
+                "operation",
+                "status",
+                "dispatch",
+                "delivery",
+                "usage_bound",
+                "quota_state"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "title": "RequestExplanation",
+        "required": [
+          "request_id",
+          "exchanges",
+          "truncated"
         ],
         "additionalProperties": false
       },
@@ -3724,6 +4272,9 @@
                 },
                 "span_id": {
                   "type": "string"
+                },
+                "provider_status": {
+                  "type": "integer"
                 },
                 "quota_attempt_id": {
                   "type": "string"
@@ -4668,6 +5219,9 @@
           "span_id": {
             "type": "string"
           },
+          "provider_status": {
+            "type": "integer"
+          },
           "quota_attempt_id": {
             "type": "string"
           },
@@ -5597,6 +6151,9 @@
           },
           "span_id": {
             "type": "string"
+          },
+          "provider_status": {
+            "type": "integer"
           },
           "quota_attempt_id": {
             "type": "string"
@@ -7332,6 +7889,105 @@
         "x-aiplex-tenant-scoped": true
       }
     },
+    "/api/v1/inspection/coverage": {
+      "get": {
+        "operationId": "inspectionCoverage",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InspectionCoverage"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "authenticated",
+        "x-aiplex-clients": {
+          "go": "InspectionCoverage",
+          "python": "inspection_coverage",
+          "typescript": "inspectionCoverage"
+        },
+        "x-aiplex-tenant-scoped": true
+      }
+    },
+    "/api/v1/inspection/preview": {
+      "get": {
+        "operationId": "previewInspection",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "surface",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "connection",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "access_point",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "model",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InspectionPreview"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "operator",
+        "x-aiplex-clients": {
+          "go": "PreviewInspection",
+          "python": "preview_inspection",
+          "typescript": "previewInspection"
+        },
+        "x-aiplex-tenant-scoped": true
+      }
+    },
     "/api/v1/modules/capabilities": {
       "get": {
         "description": "Availability is explanatory metadata, never authorization. Missing or unavailable capability data must not enable an action.",
@@ -7666,6 +8322,52 @@
           "go": "GetUsageLedgerRecord",
           "python": "get_usage_record",
           "typescript": "getUsageRecord"
+        },
+        "x-aiplex-tenant-scoped": true
+      }
+    },
+    "/api/v1/usage/requests/{id}/explanation": {
+      "get": {
+        "operationId": "explainRequest",
+        "parameters": [
+          {
+            "description": "One resource path segment; encode once, refuse traversal and nested path separators.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestExplanation"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "authenticated",
+        "x-aiplex-clients": {
+          "go": "ExplainRequest",
+          "python": "explain_request",
+          "typescript": "explainRequest"
         },
         "x-aiplex-tenant-scoped": true
       }

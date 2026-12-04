@@ -132,6 +132,13 @@ func connectedHandlers(store resources.Store, sm *secrets.Manager, cfg *config.C
 	return connected, api.NewClientHandler(store, tenant, connected), nil
 }
 func extendConnectedModules(available map[string]*httpModule, h *api.ConnectedHandler, clients *api.ClientHandler) {
+	if m := available["inspectionplex"]; m != nil && h != nil {
+		catalog := m.mount
+		m.mount = func(r chi.Router) {
+			catalog(r)
+			r.Get("/inspection/preview", h.PreviewInspection)
+		}
+	}
 	// Contributions remain attached to their owning Plex; invocation does not
 	// acquire control-plane administrative authority.
 	llm := available["llmplex"].mount

@@ -983,6 +983,8 @@ class UsageRecord:
     root_request_id: str | None = None
     delegation_run_id: str | None = None
 
+    provider_status: int | None = None
+
     @classmethod
     def from_wire(cls, data: Any) -> UsageRecord:
         d = _expect_dict(data, "usage_record")
@@ -1036,6 +1038,7 @@ class UsageRecord:
             server_tools=_int_map(d, "server_tools"),
             streaming=_opt_bool(d, "streaming"),
             http_status=_opt_int(d, "http_status"),
+            provider_status=_opt_int(d, "provider_status"),
             requests=_opt_int(d, "requests"),
             usage=usage,
             cost=cost,

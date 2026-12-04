@@ -35,6 +35,7 @@ describe('operation route conformance', () => {
       putAccessPoint: () => client.putAccessPoint(accessPoint, 3), deleteAccessPoint: () => client.deleteAccessPoint(id, 3),
       listBudgets: () => client.listBudgets(), getBudget: () => client.getBudget(id), putBudget: () => client.putBudget(budget, 3), deleteBudget: () => client.deleteBudget(id, 3),
       getBudgetStatus: () => client.getBudgetStatus(id), previewBudget: () => client.previewBudget({ subject: { principal: 'user' } }),
+      explainRequest: () => client.explainRequest(id), inspectionCoverage: () => client.inspectionCoverage(), previewInspection: () => client.previewInspection({surface:"demo"}),
       queryUsageRecords: () => client.listUsageRecords(), getUsageRecord: () => client.getUsageRecord(id), summarizeUsage: () => client.usageSummary(), listCapabilities: () => client.listCapabilities(),
     };
     const seen: string[] = [];

@@ -3,6 +3,7 @@ package config
 import (
 	"context"
 	"os"
+	"slices"
 	"testing"
 )
 
@@ -96,3 +97,18 @@ func TestConfigDefaultsAndOverrides(t *testing.T) {
 	}
 }
 
+func TestDefaultAndExplicitInspectionModules(t *testing.T) {
+	t.Setenv("AIPLEX_MODULES", "")
+	if err := os.Unsetenv("AIPLEX_MODULES"); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(context.Background())
+	if err != nil || !slices.Contains(cfg.EnabledModules, "inspectionplex") {
+		t.Fatalf("default modules %+v: %v", cfg, err)
+	}
+	t.Setenv("AIPLEX_MODULES", "llmplex")
+	cfg, err = Load(context.Background())
+	if err != nil || !slices.Equal(cfg.EnabledModules, []string{"llmplex"}) {
+		t.Fatalf("explicit modules %+v: %v", cfg, err)
+	}
+}

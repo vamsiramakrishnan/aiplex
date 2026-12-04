@@ -47,6 +47,7 @@ func (h *ConnectedHandler) hookPolicies(ctx context.Context, tenant string) ([]h
 		if err != nil {
 			return nil, errors.New("a stored hook policy is invalid")
 		}
+		policy.Revision = record.Revision
 		out = append(out, policy)
 	}
 	return out, nil

@@ -68,6 +68,8 @@ var routeRules = func() []api.RouteRule {
 		tenantRule(get, "/api/v1/alerts/event-types", api.RouteAuthenticated),
 		tenantRule(get, "/api/v1/integrations/mdm/catalog", api.RouteAuthenticated),
 		tenantRule(get, "/api/v1/modules", api.RouteAuthenticated),
+		tenantRule(get, "/api/v1/inspection/preview", api.RouteOperator),
+		tenantRule(get, "/api/v1/inspection/coverage", api.RouteAuthenticated),
 		tenantRule(get, "/api/v1/modules/capabilities", api.RouteAuthenticated),
 		tenantRule(get, "/api/v1/agents/identity-presets", api.RouteAuthenticated),
 		tenantRule(get, "/api/v1/identity/user-provider-presets", api.RouteAuthenticated),
@@ -96,6 +98,7 @@ var routeRules = func() []api.RouteRule {
 		// without operator-only detail (handler: OverviewHandler.ConnectForCaller).
 		tenantRule(get, "/api/v1/overview/access-points/{id}/connect", api.RouteAuthenticated),
 		// Usage: admins read the tenant; everyone else only their own records.
+		tenantRule(get, "/api/v1/usage/requests/{id}/explanation", api.RouteAuthenticated),
 		tenantRule(get, "/api/v1/usage/records", api.RouteAuthenticated),
 		tenantRule(get, "/api/v1/usage/records/{id}", api.RouteAuthenticated),
 		tenantRule(get, "/api/v1/usage/summary", api.RouteAuthenticated),

@@ -56,6 +56,7 @@ func mountHookPolicies(r chi.Router, connected *api.ConnectedHandler) {
 func mountUsageLedger(r chi.Router, usage *api.UsageHandler, connected *api.ConnectedHandler, priceCatalog *api.PriceCatalogHandler) {
 	r.Route("/usage", func(r chi.Router) {
 		r.Get("/records", usage.ListRecords)
+		r.Get("/requests/{id}/explanation", usage.ExplainRequest)
 		r.Get("/records/{id}", usage.GetRecord)
 		r.Get("/records/{id}/feedback", usage.ListFeedback)
 		r.Post("/records/{id}/feedback", usage.PostFeedback)

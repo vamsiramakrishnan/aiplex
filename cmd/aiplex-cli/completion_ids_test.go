@@ -108,6 +108,8 @@ var cannotCompleteIDs = map[string]string{
 	"mcp registry show":           "names a server in the external MCP Registry, not in this API",
 	"mcp registry import":         "names a server in the external MCP Registry, not in this API",
 
+	"requests explain": "correlation IDs are supplied by a caller or returned on a response; no request-ID catalog exists",
+
 	// Ids the API cannot list.
 	"infra approve":              "plan ids are returned when a plan is saved; there is no list route",
 	"infra execute":              "plan ids are returned when a plan is saved; there is no list route",

@@ -130,7 +130,7 @@ describe('Command palette', () => {
     show()
     const group = within(mainNav().getByRole('group', { name: 'Modules' }))
     expect(group.getAllByRole('link').map((link) => link.getAttribute('aria-label'))).toEqual([
-      'A2APlex', 'LLMPlex', 'MCPlex', 'ClientPlex', 'SkillsPlex', 'QuotaPlex',
+      'A2APlex', 'LLMPlex', 'MCPlex', 'ClientPlex', 'SkillsPlex', 'QuotaPlex', 'InspectionPlex',
     ])
   })
 
