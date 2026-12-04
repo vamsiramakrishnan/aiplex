@@ -1,6 +1,8 @@
 package fleet
 
 import (
+	"bytes"
+	"encoding/json"
 	"sort"
 	"time"
 )
@@ -50,16 +52,46 @@ func cloneDecision(d Decision) Decision {
 	return d
 }
 
-// Create returns r with a new status: active, stage 0 and a create decision.
+// Create returns r with a new status: preparing, stage 0 and a create
+// decision. The rollout targets nothing until Activate.
 func Create(r Rollout, principalID, actorID, reason string, now time.Time) Rollout {
 	out := cloneRollout(r)
 	if reason == "" {
 		reason = "Created"
 	}
-	out.Status = &RolloutStatus{State: StateActive, Stage: 0, Decisions: []Decision{{
-		Action: ActionCreate, ToState: StateActive, PrincipalID: principalID, ActorID: actorID, At: now.UTC(), Reason: reason,
+	out.Status = &RolloutStatus{State: StatePreparing, Stage: 0, Decisions: []Decision{{
+		Action: ActionCreate, ToState: StatePreparing, PrincipalID: principalID, ActorID: actorID, At: now.UTC(), Reason: reason,
 	}}}
 	return out
+}
+
+// Activate moves a preparing rollout, read at fromRevision, to active and
+// records an activate decision. Any other state returns ErrTransitionInvalid.
+func Activate(ro Rollout, fromRevision uint64, principalID, actorID string, now time.Time) (Rollout, error) {
+	if ro.Status == nil || ro.Status.State != StatePreparing {
+		return Rollout{}, ErrTransitionInvalid
+	}
+	out := cloneRollout(ro)
+	st := out.Status
+	st.Decisions = append(st.Decisions, Decision{
+		Action: ActionActivate, FromState: StatePreparing, ToState: StateActive, FromStage: st.Stage, ToStage: st.Stage,
+		FromRevision: fromRevision, PrincipalID: principalID, ActorID: actorID, At: now.UTC(), Reason: "Activated",
+	})
+	st.State = StateActive
+	if n := len(st.Decisions); n > MaxDecisions {
+		st.Decisions = append([]Decision(nil), st.Decisions[n-MaxDecisions:]...)
+	}
+	return out, nil
+}
+
+// SameSpec reports whether a and b are the same rollout apart from Status.
+// It compares the JSON encodings, so every field a rollout carries counts.
+func SameSpec(a, b Rollout) bool {
+	a, b = cloneRollout(a), cloneRollout(b)
+	a.Status, b.Status = nil, nil
+	x, err1 := json.Marshal(a)
+	y, err2 := json.Marshal(b)
+	return err1 == nil && err2 == nil && bytes.Equal(x, y)
 }
 
 func sortedBundles(b []Bundle) []Bundle {

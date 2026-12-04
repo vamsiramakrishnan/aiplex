@@ -1018,7 +1018,7 @@ func TestFleetSimulationHundredDevices(t *testing.T) {
 				overridden++
 			}
 		}
-		if strings.Join(actions, ",") != "create,promote,rollback,complete" || overridden != 1 {
+		if strings.Join(actions, ",") != "create,activate,promote,rollback,complete" || overridden != 1 {
 			t.Errorf("decision history %v (overridden %d)", actions, overridden)
 		}
 	})

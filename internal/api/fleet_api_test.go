@@ -373,10 +373,17 @@ func TestFleetRingsCRUD(t *testing.T) {
 	// Delete: revision required, ring in use, then success.
 	f.want(f.do("ta-admin", "DELETE", "/rings/canary", nil, ""), 428, "REVISION_REQUIRED")
 	f.want(f.do("ta-admin", "PUT", "/rollouts/r1", rolloutBody("r1", "canary"), ""), 200, "")
-	f.want(f.do("ta-admin", "DELETE", "/rings/canary", nil, rev(2)), 409, "FLEET_RING_IN_USE")
+	f.want(f.do("ta-admin", "DELETE", "/rings/canary", nil, rev(2)), 409, "FLEET_RING_NOT_RETIRED")
+	retired := ringBody("canary", 50, 1, 0)
+	retired["retired"] = true
+	f.want(f.do("ta-admin", "PUT", "/rings/canary", retired, rev(2)), 200, "")
+	f.want(f.do("ta-admin", "DELETE", "/rings/canary", nil, rev(3)), 409, "FLEET_RING_IN_USE")
 	f.want(f.do("ta-admin", "DELETE", "/rings/nothere", nil, rev(1)), 404, "NOT_FOUND")
 	f.want(f.do("ta-admin", "PUT", "/rings/early", ringBody("early", 100, 1, 0), ""), 200, "")
-	if r := f.do("ta-admin", "DELETE", "/rings/early", nil, rev(1)); r.status != 204 {
+	early := ringBody("early", 100, 1, 0)
+	early["retired"] = true
+	f.want(f.do("ta-admin", "PUT", "/rings/early", early, rev(1)), 200, "")
+	if r := f.do("ta-admin", "DELETE", "/rings/early", nil, rev(2)); r.status != 204 {
 		t.Fatalf("delete early %d %s", r.status, r.body)
 	}
 	f.want(f.do("ta-admin", "GET", "/rings/early", nil, ""), 404, "NOT_FOUND")
@@ -411,19 +418,23 @@ func TestFleetRolloutLifecycle(t *testing.T) {
 		Spec     fleet.Rollout `json:"spec"`
 	}
 	_ = json.Unmarshal(r.body, &rec)
-	if rec.Spec.Status == nil || rec.Spec.Status.State != fleet.StateActive || len(rec.Spec.Status.Decisions) != 1 || rec.Spec.Status.Decisions[0].PrincipalID != "admin-ta" {
+	if rec.Spec.Status == nil || rec.Spec.Status.State != fleet.StateActive || len(rec.Spec.Status.Decisions) != 2 || rec.Spec.Status.Decisions[1].Action != fleet.ActionActivate || rec.Spec.Status.Decisions[0].PrincipalID != "admin-ta" {
 		t.Fatalf("%s", r.body)
 	}
-	// Recreate is a conflict; immutable change refused; display name accepted.
-	f.want(f.do("ta-admin", "PUT", "/rollouts/r1", rolloutBody("r1", "canary"), ""), 409, "REVISION_CONFLICT")
+	// Repeating a finished create returns it unchanged; a different body is
+	// refused; immutable change refused; display name accepted.
+	again := f.want(f.do("ta-admin", "PUT", "/rollouts/r1", rolloutBody("r1", "canary"), ""), 200, "")
+	if again.revision() != rec.Revision {
+		t.Fatalf("retry revision %d, want %d", again.revision(), rec.Revision)
+	}
 	imm := rolloutBody("r1", "canary", "early")
-	f.want(f.do("ta-admin", "PUT", "/rollouts/r1", imm, rev(1)), 409, "FLEET_ROLLOUT_IMMUTABLE")
+	f.want(f.do("ta-admin", "PUT", "/rollouts/r1", imm, rev(2)), 409, "FLEET_ROLLOUT_IMMUTABLE")
 	f.want(f.do("ta-admin", "PUT", "/rollouts/r1", rolloutBody("r1", "canary"), rev(9)), 409, "REVISION_CONFLICT")
 	f.want(f.do("ta-admin", "PUT", "/rollouts/nothere", rolloutBody("nothere", "canary"), rev(1)), 404, "NOT_FOUND")
 	named := rolloutBody("r1", "canary")
 	named["display_name"] = "December"
-	r = f.want(f.do("ta-admin", "PUT", "/rollouts/r1", named, rev(1)), 200, "")
-	if r.revision() != 2 || !strings.Contains(string(r.body), `"December"`) || !strings.Contains(string(r.body), `"decisions"`) {
+	r = f.want(f.do("ta-admin", "PUT", "/rollouts/r1", named, rev(2)), 200, "")
+	if r.revision() != 3 || !strings.Contains(string(r.body), `"December"`) || !strings.Contains(string(r.body), `"decisions"`) {
 		t.Fatalf("%s", r.body)
 	}
 
@@ -439,7 +450,7 @@ func TestFleetRolloutLifecycle(t *testing.T) {
 
 	// Delete of an active rollout is refused.
 	f.want(f.do("ta-admin", "DELETE", "/rollouts/r1", nil, ""), 428, "REVISION_REQUIRED")
-	f.want(f.do("ta-admin", "DELETE", "/rollouts/r1", nil, rev(2)), 409, "FLEET_ROLLOUT_ACTIVE")
+	f.want(f.do("ta-admin", "DELETE", "/rollouts/r1", nil, rev(3)), 409, "FLEET_ROLLOUT_ACTIVE")
 
 	// Status needs an operator.
 	f.want(f.do("ta-viewer", "GET", "/rollouts/r1/status", nil, ""), 403, "FORBIDDEN")
@@ -450,11 +461,11 @@ func TestFleetRolloutLifecycle(t *testing.T) {
 	}
 
 	// Complete r1 (one ring: last stage) with an override, then r2 takes over the claim.
-	f.want(f.do("ta-admin", "POST", "/rollouts/r1/decisions", map[string]any{"action": "complete", "reason": "done", "override_gate": true}, rev(2)), 200, "")
+	f.want(f.do("ta-admin", "POST", "/rollouts/r1/decisions", map[string]any{"action": "complete", "reason": "done", "override_gate": true}, rev(3)), 200, "")
 	f.want(f.do("ta-admin", "PUT", "/rollouts/r2", rolloutBody("r2", "canary", "early"), ""), 200, "")
 	// Deleting the completed r1 must not release r2's claim.
 	f.want(f.do("ta-admin", "GET", "/rollouts/r1", nil, ""), 200, "")
-	if r := f.do("ta-admin", "DELETE", "/rollouts/r1", nil, rev(3)); r.status != 204 {
+	if r := f.do("ta-admin", "DELETE", "/rollouts/r1", nil, rev(4)); r.status != 204 {
 		t.Fatalf("delete %d %s", r.status, r.body)
 	}
 	c, err := f.store.Get(context.Background(), "ta", fleet.KindClaim, fleet.ClaimID("canary", "macos"))
@@ -544,31 +555,31 @@ func TestFleetDecisions(t *testing.T) {
 
 	f.want(decide("ta-admin", "", promote), 428, "REVISION_REQUIRED")
 	f.want(decide("ta-admin", rev(9), promote), 409, "REVISION_CONFLICT")
-	f.want(decide("ta-op", rev(1), promote), 403, "FORBIDDEN")
-	f.want(decide("ta-admin", rev(1), map[string]any{"action": "promote"}), 400, "FLEET_DECISION_INVALID")
-	f.want(decide("ta-admin", rev(1), map[string]any{"action": "explode", "reason": "x"}), 400, "FLEET_DECISION_INVALID")
+	f.want(decide("ta-op", rev(2), promote), 403, "FORBIDDEN")
+	f.want(decide("ta-admin", rev(2), map[string]any{"action": "promote"}), 400, "FLEET_DECISION_INVALID")
+	f.want(decide("ta-admin", rev(2), map[string]any{"action": "explode", "reason": "x"}), 400, "FLEET_DECISION_INVALID")
 
 	// Gate unmet: the canary device has not reported anything.
-	g := f.want(decide("ta-admin", rev(1), promote), 409, "FLEET_GATE_UNMET")
+	g := f.want(decide("ta-admin", rev(2), promote), 409, "FLEET_GATE_UNMET")
 	gate, _ := g.details()["gate"].(map[string]any)
 	if gate == nil || gate["met"] != false {
 		t.Fatalf("gate details %v", g.details())
 	}
 	// Override is recorded.
-	r := f.want(decide("ta-admin", rev(1), map[string]any{"action": "promote", "reason": "ship it", "override_gate": true}), 200, "")
+	r := f.want(decide("ta-admin", rev(2), map[string]any{"action": "promote", "reason": "ship it", "override_gate": true}), 200, "")
 	var res fleet.DecisionResult
 	_ = json.Unmarshal(r.body, &res)
-	if res.Revision != 2 || r.header.Get("ETag") != `"2"` || !res.Decision.GateOverridden || res.Decision.Gate == nil || res.Rollout.Status.Stage != 1 || res.Decision.PrincipalID != "admin-ta" {
+	if res.Revision != 3 || r.header.Get("ETag") != `"3"` || !res.Decision.GateOverridden || res.Decision.Gate == nil || res.Rollout.Status.Stage != 1 || res.Decision.PrincipalID != "admin-ta" {
 		t.Fatalf("%s", r.body)
 	}
 
 	// Pause, invalid resume path, resume.
-	f.want(decide("ta-admin", rev(2), map[string]any{"action": "pause", "reason": "lunch"}), 200, "")
-	bad := f.want(decide("ta-admin", rev(3), promote), 409, "FLEET_TRANSITION_INVALID")
+	f.want(decide("ta-admin", rev(3), map[string]any{"action": "pause", "reason": "lunch"}), 200, "")
+	bad := f.want(decide("ta-admin", rev(4), promote), 409, "FLEET_TRANSITION_INVALID")
 	if bad.details()["state"] != "paused" || bad.details()["action"] != "promote" {
 		t.Fatalf("%v", bad.details())
 	}
-	f.want(decide("ta-admin", rev(3), map[string]any{"action": "resume", "reason": "back"}), 200, "")
+	f.want(decide("ta-admin", rev(4), map[string]any{"action": "resume", "reason": "back"}), 200, "")
 
 	// A verified canary device passes the gate for a real promote.
 	f.verifyDevice("ta-device1", "ta-dev1", 1, id1)
@@ -579,30 +590,30 @@ func TestFleetDecisions(t *testing.T) {
 		t.Fatalf("%s", st.body)
 	}
 	// Early ring has no devices, so its gate stays unmet at promote to broad.
-	f.want(decide("ta-admin", rev(4), promote), 409, "FLEET_GATE_UNMET")
+	f.want(decide("ta-admin", rev(5), promote), 409, "FLEET_GATE_UNMET")
 
 	// Rollback with a previous digest; notice is attached.
-	r = f.want(decide("ta-admin", rev(4), map[string]any{"action": "rollback", "reason": "bad"}), 200, "")
+	r = f.want(decide("ta-admin", rev(5), map[string]any{"action": "rollback", "reason": "bad"}), 200, "")
 	res = fleet.DecisionResult{}
 	_ = json.Unmarshal(r.body, &res)
 	if len(res.Notices) != 1 || res.Notices[0] != fleet.RollbackNotice || res.Rollout.Status.State != fleet.StateRollingBack {
 		t.Fatalf("%s", r.body)
 	}
 	// Gate for completing the rollback: devices must report the previous digest.
-	f.want(decide("ta-admin", rev(5), map[string]any{"action": "complete", "reason": "done"}), 409, "FLEET_GATE_UNMET")
+	f.want(decide("ta-admin", rev(6), map[string]any{"action": "complete", "reason": "done"}), 409, "FLEET_GATE_UNMET")
 	f.advance(time.Minute)
 	f.want(f.do("ta-device1", "POST", "/receipts", f.filesReceipt("files-prev", fleetDigest("b")), ""), 200, "")
-	r = f.want(decide("ta-admin", rev(5), map[string]any{"action": "complete", "reason": "done"}), 200, "")
+	r = f.want(decide("ta-admin", rev(6), map[string]any{"action": "complete", "reason": "done"}), 200, "")
 	res = fleet.DecisionResult{}
 	_ = json.Unmarshal(r.body, &res)
 	if res.Rollout.Status.State != fleet.StateRolledBack {
 		t.Fatalf("%s", r.body)
 	}
 	// Terminal rollout accepts nothing.
-	f.want(decide("ta-admin", rev(6), map[string]any{"action": "resume", "reason": "x"}), 409, "FLEET_TRANSITION_INVALID")
+	f.want(decide("ta-admin", rev(7), map[string]any{"action": "resume", "reason": "x"}), 409, "FLEET_TRANSITION_INVALID")
 	// The audit trail is in the record.
 	got := f.want(f.do("ta-op", "GET", "/rollouts/r1", nil, ""), 200, "")
-	if n := strings.Count(string(got.body), `"action"`); n != 6 {
+	if n := strings.Count(string(got.body), `"action"`); n != 7 {
 		t.Fatalf("decisions recorded: %d in %s", n, got.body)
 	}
 }
@@ -613,7 +624,7 @@ func TestFleetRollbackUnavailableWithoutPreviousDigest(t *testing.T) {
 	b := rolloutBody("r9", "early")
 	b["bundles"] = []map[string]any{{"os": "macos", "digest": fleetDigest("c")}}
 	f.want(f.do("ta-admin", "PUT", "/rollouts/r9", b, ""), 200, "")
-	f.want(f.do("ta-admin", "POST", "/rollouts/r9/decisions", map[string]any{"action": "rollback", "reason": "x"}, rev(1)), 409, "FLEET_ROLLBACK_UNAVAILABLE")
+	f.want(f.do("ta-admin", "POST", "/rollouts/r9/decisions", map[string]any{"action": "rollback", "reason": "x"}, rev(2)), 409, "FLEET_ROLLBACK_UNAVAILABLE")
 }
 
 func TestFleetPromoteAcrossRings(t *testing.T) {
@@ -622,14 +633,14 @@ func TestFleetPromoteAcrossRings(t *testing.T) {
 	id1 := f.enroll("ta-admin", 1, "canary")
 	id2 := f.enroll("ta-admin", 2, "early")
 	f.verifyDevice("ta-device1", "ta-dev1", 1, id1)
-	r := f.want(f.do("ta-admin", "POST", "/rollouts/r1/decisions", map[string]any{"action": "promote", "reason": "canary ok"}, rev(1)), 200, "")
+	r := f.want(f.do("ta-admin", "POST", "/rollouts/r1/decisions", map[string]any{"action": "promote", "reason": "canary ok"}, rev(2)), 200, "")
 	var res fleet.DecisionResult
 	_ = json.Unmarshal(r.body, &res)
 	if res.Rollout.Status.Stage != 1 || res.Decision.GateOverridden {
 		t.Fatalf("%s", r.body)
 	}
 	f.verifyDevice("ta-device2", "ta-dev2", 2, id2)
-	f.want(f.do("ta-admin", "POST", "/rollouts/r1/decisions", map[string]any{"action": "promote", "reason": "early ok"}, rev(2)), 200, "")
+	f.want(f.do("ta-admin", "POST", "/rollouts/r1/decisions", map[string]any{"action": "promote", "reason": "early ok"}, rev(3)), 200, "")
 }
 
 func TestFleetTruncatedWalkFailsClosed(t *testing.T) {
@@ -662,7 +673,7 @@ func TestFleetTruncatedWalkFailsClosed(t *testing.T) {
 			t.Fatalf("a truncated report opened a gate: %s", st.body)
 		}
 	}
-	f.want(f.do("ta-admin", "POST", "/rollouts/r1/decisions", map[string]any{"action": "promote", "reason": "go"}, rev(1)), 409, "FLEET_GATE_UNMET")
+	f.want(f.do("ta-admin", "POST", "/rollouts/r1/decisions", map[string]any{"action": "promote", "reason": "go"}, rev(2)), 409, "FLEET_GATE_UNMET")
 	fleetScanLimit = old
-	f.want(f.do("ta-admin", "POST", "/rollouts/r1/decisions", map[string]any{"action": "promote", "reason": "go"}, rev(1)), 200, "")
+	f.want(f.do("ta-admin", "POST", "/rollouts/r1/decisions", map[string]any{"action": "promote", "reason": "go"}, rev(2)), 200, "")
 }

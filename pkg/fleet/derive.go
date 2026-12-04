@@ -26,7 +26,9 @@ func bundleFor(r Rollout, os string) *Bundle {
 // stageOf is the rollout's stage, or -1 when it has no status (no ring is
 // targeted).
 func stageOf(r Rollout) int {
-	if r.Status == nil {
+	if r.Status == nil || !r.Status.State.Activated() {
+		// A rollout that has not passed activation targets no ring, but it
+		// still covers its rings and OSes so its claims are not stale.
 		return -1
 	}
 	return r.Status.Stage
