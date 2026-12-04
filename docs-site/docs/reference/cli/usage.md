@@ -76,13 +76,13 @@ Examples:
 
 Flags:
       --access-point string        Access point ID (access_point_id)
-      --agent string               Agent / actor ID (actor_id)
+      --agent string               Delegated actor ID (actor_id): an agent acting for a principal. A workload calling as itself is a principal: use --user
       --all                        Follow every page
       --batch string[="true"]      Provider batch records only (true) or excluding them (false)
       --bound string               Usage bound: lower_bound, ambiguous, partial or none (usage_bound)
       --budget string              Tenant budget ID: exchanges that drew from that budget
       --caller-kind string         Caller kind: agent, user or client (caller_kind)
-      --client string              Client ID (client_id)
+      --client string              OAuth client ID, the token's authorized party (client_id)
       --client-request-id string   The record of one call, by the caller's X-Client-Request-Id
       --cost-basis string          Cost basis: settled, estimated, reported, cached or unknown (cost_basis)
       --cursor string              Continue from a next_cursor value
@@ -107,7 +107,7 @@ Flags:
       --tool string                Tool name (tool_name)
       --trace-id string            Records of one trace, by W3C trace id (32 hexadecimal characters)
       --until string               End of window (exclusive): duration ago like 1h, or an RFC3339 time
-      --user string                User / principal ID (principal_id)
+      --user string                Principal ID (principal_id): the person or workload the token verified
 
 Global Flags:
       --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
@@ -199,14 +199,14 @@ Examples:
 
 Flags:
       --access-point string        Access point ID (access_point_id)
-      --agent string               Agent / actor ID (actor_id)
+      --agent string               Delegated actor ID (actor_id): an agent acting for a principal. A workload calling as itself is a principal: use --user
       --batch string[="true"]      Provider batch records only (true) or excluding them (false)
       --bound string               Usage bound: lower_bound, ambiguous, partial or none (usage_bound)
       --bucket string              Time bucket: hour or day
       --budget string              Tenant budget ID: exchanges that drew from that budget
       --by strings                 Group by (comma separated): plane,provider,resource-id,operation,model,tool,skill,digest,agent,user,client,access-point,caller-kind,budget,status,source,error-class,bound,hook-decision,batch,harness,tag:<key>
       --caller-kind string         Caller kind: agent, user or client (caller_kind)
-      --client string              Client ID (client_id)
+      --client string              OAuth client ID, the token's authorized party (client_id)
       --client-request-id string   The record of one call, by the caller's X-Client-Request-Id
       --cost-basis string          Cost basis: settled, estimated, reported, cached or unknown (cost_basis)
       --digest string              Resource content digest (resource_digest, sha256:...)
@@ -230,7 +230,7 @@ Flags:
       --tool string                Tool name (tool_name)
       --trace-id string            Records of one trace, by W3C trace id (32 hexadecimal characters)
       --until string               End of window (exclusive): duration ago like 1h, or an RFC3339 time
-      --user string                User / principal ID (principal_id)
+      --user string                Principal ID (principal_id): the person or workload the token verified
 
 Global Flags:
       --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)

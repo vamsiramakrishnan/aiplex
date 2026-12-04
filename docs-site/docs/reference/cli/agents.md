@@ -1,13 +1,30 @@
 ---
 title: aiplex agents
 sidebar_label: agents
-description: "Register agents, bind their cloud identities and set their permissions"
+description: "Manage OAuth agent registrations (not shared, deployed or connected agents)"
 ---
 
 This page is generated from the output of `aiplex --help` for the CLI built from `cmd/aiplex-cli`. Regenerate it with `npm run gen:cli` in `docs-site/`.
 
 ```text
-Register agents, bind their cloud identities and set their permissions
+An OAuth agent registration is the OAuth client a workload signs in as: its
+client ID, auth method, grant types and the most scopes it may ever request
+(its ceiling). Registrations are deployment-wide, not tenant resources.
+Registering one deploys, runs and shares nothing. "identity" binds a
+registration to a cloud workload identity so it can sign in without a stored
+secret. List them with "aiplex list agents" and show one with
+"aiplex get agent <client-id>".
+
+Other commands manage the other things called agents:
+
+  aiplex a2a shared        shared agents: versioned agents you share and invoke
+  aiplex a2a agents        deployed A2A agent instances
+  aiplex a2a connections   agent connections: saved endpoints of cloud agents
+  aiplex who agent         callers of kind agent and what each can reach
+
+"user-scopes" reads and replaces the manual grants of one principal, by
+principal ID (a person or a workload). It does not change a registration's
+ceiling.
 
 Usage:
   aiplex agents [flags]
@@ -18,11 +35,11 @@ Examples:
   aiplex agents identity presets
 
 Available Commands:
-  register    Register a new agent
-  delete      Delete a registered agent
-  permissions Show the scopes an agent may be granted, grouped by module
-  user-scopes Show or replace the scopes granted to a user
-  identity    Bind external cloud workload identities to an agent
+  register    Create an OAuth agent registration: the OAuth client a workload signs in as
+  delete      Delete an OAuth agent registration
+  permissions Show the scopes an OAuth agent registration may be granted, grouped by module
+  user-scopes Show or replace the manual scopes granted to a principal
+  identity    Bind external cloud workload identities to an OAuth agent registration
 
 Flags:
   -h, --help   help for agents
@@ -50,7 +67,8 @@ Exit codes:
 ### `aiplex agents register`
 
 ```text
-Register an AI agent as an OAuth client.
+Register an AI agent as an OAuth client. This creates an
+OAuth agent registration; it does not deploy, run or share an agent.
 
 Examples:
   aiplex agents register tutor-agent --name "Tutor Agent" --auth client_credentials \
@@ -91,7 +109,7 @@ Exit codes:
 ### `aiplex agents delete`
 
 ```text
-Delete a registered agent
+Delete an OAuth agent registration
 
 Usage:
   aiplex agents delete <client-id> [flags]
@@ -127,7 +145,7 @@ Exit codes:
 ### `aiplex agents permissions`
 
 ```text
-Show the scopes an agent may be granted, grouped by module
+Show the scopes an OAuth agent registration may be granted, grouped by module
 
 Usage:
   aiplex agents permissions <client-id> [flags]
@@ -159,7 +177,7 @@ Exit codes:
 ### `aiplex agents user-scopes`
 
 ```text
-Show or replace the scopes granted to a user
+Show or replace the manual scopes granted to a principal
 
 Usage:
   aiplex agents user-scopes [flags]
@@ -234,8 +252,20 @@ Exit codes:
 #### `aiplex agents user-scopes set`
 
 ```text
-Replaces the whole list of manual grants for a user (it does not add to it): run
-"aiplex agents user-scopes get <principal-id>" first and include what it shows.
+Replaces the whole list of manual grants for a user (it does not add to it).
+
+Without --expected-revision the CLI reads the current list and its revision,
+prints on stderr which grants the write removes and adds, then replaces the list
+at that revision. A grant someone else added or revoked after you last looked is
+replaced as well. To write only if the list is still the one you read, pass the
+revision that get prints:
+
+  aiplex agents user-scopes get principal-0123abcd
+  aiplex agents user-scopes set principal-0123abcd --scopes llm:model:mock-gpt --expected-revision 4
+
+That revision is sent as given and a newer one is never read: if the list has
+changed, nothing is written and the command exits with code 5.
+--expected-revision 0 writes only if no grant list is stored for the user yet.
 
 Being admitted by an access point does not grant model access. A model call
 through an access point needs both of:
@@ -254,8 +284,9 @@ Examples:
   aiplex agents user-scopes set principal-0123abcd --scopes llm:model:mock-gpt,llm:surface:local-models:*,mcp:tools:*
 
 Flags:
-  -h, --help             help for set
-      --scopes strings   Scopes to set (comma separated); replaces the current list
+      --expected-revision uint   Write only if the grants are still at this revision (from get); without it the current revision is read (0: only if none are stored)
+  -h, --help                     help for set
+      --scopes strings           Scopes to set (comma separated); replaces the current list
 
 Global Flags:
       --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
@@ -442,8 +473,11 @@ Create an identity binding. <id> is a lower-case DNS label (for example gh-ci).
 Run 'aiplex agents identity presets' to see each preset's inputs. The server
 derives the exact issuer, subject and JWKS URL from the inputs.
 
-Use --replace to update an existing binding (the current revision is read
-and sent as If-Match, so concurrent edits are rejected, not overwritten).
+Use --replace to replace an existing binding (the current revision is read
+and sent as If-Match, so concurrent edits are rejected, not overwritten). The
+whole binding is rewritten from this command: inputs, claims and a display
+name you do not give again are removed, and it is enabled unless --disabled
+is given. The output says Replaced.
 
 Examples:
   aiplex agents identity bind tutor-agent gh-ci --preset github-actions \
@@ -473,7 +507,7 @@ Flags:
   -h, --help                  help for bind
       --input stringArray     Preset input as key=value (repeatable)
       --preset string         Identity preset (see 'identity presets')
-      --replace               Replace an existing binding with this id
+      --replace               Replace the whole existing binding with this id at its current revision (settings you omit are removed)
 
 Global Flags:
       --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)

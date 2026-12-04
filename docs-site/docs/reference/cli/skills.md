@@ -19,7 +19,7 @@ Examples:
 
 Available Commands:
   servers           List running SkillsPlex servers
-  record-invocation Record a skill invocation audit event
+  record-invocation Record a reported skill invocation; does not run the skill
   invocations       List recent skill invocations
   create            Create a shared skill and publish its initial bundle version
   list              List shared skills visible to you and their earned trust tiers
@@ -90,19 +90,29 @@ Exit codes:
 ### `aiplex skills record-invocation`
 
 ```text
-Record a skill invocation audit event
+Records one reported skill invocation in SkillsPlex history. Recording does
+not run the skill, and a record does not prove that the skill ran, succeeded or
+was authorized: it holds what the reporter said.
+
+--status is the reported outcome, success or failed. Without it no status is
+sent, and the API records the invocation as success; the command says so on
+stderr. For a failed record whose --error contains "missing scope:", the API
+also records, best effort, a policy denial with reason reported_scope_missing.
 
 Usage:
   aiplex skills record-invocation [flags]
 
 Examples:
-  aiplex skills record-invocation --agent tutor-agent --instance skills-abc --skill summarize
+  aiplex skills record-invocation --agent tutor-agent --instance skills-abc --skill summarize --status success
+  aiplex skills record-invocation --agent tutor-agent --instance skills-abc --skill summarize --status failed --error 'upstream timeout'
 
 Flags:
       --agent string      Agent ID (required)
+      --error string      Reported error text, for --status failed
   -h, --help              help for record-invocation
       --instance string   Skill server instance ID (required)
   -s, --skill string      Skill name (required)
+      --status string     Reported outcome: success or failed (without it the API records success)
       --trace string      W3C trace id (optional)
   -u, --user string       User ID
 

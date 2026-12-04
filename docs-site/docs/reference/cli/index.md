@@ -8,7 +8,7 @@ description: Every aiplex command, generated from the CLI's own help output.
 
 | Command | Purpose |
 | --- | --- |
-| [`aiplex agents`](./agents.md) | Register agents, bind their cloud identities and set their permissions |
+| [`aiplex agents`](./agents.md) | Manage OAuth agent registrations (not shared, deployed or connected agents) |
 | [`aiplex a2a`](./a2a.md) | Invoke connected agents, discover A2A agents and inspect delegations |
 | [`aiplex llm`](./llm.md) | Connect model providers (surfaces), and inspect routes, batches and capacity |
 | [`aiplex mcp`](./mcp.md) | Connect MCP servers, list their tools and call them through the gateway |
@@ -88,7 +88,7 @@ Usage:
   aiplex [command]
 
 Agents:
-  agents        Register agents, bind their cloud identities and set their permissions
+  agents        Manage OAuth agent registrations (not shared, deployed or connected agents)
   a2a           Invoke connected agents, discover A2A agents and inspect delegations
 
 Models:

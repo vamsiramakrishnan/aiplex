@@ -22,8 +22,8 @@ Examples:
 
 Available Commands:
   instances   List deployed instances
-  agents      List registered agents
-  delegations List A2A delegations
+  agents      List OAuth agent registrations
+  delegations List recent A2A delegations (same as: aiplex a2a delegations list)
   denials     List policy denials
 
 Flags:
@@ -90,7 +90,7 @@ Exit codes:
 ### `aiplex list agents`
 
 ```text
-List registered agents
+List OAuth agent registrations
 
 Usage:
   aiplex list agents [flags]
@@ -127,7 +127,7 @@ Exit codes:
 ### `aiplex list delegations`
 
 ```text
-List A2A delegations
+List recent A2A delegations (same as: aiplex a2a delegations list)
 
 Usage:
   aiplex list delegations [flags]
@@ -139,7 +139,9 @@ Examples:
   aiplex list delegations
 
 Flags:
+      --agent string     Only delegations where this agent is the caller or callee
   -h, --help             help for delegations
+      --limit int        How many of the most recent to list (1-1000; the API's default is 50)
       --sort-by string   Sort results by field (id, caller, callee, status, task)
   -w, --watch            Watch for changes (refresh every 5s)
 
@@ -167,7 +169,8 @@ Exit codes:
 List recent authorization denials: those the gateway's authz sidecar reports
 (when it is deployed and configured) and those the API records itself. Each row
 has the trace id of the refused request when the caller sent a traceparent.
-Denials are deployment-wide and need the admin role.
+Denials are deployment-wide and need the admin role. The list is the most
+recent page (50 unless --limit says otherwise); the API has no cursor for it.
 
 Usage:
   aiplex list denials [flags]
@@ -180,6 +183,7 @@ Examples:
 
 Flags:
   -h, --help             help for denials
+      --limit int        How many of the most recent to list (1-1000; the API's default is 50)
       --sort-by string   Sort results by field (id, plane, agent, action, time)
   -w, --watch            Watch for changes (refresh every 5s)
 
