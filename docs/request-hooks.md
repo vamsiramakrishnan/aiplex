@@ -642,9 +642,9 @@ tokens were produced and are charged.
 ## Recording
 
 Each managed ledger record carries a [`hooks` summary](usage-ledger.md#record-fields):
-per hook run, its `policy/hook` id, type, phase, decision (`allow`, `deny`,
+up to 64 individual results, with their `policy/hook` id, stored `policy_revision` when known, type, phase, decision (`allow`, `deny`,
 `transform`, `error`, `skipped`), the rule identifiers that matched with match
-counts, `duration_ms` and `fail_open_used`. Filter with `hook_decision` and group
+counts, `duration_ms` and `fail_open_used`. The aggregate decision and fail-open flag cover every evaluated result. `omitted_results` counts detail rows beyond the bound. See [named inspection rehearsals](inspection-and-request-evidence.md#verify-a-named-inspection-policy) for interpreting historical and routed exchanges. Filter with `hook_decision` and group
 with `group_by=hook_decision` (CLI: `--hook-decision`, `--by hook`). The exchange
 span carries `aiplex.hooks.decision`, `aiplex.hooks.count`,
 `aiplex.hooks.denied_rule` and `aiplex.hooks.fail_open_used`; metrics

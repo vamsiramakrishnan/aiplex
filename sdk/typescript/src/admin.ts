@@ -646,6 +646,7 @@ export function toWireHookPolicyTest(input: HookPolicyTestInput): Record<string,
 /** What one hook decided. */
 export interface HookResult {
   id: string;
+  policyRevision?: number;
   type: string;
   phase: string;
   decision: string;
@@ -684,6 +685,7 @@ export function parseHookPolicyTestResult(value: unknown): HookPolicyTestResult 
       const c = `${ctx}.results[${i}]`;
       return {
         id: reqString(r, "id", c),
+        policyRevision: u(optInt(r, "policy_revision", c)),
         type: reqString(r, "type", c),
         phase: reqString(r, "phase", c),
         decision: reqString(r, "decision", c),

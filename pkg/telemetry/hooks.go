@@ -39,7 +39,7 @@ func (in *Instruments) RecordHook(ctx context.Context, hookType, phase, decision
 		return
 	}
 	attrs := metric.WithAttributes(
-		attribute.String(AttrHookType, boundedLabel(hookType, "redact", "size_limit", "http", "policy")),
+		attribute.String(AttrHookType, boundedLabel(hookType, "redact", "size_limit", "http", "model_armor", "policy")),
 		attribute.String(AttrHookPhase, boundedLabel(phase, "request", "response")),
 		attribute.String(AttrHookDecision, boundedLabel(decision, "allow", "deny", "transform", "error", "skipped")),
 	)

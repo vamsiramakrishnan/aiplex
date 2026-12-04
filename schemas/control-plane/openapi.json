@@ -3640,6 +3640,15 @@
                     "uninspected_parts": {
                       "type": "integer"
                     },
+                    "omitted_results": {
+                      "type": "integer"
+                    },
+                    "response_withheld": {
+                      "type": [
+                        "null",
+                        "boolean"
+                      ]
+                    },
                     "fail_open_used": {
                       "type": "boolean"
                     },
@@ -3651,6 +3660,11 @@
                       "items": {
                         "type": "object",
                         "properties": {
+                          "policy_revision": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "format": "uint64"
+                          },
                           "id": {
                             "type": "string"
                           },
@@ -4731,6 +4745,15 @@
                     "uninspected_parts": {
                       "type": "integer"
                     },
+                    "omitted_results": {
+                      "type": "integer"
+                    },
+                    "response_withheld": {
+                      "type": [
+                        "null",
+                        "boolean"
+                      ]
+                    },
                     "fail_open_used": {
                       "type": "boolean"
                     },
@@ -4742,6 +4765,11 @@
                       "items": {
                         "type": "object",
                         "properties": {
+                          "policy_revision": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "format": "uint64"
+                          },
                           "id": {
                             "type": "string"
                           },
@@ -5677,6 +5705,15 @@
               "uninspected_parts": {
                 "type": "integer"
               },
+              "omitted_results": {
+                "type": "integer"
+              },
+              "response_withheld": {
+                "type": [
+                  "null",
+                  "boolean"
+                ]
+              },
               "fail_open_used": {
                 "type": "boolean"
               },
@@ -5688,6 +5725,11 @@
                 "items": {
                   "type": "object",
                   "properties": {
+                    "policy_revision": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "format": "uint64"
+                    },
                     "id": {
                       "type": "string"
                     },
@@ -6610,6 +6652,15 @@
               "uninspected_parts": {
                 "type": "integer"
               },
+              "omitted_results": {
+                "type": "integer"
+              },
+              "response_withheld": {
+                "type": [
+                  "null",
+                  "boolean"
+                ]
+              },
               "fail_open_used": {
                 "type": "boolean"
               },
@@ -6621,6 +6672,11 @@
                 "items": {
                   "type": "object",
                   "properties": {
+                    "policy_revision": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "format": "uint64"
+                    },
                     "id": {
                       "type": "string"
                     },

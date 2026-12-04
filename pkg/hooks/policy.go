@@ -300,7 +300,8 @@ type Resolved struct {
 
 // ResolvedHook is a hook with the policy it came from.
 type ResolvedHook struct {
-	PolicyID string
+	PolicyRevision uint64
+	PolicyID       string
 	Hook
 }
 
@@ -353,7 +354,7 @@ func Resolve(policies []Policy, target Target) Resolved {
 			out.NonText = "deny"
 		}
 		for _, h := range p.Hooks {
-			out.Hooks = append(out.Hooks, ResolvedHook{PolicyID: p.ID, Hook: h})
+			out.Hooks = append(out.Hooks, ResolvedHook{PolicyID: p.ID, PolicyRevision: p.Revision, Hook: h})
 		}
 	}
 	return out
@@ -370,7 +371,7 @@ func (p Policy) Resolved() Resolved {
 		out.NonText = "allow"
 	}
 	for _, h := range p.Hooks {
-		out.Hooks = append(out.Hooks, ResolvedHook{PolicyID: p.ID, Hook: h})
+		out.Hooks = append(out.Hooks, ResolvedHook{PolicyID: p.ID, PolicyRevision: p.Revision, Hook: h})
 	}
 	return out
 }

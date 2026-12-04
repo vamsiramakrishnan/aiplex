@@ -105,6 +105,7 @@ func (h *ConnectedHandler) TestHookPolicy(w http.ResponseWriter, r *http.Request
 		Error(w, r, http.StatusConflict, "INVALID_STORED_POLICY", "the stored hook policy no longer validates; save it again")
 		return
 	}
+	policy.Revision = record.Revision
 	data, err := io.ReadAll(io.LimitReader(r.Body, (4<<20)+1))
 	if err != nil || len(data) > 4<<20 {
 		Error(w, r, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", "the sample exceeds 4 MiB")
