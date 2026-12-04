@@ -377,6 +377,7 @@ func (f *budgetSpecFlags) addMembers(ctx context.Context, c *aiplex.Client, m *b
 func budgetsCreateCmd() *cobra.Command {
 	var f budgetSpecFlags
 	var file string
+	var expected uint64
 	cmd := &cobra.Command{
 		Use:   "create <id>",
 		Short: "Create (or with --update replace) a budget",
@@ -387,11 +388,17 @@ members a budget draws only through its child budgets.
 --update replaces the whole specification of an existing budget at its current
 revision (the CLI reads it for you): members, the parent and any other field
 you do not give again are removed, and a field with a default (such as the
-alert thresholds) returns to it. The output says Replaced. To change some
-fields and keep the rest, use 'aiplex budgets update'.
+alert thresholds) returns to it. The output says Replaced and which revision
+the write expected. To change some fields and keep the rest, use
+'aiplex budgets update'.
 
 Group names are qualified with the identity provider you are signed in to. Use
-'aiplex budgets create -f budget.yaml' to give the full specification.`,
+'aiplex budgets create -f budget.yaml' to give the full specification. The file
+may be a bare specification or, with --update, the record printed by
+'aiplex budgets get -o yaml'. A record's revision is pinned: the write is
+refused (exit 5) if the budget has changed since the record was read, rather
+than replacing that change. --expected-revision pins a revision explicitly; a
+positive one needs --update, and 0 requires that the budget does not exist.`,
 		Example: `  aiplex budgets create platform --name "Platform team" --unit cost --currency USD --amount 250.00 --window month --group platform-eng
   aiplex budgets create engineering --unit tokens --amount 50000000 --window month
   aiplex budgets create platform-chat --parent engineering --unit tokens --amount 10000000 --window week --access-point ide
@@ -401,16 +408,19 @@ Group names are qualified with the identity provider you are signed in to. Use
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id := args[0]
 			spec := budgets.Budget{ID: id}
+			var fileRevision *uint64
 			if file != "" {
 				raw, err := spReadSpec(file, cmd.InOrStdin())
 				if err != nil {
 					return err
 				}
-				if err = spStrictDecode(raw, &spec); err != nil {
-					return fmt.Errorf("invalid budget: %w", err)
+				if spec, fileRevision, err = spDecodeBudget(raw, id); err != nil {
+					return err
 				}
-				if spec.ID != id {
-					return usageError(fmt.Sprintf("the file's id %q differs from %q", spec.ID, id))
+				if fileRevision != nil && *fileRevision > 0 && !f.update {
+					return usageError(fmt.Sprintf("the file is the record of budget %q at revision %d, and create only creates", id, *fileRevision),
+						"To replace that revision, add --update, or run: aiplex budgets update "+id+" -f <file>",
+						"To create it new (for example in another deployment), remove the revision from the file")
 				}
 			} else {
 				if f.unit == "" || f.amount == "" || f.window == "" {
@@ -435,46 +445,57 @@ Group names are qualified with the identity provider you are signed in to. Use
 					IncludeAgentCalls: f.includeAgentCalls,
 				}
 			}
+			rev, err := spPinRevision(cmd, expected, fileRevision)
+			if err != nil {
+				return err
+			}
+			if rev.pinned && rev.value > 0 && !f.update {
+				return usageError(fmt.Sprintf("--expected-revision %d names an existing budget, and create only creates", rev.value),
+					"Add --update to replace its whole specification at that revision (fields you omit are removed)")
+			}
 			c := newClient()
 			if file == "" {
 				if err := f.addMembers(cmd.Context(), c, &spec.Members, f.groups, f.users, f.agents, f.clients, f.accessPoints, f.projects, f.providers, f.models); err != nil {
 					return err
 				}
 			}
-			var expected uint64
-			existing, err := c.GetBudget(cmd.Context(), id)
-			switch {
-			case err == nil:
-				if !f.update {
-					return newCLIError(exitConflict, fmt.Sprintf("budget %q already exists (revision %d)", id, existing.Revision),
-						"Replace its whole specification with the same command and --update (fields you omit are removed)",
-						"Or change only some fields: aiplex budgets update "+id+" --amount ...")
+			if !rev.pinned {
+				existing, err := c.GetBudget(cmd.Context(), id)
+				switch {
+				case err == nil:
+					if !f.update {
+						return newCLIError(exitConflict, fmt.Sprintf("budget %q already exists (revision %d)", id, existing.Revision),
+							"Replace its whole specification with the same command and --update (fields you omit are removed)",
+							"Or change only some fields: aiplex budgets update "+id+" --amount ...")
+					}
+					rev.read(existing.Revision)
+				case spIsNotFound(err):
+				default:
+					return fmt.Errorf("read budget: %w", err)
 				}
-				expected = existing.Revision
-			case spIsNotFound(err):
-			default:
-				return fmt.Errorf("read budget: %w", err)
 			}
-			saved, err := c.PutBudget(cmd.Context(), spec, expected)
+			saved, err := c.PutBudget(cmd.Context(), spec, rev.value)
 			if err != nil {
-				return spExplain("save budget", err)
+				return fmt.Errorf("save budget: %w", err)
 			}
 			if spStructured(cmd, saved) {
 				return nil
 			}
 			// A write at a positive revision replaced the whole specification.
 			verb := "Created"
-			if expected > 0 {
+			if rev.value > 0 {
 				verb = "Replaced"
 			}
 			limitText, winText := budgetSummaryLimitAndWindow(spec)
 			fmt.Fprintf(cmd.OutOrStdout(), "%s budget %s (revision %d): %s per %s\n", verb, saved.ID, saved.Revision, limitText, winText)
+			rev.print(cmd.OutOrStdout())
 			fmt.Fprintf(cmd.OutOrStdout(), "Next: aiplex budgets preview --access-point <id>    aiplex budgets status %s\n", saved.ID)
 			return nil
 		},
 	}
 	f.bind(cmd, true)
-	cmd.Flags().StringVarP(&file, "file", "f", "", "JSON or YAML specification, or - for stdin (instead of the flags)")
+	cmd.Flags().StringVarP(&file, "file", "f", "", "JSON or YAML specification or budget record, or - for stdin (instead of the flags)")
+	cmd.Flags().Uint64Var(&expected, "expected-revision", 0, "Revision the budget must be at (pinned, not read for you; a positive one needs --update, 0 requires that it does not exist)")
 	return cmd
 }
 
@@ -482,6 +503,7 @@ func budgetsUpdateCmd() *cobra.Command {
 	var f budgetSpecFlags
 	var adds, removes []string
 	var file string
+	var expected uint64
 	cmd := &cobra.Command{
 		Use:   "update <id>",
 		Short: "Change a budget's limit, window, parent or members",
@@ -493,32 +515,55 @@ Changing the unit, currency, partition or window starts a new counter; changing
 only the amount keeps the spend so far.
 
 With -f the file replaces the whole specification instead (fields it omits are
-removed), then any other flags are applied to it; the output says Replaced.`,
+removed), then any other flags are applied to it; the output says Replaced and
+which revision the write expected. The file may be a bare specification or the
+record printed by 'aiplex budgets get -o yaml'. A record's revision is pinned:
+the write is refused (exit 5) if the budget has changed since the record was
+read, rather than replacing that change. --expected-revision pins a revision
+for -f explicitly. A bare specification is written at the revision read just
+before the write.`,
 		Example: `  aiplex budgets update platform --amount 400.00
   aiplex budgets update platform --add group=data-eng --remove project=old
   aiplex budgets update platform --include-tool-calls
+  aiplex budgets get platform -o yaml > budget.yaml   # edit, then:
   aiplex budgets update platform -f budget.yaml`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			c := newClient()
-			cur, err := c.GetBudget(cmd.Context(), args[0])
-			if err != nil {
-				return fmt.Errorf("read budget: %w", err)
+			var spec budgets.Budget
+			var rev spWriteRevision
+			if file == "" && cmd.Flags().Changed("expected-revision") {
+				return usageError("--expected-revision applies to a whole specification given with -f",
+					"Without -f, update changes the fields you name on the revision it reads just before the write")
 			}
-			spec := cur.Spec
 			if file != "" {
 				raw, err := spReadSpec(file, cmd.InOrStdin())
 				if err != nil {
 					return err
 				}
-				spec = budgets.Budget{}
-				if err = spStrictDecode(raw, &spec); err != nil {
-					return fmt.Errorf("invalid budget: %w", err)
+				var fileRevision *uint64
+				if spec, fileRevision, err = spDecodeBudget(raw, args[0]); err != nil {
+					return err
 				}
-				if spec.ID != args[0] {
-					return usageError(fmt.Sprintf("the file's id %q differs from %q", spec.ID, args[0]))
+				if rev, err = spPinRevision(cmd, expected, fileRevision); err != nil {
+					return err
+				}
+				if rev.pinned && rev.value == 0 {
+					return usageError("update changes an existing budget, so its expected revision must be positive",
+						"To create a budget, run: aiplex budgets create "+args[0]+" -f <file>")
 				}
 			}
+			c := newClient()
+			if !rev.pinned {
+				cur, err := c.GetBudget(cmd.Context(), args[0])
+				if err != nil {
+					return fmt.Errorf("read budget: %w", err)
+				}
+				if file == "" {
+					spec = cur.Spec
+				}
+				rev.read(cur.Revision)
+			}
+			var err error
 			fl := cmd.Flags()
 			if fl.Changed("name") {
 				spec.DisplayName = f.name
@@ -614,9 +659,9 @@ removed), then any other flags are applied to it; the output says Replaced.`,
 			if err = budgetApplyMembers(cmd.Context(), c, f.addMembers, &spec.Members, adds, removes); err != nil {
 				return err
 			}
-			saved, err := c.PutBudget(cmd.Context(), spec, cur.Revision)
+			saved, err := c.PutBudget(cmd.Context(), spec, rev.value)
 			if err != nil {
-				return spExplain("update budget", err)
+				return fmt.Errorf("update budget: %w", err)
 			}
 			if spStructured(cmd, saved) {
 				return nil
@@ -629,14 +674,39 @@ removed), then any other flags are applied to it; the output says Replaced.`,
 			}
 			limitText, winText := budgetSummaryLimitAndWindow(spec)
 			fmt.Fprintf(cmd.OutOrStdout(), "%s budget %s (revision %d): %s per %s\n", verb, saved.ID, saved.Revision, limitText, winText)
+			if file != "" {
+				rev.print(cmd.OutOrStdout())
+			}
 			return nil
 		},
 	}
 	f.bind(cmd, false)
 	cmd.Flags().StringArrayVar(&adds, "add", nil, "Add a member: KIND=VALUE (group, user, agent, client, access-point, project, provider, model), repeatable")
 	cmd.Flags().StringArrayVar(&removes, "remove", nil, "Remove a member: KIND=VALUE, repeatable")
-	cmd.Flags().StringVarP(&file, "file", "f", "", "Replace the whole specification from a JSON or YAML file (fields it omits are removed), or - for stdin")
+	cmd.Flags().StringVarP(&file, "file", "f", "", "Replace the whole specification from a JSON or YAML file or budget record (fields it omits are removed), or - for stdin")
+	cmd.Flags().Uint64Var(&expected, "expected-revision", 0, "With -f: revision the budget must be at (pinned, not read for you). Default: the revision of a record file, else the current one, read for you")
 	return cmd
+}
+
+// spDecodeBudget reads a budget file: a bare specification or the record
+// "budgets get -o yaml" prints. It returns the record's revision when it has
+// one. The specification's id, and a record's, must be id.
+func spDecodeBudget(raw []byte, id string) (budgets.Budget, *uint64, error) {
+	var spec budgets.Budget
+	file, err := spSplitRecord(raw)
+	if err == nil {
+		err = spStrictDecode(file.spec, &spec)
+	}
+	if err != nil {
+		return spec, nil, fmt.Errorf("invalid budget: %w", err)
+	}
+	if file.record && file.id != spec.ID {
+		return spec, nil, usageError(fmt.Sprintf("the record's id %q differs from its specification's id %q", file.id, spec.ID))
+	}
+	if spec.ID != id {
+		return spec, nil, usageError(fmt.Sprintf("the file's id %q differs from %q", spec.ID, id))
+	}
+	return spec, file.revision, nil
 }
 
 func budgetApplyMembers(ctx context.Context, c *aiplex.Client, add func(context.Context, *aiplex.Client, *budgets.Members, []string, []string, []string, []string, []string, []string, []string, []string) error, m *budgets.Members, adds, removes []string) error {

@@ -161,6 +161,10 @@ spec:
 ```
 
 Use `-o json` for scripts. The JSON carries the revision that the write commands need.
+A record printed this way can be edited and given back with `-f` to `access-points apply`,
+`budgets update` and `budgets create --update`: they send the record's revision as it is
+(pinned), so the write is refused with exit 5 if someone changed the resource since it was
+read. A bare specification is written at the revision the command reads just before the write.
 
 ## Colour
 

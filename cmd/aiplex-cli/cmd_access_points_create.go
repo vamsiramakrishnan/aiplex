@@ -21,6 +21,7 @@ type apCreateFlags struct {
 	users, groups, agents  []string
 	clients                []string
 	update                 bool
+	expectedRevision       uint64
 }
 
 func spAPCreateCmd() *cobra.Command {
@@ -60,8 +61,11 @@ an existing one at its current revision (the CLI reads it for you): models,
 tools, allowed callers and settings you do not give again, including those set
 with apply -f, are removed. --callers returns to its default (user, agent,
 client), and with no --allow-* flag every verified caller of those kinds is
-admitted. The output says Replaced. For QoS classes, expose
-lists, weights and the other routing settings use apply -f.`,
+admitted. The output says Replaced and which revision the write expected.
+--expected-revision with --update pins that revision instead of reading it, so
+the write is refused (exit 5) if the access point has changed since; 0 requires
+that it does not exist. For QoS classes, expose lists, weights and the other
+routing settings use apply -f.`,
 		Example: `  aiplex access-points create team --model mock-gpt=local-models --tool local-tools
   aiplex access-points create ide --model gpt-4o-mini=openai --model claude=claude:claude-sonnet-4-5 --allow-groups eng
   aiplex access-points create ci --model gpt-4o-mini=openai --callers agent --allow-agents ci-bot
@@ -86,6 +90,7 @@ lists, weights and the other routing settings use apply -f.`,
 	fl.StringArrayVar(&f.retries, "retry", nil, "Turn on same-backend retries (defaults) for a model name (repeatable)")
 	fl.StringArrayVar(&f.caches, "cache", nil, "Exact-match response cache for a model: name=ttl[:principal|access_point] (repeatable)")
 	fl.BoolVar(&f.update, "update", false, "If the access point exists, replace its whole specification at the current revision (fields you omit are removed)")
+	fl.Uint64Var(&f.expectedRevision, "expected-revision", 0, "With --update: revision the access point must be at (pinned, not read for you; 0 requires that it does not exist)")
 	return cmd
 }
 
@@ -119,6 +124,14 @@ func runAPCreate(cmd *cobra.Command, id string, f apCreateFlags) error {
 		return usageError("an access point needs at least one --model or --tool",
 			"List surfaces with: aiplex llm surfaces list", "List tool connections with: aiplex mcp connections list")
 	}
+	rev, err := spPinRevision(cmd, f.expectedRevision, nil)
+	if err != nil {
+		return err
+	}
+	if rev.pinned && rev.value > 0 && !f.update {
+		return usageError(fmt.Sprintf("--expected-revision %d names an existing access point, and create only creates", rev.value),
+			"Add --update to replace its whole specification at that revision (fields you omit are removed)")
+	}
 	c := newClient()
 	ctx := cmd.Context()
 	if len(f.users)+len(f.groups) > 0 {
@@ -149,21 +162,22 @@ func runAPCreate(cmd *cobra.Command, id string, f apCreateFlags) error {
 	spec.Subjects.Agents = nonEmpty(f.agents)
 	spec.Subjects.ClientRegistrations = nonEmpty(f.clients)
 
-	var expected uint64
-	existing, err := c.GetAccessPoint(ctx, id)
-	switch {
-	case err == nil:
-		if !f.update {
-			return newCLIError(exitConflict, fmt.Sprintf("access point %q already exists (revision %d)", id, existing.Revision),
-				"Replace its whole specification with the same command and --update (fields you omit are removed)",
-				"Or edit it: aiplex access-points get "+id+" -o yaml > ap.yaml; aiplex access-points apply -f ap.yaml")
+	if !rev.pinned {
+		existing, err := c.GetAccessPoint(ctx, id)
+		switch {
+		case err == nil:
+			if !f.update {
+				return newCLIError(exitConflict, fmt.Sprintf("access point %q already exists (revision %d)", id, existing.Revision),
+					"Replace its whole specification with the same command and --update (fields you omit are removed)",
+					"Or edit it: aiplex access-points get "+id+" -o yaml > ap.yaml; aiplex access-points apply -f ap.yaml")
+			}
+			rev.read(existing.Revision)
+		case spIsNotFound(err):
+		default:
+			return fmt.Errorf("read access point: %w", err)
 		}
-		expected = existing.Revision
-	case spIsNotFound(err):
-	default:
-		return fmt.Errorf("read access point: %w", err)
 	}
-	saved, err := c.PutAccessPoint(ctx, spec, expected)
+	saved, err := c.PutAccessPoint(ctx, spec, rev.value)
 	if err != nil {
 		return fmt.Errorf("create access point %s: %w", id, err)
 	}
@@ -173,10 +187,11 @@ func runAPCreate(cmd *cobra.Command, id string, f apCreateFlags) error {
 	out := cmd.OutOrStdout()
 	// A write at a positive revision replaced the whole specification.
 	verb := "Created"
-	if expected > 0 {
+	if rev.value > 0 {
 		verb = "Replaced"
 	}
 	fmt.Fprintf(out, "%s access point %s (revision %d): %s\n", verb, saved.ID, saved.Revision, resolveAPIURL()+"/ap/"+saved.ID)
+	rev.print(out)
 	fmt.Fprintf(out, "\nNext:\n  aiplex connect %s                 # client configuration\n  aiplex access-points get %s\n", saved.ID, saved.ID)
 	return nil
 }

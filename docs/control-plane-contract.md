@@ -128,7 +128,12 @@ decide; it is present on `429 RATE_LIMITED` and on some 503 answers.
 The CLI follows the verb (see [naming](naming.md)). After a stale revision,
 `apply` without a pinned revision says to run it again, because it reads the
 current revision; `replace`, `create` and any command given `--expected-revision`
-or `--revision` say that running it again sends the same revision. All exit 5.
+or `--revision`, or a file that is a record carrying its revision, say that running
+it again sends the same revision. `create --update` is apply under a create
+spelling, so its conflict is not answered with "create only creates": without a pinned
+revision it says to run the command again, which reads the new revision. A pinned
+`--expected-revision 0` that meets an existing resource says that it already exists.
+All exit 5.
 
 ## Exact values and unknown observations
 

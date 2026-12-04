@@ -47,8 +47,12 @@ The access point is created new; an existing ID is refused. `--update` replaces 
 existing one at its current revision, which the CLI reads for you, so a concurrent change is rejected rather than
 overwritten. Models, tools, allowed callers and other settings you do not give again are removed, including QoS
 classes and expose lists set with `apply -f`. `--callers` returns to its default (`user,agent,client`), and with no
-`--allow-*` flag every verified caller of those kinds is admitted. The output then says `Replaced access point …` instead of
-`Created access point …`; `-o json` prints the saved record either way. `--name` sets the display name. QoS classes
+`--allow-*` flag every verified caller of those kinds is admitted. The output then says `Replaced access point …`
+instead of `Created access point …`, and a second line names the revision the write expected and whether it was
+read or pinned. `--expected-revision N` with `--update` pins that revision instead of reading it, so the write is
+refused (exit 5) if the access point is no longer at revision N; `--expected-revision 0` requires that it does not
+exist, and a positive value without `--update` is refused before any request (exit 2). `-o json` prints the saved
+record either way. `--name` sets the display name. QoS classes
 and expose lists are not flags: use `aiplex access-points apply -f <file>` for them, and the
 [specification](#specification) below for the fields.
 
@@ -645,7 +649,22 @@ access point admits.
 
 `aiplex access-points` also has `list`, `get`, `create` (see [Create one with the CLI](#create-one-with-the-cli)),
 `apply -f <file>` (JSON or YAML), and `delete <id>`. `apply` creates or replaces the access point from the full specification:
-fields the file omits are removed, and the output says `Created` or `Replaced`.
+fields the file omits are removed, and the output says `Created` or `Replaced` and which revision the write expected.
+
+The file may be the bare specification or the record that `access-points get -o yaml` (or `-o json`) prints. The
+revision decides what a concurrent change does:
+
+| File | Revision sent in `If-Match` | If the access point changed |
+| --- | --- | --- |
+| A record with `revision: N` | `N`, pinned. The current revision is not read. | Refused with exit 5, so a stale file does not replace the change. |
+| A bare specification | The current revision, read just before the write. | Refused with exit 5 only if it changed between that read and the write. |
+| Either, with `--expected-revision N` | `N`, pinned (`0` requires that it does not exist). | Refused with exit 5. |
+
+`--expected-revision` and a record's revision must agree; if they differ the command exits 2 before sending
+anything. After a conflict on a pinned revision the CLI does not suggest running the same command again, because it
+would send the same revision: read the current record with `aiplex access-points get <id> -o yaml`, carry your edit
+over, and apply that. Reapplying an older record exported from another deployment conflicts too; remove its
+`revision` line to create it there.
 
 ## Response headers
 

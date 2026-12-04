@@ -299,10 +299,12 @@ func explain(cmd *cobra.Command, args []string, err error) (ce *cliError) {
 }
 
 // explainRevisionConflict explains a refused precondition. What to do next
-// depends on the verb (docs/naming.md): create asserts absence, replace and an
-// explicit --expected-revision send the revision you gave, and only a command
-// that reads the current revision itself, such as apply without a pinned
-// revision, picks up a newer one when run again.
+// depends on the verb (docs/naming.md): create asserts absence (create
+// --update is apply under a create spelling), replace, an explicit
+// --expected-revision and a revision taken from the user's file send the
+// revision you gave, and only a command that reads the current revision
+// itself, such as apply without a pinned revision, picks up a newer one when
+// run again.
 func explainRevisionConflict(cmd *cobra.Command, args []string, apiErr *aiplex.Error, what func(string) string) *cliError {
 	hints := []string{"Nothing was changed."}
 	if get := siblingCommand(cmd, "get"); get != "" && len(args) > 0 {
@@ -316,12 +318,15 @@ func explainRevisionConflict(cmd *cobra.Command, args []string, apiErr *aiplex.E
 	case apiErr.Code == "ALREADY_EXISTS":
 		m = "it already exists"
 		hints = append(hints, "Nothing new was recorded under this id.")
-	case cmd != nil && cmd.Name() == "create":
+	case cmd != nil && cmd.Name() == "create" && !flagOn(cmd, "update"):
 		m = "it already exists"
 		hints = append(hints, "create only creates. To change the existing one, use replace with its current revision, or apply.")
 	default:
 		if revisionPinned(cmd) {
 			m = "its revision is no longer the one you gave"
+			if f := cmd.Flags().Lookup("expected-revision"); f != nil && f.Changed && f.Value.String() == "0" {
+				m = "it already exists, and --expected-revision 0 requires that it does not"
+			}
 		}
 		hints = append(hints, rerunHint(cmd))
 	}
@@ -338,13 +343,14 @@ func rerunHint(cmd *cobra.Command) string {
 }
 
 // revisionPinned reports whether the command sent a revision the user gave
-// rather than one it read: replace, or an explicit --expected-revision or
-// --revision flag.
+// rather than one it read: replace, an explicit --expected-revision or
+// --revision flag, or the revision of a record in the user's file, which the
+// command marks with markRevisionPinned before it writes.
 func revisionPinned(cmd *cobra.Command) bool {
 	if cmd == nil {
 		return false
 	}
-	if cmd.Name() == "replace" {
+	if cmd.Name() == "replace" || cmd.Annotations[revisionPinnedAnnotation] == "true" {
 		return true
 	}
 	for _, name := range []string{"expected-revision", "revision"} {
@@ -353,6 +359,23 @@ func revisionPinned(cmd *cobra.Command) bool {
 		}
 	}
 	return false
+}
+
+// revisionPinnedAnnotation marks a command run that sends a revision it took
+// from the user's file rather than one it read.
+const revisionPinnedAnnotation = "aiplex.revision-pinned"
+
+func markRevisionPinned(cmd *cobra.Command) {
+	if cmd.Annotations == nil {
+		cmd.Annotations = map[string]string{}
+	}
+	cmd.Annotations[revisionPinnedAnnotation] = "true"
+}
+
+// flagOn reports whether a boolean flag was given and is true.
+func flagOn(cmd *cobra.Command, name string) bool {
+	f := cmd.Flags().Lookup(name)
+	return f != nil && f.Changed && f.Value.String() == "true"
 }
 
 // getArgs returns as many leading args as the sibling verb takes positionally

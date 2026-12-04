@@ -242,47 +242,62 @@ func spAPGetCmd() *cobra.Command {
 
 func spAPApplyCmd() *cobra.Command {
 	var file string
+	var expected uint64
 	cmd := &cobra.Command{
 		Use:   "apply -f <file>",
 		Short: "Create or replace an access point from a JSON or YAML file",
 		Long: `Create the access point named by the file's id, or replace its whole
-specification when it already exists (the current revision is read first, so a
-concurrent change is not overwritten). Fields the file omits are removed. The
-output says Created or Replaced. The file may be the bare specification or the
-record printed by 'access-points get -o yaml'. Use '-f -' to read stdin.`,
-		Example: "  aiplex access-points apply -f ide.yaml\n  aiplex access-points get local -o yaml | aiplex access-points apply -f -",
+specification when it already exists. Fields the file omits are removed. The
+output says Created or Replaced, and which revision the write expected.
+
+The file may be the bare specification or the record printed by
+'access-points get -o yaml'. A record's revision is pinned: the write succeeds
+only while the access point is still at that revision, so changes made since
+the record was read are refused (exit 5) rather than overwritten. A bare
+specification has no revision, so the current one is read just before the
+write, and a change made between that read and the write is refused.
+--expected-revision pins a revision explicitly (0 requires that the access
+point does not exist); with a record it must match the record's revision.
+Use '-f -' to read stdin.`,
+		Example: "  aiplex access-points apply -f ide.yaml\n  aiplex access-points get local -o yaml > ap.yaml   # edit, then:\n  aiplex access-points apply -f ap.yaml\n  aiplex access-points apply -f ide.yaml --expected-revision 3",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			raw, err := spReadSpec(file, cmd.InOrStdin())
 			if err != nil {
 				return err
 			}
-			spec, err := spDecodeAccessPoint(raw)
+			spec, fileRevision, err := spDecodeAccessPoint(raw)
 			if err != nil {
 				return fmt.Errorf("invalid access point: %w", err)
 			}
-			c := newClient()
-			var expected uint64
-			existing, err := c.GetAccessPoint(cmd.Context(), spec.ID)
-			switch {
-			case err == nil:
-				expected = existing.Revision
-			case spIsNotFound(err):
-			default:
-				return fmt.Errorf("read access point: %w", err)
-			}
-			saved, err := c.PutAccessPoint(cmd.Context(), spec, expected)
+			rev, err := spPinRevision(cmd, expected, fileRevision)
 			if err != nil {
-				return spExplain("apply access point", err)
+				return err
+			}
+			c := newClient()
+			if !rev.pinned {
+				existing, err := c.GetAccessPoint(cmd.Context(), spec.ID)
+				switch {
+				case err == nil:
+					rev.read(existing.Revision)
+				case spIsNotFound(err):
+				default:
+					return fmt.Errorf("read access point: %w", err)
+				}
+			}
+			saved, err := c.PutAccessPoint(cmd.Context(), spec, rev.value)
+			if err != nil {
+				return spWriteError(cmd, "apply access point", spec.ID, err)
 			}
 			if spStructured(cmd, saved) {
 				return nil
 			}
 			verb := "Created"
-			if expected > 0 {
+			if rev.value > 0 {
 				verb = "Replaced"
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "%s access point %s (revision %d)\n", verb, saved.ID, saved.Revision)
+			rev.print(cmd.OutOrStdout())
 			if saved.Spec.QoS != nil {
 				fmt.Fprintf(cmd.OutOrStdout(), "Next: aiplex access-points quota-plan %s\n", saved.ID)
 			}
@@ -290,7 +305,20 @@ record printed by 'access-points get -o yaml'. Use '-f -' to read stdin.`,
 		},
 	}
 	cmd.Flags().StringVarP(&file, "file", "f", "", "JSON or YAML file, or - for stdin")
+	cmd.Flags().Uint64Var(&expected, "expected-revision", 0, "Revision the access point must be at (pinned; 0 requires that it does not exist). Default: the revision of a record file, else the current one, read for you")
 	return cmd
+}
+
+// spWriteError explains a refused write of the resource id. A revision
+// conflict is explained here, with id, so the hint names the command that
+// shows the current version even when the id came from a file; anything else
+// is explained when it is reported.
+func spWriteError(cmd *cobra.Command, action, id string, err error) error {
+	wrapped := fmt.Errorf("%s: %w", action, err)
+	if aiplex.IsRevisionConflict(err) {
+		return explain(cmd, []string{id}, wrapped)
+	}
+	return wrapped
 }
 
 func spStrictDecodeAccessPointSpec(raw []byte) (aiplex.AccessPoint, error) {
@@ -306,35 +334,24 @@ func spStrictDecodeAccessPointSpec(raw []byte) (aiplex.AccessPoint, error) {
 	return spec, nil
 }
 
-// spDecodeAccessPoint accepts a bare specification or a record with "spec".
-func spDecodeAccessPoint(raw []byte) (aiplex.AccessPoint, error) {
-	var probe map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &probe); err != nil {
-		return aiplex.AccessPoint{}, err
-	}
-	if spec, ok := probe["spec"]; ok && probe["id"] != nil {
-		var envelope struct {
-			ID string `json:"id"`
-		}
-		_ = json.Unmarshal(raw, &envelope)
-		raw = spec
-		inner, err := spStrictDecodeAccessPointSpec(raw)
-		if err != nil {
-			return aiplex.AccessPoint{}, err
-		}
-		if inner.ID != envelope.ID {
-			return aiplex.AccessPoint{}, fmt.Errorf("record id %q differs from spec id %q", envelope.ID, inner.ID)
-		}
-		return inner, nil
-	}
-	spec, err := spStrictDecodeAccessPointSpec(raw)
+// spDecodeAccessPoint accepts a bare specification or a record with "spec",
+// and returns the record's revision when it has one.
+func spDecodeAccessPoint(raw []byte) (aiplex.AccessPoint, *uint64, error) {
+	file, err := spSplitRecord(raw)
 	if err != nil {
-		return aiplex.AccessPoint{}, err
+		return aiplex.AccessPoint{}, nil, err
+	}
+	spec, err := spStrictDecodeAccessPointSpec(file.spec)
+	if err != nil {
+		return aiplex.AccessPoint{}, nil, err
+	}
+	if file.record && spec.ID != file.id {
+		return aiplex.AccessPoint{}, nil, fmt.Errorf("record id %q differs from spec id %q", file.id, spec.ID)
 	}
 	if spec.ID == "" {
-		return spec, fmt.Errorf("id is required")
+		return spec, nil, fmt.Errorf("id is required")
 	}
-	return spec, nil
+	return spec, file.revision, nil
 }
 
 func spIsNotFound(err error) bool {
