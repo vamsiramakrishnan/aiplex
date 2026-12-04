@@ -6,26 +6,19 @@ import SkillsPlex from './pages/SkillsPlex'
 import ClientPlex from './pages/ClientPlex'
 import { QuotaOverview } from './pages/QuotaTabs'
 import type { ModuleDescriptor } from './api/client'
+import { moduleMeta, type ModuleMeta } from './moduleMeta'
 
-export interface ConsoleModule {
-  name: string
-  path: string
-  label: string
-  purpose: string
-  navOrder: number
+export interface ConsoleModule extends ModuleMeta {
   component: ComponentType
+}
+
+const components: Record<string, ComponentType> = {
+  mcplex: MCPlex, a2aplex: A2APlex, llmplex: LLMPlex, skillsplex: SkillsPlex, clientplex: ClientPlex, quotaplex: QuotaOverview,
 }
 
 // Only components shipped with this console can execute. Discovery advertises
 // availability; it never supplies JavaScript URLs or arbitrary navigation.
-export const consoleModules: readonly ConsoleModule[] = [
-  { name: 'mcplex', path: '/mcplex', label: 'MCPlex', purpose: 'MCP tools', navOrder: 3, component: MCPlex },
-  { name: 'a2aplex', path: '/a2aplex', label: 'A2APlex', purpose: 'A2A agents', navOrder: 1, component: A2APlex },
-  { name: 'llmplex', path: '/llmplex', label: 'LLMPlex', purpose: 'Models', navOrder: 2, component: LLMPlex },
-  { name: 'skillsplex', path: '/skillsplex', label: 'SkillsPlex', purpose: 'Deployed skills', navOrder: 5, component: SkillsPlex },
-  { name: 'clientplex', path: '/clientplex', label: 'ClientPlex', purpose: 'Harnesses', navOrder: 4, component: ClientPlex },
-  { name: 'quotaplex', path: '/quotaplex', label: 'QuotaPlex', purpose: 'Budgets and quota', navOrder: 6, component: QuotaOverview },
-]
+export const consoleModules: readonly ConsoleModule[] = moduleMeta.map((meta) => ({ ...meta, component: components[meta.name] }))
 
 export function enabledConsoleModules(descriptors: readonly ModuleDescriptor[]): ConsoleModule[] {
   return consoleModules.filter((module) => descriptors.some((d) =>

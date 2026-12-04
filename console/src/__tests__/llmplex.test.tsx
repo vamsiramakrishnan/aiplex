@@ -1,9 +1,10 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import LLMPlex from '../pages/LLMPlex'
-import { authenticatedRequest, getCatalog, listInstances, putLLMRoute } from '../api/client'
+import { ToastProvider } from '../components/Toast'
+import { authenticatedRequest, deleteLLMRoute, getCatalog, listInstances, putLLMRoute } from '../api/client'
 import { PROVIDER_IDS, PROVIDER_LABELS } from '../api/modelSurfaces'
 
 vi.mock('../api/client', () => ({ authenticatedRequest: vi.fn(), getCatalog: vi.fn(), listInstances: vi.fn(), putLLMRoute: vi.fn(), deleteLLMRoute: vi.fn() }))
@@ -13,7 +14,7 @@ vi.mock('../components/LedgerCosts', () => ({ default: () => null }))
 
 function show() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
-  return render(<MemoryRouter><QueryClientProvider client={client}><LLMPlex /></QueryClientProvider></MemoryRouter>)
+  return render(<MemoryRouter><QueryClientProvider client={client}><ToastProvider><LLMPlex /></ToastProvider></QueryClientProvider></MemoryRouter>)
 }
 
 async function openNewRoute() {
@@ -40,19 +41,38 @@ describe('LLMPlex providers tab', () => {
   })
 })
 
-describe('LLMPlex route dialog', () => {
-  it('is a real modal: focus moves in, Escape closes it, focus returns to the opener, and it sits outside the page flow', async () => {
+describe('LLMPlex route form placement', () => {
+  it('opens inline under the routing rules: focus moves to the first field, Escape closes it, and focus returns to the opener', async () => {
     show()
     fireEvent.click(screen.getByRole('tab', { name: 'Routes' }))
     const opener = await screen.findByRole('button', { name: 'Add route' })
     opener.focus()
     fireEvent.click(opener)
-    const dialog = await screen.findByRole('dialog', { name: 'Add route' })
-    expect(dialog.parentElement).toBe(document.body)
-    expect(dialog).toContainElement(document.activeElement as HTMLElement)
-    fireEvent.keyDown(window, { key: 'Escape' })
-    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
-    expect(opener).toHaveFocus()
+    const form = await screen.findByRole('form', { name: 'Add route' })
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(form.closest('section, div')).not.toBe(document.body)
+    await waitFor(() => expect(form).toContainElement(document.activeElement as HTMLElement))
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('form', { name: 'Add route' })).not.toBeInTheDocument())
+    await waitFor(() => expect(opener).toHaveFocus())
+  })
+
+  it('asks before deleting a route, names it, and deletes nothing on Cancel', async () => {
+    vi.mocked(authenticatedRequest).mockResolvedValue([{ model_id: 'gemini-x', revision: 3, backends: [] }])
+    show()
+    fireEvent.click(screen.getByRole('tab', { name: 'Routes' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete route gemini-x' }))
+    const confirm = screen.getByRole('alertdialog')
+    expect(confirm).toHaveTextContent('Delete the route for gemini-x?')
+    expect(deleteLLMRoute).not.toHaveBeenCalled()
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    expect(deleteLLMRoute).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Delete route gemini-x' }))
+    vi.mocked(deleteLLMRoute).mockResolvedValue(undefined as never)
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm delete' }))
+    await waitFor(() => expect(deleteLLMRoute).toHaveBeenCalledWith('gemini-x', 3))
+    expect(await screen.findByText('Route deleted.')).toBeInTheDocument()
   })
 })
 

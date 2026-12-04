@@ -63,9 +63,7 @@ function ArtifactViewer({ artifacts, notes, labelPrefix }: { artifacts: Rendered
         {active.format}{active.description ? ` · ${active.description}` : ''}
         {active.target_path ? ` · Target: ${active.target_path}` : ''}
       </p>
-      <div className="max-h-96 overflow-y-auto rounded-md">
-        <CodeBlock label={active.path}>{active.content}</CodeBlock>
-      </div>
+      <CodeBlock label={active.path} maxHeight="md">{active.content}</CodeBlock>
       {notes && notes.length > 0 && (
         <ul className="space-y-1 text-xs text-muted">
           {notes.map((n, i) => <li key={i}>{n}</li>)}
@@ -216,7 +214,7 @@ spec:
     <Page>
       <PageHeader
         title="Integrations"
-        description="Generate configuration for Google Cloud IAP, workload identity federation, EnvoyLite, MDM fleets and OpenTelemetry. Nothing here changes the running system."
+        description="Generate configuration for Google Cloud IAP, workload identity federation, EnvoyLite, MDM fleets and OpenTelemetry; nothing here changes the running system."
       />
 
       <Tabs label="Integration categories" items={TABS} value={tab} onChange={(id) => setParams({ tab: id })}>
@@ -225,7 +223,7 @@ spec:
             <Section
               title="Edge verification"
               description="Pin the audience the API accepts and optionally require BeyondCorp access levels. The snippets update as you type."
-              actions={<span className="inline-flex items-center gap-2 text-sm text-muted">IAP verification <StatusBadge status={iapState} tone={iapState === 'enabled' ? 'ok' : 'unknown'} /></span>}
+              actions={<span className="inline-flex items-center gap-2 text-sm text-muted">IAP verification <StatusBadge status={iapState} /></span>}
             >
             <Panel>
               <div className="grid grid-cols-1 gap-4 md:grid-cols-2">

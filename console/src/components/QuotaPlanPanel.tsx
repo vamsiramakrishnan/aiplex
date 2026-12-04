@@ -1,8 +1,7 @@
 import { useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
-import { Link } from 'react-router-dom'
 import { errorStatus, getQuotaPlan, type AccessPointSpec, type QuotaPlan } from '../api/accessPoints'
-import { Button, CodeBlock, Notice, Section, toneText } from './ui'
+import { Button, CodeBlock, Notice, Section, TextLink } from './ui'
 
 /** Renders the QuotaPlex fragment for an access point's QoS block. Read-only: applies nothing. */
 export default function QuotaPlanPanel({ spec }: { spec: AccessPointSpec }) {
@@ -22,7 +21,7 @@ export default function QuotaPlanPanel({ spec }: { spec: AccessPointSpec }) {
           </Notice>
           <p className="text-sm text-muted">
             Render the QuotaPlex policy fragment for QoS class <strong>{spec.qos.class}</strong> to review it. <strong>Nothing is applied</strong> by this
-            view: copy the fragment into the QuotaPlex policy flow (<Link className="text-brand-600 underline-offset-2 hover:underline" to="/quotaplex">QuotaPlex</Link>) to activate it.
+            view: copy the fragment into the QuotaPlex policy flow (<TextLink to="/quotaplex">QuotaPlex</TextLink>) to activate it.
           </p>
           <div>
             <Button variant="secondary" onClick={() => render.mutate()} disabled={render.isPending}>
@@ -30,9 +29,9 @@ export default function QuotaPlanPanel({ spec }: { spec: AccessPointSpec }) {
             </Button>
           </div>
           {render.isError && (
-            <p role="alert" className={'text-sm ' + toneText('denied')}>
+            <Notice tone="denied" role="alert">
               {forbidden ? 'You do not have access to quota plans for this access point (administrator role required).' : `Could not render the quota plan: ${(render.error as Error).message}`}
-            </p>
+            </Notice>
           )}
           {plan && <PlanView plan={plan} />}
         </>
@@ -46,17 +45,15 @@ function PlanView({ plan }: { plan: QuotaPlan }) {
   return (
     <div aria-label="Rendered quota plan" className="space-y-2">
       <p className="text-sm font-medium text-fg">Not applied. Read-only preview.</p>
-      <p className={'text-sm ' + toneText(plan.validation.valid ? 'ok' : 'denied')}>
+      <Notice tone={plan.validation.valid ? 'ok' : 'denied'} role="note">
         {plan.validation.valid ? `Valid (checked by ${plan.validation.validator}).` : `Not valid (${plan.validation.validator}): ${plan.validation.error ?? 'unknown reason'}`}
-      </p>
+      </Notice>
       {plan.warnings.length > 0 && (
         <Section level={3} title="Warnings">
-          <ul className={'ml-5 list-disc text-sm ' + toneText('warning')}>{plan.warnings.map(w => <li key={w}>{w}</li>)}</ul>
+          <Notice tone="warning" role="note"><ul className="ml-5 list-disc">{plan.warnings.map(w => <li key={w}>{w}</li>)}</ul></Notice>
         </Section>
       )}
-      <div className="max-h-96 overflow-y-auto rounded-md">
-        <CodeBlock label="Quota policy fragment" copyText={fragment} copyLabel="quota policy fragment">{fragment}</CodeBlock>
-      </div>
+      <CodeBlock label="Quota policy fragment" copyText={fragment} copyLabel="quota policy fragment" maxHeight="md">{fragment}</CodeBlock>
     </div>
   )
 }

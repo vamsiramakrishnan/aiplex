@@ -1,16 +1,14 @@
-import { useEffect, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { errorStatus, getAccessPointRouting, purgeAccessPointCache, type AccessPointRouting, type RoutedBackend, type RoutingOutcome } from '../api/accessPoints'
 import { UNKNOWN } from '../api/usage'
-import { Button, Loading, Notice, Section, Table, Td, Th, toneText } from './ui'
+import { Button, ConfirmAction, EmptyState, Loading, Notice, Section, Table, Td, Th } from './ui'
+import { formatTime } from '../lib/format'
 
 /** A value the API did not send is unknown: never 0, never blank, never "healthy" or "closed". */
 const text = (v: unknown): string => (typeof v === 'string' && v !== '' ? v : UNKNOWN)
 const num = (v: unknown): string => (typeof v === 'number' && Number.isFinite(v) ? String(v) : UNKNOWN)
-const when = (v: string): string => {
-  const d = new Date(v)
-  return Number.isNaN(d.getTime()) ? UNKNOWN : d.toLocaleTimeString()
-}
+const when = (v: string): string => formatTime(v)
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 /**
@@ -39,9 +37,7 @@ export default function AccessPointRoutingPanel({ accessPointId, isAdmin }: { ac
   const [confirming, setConfirming] = useState(false)
   const routing = useQuery({ queryKey: ['ap-routing', accessPointId], queryFn: () => getAccessPointRouting(accessPointId) })
   const purgeRef = useRef<HTMLButtonElement>(null)
-  const confirmRef = useRef<HTMLButtonElement>(null)
-  // Opening the confirmation moves focus to its button; cancelling returns it to Purge cache.
-  useEffect(() => { if (confirming) confirmRef.current?.focus() }, [confirming])
+  // Cancelling returns focus to Purge cache.
   const purge = useMutation({
     mutationFn: () => purgeAccessPointCache(accessPointId),
     onSuccess: () => { void queryClient.invalidateQueries({ queryKey: ['ap-routing', accessPointId] }) },
@@ -54,26 +50,21 @@ export default function AccessPointRoutingPanel({ accessPointId, isAdmin }: { ac
     <Section
       title="Routing"
       actions={<>
-        <Button onClick={() => void routing.refetch()} disabled={routing.isFetching}>Refresh routing state</Button>
+        <Button onClick={() => void routing.refetch()} disabled={routing.isFetching}>{routing.isFetching ? 'Reloading…' : 'Reload routing state'}</Button>
         {isAdmin && routing.data?.cache_store && <Button ref={purgeRef} onClick={() => setConfirming(true)} disabled={purge.isPending} aria-expanded={confirming}>Purge cache</Button>}
       </>}
     >
       {isAdmin && confirming && (
-        <div role="group" aria-label="Confirm purge" className="flex flex-wrap items-center gap-2 text-sm">
-          <span>
-            Remove the cached answers of {accessPointId}?
-            {routing.data?.process_local === true && ' This clears only the API process that answers; other replicas keep their own cache.'}
-          </span>
-          <Button ref={confirmRef} variant="danger" onClick={() => purge.mutate()} disabled={purge.isPending}>
-            {purge.isPending ? 'Purging…' : 'Confirm purge'}
-          </Button>
-          <Button onClick={() => { setConfirming(false); setTimeout(() => purgeRef.current?.focus(), 0) }} disabled={purge.isPending}>Cancel</Button>
-        </div>
+        <ConfirmAction
+          message={<>Remove the cached answers of {accessPointId}?{routing.data?.process_local === true && ' This clears only the API process that answers; other replicas keep their own cache.'}</>}
+          confirmLabel="Confirm purge" pendingLabel="Purging…" pending={purge.isPending}
+          onConfirm={() => purge.mutate()}
+          onCancel={() => { setConfirming(false); setTimeout(() => purgeRef.current?.focus(), 0) }} />
       )}
       {purge.isError && (
-        <p role="alert" className={'text-sm ' + toneText('denied')}>
+        <Notice tone="denied" role="alert">
           {errorStatus(purge.error) === 403 ? 'Purging the cache requires the admin role.' : `Could not purge the cache: ${messageOf(purge.error)}`}
-        </p>
+        </Notice>
       )}
       {purge.isSuccess && (
         <p role="status" className="text-sm text-fg">
@@ -87,7 +78,7 @@ export default function AccessPointRoutingPanel({ accessPointId, isAdmin }: { ac
       {routing.isError && (
         <Notice tone="denied" role="alert">
           {routing.data
-            ? `The latest refresh of routing state failed (${messageOf(routing.error)}). The figures shown are from the last successful refresh at ${new Date(routing.dataUpdatedAt).toLocaleTimeString()}.`
+            ? `The latest refresh of routing state failed (${messageOf(routing.error)}). The figures shown are from the last successful refresh at ${formatTime(new Date(routing.dataUpdatedAt).toISOString())}.`
             : `Could not load routing state: ${messageOf(routing.error)}.`}
           {' '}<Button variant="link" onClick={() => void routing.refetch()}>Retry</Button>
         </Notice>
@@ -103,12 +94,12 @@ function RoutingView({ view }: { view: AccessPointRouting }) {
     <div className="space-y-4">
       {!Array.isArray(models) && <p className="text-sm">Routed models: {UNKNOWN}</p>}
       {Array.isArray(models) && models.length === 0 && (
-        <p className="text-sm text-muted">No routed models: this access point has no backends, routing or cache.</p>
+        <EmptyState>No routed models: this access point has no backends, routing or cache.</EmptyState>
       )}
       {Array.isArray(models) && models.map((m, i) => (
         <Section level={3} key={`${m.name ?? 'model'}-${i}`} title={text(m.name)}>
           <p className="text-sm">Strategy: <span className="font-semibold">{text(m.strategy)}</span></p>
-          {!Array.isArray(m.backends) ? <p className="text-sm">Backends: {UNKNOWN}</p> : m.backends.length === 0 ? <p className="text-sm text-muted">No backends.</p> : (
+          {!Array.isArray(m.backends) ? <p className="text-sm">Backends: {UNKNOWN}</p> : m.backends.length === 0 ? <EmptyState>No backends.</EmptyState> : (
             <Table caption={`Backends of ${text(m.name)}`}>
               <thead>
                 <tr>

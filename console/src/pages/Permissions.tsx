@@ -32,7 +32,7 @@ export default function Permissions() {
   const busy = load.isPending || save.isPending
   const principalValid = canonicalPrincipal.test(principal)
   return <Page>
-    <PageHeader title="Permissions" description="Set the scopes a user may be granted, bind identity-provider groups to roles, and review native cloud governance. Admin access is required." />
+    <PageHeader title="Permissions" description="Set the scopes a user may be granted, bind identity-provider groups to roles, and review native cloud governance." />
     <Tabs
       label="Permission settings"
       value={tab}
@@ -62,8 +62,8 @@ export default function Permissions() {
           <ScopeSelector available={available} selected={selected} disabled={busy} onChange={(values) => { setSelected(values); save.reset() }} />
           <div className="flex flex-wrap items-center gap-3">
             <Button variant="primary" onClick={() => save.mutate({ id: loadedPrincipal, values: [...selected] })} disabled={busy}>{save.isPending ? 'Saving…' : 'Save permissions'}</Button>
-            {save.isSuccess && <p role="status" className="text-sm text-status-ok-fg">Manual grants saved.</p>}
           </div>
+          {save.isSuccess && <Notice tone="ok" role="status">Manual grants saved.</Notice>}
           {save.error && <Notice tone="denied" role="alert">{save.error.message}</Notice>}
         </div>}
       </Section>}

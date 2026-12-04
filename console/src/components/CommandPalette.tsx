@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useId, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useNavigation } from './navigation'
+import { ListboxOption } from './ui'
 import { useFocusTrap } from '../hooks/useFocusTrap'
 
 interface Command {
@@ -129,20 +130,18 @@ export default function CommandPalette() {
                     const idx = filtered.indexOf(cmd)
                     const purposeId = cmd.purpose ? `${resultId}-${idx}-purpose` : undefined
                     return (
-                      <div
+                      <ListboxOption
                         key={cmd.id}
                         id={`${resultId}-opt-${idx}`}
-                        role="option"
-                        aria-selected={idx === selected}
-                        aria-label={cmd.label}
-                        aria-describedby={purposeId}
-                        onClick={() => run(cmd)}
-                        onMouseEnter={() => setSelected(idx)}
-                        className={`flex min-h-9 cursor-pointer items-center justify-between gap-3 rounded-md border-l-2 px-3 text-sm text-fg ${idx === selected ? 'border-brand-600 bg-surface' : 'border-transparent'}`}
+                        selected={idx === selected}
+                        label={cmd.label}
+                        describedBy={purposeId}
+                        onSelect={() => run(cmd)}
+                        onHover={() => setSelected(idx)}
                       >
                         <span>{cmd.label}</span>
                         {cmd.purpose && <span id={purposeId} className="text-right text-xs text-muted">{cmd.purpose}</span>}
-                      </div>
+                      </ListboxOption>
                     )
                   })}
                 </div>

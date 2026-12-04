@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import * as api from '../api/modelSurfaces'
 import { ErrorNotice } from './Forbidden'
-import { Button, EmptyState, Field, Loading, Notice, Section, StatusBadge, Table, Td, Th, selectClass } from './ui'
+import { EmptyState, Field, Loading, Notice, Pager, Section, StatusBadge, Table, Td, Th, Time, selectClass } from './ui'
 
 const DAY_MS = 24 * 60 * 60 * 1000
 
@@ -26,7 +26,6 @@ export const isStaleOpen = (b: Pick<api.ModelBatch, 'state' | 'created_at'>, now
   const t = b.created_at ? Date.parse(b.created_at) : NaN
   return b.state === 'open' && !Number.isNaN(t) && now - t > DAY_MS
 }
-const when = (iso?: string) => { if (!iso) return '—'; const d = new Date(iso); return Number.isNaN(d.getTime()) ? iso : d.toLocaleString() }
 
 /** Provider batch jobs created through the gateway, newest first. */
 export default function OpenBatches() {
@@ -56,20 +55,24 @@ export default function OpenBatches() {
         <tbody>{q.data.batches.map(b => {
           const stale = isStaleOpen(b, now)
           return <tr key={b.id} className={'border-b border-line last:border-b-0' + (stale ? ' bg-status-warning-bg' : '')} data-stale={stale ? 'true' : undefined}>
-            <th scope="row" className="px-3 py-2 text-left align-top font-normal text-fg">{b.surface_id}</th><Td>{b.provider}</Td><Td mono>{b.batch_id}</Td>
-            <Td className="whitespace-nowrap">{when(b.created_at)}{stale && <span className="ml-1 text-xs font-medium text-status-warning-fg">open for {ageText(b.created_at, now)}</span>}</Td>
-            <Td className="whitespace-nowrap">{b.state === 'open' ? 'not yet' : when(b.settled_at)}</Td>
+            <Th rowHeader className="align-top font-normal text-fg">{b.surface_id}</Th><Td>{b.provider}</Td><Td mono>{b.batch_id}</Td>
+            <Td className="whitespace-nowrap"><Time value={b.created_at} />{stale && <span className="ml-2"><StatusBadge status={`open for ${ageText(b.created_at, now)}`} tone="warning" /></span>}</Td>
+            <Td className="whitespace-nowrap">{b.state === 'open' ? 'not yet' : <Time value={b.settled_at} />}</Td>
             <Td mono>{b.attempt_id || '—'}</Td><Td>{b.model || '—'}</Td>
-            <Td>{b.state === 'open' ? <StatusBadge status="open" /> : 'settled'}</Td>
+            <Td><StatusBadge status={b.state === 'open' ? 'open' : 'settled'} /></Td>
             <Td>{b.provider_status || api.UNKNOWN}{b.ended && ' (ended)'}</Td>
             <Td numeric>{b.expected === null || b.expected === undefined ? api.UNKNOWN : b.expected.toLocaleString('en-US')}</Td>
           </tr>
         })}</tbody>
       </Table>}
-    {q.data && (cursors.length > 1 || !!q.data.next_cursor) && <div className="flex items-center gap-3">
-      <Button disabledReason={cursors.length <= 1 ? 'This is the first page' : undefined} onClick={() => setCursors(c => c.slice(0, -1))}>Previous</Button>
-      <span className="text-xs text-muted">Page {cursors.length}</span>
-      <Button disabledReason={!q.data.next_cursor ? 'No more batches' : undefined} onClick={() => setCursors(c => [...c, q.data!.next_cursor!])}>Next</Button>
-    </div>}
+    {q.data && (cursors.length > 1 || !!q.data.next_cursor) && (
+      <Pager
+        page={cursors.length}
+        hasPrevious={cursors.length > 1}
+        hasNext={!!q.data.next_cursor}
+        onPrevious={() => setCursors(c => c.slice(0, -1))}
+        onNext={() => setCursors(c => [...c, q.data!.next_cursor!])}
+      />
+    )}
   </Section>
 }

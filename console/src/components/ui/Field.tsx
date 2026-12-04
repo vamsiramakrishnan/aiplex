@@ -5,6 +5,7 @@ export const inputClass = 'h-9 w-full rounded-md border border-line bg-canvas px
 export const selectClass = inputClass + ' pr-8'
 export const textareaClass = 'w-full rounded-md border border-line bg-canvas px-3 py-2 font-mono text-xs text-fg placeholder:text-muted disabled:cursor-not-allowed disabled:opacity-50'
 export const checkboxClass = 'h-4 w-4 rounded-md border-line accent-[var(--aiplex-color-primary)]'
+export const radioClass = 'h-4 w-4 rounded-full border-line accent-[var(--aiplex-color-primary)]'
 
 export function Field({ label, hint, error, children, className }: {
   label: string

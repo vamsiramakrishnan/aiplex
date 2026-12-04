@@ -227,8 +227,8 @@ describe('summary figures', () => {
     // Every list reports the same request: summing the lists would triple it.
     vi.mocked(api.listSubjects).mockImplementation(async (kind) => page({ kind, subjects: [subject({ id: `${kind}-1` })] }))
     show()
-    const traffic = (await screen.findByText(/Managed traffic/)).closest('div')!
-    await waitFor(() => expect(traffic).toHaveTextContent(/^Managed traffic \(24h\)10/))
+    const traffic = (await screen.findByText(/Requests \(24h\)/)).closest('div')!
+    await waitFor(() => expect(traffic).toHaveTextContent(/^Requests \(24h\)10/))
     expect(traffic).toHaveTextContent('2 denied · 1 errors')
     const unpriced = screen.getByText('Unpriced records').closest('div')!
     expect(unpriced).toHaveTextContent('3')
@@ -240,7 +240,7 @@ describe('summary figures', () => {
   it('shows unknown with the reason when the usage summary cannot be loaded', async () => {
     vi.mocked(usageApi.usageSummary).mockRejectedValue(new Error('503 Service Unavailable'))
     show()
-    const traffic = (await screen.findByText(/Managed traffic/)).closest('div')!
+    const traffic = (await screen.findByText(/Requests \(24h\)/)).closest('div')!
     await waitFor(() => expect(traffic).toHaveTextContent('Could not load usage: 503 Service Unavailable'))
     expect(traffic).toHaveTextContent('unknown')
   })
@@ -347,5 +347,16 @@ describe('connect wizard', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Show connection details' }))
     expect(await screen.findByLabelText('Connection details')).toBeInTheDocument()
     expect(api.getConnect).toHaveBeenCalledWith('ide-team', 'generic')
+  })
+})
+
+describe('opening a caller', () => {
+  it('opens the details through the caller name, with no separate Details column', async () => {
+    show()
+    const open = await screen.findByRole('button', { name: 'Details for tutor-agent' })
+    expect(open).toHaveTextContent('Tutor')
+    expect(within(open.closest('table')!).queryByRole('columnheader', { name: 'Actions' })).toBeNull()
+    fireEvent.click(open)
+    expect(await screen.findByRole('complementary', { name: 'Details for tutor-agent' })).toBeInTheDocument()
   })
 })

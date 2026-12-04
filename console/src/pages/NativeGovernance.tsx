@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Button, Code, CodeBlock, DescriptionList, EmptyState, Field, Loading, Notice, Panel, Section, StatusBadge, Table, Td, Th, inputClass, selectClass } from '../components/ui'
+import { Button, Code, CodeBlock, DescriptionList, EmptyState, Field, Loading, Notice, Panel, Section, StatusBadge, Table, Td, Th, Time, inputClass, selectClass } from '../components/ui'
 import { listNativeProviders, listNativeBindings, readNativeBinding, planNativeBinding, getNativePlan, applyNativePlan, getNativeReceipt, type NativePlan, type NativeReceipt, type NativeObservation } from '../api/governance'
 
 
@@ -43,7 +43,7 @@ export default function NativeGovernance() {
     : approval !== plan.digest ? 'Enter the plan digest to approve this plan.'
     : undefined
   return <Section
-    title="Native agent governance"
+    title="Native governance"
     description="Inspect cloud resources and review saved desired actions. Registration and successful API calls do not prove that cloud enforcement or runtime readiness is active."
   >
     {discoveryError && <Notice tone="denied" role="alert">Native governance unavailable: {discoveryError.message}</Notice>}
@@ -77,7 +77,7 @@ export default function NativeGovernance() {
         </Section>
         <Button disabled={busy} disabledReason={!busy && (readIndex === '' || !reads[Number(readIndex)]) ? 'Choose an allowed read operation first.' : undefined} onClick={() => void action(async () => { const read = reads[Number(readIndex)]; setObservation(await readNativeBinding(binding.id, binding.revision, { name: read.operation, resource: read.resource })) })}>Read native resource</Button>
         {observation && <div className="space-y-2">
-          <p className="text-sm">Observed {new Date(observation.observed_at).toLocaleString()}</p>
+          <p className="text-sm">Observed <Time value={observation.observed_at} /></p>
           {observation.etag && <p className="break-all text-sm">Observation token: <Code>{observation.etag}</Code></p>}
           <CodeBlock>{JSON.stringify(observation.body ?? { result_digest: observation.result_digest }, null, 2)}</CodeBlock>
         </div>}
@@ -102,7 +102,7 @@ export default function NativeGovernance() {
             <DescriptionList items={[
               { term: 'Operation', detail: <span className="break-all">{plan.operation} · {plan.resource}</span> },
               { term: 'Revisions', detail: `Binding revision ${plan.binding_revision} · Plan revision ${plan.revision}` },
-              { term: 'Expiry', detail: expired ? 'Plan expired. Create and review a current plan.' : `Expires ${new Date(plan.expires_at).toLocaleString()}` },
+              { term: 'Expiry', detail: expired ? 'Plan expired. Create and review a current plan.' : <>Expires <Time value={plan.expires_at} /></> },
               { term: 'Digest', detail: <Code>{plan.digest}</Code> },
               { term: 'Payload hash', detail: <Code>{plan.payload_hash}</Code> },
             ]} />

@@ -2,9 +2,9 @@ import { useEffect, useState } from 'react'
 import * as api from '../api/quota'
 import { useAuth } from '../hooks/useAuth'
 import ShortId from '../components/ShortId'
-import { Button, Code, CodeBlock, EmptyState, Field, LoadError, Loading, Notice, Page, Panel, Section, Stat, Table, Td, Th, inputClass, selectClass, textareaClass } from '../components/ui'
+import { Button, Code, CodeBlock, EmptyState, Field, LoadError, Loading, Notice, Pager, Panel, Section, Stat, Table, Td, Th, Time, inputClass, selectClass, textareaClass } from '../components/ui'
 
-function Details({ value }: { value: unknown }) { return <CodeBlock>{JSON.stringify(value, null, 2)}</CodeBlock> }
+function Details({ value }: { value: unknown }) { return <CodeBlock maxHeight="md">{JSON.stringify(value, null, 2)}</CodeBlock> }
 const KINDS = ['budgets', 'loans', 'attempts', 'terminal-work', 'reconciliations', 'schedulers', 'scheduled-jobs', 'audit']
 const KIND_LABEL: Record<string, string> = { budgets: 'Budgets', loans: 'Loans', attempts: 'Attempts', 'terminal-work': 'Terminal work', reconciliations: 'Reconciliations', schedulers: 'Schedulers', 'scheduled-jobs': 'Scheduled jobs', audit: 'Audit' }
 const BUSY = 'Another operation is in progress.'
@@ -15,7 +15,9 @@ export default function QuotaPlex() {
   const [policy, setPolicy] = useState<api.QuotaPolicy | null>(null)
   const [kind, setKind] = useState('budgets')
   const [page, setPage] = useState<api.Inventory | null>(null)
-  const [after, setAfter] = useState('')
+  // The cursors of the pages visited, so the list can go back: the last one is the page shown.
+  const [afters, setAfters] = useState<string[]>([''])
+  const after = afters[afters.length - 1]
   const [detail, setDetail] = useState<unknown>(null)
   const [error, setError] = useState('')
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -67,7 +69,7 @@ export default function QuotaPlex() {
     : expired ? 'This plan has expired. Create a new plan.'
     : confirmation !== review.plan.digest ? 'Enter the reviewed digest exactly to enable this.'
     : undefined
-  return <Page>
+  return <>
     {error && <Notice tone="denied" role="alert">{error}</Notice>}
     {policy && <section aria-label="Active quota policy" className="space-y-3">
       <p className="text-sm text-muted">Active policy <Code>{`${policy.policy.id} · revision ${policy.policy.revision}`}</Code></p>
@@ -79,19 +81,18 @@ export default function QuotaPlex() {
     </section>}
     <Section title="Records" description="Inspect what QuotaPlex holds for your tenant, one page at a time.">
       <div className="flex flex-wrap items-end gap-3">
-        <Field label="Inventory" className="w-56">{c => <select {...c} className={selectClass} value={kind} onChange={e => { setKind(e.target.value); setAfter('') }}>{KINDS.map(k => <option key={k} value={k}>{KIND_LABEL[k] ?? k}</option>)}</select>}</Field>
-        <Button disabled={busy} onClick={() => setRevision(v => v + 1)}>Refresh</Button>
+        <Field label="Inventory" className="w-56">{c => <select {...c} className={selectClass} value={kind} onChange={e => { setKind(e.target.value); setAfters(['']) }}>{KINDS.map(k => <option key={k} value={k}>{KIND_LABEL[k] ?? k}</option>)}</select>}</Field>
+        <Button disabled={busy} onClick={() => setRevision(v => v + 1)}>Reload</Button>
       </div>
       {!page ? (loadError !== null ? <LoadError what="quota inventory" error={loadError} onRetry={() => setRevision(v => v + 1)} /> : <Loading label="Loading quota inventory" />) : <>
-        <p className="text-xs text-muted">As of {new Date(page.as_of).toLocaleString()}</p>
+        <p className="text-xs text-muted">As of <Time value={page.as_of} /></p>
         {page.records.length === 0 ? <EmptyState>No records in this page.</EmptyState> : <Table caption="Quota records">
-          <thead><tr><Th>Record</Th><Th align="right"><span className="sr-only">Actions</span></Th></tr></thead>
+          <thead><tr><Th>Record</Th></tr></thead>
           <tbody>{page.records.map(record => <tr key={record.id}>
-            <Td mono><ShortId value={record.id} /></Td>
-            <Td align="right"><Button variant="ghost" size="sm" aria-label={`Show details of ${record.id}`} onClick={() => { setDetail(record.value); if (kind === 'reconciliations') void run(() => inspectPlan(record.id)) }}>Details</Button></Td>
+            <Td mono><Button variant="link" aria-label={`Show details of ${record.id}`} title={record.id} onClick={() => { setDetail(record.value); if (kind === 'reconciliations') void run(() => inspectPlan(record.id)) }}><ShortId value={record.id} /></Button></Td>
           </tr>)}</tbody>
         </Table>}
-        {(!page.done || after !== '') && <div><Button disabled={page.done || busy} disabledReason={page.done ? 'This is the last page.' : undefined} onClick={() => setAfter(page.next_after_id ?? '')}>Next page</Button></div>}
+        {(!page.done || afters.length > 1) && <Pager page={afters.length} hasPrevious={afters.length > 1} hasNext={!page.done} disabled={busy} onPrevious={() => setAfters(a => a.slice(0, -1))} onNext={() => setAfters(a => [...a, page.next_after_id ?? ''])} />}
       </>}
       {detail !== null && <Details value={detail} />}
     </Section>
@@ -148,5 +149,5 @@ export default function QuotaPlex() {
         <div><Button variant="primary" disabled={busy} disabledReason={applyReason} onClick={() => void run(async () => { setApplyStarted(true); try { await api.quotaMutation(`/reconciliations/${encodeURIComponent(review.plan.id)}/apply`, { digest: confirmation }, await api.quotaOperationKey(operationScope, 'reconciliation-apply', [review.plan.id, confirmation])); setReview(await api.quotaReconciliation(review.plan.id)); setRevision(v => v + 1) } catch (e) { try { setReview(await api.quotaReconciliation(review.plan.id)) } catch { /* Keep the reviewed plan; never automatically retry a write. */ } throw e } })}>Apply reviewed reconciliation</Button></div>
       </>}
     </Section>
-  </Page>
+  </>
 }

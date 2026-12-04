@@ -57,7 +57,7 @@ export default function ToolRulesDryRun({ connectionId }: { connectionId: string
   return (
     <form onSubmit={submit} aria-label="Rules dry run" noValidate className="border-t border-line pt-4">
       <Section
-        level={3}
+        level={4}
         title="Dry run"
         description="The gateway evaluates the rules against a sample call and shows which rule decided. Only rules are evaluated: the tool lists, the caller’s scope, read-only, quota and hooks are not part of it. Nothing is stored or recorded. Use sample values, not real data or credentials."
       >

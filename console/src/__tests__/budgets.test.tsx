@@ -427,16 +427,16 @@ describe('preview', () => {
 })
 
 describe('non-admins', () => {
-  it('read budgets but see no write controls', async () => {
+  it('read budgets; the write controls are shown disabled with the reason', async () => {
     access = accessFrom(['deployer'])
     show()
     await screen.findByText('Team A')
     await screen.findByText('12.50 USD')
-    expect(screen.queryByText('Add budget')).not.toBeInTheDocument()
-    expect(screen.queryByLabelText('Edit team-a')).not.toBeInTheDocument()
-    expect(screen.queryByLabelText('Delete team-a')).not.toBeInTheDocument()
-    expect(screen.getByLabelText('Show details of team-a')).toBeInTheDocument()
-    expect(screen.getByText(/You need the admin role for this/)).toBeInTheDocument()
+    expect(screen.getByText('Add budget')).toBeDisabled()
+    expect(screen.getByLabelText('Edit team-a')).toBeDisabled()
+    expect(screen.getByLabelText('Delete team-a')).toBeDisabled()
+    expect(screen.getByLabelText('Show details of team-a')).toBeEnabled()
+    expect(screen.getAllByText(/You need the admin role for this/).length).toBeGreaterThan(0)
   })
 })
 

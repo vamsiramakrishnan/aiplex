@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ADMIN_REASON, useAccess } from '../hooks/useAccess'
+import { useAccess } from '../hooks/useAccess'
 import {
   PLANES, deleteBudget, errorStatus, getBudgetStatus, invalidField, isQuotaplexRequired, isRevisionConflict, listBudgets, previewBudgets, putBudget,
   type BudgetPreview, type BudgetRecord, type BudgetSpec, type BudgetStatus, type GroupRef,
 } from '../api/budgets'
 import {
-  Button, Code, DescriptionList, EmptyState, Field, LoadError, Loading, Notice, Page, Panel, Section, StatusBadge, Table, Td, Th,
+  Button, Code, ConfirmAction, DescriptionList, EmptyState, Field, LoadError, Loading, Notice, Panel, Section, StatusBadge, Table, Td, Th, Time,
   checkboxClass, inputClass, selectClass, textareaClass,
 } from '../components/ui'
+import { formatTime } from '../lib/format'
 
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
@@ -130,15 +131,17 @@ export default function Budgets() {
   const refresh = () => { void cache.invalidateQueries({ queryKey: ['budgets'] }); void cache.invalidateQueries({ queryKey: ['budget-status'] }) }
   const sorted = rows ? [...rows].sort((a, b) => a.id.localeCompare(b.id)) : undefined
   const detail = selected && sorted ? sorted.find((r) => r.id === selected) : undefined
-  return <Page>
-    <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
-      <p className="max-w-3xl text-sm text-muted">A budget caps spend, tokens or requests for a team or project, above each caller's own quota. QuotaPlex enforces it.</p>
-      <div className="flex flex-wrap items-center gap-2">
-        {access.isAdmin && <Button variant="primary" disabled={off} disabledReason={form ? 'The budget form is already open.' : undefined} onClick={() => setForm({ mode: 'create' })}>Add budget</Button>}
-        <Button disabled={list.isFetching} onClick={reload}>{list.isFetching ? 'Loading…' : 'Reload'}</Button>
-      </div>
-    </div>
-    {!access.isAdmin && <p className="text-xs text-muted">{ADMIN_REASON} You can read budgets but not change them.</p>}
+  const adminReason = access.reason('admin')
+  const addReason = adminReason ?? (form ? 'The budget form is already open.' : undefined)
+  return <>
+    <Section
+      title="Budgets"
+      description="A budget caps spend, tokens or requests for a team or project, above each caller's own quota. QuotaPlex enforces it."
+      actions={<>
+        <Button variant="primary" disabled={off} disabledReason={addReason} onClick={() => setForm({ mode: 'create' })}>Add budget</Button>
+        <Button disabled={list.isFetching} onClick={reload}>{list.isFetching ? 'Reloading…' : 'Reload'}</Button>
+      </>}
+    >
     {access.isAdmin && form && <BudgetForm key={form.mode === 'edit' ? `${form.record.id}@${form.record.revision ?? '?'}` : 'create'} form={form}
       others={(sorted ?? []).filter((r) => form.mode !== 'edit' || r.id !== form.record.id).map((r) => r.id)}
       onClose={() => setForm(null)} onSaved={() => { setForm(null); refresh() }} onReload={() => { setForm(null); reload() }} />}
@@ -149,11 +152,12 @@ export default function Budgets() {
     {sorted && !off && sorted.length === 0 && !loadFailed && <EmptyState>No budgets. Nothing limits a team or project beyond each caller's own quota.</EmptyState>}
     {sorted && !off && sorted.length > 0 && <Table caption={loadFailed ? 'Budgets (possibly out of date)' : 'Budgets'}>
       <thead><tr><Th>Budget</Th><Th align="right">Limit</Th><Th>Window</Th><Th>Members</Th><Th align="right">Used</Th><Th align="right">Remaining</Th><Th>Thresholds reached</Th><Th align="right">Revision</Th><Th><span className="sr-only">Actions</span></Th></tr></thead>
-      <tbody>{sorted.map((r) => <Row key={r.id} record={r} stale={loadFailed} admin={access.isAdmin} editing={form?.mode === 'edit' && form.record.id === r.id} open={selected === r.id}
-        onToggle={() => setSelected(selected === r.id ? null : r.id)} onEdit={() => setForm({ mode: 'edit', record: r })} onChanged={refresh} onReload={reload} />)}</tbody>
+      <tbody>{sorted.map((r) => <Row key={r.id} record={r} stale={loadFailed} editing={form?.mode === 'edit' && form.record.id === r.id} open={selected === r.id}
+        adminReason={adminReason} onToggle={() => setSelected(selected === r.id ? null : r.id)} onEdit={() => setForm({ mode: 'edit', record: r })} onChanged={refresh} onReload={reload} />)}</tbody>
     </Table>}
+    </Section>
     {detail && <Detail key={detail.id} record={detail} />}
-  </Page>
+  </>
 }
 
 function useStatus(id: string) {
@@ -176,15 +180,15 @@ function StatusCells({ record }: { record: BudgetRecord }) {
       {s.over_limit === true && <span className="mt-1 block"><StatusBadge status="over the limit" tone="denied" /></span>}
       {usedLine(s, unit)}
       {record.spec.include_tool_calls === true && <span className="block text-xs text-muted">includes tool calls</span>}
-      {q.isError && <Notice tone="denied" role="alert" className="mt-1 text-left text-xs">The latest refresh of this status failed ({msg(q.error)}). Shown from the last successful refresh at {new Date(q.dataUpdatedAt).toLocaleTimeString()}.</Notice>}
+      {q.isError && <Notice tone="denied" role="alert" className="mt-1 text-left text-xs">The latest refresh of this status failed ({msg(q.error)}). Shown from the last successful refresh at {formatTime(new Date(q.dataUpdatedAt).toISOString())}.</Notice>}
     </Td>
     <Td numeric>{amountText(s.remaining, unit, currency)}</Td>
     <Td>{thresholdsReached(s)}</Td>
   </>
 }
 
-function Row({ record: r, stale, admin, editing, open, onToggle, onEdit, onChanged, onReload }: {
-  record: BudgetRecord; stale: boolean; admin: boolean; editing: boolean; open: boolean; onToggle: () => void; onEdit: () => void; onChanged: () => void; onReload: () => void
+function Row({ record: r, stale, adminReason, editing, open, onToggle, onEdit, onChanged, onReload }: {
+  record: BudgetRecord; stale: boolean; adminReason: string | undefined; editing: boolean; open: boolean; onToggle: () => void; onEdit: () => void; onChanged: () => void; onReload: () => void
 }) {
   const [confirming, setConfirming] = useState(false)
   const known = typeof r.revision === 'number'
@@ -194,11 +198,15 @@ function Row({ record: r, stale, admin, editing, open, onToggle, onEdit, onChang
   })
   const gone = remove.isError && errorStatus(remove.error) === 404
   const conflict = remove.isError && (isRevisionConflict(remove.error) || gone)
-  const why = known ? (stale ? STALE : undefined) : 'The revision is unknown, so a change cannot be checked against it. Reload first.'
+  const why = adminReason ?? (known ? (stale ? STALE : undefined) : 'The revision is unknown, so a change cannot be checked against it. Reload first.')
   const lim = r.spec.limit
   return <>
     <tr>
-      <Td><span className="font-medium">{nameOf(r)}</span>{nameOf(r) !== r.id && <span className="block break-all text-xs text-muted">{r.id}</span>}{str(r.spec.parent) && <span className="block text-xs text-muted">under {r.spec.parent}</span>}</Td>
+      <Td>
+        <Button variant="link" aria-expanded={open} aria-label={`${open ? 'Hide' : 'Show'} details of ${r.id}`} onClick={onToggle}>{nameOf(r)}</Button>
+        {nameOf(r) !== r.id && <div><Code>{r.id}</Code></div>}
+        {str(r.spec.parent) && <span className="block text-xs text-muted">under {r.spec.parent}</span>}
+      </Td>
       <Td numeric>{amountText(lim?.amount, str(lim?.unit), str(lim?.currency))}</Td>
       <Td>{windowText(r.spec.window)}</Td>
       <Td>{membersSummary(r.spec.members)}</Td>
@@ -206,22 +214,20 @@ function Row({ record: r, stale, admin, editing, open, onToggle, onEdit, onChang
       <Td numeric>{known ? r.revision : 'unknown'}</Td>
       <Td className="whitespace-nowrap">
         <span className="inline-flex items-center gap-2">
-          <Button variant="ghost" size="sm" aria-expanded={open} aria-label={`${open ? 'Hide' : 'Show'} details of ${r.id}`} onClick={onToggle}>{open ? 'Hide' : 'Details'}</Button>
-          {admin && <Button size="sm" disabled={editing} disabledReason={why} aria-label={`Edit ${r.id}`} onClick={onEdit}>Edit</Button>}
-          {admin && <Button variant="danger" size="sm" disabled={confirming} disabledReason={why} aria-label={`Delete ${r.id}`} onClick={() => { remove.reset(); setConfirming(true) }}>Delete</Button>}
+          <Button size="sm" disabled={editing} disabledReason={why} aria-label={`Edit ${r.id}`} onClick={onEdit}>Edit</Button>
+          <Button variant="danger" size="sm" disabled={confirming} disabledReason={why} aria-label={`Delete ${r.id}`} onClick={() => { remove.reset(); setConfirming(true) }}>Delete</Button>
         </span>
       </Td>
     </tr>
-    {admin && (confirming || remove.isError) && <tr><Td colSpan={9}><Panel className="space-y-3">
-      {confirming && !conflict && <p className="text-sm">Delete the budget <strong>{r.id}</strong>? Members stop drawing from it at once; its counters stay in the quota store until their windows end.</p>}
-      {conflict && <><Notice tone="denied" role="alert">{gone ? 'This budget no longer exists. Nothing was deleted.' : CHANGED}</Notice>
-        <Button onClick={() => { setConfirming(false); remove.reset(); onReload() }}>Reload latest version</Button></>}
-      {remove.isError && !conflict && <Notice tone="denied" role="alert">{isQuotaplexRequired(remove.error) ? QUOTAPLEX_OFF : `Could not delete: ${msg(remove.error)}`}</Notice>}
-      {confirming && !conflict && <div className="flex gap-2">
-        <Button variant="danger" disabled={remove.isPending} onClick={() => remove.mutate()}>{remove.isPending ? 'Deleting…' : 'Confirm delete'}</Button>
-        <Button disabled={remove.isPending} onClick={() => { setConfirming(false); remove.reset() }}>Cancel</Button>
-      </div>}
-    </Panel></Td></tr>}
+    {conflict && <tr><Td colSpan={9}><div className="space-y-2">
+      <Notice tone="denied" role="alert">{gone ? 'This budget no longer exists. Nothing was deleted.' : CHANGED}</Notice>
+      <Button onClick={() => { setConfirming(false); remove.reset(); onReload() }}>Reload latest version</Button>
+    </div></Td></tr>}
+    {confirming && !conflict && <ConfirmAction colSpan={9}
+      message={<>Delete the budget <strong>{r.id}</strong>? Members stop drawing from it at once; its counters stay in the quota store until their windows end.</>}
+      pending={remove.isPending} pendingLabel="Deleting…"
+      onConfirm={() => remove.mutate()} onCancel={() => { setConfirming(false); remove.reset() }}
+      error={remove.isError ? (isQuotaplexRequired(remove.error) ? QUOTAPLEX_OFF : `Could not delete: ${msg(remove.error)}`) : undefined} />}
   </>
 }
 
@@ -242,20 +248,20 @@ function Detail({ record: r }: { record: BudgetRecord }) {
   const childNote = !!notes?.some((n) => /counters are unavailable/.test(n))
   const onUnknown = unit === 'cost' ? (str(r.spec.on_unknown_cost) ?? 'deny (default)') : 'not applicable'
   return <Section title={`Budget ${r.id}`}>
-    <DescriptionList items={[
+    <Panel><DescriptionList items={[
       { term: 'Members', detail: membersDetail(r.spec.members) },
       { term: 'Parent', detail: str(r.spec.parent) ?? 'none' },
       { term: 'When a cost is unknown', detail: onUnknown },
       { term: 'Counts tool calls', detail: unit === 'cost' ? (r.spec.include_tool_calls === true ? 'yes' : 'no, model calls only') : 'not applicable' },
       { term: 'Thresholds', detail: isList(r.spec.thresholds) && r.spec.thresholds.length ? r.spec.thresholds.map((t) => `${t}%`).join(', ') : '50%, 80%, 100% (default)' },
-      { term: 'Current window', detail: w && typeof w.start === 'string' && typeof w.end === 'string' ? `${w.start} to ${w.end}` : 'unknown' },
+      { term: 'Current window', detail: w && typeof w.start === 'string' && typeof w.end === 'string' ? <><Time value={w.start} /> to <Time value={w.end} /></> : 'unknown' },
       { term: 'Reserved', detail: amountText(s?.reserved, unit, currency) },
-    ]} />
+    ]} /></Panel>
     {q.isPending && <Loading label="Loading status…" />}
-    {q.isError && <Notice tone="denied" role="alert">{isQuotaplexRequired(q.error) ? QUOTAPLEX_OFF : `Could not load this budget's status: ${msg(q.error)}.`}{s ? ` Shown from the last successful refresh at ${new Date(q.dataUpdatedAt).toLocaleTimeString()}.` : ' Its counters are unknown.'}</Notice>}
+    {q.isError && <Notice tone="denied" role="alert">{isQuotaplexRequired(q.error) ? QUOTAPLEX_OFF : `Could not load this budget's status: ${msg(q.error)}.`}{s ? ` Shown from the last successful refresh at ${formatTime(new Date(q.dataUpdatedAt).toISOString())}.` : ' Its counters are unknown.'}</Notice>}
     {s && <>
       <Section level={3} title="Threshold events">
-        {events ? (events.length ? <ul className="text-sm">{events.map((e) => <li key={e.percent}>{e.percent}% reached{e.at ? ` at ${e.at}` : ''}{typeof e.consumed === 'string' ? `, ${e.consumed} used` : ''}</li>)}</ul> : <p className="text-sm">none</p>)
+        {events ? (events.length ? <ul className="text-sm">{events.map((e) => <li key={e.percent}>{e.percent}% reached{e.at ? <> at <Time value={e.at} /></> : ''}{typeof e.consumed === 'string' ? `, ${e.consumed} used` : ''}</li>)}</ul> : <p className="text-sm">none</p>)
           : <p className="text-sm">{full ? 'none' : 'unknown: this view does not include them'}</p>}
       </Section>
       <Section level={3} title="Child budgets">

@@ -1,12 +1,12 @@
-import { useState } from 'react'
+import { Fragment, useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { listAgents, listInstances, registerAgent, deleteAgent, type Agent } from '../api/client'
 import { countOf } from '../api/counts'
 import ScopeSelector from '../components/ScopeSelector'
 import AgentIdentities from '../components/AgentIdentities'
 import {
-  Badge, Button, Code, CodeBlock, DescriptionList, EmptyState, Field, LoadError, Loading, Notice, Page, PageHeader, Panel, Section,
-  StatusBadge, Table, Td, Th, checkboxClass, inputClass, textareaClass,
+  Badge, Button, Code, CodeBlock, ConfirmAction, DescriptionList, EmptyState, Field, LoadError, Loading, Notice, Page, PageHeader, Panel,
+  SearchField, Section, StatusBadge, Steps, Table, Td, Th, Time, inputClass, radioClass, textareaClass,
 } from '../components/ui'
 
 const AUTH_METHODS = [
@@ -15,18 +15,26 @@ const AUTH_METHODS = [
   { value: 'device_code', label: 'Device grant', desc: 'CLI tools (Claude Code, terminal agents)' },
 ]
 
+const STEPS = [
+  { id: 'identity', label: 'Identity' },
+  { id: 'auth', label: 'Auth method' },
+  { id: 'permissions', label: 'Permissions' },
+  { id: 'review', label: 'Review' },
+]
+
 export default function Agents() {
   const queryClient = useQueryClient()
   const agents = useQuery({ queryKey: ['agents'], queryFn: listAgents })
   const [showRegister, setShowRegister] = useState(false)
   const [expanded, setExpanded] = useState<string | null>(null)
   const [search, setSearch] = useState('')
+  const [confirming, setConfirming] = useState<string | null>(null)
   const [issued, setIssued] = useState<{ clientId: string; secret: string } | null>(null)
   const [showSecret, setShowSecret] = useState(false)
 
   const remove = useMutation({
     mutationFn: (id: string) => deleteAgent(id, agents.data?.find(agent => agent.client_id === id)?.revision),
-    onSuccess: (_data, id) => { if (issued?.clientId === id) setIssued(null); queryClient.invalidateQueries({ queryKey: ['agents'] }) },
+    onSuccess: (_data, id) => { if (issued?.clientId === id) setIssued(null); setConfirming(null); queryClient.invalidateQueries({ queryKey: ['agents'] }) },
   })
 
   const filteredAgents = agents.data?.filter(agent =>
@@ -79,18 +87,17 @@ export default function Agents() {
       )}
 
       <Section title="Registered agents">
-        <Field label="Search agents">
-          {(c) => <input {...c} type="search" placeholder="Name or client ID" value={search} onChange={(e) => setSearch(e.target.value)} className={inputClass} />}
-        </Field>
+        {(agents.data?.length ?? 0) > 0 && (
+          <SearchField label="Search agents" placeholder="Name or client ID" value={search} onChange={setSearch} />
+        )}
 
         {agents.isLoading && <Loading label="Loading registered OAuth clients" />}
         {agents.error && <LoadError what="agents" error={agents.error} onRetry={() => void agents.refetch()} />}
-        {remove.error && <Notice tone="denied" role="alert">Could not delete agent: {remove.error.message}</Notice>}
         {!agents.isLoading && !agents.error && filteredAgents.length === 0 && (
           <EmptyState>
             {agents.data?.length === 0
               ? 'No agents registered yet. Choose Register agent to add one.'
-              : 'No agents match your search.'}
+              : `No agents match “${search}”.`}
           </EmptyState>
         )}
         {filteredAgents.length > 0 && (
@@ -107,7 +114,8 @@ export default function Agents() {
             </thead>
             <tbody>
               {filteredAgents.map((agent) => (
-                  <tr key={agent.client_id}
+                <Fragment key={agent.client_id}>
+                  <tr
                     className={'cursor-pointer hover:bg-surface' + (expanded === agent.client_id ? ' bg-surface' : '')}
                     onClick={() => setExpanded(expanded === agent.client_id ? null : agent.client_id)}
                   >
@@ -128,17 +136,25 @@ export default function Agents() {
                         variant="danger"
                         size="sm"
                         aria-label={`Delete agent ${agent.client_id}`}
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          if (confirm(`Delete agent ${agent.client_id}?`)) {
-                            remove.mutate(agent.client_id)
-                          }
-                        }}
+                        onClick={(e) => { e.stopPropagation(); remove.reset(); setConfirming(agent.client_id) }}
                       >
                         Delete
                       </Button>
                     </Td>
                   </tr>
+                  {confirming === agent.client_id && (
+                    <ConfirmAction
+                      colSpan={6}
+                      message={`Delete agent ${agent.client_id}? Its client credentials stop working and cannot be recovered.`}
+                      confirmLabel="Confirm delete"
+                      pendingLabel="Deleting…"
+                      pending={remove.isPending}
+                      error={remove.error ? `Could not delete agent: ${remove.error.message}` : undefined}
+                      onConfirm={() => remove.mutate(agent.client_id)}
+                      onCancel={() => { remove.reset(); setConfirming(null) }}
+                    />
+                  )}
+                </Fragment>
               ))}
             </tbody>
           </Table>
@@ -162,7 +178,7 @@ export default function Agents() {
                   <p className="text-sm text-muted">{countOf(selectedAgent.allowed_scopes, 'scope')}</p>
                 )}
               </Section>
-              <p className="text-xs text-muted">Registered {new Date(selectedAgent.registered_at).toLocaleDateString()}</p>
+              <p className="text-xs text-muted">Registered <Time value={selectedAgent.registered_at} /></p>
               <AgentIdentities agentId={selectedAgent.client_id} />
             </Panel>
           </Section>
@@ -198,13 +214,7 @@ function RegisterAgentForm({ onSuccess }: { onSuccess: (agent: Agent) => void })
   return (
     <Panel as="section" className="space-y-5">
       <Section title="Agent registration">
-        <ol aria-label="Registration steps" className="flex flex-wrap gap-x-6 gap-y-1 text-sm">
-          {['Identity', 'Auth method', 'Permissions', 'Review'].map((label, i) => (
-            <li key={label} aria-current={step === i + 1 ? 'step' : undefined} className={step === i + 1 ? 'font-medium text-fg' : 'text-muted'}>
-              {i + 1}. {label}{step > i + 1 ? ' (done)' : ''}
-            </li>
-          ))}
-        </ol>
+        <Steps label="Registration steps" steps={STEPS} current={STEPS[step - 1].id} />
       </Section>
 
       {step === 1 && (
@@ -236,7 +246,7 @@ function RegisterAgentForm({ onSuccess }: { onSuccess: (agent: Agent) => void })
             <legend className="text-sm font-medium text-fg">How will this agent authenticate?</legend>
             {AUTH_METHODS.map(m => (
               <label key={m.value} className={'flex cursor-pointer items-start gap-3 rounded-md border p-3 ' + (authMethod === m.value ? 'border-brand-600' : 'border-line')}>
-                <input type="radio" name="agent-auth-method" value={m.value} checked={authMethod === m.value} onChange={() => setAuthMethod(m.value)} className={checkboxClass + " mt-0.5"} />
+                <input type="radio" name="agent-auth-method" value={m.value} checked={authMethod === m.value} onChange={() => setAuthMethod(m.value)} className={radioClass + ' mt-0.5 shrink-0'} />
                 <span>
                   <span className="block text-sm font-medium text-fg">{m.label}</span>
                   <span className="block text-xs text-muted">{m.desc}</span>

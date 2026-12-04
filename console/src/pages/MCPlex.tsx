@@ -1,19 +1,21 @@
 import { useState } from 'react'
+import { metaOf } from '../moduleMeta'
 import { useQuery } from '@tanstack/react-query'
-import { Link, useNavigate } from 'react-router-dom'
 import { getCatalog, listInstances } from '../api/client'
 import { countOf } from '../api/counts'
+import { listToolConnections } from '../api/toolAuth'
 import ToolConnectionsPanel from '../components/ToolConnectionsPanel'
-import { Badge, Button, EmptyState, Field, LoadError, Loading, Page, PageHeader, Panel, Section, StatusBadge, Table, Tabs, Td, Th, inputClass } from '../components/ui'
+import { Badge, Button, EmptyState, LinkButton, LoadError, Loading, Page, PageHeader, Panel, SearchField, Section, StatusBadge, Table, Tabs, Td, TextLink, Th } from '../components/ui'
 
 type Tab = 'instances' | 'catalog' | 'connections'
 
 export default function MCPlex() {
-  const navigate = useNavigate()
   const [tab, setTab] = useState<Tab>('instances')
   const [search, setSearch] = useState('')
   const catalog = useQuery({ queryKey: ['catalog', 'mcplex'], queryFn: () => getCatalog('mcplex') })
   const instances = useQuery({ queryKey: ['instances', 'mcplex'], queryFn: () => listInstances('mcplex') })
+  // Same key as the panel, so the count and the list share one request.
+  const connections = useQuery({ queryKey: ['tool-connections'], queryFn: listToolConnections })
 
   const activeQuery = tab === 'catalog' ? catalog : instances
 
@@ -26,7 +28,12 @@ export default function MCPlex() {
 
   return (
     <Page>
-      <PageHeader module="mcplex" title="MCPlex" description="MCP servers that agents call as tools: deployed instances, the catalog they come from, and the tool connections to servers you host elsewhere." />
+      <PageHeader
+        module="mcplex"
+        title="MCPlex"
+        description={metaOf('mcplex').description}
+        actions={<LinkButton variant="primary" to="/deploy?plane=mcplex">Deploy MCP server</LinkButton>}
+      />
 
       <Tabs
         label="MCPlex views"
@@ -35,7 +42,7 @@ export default function MCPlex() {
         items={[
           { id: 'instances', label: 'Instances', count: instances.isSuccess ? (instances.data ?? []).length : undefined },
           { id: 'catalog', label: 'Catalog', count: catalog.data?.total },
-          { id: 'connections', label: 'Tool connections' },
+          { id: 'connections', label: 'Tool connections', count: connections.isSuccess ? connections.data.length : undefined },
         ]}
       >
         {tab === 'connections' && <ToolConnectionsPanel />}
@@ -45,16 +52,14 @@ export default function MCPlex() {
         {tab === 'instances' && !instances.isLoading && !instances.error && (
           <Section title="Deployed MCP servers" description="MCP servers deployed from the catalog.">
             {!instances.data?.length ? (
-              <EmptyState action={<Button onClick={() => setTab('catalog')}>Browse the catalog</Button>}>
+              <EmptyState action={<Button onClick={() => setTab('catalog')}>Browse catalog</Button>}>
                 No MCP server instances yet. Instances are MCP servers deployed from the catalog to a cluster.
               </EmptyState>
             ) : (
               <>
-                <Field label="Search instances" className="max-w-sm">
-                  {(control) => <input {...control} type="search" placeholder="Name or template" value={search} onChange={(e) => setSearch(e.target.value)} className={inputClass} />}
-                </Field>
+                <SearchField label="Search instances" placeholder="Name or template" value={search} onChange={setSearch} />
                 {filteredInstances.length === 0 ? (
-                  <EmptyState>No instance matches &ldquo;{search}&rdquo;.</EmptyState>
+                  <EmptyState>No instances match &ldquo;{search}&rdquo;.</EmptyState>
                 ) : (
                   <Table caption="MCP server instances">
                     <thead>
@@ -63,7 +68,7 @@ export default function MCPlex() {
                     <tbody>
                       {filteredInstances.map((inst) => (
                         <tr key={inst.id}>
-                          <Td><Link to={`/instances/${encodeURIComponent(inst.id)}`} className="font-medium text-brand-600 hover:underline">{inst.display_name || inst.id}</Link></Td>
+                          <Td><TextLink to={`/instances/${encodeURIComponent(inst.id)}`} className="font-medium">{inst.display_name || inst.id}</TextLink></Td>
                           <Td muted>{inst.template_id}</Td>
                           <Td><StatusBadge status={inst.status} /></Td>
                           <Td muted>{countOf(inst.scopes, 'tool')}</Td>
@@ -90,7 +95,7 @@ export default function MCPlex() {
                       {t.verified && <Badge>Verified</Badge>}
                     </div>
                     <p className="text-sm text-muted">{t.description}</p>
-                    <Button onClick={() => navigate(`/deploy?plane=mcplex&template=${t.id}`)} aria-label={`Deploy ${t.name}`}>Deploy</Button>
+                    <LinkButton to={`/deploy?plane=mcplex&template=${t.id}`} aria-label={`Deploy ${t.name}`}>Deploy</LinkButton>
                   </Panel>
                 ))}
               </div>

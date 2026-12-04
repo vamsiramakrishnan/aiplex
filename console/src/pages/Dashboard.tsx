@@ -1,9 +1,12 @@
+import { metaOf } from '../moduleMeta'
 import { useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useSSE } from '../hooks/useSSE'
 import { authenticatedRequest } from '../api/client'
-import { Badge, Button, EmptyState, Loading, Notice, Page, PageHeader, Section, Stat, StatusBadge, Table, Td, Th } from '../components/ui'
-import { presetSince, sumCosts, sumCounts, tokenHeadline, formatTotal, formatCount, usageSummary, UNKNOWN } from '../api/usage'
+import { Badge, Button, EmptyState, Loading, Notice, Page, PageHeader, Section, Stat, StatusBadge, Table, Td, Th, Time } from '../components/ui'
+import { UsageHeadline } from '../components/UsageSummaryTable'
+import { formatTime } from '../lib/format'
+import { presetSince, sumCounts, formatCount, usageSummary, UNKNOWN } from '../api/usage'
 
 /** A field the server did not send is unknown, never zero. */
 interface DashboardStats {
@@ -62,26 +65,15 @@ export default function Dashboard() {
     a2a_delegations_24h: sseStats.delegations,
   } : {}) }
   const groups = ledger.data?.groups ?? []
-  const requests = sumCounts(groups.map(g => g.requests))
   const denied = sumCounts(groups.map(g => g.denied))
-  const input = tokenHeadline(groups, 'input_tokens')
-  const output = tokenHeadline(groups, 'output_tokens')
-  const costs = sumCosts(groups)
-  const tokenTotal = input.total + output.total
   // A failed refresh keeps the last good data; it is shown, labelled with when it was fetched (see FailedRefresh).
   const ledgerKnown = !!ledger.data
-
-  const spend = !ledger.data
-    ? <>{UNKNOWN}{ledger.isError && <span className="block text-xs font-normal text-muted">usage ledger unavailable</span>}</>
-    : costs.length === 0 ? (groups.length ? UNKNOWN : '0')
-    : costs.map(c => <span key={`${c.currency}-${c.basis}`} className="block">{formatTotal(c)} <span className="text-xs font-normal text-muted">{c.basis}</span></span>)
-  const tokens = !ledgerKnown ? UNKNOWN : input.reported || output.reported ? formatCount(tokenTotal.toString()) : groups.length ? UNKNOWN : '0'
   const deniedCount = ledgerKnown ? formatCount(denied.toString()) : UNKNOWN
   const modules: Array<{ label: string; dot: string; count: number | null | undefined }> = [
-    { label: 'MCPlex', dot: 'bg-module-mcplex', count: s.mcplex_instances },
-    { label: 'A2APlex', dot: 'bg-module-a2aplex', count: s.a2aplex_instances },
-    { label: 'LLMPlex', dot: 'bg-module-llmplex', count: s.llmplex_instances },
-    { label: 'SkillsPlex', dot: 'bg-module-skillsplex', count: s.skillsplex_instances },
+    { label: metaOf('mcplex').label, dot: metaOf('mcplex').dot, count: s.mcplex_instances },
+    { label: metaOf('a2aplex').label, dot: metaOf('a2aplex').dot, count: s.a2aplex_instances },
+    { label: metaOf('llmplex').label, dot: metaOf('llmplex').dot, count: s.llmplex_instances },
+    { label: metaOf('skillsplex').label, dot: metaOf('skillsplex').dot, count: s.skillsplex_instances },
   ]
 
   return (
@@ -113,17 +105,23 @@ export default function Dashboard() {
       </Section>
 
       <Section title="Last 24 hours" description="From the usage ledger. Cost is shown with its basis, estimated or settled; unknown means the ledger holds no figure.">
-        <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-          <Stat label="LLM spend" value={spend} />
-          <Stat label="Tokens" value={tokens} />
-          <Stat label="Requests" value={ledgerKnown ? formatCount(requests.toString()) : UNKNOWN} />
+        <div className="grid gap-4 lg:grid-cols-4">
+          <div className="lg:col-span-3">
+            {ledgerKnown
+              ? <UsageHeadline groups={groups} label="Usage in the last 24 hours" />
+              : <div className="grid gap-4 md:grid-cols-3">
+                  <Stat label="Requests" value={UNKNOWN} />
+                  <Stat label="Tokens" value={UNKNOWN} />
+                  <Stat label="Cost (per currency and basis)" value={UNKNOWN} detail={ledger.isError ? 'usage ledger unavailable' : undefined} />
+                </div>}
+          </div>
           <Stat label="Denied requests" value={deniedCount} />
         </div>
       </Section>
 
       <Section title="Recent policy denials" description="The latest denials of any age, newest first.">
         <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-          <Stat label="Policy denials (24 h)" value={formatCount(s.policy_denials_24h)} detail="From the registry, not the usage ledger" />
+          <Stat label="Policy denials (24h)" value={formatCount(s.policy_denials_24h)} detail="From the registry, not the usage ledger" />
         </div>
         {denials.isError && <FailedRefresh what="policy denials" error={denials.error as Error} hasData={!!denials.data} updatedAt={denials.dataUpdatedAt} onRetry={() => void denials.refetch()} />}
         {denials.isError && !denials.data ? null : denials.isPending ? (
@@ -136,7 +134,7 @@ export default function Dashboard() {
             <tbody>
               {denials.data.map((d) => (
                 <tr key={d.id}>
-                  <Td muted>{d.timestamp ? new Date(d.timestamp).toLocaleString() : UNKNOWN}</Td>
+                  <Td muted><Time value={d.timestamp} /></Td>
                   <Td><Badge>{d.plane}</Badge></Td>
                   <Td mono>{d.agent_id}</Td>
                   <Td mono>{d.action}</Td>
@@ -158,7 +156,7 @@ function FailedRefresh({ what, error, hasData, updatedAt, onRetry }: { what: str
   return (
     <Notice tone="denied" role="alert">
       {hasData
-        ? `The latest refresh of ${what} failed (${error.message}). The figures shown are from the last successful refresh at ${new Date(updatedAt).toLocaleTimeString()}.`
+        ? `The latest refresh of ${what} failed (${error.message}). The figures shown are from the last successful refresh at ${formatTime(new Date(updatedAt).toISOString())}.`
         : `Could not load ${what}: ${error.message}. Figures that depend on them are shown as unknown.`}
       {' '}<Button variant="link" onClick={onRetry}>Retry</Button>
     </Notice>

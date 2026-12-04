@@ -1,10 +1,11 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { ToastProvider } from '../components/Toast'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import Agents from '../pages/Agents'
-import { listAgents, listInstances, registerAgent } from '../api/client'
+import { deleteAgent, listAgents, listInstances, registerAgent } from '../api/client'
 vi.mock('../api/client', () => ({ listAgents: vi.fn(), listInstances: vi.fn(), registerAgent: vi.fn(), deleteAgent: vi.fn() }))
-function show() { const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } }); return render(<QueryClientProvider client={client}><Agents /></QueryClientProvider>) }
+function show() { const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } }); return render(<QueryClientProvider client={client}><ToastProvider><Agents /></ToastProvider></QueryClientProvider>) }
 function identity() { fireEvent.click(screen.getByText('Register agent')); fireEvent.change(screen.getByPlaceholderText('tutor-agent'), { target: { value: 'my-agent' } }); fireEvent.change(screen.getByPlaceholderText('Tutor Agent'), { target: { value: 'My agent' } }); fireEvent.click(screen.getByText('Next')) }
 beforeEach(() => { vi.resetAllMocks(); vi.mocked(listAgents).mockResolvedValue([]); vi.mocked(listInstances).mockResolvedValue([{ id: 'current-instance', scopes: ['llm:model:current-model'] }] as never); vi.mocked(registerAgent).mockResolvedValue({ client_id: 'my-agent', display_name: 'My agent', auth_method: 'client_credentials', grant_types: ['client_credentials'], allowed_scopes: [], status: 'active', registered_at: new Date().toISOString(), client_secret: 'issued-once-fixture' }) })
 describe('OAuth agent registration', () => {
@@ -26,5 +27,26 @@ describe('OAuth agent registration', () => {
   })
   it('does not misreport a failed list request as an empty registry', async () => {
     vi.mocked(listAgents).mockRejectedValue(new Error('Registry unavailable')); show(); expect(await screen.findByRole('alert')).toHaveTextContent('Registry unavailable'); expect(screen.queryByText(/No agents match/)).toBeNull()
+  })
+  it('asks inline before deleting an agent, never with window.confirm, and cancel deletes nothing', async () => {
+    const native = vi.spyOn(window, 'confirm')
+    const agent = { client_id: 'old-agent', display_name: 'Old', auth_method: 'client_credentials', grant_types: [], allowed_scopes: [], status: 'active', registered_at: '2026-01-01T00:00:00Z', revision: 3 }
+    vi.mocked(listAgents).mockResolvedValue([agent] as never)
+    vi.mocked(deleteAgent).mockResolvedValue(undefined as never)
+    show()
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete agent old-agent' }))
+    expect(screen.getByRole('alertdialog')).toHaveTextContent('Delete agent old-agent?')
+    expect(deleteAgent).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Delete agent old-agent' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm delete' }))
+    await waitFor(() => expect(deleteAgent).toHaveBeenCalledWith('old-agent', 3))
+    expect(native).not.toHaveBeenCalled()
+  })
+  it('shows the search box only when there are agents and says what matched nothing', async () => {
+    show()
+    expect(await screen.findByText(/No agents registered yet/)).toBeInTheDocument()
+    expect(screen.queryByLabelText('Search agents')).toBeNull()
   })
 })

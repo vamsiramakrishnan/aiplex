@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { isRevisionConflict, type ToolConnectionRecord } from '../api/toolAuth'
 import { errorCode, errorMessage, knownRevision, parseRulesInput, putRules, rulesOf, type ToolRule } from '../api/toolConnections'
 import ToolRulesDryRun from './ToolRulesDryRun'
-import { Button, Code, EmptyState, Field, Notice, Panel, Section, StatusBadge, Table, Td, Th, checkboxClass, inputClass, selectClass, textareaClass } from './ui'
+import { Button, Code, ConfirmAction, EmptyState, Field, Notice, Panel, Section, StatusBadge, Table, Td, Th, checkboxClass, inputClass, selectClass, textareaClass } from './ui'
 
 interface Props {
   record: ToolConnectionRecord
@@ -155,19 +155,19 @@ export default function ToolRulesPanel({ record, stale, onSaved, onReload, onClo
           </Table>
         )}
         {removing && (
-          <Panel>
-            <div role="group" aria-label="Confirm rule removal" className="space-y-3 text-sm">
-              <p>Remove rule <strong>{removing}</strong> from {record.id}? Calls it refused are no longer refused.</p>
-              <div className="flex gap-2">
-                <Button variant="danger" disabled={busy || !writable} onClick={() => void remove(removing)}>{busy ? 'Removing…' : 'Confirm remove'}</Button>
-                <Button disabled={busy} onClick={() => setRemoving(null)}>Cancel</Button>
-              </div>
-            </div>
-          </Panel>
+          <ConfirmAction
+            message={<>Remove rule <strong>{removing}</strong> from {record.id}? Calls it refused are no longer refused.</>}
+            confirmLabel="Confirm remove"
+            pendingLabel="Removing…"
+            pending={busy}
+            error={!writable ? why : undefined}
+            onConfirm={() => void remove(removing)}
+            onCancel={() => setRemoving(null)}
+          />
         )}
 
       <form onSubmit={add} aria-label="Add a rule" noValidate className="border-t border-line pt-4">
-        <Section level={3} title="Add a rule">
+        <Section level={4} title="Add a rule">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
             <Field label="Rule ID">
               {(c) => <input {...c} className={inputClass} value={draft.id} onChange={(e) => setDraft({ ...draft, id: e.target.value })} autoComplete="off" spellCheck={false} />}
@@ -202,7 +202,7 @@ export default function ToolRulesPanel({ record, stale, onSaved, onReload, onClo
       </form>
 
       <div className="border-t border-line pt-4">
-        <Section level={3} title="Replace all rules">
+        <Section level={4} title="Replace all rules">
           {!replacing ? (
             <div><Button disabledReason={!writable ? why : undefined} disabled={busy} onClick={() => setReplacing({ text: JSON.stringify(rules, null, 2), parsed: null })}>Replace the whole set…</Button></div>
           ) : !replacing.parsed ? (
@@ -217,15 +217,15 @@ export default function ToolRulesPanel({ record, stale, onSaved, onReload, onClo
               </div>
             </form>
           ) : (
-            <Panel>
-              <div role="group" aria-label="Confirm replacement" className="space-y-3 text-sm">
-                <p>Replace all {rules.length} rules of {record.id} with the {replacing.parsed.length} you entered? Rules that are not in the list are removed{replacing.parsed.length === 0 ? ' (an empty list removes every rule)' : ''}.</p>
-                <div className="flex gap-2">
-                  <Button variant="danger" disabled={busy || !writable} onClick={() => void confirmReplace()}>{busy ? 'Replacing…' : 'Confirm replace'}</Button>
-                  <Button disabled={busy} onClick={() => setReplacing({ text: replacing.text, parsed: null })}>Back</Button>
-                </div>
-              </div>
-            </Panel>
+            <ConfirmAction
+              message={<>Replace all {rules.length} rules of {record.id} with the {replacing.parsed.length} you entered? Rules that are not in the list are removed{replacing.parsed.length === 0 ? ' (an empty list removes every rule)' : ''}.</>}
+              confirmLabel="Confirm replace"
+              pendingLabel="Replacing…"
+              pending={busy}
+              error={!writable ? why : undefined}
+              onConfirm={() => void confirmReplace()}
+              onCancel={() => setReplacing({ text: replacing.text, parsed: null })}
+            />
           )}
         </Section>
       </div>

@@ -147,7 +147,7 @@ describe('Dashboard: every rendered figure', () => {
     for (const p of planes) expect(within(plane(p)).getByText('unknown')).toBeInTheDocument()
     expect(within(card('A2A delegations (all time)')).getByText('unknown')).toBeInTheDocument()
     await screen.findByText(/usage ledger unavailable/)
-    expect(within(card('LLM spend')).getByText(/unknown/)).toBeInTheDocument()
+    expect(within(card('Cost (per currency and basis)')).getByText(/unknown/)).toBeInTheDocument()
     expect(within(card('Tokens')).getByText('unknown')).toBeInTheDocument()
   })
 
@@ -157,7 +157,7 @@ describe('Dashboard: every rendered figure', () => {
     await waitFor(() => expect(within(plane('MCPlex')).getByText('0')).toBeInTheDocument())
     for (const p of planes) expect(within(plane(p)).getByText('0')).toBeInTheDocument()
     expect(within(card('A2A delegations (all time)')).getByText('0')).toBeInTheDocument()
-    await waitFor(() => expect(within(card('LLM spend')).getByText('0')).toBeInTheDocument())
+    await waitFor(() => expect(within(card('Cost (per currency and basis)')).getByText('0')).toBeInTheDocument())
     expect(within(card('Tokens')).getByText('0')).toBeInTheDocument()
   })
 
@@ -172,5 +172,20 @@ describe('Dashboard: every rendered figure', () => {
     route(() => Promise.resolve(zeroStats), () => Promise.resolve([{ id: 'd1', plane: 'mcplex', agent_id: 'agent-x', action: 'call', scope: 's', reason: 'r' }]))
     show()
     expect((await screen.findByText('agent-x')).closest('tr')!.textContent).toContain('unknown')
+  })
+})
+
+describe('Dashboard: the ledger headline is the shared one', () => {
+  it('says when records have unreported tokens or unknown cost, as every other usage screen does', async () => {
+    const group = { key: {}, requests: '5', records: '5', errors: '0', denied: '1', unknown_usage_records: '2', unknown_cost_records: '2', cost: [{ currency: 'USD', basis: 'estimated', amount: '112', scale: 6, records: '3' }], tokens: { input_tokens: '20', output_tokens: '6' }, tokens_unknown: { input_tokens: '2', output_tokens: '2' } }
+    vi.mocked(usageSummary).mockResolvedValue({ groups: [group] } as never)
+    route(() => Promise.resolve(zeroStats), () => Promise.resolve([]))
+    show()
+    const totals = await screen.findByLabelText('Usage in the last 24 hours')
+    expect(totals).toHaveTextContent('USD 0.000112')
+    expect(totals).toHaveTextContent('estimated')
+    expect(totals).toHaveTextContent('+2 records unreported')
+    expect(totals).toHaveTextContent('2 records have unknown cost and are not counted above.')
+    expect(within(card('Denied requests')).getByText('1')).toBeInTheDocument()
   })
 })

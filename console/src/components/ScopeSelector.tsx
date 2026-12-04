@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Button, Code, Field, Panel, Section, checkboxClass, inputClass } from './ui'
+import { Button, Code, Field, Panel, SearchField, Section, checkboxClass, inputClass } from './ui'
 
 interface ScopeSelectorProps {
   available?: string[]
@@ -72,9 +72,7 @@ export default function ScopeSelector({ available, selected, onChange, disabled 
 
   return (
     <fieldset disabled={disabled} className="min-w-0 space-y-4">
-      <Field label="Filter scopes">
-        {(c) => <input {...c} type="text" placeholder="Filter scopes" value={search} onChange={(e) => setSearch(e.target.value)} className={inputClass} />}
-      </Field>
+      {merged.length > 0 && <SearchField label="Search scopes" placeholder="Scope name" value={search} onChange={setSearch} />}
 
       {Object.entries(filtered).map(([plane, scopes]) => (
         <Panel key={plane}>

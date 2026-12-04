@@ -315,11 +315,13 @@ describe('Model prices', () => {
 })
 
 describe('QuotaPlex navigation', () => {
-  it('links the Overview tab to the Usage sub-route', async () => {
+  it('has Overview and Budgets tabs; the usage ledger is the Usage screen, not a QuotaPlex tab', async () => {
     show(<QuotaOverview />, '/quotaplex')
     const nav = screen.getByRole('navigation', { name: 'QuotaPlex sections' })
     expect(within(nav).getByRole('link', { name: 'Overview' })).toHaveAttribute('aria-current', 'page')
-    expect(within(nav).getByRole('link', { name: 'Usage' })).toHaveAttribute('href', '/quotaplex/usage')
+    expect(within(nav).getByRole('link', { name: 'Budgets' })).toHaveAttribute('href', '/quotaplex/budgets')
+    expect(within(nav).queryByRole('link', { name: 'Usage' })).toBeNull()
+    expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1)
     await screen.findByText('team · revision 1')
   })
 })

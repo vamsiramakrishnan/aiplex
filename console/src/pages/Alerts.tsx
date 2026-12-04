@@ -14,7 +14,7 @@ import { ErrorNotice, isForbidden } from '../components/Forbidden'
 import { errorStatus, isRevisionConflict } from '../api/roleBindings'
 import { useToast } from '../components/Toast'
 import {
-  Badge, Button, Code, EmptyState, Field, LoadError, Loading, Notice, Page, PageHeader, Panel, Section, StatusBadge,
+  Badge, Button, Code, ConfirmAction, EmptyState, Field, LoadError, Loading, Notice, Page, PageHeader, Panel, Section, StatusBadge,
   Table, Td, Th, checkboxClass, inputClass, selectClass,
 } from '../components/ui'
 import { useAccess } from '../hooks/useAccess'
@@ -81,7 +81,6 @@ export default function Alerts() {
       setEditing(null)
       setForm(EMPTY_FORM)
     },
-    onError: (err) => toast.error(err instanceof Error ? err.message : 'Failed to save alert webhook.'),
   })
 
   const delMut = useMutation({
@@ -99,11 +98,8 @@ export default function Alerts() {
       setLastTest((prev) => ({ ...prev, [res.webhook_id]: res }))
       if (res.delivered) {
         toast.success(`Test alert delivered (${res.status_code} in ${res.duration_ms} ms).`)
-      } else {
-        toast.error(`Test delivery returned ${res.status_code || 'error'}.`)
       }
     },
-    onError: (err) => toast.error(err instanceof Error ? err.message : 'Test delivery failed.'),
   })
 
   function toggleEvent(ev: string) {
@@ -149,9 +145,9 @@ export default function Alerts() {
       <PageHeader
         title="Alerts"
         description="Webhooks for QuotaPlex budget and policy alerts."
-        actions={access.isAdmin && (
-          <Button variant="primary" onClick={() => { setEditing(null); setForm(EMPTY_FORM); setShowForm(true) }}>Add webhook</Button>
-        )}
+        actions={
+          <Button variant="primary" disabledReason={access.reason('admin')} onClick={() => { setEditing(null); setForm(EMPTY_FORM); setShowForm(true) }}>Add webhook</Button>
+        }
       />
 
       <Notice tone="warning" role="note">Nothing sends these events yet: only Send test ping delivers.</Notice>
@@ -216,9 +212,10 @@ export default function Alerts() {
                 <input type="checkbox" className={checkboxClass} checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })} />
                 Enabled
               </label>
-              <div className="flex justify-end gap-2">
-                <Button variant="secondary" onClick={() => setShowForm(false)}>Cancel</Button>
+              {saveMut.isError && <Notice tone="denied" role="alert">{saveMut.error instanceof Error ? saveMut.error.message : 'Failed to save alert webhook.'}</Notice>}
+              <div className="flex gap-2">
                 <Button type="submit" variant="primary" disabled={saveMut.isPending}>{saveMut.isPending ? 'Saving…' : 'Save webhook'}</Button>
+                <Button variant="secondary" onClick={() => setShowForm(false)}>Cancel</Button>
               </div>
             </form>
           </Panel>
@@ -239,6 +236,8 @@ export default function Alerts() {
               : 'No alert webhooks yet. An administrator can add one.'}
           </EmptyState>
         ) : (
+          <>
+          {testMut.isError && <Notice tone="denied" role="alert">{testMut.error instanceof Error ? testMut.error.message : 'Test delivery failed.'}</Notice>}
           <Table caption="Alert webhooks">
             <thead>
               <tr>
@@ -271,7 +270,7 @@ export default function Alerts() {
                       )}
                     </Td>
                     <Td><Badge>{rec.spec.format}</Badge></Td>
-                    <Td>{rec.spec.enabled ? <StatusBadge status="Enabled" tone="ok" /> : <StatusBadge status="paused" tone="unknown" />}</Td>
+                    <Td>{rec.spec.enabled ? <StatusBadge status="enabled" /> : <StatusBadge status="paused" />}</Td>
                     <Td><Code title={access.isAdmin ? rec.spec.url : undefined}>{shortUrl(rec.spec.url)}</Code></Td>
                     <Td>
                       <div className="flex flex-wrap gap-1">
@@ -282,40 +281,38 @@ export default function Alerts() {
                       <Td>
                         <div className="flex justify-end gap-2 whitespace-nowrap">
                           <Button size="sm" variant="secondary" aria-label={`Send test ping to ${rec.id}`} onClick={() => testMut.mutate(rec.id)} disabled={testMut.isPending && testMut.variables === rec.id}>Send test ping</Button>
-                          <Button size="sm" variant="ghost" aria-label={`Edit webhook ${rec.id}`} onClick={() => openEdit(rec)}>Edit</Button>
+                          <Button size="sm" variant="secondary" aria-label={`Edit webhook ${rec.id}`} onClick={() => openEdit(rec)}>Edit</Button>
                           <Button size="sm" variant="danger" aria-label={`Delete webhook ${rec.id}`} onClick={() => { delMut.reset(); setConfirming(rec.id) }}>Delete</Button>
                         </div>
                       </Td>
                     )}
                   </tr>
-                  {isConfirming && (
+                  {isConfirming && (conflict ? (
                     <tr>
                       <Td colSpan={access.isAdmin ? 6 : 5} className="bg-surface">
-                        <div className="space-y-2">
-                          {conflict ? (
-                            <Notice tone="denied" role="alert">
-                              <p>This webhook changed or no longer exists. Nothing was deleted.</p>
-                              <div className="mt-2"><Button size="sm" variant="secondary" onClick={() => { setConfirming(null); delMut.reset(); void webhooksQuery.refetch() }}>Reload</Button></div>
-                            </Notice>
-                          ) : (
-                            <>
-                              <p>Delete alert webhook <strong>{rec.id}</strong>? Alerts stop going to this endpoint.</p>
-                              {delMut.isError && <Notice tone="denied" role="alert">Could not delete: {delMut.error instanceof Error ? delMut.error.message : String(delMut.error)}</Notice>}
-                              <div className="flex gap-2">
-                                <Button variant="danger" disabled={delMut.isPending} onClick={() => delMut.mutate(rec)}>{delMut.isPending ? 'Deleting…' : 'Confirm delete'}</Button>
-                                <Button variant="secondary" disabled={delMut.isPending} onClick={() => { setConfirming(null); delMut.reset() }}>Cancel</Button>
-                              </div>
-                            </>
-                          )}
-                        </div>
+                        <Notice tone="denied" role="alert">
+                          <p>This webhook changed or no longer exists. Nothing was deleted.</p>
+                          <div className="mt-2"><Button size="sm" variant="secondary" onClick={() => { setConfirming(null); delMut.reset(); void webhooksQuery.refetch() }}>Reload</Button></div>
+                        </Notice>
                       </Td>
                     </tr>
-                  )}
+                  ) : (
+                    <ConfirmAction
+                      colSpan={access.isAdmin ? 6 : 5}
+                      message={<>Delete alert webhook <strong>{rec.id}</strong>? Alerts stop going to this endpoint.</>}
+                      pending={delMut.isPending}
+                      pendingLabel="Deleting…"
+                      error={delMut.isError ? `Could not delete: ${delMut.error instanceof Error ? delMut.error.message : String(delMut.error)}` : undefined}
+                      onConfirm={() => delMut.mutate(rec)}
+                      onCancel={() => { setConfirming(null); delMut.reset() }}
+                    />
+                  ))}
                   </Fragment>
                 )
               })}
             </tbody>
           </Table>
+          </>
         )}
       </Section>
     </Page>

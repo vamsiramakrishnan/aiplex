@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import AgentIdentities from '../components/AgentIdentities'
+import { ToastProvider } from '../components/Toast'
 import Agents from '../pages/Agents'
 import * as api from '../api/agentIdentity'
 import { listAgents } from '../api/client'
@@ -45,7 +46,7 @@ const plan: api.IdentityPlan = {
 
 function show(agent = 'tutor-agent') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
-  return render(<QueryClientProvider client={client}><AgentIdentities agentId={agent} /></QueryClientProvider>)
+  return render(<QueryClientProvider client={client}><ToastProvider><AgentIdentities agentId={agent} /></ToastProvider></QueryClientProvider>)
 }
 const apiError = (message: string, code: string) => Object.assign(new Error(message), { code, status: 409 })
 
@@ -61,7 +62,8 @@ beforeEach(() => {
 describe('Agent identities section', () => {
   it('lists bindings with preset, cloud, issuer, subject and disabled state, and warns that live auth is off', async () => {
     show()
-    const row = (await screen.findByText('CI (gh-ci)')).closest('tr')!
+    const row = (await screen.findByText('CI')).closest('tr')!
+    expect(within(row).getByText('gh-ci')).toBeInTheDocument()
     expect(within(row).getByText('GitHub Actions')).toBeInTheDocument()
     expect(within(row).getByText('github')).toBeInTheDocument()
     expect(within(row).getByText(binding.issuer)).toBeInTheDocument()
@@ -90,7 +92,7 @@ describe('Agent identities section', () => {
   })
 
   it('renders preset inputs from the catalog with required markers, example placeholders and enum selects, then saves', async () => {
-    show(); await screen.findByText('CI (gh-ci)')
+    show(); await screen.findByText('gh-ci')
     fireEvent.click(screen.getByText('Add identity'))
     fireEvent.change(screen.getByLabelText('Identity preset'), { target: { value: 'github-actions' } })
     const repo = screen.getByLabelText(/Repository/)
@@ -125,7 +127,7 @@ describe('Agent identities section', () => {
 
   it('reports a bound-subject conflict and an agent-state error from the API', async () => {
     vi.mocked(api.putAgentIdentity).mockRejectedValueOnce(apiError('external subject is already bound to agent "other"', 'SUBJECT_ALREADY_BOUND'))
-    show(); await screen.findByText('CI (gh-ci)')
+    show(); await screen.findByText('gh-ci')
     fireEvent.click(screen.getByText('Add identity'))
     fireEvent.change(screen.getByLabelText('Identity preset'), { target: { value: 'azure-managed-identity' } })
     fireEvent.change(screen.getByLabelText(/Binding ID/), { target: { value: 'az' } })
@@ -138,10 +140,12 @@ describe('Agent identities section', () => {
   })
 
   it('removes with the current revision and surfaces a revision conflict', async () => {
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
     vi.mocked(api.deleteAgentIdentity).mockRejectedValueOnce(apiError('stale', 'REVISION_CONFLICT'))
-    show(); await screen.findByText('CI (gh-ci)')
+    show(); await screen.findByText('gh-ci')
     fireEvent.click(screen.getByRole('button', { name: 'Remove identity gh-ci' }))
+    expect(api.deleteAgentIdentity).not.toHaveBeenCalled()
+    expect(screen.getByRole('alertdialog')).toHaveTextContent('Remove identity gh-ci from tutor-agent?')
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm remove' }))
     await waitFor(() => expect(api.deleteAgentIdentity).toHaveBeenCalledWith('tutor-agent', 'gh-ci', 4))
     expect(await screen.findByText(/already exists or was changed/)).toBeInTheDocument()
   })
@@ -149,7 +153,7 @@ describe('Agent identities section', () => {
   it('shows the setup plan with copyable code blocks', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined)
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
-    show(); await screen.findByText('CI (gh-ci)')
+    show(); await screen.findByText('gh-ci')
     fireEvent.click(screen.getByRole('button', { name: 'Show setup plan for gh-ci' }))
     const planView = await screen.findByRole('region', { name: 'Setup plan for gh-ci' })
     expect(within(planView).getByText('Add the workflow')).toBeInTheDocument()
@@ -167,7 +171,7 @@ describe('Agent identities section', () => {
       checks: [{ name: 'signature', status: 'pass', reason: 'signature verified' }, { name: 'audience', status: 'fail', reason: 'aud does not match' }, { name: 'binding', status: 'skipped', reason: 'earlier failure' }],
     })
     const consoleSpies = (['log', 'info', 'warn', 'error', 'debug'] as const).map(m => vi.spyOn(console, m).mockImplementation(() => {}))
-    show(); await screen.findByText('CI (gh-ci)')
+    show(); await screen.findByText('gh-ci')
     fireEvent.click(screen.getByRole('button', { name: 'Test a token against gh-ci' }))
     const panel = screen.getByRole('region', { name: 'Test a token' })
     const box = within(panel).getByLabelText('Workload token') as HTMLTextAreaElement
@@ -197,7 +201,7 @@ describe('Agent identities section', () => {
 
   it('tests against any binding and clears the token even when the request fails', async () => {
     vi.mocked(api.verifyAgentIdentityToken).mockRejectedValue(new Error('Service unavailable'))
-    show(); await screen.findByText('CI (gh-ci)')
+    show(); await screen.findByText('gh-ci')
     fireEvent.click(screen.getByText('Test a token'))
     const panel = screen.getByRole('region', { name: 'Test a token' })
     const box = within(panel).getByLabelText('Workload token') as HTMLTextAreaElement
@@ -213,7 +217,7 @@ describe('Agent identities section', () => {
   it('appears when an agent row is expanded on the Agents page', async () => {
     vi.mocked(listAgents).mockResolvedValue([{ client_id: 'tutor-agent', display_name: 'Tutor', auth_method: 'client_credentials', grant_types: [], allowed_scopes: [], status: 'active', registered_at: new Date().toISOString() }] as never)
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    render(<QueryClientProvider client={client}><Agents /></QueryClientProvider>)
+    render(<QueryClientProvider client={client}><ToastProvider><Agents /></ToastProvider></QueryClientProvider>)
     expect(screen.queryByText('Identities')).toBeNull()
     fireEvent.click(await screen.findByText('Tutor'))
     expect(await screen.findByRole('region', { name: 'Identities for tutor-agent' })).toBeInTheDocument()

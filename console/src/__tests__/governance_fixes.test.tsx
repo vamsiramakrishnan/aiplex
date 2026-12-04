@@ -106,6 +106,25 @@ describe('Audit log', () => {
   })
 })
 
+describe('Audit log pagination and time', () => {
+  const event = (id: string, timestamp: string) => ({ id, timestamp, tenant_id: 'default', principal_id: 'p', method: 'PUT', path: '/x', action: 'upsert', resource_kind: 'budget', resource_id: id, status_code: 200, duration_ms: 3 })
+
+  it('pages with Newer and Older, disabled at the ends with a reason, and shows time with its UTC value in the title', async () => {
+    vi.mocked(auditApi.listAuditEvents).mockResolvedValue({ events: [event('a1', '2026-12-02T22:00:00Z'), event('a2', 'not a date')], next_cursor: 'c2' } as never)
+    mount(<AuditLog />)
+    const pager = await screen.findByRole('navigation', { name: 'Pagination' })
+    expect(within(pager).getByText('Page 1')).toBeInTheDocument()
+    expect(within(pager).getByRole('button', { name: 'Newer' })).toBeDisabled()
+    expect(within(pager).getByRole('button', { name: 'Older' })).toBeEnabled()
+    expect(screen.getByRole('columnheader', { name: 'Time' })).toBeInTheDocument()
+    expect(document.querySelector('time[title="2026-12-02T22:00:00.000Z"]')).not.toBeNull()
+    expect(screen.getByText('unknown')).toBeInTheDocument()
+    fireEvent.click(within(pager).getByRole('button', { name: 'Older' }))
+    await waitFor(() => expect(auditApi.listAuditEvents).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: 'c2' })))
+    expect(await screen.findByText('Page 2')).toBeInTheDocument()
+  })
+})
+
 describe('Networking', () => {
   it('reads the stored record shape and offers no actions the server rejects', async () => {
     vi.mocked(networkingApi.listNetworkProfiles).mockResolvedValue([{ id: 'egress', revision: 2, spec: { kind: 'kubernetes-egress' } }])

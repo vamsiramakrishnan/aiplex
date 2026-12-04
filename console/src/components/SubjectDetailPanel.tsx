@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { getSubject, type OverviewAccessItem, type OverviewAccessPointQuota, type SubjectDetail, type SubjectKind } from '../api/overview'
 import { errorStatus } from '../api/accessPoints'
 import { countNoun } from '../api/usage'
-import { CostText, RequestsText, TokensText, UsageGroupsTable, lastSeenText } from './OverviewUsageCells'
+import { CostText, RequestsText, TokensText, UsageGroupsTable, LastSeen } from './OverviewUsageCells'
 import { Button, Code, DescriptionList, EmptyState, Loading, LoadError, Notice, Panel, Section, StatusBadge, Table, Td, Th, toneText, type Tone } from './ui'
 
 export interface AccessLabel { text: string; tone: 'granted' | 'unknown' | 'denied' | 'conditional' }
@@ -104,7 +104,7 @@ function Body({ d }: { d: SubjectDetail }) {
         {d.aliases?.length ? <p className="text-xs text-muted">Also known as: {d.aliases.join(', ')}</p> : null}
         {d.identity_bindings?.map(b => <p key={b.id} className="text-xs text-fg">Identity binding <Code>{b.id}</Code> ({b.preset}): issuer <Code>{b.issuer}</Code>, subject <Code>{b.subject}</Code></p>)}
         {d.user_identity_providers?.map(p => <p key={p.id} className="text-xs text-fg">User identity provider <Code>{p.id}</Code>{p.disabled ? ' (disabled)' : ''}: issuer <Code>{p.issuer}</Code></p>)}
-        <p className="text-xs text-muted">Last seen: {lastSeenText(d.last_seen)}</p>
+        <p className="text-xs text-muted">Last seen: <LastSeen value={d.last_seen} /></p>
       </Section>
 
       <Section level={3} title="Access points">
@@ -119,9 +119,9 @@ function Body({ d }: { d: SubjectDetail }) {
 
       <Section level={3} title="What it can reach" description={<>{d.access.scopes_note}{!d.access.scopes_known && ' Items that depend on scopes are shown as unknown, not as granted.'}</>}>
         {d.access.truncated && <Notice tone="warning" role="alert">The access list was truncated.</Notice>}
-        <p className="text-xs font-medium text-muted">Models</p><AccessTable title="Models" items={d.access.models} />
-        <p className="text-xs font-medium text-muted">Tools</p><AccessTable title="Tools" items={d.access.tools} />
-        <p className="text-xs font-medium text-muted">Skills</p><AccessTable title="Skills" items={d.access.skills} />
+        <Section level={4} title="Models"><AccessTable title="Models" items={d.access.models} /></Section>
+        <Section level={4} title="Tools"><AccessTable title="Tools" items={d.access.tools} /></Section>
+        <Section level={4} title="Skills"><AccessTable title="Skills" items={d.access.skills} /></Section>
       </Section>
 
       <Section level={3} title="Quota">
@@ -142,8 +142,8 @@ function Body({ d }: { d: SubjectDetail }) {
           { term: 'Tokens', detail: <TokensText usage={d.usage} /> },
           { term: 'Cost', detail: <CostText usage={d.usage} /> },
         ]} />
-        <p className="text-xs font-medium text-muted">By model</p><UsageGroupsTable groups={d.usage_by_model} field="model_id" heading="Model" />
-        <p className="text-xs font-medium text-muted">By tool</p><UsageGroupsTable groups={d.usage_by_tool} field="tool_name" heading="Tool" />
+        <Section level={4} title="By model"><UsageGroupsTable groups={d.usage_by_model} field="model_id" heading="Model" /></Section>
+        <Section level={4} title="By tool"><UsageGroupsTable groups={d.usage_by_tool} field="tool_name" heading="Tool" /></Section>
       </Section>
 
       {!!d.notes?.length && <ul aria-label="Notes" className="ml-5 list-disc text-xs text-muted">{d.notes.map(n => <li key={n}>{n}</li>)}</ul>}

@@ -22,7 +22,9 @@ export function UsageHeadline({ groups, label }: { groups: APSummaryGroup[]; lab
   const unknownCost = usage.sumCounts(groups.map(g => g.unknown_cost_records))
   const unreported = (t: usage.TokenHeadline) => (t.reported && t.unknownRecords > 0n ? unreportedText(t.unknownRecords.toString()) : null)
   const tokenNotes = [unreported(input) && `Input ${unreported(input)}`, unreported(output) && `Output ${unreported(output)}`].filter(Boolean)
-  const tokenValue = input.reported || output.reported
+  // No records at all is a real zero; records that reported nothing are unknown.
+  const empty = groups.length === 0
+  const tokenValue = empty ? '0' : input.reported || output.reported
     ? `${input.reported ? usage.formatCount(input.total.toString()) : UNKNOWN} in · ${output.reported ? usage.formatCount(output.total.toString()) : UNKNOWN} out`
     : UNKNOWN
   return (
@@ -31,7 +33,7 @@ export function UsageHeadline({ groups, label }: { groups: APSummaryGroup[]; lab
       <div role="group" aria-label="Tokens"><Stat label="Tokens" value={tokenValue} detail={tokenNotes.length > 0 ? tokenNotes.join(' · ') : undefined} /></div>
       <div role="group" aria-label="Cost"><Stat
         label="Cost (per currency and basis)"
-        value={costs.length === 0 ? UNKNOWN : <ul className="text-base">{costs.map(c => <li key={`${c.currency}-${c.basis}`}>{usage.formatTotal(c)} <span className={muted + ' font-normal'}>{c.basis}</span></li>)}</ul>}
+        value={costs.length === 0 ? (empty ? '0' : UNKNOWN) : <ul className="text-base">{costs.map(c => <li key={`${c.currency}-${c.basis}`}>{usage.formatTotal(c)} <span className={muted + ' font-normal'}>{c.basis}</span></li>)}</ul>}
         detail={unknownCost > 0n ? `${usage.countNoun(unknownCost.toString(), 'record')} ${usage.countVerb(unknownCost.toString())} unknown cost and are not counted above.` : undefined}
       /></div>
     </div>
@@ -63,7 +65,7 @@ export default function UsageSummaryTable({ groups, keyField, heading }: {
           const unknownUsage = usage.toBig(g.unknown_usage_records), unknownCost = usage.toBig(g.unknown_cost_records)
           return (
             <tr key={`${g.key[keyField] ?? ''}-${i}`}>
-              <th scope="row" className="px-3 py-2 text-left align-top font-normal text-fg [tr:not(:last-child)>&]:border-b [tr:not(:last-child)>&]:border-line">{g.key[keyField] || '(none)'}</th>
+              <Th rowHeader className="align-top text-sm font-normal text-fg">{g.key[keyField] || '(none)'}</Th>
               <Td numeric>
                 <div>{usage.formatCount(g.requests)}</div>
                 <div aria-hidden="true" className="ml-auto mt-1 h-1.5 w-24 rounded-md bg-surface"><div className="h-1.5 rounded-md bg-muted" style={{ width: `${width}%` }} /></div>

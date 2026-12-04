@@ -67,29 +67,37 @@ style it inline in the page.
 | --- | --- |
 | `Page` | The root of every screen |
 | `PageHeader` | `title`, one-sentence `description`, `actions` (at most one primary), optional `back` link, `module` dot, `meta` |
-| `Section` | A titled part of a page: `title`, optional `description` and `actions`, `level` 2 or 3 |
-| `Panel` | A bordered box for a form or summary |
-| `Button` | `variant` `primary`, `secondary` (default), `danger`, `ghost` or `link`; `size` `md` or `sm`; `disabledReason` |
+| `Section` | A titled part of a page: `title`, optional `description` (max-w-3xl) and `actions` (top right from `sm`), `level` 2, 3 or 4 |
+| `Panel` | A bordered box for a form or summary; `padding` `md` (default), `lg` (sign-in) or `none` |
+| `Button` | `variant` `primary`, `secondary` (default), `danger`, `ghost`, `link`, `ink` (on the dark navigation bar) or `bare` (inherits text colour, as a toast's Dismiss); `size` `md` or `sm`; `disabledReason` |
 | `LinkButton` | A router link that looks like a `Button` |
 | `Tabs` | In-page views: ARIA tabs with arrow-key movement; `count` is shown only once known |
 | `TabNav` | Sibling routes shown as tabs (links with `aria-current`) |
-| `Table`, `Th`, `Td` | Tables: muted header row on `bg-surface`, dividers, numeric cells right-aligned |
+| `Table`, `Th`, `Td` | Tables: muted header row on `bg-surface`, dividers, numeric cells right-aligned; `Th rowHeader` for a row's header cell |
 | `EmptyState` | One sentence that says what is missing and what to do, with at most one action |
 | `Loading` | `role="status"` text: "Loading registrations…" |
 | `LoadError` | "Could not load registrations: reason", with Retry when it can help |
 | `Field` | Label, control, hint and error, wired with `id` and `aria-describedby` |
-| `inputClass`, `selectClass`, `textareaClass`, `checkboxClass` | The control styles `Field` children use |
+| `inputClass`, `selectClass`, `textareaClass`, `checkboxClass`, `radioClass` | The control styles `Field` children use |
 | `Stat` | A metric: label, value, one line of detail |
 | `DescriptionList` | Term and value pairs |
 | `Badge` | A neutral tag. Status words use `StatusBadge` |
-| `Code`, `CodeBlock` | Inline and block monospace, `CodeBlock` with an optional copy button |
+| `Code`, `CodeBlock` | Inline and block monospace; `CodeBlock` takes `copyText` for a copy button and `maxHeight` (`sm`, `md`, `lg`) to scroll a long block. Never wrap it in a scroll div |
 | `Notice` | A callout in a status tone, for a warning that needs a sentence |
+| `ConfirmAction` | The one confirm step before a destructive action: `message` names the object and the consequence, `confirmLabel` ("Confirm delete"), `onConfirm`, `onCancel`, `pending`, `error`. Pass `colSpan` inside a table. It takes focus when it opens and gives it back to the opener when it closes. Never `window.confirm` |
+| `Pager` | Previous and next under a table: `page`, `hasPrevious`, `hasNext`, `previousLabel`/`nextLabel` (Newer/Older), `summary`. Ends are disabled with a reason, never hidden |
+| `Time`, `formatTime` (`lib/format.ts`) | Every timestamp: local date and time, ISO UTC in `title`, "unknown" when missing or unparseable. No local date helpers |
+| `TextLink` | The one inline link: `to` for a Console route, `href` for an external address |
+| `Steps` | A wizard's step list with `aria-current="step"`: `steps`, `current` |
+| `SearchField` | The one search box: label, `type="search"`, above the list it filters; hide it when the list is empty |
+| `ListboxOption` | A row of a listbox (command palette); the selected row has a brand bar, not only a tint |
 
 Rules that follow:
 
 - One primary button per page header or form. Everything else is `secondary`, `ghost` or `link`.
 - A destructive action is `danger` and names what it destroys when it is not obvious ("Delete access point").
 - A table with no rows is not drawn. Show `EmptyState` instead.
+- No `!` class override outside `components/ui`. If a primitive needs another look, add a variant or option to it.
 - A disabled control has a reason: `disabledReason` on `Button`, or a visible sentence next to the control.
 
 ## Words
@@ -111,8 +119,12 @@ Rules that follow:
 - The navigation is `bg-ink`. Items are 32 px rows. The selected item is `bg-ink-raised text-ink-fg`. Module items
   carry their dot and a short purpose ("MCP tools"); other items carry no hint. An admin's full navigation fits a
   1440 × 900 window without scrolling.
-- The top bar is 48 px on `bg-canvas`, with a bottom border. Breadcrumbs appear only on nested routes, such as an
-  access point's page. The right side shows the tenant, the store and Search (⌘K).
+- The top bar is 48 px on `bg-canvas`, with a bottom border. The right side shows the tenant, the store and Search
+  (Ctrl K, or ⌘K on a Mac).
+- Breadcrumbs appear from the lg width, and only on an object's pages whose parent is a screen: an access point and
+  its edit page. A crumb links only to a screen that exists. A page with breadcrumbs passes `back.breadcrumbs` to
+  PageHeader, so its back link shows only below lg and the way back is stated once. Any other nested page, such as an
+  instance, has only the back link, to the screen that lists it.
 - The content area is `bg-canvas` with `px-8 py-6` (`px-4 py-4` on a phone).
 
 ## Checks
@@ -125,7 +137,9 @@ Rules that follow:
 4. renders `<button>` outside `components/ui`;
 5. uses an arbitrary value such as `text-[11px]` outside `components/ui`;
 6. uses a radius other than `rounded-md` or `rounded-full`, `shadow` outside overlays, or `uppercase`;
-7. gives a `PageHeader`, `Section`, tab or `Button` a Title Case label.
+7. overrides a primitive with an `!important` class (`!p-8`, `hover:!bg-surface`) outside `components/ui`;
+8. gives a `PageHeader`, `Section`, tab or `Button` a Title Case label.
 
-While the Console moves to these rules, each check lists the files not yet converted. A file must leave the list
-when it is converted, and the test fails if a listed file already passes, so the lists only shrink.
+Every screen now passes every check, so each check's PENDING list is empty. A new violation fails the test; fix the
+file rather than adding it to a list. The rules a test cannot see (one way per pattern, honest copy, focus order,
+390 px and dark mode) are checked in review, with `console/e2e/screens.mjs` for overflow and contrast.

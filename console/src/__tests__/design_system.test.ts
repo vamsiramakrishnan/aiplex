@@ -14,7 +14,7 @@ const sources = files(root)
   .sort((a, b) => a.rel.localeCompare(b.rel))
 const inUi = (rel: string) => rel.startsWith('components/ui/')
 
-type RuleId = 'palette' | 'dark' | 'headings' | 'buttons' | 'arbitrary' | 'shape' | 'sentence-case'
+type RuleId = 'palette' | 'dark' | 'headings' | 'buttons' | 'arbitrary' | 'shape' | 'important' | 'sentence-case'
 
 // Files not yet converted to console/DESIGN.md. Remove a file when you convert it; the lists only shrink.
 const PENDING: Record<RuleId, string[]> = {
@@ -29,6 +29,8 @@ const PENDING: Record<RuleId, string[]> = {
   arbitrary: [
   ],
   shape: [
+  ],
+  important: [
   ],
   'sentence-case': [
   ],
@@ -45,6 +47,8 @@ const ARBITRARY = [/(?<=^|[\s"'`:{])!?-?[a-z][a-z0-9-]*-\[[^\]\s]+\](?=$|[\s"'`}
 const BAD_RADIUS = /(?<![\w-])rounded(?:-(?:sm|lg|xl|2xl|3xl))?(?![\w-])/
 const SHADOW = /(?<![\w-])shadow(?:-[a-z0-9]+)?(?![\w-])/
 const UPPERCASE = /(?<![\w-])uppercase(?![\w-])/
+// An !important override such as !p-8 or hover:!bg-surface: a primitive needs a variant instead.
+const IMPORTANT = /(?:^|\s|:)!-?[a-z]/m
 
 const PROPER_NOUNS = new Set([
   'Google', 'Anthropic', 'OpenAI', 'Gemini', 'Claude', 'Codex', 'Copilot', 'Foundry', 'Azure', 'Microsoft', 'Entra',
@@ -67,7 +71,7 @@ const titleCaseWords = (text: string): string[] => text
 // The string literals of a file that read as class lists: every word is a lowercase class-like token. The shape
 // rule looks only at these, so copy such as "three uppercase letters" or "rounded to the nearest cent" is not
 // mistaken for a class.
-const CLASS_TOKEN = /^!?-?[a-z0-9][a-z0-9:\-[\]/.%#&_()>~+*=,]*$/
+const CLASS_TOKEN = /^!?-?[a-z0-9][a-z0-9:!\-[\]/.%#&_()>~+*=,]*$/
 const classStrings = (text: string): string => [...text.matchAll(/"([^"\n]*)"|'([^'\n]*)'|`([^`]*)`/g)]
   .map((m) => (m[1] ?? m[2] ?? m[3]).replace(/\$\{[^}]*\}/g, ' ').trim())
   .filter((s) => s !== '' && s.split(/\s+/).every((t) => CLASS_TOKEN.test(t)))
@@ -100,6 +104,7 @@ const violations: Record<RuleId, (rel: string, text: string) => string[]> = {
     if (UPPERCASE.test(classes)) out.push('uppercase')
     return out
   },
+  important: (rel, text) => (inUi(rel) ? [] : IMPORTANT.test(classStrings(text)) ? ['! override'] : []),
   'sentence-case': (rel, text) => labelStrings(rel, text).map((s) => `"${s}"`),
 }
 
@@ -110,6 +115,7 @@ const RULE_TEXT: Record<RuleId, string> = {
   buttons: 'renders <button>; use Button from components/ui',
   arbitrary: 'uses an arbitrary class value; use a scale value or a ui component',
   shape: 'uses a radius other than rounded-md, a shadow, or uppercase',
+  important: 'overrides a primitive with an !important class; add a variant to components/ui',
   'sentence-case': 'has a Title Case label',
 }
 
@@ -147,6 +153,9 @@ describe('Console follows console/DESIGN.md', () => {
     expect(shape(`<Field hint="Shadow traffic is rounded to the nearest cent.">`)).toEqual([])
     expect(violations.arbitrary('pages/X.tsx', 'const id = /^principal-[0-9a-f]{64}$/')).toEqual([])
     expect(violations.arbitrary('pages/X.tsx', `<p className="text-[11px]">x</p>`)).toEqual(['arbitrary value'])
+    expect(violations.important('pages/X.tsx', `<Panel className="!p-8">x</Panel>`)).toEqual(['! override'])
+    expect(violations.important('pages/X.tsx', `<Button className="hover:!bg-ink-raised">x</Button>`)).toEqual(['! override'])
+    expect(violations.important('pages/X.tsx', `toast.success('Saved!')`)).toEqual([])
   })
 
   it('checks sentence case on known cases', () => {

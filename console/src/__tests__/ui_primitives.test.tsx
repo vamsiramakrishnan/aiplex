@@ -4,7 +4,9 @@ import { render, screen, fireEvent } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import {
   PageHeader, Section, Button, Tabs, TabNav, Field, Table, Th, Td, EmptyState, Loading, LoadError, CodeBlock, inputClass,
+  ConfirmAction, Pager, Time, TextLink, Steps, SearchField, ListboxOption, Panel, buttonClass,
 } from '../components/ui'
+import { formatTime } from '../lib/format'
 
 const wrap = (ui: React.ReactElement, path = '/') => render(<MemoryRouter initialEntries={[path]}>{ui}</MemoryRouter>)
 
@@ -151,5 +153,161 @@ describe('EmptyState, Loading, LoadError, CodeBlock', () => {
     expect(screen.queryByRole('button')).toBeNull()
     rerender(<CodeBlock copyText="x" copyLabel="command">x</CodeBlock>)
     expect(screen.getByRole('button', { name: 'Copy command' })).toBeTruthy()
+  })
+})
+
+describe('ConfirmAction', () => {
+  it('is an alertdialog named by its message, focuses the danger button, and escape cancels', () => {
+    const onCancel = vi.fn(); const onConfirm = vi.fn()
+    render(<ConfirmAction message="Delete hook x? Requests stop being checked." onConfirm={onConfirm} onCancel={onCancel} error="Conflict: changed" />)
+    expect(screen.getByRole('alertdialog', { name: 'Delete hook x? Requests stop being checked.' })).toBeTruthy()
+    const confirm = screen.getByRole('button', { name: 'Confirm delete' })
+    expect(document.activeElement).toBe(confirm)
+    const buttons = screen.getAllByRole('button').map((b) => b.textContent)
+    expect(buttons).toEqual(['Confirm delete', 'Cancel'])
+    expect(screen.getByText('Conflict: changed')).toBeTruthy()
+    fireEvent.click(confirm)
+    expect(onConfirm).toHaveBeenCalledTimes(1)
+    fireEvent.keyDown(confirm, { key: 'Escape' })
+    expect(onCancel).toHaveBeenCalledTimes(1)
+  })
+  it('disables both buttons while pending and uses a custom label', () => {
+    render(<ConfirmAction message="m" confirmLabel="Confirm undeploy" pending onConfirm={() => {}} onCancel={() => {}} />)
+    expect((screen.getByRole('button', { name: 'Working…' }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: 'Cancel' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+  it('gives focus back to the button that opened it when it closes', () => {
+    function Row() {
+      const [open, setOpen] = useState(false)
+      return <div><Button onClick={() => setOpen(true)}>Delete hook x</Button>{open && <ConfirmAction message="m" onConfirm={() => {}} onCancel={() => setOpen(false)} />}</div>
+    }
+    render(<Row />)
+    const opener = screen.getByRole('button', { name: 'Delete hook x' })
+    opener.focus()
+    fireEvent.click(opener)
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Confirm delete' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(document.activeElement).toBe(opener)
+  })
+  it('renders a full-width row inside a table when given colSpan', () => {
+    render(<table><tbody><ConfirmAction message="m" colSpan={4} onConfirm={() => {}} onCancel={() => {}} /></tbody></table>)
+    expect(screen.getByRole('cell').getAttribute('colspan')).toBe('4')
+  })
+})
+
+describe('Pager', () => {
+  it('disables the ends with a reason and keeps them visible', () => {
+    const onNext = vi.fn()
+    render(<Pager page={1} hasPrevious={false} hasNext onPrevious={() => {}} onNext={onNext} previousLabel="Newer" nextLabel="Older" summary="25 events on this page" />)
+    const prev = screen.getByRole('button', { name: 'Newer' }) as HTMLButtonElement
+    expect(prev.disabled).toBe(true)
+    expect(prev.title).toBe('This is the first page')
+    expect(screen.getByText('Page 1')).toBeTruthy()
+    expect(screen.getByText('25 events on this page')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Older' }))
+    expect(onNext).toHaveBeenCalled()
+  })
+  it('says why there is no next page', () => {
+    render(<Pager page={3} hasPrevious hasNext={false} onPrevious={() => {}} onNext={() => {}} />)
+    expect((screen.getByRole('button', { name: 'Next' }) as HTMLButtonElement).title).toBe('No more records')
+    expect((screen.getByRole('button', { name: 'Previous' }) as HTMLButtonElement).disabled).toBe(false)
+  })
+})
+
+describe('Time and formatTime', () => {
+  it('shows local time with the UTC ISO value in title', () => {
+    render(<Time value="2026-12-03T22:16:14Z" />)
+    const el = screen.getByText(formatTime('2026-12-03T22:16:14Z'))
+    expect(el.getAttribute('title')).toBe('2026-12-03T22:16:14.000Z')
+  })
+  it('reads unknown for missing or unparseable values', () => {
+    expect(formatTime(undefined)).toBe('unknown')
+    expect(formatTime('')).toBe('unknown')
+    expect(formatTime('not a date')).toBe('unknown')
+    render(<Time value="nope" />)
+    expect(screen.getByText('unknown').getAttribute('title')).toBeNull()
+  })
+})
+
+describe('TextLink', () => {
+  it('links to a route or an external address', () => {
+    wrap(<><TextLink to="/a">Route</TextLink><TextLink href="https://x.test/c">Card</TextLink></>)
+    expect(screen.getByRole('link', { name: 'Route' }).getAttribute('href')).toBe('/a')
+    const ext = screen.getByRole('link', { name: 'Card' })
+    expect(ext.getAttribute('href')).toBe('https://x.test/c')
+    expect(ext.getAttribute('rel')).toBe('noreferrer')
+  })
+})
+
+describe('Steps', () => {
+  it('marks the current step and the finished ones', () => {
+    render(<Steps label="Registration steps" current="b" steps={[{ id: 'a', label: 'Identity' }, { id: 'b', label: 'Access' }, { id: 'c', label: 'Review' }]} />)
+    expect(screen.getByRole('list', { name: 'Registration steps' })).toBeTruthy()
+    const items = screen.getAllByRole('listitem')
+    expect(items.map((i) => i.textContent)).toEqual(['1. Identity (done)', '2. Access', '3. Review'])
+    expect(items.map((i) => i.getAttribute('aria-current'))).toEqual([null, 'step', null])
+  })
+})
+
+describe('Section layout', () => {
+  it('supports level 4 and caps the description width', () => {
+    render(<Section title="Rules" level={4} description="d" actions={<button>Add</button>}>x</Section>)
+    expect(screen.getByRole('heading', { level: 4, name: 'Rules' })).toBeTruthy()
+    expect(screen.getByText('d').className).toContain('max-w-3xl')
+    expect(screen.getByRole('button', { name: 'Add' }).parentElement?.className).toContain('shrink-0')
+  })
+})
+
+describe('CodeBlock maxHeight', () => {
+  it('scrolls a long block when maxHeight is set', () => {
+    render(<CodeBlock label="Body" maxHeight="md">x</CodeBlock>)
+    const pre = screen.getByLabelText('Body')
+    expect(pre.className).toContain('max-h-96')
+    expect(pre.className).toContain('overflow-y-auto')
+  })
+})
+
+describe('SearchField', () => {
+  it('is a labelled search input that reports changes', () => {
+    const onChange = vi.fn()
+    render(<SearchField label="Search agents" value="" onChange={onChange} />)
+    const input = screen.getByLabelText('Search agents') as HTMLInputElement
+    expect(input.type).toBe('search')
+    fireEvent.change(input, { target: { value: 'ab' } })
+    expect(onChange).toHaveBeenCalledWith('ab')
+  })
+})
+
+describe('Button ink and bare variants, Panel padding', () => {
+  it('ink needs no important override and bare inherits colour', () => {
+    render(<><Button variant="ink">Sign out</Button><Button variant="bare" size="sm">Dismiss</Button></>)
+    expect(buttonClass('ink')).not.toContain('!')
+    expect(screen.getByRole('button', { name: 'Sign out' }).className).toContain('focus-visible:outline-ink-fg')
+    expect(screen.getByRole('button', { name: 'Dismiss' }).className).toContain('text-current')
+  })
+  it('Panel padding lg', () => {
+    const { container } = render(<Panel padding="lg">x</Panel>)
+    expect((container.firstChild as HTMLElement).className).toContain('p-8')
+  })
+})
+
+describe('ListboxOption', () => {
+  it('is an option whose selection is exposed and marked by more than a tint', () => {
+    const onSelect = vi.fn()
+    render(<div role="listbox" aria-label="Commands"><ListboxOption id="o1" selected label="Go" onSelect={onSelect}>Go</ListboxOption><ListboxOption id="o2" selected={false} onSelect={() => {}}>Other</ListboxOption></div>)
+    const [a, b] = screen.getAllByRole('option')
+    expect(a.getAttribute('aria-selected')).toBe('true')
+    expect(b.getAttribute('aria-selected')).toBe('false')
+    expect(a.className).toContain('border-brand-600')
+    fireEvent.click(a)
+    expect(onSelect).toHaveBeenCalled()
+  })
+})
+
+describe('Table row headers', () => {
+  it('Th rowHeader sets scope row', () => {
+    render(<Table><tbody><tr><Th rowHeader>Model</Th><Td>x</Td></tr></tbody></Table>)
+    expect(screen.getByRole('rowheader', { name: 'Model' })).toBeTruthy()
   })
 })

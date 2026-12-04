@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
-import { Link, Route, Routes, useNavigate, useParams } from 'react-router-dom'
+import { useRef, useState } from 'react'
+import { Route, Routes, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   accessPointView, qosScopeLabel, deleteAccessPoint, errorStatus, fieldIssue, type FieldIssue, getAccessPoint, isRevisionConflict, listAccessPoints, putAccessPoint,
@@ -17,18 +17,14 @@ import { useAccess, ADMIN_REASON } from '../hooks/useAccess'
 import { ForbiddenNotice } from '../components/Forbidden'
 import { YourAccessPoints, endpointLabel } from '../components/YourAccess'
 import SubjectTable, { type SubjectRow } from '../components/SubjectTable'
-import { Button, Code, CopyButton, DescriptionList, EmptyState, Loading, LinkButton, Notice, Page, PageHeader, Panel, Section, Table, Td, Th } from '../components/ui'
+import { Button, Code, ConfirmAction, CopyButton, DescriptionList, EmptyState, Loading, LoadError as GenericLoadError, LinkButton, Notice, Page, PageHeader, Section, Table, TextLink, Td, Th } from '../components/ui'
 
+/** A failed load: a refused or missing access point is said as such; anything else is the shared load error. */
 function LoadError({ error, what, onRetry }: { error: unknown; what: string; onRetry?: () => void }) {
   const status = errorStatus(error)
-  return (
-    <Notice tone="denied" role="alert">
-      {status === 403 ? <p>You do not have access to {what}.</p>
-        : status === 404 ? <p>{what[0].toUpperCase() + what.slice(1)} not found. It may have been deleted.</p>
-        : <p>Could not load {what}: {error instanceof Error ? error.message : String(error)}</p>}
-      {status !== 403 && onRetry && <Button variant="link" className="mt-2" onClick={onRetry}>Retry</Button>}
-    </Notice>
-  )
+  if (status === 403) return <Notice tone="denied" role="alert">You do not have access to {what}.</Notice>
+  if (status === 404) return <Notice tone="denied" role="alert">{what[0].toUpperCase() + what.slice(1)} not found. It may have been deleted.{onRetry && <>{' '}<Button variant="link" onClick={onRetry}>Retry</Button></>}</Notice>
+  return <GenericLoadError what={what} error={error} onRetry={onRetry} />
 }
 
 // ---- list ------------------------------------------------------------------
@@ -87,7 +83,7 @@ function OperatorList() {
             {list.data.map(r => (
               <tr key={r.id}>
                 <Td>
-                  <Link to={`/access-points/${encodeURIComponent(r.id)}`} className="font-medium text-brand-600 underline-offset-2 hover:underline">{r.spec.display_name || r.id}</Link>
+                  <TextLink to={`/access-points/${encodeURIComponent(r.id)}`} className="font-medium">{r.spec.display_name || r.id}</TextLink>
                   {r.spec.display_name && <div><Code>{r.id}</Code></div>}
                 </Td>
                 <Td>{r.spec.caller_kinds.join(', ') || '—'}</Td>
@@ -169,7 +165,7 @@ function AccessPointEditorForm() {
     <Page>
       <PageHeader
         title={title}
-        back={editing ? { to: `/access-points/${encodeURIComponent(id!)}`, label: 'Back to access point' } : { to: '/access-points', label: 'All access points' }}
+        back={editing ? { to: `/access-points/${encodeURIComponent(id!)}`, label: 'Back to access point', breadcrumbs: true } : { to: '/access-points', label: 'All access points' }}
         description={editing ? 'Change who may call it and which models, tools and skills it exposes. The ID cannot change.' : 'Choose who may call it and which models, tools and skills it exposes.'}
       />
       {editing && record.isLoading && <Loading label="Loading access point" />}
@@ -218,13 +214,13 @@ function ReducedDetail() {
   const [connecting, setConnecting] = useState(false)
   const record = useQuery({ queryKey: ['access-point', id], queryFn: () => getAccessPoint(id) })
   if (record.isLoading) return <Loading label="Loading access point" />
-  if (record.isError) return <Page><PageHeader title="Access point" back={{ to: '/access-points', label: 'All access points' }} /><LoadError error={record.error} what="this access point" onRetry={() => void record.refetch()} /></Page>
+  if (record.isError) return <Page><PageHeader title="Access point" back={{ to: '/access-points', label: 'All access points', breadcrumbs: true }} /><LoadError error={record.error} what="this access point" onRetry={() => void record.refetch()} /></Page>
   const view = accessPointView(record.data as never)
   return (
     <Page>
       <PageHeader
         title={view.display_name || view.id}
-        back={{ to: '/access-points', label: 'All access points' }}
+        back={{ to: '/access-points', label: 'All access points', breadcrumbs: true }}
         meta={view.display_name ? <Code>{view.id}</Code> : undefined}
         actions={<Button variant="primary" onClick={() => setConnecting(true)}>Connect a client</Button>}
       />
@@ -256,9 +252,6 @@ function OperatorDetail() {
   const [conflict, setConflict] = useState(false)
   const [connecting, setConnecting] = useState(false)
   const deleteRef = useRef<HTMLButtonElement>(null)
-  const confirmRef = useRef<HTMLButtonElement>(null)
-  // Opening the confirmation moves focus to its button, so the keyboard does not fall back to the page.
-  useEffect(() => { if (confirming) confirmRef.current?.focus() }, [confirming])
   const connect = useQuery({ queryKey: ['ap-connect', id, 'generic'], queryFn: () => getConnect(id, 'generic'), retry: false })
 
   const remove = useMutation({
@@ -272,7 +265,7 @@ function OperatorDetail() {
   })
 
   if (record.isLoading) return <Loading label="Loading access point" />
-  if (record.isError) return <Page><PageHeader title="Access point" back={{ to: '/access-points', label: 'All access points' }} /><LoadError error={record.error} what="this access point" onRetry={() => void record.refetch()} /></Page>
+  if (record.isError) return <Page><PageHeader title="Access point" back={{ to: '/access-points', label: 'All access points', breadcrumbs: true }} /><LoadError error={record.error} what="this access point" onRetry={() => void record.refetch()} /></Page>
   const r = record.data!
   const spec = r.spec
   const rows = subjectRows(spec)
@@ -291,8 +284,8 @@ function OperatorDetail() {
     <Page>
       <PageHeader
         title={spec.display_name || spec.id}
-        back={{ to: '/access-points', label: 'All access points' }}
-        description={<>Who may call this access point, what it exposes, and how its traffic is routed and used.{!access.isAdmin && ' Editing and deleting need the admin role.'}</>}
+        back={{ to: '/access-points', label: 'All access points', breadcrumbs: true }}
+        description="Who may call this access point, what it exposes, and how its traffic is routed and used."
         meta={<>{spec.display_name && <Code>{spec.id}</Code>}<span className="text-xs text-muted">Revision {r.revision}</span></>}
         actions={<>
           <Button variant="primary" onClick={() => setConnecting(true)}>Connect a client</Button>
@@ -305,17 +298,11 @@ function OperatorDetail() {
 
       {connecting && <ConnectWizard accessPointId={id} onClose={() => setConnecting(false)} />}
       {confirming && (
-        <div role="alertdialog" aria-label={`Confirm delete of ${spec.id}`}>
-          <Panel className="space-y-3">
-          <p>Delete access point <strong>{spec.id}</strong>? Clients using <Code>/ap/{spec.id}</Code> will stop working. This cannot be undone.</p>
-          <div className="flex gap-2">
-            <Button ref={confirmRef} variant="danger" disabled={remove.isPending} onClick={() => remove.mutate(r)}>
-              {remove.isPending ? 'Deleting…' : 'Confirm delete'}
-            </Button>
-            <Button onClick={() => { setConfirming(false); setConflict(false); remove.reset(); setTimeout(() => deleteRef.current?.focus(), 0) }}>Cancel</Button>
-          </div>
-          </Panel>
-        </div>
+        <ConfirmAction
+          message={<>Delete access point <strong>{spec.id}</strong>? Clients using <Code>/ap/{spec.id}</Code> will stop working. This cannot be undone.</>}
+          pending={remove.isPending} pendingLabel="Deleting…"
+          onConfirm={() => remove.mutate(r)}
+          onCancel={() => { setConfirming(false); setConflict(false); remove.reset(); setTimeout(() => deleteRef.current?.focus(), 0) }} />
       )}
       {conflict && (
         <Notice tone="warning" role="alert">

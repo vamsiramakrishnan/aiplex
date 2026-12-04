@@ -8,7 +8,7 @@ import { ErrorPanel } from '../components/UsageError'
 import { unreportedText } from '../components/OverviewUsageCells'
 import { useFocusTrap } from '../hooks/useFocusTrap'
 import ShortId from '../components/ShortId'
-import { Badge, Button, CodeBlock, DescriptionList, EmptyState, Field, Loading, Notice, Page, PageHeader, Panel, Section, Stat, StatusBadge, Table, Td, Th, checkboxClass, inputClass, selectClass } from '../components/ui'
+import { Badge, Button, CodeBlock, CopyButton, DescriptionList, EmptyState, Field, Loading, Notice, Page, PageHeader, Pager, Panel, Section, Stat, StatusBadge, Table, TextLink, Td, Th, Time, checkboxClass, inputClass, selectClass } from '../components/ui'
 
 const muted = 'text-xs text-muted'
 
@@ -173,7 +173,7 @@ function Headline({ summary }: { summary: api.UsageSummary }) {
       {unitNames.length === 0 ? <p>No unit usage reported</p> : <ul className="space-y-1">{unitNames.map((n) => <li key={n}>{api.UNIT_LABEL[n]} <strong className="tabular-nums">{api.formatUnit(n, units[n]!.total.toString())}</strong> <span className={muted}>({api.countNoun(units[n]!.records.toString(), 'record')})</span></li>)}</ul>}
       <p className={muted}>Durations and image counts are separate from token totals and are never added to them.{batchRecords > 0n && ` ${api.countNoun(batchRecords.toString(), 'batch record')}.`}</p></div></Panel>}
     <Panel><div role="group" aria-label="Cost" className="space-y-1"><p className={muted}>Cost (per currency and basis)</p>
-      {costs.length === 0 ? <p>unknown</p> : <ul className="space-y-1">{costs.map((c) => <li key={`${c.currency}-${c.basis}`}><strong className="tabular-nums">{api.formatTotal(c)}</strong> <StatusBadge status={c.basis} tone={c.basis === 'settled' ? 'ok' : 'warning'} /> <span className={muted}>{api.countNoun(c.records, 'record')}</span></li>)}</ul>}
+      {costs.length === 0 ? <p>unknown</p> : <ul className="space-y-1">{costs.map((c) => <li key={`${c.currency}-${c.basis}`}><strong className="tabular-nums">{api.formatTotal(c)}</strong> <span className={muted}>{c.basis} · {api.countNoun(c.records, 'record')}</span></li>)}</ul>}
       {unknownCost > 0n && <p className={muted}>{api.countNoun(unknownCost.toString(), 'record')} {api.countVerb(unknownCost.toString())} unknown cost (no price configured and not settled by quota); they are not counted above.</p>}
     </div></Panel>
   </section>
@@ -209,7 +209,7 @@ function Breakdown({ summary }: { summary: api.UsageSummary }) {
       <tbody>{rows.map(({ g }, i) => {
         const width = maxRequests > 0 ? Math.max(2, Math.round((Number(g.requests) / maxRequests) * 100)) : 0
         return <tr key={`${groupLabel(g, summary.group_by)}-${g.bucket_start ?? ''}-${i}`}>
-          <th scope="row" className="min-w-40 px-3 py-2 text-left align-top font-normal text-fg [tr:not(:last-child)>&]:border-b [tr:not(:last-child)>&]:border-line">{groupLabel(g, summary.group_by)}</th>
+          <Th rowHeader className="min-w-40 align-top text-sm font-normal text-fg">{groupLabel(g, summary.group_by)}</Th>
           {bucketed && <Td mono>{g.bucket_start ?? '—'}</Td>}
           <Td numeric><div>{api.formatCount(g.requests)}</div><div aria-hidden="true" className="ml-auto mt-1 h-1.5 w-24 rounded-md bg-surface"><div className="h-1.5 rounded-md bg-muted" style={{ width: `${width}%` }} /></div></Td>
           <Td numeric>{tokenCell(g, 'input_tokens')}</Td>
@@ -291,8 +291,6 @@ function CallerCell({ r }: { r: api.UsageRecord }) {
     {r.principal_id && r.actor_id && <div className={muted}>via <ShortId value={r.actor_id} /></div>}
   </>
 }
-const when = (iso: string) => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? iso : d.toLocaleString() }
-
 const hooksText = (h: api.UsageHooks | undefined): string => (h ? `${h.decision}${h.results?.length ? ` (${h.results.length} run${h.results.length === 1 ? '' : 's'})` : ''}${h.fail_open_used ? ' fail-open' : ''}` : none)
 const labelText = (m: Record<string, string> | undefined): string => (m && Object.keys(m).length ? Object.keys(m).sort().map((k) => `${k}=${m[k]}`).join(' ') : none)
 
@@ -313,18 +311,11 @@ const DETAIL_FIELDS: [string, (r: api.UsageRecord) => string][] = [
 ]
 
 
-/** A copy button (and an optional link) for an identifier. The button reports its outcome in text, so it does not rely on the clipboard working. */
+/** A copy button (and an optional link) for an identifier. */
 function IdActions({ label, value, link }: { label: string; value?: string; link?: ReactNode }) {
-  const [state, setState] = useState<'' | 'copied' | 'failed'>('')
-  const copy = () => {
-    if (!value) return
-    const done = (ok: boolean) => setState(ok ? 'copied' : 'failed')
-    try { void navigator.clipboard.writeText(value).then(() => done(true), () => done(false)) } catch { done(false) }
-  }
   if (!value) return null
   return <div className="flex flex-wrap items-center gap-2 text-xs">
-    <Button size="sm" aria-label={`Copy ${label}`} onClick={copy}>{label === 'Trace ID' ? 'Copy trace ID' : 'Copy span ID'}</Button>
-    {state && <span role="status" className={muted}>{state === 'copied' ? 'Copied' : 'Could not copy'}</span>}
+    <CopyButton text={value} label={label} />
     {link}
   </div>
 }
@@ -356,12 +347,12 @@ export function RecordDrawer({ record, onClose, traceUrlTemplate, feedback, onRa
         { term: 'Span ID', detail: <span className="break-all font-mono text-xs leading-5">{record.span_id || none}</span> },
       ]} />
       <div className="mt-2 flex flex-wrap items-center gap-3">
-        <IdActions label="Trace ID" value={record.trace_id} link={traceLink && <a className="text-brand-600 hover:underline" href={traceLink} target="_blank" rel="noopener noreferrer">Open in trace viewer</a>} />
+        <IdActions label="Trace ID" value={record.trace_id} link={traceLink && <TextLink href={traceLink} target="_blank" rel="noopener noreferrer">Open in trace viewer</TextLink>} />
         <IdActions label="Span ID" value={record.span_id} />
       </div>
     </div>
     <DescriptionList items={DETAIL_FIELDS.map(([label, read]) => ({ term: label, detail: <span className="break-all font-mono text-xs leading-5">{read(record)}</span> }))} />
-    <Section level={3} title="Feedback" description={feedback ? `Latest: ${feedback.score > 0 ? '+' : ''}${feedback.score}${feedback.label ? ` (${feedback.label})` : ''}, ${when(feedback.created_at)}. Earlier entries stay in the history.` : 'No feedback yet. No feedback is not a neutral score.'}>
+    <Section level={3} title="Feedback" description={feedback ? <>Latest: {feedback.score > 0 ? '+' : ''}{feedback.score}{feedback.label ? ` (${feedback.label})` : ''}, <Time value={feedback.created_at} />. Earlier entries stay in the history.</> : 'No feedback yet. No feedback is not a neutral score.'}>
       {onRate && <div className="flex gap-2">{SCORES.map(([label, score]) => <Button key={label} size="sm" onClick={() => onRate(score)}>{label}</Button>)}</div>}
     </Section>
     {record.provider_limits && <Section level={3} title="Provider limits" description="Rate-limit signals the upstream provider returned for this request, as received."><CodeBlock>{JSON.stringify(record.provider_limits, null, 2)}</CodeBlock></Section>}
@@ -389,7 +380,7 @@ function RecordsSection({ filter }: { filter: api.UsageFilter }) {
       : <Table caption="Usage records, newest first">
         <thead><tr><Th>Time</Th><Th>Model / tool</Th><Th>Caller</Th><Th>Status</Th><Th align="right">Tokens in</Th><Th align="right">Tokens out</Th><Th align="right">Cost</Th><Th align="right">Latency</Th></tr></thead>
         <tbody>{page?.records.map((r) => <tr key={r.id}>
-          <Td className="whitespace-nowrap"><Button variant="link" aria-label={`Open details for record ${r.id}`} onClick={() => setSelected(r)}>{when(r.started_at)}</Button></Td>
+          <Td className="whitespace-nowrap"><Button variant="link" aria-label={`Open details for record ${r.id}`} onClick={() => setSelected(r)}><Time value={r.started_at} /></Button></Td>
           <Td>
             <div className="break-words">{target(r)}{api.isSessionRecord(r) && <span className="ml-1"><Badge title="WebSocket session: metered as one request; usage is advisory">session</Badge></span>}{r.batch && <span className="ml-1"><Badge title="Part of a provider batch job">batch</Badge></span>}{r.source === 'reported' && <span className="ml-1"><SourceBadge r={r} /></span>}</div>
             <div className={muted}>{r.plane}</div>
@@ -401,7 +392,7 @@ function RecordsSection({ filter }: { filter: api.UsageFilter }) {
           <Td numeric className="whitespace-nowrap">{r.latency_ms} ms</Td>
         </tr>)}</tbody>
       </Table>}
-    {page && <div className="flex items-center gap-3"><Button disabled={cursors.length <= 1} onClick={() => setCursors((c) => c.slice(0, -1))}>Newer</Button><span className={muted}>Page {cursors.length}</span><Button disabled={!page.next_cursor} onClick={() => setCursors((c) => [...c, page.next_cursor!])}>Older</Button></div>}
+    {page && <Pager page={cursors.length} previousLabel="Newer" nextLabel="Older" hasPrevious={cursors.length > 1} hasNext={!!page.next_cursor} onPrevious={() => setCursors((c) => c.slice(0, -1))} onNext={() => setCursors((c) => [...c, page.next_cursor!])} />}
     {selected && <RecordDrawer record={selected} onClose={() => setSelected(null)} traceUrlTemplate={config.data?.trace_url_template} feedback={detail.data?.feedback ?? null} onRate={config.data?.feedback ? (score) => rate.mutate(score) : undefined} />}
   </Section>
 }

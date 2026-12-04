@@ -32,7 +32,7 @@ describe('Tenants', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Delete payments-org' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Delete tenant' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm delete' }))
     await waitFor(() => expect(api.deleteTenant).toHaveBeenCalledWith('payments-org', 1))
   })
 
@@ -40,5 +40,24 @@ describe('Tenants', () => {
     show()
     expect(await screen.findByText('Recorded only; not enforced')).toBeInTheDocument()
     expect(screen.getByText('not registered')).toBeInTheDocument()
+  })
+
+  it('keeps the confirm open and shows the failure when the delete is refused', async () => {
+    vi.mocked(api.deleteTenant).mockRejectedValue(new Error('revision conflict'))
+    show()
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete payments-org' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm delete' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('revision conflict')
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument()
+  })
+
+  it('opens the tenant inspection from the name, with no separate Inspect button', async () => {
+    vi.mocked(api.getTenantSummary).mockResolvedValue({ tenant: tenant('payments-org', true, 'active') } as never)
+    show()
+    expect(await screen.findByText('payments-org', { selector: 'button' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Inspect/ })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'payments-org' }))
+    expect(await screen.findByText('Tenant inspection')).toBeInTheDocument()
+    expect(api.getTenantSummary).toHaveBeenCalledWith('payments-org')
   })
 })

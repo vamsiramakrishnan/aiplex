@@ -1,7 +1,8 @@
-import { useRef, useState } from 'react'
+import { Fragment, useRef, useState } from 'react'
+import { metaOf } from '../moduleMeta'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { authenticatedRequest } from '../api/client'
-import { Button, Code, CodeBlock, EmptyState, Field, LoadError, Loading, Notice, Page, PageHeader, Panel, Section, Table, Td, Th, textareaClass } from '../components/ui'
+import { Button, Code, CodeBlock, ConfirmAction, EmptyState, Field, LoadError, Loading, Notice, Page, PageHeader, Panel, Section, Table, Td, Th, textareaClass } from '../components/ui'
 
 interface Profile { id: string; name: string; surface: string; modes: string[]; protocols: string[] }
 interface Registration { id: string; profile_id: string; mode: string; protocol: string; principal_binding: string; [key: string]: unknown }
@@ -102,7 +103,7 @@ export default function ClientPlex() {
       <PageHeader
         module="clientplex"
         title="ClientPlex"
-        description="Register coding harnesses and other clients, and review the configuration and network access each one needs."
+        description={metaOf('clientplex').description}
       />
 
       <Section title="Supported profiles" description="A profile describes a client and the modes and wire protocols it supports. Use one to prefill a registration.">
@@ -110,7 +111,7 @@ export default function ClientPlex() {
         {profiles.isError && <LoadError what="profiles" error={profiles.error} onRetry={() => { void profiles.refetch() }} />}
         {profiles.data?.length === 0 && <EmptyState>The API returned no client profiles.</EmptyState>}
         {!!profiles.data?.length && (
-          <div className="grid gap-3 md:grid-cols-3">
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {profiles.data.map((profile) => (
               <Panel key={profile.id} className="space-y-2">
                 <p className="font-medium text-fg">{profile.name}</p>
@@ -141,29 +142,30 @@ export default function ClientPlex() {
             </thead>
             <tbody>
               {registrations.data.map((record) => (
-                <tr key={record.id}>
-                  <Td mono>{record.id}</Td>
-                  <Td>{record.spec.profile_id}</Td>
-                  <Td>{record.spec.mode}</Td>
-                  <Td numeric>{record.revision}</Td>
-                  <Td align="right">
-                    <div className="flex justify-end gap-2">
-                      {confirming === record.id ? (
-                        <>
-                          <span className="self-center text-xs text-muted">Delete {record.id}?</span>
-                          <Button size="sm" variant="danger" autoFocus onClick={() => { remove.mutate({ record, generation: draftGeneration.current }); setConfirming(null) }} disabled={remove.isPending}>Confirm delete</Button>
-                          <Button size="sm" onClick={() => setConfirming(null)}>Cancel</Button>
-                        </>
-                      ) : (
-                        <>
-                          <Button size="sm" aria-label={`Edit ${record.id}`} onClick={() => changeEditor(JSON.stringify(record.spec, null, 2), record.id, record.revision)}>Edit</Button>
-                          <Button size="sm" aria-label={`Plan ${record.id}`} onClick={() => requestPlan(record.id)}>Plan</Button>
-                          <Button size="sm" variant="danger" aria-label={`Delete ${record.id}`} onClick={() => setConfirming(record.id)} disabled={remove.isPending}>Delete</Button>
-                        </>
-                      )}
-                    </div>
-                  </Td>
-                </tr>
+                <Fragment key={record.id}>
+                  <tr>
+                    <Td mono>{record.id}</Td>
+                    <Td>{record.spec.profile_id}</Td>
+                    <Td>{record.spec.mode}</Td>
+                    <Td numeric>{record.revision}</Td>
+                    <Td align="right">
+                      <div className="flex justify-end gap-2">
+                        <Button size="sm" aria-label={`Edit ${record.id}`} onClick={() => changeEditor(JSON.stringify(record.spec, null, 2), record.id, record.revision)}>Edit</Button>
+                        <Button size="sm" aria-label={`Plan ${record.id}`} onClick={() => requestPlan(record.id)}>Plan</Button>
+                        <Button size="sm" variant="danger" aria-label={`Delete ${record.id}`} onClick={() => setConfirming(record.id)} disabled={remove.isPending}>Delete</Button>
+                      </div>
+                    </Td>
+                  </tr>
+                  {confirming === record.id && (
+                    <ConfirmAction
+                      colSpan={5}
+                      message={<>Delete registration <strong>{record.id}</strong>? Its saved settings are removed. This cannot be undone.</>}
+                      pending={remove.isPending}
+                      onConfirm={() => { remove.mutate({ record, generation: draftGeneration.current }); setConfirming(null) }}
+                      onCancel={() => setConfirming(null)}
+                    />
+                  )}
+                </Fragment>
               ))}
             </tbody>
           </Table>

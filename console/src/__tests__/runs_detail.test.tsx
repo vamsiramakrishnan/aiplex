@@ -9,6 +9,7 @@ import {
   listRunObligations,
   listRuns,
   runCancel,
+  runCompensate,
   type ExecutionEvent,
   type ExecutionRun,
 } from '../api/client'
@@ -111,10 +112,10 @@ describe('Run detail: budget charges', () => {
     ] })
     show(); await openRun()
     const budgets = section('Budget charges')
-    expect(await within(budgets).findByText('$1.25')).toBeInTheDocument()
+    expect(await within(budgets).findByText('USD 1.25')).toBeInTheDocument()
     expect(within(budgets).getByText('unknown')).toBeInTheDocument()
-    expect(within(budgets).queryByText('$0.00')).not.toBeInTheDocument()
-    expect(within(budgets).getByText('Total charged: $1.25 (excludes 1 charge(s) with unknown amount)')).toBeInTheDocument()
+    expect(within(budgets).queryByText('USD 0.00')).not.toBeInTheDocument()
+    expect(within(budgets).getByText('Total charged: USD 1.25 (excludes 1 charge(s) with unknown amount)')).toBeInTheDocument()
   })
 
   it('shows the total as unknown when every charge has an unknown amount', async () => {
@@ -125,7 +126,7 @@ describe('Run detail: budget charges', () => {
     show(); await openRun()
     const budgets = section('Budget charges')
     expect(await within(budgets).findByText('Total charged: unknown (2 charge(s) with unknown amount)')).toBeInTheDocument()
-    expect(within(budgets).queryByText(/\$/)).not.toBeInTheDocument()
+    expect(within(budgets).queryByText(/USD/)).not.toBeInTheDocument()
   })
 
   it('says a run with no charges has no total', async () => {
@@ -135,12 +136,12 @@ describe('Run detail: budget charges', () => {
     expect(within(budgets).queryByText(/Total charged/)).not.toBeInTheDocument()
   })
 
-  it('shows a real total of zero from known charges as $0.00', async () => {
+  it('shows a real total of zero from known charges as USD 0.00', async () => {
     vi.mocked(listRunBudgets).mockResolvedValue({ budgets: [ev('budget.charged', 1, { payload_json: '{"usd_charged":0}' })] })
     show(); await openRun()
     const budgets = section('Budget charges')
-    expect(await within(budgets).findByText('Total charged: $0.00')).toBeInTheDocument()
-    expect(within(budgets).getByText('$0.00', { selector: 'span' })).toBeInTheDocument()
+    expect(await within(budgets).findByText('Total charged: USD 0.00')).toBeInTheDocument()
+    expect(within(budgets).getByText('USD 0.00', { selector: 'span' })).toBeInTheDocument()
   })
 })
 
@@ -171,8 +172,8 @@ describe('Run detail: refetch', () => {
 
 describe('Run detail: budget amount types', () => {
   it.each([
-    { payload: '{"usd_charged":2}', shown: '$2.00' },
-    { payload: '{"usd_charged":0}', shown: '$0.00' },
+    { payload: '{"usd_charged":2}', shown: 'USD 2.00' },
+    { payload: '{"usd_charged":0}', shown: 'USD 0.00' },
   ])('reads a JSON number amount $shown', async ({ payload, shown }) => {
     vi.mocked(listRunBudgets).mockResolvedValue({ budgets: [ev('budget.charged', 1, { payload_json: payload })] })
     show(); await openRun()
@@ -184,12 +185,38 @@ describe('Run detail: budget amount types', () => {
     { label: 'null', payload: '{"usd_charged":null}' },
     { label: 'a boolean', payload: '{"usd_charged":true}' },
     { label: 'a missing key', payload: '{"other":1}' },
-  ])('treats $label as unknown, never $0.00', async ({ payload }) => {
+  ])('treats $label as unknown, never USD 0.00', async ({ payload }) => {
     vi.mocked(listRunBudgets).mockResolvedValue({ budgets: [ev('budget.charged', 1, { payload_json: payload })] })
     show(); await openRun()
     const budgets = section('Budget charges')
     expect(await within(budgets).findByText('Total charged: unknown (1 charge(s) with unknown amount)')).toBeInTheDocument()
-    expect(within(budgets).queryByText(/\$/)).not.toBeInTheDocument()
+    expect(within(budgets).queryByText(/USD/)).not.toBeInTheDocument()
+  })
+})
+
+describe('Run detail: money', () => {
+  it('shows a small charge with its currency code, never rounded to cents', async () => {
+    vi.mocked(listRunBudgets).mockResolvedValue({ budgets: [ev('budget.charged', 1, { payload_json: '{"usd_charged":0.000112}' })] })
+    show(); await openRun()
+    const budgets = section('Budget charges')
+    expect(await within(budgets).findByText('Total charged: USD 0.000112')).toBeInTheDocument()
+    expect(within(budgets).queryByText(/0\.00\b/)).not.toBeInTheDocument()
+  })
+})
+
+describe('Run detail: compensate', () => {
+  it('asks inline before compensating, and sends nothing when cancelled', async () => {
+    const confirm = vi.spyOn(window, 'confirm')
+    show(); await openRun()
+    fireEvent.click(screen.getByRole('button', { name: 'Compensate' }))
+    expect(screen.getByRole('alertdialog')).toHaveTextContent('Compensate this run?')
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    expect(runCompensate).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Compensate' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm compensate' }))
+    await waitFor(() => expect(runCompensate).toHaveBeenCalledWith(run.run_id))
+    expect(confirm).not.toHaveBeenCalled()
   })
 })
 

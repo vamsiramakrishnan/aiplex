@@ -3,33 +3,15 @@ import { useParams, useNavigate } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { getInstance, undeployInstance, getInstanceHistory } from '../api/client'
 import {
-  Page, PageHeader, Section, Button, Table, Th, Td, EmptyState, Loading, LoadError, DescriptionList, Code, CodeBlock, StatusBadge,
+  Page, PageHeader, Section, Panel, Button, ConfirmAction, Table, Th, Td, Time, EmptyState, Loading, LoadError, DescriptionList, Code, CodeBlock, StatusBadge,
 } from '../components/ui'
 import { useToast } from '../components/Toast'
 import { UNKNOWN } from '../api/usage'
 import ShortId from '../components/ShortId'
+import { moduleMeta } from '../moduleMeta'
 
-/** What GET /instances/{id}/history returns. The shared HistoryEntry type in api/client.ts is older; every field is optional here because the server may omit it. */
-interface HistoryRow {
-  timestamp?: string
-  action?: string
-  performed_by?: string
-  success?: boolean
-  duration_ms?: number
-  template_id?: string
-}
-
-const MODULE_LABEL: Record<string, string> = {
-  mcplex: 'MCPlex', a2aplex: 'A2APlex', llmplex: 'LLMPlex', skillsplex: 'SkillsPlex', clientplex: 'ClientPlex', quotaplex: 'QuotaPlex',
-}
-const moduleLabel = (plane: string | null | undefined) => (plane ? MODULE_LABEL[plane] ?? plane : UNKNOWN)
-
-/** A timestamp the server did not send (or sent unparseable) is unknown, never the epoch or "Invalid Date". */
-const when = (v: string | null | undefined): string => {
-  if (!v) return UNKNOWN
-  const d = new Date(v)
-  return Number.isNaN(d.getTime()) ? UNKNOWN : d.toLocaleString()
-}
+const moduleOf = (plane: string | null | undefined) => (plane ? moduleMeta.find((m) => m.name === plane) : undefined)
+const moduleLabel = (plane: string | null | undefined) => (plane ? moduleOf(plane)?.label ?? plane : UNKNOWN)
 
 export default function InstanceDetail() {
   const { id } = useParams<{ id: string }>()
@@ -62,9 +44,9 @@ export default function InstanceDetail() {
     },
   })
 
-  if (instance.isLoading) return <Page><Loading label="Loading instance" /></Page>
+  if (instance.isLoading) return <Page><PageHeader title="Instance" /><Loading label="Loading instance" /></Page>
 
-  if (instance.error) return <Page><LoadError what="instance" error={instance.error} onRetry={() => void instance.refetch()} /></Page>
+  if (instance.error) return <Page><PageHeader title="Instance" /><LoadError what="instance" error={instance.error} onRetry={() => void instance.refetch()} /></Page>
 
   const inst = instance.data!
   const text = (v: string | null | undefined) => v || UNKNOWN
@@ -75,50 +57,46 @@ export default function InstanceDetail() {
         title={inst.display_name || inst.id}
         description={inst.display_name ? <>Instance <Code>{inst.id}</Code>.</> : 'Where this instance came from, how it is doing and what happened to it.'}
         meta={<StatusBadge status={inst.status} />}
-        actions={confirming ? (
-          <div role="group" aria-label="Confirm undeploy" className="flex flex-wrap items-center gap-2 text-sm">
-            <span>Undeploy {inst.id}? This cannot be undone.</span>
-            <Button
-              variant="danger"
-              onClick={() => undeploy.mutate(undefined, { onSettled: () => setConfirming(false) })}
-              disabled={undeploy.isPending}
-            >
-              {undeploy.isPending ? 'Undeploying…' : 'Confirm undeploy'}
-            </Button>
-            <Button onClick={() => setConfirming(false)} disabled={undeploy.isPending}>Cancel</Button>
-          </div>
-        ) : (
-          <Button variant="danger" onClick={() => setConfirming(true)}>Undeploy</Button>
-        )}
+        back={moduleOf(inst.plane) ? { to: moduleOf(inst.plane)!.path, label: moduleOf(inst.plane)!.label } : undefined}
+        actions={<Button variant="danger" onClick={() => setConfirming(true)} disabled={confirming}>Undeploy</Button>}
       />
 
-      <div className="grid gap-8 lg:grid-cols-2">
-        <Section title="Instance info">
-          <DescriptionList items={[
+      {confirming && (
+        <ConfirmAction
+          message={`Undeploy ${inst.id}? This cannot be undone.`}
+          confirmLabel="Confirm undeploy"
+          pendingLabel="Undeploying…"
+          pending={undeploy.isPending}
+          onConfirm={() => undeploy.mutate(undefined, { onSettled: () => setConfirming(false) })}
+          onCancel={() => setConfirming(false)}
+        />
+      )}
+
+      <Panel>
+        <DescriptionList items={[
             { term: 'Module', detail: moduleLabel(inst.plane) },
             { term: 'Template', detail: text(inst.template_id) },
             { term: 'Namespace', detail: text(inst.namespace) },
             { term: 'Owner', detail: <ShortId value={inst.owner} empty={UNKNOWN} /> },
             { term: 'Deployed by', detail: <ShortId value={inst.deployed_by} empty={UNKNOWN} /> },
-            { term: 'Deployed at', detail: when(inst.deployed_at) },
-            { term: 'Updated at', detail: when(inst.updated_at) },
+            { term: 'Deployed at', detail: <Time value={inst.deployed_at} /> },
+            { term: 'Updated at', detail: <Time value={inst.updated_at} /> },
             { term: 'Replicas', detail: inst.replicas === null || inst.replicas === undefined ? UNKNOWN : String(inst.replicas) },
             ...(inst.spiffe_id ? [{ term: 'SPIFFE ID', detail: <Code>{inst.spiffe_id}</Code> }] : []),
-          ]} />
-        </Section>
+        ]} />
+      </Panel>
 
-        <Section title="Health">
+      <Section title="Health">
           {inst.health ? (
             <DescriptionList items={[
               { term: 'Status', detail: inst.health.status ? <StatusBadge status={inst.health.status} /> : UNKNOWN },
-              { term: 'Last check', detail: when(inst.health.last_check) },
-              { term: 'Latency', detail: inst.health.latency_ms === null || inst.health.latency_ms === undefined ? UNKNOWN : `${inst.health.latency_ms}ms` },
+              { term: 'Last check', detail: <Time value={inst.health.last_check} /> },
+              { term: 'Latency', detail: inst.health.latency_ms === null || inst.health.latency_ms === undefined ? UNKNOWN : `${inst.health.latency_ms} ms` },
             ]} />
           ) : (
             <EmptyState>No health data available.</EmptyState>
           )}
-        </Section>
-      </div>
+      </Section>
 
       <Section title="Scopes">
         {inst.scopes === null || inst.scopes === undefined ? (
@@ -155,9 +133,9 @@ export default function InstanceDetail() {
               </tr>
             </thead>
             <tbody>
-              {(history.data as HistoryRow[]).map((entry, i) => (
+              {history.data.map((entry, i) => (
                 <tr key={i}>
-                  <Td muted>{when(entry.timestamp)}</Td>
+                  <Td muted><Time value={entry.timestamp} /></Td>
                   <Td>{entry.action || UNKNOWN}</Td>
                   <Td muted><ShortId value={entry.performed_by} empty={UNKNOWN} /></Td>
                   <Td>

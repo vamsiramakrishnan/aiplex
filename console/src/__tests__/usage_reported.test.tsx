@@ -77,7 +77,7 @@ describe('record detail', () => {
     const ids = screen.getByLabelText('Correlation identifiers')
     expect(within(ids).queryByRole('link')).toBeNull()
     fireEvent.click(within(ids).getByRole('button', { name: 'Copy Trace ID' }))
-    expect(await within(ids).findByText('Could not copy')).toBeInTheDocument()
+    expect((await within(ids).findAllByText('Copy failed')).length).toBeGreaterThan(0)
   })
 
   it('shows a managed record as managed and a missing span as a dash', () => {

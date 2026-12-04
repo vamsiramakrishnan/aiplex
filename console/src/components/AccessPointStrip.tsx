@@ -4,7 +4,7 @@ import { listAccessPoints } from '../api/accessPoints'
 import { listAllOverviewAccessPoints } from '../api/overview'
 import ConnectWizard from './ConnectWizard'
 import { CoverageBadge } from './SubjectDetailPanel'
-import { Button, Code, EmptyState, LinkButton, LoadError, Loading, Notice, Section, Table, Td, Th } from './ui'
+import { Button, Code, EmptyState, LinkButton, LoadError, Loading, Notice, Section, Table, TextLink, Td, Th } from './ui'
 
 /** Access points with their quota coverage. Uncovered ones reject requests and are flagged first. */
 export default function AccessPointStrip() {
@@ -40,20 +40,17 @@ export default function AccessPointStrip() {
               return (
                 <tr key={r.id}>
                   <Td>
-                    <div className="font-medium">{r.spec.display_name || r.id}</div>
+                    <div className="font-medium"><TextLink to={`/access-points/${encodeURIComponent(r.id)}`}>{r.spec.display_name || r.id}</TextLink></div>
                     {r.spec.display_name && <div><Code>{r.id}</Code></div>}
                   </Td>
                   <Td>
                     {coverageList.isLoading && <p role="status" className="text-xs text-muted">Checking quota coverage…</p>}
-                    {coverageList.isError && <p className="text-xs text-status-warning-fg">Quota coverage unknown: {(coverageList.error as Error).message}</p>}
-                    {coverageList.isSuccess && !cov && <p className="text-xs text-status-warning-fg">Quota coverage unknown: access point is not in the overview list.</p>}
+                    {coverageList.isError && <Notice tone="warning" role="note">Quota coverage unknown: {(coverageList.error as Error).message}</Notice>}
+                    {coverageList.isSuccess && !cov && <Notice tone="warning" role="note">Quota coverage unknown: access point is not in the overview list.</Notice>}
                     {cov && <div aria-label={`Quota coverage for ${r.id}`}><CoverageBadge coverage={cov} /><p className="mt-1 text-xs text-muted">{cov.detail}</p></div>}
                   </Td>
                   <Td className="whitespace-nowrap">
-                    <span className="inline-flex gap-3">
-                      <LinkButton to={`/access-points/${encodeURIComponent(r.id)}`} variant="link" aria-label={`Open ${r.spec.display_name || r.id}`}>Open</LinkButton>
-                      <Button variant="link" aria-label={`Connect a client to ${r.id}`} onClick={() => setConnecting(r.id)}>Connect</Button>
-                    </span>
+                    <Button variant="link" aria-label={`Connect a client to ${r.id}`} onClick={() => setConnecting(r.id)}>Connect</Button>
                   </Td>
                 </tr>
               )

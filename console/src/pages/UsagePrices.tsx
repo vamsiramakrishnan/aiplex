@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { Fragment, useEffect, useRef, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import * as api from '../api/usage'
 import { importPriceCatalog, searchPriceCatalog, type PriceCatalogImportResponse } from '../api/integrations'
 import { ErrorPanel } from '../components/UsageError'
 import { useAccess } from '../hooks/useAccess'
-import { Button, EmptyState, Field, Loading, Notice, Panel, Section, Table, Td, Th, checkboxClass, inputClass, selectClass } from '../components/ui'
+import { Button, ConfirmAction, EmptyState, Field, Loading, Notice, Panel, Section, Table, Td, Th, Time, checkboxClass, inputClass, selectClass } from '../components/ui'
 
 const muted = 'text-xs text-muted'
 
@@ -21,7 +21,7 @@ export interface PriceDraft {
   batch: '' | 'true' | 'false'
   image_size: string
   image_quality: string
-  /** Catalogue provenance of an imported price; carried through edits so saving does not drop it. */
+  /** Catalog provenance of an imported price; carried through edits so saving does not drop it. */
   source?: api.PriceSource
 }
 
@@ -108,7 +108,7 @@ export default function UsagePrices() {
         await client.invalidateQueries({ queryKey: ['usage-prices'] })
       }
     },
-    onError: (err) => setMessage(err instanceof Error ? err.message : 'Catalogue import failed.'),
+    onError: (err) => setMessage(err instanceof Error ? err.message : 'Catalog import failed.'),
   })
 
   // The form sits below the table; bring it into view and put the cursor in its first field.
@@ -187,15 +187,15 @@ export default function UsagePrices() {
   return <Section title="Model prices" id="model-prices"
     description="Prices turn reported token usage into an estimated cost. Without a matching price, a request’s cost stays unknown unless QuotaPlex settles it. Only administrators can change prices."
     actions={<>
-      <Button onClick={() => setCatalogOpen((v) => !v)}>{catalogOpen ? 'Close price catalogue' : 'Import from catalogue'}</Button>
+      <Button onClick={() => setCatalogOpen((v) => !v)}>{catalogOpen ? 'Close price catalog' : 'Import from catalog'}</Button>
       <Button variant="primary" disabledReason={adminReason} onClick={() => open({ mode: 'create' }, blankDraft())}>Add price</Button>
     </>}>
 
     {catalogOpen && (
-      <div role="group" aria-label="Bundled price catalogue">
+      <div role="group" aria-label="Bundled price catalog">
         <Panel className="space-y-4">
           <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="Catalogue source">{(c) => <select {...c} className={selectClass} value={catalogSource} onChange={(e) => { setCatalogSource(e.target.value); setSelectedIDs([]) }}>
+            <Field label="Catalog source">{(c) => <select {...c} className={selectClass} value={catalogSource} onChange={(e) => { setCatalogSource(e.target.value); setSelectedIDs([]) }}>
               <option value="litellm">LiteLLM snapshot</option>
               <option value="models.dev">models.dev snapshot</option>
             </select>}</Field>
@@ -206,13 +206,13 @@ export default function UsagePrices() {
             <label className="inline-flex items-center gap-2"><input type="checkbox" className={checkboxClass} checked={replaceExisting} onChange={(e) => setReplaceExisting(e.target.checked)} /> Overwrite existing price IDs</label>
           </div>
           {catalogQuery.isPending ? (
-            <Loading label="Searching bundled catalogue…" />
+            <Loading label="Searching bundled catalog…" />
           ) : catalogQuery.isError ? (
-            <ErrorPanel error={catalogQuery.error} what="price catalogue" onRetry={() => void catalogQuery.refetch()} />
+            <ErrorPanel error={catalogQuery.error} what="price catalog" onRetry={() => void catalogQuery.refetch()} />
           ) : (catalogQuery.data?.entries ?? []).length === 0 ? (
-            <EmptyState>No catalogue entries match this search. Try a shorter model or provider name.</EmptyState>
+            <EmptyState>No catalog entries match this search. Try a shorter model or provider name.</EmptyState>
           ) : (
-            <Table className="max-h-60 overflow-y-auto" caption="Catalogue prices">
+            <Table className="max-h-60 overflow-y-auto" caption="Catalog prices">
               <thead>
                 <tr>
                   <Th className="sticky top-0"><span className="sr-only">Select</span></Th>
@@ -243,7 +243,7 @@ export default function UsagePrices() {
             <Button disabledReason={adminReason} disabled={selectedIDs.length === 0 || importMut.isPending} onClick={() => importMut.mutate(false)}>
               {importMut.isPending ? 'Importing…' : `Import selected (${selectedIDs.length})`}
             </Button>
-            {selectedIDs.length === 0 && <span className={muted}>Select at least one catalogue entry to import.</span>}
+            {selectedIDs.length === 0 && <span className={muted}>Select at least one catalog entry to import.</span>}
           </div>
           {importRes && (
             <div role="status" className="space-y-1 rounded-md border border-line bg-surface p-3 text-sm">
@@ -264,24 +264,32 @@ export default function UsagePrices() {
       : query.data.length === 0 ? <EmptyState>No prices configured. Cost is unknown until a price is configured or quota settles it.</EmptyState>
       : <Table caption="Configured model prices">
         <thead><tr><Th>ID</Th><Th>Model</Th><Th>Provider</Th><Th>Currency / scale</Th><Th title="Rates in minor units per quantity">Meters</Th><Th>Selectors</Th><Th>Effective</Th><Th align="right">Revision</Th><Th>Actions</Th></tr></thead>
-        <tbody>{query.data.map((p) => <tr key={p.id}>
-          <th scope="row" className="px-3 py-2 text-left align-top font-normal text-fg [tr:not(:last-child)>&]:border-b [tr:not(:last-child)>&]:border-line">{p.id}</th>
-          <Td>{p.spec.model_id}{p.spec.source && <div className={muted}>imported from {p.spec.source.catalog}{p.spec.source.retrieved_at ? `, snapshot ${p.spec.source.retrieved_at}` : ''}: list price, can be stale</div>}</Td>
-          <Td>{p.spec.provider || '—'}</Td>
-          <Td>{p.spec.currency} / {p.spec.scale}</Td><Td mono>{describeMeters(p.spec)}</Td>
-          <Td className="text-xs">{describeSelectors(p.spec)}</Td>
-          <Td className="text-xs">{p.spec.effective_from || p.spec.effective_until ? `${p.spec.effective_from ?? '…'} → ${p.spec.effective_until ?? '…'}` : 'always'}</Td>
-          <Td numeric>{p.revision}</Td>
-          <Td className="whitespace-nowrap">{confirmDelete?.id === p.id
-            ? <span className="inline-flex flex-wrap items-center gap-2">Delete {p.id}? <Button ref={(el) => el?.focus()} variant="danger" size="sm" disabled={busy} onClick={() => void remove(p)}>Confirm delete</Button> <Button variant="ghost" size="sm" onClick={() => { setConfirmDelete(null); setTimeout(() => document.querySelector<HTMLElement>(`[data-delete-price="${p.id}"]`)?.focus(), 0) }}>Cancel</Button></span>
-            : <span className="inline-flex items-center gap-2"><Button size="sm" disabledReason={adminReason} aria-label={`Edit price ${p.id}`} onClick={() => open({ mode: 'edit', revision: p.revision }, draftFromPrice(p.spec))}>Edit</Button><Button variant="danger" size="sm" disabledReason={adminReason} aria-label={`Delete price ${p.id}`} data-delete-price={p.id} onClick={() => { setConfirmDelete(p); setMessage(''); setConflict(false) }}>Delete</Button></span>}</Td>
-        </tr>)}</tbody>
+        <tbody>{query.data.map((p) => <Fragment key={p.id}>
+          <tr>
+            <Th rowHeader className="align-top font-normal text-fg">{p.id}</Th>
+            <Td>{p.spec.model_id}{p.spec.source && <div className={muted}>imported from {p.spec.source.catalog}{p.spec.source.retrieved_at ? <>, snapshot <Time value={p.spec.source.retrieved_at} /></> : ''}: list price, can be stale</div>}</Td>
+            <Td>{p.spec.provider || '—'}</Td>
+            <Td>{p.spec.currency} / {p.spec.scale}</Td><Td mono>{describeMeters(p.spec)}</Td>
+            <Td className="text-xs">{describeSelectors(p.spec)}</Td>
+            <Td className="text-xs">{p.spec.effective_from || p.spec.effective_until ? <>{p.spec.effective_from ? <Time value={p.spec.effective_from} /> : '…'} → {p.spec.effective_until ? <Time value={p.spec.effective_until} /> : '…'}</> : 'always'}</Td>
+            <Td numeric>{p.revision}</Td>
+            <Td className="whitespace-nowrap"><span className="inline-flex items-center gap-2"><Button size="sm" disabledReason={adminReason} aria-label={`Edit price ${p.id}`} onClick={() => open({ mode: 'edit', revision: p.revision }, draftFromPrice(p.spec))}>Edit</Button><Button variant="danger" size="sm" disabledReason={adminReason} aria-label={`Delete price ${p.id}`} data-delete-price={p.id} onClick={() => { setConfirmDelete(p); setMessage(''); setConflict(false) }}>Delete</Button></span></Td>
+          </tr>
+          {confirmDelete?.id === p.id && <ConfirmAction
+            colSpan={9}
+            message={<>Delete price <strong>{p.id}</strong>? Cost stays unknown for requests that only this price covered, unless QuotaPlex settles it. This cannot be undone.</>}
+            pending={busy}
+            pendingLabel="Deleting…"
+            onConfirm={() => void remove(p)}
+            onCancel={() => { setConfirmDelete(null); setTimeout(() => document.querySelector<HTMLElement>(`[data-delete-price="${p.id}"]`)?.focus(), 0) }}
+          />}
+        </Fragment>)}</tbody>
       </Table>}
 
     {editing && <form ref={formRef} aria-label={editing.mode === 'create' ? 'Add price' : `Edit price ${draft.id}`} onSubmit={(e) => void save(e)}>
       <Panel className="space-y-4">
         <Section level={3} title={editing.mode === 'create' ? 'Add price' : `Edit price (revision ${editing.revision})`} />
-        {problems.length > 0 && <ul role="alert" className="list-disc pl-5 text-sm text-status-denied-fg">{problems.map((p) => <li key={p}>{p}</li>)}</ul>}
+        {problems.length > 0 && <Notice tone="denied" role="alert"><ul className="list-disc pl-5">{problems.map((p) => <li key={p}>{p}</li>)}</ul></Notice>}
         <div className="grid gap-4 sm:grid-cols-3">
           {textField('Price ID', 'id', { readOnly: editing.mode === 'edit' })}
           {textField('Model ID', 'model_id')}
@@ -306,7 +314,7 @@ export default function UsagePrices() {
           </div>
         </fieldset>
         <div className="grid gap-4 sm:grid-cols-2">{textField('Effective from (RFC 3339, optional)', 'effective_from', { placeholder: '2026-11-01T00:00:00Z' })}{textField('Effective until (RFC 3339, optional)', 'effective_until', { placeholder: '2027-01-01T00:00:00Z' })}</div>
-        <div className="flex gap-3"><Button type="submit" variant="primary" disabled={busy}>Save price</Button><Button variant="ghost" onClick={close}>Cancel</Button></div>
+        <div className="flex gap-3"><Button type="submit" variant="primary" disabled={busy}>Save price</Button><Button onClick={close}>Cancel</Button></div>
       </Panel>
     </form>}
   </Section>

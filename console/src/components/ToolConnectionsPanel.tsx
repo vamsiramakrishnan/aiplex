@@ -7,7 +7,7 @@ import ToolConnectionCreate from './ToolConnectionCreate'
 import ToolConnectionDelete from './ToolConnectionDelete'
 import ToolConnectionTools from './ToolConnectionTools'
 import ToolRulesPanel from './ToolRulesPanel'
-import { Button, EmptyState, LoadError, Loading, Notice, Section, Table, Td, Th } from './ui'
+import { Button, Code, EmptyState, LoadError, Loading, Notice, Section, Table, Td, Th } from './ui'
 
 type View = { kind: 'create' } | { kind: 'auth' | 'tools' | 'rules' | 'delete'; id: string }
 
@@ -41,12 +41,12 @@ export default function ToolConnectionsPanel() {
 
   return (
     <Section
-      title="Tool connections"
+      title="Connected MCP servers"
       description="Connections to MCP servers, each with its auth type, tool policy and rules."
       actions={(
         <>
-          <Button disabled={connections.isFetching} onClick={() => void connections.refetch()}>{connections.isFetching ? 'Loading…' : 'Reload'}</Button>
           <Button variant="primary" disabledReason={addWhy} disabled={stale} title={stale ? staleWhy : undefined} onClick={() => setView({ kind: 'create' })}>Add connection</Button>
+          <Button disabled={connections.isFetching} onClick={() => void connections.refetch()}>{connections.isFetching ? 'Reloading…' : 'Reload'}</Button>
         </>
       )}
     >
@@ -87,7 +87,7 @@ export default function ToolConnectionsPanel() {
           <tbody>
             {rows?.map((r) => (
               <tr key={r.id}>
-                <Td className="font-medium">{r.id}</Td>
+                <Td><Code>{r.id}</Code></Td>
                 <Td>{describeAuth(r.spec, catalog.data)}</Td>
                 <Td muted>{describePolicy(r.spec.tools)}</Td>
                 <Td numeric muted>{rulesOf(r.spec).length}</Td>

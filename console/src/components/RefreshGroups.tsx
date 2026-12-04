@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { invalidateMembership, type UserProvider } from '../api/userIdentity'
-import { Button, Code, Field, Notice, Panel, Section, inputClass } from './ui'
+import { Button, Code, Field, Notice, Panel, Section, Time, inputClass } from './ui'
 
 /** Admin action: drop one user's cached directory groups so the next request re-resolves them. */
 export default function RefreshGroups({ provider, onClose }: { provider: UserProvider; onClose: () => void }) {
@@ -24,7 +24,7 @@ export default function RefreshGroups({ provider, onClose }: { provider: UserPro
           <Button type="submit" variant="primary" disabled={!subject.trim() || refresh.isPending}>{refresh.isPending ? 'Refreshing…' : 'Refresh groups'}</Button>
         </form>
         {refresh.isError && <Notice tone="denied" role="alert">{status === 403 ? 'Refreshing groups requires the admin role.' : `Could not refresh groups: ${(refresh.error as Error).message}`}</Notice>}
-        {refresh.data && <Notice tone="ok" role="status">Refreshed groups for <Code>{refresh.data.principal_id}</Code> (not before {refresh.data.not_before}). Scope: {refresh.data.scope}.</Notice>}
+        {refresh.data && <Notice tone="ok" role="status">Refreshed groups for <Code>{refresh.data.principal_id}</Code> (not before <Time value={refresh.data.not_before} />). Scope: {refresh.data.scope}.</Notice>}
       </Section>
     </Panel>
   )

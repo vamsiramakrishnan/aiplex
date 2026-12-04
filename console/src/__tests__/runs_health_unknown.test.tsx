@@ -66,6 +66,6 @@ describe('Runs: unknown health and filters', () => {
     const row = link.closest('tr') as HTMLElement
     expect(within(row).getByText('2')).toBeInTheDocument()
     fireEvent.click(link)
-    await waitFor(() => expect(screen.getByText('at least $0.17 (1 charge(s) unknown)')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText('at least USD 0.17 (1 charge(s) unknown)')).toBeInTheDocument())
   })
 })

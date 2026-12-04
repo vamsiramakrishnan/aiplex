@@ -22,7 +22,7 @@ import {
 import { UNKNOWN } from '../api/usage'
 import {
   Page, PageHeader, Section, Panel, Button, Table, Th, Td, EmptyState, Loading, LoadError, Field, inputClass,
-  checkboxClass, buttonClass, DescriptionList, Code, Badge, StatusBadge, Notice,
+  checkboxClass, ConfirmAction, DescriptionList, Code, Badge, StatusBadge, Notice, TextLink, Time,
 } from '../components/ui'
 import type { Tone } from '../components/ui'
 
@@ -60,6 +60,17 @@ const STATUS_TONE: Record<ExecutionRunStatus, Tone> = {
 
 const EFFECT_TONE: Record<string, Tone> = { confirmed: 'ok', failed: 'denied', duplicate: 'warning', [UNKNOWN]: 'unknown' }
 
+// The run API reports charges as a float number of US dollars. It is shown with its currency code and never
+// rounded to cents, so USD 0.000112 does not read as zero.
+function formatUSD(amount: number): string {
+  const plain = Number(amount.toPrecision(12))
+  let text = String(plain)
+  if (text.includes('e')) text = plain.toFixed(12).replace(/0+$/, '')
+  if (!text.includes('.')) text += '.00'
+  else if (/\.\d$/.test(text)) text += '0'
+  return `USD ${text}`
+}
+
 const TAPE_GUIDE = 'https://github.com/vamsiramakrishnan/aiplex/blob/main/docs-site/docs/guides/tape-runtime.md'
 
 interface Filters {
@@ -91,7 +102,7 @@ export default function Runs() {
     <Page>
       <PageHeader
         title="Runs"
-        description={<>Durable agent runs recorded by Tape: what each agent decided, attempted, confirmed, replayed, compensated or left unknown. See the <a className={buttonClass('link')} href={TAPE_GUIDE}>Tape runtime guide</a> for the wire contract.</>}
+        description={<>Durable agent runs recorded by Tape: what each agent decided, attempted, confirmed, replayed, compensated or left unknown. See the <TextLink href={TAPE_GUIDE}>Tape runtime guide</TextLink> for the wire contract.</>}
       />
 
       <FiltersBar filters={filters} onChange={setFilters} />
@@ -249,7 +260,7 @@ function RunDetail({ runID, run }: { runID: string; run: ExecutionRun | null }) 
           <Notice tone="unknown" role="note">
             <p className="font-medium">Run archived</p>
             <p>
-              Details were compacted on <Code>{run?.compacted_at ?? 'an earlier date'}</Code>. The audit
+              Details were compacted on {run?.compacted_at ? <Time value={run.compacted_at} /> : 'an earlier date'}. The audit
               envelope (status, counts, decisions and effects metadata) is preserved, but request and
               response payloads have been zeroed. Operator actions are disabled.
             </p>
@@ -340,8 +351,8 @@ function RunDetail({ runID, run }: { runID: string; run: ExecutionRun | null }) 
           const totalLine = unknown === charges.length
             ? `Total charged: ${UNKNOWN} (${unknown} charge(s) with unknown amount)`
             : unknown > 0
-              ? `Total charged: $${total.toFixed(2)} (excludes ${unknown} charge(s) with unknown amount)`
-              : `Total charged: $${total.toFixed(2)}`
+              ? `Total charged: ${formatUSD(total)} (excludes ${unknown} charge(s) with unknown amount)`
+              : `Total charged: ${formatUSD(total)}`
           return <>
             <Table caption="Budget charges">
               <thead><tr><Th align="right">#</Th><Th align="right">Amount</Th></tr></thead>
@@ -352,7 +363,7 @@ function RunDetail({ runID, run }: { runID: string; run: ExecutionRun | null }) 
                     <Td numeric>
                       {c.usd === null
                         ? <StatusBadge status={UNKNOWN} tone="warning" />
-                        : <span>${c.usd.toFixed(2)}</span>}
+                        : <span>{formatUSD(c.usd)}</span>}
                     </Td>
                   </tr>
                 ))}
@@ -442,8 +453,8 @@ function effectOutcome(kind: string): string {
 function budgetSummary(charged: number, unknownFlags: boolean[] | null): { term: string; detail: string }[] {
   const unknown = unknownFlags ? unknownFlags.filter(Boolean).length : 0
   if (unknownFlags && unknownFlags.length > 0 && unknown === unknownFlags.length) return [{ term: 'Budget charged', detail: `${UNKNOWN} (${unknown} charge(s) with unknown amount)` }]
-  if (unknown > 0) return [{ term: 'Budget charged', detail: `at least $${charged.toFixed(2)} (${unknown} charge(s) unknown)` }]
-  if (charged > 0) return [{ term: 'Budget charged', detail: `$${charged.toFixed(2)}` }]
+  if (unknown > 0) return [{ term: 'Budget charged', detail: `at least ${formatUSD(charged)} (${unknown} charge(s) unknown)` }]
+  if (charged > 0) return [{ term: 'Budget charged', detail: formatUSD(charged) }]
   return []
 }
 
@@ -462,7 +473,7 @@ function OperatorAuditRow({ a }: { a: OperatorAudit }) {
   const note = [a.reason && `(${a.reason})`, a.gate_name && `gate=${a.gate_name}`].filter(Boolean).join(' ')
   return (
     <tr>
-      <Td mono muted>{new Date(a.at).toLocaleTimeString()}</Td>
+      <Td muted><Time value={a.at} /></Td>
       <Td>{a.action}</Td>
       <Td muted>{a.actor}</Td>
       <Td muted>
@@ -480,6 +491,7 @@ function OperatorToolbar({ runID, onActionTaken }: { runID: string; onActionTake
   const [signalForm, setSignalForm] = useState<{ open: boolean; gate: string; resolution: string }>({
     open: false, gate: '', resolution: '',
   })
+  const [confirmCompensate, setConfirmCompensate] = useState(false)
   const [cancelForm, setCancelForm] = useState<{ open: boolean; reason: string }>({ open: false, reason: '' })
 
   const fire = async (label: string, fn: () => Promise<unknown>) => {
@@ -495,11 +507,6 @@ function OperatorToolbar({ runID, onActionTaken }: { runID: string; onActionTake
     }
   }
 
-  const confirm = (label: string, fn: () => Promise<unknown>) => {
-    if (!window.confirm(`${label} this run? This action affects the live agent.`)) return
-    void fire(label, fn)
-  }
-
   const buttons: { label: string; destructive?: boolean; onClick: () => void }[] = [
     { label: 'Redrive',    onClick: () => fire('Redrive', () => runRedrive(runID)) },
     { label: 'Reconcile',  onClick: () => fire('Reconcile', () => runReconcile(runID)) },
@@ -510,7 +517,7 @@ function OperatorToolbar({ runID, onActionTaken }: { runID: string; onActionTake
     },
     {
       label: 'Compensate', destructive: true,
-      onClick: () => confirm('Compensate', () => runCompensate(runID)),
+      onClick: () => setConfirmCompensate(true),
     },
   ]
 
@@ -530,6 +537,16 @@ function OperatorToolbar({ runID, onActionTaken }: { runID: string; onActionTake
         ))}
       </div>
       {error && <Notice tone="denied" role="alert">{error}</Notice>}
+      {confirmCompensate && (
+        <ConfirmAction
+          message="Compensate this run? This action affects the live agent."
+          confirmLabel="Confirm compensate"
+          pending={pending === 'Compensate'}
+          pendingLabel="Compensating…"
+          onConfirm={() => { setConfirmCompensate(false); void fire('Compensate', () => runCompensate(runID)) }}
+          onCancel={() => setConfirmCompensate(false)}
+        />
+      )}
       {cancelForm.open && (
         <Panel className="space-y-3">
           <Field label="Cancel reason" hint="Optional.">
@@ -593,7 +610,7 @@ function ChecklistRow({ ok, title, body, href }: { ok: boolean | undefined; titl
           <div className="min-w-0 space-y-1">
             <p className="text-sm font-medium text-fg">{title}</p>
             <p className="text-sm text-muted">{body}</p>
-            {ok !== true && <a href={href} className={buttonClass('link')}>How to fix</a>}
+            {ok !== true && <TextLink href={href}>How to fix</TextLink>}
           </div>
           {ok === undefined ? <StatusBadge status={UNKNOWN} tone="unknown" /> : <StatusBadge status={ok ? 'met' : 'missing'} tone={ok ? 'ok' : 'warning'} />}
         </div>
@@ -641,7 +658,7 @@ function EmptyRunsChecklist() {
             healthQ.data && !ingestKnown
               ? 'Unknown: the last ingest time is not available to you.'
               : healthQ.data?.last_ingest_at
-              ? (new Date(healthQ.data.last_ingest_at).getFullYear() <= 1 ? 'No event has ever been ingested.' : `Last event at ${new Date(healthQ.data.last_ingest_at).toLocaleString()}.`)
+              ? (new Date(healthQ.data.last_ingest_at).getFullYear() <= 1 ? 'No event has ever been ingested.' : <>Last event at <Time value={healthQ.data.last_ingest_at} />.</>)
               : 'No events ingested yet. Has the AIPlex outbox sink been wired into Tape?'
           }
           href="https://github.com/vamsiramakrishnan/durable-agents/blob/main/tape/docs/integrations/aiplex.md"

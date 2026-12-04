@@ -1,7 +1,7 @@
 import { cloneElement, useEffect, useId, useState, type FormEvent, type ReactElement } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import * as api from '../api/modelSurfaces'
-import { Button, Code, Field, LoadError, Loading, Notice, Panel, Section, checkboxClass, inputClass, selectClass, textareaClass } from './ui'
+import { Button, Code, Field, LoadError, Loading, Notice, Panel, Section, checkboxClass, inputClass, radioClass, selectClass, textareaClass } from './ui'
 
 const muted = 'text-xs text-muted'
 const legend = 'text-sm font-medium text-fg'
@@ -140,9 +140,9 @@ export default function ModelSurfaceEditor({ record, onClose }: { record?: api.S
       <fieldset className="space-y-2"><legend className={legend}>Credential (a reference, never a value)</legend>
         <p className={muted}>AIPlex looks the credential up when it calls the provider. Store the secret in your secret manager and enter only its reference name here; this form has no field for a key or token.</p>
         <div role="radiogroup" aria-label="Credential reference type" className="flex flex-wrap gap-4 text-sm">
-          {modes.includes('secret') && <label className="flex items-center gap-1"><input type="radio" className={checkboxClass} name={`${uid}-auth`} checked={draft.authMode === 'secret'} onChange={() => set('authMode', 'secret')} />Secret reference</label>}
-          {modes.includes('identity') && <label className="flex items-center gap-1"><input type="radio" className={checkboxClass} name={`${uid}-auth`} checked={draft.authMode === 'identity'} onChange={() => set('authMode', 'identity')} />Identity reference</label>}
-          {modes.includes('none') && <label className="flex items-center gap-1"><input type="radio" className={checkboxClass} name={`${uid}-auth`} checked={draft.authMode === 'none'} onChange={() => set('authMode', 'none')} />No credential</label>}
+          {modes.includes('secret') && <label className="flex items-center gap-1"><input type="radio" className={radioClass} name={`${uid}-auth`} checked={draft.authMode === 'secret'} onChange={() => set('authMode', 'secret')} />Secret reference</label>}
+          {modes.includes('identity') && <label className="flex items-center gap-1"><input type="radio" className={radioClass} name={`${uid}-auth`} checked={draft.authMode === 'identity'} onChange={() => set('authMode', 'identity')} />Identity reference</label>}
+          {modes.includes('none') && <label className="flex items-center gap-1"><input type="radio" className={radioClass} name={`${uid}-auth`} checked={draft.authMode === 'none'} onChange={() => set('authMode', 'none')} />No credential</label>}
         </div>
         {draft.authMode === 'secret' && <Labeled label="Secret reference name" hint={d.credential_schemes.includes('api-key') && d.api_key_header ? `Sent upstream in the ${d.api_key_header} header.` : 'Sent upstream as a bearer token.'}><input className={inputClass} autoComplete="off" {...bind('secretRef')} /></Labeled>}
         {draft.authMode === 'identity' && <Labeled label="Identity reference name" hint={`Names ${api.IDENTITY_HINT[draft.provider] ?? 'an operator identity profile'}. The profile must approve this origin.`}><input className={inputClass} autoComplete="off" {...bind('identityRef')} /></Labeled>}

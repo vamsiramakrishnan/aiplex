@@ -35,7 +35,7 @@ export default function Login() {
   return (
     <main className="flex min-h-screen items-center justify-center bg-surface px-4 text-sm text-fg">
       <div className="w-full max-w-md">
-        <Panel className="space-y-6 !p-8">
+        <Panel padding="lg" className="space-y-6">
           <div className="space-y-2 text-center">
             <h1 className="flex justify-center">
               <img src={dark ? logoReversed : logoLight} alt="AIPlex" className="h-10 w-auto" />

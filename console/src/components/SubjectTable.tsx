@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import ShortId from './ShortId'
-import { EmptyState, Table, Td, Th } from './ui'
+import { Button, EmptyState, Table, Td, Th } from './ui'
 
 export type SubjectKind = 'agent' | 'user' | 'client' | 'group' | 'principal' | 'registration'
 
@@ -20,14 +20,16 @@ const KIND_LABEL: Record<SubjectKind, string> = {
 /**
  * Table of callers. The subject is its label, or its ID shortened with the full
  * value in the tooltip, with its kind on a muted second line. Used for an access
- * point's subject constraints and for the Overview lists, which add columns.
+ * point's subject constraints and for the Overview lists, which add columns and open a row
+ * through its subject cell (`onOpen`).
  */
-export default function SubjectTable({ rows, caption, empty, columns, actions, detailHeader = 'Detail', hideKind = false }: {
+export default function SubjectTable({ rows, caption, empty, columns, onOpen, detailHeader = 'Detail', hideKind = false }: {
   rows: SubjectRow[]
   caption: string
   empty: ReactNode
   columns?: { header: string; numeric?: boolean; cell: (row: SubjectRow) => ReactNode }[]
-  actions?: (row: SubjectRow) => ReactNode
+  /** Makes the subject cell a button that opens the row's details. */
+  onOpen?: (row: SubjectRow) => void
   detailHeader?: string
   /** Leave out the kind line when every row has the same kind (a single-kind tab). */
   hideKind?: boolean
@@ -40,7 +42,6 @@ export default function SubjectTable({ rows, caption, empty, columns, actions, d
           <Th>Subject</Th>
           <Th>{detailHeader}</Th>
           {columns?.map(c => <Th key={c.header} align={c.numeric ? 'right' : undefined}>{c.header}</Th>)}
-          {actions && <Th><span className="sr-only">Actions</span></Th>}
         </tr>
       </thead>
       <tbody>
@@ -49,12 +50,13 @@ export default function SubjectTable({ rows, caption, empty, columns, actions, d
           return (
             <tr key={`${row.kind}:${row.id}`}>
               <Td>
-                <div className="font-medium">{labelled ? <span title={row.id}>{row.label}</span> : <ShortId value={row.id} />}</div>
+                <div className="font-medium">{onOpen
+                  ? <Button variant="link" aria-label={`Details for ${row.id}`} data-details-for={row.id} onClick={() => onOpen(row)}>{labelled ? <span title={row.id}>{row.label}</span> : <ShortId value={row.id} />}</Button>
+                  : labelled ? <span title={row.id}>{row.label}</span> : <ShortId value={row.id} />}</div>
                 {(!hideKind || labelled) && <div className="text-xs text-muted">{!hideKind && KIND_LABEL[row.kind]}{labelled && <>{!hideKind && ' · '}<span className="whitespace-nowrap"><ShortId value={row.id} /></span></>}</div>}
               </Td>
               <Td className="min-w-48">{row.detail ?? '—'}</Td>
               {columns?.map(c => <Td key={c.header} numeric={c.numeric}>{c.cell(row)}</Td>)}
-              {actions && <Td className="whitespace-nowrap">{actions(row)}</Td>}
             </tr>
           )
         })}

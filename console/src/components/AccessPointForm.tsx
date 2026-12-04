@@ -100,8 +100,9 @@ export function specFromDraft(d: Draft, original?: AccessPointSpec): AccessPoint
   return spec
 }
 
-function FieldError({ id, message }: { id: string; message?: string }) {
-  return message ? <p id={id} role="alert" className="text-xs text-status-denied-fg">{message}</p> : null
+/** The one inline error line under a control; it reads the same as the error of a `Field`. */
+function FieldError({ id, message, className }: { id?: string; message?: string; className?: string }) {
+  return message ? <p id={id} role="alert" className={'text-xs text-status-denied-fg' + (className ? ' ' + className : '')}>{message}</p> : null
 }
 
 /** A group of related controls: a bordered fieldset with a legend, an optional hint and one group-level error. */
@@ -295,8 +296,8 @@ export default function AccessPointForm({ initial, saving, serverError, locked, 
               </Field>
               <div><Button aria-label={`Remove model ${i + 1}`} onClick={() => patch({ models: d.models.filter((_, j) => j !== i) })}>Remove</Button></div>
               {surf && !why && <p className="text-xs text-muted sm:col-span-4">Reachable through: {wiresForProtocol(surf.spec.surface.protocol).map(w => w.label).join(', ')}.</p>}
-              {why && <p role="alert" className="text-xs text-status-denied-fg sm:col-span-4">Surface {m.surface_ref} is unavailable for access points: {why}. Choose another surface.</p>}
-              {rowMsg('models', i) && <p role="alert" className="text-xs text-status-denied-fg sm:col-span-4">{rowMsg('models', i)}</p>}
+              {why && <FieldError className="sm:col-span-4" message={`Surface ${m.surface_ref} is unavailable for access points: ${why}. Choose another surface.`} />}
+              <FieldError className="sm:col-span-4" message={rowMsg('models', i)} />
             </div>
           )
         })}
@@ -324,7 +325,7 @@ export default function AccessPointForm({ initial, saving, serverError, locked, 
                 {c => <textarea {...c} rows={2} value={t.expose} onChange={e => updateTool(i, { expose: e.target.value })} placeholder="search*" className={textareaClass} />}
               </Field>
               <div><Button aria-label={`Remove tool ${i + 1}`} onClick={() => patch({ tools: d.tools.filter((_, j) => j !== i) })}>Remove</Button></div>
-              {rowMsg('tools', i) && <p role="alert" className="text-xs text-status-denied-fg sm:col-span-4">{rowMsg('tools', i)}</p>}
+              <FieldError className="sm:col-span-4" message={rowMsg('tools', i)} />
             </div>
           )
         })}

@@ -70,7 +70,7 @@ function ToastMessage({ toast, onDismiss }: { toast: ToastItem; onDismiss: () =>
       className={`pointer-events-auto flex items-center gap-3 rounded-md border py-2 pl-4 pr-2 text-sm shadow-lg ${tone}`}
     >
       <span className="flex-1">{toast.message}</span>
-      <Button variant="ghost" size="sm" onClick={onDismiss} aria-label="Dismiss" className="!text-current">Dismiss</Button>
+      <Button variant="bare" onClick={onDismiss} aria-label="Dismiss">Dismiss</Button>
     </div>
   )
 }

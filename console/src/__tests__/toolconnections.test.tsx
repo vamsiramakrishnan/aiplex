@@ -268,8 +268,7 @@ describe('delete a connection (part A)', () => {
     show()
     await screen.findByText('a b?x')
     fireEvent.click(within(row('a b?x')).getByRole('button', { name: 'Delete a b?x' }))
-    expect(screen.getByRole('heading', { name: /Delete tool connection/ })).toHaveTextContent('a b?x')
-    expect(screen.getByText('Revision 2')).toBeInTheDocument()
+    expect(screen.getByRole('alertdialog')).toHaveTextContent('Delete tool connection a b?x (revision 2)?')
     expect(calls('DELETE')).toHaveLength(0)
     fireEvent.click(screen.getByRole('button', { name: 'Confirm delete' }))
     await waitFor(() => expect(calls('DELETE')).toHaveLength(1))
@@ -299,7 +298,7 @@ describe('delete a connection (part A)', () => {
     expect(screen.queryByRole('button', { name: 'Confirm delete' })).toBeNull()
     store = [{ ...search(), revision: 5 }, odd()]
     fireEvent.click(screen.getByRole('button', { name: 'Reload latest version' }))
-    expect(await screen.findByText('Revision 5')).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByRole('alertdialog')).toHaveTextContent('(revision 5)'))
     expect(screen.getByRole('button', { name: 'Confirm delete' })).toBeEnabled()
     expect(calls('DELETE')).toHaveLength(1)
   })
@@ -1035,7 +1034,7 @@ describe('round 3', () => {
     store[0].revision = 5
     fireEvent.click(reloadButton)
     await waitFor(() => expect(within(panel).queryByText('This connection was changed by someone else.')).toBeNull())
-    expect(within(panel).queryByRole('group', { name: 'Confirm rule removal' })).toBeNull()
+    expect(within(panel).queryByRole('alertdialog')).toBeNull()
     expect(within(panel).queryByText('store down')).toBeNull()
   })
 

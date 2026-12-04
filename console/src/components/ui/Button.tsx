@@ -3,7 +3,7 @@ import type { ButtonHTMLAttributes } from 'react'
 import { Link } from 'react-router-dom'
 import type { LinkProps } from 'react-router-dom'
 
-export type ButtonVariant = 'primary' | 'secondary' | 'danger' | 'ghost' | 'link'
+export type ButtonVariant = 'primary' | 'secondary' | 'danger' | 'ghost' | 'link' | 'ink' | 'bare'
 export type ButtonSize = 'md' | 'sm'
 
 const BASE = 'inline-flex items-center justify-center gap-1.5 rounded-md font-medium whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:opacity-50'
@@ -14,10 +14,14 @@ const VARIANT: Record<ButtonVariant, string> = {
   danger: 'border border-line bg-canvas text-status-denied-fg hover:bg-status-denied-bg',
   ghost: 'text-fg hover:bg-surface',
   link: 'text-brand-600 underline-offset-2 hover:underline',
+  // On the dark navigation bar: ink roles, and a focus ring that is light on bg-ink in both themes.
+  ink: 'text-ink-muted hover:bg-ink-raised hover:text-ink-fg focus-visible:outline-ink-fg',
+  // Inherits the surrounding text colour (a toast's Dismiss): no fill, underline on hover.
+  bare: 'text-current underline-offset-2 hover:underline',
 }
 
 export function buttonClass(variant: ButtonVariant = 'secondary', size: ButtonSize = 'md', extra = ''): string {
-  const sizing = variant === 'link' ? 'text-sm' : SIZE[size]
+  const sizing = variant === 'link' || variant === 'bare' ? 'text-sm' : SIZE[size]
   return [BASE, sizing, VARIANT[variant], extra].filter(Boolean).join(' ')
 }
 

@@ -109,8 +109,7 @@ describe('Revamped Single-Pane-of-Glass Admin Portal screens', () => {
       ],
     })
     mount(<Tenants />)
-    expect(await screen.findByText('Multi-tenant mode')).toBeInTheDocument()
-    expect(screen.getByText('Default Org')).toBeInTheDocument()
+    expect(await screen.findByText('Default Org')).toBeInTheDocument()
     expect(screen.getByText('Payments')).toBeInTheDocument()
     expect(screen.getByText('unknown (3)')).toBeInTheDocument()
   })

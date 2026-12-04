@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { Fragment, useEffect, useRef, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   deleteAgentIdentity, identityErrorCode, listAgentIdentities, listIdentityPresets, planAgentIdentity, putAgentIdentity,
@@ -8,7 +8,8 @@ import {
 } from '../api/agentIdentity'
 
 import { overlapConflict } from '../api/userIdentity'
-import { Button, Code, CodeBlock, DescriptionList, EmptyState, Field, Loading, Notice, Panel, Section, StatusBadge, Table, Td, Th, inputClass, selectClass, textareaClass } from './ui'
+import { useToast } from './Toast'
+import { Button, Code, CodeBlock, ConfirmAction, DescriptionList, EmptyState, Field, Loading, Notice, Panel, Section, StatusBadge, Table, Td, Th, inputClass, selectClass, textareaClass } from './ui'
 import type { Tone } from './ui'
 
 const mono = inputClass + ' font-mono text-xs'
@@ -39,7 +40,9 @@ export default function AgentIdentities({ agentId }: { agentId: string }) {
   const [adding, setAdding] = useState(false)
   const [plan, setPlan] = useState<IdentityPlan | null>(null)
   const [testing, setTesting] = useState<string | null>(null) // '' = any binding, otherwise a binding id
-  const [notice, setNotice] = useState('')
+  const [warning, setWarning] = useState('')
+  const [confirming, setConfirming] = useState<string | null>(null)
+  const toast = useToast()
   const refresh = () => queryClient.invalidateQueries({ queryKey: ['agent-identities', agentId] })
 
   const planMutation = useMutation({
@@ -48,7 +51,7 @@ export default function AgentIdentities({ agentId }: { agentId: string }) {
   })
   const remove = useMutation({
     mutationFn: (b: IdentityBinding) => deleteAgentIdentity(agentId, b.id, b.revision),
-    onSuccess: (_data, b) => { setNotice(`Removed identity ${b.id}.`); if (plan?.binding.id === b.id) setPlan(null); refresh() },
+    onSuccess: (_data, b) => { toast.success(`Removed identity ${b.id}.`); setConfirming(null); if (plan?.binding.id === b.id) setPlan(null); refresh() },
     onError: () => refresh(),
   })
 
@@ -79,19 +82,18 @@ export default function AgentIdentities({ agentId }: { agentId: string }) {
       )}
       {presets.isLoading && <Loading label="Loading identity presets" />}
       {presets.error && <Notice tone="denied" role="alert">Could not load identity presets: {presets.error.message}</Notice>}
-      {notice && <Notice tone="ok" role="status">{notice}</Notice>}
+      {warning && <Notice tone="warning" role="status">{warning}</Notice>}
 
       {adding && catalog && (
         <AddIdentityForm
           agentId={agentId}
           presets={catalog.presets}
-          onDone={(binding) => { setAdding(false); setNotice(`Added identity ${binding.id}.${binding.warnings?.length ? ' Warning: ' + binding.warnings.join(' ') : ''}`); refresh() }}
+          onDone={(binding) => { setAdding(false); toast.success(`Added identity ${binding.id}.`); setWarning(binding.warnings?.length ? 'Warning: ' + binding.warnings.join(' ') : ''); refresh() }}
         />
       )}
 
       {bindings.isLoading && <Loading label="Loading identities" />}
       {bindings.error && <Notice tone="denied" role="alert">Could not load identities: {bindings.error.message}</Notice>}
-      {remove.error && <Notice tone="denied" role="alert">{describeError(remove.error, 'Could not remove identity')}</Notice>}
       {planMutation.error && <Notice tone="denied" role="alert">{describeError(planMutation.error, 'Could not build the setup plan')}</Notice>}
       {!bindings.isLoading && !bindings.error && bindings.data?.length === 0 && (
         <EmptyState>No identities bound yet. Add one to let this agent authenticate from GCP, AWS, Azure, GitHub Actions, Kubernetes or any OIDC issuer.</EmptyState>
@@ -107,13 +109,14 @@ export default function AgentIdentities({ agentId }: { agentId: string }) {
             {bindings.data.map(b => {
               const preset = presetFor(b.preset)
               return (
-                <tr key={b.id}>
-                  <Td mono>{b.display_name ? `${b.display_name} (${b.id})` : b.id}</Td>
+                <Fragment key={b.id}>
+                <tr>
+                  <Td>{b.display_name ? <><span className="font-medium">{b.display_name}</span><div><Code>{b.id}</Code></div></> : <Code>{b.id}</Code>}</Td>
                   <Td>{preset?.display_name ?? b.preset}</Td>
                   <Td>{preset?.cloud ?? 'unknown'}</Td>
                   <Td mono className="break-all">{b.issuer}</Td>
                   <Td mono className="break-all">{b.subject}</Td>
-                  <Td><StatusBadge status={b.disabled ? 'disabled' : 'enabled'} tone={b.disabled ? 'unknown' : 'ok'} /></Td>
+                  <Td><StatusBadge status={b.disabled ? 'disabled' : 'enabled'} /></Td>
                   <Td>
                     <div className="flex flex-wrap items-center gap-2">
                       <Button size="sm" aria-label={`Show setup plan for ${b.id}`} onClick={() => planMutation.mutate(b.id)}>Plan</Button>
@@ -122,11 +125,24 @@ export default function AgentIdentities({ agentId }: { agentId: string }) {
                         variant="danger"
                         size="sm"
                         aria-label={`Remove identity ${b.id}`}
-                        onClick={() => { if (confirm(`Remove identity ${b.id} from ${agentId}?`)) remove.mutate(b) }}
+                        onClick={() => { remove.reset(); setConfirming(b.id) }}
                       >Remove</Button>
                     </div>
                   </Td>
                 </tr>
+                {confirming === b.id && (
+                  <ConfirmAction
+                    colSpan={7}
+                    message={`Remove identity ${b.id} from ${agentId}? The agent can no longer authenticate with it.`}
+                    confirmLabel="Confirm remove"
+                    pendingLabel="Removing…"
+                    pending={remove.isPending}
+                    error={remove.error ? describeError(remove.error, 'Could not remove identity') : undefined}
+                    onConfirm={() => remove.mutate(b)}
+                    onCancel={() => { remove.reset(); setConfirming(null) }}
+                  />
+                )}
+                </Fragment>
               )
             })}
           </tbody>

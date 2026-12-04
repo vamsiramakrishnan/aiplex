@@ -106,7 +106,7 @@ export function VerifyResult({ result }: { result: UserVerifyResult }) {
               ? (result.groups && result.groups.length > 0
                 ? <ul className="list-disc pl-4">{result.groups.map(g => <li key={g}><Code>{g}</Code></li>)}</ul>
                 : 'The token carries an empty group list (verified: this user is in no groups).')
-              : <span role="note" className="text-status-warning-fg">Groups unavailable. {result.groups_note || 'This token did not provide verified group membership.'} Unavailable is not the same as empty: group-based access will not match.</span>,
+              : <Notice tone="warning" role="note">Groups unavailable. {result.groups_note || 'This token did not provide verified group membership.'} Unavailable is not the same as empty: group-based access will not match.</Notice>,
           },
           ...(result.groups_source ? [{ term: 'Groups came from', detail: groupsSource(result.groups_source) }] : []),
         ]} />

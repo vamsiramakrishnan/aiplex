@@ -14,7 +14,7 @@ import { listTenants } from '../api/tenants'
 import AccessPointStrip from '../components/AccessPointStrip'
 import SubjectDetailPanel from '../components/SubjectDetailPanel'
 import SubjectsPanel from '../components/SubjectsPanel'
-import { Field, LinkButton, Loading, Notice, Page, PageHeader, Section, Stat, StatusBadge, Tabs, selectClass } from '../components/ui'
+import { Field, LinkButton, Loading, Notice, Page, PageHeader, Section, Stat, StatusBadge, Tabs, TextLink, selectClass } from '../components/ui'
 import { useAccess } from '../hooks/useAccess'
 import { UNKNOWN, countNoun, presetSince, sumCounts, usageSummary } from '../api/usage'
 import Home from './Home'
@@ -153,7 +153,7 @@ function OperatorOverview() {
             : undefined}
         />
         <Stat
-          label={`Managed traffic (${since})`}
+          label={`Requests (${since})`}
           value={summary.isPending ? '—' : summary.isError ? UNKNOWN : totalRequests.toLocaleString()}
           detail={summary.isSuccess
             ? `${totalDenied.toLocaleString()} denied · ${totalErrors.toLocaleString()} errors${summary.data.truncated ? ' · partial: usage is truncated' : ''}`
@@ -162,7 +162,7 @@ function OperatorOverview() {
         <Stat
           label="Unpriced records"
           value={summary.isPending ? '—' : summary.isError ? UNKNOWN : unpricedRecords.toLocaleString()}
-          detail={summary.isSuccess ? (unpricedRecords === 0n ? 'All records priced' : <>of {countNoun(totalRecords.toString(), 'record')} in this window. <Link to="/usage#model-prices" className="text-brand-600 underline underline-offset-2">Import prices</Link></>) : undefined}
+          detail={summary.isSuccess ? (unpricedRecords === 0n ? 'All records priced' : <>of {countNoun(totalRecords.toString(), 'record')} in this window. <TextLink to="/usage#model-prices">Import prices</TextLink></>) : undefined}
         />
       </section>
 

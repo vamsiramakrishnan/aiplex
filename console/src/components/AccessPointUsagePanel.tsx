@@ -4,7 +4,7 @@ import { accessPointUsageSummary, type APGroupField } from '../api/accessPointUs
 import { TIME_PRESETS, presetSince, countNoun, type TimePreset } from '../api/usage'
 import { ErrorPanel } from './UsageError'
 import UsageSummaryTable, { UsageHeadline } from './UsageSummaryTable'
-import { Field, Loading, Notice, Section, selectClass } from './ui'
+import { EmptyState, Field, Loading, Notice, Section, selectClass } from './ui'
 
 function UsageBy({ accessPointId, groupBy, heading, title, since, headline }: { accessPointId: string; groupBy: APGroupField; heading: string; title: string; since: string | undefined; headline?: boolean }) {
   const query = useQuery({
@@ -19,7 +19,7 @@ function UsageBy({ accessPointId, groupBy, heading, title, since, headline }: { 
     body = (
       <>
         {truncated && <Notice tone="warning" role="alert">Truncated: totals cover only the newest {countNoun(records_scanned, 'record')} scanned. Choose a shorter window for complete totals.</Notice>}
-        {groups.length === 0 ? <p className="text-sm text-muted">No {heading.toLowerCase()} usage recorded in this window.</p> : (
+        {groups.length === 0 ? <EmptyState>No {heading.toLowerCase()} usage recorded in this window.</EmptyState> : (
           <>
             {headline && <UsageHeadline groups={groups} label="Access point usage totals" />}
             <UsageSummaryTable groups={groups} keyField={groupBy} heading={heading} />

@@ -7,7 +7,7 @@ import {
   type HookPhase, type HookPlane, type HookPolicyRecord, type HookResult, type HookTestResult,
 } from '../api/hooks'
 import {
-  Button, Code, CodeBlock, EmptyState, Field, LoadError, Loading, Notice, Page, PageHeader, Panel,
+  Button, Code, CodeBlock, ConfirmAction, EmptyState, Field, LoadError, Loading, Notice, Page, PageHeader, Panel,
   Section, Table, Td, Th, selectClass, textareaClass,
 } from '../components/ui'
 
@@ -75,9 +75,7 @@ export default function Hooks() {
           >
             Add hook policy
           </Button>
-          <Button variant="ghost" disabled={policies.isFetching} onClick={() => void policies.refetch()}>
-            {policies.isFetching ? 'Loading…' : 'Reload'}
-          </Button>
+          <Button disabled={policies.isFetching} onClick={() => void policies.refetch()}>Reload</Button>
         </>}
       />
 
@@ -157,26 +155,29 @@ function Row({ record: p, stale, editing, onEdit, onTest, onChanged, onReload }:
       <Td className="whitespace-nowrap">
         <div className="flex justify-end gap-2">
           <Button size="sm" variant="secondary" aria-label={`Test ${p.id}`} onClick={onTest}>Test</Button>
-          <Button size="sm" variant="ghost" aria-label={`Edit ${p.id}`} disabled={!!editWhy} disabledReason={editWhy} onClick={onEdit}>Edit</Button>
+          <Button size="sm" variant="secondary" aria-label={`Edit ${p.id}`} disabled={!!editWhy} disabledReason={editWhy} onClick={onEdit}>Edit</Button>
           <Button size="sm" variant="danger" aria-label={`Delete ${p.id}`} disabled={!!deleteWhy} disabledReason={deleteWhy}
             onClick={() => { remove.reset(); setConfirming(true) }}>Delete</Button>
         </div>
       </Td>
     </tr>
-    {(confirming || remove.isError) && <tr>
+    {confirming && !conflict && (
+      <ConfirmAction
+        colSpan={5}
+        message={<>Delete hook policy <strong>{p.id}</strong>? Traffic it covers is no longer inspected by its hooks.</>}
+        pending={remove.isPending}
+        pendingLabel="Deleting…"
+        error={remove.isError ? `Could not delete: ${msg(remove.error)}` : undefined}
+        onConfirm={() => remove.mutate()}
+        onCancel={() => { setConfirming(false); remove.reset() }}
+      />
+    )}
+    {conflict && <tr>
       <Td colSpan={5}>
-        <Panel className="space-y-3 text-sm">
-          {confirming && !conflict && <p>Delete hook policy <strong>{p.id}</strong>? Traffic it covers is no longer inspected by its hooks.</p>}
-          {conflict && <Notice tone="denied" role="alert">
-            <p>{errorStatus(remove.error) === 404 ? 'This hook policy no longer exists. Nothing was deleted.' : CHANGED}</p>
-            <div className="mt-2"><Button size="sm" variant="secondary" onClick={() => { setConfirming(false); remove.reset(); onReload() }}>Reload latest version</Button></div>
-          </Notice>}
-          {remove.isError && !conflict && <Notice tone="denied" role="alert">Could not delete: {msg(remove.error)}</Notice>}
-          {confirming && !conflict && <div className="flex gap-2">
-            <Button variant="danger" disabled={remove.isPending} onClick={() => remove.mutate()}>{remove.isPending ? 'Deleting…' : 'Confirm delete'}</Button>
-            <Button variant="secondary" disabled={remove.isPending} onClick={() => { setConfirming(false); remove.reset() }}>Cancel</Button>
-          </div>}
-        </Panel>
+        <Notice tone="denied" role="alert">
+          <p>{errorStatus(remove.error) === 404 ? 'This hook policy no longer exists. Nothing was deleted.' : CHANGED}</p>
+          <div className="mt-2"><Button size="sm" variant="secondary" onClick={() => { setConfirming(false); remove.reset(); onReload() }}>Reload latest version</Button></div>
+        </Notice>
       </Td>
     </tr>}
   </>

@@ -4,85 +4,59 @@ import { Button, Notice, Code, Badge } from './ui'
 import { useAuth } from '../hooks/useAuth'
 import { useModules } from '../hooks/useModules'
 import { consoleModules } from '../modules'
+import { moduleMeta } from '../moduleMeta'
 import { ADMIN_REASON, DEPLOYMENT_ADMIN_REASON } from '../hooks/useAccess'
 import { openableBy, useNavigation } from './navigation'
 import { useFocusTrap } from '../hooks/useFocusTrap'
 import { useDarkMode } from '../theme'
 import logoReversed from '../brand/aiplex-lockup-horizontal-reversed.svg'
 
-const routeLabels: Record<string, string> = {
-  overview: 'Overview',
-  dashboard: 'Dashboard',
-  mcplex: 'MCPlex',
-  a2aplex: 'A2APlex',
-  llmplex: 'LLMPlex',
-  skillsplex: 'SkillsPlex',
-  clientplex: 'ClientPlex',
-  quotaplex: 'QuotaPlex',
-  usage: 'Usage',
-  agents: 'Agents',
-  'access-points': 'Access points',
-  identity: 'Identity',
-  users: 'User identity',
-  runs: 'Runs',
-  permissions: 'Permissions',
-  deploy: 'Deploy',
-  instances: 'Instances',
-  new: 'New',
-  edit: 'Edit',
-  budgets: 'Budgets',
-  hooks: 'Hooks',
-  tenants: 'Tenants',
-  integrations: 'Integrations',
-  audit: 'Audit log',
-  alerts: 'Alerts',
-  networking: 'Networking',
-  platform: 'Platform',
-}
+// A navigation entry is a module when the registry has its path; its dot comes from there.
+const MODULE_DOT: Record<string, string> = Object.fromEntries(moduleMeta.map((m) => [m.path, m.dot]))
 
-const MODULE_DOT: Record<string, string> = {
-  '/mcplex': 'bg-module-mcplex',
-  '/a2aplex': 'bg-module-a2aplex',
-  '/llmplex': 'bg-module-llmplex',
-  '/quotaplex': 'bg-module-quotaplex',
-  '/clientplex': 'bg-module-clientplex',
-  '/skillsplex': 'bg-module-skillsplex',
-}
+interface Crumb { label: string; to?: string }
 
-/** Prefixes that are not a route: /instances and /identity have no screen of their own. */
-const NO_SCREEN = new Set(['instances', 'identity'])
+/**
+ * Breadcrumbs name only object routes, where the tabs and the title do not say where you are.
+ * Anything else (top-level screens, tab routes) has none. A crumb with no `to` has no screen of its own.
+ */
+function crumbsFor(pathname: string): Crumb[] | null {
+  const segments = pathname.split('/').filter(Boolean).map((seg) => { try { return decodeURIComponent(seg) } catch { return seg } })
+  if (segments[0] === 'access-points' && segments.length === 2 && segments[1] !== 'new') {
+    return [{ label: 'Access points', to: '/access-points' }, { label: segments[1] }]
+  }
+  if (segments[0] === 'access-points' && segments.length === 3 && segments[2] === 'edit') {
+    return [{ label: 'Access points', to: '/access-points' }, { label: segments[1], to: `/access-points/${encodeURIComponent(segments[1])}` }, { label: 'Edit' }]
+  }
+  // An instance page has no breadcrumb: its header links back to its module's page, the only place instances are listed.
+  return null
+}
 
 function Breadcrumbs() {
   const location = useLocation()
-  const segments = location.pathname.split('/').filter(Boolean)
-  // A top-level screen is named by its own title; breadcrumbs only help on nested routes.
-  if (segments.length < 2 || location.pathname === '/identity/users') return null
-  const crumbs = segments.map((seg, i) => ({
-    path: '/' + segments.slice(0, i + 1).join('/'),
-    label: routeLabels[seg] ?? decodeURIComponent(seg),
-    isLast: i === segments.length - 1,
-    linked: !NO_SCREEN.has(seg),
-  }))
+  const crumbs = crumbsFor(location.pathname)
+  if (!crumbs) return null
   return (
     <nav aria-label="Breadcrumb" className="hidden min-w-0 flex-nowrap items-center text-sm text-muted lg:flex">
-      {crumbs.map((crumb, i) => (
-        <span key={crumb.path} className={`flex items-center ${crumb.isLast ? 'min-w-0' : 'shrink-0'}`}>
-          {i > 0 && <span className="mx-1.5" aria-hidden="true">/</span>}
-          {crumb.isLast ? (
-            <span aria-current="page" title={crumb.label} className="truncate font-medium text-fg">{crumb.label}</span>
-          ) : crumb.linked ? (
-            <NavLink to={crumb.path} className="max-w-40 truncate underline-offset-2 hover:text-fg hover:underline">{crumb.label}</NavLink>
-          ) : (
-            <span>{crumb.label}</span>
-          )}
-        </span>
-      ))}
+      {crumbs.map((crumb, i) => {
+        const isLast = i === crumbs.length - 1
+        return (
+          <span key={i} className={`flex items-center ${isLast ? 'min-w-0' : 'shrink-0'}`}>
+            {i > 0 && <span className="mx-1.5" aria-hidden="true">/</span>}
+            {isLast ? (
+              <span aria-current="page" title={crumb.label} className="truncate font-medium text-fg">{crumb.label}</span>
+            ) : crumb.to ? (
+              <NavLink to={crumb.to} className="max-w-40 truncate underline-offset-2 hover:text-fg hover:underline">{crumb.label}</NavLink>
+            ) : (
+              <span>{crumb.label}</span>
+            )}
+          </span>
+        )
+      })}
     </nav>
   )
 }
 
-/** Ghost buttons on the always-dark navigation use the ink roles instead of the page roles. */
-const inkButton = '!text-ink-muted hover:!bg-ink-raised hover:!text-ink-fg focus-visible:outline-ink-fg'
 const navItem = 'flex h-8 items-center justify-between gap-2 rounded-md px-2 text-sm whitespace-nowrap focus-visible:outline-ink-fg'
 
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
@@ -134,7 +108,7 @@ export default function Layout() {
           <Link to="/overview" aria-label="AIPlex overview" onClick={() => setOpen(false)} className="rounded-md focus-visible:outline-ink-fg">
             <img src={logoReversed} alt="" className="h-6 w-auto" />
           </Link>
-          <Button variant="ghost" size="sm" aria-label="Close menu" onClick={() => setOpen(false)} className={`${inkButton} md:hidden`}>Close</Button>
+          <Button variant="ink" size="sm" aria-label="Close menu" onClick={() => setOpen(false)} className="md:hidden">Close</Button>
         </div>
 
         <nav aria-label="Main" className="flex-1 overflow-y-auto px-2 pb-1">
@@ -189,10 +163,10 @@ export default function Layout() {
             </div>
           </div>
           <div className="flex items-center gap-1">
-            <Button variant="ghost" size="sm" onClick={toggleDark} className={inkButton}>{dark ? 'Use light theme' : 'Use dark theme'}</Button>
+            <Button variant="ink" size="sm" onClick={toggleDark}>{dark ? 'Use light theme' : 'Use dark theme'}</Button>
             {ambient
               ? <span className="px-2 text-xs text-ink-muted">Signed in by this server.</span>
-              : <Button variant="ghost" size="sm" onClick={handleLogout} className={inkButton}>Sign out</Button>}
+              : <Button variant="ink" size="sm" onClick={handleLogout}>Sign out</Button>}
           </div>
         </div>
       </aside>

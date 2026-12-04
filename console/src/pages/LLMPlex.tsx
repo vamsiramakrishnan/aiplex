@@ -1,12 +1,11 @@
-import { useState } from 'react'
-import type { ReactNode } from 'react'
-import { createPortal } from 'react-dom'
-import { Link } from 'react-router-dom'
+import { useEffect, useRef, useState } from 'react'
+import { metaOf } from '../moduleMeta'
+import type { KeyboardEvent } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { useFocusTrap } from '../hooks/useFocusTrap'
+import { useToast } from '../components/Toast'
 import LedgerCosts from '../components/LedgerCosts'
 import { getCatalog, listInstances, putLLMRoute, deleteLLMRoute, authenticatedRequest, type LLMBackend } from '../api/client'
-import { Badge, Button, EmptyState, Field, LinkButton, Loading, LoadError, Notice, Page, PageHeader, Panel, Section, StatusBadge, Table, Tabs, Td, Th, checkboxClass, inputClass, selectClass } from '../components/ui'
+import { Badge, Button, ConfirmAction, EmptyState, Field, LinkButton, Loading, LoadError, Notice, Page, PageHeader, Panel, Section, StatusBadge, Table, Tabs, Td, TextLink, Th, type TabItem, checkboxClass, inputClass, selectClass } from '../components/ui'
 import ModelSurfacesPanel from '../components/ModelSurfacesPanel'
 import OpenBatches from '../components/OpenBatches'
 import { UNKNOWN } from '../api/usage'
@@ -17,13 +16,6 @@ const EXTRA_PROVIDER_LABELS: Record<string, string> = { google: 'Google' }
 const providerLabel = (id: string) => PROVIDER_LABELS[id as ProviderId] ?? EXTRA_PROVIDER_LABELS[id] ?? id
 
 type TabId = 'providers' | 'routes' | 'costs' | 'surfaces' | 'batches'
-const TABS = [
-  { id: 'providers', label: 'Providers' },
-  { id: 'routes', label: 'Routes' },
-  { id: 'costs', label: 'Costs' },
-  { id: 'surfaces', label: 'Surfaces' },
-  { id: 'batches', label: 'Batches' },
-] as const
 
 interface RouteConfig {
  revision?: number
@@ -34,17 +26,6 @@ interface RouteConfig {
   budget?: { max_daily_cost_usd?: number; max_monthly_cost_usd?: number; max_daily_tokens?: number; alert_threshold_pct?: number }
 }
 
-
-/** A modal dialog: portalled to the body so nothing stays clickable above the scrim, with focus kept inside until Escape or Cancel. */
-function Modal({ label, onClose, scroll, children }: { label: string; onClose: () => void; scroll?: boolean; children: ReactNode }) {
-  const ref = useFocusTrap<HTMLDivElement>(true, onClose)
-  return createPortal(
-    <div ref={ref} tabIndex={-1} role="dialog" aria-modal="true" aria-label={label} className={'fixed inset-0 z-50 flex justify-center scrim ' + (scroll ? 'items-start overflow-y-auto' : 'items-center')}>
-      {children}
-    </div>,
-    document.body,
-  )
-}
 
 const getRoutes = () => authenticatedRequest<RouteConfig[]>('/api/v1/llm/routes')
 
@@ -71,11 +52,14 @@ export default function LLMPlex() {
   })
   const [fallbackDraft, setFallbackDraft] = useState('')
   const [formError, setFormError] = useState('')
-  const [feedback, setFeedback] = useState<{ type: 'success' | 'error', message: string } | null>(null)
   const [deleteConfirm, setDeleteConfirm] = useState<string | null>(null)
   const [deleteError, setDeleteError] = useState('')
 
   const queryClient = useQueryClient()
+  const toast = useToast()
+  // The form opens inline; focus goes to its first field, and back to whatever opened it when it closes.
+  const formRef = useRef<HTMLFormElement>(null)
+  const opener = useRef<HTMLElement | null>(null)
   const catalog = useQuery({ queryKey: ['catalog', 'llmplex'], queryFn: () => getCatalog('llmplex') })
   const instances = useQuery({ queryKey: ['instances', 'llmplex'], queryFn: () => listInstances('llmplex') })
   const routes = useQuery({ queryKey: ['llm-routes'], queryFn: getRoutes })
@@ -83,15 +67,24 @@ export default function LLMPlex() {
   const activeLoading = ownTab ? false : tab === 'providers' ? catalog.isLoading || instances.isLoading : tab === 'routes' ? routes.isLoading : false
   const activeError = ownTab ? null : tab === 'providers' ? catalog.error ?? instances.error : tab === 'routes' ? routes.error : null
 
+  const closeRouteForm = () => {
+    setShowRouteForm(false)
+    setEditingRoute(null)
+    const el = opener.current
+    opener.current = null
+    if (el?.isConnected) setTimeout(() => el.focus(), 0)
+  }
+  useEffect(() => {
+    if (showRouteForm) formRef.current?.querySelector<HTMLElement>('input:not([disabled])')?.focus()
+  }, [showRouteForm, editingRoute])
+
   const putRouteMutation = useMutation({
     mutationFn: ({ modelId, config }: { modelId: string; config: Partial<RouteConfig> }) =>
       putLLMRoute(modelId, config),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['llm-routes'] })
-      setFeedback({ type: 'success', message: 'Route saved.' })
-      setShowRouteForm(false)
-      setEditingRoute(null)
-      setTimeout(() => setFeedback(null), 3000)
+      toast.success('Route saved.')
+      closeRouteForm()
     },
     onError: (error: Error) => setFormError(error.message),
   })
@@ -100,14 +93,14 @@ export default function LLMPlex() {
     mutationFn: (modelId: string) => deleteLLMRoute(modelId, routes.data?.find(route => route.model_id === modelId)?.revision),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['llm-routes'] })
-      setFeedback({ type: 'success', message: 'Route deleted.' })
+      toast.success('Route deleted.')
       setDeleteConfirm(null)
-      setTimeout(() => setFeedback(null), 3000)
     },
     onError: (error: Error) => setDeleteError(error.message),
   })
 
-  const openNewRouteForm = () => {
+  const openNewRouteForm = (event: { currentTarget: HTMLElement }) => {
+    opener.current = event.currentTarget
     setFormData({
       model_id: '',
       backends: [],
@@ -120,7 +113,8 @@ export default function LLMPlex() {
     setShowRouteForm(true)
   }
 
-  const openEditRouteForm = (route: RouteConfig) => {
+  const openEditRouteForm = (route: RouteConfig, event: { currentTarget: HTMLElement }) => {
+    opener.current = event.currentTarget
     setFormData({
       model_id: route.model_id,
       backends: route.backends,
@@ -209,16 +203,24 @@ export default function LLMPlex() {
 
   const retryActive = () => { if (tab === 'providers') { void catalog.refetch(); void instances.refetch() } else void routes.refetch() }
   const templates = catalog.data?.templates ?? []
+  const tabs: readonly TabItem<TabId>[] = [
+    { id: 'providers', label: 'Providers', count: catalog.data?.total },
+    { id: 'routes', label: 'Routes', count: routes.data?.length },
+    { id: 'costs', label: 'Costs' },
+    { id: 'surfaces', label: 'Surfaces' },
+    { id: 'batches', label: 'Batches' },
+  ]
 
   return (
     <Page>
       <PageHeader
         module="llmplex"
         title="LLMPlex"
-        description="Model providers behind AIPlex: which models are available, how requests are routed to them, and what they cost."
+        description={metaOf('llmplex').description}
+        actions={<LinkButton variant="primary" to="/deploy?plane=llmplex">Deploy LLM instance</LinkButton>}
       />
 
-      <Tabs label="LLMPlex views" items={TABS} value={tab} onChange={setTab}>
+      <Tabs label="LLMPlex views" items={tabs} value={tab} onChange={setTab}>
         {activeLoading && <Loading label={tab === 'routes' ? 'Loading routes' : 'Loading providers'} />}
         {activeError && <LoadError what={tab === 'routes' ? 'routes' : 'providers'} error={activeError} onRetry={retryActive} />}
 
@@ -268,7 +270,7 @@ export default function LLMPlex() {
                   <tbody>
                     {instances.data.map((inst) => (
                       <tr key={inst.id}>
-                        <Td><Link to={`/instances/${encodeURIComponent(inst.id)}`} className="font-medium text-brand-600 hover:underline">{inst.display_name || inst.id}</Link></Td>
+                        <Td><TextLink to={`/instances/${encodeURIComponent(inst.id)}`} className="font-medium">{inst.display_name || inst.id}</TextLink></Td>
                         <Td muted>{inst.template_id}</Td>
                         <Td><StatusBadge status={inst.status} /></Td>
                       </tr>
@@ -276,7 +278,7 @@ export default function LLMPlex() {
                   </tbody>
                 </Table>
               ) : (
-                <EmptyState action={<LinkButton to="/deploy">Deploy an instance</LinkButton>}>
+                <EmptyState action={<LinkButton to="/deploy?plane=llmplex">Deploy an instance</LinkButton>}>
                   No LLM instances are deployed. Deploying one needs a template from the catalog and the admin or deployer role.
                 </EmptyState>
               )}
@@ -290,72 +292,15 @@ export default function LLMPlex() {
             description="Each rule sends requests for a model to weighted backends, with optional fallbacks and a daily budget."
             actions={<Button variant="primary" onClick={openNewRouteForm}>Add route</Button>}
           >
-            {feedback && <Notice tone={feedback.type === 'success' ? 'ok' : 'denied'} role="status">{feedback.message}</Notice>}
-
-            {routes.data && routes.data.length > 0 ? (
-              <div className="space-y-4">
-                {routes.data.map((rc) => (
-                  <Panel key={rc.model_id} className="space-y-3">
-                    <div className="flex items-start justify-between gap-3">
-                      <p className="min-w-0 break-words font-medium text-fg">{rc.model_id}</p>
-                      <div className="flex shrink-0 gap-2">
-                        <Button size="sm" aria-label={`Edit route ${rc.model_id}`} onClick={() => openEditRouteForm(rc)}>Edit</Button>
-                        <Button size="sm" variant="danger" aria-label={`Delete route ${rc.model_id}`} onClick={() => { setDeleteError(''); setDeleteConfirm(rc.model_id) }}>Delete</Button>
-                      </div>
-                    </div>
-                    <div className="space-y-2">
-                      {rc.backends.map((b, i) => (
-                        <div key={i} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
-                          <StatusBadge status={b.enabled ? 'enabled' : 'disabled'} />
-                          <span className="font-medium text-fg">{providerLabel(b.provider)}</span>
-                          <span className="text-muted">{b.model_id}</span>
-                          <div className="hidden min-w-16 flex-1 sm:block">
-                            <div className="h-1.5 rounded-full bg-surface">
-                              <div className="h-1.5 rounded-full bg-fg" style={{ width: `${b.weight ?? 0}%` }} />
-                            </div>
-                          </div>
-                          <span className="ml-auto w-12 text-right tabular-nums text-muted sm:ml-0">{b.weight == null ? UNKNOWN : `${b.weight}%`}</span>
-                        </div>
-                      ))}
-                    </div>
-                    {rc.fallbacks && rc.fallbacks.length > 0 && (
-                      <p className="text-xs text-muted">
-                        Fallback: {rc.fallbacks.join(' → ')}
-                      </p>
-                    )}
-                    {rc.budget && (
-                      <p className="text-xs text-muted">
-                        Budget: {rc.budget.max_daily_cost_usd == null ? 'no daily cap' : `$${rc.budget.max_daily_cost_usd}/day`}
-                        {rc.budget.max_monthly_cost_usd != null && `, $${rc.budget.max_monthly_cost_usd}/month`}
-                        {rc.budget.max_daily_tokens != null && `, ${rc.budget.max_daily_tokens} tokens/day`}
-                        {(rc.budget.alert_threshold_pct ?? 0) > 0 && ` (alert at ${rc.budget.alert_threshold_pct}%)`}
-                      </p>
-                    )}
-                  </Panel>
-                ))}
-              </div>
-            ) : (
-              <EmptyState>No routing rules are configured. Add a route to send a model's requests to one or more backends.</EmptyState>
-            )}
-
-            {deleteConfirm && (
-              <Modal label="Delete route" onClose={() => setDeleteConfirm(null)}>
-                <Panel className="mx-4 w-full max-w-md space-y-4">
-                  <Section level={3} title="Delete route" description={<>Delete the route for <strong>{deleteConfirm}</strong>? This cannot be undone.</>} />
-                  {deleteError && <Notice tone="denied" role="alert">{deleteError}</Notice>}
-                  <div className="flex gap-2">
-                    <Button variant="danger" onClick={() => deleteRouteMutation.mutate(deleteConfirm)} disabled={deleteRouteMutation.isPending}>
-                      {deleteRouteMutation.isPending ? 'Deleting…' : 'Delete route'}
-                    </Button>
-                    <Button onClick={() => setDeleteConfirm(null)}>Cancel</Button>
-                  </div>
-                </Panel>
-              </Modal>
-            )}
-
             {showRouteForm && (
-              <Modal label={editingRoute ? `Edit route ${editingRoute.model_id}` : 'Add route'} scroll onClose={() => { setShowRouteForm(false); setEditingRoute(null) }}>
-                <Panel className="mx-4 my-8 w-full max-w-2xl space-y-5">
+              <form
+                ref={formRef}
+                aria-label={editingRoute ? `Edit route ${editingRoute.model_id}` : 'Add route'}
+                noValidate
+                onSubmit={(e) => { e.preventDefault(); saveRoute() }}
+                onKeyDown={(e: KeyboardEvent) => { if (e.key === 'Escape') closeRouteForm() }}
+              >
+                <Panel className="max-w-2xl space-y-5">
                   <Section level={3} title={editingRoute ? `Edit route ${editingRoute.model_id}` : 'Add route'} />
 
                   <Field label="Model ID" hint={editingRoute ? 'The model ID of an existing route cannot be changed.' : undefined}>
@@ -373,7 +318,7 @@ export default function LLMPlex() {
                   </Field>
 
                   <Section
-                    level={3}
+                    level={4}
                     title="Backends"
                     actions={<Button size="sm" onClick={addBackend}>Add backend</Button>}
                   >
@@ -427,11 +372,11 @@ export default function LLMPlex() {
                       </div>
                     ))}
                     {formData.backends.length === 0 && (
-                      <p className="text-sm text-muted">No backends yet. Add one to say where this model's requests go.</p>
+                      <EmptyState>No backends yet. Add one to say where this model&rsquo;s requests go.</EmptyState>
                     )}
                   </Section>
 
-                  <Section level={3} title="Fallback models (optional)">
+                  <Section level={4} title="Fallback models (optional)">
                     <Field label="Fallback model ID" hint="Press Enter or choose Add fallback.">
                       {(c) => (
                         <div className="flex gap-2">
@@ -459,7 +404,7 @@ export default function LLMPlex() {
                     )}
                   </Section>
 
-                  <Section level={3} title="Budget (optional)">
+                  <Section level={4} title="Budget (optional)">
                     <div className="grid gap-3 sm:grid-cols-2">
                       <Field label="Max daily cost (USD)" hint="Leave empty for no budget.">
                         {(c) => (
@@ -496,21 +441,71 @@ export default function LLMPlex() {
                   {formError && <Notice tone="denied" role="alert">{formError}</Notice>}
 
                   <div className="flex gap-2">
-                    <Button variant="primary" onClick={saveRoute} disabled={putRouteMutation.isPending}>
+                    <Button type="submit" variant="primary" disabled={putRouteMutation.isPending}>
                       {putRouteMutation.isPending ? 'Saving…' : 'Save route'}
                     </Button>
-                    <Button
-                      onClick={() => {
-                        setShowRouteForm(false)
-                        setEditingRoute(null)
-                      }}
-                    >
-                      Cancel
-                    </Button>
+                    <Button onClick={closeRouteForm}>Cancel</Button>
                   </div>
-                </Panel>
-              </Modal>
+</Panel>
+              </form>
             )}
+
+            {routes.data && routes.data.length > 0 ? (
+              <div className="space-y-4">
+                {routes.data.map((rc) => (
+                  <Panel key={rc.model_id} className="space-y-3">
+                    <div className="flex items-start justify-between gap-3">
+                      <p className="min-w-0 break-words font-medium text-fg">{rc.model_id}</p>
+                      <div className="flex shrink-0 gap-2">
+                        <Button size="sm" aria-label={`Edit route ${rc.model_id}`} onClick={(e) => openEditRouteForm(rc, e)}>Edit</Button>
+                        <Button size="sm" variant="danger" aria-label={`Delete route ${rc.model_id}`} onClick={() => { setDeleteError(''); setDeleteConfirm(rc.model_id) }}>Delete</Button>
+                      </div>
+                    </div>
+                    <div className="space-y-2">
+                      {rc.backends.map((b, i) => (
+                        <div key={i} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+                          <StatusBadge status={b.enabled ? 'enabled' : 'disabled'} />
+                          <span className="font-medium text-fg">{providerLabel(b.provider)}</span>
+                          <span className="text-muted">{b.model_id}</span>
+                          <div className="hidden min-w-16 flex-1 sm:block">
+                            <div className="h-1.5 rounded-full bg-surface">
+                              <div className="h-1.5 rounded-full bg-fg" style={{ width: `${b.weight ?? 0}%` }} />
+                            </div>
+                          </div>
+                          <span className="ml-auto w-12 text-right tabular-nums text-muted sm:ml-0">{b.weight == null ? UNKNOWN : `${b.weight}%`}</span>
+                        </div>
+                      ))}
+                    </div>
+                    {rc.fallbacks && rc.fallbacks.length > 0 && (
+                      <p className="text-xs text-muted">
+                        Fallback: {rc.fallbacks.join(' → ')}
+                      </p>
+                    )}
+                    {rc.budget && (
+                      <p className="text-xs text-muted">
+                        Budget: {rc.budget.max_daily_cost_usd == null ? 'no daily cap' : `$${rc.budget.max_daily_cost_usd}/day`}
+                        {rc.budget.max_monthly_cost_usd != null && `, $${rc.budget.max_monthly_cost_usd}/month`}
+                        {rc.budget.max_daily_tokens != null && `, ${rc.budget.max_daily_tokens} tokens/day`}
+                        {(rc.budget.alert_threshold_pct ?? 0) > 0 && ` (alert at ${rc.budget.alert_threshold_pct}%)`}
+                      </p>
+                    )}
+                    {deleteConfirm === rc.model_id && (
+                      <ConfirmAction
+                        message={<>Delete the route for <strong>{rc.model_id}</strong>? Requests for this model are no longer routed by it. This cannot be undone.</>}
+                        pending={deleteRouteMutation.isPending}
+                        pendingLabel="Deleting…"
+                        error={deleteError || undefined}
+                        onConfirm={() => deleteRouteMutation.mutate(rc.model_id)}
+                        onCancel={() => setDeleteConfirm(null)}
+                      />
+                    )}
+                  </Panel>
+                ))}
+              </div>
+            ) : (
+              <EmptyState>No routing rules are configured. Add a route to send a model's requests to one or more backends.</EmptyState>
+            )}
+
           </Section>
         )}
 

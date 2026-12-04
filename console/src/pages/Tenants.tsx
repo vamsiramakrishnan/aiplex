@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { Fragment, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   deleteTenant,
@@ -14,7 +14,7 @@ import { ErrorNotice } from '../components/Forbidden'
 import { useToast } from '../components/Toast'
 import { useAccess } from '../hooks/useAccess'
 import StatusBadge from '../components/StatusBadge'
-import { Badge, Button, Code, EmptyState, Field, Loading, Page, PageHeader, Panel, Section, Stat, Table, Td, Th, inputClass, selectClass } from '../components/ui'
+import { Badge, Button, Code, ConfirmAction, EmptyState, Field, Loading, Notice, Page, PageHeader, Panel, SearchField, Section, Stat, Table, Td, Th, inputClass, selectClass } from '../components/ui'
 
 const ISOLATION_LABELS: Record<IsolationTier, { label: string; hint: string }> = {
   shared: { label: 'Shared tables', hint: 'Partitioned by verified tenant_id column' },
@@ -86,7 +86,6 @@ export default function Tenants() {
       setEditing(null)
       setForm(EMPTY_FORM)
     },
-    onError: (err) => toast.error(err instanceof Error ? err.message : 'Failed to save tenant.'),
   })
 
   const delMut = useMutation({
@@ -96,10 +95,6 @@ export default function Tenants() {
       if (selectedId === t.id) setSelectedId(null)
       setConfirmingId(null)
       toast.success(`Tenant "${t.id}" deleted.`)
-    },
-    onError: (err) => {
-      setConfirmingId(null)
-      toast.error(err instanceof Error ? err.message : 'Failed to delete tenant.')
     },
   })
 
@@ -147,8 +142,7 @@ export default function Tenants() {
     <Page>
       <PageHeader
         title="Tenants"
-        description={<>Register tenants and review their resources and usage. Tenant boundaries come from verified <Code>aiplex:tenant:&lt;id&gt;</Code> identity claims, never from request headers.</>}
-        meta={data ? <Badge>{data.tenancy_mode === 'multi' ? 'Multi-tenant mode' : 'Single-tenant mode'}</Badge> : undefined}
+        description="Register tenants and review their resources and usage."
         actions={<Button variant="primary" onClick={openCreate}>Register tenant</Button>}
       />
 
@@ -158,7 +152,7 @@ export default function Tenants() {
           <Stat label="Access points" value={totalAPs} detail="Across all listed tenants" />
           <Stat label="Budgets" value={totalBudgets} detail="Configured in QuotaPlex" />
           <Stat
-            label="Requests, 24h"
+            label="Requests (24h)"
             value={withUsage.length ? total24hReqs.toLocaleString() : 'unknown'}
             detail={withUsage.length < all.length ? `${all.length - withUsage.length} of ${all.length} tenants have no usage data` : 'From the usage ledger'}
           />
@@ -201,6 +195,7 @@ export default function Tenants() {
                 {(c) => <input {...c} type="text" value={form.description} onChange={field('description')} placeholder="PCI-scoped AI coding & agent workloads" className={inputClass} />}
               </Field>
             </div>
+            {saveMut.isError && <Notice tone="denied" role="alert">{saveMut.error instanceof Error ? saveMut.error.message : 'Failed to save tenant.'}</Notice>}
             <div className="flex gap-2">
               <Button type="submit" variant="primary" disabled={saveMut.isPending}>{saveMut.isPending ? 'Saving…' : editing ? 'Update tenant' : 'Create tenant'}</Button>
               <Button onClick={() => setShowForm(false)}>Cancel</Button>
@@ -211,14 +206,17 @@ export default function Tenants() {
 
       {query.isError && <ErrorNotice error={query.error} need="admin" what="tenant directory" onRetry={() => query.refetch()} />}
 
-      <Section title="Tenant directory">
-        <Field label="Filter tenants">{(c) => <input {...c} type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="ID, name or domain" className={inputClass} />}</Field>
+      <Section
+        title="Tenant directory"
+        description={<>Tenant boundaries come from verified <Code>aiplex:tenant:&lt;id&gt;</Code> identity claims, never from request headers.</>}
+      >
+        {all.length > 0 && <SearchField label="Search tenants" placeholder="ID, name or domain" value={search} onChange={setSearch} />}
         {query.isLoading ? (
           <Loading label="Loading tenants" />
         ) : all.length === 0 ? (
           !query.isError && <EmptyState action={<Button onClick={openCreate}>Register tenant</Button>}>No tenants are registered.</EmptyState>
         ) : tenants.length === 0 ? (
-          <EmptyState>No tenants match the filter.</EmptyState>
+          <EmptyState>{`No tenants match “${search.trim()}”.`}</EmptyState>
         ) : (
           <Table caption="Tenant directory">
             <thead>
@@ -228,8 +226,8 @@ export default function Tenants() {
                 <Th>Isolation</Th>
                 <Th align="right">Access points</Th>
                 <Th align="right">Budgets</Th>
-                <Th align="right">24h requests</Th>
-                <Th align="right">24h spend</Th>
+                <Th align="right">Requests (24h)</Th>
+                <Th align="right">Spend (24h)</Th>
                 <Th><span className="sr-only">Actions</span></Th>
               </tr>
             </thead>
@@ -238,10 +236,11 @@ export default function Tenants() {
                 const costs = t.usage_24h?.cost_totals ?? []
                 const unknownCosts = t.usage_24h?.unknown_cost_records ?? 0
                 return (
-                  <tr key={t.id} className="hover:bg-surface">
+                  <Fragment key={t.id}>
+                  <tr className="hover:bg-surface">
                     <Td>
                       <div className="flex items-center gap-2">
-                        <span className="font-medium">{t.spec.display_name || t.id}</span>
+                        <Button variant="link" aria-expanded={selectedId === t.id} aria-controls="tenant-inspection" onClick={() => setSelectedId(selectedId === t.id ? null : t.id)}>{t.spec.display_name || t.id}</Button>
                         {t.is_home && <Badge>Home</Badge>}
                       </div>
                       <Code>{t.id}</Code>
@@ -260,26 +259,30 @@ export default function Tenants() {
                       {costs.length > 0
                         ? costs.map((c, i) => <div key={i}>{formatTotal(c)}</div>)
                         : unknownCosts > 0
-                          ? <span className="text-status-warning-fg">unknown ({unknownCosts})</span>
+                          ? <StatusBadge status={`unknown (${unknownCosts})`} tone="warning" />
                           : <span className="text-muted">{t.usage_24h ? 'none' : 'unknown'}</span>}
                     </Td>
                     <Td>
                       <div className="flex flex-wrap justify-end gap-2">
-                        <Button size="sm" aria-label={`Inspect ${t.id}`} onClick={() => setSelectedId(t.id)}>Inspect</Button>
                         <Button size="sm" aria-label={`Edit ${t.id}`} onClick={() => openEdit(t)}>Edit</Button>
                         {!t.is_home && t.registered && (
-                          <Button size="sm" variant="danger" aria-label={`Delete ${t.id}`} disabled={delMut.isPending} onClick={() => setConfirmingId(t.id)}>Delete</Button>
+                          <Button size="sm" variant="danger" aria-label={`Delete ${t.id}`} disabled={delMut.isPending} onClick={() => { delMut.reset(); setConfirmingId(t.id) }}>Delete</Button>
                         )}
                       </div>
-                      {confirmingId === t.id && (
-                        <div role="alertdialog" aria-label={`Confirm deletion of ${t.id}`} className="mt-2 flex flex-wrap items-center justify-end gap-2 text-xs">
-                          <span>Delete tenant {t.id}? Its registration is removed; resources keep their tenant label.</span>
-                          <Button size="sm" variant="danger" autoFocus disabled={delMut.isPending} onClick={() => delMut.mutate(t)}>Delete tenant</Button>
-                          <Button size="sm" onClick={() => setConfirmingId(null)}>Cancel</Button>
-                        </div>
-                      )}
                     </Td>
                   </tr>
+                  {confirmingId === t.id && (
+                    <ConfirmAction
+                      colSpan={8}
+                      message={`Delete tenant ${t.id}? Its registration is removed; resources keep their tenant label.`}
+                      pending={delMut.isPending}
+                      pendingLabel="Deleting…"
+                      error={delMut.isError ? (delMut.error instanceof Error ? delMut.error.message : 'Failed to delete tenant.') : undefined}
+                      onConfirm={() => delMut.mutate(t)}
+                      onCancel={() => { delMut.reset(); setConfirmingId(null) }}
+                    />
+                  )}
+                  </Fragment>
                 )
               })}
             </tbody>
@@ -288,7 +291,7 @@ export default function Tenants() {
       </Section>
 
       {selectedId && (
-        <Section
+        <div id="tenant-inspection"><Section
           title="Tenant inspection"
           description={<>Resource footprint for <Code>{selectedId}</Code>.</>}
           actions={<Button onClick={() => setSelectedId(null)}>Close</Button>}
@@ -313,7 +316,7 @@ export default function Tenants() {
               </p>
             </div>
           ) : null}
-        </Section>
+        </Section></div>
       )}
     </Page>
   )

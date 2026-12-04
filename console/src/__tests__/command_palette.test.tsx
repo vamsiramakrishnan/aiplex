@@ -156,11 +156,27 @@ describe('Command palette', () => {
     expect(opener).toHaveFocus()
   })
 
-  it('links a crumb only when its prefix is a screen', () => {
+  it('never links a crumb to a screen that does not exist', () => {
     access = accessFrom(['admin'])
+    // There is no /instances screen: an instance page has no breadcrumb, and its header links to its module's page.
     render(<MemoryRouter initialEntries={['/instances/abc']}><Routes><Route element={<Layout />}><Route path="*" element={<p>page</p>} /></Route></Routes></MemoryRouter>)
+    expect(screen.queryByRole('navigation', { name: 'Breadcrumb' })).toBeNull()
+    expect(document.querySelector('a[href="/instances"]')).toBeNull()
+  })
+
+  it('shows breadcrumbs only on object routes and links the parents', () => {
+    access = accessFrom(['admin'])
+    const at = (path: string) => render(<MemoryRouter initialEntries={[path]}><Routes><Route element={<Layout />}><Route path="*" element={<p>page</p>} /></Route></Routes></MemoryRouter>)
+    const edit = at('/access-points/ap%201/edit')
     const crumbs = screen.getByRole('navigation', { name: 'Breadcrumb' })
-    expect(within(crumbs).queryByRole('link')).toBeNull()
-    expect(crumbs).toHaveTextContent('Instances/abc')
+    expect(within(crumbs).getByRole('link', { name: 'Access points' })).toHaveAttribute('href', '/access-points')
+    expect(within(crumbs).getByRole('link', { name: 'ap 1' })).toHaveAttribute('href', '/access-points/ap%201')
+    expect(crumbs).toHaveTextContent('Access points/ap 1/Edit')
+    edit.unmount()
+    for (const path of ['/quotaplex/budgets', '/identity/users', '/access-points', '/access-points/new']) {
+      const view = at(path)
+      expect(screen.queryByRole('navigation', { name: 'Breadcrumb' })).toBeNull()
+      view.unmount()
+    }
   })
 })

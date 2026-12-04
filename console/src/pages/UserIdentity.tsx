@@ -9,7 +9,9 @@ import { StepList } from '../components/SetupSteps'
 import UserProviderForm, { describeProviderError } from '../components/UserProviderForm'
 import RefreshGroups from '../components/RefreshGroups'
 import UserTokenTest from '../components/UserTokenTest'
-import { Button, Code, DescriptionList, EmptyState, Loading, Notice, Page, PageHeader, Panel, Section, StatusBadge, Table, Td, Th } from '../components/ui'
+import { Fragment } from 'react'
+import { useToast } from '../components/Toast'
+import { Button, Code, ConfirmAction, DescriptionList, EmptyState, Loading, Notice, Page, PageHeader, Panel, Section, StatusBadge, Table, Td, Th } from '../components/ui'
 
 function PlanView({ plan, onClose }: { plan: UserPlan; onClose: () => void }) {
   return (
@@ -44,7 +46,7 @@ export default function UserIdentity() {
   const [form, setForm] = useState<{ mode: 'add' } | { mode: 'edit'; provider: UserProvider } | null>(null)
   const [plan, setPlan] = useState<UserPlan | null>(null)
   const [testing, setTesting] = useState<string | null>(null)
-  const [notice, setNotice] = useState('')
+  const toast = useToast()
   const [warnings, setWarnings] = useState<string[]>([])
   const [refreshing, setRefreshing] = useState<UserProvider | null>(null)
   const refresh = () => queryClient.invalidateQueries({ queryKey: ['user-providers'] })
@@ -52,7 +54,7 @@ export default function UserIdentity() {
   const planMutation = useMutation({ mutationFn: planUserProvider, onSuccess: setPlan })
   const remove = useMutation({
     mutationFn: (p: UserProvider) => deleteUserProvider(p.id, p.revision),
-    onSuccess: (_d, p) => { setNotice(`Removed provider ${p.id}.`); if (plan?.provider.id === p.id) setPlan(null); void refresh() },
+    onSuccess: (_d, p) => { toast.success(`Removed provider ${p.id}.`); setConfirming(null); if (plan?.provider.id === p.id) setPlan(null); void refresh() },
     onError: () => void refresh(),
   })
   const [confirming, setConfirming] = useState<string | null>(null)
@@ -66,7 +68,7 @@ export default function UserIdentity() {
     <Page>
       <PageHeader
         title="User identity"
-        description="Trust your organisation's identity provider so people sign in to AIPlex-governed models and tools with their own accounts."
+        description="Trust your organization's identity provider so people sign in to AIPlex-governed models and tools with their own accounts."
         actions={<Button variant={form ? 'secondary' : 'primary'} disabledReason={catalog ? undefined : presets.error ? 'The provider catalog could not be loaded.' : 'The provider catalog has not loaded.'} onClick={() => setForm(form ? null : { mode: 'add' })}>{form ? 'Cancel' : 'Add provider'}</Button>}
       />
 
@@ -81,8 +83,7 @@ export default function UserIdentity() {
           {forbidden ? 'You do not have access to user identity providers (administrator or deployer role required).' : `Could not load user identity providers: ${(loadError as Error).message}`}
         </Notice>
       )}
-      {notice && <Notice tone="ok" role="status">{notice}</Notice>}
-      {warnings.length > 0 && <ul aria-label="Warnings" className="list-disc pl-5 text-sm text-status-warning-fg">{warnings.map(w => <li key={w}>{w}</li>)}</ul>}
+      {warnings.length > 0 && <Notice tone="warning" role="status"><ul aria-label="Warnings" className="list-disc pl-5">{warnings.map(w => <li key={w}>{w}</li>)}</ul></Notice>}
 
       {form && catalog && (
         <UserProviderForm
@@ -90,13 +91,10 @@ export default function UserIdentity() {
           presets={catalog.presets}
           existing={form.mode === 'edit' ? form.provider : undefined}
           onCancel={() => setForm(null)}
-          onDone={(saved) => { setForm(null); setNotice(`Saved provider ${saved.id}.`); setWarnings(saved.warnings ?? []); void refresh() }}
+          onDone={(saved) => { setForm(null); toast.success(`Saved provider ${saved.id}.`); setWarnings(saved.warnings ?? []); void refresh() }}
         />
       )}
 
-      {remove.error && (
-        <Notice tone="denied" role="alert">{describeProviderError(remove.error, 'Could not remove provider')}</Notice>
-      )}
       {planMutation.error && <Notice tone="denied" role="alert">{describeProviderError(planMutation.error, 'Could not build the setup plan')}</Notice>}
 
       {providers.data && !providers.error && (
@@ -115,30 +113,37 @@ export default function UserIdentity() {
               </thead>
               <tbody>
                 {providers.data.map(p => (
-                  <tr key={p.id}>
-                    <Td mono>{p.display_name ? `${p.display_name} (${p.id})` : p.id}</Td>
+                  <Fragment key={p.id}>
+                  <tr>
+                    <Td>{p.display_name ? <><span className="font-medium">{p.display_name}</span><div><Code>{p.id}</Code></div></> : <Code>{p.id}</Code>}</Td>
                     <Td>{presetName(p.preset)}</Td>
                     <Td mono className="break-all">{p.issuer}</Td>
                     <Td mono className="break-all">{p.audience}</Td>
                     <Td mono>{p.subject_claim}</Td>
-                    <Td><StatusBadge status={p.disabled ? 'disabled' : 'enabled'} tone={p.disabled ? 'unknown' : 'ok'} /></Td>
+                    <Td><StatusBadge status={p.disabled ? 'disabled' : 'enabled'} /></Td>
                     <Td>
                       <div className="flex flex-wrap items-center gap-2">
                         <Button size="sm" aria-label={`Edit provider ${p.id}`} onClick={() => setForm({ mode: 'edit', provider: p })}>Edit</Button>
                         <Button size="sm" aria-label={`Show setup plan for ${p.id}`} onClick={() => planMutation.mutate(p.id)}>Plan</Button>
                         {p.directory && <Button size="sm" aria-label={`Refresh groups for a user of ${p.id}`} onClick={() => setRefreshing(p)}>Refresh groups</Button>}
                         <Button size="sm" aria-label={`Test a token against ${p.id}`} onClick={() => setTesting(p.id)}>Test</Button>
-                        <Button variant="danger" size="sm" aria-label={`Remove provider ${p.id}`} onClick={() => setConfirming(p.id)}>Remove</Button>
+                        <Button variant="danger" size="sm" aria-label={`Remove provider ${p.id}`} onClick={() => { remove.reset(); setConfirming(p.id) }}>Remove</Button>
                       </div>
-                      {confirming === p.id && (
-                        <div role="alertdialog" aria-label={`Confirm removal of ${p.id}`} className="mt-2 flex flex-wrap items-center gap-2 text-xs">
-                          Users from this provider can no longer sign in.
-                          <Button variant="danger" size="sm" onClick={() => { setConfirming(null); remove.mutate(p) }}>Confirm remove</Button>
-                          <Button size="sm" onClick={() => setConfirming(null)}>Cancel</Button>
-                        </div>
-                      )}
                     </Td>
                   </tr>
+                  {confirming === p.id && (
+                    <ConfirmAction
+                      colSpan={7}
+                      message={`Remove provider ${p.id}? Users from this provider can no longer sign in.`}
+                      confirmLabel="Confirm remove"
+                      pendingLabel="Removing…"
+                      pending={remove.isPending}
+                      error={remove.error ? describeProviderError(remove.error, 'Could not remove provider') : undefined}
+                      onConfirm={() => remove.mutate(p)}
+                      onCancel={() => { remove.reset(); setConfirming(null) }}
+                    />
+                  )}
+                  </Fragment>
                 ))}
               </tbody>
             </Table>

@@ -1,12 +1,13 @@
 import { useState, useEffect } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { Link, useSearchParams } from 'react-router-dom'
+import { useSearchParams } from 'react-router-dom'
 import { deployInstance, getCatalog, type Template, type Manifest, applyManifest } from '../api/client'
 import { useModules } from '../hooks/useModules'
 import {
-  Page, PageHeader, Panel, Button, Tabs, EmptyState, Loading, LoadError, Field, inputClass, textareaClass, checkboxClass,
-  DescriptionList, CodeBlock, Notice, StatusBadge,
+  Page, PageHeader, Panel, Button, Tabs, EmptyState, Loading, LoadError, Field, inputClass, textareaClass, radioClass,
+  DescriptionList, CodeBlock, Notice, Badge, Steps, TextLink,
 } from '../components/ui'
+import { moduleMeta } from '../moduleMeta'
 
 type Step = 'plane' | 'template' | 'config' | 'review'
 
@@ -34,7 +35,9 @@ export default function Deploy() {
 function DeployWizard() {
   const queryClient = useQueryClient()
   const { enabled, loading: modulesLoading, error: modulesError } = useModules()
-  const deployable = enabled.filter((module) => ['mcplex', 'a2aplex', 'llmplex', 'skillsplex'].includes(module.name))
+  // The same order, name and description as the navigation and each module's page: all from the module registry.
+  const navOrder = (name: string) => moduleMeta.find((m) => m.name === name)?.navOrder ?? Number.MAX_SAFE_INTEGER
+  const deployable = enabled.filter((module) => ['mcplex', 'a2aplex', 'llmplex', 'skillsplex'].includes(module.name)).sort((a, b) => navOrder(a.name) - navOrder(b.name))
   const availablePlanes = deployable.map((module) => module.name)
   const availableKey = availablePlanes.join(',')
   const [searchParams] = useSearchParams()
@@ -95,20 +98,12 @@ function DeployWizard() {
     },
   })
 
-  const steps: { key: Step; label: string }[] = [
-    { key: 'plane', label: 'Choose module' },
-    { key: 'template', label: 'Pick template' },
-    { key: 'config', label: 'Configure' },
-    { key: 'review', label: 'Review and deploy' },
+  const steps: { id: Step; label: string }[] = [
+    { id: 'plane', label: 'Choose module' },
+    { id: 'template', label: 'Pick template' },
+    { id: 'config', label: 'Configure' },
+    { id: 'review', label: 'Review and deploy' },
   ]
-  const stepIndex = steps.findIndex((x) => x.key === step)
-
-  const planeDescriptions: Record<string, string> = {
-    mcplex: 'Deploy MCP servers that expose tools to AI agents (search, database, APIs)',
-    a2aplex: 'Deploy A2A agents that other agents can delegate tasks to',
-    llmplex: 'Configure LLM model routing, failover, and cost budgets',
-    skillsplex: 'Deploy skill servers that host invokable skill bundles for agents',
-  }
 
   if (modulesLoading) return <Loading label="Loading modules" />
   if (modulesError) return <LoadError what="modules" error={modulesError} />
@@ -122,23 +117,19 @@ function DeployWizard() {
     <div className="space-y-6">
       {deploy.isSuccess && deploy.data && (
         <Notice tone="ok" role="status">
-          Deployment request completed for <Link className="underline" to={`/instances/${encodeURIComponent(deploy.data.id)}`}>{deploy.data.id}</Link>. Reported status: {deploy.data.status}.
+          Deployment request completed for <TextLink to={`/instances/${encodeURIComponent(deploy.data.id)}`}>{deploy.data.id}</TextLink>. Reported status: {deploy.data.status}.
         </Notice>
       )}
 
-      <ol aria-label="Steps" className="flex flex-wrap gap-x-6 gap-y-1 text-sm">
-        {steps.map((s, i) => (
-          <li key={s.key} aria-current={step === s.key ? 'step' : undefined} className={step === s.key ? 'font-medium text-fg' : 'text-muted'}>
-            {i + 1}. {s.label}{stepIndex > i ? ' (done)' : ''}
-          </li>
-        ))}
-      </ol>
+      <Steps label="Steps" steps={steps} current={step} />
 
       {step === 'plane' && (
         <div className="space-y-4">
           <p className="text-sm text-muted">What do you want to deploy?</p>
           <div role="radiogroup" aria-label="Module to deploy to" className="grid gap-3">
-            {deployable.map(({ name: p, label }) => (
+            {deployable.map(({ name: p, label }) => {
+              const meta = moduleMeta.find((m) => m.name === p)
+              return (
               <div key={p} className={'rounded-md border bg-canvas p-4 ' + (plane === p ? 'border-brand-600' : 'border-line')}>
                 <label className="flex cursor-pointer items-start gap-3">
                   <input
@@ -147,15 +138,19 @@ function DeployWizard() {
                     value={p}
                     checked={plane === p}
                     onChange={() => setPlane(p)}
-                    className={checkboxClass + ' mt-0.5'}
+                    className={radioClass + ' mt-0.5 shrink-0'}
                   />
                   <span className="min-w-0">
-                    <span className="block text-sm font-medium text-fg">{label}</span>
-                    <span className="mt-1 block text-sm text-muted">{planeDescriptions[p]}</span>
+                    <span className="flex items-center gap-2 text-sm font-medium text-fg">
+                      {meta && <span aria-hidden="true" className={'h-2 w-2 shrink-0 rounded-full ' + meta.dot} />}
+                      {label}
+                    </span>
+                    {meta && <span className="mt-1 block text-sm text-muted">{meta.description}</span>}
                   </span>
                 </label>
               </div>
-            ))}
+              )
+            })}
           </div>
           <Button variant="primary" disabledReason={plane ? undefined : 'Choose a module first.'} onClick={() => setStep('template')}>Choose template</Button>
         </div>
@@ -176,7 +171,7 @@ function DeployWizard() {
                     <div className="min-w-0 space-y-1">
                       <div className="flex items-center gap-2">
                         <span className="text-sm font-medium text-fg">{t.name}</span>
-                        {t.verified && <StatusBadge status="verified" tone="ok" />}
+                        {t.verified && <Badge>Verified</Badge>}
                       </div>
                       <p className="text-xs text-muted">{t.description}</p>
                       {t.provider && <p className="text-xs text-muted">Provider: {t.provider}</p>}

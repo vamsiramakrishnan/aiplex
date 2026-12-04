@@ -5,9 +5,10 @@ import { ErrorNotice, isForbidden } from '../components/Forbidden'
 import { useToast } from '../components/Toast'
 import {
   Button, Code, DescriptionList, EmptyState, Field, LoadError, Loading, Page, PageHeader, Panel, Section,
-  StatusBadge, Table, Td, Th, inputClass, selectClass, type Tone,
+  Pager, StatusBadge, Table, Td, Th, Time, inputClass, selectClass, type Tone,
 } from '../components/ui'
 import { useAccess } from '../hooks/useAccess'
+import ShortId from '../components/ShortId'
 
 /** The resource kinds and action verbs the server records (pkg/audit ClassifyMutation); the filter matches them exactly. */
 export const RESOURCE_KINDS = [
@@ -90,7 +91,7 @@ export default function AuditLog() {
         title="Audit log"
         description="A content-free record of control-plane changes, each tied to its principal, tenant, request ID and trace ID; secrets and prompts are never logged."
         actions={<>
-          <Button variant="ghost" onClick={() => query.refetch()}>Refresh</Button>
+          <Button onClick={() => query.refetch()}>Reload</Button>
           {access.isAdmin && (
             <Button variant="secondary" disabled={exporting} onClick={handleExport}>
               {exporting ? 'Exporting…' : 'Export SIEM NDJSON'}
@@ -139,7 +140,7 @@ export default function AuditLog() {
           <Table caption="Audit events">
             <thead>
               <tr>
-                <Th>Time (UTC)</Th>
+                <Th>Time</Th>
                 <Th>Action</Th>
                 <Th>Resource</Th>
                 <Th>Principal</Th>
@@ -151,7 +152,6 @@ export default function AuditLog() {
               {events.map((ev) => {
                 const isOpen = expanded === ev.id
                 const detailId = `audit-detail-${ev.id}`
-                const time = ev.timestamp.replace('T', ' ').slice(0, 19)
                 const details = [
                   { term: 'Path', detail: <Code>{ev.path}</Code> },
                   { term: 'Tenant ID', detail: <Code>{ev.tenant_id}</Code> },
@@ -164,7 +164,7 @@ export default function AuditLog() {
                   <Fragment key={ev.id}>
                     <tr onClick={() => setExpanded(isOpen ? null : ev.id)} className="cursor-pointer hover:bg-surface">
                       <Td className="whitespace-nowrap">
-                        <Button variant="ghost" size="sm" aria-expanded={isOpen} aria-controls={detailId} className="-ml-2.5 font-mono tabular-nums">{time}</Button>
+                        <Button variant="ghost" size="sm" aria-expanded={isOpen} aria-controls={detailId} className="-ml-2.5 tabular-nums"><Time value={ev.timestamp} /></Button>
                       </Td>
                       <Td>
                         <span className="font-mono text-xs font-medium">{ev.method}</span>
@@ -174,7 +174,7 @@ export default function AuditLog() {
                         <span className="font-medium">{ev.resource_kind}</span>
                         {ev.resource_id && <span className="ml-1.5"><Code>{ev.resource_id}</Code></span>}
                       </Td>
-                      <Td mono className="max-w-48 truncate" title={ev.principal_id}>{ev.principal_id}</Td>
+                      <Td mono><ShortId value={ev.principal_id} /></Td>
                       <Td><StatusBadge status={String(ev.status_code)} tone={codeTone(ev.status_code)} /></Td>
                       <Td numeric mono muted>{ev.duration_ms} ms</Td>
                     </tr>
@@ -192,13 +192,16 @@ export default function AuditLog() {
           </Table>
         )}
         {query.data && !query.isError && (
-          <div className="flex items-center justify-between gap-4 text-sm text-muted">
-            <span>{events.length} {events.length === 1 ? 'event' : 'events'} on this page</span>
-            <div className="flex gap-2">
-              {cursors.length > 0 && <Button size="sm" variant="secondary" onClick={prevPage}>Newer</Button>}
-              {query.data.next_cursor && <Button size="sm" variant="secondary" onClick={() => nextPage(query.data!.next_cursor!)}>Older</Button>}
-            </div>
-          </div>
+          <Pager
+            page={cursors.length + 1}
+            hasPrevious={cursors.length > 0}
+            hasNext={!!query.data.next_cursor}
+            previousLabel="Newer"
+            nextLabel="Older"
+            onPrevious={prevPage}
+            onNext={() => nextPage(query.data!.next_cursor!)}
+            summary={`${events.length} ${events.length === 1 ? 'event' : 'events'} on this page`}
+          />
         )}
       </Section>
     </Page>

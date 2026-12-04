@@ -3,8 +3,8 @@ import { useQuery } from '@tanstack/react-query'
 import { listSubjects, type OverviewSubject, type SubjectKind } from '../api/overview'
 import { errorStatus } from '../api/accessPoints'
 import SubjectTable, { type SubjectRow } from './SubjectTable'
-import { CostText, RequestsText, TokensText, lastSeenShort, lastSeenText } from './OverviewUsageCells'
-import { Button, LoadError, Loading, Notice } from './ui'
+import { CostText, LastSeen, RequestsText, TokensText } from './OverviewUsageCells'
+import { LoadError, Loading, Notice, Pager } from './ui'
 
 const KIND_NOUN: Record<SubjectKind, string> = { agent: 'agents', user: 'users', client: 'clients' }
 
@@ -47,19 +47,16 @@ export default function SubjectsPanel({ kind, since, onOpen }: { kind: SubjectKi
         hideKind
         columns={[
           { header: 'Access points', cell: r => { const aps = byId.get(r.id)?.access_points ?? []; return aps.length ? aps.join(', ') : '—' } },
-          { header: 'Last seen', cell: r => (page.usage_available ? <span className="whitespace-nowrap" title={lastSeenText(byId.get(r.id)?.last_seen)}>{lastSeenShort(byId.get(r.id)?.last_seen)}</span> : 'unknown') },
+          { header: 'Last seen', cell: r => (page.usage_available ? <span className="whitespace-nowrap"><LastSeen value={byId.get(r.id)?.last_seen} /></span> : 'unknown') },
           { header: 'Requests', numeric: true, cell: r => <RequestsText usage={page.usage_available ? byId.get(r.id)?.usage : null} /> },
           { header: 'Tokens', numeric: true, cell: r => <TokensText usage={page.usage_available ? byId.get(r.id)?.usage : null} /> },
           { header: 'Cost', numeric: true, cell: r => <CostText usage={page.usage_available ? byId.get(r.id)?.usage : null} /> },
         ]}
-        actions={r => <Button variant="link" aria-label={`Details for ${r.id}`} data-details-for={r.id} onClick={() => onOpen(byId.get(r.id)!)}>Details</Button>}
+        onOpen={r => onOpen(byId.get(r.id)!)}
       />
       {rows.length > 0 && (
-        <div className="flex items-center gap-3">
-          <Button size="sm" disabled={cursors.length <= 1} onClick={() => setCursors(c => c.slice(0, -1))}>Previous</Button>
-          <span className="text-xs text-muted">Page {cursors.length}</span>
-          <Button size="sm" disabled={!page.next_cursor} onClick={() => setCursors(c => [...c, page.next_cursor!])}>Next</Button>
-        </div>
+        <Pager page={cursors.length} hasPrevious={cursors.length > 1} hasNext={!!page.next_cursor}
+          onPrevious={() => setCursors(c => c.slice(0, -1))} onNext={() => setCursors(c => [...c, page.next_cursor!])} />
       )}
     </div>
   )

@@ -1,9 +1,9 @@
 import { useState } from 'react'
+import { metaOf } from '../moduleMeta'
 import { useQuery } from '@tanstack/react-query'
-import { useNavigate } from 'react-router-dom'
 import { getCatalog, authenticatedRequest } from '../api/client'
 import ShortId from '../components/ShortId'
-import { Badge, Button, Code, EmptyState, Field, LoadError, Loading, Page, PageHeader, Panel, Section, StatusBadge, Table, Td, Th, Tabs, inputClass } from '../components/ui'
+import { Badge, Button, Code, EmptyState, LinkButton, LoadError, Loading, Page, PageHeader, Panel, SearchField, Section, StatusBadge, Table, Td, TextLink, Th, Tabs } from '../components/ui'
 
 interface SkillServer {
   instance_id: string
@@ -34,7 +34,6 @@ const getInvocations = () =>
 type Tab = 'servers' | 'catalog' | 'invocations'
 
 export default function SkillsPlex() {
-  const navigate = useNavigate()
   const [tab, setTab] = useState<Tab>('servers')
   const [search, setSearch] = useState('')
 
@@ -55,8 +54,8 @@ export default function SkillsPlex() {
       <PageHeader
         module="skillsplex"
         title="SkillsPlex"
-        description="Deploy skill servers that serve skill bundles to agents, and review which skills agents invoked."
-        actions={<Button variant="primary" onClick={() => navigate('/deploy?plane=skillsplex')}>Deploy skill server</Button>}
+        description={metaOf('skillsplex').description}
+        actions={<LinkButton variant="primary" to="/deploy?plane=skillsplex">Deploy skill server</LinkButton>}
       />
       <Tabs
         label="SkillsPlex views"
@@ -73,9 +72,7 @@ export default function SkillsPlex() {
 
         {tab === 'servers' && !activeQuery.isLoading && !activeQuery.error && (
           <Section title="Running skill servers" description="Skill servers that are deployed and reachable through SkillsPlex.">
-            <Field label="Search skill servers" className="max-w-sm">
-              {(control) => <input {...control} type="search" placeholder="Name or ID" value={search} onChange={(e) => setSearch(e.target.value)} className={inputClass} />}
-            </Field>
+            {!!servers.data?.length && <SearchField label="Search skill servers" placeholder="Name or ID" value={search} onChange={setSearch} />}
             {filteredServers.length > 0 ? (
               <div className="grid gap-4 md:grid-cols-2">
                 {filteredServers.map((s) => (
@@ -91,14 +88,14 @@ export default function SkillsPlex() {
                         {s.skills.map((scope) => <Badge key={scope}>{scope.replace('skill:invoke:', '')}</Badge>)}
                       </div>
                     )}
-                    <a href={`${s.url}/.well-known/skills.json`} className="block text-sm text-brand-600 hover:underline">View skills manifest</a>
+                    <TextLink href={`${s.url}/.well-known/skills.json`} className="block text-sm">View skills manifest</TextLink>
                   </Panel>
                 ))}
               </div>
             ) : servers.data?.length === 0 ? (
               <EmptyState action={<Button onClick={() => setTab('catalog')}>Browse catalog</Button>}>No skill servers deployed yet.</EmptyState>
             ) : (
-              <EmptyState>No servers match your search.</EmptyState>
+              <EmptyState>No skill servers match &ldquo;{search}&rdquo;.</EmptyState>
             )}
           </Section>
         )}
@@ -114,7 +111,7 @@ export default function SkillsPlex() {
                       {t.verified && <Badge>Verified</Badge>}
                     </div>
                     <p className="text-sm text-muted">{t.description}</p>
-                    <Button onClick={() => navigate(`/deploy?plane=skillsplex&template=${t.id}`)}>Deploy</Button>
+                    <LinkButton to={`/deploy?plane=skillsplex&template=${t.id}`} aria-label={`Deploy ${t.name}`}>Deploy</LinkButton>
                   </Panel>
                 ))}
               </div>

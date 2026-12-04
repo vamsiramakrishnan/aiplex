@@ -1,6 +1,6 @@
 import { UNKNOWN, countNoun, formatCount, formatTotal, type Count } from '../api/usage'
 import type { OverviewUsage, OverviewUsageGroup } from '../api/overview'
-import { EmptyState, Table, Td, Th } from './ui'
+import { EmptyState, Table, Td, Th, Time } from './ui'
 
 const hasRecords = (u: OverviewUsage) => Number(u.records) > 0 || (typeof u.records === 'string' && u.records !== '0')
 
@@ -54,17 +54,9 @@ export function CostText({ usage }: { usage: OverviewUsage | null | undefined })
   )
 }
 
-export function lastSeenText(iso: string | null | undefined): string {
-  if (!iso) return 'never seen in ledger'
-  const d = new Date(iso)
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString()
-}
-
-/** Short form for a table cell: "3 Dec, 22:16". The full timestamp belongs in the title. */
-export function lastSeenShort(iso: string | null | undefined): string {
-  if (!iso) return 'never seen in ledger'
-  const d = new Date(iso)
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+/** When a caller was last seen in the ledger: the time, or "never seen in ledger" when the ledger has no record of it. */
+export function LastSeen({ value }: { value: string | null | undefined }) {
+  return value ? <Time value={value} /> : <>never seen in ledger</>
 }
 
 /** Usage grouped by model or tool, with the same unknown-vs-zero rules. */

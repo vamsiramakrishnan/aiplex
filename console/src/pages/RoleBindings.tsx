@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import ScopeSelector from '../components/ScopeSelector'
-import { Button, EmptyState, Field, Loading, LoadError, Notice, Panel, Section, Table, Td, Th, checkboxClass, inputClass, selectClass } from '../components/ui'
+import { Button, ConfirmAction, EmptyState, Field, Loading, LoadError, Notice, Panel, Section, Table, Td, Th, inputClass, radioClass, selectClass } from '../components/ui'
 import { ADMIN_REASON, useAccess } from '../hooks/useAccess'
 import {
   ROLES, createRoleBinding, deleteRoleBinding, errorStatus, isRevisionConflict, listRoleBindings, listRoles, updateRoleBinding,
@@ -30,7 +30,7 @@ export default function RoleBindings() {
     description="A role binding gives every member of an identity-provider group an AIPlex role and scopes. Bindings decide who is an admin, so review changes carefully."
     actions={<>
       <Button variant="primary" disabled={!!form} onClick={() => setForm({ mode: 'create' })}>Add role binding</Button>
-      <Button disabled={bindings.isFetching} onClick={() => void bindings.refetch()}>{bindings.isFetching ? 'Loading…' : 'Reload'}</Button>
+      <Button disabled={bindings.isFetching} onClick={() => void bindings.refetch()}>Reload</Button>
     </>}
   >
     {form && <BindingForm key={form.mode === 'edit' ? `${form.binding.id}@${form.binding.revision ?? '?'}` : 'create'} form={form} roles={roles.data} rolesError={roles.isError ? msg(roles.error) : undefined}
@@ -78,16 +78,21 @@ function Row({ binding: b, stale, editing, onEdit, onChanged, onReload }: { bind
         </div>
       </Td>
     </tr>
-    {(confirming || remove.isError) && <tr><td colSpan={8} className="border-b border-line p-3"><div className="space-y-3">
-      {confirming && !conflict && <p className="text-sm">Delete the role binding for group <strong>{b.group}</strong> ({b.role})? Members of the group lose the role this binding gives them.</p>}
-      {conflict && <Notice tone="denied" role="alert"><p>{errorStatus(remove.error) === 404 ? 'This role binding no longer exists. Nothing was deleted.' : CHANGED}</p>
-        <Button className="mt-2" onClick={() => { setConfirming(false); remove.reset(); onReload() }}>Reload latest version</Button></Notice>}
-      {remove.isError && !conflict && <Notice tone="denied" role="alert">Could not delete: {msg(remove.error)}</Notice>}
-      {confirming && !conflict && <div className="flex gap-2">
-        <Button variant="danger" disabled={remove.isPending} onClick={() => remove.mutate()}>{remove.isPending ? 'Deleting…' : 'Confirm delete'}</Button>
-        <Button disabled={remove.isPending} onClick={() => { setConfirming(false); remove.reset() }}>Cancel</Button>
-      </div>}
-    </div></td></tr>}
+    {confirming && !conflict && (
+      <ConfirmAction
+        colSpan={8}
+        message={<>Delete the role binding for group <strong>{b.group}</strong> ({b.role})? Members of the group lose the role this binding gives them.</>}
+        pending={remove.isPending}
+        pendingLabel="Deleting…"
+        error={remove.isError ? `Could not delete: ${msg(remove.error)}` : undefined}
+        onConfirm={() => remove.mutate()}
+        onCancel={() => { setConfirming(false); remove.reset() }}
+      />
+    )}
+    {conflict && <tr><td colSpan={8} className="border-b border-line p-3">
+      <Notice tone="denied" role="alert"><p>{errorStatus(remove.error) === 404 ? 'This role binding no longer exists. Nothing was deleted.' : CHANGED}</p>
+        <Button className="mt-2" onClick={() => { setConfirming(false); remove.reset(); onReload() }}>Reload latest version</Button></Notice>
+    </td></tr>}
   </>
 }
 
@@ -150,8 +155,8 @@ function BindingForm({ form, roles, rolesError, onClose, onSaved, onReload }: { 
     <fieldset className="space-y-2" disabled={locked}>
       <legend className="text-sm font-medium text-fg">Scopes</legend>
       {!editing && <>
-        <label className="flex items-center gap-2 text-sm"><input type="radio" className={checkboxClass} name="rb-scope-mode" checked={!explicit} onChange={() => { setExplicit(false); setScopes(null) }} /> Use the role's default scopes</label>
-        <label className="flex items-center gap-2 text-sm"><input type="radio" className={checkboxClass} name="rb-scope-mode" checked={explicit} onChange={() => { setExplicit(true); setScopes([...(defaultsFor(role) ?? [])]) }} /> Choose the scopes (an empty choice grants none)</label>
+        <label className="flex items-center gap-2 text-sm"><input type="radio" className={radioClass} name="rb-scope-mode" checked={!explicit} onChange={() => { setExplicit(false); setScopes(null) }} /> Use the role's default scopes</label>
+        <label className="flex items-center gap-2 text-sm"><input type="radio" className={radioClass} name="rb-scope-mode" checked={explicit} onChange={() => { setExplicit(true); setScopes([...(defaultsFor(role) ?? [])]) }} /> Choose the scopes (an empty choice grants none)</label>
         {!explicit && <p className="text-xs text-muted">{defaultsFor(role) ? `Defaults for ${role}: ${defaultsFor(role)!.length ? defaultsFor(role)!.join(', ') : 'none'}.` : `The server applies the defaults for ${role}${rolesError ? ` (could not list them: ${rolesError})` : ''}.`}</p>}
       </>}
       {editing && scopes === null && <Notice tone="denied" role="alert">The stored scopes are unknown. State the scopes below before saving; nothing is kept implicitly.</Notice>}

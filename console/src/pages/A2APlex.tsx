@@ -1,9 +1,9 @@
 import { useState } from 'react'
+import { metaOf } from '../moduleMeta'
 import { useQuery } from '@tanstack/react-query'
-import { useNavigate } from 'react-router-dom'
 import { getCatalog, authenticatedRequest } from '../api/client'
 import ShortId from '../components/ShortId'
-import { Badge, Button, EmptyState, Field, LoadError, Loading, Page, PageHeader, Panel, Section, StatusBadge, Table, Td, Th, Tabs, inputClass } from '../components/ui'
+import { Badge, Button, EmptyState, LinkButton, LoadError, Loading, Page, PageHeader, Panel, SearchField, Section, StatusBadge, Table, Td, TextLink, Th, Tabs } from '../components/ui'
 
 interface Delegation {
   id: string
@@ -35,7 +35,6 @@ const getDelegations = () => authenticatedRequest<Delegation[]>('/api/v1/a2a/del
 type Tab = 'agents' | 'catalog' | 'delegations'
 
 export default function A2APlex() {
-  const navigate = useNavigate()
   const [tab, setTab] = useState<Tab>('agents')
   const [search, setSearch] = useState('')
   const catalog = useQuery({ queryKey: ['catalog', 'a2aplex'], queryFn: () => getCatalog('a2aplex') })
@@ -55,8 +54,8 @@ export default function A2APlex() {
       <PageHeader
         module="a2aplex"
         title="A2APlex"
-        description="Deploy agents that other agents can call, and review the delegations between them."
-        actions={<Button variant="primary" onClick={() => navigate('/deploy?plane=a2aplex')}>Deploy A2A agent</Button>}
+        description={metaOf('a2aplex').description}
+        actions={<LinkButton variant="primary" to="/deploy?plane=a2aplex">Deploy A2A agent</LinkButton>}
       />
       <Tabs
         label="A2APlex views"
@@ -73,9 +72,7 @@ export default function A2APlex() {
 
         {tab === 'agents' && !activeQuery.isLoading && !activeQuery.error && (
           <Section title="Running A2A agents" description="Agents that are deployed and reachable through A2APlex.">
-            <Field label="Search agents" className="max-w-sm">
-              {(control) => <input {...control} type="search" placeholder="Name or ID" value={search} onChange={(e) => setSearch(e.target.value)} className={inputClass} />}
-            </Field>
+            {!!agentCards.data?.length && <SearchField label="Search agents" placeholder="Name or ID" value={search} onChange={setSearch} />}
             {filteredAgentCards.length > 0 ? (
               <div className="grid gap-4 md:grid-cols-2">
                 {filteredAgentCards.map((card) => (
@@ -90,14 +87,14 @@ export default function A2APlex() {
                         {card.task_types.map((scope) => <Badge key={scope}>{scope.replace('a2a:task:', '')}</Badge>)}
                       </div>
                     )}
-                    <a href={`${card.url}/.well-known/agent.json`} className="block text-sm text-brand-600 hover:underline">View agent card</a>
+                    <TextLink href={`${card.url}/.well-known/agent.json`} className="block text-sm">View agent card</TextLink>
                   </Panel>
                 ))}
               </div>
             ) : agentCards.data?.length === 0 ? (
               <EmptyState action={<Button onClick={() => setTab('catalog')}>Browse catalog</Button>}>No A2A agents deployed yet.</EmptyState>
             ) : (
-              <EmptyState>No agents match your search.</EmptyState>
+              <EmptyState>No agents match &ldquo;{search}&rdquo;.</EmptyState>
             )}
           </Section>
         )}
@@ -113,7 +110,7 @@ export default function A2APlex() {
                       {t.verified && <Badge>Verified</Badge>}
                     </div>
                     <p className="text-sm text-muted">{t.description}</p>
-                    <Button onClick={() => navigate(`/deploy?plane=a2aplex&template=${t.id}`)}>Deploy</Button>
+                    <LinkButton to={`/deploy?plane=a2aplex&template=${t.id}`} aria-label={`Deploy ${t.name}`}>Deploy</LinkButton>
                   </Panel>
                 ))}
               </div>

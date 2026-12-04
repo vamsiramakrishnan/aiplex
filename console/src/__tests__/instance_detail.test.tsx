@@ -42,7 +42,7 @@ describe('InstanceDetail: unknown is never zero', () => {
     show()
     await screen.findByRole('heading', { name: 'inst-1' })
     expect(within(row('Replicas')).getByText('0')).toBeInTheDocument()
-    expect(within(row('Latency')).getByText('0ms')).toBeInTheDocument()
+    expect(within(row('Latency')).getByText('0 ms')).toBeInTheDocument()
     expect(screen.getByText('No scopes registered.')).toBeInTheDocument()
     expect(screen.queryByText('Scopes not reported.')).not.toBeInTheDocument()
   })
@@ -92,5 +92,14 @@ describe('InstanceDetail: history', () => {
     const failed = await rowOf('noop')
     expect(within(failed).getByText('failed')).toBeInTheDocument()
     expect(failed.textContent).toContain('12 ms')
+  })
+})
+
+describe('InstanceDetail: the way back', () => {
+  it('links back to the module page that lists the instance', async () => {
+    vi.mocked(getInstance).mockResolvedValue(base as never)
+    show()
+    await screen.findByRole('heading', { name: 'inst-1' })
+    expect(screen.getByRole('link', { name: /MCPlex/ })).toHaveAttribute('href', '/mcplex')
   })
 })

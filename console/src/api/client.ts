@@ -284,11 +284,20 @@ export async function applyManifest(manifest: Manifest): Promise<{
 }
 
 // Deploy history
+/** One deploy history record, as GET /instances/{id}/history returns it (models.DeployHistory). Fields the server may omit are optional. */
 export interface HistoryEntry {
+  id?: string
+  instance_id?: string
   timestamp: string
   action: string
-  actor: string
-  details?: string
+  plane: string
+  template_id?: string
+  owner: string
+  performed_by: string
+  config?: Record<string, unknown>
+  duration_ms?: number
+  success: boolean
+  error?: string
 }
 
 export const getInstanceHistory = (id: string) =>

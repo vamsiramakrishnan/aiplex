@@ -64,9 +64,9 @@ export default function Platform() {
   return (
     <Page>
       <PageHeader
-        title="Platform and storage"
+        title="Platform"
         description="Subsystem readiness, the active storage backend and the CLI commands that export this deployment's configuration."
-        actions={<Button onClick={() => query.refetch()}>Refresh probes</Button>}
+        actions={<Button onClick={() => query.refetch()}>Reload</Button>}
       />
 
       {query.isError && (isForbidden(query.error)

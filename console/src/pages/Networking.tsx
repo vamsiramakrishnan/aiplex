@@ -1,26 +1,21 @@
 import { useQuery } from '@tanstack/react-query'
-import {
-  listDeploymentIntents,
-  listNetworkPlans,
-  listNetworkProfiles,
-  type ResourceItem,
-} from '../api/networking'
+import { listDeploymentIntents, listNetworkPlans, listNetworkProfiles } from '../api/networking'
 import { ErrorNotice, isForbidden } from '../components/Forbidden'
 import ShortId from '../components/ShortId'
 import {
   Badge, Code, CodeBlock, EmptyState, LoadError, Loading, Page, PageHeader, Section, Table, Td, Th,
 } from '../components/ui'
 
-/** What GET /network/plans returns: a stored record whose spec holds the plan and the intent it came from. */
-interface SavedPlan {
-  intent_id?: string
-  plan?: { state?: string }
+/** A stored record's spec is the saved object; read one text field from it, or nothing when it is absent or not text. */
+const text = (spec: unknown, key: string): string | undefined => {
+  const value = spec && typeof spec === 'object' ? (spec as Record<string, unknown>)[key] : undefined
+  return typeof value === 'string' && value !== '' ? value : undefined
 }
-interface Profile {
-  kind?: string
+/** The state of the plan a saved plan record holds (GET /network/plans: spec.plan.state). */
+const planState = (spec: unknown): string | undefined => {
+  const plan = spec && typeof spec === 'object' ? (spec as Record<string, unknown>).plan : undefined
+  return text(plan, 'state')
 }
-
-const asRecords = <T,>(rows: unknown): ResourceItem<T>[] => rows as ResourceItem<T>[]
 
 const PLAN_STEPS = `aiplex resources plan deployment-intent <id> --idempotency-key <key>
 aiplex infra approve <plan-id> --digest <digest> --reason <text>
@@ -38,13 +33,13 @@ export default function Networking() {
   const intentsQuery = useQuery({ queryKey: ['network-intents'], queryFn: listDeploymentIntents, retry: false })
   const plansQuery = useQuery({ queryKey: ['network-plans'], queryFn: listNetworkPlans, retry: false })
 
-  const profiles = profilesQuery.data ? asRecords<Profile>(profilesQuery.data) : undefined
-  const plans = plansQuery.data ? asRecords<SavedPlan>(plansQuery.data) : undefined
+  const profiles = profilesQuery.data
+  const plans = plansQuery.data
 
   return (
     <Page>
       <PageHeader
-        title="Networking and deployment plans"
+        title="Networking"
         description="Network profiles, deployment intents and the plans made from them; plans are approved and run with aiplex infra."
       />
 
@@ -70,7 +65,7 @@ export default function Networking() {
                   <tr key={p.id}>
                     <Td mono>{p.id}</Td>
                     <Td numeric>{p.revision}</Td>
-                    <Td>{p.spec?.kind ? <Badge>{p.spec.kind}</Badge> : 'unknown'}</Td>
+                    <Td>{text(p.spec, 'kind') ? <Badge>{text(p.spec, 'kind')}</Badge> : 'unknown'}</Td>
                   </tr>
                 ))}
               </tbody>
@@ -127,8 +122,8 @@ export default function Networking() {
               {plans.map((plan) => (
                 <tr key={plan.id}>
                   <Td mono><ShortId value={plan.id} /></Td>
-                  <Td mono muted>{plan.spec?.intent_id || 'unknown'}</Td>
-                  <Td><Badge>{plan.spec?.plan?.state || 'unknown'}</Badge></Td>
+                  <Td mono muted>{text(plan.spec, 'intent_id') ?? 'unknown'}</Td>
+                  <Td><Badge>{planState(plan.spec) ?? 'unknown'}</Badge></Td>
                 </tr>
               ))}
             </tbody>

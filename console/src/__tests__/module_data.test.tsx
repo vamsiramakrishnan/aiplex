@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
-import { expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import A2APlex from '../pages/A2APlex'
 import MCPlex from '../pages/MCPlex'
 import { authenticatedRequest, getCatalog, listInstances } from '../api/client'
@@ -96,5 +96,27 @@ describe('A2APlex: tab counts', () => {
     expect(screen.getByRole('tab', { name: 'Catalog (0)' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('tab', { name: 'Delegations' }))
     expect(await screen.findByText('No delegations recorded.')).toBeInTheDocument()
+  })
+})
+
+describe('Module screens: shared patterns', () => {
+  it('MCPlex offers Deploy MCP server as a link, and searches only once there are instances', async () => {
+    vi.mocked(getCatalog).mockResolvedValue({ templates: [], total: 0, page: 0, page_size: 20 })
+    vi.mocked(listInstances).mockResolvedValue([])
+    mount(<MCPlex />)
+    expect(screen.getByRole('link', { name: 'Deploy MCP server' })).toHaveAttribute('href', '/deploy?plane=mcplex')
+    expect(await screen.findByText(/No MCP server instances yet/)).toBeInTheDocument()
+    expect(screen.queryByRole('searchbox')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Browse catalog' })).toBeInTheDocument()
+  })
+
+  it('A2APlex hides search when there are no agents, and says what a search did not match', async () => {
+    vi.mocked(getCatalog).mockResolvedValue({ templates: [], total: 0, page: 0, page_size: 20 })
+    vi.mocked(authenticatedRequest).mockImplementation((path: string) => (path.endsWith('/agents') ? Promise.resolve([{ instance_id: 'a', name: 'alpha', url: 'https://a.example', task_types: [], status: 'running' }]) : Promise.resolve([])) as never)
+    mount(<A2APlex />)
+    expect(await screen.findByText('alpha')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'View agent card' })).toHaveAttribute('href', 'https://a.example/.well-known/agent.json')
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search agents' }), { target: { value: 'zzz' } })
+    expect(screen.getByText('No agents match “zzz”.')).toBeInTheDocument()
   })
 })

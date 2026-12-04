@@ -6,6 +6,7 @@ import ModelSurfacesPanel from '../components/ModelSurfacesPanel'
 import SurfaceCapacityPanel from '../components/SurfaceCapacityPanel'
 import OpenBatches from '../components/OpenBatches'
 import * as api from '../api/modelSurfaces'
+import { formatTime } from '../lib/format'
 
 const op = (id: string, method: string, path: string, transport = 'http', action = 'invoke'): api.ModelOperation => ({ id, method, path, transport, action, source_url: 'https://docs.example/' + id })
 const descriptors: Record<string, api.ProviderDescriptor> = {
@@ -322,7 +323,9 @@ describe('Surface capacity panel', () => {
     expect(limits).toHaveTextContent(/Input tokens\s*not reported/)
     expect(limits).toHaveTextContent('2,000 ms')
     const policy = screen.getByRole('group', { name: 'Capacity policy state' })
-    expect(policy).toHaveTextContent('Cooldown phase: cooling until 2026-11-09T10:00:02Z')
+    expect(policy).toHaveTextContent(`Cooldown phase: cooling until ${formatTime('2026-11-09T10:00:02Z')}`)
+    expect(policy.querySelector('time')).toHaveAttribute('title', '2026-11-09T10:00:02.000Z')
+    expect(limits.querySelector('time')).toHaveAttribute('title', '2026-11-09T10:00:00.000Z')
     expect(policy).toHaveTextContent('Cooling down: new requests are rejected')
     expect(policy).toHaveTextContent('headroom 0.2 (minimum weight 2, default weight 1)')
   })
