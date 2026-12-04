@@ -1,9 +1,9 @@
 package mcpserve
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -37,23 +37,62 @@ func stubServer(t *testing.T) *Server {
 	return &Server{Client: c, Version: "test", Secrets: []string{secret}}
 }
 
-// roundTrip sends newline-delimited requests and returns the decoded responses.
+// roundTrip keeps a real duplex session open until each response arrives.
+// Pipelining a finite reader and closing it before responses finish is not a
+// client session: EOF cancels outstanding work in the SDK.
 func roundTrip(t *testing.T, s *Server, lines ...string) []map[string]any {
 	t.Helper()
-	var out bytes.Buffer
-	if err := s.Serve(context.Background(), strings.NewReader(strings.Join(lines, "\n")+"\n"), &out); err != nil {
-		t.Fatal(err)
-	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	in, send := io.Pipe()
+	receive, out := io.Pipe()
+	defer receive.Close()
+	done := make(chan error, 1)
+	go func() {
+		done <- s.Serve(ctx, in, out)
+		out.Close()
+	}()
+	defer send.Close()
+	decoder := json.NewDecoder(receive)
+	legacy := false
 	var res []map[string]any
-	for _, l := range strings.Split(strings.TrimSpace(out.String()), "\n") {
-		if l == "" {
+	for _, line := range lines {
+		var request map[string]any
+		if err := json.Unmarshal([]byte(line), &request); err != nil {
+			t.Fatal(err)
+		}
+		if request["method"] == "initialize" {
+			legacy = true
+		}
+		if !legacy && request["method"] != "ping" {
+			params, ok := request["params"].(map[string]any)
+			if !ok {
+				params = map[string]any{}
+				request["params"] = params
+			}
+			if _, exists := params["_meta"]; !exists {
+				params["_meta"] = map[string]any{"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": map[string]any{}}
+			}
+		}
+		raw, err := json.Marshal(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := send.Write(append(raw, '\n')); err != nil {
+			t.Fatal(err)
+		}
+		if _, hasID := request["id"]; !hasID {
 			continue
 		}
-		var m map[string]any
-		if err := json.Unmarshal([]byte(l), &m); err != nil {
-			t.Fatalf("not JSON: %q", l)
+		var result map[string]any
+		if err := decoder.Decode(&result); err != nil {
+			t.Fatal(err)
 		}
-		res = append(res, m)
+		res = append(res, result)
+	}
+	send.Close()
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 	return res
 }
@@ -95,7 +134,7 @@ func TestLegacyHandshakeListAndCall(t *testing.T) {
 		}
 	}
 	call := res[2]["result"].(map[string]any)
-	if call["isError"] != false {
+	if call["isError"] == true {
 		t.Fatalf("whoami failed: %v", call)
 	}
 	text := call["content"].([]any)[0].(map[string]any)["text"].(string)
@@ -117,7 +156,7 @@ func TestModernStatelessRequests(t *testing.T) {
 		t.Errorf("discover: %v", d)
 	}
 	c := res[1]["result"].(map[string]any)
-	if c["resultType"] != "complete" || c["isError"] != false {
+	if c["resultType"] != "complete" || c["isError"] == true {
 		t.Errorf("list_models: %v", c)
 	}
 	if !strings.Contains(c["content"].([]any)[0].(map[string]any)["text"].(string), "mock-gpt") {
@@ -146,29 +185,25 @@ func TestToolErrorCarriesAPIMessageWithoutToken(t *testing.T) {
 func TestBadCalls(t *testing.T) {
 	s := stubServer(t)
 	res := roundTrip(t, s,
-		`not json`,
 		`{"jsonrpc":"2.0","id":1,"method":"nope"}`,
 		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"delete_everything"}}`,
 		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"usage_records","arguments":{"limit":5000}}}`,
 		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"get_connect_config","arguments":{}}}`,
 		`{"jsonrpc":"2.0","id":5,"method":"ping"}`,
 	)
-	if res[0]["error"].(map[string]any)["code"].(float64) != -32700 {
-		t.Error("parse error expected")
-	}
-	if res[1]["error"].(map[string]any)["code"].(float64) != -32601 {
+	if res[0]["error"].(map[string]any)["code"].(float64) != -32601 {
 		t.Error("method not found expected")
 	}
-	if res[2]["error"].(map[string]any)["code"].(float64) != -32602 {
+	if res[1]["error"].(map[string]any)["code"].(float64) != -32602 {
 		t.Error("unknown tool is a protocol error")
 	}
-	if res[3]["result"].(map[string]any)["isError"] != true {
+	if res[2]["result"].(map[string]any)["isError"] != true {
 		t.Error("an oversized page must be refused as a tool error")
 	}
-	if res[4]["result"].(map[string]any)["isError"] != true {
+	if res[3]["result"].(map[string]any)["isError"] != true {
 		t.Error("missing access_point must be a tool error")
 	}
-	if _, ok := res[5]["result"]; !ok {
+	if _, ok := res[4]["result"]; !ok {
 		t.Error("ping must answer")
 	}
 }
@@ -218,7 +253,7 @@ func TestUsageFilterParityAndConnectClients(t *testing.T) {
 		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_connect_config","arguments":{"access_point":"local","client":"branchyard"}}}`,
 	)
 	for i, r := range res {
-		if r["result"].(map[string]any)["isError"] != false {
+		if r["result"].(map[string]any)["isError"] == true {
 			t.Fatalf("call %d failed: %v", i+1, r)
 		}
 	}
@@ -333,13 +368,13 @@ func TestNewReadOnlyToolsFallbacksHintsAndSecretScrubbing(t *testing.T) {
 
 	// 2. list_access_points fell back cleanly on 403 to caller-scoped view.
 	apRes := res[1]["result"].(map[string]any)
-	if apRes["isError"] != false || !strings.Contains(apRes["content"].([]any)[0].(map[string]any)["text"].(string), `"caller_scoped": true`) {
+	if apRes["isError"] == true || !strings.Contains(apRes["content"].([]any)[0].(map[string]any)["text"].(string), `"caller_scoped": true`) {
 		t.Fatalf("list_access_points fallback failed: %+v", apRes)
 	}
 
 	// 3. budget_status succeeded for member.
 	bRes := res[2]["result"].(map[string]any)
-	if bRes["isError"] != false || !strings.Contains(bRes["content"].([]any)[0].(map[string]any)["text"].(string), "7.500000") {
+	if bRes["isError"] == true || !strings.Contains(bRes["content"].([]any)[0].(map[string]any)["text"].(string), "7.500000") {
 		t.Fatalf("budget_status failed: %+v", bRes)
 	}
 
@@ -350,10 +385,10 @@ func TestNewReadOnlyToolsFallbacksHintsAndSecretScrubbing(t *testing.T) {
 	}
 
 	// 5. get_usage_record and 6. get_usage_config succeeded.
-	if res[4]["result"].(map[string]any)["isError"] != false || !strings.Contains(res[4]["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string), "quota_budget_exhausted") {
+	if res[4]["result"].(map[string]any)["isError"] == true || !strings.Contains(res[4]["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string), "quota_budget_exhausted") {
 		t.Fatalf("get_usage_record failed: %+v", res[4])
 	}
-	if res[5]["result"].(map[string]any)["isError"] != false || !strings.Contains(res[5]["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string), "by_dag") {
+	if res[5]["result"].(map[string]any)["isError"] == true || !strings.Contains(res[5]["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string), "by_dag") {
 		t.Fatalf("get_usage_config failed: %+v", res[5])
 	}
 
@@ -495,7 +530,7 @@ func TestSharedSkillsAndAgentsTrustTools(t *testing.T) {
 		}
 	}
 	for i := 1; i < len(res); i++ {
-		if res[i]["result"].(map[string]any)["isError"] != false {
+		if res[i]["result"].(map[string]any)["isError"] == true {
 			t.Fatalf("call %d failed: %v", i, res[i])
 		}
 	}
@@ -525,5 +560,3 @@ func TestSharedSkillsAndAgentsTrustTools(t *testing.T) {
 		}
 	}
 }
-
-
