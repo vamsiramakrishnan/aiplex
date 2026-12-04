@@ -24,6 +24,7 @@ func TestWindowsBootstrapChecksActualExecutableAndAncestors(t *testing.T) {
 		{"writable parent", "dir", "Untrusted management path permissions at "},
 		{"untrusted owner", "owner", "Untrusted management path owner or missing DACL at "},
 		{"reparse point", "link", "Expected an ordinary management path at "},
+		{"missing file diagnostic", "missing", "Unable to verify the management binary:"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -31,7 +32,7 @@ func TestWindowsBootstrapChecksActualExecutableAndAncestors(t *testing.T) {
 			dir := filepath.Join(anchor, "AIPlex", "bin")
 			binary := filepath.Join(dir, "aiplex.exe")
 			if !windows.GetCurrentProcessToken().IsElevated() {
-				if tc.change != "owner" {
+				if tc.change != "owner" && tc.change != "missing" {
 					t.Skip("protecting fixture ownership requires elevation")
 				}
 				if err := os.MkdirAll(dir, 0755); err != nil {
@@ -89,6 +90,11 @@ func TestWindowsBootstrapChecksActualExecutableAndAncestors(t *testing.T) {
 					}
 				}
 			}
+			if tc.change == "missing" {
+				if err := os.Remove(binary); err != nil {
+					t.Fatal(err)
+				}
+			}
 			// Run the embedded PowerShell preflight, changing only its two
 			// host-specific anchors. The fixture executable never runs.
 			script := strings.NewReplacer("[Environment]::GetFolderPath('ProgramFiles')", powerShellLiteral(anchor), "([IO.Path]::GetPathRoot($programFiles))", "$programFiles").Replace(windowsManagementCLI)
@@ -118,6 +124,14 @@ func TestWindowsBootstrapChecksActualExecutableAndAncestors(t *testing.T) {
 						path = dir
 					}
 					var exit *exec.ExitError
+					if tc.change == "missing" {
+						if !errors.As(err, &exit) || exit.ExitCode() != 72 ||
+							!strings.HasPrefix(message, tc.refusal) || !strings.Contains(message, "GetAttributes") ||
+							!strings.Contains(message, "at Assert-AIPlexManagementBinary") {
+							t.Fatalf("missing native failure location or stack: %v: %s", err, out)
+						}
+						return
+					}
 					if !errors.As(err, &exit) || exit.ExitCode() != 72 || message != tc.refusal+path {
 						t.Fatalf("expected specific refusal %q, got %v: %s", tc.refusal+path, err, out)
 					}

@@ -8,13 +8,18 @@ function Assert-AIPlexManagementBinary([string] $Binary, [string] $ProgramFiles,
     $write = $write -bor 0x10000000 -bor 0x40000000 # GENERIC_ALL, GENERIC_WRITE
     $shared = [int]([Security.AccessControl.FileSystemRights]'WriteData,AppendData,WriteExtendedAttributes,WriteAttributes')
     $sections = [Security.AccessControl.AccessControlSections]'Owner,Access'
+    $reparse = [int][IO.FileAttributes]::ReparsePoint
+    $directoryFlag = [int][IO.FileAttributes]::Directory
+    $inheritOnly = [int][Security.AccessControl.AceFlags]::InheritOnly
+    $allow = [int][Security.AccessControl.AceType]::AccessAllowed
+    $deny = [int][Security.AccessControl.AceType]::AccessDenied
     $path = $Binary
     $directory = $false
     while ($true) {
-        $attributes = [IO.File]::GetAttributes($path)
-        if (($attributes -band [IO.FileAttributes]::ReparsePoint) -or
-            (([bool]($attributes -band [IO.FileAttributes]::Directory)) -ne $directory)) {
-            throw "Expected an ordinary management path at $path"
+        $attributes = [int][IO.File]::GetAttributes($path)
+        if ((($attributes -band $reparse) -ne 0) -or
+            ((($attributes -band $directoryFlag) -ne 0) -ne $directory)) {
+            throw [Security.SecurityException]::new("Expected an ordinary management path at $path")
         }
         if ($directory) {
             $item = [IO.DirectoryInfo]::new($path)
@@ -29,16 +34,21 @@ function Assert-AIPlexManagementBinary([string] $Binary, [string] $ProgramFiles,
             $acl = $item.GetAccessControl($sections)
         }
         $descriptor = [Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)
-        if ($descriptor.Owner.Value -notin $trusted -or $null -eq $descriptor.DiscretionaryAcl) {
-            throw "Untrusted management path owner or missing DACL at $path"
+        $dacl = $descriptor.get_DiscretionaryAcl()
+        if ($descriptor.Owner.Value -notin $trusted -or [object]::ReferenceEquals($dacl, $null)) {
+            throw [Security.SecurityException]::new("Untrusted management path owner or missing DACL at $path")
         }
-        foreach ($ace in $descriptor.DiscretionaryAcl) {
-            if (($ace.AceFlags -band [Security.AccessControl.AceFlags]::InheritOnly) -or $ace.AceType -eq 'AccessDenied') {
+        # Use the CLR indexer. Windows PowerShell 5 can coerce RawAcl to an
+        # object array through GenericAcl.CopyTo when asked to enumerate it.
+        for ($index = 0; $index -lt $dacl.get_Count(); $index++) {
+            $ace = $dacl.get_Item($index)
+            $type = [int]$ace.AceType
+            if ((([int]$ace.AceFlags -band $inheritOnly) -ne 0) -or $type -eq $deny) {
                 continue
             }
-            if ($ace.AceType -ne 'AccessAllowed' -or
-                (($ace.AccessMask -band $write) -and $ace.SecurityIdentifier.Value -notin $trusted)) {
-                throw "Untrusted management path permissions at $path"
+            if ($type -ne $allow -or
+                ((([int]$ace.AccessMask -band $write) -ne 0) -and $ace.SecurityIdentifier.Value -notin $trusted)) {
+                throw [Security.SecurityException]::new("Untrusted management path permissions at $path")
             }
         }
         if ($path -eq $VolumeRoot) { break }
@@ -57,4 +67,12 @@ if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProces
 $programFiles = [Environment]::GetFolderPath('ProgramFiles')
 if (-not [IO.Path]::IsPathRooted($programFiles)) { throw 'Cannot resolve Program Files.' }
 $cli = [IO.Path]::Combine($programFiles, 'AIPlex', 'bin', 'aiplex.exe')
-Assert-AIPlexManagementBinary $cli $programFiles ([IO.Path]::GetPathRoot($programFiles))
+try {
+    Assert-AIPlexManagementBinary $cli $programFiles ([IO.Path]::GetPathRoot($programFiles))
+} catch [Security.SecurityException] {
+    throw
+} catch {
+    # Include both the failing .NET call and its location in the generated
+    # script. Intune can otherwise reduce native failures to a single message.
+    throw ("Unable to verify the management binary: {0}`n{1}`n{2}" -f $_.Exception.ToString(), $_.InvocationInfo.PositionMessage, $_.ScriptStackTrace)
+}
