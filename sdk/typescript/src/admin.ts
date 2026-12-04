@@ -652,6 +652,8 @@ export interface HookResult {
   rules: Array<{ id: string; count: number }>;
   durationMs: number;
   failOpenUsed: boolean;
+  /** The hook policy revision the hook ran from; undefined when unknown. */
+  policyRevision?: number;
 }
 
 /**
@@ -693,6 +695,7 @@ export function parseHookPolicyTestResult(value: unknown): HookPolicyTestResult 
         })),
         durationMs: reqInt(r, "duration_ms", c),
         failOpenUsed: optBoolean(r, "fail_open_used", c) === true,
+        policyRevision: u(optInt(r, "policy_revision", c)),
       };
     }),
     uninspectedParts: reqInt(obj, "uninspected_parts", ctx),

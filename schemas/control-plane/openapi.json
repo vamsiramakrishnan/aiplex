@@ -3663,6 +3663,11 @@
                           "decision": {
                             "type": "string"
                           },
+                          "policy_revision": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "format": "uint64"
+                          },
                           "rules": {
                             "type": [
                               "null",
@@ -4754,6 +4759,11 @@
                           "decision": {
                             "type": "string"
                           },
+                          "policy_revision": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "format": "uint64"
+                          },
                           "rules": {
                             "type": [
                               "null",
@@ -5700,6 +5710,11 @@
                     "decision": {
                       "type": "string"
                     },
+                    "policy_revision": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "format": "uint64"
+                    },
                     "rules": {
                       "type": [
                         "null",
@@ -6632,6 +6647,11 @@
                     },
                     "decision": {
                       "type": "string"
+                    },
+                    "policy_revision": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "format": "uint64"
                     },
                     "rules": {
                       "type": [

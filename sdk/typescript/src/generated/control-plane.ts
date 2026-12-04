@@ -1087,6 +1087,8 @@ export interface components {
                         type: string;
                         phase: string;
                         decision: string;
+                        /** Format: uint64 */
+                        policy_revision?: number;
                         rules?: null | {
                             id: string;
                             count: number;
@@ -1390,6 +1392,8 @@ export interface components {
                         type: string;
                         phase: string;
                         decision: string;
+                        /** Format: uint64 */
+                        policy_revision?: number;
                         rules?: null | {
                             id: string;
                             count: number;
@@ -1643,6 +1647,8 @@ export interface components {
                     type: string;
                     phase: string;
                     decision: string;
+                    /** Format: uint64 */
+                    policy_revision?: number;
                     rules?: null | {
                         id: string;
                         count: number;
@@ -1893,6 +1899,8 @@ export interface components {
                     type: string;
                     phase: string;
                     decision: string;
+                    /** Format: uint64 */
+                    policy_revision?: number;
                     rules?: null | {
                         id: string;
                         count: number;

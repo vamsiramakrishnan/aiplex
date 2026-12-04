@@ -237,6 +237,7 @@ func Ingest(ev Evidence, rec Receipt, ctx IngestContext) (Evidence, ReceiptResul
 			*current = &ExchangeEvidence{
 				Observation: obs, RequestID: report.RequestID, Harness: report.Harness,
 				PrincipalID: ctx.PrincipalID, AccessPoint: ap, RecordID: v.RecordID,
+				Claim: v.Claim, Hook: v.Hook,
 			}
 		}
 	case EvidenceNetwork:

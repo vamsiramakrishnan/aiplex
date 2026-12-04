@@ -757,7 +757,7 @@ func TestFleetSimulationHundredDevices(t *testing.T) {
 			}
 			if d.is(bhPolicyOK) {
 				d.policyRequest = fmt.Sprintf("sim-deny-%s-%03d", d.tenant, d.idx)
-				s.seedRecord(s.tenantID(d), d.policyRequest, d.devPrincipal, usageledger.PlaneLLM, usageledger.SourceManaged, usageledger.StatusDenied, &usageledger.HookSummary{Decision: usageledger.HookDeny})
+				s.seedRecord(s.tenantID(d), d.policyRequest, d.devPrincipal, usageledger.PlaneLLM, usageledger.SourceManaged, usageledger.StatusDenied, fleetDenySummary("p/h", "http", "request", 1, "blocked"))
 			}
 		}
 		s.each(calling, func(d *simDev) { d.request = s.modelCall(d) })

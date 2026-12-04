@@ -189,6 +189,7 @@ func deriveExchange(kind EvidenceKind, x *ExchangeEvidence, ev *Evidence, filesR
 	}
 	s := baseStatus(kind, x.Observation)
 	s.RequestID, s.RecordID, s.Harness, s.PrincipalID = x.RequestID, x.RecordID, x.Harness, x.PrincipalID
+	s.Claim, s.Hook = x.Claim, x.Hook
 	switch {
 	case ev.SignIn == nil || x.PrincipalID != ev.SignIn.PrincipalID:
 		s.State, s.Reason = StatePending, ReasonDeveloperChanged
