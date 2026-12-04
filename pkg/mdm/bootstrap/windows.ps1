@@ -7,6 +7,7 @@ function Assert-AIPlexManagementBinary([string] $Binary, [string] $ProgramFiles,
     $write = [int]([Security.AccessControl.FileSystemRights]'WriteData,AppendData,WriteExtendedAttributes,WriteAttributes,DeleteSubdirectoriesAndFiles,Delete,ChangePermissions,TakeOwnership')
     $write = $write -bor 0x10000000 -bor 0x40000000 # GENERIC_ALL, GENERIC_WRITE
     $shared = [int]([Security.AccessControl.FileSystemRights]'WriteData,AppendData,WriteExtendedAttributes,WriteAttributes')
+    $sections = [Security.AccessControl.AccessControlSections]'Owner,Access'
     $path = $Binary
     $directory = $false
     while ($true) {
@@ -15,7 +16,18 @@ function Assert-AIPlexManagementBinary([string] $Binary, [string] $ProgramFiles,
             (([bool]($attributes -band [IO.FileAttributes]::Directory)) -ne $directory)) {
             throw "Expected an ordinary management path at $path"
         }
-        $acl = Microsoft.PowerShell.Security\Get-Acl -LiteralPath $path -ErrorAction Stop
+        if ($directory) {
+            $item = [IO.DirectoryInfo]::new($path)
+        } else {
+            $item = [IO.FileInfo]::new($path)
+        }
+        # Read the descriptor through the runtime. System-context enrollment
+        # must work without a profile or any PowerShell module search path.
+        if ($PSEdition -eq 'Core') {
+            $acl = [IO.FileSystemAclExtensions]::GetAccessControl($item, $sections)
+        } else {
+            $acl = $item.GetAccessControl($sections)
+        }
         $descriptor = [Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)
         if ($descriptor.Owner.Value -notin $trusted -or $null -eq $descriptor.DiscretionaryAcl) {
             throw "Untrusted management path owner or missing DACL at $path"

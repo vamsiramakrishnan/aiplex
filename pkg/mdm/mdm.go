@@ -755,7 +755,7 @@ func buildIntunePowerShellRemediation(req Request, artifacts []Artifact) Artifac
 $ErrorActionPreference = 'Stop'
 %s
 $payload = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('%s'))
-$OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+$OutputEncoding = [Text.UTF8Encoding]::new($false)
 $payload | & $cli mdm apply --bundle -
 exit $LASTEXITCODE
 `, windowsManagementCLI, payload)
@@ -772,7 +772,7 @@ func buildIntunePowerShellDetection(req Request, artifacts []Artifact) Artifact 
 	content := fmt.Sprintf(`$ErrorActionPreference = 'Stop'
 %s
 $payload = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('%s'))
-$OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+$OutputEncoding = [Text.UTF8Encoding]::new($false)
 $payload | & $cli mdm verify --bundle -
 if ($LASTEXITCODE -eq 0) { exit 0 }
 exit 1

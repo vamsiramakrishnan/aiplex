@@ -4,6 +4,7 @@ package mdm
 
 import (
 	"encoding/base64"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,14 +17,13 @@ import (
 
 func TestWindowsBootstrapChecksActualExecutableAndAncestors(t *testing.T) {
 	for _, tc := range []struct {
-		name, change string
-		wantOK       bool
+		name, change, refusal string
 	}{
-		{"ordinary file", "", true},
-		{"writable executable", "file", false},
-		{"writable parent", "dir", false},
-		{"untrusted owner", "owner", false},
-		{"reparse point", "link", false},
+		{"ordinary file", "", ""},
+		{"writable executable", "file", "Untrusted management path permissions at "},
+		{"writable parent", "dir", "Untrusted management path permissions at "},
+		{"untrusted owner", "owner", "Untrusted management path owner or missing DACL at "},
+		{"reparse point", "link", "Expected an ordinary management path at "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -92,15 +92,36 @@ func TestWindowsBootstrapChecksActualExecutableAndAncestors(t *testing.T) {
 			// Run the embedded PowerShell preflight, changing only its two
 			// host-specific anchors. The fixture executable never runs.
 			script := strings.NewReplacer("[Environment]::GetFolderPath('ProgramFiles')", powerShellLiteral(anchor), "([IO.Path]::GetPathRoot($programFiles))", "$programFiles").Replace(windowsManagementCLI)
-			script = "$ErrorActionPreference = 'Stop'\n" + script + "\nWrite-Output 'approved fixture'\n"
+			script = "$ErrorActionPreference = 'Stop'\n$env:PSModulePath = " + powerShellLiteral(t.TempDir()) + "\ntry {\n" + script +
+				"\n[Console]::WriteLine('approved fixture')\n} catch { [Console]::Error.WriteLine($_.Exception.Message); exit 72 }\n"
 			codeUnits := utf16.Encode([]rune(script))
 			data := make([]byte, 2*len(codeUnits))
 			for i, u := range codeUnits {
 				data[2*i], data[2*i+1] = byte(u), byte(u>>8)
 			}
-			out, err := exec.Command("powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", base64.StdEncoding.EncodeToString(data)).CombinedOutput()
-			if (err == nil) != tc.wantOK || strings.Contains(string(out), "approved fixture") != tc.wantOK {
-				t.Fatalf("bootstrap returned %v (expected accepted=%t): %s", err, tc.wantOK, out)
+			encoded := base64.StdEncoding.EncodeToString(data)
+			for _, shell := range []string{"powershell.exe", "pwsh.exe"} {
+				t.Run(shell, func(t *testing.T) {
+					if _, err := exec.LookPath(shell); err != nil && shell == "pwsh.exe" {
+						t.Skip("PowerShell Core is optional")
+					}
+					out, err := exec.Command(shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded).CombinedOutput()
+					message := strings.TrimSpace(string(out))
+					if tc.refusal == "" {
+						if err != nil || message != "approved fixture" {
+							t.Fatalf("approved file returned %v: %s", err, out)
+						}
+						return
+					}
+					path := binary
+					if tc.change == "dir" {
+						path = dir
+					}
+					var exit *exec.ExitError
+					if !errors.As(err, &exit) || exit.ExitCode() != 72 || message != tc.refusal+path {
+						t.Fatalf("expected specific refusal %q, got %v: %s", tc.refusal+path, err, out)
+					}
+				})
 			}
 		})
 	}
