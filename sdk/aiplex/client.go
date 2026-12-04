@@ -737,6 +737,15 @@ type AuthSchemeInfo struct {
 	Config map[string]any `json:"config,omitempty"`
 }
 
+// Delegation is a reported delegation record. CallerAgentID, CalleeAgentID,
+// the instance IDs, TaskType and UserID are reported values (as the reporter
+// sent them, or inherited from the parent record when omitted): the API checks
+// their shape and parent-chain consistency, not that the agents or user took
+// part. ReportedBy is the verified principal (principal_id) of the request that
+// created the record; in a delegated call it is the principal, not the actor.
+// It is empty when there was none (as in development mode without a
+// token) and a later status update does not change it. A record is not proof
+// that the call happened or was authorized.
 type Delegation struct {
 	ReportedBy       string     `json:"reported_by,omitempty"`
 	ReportedAt       time.Time  `json:"reported_at"`
@@ -765,6 +774,10 @@ type DelegationChain struct {
 	TotalDurationMs int64        `json:"total_duration_ms"`
 }
 
+// RecordDelegationRequest records reported delegation history; it invokes no
+// agent. The caller, callee and user are recorded as given and are not
+// verified. The API sets reported_by from the verified credential; a request
+// cannot set it.
 type RecordDelegationRequest struct {
 	Status           string     `json:"status,omitempty"`
 	StartedAt        time.Time  `json:"started_at,omitempty"`

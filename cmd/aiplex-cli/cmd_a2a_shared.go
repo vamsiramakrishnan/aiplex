@@ -12,6 +12,27 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/sdk/aiplex"
 )
 
+// What a shared-agent version does when it is invoked, and what it only
+// declares. The API reads delegate_connection_id at run time and invokes that
+// connection on the managed path; tool_refs and subagent_refs are validated and
+// stored with the version but nothing reads them when the agent runs.
+const (
+	delegateFlagHelp    = "Saved agent-connection ID this agent invokes when run (a managed invocation; records no delegation history)"
+	toolRefFlagHelp     = "MCP tool name, stored with the version as a descriptive reference; not called at run time (repeatable)"
+	subagentRefFlagHelp = "Shared agent ID, stored with the version as a descriptive reference (checked for cycles); not called or spawned at run time (repeatable)"
+
+	sharedAgentRunNote = `When invoked, a version runs one of two ways. With --model it calls that model
+through an access point. With --delegate it instead sends one managed invocation
+to that saved agent connection, which the invoking caller must be allowed to
+invoke. That is an invocation, not a delegation record: it records no
+delegation history.
+
+--tool-ref and --subagent-ref are descriptive references stored with the
+version and shown by 'aiplex a2a shared get' as declared. Nothing calls those
+tools or spawns those agents at run time, so no grant, budget or trust check
+applies to them.`
+)
+
 func a2aSharedCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "shared",
@@ -81,6 +102,7 @@ func a2aSharedCreateCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "create [<id>] (-f <manifest> | --model <model> | --delegate <connection>)",
 		Short: "Create a shared agent and publish its initial immutable version",
+		Long:  "Creates a shared agent and publishes its first immutable version.\n\n" + sharedAgentRunNote,
 		Example: `  aiplex a2a shared create pr-reviewer --model mock-gpt --instructions 'Review Go diffs.' --skill-pin 'go-review@1.0.0|emerging'
   aiplex a2a shared create -f shared-agent.yaml`,
 		Args: cobra.MaximumNArgs(1),
@@ -189,11 +211,11 @@ func a2aSharedCreateCmd() *cobra.Command {
 	fl.StringVar(&desc, "description", "", "Short description")
 	fl.StringVar(&instructions, "instructions", "", "System prompt / instructions for model-backed execution")
 	fl.StringVar(&model, "model", "", "Model reference served by an access point")
-	fl.StringVar(&delegateConn, "delegate", "", "Saved agent-connection ID to delegate execution to")
+	fl.StringVar(&delegateConn, "delegate", "", delegateFlagHelp)
 	fl.IntVar(&maxTokens, "max-tokens", 0, "Maximum output tokens")
 	fl.StringArrayVar(&skillPins, "skill-pin", nil, "Pin a skill as <id>[@<version>][#<sha256:...>][|<min-tier>] (repeatable)")
-	fl.StringArrayVar(&toolRefs, "tool-ref", nil, "Referenced MCP tool name (repeatable)")
-	fl.StringArrayVar(&subagentRefs, "subagent-ref", nil, "Referenced shared subagent ID (repeatable)")
+	fl.StringArrayVar(&toolRefs, "tool-ref", nil, toolRefFlagHelp)
+	fl.StringArrayVar(&subagentRefs, "subagent-ref", nil, subagentRefFlagHelp)
 	fl.StringArrayVar(&tags, "tag", nil, "Spec tag key=value (repeatable)")
 	fl.StringVar(&version, "version", "", "Initial version label (default 1.0.0)")
 	fl.StringVar(&notes, "notes", "", "Release notes")
@@ -308,7 +330,7 @@ func a2aSharedGetCmd() *cobra.Command {
 					fmt.Fprintf(out, "  Model:          %s\n", ag.Spec.Model)
 				}
 				if ag.Spec.DelegateConnectionID != "" {
-					fmt.Fprintf(out, "  Delegates to:   %s\n", ag.Spec.DelegateConnectionID)
+					fmt.Fprintf(out, "  Invokes:        agent connection %s when run (managed invocation; records no delegation history)\n", ag.Spec.DelegateConnectionID)
 				}
 				if len(ag.Spec.SkillRefs) > 0 {
 					fmt.Fprintln(out, "  Pinned skills:")
@@ -316,6 +338,12 @@ func a2aSharedGetCmd() *cobra.Command {
 						fmt.Fprintf(out, "    - %s (version=%s digest=%s min_tier=%s)\n",
 							sp.SkillID, spDash(sp.Version), spDash(sp.Digest), spDash(sp.MinTrustTier))
 					}
+				}
+				if len(ag.Spec.ToolRefs) > 0 {
+					fmt.Fprintf(out, "  Tool refs:      %s (declared, not executed: no tool is called at run time)\n", strings.Join(ag.Spec.ToolRefs, ", "))
+				}
+				if len(ag.Spec.SubagentRefs) > 0 {
+					fmt.Fprintf(out, "  Subagent refs:  %s (declared, not executed: no agent is spawned at run time)\n", strings.Join(ag.Spec.SubagentRefs, ", "))
 				}
 			}
 			if ag.Provenance.ForkedFrom != nil {
@@ -340,6 +368,7 @@ func a2aSharedPublishCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "publish <id> (-f <manifest> | --model <model> | --delegate <connection>) --version <ver>",
 		Short:   "Publish a new immutable version of a shared agent",
+		Long:    "Publishes a new immutable version of a shared agent.\n\n" + sharedAgentRunNote,
 		Example: "  aiplex a2a shared publish pr-reviewer --model mock-gpt --instructions 'Updated prompt.' --version 1.1.0",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -407,10 +436,10 @@ func a2aSharedPublishCmd() *cobra.Command {
 	fl.StringVar(&desc, "description", "", "Description")
 	fl.StringVar(&instructions, "instructions", "", "System prompt / instructions")
 	fl.StringVar(&model, "model", "", "Model reference")
-	fl.StringVar(&delegateConn, "delegate", "", "Saved agent-connection ID")
+	fl.StringVar(&delegateConn, "delegate", "", delegateFlagHelp)
 	fl.StringArrayVar(&skillPins, "skill-pin", nil, "Pin a skill as <id>[@<version>][#<sha256:...>][|<min-tier>] (repeatable)")
-	fl.StringArrayVar(&toolRefs, "tool-ref", nil, "Referenced MCP tool name (repeatable)")
-	fl.StringArrayVar(&subagentRefs, "subagent-ref", nil, "Referenced shared subagent ID (repeatable)")
+	fl.StringArrayVar(&toolRefs, "tool-ref", nil, toolRefFlagHelp)
+	fl.StringArrayVar(&subagentRefs, "subagent-ref", nil, subagentRefFlagHelp)
 	fl.StringVar(&version, "version", "", "New immutable version label (required)")
 	fl.StringVar(&notes, "notes", "", "Release notes")
 	fl.Uint64Var(&revision, "revision", 0, "Expected current revision (If-Match)")
@@ -590,9 +619,9 @@ func a2aSharedInvokeCmd() *cobra.Command {
 	}
 	fl := cmd.Flags()
 	fl.StringVar(&input, "input", "", "Prompt text sent to the shared agent")
-	fl.StringVar(&payload, "payload", "", "JSON payload (for delegated agent-connection invocations)")
+	fl.StringVar(&payload, "payload", "", "JSON payload (for versions that invoke an agent connection, --delegate)")
 	fl.StringVar(&payloadFile, "payload-file", "", "Read JSON payload from file or - for stdin")
-	fl.StringVar(&operation, "operation", "", "Operation for delegated agent-connection invocations (default invoke)")
+	fl.StringVar(&operation, "operation", "", "Operation for versions that invoke an agent connection (--delegate; default invoke)")
 	fl.StringVar(&session, "session", "", "Optional session ID")
 	fl.StringVar(&version, "version", "", "Immutable version to invoke (default latest)")
 	fl.StringVar(&digest, "digest", "", "Expected canonical sha256:... digest")

@@ -24,7 +24,7 @@ func TestA2ADelegationsAndConnections(t *testing.T) {
 	}
 
 	r = e.mustCLI("a2a", "delegations", "list", "--agent", "tutor-e2e", "--limit", "5")
-	if !strings.Contains(r.Out, d.ID) || !strings.Contains(r.Out, "not proof") {
+	if !strings.Contains(r.Out, d.ID) || !strings.Contains(r.Out, "not proof") || !strings.Contains(r.Out, "REPORTED BY") {
 		t.Fatalf("list: %s", r)
 	}
 	if r = e.mustCLI("a2a", "delegations", "list", "--agent", "nobody-e2e"); !strings.Contains(r.Out, "No delegations for agent nobody-e2e") {
@@ -33,7 +33,7 @@ func TestA2ADelegationsAndConnections(t *testing.T) {
 	if r = e.cli("a2a", "delegations", "list", "--limit", "0"); r.Code != 2 {
 		t.Fatalf("--limit 0 must exit 2: %s", r)
 	}
-	if r = e.mustCLI("a2a", "delegations", "get", d.ID); !strings.Contains(r.Out, "tutor-e2e") || !strings.Contains(r.Out, "Duration: unknown") {
+	if r = e.mustCLI("a2a", "delegations", "get", d.ID); !strings.Contains(r.Out, "Reported caller: tutor-e2e") || !strings.Contains(r.Out, "Duration:        unknown") || !strings.Contains(r.Out, "Reported by:") {
 		t.Fatalf("get: %s", r)
 	}
 	if r = e.mustCLI("a2a", "delegations", "chain", d.ID); !strings.Contains(r.Out, "tutor-e2e -> research-e2e") {
@@ -42,7 +42,7 @@ func TestA2ADelegationsAndConnections(t *testing.T) {
 	if r = e.mustCLI("a2a", "delegations", "update", d.ID, "--status", "failed", "--error", "upstream timeout"); !strings.Contains(r.Out, "-> failed") {
 		t.Fatalf("update: %s", r)
 	}
-	if r = e.mustCLI("a2a", "delegations", "get", d.ID); !strings.Contains(r.Out, "upstream timeout") || strings.Contains(r.Out, "Duration: unknown") {
+	if r = e.mustCLI("a2a", "delegations", "get", d.ID); !strings.Contains(r.Out, "upstream timeout") || strings.Contains(r.Out, "Duration:        unknown") {
 		t.Fatalf("after update: %s", r)
 	}
 	// A final record cannot change: the server's 409 is exit code 5.

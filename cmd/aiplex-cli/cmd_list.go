@@ -193,14 +193,8 @@ func listDelegationsCmd() *cobra.Command {
 				} else if output == "yaml" {
 					printYAML(list)
 				} else {
-					headers := []string{"ID", "CALLER", "CALLEE", "TASK", "STATUS", "DURATION"}
-					var rows [][]string
-					for _, d := range list {
-						rows = append(rows, []string{
-							d.ID, d.CallerAgentID, d.CalleeAgentID, d.TaskType, d.Status, delegationDuration(d),
-						})
-					}
-					printTable(headers, rows)
+					// The same columns as "aiplex a2a delegations list".
+					delegationTable(list).render(cmd.OutOrStdout())
 					writeDelegationFooter(cmd.OutOrStdout(), len(list), opts.Limit)
 				}
 

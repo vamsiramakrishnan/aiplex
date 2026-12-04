@@ -28,8 +28,10 @@ reference used to call it:
   aiplex a2a connections list
   aiplex a2a invoke bedrock --operation invoke --payload '{"input":"hello"}'
 
-Delegations are reported history: a record says an agent reported handing a task
-to another, not that the call was authorized or that the reporter is who it says.`,
+Delegations are reported history: a record says that someone reported one agent
+handing a task to another. The caller, callee and user it names are as reported
+and not verified, and it does not show that the call happened or was authorized.
+Only the reporter (reported_by) comes from a verified credential.`,
 		Example: `  aiplex a2a agents
   aiplex a2a connections list
   aiplex a2a delegations list --agent research-agent`,
@@ -121,17 +123,23 @@ func a2aRecordDelegationCmd() *cobra.Command {
 				return nil
 			}
 
-			fmt.Printf("Delegation: %s\n", d.ID)
-			fmt.Printf("  %s → %s [%s]\n", d.CallerAgentID, d.CalleeAgentID, d.TaskType)
-			fmt.Printf("  Status: %s\n", d.Status)
+			out := cmd.OutOrStdout()
+			fmt.Fprintf(out, "Recorded delegation %s. No agent was invoked.\n", d.ID)
+			fmt.Fprintf(out, "  Reported caller: %s\n", spDash(d.CallerAgentID))
+			fmt.Fprintf(out, "  Reported callee: %s\n", spDash(d.CalleeAgentID))
+			fmt.Fprintf(out, "  Task:            %s\n", spDash(d.TaskType))
+			fmt.Fprintf(out, "  Status:          %s\n", spDash(d.Status))
+			fmt.Fprintf(out, "  Reported by:     %s\n", delegationReporter(d.ReportedBy))
 			return nil
 		},
 	}
 
-	cmd.Flags().StringVar(&caller, "caller", "", "Caller agent ID (required)")
-	cmd.Flags().StringVar(&callee, "callee", "", "Callee agent ID (required)")
-	cmd.Flags().StringVarP(&taskType, "task", "t", "", "Task type (required)")
-	cmd.Flags().StringVarP(&userID, "user", "u", "", "User ID")
+	// The API checks these values for shape only; it does not verify that the
+	// named agents or user exist, or that they took part.
+	cmd.Flags().StringVar(&caller, "caller", "", "Caller agent ID as reported; not verified (required)")
+	cmd.Flags().StringVar(&callee, "callee", "", "Callee agent ID as reported; not verified (required)")
+	cmd.Flags().StringVarP(&taskType, "task", "t", "", "Task type as reported (required)")
+	cmd.Flags().StringVarP(&userID, "user", "u", "", "User ID as reported; not verified")
 	cmd.MarkFlagRequired("caller")
 	cmd.MarkFlagRequired("callee")
 	cmd.MarkFlagRequired("task")
@@ -173,7 +181,19 @@ func a2aCardCmd() *cobra.Command {
 	}
 }
 
-const delegationCaveat = "Delegations are reported history, not proof: a record does not show that the call was authorized or that the reporting agent is who it says."
+const delegationCaveat = "Delegations are reported history, not proof: the caller, callee and user are as reported and not verified, and a record does not show that the call happened or was authorized. Reported by is the verified principal of the request that recorded it."
+
+// delegationReporter shows reported_by, the one identity on a delegation that
+// the API takes from a verified credential (the identity that created the
+// record). The API leaves it empty when the record was made without one, as
+// by the anonymous developer in development mode; that is unknown, not a
+// reporter.
+func delegationReporter(reportedBy string) string {
+	if reportedBy == "" {
+		return "unknown (no verified reporter on the record)"
+	}
+	return reportedBy + " (verified)"
+}
 
 // a2aErr turns a refusal the SDK made before sending (a malformed ID, a value
 // out of range) into a usage error, and wraps everything else with the action.
@@ -330,7 +350,7 @@ func a2aDelegationsCmd() *cobra.Command {
 		Aliases:     []string{"delegation", "del"},
 		Short:       "List, read and update the delegation history",
 		Annotations: map[string]string{"kind": "delegation"},
-		Long:        "Delegations are reported history. " + delegationCaveat,
+		Long:        delegationCaveat,
 		Example: `  aiplex a2a delegations list --agent research-agent --limit 20
   aiplex a2a delegations chain d-1`,
 	}
@@ -404,11 +424,7 @@ func a2aDelegationsListCmd() *cobra.Command {
 				}
 				return nil
 			}
-			t := newTable(keyCol("ID"), idCol("CALLER"), idCol("CALLEE"), col("TASK"), col("STATUS"), col("DURATION"), wideCol("REPORTED BY"), wideCol("STARTED"))
-			for _, d := range list {
-				t.add(d.ID, d.CallerAgentID, d.CalleeAgentID, d.TaskType, d.Status, delegationDuration(d), spDash(d.ReportedBy), d.StartedAt.Format("2006-01-02 15:04:05"))
-			}
-			t.render(out)
+			delegationTable(list).render(out)
 			writeDelegationFooter(out, len(list), opts.Limit)
 			return nil
 		},
@@ -418,26 +434,45 @@ func a2aDelegationsListCmd() *cobra.Command {
 	return cmd
 }
 
+// delegationTable lays out a delegation list. CALLER and CALLEE are as
+// reported (the footer says so); REPORTED BY is the verified identity that
+// recorded the row, so it is shown by default, not only with -o wide.
+func delegationTable(list []aiplex.Delegation) *outTable {
+	t := newTable(keyCol("ID"), idCol("CALLER"), idCol("CALLEE"), col("TASK"), col("STATUS"), col("DURATION"), idCol("REPORTED BY"), wideCol("STARTED"))
+	for _, d := range list {
+		reporter := d.ReportedBy
+		if reporter == "" {
+			reporter = "unknown"
+		}
+		t.add(d.ID, d.CallerAgentID, d.CalleeAgentID, d.TaskType, d.Status, delegationDuration(d), reporter, d.StartedAt.Format("2006-01-02 15:04:05"))
+	}
+	return t
+}
+
 // writeDelegation prints one delegation. A value the API did not return is
 // shown as "-", never as zero.
+//
+// Caller, callee and user are labeled as reported: the API checks them for
+// shape only. The reporter is the identity the API took from the verified
+// credential that created the record; a later status update does not change it.
 func writeDelegation(w io.Writer, d *aiplex.Delegation) {
 	fmt.Fprintf(w, "Delegation: %s\n", d.ID)
-	fmt.Fprintf(w, "  Caller:   %s\n", spDash(d.CallerAgentID))
-	fmt.Fprintf(w, "  Callee:   %s\n", spDash(d.CalleeAgentID))
-	fmt.Fprintf(w, "  Task:     %s\n", spDash(d.TaskType))
-	fmt.Fprintf(w, "  Status:   %s\n", spDash(d.Status))
-	fmt.Fprintf(w, "  User:     %s\n", spDash(d.UserID))
-	fmt.Fprintf(w, "  Started:  %s\n", d.StartedAt.Format("2006-01-02 15:04:05"))
+	fmt.Fprintf(w, "  Reported caller: %s\n", spDash(d.CallerAgentID))
+	fmt.Fprintf(w, "  Reported callee: %s\n", spDash(d.CalleeAgentID))
+	fmt.Fprintf(w, "  Task:            %s\n", spDash(d.TaskType))
+	fmt.Fprintf(w, "  Status:          %s\n", spDash(d.Status))
+	fmt.Fprintf(w, "  Reported user:   %s\n", spDash(d.UserID))
+	fmt.Fprintf(w, "  Started:         %s\n", d.StartedAt.Format("2006-01-02 15:04:05"))
 	if d.CompletedAt != nil {
-		fmt.Fprintf(w, "  Ended:    %s\n", d.CompletedAt.Format("2006-01-02 15:04:05"))
+		fmt.Fprintf(w, "  Ended:           %s\n", d.CompletedAt.Format("2006-01-02 15:04:05"))
 	}
-	fmt.Fprintf(w, "  Duration: %s\n", delegationDuration(*d))
+	fmt.Fprintf(w, "  Duration:        %s\n", delegationDuration(*d))
 	if d.Error != "" {
-		fmt.Fprintf(w, "  Error:    %s\n", d.Error)
+		fmt.Fprintf(w, "  Error:           %s\n", d.Error)
 	}
-	fmt.Fprintf(w, "  Reported by: %s\n", spDash(d.ReportedBy))
+	fmt.Fprintf(w, "  Reported by:     %s\n", delegationReporter(d.ReportedBy))
 	if d.TraceID != "" {
-		fmt.Fprintf(w, "  Trace:    %s\n", d.TraceID)
+		fmt.Fprintf(w, "  Trace:           %s\n", d.TraceID)
 	}
 	fmt.Fprintf(w, "%s\n", delegationCaveat)
 }
