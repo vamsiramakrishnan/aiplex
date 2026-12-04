@@ -479,7 +479,8 @@ type Evidence struct {
 	SignIn        *SignInEvidence   `json:"sign_in,omitempty"`
 	Inference     *ExchangeEvidence `json:"inference,omitempty"`
 	ContentPolicy *ExchangeEvidence `json:"content_policy,omitempty"`
-	Network       *NetworkEvidence  `json:"network,omitempty"`
+	// Network holds the latest probe per provider, sorted by provider.
+	Network []NetworkEvidence `json:"network,omitempty"`
 	// Presence holds hashes of the current and previous presence codes. It
 	// is never returned by the API.
 	Presence []PresenceHash `json:"presence,omitempty"`
@@ -499,6 +500,10 @@ type ReceiptKey struct {
 	Key        string       `json:"key"`
 	BodySHA256 string       `json:"body_sha256"`
 	Kind       EvidenceKind `json:"kind"`
+	// The result first returned, repeated on a replay.
+	Applied bool   `json:"applied"`
+	Outcome string `json:"outcome"`
+	Reason  string `json:"reason,omitempty"`
 }
 
 // Device and evidence states, derived at read time.
@@ -525,6 +530,10 @@ type Counts struct {
 	Stale    int `json:"stale"`
 	Offline  int `json:"offline"`
 	Unknown  int `json:"unknown"`
+	// FilesReported counts devices whose files evidence is reported on the
+	// expected bundle, whatever their overall state: the devices that
+	// received the bundle.
+	FilesReported int `json:"files_reported"`
 }
 
 // EvidenceStatus is one kind's derived state on one device.
