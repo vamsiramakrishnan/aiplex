@@ -44,8 +44,11 @@ func doctorCmd() *cobra.Command {
 
 			// The API this CLI talks to: --url, AIPLEX_URL, the context, then
 			// the default. A loopback API (aiplex dev, make run-local) has no
-			// cloud project, cluster, DNS or Hydra to check.
-			target := resolveAPIURL()
+			// cloud project, cluster, DNS or Hydra to check. Resolved without
+			// refreshing the stored token, so the credentials check reports the
+			// token as stored; the identity check in [5/7] goes through
+			// newClient, which refreshes it once, as every other command does.
+			target := resolveTargetOpts(false).URL
 			local := isLoopbackURL(target)
 			tokenSource := ""
 			switch {
@@ -79,22 +82,39 @@ func doctorCmd() *cobra.Command {
 				}
 			}
 
-			// Credentials
+			// Credentials: where the token comes from and what the credentials
+			// file records about it. Nothing here asks the API, so nothing here
+			// says "Authenticated"; the identity check in [5/7] does.
+			out := cmd.OutOrStdout()
 			creds, err := cliconfig.LoadCredentials()
+			var stored *cliconfig.TokenEntry
+			if err == nil && cfg != nil {
+				stored = creds.GetToken(cfg.CurrentContext)
+			}
 			switch {
 			case tokenSource != "":
-				fmt.Printf("  [pass] Token from %s\n", tokenSource)
+				fmt.Fprintf(out, "  [pass] Token from %s, %s\n", tokenSource, tokenNotYetVerified)
 			case err != nil || cfg == nil:
-				fmt.Println("  [WARN] No credentials file")
+				fmt.Fprintln(out, "  [WARN] No credentials file")
 				warnings++
-			case creds.GetToken(cfg.CurrentContext) == nil && local:
-				fmt.Println("  [WARN] No token for this context; `aiplex dev` stores one while it runs")
+			case (stored == nil || stored.AccessToken == "") && local:
+				fmt.Fprintln(out, "  [WARN] No token for this context; `aiplex dev` stores one while it runs")
 				warnings++
-			case creds.GetToken(cfg.CurrentContext) == nil:
-				fmt.Println("  [WARN] Not authenticated — run: aiplex login")
+			case stored == nil || stored.AccessToken == "":
+				fmt.Fprintln(out, "  [WARN] Not authenticated — run: aiplex login")
 				warnings++
 			default:
-				fmt.Println("  [pass] Authenticated")
+				// The CLI refreshes a stored token when a refresh token is
+				// stored and the context has a URL (resolveTargetOpts).
+				refreshable := false
+				if ctx, cerr := cfg.Current(); cerr == nil {
+					refreshable = stored.RefreshToken != "" && ctx.URL != ""
+				}
+				line, warn := storedTokenCheck(cfg.CurrentContext, stored, refreshable, local, time.Now())
+				fmt.Fprintln(out, line)
+				if warn {
+					warnings++
+				}
 			}
 			fmt.Println()
 			if local {
@@ -335,6 +355,65 @@ func doctorCmd() *cobra.Command {
 
 			return nil
 		},
+	}
+}
+
+// tokenNotYetVerified ends the credentials check's line for a token that is
+// present: that check reads the token's source and recorded expiry, and only
+// the identity check in [5/7] asks the API whether the token is accepted.
+const tokenNotYetVerified = "not yet verified ([5/7] checks it with the API)"
+
+// storedTokenCheck is doctor's line for the token stored for a context, from
+// what the credentials file records and without asking the API. It never
+// includes any part of the token. refreshable says whether the CLI will try
+// to refresh the token on its next request. warn reports a warning.
+//
+// The recorded expiry is what the CLI wrote when it stored the token, not
+// the token's own lifetime, so the line says "recorded expiry". When the
+// token is a JWT whose own exp claim (read without verifying it) has passed
+// while the recorded expiry has not, the CLI will not refresh it yet, so that
+// is a warning too.
+func storedTokenCheck(contextName string, entry *cliconfig.TokenEntry, refreshable, local bool, now time.Time) (line string, warn bool) {
+	what := "Token stored for context " + contextName
+	fix := " — run: aiplex login --context " + contextName
+	if local {
+		fix = " — restart `aiplex dev`, which stores a new one"
+	}
+	at := func(t time.Time) string {
+		when := t.UTC().Format(time.RFC3339)
+		if rel := relTimeFrom(t, now); rel == "just now" || strings.HasPrefix(rel, "in ") || strings.HasSuffix(rel, " ago") {
+			when += " (" + rel + ")"
+		}
+		return when
+	}
+	recorded, unknown := time.Time{}, ""
+	switch exp, err := time.Parse(time.RFC3339, entry.ExpiresAt); {
+	case strings.TrimSpace(entry.ExpiresAt) == "":
+		unknown = "expiry unknown (none recorded)"
+	case err != nil:
+		unknown = "expiry unknown (the recorded expiry is not an RFC 3339 time)"
+	default:
+		recorded = exp
+	}
+	// The CLI refreshes a stored token only from five minutes before its
+	// recorded expiry (resolveTargetOpts).
+	if own, ok := jwtExpiry(entry.AccessToken); ok && now.After(own) {
+		switch {
+		case unknown != "":
+			return "  [WARN] " + what + ": the token's own expiry " + at(own) + " has passed (read without verifying it), and the CLI does not refresh a token with no readable recorded expiry" + fix, true
+		case now.Before(recorded.Add(-5 * time.Minute)):
+			return "  [WARN] " + what + ": the token's own expiry " + at(own) + " has passed (read without verifying it), and the CLI will not refresh it before its recorded expiry " + at(recorded) + fix, true
+		}
+	}
+	switch {
+	case unknown != "":
+		return "  [pass] " + what + ", " + unknown + ", " + tokenNotYetVerified, false
+	case !now.After(recorded):
+		return "  [pass] " + what + ", recorded expiry " + at(recorded) + ", " + tokenNotYetVerified, false
+	case refreshable:
+		return "  [INFO] " + what + ": its recorded expiry " + at(recorded) + " has passed; a refresh token is stored, so the CLI will try to refresh it on its next request (the identity check in [5/7])", false
+	default:
+		return "  [WARN] " + what + ": its recorded expiry " + at(recorded) + " has passed" + fix, true
 	}
 }
 

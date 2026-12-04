@@ -96,6 +96,29 @@ Error: context "nope" does not exist
   List contexts with: aiplex config show
 ```
 
+`aiplex doctor` looks at the token twice. Its CLI Configuration check reads only the configuration and
+credentials files and does not call the API. It names where the token comes from (`--token`, `AIPLEX_TOKEN`
+or the token stored for the context) and says it is not yet verified. For a stored token it adds the expiry
+recorded in `credentials.json`:
+
+| Recorded expiry | Doctor says |
+| --- | --- |
+| In the future | `[pass]` with the recorded expiry, not yet verified |
+| Not recorded, or not an RFC 3339 time | `[pass]` with the expiry unknown, not yet verified. It does not call the token valid. |
+| Past, with a refresh token stored and a URL on the context | `[INFO]` that the recorded expiry has passed and that the CLI will try to refresh the token on its next request, which is the identity check |
+| Past, with no refresh token or no URL on the context | `[WARN]` that the recorded expiry has passed, with `aiplex login --context <name>` (for a loopback API, such as `aiplex dev`, restart `aiplex dev`) |
+
+The recorded expiry is what the CLI wrote when it stored the token: 24 hours after `aiplex login` or a
+refresh, whatever the token's own lifetime, so a recorded expiry in the future does not mean the API still
+accepts the token. When the stored token is a JWT, doctor also reads its `exp` claim without verifying it. If
+that has passed while the recorded expiry is still more than five minutes away, or none is recorded, the CLI
+will not refresh the token yet, so doctor warns and names `aiplex login` (or a restart of `aiplex dev`).
+
+Only the API Server check says "Authenticated", after `GET /api/v1/iam/whoami` accepts the token. Doctor
+resolves the API URL without refreshing the stored token, so a refresh happens once, just before that check.
+The configuration check does not read the expiry inside a token from `--token` or `AIPLEX_TOKEN`, and neither
+check prints any part of a token.
+
 ## Output formats
 
 `-o` (`--output`) takes one value for every command:
