@@ -23,6 +23,7 @@ Not yet released. This section lists the 0.1.0 contents by area. Exercised again
 
 ### SDKs and Console
 
+- Preserve attempt receipts across the SDKs and guide tool callers to the receipt after an uncertain result. The Console preserves tenant tags and decimal budgets across edits and reloads tenant changes that committed before a detail-view failure.
 - Go SDK (`sdk/`) for the API. The Go client's `Error` carries `TraceID`, and the CLI prints it beside the request ID.
 - Unpublished Python (`sdk/python`, package `aiplex`) and TypeScript (`sdk/typescript`, `@aiplex/sdk`) clients for the HTTP API, mirroring the Go SDK's covered routes; tested with `make sdk-test`, against `aiplex dev`.
 - React Console covering the above, embedded in the CLI when built first; role-aware, so each view shows what the signed-in roles may do; brand identity and design tokens applied.

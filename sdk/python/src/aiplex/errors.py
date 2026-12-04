@@ -50,6 +50,8 @@ class AiplexError(Exception):
     details: dict[str, Any] | None
     request_id: str | None
     trace_id: str | None
+    attempt_id: str | None
+    etag: str | None
     retry_after: float | None
 
     def __init__(
@@ -61,6 +63,8 @@ class AiplexError(Exception):
         details: dict[str, Any] | None = None,
         request_id: str | None = None,
         trace_id: str | None = None,
+        attempt_id: str | None = None,
+        etag: str | None = None,
         retry_after: float | None = None,
     ) -> None:
         self.message = message
@@ -69,6 +73,8 @@ class AiplexError(Exception):
         self.details = details
         self.request_id = request_id
         self.trace_id = trace_id
+        self.attempt_id = attempt_id
+        self.etag = etag
         #: Seconds the server asked the caller to wait (Retry-After), or None.
         self.retry_after = retry_after
         super().__init__(self._format())
@@ -118,6 +124,8 @@ class AiplexError(Exception):
                 "details": self.details,
                 "request_id": self.request_id,
                 "trace_id": self.trace_id,
+                "attempt_id": self.attempt_id,
+                "etag": self.etag,
                 "retry_after": self.retry_after,
             },
         )

@@ -105,6 +105,13 @@ missing-home admission. The API does not auto-create or resurrect a home entry.
 Direct database deletion bypasses these administration invariants and is not a
 supported lifecycle operation.
 
+In the Console, **Edit** reads the tenant before opening its form. A status
+change preserves fields such as tags and the exact decimal budget hint. If the
+API returns `TENANT_VIEW_UNAVAILABLE` after saving, the Console shows the
+committed revision when available. **Reload latest version** reads the tenant
+again before allowing a further edit. An unavailable tenancy mode in `whoami`
+appears as **Tenant mode unknown**.
+
 ## Dispatch and replay rules
 
 Admission captures a private proof containing the tenant's directory revision.

@@ -1,3 +1,4 @@
+import { parseJSON, revisionHeader, stringifyJSON, type Revision } from '@aiplex/sdk/transport'
 import { authenticatedRequest, pathId } from './client'
 import type { CostTotal } from './usage'
 
@@ -11,9 +12,9 @@ export interface TenantSpec {
   status: TenantStatus
   isolation_tier: IsolationTier
   allowed_domains?: string[]
-  default_budget_usd?: number
+  default_budget_usd?: string
   contact_email?: string
-  labels?: Record<string, string>
+  tags?: Record<string, string>
   created_at?: string
   updated_at?: string
 }
@@ -38,7 +39,7 @@ export interface TenantUsage24h {
 
 export interface TenantView {
   id: string
-  revision: number
+  revision: Revision
   registered: boolean
   is_home: boolean
   spec: TenantSpec
@@ -78,25 +79,34 @@ export const listTenants = () =>
   authenticatedRequest<ListTenantsResponse>('/api/v1/tenants')
 
 export const getTenant = (id: string) =>
-  authenticatedRequest<TenantView>(`/api/v1/tenants/${pathId(id)}`)
+  authenticatedRequest<TenantView>(`/api/v1/tenants/${pathId(id)}`, undefined, async response => {
+    const view = parseJSON(await response.text()) as TenantView
+    if (view.id !== id || typeof view.registered !== 'boolean' || view.spec?.id !== id) {
+      throw new Error('The API returned an incomplete tenant record.')
+    }
+    if (view.registered && response.headers.get('ETag') !== revisionHeader(view.revision, true, true)) {
+      throw new Error('The tenant revision could not be verified. Reload the tenant before editing.')
+    }
+    return view
+  })
 
 export const getTenantSummary = (id: string) =>
   authenticatedRequest<TenantSummaryResponse>(`/api/v1/tenants/${pathId(id)}/summary`)
 
-export const putTenant = (id: string, spec: Partial<TenantSpec>, revision?: number) => {
+export const putTenant = (id: string, spec: Partial<TenantSpec>, revision?: Revision) => {
   const headers: Record<string, string> = {}
-  if (revision !== undefined && revision > 0) {
-    headers['If-Match'] = `"${revision}"`
+  if (revision !== undefined) {
+    headers['If-Match'] = revisionHeader(revision, false, true)
   }
   return authenticatedRequest<TenantView>(`/api/v1/tenants/${pathId(id)}`, {
     method: 'PUT',
     headers,
-    body: JSON.stringify(spec),
+    body: stringifyJSON(spec),
   })
 }
 
-export const deleteTenant = (id: string, revision: number) =>
+export const deleteTenant = (id: string, revision: Revision) =>
   authenticatedRequest<void>(`/api/v1/tenants/${pathId(id)}`, {
     method: 'DELETE',
-    headers: { 'If-Match': `"${revision}"` },
+    headers: { 'If-Match': revisionHeader(revision, true, true) },
   })

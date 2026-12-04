@@ -61,6 +61,8 @@ export interface AiplexErrorInit {
   details?: Record<string, unknown> | null;
   requestId?: string | null;
   traceId?: string | null;
+  attemptId?: string | null;
+  etag?: string | null;
   retryAfterMs?: number | null;
 }
 
@@ -73,6 +75,8 @@ export class AiplexError extends Error {
   public readonly details: Record<string, unknown> | null;
   public readonly requestId: string | null;
   public readonly traceId: string | null;
+  public readonly attemptId: string | null;
+  public readonly etag: string | null;
   /** Milliseconds the server asked the caller to wait (Retry-After), or null when it did not say. */
   public readonly retryAfterMs: number | null;
 
@@ -89,6 +93,8 @@ export class AiplexError extends Error {
     this.details = init.details ?? null;
     this.requestId = init.requestId ?? null;
     this.traceId = init.traceId ?? null;
+    this.attemptId = init.attemptId ?? null;
+    this.etag = init.etag ?? null;
     this.retryAfterMs = init.retryAfterMs ?? null;
     Object.setPrototypeOf(this, AiplexError.prototype);
   }

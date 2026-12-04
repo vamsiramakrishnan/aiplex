@@ -102,11 +102,14 @@ export class HTTPError extends Error {
   readonly details: unknown;
   readonly requestId: string | null;
   readonly traceId: string | null;
+  readonly attemptId: string | null;
+  readonly etag: string | null;
   /** Milliseconds the server asked the caller to wait (Retry-After), or null. */
   readonly retryAfterMs: number | null;
-  constructor(message: string, status: number | null, code: string, details?: unknown, requestId?: string | null, traceId?: string | null, retryAfterMs?: number | null) {
+  constructor(message: string, status: number | null, code: string, details?: unknown, requestId?: string | null, traceId?: string | null, retryAfterMs?: number | null, attemptId?: string | null, etag?: string | null) {
     super(message); this.name = "HTTPError"; this.status = status; this.code = code; this.details = details;
     this.requestId = requestId ?? null; this.traceId = traceId ?? null; this.retryAfterMs = retryAfterMs ?? null;
+    this.attemptId = attemptId ?? null; this.etag = etag ?? null;
   }
 }
 
@@ -155,6 +158,8 @@ export async function readHTTPError(response: Response, token = "", plainText = 
     requestId !== undefined ? redactText(requestId, token) : null,
     typeof obj["trace_id"] === "string" ? redactText(obj["trace_id"], token) : null,
     parseRetryAfter(response.headers?.get("Retry-After")),
+    redactText(header("X-Aiplex-Attempt-ID") ?? "", token) || null,
+    redactText(header("ETag") ?? "", token) || null,
   );
 }
 

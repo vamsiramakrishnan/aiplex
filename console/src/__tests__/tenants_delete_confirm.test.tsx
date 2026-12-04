@@ -6,7 +6,7 @@ import Tenants from '../pages/Tenants'
 import { ToastProvider } from '../components/Toast'
 import * as api from '../api/tenants'
 
-vi.mock('../api/tenants', () => ({ listTenants: vi.fn(), getTenantSummary: vi.fn(), putTenant: vi.fn(), deleteTenant: vi.fn() }))
+vi.mock('../api/tenants', () => ({ listTenants: vi.fn(), getTenant: vi.fn(), getTenantSummary: vi.fn(), putTenant: vi.fn(), deleteTenant: vi.fn() }))
 
 const tenant = (id: string, registered: boolean, status: string) => ({
   id, revision: 1, registered, is_home: false,
@@ -36,9 +36,9 @@ describe('Tenants', () => {
     await waitFor(() => expect(api.deleteTenant).toHaveBeenCalledWith('payments-org', 1))
   })
 
-  it('says a suspended tenant is not enforced and an unregistered tenant is not registered', async () => {
+  it('explains the effect of suspension and identifies an unregistered tenant', async () => {
     show()
-    expect(await screen.findByText('Recorded only; not enforced')).toBeInTheDocument()
+    expect(await screen.findByText('New managed calls blocked')).toBeInTheDocument()
     expect(screen.getByText('not registered')).toBeInTheDocument()
   })
 

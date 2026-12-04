@@ -74,6 +74,15 @@ describe('role helpers and guards', () => {
     expect(screen.queryByText('secret')).toBeNull()
   })
 
+  it('keeps unavailable tenant metadata and authority refusals distinct from a role denial', () => {
+    expect(accessFrom([], []).tenancyMode).toBe('unknown')
+    expect(accessFrom([], [], { tenancyMode: 'future' }).tenancyMode).toBe('unknown')
+    expect(accessFrom([], [], { tenancyMode: 'single' }).tenancyMode).toBe('single')
+    render(<ErrorNotice error={Object.assign(new Error('Tenant is suspended'), { status: 403, code: 'TENANT_SUSPENDED', requestId: 'req-t' })} />)
+    expect(screen.getByRole('alert')).toHaveTextContent('Tenant is suspended · Request ID: req-t')
+    expect(screen.getByRole('alert')).not.toHaveTextContent('role')
+  })
+
   it('reads a 403 as a missing role and anything else as the server message', () => {
     const { rerender } = render(<ErrorNotice error={Object.assign(new Error('insufficient role'), { status: 403 })} need="admin" what="usage prices" />)
     expect(screen.getByRole('alert')).toHaveTextContent('You need the admin role for this. (usage prices)')

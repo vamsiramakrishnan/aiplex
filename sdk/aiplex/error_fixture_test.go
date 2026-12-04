@@ -26,6 +26,8 @@ type errorFixture struct {
 			RevisionRequired  bool     `json:"revision_required"`
 			RetryAfterSeconds *float64 `json:"retry_after_seconds"`
 			RequestID         *string  `json:"request_id"`
+			AttemptID         string   `json:"attempt_id"`
+			ETag              string   `json:"etag"`
 		} `json:"expect"`
 	} `json:"cases"`
 }
@@ -78,6 +80,9 @@ func TestSharedErrorFixtureClassifiesRefusals(t *testing.T) {
 			}
 			if apiErr.RetryAfter != want {
 				t.Errorf("RetryAfter = %v, want %v", apiErr.RetryAfter, want)
+			}
+			if apiErr.AttemptID != tc.Expect.AttemptID || apiErr.ETag != tc.Expect.ETag {
+				t.Errorf("attempt %q ETag %q, want %q %q", apiErr.AttemptID, apiErr.ETag, tc.Expect.AttemptID, tc.Expect.ETag)
 			}
 			wantID := ""
 			if tc.Expect.RequestID != nil {

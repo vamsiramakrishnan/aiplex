@@ -214,6 +214,11 @@ func explain(cmd *cobra.Command, args []string, err error) (ce *cliError) {
 				code:  exitConflict,
 				err:   err,
 			}
+		case "QUOTA_ATTEMPT_CONFLICT":
+			return &cliError{msg: what(apiErr.Message), code: exitConflict, err: err, hints: []string{
+				"The attempt key refers to earlier work or a different admission. Check the original attempt before submitting another request.",
+				checkEarlierWork(apiErr.RequestID),
+			}}
 		case "TENANT_CHANGED":
 			// Not a stale revision of a resource you wrote: the tenant's
 			// directory record changed after admission (docs/tenant-authority.md).
@@ -232,7 +237,7 @@ func explain(cmd *cobra.Command, args []string, err error) (ce *cliError) {
 			apiErr.StatusCode == 412 || apiErr.StatusCode == 428 {
 			return explainRevisionConflict(cmd, args, apiErr, what)
 		}
-		return &cliError{msg: what(apiErr.Message), hints: []string{"Nothing was changed."}, code: exitConflict, err: err}
+		return &cliError{msg: what(apiErr.Message), code: exitConflict, err: err}
 	case 400, 422:
 		hints := []string{}
 		if f := apiErr.Field(); f != "" {
@@ -344,10 +349,10 @@ func authorityOutageWork(requestID string) string {
 // when the refusal carries a request ID, and recent records for earlier
 // attempts.
 func checkEarlierWork(requestID string) string {
-	if requestID == "" {
-		return "Check before retrying, for example with: aiplex usage records --since 15m"
+	if !safeCandidate(requestID) {
+		return "Check before retrying, for example with: aiplex usage records --since 15m. An empty result leaves the outcome unknown."
 	}
-	return fmt.Sprintf("Check before retrying: aiplex usage records --request-id %s (and --parent-request-id %s for the calls it made), or aiplex usage records --since 15m for earlier attempts.", requestID, requestID)
+	return fmt.Sprintf("Check before retrying: aiplex usage records --request-id %s (and --parent-request-id %s for the calls it made), or aiplex usage records --since 15m for earlier attempts. An empty result leaves the outcome unknown.", requestID, requestID)
 }
 
 // explainRevisionConflict explains a refused precondition. What to do next
@@ -638,7 +643,11 @@ func addSupportIDs(ce *cliError, err error) {
 	if ce == nil || err == nil || !errors.As(err, &apiErr) {
 		return
 	}
-	for _, line := range []string{prefixed("Request ID: ", apiErr.RequestID), prefixed("Trace ID: ", apiErr.TraceID)} {
+	lines := []string{prefixed("Request ID: ", apiErr.RequestID), prefixed("Trace ID: ", apiErr.TraceID)}
+	if safeCandidate(apiErr.AttemptID) {
+		lines = append(lines, "Inspect attempt: aiplex quota attempt "+apiErr.AttemptID)
+	}
+	for _, line := range lines {
 		if line != "" && !slices.Contains(ce.hints, line) {
 			ce.hints = append(ce.hints, line)
 		}

@@ -240,7 +240,16 @@ tenants](tenant-authority.md#register-and-suspend-tenants)).
 
 ## Debugging
 
-Every refusal from the API ends with its request ID (and trace ID when the API reported one). Send the request ID
+If a response includes `X-Aiplex-Attempt-ID`, the CLI prints the read-only
+`aiplex quota attempt <id>` lookup. The Go, Python and TypeScript SDKs expose the
+receipt as `AttemptID`, `attempt_id` and `attemptId`. An attempt receipt identifies
+one accounting attempt. Inspect its state before deciding whether to issue a
+new call. A tool can finish upstream and return HTTP 503 to its caller if the
+gateway cannot acknowledge accounting. Empty usage search results leave the
+outcome unknown. A 409 `QUOTA_ATTEMPT_CONFLICT` can refer to a previous
+dispatch. Check the original attempt before choosing a new key.
+
+The CLI shows the request and trace IDs when the API reports them. Send the request ID
 when you report a problem. A 403 is explained by its code: a missing role, a tenant the verified identity does not
 have (the tenant always comes from the verified identity), a suspended or unregistered tenant (see [tenant authority
 refusals](#tenant-authority-refusals)), a trust or sharing decision, a pinned digest, or an access point that does
