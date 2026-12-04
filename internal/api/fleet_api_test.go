@@ -106,6 +106,9 @@ func newFleetFx(t *testing.T) *fleetFx {
 		agent := fleetUser("agent-"+tn, models.RoleViewer)
 		agent.identity.ActorID = "actor-1"
 		add("agent", agent)
+		delegated := fleetDevice(fleetPrincipal(1))
+		delegated.identity.ActorID = "actor-2"
+		add("device1-delegated", delegated)
 		add("anon", fleetCaller{})
 	}
 	f.srv = httptest.NewServer(f.router(h))

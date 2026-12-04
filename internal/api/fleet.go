@@ -1005,7 +1005,9 @@ func (h *ConnectedHandler) fleetReceipt(w http.ResponseWriter, r *http.Request) 
 	)
 	origin := fleet.OriginOf(rec.Kind)
 	if origin == fleet.OriginDevice {
-		if identity.IsWorkforce {
+		// Only the device's own credential: not a person, and not an agent
+		// acting for the device's principal.
+		if identity.IsWorkforce || identity.ActorID != "" {
 			Error(w, r, http.StatusForbidden, "FLEET_DEVICE_CREDENTIAL_REQUIRED", "this evidence must be reported with the device's own credential")
 			return
 		}
