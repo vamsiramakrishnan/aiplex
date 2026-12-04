@@ -120,7 +120,7 @@ and pool (`pool_id`) in a single-source deployment. With multiple static identit
 agent or user federation fallback, both fields must be set for a group binding to grant access. A group
 name such as `admins` from another identity provider must not inherit the first provider's privileges.
 Add issuer and pool pins to existing bindings **before enabling federation**; bindings missing either
-pin are ignored. Federated users use pool `user-federation/<tenant>` and agents use
+pin are ignored. `GET /api/v1/iam/whoami` reports this rule as `platform.role_binding_pins_required`, and the Console uses it to flag ignored bindings. Federated users use pool `user-federation/<tenant>` and agents use
 `agent-federation/<tenant>`. Explicit grants to a canonical principal are unchanged.
 
 All of `/api/v1/iam/role-bindings` and `POST /api/v1/iam/validate-principal` are

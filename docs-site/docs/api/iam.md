@@ -4,7 +4,7 @@ title: IAM API
 
 Route access is enforced by a default-deny route policy: a route with no explicit rule is open to operators only. Check the route's response for the authoritative answer.
 
-The IAM API maps identity-provider groups to AIPlex roles and scopes, reports the caller's resolved access, and serves the native governance routes. A role binding connects a workforce group, optionally restricted to one issuer and pool, to a role and a set of scopes. Native governance is the controlled path for changing an external runtime. It reads a saved binding, plans a change, and applies that plan only with a matching approval.
+The IAM API maps identity-provider groups to AIPlex roles and scopes, reports the caller's resolved access, and serves the native governance routes. A role binding connects a workforce group, optionally restricted to one issuer and pool, to a role and a set of scopes. Both restrictions are required when more than one identity source is configured or agent or user identity federation is enabled; a binding missing either one is ignored. Native governance is the controlled path for changing an external runtime. It reads a saved binding, plans a change, and applies that plan only with a matching approval.
 
 ## Routes
 
@@ -106,6 +106,7 @@ Resolves the caller's verified identity, syncs the caller's scopes, and returns 
 | `group_scopes` | array of string | Omitted when empty. Scopes from matching role bindings. |
 | `manual_scopes` | array of string | Omitted when empty. Scopes assigned to the principal directly. |
 | `matched_bindings` | array of string | Omitted when empty. Identifiers of the matching role bindings. |
+| `platform` | object | Deployment posture for the Console: `storage_backend`, `iap_enabled`, `otel_traces_exported`, `otel_metrics_exported`, `otel_logs_exported`, `development_mode` and `role_binding_pins_required`. The last is `true` when more than one identity source is configured or identity federation is enabled, which is when a role binding without both `provider` and `pool_id` matches nobody. It is computed per request. |
 
 ### Status codes and errors
 
@@ -174,8 +175,8 @@ Returns the role bindings as a JSON array. Without a filter, every binding is re
 | Field | Type | Meaning |
 |---|---|---|
 | `revision` | integer | Configuration revision |
-| `provider` | string | Omitted when empty. Issuer restriction. |
-| `pool_id` | string | Omitted when empty. Pool restriction. |
+| `provider` | string | Omitted when empty. Issuer restriction. Required for the binding to match when federation is enabled or several identity sources are configured. |
+| `pool_id` | string | Omitted when empty. Pool restriction. Required for the binding to match when federation is enabled or several identity sources are configured. Federated callers use `user-federation/<tenant>` or `agent-federation/<tenant>`. |
 | `id` | string | Binding identifier |
 | `group` | string | Identity-provider group name |
 | `role` | string | `admin`, `deployer`, `viewer` or `agent` |

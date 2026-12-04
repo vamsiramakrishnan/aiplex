@@ -10,7 +10,8 @@ each check in a dry run, which helps when a token is rejected.
 
 Registered agents are described in [native agent governance](native-agent-governance.md).
 A binding grants nothing by itself: after it verifies a token, the identity goes through
-the normal role-binding and grant path.
+the normal role-binding and grant path. While agent federation is enabled, a group role binding
+matches only if it sets both `provider` and `pool_id`; agents use pool `agent-federation/<tenant>`.
 
 ## Routes
 

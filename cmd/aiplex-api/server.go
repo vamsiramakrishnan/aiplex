@@ -382,6 +382,9 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 			OTelMetricsExported: opts.metricsExported,
 			OTelLogsExported:    opts.logsExported,
 			DevelopmentMode:     cfg.DevelopmentMode,
+			// Same rule the validator applies when it matches bindings;
+			// read per call because federation is attached after construction.
+			RoleBindingPinsRequired: wifValidator.RoleBindingPinsRequired(),
 		}
 	}
 	subsystemProbes := func(pctx context.Context) []api.SubsystemProbe {
@@ -515,6 +518,9 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 	} else {
 		runsH = runsH.WithTapeAdmin(api.UnavailableTapeAdmin{})
 		log.Warn().Msg("TAPE_URL not set — operator actions are refused (503 TAPE_UNAVAILABLE)")
+		if os.Getenv("AIPLEX_RETENTION_ENABLED") == "1" {
+			log.Warn().Msg("AIPLEX_RETENTION_ENABLED is set but TAPE_URL is not: the retention reactor is not started")
+		}
 	}
 
 	// Router

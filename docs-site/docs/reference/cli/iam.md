@@ -9,8 +9,10 @@ This page is generated from the output of `aiplex --help` for the CLI built from
 ```text
 A role binding maps an identity-provider group to an AIPlex role (admin,
 deployer, viewer or agent) and optionally to the default scopes of that role. It
-can be restricted to one issuer and pool. Role bindings decide who can change
-configuration, so every command except 'roles' needs the admin role.
+can be restricted to one issuer and pool. Both are required once federation is
+enabled or several identity sources exist; a binding missing either is ignored.
+Role bindings decide who can change configuration, so every command except
+'roles' needs the admin role.
 
   aiplex iam roles
   aiplex iam role-bindings list
@@ -215,8 +217,8 @@ The file holds the binding:
   id: platform-admins          # optional; derived from the binding when omitted
   group: platform-eng          # the identity-provider group (required)
   role: admin                  # admin, deployer, viewer or agent (required)
-  provider: https://idp.example.com   # optional: only this issuer
-  pool_id: workforce           # optional: only this pool
+  provider: https://idp.example.com   # required with federation or several sources
+  pool_id: workforce           # required with federation or several sources
   description: Platform engineers
   scopes: [mcp:tools:*]        # the scopes granted; see below
 
