@@ -144,7 +144,7 @@ A files report may name only system paths that the enrollment renderer manages f
 
 - **Device receipts** (`files`, `network`):
   - The caller must be a workload credential (not a workforce user) whose verified principal is enrolled in the caller's tenant.
-  - A delegated credential (an agent acting for the device's principal) is refused with `403 FLEET_DEVICE_CREDENTIAL_REQUIRED`.
+  - A device credential from an agent identity binding names the agent registration as its delegated actor; that is expected. What admits the credential is that an administrator enrolled its exact principal.
   - The device ID comes from that principal. A `device_id` in the body must match it (`403 FLEET_DEVICE_MISMATCH`).
 - **Developer receipts** (`sign_in`, `inference`, `content_policy`):
   - The caller must be a verified workforce user credential with no delegated actor. A workload credential, a client credential or a delegated agent is refused with `403 FLEET_DEVELOPER_CREDENTIAL_REQUIRED`.
@@ -317,7 +317,7 @@ aiplex fleet report content-policy --request-id <X-Aiplex-Request-Id>
 | Code | Status | When |
 | --- | --- | --- |
 | `FLEET_DEVICE_NOT_ENROLLED` | 403 | A device receipt from a principal that is not enrolled in the tenant. The details carry the caller's own principal so an administrator can enroll it. |
-| `FLEET_DEVICE_CREDENTIAL_REQUIRED` | 403 | A `files` or `network` receipt from a workforce user, or from a delegated credential (an agent acting for the device's principal). |
+| `FLEET_DEVICE_CREDENTIAL_REQUIRED` | 403 | A `files` or `network` receipt from a workforce user. |
 | `FLEET_DEVICE_MISMATCH` | 403 | A device receipt naming a device other than the caller's. |
 | `FLEET_DEVELOPER_CREDENTIAL_REQUIRED` | 403 | A `sign_in`, `inference` or `content_policy` receipt from anything but a workforce user credential with no delegated actor. |
 | `FLEET_PRESENCE_REJECTED` | 403 | An unknown device, or a missing, wrong or expired presence code. |

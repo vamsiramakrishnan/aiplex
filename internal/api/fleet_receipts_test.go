@@ -36,8 +36,11 @@ func TestFleetReceiptOriginChecks(t *testing.T) {
 	// A user cannot send device evidence; neither can an agent acting for one.
 	f.want(f.do("ta-dev1", "POST", "/receipts", files, ""), 403, "FLEET_DEVICE_CREDENTIAL_REQUIRED")
 	f.want(f.do("ta-agent", "POST", "/receipts", files, ""), 403, "FLEET_DEVICE_CREDENTIAL_REQUIRED")
-	// An agent acting for an enrolled device's principal is not the device.
-	f.want(f.do("ta-device1-delegated", "POST", "/receipts", files, ""), 403, "FLEET_DEVICE_CREDENTIAL_REQUIRED")
+	// A device credential from an agent identity binding carries the agent
+	// registration as its actor, and is the device's own credential.
+	if r := f.do("ta-device1-bound", "POST", "/receipts", f.filesReceipt("files-bound-01", fleetDigest("a")), ""); r.status != 200 {
+		t.Fatalf("bound device credential: got %d %s", r.status, r.body)
+	}
 
 	// A principal that is not enrolled learns its own principal to enroll it.
 	r := f.want(f.do("ta-device2", "POST", "/receipts", files, ""), 403, "FLEET_DEVICE_NOT_ENROLLED")
