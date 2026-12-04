@@ -22,7 +22,7 @@ GORELEASER_VERSION := v2.20.0
 
 .PHONY: help build test lint run-local dev deps clean demo e2e e2e-race examples-test release-smoke update-price-catalog \
         infra infra-plan infra-destroy deploy deploy-dry verify \
-        docker-up docker-down console
+        docker-up docker-down console console-screenshots
 
 # ─── Configuration ──────────────────────────────────────
 
@@ -166,6 +166,15 @@ docker-clean: ## Stop and remove all local data
 console: ## Build React console
 	cd console && npm ci && npm run build
 	@echo "Console built: console/built/ (run make build-cli to embed it in bin/aiplex)"
+
+console-screenshots: build ## Regenerate the Console screenshots in docs-site/static/img/console (fresh local stack, seeded)
+	@[ -f console/built/index.html ] || (cd console && npm ci && npm run build)
+	@work=$$(mktemp -d) && trap 'console/e2e/run.sh stop "$$work"' EXIT && \
+	  echo "harness workdir (logs): $$work" && \
+	  export AIPLEX_CATALOG_SEED_FILE=$(CURDIR)/console/e2e/docs/catalog.json TAPE_INGEST_TOKEN=docs-tape-ingest \
+	    QUOTA_TARIFF=1 API_PORT=18170 CONSOLE_PORT=19170 && \
+	  console/e2e/run.sh start "$$work" && \
+	  node console/e2e/docs-screens.mjs --harness "$$work/harness.json" --console http://127.0.0.1:19170 $(SCREENSHOT_ARGS)
 
 console-dev: ## Start React dev server
 	cd console && npm start

@@ -61,6 +61,16 @@ e2e/run.sh stop /tmp/console-e2e
 
 Exit code is non-zero when a check fails. Set `AIPLEX_BIN` to use a different `aiplex` binary (default `bin/aiplex`).
 
+## Screenshots
+
+The images in the README and on the documentation site are in `docs-site/static/img/console/`. Regenerate them with:
+
+```bash
+make console-screenshots
+```
+
+It builds `bin/aiplex` and `bin/aiplex-api` and the Console if needed, starts a fresh local stack (mock upstreams, QuotaPlex tariff on) in a temporary directory, seeds example data, captures every screen at 1440 by 900 pixels in the light theme, writes WebP and stops the stack. It needs Go and Node 22 and the Playwright browser that `console/e2e` already uses. Each run starts a new stack because seeding is not idempotent. The script is `e2e/docs-screens.mjs`; pass `SCREENSHOT_ARGS="--only llmplex"` to capture one section.
+
 ## Design rules
 
 [`DESIGN.md`](DESIGN.md) is the Console's design system: Dieter Rams' ten principles turned into rules for colour,

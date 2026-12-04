@@ -63,3 +63,11 @@ Operator actions are sent to Tape, so they need `TAPE_URL` on the API server. Wi
 Reading runs requires `aiplex:runs:read`. `aiplex runs compact` also exists.
 
 Tape delivers journal events to `POST /internal/tape/events`, which is protected by a bearer token (`TAPE_INGEST_TOKEN`) and a per-IP rate limit (`TAPE_INGEST_RPS`, default 1000). `make dev-tape` starts a local pipeline when a sibling `durable-agents` checkout is present. See `examples/aiplex-tape-treasury/` in the repository.
+
+## In the Console
+
+![The Runs screen: three runs with status, effects, unknown effects, obligations and denials, and the timeline of one run with its operator actions disabled because TAPE_URL is not set.](/img/console/runs.webp)
+
+Runs lists durable runs and shows one run's timeline, with the operator actions redrive, reconcile, signal, cancel and compensate. These runs were posted through the Tape ingest route; the local stack has no agent runtime and no Tape, so the operator actions are disabled and the screen says why.
+
+More screens are in the [Console tour](./console.md#operations). Screenshots come from a local stack with mock upstreams and seeded example data; see [About these screenshots](./console.md#about-these-screenshots).

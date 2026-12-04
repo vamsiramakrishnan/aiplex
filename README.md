@@ -63,6 +63,29 @@ ClientPlex prepares the harness configuration. QuotaPlex can reserve budget befo
 | **QuotaPlex** | Share a budget across supported managed calls and inspect what each call reserved or spent. [Quota and budgets][docs-quota] |
 | **SkillsPlex** | Discover skill manifests and inspect reported invocations. [Skill discovery and history](docs/a2a-skills-audit.md) |
 
+## The Console
+
+The Console is the web interface to the same API. Each module has its own screens; the [Console tour][docs-console] shows all of them. These screenshots come from a local stack with mock upstreams and seeded example data, and the prices are local fixtures.
+
+<table>
+<tr>
+<td width="50%"><a href="https://vamsiramakrishnan.github.io/aiplex/docs/guides/console#workspace"><img src="docs-site/static/img/console/overview.webp" alt="Overview: callers, access points, requests and unpriced records"></a><br><b>Overview.</b> Callers, access points and what needs attention</td>
+<td width="50%"><a href="https://vamsiramakrishnan.github.io/aiplex/docs/guides/console#llmplex"><img src="docs-site/static/img/console/llmplex-costs.webp" alt="LLMPlex costs: tokens and cost per model, with unknown values shown as unknown"></a><br><b>LLMPlex.</b> Cost per model; missing usage stays unknown</td>
+</tr>
+<tr>
+<td width="50%"><a href="https://vamsiramakrishnan.github.io/aiplex/docs/guides/console#mcplex"><img src="docs-site/static/img/console/mcplex-dry-run.webp" alt="MCPlex: a dry run of tool policy rules with a deny decision and a per-rule trace"></a><br><b>MCPlex.</b> A dry run of tool policy rules</td>
+<td width="50%"><a href="https://vamsiramakrishnan.github.io/aiplex/docs/guides/console#a2aplex"><img src="docs-site/static/img/console/a2aplex-delegations.webp" alt="A2APlex: delegations reported by agents, with caller, callee, task and status"></a><br><b>A2APlex.</b> Delegations reported by agents</td>
+</tr>
+<tr>
+<td width="50%"><a href="https://vamsiramakrishnan.github.io/aiplex/docs/guides/console#clientplex"><img src="docs-site/static/img/console/clientplex-plan.webp" alt="ClientPlex: a connection plan with warnings, a credential reference and configuration fragments"></a><br><b>ClientPlex.</b> A harness connection plan to review</td>
+<td width="50%"><a href="https://vamsiramakrishnan.github.io/aiplex/docs/guides/console#skillsplex"><img src="docs-site/static/img/console/skillsplex-invocations.webp" alt="SkillsPlex: skill invocations reported by agents"></a><br><b>SkillsPlex.</b> Skill invocations reported by agents</td>
+</tr>
+<tr>
+<td width="50%"><a href="https://vamsiramakrishnan.github.io/aiplex/docs/guides/console#quotaplex"><img src="docs-site/static/img/console/quotaplex-records.webp" alt="QuotaPlex: budget records with their rule, meter, amount consumed and limit, and one record opened"></a><br><b>QuotaPlex.</b> What each budget holds and has spent</td>
+<td width="50%"><a href="https://vamsiramakrishnan.github.io/aiplex/docs/guides/console#operations"><img src="docs-site/static/img/console/runs.webp" alt="Runs: agent runs and one run's timeline"></a><br><b>Runs.</b> Agent runs and their effects</td>
+</tr>
+</table>
+
 ## Try a shared budget
 
 From a stopped local stack, run the example with Python 3 and curl:
@@ -104,6 +127,7 @@ AIPlex is pre-1.0. The repository records live model calls to the Gemini Develop
 
 [docs]: https://vamsiramakrishnan.github.io/aiplex/
 [docs-local]: https://vamsiramakrishnan.github.io/aiplex/docs/getting-started/local-development
+[docs-console]: https://vamsiramakrishnan.github.io/aiplex/docs/guides/console
 [docs-quota]: https://vamsiramakrishnan.github.io/aiplex/docs/guides/quotaplex
 [docs-path]: https://vamsiramakrishnan.github.io/aiplex/docs/concepts/request-path
 [docs-cli]: https://vamsiramakrishnan.github.io/aiplex/docs/reference/cli/
