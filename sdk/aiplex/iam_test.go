@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -185,5 +186,72 @@ func TestInvalidateUserMembership(t *testing.T) {
 	}
 	if _, err := c.InvalidateUserMembership(context.Background(), "../x", "a"); err == nil {
 		t.Error("path aliasing accepted")
+	}
+}
+
+// GetIdentity decodes the delegated actor, the OAuth client and the tenant,
+// and keeps the fields it does not model so re-encoding loses nothing.
+func TestGetIdentityDecodesActorClientAndTenant(t *testing.T) {
+	const body = `{"configuration_revision":7,"identity":{"actor_id":"principal-b","actor_subject":"agent-7","authorized_party":"harness-client","principal_id":"principal-a","subject":"alice-sub","email":"alice@example.com","display_name":"Alice","groups":["eng"],"domain":"example.com","provider":"https://idp.example","pool_id":"people","is_workforce":true,"trusted_tags":{"by_branch":"main"}},"roles":[],"scopes":["llm:model:m"],"group_scopes":["llm:*"],"manual_scopes":["llm:model:m"],"matched_bindings":["eng-viewers"],"tenant_id":"acme","home_tenant":"platform","deployment_scoped":false,"tenancy_mode":"multi","platform":{"storage_backend":"memory"}}`
+	var answer string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/iam/whoami" {
+			t.Errorf("path %s", r.URL.Path)
+		}
+		w.Write([]byte(answer))
+	}))
+	defer server.Close()
+	c := aiplex.NewClient(server.URL)
+
+	answer = body
+	got, err := c.GetIdentity(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := got.Identity
+	if id.PrincipalID != "principal-a" || id.ActorID != "principal-b" || id.ActorSubject != "agent-7" || id.AuthorizedParty != "harness-client" ||
+		id.DisplayName != "Alice" || id.Domain != "example.com" || id.Email != "alice@example.com" {
+		t.Fatalf("identity: %+v", id)
+	}
+	if got.TenantID != "acme" || got.HomeTenant != "platform" || got.TenancyMode != "multi" || got.DeploymentScoped == nil || *got.DeploymentScoped ||
+		got.ConfigurationRevision != 7 || len(got.ManualScopes) != 1 || len(got.MatchedBindings) != 1 {
+		t.Fatalf("access: %+v", got)
+	}
+	if string(id.Extra["trusted_tags"]) != `{"by_branch":"main"}` || string(got.Extra["platform"]) != `{"storage_backend":"memory"}` {
+		t.Fatalf("unmodeled fields not kept: %v %v", id.Extra, got.Extra)
+	}
+	again, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want, have map[string]any
+	if err := json.Unmarshal([]byte(body), &want); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(again, &have); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(want, have) {
+		t.Fatalf("re-encoding changed the answer:\n got %s\nwant %s", again, body)
+	}
+
+	// What the server leaves out stays unknown: no tenant, no actor, no
+	// deployment scope.
+	answer = `{"identity":{"principal_id":"principal-a","subject":"bob"},"roles":["admin"],"scopes":[]}`
+	got, err = c.GetIdentity(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.TenantID != "" || got.DeploymentScoped != nil || got.Identity.ActorID != "" || got.Identity.AuthorizedParty != "" || got.Extra != nil || got.Identity.Extra != nil {
+		t.Fatalf("absent fields read as values: %+v", got)
+	}
+	again, err = json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, absent := range []string{"tenant_id", "deployment_scoped", "actor_id", "authorized_party"} {
+		if strings.Contains(string(again), `"`+absent+`"`) {
+			t.Errorf("re-encoding invented %s: %s", absent, again)
+		}
 	}
 }

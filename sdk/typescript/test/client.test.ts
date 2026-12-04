@@ -202,6 +202,47 @@ describe("AiplexClient", () => {
     expect(api.requests[0]!.path).toBe("/api/v1/iam/whoami");
     expect(api.requests[0]!.headers["authorization"]).toBe("Bearer test-token-123");
     expect(api.requests[0]!.headers["user-agent"]).toBe("aiplex-sdk-ts/0.1.0");
+    // Not delegated, no OAuth client, no tenant reported: unknown, not invented.
+    expect(who.identity?.actorId).toBeNull();
+    expect(who.identity?.authorizedParty).toBeNull();
+    expect(who.tenantId).toBeNull();
+    expect(who.deploymentScoped).toBeNull();
+  });
+
+  it("decodes the delegated actor, OAuth client and tenant from whoami", async () => {
+    api.route("GET", "/api/v1/iam/whoami", {
+      json: {
+        ...SAMPLE_WHOAMI,
+        identity: {
+          ...SAMPLE_WHOAMI.identity,
+          actor_id: "principal-" + "b".repeat(64),
+          actor_subject: "agent-7",
+          authorized_party: "harness-client",
+          trusted_tags: { by_branch: "main" },
+        },
+        roles: [],
+        manual_scopes: ["llm:model:mock-gpt"],
+        tenant_id: "acme",
+        home_tenant: "platform",
+        tenancy_mode: "multi",
+        deployment_scoped: false,
+        platform: { storage_backend: "memory" },
+      },
+    });
+    const client = new AiplexClient({ baseUrl: api.url, token: "tok" });
+    const who = await client.whoami();
+    expect(who.identity?.principalId).toBe(SAMPLE_WHOAMI.identity.principal_id);
+    expect(who.identity?.actorId).toBe("principal-" + "b".repeat(64));
+    expect(who.identity?.actorSubject).toBe("agent-7");
+    expect(who.identity?.authorizedParty).toBe("harness-client");
+    expect(who.tenantId).toBe("acme");
+    expect(who.homeTenant).toBe("platform");
+    expect(who.tenancyMode).toBe("multi");
+    expect(who.deploymentScoped).toBe(false);
+    expect(who.manualScopes).toEqual(["llm:model:mock-gpt"]);
+    // Fields the model does not name are kept.
+    expect(who.raw["platform"]).toEqual({ storage_backend: "memory" });
+    expect(who.identity?.raw["trusted_tags"]).toEqual({ by_branch: "main" });
   });
 
   it("redacts token in client representations, server errors, and transport errors", async () => {

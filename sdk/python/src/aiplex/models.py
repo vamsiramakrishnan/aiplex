@@ -326,7 +326,16 @@ class UsageFilter:
 
 @dataclass(frozen=True)
 class Identity:
-    """Authenticated caller identity returned by whoami."""
+    """Authenticated caller identity returned by whoami.
+
+    ``principal_id`` is the canonical identifier; ``email``, ``display_name``
+    and ``subject`` are labels of it. In a delegated call ``principal_id`` is
+    the subject on whose behalf the call is made and ``actor_id`` /
+    ``actor_subject`` name the delegated actor doing the calling; both are
+    ``None`` when the call is not delegated. ``authorized_party`` is the OAuth
+    client the token was issued to (its ``azp`` claim), ``None`` when the token
+    names none. ``raw`` keeps every field the server sent.
+    """
 
     principal_id: str | None = None
     subject: str | None = None
@@ -338,6 +347,9 @@ class Identity:
     pool_id: str | None = None
     is_workforce: bool | None = None
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
+    actor_id: str | None = None
+    actor_subject: str | None = None
+    authorized_party: str | None = None
 
     @classmethod
     def from_wire(cls, data: Any) -> Identity:
@@ -353,12 +365,23 @@ class Identity:
             pool_id=_opt_str(d, "pool_id"),
             is_workforce=_opt_bool(d, "is_workforce"),
             raw=dict(d),
+            actor_id=_opt_str(d, "actor_id"),
+            actor_subject=_opt_str(d, "actor_subject"),
+            authorized_party=_opt_str(d, "authorized_party"),
         )
 
 
 @dataclass(frozen=True)
 class Whoami:
-    """Caller identity, roles, and scopes."""
+    """Caller identity, roles, scopes and the tenant the request resolved to.
+
+    ``tenant_id`` is ``None`` when the server did not report a tenant for the
+    request (it could not resolve one, or it predates the field): unknown, not
+    "no tenant". ``home_tenant`` is the deployment's home tenant and
+    ``tenancy_mode`` is ``"single"`` or ``"multi"``. ``deployment_scoped`` is
+    ``None`` when the server did not report it. ``raw`` keeps every field the
+    server sent.
+    """
 
     configuration_revision: int | None = None
     identity: Identity | None = None
@@ -367,6 +390,11 @@ class Whoami:
     group_scopes: list[str] = field(default_factory=list)
     matched_bindings: list[str] = field(default_factory=list)
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
+    manual_scopes: list[str] = field(default_factory=list)
+    tenant_id: str | None = None
+    home_tenant: str | None = None
+    tenancy_mode: str | None = None
+    deployment_scoped: bool | None = None
 
     @classmethod
     def from_wire(cls, data: Any) -> Whoami:
@@ -381,6 +409,11 @@ class Whoami:
             group_scopes=_str_list(d, "group_scopes"),
             matched_bindings=_str_list(d, "matched_bindings"),
             raw=dict(d),
+            manual_scopes=_str_list(d, "manual_scopes"),
+            tenant_id=_opt_str(d, "tenant_id"),
+            home_tenant=_opt_str(d, "home_tenant"),
+            tenancy_mode=_opt_str(d, "tenancy_mode"),
+            deployment_scoped=_opt_bool(d, "deployment_scoped"),
         )
 
 

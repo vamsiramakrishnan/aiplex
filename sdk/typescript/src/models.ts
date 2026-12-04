@@ -249,6 +249,14 @@ export function formatMinorDecimal(amountMinor: string, scale: number): string {
 
 /**
  * Authenticated caller identity from `/api/v1/iam/whoami`.
+ *
+ * `principalId` is the canonical identifier; `email`, `displayName` and
+ * `subject` are labels of it. In a delegated call `principalId` is the subject
+ * on whose behalf the call is made and `actorId` / `actorSubject` name the
+ * delegated actor doing the calling. `authorizedParty` is the OAuth client the
+ * token was issued to (its `azp` claim). {@link parseIdentity} sets these to
+ * `null` when the server did not report them. `raw` keeps every field the
+ * server sent.
  */
 export interface Identity {
   principalId: string | null;
@@ -260,6 +268,9 @@ export interface Identity {
   provider: string | null;
   poolId: string | null;
   isWorkforce: boolean | null;
+  actorId?: string | null;
+  actorSubject?: string | null;
+  authorizedParty?: string | null;
   raw: Record<string, unknown>;
 }
 
@@ -278,12 +289,22 @@ export function parseIdentity(value: unknown): Identity {
     provider: optString(obj, "provider", "Identity"),
     poolId: optString(obj, "pool_id", "Identity"),
     isWorkforce: optBoolean(obj, "is_workforce", "Identity"),
+    actorId: optString(obj, "actor_id", "Identity"),
+    actorSubject: optString(obj, "actor_subject", "Identity"),
+    authorizedParty: optString(obj, "authorized_party", "Identity"),
     raw: obj,
   };
 }
 
 /**
  * Response from `GET /api/v1/iam/whoami`.
+ *
+ * `tenantId` is `null` when the server did not report a tenant for the
+ * request (it could not resolve one, or it predates the field): unknown, not
+ * "no tenant". `homeTenant` is the deployment's home tenant and `tenancyMode`
+ * is `"single"` or `"multi"`. {@link parseWhoami} sets the optional members
+ * to `null` (or `[]` for `manualScopes`) when the server left them out. `raw`
+ * keeps every field the server sent.
  */
 export interface Whoami {
   configurationRevision: number | null;
@@ -292,6 +313,11 @@ export interface Whoami {
   scopes: string[];
   groupScopes: string[];
   matchedBindings: string[];
+  manualScopes?: string[];
+  tenantId?: string | null;
+  homeTenant?: string | null;
+  tenancyMode?: string | null;
+  deploymentScoped?: boolean | null;
   raw: Record<string, unknown>;
 }
 
@@ -308,6 +334,11 @@ export function parseWhoami(value: unknown): Whoami {
     scopes: stringList(obj, "scopes", "Whoami"),
     groupScopes: stringList(obj, "group_scopes", "Whoami"),
     matchedBindings: stringList(obj, "matched_bindings", "Whoami"),
+    manualScopes: stringList(obj, "manual_scopes", "Whoami"),
+    tenantId: optString(obj, "tenant_id", "Whoami"),
+    homeTenant: optString(obj, "home_tenant", "Whoami"),
+    tenancyMode: optString(obj, "tenancy_mode", "Whoami"),
+    deploymentScoped: optBoolean(obj, "deployment_scoped", "Whoami"),
     raw: obj,
   };
 }

@@ -46,19 +46,48 @@ another) with the device grant and stores the token there. Switch contexts with 
 `aiplex whoami` shows which of these the CLI is using. Against a local `aiplex dev`, after `eval "$(aiplex dev env)"`:
 
 ```text
-Context:  local
-API:      http://127.0.0.1:8080  (from AIPLEX_URL)
-Token:    from AIPLEX_TOKEN, expires in 11h
-Identity: developer@localhost
-Subject:  developer
-ID:       principal-3962fbf95aa914f120b3db67f2d5f5aac482b65d6e63475a80e231a19c65f093
-Groups:   aiplex-local-admins
-Roles:    admin
-Grants:   a2a:* aiplex:* llm:* mcp:* skill:*
+Context:      local
+API:          http://127.0.0.1:8080  (from AIPLEX_URL)
+Token:        from AIPLEX_TOKEN, expires in 11h
+Principal:    principal-3962fbf95aa914f120b3db67f2d5f5aac482b65d6e63475a80e231a19c65f093  (developer@localhost)
+Subject:      developer
+Tenant:       development  (the home tenant; tenancy: single)
+Groups:       aiplex-local-admins
+Roles:        admin
+Grants:       a2a:* aiplex:* llm:* mcp:* skill:*
 ```
 
 `whoami` names the source of each value. If the token is rejected, it says so and that the token came from
 `AIPLEX_TOKEN`; unset that variable to use the stored token.
+
+The identity lines come from the API's answer (`GET /api/v1/iam/whoami`), one fact per line:
+
+| Line | Shows |
+| --- | --- |
+| `Principal` | The canonical principal ID. The email, else the display name, else the subject follows in parentheses as a label; it is not an identifier. |
+| `Actor` | Only for a delegated call (a token with an `act` claim): the actor's ID and subject. The principal is the subject the actor acts for. |
+| `OAuth client` | Only when the token names one: its authorized party (`azp`). |
+| `Tenant` | The tenant this request resolved to, with the deployment's home tenant and tenancy mode. `unknown` when the API did not report one, for example when your grants name two tenants. |
+| `Groups` | Verified group memberships, or `none reported`. The API does not distinguish no groups from an identity provider that did not report them. |
+| `Roles` | Your roles. A delegated actor has none: it does not inherit the principal's roles. |
+| `Grants` | The effective scopes of this request (`scopes`), after the server applies any limit on a delegated actor (see the IAM API's `scopes`). The principal's group grants (`group_scopes`) are not added. |
+
+A delegated call looks like this:
+
+```text
+Principal:    principal-aaaa…  (alice@example.com)
+Subject:      alice-sub
+Actor:        principal-bbbb…  (subject agent-7, acting for the principal)
+OAuth client: harness-client
+Tenant:       acme  (home tenant: platform; tenancy: multi)
+Groups:       eng
+Roles:        none (a delegated actor does not inherit the principal's roles)
+Grants:       llm:model:mock-gpt
+```
+
+`aiplex whoami --server -o json` (or `-o yaml`) prints the API's answer with every field it returned, including
+`tenant_id`, `home_tenant`, `tenancy_mode`, `identity.actor_id` and `identity.authorized_party`. The fields are
+described in the [IAM API](https://vamsiramakrishnan.github.io/aiplex/docs/api/iam#get-apiv1iamwhoami).
 
 An unknown context stops before the command runs:
 

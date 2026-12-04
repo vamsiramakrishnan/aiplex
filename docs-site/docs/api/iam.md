@@ -93,19 +93,47 @@ curl -sS "$AIPLEX_URL/api/v1/iam/roles" -H "Authorization: Bearer $AIPLEX_TOKEN"
 
 ## GET `/api/v1/iam/whoami`
 
-Resolves the caller's verified identity, syncs the caller's scopes, and returns the result. The response is the access record for the current request.
+Resolves the caller's verified identity, syncs the caller's scopes, and returns the result. The response is the access record for the current request, including the tenant it resolved to.
 
 ### Response fields
 
 | Field | Type | Meaning |
 |---|---|---|
 | `configuration_revision` | integer | Omitted when zero. Configuration revision used for the resolution. |
-| `identity` | object | The resolved identity. Its fields are `actor_id`, `actor_subject`, `authorized_party`, `principal_id`, `subject`, `email`, `display_name`, `groups`, `domain`, `provider`, `pool_id` and `is_workforce`. Optional values are omitted when empty. |
-| `roles` | array of string | Roles held by the caller |
-| `scopes` | array of string | Effective scopes for this request |
-| `group_scopes` | array of string | Omitted when empty. Scopes from matching role bindings. |
+| `identity` | object | The resolved identity; see the next table. |
+| `roles` | array of string | Roles held by the caller. A delegated actor holds none: it does not inherit the principal's roles. |
+| `scopes` | array of string | Effective scopes for this request. For a delegated actor that matches a registered agent they are limited to that agent's allowed scopes. When that agent is not active, or when a person's token names an actor that matches no registered agent, only the principal's tenant grants (`aiplex:tenant:...`) remain. The principal's tenant grants are always kept. A workload token whose actor matches no registered agent keeps the principal's scopes. |
+| `group_scopes` | array of string | Omitted when empty. Scopes from matching role bindings, before a delegated actor's limit is applied. |
 | `manual_scopes` | array of string | Omitted when empty. Scopes assigned to the principal directly. |
 | `matched_bindings` | array of string | Omitted when empty. Identifiers of the matching role bindings. |
+| `tenant_id` | string | The tenant this request resolved to, by the [tenant rules](/docs/library/authorization#tenant-rules). Omitted when the API could not resolve one (the caller's grants name more than one tenant, or none and the deployment has no home tenant); a missing value means unknown, not "no tenant". |
+| `home_tenant` | string | Omitted when empty. The deployment's home tenant: `AIPLEX_TENANT_ID`, or `development` in development mode when that variable is empty. |
+| `deployment_scoped` | boolean | Whether deployment-wide routes admit this caller: it has no tenant grant, or exactly one and it names the home tenant. |
+| `tenancy_mode` | string | `single` or `multi`: `multi` when the tenant registry holds more than one tenant, the home tenant included. The API also reports `single` when it cannot list the tenants. |
+| `platform` | object | Omitted when the API has no posture to report. `storage_backend`, `iap_enabled`, `otel_traces_exported`, `otel_metrics_exported`, `otel_logs_exported` and `development_mode`, for the Console. |
+
+`roles`, `scopes` and `identity.groups` are empty arrays, never `null`. An empty `groups` can also mean that the identity provider did not report group membership; the response does not tell the two apart.
+
+#### Identity fields
+
+| Field | Type | Meaning |
+|---|---|---|
+| `principal_id` | string | The canonical identity (`principal-` and 64 hex digits), derived from the issuer, pool and subject. It is not an email address. In a delegated call it identifies the subject on whose behalf the actor acts. |
+| `subject` | string | The token's subject as the identity provider issued it |
+| `email` | string | A label of the principal, not an identifier; empty when the token has none |
+| `display_name` | string | A label of the principal (the token's `name` claim); empty when the token has none |
+| `actor_id` | string | Omitted unless the call is delegated (the token has an `act` claim). The canonical identity of the delegated actor. |
+| `actor_subject` | string | Omitted unless the call is delegated. The actor's subject (`act.sub`). |
+| `authorized_party` | string | Omitted when the token has no `azp` claim. The OAuth client the token was issued to. |
+| `groups` | array of string | Verified group memberships |
+| `domain` | string | The identity's domain (`hd` claim); empty when the token has none |
+| `provider` | string | The issuer that authenticated the caller |
+| `pool_id` | string | The workforce or workload pool |
+| `is_workforce` | boolean | `true` for a person, `false` for a workload |
+| `trusted_tags` | object | Omitted when empty. Attribution tags a configured verifier extracted from the token (for example a Branchyard turn's `by_branch`). |
+| `access_levels` | array of string | Omitted when empty. Verified access levels from Google Cloud IAP. |
+
+`aiplex whoami` prints these facts on separate lines (principal, actor, OAuth client, tenant, groups, roles, grants); `aiplex whoami --server -o json` prints this response with every field kept. The Go, Python and TypeScript SDKs decode `actor_id`, `actor_subject`, `authorized_party`, `tenant_id`, `home_tenant`, `tenancy_mode`, `deployment_scoped` and `manual_scopes`, and keep the fields they do not decode.
 
 ### Status codes and errors
 
