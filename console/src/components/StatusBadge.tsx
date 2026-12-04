@@ -11,7 +11,7 @@ const TONE_CLASS: Record<Tone, string> = {
 }
 const TEXT_CLASS: Record<Tone, string> = { ok: 'text-status-ok-fg', warning: 'text-status-warning-fg', denied: 'text-status-denied-fg', unknown: 'text-status-unknown-fg' }
 
-export type StatusDomain = 'generic' | 'delegation' | 'skill-invocation' | 'run' | 'instance' | 'usage' | 'accounting'
+export type StatusDomain = 'generic' | 'delegation' | 'skill-invocation' | 'run' | 'instance' | 'usage' | 'accounting' | 'fleet'
 export interface StatusPresentation {
   phase: 'pending' | 'active' | 'waiting' | 'terminal' | 'unknown'
   outcome: 'success' | 'failure' | 'denied' | 'cancelled' | 'unknown'
@@ -26,9 +26,20 @@ const success: StatusPresentation = { phase: 'terminal', outcome: 'success', ton
 const failure: StatusPresentation = { phase: 'terminal', outcome: 'failure', tone: 'denied' }
 const terminal: StatusPresentation = { phase: 'terminal', outcome: 'unknown', tone: 'unknown' }
 
+// Fleet rollout, device and evidence states (pkg/fleet). A state not listed here is unknown, never ok.
+const fleetOk: StatusPresentation = { phase: 'terminal', outcome: 'success', tone: 'ok' }
+const fleetWarn: StatusPresentation = { phase: 'waiting', outcome: 'unknown', tone: 'warning' }
+const fleetDenied: StatusPresentation = { phase: 'terminal', outcome: 'failure', tone: 'denied' }
+const FLEET: Record<string, StatusPresentation> = {
+  verified: fleetOk, reported: fleetOk, active: { ...fleetOk, phase: 'active' }, completed: fleetOk,
+  pending: { ...fleetWarn, phase: 'pending' }, stale: fleetWarn, paused: fleetWarn, rolling_back: { ...fleetWarn, phase: 'active' },
+  conflict: fleetDenied, failed: fleetDenied,
+  offline: terminal, unknown, rolled_back: terminal,
+}
 // State machines remain domain-owned. Presentation never infers execution
 // success from an accounting settlement or a Tape terminal phase.
 const STATES: Record<Exclude<StatusDomain, 'generic'>, Record<string, StatusPresentation>> = {
+  fleet: FLEET,
   delegation: { pending, running: active, completed: success, failed: failure },
   'skill-invocation': { success, failed: failure },
   run: { runnable: pending, running: active, waiting, terminal, failed: failure,
@@ -41,8 +52,11 @@ const STATES: Record<Exclude<StatusDomain, 'generic'>, Record<string, StatusPres
     unknown: terminal, aborted: { ...terminal, outcome: 'cancelled' } },
 }
 
+/** The label of a fleet state: sentence case, underscores as spaces ("rolling back"). */
+export const fleetStateLabel = (state: string) => state.replace(/_/g, ' ')
+
 export function statusPresentation(status: string, domain: StatusDomain = 'generic'): StatusPresentation {
-  if (domain !== 'generic') return STATES[domain][status] ?? unknown
+  if (domain !== 'generic') return Object.hasOwn(STATES[domain], status) ? STATES[domain][status] : unknown
   // Compatibility for callers whose domain has no presentation contract yet.
   switch (status) {
     case 'completed': case 'success': case 'succeeded': case 'ok': case 'pass': return success
@@ -65,7 +79,7 @@ export const toneText = (tone: Tone) => TEXT_CLASS[tone]
 export default function StatusBadge({ status, tone, domain = 'generic' }: { status: string; tone?: Tone; domain?: StatusDomain }) {
   const presentation = statusPresentation(status, domain)
   return <span data-status-domain={domain} data-status-phase={presentation.phase} data-status-outcome={presentation.outcome}
-    className={`inline-flex items-center whitespace-nowrap rounded-md px-1.5 py-0.5 text-xs font-medium ${TONE_CLASS[tone ?? presentation.tone]}`}>{status}</span>
+    className={`inline-flex items-center whitespace-nowrap rounded-md px-1.5 py-0.5 text-xs font-medium ${TONE_CLASS[tone ?? presentation.tone]}`}>{domain === 'fleet' ? fleetStateLabel(status) : status}</span>
 }
 
 /** A callout in a status tone, for warnings and notices that need more than a word. */
