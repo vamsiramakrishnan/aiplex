@@ -643,8 +643,14 @@ tokens were produced and are charged.
 
 Each managed ledger record carries a [`hooks` summary](usage-ledger.md#record-fields):
 per hook run, its `policy/hook` id, type, phase, decision (`allow`, `deny`,
-`transform`, `error`, `skipped`), the rule identifiers that matched with match
-counts, `duration_ms` and `fail_open_used`. Filter with `hook_decision` and group
+`transform`, `error`, `skipped`), the `policy_revision` of the hook policy it ran
+from, the rule identifiers that matched with match counts, `duration_ms` and
+`fail_open_used`. A missing `policy_revision` means the revision is unknown (an
+older record, or a policy resolved without a stored revision); it never matches
+a revision. The synthetic `policy` results (non-text, uninspectable refusal and
+streaming refusals) carry none. [Fleet rollouts](fleet-rollouts.md#content-policy-rehearsal)
+use the hook, phase, rule and revision of a result to verify a content-policy
+rehearsal. Filter with `hook_decision` and group
 with `group_by=hook_decision` (CLI: `--hook-decision`, `--by hook`). The exchange
 span carries `aiplex.hooks.decision`, `aiplex.hooks.count`,
 `aiplex.hooks.denied_rule` and `aiplex.hooks.fail_open_used`; metrics

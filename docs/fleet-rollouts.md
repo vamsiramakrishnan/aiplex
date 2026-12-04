@@ -22,14 +22,14 @@ All fleet resources are tenant resources. The tenant comes from the caller's ver
 
 | Resource | Kind | Managed with | What it is |
 | --- | --- | --- | --- |
-| Ring | `fleet-ring` | `aiplex fleet rings` | A named cohort of enrolled devices and the gate a rollout must meet before it moves past the ring. |
+| Ring | `fleet-ring` | `aiplex fleet rings` | A named cohort of enrolled devices and the gate a rollout must meet before it moves past the ring. A ring can be retired before it is deleted. |
 | Rollout | `fleet-rollout` | `aiplex fleet rollouts` | One approved bundle digest per operating system, moved through an ordered list of rings, with its decision history. |
-| Enrolled device | `fleet-device` | `aiplex fleet devices` | A pseudonymous device ID bound to the verified principal of one device credential, a ring and an operating system. |
-| Device evidence | `fleet-evidence` | read through rollouts and devices | The latest observation of each evidence kind for one device. Receipts write it. |
+| Enrolled device | `fleet-device` | `aiplex fleet devices` | A pseudonymous device ID, pinned at enrollment to one agent identity binding (and the principal it names), a ring and an operating system. |
+| Device evidence | `fleet-evidence` | read through rollouts and devices | The latest observation of each evidence kind for one enrollment of one device. Receipts write it. |
 
 Rings, rollouts and enrolled devices are revisioned. Writes take the revision in `If-Match`. A stale revision is refused with `409 REVISION_CONFLICT`.
 
-- **Rings and rollouts.** `PUT` without `If-Match` (or with `0`) creates. `PUT` of an existing ring or rollout without a revision is therefore refused with `409 REVISION_CONFLICT`, not `428`. A non-numeric `If-Match` on these two routes is refused with `400 INVALID_REVISION`.
+- **Rings and rollouts.** `PUT` without `If-Match` (or with `0`) creates. For a ring, `PUT` of an existing ring without a revision is therefore refused with `409 REVISION_CONFLICT`, not `428`. For a rollout, `PUT` without a revision of an ID that already exists is a create retry, not a conflict: the same body resumes or returns the finished rollout, and a different body is refused with `409 FLEET_ROLLOUT_EXISTS` (see [Rollout lifecycle](#rollout-lifecycle)). A non-numeric `If-Match` on these two routes is refused with `400 INVALID_REVISION`.
 - **Devices, deletes and decisions.** A missing revision on a device `PUT`, a delete or a decision is refused with `428 REVISION_REQUIRED`. Enrolling a device is `POST` and returns `201`; creating a ring or rollout returns `200`.
 
 ### Rings
@@ -51,6 +51,26 @@ The gate is checked over the ring's devices that receive the desired bundle:
 The counts are bounded: `min_verified_devices` is 1 to 100000 and `max_failed_devices` is 0 to 100000. A gate for a ring that no longer exists is never met.
 
 Offline, stale, unknown and pending devices count against the percentage and are never treated as verified.
+
+#### Retiring and deleting a ring
+
+A ring is retired before it is deleted, so a reference that still names it keeps resolving.
+
+```bash
+aiplex fleet rings retire canary
+aiplex fleet rings reinstate canary
+```
+
+The commands set and clear `retired` on the ring with a revision-checked `PUT`, so `PUT` with `"retired": true` does the same. A retired ring refuses new references: a rollout that lists it, an enrollment into it and a device moved into it are all refused with `409 FLEET_RING_RETIRED` (`details.ring` names it). A device that is already in the ring stays there. Existing devices and rollouts keep resolving the ring, and a report still uses its gate. Reinstating the ring accepts new references again.
+
+Deleting a ring takes `If-Match` (`428 REVISION_REQUIRED` without it, `409 REVISION_CONFLICT` on a stale revision) and has two more preconditions, checked in this order:
+
+1. The ring must be retired (`409 FLEET_RING_NOT_RETIRED`).
+2. No enrolled device and no rollout in any state lists it (`409 FLEET_RING_IN_USE`). A completed or rolled-back rollout still counts, because it still names the ring. An unreadable or truncated scan also fails closed as `FLEET_RING_IN_USE`.
+
+To remove a ring: retire it, delete the rollouts and devices that list it, then delete the ring.
+
+Enroll and device move write the device and then read the ring again. If the ring was retired or deleted in between, they undo their own write (they delete the new device or restore the previous ring) and answer `409 FLEET_RING_RETIRED`. Rollout create checks its rings again after it takes its claims. These checks depend on the store serializing single-record writes and reads. There is still no multi-record transaction.
 
 ### Rollouts
 
@@ -74,42 +94,115 @@ Fields:
 - `access_point` is where a managed model turn or content-policy rehearsal must have happened to count as evidence.
 - `freshness` is required and a body without it, or with a value out of range, is refused. `stale_after_seconds` is from 300 (five minutes) to 2,592,000 (30 days). `offline_after_seconds` is from `stale_after_seconds` to 7,776,000 (90 days).
 - `required_evidence` must include `files`.
+- `content_policy` is optional. It names the hook rule a content-policy rehearsal must trip. See [Content-policy rehearsal](#content-policy-rehearsal).
 - `rings` has 1 to 8 entries and `bundles` 1 to 3 (one per operating system). `display_name` is at most 128 bytes. A rollout has no `description` field (rings do), and an unknown field is refused.
 
 After creation:
 
-- `access_point`, `bundles` and `rings` cannot change (`409 FLEET_ROLLOUT_IMMUTABLE`); create a new rollout for a new bundle.
-- Only one rollout that is not yet completed or rolled back can cover a ring and operating system (`409 FLEET_ROLLOUT_OVERLAP`). Create writes the rollout first and then claims each ring and operating system, so two overlapping creates at the same moment cannot both succeed.
-- Create checks that every listed ring exists before it writes. A ring deleted at the same moment can still leave a reference behind, because the store has no cross-record transactions. The gate for the missing ring is never met.
+- `access_point`, `bundles`, `rings` and `content_policy` cannot change (`409 FLEET_ROLLOUT_IMMUTABLE`), and `content_policy` can be neither added nor removed; create a new rollout for a new bundle.
+- Only one rollout that is not yet completed or rolled back can cover a ring and operating system (`409 FLEET_ROLLOUT_OVERLAP`). A rollout that is still `preparing` counts: it covers its rings.
+- Create refuses a ring that is retired (`409 FLEET_RING_RETIRED`) and checks that every listed ring exists. A ring retired or deleted while the create runs is caught by a second check before activation.
 
 A rollout's `status` is written only by decisions. A create or update body that carries it is refused.
 
+#### Rollout lifecycle
+
+A rollout is created in the `preparing` state and becomes `active` only after every claim it needs is held. `PUT /api/v1/fleet/rollouts/{id}` without `If-Match` does this in steps:
+
+1. It writes the rollout as `preparing` (revision 1, decision `create`).
+2. It takes one claim for each ring and operating system, idempotently. A claim already held by this rollout is not an error.
+3. It verifies that every claim names this rollout and that every ring still exists and is not retired.
+4. It activates the rollout with one write against the preparing revision (decision `activate`, `preparing` to `active`). The result is revision 2 with the decisions `create` and `activate`. If you send `If-Match` on the first update or decision, send 2.
+
+While a rollout is `preparing` it targets nothing:
+
+- the device's rollout is not shown, and inference and content-policy receipts are refused with `409 FLEET_DEVICE_NOT_IN_ROLLOUT`;
+- a files receipt records no rollout ID;
+- the status report shows the state `preparing`, no ring targeted and no gate met;
+- every decision is refused with `409 FLEET_TRANSITION_INVALID` (`details.state` is `preparing`), and an update with `If-Match` is refused with `409 FLEET_ROLLOUT_PREPARING`.
+
+A preparing rollout still covers its rings, so another rollout over them is refused with `FLEET_ROLLOUT_OVERLAP`.
+
+**Retrying a create.** Repeat the same `PUT` to finish or confirm it.
+
+| Situation | Result |
+| --- | --- |
+| The earlier create stopped part way (a crash or a store failure left a `preparing` rollout holding some claims) | The same body resumes it: `200` with the active rollout. |
+| The create already finished and nothing has touched the rollout | `200` with the same revision. |
+| Two identical creates at the same moment | Both get `200` with the same final revision. |
+| The ID exists with a different spec, or the same spec after the rollout moved on (paused, promoted, completed and so on) | `409 FLEET_ROLLOUT_EXISTS` (`details.state`). |
+| Another rollout holds a claim the resume needs | The preparing rollout is deleted first and its claims are released, then `409 FLEET_ROLLOUT_OVERLAP`. |
+| A ring is retired or deleted while the create runs | The same abandon, then `409 FLEET_RING_RETIRED`. |
+| A claim is lost twice during verification, or the preparing record disappeared or changed at activation | `409 FLEET_ROLLOUT_INTERRUPTED` (`details.rollout`). The preparing rollout stays. Repeat the same create. |
+| The store is unavailable | `503 FLEET_UNAVAILABLE`. The preparing rollout stays. Repeat the create. |
+
+**What a crash leaves.** A crash after the first claim leaves a `preparing` rollout that holds the claims it took, and it reserves those rings until the same create is repeated or an administrator deletes the preparing rollout. Nothing sweeps it. Delete it with `DELETE /api/v1/fleet/rollouts/{id}` and the current `If-Match`: only `preparing`, completed and rolled-back rollouts can be deleted, and deleting a preparing rollout releases its claims. An active, paused or rolling-back rollout is refused with `409 FLEET_ROLLOUT_ACTIVE`.
+
+The guarantees come from single-record writes. Activation is one revision-checked write that happens only after every claim has been verified, so a rollout targets rings only once it is active. The claims themselves are separate records, and the store has no multi-record transaction.
+
 ### Enrolled devices
 
-Enroll a device by the verified principal of its device credential:
+Enroll a device by the agent identity binding that is its credential:
 
 ```bash
-aiplex fleet devices enroll --principal principal-<64 hex> --ring canary --os macos
+aiplex fleet devices enroll --agent fleet-devices --binding laptop-0001 --ring canary --os macos
 ```
 
-The device ID is derived from the tenant and that principal (`dev-` and 24 hex characters). It is pseudonymous and stable, so a repeated enrollment is refused with `409 FLEET_DEVICE_ALREADY_ENROLLED` rather than creating a duplicate. The record holds:
+`--agent` is the agent registration's client ID and `--binding` is the agent identity binding ID. The body of `POST /api/v1/fleet/devices` is `{agent, binding, ring, os}`. The principal is never supplied: AIPlex looks the binding up in the caller's tenant and derives the principal from the binding's issuer and subject. A body with `principal_id` or any other unknown field is refused with `400 INVALID_SPEC`. The binding must exist (`400 FLEET_BINDING_NOT_FOUND`), be enabled (`409 FLEET_BINDING_DISABLED`) and name an issuer and a subject (`409 FLEET_BINDING_UNSUITABLE`). If the binding store cannot be read, enrollment is refused with `503 FLEET_UNAVAILABLE`.
 
+The device ID is derived from the tenant and that principal (`dev-` and 24 hex characters). It is pseudonymous and stable, so enrolling the same binding again is refused with `409 FLEET_DEVICE_ALREADY_ENROLLED` rather than creating a duplicate. The record holds:
+
+- the agent and the binding it is pinned to;
 - the principal;
+- the enrollment ID (see [Enrollment IDs](#enrollment-ids));
 - the ring;
 - the operating system;
 - when it was enrolled, and by whom.
 
-It holds no hostname, serial number, user name or machine inventory. To bind a different credential, delete the device and enroll the new principal. Enroll and device update check that the ring exists before writing. A device whose ring was deleted at the same moment shows `pending` until you move it to an existing ring. Re-enrolling the same principal after a delete starts with no evidence: the old presence codes stop working.
+It holds no hostname, serial number, user name or machine inventory. To bind a different credential, delete the device and enroll the new binding. Enroll and device update check that the ring exists and is not retired before writing, and check again after the write (see [Retiring and deleting a ring](#retiring-and-deleting-a-ring)). Re-enrolling after a delete starts with no evidence, and the earlier enrollment's presence codes stop working.
+
+A device that was stored without an agent, a binding or an enrollment ID is treated as not enrolled: its receipts are refused with `403 FLEET_DEVICE_NOT_ENROLLED` and a message to enroll it again, and reports show it with no evidence.
 
 #### Device credential
 
-Use an [agent identity binding](agent-identity-federation.md) with the `oidc` or `spiffe-oidc` preset for the device credential:
+The device credential is the [agent identity binding](agent-identity-federation.md) pinned at enrollment. It is the same federated workload token that `aiplex dev token --issuer workload` issues, with a binding. There is no new device token format, so there is no second issuer to operate.
 
 1. Register one agent for fleet devices.
-2. Create one binding per device. Pin its issuer, JWKS, audience and subject to your device token issuer.
+2. Create one binding per device with the `oidc` or `spiffe-oidc` preset. Pin its issuer, JWKS, audience and subject to your device token issuer.
 3. Grant the device principal the narrow scopes it needs.
+4. Enroll the binding with `--agent` and `--binding`.
 
-Find the principal with `aiplex whoami` run with the device's token, or read it from the `FLEET_DEVICE_NOT_ENROLLED` refusal the device receives on its first report. Agent identity bindings authenticate only from the deployment's home tenant. A device token is a bearer token: issue it with a short lifetime and keep it readable only by the system management account.
+A device receipt is admitted only when the credential carries verified identity-bridge evidence for that binding:
+
+- The evidence is federation evidence for the request's tenant and the tenant's federation pool, and it names a binding and an agent client ID. Its authorized party equals that client ID, it is unexpired and its issuer is consistent.
+- The agent registration is the credential's delegated actor. That actor is expected and valid.
+- The principal derives the same device ID as the receipt's `device_id`, and the agent, binding and principal on the stored device equal the verified ones.
+
+What is refused:
+
+| Credential | Result |
+| --- | --- |
+| A workforce token, a static-source workload token, an STS token, evidence for another tenant or pool, an expired or not-yet-valid credential, or one with no binding, client ID or actor | `403 FLEET_DEVICE_CREDENTIAL_REQUIRED` |
+| A credential whose principal derives another device than the one named in the receipt | `403 FLEET_DEVICE_MISMATCH` |
+| A credential for an enrolled device whose verified agent, binding or principal differs from the pinned ones | `403 FLEET_DEVICE_BINDING_MISMATCH` |
+| A credential whose principal is not enrolled | `403 FLEET_DEVICE_NOT_ENROLLED` |
+
+Find the principal with `aiplex whoami` run with the device's token. A device token is a bearer token: issue it with a short lifetime and keep it readable only by the system management account. Agent identity bindings authenticate only from the deployment's home tenant.
+
+**One binding is one device.** A shared service credential represents one identity even when it is installed on a hundred laptops. Every machine that presents it reports to one device and one evidence record. Fleet does not verify that two machines are different. Use one binding per laptop.
+
+**A binding that changes after enrollment.** Fleet does not read the binding store when a receipt arrives. A binding that is disabled or deleted stops authenticating, so its receipts fail at the identity bridge. A binding recreated with another ID, or with another subject, produces a credential that fails `FLEET_DEVICE_BINDING_MISMATCH` or maps to another device. Enroll the new binding to resume reporting.
+
+#### Enrollment IDs
+
+Each enrollment has a random enrollment ID (128 bits, lowercase hex). The device's evidence is stored under a key made from the device ID and the enrollment ID, and the record repeats the enrollment ID. A record whose enrollment ID differs from the device's is ignored. This gives these guarantees:
+
+- A delayed receipt write or cleanup from an earlier enrollment can reach only that enrollment's key. It never touches the new enrollment's evidence.
+- A receipt records its evidence and then reads the device again. If the device is gone or its enrollment ID changed, the receipt deletes exactly the record it wrote and is refused with `403 FLEET_DEVICE_NOT_ENROLLED`. No presence code is issued.
+- Presence codes belong to an enrollment. A code issued to an earlier enrollment is refused with `403 FLEET_PRESENCE_REJECTED`, and the new enrollment's first device receipt issues a different code.
+- Deleting a device removes only its own enrollment's evidence, at the revision it read, and that delete is best effort. An orphaned record of an old enrollment can remain after a failed delete. Nothing reads it, and nothing sweeps it or expires it.
+
+These guarantees rest on the store serializing single-record writes and reads. They are tested with paused writes across a re-enrollment (see [Limits](#limits)).
 
 ## Evidence
 
@@ -120,7 +213,7 @@ Each kind of evidence is recorded and evaluated separately. A device that passes
 | `files` | Device credential | No: an authenticated report of local state | The device's `aiplex mdm verify` result: bundle digest and per-path actions. |
 | `sign_in` | Developer credential, with the device's presence code | The developer's identity is verified; the context check is reported | A developer signed in to this deployment on this device. The report also says whether the CLI context on the device matches the bundle (`aiplex mdm verify-user`). |
 | `inference` | Developer credential, with the device's presence code | Yes: against the usage ledger | A managed LLMPlex exchange at the rollout's access point, made by the developer who signed in on this device. |
-| `content_policy` | Developer credential, with the device's presence code | Yes: against the usage ledger | A rehearsal exchange at the rollout's access point that a request hook denied. |
+| `content_policy` | Developer credential, with the device's presence code | Yes: against the usage ledger | A rehearsal exchange at the rollout's access point that a managed hook denied. The claim is either generic or names a rule. See [Content-policy rehearsal](#content-policy-rehearsal). |
 | `network` | Device credential | No: AIPlex cannot observe network policy | The device's probe of a direct connection to a provider. |
 
 ### Receipts
@@ -143,14 +236,44 @@ A files report may name only system paths that the enrollment renderer manages f
 **Origin.** Receipt origin is authenticated:
 
 - **Device receipts** (`files`, `network`):
-  - The caller must be a workload credential (not a workforce user) whose verified principal is enrolled in the caller's tenant.
-  - A device credential from an agent identity binding names the agent registration as its delegated actor; that is expected. What admits the credential is that an administrator enrolled its exact principal.
-  - The device ID comes from that principal. A `device_id` in the body must match it (`403 FLEET_DEVICE_MISMATCH`).
+  - The caller must present the agent identity binding that was pinned when the device was enrolled (see [Device credential](#device-credential)). Anything else is refused with `403 FLEET_DEVICE_CREDENTIAL_REQUIRED`.
+  - The agent registration appears as the credential's delegated actor; that is expected and valid.
+  - The device ID comes from the verified principal. A `device_id` in the body must match it (`403 FLEET_DEVICE_MISMATCH`). The stored device's agent, binding and principal must equal the verified ones (`403 FLEET_DEVICE_BINDING_MISMATCH`).
 - **Developer receipts** (`sign_in`, `inference`, `content_policy`):
   - The caller must be a verified workforce user credential with no delegated actor. A workload credential, a client credential or a delegated agent is refused with `403 FLEET_DEVELOPER_CREDENTIAL_REQUIRED`.
-  - The receipt names the device and presents the device's current presence code. An unknown device or a missing, wrong or expired code is refused with `403 FLEET_PRESENCE_REJECTED`.
+  - The receipt names the device and presents the device's current presence code. An unknown device or a missing, wrong or expired code, including a code from an earlier enrollment, is refused with `403 FLEET_PRESENCE_REJECTED`.
 
-**Presence code.** Every device receipt returns a new presence code. AIPlex keeps the hash of the newest code and at most one older hash, and only while that older code has not reached its own seven-day expiry. Each code expires seven days after it was issued, so a previous code older than that is refused. `aiplex fleet report` writes the code to `fleet-device.json` next to the system CLI configuration, readable by local users. A developer receipt presenting the code shows the report came from someone with local access to that device since its last check-in. It does not prove which person sat at the device, and it is not an access credential: it grants no API access.
+**Presence code.** Every device receipt returns a new presence code. AIPlex keeps the hash of the newest code and at most one older hash, and only while that older code has not reached its own seven-day expiry. Each code expires seven days after it was issued, so a previous code older than that is refused. Codes belong to one enrollment: they do not survive re-enrollment.
+
+What a verified presence code supports is this: *this authenticated developer presented the code the device's last report wrote.* It is a bearer value, so a copied code can be presented from another machine. It does not prove:
+
+- that the developer was physically at the device;
+- that the device belongs to the developer or to the organization;
+- that a model call physically came from the device.
+
+It is not an access credential and grants no API access. The `sign_in`, `inference` and `content_policy` evidence says no more than the claim above.
+
+**The fleet file.** `aiplex fleet report files` and `aiplex fleet report network` write the code to `fleet-device.json` next to the system CLI configuration. Both commands require exactly one reader, and the choice is validated before anything is read or sent:
+
+- `--presence-user <user>` names the device's assigned OS user. This is the default posture: one developer per device.
+- `--presence-group <group>` names one explicitly configured group, for a shared workstation. The group must contain exactly the users you want to allow.
+- Naming neither, both, or a user or group that does not exist is a usage error (exit 2). Nothing is sent, so no receipt is recorded and no code is issued.
+
+The file is owned by the administrator account that ran the report (root or SYSTEM under MDM). Only the named user or group can read it, and nobody else can read or write it. It is written with its final permissions before any content, never created world-readable and then tightened:
+
+| OS | How the reader is granted |
+| --- | --- |
+| Linux | User: a POSIX access ACL (owner read and write, the named user read, the owning group nothing, mask read, other nothing). `ls -l` shows mode 0640, where the group bits are the ACL mask. Group: the file's group is set and the mode is 0640, with no ACL. A filesystem without POSIX ACL support is an error in user mode that points at `--presence-group`; it never falls back to a wider mode. Root cannot be the reader. |
+| macOS | Mode 0600 with the owner unchanged, inherited ACLs removed, then an ACL entry `user:<name> allow read,readattr,readextattr,readsecurity` (or `group:<name>`). The POSIX group is not used, because `staff` holds every local user. These rights sit inside the read-only ACL allow list of the managed-path trust check. |
+| Windows | The file is created with `CREATE_NEW` and a protected security descriptor in one operation: owner Administrators, SYSTEM and Administrators full control, the reader's SID read, no inherited entries and no `BUILTIN\Users`. It then replaces the old file. Everyone, `BUILTIN\Users`, Authenticated Users and SYSTEM are refused as the reader. |
+
+The command writes a temporary file with its owner, mode and ACL set before any content, syncs it and renames it over the old file (syncing the directory on POSIX). It then reads the permissions back and removes the file if they do not match. Every device report that returns a code replaces the file, so after a re-enrollment the next device report overwrites the old code.
+
+A developer whose account cannot read the file gets a usage error that says the account cannot read the device's fleet file, and that only the assigned user or the configured group can. That is distinct from "this device has not reported yet" (a missing, invalid or expired file). The code is never printed.
+
+What was tested. On Linux, a test that runs as root has the kernel decide for two local accounts: the assigned user reads the file, a second account and a second account with another group are refused, and the file stays owned by root. A variant covers the group mode with a supplementary group. Unprivileged tests check the ACL read-back and the refusal of a wider mode. The macOS and Windows code is compiled and unit-tested in the CI workstation job, which reads the ACL or DACL back; the two-local-users test is skipped on those platforms because hosted runners have no second account. Live MDM delivery is not validated, and neither are real macOS or Windows devices.
+
+The numeric user or group ID is accepted on Linux. Elsewhere the reader is resolved through the user database of the process that runs the report. See [Limits](#limits).
 
 **Replays and ordering.**
 
@@ -172,6 +295,8 @@ The exchange counts as `inference` evidence only when all of these hold:
 - its requester is the developer who signed in on the device;
 - it completed (`status: ok`).
 
+For a content-policy rehearsal the lookup must also match exactly one such record. More than one managed LLMPlex record at the rollout's access point with the same tenant, principal and request ID is `EXCHANGE_AMBIGUOUS`, and the claim is unverified.
+
 Anything else is recorded as unverified, with a reason:
 
 | Reason | Means |
@@ -184,7 +309,46 @@ Anything else is recorded as unverified, with a reason:
 
 A client-reported span or an MCP call never verifies inference. The harness label is the reporter's statement: AIPlex verifies the exchange, not which program sent it.
 
-A content-policy rehearsal is verified the same way, except the record must show a request-hook denial (`hooks.decision: deny`). A completed exchange with no denial is recorded as `not_enforced` with `POLICY_NOT_ENFORCED`.
+A content-policy rehearsal is looked up the same way, and then judged on the hook results in that record (see [Content-policy rehearsal](#content-policy-rehearsal)). A completed exchange that the hooks did not deny is recorded as `not_enforced` with `POLICY_NOT_ENFORCED`.
+
+### Content-policy rehearsal
+
+A rehearsal sends a request that a managed hook is meant to deny, and reports its request ID. The evidence comes from the hook results in the managed usage ledger record for that request, the same results that [InspectionPlex shows as `inspection`](inspection-and-request-evidence.md#follow-a-managed-exchange). Each result carries the hook ID (`policy/hook`), phase, decision, matched rules and the `policy_revision` the hook ran from. AIPlex does not read any content.
+
+There are two kinds of claim.
+
+**Generic.** A rollout with no `content_policy` accepts any denial by a configured hook. The evidence is enforced with the claim `hook_denied` and the hook ID of the first denying result, and the exchange is labeled exactly "a managed hook denied the exchange". That is all it says. It does not say which policy or rule denied, or why. A size limit is a hook denial, so a request that exceeded a size limit qualifies and the generic claim does not show that data loss prevention (DLP) ran. A denial that came only from a synthetic `policy` result (a refusal of non-text or uninspectable input or of a stream) is `UNRELATED_DENY`, not a match, and a record with no denial is `POLICY_NOT_ENFORCED`.
+
+**Named.** A rollout can name the rule it expects:
+
+```json
+"content_policy": { "hook": "pii-guard/model-armor", "policy_revision": 7, "phase": "request", "rule": "sdp_match" }
+```
+
+- `hook` is the ledger hook ID, `policy/hook`. `policy_revision` is greater than 0. `phase` is `request` or `response`. `rule` is 1 to 64 characters of `A-Za-z0-9_.:-`.
+- For Model Armor sensitive-data protection the positive rule is `sdp_match`. `model_armor_match` and `sdp_no_match` never satisfy it.
+- It is set at create and cannot change afterward (`409 FLEET_ROLLOUT_IMMUTABLE` for any change, addition or removal).
+- Create checks it against the tenant's stored hook policies. The policy must exist, its current revision must equal `policy_revision`, it must contain the hook, and the hook must run in that phase. Otherwise the create is refused with `409 FLEET_CONTENT_POLICY_UNKNOWN`, and `details.reason` is `policy_not_found`, `revision_mismatch`, `hook_not_found` or `phase_not_configured`. If the policies cannot be read the create is `503 FLEET_UNAVAILABLE` and nothing is stored. An invalid field is `400 INVALID_SPEC` with `details.field` such as `content_policy.rule`.
+
+The named claim is `rule_matched`. It needs all of these on the same hook result, never combined from different results: the named hook ID, the named phase, the decision `deny`, the named rule with a match count above 0 and the rollout's policy revision. A size-limit denial never satisfies it. Anything else leaves the claim unverified, with one reason:
+
+| Reason | Means |
+| --- | --- |
+| `HOOK_RESULT_MISSING` | The record has no result for the named hook in the named phase and no denial at all. The result may have been omitted, or the record kept only the first 64 results. |
+| `UNRELATED_DENY` | Something else denied: another hook, another phase, another rule (including a size limit), or a synthetic `policy` result. It is also the reason when the named hook's result is absent but another result denied. |
+| `POLICY_REVISION_UNKNOWN` | The named hook's result has no `policy_revision`, as in an older record. Absent is never a match. |
+| `POLICY_REVISION_MISMATCH` | The named hook ran from another policy revision than the rollout names. |
+| `HOOK_NOT_DECIDED` | The named hook's result is `error` or `skipped`. |
+| `MULTIPLE_ATTEMPTS` | A response-phase rule matched, but the exchange had more than one attempt. |
+| `EXCHANGE_AMBIGUOUS` | More than one managed record matches the request ID. |
+
+If the named hook ran at the named revision and allowed the exchange and no other result denied it, a completed record (`status: ok`) is `not_enforced` with `POLICY_NOT_ENFORCED`. That is the only path to `not_enforced` for a named claim. Other records are `EXCHANGE_NOT_COMPLETED`.
+
+**Use a single-attempt canary for a response-phase rule.** A response-phase denial withholds the response, and with routing or retries a later attempt could be the one that was withheld. A response-phase claim is therefore attributable to the hook only for a single-attempt exchange, and a record with more than one attempt gives `MULTIPLE_ATTEMPTS`. A request-phase claim is not affected by attempts.
+
+What it does not establish: a verified named claim says the named hook, at the named policy revision, denied that exchange for that rule. It does not establish that the hook would deny other content, that the rule is configured to catch what you intend, or that a request that never went through AIPlex was inspected. Model Armor sensitive-data protection has not been validated against a live Model Armor service: the claim is verified only against ledger records produced by this code and test doubles.
+
+Both kinds of evidence are shown on the device status with `claim` (`hook_denied` or `rule_matched`) and the `hook`. The rule, phase and policy revision come from the rollout. Set `content_policy` in the rollout body, for example in the file passed to `aiplex fleet rollouts create -f`. The CLI and the Console do not yet render the rule, phase and revision of a named claim in their own words, so read them from the rollout.
 
 Inference and content-policy evidence must be newer than the device's file convergence on the expected bundle. An older turn is shown as pending with `BEFORE_CONVERGENCE`. When a different developer signs in on the device, earlier inference and content-policy evidence is cleared.
 
@@ -232,7 +396,8 @@ Reason codes are bounded and carry no error text. A device or evidence status sh
 | `DEVELOPER_CHANGED` | Inference, content policy (`pending`) | The exchange was made by a developer other than the current sign-in. |
 | `CONTEXT_SHADOWED`, `CONTEXT_NOT_ACTIVE` | Sign-in (`failed`) | The CLI context named in the bundle differs, or the effective context or URL differs. |
 | `EXCHANGE_NOT_FOUND`, `EXCHANGE_NOT_MANAGED`, `WRONG_PLANE`, `WRONG_ACCESS_POINT`, `EXCHANGE_NOT_COMPLETED` | Inference, content policy | See [Verifying a model turn](#verifying-a-model-turn). |
-| `POLICY_NOT_ENFORCED` | Content policy | A completed rehearsal that no request hook denied. |
+| `POLICY_NOT_ENFORCED` | Content policy | A completed rehearsal that no managed hook denied (a named claim: the named hook ran at the named revision and allowed it). |
+| `HOOK_RESULT_MISSING`, `UNRELATED_DENY`, `POLICY_REVISION_UNKNOWN`, `POLICY_REVISION_MISMATCH`, `HOOK_NOT_DECIDED`, `MULTIPLE_ATTEMPTS`, `EXCHANGE_AMBIGUOUS` | Content policy | A named rehearsal that cannot be attributed to the named hook, phase, rule and revision. See [Content-policy rehearsal](#content-policy-rehearsal). `UNRELATED_DENY` also marks a generic rehearsal that only a synthetic policy result denied. `EXCHANGE_AMBIGUOUS` applies to content-policy evidence only. |
 | `DIRECT_EGRESS_REACHABLE`, `PROBE_FAILED` | Network (`failed`) | A direct connection completed, or the probe could not run. |
 | `OS_MISMATCH`, `BUNDLE_INVALID`, `UNTRUSTED_PATH`, `CHECK_FAILED` | Files | The device's own file check could not complete. |
 
@@ -278,9 +443,11 @@ The record keeps the last 100 decisions. The audit log also records each decisio
 Run these in the device's system management context, with the device credential:
 
 ```bash
-aiplex fleet report files --bundle enrollment.json [--previous previous.json] --token-file /path/to/device-token
-aiplex fleet report network --provider openai --token-file /path/to/device-token
+aiplex fleet report files --bundle enrollment.json [--previous previous.json] --presence-user <user> --token-file /path/to/device-token
+aiplex fleet report network --provider openai --presence-user <user> --token-file /path/to/device-token
 ```
+
+Both commands need exactly one of `--presence-user` and `--presence-group` (see [the fleet file](#receipts)). The device credential is the agent identity binding token pinned at enrollment.
 
 `fleet report files` runs the same check as `aiplex mdm verify` and changes no managed file. It sends:
 
@@ -288,7 +455,7 @@ aiplex fleet report network --provider openai --token-file /path/to/device-token
 - per-path actions;
 - a reason code if the check failed.
 
-It then writes `fleet-device.json` with the device ID and presence code. That file sits next to the system CLI configuration.
+It then writes `fleet-device.json` with the device ID and presence code, readable only by the user or group you named. That file sits next to the system CLI configuration.
 
 `fleet report network` attempts a direct TLS connection to the provider's public API host. It reports one of:
 
@@ -316,38 +483,48 @@ aiplex fleet report content-policy --request-id <X-Aiplex-Request-Id>
 
 | Code | Status | When |
 | --- | --- | --- |
-| `FLEET_DEVICE_NOT_ENROLLED` | 403 | A device receipt from a principal that is not enrolled in the tenant. The details carry the caller's own principal so an administrator can enroll it. |
-| `FLEET_DEVICE_CREDENTIAL_REQUIRED` | 403 | A `files` or `network` receipt from a workforce user. |
+| `FLEET_DEVICE_NOT_ENROLLED` | 403 | A receipt for a device that is not enrolled: no device for the caller's principal, a stored device with no enrollment ID, agent or binding (enroll it again), or a device deleted or re-enrolled while the receipt was being recorded (the record the receipt wrote is removed and no presence code is issued). Device receipts carry the caller's own principal in the details. |
+| `FLEET_DEVICE_CREDENTIAL_REQUIRED` | 403 | A `files` or `network` receipt that does not carry verified agent identity binding evidence for this tenant: a workforce user, a static-source or STS workload token, evidence for another tenant or pool, or expired or incomplete evidence. |
+| `FLEET_DEVICE_BINDING_MISMATCH` | 403 | The credential's verified agent, binding or principal differs from the ones pinned on the enrolled device. |
 | `FLEET_DEVICE_MISMATCH` | 403 | A device receipt naming a device other than the caller's. |
 | `FLEET_DEVELOPER_CREDENTIAL_REQUIRED` | 403 | A `sign_in`, `inference` or `content_policy` receipt from anything but a workforce user credential with no delegated actor. |
-| `FLEET_PRESENCE_REJECTED` | 403 | An unknown device, or a missing, wrong or expired presence code. |
+| `FLEET_PRESENCE_REJECTED` | 403 | An unknown device, or a missing, wrong or expired presence code, including a code from an earlier enrollment. |
 | `FLEET_SIGN_IN_REQUIRED` | 409 | An exchange receipt from a developer with no current sign-in on the device, or whose current sign-in belongs to a different developer. |
-| `FLEET_DEVICE_NOT_IN_ROLLOUT` | 409 | An exchange receipt for a device no rollout covers, so there is no access point to check against. |
+| `FLEET_DEVICE_NOT_IN_ROLLOUT` | 409 | An exchange receipt for a device no rollout covers, or whose rollout is still `preparing`, so there is no access point to check against. |
 | `FLEET_RECEIPT_CONFLICT` | 409 | A receipt ID reused with a different body. |
 | `FLEET_RECEIPT_INVALID` | 400 | A receipt that fails validation, including a developer receipt without `device_id` or a path not managed for the device's operating system. `details.field` names the field. |
 | `FLEET_RECEIPT_CLOCK_SKEW` | 400 | `observed_at` more than five minutes ahead of the server. |
 | `FLEET_RECEIPT_TOO_OLD` | 400 | `observed_at` more than 30 days old. |
 | `FLEET_EVIDENCE_BUSY` | 503 | Concurrent receipts for one device kept colliding. Retry after the `Retry-After` interval. |
 | `USAGE_LEDGER_UNAVAILABLE` | 503 | An exchange receipt could not be checked because the usage ledger is not configured or not readable. Nothing was recorded. |
-| `FLEET_DEVICE_ALREADY_ENROLLED` | 409 | The principal is already enrolled. |
-| `FLEET_ROLLOUT_IMMUTABLE` | 409 | An update changes `access_point`, `bundles` or `rings`. |
-| `FLEET_ROLLOUT_OVERLAP` | 409 | Another rollout that is not yet completed or rolled back covers a ring and operating system. |
-| `FLEET_ROLLOUT_ACTIVE` | 409 | Delete of a rollout that is not completed or rolled back. |
-| `FLEET_RING_IN_USE` | 409 | Delete of a ring that an enrolled device or a rollout that is not completed or rolled back references, or when that check cannot complete (a truncated scan or an unreadable record). |
-| `FLEET_TRANSITION_INVALID` | 409 | The action does not apply to the rollout's state. |
+| `FLEET_DEVICE_ALREADY_ENROLLED` | 409 | The binding's principal is already enrolled. |
+| `FLEET_BINDING_NOT_FOUND` | 400 | Enrollment names an agent and binding that do not exist in the tenant. |
+| `FLEET_BINDING_DISABLED` | 409 | The binding exists but is disabled. |
+| `FLEET_BINDING_UNSUITABLE` | 409 | The binding has no issuer or no subject, so it cannot name one principal. |
+| `FLEET_ROLLOUT_IMMUTABLE` | 409 | An update changes `access_point`, `bundles`, `rings` or `content_policy` (including adding or removing it). |
+| `FLEET_ROLLOUT_OVERLAP` | 409 | Another rollout that is not yet completed or rolled back (a preparing rollout included) covers a ring and operating system. On a resumed create, the preparing rollout is deleted and its claims released first. |
+| `FLEET_ROLLOUT_EXISTS` | 409 | Create of an ID whose stored rollout has a different spec, or has moved on from a finished create. `details.state` names its state. |
+| `FLEET_ROLLOUT_PREPARING` | 409 | An update (`If-Match`) of a rollout that is still `preparing`. |
+| `FLEET_ROLLOUT_INTERRUPTED` | 409 | A create could not finish: claims were lost twice during verification, or the preparing record changed or vanished. Repeat the same create. |
+| `FLEET_ROLLOUT_ACTIVE` | 409 | Delete of an active, paused or rolling-back rollout. Only preparing, completed and rolled-back rollouts can be deleted. |
+| `FLEET_CONTENT_POLICY_UNKNOWN` | 409 | A create whose `content_policy` does not match the tenant's stored hook policies. `details.reason` is `policy_not_found`, `revision_mismatch`, `hook_not_found` or `phase_not_configured`. |
+| `FLEET_RING_RETIRED` | 409 | A rollout create that lists a retired ring, or an enrollment or device move into one. Also when the ring was retired or deleted while the write ran. `details.ring` names it. |
+| `FLEET_RING_NOT_RETIRED` | 409 | Delete of a ring that is not retired. |
+| `FLEET_RING_IN_USE` | 409 | Delete of a retired ring that any enrolled device or any rollout, in any state including completed and rolled back, lists, or when that check cannot complete (a truncated scan or an unreadable record). |
+| `FLEET_TRANSITION_INVALID` | 409 | The action does not apply to the rollout's state. Every decision on a `preparing` rollout is refused with it. |
 | `FLEET_GATE_UNMET` | 409 | A gate is not met and `override_gate` was not set. |
 | `FLEET_ROLLBACK_UNAVAILABLE` | 409 | A bundle has no `previous_digest`. |
 | `FLEET_DECISION_INVALID` | 400 | The decision body is invalid, for example a missing reason. |
-| `INVALID_SPEC` | 400 | A ring, rollout or device body fails validation, is oversized or unreadable, names a ring that does not exist, or a rollout's `access_point` does not exist. |
+| `INVALID_SPEC` | 400 | A ring, rollout or device body fails validation, is oversized or unreadable, names a ring that does not exist, or a rollout's `access_point` does not exist. An enrollment body with `principal_id` or another unknown field, a missing or oversized `agent`, or a `binding` that is not a lowercase DNS label. A malformed `content_policy` (`details.field`). |
 | `INVALID_REVISION` | 400 | A non-numeric `If-Match` on a ring or rollout `PUT`. |
 | `INVALID_PAGE` | 400 | A bad `limit` or `cursor` on a list route. |
 | `NOT_FOUND` | 404 | A ring, rollout or device that does not exist. |
 | `UNAUTHENTICATED` | 401 | No verified identity, including a receipt without a verified principal. |
 | `ROLE_REQUIRED` | 403 | Route policy: the caller lacks the operator role (reads) or the administrator role (writes and decisions). A delegated agent (a credential with an actor) is refused on these routes even when its principal holds the role. |
 | `FORBIDDEN` | 403 | The handler's own role check, which route policy normally answers first. |
-| `REVISION_REQUIRED` | 428 | A device update, a delete or a decision without `If-Match`. |
+| `REVISION_REQUIRED` | 428 | A device update, a delete (rings, rollouts and devices) or a decision without `If-Match`. |
 | `REVISION_CONFLICT` | 409 | `If-Match` is not the current revision. |
-| `FLEET_UNAVAILABLE` | 503 | The resource store failed. |
+| `FLEET_UNAVAILABLE` | 503 | The resource store failed, enrollment could not read the binding store or generate an enrollment ID, or a create with `content_policy` could not read the hook policies. A preparing rollout stays; repeat the create. |
 
 The API returns these codes unchanged and the Console shows them. The CLI explains each refusal in words, prints the code in parentheses at the end of the message and sets its exit code, so the CLI and the Console show the same codes.
 
@@ -364,6 +541,8 @@ The API returns these codes unchanged and the Console shows them. The CLI explai
 | `POST /api/v1/fleet/devices`, `PUT`, `DELETE /api/v1/fleet/devices/{id}` | Administrator |
 | `POST /api/v1/fleet/receipts` | Any verified caller; the handler checks the origin |
 
+The operations, their request and response schemas and their preconditions are in the [control-plane contract](control-plane-contract.md#fleet-operations). The Go SDK and the Console use the routes. SDK convenience methods for Python and TypeScript are not yet present; the generated contract and the shared transports are.
+
 List routes for rings, rollouts and devices return the full array unless `limit` (1 to 1000) or `cursor` is passed, which pages the result; a bad value is refused with `400 INVALID_PAGE`. See [persistence contracts](persistence-contracts.md).
 
 Receipts are evidence, not control-plane changes. They are not written to the audit log, which keeps its capacity for administrative changes.
@@ -379,21 +558,31 @@ Receipts are evidence, not control-plane changes. They are not written to the au
   - A rollout report covers at most 5000 matching devices, and store walks stop at 50000 records per kind.
   - When either limit is hit, the report sets `truncated: true` and every ring gate is forced to not met. Promote or complete then returns `FLEET_GATE_UNMET` unless `override_gate` is set.
   - Ring delete refuses with `FLEET_RING_IN_USE` when its scan is truncated.
-- **Ring references.** Ring delete, rollout create and device enroll or update check references without a transaction, so a concurrent change can leave a reference to a missing ring. See [Rollouts](#rollouts).
+- **Ring references.** Ring delete, rollout create and device enroll or move check references without a transaction. Retiring a ring first, and the checks that run again after each write, close the gap but rely on the store serializing single-record writes and reads. A reference can still point at a missing ring if a delete races a write that the second check does not catch, and then its gate is never met. See [Retiring and deleting a ring](#retiring-and-deleting-a-ring).
 - **Single-device evidence.**
   - File and network evidence are the device's own statements, authenticated by its credential.
   - A compromised device credential can report false file and network evidence.
   - Verified inference and content-policy evidence depend on the usage ledger, which is checked by AIPlex.
+- **Device credential.**
+  - One binding is one device. A shared credential installed on many laptops is one device and one evidence record, and Fleet cannot tell the machines apart.
+  - A binding that is disabled, deleted or changed after enrollment takes effect through the identity bridge, not through a fleet re-check. Fleet does not read the binding store when a receipt arrives.
+  - A compromised device credential reports as that device.
 - **Presence codes.**
-  - The presence code shows local access to the device, not which person used it.
-  - Anyone with a developer credential in the tenant and read access to that device's fleet file can attach their sign-in to the device.
+  - A verified code supports "this authenticated developer presented the code the device's last report wrote". It does not support physical presence, device ownership or the physical origin of a model call.
+  - A code is a bearer value. A copied code can be presented from another machine by anyone with a developer credential in the tenant.
+  - The file's permissions limit who can read it on the device, and its ACL applies only where the file is written. A user or group that is not resolvable through the user database of the process running the report fails the command before anything is sent. On MDM-managed Linux hosts with directory accounts (LDAP or SSSD) that the process cannot resolve, use the numeric ID.
+- **Enrollment evidence.** An orphaned evidence record from an old enrollment can remain after a failed best-effort delete. It is never read and has no expiry or sweep.
 - **Bulk enrollment.**
-  - Devices are enrolled one principal at a time.
+  - Devices are enrolled one binding at a time.
   - There is no self-enrollment or bulk enrollment API.
 - **No cross-record transactions.**
-  - Fleet resources share no transaction across records.
-  - Rollout create writes the rollout and then claims its rings. A crash between the two leaves a rollout whose claims are missing or a claim that the next rollout for that ring takes over.
-- **Not in the generated contract.** The fleet routes are not yet in the generated control-plane contract (`schemas/control-plane/openapi.json`) or the Python and TypeScript SDKs. The Go SDK and the Console use them directly.
+  - Fleet resources share no transaction across records. Rollout activation is one revision-checked write, but claims are separate records.
+  - A crash during a create leaves a `preparing` rollout that holds the claims it took. It reserves those rings until the same create is repeated or the preparing rollout is deleted. Nothing sweeps it.
+- **Content-policy claims.**
+  - A generic claim says only that a managed hook denied the exchange.
+  - A named claim is checked against hook results the ledger recorded. A record keeps at most 64 hook results, and a result with no `policy_revision` never matches.
+  - It is verified only against ledger records produced by this code and test doubles, not a live Model Armor service.
+- **Not in the SDK convenience methods.** The fleet routes are in the generated control-plane contract. The Go SDK and the Console use them directly. The Python and TypeScript SDKs have no fleet convenience methods yet.
 - **Not validated against live services.**
   - The simulation runs 100 devices against the real API handlers and usage ledger in one process.
   - Live MDM delivery, real device credentials and employee devices have not been validated. See the [staging procedure](#staging-procedure).
@@ -422,7 +611,7 @@ Use one device per operating system (macOS, Windows, Linux) and one developer wh
 
 Run the steps in this order. Record the result of each in the [results table](#what-to-record).
 
-**1. Bind the device credential, find its principal and enroll it.** As an administrator:
+**1. Bind the device credential and enroll the binding.** As an administrator:
 
 ```bash
 aiplex agents identity bind fleet-devices laptop-0001 --preset oidc \
@@ -431,11 +620,11 @@ aiplex agents identity bind fleet-devices laptop-0001 --preset oidc \
   --input audience=aiplex-fleet \
   --input subject=laptop-0001
 
-AIPLEX_TOKEN="$(cat /path/to/device-token)" aiplex whoami -o json   # read identity.principal_id
-aiplex fleet devices enroll --principal <principal> --ring canary --os macos
+AIPLEX_TOKEN="$(cat /path/to/device-token)" aiplex whoami -o json
+aiplex fleet devices enroll --agent fleet-devices --binding laptop-0001 --ring canary --os macos
 ```
 
-`whoami` with the device token must show the `fleet-devices` agent. A 401 means the binding does not match the token.
+`whoami` with the device token must show the `fleet-devices` agent. A 401 means the binding does not match the token. Enrollment pins the agent, the binding and the principal it names. Use one binding per laptop: a credential shared by several laptops is one device. Read the device back with `aiplex fleet devices get` and record its ID.
 
 **2. Export the bundle and take its digest.** On an administrator's workstation:
 
@@ -449,12 +638,12 @@ Create the rollout with that digest (and the approved predecessor's digest as `p
 
 **3. Deliver the bundle by your MDM.** Deliver the generated installer script and `enrollment.json` as you would for any bundle. The delivered installer runs `aiplex mdm apply` under the MDM's identity. Check the device with `aiplex mdm verify --bundle enrollment.json` before you report: a device that reports before delivery shows as pending, which is correct but wastes a check.
 
-**4. Run `fleet report files` in the MDM context.** The generated MDM scripts do not run `fleet report`. Add one script per MDM that runs the pinned CLI with the device token file, with the context your MDM uses for its own scripts:
+**4. Run `fleet report files` in the MDM context.** The generated MDM scripts do not run `fleet report`. Add one script per MDM that runs the pinned CLI with the device token file, with the context your MDM uses for its own scripts. Name the reader of the fleet file in the same command: `--presence-user <the device's assigned OS user>`, or `--presence-group <group>` on a shared workstation. One of the two is required, and a command without it exits 2 and sends nothing:
 
 | MDM | Where it runs | Notes |
 | --- | --- | --- |
-| Jamf Pro | A policy that runs a script as root | Run `/opt/aiplex/bin/aiplex fleet report files --bundle <path to enrollment.json> --token-file <device token file>`. Set the policy to run on recurring check-in. |
-| Microsoft Intune | A PowerShell script assigned to the device, run as SYSTEM in 64-bit PowerShell | Run `& "$env:ProgramFiles\AIPlex\bin\aiplex.exe" fleet report files --bundle <path> --token-file <path>`. Intune's default is a 32-bit host that redirects `Program Files`; set 64-bit. |
+| Jamf Pro | A policy that runs a script as root | Run `/opt/aiplex/bin/aiplex fleet report files --bundle <path to enrollment.json> --presence-user <user> --token-file <device token file>`. Set the policy to run on recurring check-in. |
+| Microsoft Intune | A PowerShell script assigned to the device, run as SYSTEM in 64-bit PowerShell | Run `& "$env:ProgramFiles\AIPlex\bin\aiplex.exe" fleet report files --bundle <path> --presence-user <user> --token-file <path>`. Intune's default is a 32-bit host that redirects `Program Files`; set 64-bit. |
 | Kandji | A custom script that runs as root | Same command as Jamf. Set its run frequency to every check-in. |
 | Fleet (osquery) | A script run through Fleet's script feature as root | Same command as Jamf, or the Windows command on Windows. Fleet's file-hash policy is not a device receipt. |
 
@@ -466,7 +655,13 @@ Keep the bundle file and the token file readable only by root or SYSTEM. The com
 - Linux: `/etc/aiplex/fleet-device.json`
 - Windows: `%ProgramData%\aiplex\fleet-device.json`
 
-On macOS and Linux its mode must be 0644 (`ls -l`) and its owner root. Check that it has a `device_id` and that the developer can read it but not write it. On Windows, read its ACL (`icacls`): the file is created by the MDM service identity, and what Users can do with it depends on the inherited ACL of `ProgramData\aiplex`; record what you see. The file holds a presence code, which shows local access to the device and grants no API access.
+Check that it has a `device_id`, that an administrator account owns it, that the assigned developer can read it, and that no other local account can read or write it. The file holds a presence code, which supports "this authenticated developer presented the code the device's last report wrote". It grants no API access, and a copy of it can be presented elsewhere. How to check each OS:
+
+- **Linux.** `ls -l` shows owner `root` and mode 0640; the group bits are the ACL mask in user mode. `getfacl` shows `user:<developer>:r--`, `group::---` and `other::---`. In group mode there is no ACL, and `ls -l` shows the configured group. Then run `cat` as the developer (it must succeed) and as a second local account that is not in the group (it must fail with `Permission denied`).
+- **macOS.** `ls -lde` shows mode `-rw-------` owned by root and one ACL entry `user:<developer> allow read,readattr,readextattr,readsecurity` (or `group:<name>`). Run `cat` as the developer and as a second local account.
+- **Windows.** `icacls` shows an owner of Administrators, `NT AUTHORITY\SYSTEM` and Administrators with full control, the developer (or the group) with read, and no inherited entries and no `BUILTIN\Users`. Check the effective access as the developer and as a second local account.
+
+If a check fails, the report should have removed the file because its own permission check did not match. A file that is present and wrong is a defect to report.
 
 **6. The developer signs in.** As the developer, in a normal shell:
 
@@ -494,7 +689,7 @@ Expect `verified`. If the outcome is `unverified`, the reason code says why (see
 aiplex fleet report content-policy --request-id <X-Aiplex-Request-Id>
 ```
 
-Expect `enforced`. A completed exchange is `not_enforced` with `POLICY_NOT_ENFORCED`: the hook did not deny it.
+Expect `enforced`. For a rollout without `content_policy` that claim is "a managed hook denied the exchange", and any hook denial qualifies, a size limit included. To exercise a named rule, create the rollout with `content_policy` (the hook, the policy revision, the phase and the rule, for example `sdp_match`), send a request that trips exactly that rule, and for a response-phase rule make it a single-attempt exchange. Expect `enforced` with the claim `rule_matched` and the named hook. Also send one request that trips only a size limit and check that the named claim reports `UNRELATED_DENY` instead of `enforced`. A completed exchange the hooks did not deny is `not_enforced` with `POLICY_NOT_ENFORCED`.
 
 **10. Report the network probe, once per provider.** In the management context, with the device token:
 
@@ -543,7 +738,9 @@ Nothing in this repository validates these. Treat each as unqualified until your
 
 - **Live MDM delivery.** No Jamf, Kandji, Intune or Fleet tenant has delivered a bundle or run `fleet report` in this repository's tests.
 - **Real device token issuers.** The tests use a loopback issuer. A production issuer's lifetimes, refresh, RS256 keys and subject stability are untested.
-- **Windows ACLs on `fleet-device.json`** under the MDM service identity. The file is written with mode 0644; Windows ignores mode bits, and the resulting ACL has not been observed.
+- **macOS and Windows permissions on `fleet-device.json`.** The macOS ACL and the Windows protected DACL are cross-compiled and unit-tested in CI's workstation job, which reads the result back. They have not run on real devices under a real MDM service identity, and the two-local-users check is skipped on those platforms because hosted runners have no second account. The Linux check that the assigned user reads the file and another account is refused ran as root on a CI Linux runner, which also did not use a live MDM.
+- **Directory accounts.** A reader name that the process running the report cannot resolve fails closed. How `--presence-user` behaves with LDAP or SSSD accounts on managed Linux hosts has not been run.
+- **Live Model Armor.** A named rehearsal with `sdp_match` is tested against ledger records produced by this code and test doubles. A live Model Armor sensitive-data-protection result has not been validated.
 - **TLS-inspecting proxies and the network probe.** The probe cannot tell a proxy that forwards from one that blocks, and has not been run behind one.
 - **Ledger write delay.** An inference report sent before the ledger write is recorded as pending. The delay under real load, and the CLI's ten-second wait, are unmeasured.
 - **Clock skew on devices.** A device clock more than five minutes ahead is refused. How many real devices drift that far, and the effect of a slow clock on freshness windows, is unmeasured.
