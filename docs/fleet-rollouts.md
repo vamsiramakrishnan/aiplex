@@ -27,7 +27,10 @@ All fleet resources are tenant resources. The tenant comes from the caller's ver
 | Enrolled device | `fleet-device` | `aiplex fleet devices` | A pseudonymous device ID bound to the verified principal of one device credential, a ring and an operating system. |
 | Device evidence | `fleet-evidence` | read through rollouts and devices | The latest observation of each evidence kind for one device. Receipts write it. |
 
-Rings, rollouts and enrolled devices are revisioned. Writes take the revision in `If-Match`. A stale revision is refused with `409 REVISION_CONFLICT`. A missing revision on an update, delete or decision is refused with `428 REVISION_REQUIRED`.
+Rings, rollouts and enrolled devices are revisioned. Writes take the revision in `If-Match`. A stale revision is refused with `409 REVISION_CONFLICT`.
+
+- **Rings and rollouts.** `PUT` without `If-Match` (or with `0`) creates. `PUT` of an existing ring or rollout without a revision is therefore refused with `409 REVISION_CONFLICT`, not `428`. A non-numeric `If-Match` on these two routes is refused with `400 INVALID_REVISION`.
+- **Devices, deletes and decisions.** A missing revision on a device `PUT`, a delete or a decision is refused with `428 REVISION_REQUIRED`. Enrolling a device is `POST` and returns `201`; creating a ring or rollout returns `200`.
 
 ### Rings
 
@@ -44,6 +47,8 @@ The gate is checked over the ring's devices that receive the desired bundle:
 - `min_verified_percent` (1–100) of them must be verified;
 - at least `min_verified_devices` (1 or more) must be verified, so an empty ring never passes;
 - at most `max_failed_devices` may be in the conflict or failed state.
+
+The counts are bounded: `min_verified_devices` is 1 to 100000 and `max_failed_devices` is 0 to 100000. A gate for a ring that no longer exists is never met.
 
 Offline, stale, unknown and pending devices count against the percentage and are never treated as verified.
 
@@ -67,13 +72,15 @@ Fields:
 - `digest` is the `Bundle SHA-256` that `aiplex mdm plan|apply|verify` prints for the bundle. It is computed from the desired enrollment only.
 - `previous_digest` is the approved predecessor. Rollback needs it.
 - `access_point` is where a managed model turn or content-policy rehearsal must have happened to count as evidence.
-- `freshness` is required. `stale_after_seconds` is from 300 (five minutes) to 2,592,000 (30 days). `offline_after_seconds` is from `stale_after_seconds` to 7,776,000 (90 days).
+- `freshness` is required and a body without it, or with a value out of range, is refused. `stale_after_seconds` is from 300 (five minutes) to 2,592,000 (30 days). `offline_after_seconds` is from `stale_after_seconds` to 7,776,000 (90 days).
 - `required_evidence` must include `files`.
+- `rings` has 1 to 8 entries and `bundles` 1 to 3 (one per operating system). `display_name` is at most 128 bytes and `description` at most 512.
 
 After creation:
 
 - `access_point`, `bundles` and `rings` cannot change (`409 FLEET_ROLLOUT_IMMUTABLE`); create a new rollout for a new bundle.
-- Only one rollout that is not yet completed or rolled back can cover a ring and operating system (`409 FLEET_ROLLOUT_OVERLAP`).
+- Only one rollout that is not yet completed or rolled back can cover a ring and operating system (`409 FLEET_ROLLOUT_OVERLAP`). Create writes the rollout first and then claims each ring and operating system, so two overlapping creates at the same moment cannot both succeed.
+- Create checks that every listed ring exists before it writes. A ring deleted at the same moment can still leave a reference behind, because the store has no cross-record transactions. The gate for the missing ring is never met.
 
 A rollout's `status` is written only by decisions. A create or update body that carries it is refused.
 
@@ -92,7 +99,7 @@ The device ID is derived from the tenant and that principal (`dev-` and 24 hex c
 - the operating system;
 - when it was enrolled, and by whom.
 
-It holds no hostname, serial number, user name or machine inventory. To bind a different credential, delete the device and enroll the new principal.
+It holds no hostname, serial number, user name or machine inventory. To bind a different credential, delete the device and enroll the new principal. Enroll and device update check that the ring exists before writing. A device whose ring was deleted at the same moment shows `pending` until you move it to an existing ring. Re-enrolling the same principal after a delete starts with no evidence: the old presence codes stop working.
 
 #### Device credential
 
@@ -137,17 +144,19 @@ A files report may name only system paths that the enrollment renderer manages f
 
 - **Device receipts** (`files`, `network`):
   - The caller must be a workload credential (not a workforce user) whose verified principal is enrolled in the caller's tenant.
+  - A delegated credential (an agent acting for the device's principal) is refused with `403 FLEET_DEVICE_CREDENTIAL_REQUIRED`.
   - The device ID comes from that principal. A `device_id` in the body must match it (`403 FLEET_DEVICE_MISMATCH`).
 - **Developer receipts** (`sign_in`, `inference`, `content_policy`):
-  - The caller must be a workforce user or client and not a delegated agent.
+  - The caller must be a verified workforce user credential with no delegated actor. A workload credential, a client credential or a delegated agent is refused with `403 FLEET_DEVELOPER_CREDENTIAL_REQUIRED`.
   - The receipt names the device and presents the device's current presence code. An unknown device or a missing, wrong or expired code is refused with `403 FLEET_PRESENCE_REJECTED`.
 
-**Presence code.** Every device receipt returns a new presence code. AIPlex keeps only the hashes of the current and previous codes, and each code expires after seven days. `aiplex fleet report` writes the code to `fleet-device.json` next to the system CLI configuration, readable by local users. A developer receipt presenting the code shows the report came from someone with local access to that device since its last check-in. It does not prove which person sat at the device, and it is not an access credential: it grants no API access.
+**Presence code.** Every device receipt returns a new presence code. AIPlex keeps the hash of the newest code and at most one older hash, and only while that older code has not reached its own seven-day expiry. Each code expires seven days after it was issued, so a previous code older than that is refused. `aiplex fleet report` writes the code to `fleet-device.json` next to the system CLI configuration, readable by local users. A developer receipt presenting the code shows the report came from someone with local access to that device since its last check-in. It does not prove which person sat at the device, and it is not an access credential: it grants no API access.
 
 **Replays and ordering.**
 
-- **Replays.** A receipt with a `receipt_id` the same principal already sent is a replay. With the same body, the stored result is returned with `replayed: true` and nothing changes. With a different body, it is refused with `409 FLEET_RECEIPT_CONFLICT`.
-- **Ordering.** For each kind, the newest `observed_at` wins. A receipt older than the current observation is acknowledged with `applied: false` and does not replace it.
+- **Replays.** A receipt with a `receipt_id` the same principal already sent is a replay. With the same body, the stored result is returned with `replayed: true` and the evidence does not change. A replayed device receipt still updates the device's last-seen time and returns a new presence code, which replaces the code before it. With a different body, it is refused with `409 FLEET_RECEIPT_CONFLICT`. Only the last 64 receipt IDs per device are remembered, so an older receipt ID is no longer detected as a replay.
+- **Ordering.** For each kind, the newest `observed_at` wins, and network evidence is ordered per provider. A receipt older than the current observation is acknowledged with `applied: false` and does not replace it. Inference and content-policy evidence is timed by the matching ledger record's start time, not by the reporter's `observed_at`; that time also drives staleness and the `BEFORE_CONVERGENCE` check.
+- **Exchange not found.** A request ID AIPlex cannot find yet (`EXCHANGE_NOT_FOUND`) is recorded only when the device has no exchange evidence backed by a ledger record, and it never replaces one. An exchange found in the ledger replaces a not-found claim whatever its time, so a retry after a delayed ledger write works. Otherwise the newest wins.
 - **Clock bounds.** An `observed_at` more than five minutes ahead of the server is refused (`400 FLEET_RECEIPT_CLOCK_SKEW`). One more than 30 days old is refused (`400 FLEET_RECEIPT_TOO_OLD`).
 - **Observation age.** An observation's age is measured from its `observed_at`, clamped to the time AIPlex received it.
 
@@ -188,22 +197,44 @@ Each evidence kind on a device has one state:
 | `verified` | AIPlex verified it: a verified sign-in with a matching context, or a matching managed exchange. |
 | `reported` | An authenticated report AIPlex cannot check says it is fine: files converged on the expected bundle, or direct egress blocked. |
 | `pending` | Not yet satisfied. Examples: files not yet converged (no reason code), files converged on a bundle that is not yet the expected one (`DIGEST_PENDING`), an exchange not found yet, or an exchange older than convergence (`BEFORE_CONVERGENCE`). |
-| `conflict` | Files differ from both the desired and the approved previous bundle. Resolve the conflict with the file's owner. |
+| `conflict` | The device's file check reported at least one path with the `conflict` action: a managed path holds content the enrollment will not overwrite. Resolve the conflict with the file's owner. A converged digest that matches neither the desired nor the previous bundle is `failed` (`UNEXPECTED_DIGEST`), not conflict. |
 | `failed` | A check failed. Examples: an unexpected digest, a shadowed context, an unverified exchange, or reachable direct egress. |
 | `stale` | The observation is older than the rollout's `stale_after_seconds`. |
 | `unknown` | Nothing has been reported. |
 
 A device's overall state is the first that applies, in this order:
 
-1. `unknown`: no device receipt yet.
-2. `offline`: the last device receipt is older than `offline_after_seconds`.
-3. `conflict`: any required kind is in conflict.
-4. `failed`: any required kind failed.
-5. `stale`: any required kind is stale.
-6. `pending`: any required kind is pending or unknown.
-7. `verified`: every required kind is verified or reported.
+1. `unknown`: no device receipt yet (`NO_DEVICE_RECEIPT`).
+2. `pending`: the device has reported but no rollout covers its ring and operating system (`NO_ROLLOUT`).
+3. `offline`: the last device receipt is older than `offline_after_seconds` (`OFFLINE`).
+4. `conflict`: any required kind is in conflict.
+5. `failed`: any required kind failed.
+6. `stale`: any required kind is stale.
+7. `pending`: any required kind is pending or unknown.
+8. `verified`: every required kind is verified or reported.
 
 Rollout status counts each state separately. Offline devices, conflicts and stale receipts are never folded into the verified count.
+
+### Reason codes
+
+Reason codes are bounded and carry no error text. A device or evidence status shows at most one.
+
+| Reason | Shown on | Means |
+| --- | --- | --- |
+| `NO_DEVICE_RECEIPT` | Device (`unknown`) | The device has never sent a device receipt. |
+| `NO_ROLLOUT` | Device (`pending`) | No rollout covers the device's ring and operating system. |
+| `OFFLINE` | Device (`offline`) | The last device receipt is older than `offline_after_seconds`. |
+| `STALE` | Evidence (`stale`) | The observation is older than `stale_after_seconds`. |
+| `NOT_TARGETED` | Files (`pending`) | The device's ring has not been promoted to yet. |
+| `DIGEST_PENDING` | Files (`pending`) | The device converged on the previous bundle and waits for delivery of the expected one. |
+| `UNEXPECTED_DIGEST` | Files (`failed`) | The device converged on a bundle this rollout does not name. |
+| `BEFORE_CONVERGENCE` | Inference, content policy (`pending`) | The exchange started before the device's files converged on the expected bundle. |
+| `DEVELOPER_CHANGED` | Inference, content policy (`pending`) | The exchange was made by a developer other than the current sign-in. |
+| `CONTEXT_SHADOWED`, `CONTEXT_NOT_ACTIVE` | Sign-in (`failed`) | The CLI context named in the bundle differs, or the effective context or URL differs. |
+| `EXCHANGE_NOT_FOUND`, `EXCHANGE_NOT_MANAGED`, `WRONG_PLANE`, `WRONG_ACCESS_POINT`, `EXCHANGE_NOT_COMPLETED` | Inference, content policy | See [Verifying a model turn](#verifying-a-model-turn). |
+| `POLICY_NOT_ENFORCED` | Content policy | A completed rehearsal that no request hook denied. |
+| `DIRECT_EGRESS_REACHABLE`, `PROBE_FAILED` | Network (`failed`) | A direct connection completed, or the probe could not run. |
+| `OS_MISMATCH`, `BUNDLE_INVALID`, `UNTRUSTED_PATH`, `CHECK_FAILED` | Files | The device's own file check could not complete. |
 
 ## Rollout decisions
 
@@ -216,13 +247,15 @@ Decisions are `POST /api/v1/fleet/rollouts/{id}/decisions`. Each takes the rollo
 | `resume` | `paused` | `active` | — |
 | `rollback` | `active`, `paused` | `rolling_back` | Every bundle has a `previous_digest`. |
 | `complete` | `active` on the last ring | `completed` | Every ring meets its gate. |
-| `complete` | `rolling_back` | `rolled_back` | Every promoted ring's devices report the previous bundle. |
+| `complete` | `rolling_back` | `rolled_back` | Every promoted ring's devices report the previous bundle, and the targeted rings hold at least one device. |
 
 When a gate check fails:
 
 - the decision is refused with `409 FLEET_GATE_UNMET`, and the details name the ring and its counts;
 - to proceed anyway, send `override_gate: true` with a reason;
 - the override and the counts at that moment are recorded in the decision.
+
+A rollback completion is also not met when the targeted rings hold no device at all. Completing then needs `override_gate`, which records the zero counts.
 
 An action that does not apply to the current state is refused with `409 FLEET_TRANSITION_INVALID`. Completed and rolled-back rollouts accept no decisions.
 
@@ -286,12 +319,12 @@ aiplex fleet report content-policy --request-id <X-Aiplex-Request-Id>
 | `FLEET_DEVICE_NOT_ENROLLED` | 403 | A device receipt from a principal that is not enrolled in the tenant. The details carry the caller's own principal so an administrator can enroll it. |
 | `FLEET_DEVICE_CREDENTIAL_REQUIRED` | 403 | A `files` or `network` receipt from a workforce user, or from a delegated credential (an agent acting for the device's principal). |
 | `FLEET_DEVICE_MISMATCH` | 403 | A device receipt naming a device other than the caller's. |
-| `FLEET_DEVELOPER_CREDENTIAL_REQUIRED` | 403 | A `sign_in`, `inference` or `content_policy` receipt from a workload or a delegated agent. |
+| `FLEET_DEVELOPER_CREDENTIAL_REQUIRED` | 403 | A `sign_in`, `inference` or `content_policy` receipt from anything but a workforce user credential with no delegated actor. |
 | `FLEET_PRESENCE_REJECTED` | 403 | An unknown device, or a missing, wrong or expired presence code. |
-| `FLEET_SIGN_IN_REQUIRED` | 409 | An exchange receipt from a developer with no current sign-in on the device. |
+| `FLEET_SIGN_IN_REQUIRED` | 409 | An exchange receipt from a developer with no current sign-in on the device, or whose current sign-in belongs to a different developer. |
 | `FLEET_DEVICE_NOT_IN_ROLLOUT` | 409 | An exchange receipt for a device no rollout covers, so there is no access point to check against. |
 | `FLEET_RECEIPT_CONFLICT` | 409 | A receipt ID reused with a different body. |
-| `FLEET_RECEIPT_INVALID` | 400 | A receipt that fails validation. `details.field` names the field. |
+| `FLEET_RECEIPT_INVALID` | 400 | A receipt that fails validation, including a developer receipt without `device_id` or a path not managed for the device's operating system. `details.field` names the field. |
 | `FLEET_RECEIPT_CLOCK_SKEW` | 400 | `observed_at` more than five minutes ahead of the server. |
 | `FLEET_RECEIPT_TOO_OLD` | 400 | `observed_at` more than 30 days old. |
 | `FLEET_EVIDENCE_BUSY` | 503 | Concurrent receipts for one device kept colliding. Retry after the `Retry-After` interval. |
@@ -300,17 +333,22 @@ aiplex fleet report content-policy --request-id <X-Aiplex-Request-Id>
 | `FLEET_ROLLOUT_IMMUTABLE` | 409 | An update changes `access_point`, `bundles` or `rings`. |
 | `FLEET_ROLLOUT_OVERLAP` | 409 | Another rollout that is not yet completed or rolled back covers a ring and operating system. |
 | `FLEET_ROLLOUT_ACTIVE` | 409 | Delete of a rollout that is not completed or rolled back. |
-| `FLEET_RING_IN_USE` | 409 | Delete of a ring that such a rollout lists. |
+| `FLEET_RING_IN_USE` | 409 | Delete of a ring that an enrolled device or a rollout references, or when that check cannot complete (a truncated scan or an unreadable rollout). |
 | `FLEET_TRANSITION_INVALID` | 409 | The action does not apply to the rollout's state. |
 | `FLEET_GATE_UNMET` | 409 | A gate is not met and `override_gate` was not set. |
 | `FLEET_ROLLBACK_UNAVAILABLE` | 409 | A bundle has no `previous_digest`. |
 | `FLEET_DECISION_INVALID` | 400 | The decision body is invalid, for example a missing reason. |
-| `INVALID_SPEC` | 400 | A ring, rollout or device body fails validation, or names a ring that does not exist. |
-| `REVISION_REQUIRED` | 428 | An update, delete or decision without `If-Match`. |
+| `INVALID_SPEC` | 400 | A ring, rollout or device body fails validation, is oversized or unreadable, names a ring that does not exist, or a rollout's `access_point` does not exist. |
+| `INVALID_REVISION` | 400 | A non-numeric `If-Match` on a ring or rollout `PUT`. |
+| `INVALID_PAGE` | 400 | A bad `limit` or `cursor` on a list route. |
+| `NOT_FOUND` | 404 | A ring, rollout or device that does not exist. |
+| `UNAUTHENTICATED` | 401 | No verified identity, including a receipt without a verified principal. |
+| `FORBIDDEN` | 403 | The caller's role does not allow the route. |
+| `REVISION_REQUIRED` | 428 | A device update, a delete or a decision without `If-Match`. |
 | `REVISION_CONFLICT` | 409 | `If-Match` is not the current revision. |
 | `FLEET_UNAVAILABLE` | 503 | The resource store failed. |
 
-The API returns these codes unchanged and the Console shows them. The CLI explains each refusal in words and sets its exit code; it prints the API code with `--debug`.
+The API returns these codes unchanged and the Console shows them. The CLI explains each refusal in words, prints the code in parentheses at the end of the message and sets its exit code, so the CLI and the Console show the same codes.
 
 ## Routes
 
@@ -325,10 +363,22 @@ The API returns these codes unchanged and the Console shows them. The CLI explai
 | `POST /api/v1/fleet/devices`, `PUT`, `DELETE /api/v1/fleet/devices/{id}` | Administrator |
 | `POST /api/v1/fleet/receipts` | Any verified caller; the handler checks the origin |
 
+List routes for rings, rollouts and devices return the full array unless `limit` (1 to 1000) or `cursor` is passed, which pages the result; a bad value is refused with `400 INVALID_PAGE`. See [persistence contracts](persistence-contracts.md).
+
 Receipts are evidence, not control-plane changes. They are not written to the audit log, which keeps its capacity for administrative changes.
 
 ## Limits
 
+- **Bounds.**
+  - Request bodies are at most 64 KiB.
+  - A receipt ID is 8 to 128 characters, and a files receipt carries at most 64 file decisions.
+  - A decision reason is at most 512 bytes. The rollout keeps the last 100 decisions.
+  - `stale_after_seconds` is 300 to 2,592,000 and `offline_after_seconds` runs from that value to 7,776,000.
+- **Truncation.**
+  - A rollout report covers at most 5000 matching devices, and store walks stop at 50000 records per kind.
+  - When either limit is hit, the report sets `truncated: true` and every ring gate is forced to not met. Promote or complete then returns `FLEET_GATE_UNMET` unless `override_gate` is set.
+  - Ring delete refuses with `FLEET_RING_IN_USE` when its scan is truncated.
+- **Ring references.** Ring delete, rollout create and device enroll or update check references without a transaction, so a concurrent change can leave a reference to a missing ring. See [Rollouts](#rollouts).
 - **Single-device evidence.**
   - File and network evidence are the device's own statements, authenticated by its credential.
   - A compromised device credential can report false file and network evidence.
@@ -341,7 +391,7 @@ Receipts are evidence, not control-plane changes. They are not written to the au
   - There is no self-enrollment or bulk enrollment API.
 - **No cross-record transactions.**
   - Fleet resources share no transaction across records.
-  - A crash between creating a rollout's ring claims and the rollout leaves a claim that the next rollout for that ring takes over.
+  - Rollout create writes the rollout and then claims its rings. A crash between the two leaves a rollout whose claims are missing or a claim that the next rollout for that ring takes over.
 - **Not in the generated contract.** The fleet routes are not yet in the generated control-plane contract (`schemas/control-plane/openapi.json`) or the Python and TypeScript SDKs. The Go SDK and the Console use them directly.
 - **Not validated against live services.**
   - The simulation runs 100 devices against the real API handlers and usage ledger in one process.
@@ -467,7 +517,7 @@ For this device, expect `files` reported, `sign_in` verified, `inference` verifi
 
 Run this with at least one device in `canary` and a second ring behind it. Use two canary devices where you can, so that one can be the deliberate failure.
 
-1. **Gate refusal.** Create a conflicting file on the canary device before delivery: for example a different `/etc/claude-code/managed-settings.json` that was not installed by you. Deliver the bundle and report. The device is in conflict. Run `aiplex fleet rollouts promote <rollout> --reason "exercise"`. It must be refused with exit 5 and `FLEET_GATE_UNMET` (shown with `--debug`), naming the ring and its counts. Do not override. Resolve the conflict with the file's owner, deliver again, report and see the device verified.
+1. **Gate refusal.** Create a conflicting file on the canary device before delivery: for example a different `/etc/claude-code/managed-settings.json` that was not installed by you. Deliver the bundle and report. The device is in conflict. Run `aiplex fleet rollouts promote <rollout> --reason "exercise"`. It must be refused with exit 5 and `FLEET_GATE_UNMET` (printed in parentheses at the end of the message), naming the ring and its counts. Do not override. Resolve the conflict with the file's owner, deliver again, report and see the device verified.
 2. **Promotion.** Promote with the gate met. Deliver the bundle to the next ring and read its counts.
 3. **Interrupted rollback.** Run `aiplex fleet rollouts rollback <rollout> --reason "exercise"` and deliver the reversed bundles to only some devices. Read the status: devices on both bundles stay visible, and the rollback is not complete. Leave the rest undelivered until you have seen those devices counted as pending, and, if you wait past the rollout's freshness windows, as stale or offline, never as verified. Then deliver to the rest.
 4. **Completion.** Run `aiplex fleet rollouts complete <rollout> --reason "exercise"` on the rolling-back rollout once every promoted ring's devices report the previous bundle, and check that it reaches `rolled_back`. Then run a second rollout to completion on the last ring.
