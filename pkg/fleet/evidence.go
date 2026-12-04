@@ -126,6 +126,7 @@ func Ingest(ev Evidence, rec Receipt, ctx IngestContext) (Evidence, ReceiptResul
 			return ev, ReceiptResult{}, ErrReceiptConflict
 		}
 		res.Applied, res.Replayed, res.Outcome, res.Reason = k.Applied, true, k.Outcome, k.Reason
+		res.Claim, res.Hook = k.Claim, k.Hook
 		if origin == OriginDevice {
 			touchDevice(&out, ctx, &res)
 		}
@@ -216,6 +217,7 @@ func Ingest(ev Evidence, rec Receipt, ctx IngestContext) (Evidence, ReceiptResul
 		v := ctx.Exchange
 		obs.Outcome, obs.Reason = v.Outcome, v.Reason
 		res.Outcome, res.Reason = obs.Outcome, obs.Reason
+		res.Claim, res.Hook = v.Claim, v.Hook
 		newNF := obs.Reason == ReasonExchangeNotFound
 		switch {
 		case *current == nil:
@@ -274,7 +276,7 @@ func Ingest(ev Evidence, rec Receipt, ctx IngestContext) (Evidence, ReceiptResul
 	}
 
 	// 8. Recent.
-	out.Recent = append(out.Recent, ReceiptKey{Key: key, BodySHA256: body, Kind: kind, Applied: res.Applied, Outcome: res.Outcome, Reason: res.Reason})
+	out.Recent = append(out.Recent, ReceiptKey{Key: key, BodySHA256: body, Kind: kind, Applied: res.Applied, Outcome: res.Outcome, Reason: res.Reason, Claim: res.Claim, Hook: res.Hook})
 	if len(out.Recent) > MaxRecentReceipts {
 		out.Recent = append([]ReceiptKey{}, out.Recent[len(out.Recent)-MaxRecentReceipts:]...)
 	}

@@ -161,9 +161,15 @@ func TestFleetNamedRehearsalReceipts(t *testing.T) {
 		return fleet.EvidenceStatus{}
 	}
 
-	res, _ := receipt("req-match")
-	if res.Outcome != fleet.OutcomeEnforced || res.Reason != "" {
+	f.advance(time.Second)
+	matchBody := f.developerReceipt("content_policy", "cpx-match", id, code, map[string]any{"content_policy": map[string]any{"request_id": "req-match", "harness": "codex"}})
+	res := decodeResult(t, f.want(f.do("ta-dev1", "POST", "/receipts", matchBody, ""), http.StatusOK, ""))
+	if res.Outcome != fleet.OutcomeEnforced || res.Reason != "" || res.Claim != fleet.ClaimRuleMatched || res.Hook != "dlp/armor" {
 		t.Fatalf("named match: %+v", res)
+	}
+	// A replay repeats the claim the first answer gave.
+	if again := decodeResult(t, f.want(f.do("ta-dev1", "POST", "/receipts", matchBody, ""), http.StatusOK, "")); !again.Replayed || again.Claim != fleet.ClaimRuleMatched || again.Hook != "dlp/armor" {
+		t.Fatalf("named match replay: %+v", again)
 	}
 	if s := status(); s.Claim != fleet.ClaimRuleMatched || s.Hook != "dlp/armor" || s.RecordID != "l1" {
 		t.Fatalf("named match status: %+v", s)

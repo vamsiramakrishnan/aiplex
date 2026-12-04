@@ -1382,6 +1382,8 @@ export interface components {
             replayed: boolean;
             outcome: string;
             reason?: string;
+            claim?: string;
+            hook?: string;
             presence_code?: string;
             presence_expires_at?: null | string;
         };

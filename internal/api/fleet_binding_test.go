@@ -154,7 +154,13 @@ func TestFleetDeviceWithoutPinnedBindingIsNotEnrolled(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.want(f.do("ta-device1", "POST", "/receipts", f.filesReceipt("files-0002", fleetDigest("a")), ""), 403, "FLEET_DEVICE_NOT_ENROLLED")
-	f.want(f.do("ta-dev1", "POST", "/receipts", f.developerReceipt("sign_in", "sign-0001", dev.ID, code, signInBody()), ""), 403, "FLEET_DEVICE_NOT_ENROLLED")
+	// A developer receipt gets the refusal an unknown device gets, so it
+	// cannot tell an unenrolled device from a missing one.
+	dr := f.want(f.do("ta-dev1", "POST", "/receipts", f.developerReceipt("sign_in", "sign-0001", dev.ID, code, signInBody()), ""), 403, "FLEET_PRESENCE_REJECTED")
+	ur := f.want(f.do("ta-dev1", "POST", "/receipts", f.developerReceipt("sign_in", "sign-0002", "dev-"+strings.Repeat("0", 24), code, signInBody()), ""), 403, "FLEET_PRESENCE_REJECTED")
+	if string(dr.body) != string(ur.body) {
+		t.Fatalf("an unenrolled device answers differently from an unknown one:\n%s\n%s", dr.body, ur.body)
+	}
 	d := f.want(f.do("ta-op", "GET", "/devices/"+dev.ID, nil, ""), 200, "")
 	if strings.Contains(string(d.body), `"state":"verified"`) || strings.Contains(string(d.body), `"last_seen_at"`) {
 		t.Fatalf("a device that is not enrolled shows evidence: %s", d.body)

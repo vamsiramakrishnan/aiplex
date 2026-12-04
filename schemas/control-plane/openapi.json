@@ -4293,6 +4293,12 @@
           "reason": {
             "type": "string"
           },
+          "claim": {
+            "type": "string"
+          },
+          "hook": {
+            "type": "string"
+          },
           "presence_code": {
             "type": "string"
           },

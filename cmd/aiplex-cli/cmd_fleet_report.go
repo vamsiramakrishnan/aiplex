@@ -236,9 +236,15 @@ func fleetPrintReceipt(cmd *cobra.Command, r *fleet.ReceiptResult, extra ...stri
 		}
 	}
 	if r.Kind == fleet.EvidenceContentPolicy && r.Outcome == fleet.OutcomeEnforced {
-		// The receipt does not carry the claim; rollouts status and devices
-		// get show whether the rollout's named rule matched.
-		fmt.Fprintf(out, "  Claim:   %s. Whether the rollout's named rule matched is shown by: aiplex fleet devices get %s\n", fleetHookDeniedText, r.DeviceID)
+		switch r.Claim {
+		case fleet.ClaimRuleMatched:
+			fmt.Fprintf(out, "  Claim:   the rollout's named content-policy rule matched (hook %s). The rule, phase and policy revision are shown by: aiplex fleet devices get %s\n", spDash(r.Hook), r.DeviceID)
+		case fleet.ClaimHookDenied:
+			fmt.Fprintf(out, "  Claim:   %s (hook %s); it does not say which policy, rule or reason\n", fleetHookDeniedText, spDash(r.Hook))
+		default:
+			// A server that does not return the claim: devices get shows it.
+			fmt.Fprintf(out, "  Claim:   %s. Whether the rollout's named rule matched is shown by: aiplex fleet devices get %s\n", fleetHookDeniedText, r.DeviceID)
+		}
 	}
 	for _, l := range extra {
 		fmt.Fprintln(out, "  "+l)

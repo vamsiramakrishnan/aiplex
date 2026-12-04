@@ -164,18 +164,14 @@ func (s *sim) wantEvidence(what, tenant string, want int) {
 }
 
 // detail reads one device as an operator sees it.
-func (s *sim) detail(d *simDev) (FleetDeviceDetail, fleet.Device) {
+func (s *sim) detail(d *simDev) (fleet.DeviceDetail, fleet.Device) {
 	s.t.Helper()
 	r := s.fleetCall("device "+d.id, s.admin(d.tenant), "GET", "/devices/"+d.id, nil, "", 200, "")
-	var det FleetDeviceDetail
+	var det fleet.DeviceDetail
 	if err := json.Unmarshal(r.body, &det); err != nil {
 		s.t.Fatal(err, string(r.body))
 	}
-	var dev fleet.Device
-	if err := json.Unmarshal(det.Device.Spec, &dev); err != nil {
-		s.t.Fatal(err)
-	}
-	return det, dev
+	return det, det.Device.Spec
 }
 
 // seedModelArmorPolicy stores a Model Armor hook policy for a rollout to name.

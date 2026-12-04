@@ -1447,7 +1447,9 @@ func (h *ConnectedHandler) fleetReceipt(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		if !fleetEnrolled(device) {
-			fleetErr(w, r, http.StatusForbidden, "FLEET_DEVICE_NOT_ENROLLED", "the device's enrollment predates agent identity bindings; enroll it again", nil)
+			// The same refusal as an unknown device: a developer
+			// receipt learns nothing about devices it cannot present for.
+			rejected()
 			return
 		}
 		if ev, _, err = h.fleetEvidence(ctx, tenant, device); err != nil {

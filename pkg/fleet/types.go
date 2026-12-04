@@ -574,6 +574,8 @@ type ReceiptKey struct {
 	Applied bool   `json:"applied"`
 	Outcome string `json:"outcome"`
 	Reason  string `json:"reason,omitempty"`
+	Claim   string `json:"claim,omitempty"`
+	Hook    string `json:"hook,omitempty"`
 }
 
 // Device and evidence states, derived at read time.
@@ -677,6 +679,11 @@ type ReceiptResult struct {
 	Replayed bool   `json:"replayed"`
 	Outcome  string `json:"outcome"`
 	Reason   string `json:"reason,omitempty"`
+	// Claim and Hook are set on an enforced exchange receipt: what the
+	// ledger shows (ClaimHookDenied or ClaimRuleMatched) and the hook that
+	// denied the exchange.
+	Claim string `json:"claim,omitempty"`
+	Hook  string `json:"hook,omitempty"`
 	// PresenceCode is issued only to device receipts. The device writes it
 	// to its local fleet file for developer receipts to present.
 	PresenceCode      string     `json:"presence_code,omitempty"`

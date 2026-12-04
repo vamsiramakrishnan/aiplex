@@ -380,4 +380,14 @@ func TestFleetReportContentPolicyExplainsTheReason(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "Claim:   a managed hook denied the exchange.") {
 		t.Fatalf("enforced %d:\n%s", code, out)
 	}
+	srv = pollingExplanationServer(t, 0, mustJSON(t, fleet.ReceiptResult{DeviceID: "dev-aaa", Kind: fleet.EvidenceContentPolicy, Applied: true, Outcome: fleet.OutcomeEnforced, Claim: fleet.ClaimRuleMatched, Hook: "dlp/armor"}))
+	out, code = runFleet(t, "", "--url", srv.URL, "fleet", "report", "content-policy", "--request-id", "req-3")
+	if code != 0 || !strings.Contains(out, "Claim:   the rollout's named content-policy rule matched (hook dlp/armor).") || strings.Contains(out, "denied the exchange") {
+		t.Fatalf("rule matched %d:\n%s", code, out)
+	}
+	srv = pollingExplanationServer(t, 0, mustJSON(t, fleet.ReceiptResult{DeviceID: "dev-aaa", Kind: fleet.EvidenceContentPolicy, Applied: true, Outcome: fleet.OutcomeEnforced, Claim: fleet.ClaimHookDenied, Hook: "p/size"}))
+	out, code = runFleet(t, "", "--url", srv.URL, "fleet", "report", "content-policy", "--request-id", "req-4")
+	if code != 0 || !strings.Contains(out, "Claim:   a managed hook denied the exchange (hook p/size); it does not say which policy, rule or reason") || strings.Contains(out, "rule matched") {
+		t.Fatalf("hook denied %d:\n%s", code, out)
+	}
 }
