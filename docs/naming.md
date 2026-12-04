@@ -103,10 +103,12 @@ replacement at the supplied revision, despite its historical name.
 
 `--update` on `budgets create`, `access-points create` and `llm surfaces add` is
 apply under a create spelling: the CLI reads the current revision and replaces the
-whole spec, so fields not given again are removed. Like `resources apply`, these
-commands and the other full-spec writes (`access-points apply`,
+whole spec, so fields not given again are removed. `agents user-scopes set` is apply
+for a user's whole grant list; with a positive `--expected-revision` it is replace, and
+with `--expected-revision 0` it is create. Like `resources apply`, these commands and
+other full-spec writes such as `access-points apply`,
 `identity user-providers apply`, `budgets update -f` and
-`agents identity bind --replace`) print **Replaced** for a write at a positive
+`agents identity bind --replace`, print **Replaced** for a write at a positive
 revision and **Created** when nothing existed. **Updated** is kept for commands that
 change named fields of the record they read, such as `budgets update --amount`.
 

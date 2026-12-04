@@ -243,8 +243,17 @@ aiplex agents user-scopes get  <principal-id>
 aiplex agents user-scopes set  <principal-id> --scopes llm:model:mock-gpt,llm:surface:local-models:*
 ```
 
-`user-scopes set` replaces the caller's whole list, so include what `get` shows. Having only
-`llm:model:{model}` is not enough: the call is still refused. A caller that is admitted but
+`user-scopes set` replaces the caller's whole list, so include what `get` shows. Without
+`--expected-revision` it is apply (see [naming](naming.md)): it reads the current list and its
+revision, prints on stderr which grants the write removes and adds, then writes at that revision.
+A grant another admin added or revoked after your `get` is therefore replaced as well. To write
+only if the list is still the one `get` showed, pass the revision it printed:
+`--expected-revision N` sends N, never reads a newer one, and a changed list is refused with exit
+code 5 (`412 REVISION_CONFLICT`) and nothing written. The output says `Replaced grants` (or
+`Created grants` when no list was stored). In the Go SDK, `SetUserScopes` is the apply form and
+`SetUserScopesAtRevision` the pinned one.
+
+Having only `llm:model:{model}` is not enough: the call is still refused. A caller that is admitted but
 missing grants gets `403` in the wire's own error shape (`permission_error` on OpenAI-style
 wires), and the message names every missing grant and the command above with the caller's
 principal ID. A caller that is not admitted does not get that message: it gets the same answer

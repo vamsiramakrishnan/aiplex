@@ -238,7 +238,9 @@ curl -s "$AIPLEX_URL/ap/team/v1/chat/completions" -H "Authorization: Bearer $BOB
   -H "Content-Type: application/json" -d '{"model":"mock-gpt","messages":[{"role":"user","content":"Hi"}]}'
 ```
 
-`user-scopes set` replaces the whole list. With only `llm:model:mock-gpt` the call is still refused (the surface
+`user-scopes set` replaces the whole list. Without `--expected-revision` it reads the list first and prints on
+stderr the grants it removes and adds. With `--expected-revision N` (the revision `user-scopes get` prints) it reads
+nothing first and writes only if the list has not changed since (see [access points](access-points.md)). With only `llm:model:mock-gpt` the call is still refused (the surface
 grant is missing); this is covered by `tests/e2e/model_grants_test.go`. Before, the refusal said only
 `operation denied`; it now names the missing grants and the command.
 

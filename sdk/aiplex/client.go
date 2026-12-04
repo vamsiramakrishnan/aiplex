@@ -1078,8 +1078,14 @@ func (c *Client) GetUserScopes(ctx context.Context, principalID string) (*UserSc
 	return &result, err
 }
 
-// SetUserScopes updates manual grants. The API returns204; read the authoritative
-// representation afterward rather than decoding a nonexistent response body.
+// SetUserScopes replaces the principal's whole list of manual grants with
+// scopes; nil or empty clears it. It is apply (docs/naming.md): it reads the
+// current revision itself and writes at that revision, so it replaces whatever
+// the list holds when it runs, including grants added or revoked since the
+// caller last read them. Only a change between its own read and its write is
+// refused (REVISION_CONFLICT). To write only at a revision the caller read,
+// use SetUserScopesAtRevision. The API answers 204, so the returned value is
+// read after the write.
 func (c *Client) SetUserScopes(ctx context.Context, principalID string, scopes []string) (*UserScopes, error) {
 	if scopes == nil {
 		scopes = []string{}
@@ -1295,6 +1301,12 @@ func (c *Client) DeleteLLMRouteAtRevision(ctx context.Context, id string, revisi
 	}
 	return c.doWithHeaders(ctx, http.MethodDelete, "/api/v1/llm/routes/"+url.PathEscape(id), nil, nil, map[string]string{"If-Match": strconv.FormatInt(revision, 10)})
 }
+
+// SetUserScopesAtRevision replaces the principal's whole list of manual grants
+// only if the stored list is still at the given revision (0: only if no list is
+// stored yet). The revision is sent as given and a newer one is never read: a
+// stale revision is refused with REVISION_CONFLICT (412) and nothing is
+// changed. The returned value is read after the write.
 func (c *Client) SetUserScopesAtRevision(ctx context.Context, id string, scopes []string, revision int64) (*UserScopes, error) {
 	if err := validatePrincipalID(id); err != nil {
 		return nil, err
