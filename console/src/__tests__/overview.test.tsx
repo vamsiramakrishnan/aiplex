@@ -7,12 +7,14 @@ import ConnectWizard from '../components/ConnectWizard'
 import { accessLabel } from '../components/SubjectDetailPanel'
 import * as api from '../api/overview'
 import * as aps from '../api/accessPoints'
+import * as usageApi from '../api/usage'
 import { connectErrorMessage } from '../api/overview'
 
 vi.mock('../api/overview', async (original) => ({
   ...(await original<typeof import('../api/overview')>()),
   listSubjects: vi.fn(), getSubject: vi.fn(), getAccessPointOverview: vi.fn(), listAllOverviewAccessPoints: vi.fn(), getConnect: vi.fn(), listClientProfiles: vi.fn(),
 }))
+vi.mock('../api/usage', async (original) => ({ ...(await original<typeof import('../api/usage')>()), usageSummary: vi.fn() }))
 vi.mock('../api/accessPoints', async (original) => ({ ...(await original<typeof import('../api/accessPoints')>()), listAccessPoints: vi.fn() }))
 
 const usage = (over: Partial<api.OverviewUsage> = {}): api.OverviewUsage => ({
@@ -66,12 +68,13 @@ beforeEach(() => {
 describe('subject tabs', () => {
   it('shows who, how they authenticate, access points, last seen, requests, tokens and cost', async () => {
     show()
-    const row = (await screen.findByText('Tutor (tutor-agent)')).closest('tr')!
+    const row = (await screen.findByText('Tutor')).closest('tr')!
     expect(within(row).getByText('workload identity')).toBeInTheDocument()
-    expect(within(row).getByText(/github-actions binding/)).toBeInTheDocument()
+    expect(within(row).getByTitle(/github-actions binding/)).toBeInTheDocument()  // the long explanation is the tooltip
     expect(within(row).getByText('ide-team')).toBeInTheDocument()
     expect(within(row).getByText('10')).toBeInTheDocument()
-    expect(within(row).getByText(/in 100 \/ out 50/)).toBeInTheDocument()
+    expect(within(row).getByText('100 in · 50 out')).toBeInTheDocument()
+    expect(within(row).getByText(/tutor-agent/)).toBeInTheDocument()  // the ID sits under the name, with the kind
     expect(within(row).getByText('USD 0.001500')).toBeInTheDocument()
     expect(api.listSubjects).toHaveBeenCalledWith('agent', '24h', '')
   })
@@ -84,10 +87,10 @@ describe('subject tabs', () => {
     ] }))
     show()
     const a = (await screen.findByText('a')).closest('tr')!
-    expect(a).toHaveTextContent('in unknown / out unknown')
-    expect(a).toHaveTextContent(/out unknown\s*unknown/)    // cost
+    expect(within(a).getAllByText('unknown')).toHaveLength(2)    // tokens and cost; requests were reported
     const b = screen.getByText('b').closest('tr')!
-    expect(b).toHaveTextContent('in 0 / out 0 (+3 unreported)')  // reported zero stays 0, missing is flagged
+    expect(b).toHaveTextContent('0 in · 0 out')
+    expect(b).toHaveTextContent('Output +3 records unreported')  // reported zero stays 0, missing is flagged
     const c = screen.getByText('c').closest('tr')!
     expect(within(c).getAllByText('unknown').length).toBeGreaterThanOrEqual(3)
   })
@@ -114,21 +117,21 @@ describe('subject tabs', () => {
       { currency: 'USD', basis: 'settled', amount: '100', scale: 2 }, { currency: 'EUR', basis: 'estimated', amount: '5', scale: 2 },
     ], unknown_cost_records: 2 }) })] }))
     show()
-    const row = (await screen.findByText('Tutor (tutor-agent)')).closest('tr')!
+    const row = (await screen.findByText('Tutor')).closest('tr')!
     expect(row).toHaveTextContent('USD 1.00')
     expect(row).toHaveTextContent('EUR 0.05')
-    expect(row).toHaveTextContent('+2 records with unknown cost')
+    expect(row).toHaveTextContent('+2 records unpriced')
   })
 
   it('pages with the server cursor and passes the chosen range', async () => {
     vi.mocked(api.listSubjects).mockImplementation(async (kind, _since, cursor) => kind !== 'agent' ? page({ kind, subjects: [] }) : cursor === 'abc' ? page({ subjects: [subject({ id: 'second', display_name: undefined })] }) : page({ next_cursor: 'abc' }))
     show()
-    await screen.findByText('Tutor (tutor-agent)')
+    await screen.findByText('Tutor')
     fireEvent.click(screen.getByRole('button', { name: 'Next' }))
     expect(await screen.findByText('second')).toBeInTheDocument()
     expect(api.listSubjects).toHaveBeenLastCalledWith('agent', '24h', 'abc')
     fireEvent.click(screen.getByRole('button', { name: 'Previous' }))
-    await screen.findByText('Tutor (tutor-agent)')
+    await screen.findByText('Tutor')
     fireEvent.change(screen.getByLabelText('Time range'), { target: { value: '7d' } })
     await waitFor(() => expect(api.listSubjects).toHaveBeenLastCalledWith('agent', '7d', ''))
   })
@@ -168,22 +171,31 @@ describe('subject detail', () => {
     expect(state('cond-model').getByText(/if member of platform-eng/)).toBeInTheDocument()
     expect(state('no-model').getByText('Not granted')).toBeInTheDocument()
     // admission is unknown too
-    expect(within(panel).getByText('Unknown', { selector: 'strong' })).toBeInTheDocument()
+    // the row's access badge and the admission badge
+    expect(within(panel).getAllByText('Unknown')).toHaveLength(2)
     expect(within(panel).getByText(/shown as unknown, not as granted/)).toBeInTheDocument()
   })
 
   it('shows quota coverage, allocations and the reason a balance is unavailable', async () => {
     const panel = await open()
     const quota = await within(panel).findByRole('region', { name: 'Quota' })
-    expect(within(quota).getByText(/UNCOVERED/)).toBeInTheDocument()
-    expect(within(quota).getByText(/0 budgets, 1 rate limits, 0 concurrency limits/)).toBeInTheDocument()
+    expect(within(quota).getByText(/uncovered/)).toBeInTheDocument()
+    expect(within(quota).getByText(/0 budgets, 1 rate limit, 0 concurrency limits/)).toBeInTheDocument()
     expect(within(quota).getByText(/Balance unavailable: balances are not tracked per subject/)).toBeInTheDocument()
+  })
+
+  it('says allocations are unknown, not zero, when no quota policy is visible', async () => {
+    vi.mocked(api.getSubject).mockResolvedValue(detail({ quota: { access_points: [{ access_point_id: 'ide-team', qos_class: 'interactive', coverage: { state: 'unknown', detail: 'no policy' }, allocations: { budgets: [], rates: [], concurrency: [] } }], balance: { available: false, reason: 'x' } } }))
+    const panel = await open()
+    const quota = await within(panel).findByRole('region', { name: 'Quota' })
+    expect(within(quota).getByText(/Allocations: unknown \(no quota policy is visible to this server\)/)).toBeInTheDocument()
+    expect(within(quota).queryByText(/0 budgets/)).toBeNull()
   })
 
   it('shows unknown usage as unknown in the detail too, plus identity and notes', async () => {
     const panel = await open()
     const u = await within(panel).findByRole('region', { name: 'Usage' })
-    expect(u).toHaveTextContent('in unknown / out unknown')
+    expect(within(u).getAllByText('unknown').length).toBeGreaterThanOrEqual(2)  // tokens and cost
     const byModel = within(u).getByRole('table', { name: 'Usage by model' })
     expect(within(byModel).getByText('gemini').closest('tr')).toHaveTextContent('unknown')
     expect(within(panel).getByText('a server note')).toBeInTheDocument()
@@ -207,6 +219,55 @@ describe('subject detail', () => {
   })
 })
 
+describe('summary figures', () => {
+  const group = (over: Partial<usageApi.SummaryGroup> = {}): usageApi.SummaryGroup => ({
+    key: {}, records: 12, requests: 10, errors: 1, denied: 2, unknown_status: 0, tokens: {}, tokens_unknown: {}, unknown_usage_records: 0, cost: [], unknown_cost_records: 3, ...over,
+  })
+  it('takes traffic, denials and unpriced records from one ledger summary, not from the caller lists', async () => {
+    vi.mocked(usageApi.usageSummary).mockResolvedValue({ group_by: [], groups: [group()], records_scanned: 12, truncated: false })
+    // Every list reports the same request: summing the lists would triple it.
+    vi.mocked(api.listSubjects).mockImplementation(async (kind) => page({ kind, subjects: [subject({ id: `${kind}-1` })] }))
+    show()
+    const traffic = (await screen.findByText(/Requests \(24h\)/)).closest('div')!
+    await waitFor(() => expect(traffic).toHaveTextContent(/^Requests \(24h\)10/))
+    expect(traffic).toHaveTextContent('2 denied · 1 errors')
+    const unpriced = screen.getByText('Unpriced records').closest('div')!
+    expect(unpriced).toHaveTextContent('3')
+    expect(unpriced).toHaveTextContent('of 12 records in this window')
+    expect(screen.getByRole('link', { name: 'Import prices' })).toHaveAttribute('href', '/usage#model-prices')
+    expect(usageApi.usageSummary).toHaveBeenCalledWith(expect.objectContaining({ since: expect.any(String) }), [])
+  })
+
+  it('shows unknown with the reason when the usage summary cannot be loaded', async () => {
+    vi.mocked(usageApi.usageSummary).mockRejectedValue(new Error('503 Service Unavailable'))
+    show()
+    const traffic = (await screen.findByText(/Requests \(24h\)/)).closest('div')!
+    await waitFor(() => expect(traffic).toHaveTextContent('Could not load usage: 503 Service Unavailable'))
+    expect(traffic).toHaveTextContent('unknown')
+  })
+})
+
+describe('denied requests', () => {
+  it('links the denied banner to the usage records filtered to denied requests, not to the audit log', async () => {
+    vi.mocked(usageApi.usageSummary).mockResolvedValue({ group_by: [], groups: [{ key: {}, records: 12, requests: 10, errors: 1, denied: 2, unknown_status: 0, tokens: {}, tokens_unknown: {}, unknown_usage_records: 0, cost: [], unknown_cost_records: 0 }], records_scanned: 12, truncated: false })
+    show()
+    const link = await screen.findByRole('link', { name: 'Show denied requests' })
+    expect(link).toHaveAttribute('href', '/usage?status=denied&since=24h')
+    expect(link.closest('[class*="status-denied"]')).toHaveTextContent('2 requests denied in this window.')
+    expect(screen.queryByRole('link', { name: 'Inspect audit log' })).toBeNull()
+  })
+
+  it('says where users come from in plain words and shows an unrecognised source as received', async () => {
+    vi.mocked(api.listSubjects).mockResolvedValue(page({
+      kind: 'user', derived_from: ['access-point subjects.principals', 'usage ledger (caller_kind=user) within the window', 'some future source'],
+      subjects: [subject({ kind: 'user', id: 'u1', display_name: undefined })],
+    }))
+    show()
+    fireEvent.click(await screen.findByRole('tab', { name: 'Users' }))
+    expect(await screen.findByText(/Users are derived from/)).toHaveTextContent('Users are derived from: access point principals, usage records of user callers in this range, some future source.')
+  })
+})
+
 describe('access point strip', () => {
   it('flags uncovered access points prominently and shows each one coverage', async () => {
     show()
@@ -214,9 +275,12 @@ describe('access point strip', () => {
     expect(alert.closest('[role="alert"]')).toHaveTextContent(/ide-team/)
     expect(alert.closest('[role="alert"]')).not.toHaveTextContent(/batch/)
     const ideCoverage = await screen.findByLabelText('Quota coverage for ide-team')
-    expect(ideCoverage).toHaveTextContent('Quota UNCOVERED: requests are rejected')
+    expect(ideCoverage).toHaveTextContent('Quota uncovered: requests are rejected')
     expect(ideCoverage).toHaveTextContent('no active quota binding matches')
     expect(await screen.findByLabelText('Quota coverage for batch')).toHaveTextContent('Quota covered')
+    // A covered access point carries its sentence in the badge's title, not under it.
+    expect(screen.getByLabelText('Quota coverage for batch').querySelector('p')).toBeNull()
+    expect(ideCoverage.querySelector('p')).not.toBeNull()
     // One list call for the whole strip, never one detail call per access point.
     expect(api.listAllOverviewAccessPoints).toHaveBeenCalledTimes(1)
     expect(api.getAccessPointOverview).not.toHaveBeenCalled()
@@ -227,7 +291,7 @@ describe('access point strip', () => {
     show()
     expect(await screen.findAllByText(/Quota coverage unknown/)).toHaveLength(2)
     expect(screen.queryByText('Quota covered')).toBeNull()
-    expect(screen.queryByText(/UNCOVERED/)).toBeNull()
+    expect(screen.queryByText(/uncovered/)).toBeNull()
   })
 
   it('opens the connect wizard from a card', async () => {
@@ -308,5 +372,16 @@ describe('connect wizard', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Show connection details' }))
     expect(await screen.findByLabelText('Connection details')).toBeInTheDocument()
     expect(api.getConnect).toHaveBeenCalledWith('ide-team', 'generic')
+  })
+})
+
+describe('opening a caller', () => {
+  it('opens the details through the caller name, with no separate Details column', async () => {
+    show()
+    const open = await screen.findByRole('button', { name: 'Details for tutor-agent' })
+    expect(open).toHaveTextContent('Tutor')
+    expect(within(open.closest('table')!).queryByRole('columnheader', { name: 'Actions' })).toBeNull()
+    fireEvent.click(open)
+    expect(await screen.findByRole('complementary', { name: 'Details for tutor-agent' })).toBeInTheDocument()
   })
 })

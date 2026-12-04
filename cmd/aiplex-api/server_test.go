@@ -8,6 +8,7 @@ import (
 
 	"github.com/vamsiramakrishnan/aiplex/internal/config"
 	"github.com/vamsiramakrishnan/aiplex/internal/registry"
+	"github.com/vamsiramakrishnan/aiplex/pkg/audit"
 )
 
 func TestServerCloseNil(t *testing.T) {
@@ -44,5 +45,15 @@ func TestNewServerErrorClosesEarlierResourcesWithoutPanic(t *testing.T) {
 	wantClosed := []string{"second", "first"}
 	if !reflect.DeepEqual(closed, wantClosed) {
 		t.Fatalf("earlier closers = %v, want %v", closed, wantClosed)
+	}
+}
+
+func TestAuditProbeDetailNamesWhereTheAuditLogIsKept(t *testing.T) {
+	if got := auditProbeDetail(audit.NewMemoryStore(0), "firestore"); got != "memory" {
+		t.Fatalf("in-memory audit store on firestore reported %q, want memory", got)
+	}
+	var persisted audit.Store = struct{ audit.Store }{}
+	if got := auditProbeDetail(persisted, "postgres"); got != "postgres" {
+		t.Fatalf("persisted audit store reported %q, want postgres", got)
 	}
 }

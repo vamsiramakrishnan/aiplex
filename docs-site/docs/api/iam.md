@@ -4,7 +4,7 @@ title: IAM API
 
 Route access is enforced by a default-deny route policy: a route with no explicit rule is open to operators only. Check the route's response for the authoritative answer.
 
-The IAM API maps identity-provider groups to AIPlex roles and scopes, reports the caller's resolved access, and serves the native governance routes. A role binding connects a workforce group, optionally restricted to one issuer and pool, to a role and a set of scopes. Native governance is the controlled path for changing an external runtime. It reads a saved binding, plans a change, and applies that plan only with a matching approval.
+The IAM API maps identity-provider groups to AIPlex roles and scopes, reports the caller's resolved access, and serves the native governance routes. A role binding connects a workforce group, optionally restricted to one issuer and pool, to a role and a set of scopes. Both restrictions are required when more than one identity source is configured or agent or user identity federation is enabled; a binding missing either one is ignored. Native governance is the controlled path for changing an external runtime. It reads a saved binding, plans a change, and applies that plan only with a matching approval.
 
 ## Routes
 
@@ -106,11 +106,11 @@ Resolves the caller's verified identity, syncs the caller's scopes, and returns 
 | `group_scopes` | array of string | Omitted when empty. Scopes from matching role bindings, before a delegated actor's limit is applied. |
 | `manual_scopes` | array of string | Omitted when empty. Scopes assigned to the principal directly. |
 | `matched_bindings` | array of string | Omitted when empty. Identifiers of the matching role bindings. |
-| `tenant_id` | string | The tenant this request resolved to, by the [tenant rules](/docs/library/authorization#tenant-rules). Omitted when the API could not resolve one (the caller's grants name more than one tenant, or none and the deployment has no home tenant); a missing value means unknown, not "no tenant". |
+| `tenant_id` | string | The tenant this request resolved to, by the [tenant rules](/docs/library/authorization#tenant-rules): one explicit tenant grant, then a verified workforce-domain mapping, then the deployment home. Omitted when selection fails, including malformed or ambiguous grants or no binding; a missing value means unknown, not "no tenant". It does not establish that the tenant is active or authorize execution. |
 | `home_tenant` | string | Omitted when empty. The deployment's home tenant: `AIPLEX_TENANT_ID`, or `development` in development mode when that variable is empty. |
-| `deployment_scoped` | boolean | Whether deployment-wide routes admit this caller: it has no tenant grant, or exactly one and it names the home tenant. |
-| `tenancy_mode` | string | `single` or `multi`: `multi` when the tenant registry holds more than one tenant, the home tenant included. The API also reports `single` when it cannot list the tenants. |
-| `platform` | object | Omitted when the API has no posture to report. `storage_backend`, `iap_enabled`, `otel_traces_exported`, `otel_metrics_exported`, `otel_logs_exported` and `development_mode`, for the Console. |
+| `deployment_scoped` | boolean | Whether the caller satisfies the deployment-wide tenant boundary: the same verified tenant selection must resolve to the home tenant. Explicit grants and workforce-domain mappings follow the same rule. A verified caller with no binding may administer a deployment that has no home, subject to the route's roles and grants. This field alone does not authorize an operation. |
+| `tenancy_mode` | string | `single` or `multi`: `multi` when the validated tenant directory contains more than one distinct tenant, counting the home tenant. Omitted when the directory cannot be read or validated; that means unknown, not `single`. |
+| `platform` | object | Omitted when the API has no posture to report. Deployment posture for the Console: `storage_backend`, `iap_enabled`, `otel_traces_exported`, `otel_metrics_exported`, `otel_logs_exported`, `development_mode` and `role_binding_pins_required`. The last is `true` when more than one identity source is configured or identity federation is enabled: a role binding without both `provider` and `pool_id` then matches nobody. It is computed per request. |
 
 `roles`, `scopes` and `identity.groups` are empty arrays, never `null`. An empty `groups` can also mean that the identity provider did not report group membership; the response does not tell the two apart.
 
@@ -202,8 +202,8 @@ Returns the role bindings as a JSON array. Without a filter, every binding is re
 | Field | Type | Meaning |
 |---|---|---|
 | `revision` | integer | Configuration revision |
-| `provider` | string | Omitted when empty. Issuer restriction. |
-| `pool_id` | string | Omitted when empty. Pool restriction. |
+| `provider` | string | Omitted when empty. Issuer restriction. Required for the binding to match when federation is enabled or several identity sources are configured. |
+| `pool_id` | string | Omitted when empty. Pool restriction. Required for the binding to match when federation is enabled or several identity sources are configured. Federated callers use `user-federation/<tenant>` or `agent-federation/<tenant>`. |
 | `id` | string | Binding identifier |
 | `group` | string | Identity-provider group name |
 | `role` | string | `admin`, `deployer`, `viewer` or `agent` |

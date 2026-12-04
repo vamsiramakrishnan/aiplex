@@ -35,19 +35,19 @@ type WIFIdentity struct {
 	VerifiedEvidence *IdentityEvidence `json:"-"`
 	// GroupsKnown is true when group membership was verified from token or
 	// directory claims; never accepted from untrusted JSON.
-	GroupsKnown      bool              `json:"-"`
-	ActorID          string            `json:"actor_id,omitempty"`
-	ActorSubject     string            `json:"actor_subject,omitempty"`
-	AuthorizedParty  string            `json:"authorized_party,omitempty"`
-	PrincipalID      string            `json:"principal_id"` // Canonical immutable identity; never an email.
-	Subject          string            `json:"subject"`      // google.subject
-	Email            string            `json:"email"`        // attribute.email
-	DisplayName      string            `json:"display_name"` // google.display_name
-	Groups           []string          `json:"groups"`       // google.groups
-	Domain           string            `json:"domain"`       // attribute.domain (e.g. hd claim)
-	Provider         string            `json:"provider"`     // which WIF provider authenticated this user
-	PoolID           string            `json:"pool_id"`      // workforce or workload pool ID
-	IsWorkforce      bool              `json:"is_workforce"` // true = human user, false = machine agent
+	GroupsKnown     bool     `json:"-"`
+	ActorID         string   `json:"actor_id,omitempty"`
+	ActorSubject    string   `json:"actor_subject,omitempty"`
+	AuthorizedParty string   `json:"authorized_party,omitempty"`
+	PrincipalID     string   `json:"principal_id"` // Canonical immutable identity; never an email.
+	Subject         string   `json:"subject"`      // google.subject
+	Email           string   `json:"email"`        // attribute.email
+	DisplayName     string   `json:"display_name"` // google.display_name
+	Groups          []string `json:"groups"`       // google.groups
+	Domain          string   `json:"domain"`       // attribute.domain (e.g. hd claim)
+	Provider        string   `json:"provider"`     // which WIF provider authenticated this user
+	PoolID          string   `json:"pool_id"`      // workforce or workload pool ID
+	IsWorkforce     bool     `json:"is_workforce"` // true = human user, false = machine agent
 	// TrustedTags are cryptographically verified attribution tags extracted by
 	// a configured verifier (such as Branchyard turn claims). Never populated
 	// from untrusted request headers.
@@ -71,6 +71,10 @@ type PlatformPosture struct {
 	OTelMetricsExported bool   `json:"otel_metrics_exported"`
 	OTelLogsExported    bool   `json:"otel_logs_exported"`
 	DevelopmentMode     bool   `json:"development_mode"`
+	// RoleBindingPinsRequired is true when a group role binding without both a
+	// provider and a pool ID matches nobody (several identity sources or
+	// identity federation configured).
+	RoleBindingPinsRequired bool `json:"role_binding_pins_required"`
 }
 
 // HasKnownGroups reports whether the identity's group membership was verified.

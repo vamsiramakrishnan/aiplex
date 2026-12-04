@@ -1,4 +1,4 @@
-import { useId, useState } from 'react'
+import { useState } from 'react'
 import {
   CONNECTION_AUTH,
   applySelection,
@@ -12,6 +12,7 @@ import {
   type ToolAuthField,
   type ToolConnectionRecord,
 } from '../api/toolAuth'
+import { Button, Field, Notice, Panel, Section, checkboxClass, selectClass, textareaClass, inputClass } from './ui'
 
 interface Props {
   record: ToolConnectionRecord
@@ -21,8 +22,6 @@ interface Props {
   onCancel: () => void
 }
 
-const inputClass = 'w-full border rounded px-3 py-2 text-sm'
-
 export function FieldInput({ field, value, error, onChange, pattern, namespace }: {
   field: ToolAuthField
   value: string
@@ -31,36 +30,29 @@ export function FieldInput({ field, value, error, onChange, pattern, namespace }
   pattern?: string
   namespace?: string
 }) {
-  const id = useId()
-  const hintId = `${id}-hint`
-  const errorId = `${id}-error`
   const isSecret = !!field.secret_reference
   const isList = field.type.endsWith('[]')
-  const label = isSecret ? `${field.name} (secret reference)` : field.name
+  const label = (isSecret ? `${field.name} (secret reference)` : field.name) + (field.required ? ' (required)' : '')
   return (
-    <div className="mb-3">
-      <label htmlFor={id} className="block text-sm font-medium mb-1">
-        {label}{field.required && <span aria-hidden="true" className="text-status-denied-fg"> *</span>}
-        {field.required && <span className="sr-only"> (required)</span>}
-      </label>
-      {field.enum ? (
-        <select id={id} value={value} onChange={(e) => onChange(e.target.value)} className={inputClass}
-          aria-describedby={`${hintId}${error ? ` ${errorId}` : ''}`} aria-invalid={!!error} aria-required={field.required}>
+    <Field
+      label={label}
+      hint={<>
+        {field.description}
+        {isSecret && <> Enter a reference name, not the secret value. The value is resolved by the gateway when a tool is called and is never shown here.{namespace ? ` Secrets are looked up in ${namespace}.` : ''}{pattern ? ` Allowed: ${pattern}` : ''}</>}
+      </>}
+      error={error && <span role="alert">{field.name}: {error}</span>}
+    >
+      {(c) => field.enum ? (
+        <select {...c} value={value} onChange={(e) => onChange(e.target.value)} className={selectClass} aria-required={field.required}>
           <option value="">{field.required ? 'Select…' : 'Not set'}</option>
           {field.enum.map((option) => <option key={option} value={option}>{option}</option>)}
         </select>
       ) : (
-        <input id={id} type="text" value={value} onChange={(e) => onChange(e.target.value)} className={inputClass}
-          autoComplete="off" spellCheck={false} aria-required={field.required} aria-invalid={!!error}
-          aria-describedby={`${hintId}${error ? ` ${errorId}` : ''}`}
+        <input {...c} type="text" value={value} onChange={(e) => onChange(e.target.value)} className={inputClass}
+          autoComplete="off" spellCheck={false} aria-required={field.required}
           placeholder={isSecret ? 'Name of a stored secret, e.g. search-key' : isList ? 'Comma separated' : undefined} />
       )}
-      <p id={hintId} className="text-xs text-gray-600 dark:text-gray-400 mt-1">
-        {field.description}
-        {isSecret && <> Enter a reference name, not the secret value. The value is resolved by the gateway when a tool is called and is never shown here.{namespace ? ` Secrets are looked up in ${namespace}.` : ''}{pattern ? ` Allowed: ${pattern}` : ''}</>}
-      </p>
-      {error && <p id={errorId} role="alert" className="text-xs text-status-denied-fg mt-1">{field.name}: {error}</p>}
-    </div>
+    </Field>
   )
 }
 
@@ -79,10 +71,6 @@ export default function ToolAuthEditor({ record, catalog, onSaved, onReload, onC
   const [failure, setFailure] = useState<string | null>(null)
   const [conflict, setConflict] = useState(false)
   const [reloading, setReloading] = useState(false)
-  const typeId = useId()
-  const allowId = useId()
-  const denyId = useId()
-  const readOnlyId = useId()
 
   const selected = catalog.types.find((t) => t.type === authType)
   const changeType = (next: string) => {
@@ -120,70 +108,62 @@ export default function ToolAuthEditor({ record, catalog, onSaved, onReload, onC
   }
 
   return (
-    <form onSubmit={save} aria-label={`Edit auth for ${record.id}`} className="bg-white rounded-lg shadow p-4 mt-4 dark:bg-gray-900">
-      <h3 className="font-semibold mb-1">Auth and tool policy: {record.id}</h3>
-      <p className="text-xs text-gray-600 dark:text-gray-400 mb-4">Revision {record.revision}</p>
+    <Panel>
+      <form onSubmit={save} aria-label={`Edit auth for ${record.id}`} className="space-y-4">
+        <Section as="div" level={3} title={`Auth and tool policy: ${record.id}`} description={`Revision ${record.revision}`} />
 
-      {conflict && (
-        <div role="alert" className="mb-4 border border-status-warning-fg bg-status-warning-bg text-status-warning-fg rounded p-3 text-sm">
-          <p className="font-medium">This connection was changed by someone else.</p>
-          <p className="mb-2">Your edits were not saved. Reload the latest version, then review it and make your changes again.</p>
-          <button type="button" onClick={reload} disabled={reloading} className="px-3 py-1.5 bg-brand-600 text-brand-contrast text-sm rounded disabled:opacity-50">
-            {reloading ? 'Reloading…' : 'Reload latest'}
-          </button>
+        {conflict && (
+          <Notice tone="warning" role="alert" className="space-y-2">
+            <p className="font-medium">This connection was changed by someone else.</p>
+            <p>Your edits were not saved. Reload the latest version, then review it and make your changes again.</p>
+            <Button onClick={reload} disabled={reloading}>{reloading ? 'Reloading…' : 'Reload latest version'}</Button>
+          </Notice>
+        )}
+        {failure && <Notice tone="denied" role="alert">Could not save: {failure}</Notice>}
+
+        <Field
+          label="Auth type"
+          hint={<>
+            {selected ? selected.description : catalog.default_behaviour}
+            {!managed && ' This connection has no managed execution, so only delegated user OAuth can be selected.'}
+          </>}
+        >
+          {(c) => (
+            <select {...c} autoFocus value={authType} onChange={(e) => changeType(e.target.value)} className={selectClass} disabled={conflict}>
+              <option value="" disabled={lockedToAuth}>Default for this connection ({catalog.default_type})</option>
+              {catalog.types.map((t) => (
+                <option key={t.type} value={t.type} disabled={!managed && t.execution_credential_mode === CONNECTION_AUTH}>{t.title} ({t.type})</option>
+              ))}
+            </select>
+          )}
+        </Field>
+
+        {selected && selected.fields.length === 0 && <p className="text-sm text-muted">This auth type has no settings.</p>}
+        {selected?.fields.map((field) => (
+          <FieldInput key={`${selected.type}.${field.name}`} field={field} value={values[field.name] ?? ''} error={errors[field.name]}
+            onChange={(v) => setValues((prev) => ({ ...prev, [field.name]: v }))}
+            pattern={catalog.secret_references.pattern} namespace={catalog.secret_references.namespace} />
+        ))}
+
+        <fieldset className="space-y-4" disabled={!managed || conflict}>
+          <legend className="text-sm font-semibold text-fg">Tool policy</legend>
+          {!managed && <p className="text-xs text-muted">A tool policy needs managed execution, which this connection does not have.</p>}
+          <Field label="Allowed tools" hint="One per line. Exact tool names or prefixes ending in *, such as files.*. Leave empty to allow every tool the caller is granted.">
+            {(c) => <textarea {...c} value={allow} onChange={(e) => setAllow(e.target.value)} rows={3} className={textareaClass} spellCheck={false} />}
+          </Field>
+          <Field label="Denied tools" hint="One per line, same format. Deny always wins over allow.">
+            {(c) => <textarea {...c} value={deny} onChange={(e) => setDeny(e.target.value)} rows={3} className={textareaClass} spellCheck={false} />}
+          </Field>
+          <Field label="Read-only" hint="Only tools the server annotates as read-only can be called. Tools with an unknown annotation are denied until tools are listed through the gateway.">
+            {(c) => <input {...c} type="checkbox" checked={readOnly} onChange={(e) => setReadOnly(e.target.checked)} className={checkboxClass} />}
+          </Field>
+        </fieldset>
+
+        <div className="flex gap-2">
+          <Button type="submit" variant="primary" disabled={saving || conflict}>{saving ? 'Saving…' : 'Save authentication'}</Button>
+          <Button onClick={onCancel}>Cancel</Button>
         </div>
-      )}
-      {failure && <p role="alert" className="text-status-denied-fg text-sm mb-3">Could not save: {failure}</p>}
-
-      <div className="mb-3">
-        <label htmlFor={typeId} className="block text-sm font-medium mb-1">Auth type</label>
-        <select id={typeId} value={authType} onChange={(e) => changeType(e.target.value)} className={inputClass} disabled={conflict}>
-          <option value="" disabled={lockedToAuth}>Default for this connection ({catalog.default_type})</option>
-          {catalog.types.map((t) => (
-            <option key={t.type} value={t.type} disabled={!managed && t.execution_credential_mode === CONNECTION_AUTH}>{t.title} ({t.type})</option>
-          ))}
-        </select>
-        <p className="text-xs text-gray-600 dark:text-gray-400 mt-1">
-          {selected ? selected.description : catalog.default_behaviour}
-          {!managed && ' This connection has no managed execution, so only delegated user OAuth can be selected.'}
-        </p>
-      </div>
-
-      {selected && selected.fields.length === 0 && <p className="text-sm text-gray-600 dark:text-gray-400 mb-3">This auth type has no settings.</p>}
-      {selected?.fields.map((field) => (
-        <FieldInput key={`${selected.type}.${field.name}`} field={field} value={values[field.name] ?? ''} error={errors[field.name]}
-          onChange={(v) => setValues((prev) => ({ ...prev, [field.name]: v }))}
-          pattern={catalog.secret_references.pattern} namespace={catalog.secret_references.namespace} />
-      ))}
-
-      <fieldset className="border-t pt-3 mt-4" disabled={!managed || conflict}>
-        <legend className="text-sm font-medium">Tool policy</legend>
-        {!managed && <p className="text-xs text-gray-600 dark:text-gray-400 mb-2">A tool policy needs managed execution, which this connection does not have.</p>}
-        <div className="mb-3">
-          <label htmlFor={allowId} className="block text-sm font-medium mb-1">Allowed tools</label>
-          <textarea id={allowId} value={allow} onChange={(e) => setAllow(e.target.value)} rows={3} className={inputClass} aria-describedby={`${allowId}-hint`} spellCheck={false} />
-          <p id={`${allowId}-hint`} className="text-xs text-gray-600 dark:text-gray-400 mt-1">One per line. Exact tool names or prefixes ending in *, such as files.*. Leave empty to allow every tool the caller is granted.</p>
-        </div>
-        <div className="mb-3">
-          <label htmlFor={denyId} className="block text-sm font-medium mb-1">Denied tools</label>
-          <textarea id={denyId} value={deny} onChange={(e) => setDeny(e.target.value)} rows={3} className={inputClass} aria-describedby={`${denyId}-hint`} spellCheck={false} />
-          <p id={`${denyId}-hint`} className="text-xs text-gray-600 dark:text-gray-400 mt-1">One per line, same format. Deny always wins over allow.</p>
-        </div>
-        <div className="flex items-start gap-2">
-          <input id={readOnlyId} type="checkbox" checked={readOnly} onChange={(e) => setReadOnly(e.target.checked)} className="mt-1" aria-describedby={`${readOnlyId}-hint`} />
-          <div>
-            <label htmlFor={readOnlyId} className="text-sm font-medium">Read-only</label>
-            <p id={`${readOnlyId}-hint`} className="text-xs text-gray-600 dark:text-gray-400">Only tools the server annotates as read-only can be called. Tools with an unknown annotation are denied until tools are listed through the gateway.</p>
-          </div>
-        </div>
-      </fieldset>
-
-      <div className="flex gap-2 mt-4">
-        <button type="submit" disabled={saving || conflict} className="px-4 py-2 bg-brand-600 text-brand-contrast text-sm rounded hover:bg-brand-700 disabled:opacity-50">
-          {saving ? 'Saving…' : 'Save'}
-        </button>
-        <button type="button" onClick={onCancel} className="px-4 py-2 bg-gray-100 text-sm rounded dark:bg-gray-800">Cancel</button>
-      </div>
-    </form>
+      </form>
+    </Panel>
   )
 }

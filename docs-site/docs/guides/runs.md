@@ -57,7 +57,18 @@ Operator actions each require the matching `aiplex:runs:{action}` scope at the g
 | `aiplex runs cancel` | `aiplex:runs:cancel` |
 | `aiplex runs signal` | `aiplex:runs:signal` |
 | `aiplex runs compensate` | `aiplex:runs:compensate` |
+| `aiplex runs compact` | `aiplex:runs:compact` |
 
-Reading runs requires `aiplex:runs:read`. `aiplex runs compact` also exists.
+Operator actions are sent to Tape, so they need `TAPE_URL` on the API server. Without it every action is refused with `503 TAPE_UNAVAILABLE` ("Operator actions need Tape; TAPE_URL is not set"), is recorded in the operator audit trail as `failed`, and the Console disables the action buttons and shows that reason under them. Nothing is reported as done that was not sent. `aiplex dev` has no Tape and does not pass `TAPE_URL` from your shell to its API, so it refuses operator actions the same way; it does not simulate a successful redrive or cancel. To try operator actions locally, run the API against a local Tape with `make dev-tape`.
+
+Reading runs requires `aiplex:runs:read`.
 
 Tape delivers journal events to `POST /internal/tape/events`, which is protected by a bearer token (`TAPE_INGEST_TOKEN`) and a per-IP rate limit (`TAPE_INGEST_RPS`, default 1000). `make dev-tape` starts a local pipeline when a sibling `durable-agents` checkout is present. See `examples/aiplex-tape-treasury/` in the repository.
+
+## In the Console
+
+![The Runs screen: three runs with status, effects, unknown effects, obligations and denials, and the timeline of one run with its operator actions disabled because TAPE_URL is not set.](/img/console/runs.webp)
+
+Runs lists durable runs and shows one run's timeline, with the operator actions redrive, reconcile, signal, cancel and compensate. These runs were posted through the Tape ingest route; the local stack has no agent runtime and no Tape, so the operator actions are disabled and the screen says why.
+
+More screens are in the [Console tour](./console.md#operations). Screenshots come from a local stack with mock upstreams and seeded example data; see [About these screenshots](./console.md#about-these-screenshots).

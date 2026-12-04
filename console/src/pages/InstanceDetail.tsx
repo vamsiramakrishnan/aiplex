@@ -2,17 +2,17 @@ import { useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { getInstance, undeployInstance, getInstanceHistory } from '../api/client'
-import StatusBadge from '../components/StatusBadge'
-import { SkeletonCard, SkeletonTable } from '../components/Skeleton'
+import {
+  Page, PageHeader, Notice, Section, Panel, Button, ConfirmAction, Table, Th, Td, Time, EmptyState, Loading, LoadError, DescriptionList, Code, CodeBlock, StatusBadge,
+} from '../components/ui'
 import { useToast } from '../components/Toast'
 import { UNKNOWN } from '../api/usage'
+import ShortId from '../components/ShortId'
+import { useAccess } from '../hooks/useAccess'
+import { moduleMeta } from '../moduleMeta'
 
-/** A timestamp the server did not send (or sent unparseable) is unknown, never the epoch or "Invalid Date". */
-const when = (v: string | null | undefined): string => {
-  if (!v) return UNKNOWN
-  const d = new Date(v)
-  return Number.isNaN(d.getTime()) ? UNKNOWN : d.toLocaleString()
-}
+const moduleOf = (plane: string | null | undefined) => (plane ? moduleMeta.find((m) => m.name === plane) : undefined)
+const moduleLabel = (plane: string | null | undefined) => (plane ? moduleOf(plane)?.label ?? plane : UNKNOWN)
 
 export default function InstanceDetail() {
   const { id } = useParams<{ id: string }>()
@@ -20,6 +20,7 @@ export default function InstanceDetail() {
   const queryClient = useQueryClient()
   const toast = useToast()
   const [confirming, setConfirming] = useState(false)
+  const developmentMode = useAccess().platform?.development_mode === true
 
   const instance = useQuery({
     queryKey: ['instance', id],
@@ -38,178 +39,145 @@ export default function InstanceDetail() {
     onSuccess: () => {
       toast.success(`Instance ${id} undeployed.`)
       queryClient.invalidateQueries({ queryKey: ['instances'] })
-      navigate(-1)
-    },
-    onError: (err: Error) => {
-      toast.error(`Undeploy failed: ${err.message}`)
+      navigate(moduleOf(instance.data?.plane)?.path ?? '/dashboard')
     },
   })
 
-  if (instance.isLoading) {
-    return (
-      <div className="space-y-6">
-        <SkeletonCard />
-        <SkeletonTable />
-      </div>
-    )
-  }
+  if (instance.isLoading) return <Page><PageHeader title="Instance" back={{ to: '/dashboard', label: 'Dashboard', breadcrumbs: true }} /><Loading label="Loading instance" /></Page>
 
-  if (instance.error) {
-    return (
-      <div className="text-center py-12">
-        <p className="text-status-denied-fg">
-          Failed to load instance: {(instance.error as Error).message}
-        </p>
-      </div>
-    )
-  }
+  if (instance.error) return <Page><PageHeader title="Instance" back={{ to: '/dashboard', label: 'Dashboard', breadcrumbs: true }} /><LoadError what="instance" error={instance.error} onRetry={() => void instance.refetch()} /></Page>
 
   const inst = instance.data!
+  // Only a failed deploy explains a failed instance; a failed undeploy leaves the
+  // status as it was and has its own row in the history.
+  const newestFailure = [...(history.data ?? [])]
+    .filter((e) => e.action === 'deploy' && e.success === false)
+    .sort((a, b) => (Date.parse(b.timestamp) || 0) - (Date.parse(a.timestamp) || 0))[0]
+  const failureText = history.isPending
+    ? 'Deploy failed. The reason is not loaded yet; see the deploy history below.'
+    : history.error
+      ? 'Deploy failed. The reason is unknown because the deploy history did not load.'
+      : !newestFailure
+        ? 'Deploy failed. The deploy history has no failed deploy, so the reason is unknown.'
+        : newestFailure.error
+          ? `Deploy failed: ${newestFailure.error}`
+          : 'Deploy failed. The server recorded no reason.'
+  const text = (v: string | null | undefined) => v || UNKNOWN
 
   return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-bold text-gray-900 dark:text-white">
-            {inst.display_name || inst.id}
-          </h1>
-          <p className="text-sm text-gray-600 dark:text-gray-400 mt-1 font-mono">{inst.id}</p>
-        </div>
-        <div className="flex items-center gap-3">
-          <StatusBadge status={inst.status} />
-          {confirming ? (
-            <span role="group" aria-label="Confirm undeploy" className="flex items-center gap-2 text-sm">
-              <span>Undeploy {inst.id}? This cannot be undone.</span>
-              <button
-                onClick={() => undeploy.mutate(undefined, { onSettled: () => setConfirming(false) })}
-                disabled={undeploy.isPending}
-                className="px-4 py-2 bg-status-denied-fg hover:bg-status-denied-fg disabled:opacity-50 text-status-denied-bg text-sm rounded-lg transition-colors"
-              >
-                {undeploy.isPending ? 'Undeploying...' : 'Confirm undeploy'}
-              </button>
-              <button onClick={() => setConfirming(false)} disabled={undeploy.isPending} className="px-3 py-2 text-sm rounded-lg bg-gray-100 dark:bg-gray-800">Cancel</button>
-            </span>
-          ) : (
-            <button
-              onClick={() => setConfirming(true)}
-              className="px-4 py-2 bg-status-denied-fg hover:bg-status-denied-fg disabled:opacity-50 text-status-denied-bg text-sm rounded-lg transition-colors"
-            >
-              Undeploy
-            </button>
-          )}
-        </div>
-      </div>
+    <Page>
+      <PageHeader
+        title={inst.display_name || inst.id}
+        description={inst.display_name ? <>Instance <Code>{inst.id}</Code>.</> : 'Where this instance came from, how it is doing and what happened to it.'}
+        meta={<StatusBadge status={inst.status} />}
+        back={moduleOf(inst.plane) ? { to: moduleOf(inst.plane)!.path, label: moduleOf(inst.plane)!.label } : undefined}
+        actions={<Button variant="danger" onClick={() => { undeploy.reset(); setConfirming(true) }} aria-expanded={confirming}>Undeploy</Button>}
+      />
 
-      {/* Info grid */}
-      <div className="grid grid-cols-2 gap-6">
-        <Section title="Instance Info">
-          <InfoRow label="Plane" value={inst.plane} />
-          <InfoRow label="Template" value={inst.template_id} />
-          <InfoRow label="Namespace" value={inst.namespace} />
-          <InfoRow label="Owner" value={inst.owner} />
-          <InfoRow label="Deployed By" value={inst.deployed_by} />
-          <InfoRow label="Deployed At" value={when(inst.deployed_at)} />
-          <InfoRow label="Updated At" value={when(inst.updated_at)} />
-          <InfoRow label="Replicas" value={inst.replicas === null || inst.replicas === undefined ? UNKNOWN : String(inst.replicas)} />
-          {inst.spiffe_id && <InfoRow label="SPIFFE ID" value={inst.spiffe_id} mono />}
-        </Section>
+      {inst.status === 'failed' && (
+        <Notice tone="denied" role="alert">
+          {failureText}
+        </Notice>
+      )}
 
-        <Section title="Health">
+      {developmentMode && (
+        <Notice tone="warning" role="note">Development mode records this instance without applying anything to a cluster.</Notice>
+      )}
+
+      {confirming && (
+        <ConfirmAction
+          message={`Undeploy ${inst.id}? This cannot be undone.`}
+          confirmLabel="Confirm undeploy"
+          pendingLabel="Undeploying…"
+          pending={undeploy.isPending}
+          error={undeploy.isError ? `Undeploy failed: ${undeploy.error.message}` : undefined}
+          onConfirm={() => undeploy.mutate()}
+          onCancel={() => { undeploy.reset(); setConfirming(false) }}
+        />
+      )}
+
+      <Panel>
+        <DescriptionList items={[
+            { term: 'Module', detail: moduleLabel(inst.plane) },
+            { term: 'Template', detail: text(inst.template_id) },
+            { term: 'Namespace', detail: text(inst.namespace) },
+            { term: 'Owner', detail: <ShortId value={inst.owner} empty={UNKNOWN} /> },
+            { term: 'Deployed by', detail: <ShortId value={inst.deployed_by} empty={UNKNOWN} /> },
+            { term: 'Deployed at', detail: <Time value={inst.deployed_at} /> },
+            { term: 'Updated at', detail: <Time value={inst.updated_at} /> },
+            { term: 'Replicas', detail: inst.replicas === null || inst.replicas === undefined ? UNKNOWN : String(inst.replicas) },
+            ...(inst.spiffe_id ? [{ term: 'SPIFFE ID', detail: <Code>{inst.spiffe_id}</Code> }] : []),
+        ]} />
+      </Panel>
+
+      <Section title="Health">
           {inst.health ? (
-            <>
-              <InfoRow label="Status" value={inst.health.status || UNKNOWN} />
-              <InfoRow label="Last Check" value={when(inst.health.last_check)} />
-              <InfoRow label="Latency" value={inst.health.latency_ms === null || inst.health.latency_ms === undefined ? UNKNOWN : `${inst.health.latency_ms}ms`} />
-            </>
+            <DescriptionList items={[
+              { term: 'Status', detail: inst.health.status ? <StatusBadge status={inst.health.status} /> : UNKNOWN },
+              { term: 'Last check', detail: <Time value={inst.health.last_check} /> },
+              { term: 'Latency', detail: inst.health.latency_ms === null || inst.health.latency_ms === undefined ? UNKNOWN : `${inst.health.latency_ms} ms` },
+            ]} />
           ) : (
-            <p className="text-sm text-gray-600 dark:text-gray-500">No health data available.</p>
+            <EmptyState>No health data available.</EmptyState>
           )}
-        </Section>
-      </div>
+      </Section>
 
-      {/* Scopes */}
       <Section title="Scopes">
         {inst.scopes === null || inst.scopes === undefined ? (
-          <p className="text-sm text-gray-600 dark:text-gray-500">Scopes not reported.</p>
+          <EmptyState>Scopes not reported.</EmptyState>
         ) : inst.scopes.length > 0 ? (
           <div className="flex flex-wrap gap-2">
-            {inst.scopes.map((scope) => (
-              <span
-                key={scope}
-                className="px-2 py-1 bg-brand-50 text-brand-700 text-xs rounded font-mono"
-              >
-                {scope}
-              </span>
-            ))}
+            {inst.scopes.map((scope) => <Code key={scope}>{scope}</Code>)}
           </div>
         ) : (
-          <p className="text-sm text-gray-600 dark:text-gray-500">No scopes registered.</p>
+          <EmptyState>No scopes registered.</EmptyState>
         )}
       </Section>
 
-      {/* Config */}
       {inst.config && Object.keys(inst.config).length > 0 && (
         <Section title="Configuration">
-          <pre className="text-xs bg-gray-50 dark:bg-gray-800 rounded-lg p-4 overflow-x-auto font-mono text-gray-700 dark:text-gray-300">
-            {JSON.stringify(inst.config, null, 2)}
-          </pre>
+          <CodeBlock>{JSON.stringify(inst.config, null, 2)}</CodeBlock>
         </Section>
       )}
 
-      {/* Deploy history */}
-      <Section title="Deploy History">
+      <Section title="Deploy history">
         {history.isLoading ? (
-          <SkeletonTable />
+          <Loading label="Loading history" />
+        ) : history.error ? (
+          <LoadError what="history" error={history.error} onRetry={() => void history.refetch()} />
         ) : history.data && history.data.length > 0 ? (
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead className="bg-gray-50 dark:bg-gray-800">
-                <tr>
-                  <th className="text-left px-4 py-3 text-gray-600 dark:text-gray-400">Time</th>
-                  <th className="text-left px-4 py-3 text-gray-600 dark:text-gray-400">Action</th>
-                  <th className="text-left px-4 py-3 text-gray-600 dark:text-gray-400">Actor</th>
-                  <th className="text-left px-4 py-3 text-gray-600 dark:text-gray-400">Details</th>
+          <Table caption="Deploy history">
+            <thead>
+              <tr>
+                <Th>Time</Th>
+                <Th>Action</Th>
+                <Th>Actor</Th>
+                <Th>Outcome</Th>
+                <Th>Reason</Th>
+                <Th align="right">Duration</Th>
+              </tr>
+            </thead>
+            <tbody>
+              {history.data.map((entry, i) => (
+                <tr key={i}>
+                  <Td muted><Time value={entry.timestamp} /></Td>
+                  <Td>{entry.action || UNKNOWN}</Td>
+                  <Td muted><ShortId value={entry.performed_by} empty={UNKNOWN} /></Td>
+                  <Td>
+                    {entry.success === undefined
+                      ? <StatusBadge status={UNKNOWN} tone="unknown" />
+                      : <StatusBadge status={entry.success ? 'succeeded' : 'failed'} tone={entry.success ? 'ok' : 'denied'} />}
+                  </Td>
+                  <Td mono wrap muted>{entry.error || (entry.success === true ? '' : entry.success === false ? 'none recorded' : UNKNOWN)}</Td>
+                  <Td numeric muted>{entry.duration_ms === undefined || entry.duration_ms === null ? UNKNOWN : `${entry.duration_ms} ms`}</Td>
                 </tr>
-              </thead>
-              <tbody>
-                {history.data.map((entry, i) => (
-                  <tr key={i} className="border-t border-gray-100 dark:border-gray-800">
-                    <td className="px-4 py-3 text-gray-600 dark:text-gray-400 text-xs">
-                      {when(entry.timestamp)}
-                    </td>
-                    <td className="px-4 py-3 font-medium text-gray-900 dark:text-gray-100">{entry.action}</td>
-                    <td className="px-4 py-3 font-mono text-xs text-gray-600 dark:text-gray-400">{entry.actor}</td>
-                    <td className="px-4 py-3 text-xs text-gray-600 dark:text-gray-400">{entry.details ?? UNKNOWN}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+              ))}
+            </tbody>
+          </Table>
         ) : (
-          <p className="text-sm text-gray-600 dark:text-gray-500">No history entries.</p>
+          <EmptyState>No history entries.</EmptyState>
         )}
       </Section>
-    </div>
-  )
-}
-
-function Section({ title, children }: { title: string; children: React.ReactNode }) {
-  return (
-    <div className="bg-white dark:bg-gray-900 rounded-lg shadow p-6">
-      <h3 className="font-semibold text-lg text-gray-900 dark:text-white mb-4">{title}</h3>
-      {children}
-    </div>
-  )
-}
-
-function InfoRow({ label, value, mono }: { label: string; value: string | null | undefined; mono?: boolean }) {
-  return (
-    <div className="flex items-start py-1.5">
-      <span className="text-sm text-gray-600 dark:text-gray-400 w-32 shrink-0">{label}</span>
-      <span className={`text-sm text-gray-900 dark:text-gray-100 break-all ${mono ? 'font-mono text-xs' : ''}`}>
-        {value || UNKNOWN}
-      </span>
-    </div>
+    </Page>
   )
 }

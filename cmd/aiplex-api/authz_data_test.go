@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/vamsiramakrishnan/aiplex/internal/api"
 	"github.com/vamsiramakrishnan/aiplex/internal/auth"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
@@ -180,7 +179,7 @@ func TestAccessPointLoadFailuresMapConsistently(t *testing.T) {
 func TestRunsRequireScopesAndHideOtherTenants(t *testing.T) {
 	// Keep the successful-action control explicit while testing the real
 	// production authorization middleware without a live Tape backend.
-	s := newAuthzServerWithOptions(t, resources.NewMemoryStore(), serverOptions{tapeAdmin: api.NoopTapeAdmin{}})
+	s := newAuthzServerWithOptions(t, resources.NewMemoryStore(), serverOptions{tapeAdmin: acceptingTapeAdmin{}})
 	ctx := context.Background()
 	for _, run := range []models.ExecutionRun{{RunID: "mine", TenantID: authzHomeTenant, Status: models.ExecutionRunRunnable}, {RunID: "theirs", TenantID: "another-tape-tenant", Status: models.ExecutionRunRunnable}} {
 		run := run

@@ -7,9 +7,9 @@ import Deploy from '../pages/Deploy'
 import Runs from '../pages/Runs'
 import { capabilityDecision, useCapability } from '../hooks/useCapability'
 import {
-  listCapabilities, getCatalog, deployInstance, applyManifest, listRuns,
+  listCapabilities, getCatalog, deployInstance, applyManifest, listRuns, getRunsHealth,
   listOperatorAudit, listRunEffects, listRunObligations, listRunBudgets,
-  runCancel, runRedrive, type CapabilityAvailability,
+  runCancel, runCompensate, runRedrive, type CapabilityAvailability,
 } from '../api/client'
 
 vi.mock('../api/client', () => ({
@@ -38,6 +38,7 @@ beforeEach(() => {
   vi.mocked(deployInstance).mockResolvedValue({ id: 'instance-1', status: 'provisioning' } as never)
   vi.mocked(applyManifest).mockResolvedValue({ applied: 1, failed: [] })
   vi.mocked(listRuns).mockResolvedValue({ runs: [{ run_id: 'run-1', status: 'terminal', tenant_id: 'acme', agent_id: 'agent-1', started_at: '2026-12-04T00:00:00Z' }] } as never)
+  vi.mocked(getRunsHealth).mockResolvedValue({ now: '2026-12-04T00:00:00Z', operator_actions_available: true })
   vi.mocked(listOperatorAudit).mockResolvedValue({ audit: [] })
   vi.mocked(listRunEffects).mockResolvedValue({ effects: [] })
   vi.mocked(listRunObligations).mockResolvedValue({ obligations: [] })
@@ -99,22 +100,22 @@ describe('capability availability', () => {
     const { Wrapper } = harness()
     render(<Deploy />, { wrapper: Wrapper })
     await screen.findByText('The backend is not configured.')
-    fireEvent.click(screen.getByRole('button', { name: 'JSON manifest' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'JSON manifest' }))
     const input = screen.getByRole('textbox', { name: 'Deployment manifest' })
     fireEvent.change(input, { target: { value: JSON.stringify({ version: 'v1', agents: [{ client_id: 'public-client', auth_method: 'authorization_code' }] }) } })
-    fireEvent.click(screen.getByRole('button', { name: 'Apply Manifest' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Apply manifest' }))
     await screen.findByText('Applied 1 resource(s)')
     expect(applyManifest).toHaveBeenCalledTimes(1)
     fireEvent.change(input, { target: { value: JSON.stringify({ version: 'v1', instances: [{ plane: 'llmplex', template_id: 't1' }] }) } })
-    expect(screen.getByRole('button', { name: 'Apply Manifest' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Apply manifest' })).toBeDisabled()
   })
 
   it('disables Tape controls when unavailable and rechecks an already-open confirmation', async () => {
     vi.mocked(listCapabilities).mockResolvedValue({ capabilities: [live('tape.actions')] })
     const { Wrapper, client } = harness()
     render(<Runs />, { wrapper: Wrapper })
-    fireEvent.click(await screen.findByText('run-1'))
-    const cancel = await screen.findByRole('button', { name: 'Cancel', exact: true })
+    fireEvent.click(await screen.findByRole('button', { name: 'Run run-1' }))
+    const cancel = await screen.findByRole('button', { name: 'Cancel run' })
     await waitFor(() => expect(cancel).toBeEnabled())
     fireEvent.click(cancel)
     const send = screen.getByRole('button', { name: 'Send cancel' })
@@ -126,5 +127,27 @@ describe('capability availability', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Redrive' }))
     expect(runCancel).not.toHaveBeenCalled()
     expect(runRedrive).not.toHaveBeenCalled()
+    const keep = screen.getByRole('button', { name: 'Keep run' })
+    expect(keep).toBeEnabled()
+    fireEvent.keyDown(keep, { key: 'Escape' })
+    expect(screen.queryByRole('button', { name: 'Send cancel' })).not.toBeInTheDocument()
+  })
+
+  it('keeps compensation dismissible when Tape health changes during confirmation', async () => {
+    vi.mocked(listCapabilities).mockResolvedValue({ capabilities: [live('tape.actions')] })
+    const { Wrapper, client } = harness()
+    render(<Runs />, { wrapper: Wrapper })
+    fireEvent.click(await screen.findByRole('button', { name: 'Run run-1' }))
+    const compensate = await screen.findByRole('button', { name: 'Compensate' })
+    await waitFor(() => expect(compensate).toBeEnabled())
+    fireEvent.click(compensate)
+    const confirm = screen.getByRole('button', { name: 'Confirm compensate' })
+    await act(async () => { client.setQueryData(['runs-health'], { now: 'x', operator_actions_available: false }) })
+    await waitFor(() => expect(confirm).toBeDisabled())
+    expect(confirm).toHaveAccessibleDescription(/TAPE_URL is not set/)
+    fireEvent.click(confirm)
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    expect(runCompensate).not.toHaveBeenCalled()
   })
 })

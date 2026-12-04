@@ -253,7 +253,7 @@ The response is `201 Created` with the instance.
 | 401 | `UNAUTHENTICATED` | No verified identity outside development mode |
 | 403 | `ROLE_REQUIRED` | Caller lacks `admin` or `deployer` outside development mode |
 | 409 | `RUNTIME_IMMUTABLE` | The change would alter the runtime of an existing instance |
-| 500 | `DEPLOY_ERROR` | Any other deployment failure |
+| 500 | `DEPLOY_ERROR` | Any other deployment failure. When the instance was stored as `failed`, the error body has `details.instance_id`. Without a stored failed instance (including when the failed state could not be saved) there is no `details` |
 
 #### Example
 

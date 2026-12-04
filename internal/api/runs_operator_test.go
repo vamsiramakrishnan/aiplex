@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -155,6 +156,10 @@ func TestOperator_Signal_RequiresGateName(t *testing.T) {
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("expected 400 for missing gate_name, got %d", rec.Code)
 	}
+	var apiErr models.APIError
+	if err := json.Unmarshal(rec.Body.Bytes(), &apiErr); err != nil || apiErr.Code != "BAD_REQUEST" || apiErr.Message != "gate_name is required" {
+		t.Errorf("expected AIPlex BAD_REQUEST shape, got %q (%v)", rec.Body.String(), err)
+	}
 	if len(admin.signalCalls) != 0 {
 		t.Errorf("Tape admin called despite validation failure")
 	}
@@ -223,6 +228,10 @@ func TestOperator_TapeFailure_Returns502(t *testing.T) {
 	if rec.Code != http.StatusBadGateway {
 		t.Errorf("expected 502, got %d", rec.Code)
 	}
+	var apiErr models.APIError
+	if err := json.Unmarshal(rec.Body.Bytes(), &apiErr); err != nil || apiErr.Code != "TAPE_ERROR" || !strings.Contains(apiErr.Message, "tape admin call failed: tape: unavailable") {
+		t.Errorf("expected AIPlex TAPE_ERROR shape, got %q (%v)", rec.Body.String(), err)
+	}
 }
 
 func TestOperator_UnknownRun_Returns404(t *testing.T) {
@@ -273,4 +282,69 @@ func containsField(payloadJSON, key, want string) bool {
 	}
 	got, _ := m[key].(string)
 	return got == want
+}
+
+// With no Tape admin client wired (TAPE_URL unset) every operator action is
+// refused with 503 TAPE_UNAVAILABLE, never answered as accepted. The refusal
+// is recorded as a failed audit row, and _health says actions are unavailable.
+func TestOperator_NoTapeAdmin_Refuses503(t *testing.T) {
+	store := registry.NewMemoryStore()
+	ctx := context.Background()
+	_ = store.UpsertExecutionRun(ctx, &models.ExecutionRun{RunID: "run-x", TenantID: "acme", Status: models.ExecutionRunRunning, StartedAt: time.Now()})
+	h := api.NewRunsHandler(store) // no WithTapeAdmin
+	r := chi.NewRouter()
+	r.Use(api.RunsTestCaller(&models.ResolvedAccess{Scopes: []string{"aiplex:runs:read:cross_tenant"}}, false))
+	r.Route("/api/v1/runs", func(r chi.Router) {
+		r.Post("/{run_id}/redrive", h.Redrive)
+		r.Post("/{run_id}/reconcile", h.Reconcile)
+		r.Post("/{run_id}/cancel", h.Cancel)
+		r.Post("/{run_id}/signal", h.Signal)
+		r.Post("/{run_id}/compensate", h.Compensate)
+		r.Post("/{run_id}/compact", h.Compact)
+		r.Get("/_health", h.Health)
+	})
+	for _, c := range []struct {
+		action string
+		body   any
+	}{{"redrive", nil}, {"reconcile", nil}, {"cancel", nil}, {"signal", map[string]string{"gate_name": "g"}}, {"compensate", nil}, {"compact", nil}} {
+		rec := opPost(t, r, "/api/v1/runs/run-x/"+c.action, c.body)
+		if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "TAPE_UNAVAILABLE") {
+			t.Errorf("%s: want 503 TAPE_UNAVAILABLE, got %d %s", c.action, rec.Code, rec.Body)
+		}
+	}
+	audit, _ := store.ListOperatorAudit(ctx, "run-x", 100)
+	if len(audit) != 6 {
+		t.Fatalf("want 6 audit rows, got %d", len(audit))
+	}
+	for _, a := range audit {
+		if a.Status != "failed" || !strings.Contains(a.Error, "TAPE_URL") {
+			t.Errorf("refused action audited as %+v", a)
+		}
+	}
+	if run, _ := store.GetExecutionRun(ctx, "run-x"); run.Compacted {
+		t.Error("a refused compact marked the run compacted")
+	}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/runs/_health", nil)
+	r.ServeHTTP(rec, req)
+	var body map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &body)
+	if body["operator_actions_available"] != false {
+		t.Errorf("health without Tape admin: %s", rec.Body)
+	}
+}
+
+func TestRunsHealth_OperatorActionsAvailableWithTapeAdmin(t *testing.T) {
+	store := registry.NewMemoryStore()
+	h := api.NewRunsHandler(store).WithTapeAdmin(&fakeTapeAdmin{})
+	r := chi.NewRouter()
+	r.Use(api.RunsTestCaller(&models.ResolvedAccess{Scopes: []string{"aiplex:runs:read:cross_tenant"}}, false))
+	r.Get("/_health", h.Health)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/_health", nil))
+	var body map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &body)
+	if body["operator_actions_available"] != true {
+		t.Errorf("health with a Tape admin: %s", rec.Body)
+	}
 }

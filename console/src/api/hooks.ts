@@ -1,4 +1,4 @@
-import { authenticatedRequest } from './client'
+import { authenticatedRequest, pathId } from './client'
 
 // Request-hook policies (docs/request-hooks.md). Operators only on the server, reads
 // included. A record is { id, revision, spec } as stored; the spec is the policy document
@@ -45,17 +45,17 @@ export async function listHookPolicies(): Promise<HookPolicyRecord[]> {
  * exactly as the person wrote it, so the server sees unknown fields and refuses them.
  */
 export const putHookPolicy = (id: string, revision: number, document: string) =>
-  authenticatedRequest<HookPolicyRecord>(`${base}/${encodeURIComponent(id)}`, { method: 'PUT', headers: ifMatch(revision), body: document })
+  authenticatedRequest<HookPolicyRecord>(`${base}/${pathId(id)}`, { method: 'PUT', headers: ifMatch(revision), body: document })
 
 export const deleteHookPolicy = (id: string, revision: number) =>
-  authenticatedRequest<void>(`${base}/${encodeURIComponent(id)}`, { method: 'DELETE', headers: ifMatch(revision) })
+  authenticatedRequest<void>(`${base}/${pathId(id)}`, { method: 'DELETE', headers: ifMatch(revision) })
 
 /**
  * Dry run. The sample goes only to this route; the server stores and logs nothing. Callers must
  * not keep it: the screen holds it in component state and the mutation's own state only.
  */
 export const testHookPolicy = (id: string, sample: { texts: string[]; phase: HookPhase; plane: HookPlane }) =>
-  authenticatedRequest<HookTestResult>(`${base}/${encodeURIComponent(id)}/test`, { method: 'POST', body: JSON.stringify(sample) })
+  authenticatedRequest<HookTestResult>(`${base}/${pathId(id)}/test`, { method: 'POST', body: JSON.stringify(sample) })
 
 /** The server's own words for a refused document, with the field it names when it names one. */
 export function validationMessage(error: unknown): string {

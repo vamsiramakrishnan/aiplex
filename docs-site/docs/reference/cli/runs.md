@@ -9,7 +9,7 @@ This page is generated from the output of `aiplex --help` for the CLI built from
 ```text
 Browse, inspect, and operate on durable agent runs surfaced from
 Tape's journal into AIPlex's audit projection. Operator actions
-(redrive, reconcile, cancel, signal, compensate) require the
+(redrive, reconcile, cancel, signal, compensate, compact) require the
 corresponding aiplex:runs:{action} scope.
 
 Usage:

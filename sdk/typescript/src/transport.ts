@@ -40,10 +40,14 @@ export function encodeResourceId(id: string): string {
   if (typeof id !== "string" || !id || id.trim() !== id || new TextEncoder().encode(id).length > 512) {
     throw new TypeError("id must be a non-empty string of at most 512 UTF-8 bytes without surrounding whitespace");
   }
-  const encoded = encodeURIComponent(id);
+  // Go's URL parser keeps RawPath for noncanonical escaping. Chi then returns
+  // the escaped spelling to the handler instead of the original resource ID.
+  const encoded = encodeURIComponent(id)
+    .replace(/[!'()*]/g, char => `%${char.charCodeAt(0).toString(16).toUpperCase()}`)
+    .replace(/%(?:24|26|2B|2C|3A|3B|3D|40)/g, escape => decodeURIComponent(escape));
   let current = encoded;
   for (let depth = 0; depth < 8; depth++) {
-    if (current === "." || current === ".." || /[/\\\u0000\r\n]/.test(current)) throw new TypeError("id must be a single resource path segment");
+    if (current === "." || current === ".." || /[/\\\u0000-\u001f\u007f]/.test(current)) throw new TypeError("id must be a single resource path segment");
     let decoded: string;
     try { decoded = decodeURIComponent(current); } catch { throw new TypeError("id contains invalid path encoding"); }
     if (decoded === current) return encoded;
@@ -135,7 +139,8 @@ export async function readHTTPError(response: Response, token = "", plainText = 
   const rpc = isObject(obj["error"]) ? obj["error"] : {};
   const scalar = (v: unknown): string | undefined => typeof v === "string" || typeof v === "number" ? String(v) : undefined;
   let message = scalar(obj["message"]) ?? (typeof obj["error"] === "string" ? obj["error"] : scalar(rpc["message"]));
-  if (!parsed && plainText) {
+  const contentType = response.headers?.get("Content-Type")?.split(";", 1)[0]?.trim().toLowerCase();
+  if (!parsed && plainText && contentType === "text/plain") {
     const line = (raw ?? "").replace(/\s+/g, " ").trim();
     if (line) message = line.length > 300 ? `${line.slice(0, 299)}…` : line;
   }

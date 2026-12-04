@@ -21,7 +21,7 @@ vi.mock('../api/accessPoints', async (original) => ({
   listModelSurfaces: vi.fn(), listClientRegistrations: vi.fn(), listToolConnections: vi.fn(), listAgents: vi.fn(),
   getAccessPointRouting: vi.fn(), purgeAccessPointCache: vi.fn(),
 }))
-vi.mock('../api/overview', async (original) => ({ ...(await original<typeof import('../api/overview')>()), getConnect: vi.fn(), listClientProfiles: vi.fn() }))
+vi.mock('../api/overview', async (original) => ({ ...(await original<typeof import('../api/overview')>()), getConnect: vi.fn(), listClientProfiles: vi.fn(), listAllOverviewAccessPoints: vi.fn() }))
 vi.mock('../api/accessPointUsage', async (original) => ({ ...(await original<typeof import('../api/accessPointUsage')>()), accessPointUsageSummary: vi.fn() }))
 
 const spec: api.AccessPointSpec = {
@@ -71,6 +71,9 @@ const group = (n: number): apUsage.APUsageSummary['groups'][number] => ({
 beforeEach(() => {
   vi.resetAllMocks()
   vi.mocked(api.listAccessPoints).mockResolvedValue([record])
+  vi.mocked(overview.listAllOverviewAccessPoints).mockResolvedValue([
+    { id: 'ide-team', caller_kinds: ['user', 'client'], counts: { models: 1, tools: 2, skills: 1 }, quota_coverage: { state: 'covered', detail: '1 active binding' } },
+  ])
   vi.mocked(api.getAccessPoint).mockResolvedValue(record)
   vi.mocked(api.listModelSurfaces).mockResolvedValue(surfaces)
   vi.mocked(api.listToolConnections).mockResolvedValue(connections)
@@ -89,11 +92,15 @@ beforeEach(() => {
 describe('access point list', () => {
   it('shows name, caller kinds, resource counts and QoS class, and no URL the server did not provide', async () => {
     show('/access-points')
-    const card = await screen.findByRole('article', { name: 'Access point IDE team' })
-    expect(within(card).getByText('user, client')).toBeInTheDocument()
-    expect(within(card).getByText('interactive')).toBeInTheDocument()
-    expect(within(card).queryByText(`${window.location.origin}/ap/ide-team`)).toBeNull()
-    expect(within(card).getByText('Tools').nextSibling).toHaveTextContent('2')
+    const table = await screen.findByRole('table', { name: 'Access points' })
+    expect(within(table).getByRole('link', { name: 'IDE team' })).toHaveAttribute('href', '/access-points/ide-team')
+    const row = within(table).getByRole('link', { name: 'IDE team' }).closest('tr')!
+    const cells = within(row).getAllByRole('cell').map(c => c.textContent)
+    // name and ID, callers, models, tools, skills, QoS class and limit scope, quota coverage, revision
+    expect(cells).toEqual(['IDE teamide-team', 'user, client', '1', '2', '1', 'interactiveper caller (default)', 'Quota covered', '3'])
+    // A covered access point needs no explanation under its badge; the sentence is the badge's title.
+    expect(within(row).getByText('Quota covered').closest('span[title]')).toHaveAttribute('title', '1 active binding')
+    expect(within(row).queryByText(`${window.location.origin}/ap/ide-team`)).toBeNull()
   })
 
   it('explains an empty list and a forbidden list', async () => {
@@ -311,7 +318,7 @@ describe('quota plan panel', () => {
     vi.mocked(api.getQuotaPlan).mockResolvedValue(plan)
     show('/access-points/ide-team')
     const panel = await screen.findByRole('region', { name: 'Quota plan' })
-    expect(within(panel).getByRole('note')).toHaveTextContent(/rejected until a matching quota binding is active/)
+    expect(within(panel).getByRole('note')).toHaveTextContent(/If no active quota binding matches it, requests are rejected/)
     expect(within(panel).getByText('Nothing is applied')).toBeInTheDocument()
     expect(api.getQuotaPlan).not.toHaveBeenCalled()
     fireEvent.click(within(panel).getByRole('button', { name: 'Render quota plan' }))
@@ -326,10 +333,11 @@ describe('quota plan panel', () => {
   it('shows no warning or button when there is no QoS block', async () => {
     vi.mocked(api.getAccessPoint).mockResolvedValue({ ...record, spec: { ...spec, qos: undefined } })
     show('/access-points/ide-team')
-    const panel = await screen.findByRole('region', { name: 'Quota plan' })
-    expect(within(panel).getByText(/no QoS block/)).toBeInTheDocument()
-    expect(within(panel).queryByRole('button')).toBeNull()
-    expect(within(panel).queryByRole('note')).toBeNull()
+    // The Quality of service section says so; there is no plan to render.
+    const qos = await screen.findByRole('region', { name: 'Quality of service' })
+    expect(within(qos).getByText(/No QoS block/)).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'Quota plan' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Render quota plan' })).toBeNull()
   })
 
   it('reports a forbidden plan', async () => {
@@ -357,8 +365,8 @@ describe('usage panel', () => {
     show('/access-points/ide-team')
     const totals = await screen.findByLabelText('Access point usage totals')
     const tokens = within(totals).getByRole('group', { name: 'Tokens' })
-    expect(tokens).toHaveTextContent('Input 0')          // reported zero stays 0
-    expect(tokens).toHaveTextContent('Output 10')
+    expect(tokens).toHaveTextContent('0 in')          // reported zero stays 0
+    expect(tokens).toHaveTextContent('10 out')
     const cost = within(totals).getByRole('group', { name: 'Cost' })
     expect(cost).toHaveTextContent('USD 0.001500')
     expect(cost).toHaveTextContent('EUR 0.20')
@@ -379,7 +387,7 @@ describe('usage panel', () => {
     show('/access-points/ide-team')
     const totals = await screen.findByLabelText('Access point usage totals')
     expect(within(totals).getByRole('group', { name: 'Cost' })).toHaveTextContent('unknown')
-    expect(within(totals).getByRole('group', { name: 'Tokens' })).toHaveTextContent('Input unknown')
+    expect(within(totals).getByRole('group', { name: 'Tokens' })).toHaveTextContent('unknown')
     expect(screen.getByText(/Truncated/)).toBeInTheDocument()
     expect(await screen.findByText(/No model usage recorded/)).toBeInTheDocument()
     expect(screen.getByText(/No tool usage recorded/)).toBeInTheDocument()
@@ -605,13 +613,13 @@ describe('routing panel', () => {
     const panel = await panelOf()
     await within(panel).findByRole('table', { name: 'Backends of gemini-pro' })
     fireEvent.click(within(panel).getByRole('button', { name: 'Purge cache' }))
-    expect(within(panel).getByRole('group', { name: 'Confirm purge' })).toBeInTheDocument()
+    expect(within(panel).getByRole('alertdialog', { name: /Remove the cached answers of ap-1/ })).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'Go to /access-points/ap-2' }))
     await screen.findByRole('heading', { level: 1, name: 'ap-2' })
     const next = screen.getByRole('region', { name: 'Routing' })
     await within(next).findByRole('table', { name: 'Backends of gemini-pro' })
-    expect(within(next).queryByRole('group', { name: 'Confirm purge' })).toBeNull()
+    expect(within(next).queryByRole('alertdialog')).toBeNull()
     expect(within(next).getByRole('button', { name: 'Purge cache' })).toBeInTheDocument()
     expect(api.purgeAccessPointCache).toHaveBeenCalledTimes(0)
   })
@@ -677,19 +685,21 @@ describe('routing panel', () => {
     const panel = await panelOf()
     await within(panel).findByRole('table', { name: 'Backends of gemini-pro' })
     vi.mocked(api.getAccessPointRouting).mockRejectedValueOnce(apiError('connection reset', 503))
-    fireEvent.click(within(panel).getByRole('button', { name: 'Refresh routing state' }))
+    fireEvent.click(within(panel).getByRole('button', { name: 'Reload routing state' }))
     const alert = await within(panel).findByRole('alert')
     expect(alert).toHaveTextContent(/latest refresh of routing state failed \(connection reset\)/)
     expect(alert).toHaveTextContent(/from the last successful refresh at/)
     expect(within(panel).getByRole('table', { name: 'Backends of gemini-pro' })).toBeInTheDocument()
   })
 
-  it('hides the purge action from a caller who is not an admin', async () => {
+  it('shows the purge action disabled, with the reason, to a caller who is not an admin', async () => {
     who.roles = ['deployer']
     show('/access-points/ide-team')
     const panel = await panelOf()
     await within(panel).findByRole('table', { name: 'Backends of gemini-pro' })
-    expect(within(panel).queryByRole('button', { name: 'Purge cache' })).toBeNull()
+    const purge = within(panel).getByRole('button', { name: 'Purge cache' })
+    expect(purge).toBeDisabled()
+    expect(purge).toHaveAttribute('title', 'Purging the cache requires the admin role.')
     expect(api.purgeAccessPointCache).not.toHaveBeenCalled()
   })
 
@@ -699,7 +709,7 @@ describe('routing panel', () => {
     await within(panel).findByRole('table', { name: 'Backends of gemini-pro' })
     fireEvent.click(within(panel).getByRole('button', { name: 'Purge cache' }))
     expect(api.purgeAccessPointCache).toHaveBeenCalledTimes(0)
-    expect(within(panel).getByRole('group', { name: 'Confirm purge' })).toHaveTextContent(/Remove the cached answers of ide-team/)
+    expect(within(panel).getByRole('alertdialog')).toHaveTextContent(/Remove the cached answers of ide-team/)
     fireEvent.click(within(panel).getByRole('button', { name: 'Cancel' }))
     expect(api.purgeAccessPointCache).toHaveBeenCalledTimes(0)
     fireEvent.click(within(panel).getByRole('button', { name: 'Purge cache' }))

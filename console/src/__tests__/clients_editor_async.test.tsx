@@ -43,9 +43,9 @@ describe('ClientPlex asynchronous editor and plan ownership', () => {
     show()
     if (initialRevision) {
       await screen.findByText(id)
-      fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+      fireEvent.click(screen.getByRole('button', { name: /^Edit / }))
     }
-    const editor = screen.getByLabelText(/Use credential references/) as HTMLTextAreaElement
+    const editor = screen.getByLabelText('Registration JSON') as HTMLTextAreaElement
     // The starter still has placeholders, which the page refuses to save, so a new registration starts from real values.
     if (!initialRevision) fireEvent.change(editor, { target: { value: JSON.stringify({ id, profile_id: 'codex', mode: 'gateway', protocol: 'openai-responses', principal_binding: 'principal:user', destination_ref: 'gcp-gateway', auth_mode: 'gateway-key', credential_env: 'CODEX_KEY', credential_ref: 'secret:codex' }, null, 2) } })
     fireEvent.click(screen.getByRole('button', { name: 'Save registration' }))
@@ -55,11 +55,11 @@ describe('ClientPlex asynchronous editor and plan ownership', () => {
     const draft = JSON.stringify({ ...JSON.parse(editor.value), principal_binding: 'principal:newer-edit' }, null, 2)
     fireEvent.change(editor, { target: { value: draft } })
     await act(async () => pending.resolve(stored!))
-    expect(await screen.findByRole('heading', { name: `Edit ${id}, revision ${initialRevision + 1}` })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: `Edit registration ${id}, revision ${initialRevision + 1}` })).toBeInTheDocument()
     expect(editor).toHaveValue(draft)
 
     fireEvent.click(screen.getByRole('button', { name: 'Save registration' }))
-    expect(await screen.findByRole('heading', { name: `Edit ${id}, revision ${initialRevision + 2}` })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: `Edit registration ${id}, revision ${initialRevision + 2}` })).toBeInTheDocument()
     const saves = request.mock.calls.filter(([, init]) => init?.method === 'PUT')
     expect(saves).toHaveLength(2)
     expect(saves[1][1]?.headers).toEqual({ 'If-Match': `"${initialRevision + 1}"` })
@@ -79,7 +79,7 @@ describe('ClientPlex asynchronous editor and plan ownership', () => {
     })
     show()
     await screen.findByText('alpha')
-    const buttons = screen.getAllByRole('button', { name: 'Plan' })
+    const buttons = screen.getAllByRole('button', { name: /^Plan / })
     fireEvent.click(buttons[0]); fireEvent.click(buttons[1])
     await waitFor(() => expect(request).toHaveBeenCalledWith('/api/v1/clients/registrations/beta/plan', expect.anything()))
     await act(async () => second.resolve(connectionPlan('beta')))
@@ -94,8 +94,8 @@ describe('ClientPlex asynchronous editor and plan ownership', () => {
     request.mockImplementation(async (path) => path.endsWith('/profiles') ? [] : path.endsWith('/plan') ? pending.promise : [registration('alpha')])
     show()
     await screen.findByText('alpha')
-    fireEvent.click(screen.getByRole('button', { name: 'Plan' }))
-    fireEvent.click(screen.getByRole('button', { name: 'New' }))
+    fireEvent.click(screen.getByRole('button', { name: /^Plan / }))
+    fireEvent.click(screen.getByRole('button', { name: 'Start over' }))
     await act(async () => pending.resolve(connectionPlan('alpha')))
     expect(screen.queryByText('plan for alpha')).not.toBeInTheDocument()
   })
@@ -105,13 +105,13 @@ describe('ClientPlex asynchronous editor and plan ownership', () => {
     request.mockImplementation(async (path, init) => path.endsWith('/profiles') ? [] : init?.method === 'PUT' ? pending.promise : [registration('alpha')])
     show()
     await screen.findByText('alpha')
-    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    fireEvent.click(screen.getByRole('button', { name: /^Edit / }))
     fireEvent.click(screen.getByRole('button', { name: 'Save registration' }))
     await waitFor(() => expect(request).toHaveBeenCalledWith('/api/v1/clients/registrations/alpha', expect.objectContaining({ method: 'PUT' })))
-    fireEvent.click(screen.getByRole('button', { name: 'New' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Start over' }))
     await act(async () => pending.resolve({ ...registration('alpha'), revision: 2 }))
     expect(screen.getByRole('heading', { name: 'New registration' })).toBeInTheDocument()
-    expect((screen.getByLabelText(/Use credential references/) as HTMLTextAreaElement).value).toContain('developer')
+    expect((screen.getByLabelText('Registration JSON') as HTMLTextAreaElement).value).toContain('developer')
   })
 
   it('does not apply a save acknowledgement to another registration', async () => {
@@ -119,16 +119,16 @@ describe('ClientPlex asynchronous editor and plan ownership', () => {
     request.mockImplementation(async (path, init) => path.endsWith('/profiles') ? [] : init?.method === 'PUT' ? pending.promise : [registration('alpha'), registration('beta')])
     show()
     await screen.findByText('alpha')
-    fireEvent.click(screen.getAllByRole('button', { name: 'Edit' })[0])
+    fireEvent.click(screen.getAllByRole('button', { name: /^Edit / })[0])
     fireEvent.click(screen.getByRole('button', { name: 'Save registration' }))
     await waitFor(() => expect(request).toHaveBeenCalledWith('/api/v1/clients/registrations/alpha', expect.objectContaining({ method: 'PUT' })))
-    fireEvent.click(screen.getAllByRole('button', { name: 'Edit' })[1])
-    const editor = screen.getByLabelText(/Use credential references/) as HTMLTextAreaElement
+    fireEvent.click(screen.getAllByRole('button', { name: /^Edit / })[1])
+    const editor = screen.getByLabelText('Registration JSON') as HTMLTextAreaElement
     const draft = JSON.stringify({ ...registration('beta').spec, principal_binding: 'principal:newer-edit' }, null, 2)
     fireEvent.change(editor, { target: { value: draft } })
     await act(async () => pending.resolve({ ...registration('alpha'), revision: 2 }))
     await waitFor(() => expect(screen.getByRole('button', { name: 'Save registration' })).toBeEnabled())
-    expect(screen.getByRole('heading', { name: 'Edit beta, revision 1' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Edit registration beta, revision 1' })).toBeInTheDocument()
     expect(editor).toHaveValue(draft)
   })
 
@@ -137,14 +137,15 @@ describe('ClientPlex asynchronous editor and plan ownership', () => {
     request.mockImplementation(async (path, init) => path.endsWith('/profiles') ? [] : init?.method === 'DELETE' ? pending.promise : [registration('alpha')])
     show()
     await screen.findByText('alpha')
-    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    fireEvent.click(screen.getByRole('button', { name: /^Edit / }))
+    fireEvent.click(screen.getByRole('button', { name: 'Delete alpha' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm delete' }))
     await waitFor(() => expect(request).toHaveBeenCalledWith('/api/v1/clients/registrations/alpha', expect.objectContaining({ method: 'DELETE' })))
-    const editor = screen.getByLabelText(/Use credential references/) as HTMLTextAreaElement
+    const editor = screen.getByLabelText('Registration JSON') as HTMLTextAreaElement
     const draft = `${editor.value}\n `
     fireEvent.change(editor, { target: { value: draft } })
     await act(async () => pending.resolve())
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Delete' })).toBeEnabled())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Delete alpha' })).toBeEnabled())
     expect(editor).toHaveValue(draft)
   })
 
@@ -152,10 +153,11 @@ describe('ClientPlex asynchronous editor and plan ownership', () => {
     request.mockImplementation(async (path, init) => path.endsWith('/profiles') ? [] : init?.method === 'DELETE' ? undefined : [registration('alpha'), registration('beta')])
     show()
     await screen.findByText('alpha')
-    fireEvent.click(screen.getAllByRole('button', { name: 'Edit' })[1])
-    fireEvent.click(screen.getAllByRole('button', { name: 'Delete' })[0])
+    fireEvent.click(screen.getAllByRole('button', { name: /^Edit / })[1])
+    fireEvent.click(screen.getAllByRole('button', { name: /^Delete / })[0])
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm delete' }))
     await waitFor(() => expect(request).toHaveBeenCalledWith('/api/v1/clients/registrations/alpha', expect.objectContaining({ method: 'DELETE' })))
     await waitFor(() => expect(screen.getByRole('button', { name: 'Save registration' })).toBeEnabled())
-    expect(screen.getByRole('heading', { name: 'Edit beta, revision 1' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Edit registration beta, revision 1' })).toBeInTheDocument()
   })
 })

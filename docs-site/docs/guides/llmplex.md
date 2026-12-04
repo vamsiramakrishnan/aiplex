@@ -40,6 +40,19 @@ aiplex llm batches list
 | Capacity policy (cooldown and headroom gate) | [Model providers: capacity policy](../library/model-providers.md#capacity-policy) |
 | Pointing a client at a surface | [ClientPlex](./clientplex.md) and [Connected Plexes](../library/connected-plexes.md#client-compatibility) |
 
+
+## In the Console
+
+![The LLMPlex Costs tab with request, token and cost totals and a per-model table where unknown values are shown as unknown.](/img/console/llmplex-costs.webp)
+
+Costs sums the usage ledger per model. Prices are local fixtures, and records without usage or a price are counted as unknown, not zero.
+
+![The LLMPlex Routes tab: routing rules that send a model's requests to weighted provider backends.](/img/console/llmplex-routes.webp)
+
+A routing rule sends requests for a model to weighted backends, with an optional fallback rule and daily budget.
+
+More screens are in the [Console tour](./console.md#llmplex). Screenshots come from a local stack with mock upstreams and seeded example data; see [About these screenshots](./console.md#about-these-screenshots).
+
 ## Related
 
 - [QuotaPlex](./quotaplex.md) meters and admits managed model calls when enabled.

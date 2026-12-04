@@ -6,6 +6,7 @@ import ModelSurfacesPanel from '../components/ModelSurfacesPanel'
 import SurfaceCapacityPanel from '../components/SurfaceCapacityPanel'
 import OpenBatches from '../components/OpenBatches'
 import * as api from '../api/modelSurfaces'
+import { formatTime } from '../lib/format'
 
 const op = (id: string, method: string, path: string, transport = 'http', action = 'invoke'): api.ModelOperation => ({ id, method, path, transport, action, source_url: 'https://docs.example/' + id })
 const descriptors: Record<string, api.ProviderDescriptor> = {
@@ -246,7 +247,7 @@ describe('Model surface editor', () => {
     const alert = await screen.findByText(/changed by someone else/)
     expect(alert).toBeInTheDocument()
     expect(onClose).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole('button', { name: 'Load latest revision' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Reload latest version' }))
     expect(await screen.findByText(/Loaded revision 5/)).toBeInTheDocument()
     expect(screen.getByLabelText('Allowed models (one per line)')).toHaveValue('gpt-x\ngpt-y')
     fireEvent.click(screen.getByRole('button', { name: 'Save surface' }))
@@ -274,10 +275,12 @@ describe('Model surfaces panel', () => {
     routes['GET /api/v1/llm/surfaces/oa/capacity'] = () => ({ body: { surface_id: 'oa', observed: false, scope: 'replica-local last observation; advisory', capacity_policy: { enabled: true, policy: { cooldown_enabled: true, max_cooldown_seconds: 60, default_weight: 1, signal_max_age_seconds: 60 }, cooldown: { phase: 'none' } } } })
     show(<ModelSurfacesPanel />)
     const row = (await screen.findByRole('rowheader', { name: 'oa' })).closest('tr')!
-    expect(row).toHaveTextContent('secret reference: openai-key')
+    expect(row).toHaveTextContent('secret openai-key')
     expect(row).toHaveTextContent('on')
+    expect(screen.queryByRole('columnheader', { name: 'Revision' })).not.toBeInTheDocument()
+    expect(within(row).getByText('openai-key')).toHaveClass('whitespace-nowrap')
     const google = screen.getByRole('rowheader', { name: 'vtx' }).closest('tr')!
-    expect(google).toHaveTextContent('identity reference: gcp-default')
+    expect(google).toHaveTextContent('identity gcp-default')
     expect(within(google).queryByRole('button', { name: /Edit surface/ })).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Capacity of surface oa' }))
     expect(await screen.findByRole('region', { name: 'Capacity of oa' })).toHaveTextContent('No provider limit has been observed on this replica yet')
@@ -303,7 +306,8 @@ describe('Model surfaces panel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Confirm delete' }))
     expect(await screen.findByText(/oa was changed by someone else, so it was not deleted/)).toBeInTheDocument()
     expect(calls.find((c) => c.init?.method === 'DELETE')!.init!.headers).toMatchObject({ 'If-Match': '"2"' })
-    await waitFor(() => expect(screen.getByRole('rowheader', { name: 'oa' }).closest('tr')).toHaveTextContent('3'))
+    // The list is fetched again after the conflict (the revision is no longer a column; the edit view shows it).
+    await waitFor(() => expect(calls.filter((c) => (c.init?.method ?? 'GET') === 'GET' && c.url.pathname.endsWith('/llm/surfaces/')).length).toBeGreaterThan(1))
   })
 })
 
@@ -322,7 +326,9 @@ describe('Surface capacity panel', () => {
     expect(limits).toHaveTextContent(/Input tokens\s*not reported/)
     expect(limits).toHaveTextContent('2,000 ms')
     const policy = screen.getByRole('group', { name: 'Capacity policy state' })
-    expect(policy).toHaveTextContent('Cooldown phase: cooling until 2026-11-09T10:00:02Z')
+    expect(policy).toHaveTextContent(`Cooldown phase: cooling until ${formatTime('2026-11-09T10:00:02Z')}`)
+    expect(policy.querySelector('time')).toHaveAttribute('title', '2026-11-09T10:00:02.000Z')
+    expect(limits.querySelector('time')).toHaveAttribute('title', '2026-11-09T10:00:00.000Z')
     expect(policy).toHaveTextContent('Cooling down: new requests are rejected')
     expect(policy).toHaveTextContent('headroom 0.2 (minimum weight 2, default weight 1)')
   })
@@ -346,7 +352,8 @@ describe('Open batches', () => {
       ? { body: { batches: [batch({ id: 'i3', batch_id: 'batch_3', expected: 9 })] } }
       : { body: { batches: [batch({ attempt_id: 'att-1' }), batch({ id: 'i2', batch_id: 'batch_2', expected: 0, ended: true, provider_status: 'completed' })], next_cursor: 'i2' } })
     show(<OpenBatches />)
-    expect(await screen.findByRole('note')).toHaveTextContent('An open batch holds quota exposure and a concurrency slot until its results are fetched through AIPlex')
+    expect(await screen.findByText(/An open batch holds quota exposure and a concurrency slot until its results are fetched through AIPlex/)).toBeInTheDocument()
+    expect(screen.queryByRole('note')).not.toBeInTheDocument()
     expect(calls[0].url.searchParams.get('state')).toBe('open')
     const rows = within(await screen.findByRole('table')).getAllByRole('row')
     const one = rows.find((r) => r.textContent?.includes('batch_1'))!

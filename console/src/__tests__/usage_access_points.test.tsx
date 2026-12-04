@@ -121,7 +121,7 @@ describe('Usage page: access point and caller kind', () => {
     const totals = await screen.findByLabelText('Usage totals')
     expect(totals).toHaveTextContent('Not final: includes 3 bounded records (2 lower bound, 1 partial)')
     const breakdown = await screen.findByRole('table', { name: 'Usage breakdown' })
-    expect(breakdown).toHaveTextContent('500 (incl. 3 bounded)')
+    expect(breakdown).toHaveTextContent('500incl. 3 bounded')
     expect(breakdown).toHaveTextContent('bounded: 3 (2 lower bound, 1 partial)')
     expect(screen.queryByText(/the summary does not flag them/)).toBeNull()
   })

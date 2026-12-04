@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -44,6 +45,9 @@ func TestRunsTenantIsolationDevStack(t *testing.T) {
 	}
 	if r = e.do("GET", "/api/v1/runs/_health", ""); r.Status != 200 || !strings.Contains(r.Body, "last_ingest_at") || !strings.Contains(r.Body, "tape_instances_count") || !strings.Contains(r.Body, `"has_runs":true`) {
 		t.Fatalf("anonymous local health: %d %s", r.Status, r.Body)
+	}
+	if r.JSON(t)["operator_actions_available"] != false {
+		t.Fatalf("anonymous local health must not advertise simulated actions: %s", r.Body)
 	}
 
 	bind := func(group string, scopes ...string) {
@@ -138,16 +142,22 @@ func TestRunsTenantIsolationDevStack(t *testing.T) {
 			if r := e.do("GET", "/api/v1/runs/run-dev", "", hostile...); r.Status != 200 {
 				t.Errorf("tenant-bound GET own run: %d %s", r.Status, r.Body)
 			}
+			// The same authorized caller reaches the missing-backend refusal
+			// for its own run; a foreign run stays hidden before that check.
+			if r := e.do("POST", "/api/v1/runs/run-dev/cancel", `{"reason":"test","tenant_id":"other-tenant"}`, hostile...); r.Status != http.StatusServiceUnavailable || r.JSON(t)["code"] != "TAPE_UNAVAILABLE" {
+				t.Errorf("tenant-bound cancel without Tape: %d %s", r.Status, r.Body)
+			}
 			// A verified caller's home fallback never exposes deployment-wide
 			// pipeline values, even for the local developer's admin role.
-			if r := e.do("GET", "/api/v1/runs/_health", "", hostile...); r.Status != 200 || strings.Contains(r.Body, "last_ingest_at") || strings.Contains(r.Body, "tape_instances_count") || !strings.Contains(r.Body, `"has_runs":true`) {
+			if r := e.do("GET", "/api/v1/runs/_health", "", hostile...); r.Status != 200 || strings.Contains(r.Body, "last_ingest_at") || strings.Contains(r.Body, "tape_instances_count") || !strings.Contains(r.Body, `"has_runs":true`) || r.JSON(t)["operator_actions_available"] != false {
 				t.Errorf("tenant-bound health: %d %s", r.Status, r.Body)
 			}
 		})
 	}
 	// The CLI shows the confined caller's withheld values as unknown.
 	res := e.cliEnv([]string{"AIPLEX_URL=" + e.stack.APIURL, "AIPLEX_TOKEN=" + one}, "runs", "health")
-	if res.Code != 0 || !strings.Contains(res.Out, "Last ingest:     unknown") || !strings.Contains(res.Out, "Tape instances:  unknown") {
+	if res.Code != 0 || !regexp.MustCompile(`Last ingest:\s+unknown`).MatchString(res.Out) || !regexp.MustCompile(`Tape instances:\s+unknown`).MatchString(res.Out) ||
+		!regexp.MustCompile(`Operator actions:\s+unavailable \(TAPE_URL not set\)`).MatchString(res.Out) {
 		t.Errorf("aiplex runs health as a tenant-bound caller:\n%s", res)
 	}
 	t.Logf("aiplex runs health as a tenant-bound caller:\n%s", res.Out)

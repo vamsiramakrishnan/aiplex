@@ -45,7 +45,7 @@ export function statusPresentation(status: string, domain: StatusDomain = 'gener
   if (domain !== 'generic') return STATES[domain][status] ?? unknown
   // Compatibility for callers whose domain has no presentation contract yet.
   switch (status) {
-    case 'completed': case 'success': case 'ok': case 'pass': return success
+    case 'completed': case 'success': case 'succeeded': case 'ok': case 'pass': return success
     case 'running': case 'active': case 'enabled': case 'valid': return active
     case 'settled': return STATES.accounting.settled
     case 'provisioning': case 'open': return pending
@@ -65,10 +65,10 @@ export const toneText = (tone: Tone) => TEXT_CLASS[tone]
 export default function StatusBadge({ status, tone, domain = 'generic' }: { status: string; tone?: Tone; domain?: StatusDomain }) {
   const presentation = statusPresentation(status, domain)
   return <span data-status-domain={domain} data-status-phase={presentation.phase} data-status-outcome={presentation.outcome}
-    className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${TONE_CLASS[tone ?? presentation.tone]}`}>{status}</span>
+    className={`inline-flex items-center whitespace-nowrap rounded-md px-1.5 py-0.5 text-xs font-medium ${TONE_CLASS[tone ?? presentation.tone]}`}>{status}</span>
 }
 
 /** A callout in a status tone, for warnings and notices that need more than a word. */
 export function Notice({ tone, role, children, className = '' }: { tone: Tone; role?: 'alert' | 'status' | 'note'; children: ReactNode; className?: string }) {
-  return <div role={role} className={`rounded border border-current p-3 text-sm ${TONE_CLASS[tone]} ${className}`}>{children}</div>
+  return <div role={role} className={`rounded-md border border-current p-3 text-sm ${TONE_CLASS[tone]} ${className}`}>{children}</div>
 }

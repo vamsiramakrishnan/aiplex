@@ -1,4 +1,4 @@
-import { authenticatedRequest } from './client'
+import { authenticatedRequest, pathId } from './client'
 import {
   CONNECTION_AUTH,
   buildAuthBlock,
@@ -21,7 +21,7 @@ import {
 // here evaluates an expression, and a server message is passed on unchanged.
 
 const base = '/api/v1/mcp/connections'
-const path = (id: string) => `${base}/${encodeURIComponent(id)}`
+const path = (id: string) => `${base}/${pathId(id)}`
 
 export const errorStatus = (e: unknown): number | undefined => {
   const s = (e as { status?: unknown } | null)?.status

@@ -5,7 +5,7 @@ import Hooks from '../pages/Hooks'
 import { accessFrom } from '../hooks/useAccess'
 import * as api from '../api/hooks'
 
-vi.mock('../api/client', () => ({ authenticatedRequest: vi.fn() }))
+vi.mock('../api/client', async (orig) => ({ ...(await orig<typeof import('../api/client')>()), authenticatedRequest: vi.fn() }))
 vi.mock('../hooks/useAuth', () => ({ useAuth: () => ({ user: null }), useOptionalAuth: () => null }))
 let access = accessFrom(['deployer'])
 vi.mock('../hooks/useAccess', async (orig) => ({ ...(await orig<typeof import('../hooks/useAccess')>()), useAccess: () => access }))
@@ -350,12 +350,14 @@ describe('Hooks API', () => {
     const real = await vi.importActual<typeof import('../api/hooks')>('../api/hooks')
     const client = await import('../api/client')
     const request = vi.mocked(client.authenticatedRequest).mockResolvedValue(undefined)
-    await real.putHookPolicy('a/b c?d', 4, '{"x":1}')
-    expect(request).toHaveBeenCalledWith('/api/v1/hooks/policies/a%2Fb%20c%3Fd', { method: 'PUT', headers: { 'If-Match': '4' }, body: '{"x":1}' })
-    await real.deleteHookPolicy('a/b', 2)
-    expect(request).toHaveBeenLastCalledWith('/api/v1/hooks/policies/a%2Fb', { method: 'DELETE', headers: { 'If-Match': '2' } })
-    await real.testHookPolicy('a/b', { texts: ['t'], phase: 'request', plane: 'llmplex' })
-    expect(request).toHaveBeenLastCalledWith('/api/v1/hooks/policies/a%2Fb/test', { method: 'POST', body: JSON.stringify({ texts: ['t'], phase: 'request', plane: 'llmplex' }) })
+    expect(() => real.putHookPolicy('team/other', 4, '{}')).toThrow(TypeError)
+    expect(request).not.toHaveBeenCalled()
+    await real.putHookPolicy('team:hook c?d', 4, '{"x":1}')
+    expect(request).toHaveBeenCalledWith('/api/v1/hooks/policies/team:hook%20c%3Fd', { method: 'PUT', headers: { 'If-Match': '4' }, body: '{"x":1}' })
+    await real.deleteHookPolicy('team:hook', 2)
+    expect(request).toHaveBeenLastCalledWith('/api/v1/hooks/policies/team:hook', { method: 'DELETE', headers: { 'If-Match': '2' } })
+    await real.testHookPolicy('team:hook', { texts: ['t'], phase: 'request', plane: 'llmplex' })
+    expect(request).toHaveBeenLastCalledWith('/api/v1/hooks/policies/team:hook/test', { method: 'POST', body: JSON.stringify({ texts: ['t'], phase: 'request', plane: 'llmplex' }) })
   })
 
   it('refuses a null list and a non-list, and keeps an empty array as empty', async () => {

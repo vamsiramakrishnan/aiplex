@@ -68,8 +68,27 @@ e2e/run.sh stop /tmp/console-e2e
 
 Exit code is non-zero when a check fails. Set `AIPLEX_BIN` to use a different `aiplex` binary (default `bin/aiplex`).
 
-## Status colours and the brand scale
+## Screenshots
 
-Colours come from `src/brand/tokens.css` (copied from `brand/tokens`): `bg-brand-50..950` is the token tonal scale
-(flips in dark mode), `text-brand-contrast` goes on `bg-brand-600`, and `text-status-{ok,warning,denied,unknown}-fg` /
-`bg-status-*-bg` are the status pairs. Do not use raw `text-red-600`-style classes for status.
+The images in the README and on the documentation site are in `docs-site/static/img/console/`. Regenerate them with:
+
+```bash
+make console-screenshots
+```
+
+It builds `bin/aiplex` and `bin/aiplex-api` and the Console if needed, starts a fresh local stack (mock upstreams, QuotaPlex tariff on) in a temporary directory, seeds example data, captures every screen at 1440 by 900 pixels in the light theme, writes WebP and stops the stack. It needs Go and Node 22 and the Playwright browser that `console/e2e` already uses. Each run starts a new stack because seeding is not idempotent. The script is `e2e/docs-screens.mjs`; pass `SCREENSHOT_ARGS="--only llmplex"` to capture one section.
+
+## Design rules
+
+[`DESIGN.md`](DESIGN.md) is the Console's design system: Dieter Rams' ten principles turned into rules for colour,
+type, shape, components, words and the frame. Build screens from `src/components/ui` (Page, PageHeader, Section,
+Button, Tabs, Table, Field, EmptyState, Loading, LoadError, StatusBadge and the rest) rather than styling elements
+by hand; when the same thing is needed two ways, add or extend a primitive there.
+
+`src/__tests__/design_system.test.ts` enforces the checkable rules on every `.tsx` file: semantic colour roles only
+(no raw palette colours and no `dark:` variants), headings only through PageHeader and Section, buttons only through
+Button, no arbitrary class values outside `components/ui`, `rounded-md` as the only radius, no shadows or uppercase,
+and sentence case in titles, buttons, column headers and tabs. Its PENDING lists are empty and must stay empty.
+
+Colours come from `src/brand/tokens.css` (copied from `brand/tokens` by `npm run sync:brand`) through the roles in
+`tailwind.config.js`; `DESIGN.md` lists them.

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -34,6 +35,10 @@ func backfillPass(cmd *cobra.Command, client *aiplex.Client, req aiplex.UsageBac
 	var total aiplex.UsageBackfillResult
 	total.DryRun = req.DryRun
 	var totals [][]usageledger.CostTotal
+	seen := map[string]struct{}{}
+	if req.Cursor != "" {
+		seen[req.Cursor] = struct{}{}
+	}
 	for page := 0; ; page++ {
 		res, err := client.BackfillUsageCosts(cmd.Context(), req)
 		if err != nil {
@@ -49,6 +54,10 @@ func backfillPass(cmd *cobra.Command, client *aiplex.Client, req aiplex.UsageBac
 		if res.NextCursor == "" {
 			break
 		}
+		if _, repeated := seen[res.NextCursor]; repeated {
+			return total, errors.New("the server returned a cursor it already returned; stopping")
+		}
+		seen[res.NextCursor] = struct{}{}
 		req.Cursor = res.NextCursor
 	}
 	total.Totals = usageledger.SumCostTotals(totals...)

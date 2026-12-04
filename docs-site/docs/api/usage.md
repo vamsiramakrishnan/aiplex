@@ -71,7 +71,7 @@ The response is a page object.
 | Field | Type | Meaning |
 |---|---|---|
 | `records` | array of record | Records on this page |
-| `next_cursor` | string | Present only when another page exists. Pass it as `cursor`. |
+| `next_cursor` | string | Present when the server may have more to scan. A page can be empty and still carry a cursor when a sparse filter reached its scan bound; keep passing it as `cursor` until it is absent. |
 
 ### Record fields
 
@@ -580,5 +580,5 @@ curl -sS -X DELETE "$AIPLEX_URL/api/v1/usage/prices/price-example" \
 - **Content.** Records never contain prompts, completions, tool arguments, tool results or credentials. Identifiers are bounded to 512 characters.
 - **Reported records.** `source: "reported"` records are mirrored from legacy usage reports, or read from a harness's own telemetry sent to [`/otlp`](./otlp.md). A legacy report's float cost is never copied; its cost is estimated from a price or left unknown. A harness's own cost has basis `reported`; without one the cost is estimated from a price or left unknown.
 - **Sources in summaries.** A managed and a reported record can describe the same request, so a summary with no `source` filter keeps them in separate groups and leaves out reported records that share an explicit key with a managed one (`excluded_correlated_reported`). It never matches on model, time or token counts. `merge_sources=true` adds them together and says it cannot rule out double counting.
-- **Retention.** The Firestore-backed ledger is configured with a 90-day retention (`usageledger.DefaultRetention`). Older records are not returned.
+- **Retention.** Every backend hides records older than `AIPLEX_USAGE_RETENTION` (default 90 days) from reads and cost backfill. SQL rows are not deleted automatically; Firestore documents carry an `expires_at` that the Firestore TTL policy in `deploy/terraform` removes.
 - **Writes.** The usage records themselves have no write route on this API. Records are created by the gateways.

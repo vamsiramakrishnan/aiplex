@@ -120,7 +120,7 @@ and pool (`pool_id`) in a single-source deployment. With multiple static identit
 agent or user federation fallback, both fields must be set for a group binding to grant access. A group
 name such as `admins` from another identity provider must not inherit the first provider's privileges.
 Add issuer and pool pins to existing bindings **before enabling federation**; bindings missing either
-pin are ignored. Federated users use pool `user-federation/<tenant>` and agents use
+pin are ignored. `GET /api/v1/iam/whoami` reports this rule as `platform.role_binding_pins_required`, and the Console uses it to flag ignored bindings. Federated users use pool `user-federation/<tenant>` and agents use
 `agent-federation/<tenant>`. Explicit grants to a canonical principal are unchanged.
 
 All of `/api/v1/iam/role-bindings` and `POST /api/v1/iam/validate-principal` are
@@ -392,6 +392,6 @@ Some access point and MCP authorization responses set `no-store` themselves.
   earlier by the route policy). There is no way to choose between two grants: do not grant two tenant
   scopes to one identity.
 - **Runs routes are deployment-wide in the route policy.** A caller bound to a tenant other than the
-  home tenant (`AIPLEX_TENANT_ID`) through a scope is refused with `403 DEPLOYMENT_SCOPE_REQUIRED` before
-  the runs tenant filter applies; one bound through the domain map reaches the filter. The tenant
+  home tenant (`AIPLEX_TENANT_ID`) through an explicit grant or verified workforce-domain mapping is
+  refused with `403 DEPLOYMENT_SCOPE_REQUIRED` before the runs tenant filter applies. The tenant
   filter itself is tested against the production router, not against a live identity provider.

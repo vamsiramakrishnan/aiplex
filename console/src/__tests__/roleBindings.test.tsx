@@ -5,9 +5,10 @@ import Permissions from '../pages/Permissions'
 import { accessFrom } from '../hooks/useAccess'
 import * as api from '../api/roleBindings'
 
-vi.mock('../api/client', () => ({ authenticatedRequest: vi.fn(), listInstances: vi.fn().mockResolvedValue([]) }))
+vi.mock('../api/client', async (orig) => ({ ...(await orig<typeof import('../api/client')>()), authenticatedRequest: vi.fn(), listInstances: vi.fn().mockResolvedValue([]) }))
 vi.mock('../hooks/useAuth', () => ({ useAuth: () => ({ user: null }), useOptionalAuth: () => null }))
 let access = accessFrom(['admin'])
+const posture = (pins?: boolean) => ({ storage_backend: 'memory', iap_enabled: false, otel_traces_exported: false, otel_metrics_exported: false, otel_logs_exported: false, development_mode: false, ...(pins === undefined ? {} : { role_binding_pins_required: pins }) })
 vi.mock('../hooks/useAccess', async (orig) => ({ ...(await orig<typeof import('../hooks/useAccess')>()), useAccess: () => access }))
 vi.mock('../api/roleBindings', async (orig) => {
   const real = await orig<typeof import('../api/roleBindings')>()
@@ -132,7 +133,7 @@ describe('Role bindings tab', () => {
     expect(screen.getByLabelText(/mcp:tools:read/)).toBeChecked()
     expect(screen.queryByLabelText(/llm:model:x/)).not.toBeInTheDocument()
     fireEvent.change(screen.getByLabelText('Add custom scope'), { target: { value: 'llm:model:y' } })
-    fireEvent.click(screen.getByText('Add'))
+    fireEvent.click(screen.getByText('Add scope'))
     fireEvent.click(screen.getByText('Save changes'))
     await waitFor(() => expect(api.updateRoleBinding).toHaveBeenLastCalledWith('rb-1', 4, expect.objectContaining({ scopes: ['mcp:tools:read', 'llm:model:y'] })))
   })
@@ -264,9 +265,9 @@ describe('Role binding requests', () => {
     const real = await vi.importActual<typeof import('../api/roleBindings')>('../api/roleBindings')
     const client = await import('../api/client')
     vi.mocked(client.authenticatedRequest).mockResolvedValue(ops)
-    await real.updateRoleBinding('a/b?c', 2, { group: 'g', role: 'viewer', scopes: [] })
-    await real.deleteRoleBinding('a/b?c', 2)
-    expect(vi.mocked(client.authenticatedRequest).mock.calls.map((c) => c[0])).toEqual(['/api/v1/iam/role-bindings/a%2Fb%3Fc', '/api/v1/iam/role-bindings/a%2Fb%3Fc'])
+    await real.updateRoleBinding('a:b?c', 2, { group: 'g', role: 'viewer', scopes: [] })
+    await real.deleteRoleBinding('a:b?c', 2)
+    expect(vi.mocked(client.authenticatedRequest).mock.calls.map((c) => c[0])).toEqual(['/api/v1/iam/role-bindings/a:b%3Fc', '/api/v1/iam/role-bindings/a:b%3Fc'])
   })
   it('create omits scopes unless stated', async () => {
     const real = await vi.importActual<typeof import('../api/roleBindings')>('../api/roleBindings')
@@ -285,5 +286,53 @@ describe('Role change without further edits', () => {
     fireEvent.change(screen.getByLabelText('Role'), { target: { value: 'viewer' } })
     fireEvent.click(screen.getByText('Save changes'))
     await waitFor(() => expect(api.updateRoleBinding).toHaveBeenCalledWith('rb-1', 4, expect.objectContaining({ role: 'viewer', scopes: ['mcp:tools:read'] })))
+  })
+})
+
+describe('Role binding pins', () => {
+  const unpinned: api.RoleBinding = { id: 'rb-2', group: 'eng', role: 'viewer', scopes: [], revision: 1 }
+  const open = () => { show(); return screen.findByText('eng') }
+
+  it('flags unpinned bindings as ignored and requires both pins when the posture says so', async () => {
+    access = accessFrom(['admin'], [], { platform: posture(true) })
+    vi.mocked(api.listRoleBindings).mockResolvedValue([ops, unpinned])
+    await open()
+    const row = screen.getByText('eng').closest('tr')!
+    expect(within(row).getByText('ignored')).toBeInTheDocument()
+    expect(within(row).queryByText('any')).not.toBeInTheDocument()
+    expect(within(screen.getByText('ops').closest('tr')!).getByText('ignored')).toBeInTheDocument()
+    fireEvent.click(screen.getByText('Add role binding'))
+    expect(screen.getByText(/Identity federation is on/)).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('Group'), { target: { value: 'dev' } })
+    expect(screen.getByText('Create role binding').closest('button')).toBeDisabled()
+    fireEvent.change(screen.getByLabelText('Provider (issuer)'), { target: { value: 'https://idp.example' } })
+    expect(screen.getByText('Create role binding').closest('button')).toBeDisabled()
+    fireEvent.change(screen.getByLabelText('Pool ID'), { target: { value: 'people' } })
+    expect(screen.getByText('Create role binding').closest('button')).not.toBeDisabled()
+  })
+
+  it('keeps "any" when the posture says pins are not required', async () => {
+    access = accessFrom(['admin'], [], { platform: posture(false) })
+    vi.mocked(api.listRoleBindings).mockResolvedValue([unpinned])
+    await open()
+    expect(screen.queryByText('ignored')).not.toBeInTheDocument()
+    expect(within(screen.getByText('eng').closest('tr')!).getAllByText('any')).toHaveLength(2)
+    fireEvent.click(screen.getByText('Add role binding'))
+    expect(screen.getByLabelText('Provider (issuer), optional')).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('Group'), { target: { value: 'dev' } })
+    expect(screen.getByText('Create role binding').closest('button')).not.toBeDisabled()
+  })
+
+  it('claims neither when the posture is unknown', async () => {
+    vi.mocked(api.listRoleBindings).mockResolvedValue([unpinned])
+    await open()
+    const row = screen.getByText('eng').closest('tr')!
+    expect(within(row).queryByText('any')).not.toBeInTheDocument()
+    expect(within(row).queryByText('ignored')).not.toBeInTheDocument()
+    expect(within(row).getAllByText('not set')).toHaveLength(2)
+    fireEvent.click(screen.getByText('Add role binding'))
+    expect(screen.getByLabelText('Provider (issuer)')).toBeInTheDocument()
+    expect(screen.getByLabelText('Pool ID')).toBeInTheDocument()
+    expect(screen.queryByLabelText(/optional/i, { selector: 'input' })).toBeInTheDocument() // description only
   })
 })

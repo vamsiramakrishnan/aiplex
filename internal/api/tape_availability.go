@@ -7,11 +7,6 @@ import (
 	"google.golang.org/grpc/connectivity"
 )
 
-func (NoopTapeAdmin) Availability(context.Context) modules.CapabilityAvailability {
-	return modules.CapabilityAvailability{Enabled: true, Simulated: true,
-		ReasonCode: "development_simulation", Reason: "Development mode simulates run actions; no Tape run is changed."}.Normalize()
-}
-
 func (UnavailableTapeAdmin) Availability(context.Context) modules.CapabilityAvailability {
 	return modules.CapabilityAvailability{Enabled: true, ReasonCode: "tape_not_configured",
 		Reason: "Configure TAPE_URL to enable run actions. Run history remains available."}.Normalize()

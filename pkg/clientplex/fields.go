@@ -45,7 +45,7 @@ func (e effects) warnings(r Registration) []string {
 		out = append(out, fmt.Sprintf("Registration field %s has no effect for profile %s in %s mode with auth_mode %q; the plan ignores it.", f, r.ProfileID, r.Mode, r.AuthMode))
 	}
 	if e.allowedNote {
-		out = append(out, "Registration field allowed_models is not enforced by the client configuration. It is only checked against the destination's declared model ids when the registration is saved or planned; the destination's own model list decides what is served (an Aiplex access point answers 404 MODEL_NOT_FOUND for a model outside its list, a model surface refuses one outside its allowlist, and any other gateway decides for itself).")
+		out = append(out, "Registration field allowed_models is not enforced by the client configuration. It is only checked against the destination's declared model ids when the registration is saved or planned; the destination's own model list decides what is served (an AIPlex access point answers 404 MODEL_NOT_FOUND for a model outside its list, a model surface refuses one outside its allowlist, and any other gateway decides for itself).")
 	}
 	return out
 }

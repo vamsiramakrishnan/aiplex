@@ -109,10 +109,25 @@ describe('Revamped Single-Pane-of-Glass Admin Portal screens', () => {
       ],
     })
     mount(<Tenants />)
-    expect(await screen.findByText('Multi-tenant mode')).toBeInTheDocument()
-    expect(screen.getByText('Default Org')).toBeInTheDocument()
+    expect(await screen.findByText('Default Org')).toBeInTheDocument()
     expect(screen.getByText('Payments')).toBeInTheDocument()
-    expect(screen.getByText('unknown (3)')).toBeInTheDocument()
+    // No priced total: the cost is unknown and the count of unpriced records is stated.
+    expect(screen.getByText('+3 records unpriced')).toBeInTheDocument()
+    expect(screen.getByRole('columnheader', { name: 'Cost (24h)' })).toBeInTheDocument()
+    // A priced total carries its basis.
+    expect(screen.getByText('settled')).toBeInTheDocument()
+    // The ID is shown under a display name, once.
+    expect(screen.getByText('payments')).toBeInTheDocument()
+  })
+
+  it('shows a tenant ID once when the tenant has no display name', async () => {
+    vi.mocked(tenantsApi.listTenants).mockResolvedValue({
+      tenancy_mode: 'multi', home_tenant: 'development',
+      tenants: [{ id: 'development', revision: 0, registered: false, is_home: true, spec: { id: 'development', status: 'active', isolation_tier: 'shared' }, counts: { access_points: 0, budgets: 0, model_surfaces: 0, tool_connections: 0, agent_connections: 0, hook_policies: 0, alert_webhooks: 0 } }],
+    } as never)
+    mount(<Tenants />)
+    const row = (await screen.findByRole('button', { name: 'development' })).closest('tr') as HTMLElement
+    expect(row.querySelector('code')).toBeNull()
   })
 
   it('renders persistent audit log events with expandable correlation metadata', async () => {
@@ -136,9 +151,11 @@ describe('Revamped Single-Pane-of-Glass Admin Portal screens', () => {
       ],
     })
     mount(<AuditLog />)
-    const rowCell = await screen.findByText('principal-alice')
-    expect(rowCell).toBeInTheDocument()
-    fireEvent.click(rowCell)
+    expect(await screen.findByText('principal-alice')).toBeInTheDocument()
+    const opener = screen.getByRole('button', { name: 'budget' })
+    expect(opener).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(opener)
+    expect(opener).toHaveAttribute('aria-expanded', 'true')
     expect(await screen.findByText(/trace-abc/)).toBeInTheDocument()
   })
 
@@ -167,11 +184,11 @@ describe('Revamped Single-Pane-of-Glass Admin Portal screens', () => {
     })
     mount(<Alerts />)
     expect(await screen.findByText('FinOps Slack')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Send test ping' }))
-    await waitFor(() => expect(screen.getByText(/HTTP 200 \(32 ms\)/)).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: 'Send test ping to finops-slack' }))
+    await waitFor(() => expect(screen.getByText(/Last test: HTTP 200 in 32 ms/)).toBeInTheDocument())
   })
 
-  it('renders Integrations Studio tabs (IAP, EnvoyLite, MDM) and generates artifacts', async () => {
+  it('renders the Integrations tabs (IAP, EnvoyLite, MDM) and generates artifacts', async () => {
     vi.mocked(integrationsApi.renderMDMBundle).mockResolvedValue({
       access_point_id: 'local',
       mdm_target: 'jamf',
@@ -181,15 +198,14 @@ describe('Revamped Single-Pane-of-Glass Admin Portal screens', () => {
       warnings: ['Zero secrets embedded.'],
     })
     mount(<IntegrationsHub />, '/integrations?tab=mdm')
-    expect(await screen.findByText('Enterprise MDM Fleet Studio')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Generate zero-secret MDM bundle' }))
+    expect(await screen.findByRole('heading', { name: 'Generate an MDM bundle' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Generate MDM bundle' }))
     expect(await screen.findByText('<plist></plist>')).toBeInTheDocument()
   })
 
-  it('displays live storage backend, subsystem probes, and Apache-2.0 posture on Platform screen', async () => {
+  it('displays live storage backend, and subsystem readiness on Platform screen', async () => {
     mount(<Platform />)
-    expect(await screen.findByText('Active: sqlite')).toBeInTheDocument()
-    expect(screen.getByText('Apache-2.0 Forever')).toBeInTheDocument()
-    expect(screen.getByText('storage')).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByText('Active backend:', { exact: false })).toHaveTextContent('Active backend: sqlite'))
+    expect(screen.getByText('Storage')).toBeInTheDocument()
   })
 })

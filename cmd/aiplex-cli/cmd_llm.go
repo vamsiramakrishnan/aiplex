@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
@@ -161,8 +162,29 @@ output says how many records it excludes.`,
 	return cmd
 }
 
+// llmUsageContinueCommand rebuilds the command line that fetches the next
+// page: the filter flags that were set, then the new cursor.
+func llmUsageContinueCommand(cmd *cobra.Command, next string) string {
+	parts := []string{"aiplex llm usage"}
+	for _, name := range []string{"model", "agent", "since", "limit"} {
+		if f := cmd.Flags().Lookup(name); f != nil && f.Changed {
+			parts = append(parts, "--"+name, shellQuoteArg(f.Value.String()))
+		}
+	}
+	parts = append(parts, "--cursor", shellQuoteArg(next))
+	return strings.Join(parts, " ")
+}
+
+// shellQuoteArg leaves plain words as they are and single-quotes the rest.
+func shellQuoteArg(s string) string {
+	if s != "" && strings.Trim(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-.:/=+,@%") == "" {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
 func llmUsageCmd() *cobra.Command {
-	var modelID, agentID, since string
+	var modelID, agentID, since, cursor string
 	var limit int
 	cmd := &cobra.Command{Use: "usage", Short: "List recorded model usage from the usage ledger", Long: `Model requests from the usage ledger, newest first (the same data as
 "aiplex usage records --plane llmplex"). Costs and token counts the ledger does not
@@ -175,7 +197,7 @@ have are shown as "unknown".`, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command
 			}
 			filter.Since = parsed
 		}
-		page, err := newClient().QueryUsageRecords(cmd.Context(), aiplex.UsageRecordsQuery{UsageFilter: filter, Limit: limit})
+		page, err := newClient().QueryUsageRecords(cmd.Context(), aiplex.UsageRecordsQuery{UsageFilter: filter, Limit: limit, Cursor: cursor})
 		if err != nil {
 			return fmt.Errorf("list model usage: %w", err)
 		}
@@ -184,7 +206,12 @@ have are shown as "unknown".`, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command
 			records = []usageledger.Record{}
 		}
 		if usageMachineOutput() {
-			usagePrint(records)
+			usagePrint(usageledger.Page{Records: records, NextCursor: page.NextCursor})
+			return nil
+		}
+		if len(records) == 0 && page.NextCursor != "" {
+			fmt.Println("Nothing matched in the range scanned so far; the scan stopped early, it did not reach the end.")
+			fmt.Println("Continue with: " + llmUsageContinueCommand(cmd, page.NextCursor))
 			return nil
 		}
 		if len(records) == 0 {
@@ -193,7 +220,7 @@ have are shown as "unknown".`, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command
 		}
 		usageRecordTable(records).render(os.Stdout)
 		if page.NextCursor != "" {
-			fmt.Println("\nMore records available: aiplex usage records --plane llmplex --cursor " + page.NextCursor)
+			fmt.Println("\nMore records available: " + llmUsageContinueCommand(cmd, page.NextCursor))
 		}
 		return nil
 	}}
@@ -201,5 +228,6 @@ have are shown as "unknown".`, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command
 	cmd.Flags().StringVar(&agentID, "agent", "", "Filter by agent ID")
 	cmd.Flags().StringVar(&since, "since", "", "Start of window: duration like 24h, 7d, or an RFC3339 time")
 	cmd.Flags().IntVar(&limit, "limit", 100, "Maximum records (1–1000)")
+	cmd.Flags().StringVar(&cursor, "cursor", "", "Continue from the next_cursor of a previous page")
 	return cmd
 }

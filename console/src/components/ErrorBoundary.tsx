@@ -1,4 +1,5 @@
 import { Component, type ReactNode } from 'react'
+import { Button, PageHeader } from './ui'
 
 interface Props {
   children: ReactNode
@@ -19,21 +20,23 @@ export default class ErrorBoundary extends Component<Props, State> {
   render() {
     if (this.state.hasError) {
       return (
-        <div className="min-h-screen flex items-center justify-center bg-gray-50 dark:bg-gray-900">
-          <div className="max-w-md p-6 bg-white rounded-lg shadow text-center dark:bg-gray-900">
-            <h2 className="text-lg font-bold text-status-denied-fg mb-2">Something went wrong</h2>
-            <p className="text-sm text-gray-600 mb-4 dark:text-gray-400">
-              {this.state.error?.message || 'An unexpected error occurred.'}
-            </p>
-            <button
-              onClick={() => {
-                this.setState({ hasError: false, error: null })
-                window.location.href = '/'
-              }}
-              className="px-4 py-2 bg-brand-600 text-brand-contrast text-sm rounded hover:bg-brand-700"
-            >
-              Go to Dashboard
-            </button>
+        <div className="flex min-h-screen items-center justify-center bg-canvas px-4 text-fg">
+          <div className="w-full max-w-md">
+            <PageHeader
+              title="Something went wrong"
+              description={this.state.error?.message || 'An unexpected error occurred.'}
+              actions={
+                <Button
+                  variant="primary"
+                  onClick={() => {
+                    this.setState({ hasError: false, error: null })
+                    window.location.href = '/'
+                  }}
+                >
+                  Go to overview
+                </Button>
+              }
+            />
           </div>
         </div>
       )

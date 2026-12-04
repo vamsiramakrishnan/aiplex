@@ -64,6 +64,19 @@ aiplex tool-auth revoke --help
 
 Read [Owned MCP OAuth execution](../library/mcp-runtime-authorization.md) and the OAuth registration section of [Connected Plexes](../library/connected-plexes.md#mcp-oauth-registration).
 
+
+## In the Console
+
+![The policy rules of the local-tools connection with a form to add a rule.](/img/console/mcplex-rules.webp)
+
+Add, remove or replace the policy rules of a tool connection. The server checks each expression when it is saved.
+
+![The result of a dry run: decision deny and a per-rule trace.](/img/console/mcplex-dry-run.webp)
+
+A dry run evaluates the rules against a sample call and shows which rule decided. It tests only the rules and stores nothing.
+
+More screens are in the [Console tour](./console.md#mcplex). Screenshots come from a local stack with mock upstreams and seeded example data; see [About these screenshots](./console.md#about-these-screenshots).
+
 ## Related
 
 - [Access points](./access-points.md) expose connections to a group of callers.

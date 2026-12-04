@@ -48,7 +48,7 @@ const bareRecord: ToolConnectionRecord = { id: 'bare', revision: 1, spec: { id: 
 function show() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(<QueryClientProvider client={client}><MemoryRouter><MCPlex /></MemoryRouter></QueryClientProvider>)
-  fireEvent.click(screen.getByRole('button', { name: 'Tool connections' }))
+  fireEvent.click(screen.getByRole('tab', { name: 'Tool connections' }))
 }
 
 beforeEach(() => {
@@ -72,14 +72,14 @@ describe('MCPlex tool connection auth', () => {
     vi.mocked(api.listToolConnections).mockResolvedValue([])
     show()
     expect(screen.getByRole('status')).toHaveTextContent('Loading tool connections')
-    expect(await screen.findByText('No tool connections yet.')).toBeInTheDocument()
+    expect(await screen.findByText(/^No tool connections yet\./)).toBeInTheDocument()
   })
 
   it('shows a load failure instead of an empty list', async () => {
     vi.mocked(api.listToolConnections).mockRejectedValue(new Error('Tool read grant required'))
     show()
     expect(await screen.findByRole('alert')).toHaveTextContent('Tool read grant required')
-    expect(screen.queryByText('No tool connections yet.')).toBeNull()
+    expect(screen.queryByText(/^No tool connections yet\./)).toBeNull()
   })
 
   it('renders fields from the catalog and labels secret fields as references', async () => {
@@ -101,7 +101,7 @@ describe('MCPlex tool connection auth', () => {
     fireEvent.change(screen.getByLabelText(/^in/), { target: { value: 'header' } })
     fireEvent.change(screen.getByLabelText(/^name/), { target: { value: 'X-Api-Key' } })
     fireEvent.change(screen.getByLabelText(/secret_ref/), { target: { value: 'sk-live/abc 123' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save authentication' }))
     expect(await screen.findByText(/not the secret value/, { selector: '[role="alert"]' })).toBeInTheDocument()
     expect(api.putToolConnection).not.toHaveBeenCalled()
   })
@@ -117,7 +117,7 @@ describe('MCPlex tool connection auth', () => {
     fireEvent.change(screen.getByLabelText('Allowed tools'), { target: { value: 'files.*' } })
     fireEvent.change(screen.getByLabelText('Denied tools'), { target: { value: 'files.delete' } })
     fireEvent.click(screen.getByLabelText('Read-only'))
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save authentication' }))
     await waitFor(() => expect(api.putToolConnection).toHaveBeenCalledTimes(1))
     const [id, spec, revision] = vi.mocked(api.putToolConnection).mock.calls[0]
     expect(id).toBe('search')
@@ -139,11 +139,11 @@ describe('MCPlex tool connection auth', () => {
     show()
     fireEvent.click(await screen.findByRole('button', { name: 'Edit auth for search' }))
     fireEvent.click(screen.getByLabelText('Read-only'))
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save authentication' }))
     expect(await screen.findByText('This connection was changed by someone else.')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Save authentication' })).toBeDisabled()
     expect(api.putToolConnection).toHaveBeenCalledTimes(1)
-    fireEvent.click(screen.getByRole('button', { name: 'Reload latest' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Reload latest version' }))
     expect(await screen.findByText('Revision 5')).toBeInTheDocument()
     expect(screen.queryByText('This connection was changed by someone else.')).toBeNull()
     expect(screen.getByLabelText('Denied tools')).toHaveValue('files.delete')
@@ -155,10 +155,10 @@ describe('MCPlex tool connection auth', () => {
     vi.mocked(api.putToolConnection).mockRejectedValue(new Error('auth.secret_ref does not exist'))
     show()
     fireEvent.click(await screen.findByRole('button', { name: 'Edit auth for files' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save authentication' }))
     expect(await screen.findByText(/auth.secret_ref does not exist/)).toBeInTheDocument()
     expect(screen.queryByText('This connection was changed by someone else.')).toBeNull()
-    expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Save authentication' })).toBeEnabled()
   })
 
   it('limits connections without managed execution to delegated user OAuth and no tool policy', async () => {

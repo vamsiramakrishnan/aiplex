@@ -28,3 +28,15 @@ aiplex skills record-invocation --agent tutor-agent --instance skills-abc --skil
 The command stores what was reported and prints the record's ID and status. It does not run the skill, and the record does not prove that the skill ran, succeeded or was authorized. Neither the CLI nor the API checks that the skill, agent or instance exists.
 
 `--status` is `success` or `failed`; the CLI refuses any other value before sending anything (exit 2). If you leave `--status` out, no status is sent and the API records the invocation as `success`, whatever happened. The command still works that way for compatibility and says so on stderr. Pass `--status` so the record holds the reported outcome. `-o json` prints the stored record.
+
+## In the Console
+
+![The SkillsPlex Invocations tab: recent invocations reported by agents.](/img/console/skillsplex-invocations.webp)
+
+Invocations lists what agents reported, under a note that these are reports, not verified calls.
+
+![The SkillsPlex Servers tab: two skill servers with their bundle and skills.](/img/console/skillsplex-servers.webp)
+
+Servers lists the skill servers deployed through AIPlex. Locally these are recorded instances, not running processes.
+
+More screens are in the [Console tour](./console.md#skillsplex). Screenshots come from a local stack with mock upstreams and seeded example data; see [About these screenshots](./console.md#about-these-screenshots).

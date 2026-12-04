@@ -676,6 +676,10 @@ func explainToolTest(id string, err error) error {
 		}
 		return newCLIError(exitError, "tools/list through the gateway failed: "+apiErr.Message, hints...)
 	}
+	if errors.Is(err, aiplex.ErrToolListIncomplete) {
+		return newCLIError(exitError, "tools/list through the gateway did not finish, so the tool list is not complete: "+err.Error(),
+			"The tool server keeps returning pages. Check the server at the connection's URL.")
+	}
 	return fmt.Errorf("test tool connection %s: %w", id, err)
 }
 

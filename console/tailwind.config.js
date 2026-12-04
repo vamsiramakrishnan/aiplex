@@ -24,7 +24,27 @@ export default {
         },
         // One accent per plane, for the dots and tags that tell the planes apart.
         module: Object.fromEntries(['mcplex', 'a2aplex', 'llmplex', 'quotaplex', 'clientplex', 'skillsplex'].map((m) => [m, `var(--aiplex-module-${m})`])),
+        // Semantic roles (console/DESIGN.md). They follow the theme on their own, so a
+        // class never needs a dark: twin: canvas is the page, surface a quiet fill
+        // (table headers, code), raised a panel above the canvas, line every border,
+        // fg the text, muted secondary text.
+        canvas: 'var(--aiplex-color-bg)',
+        surface: 'var(--aiplex-color-surface)',
+        raised: 'var(--aiplex-color-surface-raised)',
+        line: 'var(--aiplex-color-border)',
+        fg: 'var(--aiplex-color-text)',
+        muted: 'var(--aiplex-color-text-muted)',
+        // The navigation chrome is dark in both themes, so it uses the fixed neutral
+        // scale rather than the roles above.
+        ink: {
+          DEFAULT: 'var(--aiplex-neutral-900)',
+          raised: 'var(--aiplex-neutral-800)',
+          line: 'var(--aiplex-neutral-800)',
+          fg: 'var(--aiplex-neutral-50)',
+          muted: 'var(--aiplex-neutral-400)',
+        },
       },
+      borderColor: { DEFAULT: 'var(--aiplex-color-border)' },
       ringColor: { DEFAULT: 'var(--aiplex-color-focus-ring)' },
     },
   },

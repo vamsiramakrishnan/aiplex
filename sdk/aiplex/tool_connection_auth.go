@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -366,6 +367,16 @@ func (o *ToolCallOptions) headers() (map[string]string, error) {
 	return hdr, nil
 }
 
+// ErrToolListIncomplete is returned (wrapped) by ListConnectionTools and
+// ListConnectionToolsWithOptions when the server's tools/list pagination
+// cannot be followed to its end: it repeated a cursor, or it still offered a
+// cursor after the page limit. No partial list is returned with it. Test with
+// errors.Is.
+var ErrToolListIncomplete = errors.New("aiplex: tools/list pagination did not finish")
+
+// maxToolListPages bounds how many tools/list pages are followed.
+const maxToolListPages = 20
+
 // ListConnectionTools performs a real tools/list against the connection's
 // server through the gateway (POST /api/v1/mcp/connections/{id}/invoke), with
 // the connection's configured credential and tools policy applied. Only the
@@ -386,7 +397,8 @@ func (c *Client) ListConnectionToolsWithOptions(ctx context.Context, id string, 
 	}
 	var all []ConnectionTool
 	cursor := ""
-	for page := 0; page < 20; page++ {
+	seen := map[string]struct{}{}
+	for page := 0; page < maxToolListPages; page++ {
 		request := map[string]any{"jsonrpc": "2.0", "id": page + 1, "method": "tools/list"}
 		params := map[string]any{}
 		if cursor != "" {
@@ -416,11 +428,15 @@ func (c *Client) ListConnectionToolsWithOptions(ctx context.Context, id string, 
 		}
 		all = append(all, out.Result.Tools...)
 		if out.Result.NextCursor == "" {
-			break
+			return all, nil
 		}
+		if _, repeated := seen[out.Result.NextCursor]; repeated {
+			return nil, fmt.Errorf("%w: the server returned a cursor it already returned; the list would be incomplete", ErrToolListIncomplete)
+		}
+		seen[out.Result.NextCursor] = struct{}{}
 		cursor = out.Result.NextCursor
 	}
-	return all, nil
+	return nil, fmt.Errorf("%w: the server still offered another page after %d pages; the list would be incomplete", ErrToolListIncomplete, maxToolListPages)
 }
 
 // ValidateToolConnectionID reports whether id is safe to put in a connection

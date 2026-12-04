@@ -17,7 +17,7 @@ The code is the source of truth.
 | `internal/` | API handlers (`api`), auth, catalog, deploy engine, registry (Firestore and in-memory), `devstack` (what `aiplex dev` starts) | Go |
 | `pkg/` | Importable packages: `modelapi`, `quotaplex`, `usageledger`, `toolauth`, `toolexec`, `agentfederation`, `userfederation`, `clientplex`, `networking`, `modules`, `contracts`, and more | Go |
 | `sdk/aiplex/` | Go client for the API | Go |
-| `console/` | The React Console (Vite, vitest). `console/dist` is embedded into the CLI by `console/embed.go` | TypeScript |
+| `console/` | The React Console (Vite, vitest). Its design rules are `console/DESIGN.md`. `console/built` is embedded into the CLI by `console/embed.go` | TypeScript |
 | `authz/` | `aiplex-authz`, the `ext_authz` scope check for the gateway | Rust |
 | `policies/` | The Rego scope policy | Rego |
 | `deploy/` | Terraform, Helm chart, Kubernetes manifests, Ory config | HCL, YAML |
@@ -72,6 +72,7 @@ Run the product with `bin/aiplex dev`, then `eval "$(bin/aiplex dev env)"` in an
 - **Every new route needs a policy entry.** Routes are classified in `cmd/aiplex-api/route_policy.go` (rules implemented in `internal/api/route_policy.go`). An unlisted route defaults to operator-only; add the narrowest rule that works and a test.
 - **Callers cannot set their own kind.** Agent, client or user is derived from the verified token.
 - **Development mode is loopback-only and unauthenticated by design.** Do not weaken the checks that keep it off non-loopback listeners.
+- **Console screens follow `console/DESIGN.md`.** Build them from `console/src/components/ui`; add or extend a primitive there instead of styling a one-off. `console/src/__tests__/design_system.test.ts` enforces the checkable rules.
 - **Be honest in docs.** Say what is implemented, what is not, and what has not been validated against live services. No performance claims without a recorded measurement.
 
 ## Commits and pull requests

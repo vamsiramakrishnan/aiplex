@@ -890,6 +890,10 @@ AIPlex; its usage stays unknown until then.`,
 			c := newClient()
 			var batches []aiplex.ModelBatch
 			next := cursor
+			seen := map[string]struct{}{}
+			if next != "" {
+				seen[next] = struct{}{}
+			}
 			for {
 				page, err := c.ListModelBatches(cmd.Context(), aiplex.ModelBatchQuery{State: state, SurfaceID: surface, Limit: limit, Cursor: next})
 				if err != nil {
@@ -900,6 +904,10 @@ AIPlex; its usage stays unknown until then.`,
 				if !all || next == "" {
 					break
 				}
+				if _, repeated := seen[next]; repeated {
+					return errors.New("list batches: the server returned a cursor it already returned; stopping")
+				}
+				seen[next] = struct{}{}
 			}
 			if batches == nil {
 				batches = []aiplex.ModelBatch{}

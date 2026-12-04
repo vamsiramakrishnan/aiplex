@@ -353,3 +353,15 @@ func TestBudgetPreviewExplainsDrawsAndValidatesADraft(t *testing.T) {
 		t.Fatalf("unknown preview fields: %d", w.Code)
 	}
 }
+
+// A spender whose every record was priced has 0 records of unknown cost. That zero is known, so it must be sent:
+// clients read an absent count as unknown.
+func TestBudgetSpenderSendsAKnownZeroUnknownCostCount(t *testing.T) {
+	b, err := json.Marshal(BudgetSpender{PrincipalID: "p", Requests: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"unknown_cost_records":0`) {
+		t.Fatalf("unknown_cost_records is omitted when 0: %s", b)
+	}
+}

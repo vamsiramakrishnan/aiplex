@@ -1,111 +1,108 @@
 import { useState } from 'react'
+import { metaOf } from '../moduleMeta'
 import { useQuery } from '@tanstack/react-query'
-import { Link, useNavigate } from 'react-router-dom'
 import { getCatalog, listInstances } from '../api/client'
-import { countOf, tabLabel } from '../api/counts'
-import StatusBadge from '../components/StatusBadge'
+import { countOf } from '../api/counts'
+import { listToolConnections } from '../api/toolAuth'
 import ToolConnectionsPanel from '../components/ToolConnectionsPanel'
+import { Badge, Button, EmptyState, LinkButton, LoadError, Loading, Page, PageHeader, Panel, SearchField, Section, StatusBadge, Table, Tabs, Td, TextLink, Th } from '../components/ui'
+
+type Tab = 'instances' | 'catalog' | 'connections'
 
 export default function MCPlex() {
-  const navigate = useNavigate()
-  const [tab, setTab] = useState<'catalog' | 'instances' | 'connections'>('instances')
+  const [tab, setTab] = useState<Tab>('instances')
   const [search, setSearch] = useState('')
   const catalog = useQuery({ queryKey: ['catalog', 'mcplex'], queryFn: () => getCatalog('mcplex') })
   const instances = useQuery({ queryKey: ['instances', 'mcplex'], queryFn: () => listInstances('mcplex') })
+  // Same key as the panel, so the count and the list share one request.
+  const connections = useQuery({ queryKey: ['tool-connections'], queryFn: listToolConnections })
 
   const activeQuery = tab === 'catalog' ? catalog : instances
 
+  const needle = search.toLowerCase()
   const filteredInstances = instances.data?.filter(i =>
-    i.display_name?.toLowerCase().includes(search.toLowerCase()) ||
-    i.id?.toLowerCase().includes(search.toLowerCase()) ||
-    i.template_id?.toLowerCase().includes(search.toLowerCase())
+    i.display_name?.toLowerCase().includes(needle) ||
+    i.id?.toLowerCase().includes(needle) ||
+    i.template_id?.toLowerCase().includes(needle)
   ) || []
 
   return (
-    <div>
-      <h1 className="text-2xl font-bold mb-2">MCPlex</h1>
-      <p className="text-gray-600 dark:text-gray-400 mb-6">Agent &harr; Tool (MCP servers)</p>
+    <Page>
+      <PageHeader
+        module="mcplex"
+        title="MCPlex"
+        description={metaOf('mcplex').description}
+        actions={<LinkButton variant="primary" to="/deploy?plane=mcplex">Deploy MCP server</LinkButton>}
+      />
 
-      <div className="flex flex-wrap gap-2 mb-6">
-        <button
-          onClick={() => setTab('instances')}
-          className={`px-4 py-2 rounded text-sm ${tab === 'instances' ? 'bg-brand-600 text-brand-contrast' : 'bg-gray-100 dark:bg-gray-800'}`}
-        >
-          {tabLabel('Instances', instances.data?.length)}
-        </button>
-        <button
-          onClick={() => setTab('catalog')}
-          className={`px-4 py-2 rounded text-sm ${tab === 'catalog' ? 'bg-brand-600 text-brand-contrast' : 'bg-gray-100 dark:bg-gray-800'}`}
-        >
-          {tabLabel('Deployment templates', catalog.data?.total)}
-        </button>
-        <button
-          onClick={() => setTab('connections')}
-          className={`px-4 py-2 rounded text-sm ${tab === 'connections' ? 'bg-brand-600 text-brand-contrast' : 'bg-gray-100 dark:bg-gray-800'}`}
-        >
-          Tool connections
-        </button>
-      </div>
+      <Tabs
+        label="MCPlex views"
+        value={tab}
+        onChange={setTab}
+        items={[
+          { id: 'instances', label: 'Instances', count: instances.isSuccess ? (instances.data ?? []).length : undefined },
+          { id: 'catalog', label: 'Deployment templates', count: catalog.data?.total },
+          { id: 'connections', label: 'Tool connections', count: connections.isSuccess ? connections.data.length : undefined },
+        ]}
+      >
+        {tab === 'connections' && <ToolConnectionsPanel />}
+        {tab !== 'connections' && activeQuery.isLoading && <Loading label={tab === 'catalog' ? 'Loading catalog' : 'Loading instances'} />}
+        {tab !== 'connections' && activeQuery.error && <LoadError what={tab === 'catalog' ? 'the catalog' : 'instances'} error={activeQuery.error} onRetry={() => void activeQuery.refetch()} />}
 
-      {tab === 'connections' && <ToolConnectionsPanel />}
-      {tab !== 'connections' && activeQuery.isLoading && <p role="status">Loading module data…</p>}
-      {tab !== 'connections' && activeQuery.error && <p role="alert" className="text-status-denied-fg mb-4">Could not load module data: {activeQuery.error.message}</p>}
+        {tab === 'instances' && !instances.isLoading && !instances.error && (
+          <Section title="Deployed MCP servers" description="MCP servers deployed from the catalog.">
+            {!instances.data?.length ? (
+              <EmptyState action={<Button onClick={() => setTab('catalog')}>Browse deployment templates</Button>}>
+                No MCP server instances yet. Instances are MCP servers deployed from the catalog to a cluster.
+              </EmptyState>
+            ) : (
+              <>
+                <SearchField label="Search instances" placeholder="Name or template" value={search} onChange={setSearch} />
+                {filteredInstances.length === 0 ? (
+                  <EmptyState>No instances match &ldquo;{search}&rdquo;.</EmptyState>
+                ) : (
+                  <Table caption="MCP server instances">
+                    <thead>
+                      <tr><Th>Name</Th><Th>Template</Th><Th>Status</Th><Th>Scopes</Th></tr>
+                    </thead>
+                    <tbody>
+                      {filteredInstances.map((inst) => (
+                        <tr key={inst.id}>
+                          <Td><TextLink to={`/instances/${encodeURIComponent(inst.id)}`} className="font-medium">{inst.display_name || inst.id}</TextLink></Td>
+                          <Td muted>{inst.template_id}</Td>
+                          <Td><StatusBadge domain="instance" status={inst.status} /></Td>
+                          <Td muted>{countOf(inst.scopes, 'tool')}</Td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </Table>
+                )}
+              </>
+            )}
+          </Section>
+        )}
 
-      {tab === 'instances' && !activeQuery.isLoading && !activeQuery.error && (
-        <div>
-          <div className="mb-4">
-            <input
-              type="text"
-              aria-label="Search instances" placeholder="Search instances..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              className="w-full border rounded px-3 py-2 text-sm"
-            />
-          </div>
-          <div className="bg-white rounded-lg shadow dark:bg-gray-900">
-            <table className="w-full text-sm">
-              <thead className="bg-gray-50 dark:bg-gray-900">
-                <tr>
-                  <th className="text-left px-4 py-3">Name</th>
-                  <th className="text-left px-4 py-3">Template</th>
-                  <th className="text-left px-4 py-3">Status</th>
-                  <th className="text-left px-4 py-3">Scopes</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredInstances.map((inst) => (
-                  <tr key={inst.id} className="border-t">
-                    <td className="px-4 py-3 font-medium"><Link to={`/instances/${encodeURIComponent(inst.id)}`} className="hover:underline">{inst.display_name || inst.id}</Link></td>
-                    <td className="px-4 py-3 text-gray-600 dark:text-gray-400">{inst.template_id}</td>
-                    <td className="px-4 py-3"><StatusBadge domain="instance" status={inst.status} /></td>
-                    <td className="px-4 py-3 text-gray-600 dark:text-gray-400">{countOf(inst.scopes, 'tool')}</td>
-                  </tr>
+        {tab === 'catalog' && !catalog.isLoading && !catalog.error && (
+          <Section title="MCP server templates" description="Templates you can deploy as MCP servers.">
+            {!catalog.data?.templates?.length ? (
+              <EmptyState>The catalog has no MCP server templates.</EmptyState>
+            ) : (
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                {catalog.data.templates.map((t) => (
+                  <Panel key={t.id} className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-medium text-fg">{t.name}</span>
+                      {t.verified && <Badge>Verified</Badge>}
+                    </div>
+                    <p className="text-sm text-muted">{t.description}</p>
+                    <LinkButton to={`/deploy?plane=mcplex&template=${t.id}`} aria-label={`Deploy ${t.name}`}>Deploy</LinkButton>
+                  </Panel>
                 ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-
-      {tab === 'catalog' && !activeQuery.isLoading && !activeQuery.error && (
-        <div className="grid grid-cols-2 gap-4">
-          {catalog.data?.templates?.map((t) => (
-            <div key={t.id} className="bg-white rounded-lg shadow p-4 dark:bg-gray-900">
-              <div className="flex items-center justify-between mb-2">
-                <h3 className="font-semibold">{t.name}</h3>
-                {t.verified && <span className="text-xs text-status-ok-fg">Verified</span>}
               </div>
-              <p className="text-sm text-gray-600 dark:text-gray-400 mb-3">{t.description}</p>
-              <button
-                onClick={() => navigate(`/deploy?plane=mcplex&template=${t.id}`)}
-                className="px-3 py-1.5 bg-brand-600 text-brand-contrast text-sm rounded hover:bg-brand-700"
-              >
-                Deploy
-              </button>
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
+            )}
+          </Section>
+        )}
+      </Tabs>
+    </Page>
   )
 }

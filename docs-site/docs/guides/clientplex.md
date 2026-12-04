@@ -24,3 +24,15 @@ aiplex clients plan REGISTRATION_ID
 ```
 
 Choose a profile first, then supply its registration JSON. In gateway mode, ClientPlex resolves the destination in your tenant and checks protocol compatibility. In direct mode, the client uses its native cloud authentication. The plan returns configuration fragments, credential references and required hosts for review. A plan marked `configured-unverified` still needs a connection test from the installed client. [Profile and mode compatibility](../library/clientplex.md#client-contracts) · [Registration and revision rules](../library/clientplex.md#api-and-persistence)
+
+## In the Console
+
+![The connection plan of a registration with warnings, a credential reference, configuration fragments and required hosts.](/img/console/clientplex-plan.webp)
+
+A registration's plan lists what to review before you apply anything. It modifies no files.
+
+![The ClientPlex screen: supported client profiles and four registrations with their profile and mode.](/img/console/clientplex-registrations.webp)
+
+A registration binds a client profile to a principal and a destination.
+
+More screens are in the [Console tour](./console.md#clientplex). Screenshots come from a local stack with mock upstreams and seeded example data; see [About these screenshots](./console.md#about-these-screenshots).

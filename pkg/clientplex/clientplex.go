@@ -357,7 +357,7 @@ func buildPlan(ctx context.Context, tenant string, r Registration, resolver Dest
 		}
 		p.Warnings = append(p.Warnings, "Destination is declared but upstream availability has not been verified.")
 		if d.Provider == "aiplex" {
-			p.Warnings = append(p.Warnings, "Credentials for this Aiplex facade must satisfy its configured JWT or native Agent Identity verifier. Client registration does not issue opaque gateway API keys; use an accepted, refreshable bearer credential.")
+			p.Warnings = append(p.Warnings, "Credentials for this AIPlex facade must satisfy its configured JWT or native Agent Identity verifier. Client registration does not issue opaque gateway API keys; use an accepted, refreshable bearer credential.")
 		}
 	}
 	if e := renderer(&p, r, d); e != nil {

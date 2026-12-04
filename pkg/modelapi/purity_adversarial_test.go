@@ -24,6 +24,17 @@ type captureLiveDialer struct {
 	mu      sync.Mutex
 	dialURL string
 	headers http.Header
+	once    sync.Once
+	called  chan struct{}
+}
+
+func (d *captureLiveDialer) dialed() chan struct{} {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.called == nil {
+		d.called = make(chan struct{})
+	}
+	return d.called
 }
 
 func (d *captureLiveDialer) DialContext(_ context.Context, rawURL string, hdr http.Header) (*websocket.Conn, *http.Response, error) {
@@ -31,6 +42,8 @@ func (d *captureLiveDialer) DialContext(_ context.Context, rawURL string, hdr ht
 	d.dialURL = rawURL
 	d.headers = hdr.Clone()
 	d.mu.Unlock()
+	called := d.dialed()
+	d.once.Do(func() { close(called) })
 	return nil, nil, fmt.Errorf("hermetic dial intercepted")
 }
 
@@ -135,6 +148,13 @@ func TestWebsocketEndpointUppercaseSchemeDowngradeRefused(t *testing.T) {
 	}
 	if err == nil {
 		_ = conn.Close()
+	}
+	// The gateway upgrades the client connection before it dials upstream, on the server's goroutine, so the
+	// client's Dial can return first. Wait for the upstream dial rather than reading a value not yet written.
+	select {
+	case <-dialer.dialed():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the gateway never dialed upstream")
 	}
 
 	dialer.mu.Lock()

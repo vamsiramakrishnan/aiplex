@@ -58,3 +58,11 @@ Use `aiplex dev --quota` to exercise request limits locally. On a deployment, en
 ## Usage ledger
 
 `aiplex usage records` shows managed activity even when QuotaPlex is disabled. Missing usage or price stays unknown. [Usage ledger](../library/usage-ledger.md) · [Quota API](../api/quota.md) · [Usage API](../api/usage.md)
+
+## In the Console
+
+![The QuotaPlex Budgets tab: a table of budgets with limit, window, used, remaining and thresholds reached, and the details of one budget.](/img/console/quotaplex-budgets.webp)
+
+Budgets show live counters, and one budget's details list its thresholds, threshold events and top spenders. The limits in the screenshot are tiny example values.
+
+More screens are in the [Console tour](./console.md#quotaplex). Screenshots come from a local stack with mock upstreams and seeded example data; see [About these screenshots](./console.md#about-these-screenshots).

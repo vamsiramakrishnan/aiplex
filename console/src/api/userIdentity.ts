@@ -1,4 +1,4 @@
-import { authenticatedRequest } from './client'
+import { authenticatedRequest, pathId } from './client'
 import type { IdentityField, IdentityStep, IdentityCheck } from './agentIdentity'
 
 // Workforce user identity providers. Contract: internal/api/user_identity_providers.go.
@@ -144,13 +144,13 @@ export async function listUserProviders(): Promise<UserProvider[]> {
   return r ?? []
 }
 export const putUserProvider = (id: string, body: UserProviderRequest, revision?: number) =>
-  authenticatedRequest<UserProvider>(`${base}/user-providers/${encodeURIComponent(id)}`, {
+  authenticatedRequest<UserProvider>(`${base}/user-providers/${pathId(id)}`, {
     method: 'PUT', body: JSON.stringify(body), headers: revision ? ifMatch(revision) : undefined,
   })
 export const deleteUserProvider = (id: string, revision: number) =>
-  authenticatedRequest<void>(`${base}/user-providers/${encodeURIComponent(id)}`, { method: 'DELETE', headers: ifMatch(revision) })
+  authenticatedRequest<void>(`${base}/user-providers/${pathId(id)}`, { method: 'DELETE', headers: ifMatch(revision) })
 export const planUserProvider = (id: string) =>
-  authenticatedRequest<UserPlan>(`${base}/user-providers/${encodeURIComponent(id)}/plan`, { method: 'POST' })
+  authenticatedRequest<UserPlan>(`${base}/user-providers/${pathId(id)}/plan`, { method: 'POST' })
 
 /** Dry-runs a user token. The token is sent once in the request body and not retained here. */
 export const verifyUserToken = (token: string, providerId?: string) =>
@@ -159,7 +159,7 @@ export const verifyUserToken = (token: string, providerId?: string) =>
   })
 
 export const invalidateMembership = (id: string, subject: string) =>
-  authenticatedRequest<{ principal_id: string; not_before: string; scope: string }>(`${base}/user-providers/${encodeURIComponent(id)}/membership/invalidate`, {
+  authenticatedRequest<{ principal_id: string; not_before: string; scope: string }>(`${base}/user-providers/${pathId(id)}/membership/invalidate`, {
     method: 'POST', body: JSON.stringify({ subject }),
   })
 

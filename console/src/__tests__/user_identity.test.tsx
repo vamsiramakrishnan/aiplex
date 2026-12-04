@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { ToastProvider } from '../components/Toast'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import UserIdentity from '../pages/UserIdentity'
 import * as api from '../api/userIdentity'
@@ -50,7 +51,7 @@ const checks = [
 let client: QueryClient
 function show() {
   client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
-  return render(<QueryClientProvider client={client}><UserIdentity /></QueryClientProvider>)
+  return render(<QueryClientProvider client={client}><ToastProvider><UserIdentity /></ToastProvider></QueryClientProvider>)
 }
 const apiError = (message: string, status: number, code?: string) => Object.assign(new Error(message), { status, code })
 
@@ -67,10 +68,11 @@ beforeEach(() => {
 describe('user providers list', () => {
   it('lists providers and warns when live authentication is disabled', async () => {
     show()
-    const row = (await screen.findByText('Corp Okta (corp-okta)')).closest('tr')!
+    const row = (await screen.findByText('Corp Okta')).closest('tr')!
+    expect(within(row).getByText('corp-okta')).toBeInTheDocument()
     expect(within(row).getByText('Okta')).toBeInTheDocument()
     expect(within(row).getByText(provider.issuer)).toBeInTheDocument()
-    expect(within(row).getByText('Enabled')).toBeInTheDocument()
+    expect(within(row).getByText('enabled')).toBeInTheDocument()
     expect(await screen.findByText(/Live authentication is not enabled/)).toBeInTheDocument()
   })
 
@@ -220,8 +222,8 @@ describe('test a token', () => {
     const result = await screen.findByLabelText('Token test result')
     expect(within(result).getByText('Token is not valid.')).toBeInTheDocument()
     expect(within(result).getByText('audience does not match')).toBeInTheDocument()
-    expect(within(result).getByText('Fail')).toBeInTheDocument()
-    expect(within(result).getByText('Skipped')).toBeInTheDocument()
+    expect(within(result).getByText('fail')).toBeInTheDocument()
+    expect(within(result).getByText('skipped')).toBeInTheDocument()
 
     expect(document.body.innerHTML).not.toContain('USERSIGNATURE')
     expect(JSON.stringify({ ...localStorage })).not.toContain('USERSIGNATURE')

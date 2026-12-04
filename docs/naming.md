@@ -187,6 +187,10 @@ authority. `simulated` explicitly identifies development behavior. See
 | **Branchyard tenant** | The tenant inside a Branchyard server: its `by_tenant` claim and the `tenant` input of the `branchyard` preset. Not AIPlex's tenant, which comes from the verified identity. |
 | **Turn token** | A short-lived token a Branchyard server signs for one turn. The one it presents to AIPlex carries `by_purpose = "aiplex"`. |
 
+## Spelling
+
+New text in the Console, the CLI and the docs uses American spelling: catalog, organization, behavior. Older pages still mix in British forms; change them when you edit them.
+
 ## Names that are easy to confuse
 
 | These look alike | The difference |

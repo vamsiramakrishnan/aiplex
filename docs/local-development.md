@@ -64,6 +64,7 @@ The access point is at `$AIPLEX_URL/ap/local`. See [access points](access-points
 restrictions, routing, tool allowlists, credential references, model controls and
 prices survive a stop/start. Resources that are missing are initialized with the
 current seed defaults; restarting is not a reset of an existing specification.
+To reset deliberately, stop the stack, then move or remove `~/.aiplex/dev/aiplex.db` (and its `-wal` and `-shm` files).
 
 The built-in IDs reserve these endpoint fields for the launcher, which allocates
 new loopback ports at startup:
@@ -347,7 +348,7 @@ What a federated token is, and is not:
 - It never has a role by itself. `--role` is refused with `--issuer` other than `local`, and the groups of an
   `idp` token do not match the role bindings the stack writes (they name the local issuer's provider and pool),
   so a token that claims the `aiplex-local-admins` group is still a roleless user. An admin route answers
-  `403 ROLE_REQUIRED`. To give a federated user a role, add a role binding for its provider.
+  `403 ROLE_REQUIRED`. To give a federated user a role, add a group role binding that sets both `provider` (the issuer) and `pool_id`. The stack enables user federation, so a binding without both is ignored. The pool is `user-federation/development` on the local stack (`user-federation/<tenant>`).
 - It reaches a model only with a grant: `aiplex agents user-scopes set <principal-id> --scopes ...`. The principal
   ID is printed on stderr and by `aiplex whoami`.
 - A token from an issuer that is not configured, for another audience, signed by another key, or expired is
@@ -498,8 +499,10 @@ ones above. The removed list is in `filterEnv` (`internal/devstack/stack.go`). I
 variables and `CONSOLE_ORIGINS`. It also removes `AIPLEX_STORAGE_BACKEND`,
 `AIPLEX_DATABASE_URL` and `AIPLEX_SQLITE_PATH` inherited from the shell, so a local
 unauthenticated API cannot pick up a production SQL connection. `--persist` then
-sets its own local SQLite backend and path explicitly. Other variables from your
-shell are inherited by the API.
+sets its own local SQLite backend and path explicitly. It removes `TAPE_URL` and
+`AIPLEX_RETENTION_ENABLED` too, so the unauthenticated API cannot send operator
+actions to a Tape your shell points at. Other variables from your shell are
+inherited by the API.
 
 ## `aiplex dev env`
 
@@ -602,6 +605,8 @@ Everything is under `~/.aiplex/` (`cliconfig.Dir`), except the generated configu
 Without `--persist`, stores are in memory and are discarded on stop. The in-memory
 usage ledger keeps at most 100,000 records per tenant (`pkg/usageledger/memory.go`).
 With `--persist`, the local SQLite database survives; see [persistent restarts](#persistent-restarts).
+
+The local stack has no Tape. Run operator actions (redrive, reconcile, cancel, signal, compensate, compact) answer `503 TAPE_UNAVAILABLE`; `aiplex dev` does not simulate a successful action. It also does not pass `TAPE_URL` or `AIPLEX_RETENTION_ENABLED` from your shell to the local API, so setting them before `aiplex dev` does not enable the actions.
 
 ## What is not available locally
 

@@ -17,4 +17,12 @@ describe('ClientPlex', () => {
     request.mockImplementation(async (path) => path.endsWith('/profiles') ? [] : path.endsWith('/plan') ? { support_status: 'configured-unverified', artifacts: [{ target: '~/.codex/config.toml', format: 'toml', merge_strategy: 'reviewed-fragment', content: 'model_provider = "gcp"' }], services: [], warnings: ['No workstation files were modified.'] } : [record])
     show(); await screen.findByText('dev'); fireEvent.click(screen.getByText('Plan')); expect(await screen.findByText('No workstation files were modified.')).toBeInTheDocument(); expect(screen.getByText('model_provider = "gcp"')).toBeInTheDocument()
   })
+  it('shows several plan warnings as one notice with a list', async () => {
+    request.mockImplementation(async (path) => path.endsWith('/profiles') ? [] : path.endsWith('/plan') ? { support_status: 'configured-unverified', artifacts: [], services: [], warnings: ['First warning.', 'Second warning.', 'Third warning.'] } : [record])
+    show(); await screen.findByText('dev'); fireEvent.click(screen.getByText('Plan'))
+    const heading = await screen.findByText('Before you use this plan')
+    expect(screen.getAllByRole('note')).toHaveLength(1)
+    expect(heading.closest('[role="note"]')).toContainElement(screen.getByText('Third warning.'))
+    expect(screen.getAllByRole('listitem').map((li) => li.textContent)).toEqual(['First warning.', 'Second warning.', 'Third warning.'])
+  })
 })

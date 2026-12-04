@@ -3085,7 +3085,8 @@
               },
               "required": [
                 "principal_id",
-                "requests"
+                "requests",
+                "unknown_cost_records"
               ],
               "additionalProperties": false
             }

@@ -1,40 +1,48 @@
 import { Fragment, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { exportAuditNDJSON, listAuditEvents, type AuditEvent, type AuditFilter } from '../api/audit'
-import { ErrorNotice } from '../components/Forbidden'
-import { useToast } from '../components/Toast'
+import { ErrorNotice, isForbidden } from '../components/Forbidden'
+import {
+  Button, Code, DescriptionList, EmptyState, Field, FilterBar, LoadError, Loading, Page, PageHeader, Section,
+  Notice, Pager, StatusBadge, Table, Td, Th, Time, inputClass, selectClass, type Tone,
+  ReloadButton,
+} from '../components/ui'
 import { useAccess } from '../hooks/useAccess'
+import ShortId from '../components/ShortId'
 
-const RESOURCE_KINDS = [
-  '',
-  'access-point',
-  'budget',
-  'model-surface',
-  'tool-connection',
-  'agent-connection',
-  'hook-policy',
-  'alert-webhook',
-  'model-price',
-  'role-binding',
-  'tenant',
-  'user-provider',
-  'agent-identity',
-  'quota-policy',
+/** The resource kinds and action verbs the server records (pkg/audit ClassifyMutation); the filter matches them exactly. */
+export const RESOURCE_KINDS = [
+  'access_point', 'agent', 'agent_connection', 'agent_identity', 'alert_webhook', 'budget', 'client_destination',
+  'client_registration', 'delegation', 'deployment_intent', 'deployment_plan', 'deployment_provider', 'envoylite_bundle',
+  'execution_run', 'hook_policy', 'instance', 'llm_provider', 'llm_route', 'mdm_bundle', 'model_price', 'model_surface',
+  'network_profile', 'quota_loan', 'quota_policy', 'quota_reconciliation', 'role_binding', 'tenant', 'tool_connection',
+  'user_identity_provider',
 ]
+export const ACTIONS = [
+  'create', 'upsert', 'update', 'delete', 'test', 'verify', 'plan', 'preview', 'validate', 'render', 'import',
+  'purge', 'return', 'apply', 'approve', 'execute', 'observe', 'invalidate', 'redrive', 'reconcile', 'cancel',
+  'signal', 'compensate', 'compact', 'feedback',
+]
+const WORDS: Record<string, string> = { llm: 'LLM', mdm: 'MDM' }
+const kindLabel = (k: string) => {
+  const words = k.split('_').map((w) => WORDS[w] ?? w)
+  const text = words.join(' ')
+  return text.charAt(0).toUpperCase() + text.slice(1)
+}
 
-function statusTone(code: number): string {
-  if (code >= 500) return 'bg-status-denied-bg text-status-denied-fg'
-  if (code >= 400) return 'bg-status-warning-bg text-status-warning-fg'
-  return 'bg-status-ok-bg text-status-ok-fg'
+function codeTone(code: number): Tone {
+  if (code >= 500) return 'denied'
+  if (code >= 400) return 'warning'
+  return 'ok'
 }
 
 export default function AuditLog() {
   const access = useAccess()
-  const toast = useToast()
   const [filter, setFilter] = useState<AuditFilter>({ limit: 50 })
   const [cursors, setCursors] = useState<string[]>([])
   const [expanded, setExpanded] = useState<string | null>(null)
   const [exporting, setExporting] = useState(false)
+  const [exportResult, setExportResult] = useState<{ ok: boolean; text: string } | null>(null)
 
   const query = useQuery({
     queryKey: ['audit-events', filter],
@@ -44,6 +52,7 @@ export default function AuditLog() {
 
   async function handleExport() {
     setExporting(true)
+    setExportResult(null)
     try {
       const ndjson = await exportAuditNDJSON({ ...filter, cursor: undefined, limit: undefined })
       const blob = new Blob([ndjson], { type: 'application/x-ndjson' })
@@ -53,9 +62,9 @@ export default function AuditLog() {
       a.download = `aiplex-audit-${new Date().toISOString().slice(0, 10)}.ndjson`
       a.click()
       URL.revokeObjectURL(url)
-      toast.success('Exported SIEM audit log (NDJSON).')
+      setExportResult({ ok: true, text: 'Exported SIEM audit log (NDJSON).' })
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'SIEM export failed.')
+      setExportResult({ ok: false, text: err instanceof Error ? err.message : 'SIEM export failed.' })
     } finally {
       setExporting(false)
     }
@@ -78,155 +87,125 @@ export default function AuditLog() {
   const events: AuditEvent[] = query.data?.events ?? []
 
   return (
-    <div className="space-y-6">
-      <header className="flex flex-wrap items-start justify-between gap-4">
-        <div className="space-y-1">
-          <h1 className="text-2xl font-bold tracking-tight">Audit log</h1>
-          <p className="text-sm text-gray-600 dark:text-gray-400">
-            Persistent, content-free record of control-plane mutations bound to verified principal, tenant, request ID, and W3C trace ID. Secrets and prompt payloads are never logged.
-          </p>
-        </div>
-        {access.isAdmin && (
-          <button
-            type="button"
-            disabled={exporting}
-            onClick={handleExport}
-            className="rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 px-3.5 py-2 text-sm font-medium hover:bg-gray-50 dark:hover:bg-gray-800 disabled:opacity-60"
-          >
+    <Page>
+      <PageHeader
+        title="Audit log"
+        description="A content-free record of control-plane changes, each tied to its principal, tenant, request ID and trace ID; secrets and prompts are never logged."
+        actions={<>
+          <ReloadButton onClick={() => void query.refetch()} fetching={query.isFetching} />
+          <Button variant="secondary" disabled={exporting} disabledReason={access.reason('admin')} onClick={handleExport}>
             {exporting ? 'Exporting…' : 'Export SIEM NDJSON'}
-          </button>
-        )}
-      </header>
+          </Button>
+        </>}
+      />
 
-      {/* Filters */}
-      <section aria-label="Audit filters" className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-4 flex flex-wrap items-end gap-3">
-        <div>
-          <label htmlFor="audit-kind" className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">Resource kind</label>
-          <select
-            id="audit-kind"
-            value={filter.resource_kind ?? ''}
-            onChange={(e) => { setCursors([]); setFilter((f) => ({ ...f, resource_kind: e.target.value || undefined, cursor: undefined })) }}
-            className="rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 px-2.5 py-1.5 text-sm"
-          >
-            {RESOURCE_KINDS.map((k) => <option key={k || 'all'} value={k}>{k || 'All resources'}</option>)}
-          </select>
-        </div>
-        <div>
-          <label htmlFor="audit-action" className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">Action</label>
-          <select
-            id="audit-action"
-            value={filter.action ?? ''}
-            onChange={(e) => { setCursors([]); setFilter((f) => ({ ...f, action: e.target.value || undefined, cursor: undefined })) }}
-            className="rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 px-2.5 py-1.5 text-sm"
-          >
-            <option value="">All actions</option>
-            <option value="create">create</option>
-            <option value="upsert">upsert</option>
-            <option value="update">update</option>
-            <option value="delete">delete</option>
-          </select>
-        </div>
-        <div className="flex-1 min-w-[200px]">
-          <label htmlFor="audit-q" className="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">Search path, resource, or principal</label>
-          <input
-            id="audit-q"
-            type="search"
-            value={filter.q ?? ''}
-            onChange={(e) => { setCursors([]); setFilter((f) => ({ ...f, q: e.target.value || undefined, cursor: undefined })) }}
-            placeholder="/api/v1/budgets or principal…"
-            className="w-full rounded-lg border border-gray-300 dark:border-gray-700 bg-transparent px-3 py-1.5 text-sm"
-          />
-        </div>
-        <button
-          type="button"
-          onClick={() => query.refetch()}
-          className="rounded-lg border border-gray-300 dark:border-gray-700 px-3 py-1.5 text-sm hover:bg-gray-50 dark:hover:bg-gray-800"
-        >
-          Refresh
-        </button>
-      </section>
+      {exportResult && <Notice tone={exportResult.ok ? 'ok' : 'denied'} role={exportResult.ok ? 'status' : 'alert'}>{exportResult.text}</Notice>}
 
-      {query.isError && <ErrorNotice error={query.error} need="operator" what="audit log" onRetry={() => query.refetch()} />}
+      <FilterBar label="Audit filters">
+        <Field label="Resource kind">
+          {(control) => (
+            <select {...control} value={filter.resource_kind ?? ''} className={selectClass}
+              onChange={(e) => { setCursors([]); setFilter((f) => ({ ...f, resource_kind: e.target.value || undefined, cursor: undefined })) }}>
+              <option value="">All resources</option>
+              {RESOURCE_KINDS.map((k) => <option key={k} value={k}>{kindLabel(k)}</option>)}
+            </select>
+          )}
+        </Field>
+        <Field label="Action">
+          {(control) => (
+            <select {...control} value={filter.action ?? ''} className={selectClass}
+              onChange={(e) => { setCursors([]); setFilter((f) => ({ ...f, action: e.target.value || undefined, cursor: undefined })) }}>
+              <option value="">All actions</option>
+              {ACTIONS.map((a) => <option key={a} value={a}>{a}</option>)}
+            </select>
+          )}
+        </Field>
+        <Field label="Search path, resource, or principal">
+          {(control) => (
+            <input {...control} type="search" value={filter.q ?? ''} placeholder="/api/v1/budgets or principal…" className={inputClass}
+              onChange={(e) => { setCursors([]); setFilter((f) => ({ ...f, q: e.target.value || undefined, cursor: undefined })) }} />
+          )}
+        </Field>
+      </FilterBar>
 
-      <section className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 overflow-hidden">
-        {query.isLoading ? (
-          <p role="status" className="p-6 text-sm text-gray-500">Loading audit events…</p>
+      <Section title="Events">
+        {query.isError ? (
+          isForbidden(query.error)
+            ? <ErrorNotice error={query.error} need="operator" what="audit log" />
+            : <LoadError what="audit events" error={query.error} onRetry={() => void query.refetch()} />
+        ) : !query.data ? (
+          <Loading label="Loading audit events" />
         ) : events.length === 0 ? (
-          <p className="p-6 text-sm text-gray-500">No control-plane mutations recorded yet for this filter.</p>
+          // An empty page with a cursor is a scan that stopped early; the pager below continues it.
+          <EmptyState>{query.data.next_cursor ? 'No events matched in the part of the log searched so far; choose Older to keep searching.' : cursors.length > 0 ? 'No older events match this filter.' : 'No control-plane changes are recorded for this filter.'}</EmptyState>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead className="border-b border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-950/50 text-xs font-medium text-gray-500 dark:text-gray-400">
-                <tr>
-                  <th className="px-4 py-2.5">Time (UTC)</th>
-                  <th className="px-4 py-2.5">Action</th>
-                  <th className="px-4 py-2.5">Resource</th>
-                  <th className="px-4 py-2.5">Principal</th>
-                  <th className="px-4 py-2.5">Status</th>
-                  <th className="px-4 py-2.5 text-right">Duration</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-gray-200 dark:divide-gray-800">
-                {events.map((ev) => {
-                  const isOpen = expanded === ev.id
-                  return (
-                    <Fragment key={ev.id}>
-                      <tr
-                        onClick={() => setExpanded(isOpen ? null : ev.id)}
-                        className="cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800/40"
-                      >
-                        <td className="px-4 py-2.5 font-mono text-xs text-gray-600 dark:text-gray-400 whitespace-nowrap tabular-nums">
-                          {ev.timestamp.replace('T', ' ').slice(0, 19)}
-                        </td>
-                        <td className="px-4 py-2.5">
-                          <span className="font-mono text-xs font-medium">{ev.method}</span>
-                          <span className="ml-1.5 text-xs text-gray-500">{ev.action}</span>
-                        </td>
-                        <td className="px-4 py-2.5">
-                          <span className="text-xs font-medium text-gray-900 dark:text-gray-100">{ev.resource_kind}</span>
-                          {ev.resource_id && <code className="ml-1.5 font-mono text-xs text-gray-500">{ev.resource_id}</code>}
-                        </td>
-                        <td className="px-4 py-2.5 font-mono text-xs text-gray-700 dark:text-gray-300 max-w-[200px] truncate" title={ev.principal_id}>
-                          {ev.principal_id}
-                        </td>
-                        <td className="px-4 py-2.5">
-                          <span className={`inline-flex rounded-full px-2 py-0.5 text-xs font-medium tabular-nums ${statusTone(ev.status_code)}`}>
-                            {ev.status_code}
-                          </span>
-                        </td>
-                        <td className="px-4 py-2.5 text-right font-mono text-xs tabular-nums text-gray-500">
-                          {ev.duration_ms} ms
-                        </td>
+          <Table caption="Audit events">
+            <thead>
+              <tr>
+                <Th>Time</Th>
+                <Th>Action</Th>
+                <Th>Resource</Th>
+                <Th>Principal</Th>
+                <Th>Status</Th>
+                <Th align="right">Duration</Th>
+              </tr>
+            </thead>
+            <tbody>
+              {events.map((ev) => {
+                const isOpen = expanded === ev.id
+                const detailId = `audit-detail-${ev.id}`
+                const details = [
+                  { term: 'Path', detail: <Code>{ev.path}</Code> },
+                  ...(ev.resource_id ? [{ term: 'Resource ID', detail: <Code>{ev.resource_id}</Code> }] : []),
+                  { term: 'Tenant ID', detail: <Code>{ev.tenant_id}</Code> },
+                  { term: 'Audit ID', detail: <Code>{ev.id}</Code> },
+                  { term: 'Request ID', detail: ev.request_id ? <Code>{ev.request_id}</Code> : 'unknown' },
+                  { term: 'Trace ID', detail: ev.trace_id ? <Code>{ev.trace_id}</Code> : 'unknown' },
+                  ...(ev.actor_id ? [{ term: 'Actor ID', detail: <Code>{ev.actor_id}</Code> }] : []),
+                ]
+                return (
+                  <Fragment key={ev.id}>
+                    <tr>
+                      <Td className="whitespace-nowrap tabular-nums"><Time value={ev.timestamp} /></Td>
+                      <Td>
+                        <span className="font-mono text-xs font-medium">{ev.method}</span>
+                        <span className="ml-1.5 text-muted">{ev.action}</span>
+                      </Td>
+                      <Td>
+                        <Button variant="link" aria-expanded={isOpen} aria-controls={detailId} onClick={() => setExpanded(isOpen ? null : ev.id)}>{ev.resource_kind}</Button>
+                        {ev.resource_id && <span className="ml-1.5"><Code nowrap><ShortId value={ev.resource_id} /></Code></span>}
+                      </Td>
+                      <Td mono><ShortId value={ev.principal_id} /></Td>
+                      <Td><StatusBadge status={String(ev.status_code)} tone={codeTone(ev.status_code)} /></Td>
+                      <Td numeric mono muted>{ev.duration_ms} ms</Td>
+                    </tr>
+                    {isOpen && (
+                      <tr id={detailId}>
+                        <Td colSpan={6} className="bg-surface">
+                          <DescriptionList items={details} />
+                        </Td>
                       </tr>
-                      {isOpen && (
-                        <tr className="bg-gray-50/70 dark:bg-gray-950/60">
-                          <td colSpan={6} className="px-4 py-3 text-xs font-mono space-y-1 text-gray-600 dark:text-gray-400">
-                            <div><span className="text-gray-400">path:</span> {ev.path}</div>
-                            <div><span className="text-gray-400">tenant_id:</span> {ev.tenant_id} · <span className="text-gray-400">audit_id:</span> {ev.id}</div>
-                            <div><span className="text-gray-400">request_id:</span> {ev.request_id || '—'} · <span className="text-gray-400">trace_id:</span> {ev.trace_id || '—'}</div>
-                            {ev.actor_id && <div><span className="text-gray-400">actor_id:</span> {ev.actor_id}</div>}
-                          </td>
-                        </tr>
-                      )}
-                    </Fragment>
-                  )
-                })}
-              </tbody>
-            </table>
-          </div>
+                    )}
+                  </Fragment>
+                )
+              })}
+            </tbody>
+          </Table>
         )}
-        <div className="flex items-center justify-between border-t border-gray-200 dark:border-gray-800 px-4 py-2.5 text-xs text-gray-500">
-          <span>Showing {events.length} event(s)</span>
-          <div className="flex gap-2">
-            {cursors.length > 0 && (
-              <button type="button" onClick={prevPage} className="rounded border border-gray-300 dark:border-gray-700 px-2.5 py-1 hover:bg-gray-50 dark:hover:bg-gray-800">Newer</button>
-            )}
-            {query.data?.next_cursor && (
-              <button type="button" onClick={() => nextPage(query.data!.next_cursor!)} className="rounded border border-gray-300 dark:border-gray-700 px-2.5 py-1 hover:bg-gray-50 dark:hover:bg-gray-800">Older</button>
-            )}
-          </div>
-        </div>
-      </section>
-    </div>
+        {query.data && !query.isError && (
+          <Pager
+            page={cursors.length + 1}
+            hasPrevious={cursors.length > 0}
+            hasNext={!!query.data.next_cursor}
+            previousLabel="Newer"
+            nextLabel="Older"
+            onPrevious={prevPage}
+            onNext={() => nextPage(query.data!.next_cursor!)}
+            disabled={query.isFetching}
+            summary={events.length > 0 ? `${events.length} ${events.length === 1 ? 'event' : 'events'} on this page` : undefined}
+          />
+        )}
+      </Section>
+    </Page>
   )
 }

@@ -1,4 +1,5 @@
-import { createContext, useContext, useState, useCallback, useMemo, useEffect, type ReactNode } from 'react'
+import { createContext, useContext, useState, useCallback, useMemo, type ReactNode } from 'react'
+import { Button } from './ui'
 
 type ToastType = 'success' | 'error'
 
@@ -6,7 +7,6 @@ interface ToastItem {
   id: number
   type: ToastType
   message: string
-  exiting: boolean
 }
 
 interface ToastContextValue {
@@ -22,17 +22,15 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([])
 
   const remove = useCallback((id: number) => {
-    setToasts((prev) => prev.map((t) => (t.id === id ? { ...t, exiting: true } : t)))
-    setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== id))
-    }, 300)
+    setToasts((prev) => prev.filter((t) => t.id !== id))
   }, [])
 
   const add = useCallback(
     (type: ToastType, message: string) => {
       const id = nextId++
-      setToasts((prev) => [...prev, { id, type, message, exiting: false }])
-      setTimeout(() => remove(id), 4000)
+      setToasts((prev) => [...prev, { id, type, message }])
+      // An error stays until it is dismissed, so it cannot vanish before it is read.
+      if (type === 'success') setTimeout(() => remove(id), 4000)
     },
     [remove],
   )
@@ -48,43 +46,31 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   return (
     <ToastContext.Provider value={value}>
       {children}
-      <div className="fixed bottom-4 right-4 z-50 flex flex-col gap-2 pointer-events-none">
-        {toasts.map((t) => (
-          <ToastMessage key={t.id} toast={t} onDismiss={() => remove(t.id)} />
-        ))}
+      <div className="pointer-events-none fixed inset-x-4 bottom-4 z-50 flex flex-col gap-2 sm:left-auto sm:w-96">
+        {/* Two live regions that stay mounted, so a toast added to them is announced. */}
+        <div aria-live="polite" className="flex flex-col gap-2">
+          {toasts.filter((t) => t.type === 'success').map((t) => <ToastMessage key={t.id} toast={t} onDismiss={() => remove(t.id)} />)}
+        </div>
+        <div aria-live="assertive" className="flex flex-col gap-2">
+          {toasts.filter((t) => t.type === 'error').map((t) => <ToastMessage key={t.id} toast={t} onDismiss={() => remove(t.id)} />)}
+        </div>
       </div>
     </ToastContext.Provider>
   )
 }
 
 function ToastMessage({ toast, onDismiss }: { toast: ToastItem; onDismiss: () => void }) {
-  const [visible, setVisible] = useState(false)
-
-  useEffect(() => {
-    requestAnimationFrame(() => setVisible(true))
-  }, [])
-
-  const bg =
-    toast.type === 'success'
-      ? 'bg-status-ok-fg bg-status-ok-bg'
-      : 'bg-status-denied-fg bg-status-denied-bg'
-
-  const enterClass = visible && !toast.exiting
-    ? 'translate-x-0 opacity-100'
-    : 'translate-x-full opacity-0'
+  const tone = toast.type === 'success'
+    ? 'border-status-ok-fg bg-status-ok-bg text-status-ok-fg'
+    : 'border-status-denied-fg bg-status-denied-bg text-status-denied-fg'
 
   return (
     <div
-      className={`pointer-events-auto flex items-center gap-3 px-4 py-3 rounded-lg shadow-lg text-white text-sm transition-all duration-300 ${bg} ${enterClass}`}
+      role={toast.type === 'error' ? 'alert' : 'status'}
+      className={`pointer-events-auto flex items-center gap-3 rounded-md border py-2 pl-4 pr-2 text-sm shadow-lg ${tone}`}
     >
       <span className="flex-1">{toast.message}</span>
-      <button
-        onClick={onDismiss}
-        className="text-white/70 hover:text-white text-lg leading-none"
-        aria-label="Dismiss"
-      >
-        &times;
-      </button>
+      <Button variant="bare" onClick={onDismiss} aria-label="Dismiss">Dismiss</Button>
     </div>
   )
 }

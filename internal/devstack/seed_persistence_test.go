@@ -148,6 +148,14 @@ func TestSeedRestartRejectsIncompatibleModelSurface(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "incompatible") {
 				t.Fatalf("expected incompatibility error, got %v", err)
 			}
+			for _, want := range []string{"stored surface.", "selected=", PersistedStatePath, "without --persist", "docs/local-development.md#persistent-restarts", "No changes written to this resource"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q lacks %q", err, want)
+				}
+			}
+			if strings.Contains(err.Error(), "127.0.0.1") {
+				t.Errorf("error leaks endpoint: %v", err)
+			}
 		})
 	}
 }

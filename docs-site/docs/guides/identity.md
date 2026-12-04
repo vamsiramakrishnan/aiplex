@@ -47,3 +47,11 @@ aiplex native governance plan --help
 The API requires pinned identity configuration before startup: [Mount identity and connection configuration](../library/helm-identity-config.md).
 
 API: [Identity: agents](../api/identity-agents.md) and [Identity: users](../api/identity-users.md).
+
+## In the Console
+
+![The Agents screen: two registered agents and, for one, its allowed scopes and two workload identities.](/img/console/agents.webp)
+
+Agents lists registered agents. Open one to see its allowed scopes and the workload identities that let it authenticate from another cloud without a stored secret.
+
+More screens are in the [Console tour](./console.md#operations). Screenshots come from a local stack with mock upstreams and seeded example data; see [About these screenshots](./console.md#about-these-screenshots).

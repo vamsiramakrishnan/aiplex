@@ -26,10 +26,11 @@ func main() {
 	port := flag.Int("port", 18080, "API port on 127.0.0.1")
 	apiBin := flag.String("api-bin", "bin/aiplex-api", "aiplex-api binary")
 	origin := flag.String("console-origin", "http://127.0.0.1:19090", "browser origin allowed by CORS")
+	quotaTariff := flag.Bool("quota-tariff", false, "turn QuotaPlex on with the mock USD tariff, as `aiplex dev --quota-tariff` does")
 	flag.Parse()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	stack, err := devstack.Start(ctx, devstack.Options{APIBinary: *apiBin, Port: *port, ConsoleOrigins: []string{*origin}, Log: os.Stderr, ExtraOrigins: []string{"https://api.openai.com", "https://api.anthropic.com", "https://e2e-resource.openai.azure.com", "https://bedrock-runtime.us-east-1.amazonaws.com", "https://generativelanguage.googleapis.com"}, Env: []string{"AIPLEX_AGENT_FEDERATION=enabled", "AIPLEX_USER_FEDERATION=enabled"}})
+	stack, err := devstack.Start(ctx, devstack.Options{APIBinary: *apiBin, Port: *port, ConsoleOrigins: []string{*origin}, Log: os.Stderr, ExtraOrigins: []string{"https://api.openai.com", "https://api.anthropic.com", "https://e2e-resource.openai.azure.com", "https://bedrock-runtime.us-east-1.amazonaws.com", "https://generativelanguage.googleapis.com"}, Env: []string{"AIPLEX_AGENT_FEDERATION=enabled", "AIPLEX_USER_FEDERATION=enabled"}, QuotaTariff: *quotaTariff})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)

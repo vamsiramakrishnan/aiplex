@@ -2,8 +2,9 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import Usage, { buildFilter, emptyDraft } from '../pages/Usage'
+import Usage, { buildFilter, draftFromQuery, emptyDraft } from '../pages/Usage'
 import { blankDraft, draftFromPrice, priceFromDraft } from '../pages/UsagePrices'
+import { tokenUnreportedNote } from '../components/UsageSummaryTable'
 import { QuotaOverview } from '../pages/QuotaTabs'
 
 vi.mock('../hooks/useAuth', () => { const session = { user: { sub: 'principal-a', roles: ['admin'], scopes: [] } }; return { useAuth: () => session, useOptionalAuth: () => session } })
@@ -47,13 +48,24 @@ beforeEach(() => {
 })
 afterEach(() => vi.unstubAllGlobals())
 
-function show(ui = <Usage />) {
+function show(ui = <Usage />, route = '/') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
-  return render(<MemoryRouter><QueryClientProvider client={client}>{ui}</QueryClientProvider></MemoryRouter>)
+  return render(<MemoryRouter initialEntries={[route]}><QueryClientProvider client={client}>{ui}</QueryClientProvider></MemoryRouter>)
 }
 const region = (name: string) => screen.getByRole('region', { name })
 const lastCall = (path: string) => calls.filter((c) => c.url.pathname === path).at(-1)!
 const rowOf = (container: HTMLElement, text: string) => within(container).getAllByRole('row').find((r) => r.textContent?.includes(text))!
+
+describe('unreported token note', () => {
+  const h = (total: number, unknownRecords: number, reported = true) => ({ reported, total: BigInt(total), unknownRecords: BigInt(unknownRecords) })
+  it('names the counter that is missing, and says nothing when every record reported', () => {
+    expect(tokenUnreportedNote(h(5, 0), h(5, 0))).toBeNull()
+    expect(tokenUnreportedNote(h(5, 5), h(5, 5))).toBe('5 records with unreported input and output')
+    expect(tokenUnreportedNote(h(5, 1), h(5, 0))).toBe('1 record with unreported input')
+    expect(tokenUnreportedNote(h(5, 0), h(5, 2))).toBe('2 records with unreported output')
+    expect(tokenUnreportedNote(h(5, 3), h(5, 2))).toBe('3 records with unreported input · 2 with unreported output')
+  })
+})
 
 describe('Usage summary', () => {
   it('shows requests, tokens and cost per currency and basis with unknown counts', async () => {
@@ -62,7 +74,7 @@ describe('Usage summary', () => {
     expect(within(within(totals).getByRole('group', { name: 'Requests' })).getByText('14')).toBeInTheDocument()
     const tokens = within(totals).getByRole('group', { name: 'Tokens' })
     expect(tokens).toHaveTextContent('Input 120')
-    expect(tokens).toHaveTextContent('+11 records unreported')
+    expect(tokens).toHaveTextContent('11 records with unreported input · 10 with unreported output')
     expect(tokens).toHaveTextContent('Output 0')
     expect(tokens).toHaveTextContent('10 records reported no usage at all')
     const cost = within(totals).getByRole('group', { name: 'Cost' })
@@ -75,7 +87,8 @@ describe('Usage summary', () => {
     show()
     const table = await screen.findByRole('table', { name: 'Usage breakdown' })
     const m1 = rowOf(table, 'm1'), m2 = rowOf(table, 'm2')
-    expect(m1).toHaveTextContent('120 (+1 unknown)')
+    expect(m1).toHaveTextContent('120+1 record unreported')
+    expect(within(m1).getByText('+1 record unreported')).toHaveClass('text-muted')
     expect(within(m1).getByText('0')).toBeInTheDocument()
     expect(m1).toHaveTextContent('USD 0.001135 estimated')
     expect(m1).toHaveTextContent('USD 2.50 settled')
@@ -116,11 +129,39 @@ describe('Usage summary', () => {
     expect(await within(region('Requests')).findByRole('alert')).toHaveTextContent('You do not have access to usage records.')
   })
 
+  it('leaves out a column only when no row has anything in it, and says so', async () => {
+    show()
+    const table = await screen.findByRole('table', { name: 'Usage breakdown' })
+    // m2 has unknown usage, so Unknown stays; no row has modality tokens, units or batch.
+    expect(within(table).getByRole('columnheader', { name: 'Unknown' })).toBeInTheDocument()
+    expect(within(table).getByRole('columnheader', { name: 'Cache write tokens' })).toBeInTheDocument()
+    for (const name of ['Modality tokens', 'Units', 'Batch']) expect(within(table).queryByRole('columnheader', { name })).toBeNull()
+    expect(screen.getByText('Hidden: modality tokens, units, batch; no row has a value.')).toBeInTheDocument()
+  })
+
+  it('shows a column again as soon as one row has a value for it', async () => {
+    routes['GET /api/v1/usage/summary'] = () => ({ body: { ...summary, groups: [{ ...summary.groups[0], batch_records: 2, modality_tokens: { input_text_tokens: 5 } }, summary.groups[1]] } })
+    show()
+    const table = await screen.findByRole('table', { name: 'Usage breakdown' })
+    expect(within(table).getByRole('columnheader', { name: 'Batch' })).toBeInTheDocument()
+    expect(within(table).getByRole('columnheader', { name: 'Modality tokens' })).toBeInTheDocument()
+    expect(screen.getByText('Hidden: units; no row has a value.')).toBeInTheDocument()
+  })
+
+  it('opens filtered to denied requests when the link says so, and ignores values it does not know', async () => {
+    show(<Usage />, '/usage?status=denied&since=7d')
+    await screen.findByRole('table', { name: 'Usage records, newest first' })
+    expect(lastCall('/api/v1/usage/records').url.searchParams.get('status')).toBe('denied')
+    expect(within(screen.getByRole('form', { name: 'Usage filters' })).getByLabelText('Status')).toHaveValue('denied')
+    expect(within(screen.getByRole('form', { name: 'Usage filters' })).getByLabelText('Time range')).toHaveValue('7d')
+    expect(draftFromQuery('?status=drop-table&since=forever')).toEqual(emptyDraft)
+  })
+
   it('reports an unconfigured ledger and offers retry', async () => {
     routes['GET /api/v1/usage/summary'] = () => ({ status: 503, body: { code: 'USAGE_LEDGER_UNAVAILABLE', message: 'usage ledger is not configured' } })
     show()
     const panel = await within(region('Usage summary')).findByRole('alert')
-    expect(panel).toHaveTextContent('The usage ledger is not configured on this server.')
+    expect(panel).toHaveTextContent('Could not load usage summaries: the usage ledger is not configured on this server')
     expect(within(panel).getByRole('button', { name: 'Retry' })).toBeInTheDocument()
   })
 
@@ -161,11 +202,16 @@ describe('Usage requests', () => {
     show()
     const table = await within(region('Requests')).findByRole('table')
     const cells = (id: string) => within(rowOf(table, id)).getAllByRole('cell').map((c) => c.textContent)
-    // time, plane, model/tool, agent, principal, client, status, in, out, cache write, modality, units, cost, latency
+    // time, model / tool with its plane, caller, status, in, out, cost, latency; the rest is in the drawer
     const known = cells('gemini-2.5-flash')
-    expect(known.slice(1, 14)).toEqual(['llmplex', 'gemini-2.5-flash', 'tutor-agent', 'student-1', 'cursor', 'ok', '0', 'unknown', 'unknown', '—', '—', 'USD 0.001135estimated', '1200 ms'])
+    expect(known.slice(1)).toEqual(['gemini-2.5-flashllmplex', 'student-1via tutor-agent', 'ok', '0', 'unknown', 'USD 0.001135estimated', '1200 ms'])
     const denied = cells('search_curriculum')
-    expect(denied.slice(1, 14)).toEqual(['mcplex', 'search_curriculum', '—', '—', '—', 'denied', 'unknown', 'unknown', 'unknown', '—', '—', 'unknown', '5 ms'])
+    expect(denied.slice(1)).toEqual(['search_curriculummcplex', '—', 'denied', 'unknown', 'unknown', 'unknown', '5 ms'])
+    // Cache write, the client and the plane moved to the drawer.
+    fireEvent.click(within(rowOf(table, 'gemini-2.5-flash')).getByRole('button', { name: /Open details for record/ }))
+    const drawer = screen.getByRole('dialog', { name: 'Usage record detail' })
+    const fields = Object.fromEntries(within(drawer).getAllByRole('term').map((t) => [t.textContent, t.nextElementSibling?.textContent]))
+    expect(fields).toMatchObject({ 'Cache write tokens': 'unknown', Plane: 'llmplex', Client: 'cursor', Principal: 'student-1', Agent: 'tutor-agent' })
   })
 
   it('opens a drawer with every metadata field and closes on Escape', async () => {
@@ -202,6 +248,78 @@ describe('Usage requests', () => {
     routes['GET /api/v1/usage/records'] = () => ({ body: { records: [] } })
     show()
     expect(await screen.findByText('No requests match these filters.')).toBeInTheDocument()
+  })
+})
+
+describe('Records with a sparse scan', () => {
+  it('draws the pager under an empty page that carries a cursor and does not claim exhaustion', async () => {
+    routes['GET /api/v1/usage/records'] = (url) => ({ body: url.searchParams.get('cursor') ? { records: [records[1]] } : { records: [], next_cursor: 'SPARSE' } })
+    show()
+    const section = region('Requests')
+    expect(await within(section).findByText('No requests matched in the records scanned so far; choose Older to keep searching.')).toBeInTheDocument()
+    expect(screen.queryByText('No requests match these filters.')).toBeNull()
+    expect(screen.queryByText('No older requests.')).toBeNull()
+    expect(within(section).getByRole('button', { name: 'Newer' })).toBeDisabled()
+    fireEvent.click(within(section).getByRole('button', { name: 'Older' }))
+    await within(section).findByRole('table')
+    expect(lastCall('/api/v1/usage/records').url.searchParams.get('cursor')).toBe('SPARSE')
+    expect(within(section).getByRole('button', { name: 'Newer' })).toBeEnabled()
+  })
+
+  it('keeps Newer on a later empty page with a cursor, and ends plainly on an empty page without one', async () => {
+    routes['GET /api/v1/usage/records'] = (url) => {
+      const c = url.searchParams.get('cursor')
+      return { body: c === 'B' ? { records: [] } : c === 'A' ? { records: [], next_cursor: 'B' } : { records, next_cursor: 'A' } }
+    }
+    show()
+    const section = region('Requests')
+    await within(section).findByRole('table')
+    fireEvent.click(within(section).getByRole('button', { name: 'Older' }))
+    await within(section).findByText(/choose Older to keep searching/)
+    expect(within(section).getByRole('button', { name: 'Newer' })).toBeEnabled()
+    fireEvent.click(within(section).getByRole('button', { name: 'Older' }))
+    expect(await within(section).findByText('No older requests.')).toBeInTheDocument()
+    expect(within(section).getByRole('button', { name: 'Older' })).toBeDisabled()
+    fireEvent.click(within(section).getByRole('button', { name: 'Newer' }))
+    expect(await within(section).findByText(/choose Older to keep searching/)).toBeInTheDocument()
+  })
+
+  it('draws no pager on an empty first page without a cursor', async () => {
+    routes['GET /api/v1/usage/records'] = () => ({ body: { records: [] } })
+    show()
+    const section = region('Requests')
+    await within(section).findByText('No requests match these filters.')
+    expect(within(section).queryByRole('navigation', { name: 'Pagination' })).toBeNull()
+  })
+})
+
+describe('Record drawer feedback', () => {
+  const open = async () => {
+    routes['GET /api/v1/usage/config'] = () => ({ body: { feedback: true } })
+    show()
+    fireEvent.click(await screen.findByRole('button', { name: 'Open details for record ul_known' }))
+    return within(screen.getByRole('dialog'))
+  }
+  it('says feedback is unavailable, not absent, when the detail fetch fails with 404', async () => {
+    routes['GET /api/v1/usage/records/ul_known'] = () => ({ status: 404, body: { message: 'not found' } })
+    const drawer = await open()
+    expect(await drawer.findByText(/Feedback unavailable.*retention window/)).toBeInTheDocument()
+    expect(drawer.queryByText(/No feedback/)).toBeNull()
+    expect(drawer.queryByRole('button', { name: 'Helpful' })).toBeNull()
+  })
+  it('says feedback is unavailable on another error', async () => {
+    routes['GET /api/v1/usage/records/ul_known'] = () => ({ status: 500, body: { message: 'boom' } })
+    const drawer = await open()
+    expect(await drawer.findByText(/Feedback unavailable/)).toBeInTheDocument()
+    expect(drawer.queryByText(/No feedback/)).toBeNull()
+    expect(drawer.queryByRole('button', { name: 'Helpful' })).toBeNull()
+  })
+  it('shows no feedback claim while loading and offers rating once the detail loads', async () => {
+    routes['GET /api/v1/usage/records/ul_known'] = () => ({ body: { ...records[0] } })
+    const drawer = await open()
+    expect(drawer.queryByText(/No feedback yet/)).toBeNull()
+    expect(await drawer.findByText(/No feedback yet/)).toBeInTheDocument()
+    expect(drawer.getByRole('button', { name: 'Helpful' })).toBeInTheDocument()
   })
 })
 
@@ -257,7 +375,7 @@ describe('Model prices', () => {
     fireEvent.click(within(section).getByRole('button', { name: 'Save price' }))
     expect(await within(section).findByText(/was changed by someone else/)).toBeInTheDocument()
     expect(writes).toBe(1)
-    fireEvent.click(within(section).getByRole('button', { name: 'Load latest revision' }))
+    fireEvent.click(within(section).getByRole('button', { name: 'Reload latest version' }))
     await within(section).findByText('Edit price (revision 7)')
     expect(within(section).getByLabelText('Currency')).toHaveValue('EUR')
     fireEvent.click(within(section).getByRole('button', { name: 'Save price' }))
@@ -291,7 +409,7 @@ describe('Model prices', () => {
     const draft = blankDraft()
     expect(priceFromDraft(draft).errors).toEqual(expect.arrayContaining(['Price ID is required (up to 512 characters).', 'Model ID is required.', 'Price at least one meter.']))
     const ok = { ...draft, id: 'p', model_id: 'm', currency: 'usd' }
-    expect(priceFromDraft(ok).errors).toContain('Currency must be three uppercase letters, e.g. USD.')
+    expect(priceFromDraft(ok).errors).toContain('Currency must be three capital letters, e.g. USD.')
     const meter = (numerator: string, denominator: string) => ({ ...draft, id: 'p', model_id: 'm', meters: { ...draft.meters, requests: { numerator, denominator } } })
     expect(priceFromDraft(meter('0', '1')).price?.meters).toEqual({ requests: { numerator: 0, denominator: 1 } }) // free meter is valid
     expect(priceFromDraft(meter('1', '0')).errors[0]).toMatch(/denominator/)
@@ -310,11 +428,13 @@ describe('Model prices', () => {
 })
 
 describe('QuotaPlex navigation', () => {
-  it('links the Overview tab to the Usage sub-route', async () => {
-    show(<QuotaOverview />)
+  it('has Overview and Budgets tabs; the usage ledger is the Usage screen, not a QuotaPlex tab', async () => {
+    show(<QuotaOverview />, '/quotaplex')
     const nav = screen.getByRole('navigation', { name: 'QuotaPlex sections' })
     expect(within(nav).getByRole('link', { name: 'Overview' })).toHaveAttribute('aria-current', 'page')
-    expect(within(nav).getByRole('link', { name: 'Usage' })).toHaveAttribute('href', '/quotaplex/usage')
+    expect(within(nav).getByRole('link', { name: 'Budgets' })).toHaveAttribute('href', '/quotaplex/budgets')
+    expect(within(nav).queryByRole('link', { name: 'Usage' })).toBeNull()
+    expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1)
     await screen.findByText('team · revision 1')
   })
 })

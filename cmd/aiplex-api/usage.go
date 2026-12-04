@@ -21,7 +21,7 @@ func configureUsageLedger(store registry.Store, cfg *config.Config, connected *a
 	}); ok {
 		ledger = durable.UsageLedger(cfg.EffectiveUsageRetention())
 	} else {
-		ledger = usageledger.NewMemoryStore()
+		ledger = newMemoryUsageLedger(cfg)
 	}
 	recorder := usageledger.NewRecorder(ledger, usageledger.WithErrorHandler(func(record usageledger.Record, err error) {
 		// Never log usage contents beyond identifiers; records hold no payloads.
@@ -33,6 +33,13 @@ func configureUsageLedger(store registry.Store, cfg *config.Config, connected *a
 	handler := api.NewUsageHandler(ledger, connected.Tenant, cfg.DevelopmentMode)
 	handler.Prices = connected.ModelPrices
 	return handler
+}
+
+// newMemoryUsageLedger honors the configured retention window like the durable
+// stores do. WithRetention ignores zero, and EffectiveUsageRetention never
+// returns zero, so the window is always explicit.
+func newMemoryUsageLedger(cfg *config.Config) usageledger.Store {
+	return usageledger.NewMemoryStore(usageledger.WithRetention(cfg.EffectiveUsageRetention()))
 }
 
 // mountHookPolicies serves /api/v1/hooks/policies: hook-policy tenant

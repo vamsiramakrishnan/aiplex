@@ -85,19 +85,29 @@ describe('Usage records with units', () => {
     show()
     const table = await within(region('Requests')).findByRole('table')
     const heads = within(table).getAllByRole('columnheader').map((h) => h.textContent)
-    expect(heads).toEqual(expect.arrayContaining(['Cache write', 'Modality tokens', 'Units']))
+    expect(heads).toEqual(['Time', 'Model / tool', 'Caller', 'Status', 'Tokens in', 'Tokens out', 'Cost', 'Latency'])
     const cell = (id: string, header: string) => cellsOf(rowOf(table, id))[heads.indexOf(header)]
-    expect(cell('rt-model', 'Units')).toBe('Audio input 0s, Voice session 1m 30s')
-    expect(cell('rt-model', 'Modality tokens')).toBe('Input text 7, Input audio 0, Output image 4')
     expect(cell('rt-model', 'Tokens in')).toBe('10')
-    expect(cell('rt-model', 'Cache write')).toBe('0') // a reported zero
-    expect(cell('img-model', 'Units')).toBe('2 images (1024x1024 high)')
-    // Unreported: unknown for token counters, absent for units and modalities; never 0.
     expect(cell('img-model', 'Tokens in')).toBe('unknown')
-    expect(cell('img-model', 'Cache write')).toBe('unknown')
-    expect(cell('img-model', 'Modality tokens')).toBe('—')
-    expect(cell('gpt-x', 'Units')).toBe('—')
-    expect(cell('gpt-x', 'Cache write')).toBe('unknown')
+    // Units, modality splits and the cache-write counter are in the drawer.
+    const drawerFields = (recordId: string) => {
+      fireEvent.click(screen.getByRole('button', { name: `Open details for record ${recordId}` }))
+      const drawer = screen.getByRole('dialog', { name: 'Usage record detail' })
+      const fields = Object.fromEntries(within(drawer).getAllByRole('term').map((t) => [t.textContent, t.nextElementSibling?.textContent]))
+      fireEvent.click(within(drawer).getByRole('button', { name: 'Close' }))
+      return fields
+    }
+    expect(drawerFields('ul_voice')).toMatchObject({
+      'Audio input (unit)': '0s', 'Voice session (unit)': '1m 30s',
+      'Input text tokens (part of input)': '7', 'Input audio tokens (part of input)': '0', 'Output image tokens (part of output)': '4',
+      'Cache write tokens': '0', // a reported zero
+    })
+    // Unreported: unknown, never 0.
+    expect(drawerFields('ul_image')).toMatchObject({
+      'Generated images (unit)': '2 images (1024x1024 high)',
+      'Cache write tokens': 'unknown', 'Input text tokens (part of input)': 'unknown',
+    })
+    expect(drawerFields('ul_shed')).toMatchObject({ 'Voice session (unit)': 'unknown', 'Cache write tokens': 'unknown' })
     expect(within(rowOf(table, 'rt-model')).getByTitle('Part of a provider batch job')).toHaveTextContent('batch')
     expect(within(rowOf(table, 'img-model')).queryByTitle('Part of a provider batch job')).not.toBeInTheDocument()
   })
@@ -171,17 +181,17 @@ describe('Usage summary with units', () => {
     expect(within(totals).getByRole('group', { name: 'Tokens' })).toHaveTextContent('Input 15')
     const table = await within(region('Usage summary')).findByRole('table')
     const heads = within(table).getAllByRole('columnheader').map((h) => h.textContent)
-    expect(heads).toEqual(expect.arrayContaining(['Cache write tokens', 'Modality tokens (part of input / output)', 'Units (not tokens)', 'Batch']))
+    expect(heads).toEqual(expect.arrayContaining(['Cache write tokens', 'Modality tokens', 'Units', 'Batch']))
     const rt = cellsOf(rowOf(table, 'rt-model'))
     const plain = cellsOf(rowOf(table, 'plain'))
     const at = (cells: (string | null)[], header: string) => cells[heads.indexOf(header) - 1] // the group name is a row header, not a cell
     expect(at(rt, 'Cache write tokens')).toBe('0')
-    expect(at(rt, 'Modality tokens (part of input / output)')).toBe('Input text: 7Input audio: 0')
-    expect(at(rt, 'Units (not tokens)')).toBe('Voice session: 2m 30s (2 records)Generated images: 0 images (1 record)')
+    expect(at(rt, 'Modality tokens')).toBe('Input text: 7Input audio: 0')
+    expect(at(rt, 'Units')).toBe('Voice session2m 30s (2 records)Generated images0 images (1 record)')
     expect(at(rt, 'Batch')).toBe('1')
     expect(at(plain, 'Cache write tokens')).toBe('unknown')
-    expect(at(plain, 'Modality tokens (part of input / output)')).toBe('—')
-    expect(at(plain, 'Units (not tokens)')).toBe('—')
+    expect(at(plain, 'Modality tokens')).toBe('—')
+    expect(at(plain, 'Units')).toBe('—')
     expect(at(plain, 'Batch')).toBe('—')
   })
 })
@@ -261,9 +271,6 @@ describe('Tool call response size and duration', () => {
     routes['GET /api/v1/usage/records'] = () => ({ body: { records: [tool, absent] } })
     show()
     const table = await within(region('Requests')).findByRole('table')
-    const heads = within(table).getAllByRole('columnheader').map((h) => h.textContent)
-    expect(cellsOf(rowOf(table, 'tool-model'))[heads.indexOf('Units')]).toBe('Tool response 0 bytes, Tool duration 90,000 ms')
-    expect(cellsOf(rowOf(table, 'plain-model'))[heads.indexOf('Units')]).toBe('—')
     fireEvent.click(await screen.findByRole('button', { name: 'Open details for record ul_tool' }))
     let drawer = screen.getByRole('dialog', { name: 'Usage record detail' })
     const fields = () => Object.fromEntries(within(drawer).getAllByRole('term').map((t) => [t.textContent, t.nextElementSibling?.textContent]))

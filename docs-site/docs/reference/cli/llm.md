@@ -558,11 +558,12 @@ Examples:
   aiplex llm usage --since 24h --limit 20
 
 Flags:
-      --agent string   Filter by agent ID
-  -h, --help           help for usage
-      --limit int      Maximum records (1–1000) (default 100)
-      --model string   Filter by model ID
-      --since string   Start of window: duration like 24h, 7d, or an RFC3339 time
+      --agent string    Filter by agent ID
+      --cursor string   Continue from the next_cursor of a previous page
+  -h, --help            help for usage
+      --limit int       Maximum records (1–1000) (default 100)
+      --model string    Filter by model ID
+      --since string    Start of window: duration like 24h, 7d, or an RFC3339 time
 
 Global Flags:
       --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)

@@ -263,3 +263,47 @@ func TestSDKAccessPointLabelsAndToolAndA2ACorrelationOptions(t *testing.T) {
 		}
 	}
 }
+
+func TestListConnectionToolsIncompletePagination(t *testing.T) {
+	ctx := context.Background()
+	t.Run("repeated cursor", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"a"}],"nextCursor":"same"}}`))
+		}))
+		defer srv.Close()
+		tools, err := aiplex.NewClient(srv.URL).ListConnectionTools(ctx, "c")
+		if !errors.Is(err, aiplex.ErrToolListIncomplete) || tools != nil {
+			t.Fatalf("tools=%v err=%v", tools, err)
+		}
+	})
+	t.Run("never ends", func(t *testing.T) {
+		var n int
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n++
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"a"}],"nextCursor":"c` + strings.Repeat("x", n) + `"}}`))
+		}))
+		defer srv.Close()
+		tools, err := aiplex.NewClient(srv.URL).ListConnectionTools(ctx, "c")
+		if !errors.Is(err, aiplex.ErrToolListIncomplete) || tools != nil || n != 20 {
+			t.Fatalf("tools=%v err=%v pages=%d", tools, err, n)
+		}
+	})
+	t.Run("finishes", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				Params struct{ Cursor string } `json:"params"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			if req.Params.Cursor == "" {
+				_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"a"}],"nextCursor":"p2"}}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"b"}]}}`))
+		}))
+		defer srv.Close()
+		tools, err := aiplex.NewClient(srv.URL).ListConnectionTools(ctx, "c")
+		if err != nil || len(tools) != 2 {
+			t.Fatalf("tools=%v err=%v", tools, err)
+		}
+	})
+}

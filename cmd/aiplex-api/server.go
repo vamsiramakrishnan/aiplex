@@ -38,7 +38,7 @@ type serverOptions struct {
 	store registry.Store
 	// identity replaces the identity validator built from configuration.
 	identity *auth.WIFValidator
-	// tapeAdmin replaces the runtime admin client; simulations are explicit.
+	// tapeAdmin replaces the runtime admin client (tests inject stubs).
 	tapeAdmin api.TapeAdmin
 	// officialRegistryURL replaces the public MCP registry origin.
 	officialRegistryURL string
@@ -382,6 +382,9 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 			OTelMetricsExported: opts.metricsExported,
 			OTelLogsExported:    opts.logsExported,
 			DevelopmentMode:     cfg.DevelopmentMode,
+			// Same rule the validator applies when it matches bindings;
+			// read per call because federation is attached after construction.
+			RoleBindingPinsRequired: wifValidator.RoleBindingPinsRequired(),
 		}
 	}
 	subsystemProbes := func(pctx context.Context) []api.SubsystemProbe {
@@ -425,7 +428,7 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 			{Name: "modules", Healthy: modHealthy, Detail: modDetail},
 			{Name: "otel", Healthy: true, Detail: otelDetail},
 			{Name: "iap", Healthy: true, Detail: iapDetail},
-			{Name: "audit", Healthy: auditStore != nil, Detail: storageBackend},
+			{Name: "audit", Healthy: auditStore != nil, Detail: auditProbeDetail(auditStore, storageBackend)},
 		}
 	}
 
@@ -489,8 +492,9 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 	if api.TenantOptional() {
 		log.Warn().Msg(api.RequireTenantEnv + "=0 — callers with no tenant see every tenant's runs; use only on a single-tenant deployment")
 	}
-	// Missing Tape configuration leaves run reads available, but only explicit
-	// development mode may simulate successful operator actions.
+	// Missing Tape configuration leaves run reads available. Operator actions are
+	// refused with 503 TAPE_UNAVAILABLE in every mode, development included: the
+	// API never answers success for an action it did not send to Tape.
 	if opts.tapeAdmin != nil {
 		runsH = runsH.WithTapeAdmin(opts.tapeAdmin)
 	} else if tapeAdmin, ok := api.NewGRPCTapeAdmin(); ok {
@@ -511,11 +515,12 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 			s.closers = append(s.closers, func() { retention.Close() })
 			log.Info().Dur("interval", interval).Msg("retention reactor started")
 		}
-	} else if cfg.DevelopmentMode {
-		log.Warn().Msg("TAPE_URL not set — operator actions are no-ops (NoopTapeAdmin)")
 	} else {
 		runsH = runsH.WithTapeAdmin(api.UnavailableTapeAdmin{})
-		log.Warn().Msg("TAPE_URL not set — operator actions are unavailable")
+		log.Warn().Msg("TAPE_URL not set — operator actions are refused (503 TAPE_UNAVAILABLE)")
+		if os.Getenv("AIPLEX_RETENTION_ENABLED") == "1" {
+			log.Warn().Msg("AIPLEX_RETENTION_ENABLED is set but TAPE_URL is not: the retention reactor is not started")
+		}
 	}
 
 	// Router
@@ -787,4 +792,13 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 
 	s.handler = r
 	return s, nil
+}
+
+// auditProbeDetail names where the audit log is kept. Only the SQL backends persist it; with any other backend,
+// Firestore included, it stays in memory and is lost on restart, so the probe must not name the storage backend.
+func auditProbeDetail(store audit.Store, storageBackend string) string {
+	if _, inMemory := store.(*audit.MemoryStore); inMemory {
+		return "memory"
+	}
+	return storageBackend
 }

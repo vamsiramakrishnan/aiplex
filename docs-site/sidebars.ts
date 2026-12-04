@@ -42,6 +42,7 @@ const sidebars: SidebarsConfig = {
       label: 'Guides',
       link: {type: 'doc', id: 'guides/index'},
       items: [
+        'guides/console',
         {
           type: 'category',
           label: 'Agents · A2APlex',

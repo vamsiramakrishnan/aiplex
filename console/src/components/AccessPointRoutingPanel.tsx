@@ -1,17 +1,14 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { errorStatus, getAccessPointRouting, purgeAccessPointCache, type AccessPointRouting, type RoutedBackend, type RoutingOutcome } from '../api/accessPoints'
 import { UNKNOWN } from '../api/usage'
-
-const btn = 'px-3 py-1.5 text-sm rounded border border-gray-300 dark:border-gray-700 hover:bg-gray-100 dark:hover:bg-gray-800'
+import { Button, ConfirmAction, EmptyState, Loading, Notice, Section, Table, Td, Th, ReloadButton } from './ui'
+import { formatTime } from '../lib/format'
 
 /** A value the API did not send is unknown: never 0, never blank, never "healthy" or "closed". */
 const text = (v: unknown): string => (typeof v === 'string' && v !== '' ? v : UNKNOWN)
 const num = (v: unknown): string => (typeof v === 'number' && Number.isFinite(v) ? String(v) : UNKNOWN)
-const when = (v: string): string => {
-  const d = new Date(v)
-  return Number.isNaN(d.getTime()) ? UNKNOWN : d.toLocaleTimeString()
-}
+const when = (v: string): string => formatTime(v)
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 /**
@@ -39,6 +36,8 @@ export default function AccessPointRoutingPanel({ accessPointId, isAdmin }: { ac
   const queryClient = useQueryClient()
   const [confirming, setConfirming] = useState(false)
   const routing = useQuery({ queryKey: ['ap-routing', accessPointId], queryFn: () => getAccessPointRouting(accessPointId) })
+  const purgeRef = useRef<HTMLButtonElement>(null)
+  // Cancelling returns focus to Purge cache.
   const purge = useMutation({
     mutationFn: () => purgeAccessPointCache(accessPointId),
     onSuccess: () => { void queryClient.invalidateQueries({ queryKey: ['ap-routing', accessPointId] }) },
@@ -48,53 +47,44 @@ export default function AccessPointRoutingPanel({ accessPointId, isAdmin }: { ac
   const purgedCount = purge.data?.purged
   const purgeScope = purge.data?.process_local === true ? ' (this API process)' : ''
   return (
-    <section aria-label="Routing" className="space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-lg font-medium">Routing</h3>
-        <div className="flex flex-wrap gap-2">
-          <button type="button" className={btn} onClick={() => void routing.refetch()} disabled={routing.isFetching}>Refresh routing state</button>
-          {isAdmin && !confirming && <button type="button" className={btn} onClick={() => setConfirming(true)} disabled={purge.isPending}>Purge cache</button>}
-        </div>
-      </div>
-
+    <Section
+      title="Routing"
+      actions={<>
+        <ReloadButton onClick={() => void routing.refetch()} fetching={routing.isFetching} label="Reload routing state" />
+        {routing.data?.cache_store && <Button ref={purgeRef} onClick={() => setConfirming(true)} disabled={purge.isPending} disabledReason={isAdmin ? undefined : 'Purging the cache requires the admin role.'} aria-expanded={confirming}>Purge cache</Button>}
+      </>}
+    >
       {isAdmin && confirming && (
-        <span role="group" aria-label="Confirm purge" className="flex flex-wrap items-center gap-2 text-sm">
-          <span>
-            Remove the cached answers of {accessPointId}?
-            {routing.data?.process_local === true && ' This clears only the API process that answers; other replicas keep their own cache.'}
-          </span>
-          <button type="button" onClick={() => purge.mutate()} disabled={purge.isPending} className="px-3 py-1.5 text-sm bg-status-denied-fg text-status-denied-bg rounded disabled:opacity-50">
-            {purge.isPending ? 'Purging…' : 'Confirm purge'}
-          </button>
-          <button type="button" className={btn} onClick={() => setConfirming(false)} disabled={purge.isPending}>Cancel</button>
-        </span>
+        <ConfirmAction
+          message={<>Remove the cached answers of {accessPointId}?{routing.data?.process_local === true && ' This clears only the API process that answers; other replicas keep their own cache.'}</>}
+          confirmLabel="Confirm purge" pendingLabel="Purging…" pending={purge.isPending}
+          onConfirm={() => purge.mutate()}
+          onCancel={() => { setConfirming(false); setTimeout(() => purgeRef.current?.focus(), 0) }} />
       )}
       {purge.isError && (
-        <p role="alert" className="text-sm text-status-denied-fg">
+        <Notice tone="denied" role="alert">
           {errorStatus(purge.error) === 403 ? 'Purging the cache requires the admin role.' : `Could not purge the cache: ${messageOf(purge.error)}`}
-        </p>
+        </Notice>
       )}
       {purge.isSuccess && (
-        <p role="status" className="text-sm">
+        <Notice tone="ok" role="status">
           {typeof purgedCount === 'number'
             ? `Removed ${purgedCount} cached answers of access point ${accessPointId}${purgeScope}.`
             : `The API did not say how many cached answers were removed${purgeScope}.`}
-        </p>
+        </Notice>
       )}
 
-      {routing.isPending && <p role="status" className="text-sm text-gray-600 dark:text-gray-400">Loading routing state…</p>}
+      {routing.isPending && <Loading label="Loading routing state" />}
       {routing.isError && (
-        <div role="alert" className="flex items-center gap-3 rounded border border-status-denied-fg p-3 text-sm text-status-denied-fg">
-          <span>
-            {routing.data
-              ? `The latest refresh of routing state failed (${messageOf(routing.error)}). The figures shown are from the last successful refresh at ${new Date(routing.dataUpdatedAt).toLocaleTimeString()}.`
-              : `Could not load routing state: ${messageOf(routing.error)}.`}
-          </span>
-          <button type="button" className={btn} onClick={() => void routing.refetch()}>Retry</button>
-        </div>
+        <Notice tone="denied" role="alert">
+          {routing.data
+            ? `The latest refresh of routing state failed (${messageOf(routing.error)}). The figures shown are from the last successful refresh at ${formatTime(new Date(routing.dataUpdatedAt).toISOString())}.`
+            : `Could not load routing state: ${messageOf(routing.error)}.`}
+          {' '}<Button variant="link" onClick={() => void routing.refetch()}>Retry</Button>
+        </Notice>
       )}
       {routing.data && <RoutingView view={routing.data} />}
-    </section>
+    </Section>
   )
 }
 
@@ -104,48 +94,46 @@ function RoutingView({ view }: { view: AccessPointRouting }) {
     <div className="space-y-4">
       {!Array.isArray(models) && <p className="text-sm">Routed models: {UNKNOWN}</p>}
       {Array.isArray(models) && models.length === 0 && (
-        <p className="text-sm text-gray-600 dark:text-gray-400">No routed models: this access point has no backends, routing or cache.</p>
+        <EmptyState>No routed models: this access point has no backends, routing or cache.</EmptyState>
       )}
       {Array.isArray(models) && models.map((m, i) => (
-        <div key={`${m.name ?? 'model'}-${i}`} className="space-y-1">
-          <h4 className="font-mono text-sm">{text(m.name)}</h4>
+        <Section level={3} key={`${m.name ?? 'model'}-${i}`} title={text(m.name)}>
           <p className="text-sm">Strategy: <span className="font-semibold">{text(m.strategy)}</span></p>
-          {!Array.isArray(m.backends) ? <p className="text-sm">Backends: {UNKNOWN}</p> : m.backends.length === 0 ? <p className="text-sm text-gray-600 dark:text-gray-400">No backends.</p> : (
-            <table className="w-full text-left text-sm">
-              <caption className="sr-only">{`Backends of ${text(m.name)}`}</caption>
+          {!Array.isArray(m.backends) ? <p className="text-sm">Backends: {UNKNOWN}</p> : m.backends.length === 0 ? <EmptyState>No backends.</EmptyState> : (
+            <Table caption={`Backends of ${text(m.name)}`}>
               <thead>
-                <tr className="text-xs text-gray-600 dark:text-gray-400">
-                  <th scope="col" className="py-1 pr-4">Order</th>
-                  <th scope="col" className="pr-4">Backend</th>
-                  <th scope="col" className="pr-4">Weight</th>
-                  <th scope="col" className="pr-4">Priority</th>
-                  <th scope="col" className="pr-4">Breaker</th>
-                  <th scope="col" className="pr-4">Consecutive failures</th>
-                  <th scope="col">Recent outcomes</th>
+                <tr>
+                  <Th align="right">Order</Th>
+                  <Th>Backend</Th>
+                  <Th align="right">Weight</Th>
+                  <Th align="right">Priority</Th>
+                  <Th>Breaker</Th>
+                  <Th align="right">Consecutive failures</Th>
+                  <Th>Recent outcomes</Th>
                 </tr>
               </thead>
               <tbody>
                 {m.backends.map((b, j) => (
-                  <tr key={j} className="border-t border-gray-200 dark:border-gray-800">
-                    <td className="py-1 pr-4">{j + 1}</td>
-                    <td className="pr-4 font-mono text-xs">{`${text(b.surface_ref)}/${text(b.native_model)}`}</td>
-                    <td className="pr-4">{num(b.weight)}</td>
-                    <td className="pr-4">{num(b.priority)}</td>
-                    <td className="pr-4">{breakerText(b)}</td>
-                    <td className="pr-4">{num(b.breaker?.consecutive_failures)}</td>
-                    <td className="text-xs">{recentText(b.breaker?.recent)}</td>
+                  <tr key={j}>
+                    <Td numeric>{j + 1}</Td>
+                    <Td mono>{`${text(b.surface_ref)}/${text(b.native_model)}`}</Td>
+                    <Td numeric>{num(b.weight)}</Td>
+                    <Td numeric>{num(b.priority)}</Td>
+                    <Td>{breakerText(b)}</Td>
+                    <Td numeric>{num(b.breaker?.consecutive_failures)}</Td>
+                    <Td className="text-xs">{recentText(b.breaker?.recent)}</Td>
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </Table>
           )}
-        </div>
+        </Section>
       ))}
       {view.cache_store && (
         <p className="text-sm">Response cache (this process): {num(view.cache_store.entries)} entries, {num(view.cache_store.bytes)} of {num(view.cache_store.max_bytes)} bytes</p>
       )}
-      {view.process_local === true && <p className="text-xs text-gray-600 dark:text-gray-400">State is per API process and in memory: other replicas keep their own.</p>}
-      {typeof view.process_local !== 'boolean' && <p className="text-xs text-gray-600 dark:text-gray-400">Scope of this state: unknown.</p>}
+      {view.process_local === true && <p className="text-xs text-muted">State is per API process and in memory: other replicas keep their own.</p>}
+      {typeof view.process_local !== 'boolean' && <p className="text-xs text-muted">Scope of this state: unknown.</p>}
     </div>
   )
 }

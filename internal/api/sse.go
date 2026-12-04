@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -134,37 +135,48 @@ func mustJSON(v any) string {
 	return string(b)
 }
 
-func (h *SSEHandler) sendStats(w http.ResponseWriter, flusher http.Flusher, r *http.Request) {
-	ctx := r.Context()
-
-	// Gather stats (same as dashboard handler)
-	instances, _ := h.store.ListInstances(ctx, "")
-	agents, _ := h.store.ListAgents(ctx)
-	delegations, _ := h.store.CountDelegations(ctx)
-	denials, _ := h.store.CountPolicyDenialsSince(ctx, time.Now().Add(-24*time.Hour))
-
-	var running, mcplex, a2aplex, llmplex, skillsplex int
-	for _, inst := range instances {
-		if inst.Status == "running" {
-			running++
-		}
-		switch inst.Plane {
-		case "mcplex":
-			mcplex++
-		case "a2aplex":
-			a2aplex++
-		case "llmplex":
-			llmplex++
-		case "skillsplex":
-			skillsplex++
-		}
+// statsPayload reads the dashboard figures. A figure whose store read failed is
+// nil (JSON null): unknown is never zero, so the client keeps its last known
+// value instead of showing 0.
+func (h *SSEHandler) statsPayload(ctx context.Context, now time.Time) map[string]any {
+	out := map[string]any{
+		"total_instances": nil, "running": nil, "mcplex": nil, "a2aplex": nil, "llmplex": nil, "skillsplex": nil,
+		"agents": nil, "delegations": nil, "denials": nil,
+		"timestamp": now.Format(time.RFC3339),
 	}
+	if instances, err := h.store.ListInstances(ctx, ""); err == nil {
+		var running, mcplex, a2aplex, llmplex, skillsplex int
+		for _, inst := range instances {
+			if inst.Status == "running" {
+				running++
+			}
+			switch inst.Plane {
+			case "mcplex":
+				mcplex++
+			case "a2aplex":
+				a2aplex++
+			case "llmplex":
+				llmplex++
+			case "skillsplex":
+				skillsplex++
+			}
+		}
+		out["total_instances"], out["running"] = len(instances), running
+		out["mcplex"], out["a2aplex"], out["llmplex"], out["skillsplex"] = mcplex, a2aplex, llmplex, skillsplex
+	}
+	if agents, err := h.store.ListAgents(ctx); err == nil {
+		out["agents"] = len(agents)
+	}
+	if delegations, err := h.store.CountDelegations(ctx); err == nil {
+		out["delegations"] = delegations
+	}
+	if denials, err := h.store.CountPolicyDenialsSince(ctx, now.Add(-24*time.Hour)); err == nil {
+		out["denials"] = denials
+	}
+	return out
+}
 
-	data := fmt.Sprintf(`{"total_instances":%d,"running":%d,"mcplex":%d,"a2aplex":%d,"llmplex":%d,"skillsplex":%d,"agents":%d,"delegations":%d,"denials":%d,"timestamp":"%s"}`,
-		len(instances), running, mcplex, a2aplex, llmplex, skillsplex,
-		len(agents), delegations, denials,
-		time.Now().Format(time.RFC3339))
-
-	fmt.Fprintf(w, "event: stats\ndata: %s\n\n", data)
+func (h *SSEHandler) sendStats(w http.ResponseWriter, flusher http.Flusher, r *http.Request) {
+	fmt.Fprintf(w, "event: stats\ndata: %s\n\n", mustJSON(h.statsPayload(r.Context(), time.Now())))
 	flusher.Flush()
 }

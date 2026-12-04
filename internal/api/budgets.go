@@ -327,7 +327,7 @@ type BudgetSpender struct {
 	Requests           int64                   `json:"requests"`
 	Tokens             map[string]int64        `json:"tokens,omitempty"`
 	Cost               []usageledger.CostTotal `json:"cost,omitempty"`
-	UnknownCostRecords int64                   `json:"unknown_cost_records,omitempty"`
+	UnknownCostRecords int64                   `json:"unknown_cost_records"`
 }
 
 // BudgetChild is a child budget's own counters.

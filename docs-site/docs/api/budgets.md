@@ -65,11 +65,11 @@ Validation errors answer `400 INVALID_SPEC` with `details.field` naming the spec
   "thresholds": [50, 80, 100],
   "threshold_events": [{"percent": 50, "at": "2026-11-05T10:00:00Z", "consumed": "125.000000"}],
   "children": [{"id": "platform-chat", "unit": "cost", "currency": "USD", "limit": "10.000000", "spent": "1.000000", "reserved": "0.000000", "remaining": "9.000000"}],
-  "top_spenders": [{"principal_id": "principal-...", "requests": 12, "cost": [{"currency": "USD", "basis": "settled", "amount": "12500000", "scale": 6}]}]
+  "top_spenders": [{"principal_id": "principal-...", "requests": 12, "cost": [{"currency": "USD", "basis": "settled", "amount": "12500000", "scale": 6}], "unknown_cost_records": 0}]
 }
 ```
 
-Amounts are exact decimal strings (whole numbers for `tokens` and `requests`). A direct member of the budget receives only `id`, `display_name`, `parent`, `unit`, `currency`, `limit`, `spent`, `reserved`, `remaining`, `over_limit` and `window`. Operators also receive the fields from `unknown_cost_requests` down (`unknown_cost_requests` and `on_unknown_cost` for cost budgets only). `top_spenders` comes from the usage ledger and needs the admin role. A caller who is not a direct member, including one whose group membership is unknown, receives `404 NOT_FOUND`, the same answer as a missing budget.
+Amounts are exact decimal strings (whole numbers for `tokens` and `requests`). A direct member of the budget receives only `id`, `display_name`, `parent`, `unit`, `currency`, `limit`, `spent`, `reserved`, `remaining`, `over_limit` and `window`. Operators also receive the fields from `unknown_cost_requests` down (`unknown_cost_requests` and `on_unknown_cost` for cost budgets only). `top_spenders` comes from the usage ledger and needs the admin role; each spender's `unknown_cost_records` is the number of its records with no cost, always present, so `0` means every record was priced. A caller who is not a direct member, including one whose group membership is unknown, receives `404 NOT_FOUND`, the same answer as a missing budget.
 
 ## POST /api/v1/budgets/preview
 

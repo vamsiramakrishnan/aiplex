@@ -10,7 +10,7 @@ import { MemoryRouter } from 'react-router-dom'
 
 vi.mock('../api/client', () => ({ listModules: vi.fn(), getCatalog: vi.fn(), deployInstance: vi.fn(), applyManifest: vi.fn() }))
 let session = { token: 'first', isAuthenticated: true }
-vi.mock('../hooks/useAuth', () => ({ useAuth: () => session }))
+vi.mock('../hooks/useAuth', () => ({ useAuth: () => session, useOptionalAuth: () => null }))
 
 const llm = { name: 'llmplex', version: '1.0.0', contract_version: 'v1', navigation: [{ path: '/llmplex', title: 'LLMPlex' }] }
 
@@ -28,12 +28,12 @@ describe('Module discovery', () => {
   it('blocks disabled routes and failed discovery', async () => {
     vi.mocked(listModules).mockResolvedValue([])
     const { unmount } = render(<ModuleProvider><RequireModule name="llmplex"><p>Protected module</p></RequireModule></ModuleProvider>)
-    await screen.findByText('This module is not enabled on this Aiplex server.')
+    await screen.findByText('This module is not enabled on this AIPlex server.')
     expect(screen.queryByText('Protected module')).toBeNull()
     unmount()
     vi.mocked(listModules).mockRejectedValue(new Error('unavailable'))
     render(<ModuleProvider><RequireModule name="llmplex"><p>Protected module</p></RequireModule></ModuleProvider>)
-    await screen.findByText('Module discovery unavailable: unavailable')
+    await screen.findByText('Could not load modules: unavailable')
     expect(screen.queryByText('Protected module')).toBeNull()
   })
 
@@ -54,8 +54,8 @@ describe('Module discovery', () => {
     vi.mocked(getCatalog).mockResolvedValue({ templates: [], total: 0, page: 0, page_size: 20 })
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     render(<MemoryRouter initialEntries={['/deploy?plane=mcplex&template=secret']}><QueryClientProvider client={client}><ModuleProvider><Deploy /></ModuleProvider></QueryClientProvider></MemoryRouter>)
-    await screen.findByRole('button', { name: /^LLMPlex/ })
-    expect(screen.queryByRole('button', { name: /^MCPlex/ })).toBeNull()
+    await screen.findByRole('radio', { name: /^LLMPlex/ })
+    expect(screen.queryByRole('radio', { name: /^MCPlex/ })).toBeNull()
     await waitFor(() => expect(getCatalog).toHaveBeenCalledWith('llmplex'))
     expect(vi.mocked(getCatalog).mock.calls.every(([plane]) => plane === 'llmplex')).toBe(true)
     client.clear()
@@ -66,7 +66,7 @@ describe('Module discovery', () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     render(<MemoryRouter initialEntries={['/deploy?plane=clientplex']}><QueryClientProvider client={client}><ModuleProvider><Deploy /></ModuleProvider></QueryClientProvider></MemoryRouter>)
     await screen.findByText('No deployable modules are enabled.')
-    expect(screen.queryByRole('button', { name: /^ClientPlex/ })).toBeNull()
+    expect(screen.queryByRole('radio', { name: /^ClientPlex/ })).toBeNull()
     client.clear()
   })
 })

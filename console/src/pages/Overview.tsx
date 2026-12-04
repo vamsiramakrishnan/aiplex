@@ -1,8 +1,7 @@
-import { useId, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useQueries, useQuery } from '@tanstack/react-query'
 import {
-  SINCE_PRESETS,
   SUBJECT_KINDS,
   firstTabWithRows,
   listAllOverviewAccessPoints,
@@ -14,19 +13,24 @@ import { listTenants } from '../api/tenants'
 import AccessPointStrip from '../components/AccessPointStrip'
 import SubjectDetailPanel from '../components/SubjectDetailPanel'
 import SubjectsPanel from '../components/SubjectsPanel'
+import { LinkButton, Loading, Notice, Page, PageHeader, Section, Stat, StatusBadge, Tabs, TextLink, TimeRangeField } from '../components/ui'
 import { useAccess } from '../hooks/useAccess'
+import { UNKNOWN, countNoun, formatCount, presetSince, sumCounts, usageSummary } from '../api/usage'
 import Home from './Home'
 
-const TAB_LABEL: Record<SubjectKind, string> = { agent: 'Agents', user: 'Users', client: 'Clients' }
+/** The ranges the subjects endpoint accepts: a subset of TIME_PRESETS. The control stays in the header, so a filter panel does not push the summary down. */
+const SINCE_PRESETS = ['24h', '7d', '30d'] as const satisfies readonly SincePreset[]
 
-/** Landing page: single-pane-of-glass command center for single- & multi-tenant AIPlex systems. */
+const TAB_LABEL: Record<SubjectKind, string> = { agent: 'Agents', user: 'Users', client: 'Clients' }
+const TABS = SUBJECT_KINDS.map((k) => ({ id: k, label: TAB_LABEL[k] }))
+
+/** Landing page: callers, access points, quota coverage and recorded usage for operators; the reduced Home for everyone else. */
 export default function Overview() {
   const access = useAccess()
   return access.isOperator ? <OperatorOverview /> : <Home />
 }
 
 function OperatorOverview() {
-  const uid = useId()
   const access = useAccess()
   const [chosen, setChosen] = useState<SubjectKind | null>(null)
   const [since, setSince] = useState<SincePreset>('24h')
@@ -45,6 +49,11 @@ function OperatorOverview() {
   const counts = Object.fromEntries(
     SUBJECT_KINDS.map((k, i) => [k, probes[i].isError ? 0 : probes[i].data?.subjects.length]),
   ) as Partial<Record<SubjectKind, number | undefined>>
+  // What the summary shows: a list that failed is unknown, one still loading is not shown yet.
+  const shownCount = (k: SubjectKind): string => {
+    const p = probes[SUBJECT_KINDS.indexOf(k)]
+    return p.isError ? UNKNOWN : p.data ? String(p.data.subjects.length) : '—'
+  }
 
   const apOverviewQuery = useQuery({
     queryKey: ['overview-access-point-list'],
@@ -66,22 +75,29 @@ function OperatorOverview() {
   const kind: SubjectKind | null = chosen ?? (decided.current?.since === since ? decided.current.kind : null)
   const [open, setOpen] = useState<{ kind: SubjectKind; id: string } | null>(null)
 
-  // Derive honest single-pane KPI metrics without ever coercing unknown cost/usage to zero.
-  const toNum = (v: number | string | null | undefined): number => {
-    const n = typeof v === 'number' ? v : typeof v === 'string' ? Number(v) : 0
-    return Number.isFinite(n) ? n : 0
-  }
-  const allLoadedSubjects = probes.flatMap((p) => p.data?.subjects ?? [])
+  // Traffic, denials, errors and unpriced records come from one ledger summary for the window. Summing the
+  // agent, user and client lists would count a request that appears in more than one list more than once.
+  const summary = useQuery({
+    queryKey: ['overview-usage-summary', since],
+    queryFn: () => usageSummary({ since: presetSince(since) }, []),
+    retry: false,
+  })
+  const groups = summary.data?.groups ?? []
   const probesReady = probes.every((p) => !p.isLoading)
-  const totalCallers = allLoadedSubjects.length
-  const totalRequests = allLoadedSubjects.reduce((sum, s) => sum + toNum(s.usage?.requests), 0)
-  const totalDenied = allLoadedSubjects.reduce((sum, s) => sum + toNum(s.usage?.denied), 0)
-  const totalErrors = allLoadedSubjects.reduce((sum, s) => sum + toNum(s.usage?.errors), 0)
-  const unpricedRecords = allLoadedSubjects.reduce((sum, s) => sum + toNum(s.usage?.unknown_cost_records), 0)
+  const listsPaged = probes.some((p) => !!p.data?.next_cursor)
+  const totalCallers = probes.flatMap((p) => p.data?.subjects ?? []).length
+  const totalRequests = sumCounts(groups.map((g) => g.requests))
+  const totalRecords = sumCounts(groups.map((g) => g.records))
+  const totalDenied = sumCounts(groups.map((g) => g.denied))
+  const totalErrors = sumCounts(groups.map((g) => g.errors))
+  const unpricedRecords = sumCounts(groups.map((g) => g.unknown_cost_records))
+  const usageError = summary.isError ? (summary.error instanceof Error ? summary.error.message : String(summary.error)) : null
 
   const apRows = apOverviewQuery.data ?? []
   const uncoveredAPs = apRows.filter((r) => r.quota_coverage?.state === 'uncovered')
   const coveredAPs = apRows.filter((r) => r.quota_coverage?.state === 'covered')
+  const unknownAPs = apRows.filter((r) => r.quota_coverage?.state === 'unknown' || !r.quota_coverage)
+  const noQuotaAPs = apRows.filter((r) => r.quota_coverage?.state === 'not_required')
 
   const attentionItems: Array<{ tone: 'warning' | 'denied'; text: string; to: string; cta: string }> = []
   if (uncoveredAPs.length > 0) {
@@ -92,171 +108,108 @@ function OperatorOverview() {
       cta: 'Review coverage',
     })
   }
-  if (unpricedRecords > 0) {
+  if (unknownAPs.length > 0) {
     attentionItems.push({
       tone: 'warning',
-      text: `${unpricedRecords} usage record${unpricedRecords === 1 ? '' : 's'} in this window have unknown cost.`,
-      to: '/usage',
-      cta: 'Import prices',
+      text: `${countNoun(unknownAPs.length, 'access point')} ${unknownAPs.length === 1 ? 'has' : 'have'} unknown quota coverage; requests through ${unknownAPs.length === 1 ? 'it' : 'them'} may be rejected (${unknownAPs.slice(0, 3).map((a) => a.id).join(', ')}).`,
+      to: '/access-points',
+      cta: 'Review coverage',
     })
   }
-  if (totalDenied > 0) {
+  if (summary.isSuccess && totalDenied > 0n) {
     attentionItems.push({
       tone: 'denied',
-      text: `${totalDenied} request${totalDenied === 1 ? '' : 's'} denied in this window across tracked callers.`,
-      to: '/audit',
-      cta: 'Inspect audit log',
+      text: `${countNoun(totalDenied.toString(), 'request')} denied in this window.`,
+      to: `/usage?status=denied&since=${since}`,
+      cta: 'Show denied requests',
     })
   }
 
   return (
-    <div className="space-y-6">
-      <header className="flex flex-wrap items-end justify-between gap-3">
-        <div className="space-y-1">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <h1 className="text-2xl font-bold tracking-tight">Overview</h1>
-            {access.tenantId && (
-              <span className="rounded-md border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 px-2 py-0.5 text-xs font-mono text-gray-600 dark:text-gray-300">
-                {access.tenancyMode === 'multi' ? `Multi-tenant · ${access.tenantId}` : `Tenant · ${access.tenantId}`}
-              </span>
-            )}
-          </div>
-          <p className="text-sm text-gray-600 dark:text-gray-400">
-            Single pane of glass across caller identities, access points, quota coverage, and recorded usage.
-          </p>
-        </div>
-        <div className="flex items-end gap-3">
-          <div>
-            <label htmlFor={`${uid}-since`} className="block text-xs text-gray-600 dark:text-gray-400 mb-1">Time range</label>
-            <select
-              id={`${uid}-since`}
-              value={since}
-              onChange={(e) => setSince(e.target.value as SincePreset)}
-              className="rounded-lg border border-gray-300 bg-white dark:bg-gray-900 px-2.5 py-1.5 text-sm dark:border-gray-700"
-            >
-              {SINCE_PRESETS.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
-            </select>
-          </div>
-        </div>
-      </header>
+    <Page>
+      <PageHeader
+        title="Overview"
+        description="Callers, access points, quota coverage and recorded usage for this deployment."
+        actions={
+          <TimeRangeField className="w-40" value={since} onChange={(v) => setSince(v as SincePreset)} presets={SINCE_PRESETS} />
+        }
+      />
 
-      {/* Executive KPI Strip */}
-      <section aria-label="Control plane summary" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-        <div className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-4">
-          <p className="text-xs font-medium text-gray-500 dark:text-gray-400">Tracked callers</p>
-          <p className="mt-1 text-2xl font-semibold tabular-nums">{probesReady ? totalCallers.toLocaleString() : '—'}</p>
-          <p className="mt-1 text-xs text-gray-500 dark:text-gray-400 tabular-nums">
-            {counts.agent ?? '—'} agents · {counts.user ?? '—'} users · {counts.client ?? '—'} clients
-          </p>
-        </div>
-        <div className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-4">
-          <p className="text-xs font-medium text-gray-500 dark:text-gray-400">Access points</p>
-          <p className="mt-1 text-2xl font-semibold tabular-nums">{apOverviewQuery.isLoading ? '—' : apRows.length}</p>
-          <p className="mt-1 text-xs text-gray-500 dark:text-gray-400 tabular-nums">
-            {coveredAPs.length} covered · {uncoveredAPs.length} uncovered
-          </p>
-        </div>
-        <div className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-4">
-          <p className="text-xs font-medium text-gray-500 dark:text-gray-400">Managed traffic ({since})</p>
-          <p className="mt-1 text-2xl font-semibold tabular-nums">{probesReady ? totalRequests.toLocaleString() : '—'}</p>
-          <p className="mt-1 text-xs text-gray-500 dark:text-gray-400 tabular-nums">
-            {totalDenied} denied · {totalErrors} errors
-          </p>
-        </div>
-        <div className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-4">
-          <p className="text-xs font-medium text-gray-500 dark:text-gray-400">Cost completeness</p>
-          <p className="mt-1 text-2xl font-semibold tabular-nums">
-            {!probesReady ? '—' : unpricedRecords === 0 ? 'Complete' : `${unpricedRecords} unknown`}
-          </p>
-          <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
-            {access.platform?.storage_backend ? `Store: ${access.platform.storage_backend}` : 'Unknown cost never shown as $0'}
-          </p>
-        </div>
+      <section aria-label="Summary" className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <Stat
+          label="Tracked callers"
+          value={probesReady ? `${formatCount(totalCallers)}${listsPaged ? '+' : ''}` : '—'}
+          detail={`${shownCount('agent')} ${shownCount('agent') === '1' ? 'agent' : 'agents'} · ${shownCount('user')} ${shownCount('user') === '1' ? 'user' : 'users'} · ${shownCount('client')} ${shownCount('client') === '1' ? 'client' : 'clients'}${listsPaged ? '. Counts cover the first page of each list.' : ''}`}
+        />
+        <Stat
+          label="Access points"
+          value={apOverviewQuery.isLoading ? '—' : apOverviewQuery.isError ? UNKNOWN : apRows.length}
+          detail={apOverviewQuery.isSuccess
+            ? [`${coveredAPs.length} covered`, `${uncoveredAPs.length} uncovered`, ...(noQuotaAPs.length > 0 ? [`${noQuotaAPs.length} need no quota`] : []), ...(unknownAPs.length > 0 ? [`${unknownAPs.length} unknown`] : [])].join(' · ')
+            : undefined}
+        />
+        <Stat
+          label={`Requests (${since})`}
+          value={summary.isPending ? '—' : summary.isError ? UNKNOWN : formatCount(totalRequests.toString())}
+          detail={summary.isSuccess
+            ? `${formatCount(totalDenied.toString())} denied · ${formatCount(totalErrors.toString())} errors${summary.data.truncated ? ' · partial: usage is truncated' : ''}`
+            : usageError ? `Could not load usage: ${usageError}` : undefined}
+        />
+        <Stat
+          label="Unpriced records"
+          value={summary.isPending ? '—' : summary.isError ? UNKNOWN : formatCount(unpricedRecords.toString())}
+          detail={summary.isSuccess ? (unpricedRecords === 0n ? 'All records priced' : <>of {countNoun(totalRecords.toString(), 'record')} in this window. <TextLink to="/usage#model-prices">Import prices</TextLink></>) : undefined}
+        />
       </section>
 
-      {/* Actionable Attention Queue */}
       {attentionItems.length > 0 && (
-        <section aria-label="Attention queue" className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 divide-y divide-gray-200 dark:divide-gray-800">
-          {attentionItems.map((item, idx) => (
-            <div key={idx} className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-xs">
-              <div className="flex items-center gap-2">
-                <span className={`inline-block w-2 h-2 rounded-full shrink-0 ${item.tone === 'denied' ? 'bg-status-denied-fg' : 'bg-status-warning-fg'}`} aria-hidden="true" />
-                <span className="text-gray-700 dark:text-gray-300">{item.text}</span>
-              </div>
-              <Link to={item.to} className="font-medium text-brand-600 hover:underline shrink-0">{item.cta} →</Link>
-            </div>
+        <section aria-label="Needs attention" className="space-y-2">
+          {attentionItems.map((item) => (
+            <Notice key={item.text} tone={item.tone} className="flex flex-wrap items-center justify-between gap-2">
+              <span>{item.text}</span>
+              <TextLink to={item.to} tone="inherit" className="shrink-0">{item.cta}</TextLink>
+            </Notice>
           ))}
         </section>
       )}
 
-      {/* Multi-Tenant Fleet Strip (visible to deployment-scoped admins in multi-tenant mode) */}
       {tenantsQuery.data && tenantsQuery.data.tenants.length > 1 && (
-        <section aria-label="Multi-tenant fleet" className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-4 space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <h2 className="text-sm font-semibold">Multi-tenant fleet ({tenantsQuery.data.tenants.length})</h2>
-              <p className="text-xs text-gray-500">Registered tenants and 24h traffic across this deployment.</p>
-            </div>
-            <Link to="/tenants" className="text-xs font-medium text-brand-600 hover:underline">Manage tenants →</Link>
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+        <Section
+          title="Tenants"
+          description={`${tenantsQuery.data.tenants.length} registered tenants and their traffic in the last 24 hours across this deployment.`}
+          actions={<LinkButton to="/tenants" variant="link">Manage tenants</LinkButton>}
+        >
+          <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
             {tenantsQuery.data.tenants.slice(0, 8).map((t) => (
-              <Link
-                key={t.id}
-                to="/tenants"
-                className="rounded-lg border border-gray-200 dark:border-gray-800 bg-gray-50/70 dark:bg-gray-950/50 p-3 hover:border-brand-500 transition-colors"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold truncate">{t.spec.display_name || t.id}</span>
-                  <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-medium ${t.spec.status === 'suspended' ? 'bg-status-denied-bg text-status-denied-fg' : 'bg-status-ok-bg text-status-ok-fg'}`}>
-                    {t.spec.status || 'active'}
-                  </span>
-                </div>
-                <p className="mt-1 font-mono text-[11px] text-gray-500 truncate">{t.id} · {t.spec.isolation_tier}</p>
-                <p className="mt-1.5 text-xs text-gray-600 dark:text-gray-400 tabular-nums">
-                  {t.counts.access_points} APs · {t.usage_24h ? `${t.usage_24h.requests.toLocaleString()} reqs/24h` : '—'}
-                </p>
-              </Link>
+              <li key={t.id}>
+                <Link to="/tenants" className="block rounded-md border border-line p-3 hover:bg-surface">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate text-sm font-medium text-fg">{t.spec.display_name || t.id}</span>
+                    <StatusBadge status={t.spec.status || 'active'} />
+                  </div>
+                  <p className="mt-1 truncate font-mono text-xs text-muted" title={t.id}>{t.id} · {t.spec.isolation_tier}</p>
+                  <p className="mt-2 text-xs text-muted tabular-nums">
+                    {countNoun(t.counts.access_points, 'access point')} · {t.usage_24h ? `${formatCount(t.usage_24h.requests)} requests in 24 hours` : `requests ${UNKNOWN}`}
+                  </p>
+                </Link>
+              </li>
             ))}
-          </div>
-        </section>
+          </ul>
+        </Section>
       )}
 
-      {/* Quick Launchpad */}
-      <section aria-label="Quick operations" className="flex flex-wrap items-center gap-2 text-xs">
-        <span className="text-gray-500 dark:text-gray-400 font-medium mr-1">Quick studios:</span>
-        <Link to="/integrations?tab=mdm" className="rounded-lg border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 px-3 py-1.5 font-medium hover:border-brand-500 transition-colors">MDM Fleet Export</Link>
-        <Link to="/integrations?tab=envoylite" className="rounded-lg border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 px-3 py-1.5 font-medium hover:border-brand-500 transition-colors">EnvoyLite Edge</Link>
-        <Link to="/integrations?tab=wif" className="rounded-lg border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 px-3 py-1.5 font-medium hover:border-brand-500 transition-colors">WIF &amp; IAP Setup</Link>
-        <Link to="/alerts" className="rounded-lg border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 px-3 py-1.5 font-medium hover:border-brand-500 transition-colors">Budget Webhooks</Link>
-        <Link to="/audit" className="rounded-lg border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 px-3 py-1.5 font-medium hover:border-brand-500 transition-colors">Audit &amp; SIEM</Link>
-      </section>
-
-      {/* Callers Matrix */}
-      <section aria-label="Callers" className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-5 space-y-4">
-        <div role="tablist" aria-label="Caller kind" className="flex gap-6 border-b border-gray-200 dark:border-gray-800">
-          {SUBJECT_KINDS.map((k) => (
-            <button
-              key={k}
-              role="tab"
-              id={`${uid}-tab-${k}`}
-              aria-selected={kind === k}
-              aria-controls={`${uid}-panel`}
-              type="button"
-              onClick={() => { setChosen(k); setOpen(null) }}
-              className={`border-b-2 px-1 pb-2.5 text-sm transition-colors ${kind === k ? 'border-brand-600 font-medium text-gray-900 dark:text-white' : 'border-transparent text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-200'}`}
-            >
-              {TAB_LABEL[k]}
-            </button>
-          ))}
-        </div>
-        <div role="tabpanel" id={`${uid}-panel`} aria-labelledby={kind ? `${uid}-tab-${kind}` : undefined} className="space-y-4">
-          {kind === null ? <p role="status">Loading callers…</p> : <SubjectsPanel kind={kind} since={since} onOpen={(s) => setOpen({ kind: s.kind, id: s.id })} />}
-          {open && <SubjectDetailPanel key={`${open.kind}:${open.id}`} kind={open.kind} id={open.id} since={since} onClose={() => setOpen(null)} />}
-        </div>
-      </section>
+      <Section title="Callers">
+        {kind === null ? <Loading label="Loading callers…" /> : (
+          <Tabs label="Caller kind" items={TABS} value={kind} onChange={(k) => { setChosen(k); setOpen(null) }}>
+            <div className="space-y-4">
+              <SubjectsPanel kind={kind} since={since} onOpen={(s) => setOpen({ kind: s.kind, id: s.id })} />
+              {open && <SubjectDetailPanel key={`${open.kind}:${open.id}`} kind={open.kind} id={open.id} since={since} onClose={() => setOpen(null)} />}
+            </div>
+          </Tabs>
+        )}
+      </Section>
 
       <AccessPointStrip />
-    </div>
+    </Page>
   )
 }

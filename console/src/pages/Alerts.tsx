@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { Fragment, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   deleteAlertWebhook,
@@ -10,8 +10,13 @@ import {
   type AlertFormat,
   type AlertWebhookRecord,
 } from '../api/alerts'
-import { ErrorNotice } from '../components/Forbidden'
+import { ErrorNotice, isForbidden } from '../components/Forbidden'
+import { errorStatus, isRevisionConflict } from '../api/roleBindings'
 import { useToast } from '../components/Toast'
+import {
+  Badge, Button, Code, ConfirmAction, EmptyState, Field, LoadError, Loading, Notice, Page, PageHeader, Panel, Section, StatusBadge,
+  Table, Td, Th, checkboxClass, inputClass, selectClass,
+} from '../components/ui'
 import { useAccess } from '../hooks/useAccess'
 
 const EMPTY_FORM = {
@@ -26,6 +31,17 @@ const EMPTY_FORM = {
   timeout_ms: '5000',
 }
 
+/** The origin and the start of the path: Slack and PagerDuty put the secret in the rest of the path. */
+function shortUrl(raw: string): string {
+  try {
+    const u = new URL(raw)
+    const first = u.pathname.split('/').filter(Boolean)[0]
+    return `${u.host}${first ? '/' + first : ''}${u.pathname.length > 1 + (first?.length ?? 0) || u.search ? '/…' : ''}`
+  } catch {
+    return 'unknown'
+  }
+}
+
 export default function Alerts() {
   const qc = useQueryClient()
   const toast = useToast()
@@ -33,6 +49,7 @@ export default function Alerts() {
   const [showForm, setShowForm] = useState(false)
   const [editing, setEditing] = useState<AlertWebhookRecord | null>(null)
   const [form, setForm] = useState(EMPTY_FORM)
+  const [confirming, setConfirming] = useState<string | null>(null)
   const [lastTest, setLastTest] = useState<Record<string, AlertDeliveryResult>>({})
 
   const typesQuery = useQuery({ queryKey: ['alert-event-types'], queryFn: listAlertEventTypes, retry: false })
@@ -64,29 +81,22 @@ export default function Alerts() {
       setEditing(null)
       setForm(EMPTY_FORM)
     },
-    onError: (err) => toast.error(err instanceof Error ? err.message : 'Failed to save alert webhook.'),
   })
 
   const delMut = useMutation({
     mutationFn: (rec: AlertWebhookRecord) => deleteAlertWebhook(rec.id, rec.revision),
     onSuccess: (_, rec) => {
       qc.invalidateQueries({ queryKey: ['alert-webhooks'] })
+      setConfirming(null)
       toast.success(`Webhook "${rec.id}" deleted.`)
     },
-    onError: (err) => toast.error(err instanceof Error ? err.message : 'Failed to delete webhook.'),
   })
 
   const testMut = useMutation({
     mutationFn: (id: string) => testAlertWebhook(id),
     onSuccess: (res) => {
       setLastTest((prev) => ({ ...prev, [res.webhook_id]: res }))
-      if (res.delivered) {
-        toast.success(`Test alert delivered (${res.status_code} in ${res.duration_ms} ms).`)
-      } else {
-        toast.error(`Test delivery returned ${res.status_code || 'error'}.`)
-      }
     },
-    onError: (err) => toast.error(err instanceof Error ? err.message : 'Test delivery failed.'),
   })
 
   function toggleEvent(ev: string) {
@@ -128,149 +138,178 @@ export default function Alerts() {
   const webhooks = webhooksQuery.data ?? []
 
   return (
-    <div className="space-y-6">
-      <header className="flex flex-wrap items-start justify-between gap-4">
-        <div className="space-y-1">
-          <h1 className="text-2xl font-bold tracking-tight">Proactive alerts</h1>
-          <p className="text-sm text-gray-600 dark:text-gray-400">
-            Deliver HMAC-SHA256 signed, SSRF-guarded webhook notifications to Slack, PagerDuty, or generic SIEM receivers when QuotaPlex budgets cross thresholds or unknown exposure ages.
-          </p>
-        </div>
-        {access.isAdmin && (
-          <button
-            type="button"
-            onClick={() => { setEditing(null); setForm(EMPTY_FORM); setShowForm(true) }}
-            className="rounded-lg bg-brand-600 px-4 py-2 text-sm font-medium text-brand-contrast hover:bg-brand-700"
-          >
-            Add webhook
-          </button>
-        )}
-      </header>
+    <Page>
+      <PageHeader
+        title="Alerts"
+        description="Webhooks for QuotaPlex budget and policy alerts."
+        actions={
+          <Button variant="primary" disabledReason={access.reason('admin')} onClick={() => { setEditing(null); setForm(EMPTY_FORM); setShowForm(true) }}>Add webhook</Button>
+        }
+      />
+
+      <Notice tone="warning" role="note">Nothing sends these events yet: only Send test ping delivers.</Notice>
 
       {showForm && (
-        <form onSubmit={handleSubmit} className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 p-5 space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="text-base font-semibold">{editing ? `Edit webhook: ${editing.id}` : 'New alert webhook'}</h2>
-            <button type="button" onClick={() => setShowForm(false)} className="text-xs text-gray-500">Cancel</button>
-          </div>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div>
-              <label htmlFor="wh-id" className="block text-xs font-medium mb-1">Webhook ID</label>
-              <input id="wh-id" required disabled={!!editing} value={form.id} onChange={(e) => setForm({ ...form, id: e.target.value })} placeholder="finops-slack" className="w-full rounded-lg border border-gray-300 dark:border-gray-700 bg-transparent px-3 py-1.5 text-sm font-mono disabled:opacity-60" />
-            </div>
-            <div>
-              <label htmlFor="wh-name" className="block text-xs font-medium mb-1">Display name</label>
-              <input id="wh-name" required value={form.display_name} onChange={(e) => setForm({ ...form, display_name: e.target.value })} placeholder="FinOps Slack Alerts" className="w-full rounded-lg border border-gray-300 dark:border-gray-700 bg-transparent px-3 py-1.5 text-sm" />
-            </div>
-            <div>
-              <label htmlFor="wh-format" className="block text-xs font-medium mb-1">Payload format</label>
-              <select id="wh-format" value={form.format} onChange={(e) => setForm({ ...form, format: e.target.value as AlertFormat })} className="w-full rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 px-3 py-1.5 text-sm">
-                <option value="slack">Slack Incoming Webhook</option>
-                <option value="pagerduty">PagerDuty Events v2</option>
-                <option value="generic">Generic JSON (HMAC-SHA256)</option>
-              </select>
-            </div>
-            <div>
-              <label htmlFor="wh-url" className="block text-xs font-medium mb-1">Endpoint URL (HTTPS)</label>
-              <input id="wh-url" type="url" required value={form.url} onChange={(e) => setForm({ ...form, url: e.target.value })} placeholder="https://hooks.slack.com/services/…" className="w-full rounded-lg border border-gray-300 dark:border-gray-700 bg-transparent px-3 py-1.5 text-sm font-mono" />
-            </div>
-            <div>
-              <label htmlFor="wh-secret" className="block text-xs font-medium mb-1">Signing secret reference (never raw key)</label>
-              <input id="wh-secret" value={form.signing_secret_ref} onChange={(e) => setForm({ ...form, signing_secret_ref: e.target.value })} placeholder="aiplex-alert-hmac-key" className="w-full rounded-lg border border-gray-300 dark:border-gray-700 bg-transparent px-3 py-1.5 text-sm font-mono" />
-            </div>
-            <div>
-              <label htmlFor="wh-budgets" className="block text-xs font-medium mb-1">Filter budget IDs (comma-separated, optional)</label>
-              <input id="wh-budgets" value={form.budget_ids} onChange={(e) => setForm({ ...form, budget_ids: e.target.value })} placeholder="eng-monthly-usd" className="w-full rounded-lg border border-gray-300 dark:border-gray-700 bg-transparent px-3 py-1.5 text-sm font-mono" />
-            </div>
-          </div>
-          <div>
-            <p className="text-xs font-medium mb-2">Subscribed events</p>
-            <div className="flex flex-wrap gap-2">
-              {allEvents.map((ev) => {
-                const active = form.events.includes(ev)
-                return (
-                  <button
-                    key={ev}
-                    type="button"
-                    onClick={() => toggleEvent(ev)}
-                    className={`rounded-md border px-2.5 py-1 text-xs font-mono transition-colors ${active ? 'border-brand-600 bg-brand-600 text-brand-contrast' : 'border-gray-300 dark:border-gray-700 text-gray-700 dark:text-gray-300'}`}
-                  >
-                    {ev}
-                  </button>
-                )
-              })}
-            </div>
-          </div>
-          <label className="inline-flex items-center gap-2 text-sm">
-            <input type="checkbox" checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })} />
-            <span>Webhook enabled</span>
-          </label>
-          <div className="flex justify-end gap-2">
-            <button type="button" onClick={() => setShowForm(false)} className="rounded-lg border border-gray-300 dark:border-gray-700 px-3 py-1.5 text-sm">Cancel</button>
-            <button type="submit" disabled={saveMut.isPending} className="rounded-lg bg-brand-600 px-4 py-1.5 text-sm font-medium text-brand-contrast hover:bg-brand-700">
-              {saveMut.isPending ? 'Saving…' : 'Save webhook'}
-            </button>
-          </div>
-        </form>
+        <Section title={editing ? `Edit webhook ${editing.id}` : 'New webhook'}>
+          <Panel>
+            <form onSubmit={handleSubmit} className="space-y-6">
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                <Field label="Webhook ID" hint={editing ? 'The ID cannot change after the webhook is created.' : undefined}>
+                  {(control) => (
+                    <input {...control} required disabled={!!editing} value={form.id} onChange={(e) => setForm({ ...form, id: e.target.value })}
+                      placeholder="finops-slack" className={inputClass + ' font-mono'} />
+                  )}
+                </Field>
+                <Field label="Display name">
+                  {(control) => (
+                    <input {...control} required value={form.display_name} onChange={(e) => setForm({ ...form, display_name: e.target.value })}
+                      placeholder="FinOps Slack alerts" className={inputClass} />
+                  )}
+                </Field>
+                <Field label="Payload format">
+                  {(control) => (
+                    <select {...control} value={form.format} onChange={(e) => setForm({ ...form, format: e.target.value as AlertFormat })} className={selectClass}>
+                      <option value="slack">Slack Incoming Webhook</option>
+                      <option value="pagerduty">PagerDuty Events v2</option>
+                      <option value="generic">Generic JSON</option>
+                    </select>
+                  )}
+                </Field>
+                <Field label="Endpoint URL" hint="HTTPS only.">
+                  {(control) => (
+                    <input {...control} type="url" required value={form.url} onChange={(e) => setForm({ ...form, url: e.target.value })}
+                      placeholder="https://hooks.slack.com/services/…" className={inputClass + ' font-mono'} />
+                  )}
+                </Field>
+                <Field label="Signing secret reference" hint="A reference to the secret, not the key itself. When set, each delivery is signed with HMAC-SHA256.">
+                  {(control) => (
+                    <input {...control} value={form.signing_secret_ref} onChange={(e) => setForm({ ...form, signing_secret_ref: e.target.value })}
+                      placeholder="aiplex-alert-hmac-key" className={inputClass + ' font-mono'} />
+                  )}
+                </Field>
+                <Field label="Budget IDs" hint="Comma-separated. Leave empty to receive alerts for every budget.">
+                  {(control) => (
+                    <input {...control} value={form.budget_ids} onChange={(e) => setForm({ ...form, budget_ids: e.target.value })}
+                      placeholder="eng-monthly-usd" className={inputClass + ' font-mono'} />
+                  )}
+                </Field>
+              </div>
+              <fieldset className="space-y-2">
+                <legend className="text-sm font-medium text-fg">Subscribed events</legend>
+                <div className="flex flex-wrap gap-x-6 gap-y-2">
+                  {allEvents.map((ev) => (
+                    <label key={ev} className="inline-flex items-center gap-2 font-mono text-xs text-fg">
+                      <input type="checkbox" className={checkboxClass} checked={form.events.includes(ev)} onChange={() => toggleEvent(ev)} />
+                      {ev}
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
+              <label className="inline-flex items-center gap-2 text-sm text-fg">
+                <input type="checkbox" className={checkboxClass} checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })} />
+                Enabled
+              </label>
+              {saveMut.isError && <Notice tone="denied" role="alert">{saveMut.error instanceof Error ? saveMut.error.message : 'Failed to save alert webhook.'}</Notice>}
+              <div className="flex gap-2">
+                <Button type="submit" variant="primary" disabled={saveMut.isPending}>{saveMut.isPending ? 'Saving…' : 'Save webhook'}</Button>
+                <Button variant="secondary" onClick={() => setShowForm(false)}>Cancel</Button>
+              </div>
+            </form>
+          </Panel>
+        </Section>
       )}
 
-      {webhooksQuery.isError && <ErrorNotice error={webhooksQuery.error} need="operator" what="alert webhooks" onRetry={() => webhooksQuery.refetch()} />}
-
-      <section className="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 overflow-hidden">
-        {webhooksQuery.isLoading ? (
-          <p role="status" className="p-6 text-sm text-gray-500">Loading alert webhooks…</p>
+      <Section title="Webhooks">
+        {webhooksQuery.isError ? (
+          isForbidden(webhooksQuery.error)
+            ? <ErrorNotice error={webhooksQuery.error} need="operator" what="alert webhooks" />
+            : <LoadError what="alert webhooks" error={webhooksQuery.error} onRetry={() => webhooksQuery.refetch()} />
+        ) : !webhooksQuery.data ? (
+          <Loading label="Loading alert webhooks" />
         ) : webhooks.length === 0 ? (
-          <div className="p-6 text-sm text-gray-500 space-y-1">
-            <p className="font-medium text-gray-900 dark:text-gray-100">No alert webhooks configured yet</p>
-            <p>Add a Slack, PagerDuty, or generic HTTPS webhook to receive proactive notifications when budgets approach exhaustion.</p>
-          </div>
+          <EmptyState>
+            {access.isAdmin
+              ? 'No alert webhooks yet. Add a Slack, PagerDuty or generic HTTPS endpoint.'
+              : 'No alert webhooks yet. An administrator can add one.'}
+          </EmptyState>
         ) : (
-          <ul className="divide-y divide-gray-200 dark:divide-gray-800">
-            {webhooks.map((rec) => {
-              const ping = lastTest[rec.id]
-              return (
-                <li key={rec.id} className="p-4 flex flex-wrap items-start justify-between gap-4">
-                  <div className="space-y-1.5 min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="font-medium text-gray-900 dark:text-white">{rec.spec.display_name}</span>
-                      <code className="font-mono text-xs text-gray-500">{rec.id}</code>
-                      <span className="rounded bg-gray-100 dark:bg-gray-800 px-2 py-0.5 text-xs font-medium uppercase">{rec.spec.format}</span>
-                      <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${rec.spec.enabled ? 'bg-status-ok-bg text-status-ok-fg' : 'bg-status-unknown-bg text-status-unknown-fg'}`}>
-                        {rec.spec.enabled ? 'Enabled' : 'Paused'}
-                      </span>
-                    </div>
-                    <p className="font-mono text-xs text-gray-500 truncate">{rec.spec.url}</p>
-                    <div className="flex flex-wrap gap-1.5">
-                      {rec.spec.events.map((ev) => (
-                        <span key={ev} className="rounded border border-gray-200 dark:border-gray-700 px-1.5 py-0.5 font-mono text-[11px] text-gray-600 dark:text-gray-400">{ev}</span>
-                      ))}
-                    </div>
-                    {ping && (
-                      <p className={`text-xs ${ping.delivered ? 'text-status-ok-fg' : 'text-status-denied-fg'}`}>
-                        Last test ping: HTTP {ping.status_code || 'err'} ({ping.duration_ms} ms){ping.error ? ` — ${ping.error}` : ''}
-                      </p>
-                    )}
-                  </div>
-                  {access.isAdmin && (
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => testMut.mutate(rec.id)}
-                        disabled={testMut.isPending}
-                        className="rounded-lg border border-gray-300 dark:border-gray-700 px-3 py-1 text-xs font-medium hover:bg-gray-50 dark:hover:bg-gray-800"
-                      >
-                        Send test ping
-                      </button>
-                      <button type="button" onClick={() => openEdit(rec)} className="text-xs text-brand-600 hover:underline">Edit</button>
-                      <button type="button" onClick={() => delMut.mutate(rec)} className="text-xs text-status-denied-fg hover:underline">Delete</button>
-                    </div>
-                  )}
-                </li>
-              )
-            })}
-          </ul>
+          <>
+          {testMut.isError && <Notice tone="denied" role="alert">{testMut.error instanceof Error ? testMut.error.message : 'Test delivery failed.'}</Notice>}
+          <Table caption="Alert webhooks">
+            <thead>
+              <tr>
+                <Th>Name</Th>
+                <Th>Format</Th>
+                <Th>Status</Th>
+                <Th>Endpoint</Th>
+                <Th>Events</Th>
+                <Th><span className="sr-only">Actions</span></Th>
+              </tr>
+            </thead>
+            <tbody>
+              {webhooks.map((rec) => {
+                const ping = lastTest[rec.id]
+                const isConfirming = confirming === rec.id
+                const conflict = isConfirming && delMut.isError && (isRevisionConflict(delMut.error) || errorStatus(delMut.error) === 404)
+                return (
+                  <Fragment key={rec.id}>
+                  <tr className="align-top">
+                    <Td>
+                      <p className="font-medium">{rec.spec.display_name}</p>
+                      <Code>{rec.id}</Code>
+                      {ping && (
+                        <p className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-muted">
+                          <StatusBadge status={ping.delivered ? 'delivered' : 'failed'} tone={ping.delivered ? 'ok' : 'denied'} />
+                          {ping.delivered
+                            ? `Last test: HTTP ${ping.status_code} in ${ping.duration_ms} ms`
+                            : `Last test failed: ${ping.error || (ping.status_code ? `HTTP ${ping.status_code}` : 'no response')}`}
+                        </p>
+                      )}
+                    </Td>
+                    <Td><Badge>{rec.spec.format}</Badge></Td>
+                    <Td>{rec.spec.enabled ? <StatusBadge status="enabled" /> : <StatusBadge status="paused" />}</Td>
+                    <Td><Code title={access.isAdmin ? rec.spec.url : undefined}>{shortUrl(rec.spec.url)}</Code></Td>
+                    <Td>
+                      <div className="flex flex-wrap gap-1">
+                        {rec.spec.events.map((ev) => <Code key={ev}>{ev}</Code>)}
+                      </div>
+                    </Td>
+                    <Td>
+                      <div className="flex gap-2 whitespace-nowrap">
+                        <Button size="sm" variant="secondary" aria-label={`Send test ping to ${rec.id}`} disabledReason={access.reason('admin')} onClick={() => testMut.mutate(rec.id)} disabled={testMut.isPending && testMut.variables === rec.id}>Send test ping</Button>
+                        <Button size="sm" variant="secondary" aria-label={`Edit webhook ${rec.id}`} disabledReason={access.reason('admin')} onClick={() => openEdit(rec)}>Edit</Button>
+                        <Button size="sm" variant="danger" aria-label={`Delete webhook ${rec.id}`} disabledReason={access.reason('admin')} onClick={() => { delMut.reset(); setConfirming(rec.id) }}>Delete</Button>
+                      </div>
+                    </Td>
+                  </tr>
+                  {isConfirming && (conflict ? (
+                    <tr>
+                      <Td colSpan={6} className="bg-surface">
+                        <Notice tone="denied" role="alert">
+                          <p>This webhook changed or no longer exists. Nothing was deleted.</p>
+                          <div className="mt-2"><Button size="sm" variant="secondary" onClick={() => { setConfirming(null); delMut.reset(); void webhooksQuery.refetch() }}>Reload latest version</Button></div>
+                        </Notice>
+                      </Td>
+                    </tr>
+                  ) : (
+                    <ConfirmAction
+                      colSpan={6}
+                      message={<>Delete alert webhook <strong>{rec.id}</strong>? Alerts stop going to this endpoint.</>}
+                      pending={delMut.isPending}
+                      pendingLabel="Deleting…"
+                      error={delMut.isError ? `Could not delete: ${delMut.error instanceof Error ? delMut.error.message : String(delMut.error)}` : undefined}
+                      onConfirm={() => delMut.mutate(rec)}
+                      onCancel={() => { setConfirming(null); delMut.reset() }}
+                    />
+                  ))}
+                  </Fragment>
+                )
+              })}
+            </tbody>
+          </Table>
+          </>
         )}
-      </section>
-    </div>
+      </Section>
+    </Page>
   )
 }

@@ -50,11 +50,11 @@ func writeStoreError(w http.ResponseWriter, err error) {
 // admin gRPC surface.
 type RunsHandler struct {
 	store registry.RunStore
-	admin TapeAdmin // optional; defaults to NoopTapeAdmin
+	admin TapeAdmin // optional; defaults to UnavailableTapeAdmin
 }
 
-// NewRunsHandler constructs the handler with Noop admin (default).
-// Wire a real Tape admin client via WithTapeAdmin in main.go.
+// NewRunsHandler constructs a handler whose operator actions are unavailable.
+// Wire a real Tape admin client via WithTapeAdmin in the server.
 func NewRunsHandler(store registry.RunStore) *RunsHandler {
 	return &RunsHandler{store: store}
 }
@@ -424,8 +424,8 @@ func filterRuns(runs []models.ExecutionRun, keep func(models.ExecutionRun) bool)
 //     GRPCTapeAdmin is a real adapter that dials TAPE_URL
 //     and maps each action to the matching Tape RPC (ResumeRun for
 //     redrive/reconcile/compensate, EndRun for cancel, SendSignal for
-//     signal). NoopTapeAdmin remains the default for tests and dev
-//     paths without a tape-server.
+//     signal). UnavailableTapeAdmin is the default without a
+//     tape-server: it refuses the action (503 TAPE_UNAVAILABLE).
 //   * appends an OperatorAudit row — a SEPARATE
 //     collection from execution_events, so the Tape journal stays
 //     clean and projection rebuild from outbox can re-derive the
@@ -433,7 +433,7 @@ func filterRuns(runs []models.ExecutionRun, keep func(models.ExecutionRun) bool)
 
 // TapeAdmin abstracts the admin RPCs AIPlex calls on a Tape server.
 // Real implementations dial the tape-server gRPC port; the in-process
-// E2E tests use a no-op stub. Kept as an interface so the handler
+// tests use a fake. Kept as an interface so the handler
 // doesn't depend on the Tape proto-generated types directly — the
 // only thing AIPlex needs is "did this operation get accepted by
 // Tape?", not the full response shape.
@@ -450,40 +450,28 @@ type TapeAdmin interface {
 	CompactRun(ctx context.Context, runID string) (TapeCompactResult, error)
 }
 
-// NoopTapeAdmin is the default — returns nil for every action. Used
-// when AIPlex is wired up without a live tape-server (tests, dev).
-type NoopTapeAdmin struct{}
+// ErrTapeUnavailable is returned by UnavailableTapeAdmin: no Tape admin client
+// is configured, so an operator action cannot reach Tape.
+var ErrTapeUnavailable = errors.New("operator actions need Tape; TAPE_URL is not set")
 
-func (NoopTapeAdmin) Redrive(_ context.Context, _ string) error      { return nil }
-func (NoopTapeAdmin) Reconcile(_ context.Context, _ string) error    { return nil }
-func (NoopTapeAdmin) Cancel(_ context.Context, _, _ string) error    { return nil }
-func (NoopTapeAdmin) Signal(_ context.Context, _, _, _ string) error { return nil }
-func (NoopTapeAdmin) Compensate(_ context.Context, _ string) error   { return nil }
-func (NoopTapeAdmin) CompactRun(_ context.Context, _ string) (TapeCompactResult, error) {
-	return TapeCompactResult{}, nil
-}
-
-var errTapeUnavailable = errors.New("Tape admin is not configured")
-
-// UnavailableTapeAdmin keeps run reads available when no Tape backend is
-// configured, but cannot acknowledge runtime mutations it has not submitted.
+// UnavailableTapeAdmin is the default when no Tape admin client is wired. It
+// refuses every action with ErrTapeUnavailable, so the API never answers
+// success for an action that was not sent to Tape (fail closed).
 type UnavailableTapeAdmin struct{}
 
-func (UnavailableTapeAdmin) Redrive(context.Context, string) error   { return errTapeUnavailable }
-func (UnavailableTapeAdmin) Reconcile(context.Context, string) error { return errTapeUnavailable }
-func (UnavailableTapeAdmin) Cancel(context.Context, string, string) error {
-	return errTapeUnavailable
+func (UnavailableTapeAdmin) Redrive(_ context.Context, _ string) error   { return ErrTapeUnavailable }
+func (UnavailableTapeAdmin) Reconcile(_ context.Context, _ string) error { return ErrTapeUnavailable }
+func (UnavailableTapeAdmin) Cancel(_ context.Context, _, _ string) error { return ErrTapeUnavailable }
+func (UnavailableTapeAdmin) Signal(_ context.Context, _, _, _ string) error {
+	return ErrTapeUnavailable
 }
-func (UnavailableTapeAdmin) Signal(context.Context, string, string, string) error {
-	return errTapeUnavailable
-}
-func (UnavailableTapeAdmin) Compensate(context.Context, string) error { return errTapeUnavailable }
-func (UnavailableTapeAdmin) CompactRun(context.Context, string) (TapeCompactResult, error) {
-	return TapeCompactResult{}, errTapeUnavailable
+func (UnavailableTapeAdmin) Compensate(_ context.Context, _ string) error { return ErrTapeUnavailable }
+func (UnavailableTapeAdmin) CompactRun(_ context.Context, _ string) (TapeCompactResult, error) {
+	return TapeCompactResult{}, ErrTapeUnavailable
 }
 
 // WithTapeAdmin returns a copy of the handler bound to a Tape admin
-// client. Optional — uncalled, the handler falls back to NoopTapeAdmin.
+// client. Optional — uncalled, the handler falls back to UnavailableTapeAdmin, which refuses every action.
 func (h *RunsHandler) WithTapeAdmin(admin TapeAdmin) *RunsHandler {
 	cp := *h
 	cp.admin = admin
@@ -494,7 +482,7 @@ func (h *RunsHandler) tapeAdmin() TapeAdmin {
 	if h.admin != nil {
 		return h.admin
 	}
-	return NoopTapeAdmin{}
+	return UnavailableTapeAdmin{}
 }
 
 // SignalBody is the JSON body for POST /api/v1/runs/{id}/signal.
@@ -537,11 +525,11 @@ func (h *RunsHandler) Cancel(w http.ResponseWriter, r *http.Request) {
 func (h *RunsHandler) Signal(w http.ResponseWriter, r *http.Request) {
 	var body SignalBody
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		http.Error(w, "invalid JSON: "+err.Error(), http.StatusBadRequest)
+		Error(w, r, http.StatusBadRequest, "BAD_REQUEST", "invalid JSON: "+err.Error())
 		return
 	}
 	if body.GateName == "" {
-		http.Error(w, "gate_name is required", http.StatusBadRequest)
+		Error(w, r, http.StatusBadRequest, "BAD_REQUEST", "gate_name is required")
 		return
 	}
 	h.operatorAction(w, r, "signal", func(ctx context.Context, runID string) error {
@@ -614,11 +602,11 @@ func (h *RunsHandler) operatorAction(w http.ResponseWriter, r *http.Request,
 		audit.Status = "failed"
 		audit.Error = err.Error()
 		_ = h.store.AppendOperatorAudit(ctx, audit)
-		if errors.Is(err, errTapeUnavailable) {
-			Error(w, r, http.StatusServiceUnavailable, "TAPE_UNAVAILABLE", "Tape admin is not configured")
+		if errors.Is(err, ErrTapeUnavailable) {
+			Error(w, r, http.StatusServiceUnavailable, "TAPE_UNAVAILABLE", "Operator actions need Tape; TAPE_URL is not set")
 			return
 		}
-		http.Error(w, "tape admin call failed: "+err.Error(), http.StatusBadGateway)
+		Error(w, r, http.StatusBadGateway, "TAPE_ERROR", "tape admin call failed: "+err.Error())
 		return
 	}
 	// Best-effort audit: don't fail the action just because we couldn't
@@ -667,6 +655,8 @@ func budgetUSDFromPayload(payload string) float64 {
 //
 //   - has_runs is scoped like List: the caller's tenant, or every tenant for
 //     the all-tenants view.
+//   - operator_actions_available is false when no Tape admin client is wired
+//     (TAPE_URL unset); every operator action then answers 503 TAPE_UNAVAILABLE.
 //   - last_ingest_at and tape_instances_count describe the whole deployment,
 //     so they are returned only to the all-tenants view (development mode,
 //     the cross-tenant scope, or the opt-out with no tenant). A caller
@@ -683,6 +673,9 @@ func (h *RunsHandler) Health(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body := map[string]any{"now": time.Now().UTC()}
+	// Operator actions are available only when a Tape admin client is wired.
+	_, unavailable := h.tapeAdmin().(UnavailableTapeAdmin)
+	body["operator_actions_available"] = !unavailable
 	if runs, err := h.store.ListExecutionRuns(ctx, view.tenant, "", 1); err == nil {
 		runs = filterRuns(runs, func(rn models.ExecutionRun) bool { return view.visible(rn.TenantID) })
 		body["has_runs"] = len(runs) > 0

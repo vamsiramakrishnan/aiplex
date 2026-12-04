@@ -58,6 +58,19 @@ aiplex a2a connections delete CONNECTION --yes
 
 The reply is written as it arrives, so a streamed reply appears incrementally; `-o json` waits for it and prints the status, content type, request id and body. Select an operation the provider supports. The caller needs the grant `a2a:agent:CONNECTION:OPERATION`. AIPlex forwards the payload without logging it. Live cloud agent invocations still require qualification. Native identity and registries (Google Agent Registry, AWS AgentCore Identity, Microsoft Entra Agent ID) belong to Identity: [Native agent governance](../library/native-agent-governance.md).
 
+
+## In the Console
+
+![The A2APlex Delegations tab: recent delegations with caller, callee, task, status, duration and trace, under a note that they are reports, not verified calls.](/img/console/a2aplex-delegations.webp)
+
+Delegations lists what agents reported. They are reports, not verified calls.
+
+![The A2APlex Agents tab: two deployed A2A agents, support-agent and research-agent, with their task types, and the agent card of research-agent opened.](/img/console/a2aplex-agents.webp)
+
+Agents lists the A2A agents deployed through AIPlex; View agent card fetches an agent's card with your session. Locally these are recorded instances with no agent process behind them; "running" means the deploy engine recorded success.
+
+More screens are in the [Console tour](./console.md#a2aplex). Screenshots come from a local stack with mock upstreams and seeded example data; see [About these screenshots](./console.md#about-these-screenshots).
+
 ## Related
 
 - [Identity guides](./identity.md) for how agents authenticate.

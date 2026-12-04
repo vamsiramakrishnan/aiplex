@@ -103,3 +103,19 @@ func TestFormatCostMarksBackfilledCosts(t *testing.T) {
 		t.Fatalf("%q", got)
 	}
 }
+
+func TestBackfillStopsOnRepeatedCursor(t *testing.T) {
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		_, _ = w.Write([]byte(`{"scanned":1,"next_cursor":"same"}`))
+	}))
+	defer server.Close()
+	_, err := runUsage(t, server, "table", "prices", "backfill", "--dry-run")
+	if err == nil || !strings.Contains(err.Error(), "already returned") {
+		t.Fatalf("want repeated-cursor error, got %v", err)
+	}
+	if calls != 2 {
+		t.Fatalf("expected 2 requests before stopping, got %d", calls)
+	}
+}

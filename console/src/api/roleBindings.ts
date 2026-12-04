@@ -1,4 +1,4 @@
-import { authenticatedRequest } from './client'
+import { authenticatedRequest, pathId } from './client'
 
 // IAM role bindings: which IdP group holds which AIPlex role. Admin only on the
 // server (GET included). Shapes and revision handling mirror internal/api/iam.go.
@@ -60,7 +60,7 @@ export const createRoleBinding = (input: RoleBindingInput) =>
  * the one the page read; the server refuses a stale one with REVISION_CONFLICT.
  */
 export const updateRoleBinding = (id: string, revision: number, input: RoleBindingInput & { scopes: string[] }) =>
-  authenticatedRequest<RoleBinding>(`${base}/${encodeURIComponent(id)}`, {
+  authenticatedRequest<RoleBinding>(`${base}/${pathId(id)}`, {
     method: 'PUT',
     headers: ifMatch(revision),
     body: JSON.stringify({
@@ -70,7 +70,7 @@ export const updateRoleBinding = (id: string, revision: number, input: RoleBindi
   })
 
 export const deleteRoleBinding = (id: string, revision: number) =>
-  authenticatedRequest<void>(`${base}/${encodeURIComponent(id)}`, { method: 'DELETE', headers: ifMatch(revision) })
+  authenticatedRequest<void>(`${base}/${pathId(id)}`, { method: 'DELETE', headers: ifMatch(revision) })
 
 export function isRevisionConflict(error: unknown): boolean {
   const e = error as { status?: number; code?: string } | null

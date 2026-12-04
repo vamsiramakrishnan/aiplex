@@ -139,15 +139,23 @@ absence of `KUBERNETES_SERVICE_HOST` does not enable simulated deployments.
 ## Tape operator actions
 
 Set `TAPE_URL` to enable run actions against a Tape server. The API creates the
-client at startup and connects on demand. With development mode off and no
-`TAPE_URL`, run reads remain available; redrive, reconcile, cancel, signal,
-compensate and compact return `503 TAPE_UNAVAILABLE`. These attempts record failed
-operator audit entries and do not mark a run compacted or report an accepted
-runtime mutation.
+client at startup and connects on demand. Without `TAPE_URL`, run reads remain
+available; redrive, reconcile, cancel, signal, compensate and compact return
+`503 TAPE_UNAVAILABLE`. These attempts record failed operator audit entries and do
+not mark a run compacted or report an accepted runtime mutation.
 
-With `AIPLEX_DEV_MODE=true` and no `TAPE_URL`, operator actions use the local
-no-op implementation. A successful response in that mode is a simulation. Setting
-`TAPE_URL` selects the live client in either mode.
+Development mode (`AIPLEX_DEV_MODE=true`) behaves the same way: there is no
+simulated success for operator actions. `GET /api/v1/runs/_health` reports
+`operator_actions_available: false`, and the Console disables the actions and shows
+the reason. Setting `TAPE_URL` selects the live client in either mode.
+
+## Run retention reactor
+
+The run retention reactor compacts settled runs older than each instance's
+`runtime.retention.compact_after_days` through Tape. It needs `TAPE_URL` and
+`AIPLEX_RETENTION_ENABLED=1` (exactly `1`; any other value leaves it off). It ticks every
+`TAPE_RETENTION_INTERVAL`, a Go duration such as `15m` (the default; an invalid or non-positive value
+also gives `15m`). When `TAPE_URL` is unset the reactor is not started and the API logs a warning.
 
 ## Federation environment variables
 

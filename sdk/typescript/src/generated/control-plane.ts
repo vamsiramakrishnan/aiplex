@@ -891,7 +891,7 @@ export interface components {
                     exact?: string;
                 }[];
                 /** Format: int64 */
-                unknown_cost_records?: number;
+                unknown_cost_records: number;
             }[];
             notes?: null | string[];
         };

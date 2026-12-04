@@ -6,7 +6,7 @@ import { accessFrom } from '../hooks/useAccess'
 import * as api from '../api/budgets'
 import { authenticatedRequest } from '../api/client'
 
-vi.mock('../api/client', () => ({ authenticatedRequest: vi.fn(), listInstances: vi.fn().mockResolvedValue([]) }))
+vi.mock('../api/client', async (orig) => ({ ...(await orig<typeof import('../api/client')>()), authenticatedRequest: vi.fn(), listInstances: vi.fn().mockResolvedValue([]) }))
 vi.mock('../hooks/useAuth', () => ({ useAuth: () => ({ user: null }), useOptionalAuth: () => null }))
 let access = accessFrom(['admin'])
 vi.mock('../hooks/useAccess', async (orig) => ({ ...(await orig<typeof import('../hooks/useAccess')>()), useAccess: () => access }))
@@ -48,8 +48,8 @@ describe('Budgets tab', () => {
     expect(screen.getByText('Loading budgets…')).toBeInTheDocument()
     await screen.findByText('Team A')
     const r = row('team-a')
-    await within(r).findByText('12.50 USD')
-    for (const t of ['250.00 USD', 'month, Europe/Berlin', '1 group, 1 principal', '236.50 USD', '50%', '3']) expect(within(r).getByText(t)).toBeInTheDocument()
+    await within(r).findByText('USD 12.50')
+    for (const t of ['USD 250.00', 'month, Europe/Berlin', '1 group, 1 principal', 'USD 236.50', '50%', '3']) expect(within(r).getByText(t)).toBeInTheDocument()
     expect(within(r).getByText('includes tool calls')).toBeInTheDocument()
   })
 
@@ -89,7 +89,7 @@ describe('Budgets tab', () => {
     await screen.findByText('Team A')
     vi.mocked(api.listBudgets).mockRejectedValue(err(500, 'X', 'boom'))
     fireEvent.click(screen.getByText('Reload'))
-    expect(await screen.findByText(/may be out of date/)).toBeInTheDocument()
+    expect(await screen.findByRole('alert')).toHaveTextContent(/may be out of date/)
     expect(screen.getByText('Team A')).toBeInTheDocument()
     expect(screen.getByLabelText('Edit team-a')).toBeDisabled()
     expect(screen.getByLabelText('Delete team-a')).toBeDisabled()
@@ -97,11 +97,11 @@ describe('Budgets tab', () => {
 
   it('says a status refresh failed and when the figures are from', async () => {
     show()
-    await screen.findByText('12.50 USD')
+    await screen.findByText('USD 12.50')
     vi.mocked(api.getBudgetStatus).mockRejectedValue(err(500, 'X', 'counters down'))
     fireEvent.click(screen.getByText('Reload'))
     expect(await screen.findByText(/latest refresh of this status failed \(counters down\)\. Shown from the last successful refresh at /)).toBeInTheDocument()
-    expect(screen.getByText('12.50 USD')).toBeInTheDocument()
+    expect(screen.getByText('USD 12.50')).toBeInTheDocument()
   })
 
   it('shows status that never loaded as unknown, and QuotaPlex off per budget', async () => {
@@ -125,7 +125,7 @@ describe('Budgets tab', () => {
     await waitFor(() => expect(within(a).getAllByText('unknown').length).toBeGreaterThanOrEqual(4))
     expect(within(a).queryByText(/^0/)).not.toBeInTheDocument()
     const z = row('z')
-    await within(z).findByText('0 USD')
+    await within(z).findByText('USD 0')
     // a cost budget whose status carries no unknown-cost count says it is unknown, not 0
     expect(within(z).getByText(/Requests of unknown cost: unknown/)).toBeInTheDocument()
     expect(within(z).queryByText(/^0 requests of unknown cost/)).not.toBeInTheDocument()
@@ -135,7 +135,7 @@ describe('Budgets tab', () => {
     vi.mocked(api.listBudgets).mockResolvedValue([team, { ...team, id: 'b', spec: { ...team.spec, id: 'b' } }])
     vi.mocked(api.getBudgetStatus).mockImplementation(async (id) => status({ id, unknown_cost_requests: id === 'b' ? 0 : 3 }))
     show()
-    await screen.findAllByText('12.50 USD')
+    await screen.findAllByText('USD 12.50')
     expect(await within(row('team-a')).findByText(/3 requests of unknown cost in this window; their cost is not in this amount/)).toBeInTheDocument()
     expect(await within(row('b')).findByText('0 requests of unknown cost.')).toBeInTheDocument()
   })
@@ -160,7 +160,7 @@ describe('Budgets tab', () => {
     await screen.findByText('Team A')
     fireEvent.click(screen.getByLabelText('Show details of team-a'))
     expect(await screen.findByText('team note')).toBeInTheDocument()
-    expect(screen.getByText(/kid: 1.00 USD used of 10.00 USD/)).toBeInTheDocument()
+    expect(screen.getByText(/kid: USD 1.00 used of USD 10.00/)).toBeInTheDocument()
     expect(screen.getByText(/alice: cost unknown, 2 records of unknown cost, 4 requests/)).toBeInTheDocument()
     fireEvent.click(screen.getByLabelText('Show details of tok'))
     expect(await screen.findByText('tok note')).toBeInTheDocument()
@@ -174,13 +174,13 @@ describe('writing budgets', () => {
     vi.mocked(api.putBudget).mockResolvedValue(team)
     show(); await screen.findByText('Team A')
     fireEvent.click(screen.getByText('Add budget'))
-    fireEvent.change(screen.getByLabelText('Budget id'), { target: { value: 'new-one' } })
+    fireEvent.change(screen.getByLabelText('Budget ID'), { target: { value: 'new-one' } })
     fireEvent.change(screen.getByLabelText('Currency'), { target: { value: 'USD' } })
     fireEvent.change(screen.getByLabelText('Limit amount'), { target: { value: '100.00' } })
     fireEvent.change(screen.getByLabelText('Principals'), { target: { value: ' bob \n\ncarol ' } })
     fireEvent.click(screen.getByText('Add member group'))
     fireEvent.change(screen.getByLabelText('Member group source 1'), { target: { value: 'idp' } })
-    fireEvent.change(screen.getByLabelText('Member group id 1'), { target: { value: 'ops' } })
+    fireEvent.change(screen.getByLabelText('Member group ID 1'), { target: { value: 'ops' } })
     fireEvent.click(screen.getByLabelText(/Include tool calls/))
     fireEvent.change(screen.getByLabelText('Thresholds (percent), optional'), { target: { value: '25, 75' } })
     fireEvent.click(screen.getByText('Create budget'))
@@ -202,7 +202,7 @@ describe('writing budgets', () => {
     fireEvent.change(screen.getByLabelText('Limit unit'), { target: { value: 'tokens' } })
     expect(screen.queryByLabelText(/Include tool calls/)).not.toBeInTheDocument()
     expect(screen.queryByLabelText('On unknown cost')).not.toBeInTheDocument()
-    fireEvent.change(screen.getByLabelText('Budget id'), { target: { value: 't' } })
+    fireEvent.change(screen.getByLabelText('Budget ID'), { target: { value: 't' } })
     fireEvent.change(screen.getByLabelText('Limit amount'), { target: { value: '5' } })
     fireEvent.click(screen.getByText('Create budget'))
     await waitFor(() => expect(api.putBudget).toHaveBeenCalled())
@@ -216,23 +216,23 @@ describe('writing budgets', () => {
     show(); await screen.findByText('Team A')
     fireEvent.click(screen.getByText('Add budget'))
     expect(screen.getByText('Create budget')).toBeDisabled()
-    expect(screen.getByText('Enter an id.')).toBeInTheDocument()
+    expect(screen.getByText('Enter an ID.')).toBeInTheDocument()
   })
 
   it('reports an id that already exists on create', async () => {
     vi.mocked(api.putBudget).mockRejectedValue(err(409, 'REVISION_CONFLICT', 'resource revision changed'))
     show(); await screen.findByText('Team A')
     fireEvent.click(screen.getByText('Add budget'))
-    fireEvent.change(screen.getByLabelText('Budget id'), { target: { value: 'team-a' } })
+    fireEvent.change(screen.getByLabelText('Budget ID'), { target: { value: 'team-a' } })
     fireEvent.change(screen.getByLabelText('Currency'), { target: { value: 'USD' } })
     fireEvent.change(screen.getByLabelText('Limit amount'), { target: { value: '1' } })
     fireEvent.click(screen.getByText('Create budget'))
     const alerts = await screen.findAllByRole('alert')
     expect(alerts).toHaveLength(1)
-    expect(alerts[0]).toHaveTextContent('A budget with this id already exists. Edit that one instead.')
+    expect(alerts[0]).toHaveTextContent('A budget with this ID already exists. Edit that one instead.')
     expect(document.body).not.toHaveTextContent('changed since this page read it')
-    expect(screen.getByLabelText('Budget id')).toBeEnabled()
-    expect(screen.getByLabelText('Budget id')).toHaveValue('team-a')
+    expect(screen.getByLabelText('Budget ID')).toBeEnabled()
+    expect(screen.getByLabelText('Budget ID')).toHaveValue('team-a')
     expect(screen.getByLabelText('Limit amount')).toHaveValue('1')
     expect(screen.getByText('Create budget')).toBeEnabled()
   })
@@ -259,7 +259,7 @@ describe('writing budgets', () => {
     vi.mocked(api.putBudget).mockResolvedValue({ ...withExtras, revision: 4 })
     show(); await screen.findByText('Team A')
     fireEvent.click(screen.getByLabelText('Edit team-a'))
-    expect(screen.getByLabelText('Budget id')).toBeDisabled()
+    expect(screen.getByLabelText('Budget ID')).toBeDisabled()
     fireEvent.change(screen.getByLabelText('Display name, optional'), { target: { value: 'Team Alpha' } })
     fireEvent.click(screen.getByText('Save changes'))
     await waitFor(() => expect(api.putBudget).toHaveBeenCalledTimes(1))
@@ -315,7 +315,7 @@ describe('writing budgets', () => {
     fireEvent.click(screen.getByText('Preview'))
     expect(await screen.findByText('The draft is valid.')).toBeInTheDocument()
     fireEvent.click(screen.getByLabelText('Edit tok'))
-    expect(screen.getByLabelText('Budget id')).toHaveValue('tok')
+    expect(screen.getByLabelText('Budget ID')).toHaveValue('tok')
     expect(screen.getByLabelText('Display name, optional')).toHaveValue('')
     expect(screen.getByLabelText('Limit unit')).toHaveValue('tokens')
     expect(screen.queryByText('The draft is valid.')).not.toBeInTheDocument()
@@ -376,11 +376,11 @@ describe('preview', () => {
     fireEvent.change(screen.getByLabelText('Preview access point'), { target: { value: 'ide' } })
     fireEvent.click(screen.getByText('Add preview group'))
     fireEvent.change(screen.getByLabelText('Preview group source 1'), { target: { value: 'idp' } })
-    fireEvent.change(screen.getByLabelText('Preview group id 1'), { target: { value: 'eng' } })
+    fireEvent.change(screen.getByLabelText('Preview group ID 1'), { target: { value: 'eng' } })
     fireEvent.click(screen.getByText('Preview'))
     const result = await screen.findByRole('region', { name: 'Preview result' })
     expect(result).toHaveTextContent('The draft is valid.')
-    expect(result).toHaveTextContent('Team A (this draft): 250.00 USD')
+    expect(result).toHaveTextContent('Team A (this draft): USD 250.00')
     expect(result).toHaveTextContent('counts tool calls')
     expect(result).toHaveTextContent('old: this cost budget counts model traffic only')
     expect(result).toHaveTextContent('nothing in it is verified')
@@ -427,16 +427,16 @@ describe('preview', () => {
 })
 
 describe('non-admins', () => {
-  it('read budgets but see no write controls', async () => {
+  it('read budgets; the write controls are shown disabled with the reason', async () => {
     access = accessFrom(['deployer'])
     show()
     await screen.findByText('Team A')
-    await screen.findByText('12.50 USD')
-    expect(screen.queryByText('Add budget')).not.toBeInTheDocument()
-    expect(screen.queryByLabelText('Edit team-a')).not.toBeInTheDocument()
-    expect(screen.queryByLabelText('Delete team-a')).not.toBeInTheDocument()
-    expect(screen.getByLabelText('Show details of team-a')).toBeInTheDocument()
-    expect(screen.getByText(/You need the admin role for this/)).toBeInTheDocument()
+    await screen.findByText('USD 12.50')
+    expect(screen.getByText('Add budget')).toBeDisabled()
+    expect(screen.getByLabelText('Edit team-a')).toBeDisabled()
+    expect(screen.getByLabelText('Delete team-a')).toBeDisabled()
+    expect(screen.getByLabelText('Show details of team-a')).toBeEnabled()
+    expect(screen.getAllByText(/You need the admin role for this/).length).toBeGreaterThan(0)
   })
 })
 
@@ -561,7 +561,7 @@ describe('review round 1', () => {
     await waitFor(() => expect(region).toHaveTextContent('Child budgets'))
     return region
   }
-  const section = (region: HTMLElement, h: string) => within(region).getByText(h).parentElement!
+  const section = (region: HTMLElement, h: string) => within(region).getByText(h).closest('section')!
 
   it('4: in the full view absent events and children are none, and absent top spenders are unknown', async () => {
     const region = await openDetail()
@@ -593,8 +593,8 @@ describe('review round 1', () => {
     })
     show(); await screen.findByText('Team A')
     fireEvent.click(screen.getByLabelText('Show details of team-a'))
-    expect(await screen.findByText(/c1: 3 USD \(settled\), 0 records of unknown cost, 1 requests/)).toBeInTheDocument()
-    expect(screen.getByText(/c2: 4.00 USD \(settled\), records of unknown cost: unknown/)).toBeInTheDocument()
+    expect(await screen.findByText(/c1: USD 3 \(settled\), 0 records of unknown cost, 1 requests/)).toBeInTheDocument()
+    expect(screen.getByText(/c2: USD 4.00 \(settled\), records of unknown cost: unknown/)).toBeInTheDocument()
     expect(screen.getByText(/c3: cost unknown, 2 records of unknown cost/)).toBeInTheDocument()
     fireEvent.click(screen.getByLabelText('Show details of tok'))
     // The ledger's counters overlap (the total covers input and output; cache reads can be part of input): shown side by side, never summed.
@@ -611,10 +611,10 @@ describe('review round 1', () => {
     vi.mocked(api.listBudgets).mockResolvedValue([team, tokens])
     vi.mocked(api.getBudgetStatus).mockImplementation(async (id) => { if (id === 'tok') throw err(500, 'X', 'one down'); return status() })
     show(); await screen.findByText('Team A')
-    await within(row('team-a')).findByText('12.50 USD')
+    await within(row('team-a')).findByText('USD 12.50')
     expect(await within(row('tok')).findByText(/Status unavailable: one down/)).toBeInTheDocument()
     expect(within(row('tok')).queryByText(/^0/)).not.toBeInTheDocument()
-    expect(within(row('team-a')).getByText('236.50 USD')).toBeInTheDocument()
+    expect(within(row('team-a')).getByText('USD 236.50')).toBeInTheDocument()
   })
 
   it('8: only 409 REVISION_CONFLICT is a revision conflict; the server never sends 412', async () => {
@@ -627,13 +627,12 @@ describe('review round 1', () => {
   it('9: reserved absent is unknown', async () => {
     vi.mocked(api.getBudgetStatus).mockResolvedValue(status({ reserved: undefined }))
     const region = await openDetail()
-    expect(region).toHaveTextContent('Reserved: unknown')
-    expect(region).not.toHaveTextContent('Reserved: 0')
+    expect(within(region).getByText('Reserved').nextElementSibling).toHaveTextContent(/^unknown$/)
   })
   it('9: a real zero reserved is 0', async () => {
     vi.mocked(api.getBudgetStatus).mockResolvedValue(status({ reserved: '0' }))
     const region = await openDetail()
-    expect(region).toHaveTextContent('Reserved: 0 USD')
+    expect(within(region).getByText('Reserved').nextElementSibling).toHaveTextContent(/^USD 0$/)
   })
   it('9: thresholds reached: events, none, and absent', async () => {
     vi.mocked(api.listBudgets).mockResolvedValue([team, tokens, { ...tokens, id: 'bare', spec: { ...tokens.spec, id: 'bare' } }])

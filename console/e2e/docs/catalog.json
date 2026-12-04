@@ -1,0 +1,199 @@
+{
+ "templates": [
+  {
+   "id": "mcp-filesystem",
+   "source": "catalog-seed",
+   "plane": "mcplex",
+   "name": "Filesystem",
+   "description": "Read, write and search files under a configured root directory. Paths outside the root are refused by the server.",
+   "image": "docker.io/mcp/filesystem:latest",
+   "version": "1.0.0",
+   "category": "developer-tools",
+   "verified": true,
+   "tags": [
+    "files",
+    "reference"
+   ],
+   "tools": [
+    {
+     "name": "read_file",
+     "description": "Read the contents of a file"
+    },
+    {
+     "name": "write_file",
+     "description": "Create or overwrite a file"
+    },
+    {
+     "name": "list_directory",
+     "description": "List the entries of a directory"
+    },
+    {
+     "name": "search_files",
+     "description": "Search for files by name pattern"
+    }
+   ]
+  },
+  {
+   "id": "mcp-fetch",
+   "source": "catalog-seed",
+   "plane": "mcplex",
+   "name": "Web fetch",
+   "description": "Fetch a web page and return it as Markdown, so an agent can read documentation without a browser.",
+   "image": "docker.io/mcp/fetch:latest",
+   "version": "1.0.0",
+   "category": "web",
+   "verified": true,
+   "tags": [
+    "web",
+    "reference"
+   ],
+   "tools": [
+    {
+     "name": "fetch",
+     "description": "Fetch a URL and return its content as Markdown"
+    }
+   ]
+  },
+  {
+   "id": "mcp-postgres",
+   "source": "catalog-seed",
+   "plane": "mcplex",
+   "name": "PostgreSQL (read-only)",
+   "description": "Inspect schemas and run read-only SQL against a PostgreSQL database. Every query runs in a read-only transaction.",
+   "image": "docker.io/mcp/postgres:latest",
+   "version": "1.0.0",
+   "category": "data",
+   "verified": true,
+   "tags": [
+    "sql",
+    "database"
+   ],
+   "tools": [
+    {
+     "name": "query",
+     "description": "Run a read-only SQL query"
+    },
+    {
+     "name": "list_tables",
+     "description": "List the tables of a schema"
+    }
+   ]
+  },
+  {
+   "id": "mcp-git",
+   "source": "catalog-seed",
+   "plane": "mcplex",
+   "name": "Git",
+   "description": "Read repository history and diffs, and stage and commit changes in a local checkout.",
+   "image": "docker.io/mcp/git:latest",
+   "version": "1.0.0",
+   "category": "developer-tools",
+   "verified": true,
+   "tags": [
+    "git",
+    "reference"
+   ],
+   "tools": [
+    {
+     "name": "git_log",
+     "description": "Show recent commits"
+    },
+    {
+     "name": "git_diff",
+     "description": "Show changes between two revisions"
+    },
+    {
+     "name": "git_commit",
+     "description": "Commit staged changes"
+    }
+   ]
+  },
+  {
+   "id": "mcp-memory",
+   "source": "catalog-seed",
+   "plane": "mcplex",
+   "name": "Knowledge graph memory",
+   "description": "A small persistent knowledge graph an agent can write facts to and query across sessions.",
+   "image": "docker.io/mcp/memory:latest",
+   "version": "1.0.0",
+   "category": "memory",
+   "verified": false,
+   "tags": [
+    "memory"
+   ],
+   "tools": [
+    {
+     "name": "create_entities",
+     "description": "Add entities to the graph"
+    },
+    {
+     "name": "search_nodes",
+     "description": "Search entities by text"
+    }
+   ]
+  },
+  {
+   "id": "mcp-sentry",
+   "source": "catalog-seed",
+   "plane": "mcplex",
+   "name": "Sentry issues",
+   "description": "Look up Sentry issues and stack traces for a project, using a token you provide as a secret reference.",
+   "image": "docker.io/mcp/sentry:latest",
+   "version": "1.0.0",
+   "category": "observability",
+   "verified": false,
+   "tags": [
+    "errors",
+    "observability"
+   ],
+   "tools": [
+    {
+     "name": "get_issue",
+     "description": "Fetch one issue with its latest event"
+    },
+    {
+     "name": "list_issues",
+     "description": "List unresolved issues of a project"
+    }
+   ]
+  },
+  {
+   "id": "agent-research",
+   "source": "catalog-seed",
+   "plane": "a2aplex",
+   "name": "Research assistant",
+   "description": "Answers research questions by searching sources and summarising what it finds, with citations back to the sources.",
+   "image": "docker.io/aiplex-examples/research-agent:latest",
+   "version": "1.0.0",
+   "category": "research",
+   "verified": true,
+   "tags": [
+    "research",
+    "summaries"
+   ],
+   "task_types": [
+    "query",
+    "summarise"
+   ]
+  },
+  {
+   "id": "agent-triage",
+   "source": "catalog-seed",
+   "plane": "a2aplex",
+   "name": "Support triage",
+   "description": "Reads incoming support tickets, classifies them and drafts a first reply for a person to review.",
+   "image": "docker.io/aiplex-examples/triage-agent:latest",
+   "version": "1.0.0",
+   "category": "support",
+   "verified": false,
+   "tags": [
+    "support",
+    "tickets"
+   ],
+   "task_types": [
+    "classify",
+    "draft-reply"
+   ]
+  }
+ ]
+}

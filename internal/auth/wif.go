@@ -536,11 +536,12 @@ func (v *WIFValidator) resolveBindings(identity *models.WIFIdentity, bindings []
 	roleSet := make(map[models.IAMRole]bool)
 	scopeSet := make(map[string]bool)
 
+	pinsRequired := v.RoleBindingPinsRequired()
 	for _, binding := range bindings {
 		// Bare group labels are not globally unique. Federation can add identity
 		// domains at runtime even with zero or one static source, so its enabled
 		// fallback requires the same issuer/pool pins as multiple static sources.
-		if (len(v.sources) > 1 || v.federation != nil) && (binding.Provider == "" || binding.PoolID == "") {
+		if pinsRequired && (binding.Provider == "" || binding.PoolID == "") {
 			continue
 		}
 		if !groupSet[binding.Group] || (binding.Provider != "" && binding.Provider != identity.Provider) || (binding.PoolID != "" && binding.PoolID != identity.PoolID) {
@@ -766,4 +767,13 @@ func mergeScopes(existing, additional []string) []string {
 	}
 	sort.Strings(merged)
 	return merged
+}
+
+// RoleBindingPinsRequired reports whether a group role binding must name both a
+// provider (issuer) and a pool ID to match. Bare group labels are not globally
+// unique once several identity sources exist, and federation can add identity
+// domains at runtime. A binding missing either pin is ignored while this is true.
+// Evaluate at call time: federation is attached after construction.
+func (v *WIFValidator) RoleBindingPinsRequired() bool {
+	return v != nil && (len(v.sources) > 1 || v.federation != nil)
 }

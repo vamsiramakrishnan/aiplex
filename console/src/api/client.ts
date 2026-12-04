@@ -24,9 +24,18 @@ export async function listCapabilities(signal?: AbortSignal): Promise<Capability
   return parseCapabilityList(await authenticatedRequest<unknown>(`${BASE}/modules/capabilities`, { signal }))
 }
 
-function request<T>(path: string, init?: RequestInit): Promise<T> {
+function request<T>(path: string, init?: RequestOptions): Promise<T> {
   return authenticatedRequest<T>(`${BASE}${path}`, init)
 }
+
+/** Free-text lookup fields also exclude query and fragment delimiters. */
+export function pathSegment(id: string): string {
+  if (/[?#]/.test(id)) throw new TypeError('id must be a single resource path segment without a query or fragment')
+  return encodeResourceId(id)
+}
+
+/** Preserve the Console adapter name for existing resource clients. */
+export const pathId = encodeResourceId
 
 // Types matching Go models
 export interface ModuleDescriptor {
@@ -168,13 +177,13 @@ export interface LLMRouteConfig {
 }
 
 export const putLLMRoute = (modelId: string, body: Partial<LLMRouteConfig>) =>
-  request<LLMRouteConfig>(`/llm/routes/${modelId}`, {
+  request<LLMRouteConfig>(`/llm/routes/${pathId(modelId)}`, {
     method: 'PUT', body: JSON.stringify(body), headers: { 'If-Match': String(body.revision ?? 0) }
   })
 export const deleteLLMRoute = async (modelId: string, revision?: number) => {
- const current = revision ?? (await request<LLMRouteConfig>(`/llm/routes/${modelId}`)).revision
+ const current = revision ?? (await request<LLMRouteConfig>(`/llm/routes/${pathId(modelId)}`)).revision
  if (!current) throw new Error("Reload the route before deleting it")
- return request<void>(`/llm/routes/${modelId}`, { method: "DELETE", headers: { "If-Match": revisionHeader(current, true) } })
+ return request<void>(`/llm/routes/${pathId(modelId)}`, { method: "DELETE", headers: { "If-Match": revisionHeader(current, true) } })
 }
 
 // Manifest (apply YAML/JSON from UI)
@@ -237,11 +246,20 @@ export async function applyManifest(manifest: Manifest): Promise<{
 }
 
 // Deploy history
+/** One deploy history record, as GET /instances/{id}/history returns it (models.DeployHistory). Fields the server may omit are optional. */
 export interface HistoryEntry {
+  id?: string
+  instance_id?: string
   timestamp: string
   action: string
-  actor: string
-  details?: string
+  plane: string
+  template_id?: string
+  owner: string
+  performed_by: string
+  config?: Record<string, unknown>
+  duration_ms?: number
+  success: boolean
+  error?: string
 }
 
 export const getInstanceHistory = (id: string) =>
@@ -356,21 +374,21 @@ export const listRuns = (params: RunsListParams = {}) => {
 }
 
 export const getRun = (runID: string) =>
-  request<ExecutionRun>(`/runs/${encodeURIComponent(runID)}`)
+  request<ExecutionRun>(`/runs/${pathId(runID)}`)
 
 export const listRunEvents = (runID: string, fromSeq = 0, limit = 1000) =>
   request<{ events: ExecutionEvent[] }>(
-    `/runs/${encodeURIComponent(runID)}/events?from_seq=${fromSeq}&limit=${limit}`
+    `/runs/${pathId(runID)}/events?from_seq=${fromSeq}&limit=${limit}`
   )
 
 export const listRunEffects = (runID: string) =>
-  request<{ effects: ExecutionEvent[] }>(`/runs/${encodeURIComponent(runID)}/effects`)
+  request<{ effects: ExecutionEvent[] }>(`/runs/${pathId(runID)}/effects`)
 
 export const listRunObligations = (runID: string) =>
-  request<{ obligations: ExecutionEvent[] }>(`/runs/${encodeURIComponent(runID)}/obligations`)
+  request<{ obligations: ExecutionEvent[] }>(`/runs/${pathId(runID)}/obligations`)
 
 export const listRunBudgets = (runID: string) =>
-  request<{ budgets: ExecutionEvent[] }>(`/runs/${encodeURIComponent(runID)}/budgets`)
+  request<{ budgets: ExecutionEvent[] }>(`/runs/${pathId(runID)}/budgets`)
 
 // ── Operator audit + actions ──────────────────────────
 
@@ -388,12 +406,12 @@ export interface OperatorAudit {
 }
 
 export const listOperatorAudit = (runID: string) =>
-  request<{ audit: OperatorAudit[] }>(`/runs/${encodeURIComponent(runID)}/operator-audit`)
+  request<{ audit: OperatorAudit[] }>(`/runs/${pathId(runID)}/operator-audit`)
 
 // Operator actions return 202 Accepted with { accepted, action, run_id }.
 // Wires the Idempotency-Key header so the middleware dedupes double-clicks.
 
-function withIdempotencyKey(runID: string, action: string, body?: object): RequestInit {
+function withIdempotencyKey(runID: string, action: string, body?: object): RequestOptions {
   return {
     method: 'POST',
     headers: {
@@ -405,31 +423,31 @@ function withIdempotencyKey(runID: string, action: string, body?: object): Reque
 
 export const runRedrive = (runID: string) =>
   request<{ accepted: boolean; action: string; run_id: string }>(
-    `/runs/${encodeURIComponent(runID)}/redrive`,
+    `/runs/${pathId(runID)}/redrive`,
     withIdempotencyKey(runID, 'redrive'),
   )
 
 export const runReconcile = (runID: string) =>
   request<{ accepted: boolean; action: string; run_id: string }>(
-    `/runs/${encodeURIComponent(runID)}/reconcile`,
+    `/runs/${pathId(runID)}/reconcile`,
     withIdempotencyKey(runID, 'reconcile'),
   )
 
 export const runCancel = (runID: string, reason: string) =>
   request<{ accepted: boolean; action: string; run_id: string }>(
-    `/runs/${encodeURIComponent(runID)}/cancel`,
+    `/runs/${pathId(runID)}/cancel`,
     withIdempotencyKey(runID, 'cancel', { reason }),
   )
 
 export const runSignal = (runID: string, gateName: string, resolutionJson: string) =>
   request<{ accepted: boolean; action: string; run_id: string }>(
-    `/runs/${encodeURIComponent(runID)}/signal`,
+    `/runs/${pathId(runID)}/signal`,
     withIdempotencyKey(runID, 'signal', { gate_name: gateName, resolution_json: resolutionJson }),
   )
 
 export const runCompensate = (runID: string) =>
   request<{ accepted: boolean; action: string; run_id: string }>(
-    `/runs/${encodeURIComponent(runID)}/compensate`,
+    `/runs/${pathId(runID)}/compensate`,
     withIdempotencyKey(runID, 'compensate'),
   )
 
@@ -442,6 +460,8 @@ export interface RunsHealth {
   last_ingest_at?: string
   has_runs?: boolean
   tape_instances_count?: number
+  /** false when the API has no Tape admin client: operator actions then answer 503 TAPE_UNAVAILABLE. */
+  operator_actions_available?: boolean
   now: string
 }
 
@@ -454,6 +474,8 @@ export interface PlatformPosture {
   otel_metrics_exported: boolean
   otel_logs_exported: boolean
   development_mode: boolean
+  /** True when a group role binding missing a provider or pool matches nobody. */
+  role_binding_pins_required?: boolean
 }
 
 export interface ResolvedAccess {

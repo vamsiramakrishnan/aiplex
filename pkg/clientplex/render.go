@@ -20,14 +20,14 @@ func renderCodex(p *Plan, r Registration, d Destination) error {
 		p.Services = append(p.Services, ServiceEndpoint{googleModelHost(r.Location), "model inference", true})
 		p.Warnings = append(p.Warnings, "Codex's Google Cloud provider obtains ADC tokens using gcloud; configure workforce/workload federation in ADC where appropriate.")
 	} else {
-		config := fragment.CodexGateway{Model: r.ModelID, Name: "Aiplex gateway", BaseURL: d.Endpoint, DisableWebSearch: true}
+		config := fragment.CodexGateway{Model: r.ModelID, Name: "AIPlex gateway", BaseURL: d.Endpoint, DisableWebSearch: true}
 		if r.AuthMode == "gateway-key" {
 			config.CredentialEnv = r.CredentialEnv
 			p.CredentialBindings = append(p.CredentialBindings, CredentialBinding{r.CredentialRef, r.CredentialEnv})
 		} else {
 			helper := r.TokenHelper
 			config.Helper = &fragment.CodexTokenHelper{Command: helper.Command, Args: helper.Args, TimeoutMS: helper.TimeoutMS, RefreshIntervalMS: helper.RefreshIntervalMS}
-			p.Warnings = append(p.Warnings, "Configured token helper must print only the short-lived bearer token. Aiplex did not execute it or inspect credentials.", fmt.Sprintf("Registration field credential_ref (%q) names the credential the helper is expected to obtain; the reference is not resolved here.", r.CredentialRef))
+			p.Warnings = append(p.Warnings, "Configured token helper must print only the short-lived bearer token. AIPlex did not execute it or inspect credentials.", fmt.Sprintf("Registration field credential_ref (%q) names the credential the helper is expected to obtain; the reference is not resolved here.", r.CredentialRef))
 		}
 		gateway, err := fragment.RenderCodexGateway(config)
 		if err != nil {
@@ -129,7 +129,7 @@ func renderClaudeCode(p *Plan, r Registration, d Destination) {
 			helper := ""
 			if r.AuthMode == "token-helper" {
 				helper = fragment.ShellCommand(append([]string{r.TokenHelper.Command}, r.TokenHelper.Args...))
-				p.Warnings = append(p.Warnings, "Claude Code runs the apiKeyHelper command for the gateway credential; it must print only the short-lived token. Aiplex did not execute it or inspect credentials. An ANTHROPIC_AUTH_TOKEN set in the workstation environment takes precedence over apiKeyHelper.")
+				p.Warnings = append(p.Warnings, "Claude Code runs the apiKeyHelper command for the gateway credential; it must print only the short-lived token. AIPlex did not execute it or inspect credentials. An ANTHROPIC_AUTH_TOKEN set in the workstation environment takes precedence over apiKeyHelper.")
 			} else {
 				bindClaudeToken(p, r)
 			}

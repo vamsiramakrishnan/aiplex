@@ -47,3 +47,19 @@ aiplex who user PRINCIPAL_ID --since 7d
 Model routes need `llmplex`, MCP routes need `mcplex`, skills need `skillsplex`, QoS needs QuotaPlex, and `connect` needs `AIPLEX_PUBLIC_URL`. Details: [Enable](../library/access-points.md#enable). Callers authenticate through [agent identity federation](../library/agent-identity-federation.md) or [user identity federation](../library/user-identity-federation.md), and every exchange is recorded in the [usage ledger](../library/usage-ledger.md).
 
 API: [Access points](../api/access-points.md) and [Overview pane](../api/overview-pane.md).
+
+## In the Console
+
+![The detail of the local access point: who may call it, the models and tools it exposes, quality of service and routing.](/img/console/access-point.webp)
+
+An access point's detail shows who may call it, what it exposes and how its traffic is routed. Use Connect a client to prepare a harness.
+
+![The Access points screen: five access points with their callers, what each exposes and its quota coverage.](/img/console/access-points.webp)
+
+The list shows every access point of the tenant.
+
+![The Overview screen: counts of callers, access points, requests and unpriced records, and a table of callers.](/img/console/overview.webp)
+
+Overview is the single pane: tracked callers, access points, requests, unpriced records and denials.
+
+More screens are in the [Console tour](./console.md#workspace). Screenshots come from a local stack with mock upstreams and seeded example data; see [About these screenshots](./console.md#about-these-screenshots).

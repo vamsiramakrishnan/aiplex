@@ -49,7 +49,7 @@ The runs routes are deployment-wide in the route policy, so an identity bound by
 
 ## Response and error format
 
-Successful responses are JSON. Most lists are wrapped in an object keyed by the field name, as shown below. Errors use the AIPlex error shape, except the `400` and `502` answers of the operator actions, which are plain text:
+Successful responses are JSON. Most lists are wrapped in an object keyed by the field name, as shown below. Errors use the AIPlex error shape:
 
 ```json
 {
@@ -121,6 +121,7 @@ Reports whether the run pipeline has received data. It is intended for the Conso
 | `last_ingest_at` | RFC 3339 timestamp | Time of the last ingest, deployment-wide. The zero time (`0001-01-01T00:00:00Z`) means no ingest has been recorded. Returned only to the all-tenants view (see below). |
 | `has_runs` | boolean | `true` when at least one run of the caller's tenant exists (any tenant for the all-tenants view) |
 | `tape_instances_count` | integer | Number of instances that use the Tape runtime, deployment-wide. Returned only to the all-tenants view. |
+| `operator_actions_available` | boolean | `false` when no Tape admin client is configured (`TAPE_URL` unset): every operator action then answers `503 TAPE_UNAVAILABLE`. The Console disables its action buttons on `false` and shows the reason under them. |
 | `now` | RFC 3339 timestamp | Server time, UTC |
 
 The all-tenants view is development mode, the cross-tenant scope, or `AIPLEX_REQUIRE_TENANT=0` with no tenant. A caller confined to one tenant does not get `last_ingest_at` or `tape_instances_count`, because they describe every tenant's pipeline. A value the store cannot read is also omitted. An omitted field is unknown, not zero or false: `aiplex runs health` prints it as `unknown`, and the SDK returns `nil`.
@@ -138,6 +139,7 @@ curl -sS "$AIPLEX_URL/api/v1/runs/_health" -H "Authorization: Bearer $AIPLEX_TOK
   "last_ingest_at": "2026-11-10T09:00:00Z",
   "has_runs": true,
   "tape_instances_count": 1,
+  "operator_actions_available": true,
   "now": "2026-11-10T09:05:00Z"
 }
 ```
@@ -291,7 +293,7 @@ curl -sS "$AIPLEX_URL/api/v1/runs/run-example/operator-audit?limit=20" \
 The six `POST` routes below act on a run through Tape's admin interface. They share one flow:
 
 1. The run must exist. An unknown run returns `404`.
-2. The action is sent to Tape.
+2. The action is sent to Tape. Without a Tape admin client (`TAPE_URL` unset) the action is refused with `503 TAPE_UNAVAILABLE` and nothing is sent.
 3. An operator audit row is written. A failed action is recorded with status `failed` and the error text.
 4. On success the response is `202 Accepted`. Tape enqueues the work, so the response does not mean the action has finished.
 
@@ -316,7 +318,7 @@ The `action` value matches the route: `redrive`, `reconcile`, `cancel`, `signal`
 | `POST .../redrive` | none | None |
 | `POST .../reconcile` | none | None |
 | `POST .../cancel` | optional JSON object with `reason` (string) | None. A body that does not decode is ignored and no reason is recorded. |
-| `POST .../signal` | JSON object with `gate_name` (string, required) and `resolution_json` (string, optional) | `400` plain text when the body is not JSON or `gate_name` is empty |
+| `POST .../signal` | JSON object with `gate_name` (string, required) and `resolution_json` (string, optional) | `400` `BAD_REQUEST` (AIPlex shape) when the body is not JSON or `gate_name` is empty |
 | `POST .../compensate` | none | None |
 | `POST .../compact` | none | None. On success the run is marked `compacted` and `compacted_at` is set. |
 
@@ -332,8 +334,9 @@ Shared status codes for every action:
 | 403 | `DEPLOYMENT_SCOPE_REQUIRED` (AIPlex shape) | The identity is bound by scope to a tenant other than the home tenant, or to more than one tenant |
 | 403 | `RUNS_SCOPE_REQUIRED` (AIPlex shape) | The caller lacks the route's `aiplex:runs:<action>` grant |
 | 404 | `NOT_FOUND` (AIPlex shape) | No run with this identifier, or a run of another tenant (the two are indistinguishable) |
+| 503 | `TAPE_UNAVAILABLE` (AIPlex shape) | `TAPE_URL` is not set, so there is no Tape admin client: "Operator actions need Tape; TAPE_URL is not set". The audit row records status `failed`. |
 | 500 | `RUN_STORE_UNAVAILABLE` (AIPlex shape) | Store read failed. A failed audit write does not fail the action. |
-| 502 | plain text | Tape rejected or could not complete the call. The audit row records status `failed`. |
+| 502 | `TAPE_ERROR` (AIPlex shape) | Tape rejected or could not complete the call. The audit row records status `failed`. |
 
 ### Example
 

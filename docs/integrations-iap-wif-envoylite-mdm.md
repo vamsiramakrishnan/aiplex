@@ -8,7 +8,7 @@ Model Armor, start with [enforced egress](enforced-egress.md).
 
 Every generator below is available in three places with the same underlying Go packages:
 
-- **Admin Console** (`/integrations` — 5-tab Integrations Studio)
+- **Console** (`/integrations`: tabs for Google IAP, WIF and OIDC, EnvoyLite, MDM fleet and OpenTelemetry)
 - **CLI** (`aiplex mdm export`, `aiplex envoylite render`, `aiplex export`)
 - **HTTP API** (`/api/v1/integrations/*`, `/api/v1/identity/discover`, `/internal/envoy/authorize`)
 
