@@ -325,6 +325,13 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 	availableModules := builtinModules(llmH, a2aH, skillsH)
 	extendConnectedModules(availableModules, connectedH, clientH)
 	if quotaRuntime != nil {
+		usageH.VisibleQuotaState = func(r *http.Request, tenant, id string) string {
+			attempt, status, _ := quotaRuntime.visibleAttempt(connectedH, r, tenant, id)
+			if status == http.StatusOK {
+				return attempt.Decision.State
+			}
+			return "unknown"
+		}
 		availableModules["quotaplex"] = &httpModule{descriptor: quotaRuntime.Descriptor(), mount: func(r chi.Router) { quotaRuntime.mount(r, connectedH) }, lifecycle: quotaRuntime}
 	}
 	enabledModules, err := selectModules(cfg.EnabledModules, availableModules)

@@ -63,6 +63,7 @@ const (
 // policy whose scope matches it; broader scopes run first and a narrower
 // scope can only add hooks (see Resolve).
 type Policy struct {
+	Revision    uint64   `json:"-"` // Snapshot revision supplied by the resource store.
 	ID          string   `json:"id"`
 	Description string   `json:"description,omitempty"`
 	Scope       Scope    `json:"scope"`

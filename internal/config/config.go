@@ -102,7 +102,7 @@ type Config struct {
 	RoleBindingsFile      string   `env:"AIPLEX_ROLE_BINDINGS_FILE,default="`
 	ModuleManifest        string   `env:"AIPLEX_MODULE_MANIFEST,default="`
 	IdentityProvidersFile string   `env:"AIPLEX_IDENTITY_PROVIDERS_FILE,default="`
-	EnabledModules        []string `env:"AIPLEX_MODULES,default=mcplex,a2aplex,llmplex,skillsplex,clientplex,networking"`
+	EnabledModules        []string `env:"AIPLEX_MODULES,default=mcplex,a2aplex,llmplex,skillsplex,clientplex,networking,inspectionplex"`
 	DevelopmentMode       bool     `env:"AIPLEX_DEV_MODE,default=false"`
 	JWTIssuer             string   `env:"JWT_ISSUER,default="`
 	JWTAudience           string   `env:"JWT_AUDIENCE,default="`

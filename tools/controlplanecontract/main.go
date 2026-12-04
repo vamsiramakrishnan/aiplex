@@ -22,6 +22,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/internal/api"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/pkg/budgets"
+	"github.com/vamsiramakrishnan/aiplex/pkg/hooks"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modules"
 	"github.com/vamsiramakrishnan/aiplex/pkg/routing"
 	"github.com/vamsiramakrishnan/aiplex/pkg/toolpolicy"
@@ -60,6 +61,9 @@ var operations = []operation{
 	{ID: "queryUsageRecords", Method: "get", Path: "/api/v1/usage/records", Access: "authenticated", Response: "UsagePage", Go: "QueryUsageRecords", Python: "list_usage_records", TypeScript: "listUsageRecords"},
 	{ID: "getUsageRecord", Method: "get", Path: "/api/v1/usage/records/{id}", Access: "authenticated", Response: "UsageRecordDetail", Go: "GetUsageLedgerRecord", Python: "get_usage_record", TypeScript: "getUsageRecord"},
 	{ID: "summarizeUsage", Method: "get", Path: "/api/v1/usage/summary", Access: "authenticated", Response: "UsageSummary", Go: "SummarizeUsage", Python: "usage_summary", TypeScript: "usageSummary"},
+	{ID: "explainRequest", Method: "get", Path: "/api/v1/usage/requests/{id}/explanation", Access: "authenticated", Response: "RequestExplanation", Go: "ExplainRequest", Python: "explain_request", TypeScript: "explainRequest"},
+	{ID: "inspectionCoverage", Method: "get", Path: "/api/v1/inspection/coverage", Access: "authenticated", Response: "InspectionCoverage", Go: "InspectionCoverage", Python: "inspection_coverage", TypeScript: "inspectionCoverage"},
+	{ID: "previewInspection", Method: "get", Path: "/api/v1/inspection/preview", Access: "operator", Response: "InspectionPreview", Go: "PreviewInspection", Python: "preview_inspection", TypeScript: "previewInspection", Query: []string{"surface", "connection", "access_point", "model"}},
 	{ID: "listCapabilities", Method: "get", Path: "/api/v1/modules/capabilities", Access: "authenticated", Response: "CapabilityList", Go: "ListCapabilities", Python: "list_capabilities", TypeScript: "listCapabilities", Description: "Availability is explanatory metadata, never authorization. Missing or unavailable capability data must not enable an action."},
 }
 
@@ -100,7 +104,10 @@ func fatal(err error) { fmt.Fprintln(os.Stderr, err); os.Exit(1) }
 
 func build(root string) (object, error) {
 	types := map[string]reflect.Type{
-		"AccessPoint": reflect.TypeFor[api.AccessPoint](), "AccessPointRecord": reflect.TypeFor[record[api.AccessPoint]](),
+		"RequestExplanation": reflect.TypeFor[usageledger.Explanation](),
+		"InspectionCoverage": reflect.TypeFor[hooks.CoverageCatalog](),
+		"InspectionPreview":  reflect.TypeFor[hooks.Preview](),
+		"AccessPoint":        reflect.TypeFor[api.AccessPoint](), "AccessPointRecord": reflect.TypeFor[record[api.AccessPoint]](),
 		"AccessPointSubjects": reflect.TypeFor[api.AccessPointSubjects](), "AccessPointModel": reflect.TypeFor[api.AccessPointModel](),
 		"AccessPointTool": reflect.TypeFor[api.AccessPointTool](), "AccessPointSkill": reflect.TypeFor[api.AccessPointSkill](),
 		"AccessPointAgent": reflect.TypeFor[api.AccessPointAgent](), "AccessPointQoS": reflect.TypeFor[api.AccessPointQoS](),

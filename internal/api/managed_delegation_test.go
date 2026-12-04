@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/pkg/agentplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
@@ -24,7 +25,7 @@ func TestManagedDelegationPinnedChildrenAndPartialFailure(t *testing.T) {
 	env := newSharingTrustEnv(t)
 	env.putAccessPoint(AccessPoint{ID: "agents", CallerKinds: []string{CallerUser}, Models: []AccessPointModel{{Name: "mock-gpt", SurfaceRef: "openai-surf", NativeModel: "mock-gpt"}}})
 	scopes := []string{"llm:surface:openai-surf:*", "llm:model:mock-gpt"}
-	env.asUser("alice", nil, nil, scopes...)
+	alice := env.asUser("alice", nil, nil, scopes...)
 	create := func(id, visibility string, spec agentplex.AgentSpec) agentplex.AgentPin {
 		t.Helper()
 		raw, _ := json.Marshal(map[string]any{"id": id, "visibility": visibility, "spec": spec})
@@ -65,9 +66,38 @@ func TestManagedDelegationPinnedChildrenAndPartialFailure(t *testing.T) {
 	if err != nil || len(page.Records) != 1 || page.Records[0].ResourceID != leaf.AgentID || page.Records[0].DelegationRunID != out.DelegationRunID || page.Records[0].RootRequestID != out.RequestID {
 		t.Fatalf("missing grandchild lineage: %+v %v", page, err)
 	}
+	// The published explanation must join the real agent and nested provider
+	// records, rather than depending on caller-supplied lineage metadata.
+	usage := NewUsageHandler(env.ledger, env.h.Tenant, false)
+	explain := chi.NewRouter()
+	explain.Get("/usage/requests/{id}/explanation", usage.ExplainRequest)
+	read := func(subject string) usageledger.Explanation {
+		t.Helper()
+		raw := usageGet(t, explain.ServeHTTP, "/usage/requests/"+out.RequestID+"/explanation", viewerAccess(subject), 200)
+		var view usageledger.Explanation
+		if err := json.Unmarshal(raw, &view); err != nil {
+			t.Fatal(err)
+		}
+		return view
+	}
+	view := read(alice.PrincipalID)
+	planes := map[string]int{}
+	for _, e := range view.Exchanges {
+		if e.RootRequestID != out.RequestID || e.DelegationRunID != out.DelegationRunID {
+			t.Fatalf("lost verified run lineage %+v", e)
+		}
+		planes[e.Plane]++
+	}
+	if view.Truncated || planes[usageledger.PlaneA2A] != 4 || planes[usageledger.PlaneLLM] != 2 {
+		t.Fatalf("incomplete managed run tree %+v", view)
+	}
+
 	// Running this parent as Bob cannot convey Alice's right to the private child.
 	// Its first sibling has already completed and must not execute a second time.
-	env.asUser("bob", nil, nil, scopes...)
+	bob := env.asUser("bob", nil, nil, scopes...)
+	if foreign := read(bob.PrincipalID); len(foreign.Exchanges) != 0 {
+		t.Fatalf("foreign caller gained visibility %+v", foreign)
+	}
 	w := env.do(http.MethodPost, "/ap/agents/agents/root/invoke", `{"input":"Review this."}`)
 	if w.Code != 403 || len(env.mockLLM.Requests()) != 3 || !strings.Contains(w.Body.String(), "DELEGATION_DENIED") {
 		t.Fatalf("later-child refusal: %d %s", w.Code, w.Body.String())

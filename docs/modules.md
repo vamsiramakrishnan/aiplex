@@ -27,6 +27,9 @@ discovery endpoint, `GET /api/v1/modules`.
 | SkillsPlex | `skills` | `GET /api/v1/skills/servers` |
 | ClientPlex | `clients` | `GET /api/v1/clients/profiles` |
 | QuotaPlex | `quota`, `budgets` | `GET /api/v1/quota/policy` |
+| InspectionPlex | `inspection` | `GET /api/v1/inspection/coverage` |
+
+See [inspection policy and request evidence](inspection-and-request-evidence.md) for access-point fallback scope, wire support and the limits of observed delivery.
 
 A2APlex publishes `a2aplex.managed-delegation` for [pinned in-process child agents](a2a-skills-audit.md#invoke-pinned-child-agents). The access point and caller authorize each invocation. An optional subtree cost ceiling requires QuotaPlex.
 

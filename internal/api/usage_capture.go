@@ -255,6 +255,15 @@ func (c *usageCapture) instrumentModel(opts *modelapi.Options, connection ModelC
 		c.anthropicRaw = connection.Surface.ExclusiveInputUsage(connection.Surface.Operations[0])
 	}
 	c.mu.Unlock()
+	observeDispatch := opts.ObserveDispatch
+	opts.ObserveDispatch = func(ctx context.Context, outcome modelapi.DispatchOutcome) {
+		if outcome.Status > 0 {
+			c.set(func(r *usageledger.Record) { r.ProviderStatus = outcome.Status })
+		}
+		if observeDispatch != nil {
+			observeDispatch(ctx, outcome)
+		}
+	}
 	opts.NoteError = func(_ context.Context, class string) { c.noteClass(class) }
 	if opts.OperatorDetail == nil {
 		// Operators (admin or deployer) see the surface id in gateway-made

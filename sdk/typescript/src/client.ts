@@ -1,7 +1,7 @@
 import { assertCanonicalSpecification } from './wire-guards.js';
 import { AiplexError } from "./errors.js";
 import { encodeResourceId, httpRequest, HTTPError, queryParams, revisionHeader } from "./transport.js";
-import type { CapabilityList } from "./wire.js";
+import type { CapabilityList, RequestExplanation, InspectionCoverage, InspectionPreview, InspectionTarget } from "./wire.js";
 import {
   type ResourcePage,
   type AccessPointCallerView,
@@ -372,6 +372,18 @@ export class AiplexClient {
   public async listBudgetsPage(limit = 100, cursor?: string): Promise<ResourcePage<BudgetRecord>> {
     validateLimit(limit);
     return parseResourcePage(await this.#request("GET", "/api/v1/budgets/", { query: queryParams({ limit, cursor }) }), parseBudgetRecord);
+  }
+
+  public async explainRequest(id: string): Promise<RequestExplanation> {
+    return await this.#request("GET", `/api/v1/usage/requests/${encodeResourceId(id)}/explanation`) as RequestExplanation;
+  }
+
+  public async inspectionCoverage(): Promise<InspectionCoverage> {
+    return await this.#request("GET", "/api/v1/inspection/coverage") as InspectionCoverage;
+  }
+
+  public async previewInspection(target: InspectionTarget): Promise<InspectionPreview> {
+    return await this.#request("GET", "/api/v1/inspection/preview", {query: queryParams({...target})}) as InspectionPreview;
   }
 
   /** Deployment availability metadata; it does not authorize any operation. */

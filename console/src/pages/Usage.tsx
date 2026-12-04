@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useLocation } from 'react-router-dom'
 import * as api from '../api/usage'
+import { RequestExplanation } from '../components/RequestExplanation'
 import UsagePrices from './UsagePrices'
 import { useAccess } from '../hooks/useAccess'
 import { ErrorPanel } from '../components/UsageError'
@@ -443,6 +444,7 @@ export default function Usage() {
     <UsageFilters draft={draft} onChange={setDraft} onApply={() => setApplied(buildFilter(draft))} />
     <SummarySection filter={applied} />
     <RecordsSection filter={applied} />
+    <RequestExplanation />
     {access.isOperator && <UsagePrices />}
   </Page>
 }

@@ -35,6 +35,7 @@ description: Every aiplex command, generated from the CLI's own help output.
 | [`aiplex identity`](./identity.md) | Let people sign in with your corporate identity provider |
 | [`aiplex iam`](./iam.md) | Map identity-provider groups to roles (admin, deployer, viewer) with role bindings |
 | [`aiplex usage`](./usage.md) | See what each request cost: records, totals and model prices |
+| [`aiplex requests`](./requests.md) | Inspect managed request evidence |
 | [`aiplex quota`](./quota.md) | Inspect quota policy, balances, loans and admission decisions |
 | [`aiplex budgets`](./budgets.md) | Budgets: team and project limits above per-caller quota |
 | [`aiplex hooks`](./hooks.md) | Request hooks — inspect, mask or refuse prompts, responses and tool calls |
@@ -58,6 +59,7 @@ description: Every aiplex command, generated from the CLI's own help output.
 | [`aiplex runs`](./runs.md) | Inspect and operate agent runs |
 | [`aiplex console`](./console.md) | Serve the Console locally against the current context |
 | [`aiplex tui`](./tui.md) | Open an interactive terminal dashboard |
+| [`aiplex inspection`](./inspection.md) | Inspect managed content inspection capabilities |
 
 ## Global flags
 
@@ -127,6 +129,7 @@ Access and identity:
 
 Usage and quota:
   usage         See what each request cost: records, totals and model prices
+  requests      Inspect managed request evidence
   quota         Inspect quota policy, balances, loans and admission decisions
   budgets       Budgets: team and project limits above per-caller quota
   hooks         Request hooks — inspect, mask or refuse prompts, responses and tool calls
@@ -152,6 +155,7 @@ Operate:
   runs          Inspect and operate agent runs
   console       Serve the Console locally against the current context
   tui           Open an interactive terminal dashboard
+  inspection    Inspect managed content inspection capabilities
 
 Additional Commands:
   completion    Print a shell completion script (commands, flags and resource ids)

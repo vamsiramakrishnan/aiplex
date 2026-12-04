@@ -656,33 +656,40 @@ func (m *quotaRuntime) mount(r chi.Router, h *api.ConnectedHandler) {
 			api.Error(w, r, 403, "TENANT_REQUIRED", "verified tenant required")
 			return
 		}
-		identity := api.GetWIFIdentity(r.Context())
-		if identity == nil {
-			api.Error(w, r, 401, "IDENTITY_REQUIRED", "verified identity required")
-			return
-		}
-		engine := m.host.Engines()[tenant]
-		if engine == nil {
-			api.Error(w, r, 404, "NOT_FOUND", "quota attempt unavailable")
-			return
-		}
-		attempt, err := engine.GetAttempt(r.Context(), tenant, chi.URLParam(r, "id"))
-		if err != nil {
-			status := 503
-			if errors.Is(err, quotaplex.ErrNotFound) {
-				status = 404
+		attempt, status, code := m.visibleAttempt(h, r, tenant, chi.URLParam(r, "id"))
+		if status != http.StatusOK {
+			message := "quota attempt unavailable"
+			if status == http.StatusUnauthorized {
+				message = "verified identity required"
 			}
-			api.Error(w, r, status, "QUOTA_ATTEMPT_UNAVAILABLE", "quota attempt unavailable")
-			return
-		}
-		// The caller's own attempts: those it made as the principal, or as the
-		// delegated actor. Anything else needs the quota read grant, the same
-		// grant every other quota read requires; a role alone is not enough.
-		own := attempt.Demand.Context.PrincipalID == identity.PrincipalID || (identity.ActorID != "" && attempt.Demand.Context.ActorID == identity.ActorID)
-		if !own && h.AuthorizeCurrent(r, "aiplex:quota:read") != nil {
-			api.Error(w, r, 404, "NOT_FOUND", "quota attempt unavailable")
+			api.Error(w, r, status, code, message)
 			return
 		}
 		api.JSON(w, 200, attempt)
 	})
+}
+
+// visibleAttempt enforces the same self/actor or tenant grant check for direct reads and explanations.
+func (m *quotaRuntime) visibleAttempt(h *api.ConnectedHandler, r *http.Request, tenant, id string) (quotaplex.AttemptInfo, int, string) {
+	var empty quotaplex.AttemptInfo
+	identity := api.GetWIFIdentity(r.Context())
+	if identity == nil {
+		return empty, 401, "IDENTITY_REQUIRED"
+	}
+	engine := m.host.Engines()[tenant]
+	if engine == nil {
+		return empty, 404, "NOT_FOUND"
+	}
+	attempt, err := engine.GetAttempt(r.Context(), tenant, id)
+	if errors.Is(err, quotaplex.ErrNotFound) {
+		return empty, 404, "QUOTA_ATTEMPT_UNAVAILABLE"
+	}
+	if err != nil {
+		return empty, 503, "QUOTA_ATTEMPT_UNAVAILABLE"
+	}
+	own := attempt.Demand.Context.PrincipalID == identity.PrincipalID || (identity.ActorID != "" && attempt.Demand.Context.ActorID == identity.ActorID)
+	if !own && h.AuthorizeCurrent(r, "aiplex:quota:read") != nil {
+		return empty, 404, "NOT_FOUND"
+	}
+	return attempt, 200, ""
 }

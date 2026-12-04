@@ -924,6 +924,8 @@ export interface UsageRecord {
   serverTools: Record<string, number>;
   streaming: boolean | null;
   httpStatus: number | null;
+  /** Native provider response headers observed by the gateway. */
+  providerStatus?: number | null;
   requests: number | null;
   usage: UsageCounters | null;
   cost: Cost | null;
@@ -1065,6 +1067,7 @@ export function parseUsageRecord(value: unknown): UsageRecord {
     serverTools: intMap(obj, "server_tools", "UsageRecord"),
     streaming: optBoolean(obj, "streaming", "UsageRecord"),
     httpStatus: optInt(obj, "http_status", "UsageRecord"),
+    providerStatus: optInt(obj, "provider_status", "UsageRecord"),
     requests: optInt(obj, "requests", "UsageRecord"),
     usage: usageRaw !== null ? parseUsageCounters(usageRaw) : null,
     cost: costRaw !== null ? parseCost(costRaw) : null,

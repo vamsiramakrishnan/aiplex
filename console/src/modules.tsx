@@ -1,4 +1,5 @@
 import type { ComponentType } from 'react'
+import InspectionPlex from './pages/InspectionPlex'
 import MCPlex from './pages/MCPlex'
 import A2APlex from './pages/A2APlex'
 import LLMPlex from './pages/LLMPlex'
@@ -13,7 +14,7 @@ export interface ConsoleModule extends ModuleMeta {
 }
 
 const components: Record<string, ComponentType> = {
-  mcplex: MCPlex, a2aplex: A2APlex, llmplex: LLMPlex, skillsplex: SkillsPlex, clientplex: ClientPlex, quotaplex: QuotaOverview,
+  inspectionplex: InspectionPlex, mcplex: MCPlex, a2aplex: A2APlex, llmplex: LLMPlex, skillsplex: SkillsPlex, clientplex: ClientPlex, quotaplex: QuotaOverview,
 }
 
 // Only components shipped with this console can execute. Discovery advertises

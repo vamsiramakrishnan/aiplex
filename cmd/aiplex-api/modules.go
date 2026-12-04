@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"fmt"
+	"net/http"
+
 	"github.com/go-chi/chi/v5"
 	"github.com/vamsiramakrishnan/aiplex/internal/api"
+	"github.com/vamsiramakrishnan/aiplex/pkg/hooks"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modules"
-	"net/http"
 )
 
 // httpModule contributes API routes and metadata through one registration. It
@@ -49,6 +51,14 @@ func builtinModules(llmH *api.LLMHandler, a2aH *api.A2AHandler, skillsH *api.Ski
 		return &httpModule{descriptor: d, mount: mount}
 	}
 	return map[string]*httpModule{
+		"inspectionplex": {
+			descriptor: modules.Descriptor{Name: "inspectionplex", Version: "1.0.0", ContractVersion: modules.ContractVersion,
+				Capabilities: []string{"inspectionplex.coverage", "inspectionplex.preview"}, Dependencies: []modules.Dependency{{Name: "identity", ContractVersion: modules.ContractVersion}},
+				Navigation: []modules.Navigation{{Path: "/inspectionplex", Title: "InspectionPlex"}}, APIPrefixes: []string{"/api/v1/inspection"}, Commands: []modules.Command{{Name: "inspection", Description: "Inspect managed wire coverage"}}},
+			mount: func(r chi.Router) {
+				r.Get("/inspection/coverage", func(w http.ResponseWriter, _ *http.Request) { api.JSON(w, http.StatusOK, hooks.ModelArmorCoverage()) })
+			},
+		},
 		"mcplex": makeModule("mcplex", "MCPlex", "", "", func(chi.Router) {}),
 		"llmplex": makeModule("llmplex", "LLMPlex", "/llm", "llm", func(r chi.Router) {
 			r.Route("/llm", func(r chi.Router) {

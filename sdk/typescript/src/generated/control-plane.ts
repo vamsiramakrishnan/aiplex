@@ -100,6 +100,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/inspection/coverage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["inspectionCoverage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/inspection/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["previewInspection"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/modules/capabilities": {
         parameters: {
             query?: never;
@@ -141,6 +173,22 @@ export interface paths {
             cookie?: never;
         };
         get: operations["getUsageRecord"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/usage/requests/{id}/explanation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["explainRequest"];
         put?: never;
         post?: never;
         delete?: never;
@@ -921,6 +969,41 @@ export interface components {
                 reason?: string;
             }[];
         };
+        /** InspectionCoverage */
+        InspectionCoverage: {
+            version: string;
+            adapter: string;
+            wires: null | {
+                wire: string;
+                request: string;
+                response: string;
+                stream: string;
+            }[];
+        };
+        /** InspectionPreview */
+        InspectionPreview: {
+            plane: string;
+            access_point?: string;
+            /** Format: uint64 */
+            access_point_revision?: number;
+            surfaces?: null | string[];
+            connection?: string;
+            streaming: string;
+            non_text: string;
+            hooks: null | {
+                name: string;
+                type: string;
+                /** Format: uint64 */
+                policy_revision: number;
+                scope: {
+                    kind: string;
+                    id?: string;
+                };
+                phases: null | string[];
+                on_uninspectable: string;
+                fail_open: boolean;
+            }[];
+        };
         /** PolicyRule */
         PolicyRule: {
             id: string;
@@ -928,6 +1011,107 @@ export interface components {
             when: string;
             effect: string;
             message?: string;
+        };
+        /** RequestExplanation */
+        RequestExplanation: {
+            request_id: string;
+            exchanges: null | {
+                record_id: string;
+                request_id: string;
+                parent_request_id?: string;
+                root_request_id?: string;
+                delegation_run_id?: string;
+                plane: string;
+                operation: string;
+                status: string;
+                dispatch: string;
+                delivery: string;
+                provider_status?: number;
+                usage_bound: string;
+                usage?: null | {
+                    /** Format: int64 */
+                    input_tokens: null | number;
+                    /** Format: int64 */
+                    output_tokens: null | number;
+                    /** Format: int64 */
+                    cache_read_tokens: null | number;
+                    /** Format: int64 */
+                    cache_write_tokens: null | number;
+                    /** Format: int64 */
+                    reasoning_tokens: null | number;
+                    /** Format: int64 */
+                    total_tokens: null | number;
+                    /** Format: int64 */
+                    input_text_tokens?: null | number;
+                    /** Format: int64 */
+                    input_audio_tokens?: null | number;
+                    /** Format: int64 */
+                    input_image_tokens?: null | number;
+                    /** Format: int64 */
+                    input_video_tokens?: null | number;
+                    /** Format: int64 */
+                    output_text_tokens?: null | number;
+                    /** Format: int64 */
+                    output_audio_tokens?: null | number;
+                    /** Format: int64 */
+                    output_image_tokens?: null | number;
+                    /** Format: int64 */
+                    audio_input_milliseconds?: null | number;
+                    /** Format: int64 */
+                    voice_session_milliseconds?: null | number;
+                    /** Format: int64 */
+                    video_output_milliseconds?: null | number;
+                    /** Format: int64 */
+                    generated_images?: null | number;
+                    /** Format: int64 */
+                    tool_response_bytes?: null | number;
+                    /** Format: int64 */
+                    tool_duration_milliseconds?: null | number;
+                    /** Format: int64 */
+                    cache_write_5m_tokens?: null | number;
+                    /** Format: int64 */
+                    cache_write_1h_tokens?: null | number;
+                    /** Format: int64 */
+                    cache_write_30m_tokens?: null | number;
+                    /** Format: int64 */
+                    cache_write_12h_tokens?: null | number;
+                    /** Format: int64 */
+                    tool_use_prompt_tokens?: null | number;
+                };
+                inspection?: null | {
+                    decision: string;
+                    uninspected_parts: number;
+                    fail_open_used?: boolean;
+                    results: null | {
+                        id: string;
+                        type: string;
+                        phase: string;
+                        decision: string;
+                        rules?: null | {
+                            id: string;
+                            count: number;
+                        }[];
+                        /** Format: int64 */
+                        duration_ms: number;
+                        fail_open_used?: boolean;
+                    }[];
+                };
+                attempt_id?: string;
+                quota_state: string;
+                attempts?: null | {
+                    surface_ref?: string;
+                    native_model?: string;
+                    outcome: string;
+                    upstream_status?: number;
+                    /** Format: int64 */
+                    retry_after_ms?: null | number;
+                    /** Format: int64 */
+                    duration_ms: number;
+                    breaker_state?: string;
+                    reason?: string;
+                }[];
+            }[];
+            truncated: boolean;
         };
         /** ResponseCache */
         ResponseCache: {
@@ -1073,6 +1257,7 @@ export interface components {
                 delegation_run_id?: string;
                 trace_id?: string;
                 span_id?: string;
+                provider_status?: number;
                 quota_attempt_id?: string;
                 streaming: boolean;
                 session?: boolean;
@@ -1325,6 +1510,7 @@ export interface components {
             delegation_run_id?: string;
             trace_id?: string;
             span_id?: string;
+            provider_status?: number;
             quota_attempt_id?: string;
             streaming: boolean;
             session?: boolean;
@@ -1574,6 +1760,7 @@ export interface components {
             delegation_run_id?: string;
             trace_id?: string;
             span_id?: string;
+            provider_status?: number;
             quota_attempt_id?: string;
             streaming: boolean;
             session?: boolean;
@@ -2250,6 +2437,69 @@ export interface operations {
             };
         };
     };
+    inspectionCoverage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InspectionCoverage"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    previewInspection: {
+        parameters: {
+            query?: {
+                surface?: string;
+                connection?: string;
+                access_point?: string;
+                model?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InspectionPreview"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
     listCapabilities: {
         parameters: {
             query?: never;
@@ -2358,6 +2608,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UsageRecordDetail"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    explainRequest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RequestExplanation"];
                 };
             };
             /** @description Structured refusal; no success should be inferred from an unavailable dependency. */

@@ -163,7 +163,7 @@ func newAuthzServerWithOptions(t *testing.T, resourceStore resources.Store, opts
 		Host:           "0.0.0.0",
 		HydraAdminURL:  hydra.URL,
 		HydraPublicURL: hydra.URL,
-		EnabledModules: []string{"mcplex", "a2aplex", "llmplex", "skillsplex", "clientplex", "networking", "quotaplex"},
+		EnabledModules: []string{"mcplex", "a2aplex", "llmplex", "skillsplex", "clientplex", "networking", "quotaplex", "inspectionplex"},
 		TenantID:       authzHomeTenant,
 		PublicURL:      "https://aiplex.authz.test",
 		JWTIssuer:      authzIssuer,

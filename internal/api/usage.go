@@ -19,9 +19,11 @@ import (
 // Administrators read every record of their tenant; other callers read only
 // records in which they are the principal or the actor.
 type UsageHandler struct {
-	Ledger      usageledger.Store
-	Tenant      TenantResolver
-	Development bool
+	// VisibleQuotaState reads an attempt with the same authorization as quota attempt detail.
+	VisibleQuotaState func(*http.Request, string, string) string
+	Ledger            usageledger.Store
+	Tenant            TenantResolver
+	Development       bool
 	// Prices reads the tenant's model prices for back-estimation.
 	Prices func(ctx context.Context, tenant string) ([]usageledger.Price, error)
 	// Feedback keeps record feedback; nil answers 503 on the feedback routes.

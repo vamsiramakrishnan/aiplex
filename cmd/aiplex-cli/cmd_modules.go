@@ -87,6 +87,7 @@ type cliModule struct {
 // and shell completion work without network access.
 func registerModuleCommands(root *cobra.Command) {
 	for _, registration := range []cliModule{
+		{name: "inspectionplex", commands: []func() *cobra.Command{inspectionCmd}},
 		{name: "llmplex", commands: []func() *cobra.Command{llmCmd}},
 		{name: "a2aplex", commands: []func() *cobra.Command{a2aCmd}},
 		{name: "skillsplex", commands: []func() *cobra.Command{skillsCmd}},

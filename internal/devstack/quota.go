@@ -9,7 +9,7 @@ import (
 
 // QuotaModules is the module list of a stack started with Options.Quota: the
 // API's default modules plus QuotaPlex.
-const QuotaModules = "mcplex,a2aplex,llmplex,skillsplex,clientplex,networking,quotaplex"
+const QuotaModules = "mcplex,a2aplex,llmplex,skillsplex,clientplex,networking,inspectionplex,quotaplex"
 
 // quotaFile builds the operator quota deployment file for a local stack that
 // has QuotaPlex on. It covers the seeded mock surfaces and the seeded tool

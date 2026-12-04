@@ -400,6 +400,22 @@ class Client:
             params["cursor"] = cursor
         return ResourcePage.from_wire(self._request("GET", "/api/v1/budgets/", params=params), BudgetRecord.from_wire)
 
+    def explain_request(self, request_id: str) -> dict[str, Any]:
+        """Read the bounded managed exchanges visible to this caller."""
+        return self._request("GET", f"/api/v1/usage/requests/{_quote_segment(request_id)}/explanation")
+
+    def inspection_coverage(self) -> dict[str, Any]:
+        """Read the compiled wire/phase capabilities of the inspection adapter."""
+        return self._request("GET", "/api/v1/inspection/coverage")
+
+    def preview_inspection(
+        self, *, surface: str | None = None, connection: str | None = None,
+        access_point: str | None = None, model: str | None = None,
+    ) -> dict[str, Any]:
+        """Resolve configured hooks for a stored target in the current tenant."""
+        target = {"surface": surface, "connection": connection, "access_point": access_point, "model": model}
+        return self._request("GET", "/api/v1/inspection/preview", params={k: v for k, v in target.items() if v is not None})
+
     def list_capabilities(self) -> CapabilityList:
         """Read deployment availability; missing metadata never enables an action."""
         return CapabilityList.from_wire(self._request("GET", "/api/v1/modules/capabilities"))

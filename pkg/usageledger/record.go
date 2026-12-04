@@ -318,8 +318,11 @@ type Record struct {
 	// event, empty when the event carried none). The trace continues the caller's
 	// traceparent when it sent a valid one. They are generated whether or not
 	// telemetry export is on, so logs, traces and records correlate.
-	TraceID        string `json:"trace_id,omitempty"`
-	SpanID         string `json:"span_id,omitempty"`
+	TraceID string `json:"trace_id,omitempty"`
+	SpanID  string `json:"span_id,omitempty"`
+	// ProviderStatus is the last native model round trip for which the gateway
+	// received upstream HTTP response headers. It says nothing about body delivery.
+	ProviderStatus int    `json:"provider_status,omitempty"`
 	QuotaAttemptID string `json:"quota_attempt_id,omitempty"`
 	Streaming      bool   `json:"streaming"`
 	// Session is true for a WebSocket session exchange: one record covers the
