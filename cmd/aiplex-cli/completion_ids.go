@@ -212,6 +212,10 @@ var (
 	srcAgentConnections = fromLister("a2a connections")
 	// GET /api/v1/budgets
 	srcBudgets = fromLister("budgets")
+	// GET /api/v1/fleet/rings, /rollouts, /devices
+	srcFleetRings    = fromLister("fleet rings")
+	srcFleetRollouts = fromLister("fleet rollouts")
+	srcFleetDevices  = fromLister("fleet devices")
 	// GET /api/v1/usage/prices/
 	srcPrices idSource = func(ctx context.Context, c *aiplex.Client, _ []string) ([]string, error) {
 		l, err := c.ListModelPrices(ctx)
@@ -427,6 +431,22 @@ var completionTable = map[string][]idSource{
 	"budgets delete": {srcBudgets},
 	"budgets status": {srcBudgets},
 	"budgets update": {srcBudgets},
+
+	"fleet rings get":         {srcFleetRings},
+	"fleet rings update":      {srcFleetRings},
+	"fleet rings delete":      {srcFleetRings},
+	"fleet rollouts get":      {srcFleetRollouts},
+	"fleet rollouts update":   {srcFleetRollouts},
+	"fleet rollouts delete":   {srcFleetRollouts},
+	"fleet rollouts status":   {srcFleetRollouts},
+	"fleet rollouts promote":  {srcFleetRollouts},
+	"fleet rollouts pause":    {srcFleetRollouts},
+	"fleet rollouts resume":   {srcFleetRollouts},
+	"fleet rollouts rollback": {srcFleetRollouts},
+	"fleet rollouts complete": {srcFleetRollouts},
+	"fleet devices get":       {srcFleetDevices},
+	"fleet devices update":    {srcFleetDevices},
+	"fleet devices delete":    {srcFleetDevices},
 
 	"usage prices get":    {srcPrices},
 	"usage prices delete": {srcPrices},

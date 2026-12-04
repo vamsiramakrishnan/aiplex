@@ -95,7 +95,7 @@ func windowsInstallLocation(target string) (installLocation, error) {
 	base = filepath.Clean(base)
 	for current := base; ; current = filepath.Dir(current) {
 		if !trustedWindowsACL(current, true) {
-			return installLocation{}, fmt.Errorf("untrusted Windows known-folder ancestor: %s", current)
+			return installLocation{}, wrapSentinel(ErrUntrustedPath, "untrusted Windows known-folder ancestor: %s", current)
 		}
 		if current == filepath.Dir(current) {
 			break
@@ -128,7 +128,7 @@ func makeManagedDirs(dir, boundary string) error {
 	info, err := os.Lstat(dir)
 	if err == nil {
 		if !info.IsDir() || !adminOwned(dir, info) {
-			return fmt.Errorf("untrusted managed directory: %s", dir)
+			return wrapSentinel(ErrUntrustedPath, "untrusted managed directory: %s", dir)
 		}
 		return nil
 	}
@@ -154,7 +154,7 @@ func makeManagedDirs(dir, boundary string) error {
 		return err
 	}
 	if !info.IsDir() || !adminOwned(dir, info) {
-		return fmt.Errorf("untrusted managed directory: %s", dir)
+		return wrapSentinel(ErrUntrustedPath, "untrusted managed directory: %s", dir)
 	}
 	return nil
 }

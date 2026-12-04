@@ -72,7 +72,7 @@ var commandGroups = []*cobra.Group{
 var groupOf = map[string]string{
 	"dev": "start", "login": "start", "auth": "start", "logout": "start", "whoami": "start", "config": "start", "ctx": "start",
 	"doctor": "start", "health": "start", "init": "start", "quickstart": "start", "version": "start",
-	"access-points": "access", "connect": "harnesses", "clients": "harnesses", "mdm": "harnesses", "who": "access",
+	"access-points": "access", "connect": "harnesses", "clients": "harnesses", "mdm": "harnesses", "fleet": "harnesses", "who": "access",
 	"llm": "models",
 	"mcp": "tools", "tools": "tools", "tool-auth": "tools", "skills": "tools",
 	"agents": "agents", "a2a": "agents", "identity": "access", "iam": "access",
@@ -157,7 +157,7 @@ Try these commands locally with the built-in mocks:
 	root.AddCommand(
 		devCmd(), loginCmd(), logoutCmd(), authCmd(), whoamiCmd(), configCmd(), ctxCmd(), doctorCmd(), healthCmd(),
 		versionCmd(), initCmd(), quickstartCmd(),
-		accessPointsCmd(), connectCmd(), mdmCmd(), whoCmd(),
+		accessPointsCmd(), connectCmd(), mdmCmd(), fleetCmd(), whoCmd(),
 		mcpCmd(), toolsCmd(), toolAuthCmd(),
 		agentsCmd(), identityUserCmd(), iamCmd(),
 		usageCmd(), requestsCmd(), quotaCmd(), budgetsCmd(), hooksCmd(),

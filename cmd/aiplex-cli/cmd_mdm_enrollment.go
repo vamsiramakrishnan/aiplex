@@ -72,6 +72,39 @@ func mdmEnrollmentCmd(verb, description string) *cobra.Command {
 	return cmd
 }
 
+// userContextCheck is the result of comparing a developer's effective CLI
+// context and URL with an enrollment bundle.
+type userContextCheck struct {
+	Context string // the context name the bundle expects
+	Named   bool   // the developer's context of that name has the bundle's URL
+	Active  bool   // the active context and effective URL are the bundle's
+	Source  string // where the effective URL came from, as targetURL names it
+}
+
+// checkUserContext compares the developer's effective endpoint with the
+// bundle, without reading or refreshing credentials or sending a request.
+func checkUserContext(spec mdm.Enrollment) (userContextCheck, error) {
+	if err := spec.CheckWorkstationOS(); err != nil {
+		return userContextCheck{}, err
+	}
+	name, endpoint, err := spec.ManagedContext()
+	if err != nil {
+		return userContextCheck{}, err
+	}
+	restore := cliconfig.SetReadOnly()
+	defer restore()
+	cfg, err := cliconfig.Load()
+	if err != nil {
+		return userContextCheck{}, err
+	}
+	named := cfg.Contexts[name]
+	namedOK := named != nil && strings.TrimRight(named.URL, "/") == strings.TrimRight(endpoint, "/")
+	selected, _ := cfg.Current()
+	activeURL, source := targetURL(selected, cfg.CurrentContext)
+	matches := strings.TrimRight(activeURL, "/") == strings.TrimRight(endpoint, "/") && cfg.CurrentContext == name
+	return userContextCheck{Context: name, Named: namedOK, Active: matches, Source: source}, nil
+}
+
 // Run as the developer. URL and context selection are checked without reading or
 // refreshing credentials or sending a request to either endpoint.
 func mdmVerifyUserCmd() *cobra.Command {
@@ -84,24 +117,11 @@ func mdmVerifyUserCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		if err := spec.CheckWorkstationOS(); err != nil {
-			return err
-		}
-		name, endpoint, err := spec.ManagedContext()
+		check, err := checkUserContext(spec)
 		if err != nil {
 			return err
 		}
-		restore := cliconfig.SetReadOnly()
-		defer restore()
-		cfg, err := cliconfig.Load()
-		if err != nil {
-			return err
-		}
-		named := cfg.Contexts[name]
-		namedOK := named != nil && strings.TrimRight(named.URL, "/") == strings.TrimRight(endpoint, "/")
-		selected, _ := cfg.Current()
-		activeURL, source := targetURL(selected, cfg.CurrentContext)
-		matches := strings.TrimRight(activeURL, "/") == strings.TrimRight(endpoint, "/") && cfg.CurrentContext == name
+		name, namedOK, matches, source := check.Context, check.Named, check.Active, check.Source
 		report := struct {
 			Context string `json:"expected_context"`
 			Named   bool   `json:"named_context_matches"`
