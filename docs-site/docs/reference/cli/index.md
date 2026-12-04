@@ -17,6 +17,7 @@ description: Every aiplex command, generated from the CLI's own help output.
 | [`aiplex skills`](./skills.md) | Inspect skill servers and skill invocations |
 | [`aiplex connect`](./connect.md) | Print an access point configuration for your coding harness or SDK |
 | [`aiplex mdm`](./mdm.md) | Render zero-secret enterprise MDM bundles for developer fleets |
+| [`aiplex fleet`](./fleet.md) | Fleet rollouts: stage an enrollment bundle across developer devices and see the evidence |
 | [`aiplex clients`](./clients.md) | Register a coding harness or IDE and review its connection plan |
 | [`aiplex dev`](./dev.md) | Start a local stack with a mock agent, models and MCP tools |
 | [`aiplex login`](./login.md) | Sign in to an AIPlex API and store the token for the current context |
@@ -105,6 +106,7 @@ Tools:
 Harnesses:
   connect       Print an access point configuration for your coding harness or SDK
   mdm           Render zero-secret enterprise MDM bundles for developer fleets
+  fleet         Fleet rollouts: stage an enrollment bundle across developer devices and see the evidence
   clients       Register a coding harness or IDE and review its connection plan
 
 Get started:
