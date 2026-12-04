@@ -6,6 +6,7 @@ package mdm
 
 import (
 	"crypto/sha256"
+	_ "embed"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -741,9 +742,12 @@ func buildIntuneProfileJSON(req Request, artifacts []Artifact) Artifact {
 }
 
 // MDM deploys the reviewed CLI here before scheduling system-context scripts.
-const windowsManagementCLI = `if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) { throw 'Run this script in 64-bit PowerShell.' }
-$cli = [IO.Path]::Combine([Environment]::GetFolderPath('ProgramFiles'), 'AIPlex', 'bin', 'aiplex.exe')
-if (-not [IO.File]::Exists($cli)) { throw 'Install the managed AIPlex CLI package first.' }`
+//
+//go:embed bootstrap/windows.ps1
+var windowsManagementCLI string
+
+//go:embed bootstrap/macos-acl.sh
+var macosReadOnlyACL string
 
 func buildIntunePowerShellRemediation(req Request, artifacts []Artifact) Artifact {
 	payload := base64.StdEncoding.EncodeToString([]byte(devicePayload(req, artifacts)))
@@ -821,14 +825,19 @@ func buildPOSIXInstallScript(req Request, artifacts []Artifact) Artifact {
 	// Use a fixed management binary. PATH can include developer-controlled
 	// package manager directories, especially on previously configured Macs.
 	statArgs := "-c '%u %a'"
+	aclHelper, checkACL := "", ""
 	if req.OS == OSMacOS {
 		statArgs = "-f '%u %Lp'"
+		aclHelper = macosReadOnlyACL
+		checkACL = `aiplex_read_only_acl "$item" || { echo "Untrusted management path ACL: $item" >&2; exit 1; }`
 	}
 	header := `#!/bin/sh
 set -eu
+ACL_HELPER
 cli=/opt/aiplex/bin/aiplex
-for item in /opt /opt/aiplex /opt/aiplex/bin "$cli"; do
+for item in / /opt /opt/aiplex /opt/aiplex/bin "$cli"; do
   if [ -L "$item" ]; then echo "Symlink in managed CLI path: $item" >&2; exit 1; fi
+  CHECK_ACL
   metadata=$(/usr/bin/stat STAT_ARGS "$item") || exit 1
   owner=${metadata%% *}
   mode=${metadata##* }
@@ -839,7 +848,7 @@ done
 [ -f "$cli" ] && [ -x "$cli" ] || exit 1
 exec "$cli" mdm apply --bundle - <<'AIPLEX_ENROLLMENT'
 `
-	content := strings.Replace(header, "STAT_ARGS", statArgs, 1) + payload + "AIPLEX_ENROLLMENT\n"
+	content := strings.NewReplacer("STAT_ARGS", statArgs, "ACL_HELPER", aclHelper, "CHECK_ACL", checkACL).Replace(header) + payload + "AIPLEX_ENROLLMENT\n"
 	return Artifact{
 		Path:        fmt.Sprintf("mdm/deploy-%s-%s.sh", req.AccessPointID, req.OS),
 		Format:      "shell",

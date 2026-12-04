@@ -5,7 +5,6 @@ package mdm
 import (
 	"io/fs"
 	"os/exec"
-	"strings"
 	"syscall"
 )
 
@@ -21,35 +20,7 @@ func adminOwned(path string, info fs.FileInfo) bool {
 	if info.Mode().Perm()&0020 != 0 && stat.Gid != 0 && stat.Gid != 80 { // wheel and admin
 		return false
 	}
-	cmd := exec.Command("/bin/ls", "-ldne", path)
+	cmd := exec.Command("/bin/sh", "-c", macosReadOnlyACL+"\naiplex_read_only_acl \"$1\"", "aiplex-acl", path)
 	cmd.Env = []string{"LC_ALL=C"}
-	out, err := cmd.Output()
-	if err != nil {
-		return false
-	}
-	_, entries, ok := strings.Cut(string(out), "\n")
-	if !ok {
-		return false
-	}
-	for _, entry := range strings.Split(strings.TrimSpace(entries), "\n") {
-		if entry == "" {
-			continue
-		}
-		allow, deny := strings.LastIndex(entry, " allow "), strings.LastIndex(entry, " deny ")
-		if deny > allow {
-			continue
-		}
-		if allow < 0 {
-			return false
-		}
-		for _, right := range strings.Split(entry[allow+len(" allow "):], ",") {
-			switch strings.TrimSpace(right) {
-			case "list", "read", "search", "execute", "readattr", "readextattr", "readsecurity",
-				"file_inherit", "directory_inherit", "limit_inherit", "only_inherit", "inherited":
-			default:
-				return false
-			}
-		}
-	}
-	return true
+	return cmd.Run() == nil
 }

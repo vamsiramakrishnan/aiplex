@@ -15,6 +15,10 @@ Use the same exported enrollment for machine-level `aiplex mdm plan`, `apply` an
 
 **Gemini CLI.** Use the generated launcher in the developer’s session. It sets the API base URL and selects the managed settings for that process. On macOS the launcher is `/Library/Application Support/aiplex/bin/aiplex-gemini`. On Windows its PowerShell script reads the machine’s Common Application Data known folder. Restart the process following configuration changes. [Gemini settings locations and precedence](https://geminicli.com/docs/reference/configuration/#settings-files)
 
+## Management executable
+
+Deploy the reviewed CLI under `/opt/aiplex/bin/aiplex` on macOS and Linux or `Program Files\AIPlex\bin\aiplex.exe` on Windows before assigning the MDM script. Each script checks the pinned executable and its ancestors before starting it. macOS checks extended ACLs as well as ownership and mode. Windows verifies administrator, SYSTEM or TrustedInstaller ownership, rejects reparse points, and checks effective allow entries for write, deletion and security descriptor changes. Keep the package manager responsible for replacing the binary and repairing permission drift.
+
 ## Existing fleets
 
 1. Export the new enrollment and provide the old approved manifest as the previous version. Enrollment can retire the exact superseded Claude, Codex and Gemini destinations and the former macOS Gemini launcher when the approved bytes and administrative ownership match. A locally modified policy produces a conflict for its owner to review.

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/vamsiramakrishnan/aiplex/internal/cliconfig"
 	"github.com/vamsiramakrishnan/aiplex/pkg/mdm"
 )
 
@@ -80,6 +81,16 @@ func TestMDMUserContextDetectsLocalShadowAndEnvironmentOverride(t *testing.T) {
 		return cmd.Execute()
 	}
 	if err := run(); err != nil {
+		t.Fatal(err)
+	}
+	// Exercise the global context flag too. Its validation precedes RunE.
+	priorContext := cliconfig.ContextOverride()
+	t.Cleanup(func() { cliconfig.SetContextOverride(priorContext) })
+	root := newRootCmd()
+	root.SetArgs([]string{"--context", "corp", "mdm", "verify-user", "--bundle", "-"})
+	root.SetIn(bytes.NewReader(payload))
+	root.SetOut(io.Discard)
+	if err := root.Execute(); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, ".aiplex")); !os.IsNotExist(err) {
