@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"strings"
 	"time"
 
@@ -258,10 +260,10 @@ func (a API) Create(ctx context.Context, path string, spec any) error {
 	return a.Do(ctx, http.MethodPut, path, map[string]string{"If-Match": "0"}, spec, nil)
 }
 
-// Upsert PUTs a resource as new (If-Match: 0), and if it already exists
-// (HTTP 409/412, e.g. restarting `aiplex dev --persist` against an existing
-// SQLite WAL database), reads the current ETag and updates it with If-Match so
-// newly allocated loopback mock ports take effect without losing user state.
+// Upsert creates a seed resource or refreshes only its launcher-owned loopback
+// endpoints. Existing policies, credentials, routing, model lists and prices
+// survive a persistent restart. Only the built-in IDs below own endpoint fields;
+// a resource with another ID is left unchanged.
 func (a API) Upsert(ctx context.Context, path string, spec any) error {
 	err := a.Create(ctx, path, spec)
 	if err == nil {
@@ -271,8 +273,8 @@ func (a API) Upsert(ctx context.Context, path string, spec any) error {
 	if !errors.As(err, &apiErr) || (apiErr.Status != http.StatusConflict && apiErr.Status != http.StatusPreconditionFailed) {
 		return err
 	}
-	req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, a.URL+path, nil)
-	if reqErr != nil {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.URL+path, nil)
+	if err != nil {
 		return err
 	}
 	if a.Token != "" {
@@ -282,17 +284,154 @@ func (a API) Upsert(ctx context.Context, path string, spec any) error {
 	if client == nil {
 		client = aiplex.NewNoRedirectHTTPClient(30 * time.Second)
 	}
-	resp, getErr := client.Do(req)
-	if getErr != nil {
+	resp, err := client.Do(req)
+	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
-	etag := strings.TrimSpace(resp.Header.Get("ETag"))
-	if resp.StatusCode/100 != 2 || etag == "" {
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
+	if err != nil || len(raw) > 1<<20 {
+		return fmt.Errorf("read existing seed %s: bounded resource response required", path)
+	}
+	if resp.StatusCode/100 != 2 {
+		return &APIError{Status: resp.StatusCode, Body: string(raw)}
+	}
+	var record struct {
+		Spec json.RawMessage `json:"spec"`
+	}
+	if err := json.Unmarshal(raw, &record); err != nil || len(record.Spec) == 0 {
+		return fmt.Errorf("read existing seed %s: resource specification missing or invalid", path)
+	}
+	updated, changed, err := refreshSeedEndpoints(path, record.Spec, spec)
+	if err != nil || !changed {
 		return err
 	}
-	return a.Do(ctx, http.MethodPut, path, map[string]string{"If-Match": etag}, spec, nil)
+	etag := strings.TrimSpace(resp.Header.Get("ETag"))
+	if etag == "" {
+		return fmt.Errorf("refresh existing seed %s: revision missing; no changes written", path)
+	}
+	return a.Do(ctx, http.MethodPut, path, map[string]string{"If-Match": etag}, updated, nil)
+}
+
+// refreshSeedEndpoints is an explicit field ownership rule, not a default-spec
+// merge. Custom names and records with no ephemeral endpoint are read-only.
+func refreshSeedEndpoints(path string, raw json.RawMessage, defaults any) (any, bool, error) {
+	var fields [][]string
+	modelSurface, agent := false, false
+	switch path {
+	case "/api/v1/llm/surfaces/" + SeedSurface, "/api/v1/llm/surfaces/" + SeedSurfaceB,
+		"/api/v1/llm/surfaces/local-messages", "/api/v1/llm/surfaces/local-responses", "/api/v1/llm/surfaces/local-gemini":
+		fields, modelSurface = [][]string{{"surface", "origin"}}, true
+	case "/api/v1/mcp/connections/" + SeedConnection, "/api/v1/mcp/connections/" + SeedKeyedConnection:
+		fields = [][]string{{"resource_url"}, {"execution", "endpoint"}}
+	case "/api/v1/a2a/connections/" + SeedAgentConnection:
+		fields, agent = [][]string{{"endpoint"}}, true
+	default:
+		return nil, false, nil
+	}
+	decode := func(data []byte) (map[string]any, error) {
+		var object map[string]any
+		d := json.NewDecoder(bytes.NewReader(data))
+		d.UseNumber() // Preserve exact stored integers and future numeric fields.
+		err := d.Decode(&object)
+		if err == nil && object == nil {
+			err = fmt.Errorf("expected a JSON object")
+		}
+		return object, err
+	}
+	current, err := decode(raw)
+	if err != nil {
+		return nil, false, fmt.Errorf("read existing seed %s: invalid specification", path)
+	}
+	desiredJSON, err := json.Marshal(defaults)
+	if err != nil {
+		return nil, false, err
+	}
+	desired, err := decode(desiredJSON)
+	if err != nil {
+		return nil, false, err
+	}
+	incompatible := func() (any, bool, error) {
+		return nil, false, fmt.Errorf("seed %s is incompatible with the selected provider, model or runtime; keep matching --provider/--model flags, or copy the resource to a custom ID before replacing it; no changes written to this resource", path)
+	}
+	if modelSurface {
+		for _, keys := range [][]string{{"surface", "protocol"}, {"surface", "provider", "id"}} {
+			have, hok := seedField(current, keys).(string)
+			want, wok := seedField(desired, keys).(string)
+			if !hok || !wok || have != want {
+				return incompatible()
+			}
+		}
+		have, hok := seedField(current, []string{"surface", "models"}).([]any)
+		want, wok := seedField(desired, []string{"surface", "models"}).([]any)
+		if !hok || !wok {
+			return incompatible()
+		}
+		for _, model := range want {
+			modelName, ok := model.(string)
+			if !ok || modelName == "" {
+				return incompatible()
+			}
+			found := false
+			for _, candidate := range have {
+				if name, ok := candidate.(string); ok && name == modelName {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return incompatible()
+			}
+		}
+	}
+	if agent {
+		have, hok := seedField(current, []string{"provider"}).(string)
+		want, wok := seedField(desired, []string{"provider"}).(string)
+		if !hok || !wok || have != want {
+			return incompatible()
+		}
+	}
+	changed := false
+	for _, keys := range fields {
+		want, ok := seedField(desired, keys).(string)
+		if !ok {
+			return incompatible()
+		}
+		u, err := url.Parse(want)
+		if err != nil || u.Host == "" {
+			return incompatible()
+		}
+		ip, ipErr := netip.ParseAddr(u.Hostname())
+		if ipErr != nil || !ip.IsLoopback() || u.Scheme != "http" {
+			// Real provider origins are not ephemeral launcher endpoints.
+			continue
+		}
+		have, ok := seedField(current, keys).(string)
+		if !ok {
+			return incompatible()
+		}
+		if have != want {
+			owner := current
+			for _, key := range keys[:len(keys)-1] {
+				owner = owner[key].(map[string]any) // seedField verified the path above.
+			}
+			owner[keys[len(keys)-1]] = want
+			changed = true
+		}
+	}
+	return current, changed, nil
+}
+
+func seedField(object map[string]any, keys []string) any {
+	var value any = object
+	for _, key := range keys {
+		parent, ok := value.(map[string]any)
+		if !ok {
+			return nil
+		}
+		value = parent[key]
+	}
+	return value
 }
 
 // SeedOptions selects what Seed creates.
@@ -300,8 +439,8 @@ type SeedOptions struct {
 	Provider string // mock (default), openai, anthropic, gemini
 	Model    string // default DefaultModel(Provider)
 	NoTools  bool
-	// Upsert updates existing seeded resources via ETag when restarting against
-	// a persistent SQLite database (aiplex dev --persist).
+	// Upsert refreshes only launcher-owned endpoint fields via ETag when
+	// restarting against SQLite, preserving every other persisted setting.
 	Upsert bool
 }
 
