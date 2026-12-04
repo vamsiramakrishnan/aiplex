@@ -24,6 +24,11 @@ its own `--help`.
 | Operate | `status`, `resources`, `apply`, `validate`, `modules`, `platform`, `upgrade`, `infra`, `native`, `catalog`, `deploy`, `undeploy`, `list`, `get`, `logs`, `runs`, `console`, `tui` | [Google Cloud permissions](gcp-permissions.md), [modules](modules.md), [native agent governance](native-agent-governance.md) |
 | Additional | `completion`, `help` | [shell completion](#shell-completion) |
 
+Several commands manage different things called agents. `agents` (with `list agents` and `get agent`)
+manages OAuth agent registrations, the OAuth clients workloads sign in as. `a2a shared` manages shared agents,
+`a2a agents` lists deployed A2A agent instances, `a2a connections` lists agent connections, and `who agent`
+shows callers of kind agent. [Naming](naming.md) defines each.
+
 `aiplex access-points routing` shows the live routing and breaker state of an access point
 ([reliability and routing](reliability-and-routing.md)). The request order that hooks, routing, budgets
 and tool rules apply is in [request lifecycle](request-lifecycle.md).

@@ -100,7 +100,7 @@ func listAgentsCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "agents",
 		Aliases: []string{"agent", "a"},
-		Short:   "List registered agents",
+		Short:   "List OAuth agent registrations",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			for {
 				c := newClient()

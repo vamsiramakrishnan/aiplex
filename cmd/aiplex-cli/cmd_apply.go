@@ -53,6 +53,9 @@ func applyCmd() *cobra.Command {
 		Short: "Apply a declarative configuration file",
 		Long: `Apply instances, agents, and routes from a YAML/JSON file. The file is checked
 first with the same checks as "aiplex validate"; nothing is applied if it fails.
+The file's agents are OAuth agent registrations, as "aiplex agents register"
+creates. A deployed A2A agent is an instance with plane a2aplex, and a shared
+agent is managed with "aiplex a2a shared"; neither belongs under agents.
 
 Apply converges: running it again with the same file changes nothing. Each
 object is reported as created (it was absent), updated (it differed and was

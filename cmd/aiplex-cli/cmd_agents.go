@@ -15,7 +15,25 @@ import (
 func agentsCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "agents",
-		Short: "Manage registered agents",
+		Short: "Manage OAuth agent registrations (not shared, deployed or connected agents)",
+		Long: `An OAuth agent registration is the OAuth client a workload signs in as: its
+client ID, auth method, grant types and the most scopes it may ever request
+(its ceiling). Registrations are deployment-wide, not tenant resources.
+Registering one deploys, runs and shares nothing. "identity" binds a
+registration to a cloud workload identity so it can sign in without a stored
+secret. List them with "aiplex list agents" and show one with
+"aiplex get agent <client-id>".
+
+Other commands manage the other things called agents:
+
+  aiplex a2a shared        shared agents: versioned agents you share and invoke
+  aiplex a2a agents        deployed A2A agent instances
+  aiplex a2a connections   agent connections: saved endpoints of cloud agents
+  aiplex who agent         callers of kind agent and what each can reach
+
+"user-scopes" reads and replaces the manual grants of one principal, by
+principal ID (a person or a workload). It does not change a registration's
+ceiling.`,
 	}
 
 	cmd.AddCommand(registerAgentCmd(), deleteAgentCmd(), grantScopesCmd(), userScopesCmd(), agentIdentityCmd())
@@ -33,8 +51,9 @@ func registerAgentCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "register <client-id>",
-		Short: "Register a new agent",
-		Long: `Register an AI agent as an OAuth client.
+		Short: "Create an OAuth agent registration: the OAuth client a workload signs in as",
+		Long: `Register an AI agent as an OAuth client. This creates an
+OAuth agent registration; it does not deploy, run or share an agent.
 
 Examples:
   aiplex agents register tutor-agent --name "Tutor Agent" --auth client_credentials \
@@ -81,7 +100,7 @@ Examples:
 func deleteAgentCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "delete <client-id>",
-		Short: "Delete a registered agent",
+		Short: "Delete an OAuth agent registration",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c := newClient()
@@ -97,7 +116,7 @@ func deleteAgentCmd() *cobra.Command {
 func grantScopesCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "permissions <client-id>",
-		Short: "Show the scopes an agent may be granted, grouped by module",
+		Short: "Show the scopes an OAuth agent registration may be granted, grouped by module",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c := newClient()
@@ -130,7 +149,7 @@ func grantScopesCmd() *cobra.Command {
 func userScopesCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "user-scopes",
-		Short: "Show or replace the scopes granted to a user",
+		Short: "Show or replace the manual scopes granted to a principal",
 	}
 
 	getCmd := &cobra.Command{

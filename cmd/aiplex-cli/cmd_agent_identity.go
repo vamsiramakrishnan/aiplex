@@ -26,7 +26,7 @@ func agentIdentityCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "identity",
 		Aliases: []string{"identities"},
-		Short:   "Bind external cloud workload identities to an agent",
+		Short:   "Bind external cloud workload identities to an OAuth agent registration",
 		Long: `Let an agent running in another cloud (GCP, AWS, Azure, GitHub Actions,
 Kubernetes, SPIFFE, any OIDC issuer) authenticate to AIPlex with its native
 workload identity instead of a stored secret.
