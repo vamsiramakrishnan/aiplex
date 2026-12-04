@@ -14,8 +14,8 @@ func TestCreateAndUpdate(t *testing.T) {
 		t.Fatal("Create mutated input")
 	}
 	d := c.Status.Decisions
-	if c.Status.State != StateActive || c.Status.Stage != 0 || len(d) != 1 || d[0].Action != ActionCreate || d[0].Reason != "Created" ||
-		d[0].FromRevision != 0 || d[0].ToState != StateActive || d[0].FromState != "" || d[0].PrincipalID != "p1" || d[0].ActorID != "agent1" || !d[0].At.Equal(t0) {
+	if c.Status.State != StatePreparing || c.Status.Stage != 0 || len(d) != 1 || d[0].Action != ActionCreate || d[0].Reason != "Created" ||
+		d[0].FromRevision != 0 || d[0].ToState != StatePreparing || d[0].FromState != "" || d[0].PrincipalID != "p1" || d[0].ActorID != "agent1" || !d[0].At.Equal(t0) {
 		t.Fatalf("%+v", c.Status)
 	}
 	if c2 := Create(r, "p1", "", "because", t0); c2.Status.Decisions[0].Reason != "because" {
@@ -217,7 +217,10 @@ func TestDecideGates(t *testing.T) {
 func o2(a Action) DecisionRequest { return DecisionRequest{Action: a, Reason: "x", OverrideGate: true} }
 
 func TestDecideCapsDecisions(t *testing.T) {
-	r := Create(testRollout(), "p", "", "", t0)
+	r, err := Activate(Create(testRollout(), "p", "", "", t0), 1, "p", "", t0)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for i := 0; i < MaxDecisions+20; i++ {
 		a := ActionPause
 		if r.Status.State == StatePaused {
@@ -246,5 +249,75 @@ func TestRollbackGateEmptyRingsNotMet(t *testing.T) {
 	_, d, err := Decide(rb, 1, o2(ActionComplete), empty, "p", "", t0)
 	if err != nil || !d.GateOverridden || d.Gate == nil || len(d.Gate.Rings) != 2 || d.Gate.Rings[0].Counts.Devices != 0 {
 		t.Fatalf("%v %+v", err, d)
+	}
+}
+
+func TestActivate(t *testing.T) {
+	c := Create(testRollout(), "p1", "a1", "", t0)
+	a, err := Activate(c, 1, "p2", "a2", t0.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ds := a.Status.Decisions
+	if c.Status.State != StatePreparing || len(c.Status.Decisions) != 1 {
+		t.Fatal("Activate mutated input")
+	}
+	if a.Status.State != StateActive || a.Status.Stage != 0 || len(ds) != 2 || ds[0].Action != ActionCreate {
+		t.Fatalf("%+v", a.Status)
+	}
+	if d := ds[1]; d.Action != ActionActivate || d.FromState != StatePreparing || d.ToState != StateActive || d.FromRevision != 1 || d.PrincipalID != "p2" || d.ActorID != "a2" || !d.At.Equal(t0.Add(time.Minute)) {
+		t.Fatalf("%+v", d)
+	}
+	if _, err := Activate(a, 2, "p", "", t0); !errors.Is(err, ErrTransitionInvalid) {
+		t.Fatalf("active: %v", err)
+	}
+	if _, err := Activate(testRollout(), 1, "p", "", t0); !errors.Is(err, ErrTransitionInvalid) {
+		t.Fatalf("no status: %v", err)
+	}
+}
+
+func TestDecideRefusesEveryActionWhilePreparing(t *testing.T) {
+	c := Create(testRollout(), "p", "", "", t0)
+	for _, a := range []Action{ActionPromote, ActionComplete, ActionRollback, ActionPause, ActionResume, ActionActivate} {
+		if _, _, err := Decide(c, 1, DecisionRequest{Action: a, Reason: "x", OverrideGate: true}, RolloutReport{}, "p", "", t0); !errors.Is(err, ErrTransitionInvalid) {
+			t.Fatalf("%s: %v", a, err)
+		}
+	}
+}
+
+func TestPreparingTargetsNothingButCovers(t *testing.T) {
+	c := Create(testRollout(), "p", "", "", t0)
+	for _, ring := range c.Rings {
+		d, targeted, covered := ExpectedDigest(c, ring, OSMacOS)
+		if targeted || !covered || d == c.Bundles[0].Digest && c.Bundles[0].Digest != c.Bundles[0].PreviousDigest {
+			t.Fatalf("%s: %q %v %v", ring, d, targeted, covered)
+		}
+	}
+	rep := Evaluate(c, 1, nil, nil, nil, t0)
+	for _, rr := range rep.Rings {
+		if rr.Targeted || rr.GateMet != nil && *rr.GateMet {
+			t.Fatalf("%+v", rr)
+		}
+	}
+	a, _ := Activate(c, 1, "p", "", t0)
+	if _, targeted, _ := ExpectedDigest(a, a.Rings[0], OSMacOS); !targeted {
+		t.Fatal("active ring 0 must be targeted")
+	}
+}
+
+func TestSameSpec(t *testing.T) {
+	a := testRollout()
+	b := Create(a, "p", "", "", t0)
+	if !SameSpec(a, b) {
+		t.Fatal("status must not matter")
+	}
+	b.DisplayName = "other"
+	if SameSpec(a, b) {
+		t.Fatal("display name")
+	}
+	c := testRollout()
+	c.ContentPolicy = &ContentPolicyRule{Hook: "p/h", PolicyRevision: 1, Phase: "request", Rule: "r"}
+	if SameSpec(a, c) {
+		t.Fatal("content policy")
 	}
 }

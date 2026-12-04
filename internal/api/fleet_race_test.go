@@ -183,7 +183,8 @@ func TestFleetRingDeleteRefusedWhileDevicesUseIt(t *testing.T) {
 	f.setup("canary")
 	f.want(f.do("ta-admin", "PUT", "/rings/late", ringBody("late", 100, 1, 0), ""), 200, "")
 	id := f.enroll("ta-admin", 1, "late")
-	r := f.want(f.do("ta-admin", "DELETE", "/rings/late", nil, rev(1)), 409, "FLEET_RING_IN_USE")
+	f.setRetired("late", 1, true)
+	r := f.want(f.do("ta-admin", "DELETE", "/rings/late", nil, rev(2)), 409, "FLEET_RING_IN_USE")
 	if r.details()["ring"] != "late" {
 		t.Fatalf("%v", r.details())
 	}
@@ -196,16 +197,16 @@ func TestFleetRingDeleteRefusedWhileDevicesUseIt(t *testing.T) {
 	if _, err := f.store.Put(context.Background(), resources.Record{TenantID: "ta", Kind: fleet.KindDevice, ID: "dev-bad", Spec: json.RawMessage(`{"id":3}`)}, 0); err != nil {
 		t.Fatal(err)
 	}
-	f.want(f.do("ta-admin", "DELETE", "/rings/late", nil, rev(1)), 409, "FLEET_RING_IN_USE")
+	f.want(f.do("ta-admin", "DELETE", "/rings/late", nil, rev(2)), 409, "FLEET_RING_IN_USE")
 	f.want(f.do("ta-admin", "DELETE", "/devices/dev-bad", nil, rev(2)), 204, "")
 	// A truncated device walk fails closed.
 	f.enroll("ta-admin", 2, "canary")
 	f.enroll("ta-admin", 3, "canary")
 	old := fleetScanLimit
 	fleetScanLimit = 1
-	f.want(f.do("ta-admin", "DELETE", "/rings/late", nil, rev(1)), 409, "FLEET_RING_IN_USE")
+	f.want(f.do("ta-admin", "DELETE", "/rings/late", nil, rev(2)), 409, "FLEET_RING_IN_USE")
 	fleetScanLimit = old
-	if r := f.do("ta-admin", "DELETE", "/rings/late", nil, rev(1)); r.status != 204 {
+	if r := f.do("ta-admin", "DELETE", "/rings/late", nil, rev(2)); r.status != 204 {
 		t.Fatalf("%d %s", r.status, r.body)
 	}
 }

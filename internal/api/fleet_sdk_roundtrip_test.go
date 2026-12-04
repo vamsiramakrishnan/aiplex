@@ -42,7 +42,7 @@ func TestFleetSDKRoundTrip(t *testing.T) {
 		Freshness:        fleet.Freshness{StaleAfterSeconds: 86400, OfflineAfterSeconds: 259200},
 	}
 	rollout, err := admin.PutFleetRollout(ctx, rolloutSpec, 0)
-	if err != nil || rollout.Revision != 1 || rollout.Spec.Status == nil || rollout.Spec.Status.State != fleet.StateActive {
+	if err != nil || rollout.Revision != 2 || rollout.Spec.Status == nil || rollout.Spec.Status.State != fleet.StateActive {
 		t.Fatalf("put rollout: %+v %v", rollout, err)
 	}
 
@@ -53,13 +53,13 @@ func TestFleetSDKRoundTrip(t *testing.T) {
 	id := enrolled.ID
 
 	// A gate refusal carries the gate; an override goes through.
-	_, err = admin.DecideFleetRollout(ctx, "r1", 1, fleet.DecisionRequest{Action: fleet.ActionPromote, Reason: "try"})
+	_, err = admin.DecideFleetRollout(ctx, "r1", 2, fleet.DecisionRequest{Action: fleet.ActionPromote, Reason: "try"})
 	var apiErr *aiplex.Error
 	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusConflict || apiErr.Code != "FLEET_GATE_UNMET" || apiErr.Details["gate"] == nil {
 		t.Fatalf("gate refusal: %#v", err)
 	}
-	decision, err := admin.DecideFleetRollout(ctx, "r1", 1, fleet.DecisionRequest{Action: fleet.ActionPromote, Reason: "override", OverrideGate: true})
-	if err != nil || decision.Revision != 2 || !decision.Decision.GateOverridden || decision.Rollout.Status.Stage != 1 {
+	decision, err := admin.DecideFleetRollout(ctx, "r1", 2, fleet.DecisionRequest{Action: fleet.ActionPromote, Reason: "override", OverrideGate: true})
+	if err != nil || decision.Revision != 3 || !decision.Decision.GateOverridden || decision.Rollout.Status.Stage != 1 {
 		t.Fatalf("decision: %+v %v", decision, err)
 	}
 
@@ -100,7 +100,7 @@ func TestFleetSDKRoundTrip(t *testing.T) {
 	}
 
 	report, err := op.FleetRolloutStatus(ctx, "r1")
-	if err != nil || report.RolloutID != "r1" || report.Revision != 2 || report.Stage != 1 || len(report.Devices) != 1 || report.Rings[0].Counts.Verified != 1 || report.Devices[0].State != fleet.StateVerified {
+	if err != nil || report.RolloutID != "r1" || report.Revision != 3 || report.Stage != 1 || len(report.Devices) != 1 || report.Rings[0].Counts.Verified != 1 || report.Devices[0].State != fleet.StateVerified {
 		t.Fatalf("status: %+v %v", report, err)
 	}
 	detail, err := op.GetFleetDevice(ctx, id)
@@ -116,7 +116,7 @@ func TestFleetSDKRoundTrip(t *testing.T) {
 		t.Fatalf("rollouts: %+v %v", rollouts, err)
 	}
 	got, err := op.GetFleetRollout(ctx, "r1")
-	if err != nil || got.Revision != 2 {
+	if err != nil || got.Revision != 3 {
 		t.Fatalf("get rollout: %+v %v", got, err)
 	}
 

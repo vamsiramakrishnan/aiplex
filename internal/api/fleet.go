@@ -259,12 +259,36 @@ func fleetDecodeEvidence(rec resources.Record) (fleet.Evidence, error) {
 	return ev, nil
 }
 
-func (h *ConnectedHandler) fleetRingExists(ctx context.Context, tenant, id string) (bool, error) {
-	_, err := h.Store.Get(ctx, tenant, fleet.KindRing, id)
+type fleetRingState int
+
+const (
+	fleetRingMissing fleetRingState = iota
+	fleetRingRetired
+	fleetRingActive
+)
+
+// fleetRingStatus says whether a ring exists and is open to new references.
+// A ring record that cannot be read is an error, never "open".
+func (h *ConnectedHandler) fleetRingStatus(ctx context.Context, tenant, id string) (fleetRingState, error) {
+	rec, err := h.Store.Get(ctx, tenant, fleet.KindRing, id)
 	if errors.Is(err, resources.ErrNotFound) {
-		return false, nil
+		return fleetRingMissing, nil
 	}
-	return err == nil, err
+	if err != nil {
+		return fleetRingMissing, err
+	}
+	var ring fleet.Ring
+	if json.Unmarshal(rec.Spec, &ring) != nil || ring.ID != rec.ID {
+		return fleetRingMissing, errors.New("stored ring is invalid")
+	}
+	if ring.Retired {
+		return fleetRingRetired, nil
+	}
+	return fleetRingActive, nil
+}
+
+func fleetRingRetiredErr(w http.ResponseWriter, r *http.Request, ring string) {
+	fleetErr(w, r, http.StatusConflict, "FLEET_RING_RETIRED", "the ring is retired and takes no new rollouts or devices", map[string]any{"ring": ring})
 }
 
 // ---- rings ----------------------------------------------------------------
@@ -314,16 +338,36 @@ func (h *ConnectedHandler) fleetRingDelete(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
+	ctx := r.Context()
 	id := idParam(r)
+	cur, err := h.Store.Get(ctx, tenant, fleet.KindRing, id)
+	if err != nil {
+		fleetStoreErr(w, r, err)
+		return
+	}
+	if cur.Revision != expected {
+		Error(w, r, http.StatusConflict, "REVISION_CONFLICT", "resource revision changed")
+		return
+	}
+	var ringSpec fleet.Ring
+	if json.Unmarshal(cur.Spec, &ringSpec) != nil || ringSpec.ID != id {
+		Error(w, r, http.StatusServiceUnavailable, "FLEET_UNAVAILABLE", "fleet resources are unavailable")
+		return
+	}
+	if !ringSpec.Retired {
+		fleetErr(w, r, http.StatusConflict, "FLEET_RING_NOT_RETIRED", "retire the ring before deleting it", map[string]any{"ring": id})
+		return
+	}
+	// The ring is retired, so nothing new can reference it. Walk every
+	// rollout (terminal ones too, so their references stay resolvable) and
+	// every device. The delete is revision-checked: un-retiring in between
+	// changes the revision and refuses it.
 	inUse := false
-	truncated, err := h.fleetWalk(r.Context(), tenant, fleet.KindRollout, func(rec resources.Record) {
+	truncated, err := h.fleetWalk(ctx, tenant, fleet.KindRollout, func(rec resources.Record) {
 		ro, err := fleetDecodeRollout(rec)
 		if err != nil {
 			// An unreadable rollout might use the ring; fail closed.
 			inUse = true
-			return
-		}
-		if ro.Status != nil && ro.Status.State.Terminal() {
 			return
 		}
 		for _, ring := range ro.Rings {
@@ -336,7 +380,7 @@ func (h *ConnectedHandler) fleetRingDelete(w http.ResponseWriter, r *http.Reques
 		fleetStoreErr(w, r, err)
 		return
 	}
-	devTruncated, err := h.fleetWalk(r.Context(), tenant, fleet.KindDevice, func(rec resources.Record) {
+	devTruncated, err := h.fleetWalk(ctx, tenant, fleet.KindDevice, func(rec resources.Record) {
 		d, err := fleetDecodeDevice(rec)
 		if err != nil || d.Ring == id {
 			// An unreadable device might use the ring; fail closed.
@@ -348,10 +392,10 @@ func (h *ConnectedHandler) fleetRingDelete(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if inUse || truncated || devTruncated {
-		fleetErr(w, r, http.StatusConflict, "FLEET_RING_IN_USE", "a rollout that is not completed or rolled back, or an enrolled device, lists this ring", map[string]any{"ring": id})
+		fleetErr(w, r, http.StatusConflict, "FLEET_RING_IN_USE", "a rollout (in any state) or an enrolled device lists this ring", map[string]any{"ring": id})
 		return
 	}
-	if err := h.Store.Delete(r.Context(), tenant, fleet.KindRing, id, expected); err != nil {
+	if err := h.Store.Delete(ctx, tenant, fleet.KindRing, id, expected); err != nil {
 		fleetStoreErr(w, r, err)
 		return
 	}
@@ -410,6 +454,10 @@ func (h *ConnectedHandler) fleetRolloutUpdate(w http.ResponseWriter, r *http.Req
 		Error(w, r, http.StatusServiceUnavailable, "FLEET_UNAVAILABLE", "fleet resources are unavailable")
 		return
 	}
+	if current.Status != nil && current.Status.State == fleet.StatePreparing {
+		fleetErr(w, r, http.StatusConflict, "FLEET_ROLLOUT_PREPARING", "the rollout is still preparing; repeat the create to finish it", map[string]any{"state": string(fleet.StatePreparing)})
+		return
+	}
 	merged, err := fleet.Update(current, next)
 	if err != nil {
 		if errors.Is(err, fleet.ErrImmutable) {
@@ -429,16 +477,149 @@ func (h *ConnectedHandler) fleetRolloutUpdate(w http.ResponseWriter, r *http.Req
 	JSON(w, http.StatusOK, rec)
 }
 
+type fleetClaimRef struct{ ring, os string }
+
+func fleetOverlapErr(w http.ResponseWriter, r *http.Request, c fleetClaimRef) {
+	fleetErr(w, r, http.StatusConflict, "FLEET_ROLLOUT_OVERLAP", "another rollout that is not completed or rolled back covers this ring and operating system", map[string]any{"ring": c.ring, "os": c.os})
+}
+
+func fleetInterruptedErr(w http.ResponseWriter, r *http.Request, id string) {
+	fleetErr(w, r, http.StatusConflict, "FLEET_ROLLOUT_INTERRUPTED", "the rollout could not finish activating; repeat the same create to resume it", map[string]any{"rollout": id})
+}
+
+func fleetClaimRefs(ro fleet.Rollout) []fleetClaimRef {
+	var out []fleetClaimRef
+	for _, ring := range ro.Rings {
+		for _, b := range ro.Bundles {
+			out = append(out, fleetClaimRef{ring, b.OS})
+		}
+	}
+	return out
+}
+
+func fleetClaimOwner(rec resources.Record) string {
+	var cs fleetClaimSpec
+	if json.Unmarshal(rec.Spec, &cs) != nil {
+		return ""
+	}
+	return cs.Rollout
+}
+
+// fleetAcquireClaims takes every (ring, OS) claim for ro idempotently. A claim
+// that already names ro is kept; one that names a stale rollout is taken over
+// by revision. It returns the first claim another rollout holds, or nil.
+func (h *ConnectedHandler) fleetAcquireClaims(ctx context.Context, tenant string, ro fleet.Rollout) (*fleetClaimRef, error) {
+	claimSpec, _ := json.Marshal(fleetClaimSpec{Rollout: ro.ID})
+	for _, c := range fleetClaimRefs(ro) {
+		cid := fleet.ClaimID(c.ring, c.os)
+		held := false
+		for attempt := 0; attempt < 4 && !held; attempt++ {
+			existing, err := h.Store.Get(ctx, tenant, fleet.KindClaim, cid)
+			var put uint64
+			switch {
+			case errors.Is(err, resources.ErrNotFound):
+				put = 0
+			case err != nil:
+				return nil, err
+			case fleetClaimOwner(existing) == ro.ID:
+				held = true
+				continue
+			default:
+				stale, err := h.fleetClaimStale(ctx, tenant, fleetClaimOwner(existing), c.ring, c.os)
+				if err != nil {
+					return nil, err
+				}
+				if !stale {
+					return &c, nil
+				}
+				put = existing.Revision
+			}
+			_, err = h.Store.Put(ctx, resources.Record{TenantID: tenant, Kind: fleet.KindClaim, ID: cid, Spec: claimSpec}, put)
+			switch {
+			case err == nil:
+				held = true
+			case errors.Is(err, resources.ErrConflict):
+				// Re-read: the claim may now name this rollout.
+			default:
+				return nil, err
+			}
+		}
+		if !held {
+			return &c, nil
+		}
+	}
+	return nil, nil
+}
+
+// fleetVerifyClaims reports the first claim that does not name ro, or nil.
+func (h *ConnectedHandler) fleetVerifyClaims(ctx context.Context, tenant string, ro fleet.Rollout) (*fleetClaimRef, error) {
+	for _, c := range fleetClaimRefs(ro) {
+		rec, err := h.Store.Get(ctx, tenant, fleet.KindClaim, fleet.ClaimID(c.ring, c.os))
+		if errors.Is(err, resources.ErrNotFound) {
+			return &c, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if fleetClaimOwner(rec) != ro.ID {
+			return &c, nil
+		}
+	}
+	return nil, nil
+}
+
+// fleetReleaseClaims deletes, best effort, every claim that names ro.
+func (h *ConnectedHandler) fleetReleaseClaims(ctx context.Context, tenant string, ro fleet.Rollout) {
+	for _, c := range fleetClaimRefs(ro) {
+		rec, err := h.Store.Get(ctx, tenant, fleet.KindClaim, fleet.ClaimID(c.ring, c.os))
+		if err == nil && fleetClaimOwner(rec) == ro.ID {
+			_ = h.Store.Delete(ctx, tenant, fleet.KindClaim, rec.ID, rec.Revision)
+		}
+	}
+}
+
+// fleetRingsOpen returns the first ring of ro that is missing or retired.
+func (h *ConnectedHandler) fleetRingsOpen(ctx context.Context, tenant string, ro fleet.Rollout) (string, bool, error) {
+	for _, ring := range ro.Rings {
+		st, err := h.fleetRingStatus(ctx, tenant, ring)
+		if err != nil {
+			return "", false, err
+		}
+		if st != fleetRingActive {
+			return ring, false, nil
+		}
+	}
+	return "", true, nil
+}
+
+// fleetFinishedCreate reports whether rec is a rollout of this spec that a
+// create already finished and nothing has touched since.
+func fleetFinishedCreate(ro fleet.Rollout) bool {
+	st := ro.Status
+	if st == nil || st.State != fleet.StateActive || st.Stage != 0 || len(st.Decisions) != 2 {
+		return false
+	}
+	return st.Decisions[1].Action == fleet.ActionActivate
+}
+
+// fleetRolloutCreate persists the rollout as preparing, takes each ring and OS
+// claim idempotently, verifies them all and then activates the rollout with
+// one revision-checked write. Repeating the same create after a crash or a
+// failure resumes the same rollout; a different body is refused.
 func (h *ConnectedHandler) fleetRolloutCreate(w http.ResponseWriter, r *http.Request, tenant string, ro fleet.Rollout) {
 	ctx := r.Context()
 	for i, ring := range ro.Rings {
-		ok, err := h.fleetRingExists(ctx, tenant, ring)
+		st, err := h.fleetRingStatus(ctx, tenant, ring)
 		if err != nil {
 			fleetStoreErr(w, r, err)
 			return
 		}
-		if !ok {
+		switch st {
+		case fleetRingMissing:
 			fleetErr(w, r, http.StatusBadRequest, "INVALID_SPEC", fmt.Sprintf("ring %q does not exist", ring), map[string]any{"field": fmt.Sprintf("rings[%d]", i)})
+			return
+		case fleetRingRetired:
+			fleetRingRetiredErr(w, r, ring)
 			return
 		}
 	}
@@ -451,112 +632,167 @@ func (h *ConnectedHandler) fleetRolloutCreate(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	// The rollout record is written first, so a claim whose owner record is
-	// missing is genuinely orphaned and may be taken over. Then the claims
-	// are taken. Any failure undoes both.
 	principal, actor := h.fleetPrincipal(r)
-	created2 := fleet.Create(ro, principal, actor, "", h.fleetNow())
-	spec, _ := json.Marshal(created2)
-	rolloutRec, err := h.Store.Put(ctx, resources.Record{TenantID: tenant, Kind: fleet.KindRollout, ID: ro.ID, Spec: spec}, 0)
+	prepared := fleet.Create(ro, principal, actor, "", h.fleetNow())
+	spec, _ := json.Marshal(prepared)
+
+	// Step 1: persist the rollout as preparing, or find the one an earlier
+	// attempt left. A claim whose owner record exists is never stale, so the
+	// record goes first.
+	var (
+		cur   resources.Record
+		saved bool
+	)
+	for try := 0; try < 3 && !saved; try++ {
+		rec, err := h.Store.Put(ctx, resources.Record{TenantID: tenant, Kind: fleet.KindRollout, ID: ro.ID, Spec: spec}, 0)
+		if err == nil {
+			cur, saved = rec, true
+			break
+		}
+		if !errors.Is(err, resources.ErrConflict) {
+			fleetStoreErr(w, r, err)
+			return
+		}
+		existing, err := h.Store.Get(ctx, tenant, fleet.KindRollout, ro.ID)
+		if errors.Is(err, resources.ErrNotFound) {
+			continue // deleted in between
+		}
+		if err != nil {
+			fleetStoreErr(w, r, err)
+			return
+		}
+		found, err := fleetDecodeRollout(existing)
+		if err != nil {
+			Error(w, r, http.StatusServiceUnavailable, "FLEET_UNAVAILABLE", "fleet resources are unavailable")
+			return
+		}
+		state := ""
+		if found.Status != nil {
+			state = string(found.Status.State)
+		}
+		exists := func(msg string) {
+			fleetErr(w, r, http.StatusConflict, "FLEET_ROLLOUT_EXISTS", msg, map[string]any{"state": state})
+		}
+		if !fleet.SameSpec(found, ro) {
+			exists("a rollout with this ID and a different spec exists")
+			return
+		}
+		switch {
+		case found.Status != nil && found.Status.State == fleet.StatePreparing:
+			cur, prepared, saved = existing, found, true
+		case fleetFinishedCreate(found):
+			fleetETag(w, existing.Revision)
+			JSON(w, http.StatusOK, existing)
+			return
+		default:
+			exists("the rollout already exists and has moved on")
+			return
+		}
+	}
+	if !saved {
+		fleetInterruptedErr(w, r, ro.ID)
+		return
+	}
+
+	// abandon deletes the preparing record first (revision-checked, so a
+	// concurrent activation cannot be undone under it) and only then
+	// releases the claims. Claims left behind are stale: their rollout is gone.
+	abandon := func() (resolved bool) {
+		if err := h.Store.Delete(ctx, tenant, fleet.KindRollout, ro.ID, cur.Revision); err != nil {
+			if errors.Is(err, resources.ErrConflict) || errors.Is(err, resources.ErrNotFound) {
+				h.fleetResolveCreate(w, r, tenant, ro)
+			} else {
+				fleetStoreErr(w, r, err)
+			}
+			return false
+		}
+		h.fleetReleaseClaims(ctx, tenant, ro)
+		return true
+	}
+
+	// Steps 2 and 3: acquire, then verify; retry the acquisition once if a
+	// claim was lost in between.
+	for pass := 0; ; pass++ {
+		lost, err := h.fleetAcquireClaims(ctx, tenant, ro)
+		if err != nil {
+			fleetStoreErr(w, r, err)
+			return
+		}
+		if lost != nil {
+			if abandon() {
+				fleetOverlapErr(w, r, *lost)
+			}
+			return
+		}
+		lost, err = h.fleetVerifyClaims(ctx, tenant, ro)
+		if err != nil {
+			fleetStoreErr(w, r, err)
+			return
+		}
+		if lost == nil {
+			break
+		}
+		if pass >= 1 {
+			fleetInterruptedErr(w, r, ro.ID)
+			return
+		}
+	}
+	// A ring retired or deleted while the claims were taken refuses the
+	// create: nothing may start on it.
+	if ring, open, err := h.fleetRingsOpen(ctx, tenant, ro); err != nil {
+		fleetStoreErr(w, r, err)
+		return
+	} else if !open {
+		if abandon() {
+			fleetRingRetiredErr(w, r, ring)
+		}
+		return
+	}
+
+	// Step 4: activate with one revision-checked write.
+	active, err := fleet.Activate(prepared, cur.Revision, principal, actor, h.fleetNow())
+	if err != nil {
+		Error(w, r, http.StatusServiceUnavailable, "FLEET_UNAVAILABLE", "fleet resources are unavailable")
+		return
+	}
+	spec, _ = json.Marshal(active)
+	rec, err := h.Store.Put(ctx, resources.Record{TenantID: tenant, Kind: fleet.KindRollout, ID: ro.ID, Spec: spec}, cur.Revision)
+	if err != nil {
+		if errors.Is(err, resources.ErrConflict) {
+			h.fleetResolveCreate(w, r, tenant, ro)
+			return
+		}
+		fleetStoreErr(w, r, err)
+		return
+	}
+	fleetETag(w, rec.Revision)
+	JSON(w, http.StatusOK, rec)
+}
+
+// fleetResolveCreate answers a create whose revision-checked write lost a
+// race: a concurrent identical create that finished is success, anything else
+// is a specific conflict.
+func (h *ConnectedHandler) fleetResolveCreate(w http.ResponseWriter, r *http.Request, tenant string, ro fleet.Rollout) {
+	rec, err := h.Store.Get(r.Context(), tenant, fleet.KindRollout, ro.ID)
+	if errors.Is(err, resources.ErrNotFound) {
+		fleetInterruptedErr(w, r, ro.ID)
+		return
+	}
 	if err != nil {
 		fleetStoreErr(w, r, err)
 		return
 	}
-
-	type claimRef struct{ ring, os string }
-	var taken []claimRef
-	// undo deletes the claims this create took, then the rollout record, so a
-	// claim never names a missing rollout for longer than this call. A
-	// failure here leaves at worst an orphaned claim, which the next create
-	// takes over.
-	undo := func() {
-		for _, c := range taken {
-			if rec, err := h.Store.Get(ctx, tenant, fleet.KindClaim, fleet.ClaimID(c.ring, c.os)); err == nil {
-				var cs fleetClaimSpec
-				if json.Unmarshal(rec.Spec, &cs) == nil && cs.Rollout == ro.ID {
-					_ = h.Store.Delete(ctx, tenant, fleet.KindClaim, rec.ID, rec.Revision)
-				}
-			}
-		}
-		_ = h.Store.Delete(ctx, tenant, fleet.KindRollout, ro.ID, rolloutRec.Revision)
+	found, err := fleetDecodeRollout(rec)
+	if err != nil {
+		Error(w, r, http.StatusServiceUnavailable, "FLEET_UNAVAILABLE", "fleet resources are unavailable")
+		return
 	}
-	overlap := func(ring, os, msg string) {
-		undo()
-		fleetErr(w, r, http.StatusConflict, "FLEET_ROLLOUT_OVERLAP", msg, map[string]any{"ring": ring, "os": os})
+	if fleet.SameSpec(found, ro) && found.Status != nil && found.Status.State.Activated() {
+		fleetETag(w, rec.Revision)
+		JSON(w, http.StatusOK, rec)
+		return
 	}
-	claimSpec, _ := json.Marshal(fleetClaimSpec{Rollout: ro.ID})
-	for _, ring := range ro.Rings {
-		for _, b := range ro.Bundles {
-			cid := fleet.ClaimID(ring, b.OS)
-			existing, err := h.Store.Get(ctx, tenant, fleet.KindClaim, cid)
-			switch {
-			case errors.Is(err, resources.ErrNotFound):
-				taken = append(taken, claimRef{ring, b.OS})
-				if _, err = h.Store.Put(ctx, resources.Record{TenantID: tenant, Kind: fleet.KindClaim, ID: cid, Spec: claimSpec}, 0); err != nil {
-					if errors.Is(err, resources.ErrConflict) {
-						overlap(ring, b.OS, "another rollout covers this ring and operating system")
-						return
-					}
-					undo()
-					fleetStoreErr(w, r, err)
-					return
-				}
-				continue
-			case err != nil:
-				undo()
-				fleetStoreErr(w, r, err)
-				return
-			}
-			var cs fleetClaimSpec
-			if json.Unmarshal(existing.Spec, &cs) != nil {
-				cs = fleetClaimSpec{} // unreadable claim: treated as stale
-			}
-			if cs.Rollout == ro.ID {
-				taken = append(taken, claimRef{ring, b.OS})
-				continue
-			}
-			stale, err := h.fleetClaimStale(ctx, tenant, cs.Rollout, ring, b.OS)
-			if err != nil {
-				undo()
-				fleetStoreErr(w, r, err)
-				return
-			}
-			if !stale {
-				overlap(ring, b.OS, "another rollout that is not completed or rolled back covers this ring and operating system")
-				return
-			}
-			taken = append(taken, claimRef{ring, b.OS})
-			if _, err = h.Store.Put(ctx, resources.Record{TenantID: tenant, Kind: fleet.KindClaim, ID: cid, Spec: claimSpec}, existing.Revision); err != nil {
-				if errors.Is(err, resources.ErrConflict) {
-					overlap(ring, b.OS, "another rollout covers this ring and operating system")
-					return
-				}
-				undo()
-				fleetStoreErr(w, r, err)
-				return
-			}
-		}
-	}
-	// Re-read every claim: one taken over in the meantime no longer names us.
-	for _, c := range taken {
-		rec, err := h.Store.Get(ctx, tenant, fleet.KindClaim, fleet.ClaimID(c.ring, c.os))
-		if err != nil {
-			undo()
-			if errors.Is(err, resources.ErrNotFound) {
-				fleetErr(w, r, http.StatusConflict, "FLEET_ROLLOUT_OVERLAP", "another rollout covers this ring and operating system", map[string]any{"ring": c.ring, "os": c.os})
-				return
-			}
-			fleetStoreErr(w, r, err)
-			return
-		}
-		var cs fleetClaimSpec
-		if json.Unmarshal(rec.Spec, &cs) != nil || cs.Rollout != ro.ID {
-			overlap(c.ring, c.os, "another rollout covers this ring and operating system")
-			return
-		}
-	}
-	fleetETag(w, rolloutRec.Revision)
-	JSON(w, http.StatusOK, rolloutRec)
+	fleetInterruptedErr(w, r, ro.ID)
 }
 
 // fleetClaimStale reports whether the rollout named by a claim no longer owns
@@ -610,8 +846,8 @@ func (h *ConnectedHandler) fleetRolloutDelete(w http.ResponseWriter, r *http.Req
 		Error(w, r, http.StatusServiceUnavailable, "FLEET_UNAVAILABLE", "fleet resources are unavailable")
 		return
 	}
-	if ro.Status == nil || !ro.Status.State.Terminal() {
-		Error(w, r, http.StatusConflict, "FLEET_ROLLOUT_ACTIVE", "only a completed or rolled back rollout can be deleted")
+	if ro.Status == nil || (!ro.Status.State.Terminal() && ro.Status.State != fleet.StatePreparing) {
+		Error(w, r, http.StatusConflict, "FLEET_ROLLOUT_ACTIVE", "only a preparing, completed or rolled back rollout can be deleted")
 		return
 	}
 	if err := h.Store.Delete(ctx, tenant, fleet.KindRollout, ro.ID, expected); err != nil {
@@ -757,6 +993,10 @@ func (h *ConnectedHandler) fleetDecide(w http.ResponseWriter, r *http.Request) {
 		Error(w, r, http.StatusServiceUnavailable, "FLEET_UNAVAILABLE", "fleet resources are unavailable")
 		return
 	}
+	if current.Status != nil && current.Status.State == fleet.StatePreparing {
+		fleetErr(w, r, http.StatusConflict, "FLEET_TRANSITION_INVALID", fleet.ErrTransitionInvalid.Error(), map[string]any{"state": string(fleet.StatePreparing), "action": string(req.Action)})
+		return
+	}
 	rep, err := h.fleetReport(ctx, tenant, current, rec.Revision)
 	if err != nil {
 		fleetStoreErr(w, r, err)
@@ -799,7 +1039,8 @@ func (h *ConnectedHandler) fleetDecide(w http.ResponseWriter, r *http.Request) {
 // ---- devices --------------------------------------------------------------
 
 // fleetRolloutFor resolves the rollout that currently covers a ring and OS
-// through its claim. A claim that points at a rollout that no longer covers
+// through its claim. A rollout that has not been activated does not
+// count. A claim that points at a rollout that no longer covers
 // them does not count. It returns nil when no rollout covers the device.
 func (h *ConnectedHandler) fleetRolloutFor(ctx context.Context, tenant, ring, os string) (*fleet.Rollout, error) {
 	c, err := h.Store.Get(ctx, tenant, fleet.KindClaim, fleet.ClaimID(ring, os))
@@ -822,6 +1063,10 @@ func (h *ConnectedHandler) fleetRolloutFor(ctx context.Context, tenant, ring, os
 	}
 	ro, err := fleetDecodeRollout(rec)
 	if err != nil {
+		return nil, nil
+	}
+	if ro.Status == nil || !ro.Status.State.Activated() {
+		// A rollout that is still preparing targets nothing yet.
 		return nil, nil
 	}
 	if _, _, covered := fleet.ExpectedDigest(ro, ring, os); !covered {
@@ -929,13 +1174,15 @@ func (h *ConnectedHandler) fleetDeviceEnroll(w http.ResponseWriter, r *http.Requ
 		fleetFieldErr(w, r, "INVALID_SPEC", err)
 		return
 	}
-	exists, err := h.fleetRingExists(r.Context(), tenant, req.Ring)
-	if err != nil {
+	switch st, err := h.fleetRingStatus(r.Context(), tenant, req.Ring); {
+	case err != nil:
 		fleetStoreErr(w, r, err)
 		return
-	}
-	if !exists {
+	case st == fleetRingMissing:
 		fleetErr(w, r, http.StatusBadRequest, "INVALID_SPEC", fmt.Sprintf("ring %q does not exist", req.Ring), map[string]any{"field": "ring"})
+		return
+	case st == fleetRingRetired:
+		fleetRingRetiredErr(w, r, req.Ring)
 		return
 	}
 	binding, err := agentfederation.NewStore(h.Store).Get(r.Context(), tenant, req.Agent, req.Binding)
@@ -970,6 +1217,18 @@ func (h *ConnectedHandler) fleetDeviceEnroll(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		fleetStoreErr(w, r, err)
+		return
+	}
+	// A ring retired after the check above must not keep this device: undo
+	// the write, so a ring delete that walked past it never leaves a
+	// reference to a missing ring.
+	if st, err := h.fleetRingStatus(r.Context(), tenant, req.Ring); err != nil || st != fleetRingActive {
+		_ = h.Store.Delete(r.Context(), tenant, fleet.KindDevice, id, rec.Revision)
+		if err != nil {
+			fleetStoreErr(w, r, err)
+			return
+		}
+		fleetRingRetiredErr(w, r, req.Ring)
 		return
 	}
 	fleetETag(w, rec.Revision)
@@ -1009,21 +1268,45 @@ func (h *ConnectedHandler) fleetDevicePut(w http.ResponseWriter, r *http.Request
 		Error(w, r, http.StatusServiceUnavailable, "FLEET_UNAVAILABLE", "fleet resources are unavailable")
 		return
 	}
-	exists, err := h.fleetRingExists(ctx, tenant, upd.Ring)
-	if err != nil {
-		fleetStoreErr(w, r, err)
-		return
+	if dev.Ring != upd.Ring {
+		// Staying in a ring that was retired later is not a new reference.
+		switch st, err := h.fleetRingStatus(ctx, tenant, upd.Ring); {
+		case err != nil:
+			fleetStoreErr(w, r, err)
+			return
+		case st == fleetRingMissing:
+			fleetErr(w, r, http.StatusBadRequest, "INVALID_SPEC", fmt.Sprintf("ring %q does not exist", upd.Ring), map[string]any{"field": "ring"})
+			return
+		case st == fleetRingRetired:
+			fleetRingRetiredErr(w, r, upd.Ring)
+			return
+		}
 	}
-	if !exists {
-		fleetErr(w, r, http.StatusBadRequest, "INVALID_SPEC", fmt.Sprintf("ring %q does not exist", upd.Ring), map[string]any{"field": "ring"})
-		return
-	}
+	previous, _ := json.Marshal(dev)
+	moved := dev.Ring != upd.Ring
 	dev.Ring, dev.OS = upd.Ring, upd.OS
 	spec, _ := json.Marshal(dev)
 	rec, err := h.Store.Put(ctx, resources.Record{TenantID: tenant, Kind: fleet.KindDevice, ID: dev.ID, Spec: spec}, expected)
 	if err != nil {
 		fleetStoreErr(w, r, err)
 		return
+	}
+	if moved {
+		// Move race: a ring retired or deleted after the check must not
+		// keep the device. Restore the previous ring with a revision-checked
+		// write.
+		if st, err := h.fleetRingStatus(ctx, tenant, dev.Ring); err != nil || st != fleetRingActive {
+			if _, perr := h.Store.Put(ctx, resources.Record{TenantID: tenant, Kind: fleet.KindDevice, ID: dev.ID, Spec: previous}, rec.Revision); perr != nil {
+				fleetStoreErr(w, r, perr)
+				return
+			}
+			if err != nil {
+				fleetStoreErr(w, r, err)
+				return
+			}
+			fleetRingRetiredErr(w, r, dev.Ring)
+			return
+		}
 	}
 	fleetETag(w, rec.Revision)
 	JSON(w, http.StatusOK, rec)
