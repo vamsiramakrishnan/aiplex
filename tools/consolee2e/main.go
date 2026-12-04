@@ -44,7 +44,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "seed more:", err)
 		os.Exit(1)
 	}
-	binding, _ := json.Marshal(map[string]any{"id": "deployers", "group": "deployers", "role": "deployer", "description": "Console e2e deployers"})
+	binding, _ := json.Marshal(map[string]any{"id": "deployers", "group": "deployers", "role": "deployer", "provider": stack.IssuerURL, "pool_id": devstack.DevPoolID, "description": "Console e2e deployers"})
 	req, _ := http.NewRequest("POST", stack.APIURL+"/api/v1/iam/role-bindings", bytes.NewReader(binding))
 	req.Header.Set("Authorization", "Bearer "+stack.Token)
 	req.Header.Set("Content-Type", "application/json")

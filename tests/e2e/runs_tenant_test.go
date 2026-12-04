@@ -6,11 +6,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/internal/devstack"
+	"github.com/vamsiramakrishnan/aiplex/internal/models"
 )
 
 // The runs routes against the real binaries in development mode: the local
@@ -40,13 +42,20 @@ func TestRunsTenantIsolationDevStack(t *testing.T) {
 	}
 
 	bind := func(group string, scopes ...string) {
-		body, _ := json.Marshal(map[string]any{"id": group, "group": group, "role": "deployer", "scopes": scopes})
+		// The local stack enables federation, so every binding pins its
+		// issuer and pool even when its groups come from the local issuer.
+		body, _ := json.Marshal(map[string]any{
+			"id": group, "group": group, "role": "deployer", "scopes": scopes,
+			"provider": e.stack.IssuerURL, "pool_id": devstack.DevPoolID,
+		})
 		if r := e.post("/api/v1/iam/role-bindings", string(body), e.auth()...); r.Status/100 != 2 {
 			t.Fatalf("bind %s: %d %s", group, r.Status, r.Body)
 		}
 	}
 	mint := func(user, group string) string {
-		body, _ := json.Marshal(devstack.DevTokenRequest{User: user, Role: "deployer", Groups: []string{group}})
+		// Only the custom binding should authorize this caller. The built-in
+		// deployer group has broad development scopes and no tenant binding.
+		body, _ := json.Marshal(devstack.DevTokenRequest{User: user, Role: "none", Groups: []string{group}})
 		req, _ := http.NewRequest("POST", e.stack.IssuerURL+devstack.DevTokenPath, bytes.NewReader(body))
 		req.Header.Set("Authorization", "Bearer "+e.stack.Token)
 		resp, err := http.DefaultClient.Do(req)
@@ -64,6 +73,22 @@ func TestRunsTenantIsolationDevStack(t *testing.T) {
 	bind("e2e-runs-two", "aiplex:tenant:development", "aiplex:tenant:other-tenant", "aiplex:runs:read")
 	one := mint("runs-one", "e2e-runs-dev")
 	two := mint("runs-two", "e2e-runs-two")
+	for _, caller := range []struct {
+		token, binding string
+		scopes         []string
+	}{
+		{one, "e2e-runs-dev", []string{"aiplex:runs:cancel", "aiplex:runs:read", "aiplex:tenant:development"}},
+		{two, "e2e-runs-two", []string{"aiplex:runs:read", "aiplex:tenant:development", "aiplex:tenant:other-tenant"}},
+	} {
+		who := e.do("GET", "/api/v1/iam/whoami", "", "Authorization", "Bearer "+caller.token)
+		var access models.ResolvedAccess
+		if err := json.Unmarshal([]byte(who.Body), &access); err != nil || who.Status != http.StatusOK {
+			t.Fatalf("resolve %s fixture: %d %s (%v)", caller.binding, who.Status, who.Body, err)
+		}
+		if !slices.Equal(access.MatchedBindings, []string{caller.binding}) || !slices.Equal(access.Scopes, caller.scopes) {
+			t.Fatalf("%s fixture has unintended grants: bindings=%v scopes=%v", caller.binding, access.MatchedBindings, access.Scopes)
+		}
+	}
 
 	hostile := []string{"Authorization", "Bearer " + one, "X-Aiplex-Tenant", "other-tenant", "X-Tenant-Id", "other-tenant"}
 	r = e.do("GET", "/api/v1/runs?tenant_id=other-tenant", "", hostile...)

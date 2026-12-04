@@ -15,11 +15,15 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
+	"github.com/vamsiramakrishnan/aiplex/internal/auth"
 	"github.com/vamsiramakrishnan/aiplex/internal/connections"
+	"github.com/vamsiramakrishnan/aiplex/internal/devstack"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
+	"github.com/vamsiramakrishnan/aiplex/internal/registry"
 	"github.com/vamsiramakrishnan/aiplex/pkg/endpointpolicy"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/toolcredential"
@@ -494,32 +498,75 @@ func TestToolConnectionTokenExchangeUsesVerifiedCallerToken(t *testing.T) {
 	store := resources.NewMemoryStore()
 	h, _ := authHandler(t, store, upstream.URL, apiSecrets{})
 	cohesionRecord(t, store, "tool-connection", "surface", authConnection(upstream.URL+"/mcp", &toolcredential.Auth{Type: "token_exchange", TokenEndpoint: upstream.URL + "/token", Audience: "tools-api"}, nil))
-	r := toolCall("search", []string{"mcp:tools:search"})
-	r.Header.Set("Authorization", "Bearer caller-jwt")
+	// Use the real verifier and middleware so the credential provenance is
+	// established cryptographically, rather than implied by a test context.
+	issuer, err := devstack.NewIssuer("", "tool-exchange-api")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := httptest.NewServer(issuer.Handler())
+	t.Cleanup(keys.Close)
+	issuer.SetIssuer(keys.URL)
+	verifier, err := auth.NewJWKSVerifier(auth.JWKSConfig{Issuer: issuer.IssuerURL(), Audience: issuer.Audience(), JWKSURL: issuer.JWKSURL()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	identities := registry.NewMemoryStore()
+	validator, err := auth.NewWIFValidatorFromSources(identities, []auth.IdentitySource{{Issuer: issuer.IssuerURL(), Audience: issuer.Audience(), PoolID: "people", IsWorkforce: true, Verifier: verifier}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.ResolveAccess = validator.SyncUserScopes
+	serve := RequestID(WIFAuth(validator)(http.HandlerFunc(h.NativeTool)))
+	request := func(subject string) (*http.Request, string) {
+		t.Helper()
+		principal := auth.CanonicalPrincipalID(issuer.IssuerURL(), "people", subject)
+		if err := identities.SetUserScopes(context.Background(), principal, []string{"mcp:tools:search"}); err != nil {
+			t.Fatal(err)
+		}
+		token, err := issuer.Mint(map[string]any{"sub": subject, "groups": []string{}}, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/mcp/connections/surface/invoke", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search","arguments":{}}}`))
+		r.SetPathValue("id", "surface")
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Authorization", "Bearer "+token)
+		return r, token
+	}
+	r, token := request("alice")
+	// This deployment has no IAP source. The identity middleware ignores this
+	// header; token exchange must not later treat it as the verified token.
+	r.Header.Set("X-Goog-Iap-Jwt-Assertion", "unverified-injected-token")
 	w := httptest.NewRecorder()
-	h.NativeTool(w, r)
+	serve.ServeHTTP(w, r)
 	upstream.mu.Lock()
+	if len(upstream.forms) == 0 {
+		upstream.mu.Unlock()
+		t.Fatalf("no token exchange: HTTP %d %s", w.Code, w.Body.String())
+	}
 	authorization, form := upstream.headers.Get("Authorization"), upstream.forms[len(upstream.forms)-1]
 	upstream.mu.Unlock()
-	if w.Code != 200 || form.Get("subject_token") != "caller-jwt" || form.Get("audience") != "tools-api" || !strings.HasPrefix(authorization, "Bearer service-token-") {
-		t.Fatal("token exchange did not exchange the verified caller token", w.Code, form, authorization)
+	if w.Code != 200 || form.Get("subject_token") != token || form.Get("audience") != "tools-api" || !strings.HasPrefix(authorization, "Bearer service-token-") {
+		t.Fatal("token exchange did not exchange the verified caller token", w.Code)
 	}
 	// Another principal never receives the first principal's exchanged token.
-	other := toolCall("search", []string{"mcp:tools:search"})
-	identity := models.WIFIdentity{PrincipalID: "principal-b", Subject: "b"}
-	other = other.WithContext(context.WithValue(other.Context(), keyWIFIdentity, &identity))
-	other.Header.Set("Authorization", "Bearer caller-jwt")
+	other, _ := request("bob")
 	_, tokensBefore := upstream.counts()
 	w = httptest.NewRecorder()
-	h.NativeTool(w, other)
+	serve.ServeHTTP(w, other)
 	if _, tokensAfter := upstream.counts(); w.Code != 200 || tokensAfter != tokensBefore+1 {
 		t.Fatal("exchanged token shared across principals", w.Code, tokensAfter-tokensBefore)
 	}
-	// Without the caller token the exchange fails closed.
+	// A caller-shaped test context is not proof that any raw header was
+	// verified. Without that proof, fail before exchange or upstream dispatch.
 	_, tokensBefore = upstream.counts()
 	toolsBefore, _ := upstream.counts()
+	h.ResolveAccess = nil
+	unverified := toolCall("search", []string{"mcp:tools:search"})
+	unverified.Header.Set("Authorization", "Bearer unverified-header-token")
 	w = httptest.NewRecorder()
-	h.NativeTool(w, toolCall("search", []string{"mcp:tools:search"}))
+	h.NativeTool(w, unverified)
 	toolsAfter, tokensAfter := upstream.counts()
 	if w.Code != 503 || tokensAfter != tokensBefore || toolsAfter != toolsBefore {
 		t.Fatal("token exchange without caller token did not fail closed", w.Code)

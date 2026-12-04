@@ -19,6 +19,12 @@ A request passes these checks in order:
 3. **Handler checks.** Handlers apply finer checks: an action grant, ownership of the record, or
    admission to an access point. The route class is the first gate, not the only one.
 
+The API's JWKS verifier caches signing keys for one hour by default. A slow key refresh does not
+block verification with a still-valid cached key. Once the cache expires, requests require a
+successful refresh; expired keys are never used as a fallback. Unknown-key probes against a fresh
+cache and failed refreshes are limited to one refresh per minute. A shorter configured cache TTL
+can refresh on expiry after a successful fetch without weakening the failure backoff.
+
 ## Policy classes
 
 The class names are the values the code prints (`RouteAccess.String()`). The intended-policy test
@@ -110,7 +116,14 @@ The built-in scope defaults apply when a role binding names no scopes:
 ### Managing role bindings
 
 A role binding maps an identity-provider group to a role, optionally restricted to one issuer (`provider`)
-and pool (`pool_id`). All of `/api/v1/iam/role-bindings` and `POST /api/v1/iam/validate-principal` are
+and pool (`pool_id`) in a single-source deployment. With multiple static identity sources or an enabled
+agent or user federation fallback, both fields must be set for a group binding to grant access. A group
+name such as `admins` from another identity provider must not inherit the first provider's privileges.
+Add issuer and pool pins to existing bindings **before enabling federation**; bindings missing either
+pin are ignored. Federated users use pool `user-federation/<tenant>` and agents use
+`agent-federation/<tenant>`. Explicit grants to a canonical principal are unchanged.
+
+All of `/api/v1/iam/role-bindings` and `POST /api/v1/iam/validate-principal` are
 `admin` routes; `GET /api/v1/iam/roles` is open to any authenticated caller. The Go SDK
 (`sdk/aiplex/iam.go`) and the CLI reach all of them:
 
