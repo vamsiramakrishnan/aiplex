@@ -167,6 +167,74 @@ describe('Fleet rollouts', () => {
     expect(vi.mocked(api.decide).mock.calls[0][2]).not.toHaveProperty('override_gate')
   })
 
+  async function refuseGate(action = 'Promote') {
+    vi.mocked(api.decide).mockRejectedValueOnce(err(409, 'FLEET_GATE_UNMET', 'gate not met', { gate: { met: false, rings: report().rings } }))
+    await openRollout()
+    fireEvent.click(screen.getByRole('button', { name: action }))
+    fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'urgent' } })
+    fireEvent.click(screen.getByRole('button', { name: `Confirm ${action.toLowerCase()}` }))
+    await screen.findByRole('checkbox', { name: /Override the gate/ })
+  }
+
+  it('does not send override_gate after the reason is edited, even if the override was ticked', async () => {
+    await refuseGate()
+    vi.mocked(api.decide).mockResolvedValueOnce({ decision: decision('promote', 'active'), revision: 5, rollout: rollout().spec })
+    fireEvent.click(screen.getByRole('checkbox', { name: /Override the gate/ }))
+    fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'urgent now' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm promote' }))
+    await waitFor(() => expect(api.decide).toHaveBeenCalledTimes(2))
+    expect(vi.mocked(api.decide).mock.calls[1][2]).toEqual({ action: 'promote', reason: 'urgent now' })
+  })
+
+  it('does not send override_gate when a 503 follows a ticked override and the decision is retried', async () => {
+    await refuseGate()
+    vi.mocked(api.decide).mockRejectedValueOnce(err(503, 'UNAVAILABLE', 'try later'))
+    vi.mocked(api.decide).mockResolvedValueOnce({ decision: decision('promote', 'active'), revision: 5, rollout: rollout().spec })
+    fireEvent.click(screen.getByRole('checkbox', { name: /Override the gate/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm promote' }))
+    await screen.findByText(/Could not decide/)
+    expect(vi.mocked(api.decide).mock.calls[1][2]).toHaveProperty('override_gate', true)
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm promote' }))
+    await waitFor(() => expect(api.decide).toHaveBeenCalledTimes(3))
+    expect(vi.mocked(api.decide).mock.calls[2][2]).toEqual({ action: 'promote', reason: 'urgent' })
+  })
+
+  it('explains an unmet gate on a rolling back rollout by files reported, not verified percent', async () => {
+    vi.mocked(api.listRollouts).mockResolvedValue([rollout({ status: { state: 'rolling_back', stage: 1, decisions: [] } })])
+    const rings = [
+      { ring: 'canary', targeted: true, gate, gate_met: true, counts: counts({ devices: 5, files_reported: 3 }) },
+      { ring: 'early', targeted: true, gate, gate_met: true, counts: counts({ devices: 4, files_reported: 4 }) },
+    ]
+    vi.mocked(api.decide).mockRejectedValueOnce(err(409, 'FLEET_GATE_UNMET', 'gate not met', { gate: { met: false, rings } }))
+    await openRollout()
+    fireEvent.click(screen.getByRole('button', { name: 'Complete' }))
+    fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'done' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm complete' }))
+    const alert = (await screen.findByText(/The gate is not met/)).closest('[role="alert"]')!
+    expect(alert).toHaveTextContent('Ring canary: 3 of 5 devices report the previous bundle')
+    expect(alert).not.toHaveTextContent('Ring early')
+    expect(alert).not.toHaveTextContent('verified')
+  })
+
+  it('gives a fallback line when an unmet gate names no ring', async () => {
+    vi.mocked(api.listRollouts).mockResolvedValue([rollout({ status: { state: 'rolling_back', stage: 1, decisions: [] } })])
+    vi.mocked(api.decide).mockRejectedValueOnce(err(409, 'FLEET_GATE_UNMET', 'gate not met', { gate: { met: false, rings: [{ ring: 'canary', targeted: false, counts: counts() }] } }))
+    await openRollout()
+    fireEvent.click(screen.getByRole('button', { name: 'Complete' }))
+    fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'done' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm complete' }))
+    const alert = (await screen.findByText(/FLEET_GATE_UNMET/)).closest('[role="alert"]')!
+    expect(alert).toHaveTextContent('No targeted ring holds a device, so no device has reported the previous bundle.')
+    expect(alert).toHaveTextContent('The gate is not met, for example because the report was truncated or a ring is missing from it.')
+  })
+
+  it('shows State unknown with disabled decisions for a rollout without status', async () => {
+    vi.mocked(api.listRollouts).mockResolvedValue([rollout({ status: undefined })])
+    await openRollout()
+    expect(screen.getByText('State unknown')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Promote' })).toBeDisabled()
+  })
+
   it('shows the full rollback notice in the confirmation', async () => {
     await openRollout()
     fireEvent.click(screen.getByRole('button', { name: 'Roll back' }))

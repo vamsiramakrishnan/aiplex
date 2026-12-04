@@ -40,12 +40,24 @@ export function actionUnavailable(action: DecisionAction, rollout: Rollout): str
   }
 }
 
-function gateText(g: GateResult) {
-  return g.rings.filter((r) => r.targeted && r.gate_met !== true).map((r) => {
-    const c = r.counts
-    const need = r.gate ? `needs ${r.gate.min_verified_percent}% verified, at least ${r.gate.min_verified_devices}, at most ${r.gate.max_failed_devices} failed` : 'its gate is unknown'
-    return `Ring ${r.ring} ${r.gate_met === false ? 'does not meet its gate' : 'has no gate result'}: ${c.verified} of ${c.devices} devices verified, ${c.failed} failed, ${c.conflict} in conflict, ${c.pending} pending, ${c.stale} stale, ${c.offline} offline, ${c.unknown} unknown; ${need}.`
-  })
+const GATE_FALLBACK = 'The gate is not met, for example because the report was truncated or a ring is missing from it.'
+
+function gateText(g: GateResult, action: DecisionAction, state: string | undefined): string[] {
+  const targeted = g.rings.filter((r) => r.targeted)
+  let lines: string[]
+  if (action === 'complete' && state === 'rolling_back') {
+    lines = targeted.filter((r) => r.counts.files_reported !== r.counts.devices)
+      .map((r) => `Ring ${r.ring}: ${count(r.counts.files_reported)} of ${count(r.counts.devices)} devices report the previous bundle`)
+    if (targeted.every((r) => r.counts.devices === 0)) lines = ['No targeted ring holds a device, so no device has reported the previous bundle.']
+  } else {
+    lines = targeted.filter((r) => r.gate_met !== true).map((r) => {
+      const c = r.counts
+      const need = r.gate ? `needs ${r.gate.min_verified_percent}% verified, at least ${r.gate.min_verified_devices}, at most ${r.gate.max_failed_devices} failed` : 'its gate is unknown'
+      return `Ring ${r.ring} ${r.gate_met === false ? 'does not meet its gate' : 'has no gate result'}: ${c.verified} of ${c.devices} devices verified, ${c.failed} failed, ${c.conflict} in conflict, ${c.pending} pending, ${c.stale} stale, ${c.offline} offline, ${c.unknown} unknown; ${need}.`
+    })
+  }
+  const ringLines = lines.filter((l) => l.startsWith('Ring '))
+  return ringLines.length === 0 ? [...lines, GATE_FALLBACK] : lines
 }
 
 const count = (n: number | undefined) => (typeof n === 'number' ? String(n) : 'unknown')
@@ -71,15 +83,18 @@ export default function RolloutDetail({ record, onChanged, onReload }: { record:
   const spec = record.spec
   const revisionKnown = knownRevision(record)
   const run = useMutation({
-    mutationFn: (action: DecisionAction) => decide(record.id, record.revision as number, { action, reason: reason.trim(), ...(override ? { override_gate: true } : {}) }),
-    onSuccess: (result, action) => {
+    mutationFn: ({ action, overrideGate }: { action: DecisionAction; overrideGate: boolean }) => decide(record.id, record.revision as number, { action, reason: reason.trim(), ...(overrideGate ? { override_gate: true } : {}) }),
+    onSuccess: (result, { action }) => {
       setDone({ action, result }); setPending(null); setReason(''); setOverride(false)
       void cache.invalidateQueries({ queryKey: ['fleet', 'status', record.id] })
       onChanged()
     },
+    // The override applies to one visible gate refusal only; any new outcome clears it.
+    onError: () => setOverride(false),
   })
   const unmet = run.isError ? gateUnmet(run.error) : null
   const conflict = run.isError && isRevisionConflict(run.error)
+  const overrideApplies = override && !!unmet
   const close = () => { setPending(null); setReason(''); setOverride(false); run.reset() }
   const reload = () => { close(); void status.refetch(); onReload() }
   const chosen = ACTIONS.find((a) => a.action === pending)
@@ -93,6 +108,7 @@ export default function RolloutDetail({ record, onChanged, onReload }: { record:
           disabledReason={adminReason ?? (!revisionKnown ? UNKNOWN_REVISION : undefined) ?? actionUnavailable(a.action, spec) ?? (pending && pending !== a.action ? 'Finish or cancel the decision in progress first.' : undefined)}
           onClick={() => { run.reset(); setDone(null); setOverride(false); setPending(a.action) }}>{a.label}</Button>)}
       </div>
+      {!state && <p className="text-xs text-muted">State unknown</p>}
       {state && <p className="text-xs text-muted">State <StatusBadge domain="fleet" status={state} />{spec.status && ` at ring ${spec.rings[spec.status.stage] ?? 'unknown'}, stage ${spec.status.stage + 1} of ${spec.rings.length}`}</p>}
       {done && <>
         <Notice tone="ok" role="status">{resultText(done.action, done.result)}</Notice>
@@ -101,9 +117,9 @@ export default function RolloutDetail({ record, onChanged, onReload }: { record:
     </div>
     {chosen && !conflict && <Panel className="space-y-3">
       <Field label="Reason" hint={`Recorded with the decision. At most ${MAX_REASON_LENGTH} characters.`}>
-        {(c) => <textarea {...c} rows={2} maxLength={MAX_REASON_LENGTH} className={textareaClass} value={reason} disabled={run.isPending} onChange={(e) => { setReason(e.target.value); if (run.isError) run.reset() }} />}
+        {(c) => <textarea {...c} rows={2} maxLength={MAX_REASON_LENGTH} className={textareaClass} value={reason} disabled={run.isPending} onChange={(e) => { setReason(e.target.value); setOverride(false); if (run.isError) run.reset() }} />}
       </Field>
-      {unmet && <label className="flex items-start gap-2 text-sm">
+      {(unmet || override) && <label className="flex items-start gap-2 text-sm">
         <input type="checkbox" className={`${checkboxClass} mt-0.5`} checked={override} disabled={run.isPending} onChange={(e) => setOverride(e.target.checked)} />
         <span>Override the gate. The override and these counts are recorded with the decision.</span>
       </label>}
@@ -111,10 +127,10 @@ export default function RolloutDetail({ record, onChanged, onReload }: { record:
         message={pending === 'rollback' ? <>Roll back <strong>{record.id}</strong>? {ROLLBACK_NOTICE}</>
           : <>{chosen.label} <strong>{record.id}</strong>? This is recorded with your reason and the revision {record.revision}.</>}
         confirmLabel={chosen.confirm} pendingLabel="Deciding…" pending={run.isPending}
-        disabledReason={trimmed === '' ? 'Give a reason first.' : unmet && !override ? 'Check the override to proceed past the unmet gate.' : undefined}
-        onConfirm={() => run.mutate(chosen.action)} onCancel={close}
+        disabledReason={trimmed === '' ? 'Give a reason first.' : unmet && !overrideApplies ? 'Check the override to proceed past the unmet gate.' : undefined}
+        onConfirm={() => run.mutate({ action: chosen.action, overrideGate: overrideApplies })} onCancel={close}
         error={run.isError ? (unmet
-          ? <div className="space-y-1"><p>The gate is not met (FLEET_GATE_UNMET). Nothing was changed.</p><ul className="list-disc pl-5">{gateText(unmet).map((t) => <li key={t}>{t}</li>)}</ul></div>
+          ? <div className="space-y-1"><p>The gate is not met (FLEET_GATE_UNMET). Nothing was changed.</p><ul className="list-disc pl-5">{gateText(unmet, chosen.action, state).map((t) => <li key={t}>{t}</li>)}</ul></div>
           : `Could not decide: ${msg(run.error)}`) : undefined} />
     </Panel>}
     {conflict && <div className="space-y-2"><Notice tone="denied" role="alert">{CHANGED}</Notice><ReloadLatest onReload={reload} /></div>}
