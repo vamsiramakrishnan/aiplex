@@ -14,11 +14,19 @@ import (
 // fleetHookStore wraps a store so a test can pause or fail specific calls.
 type fleetHookStore struct {
 	resources.Store
+	// beforePut runs before the write; a non-nil error is returned instead
+	// of writing, which simulates a crash or an outage at that point.
+	beforePut func(rec resources.Record, expected uint64) error
 	afterPut  func(rec resources.Record, expected uint64)
 	deleteErr func(tenant, kind, id string) error
 }
 
 func (s *fleetHookStore) Put(ctx context.Context, rec resources.Record, expected uint64) (resources.Record, error) {
+	if s.beforePut != nil {
+		if err := s.beforePut(rec, expected); err != nil {
+			return resources.Record{}, err
+		}
+	}
 	out, err := s.Store.Put(ctx, rec, expected)
 	if err == nil && s.afterPut != nil {
 		s.afterPut(rec, expected)

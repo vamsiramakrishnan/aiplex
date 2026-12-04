@@ -51,3 +51,6 @@ func ValidRequestID(id string) bool { return requestIDPattern.MatchString(id) }
 
 // ValidReceiptID reports whether id is an acceptable receipt idempotency key.
 func ValidReceiptID(id string) bool { return receiptIDPattern.MatchString(id) }
+
+// EvidenceID is the KindEvidence record ID of one enrollment of a device.
+func EvidenceID(deviceID, enrollmentID string) string { return deviceID + "." + enrollmentID }

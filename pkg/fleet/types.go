@@ -63,6 +63,10 @@ type Ring struct {
 	DisplayName string `json:"display_name,omitempty"`
 	Description string `json:"description,omitempty"`
 	Gate        Gate   `json:"gate"`
+	// Retired refuses new references to the ring: rollout creates, device
+	// enrollments and device moves. Existing references keep resolving. A
+	// ring is deleted only once it is retired and nothing references it.
+	Retired bool `json:"retired,omitempty"`
 }
 
 // Gate is evaluated over the ring's devices that receive the desired bundle.
@@ -84,6 +88,11 @@ type Gate struct {
 type RolloutState string
 
 const (
+	// StatePreparing: the rollout record exists but its ring claims are not
+	// all verified. No device resolves to it, no receipt counts toward it and
+	// no gate is evaluated for it. Create activates it in one revision-checked
+	// write once every claim names it.
+	StatePreparing   RolloutState = "preparing"
 	StateActive      RolloutState = "active"
 	StatePaused      RolloutState = "paused"
 	StateRollingBack RolloutState = "rolling_back"
@@ -93,6 +102,10 @@ const (
 
 // Terminal reports whether no further decision is accepted.
 func (s RolloutState) Terminal() bool { return s == StateRolledBack || s == StateCompleted }
+
+// Activated reports whether the rollout has passed activation: every state
+// except preparing.
+func (s RolloutState) Activated() bool { return s != "" && s != StatePreparing }
 
 // Rollout moves one approved enrollment bundle per operating system through an
 // ordered list of rings. Status is written only by decisions; a PUT body that
@@ -110,7 +123,25 @@ type Rollout struct {
 	// verified. It always includes EvidenceFiles.
 	RequiredEvidence []EvidenceKind `json:"required_evidence"`
 	Freshness        Freshness      `json:"freshness"`
-	Status           *RolloutStatus `json:"status,omitempty"`
+	// ContentPolicy names the hook rule a content-policy rehearsal must
+	// trigger. Without it a rehearsal is generic and shows only that a
+	// managed hook denied the exchange. It cannot change after create.
+	ContentPolicy *ContentPolicyRule `json:"content_policy,omitempty"`
+	Status        *RolloutStatus     `json:"status,omitempty"`
+}
+
+// ContentPolicyRule is a named content-policy gate: the hook, the AIPlex hook
+// policy revision, the phase and the rule a rehearsal exchange must show on
+// its managed usage ledger record. For Model Armor sensitive-data protection
+// the rule is sdp_match.
+type ContentPolicyRule struct {
+	// Hook is the ledger hook ID, policy/hook.
+	Hook string `json:"hook"`
+	// PolicyRevision is the hook policy's revision; 0 is never accepted.
+	PolicyRevision uint64 `json:"policy_revision"`
+	// Phase is request or response.
+	Phase string `json:"phase"`
+	Rule  string `json:"rule"`
 }
 
 // Bundle names an approved enrollment by the digest `aiplex mdm plan|verify`
@@ -143,7 +174,9 @@ type RolloutStatus struct {
 type Action string
 
 const (
-	ActionCreate   Action = "create"
+	ActionCreate Action = "create"
+	// ActionActivate is recorded by create when every claim is verified.
+	ActionActivate Action = "activate"
 	ActionPromote  Action = "promote"
 	ActionPause    Action = "pause"
 	ActionResume   Action = "resume"
@@ -190,17 +223,31 @@ type GateResult struct {
 // hostname, serial number, user name or other machine inventory.
 type Device struct {
 	// ID is DeviceID(tenant, PrincipalID).
-	ID          string    `json:"id"`
-	PrincipalID string    `json:"principal_id"`
-	Ring        string    `json:"ring"`
-	OS          string    `json:"os"`
-	EnrolledAt  time.Time `json:"enrolled_at"`
-	EnrolledBy  string    `json:"enrolled_by"`
+	ID          string `json:"id"`
+	PrincipalID string `json:"principal_id"`
+	// Agent and Binding name the agent identity binding pinned at
+	// enrollment: the agent registration's client ID and the binding ID.
+	// A device receipt must carry this binding's verified evidence.
+	Agent   string `json:"agent"`
+	Binding string `json:"binding"`
+	// EnrollmentID is random per enrollment. Evidence is stored under
+	// EvidenceID(ID, EnrollmentID), so a delayed write or cleanup from an
+	// earlier enrollment of the same principal never reaches this one.
+	EnrollmentID string    `json:"enrollment_id"`
+	Ring         string    `json:"ring"`
+	OS           string    `json:"os"`
+	EnrolledAt   time.Time `json:"enrolled_at"`
+	EnrolledBy   string    `json:"enrolled_by"`
 }
 
-// EnrollRequest is the body of POST /api/v1/fleet/devices.
+// EnrollRequest is the body of POST /api/v1/fleet/devices. The device's
+// principal is derived from the binding, never supplied.
 type EnrollRequest struct {
-	PrincipalID string `json:"principal_id"`
+	// Deprecated: the foundation keeps this until enrollment by binding
+	// lands; the binding slice removes it.
+	PrincipalID string `json:"principal_id,omitempty"`
+	Agent       string `json:"agent"`
+	Binding     string `json:"binding"`
 	Ring        string `json:"ring"`
 	OS          string `json:"os"`
 }
@@ -403,7 +450,15 @@ const (
 	ReasonWrongAccessPoint     = "WRONG_ACCESS_POINT"     // a managed LLMPlex record at another access point
 	ReasonExchangeNotCompleted = "EXCHANGE_NOT_COMPLETED" // the managed exchange was refused or failed
 	ReasonPolicyNotEnforced    = "POLICY_NOT_ENFORCED"    // the rehearsal exchange was not denied by a hook
-	ReasonDirectEgressOpen     = "DIRECT_EGRESS_REACHABLE"
+	// Named content-policy claims (Rollout.ContentPolicy) that stay unverified.
+	ReasonHookResultMissing      = "HOOK_RESULT_MISSING"      // the named hook has no result on the phase (omitted result)
+	ReasonUnrelatedDeny          = "UNRELATED_DENY"           // another hook, phase or rule denied the exchange
+	ReasonPolicyRevisionUnknown  = "POLICY_REVISION_UNKNOWN"  // the named hook's result carries no policy revision
+	ReasonPolicyRevisionMismatch = "POLICY_REVISION_MISMATCH" // the named hook ran at another policy revision
+	ReasonHookNotDecided         = "HOOK_NOT_DECIDED"         // the named hook errored or was skipped
+	ReasonMultipleAttempts       = "MULTIPLE_ATTEMPTS"        // a response-phase claim on an exchange with more than one attempt
+	ReasonExchangeAmbiguous      = "EXCHANGE_AMBIGUOUS"       // more than one managed record for the request ID
+	ReasonDirectEgressOpen       = "DIRECT_EGRESS_REACHABLE"
 
 	// Derived when a state is computed.
 	ReasonDigestPending     = "DIGEST_PENDING"     // converged on the previous bundle; waiting for delivery
@@ -462,17 +517,35 @@ type ExchangeEvidence struct {
 	AccessPoint string `json:"access_point,omitempty"`
 	// RecordID is the matched usage ledger record.
 	RecordID string `json:"record_id,omitempty"`
+	// Claim and Hook say what an enforced content-policy rehearsal shows:
+	// ClaimHookDenied (a managed hook denied the exchange) or
+	// ClaimRuleMatched (the rollout's named rule), and the denying hook.
+	Claim string `json:"claim,omitempty"`
+	Hook  string `json:"hook,omitempty"`
 }
+
+// Content-policy claims.
+const (
+	// ClaimHookDenied: a managed hook denied the exchange. It does not say
+	// which policy, rule or reason; a size limit qualifies.
+	ClaimHookDenied = "hook_denied"
+	// ClaimRuleMatched: the rollout's named hook denied the exchange with its
+	// named rule, on its phase, at its policy revision.
+	ClaimRuleMatched = "rule_matched"
+)
 
 type NetworkEvidence struct {
 	Observation
 	Provider string `json:"provider"`
 }
 
-// Evidence is one device's latest observation of each kind. It is stored as
-// KindEvidence with the device's ID.
+// Evidence is one device's latest observation of each kind for one
+// enrollment. It is stored as KindEvidence with ID
+// EvidenceID(DeviceID, EnrollmentID).
 type Evidence struct {
 	DeviceID string `json:"device_id"`
+	// EnrollmentID is the device enrollment this evidence belongs to.
+	EnrollmentID string `json:"enrollment_id"`
 	// LastSeenAt is the latest receive time of a device receipt.
 	LastSeenAt    *time.Time        `json:"last_seen_at,omitempty"`
 	Files         *FilesEvidence    `json:"files,omitempty"`
@@ -552,6 +625,8 @@ type EvidenceStatus struct {
 	Harness     string `json:"harness,omitempty"`
 	PrincipalID string `json:"principal_id,omitempty"`
 	Provider    string `json:"provider,omitempty"`
+	Claim       string `json:"claim,omitempty"`
+	Hook        string `json:"hook,omitempty"`
 }
 
 // DeviceReport is one device's derived state within a rollout.
