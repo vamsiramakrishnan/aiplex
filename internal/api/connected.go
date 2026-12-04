@@ -85,6 +85,9 @@ type ConnectedHandler struct {
 	Trust                *trust.Service
 	trustWiredWithLedger bool
 	AccessPoint          AccessPointOptions
+	// RequireAccessPoint refuses managed execution without admission from the
+	// access-point gate. Caller-supplied headers and URL labels are not proof.
+	RequireAccessPoint bool
 	// Capacity holds the last provider limit observation per tenant+surface.
 	Capacity *providerlimits.Store
 	// CapacityGate acts on Capacity for surfaces with a capacity_policy.
@@ -690,6 +693,9 @@ func (h *ConnectedHandler) NativeModel(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !h.requireAccessPointExecution(w, r, tenant) {
+		return
+	}
 	id := idParam(r)
 	w, r, usage := h.beginUsage(w, r, tenant, usageledger.PlaneLLM, id)
 	defer usage.finish()
@@ -761,6 +767,11 @@ func (h *ConnectedHandler) NativeModel(w http.ResponseWriter, r *http.Request) {
 	}, AllowShared: func(ctx context.Context, request contracts.RequestContext, s modelapi.Surface, op modelapi.Operation) bool {
 		return h.authorize(r, "llm:surface:"+id+":shared-admin") == nil
 	}, Ownership: resourceOwnership{store: h.Store, namespace: strconv.FormatUint(record.Revision, 10)}, LiveDialer: tracingLiveDialer{liveDialer}, AllowHTTPForTests: h.Development}
+	if h.RequireAccessPoint {
+		opts.BeforeDispatch = func(ctx context.Context) error {
+			return h.accessPointExecutionAdmission(r.WithContext(ctx), tenant)
+		}
+	}
 	if h.Quota != nil {
 		opts.Execution = h.ModelExecutionPreparer(r, record, connection)
 	}
@@ -790,6 +801,9 @@ func (h *ConnectedHandler) NativeModel(w http.ResponseWriter, r *http.Request) {
 func (h *ConnectedHandler) InvokeAgent(w http.ResponseWriter, r *http.Request) {
 	tenant, ok := h.tenant(w, r)
 	if !ok {
+		return
+	}
+	if !h.requireAccessPointExecution(w, r, tenant) {
 		return
 	}
 	id := idParam(r)
@@ -893,9 +907,12 @@ func (h *ConnectedHandler) InvokeAgent(w http.ResponseWriter, r *http.Request) {
 		options = append(options, cloudagents.WithExecutionPreparer(usage.agentPreparer(h.AgentExecutionPreparer(w, r, record, c))))
 	}
 	invoker, e := cloudagents.NewInvoker(c, cloudagents.AuthorizeFunc(func(ctx context.Context, a cloudagents.Action) error {
+		if err := h.accessPointExecutionAdmission(r.WithContext(ctx), tenant); err != nil {
+			return err
+		}
 		if call := accessPointCallFrom(r.Context()); call != nil {
 			if err := call.recheckCall(ctx); err != nil {
-				return quotaStatus(403, "CALLER_NOT_ALLOWED", "caller is no longer admitted by this access point")
+				return err
 			}
 		}
 		if err := h.authorizeCurrent(ctx, r, "a2a:agent:"+id+":"+a.Operation); err != nil {

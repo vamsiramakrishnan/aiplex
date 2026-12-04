@@ -295,15 +295,17 @@ func (v *Invoker) Invoke(ctx context.Context, request contracts.RequestContext, 
 		return nil, fmt.Errorf("agent credentials unavailable: %w", e)
 	}
 
-	if run != nil {
-		if e = v.authorize.Authorize(ctx, Action{cloneExecutionContext(request), v.connection.ID, v.connection.ResourceID, in.Operation, logicalSession}); e != nil {
+	// Credentials can block. Recheck the current grant and session binding at
+	// dispatch even when no quota execution preparer is configured.
+	if e = v.authorize.Authorize(ctx, Action{cloneExecutionContext(request), v.connection.ID, v.connection.ResourceID, in.Operation, logicalSession}); e != nil {
+		return nil, e
+	}
+	if v.connection.Provider == CopilotStudio && in.Operation != "start-conversation" {
+		if e = v.sessions.Check(ctx, request.TenantID, sessionOwner, v.connection.ID, in.SessionID); e != nil {
 			return nil, e
 		}
-		if v.connection.Provider == CopilotStudio && in.Operation != "start-conversation" {
-			if e = v.sessions.Check(ctx, request.TenantID, sessionOwner, v.connection.ID, in.SessionID); e != nil {
-				return nil, e
-			}
-		}
+	}
+	if run != nil {
 		if e = run.lease.BeforeDispatch(ctx); e != nil {
 			return nil, e
 		}

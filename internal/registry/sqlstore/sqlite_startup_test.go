@@ -100,6 +100,114 @@ func TestSQLiteStartupLockPrecedesConnectionPragmas(t *testing.T) {
 	}
 }
 
+// A previous Store can release the migration lock, then close its last WAL
+// connection while the next Store starts. WAL cleanup holds an exclusive
+// database lock; hold the same SQLite lock explicitly so this regression does
+// not depend on winning the small process-shutdown race.
+func holdSQLiteStartupDatabaseLock(t *testing.T) (string, *sql.DB) {
+	t.Helper()
+	filename := filepath.Join(t.TempDir(), "wal-close.db")
+	db, err := sql.Open("sqlite", filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+	if _, err := db.Exec(`PRAGMA journal_mode = WAL;
+		PRAGMA locking_mode = EXCLUSIVE;
+		CREATE TABLE startup_lock_probe (id INTEGER);`); err != nil {
+		t.Fatal(err)
+	}
+	return filename, db
+}
+
+func TestSQLiteStartupWaitsForDatabaseLock(t *testing.T) {
+	filename, blocker := holdSQLiteStartupDatabaseLock(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	type openResult struct {
+		store *Store
+		err   error
+	}
+	opened := make(chan openResult, 1)
+	go func() {
+		store, err := Open(ctx, DialectSQLite, filename)
+		opened <- openResult{store, err}
+	}()
+	select {
+	case result := <-opened:
+		if result.store != nil {
+			_ = result.store.Close()
+		}
+		t.Fatalf("startup returned before the database lock was released: %v", result.err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	if err := blocker.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case result := <-opened:
+		if result.err != nil {
+			t.Fatalf("startup failed after the database lock was released: %v", result.err)
+		}
+		defer result.store.Close()
+		var count int
+		if err := result.store.db.QueryRow(`SELECT count(*) FROM aiplex_schema_versions`).Scan(&count); err != nil || count == 0 {
+			t.Fatalf("startup did not finish migrations: count=%d err=%v", count, err)
+		}
+		var busyTimeout int
+		if err := result.store.db.QueryRow(`PRAGMA busy_timeout`).Scan(&busyTimeout); err != nil || busyTimeout != 5000 {
+			t.Fatalf("runtime busy timeout was not restored: timeout=%d err=%v", busyTimeout, err)
+		}
+	case <-ctx.Done():
+		t.Fatal("startup did not resume after the database lock was released")
+	}
+}
+
+func TestSQLiteStartupDatabaseLockCancellation(t *testing.T) {
+	for _, deadline := range []bool{true, false} {
+		name := "deadline"
+		if !deadline {
+			name = "explicit cancel"
+		}
+		t.Run(name, func(t *testing.T) {
+			filename, blocker := holdSQLiteStartupDatabaseLock(t)
+			var ctx context.Context
+			var cancel context.CancelFunc
+			wantErr := context.DeadlineExceeded
+			if deadline {
+				ctx, cancel = context.WithTimeout(context.Background(), 100*time.Millisecond)
+			} else {
+				ctx, cancel = context.WithCancel(context.Background())
+				timer := time.AfterFunc(100*time.Millisecond, cancel)
+				defer timer.Stop()
+				wantErr = context.Canceled
+			}
+			defer cancel()
+			started := time.Now()
+			store, err := Open(ctx, DialectSQLite, filename)
+			if store != nil {
+				_ = store.Close()
+			}
+			if !errors.Is(err, wantErr) {
+				t.Fatalf("startup did not preserve database-lock cancellation: %v", err)
+			}
+			if elapsed := time.Since(started); elapsed > 2*time.Second {
+				t.Fatalf("startup waited for the busy timeout after cancellation: %s", elapsed)
+			}
+			if err := blocker.Close(); err != nil {
+				t.Fatal(err)
+			}
+			store, err = Open(context.Background(), DialectSQLite, filename)
+			if err != nil {
+				t.Fatalf("cancelled startup did not release its resources: %v", err)
+			}
+			_ = store.Close()
+		})
+	}
+}
+
 func TestSQLiteMigrationFilenameMatchesDriver(t *testing.T) {
 	t.Chdir(t.TempDir())
 	root, err := os.Getwd()

@@ -81,7 +81,12 @@ func Open(ctx context.Context, dialect Dialect, dsn string) (*Store, error) {
 
 	pingCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	if err := db.PingContext(pingCtx); err != nil {
+	if dialect == DialectSQLite {
+		err = pingSQLiteStartup(pingCtx, db)
+	} else {
+		err = db.PingContext(pingCtx)
+	}
+	if err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("ping %s store: %w", dialect, err)
 	}
@@ -89,7 +94,6 @@ func Open(ctx context.Context, dialect Dialect, dsn string) (*Store, error) {
 	s := &Store{db: db, dialect: dialect}
 	if dialect == DialectSQLite {
 		pragmas := []string{
-			"PRAGMA busy_timeout = 5000;",
 			"PRAGMA journal_mode = WAL;",
 			"PRAGMA synchronous = NORMAL;",
 			"PRAGMA foreign_keys = ON;",

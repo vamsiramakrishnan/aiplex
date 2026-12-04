@@ -49,9 +49,13 @@ api:
     databaseUrlSecret:
       name: ""
       key: url
+  # Require internally admitted /ap/<id>/ routes for managed model/tool/agent execution.
+  requireAccessPoint: false
   # Google Cloud IAP edge identity (opt-in; requires audience when enabled).
   iap:
     enabled: false
+    # Reject bearer-only direct-backend requests. Requires enabled + audience.
+    required: false
     audience: ""
     accessLevels: []
   # JWT_ISSUER: https://your-issuer.example

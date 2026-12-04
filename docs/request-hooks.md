@@ -72,7 +72,9 @@ refused. Every regex is compiled (RE2; a pattern that does not compile, matches
 the empty string or is longer than 1024 bytes is refused). At most 16 hooks per
 policy and 64 rules per redact hook. Sidecar endpoints are checked against the
 outbound endpoint policy (below), and a sidecar secret reference is checked to
-exist when the secret store can prove it.
+exist when the secret store can prove it. Model Armor's template, required
+fail-closed settings, dedicated Google identity, and regional destination are
+validated together.
 
 ### Who can read and write policies
 
@@ -224,12 +226,209 @@ and `end` are treated as Unicode code point offsets (the service is Python); a
 span outside the text is an error. Verify both against your deployment with
 `aiplex hooks policies test` before relying on them.
 
+### model_armor
+
+`model_armor` calls Google Cloud Model Armor through its generated Go v1 REST
+client (`cloud.google.com/go/modelarmor` v1.0.0, compatible with Go 1.25). Google
+provides the detector; AIPlex makes the admission decision from the returned
+execution and match states. This adapter is **block-only**: a clean completed
+inspection allows the unchanged body, a match denies, and an inspection that
+cannot establish a decision refuses with `HOOK_UNAVAILABLE`. It does not claim
+that an unscanned body, or a successful scan against a particular template, is
+universally free of personal data.
+
+```yaml
+id: model-armor-pii
+scope: {kind: model_surface, id: coding}
+planes: [llmplex]
+streaming: buffer
+non_text: deny                 # explicit and required for model_armor
+hooks:
+  - id: inspect
+    type: model_armor
+    phases: [request, response]
+    timeout_ms: 5000           # includes credential acquisition and API call
+    on_uninspectable: deny
+    model_armor:
+      template: projects/security-project/locations/us-central1/templates/pii
+      identity_ref: model-armor-scanner
+      action: deny            # explicit; mask/deidentify are not supported
+```
+
+The template must enable Sensitive Data Protection **inspection**. Use an SDP
+inspection template or basic SDP configuration, not a deidentification-only
+template. Select the infoTypes, likelihood thresholds, and any additional
+filters in the Google template. Configure separate hooks with different
+`phases` and templates when input and output policies differ. A template change
+in Google changes detector behavior; manage and review that configuration as
+part of the policy. AIPlex does not snapshot or create the Google template.
+
+**Credentials and destination binding.** Add the regional origin to the
+deployment's [connections configuration](connected-plexes.md) and to the
+dedicated identity's `allowed_origins`:
+
+```json
+{
+  "network": {
+    "allowed_origins": ["https://modelarmor.us-central1.rep.googleapis.com"]
+  },
+  "identities": [{
+    "id": "model-armor-scanner",
+    "tenant_id": "team",
+    "type": "gcp-adc",
+    "scopes": ["https://www.googleapis.com/auth/cloud-platform"],
+    "allowed_origins": ["https://modelarmor.us-central1.rep.googleapis.com"]
+  }]
+}
+```
+
+Merge these entries with the origins and identities already needed by model and
+tool connections. Authentication uses existing operator-owned Google ADC,
+service-account impersonation, or workload WIF/STS profiles. A workload WIF
+profile must obtain its subject token from an operator environment reference,
+file, or metadata identity; `inbound_jwt` is refused for the scanner. Plain
+`bearer-env` and non-Google identities are also refused. The client never forwards
+the caller's authorization header, IAP assertion, cookies, or subject token to
+Model Armor. Profile and origin permissions are checked on policy save and
+again before every inspection. Token exchanges use the existing credential
+runtime and its approved endpoints; their required origins must also be present
+in the deployment network policy.
+
+The resource name has exactly
+`projects/PROJECT/locations/LOCATION/templates/TEMPLATE`. AIPlex derives
+`https://modelarmor.LOCATION.rep.googleapis.com`; there is no caller-selected
+endpoint override. Global location, URL escapes, additional paths, query strings,
+fragments, and credentials in configuration are refused. The identity needs the
+`cloud-platform` OAuth scope and the applicable IAM permissions
+`modelarmor.templates.useToSanitizeUserPrompt` and
+`modelarmor.templates.useToSanitizeModelResponse`. The Google service must also
+have permission to use any referenced SDP templates. See Google's
+[regional endpoint requirements](https://docs.cloud.google.com/model-armor/data-residency),
+[sanitization API](https://docs.cloud.google.com/model-armor/sanitize-prompts-responses),
+and [SDP troubleshooting](https://docs.cloud.google.com/model-armor/troubleshooting).
+
+**Decision contract.** An HTTP 200 or an aggregate `NO_MATCH_FOUND` is insufficient.
+AIPlex requires all of the following before allowing:
+
+- `sanitizationResult.invocationResult: SUCCESS`.
+- An explicit `filterResults.sdp.sdpFilterResult.inspectResult` with
+  `executionState: EXECUTION_SUCCESS` and `matchState: NO_MATCH_FOUND`.
+- Every returned filter has a recognized type, successful execution, and a
+  recognized clean match state; aggregate and individual states agree.
+- No truncated SDP findings, findings contradicting a clean state, unknown
+  states, or warning/error messages undermining the result.
+
+| Result | AIPlex decision | Ledger rule |
+| --- | --- | --- |
+| Complete clean SDP and all other returned filters clean | Allow unchanged | `sdp_no_match` |
+| Complete result with an SDP match | Deny, HTTP 403 | `sdp_match` |
+| Complete result with another configured filter match | Deny, HTTP 403 | `model_armor_match` |
+| Missing SDP, skipped/partial/failed/unknown result, unsupported deidentification result, inconsistent or malformed response | Refuse, HTTP 503 | Hook decision `error`; no clean SDP assertion |
+| Missing/unauthorized credentials, non-200 API answer, timeout, cancellation, oversized input or answer | Refuse, HTTP 503 | Hook decision `error`; no clean SDP assertion |
+
+These rules follow Google's documented
+[execution and match states](https://docs.cloud.google.com/model-armor/reference/rest/v1/SanitizationResult).
+The template's detector result is evidence under that configuration; it is not
+a universal `PII-free` label. Unknown additional informational metadata is
+ignored by the generated client; unknown filter types or decision states never
+allow. The adapter performs no automatic retry and follows no redirect.
+
+**Complete structured-text inspection.** Unlike the transformable-parts
+extractors used by other hook types, Model Armor receives additional views of
+each supported JSON body. One API request per phase contains:
+
+1. All assembled text parts concatenated without a separator. This includes
+   provider-specific assembly across chunks and repeated response content.
+2. A newline, then all decoded JSON scalar values in wire order, including
+   strings, numbers, booleans and nulls.
+3. A newline, then all decoded JSON object keys in wire order.
+
+This covers tool definitions, descriptions, schemas, object keys, numeric
+arguments, metadata, and JSON-RPC error messages/data in addition to normal
+prompt and response text. JSON objects/arrays encoded inside strings, such as
+OpenAI function arguments, also contribute their decoded values and keys;
+duplicate keys, structure beyond the JSON depth bound, or more than eight nested
+encoding layers refuses inspection. Ordinary non-JSON code remains inspected as
+text. For buffered SSE, the
+structured view covers every parsed event plus comments and other transmitted
+event metadata. Earlier text transformations in the policy are reflected in
+all views. The generated representation is only an inspection input and is
+never written into the native payload.
+
+Concatenating values detects secrets split across adjacent fields, but can
+produce conservative matches across unrelated fields and removes some original
+sentence boundaries. These overlapping views duplicate some text and therefore
+consume additional inspection capacity. This composition targets SDP blocking;
+validate additional prompt-injection/RAI filters against representative coding
+traffic before enabling them. There is no per-string API fanout and no partial
+prefix scan.
+
+**Bounds and unsupported content.** The entire combined representation is
+limited to **500,000 UTF-8 bytes**, including both structured views, with at most
+4,096 extracted parts. The original prompt can reach this bound well before
+500,000 bytes because views overlap. The cap is selected for Google's
+documented [0.5 MB SDP payload limit](https://docs.cloud.google.com/model-armor/quotas).
+The API response is bounded to 4 MiB. Hook timeout and request cancellation
+bound the inspection; a failure never becomes a clean result. The adapter has
+no `fail_open` option. Saving `on_uninspectable: allow`, omitted/allowing
+`non_text`, `passthrough_uninspected`, or an action other than explicit `deny`
+is refused.
+
+Recognized binary, image, audio, file, cached-content and other opaque parts
+remain refused by `non_text: deny`; they are not decoded, downloaded, OCRed or
+uploaded as files. Arbitrary base64, encryption, custom encodings, URI parameters
+and HTTP headers are not general-purpose decoded content. Traffic outside the
+managed LLM/MCP paths, A2A, unsupported wire formats and WebSocket sessions are
+outside this adapter's inspection coverage. Full JSON views do not turn it into
+a general arbitrary-protocol DLP gateway.
+
+**Phases and accounting.** LLM input uses `sanitizeUserPrompt`; successful LLM
+output uses `sanitizeModelResponse`. Both managed MCP request and response
+phases use `sanitizeUserPrompt`: tool output is input to the next model call.
+A complete valid JSON-RPC error envelope is inspected too. Model Armor sees the
+whole inspected phase, not the original user prompt paired with a response.
+
+Request denial happens before the quota lease and provider dispatch. Response
+inspection runs after original provider usage/terminal evidence is acknowledged;
+denial does not refund generated tokens or completed tool work. When a Model
+Armor response hook applies, model-provider non-2xx bodies are withheld because
+they have no model-response extractor. The gateway returns fixed
+`UPSTREAM_ERROR_WITHHELD` JSON, keeps the original status and a validated
+`Retry-After`, and retains existing accounting and authentication-error handling.
+No raw provider error header or body is copied by this path. The ledger records
+`skipped` with `provider_error_withheld`; it never records a clean SDP result for
+that error. Non-2xx/malformed tool responses already use the gateway's safe
+`UPSTREAM_RESPONSE_INVALID` projection. This does not imply that success
+response headers receive DLP inspection.
+
+An empty generation body or an operation without an extractor fails closed.
+This includes native BAIC configuration, quota-status, licensing and telemetry
+control operations under a matching strict policy. Some BAIC clients need these
+operations during startup. Plan separate explicitly scoped surfaces/policies
+for supported generation and required control operations; an AP-wide or
+tenant-wide policy cannot be weakened by a narrower exception. Verify the
+client's complete initialization flow before making it mandatory.
+
+**Validation performed.** Mocked transport tests exercise the real generated
+client and a real credential-runtime IAM impersonation flow against a local
+mock. They cover complete/partial/skipped results, nested tool arguments,
+split secrets, structured fields, binary refusal, bounds, cancellation,
+credential isolation, deny-before-dispatch, response-denial accounting and
+uninspected provider errors. Content and credentials are excluded from hook
+results and logs, including Google SDK debug logging. No live Model Armor,
+real SDP template, or cloud credential qualification has been performed.
+
 ## What is inspected, per wire format
 
 A part is a JSON string extracted from the native body with a stable locator.
 A transform rewrites exactly those string literals: every other byte (key order,
 whitespace, unknown fields, number spelling, escapes) is unchanged, and a body
 no hook transformed is forwarded byte for byte.
+
+The table describes the transformable parts exposed to `redact`, `size_limit`,
+and `http` hooks. The block-only `model_armor` hook also inspects decoded values
+and keys across the entire supported JSON body, including fields outside this
+table; see [its structured-text contract](#model_armor).
 
 | Wire format (operations) | Request parts | Response parts | Streamed response |
 | --- | --- | --- | --- |
@@ -264,13 +463,17 @@ AIPlex from inspecting one value while the provider reads another.
 
 ### What is not inspected
 
-- Tool definitions (`tools`, `functions`, `toolConfig`) and their descriptions,
-  JSON schema, `response_format`, `prediction`, metadata and other parameters.
-- Object keys (only string values are parts).
+- For `redact`, `size_limit`, and `http`: tool definitions (`tools`,
+  `functions`, `toolConfig`) and their descriptions, JSON schema,
+  `response_format`, `prediction`, metadata, object keys and numeric values.
+  `model_armor` includes these in its additional structured views.
 - Text inside images, audio, PDFs or files; content referenced by ID (stored
   responses, cached contents, file IDs, `previous_response_id`).
-- Provider error bodies (non-2xx upstream responses pass through unchanged) and
-  JSON-RPC error messages from tool servers.
+- Model-provider error bodies have no model-response extractor. They pass
+  through with other hook types; a matching Model Armor response hook withholds
+  them and returns a fixed error, preserving the status and validated
+  `Retry-After`. Valid JSON-RPC tool error messages/data are outside the
+  transformable-parts extractor, but Model Armor's structured view inspects them.
 - `tools/list`, `initialize` and other MCP methods; agent (A2A) traffic.
 - WebSocket sessions (OpenAI Realtime, Responses WebSocket mode, Gemini Live):
   client messages are not inspected one by one. **A WebSocket session on a scope
@@ -375,12 +578,13 @@ treated as unlisted fields. No list of allowed values is kept. The caller's own
 request, echoed back (`instructions`, `tools`, `tool_choice`, `text`,
 `reasoning`, `prompt`, `conversation`, `metadata`, `user`,
 `safety_identifier`, `prompt_cache_key`, `billing`, `input`), is relayed as sent:
-it is not inspected as model output and not reported as uninspected, because
-request hooks already cover it. The non-streamed Responses extractor reads only
-`output` and treats these fields the same way, so a streamed and a non-streamed
-response with the same content get the same decision, the same redacted text and
-the same uninspected reports (a test checks this under `non_text: deny` and
-`allow`).
+the transformable-parts extractor does not inspect it as model output or report
+it as uninspected. The non-streamed Responses extractor reads only `output` and
+treats these fields the same way, so a streamed and a non-streamed response with
+the same content get the same decision, the same redacted text and the same
+uninspected reports (a test checks this under `non_text: deny` and `allow`).
+Model Armor's additional structured views include these echoed fields in both
+formats.
 
 Two behaviours differ from before and are deliberate. When a redaction applies
 to a Gemini candidate whose text surrounds a function call, the whole
@@ -404,6 +608,7 @@ appears in them.
 | A hook denied (including `uninspectable`, `non_text`, streaming and WebSocket refusals) | 403 | `hook_denied` |
 | A hook could not decide and is not `fail_open` | 503 | `hook_unavailable` |
 | Hook policies could not be read, or a stored policy no longer validates | 503 | `hook_policy_unavailable` |
+| Model Armor response policy withholds an uninspected model-provider error body | Original upstream error status | `UPSTREAM_ERROR_WITHHELD` |
 
 Through an access point the refusal uses the caller's protocol:
 
@@ -457,7 +662,7 @@ error body, masked or denied.
 | `GET /api/v1/hooks/policies/{id}` | operator | One policy and its revision. |
 | `PUT /api/v1/hooks/policies/{id}` | operator | Create (`If-Match: 0`) or replace (current revision). |
 | `DELETE /api/v1/hooks/policies/{id}` | operator | Delete at the current revision. |
-| `POST /api/v1/hooks/policies/{id}/test` | operator | Dry run: `{"texts": [...], "phase": "request", "plane": "llmplex"}` returns the decision, each hook's result and the output texts. The sample is not stored or logged; `http` hooks call their sidecar. |
+| `POST /api/v1/hooks/policies/{id}/test` | operator | Test: `{"texts": [...], "phase": "request", "plane": "llmplex"}` returns the decision, each hook's result and the output texts. The sample is not stored or logged; `http` hooks call their sidecar and `model_armor` calls Google's API. |
 
 ```bash
 aiplex hooks policies set -f examples/hooks/policy.yaml
@@ -466,6 +671,12 @@ aiplex hooks policies test pii-guard --text "mail jane@example.com"
 aiplex hooks policies delete pii-guard --yes
 aiplex usage records --hook-decision deny -o wide
 ```
+
+The test route does not dispatch to a model/tool provider or reserve its quota.
+It does make real calls to configured hook services, including Model Armor,
+which can consume their quota and incur their normal charges. It tests supplied
+text samples, not native-body extraction or a complete client initialization
+flow.
 
 The Console has a **Hooks** screen (operators only, like the routes): it lists
 policies with scope, hooks and revision, creates, replaces and deletes them at the
@@ -495,6 +706,11 @@ token cost cannot be bounded before dispatch.
   compiles its operator patterns on each run.
 - The Presidio and LLM Guard adapters have not been run against the real
   services (see above).
+- Model Armor is qualified against mocked transport using the official client,
+  including the existing credential runtime. No live Google API or SDP template
+  qualification has been performed. It supports explicit block-only decisions;
+  the 500,000-byte bound covers all overlapping inspection views, not just the
+  original prompt.
 - `buffer` holds the whole response in memory (up to 8 MiB) and removes
   streaming's latency benefit.
 - Masking a tool argument string inside a JSON-encoded argument string (OpenAI
@@ -506,7 +722,8 @@ token cost cannot be bounded before dispatch.
   recorded fixtures and hand-built streams, not against the live services.
   Server-side grounding (`groundingMetadata`), log probabilities and
   annotations make a stream be refused under `buffer` rather than inspected.
-  Object keys inside tool arguments are not inspected (as in every format).
+  Object keys inside tool arguments are outside the transformable-parts
+  extractor; Model Armor's additional structured view includes them.
   After a transform, offsets that the provider computed on the original text
   (Gemini `citationMetadata` indexes) are not adjusted.
 - Hook decisions are not part of QuotaPlex replay: a retried request with the

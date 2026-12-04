@@ -27,6 +27,15 @@ func (h *ConnectedHandler) validateHookPolicy(ctx context.Context, tenant, id st
 		return err
 	}
 	for i, hook := range policy.Hooks {
+		if hook.ModelArmor != nil {
+			origin, err := hook.ModelArmor.Origin()
+			if err != nil {
+				return fmt.Errorf("hooks[%d]: invalid Model Armor regional template", i)
+			}
+			if err := h.validateModelArmorIdentity(tenant, hook.ModelArmor.IdentityRef, origin); err != nil {
+				return fmt.Errorf("hooks[%d]: %w", i, err)
+			}
+		}
 		if hook.HTTP == nil {
 			continue
 		}

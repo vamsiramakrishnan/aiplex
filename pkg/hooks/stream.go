@@ -283,27 +283,7 @@ func (e sseEvent) checkStrict(format string) error {
 // empty strings, so the stream stays valid for the protocol and every
 // non-text event (usage, finish reasons, ids) is unchanged.
 func (s *sseStream) apply(c *Content, replacements map[int]string) []byte {
-	perDoc := map[int][]edit{}
-	for i, text := range replacements {
-		if i < 0 || i >= len(c.Parts) || c.Parts[i].Text == text {
-			continue
-		}
-		for j, sp := range c.Parts[i].spans {
-			value := ""
-			if j == 0 {
-				value = text
-			}
-			perDoc[sp.doc] = append(perDoc[sp.doc], edit{sp.start, sp.end, value})
-		}
-		for _, sp := range c.Parts[i].repeats {
-			perDoc[sp.doc] = append(perDoc[sp.doc], edit{sp.start, sp.end, text})
-		}
-	}
-	if len(perDoc) > 0 {
-		for _, sp := range c.scrubs {
-			perDoc[sp.doc] = append(perDoc[sp.doc], edit{sp.start, sp.end, ""})
-		}
-	}
+	perDoc := c.replacementEdits(replacements)
 	// A strict stream with any change is rebuilt from its fields, without
 	// comments; an unchanged one is returned byte for byte.
 	rebuild := s.strict && len(perDoc) > 0

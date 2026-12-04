@@ -1,6 +1,10 @@
 # Enterprise Integrations: IAP, WIF, EnvoyLite & MDM
 
-AIPlex ships turnkey, zero-secret enterprise integration primitives under the **Apache 2.0** licence so platform teams can onboard single-tenant and multi-tenant developer fleets without enterprise paywalls or proprietary agents.
+AIPlex renders enterprise configuration and verifies configured identity and
+execution policy. Generated artifacts contain credential references, not token
+values. Rendering a bundle does not deploy it or establish fleet enforcement.
+For normal Google sign-in, environment variables, mandatory routing, IAP and
+Model Armor, start with [enforced egress](enforced-egress.md).
 
 Every generator below is available in three places with the same underlying Go packages:
 
@@ -15,9 +19,24 @@ Every generator below is available in three places with the same underlying Go p
 AIPlex verifies Google Cloud IAP edge assertions (`X-Goog-Iap-Jwt-Assertion`) using ES256 against `https://www.gstatic.com/iap/verify/public_key-jwk` with strict issuer (`https://cloud.google.com/iap`) and audience pinning.
 
 - **Fail-closed opt-in**: `X-Goog-Iap-Jwt-Assertion` is ignored unless IAP is explicitly configured (`AIPLEX_IAP_ENABLED=true` + `AIPLEX_IAP_AUDIENCE=/projects/<num>/global/backendServices/<id>`, or a `google-iap` user federation provider). Spoofed IAP headers never override `Authorization: Bearer`.
-- **BeyondCorp Context-Aware Access**: optional `AIPLEX_IAP_ACCESS_LEVELS` requires every listed `google.access_levels` entry on the verified IAP JWT before granting access.
+- **Required edge assertion**: `AIPLEX_IAP_REQUIRED=true` additionally requires
+  one valid assertion from the explicitly pinned IAP source. Ordinary bearer-only
+  requests cannot use a directly reachable backend. Restrict backend ingress as
+  well; signed assertion verification does not prove a network perimeter.
+- **BeyondCorp Context-Aware Access**: optional `AIPLEX_IAP_ACCESS_LEVELS` requires at least one configured level in the verified IAP JWT's `google.access_levels` (any-of).
 - **Rust edge sidecar (`authz/`)**: supports ES256 and ES384 in addition to RS256, opt-in `IAP_ENABLED=true` + `IAP_AUDIENCE`, `/ap/<id>/...` edge authentication, and injects `x-jwt-sub` and `x-aiplex-auth-source` upstream headers.
-- **Helm**: configure `api.iap.enabled`, `api.iap.audience`, and `api.iap.accessLevels` in `deploy/helm/aiplex/values.yaml`.
+- **Helm**: configure `api.iap.enabled`, `api.iap.required`, `api.iap.audience`,
+  and `api.iap.accessLevels` in `deploy/helm/aiplex/values.yaml`.
+
+Stock Antigravity gateway keys are not Google IAP credentials. A separate
+compatible IAP authentication flow/broker is required; `aiplex auth token-proxy`
+does not supply that broker. Although IAP supports a separate
+`Proxy-Authorization` credential, current required-IAP mode uses the IAP assertion
+as the application identity and does not verify or link a second app bearer.
+A service-account broker therefore makes callers share the broker's principal;
+preserving the human principal requires IAP to authenticate that human or a new
+verified dual-identity bridge, which is not implemented. IAP protects the selected
+AIPlex path, not native Google traffic that never reaches it.
 
 ---
 
@@ -30,15 +49,41 @@ AIPlex verifies Google Cloud IAP edge assertions (`X-Goog-Iap-Jwt-Assertion`) us
 
 ## 3. EnvoyLite (Zero-Kubernetes & Sidecar Edge Proxy)
 
-Not every team wants a full Kubernetes Envoy Gateway control plane. `pkg/envoylite` and `aiplex envoylite render` emit three ready-to-run topologies:
+`pkg/envoylite` and `aiplex envoylite render` emit three configuration bundles:
 
 | Mode | Artifacts | Use case |
 | --- | --- | --- |
 | `standalone` | `envoy.yaml` | Bare-metal, VM, or Cloud Run sidecar Envoy v3 bootstrap |
 | `docker-compose` | `envoy.yaml`, `docker-compose.envoylite.yaml` | Local or single-host stack with `aiplex-api` + `aiplex-authz` |
-| `envoy-gateway` | `gateway.yaml`, `securitypolicy.yaml` | Kubernetes Gateway API + Envoy Gateway `SecurityPolicy` |
+| `envoy-gateway` | `envoy.yaml`, `envoy-gateway-aiplex.yaml` | Standalone reference plus Gateway and SecurityPolicy manifests; operator supplies routing and deployment |
 
-All rendered Envoy configs disable route timeouts (`timeout: 0s`) and proxy buffering (`X-Accel-Buffering: no`) for SSE token streams, enable WebSocket upgrades, wire fail-closed `ext_authz` (`aiplex-authz` or unified `POST /internal/envoy/authorize`), and optionally attach the Envoy JWT filter for Google Cloud IAP and OTLP tracing.
+Model routes disable the total route timeout and emit `X-Accel-Buffering: no`.
+Content hooks and external processing can still buffer or refuse a stream.
+Authorization is fail-closed (`aiplex-authz` or the unified API check at
+`/internal/envoy/authorize`). HTTP `ext_authz` preserves the original method and
+appends its path to that prefix; the API accepts the exact endpoint and suffix
+routes. It verifies the caller token, including the path-specific native SDK key
+header, without copying the request body. `ENVOY_AUTHZ_TOKEN` is no longer used:
+one `Authorization` header cannot be both an independent shared secret and the
+caller credential. Other internal callbacks retain their own secret guards.
+The check establishes identity only; the destination handler still enforces
+resource grants and access-point admission. Rust AP routes also disable the body
+copy, while legacy body-dependent Rust routes retain their 64 KiB bound.
+
+`--require-access-point` restricts a standalone/Compose execution ingress to
+access-point paths and exact GET/HEAD health probes. Configure
+`AIPLEX_REQUIRE_ACCESS_POINT=true` on the API too; Compose emits it automatically.
+`--iap` emits a required IAP filter and, in Compose, the corresponding required
+API assertion setting. The generated TLS clusters verify the CA chain and
+destination name using `/etc/ssl/certs/ca-certificates.crt`.
+
+`--ext-proc-upstream` adds a synchronous fail-closed gRPC processor after
+authorization. It requires AP-only ingress, HTTPS (except loopback), and a
+separately deployed processor. Complete request/response buffering is the default;
+`--ext-proc-response-mode passthrough_uninspected` explicitly omits response-body
+inspection. WebSocket upgrades are disabled with a processor. Envoy Gateway mode
+refuses these enforcement options rather than omitting their behavior. See the
+[processor configuration and qualification contract](enforced-egress.md#external-processing-at-envoy).
 
 ```bash
 aiplex envoylite render \
@@ -77,4 +122,15 @@ aiplex mdm export \
 - **Validated hermetically (automated unit & integration tests)**:
   - Go tests (`go test -race`) covering `pkg/mdm`, `pkg/envoylite`, `pkg/identitydiscover`, `pkg/userfederation` (`google-iap`), `internal/auth` IAP opt-in + BeyondCorp access levels, `internal/api` MDM/EnvoyLite/OIDC/EnvoyAuthorize handlers, and `cmd/aiplex-cli` offline `mdm export` / `envoylite render`.
   - Rust `authz/` tests (`cargo test --locked`) covering ES256 P-256 verification, algorithm-confusion rejection, opt-in `X-Goog-Iap-Jwt-Assertion`, `/ap/<id>/...` paths, and `x-jwt-sub` header injection.
-- **Not validated against live external services**: live Google Cloud IAP load balancer, live Jamf Pro / Kandji / Intune / FleetDM enrollment, live AWS/Azure/GCP WIF exchanges, or live Envoy proxy container traffic.
+- **Validated with actual Envoy and local fixtures**: the `envoy-ingress` CI job
+  runs the generated bootstrap in the renderer's Envoy image, pinned to its
+  resolved digest for the job. It checks a 128 KiB prompt, empty API authz body,
+  original method/path handling, credential/query isolation, request and buffered
+  response denial, AP-only routing, exact health exceptions, and processor
+  outage. The job retains the image identity and test log as an artifact.
+- **Not validated against live external services**: live Google Cloud IAP load balancer, live Jamf Pro / Kandji / Intune / FleetDM enrollment, live AWS/Azure/GCP WIF exchanges, or a production Envoy/processor deployment.
+
+Generated Envoy bootstraps are decoded and validated against official Envoy v3
+protobuf types in regression tests. This checks configuration structure and
+enforcement choices; it does not replace traffic qualification against the exact
+Envoy image, processor and managed client used in production.

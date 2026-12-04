@@ -543,10 +543,17 @@ export interface HookHttpSpec {
   llm_guard?: Record<string, unknown>;
 }
 
+/** Block-only inspection using a regional template and dedicated identity reference. */
+export interface HookModelArmorSpec {
+  template: string;
+  identity_ref: string;
+  action: 'deny';
+}
+
 /** One configured hook. */
 export interface HookSpec {
   id: string;
-  /** redact, size_limit or http. */
+  /** redact, size_limit, http or model_armor. */
   type: string;
   /** request and/or response. */
   phases: string[];
@@ -556,6 +563,7 @@ export interface HookSpec {
   redact?: { rules: RedactRuleSpec[] };
   size_limit?: { max_chars?: number; max_parts?: number };
   http?: HookHttpSpec;
+  model_armor?: HookModelArmorSpec;
 }
 
 /** An ordered list of hooks bound to a scope. */

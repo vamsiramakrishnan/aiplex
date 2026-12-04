@@ -55,6 +55,29 @@ Kubernetes configuration updates; a `subPath` mount requires a pod restart to
 receive updated Secret/ConfigMap content. Restart the API after changing identity
 or provider configuration, since these are loaded at startup.
 
+## Required routing and IAP
+
+See [enforced egress](enforced-egress.md) before enabling mandatory access-point
+admission or IAP. These settings enforce the API boundary; they do not configure
+a workstation proxy, install managed settings, or preserve native Google seat
+billing. Stock Antigravity gateway keys need a separately compatible IAP
+credential flow; the loopback token proxy does not supply one.
+
+```yaml
+api:
+  requireAccessPoint: true
+  iap:
+    enabled: true
+    required: true
+    audience: /projects/123456789/global/backendServices/987654321
+    accessLevels:
+      - accessPolicies/123456789/accessLevels/managed_device
+```
+
+This example is for clients already able to authenticate through IAP. Restrict
+direct backend ingress and keep operator/internal callback access separately
+protected. Enabling the settings does not deploy an IAP load balancer.
+
 ## Server environment variables
 
 These variables are read by the API at startup from `api.env`. The names are exact. The API
@@ -67,6 +90,11 @@ reads `HOST` and `PORT`, not `AIPLEX_HOST` or `AIPLEX_PORT`.
 | `CONSOLE_ORIGINS` | empty | Comma-separated list of full browser origins (scheme, host and optional port) allowed to read API responses cross-origin. A `*` entry allows any origin, without credentials. When empty and development mode is off, cross-origin browser access is disabled. When empty and development mode is on, every origin is allowed. Set it in production. |
 | `AIPLEX_TENANT_ID` | empty | The tenant this deployment serves. It is the single-tenant binding for deployment-wide state and for live federation. Live federation requires it unless development mode is on. With development mode on and this empty, the tenant is `development`. |
 | `AIPLEX_DEV_MODE` | `false` | Local development mode. See the warning below. |
+| `AIPLEX_REQUIRE_ACCESS_POINT` | `false` | Require genuine access-point admission for managed model/tool/agent execution, including direct native routes. Helm: `api.requireAccessPoint`. Routes without an AP façade become unavailable. |
+| `AIPLEX_IAP_ENABLED` | `false` | Enable the explicitly configured IAP identity source. Helm: `api.iap.enabled`. |
+| `AIPLEX_IAP_REQUIRED` | `false` | Require one verified IAP assertion; ordinary bearer-only access is refused. Requires IAP enabled, an exact audience, and production authentication mode. Helm: `api.iap.required`. |
+| `AIPLEX_IAP_AUDIENCE` | empty | Exact signed-header audience for the protected backend. Helm: `api.iap.audience`. |
+| `AIPLEX_IAP_ACCESS_LEVELS` | empty | Comma-separated required access levels in the verified IAP assertion. Helm: `api.iap.accessLevels`. |
 | `TRUSTED_PROXY_HOPS` | `0` | How many reverse proxies sit in front of the API and append to `X-Forwarded-For`. `0` ignores `X-Forwarded-For`, `Forwarded` and `X-Real-IP` and uses the connection's peer address. `N` (1 to 16) takes the client address `N` entries from the right of `X-Forwarded-For`; the entries on the left are written by the client and are never used. A malformed or too-short header falls back to the peer address. Set it to exactly the number of trusted proxies in the path, and only then. It affects the Tape ingest rate limit; the general rate limit always keys on the verified principal or the peer address. See [rate limits](authorization.md#rate-limits). |
 
 Development mode (`AIPLEX_DEV_MODE=true`) is for one developer on one machine. It changes these

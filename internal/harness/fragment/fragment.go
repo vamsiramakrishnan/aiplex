@@ -93,13 +93,16 @@ func ShellCommand(argv []string) string {
 	return strings.Join(out, " ")
 }
 
-// ExportLine is a shell line that sets name to value.
-func ExportLine(name, value string) string { return "export " + name + "=" + value }
+// ExportLine is a shell line that sets the trusted variable name to a literal
+// value. Paths containing spaces and shell metacharacters must not be evaluated.
+func ExportLine(name, value string) string {
+	return "export " + name + "=" + ShellCommand([]string{value})
+}
 
 // CopyLine is the shell line that copies the variable from into name, for a
 // client that reads name while the launcher holds the credential in from. It
 // names the variable, never a value.
-func CopyLine(name, from string) string { return ExportLine(name, `"$`+from+`"`) }
+func CopyLine(name, from string) string { return "export " + name + `="$` + from + `"` }
 
 // ClaudeCodeTokenEnv is the variable Claude Code reads for a bearer credential.
 const ClaudeCodeTokenEnv = "ANTHROPIC_AUTH_TOKEN"

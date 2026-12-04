@@ -42,9 +42,10 @@ const (
 
 // Hook types.
 const (
-	TypeRedact    = "redact"
-	TypeSizeLimit = "size_limit"
-	TypeHTTP      = "http"
+	TypeRedact     = "redact"
+	TypeSizeLimit  = "size_limit"
+	TypeHTTP       = "http"
+	TypeModelArmor = "model_armor"
 )
 
 // Limits on a policy.
@@ -95,10 +96,11 @@ type Hook struct {
 	OnUninspectable string `json:"on_uninspectable,omitempty"`
 	// Message is the safe public message a caller sees when this hook
 	// denies. It must not contain anything secret.
-	Message   string           `json:"message,omitempty"`
-	Redact    *RedactConfig    `json:"redact,omitempty"`
-	SizeLimit *SizeLimitConfig `json:"size_limit,omitempty"`
-	HTTP      *HTTPConfig      `json:"http,omitempty"`
+	Message    string            `json:"message,omitempty"`
+	Redact     *RedactConfig     `json:"redact,omitempty"`
+	SizeLimit  *SizeLimitConfig  `json:"size_limit,omitempty"`
+	HTTP       *HTTPConfig       `json:"http,omitempty"`
+	ModelArmor *ModelArmorConfig `json:"model_armor,omitempty"`
 }
 
 var identifier = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{0,62}$`)
@@ -170,6 +172,14 @@ func (p Policy) Validate() error {
 		if err := h.validate(); err != nil {
 			return fmt.Errorf("hooks[%d]: %w", i, err)
 		}
+		if h.Type == TypeModelArmor {
+			if p.NonText != "deny" {
+				return fmt.Errorf("hooks[%d]: model_armor requires explicit non_text: deny", i)
+			}
+			if p.Streaming == StreamingPassthrough {
+				return fmt.Errorf("hooks[%d]: model_armor cannot use passthrough_uninspected", i)
+			}
+		}
 		if seen[h.ID] {
 			return fmt.Errorf("hooks[%d]: duplicate hook id %q", i, h.ID)
 		}
@@ -204,13 +214,13 @@ func (h Hook) validate() error {
 		return fmt.Errorf("message must be printable text of at most 256 characters")
 	}
 	configs := 0
-	for _, set := range []bool{h.Redact != nil, h.SizeLimit != nil, h.HTTP != nil} {
+	for _, set := range []bool{h.Redact != nil, h.SizeLimit != nil, h.HTTP != nil, h.ModelArmor != nil} {
 		if set {
 			configs++
 		}
 	}
 	if configs > 1 {
-		return fmt.Errorf("exactly one of redact, size_limit or http may be set")
+		return fmt.Errorf("exactly one of redact, size_limit, http or model_armor may be set")
 	}
 	switch h.Type {
 	case TypeRedact:
@@ -229,8 +239,16 @@ func (h Hook) validate() error {
 			return fmt.Errorf("type http requires an http block")
 		}
 		return h.HTTP.validate()
+	case TypeModelArmor:
+		if h.ModelArmor == nil {
+			return fmt.Errorf("type model_armor requires a model_armor block")
+		}
+		if h.OnUninspectable == "allow" {
+			return fmt.Errorf("model_armor cannot allow uninspectable content")
+		}
+		return h.ModelArmor.validate()
 	}
-	return fmt.Errorf("unknown hook type %q (redact, size_limit or http)", h.Type)
+	return fmt.Errorf("unknown hook type %q (redact, size_limit, http or model_armor)", h.Type)
 }
 
 func printable(s string) bool {
@@ -391,6 +409,16 @@ func (p Policy) applies(t Target) bool {
 func (r Resolved) HasPhase(phase string) bool {
 	for _, h := range r.Hooks {
 		if h.runsIn(phase) {
+			return true
+		}
+	}
+	return false
+}
+
+// HasHook reports whether a particular adapter runs in this phase.
+func (r Resolved) HasHook(kind, phase string) bool {
+	for _, h := range r.Hooks {
+		if h.Type == kind && h.runsIn(phase) {
 			return true
 		}
 	}

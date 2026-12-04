@@ -79,7 +79,7 @@ func (g *Gateway) cacheLookup(r *http.Request, op Operation, metadata Metadata, 
 // claimed and settled as one request with zero provider consumption, then the
 // response hooks run on the stored answer as on any other response.
 func (g *Gateway) serveCached(w http.ResponseWriter, r *http.Request, op Operation, metadata Metadata, run *executionRun, inspect bool, hit *CachedResponse) {
-	if err := run.beforeDispatch(r.Context()); err != nil {
+	if err := g.beforeDispatch(r.Context(), run); err != nil {
 		writeExecutionError(w, err)
 		return
 	}

@@ -531,29 +531,29 @@ func (h *ConnectedHandler) ListSharedAgents(w http.ResponseWriter, r *http.Reque
 }
 
 type createSharedAgentEnvelope struct {
-	ID                   string                `json:"id,omitempty"`
-	Version              string                `json:"version,omitempty"`
-	Notes                string                `json:"notes,omitempty"`
-	Owner                sharing.Owner         `json:"owner,omitempty"`
-	Visibility           sharing.Visibility    `json:"visibility,omitempty"`
-	Grants               []sharing.Grant       `json:"grants,omitempty"`
-	Spec                 json.RawMessage       `json:"spec,omitempty"`
-	Name                 string                `json:"name,omitempty"`
-	Description          string                `json:"description,omitempty"`
-	Instructions         string                `json:"instructions,omitempty"`
-	Model                string                `json:"model,omitempty"`
-	AccessPointID        string                `json:"access_point_id,omitempty"`
-	DelegateConnectionID string                `json:"delegate_connection_id,omitempty"`
-	SkillRefs            []agentplex.SkillPin  `json:"skill_refs,omitempty"`
-	ToolRefs             []string              `json:"tool_refs,omitempty"`
-	SubagentRefs         []string              `json:"subagent_refs,omitempty"`
-	MaxTokens            int                   `json:"max_tokens,omitempty"`
-	Temperature          *float64              `json:"temperature,omitempty"`
-	InputSchema          map[string]any        `json:"input_schema,omitempty"`
-	OutputSchema         map[string]any        `json:"output_schema,omitempty"`
-	Tags                 map[string]string     `json:"tags,omitempty"`
-	Revision             *uint64               `json:"revision,omitempty"`
-	ExpectedRevision     *uint64               `json:"expected_revision,omitempty"`
+	ID                   string               `json:"id,omitempty"`
+	Version              string               `json:"version,omitempty"`
+	Notes                string               `json:"notes,omitempty"`
+	Owner                sharing.Owner        `json:"owner,omitempty"`
+	Visibility           sharing.Visibility   `json:"visibility,omitempty"`
+	Grants               []sharing.Grant      `json:"grants,omitempty"`
+	Spec                 json.RawMessage      `json:"spec,omitempty"`
+	Name                 string               `json:"name,omitempty"`
+	Description          string               `json:"description,omitempty"`
+	Instructions         string               `json:"instructions,omitempty"`
+	Model                string               `json:"model,omitempty"`
+	AccessPointID        string               `json:"access_point_id,omitempty"`
+	DelegateConnectionID string               `json:"delegate_connection_id,omitempty"`
+	SkillRefs            []agentplex.SkillPin `json:"skill_refs,omitempty"`
+	ToolRefs             []string             `json:"tool_refs,omitempty"`
+	SubagentRefs         []string             `json:"subagent_refs,omitempty"`
+	MaxTokens            int                  `json:"max_tokens,omitempty"`
+	Temperature          *float64             `json:"temperature,omitempty"`
+	InputSchema          map[string]any       `json:"input_schema,omitempty"`
+	OutputSchema         map[string]any       `json:"output_schema,omitempty"`
+	Tags                 map[string]string    `json:"tags,omitempty"`
+	Revision             *uint64              `json:"revision,omitempty"`
+	ExpectedRevision     *uint64              `json:"expected_revision,omitempty"`
 }
 
 func extractAgentSpecFromEnvelope(env createSharedAgentEnvelope) (agentplex.AgentSpec, error) {
@@ -2805,6 +2805,9 @@ func finishSharedAgentQuotaLease(
 func (h *ConnectedHandler) InvokeSharedAgent(w http.ResponseWriter, r *http.Request) {
 	tenant, ok := h.tenant(w, r)
 	if !ok {
+		return
+	}
+	if !h.requireAccessPointExecution(w, r, tenant) {
 		return
 	}
 	caller, err := h.sharingCaller(r, tenant)

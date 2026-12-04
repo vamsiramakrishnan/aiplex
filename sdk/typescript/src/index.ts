@@ -15,6 +15,7 @@ export {
   type CooldownState,
   type GroupRef,
   type HookHttpSpec,
+  type HookModelArmorSpec,
   type HookPolicyRecord,
   type HookPolicySpec,
   type HookPolicyTestInput,

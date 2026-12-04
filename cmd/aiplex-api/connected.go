@@ -120,6 +120,7 @@ func connectedHandlers(store resources.Store, sm *secrets.Manager, cfg *config.C
 		}
 	}
 	connected.PublicURL = cfg.PublicURL
+	connected.RequireAccessPoint = cfg.RequireAccessPoint
 	connected.MaxControlBodyBytes = cfg.EffectiveMaxControlBodyBytes()
 	connected.MaxModelBodyBytes = cfg.EffectiveMaxModelBodyBytes()
 	connected.MaxAgentBodyBytes = cfg.EffectiveMaxAgentBodyBytes()

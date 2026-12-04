@@ -52,16 +52,23 @@ protocols keep their provider semantics.
 
 ## Periods and exact quantities
 
-- **Enforced.** Fixed (half-open `[start, end)`), anchored recurring and calendar
-  windows with an IANA timezone and explicit DST handling. Quantities and money are
-  integers with explicit currency and scale; prices are rational and rounded once at
+- **Enforced.** Fixed (half-open `[start, end)`), anchored recurring, aligned rolling
+  windows of up to 32 sub-buckets, and calendar windows with an IANA timezone and
+  explicit DST handling. Rolling periods are at least one minute; consumption
+  expires at aligned bucket boundaries, not at each event's exact trailing age.
+  Quantities and money are integers with explicit currency and scale; prices are
+  rational and rounded once at
   a declared boundary. Policy and price revisions are pinned by each decision, and a
-  revision cannot reset usage or mint another balance for the same interval. A
-  reduction below committed spend blocks new work.
-- **Not supported.** Rolling budgets, structural window migration, implicit currency
-  conversion and floating-point amounts as an authoritative ledger value. Legacy
-  trailing-interval usage summaries are reporting only and do not schedule quota
-  periods.
+  revision cannot reset an unchanged operator-policy rule's usage or mint another
+  balance for the same interval. Structural changes to that rule are rejected by
+  its lineage guard. A reduction below committed spend blocks new work. Saved
+  [Budget resource edits](budgets.md#windows) have different semantics: a changed
+  unit, currency, partition, window or window ID selects a new counter without
+  moving earlier consumption or holds.
+- **Not supported.** Exact event-timestamp sliding budgets, automatic structural
+  window migration, implicit currency conversion and floating-point amounts as an
+  authoritative ledger value. Legacy trailing-interval usage summaries are
+  reporting only and do not schedule quota periods.
 
 ## Metering and pricing
 
@@ -151,13 +158,17 @@ billing-project configuration sets upstream attribution.
 
 ## Storage, recovery and operation
 
-- **Enforced.** The transaction contract has a memory reference backend and a
-  Firestore backend covering caps, transfers, immutable policy and price history and
-  replay records. Store outages fail closed or defer protected admission; cached
-  permission or balance views cannot authorize spending. Lease expiry alone never
+- **Enforced.** The transaction contract has a memory reference backend and durable
+  Firestore, PostgreSQL and SQLite adapters covering caps, transfers, immutable
+  policy and price history and replay records. PostgreSQL and Firestore can share
+  accounting state across API replicas; SQLite persists to a local database file
+  and is not a shared multi-host database deployment. Store outages fail closed or
+  defer protected admission; cached permission or balance views cannot authorize
+  spending. Lease expiry alone never
   releases unknown exposure, and policy, price and membership changes do not rewrite
   earlier decisions.
-- **Operator configures.** A durable shared backend for multi-replica deployments;
+- **Operator configures.** A durable shared backend for multi-replica deployments
+  (see [storage backends](storage-and-databases.md));
   alerts for reservation age, pending and unknown settlement, denial reasons,
   ingestion lag and reconciliation drift; backup and restore of every quota kind
   together (policies, prices, attempts, holds, evidence, loans, scheduler state and

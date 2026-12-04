@@ -33,6 +33,15 @@ on disk after release so concurrent processes never lock different inodes. Unix
 and Windows use [gofrs/flock](https://pkg.go.dev/github.com/gofrs/flock)'s platform implementation. Use a local
 filesystem that supports SQLite WAL and operating-system file locks.
 
+A previous process can still briefly hold SQLite's own exclusive lock while
+closing its last WAL connection. Startup installs a short native busy wait before
+its first connectivity read and retries only that read on typed `SQLITE_BUSY`,
+within the existing five-second contention budget and caller context. Cancellation
+and deadlines stop that wait; connection setup errors, writes, and migrations are
+not replayed. After the read succeeds, the normal five-second runtime busy timeout
+is restored. Deterministic tests hold the database lock through startup and check
+success, cancellation, deadline handling, and subsequent reopen.
+
 The first projection backfill reads existing usage records and builds indexes
 inside a transaction. Allow startup time and disk headroom proportional to the
 ledger size. Back up the database before upgrading. The application exposes

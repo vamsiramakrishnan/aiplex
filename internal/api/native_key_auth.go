@@ -62,7 +62,7 @@ var (
 	// mistaken for, or forwarded as, a credential.
 	nativeKeyAllHeaders = []string{"X-Api-Key", "X-Goog-Api-Key", "Api-Key"}
 	// Query parameter names SDKs use for keys and tokens.
-	nativeKeyQueryNames = map[string]bool{"key": true, "api_key": true, "api-key": true, "apikey": true, "access_token": true, "oauth_token": true, "oauth-token": true}
+	nativeKeyQueryNames              = map[string]bool{"key": true, "api_key": true, "api-key": true, "apikey": true, "access_token": true, "oauth_token": true, "oauth-token": true}
 	genaiMethodSuffix                = regexp.MustCompile(`:(generateContent|streamGenerateContent|countTokens|embedContent|batchEmbedContents)$`)
 	generalizedVersionProjectsPrefix = regexp.MustCompile(`^/v[0-9][A-Za-z0-9._-]{0,31}/projects/`)
 	generalizedGeminiLivePath        = regexp.MustCompile(`^/ws/google\.ai\.generativelanguage\.v[0-9][A-Za-z0-9._-]{0,31}\.GenerativeService\.BidiGenerateContent$`)
@@ -81,6 +81,13 @@ func nativeKeyRoute(r *http.Request) (model bool, kind nativeKeyKind, errWire st
 }
 
 func nativeKeyRouteForPath(r *http.Request, path string) (model bool, kind nativeKeyKind, errWire string) {
+	if strings.HasPrefix(path, EnvoyAuthorizationPath+"/") {
+		// HTTP ext_authz preserves the original path after its configured
+		// prefix. Normalize native model credentials exactly as on that route,
+		// while retaining the actual authorization endpoint for routing. This
+		// never admits a caller or delegates to the original execution handler.
+		path = strings.TrimPrefix(path, EnvoyAuthorizationPath)
+	}
 	switch {
 	case strings.HasPrefix(path, "/ap/"):
 		rest := strings.TrimPrefix(path, "/ap/")

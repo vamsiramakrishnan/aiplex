@@ -59,6 +59,9 @@ type Input struct {
 	Phase       string
 	Parts       []Part
 	Uninspected []Uninspected
+	// content is retained only for in-process whole-body inspectors. HTTP
+	// sidecars still receive their documented extracted-parts contract.
+	content *Content
 }
 
 // Verdict is one hook's decision.
@@ -79,6 +82,10 @@ type Runtime struct {
 	Client *http.Client
 	// Secret resolves a secret reference to its value for sidecar auth.
 	Secret func(ctx context.Context, ref string) (string, error)
+	// GoogleToken obtains a dedicated scanner identity's access token. The host
+	// binds the identity to the verified tenant and exact approved origin before
+	// acquisition. Inbound caller credentials must never be used for inspection.
+	GoogleToken func(ctx context.Context, identityRef, origin string) (string, error)
 }
 
 // Outcome is the result of running a phase.
@@ -140,7 +147,7 @@ func Run(ctx context.Context, rt Runtime, resolved Resolved, meta Meta, phase st
 	texts := content.Texts()
 	for _, h := range hooks {
 		started := time.Now()
-		input := Input{Meta: meta, Phase: phase, Uninspected: content.Uninspected}
+		input := Input{Meta: meta, Phase: phase, Uninspected: content.Uninspected, content: content}
 		for i, p := range content.Parts {
 			p.Text = texts[i]
 			input.Parts = append(input.Parts, p)
@@ -268,6 +275,8 @@ func dispatch(ctx context.Context, rt Runtime, h Hook, in Input) (Verdict, error
 		return h.SizeLimit.run(in), nil
 	case TypeHTTP:
 		return runHTTP(ctx, rt, h, in)
+	case TypeModelArmor:
+		return runModelArmor(ctx, rt, h, in)
 	}
 	return Verdict{}, errors.New("unknown hook type")
 }

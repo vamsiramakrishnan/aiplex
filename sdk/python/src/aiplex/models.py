@@ -2548,11 +2548,26 @@ class HookHTTPConfig(_WireModel):
 
 
 @dataclass(frozen=True)
+class HookModelArmorConfig(_WireModel):
+    """Block-only inspection using a regional template and dedicated identity reference."""
+
+    template: str | None = None
+    identity_ref: str | None = None
+    action: str | None = None
+    raw: dict[str, Any] = _raw_field()
+    _FIELDS = {
+        "template": ("template", "str"),
+        "identity_ref": ("identity_ref", "str"),
+        "action": ("action", "str"),
+    }
+
+
+@dataclass(frozen=True)
 class Hook(_WireModel):
     """One configured hook; set the block that matches ``type``."""
 
     id: str | None = None
-    #: ``redact``, ``size_limit`` or ``http``.
+    #: ``redact``, ``size_limit``, ``http`` or ``model_armor``.
     type: str | None = None
     phases: list[str] = _list_field()
     timeout_ms: int | None = None
@@ -2562,6 +2577,7 @@ class Hook(_WireModel):
     size_limit: SizeLimitConfig | None = None
     http: HookHTTPConfig | None = None
     raw: dict[str, Any] = _raw_field()
+    model_armor: HookModelArmorConfig | None = None
     _FIELDS = {
         "id": ("id", "str"),
         "type": ("type", "str"),
@@ -2572,6 +2588,7 @@ class Hook(_WireModel):
         "redact": ("redact", RedactConfig),
         "size_limit": ("size_limit", SizeLimitConfig),
         "http": ("http", HookHTTPConfig),
+        "model_armor": ("model_armor", HookModelArmorConfig),
     }
     _ALWAYS = frozenset({"phases"})
 

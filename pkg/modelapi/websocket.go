@@ -352,6 +352,10 @@ func (g *Gateway) serveProviderWebSocket(w http.ResponseWriter, r *http.Request,
 				return
 			}
 		}
+		if e = g.recheckDispatch(r.Context()); e != nil {
+			writeExecutionError(w, e)
+			return
+		}
 	} else if run, e = g.prepareSession(r, trusted, op, metadata, nil); e != nil {
 		writeExecutionError(w, e)
 		return
@@ -383,13 +387,12 @@ func (g *Gateway) serveProviderWebSocket(w http.ResponseWriter, r *http.Request,
 	}
 	defer connection.Close()
 	connection.SetReadLimit(g.options.MaxBodyBytes)
-	if e = run.beforeDispatch(r.Context()); e != nil {
-		closeWebSocketForExecution(connection, e)
+	if e = g.options.Credential.Authenticate(r.Context(), signing); e != nil {
+		closeWebSocket(connection, websocket.CloseTryAgainLater, "upstream identity unavailable")
 		return
 	}
-	if e = g.options.Credential.Authenticate(r.Context(), signing); e != nil {
-		_ = run.finish(execution.Result{Err: e})
-		closeWebSocket(connection, websocket.CloseTryAgainLater, "upstream identity unavailable")
+	if e = g.beforeDispatch(r.Context(), run); e != nil {
+		closeWebSocketForExecution(connection, e)
 		return
 	}
 	dialContext := r.Context()
