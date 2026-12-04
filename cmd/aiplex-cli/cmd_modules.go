@@ -7,9 +7,34 @@ import (
 	"github.com/spf13/cobra"
 )
 
+func capabilityListCmd() *cobra.Command {
+	return &cobra.Command{Use: "capabilities", Short: "Show enabled, ready, simulated and unavailable capabilities", Args: cobra.NoArgs,
+		Example: "  aiplex modules capabilities\n  aiplex modules capabilities -o json",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			result, err := newClient().ListCapabilities(cmd.Context())
+			if err != nil {
+				return err
+			}
+			if output == "json" {
+				printJSON(result)
+				return nil
+			}
+			if output == "yaml" {
+				printYAML(result)
+				return nil
+			}
+			table := newTable(keyCol("CAPABILITY"), col("MODULE"), col("STATE"), col("REASON"))
+			for _, capability := range result.Capabilities {
+				table.add(capability.ID, capability.Module, capability.State, spDash(capability.Reason))
+			}
+			table.render(cmd.OutOrStdout())
+			return nil
+		}}
+}
+
 func modulesCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "modules", Short: "Discover enabled Aiplex modules"}
-	cmd.AddCommand(&cobra.Command{
+	cmd.AddCommand(capabilityListCmd(), &cobra.Command{
 		Use: "list", Short: "List enabled modules and their capabilities", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			all, err := newClient().ListModules(cmd.Context())

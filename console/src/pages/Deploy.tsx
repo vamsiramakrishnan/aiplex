@@ -3,11 +3,14 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router-dom'
 import { deployInstance, getCatalog, type Template, type Manifest, applyManifest } from '../api/client'
 import { useModules } from '../hooks/useModules'
+import { useCapability, type CapabilityDecision } from '../hooks/useCapability'
+import CapabilityNotice from '../components/CapabilityNotice'
 
 type Step = 'plane' | 'template' | 'config' | 'review'
 
 export default function Deploy() {
   const [mode, setMode] = useState<'wizard' | 'yaml'>('wizard')
+  const capability = useCapability('deployment.instances')
 
   return (
     <div className="max-w-2xl">
@@ -29,12 +32,13 @@ export default function Deploy() {
         </div>
       </div>
 
-      {mode === 'wizard' ? <DeployWizard /> : <ManifestApply />}
+      <CapabilityNotice decision={capability} />
+      {mode === 'wizard' ? <DeployWizard capability={capability} /> : <ManifestApply capability={capability} />}
     </div>
   )
 }
 
-function DeployWizard() {
+function DeployWizard({ capability }: { capability: CapabilityDecision }) {
   const queryClient = useQueryClient()
   const { enabled, loading: modulesLoading, error: modulesError } = useModules()
   const deployable = enabled.filter((module) => ['mcplex', 'a2aplex', 'llmplex', 'skillsplex'].includes(module.name))
@@ -86,6 +90,7 @@ function DeployWizard() {
 
   const deploy = useMutation({
     mutationFn: (request: Parameters<typeof deployInstance>[0]) => {
+      if (!capability.allowed) throw new Error(capability.reason ?? 'Deployment is unavailable.')
       if (!availablePlanes.includes(request.plane)) throw new Error('Selected module is not enabled')
       return deployInstance(request)
     },
@@ -295,7 +300,7 @@ function DeployWizard() {
               display_name: displayName || undefined,
               config: Object.keys(config).length > 0 ? config : undefined,
             })}
-            disabled={deploy.isPending}
+            disabled={deploy.isPending || !capability.allowed}
             className="w-full px-4 py-2 bg-brand-600 text-brand-contrast text-sm rounded hover:bg-brand-700 disabled:opacity-50"
           >
             {deploy.isPending ? 'Deploying...' : 'Deploy'}
@@ -307,11 +312,15 @@ function DeployWizard() {
   )
 }
 
-function ManifestApply() {
+function ManifestApply({ capability }: { capability: CapabilityDecision }) {
   const queryClient = useQueryClient()
   const { enabled } = useModules()
   const [yamlInput, setYamlInput] = useState('')
   const [result, setResult] = useState<{ applied: number; failed: string[] } | null>(null)
+  const needsDeployment = (() => {
+    try { const value = JSON.parse(yamlInput) as Manifest; return !!value.instances?.length || !!value.routes?.length }
+    catch { return false }
+  })()
 
   const apply = useMutation({
     mutationFn: async () => {
@@ -322,6 +331,7 @@ function ManifestApply() {
         throw new Error('Invalid JSON. Paste a valid JSON manifest.')
       }
       if (!manifest || typeof manifest !== 'object') throw new Error('A JSON manifest object is required.')
+      if ((manifest.instances?.length || manifest.routes?.length) && !capability.allowed) throw new Error(capability.reason ?? 'Deployment is unavailable.')
       const planes = enabled.map((module) => module.name)
       if (Array.isArray(manifest.instances) && manifest.instances.some((instance) => !planes.includes(instance.plane))) throw new Error('The manifest selects a deployment module that is not enabled.')
       if (Array.isArray(manifest.routes) && manifest.routes.length > 0 && !planes.includes('llmplex')) throw new Error('LLMPlex is not enabled for route configuration.')
@@ -372,7 +382,7 @@ function ManifestApply() {
 
       <button
         onClick={() => apply.mutate()}
-        disabled={!yamlInput.trim() || apply.isPending}
+        disabled={!yamlInput.trim() || apply.isPending || (needsDeployment && !capability.allowed)}
         className="px-4 py-2 bg-brand-600 text-brand-contrast text-sm rounded hover:bg-brand-700 disabled:opacity-50"
       >
         {apply.isPending ? 'Applying...' : 'Apply Manifest'}

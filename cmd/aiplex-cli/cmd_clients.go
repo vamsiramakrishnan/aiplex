@@ -91,7 +91,7 @@ func clientsCmd() *cobra.Command {
 	}})
 	var filename string
 	var expected uint64
-	put := &cobra.Command{Use: "register", Short: "Create or update a client registration", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+	put := &cobra.Command{Use: "register", Short: "Create or replace a full client registration", Long: "Creates when --expected-revision is zero; otherwise replaces the full specification at that revision. Omitted fields are removed. The current revision is never fetched automatically.", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		if filename == "" {
 			return fmt.Errorf("--file required")
 		}

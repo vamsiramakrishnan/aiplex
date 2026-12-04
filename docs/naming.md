@@ -13,7 +13,13 @@ AIPlex groups its capabilities into modules. Start with the thing you want to us
 | Skills | **SkillsPlex** | Publish, share, fork, pull and govern content-addressed skill bundles with earned trust tiers, plus list deployed skill servers and invocation history. | `aiplex skills` | `/api/v1/skills` |
 | Budgets and limits | **QuotaPlex** | Admit a supported managed call against its limits and settle it from usage evidence. | `aiplex budgets`, `aiplex quota` | `/api/v1/budgets`, `/api/v1/quota` |
 
-Run `aiplex modules list` to check which modules your API enables. Code and Console filters also use **plane** for the module handling a request. Identity, access points and the usage ledger are shared across modules.
+Run `aiplex modules list` to check which modules your API enables, and
+`aiplex modules capabilities` for current operational availability. A **module**
+is an independently registered capability with a lifecycle and published
+contract. A **plane** classifies a workload or managed exchange: `llmplex`,
+`mcplex`, `a2aplex`, or `skillsplex`. ClientPlex, QuotaPlex and identity are
+modules without being workload planes. Identity, access points and the usage
+ledger are shared across modules.
 
 ## Glossary
 
@@ -35,8 +41,10 @@ Run `aiplex modules list` to check which modules your API enables. Code and Cons
 | **User** | A person who signed in through an identity provider. |
 | **Client** | In access-point policy, a caller with a verified authorized party (`azp`) matching a ClientPlex registration. A workload or delegated actor keeps the `agent` kind and can also carry client attribution. |
 | **Harness** | The program that runs a coding agent’s work session. Claude Code, Codex and Gemini CLI are harnesses. A harness can use a developer’s token to call models and tools. Choosing `--client codex` selects configuration for Codex. The token determines the caller kind. |
-| **Principal** | In a delegated call, the user the call is made on behalf of. |
-| **Actor** | In a delegated call, the agent doing the calling (the token's `act` claim). Usage and audit records keep both principal and actor. |
+| **Principal** | The verified subject on whose authority a request acts. It may be a person, workload or client. `principal_id` is the canonical issuer/pool/subject identity; it is not an email address or a raw provider subject. In a delegated call it identifies the subject on whose behalf the actor acts. |
+| **Actor** | The verified delegated agent doing the calling (the token's `act` claim). `actor_id` is its canonical identity. Usage and audit records keep principal and actor separately. An actor never inherits an operator role merely by acting for an operator. |
+| **OAuth client ID** | The identity-provider client identifier, including the legacy Agent resource's `client_id`. It belongs to the authentication namespace. |
+| **Client registration ID** | A ClientPlex configuration registration. Verified `azp` may link a caller to it; a string that merely looks like the ID does not establish that link. It is distinct from a client profile ID such as `codex`. |
 
 ### What is being called
 
@@ -44,10 +52,14 @@ Run `aiplex modules list` to check which modules your API enables. Code and Cons
 | --- | --- |
 | **Provider** | Unqualified, a model vendor or endpoint family (OpenAI, Anthropic, Bedrock, ...). Other uses are always qualified: *identity provider*, *deployment provider*. |
 | **Wire** | The request and response protocol a caller's SDK speaks, such as OpenAI Chat Completions, Anthropic Messages or Gemini generateContent. AIPlex forwards in the provider's native wire. |
-| **Surface** | A saved model configuration in LLMPlex: an operator-approved provider origin, a credential reference, and an allowlist of operations and models. It is the model-side counterpart of a connection. See [model surfaces](model-surfaces.md). |
+| **Model surface** | A saved model configuration in LLMPlex: an operator-approved provider origin, a credential reference, and an allowlist of operations and models. It is the model-side counterpart of a connection. See [model surfaces](model-surfaces.md). Use this qualified name for the saved resource. |
+| **Access-point surface configuration** | The nested `surfaces` settings that expose models, tools or skills on an access point. These are not separate saved model-surface resources. |
+| **Client form factor** | The kind of application a client profile configures, such as `cli`, `desktop` or `acp`. The existing ClientPlex wire field is `surface`; it is retained for compatibility and does not identify a model surface. |
 | **Connection** | A registered upstream that is not a model: an MCP tool server (*tool connection*) or a cloud agent (*agent connection*). `aiplex connect` is unrelated; it prints client configuration. |
 | **Route** | Unqualified, a model routing rule in LLMPlex. Envoy routes and API routes (as in "route policy") are always qualified. |
 | **Profile** | A *client profile* defines the protocols and configuration a client supports. A *metering profile* defines which usage a gateway can measure and enforce. |
+| **Deployment template** | A template from the deployment catalog that can create an instance. Console tabs say **Deployment templates**. A model catalog, a skill bundle registry and an agent exchange are separate inventories and must be qualified. |
+| **Deployed agent / deployed server** | A running or previously deployed instance in A2APlex, MCPlex or SkillsPlex. This is distinct from an OAuth agent registration, cloud-agent connection or published reusable agent. |
 
 ### What is recorded and limited
 
@@ -61,6 +73,69 @@ Run `aiplex modules list` to check which modules your API enables. Code and Cons
 | **Settlement** | Recording what a request actually used against the budget that admitted it, after the response. |
 | **Admission** | The decision to let a request proceed: caller kind and identity at the access point, then quota when QuotaPlex is enabled. |
 | **Scope** | A permission string in the caller's token, such as `llm:model:{model_id}` or `mcp:tools:{tool_name}`. |
+| **Attempt receipt** | `execution.AttemptReceipt`: the lifecycle handle for one dispatch attempt. It records claim, final evidence and cleanup. The historical `execution.Receipt` name remains an alias. |
+| **Reservation receipt** | `enforcement.ReservationReceipt`: the handle for admitted quota reservations. It is separate from provider completion or delivery acknowledgement; the historical `enforcement.Receipt` name remains an alias. |
+
+## Mutation and execution verbs
+
+Use the following meanings in help, documentation and new commands. Existing
+command names and wire fields remain compatible; a legacy spelling does not
+change the operation's semantics.
+
+| Verb | Contract |
+| --- | --- |
+| **Create** | Assert absence and write a new resource. `resources create` sends expected revision `0`; an existing record conflicts. It does not fetch and replace an existing record. |
+| **Replace** | Replace the complete spec at a positive, explicit expected revision. `resources replace --expected-revision N` does not fetch a newer revision on the caller's behalf. Omitted spec fields are removed. |
+| **Apply** | The CLI convenience path for a complete desired spec. `resources apply` reads the current revision when none is supplied, then performs one compare-and-swap write. A concurrent change conflicts. It is not a field merge. The legacy `put` spelling remains supported. |
+| **Patch / update** | Describe the actual fields or domain transition being changed. Do not imply that a full-spec replacement merges fields. Existing commands named `update` retain their documented domain behavior. |
+| **Delete** | Remove the named resource under its revision and policy preconditions; deletion retains the storage tombstone needed to prevent stale writers from recreating an old revision. |
+| **Invoke** | Dispatch work to a configured provider, tool or agent through its authorized execution path. |
+| **Record** | Submit reported evidence or history. `a2a delegations record` records caller-supplied delegation history; it never invokes the callee. `a2a delegate` remains a compatibility spelling for that recording operation. |
+| **Validate** | Check syntax, shape and invariants. Validation alone establishes neither backend readiness nor permission to execute. |
+| **Plan** | Produce a qualified proposal with its own scope, described below. A plan is not an execution acknowledgement. |
+
+`revision` is the canonical resource compare-and-swap version. The server exposes
+it through the resource record and HTTP ETag/If-Match contract. The Agent resource
+keeps `resource_version` as a compatibility projection. New generic write commands
+use `--expected-revision`; `--revision` remains an alias on `resources apply` and
+`replace`. Supplying both is rejected. `clients register` is a full registration
+replacement at the supplied revision, despite its historical name.
+
+### Qualify plans by their effects
+
+| Plan | What it describes |
+| --- | --- |
+| **Client configuration plan** | ClientPlex artifacts, service endpoints, credential references and version requirements. Building it does not write workstation files or verify live model access. |
+| **Harness file-change plan** | Reviewed filesystem edits with ownership, preimages and undo information. Applying it checks that the reviewed files have not changed. |
+| **Resource plan** | The proposed persisted resource spec and its revision precondition. |
+| **Deployment / network plan** | Infrastructure objects or network changes for a named provider. |
+| **Quota plan** | Reservations and exact accounting constraints admitted by QuotaPlex. It is not a deployment or client configuration proposal. |
+
+## State, outcome and readiness
+
+Domain state machines retain their native states. Presentation derives separate
+**phase** and **outcome** dimensions and preserves the original state label.
+New or unrecognized states remain unknown rather than inheriting a success color.
+
+| Domain state | Phase | Outcome |
+| --- | --- | --- |
+| Delegation `completed` | terminal | success, as reported by delegation history |
+| Skill invocation `success` | terminal | success, as reported by invocation history |
+| Tape run `terminal` | terminal | unknown until outcome evidence establishes more |
+| Accounting `settled` | terminal | unknown execution outcome; the accounting lifecycle is settled |
+| Instance `running` | active | unknown terminal outcome |
+| Instance `stopped` | terminal | unknown |
+
+Execution evidence additionally separates **dispatch**, **protocol completion**,
+**usage finality**, and downstream delivery errors. A successful transport status
+does not by itself prove final usage. Final provider usage can coexist with a
+client disconnect; that evidence still matters for settlement. Contradictory
+evidence is rejected before it can release reservations.
+
+Capability discovery separately reports **enabled**, **configured**, **ready**,
+and **simulated**. `ready` describes a successful backend probe, never a grant of
+authority. `simulated` explicitly identifies development behavior. See
+[module availability](modules.md#operational-capabilities).
 
 ### Words from Branchyard
 

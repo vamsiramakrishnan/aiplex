@@ -73,7 +73,16 @@ func a2aAgentsCmd() *cobra.Command {
 	}
 }
 
+// a2aDelegateCmd preserves the historical spelling without implying execution.
 func a2aDelegateCmd() *cobra.Command {
+	cmd := a2aRecordDelegationCmd()
+	cmd.Use = "delegate"
+	cmd.Short = "Record delegation history (alias for delegations record)"
+	cmd.Example = "  aiplex a2a delegate --caller orchestrator --callee researcher --task research"
+	return cmd
+}
+
+func a2aRecordDelegationCmd() *cobra.Command {
 	var (
 		caller   string
 		callee   string
@@ -82,8 +91,10 @@ func a2aDelegateCmd() *cobra.Command {
 	)
 
 	cmd := &cobra.Command{
-		Use:   "delegate",
-		Short: "Record a new agent-to-agent delegation",
+		Use:     "record",
+		Short:   "Record reported delegation history; does not invoke an agent",
+		Example: "  aiplex a2a delegations record --caller orchestrator --callee researcher --task research",
+		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c := newClient()
 
@@ -314,7 +325,7 @@ func a2aDelegationsCmd() *cobra.Command {
 		Example: `  aiplex a2a delegations list --agent research-agent --limit 20
   aiplex a2a delegations chain d-1`,
 	}
-	cmd.AddCommand(a2aDelegationsListCmd(), a2aDelegationsGetCmd(), a2aDelegationsChainCmd(), a2aDelegationsUpdateCmd())
+	cmd.AddCommand(a2aRecordDelegationCmd(), a2aDelegationsListCmd(), a2aDelegationsGetCmd(), a2aDelegationsChainCmd(), a2aDelegationsUpdateCmd())
 	return cmd
 }
 
