@@ -41,7 +41,10 @@ def test_client_classifies_refusal(case: dict[str, Any]) -> None:
     assert err.is_revision_required is want["revision_required"]
     assert err.retry_after == want["retry_after_seconds"]
     assert err.request_id == want["request_id"]
+    assert err.attempt_id == want.get("attempt_id")
+    assert err.etag == want.get("etag")
     restored = pickle.loads(pickle.dumps(err))
+    assert (restored.attempt_id, restored.etag) == (err.attempt_id, err.etag)
     assert (restored.code, restored.retry_after, restored.is_revision_conflict) == (err.code, err.retry_after, err.is_revision_conflict)
 
 

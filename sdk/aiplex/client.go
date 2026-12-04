@@ -236,6 +236,10 @@ type Error struct {
 	// TraceID is the W3C trace id of the failed request, when the server
 	// reported one. Quote it with RequestID when asking an operator to look.
 	TraceID string `json:"trace_id,omitempty"`
+	// AttemptID identifies the quota attempt when the server supplied a receipt.
+	AttemptID string `json:"-"`
+	// ETag is the response entity tag, including a committed tenant revision on a read-back failure.
+	ETag string `json:"-"`
 	// RetryAfter is parsed from the Retry-After response header when present.
 	RetryAfter time.Duration `json:"-"`
 }

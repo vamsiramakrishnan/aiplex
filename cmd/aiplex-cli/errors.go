@@ -214,12 +214,30 @@ func explain(cmd *cobra.Command, args []string, err error) (ce *cliError) {
 				code:  exitConflict,
 				err:   err,
 			}
+		case "QUOTA_ATTEMPT_CONFLICT":
+			return &cliError{msg: what(apiErr.Message), code: exitConflict, err: err, hints: []string{
+				"The attempt key refers to earlier work or a different admission. Check the original attempt before submitting another request.",
+				checkEarlierWork(apiErr.RequestID),
+			}}
+		case "TENANT_CHANGED":
+			// Not a stale revision of a resource you wrote: the tenant's
+			// directory record changed after admission (docs/tenant-authority.md).
+			// The conflict says nothing about earlier provider work.
+			m := "the tenant directory changed after this request was admitted"
+			if apiErr.Message != "" {
+				m += ": " + apiErr.Message
+			}
+			return &cliError{msg: what(m), code: exitConflict, err: err, hints: []string{
+				"Admission pinned your tenant's directory revision, and it no longer matches: any edit to the tenant's directory record, a suspension and reactivation included, requires a fresh admission. This is not a conflict on a resource you changed.",
+				checkEarlierWork(apiErr.RequestID) + " This conflict does not show that earlier provider work did not happen.",
+				"Then start a new request: running the command again asks for a fresh admission under the current directory state.",
+			}}
 		}
 		if aiplex.IsRevisionConflict(apiErr) || aiplex.IsRevisionRequired(apiErr) || apiErr.Code == "ALREADY_EXISTS" ||
 			apiErr.StatusCode == 412 || apiErr.StatusCode == 428 {
 			return explainRevisionConflict(cmd, args, apiErr, what)
 		}
-		return &cliError{msg: what(apiErr.Message), hints: []string{"Nothing was changed."}, code: exitConflict, err: err}
+		return &cliError{msg: what(apiErr.Message), code: exitConflict, err: err}
 	case 400, 422:
 		hints := []string{}
 		if f := apiErr.Field(); f != "" {
@@ -283,6 +301,26 @@ func explain(cmd *cobra.Command, args []string, err error) (ce *cliError) {
 				"QuotaPlex failed closed because budget evaluation or the quota store is unavailable.",
 				"Check the API health and quota status with: aiplex health",
 			)
+		case "TENANT_UNAVAILABLE":
+			// docs/tenant-authority.md: unknown directory state is refused, and
+			// is neither a lifecycle decision nor an empty answer.
+			hints = append(hints,
+				"The API could not establish the tenant's current directory state, so it refused rather than assume one. This is not a suspension, a revoked permission or empty data.",
+				authorityOutageWork(apiErr.RequestID),
+				"Try again shortly; if it persists, ask the operator to check the tenant directory and quote the request ID.",
+			)
+		case "AUTHORIZATION_UNAVAILABLE":
+			hints = append(hints,
+				"The API could not look up your current access to confirm the authority this request was admitted with, so it refused rather than assume it. This is not a revoked permission or empty data.",
+				authorityOutageWork(apiErr.RequestID),
+				"Try again shortly; if it persists, ask the operator to check the API's current-access lookup and quote the request ID.",
+			)
+		case "TENANT_VIEW_UNAVAILABLE":
+			// The tenant write committed; only its read-back failed.
+			hints = append(hints,
+				"The tenant directory write committed; only reading back its detail view failed. The change was not undone.",
+				"Reload the tenant (GET /api/v1/tenants/<id>) and send its current ETag with any further change; do not retry the write blindly.",
+			)
 		}
 		if local {
 			if p, e := devLogPath(); e == nil {
@@ -296,6 +334,25 @@ func explain(cmd *cobra.Command, args []string, err error) (ce *cliError) {
 		return &cliError{msg: what(m), hints: hints, code: exitError, err: err}
 	}
 	return &cliError{msg: what(apiErr.Message), code: exitError, err: err}
+}
+
+// authorityOutageWork is what a tenant lifecycle or current-access refusal says
+// about execution. The refusal authorizes no provider dispatch of its own, but
+// work already under way or an earlier attempt (an aggregate tool listing, a
+// retry) may have run, so it never claims that nothing did.
+func authorityOutageWork(requestID string) string {
+	return "If this was a model, tool or agent call, this refusal authorizes no provider dispatch, but it does not show whether work already under way or an earlier attempt ran. " + checkEarlierWork(requestID)
+}
+
+// checkEarlierWork names the usage records that show what a refused request
+// and its earlier attempts did: the request's own record and the calls it made
+// when the refusal carries a request ID, and recent records for earlier
+// attempts.
+func checkEarlierWork(requestID string) string {
+	if !safeCandidate(requestID) {
+		return "Check before retrying, for example with: aiplex usage records --since 15m. An empty result leaves the outcome unknown."
+	}
+	return fmt.Sprintf("Check before retrying: aiplex usage records --request-id %s (and --parent-request-id %s for the calls it made), or aiplex usage records --since 15m for earlier attempts. An empty result leaves the outcome unknown.", requestID, requestID)
 }
 
 // explainRevisionConflict explains a refused precondition. What to do next
@@ -506,7 +563,8 @@ func explainForbidden(apiErr *aiplex.Error, local bool, what func(string) string
 }
 
 // explainNonRoleForbidden explains a 403 whose cause is not a missing role:
-// the tenant of the verified identity, a trust or share decision, a pinned
+// the tenant of the verified identity or its directory state, a trust or
+// share decision, a pinned
 // digest, an access point's admission, or a route that requires one. Role
 // hints would send the reader to the wrong fix. It returns nil for the codes it
 // does not know, which the role explanation then handles.
@@ -523,6 +581,17 @@ func explainNonRoleForbidden(apiErr *aiplex.Error, local bool, what func(string)
 		return refuse("valid tenant authority is required",
 			"The tenant comes from one explicit tenant grant (aiplex:tenant:<id>), otherwise an operator-configured workforce domain mapping, otherwise the configured home tenant; never from a header, flag or request body.",
 			"This code also refuses a missing or mismatched internal admission proof. Reauthenticate and start a new request; if it persists, ask the operator to inspect the request ID and tenant policy.", whoami)
+	case "TENANT_SUSPENDED":
+		// Recovery is administrative; there is no CLI command for tenants.
+		return refuse("new managed execution is refused for your tenant",
+			"The tenant directory marks your tenant suspended, which denies new managed model, tool and agent calls. Suspension is not a blanket block on reading configuration, audit or usage.",
+			"Reactivation is an administrative action: an authorized deployment administrator reads the tenant (GET /api/v1/tenants/<id>) and writes its full specification back with status: active (PUT /api/v1/tenants/<id>, If-Match set to the ETag it read). PUT replaces the whole specification; it is not a status-only patch. Granting you a role does not lift a suspension.",
+			authorityOutageWork(apiErr.RequestID), whoami)
+	case "TENANT_NOT_REGISTERED":
+		return refuse("the tenant selected for you has no directory record, and this deployment requires one",
+			"Registration is an administrative action: an authorized deployment administrator writes the tenant's full specification with status: active (PUT /api/v1/tenants/<id>). Granting you a role does not register it.",
+			"If you expected a different tenant: it comes from one explicit tenant grant, otherwise an operator-configured workforce domain mapping, otherwise the configured home tenant.",
+			authorityOutageWork(apiErr.RequestID), whoami)
 	case "AUTHORIZATION_CHANGED":
 		return refuse("execution authority changed after admission",
 			"The credential, principal, actor, tenant or captured grants no longer satisfy admission. Reauthenticate and submit a new request under current authority.",
@@ -574,7 +643,11 @@ func addSupportIDs(ce *cliError, err error) {
 	if ce == nil || err == nil || !errors.As(err, &apiErr) {
 		return
 	}
-	for _, line := range []string{prefixed("Request ID: ", apiErr.RequestID), prefixed("Trace ID: ", apiErr.TraceID)} {
+	lines := []string{prefixed("Request ID: ", apiErr.RequestID), prefixed("Trace ID: ", apiErr.TraceID)}
+	if safeCandidate(apiErr.AttemptID) {
+		lines = append(lines, "Inspect attempt: aiplex quota attempt "+apiErr.AttemptID)
+	}
+	for _, line := range lines {
 		if line != "" && !slices.Contains(ce.hints, line) {
 			ce.hints = append(ce.hints, line)
 		}

@@ -201,7 +201,7 @@ export default function Layout() {
                 <>
                   <span className="sr-only text-muted lg:not-sr-only">Tenant</span>
                   <Code>{activeTenant}</Code>
-                  {access.isAdmin && access.isDeploymentScoped && <span className="hidden lg:inline"><Badge>{access.tenancyMode === 'multi' ? 'Multi-tenant' : 'Single-tenant'}</Badge></span>}
+                  {access.isAdmin && access.isDeploymentScoped && <span className="hidden lg:inline"><Badge>{access.tenancyMode === 'unknown' ? 'Tenant mode unknown' : access.tenancyMode === 'multi' ? 'Multi-tenant' : 'Single-tenant'}</Badge></span>}
                 </>
               )
               return access.isAdmin && access.isDeploymentScoped

@@ -378,9 +378,10 @@ class Whoami:
     ``tenant_id`` is ``None`` when the server did not report a tenant for the
     request (it could not resolve one, or it predates the field): unknown, not
     "no tenant". ``home_tenant`` is the deployment's home tenant and
-    ``tenancy_mode`` is ``"single"`` or ``"multi"``. ``deployment_scoped`` is
-    ``None`` when the server did not report it. ``raw`` keeps every field the
-    server sent.
+    ``tenancy_mode`` is ``"single"`` or ``"multi"``, or ``None`` when the API
+    could not establish the mode (unknown, not single-tenant).
+    ``deployment_scoped`` is ``None`` when the server did not report it.
+    ``raw`` keeps every field the server sent.
     """
 
     configuration_revision: int | None = None

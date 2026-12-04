@@ -363,6 +363,8 @@ class Client:
             details=details,
             request_id=request_id,
             trace_id=text(obj.get("trace_id")),
+            attempt_id=text(header("X-Aiplex-Attempt-ID")),
+            etag=text(header("ETag")),
             retry_after=parse_retry_after(response.headers.get("Retry-After")),
         )
 

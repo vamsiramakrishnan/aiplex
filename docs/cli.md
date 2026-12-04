@@ -72,7 +72,7 @@ The identity lines come from the API's answer (`GET /api/v1/iam/whoami`), one fa
 | `Principal` | The canonical principal ID. The email, else the display name, else the subject follows in parentheses as a label; it is not an identifier. |
 | `Actor` | Only for a delegated call (a token with an `act` claim): the actor's ID and subject. The principal is the subject the actor acts for. |
 | `OAuth client` | Only when the token names one: its authorized party (`azp`). |
-| `Tenant` | The tenant this request resolved to, with the deployment's home tenant and tenancy mode. `unknown` when the API did not report one, for example when your grants name two tenants. |
+| `Tenant` | The tenant this request resolved to, with the deployment's home tenant and tenancy mode. `unknown` when the API did not report one, for example when your grants name two tenants. The tenancy mode is left out when the API could not establish it; that is unknown, not single-tenant. |
 | `Groups` | Verified group memberships, or `none reported`. The API does not distinguish no groups from an identity provider that did not report them. |
 | `Roles` | Your roles. A delegated actor has none: it does not inherit the principal's roles. |
 | `Grants` | The effective scopes of this request (`scopes`), after the server applies any limit on a delegated actor (see the IAM API's `scopes`). The principal's group grants (`group_scopes`) are not added. |
@@ -215,12 +215,45 @@ Error: unknown flag: --bogus
 
 Errors that name a resource often add a `Did you mean` line for a close match, and a `List them with` line.
 
+### Tenant authority refusals
+
+The CLI explains the published [tenant authority codes](tenant-authority.md#stable-refusal-semantics) by code,
+including on `aiplex mcp connections call` and `test`. None of them is fixed by granting a role on its own, and none
+of them shows that earlier work did not run: before retrying a model, tool or agent call, check what the refused
+request and any earlier attempt did. The CLI names the request's own records, `aiplex usage records --request-id
+<id>` and `--parent-request-id <id>`, and `aiplex usage records --since 15m` for earlier attempts. The CLI has no
+command that manages tenants. An authorized deployment administrator manages the tenant directory through
+`PUT /api/v1/tenants/{id}`, which replaces the whole specification: to suspend or reactivate a tenant, read it and
+write its full specification back with the new `status` ([register and suspend
+tenants](tenant-authority.md#register-and-suspend-tenants)).
+
+| HTTP and code | Exit | What it means and what to do |
+| --- | --- | --- |
+| 403 `TENANT_REQUIRED` | 3 | No valid trusted tenant context, or a missing or substituted internal admission proof. Reauthenticate and start a new request. |
+| 403 `TENANT_NOT_REGISTERED` | 3 | The selected tenant has no directory record and this deployment requires one. An administrator registers it with its full specification; granting a role does not. |
+| 403 `TENANT_SUSPENDED` | 3 | New managed execution is denied for the tenant. An administrator reactivates it by writing its full specification back with `status: active`; granting a role does not. Reads are not blanket-disabled. |
+| 403 `AUTHORIZATION_CHANGED` | 3 | The credential expired, or the principal, actor, tenant, a captured role or a captured scope changed after admission. Reauthenticate and submit a new request. |
+| 409 `TENANT_CHANGED` | 5 | The tenant's directory record changed after admission. Not a revision conflict on your resource: check what the request did, then start a new one; the conflict does not show that earlier provider work did not happen. |
+| 503 `TENANT_UNAVAILABLE` | 1 | The tenant directory could not establish current state. Not a suspension, a revoked permission or empty data. Try again later. |
+| 503 `AUTHORIZATION_UNAVAILABLE` | 1 | The current-access lookup failed. Not a revoked permission or empty data. Try again later. |
+| 503 `TENANT_VIEW_UNAVAILABLE` | 1 | A tenant write committed but its detail view could not be read. The change was not undone; reload the tenant and send its current ETag with any further change. |
+
 ## Debugging
 
-Every refusal from the API ends with its request ID (and trace ID when the API reported one). Send the request ID
+If a response includes `X-Aiplex-Attempt-ID`, the CLI prints the read-only
+`aiplex quota attempt <id>` lookup. The Go, Python and TypeScript SDKs expose the
+receipt as `AttemptID`, `attempt_id` and `attemptId`. An attempt receipt identifies
+one accounting attempt. Inspect its state before deciding whether to issue a
+new call. A tool can finish upstream and return HTTP 503 to its caller if the
+gateway cannot acknowledge accounting. Empty usage search results leave the
+outcome unknown. A 409 `QUOTA_ATTEMPT_CONFLICT` can refer to a previous
+dispatch. Check the original attempt before choosing a new key.
+
+The CLI shows the request and trace IDs when the API reports them. Send the request ID
 when you report a problem. A 403 is explained by its code: a missing role, a tenant the verified identity does not
-have (the tenant always comes from the verified identity), a trust or sharing decision, a pinned digest, or an
-access point that does not admit you.
+have (the tenant always comes from the verified identity), a suspended or unregistered tenant (see [tenant authority
+refusals](#tenant-authority-refusals)), a trust or sharing decision, a pinned digest, or an access point that does
+not admit you.
 
 `--debug` prints the raw error after the friendly message, with the HTTP status, the API error code and the
 request ID:

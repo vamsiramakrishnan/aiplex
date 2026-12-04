@@ -35,10 +35,16 @@ export function RequireRole({ need, what, children }: { need: Need; what?: strin
 }
 
 /**
- * An error from a query: a 403 reads as a missing role, everything else as the
- * server's message with an optional retry.
+ * Tenant and current-authority refusals retain the reason and correlation ID.
+ * Failed reads can offer a retry.
  */
 export function ErrorNotice({ error, need = 'operator', what, onRetry }: { error: unknown; need?: Need; what?: string; onRetry?: () => void }) {
+  const refusal = error as { code?: string; requestId?: string; message?: string } | null
+  if (isForbidden(error) && (refusal?.code?.startsWith('TENANT_') || refusal?.code?.startsWith('AUTHORIZATION_'))) {
+    return <Notice tone="unknown" role="alert">
+      {refusal.message || refusal.code}{refusal.requestId ? ` · Request ID: ${refusal.requestId}` : ''}
+    </Notice>
+  }
   if (isForbidden(error)) {
     return (
       <Notice tone="unknown" role="alert">

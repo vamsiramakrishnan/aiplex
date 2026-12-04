@@ -13,7 +13,7 @@ export interface Access {
   /** Verified active tenant ID from identity claim or deployment default. */
   tenantId?: string
   homeTenant?: string
-  tenancyMode: 'single' | 'multi'
+  tenancyMode: 'single' | 'multi' | 'unknown'
   platform?: PlatformPosture
   /** Why an action is unavailable, for a disabled control's title. Undefined when allowed. */
   reason: (need: 'admin' | 'operator') => string | undefined
@@ -39,7 +39,7 @@ export function accessFrom(
     isDeploymentScoped,
     tenantId: meta?.tenantId,
     homeTenant: meta?.homeTenant,
-    tenancyMode: meta?.tenancyMode === 'multi' ? 'multi' : 'single',
+    tenancyMode: meta?.tenancyMode === 'multi' || meta?.tenancyMode === 'single' ? meta.tenancyMode : 'unknown',
     platform: meta?.platform,
     reason: (need) => (need === 'admin' ? (isAdmin ? undefined : ADMIN_REASON) : isOperator ? undefined : OPERATOR_REASON),
   }

@@ -133,6 +133,8 @@ func decodeAPIError(resp *http.Response, raw []byte) *Error {
 			apiErr.RequestID = rid
 		}
 	}
+	apiErr.ETag = resp.Header.Get("ETag")
+	apiErr.AttemptID = strings.TrimSpace(resp.Header.Get("X-Aiplex-Attempt-ID"))
 	if d, ok := parseRetryAfter(resp.Header.Get("Retry-After")); ok {
 		apiErr.RetryAfter = d
 	}

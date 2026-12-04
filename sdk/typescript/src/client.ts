@@ -342,7 +342,7 @@ export class AiplexClient {
     } catch (error) {
       if (error instanceof HTTPError) {
         const details = error.details !== null && typeof error.details === "object" && !Array.isArray(error.details) ? error.details as Record<string, unknown> : null;
-        throw new AiplexError({ statusCode: error.status, code: error.code, message: error.message, details, requestId: error.requestId, traceId: error.traceId, retryAfterMs: error.retryAfterMs });
+        throw new AiplexError({ statusCode: error.status, code: error.code, message: error.message, details, requestId: error.requestId, traceId: error.traceId, attemptId: error.attemptId, etag: error.etag, retryAfterMs: error.retryAfterMs });
       }
       // A caller cancellation preserves AbortError/TimeoutError identity.
       throw error;

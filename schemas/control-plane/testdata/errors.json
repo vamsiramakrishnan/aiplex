@@ -104,6 +104,62 @@
       "headers": {"X-Aiplex-Error-Code": "TENANT_CHANGED", "X-Aiplex-Request-Id": "req-tenant-changed"},
       "body": {"jsonrpc": "2.0", "id": "discovery", "error": {"code": -32603, "message": "tenant directory changed; start a new request", "data": {"http_status": 409, "reason": "tenant_changed"}}},
       "expect": {"code": "TENANT_CHANGED", "revision_conflict": false, "revision_required": false, "retry_after_seconds": null, "request_id": "req-tenant-changed"}
+    },
+    {
+      "name": "current tenant identity required",
+      "source": "internal/api/tenants.go GetCurrentTenant",
+      "status": 403,
+      "headers": {},
+      "body": {"code": "TENANT_REQUIRED", "message": "verified tenant binding required"},
+      "expect": {"code": "TENANT_REQUIRED", "revision_conflict": false, "revision_required": false, "retry_after_seconds": null, "request_id": null}
+    },
+    {
+      "name": "tenant has no directory entry",
+      "source": "pkg/tenants/lifecycle.go",
+      "status": 403,
+      "headers": {},
+      "body": {"code": "TENANT_NOT_REGISTERED", "message": "tenant is not registered"},
+      "expect": {"code": "TENANT_NOT_REGISTERED", "revision_conflict": false, "revision_required": false, "retry_after_seconds": null, "request_id": null}
+    },
+    {
+      "name": "current authority changed after admission",
+      "source": "internal/api/current_access.go",
+      "status": 403,
+      "headers": {"X-Aiplex-Error-Code": "AUTHORIZATION_CHANGED"},
+      "text": "current execution authority changed",
+      "expect": {"code": "AUTHORIZATION_CHANGED", "revision_conflict": false, "revision_required": false, "retry_after_seconds": null, "request_id": null}
+    },
+    {
+      "name": "durable tenant state unavailable",
+      "source": "internal/api/access_point_caller.go",
+      "status": 503,
+      "headers": {},
+      "body": {"code": "TENANT_UNAVAILABLE", "message": "tenant directory is unavailable"},
+      "expect": {"code": "TENANT_UNAVAILABLE", "revision_conflict": false, "revision_required": false, "retry_after_seconds": null, "request_id": null}
+    },
+    {
+      "name": "committed tenant update with unavailable projection",
+      "source": "internal/api/tenants.go PutTenant",
+      "status": 503,
+      "headers": {"ETag": "\"4\""},
+      "body": {"code": "TENANT_VIEW_UNAVAILABLE", "message": "tenant saved, but its detail view is unavailable; reload before retrying"},
+      "expect": {"code": "TENANT_VIEW_UNAVAILABLE", "revision_conflict": false, "revision_required": false, "retry_after_seconds": null, "request_id": null, "etag": "\"4\""}
+    },
+    {
+      "name": "attempt key conflict",
+      "source": "pkg/accounting/service.go AdmissionError",
+      "status": 409,
+      "headers": {"X-Aiplex-Error-Code": "QUOTA_ATTEMPT_CONFLICT"},
+      "text": "quota attempt cannot be repeated with these facts",
+      "expect": {"code": "QUOTA_ATTEMPT_CONFLICT", "revision_conflict": false, "revision_required": false, "retry_after_seconds": null, "request_id": null}
+    },
+    {
+      "name": "terminal tool response with unacknowledged accounting",
+      "source": "pkg/toolexec/gateway.go executionError",
+      "status": 503,
+      "headers": {"X-Aiplex-Attempt-ID": "att-wire", "X-Aiplex-Request-Id": "req-wire", "X-Aiplex-Error-Code": "EXECUTION_UNAVAILABLE"},
+      "text": "tool accounting acknowledgement unavailable",
+      "expect": {"code": "EXECUTION_UNAVAILABLE", "revision_conflict": false, "revision_required": false, "retry_after_seconds": null, "request_id": "req-wire", "attempt_id": "att-wire"}
     }
   ]
 }

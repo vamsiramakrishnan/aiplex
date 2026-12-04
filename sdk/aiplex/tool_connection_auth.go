@@ -471,6 +471,15 @@ type ToolCallError struct {
 	Message    string
 	Reason     string
 	Rule       string
+	apiErr     *Error
+}
+
+// Unwrap exposes the HTTP refusal and its correlation IDs alongside the RPC error.
+func (e *ToolCallError) Unwrap() error {
+	if e.apiErr == nil {
+		return nil
+	}
+	return e.apiErr
 }
 
 func (e *ToolCallError) Error() string {
@@ -568,8 +577,8 @@ func (c *Client) CallConnectionToolWithOptions(ctx context.Context, id, tool str
 		} `json:"error"`
 	}
 	decodeErr := json.Unmarshal(raw, &envelope)
-	if envelope.Error != nil {
-		return nil, &ToolCallError{StatusCode: resp.StatusCode, Code: envelope.Error.Code, Message: envelope.Error.Message, Reason: envelope.Error.Data.Reason, Rule: envelope.Error.Data.Rule}
+	if decodeErr == nil && envelope.Error != nil {
+		return nil, &ToolCallError{StatusCode: resp.StatusCode, Code: envelope.Error.Code, Message: envelope.Error.Message, Reason: envelope.Error.Data.Reason, Rule: envelope.Error.Data.Rule, apiErr: decodeAPIError(resp, raw)}
 	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		return nil, decodeAPIError(resp, raw)

@@ -550,61 +550,69 @@ func mimeSuffix(mime string) string {
 // a JSON-RPC error) is shown as a denial and exits 3; the tool server's own
 // error and an unreachable upstream exit 1.
 func explainToolCall(id, tool string, err error) error {
-	var rpc *aiplex.ToolCallError
-	if errors.As(err, &rpc) {
-		switch {
-		case rpc.Reason == "quota_budget_cost_unknown":
-			return newCLIError(exitAuth, fmt.Sprintf("call to %s on %s was refused because tool cost is unknown: %s", tool, id, rpc.Message),
-				"The cost budget requires a price for this tool (on_unknown_cost is deny).",
-				"Start local dev with `aiplex dev --quota-tariff`, configure a tariff in the quota policy, or set `--on-unknown-cost allow_and_flag` on the budget.")
-		case rpc.Reason == "quota_budget_exhausted" || (rpc.Code == -32003 && (rpc.Reason == "" || strings.Contains(rpc.Reason, "exhausted"))):
-			return newCLIError(exitError, fmt.Sprintf("call to %s on %s was refused by budget: %s", tool, id, rpc.Message),
-				"Inspect budget spend, remaining balance, and window reset with: aiplex budgets status <id>",
-				"See spend by budget with: aiplex usage summary --by budget")
-		case rpc.Code == -32003 || strings.HasPrefix(rpc.Reason, "quota_"):
-			hints := []string{}
-			if rpc.Reason != "" {
-				hints = append(hints, "Reason: "+rpc.Reason)
-			}
-			if strings.Contains(rpc.Reason, "membership") {
-				hints = append(hints, "Inspect your verified identity and groups with: aiplex whoami --server")
-			} else if strings.Contains(rpc.Reason, "rate") {
-				hints = append(hints, "Wait a moment and try again.")
-			} else {
-				hints = append(hints, "Check quota configuration and budgets with: aiplex budgets list")
-			}
-			code := exitError
-			if rpc.StatusCode == http.StatusUnauthorized || rpc.StatusCode == http.StatusForbidden {
-				code = exitAuth
-			}
-			return newCLIError(code, fmt.Sprintf("call to %s on %s was refused by quota: %s", tool, id, rpc.Message), hints...)
-		}
-		switch rpc.StatusCode {
-		case http.StatusUnauthorized, http.StatusForbidden:
-			hints := []string{}
-			if rpc.Rule != "" {
-				hints = append(hints, "Rule: "+rpc.Rule)
-			}
-			if rpc.Reason != "" {
-				hints = append(hints, "Reason: "+rpc.Reason)
-			}
-			hints = append(hints, "See the connection's rules with: aiplex mcp connections rules list "+id)
-			return newCLIError(exitAuth, fmt.Sprintf("call to %s on %s was denied: %s", tool, id, rpc.Message), hints...)
-		case http.StatusBadRequest, http.StatusUnprocessableEntity:
-			return newCLIError(exitUsage, fmt.Sprintf("call to %s on %s was refused: %s", tool, id, rpc.Message))
-		}
-		return newCLIError(exitError, fmt.Sprintf("the tool server answered %s on %s with an error (%d): %s", tool, id, rpc.Code, rpc.Message),
-			"List the tools the caller can see with: aiplex mcp connections test "+id)
-	}
 	var apiErr *aiplex.Error
 	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusServiceUnavailable {
 		return explainGateway503("tools/call "+tool, id, apiErr)
 	}
+	if errors.As(err, &apiErr) && (strings.HasPrefix(apiErr.Code, "TENANT_") || strings.HasPrefix(apiErr.Code, "AUTHORIZATION_") || apiErr.Code == "QUOTA_ATTEMPT_CONFLICT") {
+		return fmt.Errorf("call tool %s on %s: %w", tool, id, apiErr)
+	}
+	var rpc *aiplex.ToolCallError
+	if errors.As(err, &rpc) {
+		out := explainToolRPCError(id, tool, rpc)
+		out.err = err
+		return out
+	}
 	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusBadGateway {
-		return newCLIError(exitError, "the gateway could not get a valid answer from the tool server: "+apiErr.Message,
-			"Check the connection with: aiplex mcp connections test "+id)
+		return &cliError{code: exitError, msg: "the gateway could not get a valid answer from the tool server: " + apiErr.Message, hints: []string{checkEarlierWork(apiErr.RequestID)}, err: err}
 	}
 	return fmt.Errorf("call tool %s on %s: %w", tool, id, err)
+}
+
+func explainToolRPCError(id, tool string, rpc *aiplex.ToolCallError) *cliError {
+	switch {
+	case rpc.Reason == "quota_budget_cost_unknown":
+		return newCLIError(exitAuth, fmt.Sprintf("call to %s on %s was refused because tool cost is unknown: %s", tool, id, rpc.Message),
+			"The cost budget requires a price for this tool (on_unknown_cost is deny).",
+			"Start local dev with `aiplex dev --quota-tariff`, configure a tariff in the quota policy, or set `--on-unknown-cost allow_and_flag` on the budget.")
+	case rpc.Reason == "quota_budget_exhausted" || (rpc.Code == -32003 && (rpc.Reason == "" || strings.Contains(rpc.Reason, "exhausted"))):
+		return newCLIError(exitError, fmt.Sprintf("call to %s on %s was refused by budget: %s", tool, id, rpc.Message),
+			"Inspect budget spend, remaining balance, and window reset with: aiplex budgets status <id>",
+			"See spend by budget with: aiplex usage summary --by budget")
+	case rpc.Code == -32003 || strings.HasPrefix(rpc.Reason, "quota_"):
+		hints := []string{}
+		if rpc.Reason != "" {
+			hints = append(hints, "Reason: "+rpc.Reason)
+		}
+		if strings.Contains(rpc.Reason, "membership") {
+			hints = append(hints, "Inspect your verified identity and groups with: aiplex whoami --server")
+		} else if strings.Contains(rpc.Reason, "rate") {
+			hints = append(hints, "Wait a moment and try again.")
+		} else {
+			hints = append(hints, "Check quota configuration and budgets with: aiplex budgets list")
+		}
+		code := exitError
+		if rpc.StatusCode == http.StatusUnauthorized || rpc.StatusCode == http.StatusForbidden {
+			code = exitAuth
+		}
+		return newCLIError(code, fmt.Sprintf("call to %s on %s was refused by quota: %s", tool, id, rpc.Message), hints...)
+	}
+	switch rpc.StatusCode {
+	case http.StatusUnauthorized, http.StatusForbidden:
+		hints := []string{}
+		if rpc.Rule != "" {
+			hints = append(hints, "Rule: "+rpc.Rule)
+		}
+		if rpc.Reason != "" {
+			hints = append(hints, "Reason: "+rpc.Reason)
+		}
+		hints = append(hints, "See the connection's rules with: aiplex mcp connections rules list "+id)
+		return newCLIError(exitAuth, fmt.Sprintf("call to %s on %s was denied: %s", tool, id, rpc.Message), hints...)
+	case http.StatusBadRequest, http.StatusUnprocessableEntity:
+		return newCLIError(exitUsage, fmt.Sprintf("call to %s on %s was refused: %s", tool, id, rpc.Message))
+	}
+	return newCLIError(exitError, fmt.Sprintf("the tool server answered %s on %s with an error (%d): %s", tool, id, rpc.Code, rpc.Message),
+		"List the tools the caller can see with: aiplex mcp connections test "+id)
 }
 
 func printConnectionTools(ctx context.Context, out io.Writer, c *aiplex.Client, id string) error {
@@ -641,21 +649,31 @@ func printConnectionTools(ctx context.Context, out io.Writer, c *aiplex.Client, 
 // the text as the message) when it cannot get the credential the connection
 // names, a secret reference or an identity; only then is the credential
 // explained. Other 503s (TOOL_CONFIGURATION_UNAVAILABLE, QUOTA_UNAVAILABLE,
-// TOOL_EXECUTION_UNAVAILABLE, ...) are shown as the server said them.
+// TOOL_EXECUTION_UNAVAILABLE, ...) are shown as the server said them. Tenant
+// lifecycle and current-access outages (TENANT_*, AUTHORIZATION_*) are left to
+// explain, which says what they establish about earlier work. Every answer
+// keeps the API error, so its request and trace IDs are printed.
 func explainGateway503(what, id string, apiErr *aiplex.Error) error {
+	if strings.HasPrefix(apiErr.Code, "TENANT_") || strings.HasPrefix(apiErr.Code, "AUTHORIZATION_") {
+		return fmt.Errorf("%s through the gateway: %w", what, apiErr)
+	}
 	detail := apiErr.Message
 	if apiErr.Code != "" && apiErr.Code != "unknown" {
 		detail = apiErr.Code + ": " + detail
 	}
 	msg := fmt.Sprintf("%s through the gateway failed (503): %s", what, detail)
 	if apiErr.Code != "CREDENTIAL_UNAVAILABLE" && (apiErr.Code != "unknown" || !strings.Contains(apiErr.Message, "credential unavailable")) {
-		return newCLIError(exitError, msg, "The gateway could not serve the call; retry, and check the API log if it persists.")
+		hint := "The tool may already have completed. " + checkEarlierWork(apiErr.RequestID)
+		if what == "tools/list" {
+			hint = "Try listing tools again when the gateway is available."
+		}
+		return &cliError{msg: msg, hints: []string{hint}, code: exitError, err: apiErr}
 	}
 	hints := []string{"The gateway could not get the connection's credential: its secret reference has no readable value, or its identity profile could not produce a token. Check the connection's auth with: aiplex mcp connections get " + id}
 	if isLoopbackURL(resolveAPIURL()) {
 		hints = append(hints, "With aiplex dev, a secret reference NAME is read from the variable AIPLEX_TOOL_SECRET_<NAME> (upper case, - as _) in the environment aiplex dev started with.")
 	}
-	return newCLIError(exitError, msg, hints...)
+	return &cliError{msg: msg, hints: hints, code: exitError, err: apiErr}
 }
 
 func explainToolTest(id string, err error) error {

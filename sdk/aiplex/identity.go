@@ -44,7 +44,8 @@ type Identity struct {
 // TenantID is empty when the server did not report a tenant for the request
 // (it could not resolve one, or it predates the field); that means unknown,
 // not "no tenant". HomeTenant is the deployment's home tenant and TenancyMode
-// is "single" or "multi". DeploymentScoped is nil when the server did not
+// is "single" or "multi", or empty when the API could not establish the mode
+// (unknown, not single-tenant). DeploymentScoped is nil when the server did not
 // report it. Fields this SDK version does not model (for example platform) are
 // kept in Extra and written back by MarshalJSON.
 type IdentityAccess struct {

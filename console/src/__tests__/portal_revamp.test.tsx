@@ -15,7 +15,7 @@ import * as integrationsApi from '../api/integrations'
 import * as accessPointsApi from '../api/accessPoints'
 
 vi.mock('../api/tenants', () => ({
-  listTenants: vi.fn(),
+  listTenants: vi.fn(), getTenant: vi.fn(),
   getTenantSummary: vi.fn(),
   putTenant: vi.fn(),
   deleteTenant: vi.fn(),
