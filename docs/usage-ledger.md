@@ -813,7 +813,10 @@ A record carries two readable names for the caller, set by the server from the v
 verified it: `principal_display` for the user (or client) and `actor_display` for the agent. The CLI shows the
 display name in `CALLER`, and falls back to a shortened principal ID when none is recorded. The display name is
 for people to read and is not a key. It can be an email address, so do not publish a ledger export without
-checking it. `principal_id` and `actor_id` are the keys that `--user` and `--agent` filter on.
+checking it. `principal_id` and `actor_id` are the keys that `--user` and `--agent` filter on. `--user` matches
+the verified principal, which is a person or a workload; a workload calling as itself is a principal, not an
+actor, so it is found with `--user`, not `--agent`. `--agent` matches the delegated actor only, and `--client`
+the OAuth client (`client_id`, the token's `azp`).
 
 `aiplex usage get <id>` prints every field of one record, including `principal_display`, `actor_display`,
 `http_status`, `error_class`, `usage_bound`, `batch`, `image_size`, `image_quality`, `service_tier`, `server_tools`,
