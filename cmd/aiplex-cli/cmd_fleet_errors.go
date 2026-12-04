@@ -14,7 +14,20 @@ import (
 // explainFleet explains the refusals of docs/fleet-rollouts.md. It returns nil
 // for any other code, which the general explanation then handles; the revision
 // codes stay on that path.
+//
+// Every explanation ends its message with the API code in parentheses, the same
+// code the Console shows, so the two surfaces name a refusal alike. The code is
+// the refusal's own identifier; no presence code, token or details value is
+// printed.
 func explainFleet(cmd *cobra.Command, args []string, apiErr *aiplex.Error, what func(string) string) *cliError {
+	ce := explainFleetRefusal(cmd, args, apiErr, what)
+	if ce != nil {
+		ce.msg += " (" + apiErr.Code + ")"
+	}
+	return ce
+}
+
+func explainFleetRefusal(cmd *cobra.Command, args []string, apiErr *aiplex.Error, what func(string) string) *cliError {
 	if !strings.HasPrefix(apiErr.Code, "FLEET_") && apiErr.Code != "USAGE_LEDGER_UNAVAILABLE" {
 		return nil
 	}

@@ -37,8 +37,8 @@ func evidenceOf(t *testing.T, d fleet.DeviceReport, kind fleet.EvidenceKind) fle
 	return fleet.EvidenceStatus{}
 }
 
-// The CLI prints a refusal's API code only with --debug (the plain message and
-// hints are for people), so the refusals below are asserted with --debug.
+// The CLI ends a fleet refusal's message with its API code, so the refusals
+// below are asserted without --debug.
 //
 // One device and one developer, the real CLI and the real API.
 //
@@ -144,7 +144,7 @@ func TestFleetRolloutEvidenceEndToEnd(t *testing.T) {
 	if err := json.Unmarshal([]byte(enrolled.Out), &dev); err != nil || !strings.HasPrefix(dev.ID, "dev-") {
 		t.Fatalf("enroll answer: %v\n%s", err, enrolled.Out)
 	}
-	if r := e.cli("--debug", "fleet", "devices", "enroll", "--principal", principal, "--ring", "canary", "--os", "linux"); r.Code == 0 || !strings.Contains(r.Err, "FLEET_DEVICE_ALREADY_ENROLLED") {
+	if r := e.cli("fleet", "devices", "enroll", "--principal", principal, "--ring", "canary", "--os", "linux"); r.Code == 0 || !strings.Contains(r.Err, "FLEET_DEVICE_ALREADY_ENROLLED") {
 		t.Fatalf("second enrollment of the same principal: %s", r)
 	}
 	// No previous digest: the rollout cannot be rolled back.
@@ -239,11 +239,11 @@ func TestFleetRolloutEvidenceEndToEnd(t *testing.T) {
 	}
 
 	// 7. Promotion without an override is refused with exit 5.
-	if r := e.cli("--debug", "fleet", "rollouts", "promote", "claude-code-2026-12", "--reason", "canary looks fine", "--yes"); r.Code != 5 || !strings.Contains(r.Err, "FLEET_GATE_UNMET") {
+	if r := e.cli("fleet", "rollouts", "promote", "claude-code-2026-12", "--reason", "canary looks fine", "--yes"); r.Code != 5 || !strings.Contains(r.Err, "FLEET_GATE_UNMET") {
 		t.Fatalf("promote with an unmet gate: %s", r)
 	}
 	// Rollback with no previous digest is refused.
-	if r := e.cli("--debug", "fleet", "rollouts", "rollback", "claude-code-2026-12", "--reason", "back out", "--yes"); r.Code == 0 || !strings.Contains(r.Err, "FLEET_ROLLBACK_UNAVAILABLE") {
+	if r := e.cli("fleet", "rollouts", "rollback", "claude-code-2026-12", "--reason", "back out", "--yes"); r.Code == 0 || !strings.Contains(r.Err, "FLEET_ROLLBACK_UNAVAILABLE") {
 		t.Fatalf("rollback without a previous digest: %s", r)
 	}
 	// A rollout that names a previous digest can be rolled back; the rollback

@@ -241,7 +241,9 @@ func sendDeviceReceipt(cmd *cobra.Command, c *aiplex.Client, r fleet.Receipt, os
 	if err != nil {
 		var apiErr *aiplex.Error
 		if errors.As(err, &apiErr) && apiErr.Code == "FLEET_DEVICE_NOT_ENROLLED" {
-			return fleetNotEnrolled(apiErr, osName)
+			ce := fleetNotEnrolled(apiErr, osName)
+			ce.msg += " (" + apiErr.Code + ")"
+			return ce
 		}
 		return fmt.Errorf("send %s receipt: %w", r.Kind, err)
 	}

@@ -266,7 +266,7 @@ func TestFleetReportDeviceNotEnrolledNamesTheEnrollCommand(t *testing.T) {
 	srv := newFleetServer(t, map[string]string{"POST /api/v1/fleet/receipts": `ERR 403 {"code":"FLEET_DEVICE_NOT_ENROLLED","message":"this principal is not enrolled","details":{"principal_id":"spiffe://corp/laptop-1"}}`})
 	out, code := runFleet(t, "", "--url", srv.URL, "fleet", "report", "files", "--bundle", bundle)
 	want := "Ask an administrator to enroll this device: aiplex fleet devices enroll --principal spiffe://corp/laptop-1 --ring <ring> --os " + enrollment.OS
-	if code != 3 || !strings.Contains(out, want) {
+	if code != 3 || !strings.Contains(out, want) || !strings.Contains(out, "(FLEET_DEVICE_NOT_ENROLLED)") {
 		t.Fatalf("files %d:\n%s", code, out)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "fleet-device.json")); err == nil {
@@ -481,7 +481,7 @@ func TestFleetReportInferenceSendsAnywayWhenTheExchangeNeverAppears(t *testing.T
 		"POST /api/v1/fleet/receipts":                  `ERR 409 {"code":"FLEET_SIGN_IN_REQUIRED","message":"no current sign-in"}`,
 	})
 	out, code = runFleet(t, "", "--url", srv3.URL, "fleet", "report", "inference", "--request-id", "req-9")
-	if code != 5 || !strings.Contains(out, "Run aiplex fleet report sign-in first.") {
+	if code != 5 || !strings.Contains(out, "Run aiplex fleet report sign-in first.") || !strings.Contains(out, "(FLEET_SIGN_IN_REQUIRED)") {
 		t.Fatalf("refusal %d:\n%s", code, out)
 	}
 }

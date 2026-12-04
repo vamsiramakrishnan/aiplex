@@ -48,6 +48,9 @@ func TestFleetRefusalsHaveHintsAndExitCodes(t *testing.T) {
 			apiErr := &aiplex.Error{Code: c.code, Message: "refused " + c.code, StatusCode: c.status, Details: c.details}
 			var out bytes.Buffer
 			got := reportError(&out, nil, nil, apiErr)
+			if !strings.Contains(out.String(), "("+c.code+")") {
+				t.Fatalf("message does not end with the code (%s):\n%s", c.code, out.String())
+			}
 			if got != c.exit || !strings.Contains(out.String(), c.hint) || (c.code != "FLEET_DEVICE_NOT_ENROLLED" && !strings.Contains(out.String(), "refused "+c.code)) {
 				t.Fatalf("exit %d, want %d:\n%s", got, c.exit, out.String())
 			}

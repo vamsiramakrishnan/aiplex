@@ -483,7 +483,7 @@ func TestFleetDecisionGateUnmetExplainsEachRingAndExitsConflict(t *testing.T) {
 			"code": "FLEET_GATE_UNMET", "message": "ring canary does not meet its gate", "details": map[string]any{"gate": gate}, "request_id": "req-1"}),
 	})
 	out, code := runFleet(t, "", fleetFlags(srv.URL, "fleet", "rollouts", "promote", "q1", "--reason", "go", "--yes")...)
-	for _, want := range []string{"ring canary does not meet its gate", "Ring canary: gate not met; 4 device(s): 3 verified, 1 pending, 0 conflict, 0 failed", "needs 100% verified", "--override-gate", "recorded with the decision"} {
+	for _, want := range []string{"ring canary does not meet its gate (FLEET_GATE_UNMET)", "Ring canary: gate not met; 4 device(s): 3 verified, 1 pending, 0 conflict, 0 failed", "needs 100% verified", "--override-gate", "recorded with the decision"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %q:\n%s", want, out)
 		}
