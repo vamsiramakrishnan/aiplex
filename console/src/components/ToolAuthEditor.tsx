@@ -110,13 +110,13 @@ export default function ToolAuthEditor({ record, catalog, onSaved, onReload, onC
   return (
     <Panel>
       <form onSubmit={save} aria-label={`Edit auth for ${record.id}`} className="space-y-4">
-        <Section level={3} title={`Auth and tool policy: ${record.id}`} description={`Revision ${record.revision}`} />
+        <Section as="div" level={3} title={`Auth and tool policy: ${record.id}`} description={`Revision ${record.revision}`} />
 
         {conflict && (
           <Notice tone="warning" role="alert" className="space-y-2">
             <p className="font-medium">This connection was changed by someone else.</p>
             <p>Your edits were not saved. Reload the latest version, then review it and make your changes again.</p>
-            <Button onClick={reload} disabled={reloading}>{reloading ? 'Reloading…' : 'Reload latest'}</Button>
+            <Button onClick={reload} disabled={reloading}>{reloading ? 'Reloading…' : 'Reload latest version'}</Button>
           </Notice>
         )}
         {failure && <Notice tone="denied" role="alert">Could not save: {failure}</Notice>}

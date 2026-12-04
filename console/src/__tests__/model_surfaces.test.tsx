@@ -247,7 +247,7 @@ describe('Model surface editor', () => {
     const alert = await screen.findByText(/changed by someone else/)
     expect(alert).toBeInTheDocument()
     expect(onClose).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole('button', { name: 'Load latest revision' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Reload latest version' }))
     expect(await screen.findByText(/Loaded revision 5/)).toBeInTheDocument()
     expect(screen.getByLabelText('Allowed models (one per line)')).toHaveValue('gpt-x\ngpt-y')
     fireEvent.click(screen.getByRole('button', { name: 'Save surface' }))
@@ -275,10 +275,12 @@ describe('Model surfaces panel', () => {
     routes['GET /api/v1/llm/surfaces/oa/capacity'] = () => ({ body: { surface_id: 'oa', observed: false, scope: 'replica-local last observation; advisory', capacity_policy: { enabled: true, policy: { cooldown_enabled: true, max_cooldown_seconds: 60, default_weight: 1, signal_max_age_seconds: 60 }, cooldown: { phase: 'none' } } } })
     show(<ModelSurfacesPanel />)
     const row = (await screen.findByRole('rowheader', { name: 'oa' })).closest('tr')!
-    expect(row).toHaveTextContent('secret reference: openai-key')
+    expect(row).toHaveTextContent('secret openai-key')
     expect(row).toHaveTextContent('on')
+    expect(screen.queryByRole('columnheader', { name: 'Revision' })).not.toBeInTheDocument()
+    expect(within(row).getByText('openai-key')).toHaveClass('whitespace-nowrap')
     const google = screen.getByRole('rowheader', { name: 'vtx' }).closest('tr')!
-    expect(google).toHaveTextContent('identity reference: gcp-default')
+    expect(google).toHaveTextContent('identity gcp-default')
     expect(within(google).queryByRole('button', { name: /Edit surface/ })).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Capacity of surface oa' }))
     expect(await screen.findByRole('region', { name: 'Capacity of oa' })).toHaveTextContent('No provider limit has been observed on this replica yet')
@@ -304,7 +306,8 @@ describe('Model surfaces panel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Confirm delete' }))
     expect(await screen.findByText(/oa was changed by someone else, so it was not deleted/)).toBeInTheDocument()
     expect(calls.find((c) => c.init?.method === 'DELETE')!.init!.headers).toMatchObject({ 'If-Match': '"2"' })
-    await waitFor(() => expect(screen.getByRole('rowheader', { name: 'oa' }).closest('tr')).toHaveTextContent('3'))
+    // The list is fetched again after the conflict (the revision is no longer a column; the edit view shows it).
+    await waitFor(() => expect(calls.filter((c) => (c.init?.method ?? 'GET') === 'GET' && c.url.pathname.endsWith('/llm/surfaces/')).length).toBeGreaterThan(1))
   })
 })
 

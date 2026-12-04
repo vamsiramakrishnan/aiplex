@@ -97,7 +97,9 @@ describe('access point list', () => {
     const row = within(table).getByRole('link', { name: 'IDE team' }).closest('tr')!
     const cells = within(row).getAllByRole('cell').map(c => c.textContent)
     // name and ID, callers, models, tools, skills, QoS class and limit scope, quota coverage, revision
-    expect(cells).toEqual(['IDE teamide-team', 'user, client', '1', '2', '1', 'interactiveper caller (default)', 'Quota covered1 active binding', '3'])
+    expect(cells).toEqual(['IDE teamide-team', 'user, client', '1', '2', '1', 'interactiveper caller (default)', 'Quota covered', '3'])
+    // A covered access point needs no explanation under its badge; the sentence is the badge's title.
+    expect(within(row).getByText('Quota covered').closest('span[title]')).toHaveAttribute('title', '1 active binding')
     expect(within(row).queryByText(`${window.location.origin}/ap/ide-team`)).toBeNull()
   })
 
@@ -690,12 +692,14 @@ describe('routing panel', () => {
     expect(within(panel).getByRole('table', { name: 'Backends of gemini-pro' })).toBeInTheDocument()
   })
 
-  it('hides the purge action from a caller who is not an admin', async () => {
+  it('shows the purge action disabled, with the reason, to a caller who is not an admin', async () => {
     who.roles = ['deployer']
     show('/access-points/ide-team')
     const panel = await panelOf()
     await within(panel).findByRole('table', { name: 'Backends of gemini-pro' })
-    expect(within(panel).queryByRole('button', { name: 'Purge cache' })).toBeNull()
+    const purge = within(panel).getByRole('button', { name: 'Purge cache' })
+    expect(purge).toBeDisabled()
+    expect(purge).toHaveAttribute('title', 'Purging the cache requires the admin role.')
     expect(api.purgeAccessPointCache).not.toHaveBeenCalled()
   })
 

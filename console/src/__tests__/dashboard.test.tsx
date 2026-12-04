@@ -6,7 +6,8 @@ import { authenticatedRequest } from '../api/client'
 import { usageSummary } from '../api/usage'
 
 vi.mock('../api/client', () => ({ authenticatedRequest: vi.fn() }))
-vi.mock('../hooks/useSSE', () => ({ useSSE: () => null }))
+const sse = vi.hoisted(() => ({ value: null as unknown }))
+vi.mock('../hooks/useSSE', () => ({ useSSE: () => sse.value }))
 vi.mock('../api/usage', async (original) => ({ ...(await original<typeof import('../api/usage')>()), usageSummary: vi.fn() }))
 
 const zeroStats = { total_instances: 0, running_instances: 0, registered_agents: 0, active_planes: 0, mcplex_instances: 0, a2aplex_instances: 0, llmplex_instances: 0, skillsplex_instances: 0, daily_cost_usd: null, daily_tokens: null, daily_requests: null, tool_calls_24h: null, a2a_delegations_24h: 0, policy_denials_24h: 0 }
@@ -23,6 +24,7 @@ const card = (label: string) => screen.getByText(label).parentElement as HTMLEle
 
 beforeEach(() => {
   vi.resetAllMocks()
+  sse.value = null
   vi.mocked(usageSummary).mockResolvedValue({ groups: [] } as never)
 })
 
@@ -184,8 +186,19 @@ describe('Dashboard: the ledger headline is the shared one', () => {
     const totals = await screen.findByLabelText('Usage in the last 24 hours')
     expect(totals).toHaveTextContent('USD 0.000112')
     expect(totals).toHaveTextContent('estimated')
-    expect(totals).toHaveTextContent('+2 records unreported')
+    expect(totals).toHaveTextContent('2 records with unreported input and output')
     expect(totals).toHaveTextContent('2 records have unknown cost and are not counted above.')
     expect(within(card('Denied requests')).getByText('1')).toBeInTheDocument()
+  })
+})
+
+describe('Dashboard: live stream figures', () => {
+  it('keeps the polled value for a figure the stream reports as null, and uses a streamed one', async () => {
+    route(() => Promise.resolve({ ...zeroStats, total_instances: 7, running_instances: 5, registered_agents: 3 }), () => Promise.resolve([]))
+    sse.value = { total_instances: null, running: 4, mcplex: null, a2aplex: null, llmplex: null, skillsplex: null, agents: null, delegations: null, denials: null, timestamp: 't' }
+    show()
+    await waitFor(() => expect(within(card('Total instances')).getByText('7')).toBeInTheDocument())
+    expect(within(card('Running')).getByText('4')).toBeInTheDocument()
+    expect(within(card('Registered agents')).getByText('3')).toBeInTheDocument()
   })
 })

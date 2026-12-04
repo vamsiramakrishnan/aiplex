@@ -187,7 +187,7 @@ describe('Usage summary with units', () => {
     const at = (cells: (string | null)[], header: string) => cells[heads.indexOf(header) - 1] // the group name is a row header, not a cell
     expect(at(rt, 'Cache write tokens')).toBe('0')
     expect(at(rt, 'Modality tokens')).toBe('Input text: 7Input audio: 0')
-    expect(at(rt, 'Units')).toBe('Voice session: 2m 30s (2 records)Generated images: 0 images (1 record)')
+    expect(at(rt, 'Units')).toBe('Voice session2m 30s (2 records)Generated images0 images (1 record)')
     expect(at(rt, 'Batch')).toBe('1')
     expect(at(plain, 'Cache write tokens')).toBe('unknown')
     expect(at(plain, 'Modality tokens')).toBe('—')

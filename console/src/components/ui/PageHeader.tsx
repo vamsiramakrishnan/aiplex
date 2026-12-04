@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import { Link } from 'react-router-dom'
-import { metaOf } from '../../moduleMeta'
+import { ModuleDot } from './ModuleName'
 
 export function PageHeader({ title, description, actions, back, module, meta }: {
   title: string
@@ -25,7 +25,7 @@ export function PageHeader({ title, description, actions, back, module, meta }: 
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between sm:gap-6">
         <div className="min-w-0 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
-            {module && <span aria-hidden="true" className={'h-2 w-2 shrink-0 rounded-full ' + metaOf(module).dot} />}
+            {module && <ModuleDot module={module} />}
             <h1 className="text-xl font-semibold tracking-tight text-fg">{title}</h1>
             {meta}
           </div>

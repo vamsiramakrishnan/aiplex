@@ -5,8 +5,10 @@ import { MemoryRouter } from 'react-router-dom'
 import {
   PageHeader, Section, Button, Tabs, TabNav, Field, Table, Th, Td, EmptyState, Loading, LoadError, CodeBlock, inputClass,
   ConfirmAction, Pager, Time, TextLink, Steps, SearchField, ListboxOption, Panel, buttonClass,
+  Badge, StatusBadge, Code, Stat, ModuleName, ReloadButton, FilterBar, TimeRangeField, selectClass,
 } from '../components/ui'
 import { formatTime } from '../lib/format'
+import ShortId from '../components/ShortId'
 
 const wrap = (ui: React.ReactElement, path = '/') => render(<MemoryRouter initialEntries={[path]}>{ui}</MemoryRouter>)
 
@@ -309,5 +311,165 @@ describe('Table row headers', () => {
   it('Th rowHeader sets scope row', () => {
     render(<Table><tbody><tr><Th rowHeader>Model</Th><Td>x</Td></tr></tbody></Table>)
     expect(screen.getByRole('rowheader', { name: 'Model' })).toBeTruthy()
+  })
+})
+
+describe('words never wrap', () => {
+  it('Badge, StatusBadge and ShortId keep their text on one line', () => {
+    render(<><Badge>stream-query</Badge><StatusBadge status="effect confirmed" /><ShortId value="principal-a66d1b2c3d4e5f6a7b8c9d0e" /><ShortId value="short-id" /></>)
+    expect(screen.getByText('stream-query').className).toContain('whitespace-nowrap')
+    expect(screen.getByText('effect confirmed').className).toContain('whitespace-nowrap')
+    expect(screen.getByTitle('principal-a66d1b2c3d4e5f6a7b8c9d0e').className).toContain('whitespace-nowrap')
+    expect(screen.getByText('short-id').className).toContain('whitespace-nowrap')
+  })
+  it('Td mono does not wrap unless it opts in with wrap; Code takes nowrap', () => {
+    render(<Table><tbody><tr><Td mono>research-agent</Td><Td mono wrap>https://example.test/a/long/path</Td><Td>plain</Td></tr></tbody></Table>)
+    expect(screen.getByRole('cell', { name: 'research-agent' }).className).toContain('whitespace-nowrap')
+    const wrapped = screen.getByRole('cell', { name: 'https://example.test/a/long/path' }).className
+    expect(wrapped).toContain('[overflow-wrap:anywhere]')
+    expect(wrapped).not.toContain('whitespace-nowrap')
+    expect(screen.getByRole('cell', { name: 'plain' }).className).not.toContain('whitespace-nowrap')
+    render(<><Code nowrap>claude-haiku-4-5</Code><Code>https://x.test</Code></>)
+    expect(screen.getByText('claude-haiku-4-5').className).toContain('whitespace-nowrap')
+    expect(screen.getByText('https://x.test').className).toContain('[overflow-wrap:anywhere]')
+  })
+  it('cells and row headers share a text baseline', () => {
+    render(<Table><tbody><tr><Th rowHeader>Model</Th><Td mono>x</Td></tr></tbody></Table>)
+    expect(screen.getByRole('rowheader').className).toContain('align-baseline')
+    expect(screen.getByRole('cell').className).toContain('align-baseline')
+    expect(screen.getByRole('cell').className).not.toContain('align-top')
+  })
+})
+
+describe('Field errors are announced', () => {
+  it('gives the error role alert, still linked to the control', () => {
+    render(<Field label="Token" error="Token rejected">{(c) => <input {...c} />}</Field>)
+    const alert = screen.getByRole('alert')
+    expect(alert.textContent).toBe('Token rejected')
+    expect(alert.id.endsWith('-error')).toBe(true)
+    expect(screen.getByLabelText('Token').getAttribute('aria-describedby')).toContain(alert.id)
+    expect(screen.getByLabelText('Token').getAttribute('aria-invalid')).toBe('true')
+  })
+  it('announceError={false} keeps the link but is not an alert, for validation while typing', () => {
+    render(<Field label="Name" error="Too short" announceError={false}>{(c) => <input {...c} />}</Field>)
+    expect(screen.queryByRole('alert')).toBeNull()
+    const input = screen.getByLabelText('Name')
+    expect(document.getElementById(input.getAttribute('aria-describedby')!)?.textContent).toBe('Too short')
+  })
+})
+
+describe('CodeBlock copy sits outside the scrolling area', () => {
+  it('renders the Copy button beside, not inside, the pre', () => {
+    render(<CodeBlock label="Cmd" copyText="x" copyLabel="command">{'aiplex '.repeat(80)}</CodeBlock>)
+    const pre = screen.getByLabelText('Cmd')
+    const button = screen.getByRole('button', { name: 'Copy command' })
+    expect(pre.contains(button)).toBe(false)
+    expect(pre.className).not.toContain('pr-20')
+    expect(pre.parentElement?.contains(button)).toBe(true)
+  })
+})
+
+describe('Code copy', () => {
+  it('puts a Copy button beside the identifier', () => {
+    render(<Code copyText="agent-1" copyLabel="agent ID">agent-1</Code>)
+    expect(screen.getByRole('button', { name: 'Copy agent ID' })).toBeTruthy()
+    expect(screen.getByText('agent-1').tagName).toBe('CODE')
+  })
+  it('has no button without copyText', () => {
+    render(<Code>agent-1</Code>)
+    expect(screen.queryByRole('button')).toBeNull()
+  })
+})
+
+describe('Stat', () => {
+  it('renders its value in a div, so a list can be a value', () => {
+    render(<Stat label="Cost" value="12" detail="of 20" />)
+    expect(screen.getByText('12').tagName).toBe('DIV')
+  })
+  it('renders lines as a list', () => {
+    render(<Stat label="Cost" lines={['USD 1.20', 'EUR 0.40']} />)
+    expect(screen.getAllByRole('listitem').map((li) => li.textContent)).toEqual(['USD 1.20', 'EUR 0.40'])
+    expect(document.querySelector('p ul, p div')).toBeNull()
+  })
+})
+
+describe('ModuleName', () => {
+  it('shows the module label with its dot, from moduleMeta', () => {
+    const { container } = render(<ModuleName module="a2aplex" />)
+    expect(screen.getByText('A2APlex')).toBeTruthy()
+    expect(container.querySelector('[aria-hidden="true"]')?.className).toContain('bg-module-a2aplex')
+  })
+  it('throws for an unregistered module', () => {
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
+    expect(() => render(<ModuleName module="nope" />)).toThrow()
+    quiet.mockRestore()
+  })
+})
+
+describe('ReloadButton', () => {
+  it('says Reloading and disables while fetching', () => {
+    const onClick = vi.fn()
+    const { rerender } = render(<ReloadButton onClick={onClick} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Reload' }))
+    expect(onClick).toHaveBeenCalledTimes(1)
+    rerender(<ReloadButton onClick={onClick} fetching />)
+    const busy = screen.getByRole('button', { name: 'Reloading…' }) as HTMLButtonElement
+    expect(busy.disabled).toBe(true)
+  })
+})
+
+describe('Pager rule', () => {
+  it('renders nothing when there is one page', () => {
+    const { container } = render(<Pager page={1} hasPrevious={false} hasNext={false} onPrevious={() => {}} onNext={() => {}} summary="3 events" />)
+    expect(container.firstChild).toBeNull()
+  })
+  it('disables both buttons while a page loads', () => {
+    render(<Pager page={2} hasPrevious hasNext disabled onPrevious={() => {}} onNext={() => {}} />)
+    expect((screen.getByRole('button', { name: 'Previous' }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: 'Next' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+})
+
+describe('FilterBar', () => {
+  it('is a named form of Fields with Apply and Reset', () => {
+    const onApply = vi.fn(); const onReset = vi.fn()
+    render(<FilterBar label="Run filters" onApply={onApply} onReset={onReset}><Field label="Agent">{(c) => <input {...c} />}</Field></FilterBar>)
+    expect(screen.getByRole('form', { name: 'Run filters' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Apply filters' }))
+    expect(onApply).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Reset fields' }))
+    expect(onReset).toHaveBeenCalledTimes(1)
+  })
+  it('has no buttons when nothing applies or resets', () => {
+    render(<FilterBar label="Filters"><Field label="Agent">{(c) => <input {...c} />}</Field></FilterBar>)
+    expect(screen.queryByRole('button')).toBeNull()
+  })
+  it('TimeRangeField offers every preset, or the subset asked for', () => {
+    const onChange = vi.fn()
+    const { rerender } = render(<TimeRangeField value="24h" onChange={onChange} />)
+    expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual(['Last hour', 'Last 24 hours', 'Last 7 days', 'Last 30 days', 'All retained'])
+    rerender(<TimeRangeField value="24h" onChange={onChange} presets={['24h', '7d', '30d']} />)
+    expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual(['Last 24 hours', 'Last 7 days', 'Last 30 days'])
+    fireEvent.change(screen.getByLabelText('Time range'), { target: { value: '7d' } })
+    expect(onChange).toHaveBeenCalledWith('7d')
+    expect(selectClass).toContain('h-9')
+  })
+})
+
+describe('TextLink tone inherit', () => {
+  it('takes the colour of the text around it', () => {
+    wrap(<><TextLink to="/a" tone="inherit">In a notice</TextLink><TextLink to="/b">Normal</TextLink></>)
+    const inherit = screen.getByRole('link', { name: 'In a notice' }).className
+    expect(inherit).toContain('underline')
+    expect(inherit).not.toContain('text-brand-600')
+    expect(screen.getByRole('link', { name: 'Normal' }).className).toContain('text-brand-600')
+  })
+})
+
+describe('Section as div', () => {
+  it('is a heading with no landmark', () => {
+    render(<Section as="div" title="New role binding" level={3} />)
+    expect(screen.getByRole('heading', { level: 3, name: 'New role binding' })).toBeTruthy()
+    expect(screen.queryByRole('region')).toBeNull()
   })
 })

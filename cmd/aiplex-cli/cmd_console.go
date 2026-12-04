@@ -84,6 +84,9 @@ func consoleHandler(apiURL, resolvedToken string) (http.Handler, error) {
 	for _, prefix := range []string{"/api/", "/auth/", "/healthz", "/readyz", "/v0.1/", "/events/", "/oauth2/"} {
 		mux.Handle(prefix, proxy)
 	}
+	// The A2APlex screen shows an agent's card. Only that read is forwarded:
+	// the rest of /a2a/ is data plane and stays off the Console origin.
+	mux.Handle("GET /a2a/{instanceId}/.well-known/agent.json", proxy)
 	mux.Handle("/", spaFileServer(http.FS(distFS)))
 	return mux, nil
 }

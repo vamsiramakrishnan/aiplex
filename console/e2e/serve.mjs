@@ -15,10 +15,12 @@ const port = Number(args.port ?? 19090)
 const dist = path.resolve(args.dist ?? path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'built'))
 const inject = args['inject-token'] ?? ''
 const proxied = ['/api/', '/auth/', '/healthz', '/readyz', '/v0.1/', '/events/', '/oauth2/', '/ap/']
+// The A2APlex screen reads an agent's card; like `aiplex console`, forward only that GET.
+const agentCard = /^\/a2a\/[^/?]+\/\.well-known\/agent\.json(\?|$)/
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.json': 'application/json', '.png': 'image/png', '.ico': 'image/x-icon' }
 
 http.createServer((req, res) => {
-  if (proxied.some((p) => req.url.startsWith(p))) {
+  if (proxied.some((p) => req.url.startsWith(p)) || (req.method === 'GET' && agentCard.test(req.url))) {
     const headers = { ...req.headers, host: api.host }
     if (inject) headers.authorization = `Bearer ${inject}`
     const up = http.request({ host: api.hostname, port: api.port, path: req.url, method: req.method, headers }, (r) => {

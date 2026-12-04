@@ -1,14 +1,15 @@
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useLocation } from 'react-router-dom'
 import * as api from '../api/usage'
 import UsagePrices from './UsagePrices'
 import { useAccess } from '../hooks/useAccess'
 import { ErrorPanel } from '../components/UsageError'
-import { unreportedText } from '../components/OverviewUsageCells'
+import { CountCell } from '../components/OverviewUsageCells'
+import { tokenUnreportedNote } from '../components/UsageSummaryTable'
 import { useFocusTrap } from '../hooks/useFocusTrap'
 import ShortId from '../components/ShortId'
-import { Badge, Button, CodeBlock, CopyButton, DescriptionList, EmptyState, Field, Loading, Notice, Page, PageHeader, Pager, Panel, Section, Stat, StatusBadge, Table, TextLink, Td, Th, Time, checkboxClass, inputClass, selectClass } from '../components/ui'
+import { Badge, Button, CodeBlock, FilterBar, TimeRangeField, CopyButton, DescriptionList, EmptyState, Field, Loading, Notice, Page, PageHeader, Pager, Panel, Section, Stat, StatusBadge, Table, TextLink, Td, Th, Time, checkboxClass, inputClass, selectClass } from '../components/ui'
 
 const muted = 'text-xs text-muted'
 
@@ -40,6 +41,19 @@ export interface FilterDraft {
 }
 export const emptyDraft: FilterDraft = { preset: '24h', plane: '', model_id: '', tool_name: '', actor_id: '', principal_id: '', client_id: '', access_point_id: '', caller_kind: '', status: '', source: '', error_class: '', usage_bound: '', batch: '', harness: '' }
 
+const STATUSES = ['ok', 'error', 'denied', 'unknown']
+/** The filter a link asks for: /usage?status=denied&since=24h. Only known values are taken; anything else is ignored. */
+export function draftFromQuery(search: string): FilterDraft {
+  const q = new URLSearchParams(search)
+  const status = q.get('status') ?? ''
+  const since = q.get('since') ?? ''
+  return {
+    ...emptyDraft,
+    status: STATUSES.includes(status) ? status : '',
+    preset: api.TIME_PRESETS.find((p) => p.id === since)?.id ?? emptyDraft.preset,
+  }
+}
+
 /** Turns the form into API filters; the time window is resolved once, at apply time. */
 export function buildFilter(draft: FilterDraft, now: Date = new Date()): api.UsageFilter {
   const filter: api.UsageFilter = { since: api.presetSince(draft.preset, now) }
@@ -55,24 +69,25 @@ export const MORE_FILTERS = ['actor_id', 'principal_id', 'client_id', 'caller_ki
 /** How many of the less common filters hold a value. */
 export const activeMoreFilters = (draft: FilterDraft): number => MORE_FILTERS.filter((n) => draft[n].trim() !== '').length
 
-function FilterBar({ draft, onChange, onApply }: { draft: FilterDraft; onChange: (next: FilterDraft) => void; onApply: () => void }) {
+function UsageFilters({ draft, onChange, onApply }: { draft: FilterDraft; onChange: (next: FilterDraft) => void; onApply: () => void }) {
   const set = (name: keyof FilterDraft) => (e: { target: { value: string } }) => onChange({ ...draft, [name]: e.target.value })
-  const submit = (e: FormEvent) => { e.preventDefault(); onApply() }
   const [expanded, setExpanded] = useState(false)
   const active = activeMoreFilters(draft)
   // Collapsed filters that hold a value are still applied; the count stays on the toggle.
   const grid = 'grid gap-4 sm:grid-cols-2 lg:grid-cols-3'
-  return <form aria-label="Usage filters" onSubmit={submit}>
-    <Panel className="space-y-4">
-      <div className={grid}>
-        <Field label="Time range">{(c) => <select {...c} className={selectClass} value={draft.preset} onChange={set('preset')}>{api.TIME_PRESETS.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}</select>}</Field>
+  const more = (
+    <Button variant="link" aria-expanded={expanded} aria-controls="usage-more-filters" onClick={() => setExpanded(!expanded)}>
+      {expanded ? 'Fewer filters' : 'More filters'}{active > 0 ? ` (${active} active)` : ''}
+    </Button>
+  )
+  return <FilterBar label="Usage filters" onApply={onApply} onReset={() => onChange(emptyDraft)} actions={more}>
+        <TimeRangeField value={draft.preset} onChange={(preset) => onChange({ ...draft, preset })} />
         <Field label="Plane">{(c) => <select {...c} className={selectClass} value={draft.plane} onChange={set('plane')}><option value="">All planes</option><option value="llmplex">LLMPlex (models)</option><option value="mcplex">MCPlex (tools)</option><option value="a2aplex">A2APlex (agents)</option></select>}</Field>
         <Field label="Status">{(c) => <select {...c} className={selectClass} value={draft.status} onChange={set('status')}><option value="">Any status</option><option value="ok">ok</option><option value="error">error</option><option value="denied">denied</option><option value="unknown">unknown</option></select>}</Field>
         <Field label="Model">{(c) => <input {...c} className={inputClass} value={draft.model_id} onChange={set('model_id')} placeholder="e.g. gemini-2.5-flash" />}</Field>
         <Field label="Tool">{(c) => <input {...c} className={inputClass} value={draft.tool_name} onChange={set('tool_name')} placeholder="e.g. search_curriculum" />}</Field>
         <Field label="Access point">{(c) => <input {...c} className={inputClass} value={draft.access_point_id} onChange={set('access_point_id')} placeholder="access point ID" />}</Field>
-      </div>
-      {expanded && <div id="usage-more-filters" role="group" aria-label="More filters" className={grid}>
+      {expanded && <div id="usage-more-filters" role="group" aria-label="More filters" className={grid + ' col-span-full'}>
         <Field label="Agent">{(c) => <input {...c} className={inputClass} value={draft.actor_id} onChange={set('actor_id')} placeholder="agent / actor ID" />}</Field>
         <Field label="Principal">{(c) => <input {...c} className={inputClass} value={draft.principal_id} onChange={set('principal_id')} placeholder="user / principal ID" />}</Field>
         <Field label="Client">{(c) => <input {...c} className={inputClass} value={draft.client_id} onChange={set('client_id')} placeholder="client ID" />}</Field>
@@ -82,15 +97,7 @@ function FilterBar({ draft, onChange, onApply }: { draft: FilterDraft; onChange:
         <Field label="Usage bound">{(c) => <select {...c} className={selectClass} value={draft.usage_bound} onChange={set('usage_bound')}><option value="">Any</option><option value="lower_bound">lower bound</option><option value="ambiguous">ambiguous</option><option value="partial">partial</option><option value="none">exact (no bound)</option></select>}</Field>
         <Field label="Batch">{(c) => <select {...c} className={selectClass} value={draft.batch} onChange={set('batch')}><option value="">Any exchange</option><option value="true">Provider batches only</option><option value="false">Not batches</option></select>}</Field>
       </div>}
-      <div className="flex flex-wrap items-center gap-3">
-        <Button type="submit" variant="primary">Apply filters</Button>
-        <Button variant="ghost" onClick={() => onChange(emptyDraft)}>Reset fields</Button>
-        <Button variant="link" aria-expanded={expanded} aria-controls="usage-more-filters" onClick={() => setExpanded(!expanded)}>
-          {expanded ? 'Fewer filters' : 'More filters'}{active > 0 ? ` (${active} active)` : ''}
-        </Button>
-      </div>
-    </Panel>
-  </form>
+  </FilterBar>
 }
 
 // ---- summary -------------------------------------------------------------
@@ -98,16 +105,19 @@ function FilterBar({ draft, onChange, onApply }: { draft: FilterDraft; onChange:
 type SortKey = 'requests' | 'input' | 'output' | 'cost'
 const SCALE_FLOOR = 36
 
-function tokenCell(g: api.SummaryGroup, name: api.TokenCounter): string {
+function tokenCell(g: api.SummaryGroup, name: api.TokenCounter): ReactNode {
   const sum = g.tokens[name]
   if (sum === undefined) return api.UNKNOWN
-  const missing = g.tokens_unknown[name]
-  const text = missing !== undefined && api.toBig(missing) > 0n ? `${api.formatCount(sum)} (${unreportedText(missing)})` : api.formatCount(sum)
   // The sum includes counters that are not final; never show it bare.
-  return boundedOf(g) > 0n ? `${text} (incl. ${api.formatCount(boundedOf(g).toString())} bounded)` : text
+  const bounded = boundedOf(g) > 0n ? `incl. ${api.formatCount(boundedOf(g).toString())} bounded` : undefined
+  return <CountCell text={api.formatCount(sum)} missing={g.tokens_unknown[name]} note={bounded} />
 }
 
 const boundedOf = (g: api.SummaryGroup): bigint => api.toBig(g.bounded_usage_records ?? 0)
+
+const hasModality = (g: api.SummaryGroup): boolean => api.MODALITY_COUNTERS.some((n) => g.modality_tokens?.[n] !== undefined)
+const hasUnits = (g: api.SummaryGroup): boolean => api.UNIT_COUNTERS.some((n) => g.units?.[n] !== undefined)
+const hasUnknown = (g: api.SummaryGroup): boolean => api.toBig(g.unknown_usage_records) > 0n || api.toBig(g.unknown_cost_records) > 0n || boundedOf(g) > 0n
 
 /** Modality token splits of a group: subsets of input/output tokens. Splits no record reported are not listed (unknown, not 0). */
 function modalityCell(g: api.SummaryGroup): ReactNode {
@@ -119,7 +129,12 @@ function modalityCell(g: api.SummaryGroup): ReactNode {
 function unitsCell(g: api.SummaryGroup): ReactNode {
   const present = api.UNIT_COUNTERS.filter((n) => g.units?.[n] !== undefined)
   if (!present.length) return '—'
-  return present.map((n) => <div key={n}>{api.UNIT_LABEL[n]}: {api.formatUnit(n, g.units![n])} <span className={muted}>({api.countNoun(g.unit_records?.[n], 'record')})</span></div>)
+  return present.map((n) => (
+    <div key={n}>
+      <div>{api.UNIT_LABEL[n]}</div>
+      <div>{api.formatUnit(n, g.units![n])} <span className={muted}>({api.countNoun(g.unit_records?.[n], 'record')})</span></div>
+    </div>
+  ))
 }
 /** "2 lower bound, 1 partial" for the non-zero bound kinds of a group. */
 function boundedBreakdown(groups: readonly api.SummaryGroup[]): string {
@@ -165,17 +180,22 @@ function Headline({ summary }: { summary: api.UsageSummary }) {
   const units = api.unitHeadlines(summary.groups)
   const unitNames = api.UNIT_COUNTERS.filter((n) => units[n])
   const batchRecords = api.sumCounts(summary.groups.map((g) => g.batch_records))
-  const tokenLine = (label: string, t: api.TokenHeadline) => <p>{label} <strong className="tabular-nums">{t.reported ? api.formatCount(t.total.toString()) : api.UNKNOWN}</strong>{t.reported && t.unknownRecords > 0n && <span className={muted}> ({unreportedText(t.unknownRecords.toString())})</span>}</p>
+  const tokenLine = (label: string, t: api.TokenHeadline) => `${label} ${t.reported ? api.formatCount(t.total.toString()) : api.UNKNOWN}`
+  const unreportedNote = tokenUnreportedNote(input, output)
+  const tokenDetail = unreportedNote || unknownUsage > 0n || bounded > 0n ? <div className="space-y-1">
+    {unreportedNote && <p>{unreportedNote}</p>}
+    {unknownUsage > 0n && <p>{api.countNoun(unknownUsage.toString(), 'record')} reported no usage at all</p>}
+    {bounded > 0n && <Notice tone="warning" role="note" className="text-xs">Not final: includes {api.countNoun(bounded.toString(), 'bounded record')} ({boundedBreakdown(summary.groups)}). Their counters are summed as reported.</Notice>}
+  </div> : undefined
   return <section aria-label="Usage totals" className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-    <div role="group" aria-label="Requests"><Stat label="Requests" value={api.formatCount(requests.toString())} detail={`${api.countNoun(errors.toString(), 'error')} · ${api.formatCount(denied.toString())} denied · ${api.countNoun(summary.records_scanned, 'record')} scanned`} /></div>
-    <Panel className="space-y-1"><div role="group" aria-label="Tokens" className="space-y-1"><p className={muted}>Tokens</p>{tokenLine('Input', input)}{tokenLine('Output', output)}{unknownUsage > 0n && <p className={muted}>{api.countNoun(unknownUsage.toString(), 'record')} reported no usage at all</p>}{bounded > 0n && <Notice tone="warning" role="note" className="text-xs">Not final: includes {api.countNoun(bounded.toString(), 'bounded record')} ({boundedBreakdown(summary.groups)}). Their counters are summed as reported.</Notice>}</div></Panel>
-    {(unitNames.length > 0 || batchRecords > 0n) && <Panel><div role="group" aria-label="Units" className="space-y-1"><p className={muted}>Units (not tokens)</p>
-      {unitNames.length === 0 ? <p>No unit usage reported</p> : <ul className="space-y-1">{unitNames.map((n) => <li key={n}>{api.UNIT_LABEL[n]} <strong className="tabular-nums">{api.formatUnit(n, units[n]!.total.toString())}</strong> <span className={muted}>({api.countNoun(units[n]!.records.toString(), 'record')})</span></li>)}</ul>}
-      <p className={muted}>Durations and image counts are separate from token totals and are never added to them.{batchRecords > 0n && ` ${api.countNoun(batchRecords.toString(), 'batch record')}.`}</p></div></Panel>}
-    <Panel><div role="group" aria-label="Cost" className="space-y-1"><p className={muted}>Cost (per currency and basis)</p>
-      {costs.length === 0 ? <p>unknown</p> : <ul className="space-y-1">{costs.map((c) => <li key={`${c.currency}-${c.basis}`}><strong className="tabular-nums">{api.formatTotal(c)}</strong> <span className={muted}>{c.basis} · {api.countNoun(c.records, 'record')}</span></li>)}</ul>}
-      {unknownCost > 0n && <p className={muted}>{api.countNoun(unknownCost.toString(), 'record')} {api.countVerb(unknownCost.toString())} unknown cost (no price configured and not settled by quota); they are not counted above.</p>}
-    </div></Panel>
+    <div role="group" aria-label="Requests" className="grid"><Stat label="Requests" value={api.formatCount(requests.toString())} detail={`${api.countNoun(errors.toString(), 'error')} · ${api.formatCount(denied.toString())} denied · ${api.countNoun(summary.records_scanned, 'record')} scanned`} /></div>
+    <div role="group" aria-label="Tokens" className="grid"><Stat label="Tokens" lines={[tokenLine('Input', input), tokenLine('Output', output)]} detail={tokenDetail} /></div>
+    {(unitNames.length > 0 || batchRecords > 0n) && <div role="group" aria-label="Units" className="grid"><Stat label="Units (not tokens)"
+      lines={unitNames.length === 0 ? ['No unit usage reported'] : unitNames.map((n) => <>{api.UNIT_LABEL[n]} {api.formatUnit(n, units[n]!.total.toString())} <span className={muted + ' font-normal'}>({api.countNoun(units[n]!.records.toString(), 'record')})</span></>)}
+      detail={`Durations and image counts are separate from token totals and are never added to them.${batchRecords > 0n ? ` ${api.countNoun(batchRecords.toString(), 'batch record')}.` : ''}`} /></div>}
+    <div role="group" aria-label="Cost" className="grid"><Stat label="Cost (per currency and basis)"
+      lines={costs.length === 0 ? [api.UNKNOWN] : costs.map((c) => <>{api.formatTotal(c)} <span className={muted + ' font-normal'}>{c.basis} · {api.countNoun(c.records, 'record')}</span></>)}
+      detail={unknownCost > 0n ? `${api.countNoun(unknownCost.toString(), 'record')} ${api.countVerb(unknownCost.toString())} unknown cost (no price configured and not settled by quota); they are not counted above.` : undefined} /></div>
   </section>
 }
 
@@ -194,6 +214,12 @@ function Breakdown({ summary }: { summary: api.UsageSummary }) {
   const maxRequests = summary.groups.reduce((m, g) => Math.max(m, Number(g.requests)), 0)
   const bucketed = Boolean(summary.bucket)
   const hasFeedback = summary.groups.some((g) => g.feedback !== undefined)
+  // A column is left out only when no row has anything to show in it. A column that holds "unknown" or a value stays.
+  const showModality = summary.groups.some(hasModality)
+  const showUnits = summary.groups.some(hasUnits)
+  const showBatch = summary.groups.some((g) => g.batch_records !== undefined)
+  const showUnknown = summary.groups.some(hasUnknown)
+  const hidden = [!showModality && 'modality tokens', !showUnits && 'units', !showBatch && 'batch', !showUnknown && 'unknown'].filter(Boolean)
   const header = (key: SortKey, label: string, align?: 'right') => <Th align={align} aria-sort={sort.key === key ? (sort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}>
     <Button variant="ghost" size="sm" className={align === 'right' ? '-mr-2.5' : '-ml-2.5'} aria-label={`Sort by ${label}`} onClick={() => setSort((s) => ({ key, dir: s.key === key && s.dir === 'desc' ? 'asc' : 'desc' }))}>{label}{sort.key === key ? (sort.dir === 'asc' ? ' ▲' : ' ▼') : ''}</Button>
   </Th>
@@ -203,29 +229,30 @@ function Breakdown({ summary }: { summary: api.UsageSummary }) {
       <thead><tr>
         <Th>{summary.group_by.length ? summary.group_by.map(groupName).join(' · ') : 'Group'}</Th>
         {bucketed && <Th>Bucket</Th>}
-        {header('requests', 'Requests', 'right')}{header('input', 'Input tokens', 'right')}{header('output', 'Output tokens', 'right')}<Th align="right">Cache write tokens</Th><Th title="Splits that are part of the input or output tokens">Modality tokens</Th><Th title="Durations and image counts; not tokens">Units</Th><Th align="right">Batch</Th>{header('cost', 'Cost', 'right')}
-        <Th align="right">Errors / denied</Th>{hasFeedback && <Th>Feedback</Th>}<Th>Unknown</Th>
+        {header('requests', 'Requests', 'right')}{header('input', 'Input tokens', 'right')}{header('output', 'Output tokens', 'right')}<Th align="right">Cache write tokens</Th>{showModality && <Th title="Splits that are part of the input or output tokens">Modality tokens</Th>}{showUnits && <Th title="Durations and image counts; not tokens">Units</Th>}{showBatch && <Th align="right">Batch</Th>}{header('cost', 'Cost', 'right')}
+        <Th align="right" className="whitespace-nowrap">Errors / denied</Th>{hasFeedback && <Th>Feedback</Th>}{showUnknown && <Th>Unknown</Th>}
       </tr></thead>
       <tbody>{rows.map(({ g }, i) => {
         const width = maxRequests > 0 ? Math.max(2, Math.round((Number(g.requests) / maxRequests) * 100)) : 0
         return <tr key={`${groupLabel(g, summary.group_by)}-${g.bucket_start ?? ''}-${i}`}>
-          <Th rowHeader className="min-w-40 align-top text-sm font-normal text-fg">{groupLabel(g, summary.group_by)}</Th>
+          <Th rowHeader className="min-w-40">{groupLabel(g, summary.group_by)}</Th>
           {bucketed && <Td mono>{g.bucket_start ?? '—'}</Td>}
           <Td numeric><div>{api.formatCount(g.requests)}</div><div aria-hidden="true" className="ml-auto mt-1 h-1.5 w-24 rounded-md bg-surface"><div className="h-1.5 rounded-md bg-muted" style={{ width: `${width}%` }} /></div></Td>
           <Td numeric>{tokenCell(g, 'input_tokens')}</Td>
           <Td numeric>{tokenCell(g, 'output_tokens')}</Td>
           <Td numeric>{tokenCell(g, 'cache_write_tokens')}</Td>
-          <Td className="text-xs">{modalityCell(g)}</Td>
-          <Td className="text-xs">{unitsCell(g)}</Td>
-          <Td numeric>{g.batch_records === undefined ? '—' : api.formatCount(g.batch_records)}</Td>
+          {showModality && <Td className="text-xs">{modalityCell(g)}</Td>}
+          {showUnits && <Td className="text-xs">{unitsCell(g)}</Td>}
+          {showBatch && <Td numeric>{g.batch_records === undefined ? '—' : api.formatCount(g.batch_records)}</Td>}
           <Td numeric className="whitespace-nowrap">{g.cost.length === 0 ? api.UNKNOWN : g.cost.map((c) => <div key={`${c.currency}-${c.basis}`}>{api.formatTotal(c)} <span className={muted}>{c.basis}</span></div>)}</Td>
           <Td numeric>{api.formatCount(g.errors)} / {api.formatCount(g.denied)}</Td>
           {hasFeedback && <Td className="text-xs">{api.feedbackText(g.feedback)}</Td>}
-          <Td className="text-xs">{api.toBig(g.unknown_usage_records) === 0n && api.toBig(g.unknown_cost_records) === 0n && boundedOf(g) === 0n ? '—' : <span>{(api.toBig(g.unknown_usage_records) > 0n || api.toBig(g.unknown_cost_records) > 0n) && <>usage: {api.formatCount(g.unknown_usage_records)}<br />cost: {api.formatCount(g.unknown_cost_records)}</>}{boundedOf(g) > 0n && <><br />bounded: {api.formatCount(boundedOf(g).toString())} ({boundedBreakdown([g])})</>}</span>}</Td>
+          {showUnknown && <Td className="text-xs">{!hasUnknown(g) ? '—' : <span>{(api.toBig(g.unknown_usage_records) > 0n || api.toBig(g.unknown_cost_records) > 0n) && <>usage: {api.formatCount(g.unknown_usage_records)}<br />cost: {api.formatCount(g.unknown_cost_records)}</>}{boundedOf(g) > 0n && <><br />bounded: {api.formatCount(boundedOf(g).toString())} ({boundedBreakdown([g])})</>}</span>}</Td>}
         </tr>
       })}</tbody>
     </Table>
-    <p className={muted}>Modality tokens are part of the input or output tokens. Units are durations and image counts, never tokens, and are not added to token totals.</p>
+    {(showModality || showUnits) && <p className={muted}>{[showModality && 'Modality tokens are part of the input or output tokens.', showUnits && 'Units are durations and image counts, never tokens, and are not added to token totals.'].filter(Boolean).join(' ')}</p>}
+    {hidden.length > 0 && <p className={muted}>Hidden: {hidden.join(', ')}; no row has a value.</p>}
     {currencies.length > 0 && <p className={muted}>Cost sorting uses {sortCurrency}; groups with no {sortCurrency} cost sort last. Settled, estimated and reported amounts are never added together.</p>}
   </div>
 }
@@ -392,7 +419,7 @@ function RecordsSection({ filter }: { filter: api.UsageFilter }) {
           <Td numeric className="whitespace-nowrap">{r.latency_ms} ms</Td>
         </tr>)}</tbody>
       </Table>}
-    {page && <Pager page={cursors.length} previousLabel="Newer" nextLabel="Older" hasPrevious={cursors.length > 1} hasNext={!!page.next_cursor} onPrevious={() => setCursors((c) => c.slice(0, -1))} onNext={() => setCursors((c) => [...c, page.next_cursor!])} />}
+    {page && page.records.length > 0 && <Pager disabled={query.isFetching} page={cursors.length} previousLabel="Newer" nextLabel="Older" hasPrevious={cursors.length > 1} hasNext={!!page.next_cursor} onPrevious={() => setCursors((c) => c.slice(0, -1))} onNext={() => setCursors((c) => [...c, page.next_cursor!])} />}
     {selected && <RecordDrawer record={selected} onClose={() => setSelected(null)} traceUrlTemplate={config.data?.trace_url_template} feedback={detail.data?.feedback ?? null} onRate={config.data?.feedback ? (score) => rate.mutate(score) : undefined} />}
   </Section>
 }
@@ -401,9 +428,9 @@ function RecordsSection({ filter }: { filter: api.UsageFilter }) {
 
 export default function Usage() {
   const access = useAccess()
-  const [draft, setDraft] = useState<FilterDraft>(emptyDraft)
-  const [applied, setApplied] = useState<api.UsageFilter>(() => buildFilter(emptyDraft))
-  const { hash } = useLocation()
+  const { hash, search } = useLocation()
+  const [draft, setDraft] = useState<FilterDraft>(() => draftFromQuery(search))
+  const [applied, setApplied] = useState<api.UsageFilter>(() => buildFilter(draftFromQuery(search)))
   // /usage#model-prices lands on the prices, which sit below the records.
   useEffect(() => {
     if (hash !== '#model-prices' || !access.isOperator) return
@@ -411,7 +438,7 @@ export default function Usage() {
   }, [hash, access.isOperator])
   return <Page>
     <PageHeader title="Usage" description={access.isAdmin ? 'Requests, tokens and cost of every model and tool call in this tenant.' : 'Requests, tokens and cost of your own model and tool calls.'} />
-    <FilterBar draft={draft} onChange={setDraft} onApply={() => setApplied(buildFilter(draft))} />
+    <UsageFilters draft={draft} onChange={setDraft} onApply={() => setApplied(buildFilter(draft))} />
     <SummarySection filter={applied} />
     <RecordsSection filter={applied} />
     {access.isOperator && <UsagePrices />}

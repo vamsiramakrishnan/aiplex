@@ -1,11 +1,13 @@
-import { Fragment, useEffect, useRef, useState } from 'react'
+import { Fragment, type ReactNode, useEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import * as api from '../api/modelSurfaces'
 import ModelSurfaceEditor from './ModelSurfaceEditor'
 import SurfaceCapacityPanel from './SurfaceCapacityPanel'
-import { Button, ConfirmAction, EmptyState, Loading, LoadError, Notice, Section, Table, Td, Th } from './ui'
+import { Button, Code, ConfirmAction, EmptyState, Loading, LoadError, Notice, Section, Table, Td, Th } from './ui'
 
-const authCell = (s: api.SurfaceSpec, provider?: string) => s.identity_ref ? `identity reference: ${s.identity_ref}` : s.auth?.secret_ref ? `secret reference: ${s.auth.secret_ref}` : s.auth ? `credential: ${s.auth.type}` : provider ? api.UNKNOWN : 'server identity (Google Cloud)'
+// The column header says these are references; the cell names the kind (secret or identity) and the reference.
+const refCell = (kind: string, ref: string): ReactNode => <span className="whitespace-nowrap"><span className="text-muted">{kind}</span> <Code nowrap>{ref}</Code></span>
+const authCell = (s: api.SurfaceSpec, provider?: string): ReactNode => s.identity_ref ? refCell('identity', s.identity_ref) : s.auth?.secret_ref ? refCell('secret', s.auth.secret_ref) : s.auth ? `credential: ${s.auth.type}` : provider ? api.UNKNOWN : 'server identity (Google Cloud)'
 
 /** Model surfaces: list, add/edit with the provider-driven editor, capacity, delete. */
 export default function ModelSurfacesPanel() {
@@ -48,23 +50,23 @@ export default function ModelSurfacesPanel() {
       : query.isError ? <LoadError what="model surfaces" error={query.error} onRetry={() => void query.refetch()} />
       : query.data.length === 0 ? <EmptyState>No model surfaces are configured. Add one to let callers reach a provider.</EmptyState>
       : <Table caption="Model surfaces">
-        <thead><tr>{['ID', 'Provider', 'Protocol', 'Operations', 'Models', 'Credential (reference)', 'Capacity policy'].map(h => <Th key={h}>{h}</Th>)}<Th align="right">Revision</Th><Th>Actions</Th></tr></thead>
+        <thead><tr>{['ID', 'Provider', 'Protocol', 'Operations', 'Models', 'Credential (reference)', 'Capacity policy'].map(h => <Th key={h}>{h}</Th>)}<Th><span className="sr-only">Actions</span></Th></tr></thead>
         <tbody>{query.data.map(r => {
           const provider = r.spec.surface.provider?.id
           return <Fragment key={r.id}>
             <tr>
-              <Th rowHeader className="whitespace-nowrap align-top font-normal text-fg">{r.id}</Th>
-              <Td>{provider ? (api.PROVIDER_LABELS[provider as api.ProviderId] ?? provider) : 'Google Cloud'}</Td><Td>{r.spec.surface.protocol}</Td>
-              <Td numeric>{r.spec.surface.operations ? r.spec.surface.operations.length : api.UNKNOWN}</Td><Td>{(r.spec.surface.models ?? []).join(', ') || '—'}</Td>
-              <Td>{authCell(r.spec, provider)}</Td><Td>{r.spec.capacity_policy ? 'on' : 'off'}</Td><Td numeric>{r.revision}</Td>
-              <Td className="whitespace-nowrap"><span className="inline-flex items-center gap-2">
+              <Th rowHeader className="whitespace-nowrap">{r.id}</Th>
+              <Td>{provider ? (api.PROVIDER_LABELS[provider as api.ProviderId] ?? provider) : 'Google Cloud'}</Td><Td mono>{r.spec.surface.protocol}</Td>
+              <Td numeric>{r.spec.surface.operations ? r.spec.surface.operations.length : api.UNKNOWN}</Td><Td mono>{(r.spec.surface.models ?? []).length ? (r.spec.surface.models ?? []).map(m => <span key={m} className="block">{m}</span>) : '—'}</Td>
+              <Td>{authCell(r.spec, provider)}</Td><Td>{r.spec.capacity_policy ? 'on' : 'off'}</Td>
+              <Td className="whitespace-nowrap"><span className="inline-flex items-center gap-1.5">
                 {provider ? <Button size="sm" aria-label={`Edit surface ${r.id}`} onClick={() => { setEditing({ record: r }); setMessage('') }}>Edit</Button> : <span className="text-xs text-muted">Edit with the CLI or API</span>}
                 {provider && <Button size="sm" aria-label={`Capacity of surface ${r.id}`} onClick={() => setCapacityOf(capacityOf === r.id ? null : r.id)}>Capacity</Button>}
                 <Button ref={el => { deleteButtons.current[r.id] = el }} size="sm" variant="danger" aria-label={`Delete surface ${r.id}`} onClick={() => { setConfirmDelete(r); setMessage('') }}>Delete</Button>
               </span></Td>
             </tr>
             {confirmDelete?.id === r.id && <ConfirmAction
-              colSpan={9}
+              colSpan={8}
               message={<>Delete model surface <strong>{r.id}</strong>? Callers can no longer use it to reach its provider. This cannot be undone.</>}
               pending={busy}
               pendingLabel="Deleting…"

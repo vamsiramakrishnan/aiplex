@@ -8,6 +8,7 @@ import {
 import {
   Button, Code, ConfirmAction, DescriptionList, EmptyState, Field, LoadError, Loading, Notice, Panel, Section, StatusBadge, Table, Td, Th, Time,
   checkboxClass, inputClass, selectClass, textareaClass,
+  ReloadButton,
 } from '../components/ui'
 import { formatTime } from '../lib/format'
 
@@ -24,11 +25,12 @@ const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : und
 const strings = (v: unknown): string[] => (isList(v) ? v.filter((x): x is string => typeof x === 'string') : [])
 const groupsOf = (v: unknown): GroupRef[] => (isList(v) ? v.filter((g): g is GroupRef => !!g && typeof (g as GroupRef).source === 'string' && typeof (g as GroupRef).id === 'string') : [])
 
-function unitSuffix(unit: string | undefined, currency: string | undefined): string {
-  if (unit === 'cost') return currency ? ` ${currency}` : ''
-  return unit ? ` ${unit}` : ''
+// Money reads as elsewhere in the Console, currency first ("USD 12.50"); other units follow the figure ("200 requests").
+function withUnit(v: string, unit: string | undefined, currency: string | undefined): string {
+  if (unit === 'cost') return currency ? `${currency} ${v}` : v
+  return unit ? `${v} ${unit}` : v
 }
-const amountText = (v: unknown, unit: string | undefined, currency: string | undefined) => (typeof v === 'string' && v !== '' ? `${v}${unitSuffix(unit, currency)}` : 'unknown')
+const amountText = (v: unknown, unit: string | undefined, currency: string | undefined) => (typeof v === 'string' && v !== '' ? withUnit(v, unit, currency) : 'unknown')
 
 function windowText(w: BudgetSpec['window'] | undefined): string {
   if (!w || typeof w !== 'object') return 'unknown'
@@ -104,7 +106,7 @@ function spenderText(p: NonNullable<BudgetStatus['top_spenders']>[number], unit:
   } else if (unit === 'cost') {
     const c = isList(p.cost) ? p.cost.find((x) => x && x.currency === currency) : undefined
     const amt = c ? [c.amount_decimal, c.amount].find((x) => typeof x === 'string' && x !== '') : undefined
-    parts.push(amt ? `${amt} ${currency ?? ''}${c?.basis ? ` (${c.basis})` : ''}`.trim() : 'cost unknown')
+    parts.push(amt ? `${withUnit(amt, 'cost', currency)}${c?.basis ? ` (${c.basis})` : ''}` : 'cost unknown')
     parts.push(typeof p.unknown_cost_records === 'number' ? `${p.unknown_cost_records} records of unknown cost` : 'records of unknown cost: unknown')
   } else {
     parts.push(typeof p.requests === 'number' ? `${p.requests} requests` : 'requests unknown')
@@ -132,14 +134,14 @@ export default function Budgets() {
   const sorted = rows ? [...rows].sort((a, b) => a.id.localeCompare(b.id)) : undefined
   const detail = selected && sorted ? sorted.find((r) => r.id === selected) : undefined
   const adminReason = access.reason('admin')
-  const addReason = adminReason ?? (form ? 'The budget form is already open.' : undefined)
+  const addReason = adminReason ?? (off ? QUOTAPLEX_OFF : undefined) ?? (form ? 'The budget form is already open.' : undefined)
   return <>
     <Section
       title="Budgets"
       description="A budget caps spend, tokens or requests for a team or project, above each caller's own quota. QuotaPlex enforces it."
       actions={<>
-        <Button variant="primary" disabled={off} disabledReason={addReason} onClick={() => setForm({ mode: 'create' })}>Add budget</Button>
-        <Button disabled={list.isFetching} onClick={reload}>{list.isFetching ? 'Reloading…' : 'Reload'}</Button>
+        <Button variant="primary" disabledReason={addReason} onClick={() => setForm({ mode: 'create' })}>Add budget</Button>
+        <ReloadButton onClick={reload} fetching={list.isFetching} />
       </>}
     >
     {access.isAdmin && form && <BudgetForm key={form.mode === 'edit' ? `${form.record.id}@${form.record.revision ?? '?'}` : 'create'} form={form}
@@ -215,7 +217,7 @@ function Row({ record: r, stale, adminReason, editing, open, onToggle, onEdit, o
       <Td className="whitespace-nowrap">
         <span className="inline-flex items-center gap-2">
           <Button size="sm" disabled={editing} disabledReason={why} aria-label={`Edit ${r.id}`} onClick={onEdit}>Edit</Button>
-          <Button variant="danger" size="sm" disabled={confirming} disabledReason={why} aria-label={`Delete ${r.id}`} onClick={() => { remove.reset(); setConfirming(true) }}>Delete</Button>
+          <Button variant="danger" size="sm" disabledReason={why} aria-expanded={confirming} aria-label={`Delete ${r.id}`} onClick={() => { remove.reset(); setConfirming(true) }}>Delete</Button>
         </span>
       </Td>
     </tr>
@@ -261,7 +263,7 @@ function Detail({ record: r }: { record: BudgetRecord }) {
     {q.isError && <Notice tone="denied" role="alert">{isQuotaplexRequired(q.error) ? QUOTAPLEX_OFF : `Could not load this budget's status: ${msg(q.error)}.`}{s ? ` Shown from the last successful refresh at ${formatTime(new Date(q.dataUpdatedAt).toISOString())}.` : ' Its counters are unknown.'}</Notice>}
     {s && <>
       <Section level={3} title="Threshold events">
-        {events ? (events.length ? <ul className="text-sm">{events.map((e) => <li key={e.percent}>{e.percent}% reached{e.at ? <> at <Time value={e.at} /></> : ''}{typeof e.consumed === 'string' ? `, ${e.consumed} used` : ''}</li>)}</ul> : <p className="text-sm">none</p>)
+        {events ? (events.length ? <ul className="text-sm">{events.map((e) => <li key={e.percent}>{e.percent}% reached{e.at ? <> at <Time value={e.at} /></> : ''}{typeof e.consumed === 'string' ? `, ${amountText(e.consumed, unit, currency)} used` : ''}</li>)}</ul> : <p className="text-sm">none</p>)
           : <p className="text-sm">{full ? 'none' : 'unknown: this view does not include them'}</p>}
       </Section>
       <Section level={3} title="Child budgets">

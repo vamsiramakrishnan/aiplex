@@ -2,10 +2,10 @@ import { Fragment, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { exportAuditNDJSON, listAuditEvents, type AuditEvent, type AuditFilter } from '../api/audit'
 import { ErrorNotice, isForbidden } from '../components/Forbidden'
-import { useToast } from '../components/Toast'
 import {
-  Button, Code, DescriptionList, EmptyState, Field, LoadError, Loading, Page, PageHeader, Panel, Section,
-  Pager, StatusBadge, Table, Td, Th, Time, inputClass, selectClass, type Tone,
+  Button, Code, DescriptionList, EmptyState, Field, FilterBar, LoadError, Loading, Page, PageHeader, Section,
+  Notice, Pager, StatusBadge, Table, Td, Th, Time, inputClass, selectClass, type Tone,
+  ReloadButton,
 } from '../components/ui'
 import { useAccess } from '../hooks/useAccess'
 import ShortId from '../components/ShortId'
@@ -38,11 +38,11 @@ function codeTone(code: number): Tone {
 
 export default function AuditLog() {
   const access = useAccess()
-  const toast = useToast()
   const [filter, setFilter] = useState<AuditFilter>({ limit: 50 })
   const [cursors, setCursors] = useState<string[]>([])
   const [expanded, setExpanded] = useState<string | null>(null)
   const [exporting, setExporting] = useState(false)
+  const [exportResult, setExportResult] = useState<{ ok: boolean; text: string } | null>(null)
 
   const query = useQuery({
     queryKey: ['audit-events', filter],
@@ -52,6 +52,7 @@ export default function AuditLog() {
 
   async function handleExport() {
     setExporting(true)
+    setExportResult(null)
     try {
       const ndjson = await exportAuditNDJSON({ ...filter, cursor: undefined, limit: undefined })
       const blob = new Blob([ndjson], { type: 'application/x-ndjson' })
@@ -61,9 +62,9 @@ export default function AuditLog() {
       a.download = `aiplex-audit-${new Date().toISOString().slice(0, 10)}.ndjson`
       a.click()
       URL.revokeObjectURL(url)
-      toast.success('Exported SIEM audit log (NDJSON).')
+      setExportResult({ ok: true, text: 'Exported SIEM audit log (NDJSON).' })
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'SIEM export failed.')
+      setExportResult({ ok: false, text: err instanceof Error ? err.message : 'SIEM export failed.' })
     } finally {
       setExporting(false)
     }
@@ -91,17 +92,17 @@ export default function AuditLog() {
         title="Audit log"
         description="A content-free record of control-plane changes, each tied to its principal, tenant, request ID and trace ID; secrets and prompts are never logged."
         actions={<>
-          <Button onClick={() => query.refetch()}>Reload</Button>
-          {access.isAdmin && (
-            <Button variant="secondary" disabled={exporting} onClick={handleExport}>
-              {exporting ? 'Exporting…' : 'Export SIEM NDJSON'}
-            </Button>
-          )}
+          <ReloadButton onClick={() => void query.refetch()} fetching={query.isFetching} />
+          <Button variant="secondary" disabled={exporting} disabledReason={access.reason('admin')} onClick={handleExport}>
+            {exporting ? 'Exporting…' : 'Export SIEM NDJSON'}
+          </Button>
         </>}
       />
 
-      <Panel className="flex flex-wrap items-end gap-4">
-        <Field label="Resource kind" className="w-44">
+      {exportResult && <Notice tone={exportResult.ok ? 'ok' : 'denied'} role={exportResult.ok ? 'status' : 'alert'}>{exportResult.text}</Notice>}
+
+      <FilterBar label="Audit filters">
+        <Field label="Resource kind">
           {(control) => (
             <select {...control} value={filter.resource_kind ?? ''} className={selectClass}
               onChange={(e) => { setCursors([]); setFilter((f) => ({ ...f, resource_kind: e.target.value || undefined, cursor: undefined })) }}>
@@ -110,7 +111,7 @@ export default function AuditLog() {
             </select>
           )}
         </Field>
-        <Field label="Action" className="w-44">
+        <Field label="Action">
           {(control) => (
             <select {...control} value={filter.action ?? ''} className={selectClass}
               onChange={(e) => { setCursors([]); setFilter((f) => ({ ...f, action: e.target.value || undefined, cursor: undefined })) }}>
@@ -119,13 +120,13 @@ export default function AuditLog() {
             </select>
           )}
         </Field>
-        <Field label="Search path, resource, or principal" className="min-w-64 flex-1">
+        <Field label="Search path, resource, or principal">
           {(control) => (
             <input {...control} type="search" value={filter.q ?? ''} placeholder="/api/v1/budgets or principal…" className={inputClass}
               onChange={(e) => { setCursors([]); setFilter((f) => ({ ...f, q: e.target.value || undefined, cursor: undefined })) }} />
           )}
         </Field>
-      </Panel>
+      </FilterBar>
 
       <Section title="Events">
         {query.isError ? (
@@ -154,6 +155,7 @@ export default function AuditLog() {
                 const detailId = `audit-detail-${ev.id}`
                 const details = [
                   { term: 'Path', detail: <Code>{ev.path}</Code> },
+                  ...(ev.resource_id ? [{ term: 'Resource ID', detail: <Code>{ev.resource_id}</Code> }] : []),
                   { term: 'Tenant ID', detail: <Code>{ev.tenant_id}</Code> },
                   { term: 'Audit ID', detail: <Code>{ev.id}</Code> },
                   { term: 'Request ID', detail: ev.request_id ? <Code>{ev.request_id}</Code> : 'unknown' },
@@ -162,17 +164,15 @@ export default function AuditLog() {
                 ]
                 return (
                   <Fragment key={ev.id}>
-                    <tr onClick={() => setExpanded(isOpen ? null : ev.id)} className="cursor-pointer hover:bg-surface">
-                      <Td className="whitespace-nowrap">
-                        <Button variant="ghost" size="sm" aria-expanded={isOpen} aria-controls={detailId} className="-ml-2.5 tabular-nums"><Time value={ev.timestamp} /></Button>
-                      </Td>
+                    <tr>
+                      <Td className="whitespace-nowrap tabular-nums"><Time value={ev.timestamp} /></Td>
                       <Td>
                         <span className="font-mono text-xs font-medium">{ev.method}</span>
                         <span className="ml-1.5 text-muted">{ev.action}</span>
                       </Td>
                       <Td>
-                        <span className="font-medium">{ev.resource_kind}</span>
-                        {ev.resource_id && <span className="ml-1.5"><Code>{ev.resource_id}</Code></span>}
+                        <Button variant="link" aria-expanded={isOpen} aria-controls={detailId} onClick={() => setExpanded(isOpen ? null : ev.id)}>{ev.resource_kind}</Button>
+                        {ev.resource_id && <span className="ml-1.5"><Code nowrap><ShortId value={ev.resource_id} /></Code></span>}
                       </Td>
                       <Td mono><ShortId value={ev.principal_id} /></Td>
                       <Td><StatusBadge status={String(ev.status_code)} tone={codeTone(ev.status_code)} /></Td>
@@ -191,7 +191,7 @@ export default function AuditLog() {
             </tbody>
           </Table>
         )}
-        {query.data && !query.isError && (
+        {query.data && !query.isError && events.length > 0 && (
           <Pager
             page={cursors.length + 1}
             hasPrevious={cursors.length > 0}
@@ -200,6 +200,7 @@ export default function AuditLog() {
             nextLabel="Older"
             onPrevious={prevPage}
             onNext={() => nextPage(query.data!.next_cursor!)}
+            disabled={query.isFetching}
             summary={`${events.length} ${events.length === 1 ? 'event' : 'events'} on this page`}
           />
         )}

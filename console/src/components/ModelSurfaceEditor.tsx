@@ -88,10 +88,10 @@ export default function ModelSurfaceEditor({ record, onClose }: { record?: api.S
   }
 
   return <Panel><form aria-label={editing ? `Edit model surface ${draft.id}` : 'Add model surface'} onSubmit={e => void save(e)} className="space-y-5">
-    <Section level={3} title={editing ? `Edit model surface (revision ${current!.revision})` : 'Add model surface'} />
+    <Section as="div" level={3} title={editing ? `Edit model surface (revision ${current!.revision})` : 'Add model surface'} />
     {problems.length > 0 && <Notice tone="denied" role="alert"><ul className="list-disc pl-5">{problems.map(p => <li key={p}>{p}</li>)}</ul></Notice>}
     {message && <Notice tone="denied" role="alert">{message}</Notice>}
-    {conflict && <Notice tone="warning" role="alert"><p>This surface was changed by someone else (or already exists), so nothing was saved.</p><div className="mt-2"><Button size="sm" disabled={busy} onClick={() => void loadLatest()}>Load latest revision</Button></div></Notice>}
+    {conflict && <Notice tone="warning" role="alert"><p>This surface was changed by someone else (or already exists), so nothing was saved.</p><div className="mt-2"><Button size="sm" disabled={busy} onClick={() => void loadLatest()}>Reload latest version</Button></div></Notice>}
 
     <div className="grid gap-3 sm:grid-cols-2">
       <Labeled label="Surface ID"><input className={inputClass} {...bind('id')} readOnly={editing} /></Labeled>
@@ -134,7 +134,7 @@ export default function ModelSurfaceEditor({ record, onClose }: { record?: api.S
           <input type="checkbox" className={checkboxClass} checked={draft.operationIds.includes(o.id)} onChange={() => toggleOperation(o.id)} />
           <span><span className="font-mono text-xs">{o.id}</span><span className={`${muted} block`}>{o.method} {o.path} · {o.transport}</span></span>
         </label></li>)}</ul>
-        {draft.operationIds.filter(id => !d.operations.some(o => o.id === id)).map(id => <p key={id} className="text-xs text-status-warning-fg">{id} is selected but is not in this provider&apos;s catalog; the server will reject it unless you clear it.</p>)}
+        {draft.operationIds.filter(id => !d.operations.some(o => o.id === id)).map(id => <Notice key={id} tone="warning" role="note">{id} is selected but is not in this provider&apos;s catalog; the server will reject it unless you clear it.</Notice>)}
       </fieldset>
 
       <fieldset className="space-y-2"><legend className={legend}>Credential (a reference, never a value)</legend>

@@ -4,7 +4,7 @@ import { getSubject, type OverviewAccessItem, type OverviewAccessPointQuota, typ
 import { errorStatus } from '../api/accessPoints'
 import { countNoun } from '../api/usage'
 import { CostText, RequestsText, TokensText, UsageGroupsTable, LastSeen } from './OverviewUsageCells'
-import { Button, Code, DescriptionList, EmptyState, Loading, LoadError, Notice, Panel, Section, StatusBadge, Table, Td, Th, toneText, type Tone } from './ui'
+import { Button, Code, DescriptionList, EmptyState, Loading, LoadError, Notice, Panel, Section, StatusBadge, Table, Td, Th, type Tone } from './ui'
 
 export interface AccessLabel { text: string; tone: 'granted' | 'unknown' | 'denied' | 'conditional' }
 
@@ -22,10 +22,6 @@ export function accessLabel(item: Pick<OverviewAccessItem, 'state' | 'reasons'>)
   return { text: 'Unknown', tone: 'unknown' }
 }
 const STATUS_TONE: Record<AccessLabel['tone'], Tone> = { granted: 'ok', denied: 'unknown', unknown: 'warning', conditional: 'warning' }
-const TONE = {
-  granted: toneText('ok'), denied: 'text-muted',
-  unknown: toneText('warning'), conditional: toneText('warning'),
-} as const
 
 function AccessTable({ title, items }: { title: string; items: OverviewAccessItem[] | null }) {
   if (!items || items.length === 0) return <EmptyState>No {title.toLowerCase()} are reachable through the access points considered.</EmptyState>
@@ -111,7 +107,7 @@ function Body({ d }: { d: SubjectDetail }) {
         {(d.access_points ?? []).length === 0 ? <EmptyState>No access points were evaluated for this subject.</EmptyState> : (
           <ul className="space-y-1 text-sm">
             {d.access_points!.map(a => (
-              <li key={a.id}><Code>{a.id}</Code>: <strong className={a.admits === 'yes' ? TONE.granted : a.admits === 'no' ? TONE.denied : TONE.unknown}>{a.admits === 'yes' ? 'Admitted' : a.admits === 'no' ? 'Not admitted' : 'Unknown'}</strong> <span className="text-xs text-muted">{a.reason}</span></li>
+              <li key={a.id}><Code>{a.id}</Code>: <StatusBadge status={a.admits === 'yes' ? 'Admitted' : a.admits === 'no' ? 'Not admitted' : 'Unknown'} tone={a.admits === 'yes' ? 'ok' : a.admits === 'no' ? 'unknown' : 'warning'} /> <span className="text-xs text-muted">{a.reason}</span></li>
             ))}
           </ul>
         )}

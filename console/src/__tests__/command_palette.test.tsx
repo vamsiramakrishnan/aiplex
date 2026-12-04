@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, within } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import Layout from '../components/Layout'
@@ -16,6 +17,12 @@ vi.mock('../components/navItems', async (orig) => {
     { to: '/admin-new', label: 'Admin new', group: 'Operations', need: 'admin' },
   ] }
 })
+// The breadcrumb names an access point by its display name once the record has loaded.
+let displayName: string | undefined
+vi.mock('../api/accessPoints', async (orig) => ({
+  ...(await orig<typeof import('../api/accessPoints')>()),
+  getAccessPoint: async (id: string) => ({ id, spec: { id, display_name: displayName } }),
+}))
 let access = accessFrom(['admin'])
 vi.mock('../hooks/useAccess', async (orig) => ({ ...(await orig<typeof import('../hooks/useAccess')>()), useAccess: () => access }))
 const llm = consoleModules.find((module) => module.name === 'llmplex')!
@@ -164,15 +171,20 @@ describe('Command palette', () => {
     expect(document.querySelector('a[href="/instances"]')).toBeNull()
   })
 
-  it('shows breadcrumbs only on object routes and links the parents', () => {
+  it('shows breadcrumbs only on object routes and links the parents, naming an access point by its display name', async () => {
     access = accessFrom(['admin'])
-    const at = (path: string) => render(<MemoryRouter initialEntries={[path]}><Routes><Route element={<Layout />}><Route path="*" element={<p>page</p>} /></Route></Routes></MemoryRouter>)
+    displayName = undefined
+    const at = (path: string) => render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><MemoryRouter initialEntries={[path]}><Routes><Route element={<Layout />}><Route path="*" element={<p>page</p>} /></Route></Routes></MemoryRouter></QueryClientProvider>)
     const edit = at('/access-points/ap%201/edit')
     const crumbs = screen.getByRole('navigation', { name: 'Breadcrumb' })
     expect(within(crumbs).getByRole('link', { name: 'Access points' })).toHaveAttribute('href', '/access-points')
     expect(within(crumbs).getByRole('link', { name: 'ap 1' })).toHaveAttribute('href', '/access-points/ap%201')
     expect(crumbs).toHaveTextContent('Access points/ap 1/Edit')
     edit.unmount()
+    displayName = 'Local development'
+    const named = at('/access-points/ap%201/edit')
+    expect(await within(screen.getByRole('navigation', { name: 'Breadcrumb' })).findByRole('link', { name: 'Local development' })).toHaveAttribute('href', '/access-points/ap%201')
+    named.unmount()
     for (const path of ['/quotaplex/budgets', '/identity/users', '/access-points', '/access-points/new']) {
       const view = at(path)
       expect(screen.queryByRole('navigation', { name: 'Breadcrumb' })).toBeNull()

@@ -151,7 +151,7 @@ export default function UserProviderForm({ presets, existing, onDone, onCancel }
           <div className="space-y-1 text-sm text-muted">
             <p>{preset.description}</p>
             <p>Issuer: <Code>{preset.issuer_shape}</Code> · Subject: <Code>{preset.subject_shape}</Code></p>
-            {preset.tenant_pinning && <p>Organisation pinned by claim: <Code>{preset.tenant_pinning}</Code></p>}
+            {preset.tenant_pinning && <p>Organization pinned by claim: <Code>{preset.tenant_pinning}</Code></p>}
             <p>Group source: {preset.group_sources.join(' or ')}</p>
           </div>
           {preset.notes?.map(n => <Notice key={n} tone="warning">{n}</Notice>)}

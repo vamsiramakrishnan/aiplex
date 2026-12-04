@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import * as api from '../api/modelSurfaces'
+import { formatCount } from '../api/usage'
 import { ErrorNotice } from './Forbidden'
 import { EmptyState, Field, Loading, Notice, Pager, Section, StatusBadge, Table, Td, Th, Time, selectClass } from './ui'
 
@@ -41,7 +42,7 @@ export default function OpenBatches() {
   const now = Date.now()
   const staleCount = q.data ? q.data.batches.filter(b => isStaleOpen(b, now)).length : 0
   return <Section title={state === 'open' ? 'Open batches' : state === 'settled' ? 'Settled batches' : 'All batches'} description="Provider batch jobs created through AIPlex, newest first by default. An open batch holds quota exposure and a concurrency slot until its results are fetched through AIPlex. Until then its usage and cost stay unknown.">
-    {staleCount > 0 && <Notice tone="warning" role="note">{staleCount === 1 ? '1 open batch has' : `${staleCount} open batches have`} been open for more than a day and {staleCount === 1 ? 'is' : 'are'} highlighted: the results were probably never fetched.</Notice>}
+    {staleCount > 0 && <Notice tone="warning" role="note">{staleCount === 1 ? '1 open batch has' : `${staleCount} open batches have`} been open for more than a day and {staleCount === 1 ? 'is' : 'are'} marked: the results were probably never fetched.</Notice>}
     <div className="flex flex-wrap gap-4">
       <Field label="Show" className="w-64">{(c) => <select {...c} className={selectClass} value={state} onChange={e => { setState(e.target.value as StateFilter); reset() }}><option value="open">Open (awaiting results)</option><option value="settled">Settled</option><option value="">All</option></select>}</Field>
       <Field label="Order" className="w-64">{(c) => <select {...c} className={selectClass} value={order} onChange={e => { setOrder(e.target.value as 'newest' | 'id'); reset() }}><option value="newest">Newest first</option><option value="id">By record ID</option></select>}</Field>
@@ -54,24 +55,25 @@ export default function OpenBatches() {
         <thead><tr>{['Surface', 'Provider', 'Batch', 'Created', 'Settled', 'Quota attempt', 'Model', 'State', 'Provider status'].map(h => <Th key={h}>{h}</Th>)}<Th align="right">Items</Th></tr></thead>
         <tbody>{q.data.batches.map(b => {
           const stale = isStaleOpen(b, now)
-          return <tr key={b.id} className={'border-b border-line last:border-b-0' + (stale ? ' bg-status-warning-bg' : '')} data-stale={stale ? 'true' : undefined}>
-            <Th rowHeader className="align-top font-normal text-fg">{b.surface_id}</Th><Td>{b.provider}</Td><Td mono>{b.batch_id}</Td>
+          return <tr key={b.id} className={'border-b border-line last:border-b-0'} data-stale={stale ? 'true' : undefined}>
+            <Th rowHeader>{b.surface_id}</Th><Td>{b.provider}</Td><Td mono wrap>{b.batch_id}</Td>
             <Td className="whitespace-nowrap"><Time value={b.created_at} />{stale && <span className="ml-2"><StatusBadge status={`open for ${ageText(b.created_at, now)}`} tone="warning" /></span>}</Td>
             <Td className="whitespace-nowrap">{b.state === 'open' ? 'not yet' : <Time value={b.settled_at} />}</Td>
-            <Td mono>{b.attempt_id || '—'}</Td><Td>{b.model || '—'}</Td>
+            <Td mono wrap>{b.attempt_id || '—'}</Td><Td>{b.model || '—'}</Td>
             <Td><StatusBadge status={b.state === 'open' ? 'open' : 'settled'} /></Td>
             <Td>{b.provider_status || api.UNKNOWN}{b.ended && ' (ended)'}</Td>
-            <Td numeric>{b.expected === null || b.expected === undefined ? api.UNKNOWN : b.expected.toLocaleString('en-US')}</Td>
+            <Td numeric>{b.expected === null || b.expected === undefined ? api.UNKNOWN : formatCount(b.expected)}</Td>
           </tr>
         })}</tbody>
       </Table>}
-    {q.data && (cursors.length > 1 || !!q.data.next_cursor) && (
+    {q.data && q.data.batches.length > 0 && (
       <Pager
         page={cursors.length}
         hasPrevious={cursors.length > 1}
         hasNext={!!q.data.next_cursor}
         onPrevious={() => setCursors(c => c.slice(0, -1))}
         onNext={() => setCursors(c => [...c, q.data!.next_cursor!])}
+        disabled={q.isFetching}
       />
     )}
   </Section>

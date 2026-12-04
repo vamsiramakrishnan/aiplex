@@ -50,3 +50,50 @@ func TestConsoleProxyForwardsAPIButNotAccessPoints(t *testing.T) {
 		t.Fatalf("/ap/ was forwarded to the API through the Console origin")
 	}
 }
+
+// The A2APlex screen reads an agent's card through the Console origin. Only
+// that GET is forwarded; anything else under /a2a/ is not.
+func TestConsoleProxyForwardsOnlyTheAgentCard(t *testing.T) {
+	var hits atomic.Int32
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = io.WriteString(w, "api")
+	}))
+	defer api.Close()
+	h, err := consoleHandler(api.URL, "dev-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	console := httptest.NewServer(h)
+	defer console.Close()
+
+	resp, err := http.Get(console.URL + "/a2a/inst-1/.well-known/agent.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if string(body) != "api" {
+		t.Fatalf("agent card not proxied: %q", body)
+	}
+
+	for _, req := range []struct{ method, path string }{
+		{http.MethodPost, "/a2a/inst-1/.well-known/agent.json"},
+		{http.MethodPost, "/a2a/inst-1"},
+		{http.MethodGet, "/a2a/inst-1/tasks"},
+	} {
+		before := hits.Load()
+		r, err := http.NewRequest(req.method, console.URL+req.path, strings.NewReader("{}"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.DefaultClient.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if hits.Load() != before {
+			t.Fatalf("%s %s was forwarded to the API through the Console origin", req.method, req.path)
+		}
+	}
+}

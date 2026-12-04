@@ -25,6 +25,15 @@ describe('OAuth agent registration', () => {
     expect((await row('empty')).textContent).toContain('0 scopes')
     expect((await row('two')).textContent).toContain('2 scopes')
   })
+  it('folds the client ID into the name cell and drops its column, showing it once', async () => {
+    const agent = (client_id: string, display_name: string) => ({ client_id, display_name, auth_method: 'client_credentials', grant_types: [], allowed_scopes: [], status: 'active', registered_at: '2026-01-01T00:00:00Z' })
+    vi.mocked(listAgents).mockResolvedValue([agent('tutor', 'Tutor agent'), agent('bare', '')] as never)
+    show()
+    const named = (await screen.findByRole('button', { name: 'Tutor agent' })).closest('td') as HTMLElement
+    expect(named).toHaveTextContent('tutor')
+    expect(screen.queryByRole('columnheader', { name: 'Client ID' })).toBeNull()
+    expect(screen.getAllByText('bare')).toHaveLength(1)
+  })
   it('does not misreport a failed list request as an empty registry', async () => {
     vi.mocked(listAgents).mockRejectedValue(new Error('Registry unavailable')); show(); expect(await screen.findByRole('alert')).toHaveTextContent('Registry unavailable'); expect(screen.queryByText(/No agents match/)).toBeNull()
   })

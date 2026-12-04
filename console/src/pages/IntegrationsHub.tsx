@@ -236,8 +236,8 @@ spec:
               </div>
             </Panel>
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-              <Section title="Helm values" level={3}><CodeBlock copyText={effectiveAudience ? iapHelmSnippet : undefined} copyLabel="IAP Helm values">{iapHelmSnippet}</CodeBlock>{!effectiveAudience && <p className="text-xs text-muted">Enter the IAP audience first; Copy appears once it is set.</p>}</Section>
-              <Section title="GKE gateway backend policy" level={3}><CodeBlock copyText={iapPolicySnippet} copyLabel="GKE IAP GCPBackendPolicy">{iapPolicySnippet}</CodeBlock></Section>
+              <Section title="Helm values" level={3} actions={effectiveAudience ? <CopyButton text={iapHelmSnippet} label="IAP Helm values" /> : undefined}><CodeBlock>{iapHelmSnippet}</CodeBlock>{!effectiveAudience && <p className="text-xs text-muted">Enter the IAP audience first; Copy appears once it is set.</p>}</Section>
+              <Section title="GKE gateway backend policy" level={3} actions={<CopyButton text={iapPolicySnippet} label="GKE IAP GCPBackendPolicy" />}><CodeBlock>{iapPolicySnippet}</CodeBlock></Section>
             </div>
             <div className="flex flex-wrap items-center gap-4">
               <LinkButton to="/identity/users" variant="link">Configure the google-iap user provider</LinkButton>
@@ -329,7 +329,7 @@ spec:
                     <Field label="IAP audience" className="md:col-span-3">{(c) => <input {...c} required value={envoyIAPAud} onChange={(e) => setEnvoyIAPAud(e.target.value)} placeholder="/projects/123456789/global/backendServices/987654321" className={mono} />}</Field>
                   )}
                 </div>
-                <div className="flex justify-end">
+                <div className="flex gap-2">
                   <Button type="submit" variant="primary" disabled={envoyMut.isPending}>{envoyMut.isPending ? 'Rendering…' : 'Render EnvoyLite bundle'}</Button>
                 </div>
                 {envoyMut.isError && <ErrorNotice error={envoyMut.error} need="operator" what="EnvoyLite render" />}
@@ -395,7 +395,7 @@ spec:
                   <label className="inline-flex items-center gap-2"><input type="checkbox" className={checkboxClass} checked={mdmTokenProxy} onChange={(e) => setMdmTokenProxy(e.target.checked)} />Include loopback token-proxy daemon</label>
                 </fieldset>
 
-                <div className="flex justify-end">
+                <div className="flex gap-2">
                   <Button type="submit" variant="primary" disabled={mdmMut.isPending} disabledReason={mdmClients.length === 0 ? 'Select at least one client.' : undefined}>
                     {mdmMut.isPending ? 'Generating bundle…' : 'Generate MDM bundle'}
                   </Button>

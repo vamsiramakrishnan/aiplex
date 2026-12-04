@@ -6,6 +6,13 @@ import SubjectTable, { type SubjectRow } from './SubjectTable'
 import { CostText, LastSeen, RequestsText, TokensText } from './OverviewUsageCells'
 import { LoadError, Loading, Notice, Pager } from './ui'
 
+/** The server's derived_from values for users, in plain words. An unknown value is shown as received. */
+const DERIVED_FROM_WORDS: Record<string, string> = {
+  'access-point subjects.principals': 'access point principals',
+  'usage ledger (caller_kind=user) within the window': 'usage records of user callers in this range',
+}
+export const derivedFromText = (values: readonly string[]): string => values.map((v) => DERIVED_FROM_WORDS[v] ?? v).join(', ')
+
 const KIND_NOUN: Record<SubjectKind, string> = { agent: 'agents', user: 'users', client: 'clients' }
 
 /** One tab of the home view: the subjects of a kind, with usage, paged. */
@@ -30,7 +37,7 @@ export default function SubjectsPanel({ kind, since, onOpen }: { kind: SubjectKi
   // The server's limitations and the derivation of users, said once.
   const limitations = [
     ...(page.limitations ?? []),
-    ...(page.derived_from && page.derived_from.length > 0 && kind === 'user' ? [`Users are derived from: ${page.derived_from.join(', ')}.`] : []),
+    ...(page.derived_from && page.derived_from.length > 0 && kind === 'user' ? [`Users are derived from: ${derivedFromText(page.derived_from)}.`] : []),
   ]
   return (
     <div className="space-y-3">
@@ -46,7 +53,8 @@ export default function SubjectsPanel({ kind, since, onOpen }: { kind: SubjectKi
         detailHeader="Identity"
         hideKind
         columns={[
-          { header: 'Access points', cell: r => { const aps = byId.get(r.id)?.access_points ?? []; return aps.length ? aps.join(', ') : '—' } },
+          // Access point IDs never split at a hyphen; the list breaks only between IDs.
+          { header: 'Access points', cell: r => { const aps = byId.get(r.id)?.access_points ?? []; return aps.length ? <span className="font-mono text-xs">{aps.map((a, i) => <span key={a}>{i > 0 && ', '}<span className="whitespace-nowrap">{a}</span></span>)}</span> : '—' } },
           { header: 'Last seen', cell: r => (page.usage_available ? <span className="whitespace-nowrap"><LastSeen value={byId.get(r.id)?.last_seen} /></span> : 'unknown') },
           { header: 'Requests', numeric: true, cell: r => <RequestsText usage={page.usage_available ? byId.get(r.id)?.usage : null} /> },
           { header: 'Tokens', numeric: true, cell: r => <TokensText usage={page.usage_available ? byId.get(r.id)?.usage : null} /> },
@@ -56,7 +64,7 @@ export default function SubjectsPanel({ kind, since, onOpen }: { kind: SubjectKi
       />
       {rows.length > 0 && (
         <Pager page={cursors.length} hasPrevious={cursors.length > 1} hasNext={!!page.next_cursor}
-          onPrevious={() => setCursors(c => c.slice(0, -1))} onNext={() => setCursors(c => [...c, page.next_cursor!])} />
+          disabled={q.isFetching} onPrevious={() => setCursors(c => c.slice(0, -1))} onNext={() => setCursors(c => [...c, page.next_cursor!])} />
       )}
     </div>
   )

@@ -14,7 +14,7 @@ const TEXT_CLASS: Record<Tone, string> = { ok: 'text-status-ok-fg', warning: 'te
 /** Tone of a status word; anything unrecognised is "unknown", never silently "ok". */
 export function statusTone(status: string): Tone {
   switch (status) {
-    case 'running': case 'active': case 'ok': case 'enabled': case 'settled': case 'valid': case 'pass': return 'ok'
+    case 'running': case 'active': case 'success': case 'succeeded': case 'completed': case 'ok': case 'enabled': case 'settled': case 'valid': case 'pass': return 'ok'
     case 'provisioning': case 'degraded': case 'open': case 'estimated': case 'skipped': return 'warning'
     case 'failed': case 'suspended': case 'error': case 'denied': case 'fail': case 'invalid': return 'denied'
     default: return 'unknown'
@@ -24,7 +24,7 @@ export const toneText = (tone: Tone) => TEXT_CLASS[tone]
 
 /** A status word in its tone: the one place status colours are decided. */
 export default function StatusBadge({ status, tone }: { status: string; tone?: Tone }) {
-  return <span className={`inline-flex items-center rounded-md px-1.5 py-0.5 text-xs font-medium ${TONE_CLASS[tone ?? statusTone(status)]}`}>{status}</span>
+  return <span className={`inline-flex items-center whitespace-nowrap rounded-md px-1.5 py-0.5 text-xs font-medium ${TONE_CLASS[tone ?? statusTone(status)]}`}>{status}</span>
 }
 
 /** A callout in a status tone, for warnings and notices that need more than a word. */

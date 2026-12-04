@@ -48,3 +48,58 @@ it('calls its reload action Reload', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Reload' }))
   await waitFor(() => expect(api.quotaInventory).toHaveBeenCalledTimes(2))
 })
+it('shows the fields that tell budget records apart, and reads a missing one as unknown', async () => {
+  vi.mocked(api.quotaInventory).mockResolvedValue({ kind: 'budgets', done: true, as_of: policy.as_of, records: [
+    { id: 'key-1', kind: 'budget', value: { rule_id: 'budget:research', meter_id: 'requests', consumed: 0, limit: 50 } },
+    { id: 'key-2', kind: 'budget', value: { rule_id: 'budget:bob', meter_id: 'requests' } },
+  ] })
+  render(<QuotaPlex />)
+  await screen.findByRole('button', { name: 'Show details of key-1' })
+  expect(screen.getAllByRole('columnheader').map(h => h.textContent)).toEqual(['Record', 'Rule', 'Meter', 'Consumed', 'Limit'])
+  const [, first, second] = screen.getAllByRole('row')
+  expect(first).toHaveTextContent('budget:research'); expect(first).toHaveTextContent('0'); expect(first).toHaveTextContent('50')
+  expect(second.textContent).toContain('unknown'); expect(second.textContent).not.toMatch(/0/)
+  fireEvent.click(screen.getByRole('button', { name: 'Show details of key-2' }))
+  expect(await screen.findByText('Raw record')).toBeInTheDocument()
+  expect(screen.getByText('Window start').nextElementSibling).toHaveTextContent('unknown')
+  expect(screen.getByText('Held').nextElementSibling).toHaveTextContent('unknown')
+})
+it('shows attempt columns and treats a zero time as unknown', async () => {
+  vi.mocked(api.quotaInventory).mockResolvedValue({ kind: 'attempts', done: true, as_of: policy.as_of, records: [
+    { id: 'attempt-1', kind: 'attempt', value: { demand: { target: { resource_id: 'local-models', operation: 'compat.chat-completions' } }, decision: { state: 'settled' }, admitted_at: '0001-01-01T00:00:00Z' } },
+  ] })
+  render(<QuotaPlex />)
+  await screen.findByRole('button', { name: 'Show details of attempt-1' })
+  fireEvent.change(screen.getByLabelText('Inventory'), { target: { value: 'attempts' } })
+  await waitFor(() => expect(api.quotaInventory).toHaveBeenLastCalledWith('attempts', ''))
+  const row = (await screen.findAllByRole('row'))[1]
+  expect(row).toHaveTextContent('local-models'); expect(row).toHaveTextContent('compat.chat-completions'); expect(row).toHaveTextContent('settled'); expect(row).toHaveTextContent('unknown')
+})
+
+it('shows budget amounts in the units of their policy meter, and says when the meter is unknown', async () => {
+  vi.mocked(api.quotaPolicy).mockResolvedValue({ ...policy, policy: { ...policy.policy, meters: { usd: { id: 'usd', unit: 'money', currency: 'USD', scale: 6 }, requests: { id: 'requests', unit: 'requests' } }, budgets: [{ id: 'budget:eng', meter_id: 'usd' }] } })
+  vi.mocked(api.quotaInventory).mockResolvedValue({ kind: 'budgets', done: true, as_of: policy.as_of, records: [
+    { id: 'key-usd', kind: 'budget', value: { rule_id: 'budget:eng', meter_id: 'usd', consumed: 88000, limit: 160000 } },
+    { id: 'key-req', kind: 'budget', value: { rule_id: 'budget:bob', meter_id: 'requests', consumed: 1200, limit: 5000 } },
+    { id: 'key-gone', kind: 'budget', value: { rule_id: 'budget:old', meter_id: 'retired', consumed: 7, limit: 9 } },
+  ] })
+  render(<QuotaPlex />)
+  await screen.findByRole('button', { name: 'Show details of key-usd' })
+  const [, usd, requests, gone] = screen.getAllByRole('row')
+  expect(usd).toHaveTextContent('USD 0.088000'); expect(usd).toHaveTextContent('USD 0.160000'); expect(usd.textContent).not.toMatch(/\b88000\b/)
+  expect(requests).toHaveTextContent('1,200'); expect(requests).toHaveTextContent('5,000')
+  expect(gone).toHaveTextContent('7 unit unknown'); expect(gone).toHaveTextContent('9 unit unknown')
+  expect(screen.getByRole('columnheader', { name: 'Limit' })).toHaveClass('text-right')
+})
+
+it('reads a loan amount in the meter of the budget rule it lends from', async () => {
+  vi.mocked(api.quotaPolicy).mockResolvedValue({ ...policy, policy: { ...policy.policy, meters: { usd: { id: 'usd', unit: 'money', currency: 'USD', scale: 6 } }, budgets: [{ id: 'budget:eng', meter_id: 'usd' }] } })
+  vi.mocked(api.quotaInventory).mockImplementation(async (kind: string) => ({ kind, done: true, as_of: policy.as_of, records: kind === 'loans' ? [
+    { id: 'loan-1', kind: 'loan', value: { info: { request: { rule_id: 'budget:eng', amount: 2500000 }, outstanding: 500000, state: 'granted' } } },
+  ] : [] }))
+  render(<QuotaPlex />)
+  fireEvent.change(await screen.findByLabelText('Inventory'), { target: { value: 'loans' } })
+  await screen.findByRole('button', { name: 'Show details of loan-1' })
+  const [, loan] = screen.getAllByRole('row')
+  expect(loan).toHaveTextContent('USD 2.500000'); expect(loan).toHaveTextContent('USD 0.500000')
+})

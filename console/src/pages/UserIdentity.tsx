@@ -115,10 +115,10 @@ export default function UserIdentity() {
                 {providers.data.map(p => (
                   <Fragment key={p.id}>
                   <tr>
-                    <Td>{p.display_name ? <><span className="font-medium">{p.display_name}</span><div><Code>{p.id}</Code></div></> : <Code>{p.id}</Code>}</Td>
+                    <Td>{p.display_name ? <><span className="font-medium">{p.display_name}</span><div><Code nowrap>{p.id}</Code></div></> : <Code nowrap>{p.id}</Code>}</Td>
                     <Td>{presetName(p.preset)}</Td>
-                    <Td mono className="break-all">{p.issuer}</Td>
-                    <Td mono className="break-all">{p.audience}</Td>
+                    <Td mono wrap>{p.issuer}</Td>
+                    <Td mono wrap>{p.audience}</Td>
                     <Td mono>{p.subject_claim}</Td>
                     <Td><StatusBadge status={p.disabled ? 'disabled' : 'enabled'} /></Td>
                     <Td>

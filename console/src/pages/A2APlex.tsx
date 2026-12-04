@@ -2,8 +2,9 @@ import { useState } from 'react'
 import { metaOf } from '../moduleMeta'
 import { useQuery } from '@tanstack/react-query'
 import { getCatalog, authenticatedRequest } from '../api/client'
+import { formatCount } from '../api/usage'
 import ShortId from '../components/ShortId'
-import { Badge, Button, EmptyState, LinkButton, LoadError, Loading, Page, PageHeader, Panel, SearchField, Section, StatusBadge, Table, Td, TextLink, Th, Tabs } from '../components/ui'
+import { Badge, Button, Code, CodeBlock, EmptyState, LinkButton, LoadError, Loading, Page, PageHeader, Panel, SearchField, Section, StatusBadge, Table, Td, Th, Tabs } from '../components/ui'
 
 interface Delegation {
   id: string
@@ -31,6 +32,24 @@ interface AgentCardSummary {
 
 const getAgentCards = () => authenticatedRequest<AgentCardSummary[]>('/api/v1/a2a/agents')
 const getDelegations = () => authenticatedRequest<Delegation[]>('/api/v1/a2a/delegations')
+
+/** The card is served at the agent's endpoint and needs the caller's identity, so it is fetched with the session token, not opened as a link. */
+function AgentCard({ card }: { card: AgentCardSummary }) {
+  const [open, setOpen] = useState(false)
+  const cardPath = `${card.url}/.well-known/agent.json`
+  const query = useQuery({ queryKey: ['a2a-agent-card', cardPath], queryFn: () => authenticatedRequest<unknown>(cardPath), enabled: open, retry: false })
+  const panelId = `agent-card-${card.instance_id}`
+  return (
+    <div className="space-y-2">
+      <Button size="sm" aria-expanded={open} aria-controls={panelId} aria-label={`${open ? 'Hide' : 'View'} agent card of ${card.name || card.instance_id}`} onClick={() => setOpen(!open)}>{open ? 'Hide agent card' : 'View agent card'}</Button>
+      <div id={panelId}>
+        {open && (query.isPending ? <Loading label="Loading agent card" />
+          : query.isError ? <LoadError what="the agent card" error={query.error} onRetry={() => void query.refetch()} />
+          : <CodeBlock label={`Agent card of ${card.name || card.instance_id}`} maxHeight="sm" copyText={JSON.stringify(query.data, null, 2)} copyLabel="agent card">{JSON.stringify(query.data, null, 2)}</CodeBlock>)}
+      </div>
+    </div>
+  )
+}
 
 type Tab = 'agents' | 'catalog' | 'delegations'
 
@@ -81,13 +100,13 @@ export default function A2APlex() {
                       <span className="font-medium text-fg">{card.name || card.instance_id}</span>
                       <StatusBadge status={card.status} />
                     </div>
-                    <p className="break-all font-mono text-xs text-muted">{card.url}</p>
+                    <p className="text-xs text-muted">Endpoint <Code>{card.url}</Code></p>
                     {card.task_types?.length > 0 && (
                       <div className="flex flex-wrap gap-1">
                         {card.task_types.map((scope) => <Badge key={scope}>{scope.replace('a2a:task:', '')}</Badge>)}
                       </div>
                     )}
-                    <TextLink href={`${card.url}/.well-known/agent.json`} className="block text-sm">View agent card</TextLink>
+                    <AgentCard card={card} />
                   </Panel>
                 ))}
               </div>
@@ -143,10 +162,10 @@ export default function A2APlex() {
                       <Td mono>{d.callee_agent_id}</Td>
                       <Td><Badge>{d.task_type}</Badge></Td>
                       <Td><StatusBadge status={d.status} /></Td>
-                      <Td numeric muted>{d.duration_ms != null ? `${d.duration_ms.toLocaleString('en-US')} ms` : 'unknown'}</Td>
+                      <Td numeric muted>{d.duration_ms != null ? `${formatCount(d.duration_ms)} ms` : 'unknown'}</Td>
                       <Td mono muted><ShortId value={d.trace_id} empty="unknown" /></Td>
                       <Td muted>{d.user_id || 'unknown'}</Td>
-                      <Td muted>{d.reported_by || 'unknown'}</Td>
+                      <Td mono muted><ShortId value={d.reported_by} empty="unknown" /></Td>
                     </tr>
                   ))}
                 </tbody>

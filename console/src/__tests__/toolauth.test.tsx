@@ -143,7 +143,7 @@ describe('MCPlex tool connection auth', () => {
     expect(await screen.findByText('This connection was changed by someone else.')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Save authentication' })).toBeDisabled()
     expect(api.putToolConnection).toHaveBeenCalledTimes(1)
-    fireEvent.click(screen.getByRole('button', { name: 'Reload latest' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Reload latest version' }))
     expect(await screen.findByText('Revision 5')).toBeInTheDocument()
     expect(screen.queryByText('This connection was changed by someone else.')).toBeNull()
     expect(screen.getByLabelText('Denied tools')).toHaveValue('files.delete')

@@ -39,7 +39,7 @@ export default function ToolConnectionTools({ id, onClose }: { id: string; onClo
             <tbody>
               {[...tools].sort((a, b) => a.name.localeCompare(b.name)).map((t) => (
                 <tr key={t.name}>
-                  <Td><Code>{t.name}</Code></Td>
+                  <Td><Code nowrap>{t.name}</Code></Td>
                   <Td>{t.description || t.title || 'not reported'}</Td>
                   <Td muted>{typeof t.annotations?.readOnlyHint === 'boolean' ? String(t.annotations.readOnlyHint) : UNKNOWN}</Td>
                 </tr>

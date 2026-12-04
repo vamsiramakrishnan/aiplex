@@ -2,7 +2,6 @@ import { useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useQueries, useQuery } from '@tanstack/react-query'
 import {
-  SINCE_PRESETS,
   SUBJECT_KINDS,
   firstTabWithRows,
   listAllOverviewAccessPoints,
@@ -14,10 +13,13 @@ import { listTenants } from '../api/tenants'
 import AccessPointStrip from '../components/AccessPointStrip'
 import SubjectDetailPanel from '../components/SubjectDetailPanel'
 import SubjectsPanel from '../components/SubjectsPanel'
-import { Field, LinkButton, Loading, Notice, Page, PageHeader, Section, Stat, StatusBadge, Tabs, TextLink, selectClass } from '../components/ui'
+import { LinkButton, Loading, Notice, Page, PageHeader, Section, Stat, StatusBadge, Tabs, TextLink, TimeRangeField } from '../components/ui'
 import { useAccess } from '../hooks/useAccess'
-import { UNKNOWN, countNoun, presetSince, sumCounts, usageSummary } from '../api/usage'
+import { UNKNOWN, countNoun, formatCount, presetSince, sumCounts, usageSummary } from '../api/usage'
 import Home from './Home'
+
+/** The ranges the subjects endpoint accepts: a subset of TIME_PRESETS. The control stays in the header, so a filter panel does not push the summary down. */
+const SINCE_PRESETS = ['24h', '7d', '30d'] as const satisfies readonly SincePreset[]
 
 const TAB_LABEL: Record<SubjectKind, string> = { agent: 'Agents', user: 'Users', client: 'Clients' }
 const TABS = SUBJECT_KINDS.map((k) => ({ id: k, label: TAB_LABEL[k] }))
@@ -118,8 +120,8 @@ function OperatorOverview() {
     attentionItems.push({
       tone: 'denied',
       text: `${countNoun(totalDenied.toString(), 'request')} denied in this window.`,
-      to: '/audit',
-      cta: 'Inspect audit log',
+      to: `/usage?status=denied&since=${since}`,
+      cta: 'Show denied requests',
     })
   }
 
@@ -129,20 +131,14 @@ function OperatorOverview() {
         title="Overview"
         description="Callers, access points, quota coverage and recorded usage for this deployment."
         actions={
-          <Field label="Time range" className="w-40">
-            {(c) => (
-              <select {...c} value={since} onChange={(e) => setSince(e.target.value as SincePreset)} className={selectClass}>
-                {SINCE_PRESETS.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
-              </select>
-            )}
-          </Field>
+          <TimeRangeField className="w-40" value={since} onChange={(v) => setSince(v as SincePreset)} presets={SINCE_PRESETS} />
         }
       />
 
       <section aria-label="Summary" className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <Stat
           label="Tracked callers"
-          value={probesReady ? `${totalCallers.toLocaleString()}${listsPaged ? '+' : ''}` : '—'}
+          value={probesReady ? `${formatCount(totalCallers)}${listsPaged ? '+' : ''}` : '—'}
           detail={`${shownCount('agent')} ${shownCount('agent') === '1' ? 'agent' : 'agents'} · ${shownCount('user')} ${shownCount('user') === '1' ? 'user' : 'users'} · ${shownCount('client')} ${shownCount('client') === '1' ? 'client' : 'clients'}${listsPaged ? '. Counts cover the first page of each list.' : ''}`}
         />
         <Stat
@@ -154,14 +150,14 @@ function OperatorOverview() {
         />
         <Stat
           label={`Requests (${since})`}
-          value={summary.isPending ? '—' : summary.isError ? UNKNOWN : totalRequests.toLocaleString()}
+          value={summary.isPending ? '—' : summary.isError ? UNKNOWN : formatCount(totalRequests.toString())}
           detail={summary.isSuccess
-            ? `${totalDenied.toLocaleString()} denied · ${totalErrors.toLocaleString()} errors${summary.data.truncated ? ' · partial: usage is truncated' : ''}`
+            ? `${formatCount(totalDenied.toString())} denied · ${formatCount(totalErrors.toString())} errors${summary.data.truncated ? ' · partial: usage is truncated' : ''}`
             : usageError ? `Could not load usage: ${usageError}` : undefined}
         />
         <Stat
           label="Unpriced records"
-          value={summary.isPending ? '—' : summary.isError ? UNKNOWN : unpricedRecords.toLocaleString()}
+          value={summary.isPending ? '—' : summary.isError ? UNKNOWN : formatCount(unpricedRecords.toString())}
           detail={summary.isSuccess ? (unpricedRecords === 0n ? 'All records priced' : <>of {countNoun(totalRecords.toString(), 'record')} in this window. <TextLink to="/usage#model-prices">Import prices</TextLink></>) : undefined}
         />
       </section>
@@ -171,7 +167,7 @@ function OperatorOverview() {
           {attentionItems.map((item) => (
             <Notice key={item.text} tone={item.tone} className="flex flex-wrap items-center justify-between gap-2">
               <span>{item.text}</span>
-              <Link to={item.to} className="shrink-0 font-medium underline underline-offset-2">{item.cta}</Link>
+              <TextLink to={item.to} tone="inherit" className="shrink-0">{item.cta}</TextLink>
             </Notice>
           ))}
         </section>
@@ -193,7 +189,7 @@ function OperatorOverview() {
                   </div>
                   <p className="mt-1 truncate font-mono text-xs text-muted" title={t.id}>{t.id} · {t.spec.isolation_tier}</p>
                   <p className="mt-2 text-xs text-muted tabular-nums">
-                    {countNoun(t.counts.access_points, 'access point')} · {t.usage_24h ? `${t.usage_24h.requests.toLocaleString()} requests in 24 hours` : `requests ${UNKNOWN}`}
+                    {countNoun(t.counts.access_points, 'access point')} · {t.usage_24h ? `${formatCount(t.usage_24h.requests)} requests in 24 hours` : `requests ${UNKNOWN}`}
                   </p>
                 </Link>
               </li>

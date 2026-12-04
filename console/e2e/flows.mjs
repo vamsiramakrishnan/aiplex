@@ -98,18 +98,18 @@ await section('usage', async () => {
   const { page } = s
   await page.goto(base + '/usage')
   await settle(page)
-  const rows = async () => page.$$eval('section[aria-label="Requests"] tbody tr', (trs) => trs.map((tr) => [tr.querySelector('button')?.getAttribute('aria-label') ?? '', ...[...tr.querySelectorAll('th,td')].slice(1).map((c) => c.textContent.trim())]))
+  const rows = async () => page.getByRole('region', { name: 'Requests', exact: true }).locator('tbody tr').evaluateAll((trs) => trs.map((tr) => [tr.querySelector('button')?.getAttribute('aria-label') ?? '', ...[...tr.querySelectorAll('th,td')].slice(1).map((c) => c.textContent.trim())]))
   const filters = page.getByRole('form', { name: 'Usage filters' })
-  const fld = (name) => filters.locator('label').filter({ has: page.locator('span', { hasText: new RegExp(`^${name}$`) }) }).locator('select,input')
+  const fld = (name) => filters.getByLabel(name, { exact: true })
   const first = await rows()
   const cli = cliJSON('admin', 'usage', 'records', '-o', 'json', '--limit', '50')
   report.ok('records page has 50 rows when more exist', first.length === 50, `rows=${first.length}`)
   const cliFirst = cli.records[0]
   const target = (r) => r.model_id || r.tool_name || r.resource_id || '—'
-  report.ok('first row model/tool matches the CLI newest record', first[0][2].startsWith(target(cliFirst)), `${first[0][2]} vs ${target(cliFirst)}`)
-  report.ok('first row status matches the CLI', first[0][6].startsWith(cliFirst.status), `${first[0][6]} vs ${cliFirst.status}`)
+  report.ok('first row model/tool matches the CLI newest record', first[0][1].startsWith(target(cliFirst)), `${first[0][1]} vs ${target(cliFirst)}`)
+  report.ok('first row status matches the CLI', first[0][3].startsWith(cliFirst.status), `${first[0][3]} vs ${cliFirst.status}`)
   const tokensOf = (r) => (r.usage?.input_tokens ?? 'unknown')
-  const okRows = first.map((r, i) => String(r[7]).replace(/ \(.*/, '') === String(tokensOf(cli.records[i]))).filter(Boolean).length
+  const okRows = first.map((r, i) => String(r[4]).replace(/ \(.*/, '') === String(tokensOf(cli.records[i]))).filter(Boolean).length
   report.ok('input tokens column matches the CLI for every row on the page', okRows === 50, `${okRows}/50`)
   // pagination
   await page.getByRole('button', { name: 'Older' }).click()
@@ -119,19 +119,25 @@ await section('usage', async () => {
   await page.getByRole('button', { name: 'Newer' }).click()
   await settle(page)
   // summary totals equal the API/CLI summary
-  const sum = cliJSON('admin', 'usage', 'summary', '-o', 'json')
+  // The API keeps managed and reported records apart (source_split) and the Console then shows no
+  // combined headline, so the headline is checked for one source against the CLI for the same source.
+  const sum = cliJSON('admin', 'usage', 'summary', '-o', 'json', '--source', 'managed')
   const total = sum.groups.reduce((n, g) => n + Number(g.requests), 0)
+  await page.getByRole('button', { name: 'More filters' }).click()
+  await fld('Source').selectOption('managed')
   await page.getByRole('button', { name: 'Apply filters' }).click()
   await settle(page)
-  const reqText = await page.locator('section[aria-label="Usage totals"] [aria-label="Requests"] p').nth(1).textContent()
+  const reqText = await page.locator('section[aria-label="Usage totals"] [aria-label="Requests"] > div > div').first().textContent()
   report.ok('headline requests equal the CLI summary', Number(reqText.replace(/,/g, '')) === total, `${reqText} vs ${total}`)
+  await fld('Source').selectOption('')
+  await page.getByRole('button', { name: /^Fewer filters/ }).click()
   // filters
   await fld('Status').selectOption('error')
   await page.getByRole('button', { name: 'Apply filters' }).click()
   await settle(page)
   const errRows = await rows()
   const cliErr = cliJSON('admin', 'usage', 'records', '-o', 'json', '--status', 'error')
-  report.ok('status filter matches the CLI', errRows.length === cliErr.records.length && errRows.every((r) => r[6].startsWith('error')), `${errRows.length} vs ${cliErr.records.length}`)
+  report.ok('status filter matches the CLI', errRows.length === cliErr.records.length && errRows.every((r) => r[3].startsWith('error')), `${errRows.length} vs ${cliErr.records.length}`)
   await fld('Status').selectOption('')
   // Less common filters sit behind "More filters", with the active count on the toggle.
   await page.getByRole('button', { name: 'More filters' }).click()
@@ -152,7 +158,7 @@ await section('usage', async () => {
   // group by batch + source + error class
   await page.getByRole('group', { name: 'Group by' }).or(page.locator('fieldset', { hasText: 'Group by' })).getByLabel('Error class').check()
   await settle(page)
-  const txt = await page.locator('section[aria-label="Usage summary"]').textContent()
+  const txt = await page.getByRole('region', { name: 'Usage summary', exact: true }).textContent()
   report.ok('group by error class shows the invalid_request group', txt.includes('invalid_request'))
   // drawer: focus and Escape
   const open = page.getByRole('button', { name: /Open details for record/ }).first()
@@ -196,9 +202,9 @@ await section('llmplex', async () => {
   const { page } = s
   await page.goto(base + '/llmplex')
   await settle(page)
-  await page.getByRole('button', { name: 'surfaces' }).click()
+  await page.getByRole('tab', { name: 'Surfaces' }).click()
   await settle(page)
-  const byLabel = (text) => page.locator('form label', { hasText: text }).locator('input,textarea,select').first().or(page.locator(`form [aria-label*="${text}"]`)).first()
+  const byLabel = (text) => page.locator('form').getByLabel(text).first()
   for (const x of (await api('admin', 'GET', '/api/v1/llm/surfaces/')).json.filter((x) => x.id.startsWith('e2e-'))) await api('admin', 'DELETE', `/api/v1/llm/surfaces/${x.id}`, undefined, { 'If-Match': `"${x.revision}"` })
   const providers = [['openai', 'openai-chat', 'https://api.openai.com'], ['anthropic', 'anthropic-messages', 'https://api.anthropic.com'], ['azure-openai', 'openai-chat', 'https://e2e-resource.openai.azure.com'], ['bedrock', 'bedrock-converse', 'https://bedrock-runtime.us-east-1.amazonaws.com'], ['openai-compatible', 'openai-chat', h.models_url], ['gemini-developer', 'google-genai', 'https://generativelanguage.googleapis.com']]
   for (const [provider, protocol, origin] of providers) {
@@ -213,7 +219,7 @@ await section('llmplex', async () => {
     if (provider === 'azure-openai') { await page.locator('form label', { hasText: 'azure.deployments.chat-completions' }).locator('input').check(); await byLabel('API version').fill('2024-10-21', { timeout: 5000 }) }
     if (provider === 'bedrock') await byLabel('Signing region').fill('us-east-1')
     await byLabel('Secret reference name').fill('e2e-secret')
-    } catch (e) { report.ok(`fill the ${provider} form`, false, e.message.split('\n')[0] + ' ' + e.message.split('\n').find((l) => l.includes('locator')) ); await page.screenshot({ path: `e2e/shots/llm-${provider}.png`, fullPage: true }); await page.getByRole('button', { name: 'Cancel' }).click().catch(() => {}); continue }
+    } catch (e) { report.ok(`fill the ${provider} form`, false, e.message.split('\n').slice(0,1).join('') + ' @ ' + (e.stack.match(/flows.mjs:\d+/)?.[0] ?? '') + ' ' + e.message.split('\n').find((l) => l.includes('locator')) ); await page.screenshot({ path: `e2e/shots/llm-${provider}.png`, fullPage: true }); await page.getByRole('button', { name: 'Cancel' }).click().catch(() => {}); continue }
     // choose the first operation offered for the protocol when none is preselected
     const ops = page.locator('form label', { hasText: /(GET|POST|PUT|DELETE) / })
     if (!(await ops.locator('input:checked').count())) await ops.first().locator('input').check()
@@ -225,7 +231,7 @@ await section('llmplex', async () => {
     await settle(page, 200)
   }
   // capacity panel for a seeded surface and edit round trip
-  await page.getByRole('button', { name: 'Capacity of surface local-models' }).click()
+  await page.getByRole('button', { name: 'Capacity of surface local-models', exact: true }).click()
   await settle(page)
   report.ok('capacity panel renders for a surface', /capacity|observed|policy/i.test(await page.textContent('main')))
   await page.getByRole('button', { name: 'Edit surface e2e-openai', exact: true }).click()
@@ -241,7 +247,7 @@ await section('llmplex', async () => {
   }
   const left = (await api('admin', 'GET', '/api/v1/llm/surfaces/')).json.filter((x) => x.id.startsWith('e2e-'))
   report.ok('deleting the test surfaces removed them', left.length === 0, left.map((x) => x.id).join(','))
-  await page.getByRole('button', { name: 'batches' }).click()
+  await page.getByRole('tab', { name: 'Batches' }).click()
   await settle(page)
   report.ok('batches tab renders the batch controls', (await page.textContent('main')).includes('Newest first'))
   report.ok('llmplex had no unexpected requests', unexpected(s, [/Failed to load resource/, /api\/v1\/llm\/surfaces\/e2e-.* -> (400|404|409)/]).length === 0, JSON.stringify(unexpected(s, [/Failed to load resource/, /api\/v1\/llm\/surfaces\/e2e-.* -> (400|404|409)/])))
@@ -273,7 +279,7 @@ await section('connect', async () => {
     await dialog.locator('select').selectOption(id)
     await dialog.getByRole('button', { name: 'Show connection details' }).click()
     const details = dialog.getByLabel('Connection details')
-    const err = dialog.locator('p[role=alert]')
+    const err = dialog.getByRole('alert')
     await details.or(err).first().waitFor({ timeout: 10000 }).catch(() => {})
     const ok = await details.isVisible().catch(() => false)
     const msg = ok ? '' : (await err.first().textContent().catch(() => '')) ?? ''
@@ -344,12 +350,12 @@ await section('mcplex', async () => {
   const { page } = s
   await page.goto(base + '/mcplex')
   await settle(page)
-  await page.getByRole('button', { name: 'Tool connections' }).click()
+  await page.getByRole('tab', { name: 'Tool connections' }).click()
   await settle(page)
   report.ok('connections list shows the seeded connection', (await page.textContent('main')).includes('local-tools'))
-  await page.getByRole('button', { name: 'Edit auth for local-tools' }).click()
+  await page.getByRole('button', { name: 'Edit auth for local-tools', exact: true }).click()
   await page.getByLabel('Allowed tools').fill('echo\nadd')
-  await page.getByRole('button', { name: 'Save', exact: true }).click()
+  await page.getByRole('button', { name: 'Save authentication', exact: true }).click()
   await settle(page)
   const conn = await api('admin', 'GET', '/api/v1/mcp/connections/local-tools')
   report.ok('saving the auth editor stores the tool policy', JSON.stringify(conn.json?.spec?.tools?.allow ?? conn.json?.spec?.tools) .includes('echo'), JSON.stringify(conn.json?.spec?.tools))
@@ -387,7 +393,7 @@ await section('no-role', async () => {
   report.ok('admin-only navigation is disabled with a reason', (await page.locator('nav[aria-label=Main] [aria-disabled=true]').count()) >= 1)
   const cliUsage = cliJSON('norole', 'usage', 'summary', '-o', 'json')
   const total = cliUsage.groups.reduce((n, g) => n + Number(g.requests), 0)
-  const shown = await page.locator('section[aria-label="Your usage totals"], [aria-label="Your usage totals"]').locator('[aria-label=Requests] p').nth(1).textContent()
+  const shown = await page.locator('section[aria-label="Your usage totals"], [aria-label="Your usage totals"]').locator('[aria-label=Requests] > div > div').first().textContent()
   report.ok('own usage on the home page equals the CLI summary', Number(shown.replace(/,/g, '')) === total, `${shown} vs ${total}`)
   await page.getByRole('button', { name: 'Connect a client to local' }).click()
   const panel = page.getByRole('dialog', { name: 'Connect a client to local' })
@@ -401,7 +407,7 @@ await section('no-role', async () => {
   await page.keyboard.press('Escape')
   await page.goto(base + '/usage')
   await settle(page)
-  report.ok('usage shows only bob\'s records', (await page.$$eval('section[aria-label="Requests"] tbody tr', (r) => r.length)) === cliJSON('norole', 'usage', 'records', '-o', 'json').records.length)
+  report.ok('usage shows only bob\'s records', (await page.getByRole('region', { name: 'Requests', exact: true }).locator('tbody tr').count()) === cliJSON('norole', 'usage', 'records', '-o', 'json').records.length)
   report.ok('usage hides the price admin for a no-role caller', !(await main()).includes('Model prices'))
   await page.goto(base + '/access-points/local')
   await settle(page)
@@ -435,7 +441,7 @@ await section('deployer', async () => {
   report.ok('deployer sees Edit and Delete disabled', await page.getByRole('button', { name: 'Edit' }).isDisabled() && await page.getByRole('button', { name: 'Delete' }).isDisabled())
   await page.goto(base + '/llmplex')
   await settle(page)
-  await page.getByRole('button', { name: 'batches' }).click()
+  await page.getByRole('tab', { name: 'Batches' }).click()
   await settle(page)
   report.ok('batches for a deployer says the admin role is needed', /You need the admin role for this/.test(await main()))
   await page.goto(base + '/usage')
@@ -465,7 +471,12 @@ await section('overview', async () => {
   report.ok(`the Overview opens on the first tab with rows (${label}; users ${kinds.user}, agents ${kinds.agent}, clients ${kinds.client})`, selected === label, selected)
   const tabs = await page.evaluate(() => window.__tabs)
   report.ok('the Overview never flashes another tab first', tabs.length === 1 && tabs[0] === label, tabs.join(' > '))
-  report.ok('the tagline matches the README description', (await page.locator('aside').first().textContent()).includes('A control plane for agent interactions across models, tools, agents and skills'))
+  // The tagline moved from the sidebar to the sign-in screen (0a8ea4d); check it where it is shown.
+  const anon = await session('none')
+  await anon.page.goto(base + '/')
+  await settle(anon.page)
+  report.ok('the tagline matches the README description', (await anon.page.locator('body').textContent()).includes('A control plane for agent interactions across models, tools, agents and skills'))
+  await anon.context.close()
   await page.goto(base + '/usage')
   await settle(page)
   const filters = page.getByRole('form', { name: 'Usage filters' })
@@ -485,14 +496,16 @@ await section('dashboard', async () => {
   await page.goto(base + '/dashboard')
   await page.waitForTimeout(7000) // let the live stream deliver its first event
   const text = await page.textContent('main')
-  const sum = cliJSON('admin', 'usage', 'summary', '-o', 'json')
+  // The API keeps managed and reported records apart (source_split) and the Console then shows no
+  // combined headline, so the headline is checked for one source against the CLI for the same source.
+  const sum = cliJSON('admin', 'usage', 'summary', '-o', 'json', '--source', 'managed')
   const total = sum.groups.reduce((n, g) => n + Number(g.requests), 0)
-  const requests = await page.locator('p', { hasText: /^Requests$/ }).locator('xpath=following-sibling::p').first().textContent()
+  const requests = await page.locator('p', { hasText: /^Requests$/ }).locator('xpath=following-sibling::div').first().textContent()
   report.ok('dashboard requests equal the usage ledger (after the live stream starts)', Number(requests.replace(/,/g, '')) === total, `${requests} vs ${total}`)
   report.ok('dashboard shows cost per currency and basis from the ledger', /USD [0-9.]+/.test(text) && /estimated|settled/.test(text), text.slice(0, 200))
   await page.goto(base + '/llmplex')
   await settle(page)
-  await page.getByRole('button', { name: 'costs' }).click()
+  await page.getByRole('tab', { name: 'Costs' }).click()
   await settle(page)
   const costs = await page.textContent('main')
   const llm = cliJSON('admin', 'usage', 'summary', '-o', 'json', '--plane', 'llmplex')
@@ -536,10 +549,11 @@ await section('keyboard-and-login', async () => {
     const issues = (await a11yScan(a.page)).filter((i) => i.rule !== 'h1-missing')
     report.ok(`login (${dark ? 'dark' : 'light'}) passes the accessibility scan`, issues.length === 0, JSON.stringify(issues).slice(0, 300))
     report.ok(`login (${dark ? 'dark' : 'light'}) follows the theme`, (await a.page.evaluate(() => getComputedStyle(document.body).backgroundColor)) === (dark ? 'rgb(11, 13, 19)' : 'rgb(255, 255, 255)'))
-    await a.page.getByLabel('Bearer Token').fill('not-a-token')
-    await a.page.getByRole('button', { name: 'Sign In' }).click()
-    await a.page.getByRole('alert').waitFor({ timeout: 5000 })
-    report.ok(`login (${dark ? 'dark' : 'light'}) rejects a bad token with a message`, /rejected|valid|verification/i.test(await a.page.getByRole('alert').first().textContent()))
+    await a.page.getByLabel('Bearer token').fill('not-a-token')
+    await a.page.getByRole('button', { name: 'Sign in' }).click()
+    const fieldError = a.page.locator('p[id$="-error"]')
+    await fieldError.waitFor({ timeout: 5000 })
+    report.ok(`login (${dark ? 'dark' : 'light'}) rejects a bad token with a message`, (await a.page.getByLabel('Bearer token').getAttribute('aria-invalid')) === 'true' && /rejected|valid|verification/i.test(await fieldError.first().textContent()))
     await a.context.close()
   }
 })
@@ -554,14 +568,14 @@ await section('permissions', async () => {
   await settle(page)
   report.ok('loading shows the principal and its current grants', (await page.textContent('main')).includes('llm:model:mock-gpt'))
   await page.getByLabel('Add custom scope').fill('llm:model:extra-model')
-  await page.getByRole('button', { name: 'Add', exact: true }).click()
+  await page.getByRole('button', { name: 'Add scope', exact: true }).click()
   await page.getByRole('button', { name: 'Save permissions' }).click()
   await settle(page)
   const stored = await api('admin', 'GET', `/auth/users/${h.norole_principal}/scopes`)
   report.ok('saving stores the added scope', JSON.stringify(stored.json).includes('llm:model:extra-model'), JSON.stringify(stored.json).slice(0, 200))
   await page.getByRole('tab', { name: 'Native governance' }).click()
   await settle(page)
-  report.ok('native governance tab loads', (await page.textContent('main')).includes('Native agent governance'))
+  report.ok('native governance tab loads', await page.getByRole('heading', { name: 'Native governance', exact: true }).isVisible())
   report.ok('permissions had no unexpected requests', unexpected(s, [/Failed to load resource/]).length === 0, JSON.stringify(unexpected(s, [/Failed to load resource/])))
   await s.context.close()
 })

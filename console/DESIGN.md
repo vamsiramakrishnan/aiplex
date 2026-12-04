@@ -67,27 +67,30 @@ style it inline in the page.
 | --- | --- |
 | `Page` | The root of every screen |
 | `PageHeader` | `title`, one-sentence `description`, `actions` (at most one primary), optional `back` link, `module` dot, `meta` |
-| `Section` | A titled part of a page: `title`, optional `description` (max-w-3xl) and `actions` (top right from `sm`), `level` 2, 3 or 4 |
+| `Section` | A titled part of a page: `title`, optional `description` (max-w-3xl) and `actions` (top right from `sm`), `level` 2, 3 or 4. `as="div"` is a heading with no landmark, for a form that needs a title but whose body sits outside it |
 | `Panel` | A bordered box for a form or summary; `padding` `md` (default), `lg` (sign-in) or `none` |
 | `Button` | `variant` `primary`, `secondary` (default), `danger`, `ghost`, `link`, `ink` (on the dark navigation bar) or `bare` (inherits text colour, as a toast's Dismiss); `size` `md` or `sm`; `disabledReason` |
 | `LinkButton` | A router link that looks like a `Button` |
 | `Tabs` | In-page views: ARIA tabs with arrow-key movement; `count` is shown only once known |
 | `TabNav` | Sibling routes shown as tabs (links with `aria-current`) |
-| `Table`, `Th`, `Td` | Tables: muted header row on `bg-surface`, dividers, numeric cells right-aligned; `Th rowHeader` for a row's header cell |
+| `Table`, `Th`, `Td` | Tables: muted header row on `bg-surface`, dividers, numeric cells right-aligned, cells of a row on one text baseline; `Th rowHeader` for a row's header cell. `Td mono` is an identifier and does not wrap; `Td mono wrap` breaks at any character |
 | `EmptyState` | One sentence that says what is missing and what to do, with at most one action |
 | `Loading` | `role="status"` text: "Loading registrations…" |
 | `LoadError` | "Could not load registrations: reason", with Retry when it can help |
-| `Field` | Label, control, hint and error, wired with `id` and `aria-describedby` |
+| `Field`, `FieldError` | Label, control, hint and error, wired with `id` and `aria-describedby`. The error is `role="alert"`, so it is announced when it appears; pass `announceError={false}` when the caller validates while the user types |
 | `inputClass`, `selectClass`, `textareaClass`, `checkboxClass`, `radioClass` | The control styles `Field` children use |
-| `Stat` | A metric: label, value, one line of detail |
+| `Stat` | A metric: label, `value` (or `lines`, a list of figures such as one cost per currency), one line of detail |
+| `ModuleName`, `ModuleDot` | A module's dot and label from `moduleMeta`; the one way to name a module in a list or row |
 | `DescriptionList` | Term and value pairs |
-| `Badge` | A neutral tag. Status words use `StatusBadge` |
-| `Code`, `CodeBlock` | Inline and block monospace; `CodeBlock` takes `copyText` for a copy button and `maxHeight` (`sm`, `md`, `lg`) to scroll a long block. Never wrap it in a scroll div |
+| `Badge` | A neutral tag that never wraps. Status words use `StatusBadge` |
+| `Code`, `CodeBlock` | Inline and block monospace. `Code` wraps at any character; `nowrap` keeps a short identifier whole (in a table cell); `copyText` puts a Copy button beside it. `CodeBlock` takes `copyText` for a Copy button above the block, outside its scrolling area, and `maxHeight` (`sm`, `md`, `lg`) to scroll a long block. A block under its own `Section` heading puts its `CopyButton` in that Section's `actions` instead, so the heading and Copy share one row. Never wrap it in a scroll div |
 | `Notice` | A callout in a status tone, for a warning that needs a sentence |
 | `ConfirmAction` | The one confirm step before a destructive action: `message` names the object and the consequence, `confirmLabel` ("Confirm delete"), `onConfirm`, `onCancel`, `pending`, `error`. Pass `colSpan` inside a table. It takes focus when it opens and gives it back to the opener when it closes. Never `window.confirm` |
-| `Pager` | Previous and next under a table: `page`, `hasPrevious`, `hasNext`, `previousLabel`/`nextLabel` (Newer/Older), `summary`. Ends are disabled with a reason, never hidden |
+| `Pager` | Previous and next under a table: `page`, `hasPrevious`, `hasNext`, `previousLabel`/`nextLabel` (Newer/Older), `summary`, `disabled` (pass it while a page loads). It renders nothing when both `hasPrevious` and `hasNext` are false, and is never drawn under an `EmptyState`. Within several pages an end is disabled with a reason, never hidden |
+| `ReloadButton` | Reloads what a section lists: secondary, "Reloading…" and disabled while `fetching`. Put it in the section's `actions` |
+| `FilterBar`, `TimeRangeField` | Filters above a list: a `Panel` form holding a grid of `Field`s, with optional Apply and Reset. `TimeRangeField` is the time-range select built from `TIME_PRESETS`; `presets` picks a subset |
 | `Time`, `formatTime` (`lib/format.ts`) | Every timestamp: local date and time, ISO UTC in `title`, "unknown" when missing or unparseable. No local date helpers |
-| `TextLink` | The one inline link: `to` for a Console route, `href` for an external address |
+| `TextLink` | The one inline link: `to` for a Console route, `href` for an external address; `tone="inherit"` inside a `Notice` |
 | `Steps` | A wizard's step list with `aria-current="step"`: `steps`, `current` |
 | `SearchField` | The one search box: label, `type="search"`, above the list it filters; hide it when the list is empty |
 | `ListboxOption` | A row of a listbox (command palette); the selected row has a brand bar, not only a tint |
@@ -99,6 +102,12 @@ Rules that follow:
 - A table with no rows is not drawn. Show `EmptyState` instead.
 - No `!` class override outside `components/ui`. If a primitive needs another look, add a variant or option to it.
 - A disabled control has a reason: `disabledReason` on `Button`, or a visible sentence next to the control.
+- A result goes in a `Notice` next to the control. A toast is only for an action that navigates away or whose control disappears (a saved form that closes, a deleted row). A failure never goes only in a toast: a failed destructive action stays in its `ConfirmAction` `error`, and the confirm stays open.
+- An action the caller's role cannot use is shown disabled with `disabledReason` (`access.reason('admin')`), never hidden. An opener of a confirm stays enabled and carries `aria-expanded`.
+- Reload is `ReloadButton` wherever a list reloads, in the actions of the section that lists the data. Recovery from a conflict is "Reload latest version", everywhere.
+- A pager is disabled while the page loads (`disabled`) and is drawn only under a table, never under an `EmptyState`.
+- A row opens through its name cell: a `Button variant="link"` with `aria-expanded`, not a clickable row or a timestamp. A card that opens a page has the card title as the link. Row actions sit left in the last column, under an sr-only "Actions" header.
+- Status colour (`status-*-fg`, `status-*-bg`, `toneText`) appears only in `StatusBadge`, `Notice`, `FieldError` and the toast; the guard test checks it.
 
 ## Words
 
@@ -113,6 +122,10 @@ Rules that follow:
 - Unknown is "unknown", never `0` or blank. A count that has not loaded is not shown.
 - Errors say what failed and why: "Could not load budgets: 503 Service Unavailable".
 - Navigation labels never truncate. Identifiers may, through `ShortId` with the full value in `title`.
+- Identifiers in a table: a short identifier (ID, model, protocol, task type) does not wrap, so `research-agent` is never
+  split at its hyphen (`Td mono`, `Code nowrap`, `Badge`). A value that can be long (principal ID, trace ID, hash) is
+  shortened with `ShortId`, which keeps the full value in `title` and in the accessible text. A value that must be read
+  whole (URL, subject, issuer) wraps at any character (`Td mono wrap`).
 
 ## The frame
 
@@ -138,7 +151,9 @@ Rules that follow:
 5. uses an arbitrary value such as `text-[11px]` outside `components/ui`;
 6. uses a radius other than `rounded-md` or `rounded-full`, `shadow` outside overlays, or `uppercase`;
 7. overrides a primitive with an `!important` class (`!p-8`, `hover:!bg-surface`) outside `components/ui`;
-8. gives a `PageHeader`, `Section`, tab or `Button` a Title Case label.
+8. gives a `PageHeader`, `Section`, tab or `Button` a Title Case label;
+9. uses a status colour class or `toneText` outside `StatusBadge`, `Notice`, `Toast` and `components/ui`;
+10. builds a Reload button by hand instead of `ReloadButton`.
 
 Every screen now passes every check, so each check's PENDING list is empty. A new violation fails the test; fix the
 file rather than adding it to a list. The rules a test cannot see (one way per pattern, honest copy, focus order,

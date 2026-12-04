@@ -16,6 +16,15 @@ const counterValue = (u: OverviewUsage, name: string): string => {
 }
 /** tokens_unknown counts records, not tokens: "+8 records unreported". The one phrasing for it. */
 export const unreportedText = (n: Count): string => `+${countNoun(n, 'record')} unreported`
+/** A figure with, on its own muted line, how many records did not report it. `note` is another muted line, such as a usage bound. */
+export function CountCell({ text, missing, note }: { text: string; missing?: Count; note?: string }) {
+  const n = missing === undefined ? 0 : Number(missing)
+  return <>
+    <div>{text}</div>
+    {n > 0 && <div className="whitespace-nowrap text-xs text-muted">{unreportedText(missing!)}</div>}
+    {note && <div className="whitespace-nowrap text-xs text-muted">{note}</div>}
+  </>
+}
 const unreported = (u: OverviewUsage, name: string): number => {
   const missing = u.tokens_unknown?.[name]
   return missing !== undefined && Number(missing) > 0 ? Number(missing) : 0

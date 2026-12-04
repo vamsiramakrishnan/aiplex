@@ -171,7 +171,8 @@ describe('subject detail', () => {
     expect(state('cond-model').getByText(/if member of platform-eng/)).toBeInTheDocument()
     expect(state('no-model').getByText('Not granted')).toBeInTheDocument()
     // admission is unknown too
-    expect(within(panel).getByText('Unknown', { selector: 'strong' })).toBeInTheDocument()
+    // the row's access badge and the admission badge
+    expect(within(panel).getAllByText('Unknown')).toHaveLength(2)
     expect(within(panel).getByText(/shown as unknown, not as granted/)).toBeInTheDocument()
   })
 
@@ -246,6 +247,27 @@ describe('summary figures', () => {
   })
 })
 
+describe('denied requests', () => {
+  it('links the denied banner to the usage records filtered to denied requests, not to the audit log', async () => {
+    vi.mocked(usageApi.usageSummary).mockResolvedValue({ group_by: [], groups: [{ key: {}, records: 12, requests: 10, errors: 1, denied: 2, unknown_status: 0, tokens: {}, tokens_unknown: {}, unknown_usage_records: 0, cost: [], unknown_cost_records: 0 }], records_scanned: 12, truncated: false })
+    show()
+    const link = await screen.findByRole('link', { name: 'Show denied requests' })
+    expect(link).toHaveAttribute('href', '/usage?status=denied&since=24h')
+    expect(link.closest('[class*="status-denied"]')).toHaveTextContent('2 requests denied in this window.')
+    expect(screen.queryByRole('link', { name: 'Inspect audit log' })).toBeNull()
+  })
+
+  it('says where users come from in plain words and shows an unrecognised source as received', async () => {
+    vi.mocked(api.listSubjects).mockResolvedValue(page({
+      kind: 'user', derived_from: ['access-point subjects.principals', 'usage ledger (caller_kind=user) within the window', 'some future source'],
+      subjects: [subject({ kind: 'user', id: 'u1', display_name: undefined })],
+    }))
+    show()
+    fireEvent.click(await screen.findByRole('tab', { name: 'Users' }))
+    expect(await screen.findByText(/Users are derived from/)).toHaveTextContent('Users are derived from: access point principals, usage records of user callers in this range, some future source.')
+  })
+})
+
 describe('access point strip', () => {
   it('flags uncovered access points prominently and shows each one coverage', async () => {
     show()
@@ -256,6 +278,9 @@ describe('access point strip', () => {
     expect(ideCoverage).toHaveTextContent('Quota uncovered: requests are rejected')
     expect(ideCoverage).toHaveTextContent('no active quota binding matches')
     expect(await screen.findByLabelText('Quota coverage for batch')).toHaveTextContent('Quota covered')
+    // A covered access point carries its sentence in the badge's title, not under it.
+    expect(screen.getByLabelText('Quota coverage for batch').querySelector('p')).toBeNull()
+    expect(ideCoverage.querySelector('p')).not.toBeNull()
     // One list call for the whole strip, never one detail call per access point.
     expect(api.listAllOverviewAccessPoints).toHaveBeenCalledTimes(1)
     expect(api.getAccessPointOverview).not.toHaveBeenCalled()

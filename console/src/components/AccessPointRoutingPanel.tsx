@@ -2,7 +2,7 @@ import { useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { errorStatus, getAccessPointRouting, purgeAccessPointCache, type AccessPointRouting, type RoutedBackend, type RoutingOutcome } from '../api/accessPoints'
 import { UNKNOWN } from '../api/usage'
-import { Button, ConfirmAction, EmptyState, Loading, Notice, Section, Table, Td, Th } from './ui'
+import { Button, ConfirmAction, EmptyState, Loading, Notice, Section, Table, Td, Th, ReloadButton } from './ui'
 import { formatTime } from '../lib/format'
 
 /** A value the API did not send is unknown: never 0, never blank, never "healthy" or "closed". */
@@ -50,8 +50,8 @@ export default function AccessPointRoutingPanel({ accessPointId, isAdmin }: { ac
     <Section
       title="Routing"
       actions={<>
-        <Button onClick={() => void routing.refetch()} disabled={routing.isFetching}>{routing.isFetching ? 'Reloading…' : 'Reload routing state'}</Button>
-        {isAdmin && routing.data?.cache_store && <Button ref={purgeRef} onClick={() => setConfirming(true)} disabled={purge.isPending} aria-expanded={confirming}>Purge cache</Button>}
+        <ReloadButton onClick={() => void routing.refetch()} fetching={routing.isFetching} label="Reload routing state" />
+        {routing.data?.cache_store && <Button ref={purgeRef} onClick={() => setConfirming(true)} disabled={purge.isPending} disabledReason={isAdmin ? undefined : 'Purging the cache requires the admin role.'} aria-expanded={confirming}>Purge cache</Button>}
       </>}
     >
       {isAdmin && confirming && (
@@ -67,11 +67,11 @@ export default function AccessPointRoutingPanel({ accessPointId, isAdmin }: { ac
         </Notice>
       )}
       {purge.isSuccess && (
-        <p role="status" className="text-sm text-fg">
+        <Notice tone="ok" role="status">
           {typeof purgedCount === 'number'
             ? `Removed ${purgedCount} cached answers of access point ${accessPointId}${purgeScope}.`
             : `The API did not say how many cached answers were removed${purgeScope}.`}
-        </p>
+        </Notice>
       )}
 
       {routing.isPending && <Loading label="Loading routing state" />}

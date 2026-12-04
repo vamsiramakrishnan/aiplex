@@ -257,19 +257,19 @@ export default function UsagePrices() {
       </div>
     )}
     {message && <Notice tone="denied" role="alert">{message}</Notice>}
-    {conflict && <Notice tone="warning" role="alert"><p>This price was changed by someone else (or already exists), so nothing was saved.</p>{editing ? <p className="mt-2"><Button variant="link" disabled={busy} onClick={() => void loadLatest()}>Load latest revision</Button></p> : <p className="mt-1">The list below has been refreshed.</p>}</Notice>}
+    {conflict && <Notice tone="warning" role="alert"><p>This price was changed by someone else (or already exists), so nothing was saved.</p>{editing ? <p className="mt-2"><Button variant="link" disabled={busy} onClick={() => void loadLatest()}>Reload latest version</Button></p> : <p className="mt-1">The list below has been refreshed.</p>}</Notice>}
 
     {query.isPending ? <Loading label="Loading prices…" />
       : query.isError ? <ErrorPanel error={query.error} what="model prices" onRetry={() => void query.refetch()} />
       : query.data.length === 0 ? <EmptyState>No prices configured. Cost is unknown until a price is configured or quota settles it.</EmptyState>
       : <Table caption="Configured model prices">
-        <thead><tr><Th>ID</Th><Th>Model</Th><Th>Provider</Th><Th>Currency / scale</Th><Th title="Rates in minor units per quantity">Meters</Th><Th>Selectors</Th><Th>Effective</Th><Th align="right">Revision</Th><Th>Actions</Th></tr></thead>
+        <thead><tr><Th>ID</Th><Th>Model</Th><Th>Provider</Th><Th>Currency / scale</Th><Th title="Rates in minor units per quantity">Meters</Th><Th>Selectors</Th><Th>Effective</Th><Th align="right">Revision</Th><Th><span className="sr-only">Actions</span></Th></tr></thead>
         <tbody>{query.data.map((p) => <Fragment key={p.id}>
           <tr>
-            <Th rowHeader className="align-top font-normal text-fg">{p.id}</Th>
+            <Th rowHeader>{p.id}</Th>
             <Td>{p.spec.model_id}{p.spec.source && <div className={muted}>imported from {p.spec.source.catalog}{p.spec.source.retrieved_at ? <>, snapshot <Time value={p.spec.source.retrieved_at} /></> : ''}: list price, can be stale</div>}</Td>
             <Td>{p.spec.provider || '—'}</Td>
-            <Td>{p.spec.currency} / {p.spec.scale}</Td><Td mono>{describeMeters(p.spec)}</Td>
+            <Td>{p.spec.currency} / {p.spec.scale}</Td><Td mono wrap>{describeMeters(p.spec)}</Td>
             <Td className="text-xs">{describeSelectors(p.spec)}</Td>
             <Td className="text-xs">{p.spec.effective_from || p.spec.effective_until ? <>{p.spec.effective_from ? <Time value={p.spec.effective_from} /> : '…'} → {p.spec.effective_until ? <Time value={p.spec.effective_until} /> : '…'}</> : 'always'}</Td>
             <Td numeric>{p.revision}</Td>
@@ -288,7 +288,7 @@ export default function UsagePrices() {
 
     {editing && <form ref={formRef} aria-label={editing.mode === 'create' ? 'Add price' : `Edit price ${draft.id}`} onSubmit={(e) => void save(e)}>
       <Panel className="space-y-4">
-        <Section level={3} title={editing.mode === 'create' ? 'Add price' : `Edit price (revision ${editing.revision})`} />
+        <Section as="div" level={3} title={editing.mode === 'create' ? 'Add price' : `Edit price (revision ${editing.revision})`} />
         {problems.length > 0 && <Notice tone="denied" role="alert"><ul className="list-disc pl-5">{problems.map((p) => <li key={p}>{p}</li>)}</ul></Notice>}
         <div className="grid gap-4 sm:grid-cols-3">
           {textField('Price ID', 'id', { readOnly: editing.mode === 'edit' })}

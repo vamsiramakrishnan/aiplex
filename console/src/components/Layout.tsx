@@ -1,6 +1,8 @@
 import { useEffect, useId, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { accessPointView, getAccessPoint } from '../api/accessPoints'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
-import { Button, Notice, Code, Badge } from './ui'
+import { Button, Notice, Code, Badge, ModuleDot } from './ui'
 import { useAuth } from '../hooks/useAuth'
 import { useModules } from '../hooks/useModules'
 import { consoleModules } from '../modules'
@@ -12,9 +14,10 @@ import { useDarkMode } from '../theme'
 import logoReversed from '../brand/aiplex-lockup-horizontal-reversed.svg'
 
 // A navigation entry is a module when the registry has its path; its dot comes from there.
-const MODULE_DOT: Record<string, string> = Object.fromEntries(moduleMeta.map((m) => [m.path, m.dot]))
+const MODULE_OF: Record<string, string> = Object.fromEntries(moduleMeta.map((m) => [m.path, m.name]))
 
-interface Crumb { label: string; to?: string }
+/** `accessPoint` marks the crumb that names an access point, which is labelled by its display name once known. */
+interface Crumb { label: string; to?: string; accessPoint?: boolean }
 
 /**
  * Breadcrumbs name only object routes, where the tabs and the title do not say where you are.
@@ -23,10 +26,10 @@ interface Crumb { label: string; to?: string }
 function crumbsFor(pathname: string): Crumb[] | null {
   const segments = pathname.split('/').filter(Boolean).map((seg) => { try { return decodeURIComponent(seg) } catch { return seg } })
   if (segments[0] === 'access-points' && segments.length === 2 && segments[1] !== 'new') {
-    return [{ label: 'Access points', to: '/access-points' }, { label: segments[1] }]
+    return [{ label: 'Access points', to: '/access-points' }, { label: segments[1], accessPoint: true }]
   }
   if (segments[0] === 'access-points' && segments.length === 3 && segments[2] === 'edit') {
-    return [{ label: 'Access points', to: '/access-points' }, { label: segments[1], to: `/access-points/${encodeURIComponent(segments[1])}` }, { label: 'Edit' }]
+    return [{ label: 'Access points', to: '/access-points' }, { label: segments[1], to: `/access-points/${encodeURIComponent(segments[1])}`, accessPoint: true }, { label: 'Edit' }]
   }
   // An instance page has no breadcrumb: its header links back to its module's page, the only place instances are listed.
   return null
@@ -36,6 +39,18 @@ function Breadcrumbs() {
   const location = useLocation()
   const crumbs = crumbsFor(location.pathname)
   if (!crumbs) return null
+  const named = crumbs.find((c) => c.accessPoint)
+  return named ? <AccessPointCrumbs id={named.label} crumbs={crumbs} /> : <CrumbList crumbs={crumbs} />
+}
+
+/** Labels the access point crumb by its display name, as the page title does; the ID stays until the record loads or when it has no name. */
+function AccessPointCrumbs({ id, crumbs }: { id: string; crumbs: Crumb[] }) {
+  const record = useQuery({ queryKey: ['access-point', id], queryFn: () => getAccessPoint(id), retry: false })
+  const name = record.data ? accessPointView(record.data).display_name : undefined
+  return <CrumbList crumbs={name ? crumbs.map((c) => (c.accessPoint ? { ...c, label: name } : c)) : crumbs} />
+}
+
+function CrumbList({ crumbs }: { crumbs: Crumb[] }) {
   return (
     <nav aria-label="Breadcrumb" className="hidden min-w-0 flex-nowrap items-center text-sm text-muted lg:flex">
       {crumbs.map((crumb, i) => {
@@ -122,8 +137,8 @@ export default function Layout() {
                   const blockLabel = blockedByScope ? 'Platform admin only' : 'Admin only'
                   const blockTitle = blockedByScope ? DEPLOYMENT_ADMIN_REASON : ADMIN_REASON
                   // Only module entries carry a purpose in the navigation; the palette shows the rest.
-                  const dot = MODULE_DOT[item.to]
-                  const purposeId = dot && item.purpose ? `${navId}-${item.to}-purpose` : undefined
+                  const module = MODULE_OF[item.to]
+                  const purposeId = module && item.purpose ? `${navId}-${item.to}-purpose` : undefined
                   return (
                     <li key={item.to}>
                       {!canOpen ? (
@@ -139,7 +154,7 @@ export default function Layout() {
                           className={({ isActive }) => `${navItem} transition-colors ${isActive ? 'bg-ink-raised font-medium text-ink-fg' : 'text-ink-muted hover:bg-ink-raised hover:text-ink-fg'}`}
                         >
                           <span className="flex items-center gap-2">
-                            {dot && <span aria-hidden="true" className={`h-1.5 w-1.5 shrink-0 rounded-full ${dot}`} />}
+                            {module && <ModuleDot module={module} />}
                             {item.label}
                           </span>
                           {purposeId && <span id={purposeId} className="text-xs font-normal text-ink-muted">{item.purpose}</span>}

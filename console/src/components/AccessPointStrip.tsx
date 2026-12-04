@@ -1,10 +1,17 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { listAccessPoints } from '../api/accessPoints'
-import { listAllOverviewAccessPoints } from '../api/overview'
+import { listAllOverviewAccessPoints, type QuotaCoverage } from '../api/overview'
 import ConnectWizard from './ConnectWizard'
 import { CoverageBadge } from './SubjectDetailPanel'
 import { Button, Code, EmptyState, LinkButton, LoadError, Loading, Notice, Section, Table, TextLink, Td, Th } from './ui'
+
+/** The coverage badge, with its sentence under it only when the reader has to act: not covered, unavailable or unknown. For covered and not required the sentence is the badge's title. */
+export function CoverageCell({ coverage }: { coverage: QuotaCoverage }) {
+  const quiet = coverage.state === 'covered' || coverage.state === 'not_required'
+  if (quiet) return <span title={coverage.detail}><CoverageBadge coverage={coverage} /></span>
+  return <><CoverageBadge coverage={coverage} /><p className="mt-1 text-xs text-muted">{coverage.detail}</p></>
+}
 
 /** Access points with their quota coverage. Uncovered ones reject requests and are flagged first. */
 export default function AccessPointStrip() {
@@ -47,7 +54,7 @@ export default function AccessPointStrip() {
                     {coverageList.isLoading && <p role="status" className="text-xs text-muted">Checking quota coverage…</p>}
                     {coverageList.isError && <Notice tone="warning" role="note">Quota coverage unknown: {(coverageList.error as Error).message}</Notice>}
                     {coverageList.isSuccess && !cov && <Notice tone="warning" role="note">Quota coverage unknown: access point is not in the overview list.</Notice>}
-                    {cov && <div aria-label={`Quota coverage for ${r.id}`}><CoverageBadge coverage={cov} /><p className="mt-1 text-xs text-muted">{cov.detail}</p></div>}
+                    {cov && <div aria-label={`Quota coverage for ${r.id}`}><CoverageCell coverage={cov} /></div>}
                   </Td>
                   <Td className="whitespace-nowrap">
                     <Button variant="link" aria-label={`Connect a client to ${r.id}`} onClick={() => setConnecting(r.id)}>Connect</Button>

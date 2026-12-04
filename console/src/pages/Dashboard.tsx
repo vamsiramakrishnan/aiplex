@@ -1,9 +1,8 @@
-import { metaOf } from '../moduleMeta'
 import { useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useSSE } from '../hooks/useSSE'
 import { authenticatedRequest } from '../api/client'
-import { Badge, Button, EmptyState, Loading, Notice, Page, PageHeader, Section, Stat, StatusBadge, Table, Td, Th, Time } from '../components/ui'
+import { Badge, Button, EmptyState, Loading, ModuleName, Notice, Page, PageHeader, Section, Stat, StatusBadge, Table, Td, Th, Time } from '../components/ui'
 import { UsageHeadline } from '../components/UsageSummaryTable'
 import { formatTime } from '../lib/format'
 import { presetSince, sumCounts, formatCount, usageSummary, UNKNOWN } from '../api/usage'
@@ -54,26 +53,29 @@ export default function Dashboard() {
   const ledger = useQuery({ queryKey: ['dashboard-ledger', since], queryFn: () => usageSummary({ since }, []), refetchInterval: 60000 })
 
   // The live stream carries instance counts only; every other figure keeps the polled value.
+  // A null in the stream means the server could not read that figure: keep the polled value.
+  const live = <T,>(streamed: T | null | undefined, polled: T | null | undefined) => streamed ?? polled
   const s: DashboardStats = { ...statsQuery.data, ...(sseStats ? {
-    total_instances: sseStats.total_instances,
-    running_instances: sseStats.running,
-    registered_agents: sseStats.agents,
-    ...(sseStats.skillsplex != null ? { active_planes: [sseStats.mcplex, sseStats.a2aplex, sseStats.llmplex, sseStats.skillsplex].filter(n => n > 0).length, skillsplex_instances: sseStats.skillsplex } : {}),
-    mcplex_instances: sseStats.mcplex,
-    a2aplex_instances: sseStats.a2aplex,
-    llmplex_instances: sseStats.llmplex,
-    a2a_delegations_24h: sseStats.delegations,
+    total_instances: live(sseStats.total_instances, statsQuery.data?.total_instances),
+    running_instances: live(sseStats.running, statsQuery.data?.running_instances),
+    registered_agents: live(sseStats.agents, statsQuery.data?.registered_agents),
+    skillsplex_instances: live(sseStats.skillsplex, statsQuery.data?.skillsplex_instances),
+    mcplex_instances: live(sseStats.mcplex, statsQuery.data?.mcplex_instances),
+    a2aplex_instances: live(sseStats.a2aplex, statsQuery.data?.a2aplex_instances),
+    llmplex_instances: live(sseStats.llmplex, statsQuery.data?.llmplex_instances),
+    a2a_delegations_24h: live(sseStats.delegations, statsQuery.data?.a2a_delegations_24h),
   } : {}) }
   const groups = ledger.data?.groups ?? []
   const denied = sumCounts(groups.map(g => g.denied))
   // A failed refresh keeps the last good data; it is shown, labelled with when it was fetched (see FailedRefresh).
   const ledgerKnown = !!ledger.data
   const deniedCount = ledgerKnown ? formatCount(denied.toString()) : UNKNOWN
-  const modules: Array<{ label: string; dot: string; count: number | null | undefined }> = [
-    { label: metaOf('mcplex').label, dot: metaOf('mcplex').dot, count: s.mcplex_instances },
-    { label: metaOf('a2aplex').label, dot: metaOf('a2aplex').dot, count: s.a2aplex_instances },
-    { label: metaOf('llmplex').label, dot: metaOf('llmplex').dot, count: s.llmplex_instances },
-    { label: metaOf('skillsplex').label, dot: metaOf('skillsplex').dot, count: s.skillsplex_instances },
+  // In navigation order, the same as the sidebar.
+  const modules: Array<{ name: string; count: number | null | undefined }> = [
+    { name: 'a2aplex', count: s.a2aplex_instances },
+    { name: 'llmplex', count: s.llmplex_instances },
+    { name: 'mcplex', count: s.mcplex_instances },
+    { name: 'skillsplex', count: s.skillsplex_instances },
   ]
 
   return (
@@ -95,8 +97,8 @@ export default function Dashboard() {
           <thead><tr><Th>Module</Th><Th align="right">Instances</Th></tr></thead>
           <tbody>
             {modules.map(m => (
-              <tr key={m.label}>
-                <Td><span className="inline-flex items-center gap-2"><span aria-hidden="true" className={`h-2 w-2 rounded-full ${m.dot}`} />{m.label}</span></Td>
+              <tr key={m.name}>
+                <Td><ModuleName module={m.name} /></Td>
                 <Td numeric>{m.count ?? UNKNOWN}</Td>
               </tr>
             ))}

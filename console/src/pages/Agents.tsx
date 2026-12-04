@@ -105,7 +105,6 @@ export default function Agents() {
             <thead>
               <tr>
                 <Th>Name</Th>
-                <Th>Client ID</Th>
                 <Th>Auth method</Th>
                 <Th>Scopes</Th>
                 <Th>Status</Th>
@@ -125,9 +124,9 @@ export default function Agents() {
                         aria-expanded={expanded === agent.client_id}
                         aria-controls={`agent-detail-${agent.client_id}`}
                         onClick={(e) => { e.stopPropagation(); setExpanded(expanded === agent.client_id ? null : agent.client_id) }}
-                      >{agent.display_name}</Button>
+                      >{agent.display_name || agent.client_id}</Button>
+                      {agent.display_name && <div><Code>{agent.client_id}</Code></div>}
                     </Td>
-                    <Td mono muted>{agent.client_id}</Td>
                     <Td muted>{AUTH_METHODS.find(m => m.value === agent.auth_method)?.label ?? agent.auth_method}</Td>
                     <Td muted>{countOf(agent.allowed_scopes, 'scope')}</Td>
                     <Td><StatusBadge status={agent.status} /></Td>
@@ -144,7 +143,7 @@ export default function Agents() {
                   </tr>
                   {confirming === agent.client_id && (
                     <ConfirmAction
-                      colSpan={6}
+                      colSpan={5}
                       message={`Delete agent ${agent.client_id}? Its client credentials stop working and cannot be recovered.`}
                       confirmLabel="Confirm delete"
                       pendingLabel="Deleting…"
@@ -164,7 +163,7 @@ export default function Agents() {
       {selectedAgent && (
         <div id={`agent-detail-${selectedAgent.client_id}`}>
           <Section
-            title={`Agent ${selectedAgent.display_name || selectedAgent.client_id}`}
+            title={selectedAgent.display_name || selectedAgent.client_id}
             description={selectedAgent.description || undefined}
             actions={<Button onClick={() => setExpanded(null)}>Close agent</Button>}
           >

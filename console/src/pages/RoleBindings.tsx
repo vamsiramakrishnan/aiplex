@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import ScopeSelector from '../components/ScopeSelector'
-import { Button, ConfirmAction, EmptyState, Field, Loading, LoadError, Notice, Panel, Section, Table, Td, Th, inputClass, radioClass, selectClass } from '../components/ui'
+import { Button, ConfirmAction, EmptyState, Field, Loading, LoadError, Notice, Panel, Section, Table, Td, Th, inputClass, radioClass, selectClass, ReloadButton } from '../components/ui'
 import { ADMIN_REASON, useAccess } from '../hooks/useAccess'
 import {
   ROLES, createRoleBinding, deleteRoleBinding, errorStatus, isRevisionConflict, listRoleBindings, listRoles, updateRoleBinding,
@@ -30,7 +30,7 @@ export default function RoleBindings() {
     description="A role binding gives every member of an identity-provider group an AIPlex role and scopes. Bindings decide who is an admin, so review changes carefully."
     actions={<>
       <Button variant="primary" disabled={!!form} onClick={() => setForm({ mode: 'create' })}>Add role binding</Button>
-      <Button disabled={bindings.isFetching} onClick={() => void bindings.refetch()}>Reload</Button>
+      <ReloadButton onClick={() => void bindings.refetch()} fetching={bindings.isFetching} />
     </>}
   >
     {form && <BindingForm key={form.mode === 'edit' ? `${form.binding.id}@${form.binding.revision ?? '?'}` : 'create'} form={form} roles={roles.data} rolesError={roles.isError ? msg(roles.error) : undefined}
@@ -139,7 +139,7 @@ function BindingForm({ form, roles, rolesError, onClose, onSaved, onReload }: { 
   const invalidReason = !valid && !locked ? (group.trim() === '' ? 'Enter a group first.' : 'State the scopes first.') : undefined
   return <Panel className="space-y-4">
     <div role="group" aria-label={title} className="space-y-4">
-    <Section level={3} title={title} />
+    <Section as="div" level={3} title={title} />
     <Field label="Group">{(c) => <input {...c} className={inputClass} value={group} disabled={locked} onChange={(e) => setGroup(e.target.value)} placeholder="Identity provider group, for example aiplex-admins" />}</Field>
     <div className="space-y-1.5">
       <Field label="Role">{(c) => <select {...c} className={selectClass} value={role} disabled={locked} onChange={(e) => changeRole(e.target.value as IAMRole)}>{ROLES.map((r) => <option key={r} value={r}>{r}</option>)}</select>}</Field>

@@ -498,6 +498,8 @@ export interface RunsHealth {
   last_ingest_at?: string
   has_runs?: boolean
   tape_instances_count?: number
+  /** false when the API has no Tape admin client: operator actions then answer 503 TAPE_UNAVAILABLE. */
+  operator_actions_available?: boolean
   now: string
 }
 

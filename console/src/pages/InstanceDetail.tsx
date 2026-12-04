@@ -37,16 +37,13 @@ export default function InstanceDetail() {
     onSuccess: () => {
       toast.success(`Instance ${id} undeployed.`)
       queryClient.invalidateQueries({ queryKey: ['instances'] })
-      navigate(-1)
-    },
-    onError: (err: Error) => {
-      toast.error(`Undeploy failed: ${err.message}`)
+      navigate(moduleOf(instance.data?.plane)?.path ?? '/dashboard')
     },
   })
 
-  if (instance.isLoading) return <Page><PageHeader title="Instance" /><Loading label="Loading instance" /></Page>
+  if (instance.isLoading) return <Page><PageHeader title="Instance" back={{ to: '/dashboard', label: 'Dashboard', breadcrumbs: true }} /><Loading label="Loading instance" /></Page>
 
-  if (instance.error) return <Page><PageHeader title="Instance" /><LoadError what="instance" error={instance.error} onRetry={() => void instance.refetch()} /></Page>
+  if (instance.error) return <Page><PageHeader title="Instance" back={{ to: '/dashboard', label: 'Dashboard', breadcrumbs: true }} /><LoadError what="instance" error={instance.error} onRetry={() => void instance.refetch()} /></Page>
 
   const inst = instance.data!
   const text = (v: string | null | undefined) => v || UNKNOWN
@@ -58,7 +55,7 @@ export default function InstanceDetail() {
         description={inst.display_name ? <>Instance <Code>{inst.id}</Code>.</> : 'Where this instance came from, how it is doing and what happened to it.'}
         meta={<StatusBadge status={inst.status} />}
         back={moduleOf(inst.plane) ? { to: moduleOf(inst.plane)!.path, label: moduleOf(inst.plane)!.label } : undefined}
-        actions={<Button variant="danger" onClick={() => setConfirming(true)} disabled={confirming}>Undeploy</Button>}
+        actions={<Button variant="danger" onClick={() => { undeploy.reset(); setConfirming(true) }} aria-expanded={confirming}>Undeploy</Button>}
       />
 
       {confirming && (
@@ -67,8 +64,9 @@ export default function InstanceDetail() {
           confirmLabel="Confirm undeploy"
           pendingLabel="Undeploying…"
           pending={undeploy.isPending}
-          onConfirm={() => undeploy.mutate(undefined, { onSettled: () => setConfirming(false) })}
-          onCancel={() => setConfirming(false)}
+          error={undeploy.isError ? `Undeploy failed: ${undeploy.error.message}` : undefined}
+          onConfirm={() => undeploy.mutate()}
+          onCancel={() => { undeploy.reset(); setConfirming(false) }}
         />
       )}
 

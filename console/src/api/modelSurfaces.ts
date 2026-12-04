@@ -1,4 +1,5 @@
 import { authenticatedRequest } from './client'
+import { formatCount } from './usage'
 
 // Model surfaces for non-Google providers, their capacity state and the
 // batches created through the gateway. Contract:
@@ -381,7 +382,7 @@ function set(target: object, key: string, value: unknown) {
 
 export const UNKNOWN = 'unknown'
 /** An absent value is unknown, never zero. */
-export const limitNumber = (v: number | undefined) => (v === undefined || v === null ? UNKNOWN : v.toLocaleString('en-US'))
+export const limitNumber = (v: number | undefined) => (v === undefined || v === null ? UNKNOWN : formatCount(v))
 export function describeWindow(w: LimitWindow | undefined): string {
   if (!w || (w.limit === undefined && w.remaining === undefined && !w.reset_at)) return 'not reported'
   return `${limitNumber(w.remaining)} remaining of ${limitNumber(w.limit)}${w.reset_at ? `, resets ${w.reset_at}` : ''}`

@@ -96,9 +96,6 @@ export default function Alerts() {
     mutationFn: (id: string) => testAlertWebhook(id),
     onSuccess: (res) => {
       setLastTest((prev) => ({ ...prev, [res.webhook_id]: res }))
-      if (res.delivered) {
-        toast.success(`Test alert delivered (${res.status_code} in ${res.duration_ms} ms).`)
-      }
     },
   })
 
@@ -246,7 +243,7 @@ export default function Alerts() {
                 <Th>Status</Th>
                 <Th>Endpoint</Th>
                 <Th>Events</Th>
-                {access.isAdmin && <Th><span className="sr-only">Actions</span></Th>}
+                <Th><span className="sr-only">Actions</span></Th>
               </tr>
             </thead>
             <tbody>
@@ -277,28 +274,26 @@ export default function Alerts() {
                         {rec.spec.events.map((ev) => <Code key={ev}>{ev}</Code>)}
                       </div>
                     </Td>
-                    {access.isAdmin && (
-                      <Td>
-                        <div className="flex justify-end gap-2 whitespace-nowrap">
-                          <Button size="sm" variant="secondary" aria-label={`Send test ping to ${rec.id}`} onClick={() => testMut.mutate(rec.id)} disabled={testMut.isPending && testMut.variables === rec.id}>Send test ping</Button>
-                          <Button size="sm" variant="secondary" aria-label={`Edit webhook ${rec.id}`} onClick={() => openEdit(rec)}>Edit</Button>
-                          <Button size="sm" variant="danger" aria-label={`Delete webhook ${rec.id}`} onClick={() => { delMut.reset(); setConfirming(rec.id) }}>Delete</Button>
-                        </div>
-                      </Td>
-                    )}
+                    <Td>
+                      <div className="flex gap-2 whitespace-nowrap">
+                        <Button size="sm" variant="secondary" aria-label={`Send test ping to ${rec.id}`} disabledReason={access.reason('admin')} onClick={() => testMut.mutate(rec.id)} disabled={testMut.isPending && testMut.variables === rec.id}>Send test ping</Button>
+                        <Button size="sm" variant="secondary" aria-label={`Edit webhook ${rec.id}`} disabledReason={access.reason('admin')} onClick={() => openEdit(rec)}>Edit</Button>
+                        <Button size="sm" variant="danger" aria-label={`Delete webhook ${rec.id}`} disabledReason={access.reason('admin')} onClick={() => { delMut.reset(); setConfirming(rec.id) }}>Delete</Button>
+                      </div>
+                    </Td>
                   </tr>
                   {isConfirming && (conflict ? (
                     <tr>
-                      <Td colSpan={access.isAdmin ? 6 : 5} className="bg-surface">
+                      <Td colSpan={6} className="bg-surface">
                         <Notice tone="denied" role="alert">
                           <p>This webhook changed or no longer exists. Nothing was deleted.</p>
-                          <div className="mt-2"><Button size="sm" variant="secondary" onClick={() => { setConfirming(null); delMut.reset(); void webhooksQuery.refetch() }}>Reload</Button></div>
+                          <div className="mt-2"><Button size="sm" variant="secondary" onClick={() => { setConfirming(null); delMut.reset(); void webhooksQuery.refetch() }}>Reload latest version</Button></div>
                         </Notice>
                       </Td>
                     </tr>
                   ) : (
                     <ConfirmAction
-                      colSpan={access.isAdmin ? 6 : 5}
+                      colSpan={6}
                       message={<>Delete alert webhook <strong>{rec.id}</strong>? Alerts stop going to this endpoint.</>}
                       pending={delMut.isPending}
                       pendingLabel="Deleting…"

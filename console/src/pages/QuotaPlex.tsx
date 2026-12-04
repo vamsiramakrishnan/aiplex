@@ -1,10 +1,97 @@
 import { useEffect, useState } from 'react'
+import type { ReactNode } from 'react'
 import * as api from '../api/quota'
+import { formatCount, formatMoney } from '../api/usage'
 import { useAuth } from '../hooks/useAuth'
 import ShortId from '../components/ShortId'
-import { Button, Code, CodeBlock, EmptyState, Field, LoadError, Loading, Notice, Pager, Panel, Section, Stat, Table, Td, Th, Time, inputClass, selectClass, textareaClass } from '../components/ui'
+import { Button, Code, CodeBlock, DescriptionList, EmptyState, Field, LoadError, Loading, Notice, Pager, Panel, Section, Stat, Table, Td, Th, Time, inputClass, selectClass, textareaClass, ReloadButton } from '../components/ui'
 
 function Details({ value }: { value: unknown }) { return <CodeBlock maxHeight="md">{JSON.stringify(value, null, 2)}</CodeBlock> }
+
+// What tells records of one kind apart. Each field reads one path of the stored record; a missing or malformed
+// value reads "unknown", never 0. A table shows the `columns`; an opened record shows `detail` as well.
+// An `amount` is in the units of a policy meter: the record names the meter (`meter`) or a budget rule whose meter
+// it is (`rule`). Money is shown in its currency at the meter's scale; a meter the active policy does not define
+// leaves the unit unknown, and the raw figure is shown with that said.
+type Format = 'text' | 'count' | 'time' | 'yes-no' | 'id' | 'amount'
+interface Field { label: string; path: string[]; format?: Format; meter?: string[]; rule?: string[] }
+const f = (label: string, path: string, format: Format = 'text'): Field => ({ label, path: path.split('.'), format })
+const amount = (label: string, path: string, by: { meter?: string; rule?: string }): Field => ({ label, path: path.split('.'), format: 'amount', meter: by.meter?.split('.'), rule: by.rule?.split('.') })
+const reached = (value: unknown, path: string[]): unknown => path.reduce<unknown>((at, key) => (at !== null && typeof at === 'object' ? (at as Record<string, unknown>)[key] : undefined), value)
+const UNKNOWN = <span className="text-muted">unknown</span>
+const isNumeric = (field: Field) => field.format === 'count' || field.format === 'amount'
+interface Meters { byId: Record<string, api.QuotaMeter>; byRule: Record<string, string> }
+const metersOf = (policy: api.QuotaPolicy | null): Meters => ({
+  byId: policy?.policy.meters ?? {},
+  byRule: Object.fromEntries((policy?.policy.budgets ?? []).flatMap(b => (b && typeof b === 'object' && typeof (b as { id?: unknown }).id === 'string' && typeof (b as { meter_id?: unknown }).meter_id === 'string') ? [[(b as { id: string }).id, (b as { meter_id: string }).meter_id]] : [])),
+})
+function renderAmount(raw: number, meter: api.QuotaMeter | undefined): ReactNode {
+  if (!meter) return <>{formatCount(raw)} <span className="text-muted">unit unknown</span></>
+  if (meter.unit !== 'money') return formatCount(raw)
+  try { return `${meter.currency ?? '?'} ${formatMoney(String(raw), meter.scale ?? 0)}` } catch { return UNKNOWN }
+}
+function renderField(value: unknown, field: Field, meters: Meters): ReactNode {
+  const raw = reached(value, field.path)
+  switch (field.format) {
+    case 'count': return typeof raw === 'number' && Number.isFinite(raw) ? formatCount(raw) : UNKNOWN
+    case 'amount': {
+      if (typeof raw !== 'number' || !Number.isFinite(raw)) return UNKNOWN
+      const named = field.meter ? reached(value, field.meter) : undefined
+      const rule = field.rule ? reached(value, field.rule) : undefined
+      const meterID = typeof named === 'string' ? named : typeof rule === 'string' ? meters.byRule[rule] : undefined
+      return renderAmount(raw, meterID ? meters.byId[meterID] : undefined)
+    }
+    case 'yes-no': return typeof raw === 'boolean' ? (raw ? 'yes' : 'no') : UNKNOWN
+    case 'time': return typeof raw === 'string' && Number.isFinite(Date.parse(raw)) && !raw.startsWith('0001-') ? <Time value={raw} /> : UNKNOWN
+    case 'id': return typeof raw === 'string' && raw !== '' ? <ShortId value={raw} /> : UNKNOWN
+    default: return typeof raw === 'string' && raw !== '' ? raw : UNKNOWN
+  }
+}
+const SPECS: Record<string, { columns: Field[]; detail: Field[] }> = {
+  budgets: {
+    columns: [f('Rule', 'rule_id'), f('Meter', 'meter_id'), amount('Consumed', 'consumed', { meter: 'meter_id' }), amount('Limit', 'limit', { meter: 'meter_id' })],
+    detail: [f('Rule', 'rule_id'), f('Meter', 'meter_id'), f('Window start', 'window.start', 'time'), f('Window end', 'window.end', 'time'), ...['Limit', 'Consumed', 'Held', 'Credited', 'Debited'].map(l => amount(l, l.toLowerCase(), { meter: 'meter_id' })), f('Policy', 'limit_policy.id')],
+  },
+  loans: {
+    columns: [f('Rule', 'info.request.rule_id'), amount('Amount', 'info.request.amount', { rule: 'info.request.rule_id' }), amount('Outstanding', 'info.outstanding', { rule: 'info.request.rule_id' }), f('State', 'info.state')],
+    detail: [f('Rule', 'info.request.rule_id'), f('State', 'info.state'), amount('Amount', 'info.request.amount', { rule: 'info.request.rule_id' }), amount('Returned', 'info.returned', { rule: 'info.request.rule_id' }), amount('Outstanding', 'info.outstanding', { rule: 'info.request.rule_id' }), f('Granted', 'info.granted_at', 'time'), f('Expires', 'info.request.expires_at', 'time'), f('Lender rule', 'info.lender.rule_id'), f('Borrower rule', 'info.borrower.rule_id')],
+  },
+  attempts: {
+    columns: [f('Resource', 'demand.target.resource_id'), f('Operation', 'demand.target.operation'), f('State', 'decision.state'), f('Admitted', 'admitted_at', 'time')],
+    detail: [f('Resource', 'demand.target.resource_id'), f('Operation', 'demand.target.operation'), f('Access point', 'demand.target.access_point_id'), f('State', 'decision.state'), f('Reason', 'decision.reason'), f('Payer', 'decision.payer_id'), f('Admitted', 'admitted_at', 'time'), f('Dispatched', 'dispatch_at', 'time'), f('Principal', 'demand.principal.id', 'id'), f('Request', 'demand.context.request_id')],
+  },
+  'terminal-work': {
+    columns: [f('Attempt', 'ack.attempt_id', 'id'), f('Status', 'ack.status'), f('Tries', 'ack.attempts', 'count'), f('Settled', 'ack.settled_at', 'time')],
+    detail: [f('Attempt', 'ack.attempt_id', 'id'), f('Status', 'ack.status'), f('Reason', 'ack.decision.reason'), f('Tries', 'ack.attempts', 'count'), f('Accepted', 'ack.accepted_at', 'time'), f('Settled', 'ack.settled_at', 'time'), f('Next try', 'ack.next_attempt_at', 'time'), f('Payer', 'ack.decision.payer_id')],
+  },
+  reconciliations: {
+    columns: [f('Attempt', 'attempt_id', 'id'), f('Reason', 'reason'), f('Expires', 'expires_at', 'time'), f('Independent approval', 'independent_approval', 'yes-no')],
+    detail: [f('Attempt', 'attempt_id', 'id'), f('Reason', 'reason'), f('Evidence', 'evidence_ref'), f('Independent approval', 'independent_approval', 'yes-no'), f('Created', 'created_at', 'time'), f('Expires', 'expires_at', 'time'), f('Requested by', 'requested_by.principal_id', 'id'), f('Digest', 'digest', 'id')],
+  },
+  schedulers: {
+    columns: [f('Policy', 'policy.id'), f('Revision', 'policy.revision', 'count'), f('Shape', 'shape', 'id')],
+    detail: [f('Policy', 'policy.id'), f('Revision', 'policy.revision', 'count'), f('Shape', 'shape', 'id'), f('Digest', 'digest', 'id')],
+  },
+  'scheduled-jobs': {
+    columns: [f('Flow', 'status.flow_id'), f('State', 'status.state'), f('Deadline', 'status.deadline', 'time'), f('Attempt', 'status.attempt_id', 'id')],
+    detail: [f('Flow', 'status.flow_id'), f('State', 'status.state'), f('Attempt', 'status.attempt_id', 'id'), f('Enqueued', 'status.enqueued_at', 'time'), f('Deadline', 'status.deadline', 'time'), f('Decision', 'status.decision.state')],
+  },
+  audit: {
+    columns: [f('Action', 'action'), f('Resource', 'resource_id', 'id'), f('At', 'at', 'time'), f('By', 'administrator.principal_id', 'id')],
+    detail: [f('Action', 'action'), f('Resource', 'resource_id'), f('At', 'at', 'time'), f('Principal', 'administrator.principal_id', 'id'), f('Actor', 'administrator.actor_id', 'id'), f('Request', 'administrator.request_id')],
+  },
+}
+interface Opened { kind: string | null; id: string | null; value: unknown }
+function RecordDetails({ opened, meters }: { opened: Opened; meters: Meters }) {
+  const spec = opened.kind ? SPECS[opened.kind] : undefined
+  const raw = <CodeBlock maxHeight="md">{JSON.stringify(opened.value, null, 2)}</CodeBlock>
+  if (!spec) return raw
+  return <div className="space-y-3">
+    {opened.id && <p className="text-sm text-muted">Record <Code nowrap>{opened.id}</Code></p>}
+    <DescriptionList items={spec.detail.map(field => ({ term: field.label, detail: renderField(opened.value, field, meters) }))} />
+    <details><summary className="cursor-pointer text-sm text-fg">Raw record</summary><div className="mt-2">{raw}</div></details>
+  </div>
+}
 const KINDS = ['budgets', 'loans', 'attempts', 'terminal-work', 'reconciliations', 'schedulers', 'scheduled-jobs', 'audit']
 const KIND_LABEL: Record<string, string> = { budgets: 'Budgets', loans: 'Loans', attempts: 'Attempts', 'terminal-work': 'Terminal work', reconciliations: 'Reconciliations', schedulers: 'Schedulers', 'scheduled-jobs': 'Scheduled jobs', audit: 'Audit' }
 const BUSY = 'Another operation is in progress.'
@@ -13,12 +100,15 @@ export default function QuotaPlex() {
   const { user } = useAuth()
   const [operationNonce, setOperationNonce] = useState('initial')
   const [policy, setPolicy] = useState<api.QuotaPolicy | null>(null)
+  const meters = metersOf(policy)
   const [kind, setKind] = useState('budgets')
   const [page, setPage] = useState<api.Inventory | null>(null)
   // The cursors of the pages visited, so the list can go back: the last one is the page shown.
   const [afters, setAfters] = useState<string[]>([''])
   const after = afters[afters.length - 1]
-  const [detail, setDetail] = useState<unknown>(null)
+  const [opened, setOpened] = useState<Opened | null>(null)
+  // A result that is not an inventory record (a mutation answer, a policy artifact) shows as raw JSON only.
+  const setDetail = (value: unknown) => setOpened({ kind: null, id: null, value })
   const [error, setError] = useState('')
   const [loadError, setLoadError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -82,24 +172,25 @@ export default function QuotaPlex() {
     <Section title="Records" description="Inspect what QuotaPlex holds for your tenant, one page at a time.">
       <div className="flex flex-wrap items-end gap-3">
         <Field label="Inventory" className="w-56">{c => <select {...c} className={selectClass} value={kind} onChange={e => { setKind(e.target.value); setAfters(['']) }}>{KINDS.map(k => <option key={k} value={k}>{KIND_LABEL[k] ?? k}</option>)}</select>}</Field>
-        <Button disabled={busy} onClick={() => setRevision(v => v + 1)}>Reload</Button>
+        <ReloadButton onClick={() => setRevision(v => v + 1)} fetching={busy} />
       </div>
       {!page ? (loadError !== null ? <LoadError what="quota inventory" error={loadError} onRetry={() => setRevision(v => v + 1)} /> : <Loading label="Loading quota inventory" />) : <>
         <p className="text-xs text-muted">As of <Time value={page.as_of} /></p>
         {page.records.length === 0 ? <EmptyState>No records in this page.</EmptyState> : <Table caption="Quota records">
-          <thead><tr><Th>Record</Th></tr></thead>
+          <thead><tr><Th>Record</Th>{SPECS[kind]?.columns.map(c => <Th key={c.label} align={isNumeric(c) ? 'right' : undefined}>{c.label}</Th>)}</tr></thead>
           <tbody>{page.records.map(record => <tr key={record.id}>
-            <Td mono><Button variant="link" aria-label={`Show details of ${record.id}`} title={record.id} onClick={() => { setDetail(record.value); if (kind === 'reconciliations') void run(() => inspectPlan(record.id)) }}><ShortId value={record.id} /></Button></Td>
+            <Td mono><Button variant="link" aria-label={`Show details of ${record.id}`} title={record.id} onClick={() => { setOpened({ kind, id: record.id, value: record.value }); if (kind === 'reconciliations') void run(() => inspectPlan(record.id)) }}><ShortId value={record.id} /></Button></Td>
+            {SPECS[kind]?.columns.map(c => <Td key={c.label} numeric={isNumeric(c)}>{renderField(record.value, c, meters)}</Td>)}
           </tr>)}</tbody>
         </Table>}
-        {(!page.done || afters.length > 1) && <Pager page={afters.length} hasPrevious={afters.length > 1} hasNext={!page.done} disabled={busy} onPrevious={() => setAfters(a => a.slice(0, -1))} onNext={() => setAfters(a => [...a, page.next_after_id ?? ''])} />}
+        {page.records.length > 0 && <Pager page={afters.length} hasPrevious={afters.length > 1} hasNext={!page.done} disabled={busy} onPrevious={() => setAfters(a => a.slice(0, -1))} onNext={() => setAfters(a => [...a, page.next_after_id ?? ''])} />}
       </>}
-      {detail !== null && <Details value={detail} />}
+      {opened && <RecordDetails opened={opened} meters={meters} />}
     </Section>
     <Section title="Inspect an attempt" description="Unknown work retains its hold. A timeout does not establish zero usage.">
       <div className="flex flex-wrap items-end gap-3">
         <Field label="Attempt ID" className="w-72">{c => <input {...c} className={inputClass} value={attemptID} onChange={e => setAttemptID(e.target.value)} />}</Field>
-        <Button disabled={busy} disabledReason={!attemptID ? 'Enter an attempt ID.' : undefined} onClick={() => void run(async () => setDetail(await api.quotaAttempt(attemptID)))}>Inspect attempt</Button>
+        <Button disabled={busy} disabledReason={!attemptID ? 'Enter an attempt ID.' : undefined} onClick={() => void run(async () => setOpened({ kind: 'attempts', id: attemptID, value: await api.quotaAttempt(attemptID) }))}>Inspect attempt</Button>
       </div>
     </Section>
     <Section title="Review a policy revision" description="Validate a draft against the active policy. The resulting artifact requires a coordinated deployment.">

@@ -2,7 +2,7 @@ import { Fragment, useRef, useState } from 'react'
 import { metaOf } from '../moduleMeta'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { authenticatedRequest } from '../api/client'
-import { Button, Code, CodeBlock, ConfirmAction, EmptyState, Field, LoadError, Loading, Notice, Page, PageHeader, Panel, Section, Table, Td, Th, textareaClass } from '../components/ui'
+import { Button, Code, CodeBlock, ConfirmAction, CopyButton, EmptyState, Field, LoadError, Loading, Notice, Page, PageHeader, Panel, Section, Table, Td, Th, textareaClass } from '../components/ui'
 
 interface Profile { id: string; name: string; surface: string; modes: string[]; protocols: string[] }
 interface Registration { id: string; profile_id: string; mode: string; protocol: string; principal_binding: string; [key: string]: unknown }
@@ -138,7 +138,7 @@ export default function ClientPlex() {
         {!!registrations.data?.length && (
           <Table caption="Registrations">
             <thead>
-              <tr><Th>ID</Th><Th>Profile</Th><Th>Mode</Th><Th align="right">Revision</Th><Th align="right">Actions</Th></tr>
+              <tr><Th>ID</Th><Th>Profile</Th><Th>Mode</Th><Th align="right">Revision</Th><Th><span className="sr-only">Actions</span></Th></tr>
             </thead>
             <tbody>
               {registrations.data.map((record) => (
@@ -148,8 +148,8 @@ export default function ClientPlex() {
                     <Td>{record.spec.profile_id}</Td>
                     <Td>{record.spec.mode}</Td>
                     <Td numeric>{record.revision}</Td>
-                    <Td align="right">
-                      <div className="flex justify-end gap-2">
+                    <Td>
+                      <div className="flex gap-2">
                         <Button size="sm" aria-label={`Edit ${record.id}`} onClick={() => changeEditor(JSON.stringify(record.spec, null, 2), record.id, record.revision)}>Edit</Button>
                         <Button size="sm" aria-label={`Plan ${record.id}`} onClick={() => requestPlan(record.id)}>Plan</Button>
                         <Button size="sm" variant="danger" aria-label={`Delete ${record.id}`} onClick={() => setConfirming(record.id)} disabled={remove.isPending}>Delete</Button>
@@ -189,11 +189,17 @@ export default function ClientPlex() {
         <Section title="Connection plan" description={`Support status: ${plan.support_status}`}>
           {plan.version_requirements?.map((requirement) => <p key={requirement} className="text-sm text-fg">{requirement}</p>)}
           {plan.commands?.map((command) => <CodeBlock key={command.join(' ')} label="Command" copyText={command.join(' ')} copyLabel="command">{command.join(' ')}</CodeBlock>)}
-          {plan.warnings.map((warning) => <Notice key={warning} tone="warning" role="note">{warning}</Notice>)}
+          {plan.warnings.length > 0 && (
+            <Notice tone="warning" role="note">
+              <p className="font-medium">Before you use this plan</p>
+              <ul className="ml-5 list-disc">{plan.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>
+            </Notice>
+          )}
           {plan.credential_bindings?.map((binding) => <p key={binding.environment} className="text-sm text-fg">Credential reference <Code>{binding.reference}</Code> → environment <Code>{binding.environment}</Code></p>)}
           {plan.artifacts.map((artifact) => (
-            <Section key={artifact.target} level={3} title={artifact.target} description={`${artifact.format} · ${artifact.merge_strategy}`}>
-              <CodeBlock label={artifact.target} copyText={artifact.content} copyLabel={artifact.target}>{artifact.content}</CodeBlock>
+            <Section key={artifact.target} level={3} title={artifact.target} description={`${artifact.format} · ${artifact.merge_strategy}`}
+              actions={<CopyButton text={artifact.content} label={artifact.target} />}>
+              <CodeBlock label={artifact.target}>{artifact.content}</CodeBlock>
             </Section>
           ))}
           {plan.services.length > 0 && (
@@ -202,7 +208,7 @@ export default function ClientPlex() {
               <tbody>
                 {plan.services.map((service) => (
                   <tr key={`${service.host}:${service.purpose}`}>
-                    <Td mono>{service.host}</Td>
+                    <Td mono wrap>{service.host}</Td>
                     <Td>{service.purpose}</Td>
                     <Td>{service.required ? 'Yes' : 'When configured'}</Td>
                   </tr>

@@ -5,7 +5,7 @@ import { deployInstance, getCatalog, type Template, type Manifest, applyManifest
 import { useModules } from '../hooks/useModules'
 import {
   Page, PageHeader, Panel, Button, Tabs, EmptyState, Loading, LoadError, Field, inputClass, textareaClass, radioClass,
-  DescriptionList, CodeBlock, Notice, Badge, Steps, TextLink,
+  DescriptionList, CodeBlock, Notice, Badge, Steps, TextLink, ModuleName,
 } from '../components/ui'
 import { moduleMeta } from '../moduleMeta'
 
@@ -141,9 +141,8 @@ function DeployWizard() {
                     className={radioClass + ' mt-0.5 shrink-0'}
                   />
                   <span className="min-w-0">
-                    <span className="flex items-center gap-2 text-sm font-medium text-fg">
-                      {meta && <span aria-hidden="true" className={'h-2 w-2 shrink-0 rounded-full ' + meta.dot} />}
-                      {label}
+                    <span className="block text-sm font-medium text-fg">
+                      {meta ? <ModuleName module={p} /> : label}
                     </span>
                     {meta && <span className="mt-1 block text-sm text-muted">{meta.description}</span>}
                   </span>

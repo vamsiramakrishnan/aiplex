@@ -111,14 +111,14 @@ export default function AgentIdentities({ agentId }: { agentId: string }) {
               return (
                 <Fragment key={b.id}>
                 <tr>
-                  <Td>{b.display_name ? <><span className="font-medium">{b.display_name}</span><div><Code>{b.id}</Code></div></> : <Code>{b.id}</Code>}</Td>
+                  <Td>{b.display_name ? <><span className="font-medium">{b.display_name}</span><div><Code nowrap>{b.id}</Code></div></> : <Code nowrap>{b.id}</Code>}</Td>
                   <Td>{preset?.display_name ?? b.preset}</Td>
                   <Td>{preset?.cloud ?? 'unknown'}</Td>
-                  <Td mono className="break-all">{b.issuer}</Td>
-                  <Td mono className="break-all">{b.subject}</Td>
+                  <Td mono wrap>{b.issuer}</Td>
+                  <Td mono wrap>{b.subject}</Td>
                   <Td><StatusBadge status={b.disabled ? 'disabled' : 'enabled'} /></Td>
-                  <Td>
-                    <div className="flex flex-wrap items-center gap-2">
+                  <Td className="whitespace-nowrap">
+                    <div className="flex items-center gap-2">
                       <Button size="sm" aria-label={`Show setup plan for ${b.id}`} onClick={() => planMutation.mutate(b.id)}>Plan</Button>
                       <Button size="sm" aria-label={`Test a token against ${b.id}`} onClick={() => setTesting(b.id)}>Test</Button>
                       <Button

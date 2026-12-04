@@ -125,6 +125,37 @@ describe('Audit log pagination and time', () => {
   })
 })
 
+describe('Audit log long identifiers', () => {
+  it('shortens a long resource ID on one line, keeps it whole in the title and in the details', async () => {
+    const long = 'principal-' + 'ab12'.repeat(16)
+    vi.mocked(auditApi.listAuditEvents).mockResolvedValue({ events: [{ id: 'a1', timestamp: '2026-12-02T22:00:00Z', tenant_id: 'default', principal_id: 'p', method: 'PUT', path: '/x', action: 'upsert', resource_kind: 'user_scopes', resource_id: long, status_code: 200, duration_ms: 3 }] } as never)
+    mount(<AuditLog />)
+    const short = await screen.findByTitle(long)
+    expect(short).toHaveClass('whitespace-nowrap')
+    expect(short).toHaveTextContent(long)
+    fireEvent.click(screen.getByRole('button', { name: 'user_scopes' }))
+    expect(screen.getByText('Resource ID')).toBeInTheDocument()
+  })
+})
+
+describe('Audit log actions', () => {
+  it('reports a failed SIEM export in a notice next to the control', async () => {
+    vi.mocked(auditApi.listAuditEvents).mockResolvedValue({ events: [] } as never)
+    vi.mocked(auditApi.exportAuditNDJSON).mockRejectedValue(new Error('SIEM sink down'))
+    mount(<AuditLog />)
+    const button = await screen.findByRole('button', { name: 'Export SIEM NDJSON' })
+    fireEvent.click(button)
+    expect(await screen.findByRole('alert')).toHaveTextContent('SIEM sink down')
+  })
+
+  it('draws no pager under the empty state', async () => {
+    vi.mocked(auditApi.listAuditEvents).mockResolvedValue({ events: [], next_cursor: 'c2' } as never)
+    mount(<AuditLog />)
+    await screen.findByText('No control-plane changes are recorded for this filter.')
+    expect(screen.queryByRole('navigation', { name: 'Pagination' })).toBeNull()
+  })
+})
+
 describe('Networking', () => {
   it('reads the stored record shape and offers no actions the server rejects', async () => {
     vi.mocked(networkingApi.listNetworkProfiles).mockResolvedValue([{ id: 'egress', revision: 2, spec: { kind: 'kubernetes-egress' } }])

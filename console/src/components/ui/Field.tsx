@@ -7,10 +7,21 @@ export const textareaClass = 'w-full rounded-md border border-line bg-canvas px-
 export const checkboxClass = 'h-4 w-4 rounded-md border-line accent-[var(--aiplex-color-primary)]'
 export const radioClass = 'h-4 w-4 rounded-full border-line accent-[var(--aiplex-color-primary)]'
 
-export function Field({ label, hint, error, children, className }: {
+/** The one inline error line under a control, for a `Field` and for a group of controls that is not one. */
+export function FieldError({ id, announce = true, className, children }: { id?: string; announce?: boolean; className?: string; children: ReactNode }) {
+  return <p id={id} role={announce ? 'alert' : undefined} className={'text-xs text-status-denied-fg' + (className ? ' ' + className : '')}>{children}</p>
+}
+
+/**
+ * Label, control, hint and error. An error is announced to a screen reader when it appears (role="alert"), so a
+ * rejected sign-in token or a refused save is heard. A caller that validates while the user types passes
+ * `announceError={false}`: the error is still tied to the control, but it is read only when the control is focused.
+ */
+export function Field({ label, hint, error, announceError = true, children, className }: {
   label: string
   hint?: ReactNode
   error?: ReactNode
+  announceError?: boolean
   className?: string
   children: (control: { id: string; 'aria-describedby'?: string; 'aria-invalid'?: true }) => ReactNode
 }) {
@@ -23,7 +34,7 @@ export function Field({ label, hint, error, children, className }: {
       <label htmlFor={id} className="block text-sm font-medium text-fg">{label}</label>
       {children({ id, 'aria-describedby': describedBy, 'aria-invalid': error ? true : undefined })}
       {hint && <p id={hintId} className="text-xs text-muted">{hint}</p>}
-      {error && <p id={errorId} className="text-xs text-status-denied-fg">{error}</p>}
+      {error && <FieldError id={errorId} announce={announceError}>{error}</FieldError>}
     </div>
   )
 }

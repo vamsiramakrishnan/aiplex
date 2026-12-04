@@ -21,6 +21,7 @@ describe('status colours come from the brand tokens', () => {
     expect(statusTone('running')).toBe('ok')
     expect(statusTone('degraded')).toBe('warning')
     expect(statusTone('failed')).toBe('denied')
+    for (const word of ['success', 'succeeded', 'completed', 'active']) expect(statusTone(word)).toBe('ok')
     expect(statusTone('something-new')).toBe('unknown')
   })
 

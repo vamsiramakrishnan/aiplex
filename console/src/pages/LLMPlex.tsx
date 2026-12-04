@@ -204,7 +204,7 @@ export default function LLMPlex() {
   const retryActive = () => { if (tab === 'providers') { void catalog.refetch(); void instances.refetch() } else void routes.refetch() }
   const templates = catalog.data?.templates ?? []
   const tabs: readonly TabItem<TabId>[] = [
-    { id: 'providers', label: 'Providers', count: catalog.data?.total },
+    { id: 'providers', label: 'Models', count: catalog.data?.total },
     { id: 'routes', label: 'Routes', count: routes.data?.length },
     { id: 'costs', label: 'Costs' },
     { id: 'surfaces', label: 'Surfaces' },
@@ -278,7 +278,7 @@ export default function LLMPlex() {
                   </tbody>
                 </Table>
               ) : (
-                <EmptyState action={<LinkButton to="/deploy?plane=llmplex">Deploy an instance</LinkButton>}>
+                <EmptyState action={<LinkButton to="/deploy?plane=llmplex">Deploy LLM instance</LinkButton>}>
                   No LLM instances are deployed. Deploying one needs a template from the catalog and the admin or deployer role.
                 </EmptyState>
               )}
@@ -301,7 +301,7 @@ export default function LLMPlex() {
                 onKeyDown={(e: KeyboardEvent) => { if (e.key === 'Escape') closeRouteForm() }}
               >
                 <Panel className="max-w-2xl space-y-5">
-                  <Section level={3} title={editingRoute ? `Edit route ${editingRoute.model_id}` : 'Add route'} />
+                  <Section as="div" level={3} title={editingRoute ? `Edit route ${editingRoute.model_id}` : 'Add route'} />
 
                   <Field label="Model ID" hint={editingRoute ? 'The model ID of an existing route cannot be changed.' : undefined}>
                     {(c) => (

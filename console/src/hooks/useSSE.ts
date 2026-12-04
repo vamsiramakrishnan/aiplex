@@ -2,16 +2,17 @@ import { useEffect, useState } from 'react'
 import { useAuth } from './useAuth'
 import { authenticatedSSE } from '../sse'
 
+/** A figure is null when the server could not read it: unknown, never 0. */
 interface SSEStats {
-  total_instances: number
-  running: number
-  mcplex: number
-  a2aplex: number
-  llmplex: number
-  skillsplex?: number
-  agents: number
-  delegations: number
-  denials: number
+  total_instances: number | null
+  running: number | null
+  mcplex: number | null
+  a2aplex: number | null
+  llmplex: number | null
+  skillsplex?: number | null
+  agents: number | null
+  delegations: number | null
+  denials: number | null
   timestamp: string
 }
 

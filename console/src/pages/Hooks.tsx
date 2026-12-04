@@ -9,6 +9,7 @@ import {
 import {
   Button, Code, CodeBlock, ConfirmAction, EmptyState, Field, LoadError, Loading, Notice, Page, PageHeader, Panel,
   Section, Table, Td, Th, selectClass, textareaClass,
+  ReloadButton,
 } from '../components/ui'
 
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e))
@@ -75,7 +76,7 @@ export default function Hooks() {
           >
             Add hook policy
           </Button>
-          <Button disabled={policies.isFetching} onClick={() => void policies.refetch()}>Reload</Button>
+          <ReloadButton onClick={() => void policies.refetch()} fetching={policies.isFetching} />
         </>}
       />
 
@@ -148,12 +149,12 @@ function Row({ record: p, stale, editing, onEdit, onTest, onChanged, onReload }:
   const hooks = hookSummaries(p.spec)
   return <>
     <tr className="align-top">
-      <Td mono className="break-all">{p.id}</Td>
-      <Td className="break-all">{scopeLabel(p.spec)}</Td>
+      <Td mono wrap>{p.id}</Td>
+      <Td mono wrap>{scopeLabel(p.spec)}</Td>
       <Td>{hooks === null ? 'unknown' : hooks.length === 0 ? 'none' : <ul className="space-y-0.5">{hooks.map((h) => <li key={h.key}>{h.text}</li>)}</ul>}</Td>
       <Td numeric>{known ? p.revision : 'unknown'}</Td>
       <Td className="whitespace-nowrap">
-        <div className="flex justify-end gap-2">
+        <div className="flex gap-2">
           <Button size="sm" variant="secondary" aria-label={`Test ${p.id}`} onClick={onTest}>Test</Button>
           <Button size="sm" variant="secondary" aria-label={`Edit ${p.id}`} disabled={!!editWhy} disabledReason={editWhy} onClick={onEdit}>Edit</Button>
           <Button size="sm" variant="danger" aria-label={`Delete ${p.id}`} disabled={!!deleteWhy} disabledReason={deleteWhy}

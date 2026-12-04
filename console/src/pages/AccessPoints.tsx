@@ -6,7 +6,7 @@ import {
   type AccessPointRecord, type AccessPointSpec,
 } from '../api/accessPoints'
 import { connectErrorMessage, getConnect, listAllOverviewAccessPoints } from '../api/overview'
-import { CoverageBadge } from '../components/SubjectDetailPanel'
+import { CoverageCell } from '../components/AccessPointStrip'
 import ConnectWizard from '../components/ConnectWizard'
 import AccessPointForm from '../components/AccessPointForm'
 import AccessPointUsagePanel from '../components/AccessPointUsagePanel'
@@ -17,7 +17,7 @@ import { useAccess, ADMIN_REASON } from '../hooks/useAccess'
 import { ForbiddenNotice } from '../components/Forbidden'
 import { YourAccessPoints, endpointLabel } from '../components/YourAccess'
 import SubjectTable, { type SubjectRow } from '../components/SubjectTable'
-import { Button, Code, ConfirmAction, CopyButton, DescriptionList, EmptyState, Loading, LoadError as GenericLoadError, LinkButton, Notice, Page, PageHeader, Section, Table, TextLink, Td, Th } from '../components/ui'
+import { Button, Code, ConfirmAction, DescriptionList, EmptyState, Loading, LoadError as GenericLoadError, LinkButton, Notice, Page, PageHeader, Section, Table, TextLink, Td, Th } from '../components/ui'
 
 /** A failed load: a refused or missing access point is said as such; anything else is the shared load error. */
 function LoadError({ error, what, onRetry }: { error: unknown; what: string; onRetry?: () => void }) {
@@ -84,7 +84,7 @@ function OperatorList() {
               <tr key={r.id}>
                 <Td>
                   <TextLink to={`/access-points/${encodeURIComponent(r.id)}`} className="font-medium">{r.spec.display_name || r.id}</TextLink>
-                  {r.spec.display_name && <div><Code>{r.id}</Code></div>}
+                  {r.spec.display_name && <div><Code nowrap>{r.id}</Code></div>}
                 </Td>
                 <Td>{r.spec.caller_kinds.join(', ') || '—'}</Td>
                 <Td numeric>{r.spec.models?.length ?? 0}</Td>
@@ -96,7 +96,7 @@ function OperatorList() {
                 </Td>
                 <Td>
                   {coverageById.get(r.id)
-                    ? <><CoverageBadge coverage={coverageById.get(r.id)!} /><div className="mt-1 text-xs text-muted">{coverageById.get(r.id)!.detail}</div></>
+                    ? <CoverageCell coverage={coverageById.get(r.id)!} />
                     : <span className="text-muted">{coverage.isLoading ? 'checking…' : 'unknown'}</span>}
                 </Td>
                 <Td numeric>{r.revision}</Td>
@@ -229,8 +229,7 @@ function ReducedDetail() {
           {view.endpoints.map((e) => (
             <li key={`${e.kind}-${e.url}`} className="flex flex-wrap items-center gap-2 text-sm">
               <span className="min-w-40 text-xs text-muted">{endpointLabel(e)}</span>
-              <Code>{e.url}</Code>
-              <CopyButton text={e.url} label={`${endpointLabel(e)} URL of ${view.id}`} />
+              <Code copyText={e.url} copyLabel={`${endpointLabel(e)} URL of ${view.id}`}>{e.url}</Code>
             </li>
           ))}
         </ul>
@@ -331,7 +330,7 @@ function OperatorDetail() {
           <Section level={3} title="Tools">
             <Table caption="Tool connections">
               <thead><tr><Th>Tool connection</Th><Th>Exposed tools</Th></tr></thead>
-              <tbody>{spec.tools.map(t => <tr key={t.connection_ref}><Td mono>{t.connection_ref}</Td><Td mono={!!t.expose?.length} muted={!t.expose?.length}>{t.expose?.length ? t.expose.join(', ') : 'everything the connection permits'}</Td></tr>)}</tbody>
+              <tbody>{spec.tools.map(t => <tr key={t.connection_ref}><Td mono>{t.connection_ref}</Td><Td mono={!!t.expose?.length} wrap={!!t.expose?.length} muted={!t.expose?.length}>{t.expose?.length ? t.expose.join(', ') : 'everything the connection permits'}</Td></tr>)}</tbody>
             </Table>
           </Section>
         )}

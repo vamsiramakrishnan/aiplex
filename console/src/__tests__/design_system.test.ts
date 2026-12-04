@@ -164,4 +164,25 @@ describe('Console follows console/DESIGN.md', () => {
     expect(titleCaseWords('Claude Desktop setup')).toEqual([])
     expect(titleCaseWords('Done. Next Step')).toEqual(['Step'])
   })
+
+  it('lets Td and Th decide alignment and wrapping, so cells share a baseline and identifiers keep to one line', () => {
+    const bad = sources
+      .filter(({ rel }) => !inUi(rel))
+      .flatMap(({ rel, text }) => [...text.matchAll(/<(?:Td|Th)\b[^>]*className="[^"]*\b(?:align-top|break-all)\b/g)].map((m) => `${rel}: ${m[0].slice(0, 60)}`))
+    expect(bad, 'Do not set align-top or break-all on a Td or Th. Use `Td mono wrap` for a value that must be read whole, or ShortId.').toEqual([])
+  })
+
+  it('uses status colour only through StatusBadge, Notice and the primitives', () => {
+    const bad = sources
+      .filter(({ rel }) => !inUi(rel) && !/(^|\/)(StatusBadge|Toast)\.tsx$/.test(rel))
+      .flatMap(({ rel, text }) => [...text.matchAll(/status-[a-z]+-(?:fg|bg)\b|\btoneText\(/g)].map((m) => `${rel}: ${m[0]}`))
+    expect(bad, 'Status colour belongs to StatusBadge, Notice and Field error (FieldError). Use one of them.').toEqual([])
+  })
+
+  it('reloads a list through ReloadButton, not a hand-built button', () => {
+    const bad = sources
+      .filter(({ rel }) => !inUi(rel))
+      .flatMap(({ rel, text }) => [...text.matchAll(/'Reloading…' : 'Reload'|>Reload<\/Button>/g)].map((m) => `${rel}: ${m[0]}`))
+    expect(bad, 'Use ReloadButton for the list reload. A conflict recovery is "Reload latest version".').toEqual([])
+  })
 })

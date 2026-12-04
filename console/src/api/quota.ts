@@ -1,7 +1,9 @@
 import { authenticatedRequest } from './client'
 
 const base = '/api/v1/quota'
-export interface QuotaPolicy { policy: { tenant_id: string; id: string; revision: number; budgets?: unknown[]; rates?: unknown[]; concurrency?: unknown[]; sharing?: { id: string }[] }; reference: { digest: string }; active: { digest: string }; as_of: string }
+/** A policy meter: what its counters count. Money is in minor units at `scale` decimal places of `currency`. */
+export interface QuotaMeter { id?: string; unit: string; currency?: string; scale?: number }
+export interface QuotaPolicy { policy: { tenant_id: string; id: string; revision: number; meters?: Record<string, QuotaMeter>; budgets?: unknown[]; rates?: unknown[]; concurrency?: unknown[]; sharing?: { id: string }[] }; reference: { digest: string }; active: { digest: string }; as_of: string }
 export interface Inventory { kind: string; records: { id: string; kind: string; value: unknown }[]; next_after_id?: string; done: boolean; as_of: string }
 export interface Reconciliation { id: string; digest: string; attempt_id: string; reason: string; evidence_ref: string; independent_approval: boolean; expires_at: string; settlement: unknown }
 export interface Inspection { plan: Reconciliation; receipt?: unknown }

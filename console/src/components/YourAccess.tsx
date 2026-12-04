@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useAuth } from '../hooks/useAuth'
 import { accessPointView, listAccessPointViews } from '../api/accessPoints'
 import { TIME_PRESETS, presetSince, usageSummary, type TimePreset } from '../api/usage'
-import { Button, Code, CopyButton, LinkButton, DescriptionList, EmptyState, Field, Loading, Panel, Section, selectClass } from './ui'
+import { Button, Code, LinkButton, DescriptionList, EmptyState, Field, Loading, Panel, Section, TextLink, selectClass } from './ui'
 import { ErrorNotice } from './Forbidden'
 import ConnectWizard from './ConnectWizard'
 import UsageSummaryTable, { UsageHeadline } from './UsageSummaryTable'
@@ -26,7 +26,7 @@ export function IdentityCard() {
         <DescriptionList items={[
           { term: 'Name', detail: user.display_name || user.email },
           { term: 'Email', detail: <span className="break-all">{user.email}</span> },
-          { term: 'Principal', detail: <span className="flex flex-wrap items-center gap-2"><span className="min-w-0 break-all"><Code>{user.sub}</Code></span><CopyButton text={user.sub} label="your principal ID" /></span> },
+          { term: 'Principal', detail: <Code copyText={user.sub} copyLabel="your principal ID">{user.sub}</Code> },
           { term: 'Role', detail: user.roles.length ? user.roles.join(', ') : 'none (you can use the access points that admit you)' },
           { term: 'Grants', detail: user.scopes.length ? <span className="break-all font-mono text-xs">{user.scopes.join(' ')}</span> : 'none yet. Ask an administrator for model and tool grants.' },
           ...(ambient ? [{ term: 'Session', detail: 'Signed in by this server.' }] : []),
@@ -50,17 +50,16 @@ export function YourAccessPoints({ hideHeading }: { hideHeading?: boolean } = {}
         {views.map((v) => (
           <li key={v.id}>
             <Panel className="space-y-3">
-              <Section level={hideHeading ? 2 : 3} title={v.display_name || v.id} description={<span className="font-mono text-xs">{v.id}</span>} />
+              <Section as="div" level={hideHeading ? 2 : 3} title={<TextLink to={`/access-points/${encodeURIComponent(v.id)}`}>{v.display_name || v.id}</TextLink>} description={<span className="font-mono text-xs">{v.id}</span>} />
               <ul className="space-y-1">
                 {v.endpoints.slice(0, 3).map((e) => (
                   <li key={e.url} className="flex flex-wrap items-center gap-2">
                     <span className="text-xs text-muted">{endpointLabel(e)}</span>
-                    <CopyButton text={e.url} label={`${endpointLabel(e)} URL of ${v.id}`} />
+                    <Code copyText={e.url} copyLabel={`${endpointLabel(e)} URL of ${v.id}`}>{e.url}</Code>
                   </li>
                 ))}
               </ul>
               <div className="flex gap-3">
-                <LinkButton variant="link" to={`/access-points/${encodeURIComponent(v.id)}`} aria-label={`Open ${v.display_name || v.id}`}>Open</LinkButton>
                 <Button variant="link" aria-label={`Connect a client to ${v.id}`} onClick={() => setConnecting(connecting === v.id ? null : v.id)} aria-expanded={connecting === v.id}>Connect</Button>
               </div>
               {connecting === v.id && <ConnectWizard accessPointId={v.id} onClose={() => setConnecting(null)} />}

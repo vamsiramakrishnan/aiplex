@@ -22,7 +22,7 @@ import {
 import { UNKNOWN } from '../api/usage'
 import {
   Page, PageHeader, Section, Panel, Button, Table, Th, Td, EmptyState, Loading, LoadError, Field, inputClass,
-  checkboxClass, ConfirmAction, DescriptionList, Code, Badge, StatusBadge, Notice, TextLink, Time,
+  checkboxClass, ConfirmAction, FilterBar, DescriptionList, Code, CodeBlock, Badge, StatusBadge, Notice, TextLink, Time,
 } from '../components/ui'
 import type { Tone } from '../components/ui'
 
@@ -63,9 +63,8 @@ const EFFECT_TONE: Record<string, Tone> = { confirmed: 'ok', failed: 'denied', d
 // The run API reports charges as a float number of US dollars. It is shown with its currency code and never
 // rounded to cents, so USD 0.000112 does not read as zero.
 function formatUSD(amount: number): string {
-  const plain = Number(amount.toPrecision(12))
-  let text = String(plain)
-  if (text.includes('e')) text = plain.toFixed(12).replace(/0+$/, '')
+  if (!Number.isFinite(amount)) return UNKNOWN
+  let text = amount.toLocaleString('en-US', { maximumSignificantDigits: 12, useGrouping: false })
   if (!text.includes('.')) text += '.00'
   else if (/\.\d$/.test(text)) text += '0'
   return `USD ${text}`
@@ -102,7 +101,7 @@ export default function Runs() {
     <Page>
       <PageHeader
         title="Runs"
-        description={<>Durable agent runs recorded by Tape: what each agent decided, attempted, confirmed, replayed, compensated or left unknown. See the <TextLink href={TAPE_GUIDE}>Tape runtime guide</TextLink> for the wire contract.</>}
+        description="Durable agent runs recorded by Tape: what each agent decided, attempted, confirmed, replayed, compensated or left unknown."
       />
 
       <FiltersBar filters={filters} onChange={setFilters} />
@@ -118,21 +117,17 @@ export default function Runs() {
         : <EmptyRunsChecklist />)}
 
       {runs.data && runs.data.runs.length > 0 && (
-        <div className="grid gap-6 lg:grid-cols-12">
-          <div className="min-w-0 lg:col-span-7">
-            <RunList runs={runs.data.runs} selected={selected} onSelect={setSelected} />
-          </div>
-          <div className="min-w-0 lg:col-span-5">
-            {selected ? (
-              <RunDetail
-                runID={selected}
-                run={runs.data.runs.find(r => r.run_id === selected) ?? null}
-              />
-            ) : (
-              <EmptyState>Select a run to see its timeline.</EmptyState>
-            )}
-          </div>
-        </div>
+        <>
+          <RunList runs={runs.data.runs} selected={selected} onSelect={setSelected} />
+          {selected ? (
+            <RunDetail
+              runID={selected}
+              run={runs.data.runs.find(r => r.run_id === selected) ?? null}
+            />
+          ) : (
+            <EmptyState>Select a run to see its timeline.</EmptyState>
+          )}
+        </>
       )}
     </Page>
   )
@@ -140,15 +135,15 @@ export default function Runs() {
 
 function FiltersBar({ filters, onChange }: { filters: Filters; onChange: (f: Filters) => void }) {
   return (
-    <Panel>
-      <div className="flex flex-wrap items-end gap-4">
-        <Field label="Tenant ID" className="w-56">
-          {(control) => <input {...control} type="text" className={inputClass} value={filters.tenant_id} onChange={e => onChange({ ...filters, tenant_id: e.target.value })} />}
-        </Field>
-        <Field label="Agent ID" className="w-56">
-          {(control) => <input {...control} type="text" className={inputClass} value={filters.agent_id} onChange={e => onChange({ ...filters, agent_id: e.target.value })} />}
-        </Field>
-        <label className="flex h-9 items-center gap-2 text-sm text-fg">
+    <FilterBar label="Run filters">
+      <Field label="Tenant ID">
+        {(control) => <input {...control} type="text" className={inputClass} value={filters.tenant_id} onChange={e => onChange({ ...filters, tenant_id: e.target.value })} />}
+      </Field>
+      <Field label="Agent ID">
+        {(control) => <input {...control} type="text" className={inputClass} value={filters.agent_id} onChange={e => onChange({ ...filters, agent_id: e.target.value })} />}
+      </Field>
+      <div className="flex flex-col justify-end gap-2">
+        <label className="flex items-center gap-2 text-sm text-fg">
           <input
             type="checkbox"
             className={checkboxClass}
@@ -157,7 +152,7 @@ function FiltersBar({ filters, onChange }: { filters: Filters; onChange: (f: Fil
           />
           Only runs with unknown effects
         </label>
-        <label className="flex h-9 items-center gap-2 text-sm text-fg">
+        <label className="flex items-center gap-2 text-sm text-fg">
           <input
             type="checkbox"
             className={checkboxClass}
@@ -167,7 +162,7 @@ function FiltersBar({ filters, onChange }: { filters: Filters; onChange: (f: Fil
           Only runs with obligations
         </label>
       </div>
-    </Panel>
+    </FilterBar>
   )
 }
 
@@ -274,20 +269,21 @@ function RunDetail({ runID, run }: { runID: string; run: ExecutionRun | null }) 
           <div className="max-h-96 overflow-y-auto rounded-md">
             <Table caption="Run timeline">
               <thead>
-                <tr><Th align="right">#</Th><Th>Event</Th><Th>Payload</Th></tr>
+                <tr><Th align="right">#</Th><Th>Event</Th><Th>Payload</Th><Th><span className="sr-only">Full payload</span></Th></tr>
               </thead>
               <tbody>
                 {events.map(ev => {
                   const s = KIND_STYLE[ev.kind] ?? { tone: 'neutral' as const, label: ev.kind }
                   return (
-                    <tr key={ev.seq}>
-                      <Td numeric mono>{ev.seq}</Td>
-                      <Td>
-                        {s.tone === 'neutral' ? <Badge>{s.label}</Badge> : <StatusBadge status={s.label} tone={s.tone} />}
-                        {(ev.tool || ev.scope) && <div className="mt-1 text-xs text-muted">{[ev.tool, ev.scope].filter(Boolean).join(' · ')}</div>}
-                      </Td>
-                      <Td mono muted className="max-w-xs truncate" title={ev.payload_json ?? undefined}>{ev.payload_json}</Td>
-                    </tr>
+                    <PayloadRow key={ev.seq} seq={ev.seq} payload={ev.payload_json} columns={4}
+                      lead={<>
+                        <Td numeric mono>{ev.seq}</Td>
+                        <Td>
+                          {s.tone === 'neutral' ? <Badge>{s.label}</Badge> : <StatusBadge status={s.label} tone={s.tone} />}
+                          {(ev.tool || ev.scope) && <div className="mt-1 whitespace-nowrap text-xs text-muted">{[ev.tool, ev.scope].filter(Boolean).join(' · ')}</div>}
+                        </Td>
+                      </>}
+                    />
                   )
                 })}
               </tbody>
@@ -326,15 +322,16 @@ function RunDetail({ runID, run }: { runID: string; run: ExecutionRun | null }) 
       <RunSection title="Obligations" label="obligations" query={obligationsQ} archived={archivedObligations} isEmpty={d => d.obligations.length === 0} emptyText="No obligations recorded for this run.">
         {d => <>
           <Table caption="Obligations">
-            <thead><tr><Th align="right">#</Th><Th>Tool</Th><Th>Scope</Th><Th>Payload</Th></tr></thead>
+            <thead><tr><Th align="right">#</Th><Th>Tool</Th><Th>Scope</Th><Th>Payload</Th><Th><span className="sr-only">Full payload</span></Th></tr></thead>
             <tbody>
               {d.obligations.map(e => (
-                <tr key={e.seq}>
-                  <Td numeric mono>{e.seq}</Td>
-                  <Td mono>{e.tool || '-'}</Td>
-                  <Td muted>{e.scope || '-'}</Td>
-                  <Td mono muted className="max-w-xs truncate" title={e.payload_json ?? undefined}>{e.payload_json}</Td>
-                </tr>
+                <PayloadRow key={e.seq} seq={e.seq} payload={e.payload_json} columns={5}
+                  lead={<>
+                    <Td numeric mono>{e.seq}</Td>
+                    <Td mono>{e.tool || '-'}</Td>
+                    <Td muted>{e.scope || '-'}</Td>
+                  </>}
+                />
               ))}
             </tbody>
           </Table>
@@ -397,6 +394,42 @@ function RunDetail({ runID, run }: { runID: string; run: ExecutionRun | null }) 
         </Section>
       )}
     </Panel>
+  )
+}
+
+// payloadText pretty-prints a JSON payload for reading whole; anything that is not JSON is shown as it is.
+function payloadText(payload: string): string {
+  try { return JSON.stringify(JSON.parse(payload), null, 2) } catch { return payload }
+}
+
+// PayloadRow is a table row whose payload shows on one line ending in an ellipsis, with the full JSON in title.
+// "View" opens a row below with the whole payload in a CodeBlock. A block span goes inside the cell because
+// truncate does nothing on a td; max-w-0 lets the cell take the room left by the other columns.
+function PayloadRow({ seq, payload, lead, columns }: { seq: number; payload?: string; lead: React.ReactNode; columns: number }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      <tr>
+        {lead}
+        <Td mono muted className="w-full max-w-0">
+          <span className="block truncate" title={payload || undefined}>{payload}</span>
+        </Td>
+        <Td align="right">
+          {payload && (
+            <Button size="sm" variant="link" aria-expanded={open} aria-label={`${open ? 'Hide' : 'View'} payload of event ${seq}`} onClick={() => setOpen(!open)}>
+              {open ? 'Hide' : 'View'}
+            </Button>
+          )}
+        </Td>
+      </tr>
+      {open && payload && (
+        <tr>
+          <Td colSpan={columns}>
+            <CodeBlock copyText={payload} copyLabel="payload" label={`Payload of event ${seq}`} maxHeight="sm">{payloadText(payload)}</CodeBlock>
+          </Td>
+        </tr>
+      )}
+    </>
   )
 }
 
@@ -488,6 +521,12 @@ function OperatorAuditRow({ a }: { a: OperatorAudit }) {
 function OperatorToolbar({ runID, onActionTaken }: { runID: string; onActionTaken: () => void }) {
   const [pending, setPending] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  // The API says whether it has a Tape admin client. A missing answer is unknown: the buttons stay enabled and
+  // the API's refusal is shown if the action cannot run.
+  const healthQ = useQuery({ queryKey: ['runs-health'], queryFn: getRunsHealth, refetchInterval: 30_000 })
+  const unavailableReason = healthQ.data?.operator_actions_available === false
+    ? 'Operator actions need Tape; TAPE_URL is not set on the API server.'
+    : undefined
   const [signalForm, setSignalForm] = useState<{ open: boolean; gate: string; resolution: string }>({
     open: false, gate: '', resolution: '',
   })
@@ -530,12 +569,15 @@ function OperatorToolbar({ runID, onActionTaken }: { runID: string; onActionTake
             size="sm"
             variant={b.destructive ? 'danger' : 'secondary'}
             disabled={!!pending}
+            disabledReason={unavailableReason}
             onClick={b.onClick}
           >
             {pending === b.label ? `${b.label}…` : b.label}
           </Button>
         ))}
       </div>
+      {/* One visible reason for the whole toolbar; each button also carries it. */}
+      {unavailableReason && <p className="text-xs text-muted">{unavailableReason}</p>}
       {error && <Notice tone="denied" role="alert">{error}</Notice>}
       {confirmCompensate && (
         <ConfirmAction

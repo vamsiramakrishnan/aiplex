@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { getPlatformPosture, type SubsystemProbe } from '../api/integrations'
 import { ErrorNotice, isForbidden } from '../components/Forbidden'
-import { Button, CodeBlock, EmptyState, LinkButton, LoadError, Loading, Page, PageHeader, Section, StatusBadge, Table, Td, Th, Code } from '../components/ui'
+import { CodeBlock, EmptyState, LinkButton, LoadError, Loading, Page, PageHeader, Section, StatusBadge, Table, Td, Th, Code, ReloadButton } from '../components/ui'
 import type { Tone } from '../components/ui'
 
 const STORAGE_OPTIONS = [
@@ -66,7 +66,7 @@ export default function Platform() {
       <PageHeader
         title="Platform"
         description="Subsystem readiness, the active storage backend and the CLI commands that export this deployment's configuration."
-        actions={<Button onClick={() => query.refetch()}>Reload</Button>}
+        actions={<ReloadButton onClick={() => void query.refetch()} fetching={query.isFetching} />}
       />
 
       {query.isError && (isForbidden(query.error)
@@ -86,7 +86,7 @@ export default function Platform() {
                     <tr key={p.name}>
                       <Td>{SUBSYSTEM[p.name] ?? p.name}</Td>
                       <Td><StatusBadge status={r.word} tone={r.tone} /></Td>
-                      <Td mono muted>{p.detail || 'unknown'}</Td>
+                      <Td mono wrap muted>{p.detail || 'unknown'}</Td>
                     </tr>
                   )
                 })}

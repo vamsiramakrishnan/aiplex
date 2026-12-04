@@ -7,7 +7,7 @@ import ToolConnectionCreate from './ToolConnectionCreate'
 import ToolConnectionDelete from './ToolConnectionDelete'
 import ToolConnectionTools from './ToolConnectionTools'
 import ToolRulesPanel from './ToolRulesPanel'
-import { Button, Code, EmptyState, LoadError, Loading, Notice, Section, Table, Td, Th } from './ui'
+import { Button, Code, EmptyState, LoadError, Loading, Notice, Section, Table, Td, Th, ReloadButton } from './ui'
 
 type View = { kind: 'create' } | { kind: 'auth' | 'tools' | 'rules' | 'delete'; id: string }
 
@@ -46,7 +46,7 @@ export default function ToolConnectionsPanel() {
       actions={(
         <>
           <Button variant="primary" disabledReason={addWhy} disabled={stale} title={stale ? staleWhy : undefined} onClick={() => setView({ kind: 'create' })}>Add connection</Button>
-          <Button disabled={connections.isFetching} onClick={() => void connections.refetch()}>{connections.isFetching ? 'Reloading…' : 'Reload'}</Button>
+          <ReloadButton onClick={() => void connections.refetch()} fetching={connections.isFetching} />
         </>
       )}
     >
@@ -87,12 +87,12 @@ export default function ToolConnectionsPanel() {
           <tbody>
             {rows?.map((r) => (
               <tr key={r.id}>
-                <Td><Code>{r.id}</Code></Td>
+                <Td><Code nowrap>{r.id}</Code></Td>
                 <Td>{describeAuth(r.spec, catalog.data)}</Td>
                 <Td muted>{describePolicy(r.spec.tools)}</Td>
                 <Td numeric muted>{rulesOf(r.spec).length}</Td>
-                <Td className="whitespace-nowrap text-right">
-                  <div className="flex justify-end gap-2">
+                <Td className="whitespace-nowrap">
+                  <div className="flex gap-2">
                     <Button size="sm" disabledReason={!catalog.data ? 'The auth types did not load.' : rowWhy(r)} disabled={rowOff(r)} title={stale ? staleWhy : undefined} onClick={() => setView({ kind: 'auth', id: r.id })} aria-label={`Edit auth for ${r.id}`}>Edit auth</Button>
                     <Button size="sm" onClick={() => setView({ kind: 'tools', id: r.id })} aria-label={`List tools of ${r.id}`}>Tools</Button>
                     <Button size="sm" onClick={() => setView({ kind: 'rules', id: r.id })} aria-label={`Rules of ${r.id}`}>Rules</Button>

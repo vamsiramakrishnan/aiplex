@@ -36,6 +36,9 @@ describe('LLMPlex providers tab', () => {
   it('labels the instance list as instances and links each to its detail page', async () => {
     show()
     expect(await screen.findByRole('heading', { name: 'Deployed LLM instances' })).toBeInTheDocument()
+    // The tab counts model templates, so it is named for them.
+    expect(screen.getByRole('tab', { name: /^Models/ })).toBeInTheDocument()
+    expect(screen.queryByRole('tab', { name: /^Providers/ })).not.toBeInTheDocument()
     expect(screen.queryByText('Active Model Routes')).not.toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Chat model' })).toHaveAttribute('href', '/instances/llm-1')
   })

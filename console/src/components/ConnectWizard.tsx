@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { connectErrorMessage, getConnect, listClientProfiles } from '../api/overview'
-import { Button, Code, CopyButton, Field, Loading, Notice, Section, selectClass } from './ui'
+import { Button, Code, Field, Loading, Notice, Section, selectClass } from './ui'
 import { StepCode } from './SetupSteps'
 import { useFocusTrap } from '../hooks/useFocusTrap'
 
@@ -12,8 +12,7 @@ function UrlRow({ label, url }: { label: string; url: string }) {
   return (
     <li className="flex flex-wrap items-center gap-2 text-sm">
       <span className="min-w-40 text-xs text-muted">{label}</span>
-      <Code>{url}</Code>
-      <CopyButton text={url} label={`${label} URL`} />
+      <Code copyText={url} copyLabel={`${label} URL`}>{url}</Code>
     </li>
   )
 }
@@ -78,7 +77,7 @@ export default function ConnectWizard({ accessPointId, onClose }: { accessPointI
     <div className="fixed inset-0 z-40 flex items-start justify-center overflow-y-auto scrim p-4" onMouseDown={e => { if (e.target === e.currentTarget) onClose() }}>
       <section ref={ref} role="dialog" aria-modal="true" aria-label={`Connect a client to ${accessPointId}`} tabIndex={-1} className="w-full max-w-3xl space-y-4 rounded-md border border-line bg-raised p-4">
         <div className="flex items-start justify-between gap-3">
-          <Section title={`Connect a client to ${accessPointId}`} className="min-w-0" />
+          <Section as="div" title={`Connect a client to ${accessPointId}`} className="min-w-0" />
           <Button variant="ghost" onClick={onClose}>Close</Button>
         </div>
         <div className="flex flex-wrap items-end gap-2">

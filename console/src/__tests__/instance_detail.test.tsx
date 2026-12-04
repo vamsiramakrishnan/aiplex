@@ -60,6 +60,20 @@ describe('InstanceDetail: undeploy asks first', () => {
     await waitFor(() => expect(undeployInstance).toHaveBeenCalledWith('inst-1'))
   })
 
+  it('keeps the confirm open and shows the failure in it when the undeploy fails', async () => {
+    vi.mocked(undeployInstance).mockRejectedValue(new Error('cluster unreachable'))
+    show()
+    const opener = await screen.findByRole('button', { name: 'Undeploy' })
+    expect(opener).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(opener)
+    expect(opener).toHaveAttribute('aria-expanded', 'true')
+    expect(opener).toBeEnabled()
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm undeploy' }))
+    const dialog = screen.getByRole('alertdialog')
+    expect(await within(dialog).findByText('Undeploy failed: cluster unreachable')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Confirm undeploy' })).toBeInTheDocument()
+  })
+
   it('cancel leaves the instance deployed', async () => {
     show()
     fireEvent.click(await screen.findByRole('button', { name: 'Undeploy' }))
@@ -101,5 +115,14 @@ describe('InstanceDetail: the way back', () => {
     show()
     await screen.findByRole('heading', { name: 'inst-1' })
     expect(screen.getByRole('link', { name: /MCPlex/ })).toHaveAttribute('href', '/mcplex')
+  })
+})
+
+describe('InstanceDetail: way back', () => {
+  it('links back to the dashboard when the instance cannot be loaded', async () => {
+    vi.mocked(getInstance).mockRejectedValue(new Error('not found'))
+    show()
+    const link = await screen.findByRole('link', { name: /Dashboard/ })
+    expect(link).toHaveAttribute('href', '/dashboard')
   })
 })

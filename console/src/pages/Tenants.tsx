@@ -9,7 +9,7 @@ import {
   type TenantStatus,
   type TenantView,
 } from '../api/tenants'
-import { formatTotal } from '../api/usage'
+import { formatCount, formatTotal } from '../api/usage'
 import { ErrorNotice } from '../components/Forbidden'
 import { useToast } from '../components/Toast'
 import { useAccess } from '../hooks/useAccess'
@@ -153,7 +153,7 @@ export default function Tenants() {
           <Stat label="Budgets" value={totalBudgets} detail="Configured in QuotaPlex" />
           <Stat
             label="Requests (24h)"
-            value={withUsage.length ? total24hReqs.toLocaleString() : 'unknown'}
+            value={withUsage.length ? formatCount(total24hReqs) : 'unknown'}
             detail={withUsage.length < all.length ? `${all.length - withUsage.length} of ${all.length} tenants have no usage data` : 'From the usage ledger'}
           />
         </section>
@@ -162,7 +162,7 @@ export default function Tenants() {
       {showForm && (
         <Panel>
           <form onSubmit={handleSubmit} aria-label={editing ? 'Edit tenant' : 'Register tenant'} className="space-y-4">
-            <Section level={3} title={editing ? `Edit tenant ${editing.id}` : 'New tenant'} />
+            <Section as="div" level={3} title={editing ? `Edit tenant ${editing.id}` : 'New tenant'} />
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               <Field label="Tenant ID">
                 {(c) => <input {...c} type="text" required disabled={!!editing} value={form.id} onChange={field('id')} placeholder="payments-org" className={inputClass + ' font-mono text-xs'} />}
@@ -227,7 +227,7 @@ export default function Tenants() {
                 <Th align="right">Access points</Th>
                 <Th align="right">Budgets</Th>
                 <Th align="right">Requests (24h)</Th>
-                <Th align="right">Spend (24h)</Th>
+                <Th align="right">Cost (24h)</Th>
                 <Th><span className="sr-only">Actions</span></Th>
               </tr>
             </thead>
@@ -243,7 +243,7 @@ export default function Tenants() {
                         <Button variant="link" aria-expanded={selectedId === t.id} aria-controls="tenant-inspection" onClick={() => setSelectedId(selectedId === t.id ? null : t.id)}>{t.spec.display_name || t.id}</Button>
                         {t.is_home && <Badge>Home</Badge>}
                       </div>
-                      <Code>{t.id}</Code>
+                      {t.spec.display_name && <Code>{t.id}</Code>}
                     </Td>
                     <Td>
                       {t.registered && t.spec.status
@@ -254,16 +254,18 @@ export default function Tenants() {
                     <Td muted>{ISOLATION_LABELS[t.spec.isolation_tier]?.label ?? t.spec.isolation_tier}</Td>
                     <Td numeric>{t.counts.access_points}</Td>
                     <Td numeric>{t.counts.budgets}</Td>
-                    <Td numeric>{t.usage_24h ? t.usage_24h.requests.toLocaleString() : <span className="text-muted">unknown</span>}</Td>
+                    <Td numeric>{t.usage_24h ? formatCount(t.usage_24h.requests) : <span className="text-muted">unknown</span>}</Td>
                     <Td numeric>
-                      {costs.length > 0
-                        ? costs.map((c, i) => <div key={i}>{formatTotal(c)}</div>)
-                        : unknownCosts > 0
-                          ? <StatusBadge status={`unknown (${unknownCosts})`} tone="warning" />
-                          : <span className="text-muted">{t.usage_24h ? 'none' : 'unknown'}</span>}
+                      {costs.length === 0 && unknownCosts === 0
+                        ? <span className="text-muted">{t.usage_24h ? 'none' : 'unknown'}</span>
+                        : <>
+                            {costs.length === 0 && <div className="text-muted">unknown</div>}
+                            {costs.map((c) => <div key={`${c.currency}-${c.basis}`} className="whitespace-nowrap">{formatTotal(c)} <span className="text-xs text-muted">{c.basis}</span></div>)}
+                            {unknownCosts > 0 && <div className="whitespace-nowrap text-xs text-muted">+{formatCount(unknownCosts)} {unknownCosts === 1 ? 'record' : 'records'} unpriced</div>}
+                          </>}
                     </Td>
                     <Td>
-                      <div className="flex flex-wrap justify-end gap-2">
+                      <div className="flex flex-wrap gap-2">
                         <Button size="sm" aria-label={`Edit ${t.id}`} onClick={() => openEdit(t)}>Edit</Button>
                         {!t.is_home && t.registered && (
                           <Button size="sm" variant="danger" aria-label={`Delete ${t.id}`} disabled={delMut.isPending} onClick={() => { delMut.reset(); setConfirmingId(t.id) }}>Delete</Button>

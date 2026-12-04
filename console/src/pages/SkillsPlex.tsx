@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { metaOf } from '../moduleMeta'
 import { useQuery } from '@tanstack/react-query'
 import { getCatalog, authenticatedRequest } from '../api/client'
+import { formatCount } from '../api/usage'
 import ShortId from '../components/ShortId'
 import { Badge, Button, Code, EmptyState, LinkButton, LoadError, Loading, Page, PageHeader, Panel, SearchField, Section, StatusBadge, Table, Td, TextLink, Th, Tabs } from '../components/ui'
 
@@ -143,7 +144,7 @@ export default function SkillsPlex() {
                       <Td><Badge>{inv.skill_name}</Badge></Td>
                       <Td mono>{inv.instance_id}</Td>
                       <Td><StatusBadge status={inv.status} /></Td>
-                      <Td numeric muted>{inv.duration_ms != null ? `${inv.duration_ms.toLocaleString('en-US')} ms` : 'unknown'}</Td>
+                      <Td numeric muted>{inv.duration_ms != null ? `${formatCount(inv.duration_ms)} ms` : 'unknown'}</Td>
                       <Td mono muted><ShortId value={inv.trace_id} empty="unknown" /></Td>
                       <Td muted>{inv.user_id ?? 'unknown'}</Td>
                     </tr>

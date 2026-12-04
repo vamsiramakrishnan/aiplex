@@ -5,7 +5,7 @@ import {
   type AccessPointSpec, type CallerKind, type FieldIssue, type GroupRef, type QoSScope,
 } from '../api/accessPoints'
 import { listInstances } from '../api/client'
-import { Button, Code, Field, Loading, Notice, Panel, checkboxClass, inputClass, selectClass, textareaClass } from './ui'
+import { Button, Code, Field, FieldError as ErrorLine, Loading, Notice, Panel, checkboxClass, inputClass, selectClass, textareaClass } from './ui'
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
 const CLASS_PATTERN = /^[a-z][a-z0-9-]{0,62}$/
 
@@ -102,7 +102,7 @@ export function specFromDraft(d: Draft, original?: AccessPointSpec): AccessPoint
 
 /** The one inline error line under a control; it reads the same as the error of a `Field`. */
 function FieldError({ id, message, className }: { id?: string; message?: string; className?: string }) {
-  return message ? <p id={id} role="alert" className={'text-xs text-status-denied-fg' + (className ? ' ' + className : '')}>{message}</p> : null
+  return message ? <ErrorLine id={id} className={className}>{message}</ErrorLine> : null
 }
 
 /** A group of related controls: a bordered fieldset with a legend, an optional hint and one group-level error. */
