@@ -74,24 +74,21 @@ func PrincipalMembership(identity *models.WIFIdentity, tenant string, now time.T
 	return contracts.MembershipSnapshot{Version: contracts.Version, Ref: contracts.SnapshotRef{ID: "claims-" + identity.PrincipalID, Version: hex.EncodeToString(digest[:])}, TenantID: tenant, PrincipalID: identity.PrincipalID, Groups: qualified, IssuedAt: issuedAt.UTC(), ExpiresAt: expiresAt.UTC()}, nil
 }
 
-// FederatedActorMembership binds the registered AIPlex agent actor of an
-// AgentFederation-verified workload identity to one tenant. It succeeds only
-// when the identity carries unforgeable AgentFederation evidence for the exact
-// tenant and actor; an external RFC 8693 act claim on any other token fails
-// closed and continues to require an independent actor membership authority.
-func FederatedActorMembership(identity *models.WIFIdentity, tenant string, now time.Time) (contracts.MembershipSnapshot, error) {
+// verifiedFederatedEvidence runs the checks both FederatedActorMembership and
+// FederatedBinding rely on and returns the evidence with its valid window.
+func verifiedFederatedEvidence(identity *models.WIFIdentity, tenant string, now time.Time) (*models.IdentityEvidence, time.Time, time.Time, error) {
 	if identity == nil || identity.VerifiedEvidence == nil || tenant == "" || now.IsZero() {
-		return contracts.MembershipSnapshot{}, fmt.Errorf("verified federated actor membership evidence is required")
+		return nil, time.Time{}, time.Time{}, fmt.Errorf("verified federated actor membership evidence is required")
 	}
 	evidence := identity.VerifiedEvidence
 	if !evidence.FederatedAgent || evidence.FederatedTenant != tenant || identity.IsWorkforce {
-		return contracts.MembershipSnapshot{}, fmt.Errorf("identity does not carry tenant-bound agent federation evidence")
+		return nil, time.Time{}, time.Time{}, fmt.Errorf("identity does not carry tenant-bound agent federation evidence")
 	}
 	if evidence.Issuer == "" || evidence.PoolID == "" || evidence.PoolID != FederationPoolID(tenant) ||
 		evidence.Subject == "" || evidence.ActorSubject == "" || evidence.ActorSubject != identity.ActorSubject ||
 		evidence.Issuer != identity.Provider || evidence.PoolID != identity.PoolID || evidence.Subject != identity.Subject ||
 		identity.ActorID == "" || identity.ActorID != CanonicalPrincipalID(evidence.Issuer, evidence.PoolID, evidence.ActorSubject) {
-		return contracts.MembershipSnapshot{}, fmt.Errorf("federated actor evidence does not bind the verified identity")
+		return nil, time.Time{}, time.Time{}, fmt.Errorf("federated actor evidence does not bind the verified identity")
 	}
 	expiresAt := evidence.ExpiresAt
 	if !evidence.CredentialExpiresAt.IsZero() && evidence.CredentialExpiresAt.Before(expiresAt) {
@@ -99,7 +96,20 @@ func FederatedActorMembership(identity *models.WIFIdentity, tenant string, now t
 	}
 	issuedAt := evidence.IssuedAt
 	if !evidence.LifetimeValid || issuedAt.IsZero() || issuedAt.After(now) || !expiresAt.After(now) || !expiresAt.After(issuedAt) {
-		return contracts.MembershipSnapshot{}, fmt.Errorf("verified federated actor lifetime is missing, stale or not yet valid")
+		return nil, time.Time{}, time.Time{}, fmt.Errorf("verified federated actor lifetime is missing, stale or not yet valid")
+	}
+	return evidence, issuedAt, expiresAt, nil
+}
+
+// FederatedActorMembership binds the registered AIPlex agent actor of an
+// AgentFederation-verified workload identity to one tenant. It succeeds only
+// when the identity carries unforgeable AgentFederation evidence for the exact
+// tenant and actor; an external RFC 8693 act claim on any other token fails
+// closed and continues to require an independent actor membership authority.
+func FederatedActorMembership(identity *models.WIFIdentity, tenant string, now time.Time) (contracts.MembershipSnapshot, error) {
+	evidence, issuedAt, expiresAt, err := verifiedFederatedEvidence(identity, tenant, now)
+	if err != nil {
+		return contracts.MembershipSnapshot{}, err
 	}
 	source := MembershipSource(evidence.Issuer, evidence.PoolID)
 	stamp := struct {
@@ -181,6 +191,7 @@ func verifiedIdentityEvidence(claims map[string]any, identity *models.WIFIdentit
 		evidence.FederatedAgent = true
 		evidence.FederatedTenant = ev.Tenant
 		evidence.FederatedBindingID = ev.BindingID
+		evidence.FederatedClientID = ev.ClientID
 		if directPresent && len(groups) == 0 && valid {
 			evidence.GroupsSource = "agent-federation"
 		}

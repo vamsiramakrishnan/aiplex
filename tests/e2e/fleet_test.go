@@ -163,15 +163,24 @@ func TestFleetRolloutEvidenceEndToEnd(t *testing.T) {
 		"gate": map[string]any{"min_verified_percent": 100, "min_verified_devices": 1, "max_failed_devices": 0}}))
 	e.mustCLI("fleet", "rings", "create", "broad", "-f", writeFile(t, "broad.json", map[string]any{
 		"id": "broad", "gate": map[string]any{"min_verified_percent": 90, "min_verified_devices": 1, "max_failed_devices": 0}}))
-	enrolled := e.mustCLI("fleet", "devices", "enroll", "--principal", principal, "--ring", "canary", "--os", "linux", "-o", "json")
+	enrolled := e.mustCLI("fleet", "devices", "enroll", "--agent", "fleet-devices", "--binding", "device-0001", "--ring", "canary", "--os", "linux", "-o", "json")
 	var dev struct {
-		ID string `json:"id"`
+		ID   string `json:"id"`
+		Spec struct {
+			PrincipalID string `json:"principal_id"`
+			Agent       string `json:"agent"`
+			Binding     string `json:"binding"`
+		} `json:"spec"`
 	}
 	if err := json.Unmarshal([]byte(enrolled.Out), &dev); err != nil || !strings.HasPrefix(dev.ID, "dev-") {
 		t.Fatalf("enroll answer: %v\n%s", err, enrolled.Out)
 	}
-	if r := e.cli("fleet", "devices", "enroll", "--principal", principal, "--ring", "canary", "--os", "linux"); r.Code == 0 || !strings.Contains(r.Err, "FLEET_DEVICE_ALREADY_ENROLLED") {
-		t.Fatalf("second enrollment of the same principal: %s", r)
+	// The principal is derived from the binding: it is the device token's.
+	if dev.Spec.PrincipalID != principal || dev.Spec.Agent != "fleet-devices" || dev.Spec.Binding != "device-0001" {
+		t.Fatalf("enrolled device %+v, the device token's principal is %q", dev.Spec, principal)
+	}
+	if r := e.cli("fleet", "devices", "enroll", "--agent", "fleet-devices", "--binding", "device-0001", "--ring", "canary", "--os", "linux"); r.Code == 0 || !strings.Contains(r.Err, "FLEET_DEVICE_ALREADY_ENROLLED") {
+		t.Fatalf("second enrollment of the same binding: %s", r)
 	}
 	// No previous digest: the rollout cannot be rolled back.
 	e.mustCLI("fleet", "rollouts", "create", "claude-code-2026-12", "-f", writeFile(t, "rollout.json", map[string]any{

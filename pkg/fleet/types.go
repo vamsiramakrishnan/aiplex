@@ -243,13 +243,10 @@ type Device struct {
 // EnrollRequest is the body of POST /api/v1/fleet/devices. The device's
 // principal is derived from the binding, never supplied.
 type EnrollRequest struct {
-	// Deprecated: the foundation keeps this until enrollment by binding
-	// lands; the binding slice removes it.
-	PrincipalID string `json:"principal_id,omitempty"`
-	Agent       string `json:"agent"`
-	Binding     string `json:"binding"`
-	Ring        string `json:"ring"`
-	OS          string `json:"os"`
+	Agent   string `json:"agent"`
+	Binding string `json:"binding"`
+	Ring    string `json:"ring"`
+	OS      string `json:"os"`
 }
 
 // DeviceUpdate is the body of PUT /api/v1/fleet/devices/{id}. The principal

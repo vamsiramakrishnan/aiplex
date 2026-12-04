@@ -13,6 +13,7 @@ var (
 	deviceIDPattern     = regexp.MustCompile(`^dev-[0-9a-f]{24}$`)
 	requestIDPattern    = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
 	receiptIDPattern    = regexp.MustCompile(`^[A-Za-z0-9._:-]{8,128}$`)
+	agentIDPattern      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
 	presenceCodePattern = regexp.MustCompile(`^fpc_[0-9a-f]{32}$`)
 )
 
@@ -24,6 +25,9 @@ func ValidOS(os string) bool { return os == OSMacOS || os == OSLinux || os == OS
 
 // ValidDigest reports whether d is a lowercase hex SHA-256.
 func ValidDigest(d string) bool { return digestPattern.MatchString(d) }
+
+// ValidAgentID reports whether id can be an agent registration's client ID.
+func ValidAgentID(id string) bool { return agentIDPattern.MatchString(id) }
 
 // ValidPrincipalID reports whether p is a verified principal ID.
 func ValidPrincipalID(p string) bool { return principalPattern.MatchString(p) }

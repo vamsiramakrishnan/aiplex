@@ -94,7 +94,7 @@ func TestFleetClientRoutesAndRevisions(t *testing.T) {
 	if d, err := c.GetFleetDevice(ctx, "dev-1"); err != nil || d.RolloutID != "r1" || d.Device.Revision != 2 || d.Report.State != fleet.StatePending {
 		t.Fatal(d, err)
 	}
-	if _, err := c.EnrollFleetDevice(ctx, fleet.EnrollRequest{PrincipalID: "p", Ring: "canary", OS: "linux"}); err != nil {
+	if _, err := c.EnrollFleetDevice(ctx, fleet.EnrollRequest{Agent: "a", Binding: "b", Ring: "canary", OS: "linux"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := c.UpdateFleetDevice(ctx, "dev-1", 0, fleet.DeviceUpdate{Ring: "a", OS: "linux"}); err == nil {

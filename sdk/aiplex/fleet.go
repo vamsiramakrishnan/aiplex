@@ -182,7 +182,7 @@ func (c *Client) GetFleetDevice(ctx context.Context, id string) (*FleetDeviceDet
 	return fleetGet[FleetDeviceDetail](ctx, c, "devices", id)
 }
 
-// EnrollFleetDevice binds a device credential's principal to a ring and an
+// EnrollFleetDevice pins a device's agent identity binding to a ring and an
 // operating system (administrators only).
 func (c *Client) EnrollFleetDevice(ctx context.Context, req fleet.EnrollRequest) (*FleetDeviceRecord, error) {
 	var out FleetDeviceRecord

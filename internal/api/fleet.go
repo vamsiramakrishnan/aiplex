@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,7 +13,9 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/vamsiramakrishnan/aiplex/internal/auth"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
+	"github.com/vamsiramakrishnan/aiplex/pkg/agentfederation"
 	"github.com/vamsiramakrishnan/aiplex/pkg/fleet"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/telemetry"
@@ -654,14 +657,25 @@ func (h *ConnectedHandler) fleetReport(ctx context.Context, tenant string, ro fl
 	if err != nil {
 		return fleet.RolloutReport{}, err
 	}
-	evidence := map[string]fleet.Evidence{}
+	byRecord := map[string]fleet.Evidence{}
 	evTrunc, err := h.fleetWalk(ctx, tenant, fleet.KindEvidence, func(rec resources.Record) {
 		if ev, err := fleetDecodeEvidence(rec); err == nil {
-			evidence[rec.ID] = ev
+			byRecord[rec.ID] = ev
 		}
 	})
 	if err != nil {
 		return fleet.RolloutReport{}, err
+	}
+	// Each device sees only the evidence of its own current enrollment.
+	evidence := map[string]fleet.Evidence{}
+	for _, d := range devices {
+		if !fleetEnrolled(d) {
+			continue
+		}
+		if ev, ok := byRecord[fleet.EvidenceID(d.ID, d.EnrollmentID)]; ok && ev.EnrollmentID == d.EnrollmentID {
+			ev.DeviceID = d.ID
+			evidence[d.ID] = ev
+		}
 	}
 	rep := fleet.Evaluate(ro, rev, rings, devices, evidence, h.fleetNow())
 	if devTrunc || evTrunc {
@@ -816,8 +830,20 @@ func (h *ConnectedHandler) fleetRolloutFor(ctx context.Context, tenant, ring, os
 	return &ro, nil
 }
 
-func (h *ConnectedHandler) fleetEvidence(ctx context.Context, tenant, deviceID string) (*fleet.Evidence, uint64, error) {
-	rec, err := h.Store.Get(ctx, tenant, fleet.KindEvidence, deviceID)
+// fleetEnrolled reports whether a stored device record carries everything an
+// enrollment by agent identity binding pins. A record without an enrollment
+// ID, agent or binding is not enrolled: it must be enrolled again.
+func fleetEnrolled(d fleet.Device) bool {
+	return d.EnrollmentID != "" && d.Agent != "" && d.Binding != ""
+}
+
+// fleetEvidence reads the evidence of the device's current enrollment. A
+// record written under another enrollment is treated as missing.
+func (h *ConnectedHandler) fleetEvidence(ctx context.Context, tenant string, dev fleet.Device) (*fleet.Evidence, uint64, error) {
+	if !fleetEnrolled(dev) {
+		return nil, 0, nil
+	}
+	rec, err := h.Store.Get(ctx, tenant, fleet.KindEvidence, fleet.EvidenceID(dev.ID, dev.EnrollmentID))
 	if errors.Is(err, resources.ErrNotFound) {
 		return nil, 0, nil
 	}
@@ -828,7 +854,10 @@ func (h *ConnectedHandler) fleetEvidence(ctx context.Context, tenant, deviceID s
 	if err != nil {
 		return nil, 0, err
 	}
-	ev.DeviceID = deviceID
+	if ev.EnrollmentID != dev.EnrollmentID {
+		return nil, 0, nil
+	}
+	ev.DeviceID = dev.ID
 	return &ev, rec.Revision, nil
 }
 
@@ -863,7 +892,7 @@ func (h *ConnectedHandler) fleetDeviceGet(w http.ResponseWriter, r *http.Request
 		fleetStoreErr(w, r, err)
 		return
 	}
-	ev, _, err := h.fleetEvidence(ctx, tenant, dev.ID)
+	ev, _, err := h.fleetEvidence(ctx, tenant, dev)
 	if err != nil {
 		fleetStoreErr(w, r, err)
 		return
@@ -909,9 +938,31 @@ func (h *ConnectedHandler) fleetDeviceEnroll(w http.ResponseWriter, r *http.Requ
 		fleetErr(w, r, http.StatusBadRequest, "INVALID_SPEC", fmt.Sprintf("ring %q does not exist", req.Ring), map[string]any{"field": "ring"})
 		return
 	}
+	binding, err := agentfederation.NewStore(h.Store).Get(r.Context(), tenant, req.Agent, req.Binding)
+	switch {
+	case errors.Is(err, resources.ErrNotFound):
+		fleetErr(w, r, http.StatusBadRequest, "FLEET_BINDING_NOT_FOUND", "no such agent identity binding", map[string]any{"field": "binding"})
+		return
+	case err != nil:
+		Error(w, r, http.StatusServiceUnavailable, "FLEET_UNAVAILABLE", "fleet resources are unavailable")
+		return
+	case binding.Disabled:
+		Error(w, r, http.StatusConflict, "FLEET_BINDING_DISABLED", "this agent identity binding is disabled")
+		return
+	case binding.Issuer == "" || binding.Subject == "":
+		Error(w, r, http.StatusConflict, "FLEET_BINDING_UNSUITABLE", "this agent identity binding does not name one workload principal")
+		return
+	}
+	// The principal is derived from the binding, never supplied.
+	devicePrincipal := auth.CanonicalPrincipalID(binding.Issuer, auth.FederationPoolID(tenant), binding.Subject)
+	enrollment := make([]byte, 16)
+	if _, err := io.ReadFull(h.fleetRand(), enrollment); err != nil {
+		Error(w, r, http.StatusServiceUnavailable, "FLEET_UNAVAILABLE", "fleet resources are unavailable")
+		return
+	}
 	principal, _ := h.fleetPrincipal(r)
-	id := fleet.DeviceID(tenant, req.PrincipalID)
-	spec, _ := json.Marshal(fleet.Device{ID: id, PrincipalID: req.PrincipalID, Ring: req.Ring, OS: req.OS, EnrolledAt: h.fleetNow(), EnrolledBy: principal})
+	id := fleet.DeviceID(tenant, devicePrincipal)
+	spec, _ := json.Marshal(fleet.Device{ID: id, PrincipalID: devicePrincipal, Agent: req.Agent, Binding: req.Binding, EnrollmentID: hex.EncodeToString(enrollment), Ring: req.Ring, OS: req.OS, EnrolledAt: h.fleetNow(), EnrolledBy: principal})
 	rec, err := h.Store.Put(r.Context(), resources.Record{TenantID: tenant, Kind: fleet.KindDevice, ID: id, Spec: spec}, 0)
 	if err != nil {
 		if errors.Is(err, resources.ErrConflict) {
@@ -921,30 +972,8 @@ func (h *ConnectedHandler) fleetDeviceEnroll(w http.ResponseWriter, r *http.Requ
 		fleetStoreErr(w, r, err)
 		return
 	}
-	// Evidence left from an earlier enrollment (a failed best-effort delete)
-	// must not carry presence codes or sign-ins into this one.
-	if err := h.fleetClearEvidence(r.Context(), tenant, id); err != nil {
-		_ = h.Store.Delete(r.Context(), tenant, fleet.KindDevice, id, rec.Revision)
-		Error(w, r, http.StatusServiceUnavailable, "FLEET_UNAVAILABLE", "fleet resources are unavailable")
-		return
-	}
 	fleetETag(w, rec.Revision)
 	JSON(w, http.StatusCreated, rec)
-}
-
-// fleetClearEvidence deletes a device's evidence record; none is not an error.
-func (h *ConnectedHandler) fleetClearEvidence(ctx context.Context, tenant, id string) error {
-	ev, err := h.Store.Get(ctx, tenant, fleet.KindEvidence, id)
-	if errors.Is(err, resources.ErrNotFound) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if err := h.Store.Delete(ctx, tenant, fleet.KindEvidence, id, ev.Revision); err != nil && !errors.Is(err, resources.ErrNotFound) {
-		return err
-	}
-	return nil
 }
 
 func (h *ConnectedHandler) fleetDevicePut(w http.ResponseWriter, r *http.Request) {
@@ -1014,12 +1043,21 @@ func (h *ConnectedHandler) fleetDeviceDelete(w http.ResponseWriter, r *http.Requ
 	}
 	ctx := r.Context()
 	id := idParam(r)
+	var gone fleet.Device
+	if drec, err := h.Store.Get(ctx, tenant, fleet.KindDevice, id); err == nil && drec.Revision == expected {
+		gone, _ = fleetDecodeDevice(drec)
+	}
 	if err := h.Store.Delete(ctx, tenant, fleet.KindDevice, id, expected); err != nil {
 		fleetStoreErr(w, r, err)
 		return
 	}
-	if ev, err := h.Store.Get(ctx, tenant, fleet.KindEvidence, id); err == nil {
-		_ = h.Store.Delete(ctx, tenant, fleet.KindEvidence, id, ev.Revision) // best effort
+	// Best effort, and only the deleted enrollment's own record at the
+	// revision read: it can never reach a later enrollment's key.
+	if gone.EnrollmentID != "" {
+		key := fleet.EvidenceID(gone.ID, gone.EnrollmentID)
+		if ev, err := h.Store.Get(ctx, tenant, fleet.KindEvidence, key); err == nil {
+			_ = h.Store.Delete(ctx, tenant, fleet.KindEvidence, key, ev.Revision)
+		}
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -1070,9 +1108,11 @@ func (h *ConnectedHandler) fleetReceipt(w http.ResponseWriter, r *http.Request) 
 		// The device's own credential, never a person. A device credential
 		// from an agent identity binding carries the agent registration as
 		// its actor (internal/auth/federation.go), so an actor is expected
-		// here; enrollment of the exact principal is what admits the device.
-		if identity.IsWorkforce {
-			Error(w, r, http.StatusForbidden, "FLEET_DEVICE_CREDENTIAL_REQUIRED", "this evidence must be reported with the device's own credential")
+		// here; enrollment of the exact principal and binding is what
+		// admits the device.
+		ref, err := auth.FederatedBinding(identity, tenant, now)
+		if err != nil {
+			Error(w, r, http.StatusForbidden, "FLEET_DEVICE_CREDENTIAL_REQUIRED", "device receipts need the device's agent identity binding credential")
 			return
 		}
 		id = fleet.DeviceID(tenant, identity.PrincipalID)
@@ -1091,6 +1131,14 @@ func (h *ConnectedHandler) fleetReceipt(w http.ResponseWriter, r *http.Request) 
 		}
 		if device, err = fleetDecodeDevice(drec); err != nil {
 			Error(w, r, http.StatusServiceUnavailable, "FLEET_UNAVAILABLE", "fleet resources are unavailable")
+			return
+		}
+		if !fleetEnrolled(device) {
+			fleetErr(w, r, http.StatusForbidden, "FLEET_DEVICE_NOT_ENROLLED", "the device's enrollment predates agent identity bindings; enroll it again", map[string]any{"principal_id": identity.PrincipalID})
+			return
+		}
+		if device.Agent != ref.Agent || device.Binding != ref.Binding || device.PrincipalID != identity.PrincipalID {
+			Error(w, r, http.StatusForbidden, "FLEET_DEVICE_BINDING_MISMATCH", "the credential is not the agent identity binding this device was enrolled with")
 			return
 		}
 	} else {
@@ -1119,7 +1167,11 @@ func (h *ConnectedHandler) fleetReceipt(w http.ResponseWriter, r *http.Request) 
 			Error(w, r, http.StatusServiceUnavailable, "FLEET_UNAVAILABLE", "fleet resources are unavailable")
 			return
 		}
-		if ev, _, err = h.fleetEvidence(ctx, tenant, id); err != nil {
+		if !fleetEnrolled(device) {
+			fleetErr(w, r, http.StatusForbidden, "FLEET_DEVICE_NOT_ENROLLED", "the device's enrollment predates agent identity bindings; enroll it again", nil)
+			return
+		}
+		if ev, _, err = h.fleetEvidence(ctx, tenant, device); err != nil {
 			fleetStoreErr(w, r, err)
 			return
 		}
@@ -1185,12 +1237,12 @@ func (h *ConnectedHandler) fleetReceipt(w http.ResponseWriter, r *http.Request) 
 	}
 
 	for attempt := 0; attempt < fleetIngestTries; attempt++ {
-		cur, expected, err := h.fleetEvidence(ctx, tenant, id)
+		cur, expected, err := h.fleetEvidence(ctx, tenant, device)
 		if err != nil {
 			fleetStoreErr(w, r, err)
 			return
 		}
-		base := fleet.Evidence{DeviceID: id}
+		base := fleet.Evidence{DeviceID: id, EnrollmentID: device.EnrollmentID}
 		if cur != nil {
 			base = *cur
 		}
@@ -1206,15 +1258,23 @@ func (h *ConnectedHandler) fleetReceipt(w http.ResponseWriter, r *http.Request) 
 			}
 			return
 		}
+		next.EnrollmentID = device.EnrollmentID
 		spec, _ := json.Marshal(next)
-		_, err = h.Store.Put(ctx, resources.Record{TenantID: tenant, Kind: fleet.KindEvidence, ID: id, Spec: spec}, expected)
-		if err == nil && expected == 0 {
-			// The device may have been deleted since it was read; never
-			// leave evidence for a device that does not exist.
-			if _, gerr := h.Store.Get(ctx, tenant, fleet.KindDevice, id); gerr != nil {
-				_ = h.fleetClearEvidence(ctx, tenant, id)
-				if errors.Is(gerr, resources.ErrNotFound) {
-					fleetErr(w, r, http.StatusForbidden, "FLEET_DEVICE_NOT_ENROLLED", "the device was removed while this receipt was recorded", map[string]any{"principal_id": identity.PrincipalID})
+		evKey := fleet.EvidenceID(device.ID, device.EnrollmentID)
+		put, err := h.Store.Put(ctx, resources.Record{TenantID: tenant, Kind: fleet.KindEvidence, ID: evKey, Spec: spec}, expected)
+		if err == nil {
+			// The device may have been deleted or enrolled again since it
+			// was read. Remove exactly the record this receipt wrote (a
+			// conflict means someone else already moved on) and refuse.
+			devRec, gerr := h.Store.Get(ctx, tenant, fleet.KindDevice, id)
+			cur := fleet.Device{}
+			if gerr == nil {
+				cur, gerr = fleetDecodeDevice(devRec)
+			}
+			if gerr != nil || cur.EnrollmentID != device.EnrollmentID {
+				_ = h.Store.Delete(ctx, tenant, fleet.KindEvidence, evKey, put.Revision)
+				if gerr == nil || errors.Is(gerr, resources.ErrNotFound) {
+					fleetErr(w, r, http.StatusForbidden, "FLEET_DEVICE_NOT_ENROLLED", "the device was removed or enrolled again while this receipt was recorded", map[string]any{"principal_id": identity.PrincipalID})
 					return
 				}
 				fleetStoreErr(w, r, gerr)

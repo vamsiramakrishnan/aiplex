@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/vamsiramakrishnan/aiplex/pkg/agentfederation"
 	"github.com/vamsiramakrishnan/aiplex/pkg/mdm"
 )
 
@@ -198,8 +199,11 @@ func DecodeEnroll(raw []byte) (EnrollRequest, error) {
 	if err := decodeStrict("enrollment", raw, &e); err != nil {
 		return e, err
 	}
-	if !ValidPrincipalID(e.PrincipalID) {
-		return e, fieldErr("principal_id", "principal_id must be principal- and 64 lowercase hex characters")
+	if !ValidAgentID(e.Agent) {
+		return e, fieldErr("agent", "agent must be the agent registration's client ID")
+	}
+	if !agentfederation.ValidBindingID(e.Binding) {
+		return e, fieldErr("binding", "binding must be an agent identity binding ID (lowercase DNS label)")
 	}
 	if !ValidID(e.Ring) {
 		return e, fieldErr("ring", "ring must be a ring ID")

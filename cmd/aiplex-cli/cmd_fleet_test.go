@@ -560,13 +560,15 @@ func TestFleetDevicesCommands(t *testing.T) {
 	}
 	// enroll
 	srv2 := newFleetServer(t, map[string]string{"POST /api/v1/fleet/devices": fleetDeviceRecord(t, 1)})
-	out, code = runFleet(t, "", fleetFlags(srv2.URL, "fleet", "devices", "enroll", "--principal", "spiffe://corp/laptop-1", "--ring", "canary", "--os", "macos")...)
+	out, code = runFleet(t, "", fleetFlags(srv2.URL, "fleet", "devices", "enroll", "--agent", "fleet-devices", "--binding", "laptop-1", "--ring", "canary", "--os", "macos")...)
 	posts := srv2.callsTo("POST", "/api/v1/fleet/devices")
-	if code != 0 || len(posts) != 1 || !strings.Contains(posts[0].body, `"principal_id":"spiffe://corp/laptop-1"`) || !strings.Contains(out, "Enrolled device dev-aaa") {
+	if code != 0 || len(posts) != 1 || !strings.Contains(posts[0].body, `"agent":"fleet-devices"`) || !strings.Contains(posts[0].body, `"binding":"laptop-1"`) || strings.Contains(posts[0].body, "principal") || !strings.Contains(out, "Enrolled device dev-aaa") {
 		t.Fatalf("enroll %d:\n%s", code, out)
 	}
-	if out, code = runFleet(t, "", fleetFlags(srv2.URL, "fleet", "devices", "enroll", "--ring", "canary")...); code != 2 {
-		t.Fatalf("enroll without --principal %d:\n%s", code, out)
+	for _, missing := range [][]string{{"--ring", "canary", "--os", "macos", "--binding", "b"}, {"--ring", "canary", "--os", "macos", "--agent", "a"}} {
+		if out, code = runFleet(t, "", fleetFlags(srv2.URL, append([]string{"fleet", "devices", "enroll"}, missing...)...)...); code != 2 {
+			t.Fatalf("enroll without --agent or --binding %d:\n%s", code, out)
+		}
 	}
 	// update merges the flags into the current ring and OS, at the revision read.
 	srv.calls = nil

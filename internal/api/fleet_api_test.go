@@ -45,7 +45,6 @@ type fleetFx struct {
 }
 
 func fleetDigest(c string) string { return strings.Repeat(c, 64) }
-func fleetPrincipal(n int) string { return fmt.Sprintf("principal-%064x", n) }
 
 const fleetCfgPath = "/Library/Application Support/aiplex/config.json"
 
@@ -76,11 +75,6 @@ func fleetUser(principal string, role models.IAMRole) fleetCaller {
 	return fleetCaller{identity: id, access: &models.ResolvedAccess{Identity: *id, Roles: []models.IAMRole{role}}}
 }
 
-func fleetDevice(principal string) fleetCaller {
-	id := &models.WIFIdentity{PrincipalID: principal, IsWorkforce: false}
-	return fleetCaller{identity: id, access: &models.ResolvedAccess{Identity: *id, Roles: []models.IAMRole{models.RoleViewer}}}
-}
-
 func newFleetFx(t *testing.T) *fleetFx {
 	t.Helper()
 	f := &fleetFx{t: t, now: time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC), store: resources.NewMemoryStore(), callers: map[string]fleetCaller{}}
@@ -101,16 +95,18 @@ func newFleetFx(t *testing.T) *fleetFx {
 		add("viewer", fleetUser("viewer-"+tn, models.RoleViewer))
 		add("dev1", fleetUser("dev1-"+tn, models.RoleViewer))
 		add("dev2", fleetUser("dev2-"+tn, models.RoleViewer))
-		add("device1", fleetDevice(fleetPrincipal(1)))
-		add("device2", fleetDevice(fleetPrincipal(2)))
+		for n := 1; n <= 3; n++ {
+			seedFleetBinding(t, f.store, tn, n, nil)
+		}
+		add("device1", fleetBoundDevice(tn, 1))
+		add("device2", fleetBoundDevice(tn, 2))
+		add("device3", fleetBoundDevice(tn, 3))
 		agent := fleetUser("agent-"+tn, models.RoleViewer)
 		agent.identity.ActorID = "actor-1"
 		add("agent", agent)
-		// The shape of a device credential from an agent identity binding:
-		// the bound workload is the principal, the agent registration the actor.
-		bound := fleetDevice(fleetPrincipal(1))
-		bound.identity.ActorID = "principal-" + strings.Repeat("ab", 32)
-		add("device1-bound", bound)
+		// A device credential from an agent identity binding: the bound
+		// workload is the principal, the agent registration the actor.
+		add("device1-bound", fleetBoundDevice(tn, 1))
 		add("anon", fleetCaller{})
 	}
 	f.srv = httptest.NewServer(f.router(h))
@@ -271,7 +267,7 @@ func (f *fleetFx) setup(rings ...string) {
 
 func (f *fleetFx) enroll(who string, principal int, ring string) string {
 	f.t.Helper()
-	r := f.do(who, "POST", "/devices", map[string]any{"principal_id": fleetPrincipal(principal), "ring": ring, "os": "macos"}, "")
+	r := f.do(who, "POST", "/devices", map[string]any{"agent": fleetAgent, "binding": fleetBindingID(principal), "ring": ring, "os": "macos"}, "")
 	f.want(r, 201, "")
 	var rec struct {
 		ID string `json:"id"`
@@ -472,16 +468,16 @@ func TestFleetDevices(t *testing.T) {
 	f := newFleetFx(t)
 	f.setup("canary", "early")
 	id := f.enroll("ta-admin", 1, "canary")
-	if id != fleet.DeviceID("ta", fleetPrincipal(1)) {
+	if id != fleet.DeviceID("ta", fleetDevicePrincipal("ta", 1)) {
 		t.Fatalf("id %s", id)
 	}
-	f.want(f.do("ta-admin", "POST", "/devices", map[string]any{"principal_id": fleetPrincipal(1), "ring": "canary", "os": "macos"}, ""), 409, "FLEET_DEVICE_ALREADY_ENROLLED")
-	r := f.want(f.do("ta-admin", "POST", "/devices", map[string]any{"principal_id": fleetPrincipal(2), "ring": "ghost", "os": "macos"}, ""), 400, "INVALID_SPEC")
+	f.want(f.do("ta-admin", "POST", "/devices", map[string]any{"agent": fleetAgent, "binding": fleetBindingID(1), "ring": "canary", "os": "macos"}, ""), 409, "FLEET_DEVICE_ALREADY_ENROLLED")
+	r := f.want(f.do("ta-admin", "POST", "/devices", map[string]any{"agent": fleetAgent, "binding": fleetBindingID(2), "ring": "ghost", "os": "macos"}, ""), 400, "INVALID_SPEC")
 	if r.details()["field"] != "ring" {
 		t.Fatalf("%v", r.details())
 	}
-	f.want(f.do("ta-op", "POST", "/devices", map[string]any{"principal_id": fleetPrincipal(2), "ring": "canary", "os": "macos"}, ""), 403, "FORBIDDEN")
-	f.want(f.do("ta-admin", "POST", "/devices", map[string]any{"principal_id": "alice@example.com", "ring": "canary", "os": "macos"}, ""), 400, "INVALID_SPEC")
+	f.want(f.do("ta-op", "POST", "/devices", map[string]any{"agent": fleetAgent, "binding": fleetBindingID(2), "ring": "canary", "os": "macos"}, ""), 403, "FORBIDDEN")
+	f.want(f.do("ta-admin", "POST", "/devices", map[string]any{"agent": fleetAgent, "binding": "Not_A_Binding", "ring": "canary", "os": "macos"}, ""), 400, "INVALID_SPEC")
 
 	// Detail includes the rollout and never presence or recent receipts.
 	f.want(f.do("ta-device1", "POST", "/receipts", f.filesReceipt("files-0001", fleetDigest("a")), ""), 200, "")
@@ -514,19 +510,20 @@ func TestFleetDevices(t *testing.T) {
 		Spec fleet.Device `json:"spec"`
 	}
 	_ = json.Unmarshal(u.body, &rec)
-	if rec.Spec.Ring != "early" || rec.Spec.PrincipalID != fleetPrincipal(1) || rec.Spec.EnrolledBy != "admin-ta" {
+	if rec.Spec.Ring != "early" || rec.Spec.PrincipalID != fleetDevicePrincipal("ta", 1) || rec.Spec.EnrolledBy != "admin-ta" {
 		t.Fatalf("%s", u.body)
 	}
 
 	// Delete removes the evidence.
-	if _, err := f.store.Get(context.Background(), "ta", fleet.KindEvidence, id); err != nil {
-		t.Fatal("evidence missing", err)
+	stored, _ := f.storedDevice("ta", 1)
+	if !f.evidenceExists("ta", stored) {
+		t.Fatal("evidence missing")
 	}
 	f.want(f.do("ta-admin", "DELETE", "/devices/"+id, nil, ""), 428, "REVISION_REQUIRED")
 	if r := f.do("ta-admin", "DELETE", "/devices/"+id, nil, rev(2)); r.status != 204 {
 		t.Fatalf("delete %d %s", r.status, r.body)
 	}
-	if _, err := f.store.Get(context.Background(), "ta", fleet.KindEvidence, id); err == nil {
+	if f.evidenceExists("ta", stored) {
 		t.Fatal("evidence survived device delete")
 	}
 	f.want(f.do("ta-device1", "POST", "/receipts", f.filesReceipt("files-0002", fleetDigest("a")), ""), 403, "FLEET_DEVICE_NOT_ENROLLED")
@@ -638,7 +635,7 @@ func TestFleetTruncatedWalkFailsClosed(t *testing.T) {
 	id1 := f.enroll("ta-admin", 1, "canary")
 	f.enroll("ta-admin", 2, "canary")
 	f.verifyDevice("ta-device1", "ta-dev1", 1, id1)
-	f.verifyDevice("ta-device2", "ta-dev2", 2, fleet.DeviceID("ta", fleetPrincipal(2)))
+	f.verifyDevice("ta-device2", "ta-dev2", 2, fleet.DeviceID("ta", fleetDevicePrincipal("ta", 2)))
 
 	// Untruncated, both canary devices are verified and promote works.
 	st := f.want(f.do("ta-op", "GET", "/rollouts/r1/status", nil, ""), 200, "")

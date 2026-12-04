@@ -27,7 +27,7 @@ devices or change network policy.
 
   aiplex fleet rings create canary -f ring.yaml
   aiplex fleet rollouts create q1-policy -f rollout.yaml
-  aiplex fleet devices enroll --principal spiffe://corp/device/laptop-17 --ring canary --os macos
+  aiplex fleet devices enroll --agent fleet-devices --binding laptop-17 --ring canary --os macos
   aiplex fleet rollouts status q1-policy
   aiplex fleet rollouts promote q1-policy --reason "canary met its gate"
 
@@ -722,7 +722,7 @@ func fleetDevicesCmd() *cobra.Command {
 pseudonymous device ID, a ring and an operating system. It holds no hostname,
 serial number or user name. Devices are enrolled one principal at a time.
 
-  aiplex fleet devices enroll --principal spiffe://corp/device/laptop-17 --ring canary --os macos
+  aiplex fleet devices enroll --agent fleet-devices --binding laptop-17 --ring canary --os macos
 
 Find a device's principal with 'aiplex whoami' run with the device's token. A device that reports before it is enrolled is refused, and the refusal names its
 principal so you can enroll it.`,
@@ -747,7 +747,7 @@ func fleetDevicesListCmd() *cobra.Command {
 				return nil
 			}
 			if len(list) == 0 {
-				fmt.Fprintln(cmd.OutOrStdout(), "No enrolled devices. Enroll one with: aiplex fleet devices enroll --principal <principal> --ring <ring> --os <os>")
+				fmt.Fprintln(cmd.OutOrStdout(), "No enrolled devices. Enroll one with: aiplex fleet devices enroll --agent <agent> --binding <binding> --ring <ring> --os <os>")
 				return nil
 			}
 			t := newTable(keyCol("ID"), col("RING"), col("OS"), col("ENROLLED"), col("REV"))
@@ -847,14 +847,15 @@ func fleetDevicesGetCmd() *cobra.Command {
 func fleetDevicesEnrollCmd() *cobra.Command {
 	var req fleet.EnrollRequest
 	cmd := &cobra.Command{
-		Use:   "enroll --principal <principal> --ring <ring> --os <os>",
-		Short: "Enroll a device credential's principal in a ring",
-		Long: `Binds the verified principal of a device credential to a ring and an operating
-system (macos, linux or windows). The device ID is derived from the tenant and
-the principal, so enrolling the same principal twice is refused. Find a device's
-principal with 'aiplex whoami' run with the device's token, or read it from the
-refusal the device receives on its first report.`,
-		Example: "  aiplex fleet devices enroll --principal spiffe://corp/device/laptop-17 --ring canary --os macos",
+		Use:   "enroll --agent <agent> --binding <binding> --ring <ring> --os <os>",
+		Short: "Enroll a device's agent identity binding in a ring",
+		Long: `Pins one agent identity binding (an agent and a binding ID, see 'aiplex agents
+identity') to a ring and an operating system (macos, linux or windows). The
+device's principal is derived from the binding, never supplied, and the device ID
+from the tenant and that principal, so enrolling the same binding twice is
+refused. The device reports with the binding's own credential. A disabled or
+unknown binding is refused.`,
+		Example: "  aiplex fleet devices enroll --agent fleet-devices --binding laptop-17 --ring canary --os macos",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			saved, err := newClient().EnrollFleetDevice(cmd.Context(), req)
@@ -868,10 +869,12 @@ refusal the device receives on its first report.`,
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&req.PrincipalID, "principal", "", "Verified principal of the device credential")
+	cmd.Flags().StringVar(&req.Agent, "agent", "", "Agent registration (client ID) the binding belongs to")
+	cmd.Flags().StringVar(&req.Binding, "binding", "", "Agent identity binding ID")
 	cmd.Flags().StringVar(&req.Ring, "ring", "", "Ring ID")
 	cmd.Flags().StringVar(&req.OS, "os", "", "Operating system: macos, linux or windows")
-	_ = cmd.MarkFlagRequired("principal")
+	_ = cmd.MarkFlagRequired("agent")
+	_ = cmd.MarkFlagRequired("binding")
 	_ = cmd.MarkFlagRequired("ring")
 	_ = cmd.MarkFlagRequired("os")
 	return cmd
