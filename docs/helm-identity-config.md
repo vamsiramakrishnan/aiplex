@@ -116,6 +116,14 @@ simulated success for operator actions. `GET /api/v1/runs/_health` reports
 `operator_actions_available: false`, and the Console disables the actions and shows
 the reason. Setting `TAPE_URL` selects the live client in either mode.
 
+## Run retention reactor
+
+The run retention reactor compacts settled runs older than each instance's
+`runtime.retention.compact_after_days` through Tape. It needs `TAPE_URL` and
+`AIPLEX_RETENTION_ENABLED=1` (exactly `1`; any other value leaves it off). It ticks every
+`TAPE_RETENTION_INTERVAL`, a Go duration such as `15m` (the default; an invalid or non-positive value
+also gives `15m`). When `TAPE_URL` is unset the reactor is not started and the API logs a warning.
+
 ## Federation environment variables
 
 These variables are read by the API at startup. Set them under `api.env` with the other
