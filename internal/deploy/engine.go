@@ -434,12 +434,29 @@ func (e *Engine) failedDeployment(ctx context.Context, inst *models.Instance, ow
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	inst.Status = models.StatusFailed
+	persisted := true
 	if err := e.store.PutInstance(cleanup, inst); err != nil {
+		persisted = false
 		cause = errors.Join(cause, fmt.Errorf("failed to persist deployment failure: %w", err))
 	}
 	e.recordHistory(cleanup, inst, "deploy", owner, config, start, false, cause.Error())
-	return cause
+	if !persisted {
+		// The failed state was not stored, so no failed instance can be claimed.
+		return cause
+	}
+	return &FailedDeploymentError{InstanceID: inst.ID, Err: cause}
 }
+
+// FailedDeploymentError reports a deploy that failed after its instance was
+// stored with status failed. It is returned only when that failed record was
+// persisted; failures before persistence return plain errors.
+type FailedDeploymentError struct {
+	InstanceID string
+	Err        error
+}
+
+func (e *FailedDeploymentError) Error() string { return e.Err.Error() }
+func (e *FailedDeploymentError) Unwrap() error { return e.Err }
 
 // Undeploy tears down an instance.
 func (e *Engine) Undeploy(ctx context.Context, instanceID, performer string) error {

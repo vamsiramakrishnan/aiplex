@@ -8,6 +8,8 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/internal/deploy"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/internal/registry"
+	"github.com/vamsiramakrishnan/aiplex/pkg/errorcode"
+	"github.com/vamsiramakrishnan/aiplex/pkg/telemetry"
 )
 
 // InstanceHandler serves instance lifecycle endpoints.
@@ -84,6 +86,21 @@ func (h *InstanceHandler) Deploy(w http.ResponseWriter, r *http.Request) {
 		// runtime mutation rejection surfaces as 409.
 		if errors.Is(err, deploy.ErrRuntimeMutation) {
 			Error(w, r, http.StatusConflict, "RUNTIME_IMMUTABLE", err.Error())
+			return
+		}
+		var failed *deploy.FailedDeploymentError
+		if errors.As(err, &failed) && failed.InstanceID != "" {
+			// A failed instance was stored; tell the caller which one.
+			if accessPointRequest(r) {
+				errorcode.Set(w.Header(), "DEPLOY_ERROR")
+			}
+			JSON(w, http.StatusInternalServerError, models.APIError{
+				Code:      "DEPLOY_ERROR",
+				Message:   err.Error(),
+				Details:   map[string]any{"instance_id": failed.InstanceID},
+				RequestID: GetRequestID(r.Context()),
+				TraceID:   telemetry.TraceID(r.Context()),
+			})
 			return
 		}
 		Error(w, r, http.StatusInternalServerError, "DEPLOY_ERROR", err.Error())

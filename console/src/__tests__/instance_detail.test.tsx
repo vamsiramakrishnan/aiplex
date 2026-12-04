@@ -6,6 +6,8 @@ import InstanceDetail from '../pages/InstanceDetail'
 import { getInstance, getInstanceHistory, undeployInstance } from '../api/client'
 
 vi.mock('../api/client', () => ({ getInstance: vi.fn(), getInstanceHistory: vi.fn(), undeployInstance: vi.fn() }))
+let platform: { development_mode: boolean } | undefined
+vi.mock('../hooks/useAccess', () => ({ useAccess: () => ({ platform }) }))
 vi.mock('../components/Toast', () => ({ useToast: () => ({ success: vi.fn(), error: vi.fn() }) }))
 
 const base = { id: 'inst-1', plane: 'mcplex', template_id: 'tpl', owner: 'o', namespace: 'ns', status: 'running', deployed_by: 'me', deployed_at: '2026-01-02T03:04:05Z', updated_at: '2026-01-02T03:04:05Z', scopes: ['mcp:tool:x'], replicas: 2 }
@@ -17,6 +19,7 @@ function show() {
 const row = (label: string) => screen.getByText(label).nextElementSibling as HTMLElement
 
 beforeEach(() => {
+  platform = undefined
   vi.resetAllMocks()
   vi.mocked(getInstanceHistory).mockResolvedValue([])
   vi.mocked(undeployInstance).mockResolvedValue(undefined as never)
@@ -96,8 +99,8 @@ describe('InstanceDetail: history', () => {
     const missing = await rowOf('deploy')
     expect(missing.textContent).not.toMatch(/Invalid Date/)
     expect(missing.textContent).toContain('alice')
-    // time, outcome and duration are all unknown
-    expect(within(missing).getAllByText('unknown')).toHaveLength(3)
+    // time, outcome, reason and duration are all unknown
+    expect(within(missing).getAllByText('unknown')).toHaveLength(4)
     const full = await rowOf('scale')
     expect(within(full).queryByText('unknown')).not.toBeInTheDocument()
     expect(within(full).getByText('succeeded')).toBeInTheDocument()
@@ -124,5 +127,75 @@ describe('InstanceDetail: way back', () => {
     show()
     const link = await screen.findByRole('link', { name: /Dashboard/ })
     expect(link).toHaveAttribute('href', '/dashboard')
+  })
+})
+
+describe('InstanceDetail: failure reason and development mode', () => {
+  it('shows the latest failure reason in the header and in the history table', async () => {
+    vi.mocked(getInstance).mockResolvedValue({ ...base, status: 'failed' } as never)
+    vi.mocked(getInstanceHistory).mockResolvedValue([{ timestamp: '2026-01-02T03:04:05Z', action: 'deploy', plane: 'mcplex', owner: 'o', performed_by: 'me', success: false, error: 'no kubeconfig' }] as never)
+    show()
+    expect((await screen.findByRole('alert')).textContent).toContain('no kubeconfig')
+    expect(await screen.findByRole('columnheader', { name: 'Reason' })).toBeInTheDocument()
+    expect(screen.getByText('no kubeconfig')).toBeInTheDocument()
+  })
+
+  const failedInst = () => vi.mocked(getInstance).mockResolvedValue({ ...base, status: 'failed' } as never)
+  const entry = (o: object) => ({ timestamp: '2026-01-02T03:04:05Z', action: 'deploy', plane: 'mcplex', owner: 'o', performed_by: 'me', ...o })
+
+  it('uses the newest failed entry, even when it has no reason', async () => {
+    failedInst()
+    vi.mocked(getInstanceHistory).mockResolvedValue([
+      entry({ success: false, error: 'old reason', timestamp: '2026-01-01T00:00:00Z' }),
+      entry({ success: false, timestamp: '2026-01-03T00:00:00Z' }),
+    ] as never)
+    show()
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).toContain('The server recorded no reason')
+    expect(alert.textContent).not.toContain('old reason')
+  })
+
+  it('explains a failed instance with its failed deploy, not a later failed undeploy', async () => {
+    failedInst()
+    vi.mocked(getInstanceHistory).mockResolvedValue([
+      entry({ success: false, error: 'no kubeconfig', timestamp: '2026-01-01T00:00:00Z' }),
+      entry({ action: 'undeploy', success: false, error: 'delete refused', timestamp: '2026-01-03T00:00:00Z' }),
+    ] as never)
+    show()
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).toBe('Deploy failed: no kubeconfig')
+  })
+
+  it('does not claim no reason was recorded while history is loading or failed', async () => {
+    failedInst()
+    vi.mocked(getInstanceHistory).mockReturnValue(new Promise(() => {}) as never)
+    const { unmount } = show()
+    await screen.findByText(/not loaded yet/)
+    expect(screen.queryByText(/recorded no reason/)).not.toBeInTheDocument()
+    unmount()
+    vi.mocked(getInstanceHistory).mockRejectedValue(new Error('boom'))
+    show()
+    await screen.findByText(/did not load/)
+    expect(screen.queryByText(/recorded no reason/)).not.toBeInTheDocument()
+  })
+
+  it('shows unknown, not blank, in the reason cell when success is undefined', async () => {
+    vi.mocked(getInstance).mockResolvedValue(base as never)
+    vi.mocked(getInstanceHistory).mockResolvedValue([entry({})] as never)
+    show()
+    const cell = (await screen.findByRole('columnheader', { name: 'Reason' })).closest('table')!.querySelector('tbody tr td:nth-child(5)')!
+    expect(cell.textContent).toBe('unknown')
+  })
+
+  it('shows the development-mode notice only when posture says so', async () => {
+    vi.mocked(getInstance).mockResolvedValue(base as never)
+    platform = { development_mode: true }
+    const { unmount } = show()
+    expect(await screen.findByText(/Development mode records this instance/)).toBeInTheDocument()
+    unmount()
+    platform = undefined
+    show()
+    await screen.findByRole('heading', { name: 'inst-1' })
+    expect(screen.queryByText(/Development mode records/)).not.toBeInTheDocument()
   })
 })

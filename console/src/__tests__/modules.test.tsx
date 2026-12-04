@@ -9,7 +9,7 @@ import { MemoryRouter } from 'react-router-dom'
 
 vi.mock('../api/client', () => ({ listModules: vi.fn(), getCatalog: vi.fn(), deployInstance: vi.fn(), applyManifest: vi.fn() }))
 let session = { token: 'first', isAuthenticated: true }
-vi.mock('../hooks/useAuth', () => ({ useAuth: () => session }))
+vi.mock('../hooks/useAuth', () => ({ useAuth: () => session, useOptionalAuth: () => null }))
 
 const llm = { name: 'llmplex', version: '1.0.0', contract_version: 'v1', navigation: [{ path: '/llmplex', title: 'LLMPlex' }] }
 

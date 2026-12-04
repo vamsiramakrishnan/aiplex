@@ -3,11 +3,12 @@ import { useParams, useNavigate } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { getInstance, undeployInstance, getInstanceHistory } from '../api/client'
 import {
-  Page, PageHeader, Section, Panel, Button, ConfirmAction, Table, Th, Td, Time, EmptyState, Loading, LoadError, DescriptionList, Code, CodeBlock, StatusBadge,
+  Page, PageHeader, Notice, Section, Panel, Button, ConfirmAction, Table, Th, Td, Time, EmptyState, Loading, LoadError, DescriptionList, Code, CodeBlock, StatusBadge,
 } from '../components/ui'
 import { useToast } from '../components/Toast'
 import { UNKNOWN } from '../api/usage'
 import ShortId from '../components/ShortId'
+import { useAccess } from '../hooks/useAccess'
 import { moduleMeta } from '../moduleMeta'
 
 const moduleOf = (plane: string | null | undefined) => (plane ? moduleMeta.find((m) => m.name === plane) : undefined)
@@ -19,6 +20,7 @@ export default function InstanceDetail() {
   const queryClient = useQueryClient()
   const toast = useToast()
   const [confirming, setConfirming] = useState(false)
+  const developmentMode = useAccess().platform?.development_mode === true
 
   const instance = useQuery({
     queryKey: ['instance', id],
@@ -46,6 +48,20 @@ export default function InstanceDetail() {
   if (instance.error) return <Page><PageHeader title="Instance" back={{ to: '/dashboard', label: 'Dashboard', breadcrumbs: true }} /><LoadError what="instance" error={instance.error} onRetry={() => void instance.refetch()} /></Page>
 
   const inst = instance.data!
+  // Only a failed deploy explains a failed instance; a failed undeploy leaves the
+  // status as it was and has its own row in the history.
+  const newestFailure = [...(history.data ?? [])]
+    .filter((e) => e.action === 'deploy' && e.success === false)
+    .sort((a, b) => (Date.parse(b.timestamp) || 0) - (Date.parse(a.timestamp) || 0))[0]
+  const failureText = history.isPending
+    ? 'Deploy failed. The reason is not loaded yet; see the deploy history below.'
+    : history.error
+      ? 'Deploy failed. The reason is unknown because the deploy history did not load.'
+      : !newestFailure
+        ? 'Deploy failed. The deploy history has no failed deploy, so the reason is unknown.'
+        : newestFailure.error
+          ? `Deploy failed: ${newestFailure.error}`
+          : 'Deploy failed. The server recorded no reason.'
   const text = (v: string | null | undefined) => v || UNKNOWN
 
   return (
@@ -57,6 +73,16 @@ export default function InstanceDetail() {
         back={moduleOf(inst.plane) ? { to: moduleOf(inst.plane)!.path, label: moduleOf(inst.plane)!.label } : undefined}
         actions={<Button variant="danger" onClick={() => { undeploy.reset(); setConfirming(true) }} aria-expanded={confirming}>Undeploy</Button>}
       />
+
+      {inst.status === 'failed' && (
+        <Notice tone="denied" role="alert">
+          {failureText}
+        </Notice>
+      )}
+
+      {developmentMode && (
+        <Notice tone="warning" role="note">Development mode records this instance without applying anything to a cluster.</Notice>
+      )}
 
       {confirming && (
         <ConfirmAction
@@ -127,6 +153,7 @@ export default function InstanceDetail() {
                 <Th>Action</Th>
                 <Th>Actor</Th>
                 <Th>Outcome</Th>
+                <Th>Reason</Th>
                 <Th align="right">Duration</Th>
               </tr>
             </thead>
@@ -141,6 +168,7 @@ export default function InstanceDetail() {
                       ? <StatusBadge status={UNKNOWN} tone="unknown" />
                       : <StatusBadge status={entry.success ? 'succeeded' : 'failed'} tone={entry.success ? 'ok' : 'denied'} />}
                   </Td>
+                  <Td mono wrap muted>{entry.error || (entry.success === true ? '' : entry.success === false ? 'none recorded' : UNKNOWN)}</Td>
                   <Td numeric muted>{entry.duration_ms === undefined || entry.duration_ms === null ? UNKNOWN : `${entry.duration_ms} ms`}</Td>
                 </tr>
               ))}

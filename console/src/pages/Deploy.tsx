@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router-dom'
 import { deployInstance, getCatalog, type Template, type Manifest, applyManifest } from '../api/client'
+import { useAccess } from '../hooks/useAccess'
 import { useModules } from '../hooks/useModules'
 import {
   Page, PageHeader, Panel, Button, Tabs, EmptyState, Loading, LoadError, Field, inputClass, textareaClass, radioClass,
@@ -34,6 +35,7 @@ export default function Deploy() {
 
 function DeployWizard() {
   const queryClient = useQueryClient()
+  const developmentMode = useAccess().platform?.development_mode === true
   const { enabled, loading: modulesLoading, error: modulesError } = useModules()
   // The same order, name and description as the navigation and each module's page: all from the module registry.
   const navOrder = (name: string) => moduleMeta.find((m) => m.name === name)?.navOrder ?? Number.MAX_SAFE_INTEGER
@@ -112,12 +114,16 @@ function DeployWizard() {
   const stepHeader = (text: string) => <p className="text-sm text-muted">{text}</p>
   const backButton = (to: Step) => <Button onClick={() => setStep(to)}>Back</Button>
   const planeLabel = deployable.find((d) => d.name === plane)?.label ?? plane
+  // Only a DEPLOY_ERROR whose body names the stored failed instance may claim one was recorded.
+  const failedError = deploy.error as (Error & { code?: string; details?: { instance_id?: unknown } }) | null
+  const failedInstanceId = failedError?.code === 'DEPLOY_ERROR' && typeof failedError.details?.instance_id === 'string' && failedError.details.instance_id ? failedError.details.instance_id : undefined
 
   return (
     <div className="space-y-6">
       {deploy.isSuccess && deploy.data && (
-        <Notice tone="ok" role="status">
-          Deployment request completed for <TextLink to={`/instances/${encodeURIComponent(deploy.data.id)}`}>{deploy.data.id}</TextLink>. Reported status: {deploy.data.status}.
+        <Notice tone={developmentMode ? 'unknown' : 'ok'} role="status">
+          Deployment request completed for <TextLink tone="inherit" to={`/instances/${encodeURIComponent(deploy.data.id)}`}>{deploy.data.id}</TextLink>. Reported status: {deploy.data.status}.
+          {developmentMode && ' Development mode records this instance without applying anything to a cluster.'}
         </Notice>
       )}
 
@@ -230,7 +236,17 @@ function DeployWizard() {
             </div>
           </details>
 
-          {deploy.error && <Notice tone="denied" role="alert">{deploy.error.message}</Notice>}
+          {deploy.error && (
+            <Notice tone="denied" role="alert">
+              {deploy.error.message}
+              {failedInstanceId && (
+                <> A failed instance was recorded: <TextLink tone="inherit" to={`/instances/${encodeURIComponent(failedInstanceId)}`}>{failedInstanceId}</TextLink>.</>
+              )}
+            </Notice>
+          )}
+          {developmentMode && !deploy.isSuccess && (
+            <Notice tone="warning" role="note">Development mode records this instance without applying anything to a cluster.</Notice>
+          )}
 
           <div className="flex gap-2">
           {backButton('config')}

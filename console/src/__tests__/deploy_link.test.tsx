@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { beforeEach, expect, it, vi } from 'vitest'
@@ -45,4 +45,52 @@ it('shows $0 for a real zero template price', async () => {
   expect(box.textContent).toContain('$0/M input tokens')
   expect(box.textContent).toContain('$0/M output tokens')
   expect(box.textContent).not.toContain('unknown')
+})
+
+let platform: { development_mode: boolean } | undefined
+vi.mock('../hooks/useAccess', () => ({ useAccess: () => ({ platform }) }))
+
+async function deployFromReview() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+  render(<MemoryRouter initialEntries={['/deploy?plane=llmplex&template=t1']}><QueryClientProvider client={client}><Deploy /></QueryClientProvider></MemoryRouter>)
+  fireEvent.click(await screen.findByRole('button', { name: 'Review' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Deploy' }))
+}
+const DEV = 'Development mode records this instance without applying anything to a cluster.'
+
+it('links the failed instance when DEPLOY_ERROR carries details.instance_id', async () => {
+  platform = undefined
+  vi.mocked(deployInstance).mockRejectedValue(Object.assign(new Error('no kubeconfig'), { code: 'DEPLOY_ERROR', details: { instance_id: 'inst-9' } }))
+  await deployFromReview()
+  const alert = await screen.findByRole('alert')
+  expect(alert.textContent).toContain('no kubeconfig')
+  expect(alert.textContent).toContain('A failed instance was recorded')
+  expect(screen.getByRole('link', { name: 'inst-9' })).toHaveAttribute('href', '/instances/inst-9')
+})
+
+it('shows only the server message for DEPLOY_ERROR without details', async () => {
+  platform = undefined
+  vi.mocked(deployInstance).mockRejectedValue(Object.assign(new Error('template not found'), { code: 'DEPLOY_ERROR' }))
+  await deployFromReview()
+  const alert = await screen.findByRole('alert')
+  expect(alert.textContent).toContain('template not found')
+  expect(alert.textContent).not.toContain('failed instance was recorded')
+})
+
+it('does not claim a recorded instance for other errors, even with details', async () => {
+  platform = undefined
+  vi.mocked(deployInstance).mockRejectedValue(Object.assign(new Error('bad request'), { code: 'INVALID', details: { instance_id: 'x' } }))
+  await deployFromReview()
+  expect((await screen.findByRole('alert')).textContent).not.toContain('failed instance was recorded')
+})
+
+it('discloses development mode and shows nothing extra when posture is unknown', async () => {
+  platform = { development_mode: true }
+  await deployFromReview()
+  expect((await screen.findByRole('status')).textContent).toContain(DEV)
+  cleanup()
+  platform = undefined
+  await deployFromReview()
+  await screen.findByRole('status')
+  expect(screen.queryByText(new RegExp(DEV))).not.toBeInTheDocument()
 })
