@@ -133,6 +133,7 @@ const sidebars: SidebarsConfig = {
         'operations/configuration',
         L('storage-and-databases', 'Storage and managed databases'),
         L('integrations-iap-wif-envoylite-mdm', 'IAP, WIF, EnvoyLite & MDM'),
+        L('managed-client-paths', 'Managed workstation paths'),
         L('comparisons/enterprise-ai-gateways', 'Comparison with 3P AI gateways'),
         L('gcp-permissions', 'Google Cloud permissions'),
         L('helm-identity-config', 'Identity configuration (Helm)'),

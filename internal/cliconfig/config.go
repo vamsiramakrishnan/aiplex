@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -64,8 +65,10 @@ type Config struct {
 
 	// persisted is the current context stored on disk when an override is in
 	// effect, so Save never persists a one-command override.
-	persisted  string
-	overridden bool
+	persisted        string
+	overridden       bool
+	inherited        map[string]Context
+	inheritedDefault string
 }
 
 // contextOverride selects the context for this process only (the --context
@@ -155,13 +158,16 @@ func Load() (*Config, error) {
 		}
 	}
 	if ent := loadEnterpriseConfig(); ent != nil {
+		cfg.inherited = make(map[string]Context)
 		for name, ctx := range ent.Contexts {
 			if _, exists := cfg.Contexts[name]; !exists && ctx != nil {
+				cfg.inherited[name] = *ctx
 				cp := *ctx
 				cfg.Contexts[name] = &cp
 			}
 		}
 		if cfg.CurrentContext == "" && ent.CurrentContext != "" {
+			cfg.inheritedDefault = ent.CurrentContext
 			cfg.CurrentContext = ent.CurrentContext
 		}
 	}
@@ -188,6 +194,16 @@ func (c *Config) Save() error {
 		// The override applies to this process only.
 		stored.CurrentContext = c.persisted
 	}
+	// A save of unrelated local settings must not pin a copy of an MDM URL.
+	stored.Contexts = maps.Clone(c.Contexts)
+	for name, source := range c.inherited {
+		if current := stored.Contexts[name]; current != nil && *current == source {
+			delete(stored.Contexts, name)
+		}
+	}
+	if stored.CurrentContext == c.inheritedDefault {
+		stored.CurrentContext = ""
+	}
 	data, err := json.MarshalIndent(&stored, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal config: %w", err)
@@ -207,8 +223,18 @@ func (c *Config) Current() (*Context, error) {
 	return ctx, nil
 }
 
+// UseContext records an explicit local choice, including the current enterprise
+// default, without copying the enterprise endpoint into the local file.
+func (c *Config) UseContext(name string) {
+	c.inheritedDefault = ""
+	c.CurrentContext = name
+	c.overridden = false
+}
+
 // SetContext creates or updates a named context and makes it current.
 func (c *Config) SetContext(name, url, project, region, domain string) {
+	delete(c.inherited, name)
+	c.inheritedDefault = ""
 	c.Contexts[name] = &Context{
 		Name:    name,
 		URL:     url,

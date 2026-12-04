@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -85,7 +86,7 @@ func TestACPDoesNotSelectAnUnprovisionedLoopbackProxy(t *testing.T) {
 }
 
 func TestGeminiLauncherRoutesTheActualChildAndPreservesArguments(t *testing.T) {
-	if _, err := exec.LookPath("sh"); err != nil {
+	if _, err := exec.LookPath("sh"); err != nil || runtime.GOOS == "windows" {
 		t.Skip("POSIX shell required")
 	}
 	for _, osName := range []string{OSLinux, OSMacOS} {
@@ -142,7 +143,7 @@ func TestGeminiLauncherRoutesTheActualChildAndPreservesArguments(t *testing.T) {
 					t.Fatal("telemetry route bypasses selected credential proxy")
 				}
 				install := findArtifact(t, b, "mdm/deploy-eng-prod-"+osName+".sh")
-				if !strings.Contains(install.Content, `chmod 0755 "/usr/local/bin/aiplex-gemini"`) {
+				if !strings.Contains(install.Content, "mdm apply --bundle") || fileMode(launcher.TargetPath) != 0755 {
 					t.Fatal("launcher is installed without execute permission")
 				}
 			})
@@ -162,7 +163,7 @@ func writeExecutable(t *testing.T, name, content string) {
 }
 
 func TestGeminiLauncherRefusesMissingOrFailedCredential(t *testing.T) {
-	if _, err := exec.LookPath("sh"); err != nil {
+	if _, err := exec.LookPath("sh"); err != nil || runtime.GOOS == "windows" {
 		t.Skip("POSIX shell required")
 	}
 	for _, helper := range []string{"exit 3", "exit 0", "printf 'first\\nsecond\\n'", "printf 'do-not-print-this\\n'; exit 9"} {

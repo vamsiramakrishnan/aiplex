@@ -6,12 +6,15 @@ package mdm
 
 import (
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/vamsiramakrishnan/aiplex/internal/cliconfig"
 )
 
 const (
@@ -70,7 +73,7 @@ func Catalog() CatalogInfo {
 		OSes: []Option{
 			{ID: OSMacOS, Label: "macOS", Description: "/Library/Application Support & LaunchAgent daemon"},
 			{ID: OSLinux, Label: "Linux", Description: "/etc/ system policy paths & systemd --user daemon"},
-			{ID: OSWindows, Label: "Windows", Description: "C:\\ProgramData policy paths & Task Scheduler XML"},
+			{ID: OSWindows, Label: "Windows", Description: "Windows known-folder policies & Task Scheduler XML"},
 		},
 		Clients: []Option{
 			{ID: ClientClaudeCode, Label: "Claude Code", Description: "managed-settings.json (Anthropic base URL, apiKeyHelper, guardrails, OTLP)"},
@@ -95,16 +98,17 @@ type Guardrails struct {
 
 // Request specifies an MDM fleet distribution bundle to render.
 type Request struct {
-	AccessPointID  string     `json:"access_point_id"`
-	BaseURL        string     `json:"base_url"`
-	ContextName    string     `json:"context_name,omitempty"`
-	Organization   string     `json:"organization,omitempty"`
-	MDMTarget      string     `json:"mdm_target"`
-	OS             string     `json:"os"`
-	Clients        []string   `json:"clients"`
-	DefaultModel   string     `json:"default_model,omitempty"`
-	TokenProxyAddr string     `json:"token_proxy_addr,omitempty"`
-	Guardrails     Guardrails `json:"guardrails"`
+	PreviousEnrollment *Enrollment `json:"previous_enrollment,omitempty"`
+	AccessPointID      string      `json:"access_point_id"`
+	BaseURL            string      `json:"base_url"`
+	ContextName        string      `json:"context_name,omitempty"`
+	Organization       string      `json:"organization,omitempty"`
+	MDMTarget          string      `json:"mdm_target"`
+	OS                 string      `json:"os"`
+	Clients            []string    `json:"clients"`
+	DefaultModel       string      `json:"default_model,omitempty"`
+	TokenProxyAddr     string      `json:"token_proxy_addr,omitempty"`
+	Guardrails         Guardrails  `json:"guardrails"`
 }
 
 // Artifact is one generated, reviewable file in the MDM bundle.
@@ -191,17 +195,17 @@ func Render(req Request) (Bundle, error) {
 			"This bundle contains configuration artifacts, not a client connection or enforcement attestation. Installing files or connecting MCP does not prove model routing, inspection, or prevention of direct-provider bypass.",
 			"A gateway API key or local token proxy is not an IAP credential. An IAP-protected deployment needs a separately supported edge identity arrangement; these artifacts do not obtain a Google identity token for IAP.",
 		},
-		NextSteps: []string{fmt.Sprintf("Install the reviewed system files and AIPlex CLI, then run `aiplex --context %s login` as each developer, not as the MDM administrator.", req.ContextName)},
+		NextSteps: []string{fmt.Sprintf("Deploy the reviewed management CLI first at /opt/aiplex/bin/aiplex on POSIX or Program Files\\AIPlex\\bin\\aiplex.exe on Windows. Provide the CLI on each developer’s PATH. Install the managed system files. In each developer session run `aiplex mdm verify-user --bundle enrollment.json`, then `aiplex --context %[1]s login`.", req.ContextName)},
 	}
 
 	// 1. Enterprise AIPlex CLI system context pre-seeding (read as fallback by cliconfig).
-	aiplexCtxYAML := fmt.Sprintf("current_context: %s\ncontexts:\n  %s:\n    url: %s\n", req.ContextName, req.ContextName, req.BaseURL)
+	aiplexContext := mustJSON(cliconfig.Config{CurrentContext: req.ContextName, Contexts: map[string]*cliconfig.Context{req.ContextName: {Name: req.ContextName, URL: req.BaseURL}}})
 	bundle.Artifacts = append(bundle.Artifacts, Artifact{
-		Path:        "managed/aiplex-config.yaml",
+		Path:        "managed/aiplex-config.json",
 		TargetPath:  systemPath(req.OS, "aiplex"),
-		Format:      "yaml",
+		Format:      "json",
 		Description: "Enterprise system-level AIPlex CLI context (zero secrets; developers run `aiplex login` once).",
-		Content:     aiplexCtxYAML,
+		Content:     aiplexContext,
 	})
 
 	// 2. Per-client managed policy files.
@@ -216,6 +220,16 @@ func Render(req Request) (Bundle, error) {
 				Description: "Claude Code system-enforced managed-settings.json (overrides user/project/CLI settings).",
 				Content:     mustJSON(cfg),
 			})
+			if req.Guardrails.ManagedMCPServersOnly {
+				bundle.Artifacts = append(bundle.Artifacts, Artifact{
+					Path: "managed/claude-code-managed-mcp.json", TargetPath: systemPath(req.OS, "claude-mcp"), Format: "json",
+					Description: "Claude Code exclusive managed MCP server configuration.",
+					Content:     mustJSON(map[string]any{"mcpServers": claudeMCPServers(apURL)}),
+				})
+			} else if !strings.HasPrefix(apURL, "https://") {
+				bundle.Warnings = append(bundle.Warnings, "Claude additive managed MCP requires HTTPS. This loopback HTTP bundle configures the model endpoint only.")
+			}
+			bundle.NextSteps = append(bundle.NextSteps, "Check the enterprise settings source in Claude /status. For managed MCP, configure access-point OAuth discovery, then authenticate through Claude /mcp and check claude mcp list.")
 		case ClientCodex:
 			reqToml, cfgToml := buildCodexManaged(req, apURL, otlpURL)
 			bundle.Artifacts = append(bundle.Artifacts,
@@ -234,6 +248,9 @@ func Render(req Request) (Bundle, error) {
 					Content:     cfgToml,
 				},
 			)
+			if req.OS == OSWindows {
+				bundle.NextSteps = append(bundle.NextSteps, "Distribute managed/codex-managed-config.toml in each developer's ~/.codex/managed_config.toml through user-context deployment. Machine enrollment verifies only the Codex requirements file. Preserve existing user configuration and verify the active provider inside Codex.")
+			}
 		case ClientGeminiCLI:
 			endpoint := apURL
 			if req.Guardrails.IncludeTokenProxyDaemon {
@@ -306,8 +323,19 @@ func Render(req Request) (Bundle, error) {
 			"Antigravity App >=2.15.0, agy CLI >=1.2.15 and ACP >=1.3.0 are the documented gateway minimums. ACP supports GenAI only. App/IDE loading and live BAIC model turns have not been qualified by this exporter.")
 	}
 	bundle.NextSteps = append(bundle.NextSteps, "Restart the intended client, make an authorized test model request, and match its managed AIPlex usage record. Separately test denial of direct-provider egress and the required inspection failure path; an MCP tool call or reported telemetry record is not model-path evidence.")
-	bundle.Artifacts = append(bundle.Artifacts, buildOnboardingReadme(bundle))
+	enrollment := enrollmentFor(req, bundle.Artifacts)
+	bundle.Artifacts = append(bundle.Artifacts, Artifact{Path: "enrollment.json", Format: "json", Description: "Approved system-file payload for mdm plan, apply and verify", Content: mustJSON(enrollment)})
+	bundle.NextSteps = append(bundle.NextSteps, "Run aiplex mdm plan --bundle enrollment.json on a workstation. Install system files with aiplex mdm apply --bundle enrollment.json, then run aiplex mdm verify --bundle enrollment.json. For an upgrade, supply --previous with the previous approved enrollment.json. Resolve conflicting files with their owner.")
 
+	if req.PreviousEnrollment != nil {
+		payload := devicePayload(req, bundle.Artifacts)
+		if _, _, err := DecodeDevicePayload(strings.NewReader(payload)); err != nil {
+			return Bundle{}, err
+		}
+		bundle.NextSteps = append(bundle.NextSteps, "For this rollout run mdm plan, apply and verify using --bundle transition.json. The installer embeds the approved baseline for upgrades and removals.")
+		bundle.Artifacts = append(bundle.Artifacts, Artifact{Path: "transition.json", Format: "json", Description: "Approved upgrade or rollback including retired system files", Content: payload})
+	}
+	bundle.Artifacts = append(bundle.Artifacts, buildOnboardingReadme(bundle))
 	// 4. MDM-specific delivery envelope.
 	switch req.MDMTarget {
 	case TargetJamf, TargetKandji:
@@ -327,9 +355,12 @@ func Render(req Request) (Bundle, error) {
 		}
 	case TargetFleet:
 		bundle.Artifacts = append(bundle.Artifacts,
-			buildFleetPolicyYAML(req, bundle.Artifacts),
-			buildPOSIXInstallScript(req, bundle.Artifacts),
-		)
+			buildFleetPolicyYAML(req, bundle.Artifacts))
+		if req.OS == OSWindows {
+			bundle.Artifacts = append(bundle.Artifacts, buildIntunePowerShellRemediation(req, bundle.Artifacts))
+		} else {
+			bundle.Artifacts = append(bundle.Artifacts, buildPOSIXInstallScript(req, bundle.Artifacts))
+		}
 	case TargetFiles:
 		if req.OS == OSWindows {
 			bundle.Artifacts = append(bundle.Artifacts, buildIntunePowerShellRemediation(req, bundle.Artifacts))
@@ -342,17 +373,20 @@ func Render(req Request) (Bundle, error) {
 }
 
 func systemPath(osName, key string) string {
+	if key == "claude-mcp" {
+		return strings.TrimSuffix(systemPath(osName, ClientClaudeCode), "managed-settings.json") + "managed-mcp.json"
+	}
 	switch osName {
 	case OSMacOS:
 		switch key {
 		case "aiplex":
-			return "/Library/Application Support/aiplex/config.yaml"
+			return "/Library/Application Support/aiplex/config.json"
 		case ClientClaudeCode:
 			return "/Library/Application Support/ClaudeCode/managed-settings.json"
 		case "codex-requirements":
-			return "/Library/Application Support/Codex/requirements.toml"
+			return "/etc/codex/requirements.toml"
 		case ClientCodex:
-			return "/Library/Application Support/Codex/managed_config.toml"
+			return "/etc/codex/managed_config.toml"
 		case ClientGeminiCLI:
 			return "/Library/Application Support/GeminiCli/settings.json"
 		case ClientAntigravity:
@@ -361,22 +395,22 @@ func systemPath(osName, key string) string {
 	case OSWindows:
 		switch key {
 		case "aiplex":
-			return `C:\ProgramData\aiplex\config.yaml`
+			return `C:\ProgramData\aiplex\config.json`
 		case ClientClaudeCode:
-			return `C:\ProgramData\ClaudeCode\managed-settings.json`
+			return `C:\Program Files\ClaudeCode\managed-settings.json`
 		case "codex-requirements":
-			return `C:\ProgramData\Codex\requirements.toml`
+			return `C:\ProgramData\OpenAI\Codex\requirements.toml`
 		case ClientCodex:
-			return `C:\ProgramData\Codex\managed_config.toml`
+			return "~/.codex/managed_config.toml"
 		case ClientGeminiCLI:
-			return `C:\ProgramData\GeminiCli\settings.json`
+			return `C:\ProgramData\gemini-cli\settings.json`
 		case ClientAntigravity:
 			return `C:\ProgramData\Antigravity\admin_settings.json`
 		}
 	default: // linux
 		switch key {
 		case "aiplex":
-			return "/etc/aiplex/config.yaml"
+			return "/etc/aiplex/config.json"
 		case ClientClaudeCode:
 			return "/etc/claude-code/managed-settings.json"
 		case "codex-requirements":
@@ -390,6 +424,10 @@ func systemPath(osName, key string) string {
 		}
 	}
 	return "/etc/aiplex/" + key
+}
+
+func claudeMCPServers(apURL string) map[string]any {
+	return map[string]any{"aiplex": map[string]string{"type": "http", "url": apURL + "/mcp"}}
 }
 
 func buildClaudeManaged(req Request, apURL, otlpURL string) map[string]any {
@@ -409,18 +447,9 @@ func buildClaudeManaged(req Request, apURL, otlpURL string) map[string]any {
 	cfg := map[string]any{
 		"apiKeyHelper": fmt.Sprintf("aiplex --context %s auth print-token", req.ContextName),
 		"env":          env,
-		"mcpServers": map[string]any{
-			"aiplex-" + req.AccessPointID: map[string]any{
-				"type": "http",
-				"url":  apURL + "/mcp",
-				"headers": map[string]string{
-					"Authorization": "Bearer ${AIPLEX_TOKEN}",
-				},
-			},
-		},
 	}
 	if req.Guardrails.DisableBypassPermissions {
-		cfg["disableBypassPermissionsMode"] = "disable"
+		cfg["permissions"] = map[string]string{"disableBypassPermissionsMode": "disable"}
 	}
 	if req.Guardrails.ManagedPermissionsOnly {
 		cfg["allowManagedPermissionRulesOnly"] = true
@@ -430,6 +459,11 @@ func buildClaudeManaged(req Request, apURL, otlpURL string) map[string]any {
 	}
 	if req.Guardrails.ManagedMCPServersOnly {
 		cfg["allowManagedMcpServersOnly"] = true
+		cfg["allowedMcpServers"] = []map[string]string{{"serverUrl": apURL + "/mcp"}}
+	} else if strings.HasPrefix(apURL, "https://") {
+		// Claude only accepts literal HTTPS entries here; the MCP client
+		// authenticates using the access point's OAuth discovery metadata.
+		cfg["managedMcpServers"] = claudeMCPServers(apURL)
 	}
 	return cfg
 }
@@ -706,52 +740,60 @@ func buildIntuneProfileJSON(req Request, artifacts []Artifact) Artifact {
 	}
 }
 
+// MDM deploys the reviewed CLI here before scheduling system-context scripts.
+const windowsManagementCLI = `if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) { throw 'Run this script in 64-bit PowerShell.' }
+$cli = [IO.Path]::Combine([Environment]::GetFolderPath('ProgramFiles'), 'AIPlex', 'bin', 'aiplex.exe')
+if (-not [IO.File]::Exists($cli)) { throw 'Install the managed AIPlex CLI package first.' }`
+
 func buildIntunePowerShellRemediation(req Request, artifacts []Artifact) Artifact {
-	var b strings.Builder
-	b.WriteString("#Requires -RunAsAdministrator\n")
-	b.WriteString("# AIPlex MDM Remediation Script (Microsoft Intune / Windows) — Zero Secrets\n")
-	b.WriteString("$ErrorActionPreference = 'Stop'\n\n")
-	for _, a := range artifacts {
-		if a.TargetPath == "" || strings.HasPrefix(a.TargetPath, "~") {
-			continue
-		}
-		fmt.Fprintf(&b, "# Write %s\n", a.Path)
-		fmt.Fprintf(&b, "$target = '%s'\n", strings.ReplaceAll(a.TargetPath, "'", "''"))
-		b.WriteString("New-Item -ItemType Directory -Force -Path (Split-Path $target) | Out-Null\n")
-		fmt.Fprintf(&b, "@'\n%s\n'@ | Set-Content -Path $target -Encoding UTF8\n\n", strings.TrimRight(a.Content, "\n"))
-	}
-	b.WriteString("Write-Output 'AIPlex managed AI harness policies applied.'\n")
+	payload := base64.StdEncoding.EncodeToString([]byte(devicePayload(req, artifacts)))
+	content := fmt.Sprintf(`#Requires -RunAsAdministrator
+$ErrorActionPreference = 'Stop'
+%s
+$payload = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('%s'))
+$OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+$payload | & $cli mdm apply --bundle -
+exit $LASTEXITCODE
+`, windowsManagementCLI, payload)
 	return Artifact{
 		Path:        fmt.Sprintf("mdm/intune-remediate-%s.ps1", req.AccessPointID),
 		Format:      "powershell",
 		Description: "Intune Proactive Remediation PowerShell script installing system-owned managed settings.",
-		Content:     b.String(),
+		Content:     content,
 	}
 }
 
 func buildIntunePowerShellDetection(req Request, artifacts []Artifact) Artifact {
-	var b strings.Builder
-	b.WriteString("# AIPlex MDM Detection Script (Microsoft Intune / Windows)\n")
-	b.WriteString("$required = @(\n")
-	for _, a := range artifacts {
-		if a.TargetPath != "" && !strings.HasPrefix(a.TargetPath, "~") {
-			fmt.Fprintf(&b, "  '%s',\n", strings.ReplaceAll(a.TargetPath, "'", "''"))
-		}
-	}
-	b.WriteString(")\nforeach ($p in $required) {\n  if (-not (Test-Path $p)) { Write-Output \"Missing $p\"; exit 1 }\n}\nWrite-Output 'Managed files are present; client routing and enforcement are not verified.'\nexit 0\n")
+	payload := base64.StdEncoding.EncodeToString([]byte(devicePayload(req, artifacts)))
+	content := fmt.Sprintf(`$ErrorActionPreference = 'Stop'
+%s
+$payload = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('%s'))
+$OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+$payload | & $cli mdm verify --bundle -
+if ($LASTEXITCODE -eq 0) { exit 0 }
+exit 1
+`, windowsManagementCLI, payload)
 	return Artifact{
 		Path:        fmt.Sprintf("mdm/intune-detect-%s.ps1", req.AccessPointID),
 		Format:      "powershell",
-		Description: "Intune Proactive Remediation detection script verifying policy files exist.",
-		Content:     b.String(),
+		Description: "Intune Proactive Remediation detection script checking managed file contents.",
+		Content:     content,
 	}
 }
 
 func buildFleetPolicyYAML(req Request, artifacts []Artifact) Artifact {
 	var checks []string
-	for _, a := range artifacts {
-		if a.TargetPath != "" && !strings.HasPrefix(a.TargetPath, "~") {
-			checks = append(checks, fmt.Sprintf("EXISTS (SELECT 1 FROM file WHERE path = '%s')", strings.ReplaceAll(a.TargetPath, "'", "''")))
+	wanted := map[string]bool{}
+	for _, f := range enrollmentFor(req, artifacts).Files {
+		wanted[f.Path] = true
+		digest := sha256.Sum256([]byte(f.Content))
+		checks = append(checks, fmt.Sprintf("EXISTS (SELECT 1 FROM hash WHERE path = '%s' AND sha256 = '%x')", strings.ReplaceAll(f.Path, "'", "''"), digest))
+	}
+	if req.PreviousEnrollment != nil {
+		for _, f := range req.PreviousEnrollment.Files {
+			if !wanted[f.Path] {
+				checks = append(checks, fmt.Sprintf("NOT EXISTS (SELECT 1 FROM file WHERE path = '%s')", strings.ReplaceAll(f.Path, "'", "''")))
+			}
 		}
 	}
 	query := "SELECT 1 WHERE " + strings.Join(checks, " AND ") + ";"
@@ -760,7 +802,7 @@ kind: policy
 spec:
   name: AIPlex Managed AI Harnesses (%s / %s)
   platform: %s
-  description: Checks that managed file paths exist; ownership, content and client traffic are not verified.
+  description: Compares SHA-256 of each managed system file to the approved enrollment.
   resolution: Run the bundled AIPlex MDM deployment script or push the Jamf/Intune profile.
   query: >
     %s
@@ -768,43 +810,42 @@ spec:
 	return Artifact{
 		Path:        fmt.Sprintf("mdm/fleet-policy-%s-%s.yaml", req.AccessPointID, req.OS),
 		Format:      "yaml",
-		Description: "FleetDM + osquery policy detecting missing managed files; it does not verify file content, ownership or traffic enforcement.",
+		Description: "FleetDM + osquery policy checking managed system file content digests.",
 		Content:     yaml,
 	}
 }
 
 func buildPOSIXInstallScript(req Request, artifacts []Artifact) Artifact {
-	var b strings.Builder
-	b.WriteString("#!/usr/bin/env bash\nset -euo pipefail\n")
-	fmt.Fprintf(&b, "# AIPlex MDM deployment script (%s / %s) — zero secrets embedded\n\n", req.MDMTarget, req.OS)
-	for i, a := range artifacts {
-		if a.TargetPath == "" || strings.HasPrefix(a.TargetPath, "~") || strings.HasPrefix(a.TargetPath, "branchyard") {
-			continue
-		}
-		eof := fmt.Sprintf("AIPLEX_MDM_EOF_%d", i+1)
-		fmt.Fprintf(&b, "install -d -m 0755 %q\n", dirOf(a.TargetPath))
-		fmt.Fprintf(&b, "cat <<'%s' > %q\n%s\n%s\n", eof, a.TargetPath, strings.TrimRight(a.Content, "\n"), eof)
-		mode := "0644"
-		if a.Format == "shell" && strings.HasPrefix(a.Path, "launchers/") {
-			mode = "0755"
-		}
-		fmt.Fprintf(&b, "chmod %s %q\n\n", mode, a.TargetPath)
+	// JSON escapes embedded newlines, so a JSON string cannot end the heredoc.
+	payload := devicePayload(req, artifacts)
+	// Use a fixed management binary. PATH can include developer-controlled
+	// package manager directories, especially on previously configured Macs.
+	statArgs := "-c '%u %a'"
+	if req.OS == OSMacOS {
+		statArgs = "-f '%u %Lp'"
 	}
-	b.WriteString("echo \"AIPlex managed policies installed.\"\n")
+	header := `#!/bin/sh
+set -eu
+cli=/opt/aiplex/bin/aiplex
+for item in /opt /opt/aiplex /opt/aiplex/bin "$cli"; do
+  if [ -L "$item" ]; then echo "Symlink in managed CLI path: $item" >&2; exit 1; fi
+  metadata=$(/usr/bin/stat STAT_ARGS "$item") || exit 1
+  owner=${metadata%% *}
+  mode=${metadata##* }
+  if [ "$owner" != 0 ] || [ $((0$mode & 022)) -ne 0 ]; then
+    echo "Install the managed CLI under root-owned, non-writable ancestors: $item" >&2; exit 1
+  fi
+done
+[ -f "$cli" ] && [ -x "$cli" ] || exit 1
+exec "$cli" mdm apply --bundle - <<'AIPLEX_ENROLLMENT'
+`
+	content := strings.Replace(header, "STAT_ARGS", statArgs, 1) + payload + "AIPLEX_ENROLLMENT\n"
 	return Artifact{
 		Path:        fmt.Sprintf("mdm/deploy-%s-%s.sh", req.AccessPointID, req.OS),
 		Format:      "shell",
 		Description: "Root-executed script writing managed files with 0644 permissions and launchers with 0755; per-user files and daemon activation remain explicit next steps.",
-		Content:     b.String(),
+		Content:     content,
 	}
-}
-
-func dirOf(path string) string {
-	idx := strings.LastIndex(path, "/")
-	if idx <= 0 {
-		return "/"
-	}
-	return path[:idx]
 }
 
 func mustJSON(v any) string {

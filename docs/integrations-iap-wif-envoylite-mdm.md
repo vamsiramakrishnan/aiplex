@@ -134,3 +134,47 @@ Generated Envoy bootstraps are decoded and validated against official Envoy v3
 protobuf types in regression tests. This checks configuration structure and
 enforcement choices; it does not replace traffic qualification against the exact
 Envoy image, processor and managed client used in production.
+
+## Enrolling an existing laptop fleet
+
+Choose an access point for each workforce cohort. Publish the AIPlex binary and its matching exported bundle through your existing MDM software channel. Keep the current and previous approved `enrollment.json` in your deployment repository. The MDM channel authenticates these files. The SHA-256 in the device report identifies the desired system configuration.
+
+On the device, run the following in its system management context. An MDM installation script embedded in the bundle uses the same apply command. Deploy the reviewed binary to `/opt/aiplex/bin/aiplex` on macOS and Linux, owned by root with no group or other write access along the path. On Windows, deploy it to `Program Files\AIPlex\bin\aiplex.exe` under administrator control and run Intune scripts in 64-bit PowerShell on 64-bit Windows. Give developers a separate CLI entry point on their normal PATH. The generated management scripts use the package’s absolute path.
+
+```bash
+aiplex mdm plan --bundle enrollment.json -o json
+aiplex mdm apply --bundle enrollment.json -o json
+aiplex mdm verify --bundle enrollment.json -o json
+```
+
+| Device state | Behavior |
+| --- | --- |
+| Fresh system path | Apply creates the approved file. A repeat apply reports it current. |
+| Existing policy from another administrator | Plan and apply report a conflict. The preflight checks the whole bundle before changing any policy. Agree on the effective policy with its owner. |
+| Previously enrolled | Pass `--previous previous.json` to plan and apply. Replacement and removal require the installed bytes to match the approved baseline. A local edit blocks the rollout. |
+| Interrupted upgrade | Rerun with the same two bundles. Each individual file is replaced atomically. A device can have mixed revisions until verification succeeds. |
+| Rollback | Use `aiplex mdm apply --bundle previous.json --previous enrollment.json`, then verify against `previous.json`. Conflicting later edits require review. |
+| Personal or repository files | System enrollment leaves these for the developer. Handle Antigravity ACP settings and project-level Branchyard configuration in their own user or repository context. |
+| Offline laptop | MDM can redeliver when the device next checks in. Keep it pending until it returns a current receipt. |
+
+The verifier checks approved file bytes and POSIX modes on supported system paths. The installer requires administrator-controlled paths. On Windows, test the local ACLs and delivered package under the intended Intune service identity. Fleet/osquery compares file hashes. On Windows its generated query assumes standard known-folder locations. Use native `mdm verify` for redirected locations. See the [managed client path and qualification matrix](managed-client-paths.md). A green file check establishes the installed configuration on that machine.
+
+For an unattended upgrade, export the next profile with its approved predecessor. The installer and detection script embed the same transition, including paths to retire. Run `mdm verify --bundle transition.json` after deployment. Reverse the two revisions to generate the rollback package.
+
+```bash
+aiplex mdm export --target jamf --os macos --access-point eng \
+  --base-url https://aiplex.example.com --clients claude-code,gemini-cli \
+  --previous ./approved/v1/enrollment.json --out-dir ./approved/v2
+```
+
+**Complete the user session.** The old exporter wrote a YAML CLI configuration. The CLI loads a system `config.json`. Deploy the corrected bundle on previously provisioned machines as well. Existing user profiles can select another context, shadow a managed context with the same name, or override its endpoint in the environment. In the developer's normal shell, run:
+
+```bash
+aiplex mdm verify-user --bundle enrollment.json
+aiplex --context enterprise login
+aiplex --context enterprise whoami --server
+```
+
+Run the first command with the shell and flags your client usually uses. For a shell with a personal default, compare with `aiplex --context enterprise mdm verify-user --bundle enrollment.json` to verify an explicitly selected managed context. The first command compares the effective CLI endpoint and context with the approved bundle locally. Resolve a conflict before signing in. Use a distinct context name and fresh login when moving to a different identity or origin. Restart the actual harness, make an authorized model call, and match its request ID, access point and managed model exchange. Verify mandatory inspection and direct-egress controls independently in staging. Retain separate evidence for file adoption, identity and traffic.
+
+**Roll out in rings.** Include one previously configured device per OS and harness in the first ring. Exercise an upgrade, an interrupted apply and a rollback before expanding. Count offline devices, conflicts and stale receipts separately from verified devices. Central ring orchestration and authenticated device receipt collection are tracked in [fleet rollout work](https://github.com/vamsiramakrishnan/aiplex/issues/36). Live Jamf, Kandji, Fleet and Intune enrollment requires qualification in the target estate.
