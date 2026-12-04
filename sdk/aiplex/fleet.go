@@ -12,40 +12,18 @@ import (
 // Fleet rollouts and device evidence; see docs/fleet-rollouts.md.
 
 // FleetRingRecord is a stored fleet ring with its revision.
-type FleetRingRecord struct {
-	TenantID string     `json:"tenant_id"`
-	Kind     string     `json:"kind"`
-	ID       string     `json:"id"`
-	Revision uint64     `json:"revision"`
-	Spec     fleet.Ring `json:"spec"`
-}
+type FleetRingRecord = fleet.RingRecord
 
 // FleetRolloutRecord is a stored fleet rollout with its revision. The spec
 // carries the server-owned status.
-type FleetRolloutRecord struct {
-	TenantID string        `json:"tenant_id"`
-	Kind     string        `json:"kind"`
-	ID       string        `json:"id"`
-	Revision uint64        `json:"revision"`
-	Spec     fleet.Rollout `json:"spec"`
-}
+type FleetRolloutRecord = fleet.RolloutRecord
 
 // FleetDeviceRecord is a stored enrolled device with its revision.
-type FleetDeviceRecord struct {
-	TenantID string       `json:"tenant_id"`
-	Kind     string       `json:"kind"`
-	ID       string       `json:"id"`
-	Revision uint64       `json:"revision"`
-	Spec     fleet.Device `json:"spec"`
-}
+type FleetDeviceRecord = fleet.DeviceRecord
 
 // FleetDeviceDetail is an enrolled device with its derived state in the
 // rollout that covers it.
-type FleetDeviceDetail struct {
-	Device    FleetDeviceRecord  `json:"device"`
-	RolloutID string             `json:"rollout_id,omitempty"`
-	Report    fleet.DeviceReport `json:"report"`
-}
+type FleetDeviceDetail = fleet.DeviceDetail
 
 func fleetPath(collection, id string) (string, error) {
 	if err := validateResourceID(id); err != nil {
@@ -137,7 +115,7 @@ func (c *Client) PutFleetRollout(ctx context.Context, spec fleet.Rollout, expect
 	return fleetPut[FleetRolloutRecord](ctx, c, "rollouts", spec.ID, spec, expectedRevision)
 }
 
-// DeleteFleetRollout removes a completed or rolled-back rollout.
+// DeleteFleetRollout removes a preparing, completed or rolled-back rollout.
 func (c *Client) DeleteFleetRollout(ctx context.Context, id string, expectedRevision uint64) error {
 	return fleetDelete(ctx, c, "rollouts", id, expectedRevision)
 }

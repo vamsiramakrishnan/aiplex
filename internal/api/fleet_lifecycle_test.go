@@ -93,7 +93,7 @@ func TestFleetCreateInterruptedAfterFirstClaimResumes(t *testing.T) {
 	f := interruptAfterFirstClaim(t)
 	id := f.enroll("ta-admin", 1, "canary")
 	d := f.want(f.do("ta-op", "GET", "/devices/"+id, nil, ""), 200, "")
-	var detail FleetDeviceDetail
+	var detail fleet.DeviceDetail
 	_ = json.Unmarshal(d.body, &detail)
 	if detail.RolloutID != "" {
 		t.Fatalf("a preparing rollout resolved for a device: %s", d.body)
@@ -318,7 +318,7 @@ func TestFleetRetiredRingKeepsResolving(t *testing.T) {
 	f.setRetired("canary", 1, true)
 
 	d := f.want(f.do("ta-op", "GET", "/devices/"+id, nil, ""), 200, "")
-	var detail FleetDeviceDetail
+	var detail fleet.DeviceDetail
 	_ = json.Unmarshal(d.body, &detail)
 	if detail.RolloutID != "r1" || !detail.Report.Targeted {
 		t.Fatalf("device in a retired ring: %s", d.body)

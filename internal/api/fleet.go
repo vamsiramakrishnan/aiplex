@@ -1109,13 +1109,6 @@ func (h *ConnectedHandler) fleetEvidence(ctx context.Context, tenant string, dev
 	return &ev, rec.Revision, nil
 }
 
-// FleetDeviceDetail is the response of GET /api/v1/fleet/devices/{id}.
-type FleetDeviceDetail struct {
-	Device    resources.Record   `json:"device"`
-	RolloutID string             `json:"rollout_id,omitempty"`
-	Report    fleet.DeviceReport `json:"report"`
-}
-
 func (h *ConnectedHandler) fleetDeviceGet(w http.ResponseWriter, r *http.Request) {
 	if !h.fleetRequireOperator(w, r) {
 		return
@@ -1150,7 +1143,7 @@ func (h *ConnectedHandler) fleetDeviceGet(w http.ResponseWriter, r *http.Request
 		p := ev.Public()
 		pub = &p
 	}
-	out := FleetDeviceDetail{Device: rec, Report: fleet.DeriveDevice(dev, pub, ro, h.fleetNow())}
+	out := fleet.DeviceDetail{Device: fleet.DeviceRecord{TenantID: rec.TenantID, Kind: rec.Kind, ID: rec.ID, Revision: rec.Revision, Spec: dev}, Report: fleet.DeriveDevice(dev, pub, ro, h.fleetNow())}
 	if ro != nil {
 		out.RolloutID = ro.ID
 	}
