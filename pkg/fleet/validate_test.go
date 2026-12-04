@@ -148,15 +148,19 @@ func TestDecodeRollout(t *testing.T) {
 }
 
 func TestDecodeEnrollUpdateDecision(t *testing.T) {
-	p := "principal-" + dg("1")
-	if _, err := DecodeEnroll([]byte(`{"principal_id":"` + p + `","ring":"canary","os":"macos"}`)); err != nil {
+	if _, err := DecodeEnroll([]byte(`{"agent":"fleet-devices","binding":"laptop-1","ring":"canary","os":"macos"}`)); err != nil {
 		t.Fatal(err)
 	}
 	for body, field := range map[string]string{
-		`{"principal_id":"x","ring":"canary","os":"macos"}`:               "principal_id",
-		`{"principal_id":"` + p + `","ring":"Bad","os":"macos"}`:          "ring",
-		`{"principal_id":"` + p + `","ring":"canary","os":"beos"}`:        "os",
-		`{"principal_id":"` + p + `","ring":"canary","os":"macos","x":1}`: "x",
+		`{"binding":"b","ring":"canary","os":"macos"}`:                                                        "agent",
+		`{"agent":"a b","binding":"b","ring":"canary","os":"macos"}`:                                          "agent",
+		`{"agent":"` + strings.Repeat("a", 129) + `","binding":"b","ring":"canary","os":"macos"}`:             "agent",
+		`{"agent":"a","ring":"canary","os":"macos"}`:                                                          "binding",
+		`{"agent":"a","binding":"Bad_ID","ring":"canary","os":"macos"}`:                                       "binding",
+		`{"agent":"a","binding":"b","ring":"Bad","os":"macos"}`:                                               "ring",
+		`{"agent":"a","binding":"b","ring":"canary","os":"beos"}`:                                             "os",
+		`{"agent":"a","binding":"b","ring":"canary","os":"macos","x":1}`:                                      "x",
+		`{"principal_id":"principal-` + dg("1") + `","agent":"a","binding":"b","ring":"canary","os":"macos"}`: "principal_id",
 	} {
 		if _, err := DecodeEnroll([]byte(body)); err == nil || fieldOf(t, err) != field {
 			t.Errorf("%s: %v", body, err)

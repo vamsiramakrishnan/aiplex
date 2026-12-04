@@ -46,8 +46,8 @@ func TestFleetSDKRoundTrip(t *testing.T) {
 		t.Fatalf("put rollout: %+v %v", rollout, err)
 	}
 
-	enrolled, err := admin.EnrollFleetDevice(ctx, fleet.EnrollRequest{PrincipalID: fleetPrincipal(1), Ring: "canary", OS: fleet.OSMacOS})
-	if err != nil || enrolled.ID != fleet.DeviceID("ta", fleetPrincipal(1)) || enrolled.Spec.PrincipalID != fleetPrincipal(1) {
+	enrolled, err := admin.EnrollFleetDevice(ctx, fleet.EnrollRequest{Agent: fleetAgent, Binding: fleetBindingID(1), Ring: "canary", OS: fleet.OSMacOS})
+	if err != nil || enrolled.ID != fleet.DeviceID("ta", fleetDevicePrincipal("ta", 1)) || enrolled.Spec.PrincipalID != fleetDevicePrincipal("ta", 1) {
 		t.Fatalf("enroll: %+v %v", enrolled, err)
 	}
 	id := enrolled.ID

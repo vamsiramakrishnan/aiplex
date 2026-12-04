@@ -210,12 +210,15 @@ func TestFleetRingDeleteRefusedWhileDevicesUseIt(t *testing.T) {
 	}
 }
 
+// A failed best-effort evidence delete leaves the old enrollment's record at
+// its own key. The new enrollment has another key, so it starts with no
+// evidence and the old presence code is not accepted.
 func TestFleetReEnrollStartsWithoutEvidence(t *testing.T) {
 	f := newFleetFx(t)
 	f.setup("canary")
 	id := f.enroll("ta-admin", 1, "canary")
+	old, _ := f.storedDevice("ta", 1)
 	code := f.presence(f.want(f.do("ta-device1", "POST", "/receipts", f.filesReceipt("files-0001", fleetDigest("a")), ""), 200, ""))
-	// The best-effort evidence delete on device delete fails.
 	hs := f.hook()
 	hs.deleteErr = func(_, kind, _ string) error {
 		if kind == fleet.KindEvidence {
@@ -225,38 +228,22 @@ func TestFleetReEnrollStartsWithoutEvidence(t *testing.T) {
 	}
 	f.want(f.do("ta-admin", "DELETE", "/devices/"+id, nil, rev(1)), 204, "")
 	hs.deleteErr = nil
-	if _, err := f.store.Get(context.Background(), "ta", fleet.KindEvidence, id); err != nil {
-		t.Fatalf("setup: evidence should have survived: %v", err)
+	if !f.evidenceExists("ta", old) {
+		t.Fatal("setup: evidence should have survived")
 	}
 	f.enroll("ta-admin", 1, "canary")
-	if _, err := f.store.Get(context.Background(), "ta", fleet.KindEvidence, id); !errors.Is(err, resources.ErrNotFound) {
-		t.Fatalf("re-enroll kept evidence: %v", err)
+	cur, _ := f.storedDevice("ta", 1)
+	if cur.EnrollmentID == old.EnrollmentID || cur.EnrollmentID == "" {
+		t.Fatalf("enrollment IDs: old %q new %q", old.EnrollmentID, cur.EnrollmentID)
+	}
+	if f.evidenceExists("ta", cur) {
+		t.Fatal("the new enrollment sees the old evidence")
 	}
 	f.want(f.do("ta-dev1", "POST", "/receipts", f.developerReceipt("sign_in", "sign-0001", id, code, signInBody()), ""), 403, "FLEET_PRESENCE_REJECTED")
-}
-
-func TestFleetEnrollFailsClosedWhenEvidenceCannotBeCleared(t *testing.T) {
-	f := newFleetFx(t)
-	f.setup("canary")
-	id := fleet.DeviceID("ta", fleetPrincipal(1))
-	spec, _ := json.Marshal(fleet.Evidence{DeviceID: id})
-	if _, err := f.store.Put(context.Background(), resources.Record{TenantID: "ta", Kind: fleet.KindEvidence, ID: id, Spec: spec}, 0); err != nil {
-		t.Fatal(err)
+	// The old record is never touched by the new enrollment.
+	if !f.evidenceExists("ta", old) {
+		t.Fatal("old record was touched")
 	}
-	hs := f.hook()
-	hs.deleteErr = func(_, kind, _ string) error {
-		if kind == fleet.KindEvidence {
-			return errors.New("store down")
-		}
-		return nil
-	}
-	f.want(f.do("ta-admin", "POST", "/devices", map[string]any{"principal_id": fleetPrincipal(1), "ring": "canary", "os": "macos"}, ""), 503, "FLEET_UNAVAILABLE")
-	if _, err := f.store.Get(context.Background(), "ta", fleet.KindDevice, id); !errors.Is(err, resources.ErrNotFound) {
-		t.Fatalf("device record was left behind: %v", err)
-	}
-	// Retry succeeds once the store recovers.
-	hs.deleteErr = nil
-	f.enroll("ta-admin", 1, "canary")
 }
 
 func TestFleetReceiptForDeviceDeletedMidFlight(t *testing.T) {
@@ -270,7 +257,7 @@ func TestFleetReceiptForDeviceDeletedMidFlight(t *testing.T) {
 		}
 	}
 	f.want(f.do("ta-device1", "POST", "/receipts", f.filesReceipt("files-0001", fleetDigest("a")), ""), 403, "FLEET_DEVICE_NOT_ENROLLED")
-	if _, err := f.store.Get(context.Background(), "ta", fleet.KindEvidence, id); !errors.Is(err, resources.ErrNotFound) {
-		t.Fatalf("orphan evidence: %v", err)
+	if n := f.evidenceCount("ta"); n != 0 {
+		t.Fatalf("orphan evidence records: %d", n)
 	}
 }

@@ -47,6 +47,7 @@ type simDev struct {
 	tenant, ring, behavior string
 	idx                    int
 	principal, id          string
+	binding                string
 	deviceWho, devWho      string
 	devPrincipal           string
 	code                   string
@@ -616,12 +617,13 @@ func newSim(t *testing.T) *sim {
 		}
 		for i := 0; i < spec.count; i++ {
 			ring, beh := spec.assign(i)
-			d := &simDev{tenant: spec.tenant, idx: i, ring: ring, behavior: beh, principal: fleetPrincipal(spec.base + i)}
+			d := &simDev{tenant: spec.tenant, idx: i, ring: ring, behavior: beh, principal: fleetDevicePrincipal(tn, spec.base+i), binding: fleetBindingID(spec.base + i)}
 			d.deviceWho = fmt.Sprintf("%s-device-%03d", strings.ToLower(spec.tenant), i)
 			d.devWho = fmt.Sprintf("%s-dev-%03d", strings.ToLower(spec.tenant), i)
 			dev := apUser(fmt.Sprintf("sim-%s-%03d", strings.ToLower(spec.tenant), i), "platform-eng")
 			d.devPrincipal = dev.PrincipalID
-			s.callers[d.deviceWho] = fleetDevice(d.principal)
+			seedFleetBinding(t, f.store, tn, spec.base+i, nil)
+			s.callers[d.deviceWho] = fleetBoundDevice(tn, spec.base+i)
 			c := fleetCaller{identity: dev, access: &models.ResolvedAccess{Identity: *dev, Scopes: apAllScopes, Roles: []models.IAMRole{models.RoleViewer}}}
 			s.callers[d.devWho] = c
 			for _, name := range []string{d.deviceWho, d.devWho} {
@@ -698,7 +700,7 @@ func TestFleetSimulationHundredDevices(t *testing.T) {
 			if d.tenant == "B" {
 				who = "b-admin"
 			}
-			r := s.fleetCall(d.rid("enroll"), who, "POST", "/devices", map[string]any{"principal_id": d.principal, "ring": d.ring, "os": "linux"}, "", 201, "")
+			r := s.fleetCall(d.rid("enroll"), who, "POST", "/devices", map[string]any{"agent": fleetAgent, "binding": d.binding, "ring": d.ring, "os": "linux"}, "", 201, "")
 			var rec struct {
 				ID string `json:"id"`
 			}

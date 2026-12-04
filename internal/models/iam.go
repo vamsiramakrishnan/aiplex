@@ -118,6 +118,9 @@ type IdentityEvidence struct {
 	FederatedAgent     bool
 	FederatedTenant    string
 	FederatedBindingID string
+	// FederatedClientID is the agent registration's client ID the binding
+	// belongs to; it equals the verified authorized party.
+	FederatedClientID string
 }
 
 // ResolvedAccess is the result of resolving a WIF identity against role bindings.

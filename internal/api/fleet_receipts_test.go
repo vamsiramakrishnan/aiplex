@@ -44,12 +44,12 @@ func TestFleetReceiptOriginChecks(t *testing.T) {
 
 	// A principal that is not enrolled learns its own principal to enroll it.
 	r := f.want(f.do("ta-device2", "POST", "/receipts", files, ""), 403, "FLEET_DEVICE_NOT_ENROLLED")
-	if r.details()["principal_id"] != fleetPrincipal(2) {
+	if r.details()["principal_id"] != fleetDevicePrincipal("ta", 2) {
 		t.Fatalf("%v", r.details())
 	}
 	// A device cannot name another device.
 	mism := f.filesReceipt("files-0002", fleetDigest("a"))
-	mism["device_id"] = fleet.DeviceID("ta", fleetPrincipal(2))
+	mism["device_id"] = fleet.DeviceID("ta", fleetDevicePrincipal("ta", 2))
 	f.want(f.do("ta-device1", "POST", "/receipts", mism, ""), 403, "FLEET_DEVICE_MISMATCH")
 	// Naming its own device is fine.
 	own := f.filesReceipt("files-0003", fleetDigest("a"))
