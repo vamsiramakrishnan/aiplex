@@ -348,7 +348,7 @@ If the named hook ran at the named revision and allowed the exchange and no othe
 
 What it does not establish: a verified named claim says the named hook, at the named policy revision, denied that exchange for that rule. It does not establish that the hook would deny other content, that the rule is configured to catch what you intend, or that a request that never went through AIPlex was inspected. Model Armor sensitive-data protection has not been validated against a live Model Armor service: the claim is verified only against ledger records produced by this code and test doubles.
 
-Both kinds of evidence are shown on the device status with `claim` (`hook_denied` or `rule_matched`) and the `hook`. The rule, phase and policy revision come from the rollout. Set `content_policy` in the rollout body, for example in the file passed to `aiplex fleet rollouts create -f`. The CLI and the Console do not yet render the rule, phase and revision of a named claim in their own words, so read them from the rollout.
+Both kinds of evidence are shown on the device status with `claim` (`hook_denied` or `rule_matched`) and the `hook`. The rule, phase and policy revision come from the rollout. Set `content_policy` in the rollout body, for example in the file passed to `aiplex fleet rollouts create -f`. The receipt answer also carries `claim` and `hook`, and a replay repeats them. `aiplex fleet rollouts status` and `aiplex fleet devices get` print the named rule, hook, phase and revision from the rollout, and the Console's rollout detail shows them. The Console's device page names the rollout and the hook, because the device record carries only the rollout ID.
 
 Inference and content-policy evidence must be newer than the device's file convergence on the expected bundle. An older turn is shown as pending with `BEFORE_CONVERGENCE`. When a different developer signs in on the device, earlier inference and content-policy evidence is cleared.
 
@@ -541,7 +541,7 @@ The API returns these codes unchanged and the Console shows them. The CLI explai
 | `POST /api/v1/fleet/devices`, `PUT`, `DELETE /api/v1/fleet/devices/{id}` | Administrator |
 | `POST /api/v1/fleet/receipts` | Any verified caller; the handler checks the origin |
 
-The operations, their request and response schemas and their preconditions are in the [control-plane contract](control-plane-contract.md#fleet-operations). The Go SDK and the Console use the routes. SDK convenience methods for Python and TypeScript are not yet present; the generated contract and the shared transports are.
+The operations, their request and response schemas and their preconditions are in the [control-plane contract](control-plane-contract.md#fleet-operations-and-preconditions). The Go SDK and the Console use the routes. SDK convenience methods for Python and TypeScript are not yet present; the generated contract and the shared transports are.
 
 List routes for rings, rollouts and devices return the full array unless `limit` (1 to 1000) or `cursor` is passed, which pages the result; a bad value is refused with `400 INVALID_PAGE`. See [persistence contracts](persistence-contracts.md).
 

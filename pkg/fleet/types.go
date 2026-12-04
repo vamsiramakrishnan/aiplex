@@ -673,8 +673,9 @@ type RolloutReport struct {
 type ReceiptResult struct {
 	DeviceID string       `json:"device_id"`
 	Kind     EvidenceKind `json:"kind"`
-	// Applied is false for a replay and for a receipt older than the
-	// device's current observation of the same kind.
+	// Applied is false for a receipt older than the device's current
+	// observation of the same kind. A replay (Replayed true) repeats the
+	// result first returned, Applied included.
 	Applied  bool   `json:"applied"`
 	Replayed bool   `json:"replayed"`
 	Outcome  string `json:"outcome"`
