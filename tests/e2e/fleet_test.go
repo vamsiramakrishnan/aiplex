@@ -5,6 +5,7 @@ package e2e
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -82,9 +83,10 @@ func evidenceOf(t *testing.T, d fleet.DeviceReport, kind fleet.EvidenceKind) fle
 // Not exercised here: files convergence (writing /etc needs root and a
 // protected path layout); a real MDM delivering the bundle; a real device token
 // issuer (the stack's loopback issuer stands in); Windows and macOS paths and
-// ACLs; the network probe (it would dial public provider hosts); the content
-// policy rehearsal (the seeded access point has no deny hook); promotion of a
-// verified ring and a completed rollback, which need converged files.
+// ACLs; the network probe (it would dial public provider hosts); Model Armor
+// (the named rehearsal at the end uses a size_limit hook, which runs in the
+// process); promotion of a verified ring and a completed rollback, which need
+// converged files.
 func TestFleetRolloutEvidenceEndToEnd(t *testing.T) {
 	e := start(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -325,5 +327,151 @@ func TestFleetRolloutEvidenceEndToEnd(t *testing.T) {
 	contains(t, rb.Out+rb.Err, fleet.RollbackNotice, "rollback output")
 	if r := e.mustCLI("fleet", "rollouts", "get", "with-previous", "-o", "json"); !strings.Contains(r.Out, "rolling_back") {
 		t.Fatalf("rollout after rollback: %s", r.Out)
+	}
+
+	// 8. A named content-policy rehearsal through the same stack.
+	e.namedRehearsal(t, work, bundle, cfg, digest, presenceUser, alice)
+}
+
+// namedRehearsal runs a rehearsal that names a hook rule through the real
+// stack: a size_limit hook policy on the access point, a rollout that names
+// its max_chars rule at the policy's stored revision, an oversized chat
+// completion the hook refuses, and the rehearsal report. Editing the policy
+// moves its revision, and the next rehearsal is then not verified.
+func (e *env) namedRehearsal(t *testing.T, work, bundle string, cfg []byte, digest, presenceUser string, alice devstack.DevTokenResponse) {
+	t.Helper()
+	policyYAML := func(maxChars int) string {
+		return fmt.Sprintf(`id: size-guard
+description: Refuse oversized requests on the e2e access point.
+scope: {kind: access_point, id: %s}
+hooks:
+  - id: limit
+    type: size_limit
+    phases: [request]
+    size_limit: {max_chars: %d}
+`, devstack.SeedAccessPoint, maxChars)
+	}
+	revision := func() uint64 {
+		t.Helper()
+		r := e.mustCLI("hooks", "policies", "get", "size-guard", "-o", "json")
+		var p struct {
+			Revision uint64 `json:"revision"`
+		}
+		if err := json.Unmarshal([]byte(r.Out), &p); err != nil || p.Revision == 0 {
+			t.Fatalf("hook policy answer: %v\n%s", err, r.Out)
+		}
+		return p.Revision
+	}
+	e.mustCLI("hooks", "policies", "set", "-f", writeFile(t, "size-guard.yaml", policyYAML(40)))
+	first := revision()
+
+	// A second device, in its own ring, so the first rollout is untouched.
+	device := e.mustMint(`{"user":"device-0002","issuer":"workload"}`)
+	wf := e.stack.Federation.Workload
+	e.mustCLI("agents", "identity", "bind", "fleet-devices", "device-0002", "--preset", "oidc",
+		"--input", "issuer="+wf.IssuerURL(), "--input", "jwks_url="+wf.JWKSURL,
+		"--input", "subject=device-0002", "--input", "audience="+wf.Audience)
+	e.mustCLI("fleet", "rings", "create", "rehearsal", "-f", writeFile(t, "rehearsal-ring.json", map[string]any{
+		"id": "rehearsal", "gate": map[string]any{"min_verified_percent": 100, "min_verified_devices": 1, "max_failed_devices": 0}}))
+	enrolled := e.mustCLI("fleet", "devices", "enroll", "--agent", "fleet-devices", "--binding", "device-0002", "--ring", "rehearsal", "--os", "linux", "-o", "json")
+	var dev struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal([]byte(enrolled.Out), &dev); err != nil || !strings.HasPrefix(dev.ID, "dev-") {
+		t.Fatalf("enroll answer: %v\n%s", err, enrolled.Out)
+	}
+	rollout := map[string]any{
+		"id": "rehearsal-1", "access_point": devstack.SeedAccessPoint,
+		"bundles":           []map[string]any{{"os": "linux", "digest": digest}},
+		"rings":             []string{"rehearsal"},
+		"required_evidence": []string{"files", "sign_in", "content_policy"},
+		"freshness":         map[string]any{"stale_after_seconds": 86400, "offline_after_seconds": 259200},
+		"content_policy":    map[string]any{"hook": "size-guard/limit", "policy_revision": first, "phase": "request", "rule": "max_chars"},
+	}
+	e.mustCLI("fleet", "rollouts", "create", "rehearsal-1", "-f", writeFile(t, "rehearsal-rollout.json", rollout))
+	// A rule that does not match the stored policy is refused at create.
+	rollout["id"] = "rehearsal-bad"
+	rollout["rings"] = []string{"broad"}
+	rollout["content_policy"] = map[string]any{"hook": "size-guard/limit", "policy_revision": first + 100, "phase": "request", "rule": "max_chars"}
+	if r := e.cli("fleet", "rollouts", "create", "rehearsal-bad", "-f", writeFile(t, "rehearsal-bad.json", rollout)); r.Code == 0 || !strings.Contains(r.Err, "content_policy does not match a stored hook policy") {
+		t.Fatalf("a rollout naming a revision the policy does not have: %s", r)
+	}
+
+	// The second device and its developer session, with their own fleet file.
+	dir := filepath.Join(work, "device-2")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	enterprise := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(enterprise, cfg, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	deviceEnv := []string{"AIPLEX_URL=" + e.stack.APIURL, "AIPLEX_TOKEN=" + device.Token, "AIPLEX_ENTERPRISE_CONFIG=" + enterprise}
+	if r := e.cliEnv(deviceEnv, "fleet", "report", "files", "--presence-user", presenceUser, "--bundle", bundle, "-o", "json"); r.Code != 0 {
+		t.Fatalf("second device files report: %s", r)
+	}
+	devEnv := []string{"AIPLEX_TOKEN=" + alice.Token, "AIPLEX_ENTERPRISE_CONFIG=" + enterprise}
+	if r := e.cliEnv(devEnv, "fleet", "report", "sign-in", "--bundle", bundle, "-o", "json"); r.Code != 0 {
+		t.Fatalf("second device sign-in: %s", r)
+	}
+
+	// rehearse sends an oversized request the hook refuses and reports it.
+	rehearse := func() (fleet.ReceiptResult, string) {
+		t.Helper()
+		big := `{"model":"mock-gpt","messages":[{"role":"user","content":"` + strings.Repeat("x", 200) + `"}]}`
+		chat := e.do("POST", "/ap/"+devstack.SeedAccessPoint+"/v1/chat/completions", big, append(bearer(alice.Token), "Content-Type", "application/json")...)
+		if chat.Status == 200 {
+			t.Fatalf("the size_limit hook did not refuse an oversized request: %s", chat.Body)
+		}
+		id := chat.Header.Get("X-Aiplex-Request-Id")
+		if id == "" {
+			t.Fatalf("the refusal carries no X-Aiplex-Request-Id (%d %s): %v", chat.Status, chat.Body, chat.Header)
+		}
+		var res fleet.ReceiptResult
+		for attempt := 0; attempt < 20; attempt++ {
+			r := e.cliEnv(devEnv, "fleet", "report", "content-policy", "--request-id", id, "--harness", "other", "-o", "json")
+			if r.Code != 0 {
+				t.Fatalf("fleet report content-policy: %s", r)
+			}
+			if err := json.Unmarshal([]byte(r.Out), &res); err != nil {
+				t.Fatalf("content-policy report is not JSON: %v\n%s", err, r.Out)
+			}
+			// The ledger records the refusal asynchronously.
+			if res.Reason != fleet.ReasonExchangeNotFound {
+				break
+			}
+			time.Sleep(250 * time.Millisecond)
+		}
+		return res, id
+	}
+	contentPolicy := func() fleet.EvidenceStatus {
+		t.Helper()
+		rep := e.fleetStatus("rehearsal-1")
+		if len(rep.Devices) != 1 || rep.Devices[0].DeviceID != dev.ID {
+			t.Fatalf("rehearsal status devices: %+v", rep.Devices)
+		}
+		return evidenceOf(t, rep.Devices[0], fleet.EvidenceContentPolicy)
+	}
+
+	res, id := rehearse()
+	if res.DeviceID != dev.ID || res.Kind != fleet.EvidenceContentPolicy || res.Outcome != fleet.OutcomeEnforced || res.Reason != "" {
+		t.Fatalf("the named rehearsal: %+v", res)
+	}
+	if ev := contentPolicy(); ev.Claim != fleet.ClaimRuleMatched || ev.Hook != "size-guard/limit" || ev.RequestID != id || ev.RecordID == "" || ev.Outcome != fleet.OutcomeEnforced {
+		t.Fatalf("named rehearsal evidence: %+v", ev)
+	}
+
+	// Editing the policy moves its revision: the rollout still names the old
+	// one, so the next rehearsal is not verified.
+	e.mustCLI("hooks", "policies", "set", "-f", writeFile(t, "size-guard-v2.yaml", policyYAML(41)))
+	if second := revision(); second <= first {
+		t.Fatalf("editing the policy left its revision at %d (was %d)", second, first)
+	}
+	res, id = rehearse()
+	if res.Outcome != fleet.OutcomeUnverified || res.Reason != fleet.ReasonPolicyRevisionMismatch {
+		t.Fatalf("a rehearsal after the policy changed: %+v", res)
+	}
+	if ev := contentPolicy(); ev.Outcome != fleet.OutcomeUnverified || ev.Reason != fleet.ReasonPolicyRevisionMismatch || ev.Claim != "" || ev.Hook != "" || ev.RequestID != id {
+		t.Fatalf("evidence after the policy changed: %+v", ev)
 	}
 }

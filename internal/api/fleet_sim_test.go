@@ -73,6 +73,23 @@ type sim struct {
 
 	devs []*simDev
 	exp  map[*simDev]simExp
+
+	// store is the real store under the hook that lets a phase fail or pause
+	// a write; see simPutHook.
+	store   resources.Store
+	putHook atomic.Pointer[simPutHook]
+	delHook atomic.Pointer[simDeleteHook]
+
+	// pilot are the devices of the crash-recovery scenario. They are not
+	// part of the 100 and not in devs.
+	pilot []*simDev
+
+	conds simConditions
+
+	tallyMu  sync.Mutex
+	refusals map[string]int // response error code of every refused call
+	claims   map[string]int // content-policy rehearsal results
+	counters map[string]int // re-enrollments, resumes, laptops
 }
 
 func (s *sim) clock() time.Time { return time.Now().UTC().Add(time.Duration(s.offset.Load())) }
@@ -124,7 +141,16 @@ func (s *sim) expect(what string, r fleetResp, err error, status int, code strin
 	if r.status != status || r.code() != code {
 		s.t.Errorf("%s: got %d %q (%s), want %d %q", what, r.status, r.code(), r.body, status, code)
 	}
+	if r.status >= 400 {
+		s.count(s.refusals, r.code())
+	}
 	return r
+}
+
+func (s *sim) count(m map[string]int, key string) {
+	s.tallyMu.Lock()
+	m[key]++
+	s.tallyMu.Unlock()
 }
 
 func (s *sim) fleetCall(what, who, method, path string, body any, ifMatch string, status int, code string) fleetResp {
@@ -480,8 +506,16 @@ func (s *sim) modelCall(d *simDev) string {
 }
 
 func (s *sim) seedRecord(tenant, request, principal, plane, source, status string, hooks *usageledger.HookSummary) {
+	s.seedRecordAttempts(tenant, request, principal, plane, source, status, hooks, 0)
+}
+
+// seedRecordAttempts is seedRecord for an exchange with that many attempts.
+func (s *sim) seedRecordAttempts(tenant, request, principal, plane, source, status string, hooks *usageledger.HookSummary, attempts int) {
 	rec := usageledger.Record{ID: fmt.Sprintf("sim-led-%06d", s.recSeq.Add(1)), TenantID: tenant, StartedAt: s.clock(), FinishedAt: s.clock(), Plane: plane,
 		PrincipalID: principal, RequestID: request, Source: source, Status: status, AccessPointID: "ide", Hooks: hooks, Cost: usageledger.Cost{Basis: usageledger.BasisUnknown}}
+	for i := 0; i < attempts; i++ {
+		rec.Attempts = append(rec.Attempts, usageledger.Attempt{Outcome: "ok"})
+	}
 	if err := s.ledger.Append(context.Background(), rec); err != nil {
 		s.t.Errorf("seed ledger: %v", err)
 	}
@@ -564,7 +598,8 @@ func newSim(t *testing.T) *sim {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &sim{t: t, callers: map[string]fleetCaller{}, exp: map[*simDev]simExp{}}
+	s := &sim{t: t, callers: map[string]fleetCaller{}, exp: map[*simDev]simExp{}, store: f.store,
+		refusals: map[string]int{}, claims: map[string]int{}, counters: map[string]int{}}
 	h := NewConnectedHandler(f.store, runtime, func(r *http.Request) (string, error) {
 		tn, _ := r.Context().Value(fleetTenantKey{}).(string)
 		return tn, nil
@@ -574,6 +609,19 @@ func newSim(t *testing.T) *sim {
 	s.ledger = usageledger.NewMemoryStore()
 	h.Ledger = usageledger.NewRecorder(s.ledger, usageledger.WithErrorHandler(func(_ usageledger.Record, err error) { t.Errorf("ledger write failed: %v", err) }))
 	h.fleetClock = s.clock
+	h.Store = &fleetHookStore{Store: f.store,
+		beforePut: func(rec resources.Record, expected uint64) error {
+			if hook := s.putHook.Load(); hook != nil {
+				return (*hook)(rec, expected)
+			}
+			return nil
+		},
+		deleteErr: func(tenant, kind, id string) error {
+			if hook := s.delHook.Load(); hook != nil {
+				return (*hook)(tenant, kind, id)
+			}
+			return nil
+		}}
 	s.h = h
 
 	add := func(name, tenant string, c fleetCaller) {
@@ -634,6 +682,7 @@ func newSim(t *testing.T) *sim {
 			s.devs = append(s.devs, d)
 		}
 	}
+	s.addConditionCallers(f.store)
 	return s
 }
 
@@ -693,8 +742,12 @@ func TestFleetSimulationHundredDevices(t *testing.T) {
 
 	var tenantA, tenantB []*simDev
 	phase("enroll", func(t *testing.T) {
-		s.seedFleet("a-admin", "claude-code-a", fleetDigest("a"), fleetDigest("b"), []string{"canary", "early", "broad"}, [][3]int{{100, 1, 0}, {90, 1, 1}, {80, 1, 2}})
-		s.seedFleet("b-admin", "claude-code-b", fleetDigest("c"), fleetDigest("d"), []string{"all"}, [][3]int{{100, 1, 0}})
+		// Tenant A's create is interrupted after its first claim and resumed;
+		// tenant B's fails at activation and is retried by two racing callers.
+		s.seedRings("a-admin", []string{"canary", "early", "broad"}, [][3]int{{100, 1, 0}, {90, 1, 1}, {80, 1, 2}})
+		s.createAInterrupted()
+		s.seedRings("b-admin", []string{"all"}, [][3]int{{100, 1, 0}})
+		s.createBActivationFails()
 		s.each(s.devs, func(d *simDev) {
 			who := "a-admin"
 			if d.tenant == "B" {
@@ -758,8 +811,14 @@ func TestFleetSimulationHundredDevices(t *testing.T) {
 				s.seedRecord(s.tenantID(d), d.request, d.devPrincipal, usageledger.PlaneLLM, usageledger.SourceReported, usageledger.StatusOK, nil)
 			}
 			if d.is(bhPolicyOK) {
+				// Tenant A's rollout is generic: any managed hook's deny
+				// counts, including a size limit (device 46).
 				d.policyRequest = fmt.Sprintf("sim-deny-%s-%03d", d.tenant, d.idx)
-				s.seedRecord(s.tenantID(d), d.policyRequest, d.devPrincipal, usageledger.PlaneLLM, usageledger.SourceManaged, usageledger.StatusDenied, fleetDenySummary("p/h", "http", "request", 1, "blocked"))
+				summary := fleetDenySummary("p/h", "http", "request", 1, "blocked")
+				if d.idx == 46 {
+					summary = fleetDenySummary("p/size", "size_limit", "request", 1, "max_chars")
+				}
+				s.seedRecord(s.tenantID(d), d.policyRequest, d.devPrincipal, usageledger.PlaneLLM, usageledger.SourceManaged, usageledger.StatusDenied, summary)
 			}
 		}
 		s.each(calling, func(d *simDev) { d.request = s.modelCall(d) })
@@ -782,6 +841,7 @@ func TestFleetSimulationHundredDevices(t *testing.T) {
 
 		// An out-of-order plan receipt left the verify in place.
 		reports := s.deviceReports(repA)
+		s.checkGenericClaims(reports)
 		for _, d := range tenantA {
 			if !d.is(bhOrder) {
 				continue
@@ -1025,7 +1085,16 @@ func TestFleetSimulationHundredDevices(t *testing.T) {
 		}
 	})
 
+	// The merge conditions, exercised with the same fleet: identity,
+	// named rehearsals, enrollment isolation and crash recovery.
+	phase("identity", func(t *testing.T) { s.identityChecks() })
+	phase("named content-policy rehearsals", func(t *testing.T) { s.rehearsals() })
+	phase("enrollment isolation", func(t *testing.T) { s.enrollmentIsolation() })
+	phase("crash recovery and ring retirement", func(t *testing.T) { s.crashRecoveryAndRings() })
+	phase("tallies", func(t *testing.T) { simAssertTallies(t, s) })
+
 	t.Cleanup(func() {
+		simLogTallies(t, s)
 		t.Logf("fleet simulation: %d devices (A %d, B %d), clock offsets -80h, -30h and 0", len(s.devs), len(tenantA), len(tenantB))
 		t.Logf("receipts sent %d: replays %d, not applied (older observation) %d, refused %d", s.sent.Load(), s.replays.Load(), s.notApplied.Load(), s.rejected.Load())
 		t.Logf("%-8s %-7s %7s %8s %7s %8s %6s %6s %7s %7s %13s", "tenant", "ring", "devices", "verified", "pending", "conflict", "failed", "stale", "offline", "unknown", "files_reported")
@@ -1057,9 +1126,8 @@ func (s *sim) byID(id string) *simDev {
 	return nil
 }
 
-func (s *sim) seedFleet(who, rollout, digest, previous string, rings []string, gates [][3]int) {
+func (s *sim) seedRings(who string, rings []string, gates [][3]int) {
 	for i, id := range rings {
 		s.fleetCall("ring "+id, who, "PUT", "/rings/"+id, ringBody(id, gates[i][0], gates[i][1], gates[i][2]), "", 200, "")
 	}
-	s.fleetCall("rollout "+rollout, who, "PUT", "/rollouts/"+rollout, simRollout(rollout, digest, previous, rings...), "", 200, "")
 }
