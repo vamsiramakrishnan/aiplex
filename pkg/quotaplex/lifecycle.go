@@ -39,6 +39,13 @@ func (e *Engine) ClaimDispatch(ctx context.Context, tenant, attempt string) (Dis
 		if record.Decision.TenantID != tenant || record.Demand.AttemptID != attempt {
 			return ErrConflict
 		}
+		org, err := allocationRecord[string](tx, "org-enrollment", "required")
+		if err != nil {
+			return err
+		}
+		if org != record.Organization {
+			return fmt.Errorf("attempt predates organization allocation: %w", ErrDenied)
+		}
 		if !membershipValidAt(record.Demand.Principal.Membership, now) || (record.Demand.Actor != nil && !membershipValidAt(record.Demand.Actor.Membership, now)) {
 			return fmt.Errorf("dispatch membership expired: %w", ErrDenied)
 		}

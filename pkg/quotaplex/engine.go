@@ -62,6 +62,7 @@ type lineageRecord struct {
 }
 
 type attemptRecord struct {
+	Organization     string        `json:"organization,omitempty"`
 	Fingerprint      string        `json:"fingerprint"`
 	Demand           Demand        `json:"demand"`
 	Plan             Plan          `json:"plan"`
@@ -186,6 +187,11 @@ func (e *Engine) Activate(ctx context.Context, expectedDigest string) error {
 	if err := policyUsableAt(policy, e.clock().UTC()); err != nil {
 		return err
 	}
+	if policy.Organization != nil {
+		if err := e.pinOrganization(ctx); err != nil {
+			return err
+		}
+	}
 	lineages := e.policy.Lineages()
 	return e.store.Update(ctx, policy.TenantID, func(tx Tx) error {
 		var head PolicyRef
@@ -201,6 +207,24 @@ func (e *Engine) Activate(ctx context.Context, expectedDigest string) error {
 		}
 		if head.Digest != "" && (head.ID != reference.ID || reference.Revision <= head.Revision) {
 			return fmt.Errorf("policy identity replacement or non-increasing revision: %w", ErrConflict)
+		}
+		if head.Digest != "" {
+			var previous policyRecord
+			if err := tx.Get(policyKind, quotaHash(head.ID, head.Revision), &previous); err != nil {
+				return err
+			}
+			if p := previous.Policy.Organization; p != nil && !reflect.DeepEqual(p, policy.Organization) {
+				next := policy.Organization
+				if p.Period.Kind != "fixed" || e.clock().Before(p.Period.End) || next == nil ||
+					next.Period.Kind != "fixed" || next.Period.Start.Before(p.Period.End) {
+					return fmt.Errorf("overlapping or removed organization allocation: %w", ErrConflict)
+				}
+			}
+		}
+		if p := policy.Organization; p != nil {
+			if err := tx.Put("org-enrollment", "required", p.ID); err != nil {
+				return err
+			}
 		}
 		for _, key := range sortedEngineKeys(lineages) {
 			var existing lineageRecord
@@ -337,7 +361,19 @@ func (e *Engine) Admit(ctx context.Context, demand Demand) (Decision, error) {
 		if !validAccountingTime(now) {
 			return fmt.Errorf("quota clock returned invalid accounting time")
 		}
-		plan, err := e.policy.Resolve(demand, now)
+		admittedDemand := demand
+		if e.policy.policy.Organization != nil {
+			draw, err := e.organizationDraw(tx, now)
+			if err != nil {
+				var denied *ResolveError
+				if errors.As(err, &denied) {
+					return persistDenialFor(denied.Code, denied.BudgetID, 0)
+				}
+				return err
+			}
+			admittedDemand.Budgets = append(append([]BudgetDraw(nil), demand.Budgets...), draw)
+		}
+		plan, err := e.policy.Resolve(admittedDemand, now)
 		if err != nil {
 			var denied *ResolveError
 			if errors.As(err, &denied) {
@@ -510,7 +546,11 @@ func (e *Engine) Admit(ctx context.Context, demand Demand) (Decision, error) {
 		if err := tx.Create(ledgerKind, quotaHash(demand.AttemptID, "admit"), ledgerEntry{AttemptID: demand.AttemptID, Action: "hold", At: now, Policy: plan.Policy, Budgets: changes}); err != nil {
 			return err
 		}
-		if err := tx.Create(attemptKind, demand.AttemptID, attemptRecord{Fingerprint: fingerprint, Demand: demand, Plan: plan, Decision: decision, AdmittedAt: now}); err != nil {
+		orgID := ""
+		if p := e.policy.policy.Organization; p != nil {
+			orgID = p.ID
+		}
+		if err := tx.Create(attemptKind, demand.AttemptID, attemptRecord{Organization: orgID, Fingerprint: fingerprint, Demand: admittedDemand, Plan: plan, Decision: decision, AdmittedAt: now}); err != nil {
 			return err
 		}
 		result = decision

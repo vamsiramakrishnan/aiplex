@@ -202,6 +202,14 @@ func Compile(input Policy) (*CompiledPolicy, error) {
 	if input.Version != Version || policyText(input.TenantID, false) != nil || policyText(input.ID, false) != nil || input.Revision == 0 || input.EffectiveAt.IsZero() || (!input.ExpiresAt.IsZero() && !input.ExpiresAt.After(input.EffectiveAt)) {
 		return nil, fmt.Errorf("versioned tenant policy and valid effective interval required")
 	}
+	if input.TenantID == organizationNamespace {
+		return nil, fmt.Errorf("reserved organization allocation namespace")
+	}
+	if p := input.Organization; p != nil {
+		if err := p.validate(); err != nil {
+			return nil, err
+		}
+	}
 	if len(input.Meters) == 0 || len(input.Meters) > 64 || len(input.Accounts) == 0 || len(input.Accounts) > 64 || len(input.PriceBooks) > 64 || len(input.Budgets)+len(input.Rates)+len(input.Concurrency) == 0 || len(input.Budgets)+len(input.Rates)+len(input.Concurrency)+len(input.Sharing) > maxPolicyRules {
 		return nil, fmt.Errorf("bounded meters, accounts and 1..%d control rules required", maxPolicyRules)
 	}

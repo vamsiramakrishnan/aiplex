@@ -15,9 +15,10 @@ import (
 // QuotaHostConfig is operator-owned deployment configuration. It is not accepted
 // from native invocation bodies, funding headers, or unverified identity claims.
 type QuotaHostConfig struct {
-	Tenants          []QuotaTenantConfig `json:"tenants"`
-	Bindings         []QuotaBinding      `json:"bindings"`
-	MaxMembershipAge time.Duration       `json:"max_membership_age"`
+	Organization     *quotaplex.OrganizationPolicy `json:"organization,omitempty"`
+	Tenants          []QuotaTenantConfig           `json:"tenants"`
+	Bindings         []QuotaBinding                `json:"bindings"`
+	MaxMembershipAge time.Duration                 `json:"max_membership_age"`
 }
 
 type QuotaTenantConfig struct {

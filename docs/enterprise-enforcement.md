@@ -14,7 +14,7 @@ guarantees. This assessment describes the implementation checked on 4 December
 | --- | --- | --- |
 | Several logical tenants | Verified grants select one tenant; modern resource, quota, usage and audit stores use tenant keys | Dynamic user/agent federation is wired to one deployment home tenant; independent tenant administration and trust discovery are incomplete |
 | Different groups per tenant | Issuer/pool-qualified role bindings and source-qualified access-point/budget groups | Consistent directory enrichment across every authentication path, distributed revocation and a documented freshness bound |
-| Different periods and amounts | Shared and per-principal/per-actor budgets, ancestors, multiple windows, rates and concurrency | No atomic organization cap spanning isolated tenants; exact event-time sliding windows are not implemented |
+| Different periods and amounts | Shared and per-principal/per-actor budgets, ancestors, multiple windows, rates and concurrency | Organization escrow requires a shared quota store and protected dispatch paths; independent-database allocation and exact event-time sliding windows remain open |
 | Agents calling agents | Verified immediate actors, managed invocation boundaries and selected nested-call accounting | No general runtime for issuing attenuated child grants, enforcing a root-run budget or controlling recursive spawning |
 | Mandatory inspection | Required access-point execution and tenant/surface/tool content hooks; generated fail-closed Envoy processing | The managed network must prevent direct provider/tool access; opaque work inside an external agent is not automatically intercepted |
 | High availability | Shared transactional quota adapters for PostgreSQL/Firestore; durable recovery and contention tests | Target-service failover, realistic hot-account load, restore and native billing qualification |
@@ -227,12 +227,12 @@ Make the outer tenant ceiling unconditional in the core policy or prove that its
 trusted selectors cover every protected attempt. A saved parent budget only
 constrains requests that actually draw from it or a matching descendant.
 
-Dynamic cross-tenant borrowing requires a new organization allocation service.
-A suitable design issues exclusive, fenced allocation leases to cells and retains
-unknown exposure after failures. Replenishment or transfer must conserve the
-organization balance. A cell cannot reclaim money merely because a lease expired
-while provider work might still be running. This service and its protocol are
-proposed work, not an existing AIPlex remote quota API.
+A shared QuotaPlex store can now enforce an [organization allocation](organization-allocation.md)
+across tenant partitions. Configure a common ceiling, currency, scale and period,
+then assign disjoint allowances for each window. A decrease fences the tenant's
+admission transaction and preserves consumed and held exposure before returning
+capacity to the pool. Separate databases still need a cross-store allocation
+protocol and coordinated disaster recovery.
 
 ## Recursive agents need executable delegation grants
 

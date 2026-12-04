@@ -188,6 +188,9 @@ type Policy struct {
 	Rates       []RateRule        `json:"rates,omitempty"`
 	Concurrency []ConcurrencyRule `json:"concurrency,omitempty"`
 	Sharing     []LoanRule        `json:"sharing,omitempty"`
+
+	// Organization unconditionally adds the cell allocation to the admission transaction.
+	Organization *OrganizationPolicy `json:"organization,omitempty"`
 }
 
 type PolicyRef struct {

@@ -339,6 +339,10 @@ func NewRecovery(engine *Engine, resolver TrustedRecoveryResolver) (*Recovery, e
 }
 
 func (r *Recovery) scan(ctx context.Context, page RecoveryPage, kind string) ([]Record, RecoveryReport, error) {
+	return r.scanNamespace(ctx, page, kind, page.TenantID)
+}
+
+func (r *Recovery) scanNamespace(ctx context.Context, page RecoveryPage, kind, namespace string) ([]Record, RecoveryReport, error) {
 	if err := r.engine.checkTenant(page.TenantID); err != nil {
 		return nil, RecoveryReport{}, err
 	}
@@ -346,7 +350,7 @@ func (r *Recovery) scan(ctx context.Context, page RecoveryPage, kind string) ([]
 		return nil, RecoveryReport{}, fmt.Errorf("bounded recovery page is required")
 	}
 	var records []Record
-	err := r.engine.store.View(ctx, page.TenantID, func(tx Tx) error {
+	err := r.engine.store.View(ctx, namespace, func(tx Tx) error {
 		records = nil
 		var err error
 		records, err = tx.Scan(kind, page.AfterID, page.Limit)

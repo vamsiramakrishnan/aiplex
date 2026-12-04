@@ -168,3 +168,20 @@ func TestQuotaUnknownTruncatedScanIsLabelledInEveryFormat(t *testing.T) {
 		}
 	}
 }
+
+func TestQuotaOrganizationCommandCarriesTheReviewedWindowAndGrantRevision(t *testing.T) {
+	var calls []spCall
+	spServer(t, &calls, map[string]string{"GET /api/v1/quota/organization/allocations/team": `{"grant":{"revision":4}}`, "PUT /api/v1/quota/organization/allocations/team": `{"amount":9500000,"revision":5}`})
+	if _, err := runSP(t, "", quotaCmd(), "organization", "get", "team"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runSP(t, "", quotaCmd(), "organization", "set", "team", "--window-start", "2026-12-01T09:00:00+09:00", "--expected-revision", "4", "--amount", "9500000"); err != nil {
+		t.Fatal(err)
+	}
+	if len(calls) != 2 || calls[0].query != "" || calls[1].ifMatch != `"4"` || calls[1].query != "window_start=2026-12-01T00%3A00%3A00Z" || !strings.Contains(calls[1].body, `"amount":9500000`) {
+		t.Fatal(calls)
+	}
+	if _, err := runSP(t, "", quotaCmd(), "organization", "set", "team", "--expected-revision", "4", "--amount", "0"); err == nil || len(calls) != 2 {
+		t.Fatal("undated allocation sent", err, calls)
+	}
+}

@@ -85,6 +85,7 @@ const sidebars: SidebarsConfig = {
             L('quotaplex-core', 'Core'),
             L('quotaplex-integration', 'Managed execution'),
             L('quotaplex-administration', 'Administration'),
+            L('organization-allocation', 'Organization allocation'),
             L('quotaplex-execution-coverage', 'Execution coverage'),
             L('quotaplex-prerequisites', 'Requirements and limits'),
             L('quotaplex-allocation-and-metering', 'Allocation and metering'),
