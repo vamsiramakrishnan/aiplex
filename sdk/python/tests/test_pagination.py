@@ -90,3 +90,33 @@ def test_iter_empty_first_page(fake_api: FakeAPI, client: Client) -> None:
     fake_api.route("GET", "/api/v1/usage/records", json={"records": []})
     assert list(client.iter_usage_records()) == []
     assert len(fake_api.requests) == 1
+
+
+@pytest.mark.parametrize("kind", ["usage", "access_points", "subjects"])
+def test_iterators_refuse_nonconsecutive_cursor_cycles(fake_api: FakeAPI, client: Client, kind: str) -> None:
+    path, field, iterator = _iterator_case(client, kind)
+    for number, cursor in enumerate(["cursor_a", "cursor_b", "cursor_a"], 1):
+        fake_api.route("GET", path, json={field: [{"id": str(number)}], "next_cursor": cursor})
+    assert [next(iterator).id for _ in range(3)] == ["1", "2", "3"]
+    with pytest.raises(AiplexError) as error:
+        next(iterator)
+    assert error.value.code == "pagination_stalled"
+    assert len(fake_api.requests) == 3
+
+
+@pytest.mark.parametrize("kind", ["usage", "access_points", "subjects"])
+def test_iterators_follow_empty_pages_with_a_cursor(fake_api: FakeAPI, client: Client, kind: str) -> None:
+    path, field, iterator = _iterator_case(client, kind)
+    fake_api.route("GET", path, json={field: [], "next_cursor": "after_empty_page"})
+    fake_api.route("GET", path, json={field: [{"id": "visible"}]})
+    assert [record.id for record in iterator] == ["visible"]
+    assert len(fake_api.requests) == 2
+    assert fake_api.requests[1].query["cursor"] == "after_empty_page"
+
+
+def _iterator_case(client: Client, kind: str):
+    if kind == "usage":
+        return "/api/v1/usage/records", "records", client.iter_usage_records()
+    if kind == "access_points":
+        return "/api/v1/overview/access-points", "access_points", client.iter_overview_access_points()
+    return "/api/v1/overview/subjects", "subjects", client.iter_overview_subjects("user")

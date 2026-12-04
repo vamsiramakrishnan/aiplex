@@ -137,6 +137,11 @@ existence when the connection is saved.
 | `token_exchange` | RFC 8693 exchange of the caller's verified token for a downstream audience. Cached per caller and never shared across principals. | `token_endpoint` (required), `audience` or `resource` (one required), `scopes`, `subject_token_type` (JWT, access token or ID token URN; default JWT), `requested_token_type` (access token or JWT URN; default access token), `client_id`, `client_secret_ref` and `client_auth_method` (the last two must be given together with `client_id`) |
 | `google_id_token` | A workload-issued Google ID token for a fixed audience, from an operator identity profile of type `gcp-adc`. | `audience` (required, fixed URL or identifier), `identity_ref` (required; the profile's `allowed_origins` must include the connection's resource) |
 
+Token exchange uses the exact inbound credential accepted by the identity middleware, with its
+verified expiry. It never selects a credential again from request headers. An ignored IAP header
+cannot replace a verified bearer token, and an identity without verified credential provenance
+cannot initiate an exchange.
+
 Field rules that are enforced:
 
 - A field that does not apply to the chosen type is rejected. For example, `prefix`

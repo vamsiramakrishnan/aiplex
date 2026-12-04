@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 
@@ -60,8 +61,8 @@ func (a *usageAdapter) Get(ctx context.Context, tenant, id string) (usageledger.
 	var raw string
 	err := a.s.db.QueryRowContext(
 		ctx,
-		a.s.rebind(`SELECT record_json FROM usage_ledger_records WHERE tenant_id = ? AND id = ?`),
-		tenant, id,
+		a.s.rebind(`SELECT record_json FROM usage_ledger_records WHERE tenant_id = ? AND id = ? AND started_at_ns >= ?`),
+		tenant, id, time.Now().UTC().Add(-a.retention).UnixNano(),
 	).Scan(&raw)
 	if scanErrNotFound(err) {
 		return usageledger.Record{}, usageledger.ErrNotFound
@@ -123,10 +124,12 @@ func (a *usageAdapter) List(ctx context.Context, tenant string, q usageledger.Qu
 	addEq("cost_basis", f.CostBasis)
 	addEq("harness", f.Harness)
 
-	if !f.Since.IsZero() {
-		where = append(where, "started_at_ns >= ?")
-		args = append(args, f.Since.UTC().UnixNano())
+	since := f.Since
+	if cutoff := time.Now().UTC().Add(-a.retention); since.Before(cutoff) {
+		since = cutoff
 	}
+	where = append(where, "started_at_ns >= ?")
+	args = append(args, since.UTC().UnixNano())
 	if !f.Until.IsZero() {
 		where = append(where, "started_at_ns < ?")
 		args = append(args, f.Until.UTC().UnixNano())
@@ -137,8 +140,8 @@ func (a *usageAdapter) List(ctx context.Context, tenant string, q usageledger.Qu
 		args = append(args, ns, ns, cursor.ID)
 	}
 
-	// Pull in batches so post-filters (tags, budget_ids, visibility, usage_bound, hook_decision, resource/skill filters)
-	// never artificially truncate a page.
+	// Bound each scan. Sparse post-filters may produce a short or empty page;
+	// return the last scanned position so callers can reach older matches.
 	needsPostFilter := f.BudgetID != "" || f.UsageBound != "" || len(f.Tags) > 0 || f.HookDecision != "" || f.Batch != nil || len(f.Visibility) > 0 ||
 		f.ResourceID != "" || f.Operation != "" || f.ResourceDigest != "" || f.SkillName != "" || f.ParentRequestID != ""
 	sqlLimit := limit + 1
@@ -158,6 +161,8 @@ func (a *usageAdapter) List(ctx context.Context, tenant string, q usageledger.Qu
 
 	out := make([]usageledger.Record, 0, limit)
 	hasMore := false
+	scanned := 0
+	var last usageledger.Record
 	for rows.Next() {
 		var raw string
 		if err := rows.Scan(&raw); err != nil {
@@ -167,6 +172,8 @@ func (a *usageAdapter) List(ctx context.Context, tenant string, q usageledger.Qu
 		if err := json.Unmarshal([]byte(raw), &rec); err != nil {
 			return usageledger.Page{}, err
 		}
+		scanned++
+		last = rec
 		if !f.Matches(rec) {
 			continue
 		}
@@ -182,6 +189,8 @@ func (a *usageAdapter) List(ctx context.Context, tenant string, q usageledger.Qu
 	page := usageledger.Page{Records: out}
 	if hasMore && len(out) > 0 {
 		page.NextCursor = usageledger.EncodeCursor(out[len(out)-1])
+	} else if needsPostFilter && scanned == sqlLimit {
+		page.NextCursor = usageledger.EncodeCursor(last)
 	}
 	return page, nil
 }
@@ -190,13 +199,17 @@ func (a *usageAdapter) BackfillCost(ctx context.Context, tenant, id string, cost
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
+	if err := cost.Validate(); err != nil || cost.Basis == usageledger.BasisUnknown {
+		return false, fmt.Errorf("backfilled cost must be a valid known cost")
+	}
 	updated := false
 	err := a.s.withWriteTx(ctx, true, func(tx *sql.Tx) error {
+		updated = false
 		var raw string
 		err := tx.QueryRowContext(
 			ctx,
-			a.s.rebind(`SELECT record_json FROM usage_ledger_records WHERE tenant_id = ? AND id = ?`),
-			tenant, id,
+			a.s.rebind(`SELECT record_json FROM usage_ledger_records WHERE tenant_id = ? AND id = ? AND started_at_ns >= ?`),
+			tenant, id, time.Now().UTC().Add(-a.retention).UnixNano(),
 		).Scan(&raw)
 		if scanErrNotFound(err) {
 			return usageledger.ErrNotFound
@@ -231,7 +244,10 @@ func (a *usageAdapter) BackfillCost(ctx context.Context, tenant, id string, cost
 		updated = true
 		return nil
 	})
-	return updated, err
+	if err != nil {
+		return false, err
+	}
+	return updated, nil
 }
 
 type feedbackAdapter struct {
@@ -272,14 +288,14 @@ func (a *feedbackAdapter) Latest(ctx context.Context, tenant string, recordIDs [
 		return out, nil
 	}
 	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(recordIDs)), ",")
-	args := make([]any, 0, len(recordIDs)+1)
-	args = append(args, tenant)
+	args := make([]any, 0, len(recordIDs)+2)
+	args = append(args, tenant, time.Now().UTC().UnixNano())
 	for _, id := range recordIDs {
 		args = append(args, id)
 	}
 	rows, err := a.s.db.QueryContext(
 		ctx,
-		a.s.rebind(`SELECT record_id, feedback_json FROM usage_feedback WHERE tenant_id = ? AND record_id IN (`+placeholders+`) ORDER BY record_id ASC, created_at_ns DESC, id DESC`),
+		a.s.rebind(`SELECT record_id, feedback_json FROM usage_feedback WHERE tenant_id = ? AND expires_at_ns >= ? AND record_id IN (`+placeholders+`) ORDER BY record_id ASC, created_at_ns DESC, id DESC`),
 		args...,
 	)
 	if err != nil {
@@ -312,8 +328,8 @@ func (a *feedbackAdapter) History(ctx context.Context, tenant, recordID string, 
 	}
 	rows, err := a.s.db.QueryContext(
 		ctx,
-		a.s.rebind(`SELECT feedback_json FROM usage_feedback WHERE tenant_id = ? AND record_id = ? ORDER BY created_at_ns DESC, id DESC LIMIT ?`),
-		tenant, recordID, limit,
+		a.s.rebind(`SELECT feedback_json FROM usage_feedback WHERE tenant_id = ? AND record_id = ? AND expires_at_ns >= ? ORDER BY created_at_ns DESC, id DESC LIMIT ?`),
+		tenant, recordID, time.Now().UTC().UnixNano(), limit,
 	)
 	if err != nil {
 		return nil, err

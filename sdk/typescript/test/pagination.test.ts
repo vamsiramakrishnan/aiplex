@@ -122,3 +122,44 @@ describe("Pagination iterators", () => {
     expect(empty).toEqual([]);
   });
 });
+
+for (const kind of ["usage", "access_points", "subjects"] as const) {
+  function setup(c: AiplexClient): [string, string, AsyncGenerator<{ id: string }> ] {
+    if (kind === "usage") return ["/api/v1/usage/records", "records", c.iterUsageRecords()];
+    if (kind === "access_points") return ["/api/v1/overview/access-points", "access_points", c.iterOverviewAccessPoints()];
+    return ["/api/v1/overview/subjects", "subjects", c.iterOverviewSubjects("user")];
+  }
+
+  it(`${kind} stops a nonconsecutive cursor cycle before refetching a page`, async () => {
+    const api = await startFakeApi();
+    try {
+      const [path, field, iterator] = setup(new AiplexClient({ baseUrl: api.url, token: "test-token" }));
+      api.route("GET", path, ...["cursor_a", "cursor_b", "cursor_a"].map((next_cursor, i) => ({
+        json: { kind: "user", [field]: [{ kind: "user", id: String(i + 1) }], next_cursor },
+      })));
+      for (let i = 1; i <= 3; i++) expect((await iterator.next()).value?.id).toBe(String(i));
+      await expect(iterator.next()).rejects.toMatchObject({ code: "pagination_stalled" });
+      expect(api.requests).toHaveLength(3);
+    } finally {
+      await api.close();
+    }
+  });
+
+  it(`${kind} follows an empty page with a continuation cursor`, async () => {
+    const api = await startFakeApi();
+    try {
+      const [path, field, iterator] = setup(new AiplexClient({ baseUrl: api.url, token: "test-token" }));
+      api.route("GET", path,
+        { json: { kind: "user", [field]: [], next_cursor: "after_empty_page" } },
+        { json: { kind: "user", [field]: [{ kind: "user", id: "visible" }] } },
+      );
+      const ids: string[] = [];
+      for await (const item of iterator) ids.push(item.id);
+      expect(ids).toEqual(["visible"]);
+      expect(api.requests).toHaveLength(2);
+      expect(api.requests[1]?.query.cursor).toBe("after_empty_page");
+    } finally {
+      await api.close();
+    }
+  });
+}

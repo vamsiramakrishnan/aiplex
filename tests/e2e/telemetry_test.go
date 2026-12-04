@@ -138,6 +138,8 @@ func TestTelemetryEndToEnd(t *testing.T) {
 	t.Cleanup(func() { srv.Close() })
 	e := start(t, func(o *devstack.Options) {
 		o.Env = append(o.Env, "OTEL_EXPORTER_OTLP_ENDPOINT="+receiverURL, "OTEL_BSP_SCHEDULE_DELAY=100", "OTEL_METRIC_EXPORT_INTERVAL=500")
+		// Span assertions must not inherit a developer's sampling policy.
+		o.Env = append(o.Env, "OTEL_TRACES_SAMPLER=always_on")
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()

@@ -145,6 +145,11 @@ func newAuthzServer(t *testing.T, mutate ...func(*config.Config)) *authzServer {
 
 func newAuthzServerWithResources(t *testing.T, resourceStore resources.Store, mutate ...func(*config.Config)) *authzServer {
 	t.Helper()
+	return newAuthzServerWithOptions(t, resourceStore, serverOptions{}, mutate...)
+}
+
+func newAuthzServerWithOptions(t *testing.T, resourceStore resources.Store, opts serverOptions, mutate ...func(*config.Config)) *authzServer {
+	t.Helper()
 	registryURL := httptest.NewServer(http.NotFoundHandler())
 	t.Cleanup(registryURL.Close)
 	hydra := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -171,7 +176,8 @@ func newAuthzServerWithResources(t *testing.T, resourceStore resources.Store, mu
 		m(cfg)
 	}
 	validator := auth.NewWIFValidator(memory, auth.WIFConfig{Verifier: authzVerifier{}, TrustedIssuers: []string{authzIssuer}, WorkforcePoolID: "people", IsWorkforce: true})
-	srv, err := newServer(context.Background(), cfg, serverOptions{store: store, identity: validator, officialRegistryURL: registryURL.URL})
+	opts.store, opts.identity, opts.officialRegistryURL = store, validator, registryURL.URL
+	srv, err := newServer(context.Background(), cfg, opts)
 	if err != nil {
 		t.Fatal(err)
 	}

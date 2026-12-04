@@ -189,11 +189,9 @@ func (v *WIFValidator) ExtractIdentityWithContext(r *http.Request) (*models.WIFI
 	// federation verifier is configured, so an unconfigured deployment never lets
 	// a spoofed IAP header shadow a valid Authorization: Bearer credential.
 	token := ""
-	fromIAPHeader := false
 	if v.acceptIAPHeader || v.federation != nil {
 		if iapTok := r.Header.Get("X-Goog-Iap-Jwt-Assertion"); iapTok != "" {
 			token = iapTok
-			fromIAPHeader = true
 		}
 	}
 	if token == "" {
@@ -203,8 +201,6 @@ func (v *WIFValidator) ExtractIdentityWithContext(r *http.Request) (*models.WIFI
 		}
 		token = strings.TrimPrefix(auth, "Bearer ")
 	}
-	_ = fromIAPHeader
-
 	if v.configErr != nil {
 		return nil, r.Context(), v.configErr
 	}
@@ -506,9 +502,10 @@ func (v *WIFValidator) resolveBindings(identity *models.WIFIdentity, bindings []
 	scopeSet := make(map[string]bool)
 
 	for _, binding := range bindings {
-		// Bare group labels are not globally unique. Multi-domain deployments must
-		// scope each binding to its identity source to prevent cross-IdP collisions.
-		if len(v.sources) > 1 && (binding.Provider == "" || binding.PoolID == "") {
+		// Bare group labels are not globally unique. Federation can add identity
+		// domains at runtime even with zero or one static source, so its enabled
+		// fallback requires the same issuer/pool pins as multiple static sources.
+		if (len(v.sources) > 1 || v.federation != nil) && (binding.Provider == "" || binding.PoolID == "") {
 			continue
 		}
 		if !groupSet[binding.Group] || (binding.Provider != "" && binding.Provider != identity.Provider) || (binding.PoolID != "" && binding.PoolID != identity.PoolID) {

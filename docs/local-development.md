@@ -3,7 +3,7 @@
 `aiplex dev` runs AIPlex on one machine, with no Docker, no cloud account and no network access
 beyond the loopback interface. It starts the API in development mode, a mock model provider, a
 mock MCP server and a local token issuer. It creates a small set of resources through the normal
-APIs and keeps them in memory. This page covers the command, its flags and output, the developer
+APIs and keeps them in memory by default, or in local SQLite with `--persist`. This page covers the command, its flags and output, the developer
 identity, real provider keys, where local state lives, what is not available, the loopback rule,
 and the end-to-end harness and demo.
 
@@ -24,7 +24,7 @@ The implementation is in `cmd/aiplex-cli/cmd_dev.go`, `cmd/aiplex-cli/cmd_dev_tr
 
 | Part | Where it listens | Notes |
 | --- | --- | --- |
-| `aiplex-api` in development mode | `127.0.0.1`, port from `--port` (default `8080`) | In-memory stores. Started with the environment described in [the dev API environment](#the-dev-api-environment). |
+| `aiplex-api` in development mode | `127.0.0.1`, port from `--port` (default `8080`) | In-memory stores by default; local SQLite with `--persist`. Started with the environment described in [the dev API environment](#the-dev-api-environment). |
 | Local token issuer | `127.0.0.1`, a free port | Serves `/.well-known/jwks.json` and `/.well-known/openid-configuration`. Issues the developer token. |
 | Mock model provider | `127.0.0.1`, a free port | Speaks the OpenAI Chat Completions, OpenAI Responses, Anthropic Messages and Gemini generateContent wires, one model on each. Replies are deterministic. |
 | Mock MCP server | `127.0.0.1`, a free port | Three tools: `echo`, `add` and `reset_counter`. |
@@ -58,6 +58,41 @@ The second mock provider (`Mock B`) serves `local-models-b`. Its replies start w
 
 The access point is at `$AIPLEX_URL/ap/local`. See [access points](access-points.md).
 
+## Persistent restarts
+
+`aiplex dev --persist` reuses the local SQLite database. Existing access-point
+restrictions, routing, tool allowlists, credential references, model controls and
+prices survive a stop/start. Resources that are missing are initialized with the
+current seed defaults; restarting is not a reset of an existing specification.
+
+The built-in IDs reserve these endpoint fields for the launcher, which allocates
+new loopback ports at startup:
+
+| Built-in resource | Launcher-owned fields |
+| --- | --- |
+| `local-models`, `local-models-b`, `local-messages`, `local-responses`, `local-gemini` | `surface.origin` when the selected provider is a local mock |
+| `local-tools`, `local-tools-keyed` | `resource_url`, `execution.endpoint` |
+| `local-agent` | `endpoint` |
+
+Only those fields are refreshed, using the resource's current revision. Other
+stored fields are preserved, including additional model IDs and fields a newer
+API version introduced. Access points and prices receive no update just because
+the stack restarted. Real-provider origins are preserved. Resources under custom
+IDs are never reseeded or rewired.
+
+Use a custom ID if you want to point a built-in resource at your own service:
+its built-in ID reserves the listed endpoint fields even if you edit them. A
+stored model surface must still match the selected provider and wire, and include
+the model chosen by `--model` (or its default). An incompatible surface stops
+startup with guidance; the launcher does not replace its provider, models or
+credentials. Keep matching startup flags, or copy and deliberately replace the
+old built-in resource. `--no-tools` skips tool seeding; it does not remove existing
+persisted tool connections or access-point bindings.
+
+Endpoint refreshes are individual revision-checked API writes, not one
+transaction across the seed set. If startup fails midway, completed endpoint
+refreshes may remain; no other stored settings are reset.
+
 ## Flags
 
 From the cobra definitions in `cmd/aiplex-cli/cmd_dev.go`:
@@ -77,7 +112,8 @@ From the cobra definitions in `cmd/aiplex-cli/cmd_dev.go`:
 | `-d`, `--detach` | off | Run in the background. Output goes to `~/.aiplex/dev.log`. Stop it with `aiplex dev stop`. |
 | `--allow-origin` | none | Extra upstream origin the local API may call, for example `https://mcp.example.com`. Repeatable. The loopback mock upstreams and the public OpenAI, Anthropic and Gemini APIs are always allowed. |
 | `--otel` | off | OTLP/HTTP endpoint of a collector you run, for example `http://127.0.0.1:4318`. Sets `OTEL_EXPORTER_OTLP_ENDPOINT` for the local API. Without it nothing is exported. See [observability](observability.md). |
-| `--quota` | off | Enables request budgets on mock models, tools and the agent. Counters reset on restart. |
+| `--quota` | off | Enables request budgets on mock models, tools and the agent. Counters reset on restart unless `--persist` is set. |
+| `--persist` | off | Keeps resources, usage, quota state and audit records in SQLite WAL at `~/.aiplex/dev/aiplex.db`. See [persistent restarts](#persistent-restarts). |
 | `--quota-tariff` | off | Enables QuotaPlex and a mock USD tariff on all seeded mock model surfaces (`local-models`, `local-models-b`, `local-messages`, `local-responses`, `local-gemini`: 0.001/request) and seeded tool connections (`local-tools`, `local-tools-keyed`: 0.002/call). Try the [shared spend example](../examples/budgets/README.md). |
 
 `aiplex dev` has five subcommands. `try`, `env`, `status` and `stop` take only global flags.
@@ -112,7 +148,10 @@ The command looks for the API binary in this order:
    `~/.aiplex/bin/aiplex-api`.
 5. `aiplex-api` on `PATH`.
 
-If none is found, the command stops and says how to install or build it.
+If none is found, the command stops and says how to install or build it. A supplied
+relative binary path is resolved against the caller's working directory before
+the API starts in its generated configuration directory. The resolved executable
+is retained for restarts.
 
 ## Real provider keys
 
@@ -454,7 +493,11 @@ ones above. The removed list is in `filterEnv` (`internal/devstack/stack.go`). I
 `AIPLEX_TENANT_ID`, `AIPLEX_QUOTA_FILE`, `AIPLEX_MODULES`, `AIPLEX_IDENTITY_PROVIDERS_FILE`,
 `AIPLEX_USER_FEDERATION`, `AIPLEX_AGENT_FEDERATION`, `AIPLEX_AGENT_FEDERATION_AUDIENCE`,
 `HYDRA_ADMIN_URL`, the Firestore and GCP project variables, `KUBERNETES_SERVICE_HOST`, the TLS file
-variables and `CONSOLE_ORIGINS`. Other variables from your shell are inherited by the API.
+variables and `CONSOLE_ORIGINS`. It also removes `AIPLEX_STORAGE_BACKEND`,
+`AIPLEX_DATABASE_URL` and `AIPLEX_SQLITE_PATH` inherited from the shell, so a local
+unauthenticated API cannot pick up a production SQL connection. `--persist` then
+sets its own local SQLite backend and path explicitly. Other variables from your
+shell are inherited by the API.
 
 ## `aiplex dev env`
 
@@ -486,7 +529,7 @@ After the stack is ready, `aiplex dev` prints a summary. Its lines are:
 
 | Line | Meaning |
 | --- | --- |
-| `API` | The URL, with `development mode, in memory, loopback only`. |
+| `API` | The URL, with the development storage mode and loopback-only listener. |
 | `You` | The developer email, as admin, with the token lifetime. |
 | `Models` | The models on the access point and the wire each one speaks. With the mock provider, the four mock models. For a real provider, its one model, and the environment variable the key came from. |
 | `Tools` | The tool connection and its tools. Absent with `--no-tools`. |
@@ -548,13 +591,15 @@ Everything is under `~/.aiplex/` (`cliconfig.Dir`), except the generated configu
 | `~/.aiplex/dev.json` | URL, context, access point, model, protocol, process ID, Console URL. No secrets. | Written at start, removed on stop. |
 | `~/.aiplex/dev.log` | The output of a `--detach` run: the summary and the background pid. | Truncated at each start. Kept after stop. |
 | `~/.aiplex/dev-api.log` | The API's output. | Truncated at each start. Kept after stop. |
+| `~/.aiplex/dev/aiplex.db` (and SQLite WAL files) | Local resources, usage, quota state and audit records with `--persist`. | Kept after stop and reused on the next `--persist` start. |
 | `~/.aiplex/credentials.json` | The developer token, encrypted, under the context name. | Removed on stop. |
 | `~/.aiplex/config.json` | CLI contexts. | Context restored on stop. |
 | `~/.aiplex/bin/aiplex-api` | The API binary built from source. | Kept until rebuilt. |
 | A temporary `aiplex-dev-*` directory | Generated connections file and role-binding file. No secrets. | Removed on stop. |
 
-The API keeps no state across runs. Stores are in memory and are discarded on stop. The in-memory usage ledger
-keeps at most 100,000 records per tenant (`pkg/usageledger/memory.go`).
+Without `--persist`, stores are in memory and are discarded on stop. The in-memory
+usage ledger keeps at most 100,000 records per tenant (`pkg/usageledger/memory.go`).
+With `--persist`, the local SQLite database survives; see [persistent restarts](#persistent-restarts).
 
 ## What is not available locally
 
@@ -563,7 +608,7 @@ The summary and the environment filter define these limits:
 | Area | Local behavior |
 | --- | --- |
 | Quota | Off unless `--quota` or `--quota-tariff` is given (see the flags table). The quota file variable is removed from the API's environment. |
-| Persistence | None. Stores are in memory. The stack does not use Firestore, AlloyDB or a cloud secret store. |
+| Persistence | Local SQLite with `--persist`; otherwise in-memory stores. The stack does not use Firestore, AlloyDB or a cloud secret store. |
 | Identity provider | Only the local issuer. Hydra and Kratos are not used. Agent registrations are kept in the local registry only, because `HYDRA_ADMIN_URL` is not set. |
 | Federation | Turned on, against the three stand-in providers described in [identity federation](#identity-federation). No external identity provider, directory (group lookup) or real provider metadata is used; real ones have not been tried through this stack. |
 | Skills, deployed A2A agent instances | None. The no-op Kubernetes client deploys nothing, so `aiplex skills servers` and `aiplex a2a agents` are empty; see [skills and deployed instances](#skills-and-deployed-instances). |

@@ -31,8 +31,8 @@ BINARY_CLI  := bin/aiplex
 GO          := go
 GOFLAGS     := -trimpath
 VERSION     := $(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
-COMMIT      := $(shell git rev-parse --short HEAD 2>/dev/null || echo "unknown")
-LDFLAGS     := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT)
+AIPLEX_BUILD_COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null || echo "unknown")
+LDFLAGS     := -s -w -X main.version=$(VERSION) -X main.commit=$(AIPLEX_BUILD_COMMIT)
 
 # ─── Help ───────────────────────────────────────────────
 
@@ -168,7 +168,7 @@ console: ## Build React console
 	@echo "Console built: console/built/ (run make build-cli to embed it in bin/aiplex)"
 
 console-dev: ## Start React dev server
-	cd console && npm start
+	cd console && npm run dev
 
 # ─── Infrastructure (Terraform) ─────────────────────────
 

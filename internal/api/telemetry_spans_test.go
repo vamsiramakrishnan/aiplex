@@ -34,7 +34,7 @@ func (u *upstreamTrace) seen() []string {
 func installSpans(t *testing.T, propagate bool) *tracetest.InMemoryExporter {
 	t.Helper()
 	exporter := tracetest.NewInMemoryExporter()
-	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter), sdktrace.WithSampler(sdktrace.AlwaysSample()))
 	t.Cleanup(telemetry.UseTracerProviderForTest(tp, propagate))
 	return exporter
 }

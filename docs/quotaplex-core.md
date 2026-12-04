@@ -143,6 +143,21 @@ overruns are retained as consumed debt and flagged `settled_overrun`; they are n
 discarded to preserve a limit. Unpriced/overflowing terminal usage fails its
 acknowledgement and leaves outstanding exposure for retry or reconciliation.
 
+Nested managed calls can share an active parent's concurrency permit without
+reserving another slot. The child plan pins `owner_attempt_id` to the original
+owner, and that owner records a reference for each live descendant. Finishing
+the parent's request accounting does not free a permit still used by an admitted,
+dispatching or unknown child. The final child settlement or undispatched abort
+releases it. Siblings and nested descendants keep separate request, rate and
+spending accounting; only the matching concurrency permit is shared.
+
+**Upgrade boundary:** plans written before shared permit ownership was recorded
+can contain zero concurrency demand without `owner_attempt_id`. Drain or
+reconcile those active attempts with the existing version before upgrading all
+replicas together. The new engine refuses to extend or release an unproven shared
+permit; it does not infer ownership from a global active count. Non-shared plans
+remain compatible.
+
 `EnqueueTerminal` separately acknowledges durable terminal evidence and returns a
 `UsageAcknowledgement`. `ProcessTerminal` settles it idempotently; pending evidence
 retains its exposure. `NewRecovery` supplies bounded outbox, attempt and loan

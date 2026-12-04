@@ -26,7 +26,7 @@ func TestAPIUpsertUpdatesExistingResourceWithETag(t *testing.T) {
 			}
 			w.Header().Set("ETag", `"1"`)
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{"id":"local"}`))
+			_, _ = w.Write([]byte(`{"id":"local-models","spec":{"surface":{"id":"local-models","origin":"http://127.0.0.1:10001","protocol":"openai-chat","provider":{"id":"openai-compatible"},"models":["mock-gpt"]},"auth":{"type":"none"}}}`))
 		case http.MethodPut:
 			ifMatch := r.Header.Get("If-Match")
 			if revision == 0 && ifMatch == "0" {
@@ -52,11 +52,19 @@ func TestAPIUpsertUpdatesExistingResourceWithETag(t *testing.T) {
 	api := API{URL: srv.URL, Token: "dev-tok", HTTP: srv.Client()}
 
 	// First call creates with If-Match: 0.
-	if err := api.Upsert(context.Background(), "/api/v1/llm/surfaces/local-models", map[string]any{"id": "local-models"}); err != nil {
+	first, _, err := SurfaceSpec(SeedSurface, "mock", "http://127.0.0.1:10001", MockModel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := api.Upsert(context.Background(), "/api/v1/llm/surfaces/local-models", first); err != nil {
 		t.Fatalf("first Upsert failed: %v", err)
 	}
 	// Second call hits 409 on If-Match: 0, reads ETag "1", and succeeds with If-Match: "1".
-	if err := api.Upsert(context.Background(), "/api/v1/llm/surfaces/local-models", map[string]any{"id": "local-models"}); err != nil {
+	second, _, err := SurfaceSpec(SeedSurface, "mock", "http://127.0.0.1:20001", MockModel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := api.Upsert(context.Background(), "/api/v1/llm/surfaces/local-models", second); err != nil {
 		t.Fatalf("second Upsert failed: %v", err)
 	}
 	mu.Lock()

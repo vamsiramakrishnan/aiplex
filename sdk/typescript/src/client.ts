@@ -190,6 +190,31 @@ function validateId(id: string, name = "id"): void {
   }
 }
 
+/** Reject resource IDs that URL parsing or a proxy could route elsewhere. */
+function encodeResourceId(id: string): string {
+  validateId(id);
+  if (id.trim() !== id || new TextEncoder().encode(id).length > 512) {
+    throw new TypeError("id must be at most 512 UTF-8 bytes without surrounding whitespace");
+  }
+  const encoded = encodeURIComponent(id);
+  let current = encoded;
+  // Keep the same bounded, nested-decoding check as the Go SDK.
+  for (let depth = 0; depth < 8; depth++) {
+    if (current === "." || current === ".." || /[/\\\u0000\r\n]/.test(current)) {
+      throw new TypeError("id must be a single resource path segment");
+    }
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(current);
+    } catch {
+      throw new TypeError("id contains invalid path encoding");
+    }
+    if (decoded === current) return encoded;
+    current = decoded;
+  }
+  throw new TypeError("id contains excessive path encoding");
+}
+
 function validateLimit(limit: number | undefined): void {
   if (limit === undefined) {
     return;
@@ -544,7 +569,7 @@ export class AiplexClient {
    */
   public async getBudgetStatus(id: string): Promise<BudgetStatus> {
     validateId(id, "id");
-    const data = await this.#request("GET", `/api/v1/budgets/${encodeURIComponent(id)}/status`);
+    const data = await this.#request("GET", `/api/v1/budgets/${encodeResourceId(id)}/status`);
     return parseBudgetStatus(data);
   }
 
@@ -552,7 +577,7 @@ export class AiplexClient {
     validateId(id, "id");
     const data = await this.#request(
       "GET",
-      `/api/v1/access-points/${encodeURIComponent(id)}`,
+      `/api/v1/access-points/${encodeResourceId(id)}`,
     );
     return parseAccessPointRecord(data);
   }
@@ -572,7 +597,7 @@ export class AiplexClient {
     const body = toWireAccessPointSpec(spec);
     const data = await this.#request(
       "PUT",
-      `/api/v1/access-points/${encodeURIComponent(spec.id)}`,
+      `/api/v1/access-points/${encodeResourceId(spec.id)}`,
       {
         body,
         headers: { "If-Match": String(revision) },
@@ -589,7 +614,7 @@ export class AiplexClient {
     validateDeleteRevision(revision);
     await this.#request(
       "DELETE",
-      `/api/v1/access-points/${encodeURIComponent(id)}`,
+      `/api/v1/access-points/${encodeResourceId(id)}`,
       {
         headers: { "If-Match": String(revision) },
         expectNoContent: true,
@@ -611,7 +636,7 @@ export class AiplexClient {
     }
     const data = await this.#request(
       "GET",
-      `/api/v1/overview/access-points/${encodeURIComponent(id)}/connect`,
+      `/api/v1/overview/access-points/${encodeResourceId(id)}/connect`,
       { query },
     );
     return parseConnectConfig(data);
@@ -646,6 +671,7 @@ export class AiplexClient {
   }): AsyncGenerator<OverviewAccessPointSummary, void, undefined> {
     validateLimit(options?.limit);
     let cursor: string | undefined;
+    const seenCursors = new Set<string>();
     while (true) {
       const page = await this.listOverviewAccessPoints({
         limit: options?.limit,
@@ -657,13 +683,14 @@ export class AiplexClient {
       if (page.nextCursor === null || page.nextCursor === "") {
         break;
       }
-      if (page.nextCursor === cursor) {
+      if (seenCursors.has(page.nextCursor)) {
         throw new AiplexError({
           statusCode: null,
           code: "pagination_stalled",
-          message: "server returned identical next_cursor",
+          message: "server returned a previously visited next_cursor",
         });
       }
+      seenCursors.add(page.nextCursor);
       cursor = page.nextCursor;
     }
   }
@@ -682,7 +709,7 @@ export class AiplexClient {
     }
     const data = await this.#request(
       "GET",
-      `/api/v1/overview/access-points/${encodeURIComponent(id)}`,
+      `/api/v1/overview/access-points/${encodeResourceId(id)}`,
       { query },
     );
     return parseOverviewAccessPointDetail(data);
@@ -724,6 +751,7 @@ export class AiplexClient {
     validateSubjectKind(kind);
     validateLimit(options?.limit);
     let cursor: string | undefined;
+    const seenCursors = new Set<string>();
     while (true) {
       const page = await this.listOverviewSubjects(kind, {
         since: options?.since,
@@ -736,13 +764,14 @@ export class AiplexClient {
       if (page.nextCursor === null || page.nextCursor === "") {
         break;
       }
-      if (page.nextCursor === cursor) {
+      if (seenCursors.has(page.nextCursor)) {
         throw new AiplexError({
           statusCode: null,
           code: "pagination_stalled",
-          message: "server returned identical next_cursor",
+          message: "server returned a previously visited next_cursor",
         });
       }
+      seenCursors.add(page.nextCursor);
       cursor = page.nextCursor;
     }
   }
@@ -763,7 +792,7 @@ export class AiplexClient {
       path = `/api/v1/overview/subjects/${encodeURIComponent(kind)}`;
       query.set("id", id);
     } else {
-      path = `/api/v1/overview/subjects/${encodeURIComponent(kind)}/${encodeURIComponent(id)}`;
+      path = `/api/v1/overview/subjects/${encodeURIComponent(kind)}/${encodeResourceId(id)}`;
     }
     if (options?.since !== undefined && options.since !== "") {
       query.set("since", options.since);
@@ -802,6 +831,7 @@ export class AiplexClient {
     const limit = options?.limit ?? 100;
     validateLimit(limit);
     let cursor: string | undefined;
+    const seenCursors = new Set<string>();
     while (true) {
       const page = await this.listUsageRecords(filter, { limit, cursor });
       for (const record of page.records) {
@@ -810,13 +840,14 @@ export class AiplexClient {
       if (page.nextCursor === null || page.nextCursor === "") {
         break;
       }
-      if (page.nextCursor === cursor) {
+      if (seenCursors.has(page.nextCursor)) {
         throw new AiplexError({
           statusCode: null,
           code: "pagination_stalled",
-          message: "server returned identical next_cursor",
+          message: "server returned a previously visited next_cursor",
         });
       }
+      seenCursors.add(page.nextCursor);
       cursor = page.nextCursor;
     }
   }
@@ -828,7 +859,7 @@ export class AiplexClient {
     validateId(id, "id");
     const data = await this.#request(
       "GET",
-      `/api/v1/usage/records/${encodeURIComponent(id)}`,
+      `/api/v1/usage/records/${encodeResourceId(id)}`,
     );
     return parseUsageRecord(data);
   }
@@ -914,7 +945,7 @@ export class AiplexClient {
     if (input.comment) body["comment"] = input.comment;
     const data = await this.#request(
       "POST",
-      `/api/v1/usage/records/${encodeURIComponent(recordId)}/feedback`,
+      `/api/v1/usage/records/${encodeResourceId(recordId)}/feedback`,
       { body },
     );
     return parseFeedback(data);
@@ -935,7 +966,7 @@ export class AiplexClient {
     validateId(id, "id");
     const data = await this.#request(
       "GET",
-      `/api/v1/usage/prices/${encodeURIComponent(id)}`,
+      `/api/v1/usage/prices/${encodeResourceId(id)}`,
     );
     return parseModelPriceRecord(data);
   }
@@ -955,7 +986,7 @@ export class AiplexClient {
     const body = toWireModelPrice(price);
     const data = await this.#request(
       "PUT",
-      `/api/v1/usage/prices/${encodeURIComponent(price.id)}`,
+      `/api/v1/usage/prices/${encodeResourceId(price.id)}`,
       {
         body,
         headers: { "If-Match": String(revision) },
@@ -972,7 +1003,7 @@ export class AiplexClient {
     validateDeleteRevision(revision);
     await this.#request(
       "DELETE",
-      `/api/v1/usage/prices/${encodeURIComponent(id)}`,
+      `/api/v1/usage/prices/${encodeResourceId(id)}`,
       {
         headers: { "If-Match": String(revision) },
         expectNoContent: true,
@@ -995,7 +1026,7 @@ export class AiplexClient {
     validateId(id, "id");
     const data = await this.#request(
       "GET",
-      `/api/v1/llm/surfaces/${encodeURIComponent(id)}`,
+      `/api/v1/llm/surfaces/${encodeResourceId(id)}`,
     );
     return parseModelSurface(data);
   }
@@ -1015,7 +1046,7 @@ export class AiplexClient {
     validateId(id, "id");
     const data = await this.#request(
       "GET",
-      `/api/v1/mcp/connections/${encodeURIComponent(id)}`,
+      `/api/v1/mcp/connections/${encodeResourceId(id)}`,
     );
     return parseToolConnection(data);
   }
@@ -1034,7 +1065,7 @@ export class AiplexClient {
    */
   public async getBudget(id: string): Promise<BudgetRecord> {
     validateId(id, "id");
-    const data = await this.#request("GET", `/api/v1/budgets/${encodeURIComponent(id)}`);
+    const data = await this.#request("GET", `/api/v1/budgets/${encodeResourceId(id)}`);
     return parseBudgetRecord(data);
   }
 
@@ -1049,7 +1080,7 @@ export class AiplexClient {
     }
     validateId(spec.id, "spec.id");
     validatePutRevision(revision);
-    const data = await this.#request("PUT", `/api/v1/budgets/${encodeURIComponent(spec.id)}`, {
+    const data = await this.#request("PUT", `/api/v1/budgets/${encodeResourceId(spec.id)}`, {
       body: spec,
       headers: { "If-Match": String(revision) },
     });
@@ -1063,7 +1094,7 @@ export class AiplexClient {
   public async deleteBudget(id: string, revision: number): Promise<void> {
     validateId(id, "id");
     validateDeleteRevision(revision);
-    await this.#request("DELETE", `/api/v1/budgets/${encodeURIComponent(id)}`, {
+    await this.#request("DELETE", `/api/v1/budgets/${encodeResourceId(id)}`, {
       headers: { "If-Match": String(revision) },
       expectNoContent: true,
     });
@@ -1097,7 +1128,7 @@ export class AiplexClient {
       throw new TypeError("spec must be a ModelSurfaceSpec object");
     }
     validatePutRevision(revision);
-    const data = await this.#request("PUT", `/api/v1/llm/surfaces/${encodeURIComponent(id)}`, {
+    const data = await this.#request("PUT", `/api/v1/llm/surfaces/${encodeResourceId(id)}`, {
       body: spec,
       headers: { "If-Match": String(revision) },
     });
@@ -1110,7 +1141,7 @@ export class AiplexClient {
   public async deleteModelSurface(id: string, revision: number): Promise<void> {
     validateId(id, "id");
     validateDeleteRevision(revision);
-    await this.#request("DELETE", `/api/v1/llm/surfaces/${encodeURIComponent(id)}`, {
+    await this.#request("DELETE", `/api/v1/llm/surfaces/${encodeResourceId(id)}`, {
       headers: { "If-Match": String(revision) },
       expectNoContent: true,
     });
@@ -1124,7 +1155,7 @@ export class AiplexClient {
     validateId(id, "id");
     const data = await this.#request(
       "GET",
-      `/api/v1/llm/surfaces/${encodeURIComponent(id)}/capacity`,
+      `/api/v1/llm/surfaces/${encodeResourceId(id)}/capacity`,
     );
     return parseSurfaceCapacity(data);
   }
@@ -1146,7 +1177,7 @@ export class AiplexClient {
       throw new TypeError("spec.id must equal id");
     }
     validatePutRevision(revision);
-    const data = await this.#request("PUT", `/api/v1/mcp/connections/${encodeURIComponent(id)}`, {
+    const data = await this.#request("PUT", `/api/v1/mcp/connections/${encodeResourceId(id)}`, {
       body: spec,
       headers: { "If-Match": String(revision) },
     });
@@ -1159,7 +1190,7 @@ export class AiplexClient {
   public async deleteToolConnection(id: string, revision: number): Promise<void> {
     validateId(id, "id");
     validateDeleteRevision(revision);
-    await this.#request("DELETE", `/api/v1/mcp/connections/${encodeURIComponent(id)}`, {
+    await this.#request("DELETE", `/api/v1/mcp/connections/${encodeResourceId(id)}`, {
       headers: { "If-Match": String(revision) },
       expectNoContent: true,
     });
@@ -1178,7 +1209,7 @@ export class AiplexClient {
    */
   public async getHookPolicy(id: string): Promise<HookPolicyRecord> {
     validateId(id, "id");
-    const data = await this.#request("GET", `/api/v1/hooks/policies/${encodeURIComponent(id)}`);
+    const data = await this.#request("GET", `/api/v1/hooks/policies/${encodeResourceId(id)}`);
     return parseHookPolicyRecord(data);
   }
 
@@ -1194,7 +1225,7 @@ export class AiplexClient {
     validatePutRevision(revision);
     const data = await this.#request(
       "PUT",
-      `/api/v1/hooks/policies/${encodeURIComponent(policy.id)}`,
+      `/api/v1/hooks/policies/${encodeResourceId(policy.id)}`,
       { body: policy, headers: { "If-Match": String(revision) } },
     );
     return parseHookPolicyRecord(data);
@@ -1206,7 +1237,7 @@ export class AiplexClient {
   public async deleteHookPolicy(id: string, revision: number): Promise<void> {
     validateId(id, "id");
     validateDeleteRevision(revision);
-    await this.#request("DELETE", `/api/v1/hooks/policies/${encodeURIComponent(id)}`, {
+    await this.#request("DELETE", `/api/v1/hooks/policies/${encodeResourceId(id)}`, {
       headers: { "If-Match": String(revision) },
       expectNoContent: true,
     });
@@ -1223,7 +1254,7 @@ export class AiplexClient {
     const body = toWireHookPolicyTest(sample);
     const data = await this.#request(
       "POST",
-      `/api/v1/hooks/policies/${encodeURIComponent(id)}/test`,
+      `/api/v1/hooks/policies/${encodeResourceId(id)}/test`,
       { body },
     );
     return parseHookPolicyTestResult(data);
@@ -1245,7 +1276,7 @@ export class AiplexClient {
     validateId(recordId, "recordId");
     const data = await this.#request(
       "GET",
-      `/api/v1/usage/records/${encodeURIComponent(recordId)}/feedback`,
+      `/api/v1/usage/records/${encodeResourceId(recordId)}/feedback`,
     );
     if (data === null || typeof data !== "object" || Array.isArray(data)) {
       throw new AiplexError({

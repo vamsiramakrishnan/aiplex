@@ -147,7 +147,7 @@ func TestSQLiteUsageLedgerBackfillFeedbackAndAudit(t *testing.T) {
 	defer store.Close()
 
 	ledger := store.UsageLedger(24 * time.Hour)
-	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Add(-time.Minute)
 	inTok, outTok := int64(100), int64(50)
 	rec := usageledger.Record{
 		ID:            "rec_1",
