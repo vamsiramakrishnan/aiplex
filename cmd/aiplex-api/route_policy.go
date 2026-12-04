@@ -63,6 +63,7 @@ var routeRules = func() []api.RouteRule {
 		tenantRule(get, "/api/v1/alerts/event-types", api.RouteAuthenticated),
 		tenantRule(get, "/api/v1/integrations/mdm/catalog", api.RouteAuthenticated),
 		tenantRule(get, "/api/v1/modules", api.RouteAuthenticated),
+		tenantRule(get, "/api/v1/modules/capabilities", api.RouteAuthenticated),
 		tenantRule(get, "/api/v1/agents/identity-presets", api.RouteAuthenticated),
 		tenantRule(get, "/api/v1/identity/user-provider-presets", api.RouteAuthenticated),
 		tenantRule(get, "/api/v1/mcp/auth-types", api.RouteAuthenticated),
