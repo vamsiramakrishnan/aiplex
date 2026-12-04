@@ -117,12 +117,12 @@ func (h *ConnectedHandler) beginUsage(w http.ResponseWriter, r *http.Request, te
 		c.record.ActorID = identity.ActorID
 		c.record.ActorDisplay = boundedDisplay(identity.ActorSubject)
 		c.record.ClientID = identity.AuthorizedParty
-		if identity.HasKnownGroups() {
-			groups := identity.Groups
+		if view, known := auth.VerifiedIdentityGroups(identity, time.Now()); known {
+			groups := view.IDs
 			if groups == nil {
 				groups = []string{}
 			}
-			qualified := sharing.QualifyGroups(auth.MembershipSource(identity.Provider, identity.PoolID), groups)
+			qualified := sharing.QualifyGroups(view.Source, groups)
 			c.record.CallerGroups = usageledger.SanitizeCallerGroups(qualified)
 		}
 	}

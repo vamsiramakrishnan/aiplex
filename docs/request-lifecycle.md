@@ -7,6 +7,15 @@ and [budgets](budgets.md) link here instead of restating it. The order was read
 from the code paths named under each list. Where a guide and this page differ,
 the code wins and the guide should be fixed.
 
+Before these transport-specific steps, the API selects the verified tenant and
+pins a lifecycle admission. Registered suspended tenants are refused;
+`AIPLEX_REQUIRE_REGISTERED_TENANT=true` also refuses an unregistered home. Managed
+delegation retains the original revision. Dispatch callbacks recheck tenant
+state, captured credential lifetime and current authority independently of quota
+configuration. Requests admitted through an access point retain its policy and
+revision even when direct routes are also allowed. See
+[tenant authority and suspension](tenant-authority.md).
+
 A check that refuses stops the request. Every refusal before the quota lease
 reserves nothing and calls no provider. Every response that reaches the caller
 passes the response hooks first, and every dispatched attempt is settled.
@@ -28,11 +37,12 @@ Code: `pkg/modelapi` `Gateway.ServeHTTP` and `prepareDispatch`
    body or refuse it.
 6. **Quota and budget lease** (QuotaPlex). Admission reserves the request's
    exposure against quota rules and against every budget it draws from. The lease
-   is taken on the body that will be sent, after the transform in step 5.
+   is taken on the body that will be sent, after the transform and renewed host
+   admission in step 5. Its replay fingerprint includes the tenant generation.
 7. **Cache lookup** (only when the model sets `cache`). A hit serves the stored
    answer and skips steps 8 and 9; it still settles the lease, with zero money.
 8. **Per-backend attempt.** The credential is obtained and the request is
-   dispatched. With routing, steps 3, 4 (capacity), 6 and 8 run again for each
+   dispatched only after a final host admission check. With routing, steps 3, 4 (capacity), 6 and 8 run again for each
    attempt on its backend; step 5 runs once, on the first attempt, and later
    attempts reuse the hooked body with only the model name rewritten.
 9. **Response hooks**, on the response that is delivered.
@@ -67,13 +77,19 @@ handler wiring in `internal/api/tool_connection_auth.go`,
    the lease and the dispatch describe the bytes sent.
 8. **Quota lease** (`Prepare`), with the `Idempotency-Key` and funding headers.
 9. **Credential.** The upstream credential is checked; delegated OAuth grants are
-   rechecked before dispatch.
+   rechecked before dispatch. Tenant/current-authority checks run before
+   credential acquisition and again before the provider send.
 10. **Upstream dispatch.** One attempt. A transport retry is made only when the
     tool is read-only; the retry re-sends the same patched body and does not run
     rules or hooks again.
 11. **Response hooks**, then the terminal response is delivered.
 12. **Ledger.** The lease is finished with the outcome; a tool call that does not
     establish terminal usage is recorded as uncertain.
+
+`tools/list` uses its separate visibility authorizer and takes no tool-call quota
+lease, but every credential-bearing discovery send/retry still invokes host
+admission. A tenant or current-authority refusal is preserved through individual
+and aggregate access-point discovery; it cannot become an empty successful list.
 
 ## Where the code and the guides were compared
 

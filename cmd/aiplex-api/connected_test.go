@@ -34,7 +34,7 @@ func (connectedVerifier) Verify(_ context.Context, token string) (map[string]any
 	if token != "verified-caller" {
 		return nil, errors.New("unverified")
 	}
-	return map[string]any{"iss": "https://identity.example", "sub": "caller", "groups": []any{"callers"}}, nil
+	return map[string]any{"iss": "https://identity.example", "sub": "caller", "groups": []any{"callers"}, "exp": time.Now().Add(time.Hour).Unix()}, nil
 }
 
 func connectedRouter(t *testing.T, upstream string, enabled, grant bool) http.Handler {

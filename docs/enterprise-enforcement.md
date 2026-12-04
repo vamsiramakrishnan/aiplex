@@ -30,8 +30,9 @@ credentials, confidential data, residency requirements or a distinct business
 unit. Use groups, projects, access points and budget accounts inside that boundary.
 A directory group does not need its own tenant, identity pool or database.
 
-The current request resolver accepts exactly one effective `aiplex:tenant:<id>`
-grant, otherwise the deployment's `AIPLEX_TENANT_ID`. Two distinct tenant grants
+The shared request policy accepts exactly one effective `aiplex:tenant:<id>`
+grant, otherwise an operator-configured workforce domain mapping, then the
+deployment's `AIPLEX_TENANT_ID`. Two distinct tenant grants
 are ambiguous and are refused. Headers and body fields do not select a tenant.
 One employee needing two tenants therefore needs distinct trusted tenant contexts;
 granting both scopes to the same request is not a supported tenant switcher.
@@ -50,11 +51,16 @@ and execution ingress per trust boundary. Operate these cells through one review
 configuration pipeline. Separate projects/databases and tenant-specific secrets
 must be provisioned explicitly; AIPlex does not create them from tenant metadata.
 
-**Tenant directory fields are not runtime controls.** `status: suspended`,
-`isolation_tier`, `allowed_domains` and `default_budget_usd` describe the tenant;
-the execution resolver does not enforce them. Suspension needs a real admission
-gate before it can serve as an emergency stop. Until that exists, use the actual
-identity/ingress/execution controls. Database row-level security, per-tenant schemas
+**Tenant status gates managed execution.** Registered `status: suspended` tenants
+are refused at admission and dispatch, independently of quota and required
+access-point mode. `AIPLEX_REQUIRE_REGISTERED_TENANT=true` also requires an active
+home record; only an authoritatively absent home retains default compatibility.
+Directory revisions fence waiting requests and quota replay. See
+[tenant authority and suspension](tenant-authority.md) for migration, recovery,
+coverage and the limits on already dispatched work.
+
+`isolation_tier`, `allowed_domains` and `default_budget_usd` remain metadata;
+configure the actual storage, tenant-mapping and budget mechanisms. Database row-level security, per-tenant schemas
 and dedicated databases are not installed by the shared SQL adapter. See
 [storage boundaries](storage-and-databases.md).
 
@@ -96,9 +102,11 @@ remain separate; a human's groups do not become an agent's groups. See
 Revocation has a bound, not an instantaneous guarantee. Directory caches are local
 to a replica and bounded to at most five minutes; explicit invalidation is also
 process-local. Signed-claim groups can remain valid for the credential's lifetime.
-At dispatch, the default quota path revalidates the captured evidence; a configured
-external quota authority is queried again through its bounded cache. Access-point
-rechecks reuse the authenticated identity and do not refresh the IdP group view.
+IAM, access-point and default quota checks now share validation of the captured
+group evidence, including identity binding and expiry. Current execution checks
+refresh saved grants and reject tenant rebinding or loss of ingress authority.
+A configured external quota authority is queried again through its bounded cache.
+Access-point rechecks reuse the authenticated identity and do not refresh the IdP group view.
 No distributed directory-event subscriber is started automatically. Set and
 measure the end-to-end revocation objective, including IdP propagation, source
 observation, cache lifetime and already-dispatched work. Google also documents stale group information in
@@ -292,10 +300,12 @@ lag and provider/inspection latency separately. A replica count is not an SLA.
 
 Prioritize the missing guarantees in this order:
 
-1. Make tenant active/suspended state an admission and dispatch gate; add trusted
-   tenant-context selection and live federation selection without unsigned inputs.
-2. Resolve one coherent, versioned principal/actor/group view for authorization,
-   access points and quotas, including the IAP identity bridge where required.
+1. Extend trusted tenant-context selection with live per-tenant federation routing.
+   Managed execution already enforces active/suspended state and lifecycle revisions;
+   deployment engines and external run runtimes need explicit integration.
+2. Integrate independently sourced principal/actor/group views through an explicit
+   trust contract, including the IAP identity bridge where required. Shared evidence
+   validation does not make the external quota authority an IAM authority.
 3. Add the delegation grant/runtime and conserved root-run allowances; refuse
    unsupported recursive execution instead of relying on reported spans.
 4. Add safe organization-to-tenant allocation if static disjoint limits are

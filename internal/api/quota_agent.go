@@ -137,6 +137,9 @@ func (h *ConnectedHandler) AgentExecutionPreparer(w http.ResponseWriter, r *http
 				return quotaStatus(409, "QUOTA_AGENT_CONFIGURATION_CHANGED", "native agent authority changed")
 			}
 			if e = h.authorizeCurrent(call, r, "a2a:agent:"+record.ID+":"+in.Invocation.Operation); e != nil {
+				if isExecutionAuthorityError(e) {
+					return e
+				}
 				return quotaStatus(403, "QUOTA_AGENT_GRANT_REVOKED", "current native agent grant required")
 			}
 			return nil

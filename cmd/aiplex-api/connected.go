@@ -14,11 +14,14 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/vamsiramakrishnan/aiplex/internal/api"
+	"github.com/vamsiramakrishnan/aiplex/internal/auth"
 	"github.com/vamsiramakrishnan/aiplex/internal/config"
 	"github.com/vamsiramakrishnan/aiplex/internal/connections"
+	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/internal/secrets"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modules"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
+	"github.com/vamsiramakrishnan/aiplex/pkg/tenants"
 	"github.com/vamsiramakrishnan/aiplex/pkg/toolauth"
 )
 
@@ -67,32 +70,25 @@ func connectedHandlers(store resources.Store, sm *secrets.Manager, cfg *config.C
 	if e != nil {
 		return nil, nil, e
 	}
+	homeTenant := cfg.TenantID
+	if homeTenant == "" && cfg.DevelopmentMode {
+		homeTenant = "development"
+	}
+	tenantPolicy, e := auth.NewTenantPolicy(homeTenant, os.Getenv("AIPLEX_DOMAIN_TENANT_MAP"))
+	if e != nil {
+		return nil, nil, e
+	}
+	tenantGate, e := tenants.NewGate(store, tenants.Config{HomeTenantID: homeTenant, RequireRegistered: cfg.RequireRegisteredTenant})
+	if e != nil {
+		return nil, nil, e
+	}
 	tenant := func(r *http.Request) (string, error) {
 		access := api.GetWIFAccess(r.Context())
-		tenants := map[string]bool{}
-		if access != nil {
-			for _, scope := range access.Scopes {
-				if strings.HasPrefix(scope, "aiplex:tenant:") {
-					id := strings.TrimPrefix(scope, "aiplex:tenant:")
-					if id != "" {
-						tenants[id] = true
-					}
-				}
-			}
+		if access == nil && cfg.DevelopmentMode {
+			access = &models.ResolvedAccess{}
 		}
-		if len(tenants) > 1 {
-			return "", fmt.Errorf("ambiguous tenant grants require explicit trusted tenancy binding")
-		}
-		for id := range tenants {
-			return id, nil
-		}
-		if cfg.TenantID != "" {
-			return cfg.TenantID, nil
-		}
-		if cfg.DevelopmentMode {
-			return "development", nil
-		}
-		return "", fmt.Errorf("trusted tenant binding required")
+		binding, err := tenantPolicy.Resolve(access)
+		return binding.ID, err
 	}
 	var tools *toolauth.Service
 	if len(providerConfig.Network.AllowedOrigins) > 0 {
@@ -106,6 +102,8 @@ func connectedHandlers(store resources.Store, sm *secrets.Manager, cfg *config.C
 		}
 	}
 	connected := api.NewConnectedHandler(store, runtime, tenant, tools, cfg.DevelopmentMode)
+	connected.TenantPolicy = tenantPolicy
+	connected.TenantGate = tenantGate
 	if connected.ToolCredentials, e = toolCredentialProvider(runtime, sm, cfg.DevelopmentMode); e != nil {
 		return nil, nil, e
 	}

@@ -17,10 +17,13 @@ type accessPointAdmission struct {
 }
 
 func (h *ConnectedHandler) accessPointExecutionAdmission(r *http.Request, tenant string) error {
-	if !h.RequireAccessPoint {
+	call := accessPointCallFrom(r.Context())
+	// Optional routing permits a direct request; it does not let a request
+	// already admitted by an access point discard that admission's revision.
+	// Attribution-only internal calls are not access-point authority.
+	if !h.RequireAccessPoint && (call == nil || call.admission == nil) {
 		return nil
 	}
-	call := accessPointCallFrom(r.Context())
 	identity := GetWIFIdentity(r.Context())
 	if call == nil || call.admission == nil || identity == nil || identity.PrincipalID == "" || call.recheck == nil {
 		return &execution.StatusError{Status: http.StatusForbidden, Code: "ACCESS_POINT_REQUIRED", Message: "managed execution requires an admitted access-point route"}
@@ -37,18 +40,4 @@ func (h *ConnectedHandler) accessPointExecutionAdmission(r *http.Request, tenant
 		return &execution.StatusError{Status: http.StatusServiceUnavailable, Code: "ACCESS_POINT_UNAVAILABLE", Message: "access point admission is unavailable"}
 	}
 	return nil
-}
-
-func (h *ConnectedHandler) requireAccessPointExecution(w http.ResponseWriter, r *http.Request, tenant string) bool {
-	err := h.accessPointExecutionAdmission(r, tenant)
-	if err == nil {
-		return true
-	}
-	var failure *execution.StatusError
-	if errors.As(err, &failure) {
-		Error(w, r, failure.Status, failure.Code, failure.Message)
-	} else {
-		Error(w, r, http.StatusForbidden, "ACCESS_POINT_REQUIRED", "managed execution requires an admitted access-point route")
-	}
-	return false
 }

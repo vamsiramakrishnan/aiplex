@@ -15,6 +15,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/vamsiramakrishnan/aiplex/internal/api"
+	"github.com/vamsiramakrishnan/aiplex/internal/auth"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/internal/registry"
 )
@@ -26,7 +27,7 @@ import (
 const tenantDomainMap = "a.example=acme, a.example=acme,amb.example=acme,amb.example=globex"
 
 func tenantAccess(domain string, scopes ...string) *models.ResolvedAccess {
-	return &models.ResolvedAccess{Identity: models.WIFIdentity{Subject: "s", Domain: domain}, Scopes: append([]string{"aiplex:runs:read"}, scopes...)}
+	return &models.ResolvedAccess{Identity: models.WIFIdentity{Subject: "s", Domain: domain, IsWorkforce: true}, Scopes: append([]string{"aiplex:runs:read"}, scopes...)}
 }
 
 type tenantCase struct {
@@ -49,7 +50,7 @@ var tenantCases = []tenantCase{
 	{"tenant scope wins over domain map", tenantAccess("amb.example", "aiplex:tenant:acme"), "acme"},
 	{"unmapped domain", tenantAccess("other.example"), "TENANT_REQUIRED"},
 	{"no tenant", tenantAccess(""), "TENANT_REQUIRED"},
-	{"empty tenant scope", tenantAccess("", "aiplex:tenant:"), "TENANT_REQUIRED"},
+	{"empty tenant scope", tenantAccess("", "aiplex:tenant:"), "TENANT_AMBIGUOUS"},
 	{"no verified identity", nil, "UNAUTHENTICATED"},
 }
 
@@ -244,7 +245,11 @@ func TestTenantFromContextNeverPicksOneOfTwo(t *testing.T) {
 			tenant, _, err = api.TenantFromContext(r.Context())
 		})).ServeHTTP(httptest.NewRecorder(), ctx)
 		if c.want == "TENANT_AMBIGUOUS" {
-			if !errors.Is(err, api.ErrAmbiguousTenant) || tenant != "" {
+			wantErr := api.ErrAmbiguousTenant
+			if c.name == "empty tenant scope" {
+				wantErr = auth.ErrInvalidTenant
+			}
+			if !errors.Is(err, wantErr) || tenant != "" {
 				t.Errorf("%s: got tenant %q err %v", c.name, tenant, err)
 			}
 			continue

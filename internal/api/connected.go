@@ -36,6 +36,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/routing"
 	"github.com/vamsiramakrishnan/aiplex/pkg/skillsplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/telemetry"
+	"github.com/vamsiramakrishnan/aiplex/pkg/tenants"
 	"github.com/vamsiramakrishnan/aiplex/pkg/toolauth"
 	"github.com/vamsiramakrishnan/aiplex/pkg/toolcredential"
 	"github.com/vamsiramakrishnan/aiplex/pkg/toolexec"
@@ -63,9 +64,12 @@ type ToolConnection struct {
 	Provenance *mcpregistry.Provenance `json:"provenance,omitempty"`
 }
 type ConnectedHandler struct {
-	ToolSessions         *toolauth.Runtime
-	Quota                *QuotaHost
-	ResolveAccess        func(context.Context, *models.WIFIdentity) (*models.ResolvedAccess, error)
+	ToolSessions  *toolauth.Runtime
+	Quota         *QuotaHost
+	ResolveAccess func(context.Context, *models.WIFIdentity) (*models.ResolvedAccess, error)
+	// authorizationClock is independent of the quota accounting clock. Nil
+	// uses wall time; an internal frozen-clock fixture may set it before use.
+	authorizationClock   func() time.Time
 	EnabledModules       map[string]bool
 	Governance           *governance.Controller
 	NativeProviders      map[string]NativeProviderInfo
@@ -73,6 +77,8 @@ type ConnectedHandler struct {
 	Store                resources.Store
 	Runtime              *connections.Runtime
 	Tenant               TenantResolver
+	TenantPolicy         *auth.TenantPolicy
+	TenantGate           *tenants.Gate
 	Tools                *toolauth.Service
 	ToolCredentials      *toolcredential.Provider
 	Development          bool
@@ -656,9 +662,9 @@ func (h *ConnectedHandler) authorizeAllCurrent(ctx context.Context, r *http.Requ
 	if identity == nil {
 		return fmt.Errorf("verified identity required")
 	}
-	access, err := h.ResolveAccess(ctx, identity)
-	if err != nil || access == nil || access.Identity.PrincipalID != identity.PrincipalID || access.Identity.ActorID != identity.ActorID {
-		return fmt.Errorf("current execution grant required")
+	access, err := h.resolveCurrentAccess(ctx, r)
+	if err != nil {
+		return err
 	}
 	scopes := h.effectiveScopes(ctx, identity, access.Scopes)
 	for _, scope := range required {
@@ -693,7 +699,8 @@ func (h *ConnectedHandler) NativeModel(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !h.requireAccessPointExecution(w, r, tenant) {
+	r, ok = h.requireExecutionAdmission(w, r, tenant)
+	if !ok {
 		return
 	}
 	id := idParam(r)
@@ -767,10 +774,8 @@ func (h *ConnectedHandler) NativeModel(w http.ResponseWriter, r *http.Request) {
 	}, AllowShared: func(ctx context.Context, request contracts.RequestContext, s modelapi.Surface, op modelapi.Operation) bool {
 		return h.authorize(r, "llm:surface:"+id+":shared-admin") == nil
 	}, Ownership: resourceOwnership{store: h.Store, namespace: strconv.FormatUint(record.Revision, 10)}, LiveDialer: tracingLiveDialer{liveDialer}, AllowHTTPForTests: h.Development}
-	if h.RequireAccessPoint {
-		opts.BeforeDispatch = func(ctx context.Context) error {
-			return h.accessPointExecutionAdmission(r.WithContext(ctx), tenant)
-		}
+	opts.BeforeDispatch = func(ctx context.Context) error {
+		return h.executionAdmission(r.WithContext(ctx), tenant)
 	}
 	if h.Quota != nil {
 		opts.Execution = h.ModelExecutionPreparer(r, record, connection)
@@ -803,7 +808,8 @@ func (h *ConnectedHandler) InvokeAgent(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !h.requireAccessPointExecution(w, r, tenant) {
+	r, ok = h.requireExecutionAdmission(w, r, tenant)
+	if !ok {
 		return
 	}
 	id := idParam(r)
@@ -907,7 +913,7 @@ func (h *ConnectedHandler) InvokeAgent(w http.ResponseWriter, r *http.Request) {
 		options = append(options, cloudagents.WithExecutionPreparer(usage.agentPreparer(h.AgentExecutionPreparer(w, r, record, c))))
 	}
 	invoker, e := cloudagents.NewInvoker(c, cloudagents.AuthorizeFunc(func(ctx context.Context, a cloudagents.Action) error {
-		if err := h.accessPointExecutionAdmission(r.WithContext(ctx), tenant); err != nil {
+		if err := h.executionAdmission(r.WithContext(ctx), tenant); err != nil {
 			return err
 		}
 		if call := accessPointCallFrom(r.Context()); call != nil {
@@ -916,6 +922,9 @@ func (h *ConnectedHandler) InvokeAgent(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if err := h.authorizeCurrent(ctx, r, "a2a:agent:"+id+":"+a.Operation); err != nil {
+			if isExecutionAuthorityError(err) {
+				return err
+			}
 			if !h.authorizeAgentConnectionShareRequest(ctx, r, tenant, id, connDigest) {
 				return quotaStatus(403, "ACTION_DENIED", "current native agent action grant required")
 			}

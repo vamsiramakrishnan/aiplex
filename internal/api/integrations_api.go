@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 
@@ -181,16 +182,18 @@ func (h *IntegrationsHandler) EnvoyAuthorize(w http.ResponseWriter, r *http.Requ
 	if identity.AuthorizedParty != "" && identity.IsWorkforce {
 		callerKind = "client"
 	}
-	tenant := ""
-	for _, s := range access.Scopes {
-		if strings.HasPrefix(s, "aiplex:tenant:") {
-			if tenant != "" && tenant != strings.TrimPrefix(s, "aiplex:tenant:") {
-				Error(w, r, http.StatusForbidden, "TENANT_AMBIGUOUS", "ambiguous tenant scope")
-				return
-			}
-			tenant = strings.TrimPrefix(s, "aiplex:tenant:")
+	ctx := context.WithValue(r.Context(), keyWIFAccess, access)
+	ctx = context.WithValue(ctx, keyWIFIdentity, identity)
+	binding, err := TenantBindingFromContext(ctx)
+	if err != nil && !errors.Is(err, auth.ErrTenantRequired) {
+		code := "TENANT_REQUIRED"
+		if errors.Is(err, auth.ErrAmbiguousTenant) {
+			code = "TENANT_AMBIGUOUS"
 		}
+		Error(w, r, http.StatusForbidden, code, "verified tenant binding rejected")
+		return
 	}
+	tenant := binding.ID
 	w.Header().Set("X-Jwt-Sub", identity.PrincipalID)
 	w.Header().Set("X-Aiplex-Caller-Kind", callerKind)
 	if tenant != "" {

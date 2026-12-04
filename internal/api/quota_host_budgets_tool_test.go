@@ -48,7 +48,7 @@ func toolBudgetNew(t *testing.T, pricedTools bool, upstream http.HandlerFunc, al
 	t.Setenv("COHESION_HOST_CREDENTIAL", "operator-tool-token")
 	endpoint := server.URL + "/mcp"
 
-	now := time.Date(2026, 11, 9, 0, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Truncate(time.Second)
 	config := quotaHostTestConfig(now)
 	policy := config.Tenants[0].Policy
 	policy.Meters["calls"] = quotaplex.Meter{ID: "calls", Unit: "calls", Billable: true}

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/internal/registry"
 )
 
@@ -139,6 +140,40 @@ func TestRequiredIAPDoesNotConfuseEdgeAndOutboundIdentity(t *testing.T) {
 	v.SetRequiredIAPAccessLevels([]string{"accessPolicies/123/accessLevels/another", requiredIAPLevel})
 	if _, err := v.ExtractIdentity(r); err != nil {
 		t.Fatalf("verified configured access level refused: %v", err)
+	}
+}
+
+func TestRequiredIAPDoesNotInheritBearerTenantOrGroups(t *testing.T) {
+	v, sign := requiredIAPFixture(t)
+	v.store = &bindingStore{bindings: []models.RoleBinding{{
+		ID: "bearer-admin", Group: "bearer-admins", Provider: googleIAPIssuer, PoolID: "iap-pool",
+		Role: models.RoleAdmin, Scopes: []string{"aiplex:tenant:privileged"},
+	}}}
+	r := httptest.NewRequest(http.MethodPost, "/ap/team/v1/messages", nil)
+	r.Header.Set("X-Goog-Iap-Jwt-Assertion", sign(nil))
+	r.Header.Set("Authorization", "Bearer "+sign(map[string]any{
+		"iss": "https://idp.example", "aud": "aiplex", "sub": "different-user", "hd": "corp.example",
+		"groups": []string{"bearer-admins"}, "scope": "aiplex:tenant:privileged",
+	}))
+	r.Header.Set("X-Goog-Authenticated-User-Email", "accounts.google.com:admin@corp.example")
+	identity, err := v.ExtractIdentity(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, known := VerifiedIdentityGroups(identity, time.Now()); known {
+		t.Fatal("separate bearer enriched the IAP principal's unknown group view")
+	}
+	access, err := v.SyncUserScopes(r.Context(), identity)
+	if err != nil || len(access.Scopes) != 0 || len(access.Roles) != 0 {
+		t.Fatalf("separate bearer granted IAP authority: %+v %v", access, err)
+	}
+	policy, err := NewTenantPolicy("home", "corp.example=division")
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding, err := policy.Resolve(access)
+	if err != nil || binding.ID != "home" || binding.Source != TenantSourceHome {
+		t.Fatalf("separate bearer or unsigned header changed IAP tenancy: %+v %v", binding, err)
 	}
 }
 

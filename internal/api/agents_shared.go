@@ -2807,7 +2807,8 @@ func (h *ConnectedHandler) InvokeSharedAgent(w http.ResponseWriter, r *http.Requ
 	if !ok {
 		return
 	}
-	if !h.requireAccessPointExecution(w, r, tenant) {
+	r, ok = h.requireExecutionAdmission(w, r, tenant)
+	if !ok {
 		return
 	}
 	caller, err := h.sharingCaller(r, tenant)
