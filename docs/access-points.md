@@ -588,6 +588,14 @@ aiplex who user principal-ab12… --since 7d
 aiplex who --kind client -o json
 ```
 
+The tables show what the API knows and say what it does not. A `last_seen` of `null` is
+"not found": the API found no record of the caller, which does not prove it never called
+(the lookup is bounded). Without a ledger, or for a caller without the admin role (tenant-wide
+usage is withheld), usage and last seen are "unknown". When the usage scan stops at its record
+bound (`usage_truncated`), the figures cover the newest records only and are lower bounds,
+and a caller with no records in the part scanned shows unknown usage, not the `0` the API
+fills in. `-o json` prints the API's response unchanged.
+
 `aiplex connect` prints configuration for a client profile:
 
 ```sh
