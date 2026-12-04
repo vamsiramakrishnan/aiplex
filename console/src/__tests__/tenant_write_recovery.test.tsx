@@ -58,3 +58,43 @@ it('preserves the complete tenant spec, reloads a committed write, and uses the 
   await waitFor(() => expect(writes).toBe(2))
   expect(await screen.findByText('Tenant "lab" saved.')).toBeInTheDocument()
 })
+
+// A detail read the Console cannot trust for editing says why. It is not
+// reported as a network failure, and the form does not open.
+it.each([
+  ['a missing ETag', { ETag: '' }, /ETag is missing or does not match/],
+  ['a weakened ETag', { ETag: 'W/"7"' }, /ETag is missing or does not match/],
+  ['an incomplete record', { ETag: '"7"', incomplete: true }, /incomplete tenant record/],
+])('explains %s on Edit without blaming the network', async (_name, opts: { ETag: string; incomplete?: boolean }, reason) => {
+  const spec = { id: 'lab', display_name: 'Lab', status: 'active', isolation_tier: 'shared' }
+  const view = { id: 'lab', revision: 7, registered: true, is_home: true, spec: opts.incomplete ? { ...spec, id: 'other' } : spec,
+    counts: { access_points: 0, budgets: 0, model_surfaces: 0, tool_connections: 0, agent_connections: 0, hook_policies: 0, alert_webhooks: 0 } }
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/v1/tenants') return new Response(JSON.stringify({ tenants: [view], tenancy_mode: 'single', home_tenant: 'lab' }), { headers: { 'Content-Type': 'application/json' } })
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+    if (opts.ETag) headers.ETag = opts.ETag
+    return new Response(JSON.stringify(view), { headers })
+  }))
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  render(<QueryClientProvider client={client}><MemoryRouter><ToastProvider><Tenants /></ToastProvider></MemoryRouter></QueryClientProvider>)
+  fireEvent.click(await screen.findByRole('button', { name: 'Edit lab' }))
+  expect(await screen.findByText(reason)).toBeInTheDocument()
+  expect(screen.queryByText(/Check the network connection/)).toBeNull()
+  expect(screen.queryByLabelText('Status')).toBeNull()
+})
+
+// A body that fails while it is read is a transport failure, not an invalid record.
+it('keeps a failed body read a network failure', async () => {
+  const view = { id: 'lab', revision: 7, registered: true, is_home: true, spec: { id: 'lab', display_name: 'Lab', status: 'active', isolation_tier: 'shared' },
+    counts: { access_points: 0, budgets: 0, model_surfaces: 0, tool_connections: 0, agent_connections: 0, hook_policies: 0, alert_webhooks: 0 } }
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/v1/tenants') return new Response(JSON.stringify({ tenants: [view], tenancy_mode: 'single', home_tenant: 'lab' }), { headers: { 'Content-Type': 'application/json' } })
+    const broken = new ReadableStream({ pull(controller) { controller.error(new TypeError('connection reset')) } })
+    return new Response(broken, { headers: { 'Content-Type': 'application/json', ETag: '"7"' } })
+  }))
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  render(<QueryClientProvider client={client}><MemoryRouter><ToastProvider><Tenants /></ToastProvider></MemoryRouter></QueryClientProvider>)
+  fireEvent.click(await screen.findByRole('button', { name: 'Edit lab' }))
+  expect(await screen.findByText(/Check the network connection/)).toBeInTheDocument()
+  expect(screen.queryByText(/not valid JSON/)).toBeNull()
+})

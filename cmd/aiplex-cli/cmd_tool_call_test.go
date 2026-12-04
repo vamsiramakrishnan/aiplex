@@ -14,6 +14,9 @@ import (
 // invokeStub answers /invoke with the given status and body and records the
 // last JSON-RPC request it saw.
 type invokeStub struct {
+	// header is sent with every answer, as the real gateway marks its own
+	// refusals with X-Aiplex-Error-Code.
+	header http.Header
 	status int
 	body   string
 	last   map[string]any
@@ -22,7 +25,7 @@ type invokeStub struct {
 
 func newInvokeStub(t *testing.T, status int, body string) *invokeStub {
 	t.Helper()
-	s := &invokeStub{status: status, body: body}
+	s := &invokeStub{status: status, body: body, header: http.Header{}}
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/v1/iam/whoami" { // the CLI explains a 403 by asking who it is
 			w.WriteHeader(http.StatusNotFound)
@@ -36,6 +39,9 @@ func newInvokeStub(t *testing.T, status int, body string) *invokeStub {
 		raw, _ := io.ReadAll(r.Body)
 		_ = json.Unmarshal(raw, &s.last)
 		w.Header().Set("Content-Type", "application/json")
+		for k, v := range s.header {
+			w.Header()[k] = v
+		}
 		w.WriteHeader(s.status)
 		w.Write([]byte(s.body))
 	}))
@@ -153,7 +159,9 @@ func TestMCPConnectionsCallRefusesBadInputWithExitTwoBeforeTheNetwork(t *testing
 }
 
 func TestMCPConnectionsCallShowsPolicyDenialAsDenial(t *testing.T) {
-	newInvokeStub(t, 403, `{"jsonrpc":"2.0","id":1,"error":{"code":-32001,"message":"echo is blocked","data":{"reason":"tool_policy_denied","rule":"no-echo"}}}`)
+	// The gateway's rpcDenied marks its denial with the upper-cased reason.
+	stub := newInvokeStub(t, 403, `{"jsonrpc":"2.0","id":1,"error":{"code":-32001,"message":"echo is blocked","data":{"reason":"tool_policy_denied","rule":"no-echo"}}}`)
+	stub.header.Set("X-Aiplex-Error-Code", "TOOL_POLICY_DENIED")
 	out, errText, err := runCLI(t, "mcp", "connections", "call", "files", "echo", "--args", `{"text":"x"}`)
 	if err == nil || exitOf(t, err) != 3 {
 		t.Fatalf("exit %d err %v", exitOf(t, err), err)
