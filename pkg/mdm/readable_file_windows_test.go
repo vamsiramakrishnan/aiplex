@@ -23,6 +23,11 @@ func assertNoFiles(t *testing.T, dir string) {
 	}
 }
 
+// remoteDesktopUsers is BUILTIN\Remote Desktop Users, a local group present on
+// every Windows installation that has no entry of its own on the file. Naming it
+// by SID keeps the test independent of the system language.
+const remoteDesktopUsers = "S-1-5-32-555"
+
 func TestWriteReadableFileDACL(t *testing.T) {
 	u, err := user.Current()
 	if err != nil {
@@ -31,7 +36,7 @@ func TestWriteReadableFileDACL(t *testing.T) {
 	dir := t.TempDir()
 	for name, r := range map[string]FileReader{
 		"user":  {User: u.Username},
-		"group": {Group: `BUILTIN\Administrators`},
+		"group": {Group: remoteDesktopUsers},
 	} {
 		path := filepath.Join(dir, name+".json")
 		if err := WriteReadableFile(path, []byte("old"), r); err != nil {
@@ -71,6 +76,23 @@ func TestWindowsReaderRefusesBroadGroups(t *testing.T) {
 	}
 }
 
+// The accounts that already have full control of the file are refused as the
+// reader, as root is on Linux and macOS. A file written for one of them would
+// fail CheckReadableFile, which finds no separate read entry for the reader.
+func TestWindowsReaderRefusesTheAdministrators(t *testing.T) {
+	for _, n := range []string{`BUILTIN\Administrators`, "S-1-5-32-544", `NT AUTHORITY\SYSTEM`, "S-1-5-18", `NT SERVICE\TrustedInstaller`} {
+		err := ValidateFileReader(FileReader{Group: n})
+		if !errors.Is(err, ErrFileReader) {
+			t.Errorf("%s accepted as the reader: %v", n, err)
+		}
+		dir := t.TempDir()
+		if err := WriteReadableFile(filepath.Join(dir, "f.json"), []byte("x"), FileReader{Group: n}); !errors.Is(err, ErrFileReader) {
+			t.Errorf("%s: write: %v", n, err)
+		}
+		assertNoFiles(t, dir)
+	}
+}
+
 // A user reader must be a user account and a group reader a group, so a
 // group named as the assigned user does not silently widen the file.
 func TestWindowsReaderKindMatchesTheFlag(t *testing.T) {
@@ -78,8 +100,11 @@ func TestWindowsReaderKindMatchesTheFlag(t *testing.T) {
 	if err != nil {
 		t.Skip(err)
 	}
-	if err := ValidateFileReader(FileReader{User: `BUILTIN\Administrators`}); err == nil {
+	if err := ValidateFileReader(FileReader{User: remoteDesktopUsers}); err == nil {
 		t.Error("a group accepted as the assigned user")
+	}
+	if err := ValidateFileReader(FileReader{Group: remoteDesktopUsers}); err != nil {
+		t.Errorf("a local group refused: %v", err)
 	}
 	if err := ValidateFileReader(FileReader{Group: u.Username}); err == nil {
 		t.Error("a user account accepted as the group")

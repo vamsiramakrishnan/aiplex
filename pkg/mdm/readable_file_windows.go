@@ -15,9 +15,11 @@ import (
 
 // resolveWindowsReader returns the SID of the named account or group. A user
 // reader must resolve to a user account and a group reader to a group, so a
-// group given as the assigned user is refused. The broad well-known groups are
-// refused: a file readable by Everyone, Users or Authenticated Users is not
-// readable by one reader.
+// group given as the assigned user is refused. SYSTEM, Administrators and
+// TrustedInstaller are refused, as root is on Linux and macOS: they already have
+// full control of the file and are not an assigned developer. The broad
+// well-known groups are refused: a file readable by Everyone, Users or
+// Authenticated Users is not readable by one reader.
 func resolveWindowsReader(reader FileReader) (*windows.SID, error) {
 	name := reader.User
 	if name == "" {
@@ -43,7 +45,10 @@ func resolveWindowsReader(reader FileReader) (*windows.SID, error) {
 	if reader.User == "" && kind != windows.SidTypeGroup && kind != windows.SidTypeAlias && kind != windows.SidTypeWellKnownGroup {
 		return nil, fmt.Errorf("%w: %q is not a group", ErrFileReader, name)
 	}
-	for _, wk := range []windows.WELL_KNOWN_SID_TYPE{windows.WinWorldSid, windows.WinBuiltinUsersSid, windows.WinAuthenticatedUserSid, windows.WinLocalSystemSid} {
+	if trustedTrustee(sid) {
+		return nil, fmt.Errorf("%w: %q already has full control of the file and cannot be the reader", ErrFileReader, name)
+	}
+	for _, wk := range []windows.WELL_KNOWN_SID_TYPE{windows.WinWorldSid, windows.WinBuiltinUsersSid, windows.WinAuthenticatedUserSid} {
 		if sid.IsWellKnown(wk) {
 			return nil, fmt.Errorf("%w: %q is too broad to be the reader", ErrFileReader, name)
 		}

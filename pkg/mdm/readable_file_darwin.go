@@ -126,13 +126,16 @@ func checkReadableFile(path string, reader FileReader) error {
 	if perm := info.Mode().Perm(); perm&0o077 != 0 {
 		return accessErr("mode %04o lets other accounts access the file", perm)
 	}
-	cmd := exec.Command("/bin/ls", "-ldne", path)
+	cmd := exec.Command("/bin/ls", "-lde", path)
 	cmd.Env = []string{"LC_ALL=C"}
 	out, err := cmd.Output()
 	if err != nil {
 		return fmt.Errorf("read ACL: %w", err)
 	}
-	// ls -n prints numeric IDs in the owner columns but ACL subjects by name.
+	// Without -n, ls names each ACL subject user:<name> or group:<name>. With -n
+	// it prints the subject's UUID instead, which the reader's name cannot be
+	// compared with. A subject ls cannot resolve to a name stays a UUID and is
+	// refused as not recognized.
 	granted := false
 	for _, line := range strings.Split(string(out), "\n")[1:] {
 		if strings.TrimSpace(line) == "" {
@@ -140,7 +143,7 @@ func checkReadableFile(path string, reader FileReader) error {
 		}
 		m := macosACLLine.FindStringSubmatch(line)
 		if m == nil {
-			return accessErr("an ACL entry that is not recognized")
+			return accessErr("an ACL entry that is not recognized: %q", strings.TrimSpace(line))
 		}
 		if m[3] == "deny" {
 			continue
