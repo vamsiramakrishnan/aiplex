@@ -105,3 +105,71 @@ func TestCallConnectionToolResults(t *testing.T) {
 		t.Fatal("non-object arguments accepted")
 	}
 }
+
+// JSON-RPC lets error.data be any value. A tool server that sends a string, an
+// array or an object with non-string fields still gets its error reported, with
+// the gateway's attempt receipt, instead of "returned no result".
+func TestCallConnectionToolKeepsErrorsWhateverTheirData(t *testing.T) {
+	for name, data := range map[string]string{
+		"string":            `"see the tool's docs"`,
+		"array":             `[1,2]`,
+		"non-string reason": `{"reason":42,"rule":"r1"}`,
+		"null":              `null`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("X-Aiplex-Attempt-ID", " qa_tool ")
+				w.Write([]byte(`{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"Unknown tool: publish","data":` + data + `}}`))
+			}))
+			defer server.Close()
+			_, err := aiplex.NewClient(server.URL).CallConnectionTool(context.Background(), "files", "publish", nil)
+			var call *aiplex.ToolCallError
+			if !errors.As(err, &call) || call.Code != -32602 || call.Message != "Unknown tool: publish" || call.Reason != "" || call.AttemptID != "qa_tool" {
+				t.Fatalf("error %#v", err)
+			}
+			if name == "non-string reason" && call.Rule != "r1" {
+				t.Fatalf("rule lost: %#v", call)
+			}
+		})
+	}
+}
+
+// Only the gateway's own refusals (marked with X-Aiplex-Error-Code) unwrap to
+// *Error. A tool server's error is relayed with the tool server's body and
+// X-Request-ID, so neither may pose as an AIPlex refusal or request ID.
+func TestToolCallErrorUnwrapsOnlyGatewayRefusals(t *testing.T) {
+	var gatewayWritten bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Aiplex-Attempt-ID", "qa_1")
+		if gatewayWritten {
+			w.Header().Set("X-Request-Id", "req-aiplex-1")
+			w.Header().Set("X-Aiplex-Error-Code", "HOOK_UNAVAILABLE")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			w.Write([]byte(`{"jsonrpc":"2.0","id":1,"error":{"code":-32001,"message":"a hook could not decide","data":{"reason":"hook_unavailable"}}}`))
+			return
+		}
+		w.Header().Set("X-Request-Id", "upstream-777")
+		w.Write([]byte(`{"code":"BUDGET_EXHAUSTED","request_id":"spoofed","jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"disk full"}}`))
+	}))
+	defer server.Close()
+	c := aiplex.NewClient(server.URL)
+
+	_, err := c.CallConnectionTool(context.Background(), "files", "publish", nil)
+	var call *aiplex.ToolCallError
+	var apiErr *aiplex.Error
+	if !errors.As(err, &call) || call.Message != "disk full" || call.AttemptID != "qa_1" {
+		t.Fatalf("relayed tool error %#v", err)
+	}
+	if errors.As(err, &apiErr) || aiplex.IsBudgetExhausted(err) {
+		t.Fatalf("a tool server's error unwrapped to an AIPlex refusal: %#v", apiErr)
+	}
+
+	gatewayWritten = true
+	_, err = c.CallConnectionTool(context.Background(), "files", "publish", nil)
+	if !errors.As(err, &call) || call.Reason != "hook_unavailable" || call.AttemptID != "qa_1" {
+		t.Fatalf("gateway refusal %#v", err)
+	}
+	if !errors.As(err, &apiErr) || apiErr.Code != "HOOK_UNAVAILABLE" || apiErr.RequestID != "req-aiplex-1" || apiErr.AttemptID != "qa_1" || apiErr.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("gateway refusal did not unwrap: %#v", apiErr)
+	}
+}

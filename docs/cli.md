@@ -240,14 +240,32 @@ tenants](tenant-authority.md#register-and-suspend-tenants)).
 
 ## Debugging
 
-If a response includes `X-Aiplex-Attempt-ID`, the CLI prints the read-only
-`aiplex quota attempt <id>` lookup. The Go, Python and TypeScript SDKs expose the
-receipt as `AttemptID`, `attempt_id` and `attemptId`. An attempt receipt identifies
+If a refusal or a tool's own JSON-RPC error comes with `X-Aiplex-Attempt-ID`,
+the CLI prints the read-only `aiplex quota attempt <id>` lookup. It does not
+print the receipt of a successful call. On errors, the Go, Python and TypeScript
+SDK error types carry the receipt as `AttemptID`, `attempt_id` and `attemptId`;
+the Go SDK's `ToolCallError` also has `AttemptID`. An attempt receipt identifies
 one accounting attempt. Inspect its state before deciding whether to issue a
 new call. A tool can finish upstream and return HTTP 503 to its caller if the
-gateway cannot acknowledge accounting. Empty usage search results leave the
+gateway cannot acknowledge accounting, so a `tools/call` 503 says the tool may
+already have completed. The exceptions are the 503s the API sends only before
+dispatch (`TOOL_CONFIGURATION_UNAVAILABLE`, `TOOL_EXECUTION_UNAVAILABLE`,
+`HOOK_POLICY_UNAVAILABLE`, `QUOTA_UNAVAILABLE`): they authorize no dispatch, but
+do not show whether an earlier attempt ran. Tenant and current-access outages are
+explained as in [tenant authority refusals](#tenant-authority-refusals), and a
+credential failure as described below. Empty usage search results leave the
 outcome unknown. A 409 `QUOTA_ATTEMPT_CONFLICT` can refer to a previous
 dispatch. Check the original attempt before choosing a new key.
+
+A tool server's own JSON-RPC error is not marked with `X-Aiplex-Error-Code`, so
+the CLI shows it as the tool server's answer (exit 1): the call reached the tool,
+even when the tool server uses a code or reason that looks like a quota refusal.
+The gateway relays a tool server's `X-Request-ID` over AIPlex's own when the tool
+server sends one, so the CLI cannot tell whose ID that header holds and shows no
+request ID for such an error; the attempt lookup, when there is one, still
+identifies the call. A 503 `CREDENTIAL_UNAVAILABLE` on a `tools/call` can follow
+a first try that reached the tool, because the gateway fetches the credential
+again when it retries a read-only-annotated tool.
 
 The CLI shows the request and trace IDs when the API reports them. Send the request ID
 when you report a problem. A 403 is explained by its code: a missing role, a tenant the verified identity does not
