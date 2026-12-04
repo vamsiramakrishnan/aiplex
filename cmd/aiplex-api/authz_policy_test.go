@@ -191,6 +191,24 @@ var intendedRoutePolicy = map[string]string{
 	"DELETE /api/v1/budgets/{id}":     "admin/t",
 	"POST /api/v1/budgets/preview":    "admin/t",
 	"GET /api/v1/budgets/{id}/status": "auth/t",
+	// Fleet rollouts: operators read, admins write and decide, any verified
+	// caller may post a receipt (the handler checks the origin).
+	"GET /api/v1/fleet/rings":                    "op/t",
+	"GET /api/v1/fleet/rings/{id}":               "op/t",
+	"PUT /api/v1/fleet/rings/{id}":               "admin/t",
+	"DELETE /api/v1/fleet/rings/{id}":            "admin/t",
+	"GET /api/v1/fleet/rollouts":                 "op/t",
+	"GET /api/v1/fleet/rollouts/{id}":            "op/t",
+	"PUT /api/v1/fleet/rollouts/{id}":            "admin/t",
+	"DELETE /api/v1/fleet/rollouts/{id}":         "admin/t",
+	"GET /api/v1/fleet/rollouts/{id}/status":     "op/t",
+	"POST /api/v1/fleet/rollouts/{id}/decisions": "admin/t",
+	"GET /api/v1/fleet/devices":                  "op/t",
+	"POST /api/v1/fleet/devices":                 "admin/t",
+	"GET /api/v1/fleet/devices/{id}":             "op/t",
+	"PUT /api/v1/fleet/devices/{id}":             "admin/t",
+	"DELETE /api/v1/fleet/devices/{id}":          "admin/t",
+	"POST /api/v1/fleet/receipts":                "auth/t",
 
 	// Usage ledger.
 	"GET /api/v1/inspection/coverage":             "auth/t",
