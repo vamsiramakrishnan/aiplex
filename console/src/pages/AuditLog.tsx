@@ -136,7 +136,8 @@ export default function AuditLog() {
         ) : !query.data ? (
           <Loading label="Loading audit events" />
         ) : events.length === 0 ? (
-          <EmptyState>No control-plane changes are recorded for this filter.</EmptyState>
+          // An empty page with a cursor is a scan that stopped early; the pager below continues it.
+          <EmptyState>{query.data.next_cursor ? 'No events matched in the part of the log searched so far; choose Older to keep searching.' : cursors.length > 0 ? 'No older events match this filter.' : 'No control-plane changes are recorded for this filter.'}</EmptyState>
         ) : (
           <Table caption="Audit events">
             <thead>
@@ -191,7 +192,7 @@ export default function AuditLog() {
             </tbody>
           </Table>
         )}
-        {query.data && !query.isError && events.length > 0 && (
+        {query.data && !query.isError && (
           <Pager
             page={cursors.length + 1}
             hasPrevious={cursors.length > 0}
@@ -201,7 +202,7 @@ export default function AuditLog() {
             onPrevious={prevPage}
             onNext={() => nextPage(query.data!.next_cursor!)}
             disabled={query.isFetching}
-            summary={`${events.length} ${events.length === 1 ? 'event' : 'events'} on this page`}
+            summary={events.length > 0 ? `${events.length} ${events.length === 1 ? 'event' : 'events'} on this page` : undefined}
           />
         )}
       </Section>

@@ -2,8 +2,8 @@ import type { ReactNode } from 'react'
 import { Button } from './Button'
 
 /**
- * Previous and next under a table, left-aligned. One rule: it renders nothing when there is only one page
- * (`hasPrevious` and `hasNext` both false). Pass `disabled` while a page loads. Do not draw it under an EmptyState.
+ * Previous and next under a list (a table or its EmptyState), left-aligned. One rule: it renders nothing when there is only one page
+ * (`hasPrevious` and `hasNext` both false). Pass `disabled` while a page loads. Draw it whenever there is a previous page or a next cursor, including below an EmptyState (an empty page with a cursor is a scan that stopped early).
  * Within several pages an end is disabled with a reason, never hidden.
  */
 export function Pager({ page, onPrevious, onNext, hasPrevious, hasNext, previousLabel = 'Previous', nextLabel = 'Next', summary, disabled }: {

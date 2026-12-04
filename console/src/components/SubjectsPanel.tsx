@@ -49,7 +49,7 @@ export default function SubjectsPanel({ kind, since, onOpen }: { kind: SubjectKi
       <SubjectTable
         rows={rows}
         caption={`${KIND_NOUN[kind]} overview`}
-        empty={`No ${KIND_NOUN[kind]} found for this range; choose a longer range to look further back.`}
+        empty={page.next_cursor ? `No ${KIND_NOUN[kind]} on this page; choose Next to see more.` : `No ${KIND_NOUN[kind]} found for this range; choose a longer range to look further back.`}
         detailHeader="Identity"
         hideKind
         columns={[
@@ -62,10 +62,8 @@ export default function SubjectsPanel({ kind, since, onOpen }: { kind: SubjectKi
         ]}
         onOpen={r => onOpen(byId.get(r.id)!)}
       />
-      {rows.length > 0 && (
-        <Pager page={cursors.length} hasPrevious={cursors.length > 1} hasNext={!!page.next_cursor}
-          disabled={q.isFetching} onPrevious={() => setCursors(c => c.slice(0, -1))} onNext={() => setCursors(c => [...c, page.next_cursor!])} />
-      )}
+      <Pager page={cursors.length} hasPrevious={cursors.length > 1} hasNext={!!page.next_cursor}
+        disabled={q.isFetching} onPrevious={() => setCursors(c => c.slice(0, -1))} onNext={() => setCursors(c => [...c, page.next_cursor!])} />
     </div>
   )
 }

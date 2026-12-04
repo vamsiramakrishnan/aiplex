@@ -148,8 +148,15 @@ describe('Audit log actions', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('SIEM sink down')
   })
 
-  it('draws no pager under the empty state', async () => {
+  it('draws the pager under an empty page that carries a cursor, and none when there is neither cursor nor previous page', async () => {
     vi.mocked(auditApi.listAuditEvents).mockResolvedValue({ events: [], next_cursor: 'c2' } as never)
+    const first = mount(<AuditLog />)
+    await screen.findByText('No events matched in the part of the log searched so far; choose Older to keep searching.')
+    const pager = screen.getByRole('navigation', { name: 'Pagination' })
+    expect(within(pager).getByRole('button', { name: 'Older' })).toBeEnabled()
+    expect(within(pager).getByRole('button', { name: 'Newer' })).toBeDisabled()
+    first.unmount()
+    vi.mocked(auditApi.listAuditEvents).mockResolvedValue({ events: [] } as never)
     mount(<AuditLog />)
     await screen.findByText('No control-plane changes are recorded for this filter.')
     expect(screen.queryByRole('navigation', { name: 'Pagination' })).toBeNull()

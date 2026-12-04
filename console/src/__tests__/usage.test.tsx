@@ -251,6 +251,78 @@ describe('Usage requests', () => {
   })
 })
 
+describe('Records with a sparse scan', () => {
+  it('draws the pager under an empty page that carries a cursor and does not claim exhaustion', async () => {
+    routes['GET /api/v1/usage/records'] = (url) => ({ body: url.searchParams.get('cursor') ? { records: [records[1]] } : { records: [], next_cursor: 'SPARSE' } })
+    show()
+    const section = region('Requests')
+    expect(await within(section).findByText('No requests matched in the records scanned so far; choose Older to keep searching.')).toBeInTheDocument()
+    expect(screen.queryByText('No requests match these filters.')).toBeNull()
+    expect(screen.queryByText('No older requests.')).toBeNull()
+    expect(within(section).getByRole('button', { name: 'Newer' })).toBeDisabled()
+    fireEvent.click(within(section).getByRole('button', { name: 'Older' }))
+    await within(section).findByRole('table')
+    expect(lastCall('/api/v1/usage/records').url.searchParams.get('cursor')).toBe('SPARSE')
+    expect(within(section).getByRole('button', { name: 'Newer' })).toBeEnabled()
+  })
+
+  it('keeps Newer on a later empty page with a cursor, and ends plainly on an empty page without one', async () => {
+    routes['GET /api/v1/usage/records'] = (url) => {
+      const c = url.searchParams.get('cursor')
+      return { body: c === 'B' ? { records: [] } : c === 'A' ? { records: [], next_cursor: 'B' } : { records, next_cursor: 'A' } }
+    }
+    show()
+    const section = region('Requests')
+    await within(section).findByRole('table')
+    fireEvent.click(within(section).getByRole('button', { name: 'Older' }))
+    await within(section).findByText(/choose Older to keep searching/)
+    expect(within(section).getByRole('button', { name: 'Newer' })).toBeEnabled()
+    fireEvent.click(within(section).getByRole('button', { name: 'Older' }))
+    expect(await within(section).findByText('No older requests.')).toBeInTheDocument()
+    expect(within(section).getByRole('button', { name: 'Older' })).toBeDisabled()
+    fireEvent.click(within(section).getByRole('button', { name: 'Newer' }))
+    expect(await within(section).findByText(/choose Older to keep searching/)).toBeInTheDocument()
+  })
+
+  it('draws no pager on an empty first page without a cursor', async () => {
+    routes['GET /api/v1/usage/records'] = () => ({ body: { records: [] } })
+    show()
+    const section = region('Requests')
+    await within(section).findByText('No requests match these filters.')
+    expect(within(section).queryByRole('navigation', { name: 'Pagination' })).toBeNull()
+  })
+})
+
+describe('Record drawer feedback', () => {
+  const open = async () => {
+    routes['GET /api/v1/usage/config'] = () => ({ body: { feedback: true } })
+    show()
+    fireEvent.click(await screen.findByRole('button', { name: 'Open details for record ul_known' }))
+    return within(screen.getByRole('dialog'))
+  }
+  it('says feedback is unavailable, not absent, when the detail fetch fails with 404', async () => {
+    routes['GET /api/v1/usage/records/ul_known'] = () => ({ status: 404, body: { message: 'not found' } })
+    const drawer = await open()
+    expect(await drawer.findByText(/Feedback unavailable.*retention window/)).toBeInTheDocument()
+    expect(drawer.queryByText(/No feedback/)).toBeNull()
+    expect(drawer.queryByRole('button', { name: 'Helpful' })).toBeNull()
+  })
+  it('says feedback is unavailable on another error', async () => {
+    routes['GET /api/v1/usage/records/ul_known'] = () => ({ status: 500, body: { message: 'boom' } })
+    const drawer = await open()
+    expect(await drawer.findByText(/Feedback unavailable/)).toBeInTheDocument()
+    expect(drawer.queryByText(/No feedback/)).toBeNull()
+    expect(drawer.queryByRole('button', { name: 'Helpful' })).toBeNull()
+  })
+  it('shows no feedback claim while loading and offers rating once the detail loads', async () => {
+    routes['GET /api/v1/usage/records/ul_known'] = () => ({ body: { ...records[0] } })
+    const drawer = await open()
+    expect(drawer.queryByText(/No feedback yet/)).toBeNull()
+    expect(await drawer.findByText(/No feedback yet/)).toBeInTheDocument()
+    expect(drawer.getByRole('button', { name: 'Helpful' })).toBeInTheDocument()
+  })
+})
+
 describe('Model prices', () => {
   it('explains that cost is unknown until a price exists', async () => {
     routes['GET /api/v1/usage/prices/'] = () => ({ body: [] })

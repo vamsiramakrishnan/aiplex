@@ -50,7 +50,7 @@ export default function OpenBatches() {
     </div>
     {q.isPending ? <Loading label="Loading batches" />
       : q.isError ? <ErrorNotice error={q.error} need="admin" what="batches" onRetry={() => void q.refetch()} />
-      : q.data.batches.length === 0 ? <EmptyState>{cursors.length > 1 ? 'No more batches.' : age ? 'No batches match. Batches without a creation time are left out of an age filter.' : state === 'open' ? 'No open batches. Nothing is holding quota for a batch.' : 'No batches match.'}</EmptyState>
+      : q.data.batches.length === 0 ? <EmptyState>{q.data.next_cursor ? 'No batches on this page; choose Next to see more.' : cursors.length > 1 ? 'No more batches.' : age ? 'No batches match. Batches without a creation time are left out of an age filter.' : state === 'open' ? 'No open batches. Nothing is holding quota for a batch.' : 'No batches match.'}</EmptyState>
       : <Table caption="Provider batches">
         <thead><tr>{['Surface', 'Provider', 'Batch', 'Created', 'Settled', 'Quota attempt', 'Model', 'State', 'Provider status'].map(h => <Th key={h}>{h}</Th>)}<Th align="right">Items</Th></tr></thead>
         <tbody>{q.data.batches.map(b => {
@@ -66,7 +66,7 @@ export default function OpenBatches() {
           </tr>
         })}</tbody>
       </Table>}
-    {q.data && q.data.batches.length > 0 && (
+    {q.data && (
       <Pager
         page={cursors.length}
         hasPrevious={cursors.length > 1}

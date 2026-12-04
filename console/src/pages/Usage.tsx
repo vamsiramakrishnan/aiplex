@@ -356,7 +356,7 @@ export function SourceBadge({ r }: { r: Pick<api.UsageRecord, 'source' | 'harnes
 
 const SCORES: [string, number][] = [['Helpful', 1], ['Not helpful', -1]]
 
-export function RecordDrawer({ record, onClose, traceUrlTemplate, feedback, onRate }: { record: api.UsageRecord; onClose: () => void; traceUrlTemplate?: string; feedback?: api.UsageFeedback | null; onRate?: (score: number) => void }) {
+export function RecordDrawer({ record, onClose, traceUrlTemplate, feedback, feedbackError, onRate }: { record: api.UsageRecord; onClose: () => void; traceUrlTemplate?: string; feedback?: api.UsageFeedback | null; feedbackError?: 'error' | 'not-found'; onRate?: (score: number) => void }) {
   const ref = useFocusTrap<HTMLElement>(true, onClose)
   const traceLink = api.traceURL(traceUrlTemplate, record.trace_id)
   const capacity = record.error_class ? api.CAPACITY_REASONS[record.error_class] : undefined
@@ -379,8 +379,10 @@ export function RecordDrawer({ record, onClose, traceUrlTemplate, feedback, onRa
       </div>
     </div>
     <DescriptionList items={DETAIL_FIELDS.map(([label, read]) => ({ term: label, detail: <span className="break-all font-mono text-xs leading-5">{read(record)}</span> }))} />
-    <Section level={3} title="Feedback" description={feedback ? <>Latest: {feedback.score > 0 ? '+' : ''}{feedback.score}{feedback.label ? ` (${feedback.label})` : ''}, <Time value={feedback.created_at} />. Earlier entries stay in the history.</> : 'No feedback yet. No feedback is not a neutral score.'}>
-      {onRate && <div className="flex gap-2">{SCORES.map(([label, score]) => <Button key={label} size="sm" onClick={() => onRate(score)}>{label}</Button>)}</div>}
+    <Section level={3} title="Feedback" description={feedbackError ? (feedbackError === 'not-found' ? 'Feedback unavailable. This record may be outside the retention window.' : 'Feedback unavailable. It could not be loaded.')
+      : feedback === undefined ? 'Loading feedback…'
+      : feedback ? <>Latest: {feedback.score > 0 ? '+' : ''}{feedback.score}{feedback.label ? ` (${feedback.label})` : ''}, <Time value={feedback.created_at} />. Earlier entries stay in the history.</> : 'No feedback yet. No feedback is not a neutral score.'}>
+      {onRate && !feedbackError && <div className="flex gap-2">{SCORES.map(([label, score]) => <Button key={label} size="sm" onClick={() => onRate(score)}>{label}</Button>)}</div>}
     </Section>
     {record.provider_limits && <Section level={3} title="Provider limits" description="Rate-limit signals the upstream provider returned for this request, as received."><CodeBlock>{JSON.stringify(record.provider_limits, null, 2)}</CodeBlock></Section>}
     <details><summary className="cursor-pointer text-sm text-fg">Raw record</summary><div className="mt-2"><CodeBlock>{JSON.stringify(record, null, 2)}</CodeBlock></div></details>
@@ -403,7 +405,7 @@ function RecordsSection({ filter }: { filter: api.UsageFilter }) {
   return <Section title="Requests">
     {query.isPending ? <Loading label="Loading requests…" />
       : query.isError ? <ErrorPanel error={query.error} what="usage records" onRetry={() => void query.refetch()} />
-      : !page || page.records.length === 0 ? <EmptyState>{cursors.length > 1 ? 'No older requests.' : 'No requests match these filters.'}</EmptyState>
+      : !page || page.records.length === 0 ? <EmptyState>{page?.next_cursor ? 'No requests matched in the records scanned so far; choose Older to keep searching.' : cursors.length > 1 ? 'No older requests.' : 'No requests match these filters.'}</EmptyState>
       : <Table caption="Usage records, newest first">
         <thead><tr><Th>Time</Th><Th>Model / tool</Th><Th>Caller</Th><Th>Status</Th><Th align="right">Tokens in</Th><Th align="right">Tokens out</Th><Th align="right">Cost</Th><Th align="right">Latency</Th></tr></thead>
         <tbody>{page?.records.map((r) => <tr key={r.id}>
@@ -419,8 +421,8 @@ function RecordsSection({ filter }: { filter: api.UsageFilter }) {
           <Td numeric className="whitespace-nowrap">{r.latency_ms} ms</Td>
         </tr>)}</tbody>
       </Table>}
-    {page && page.records.length > 0 && <Pager disabled={query.isFetching} page={cursors.length} previousLabel="Newer" nextLabel="Older" hasPrevious={cursors.length > 1} hasNext={!!page.next_cursor} onPrevious={() => setCursors((c) => c.slice(0, -1))} onNext={() => setCursors((c) => [...c, page.next_cursor!])} />}
-    {selected && <RecordDrawer record={selected} onClose={() => setSelected(null)} traceUrlTemplate={config.data?.trace_url_template} feedback={detail.data?.feedback ?? null} onRate={config.data?.feedback ? (score) => rate.mutate(score) : undefined} />}
+    {page && <Pager disabled={query.isFetching} page={cursors.length} previousLabel="Newer" nextLabel="Older" hasPrevious={cursors.length > 1} hasNext={!!page.next_cursor} onPrevious={() => setCursors((c) => c.slice(0, -1))} onNext={() => setCursors((c) => [...c, page.next_cursor!])} />}
+    {selected && <RecordDrawer record={selected} onClose={() => setSelected(null)} traceUrlTemplate={config.data?.trace_url_template} feedback={detail.isError ? undefined : detail.isPending ? undefined : (detail.data?.feedback ?? null)} feedbackError={detail.isError ? ((detail.error as { status?: number })?.status === 404 ? 'not-found' : 'error') : undefined} onRate={config.data?.feedback && !detail.isError ? (score) => rate.mutate(score) : undefined} />}
   </Section>
 }
 
