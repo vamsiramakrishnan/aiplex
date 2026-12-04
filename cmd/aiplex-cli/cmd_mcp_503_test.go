@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"net/http"
@@ -68,5 +69,21 @@ func TestConnectionTestShowsPlainTextGateway503(t *testing.T) {
 	text := cliErrText(err)
 	if !strings.Contains(text, "operator tool credential unavailable") || !strings.Contains(text, "AIPLEX_TOOL_SECRET_") {
 		t.Fatalf("%s", text)
+	}
+}
+
+// A tools/list that never finishes is an error, not "N tools".
+func TestConnectionTestSurfacesIncompleteToolList(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"a"}],"nextCursor":"same"}}`))
+	}))
+	defer srv.Close()
+	var out bytes.Buffer
+	err := printConnectionTools(context.Background(), &out, aiplex.NewClient(srv.URL), "c1")
+	if err == nil || !strings.Contains(cliErrText(err), "not complete") {
+		t.Fatalf("want incomplete error, got %v", err)
+	}
+	if strings.Contains(out.String(), "tools in") {
+		t.Fatalf("printed a count as if complete: %s", out.String())
 	}
 }

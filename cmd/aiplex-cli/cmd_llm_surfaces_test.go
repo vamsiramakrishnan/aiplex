@@ -384,3 +384,19 @@ identity_ref: gcp-aidev-sa
 		}
 	}
 }
+
+func TestLLMBatchesListAllStopsOnRepeatedCursor(t *testing.T) {
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		_, _ = w.Write([]byte(`{"batches":[],"next_cursor":"same"}`))
+	}))
+	defer server.Close()
+	_, err := runLLMX(t, server, "table", "llm", "batches", "list", "--all")
+	if err == nil || !strings.Contains(err.Error(), "already returned") {
+		t.Fatalf("want repeated-cursor error, got %v", err)
+	}
+	if calls != 2 {
+		t.Fatalf("expected 2 requests before stopping, got %d", calls)
+	}
+}

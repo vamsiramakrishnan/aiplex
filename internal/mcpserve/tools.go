@@ -280,7 +280,7 @@ var tools = []tool{
 	},
 	{
 		name: "usage_records", title: "List my usage records",
-		description: "List the caller's own usage ledger records, newest first, one bounded page at a time. Useful for finding why a request failed or was denied (filter by status denied or error and read error_class, or look up by exact request_id/parent_request_id/client_request_id/trace_id without a since window).",
+		description: "List the caller's own usage ledger records, newest first, one bounded page at a time. Useful for finding why a request failed or was denied (filter by status denied or error and read error_class, or look up by exact request_id/parent_request_id/client_request_id/trace_id without a since window). A page can be empty and still carry next_cursor: that means nothing matched in the range scanned so far, not that there are no results. Keep calling with cursor set to next_cursor until next_cursor is absent.",
 		schema: objectSchema(nil, map[string]any{
 			"since":             str(sinceDesc),
 			"until":             str(untilDesc),
