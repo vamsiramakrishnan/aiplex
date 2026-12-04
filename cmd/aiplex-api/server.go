@@ -484,8 +484,8 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 		log.Warn().Msg(api.RequireTenantEnv + "=0 — callers with no tenant see every tenant's runs; use only on a single-tenant deployment")
 	}
 	// Real Tape admin client when TAPE_URL is set.
-	// Falls back to NoopTapeAdmin (the default) in dev paths where
-	// no tape-server is reachable, so the API still starts cleanly.
+	// Without TAPE_URL the handler keeps UnavailableTapeAdmin: the API still
+	// starts, and every operator action is refused with 503 TAPE_UNAVAILABLE.
 	if tapeAdmin, ok := api.NewGRPCTapeAdmin(); ok {
 		runsH = runsH.WithTapeAdmin(tapeAdmin)
 		s.closers = append(s.closers, func() { tapeAdmin.Close() })
@@ -505,7 +505,7 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 			log.Info().Dur("interval", interval).Msg("retention reactor started")
 		}
 	} else {
-		log.Warn().Msg("TAPE_URL not set — operator actions are no-ops (NoopTapeAdmin)")
+		log.Warn().Msg("TAPE_URL not set — operator actions are refused (503 TAPE_UNAVAILABLE)")
 	}
 
 	// Router

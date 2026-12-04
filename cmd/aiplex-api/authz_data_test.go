@@ -199,7 +199,8 @@ func TestRunsRequireScopesAndHideOtherTenants(t *testing.T) {
 		{"GET", "/api/v1/runs/theirs/operator-audit", "runs-operator", 404},
 		{"POST", "/api/v1/runs/theirs/cancel", "runs-operator", 404},
 		{"GET", "/api/v1/runs/never", "runs-operator", 404},
-		{"POST", "/api/v1/runs/mine/cancel", "runs-operator", 202},
+		// Authorised, then refused: this server has no Tape admin client (TAPE_URL unset).
+		{"POST", "/api/v1/runs/mine/cancel", "runs-operator", 503},
 		{"POST", "/api/v1/runs/mine/redrive", "runs-operator", 403},
 		{"GET", "/api/v1/runs/mine", string(callerAdmin), 403},
 		{"GET", "/api/v1/runs", string(callerAdmin), 403},

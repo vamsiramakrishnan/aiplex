@@ -42,10 +42,10 @@ func TestRebuildProjection_RecomputesFromEvents(t *testing.T) {
 	}
 	// Now corrupt the projection — set wildly wrong counters.
 	_ = store.UpsertExecutionRun(ctx, &models.ExecutionRun{
-		RunID:           "r-1",
-		DecisionsCount:  999,
-		EffectsCount:    999,
-		Status:          models.ExecutionRunFailed,
+		RunID:          "r-1",
+		DecisionsCount: 999,
+		EffectsCount:   999,
+		Status:         models.ExecutionRunFailed,
 	})
 
 	h := api.NewRunsHandler(store)
@@ -202,7 +202,7 @@ func TestOperatorEndpoint_BodyShapeStable(t *testing.T) {
 	// and the reason makes it to the audit row.
 	store := registry.NewMemoryStore()
 	_ = store.UpsertExecutionRun(context.Background(), &models.ExecutionRun{RunID: "r-x"})
-	h := api.NewRunsHandler(store)
+	h := api.NewRunsHandler(store).WithTapeAdmin(&fakeTapeAdmin{})
 	r := chi.NewRouter()
 	r.Post("/api/v1/runs/{run_id}/cancel", h.Cancel)
 

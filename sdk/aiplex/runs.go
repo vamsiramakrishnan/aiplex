@@ -11,11 +11,15 @@ import (
 // deployment-wide LastIngestAt and TapeInstancesCount for a caller confined
 // to one tenant. Never read nil as zero or false. A non-nil LastIngestAt
 // holding the zero time means no ingest has been recorded.
+// OperatorActionsAvailable is false when the API has no Tape admin client;
+// operator actions (signal, cancel, compensate) then answer 503
+// TAPE_UNAVAILABLE.
 type RunsHealth struct {
-	LastIngestAt       *time.Time `json:"last_ingest_at,omitempty"`
-	HasRuns            *bool      `json:"has_runs,omitempty"`
-	TapeInstancesCount *int       `json:"tape_instances_count,omitempty"`
-	Now                time.Time  `json:"now"`
+	LastIngestAt             *time.Time `json:"last_ingest_at,omitempty"`
+	HasRuns                  *bool      `json:"has_runs,omitempty"`
+	TapeInstancesCount       *int       `json:"tape_instances_count,omitempty"`
+	OperatorActionsAvailable *bool      `json:"operator_actions_available,omitempty"`
+	Now                      time.Time  `json:"now"`
 }
 
 // GetRunsHealth reports whether the durable-run pipeline has delivered events.

@@ -209,12 +209,13 @@ func TestGetRunsHealth_Decodes(t *testing.T) {
 		if r.URL.Path != "/api/v1/runs/_health" {
 			t.Errorf("path %q", r.URL.Path)
 		}
-		_, _ = w.Write([]byte(`{"last_ingest_at":"2026-05-01T10:00:00Z","has_runs":true,"tape_instances_count":2,"now":"2026-05-01T10:05:00Z"}`))
+		_, _ = w.Write([]byte(`{"last_ingest_at":"2026-05-01T10:00:00Z","has_runs":true,"tape_instances_count":2,"operator_actions_available":false,"now":"2026-05-01T10:05:00Z"}`))
 	}))
 	defer srv.Close()
 	h, err := newTestClient(srv).GetRunsHealth(context.Background())
 	if err != nil || h.HasRuns == nil || !*h.HasRuns || h.TapeInstancesCount == nil || *h.TapeInstancesCount != 2 ||
-		h.LastIngestAt == nil || h.LastIngestAt.Hour() != 10 || h.Now.Minute() != 5 {
+		h.LastIngestAt == nil || h.LastIngestAt.Hour() != 10 || h.Now.Minute() != 5 ||
+		h.OperatorActionsAvailable == nil || *h.OperatorActionsAvailable {
 		t.Fatalf("%v %+v", err, h)
 	}
 }
@@ -227,7 +228,7 @@ func TestGetRunsHealth_OmittedFieldsAreUnknown(t *testing.T) {
 	}))
 	defer srv.Close()
 	h, err := newTestClient(srv).GetRunsHealth(context.Background())
-	if err != nil || h.LastIngestAt != nil || h.TapeInstancesCount != nil || h.HasRuns == nil || *h.HasRuns {
+	if err != nil || h.LastIngestAt != nil || h.TapeInstancesCount != nil || h.OperatorActionsAvailable != nil || h.HasRuns == nil || *h.HasRuns {
 		t.Fatalf("%v %+v", err, h)
 	}
 }

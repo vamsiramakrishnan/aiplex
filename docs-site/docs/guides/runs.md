@@ -58,6 +58,8 @@ Operator actions each require the matching `aiplex:runs:{action}` scope at the g
 | `aiplex runs signal` | `aiplex:runs:signal` |
 | `aiplex runs compensate` | `aiplex:runs:compensate` |
 
+Operator actions are sent to Tape, so they need `TAPE_URL` on the API server. Without it every action is refused with `503 TAPE_UNAVAILABLE` ("Operator actions need Tape; TAPE_URL is not set"), is recorded in the operator audit trail as `failed`, and the Console disables the action buttons and shows that reason under them. Nothing is reported as done that was not sent.
+
 Reading runs requires `aiplex:runs:read`. `aiplex runs compact` also exists.
 
 Tape delivers journal events to `POST /internal/tape/events`, which is protected by a bearer token (`TAPE_INGEST_TOKEN`) and a per-IP rate limit (`TAPE_INGEST_RPS`, default 1000). `make dev-tape` starts a local pipeline when a sibling `durable-agents` checkout is present. See `examples/aiplex-tape-treasury/` in the repository.

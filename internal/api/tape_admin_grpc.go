@@ -43,8 +43,8 @@ type GRPCTapeAdmin struct {
 
 // NewGRPCTapeAdmin reads TAPE_URL and dials lazily on first use. When
 // the env var is empty the constructor returns (nil, false) and
-// main.go falls back to NoopTapeAdmin — local dev paths keep working
-// without Tape.
+// the handler falls back to UnavailableTapeAdmin, which refuses
+// operator actions.
 func NewGRPCTapeAdmin() (*GRPCTapeAdmin, bool) {
 	url := os.Getenv("TAPE_URL")
 	if url == "" {
@@ -123,9 +123,9 @@ func (g *GRPCTapeAdmin) Cancel(ctx context.Context, runID, reason string) error 
 	defer cancel()
 	detail := fmt.Sprintf(`{"reason":%q,"actor":"aiplex-operator"}`, reason)
 	_, err = c.PB().EndRun(ctx, &pb.EndRunRequest{
-		RunId:       runID,
-		Status:      pb.RunStatus_RUN_STATUS_CANCELLED,
-		DetailJson:  detail,
+		RunId:      runID,
+		Status:     pb.RunStatus_RUN_STATUS_CANCELLED,
+		DetailJson: detail,
 	})
 	return err
 }

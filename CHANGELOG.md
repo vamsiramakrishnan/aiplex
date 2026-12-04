@@ -200,6 +200,7 @@ Not yet released. This section lists the 0.1.0 contents by area. Exercised again
 - A Bedrock `InvokeModel` response under a model id that names a vendor other than Anthropic is no longer read by the Anthropic parser, whatever its shape. Ids that name no vendor are read as before.
 - MCP tool discovery (the deploy engine's and the CLI's) uses the official MCP Go SDK through one package, `pkg/mcpdiscover`. A server that answers only a bare `tools/list` without `initialize` is no longer accepted by discovery. Gateway-side MCP forwarding is unchanged.
 - Idempotent operator actions use `singleflight` and a size-capped expiring cache: two identical requests arriving together run the handler once, and the action runs detached from the first caller's cancellation (its deadline still applies), so a client disconnect cannot cause a second execution.
+- Run operator actions (redrive, reconcile, cancel, signal, compensate) on an API server without `TAPE_URL` are refused with 503 `TAPE_UNAVAILABLE` and recorded as `failed` in the operator audit trail. They used to answer 202 and do nothing. `GET /api/v1/runs/_health` reports `operator_actions_available`, and the Console disables the action buttons with the reason when it is `false`.
 
 ### Upgrading an existing deployment
 
