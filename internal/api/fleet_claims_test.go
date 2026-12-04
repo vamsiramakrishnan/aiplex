@@ -182,3 +182,43 @@ func TestFleetStaleTakeoverLosesToTheOwnersResume(t *testing.T) {
 		t.Fatalf("r1=%s r2=%v canary=%q", r1.Status.State, f.rolloutExists("ta", "r2"), f.claimOwner("ta", "canary"))
 	}
 }
+
+// A resume whose activation write loses to another attempt that deleted the
+// preparing rollout and started it again, and was itself interrupted, finds
+// the rollout still preparing. It answers FLEET_ROLLOUT_INTERRUPTED, never a
+// 200 for a rollout that is not active.
+func TestFleetResumeThatFindsTheRolloutStillPreparingIsInterrupted(t *testing.T) {
+	f := interruptAfterFirstClaim(t)
+	hs := f.hook()
+	var once sync.Once
+	hs.beforePut = func(rec resources.Record, expected uint64) error {
+		if rec.Kind != fleet.KindRollout || rec.ID != "r1" || expected != 1 {
+			return nil
+		}
+		once.Do(func() {
+			hs.beforePut = func(rec resources.Record, _ uint64) error {
+				if rec.Kind == fleet.KindClaim && rec.ID == fleet.ClaimID("early", "macos") {
+					return errors.New("store down")
+				}
+				return nil
+			}
+			f.want(f.do("ta-admin", "DELETE", "/rollouts/r1", nil, rev(1)), 204, "")
+			f.want(f.do("ta-admin", "PUT", "/rollouts/r1", rolloutBody("r1", "canary", "early"), ""), 503, "FLEET_UNAVAILABLE")
+			hs.beforePut = nil
+		})
+		return nil
+	}
+	r := f.want(f.do("ta-admin", "PUT", "/rollouts/r1", rolloutBody("r1", "canary", "early"), ""), 409, "FLEET_ROLLOUT_INTERRUPTED")
+	if r.details()["rollout"] != "r1" {
+		t.Fatalf("%v", r.details())
+	}
+	rec, ro := f.rolloutRecord("r1")
+	if rec.Revision != 2 || ro.Status.State != fleet.StatePreparing || f.claimOwner("ta", "canary") != "r1" {
+		t.Fatalf("rev %d state %s canary %q", rec.Revision, ro.Status.State, f.claimOwner("ta", "canary"))
+	}
+	// Repeating the create finishes it.
+	f.want(f.do("ta-admin", "PUT", "/rollouts/r1", rolloutBody("r1", "canary", "early"), ""), 200, "")
+	if _, ro = f.rolloutRecord("r1"); ro.Status.State != fleet.StateActive {
+		t.Fatalf("after the repeat: %s", ro.Status.State)
+	}
+}
