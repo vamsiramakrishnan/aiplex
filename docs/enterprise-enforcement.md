@@ -307,8 +307,10 @@ Prioritize the missing guarantees in this order:
    trust contract, including the IAP identity bridge where required. Shared evidence
    validation does not make the external quota authority an IAM authority.
 3. Extend in-process delegation grants to remote workers with authenticated issuance, revocation, and durable recovery.
-4. Add safe organization-to-tenant allocation if static disjoint limits are
-   insufficient; define migration and cross-replica activation for saved budgets.
+4. Qualify shared-store organization escrow across replicas and define coordinated
+   migration for saved budgets. Independent quota databases still require a cross-store
+   allocation protocol. Each enrolled tenant has one organization pool and accounting
+   period. Its saved group budgets can enforce up to eight overlapping windows.
 5. Qualify the actual IdPs, clients, network perimeter, managed database and
    upstream profiles under concurrency, revocation, failure and recovery.
 

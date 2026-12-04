@@ -11,8 +11,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vamsiramakrishnan/aiplex/internal/auth"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/pkg/agentplex"
+	"github.com/vamsiramakrishnan/aiplex/pkg/budgets"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 	"github.com/vamsiramakrishnan/aiplex/pkg/hooks"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
@@ -264,20 +266,32 @@ func TestManagedDelegationRootAndTenantCompeteInOneAdmission(t *testing.T) {
 func TestManagedDelegationDollarCeilingAcrossProviderCalls(t *testing.T) {
 	env := newSharingTrustEnv(t)
 	now := time.Now().UTC().Truncate(time.Second)
-	host := attachQuotaAndBudgetsToSharingEnv(t, env, now)
+	teamBudget := budgets.Budget{
+		ID:      "engineering",
+		Members: budgets.Members{Groups: []quotaplex.GroupRef{{Source: auth.MembershipSource(apIssuer, "people"), ID: "eng"}}},
+		Windows: []budgets.WindowSpec{
+			{ID: "daily", Limit: budgets.Limit{Amount: "5", Unit: budgets.UnitCost, Currency: "USD"}, Window: budgets.Window{Kind: budgets.WindowCalendar, Unit: "day", TimeZone: "Asia/Seoul"}},
+			{ID: "monthly", Limit: budgets.Limit{Amount: "50", Unit: budgets.UnitCost, Currency: "USD"}, Window: budgets.Window{Kind: budgets.WindowCalendar, Unit: "month", TimeZone: "Asia/Seoul"}},
+		},
+	}
+	host := attachQuotaAndBudgetsToSharingEnv(t, env, now, teamBudget)
 	policy := host.tenants["tenant-a"].policy.Policy()
 	policy.Meters["requests"] = quotaplex.Meter{ID: "requests", Unit: "requests", Billable: true}
 	policy.PriceBooks = []quotaplex.PriceBook{
 		{ID: "model", Revision: 1, Match: quotaplex.Match{ResourceID: "openai-surf"}, Prices: []quotaplex.UnitPrice{{MeterID: "requests", MoneyMeterID: "usd", Numerator: 750_000, Denominator: 1}}}}
 	// The in-process shared-agent wrapper itself has a zero tariff.
 	policy.PriceBooks = append(policy.PriceBooks, quotaplex.PriceBook{ID: "managed-agent", Revision: 1, Match: quotaplex.Match{Provider: "aiplex-agent"}, Prices: []quotaplex.UnitPrice{{MeterID: "requests", MoneyMeterID: "usd", Numerator: 0, Denominator: 1}}})
-	cfg := QuotaHostConfig{MaxMembershipAge: time.Hour, Tenants: []QuotaTenantConfig{{Policy: policy, Activate: true}}}
+	org := &quotaplex.OrganizationPolicy{ID: "company", Unit: quotaplex.DrawCost, Currency: "USD", Scale: 6, Limit: 2_000_000, Period: quotaplex.Period{Kind: "fixed", Start: now, End: now.Add(24 * time.Hour)}}
+	cfg := QuotaHostConfig{Organization: org, MaxMembershipAge: time.Hour, Tenants: []QuotaTenantConfig{{Policy: policy, Activate: true}}}
 	for _, b := range host.bindings {
 		cfg.Bindings = append(cfg.Bindings, b)
 	}
 	var err error
 	env.h.Quota, err = NewQuotaHost(context.Background(), cfg, quotaplex.NewMemoryStore(), func() time.Time { return now }, nil, nil)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.h.Quota.Engines()["tenant-a"].SetOrganizationAllocation(t.Context(), now, 0, 1_500_000, "deployment-admin"); err != nil {
 		t.Fatal(err)
 	}
 	env.h.AttachBudgets()
@@ -358,9 +372,32 @@ func TestManagedDelegationDollarCeilingAcrossProviderCalls(t *testing.T) {
 		if err != nil || leafAttempt.Decision.State != "settled" || leafAttempt.Actual["requests"] != 1 || leafAttempt.Actual["usd"] != 750000 {
 			t.Fatalf("completed provider accounting: %+v %v", leafAttempt, err)
 		}
+		windows := map[string]bool{}
+		var orgDraw, rootDraw bool
+		for _, draw := range leafAttempt.Demand.Budgets {
+			switch {
+			case draw.ID == teamBudget.ID:
+				windows[draw.WindowID] = true
+			case draw.ID == quotaplex.OrganizationBudgetID && draw.WindowID == org.ID:
+				orgDraw = true
+			case draw.ID == "delegation/"+rootAttemptID:
+				rootDraw = true
+			}
+		}
+		if !windows["daily"] || !windows["monthly"] || !orgDraw || !rootDraw || len(provider.BudgetIDs) != 1 || provider.BudgetIDs[0] != teamBudget.ID {
+			t.Fatalf("provider attempt draws=%+v saved-budget evidence=%+v", leafAttempt.Demand.Budgets, provider.BudgetIDs)
+		}
+
 		call()
 		if w.Code < 400 || len(env.mockLLM.Requests()) != before+1 {
 			t.Fatalf("withheld work repeated: %d calls=%d", w.Code, len(env.mockLLM.Requests())-before)
 		}
 	})
+
+	// A fresh operation has a fresh subtree ceiling, but both previous paid
+	// responses consumed the same organization grant, including withheld output.
+	w = env.do(http.MethodPost, "/ap/agents/agents/parent/invoke", `{"input":"fresh operation"}`, "Idempotency-Key", "fresh-operation")
+	if w.Code != 429 || len(env.mockLLM.Requests()) != 2 || !strings.Contains(w.Body.String(), "QUOTA_BUDGET_EXHAUSTED") {
+		t.Fatalf("organization grant reset: %d %s calls=%d", w.Code, w.Body.String(), len(env.mockLLM.Requests()))
+	}
 }
