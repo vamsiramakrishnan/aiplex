@@ -1,4 +1,4 @@
-import { authenticatedRequest } from './client'
+import { authenticatedRequest, pathId } from './client'
 import { parseUsageJSON, type Count } from './usage'
 
 // Single-pane overview API. Contract: internal/api/overview*.go.
@@ -168,9 +168,9 @@ export async function listAllOverviewAccessPoints(): Promise<AccessPointListRow[
   return rows
 }
 export const getAccessPointOverview = (id: string, since: string) =>
-  get<AccessPointOverview>(`/access-points/${encodeURIComponent(id)}?${new URLSearchParams({ since })}`)
+  get<AccessPointOverview>(`/access-points/${pathId(id)}?${new URLSearchParams({ since })}`)
 export const getConnect = (id: string, client: string) =>
-  get<ConnectInfo>(`/access-points/${encodeURIComponent(id)}/connect?${new URLSearchParams({ client })}`)
+  get<ConnectInfo>(`/access-points/${pathId(id)}/connect?${new URLSearchParams({ client })}`)
 export async function listClientProfiles(): Promise<ClientProfile[]> {
   return (await authenticatedRequest<ClientProfile[] | null>('/api/v1/clients/profiles')) ?? []
 }

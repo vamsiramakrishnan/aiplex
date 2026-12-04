@@ -6,7 +6,7 @@ import { accessFrom } from '../hooks/useAccess'
 import * as api from '../api/budgets'
 import { authenticatedRequest } from '../api/client'
 
-vi.mock('../api/client', () => ({ authenticatedRequest: vi.fn(), listInstances: vi.fn().mockResolvedValue([]) }))
+vi.mock('../api/client', async (orig) => ({ ...(await orig<typeof import('../api/client')>()), authenticatedRequest: vi.fn(), listInstances: vi.fn().mockResolvedValue([]) }))
 vi.mock('../hooks/useAuth', () => ({ useAuth: () => ({ user: null }), useOptionalAuth: () => null }))
 let access = accessFrom(['admin'])
 vi.mock('../hooks/useAccess', async (orig) => ({ ...(await orig<typeof import('../hooks/useAccess')>()), useAccess: () => access }))

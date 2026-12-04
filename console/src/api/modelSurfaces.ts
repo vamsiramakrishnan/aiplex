@@ -1,4 +1,4 @@
-import { authenticatedRequest } from './client'
+import { authenticatedRequest, pathId } from './client'
 import { formatCount } from './usage'
 
 // Model surfaces for non-Google providers, their capacity state and the
@@ -102,12 +102,12 @@ export async function listSurfaces(): Promise<SurfaceRecord[]> {
   if (!Array.isArray(records)) throw new Error('Invalid model surface list response')
   return records
 }
-export const getSurface = (id: string) => authenticatedRequest<SurfaceRecord>(`${surfaces}/${encodeURIComponent(id)}`)
+export const getSurface = (id: string) => authenticatedRequest<SurfaceRecord>(`${surfaces}/${pathId(id)}`)
 /** Revision 0 creates; any other value must be the current revision (409 otherwise). */
 export const putSurface = (spec: SurfaceSpec, revision: number) =>
-  authenticatedRequest<SurfaceRecord>(`${surfaces}/${encodeURIComponent(spec.surface.id)}`, { method: 'PUT', body: JSON.stringify(spec), headers: revision ? ifMatch(revision) : { 'If-Match': '"0"' } })
+  authenticatedRequest<SurfaceRecord>(`${surfaces}/${pathId(spec.surface.id)}`, { method: 'PUT', body: JSON.stringify(spec), headers: revision ? ifMatch(revision) : { 'If-Match': '"0"' } })
 export const deleteSurface = (id: string, revision: number) =>
-  authenticatedRequest<void>(`${surfaces}/${encodeURIComponent(id)}`, { method: 'DELETE', headers: ifMatch(revision) })
+  authenticatedRequest<void>(`${surfaces}/${pathId(id)}`, { method: 'DELETE', headers: ifMatch(revision) })
 
 // ---- capacity ------------------------------------------------------------
 
@@ -136,7 +136,7 @@ export interface SurfaceCapacity {
     cooldown?: { phase: CooldownPhase | string; until?: string; retry_after_ms?: number }
   }
 }
-export const getSurfaceCapacity = (id: string) => authenticatedRequest<SurfaceCapacity>(`${surfaces}/${encodeURIComponent(id)}/capacity`)
+export const getSurfaceCapacity = (id: string) => authenticatedRequest<SurfaceCapacity>(`${surfaces}/${pathId(id)}/capacity`)
 
 // ---- batches -------------------------------------------------------------
 

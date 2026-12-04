@@ -5,7 +5,7 @@ import Hooks from '../pages/Hooks'
 import { accessFrom } from '../hooks/useAccess'
 import * as api from '../api/hooks'
 
-vi.mock('../api/client', () => ({ authenticatedRequest: vi.fn() }))
+vi.mock('../api/client', async (orig) => ({ ...(await orig<typeof import('../api/client')>()), authenticatedRequest: vi.fn() }))
 vi.mock('../hooks/useAuth', () => ({ useAuth: () => ({ user: null }), useOptionalAuth: () => null }))
 let access = accessFrom(['deployer'])
 vi.mock('../hooks/useAccess', async (orig) => ({ ...(await orig<typeof import('../hooks/useAccess')>()), useAccess: () => access }))

@@ -1,4 +1,4 @@
-import { authenticatedRequest } from './client'
+import { authenticatedRequest, pathId } from './client'
 
 // Budgets: team and project limits above per-caller quota, enforced by QuotaPlex.
 // Shapes mirror pkg/budgets (the specification), internal/api/budgets.go (the
@@ -88,7 +88,7 @@ export interface BudgetPreview {
 export const PLANES = ['llmplex', 'mcplex', 'a2aplex'] as const
 
 const ifMatch = (revision: number) => ({ 'If-Match': String(revision) })
-const path = (id: string) => `${base}/${encodeURIComponent(id)}`
+const path = (id: string) => `${base}/${pathId(id)}`
 
 export async function listBudgets(): Promise<BudgetRecord[]> {
   const rows = await authenticatedRequest<BudgetRecord[] | null>(base)

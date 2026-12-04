@@ -1,4 +1,4 @@
-import { authenticatedRequest } from './client'
+import { authenticatedRequest, pathId } from './client'
 
 export type AlertFormat = 'generic' | 'slack' | 'pagerduty'
 
@@ -42,7 +42,7 @@ export const putAlertWebhook = (id: string, spec: Omit<AlertWebhookSpec, 'id'> &
   if (revision !== undefined && revision > 0) {
     headers['If-Match'] = `"${revision}"`
   }
-  return authenticatedRequest<AlertWebhookRecord>(`/api/v1/alerts/webhooks/${encodeURIComponent(id)}`, {
+  return authenticatedRequest<AlertWebhookRecord>(`/api/v1/alerts/webhooks/${pathId(id)}`, {
     method: 'PUT',
     headers,
     body: JSON.stringify({ ...spec, id }),
@@ -50,12 +50,12 @@ export const putAlertWebhook = (id: string, spec: Omit<AlertWebhookSpec, 'id'> &
 }
 
 export const deleteAlertWebhook = (id: string, revision: number) =>
-  authenticatedRequest<void>(`/api/v1/alerts/webhooks/${encodeURIComponent(id)}`, {
+  authenticatedRequest<void>(`/api/v1/alerts/webhooks/${pathId(id)}`, {
     method: 'DELETE',
     headers: { 'If-Match': `"${revision}"` },
   })
 
 export const testAlertWebhook = (id: string) =>
-  authenticatedRequest<AlertDeliveryResult>(`/api/v1/alerts/webhooks/${encodeURIComponent(id)}/test`, {
+  authenticatedRequest<AlertDeliveryResult>(`/api/v1/alerts/webhooks/${pathId(id)}/test`, {
     method: 'POST',
   })

@@ -10,7 +10,8 @@ const MAX_ERROR_TEXT = 300
  * `error.code` stand in. A body that is not JSON is the status text, unless the
  * caller opted in with `plainTextErrors` (for routes known to answer a refusal in
  * plain text, such as the tool gateway's invoke route): then it is one trimmed
- * line of at most 300 characters, shown as text. It is never read by default,
+ * line of at most 300 characters, shown as text, and only when the response
+ * is text/plain (an HTML proxy page is never shown). It is never read by default,
  * because an error or proxy page may echo the request.
  */
 async function readErrorBody(res: Response, plainText: boolean): Promise<{ message?: string; code?: string; details?: unknown }> {
@@ -24,7 +25,7 @@ async function readErrorBody(res: Response, plainText: boolean): Promise<{ messa
     try { body = await res.json(); parsed = true } catch { /* not JSON */ }
   }
   if (!parsed) {
-    if (!plainText) return { message: res.statusText || undefined }
+    if (!plainText || !/^text\/plain\b/i.test(res.headers?.get?.('content-type') ?? '')) return { message: res.statusText || undefined }
     const line = (raw ?? '').replace(/\s+/g, ' ').trim()
     const text = line.length > MAX_ERROR_TEXT ? `${line.slice(0, MAX_ERROR_TEXT - 1)}…` : line
     return { message: text || res.statusText || undefined }
@@ -71,8 +72,40 @@ export async function authenticatedRequest<T>(path: string, options?: RequestOpt
   return decode ? decode(res) : res.json()
 }
 
-function request<T>(path: string, init?: RequestInit): Promise<T> {
+function request<T>(path: string, init?: RequestOptions): Promise<T> {
   return authenticatedRequest<T>(`${BASE}${path}`, init)
+}
+
+/**
+ * Percent-encodes one path segment exactly as Go's URL parser would print it,
+ * so the API sees no "raw path" and its router hands handlers the decoded ID.
+ * Go leaves $ & + , : ; = @ as they are and escapes ! ' ( ) *; an ID like
+ * "svc@example" sent as "svc%40example" would reach the handler still escaped.
+ */
+function encodePathSegment(id: string): string {
+  return encodeURIComponent(id)
+    .replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)
+    .replace(/%(24|26|2B|2C|3A|3B|3D|40)/g, (m) => decodeURIComponent(m))
+}
+
+/**
+ * A single URL path segment for a typed ID. encodeURIComponent leaves '.' and
+ * '..' alone and fetch collapses them, so they would address a different route.
+ * Refuses those, an empty value, '/', '\\', '?', '#' and control characters.
+ */
+export function pathSegment(id: string): string {
+  if (typeof id !== 'string' || id === '' || id === '.' || id === '..' || /[/\\?#\u0000-\u001f\u007f]/.test(id)) throw new Error('The value is not a valid ID')
+  return encodePathSegment(id)
+}
+
+/**
+ * A URL path segment for an ID. Refuses only '', '.' and '..', which change the
+ * route because fetch collapses dot segments; everything else is encoded.
+ * Use pathSegment for free-text lookups that need the stricter check.
+ */
+export function pathId(id: string): string {
+  if (typeof id !== 'string' || id === '' || id === '.' || id === '..') throw new Error('The value is not a valid ID')
+  return encodePathSegment(id)
 }
 
 // Types matching Go models
@@ -159,7 +192,7 @@ export const listInstances = (plane?: string) =>
   request<Instance[]>(`/instances?plane=${plane ?? ''}`)
 
 export const getInstance = (id: string) =>
-  request<Instance>(`/instances/${id}`)
+  request<Instance>(`/instances/${pathId(id)}`)
 
 export const deployInstance = (body: {
   plane: string
@@ -169,11 +202,11 @@ export const deployInstance = (body: {
 }) => request<Instance>('/instances', { method: 'POST', body: JSON.stringify(body) })
 
 export const undeployInstance = (id: string) =>
-  request<void>(`/instances/${id}`, { method: 'DELETE' })
+  request<void>(`/instances/${pathId(id)}`, { method: 'DELETE' })
 
 // Agents
 export const listAgents = () => request<Agent[]>('/agents')
-export const getAgent = (id: string) => request<Agent>(`/agents/${id}`)
+export const getAgent = (id: string) => request<Agent>(`/agents/${pathId(id)}`)
 export const registerAgent = (body: {
   client_id: string
   display_name: string
@@ -186,7 +219,7 @@ export const registerAgent = (body: {
 export const deleteAgent = async (id: string, revision?: number) => {
  const current = revision ?? (await getAgent(id)).revision
  if (!current) throw new Error("Reload the agent before deleting it")
- return request<void>(`/agents/${id}`, { method: "DELETE", headers: { "If-Match": String(current) } })
+ return request<void>(`/agents/${pathId(id)}`, { method: "DELETE", headers: { "If-Match": String(current) } })
 }
 
 // LLM Routes
@@ -215,13 +248,13 @@ export interface LLMRouteConfig {
 }
 
 export const putLLMRoute = (modelId: string, body: Partial<LLMRouteConfig>) =>
-  request<LLMRouteConfig>(`/llm/routes/${modelId}`, {
+  request<LLMRouteConfig>(`/llm/routes/${pathId(modelId)}`, {
     method: 'PUT', body: JSON.stringify(body), headers: { 'If-Match': String(body.revision ?? 0) }
   })
 export const deleteLLMRoute = async (modelId: string, revision?: number) => {
- const current = revision ?? (await request<LLMRouteConfig>(`/llm/routes/${modelId}`)).revision
+ const current = revision ?? (await request<LLMRouteConfig>(`/llm/routes/${pathId(modelId)}`)).revision
  if (!current) throw new Error("Reload the route before deleting it")
- return request<void>(`/llm/routes/${modelId}`, { method: "DELETE", headers: { "If-Match": String(current) } })
+ return request<void>(`/llm/routes/${pathId(modelId)}`, { method: "DELETE", headers: { "If-Match": String(current) } })
 }
 
 // Manifest (apply YAML/JSON from UI)
@@ -301,7 +334,7 @@ export interface HistoryEntry {
 }
 
 export const getInstanceHistory = (id: string) =>
-  request<HistoryEntry[]>(`/instances/${id}/history`)
+  request<HistoryEntry[]>(`/instances/${pathId(id)}/history`)
 
 // Dashboard stats
 export interface DashboardStats {
@@ -412,21 +445,21 @@ export const listRuns = (params: RunsListParams = {}) => {
 }
 
 export const getRun = (runID: string) =>
-  request<ExecutionRun>(`/runs/${encodeURIComponent(runID)}`)
+  request<ExecutionRun>(`/runs/${pathId(runID)}`)
 
 export const listRunEvents = (runID: string, fromSeq = 0, limit = 1000) =>
   request<{ events: ExecutionEvent[] }>(
-    `/runs/${encodeURIComponent(runID)}/events?from_seq=${fromSeq}&limit=${limit}`
+    `/runs/${pathId(runID)}/events?from_seq=${fromSeq}&limit=${limit}`
   )
 
 export const listRunEffects = (runID: string) =>
-  request<{ effects: ExecutionEvent[] }>(`/runs/${encodeURIComponent(runID)}/effects`)
+  request<{ effects: ExecutionEvent[] }>(`/runs/${pathId(runID)}/effects`)
 
 export const listRunObligations = (runID: string) =>
-  request<{ obligations: ExecutionEvent[] }>(`/runs/${encodeURIComponent(runID)}/obligations`)
+  request<{ obligations: ExecutionEvent[] }>(`/runs/${pathId(runID)}/obligations`)
 
 export const listRunBudgets = (runID: string) =>
-  request<{ budgets: ExecutionEvent[] }>(`/runs/${encodeURIComponent(runID)}/budgets`)
+  request<{ budgets: ExecutionEvent[] }>(`/runs/${pathId(runID)}/budgets`)
 
 // ── Operator audit + actions ──────────────────────────
 
@@ -444,12 +477,12 @@ export interface OperatorAudit {
 }
 
 export const listOperatorAudit = (runID: string) =>
-  request<{ audit: OperatorAudit[] }>(`/runs/${encodeURIComponent(runID)}/operator-audit`)
+  request<{ audit: OperatorAudit[] }>(`/runs/${pathId(runID)}/operator-audit`)
 
 // Operator actions return 202 Accepted with { accepted, action, run_id }.
 // Wires the Idempotency-Key header so the middleware dedupes double-clicks.
 
-function withIdempotencyKey(runID: string, action: string, body?: object): RequestInit {
+function withIdempotencyKey(runID: string, action: string, body?: object): RequestOptions {
   return {
     method: 'POST',
     headers: {
@@ -461,31 +494,31 @@ function withIdempotencyKey(runID: string, action: string, body?: object): Reque
 
 export const runRedrive = (runID: string) =>
   request<{ accepted: boolean; action: string; run_id: string }>(
-    `/runs/${encodeURIComponent(runID)}/redrive`,
+    `/runs/${pathId(runID)}/redrive`,
     withIdempotencyKey(runID, 'redrive'),
   )
 
 export const runReconcile = (runID: string) =>
   request<{ accepted: boolean; action: string; run_id: string }>(
-    `/runs/${encodeURIComponent(runID)}/reconcile`,
+    `/runs/${pathId(runID)}/reconcile`,
     withIdempotencyKey(runID, 'reconcile'),
   )
 
 export const runCancel = (runID: string, reason: string) =>
   request<{ accepted: boolean; action: string; run_id: string }>(
-    `/runs/${encodeURIComponent(runID)}/cancel`,
+    `/runs/${pathId(runID)}/cancel`,
     withIdempotencyKey(runID, 'cancel', { reason }),
   )
 
 export const runSignal = (runID: string, gateName: string, resolutionJson: string) =>
   request<{ accepted: boolean; action: string; run_id: string }>(
-    `/runs/${encodeURIComponent(runID)}/signal`,
+    `/runs/${pathId(runID)}/signal`,
     withIdempotencyKey(runID, 'signal', { gate_name: gateName, resolution_json: resolutionJson }),
   )
 
 export const runCompensate = (runID: string) =>
   request<{ accepted: boolean; action: string; run_id: string }>(
-    `/runs/${encodeURIComponent(runID)}/compensate`,
+    `/runs/${pathId(runID)}/compensate`,
     withIdempotencyKey(runID, 'compensate'),
   )
 
@@ -512,6 +545,8 @@ export interface PlatformPosture {
   otel_metrics_exported: boolean
   otel_logs_exported: boolean
   development_mode: boolean
+  /** True when a group role binding missing a provider or pool matches nobody. */
+  role_binding_pins_required?: boolean
 }
 
 export interface ResolvedAccess {

@@ -1,4 +1,4 @@
-import { authenticatedRequest, listAgents, type Agent } from './client'
+import { authenticatedRequest, pathId, listAgents, type Agent } from './client'
 import type { ConnectEndpoint, ConnectInfo } from './overview'
 import { listToolConnections, type ToolConnectionRecord } from './toolAuth'
 
@@ -65,14 +65,14 @@ export const isFullAccessPoint = (r: AccessPointRecord | AccessPointView): r is 
 export const accessPointView = (r: AccessPointRecord | AccessPointView): AccessPointView =>
   isFullAccessPoint(r) ? { id: r.id, display_name: r.spec.display_name, endpoints: [] } : { id: r.id, display_name: r.display_name, endpoints: r.endpoints ?? [] }
 
-export const getAccessPoint = (id: string) => authenticatedRequest<AccessPointRecord>(`${base}/${encodeURIComponent(id)}`)
+export const getAccessPoint = (id: string) => authenticatedRequest<AccessPointRecord>(`${base}/${pathId(id)}`)
 /** revision 0 creates; any other value must be the current revision (409 otherwise). */
 export const putAccessPoint = (spec: AccessPointSpec, revision: number) =>
-  authenticatedRequest<AccessPointRecord>(`${base}/${encodeURIComponent(spec.id)}`, {
+  authenticatedRequest<AccessPointRecord>(`${base}/${pathId(spec.id)}`, {
     method: 'PUT', body: JSON.stringify(spec), headers: revision ? ifMatch(revision) : undefined,
   })
 export const deleteAccessPoint = (id: string, revision: number) =>
-  authenticatedRequest<void>(`${base}/${encodeURIComponent(id)}`, { method: 'DELETE', headers: ifMatch(revision) })
+  authenticatedRequest<void>(`${base}/${pathId(id)}`, { method: 'DELETE', headers: ifMatch(revision) })
 
 // ---- quota plan ----------------------------------------------------------
 
@@ -88,7 +88,7 @@ export interface QuotaPlan {
 }
 /** Renders a QuotaPlex policy fragment for review. Applies nothing. */
 export const getQuotaPlan = (id: string) =>
-  authenticatedRequest<QuotaPlan>(`${base}/${encodeURIComponent(id)}/quota-plan`, { method: 'POST' })
+  authenticatedRequest<QuotaPlan>(`${base}/${pathId(id)}/quota-plan`, { method: 'POST' })
 
 // ---- routing state (operators) and cache purge (admins) -----------------
 
@@ -106,10 +106,10 @@ export interface AccessPointRouting { access_point_id?: string; process_local?: 
 /** `POST /access-points/{id}/cache/purge` (AccessPointCachePurge handler). */
 export interface AccessPointCachePurge { access_point_id?: string; model?: string; purged?: number; process_local?: boolean }
 
-export const getAccessPointRouting = (id: string) => authenticatedRequest<AccessPointRouting>(`${base}/${encodeURIComponent(id)}/routing`)
+export const getAccessPointRouting = (id: string) => authenticatedRequest<AccessPointRouting>(`${base}/${pathId(id)}/routing`)
 /** Removes this API process's cached answers of the access point (admins). Nothing is removed on other replicas. */
 export const purgeAccessPointCache = (id: string) =>
-  authenticatedRequest<AccessPointCachePurge>(`${base}/${encodeURIComponent(id)}/cache/purge`, { method: 'POST' })
+  authenticatedRequest<AccessPointCachePurge>(`${base}/${pathId(id)}/cache/purge`, { method: 'POST' })
 
 // ---- reference pickers ---------------------------------------------------
 

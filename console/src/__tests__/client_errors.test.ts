@@ -30,12 +30,25 @@ describe('authenticatedRequest error bodies', () => {
     expect(e.message).toBe('tool call denied by policy rule no-etc')
     expect(e.code).toBe('-32001')
   })
-  it('cuts an HTML error page to one line of at most 300 characters', async () => {
+  it('reads a plain-text refusal sent with Go\'s content type', async () => {
+    const e = await fail(new Response('tool call denied\n', { status: 403, headers: { 'Content-Type': 'text/plain; charset=utf-8' } }))
+    expect(e.message).toBe('tool call denied')
+  })
+  it('cuts a long plain-text refusal to one line of at most 300 characters', async () => {
     const html = '<html>\n<body><h1>502 Bad Gateway</h1>' + '<p>x</p>'.repeat(200) + '</body></html>'
-    const e = await fail(new Response(html, { status: 502, statusText: 'Bad Gateway' }))
+    const e = await fail(new Response(html, { status: 502, statusText: 'Bad Gateway', headers: { 'Content-Type': 'text/plain' } }))
     expect(e.message.length).toBeLessThanOrEqual(300)
     expect(e.message).not.toContain('\n')
     expect(e.message.endsWith('…')).toBe(true)
+  })
+  it('shows the message of a JSON 502 TAPE_ERROR even without the option', async () => {
+    const e = await fail(new Response(JSON.stringify({ code: 'TAPE_ERROR', message: 'tape admin call failed: tape: unavailable' }), { status: 502, headers: { 'Content-Type': 'application/json' } }), false)
+    expect(e).toMatchObject({ message: 'tape admin call failed: tape: unavailable', status: 502, code: 'TAPE_ERROR' })
+  })
+  it('does not leak the markup of an HTML 502 page, with or without the option', async () => {
+    const html = () => new Response('<html><body><h1>502 Bad Gateway</h1></body></html>', { status: 502, statusText: 'Bad Gateway', headers: { 'Content-Type': 'text/html' } })
+    expect((await fail(html())).message).toBe('Bad Gateway')
+    expect((await fail(html(), false)).message).toBe('Bad Gateway')
   })
   it('uses a JSON-RPC error that is a bare string', async () => {
     expect((await fail(new Response(JSON.stringify({ jsonrpc: '2.0', error: 'tool grant required' }), { status: 403 }))).message).toBe('tool grant required')

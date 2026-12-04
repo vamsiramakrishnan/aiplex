@@ -1,4 +1,4 @@
-import { authenticatedRequest } from './client'
+import { authenticatedRequest, pathId } from './client'
 
 // Cross-cloud agent identity federation. Contract: internal/api/agent_federation.go.
 
@@ -91,7 +91,7 @@ export interface IdentityVerifyResult {
   live_authentication: boolean
 }
 
-const agentBase = (agent: string) => `/api/v1/agents/${encodeURIComponent(agent)}/identities`
+const agentBase = (agent: string) => `/api/v1/agents/${pathId(agent)}/identities`
 const ifMatch = (revision: number) => ({ 'If-Match': `"${revision}"` })
 
 /** API error code (for example REVISION_CONFLICT) attached by the shared transport, if any. */
@@ -103,15 +103,15 @@ export function identityErrorCode(error: unknown): string | undefined {
 export const listIdentityPresets = () => authenticatedRequest<IdentityPresetCatalog>('/api/v1/agents/identity-presets')
 export const listAgentIdentities = (agent: string) => authenticatedRequest<IdentityBinding[]>(agentBase(agent))
 export const putAgentIdentity = (agent: string, id: string, body: IdentityBindingRequest, expectedRevision?: number) =>
-  authenticatedRequest<IdentityBinding>(`${agentBase(agent)}/${encodeURIComponent(id)}`, {
+  authenticatedRequest<IdentityBinding>(`${agentBase(agent)}/${pathId(id)}`, {
     method: 'PUT',
     body: JSON.stringify(body),
     headers: expectedRevision ? ifMatch(expectedRevision) : undefined,
   })
 export const deleteAgentIdentity = (agent: string, id: string, revision: number) =>
-  authenticatedRequest<void>(`${agentBase(agent)}/${encodeURIComponent(id)}`, { method: 'DELETE', headers: ifMatch(revision) })
+  authenticatedRequest<void>(`${agentBase(agent)}/${pathId(id)}`, { method: 'DELETE', headers: ifMatch(revision) })
 export const planAgentIdentity = (agent: string, id: string) =>
-  authenticatedRequest<IdentityPlan>(`${agentBase(agent)}/${encodeURIComponent(id)}/plan`, { method: 'POST' })
+  authenticatedRequest<IdentityPlan>(`${agentBase(agent)}/${pathId(id)}/plan`, { method: 'POST' })
 
 /** Dry-runs a workload token. The token is sent once in the request body and not retained here. */
 export const verifyAgentIdentityToken = (token: string, pin?: { client_id: string; binding_id: string }) =>

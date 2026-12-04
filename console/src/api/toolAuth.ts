@@ -1,4 +1,4 @@
-import { authenticatedRequest } from './client'
+import { authenticatedRequest, pathId } from './client'
 
 // MCP tool connection auth types and tool policy. The auth-types catalog is
 // the source of truth for types and fields; nothing here hard-codes them
@@ -73,14 +73,14 @@ export async function listToolConnections(): Promise<ToolConnectionRecord[]> {
 }
 
 export async function getToolConnection(id: string): Promise<ToolConnectionRecord> {
-  return authenticatedRequest<ToolConnectionRecord>(`${base}/connections/${encodeURIComponent(id)}`)
+  return authenticatedRequest<ToolConnectionRecord>(`${base}/connections/${pathId(id)}`)
 }
 
 // Writes with If-Match so a concurrent change is rejected (409) instead of
 // overwritten. Callers never retry a conflict with a newer revision on their
 // own; the user reloads and reviews first.
 export function putToolConnection(id: string, spec: ToolConnectionSpec, revision: number): Promise<ToolConnectionRecord> {
-  return authenticatedRequest<ToolConnectionRecord>(`${base}/connections/${encodeURIComponent(id)}`, {
+  return authenticatedRequest<ToolConnectionRecord>(`${base}/connections/${pathId(id)}`, {
     method: 'PUT',
     headers: { 'If-Match': String(revision) },
     body: JSON.stringify(spec),

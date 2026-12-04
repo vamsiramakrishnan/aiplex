@@ -1,4 +1,4 @@
-import { authenticatedRequest } from './client'
+import { authenticatedRequest, pathSegment } from './client'
 
 const base = '/api/v1/quota'
 /** A policy meter: what its counters count. Money is in minor units at `scale` decimal places of `currency`. */
@@ -10,8 +10,8 @@ export interface Inspection { plan: Reconciliation; receipt?: unknown }
 function quotaRequest<T>(path: string, init?: RequestInit): Promise<T> { return authenticatedRequest<T>(path, init, async response => safeQuotaJSON(await response.text()) as T) }
 export const quotaPolicy = () => quotaRequest<QuotaPolicy>(`${base}/policy`)
 export const quotaInventory = (kind: string, after = '') => quotaRequest<Inventory>(`${base}/inventory?${new URLSearchParams({ kind, after, limit: '20' })}`)
-export const quotaAttempt = (id: string) => quotaRequest<unknown>(`${base}/attempts/${encodeURIComponent(id)}`)
-export const quotaReconciliation = (id: string) => quotaRequest<Inspection>(`${base}/reconciliations/${encodeURIComponent(id)}`)
+export const quotaAttempt = (id: string) => quotaRequest<unknown>(`${base}/attempts/${pathSegment(id)}`)
+export const quotaReconciliation = (id: string) => quotaRequest<Inspection>(`${base}/reconciliations/${pathSegment(id)}`)
 export function quotaMutation<T>(path: string, body: unknown, key: string): Promise<T> {
   return quotaRequest<T>(`${base}${path}`, { method: 'POST', headers: { 'Idempotency-Key': key }, body: JSON.stringify(body) })
 }

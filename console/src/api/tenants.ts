@@ -1,4 +1,4 @@
-import { authenticatedRequest } from './client'
+import { authenticatedRequest, pathId } from './client'
 import type { CostTotal } from './usage'
 
 export type IsolationTier = 'shared' | 'dedicated-schema' | 'dedicated-db'
@@ -78,17 +78,17 @@ export const listTenants = () =>
   authenticatedRequest<ListTenantsResponse>('/api/v1/tenants')
 
 export const getTenant = (id: string) =>
-  authenticatedRequest<TenantView>(`/api/v1/tenants/${encodeURIComponent(id)}`)
+  authenticatedRequest<TenantView>(`/api/v1/tenants/${pathId(id)}`)
 
 export const getTenantSummary = (id: string) =>
-  authenticatedRequest<TenantSummaryResponse>(`/api/v1/tenants/${encodeURIComponent(id)}/summary`)
+  authenticatedRequest<TenantSummaryResponse>(`/api/v1/tenants/${pathId(id)}/summary`)
 
 export const putTenant = (id: string, spec: Partial<TenantSpec>, revision?: number) => {
   const headers: Record<string, string> = {}
   if (revision !== undefined && revision > 0) {
     headers['If-Match'] = `"${revision}"`
   }
-  return authenticatedRequest<TenantView>(`/api/v1/tenants/${encodeURIComponent(id)}`, {
+  return authenticatedRequest<TenantView>(`/api/v1/tenants/${pathId(id)}`, {
     method: 'PUT',
     headers,
     body: JSON.stringify(spec),
@@ -96,7 +96,7 @@ export const putTenant = (id: string, spec: Partial<TenantSpec>, revision?: numb
 }
 
 export const deleteTenant = (id: string, revision: number) =>
-  authenticatedRequest<void>(`/api/v1/tenants/${encodeURIComponent(id)}`, {
+  authenticatedRequest<void>(`/api/v1/tenants/${pathId(id)}`, {
     method: 'DELETE',
     headers: { 'If-Match': `"${revision}"` },
   })

@@ -1,4 +1,4 @@
-import { authenticatedRequest } from './client'
+import { authenticatedRequest, pathId } from './client'
 
 // Usage ledger client. The ledger distinguishes unknown from zero: a null
 // `usage`, a null counter, and a cost with basis "unknown" all mean the
@@ -282,11 +282,11 @@ export const listUsageRecords = (filter: UsageFilter, limit = 50, cursor = '') =
   if (cursor) params.set('cursor', cursor)
   return usageRequest<UsagePage>(`/records?${params}`)
 }
-export const getUsageRecord = (id: string) => usageRequest<UsageRecordDetail>(`/records/${encodeURIComponent(id)}`)
+export const getUsageRecord = (id: string) => usageRequest<UsageRecordDetail>(`/records/${pathId(id)}`)
 export const getUsageConfig = () => usageRequest<UsageConfig>('/config')
 /** Adds feedback (append-only; the newest entry is the record's current feedback). score is between -1 and 1. */
 export const postFeedback = (id: string, score: number, label = '') =>
-  usageRequest<UsageFeedback>(`/records/${encodeURIComponent(id)}/feedback`, { method: 'POST', body: JSON.stringify(label ? { score, label } : { score }) })
+  usageRequest<UsageFeedback>(`/records/${pathId(id)}/feedback`, { method: 'POST', body: JSON.stringify(label ? { score, label } : { score }) })
 export const usageSummary = (filter: UsageFilter, groupBy: readonly GroupField[], bucket: Bucket = '', options: { feedback?: boolean } = {}) => {
   const params = filterParams(filter)
   if (groupBy.length) params.set('group_by', groupBy.join(','))
@@ -295,12 +295,12 @@ export const usageSummary = (filter: UsageFilter, groupBy: readonly GroupField[]
   return usageRequest<UsageSummary>(`/summary?${params}`)
 }
 export const listPrices = () => usageRequest<PriceResource[]>('/prices/')
-export const getPrice = (id: string) => usageRequest<PriceResource>(`/prices/${encodeURIComponent(id)}`)
+export const getPrice = (id: string) => usageRequest<PriceResource>(`/prices/${pathId(id)}`)
 /** Revision 0 creates; any other value must be the current revision. */
 export const putPrice = (price: ModelPrice, revision: number) =>
-  usageRequest<PriceResource>(`/prices/${encodeURIComponent(price.id)}`, { method: 'PUT', headers: { 'If-Match': `"${revision}"` }, body: JSON.stringify(price) })
+  usageRequest<PriceResource>(`/prices/${pathId(price.id)}`, { method: 'PUT', headers: { 'If-Match': `"${revision}"` }, body: JSON.stringify(price) })
 export const deletePrice = (id: string, revision: number) =>
-  usageRequest<void>(`/prices/${encodeURIComponent(id)}`, { method: 'DELETE', headers: { 'If-Match': `"${revision}"` } })
+  usageRequest<void>(`/prices/${pathId(id)}`, { method: 'DELETE', headers: { 'If-Match': `"${revision}"` } })
 
 // ---- time ranges ---------------------------------------------------------
 

@@ -1,4 +1,4 @@
-import { authenticatedRequest } from './client'
+import { authenticatedRequest, pathId } from './client'
 
 const base = '/api/v1/iam/native'
 export interface NativeOperation { name: string; resource: string; payload?: unknown; etag?: string }
@@ -21,8 +21,8 @@ export interface NativeObservation { operation: string; resource: string; etag?:
 export interface NativeReceipt { plan_id: string; state: string; readiness: string; etag?: string; result_digest?: string; started_at: string; finished_at?: string }
 export const listNativeProviders = () => authenticatedRequest<NativeProvider[]>(`${base}/providers`)
 export const listNativeBindings = () => authenticatedRequest<NativeBindingRecord[]>(`${base}/bindings`)
-export const readNativeBinding = (id: string, bindingRevision: number, operation: NativeOperation) => authenticatedRequest<NativeObservation>(`${base}/bindings/${encodeURIComponent(id)}/read`, { method: 'POST', body: JSON.stringify({ binding_revision: bindingRevision, operation }) })
-export const planNativeBinding = (id: string, bindingRevision: number, desiredId: string) => authenticatedRequest<NativePlan>(`${base}/bindings/${encodeURIComponent(id)}/plan`, { method: 'POST', body: JSON.stringify({ binding_revision: bindingRevision, desired_id: desiredId }) })
-export const getNativePlan = (id: string) => authenticatedRequest<NativePlan>(`${base}/plans/${encodeURIComponent(id)}`)
-export const applyNativePlan = (plan: NativePlan, digest: string) => authenticatedRequest<NativeReceipt>(`${base}/plans/${encodeURIComponent(plan.id)}/apply`, { method: 'POST', body: JSON.stringify({ plan_revision: plan.revision, approval_digest: digest }) })
-export const getNativeReceipt = (id: string) => authenticatedRequest<NativeReceipt>(`${base}/receipts/${encodeURIComponent(id)}`)
+export const readNativeBinding = (id: string, bindingRevision: number, operation: NativeOperation) => authenticatedRequest<NativeObservation>(`${base}/bindings/${pathId(id)}/read`, { method: 'POST', body: JSON.stringify({ binding_revision: bindingRevision, operation }) })
+export const planNativeBinding = (id: string, bindingRevision: number, desiredId: string) => authenticatedRequest<NativePlan>(`${base}/bindings/${pathId(id)}/plan`, { method: 'POST', body: JSON.stringify({ binding_revision: bindingRevision, desired_id: desiredId }) })
+export const getNativePlan = (id: string) => authenticatedRequest<NativePlan>(`${base}/plans/${pathId(id)}`)
+export const applyNativePlan = (plan: NativePlan, digest: string) => authenticatedRequest<NativeReceipt>(`${base}/plans/${pathId(plan.id)}/apply`, { method: 'POST', body: JSON.stringify({ plan_revision: plan.revision, approval_digest: digest }) })
+export const getNativeReceipt = (id: string) => authenticatedRequest<NativeReceipt>(`${base}/receipts/${pathId(id)}`)
