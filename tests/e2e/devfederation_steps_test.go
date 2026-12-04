@@ -20,10 +20,6 @@ import (
 func realDev(t *testing.T) (sh func(script string) (string, int), aiplexRun func(env []string, args ...string) (string, string, int), home string) {
 	t.Helper()
 	home = t.TempDir()
-	port, err := devstack.FreePort()
-	if err != nil {
-		t.Fatal(err)
-	}
 	base := append(cleanEnv(), "HOME="+home, "AIPLEX_API_BIN="+apiBin, "NO_COLOR=1", "PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	aiplexRun = func(env []string, args ...string) (string, string, int) {
 		t.Helper()
@@ -58,9 +54,10 @@ func realDev(t *testing.T) (sh func(script string) (string, int), aiplexRun func
 		}
 		return string(out), code
 	}
-	if out, errOut, code := aiplexRun(nil, "dev", "--detach", "--port", strconv.Itoa(port), "--no-console"); code != 0 {
-		t.Fatalf("dev --detach: %s %s", out, errOut)
-	}
+	detachDev(t, func(port int) (string, bool) {
+		out, errOut, code := aiplexRun(nil, "dev", "--detach", "--port", strconv.Itoa(port), "--no-console")
+		return out + errOut, code == 0
+	})
 	t.Cleanup(func() { aiplexRun(nil, "dev", "stop") })
 	return sh, aiplexRun, home
 }

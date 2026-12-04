@@ -393,10 +393,6 @@ func TestDevStackListensOnLoopbackOnly(t *testing.T) {
 // user who is not the developer, and the unconfigured issuer is refused.
 func TestDevCommandFederationAndKeyedTools(t *testing.T) {
 	home := t.TempDir()
-	port, err := devstack.FreePort()
-	if err != nil {
-		t.Fatal(err)
-	}
 	base := append(cleanEnv(), "HOME="+home, "AIPLEX_API_BIN="+apiBin, "NO_COLOR=1")
 	run := func(extra []string, args ...string) (string, string, int) {
 		t.Helper()
@@ -414,10 +410,10 @@ func TestDevCommandFederationAndKeyedTools(t *testing.T) {
 		}
 		return out.String(), errb.String(), code
 	}
-	out, errOut, code := run(nil, "dev", "--detach", "--port", strconv.Itoa(port), "--no-console")
-	if code != 0 {
-		t.Fatalf("dev --detach: %s %s", out, errOut)
-	}
+	_, out := detachDev(t, func(port int) (string, bool) {
+		out, errOut, code := run(nil, "dev", "--detach", "--port", strconv.Itoa(port), "--no-console")
+		return out + errOut, code == 0
+	})
 	t.Cleanup(func() { run(nil, "dev", "stop") })
 	contains(t, out, "Keyed tools    local-tools-keyed  (API key from a secret reference; try: aiplex mcp connections test local-tools-keyed)", "summary keyed tools row")
 	contains(t, out, "Identity       federation on; stand-in providers on loopback: aiplex dev token --issuer idp|workload|unconfigured|branchyard", "summary identity row")

@@ -196,10 +196,6 @@ func TestUserProviderHelpExampleIsValid(t *testing.T) {
 // its local API running.
 func TestDevDetachStatusStopAndNoOrphan(t *testing.T) {
 	home := t.TempDir()
-	port, err := devstack.FreePort()
-	if err != nil {
-		t.Fatal(err)
-	}
 	env := append(cleanEnv(), "HOME="+home, "AIPLEX_API_BIN="+apiBin, "NO_COLOR=1")
 	run := func(args ...string) (string, int) {
 		cmd := exec.Command(cliBin, args...)
@@ -216,10 +212,11 @@ func TestDevDetachStatusStopAndNoOrphan(t *testing.T) {
 	if out, code := run("dev", "status"); code == 0 {
 		t.Fatalf("status with nothing running: %s", out)
 	}
-	out, code := run("dev", "--detach", "--port", strconv.Itoa(port), "--no-console")
-	if code != 0 {
-		t.Fatalf("dev --detach: %s", out)
-	}
+	port, out := detachDev(t, func(port int) (string, bool) {
+		out, code := run("dev", "--detach", "--port", strconv.Itoa(port), "--no-console")
+		return out, code == 0
+	})
+	var code int
 	contains(t, out, "Running in the background", "detach summary")
 	contains(t, out, "# 2. See what it cost", "next steps")
 	contains(t, out, "# 4. Optional: see what a caller with no role gets", "optional fourth step")

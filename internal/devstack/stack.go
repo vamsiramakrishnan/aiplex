@@ -213,6 +213,20 @@ func Start(ctx context.Context, opts Options) (*Stack, error) {
 			return nil, err
 		}
 	}
+	// Claim the API port before the stack opens its own listeners on random
+	// ports, so none of them can be given the port the API is about to use.
+	// The claim is released just before the API process binds it.
+	port := opts.Port
+	if port == 0 {
+		if port, err = FreePort(); err != nil {
+			return nil, err
+		}
+	}
+	claim, err := claimPort(port)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = claim.Close() }()
 	if s.Issuer, err = NewIssuer("", DevAudience); err != nil {
 		return nil, err
 	}
@@ -232,15 +246,6 @@ func Start(ctx context.Context, opts Options) (*Stack, error) {
 		return nil, err
 	}
 
-	port := opts.Port
-	if port == 0 {
-		if port, err = FreePort(); err != nil {
-			return nil, err
-		}
-	}
-	if err = portFree(port); err != nil {
-		return nil, err
-	}
 	s.APIURL = "http://127.0.0.1:" + strconv.Itoa(port)
 
 	connectionsFile, err := s.writeConnections()
@@ -311,6 +316,8 @@ func Start(ctx context.Context, opts Options) (*Stack, error) {
 	}
 	env = mergeEnv(env, opts.Env)
 	s.env = env
+	// Release the claim: the API process binds the port next.
+	_ = claim.Close()
 	if err = s.launch(); err != nil {
 		return nil, err
 	}
@@ -372,12 +379,14 @@ func (s *Stack) Restart(ctx context.Context) error {
 	return s.WaitReady(ctx, 60*time.Second)
 }
 
-func portFree(port int) error {
+// claimPort listens on the API port so that nothing else in this process takes
+// it while the stack starts. Close the listener before the API binds the port.
+func claimPort(port int) (net.Listener, error) {
 	l, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(port))
 	if err != nil {
-		return fmt.Errorf("port %d on 127.0.0.1 is already in use; stop what is using it or pass --port", port)
+		return nil, fmt.Errorf("port %d on 127.0.0.1 is already in use; stop what is using it or pass --port", port)
 	}
-	return l.Close()
+	return l, nil
 }
 
 // filterEnv drops variables that would change what the local API connects to
