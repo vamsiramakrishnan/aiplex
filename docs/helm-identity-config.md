@@ -57,6 +57,11 @@ or provider configuration, since these are loaded at startup.
 
 ## Required routing and IAP
 
+For lifecycle enforcement, see [tenant authority and suspension](tenant-authority.md).
+`api.requireRegisteredTenant: true` requires an active directory entry for the
+deployment home as well as other tenants. Registered suspensions are always
+enforced; enable strict registration after registering the home tenant.
+
 See [enforced egress](enforced-egress.md) before enabling mandatory access-point
 admission or IAP. These settings enforce the API boundary; they do not configure
 a workstation proxy, install managed settings, or preserve native Google seat

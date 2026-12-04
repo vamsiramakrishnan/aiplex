@@ -33,13 +33,13 @@ type TenantsHandler struct {
 
 // TenantCounts summarizes configured resources in one tenant.
 type TenantCounts struct {
-	AccessPoints    int `json:"access_points"`
-	Budgets         int `json:"budgets"`
-	ModelSurfaces   int `json:"model_surfaces"`
-	ToolConnections int `json:"tool_connections"`
+	AccessPoints     int `json:"access_points"`
+	Budgets          int `json:"budgets"`
+	ModelSurfaces    int `json:"model_surfaces"`
+	ToolConnections  int `json:"tool_connections"`
 	AgentConnections int `json:"agent_connections"`
-	HookPolicies    int `json:"hook_policies"`
-	AlertWebhooks   int `json:"alert_webhooks"`
+	HookPolicies     int `json:"hook_policies"`
+	AlertWebhooks    int `json:"alert_webhooks"`
 }
 
 // TenantUsage24h holds 24-hour ledger rollups for one tenant. Missing/unknown
@@ -75,14 +75,17 @@ func (h *TenantsHandler) Mount(r chi.Router) {
 	})
 }
 
-// TenancyMode reports "multi" when more than one registered tenant exists, else "single".
+// TenancyMode reports "multi" or "single" from a verified directory snapshot.
+// The legacy string-only callback returns empty when the mode is unavailable.
 func (h *TenantsHandler) TenancyMode(ctx context.Context) string {
-	if h == nil || h.Store == nil {
-		return "single"
-	}
-	recs, err := h.Store.List(ctx, tenants.PlatformNamespace, tenants.Kind)
+	mode, _ := h.tenancyMode(ctx)
+	return mode
+}
+
+func (h *TenantsHandler) tenancyMode(ctx context.Context) (string, error) {
+	recs, err := h.listTenantDirectory(ctx)
 	if err != nil {
-		return "single"
+		return "", err
 	}
 	seen := map[string]bool{}
 	if h.HomeTenant != "" {
@@ -92,9 +95,9 @@ func (h *TenantsHandler) TenancyMode(ctx context.Context) string {
 		seen[r.ID] = true
 	}
 	if len(seen) > 1 {
-		return "multi"
+		return "multi", nil
 	}
-	return "single"
+	return "single", nil
 }
 
 // GetCurrentTenant returns the caller's verified tenant and directory metadata.
@@ -105,10 +108,19 @@ func (h *TenantsHandler) GetCurrentTenant(w http.ResponseWriter, r *http.Request
 		Error(w, r, http.StatusForbidden, "TENANT_REQUIRED", err.Error())
 		return
 	}
-	view := h.buildTenantView(r.Context(), tenantID, false)
+	view, err := h.buildTenantView(r.Context(), tenantID, false)
+	if err != nil {
+		writeTenantReadError(w, r, err)
+		return
+	}
+	mode, err := h.tenancyMode(r.Context())
+	if err != nil {
+		writeTenantReadError(w, r, err)
+		return
+	}
 	JSON(w, http.StatusOK, map[string]any{
 		"tenant":       view,
-		"tenancy_mode": h.TenancyMode(r.Context()),
+		"tenancy_mode": mode,
 		"home_tenant":  h.HomeTenant,
 	})
 }
@@ -118,9 +130,9 @@ func (h *TenantsHandler) GetCurrentTenant(w http.ResponseWriter, r *http.Request
 // GET /api/v1/tenants (admin/deployment)
 func (h *TenantsHandler) ListTenants(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	recs, err := h.Store.List(ctx, tenants.PlatformNamespace, tenants.Kind)
+	recs, err := h.listTenantDirectory(ctx)
 	if err != nil {
-		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", "could not list tenants")
+		writeTenantReadError(w, r, err)
 		return
 	}
 	byID := make(map[string]resources.Record, len(recs))
@@ -139,7 +151,16 @@ func (h *TenantsHandler) ListTenants(w http.ResponseWriter, r *http.Request) {
 	query := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
 	views := make([]TenantView, 0, len(ids))
 	for _, id := range ids {
-		v := h.buildTenantView(ctx, id, true)
+		var v TenantView
+		if record, ok := byID[id]; ok {
+			v, err = h.tenantViewFromRecord(ctx, record, id, true)
+		} else {
+			v, err = h.buildTenantView(ctx, id, true)
+		}
+		if err != nil {
+			writeTenantReadError(w, r, err)
+			return
+		}
 		if query != "" &&
 			!strings.Contains(strings.ToLower(v.ID), query) &&
 			!strings.Contains(strings.ToLower(v.Spec.DisplayName), query) &&
@@ -163,21 +184,15 @@ func (h *TenantsHandler) ListTenants(w http.ResponseWriter, r *http.Request) {
 // GET /api/v1/tenants/{id} (admin/deployment)
 func (h *TenantsHandler) GetTenant(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	rec, err := h.Store.Get(r.Context(), tenants.PlatformNamespace, tenants.Kind, id)
-	if errors.Is(err, resources.ErrNotFound) {
-		if id == h.HomeTenant && h.HomeTenant != "" {
-			JSON(w, http.StatusOK, h.buildTenantView(r.Context(), id, true))
-			return
-		}
-		Error(w, r, http.StatusNotFound, "NOT_FOUND", "tenant not found")
-		return
-	}
+	view, err := h.buildTenantView(r.Context(), id, true)
 	if err != nil {
-		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", "could not read tenant")
+		writeTenantReadError(w, r, err)
 		return
 	}
-	w.Header().Set("ETag", `"`+strconv.FormatUint(rec.Revision, 10)+`"`)
-	JSON(w, http.StatusOK, h.buildTenantView(r.Context(), id, true))
+	if view.Registered {
+		w.Header().Set("ETag", `"`+strconv.FormatUint(view.Revision, 10)+`"`)
+	}
+	JSON(w, http.StatusOK, view)
 }
 
 // PutTenant creates or updates a tenant directory entry using optimistic CAS.
@@ -238,7 +253,14 @@ func (h *TenantsHandler) PutTenant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("ETag", `"`+strconv.FormatUint(saved.Revision, 10)+`"`)
-	JSON(w, http.StatusOK, h.buildTenantView(r.Context(), id, true))
+	view, err := h.tenantViewFromRecord(r.Context(), saved, id, true)
+	if err != nil {
+		// The mutation committed. Keep its ETag and distinguish a failed view
+		// projection from a failed write; never undo suspension or recovery.
+		Error(w, r, http.StatusServiceUnavailable, "TENANT_VIEW_UNAVAILABLE", "tenant saved, but its detail view is unavailable; reload before retrying")
+		return
+	}
+	JSON(w, http.StatusOK, view)
 }
 
 // DeleteTenant removes a tenant directory entry (with revision check).
@@ -275,18 +297,35 @@ func (h *TenantsHandler) DeleteTenant(w http.ResponseWriter, r *http.Request) {
 func (h *TenantsHandler) GetTenantSummary(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	id := chi.URLParam(r, "id")
-	view := h.buildTenantView(ctx, id, true)
-	if !view.Registered && !view.IsHome {
-		Error(w, r, http.StatusNotFound, "NOT_FOUND", "tenant not found")
+	view, err := h.buildTenantView(ctx, id, true)
+	if err != nil {
+		writeTenantReadError(w, r, err)
 		return
 	}
-	aps, _ := h.Store.List(ctx, id, AccessPointKind)
-	bdgs, _ := h.Store.List(ctx, id, budgets.Kind)
+	aps, err := h.listTenantResources(ctx, id, AccessPointKind)
+	if err != nil {
+		writeTenantReadError(w, r, err)
+		return
+	}
+	bdgs, err := h.listTenantResources(ctx, id, budgets.Kind)
+	if err != nil {
+		writeTenantReadError(w, r, err)
+		return
+	}
 	var recentAudit []audit.Event
 	if h.Audit != nil {
-		if page, err := h.Audit.List(ctx, id, audit.Filter{Limit: 10}); err == nil {
-			recentAudit = page.Events
+		page, err := h.Audit.List(ctx, id, audit.Filter{Limit: 10})
+		if err != nil {
+			writeTenantReadError(w, r, &tenants.Error{Code: tenants.CodeUnavailable})
+			return
 		}
+		for _, event := range page.Events {
+			if event.TenantID != id {
+				writeTenantReadError(w, r, &tenants.Error{Code: tenants.CodeUnavailable})
+				return
+			}
+		}
+		recentAudit = page.Events
 	}
 	apIDs := make([]string, 0, len(aps))
 	for _, a := range aps {
@@ -297,17 +336,32 @@ func (h *TenantsHandler) GetTenantSummary(w http.ResponseWriter, r *http.Request
 		budgetIDs = append(budgetIDs, b.ID)
 	}
 	JSON(w, http.StatusOK, map[string]any{
-		"tenant":         view,
-		"access_points":  apIDs,
-		"budgets":        budgetIDs,
-		"recent_audit":   recentAudit,
+		"tenant":        view,
+		"access_points": apIDs,
+		"budgets":       budgetIDs,
+		"recent_audit":  recentAudit,
 	})
 }
 
-func (h *TenantsHandler) buildTenantView(ctx context.Context, id string, includeUsage bool) TenantView {
+func (h *TenantsHandler) buildTenantView(ctx context.Context, id string, includeUsage bool) (TenantView, error) {
+	if h == nil || h.Store == nil {
+		return TenantView{}, &tenants.Error{Code: tenants.CodeUnavailable}
+	}
+	if !tenants.ValidID(id) {
+		return TenantView{}, resources.ErrNotFound
+	}
+	record, err := h.Store.Get(ctx, tenants.PlatformNamespace, tenants.Kind, id)
+	if err == nil {
+		return h.tenantViewFromRecord(ctx, record, id, includeUsage)
+	}
+	if !errors.Is(err, resources.ErrNotFound) || id != h.HomeTenant {
+		return TenantView{}, err
+	}
+	// Only authoritative absence of the configured home tenant has the legacy
+	// unregistered representation. Errors and malformed records never do.
 	view := TenantView{
 		ID:     id,
-		IsHome: id != "" && id == h.HomeTenant,
+		IsHome: true,
 		Spec: tenants.Spec{
 			ID:            id,
 			DisplayName:   id,
@@ -315,47 +369,104 @@ func (h *TenantsHandler) buildTenantView(ctx context.Context, id string, include
 			IsolationTier: tenants.IsolationShared,
 		},
 	}
-	if rec, err := h.Store.Get(ctx, tenants.PlatformNamespace, tenants.Kind, id); err == nil {
-		view.Registered = true
-		view.Revision = rec.Revision
-		var spec tenants.Spec
-		if json.Unmarshal(rec.Spec, &spec) == nil {
-			view.Spec = spec
-		}
+	return h.enrichTenantView(ctx, view, includeUsage)
+}
+
+func (h *TenantsHandler) tenantViewFromRecord(ctx context.Context, record resources.Record, id string, includeUsage bool) (TenantView, error) {
+	spec, err := tenants.DecodeRecord(record, id)
+	if err != nil {
+		return TenantView{}, err
 	}
-	countKind := func(kind string) int {
-		list, err := h.Store.List(ctx, id, kind)
+	return h.enrichTenantView(ctx, TenantView{ID: id, IsHome: id == h.HomeTenant, Registered: true, Revision: record.Revision, Spec: spec}, includeUsage)
+}
+
+func (h *TenantsHandler) enrichTenantView(ctx context.Context, view TenantView, includeUsage bool) (TenantView, error) {
+	for _, counter := range []struct {
+		kind  string
+		value *int
+	}{
+		{AccessPointKind, &view.Counts.AccessPoints},
+		{budgets.Kind, &view.Counts.Budgets},
+		{"model-surface", &view.Counts.ModelSurfaces},
+		{"tool-connection", &view.Counts.ToolConnections},
+		{"agent-connection", &view.Counts.AgentConnections},
+		{HookPolicyKind, &view.Counts.HookPolicies},
+		{"alert-webhook", &view.Counts.AlertWebhooks},
+	} {
+		list, err := h.listTenantResources(ctx, view.ID, counter.kind)
 		if err != nil {
-			return 0
+			return TenantView{}, err
 		}
-		return len(list)
-	}
-	view.Counts = TenantCounts{
-		AccessPoints:     countKind(AccessPointKind),
-		Budgets:          countKind(budgets.Kind),
-		ModelSurfaces:    countKind("model-surface"),
-		ToolConnections:  countKind("tool-connection"),
-		AgentConnections: countKind("agent-connection"),
-		HookPolicies:     countKind(HookPolicyKind),
-		AlertWebhooks:    countKind("alert-webhook"),
+		*counter.value = len(list)
 	}
 	if includeUsage && h.Ledger != nil {
 		since := time.Now().UTC().Add(-24 * time.Hour)
-		if sum, err := usageledger.Summarize(ctx, h.Ledger, id, usageledger.SummaryQuery{
+		sum, err := usageledger.Summarize(ctx, h.Ledger, view.ID, usageledger.SummaryQuery{
 			Filter: usageledger.Filter{Since: since},
-		}); err == nil {
-			u := &TenantUsage24h{CostTotals: []usageledger.CostTotal{}}
-			for _, g := range sum.Groups {
-				u.Requests += g.Requests
-				u.Denied += g.Denied
-				u.Errors += g.Errors
-				u.UnknownCostRecords += g.UnknownCostRecords
-				u.CostTotals = append(u.CostTotals, g.Cost...)
-			}
-			view.Usage24h = u
+		})
+		if err != nil {
+			return TenantView{}, &tenants.Error{Code: tenants.CodeUnavailable}
 		}
+		if sum.Truncated {
+			// TenantUsage24h has no completeness field. Do not present a bounded
+			// partial scan as the complete last-24-hour totals.
+			return TenantView{}, &tenants.Error{Code: tenants.CodeUnavailable}
+		}
+		u := &TenantUsage24h{CostTotals: []usageledger.CostTotal{}}
+		for _, g := range sum.Groups {
+			u.Requests += g.Requests
+			u.Denied += g.Denied
+			u.Errors += g.Errors
+			u.UnknownCostRecords += g.UnknownCostRecords
+			u.CostTotals = append(u.CostTotals, g.Cost...)
+		}
+		view.Usage24h = u
 	}
-	return view
+	return view, nil
+}
+
+func (h *TenantsHandler) listTenantDirectory(ctx context.Context) ([]resources.Record, error) {
+	if h == nil || h.Store == nil {
+		return nil, &tenants.Error{Code: tenants.CodeUnavailable}
+	}
+	records, err := h.Store.List(ctx, tenants.PlatformNamespace, tenants.Kind)
+	if err != nil {
+		return nil, &tenants.Error{Code: tenants.CodeUnavailable}
+	}
+	seen := make(map[string]bool, len(records))
+	for _, record := range records {
+		if _, err := tenants.DecodeRecord(record, record.ID); err != nil {
+			return nil, err
+		}
+		if seen[record.ID] {
+			return nil, &tenants.Error{Code: tenants.CodeUnavailable}
+		}
+		seen[record.ID] = true
+	}
+	return records, nil
+}
+
+func (h *TenantsHandler) listTenantResources(ctx context.Context, tenant, kind string) ([]resources.Record, error) {
+	list, err := h.Store.List(ctx, tenant, kind)
+	if err != nil {
+		return nil, &tenants.Error{Code: tenants.CodeUnavailable}
+	}
+	seen := make(map[string]bool, len(list))
+	for _, record := range list {
+		if record.TenantID != tenant || record.Kind != kind || record.ID == "" || seen[record.ID] {
+			return nil, &tenants.Error{Code: tenants.CodeUnavailable}
+		}
+		seen[record.ID] = true
+	}
+	return list, nil
+}
+
+func writeTenantReadError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, resources.ErrNotFound) {
+		Error(w, r, http.StatusNotFound, "NOT_FOUND", "tenant not found")
+		return
+	}
+	Error(w, r, http.StatusServiceUnavailable, tenants.CodeUnavailable, "tenant detail view is unavailable")
 }
 
 func parseResourceIfMatch(w http.ResponseWriter, r *http.Request) (uint64, bool) {

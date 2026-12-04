@@ -21,7 +21,7 @@ import (
 
 func protectedAgentFixture(t *testing.T, server *httptest.Server) (*ConnectedHandler, *QuotaHost, cloudagents.Connection, func(string) *http.Request) {
 	t.Helper()
-	now := time.Date(2026, 11, 9, 0, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Truncate(time.Second)
 	policy := quotaplex.Policy{Version: quotaplex.Version, TenantID: "tenant", ID: "agent-policy", Revision: 1, EffectiveAt: now.Add(-time.Hour), Meters: map[string]quotaplex.Meter{"requests": {ID: "requests", Unit: "requests"}}, Accounts: []quotaplex.Account{{ID: "team", TenantWide: true}}, Budgets: []quotaplex.BudgetRule{{ID: "agent-requests", Scope: quotaplex.Scope{Kind: "account", ID: "team"}, MeterID: "requests", Limit: 1, Period: quotaplex.Period{Kind: "fixed", Start: now.Add(-time.Hour), End: now.Add(time.Hour)}}}, Concurrency: []quotaplex.ConcurrencyRule{{ID: "active", Scope: quotaplex.Scope{Kind: "tenant"}, Limit: 1}}}
 	host, e := NewQuotaHost(context.Background(), QuotaHostConfig{Tenants: []QuotaTenantConfig{{Policy: policy, Activate: true}}, Bindings: []QuotaBinding{{ID: "agent-query", TenantID: "tenant", Plane: "a2aplex", ResourceID: "surface", OperationID: "stream-query", Provider: string(cloudagents.GoogleRuntime), Profile: "request-count", FundingAccountID: "team", Meters: map[string]string{"requests": "requests"}}}}, quotaplex.NewMemoryStore(), func() time.Time { return now }, nil, nil)
 	if e != nil {

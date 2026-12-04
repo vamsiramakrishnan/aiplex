@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/internal/api"
 	"github.com/vamsiramakrishnan/aiplex/internal/auth"
@@ -22,7 +23,11 @@ type verifier struct{}
 func (verifier) Verify(_ context.Context, token string) (map[string]any, error) {
 	switch token {
 	case "verified-admin", "verified-deployer", "verified-viewer":
-		return map[string]any{"iss": "https://trusted.example", "sub": token, "groups": []any{token}}, nil
+		now := time.Now()
+		return map[string]any{
+			"iss": "https://trusted.example", "sub": token, "groups": []any{token},
+			"iat": now.Add(-time.Minute).Unix(), "exp": now.Add(time.Hour).Unix(),
+		}, nil
 	default:
 		return nil, errors.New("unverified credential")
 	}

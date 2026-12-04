@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/vamsiramakrishnan/aiplex/pkg/tenants"
 	"github.com/vamsiramakrishnan/aiplex/sdk/aiplex"
 )
 
@@ -138,6 +139,9 @@ func TestRepro_HelmGatewayHTTPRouteDropsAccessPointAndWellKnownRoutes(t *testing
 // tokens without cross-tenant leakage.
 func TestSafe_RoutePolicyClassifiesGeneralizedBAICAndTelemetryVersionsAcrossTenantsAndRoles(t *testing.T) {
 	s := newAuthzServer(t)
+	// Reach resource isolation with a registered foreign tenant; otherwise the
+	// lifecycle gate correctly refuses it before an access-point lookup.
+	s.put(t, tenants.PlatformNamespace, tenants.Kind, authzForeign, `{"id":"other-tenant","status":"active","isolation_tier":"shared"}`)
 	s.put(t, authzHomeTenant, "model-surface", "surf-1", `{
 		"surface":{
 			"id":"surf-1",

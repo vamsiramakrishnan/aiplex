@@ -520,9 +520,13 @@ func explainNonRoleForbidden(apiErr *aiplex.Error, local bool, what func(string)
 	whoami := "See the identity the API verified with: aiplex whoami --server"
 	switch apiErr.Code {
 	case "TENANT_REQUIRED":
-		return refuse("your verified identity is bound to no tenant",
-			"The tenant comes from your verified identity (one aiplex:tenant:<id> grant), never from a header, flag or request body.", whoami,
-			"An administrator grants the tenant to your identity.")
+		return refuse("valid tenant authority is required",
+			"The tenant comes from one explicit tenant grant (aiplex:tenant:<id>), otherwise an operator-configured workforce domain mapping, otherwise the configured home tenant; never from a header, flag or request body.",
+			"This code also refuses a missing or mismatched internal admission proof. Reauthenticate and start a new request; if it persists, ask the operator to inspect the request ID and tenant policy.", whoami)
+	case "AUTHORIZATION_CHANGED":
+		return refuse("execution authority changed after admission",
+			"The credential, principal, actor, tenant or captured grants no longer satisfy admission. Reauthenticate and submit a new request under current authority.",
+			"Preserve any original attempt receipt and check its outcome before retrying a model, tool or agent call; this refusal does not establish whether earlier work ran.", whoami)
 	case "TENANT_AMBIGUOUS":
 		return refuse("your verified identity names more than one tenant",
 			"The API accepts exactly one aiplex:tenant:<id> grant per identity, and does not let a request choose among several.", whoami)

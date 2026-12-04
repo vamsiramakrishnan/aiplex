@@ -24,7 +24,11 @@ def parse_retry_after(value: str | None, now: float | None = None) -> float | No
     if not text:
         return None
     if re.fullmatch(r"[0-9]+", text):
-        return float(int(text))
+        try:
+            return float(int(text))
+        except (ValueError, OverflowError):
+            # Optional retry metadata must not replace the actual API refusal.
+            return None
     if not re.search(r"[A-Za-z]", text):
         return None
     try:

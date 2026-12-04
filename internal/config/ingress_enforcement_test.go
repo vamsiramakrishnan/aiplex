@@ -8,13 +8,13 @@ import (
 
 func TestIngressEnforcementDefaultsAndConfiguration(t *testing.T) {
 	t.Setenv("AIPLEX_DEV_MODE", "false")
-	for _, key := range []string{"AIPLEX_IAP_ENABLED", "AIPLEX_IAP_REQUIRED", "AIPLEX_REQUIRE_ACCESS_POINT"} {
+	for _, key := range []string{"AIPLEX_IAP_ENABLED", "AIPLEX_IAP_REQUIRED", "AIPLEX_REQUIRE_ACCESS_POINT", "AIPLEX_REQUIRE_REGISTERED_TENANT"} {
 		t.Setenv(key, "false")
 	}
 	t.Setenv("AIPLEX_IAP_AUDIENCE", "")
 	t.Setenv("AIPLEX_IAP_ACCESS_LEVELS", "")
 	cfg, err := Load(context.Background())
-	if err != nil || cfg.IAPRequired || cfg.RequireAccessPoint {
+	if err != nil || cfg.IAPRequired || cfg.RequireAccessPoint || cfg.RequireRegisteredTenant {
 		t.Fatalf("default enforcement changed: %+v %v", cfg, err)
 	}
 	t.Setenv("AIPLEX_IAP_REQUIRED", "true")
@@ -27,9 +27,10 @@ func TestIngressEnforcementDefaultsAndConfiguration(t *testing.T) {
 	}
 	t.Setenv("AIPLEX_IAP_AUDIENCE", "/projects/123/global/backendServices/456")
 	t.Setenv("AIPLEX_REQUIRE_ACCESS_POINT", "true")
+	t.Setenv("AIPLEX_REQUIRE_REGISTERED_TENANT", "true")
 	t.Setenv("AIPLEX_IAP_ACCESS_LEVELS", "accessPolicies/123/accessLevels/corp")
 	cfg, err = Load(context.Background())
-	if err != nil || !cfg.IAPRequired || !cfg.RequireAccessPoint || len(cfg.IAPAccessLevels) != 1 {
+	if err != nil || !cfg.IAPRequired || !cfg.RequireAccessPoint || !cfg.RequireRegisteredTenant || len(cfg.IAPAccessLevels) != 1 {
 		t.Fatalf("explicit enforcement not loaded: %+v %v", cfg, err)
 	}
 	t.Setenv("AIPLEX_DEV_MODE", "true")

@@ -13,6 +13,7 @@ import (
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/contracts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/errorcode"
+	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 )
 
 // ListedTool is the authorization-relevant view of one upstream tools/list
@@ -173,6 +174,11 @@ func (g *Gateway) serveList(w http.ResponseWriter, r *http.Request, trusted cont
 		return
 	}
 	if err = list.Authorize(r.Context(), copyContext(trusted), g.Connection()); err != nil {
+		var failure *execution.StatusError
+		if errors.As(err, &failure) {
+			executionError(w, err, "tool authorization unavailable")
+			return
+		}
 		rpcDenied(w, id, err)
 		return
 	}
@@ -186,6 +192,11 @@ func (g *Gateway) serveList(w http.ResponseWriter, r *http.Request, trusted cont
 	if err != nil {
 		if _, ok := err.(errCredential); ok {
 			errorcode.Refuse(w, http.StatusServiceUnavailable, "CREDENTIAL_UNAVAILABLE", "operator tool credential unavailable")
+			return
+		}
+		var failure *execution.StatusError
+		if errors.As(err, &failure) {
+			executionError(w, err, "tool authorization changed")
 			return
 		}
 		errorcode.Refuse(w, http.StatusBadGateway, "UPSTREAM_UNAVAILABLE", "tool upstream unavailable")

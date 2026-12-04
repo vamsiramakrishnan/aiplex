@@ -1,12 +1,18 @@
 # Consumer cohesion: 4 December 2026
 
-This change is stacked on PR #32 (`improve/enforced-inspection-2026-12-04`) at
-`6bd28bc281a33861f70b58badaaee0169aff4c21`. It changes how the CLI, the three SDKs and the
+The original audit used PR #32 (`improve/enforced-inspection-2026-12-04`) at
+`6bd28bc281a33861f70b58badaaee0169aff4c21`. The consumer integration also includes
+PR #33's published [tenant-authority behavior](tenant-authority.md). It changes how the CLI, the three SDKs and the
 documentation consume the API's existing contracts: refusals, revisions, lists, units, states and
 names. It does not change the server, the authorization model, quota, persistence or the Console.
-The backend owner is changing tenant suspension, admission and dispatch checks, tenant resolution
-and principal, actor and group authorization in parallel; nothing here depends on that work, and
-the proposals below are for that owner to accept or reject.
+The original backend proposals below are historical findings against that audit baseline;
+the status notes on H7, H14 and H16 distinguish what PR #33 resolved from work still proposed.
+
+The integration preserves the existing symbolic tenant/authority error code from MCP response
+headers when the JSON-RPC body carries a numeric protocol code. Oversized Python `Retry-After`
+metadata is ignored without replacing the API refusal. CLI recovery distinguishes missing or
+mismatched tenant admission from authority that changed after admission; it does not assume
+that granting a role fixes either case. No new wire fields or error codes are introduced.
 
 The Console is excluded because PR #29 (the Console UX overhaul) rewrites most of `console/src`
 and is not yet reconciled with this stack. Its findings are listed as proposals.
@@ -19,9 +25,9 @@ A request passes through stages that need different evidence. The consumers now 
 | --- | --- | --- |
 | Configured | A stored record at a revision (`resources get`, `access-points get`). | That anything can authenticate, is admitted or runs. |
 | Authenticated | The API's answer to `/api/v1/iam/whoami` for this token. `aiplex doctor` says "Authenticated" only after that call. | A token in the credentials file proves nothing until the API accepts it. |
-| Authorized | A refusal's code: a role refusal (`FORBIDDEN`, `ADMIN_REQUIRED`) differs from a tenant, trust, share or model refusal; the CLI explains each by its code. | A grant does not admit a caller to an access point. |
-| Admitted | The access point's decision for the caller (`aiplex who <kind> <id>`, `access-points list` caller views). | Admission does not dispatch anything. |
-| Dispatched | A managed usage record with the AIPlex request ID. A write that timed out has an unknown outcome: it may have run. | Recorded or reported history (`a2a delegations record`, `skills record-invocation`) is not dispatch. |
+| Authorized | The server's policy decision for the specific caller, tenant, target and operation. A role refusal (`FORBIDDEN`, `ADMIN_REQUIRED`) differs from a tenant, trust, share or model refusal; the CLI explains each by its code. | A grant does not admit a caller to an access point. |
+| Admitted | The attempt's tenant lifecycle and current-authority checks, together with applicable access-point and quota checks. | A caller view or role badge is not execution admission; admission does not dispatch anything. |
+| Dispatched | Managed execution evidence that establishes provider dispatch, with the AIPlex request ID. A write that timed out has an unknown outcome: it may have run. | A managed record may describe a refusal before dispatch; recorded or reported history (`a2a delegations record`, `skills record-invocation`) is not dispatch. |
 | Measured | Managed ledger records with an exact cost and a basis; unknown cost is counted, not zeroed. | Reported usage is not settlement; a truncated scan gives lower bounds; cancellation does not prove a refund. |
 
 ## Gap matrix
@@ -62,7 +68,7 @@ or waiting on files that PR #29 changes.
 | Grant replacement re-read the revision | authorize | `agents user-scopes set` and `SetUserScopes` wrote at the latest revision | Concurrent grant revocations were undone | `--expected-revision` pins the write; without it the CLI prints the grants it removes and adds before writing; "Replaced grants" | `552f04b` |
 | Group and user members of another identity provider | authorize | `budgets` and `access-points create` qualified every group and user with the operator's own provider and pool (`cmd_budgets.go`, `cmd_access_points_create.go`) | A group of another configured user identity provider never matched, so its members were not admitted and the budget never drew; the output did not say which provider was used | `--group-provider <user-provider-id>` derives the source and principal IDs from that provider's `issuer` and `principal_pool` with the server's own functions; an unknown provider is refused before any write; output names the provider used | `23f67b2` |
 
-### Proposed to the backend owner
+### Backend handoffs and resolution status
 
 | Finding | Stage | Current (source) | Impact | Proposed | Handoff |
 | --- | --- | --- | --- | --- | --- |
@@ -72,16 +78,16 @@ or waiting on files that PR #29 changes.
 | Run filters after the cap | dispatch | `has_unknown_effects` filtered after `limit` (`runs.go`) | "No runs" proves nothing | Filter before the limit or mark the page partial | H4 |
 | Audit store absent or truncated | cross-cutting | 200 with no events; export stops at 10,000 silently (`audit_api.go`) | Unavailable reads as empty | 503, and a completion line on export | H5 |
 | Overview subjects | measure | Zero usage after a truncated scan; `last_seen` null means three things; withheld usage reported as unconfigured | Consumers cannot tell unknown from zero | `usage: null`, `last_seen_state`, the right note | H6 |
-| Tenant directory counts | measure | 0 on a store error (`tenants.go`) | Unreadable reads as none | Nullable counts or `counts_unavailable` | H7 |
+| Tenant directory counts | measure | Originally 0 on a store error (`tenants.go`); resolved in PR #33 | Unreadable must not read as none | Implemented: fail-closed 503, including incomplete usage summaries; no nullable-count DTO added | H7, resolved |
 | No cursor on delegations and denials | cross-cutting | Newest 50 to 1000 only | Older history unreachable | `cursor` and `next_cursor` | H8 |
 | Empty skill-invocation status | measure | Defaults to `success` (`skills.go`) | Unobserved success | `unknown` or 400 after a warning release | H9 |
 | Readiness and probe health asserted | configure | `running` set after apply; otel and IAP probes always healthy | Registration read as readiness | A probe-set ready state; `not_checked` | H10 |
 | Agent selectors | admit | Any string accepted; overview matches aliases that admission ignores | Selectors that never match look valid | Refuse non-canonical selectors; one matcher | H11 |
 | Live authentication and reported identity | authenticate | `live_authentication` global; reported body IDs stored as verified IDs | Overstated verification | Per-tenant flag; body IDs in `reported_attributes` | H12 |
 | Float money fields | cross-cutting | `budget_usd_charged`, `daily_cost_usd`, route budget limits | Rounding and unknown-as-zero | Exact siblings; floats deprecated | H3, H13 |
-| whoami omits reasons | authenticate | Tenant resolution error dropped; `tenancy_mode` `single` on a store error; unknown groups as `[]` (`iam.go`, `tenants.go`) | "unknown" is the best a consumer can say | `tenant_unresolved_reason`, omitted `tenancy_mode`, `groups_known`; optional `token_expires_at` | H14 |
+| whoami omits reasons | authenticate | Tenant reason and group-known state remain absent; PR #33 no longer reports `tenancy_mode` as `single` on a store error | Missing evidence remains unknown | Mode omission implemented; reason/group-known/verified-expiry fields remain proposals | H14, partly resolved |
 | Reported history attribution | measure | `PATCH` on a delegation records no updater; shared-agent references never read at invocation (`a2a.go`, `pkg/agentplex`) | A completion looks like the reporter's | `updated_by` and `updated_at`; references documented as descriptive | H15 |
-| Two tenant resolvers; deployment-wide agent registrations | authorize | Run routes use `TenantFromContext` (grant or `AIPLEX_DOMAIN_TENANT_MAP`, else every run in development or with `AIPLEX_REQUIRE_TENANT=0`); other routes use the resolver in `cmd/aiplex-api/connected.go` (grant, else `AIPLEX_TENANT_ID`, else `development`); `/api/v1/agents` has no tenant | The same caller can resolve to different tenants on different routes | One resolver (backend owner's tenant-resolution work); decide whether registrations are tenant resources | H16 |
+| Two tenant resolvers; deployment-wide agent registrations | authorize | PR #33 unified tenant selection; `/api/v1/agents` registrations remain deployment-wide | Resolver disagreement fixed; registration scope is a separate design decision | Shared policy implemented; any registration tenant migration remains proposed | H16, partly resolved |
 
 ### Console (PR #29 files): proposals for the Console owner
 
@@ -209,12 +215,17 @@ behavior when it is absent.
 - **Files.** Backend: `internal/api/overview_subjects.go`, `overview.go`. Consumers: `aiplex who` already renders
   these cases honestly in this branch (`cmd/aiplex-cli/cmd_who.go`); SDK models gain the optional field.
 
-### H7. Tenant directory counts are 0 on a store error
+### H7. Tenant directory counts on a store error — resolved by PR #33
 
-- **Finding.** `internal/api/tenants.go:326` `countKind` returns 0 when `Store.List` fails; `usage_24h` drops
-  `Truncated`.
-- **Proposed contract.** Counts are nullable or a `counts_unavailable` list names the kinds that could not be read;
-  `usage_24h.truncated`. Additive.
+- **Original finding.** `countKind` in `internal/api/tenants.go` returned 0 when a resource count failed;
+  `usage_24h` omitted completeness information.
+- **Implemented contract.** Directory, count, usage and audit read failures return 503 `TENANT_UNAVAILABLE`.
+  Incomplete or truncated 24-hour usage summaries also refuse because the existing DTO cannot represent
+  completeness. The proposed nullable-count fields were not added. Valid suspended tenants remain readable
+  by authorized administrators.
+- **Committed write with unavailable view.** A successful PUT followed by a failed detail projection returns
+  503 `TENANT_VIEW_UNAVAILABLE` and the committed ETag. Reload before retrying; the mutation was not undone.
+- **Evidence.** `internal/api/tenant_read_test.go` and [tenant authority](tenant-authority.md).
 
 ### H8. Delegations and policy denials have no cursor
 
@@ -276,18 +287,19 @@ behavior when it is absent.
 
 ### H14. whoami: say why a value is missing
 
-- **Finding.** `internal/api/iam.go` drops the error from tenant resolution, so `tenant_id` is absent with no reason
-  (ambiguous grants or no trusted binding); `TenancyMode` reports `single` when the tenant registry cannot be listed
-  (`internal/api/tenants.go`); `nonNullAccess` turns unknown groups (a federated token with no verified groups claim)
-  into `[]`.
-- **Proposed contract.** Optional `tenant_unresolved_reason` (`ambiguous_grants`, `no_binding`) when `tenant_id` is
-  absent; omit `tenancy_mode` when it cannot be read; optional `identity.groups_known`. Optionally
+- **Status.** Partly resolved by PR #33: `TenancyMode` returns empty when the directory cannot establish the
+  mode, so whoami omits `tenancy_mode` instead of claiming `single`. Strict tenant-detail reads return 503.
+- **Remaining finding.** `internal/api/iam.go` omits `tenant_id` without a reason when resolution fails;
+  `nonNullAccess` still presents unknown groups as `[]`. Verified group checks in PR #33 do not add a public
+  group-known field to this response.
+- **Remaining proposed contract.** Optional `tenant_unresolved_reason` (`ambiguous_grants`, `no_binding`) when `tenant_id` is
+  absent; optional `identity.groups_known`. Optionally
   `token_expires_at` from the verified token's `exp`, so `aiplex doctor` can show a verified expiry. All additive.
 - **Files.** Backend: `internal/api/iam.go`, `internal/api/tenants.go`, `internal/models`. Consumers:
   `cmd/aiplex-cli/cmd_whoami.go` and `cmd_doctor.go`; the Go SDK keeps unknown fields in `Extra`, Python and
   TypeScript in `raw`, so nothing breaks before the consumers read them.
-- **Tests.** Two tenant grants give no `tenant_id` and `ambiguous_grants`; a failing tenant store gives no
-  `tenancy_mode`; a federated token without a groups claim gives `groups_known: false`.
+- **Remaining proposed tests.** Two tenant grants give no `tenant_id` and an explicit reason; a federated token
+  without a groups claim gives `groups_known: false`. The directory-failure mode behavior is covered by PR #33.
 
 ### H15. Reported history: attribute every change; say what shared-agent references are
 
@@ -303,18 +315,17 @@ behavior when it is absent.
 
 ### H16. One tenant resolver; tenant scope of OAuth agent registrations
 
-This is in the backend owner's tenant-resolution work; it is recorded so the consumer documentation can follow it.
-
-- **Finding.** Run-history routes resolve the tenant with `TenantFromContext` (`internal/api/middleware.go`, used by
-  `runsTenant` in `internal/api/runs_access.go`): an `aiplex:tenant:` grant or the `AIPLEX_DOMAIN_TENANT_MAP`
-  mapping of the identity's domain; with neither, every run in development mode or when `AIPLEX_REQUIRE_TENANT=0`.
-  Other routes use the resolver in `cmd/aiplex-api/connected.go`: a grant, else `AIPLEX_TENANT_ID`, else
-  `development` in development mode, else a refusal. OAuth agent registrations (`/api/v1/agents`,
-  `registry.AgentStore`) take no tenant at all, and the overview lists them for every tenant.
-- **Proposed contract.** One resolver for every route, with the domain mapping either supported everywhere or
-  removed; a decision on whether agent registrations are tenant resources (a store, handler and migration change).
-- **Files.** Backend only. `docs/naming.md` in this branch describes both resolvers and the deployment-wide
-  registrations as they are; it changes when the backend does.
+- **Status.** Tenant selection is resolved by PR #33. Connected execution, run history and administration use
+  one immutable `auth.TenantPolicy`: exactly one effective tenant grant, then an operator-pinned workforce
+  domain mapping, then the configured home tenant. Invalid or ambiguous explicit grants never fall through.
+  `AIPLEX_REQUIRE_TENANT=0` no longer creates an all-tenant run view. See [tenant authority](tenant-authority.md)
+  for the development and admission boundaries.
+- **Remaining finding.** OAuth agent registrations (`/api/v1/agents`, `registry.AgentStore`) remain
+  deployment-wide; the shared resolver did not add a tenant column or migrate those records.
+- **Remaining proposed contract.** Decide whether registrations should become tenant resources. That requires
+  a separate store, handler and migration change; no such change is implemented by this consumer PR.
+- **Files.** `docs/naming.md` now describes the shared policy and the remaining deployment-wide registrations.
+  Any registration-scope implementation belongs to the backend owner.
 
 
 ### H17. A user identity provider shadowed by a static identity source
@@ -379,7 +390,7 @@ This is in the backend owner's tenant-resolution work; it is recorded so the con
 - **Delegated callers in messages.** `aiplex doctor` ("Authenticated as") and the CLI's 403 explanation
   (`describeCaller` in `cmd/aiplex-cli/errors.go`) still name the principal only, not the delegated actor that
   `aiplex whoami` now prints.
-- **Backend handoffs.** H1 to H17 are proposals; none of their codes or fields exist yet, and the consumers in this
-  branch do not depend on them.
+- **Backend handoffs.** PR #33 resolved H7 and parts of H14 and H16 as described above. The remaining proposed
+  fields and behaviors are not implemented by this consumer integration; clients use the published contracts.
 - **Not validated against a deployed API.** Every change here is tested against stub APIs and, where noted in the
   commit, against `aiplex dev`.

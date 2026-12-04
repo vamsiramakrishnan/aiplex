@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { AiplexClient, AiplexError, isRevisionConflict, isRevisionRequired, parseRetryAfter } from "../src/index.js";
-import { HTTPError, httpRequest } from "../src/transport.js";
+import { HTTPError, httpRequest, readHTTPError } from "../src/transport.js";
 
 interface ErrorCase {
   name: string;
@@ -70,5 +70,19 @@ describe("revision predicates", () => {
     expect(parseRetryAfter("Fri, 04 Dec 2026 06:00:30 GMT", now)).toBe(30000);
     expect(parseRetryAfter("Fri, 04 Dec 2026 05:00:00 GMT", now)).toBe(0);
     for (const bad of [null, undefined, "", "soon", "1.5", "-5"]) expect(parseRetryAfter(bad)).toBeNull();
+  });
+});
+
+describe("error code precedence", () => {
+  it("retains a symbolic body code ahead of the fallback header", async () => {
+    const response = new Response(JSON.stringify({ error: { code: "upstream_error", message: "unavailable" } }), {
+      status: 503, headers: { "X-Aiplex-Error-Code": "FALLBACK_ERROR" },
+    });
+    expect((await readHTTPError(response)).code).toBe("upstream_error");
+  });
+
+  it("keeps a numeric JSON-RPC code when no symbolic code was returned", async () => {
+    const response = new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32603, message: "unavailable" } }), { status: 503 });
+    expect((await readHTTPError(response)).code).toBe("-32603");
   });
 });

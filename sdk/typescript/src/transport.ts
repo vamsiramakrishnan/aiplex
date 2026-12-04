@@ -116,9 +116,11 @@ async function responseText(response: Response): Promise<string | undefined> {
 
 /**
  * Supports the API envelope, JSON-RPC refusals, and opt-in bounded plain text.
- * The code comes from the body, else from X-Aiplex-Error-Code (a plain-text
- * refusal AIPlex produced), else "unknown"; the request ID from the body, else
- * X-Aiplex-Request-Id or X-Request-Id. Retry-After becomes retryAfterMs.
+ * A symbolic body code takes precedence over X-Aiplex-Error-Code, followed by
+ * a numeric JSON-RPC fallback and then "unknown". JSON-RPC numbers describe a
+ * protocol category, so they must not hide the specific AIPlex authority code.
+ * The request ID comes from the body, else X-Aiplex-Request-Id or X-Request-Id.
+ * Retry-After becomes retryAfterMs.
  */
 export async function readHTTPError(response: Response, token = "", plainText = false): Promise<HTTPError> {
   let raw: string | undefined;
@@ -138,10 +140,13 @@ export async function readHTTPError(response: Response, token = "", plainText = 
     if (line) message = line.length > 300 ? `${line.slice(0, 299)}…` : line;
   }
   const header = (name: string): string | undefined => response.headers?.get(name)?.trim() || undefined;
+  const symbolicCode = (value: unknown): string | undefined => typeof value === "string" && value.trim() !== "" ? value : undefined;
+  const code = symbolicCode(obj["code"]) ?? symbolicCode(rpc["code"]) ?? header("X-Aiplex-Error-Code")
+    ?? scalar(obj["code"]) ?? scalar(rpc["code"]) ?? "unknown";
   const requestId = typeof obj["request_id"] === "string" ? obj["request_id"] : header("X-Aiplex-Request-Id") ?? header("X-Request-Id");
   return new HTTPError(
     redactText(message || response.statusText || `HTTP ${response.status}`, token), response.status,
-    redactText(scalar(obj["code"]) ?? scalar(rpc["code"]) ?? header("X-Aiplex-Error-Code") ?? "unknown", token), redactValue(obj["details"], token),
+    redactText(code, token), redactValue(obj["details"], token),
     requestId !== undefined ? redactText(requestId, token) : null,
     typeof obj["trace_id"] === "string" ? redactText(obj["trace_id"], token) : null,
     parseRetryAfter(response.headers?.get("Retry-After")),

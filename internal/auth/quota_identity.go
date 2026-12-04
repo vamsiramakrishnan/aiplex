@@ -55,16 +55,11 @@ func PrincipalMembership(identity *models.WIFIdentity, tenant string, now time.T
 	if !evidence.LifetimeValid || evidence.IssuedAt.IsZero() || issuedAt.After(now) || !expiresAt.After(now) || !expiresAt.After(issuedAt) {
 		return contracts.MembershipSnapshot{}, fmt.Errorf("verified membership lifetime is missing, stale or not yet valid")
 	}
-	if !evidence.GroupsPresent || !evidence.GroupsValid {
+	view, known := VerifiedIdentityGroups(identity, now)
+	if !known {
 		return contracts.MembershipSnapshot{}, fmt.Errorf("an authoritative verified group view is required")
 	}
-	// Consumers cannot silently substitute a mutable public group list for the
-	// copy captured at verification. Empty and nil views are equivalent sets.
-	groups, valid := membershipGroups(identity.Groups)
-	if !valid || !slices.Equal(groups, evidence.Groups) {
-		return contracts.MembershipSnapshot{}, fmt.Errorf("identity groups changed after verification")
-	}
-	source := MembershipSource(evidence.Issuer, evidence.PoolID)
+	groups, source := view.IDs, view.Source
 	qualified := make([]string, len(groups))
 	for i, group := range groups {
 		qualified[i] = source + ":" + group

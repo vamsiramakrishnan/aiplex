@@ -44,7 +44,7 @@ func TestEveryAPIRefusalShowsItsSupportIDs(t *testing.T) {
 func TestForbiddenIsExplainedByItsCode(t *testing.T) {
 	t.Setenv("AIPLEX_URL", "http://127.0.0.1:1")
 	cases := []struct{ code, want string }{
-		{"TENANT_REQUIRED", "bound to no tenant"},
+		{"TENANT_REQUIRED", "valid tenant authority is required"},
 		{"TENANT_AMBIGUOUS", "more than one tenant"},
 		{"TENANT_MISMATCH", "not your verified tenant"},
 		{"TENANT_SOMETHING_NEW", "refused your tenant"},
@@ -69,6 +69,35 @@ func TestForbiddenIsExplainedByItsCode(t *testing.T) {
 	ce := explain(nil, nil, &aiplex.Error{StatusCode: 403, Code: "FORBIDDEN", Message: "access point changes require the admin role"})
 	if text := explainedText(ce); !strings.Contains(text, "permission denied") || !strings.Contains(text, "role bindings") {
 		t.Errorf("role refusal:\n%s", text)
+	}
+}
+
+func TestTenantAuthorityRecoveryPreservesAdmissionMeaning(t *testing.T) {
+	t.Setenv("AIPLEX_URL", "http://127.0.0.1:1")
+	for _, test := range []struct {
+		code string
+		want []string
+	}{
+		{"TENANT_REQUIRED", []string{"explicit tenant grant", "workforce domain mapping", "configured home tenant", "internal admission proof", "new request"}},
+		{"AUTHORIZATION_CHANGED", []string{"changed after admission", "Reauthenticate", "new request", "attempt receipt"}},
+	} {
+		t.Run(test.code, func(t *testing.T) {
+			ce := explain(nil, nil, &aiplex.Error{StatusCode: 403, Code: test.code, Message: "server authority refusal", RequestID: "req-authority"})
+			text := explainedText(ce)
+			if ce.code != exitAuth || !strings.Contains(text, "server authority refusal") || !strings.Contains(text, "Request ID: req-authority") {
+				t.Fatalf("authority refusal lost status or diagnostic context: %s", text)
+			}
+			for _, want := range test.want {
+				if !strings.Contains(text, want) {
+					t.Errorf("authority recovery omitted %q: %s", want, text)
+				}
+			}
+			for _, wrong := range []string{"bound to no tenant", "role bindings", "Nothing ran", "Nothing was changed"} {
+				if strings.Contains(text, wrong) {
+					t.Errorf("authority recovery asserted %q: %s", wrong, text)
+				}
+			}
+		})
 	}
 }
 

@@ -66,9 +66,10 @@ type Options struct {
 	Context   func(*http.Request) (contracts.RequestContext, error)
 	Authorize func(context.Context, contracts.RequestContext, Connection, Request) error
 	Prepare   func(context.Context, Invocation) (execution.Lease, error)
-	// BeforeDispatch rechecks current tools/call admission before credentials
+	// BeforeDispatch rechecks current host admission before credentials
 	// and each dispatch, including transport retries. It must be safe to repeat
-	// and also runs when Prepare is nil. Listing has its separate authorizer.
+	// and also runs for tools/list and when Prepare is nil. Listing retains its
+	// separate authorizer; this callback must not require a tools/call name for it.
 	BeforeDispatch func(context.Context) error
 	// InspectRequest runs once after authorization and before the quota
 	// lease and dispatch. It returns the request body to send (the caller's
@@ -194,6 +195,11 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err = g.options.Authorize(r.Context(), copyContext(trusted), g.Connection(), copyRequest(request)); err != nil {
+		var failure *execution.StatusError
+		if errors.As(err, &failure) {
+			executionError(w, err, "tool authorization unavailable")
+			return
+		}
 		rpcDenied(w, request.ID, err)
 		return
 	}

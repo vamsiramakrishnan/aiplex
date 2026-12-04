@@ -64,3 +64,24 @@ def test_nested_error_envelope() -> None:
         with pytest.raises(AiplexError) as caught:
             client.get_budget("b")
     assert (caught.value.code, caught.value.message) == ("upstream_error", "model unavailable")
+
+
+@pytest.mark.parametrize("digits", [400, 5000])
+def test_oversized_retry_after_preserves_api_refusal(digits: int) -> None:
+    def respond(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            503,
+            headers={"Retry-After": "9" * digits, "X-Aiplex-Request-Id": "req-authority-unavailable"},
+            json={"code": "AUTHORIZATION_UNAVAILABLE", "message": "current execution authority is unavailable"},
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as transport:
+        client = Client("https://aiplex.invalid", "fixture-token-0000", http_client=transport)
+        with pytest.raises(AiplexError) as caught:
+            client.get_budget("b")
+    err = caught.value
+    assert err.status_code == 503
+    assert err.code == "AUTHORIZATION_UNAVAILABLE"
+    assert err.message == "current execution authority is unavailable"
+    assert err.request_id == "req-authority-unavailable"
+    assert err.retry_after is None

@@ -10,6 +10,7 @@ import (
 	"os"
 	"regexp"
 	"testing"
+	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 )
@@ -54,9 +55,11 @@ func quotaStoreDump(t *testing.T, store quotaplex.Store) []byte {
 // change pass).
 func TestToolCallOptOutStoredStateIsUnchanged(t *testing.T) {
 	// The tool server is served in process at a fixed endpoint, so the
-	// configuration digests (which pin the endpoint) are stable.
+	// configuration digests (which pin the endpoint) are stable. The private
+	// authorization clock and quota fixture share this explicit test instant;
+	// production authorization never inherits a quota accounting clock.
 	t.Setenv("COHESION_HOST_CREDENTIAL", "operator-tool-token")
-	h, quota, request := protectedToolFixture(t, "http://127.0.0.1:9/mcp")
+	h, quota, request := protectedToolFixture(t, "http://127.0.0.1:9/mcp", time.Date(2026, 11, 9, 0, 0, 0, 0, time.UTC))
 	inProcess := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		w := httptest.NewRecorder()
 		w.Header().Set("Content-Type", "application/json")

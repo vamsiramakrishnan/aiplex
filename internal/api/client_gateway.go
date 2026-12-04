@@ -62,7 +62,8 @@ func (h *ConnectedHandler) ClientGateway(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	if !h.requireAccessPointExecution(w, r, tenant) {
+	r, ok = h.requireExecutionAdmission(w, r, tenant)
+	if !ok {
 		return
 	}
 	id := idParam(r)

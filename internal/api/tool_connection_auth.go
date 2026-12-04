@@ -13,6 +13,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/internal/auth"
 	"github.com/vamsiramakrishnan/aiplex/pkg/contracts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/endpointpolicy"
+	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/toolauth"
 	"github.com/vamsiramakrishnan/aiplex/pkg/toolcredential"
@@ -204,13 +205,9 @@ func (h *ConnectedHandler) currentScopes(ctx context.Context, r *http.Request) (
 		}
 		return access.Scopes, nil
 	}
-	identity := GetWIFIdentity(r.Context())
-	if identity == nil {
-		return nil, fmt.Errorf("verified identity required")
-	}
-	access, err := h.ResolveAccess(ctx, identity)
-	if err != nil || access == nil || access.Identity.PrincipalID != identity.PrincipalID || access.Identity.ActorID != identity.ActorID {
-		return nil, fmt.Errorf("current execution grant required")
+	access, err := h.resolveCurrentAccess(ctx, r)
+	if err != nil {
+		return nil, err
 	}
 	return access.Scopes, nil
 }
@@ -237,6 +234,10 @@ func (h *ConnectedHandler) governToolExecution(r *http.Request, tenant string, r
 			return denial("connection_policy", "tool "+request.Name+" is not permitted by this connection's tools policy")
 		}
 		if err := scopeAuthorize(ctx, trusted, c, request); err != nil {
+			var failure *execution.StatusError
+			if errors.As(err, &failure) {
+				return err
+			}
 			return denial("scope", "caller lacks the mcp:tools:"+request.Name+" grant")
 		}
 		if policy.ReadOnly {
@@ -261,6 +262,10 @@ func (h *ConnectedHandler) governToolExecution(r *http.Request, tenant string, r
 		Authorize: func(ctx context.Context, _ contracts.RequestContext, _ toolexec.Connection) error {
 			scopes, err := h.currentScopes(ctx, r)
 			if err != nil {
+				var failure *execution.StatusError
+				if errors.As(err, &failure) {
+					return err
+				}
 				return denial("scope", "current tool grant required")
 			}
 			for name := range allowed {

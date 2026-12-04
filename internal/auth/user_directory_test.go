@@ -380,7 +380,7 @@ func TestDirectoryGroupGrantsRoleAndLosesItAfterInvalidation(t *testing.T) {
 	f := newDirFixture(t)
 	provider := f.put(t, "entra", entraRequest(""))
 	store := &bindingStore{bindings: []models.RoleBinding{{ID: "rb-admins", Group: groupNested, Role: models.RoleDeployer, Provider: entraIssuer, PoolID: UserFederationPoolID(dirTenant), Scopes: []string{"mcp:tools:deploy"}}}}
-	validator := NewWIFValidator(store, WIFConfig{}).WithUserFederation(&UserFederation{Tenant: dirTenant, Providers: f.providers, Engine: f.engine})
+	validator := NewWIFValidator(store, WIFConfig{Now: f.clock.Now}).WithUserFederation(&UserFederation{Tenant: dirTenant, Providers: f.providers, Engine: f.engine})
 	access := func() *models.ResolvedAccess {
 		identity, err := validator.ExtractIdentity(bearer(f.entraToken(t, overage)))
 		if err != nil {
@@ -502,7 +502,12 @@ func TestAgentFederationAuthorizedPartyIsRegisteredClient(t *testing.T) {
 	v := NewWIFValidator(nil, WIFConfig{}).WithFederation(f.agents)
 	p, _ := f.providers.Get(context.Background(), "tenant-a", "corp")
 	_ = f.providers.Delete(context.Background(), "tenant-a", "corp", p.Revision)
-	identity, err := v.ExtractIdentity(bearer(f.token(t, func(c map[string]any) { c["sub"] = "svc-1"; c["azp"] = "evil-client"; c["appid"] = "evil"; c["cid"] = "evil" })))
+	identity, err := v.ExtractIdentity(bearer(f.token(t, func(c map[string]any) {
+		c["sub"] = "svc-1"
+		c["azp"] = "evil-client"
+		c["appid"] = "evil"
+		c["cid"] = "evil"
+	})))
 	if err != nil || identity.AuthorizedParty != "tutor-agent" {
 		t.Fatalf("agent authorized party influenced by the external token: %+v %v", identity, err)
 	}

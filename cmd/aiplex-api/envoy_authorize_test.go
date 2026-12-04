@@ -45,8 +45,9 @@ func TestEnvoyAuthorizeAcceptsOriginalMethodsAndPrefixedPaths(t *testing.T) {
 			var result struct {
 				Allowed     bool   `json:"allowed"`
 				PrincipalID string `json:"principal_id"`
+				TenantID    string `json:"tenant_id"`
 			}
-			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &result) != nil || !result.Allowed || result.PrincipalID == "" || result.PrincipalID == "spoofed-principal" || w.Header().Get("X-Aiplex-Tenant") != "" {
+			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &result) != nil || !result.Allowed || result.PrincipalID == "" || result.PrincipalID == "spoofed-principal" || result.TenantID != authzHomeTenant || w.Header().Get("X-Aiplex-Tenant") != authzHomeTenant {
 				t.Fatalf("identity-only ext_authz failed: %d %s", w.Code, w.Body.String())
 			}
 		})

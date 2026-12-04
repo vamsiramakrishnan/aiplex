@@ -40,7 +40,7 @@ func (g *Gateway) send(ctx context.Context, body []byte, retry bool) (Credential
 		tries = g.options.Retry.attempts()
 	}
 	var lastErr error
-	recheck := !isListRequest(body) && g.options.BeforeDispatch != nil
+	recheck := g.options.BeforeDispatch != nil
 	for i := 0; i < tries; i++ {
 		if i > 0 {
 			timer := time.NewTimer(g.options.Retry.Backoff)

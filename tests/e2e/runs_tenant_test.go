@@ -15,13 +15,14 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 )
 
-// The runs routes against the real binaries in development mode: the local
-// developer sees every run as before; a caller bound to one tenant sees only
-// that tenant's runs whatever it sends; an identity naming two tenants is
-// refused.
+// The runs routes against the real binaries in development mode: an anonymous
+// loopback caller retains the local view; verified callers resolve to their
+// home or explicit tenant; foreign and ambiguous bindings are refused.
 func TestRunsTenantIsolationDevStack(t *testing.T) {
 	const ingest = "e2e-ingest-token"
-	e := start(t, func(o *devstack.Options) { o.Env = append(o.Env, "TAPE_INGEST_TOKEN="+ingest) })
+	e := start(t, func(o *devstack.Options) {
+		o.Env = append(o.Env, "TAPE_INGEST_TOKEN="+ingest, "AIPLEX_DOMAIN_TENANT_MAP=other.example=other-tenant")
+	})
 
 	// Two tenants' runs arrive through Tape's ingestion path.
 	now := time.Now().UTC().Format(time.RFC3339)
@@ -32,13 +33,17 @@ func TestRunsTenantIsolationDevStack(t *testing.T) {
 		t.Fatalf("ingest: %d %s", r.Status, r.Body)
 	}
 
-	// The local developer (development mode, no tenant) sees both, as before.
-	r := e.do("GET", "/api/v1/runs", "", e.auth()...)
+	// Anonymous loopback development access retains its explicit local view.
+	// The signed developer token below must instead resolve to its home tenant.
+	r := e.do("GET", "/api/v1/runs", "")
 	if r.Status != 200 || !strings.Contains(r.Body, "run-dev") || !strings.Contains(r.Body, "run-other") {
-		t.Fatalf("developer list: %d %s", r.Status, r.Body)
+		t.Fatalf("anonymous local list: %d %s", r.Status, r.Body)
 	}
-	if r = e.do("GET", "/api/v1/runs/run-other", "", e.auth()...); r.Status != 200 {
-		t.Fatalf("developer get: %d %s", r.Status, r.Body)
+	if r = e.do("GET", "/api/v1/runs/run-other", ""); r.Status != 200 {
+		t.Fatalf("anonymous local get: %d %s", r.Status, r.Body)
+	}
+	if r = e.do("GET", "/api/v1/runs/_health", ""); r.Status != 200 || !strings.Contains(r.Body, "last_ingest_at") || !strings.Contains(r.Body, "tape_instances_count") || !strings.Contains(r.Body, `"has_runs":true`) {
+		t.Fatalf("anonymous local health: %d %s", r.Status, r.Body)
 	}
 
 	bind := func(group string, scopes ...string) {
@@ -71,14 +76,28 @@ func TestRunsTenantIsolationDevStack(t *testing.T) {
 	}
 	bind("e2e-runs-dev", "aiplex:tenant:development", "aiplex:runs:read", "aiplex:runs:cancel")
 	bind("e2e-runs-two", "aiplex:tenant:development", "aiplex:tenant:other-tenant", "aiplex:runs:read")
+	bind("e2e-runs-other", "aiplex:tenant:other-tenant", "aiplex:runs:read", "aiplex:runs:cancel")
+	bind("e2e-runs-domain", "aiplex:runs:read", "aiplex:runs:cancel")
 	one := mint("runs-one", "e2e-runs-dev")
 	two := mint("runs-two", "e2e-runs-two")
+	other := mint("runs-other", "e2e-runs-other")
+	// The local issuer signs a workforce domain claim so the API must apply
+	// its operator-pinned map; this caller has no explicit tenant grant.
+	mapped, err := e.stack.Issuer.Mint(map[string]any{
+		"sub": "runs-domain", "email": "runs-domain@other.example", "hd": "other.example",
+		"groups": []string{"e2e-runs-domain"},
+	}, devstack.CallerTokenTTL)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, caller := range []struct {
-		token, binding string
-		scopes         []string
+		token, binding, tenant, domain string
+		scopes                         []string
 	}{
-		{one, "e2e-runs-dev", []string{"aiplex:runs:cancel", "aiplex:runs:read", "aiplex:tenant:development"}},
-		{two, "e2e-runs-two", []string{"aiplex:runs:read", "aiplex:tenant:development", "aiplex:tenant:other-tenant"}},
+		{one, "e2e-runs-dev", "development", "", []string{"aiplex:runs:cancel", "aiplex:runs:read", "aiplex:tenant:development"}},
+		{two, "e2e-runs-two", "", "", []string{"aiplex:runs:read", "aiplex:tenant:development", "aiplex:tenant:other-tenant"}},
+		{other, "e2e-runs-other", "other-tenant", "", []string{"aiplex:runs:cancel", "aiplex:runs:read", "aiplex:tenant:other-tenant"}},
+		{mapped, "e2e-runs-domain", "other-tenant", "other.example", []string{"aiplex:runs:cancel", "aiplex:runs:read"}},
 	} {
 		who := e.do("GET", "/api/v1/iam/whoami", "", "Authorization", "Bearer "+caller.token)
 		var access models.ResolvedAccess
@@ -88,35 +107,43 @@ func TestRunsTenantIsolationDevStack(t *testing.T) {
 		if !slices.Equal(access.MatchedBindings, []string{caller.binding}) || !slices.Equal(access.Scopes, caller.scopes) {
 			t.Fatalf("%s fixture has unintended grants: bindings=%v scopes=%v", caller.binding, access.MatchedBindings, access.Scopes)
 		}
-	}
-
-	hostile := []string{"Authorization", "Bearer " + one, "X-Aiplex-Tenant", "other-tenant", "X-Tenant-Id", "other-tenant"}
-	r = e.do("GET", "/api/v1/runs?tenant_id=other-tenant", "", hostile...)
-	if r.Status != 200 || strings.Contains(r.Body, "run-other") {
-		t.Fatalf("tenant-bound list naming another tenant: %d %s", r.Status, r.Body)
-	}
-	r = e.do("GET", "/api/v1/runs", "", hostile...)
-	if r.Status != 200 || strings.Contains(r.Body, "run-other") || !strings.Contains(r.Body, "run-dev") {
-		t.Fatalf("tenant-bound list: %d %s", r.Status, r.Body)
-	}
-	for _, path := range []string{"/api/v1/runs/run-other", "/api/v1/runs/run-other/events", "/api/v1/runs/run-other/operator-audit", "/events/stream?run_id=run-other"} {
-		if r = e.do("GET", path, "", hostile...); r.Status != 404 {
-			t.Errorf("tenant-bound GET %s: %d %s", path, r.Status, r.Body)
+		if access.TenantID != caller.tenant || access.Identity.Domain != caller.domain || (caller.domain != "" && !access.Identity.IsWorkforce) {
+			t.Fatalf("%s fixture has unintended tenant: tenant=%q domain=%q workforce=%v", caller.binding, access.TenantID, access.Identity.Domain, access.Identity.IsWorkforce)
 		}
 	}
-	if r = e.do("POST", "/api/v1/runs/run-other/cancel", `{"reason":"x","tenant_id":"other-tenant"}`, hostile...); r.Status != 404 {
-		t.Errorf("tenant-bound cancel of another tenant's run: %d %s", r.Status, r.Body)
-	}
-	if r = e.do("GET", "/api/v1/runs/run-dev", "", hostile...); r.Status != 200 {
-		t.Errorf("tenant-bound GET own run: %d %s", r.Status, r.Body)
-	}
-	// Deployment-wide pipeline values go to the developer, not to a caller
-	// confined to one tenant.
-	if r = e.do("GET", "/api/v1/runs/_health", "", hostile...); r.Status != 200 || strings.Contains(r.Body, "last_ingest_at") || strings.Contains(r.Body, "tape_instances_count") || !strings.Contains(r.Body, `"has_runs":true`) {
-		t.Errorf("tenant-bound health: %d %s", r.Status, r.Body)
-	}
-	if r = e.do("GET", "/api/v1/runs/_health", "", e.auth()...); r.Status != 200 || !strings.Contains(r.Body, "last_ingest_at") || !strings.Contains(r.Body, "tape_instances_count") {
-		t.Errorf("developer health: %d %s", r.Status, r.Body)
+
+	for _, caller := range []struct{ name, token string }{
+		{"home fallback", e.stack.Token},
+		{"explicit home", one},
+	} {
+		t.Run(caller.name, func(t *testing.T) {
+			hostile := []string{"Authorization", "Bearer " + caller.token, "X-Aiplex-Tenant", "other-tenant", "X-Tenant-Id", "other-tenant"}
+			// A query filter can narrow the view to empty, never rebind it.
+			r := e.do("GET", "/api/v1/runs?tenant_id=other-tenant", "", hostile...)
+			runs, ok := r.JSON(t)["runs"].([]any)
+			if r.Status != 200 || !ok || len(runs) != 0 {
+				t.Errorf("tenant-bound list naming another tenant: %d %s", r.Status, r.Body)
+			}
+			if r := e.do("GET", "/api/v1/runs", "", hostile...); r.Status != 200 || strings.Contains(r.Body, "run-other") || !strings.Contains(r.Body, "run-dev") {
+				t.Errorf("tenant-bound list: %d %s", r.Status, r.Body)
+			}
+			for _, path := range []string{"/api/v1/runs/run-other", "/api/v1/runs/run-other/events", "/api/v1/runs/run-other/operator-audit", "/events/stream?run_id=run-other"} {
+				if r := e.do("GET", path, "", hostile...); r.Status != 404 {
+					t.Errorf("tenant-bound GET %s: %d %s", path, r.Status, r.Body)
+				}
+			}
+			if r := e.do("POST", "/api/v1/runs/run-other/cancel", `{"reason":"x","tenant_id":"other-tenant"}`, hostile...); r.Status != 404 {
+				t.Errorf("tenant-bound cancel of another tenant's run: %d %s", r.Status, r.Body)
+			}
+			if r := e.do("GET", "/api/v1/runs/run-dev", "", hostile...); r.Status != 200 {
+				t.Errorf("tenant-bound GET own run: %d %s", r.Status, r.Body)
+			}
+			// A verified caller's home fallback never exposes deployment-wide
+			// pipeline values, even for the local developer's admin role.
+			if r := e.do("GET", "/api/v1/runs/_health", "", hostile...); r.Status != 200 || strings.Contains(r.Body, "last_ingest_at") || strings.Contains(r.Body, "tape_instances_count") || !strings.Contains(r.Body, `"has_runs":true`) {
+				t.Errorf("tenant-bound health: %d %s", r.Status, r.Body)
+			}
+		})
 	}
 	// The CLI shows the confined caller's withheld values as unknown.
 	res := e.cliEnv([]string{"AIPLEX_URL=" + e.stack.APIURL, "AIPLEX_TOKEN=" + one}, "runs", "health")
@@ -125,13 +152,34 @@ func TestRunsTenantIsolationDevStack(t *testing.T) {
 	}
 	t.Logf("aiplex runs health as a tenant-bound caller:\n%s", res.Out)
 
-	// Two tenants: refused on every runs route, never resolved to one.
-	for _, path := range []string{"/api/v1/runs", "/api/v1/runs/_health", "/api/v1/runs/run-dev", "/api/v1/runs/run-other"} {
-		r = e.do("GET", path, "", "Authorization", "Bearer "+two)
-		code, _ := r.JSON(t)["code"].(string)
-		if r.Status != 403 || (code != "TENANT_AMBIGUOUS" && code != "DEPLOYMENT_SCOPE_REQUIRED") || strings.Contains(r.Body, "run-") {
-			t.Errorf("two-tenant GET %s: %d %s", path, r.Status, r.Body)
-		}
-		t.Logf("two-tenant GET %s: %d %s", path, r.Status, code)
+	// These routes are deployment-scoped: both explicit and domain-mapped
+	// foreign callers, and identities naming two tenants, are refused before
+	// reads or cancellation even when they spoof the home tenant in every input.
+	for _, caller := range []struct{ name, token string }{
+		{"foreign grant", other}, {"foreign domain", mapped}, {"ambiguous grants", two},
+	} {
+		t.Run(caller.name, func(t *testing.T) {
+			headers := []string{"Authorization", "Bearer " + caller.token, "X-Aiplex-Tenant", "development", "X-Tenant-Id", "development"}
+			for _, route := range []struct{ method, path string }{
+				{"GET", "/api/v1/runs?tenant_id=development"},
+				{"GET", "/api/v1/runs/_health?tenant_id=development"},
+				{"GET", "/api/v1/runs/run-dev?tenant_id=development"},
+				{"GET", "/api/v1/runs/run-other?tenant_id=development"},
+				{"GET", "/api/v1/runs/run-other/events?tenant_id=development"},
+				{"GET", "/api/v1/runs/run-other/operator-audit?tenant_id=development"},
+				{"GET", "/events/stream?run_id=run-other&tenant_id=development"},
+				{"POST", "/api/v1/runs/run-other/cancel?tenant_id=development"},
+			} {
+				body := ""
+				if route.method == "POST" {
+					body = `{"reason":"x","tenant_id":"development"}`
+				}
+				r := e.do(route.method, route.path, body, headers...)
+				code, _ := r.JSON(t)["code"].(string)
+				if r.Status != 403 || code != "DEPLOYMENT_SCOPE_REQUIRED" || strings.Contains(r.Body, "run-") || strings.Contains(r.Body, `"tenant_id"`) {
+					t.Errorf("%s %s: %d %s", route.method, route.path, r.Status, r.Body)
+				}
+			}
+		})
 	}
 }
