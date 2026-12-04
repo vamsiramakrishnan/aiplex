@@ -302,9 +302,10 @@ export function parseIdentity(value: unknown): Identity {
  * `tenantId` is `null` when the server did not report a tenant for the
  * request (it could not resolve one, or it predates the field): unknown, not
  * "no tenant". `homeTenant` is the deployment's home tenant and `tenancyMode`
- * is `"single"` or `"multi"`. {@link parseWhoami} sets the optional members
- * to `null` (or `[]` for `manualScopes`) when the server left them out. `raw`
- * keeps every field the server sent.
+ * is `"single"` or `"multi"`, or `null` when the API could not establish the
+ * mode (unknown, not single-tenant). {@link parseWhoami} sets the optional
+ * members to `null` (or `[]` for `manualScopes`) when the server left them
+ * out. `raw` keeps every field the server sent.
  */
 export interface Whoami {
   configurationRevision: number | null;

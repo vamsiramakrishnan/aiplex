@@ -139,3 +139,86 @@ func TestTimedOutWriteFromTheSDK(t *testing.T) {
 		t.Errorf("%v:\n%s", err, text)
 	}
 }
+
+// The rest of the published tenant-authority codes (docs/tenant-authority.md,
+// "Stable refusal semantics") are explained by code. None of them may claim
+// that nothing ran or changed, send the reader to role bindings, or present a
+// directory or access-lookup outage as a denied permission.
+func TestTenantAuthorityRefusalsAreExplainedByCode(t *testing.T) {
+	t.Setenv("AIPLEX_URL", "http://127.0.0.1:1")
+	never := []string{"Nothing was changed", "Nothing ran", "Nothing was dispatched", "nothing was sent", "role bindings", "bound to no tenant", "aiplex tenants", "refused your tenant"}
+	outage := []string{"permission denied", "not allowed", "not permitted", "revoked.", "was revoked", "is suspended", "no data"}
+	for _, test := range []struct {
+		status  int
+		code    string
+		message string
+		exit    int
+		want    []string
+		wrong   []string
+	}{
+		{403, "TENANT_SUSPENDED", "tenant is suspended", exitAuth,
+			[]string{"refused for your tenant", "suspended", "new managed model, tool and agent calls", "not a blanket block", "authorized deployment administrator", "GET /api/v1/tenants/<id>", "full specification back with status: active", "not a status-only patch", "PUT /api/v1/tenants/<id>", "Granting you a role does not", "does not show whether", "aiplex usage records --request-id req-authority", "aiplex whoami --server"},
+			[]string{"all access", "every request", "cannot use", "sets status: active"}},
+		{403, "TENANT_NOT_REGISTERED", "tenant is not registered", exitAuth,
+			[]string{"no directory record", "authorized deployment administrator", "full specification with status: active", "PUT /api/v1/tenants/<id>", "Granting you a role does not", "explicit tenant grant", "does not show whether", "aiplex whoami --server"},
+			[]string{"all access", "suspended"}},
+		{409, "TENANT_CHANGED", "tenant directory changed; start a new request", exitConflict,
+			[]string{"changed after this request was admitted", "not a conflict on a resource you changed", "aiplex usage records --request-id req-authority", "--parent-request-id req-authority", "--since 15m for earlier attempts", "does not show that earlier provider work did not happen", "new request"},
+			[]string{"changed by someone else", "on top of the latest revision", "already exists", "attempt receipt"}},
+		{503, "TENANT_UNAVAILABLE", "tenant directory is unavailable", exitError,
+			[]string{"could not establish", "current directory state", "not a suspension, a revoked permission or empty data", "authorizes no provider dispatch", "does not show whether", "aiplex usage records --request-id req-authority", "Try again"},
+			outage},
+		{503, "AUTHORIZATION_UNAVAILABLE", "current execution authority is unavailable", exitError,
+			[]string{"could not look up", "current access", "not a revoked permission or empty data", "authorizes no provider dispatch", "does not show whether", "aiplex usage records --request-id req-authority", "Try again"},
+			outage},
+		{503, "TENANT_VIEW_UNAVAILABLE", "tenant saved, but its detail view is unavailable; reload before retrying", exitError,
+			[]string{"write committed", "was not undone", "Reload the tenant (GET /api/v1/tenants/<id>)", "send its current ETag", "do not retry the write blindly"},
+			[]string{"permission denied", "not allowed", "outcome is unknown"}},
+	} {
+		t.Run(test.code, func(t *testing.T) {
+			err := &aiplex.Error{StatusCode: test.status, Code: test.code, Message: test.message, RequestID: "req-authority", TraceID: "4bf92f3577b34da6a3ce929d0e0e4736"}
+			if aiplex.IsRevisionConflict(err) || aiplex.IsRevisionRequired(err) {
+				t.Fatalf("%s classified as a resource revision refusal", test.code)
+			}
+			ce := explain(nil, nil, err)
+			text := explainedText(ce)
+			if ce.code != test.exit {
+				t.Errorf("exit %d, want %d:\n%s", ce.code, test.exit, text)
+			}
+			if !strings.Contains(ce.msg, test.message) {
+				t.Errorf("server message lost:\n%s", text)
+			}
+			if strings.Count(text, "Request ID: req-authority") != 1 || strings.Count(text, "Trace ID: 4bf92f3577b34da6a3ce929d0e0e4736") != 1 {
+				t.Errorf("support IDs missing or repeated:\n%s", text)
+			}
+			var omitted, asserted []string
+			for _, want := range test.want {
+				if !strings.Contains(text, want) {
+					omitted = append(omitted, want)
+				}
+			}
+			for _, wrong := range append(append([]string{}, never...), test.wrong...) {
+				if strings.Contains(text, wrong) {
+					asserted = append(asserted, wrong)
+				}
+			}
+			if len(omitted) > 0 || len(asserted) > 0 {
+				t.Errorf("omitted %q, asserted %q:\n%s", omitted, asserted, text)
+			}
+		})
+	}
+}
+
+// Without a request ID the check-before-retry hint falls back to recent
+// records; with one it names that request's record and the calls it made.
+func TestCheckEarlierWorkNamesTheRequest(t *testing.T) {
+	if got := checkEarlierWork(""); !strings.Contains(got, "aiplex usage records --since 15m") || strings.Contains(got, "--request-id") {
+		t.Errorf("without a request ID: %q", got)
+	}
+	got := checkEarlierWork("req-1")
+	for _, want := range []string{"aiplex usage records --request-id req-1", "--parent-request-id req-1", "--since 15m"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("with a request ID, missing %q: %q", want, got)
+		}
+	}
+}

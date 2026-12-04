@@ -641,21 +641,27 @@ func printConnectionTools(ctx context.Context, out io.Writer, c *aiplex.Client, 
 // the text as the message) when it cannot get the credential the connection
 // names, a secret reference or an identity; only then is the credential
 // explained. Other 503s (TOOL_CONFIGURATION_UNAVAILABLE, QUOTA_UNAVAILABLE,
-// TOOL_EXECUTION_UNAVAILABLE, ...) are shown as the server said them.
+// TOOL_EXECUTION_UNAVAILABLE, ...) are shown as the server said them. Tenant
+// lifecycle and current-access outages (TENANT_*, AUTHORIZATION_*) are left to
+// explain, which says what they establish about earlier work. Every answer
+// keeps the API error, so its request and trace IDs are printed.
 func explainGateway503(what, id string, apiErr *aiplex.Error) error {
+	if strings.HasPrefix(apiErr.Code, "TENANT_") || strings.HasPrefix(apiErr.Code, "AUTHORIZATION_") {
+		return fmt.Errorf("%s through the gateway: %w", what, apiErr)
+	}
 	detail := apiErr.Message
 	if apiErr.Code != "" && apiErr.Code != "unknown" {
 		detail = apiErr.Code + ": " + detail
 	}
 	msg := fmt.Sprintf("%s through the gateway failed (503): %s", what, detail)
 	if apiErr.Code != "CREDENTIAL_UNAVAILABLE" && (apiErr.Code != "unknown" || !strings.Contains(apiErr.Message, "credential unavailable")) {
-		return newCLIError(exitError, msg, "The gateway could not serve the call; retry, and check the API log if it persists.")
+		return &cliError{msg: msg, hints: []string{"The gateway could not serve the call; retry, and check the API log if it persists."}, code: exitError, err: apiErr}
 	}
 	hints := []string{"The gateway could not get the connection's credential: its secret reference has no readable value, or its identity profile could not produce a token. Check the connection's auth with: aiplex mcp connections get " + id}
 	if isLoopbackURL(resolveAPIURL()) {
 		hints = append(hints, "With aiplex dev, a secret reference NAME is read from the variable AIPLEX_TOOL_SECRET_<NAME> (upper case, - as _) in the environment aiplex dev started with.")
 	}
-	return newCLIError(exitError, msg, hints...)
+	return &cliError{msg: msg, hints: hints, code: exitError, err: apiErr}
 }
 
 func explainToolTest(id string, err error) error {
