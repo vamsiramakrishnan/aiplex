@@ -525,11 +525,11 @@ func (h *RunsHandler) Cancel(w http.ResponseWriter, r *http.Request) {
 func (h *RunsHandler) Signal(w http.ResponseWriter, r *http.Request) {
 	var body SignalBody
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		http.Error(w, "invalid JSON: "+err.Error(), http.StatusBadRequest)
+		Error(w, r, http.StatusBadRequest, "BAD_REQUEST", "invalid JSON: "+err.Error())
 		return
 	}
 	if body.GateName == "" {
-		http.Error(w, "gate_name is required", http.StatusBadRequest)
+		Error(w, r, http.StatusBadRequest, "BAD_REQUEST", "gate_name is required")
 		return
 	}
 	h.operatorAction(w, r, "signal", func(ctx context.Context, runID string) error {
@@ -606,7 +606,7 @@ func (h *RunsHandler) operatorAction(w http.ResponseWriter, r *http.Request,
 			Error(w, r, http.StatusServiceUnavailable, "TAPE_UNAVAILABLE", "Operator actions need Tape; TAPE_URL is not set")
 			return
 		}
-		http.Error(w, "tape admin call failed: "+err.Error(), http.StatusBadGateway)
+		Error(w, r, http.StatusBadGateway, "TAPE_ERROR", "tape admin call failed: "+err.Error())
 		return
 	}
 	// Best-effort audit: don't fail the action just because we couldn't

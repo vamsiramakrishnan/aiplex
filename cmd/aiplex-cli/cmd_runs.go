@@ -37,7 +37,7 @@ func runsCmd() *cobra.Command {
 		Short: "Inspect and operate agent runs",
 		Long: `Browse, inspect, and operate on durable agent runs surfaced from
 Tape's journal into AIPlex's audit projection. Operator actions
-(redrive, reconcile, cancel, signal, compensate) require the
+(redrive, reconcile, cancel, signal, compensate, compact) require the
 corresponding aiplex:runs:{action} scope.`,
 	}
 	cmd.AddCommand(
@@ -366,11 +366,20 @@ backend (Tape); with none connected the last ingest reads "none recorded".`,
 			if h.TapeInstancesCount != nil {
 				instances = strconv.Itoa(*h.TapeInstancesCount)
 			}
-			fmt.Fprintf(out, "Last ingest:     %s\n", last)
-			fmt.Fprintf(out, "Runs known:      %s\n", known)
-			fmt.Fprintf(out, "Tape instances:  %s\n", instances)
+			fmt.Fprintf(out, "Last ingest:      %s\n", last)
+			fmt.Fprintf(out, "Runs known:       %s\n", known)
+			fmt.Fprintf(out, "Tape instances:   %s\n", instances)
+			actions := "unknown"
+			if h.OperatorActionsAvailable != nil {
+				if *h.OperatorActionsAvailable {
+					actions = "available"
+				} else {
+					actions = "unavailable (TAPE_URL not set)"
+				}
+			}
+			fmt.Fprintf(out, "Operator actions: %s\n", actions)
 			if !h.Now.IsZero() {
-				fmt.Fprintf(out, "Server time:     %s\n", h.Now.UTC().Format(time.RFC3339))
+				fmt.Fprintf(out, "Server time:      %s\n", h.Now.UTC().Format(time.RFC3339))
 			}
 			return nil
 		},

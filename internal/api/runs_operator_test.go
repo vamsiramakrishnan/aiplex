@@ -156,6 +156,10 @@ func TestOperator_Signal_RequiresGateName(t *testing.T) {
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("expected 400 for missing gate_name, got %d", rec.Code)
 	}
+	var apiErr models.APIError
+	if err := json.Unmarshal(rec.Body.Bytes(), &apiErr); err != nil || apiErr.Code != "BAD_REQUEST" || apiErr.Message != "gate_name is required" {
+		t.Errorf("expected AIPlex BAD_REQUEST shape, got %q (%v)", rec.Body.String(), err)
+	}
 	if len(admin.signalCalls) != 0 {
 		t.Errorf("Tape admin called despite validation failure")
 	}
@@ -223,6 +227,10 @@ func TestOperator_TapeFailure_Returns502(t *testing.T) {
 	rec := opPost(t, r, "/api/v1/runs/run-x/redrive", nil)
 	if rec.Code != http.StatusBadGateway {
 		t.Errorf("expected 502, got %d", rec.Code)
+	}
+	var apiErr models.APIError
+	if err := json.Unmarshal(rec.Body.Bytes(), &apiErr); err != nil || apiErr.Code != "TAPE_ERROR" || !strings.Contains(apiErr.Message, "tape admin call failed: tape: unavailable") {
+		t.Errorf("expected AIPlex TAPE_ERROR shape, got %q (%v)", rec.Body.String(), err)
 	}
 }
 

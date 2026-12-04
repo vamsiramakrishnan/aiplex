@@ -49,7 +49,7 @@ The runs routes are deployment-wide in the route policy, so an identity bound by
 
 ## Response and error format
 
-Successful responses are JSON. Most lists are wrapped in an object keyed by the field name, as shown below. Errors use the AIPlex error shape, except the `400` and `502` answers of the operator actions, which are plain text:
+Successful responses are JSON. Most lists are wrapped in an object keyed by the field name, as shown below. Errors use the AIPlex error shape:
 
 ```json
 {
@@ -318,7 +318,7 @@ The `action` value matches the route: `redrive`, `reconcile`, `cancel`, `signal`
 | `POST .../redrive` | none | None |
 | `POST .../reconcile` | none | None |
 | `POST .../cancel` | optional JSON object with `reason` (string) | None. A body that does not decode is ignored and no reason is recorded. |
-| `POST .../signal` | JSON object with `gate_name` (string, required) and `resolution_json` (string, optional) | `400` plain text when the body is not JSON or `gate_name` is empty |
+| `POST .../signal` | JSON object with `gate_name` (string, required) and `resolution_json` (string, optional) | `400` `BAD_REQUEST` (AIPlex shape) when the body is not JSON or `gate_name` is empty |
 | `POST .../compensate` | none | None |
 | `POST .../compact` | none | None. On success the run is marked `compacted` and `compacted_at` is set. |
 
@@ -336,7 +336,7 @@ Shared status codes for every action:
 | 404 | `NOT_FOUND` (AIPlex shape) | No run with this identifier, or a run of another tenant (the two are indistinguishable) |
 | 503 | `TAPE_UNAVAILABLE` (AIPlex shape) | `TAPE_URL` is not set, so there is no Tape admin client: "Operator actions need Tape; TAPE_URL is not set". The audit row records status `failed`. |
 | 500 | `RUN_STORE_UNAVAILABLE` (AIPlex shape) | Store read failed. A failed audit write does not fail the action. |
-| 502 | plain text | Tape rejected or could not complete the call. The audit row records status `failed`. |
+| 502 | `TAPE_ERROR` (AIPlex shape) | Tape rejected or could not complete the call. The audit row records status `failed`. |
 
 ### Example
 

@@ -519,6 +519,7 @@ function OperatorAuditRow({ a }: { a: OperatorAudit }) {
 
 // Operator action toolbar. Destructive actions (cancel, compensate) are gated behind a confirmation.
 function OperatorToolbar({ runID, onActionTaken }: { runID: string; onActionTaken: () => void }) {
+  const queryClient = useQueryClient()
   const [pending, setPending] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   // The API says whether it has a Tape admin client. A missing answer is unknown: the buttons stay enabled and
@@ -541,6 +542,8 @@ function OperatorToolbar({ runID, onActionTaken }: { runID: string; onActionTake
       onActionTaken()
     } catch (ex) {
       setError(`${label} failed: ${(ex as Error).message}`)
+      // A failed action is still recorded in the operator audit: refresh it now instead of at the next poll.
+      queryClient.invalidateQueries({ queryKey: ['run-audit', runID] })
     } finally {
       setPending(null)
     }

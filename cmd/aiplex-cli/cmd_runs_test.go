@@ -157,12 +157,12 @@ func TestRunsHealthOmittedValuesAreUnknown(t *testing.T) {
 	if err != nil {
 		t.Fatal(out, err)
 	}
-	for _, want := range []string{"Last ingest:     unknown", "Runs known:      yes", "Tape instances:  unknown"} {
+	for _, want := range []string{"Last ingest:      unknown", "Runs known:       yes", "Tape instances:   unknown"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in\n%s", want, out)
 		}
 	}
-	if strings.Contains(out, "none recorded") || strings.Contains(out, "0001") || strings.Contains(out, "Tape instances:  0") {
+	if strings.Contains(out, "none recorded") || strings.Contains(out, "0001") || strings.Contains(out, "Tape instances:   0") {
 		t.Errorf("an omitted value was shown as zero:\n%s", out)
 	}
 	output = "json"
@@ -312,6 +312,21 @@ func TestRunsRunIDShorteningIsRuneSafe(t *testing.T) {
 			if ansi.StringWidth(got) > n {
 				t.Errorf("shorten(%q,%d) = %q is wider than %d", s, n, got, n)
 			}
+		}
+	}
+}
+
+func TestRunsHealthOperatorActions(t *testing.T) {
+	for _, tc := range []struct{ body, want string }{
+		{`{"has_runs":true,"operator_actions_available":true,"now":"2026-05-01T10:05:00Z"}`, "Operator actions: available"},
+		{`{"has_runs":true,"operator_actions_available":false,"now":"2026-05-01T10:05:00Z"}`, "Operator actions: unavailable (TAPE_URL not set)"},
+		{`{"has_runs":true,"now":"2026-05-01T10:05:00Z"}`, "Operator actions: unknown"},
+	} {
+		var calls []spCall
+		spServer(t, &calls, map[string]string{"GET /api/v1/runs/_health": tc.body})
+		out, err := runSP(t, "", runsCmd(), "health")
+		if err != nil || !strings.Contains(out, tc.want) {
+			t.Errorf("want %q in\n%s (err %v)", tc.want, out, err)
 		}
 	}
 }

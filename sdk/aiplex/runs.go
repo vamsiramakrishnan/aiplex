@@ -12,8 +12,8 @@ import (
 // to one tenant. Never read nil as zero or false. A non-nil LastIngestAt
 // holding the zero time means no ingest has been recorded.
 // OperatorActionsAvailable is false when the API has no Tape admin client;
-// operator actions (signal, cancel, compensate) then answer 503
-// TAPE_UNAVAILABLE.
+// operator actions (redrive, reconcile, cancel, signal, compensate, compact)
+// then answer 503 TAPE_UNAVAILABLE. Nil means unknown.
 type RunsHealth struct {
 	LastIngestAt             *time.Time `json:"last_ingest_at,omitempty"`
 	HasRuns                  *bool      `json:"has_runs,omitempty"`

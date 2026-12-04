@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -120,7 +121,8 @@ func TestRunsTenantIsolationDevStack(t *testing.T) {
 	}
 	// The CLI shows the confined caller's withheld values as unknown.
 	res := e.cliEnv([]string{"AIPLEX_URL=" + e.stack.APIURL, "AIPLEX_TOKEN=" + one}, "runs", "health")
-	if res.Code != 0 || !strings.Contains(res.Out, "Last ingest:     unknown") || !strings.Contains(res.Out, "Tape instances:  unknown") {
+	if res.Code != 0 || !regexp.MustCompile(`Last ingest:\s+unknown`).MatchString(res.Out) || !regexp.MustCompile(`Tape instances:\s+unknown`).MatchString(res.Out) ||
+		!regexp.MustCompile(`Operator actions:\s+unavailable \(TAPE_URL not set\)`).MatchString(res.Out) {
 		t.Errorf("aiplex runs health as a tenant-bound caller:\n%s", res)
 	}
 	t.Logf("aiplex runs health as a tenant-bound caller:\n%s", res.Out)

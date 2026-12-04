@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import Runs from '../pages/Runs'
-import { getRunsHealth, listOperatorAudit, listRunBudgets, listRunEffects, listRunObligations, listRuns, type ExecutionRun } from '../api/client'
+import { runRedrive, getRunsHealth, listOperatorAudit, listRunBudgets, listRunEffects, listRunObligations, listRuns, type ExecutionRun } from '../api/client'
 
 vi.mock('../hooks/useRunTimelineSSE', () => ({ useRunTimelineSSE: () => ({ events: [], live: false }) }))
 vi.mock('../api/client', () => ({
@@ -67,5 +67,19 @@ describe('Runs: unknown health and filters', () => {
     expect(within(row).getByText('2')).toBeInTheDocument()
     fireEvent.click(link)
     await waitFor(() => expect(screen.getByText('at least USD 0.17 (1 charge(s) unknown)')).toBeInTheDocument())
+  })
+})
+
+describe('Runs: failed operator action', () => {
+  it('refreshes the operator audit when an action fails', async () => {
+    vi.mocked(listRuns).mockResolvedValue({ runs: [run] })
+    vi.mocked(getRunsHealth).mockResolvedValue({ now: 'x', operator_actions_available: true })
+    vi.mocked(runRedrive).mockRejectedValue(new Error('Bad Gateway'))
+    show()
+    fireEvent.click(await screen.findByRole('button', { name: `Run ${run.run_id}` }))
+    await waitFor(() => expect(listOperatorAudit).toHaveBeenCalledTimes(1))
+    fireEvent.click(await screen.findByRole('button', { name: 'Redrive' }))
+    expect(await screen.findByText(/Redrive failed: Bad Gateway/)).toBeInTheDocument()
+    await waitFor(() => expect(vi.mocked(listOperatorAudit).mock.calls.length).toBeGreaterThan(1))
   })
 })
