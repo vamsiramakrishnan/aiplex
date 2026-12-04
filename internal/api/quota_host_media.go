@@ -8,7 +8,6 @@ import (
 	"reflect"
 	"time"
 
-	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 )
@@ -269,34 +268,6 @@ func (h *QuotaHost) extendedBounds(ctx context.Context, binding QuotaBinding, ta
 		counts[native] = value
 	}
 	return counts, &proof, nil
-}
-
-// finishBatchLocked ends a batch-create exchange. A successful creation with
-// a pinned batch id stays open (unknown) until SettleBatch; a provider
-// rejection is provider evidence that no batch exists and settles one request
-// with zero for every other bound meter.
-func (l *quotaHostLease) finishBatchLocked(ctx context.Context, result execution.Result) error {
-	// One rule for every exchange: only a documented not-processed rejection
-	// of the create itself (modelapi rejectedBeforeProcessing) releases it.
-	// Later polls and results fetches are separate attempts and never release
-	// an open batch.
-	if result.ResponseComplete && result.Err == nil && result.Rejected {
-		zero := map[string]int64{}
-		for native := range l.binding.Meters {
-			zero[native] = 0
-		}
-		return l.terminalLocked(ctx, zero)
-	}
-	if result.ResponseComplete && result.Err == nil && result.StatusCode >= 200 && result.StatusCode < 300 && l.resource != "" {
-		if err := l.engine.MarkUnknown(ctx, *l.claim, "batch_results_pending"); err != nil {
-			return quotaStatus(503, "QUOTA_UNKNOWN_UNACKNOWLEDGED", "open batch exposure could not be durably recorded")
-		}
-		return nil
-	}
-	if err := l.engine.MarkUnknown(ctx, *l.claim, "terminal usage unavailable"); err != nil {
-		return quotaStatus(503, "QUOTA_UNKNOWN_UNACKNOWLEDGED", "uncertain execution could not be durably recorded")
-	}
-	return quotaplex.ErrTerminalEvidenceRequired
 }
 
 // ErrBatchSettlementIncomplete means the batch's results do not report every

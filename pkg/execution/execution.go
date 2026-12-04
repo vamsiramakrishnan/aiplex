@@ -43,6 +43,9 @@ const (
 // ResponseComplete means the response body/protocol completed. Terminal also
 // requires native finality and the operation's declared usage evidence.
 type Result struct {
+	// Evidence separates dispatch, protocol completion and usage finality.
+	// Normalize accepts the legacy flags below and rejects conflicting facts.
+	Evidence         ResultEvidence
 	StatusCode       int
 	ResponseComplete bool
 	Terminal         bool
@@ -75,8 +78,13 @@ type Lease interface {
 	Abort(context.Context) error
 }
 
-// Receipt identifies the durable attempt without changing native payloads.
-type Receipt interface{ AttemptID() string }
+// AttemptReceipt identifies a durable attempt without changing native payloads.
+// It does not own an admission reservation or assert that usage has settled.
+type AttemptReceipt interface{ AttemptID() string }
+
+// Receipt is the original name of AttemptReceipt.
+// Deprecated: use AttemptReceipt; enforcement.ReservationReceipt owns admission.
+type Receipt = AttemptReceipt
 
 // StatusError exposes a safe client-facing status without leaking native
 // credentials or raw internal failures. Transports may use it before headers.

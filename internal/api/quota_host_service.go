@@ -16,8 +16,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/vamsiramakrishnan/aiplex/internal/auth"
+	"github.com/vamsiramakrishnan/aiplex/pkg/accounting"
 	"github.com/vamsiramakrishnan/aiplex/pkg/contracts"
-	"github.com/vamsiramakrishnan/aiplex/pkg/enforcement"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 )
@@ -391,18 +391,7 @@ func quotaAttempt(request contracts.RequestContext, operation string, headers ht
 	return "attempt-" + digest, "operation-" + logicalDigest, nil
 }
 func quotaAdmissionError(err error) error {
-	var denied *quotaplex.AdmissionDenied
-	if errors.As(err, &denied) {
-		status := 429
-		if strings.HasPrefix(denied.Decision.Reason, "funding_") {
-			status = 403
-		}
-		return &execution.StatusError{Status: status, Code: "QUOTA_" + strings.ToUpper(denied.Decision.Reason), Message: "quota admission denied", RetryAfter: denied.Decision.RetryAfter}
-	}
-	if errors.Is(err, quotaplex.ErrConflict) || errors.Is(err, quotaplex.ErrInvalidTransition) || errors.Is(err, quotaplex.ErrDispatchClaimed) {
-		return quotaStatus(409, "QUOTA_ATTEMPT_CONFLICT", "quota attempt cannot be repeated with these facts")
-	}
-	return quotaStatus(503, "QUOTA_UNAVAILABLE", "quota admission unavailable")
+	return accounting.AdmissionError(err)
 }
 
 func (h *QuotaHost) prepare(ctx context.Context, r *http.Request, in QuotaInvocation) (execution.Lease, error) {
@@ -620,19 +609,17 @@ func (h *QuotaHost) prepare(ctx context.Context, r *http.Request, in QuotaInvoca
 		}
 		return quotaAdmissionError(err)
 	}
-	bound, err := tenant.engine.BindWithAdmission(demand, authorize, admit)
+	lease, err := accounting.Admit(ctx, accounting.Config{
+		Engine: tenant.engine, Demand: demand, Policy: quotaUsagePolicy(binding, proof),
+		Authorize: authorize, Admit: admit,
+		Quarantine: func(callCtx context.Context, observed, reason string) error {
+			return h.quarantineBinding(callCtx, binding, observed, reason)
+		},
+	})
 	if err != nil {
 		return nil, denial(err)
 	}
-	pipeline, err := enforcement.New([]string{"quota"}, map[string]enforcement.Provider{"quota": bound})
-	if err != nil {
-		return nil, denial(err)
-	}
-	ticket, err := pipeline.Admit(ctx, demand.Context)
-	if err != nil {
-		return nil, denial(err)
-	}
-	return newQuotaHostLease(h, tenant.engine, bound, ticket, demand, binding, proof), nil
+	return lease, nil
 }
 
 type parentQuotaAttemptKey struct{}

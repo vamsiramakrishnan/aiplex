@@ -351,7 +351,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			run.dispatchedModel = g.normalizeModel(metadata.Model)
 		}
 		defer run.close()
-		if receipt, ok := lease.(execution.Receipt); ok {
+		if receipt, ok := lease.(execution.AttemptReceipt); ok {
 			id := receipt.AttemptID()
 			if id != "" && len(id) <= 1024 && !strings.ContainsAny(id, "\r\n") {
 				w.Header().Set(execution.AttemptHeader, id)
