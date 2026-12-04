@@ -24,7 +24,7 @@ describe('SkillsPlex tab counts', () => {
     vi.mocked(getCatalog).mockReturnValue(new Promise(() => {}))
     vi.mocked(authenticatedRequest).mockReturnValue(new Promise(() => {}))
     show()
-    for (const name of ['Servers', 'Catalog', 'Invocations']) expect(screen.getByRole('button', { name })).toBeInTheDocument()
+    for (const name of ['Deployed servers', 'Deployment templates', 'Invocations']) expect(screen.getByRole('button', { name })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /\(\d+\)/ })).not.toBeInTheDocument()
   })
 
@@ -33,16 +33,16 @@ describe('SkillsPlex tab counts', () => {
     vi.mocked(authenticatedRequest).mockRejectedValue(new Error('skills backend down'))
     show()
     expect(await screen.findByRole('alert')).toHaveTextContent('skills backend down')
-    for (const name of ['Servers', 'Catalog', 'Invocations']) expect(screen.getByRole('button', { name })).toBeInTheDocument()
+    for (const name of ['Deployed servers', 'Deployment templates', 'Invocations']) expect(screen.getByRole('button', { name })).toBeInTheDocument()
     expect(screen.queryByText('No skill servers deployed yet.')).not.toBeInTheDocument()
   })
 
   it('shows real counts, including a real 0', async () => {
     vi.mocked(authenticatedRequest).mockImplementation((path: string) => (path.endsWith('/servers') ? Promise.resolve([server]) : Promise.resolve([])) as never)
     show()
-    expect(await screen.findByRole('button', { name: 'Servers (1)' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Deployed servers (1)' })).toBeInTheDocument()
     expect(await screen.findByRole('button', { name: 'Invocations (0)' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Catalog (0)' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Deployment templates (0)' })).toBeInTheDocument()
   })
 })
 

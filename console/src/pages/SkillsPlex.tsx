@@ -60,7 +60,7 @@ export default function SkillsPlex() {
           Deploy Skill Server
         </button>
       </div>
-      <p className="text-gray-600 dark:text-gray-400 mb-6">Agent &harr; Skill (skill bundles served by skill servers)</p>
+      <p className="text-gray-600 dark:text-gray-400 mb-6">Deployed skill servers, deployment templates, and reported invocation history.</p>
 
       <div className="flex flex-wrap gap-2 mb-6">
         {(['servers', 'catalog', 'invocations'] as const).map((t) => (
@@ -72,9 +72,9 @@ export default function SkillsPlex() {
             }`}
           >
             {t === 'servers'
-              ? tabLabel('Servers', servers.data?.length)
+              ? tabLabel('Deployed servers', servers.data?.length)
               : t === 'catalog'
-              ? tabLabel('Catalog', catalog.data?.total)
+              ? tabLabel('Deployment templates', catalog.data?.total)
               : tabLabel('Invocations', invocations.data?.length)}
           </button>
         ))}
@@ -101,7 +101,7 @@ export default function SkillsPlex() {
                 <div key={s.instance_id} className="bg-white rounded-lg shadow p-4 dark:bg-gray-900">
                   <div className="flex items-center justify-between mb-2">
                     <h4 className="font-semibold">{s.name || s.instance_id}</h4>
-                    <StatusBadge status={s.status} />
+                    <StatusBadge domain="instance" status={s.status} />
                   </div>
                   <p className="text-xs text-gray-600 dark:text-gray-400 mb-2 font-mono">{s.url}</p>
                   {s.skill_bundle && (
@@ -140,7 +140,7 @@ export default function SkillsPlex() {
                     onClick={() => setTab('catalog')}
                     className="px-3 py-1.5 bg-brand-600 text-brand-contrast text-sm rounded hover:bg-brand-700"
                   >
-                    Browse catalog
+                    Browse deployment templates
                   </button>
                 </div>
               ) : (
@@ -199,7 +199,7 @@ export default function SkillsPlex() {
                       </td>
                       <td className="px-4 py-3 font-mono text-xs">{inv.instance_id}</td>
                       <td className="px-4 py-3">
-                        <StatusBadge status={inv.status} />
+                        <StatusBadge domain="skill-invocation" status={inv.status} />
                       </td>
                       <td className="px-4 py-3 text-gray-600 dark:text-gray-400">
                         {inv.duration_ms != null ? `${inv.duration_ms}ms` : 'unknown'}

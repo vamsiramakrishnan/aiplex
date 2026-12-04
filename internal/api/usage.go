@@ -356,6 +356,9 @@ type usageRecordDetail struct {
 	Feedback *usageledger.Feedback `json:"feedback,omitempty"`
 }
 
+// UsageRecordDetail is the public wire shape of a single ledger record with optional latest feedback.
+type UsageRecordDetail = usageRecordDetail
+
 // Summary aggregates visible records.
 // GET /api/v1/usage/summary
 func (h *UsageHandler) Summary(w http.ResponseWriter, r *http.Request) {

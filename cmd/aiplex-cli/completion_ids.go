@@ -500,11 +500,13 @@ var completionTable = map[string][]idSource{
 	"quota reconcile":       {srcQuotaInventory("reconciliations")},
 	"quota reconcile-apply": {srcQuotaInventory("reconciliations")},
 
-	"resources list":   {srcResourceKinds},
-	"resources get":    {srcResourceKinds, srcResourceIDs},
-	"resources delete": {srcResourceKinds, srcResourceIDs},
-	"resources plan":   {srcResourceKinds, srcResourceIDs},
-	"resources apply":  {srcResourceKinds, srcResourceIDs},
+	"resources list":    {srcResourceKinds},
+	"resources get":     {srcResourceKinds, srcResourceIDs},
+	"resources delete":  {srcResourceKinds, srcResourceIDs},
+	"resources plan":    {srcResourceKinds, srcResourceIDs},
+	"resources apply":   {srcResourceKinds, srcResourceIDs},
+	"resources create":  {srcResourceKinds},
+	"resources replace": {srcResourceKinds, srcResourceIDs},
 }
 
 // contextCompletions complete the names of the CLI's own contexts, read from

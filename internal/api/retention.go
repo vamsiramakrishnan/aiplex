@@ -19,23 +19,23 @@ import (
 // 15 minutes — payload-zero updates and event purges are heavy in
 // aggregate and don't need to fire often). On each tick:
 //
-//   1. compactSettledRuns: walks AIPlex-projected runs that have
-//      a terminal status and an ended_at older than (now -
-//      compact_after_days). For each, calls Tape's CompactRun via
-//      the TapeAdmin compaction surface and updates the local
-//      ExecutionRun projection (Compacted=true, CompactedAt=now).
+//  1. compactSettledRuns: walks AIPlex-projected runs that have
+//     a terminal status and an ended_at older than (now -
+//     compact_after_days). For each, calls Tape's CompactRun via
+//     the TapeAdmin compaction surface and updates the local
+//     ExecutionRun projection (Compacted=true, CompactedAt=now).
 //
-//   2. purgeExpiredEvents: walks runs whose ended_at is older than
-//      (now - delete_after_days). For each, hands off events to
-//      backend TTL and keeps the ExecutionRun summary by default
-//      — the projection is the immutable audit anchor. Set
-//      DeleteProjection=true to drop the summary too.
+//  2. purgeExpiredEvents: walks runs whose ended_at is older than
+//     (now - delete_after_days). For each, hands off events to
+//     backend TTL and keeps the ExecutionRun summary by default
+//     — the projection is the immutable audit anchor. Set
+//     DeleteProjection=true to drop the summary too.
 //
 // Retention windows come from each Instance's RuntimeConfig.Retention.
 // We honour per-instance policies so a tenant with stricter compliance
 // can shorten its hot window without affecting other tenants.
 type RetentionReactor struct {
-	store     registry.Store
+	store     registry.RetentionStore
 	compactor TapeCompactor
 	interval  time.Duration
 
@@ -61,7 +61,7 @@ type TapeCompactResult struct {
 
 // NewRetentionReactor builds the reactor. `interval` controls the
 // tick cadence; pass 0 for the default 15 minutes.
-func NewRetentionReactor(store registry.Store, compactor TapeCompactor, interval time.Duration) *RetentionReactor {
+func NewRetentionReactor(store registry.RetentionStore, compactor TapeCompactor, interval time.Duration) *RetentionReactor {
 	if interval <= 0 {
 		interval = 15 * time.Minute
 	}

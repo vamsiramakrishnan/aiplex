@@ -617,6 +617,7 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 			module.mount(r)
 		}
 		r.Get("/modules", moduleDiscovery(moduleRegistry))
+		r.Get("/modules/capabilities", capabilityDiscovery(moduleRegistry, runtime, availableModules, k8sClient, runsH))
 		mountUsageLedger(r, usageH, connectedH, priceCatalogH)
 		mountHookPolicies(r, connectedH) // /api/v1/hooks/policies
 		connectedH.MountAccessPoints(r)  // /api/v1/access-points

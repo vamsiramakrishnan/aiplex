@@ -37,6 +37,41 @@ model or tool request through a shared access point, use `aiplex connect <id>`
 to get its caller-facing URLs. [Access points](access-points.md) describes the
 separate discovery and invocation paths.
 
+## Operational capabilities
+
+`GET /api/v1/modules/capabilities` and `aiplex modules capabilities` expose
+operational status separately from the immutable module descriptor. The API is
+authenticated and tenant-scoped; it grants no authority to invoke a capability.
+The Console consumes the same generated contract as the SDKs.
+
+Each item has a stable `id`, its owning `module`, independent `enabled`,
+`configured`, `ready` and `simulated` booleans, and a derived `state`:
+
+| State | Meaning | Console behavior |
+| --- | --- | --- |
+| `ready` | Enabled, configured, and the backend readiness probe succeeded. | Offer the operation; the server still checks identity, policy, resource and revision. |
+| `simulated` | Explicit development behavior. `ready` is false. | Offer the operation with a visible simulation notice. |
+| `disabled` | The capability's module is not enabled. | Disable the action and explain why. |
+| `unavailable` | Configuration or readiness is absent, failed or unknown. | Disable the action and show a fixed, credential-free reason. |
+
+Module capability IDs are qualified by module name. `deployment.instances` and
+`tape.actions` describe the optional platform backends. Kubernetes uses a
+read-only `/version` probe; it does not certify every resource-specific RBAC
+permission. Tape checks gRPC connectivity without submitting an operator action.
+An adapter without an availability probe remains unverified.
+
+Discovery has a two-second request deadline. Independent module and backend
+probes run concurrently so an unavailable Kubernetes endpoint cannot hide a
+healthy Tape service. Failed optional deployment or Tape probes do not make the
+API process unready. Required module dependencies continue to affect module
+readiness. The response uses `Cache-Control: no-store`; the Console refreshes
+availability periodically and fails closed when discovery cannot be verified.
+
+These signals are advisory operational metadata. There is no replacement for
+the authorization and backend checks on the mutation itself. A backend may
+change between discovery and execution; the action then reports its actual
+failure. Public-client-only manifests do not require a deployment backend.
+
 ## Registration and compatibility
 
 A module implements `Descriptor`, `Start`, `Ready`, and `Stop`. Register trusted

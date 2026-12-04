@@ -5,7 +5,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -19,7 +18,7 @@ import (
 // connectWriteFlags are the flags of `aiplex connect` that write or undo
 // client configuration.
 type connectWriteFlags struct {
-	write, dryRun, yes, undo, tokenHelper              bool
+	write, dryRun, yes, undo, tokenHelper            bool
 	scope, model, telemetry, telemetryProtocol, file string
 }
 
@@ -48,7 +47,7 @@ func (f *connectWriteFlags) rejectWriteOnly(cmd *cobra.Command) error {
 }
 
 func connectWriteHint(ap, client string) string {
-	if client != "generic" && !slices.Contains(harness.Writable, client) {
+	if _, ok := harness.FindTarget(client); client != "generic" && !ok {
 		return ""
 	}
 	if client == "branchyard" {
@@ -92,8 +91,9 @@ func runConnectWrite(cmd *cobra.Command, ap, client string, f *connectWriteFlags
 	if machineOutput() {
 		return usageError("--write prints a diff; -o json and -o yaml are not supported with it")
 	}
-	if !slices.Contains(harness.Writable, client) {
-		why := "choose one of: " + strings.Join(harness.Writable, ", ")
+	target, supported := harness.FindTarget(client)
+	if !supported {
+		why := "choose one of: " + strings.Join(harness.WritableTargets(), ", ")
 		if client == "antigravity-acp" {
 			why = "antigravity-acp is print-only: run `aiplex connect " + ap + " --client " + client + "` and apply the fragment by hand"
 		}
@@ -130,11 +130,7 @@ func runConnectWrite(cmd *cobra.Command, ap, client string, f *connectWriteFlags
 			return usageError(fmt.Sprintf("--with-telemetry %q does not apply to --client branchyard", f.telemetry), "Branchyard routes model-gateway telemetry through its AIPlex backend: pass --with-telemetry aiplex, or drop the flag")
 		}
 	}
-	apiClient := client
-	if client == "gemini-cli" || client == "antigravity" || client == "branchyard" {
-		apiClient = "generic"
-	}
-	c, err := newClient().ConnectAccessPoint(cmd.Context(), ap, apiClient)
+	c, err := newClient().ConnectAccessPoint(cmd.Context(), ap, target.ConnectClient)
 	if err != nil {
 		return fmt.Errorf("connect: %w", err)
 	}
@@ -152,19 +148,7 @@ func runConnectWrite(cmd *cobra.Command, ap, client string, f *connectWriteFlags
 		}
 		opts.HelperContext = name
 	}
-	var plan *harness.Plan
-	switch client {
-	case "claude-code":
-		plan, err = harness.PlanClaudeCode(c, opts)
-	case "codex":
-		plan, err = harness.PlanCodex(c, opts)
-	case "gemini-cli":
-		plan, err = harness.PlanGeminiCLI(c, opts)
-	case "antigravity":
-		plan, err = harness.PlanAntigravity(c, opts)
-	case "branchyard":
-		plan, err = harness.PlanBranchyard(c, opts)
-	}
+	plan, err := target.Plan(c, opts)
 	if err != nil {
 		return newCLIError(exitError, "connect --write: "+err.Error())
 	}

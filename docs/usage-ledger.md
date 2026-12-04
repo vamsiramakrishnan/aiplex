@@ -633,7 +633,11 @@ when nil, never `0%`), and `-o wide` adds `CACHE-R`, `CACHE-W` and `UNCACHED IN`
 tables include `error_class` on denied/failed rows and `-o wide` adds `CACHE-R` and
 `BUDGETS`.
 Summary responses carry `truncated` and `records_scanned`. A truncated total covers only the
-records scanned.
+records scanned. Each primary/correlation pass is bounded by 200,000 matching records,
+250,000 examined records and 1,024 pages. `records_examined` and `pages_read` include
+both passes; `scan_limit_reason` identifies a page, record or scan budget, including
+correlation limits. An incomplete correlation pass also sets `truncated`. Unknown
+usage and cost stay unknown. See [persistence contracts](persistence-contracts.md#shared-traversal-and-mutation-primitives).
 
 ## Harness telemetry (reported records)
 
@@ -765,8 +769,9 @@ excluded from reads and backfill; expired feedback is excluded from latest and
 history queries. Physical deletion of expired SQL rows is not automated. See
 [storage backends](storage-and-databases.md).
 
-Sparse SQL filters can return an empty page with `next_cursor` after scanning
-10,000 candidates. Continue until the cursor is absent. The Go, Python and
+SQL usage filters now use indexed projections and membership lookups before JSON
+decoding. Firestore filtered pages can still be empty with `next_cursor`; continue
+until the cursor is absent. The Go, Python and
 TypeScript SDK pagers continue across empty cursor pages and reject repeated
 cursor cycles. Cost backfill requires a valid known cost; an unknown value is
 never reported as a successful estimate.

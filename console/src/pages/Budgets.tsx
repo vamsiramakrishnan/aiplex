@@ -1,3 +1,4 @@
+import { stringifyJSON } from '@aiplex/sdk/transport'
 import { useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ADMIN_REASON, useAccess } from '../hooks/useAccess'
@@ -14,6 +15,11 @@ const msg = (e: unknown) => (e instanceof Error ? e.message : String(e))
 export const QUOTAPLEX_OFF = 'QuotaPlex is not enabled on this server. Budgets are enforced by QuotaPlex, so none can be listed, saved or measured until it is enabled.'
 const CHANGED = 'This budget changed since this page read it. Nothing was saved or deleted. Reload to see the current version, then try again.'
 const STALE = 'Reload first: the list may be out of date.'
+
+function editorReadOnlyReason(spec: BudgetSpec): string | undefined {
+  if (Array.isArray(spec.windows) && spec.windows.length > 0) return 'Multiple-window budgets are read-only here. Use the CLI or API to edit the complete saved specification with its current revision.'
+  return undefined
+}
 
 // ── value helpers: a value the API did not send is "unknown", never 0 or blank ──
 
@@ -191,7 +197,8 @@ function Row({ record: r, stale, admin, editing, open, onToggle, onEdit, onChang
   record: BudgetRecord; stale: boolean; admin: boolean; editing: boolean; open: boolean; onToggle: () => void; onEdit: () => void; onChanged: () => void; onReload: () => void
 }) {
   const [confirming, setConfirming] = useState(false)
-  const known = typeof r.revision === 'number'
+  const known = typeof r.revision === 'number' && Number.isSafeInteger(r.revision) && r.revision > 0
+  const readOnly = editorReadOnlyReason(r.spec)
   const remove = useMutation({
     mutationFn: () => deleteBudget(r.id, r.revision as number),
     onSuccess: () => { setConfirming(false); onChanged() },
@@ -210,7 +217,8 @@ function Row({ record: r, stale, admin, editing, open, onToggle, onEdit, onChang
       <td className="pr-3">{known ? r.revision : 'unknown'}</td>
       <td className="whitespace-nowrap space-x-2">
         <button type="button" className={btn} aria-expanded={open} aria-label={`${open ? 'Hide' : 'Show'} details of ${r.id}`} onClick={onToggle}>{open ? 'Hide' : 'Details'}</button>
-        {admin && <button type="button" className={btn} disabled={!known || stale || editing} title={why} aria-label={`Edit ${r.id}`} onClick={onEdit}>Edit</button>}
+        {admin && <button type="button" className={btn} disabled={!known || stale || editing || !!readOnly} title={readOnly ?? why} aria-label={`Edit ${r.id}`} onClick={onEdit}>Edit</button>}
+        {readOnly && <p className="text-xs whitespace-normal max-w-xs">{readOnly}</p>}
         {admin && <button type="button" className={btn} disabled={!known || stale || confirming} title={why} aria-label={`Delete ${r.id}`} onClick={() => { remove.reset(); setConfirming(true) }}>Delete</button>}
       </td>
     </tr>
@@ -284,7 +292,7 @@ interface FormValues {
 }
 
 export const UNITS = ['cost', 'tokens', 'requests']
-export const WINDOW_KINDS = ['calendar', 'tumbling']   // pkg/budgets/budgets.go:49-50: the only kinds Period() accepts, so an unmodelled kind is not reachable today
+export const WINDOW_KINDS = ['calendar', 'tumbling'] // Shapes this editor can change; rolling windows remain preserved as stored.
 const WINDOW_UNITS = ['day', 'week', 'month']
 const UNKNOWN_CONSOLE = '(not known to this Console)'
 const MEMBER_KEYS = ['groups', 'principals', 'agents', 'client_registrations', 'access_points', 'projects'] as const
@@ -299,7 +307,7 @@ function keptKeys(base: BudgetSpec | null): Set<string> {
   if (!base) return keep
   for (const k of ['display_name', 'parent'] as const) if (base[k] !== undefined && typeof base[k] !== 'string') keep.add(k)
   if (base.thresholds != null && !(isList(base.thresholds) && base.thresholds.every((t) => typeof t === 'number'))) keep.add('thresholds')
-  if (base.window && !WINDOW_KINDS.includes(base.window.kind)) keep.add('window')
+  if (base.window && (!WINDOW_KINDS.includes(base.window.kind) || base.window.minutes !== undefined || base.window.unit === 'hour' || ['reset_hour', 'day_of_month', 'weekday'].some(key => base.window?.[key] !== undefined))) keep.add('window')
   const m = base.members
   if (m && typeof m === 'object') for (const k of MEMBER_KEYS) {
     const v = (m as Record<string, unknown>)[k]
@@ -308,7 +316,7 @@ function keptKeys(base: BudgetSpec | null): Set<string> {
   }
   return keep
 }
-const rawJSON = (v: unknown) => JSON.stringify(v)
+const rawJSON = (v: unknown) => stringifyJSON(v)
 
 const KEEP_OF: Record<string, string> = { displayName: 'display_name', thresholds: 'thresholds', principals: 'principals', agents: 'agents', clients: 'client_registrations', accessPoints: 'access_points', projects: 'projects' }
 const lines = (v: unknown) => strings(v).join('\n')
@@ -336,6 +344,8 @@ function parseThresholds(t: string): number[] | null {
 
 /** The specification the form states. Starts from the stored one, so a field the form does not model is sent back unchanged. */
 function buildSpec(base: BudgetSpec | null, f: FormValues): BudgetSpec {
+  const reason = base && editorReadOnlyReason(base)
+  if (reason) throw new Error(reason)
   const keep = keptKeys(base)
   const spec: BudgetSpec = { ...(base ?? {}), id: f.id.trim() } as BudgetSpec
   const opt = (key: 'display_name' | 'parent', v: string) => { if (keep.has(key)) return; if (v.trim()) spec[key] = v.trim(); else delete spec[key] }
@@ -353,8 +363,7 @@ function buildSpec(base: BudgetSpec | null, f: FormValues): BudgetSpec {
   const members: NonNullable<BudgetSpec['members']> = { ...(base?.members && typeof base.members === 'object' ? base.members : {}) }
   const setList = (key: string, v: unknown[]) => { if (keep.has(`members.${key}`)) return; if (v.length) members[key] = v; else delete members[key] }
   // a group keeps any fields of its own the form does not model
-  const stored = base?.members && typeof base.members === 'object' && isList(base.members.groups) ? base.members.groups as GroupRef[] : []
-  setList('groups', f.groups.map((g) => ({ ...(stored.find((x) => x.source === g.source && x.id === g.id) ?? {}), source: g.source.trim(), id: g.id.trim() })).filter((g) => g.source || g.id))
+  setList('groups', f.groups.map((g) => ({ ...g, source: g.source.trim(), id: g.id.trim() })).filter((g) => g.source || g.id))
   setList('principals', splitLines(f.principals)); setList('agents', splitLines(f.agents)); setList('client_registrations', splitLines(f.clients))
   setList('access_points', splitLines(f.accessPoints)); setList('projects', splitLines(f.projects))
   if (Object.keys(members).length) spec.members = members; else delete spec.members
@@ -489,7 +498,7 @@ function Preview({ base, f, issues }: { base: BudgetSpec | null; f: FormValues; 
     },
     ...(accessPoint.trim() ? { access_point: accessPoint.trim() } : {}), plane, draft: buildSpec(base, f),
   })
-  const snapshot = JSON.stringify(request())
+  const snapshot = stringifyJSON(request())
   // Each answer carries the snapshot it was asked for, and only the newest request may set the answer: an older one arriving last is dropped.
   const [answer, setAnswer] = useState<{ snapshot: string; result: BudgetPreview } | null>(null)
   const latest = useRef(0)

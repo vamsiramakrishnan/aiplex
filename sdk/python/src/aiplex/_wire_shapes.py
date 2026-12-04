@@ -1,0 +1,277 @@
+# Generated from the control-plane schema. Do not edit.
+SHAPES = {
+  "AccessPoint": {
+    "properties": {
+      "id": {},
+      "display_name": {},
+      "caller_kinds": {
+        "items": {}
+      },
+      "subjects": {
+        "properties": {
+          "groups": {
+            "items": {
+              "properties": {
+                "source": {},
+                "id": {}
+              }
+            }
+          },
+          "principals": {
+            "items": {}
+          },
+          "agents": {
+            "items": {}
+          },
+          "client_registrations": {
+            "items": {}
+          }
+        }
+      },
+      "models": {
+        "items": {
+          "properties": {
+            "name": {},
+            "surface_ref": {},
+            "native_model": {},
+            "backends": {
+              "items": {
+                "properties": {
+                  "surface_ref": {},
+                  "native_model": {},
+                  "weight": {},
+                  "priority": {}
+                }
+              }
+            },
+            "routing": {
+              "properties": {
+                "strategy": {},
+                "retry": {
+                  "properties": {
+                    "max_attempts": {},
+                    "on": {
+                      "items": {}
+                    },
+                    "base_backoff_ms": {},
+                    "max_backoff_ms": {},
+                    "max_retry_after_ms": {}
+                  }
+                },
+                "fallback": {
+                  "properties": {
+                    "disabled": {},
+                    "on": {
+                      "items": {}
+                    },
+                    "on_quota_denied": {}
+                  }
+                },
+                "breaker": {
+                  "properties": {
+                    "disabled": {},
+                    "failure_threshold": {},
+                    "open_ms": {}
+                  }
+                },
+                "lowest_cost": {
+                  "properties": {
+                    "input_weight": {},
+                    "output_weight": {},
+                    "require_price": {}
+                  }
+                },
+                "deadline_ms": {}
+              }
+            },
+            "cache": {
+              "properties": {
+                "ttl": {},
+                "scope": {},
+                "max_entry_bytes": {}
+              }
+            }
+          }
+        }
+      },
+      "tools": {
+        "items": {
+          "properties": {
+            "connection_ref": {},
+            "expose": {
+              "items": {}
+            },
+            "rules": {
+              "items": {
+                "properties": {
+                  "id": {},
+                  "description": {},
+                  "when": {},
+                  "effect": {},
+                  "message": {}
+                }
+              }
+            }
+          }
+        }
+      },
+      "skills": {
+        "items": {
+          "properties": {
+            "instance_ref": {}
+          }
+        }
+      },
+      "agents": {
+        "items": {
+          "properties": {
+            "name": {},
+            "connection_ref": {}
+          }
+        }
+      },
+      "min_skill_trust_tier": {},
+      "min_agent_trust_tier": {},
+      "skill_rules": {
+        "items": {
+          "properties": {
+            "id": {},
+            "description": {},
+            "when": {},
+            "effect": {},
+            "message": {}
+          }
+        }
+      },
+      "agent_rules": {
+        "items": {
+          "properties": {
+            "id": {},
+            "description": {},
+            "when": {},
+            "effect": {},
+            "message": {}
+          }
+        }
+      },
+      "qos": {
+        "properties": {
+          "class": {},
+          "weight": {},
+          "scope": {},
+          "limits": {
+            "properties": {
+              "requests_per_minute": {},
+              "tokens_per_minute": {},
+              "concurrency": {}
+            }
+          },
+          "budget_refs": {
+            "items": {}
+          }
+        }
+      },
+      "project": {},
+      "labels": {},
+      "telemetry_ack_verbs": {
+        "items": {}
+      },
+      "max_telemetry_body_bytes": {}
+    }
+  },
+  "Budget": {
+    "properties": {
+      "id": {},
+      "display_name": {},
+      "parent": {},
+      "limit": {
+        "properties": {
+          "unit": {},
+          "currency": {},
+          "amount": {}
+        }
+      },
+      "window": {
+        "properties": {
+          "kind": {},
+          "unit": {},
+          "time_zone": {},
+          "hours": {},
+          "minutes": {},
+          "day_of_month": {},
+          "weekday": {},
+          "reset_hour": {}
+        }
+      },
+      "windows": {
+        "items": {
+          "properties": {
+            "id": {},
+            "limit": {
+              "properties": {
+                "unit": {},
+                "currency": {},
+                "amount": {}
+              }
+            },
+            "window": {
+              "properties": {
+                "kind": {},
+                "unit": {},
+                "time_zone": {},
+                "hours": {},
+                "minutes": {},
+                "day_of_month": {},
+                "weekday": {},
+                "reset_hour": {}
+              }
+            }
+          }
+        }
+      },
+      "members": {
+        "properties": {
+          "groups": {
+            "items": {
+              "properties": {
+                "source": {},
+                "id": {}
+              }
+            }
+          },
+          "principals": {
+            "items": {}
+          },
+          "agents": {
+            "items": {}
+          },
+          "client_registrations": {
+            "items": {}
+          },
+          "access_points": {
+            "items": {}
+          },
+          "projects": {
+            "items": {}
+          },
+          "providers": {
+            "items": {}
+          },
+          "models": {
+            "items": {}
+          }
+        }
+      },
+      "partition": {},
+      "override_group": {},
+      "precedence": {},
+      "on_unknown_cost": {},
+      "include_tool_calls": {},
+      "include_agent_calls": {},
+      "include_skill_calls": {},
+      "thresholds": {
+        "items": {}
+      }
+    }
+  }
+}

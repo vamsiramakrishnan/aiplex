@@ -5,9 +5,10 @@ from __future__ import annotations
 import copy
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
-from typing import Any, ClassVar
+from typing import Any, Callable, ClassVar, Generic, TypeVar
 
 from .errors import AiplexError
+from ._wire_shapes import SHAPES
 
 
 def _decode_err(msg: str) -> AiplexError:
@@ -193,6 +194,48 @@ def _parse_cost_fields(
     return basis, currency, amount_minor, scale, amount
 
 
+def _check_wire_keys(raw: dict[str, Any], keys: frozenset[str]) -> None:
+    # Go's JSON decoder is case-insensitive. Never forward an alternate
+    # spelling that could collide with a canonical field at the server.
+    for key in raw:
+        if key not in keys and key.casefold() in keys:
+            raise _decode_err(f"field '{key}' must use canonical spelling '{key.casefold()}'")
+
+
+def _assert_canonical_spec(kind: str, value: Any) -> None:
+    def visit(value: Any, shape: dict[str, Any], path: str) -> None:
+        if isinstance(value, list):
+            if "items" in shape:
+                for i, item in enumerate(value):
+                    visit(item, shape["items"], f"{path}[{i}]")
+        elif isinstance(value, dict) and "properties" in shape:
+            properties = shape["properties"]
+            _check_wire_keys(value, frozenset(properties))
+            for key, item in value.items():
+                if key in properties:
+                    visit(item, properties[key], f"{path}.{key}")
+    visit(value, SHAPES[kind], kind)
+
+
+def _wire_object(raw: dict[str, Any], keys: frozenset[str], values: dict[str, Any]) -> dict[str, Any]:
+    """Keep only unknown extensions from raw; explicit typed values always win.
+
+    None clears a formerly populated field. An original JSON null remains null;
+    [] and {} remain explicit empties. Never merge old canonical policy values.
+    """
+    out = {k: copy.deepcopy(v) for k, v in raw.items() if k.casefold() not in keys}
+    for key, value in values.items():
+        if value is not None:
+            out[key] = copy.deepcopy(value)
+        elif key in raw and raw[key] is None:
+            out[key] = None
+    return out
+
+
+def _wire_list(raw: dict[str, Any], key: str, values: list[Any]) -> list[Any] | None:
+    return values if values or (key in raw and raw[key] is not None) else None
+
+
 @dataclass(frozen=True)
 class UsageFilter:
     """Filter parameters for querying usage records and summaries."""
@@ -229,6 +272,11 @@ class UsageFilter:
     tags: dict[str, str] | None = None
     since: str | None = None
     until: str | None = None
+    resource_id: str | None = None
+    operation: str | None = None
+    skill_name: str | None = None
+    resource_digest: str | None = None
+    parent_request_id: str | None = None
 
     def to_query(self) -> dict[str, str]:
         """Convert filter fields to query string parameters."""
@@ -238,6 +286,11 @@ class UsageFilter:
             ("provider", self.provider),
             ("model_id", self.model_id),
             ("tool_name", self.tool_name),
+            ("resource_id", self.resource_id),
+            ("operation", self.operation),
+            ("skill", self.skill_name),
+            ("resource_digest", self.resource_digest),
+            ("parent_request_id", self.parent_request_id),
             ("actor_id", self.actor_id),
             ("principal_id", self.principal_id),
             ("client_id", self.client_id),
@@ -257,7 +310,7 @@ class UsageFilter:
             ("since", self.since),
             ("until", self.until),
         )
-        for name in ("request_id", "client_request_id", "trace_id"):
+        for name in ("request_id", "client_request_id", "trace_id", "parent_request_id"):
             if getattr(self, name) == "":
                 # An empty id would read as "no filter" and match every record.
                 raise ValueError(f"{name} must not be empty; leave it as None to not filter")
@@ -333,151 +386,143 @@ class Whoami:
 
 @dataclass(frozen=True)
 class RoutingBackend:
-    """One backend of a routed access-point model: a saved surface and the
-    native model it is asked for (docs/reliability-and-routing.md)."""
+    """One backend of a routed access-point model."""
 
     surface_ref: str | None = None
     native_model: str | None = None
-    #: Share of first attempts under the weighted strategy (default 1).
     weight: int | None = None
-    #: Order under the priority strategy (lower first, default 0).
     priority: int | None = None
+    raw: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
+    _keys: ClassVar[frozenset[str]] = frozenset({"surface_ref", "native_model", "weight", "priority"})
 
     @classmethod
     def from_wire(cls, data: Any) -> RoutingBackend:
         d = _expect_dict(data, "backend")
-        return cls(
-            surface_ref=_opt_str(d, "surface_ref"),
-            native_model=_opt_str(d, "native_model"),
-            weight=_opt_int(d, "weight"),
-            priority=_opt_int(d, "priority"),
-        )
+        _check_wire_keys(d, cls._keys)
+        return cls(surface_ref=_opt_str(d, "surface_ref"), native_model=_opt_str(d, "native_model"),
+                   weight=_opt_int(d, "weight"), priority=_opt_int(d, "priority"), raw=copy.deepcopy(d))
 
     def to_wire(self) -> dict[str, Any]:
-        out: dict[str, Any] = {}
-        for key in ("surface_ref", "native_model", "weight", "priority"):
-            value = getattr(self, key)
-            if value is not None:
-                out[key] = value
-        return out
+        return _wire_object(self.raw, self._keys, {key: getattr(self, key) for key in self._keys})
 
 
 @dataclass(frozen=True)
 class ResponseCacheConfig:
-    """Exact-match response cache of an access-point model (off unless set).
-    scope "access_point" shares answers between callers."""
+    """Exact-match response cache (off unless present)."""
 
     ttl: str | None = None
     scope: str | None = None
     max_entry_bytes: int | None = None
+    raw: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
+    _keys: ClassVar[frozenset[str]] = frozenset({"ttl", "scope", "max_entry_bytes"})
 
     @classmethod
     def from_wire(cls, data: Any) -> ResponseCacheConfig:
         d = _expect_dict(data, "cache")
-        return cls(ttl=_opt_str(d, "ttl"), scope=_opt_str(d, "scope"), max_entry_bytes=_opt_int(d, "max_entry_bytes"))
+        _check_wire_keys(d, cls._keys)
+        return cls(ttl=_opt_str(d, "ttl"), scope=_opt_str(d, "scope"), max_entry_bytes=_opt_int(d, "max_entry_bytes"), raw=copy.deepcopy(d))
 
     def to_wire(self) -> dict[str, Any]:
-        out: dict[str, Any] = {}
-        for key in ("ttl", "scope", "max_entry_bytes"):
-            value = getattr(self, key)
-            if value is not None:
-                out[key] = value
-        return out
+        return _wire_object(self.raw, self._keys, {key: getattr(self, key) for key in self._keys})
 
 
 @dataclass(frozen=True)
 class AccessPointModel:
-    """Model route entry inside an access point specification: one
-    surface_ref/native_model pair, or backends with a routing block."""
+    """A named single-backend or routed model, including opaque extensions."""
 
     name: str | None = None
     surface_ref: str | None = None
     native_model: str | None = None
     backends: list[RoutingBackend] = field(default_factory=list)
-    #: The routing block as sent on the wire (strategy, retry, fallback,
-    #: breaker, lowest_cost, deadline_ms).
     routing: dict[str, Any] | None = None
     cache: ResponseCacheConfig | None = None
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
+    _keys: ClassVar[frozenset[str]] = frozenset({"name", "surface_ref", "native_model", "backends", "routing", "cache"})
 
     @classmethod
     def from_wire(cls, data: Any) -> AccessPointModel:
         d = _expect_dict(data, "access_point.model")
-        backends = [RoutingBackend.from_wire(b) for b in _expect_list(d["backends"], "backends")] if d.get("backends") is not None else []
-        return cls(
-            name=_opt_str(d, "name"),
-            surface_ref=_opt_str(d, "surface_ref"),
-            native_model=_opt_str(d, "native_model"),
-            backends=backends,
-            routing=_opt_dict(d, "routing"),
-            cache=ResponseCacheConfig.from_wire(d["cache"]) if d.get("cache") is not None else None,
-            raw=dict(d),
-        )
+        _check_wire_keys(d, cls._keys)
+        return cls(name=_opt_str(d, "name"), surface_ref=_opt_str(d, "surface_ref"), native_model=_opt_str(d, "native_model"),
+                   backends=[RoutingBackend.from_wire(b) for b in _dict_list(d, "backends")],
+                   routing=copy.deepcopy(_opt_dict(d, "routing")),
+                   cache=ResponseCacheConfig.from_wire(d["cache"]) if d.get("cache") is not None else None,
+                   raw=copy.deepcopy(d))
 
     def to_wire(self) -> dict[str, Any]:
-        out: dict[str, Any] = {}
-        if self.name is not None:
-            out["name"] = self.name
-        if self.surface_ref is not None:
-            out["surface_ref"] = self.surface_ref
-        if self.native_model is not None:
-            out["native_model"] = self.native_model
-        if self.backends:
-            out["backends"] = [b.to_wire() for b in self.backends]
-        if self.routing is not None:
-            out["routing"] = dict(self.routing)
-        if self.cache is not None:
-            out["cache"] = self.cache.to_wire()
-        return out
+        return _wire_object(self.raw, self._keys, {
+            "name": self.name, "surface_ref": self.surface_ref, "native_model": self.native_model,
+            "backends": _wire_list(self.raw, "backends", [b.to_wire() for b in self.backends]),
+            "routing": self.routing, "cache": self.cache.to_wire() if self.cache is not None else None,
+        })
 
 
 @dataclass(frozen=True)
 class AccessPointTool:
-    """Tool connection exposure entry inside an access point specification."""
+    """A tool connection and its additional access-point restrictions."""
 
     connection_ref: str
     expose: list[str] = field(default_factory=list)
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
+    rules: list[dict[str, Any]] = field(default_factory=list)
+    _keys: ClassVar[frozenset[str]] = frozenset({"connection_ref", "expose", "rules"})
 
     @classmethod
     def from_wire(cls, data: Any) -> AccessPointTool:
         d = _expect_dict(data, "access_point.tool")
-        return cls(
-            connection_ref=_req_str(d, "connection_ref"),
-            expose=_str_list(d, "expose"),
-            raw=dict(d),
-        )
+        _check_wire_keys(d, cls._keys)
+        return cls(connection_ref=_req_str(d, "connection_ref"), expose=_str_list(d, "expose"),
+                   rules=copy.deepcopy(_dict_list(d, "rules")), raw=copy.deepcopy(d))
 
     def to_wire(self) -> dict[str, Any]:
-        out: dict[str, Any] = {"connection_ref": self.connection_ref}
-        if self.expose:
-            out["expose"] = list(self.expose)
-        return out
+        return _wire_object(self.raw, self._keys, {"connection_ref": self.connection_ref,
+            "expose": _wire_list(self.raw, "expose", self.expose), "rules": _wire_list(self.raw, "rules", self.rules)})
 
 
 @dataclass(frozen=True)
 class AccessPointSkill:
     """Skill server entry inside an access point specification."""
 
-    #: The skill instance exposed; None when the server did not report it.
     instance_ref: str | None = None
     raw: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
+    _keys: ClassVar[frozenset[str]] = frozenset({"instance_ref"})
 
     @classmethod
     def from_wire(cls, data: Any) -> AccessPointSkill:
         d = _expect_dict(data, "access_point.skill")
-        return cls(instance_ref=_opt_str(d, "instance_ref"), raw=dict(d))
+        _check_wire_keys(d, cls._keys)
+        return cls(instance_ref=_opt_str(d, "instance_ref"), raw=copy.deepcopy(d))
 
     def to_wire(self) -> dict[str, Any]:
-        out = {k: copy.deepcopy(v) for k, v in self.raw.items() if k != "instance_ref"}
-        if self.instance_ref is not None:
-            out["instance_ref"] = self.instance_ref
-        return out
+        return _wire_object(self.raw, self._keys, {"instance_ref": self.instance_ref})
+
+
+@dataclass(frozen=True)
+class AccessPointAgent:
+    """Saved native agent connection exposed under a client-facing name."""
+
+    name: str
+    connection_ref: str
+    raw: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
+    _keys: ClassVar[frozenset[str]] = frozenset({"name", "connection_ref"})
+
+    @classmethod
+    def from_wire(cls, data: Any) -> AccessPointAgent:
+        d = _expect_dict(data, "access_point.agent")
+        _check_wire_keys(d, cls._keys)
+        return cls(name=_req_str(d, "name"), connection_ref=_req_str(d, "connection_ref"), raw=copy.deepcopy(d))
+
+    def to_wire(self) -> dict[str, Any]:
+        return _wire_object(self.raw, self._keys, {"name": self.name, "connection_ref": self.connection_ref})
 
 
 @dataclass(frozen=True)
 class AccessPointSpec:
-    """Specification of an access point."""
+    """Full replaceable access-point specification, including unknown extensions.
+
+    Mutate with dataclasses.replace; raw cannot override explicit typed fields.
+    Empty telemetry_ack_verbs, like null or omission, uses server defaults.
+    """
 
     id: str
     display_name: str | None = None
@@ -488,56 +533,54 @@ class AccessPointSpec:
     skills: list[AccessPointSkill] = field(default_factory=list)
     qos: dict[str, Any] | None = None
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
+    agents: list[AccessPointAgent] = field(default_factory=list)
+    min_skill_trust_tier: str | None = None
+    min_agent_trust_tier: str | None = None
+    skill_rules: list[dict[str, Any]] = field(default_factory=list)
+    agent_rules: list[dict[str, Any]] = field(default_factory=list)
+    project: str | None = None
+    labels: dict[str, str] | None = None
+    telemetry_ack_verbs: list[str] | None = None
+    max_telemetry_body_bytes: int | None = None
+    _keys: ClassVar[frozenset[str]] = frozenset({
+        "id", "display_name", "caller_kinds", "subjects", "models", "tools", "skills", "agents", "qos",
+        "min_skill_trust_tier", "min_agent_trust_tier", "skill_rules", "agent_rules", "project", "labels",
+        "telemetry_ack_verbs", "max_telemetry_body_bytes",
+    })
 
     @classmethod
     def from_wire(cls, data: Any, fallback_id: str | None = None) -> AccessPointSpec:
         d = _expect_dict(data, "access_point.spec")
+        _assert_canonical_spec("AccessPoint", d)
+        _check_wire_keys(d, cls._keys)
         ap_id = _opt_str(d, "id") or fallback_id
         if ap_id is None:
             raise _decode_err("missing required string field 'id' in access point spec")
-        models_raw = d.get("models")
-        models: list[AccessPointModel] = []
-        if models_raw is not None:
-            for item in _expect_list(models_raw, "models"):
-                models.append(AccessPointModel.from_wire(item))
-        tools_raw = d.get("tools")
-        tools: list[AccessPointTool] = []
-        if tools_raw is not None:
-            for item in _expect_list(tools_raw, "tools"):
-                tools.append(AccessPointTool.from_wire(item))
         return cls(
-            id=ap_id,
-            display_name=_opt_str(d, "display_name"),
-            caller_kinds=_str_list(d, "caller_kinds"),
-            subjects=_opt_dict(d, "subjects"),
-            models=models,
-            tools=tools,
-            skills=[AccessPointSkill.from_wire(x) for x in _expect_list(d["skills"], "skills")]
-            if d.get("skills") is not None
-            else [],
-            qos=_opt_dict(d, "qos"),
-            raw=dict(d),
+            id=ap_id, display_name=_opt_str(d, "display_name"), caller_kinds=_str_list(d, "caller_kinds"),
+            subjects=copy.deepcopy(_opt_dict(d, "subjects")),
+            models=[AccessPointModel.from_wire(x) for x in _dict_list(d, "models")],
+            tools=[AccessPointTool.from_wire(x) for x in _dict_list(d, "tools")],
+            skills=[AccessPointSkill.from_wire(x) for x in _dict_list(d, "skills")],
+            agents=[AccessPointAgent.from_wire(x) for x in _dict_list(d, "agents")],
+            min_skill_trust_tier=_opt_str(d, "min_skill_trust_tier"), min_agent_trust_tier=_opt_str(d, "min_agent_trust_tier"),
+            skill_rules=copy.deepcopy(_dict_list(d, "skill_rules")), agent_rules=copy.deepcopy(_dict_list(d, "agent_rules")),
+            qos=copy.deepcopy(_opt_dict(d, "qos")), project=_opt_str(d, "project"),
+            labels=_str_map(d, "labels") if d.get("labels") is not None else None,
+            telemetry_ack_verbs=_str_list(d, "telemetry_ack_verbs") if d.get("telemetry_ack_verbs") is not None else None,
+            max_telemetry_body_bytes=_opt_int(d, "max_telemetry_body_bytes"), raw=copy.deepcopy(d),
         )
 
     def to_wire(self) -> dict[str, Any]:
-        """Serialize the specification into a JSON-compatible dictionary."""
-        out: dict[str, Any] = {
-            "id": self.id,
-            "caller_kinds": list(self.caller_kinds),
-        }
-        if self.display_name is not None:
-            out["display_name"] = self.display_name
-        if self.subjects is not None:
-            out["subjects"] = dict(self.subjects)
-        if self.models:
-            out["models"] = [m.to_wire() for m in self.models]
-        if self.tools:
-            out["tools"] = [t.to_wire() for t in self.tools]
-        if self.skills:
-            out["skills"] = [s.to_wire() if isinstance(s, AccessPointSkill) else dict(s) for s in self.skills]
-        if self.qos is not None:
-            out["qos"] = dict(self.qos)
-        return out
+        """Serialize a full replacement without allowing raw to restore old policy."""
+        values = {key: getattr(self, key) for key in self._keys}
+        for key in ("models", "tools", "skills", "agents"):
+            values[key] = _wire_list(self.raw, key, [x.to_wire() if hasattr(x, "to_wire") else dict(x) for x in getattr(self, key)])
+        for key in ("skill_rules", "agent_rules"):
+            values[key] = _wire_list(self.raw, key, getattr(self, key))
+        result = _wire_object(self.raw, self._keys, values)
+        _assert_canonical_spec("AccessPoint", result)
+        return result
 
 
 @dataclass(frozen=True)
@@ -884,6 +927,25 @@ class UsageRecord:
     #: this record (whose usage is zero and cost basis "cached").
     cached_response_usage: UsageCounters | None = None
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
+    latency_known: bool | None = None
+    resource_version: str | None = None
+    resource_digest: str | None = None
+    tool_name: str | None = None
+    skill_name: str | None = None
+    actor_id: str | None = None
+    actor_display: str | None = None
+    client_id: str | None = None
+    caller_groups: list[str] | None = None
+    parent_request_id: str | None = None
+    quota_attempt_id: str | None = None
+    session: bool | None = None
+    error_class: str | None = None
+    usage_bound: str | None = None
+    batch: bool | None = None
+    image_size: str | None = None
+    image_quality: str | None = None
+    provider_limits: dict[str, Any] | None = None
+    tool_policy_rule: str | None = None
 
     @classmethod
     def from_wire(cls, data: Any) -> UsageRecord:
@@ -893,6 +955,25 @@ class UsageRecord:
         cost_raw = d.get("cost")
         cost = Cost.from_wire(cost_raw) if cost_raw is not None else None
         return cls(
+            latency_known=_opt_bool(d, "latency_known"),
+            resource_version=_opt_str(d, "resource_version"),
+            resource_digest=_opt_str(d, "resource_digest"),
+            tool_name=_opt_str(d, "tool_name"),
+            skill_name=_opt_str(d, "skill_name"),
+            actor_id=_opt_str(d, "actor_id"),
+            actor_display=_opt_str(d, "actor_display"),
+            client_id=_opt_str(d, "client_id"),
+            caller_groups=_str_list(d, "caller_groups") if d.get("caller_groups") is not None else None,
+            parent_request_id=_opt_str(d, "parent_request_id"),
+            quota_attempt_id=_opt_str(d, "quota_attempt_id"),
+            session=_opt_bool(d, "session"),
+            error_class=_opt_str(d, "error_class"),
+            usage_bound=_opt_str(d, "usage_bound"),
+            batch=_opt_bool(d, "batch"),
+            image_size=_opt_str(d, "image_size"),
+            image_quality=_opt_str(d, "image_quality"),
+            provider_limits=copy.deepcopy(_opt_dict(d, "provider_limits")),
+            tool_policy_rule=_opt_str(d, "tool_policy_rule"),
             id=_opt_str(d, "id"),
             tenant_id=_opt_str(d, "tenant_id"),
             started_at=_opt_str(d, "started_at"),
@@ -988,6 +1069,7 @@ class UsageRecordPage:
     records: list[UsageRecord] = field(default_factory=list)
     next_cursor: str | None = None
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
+    scanned: int | None = None
 
     @classmethod
     def from_wire(cls, data: Any) -> UsageRecordPage:
@@ -1002,6 +1084,7 @@ class UsageRecordPage:
             next_cursor = None
         return cls(
             records=records,
+            scanned=_opt_int(d, "scanned"),
             next_cursor=next_cursor,
             raw=dict(d),
         )
@@ -1081,6 +1164,9 @@ class UsageSummary:
     #: How sources were treated, in plain words.
     notes: list[str] = field(default_factory=list)
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
+    records_examined: int | None = None
+    pages_read: int | None = None
+    scan_limit_reason: str | None = None
 
     @classmethod
     def from_wire(cls, data: Any) -> UsageSummary:
@@ -1094,6 +1180,9 @@ class UsageSummary:
             group_by=_str_list(d, "group_by"),
             groups=groups,
             records_scanned=_opt_int(d, "records_scanned"),
+            records_examined=_opt_int(d, "records_examined"),
+            pages_read=_opt_int(d, "pages_read"),
+            scan_limit_reason=_opt_str(d, "scan_limit_reason"),
             truncated=_opt_bool(d, "truncated"),
             source_split=_opt_bool(d, "source_split"),
             excluded_correlated_reported=_opt_int(d, "excluded_correlated_reported"),
@@ -1663,30 +1752,43 @@ class _WireModel:
     _FIELDS: ClassVar[dict[str, tuple[str, Any]]] = {}
     #: Attributes written even when empty (required lists).
     _ALWAYS: ClassVar[frozenset[str]] = frozenset()
+    _PRESERVE_WIRE_EMPTY: ClassVar[bool] = False
 
     @classmethod
     def from_wire(cls, data: Any) -> Any:
         d = _expect_dict(data, cls.__name__)
+        if cls.__name__ == "Budget":
+            _assert_canonical_spec("Budget", d)
+        _check_wire_keys(d, frozenset(wire for wire, _ in cls._FIELDS.values()))
         kwargs = {attr: _parse_member(d, wire, kind) for attr, (wire, kind) in cls._FIELDS.items()}
-        return cls(raw=dict(d), **kwargs)  # type: ignore[call-arg]
+        if cls._PRESERVE_WIRE_EMPTY:
+            for attr, (wire, _) in cls._FIELDS.items():
+                if wire in d and d[wire] is None:
+                    kwargs[attr] = None
+        return cls(raw=copy.deepcopy(d), **kwargs)  # type: ignore[call-arg]
 
     def to_wire(self) -> dict[str, Any]:
         known = {wire for wire, _ in self._FIELDS.values()}
         raw: dict[str, Any] = getattr(self, "raw", {})
-        out: dict[str, Any] = {k: copy.deepcopy(v) for k, v in raw.items() if k not in known}
+        out: dict[str, Any] = {k: copy.deepcopy(v) for k, v in raw.items() if k.casefold() not in known}
         for attr, (wire, kind) in self._FIELDS.items():
             value = getattr(self, attr)
+            preserve_empty = self._PRESERVE_WIRE_EMPTY and wire in raw and value is not None
+            if self._PRESERVE_WIRE_EMPTY and value is None and wire in raw and raw[wire] is None:
+                out[wire] = None
             if isinstance(kind, list):
-                if value or attr in self._ALWAYS:
+                if value or attr in self._ALWAYS or preserve_empty:
                     out[wire] = [x.to_wire() for x in value or []]
             elif isinstance(kind, str):
                 if kind in _LIST_KINDS:
-                    if value or attr in self._ALWAYS:
+                    if value or attr in self._ALWAYS or preserve_empty:
                         out[wire] = copy.deepcopy(list(value or []))
                 elif value is not None:
                     out[wire] = copy.deepcopy(value)
             elif value is not None:
                 out[wire] = value.to_wire()
+        if type(self).__name__ == "Budget":
+            _assert_canonical_spec("Budget", out)
         return out
 
 
@@ -1724,14 +1826,23 @@ class BudgetLimit(_WireModel):
 
 @dataclass(frozen=True)
 class BudgetWindow(_WireModel):
-    """A budget period: ``calendar`` (unit, time_zone) or ``tumbling`` (hours)."""
+    """Calendar, tumbling or rolling period, including custom reset fields."""
 
     kind: str | None = None
     unit: str | None = None
     time_zone: str | None = None
     hours: int | None = None
     raw: dict[str, Any] = _raw_field()
+    minutes: int | None = None
+    day_of_month: int | None = None
+    weekday: str | None = None
+    reset_hour: int | None = None
+    _PRESERVE_WIRE_EMPTY = True
     _FIELDS = {
+        "minutes": ("minutes", "int"),
+        "day_of_month": ("day_of_month", "int"),
+        "weekday": ("weekday", "str"),
+        "reset_hour": ("reset_hour", "int"),
         "kind": ("kind", "str"),
         "unit": ("unit", "str"),
         "time_zone": ("time_zone", "str"),
@@ -1743,14 +1854,19 @@ class BudgetWindow(_WireModel):
 class BudgetMembers(_WireModel):
     """Selectors for who draws from a budget; a request draws when any matches."""
 
-    groups: list[GroupRef] = field(default_factory=list)
-    principals: list[str] = field(default_factory=list)
-    agents: list[str] = field(default_factory=list)
-    client_registrations: list[str] = field(default_factory=list)
-    access_points: list[str] = field(default_factory=list)
-    projects: list[str] = field(default_factory=list)
+    groups: list[GroupRef] | None = field(default_factory=list)
+    principals: list[str] | None = field(default_factory=list)
+    agents: list[str] | None = field(default_factory=list)
+    client_registrations: list[str] | None = field(default_factory=list)
+    access_points: list[str] | None = field(default_factory=list)
+    projects: list[str] | None = field(default_factory=list)
     raw: dict[str, Any] = _raw_field()
+    providers: list[str] | None = field(default_factory=list)
+    models: list[str] | None = field(default_factory=list)
+    _PRESERVE_WIRE_EMPTY = True
     _FIELDS = {
+        "providers": ("providers", "strs"),
+        "models": ("models", "strs"),
         "groups": ("groups", [GroupRef]),
         "principals": ("principals", "strs"),
         "agents": ("agents", "strs"),
@@ -1758,6 +1874,17 @@ class BudgetMembers(_WireModel):
         "access_points": ("access_points", "strs"),
         "projects": ("projects", "strs"),
     }
+
+
+@dataclass(frozen=True)
+class BudgetWindowSpec(_WireModel):
+    """One named limit and period in a multi-window budget."""
+    id: str | None = None
+    limit: BudgetLimit | None = None
+    window: BudgetWindow | None = None
+    raw: dict[str, Any] = _raw_field()
+    _PRESERVE_WIRE_EMPTY = True
+    _FIELDS = {"id": ("id", "str"), "limit": ("limit", BudgetLimit), "window": ("window", BudgetWindow)}
 
 
 @dataclass(frozen=True)
@@ -1772,12 +1899,25 @@ class Budget(_WireModel):
     members: BudgetMembers | None = None
     #: ``deny`` (server default) or ``allow_and_flag``.
     on_unknown_cost: str | None = None
-    thresholds: list[int] = field(default_factory=list)
+    thresholds: list[int] | None = field(default_factory=list)
     #: Cost budgets only: also count priced managed tool calls. ``None`` when
     #: the server did not send it (the server default is not to count them).
     include_tool_calls: bool | None = None
     raw: dict[str, Any] = _raw_field()
+    windows: list[BudgetWindowSpec] | None = field(default_factory=list)
+    partition: str | None = None
+    override_group: str | None = None
+    precedence: int | None = None
+    include_agent_calls: bool | None = None
+    include_skill_calls: bool | None = None
+    _PRESERVE_WIRE_EMPTY = True
     _FIELDS = {
+        "windows": ("windows", [BudgetWindowSpec]),
+        "partition": ("partition", "str"),
+        "override_group": ("override_group", "str"),
+        "precedence": ("precedence", "int"),
+        "include_agent_calls": ("include_agent_calls", "bool"),
+        "include_skill_calls": ("include_skill_calls", "bool"),
         "id": ("id", "str"),
         "display_name": ("display_name", "str"),
         "parent": ("parent", "str"),
@@ -2576,3 +2716,81 @@ class UsageConfig(_WireModel):
         "feedback_comments": ("feedback_comments", "bool"),
         "tag_keys_allowed": ("tag_keys_allowed", "strs"),
     }
+
+
+@dataclass(frozen=True)
+class CapabilityAvailability:
+    """Explanatory deployment readiness, never an authorization grant."""
+    id: str
+    module: str
+    enabled: bool
+    configured: bool
+    ready: bool
+    simulated: bool
+    state: str
+    reason_code: str | None = None
+    reason: str | None = None
+    raw: dict[str, Any] = field(default_factory=dict, repr=False)
+
+    @classmethod
+    def from_wire(cls, data: Any) -> CapabilityAvailability:
+        d = _expect_dict(data, "capability")
+        flags = {}
+        for key in ("enabled", "configured", "ready", "simulated"):
+            value = _opt_bool(d, key)
+            if value is None:
+                raise _decode_err(f"capability.{key} must be a boolean")
+            flags[key] = value
+        expected = "disabled" if not flags["enabled"] else "simulated" if flags["simulated"] else "ready" if flags["configured"] and flags["ready"] else "unavailable"
+        if not _req_str(d, "id") or not _req_str(d, "module"):
+            raise _decode_err("capability id and module must not be empty")
+        if d.get("state") != expected or (flags["simulated"] and not flags["enabled"]) or (flags["ready"] and (not flags["enabled"] or not flags["configured"] or flags["simulated"])):
+            raise _decode_err("contradictory capability availability")
+        return cls(id=_req_str(d, "id"), module=_req_str(d, "module"), **flags, state=expected,
+                   reason_code=_opt_str(d, "reason_code"), reason=_opt_str(d, "reason"), raw=copy.deepcopy(d))
+
+
+@dataclass(frozen=True)
+class CapabilityList:
+    capabilities: list[CapabilityAvailability]
+
+    @classmethod
+    def from_wire(cls, data: Any) -> CapabilityList:
+        d = _expect_dict(data, "capabilities")
+        return cls([CapabilityAvailability.from_wire(x) for x in _expect_list(d.get("capabilities"), "capabilities")])
+
+
+_RecordT = TypeVar("_RecordT")
+
+@dataclass(frozen=True)
+class ResourcePage(Generic[_RecordT]):
+    """Explicitly paged resource response. Continue on a nonempty cursor, even without records."""
+    records: list[_RecordT]
+    next_cursor: str | None = None
+    scanned: int | None = None
+
+    @classmethod
+    def from_wire(cls, data: Any, parse_record: Callable[[Any], _RecordT]) -> ResourcePage[_RecordT]:
+        d = _expect_dict(data, "resource_page")
+        records = _expect_list(d.get("records"), "records")
+        return cls(records=[parse_record(x) for x in records], next_cursor=_opt_str(d, "next_cursor") or None, scanned=_opt_int(d, "scanned"))
+
+
+@dataclass(frozen=True)
+class AccessPointCallerView:
+    """Reduced caller-facing discovery, without saved access-point policy."""
+    id: str
+    display_name: str | None = None
+    endpoints: list[dict[str, Any]] = field(default_factory=list)
+
+    @classmethod
+    def from_wire(cls, data: Any) -> AccessPointCallerView:
+        d = _expect_dict(data, "access_point_view")
+        spec = _opt_dict(d, "spec")
+        if spec is None:
+            _expect_list(d.get("endpoints"), "endpoints")
+        endpoints = _dict_list(d, "endpoints")
+        for endpoint in endpoints:
+            _req_str(endpoint, "kind")
+            _req_str(endpoint, "url")
+        return cls(id=_req_str(d, "id"), display_name=_opt_str(d, "display_name") or (_opt_str(spec, "display_name") if spec else None), endpoints=copy.deepcopy(endpoints))

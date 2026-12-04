@@ -57,7 +57,7 @@ export default function A2APlex() {
           Deploy A2A Agent
         </button>
       </div>
-      <p className="text-gray-600 dark:text-gray-400 mb-6">Agent &harr; Agent (A2A delegation)</p>
+      <p className="text-gray-600 dark:text-gray-400 mb-6">Deployed agent instances, deployment templates, and reported delegation history.</p>
 
       <div className="flex flex-wrap gap-2 mb-6">
         {(['agents', 'catalog', 'delegations'] as const).map((t) => (
@@ -66,8 +66,8 @@ export default function A2APlex() {
             onClick={() => setTab(t)}
             className={`px-4 py-2 rounded text-sm capitalize ${tab === t ? 'bg-brand-600 text-brand-contrast' : 'bg-gray-100 dark:bg-gray-800'}`}
           >
-            {t === 'agents' ? tabLabel('Agents', agentCards.data?.length) :
-             t === 'catalog' ? tabLabel('Catalog', catalog.data?.total) :
+            {t === 'agents' ? tabLabel('Deployed agents', agentCards.data?.length) :
+             t === 'catalog' ? tabLabel('Deployment templates', catalog.data?.total) :
              tabLabel('Delegations', delegations.data?.length)}
           </button>
         ))}
@@ -94,7 +94,7 @@ export default function A2APlex() {
                 <div key={card.instance_id} className="bg-white rounded-lg shadow p-4 dark:bg-gray-900">
                   <div className="flex items-center justify-between mb-2">
                     <h4 className="font-semibold">{card.name || card.instance_id}</h4>
-                    <StatusBadge status={card.status} />
+                    <StatusBadge domain="instance" status={card.status} />
                   </div>
                   <p className="text-xs text-gray-600 dark:text-gray-400 mb-2 font-mono">{card.url}</p>
                   <div className="flex gap-1 flex-wrap">
@@ -125,7 +125,7 @@ export default function A2APlex() {
                     onClick={() => setTab('catalog')}
                     className="px-3 py-1.5 bg-brand-600 text-brand-contrast text-sm rounded hover:bg-brand-700"
                   >
-                    Browse catalog
+                    Browse deployment templates
                   </button>
                 </div>
               ) : (
@@ -183,7 +183,7 @@ export default function A2APlex() {
                           {d.task_type}
                         </span>
                       </td>
-                      <td className="px-4 py-3"><StatusBadge status={d.status} /></td>
+                      <td className="px-4 py-3"><StatusBadge domain="delegation" status={d.status} /></td>
                       <td className="px-4 py-3 text-gray-600 dark:text-gray-400">
                         {d.duration_ms != null ? `${d.duration_ms}ms` : 'unknown'}
                       </td>

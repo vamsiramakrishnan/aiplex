@@ -13,6 +13,13 @@ npm run build         # writes console/built (git-ignored)
 npm run sync:brand    # copy brand tokens and logos from ../brand
 ```
 
+`npm ci` also installs and builds the repository's `@aiplex/sdk` dependency.
+Shared wire types, exact JSON, transport and SSE framing therefore work before
+the direct `npx tsc --noEmit` check on a fresh checkout. Build/dev/test hooks
+refresh the SDK after source changes. See
+[Control-plane contracts](../docs/control-plane-contract.md) for generation
+commands, revision safety and the supported edit boundaries.
+
 `npm run build` writes to `console/built/`, which is ignored by git. `console/dist/index.html` is a tracked
 placeholder that is never written; the Go embed (`console/embed.go`) serves `built/` when a build is present and
 the placeholder otherwise. Run `make build-cli` after building the Console to embed it in `bin/aiplex`.

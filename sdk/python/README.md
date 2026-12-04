@@ -4,6 +4,13 @@ A small typed Python client for the AIPlex HTTP API. It mirrors the Go SDK in `s
 
 This package is **not published to PyPI**. Install it from the repository path. Its tests have only been run against the local development stack (`aiplex dev`) and the in-process fake server used by the unit tests.
 
+The [control-plane contract guide](../../docs/control-plane-contract.md) documents
+the generated wire subset, current-field checks and complete-replacement safety.
+Access-point types include agent/skill trust and rules, routing/cache, attribution
+and telemetry controls. Budget types cover named windows and current selectors.
+Unmodified extensions remain at their original object locations; explicit
+dataclass edits win over the old `raw` value.
+
 ## Install
 
 ```bash
@@ -47,6 +54,21 @@ Pagination iterators follow `next_cursor` even when a page contains no records.
 They stop with `pagination_stalled` if the server returns any previously visited
 cursor, including a cycle across multiple pages. The client does not silently
 retry or restart the query.
+
+`list_access_points_page(limit=100, cursor=None)` and
+`list_budgets_page(limit=100, cursor=None)` return explicit page envelopes;
+legacy List methods still return arrays. Use `list_visible_access_points()` or
+`list_visible_access_points_page()` for reduced caller views without operator
+access. `list_capabilities()` reports availability, including explicit simulation;
+it does not authorize operations. Usage filters include `resource_id`,
+`operation`, `skill_name`, `resource_digest` and `parent_request_id` in addition
+to the existing filters.
+
+Use `dataclasses.replace(record.spec, display_name="New name")` for an edited
+typed specification, then pass `record.revision` to PUT. PUT replaces the complete
+specification. Python retains exact integers; budget nulls and explicit empty
+collections are distinct, and unknown usage or caller-group observations remain
+`None` rather than zero or a verified empty group list.
 
 ## Covered operations
 

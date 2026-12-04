@@ -446,13 +446,16 @@ describe('budgets api', () => {
 
   it('URL-encodes the id in every path and sends the revision', async () => {
     const m = await real()
-    await m.getBudgetStatus('a/b c')
-    expect(authenticatedRequest).toHaveBeenLastCalledWith('/api/v1/budgets/a%2Fb%20c/status')
-    await m.deleteBudget('a/b c', 7)
-    expect(authenticatedRequest).toHaveBeenLastCalledWith('/api/v1/budgets/a%2Fb%20c', { method: 'DELETE', headers: { 'If-Match': '7' } })
-    await m.putBudget({ id: 'x/y', limit: { unit: 'requests', amount: '1' }, window: { kind: 'tumbling', hours: 1 } }, 0)
-    expect(vi.mocked(authenticatedRequest).mock.lastCall![0]).toBe('/api/v1/budgets/x%2Fy')
+    await m.getBudgetStatus('a?b c')
+    expect(authenticatedRequest).toHaveBeenLastCalledWith('/api/v1/budgets/a%3Fb%20c/status')
+    await m.deleteBudget('a?b c', 7)
+    expect(authenticatedRequest).toHaveBeenLastCalledWith('/api/v1/budgets/a%3Fb%20c', { method: 'DELETE', headers: { 'If-Match': '7' } })
+    await m.putBudget({ id: 'x?y', limit: { unit: 'requests', amount: '1' }, window: { kind: 'tumbling', hours: 1 } }, 0)
+    expect(vi.mocked(authenticatedRequest).mock.lastCall![0]).toBe('/api/v1/budgets/x%3Fy')
     expect(vi.mocked(authenticatedRequest).mock.lastCall![1]).toMatchObject({ method: 'PUT', headers: { 'If-Match': '0' } })
+    const calls = vi.mocked(authenticatedRequest).mock.calls.length
+    await expect(m.getBudgetStatus('a/b')).rejects.toThrow(/single resource path segment/)
+    expect(authenticatedRequest).toHaveBeenCalledTimes(calls)
   })
 
   it('reads a null list as empty and refuses a malformed one', async () => {
@@ -655,4 +658,68 @@ describe('review round 1', () => {
     fireEvent.click(screen.getByText('Preview'))
     expect(await screen.findByText(/under team-a/)).toBeInTheDocument()
   })
+})
+
+
+describe('budget editor wire safety', () => {
+  it('keeps a fetched multi-window budget read-only with corrective guidance', async () => {
+    const multi = { id: 'multi', revision: 4, spec: {
+      id: 'multi', display_name: 'Multiple windows', members: { projects: ['research'] },
+      windows: [{ id: 'hour', limit: { unit: 'requests', amount: '100' }, window: { kind: 'rolling', minutes: 60 } }],
+    } } as unknown as api.BudgetRecord
+    vi.mocked(api.listBudgets).mockResolvedValue([multi])
+    show()
+    expect(await screen.findByLabelText('Edit multi')).toBeDisabled()
+    expect(screen.getByText(/Multiple-window budgets are read-only here/)).toHaveTextContent(/CLI or API/)
+    fireEvent.click(screen.getByLabelText('Edit multi'))
+    expect(screen.queryByText('Save changes')).not.toBeInTheDocument()
+    expect(api.putBudget).not.toHaveBeenCalled()
+  })
+})
+
+
+describe('budget custom window edit safety', () => {
+  it.each([
+    { kind: 'rolling', minutes: 60 },
+    { kind: 'tumbling', minutes: 30 },
+    { kind: 'calendar', unit: 'hour', time_zone: 'UTC' },
+    { kind: 'calendar', unit: 'month', time_zone: 'UTC', day_of_month: 15 },
+    { kind: 'calendar', unit: 'week', time_zone: 'UTC', weekday: 'monday' },
+    { kind: 'calendar', unit: 'day', time_zone: 'UTC', reset_hour: 4 },
+  ])('does not overwrite an unsupported saved window %j', async (window) => {
+    vi.mocked(api.listBudgets).mockResolvedValue([{ ...team, spec: { ...team.spec, window } } as api.BudgetRecord])
+    show()
+    fireEvent.click(await screen.findByLabelText('Edit team-a'))
+    expect(screen.getByText(/This value is not one the form can edit/)).toBeInTheDocument()
+    expect(screen.queryByLabelText('Window kind')).not.toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('Display name, optional'), { target: { value: 'Renamed' } })
+    fireEvent.click(screen.getByText('Save changes'))
+    await waitFor(() => expect(api.putBudget).toHaveBeenCalled())
+    expect(vi.mocked(api.putBudget).mock.calls[0][0].window).toEqual(window)
+  })
+})
+
+
+describe('budget exact extension roundtrip', () => {
+  it('opens preview and saves exact unknown integers and edited group-row extensions', async () => {
+    const groups = [{ source: 'okta', id: 'old-group', future_policy: { generation: 9007199254740993n } }]
+    const saved = { ...team, spec: { ...team.spec, future_policy: { generation: 9007199254740993n }, members: { ...team.spec.members, groups } } }
+    vi.mocked(api.listBudgets).mockResolvedValue([saved])
+    show()
+    fireEvent.click(await screen.findByLabelText('Edit team-a'))
+    expect(screen.getByText('Preview this draft')).toBeInTheDocument()
+    fireEvent.change(screen.getByDisplayValue('old-group'), { target: { value: 'new-group' } })
+    fireEvent.change(screen.getByLabelText('Display name, optional'), { target: { value: 'Renamed' } })
+    fireEvent.click(screen.getByText('Save changes'))
+    await waitFor(() => expect(api.putBudget).toHaveBeenCalled())
+    const sent = vi.mocked(api.putBudget).mock.calls[0][0]
+    expect(sent.future_policy).toEqual({ generation: 9007199254740993n })
+    expect(sent.members?.groups).toEqual([{ ...groups[0], id: 'new-group' }])
+  })
+})
+
+it('rejects ambiguous Budget field aliases before exposing a typed editable record', async () => {
+  const real = await vi.importActual<typeof import('../api/budgets')>('../api/budgets')
+  vi.mocked(authenticatedRequest).mockResolvedValue([{ ...team, spec: { ...team.spec, Limit: { unit: 'requests', amount: '999' } } }])
+  await expect(real.listBudgets()).rejects.toThrow(/canonical spelling/)
 })

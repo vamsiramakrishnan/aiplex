@@ -1,0 +1,42 @@
+{
+  "id": "research-team",
+  "display_name": "Research team",
+  "caller_kinds": ["user", "agent"],
+  "subjects": {
+    "groups": [{"source": "workforce", "id": "research"}],
+    "principals": ["user:alice"],
+    "agents": ["research-agent"],
+    "client_registrations": ["research-cli"]
+  },
+  "models": [{
+    "name": "research-chat",
+    "backends": [
+      {"surface_ref": "primary", "native_model": "chat", "weight": 1},
+      {"surface_ref": "secondary", "native_model": "chat", "weight": 0, "priority": 1}
+    ],
+    "routing": {
+      "strategy": "priority",
+      "retry": {"max_attempts": 2, "on": ["unavailable"], "base_backoff_ms": 200},
+      "fallback": {"on_quota_denied": "fail"},
+      "breaker": {"failure_threshold": 5, "open_ms": 30000},
+      "deadline_ms": 30000
+    },
+    "cache": {"ttl": "5m", "scope": "principal", "max_entry_bytes": 65536}
+  }],
+  "tools": [{
+    "connection_ref": "research-tools",
+    "expose": ["search*"],
+    "rules": [{"id": "deny-write", "description": "Read-only research", "when": "tool.name == 'write'", "effect": "deny", "message": "Writes are disabled"}]
+  }],
+  "skills": [{"instance_ref": "research-skills"}],
+  "agents": [{"name": "writer", "connection_ref": "research-writer"}],
+  "min_skill_trust_tier": "trusted",
+  "min_agent_trust_tier": "verified",
+  "skill_rules": [{"id": "skill-deny", "when": "false", "effect": "deny", "message": "Skill unavailable"}],
+  "agent_rules": [{"id": "agent-deny", "when": "false", "effect": "deny", "message": "Agent unavailable"}],
+  "qos": {"class": "interactive", "weight": 2, "scope": "principal", "limits": {"requests_per_minute": 120, "tokens_per_minute": 100000, "concurrency": 4}, "budget_refs": ["research-budget"]},
+  "project": "research",
+  "labels": {"team": "research", "experiment": "baseline"},
+  "telemetry_ack_verbs": ["recordTelemetry"],
+  "max_telemetry_body_bytes": 16384
+}

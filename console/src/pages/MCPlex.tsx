@@ -37,7 +37,7 @@ export default function MCPlex() {
           onClick={() => setTab('catalog')}
           className={`px-4 py-2 rounded text-sm ${tab === 'catalog' ? 'bg-brand-600 text-brand-contrast' : 'bg-gray-100 dark:bg-gray-800'}`}
         >
-          {tabLabel('Catalog', catalog.data?.total)}
+          {tabLabel('Deployment templates', catalog.data?.total)}
         </button>
         <button
           onClick={() => setTab('connections')}
@@ -77,7 +77,7 @@ export default function MCPlex() {
                   <tr key={inst.id} className="border-t">
                     <td className="px-4 py-3 font-medium"><Link to={`/instances/${encodeURIComponent(inst.id)}`} className="hover:underline">{inst.display_name || inst.id}</Link></td>
                     <td className="px-4 py-3 text-gray-600 dark:text-gray-400">{inst.template_id}</td>
-                    <td className="px-4 py-3"><StatusBadge status={inst.status} /></td>
+                    <td className="px-4 py-3"><StatusBadge domain="instance" status={inst.status} /></td>
                     <td className="px-4 py-3 text-gray-600 dark:text-gray-400">{countOf(inst.scopes, 'tool')}</td>
                   </tr>
                 ))}

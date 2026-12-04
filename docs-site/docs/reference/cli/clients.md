@@ -22,7 +22,7 @@ Available Commands:
   list        List registered clients
   get         Show one registered client
   plan        Render reviewed configuration fragments without applying them
-  register    Create or update a client registration
+  register    Create or replace a full client registration
   delete      Delete a client registration (needs its current revision)
 
 Flags:
@@ -186,7 +186,7 @@ Exit codes:
 ### `aiplex clients register`
 
 ```text
-Create or update a client registration
+Creates when --expected-revision is zero; otherwise replaces the full specification at that revision. Omitted fields are removed. The current revision is never fetched automatically.
 
 Usage:
   aiplex clients register [flags]

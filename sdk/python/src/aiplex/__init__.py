@@ -5,6 +5,11 @@ from __future__ import annotations
 from .client import Client
 from .errors import AiplexError
 from .models import (
+    ResourcePage,
+    CapabilityAvailability,
+    CapabilityList,
+    AccessPointAgent,
+    AccessPointCallerView,
     AccessPointModel,
     AccessPointRecord,
     AccessPointSpec,
@@ -46,6 +51,7 @@ from .models import (
     BudgetPreviewSubject,
     BudgetRecord,
     BudgetWindow,
+    BudgetWindowSpec,
     GroupRef,
     Hook,
     HookHTTPConfig,
@@ -90,9 +96,14 @@ from .models import (
 __version__ = "0.1.0"
 
 __all__ = [
+    "ResourcePage",
+    "CapabilityAvailability",
+    "CapabilityList",
     "__version__",
     "AiplexError",
     "Client",
+    "AccessPointAgent",
+    "AccessPointCallerView",
     "AccessPointModel",
     "CacheInfo",
     "ResponseCacheConfig",
@@ -135,6 +146,7 @@ __all__ = [
     "BudgetPreviewSubject",
     "BudgetRecord",
     "BudgetWindow",
+    "BudgetWindowSpec",
     "GroupRef",
     "Hook",
     "HookHTTPConfig",

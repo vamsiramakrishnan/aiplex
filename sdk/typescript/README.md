@@ -1,6 +1,11 @@
 # @aiplex/sdk (TypeScript)
 
-A small typed TypeScript client for the AIPlex HTTP API. It mirrors the Go SDK in `sdk/aiplex/` for the operations listed below. It has no runtime dependencies, uses the global `fetch`, and targets Node 20 or newer as ESM.
+A typed TypeScript client for the AIPlex HTTP API. It mirrors the Go SDK in `sdk/aiplex/` for the operations listed below, uses global `fetch`, and targets Node 20 or newer as ESM. Runtime dependencies are pinned `lossless-json` and `eventsource-parser`; they also supply the shared Console transport and SSE framing primitives.
+
+The [control-plane contract guide](../../docs/control-plane-contract.md) describes
+the generated wire subset, regeneration checks, replacement safety and exact
+integer boundaries. The browser-safe exports are `@aiplex/sdk/wire`,
+`@aiplex/sdk/transport` and `@aiplex/sdk/sse`.
 
 This package is **not published to npm**. Install it from the repository path. Its tests have only been run against the local development stack (`aiplex dev`) and the local fake server used by the unit tests.
 
@@ -51,6 +56,20 @@ They stop with `pagination_stalled` if the server returns any previously visited
 cursor, including a cycle across multiple pages. The client does not silently
 retry or restart the query.
 
+`listAccessPointsPage(limit, cursor)` and `listBudgetsPage(limit, cursor)` opt into
+bounded resource pages without changing legacy List return types. Admitted
+nonoperators use `listVisibleAccessPoints()` or `listVisibleAccessPointsPage()`
+for reduced access-point views. `listCapabilities()` exposes explicit availability;
+it does not grant permission. `client.withSignal(signal)` binds caller cancellation
+to requests and response decoding; `timeoutMs` remains a separate request bound.
+
+Known typed integer fields retain the public `number` API and reject unsafe
+integers. Unknown specification extensions retain large integers as `bigint`;
+use the exported `stringifyJSON` rather than native `JSON.stringify` when
+serializing those raw values. Money remains an exact string. Access-point
+roundtrips preserve current admission, trust, attribution, routing and telemetry
+fields and nested extensions; explicitly edited fields win over the old raw copy.
+
 ## Covered operations
 
 - `whoami()`
@@ -69,7 +88,7 @@ Writes take the revision you read (0 creates) and send it as `If-Match`; a stale
 - Model and tool calls themselves (chat completions, MCP, A2A). Point an OpenAI or Anthropic SDK at the access point URL instead.
 - Usage record ingestion, quota administration and QuotaPlex plans, agent and client registrations, identity providers, skills, runs, dashboards, deployment plans, model routes and providers, model batches, tool connection auth catalogs and tool rule dry runs, the model operation catalog, catalog, instances, and the Go SDK's other administrative resources.
 - Budget writes could not be run against `aiplex dev` (it does not enable QuotaPlex); they are covered by the unit tests against a canned server only. Model surface, tool connection and hook policy writes, the capacity read, usage configuration and feedback listing were run against `aiplex dev`.
-- Automatic retries and streaming responses.
+- Automatic retries and high-level streaming subscriptions. The shared SSE framing primitive is exported separately; application hooks own reconnection and event interpretation.
 - Typed models cover the documented fields. Every model keeps the full JSON in `raw`, so newer server fields are available there.
 
 ## Tests

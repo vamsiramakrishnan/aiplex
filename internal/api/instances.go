@@ -12,13 +12,13 @@ import (
 
 // InstanceHandler serves instance lifecycle endpoints.
 type InstanceHandler struct {
-	store  registry.Store
+	store  registry.InstanceHistoryStore
 	engine *deploy.Engine
 	Tenant TenantResolver
 }
 
 // NewInstanceHandler creates an instance API handler.
-func NewInstanceHandler(store registry.Store, engine *deploy.Engine) *InstanceHandler {
+func NewInstanceHandler(store registry.InstanceHistoryStore, engine *deploy.Engine) *InstanceHandler {
 	return &InstanceHandler{store: store, engine: engine}
 }
 

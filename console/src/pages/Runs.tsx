@@ -4,7 +4,6 @@ import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-q
 import {
   ExecutionEventKind,
   ExecutionRun,
-  ExecutionRunStatus,
   OperatorAudit,
   getRunsHealth,
   listOperatorAudit,
@@ -19,6 +18,9 @@ import {
   runSignal,
 } from '../api/client'
 import { UNKNOWN } from '../api/usage'
+import StatusBadge from '../components/StatusBadge'
+import { useCapability } from '../hooks/useCapability'
+import CapabilityNotice from '../components/CapabilityNotice'
 
 // Visual priority for the run-timeline view. Each entry from Tape's
 // journal gets a colour + glyph so a Console reader can scan a wall of
@@ -43,16 +45,6 @@ const KIND_STYLE: Record<ExecutionEventKind, { colour: string; glyph: string; la
   'run.compacted':       { colour: 'bg-gray-100   text-gray-700 dark:bg-gray-800 dark:text-gray-300',   glyph: '▣', label: 'archived' },
 }
 
-const STATUS_STYLE: Record<ExecutionRunStatus, string> = {
-  runnable:     'bg-gray-100    text-gray-600 dark:bg-gray-800 dark:text-gray-400',
-  running:      'bg-brand-100  text-brand-700',
-  waiting:      'bg-brand-100  text-brand-700',
-  terminal:     'bg-status-ok-bg  text-status-ok-fg',
-  failed:       'bg-status-denied-bg  text-status-denied-fg',
-  compensating: 'bg-brand-100  text-brand-700',
-  stuck:        'bg-status-denied-bg  text-status-denied-fg',
-  cancelled:    'bg-gray-200    text-gray-700 dark:bg-gray-700 dark:text-gray-300',
-}
 
 interface Filters {
   tenant_id: string
@@ -189,9 +181,7 @@ function RunList({
                   archived
                 </span>
               )}
-              <span className={`px-2 py-0.5 text-xs rounded ${STATUS_STYLE[r.status]}`}>
-                {r.status}
-              </span>
+              <StatusBadge domain="run" status={r.status} />
             </div>
           </div>
           <div className="text-sm text-gray-700 dark:text-gray-300">
@@ -464,6 +454,7 @@ function OperatorAuditRow({ a }: { a: OperatorAudit }) {
 // Operator action toolbar. Destructive actions
 // (cancel, compensate) gated behind a confirm dialog.
 function OperatorToolbar({ runID, onActionTaken }: { runID: string; onActionTaken: () => void }) {
+  const capability = useCapability('tape.actions')
   const [pending, setPending] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [signalForm, setSignalForm] = useState<{ open: boolean; gate: string; resolution: string }>({
@@ -472,6 +463,7 @@ function OperatorToolbar({ runID, onActionTaken }: { runID: string; onActionTake
   const [cancelForm, setCancelForm] = useState<{ open: boolean; reason: string }>({ open: false, reason: '' })
 
   const fire = async (label: string, fn: () => Promise<unknown>) => {
+    if (!capability.allowed) { setError(capability.reason ?? 'Run actions are unavailable.'); return }
     setError(null)
     setPending(label)
     try {
@@ -505,11 +497,12 @@ function OperatorToolbar({ runID, onActionTaken }: { runID: string; onActionTake
 
   return (
     <div className="space-y-2 mb-3">
+      <CapabilityNotice decision={capability} />
       <div className="flex flex-wrap gap-2">
         {buttons.map(b => (
           <button
             key={b.label}
-            disabled={!!pending}
+            disabled={!!pending || !capability.allowed}
             onClick={b.onClick}
             className={`px-2 py-1 text-xs rounded border ${
               b.destructive
@@ -533,6 +526,7 @@ function OperatorToolbar({ runID, onActionTaken }: { runID: string; onActionTake
           <div className="flex gap-2">
             <button
               className="px-2 py-1 rounded border border-status-denied-fg text-status-denied-fg"
+              disabled={!!pending || !capability.allowed}
               onClick={() => {
                 void fire('Cancel', () => runCancel(runID, cancelForm.reason))
                 setCancelForm({ open: false, reason: '' })
@@ -562,7 +556,7 @@ function OperatorToolbar({ runID, onActionTaken }: { runID: string; onActionTake
           <div className="flex gap-2">
             <button
               className="px-2 py-1 rounded bg-brand-600 text-brand-contrast"
-              disabled={!signalForm.gate}
+              disabled={!signalForm.gate || !!pending || !capability.allowed}
               onClick={() => {
                 void fire('Signal', () => runSignal(runID, signalForm.gate, signalForm.resolution))
                 setSignalForm({ open: false, gate: '', resolution: '' })

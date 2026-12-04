@@ -31,7 +31,7 @@ func contractUsage(id string, at time.Time) usageledger.Record {
 	}
 }
 
-func TestSQLiteUsageSparseFiltersContinuePastScanBound(t *testing.T) {
+func TestSQLiteUsageSparseFiltersSeekPastFormerScanBound(t *testing.T) {
 	ctx := context.Background()
 	ledger := contractStore(t).UsageLedger(time.Hour)
 	at := time.Now().UTC().Add(-time.Minute)
@@ -56,11 +56,11 @@ func TestSQLiteUsageSparseFiltersContinuePastScanBound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(first.Records) != 0 || first.NextCursor == "" {
-		t.Fatalf("scan boundary must return an empty resumable page, got %+v", first)
+	if len(first.Records) != 1 || first.NextCursor == "" || first.Scanned != 2 {
+		t.Fatalf("indexed sparse filter must decode only matches plus lookahead, got %+v", first)
 	}
 	q.Cursor = first.NextCursor
-	var ids []string
+	ids := []string{first.Records[0].ID}
 	for pages := 0; ; pages++ {
 		if pages > 4 {
 			t.Fatal("pagination did not terminate")

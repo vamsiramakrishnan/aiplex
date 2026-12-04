@@ -13,6 +13,9 @@ import httpx
 
 from .errors import AiplexError, redact_value
 from .models import (
+    ResourcePage,
+    AccessPointCallerView,
+    CapabilityList,
     AccessPointRecord,
     AccessPointSpec,
     Budget,
@@ -57,6 +60,10 @@ _VALID_GROUP_BY = frozenset(
         "provider",
         "model_id",
         "tool_name",
+        "resource_id",
+        "operation",
+        "skill",
+        "resource_digest",
         "actor_id",
         "principal_id",
         "client_id",
@@ -354,6 +361,39 @@ class Client:
             code="unknown",
             status_code=status,
         )
+
+    def list_visible_access_points(self) -> list[AccessPointCallerView]:
+        """Read caller-facing views for admitted callers or operators."""
+        data = self._request("GET", "/api/v1/access-points/")
+        return [AccessPointCallerView.from_wire(x) for x in _expect_array(data, "access_points")]
+
+    def list_visible_access_points_page(self, limit: int = 100, cursor: str | None = None) -> ResourcePage[AccessPointCallerView]:
+        """Read a bounded caller-view page. A visibility scan failure stays an error."""
+        _validate_usage_limit(limit)
+        params = {"limit": str(limit)}
+        if cursor is not None:
+            params["cursor"] = cursor
+        return ResourcePage.from_wire(self._request("GET", "/api/v1/access-points/", params=params), AccessPointCallerView.from_wire)
+
+    def list_access_points_page(self, limit: int = 100, cursor: str | None = None) -> ResourcePage[AccessPointRecord]:
+        """Read one operator page; follow next_cursor even on an empty page."""
+        _validate_usage_limit(limit)
+        params = {"limit": str(limit)}
+        if cursor is not None:
+            params["cursor"] = cursor
+        return ResourcePage.from_wire(self._request("GET", "/api/v1/access-points/", params=params), AccessPointRecord.from_wire)
+
+    def list_budgets_page(self, limit: int = 100, cursor: str | None = None) -> ResourcePage[BudgetRecord]:
+        """Read one budget page without changing legacy list_budgets behavior."""
+        _validate_usage_limit(limit)
+        params = {"limit": str(limit)}
+        if cursor is not None:
+            params["cursor"] = cursor
+        return ResourcePage.from_wire(self._request("GET", "/api/v1/budgets/", params=params), BudgetRecord.from_wire)
+
+    def list_capabilities(self) -> CapabilityList:
+        """Read deployment availability; missing metadata never enables an action."""
+        return CapabilityList.from_wire(self._request("GET", "/api/v1/modules/capabilities"))
 
     def get_budget_status(self, id: str) -> BudgetStatus:
         """Counters of a budget in its current window.

@@ -14,11 +14,11 @@ import (
 // It computes effective permissions as A ∩ B ∩ C (agent ceiling ∩ user ceiling ∩ requested scopes).
 type ConsentHandler struct {
 	hydra *HydraClient
-	store registry.Store
+	store registry.IdentityReader
 }
 
 // NewConsentHandler creates a consent handler.
-func NewConsentHandler(hydra *HydraClient, store registry.Store) *ConsentHandler {
+func NewConsentHandler(hydra *HydraClient, store registry.IdentityReader) *ConsentHandler {
 	return &ConsentHandler{hydra: hydra, store: store}
 }
 

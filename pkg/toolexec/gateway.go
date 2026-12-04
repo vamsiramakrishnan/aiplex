@@ -227,25 +227,16 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			executionError(w, errors.New("nil execution lease"), "tool admission unavailable")
 			return
 		}
-		if receipt, ok := lease.(execution.Receipt); ok {
+		if receipt, ok := lease.(execution.AttemptReceipt); ok {
 			if attempt := receipt.AttemptID(); validIdentifier(attempt) {
 				w.Header().Set("X-Aiplex-Attempt-ID", attempt)
 			}
 		}
 	}
-	claimed, finished := false, false
+	run := execution.NewRun(r.Context(), lease)
 	uncertainStatus := 0
 	defer func() {
-		if lease == nil || finished {
-			return
-		}
-		cleanup, stop := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
-		defer stop()
-		if !claimed {
-			_ = lease.Abort(cleanup)
-		} else {
-			_ = lease.Finish(cleanup, execution.Result{StatusCode: uncertainStatus, Err: errors.New("tool execution did not establish terminal usage")})
-		}
+		_ = run.Close(execution.Result{StatusCode: uncertainStatus, Err: errors.New("tool execution did not establish terminal usage")})
 	}()
 	// The upstream sees the exchange's span context in params._meta as well as
 	// in the HTTP headers; the rest of the caller's request is relayed
@@ -269,22 +260,16 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if lease != nil {
-		if err = lease.BeforeDispatch(r.Context()); err != nil {
-			executionError(w, err, "tool dispatch denied")
-			return
-		}
+	if err = run.BeforeDispatch(r.Context()); err != nil {
+		executionError(w, err, "tool dispatch denied")
+		return
 	}
-	claimed = true
 	// Only a usage-metering lease receives never-started results (the rule
 	// shared with model exchanges, pkg/execution dispatch.go); a
 	// request-count lease keeps its contract unchanged.
 	metered := lease != nil && usageProfile(lease)
 	finishEarly := func(result execution.Result) {
-		cleanup, stop := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
-		defer stop()
-		finished = true
-		_ = lease.Finish(cleanup, result)
+		_ = run.Finish(result)
 	}
 	repeatable := g.options.Retry != nil && g.options.Retry.Call != nil && g.options.Retry.Call(r.Context(), copyRequest(request))
 	sendContext, connected := execution.ConnectionTrace(r.Context())
@@ -330,21 +315,17 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		g.options.ObserveUsage(r.Context(), usage)
 	}
 	if lease != nil {
-		cleanup, stop := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
-		err = lease.Observe(cleanup, execution.Observation{Source: "upstream", Counters: usage, Cumulative: true, Terminal: true})
+		err = run.Observe(execution.Observation{Source: "upstream", Counters: usage, Cumulative: true, Terminal: true})
 		if err == nil {
 			// A failed acknowledgement is retried through durable host evidence;
 			// do not replace a terminal Finish with a contradictory unknown one.
-			finished = true
-			err = lease.Finish(cleanup, execution.Result{StatusCode: response.StatusCode, ResponseComplete: true, Terminal: true})
+			err = run.Finish(execution.Result{StatusCode: response.StatusCode, ResponseComplete: true, Terminal: true})
 		}
-		stop()
 		if err != nil {
 			executionError(w, err, "tool accounting acknowledgement unavailable")
 			return
 		}
 	}
-	finished = true
 	if g.options.InspectResponse != nil {
 		inspected, err := g.options.InspectResponse(r.Context(), copyRequest(request), media, responseBody)
 		if err != nil {

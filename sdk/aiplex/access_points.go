@@ -49,13 +49,14 @@ type AccessPoint struct {
 	// recorded through this access point.
 	Labels map[string]string `json:"labels,omitempty"`
 	// TelemetryAckVerbs overrides the client background telemetry/metric verbs
-	// acknowledged with 200 {} on POST /ap/{id}/{version}:{verb}. Nil uses
-	// server defaults; an explicit empty slice disables all ack verbs.
+	// acknowledged with 200 {} on POST /ap/{id}/{version}:{verb}. Nil and an
+	// empty slice both use server defaults; their wire representations remain distinct.
 	TelemetryAckVerbs []string `json:"telemetry_ack_verbs,omitempty"`
 	// MaxTelemetryBodyBytes bounds client background telemetry payloads.
 	MaxTelemetryBodyBytes int64 `json:"max_telemetry_body_bytes,omitempty"`
 	// Extra holds fields this SDK version does not know, as raw JSON.
-	Extra map[string]json.RawMessage `json:"-"`
+	Extra         map[string]json.RawMessage `json:"-"`
+	unknownNested map[string]json.RawMessage
 }
 
 var accessPointKeys = keySet(
@@ -69,6 +70,9 @@ var accessPointKeys = keySet(
 // TelemetryAckVerbs slice distinct from nil) and merges Extra without
 // overriding canonical fields.
 func (a AccessPoint) MarshalJSON() ([]byte, error) {
+	if err := a.checkReplaceable(); err != nil {
+		return nil, err
+	}
 	type plain AccessPoint
 	raw, err := marshalWithExtra(plain(a), a.Extra, accessPointKeys)
 	if err != nil {
@@ -96,6 +100,7 @@ func (a *AccessPoint) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	v.Extra = extra
+	v.unknownNested = accessPointUnknownNested(data)
 	*a = AccessPoint(v)
 	return nil
 }
@@ -326,6 +331,9 @@ func (c *Client) GetAccessPoint(ctx context.Context, id string) (*AccessPointRec
 // PutAccessPoint creates (expectedRevision 0) or replaces (expectedRevision
 // equal to the stored revision) the access point named by spec.ID.
 func (c *Client) PutAccessPoint(ctx context.Context, spec AccessPoint, expectedRevision uint64) (*AccessPointRecord, error) {
+	if err := spec.checkReplaceable(); err != nil {
+		return nil, err
+	}
 	path, err := accessPointPath(spec.ID)
 	if err != nil {
 		return nil, err

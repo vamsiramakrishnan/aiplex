@@ -73,6 +73,19 @@ Backups are exact copies of your original files, so they contain whatever secret
 
 TOML libraries drop comments and reorder keys, so the Codex file is edited as text. AIPlex owns two delimited blocks (`# >>> aiplex connect ...` and `# <<< aiplex connect ...`): top-level keys at the start of the file, and the tables at the end. Everything else is left byte for byte. An existing top-level `model` or `model_provider` line is commented out with `# aiplex disabled: `, not deleted. After editing, the whole file is parsed and compared with the original: if anything outside the blocks would differ, or the result is not valid TOML (for example you already have an `[otel]` table or your own `[model_providers.aiplex]`), the command refuses and writes nothing. Codex ignores `model_providers` and `otel` in a project `.codex/config.toml`, so `--scope project` is refused for Codex.
 
+The Responses provider and its owned paths come from the same structured
+fragment as a [ClientPlex plan](clientplex.md#shared-configuration-for-connect).
+Environment mode references `AIPLEX_TOKEN` with `env_key` and sets
+`requires_openai_auth = false`. Helper mode uses the provider's `auth` table,
+with `timeout_ms = 5000` and `refresh_interval_ms = 0`, and omits both competing
+environment/provider-auth settings. On the next reviewed write, an older
+helper block gains the explicit timing and drops `requires_openai_auth`.
+The writer does not take ownership of `web_search`; a user's existing preference
+and comment survive, even though a print-only registration plan defaults it to
+`disabled`. Backup, stale-preview checks and undo remain the same for either
+authentication mode. Direct Google Cloud configuration is a separate ClientPlex
+mode and is not rewritten into an AIPlex gateway provider.
+
 ### Branchyard
 
 `--client branchyard` is not a harness: Branchyard runs harnesses, and its model gateway is what talks to AIPlex. The command writes the `[models]` tables that make the access point a Branchyard backend (`control_plane = "aiplex"` across `anthropic`, `openai`, `genai` and `google-businessaicode`), with the token named as `AIPLEX_TOKEN` (or managed via `auth = "token-proxy"` with `--token-helper`) and never written. `--with-telemetry aiplex` adds `[models.telemetry]` pointing at the first AIPlex backend over `http/protobuf`. It differs from the other targets in three ways: the default file is `./branchyard.toml`, which must exist (otherwise the tables are printed and nothing is created; `--file PATH` creates one); `--scope user`, `--model`, and `--with-telemetry` values other than `aiplex` do not apply and are refused; and the TOML is edited in place, entry by entry, rather than as AIPlex-owned blocks, so you may keep your own routes next to the AIPlex ones. A route that would mix an AIPlex backend with a plain one is refused by name. The whole integration, including what AIPlex records for a Branchyard call, is in [Branchyard](branchyard.md).
@@ -229,7 +242,31 @@ A stdio MCP server. Configure a client with the command `aiplex mcp serve` (for 
 
 Every tool is annotated read-only (`readOnlyHint`), and there are no mutating tools. Usage queries are filtered to the caller's own principal. Unknown counts, costs, `cache_hit_ratio` and `uncached_input_tokens` stay unknown, as in the CLI. Tool errors carry the API's message and next steps, and tokens are scrubbed from both `content` and `structuredContent`. Diagnostics go to stderr; stdout carries only protocol messages.
 
-Protocol: the server answers `server/discover` and requests that carry the per-request `_meta` of the 2026-07-28 revision, and answers the `initialize` handshake of 2025-11-25 and 2025-06-18, which current harnesses use. A request naming any other version gets the `UnsupportedProtocolVersion` error listing the supported ones. To investigate a denial, call `usage_records` with `status` `denied`, inspect the record with `get_usage_record` (`error_class`, `tool_policy_rule`, `budget_ids`), and check `budget_status` or `whoami`.
+The pinned official MCP Go SDK owns protocol framing, negotiation, concurrent
+request handling and cancellation. AIPlex retains the qualified revisions
+`2026-07-28`, `2025-11-25` and `2025-06-18`. Legacy clients perform the
+`initialize` handshake; sessionless requests carry both
+`io.modelcontextprotocol/protocolVersion` and
+`io.modelcontextprotocol/clientCapabilities` in their per-request `_meta`.
+The server answers `server/discover`; an explicitly unsupported metadata version
+returns `UnsupportedProtocolVersion` with the supported revisions.
+
+Inbound newline-delimited frames have a 1 MiB limit, including their delimiter.
+A byte-counting reader enforces that bound before SDK decoding, including when
+the decoder reads ahead into a pipelined frame. A malformed or oversized frame
+closes the session with an error. Cancellation can interrupt a concurrent tool
+request and reaches its upstream API context; server cancellation also cancels
+active API requests before the SDK drains the session, then closes a closable
+input to unblock its reader. These behaviors are qualified locally with the official
+SDK and hermetic API fixtures in
+[MCP protocol tests](../internal/mcpserve/protocol_test.go) and
+[server tests](../internal/mcpserve/server_test.go). This is not a new live-client
+interoperability claim. Read-only tools, caller scoping, credential scrubbing and
+protocol-only stdout remain AIPlex's responsibility.
+
+To investigate a denial, call `usage_records` with `status` `denied`, inspect the
+record with `get_usage_record` (`error_class`, `tool_policy_rule`, `budget_ids`),
+and check `budget_status` or `whoami`.
 
 ## Integrations
 

@@ -140,7 +140,7 @@ type MemoryStore struct {
 	executionRuns       map[string]*models.ExecutionRun    // runID → projected summary
 	executionQuarantine []models.QuarantinedExecutionEvent // unknown-agent quarantine
 	lastIngest          time.Time
-	operatorAudit       map[string][]models.OperatorAudit  // runID → audit rows
+	operatorAudit       map[string][]models.OperatorAudit // runID → audit rows
 }
 
 // NewMemoryStore creates an empty in-memory store.

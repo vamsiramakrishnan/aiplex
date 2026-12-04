@@ -1,11 +1,13 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"sort"
 
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
+	"github.com/vamsiramakrishnan/aiplex/pkg/pagination"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 )
 
@@ -81,6 +83,23 @@ func (h *ConnectedHandler) accessPointReads(resource http.HandlerFunc) http.Hand
 			resourceError(w, r, resources.ErrNotFound)
 			return
 		}
+		q, paged, ok := resourcePageQuery(w, r)
+		if !ok {
+			return
+		}
+		if paged {
+			if _, _, err := resources.NormalizeQuery(tenant, AccessPointKind, q); err != nil {
+				Error(w, r, 400, "INVALID_PAGE", "invalid resource cursor")
+				return
+			}
+			page, err := h.visibleAccessPointPage(r, tenant, identity, caller, q)
+			if err != nil {
+				Error(w, r, 503, "ACCESS_POINT_PAGE_UNAVAILABLE", "visible access points could not be completely paged")
+				return
+			}
+			JSON(w, http.StatusOK, page)
+			return
+		}
 		records, err := h.Store.List(r.Context(), tenant, AccessPointKind)
 		if err != nil {
 			resourceError(w, r, err)
@@ -100,4 +119,43 @@ func (h *ConnectedHandler) accessPointReads(resource http.HandlerFunc) http.Hand
 		sort.Slice(views, func(i, j int) bool { return views[i].ID < views[j].ID })
 		JSON(w, http.StatusOK, views)
 	}
+}
+
+// A caller continuation names only a visible, returned ID. Raw backend cursors
+// and scan counts would expose identifiers or cardinality of denied resources.
+func (h *ConnectedHandler) visibleAccessPointPage(r *http.Request, tenant string, identity *models.WIFIdentity, caller accessPointCaller, q resources.Query) (pagination.Page[AccessPointCallerView], error) {
+	limit, _, err := resources.NormalizeQuery(tenant, AccessPointKind, q)
+	if err != nil {
+		return pagination.Page[AccessPointCallerView]{}, err
+	}
+	out := pagination.Page[AccessPointCallerView]{Records: []AccessPointCallerView{}}
+	full := errors.New("visible page full")
+	result, err := pagination.Walk(r.Context(), q.Cursor, pagination.Limits{PageSize: resources.MaxLimit, MaxPages: 20, MaxRecords: 10000, MaxScanned: 10000}, func(ctx context.Context, cursor string, size int) (resources.Page, error) {
+		return resources.ListPage(ctx, h.Store, tenant, AccessPointKind, resources.Query{Limit: size, Cursor: cursor})
+	}, func(ctx context.Context, records []resources.Record) error {
+		for _, record := range records {
+			if record.TenantID != tenant || record.Kind != AccessPointKind {
+				return errors.New("access point namespace mismatch")
+			}
+			ap, err := decodeAccessPoint(record.ID, record.Spec)
+			if err != nil || !ap.admits(identity, caller) {
+				continue
+			}
+			if len(out.Records) == limit {
+				return full
+			}
+			out.Records = append(out.Records, h.accessPointCallerView(ap))
+		}
+		return nil
+	})
+	if err != nil && !errors.Is(err, full) {
+		return out, err
+	}
+	if errors.Is(err, full) || !result.Complete {
+		if len(out.Records) == 0 {
+			return out, errors.New("visible access point scan bound reached")
+		}
+		out.NextCursor = resources.EncodeCursor(tenant, AccessPointKind, out.Records[len(out.Records)-1].ID)
+	}
+	return out, nil
 }

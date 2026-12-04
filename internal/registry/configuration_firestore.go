@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
+	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 
 	"cloud.google.com/go/firestore"
 	"google.golang.org/grpc/codes"
@@ -120,9 +121,11 @@ func (f *FirestoreStore) mutateConfiguration(ctx context.Context, record Configu
 	if err := validateConfigurationWrite(expected, generation); err != nil {
 		return ConfigurationRecord{}, err
 	}
+	fence, _ := resources.ParseGeneration(generation)
 	native, revision, headRef := f.configurationRefs(record.Kind, record.ID)
 	var out ConfigurationRecord
 	err := f.client.RunTransaction(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
+		out = ConfigurationRecord{}
 		docs, err := tx.GetAll([]*firestore.DocumentRef{native, revision, headRef})
 		if err != nil {
 			return err
@@ -153,7 +156,7 @@ func (f *FirestoreStore) mutateConfiguration(ctx context.Context, record Configu
 			}
 			wanted = current.Revision
 		}
-		if current.Revision != wanted || (generation >= 0 && head.Generation != generation) || (deleting && expected == 0) {
+		if current.Revision != wanted || !fence.Matches(head.Generation) || (deleting && expected == 0) {
 			return ErrConfigurationConflict
 		}
 		last := current.Revision

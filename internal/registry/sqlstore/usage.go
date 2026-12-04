@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -123,6 +124,47 @@ func (a *usageAdapter) List(ctx context.Context, tenant string, q usageledger.Qu
 	addEq("error_class", f.ErrorClass)
 	addEq("cost_basis", f.CostBasis)
 	addEq("harness", f.Harness)
+	addEq("resource_id", f.ResourceID)
+	addEq("operation", f.Operation)
+	addEq("resource_digest", f.ResourceDigest)
+	addEq("skill_name", f.SkillName)
+	addEq("parent_request_id", f.ParentRequestID)
+	if f.UsageBound == usageledger.UsageBoundNone {
+		where = append(where, "usage_bound = ''")
+	} else {
+		addEq("usage_bound", f.UsageBound)
+	}
+	addEq("hook_decision", f.HookDecision)
+	if f.Batch != nil {
+		batch := 0
+		if *f.Batch {
+			batch = 1
+		}
+		where = append(where, "batch = ?")
+		args = append(args, batch)
+	}
+	if len(f.Visibility) > 0 {
+		markers := strings.TrimSuffix(strings.Repeat("?,", len(f.Visibility)), ",")
+		where = append(where, "(principal_id IN ("+markers+") OR actor_id IN ("+markers+"))")
+		for i := 0; i < 2; i++ {
+			for _, subject := range f.Visibility {
+				args = append(args, subject)
+			}
+		}
+	}
+	if f.BudgetID != "" {
+		where = append(where, `id IN (SELECT record_id FROM usage_ledger_budgets WHERE tenant_id = ? AND budget_id = ?)`)
+		args = append(args, tenant, f.BudgetID)
+	}
+	tagKeys := make([]string, 0, len(f.Tags))
+	for key := range f.Tags {
+		tagKeys = append(tagKeys, key)
+	}
+	sort.Strings(tagKeys)
+	for _, key := range tagKeys {
+		where = append(where, `id IN (SELECT record_id FROM usage_ledger_tags WHERE tenant_id = ? AND tag_key = ? AND tag_value = ?)`)
+		args = append(args, tenant, key, f.Tags[key])
+	}
 
 	since := f.Since
 	if cutoff := time.Now().UTC().Add(-a.retention); since.Before(cutoff) {
@@ -140,14 +182,9 @@ func (a *usageAdapter) List(ctx context.Context, tenant string, q usageledger.Qu
 		args = append(args, ns, ns, cursor.ID)
 	}
 
-	// Bound each scan. Sparse post-filters may produce a short or empty page;
-	// return the last scanned position so callers can reach older matches.
-	needsPostFilter := f.BudgetID != "" || f.UsageBound != "" || len(f.Tags) > 0 || f.HookDecision != "" || f.Batch != nil || len(f.Visibility) > 0 ||
-		f.ResourceID != "" || f.Operation != "" || f.ResourceDigest != "" || f.SkillName != "" || f.ParentRequestID != ""
+	// Every filter, including visibility, is evaluated by SQL before decoding.
+	// The extra row establishes whether another page exists.
 	sqlLimit := limit + 1
-	if needsPostFilter {
-		sqlLimit = 10_000
-	}
 
 	querySQL := `SELECT record_json FROM usage_ledger_records WHERE ` + strings.Join(where, " AND ") +
 		` ORDER BY started_at_ns DESC, id DESC LIMIT ?`
@@ -162,7 +199,6 @@ func (a *usageAdapter) List(ctx context.Context, tenant string, q usageledger.Qu
 	out := make([]usageledger.Record, 0, limit)
 	hasMore := false
 	scanned := 0
-	var last usageledger.Record
 	for rows.Next() {
 		var raw string
 		if err := rows.Scan(&raw); err != nil {
@@ -173,9 +209,8 @@ func (a *usageAdapter) List(ctx context.Context, tenant string, q usageledger.Qu
 			return usageledger.Page{}, err
 		}
 		scanned++
-		last = rec
 		if !f.Matches(rec) {
-			continue
+			return usageledger.Page{}, fmt.Errorf("usage projection does not match its record")
 		}
 		if len(out) == limit {
 			hasMore = true
@@ -186,11 +221,9 @@ func (a *usageAdapter) List(ctx context.Context, tenant string, q usageledger.Qu
 	if err := rows.Err(); err != nil {
 		return usageledger.Page{}, err
 	}
-	page := usageledger.Page{Records: out}
+	page := usageledger.Page{Records: out, Scanned: scanned}
 	if hasMore && len(out) > 0 {
 		page.NextCursor = usageledger.EncodeCursor(out[len(out)-1])
-	} else if needsPostFilter && scanned == sqlLimit {
-		page.NextCursor = usageledger.EncodeCursor(last)
 	}
 	return page, nil
 }

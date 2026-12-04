@@ -37,3 +37,28 @@ func (c *Client) GetModule(ctx context.Context, name string) (*ModuleDescriptor,
 	}
 	return nil, &Error{Code: "MODULE_NOT_ENABLED", Message: "module is not enabled: " + name, StatusCode: http.StatusNotFound}
 }
+
+// CapabilityAvailability is explanatory readiness metadata, not authorization.
+type CapabilityAvailability = modules.CapabilityAvailability
+
+// CapabilityList contains availability for enabled and disabled capabilities.
+type CapabilityList = modules.CapabilityList
+
+// ListCapabilities reports independent enablement, configuration and readiness.
+// Discovery errors and contradictory metadata never imply that an action works.
+func (c *Client) ListCapabilities(ctx context.Context) (*CapabilityList, error) {
+	var out CapabilityList
+	if err := c.do(ctx, http.MethodGet, "/api/v1/modules/capabilities", nil, &out); err != nil {
+		return nil, err
+	}
+	if out.Capabilities == nil {
+		return nil, &Error{Code: "decode_error", Message: "capabilities must be an array"}
+	}
+	for _, capability := range out.Capabilities {
+		normalized := capability.Normalize()
+		if capability.ID == "" || capability.Module == "" || capability.State != normalized.State || capability.Ready != normalized.Ready || capability.Simulated != normalized.Simulated {
+			return nil, &Error{Code: "decode_error", Message: "contradictory capability availability"}
+		}
+	}
+	return &out, nil
+}

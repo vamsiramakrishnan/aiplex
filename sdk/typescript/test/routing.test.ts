@@ -19,7 +19,7 @@ describe("routing fields", () => {
     };
     const m = parseAccessPointModel(wire);
     expect(m.surfaceRef).toBeNull();
-    expect(m.backends?.[1]).toEqual({ surfaceRef: "azure", nativeModel: "gpt-4o-mini", weight: 0, priority: 1 });
+    expect(m.backends?.[1]).toMatchObject({ surfaceRef: "azure", nativeModel: "gpt-4o-mini", weight: 0, priority: 1 });
     expect(m.cache?.ttl).toBe("10m");
     const spec = toWireAccessPointSpec({ id: "ap", callerKinds: ["user"], models: [m] } as never);
     expect((spec["models"] as unknown[])[0]).toEqual(wire);

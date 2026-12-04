@@ -445,7 +445,11 @@ func configureQuota(ctx context.Context, cfg *config.Config, store registry.Stor
 	return runtime, nil
 }
 
-func (m *quotaRuntime) Descriptor() modules.Descriptor {
+func (*quotaRuntime) Descriptor() modules.Descriptor { return quotaModuleDescriptor() }
+
+// quotaModuleDescriptor remains discoverable when QuotaPlex is disabled; the
+// presence of metadata does not register, configure, or mount the module.
+func quotaModuleDescriptor() modules.Descriptor {
 	return modules.Descriptor{
 		Name: "quotaplex", Version: "0.3.0", ContractVersion: modules.ContractVersion,
 		Capabilities: []string{"quota.managed-model", "quota.managed-tool", "quota.managed-agent", "quota.terminal-outbox", "quota.recovery", "quota.administration", "quota.scheduling"},

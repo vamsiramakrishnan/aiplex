@@ -15,7 +15,7 @@ import (
 
 // DashboardHandler serves unified observability endpoints.
 type DashboardHandler struct {
-	store registry.Store
+	store registry.DashboardStore
 	// Ledger and Tenant, when set, make the 24-hour usage figures come from the
 	// usage ledger (the source of the usage API); otherwise only the legacy
 	// registry usage records are available.
@@ -29,7 +29,7 @@ type DashboardHandler struct {
 }
 
 // NewDashboardHandler creates a dashboard API handler.
-func NewDashboardHandler(store registry.Store) *DashboardHandler {
+func NewDashboardHandler(store registry.DashboardStore) *DashboardHandler {
 	return &DashboardHandler{store: store}
 }
 

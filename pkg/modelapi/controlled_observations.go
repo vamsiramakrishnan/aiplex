@@ -1,7 +1,6 @@
 package modelapi
 
 import (
-	"bufio"
 	"bytes"
 	"errors"
 	"fmt"
@@ -151,11 +150,11 @@ func sseFields(frame []byte) (data []byte, eventID string) {
 // final tail is held until clean protocol completion and acknowledged terminal
 // usage; this preserves TTFT without delivering a false settled completion.
 func (g *Gateway) copyControlledSSE(w http.ResponseWriter, r *http.Request, reader io.Reader, owner Owner, op Operation, run *executionRun, status int) {
-	input := bufio.NewReaderSize(reader, 32<<10)
+	input := newSSEFrameReader(reader, g.maxSSEFrameBytes())
 	anthropic := anthropicMessagesOperation(op) || (g.surface.Publisher == "anthropic" && anthropicOperation(op))
 	validateCumulative := anthropic || !requestCountRun(run)
 	unwrap := shouldUnwrapBusinessAICodeResponse(r.Context(), g.surface)
-	var frame, tail bytes.Buffer
+	var tail bytes.Buffer
 	var latest *UsageObservation
 	seenFinal, seenDone := false, false
 	anthropicStarted, anthropicStopped, anthropicFinalUsage := false, false, false
@@ -182,17 +181,9 @@ func (g *Gateway) copyControlledSSE(w http.ResponseWriter, r *http.Request, read
 		}
 		return nil
 	}
-	maxFrame := g.maxSSEFrameBytes()
 	for {
-		chunk, readErr := input.ReadSlice('\n')
-		if frame.Len()+tail.Len()+len(chunk) > maxFrame {
-			finish(execution.Result{Err: fmt.Errorf("SSE observation bound exceeded")})
-			return
-		}
-		_, _ = frame.Write(chunk)
-		complete := bytes.Equal(chunk, []byte("\n")) || bytes.Equal(chunk, []byte("\r\n"))
-		if complete {
-			raw := append([]byte(nil), frame.Bytes()...)
+		raw, readErr := input.Next(r.Context(), tail.Len())
+		if readErr == nil {
 			data, id := sseFields(raw)
 			if (seenDone || anthropicStopped) && len(data) > 0 {
 				finish(execution.Result{Err: fmt.Errorf("native data followed stream completion")})
@@ -309,15 +300,10 @@ func (g *Gateway) copyControlledSSE(w http.ResponseWriter, r *http.Request, read
 					return
 				}
 			}
-			frame.Reset()
 		}
-		if readErr != nil && !errors.Is(readErr, bufio.ErrBufferFull) {
+		if readErr != nil {
 			if !errors.Is(readErr, io.EOF) {
 				finish(execution.Result{Err: readErr})
-				return
-			}
-			if frame.Len() != 0 {
-				finish(execution.Result{Err: io.ErrUnexpectedEOF})
 				return
 			}
 			if r.Context().Err() != nil {

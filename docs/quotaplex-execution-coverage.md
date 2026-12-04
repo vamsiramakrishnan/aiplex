@@ -18,8 +18,8 @@ admission receipts without interpreting provider JSON or prices.
 | Verified request | [membership resolution](../internal/api/quota_host_membership.go), [host preparation](../internal/api/quota_host_service.go) | Canonical tenant/principal/actor; authoritative, independently fresh memberships; no groups or funding authority inferred from payloads |
 | Native adapter | [model preparer](../internal/api/quota_host_model.go), [tool preparer](../internal/api/quota_tool.go) | Exact saved surface/connection revision, native operation and payload; credential origin, billing/region and current grants |
 | Accounting attempt | `QuotaInvocation` → `quotaplex.Demand` | Subject-scoped idempotency key, separate logical operation ID, immutable native payload/configuration digest and trusted exposure bounds |
-| Admission | [bound provider](../pkg/quotaplex/enforcement.go) through [pipeline](../pkg/enforcement/pipeline.go) | One eligible payer; all matched budgets, admitted-demand rates and concurrency; optional atomic scheduler admission |
-| Dispatch | [execution.Lease](../pkg/execution/execution.go), [quota lease](../internal/api/quota_host_lease.go) | Current memberships, grants, configuration and provider-bound evidence rechecked immediately before a one-shot claim; no provider I/O on denial |
+| Admission | [accounting service](../pkg/accounting/service.go), [bound provider](../pkg/quotaplex/enforcement.go) and [pipeline](../pkg/enforcement/pipeline.go) | One eligible payer; all matched budgets, admitted-demand rates and concurrency; optional atomic scheduler admission |
+| Dispatch | [execution.Lease](../pkg/execution/execution.go), [accounting lease](../pkg/accounting/lease.go) | Current memberships, grants, configuration and provider-bound evidence rechecked immediately before a one-shot claim; no provider I/O on denial |
 | Usage | Native model producer or validated terminal tool RPC → `execution.Observation` | Trusted source; native resource/model proof; explicit cumulative/terminal facts; no EOF/cancellation estimates |
 | Cumulative updates | [execution.CumulativeUsage](../pkg/execution/usage.go) | One producer/attempt; monotone known counters; omissions remain unknown; repeats do not add; atomic invalid-update rejection; at most 64 distinct counters across the stream |
 | Terminal acknowledgement | [terminal outbox](../pkg/quotaplex/outbox.go) and [recovery](../pkg/quotaplex/recovery.go) | Immutable claim/configuration/producer evidence, original prices and idempotent durable settlement; acknowledgement before releasing final data |
@@ -31,6 +31,58 @@ permit. The native model transport validates each cumulative update even after
 it starts withholding final frames; the quota host independently validates its
 protected normalized observations. Request-count profiles acquire no new token
 enforcement from advisory token telemetry.
+
+### Shared lifecycle and accounting service
+
+`pkg/accounting.Admit` owns the transport-independent orchestration: it binds
+the verified demand to QuotaPlex, composes admission, acquires the dispatch
+claim, pins provider resources, validates cumulative usage, writes immutable
+terminal evidence and acknowledges it before a transport releases terminal
+bytes. Lost claim acknowledgements retain uncertain exposure. Retrying a
+terminal outbox record uses the original event identity and cannot charge twice.
+Batch creation retains its reservation until complete results establish usage.
+
+The API host still owns verified identity, access-point and connection policy,
+saved revisions, and provider-specific exposure proofs. Its
+[usage-policy adapter](../internal/api/quota_host_lease.go) supplies disjoint meter
+mapping, native cache/tool composition and whole-second normalization to the
+accounting service. These trusted callbacks never perform provider I/O. Exact
+prices, funding, concurrent reservations, rates and atomic ledger transitions
+remain in QuotaPlex; this extraction does not reduce them to a rate limiter.
+
+Model and tool transports share [`execution.Run`](../pkg/execution/run.go).
+Deferred cleanup aborts admission only before a successful claim; afterwards it
+records incomplete execution. Cleanup has its own bounded context after a caller
+disconnects. Once terminal finishing begins, cleanup cannot replace its evidence,
+including after an acknowledgement failure; the durable outbox owns recovery.
+
+[`execution.ResultEvidence`](../pkg/execution/result.go) separates dispatch
+evidence, protocol completion and usage finality. A complete protocol can lack
+final usage; final provider usage can coexist with a later delivery error. The
+legacy boolean fields remain accepted and normalize to the typed representation.
+Contradictions fail before settlement: for example, not-sent with an HTTP status,
+terminal with incomplete protocol, or a no-consumption disposition after positive
+provider usage. A finality flag alone never supplies missing meter values.
+`execution.AttemptReceipt` identifies an accounting attempt;
+`enforcement.ReservationReceipt` supports settlement/abort of an admission.
+Their previous `Receipt` names remain compatibility aliases.
+
+All three model SSE paths use one
+[bounded frame reader](../pkg/modelapi/sse_reader.go). It preserves raw bytes,
+CRLF, comments and multiline data while bounding the frame together with any
+withheld terminal tail. A newline in a split long data line cannot become a
+false blank frame. Partial EOF, cancellation and size violations never establish
+completion. Provider-specific reducers continue to decide usage and terminal
+semantics; parsing a frame or reaching EOF does not settle an attempt. An advisory
+stream may forward an unterminated final fragment; a controlled stream withholds
+it and retains uncertain exposure.
+
+Focused regressions in [accounting tests](../pkg/accounting/service_test.go),
+[result tests](../pkg/execution/result_test.go),
+[lifecycle tests](../pkg/execution/run_test.go) and
+[SSE tests](../pkg/modelapi/sse_reader_test.go) cover lost acknowledgements,
+outbox replay, contradictory observations, cancellation races, split-line native
+byte preservation, aggregate frame bounds and terminal delivery ordering.
 
 ## Execution coverage matrix
 
@@ -121,7 +173,8 @@ go build -buildvcs=false -trimpath -o <out>/aiplex ./cmd/aiplex-cli
 Focused execution evidence:
 
 ```sh
-go test -race ./pkg/execution ./pkg/modelapi ./pkg/toolexec ./internal/api \
+go test -race ./pkg/execution ./pkg/enforcement ./pkg/accounting \
+  ./pkg/modelapi ./pkg/toolexec ./internal/api \
   ./cmd/aiplex-api -count=1
 ```
 

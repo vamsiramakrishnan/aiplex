@@ -30,7 +30,7 @@ Examples:
 
 Available Commands:
   agents      List running A2A agents
-  delegate    Record a new agent-to-agent delegation
+  delegate    Record delegation history (alias for delegations record)
   card        Get the Agent Card for a deployed A2A agent
   invoke      Invoke the cloud agent behind an agent connection
   delegations List, read and update the delegation history
@@ -95,13 +95,13 @@ Exit codes:
 ### `aiplex a2a delegate`
 
 ```text
-Record a new agent-to-agent delegation
+Record delegation history (alias for delegations record)
 
 Usage:
   aiplex a2a delegate [flags]
 
 Examples:
-  aiplex a2a delegate --caller tutor-agent --callee research-agent --task research
+  aiplex a2a delegate --caller orchestrator --callee researcher --task research
 
 Flags:
       --callee string   Callee agent ID (required)
@@ -235,6 +235,7 @@ Examples:
   aiplex a2a delegations chain d-1
 
 Available Commands:
+  record      Record reported delegation history; does not invoke an agent
   list        List recent delegations, optionally for one agent
   get         Show one delegation
   chain       Show a delegation and every delegation made under it
@@ -252,6 +253,42 @@ Global Flags:
       --url string       AIPlex API URL (env: AIPLEX_URL)
 
 Use "aiplex a2a delegations [command] --help" for more information about a command.
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+
+#### `aiplex a2a delegations record`
+
+```text
+Record reported delegation history; does not invoke an agent
+
+Usage:
+  aiplex a2a delegations record [flags]
+
+Examples:
+  aiplex a2a delegations record --caller orchestrator --callee researcher --task research
+
+Flags:
+      --callee string   Callee agent ID (required)
+      --caller string   Caller agent ID (required)
+  -h, --help            help for record
+  -t, --task string     Task type (required)
+  -u, --user string     User ID
+
+Global Flags:
+      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug            Show debug output, including raw API errors
+      --no-color         Disable colour (also: NO_COLOR=1)
+  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string     Bearer token (env: AIPLEX_TOKEN)
+      --url string       AIPlex API URL (env: AIPLEX_URL)
 
 Exit codes:
   0  success

@@ -1,0 +1,182 @@
+# Persistence contracts and schema upgrades
+
+The persistence boundary separates revisioned resources, dependency-fenced
+configuration, multi-record quota accounting, and append-only usage/audit data.
+These have different atomicity requirements. They share bounded primitives and
+backend qualification tests without becoming one unconditional CRUD interface.
+
+## Ordered SQL migrations
+
+`sqlstore.Open` applies embedded, ordered migrations with
+[Goose Provider](https://pressly.github.io/goose/documentation/provider/) v3.27.0.
+This version preserves the repository's Go 1.25.0 minimum. Application binaries
+contain the migration files; startup does not download a migration tool.
+
+The migration history is `aiplex_schema_versions`. Version 1 is an idempotent
+baseline of the existing schema. Existing installations with the earlier
+`schema_migrations` version-1 stamp keep that table and their data. No record,
+configuration generation or resource tombstone is reset. Version 2 adds and
+backfills usage query projections. A failed transactional migration does not
+record a successful version and can be retried after the underlying issue is
+resolved. Applied migrations are immutable; changes use a new numbered file.
+
+PostgreSQL migrations hold a session advisory lock for the complete sequence.
+SQLite startup holds an exclusive portable file lock on the resolved database
+filename plus `.migration.lock`; named in-memory databases are serialized within
+the process. The lock is acquired before the first driver connection, including
+ping and connection-string PRAGMAs, and remains held through migration completion.
+Plain paths and local `file:` URIs resolve their lock identity without opening the
+database. Repeated URI `mode` parameters, NULs and dangling final symlinks are
+refused when they would make that identity ambiguous. Lock waits respect context
+cancellation. The SQLite lock file remains
+on disk after release so concurrent processes never lock different inodes. Unix
+and Windows use [gofrs/flock](https://pkg.go.dev/github.com/gofrs/flock)'s platform implementation. Use a local
+filesystem that supports SQLite WAL and operating-system file locks.
+
+The first projection backfill reads existing usage records and builds indexes
+inside a transaction. Allow startup time and disk headroom proportional to the
+ledger size. Back up the database before upgrading. The application exposes
+forward migrations only; it does not automatically run destructive down
+migrations or promise rollback after future schema contractions.
+
+## Usage projections
+
+Canonical usage records remain JSON in `record_json`. Scalar projection columns
+cover resource, operation, digest, skill, parent request, usage bound, hook
+decision and batch status. Membership tables cover tags and budget IDs. The SQL
+query also applies caller visibility through principal and actor columns.
+
+Database triggers maintain projections in the same transaction as canonical JSON
+inserts or replacements. This also covers the previous release's insert shape
+during a rolling upgrade. Existing records are backfilled through the same
+projection path. Removed tags and budget memberships cannot remain as stale
+query matches. Tenant keys are part of every projection lookup.
+
+All current usage filters run in SQL before JSON decoding. A page decodes at
+most its requested limit plus one lookahead record. This does **not** mean the
+database examines only that many index entries; query-plan efficiency depends on
+the selected predicate and workload. The `scanned` response field counts
+adapter-examined records, not a total result count or database storage-engine
+reads. Audit free-text filtering still uses its separately bounded scan.
+
+### Recorded local benchmark
+
+`BenchmarkUsageSparseResourceQuery` seeds 10,000 SQLite records, with 20 matches
+for a resource, operation and caller-visibility filter. It compares the previous
+decode-and-filter mechanism with the indexed query on the same in-memory database.
+Five measured iterations on an AMD EPYC 9V74 runner produced:
+
+| Mechanism | Time per query | JSON records decoded | Allocated bytes per query |
+| --- | ---: | ---: | ---: |
+| Legacy post-filter | 64.42 ms | 10,000 | 26,720,680 |
+| Indexed projection | 0.423 ms | 20 | 153,419 |
+
+This fixture measured roughly 152 times lower latency and 500 times fewer JSON
+decodes. It is not a throughput claim for AIPlex, PostgreSQL, networked storage or
+quota admission. These five iterations are one local run, not a latency
+distribution or confidence interval; cache state, storage and contention will
+change the timing. Reproduce it with:
+
+```bash
+go test ./internal/registry/sqlstore -run '^$' \
+  -bench '^BenchmarkUsageSparseResourceQuery$' -benchtime=5x -count=1
+```
+
+## Resource pagination
+
+`resources.PagedStore.ListPage` is an additive capability implemented by memory,
+SQLite, PostgreSQL and Firestore. `resources.Store.List` keeps its complete-slice
+contract for existing callers. `resources.ListPage` also supports external legacy
+stores through a compatibility fallback that materializes their `List` result;
+that fallback cannot promise bounded backend work.
+
+Pages use logical ID order. Cursors are opaque to callers and bound to tenant and
+resource kind. The tenant still comes from verified identity. SQLite/PostgreSQL
+use indexed seeks. PostgreSQL resource ordering explicitly uses the `C` collation
+to match bytewise logical-ID order across backends. Firestore scans a bounded page
+and skips tombstones; an empty page with a continuation is valid. Apply the
+`module_resources_by_namespace_id` composite index from
+`deploy/terraform/firestore.tf` before enabling Firestore paged reads.
+
+The generic resource endpoints, access-point list and budget list opt into a page
+envelope when `limit` or `cursor` is present:
+
+```json
+{"records": [], "next_cursor": "opaque continuation", "scanned": 100}
+```
+
+`limit` is 1–1000; cursor-only requests use 100. Repeated or malformed parameters,
+bad URL encoding and cursors from another namespace are rejected. Without either
+paging key the response remains the legacy array. `next_cursor` is omitted on the
+last page. Existing roles, visibility and tenant checks still apply.
+
+Non-operator access-point pages contain `AccessPointCallerView`, not the saved
+resource definition. Their continuations name only visible, returned access
+points, and they omit scan counts. This avoids disclosing denied resource names
+or cardinality through cursors. If a bounded visibility scan cannot produce a
+safe continuation, the API returns `503 ACCESS_POINT_PAGE_UNAVAILABLE` rather
+than claiming that the list is complete.
+
+## Shared traversal and mutation primitives
+
+`pkg/pagination.Walk` continues through empty filtered pages, checks cancellation,
+rejects repeated cursor cycles and requires explicit page, record and scan
+budgets. Reaching a budget returns an incomplete result and continuation; it does
+not turn missing data into a successful empty total. Scan work can exceed its
+budget by at most the final bounded backend page, whose cost is known after the
+fetch returns.
+
+Usage summaries and managed/report correlation use that walker. Each pass admits
+at most 200,000 matching records, 250,000 examined records and 1,024 pages.
+`truncated` includes incomplete correlation as well as the primary scan and group
+bound. `records_examined` and `pages_read` include both passes;
+`scan_limit_reason` identifies the exhausted budget (prefixed with `correlation_`
+when that pass caused the limit). Unknown usage and cost remain unknown.
+
+`resources.Precondition` names create-only and exact-revision writes.
+`GenerationFence` separately protects configuration dependency reads; its explicit
+bootstrap constructor retains the existing operator bootstrap behavior. Both
+resource and configuration HTTP handlers share strong-revision parsing and reject
+weak, wildcard, list, duplicate, noncanonical and out-of-range tags. Existing
+route-specific status/error codes remain compatible. Resource and configuration
+storage retain their numeric revision wire formats.
+
+Configuration normalization is shared by adapters: bounded object validation,
+payload/key identity agreement, revision stamping and agent credential stripping
+have one implementation. SQL reads retrieve the payload and revision in one
+snapshot. Transaction retries reset externally returned candidates. Quota's
+multi-record transaction and uncertainty/evidence rules remain domain-owned.
+
+## Generated SQL and validation
+
+The initial sqlc v1.31.1 pilot covers resource lookup and paged resource listing.
+SQLite and PostgreSQL have separate checked SQL files and generated packages;
+normal application builds use committed generated Go and require no generator.
+sqlc's [official support table](https://docs.sqlc.dev/en/latest/reference/language-support.html)
+classifies Go/PostgreSQL as stable and Go/SQLite as
+beta, so both outputs are executed against their databases rather than assuming
+generation proves runtime correctness.
+
+```bash
+# With sqlc v1.31.1 on PATH:
+go generate ./internal/registry/sqlstore
+bash tools/check-sql-generated.sh
+
+go test -race ./pkg/pagination ./pkg/resources ./pkg/usageledger \
+  ./internal/registry ./internal/registry/sqlstore ./internal/api
+
+# A disposable local PostgreSQL database; tests create isolated schemas:
+AIPLEX_TEST_POSTGRES_DSN='postgres://user:password@127.0.0.1:5432/test?sslmode=disable' \
+  go test -race ./internal/registry/sqlstore -run '^TestPostgres' -count=1 -v
+```
+
+Local qualification has executed SQLite migrations/CAS/queries and PostgreSQL
+17.12 concurrent migration, advisory-lock cancellation, legacy upgrade and query
+projection tests. Firestore paging has a real SDK wire test and an opt-in official
+emulator test. These checks do not qualify managed-cloud failover, live provider
+services or production capacity.
+
+CI checks SQL generation drift, PostgreSQL 17 contracts, the existing SQLite
+suite, Firestore emulator paging, and the shared SDK/API contracts. PostgreSQL
+SQLSTATE and SQLite extended result codes are matched through typed driver errors;
+formatted error text is not treated as proof of a retry or uniqueness conflict.

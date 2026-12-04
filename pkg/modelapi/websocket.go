@@ -98,10 +98,7 @@ func (g *Gateway) prepareSession(r *http.Request, trusted contracts.RequestConte
 	}
 	run := &executionRun{lease: lease, ctx: r.Context()}
 	refuse := func(message string) (*executionRun, error) {
-		cleanup, cancel := executionContext(r.Context())
-		defer cancel()
-		run.closed = true
-		if err := lease.Abort(cleanup); err != nil {
+		if err := run.lifecycle().Abort(); err != nil {
 			return nil, err
 		}
 		return nil, &execution.StatusError{Status: http.StatusNotImplemented, Code: "UNSUPPORTED_EXECUTION_TRANSPORT", Message: message}
@@ -361,7 +358,7 @@ func (g *Gateway) serveProviderWebSocket(w http.ResponseWriter, r *http.Request,
 	}
 	if run != nil {
 		defer run.close()
-		if receipt, ok := run.lease.(execution.Receipt); ok {
+		if receipt, ok := run.lease.(execution.AttemptReceipt); ok {
 			id := receipt.AttemptID()
 			if id != "" && len(id) <= 1024 && !strings.ContainsAny(id, "\r\n") {
 				w.Header().Set(execution.AttemptHeader, id)

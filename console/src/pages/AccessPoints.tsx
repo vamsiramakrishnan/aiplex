@@ -110,9 +110,14 @@ function AccessPointEditorForm() {
   // The form is keyed by formKey and the record never refetches by itself, so a
   // background refresh cannot replace what the user is typing.
   const record = useQuery({ queryKey: ['access-point', id], queryFn: () => getAccessPoint(id!), enabled: editing, staleTime: Infinity, refetchOnWindowFocus: false })
+  const hasRevision = Number.isSafeInteger(record.data?.revision) && (record.data?.revision ?? 0) > 0
+  const revisionError = editing && record.data && !hasRevision ? 'The saved revision is missing or cannot be represented safely. Reload before editing, or use the CLI or API with the exact current revision.' : null
 
   const save = useMutation({
-    mutationFn: (spec: AccessPointSpec) => putAccessPoint(spec, record.data?.revision ?? 0),
+    mutationFn: (spec: AccessPointSpec) => {
+      if (editing && !hasRevision) throw new Error(revisionError ?? 'Reload the current revision before editing.')
+      return putAccessPoint(spec, editing ? record.data!.revision : 0)
+    },
     onSuccess: (saved) => {
       queryClient.setQueryData(['access-point', saved.id], saved)
       void queryClient.invalidateQueries({ queryKey: ['access-points'] })
@@ -148,6 +153,7 @@ function AccessPointEditorForm() {
       <h1 className="text-2xl font-bold mb-4">{title}</h1>
       {editing && record.isLoading && <p role="status">Loading access point…</p>}
       {editing && record.isError && <LoadError error={record.error} what="this access point" onRetry={() => void record.refetch()} />}
+      {revisionError && <p role="alert" className="mb-4 text-sm text-status-warning-fg">{revisionError}</p>}
       {conflict && (
         <div role="alert" className="mb-4 rounded border border-status-warning-fg bg-status-warning-bg p-3 text-sm text-status-warning-fg">
           <p>{conflict}</p>
@@ -160,7 +166,7 @@ function AccessPointEditorForm() {
           initial={editing ? record.data!.spec : undefined}
           saving={save.isPending}
           serverError={error ?? undefined}
-          locked={!!conflict && editing}
+          locked={editing && (!!conflict || !hasRevision)}
           onSubmit={(spec) => { setConflict(null); setError(null); save.mutate(spec) }}
           onCancel={() => navigate(editing ? `/access-points/${encodeURIComponent(id!)}` : '/access-points')}
         />

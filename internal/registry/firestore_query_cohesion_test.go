@@ -329,6 +329,7 @@ func TestFirestoreIndexDefinitionsMatchActualSDKFields(t *testing.T) {
 		"deploy_history": models.DeployHistory{}, "usage_records": models.UsageRecord{},
 		"execution_runs": models.ExecutionRun{}, "delegations": models.Delegation{},
 		"skill_invocations": models.SkillInvocation{},
+		"module_resources":  resourceDoc{},
 	} {
 		if _, err := store.client.Collection(collection).Doc("schema").Set(ctx, model); err != nil {
 			t.Fatal(err)
@@ -373,18 +374,19 @@ func TestFirestoreIndexDefinitionsMatchActualSDKFields(t *testing.T) {
 		}
 	}
 	for name, fields := range map[string][]string{
-		"history_by_instance":            {"InstanceID", "Timestamp"},
-		"templates_by_plane":             {"Plane", "Name"},
-		"usage_by_model":                 {"ModelID", "Timestamp"},
-		"usage_by_agent":                 {"AgentID", "Timestamp"},
-		"usage_by_model_agent":           {"ModelID", "AgentID", "Timestamp"},
-		"execution_runs_by_tenant_agent": {"TenantID", "AgentID"},
-		"delegations_by_caller":          {"CallerAgentID", "StartedAt"},
-		"delegations_by_callee":          {"CalleeAgentID", "StartedAt"},
-		"delegations_by_trace":           {"TraceID", "StartedAt"},
-		"skills_by_agent":                {"AgentID", "StartedAt"},
-		"skills_by_name":                 {"SkillName", "StartedAt"},
-		"skills_by_agent_name":           {"AgentID", "SkillName", "StartedAt"},
+		"module_resources_by_namespace_id": {"tenant_id", "kind", "id"},
+		"history_by_instance":              {"InstanceID", "Timestamp"},
+		"templates_by_plane":               {"Plane", "Name"},
+		"usage_by_model":                   {"ModelID", "Timestamp"},
+		"usage_by_agent":                   {"AgentID", "Timestamp"},
+		"usage_by_model_agent":             {"ModelID", "AgentID", "Timestamp"},
+		"execution_runs_by_tenant_agent":   {"TenantID", "AgentID"},
+		"delegations_by_caller":            {"CallerAgentID", "StartedAt"},
+		"delegations_by_callee":            {"CalleeAgentID", "StartedAt"},
+		"delegations_by_trace":             {"TraceID", "StartedAt"},
+		"skills_by_agent":                  {"AgentID", "StartedAt"},
+		"skills_by_name":                   {"SkillName", "StartedAt"},
+		"skills_by_agent_name":             {"AgentID", "SkillName", "StartedAt"},
 	} {
 		if !reflect.DeepEqual(indexes[name], fields) {
 			t.Errorf("index %s fields=%v, query requires %v", name, indexes[name], fields)
