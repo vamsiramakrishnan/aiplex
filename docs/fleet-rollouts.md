@@ -74,7 +74,7 @@ Fields:
 - `access_point` is where a managed model turn or content-policy rehearsal must have happened to count as evidence.
 - `freshness` is required and a body without it, or with a value out of range, is refused. `stale_after_seconds` is from 300 (five minutes) to 2,592,000 (30 days). `offline_after_seconds` is from `stale_after_seconds` to 7,776,000 (90 days).
 - `required_evidence` must include `files`.
-- `rings` has 1 to 8 entries and `bundles` 1 to 3 (one per operating system). `display_name` is at most 128 bytes and `description` at most 512.
+- `rings` has 1 to 8 entries and `bundles` 1 to 3 (one per operating system). `display_name` is at most 128 bytes. A rollout has no `description` field (rings do), and an unknown field is refused.
 
 After creation:
 
@@ -225,8 +225,8 @@ Reason codes are bounded and carry no error text. A device or evidence status sh
 | `NO_ROLLOUT` | Device (`pending`) | No rollout covers the device's ring and operating system. |
 | `OFFLINE` | Device (`offline`) | The last device receipt is older than `offline_after_seconds`. |
 | `STALE` | Evidence (`stale`) | The observation is older than `stale_after_seconds`. |
-| `NOT_TARGETED` | Files (`pending`) | The device's ring has not been promoted to yet. |
-| `DIGEST_PENDING` | Files (`pending`) | The device converged on the previous bundle and waits for delivery of the expected one. |
+| `NOT_TARGETED` | Files (`pending`) | The device's ring has not been promoted to and its bundle names no `previous_digest`, so no digest is expected yet. When a `previous_digest` exists, a ring not yet promoted to expects that digest. |
+| `DIGEST_PENDING` | Files (`pending`) | The device converged on the other digest the rollout names and waits for the expected one: the previous digest in a promoted ring during a rollout, or the new digest in a ring not yet promoted to and during a rollback. |
 | `UNEXPECTED_DIGEST` | Files (`failed`) | The device converged on a bundle this rollout does not name. |
 | `BEFORE_CONVERGENCE` | Inference, content policy (`pending`) | The exchange started before the device's files converged on the expected bundle. |
 | `DEVELOPER_CHANGED` | Inference, content policy (`pending`) | The exchange was made by a developer other than the current sign-in. |
@@ -269,7 +269,7 @@ Each decision is stored in the rollout record, in the same revision as the state
 
 The record keeps the last 100 decisions. The audit log also records each decision request.
 
-**What a rollback does.** A rollback moves every promoted ring's expected bundle back to `previous_digest`. Deliver the rollback through your MDM with the bundles reversed (see [enrolling an existing laptop fleet](integrations-iap-wif-envoylite-mdm.md#enrolling-an-existing-laptop-fleet)). Each device reports its files again, and the rollout counts devices back on the previous bundle. If you stop delivery partway, devices on both bundles stay visible until you complete or resume it.
+**What a rollback does.** A rollback moves every promoted ring's expected bundle back to `previous_digest`. Deliver the rollback through your MDM with the bundles reversed (see [enrolling an existing laptop fleet](integrations-iap-wif-envoylite-mdm.md#enrolling-an-existing-laptop-fleet)). Each device reports its files again, and the rollout counts devices back on the previous bundle. If you stop delivery partway, devices on both bundles stay visible until you complete the rollback, which is the only decision a rolling-back rollout accepts (with `override_gate` if devices have not all reported the previous bundle). A rollback cannot be paused, resumed or undone; to go forward again, create a new rollout.
 
 **What a rollback does not do.** Rollback restores the previous approved endpoint policy files on devices that apply the previous bundle. Network policies administered independently, such as mandatory egress routing or provider allowlists, are not changed by a rollback and may still be active. Roll those back through their own owners.
 
@@ -333,7 +333,7 @@ aiplex fleet report content-policy --request-id <X-Aiplex-Request-Id>
 | `FLEET_ROLLOUT_IMMUTABLE` | 409 | An update changes `access_point`, `bundles` or `rings`. |
 | `FLEET_ROLLOUT_OVERLAP` | 409 | Another rollout that is not yet completed or rolled back covers a ring and operating system. |
 | `FLEET_ROLLOUT_ACTIVE` | 409 | Delete of a rollout that is not completed or rolled back. |
-| `FLEET_RING_IN_USE` | 409 | Delete of a ring that an enrolled device or a rollout references, or when that check cannot complete (a truncated scan or an unreadable rollout). |
+| `FLEET_RING_IN_USE` | 409 | Delete of a ring that an enrolled device or a rollout that is not completed or rolled back references, or when that check cannot complete (a truncated scan or an unreadable record). |
 | `FLEET_TRANSITION_INVALID` | 409 | The action does not apply to the rollout's state. |
 | `FLEET_GATE_UNMET` | 409 | A gate is not met and `override_gate` was not set. |
 | `FLEET_ROLLBACK_UNAVAILABLE` | 409 | A bundle has no `previous_digest`. |
@@ -343,7 +343,8 @@ aiplex fleet report content-policy --request-id <X-Aiplex-Request-Id>
 | `INVALID_PAGE` | 400 | A bad `limit` or `cursor` on a list route. |
 | `NOT_FOUND` | 404 | A ring, rollout or device that does not exist. |
 | `UNAUTHENTICATED` | 401 | No verified identity, including a receipt without a verified principal. |
-| `FORBIDDEN` | 403 | The caller's role does not allow the route. |
+| `ROLE_REQUIRED` | 403 | Route policy: the caller lacks the operator role (reads) or the administrator role (writes and decisions). A delegated agent (a credential with an actor) is refused on these routes even when its principal holds the role. |
+| `FORBIDDEN` | 403 | The handler's own role check, which route policy normally answers first. |
 | `REVISION_REQUIRED` | 428 | A device update, a delete or a decision without `If-Match`. |
 | `REVISION_CONFLICT` | 409 | `If-Match` is not the current revision. |
 | `FLEET_UNAVAILABLE` | 503 | The resource store failed. |
