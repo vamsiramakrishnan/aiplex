@@ -35,7 +35,7 @@ Every command resolves three things, in this order. The first source that is set
 | Setting | Order | Notes |
 | --- | --- | --- |
 | API URL | `--url`, then `AIPLEX_URL`, then the URL of the context, then `http://localhost:8080` | The last one is the default when nothing else is set. |
-| Token | `--token`, then `AIPLEX_TOKEN`, then the token stored for the context | A stored token that is within five minutes of expiry is refreshed first, when it has a refresh token. |
+| Token | `--token`, then `AIPLEX_TOKEN`, then the token stored for the context | A stored token that is within five minutes of its recorded expiry is refreshed first, when it has a refresh token. The refresh prints nothing and keeps the stored refresh token when the token endpoint does not send a new one. |
 | Context | `--context`, then `AIPLEX_CONTEXT`, then the current context | A name that does not exist stops the command with exit 2. |
 
 A context is a named URL and credential pair. The CLI keeps contexts in `~/.aiplex/config.json` and tokens in
@@ -108,11 +108,12 @@ recorded in `credentials.json`:
 | Past, with a refresh token stored and a URL on the context | `[INFO]` that the recorded expiry has passed and that the CLI will try to refresh the token on its next request, which is the identity check |
 | Past, with no refresh token or no URL on the context | `[WARN]` that the recorded expiry has passed, with `aiplex login --context <name>` (for a loopback API, such as `aiplex dev`, restart `aiplex dev`) |
 
-The recorded expiry is what the CLI wrote when it stored the token: 24 hours after `aiplex login` or a
-refresh, whatever the token's own lifetime, so a recorded expiry in the future does not mean the API still
-accepts the token. When the stored token is a JWT, doctor also reads its `exp` claim without verifying it. If
-that has passed while the recorded expiry is still more than five minutes away, or none is recorded, the CLI
-will not refresh the token yet, so doctor warns and names `aiplex login` (or a restart of `aiplex dev`).
+The recorded expiry is what the CLI wrote when it stored the token: the token's own `exp` claim when it is a JWT
+(read without verifying it), else the `expires_in` the sign-in or refresh returned, else 24 hours after it was
+stored. Credentials stored by an earlier CLI always recorded 24 hours. A recorded expiry in the future does not
+mean the API still accepts the token. When the stored token is a JWT, doctor also reads its `exp` claim. If that
+has passed while the recorded expiry is still more than five minutes away, or none is recorded, the CLI will not
+refresh the token yet, so doctor warns and names `aiplex login` (or a restart of `aiplex dev`).
 
 Only the API Server check says "Authenticated", after `GET /api/v1/iam/whoami` accepts the token. Doctor
 resolves the API URL without refreshing the stored token, so a refresh happens once, just before that check.

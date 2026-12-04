@@ -50,7 +50,7 @@ Examples:
 
 			// If --token was passed globally, just store it
 			if token != "" {
-				return storeToken(ctxName, token, "")
+				return storeToken(ctxName, token, "", 0)
 			}
 
 			fmt.Printf("Logging in to %s (%s)...\n\n", ctxName, ctx.URL)
@@ -91,7 +91,7 @@ Examples:
 			}
 
 			// Step 4: Store credentials
-			if err := storeToken(ctxName, tokenResp.AccessToken, tokenResp.RefreshToken); err != nil {
+			if err := storeToken(ctxName, tokenResp.AccessToken, tokenResp.RefreshToken, tokenResp.ExpiresIn); err != nil {
 				return err
 			}
 
@@ -203,16 +203,28 @@ func pollForToken(baseURL, deviceCode string, interval int) (*tokenResponse, err
 	}
 }
 
-func storeToken(contextName, accessToken, refreshTok string) error {
+func storeToken(contextName, accessToken, refreshTok string, expiresIn int) error {
+	dir, err := saveToken(contextName, accessToken, refreshTok, expiresIn)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Credentials stored in %s/credentials.json\n", dir)
+	return nil
+}
+
+// saveToken stores a token for a context without printing anything, so a
+// refresh in the middle of a command cannot add a line to its output. It
+// returns the configuration directory.
+func saveToken(contextName, accessToken, refreshTok string, expiresIn int) (string, error) {
 	creds, err := cliconfig.LoadCredentials()
 	if err != nil {
-		return fmt.Errorf("load credentials: %w", err)
+		return "", fmt.Errorf("load credentials: %w", err)
 	}
 
 	entry := &cliconfig.TokenEntry{
 		AccessToken: accessToken,
 		TokenType:   "bearer",
-		ExpiresAt:   time.Now().Add(24 * time.Hour).Format(time.RFC3339),
+		ExpiresAt:   tokenExpiry(accessToken, expiresIn, time.Now()).Format(time.RFC3339),
 	}
 	if refreshTok != "" {
 		entry.RefreshToken = refreshTok
@@ -221,12 +233,25 @@ func storeToken(contextName, accessToken, refreshTok string) error {
 	creds.SetToken(contextName, entry)
 
 	if err := creds.Save(); err != nil {
-		return fmt.Errorf("save credentials: %w", err)
+		return "", fmt.Errorf("save credentials: %w", err)
 	}
 
 	dir, _ := cliconfig.Dir()
-	fmt.Printf("Credentials stored in %s/credentials.json\n", dir)
-	return nil
+	return dir, nil
+}
+
+// tokenExpiry is the expiry the CLI records for a token, which decides when
+// it is refreshed: the token's own exp claim when it is a JWT (read without
+// verifying it; the API decides), else expires_in from the token response,
+// else 24 hours from now, the CLI's assumption when nothing states a lifetime.
+func tokenExpiry(accessToken string, expiresIn int, now time.Time) time.Time {
+	if exp, ok := jwtExpiry(accessToken); ok {
+		return exp.UTC()
+	}
+	if expiresIn > 0 {
+		return now.Add(time.Duration(expiresIn) * time.Second).UTC()
+	}
+	return now.Add(24 * time.Hour).UTC()
 }
 
 func logoutCmd() *cobra.Command {

@@ -75,8 +75,14 @@ func resolveTargetOpts(refresh bool) target {
 		// Refresh a token that has expired or expires within five minutes.
 		if refresh && entry.RefreshToken != "" && !t.ExpiresAt.IsZero() && time.Now().After(t.ExpiresAt.Add(-5*time.Minute)) && ctx != nil && ctx.URL != "" {
 			if tr, err := refreshToken(ctx.URL, entry.RefreshToken); err == nil && tr.AccessToken != "" {
-				_ = storeToken(t.Context, tr.AccessToken, tr.RefreshToken)
-				t.Token, t.ExpiresAt = tr.AccessToken, time.Time{}
+				// A token endpoint need not rotate the refresh token: keep
+				// the stored one when the answer carries none.
+				kept := tr.RefreshToken
+				if kept == "" {
+					kept = entry.RefreshToken
+				}
+				_, _ = saveToken(t.Context, tr.AccessToken, kept, tr.ExpiresIn)
+				t.Token, t.ExpiresAt = tr.AccessToken, tokenExpiry(tr.AccessToken, tr.ExpiresIn, time.Now())
 			}
 		}
 	}
