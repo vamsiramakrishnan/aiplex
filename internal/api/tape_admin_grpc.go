@@ -43,8 +43,8 @@ type GRPCTapeAdmin struct {
 
 // NewGRPCTapeAdmin reads TAPE_URL and dials lazily on first use. When
 // the env var is empty the constructor returns (nil, false) and
-// the server refuses operator actions outside development mode.
-// Explicit development mode may simulate those actions without Tape.
+// the server refuses operator actions with 503 TAPE_UNAVAILABLE, in
+// development mode too.
 func NewGRPCTapeAdmin() (*GRPCTapeAdmin, bool) {
 	url := os.Getenv("TAPE_URL")
 	if url == "" {

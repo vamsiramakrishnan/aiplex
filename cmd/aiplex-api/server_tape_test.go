@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/vamsiramakrishnan/aiplex/internal/api"
 	"github.com/vamsiramakrishnan/aiplex/internal/config"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 )
@@ -58,7 +59,9 @@ func TestProductionRunActionsWithoutTapeFailTruthfully(t *testing.T) {
 	}
 }
 
-func TestDevelopmentRunActionsWithoutTapeRemainSimulated(t *testing.T) {
+// Development mode has no Tape either, and refuses the same way: an action is
+// never reported as accepted when nothing was sent.
+func TestDevelopmentRunActionsWithoutTapeAreRefused(t *testing.T) {
 	t.Setenv("TAPE_URL", "")
 	s := newAuthzServer(t, func(cfg *config.Config) {
 		cfg.DevelopmentMode = true
@@ -72,11 +75,29 @@ func TestDevelopmentRunActionsWithoutTapeRemainSimulated(t *testing.T) {
 		t.Fatal(err)
 	}
 	response := s.do(t, http.MethodPost, "/api/v1/runs/"+runID+"/cancel", "", `{"reason":"test"}`)
-	if response.Code != http.StatusAccepted {
-		t.Fatalf("explicit development must preserve simulated actions: %d %s", response.Code, response.Body.String())
+	if response.Code != http.StatusServiceUnavailable {
+		t.Fatalf("development without Tape returned %d, want 503: %s", response.Code, response.Body.String())
+	}
+	var apiError models.APIError
+	if err := json.Unmarshal(response.Body.Bytes(), &apiError); err != nil || apiError.Code != "TAPE_UNAVAILABLE" {
+		t.Fatalf("want structured TAPE_UNAVAILABLE, got %s: %v", response.Body.String(), err)
 	}
 	audit, err := s.store.ListOperatorAudit(ctx, runID, 10)
-	if err != nil || len(audit) != 1 || audit[0].Status != "accepted" {
+	if err != nil || len(audit) != 1 || audit[0].Status != "failed" {
 		t.Fatalf("development action audit: %+v %v", audit, err)
 	}
+}
+
+// acceptingTapeAdmin answers success for every action without sending
+// anything. Tests inject it to reach an operator action's success path; the
+// server itself never uses one.
+type acceptingTapeAdmin struct{}
+
+func (acceptingTapeAdmin) Redrive(context.Context, string) error                { return nil }
+func (acceptingTapeAdmin) Reconcile(context.Context, string) error              { return nil }
+func (acceptingTapeAdmin) Cancel(context.Context, string, string) error         { return nil }
+func (acceptingTapeAdmin) Signal(context.Context, string, string, string) error { return nil }
+func (acceptingTapeAdmin) Compensate(context.Context, string) error             { return nil }
+func (acceptingTapeAdmin) CompactRun(context.Context, string) (api.TapeCompactResult, error) {
+	return api.TapeCompactResult{}, nil
 }
