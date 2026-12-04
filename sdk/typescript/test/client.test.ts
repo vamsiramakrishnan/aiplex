@@ -250,7 +250,7 @@ describe("AiplexClient", () => {
       expect(ae.code).toBe("transport_error");
       expect(ae.statusCode).toBeNull();
       expect(ae.message).toBe(
-        "aiplex: transport_error: request failed: ConnectError",
+        "aiplex: transport_error: request failed: ConnectError. Check the network connection and API URL.",
       );
       expect(ae.message).not.toContain(secret);
       expect(String(ae)).not.toContain(secret);

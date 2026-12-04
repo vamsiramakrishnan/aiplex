@@ -1,38 +1,22 @@
+import { assertCanonicalSpecification } from '@aiplex/sdk'
+import type { BudgetWire } from '@aiplex/sdk/wire'
+import { encodeResourceId, revisionHeader, stringifyJSON } from '@aiplex/sdk/transport'
 import { authenticatedRequest } from './client'
 
 // Budgets: team and project limits above per-caller quota, enforced by QuotaPlex.
 // Shapes mirror pkg/budgets (the specification), internal/api/budgets.go (the
-// status and preview answers) and sdk/aiplex/budgets.go. The server holds at most 24 budgets per tenant (pkg/budgets/budgets.go:34),
+// status and preview answers) and sdk/aiplex/budgets.go. The server holds at most 128 budgets per tenant (pkg/budgets/budgets.go:34),
 // and the page asks for one status per listed budget. Operators read; admins write.
 const base = '/api/v1/budgets'
 
 export interface GroupRef { source: string; id: string }
 
-export interface BudgetMembers {
-  groups?: GroupRef[] | null
-  principals?: string[] | null
-  agents?: string[] | null
-  client_registrations?: string[] | null
-  access_points?: string[] | null
-  projects?: string[] | null
-  [extra: string]: unknown
-}
-
-/**
- * The saved specification. The server refuses fields it does not know, but a newer
- * server may add some: the index signatures keep whatever the page did not model,
- * so an edit sends it back unchanged.
- */
-export interface BudgetSpec {
-  id: string
-  display_name?: string
-  parent?: string
-  limit: { unit: string; currency?: string; amount: string; [extra: string]: unknown }
-  window: { kind: string; unit?: string; time_zone?: string; hours?: number; [extra: string]: unknown }
+export type BudgetMembers = NonNullable<BudgetWire['members']> & { [extra: string]: unknown }
+/** The form keeps its legacy single-window row API; all server wire fields are retained. */
+export type BudgetSpec = Omit<BudgetWire, 'limit' | 'window' | 'members'> & {
+  limit: NonNullable<BudgetWire['limit']> & { [extra: string]: unknown }
+  window: NonNullable<BudgetWire['window']> & { [extra: string]: unknown }
   members?: BudgetMembers | null
-  on_unknown_cost?: string
-  include_tool_calls?: boolean
-  thresholds?: number[] | null
   [extra: string]: unknown
 }
 
@@ -87,13 +71,14 @@ export interface BudgetPreview {
 
 export const PLANES = ['llmplex', 'mcplex', 'a2aplex'] as const
 
-const ifMatch = (revision: number) => ({ 'If-Match': String(revision) })
-const path = (id: string) => `${base}/${encodeURIComponent(id)}`
+const ifMatch = (revision: number, deletion = false) => ({ 'If-Match': revisionHeader(revision, deletion) })
+const path = (id: string) => `${base}/${encodeResourceId(id)}`
 
 export async function listBudgets(): Promise<BudgetRecord[]> {
   const rows = await authenticatedRequest<BudgetRecord[] | null>(base)
   if (rows == null) return []
   if (!Array.isArray(rows) || rows.some((r) => !r || typeof r.id !== 'string' || !r.spec || typeof r.spec !== 'object')) throw new Error('Invalid budget list response')
+  for (const record of rows) assertCanonicalSpecification('Budget', record.spec)
   return rows
 }
 
@@ -104,14 +89,18 @@ export async function getBudgetStatus(id: string): Promise<BudgetStatus> {
 }
 
 /** Create (expectedRevision 0) or replace (the revision the page read). The server refuses a stale one with REVISION_CONFLICT. */
-export const putBudget = (spec: BudgetSpec, expectedRevision: number) =>
-  authenticatedRequest<BudgetRecord>(path(spec.id), { method: 'PUT', headers: ifMatch(expectedRevision), body: JSON.stringify(spec) })
+export const putBudget = (spec: BudgetSpec, expectedRevision: number) => {
+  assertCanonicalSpecification('Budget', spec)
+  return authenticatedRequest<BudgetRecord>(path(spec.id), { method: 'PUT', headers: ifMatch(expectedRevision), body: stringifyJSON(spec) })
+}
 
 export const deleteBudget = (id: string, revision: number) =>
-  authenticatedRequest<void>(path(id), { method: 'DELETE', headers: ifMatch(revision) })
+  authenticatedRequest<void>(path(id), { method: 'DELETE', headers: ifMatch(revision, true) })
 
-export const previewBudgets = (req: PreviewRequest) =>
-  authenticatedRequest<BudgetPreview>(`${base}/preview`, { method: 'POST', body: JSON.stringify(req) })
+export const previewBudgets = (req: PreviewRequest) => {
+  if (req.draft) assertCanonicalSpecification('Budget', req.draft)
+  return authenticatedRequest<BudgetPreview>(`${base}/preview`, { method: 'POST', body: stringifyJSON(req) })
+}
 
 export function errorStatus(error: unknown): number | undefined {
   const s = (error as { status?: unknown } | null)?.status

@@ -1,3 +1,5 @@
+import type { BudgetWire } from "./wire.js";
+import { assertCanonicalSpecification } from './wire-guards.js';
 /**
  * Types and parsers for the administrative operations: budgets, model
  * surface and tool connection writes, hook policies, usage configuration.
@@ -61,50 +63,11 @@ export interface GroupRef {
   id: string;
 }
 
-/** What a budget caps. `amount` is an exact decimal string. */
-export interface BudgetLimit {
-  /** tokens, requests or cost. */
-  unit: string;
-  currency?: string;
-  amount: string;
-}
-
-/** The budget period. */
-export interface BudgetWindowSpec {
-  /** calendar or tumbling. */
-  kind: string;
-  /** calendar: day, week or month. */
-  unit?: string;
-  /** calendar: IANA zone. */
-  time_zone?: string;
-  /** tumbling: window length in hours. */
-  hours?: number;
-}
-
-/** Who draws from the budget. A request draws when any selector matches. */
-export interface BudgetMembers {
-  groups?: GroupRef[];
-  principals?: string[];
-  agents?: string[];
-  client_registrations?: string[];
-  access_points?: string[];
-  projects?: string[];
-}
-
-/** The saved specification of a tenant budget (stored JSON). */
-export interface BudgetSpec {
-  id: string;
-  display_name?: string;
-  parent?: string;
-  limit: BudgetLimit;
-  window: BudgetWindowSpec;
-  members?: BudgetMembers;
-  /** deny (default) or allow_and_flag. */
-  on_unknown_cost?: string;
-  thresholds?: number[];
-  /** Cost budgets only: also count priced managed tool calls. Absent means the server default (not counted). */
-  include_tool_calls?: boolean;
-}
+/** Server-derived budget DTOs. Amounts remain exact strings; empty/null stay distinct. */
+export type BudgetLimit = NonNullable<BudgetWire["limit"]>;
+export type BudgetWindowSpec = NonNullable<BudgetWire["window"]>;
+export type BudgetMembers = NonNullable<BudgetWire["members"]>;
+export type BudgetSpec = BudgetWire & { [extension: string]: unknown };
 
 /** A stored budget with the revision to pass to {@link AiplexClient.putBudget} and `deleteBudget`. */
 export interface BudgetRecord {
@@ -118,12 +81,21 @@ export interface BudgetRecord {
 
 export function parseBudgetSpec(value: unknown, context = "BudgetSpec"): BudgetSpec {
   const obj = asObject(value, context);
+  assertCanonicalSpecification('Budget', obj);
   reqString(obj, "id", context);
-  const limit = reqObject(obj, "limit", context);
-  reqString(limit, "unit", `${context}.limit`);
-  reqString(limit, "amount", `${context}.limit`);
-  parseBudgetWindow(obj["window"], `${context}.window`);
-  return withoutNulls(obj) as unknown as BudgetSpec;
+  const validateWindow = (entry: Record<string, unknown>, label: string) => {
+    const limit = reqObject(entry, "limit", label);
+    reqString(limit, "unit", `${label}.limit`); reqString(limit, "amount", `${label}.limit`);
+    parseBudgetWindow(entry["window"], `${label}.window`);
+  };
+  if (Array.isArray(obj["windows"]) && obj["windows"].length > 0) {
+    for (const [i, value] of obj["windows"].entries()) {
+      const entry = asObject(value, `${context}.windows[${i}]`);
+      reqString(entry, "id", `${context}.windows[${i}]`);
+      validateWindow(entry, `${context}.windows[${i}]`);
+    }
+  } else validateWindow(obj, context);
+  return structuredClone(obj) as BudgetSpec;
 }
 
 /**
@@ -187,6 +159,7 @@ export interface BudgetPreviewInput {
 }
 
 export function toWireBudgetPreview(input: BudgetPreviewInput): Record<string, unknown> {
+  if (input.draft) assertCanonicalSpecification('Budget', input.draft);
   const body: Record<string, unknown> = { subject: input.subject };
   if (input.accessPoint !== undefined && input.accessPoint !== "") {
     body["access_point"] = input.accessPoint;

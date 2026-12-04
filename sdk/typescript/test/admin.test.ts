@@ -166,7 +166,7 @@ describe("admin operations", () => {
   });
 
   describe("null handling in specs", () => {
-    it("turns null members into absent ones, keeps unknown fields, never 0", async () => {
+    it("preserves budget nulls for replacement while legacy hook views keep optional normalization", async () => {
       api.route("GET", "/api/v1/budgets/team", {
         json: {
           id: "team",
@@ -175,9 +175,9 @@ describe("admin operations", () => {
         },
       });
       const b = await client.getBudget("team");
-      expect(b.spec.window.hours).toBeUndefined();
-      expect("hours" in b.spec.window).toBe(false);
-      expect(b.spec.thresholds).toBeUndefined();
+      expect(b.spec.window?.hours).toBeNull();
+      expect("hours" in b.spec.window!).toBe(true);
+      expect(b.spec.thresholds).toBeNull();
       expect((b.spec as Record<string, unknown>)["future_field"]).toEqual({ a: 1 });
       api.route("GET", "/api/v1/hooks/policies/pii", {
         json: { id: "pii", revision: 1, spec: { ...HOOK, hooks: [{ ...HOOK.hooks[0], timeout_ms: null }] } },

@@ -46,6 +46,7 @@ export {
 } from "./admin.js";
 export { AiplexError,type AiplexErrorInit } from "./errors.js";
 export {
+  type AccessPointAgent,
   type AccessPointModel,
   type CacheInfo,
   type ResponseCacheConfig,
@@ -84,6 +85,7 @@ export {
   type UsageTotals,
   type Whoami,
   formatMinorDecimal,
+  parseAccessPointAgent,
   parseAccessPointModel,
   parseRoutingBackend,
   parseAccessPointRecord,
@@ -127,3 +129,12 @@ export {
   type SubjectKind,
   type UsageFilter,
 } from "./client.js";
+
+export type { CapabilityAvailability, CapabilityList } from "./wire.js";
+export { parseCapabilityList } from "./models.js";
+
+export type { ResourcePage } from "./models.js";
+
+export type { AccessPointCallerView } from "./models.js";
+export { parseAccessPointCallerView } from "./models.js";
+export { assertCanonicalSpecification } from './wire-guards.js';

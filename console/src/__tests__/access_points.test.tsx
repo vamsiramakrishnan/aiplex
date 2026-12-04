@@ -730,3 +730,50 @@ describe('routing panel', () => {
   })
 })
 
+
+
+describe('lossless access point edits', () => {
+  it('keeps model cache, tool rules, skill extensions and nested QoS fields when renaming', async () => {
+    const saved = { ...spec,
+      models: [{ ...spec.models![0], cache: { ttl: '5m', scope: 'principal' }, future_route: { revision: '1' } }],
+      tools: [{ connection_ref: 'github', rules: [{ id: 'deny-write', when: 'true', effect: 'deny' }] }],
+      skills: [{ instance_ref: 'runbooks', future_skill: { retained: true } }],
+      qos: { ...spec.qos!, limits: { ...spec.qos!.limits!, future_limit: 7 } },
+      min_skill_trust_tier: 'trusted', min_agent_trust_tier: 'verified', project: 'research', labels: { team: 'eng' },
+    } as api.AccessPointSpec
+    vi.mocked(api.getAccessPoint).mockResolvedValue({ ...record, spec: saved })
+    show('/access-points/ide-team/edit')
+    fireEvent.change(await screen.findByLabelText('Display name'), { target: { value: 'Renamed' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+    await waitFor(() => expect(api.putAccessPoint).toHaveBeenCalled())
+    const sent = vi.mocked(api.putAccessPoint).mock.calls[0][0]
+    expect(sent.models).toEqual(saved.models)
+    expect(sent.tools).toEqual(saved.tools)
+    expect(sent.skills).toEqual(saved.skills)
+    expect(sent.qos).toEqual(saved.qos)
+    expect(sent).toMatchObject({ display_name: 'Renamed', min_skill_trust_tier: 'trusted', min_agent_trust_tier: 'verified', project: 'research', labels: { team: 'eng' } })
+  })
+})
+
+
+describe('access point editor revision and routing safety', () => {
+  it.each([undefined, 0, Number.MAX_SAFE_INTEGER + 1])('blocks an edit when the fetched revision is not safely usable (%s)', async (revision) => {
+    vi.mocked(api.getAccessPoint).mockResolvedValue({ ...record, revision } as api.AccessPointRecord)
+    show('/access-points/ide-team/edit')
+    expect(await screen.findByText(/saved revision is missing or cannot be represented safely/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Save changes' })).toBeDisabled()
+    expect(api.putAccessPoint).not.toHaveBeenCalled()
+  })
+
+  it('allows a display-name edit for routed models while preserving every backend', async () => {
+    const saved = { ...spec, models: [{ name: 'routed', backends: [{ surface_ref: 'vertex-global', native_model: 'gemini-2.5-pro', priority: 0, weight: 2 }], routing: { strategy: 'priority' }, cache: { ttl: '5m', scope: 'principal' } }] } as api.AccessPointSpec
+    vi.mocked(api.getAccessPoint).mockResolvedValue({ ...record, spec: saved })
+    show('/access-points/ide-team/edit')
+    fireEvent.change(await screen.findByLabelText('Display name'), { target: { value: 'Routed team' } })
+    expect(screen.getByText(/Saved routing and backend settings are preserved/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+    await waitFor(() => expect(api.putAccessPoint).toHaveBeenCalled())
+    expect(vi.mocked(api.putAccessPoint).mock.calls[0][0].models).toEqual(saved.models)
+    expect(vi.mocked(api.putAccessPoint).mock.calls[0][1]).toBe(3)
+  })
+})
