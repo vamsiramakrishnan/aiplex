@@ -42,8 +42,8 @@ func objectSchema(required []string, props map[string]any) map[string]any {
 }
 
 var (
-	sinceDesc      = "Start of the window: a duration such as 24h or 7d, or an RFC 3339 time. Default 7d (omitted automatically when an exact request_id, client_request_id, or trace_id is given)."
-	untilDesc      = "End of the window (exclusive): a duration such as 1h or an RFC 3339 time."
+	sinceDesc          = "Start of the window: a duration such as 24h or 7d, or an RFC 3339 time. Default 7d (omitted automatically when an exact request_id, client_request_id, or trace_id is given)."
+	untilDesc          = "End of the window (exclusive): a duration such as 1h or an RFC 3339 time."
 	clientEnumVals     = []string{"generic", "claude-code", "codex", "gemini-cli", "antigravity", "antigravity-acp", "branchyard"}
 	planeEnumVals      = []string{"llmplex", "mcplex", "a2aplex", "skillsplex"}
 	statusEnumVals     = []string{"ok", "error", "denied", "unknown"}
@@ -517,35 +517,6 @@ var tools = []tool{
 			})
 		},
 	},
-}
-
-func toolByName(name string) (tool, bool) {
-	for _, t := range tools {
-		if t.name == name {
-			return t, true
-		}
-	}
-	return tool{}, false
-}
-
-func toolDefinitions() []any {
-	out := make([]any, 0, len(tools))
-	for _, t := range tools {
-		out = append(out, map[string]any{
-			"name":        t.name,
-			"title":       t.title,
-			"description": t.description,
-			"inputSchema": t.schema,
-			"annotations": map[string]any{
-				"title":           t.title,
-				"readOnlyHint":    true,
-				"destructiveHint": false,
-				"idempotentHint":  true,
-				"openWorldHint":   false,
-			},
-		})
-	}
-	return out
 }
 
 // ownFilter scopes a usage query to the caller's own principal and window.

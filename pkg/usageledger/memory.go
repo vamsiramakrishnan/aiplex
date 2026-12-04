@@ -156,9 +156,13 @@ func (s *MemoryStore) List(ctx context.Context, tenant string, q Query) (Page, e
 	defer s.mu.RUnlock()
 	page := Page{Records: []Record{}}
 	for _, r := range s.tenants[tenant] {
+		if err := ctx.Err(); err != nil {
+			return Page{}, err
+		}
 		if position != nil && !position.After(r) {
 			continue
 		}
+		page.Scanned++
 		if r.TenantID != tenant || s.expired(r) || !q.Filter.Matches(r) {
 			continue
 		}

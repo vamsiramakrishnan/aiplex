@@ -1,7 +1,6 @@
 package modelapi
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -735,8 +734,7 @@ func (g *Gateway) observeJSON(ctx context.Context, owner Owner, op Operation, da
 // when a stream ends without a terminal usage event, and never marks
 // intermediate chunks or errored/truncated streams as terminal.
 func (g *Gateway) copySSE(w http.ResponseWriter, r *http.Request, reader io.Reader, owner Owner, op Operation) {
-	input := bufio.NewReaderSize(reader, 32<<10)
-	event := bytes.Buffer{}
+	input := newSSEFrameReader(reader, g.maxSSEFrameBytes())
 	unwrap := shouldUnwrapBusinessAICodeResponse(r.Context(), g.surface)
 	seenTerminal, seenDone, seenError, cleanEOF := false, false, false, false
 	var pendingTerminal *UsageObservation
@@ -746,20 +744,13 @@ func (g *Gateway) copySSE(w http.ResponseWriter, r *http.Request, reader io.Read
 			g.emitLegacy(r.Context(), owner, pendingTerminal)
 		}
 	}()
-	maxFrame := g.maxSSEFrameBytes()
 	for {
-		chunk, e := input.ReadSlice('\n')
-		if event.Len()+len(chunk) > maxFrame {
-			return
-		}
-		_, _ = event.Write(chunk)
-		complete := bytes.Equal(chunk, []byte("\n")) || bytes.Equal(chunk, []byte("\r\n"))
-		if complete || e == io.EOF {
-			if event.Len() > 0 {
-				if !complete && e == io.EOF {
+		raw, e := input.Next(r.Context(), 0)
+		if e == nil || errors.Is(e, io.ErrUnexpectedEOF) {
+			if len(raw) > 0 {
+				if e != nil {
 					seenError = true
 				}
-				raw := event.Bytes()
 				if err := g.observeSSEFrame(r.Context(), owner, op, raw, &seenTerminal, &seenDone, &seenError, &pendingTerminal); err != nil {
 					return
 				}
@@ -773,10 +764,9 @@ func (g *Gateway) copySSE(w http.ResponseWriter, r *http.Request, reader io.Read
 				if flush, ok := w.(http.Flusher); ok {
 					flush.Flush()
 				}
-				event.Reset()
 			}
 		}
-		if e != nil && !errors.Is(e, bufio.ErrBufferFull) {
+		if e != nil {
 			if errors.Is(e, io.EOF) && r.Context().Err() == nil {
 				cleanEOF = true
 			}

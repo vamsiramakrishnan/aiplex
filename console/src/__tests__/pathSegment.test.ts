@@ -8,34 +8,32 @@ beforeEach(() => { global.fetch = fetchMock as never; fetchMock.mockReset(); loc
 afterEach(() => { global.fetch = original })
 
 describe('pathSegment', () => {
-  it.each(['', '.', '..', 'a/b', 'a\\b', 'a?b', 'a#b', 'a\nb', 'a\u0000b', 'a\u007fb'])('refuses %j', (id) => {
-    expect(() => pathSegment(id)).toThrow(/not a valid ID/)
+  it.each(['', '.', '..', 'a/b', 'a%2Fb', 'a%252Fb', 'a\\b', 'a?b', 'a#b', 'a\nb', 'a\u0000b', 'a\u007fb'])('refuses %j', (id) => {
+    expect(() => pathSegment(id)).toThrow(TypeError)
   })
   it('encodes other IDs as Go prints a path, leaving : and @ raw', () => {
     expect(pathSegment('run-1')).toBe('run-1')
     expect(pathSegment('user:alice@example.com')).toBe('user:alice@example.com')
-    expect(pathSegment('a%2Fb')).toBe('a%252Fb')
     expect(pathSegment('...')).toBe('...')
   })
   it('stops typed lookups before any request', () => {
-    expect(() => quotaAttempt('..')).toThrow(/not a valid ID/)
-    expect(() => quotaReconciliation('a/b')).toThrow(/not a valid ID/)
+    expect(() => quotaAttempt('..')).toThrow(TypeError)
+    expect(() => quotaReconciliation('a/b')).toThrow(TypeError)
     expect(fetchMock).not.toHaveBeenCalled()
   })
 })
 
 describe('pathId', () => {
-  it.each(['', '.', '..'])('refuses %j', (id) => {
-    expect(() => pathId(id)).toThrow(/not a valid ID/)
+  it.each(['', '.', '..', 'a/b', 'a%2fb', '%252e%252e', 'a b%c'])('refuses %j', (id) => {
+    expect(() => pathId(id)).toThrow(TypeError)
   })
   it('encodes everything else as Go prints a path', () => {
-    expect(pathId('a/b')).toBe('a%2Fb')
     expect(pathId('a?b#c')).toBe('a%3Fb%23c')
     expect(pathId('user:alice@example.com')).toBe('user:alice@example.com')
     // Go leaves these sub-delimiters raw in a path and escapes ! ' ( ) *.
     expect(pathId("$&+,;=")).toBe("$&+,;=")
     expect(pathId("a!b'c(d)e*f")).toBe('a%21b%27c%28d%29e%2Af')
-    expect(pathId('a b%c')).toBe('a%20b%25c')
+    expect(pathId('a b')).toBe('a%20b')
     expect(pathId('é')).toBe('%C3%A9')
     expect(pathId('...')).toBe('...')
   })
@@ -45,7 +43,7 @@ describe('pathId', () => {
     expect(String(fetchMock.mock.calls[0][0])).toMatch(/\/api\/v1\/agents\/svc@example$/)
   })
   it('stops a dot-segment ID before any request', () => {
-    expect(() => getAgent('..')).toThrow(/not a valid ID/)
+    expect(() => getAgent('..')).toThrow(TypeError)
     expect(fetchMock).not.toHaveBeenCalled()
   })
 })

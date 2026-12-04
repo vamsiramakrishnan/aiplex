@@ -45,6 +45,7 @@ Use `aiplex dev --quota` to exercise request limits locally. On a deployment, en
 | Operator question | Command |
 | --- | --- |
 | Which budgets apply to this group and access point? | `aiplex budgets preview --group eng --access-point local` |
+| The same, for a group of another user identity provider? | `aiplex budgets preview --group eng --group-provider entra --access-point local` |
 | What is spent, reserved and still available? | `aiplex budgets status <budget-id>` |
 | Which policy is active? | `aiplex quota policy` |
 | What happened to an admission? | `aiplex quota attempt <id>` |

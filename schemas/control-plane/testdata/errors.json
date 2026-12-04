@@ -1,0 +1,109 @@
+{
+  "description": "How every AIPlex client classifies a refused API call. Each case is a response the API sends today; source names where. The Go, Python and TypeScript SDK tests read this file, so the three clients decide the same way. A client keys a stale revision on the code REVISION_CONFLICT, whatever the status: access points, budgets and other revisioned resources answer 409, configuration objects (agents, model routes, role bindings, user scopes), tenants and alert webhooks answer 412. Other 409 refusals are not revision conflicts: sending the same change again after re-reading does not help. A missing revision is 428 with REVISION_REQUIRED or PRECONDITION_REQUIRED. retry_after_seconds is null when the response has no Retry-After header.",
+  "cases": [
+    {
+      "name": "stale revision on a budget",
+      "source": "internal/api/budgets.go budgetStoreError",
+      "status": 409,
+      "headers": {},
+      "body": {"code": "REVISION_CONFLICT", "message": "resource revision changed", "request_id": "req-budget"},
+      "expect": {"code": "REVISION_CONFLICT", "revision_conflict": true, "revision_required": false, "retry_after_seconds": null, "request_id": "req-budget"}
+    },
+    {
+      "name": "stale revision on a configuration object",
+      "source": "internal/api/configuration.go configurationExpected",
+      "status": 412,
+      "headers": {},
+      "body": {"code": "REVISION_CONFLICT", "message": "configuration changed; reload before retrying", "request_id": "req-agent"},
+      "expect": {"code": "REVISION_CONFLICT", "revision_conflict": true, "revision_required": false, "retry_after_seconds": null, "request_id": "req-agent"}
+    },
+    {
+      "name": "412 from an intermediary, with no AIPlex code",
+      "source": "a proxy or older server answering If-Match without a JSON body",
+      "status": 412,
+      "headers": {"Content-Type": "text/plain"},
+      "text": "Precondition Failed",
+      "expect": {"code": "unknown", "revision_conflict": true, "revision_required": false, "retry_after_seconds": null, "request_id": null}
+    },
+    {
+      "name": "QuotaPlex is not enabled",
+      "source": "internal/api/budgets.go (PUT /api/v1/budgets/{id})",
+      "status": 409,
+      "headers": {},
+      "body": {"code": "QUOTAPLEX_REQUIRED", "message": "budgets are enforced by QuotaPlex, which is not enabled for this tenant; enable the quotaplex module first"},
+      "expect": {"code": "QUOTAPLEX_REQUIRED", "revision_conflict": false, "revision_required": false, "retry_after_seconds": null, "request_id": null}
+    },
+    {
+      "name": "budget still has children",
+      "source": "internal/api/budgets.go (DELETE /api/v1/budgets/{id})",
+      "status": 409,
+      "headers": {},
+      "body": {"code": "BUDGET_HAS_CHILDREN", "message": "budget \"team\" is the parent of \"team-a\"; delete or re-parent its children first"},
+      "expect": {"code": "BUDGET_HAS_CHILDREN", "revision_conflict": false, "revision_required": false, "retry_after_seconds": null, "request_id": null}
+    },
+    {
+      "name": "record already exists",
+      "source": "internal/api/a2a.go (POST /api/v1/a2a/delegations)",
+      "status": 409,
+      "headers": {},
+      "body": {"code": "ALREADY_EXISTS", "message": "delegation record already exists"},
+      "expect": {"code": "ALREADY_EXISTS", "revision_conflict": false, "revision_required": false, "retry_after_seconds": null, "request_id": null}
+    },
+    {
+      "name": "budget write without If-Match",
+      "source": "internal/api/budgets.go",
+      "status": 428,
+      "headers": {},
+      "body": {"code": "REVISION_REQUIRED", "message": "If-Match revision required"},
+      "expect": {"code": "REVISION_REQUIRED", "revision_conflict": false, "revision_required": true, "retry_after_seconds": null, "request_id": null}
+    },
+    {
+      "name": "configuration write without If-Match",
+      "source": "internal/api/configuration.go configurationExpected",
+      "status": 428,
+      "headers": {},
+      "body": {"code": "PRECONDITION_REQUIRED", "message": "read the current revision and supply If-Match"},
+      "expect": {"code": "PRECONDITION_REQUIRED", "revision_conflict": false, "revision_required": true, "retry_after_seconds": null, "request_id": null}
+    },
+    {
+      "name": "rate limited",
+      "source": "internal/api/middleware.go",
+      "status": 429,
+      "headers": {"Retry-After": "60", "X-Request-Id": "req-limit"},
+      "body": {"code": "RATE_LIMITED", "message": "rate limit exceeded; retry after 60 seconds"},
+      "expect": {"code": "RATE_LIMITED", "revision_conflict": false, "revision_required": false, "retry_after_seconds": 60, "request_id": "req-limit"}
+    },
+    {
+      "name": "plain-text refusal on an access point, code in the header",
+      "source": "internal/api/access_point_mcp.go via pkg/errorcode.Refuse",
+      "status": 405,
+      "headers": {"Content-Type": "text/plain; charset=utf-8", "X-Aiplex-Error-Code": "METHOD_NOT_ALLOWED", "X-Aiplex-Request-Id": "req-ap"},
+      "text": "this MCP endpoint accepts POST only\n",
+      "expect": {"code": "METHOD_NOT_ALLOWED", "revision_conflict": false, "revision_required": false, "retry_after_seconds": null, "request_id": "req-ap"}
+    },
+    {
+      "name": "MCP tenant suspension retains the symbolic authority code",
+      "source": "internal/api/access_point_mcp.go writeMCPAuthorityFailure",
+      "status": 403,
+      "headers": {"X-Aiplex-Error-Code": "TENANT_SUSPENDED", "X-Aiplex-Request-Id": "req-tenant-suspended"},
+      "body": {"jsonrpc": "2.0", "id": "discovery", "error": {"code": -32001, "message": "tenant is suspended", "data": {"http_status": 403, "reason": "tenant_suspended"}}},
+      "expect": {"code": "TENANT_SUSPENDED", "revision_conflict": false, "revision_required": false, "retry_after_seconds": null, "request_id": "req-tenant-suspended"}
+    },
+    {
+      "name": "MCP authority outage retains the symbolic authority code",
+      "source": "internal/api/access_point_mcp.go writeMCPAuthorityFailure",
+      "status": 503,
+      "headers": {"X-Aiplex-Error-Code": "AUTHORIZATION_UNAVAILABLE", "X-Aiplex-Request-Id": "req-authority-unavailable"},
+      "body": {"jsonrpc": "2.0", "id": "discovery", "error": {"code": -32603, "message": "current execution authority is unavailable", "data": {"http_status": 503, "reason": "authorization_unavailable"}}},
+      "expect": {"code": "AUTHORIZATION_UNAVAILABLE", "revision_conflict": false, "revision_required": false, "retry_after_seconds": null, "request_id": "req-authority-unavailable"}
+    },
+    {
+      "name": "MCP tenant generation conflict is not a resource revision conflict",
+      "source": "internal/api/access_point_mcp.go writeMCPAuthorityFailure",
+      "status": 409,
+      "headers": {"X-Aiplex-Error-Code": "TENANT_CHANGED", "X-Aiplex-Request-Id": "req-tenant-changed"},
+      "body": {"jsonrpc": "2.0", "id": "discovery", "error": {"code": -32603, "message": "tenant directory changed; start a new request", "data": {"http_status": 409, "reason": "tenant_changed"}}},
+      "expect": {"code": "TENANT_CHANGED", "revision_conflict": false, "revision_required": false, "retry_after_seconds": null, "request_id": "req-tenant-changed"}
+    }
+  ]
+}

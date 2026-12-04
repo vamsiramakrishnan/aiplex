@@ -9,9 +9,12 @@ This page is generated from the output of `aiplex --help` for the CLI built from
 ```text
 Shows where the CLI sends requests and with which token (and where each came
 from: a flag, AIPLEX_URL / AIPLEX_TOKEN, or the context), then asks the API who
-that token is: subject, email, roles and grants.
+that token is: the principal (its canonical ID, with the email or name as a
+label), the delegated actor and the OAuth client when the token names them,
+the tenant the request resolved to, and the groups, roles and grants.
 
---server (or -o json|yaml) prints only the API's answer, for scripts.
+--server (or -o json|yaml) prints only the API's answer, for scripts. It keeps
+every field the API returned, including ones this CLI version does not show.
 
 Usage:
   aiplex whoami [flags]
@@ -23,7 +26,7 @@ Examples:
 
 Flags:
   -h, --help     help for whoami
-      --server   Print only the API's identity answer (principal ID, groups, roles, scopes)
+      --server   Print only the API's whoami answer, with every field it returned (identity, tenant, roles, grants)
 
 Global Flags:
       --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)

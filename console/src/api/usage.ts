@@ -1,14 +1,16 @@
-import { authenticatedRequest, pathId } from './client'
+import type { components, UsageFilterWire } from '@aiplex/sdk/wire'
+import { encodeResourceId, parseJSON, queryParams, revisionHeader, stringifyJSON } from '@aiplex/sdk/transport'
+import { authenticatedRequest } from './client'
 
 // Usage ledger client. The ledger distinguishes unknown from zero: a null
 // `usage`, a null counter, and a cost with basis "unknown" all mean the
 // platform could not establish the value. Nothing here substitutes 0 for them.
 const base = '/api/v1/usage'
 
-export type Plane = 'llmplex' | 'mcplex' | 'a2aplex'
+export type Plane = 'llmplex' | 'mcplex' | 'a2aplex' | 'skillsplex'
 export type Status = 'ok' | 'error' | 'denied' | 'unknown'
 /** reported is a cost the client's own telemetry reported (the sender's estimate); it is never a settled or an AIPlex-priced figure. */
-export type Basis = 'settled' | 'estimated' | 'reported' | 'unknown'
+export type Basis = 'settled' | 'estimated' | 'reported' | 'cached' | 'unknown'
 // int64 counters beyond the browser-safe range arrive as decimal strings so
 // no digit is lost; everything else is a plain number.
 export type Count = number | string
@@ -66,7 +68,7 @@ export interface UsageCost {
   backfilled_at?: string
 }
 
-export interface UsageRecord {
+interface UsageRecordView {
   id: string
   tenant_id: string
   started_at: string
@@ -128,6 +130,8 @@ export interface UsageRecord {
   cost: UsageCost
 }
 
+export type UsageRecord = UsageRecordView & Partial<Omit<components['schemas']['UsageRecord'], keyof UsageRecordView>>
+
 export interface UsageHooks {
   decision: 'allow' | 'deny' | 'transform' | 'error' | 'skipped'
   fail_open_used?: boolean
@@ -135,35 +139,12 @@ export interface UsageHooks {
   results?: { id: string; type: string; phase: string; decision: string; rules?: { id: string; count: Count }[]; duration_ms?: Count; fail_open_used?: boolean }[]
 }
 
-export interface UsagePage { records: UsageRecord[]; next_cursor?: string }
+export interface UsagePage { records: UsageRecord[]; next_cursor?: string; scanned?: number }
 
-export interface UsageFilter {
-  plane?: string
-  provider?: string
-  model_id?: string
-  tool_name?: string
-  actor_id?: string
-  principal_id?: string
-  client_id?: string
-  access_point_id?: string
-  caller_kind?: string
-  status?: string
-  source?: string
-  /** Failure class of an error record, for example rate_limited or invalid_request. */
-  error_class?: string
-  /** lower_bound, ambiguous or partial for records whose counters are not final; none for exact ones. */
-  usage_bound?: string
-  /** "true" for provider batch exchanges, "false" for everything else. */
-  batch?: string
-  /** Reported records from one client. */
-  harness?: string
-  /** allow, deny, transform, error, skipped or none. */
-  hook_decision?: string
-  since?: string
-  until?: string
-}
+/** Accept the existing form's string boolean and the generated wire boolean. */
+export type UsageFilter = Omit<UsageFilterWire, 'batch'> & { batch?: string | boolean }
 
-export const GROUP_FIELDS = ['plane', 'provider', 'model_id', 'tool_name', 'actor_id', 'principal_id', 'client_id', 'access_point_id', 'caller_kind', 'status', 'source', 'error_class', 'usage_bound', 'batch', 'hook_decision', 'harness'] as const
+export const GROUP_FIELDS = ['plane', 'provider', 'resource_id', 'operation', 'model_id', 'tool_name', 'skill', 'resource_digest', 'budget', 'actor_id', 'principal_id', 'client_id', 'access_point_id', 'caller_kind', 'status', 'source', 'error_class', 'usage_bound', 'batch', 'hook_decision', 'harness'] as const
 /** A record field, or a record tag written tag:<key>. */
 export type GroupField = (typeof GROUP_FIELDS)[number] | `tag:${string}`
 export type Bucket = '' | 'hour' | 'day'
@@ -200,6 +181,9 @@ export interface SummaryGroup {
 }
 export interface FeedbackTotals { records: Count; without_feedback: Count; positive: Count; negative: Count; neutral: Count; average_score: number | null }
 export interface UsageSummary {
+  records_examined?: Count
+  pages_read?: number
+  scan_limit_reason?: string
   group_by: GroupField[]; bucket?: string; groups: SummaryGroup[]; records_scanned: Count; truncated: boolean
   /** True when managed and reported records are separate groups (the source key was added). */
   source_split?: boolean
@@ -248,17 +232,8 @@ export interface PriceResource { id: string; revision: number; spec: ModelPrice 
 
 // ---- exact decoding ------------------------------------------------------
 
-const JSON_TOKEN = /"(?:\\.|[^"\\])*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g
-const MAX_SAFE = BigInt(Number.MAX_SAFE_INTEGER)
-
-/** Parses JSON, turning integers outside the browser-safe range into strings. */
-export function parseUsageJSON(text: string): unknown {
-  return JSON.parse(text.replace(JSON_TOKEN, (token) => {
-    if (token[0] === '"' || !/^-?\d+$/.test(token)) return token
-    const n = BigInt(token)
-    return n > MAX_SAFE || n < -MAX_SAFE ? `"${token}"` : token
-  }))
-}
+/** Exact counter decoding is shared; the browser view retains decimal strings. */
+export function parseUsageJSON(text: string): unknown { return parseJSON(text, 'string') }
 
 function usageRequest<T>(path: string, init?: RequestInit): Promise<T> {
   return authenticatedRequest<T>(`${base}${path}`, init, async (response) => parseUsageJSON(await response.text()) as T)
@@ -270,11 +245,7 @@ export function errorStatus(e: unknown): number | undefined {
   return typeof status === 'number' ? status : undefined
 }
 
-export function filterParams(filter: UsageFilter): URLSearchParams {
-  const params = new URLSearchParams()
-  for (const [name, value] of Object.entries(filter)) if (value) params.set(name, value)
-  return params
-}
+export function filterParams(filter: UsageFilter): URLSearchParams { return queryParams(filter) }
 
 export const listUsageRecords = (filter: UsageFilter, limit = 50, cursor = '') => {
   const params = filterParams(filter)
@@ -282,11 +253,11 @@ export const listUsageRecords = (filter: UsageFilter, limit = 50, cursor = '') =
   if (cursor) params.set('cursor', cursor)
   return usageRequest<UsagePage>(`/records?${params}`)
 }
-export const getUsageRecord = (id: string) => usageRequest<UsageRecordDetail>(`/records/${pathId(id)}`)
+export const getUsageRecord = (id: string) => usageRequest<UsageRecordDetail>(`/records/${encodeResourceId(id)}`)
 export const getUsageConfig = () => usageRequest<UsageConfig>('/config')
 /** Adds feedback (append-only; the newest entry is the record's current feedback). score is between -1 and 1. */
 export const postFeedback = (id: string, score: number, label = '') =>
-  usageRequest<UsageFeedback>(`/records/${pathId(id)}/feedback`, { method: 'POST', body: JSON.stringify(label ? { score, label } : { score }) })
+  usageRequest<UsageFeedback>(`/records/${encodeResourceId(id)}/feedback`, { method: 'POST', body: JSON.stringify(label ? { score, label } : { score }) })
 export const usageSummary = (filter: UsageFilter, groupBy: readonly GroupField[], bucket: Bucket = '', options: { feedback?: boolean } = {}) => {
   const params = filterParams(filter)
   if (groupBy.length) params.set('group_by', groupBy.join(','))
@@ -295,12 +266,12 @@ export const usageSummary = (filter: UsageFilter, groupBy: readonly GroupField[]
   return usageRequest<UsageSummary>(`/summary?${params}`)
 }
 export const listPrices = () => usageRequest<PriceResource[]>('/prices/')
-export const getPrice = (id: string) => usageRequest<PriceResource>(`/prices/${pathId(id)}`)
+export const getPrice = (id: string) => usageRequest<PriceResource>(`/prices/${encodeResourceId(id)}`)
 /** Revision 0 creates; any other value must be the current revision. */
 export const putPrice = (price: ModelPrice, revision: number) =>
-  usageRequest<PriceResource>(`/prices/${pathId(price.id)}`, { method: 'PUT', headers: { 'If-Match': `"${revision}"` }, body: JSON.stringify(price) })
+  usageRequest<PriceResource>(`/prices/${encodeResourceId(price.id)}`, { method: 'PUT', headers: { 'If-Match': revisionHeader(revision, false, true) }, body: stringifyJSON(price) })
 export const deletePrice = (id: string, revision: number) =>
-  usageRequest<void>(`/prices/${pathId(id)}`, { method: 'DELETE', headers: { 'If-Match': `"${revision}"` } })
+  usageRequest<void>(`/prices/${encodeResourceId(id)}`, { method: 'DELETE', headers: { 'If-Match': revisionHeader(revision, true, true) } })
 
 // ---- time ranges ---------------------------------------------------------
 

@@ -6,13 +6,15 @@ import { Button } from './Button'
  * The inline confirm step for a destructive action. `message` names the object and the consequence.
  * Focus moves to the confirm button on mount; Escape cancels. Give `colSpan` to render it as a full-width table row.
  */
-export function ConfirmAction({ message, confirmLabel = 'Confirm delete', pendingLabel = 'Working…', onConfirm, onCancel, pending, error, colSpan }: {
+export function ConfirmAction({ message, confirmLabel = 'Confirm delete', pendingLabel = 'Working…', onConfirm, onCancel, pending, disabledReason, error, colSpan }: {
   message: ReactNode
   confirmLabel?: string
   pendingLabel?: string
   onConfirm: () => void
   onCancel: () => void
   pending?: boolean
+  /** Disable confirmation while allowing the operator to dismiss it. */
+  disabledReason?: string
   /** A failure or conflict notice, shown under the buttons. */
   error?: ReactNode
   /** Inside a table: the number of columns to span. Renders <tr><td>. */
@@ -34,7 +36,7 @@ export function ConfirmAction({ message, confirmLabel = 'Confirm delete', pendin
     <div role="alertdialog" aria-labelledby={messageId} onKeyDown={onKeyDown} className="space-y-2 rounded-md border border-line bg-surface p-3">
       <p id={messageId} className="text-sm text-fg">{message}</p>
       <div className="flex flex-wrap items-center justify-start gap-2">
-        <Button ref={confirmRef} variant="danger" size="sm" onClick={onConfirm} disabled={pending}>{pending ? pendingLabel : confirmLabel}</Button>
+        <Button ref={confirmRef} variant="danger" size="sm" onClick={onConfirm} disabled={pending} disabledReason={disabledReason}>{pending ? pendingLabel : confirmLabel}</Button>
         <Button size="sm" onClick={onCancel} disabled={pending}>Cancel</Button>
       </div>
       {error && <div role="alert" className="text-sm text-status-denied-fg">{error}</div>}

@@ -50,7 +50,7 @@ describe('a failed dry run renders no part of the sample', () => {
     expect(await runDry()).toHaveTextContent('Internal Server Error')
   })
   it('network failure', async () => {
-    testReply = async () => { throw new TypeError('Failed to fetch') }
-    expect(await runDry()).toHaveTextContent('Failed to fetch')
+    testReply = async () => { throw new TypeError(`Failed to fetch ${SAMPLE}`) }
+    expect(await runDry()).toHaveTextContent('Check the network connection and API URL.')
   })
 })

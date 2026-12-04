@@ -1,0 +1,10 @@
+{
+  "id": "research-windows",
+  "display_name": "Research windows",
+  "windows": [
+    {"id": "hour", "limit": {"unit": "requests", "amount": "100"}, "window": {"kind": "rolling", "minutes": 60}},
+    {"id": "day", "limit": {"unit": "requests", "amount": "1000"}, "window": {"kind": "calendar", "unit": "day", "time_zone": "UTC", "reset_hour": 0}}
+  ],
+  "members": {"projects": ["research"]},
+  "partition": "shared"
+}

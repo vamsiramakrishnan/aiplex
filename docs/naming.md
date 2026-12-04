@@ -13,7 +13,13 @@ AIPlex groups its capabilities into modules. Start with the thing you want to us
 | Skills | **SkillsPlex** | Publish, share, fork, pull and govern content-addressed skill bundles with earned trust tiers, plus list deployed skill servers and invocation history. | `aiplex skills` | `/api/v1/skills` |
 | Budgets and limits | **QuotaPlex** | Admit a supported managed call against its limits and settle it from usage evidence. | `aiplex budgets`, `aiplex quota` | `/api/v1/budgets`, `/api/v1/quota` |
 
-Run `aiplex modules list` to check which modules your API enables. Code and Console filters also use **plane** for the module handling a request. Identity, access points and the usage ledger are shared across modules.
+Run `aiplex modules list` to check which modules your API enables, and
+`aiplex modules capabilities` for current operational availability. A **module**
+is an independently registered capability with a lifecycle and published
+contract. A **plane** classifies a workload or managed exchange: `llmplex`,
+`mcplex`, `a2aplex`, or `skillsplex`. ClientPlex, QuotaPlex and identity are
+modules without being workload planes. Identity, access points and the usage
+ledger are shared across modules.
 
 ## Glossary
 
@@ -35,8 +41,25 @@ Run `aiplex modules list` to check which modules your API enables. Code and Cons
 | **User** | A person who signed in through an identity provider. |
 | **Client** | In access-point policy, a caller with a verified authorized party (`azp`) matching a ClientPlex registration. A workload or delegated actor keeps the `agent` kind and can also carry client attribution. |
 | **Harness** | The program that runs a coding agent’s work session. Claude Code, Codex and Gemini CLI are harnesses. A harness can use a developer’s token to call models and tools. Choosing `--client codex` selects configuration for Codex. The token determines the caller kind. |
-| **Principal** | In a delegated call, the user the call is made on behalf of. |
-| **Actor** | In a delegated call, the agent doing the calling (the token's `act` claim). Usage and audit records keep both principal and actor. |
+| **Principal** | The verified subject on whose authority a request acts. It may be a person, workload or client. `principal_id` is the canonical issuer/pool/subject identity; it is not an email address or a raw provider subject. In a delegated call it identifies the subject on whose behalf the actor acts. |
+| **Actor** | The verified delegated agent doing the calling (the token's `act` claim). `actor_id` is its canonical identity. Usage and audit records keep principal and actor separately. An actor never inherits an operator role merely by acting for an operator. |
+| **OAuth client ID** | The identity-provider client identifier, including the legacy Agent resource's `client_id`. It belongs to the authentication namespace. |
+| **Client registration ID** | A ClientPlex configuration registration. Verified `azp` may link a caller to it; a string that merely looks like the ID does not establish that link. It is distinct from a client profile ID such as `codex`. |
+
+### Tenants, groups and funding
+
+These coordinates stay separate ([enterprise enforcement](enterprise-enforcement.md)): a group does not select a tenant, and a budget does not pay.
+
+| Term | Meaning |
+| --- | --- |
+| **Tenant** | The trusted boundary a request belongs to. Saved resources, quota and usage records are keyed by it; some older administration records, such as OAuth agent registrations, are deployment-wide. Connected execution, run history and administration share the verified-identity policy: exactly one effective `aiplex:tenant:<id>` grant, otherwise a verified workforce domain mapped by the operator's `AIPLEX_DOMAIN_TENANT_MAP`, otherwise the configured home tenant. Invalid or ambiguous explicit grants are refused without fallback. A header, query or body field never selects a tenant. See [tenant authority](tenant-authority.md). |
+| **Home tenant** | The deployment's own tenant, `AIPLEX_TENANT_ID` (`development` under `aiplex dev`). It is the fallback for a verified caller with neither an explicit tenant grant nor an applicable operator-pinned workforce domain mapping; with no home tenant outside development mode, such a request is refused. Anonymous callers require the explicit development path. Live user identity providers and agent identity bindings authenticate only from the configured home tenant. |
+| **Identity pool** | The namespace an identity source verifies subjects into. `principal_id` is a digest of issuer, pool and subject, so one subject in two pools is two principals. A configured identity source has its own workforce or workload pool; a tenant's user identity providers use `user-federation/<tenant>` (shown as `principal_pool`) and its agent identity bindings use `agent-federation/<tenant>`. A pool is not a tenant, and a tenant can have several pools. |
+| **Group** | A membership written `{source, id}`. `id` is the group's ID at its identity provider or directory. `source` names who verified it: for a token's group claim or a provider directory it is derived from the verifying issuer and identity pool (`source-…`); for a QuotaPlex membership authority it is one of the authority's configured sources, and that authority feeds quota decisions, not access-point or role-binding checks. Access points and budgets match both parts, so one name from two sources is two groups; role bindings name the issuer and pool separately. A display name, email domain or caller-supplied cost-center label is never a group. A missing or overage group claim is unknown membership, not an empty list, and a principal's groups are not its delegated actor's. |
+| **Funding account** | An entry in the `accounts` list of the operator's QuotaPlex policy: an ID, a priority, and the principals, actors or groups eligible to spend from it (or the whole tenant). It is a policy coordinate, not an identity, group, tenant or saved budget, and need not match any of them one to one. A person's groups do not make an agent eligible, or the reverse. |
+| **Payer** | The one funding account selected for an attempt (`payer_id` in its quota plan and decision): the eligible account named by `X-Aiplex-Funding-Account`, otherwise the eligible account with the highest priority. Equal priorities without a selection are refused, as is a named account the caller is not eligible for: the header chooses among eligible accounts and never grants eligibility. A sponsor or delegated user is not automatically the payer, and the payer is not switched after dispatch. |
+| **Budget** | Unqualified, a saved tenant resource (`kind: budget`, managed with `aiplex budgets`; also called a tenant budget or saved budget) that caps cost, tokens or requests for its members over one to eight windows, in a tree of at most four levels. A request draws from every matching budget and its parents in the same QuotaPlex admission as the operator policy. A budget limits spending; it does not select or replace the payer. See [budgets](budgets.md). |
+| **Policy budget** | A `budgets` rule in the operator's QuotaPlex policy, scoped to a tenant, account, principal, actor, group, resource or capacity pool. It is deployed with the policy, not saved as a resource. Policy budgets and saved budgets both keep counters in QuotaPlex: `aiplex quota balance <key>` reads one counter by the key `aiplex quota inventory budgets` lists, never by a saved budget's ID. An LLM route's `budget` field is neither: it adds warning headers to reported usage and refuses nothing. |
 
 ### What is being called
 
@@ -44,10 +67,16 @@ Run `aiplex modules list` to check which modules your API enables. Code and Cons
 | --- | --- |
 | **Provider** | Unqualified, a model vendor or endpoint family (OpenAI, Anthropic, Bedrock, ...). Other uses are always qualified: *identity provider*, *deployment provider*. |
 | **Wire** | The request and response protocol a caller's SDK speaks, such as OpenAI Chat Completions, Anthropic Messages or Gemini generateContent. AIPlex forwards in the provider's native wire. |
-| **Surface** | A saved model configuration in LLMPlex: an operator-approved provider origin, a credential reference, and an allowlist of operations and models. It is the model-side counterpart of a connection. See [model surfaces](model-surfaces.md). |
+| **Model surface** | A saved model configuration in LLMPlex: an operator-approved provider origin, a credential reference, and an allowlist of operations and models. It is the model-side counterpart of a connection. See [model surfaces](model-surfaces.md). Use this qualified name for the saved resource. |
+| **Access-point surface configuration** | The nested `surfaces` settings that expose models, tools or skills on an access point. These are not separate saved model-surface resources. |
+| **Client form factor** | The kind of application a client profile configures, such as `cli`, `desktop` or `acp`. The existing ClientPlex wire field is `surface`; it is retained for compatibility and does not identify a model surface. |
 | **Connection** | A registered upstream that is not a model: an MCP tool server (*tool connection*) or a cloud agent (*agent connection*). `aiplex connect` is unrelated; it prints client configuration. |
 | **Route** | Unqualified, a model routing rule in LLMPlex. Envoy routes and API routes (as in "route policy") are always qualified. |
 | **Profile** | A *client profile* defines the protocols and configuration a client supports. A *metering profile* defines which usage a gateway can measure and enforce. |
+| **Deployment template** | A template from the deployment catalog that can create an instance. Console tabs say **Deployment templates**. A model catalog, a skill bundle registry and an agent exchange are separate inventories and must be qualified. |
+| **Deployed agent / deployed server** | A running or previously deployed instance in A2APlex, MCPlex or SkillsPlex. This is distinct from an OAuth agent registration, cloud-agent connection or published reusable agent. |
+| **OAuth agent registration** | The record `aiplex agents register` creates (`/api/v1/agents`, the legacy Agent resource): an OAuth client ID, auth method, grant types and a scope ceiling, registered with the configured authorization server when there is one, It is an identity a workload signs in as; it deploys, runs and shares nothing. Registrations are deployment-wide, not tenant resources. Workload identity bindings (`aiplex agents identity`) are separate tenant resources (`agent-identity`) that name a registration's client ID. The `agents` list of an `aiplex apply` manifest holds registrations. |
+| **Shared agent** | A tenant resource (`shared-agent`) managed with `aiplex a2a shared`: immutable, content-addressed versions of an agent definition (model, instructions and skill references, each optionally pinned to a version or digest, or a hand-off to an agent connection), with an owner, visibility, grants and an earned trust tier. Invoking one runs a chosen version for the invoking caller. It holds no secret and has no OAuth client of its own. The reusable agents of the module table, and the published reusable agent above, are shared agents. |
 
 ### What is recorded and limited
 
@@ -61,6 +90,89 @@ Run `aiplex modules list` to check which modules your API enables. Code and Cons
 | **Settlement** | Recording what a request actually used against the budget that admitted it, after the response. |
 | **Admission** | The decision to let a request proceed: caller kind and identity at the access point, then quota when QuotaPlex is enabled. |
 | **Scope** | A permission string in the caller's token, such as `llm:model:{model_id}` or `mcp:tools:{tool_name}`. |
+| **Attempt receipt** | `execution.AttemptReceipt`: the lifecycle handle for one dispatch attempt. It records claim, final evidence and cleanup. The historical `execution.Receipt` name remains an alias. |
+| **Reservation receipt** | `enforcement.ReservationReceipt`: the handle for admitted quota reservations. It is separate from provider completion or delivery acknowledgement; the historical `enforcement.Receipt` name remains an alias. |
+
+## Mutation and execution verbs
+
+Use the following meanings in help, documentation and new commands. Existing
+command names and wire fields remain compatible; a legacy spelling does not
+change the operation's semantics.
+
+| Verb | Contract |
+| --- | --- |
+| **Create** | Assert absence and write a new resource. `resources create` sends expected revision `0`; an existing record conflicts. It does not fetch and replace an existing record. |
+| **Replace** | Replace the complete spec at a positive, explicit expected revision. `resources replace --expected-revision N` does not fetch a newer revision on the caller's behalf. Omitted spec fields are removed. |
+| **Apply** | The CLI convenience path for a complete desired spec. `resources apply` reads the current revision when none is supplied, then performs one compare-and-swap write. A concurrent change conflicts. It is not a field merge. The legacy `put` spelling and the positional `<file> <revision>` form remain supported and print a note on stderr naming `apply`, `-f` and `--expected-revision`; a positional revision is pinned. |
+| **Patch / update** | Describe the actual fields or domain transition being changed. Do not imply that a full-spec replacement merges fields. Existing commands named `update` retain their documented domain behavior. |
+| **Delete** | Remove the named resource under its revision and policy preconditions; deletion retains the storage tombstone needed to prevent stale writers from recreating an old revision. |
+| **Invoke** | Dispatch work to a configured provider, tool or agent through its authorized execution path. |
+| **Record** | Submit reported evidence or history. `a2a delegations record` records caller-supplied delegation history; it never invokes the callee. `a2a delegate` remains a compatibility spelling for that recording operation; it is hidden from help and says on stderr that it only records. |
+| **Validate** | Check syntax, shape and invariants. Validation alone establishes neither backend readiness nor permission to execute. |
+| **Plan** | Produce a qualified proposal with its own scope, described below. A plan is not an execution acknowledgement. |
+
+`revision` is the canonical resource compare-and-swap version. The server exposes
+it through the resource record and HTTP ETag/If-Match contract. The Agent resource
+keeps `resource_version` as a compatibility projection. New generic write commands
+use `--expected-revision`; `--revision` remains an alias on `resources apply` and
+`replace`. Supplying both is rejected. `clients register` is a full registration
+replacement at the supplied revision, despite its historical name.
+
+`--update` on `budgets create`, `access-points create` and `llm surfaces add` is
+apply under a create spelling: the CLI reads the current revision and replaces the
+whole spec, so fields not given again are removed. A revision is supplied, and
+then pinned, by `--expected-revision` or by a file that is the record `get -o yaml`
+or `-o json` prints: `access-points apply`, `budgets update -f` and
+`budgets create --update` send a record's revision as it is instead of reading the
+current one, and refuse a `--expected-revision` that differs from it.
+`agents user-scopes set` is apply for a user's whole grant list; with a positive
+`--expected-revision` it is replace, and with `--expected-revision 0` it is create.
+Like `resources apply`, these commands and other full-spec writes such as
+`access-points apply`, `identity user-providers apply`, `budgets update -f` and
+`agents identity bind --replace`, print **Replaced** for a write at a positive
+revision and **Created** when nothing existed. **Updated** is kept for commands that
+change named fields of the record they read, such as `budgets update --amount`.
+
+Top-level `aiplex apply -f` converges a manifest of instances, agents and routes, and
+reports a differing route as updated: the manifest's backends, fallbacks and budget
+replace the saved ones, while the saved cache TTL and rate limit, which a manifest
+cannot express, are kept.
+
+### Qualify plans by their effects
+
+| Plan | What it describes |
+| --- | --- |
+| **Client configuration plan** | ClientPlex artifacts, service endpoints, credential references and version requirements. Building it does not write workstation files or verify live model access. |
+| **Harness file-change plan** | Reviewed filesystem edits with ownership, preimages and undo information. Applying it checks that the reviewed files have not changed. |
+| **Resource plan** | The proposed persisted resource spec and its revision precondition. |
+| **Deployment / network plan** | Infrastructure objects or network changes for a named provider. |
+| **Quota plan** | Reservations and exact accounting constraints admitted by QuotaPlex. It is not a deployment or client configuration proposal. |
+
+## State, outcome and readiness
+
+Domain state machines retain their native states. Presentation derives separate
+**phase** and **outcome** dimensions and preserves the original state label.
+New or unrecognized states remain unknown rather than inheriting a success color.
+
+| Domain state | Phase | Outcome |
+| --- | --- | --- |
+| Delegation `completed` | terminal | success, as reported by delegation history |
+| Skill invocation `success` | terminal | success, as reported by invocation history (the API also stores `success` for a report sent without a status) |
+| Tape run `terminal` | terminal | unknown until outcome evidence establishes more |
+| Accounting `settled` | terminal | unknown execution outcome; the accounting lifecycle is settled |
+| Instance `running` | active | unknown terminal outcome |
+| Instance `stopped` | terminal | unknown |
+
+Execution evidence additionally separates **dispatch**, **protocol completion**,
+**usage finality**, and downstream delivery errors. A successful transport status
+does not by itself prove final usage. Final provider usage can coexist with a
+client disconnect; that evidence still matters for settlement. Contradictory
+evidence is rejected before it can release reservations.
+
+Capability discovery separately reports **enabled**, **configured**, **ready**,
+and **simulated**. `ready` describes a successful backend probe, never a grant of
+authority. `simulated` explicitly identifies development behavior. See
+[module availability](modules.md#operational-capabilities).
 
 ### Words from Branchyard
 
@@ -90,3 +202,6 @@ New text in the Console, the CLI and the docs uses American spelling: catalog, o
 | `aiplex connect --client branchyard` and a client | This target configures Branchyard’s model gateway to use an access point. Branchyard runs harnesses. Generating its configuration requires no ClientPlex registration. |
 | `aiplex identity` and `aiplex agents identity` | The first configures how people sign in. The second binds an agent to its cloud workload identity. |
 | `aiplex init` and `aiplex quickstart` | Both set up a cloud deployment: `init` is guided, `quickstart` runs end to end. Neither is the local path; that is `aiplex dev`. |
+| `aiplex agents`, `aiplex a2a shared`, `aiplex a2a agents`, `aiplex a2a connections`, `aiplex who agent` | Five things called agents. `agents` (listed by `aiplex list agents`) manages OAuth agent registrations, the OAuth clients workloads sign in as. `a2a shared` manages shared agents, versioned definitions that run when invoked. `a2a agents` lists deployed A2A agent instances. `a2a connections` lists agent connections, saved endpoints of cloud agents. `who agent` shows callers of kind agent, found from agent identity bindings, access-point subjects and the usage ledger; a registration alone does not list an agent. |
+| A tenant, an identity pool and a group | A tenant is the boundary a request belongs to, taken from its verified identity. An identity pool is the namespace an identity source verifies subjects into; a tenant can have several. A group is a membership qualified by the source that verified it. Membership never selects a tenant. |
+| A funding account, the payer and a budget | A funding account is an `accounts` entry of the QuotaPlex policy that eligible callers may spend from. The payer is the one funding account selected for an attempt. A budget, saved with `aiplex budgets` or written as a policy rule, is a limit every matching attempt must fit; it does not pay. `aiplex quota balance` reads a budget counter by key, not a saved budget by ID. |

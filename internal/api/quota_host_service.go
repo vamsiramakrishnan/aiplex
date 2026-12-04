@@ -16,10 +16,11 @@ import (
 	"unicode/utf8"
 
 	"github.com/vamsiramakrishnan/aiplex/internal/auth"
+	"github.com/vamsiramakrishnan/aiplex/pkg/accounting"
 	"github.com/vamsiramakrishnan/aiplex/pkg/contracts"
-	"github.com/vamsiramakrishnan/aiplex/pkg/enforcement"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
+	"github.com/vamsiramakrishnan/aiplex/pkg/tenants"
 )
 
 const quotaProfileRequests = "request-count"
@@ -391,18 +392,7 @@ func quotaAttempt(request contracts.RequestContext, operation string, headers ht
 	return "attempt-" + digest, "operation-" + logicalDigest, nil
 }
 func quotaAdmissionError(err error) error {
-	var denied *quotaplex.AdmissionDenied
-	if errors.As(err, &denied) {
-		status := 429
-		if strings.HasPrefix(denied.Decision.Reason, "funding_") {
-			status = 403
-		}
-		return &execution.StatusError{Status: status, Code: "QUOTA_" + strings.ToUpper(denied.Decision.Reason), Message: "quota admission denied", RetryAfter: denied.Decision.RetryAfter}
-	}
-	if errors.Is(err, quotaplex.ErrConflict) || errors.Is(err, quotaplex.ErrInvalidTransition) || errors.Is(err, quotaplex.ErrDispatchClaimed) {
-		return quotaStatus(409, "QUOTA_ATTEMPT_CONFLICT", "quota attempt cannot be repeated with these facts")
-	}
-	return quotaStatus(503, "QUOTA_UNAVAILABLE", "quota admission unavailable")
+	return accounting.AdmissionError(err)
 }
 
 func (h *QuotaHost) prepare(ctx context.Context, r *http.Request, in QuotaInvocation) (execution.Lease, error) {
@@ -415,6 +405,18 @@ func (h *QuotaHost) prepare(ctx context.Context, r *http.Request, in QuotaInvoca
 	in.Headers = in.Headers.Clone()
 	if err := in.Context.Validate(); err != nil {
 		return nil, quotaStatus(401, "QUOTA_IDENTITY_REQUIRED", "verified execution context required")
+	}
+	lifecycle, hasLifecycle := tenantExecutionFenceFrom(r.Context())
+	if ctx != nil {
+		if callLifecycle, present := tenantExecutionFenceFrom(ctx); present {
+			if hasLifecycle && callLifecycle != lifecycle {
+				return nil, quotaStatus(http.StatusConflict, tenants.CodeChanged, "tenant authority changed between request contexts")
+			}
+			lifecycle, hasLifecycle = callLifecycle, true
+		}
+	}
+	if hasLifecycle && lifecycle.TenantID != in.Context.TenantID {
+		return nil, quotaStatus(http.StatusForbidden, tenants.CodeRequired, "tenant authority does not match verified execution context")
 	}
 	tenant, ok := h.tenants[in.Context.TenantID]
 	if !ok {
@@ -528,6 +530,19 @@ func (h *QuotaHost) prepare(ctx context.Context, r *http.Request, in QuotaInvoca
 	if err != nil {
 		return nil, quotaStatus(503, "QUOTA_CONFIGURATION_UNAVAILABLE", "quota configuration cannot be pinned")
 	}
+	if hasLifecycle {
+		// A fresh HTTP request may otherwise replay an old admitted attempt or
+		// queue entry after suspend/reactivate. Pin the original directory
+		// generation before both replay fingerprints and bounds attestation.
+		// Embedders without a lifecycle proof retain their existing digest.
+		baseDigest, err = quotaDigest(struct {
+			Configuration string               `json:"configuration"`
+			Tenant        tenantExecutionFence `json:"tenant_lifecycle"`
+		}{baseDigest, lifecycle})
+		if err != nil {
+			return nil, quotaStatus(503, "QUOTA_CONFIGURATION_UNAVAILABLE", "quota configuration cannot be pinned")
+		}
+	}
 	target.ConfigurationDigest = baseDigest
 	nativeBounds, proof, err := h.nativeBounds(ctx, binding, target, in, now)
 	if err != nil {
@@ -578,9 +593,19 @@ func (h *QuotaHost) prepare(ctx context.Context, r *http.Request, in QuotaInvoca
 			}
 		}
 		if err := in.Reauthorize(callCtx); err != nil {
+			if isExecutionAuthorityError(err) {
+				return err
+			}
 			return quotaStatus(403, "QUOTA_EXECUTION_REVOKED", "execution authority or configuration changed")
 		}
 		if err := accessPoint.recheckCall(callCtx); err != nil {
+			if isExecutionAuthorityError(err) {
+				return err
+			}
+			var failure *execution.StatusError
+			if errors.As(err, &failure) && failure.Status == http.StatusServiceUnavailable {
+				return err
+			}
 			return quotaStatus(403, "QUOTA_ACCESS_POINT_CHANGED", "access point configuration or caller admission changed")
 		}
 		freshPrincipal, freshActor, err := h.subjects(callCtx, r, request.TenantID, h.clock().UTC())
@@ -620,19 +645,17 @@ func (h *QuotaHost) prepare(ctx context.Context, r *http.Request, in QuotaInvoca
 		}
 		return quotaAdmissionError(err)
 	}
-	bound, err := tenant.engine.BindWithAdmission(demand, authorize, admit)
+	lease, err := accounting.Admit(ctx, accounting.Config{
+		Engine: tenant.engine, Demand: demand, Policy: quotaUsagePolicy(binding, proof),
+		Authorize: authorize, Admit: admit,
+		Quarantine: func(callCtx context.Context, observed, reason string) error {
+			return h.quarantineBinding(callCtx, binding, observed, reason)
+		},
+	})
 	if err != nil {
 		return nil, denial(err)
 	}
-	pipeline, err := enforcement.New([]string{"quota"}, map[string]enforcement.Provider{"quota": bound})
-	if err != nil {
-		return nil, denial(err)
-	}
-	ticket, err := pipeline.Admit(ctx, demand.Context)
-	if err != nil {
-		return nil, denial(err)
-	}
-	return newQuotaHostLease(h, tenant.engine, bound, ticket, demand, binding, proof), nil
+	return lease, nil
 }
 
 type parentQuotaAttemptKey struct{}

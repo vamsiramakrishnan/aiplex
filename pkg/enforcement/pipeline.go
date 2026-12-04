@@ -6,11 +6,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/vamsiramakrishnan/aiplex/pkg/contracts"
 	"maps"
 	"reflect"
 	"sync"
 	"time"
+
+	"github.com/vamsiramakrishnan/aiplex/pkg/contracts"
 )
 
 type Request = contracts.RequestContext
@@ -19,15 +20,19 @@ type Outcome struct {
 	Usage      map[string]int64
 }
 
-// Receipt owns provider-specific reservation/decision state. Complete must be
-// idempotent; an error may be retried against the same receipt. Abort releases
-// unconsumed admission state. Implementations must honor context deadlines.
-type Receipt interface {
+// ReservationReceipt owns provider-specific reservation/decision state. Complete
+// must be idempotent; an error may be retried against the same receipt. Abort
+// releases unconsumed admission state. Implementations honor context deadlines.
+type ReservationReceipt interface {
 	Complete(context.Context, Outcome) error
 	Abort(context.Context) error
 }
+
+// Receipt is the original name of ReservationReceipt.
+// Deprecated: use ReservationReceipt; execution.AttemptReceipt identifies an attempt.
+type Receipt = ReservationReceipt
 type Provider interface {
-	Admit(context.Context, Request) (Receipt, error)
+	Admit(context.Context, Request) (ReservationReceipt, error)
 }
 type Binding struct {
 	Name     string
@@ -87,7 +92,7 @@ func (p *Pipeline) Admit(ctx context.Context, req Request) (*Ticket, error) {
 
 type Ticket struct {
 	mu        sync.Mutex
-	receipts  []Receipt
+	receipts  []ReservationReceipt
 	completed int
 	aborted   bool
 	aborting  bool // sticky once cleanup starts, even if cleanup must be retried
@@ -138,7 +143,7 @@ func (t *Ticket) Abort(ctx context.Context) error {
 	// Complete to settle a reduced set of mandatory admission providers.
 	t.aborting = true
 	var errs []error
-	pending := make([]Receipt, 0)
+	pending := make([]ReservationReceipt, 0)
 	for i := len(t.receipts) - 1; i >= 0; i-- {
 		if err := t.receipts[i].Abort(ctx); err != nil {
 			errs = append(errs, err)

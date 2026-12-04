@@ -91,6 +91,9 @@ func (h *ConnectedHandler) budgetList(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if h.resourcePage(w, r, tenant, BudgetKind) {
+		return
+	}
 	records, err := h.Store.List(r.Context(), tenant, BudgetKind)
 	if err != nil {
 		budgetStoreError(w, r, err)

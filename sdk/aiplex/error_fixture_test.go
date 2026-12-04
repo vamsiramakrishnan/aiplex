@@ -1,0 +1,91 @@
+package aiplex
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"testing"
+	"time"
+)
+
+// errorFixture is schemas/control-plane/testdata/errors.json. The Python and
+// TypeScript SDK tests read the same file.
+type errorFixture struct {
+	Cases []struct {
+		Name    string            `json:"name"`
+		Status  int               `json:"status"`
+		Headers map[string]string `json:"headers"`
+		Body    json.RawMessage   `json:"body"`
+		Text    *string           `json:"text"`
+		Expect  struct {
+			Code              string   `json:"code"`
+			RevisionConflict  bool     `json:"revision_conflict"`
+			RevisionRequired  bool     `json:"revision_required"`
+			RetryAfterSeconds *float64 `json:"retry_after_seconds"`
+			RequestID         *string  `json:"request_id"`
+		} `json:"expect"`
+	} `json:"cases"`
+}
+
+func TestSharedErrorFixtureClassifiesRefusals(t *testing.T) {
+	data, err := os.ReadFile("../../schemas/control-plane/testdata/errors.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture errorFixture
+	if err := json.Unmarshal(data, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	if len(fixture.Cases) == 0 {
+		t.Fatal("fixture has no cases")
+	}
+	for _, tc := range fixture.Cases {
+		t.Run(tc.Name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				for k, v := range tc.Headers {
+					w.Header().Set(k, v)
+				}
+				if tc.Text != nil {
+					w.WriteHeader(tc.Status)
+					_, _ = w.Write([]byte(*tc.Text))
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.Status)
+				_, _ = w.Write(tc.Body)
+			}))
+			defer server.Close()
+			_, err := NewClient(server.URL, WithToken("t")).GetBudget(context.Background(), "b")
+			var apiErr *Error
+			if !errors.As(err, &apiErr) {
+				t.Fatalf("want *Error, got %T %v", err, err)
+			}
+			if apiErr.StatusCode != tc.Status || apiErr.Code != tc.Expect.Code {
+				t.Fatalf("status %d code %q, want %d %q", apiErr.StatusCode, apiErr.Code, tc.Status, tc.Expect.Code)
+			}
+			if got := IsRevisionConflict(err); got != tc.Expect.RevisionConflict {
+				t.Errorf("IsRevisionConflict = %v", got)
+			}
+			if got := IsRevisionRequired(err); got != tc.Expect.RevisionRequired {
+				t.Errorf("IsRevisionRequired = %v", got)
+			}
+			want := time.Duration(0)
+			if tc.Expect.RetryAfterSeconds != nil {
+				want = time.Duration(*tc.Expect.RetryAfterSeconds * float64(time.Second))
+			}
+			if apiErr.RetryAfter != want {
+				t.Errorf("RetryAfter = %v, want %v", apiErr.RetryAfter, want)
+			}
+			wantID := ""
+			if tc.Expect.RequestID != nil {
+				wantID = *tc.Expect.RequestID
+			}
+			if apiErr.RequestID != wantID {
+				t.Errorf("RequestID = %q, want %q", apiErr.RequestID, wantID)
+			}
+		})
+	}
+}

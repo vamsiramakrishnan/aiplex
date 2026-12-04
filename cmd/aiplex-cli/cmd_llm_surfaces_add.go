@@ -110,6 +110,12 @@ environment variable AIPLEX_TOOL_SECRET_<NAME> (upper case, '-' as '_') of
 the shell that started aiplex dev, and the provider's origin must be allowed:
 aiplex dev --allow-origin https://api.openai.com.
 
+An existing surface is refused unless --update is given. --update replaces its
+whole specification at the current revision (the CLI reads it for you): models,
+a capacity policy and any other setting you do not give again are removed, and
+the operations return to the provider's defaults unless --operations is given.
+The output says Replaced.
+
 Then expose the models on an access point:
   aiplex access-points create team --model gpt-4o-mini=openai --allow-groups eng`,
 		Example: `  aiplex llm surfaces add openai --provider openai --models gpt-4o-mini,gpt-4o --secret-ref openai-key
@@ -245,7 +251,8 @@ Then expose the models on an access point:
 			case err == nil:
 				if !f.update {
 					return newCLIError(exitConflict, fmt.Sprintf("model surface %q already exists (revision %d)", id, current.Revision),
-						"Replace it with the same command and --update", "Or edit it: aiplex llm surfaces get "+id+" -o yaml > s.yaml; aiplex llm surfaces apply -f s.yaml")
+						"Replace its whole specification with the same command and --update (settings you omit are removed)",
+						"Or edit it: aiplex llm surfaces get "+id+" -o yaml > s.yaml; aiplex llm surfaces apply -f s.yaml")
 				}
 				revision = current.Revision
 			case llmxIsNotFound(err):
@@ -260,12 +267,14 @@ Then expose the models on an access point:
 				llmxPrint(llmxRecordJSON{saved.ID, saved.Revision, saved.Spec})
 				return nil
 			}
+			// A write at a positive revision replaced the whole specification.
 			verb := "Created"
 			if revision > 0 {
-				verb = "Updated"
+				verb = "Replaced"
 			}
-			fmt.Printf("%s model surface %s (revision %d): %s at %s, models %s, %d operations.\n", verb, saved.ID, saved.Revision, preset.providerID, origin, strings.Join(models, ", "), len(ops))
-			fmt.Printf("\nNext: expose a model on an access point:\n  aiplex access-points create <id> --model %s=%s --allow-users <email>\n", models[0], saved.ID)
+			out := cmd.OutOrStdout()
+			fmt.Fprintf(out, "%s model surface %s (revision %d): %s at %s, models %s, %d operations.\n", verb, saved.ID, saved.Revision, preset.providerID, origin, strings.Join(models, ", "), len(ops))
+			fmt.Fprintf(out, "\nNext: expose a model on an access point:\n  aiplex access-points create <id> --model %s=%s --allow-users <email>\n", models[0], saved.ID)
 			return nil
 		},
 	}
@@ -280,6 +289,6 @@ Then expose the models on an access point:
 	fl.StringVar(&f.location, "location", "", "Google Cloud location (for --provider google-businessaicode, default global)")
 	fl.StringVar(&f.userTier, "user-tier", "", "Pinned Business AI Code entitlement user tier (for --provider google-businessaicode, default gcp-ge-standard-tier)")
 	fl.StringSliceVar(&f.operations, "operations", nil, "Operation IDs to allow instead of the defaults (see: aiplex llm providers <provider>)")
-	fl.BoolVar(&f.update, "update", false, "Replace the surface if it exists")
+	fl.BoolVar(&f.update, "update", false, "If the surface exists, replace its whole specification at the current revision (settings you omit are removed)")
 	return cmd
 }

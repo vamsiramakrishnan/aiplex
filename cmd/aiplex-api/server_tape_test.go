@@ -9,6 +9,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/internal/api"
 	"github.com/vamsiramakrishnan/aiplex/internal/config"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
+	"github.com/vamsiramakrishnan/aiplex/pkg/modules"
 )
 
 func TestProductionRunActionsWithoutTapeFailTruthfully(t *testing.T) {
@@ -85,6 +86,41 @@ func TestDevelopmentRunActionsWithoutTapeAreRefused(t *testing.T) {
 	audit, err := s.store.ListOperatorAudit(ctx, runID, 10)
 	if err != nil || len(audit) != 1 || audit[0].Status != "failed" {
 		t.Fatalf("development action audit: %+v %v", audit, err)
+	}
+}
+
+func TestMissingTapeCapabilityAgreesWithRunsHealth(t *testing.T) {
+	t.Setenv("TAPE_URL", "")
+	for _, development := range []bool{false, true} {
+		name, token := "production", "runs-operator"
+		if development {
+			name, token = "development", ""
+		}
+		t.Run(name, func(t *testing.T) {
+			s := newAuthzServer(t, func(cfg *config.Config) {
+				cfg.DevelopmentMode = development
+				cfg.Host = "127.0.0.1"
+			})
+			response := s.do(t, http.MethodGet, "/api/v1/runs/_health", token, "")
+			var health map[string]any
+			if err := json.Unmarshal(response.Body.Bytes(), &health); err != nil || response.Code != http.StatusOK || health["operator_actions_available"] != false {
+				t.Fatalf("runs health must report unavailable actions: %d %s (%v)", response.Code, response.Body, err)
+			}
+			response = s.do(t, http.MethodGet, "/api/v1/modules/capabilities", token, "")
+			var capabilities modules.CapabilityList
+			if err := json.Unmarshal(response.Body.Bytes(), &capabilities); err != nil || response.Code != http.StatusOK {
+				t.Fatalf("capability discovery: %d %s (%v)", response.Code, response.Body, err)
+			}
+			for _, capability := range capabilities.Capabilities {
+				if capability.ID == "tape.actions" {
+					if capability.State != "unavailable" || capability.Ready || capability.Configured || capability.Simulated || capability.ReasonCode != "tape_not_configured" {
+						t.Fatalf("missing Tape must not be reported as ready or simulated: %+v", capability)
+					}
+					return
+				}
+			}
+			t.Fatal("Tape capability missing from discovery")
+		})
 	}
 }
 

@@ -17,11 +17,11 @@ func jsonMarshal(v any) ([]byte, error) { return json.Marshal(v) }
 
 // SSEHandler provides Server-Sent Events for live dashboard updates.
 type SSEHandler struct {
-	store registry.Store
+	store registry.SSEStore
 }
 
 // NewSSEHandler creates an SSE handler.
-func NewSSEHandler(store registry.Store) *SSEHandler {
+func NewSSEHandler(store registry.SSEStore) *SSEHandler {
 	return &SSEHandler{store: store}
 }
 

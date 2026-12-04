@@ -109,6 +109,13 @@ func mdmExportCmd() *cobra.Command {
 			if outDir == "" {
 				fmt.Println("\nPass --out-dir ./mdm-bundle to write files to disk, or -o json to inspect contents.")
 			}
+			for _, warning := range bundle.Warnings {
+				fmt.Fprintf(cmd.OutOrStdout(), "\nNote: %s\n", warning)
+			}
+			fmt.Fprintln(cmd.OutOrStdout(), "\nRequired activation and verification:")
+			for i, step := range bundle.NextSteps {
+				fmt.Fprintf(cmd.OutOrStdout(), "  %d. %s\n", i+1, step)
+			}
 			return nil
 		},
 	}
@@ -158,6 +165,11 @@ func envoyliteRenderCmd() *cobra.Command {
 		accessPoint string
 		namespace   string
 		outDir      string
+		requireAP   bool
+		extProcUp   string
+		extProcMS   int
+		extProcMax  int
+		extProcResp string
 	)
 	cmd := &cobra.Command{
 		Use:   "render",
@@ -166,20 +178,28 @@ func envoyliteRenderCmd() *cobra.Command {
   aiplex envoylite render --mode docker-compose --upstream http://aiplex-api:8081 --iap --iap-audience /projects/123/global/backendServices/456`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			var externalProcessing *envoylite.ExternalProcessing
+			if extProcUp != "" {
+				externalProcessing = &envoylite.ExternalProcessing{Upstream: extProcUp, TimeoutMS: extProcMS, MaxBodyBytes: extProcMax, ResponseMode: extProcResp}
+			} else if cmd.Flags().Changed("ext-proc-timeout-ms") || cmd.Flags().Changed("ext-proc-max-body-bytes") || cmd.Flags().Changed("ext-proc-response-mode") {
+				return usageError("external processing options require --ext-proc-upstream", "Set an operator-managed gRPC ext_proc endpoint; this is not a Model Armor REST URL")
+			}
 			bundle, err := envoylite.Render(envoylite.Request{
-				Name:           name,
-				Mode:           mode,
-				ListenPort:     listenPort,
-				AdminPort:      adminPort,
-				AIPlexUpstream: upstream,
-				AuthzMode:      authzMode,
-				AuthzUpstream:  authzUp,
-				EnableIAP:      enableIAP,
-				IAPAudience:    iapAudience,
-				EnableOTLP:     enableOTLP,
-				OTLPEndpoint:   otlpUp,
-				AccessPointID:  accessPoint,
-				Namespace:      namespace,
+				Name:               name,
+				Mode:               mode,
+				ListenPort:         listenPort,
+				AdminPort:          adminPort,
+				AIPlexUpstream:     upstream,
+				AuthzMode:          authzMode,
+				AuthzUpstream:      authzUp,
+				EnableIAP:          enableIAP,
+				IAPAudience:        iapAudience,
+				EnableOTLP:         enableOTLP,
+				OTLPEndpoint:       otlpUp,
+				AccessPointID:      accessPoint,
+				Namespace:          namespace,
+				RequireAccessPoint: requireAP,
+				ExternalProcessing: externalProcessing,
 			})
 			if err != nil {
 				return usageError(err.Error(), "Check --mode (standalone|docker-compose|envoy-gateway) and --upstream")
@@ -216,9 +236,9 @@ func envoyliteRenderCmd() *cobra.Command {
 	cmd.Flags().StringVar(&mode, "mode", envoylite.ModeStandalone, "Output mode: standalone, docker-compose, or envoy-gateway")
 	cmd.Flags().IntVar(&listenPort, "listen-port", 8080, "Envoy listener port")
 	cmd.Flags().IntVar(&adminPort, "admin-port", 9901, "Envoy loopback admin port")
-	cmd.Flags().StringVar(&upstream, "upstream", "http://127.0.0.1:8081", "Upstream aiplex-api URL")
+	cmd.Flags().StringVar(&upstream, "upstream", "", "Upstream aiplex-api origin (defaults to localhost:8080, or aiplex-api:8080 in Compose)")
 	cmd.Flags().StringVar(&authzMode, "authz-mode", "aiplex-authz", "ext_authz target: aiplex-authz, aiplex-api, or none")
-	cmd.Flags().StringVar(&authzUp, "authz-upstream", "http://127.0.0.1:9191", "Upstream ext_authz URL")
+	cmd.Flags().StringVar(&authzUp, "authz-upstream", "", "Upstream ext_authz origin (defaults to API upstream for aiplex-api, localhost:9191 for Rust)")
 	cmd.Flags().BoolVar(&enableIAP, "iap", false, "Enable Google Cloud IAP JWT verification filter")
 	cmd.Flags().StringVar(&iapAudience, "iap-audience", "", "Required Google Cloud IAP audience when --iap is set")
 	cmd.Flags().BoolVar(&enableOTLP, "otlp", false, "Enable Envoy OpenTelemetry tracing export")
@@ -226,6 +246,11 @@ func envoyliteRenderCmd() *cobra.Command {
 	cmd.Flags().StringVar(&accessPoint, "access-point", "", "Optional access point ID for route annotations")
 	cmd.Flags().StringVar(&namespace, "namespace", "aiplex-system", "Kubernetes namespace (envoy-gateway mode)")
 	cmd.Flags().StringVar(&outDir, "out-dir", "", "Write rendered artifacts under this directory")
+	cmd.Flags().BoolVar(&requireAP, "require-access-point", false, "Expose only access-point paths and exact health probes; also requires API-side enforcement")
+	cmd.Flags().StringVar(&extProcUp, "ext-proc-upstream", "", "Operator-managed gRPC ext_proc HTTPS origin (HTTP allowed on loopback); requires --require-access-point")
+	cmd.Flags().IntVar(&extProcMS, "ext-proc-timeout-ms", 2000, "Deadline for each external processing decision (1..30000 ms)")
+	cmd.Flags().IntVar(&extProcMax, "ext-proc-max-body-bytes", 8<<20, "External processing connection buffer limit in bytes (1024..67108864)")
+	cmd.Flags().StringVar(&extProcResp, "ext-proc-response-mode", envoylite.ResponseBuffer, "Response inspection: buffer or explicit passthrough_uninspected")
 	return cmd
 }
 

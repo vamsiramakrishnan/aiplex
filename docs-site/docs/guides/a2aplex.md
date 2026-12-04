@@ -9,7 +9,7 @@ Use A2APlex to invoke an existing agent, deploy one in a cluster or inspect a re
 
 - **Deployed A2A agents.** Deploy an agent from the catalog; the platform creates the workload and an `HTTPRoute`. Each deployed agent publishes an Agent Card at `/a2a/{instanceId}/.well-known/agent.json`.
 - **Native cloud agents.** Call Google, AWS, Foundry and Copilot agents through tenant-scoped connections. Each actor gets a separate session.
-- **Reported delegation history.** Delegation records show who delegated to whom.
+- **Reported delegation history.** A delegation record says which agent was reported handing a task to which. The agents and user it names are as reported; only the reporter is verified.
 
 ## Try the local agent
 
@@ -43,7 +43,7 @@ aiplex a2a delegations update ID --status failed --error 'upstream timeout'
 
 `update` replaces the stored error text, so a record that already has one needs `--error TEXT` or `--clear-error`. A completed or failed record cannot change.
 
-`aiplex a2a delegate` records a delegation. The record is reported history: it does not execute a task or authenticate the reported subject, and it does not prove a policy decision. Read [A2A and Skills discovery and reported history](../library/a2a-skills-audit.md).
+`aiplex a2a delegations record` records a delegation. The record is reported history: it does not execute a task or authenticate the reported subject, and it does not prove a policy decision. `delegations list` shows the verified reporter in its `REPORTED BY` column, and `delegations get` labels the caller, callee and user as reported. The older spelling `aiplex a2a delegate` still works; it is hidden from help and prints a note on stderr. Read [A2A and Skills discovery and reported history](../library/a2a-skills-audit.md).
 
 ## Native agent connections
 

@@ -5,7 +5,7 @@ import "time"
 // Agent represents a registered OAuth client (AI agent) that can access AIPlex resources.
 type Agent struct {
 	Revision    int64    `json:"revision"`
-	ClientID    string   `json:"client_id"`
+	ClientID    string   `json:"client_id"` // OAuth client identifier; distinct from a ClientPlex registration ID.
 	DisplayName string   `json:"display_name"`
 	Description string   `json:"description,omitempty"`
 	AuthMethod  string   `json:"auth_method"` // client_credentials, authorization_code, device_code
@@ -26,7 +26,7 @@ type Agent struct {
 	Labels map[string]string `json:"labels,omitempty"`
 
 	// Metadata
-	ResourceVersion int64     `json:"resource_version"`
+	ResourceVersion int64     `json:"resource_version"` // Compatibility projection of Revision on persisted agents.
 	RegisteredAt    time.Time `json:"registered_at"`
 	RegisteredBy    string    `json:"registered_by"`
 	Status          string    `json:"status"` // active, suspended

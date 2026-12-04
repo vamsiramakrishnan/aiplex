@@ -51,7 +51,7 @@ func TestWIFGroupsCanonicalIdentityAndRevocation(t *testing.T) {
 	store.PutRoleBinding(ctx, &models.RoleBinding{ID: "engineering", Group: "engineering", Role: models.RoleDeployer, Scopes: []string{"llm:model:e", "llm:model:r"}})
 	store.PutRoleBinding(ctx, &models.RoleBinding{ID: "other-provider", Group: "research", Provider: "elsewhere", Role: models.RoleAdmin, Scopes: []string{"llm:model:secret"}})
 	v := NewWIFValidator(store, WIFConfig{WorkforcePoolID: "pool", IsWorkforce: true, Verifier: verifyFunc(func(context.Context, string) (map[string]any, error) {
-		return map[string]any{"sub": "immutable", "iss": "issuer", "email": "mutable@example.com", "groups": []any{"research", "engineering", "research"}}, nil
+		return map[string]any{"sub": "immutable", "iss": "issuer", "email": "mutable@example.com", "groups": []any{"research", "engineering", "research"}, "exp": time.Now().Add(time.Hour).Unix()}, nil
 	})})
 	req := httptest.NewRequest("GET", "/", nil)
 	req.Header.Set("Authorization", "Bearer verified-by-adapter")

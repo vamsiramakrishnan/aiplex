@@ -542,6 +542,11 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 	r.Use(api.CORS(corsOrigins...))
 	r.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(api.WithTenantPolicy(r.Context(), connectedH.TenantPolicy)))
+		})
+	})
+	r.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			limit := cfg.EffectiveMaxControlBodyBytes()
 			switch {
 			case strings.HasPrefix(r.URL.Path, "/otlp/"):
@@ -622,6 +627,7 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 			module.mount(r)
 		}
 		r.Get("/modules", moduleDiscovery(moduleRegistry))
+		r.Get("/modules/capabilities", capabilityDiscovery(moduleRegistry, runtime, availableModules, k8sClient, runsH))
 		mountUsageLedger(r, usageH, connectedH, priceCatalogH)
 		mountHookPolicies(r, connectedH) // /api/v1/hooks/policies
 		connectedH.MountAccessPoints(r)  // /api/v1/access-points
@@ -744,13 +750,14 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 	})
 
 	// Unified EnvoyLite / Envoy Gateway HTTP ext_authz endpoint.
-	// Shared-secret protected (ENVOY_AUTHZ_TOKEN; 503 when unset), fails closed
-	// on missing/invalid caller credentials and emits X-Jwt-Sub,
-	// X-Aiplex-Caller-Kind, and X-Aiplex-Tenant headers.
+	// The caller's verified identity authenticates this body-independent check;
+	// a shared secret cannot occupy the same Authorization header. HTTP ext_authz
+	// prepends its path_prefix to the original path and retains its method.
+	// Every suffix reaches this one identity-only handler, never execution.
 	r.Group(func(r chi.Router) {
-		r.Use(api.BearerToken("ENVOY_AUTHZ_TOKEN"))
 		r.Use(api.IPRateLimit(parseFloatEnv("ENVOY_AUTHZ_RPS", 500), parseIntEnv("ENVOY_AUTHZ_BURST", 1000)))
-		r.Post("/internal/envoy/authorize", integrationsH.EnvoyAuthorize)
+		r.Handle(api.EnvoyAuthorizationPath, http.HandlerFunc(integrationsH.EnvoyAuthorize))
+		r.Handle(api.EnvoyAuthorizationPath+"/*", http.HandlerFunc(integrationsH.EnvoyAuthorize))
 	})
 
 	// MCP sub-registry (v0.1 spec)

@@ -148,8 +148,24 @@ Creates a budget, or replaces it with --update. A budget needs a limit (--unit,
 --amount, and --currency for cost), a window and, usually, members. Without
 members a budget draws only through its child budgets.
 
-Group names are qualified with the identity provider you are signed in to. Use
-'aiplex budgets create -f budget.yaml' to give the full specification.
+--update replaces the whole specification of an existing budget at its current
+revision (the CLI reads it for you): members, the parent and any other field
+you do not give again are removed, and a field with a default (such as the
+alert thresholds) returns to it. The output says Replaced and which revision
+the write expected. To change some fields and keep the rest, use
+'aiplex budgets update'.
+
+Group names and user subjects are qualified with the identity provider you are
+signed in with, and the output names it. For the groups or users of another
+configured user identity provider, name it with --group-provider
+<user-provider-id> (see: aiplex identity user-providers list); a provider that
+does not exist is refused before anything is written. Use
+'aiplex budgets create -f budget.yaml' to give the full specification. The file
+may be a bare specification or, with --update, the record printed by
+'aiplex budgets get -o yaml'. A record's revision is pinned: the write is
+refused (exit 5) if the budget has changed since the record was read, rather
+than replacing that change. --expected-revision pins a revision explicitly; a
+positive one needs --update, and 0 requires that the budget does not exist.
 
 Usage:
   aiplex budgets create <id> [flags]
@@ -160,6 +176,7 @@ Examples:
   aiplex budgets create platform-chat --parent engineering --unit tokens --amount 10000000 --window week --access-point ide
   aiplex budgets create ci --unit requests --amount 5000 --window 6h --agent spiffe://example/ci
   aiplex budgets create seat --unit cost --currency USD --amount 10.00 --window rolling --hours 5 --partition per_principal
+  aiplex budgets create entra-eng --unit tokens --amount 5000000 --window month --group eng --group-provider entra
 
 Flags:
       --access-point strings     Member access point ID, repeatable
@@ -167,8 +184,10 @@ Flags:
       --amount string            Limit as an exact decimal, such as 250.00 (cost) or 1000000 (tokens, requests)
       --client strings           Member client registration ID, repeatable
       --currency string          Currency for a cost budget (for example USD); must match a money meter of the quota policy
-  -f, --file string              JSON or YAML specification, or - for stdin (instead of the flags)
-      --group strings            Member group name from your identity provider, repeatable
+      --expected-revision uint   Revision the budget must be at (pinned, not read for you; a positive one needs --update, 0 requires that it does not exist)
+  -f, --file string              JSON or YAML specification or budget record, or - for stdin (instead of the flags)
+      --group strings            Member group name from your identity provider (or the one named by --group-provider), repeatable
+      --group-provider string    User identity provider ID the group and user members belong to (see: aiplex identity user-providers list); default: the identity provider you are signed in with
   -h, --help                     help for create
       --hours int                Window duration in hours for rolling (or tumbling) windows
       --include-agent-calls      Cost and tokens budgets: also count agent-to-agent calls (a2aplex); --include-agent-calls=false turns it off
@@ -186,8 +205,8 @@ Flags:
       --threshold ints           Alert threshold in percent, repeatable (default 50, 80, 100)
       --timezone string          IANA time zone of a calendar window (default UTC)
       --unit string              What the budget caps: cost, tokens or requests
-      --update                   Replace the budget if it already exists
-      --user strings             Member user (principal id, or name@localhost in aiplex dev), repeatable
+      --update                   If the budget exists, replace its whole specification at the current revision (fields you omit are removed)
+      --user strings             Member user (subject at the identity provider, principal id, or name@localhost in aiplex dev), repeatable
       --window string            month, week (starts Monday), day, rolling (with --hours or --minutes), or a tumbling window such as 6h
 
 Global Flags:
@@ -212,11 +231,23 @@ Exit codes:
 
 ```text
 Reads the budget, applies the flags you give and saves it with the revision it
-read, so a concurrent change is not overwritten. Members are changed with
---add KIND=VALUE and --remove KIND=VALUE, where KIND is group, user, agent,
-client, access-point, project, provider or model. Changing the unit, currency,
-partition or window starts a new counter; changing only the amount keeps the
-spend so far.
+read, so a concurrent change is not overwritten. Fields you do not name are
+kept. Members are changed with --add KIND=VALUE and --remove KIND=VALUE, where
+KIND is group, user, agent, client, access-point, project, provider or model.
+Groups and user subjects are qualified with the identity provider you are
+signed in with; --group-provider <user-provider-id> names another configured
+user identity provider for every group= and user= value.
+Changing the unit, currency, partition or window starts a new counter; changing
+only the amount keeps the spend so far.
+
+With -f the file replaces the whole specification instead (fields it omits are
+removed), then any other flags are applied to it; the output says Replaced and
+which revision the write expected. The file may be a bare specification or the
+record printed by 'aiplex budgets get -o yaml'. A record's revision is pinned:
+the write is refused (exit 5) if the budget has changed since the record was
+read, rather than replacing that change. --expected-revision pins a revision
+for -f explicitly. A bare specification is written at the revision read just
+before the write.
 
 Usage:
   aiplex budgets update <id> [flags]
@@ -224,14 +255,18 @@ Usage:
 Examples:
   aiplex budgets update platform --amount 400.00
   aiplex budgets update platform --add group=data-eng --remove project=old
+  aiplex budgets update platform --add group=eng --group-provider entra
   aiplex budgets update platform --include-tool-calls
+  aiplex budgets get platform -o yaml > budget.yaml   # edit, then:
   aiplex budgets update platform -f budget.yaml
 
 Flags:
       --add stringArray          Add a member: KIND=VALUE (group, user, agent, client, access-point, project, provider, model), repeatable
       --amount string            Limit as an exact decimal, such as 250.00 (cost) or 1000000 (tokens, requests)
       --currency string          Currency for a cost budget (for example USD); must match a money meter of the quota policy
-  -f, --file string              Replace the specification from a JSON or YAML file, or - for stdin
+      --expected-revision uint   With -f: revision the budget must be at (pinned, not read for you). Default: the revision of a record file, else the current one, read for you
+  -f, --file string              Replace the whole specification from a JSON or YAML file or budget record (fields it omits are removed), or - for stdin
+      --group-provider string    User identity provider ID the group and user members belong to (see: aiplex identity user-providers list); default: the identity provider you are signed in with
   -h, --help                     help for update
       --hours int                Window duration in hours for rolling (or tumbling) windows
       --include-agent-calls      Cost and tokens budgets: also count agent-to-agent calls (a2aplex); --include-agent-calls=false turns it off
@@ -349,7 +384,9 @@ which selector matched. With -f a draft budget is validated as if saved and
 included, so you can review a change before applying it with create or update.
 
 The caller is hypothetical: nothing in it is verified. A real request uses the
-groups of its verified token.
+groups of its verified token. --group and --user are qualified with the
+identity provider you are signed in with, or with the user identity provider
+named by --group-provider, and the output names it.
 
 Usage:
   aiplex budgets preview [flags]
@@ -361,16 +398,17 @@ Examples:
   aiplex budgets preview --group platform-eng -f new-budget.yaml
 
 Flags:
-      --access-point string   Access point the request enters through (its project label applies)
-      --agent strings         Caller's agent ID
-      --client string         Caller's client registration ID
-  -f, --file string           A draft budget (JSON or YAML) to validate and include; not saved
-      --group strings         Caller's group name, repeatable
-  -h, --help                  help for preview
-      --model string          Target model ID
-      --plane string          llmplex (default), mcplex or a2aplex
-      --provider string       Target provider ID
-      --user string           Caller's user (principal id or name@localhost)
+      --access-point string     Access point the request enters through (its project label applies)
+      --agent strings           Caller's agent ID
+      --client string           Caller's client registration ID
+  -f, --file string             A draft budget (JSON or YAML) to validate and include; not saved
+      --group strings           Caller's group name, repeatable
+      --group-provider string   User identity provider ID the caller's --group and --user belong to (see: aiplex identity user-providers list); default: the identity provider you are signed in with
+  -h, --help                    help for preview
+      --model string            Target model ID
+      --plane string            llmplex (default), mcplex or a2aplex
+      --provider string         Target provider ID
+      --user string             Caller's user (principal id or name@localhost)
 
 Global Flags:
       --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)

@@ -1,0 +1,54 @@
+import { readFileSync } from 'node:fs';
+import { describe, expect, it, vi } from 'vitest';
+import { AiplexClient, assertCanonicalSpecification, parseAccessPointSpec, parseBudgetSpec } from '../src/index.js';
+
+const fixture = (name: string) => JSON.parse(readFileSync(new URL(`../../../schemas/control-plane/testdata/${name}.json`, import.meta.url), 'utf8'));
+const schema = JSON.parse(readFileSync(new URL('../../../schemas/control-plane/openapi.json', import.meta.url), 'utf8'));
+
+describe('canonical specification keys', () => {
+  it.each(['subjects', 'qos'])('rejects alternate-case and Unicode aliases at %s boundaries', (field) => {
+    const wire = fixture('access-point');
+    if (field === 'subjects') wire['ſubjects'] = { principals: ['restored'] };
+    else wire.qos = { limits: { requests_per_minute: 1, Requeſts_per_minute: 999 } };
+    expect(() => parseAccessPointSpec(wire)).toThrow(/canonical spelling/);
+  });
+  it('rejects Budget aliases on reads and before writes, including nested members', async () => {
+    const wire = fixture('budget');
+    expect(() => parseBudgetSpec({ ...wire, Limit: { unit: 'requests', amount: '999' } })).toThrow(/canonical spelling/);
+    expect(() => assertCanonicalSpecification('Budget', { ...wire, members: { Principalſ: ['restored'] } })).toThrow(/canonical spelling/);
+    const fetcher = vi.fn();
+    const client = new AiplexClient({ baseUrl: 'https://aiplex.invalid', token: 'session', fetch: fetcher });
+    await expect(client.putBudget({ ...wire, Limit: { unit: 'requests', amount: '999' } }, 1)).rejects.toThrow(/canonical spelling/);
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+});
+
+describe('operation route conformance', () => {
+  it('sends every declared stable operation to its manifest method and path', async () => {
+    const fetcher = vi.fn().mockImplementation(async () => new Response('{"code":"CONTRACT_PROBE","message":"probe"}', { status: 418 }));
+    const client = new AiplexClient({ baseUrl: 'https://aiplex.invalid', token: 'session', fetch: fetcher });
+    const id = 'contract?probe';
+    const accessPoint = parseAccessPointSpec({ ...fixture('access-point'), id });
+    const budget = parseBudgetSpec({ ...fixture('budget'), id });
+    const calls: Record<string, () => Promise<unknown>> = {
+      listAccessPoints: () => client.listAccessPoints(), getAccessPoint: () => client.getAccessPoint(id),
+      putAccessPoint: () => client.putAccessPoint(accessPoint, 3), deleteAccessPoint: () => client.deleteAccessPoint(id, 3),
+      listBudgets: () => client.listBudgets(), getBudget: () => client.getBudget(id), putBudget: () => client.putBudget(budget, 3), deleteBudget: () => client.deleteBudget(id, 3),
+      getBudgetStatus: () => client.getBudgetStatus(id), previewBudget: () => client.previewBudget({ subject: { principal: 'user' } }),
+      queryUsageRecords: () => client.listUsageRecords(), getUsageRecord: () => client.getUsageRecord(id), summarizeUsage: () => client.usageSummary(), listCapabilities: () => client.listCapabilities(),
+    };
+    const seen: string[] = [];
+    for (const [path, methods] of Object.entries(schema.paths) as [string, Record<string, any>][]) {
+      for (const [method, operation] of Object.entries(methods)) {
+        const call = calls[operation.operationId];
+        expect(call, operation.operationId).toBeTypeOf('function');
+        await expect(call!()).rejects.toMatchObject({ code: 'CONTRACT_PROBE' });
+        const [url, init] = fetcher.mock.lastCall!;
+        expect(init.method).toBe(method.toUpperCase());
+        expect(new URL(url).pathname.replace(/\/$/, '')).toBe(path.replace('{id}', encodeURIComponent(id)).replace(/\/$/, ''));
+        seen.push(operation.operationId);
+      }
+    }
+    expect(seen.sort()).toEqual(Object.keys(calls).sort());
+  });
+});

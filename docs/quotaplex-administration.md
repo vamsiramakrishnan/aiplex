@@ -54,6 +54,12 @@ Inventory kinds are `budgets`, `loans`, `attempts`, `reconciliations`, `audit` a
 separate snapshots. A balance's stored limit is its last committed limit
 snapshot, not an implicit recomputation under a later policy.
 
+A balance key is the ID of a `budgets` inventory record, also found as
+`plan.budgets[].key` of an attempt. It names one counter: of a budget rule in
+the operator policy, or of one window of a saved budget (`rule_id`
+`budget:<id>`). It is never a saved budget's ID; `aiplex budgets get <id>`
+shows a saved budget and where it stands.
+
 Preview executes the actual admission algorithm against a private mutation
 overlay on one read snapshot. It persists no attempt, denial, rate debit, balance
 hold or concurrency permit. `mutates` is always false. A returned allowed decision

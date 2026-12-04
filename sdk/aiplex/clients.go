@@ -12,6 +12,7 @@ import (
 type ClientProfile = clientplex.Profile
 type ClientRegistration = clientplex.Registration
 type ClientConnectionPlan = clientplex.Plan
+type ClientTrafficCoverage = clientplex.TrafficCoverage
 type ClientRegistrationRecord = resources.Record
 
 var clientIDPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)

@@ -65,11 +65,11 @@ func TestDevBranchyardDocumentedSteps(t *testing.T) {
 	}
 	// whoami prints the federated subject; tests/e2e/identity_branchyard_test.go
 	// checks the agent over HTTP and in the ledger.
-	if !strings.Contains(out, "Identity: branchyard:acme") {
+	if !strings.Contains(out, "(branchyard:acme)") {
 		t.Fatalf("whoami after the documented steps does not show the Branchyard subject:\n%s", out)
 	}
 	// The token printed before the binding now works too, and is not the developer.
-	if out, errOut, code := run([]string{"AIPLEX_TOKEN=" + tok}, "whoami"); code != 0 || !strings.Contains(out, "Identity: branchyard:acme") || !strings.Contains(out, "Roles:    none") {
+	if out, errOut, code := run([]string{"AIPLEX_TOKEN=" + tok}, "whoami"); code != 0 || !strings.Contains(out, "(branchyard:acme)") || !strings.Contains(out, "Roles:        none") {
 		t.Fatalf("whoami with the first token after binding: %d %s %s", code, out, errOut)
 	}
 }

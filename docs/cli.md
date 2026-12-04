@@ -24,6 +24,11 @@ its own `--help`.
 | Operate | `status`, `resources`, `apply`, `validate`, `modules`, `platform`, `upgrade`, `infra`, `native`, `catalog`, `deploy`, `undeploy`, `list`, `get`, `logs`, `runs`, `console`, `tui` | [Google Cloud permissions](gcp-permissions.md), [modules](modules.md), [native agent governance](native-agent-governance.md) |
 | Additional | `completion`, `help` | [shell completion](#shell-completion) |
 
+Several commands manage different things called agents. `agents` (with `list agents` and `get agent`)
+manages OAuth agent registrations, the OAuth clients workloads sign in as. `a2a shared` manages shared agents,
+`a2a agents` lists deployed A2A agent instances, `a2a connections` lists agent connections, and `who agent`
+shows callers of kind agent. [Naming](naming.md) defines each.
+
 `aiplex access-points routing` shows the live routing and breaker state of an access point
 ([reliability and routing](reliability-and-routing.md)). The request order that hooks, routing, budgets
 and tool rules apply is in [request lifecycle](request-lifecycle.md).
@@ -35,7 +40,7 @@ Every command resolves three things, in this order. The first source that is set
 | Setting | Order | Notes |
 | --- | --- | --- |
 | API URL | `--url`, then `AIPLEX_URL`, then the URL of the context, then `http://localhost:8080` | The last one is the default when nothing else is set. |
-| Token | `--token`, then `AIPLEX_TOKEN`, then the token stored for the context | A stored token that is within five minutes of expiry is refreshed first, when it has a refresh token. |
+| Token | `--token`, then `AIPLEX_TOKEN`, then the token stored for the context | A stored token that is within five minutes of its recorded expiry is refreshed first, when it has a refresh token. The refresh prints nothing and keeps the stored refresh token when the token endpoint does not send a new one. |
 | Context | `--context`, then `AIPLEX_CONTEXT`, then the current context | A name that does not exist stops the command with exit 2. |
 
 A context is a named URL and credential pair. The CLI keeps contexts in `~/.aiplex/config.json` and tokens in
@@ -46,19 +51,48 @@ another) with the device grant and stores the token there. Switch contexts with 
 `aiplex whoami` shows which of these the CLI is using. Against a local `aiplex dev`, after `eval "$(aiplex dev env)"`:
 
 ```text
-Context:  local
-API:      http://127.0.0.1:8080  (from AIPLEX_URL)
-Token:    from AIPLEX_TOKEN, expires in 11h
-Identity: developer@localhost
-Subject:  developer
-ID:       principal-3962fbf95aa914f120b3db67f2d5f5aac482b65d6e63475a80e231a19c65f093
-Groups:   aiplex-local-admins
-Roles:    admin
-Grants:   a2a:* aiplex:* llm:* mcp:* skill:*
+Context:      local
+API:          http://127.0.0.1:8080  (from AIPLEX_URL)
+Token:        from AIPLEX_TOKEN, expires in 11h
+Principal:    principal-3962fbf95aa914f120b3db67f2d5f5aac482b65d6e63475a80e231a19c65f093  (developer@localhost)
+Subject:      developer
+Tenant:       development  (the home tenant; tenancy: single)
+Groups:       aiplex-local-admins
+Roles:        admin
+Grants:       a2a:* aiplex:* llm:* mcp:* skill:*
 ```
 
 `whoami` names the source of each value. If the token is rejected, it says so and that the token came from
 `AIPLEX_TOKEN`; unset that variable to use the stored token.
+
+The identity lines come from the API's answer (`GET /api/v1/iam/whoami`), one fact per line:
+
+| Line | Shows |
+| --- | --- |
+| `Principal` | The canonical principal ID. The email, else the display name, else the subject follows in parentheses as a label; it is not an identifier. |
+| `Actor` | Only for a delegated call (a token with an `act` claim): the actor's ID and subject. The principal is the subject the actor acts for. |
+| `OAuth client` | Only when the token names one: its authorized party (`azp`). |
+| `Tenant` | The tenant this request resolved to, with the deployment's home tenant and tenancy mode. `unknown` when the API did not report one, for example when your grants name two tenants. |
+| `Groups` | Verified group memberships, or `none reported`. The API does not distinguish no groups from an identity provider that did not report them. |
+| `Roles` | Your roles. A delegated actor has none: it does not inherit the principal's roles. |
+| `Grants` | The effective scopes of this request (`scopes`), after the server applies any limit on a delegated actor (see the IAM API's `scopes`). The principal's group grants (`group_scopes`) are not added. |
+
+A delegated call looks like this:
+
+```text
+Principal:    principal-aaaa…  (alice@example.com)
+Subject:      alice-sub
+Actor:        principal-bbbb…  (subject agent-7, acting for the principal)
+OAuth client: harness-client
+Tenant:       acme  (home tenant: platform; tenancy: multi)
+Groups:       eng
+Roles:        none (a delegated actor does not inherit the principal's roles)
+Grants:       llm:model:mock-gpt
+```
+
+`aiplex whoami --server -o json` (or `-o yaml`) prints the API's answer with every field it returned, including
+`tenant_id`, `home_tenant`, `tenancy_mode`, `identity.actor_id` and `identity.authorized_party`. The fields are
+described in the [IAM API](https://vamsiramakrishnan.github.io/aiplex/docs/api/iam#get-apiv1iamwhoami).
 
 An unknown context stops before the command runs:
 
@@ -66,6 +100,30 @@ An unknown context stops before the command runs:
 Error: context "nope" does not exist
   List contexts with: aiplex config show
 ```
+
+`aiplex doctor` looks at the token twice. Its CLI Configuration check reads only the configuration and
+credentials files and does not call the API. It names where the token comes from (`--token`, `AIPLEX_TOKEN`
+or the token stored for the context) and says it is not yet verified. For a stored token it adds the expiry
+recorded in `credentials.json`:
+
+| Recorded expiry | Doctor says |
+| --- | --- |
+| In the future | `[pass]` with the recorded expiry, not yet verified |
+| Not recorded, or not an RFC 3339 time | `[pass]` with the expiry unknown, not yet verified. It does not call the token valid. |
+| Past, with a refresh token stored and a URL on the context | `[INFO]` that the recorded expiry has passed and that the CLI will try to refresh the token on its next request, which is the identity check |
+| Past, with no refresh token or no URL on the context | `[WARN]` that the recorded expiry has passed, with `aiplex login --context <name>` (for a loopback API, such as `aiplex dev`, restart `aiplex dev`) |
+
+The recorded expiry is what the CLI wrote when it stored the token: the token's own `exp` claim when it is a JWT
+(read without verifying it), else the `expires_in` the sign-in or refresh returned, else 24 hours after it was
+stored. Credentials stored by an earlier CLI always recorded 24 hours. A recorded expiry in the future does not
+mean the API still accepts the token. When the stored token is a JWT, doctor also reads its `exp` claim. If that
+has passed while the recorded expiry is still more than five minutes away, or none is recorded, the CLI will not
+refresh the token yet, so doctor warns and names `aiplex login` (or a restart of `aiplex dev`).
+
+Only the API Server check says "Authenticated", after `GET /api/v1/iam/whoami` accepts the token. Doctor
+resolves the API URL without refreshing the stored token, so a refresh happens once, just before that check.
+The configuration check does not read the expiry inside a token from `--token` or `AIPLEX_TOKEN`, and neither
+check prints any part of a token.
 
 ## Output formats
 
@@ -103,6 +161,10 @@ spec:
 ```
 
 Use `-o json` for scripts. The JSON carries the revision that the write commands need.
+A record printed this way can be edited and given back with `-f` to `access-points apply`,
+`budgets update` and `budgets create --update`: they send the record's revision as it is
+(pinned), so the write is refused with exit 5 if someone changed the resource since it was
+read. A bare specification is written at the revision the command reads just before the write.
 
 ## Colour
 
@@ -122,8 +184,8 @@ Every command exits with one of these codes. Scripts can branch on them.
 | 2 | invalid input: bad flags or arguments, or a specification the server rejected |
 | 3 | not signed in, token rejected, or not permitted |
 | 4 | not found |
-| 5 | conflict: the resource changed since it was read, or already exists |
-| 6 | the API could not be reached |
+| 5 | conflict: the resource changed since it was read, already exists, needs its revision, or is in a state that refuses the change (the message says which, and whether running the command again can help) |
+| 6 | the API could not be reached, or did not answer in time. After a write that timed out, the message says the outcome is unknown: the API may have carried it out |
 
 A few examples. A mistyped access point ID exits 4:
 
@@ -155,8 +217,13 @@ Errors that name a resource often add a `Did you mean` line for a close match, a
 
 ## Debugging
 
+Every refusal from the API ends with its request ID (and trace ID when the API reported one). Send the request ID
+when you report a problem. A 403 is explained by its code: a missing role, a tenant the verified identity does not
+have (the tenant always comes from the verified identity), a trust or sharing decision, a pinned digest, or an
+access point that does not admit you.
+
 `--debug` prints the raw error after the friendly message, with the HTTP status, the API error code and the
-request ID. Send the request ID when you report a problem:
+request ID:
 
 ```text
 Error: access point "locl" not found

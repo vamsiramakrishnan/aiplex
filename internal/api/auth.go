@@ -18,11 +18,11 @@ import (
 type AuthHandler struct {
 	hydra   *auth.HydraClient
 	consent *auth.ConsentHandler
-	store   registry.Store
+	store   registry.IdentityReader
 }
 
 // NewAuthHandler creates auth webhook handlers.
-func NewAuthHandler(hydra *auth.HydraClient, store registry.Store) *AuthHandler {
+func NewAuthHandler(hydra *auth.HydraClient, store registry.IdentityReader) *AuthHandler {
 	return &AuthHandler{
 		hydra:   hydra,
 		consent: auth.NewConsentHandler(hydra, store),

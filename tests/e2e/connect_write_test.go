@@ -199,15 +199,21 @@ func TestMCPServeStdio(t *testing.T) {
 	who := ask(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"whoami","arguments":{}}}`)
 	res := who["result"].(map[string]any)
 	text := res["content"].([]any)[0].(map[string]any)["text"].(string)
-	if res["isError"] != false || !strings.Contains(text, "developer@localhost") {
+	// The MCP schema makes false optional; the official SDK omits it.
+	if flag, present := res["isError"]; (present && flag != false) || !strings.Contains(text, "developer@localhost") {
 		t.Fatalf("whoami: %v", who)
 	}
 	if strings.Contains(text, e.stack.Token) {
 		t.Error("the token must never appear in a tool result")
 	}
 	conf := ask(`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"get_connect_config","arguments":{"access_point":"local","client":"codex"}}}`)
-	if conf["result"].(map[string]any)["isError"] != false {
+	configResult := conf["result"].(map[string]any)
+	configText := configResult["content"].([]any)[0].(map[string]any)["text"].(string)
+	if flag, present := configResult["isError"]; (present && flag != false) || !strings.Contains(configText, "/ap/local/") {
 		t.Fatalf("get_connect_config: %v", conf)
+	}
+	if strings.Contains(configText, e.stack.Token) {
+		t.Error("the token must never appear in client configuration")
 	}
 }
 

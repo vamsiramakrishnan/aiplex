@@ -32,8 +32,9 @@ func runComplete(t *testing.T, args ...string) string {
 func TestCompletionOffersIDsFromTheServer(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/api/v1/access-points/":
-			w.Write([]byte(`[{"id":"local","revision":1,"spec":{"id":"local"}},{"id":"team","revision":1,"spec":{"id":"team"}}]`))
+		case "/api/v1/access-points":
+			// Caller views: completion works for callers without an operator role.
+			w.Write([]byte(`[{"id":"local","display_name":"Local"},{"id":"team"}]`))
 		case "/api/v1/mcp/connections/":
 			w.Write([]byte(`[{"kind":"tool-connection","id":"local-tools","revision":1,"spec":{}}]`))
 		default:

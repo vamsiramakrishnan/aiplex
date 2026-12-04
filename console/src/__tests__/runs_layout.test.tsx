@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import Runs from '../pages/Runs'
 import {
-  getRunsHealth, listOperatorAudit, listRunBudgets, listRunEffects, listRunObligations, listRuns,
+  getRunsHealth, listCapabilities, listOperatorAudit, listRunBudgets, listRunEffects, listRunObligations, listRuns,
   type ExecutionEvent, type ExecutionRun,
 } from '../api/client'
 
@@ -12,7 +12,7 @@ const timeline = vi.hoisted(() => ({ events: [] as unknown[] }))
 vi.mock('../hooks/useRunTimelineSSE', () => ({ useRunTimelineSSE: () => ({ events: timeline.events, live: true }) }))
 vi.mock('../api/client', () => ({
   listRuns: vi.fn(), listOperatorAudit: vi.fn(), listRunEffects: vi.fn(), listRunObligations: vi.fn(), listRunBudgets: vi.fn(),
-  getRunsHealth: vi.fn(), runRedrive: vi.fn(), runReconcile: vi.fn(), runSignal: vi.fn(), runCancel: vi.fn(), runCompensate: vi.fn(),
+  listCapabilities: vi.fn(), getRunsHealth: vi.fn(), runRedrive: vi.fn(), runReconcile: vi.fn(), runSignal: vi.fn(), runCancel: vi.fn(), runCompensate: vi.fn(),
 }))
 
 const run: ExecutionRun = {
@@ -28,6 +28,7 @@ function show() {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.mocked(listCapabilities).mockResolvedValue({ capabilities: [] })
   timeline.events = [{ run_id: 'run-1', seq: 1, kind: 'effect.confirmed', tool: 'local-tools__echo', scope: 'mcp:tools:local-tools__echo', payload_json: PAYLOAD, timestamp: '2026-05-01T10:00:00Z' } as ExecutionEvent]
   vi.mocked(listRuns).mockResolvedValue({ runs: [run] })
   vi.mocked(listOperatorAudit).mockResolvedValue({ audit: [] })
@@ -71,16 +72,19 @@ describe('Runs operator actions without Tape', () => {
     show()
     fireEvent.click(await screen.findByRole('button', { name: 'Run run-1' }))
     const redrive = await screen.findByRole('button', { name: /^Redrive/ })
-    await vi.waitFor(() => expect(redrive).toBeDisabled())
-    expect(redrive).toHaveAttribute('title', expect.stringContaining('TAPE_URL is not set'))
+    await vi.waitFor(() => expect(redrive).toHaveAttribute('title', expect.stringContaining('TAPE_URL is not set')))
+    expect(redrive).toBeDisabled()
     // The reason is also on screen once, not only in a tooltip.
     expect(screen.getByText('Operator actions need Tape; TAPE_URL is not set on the API server.', { selector: 'p' })).toBeVisible()
   })
 
-  it('keeps the buttons enabled while availability is unknown', async () => {
+  it('keeps the buttons disabled when Tape health is positive but capability is unknown', async () => {
+    vi.mocked(getRunsHealth).mockResolvedValue({ now: 'x', operator_actions_available: true })
     show()
     fireEvent.click(await screen.findByRole('button', { name: 'Run run-1' }))
     expect(screen.queryByText(/TAPE_URL is not set/, { selector: 'p' })).not.toBeInTheDocument()
-    expect(await screen.findByRole('button', { name: 'Redrive' })).toBeEnabled()
+    const redrive = await screen.findByRole('button', { name: 'Redrive' })
+    await vi.waitFor(() => expect(redrive).toHaveAttribute('title', 'This action is unavailable on this server.'))
+    expect(redrive).toBeDisabled()
   })
 })

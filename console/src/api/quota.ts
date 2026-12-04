@@ -1,4 +1,5 @@
 import { authenticatedRequest, pathSegment } from './client'
+import { HTTPError, parseJSON } from '@aiplex/sdk/transport'
 
 const base = '/api/v1/quota'
 /** A policy meter: what its counters count. Money is in minor units at `scale` decimal places of `currency`. */
@@ -29,16 +30,11 @@ export async function quotaOperationKey(scope: string, action: string, payload: 
   return id
 }
 export function safeQuotaJSON(text: string): unknown {
-  for (const token of text.matchAll(/"(?:\\.|[^"\\])*"|(-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?)/g)) {
-    if (token[1] === undefined) continue
-    if (!/^-?(?:0|[1-9]\d*)$/.test(token[1]) || BigInt(token[1]) > BigInt(Number.MAX_SAFE_INTEGER) || BigInt(token[1]) < -BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('Quota values must be exact browser-safe decimal integers. Use the CLI for larger values.')
+  try {
+    return parseJSON(text, 'safe-integer')
+  } catch {
+    // A typed decoder refusal stays actionable through the shared transport;
+    // never propagate a JSON parser exception that can echo the response body.
+    throw new HTTPError('Quota values must be valid JSON with exact browser-safe decimal integers. Use the CLI for larger values.', null, 'decode_error')
   }
-  const parsed: unknown = JSON.parse(text)
-  const visit = (value: unknown) => {
-    if (typeof value === 'number' && (!Number.isFinite(value) || (Number.isInteger(value) && !Number.isSafeInteger(value)))) throw new Error('This value exceeds exact browser integer precision. Use the CLI for this operation.')
-    if (Array.isArray(value)) value.forEach(visit)
-    else if (value && typeof value === 'object') Object.values(value).forEach(visit)
-  }
-  visit(parsed)
-  return parsed
 }

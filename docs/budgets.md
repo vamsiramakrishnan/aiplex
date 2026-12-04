@@ -39,13 +39,13 @@ Every managed operation still needs its QuotaPlex binding; budgets do not add co
 | --- | --- |
 | `id` | `[A-Za-z0-9._-]`, 1 to 64 characters, equal to the resource id. |
 | `display_name` | Optional text, up to 128 characters. Shown in refusals to members. |
-| `parent` | Optional id of another budget. The tree has at most 4 levels, no cycles, and at most 128 budgets per tenant. A parent must exist when the child is saved; a parent with children cannot be deleted. |
+| `parent` | Optional id of another budget. The tree has at most 4 levels, no cycles, and at most 128 budgets per tenant. A parent must exist when the child is saved; a parent with children cannot be deleted. Partitioned budgets cannot be parents. |
 | `limit.unit` | `cost`, `tokens` or `requests` (set on `limit` for a single-window budget, or per entry in `windows[]`; all windows of a budget share one unit and, for `cost`, one currency). |
 | `limit.currency` | Required for `cost` (three upper-case letters), refused otherwise. |
 | `limit.amount` | An exact non-negative decimal **string**. Whole numbers for `tokens` and `requests`. For `cost`, no more decimal places than the scale of the policy's money meter; an amount that is finer is refused, never rounded. |
 | `window` / `windows[]` | Either one `limit` + `window`, or `windows[]` of 1 to 8 `{id, limit, window}` entries enforced atomically together (for example a `5h` rolling window plus a `month` calendar window). See [windows](#windows). |
 | `partition` | `shared` (default: one counter shared by all matching members), `per_principal` (an isolated counter per verified caller principal without creating one budget resource per user), or `per_actor` (an isolated counter per delegated or workload agent actor). |
-| `override_group`, `precedence` | Optional override group (`[A-Za-z0-9._-]`, up to 64 characters) and integer `precedence`. When multiple matching budgets share an `override_group`, only the highest `precedence` budget (and its ancestors) draws; an equal-precedence tie fails closed with `409 QUOTA_BUDGET_AMBIGUOUS`. |
+| `override_group`, `precedence` | Optional override group (`[A-Za-z0-9._-]`, up to 64 characters) and integer `precedence`, for `per_principal` or `per_actor` budgets only. When multiple matching budgets share an `override_group`, only the highest `precedence` budget (and its ancestors) draws; an equal-precedence tie fails closed with `409 QUOTA_BUDGET_AMBIGUOUS`. Shared caps remain additive. |
 | `members` | See [members](#members). Empty members match nobody directly; such a budget draws only through its children. |
 | `on_unknown_cost` | `cost` only. `deny` (default) or `allow_and_flag`. See [unknown cost](#cost-and-unknown-prices). |
 | `include_tool_calls` | `cost` only, optional, default `false`. When `true` the budget also counts managed tool calls at their price. Deployment actions are not counted by it: they are never charged or refused through this field, whatever the price book says. See [tool calls in a cost budget](#tool-calls-in-a-cost-budget). Refused on `requests` and `tokens` budgets. |
@@ -73,7 +73,7 @@ Access points also carry `labels` (trusted tag keys stamped on usage records, se
 
 A free-form project label is trusted only because only an administrator can set it, on the access point specification (`"project": "apollo"`). A request header such as `X-Project` never selects a budget (there is a test for this).
 
-A request also draws from **every ancestor** of each budget it matches: if `platform` has parent `engineering`, a platform request draws from both, and `engineering` may have no members of its own. A caller who belongs to two unrelated budgets draws from both and their ancestors. A request may draw from at most 64 budget window counters; beyond that it is refused (`QUOTA_BUDGET_TOO_MANY`).
+A request also draws from **every applicable ancestor** of each budget it matches: if `platform` has parent `engineering`, a platform request draws from both, and `engineering` may have no members of its own. Ancestors must opt in to the call's plane where required, such as `include_tool_calls` for tool cost. A caller who belongs to two unrelated budgets draws from both and their ancestors; a shared ancestor is drawn once. A request may draw from at most 256 budget window counters; beyond that it is refused (`QUOTA_BUDGET_TOO_MANY`). These draws commit together with the operator policy's budget, rate and concurrency controls, within the [core transaction bounds](quotaplex-core.md#storage-and-module-lifecycle).
 
 ### Unknown group membership
 
@@ -132,11 +132,13 @@ A priced call and an unpriced call admitted under `allow_and_flag` share the bud
 | --- | --- | --- |
 | `calendar` | `unit`: `hour`, `day`, `week` or `month`; `time_zone`: an IANA zone (required); optional `reset_hour` (`0` to `23` for `day`, `week`, `month`), `weekday` (`monday`..`sunday` for `week`), `day_of_month` (`1` to `28` for `month`) | Resets at the configured local boundary in `time_zone` (top of every hour for `hour`; `reset_hour` — default `0` — every day, on `weekday` — default `monday` — or on `day_of_month` — default `1`). |
 | `tumbling` | `hours`: `1` to `744`, or `minutes`: `1` to `44640` | Consecutive fixed windows of that duration, aligned to 2024-01-01T00:00Z. |
-| `rolling` | `hours`: `1` to `744`, or `minutes`: `1` to `44640` | Sliding window enforced across up to 32 aligned whole-second sub-buckets (for example 30 ten-minute sub-buckets for a `5h` window). Admission sums `consumed`, `reserved` and `rolling_debt` across the active sub-buckets, and returns `Retry-After` until the earliest bucket expiry that restores enough capacity (when multiple budgets or windows are exhausted, `Retry-After` reflects the longest wait). |
+| `rolling` | `hours`: `1` to `744`, or `minutes`: `1` to `44640` | Aligned rolling window enforced across up to 32 whole-second sub-buckets (for example 30 ten-minute sub-buckets for a `5h` window). Admission accounts for consumption in the active buckets, retained reservations and `rolling_debt`, and returns `Retry-After` until the earliest bucket expiry that restores enough capacity (when multiple budgets or windows are exhausted, `Retry-After` reflects the longest wait). |
+
+Rolling windows are discretized, not exact trailing windows over individual event timestamps. Settled consumption expires at bucket boundaries, up to one bucket earlier than its exact trailing duration. Active holds and unknown exposure are retained independently of bucket expiry.
 
 A calendar window is refused for a zone where the configured local reset instant does not exist or is ambiguous on a boundary date — including `unit: "hour"` in DST-observing zones (use `UTC`, a fixed-offset IANA zone, or a 1-hour `tumbling` / `rolling` window instead); QuotaPlex does not guess an offset. Windows are half-open: a request is counted in the window (or rolling sub-bucket) in which it was admitted and settles there even if it finishes after the boundary.
 
-Editing a budget's amount, name, parent, members or thresholds keeps its counter. Editing its unit, currency, partition or window starts a new counter; the old one stays in the store until it expires and is no longer read.
+Editing a budget's amount, name, parent, members or thresholds keeps its counter. Editing its unit, currency, partition or window, or changing a `windows[].id`, selects a new counter without transferring existing consumption or holds. Existing attempts still settle against their original counters; reparenting does not retroactively charge a new ancestor. Treat structural edits as allocation migrations, not as usage-preserving changes within an active period. This differs from an operator-policy rule, whose structural lineage guard rejects such changes under the same rule identity.
 
 ## Reservation, settlement and the overshoot bound
 
@@ -214,6 +216,7 @@ The ledger and the counters agree on requests and on cost when both come from th
 ```sh
 aiplex budgets create platform --name "Platform team" --unit cost --currency USD --amount 250.00 --window month --group platform-eng
 aiplex budgets create platform-chat --parent platform --unit tokens --amount 20000000 --window week --access-point ide
+aiplex budgets create entra-eng --unit tokens --amount 5000000 --window month --group eng --group-provider entra
 aiplex budgets list
 aiplex budgets get platform
 aiplex budgets update platform --amount 400.00 --add group=data-eng
@@ -224,15 +227,26 @@ aiplex budgets delete platform --yes
 aiplex who user <principal-id>          # includes the budgets that apply
 ```
 
-`--group` names are qualified with the identity provider you are signed in to, as for `access-points create --allow-groups`. `delete` needs `--yes` without a terminal. The generated CLI reference lists every flag (`aiplex budgets --help`).
+`create` refuses an ID that already exists. `create --update` replaces the whole specification of the existing budget at its current revision (the CLI reads it for you): members, the parent and any other field you do not give again are removed, a field with a default (such as the alert thresholds) returns to it, and the output says `Replaced budget …`. `update` changes only the fields you name and keeps the rest; the output says `Updated budget …`. `update -f <file>` replaces the whole specification from the file (then applies any other flags), and the output says `Replaced budget …`. Every write is conditional: a new budget is written at revision 0 (it must not exist), and the others at an expected revision (`If-Match`), so a concurrent change is rejected (exit 5) rather than overwritten. With `-o json` each prints the saved record.
+
+The expected revision of a whole-specification write (`update -f`, `create --update`) is pinned when you supply it and read for you otherwise:
+
+* A file that is the record `aiplex budgets get <id> -o yaml` prints carries the revision it was read at. That revision is sent as it is, and the current one is not read, so `get -o yaml`, edit, `update -f` refuses to replace a change made in between. `create` without `--update` refuses a record with a positive revision before any request (exit 2).
+* `--expected-revision N` pins `N` explicitly. It must agree with a record's revision (exit 2 otherwise). On `update` it needs `-f` and a positive `N`; on `create` a positive `N` needs `--update`, and `0` requires that the budget does not exist.
+* Without either, a bare specification and `create --update` from flags are written at the revision read just before the write.
+
+The output of these writes adds a line such as `Expected revision 4, from the file (pinned).` or `Expected revision 4, read just before the write.` `update` without `-f` changes the named fields of the budget it reads and writes at that revision; it takes no `--expected-revision`.
+
+Group names and user subjects (`create --group/--user`, `update --add/--remove group=…/user=…` and `preview --group/--user`) are qualified with the identity provider you are signed in to, as for `access-points create --allow-groups`: a group's `source` is derived from that provider's issuer and principal pool, and a subject becomes the principal ID the server derives from the same issuer and pool. The human output names them: `Group and user members were resolved against your own identity provider <issuer> (pool <pool>); use --group-provider <user-provider-id> for another.` A group from one identity provider never matches a same-named group of another, so a budget for another provider's group must name that provider. `--group-provider <user-provider-id>` does: the CLI reads the [user identity provider](user-identity-federation.md)'s `issuer` and `principal_pool` (`GET /api/v1/identity/user-providers/{id}`) and qualifies every group and user subject of the command with them, as the server does for a user that provider verified. A provider that does not exist is refused with exit code 4 before anything is written. With `--group-provider`, give users by subject or `principal-…` ID: an email known to the usage ledger cannot be tied to a provider, so any value containing `@` is refused, and a subject that contains `@` must be given as its `principal-…` ID. The flag without any group or user is a usage error. `delete` needs `--yes` without a terminal. The generated CLI reference lists every flag (`aiplex budgets --help`).
 
 ## Replicas and restart
 
 Counters are QuotaPlex counters, so they have QuotaPlex's durability and sharing:
 
-* With the shared durable Firestore quota store (required in production), counters are shared by every API replica and survive restarts. Admission is a store transaction, so replicas cannot jointly overshoot.
+* With a shared durable PostgreSQL or Firestore quota store, counters are shared by API replicas and survive restarts. Admission is a store transaction, so concurrent reservations cannot jointly exceed the applicable budget. Actual usage above a provider's attested bound remains an overrun and can create debt.
+* SQLite also persists counters, using a local database file. It is not a shared multi-host database deployment. See [storage backends](storage-and-databases.md) for backend selection and qualification limits.
 * With the process-local store (explicit development mode only), counters live in one process and are lost on restart. Under `aiplex dev` the resource store is in memory too, so a restart also forgets the budgets.
-* The 5 second definition cache means another replica may admit under the previous definition of a budget for that long after an edit.
+* The definition cache normally refreshes after 5 seconds. A failed store refresh may reuse the last valid definition for another 30 seconds; after that admission fails closed. Invalid definitions retire the cached tree immediately. Budget edits and reductions are therefore not instantaneous across replicas.
 
 Budget draws on the Firestore store have been exercised against the Firestore emulator only (the `Firestore emulator` CI job runs `TestQuotaEmulatorBudget*` in `internal/registry`). With two engines on two clients of one database, for each unit (requests, tokens, cost): concurrent admit-and-settle never admitted more than the limit, a settlement replayed on the second engine or issued by both at once charged once, aborted holds returned exactly once, each threshold was recorded once, requests of unknown cost under `allow_and_flag` were counted as unknown and added no spend, and a new client over the same database saw identical balances and could settle holds taken before the restart. The tests use at most 4 concurrent callers on one counter: the emulator's transactions on a single hot document back off for seconds under contention, and a few dozen simultaneous callers exhausted the SDK's retries (a refusal, never an overshoot). Managed Firestore, its latency and contention limits, restore and failover behaviour of the store are not validated here; see the [production qualification](production-qualification.md) and [QuotaPlex requirements and limits](quotaplex-prerequisites.md).
 

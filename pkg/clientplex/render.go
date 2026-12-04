@@ -7,12 +7,12 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/internal/harness/fragment"
 )
 
-func renderCodex(p *Plan, r Registration, d Destination) {
+func renderCodex(p *Plan, r Registration, d Destination) error {
 	var b strings.Builder
-	if r.ModelID != "" {
-		fmt.Fprintf(&b, "model = %s\n", q(r.ModelID))
-	}
 	if r.Mode == "direct" {
+		if r.ModelID != "" {
+			fmt.Fprintf(&b, "model = %s\n", q(r.ModelID))
+		}
 		fmt.Fprintf(&b, "model_provider = \"gcp\"\n\n[model_providers.gcp]\nproject_id = %s\nlocation = %s\n", q(r.ProjectID), q(r.Location))
 		if r.CredentialFile != "" {
 			fmt.Fprintf(&b, "credential_file = %s\n", q(r.CredentialFile))
@@ -20,28 +20,24 @@ func renderCodex(p *Plan, r Registration, d Destination) {
 		p.Services = append(p.Services, ServiceEndpoint{googleModelHost(r.Location), "model inference", true})
 		p.Warnings = append(p.Warnings, "Codex's Google Cloud provider obtains ADC tokens using gcloud; configure workforce/workload federation in ADC where appropriate.")
 	} else {
-		b.WriteString("model_provider = \"aiplex\"\nweb_search = \"disabled\"\n\n[model_providers.aiplex]\nname = \"AIPlex gateway\"\n")
-		fmt.Fprintf(&b, "base_url = %s\nwire_api = \"responses\"\n", q(d.Endpoint))
+		config := fragment.CodexGateway{Model: r.ModelID, Name: "AIPlex gateway", BaseURL: d.Endpoint, DisableWebSearch: true}
 		if r.AuthMode == "gateway-key" {
-			fmt.Fprintf(&b, "requires_openai_auth = false\nenv_key = %s\n", q(r.CredentialEnv))
+			config.CredentialEnv = r.CredentialEnv
 			p.CredentialBindings = append(p.CredentialBindings, CredentialBinding{r.CredentialRef, r.CredentialEnv})
 		} else {
-			fmt.Fprintf(&b, "\n[model_providers.aiplex.auth]\ncommand = %s\n", q(r.TokenHelper.Command))
-			args := make([]string, len(r.TokenHelper.Args))
-			for i, arg := range r.TokenHelper.Args {
-				args[i] = q(arg)
-			}
-			fmt.Fprintf(&b, "args = [%s]\n", strings.Join(args, ", "))
-			timeout, refresh := r.TokenHelper.TimeoutMS, r.TokenHelper.RefreshIntervalMS
-			if timeout == 0 {
-				timeout = 5000
-			}
-			fmt.Fprintf(&b, "timeout_ms = %d\nrefresh_interval_ms = %d\n", timeout, refresh)
+			helper := r.TokenHelper
+			config.Helper = &fragment.CodexTokenHelper{Command: helper.Command, Args: helper.Args, TimeoutMS: helper.TimeoutMS, RefreshIntervalMS: helper.RefreshIntervalMS}
 			p.Warnings = append(p.Warnings, "Configured token helper must print only the short-lived bearer token. AIPlex did not execute it or inspect credentials.", fmt.Sprintf("Registration field credential_ref (%q) names the credential the helper is expected to obtain; the reference is not resolved here.", r.CredentialRef))
 		}
+		gateway, err := fragment.RenderCodexGateway(config)
+		if err != nil {
+			return err
+		}
+		b.WriteString(gateway.String())
 		p.Warnings = append(p.Warnings, "Codex requires Responses-compatible semantics; a Chat Completions endpoint alone is insufficient.")
 	}
 	p.Artifacts = append(p.Artifacts, Artifact{"~/.codex/config.toml", "toml", "reviewed-fragment", b.String()})
+	return nil
 }
 func renderAntigravity(p *Plan, r Registration, d Destination) {
 	if r.Mode == "direct" {
@@ -51,10 +47,11 @@ func renderAntigravity(p *Plan, r Registration, d Destination) {
 			p.Warnings = append(p.Warnings, "Regional multi-level *.rep.googleapis.com hostnames need matching regional PSC/DNS; global *.googleapis.com private VIP TLS is insufficient.")
 		}
 		if r.AuthMode == "adc" {
-			p.Artifacts = append(p.Artifacts, Artifact{"workstation environment", "environment", "reviewed-fragment", "AGY_ADC_AUTH=true\nGOOGLE_CLOUD_PROJECT=" + r.ProjectID + "\n"})
+			p.Artifacts = append(p.Artifacts, Artifact{"workstation environment", "environment", "reviewed-fragment", "AGY_ADC_AUTH=true\nGOOGLE_CLOUD_PROJECT=" + r.ProjectID + "\nGOOGLE_CLOUD_LOCATION=" + r.Location + "\n"})
 		} else {
 			p.Warnings = append(p.Warnings, "Use Antigravity Business account > Advanced WIF Configuration for workforce sign-in; deploy the organization's workforce provider configuration through its managed identity workflow.")
 		}
+		p.Warnings = append(p.Warnings, "This direct plan leaves native Google authentication and provider requests outside AIPlex. It emits no native Business AI Code endpoint override. A corporate proxy and trusted CA can be configured separately; proxy environment variables alone do not prevent direct egress, and support must be checked for the installed client and IDE.")
 		return
 	}
 	p.VersionRequirements = append(p.VersionRequirements, "Antigravity App >=2.15.0; agy CLI >=1.2.15; ACP >=1.3.0")
@@ -80,9 +77,15 @@ func renderAntigravity(p *Plan, r Registration, d Destination) {
 		p.Artifacts = append(p.Artifacts, Artifact{"workstation shell", "shell", "reviewed-fragment", line})
 	}
 	p.PreserveHeaders = []string{"User-Agent", "X-Goog-Api-Client"}
-	p.Warnings = append(p.Warnings, "Antigravity gateway mode uses centralized service-account PAYG billing; included seat subscription quotas do not apply.", "Gateway must preserve attribution headers, optionally inject trusted X-Goog-User-Project, flush SSE, and explicitly acknowledge POST /v1beta:* telemetry.", "Antigravity web does not support enterprise gateway routing; ACP supports only the genai protocol.", "Client-provided cost-center headers are attribution hints, not trusted user/group identity.")
+	p.Warnings = append(p.Warnings,
+		"Antigravity Enterprise Gateway replaces normal Google Account sign-in; the gateway credential is not the developer's Google sign-in token. Google's documented centralized-service-account deployment uses PAYG, not included seat quota. A custom AIPlex Business AI Code upstream does not establish seat entitlement or billing preservation; qualify those with the provider and account before relying on them.",
+		"Gateway must preserve attribution headers, optionally inject trusted X-Goog-User-Project, and flush SSE. Only configured control and telemetry operations are served; this is not a wildcard proxy for every native Google client request.",
+		"Antigravity web does not support enterprise gateway routing; ACP supports only the genai protocol. Login, license, catalog, update, tool and subprocess traffic are outside this plan's model-route verification.",
+		"Client-provided cost-center headers are attribution hints, not trusted user/group identity.",
+		"A gateway API key or AIPlex loopback token proxy is not an IAP credential. An IAP-protected endpoint requires a separately supported edge identity arrangement; this plan does not obtain a Google identity token for IAP.",
+		"After applying the settings to the actual App, CLI or IDE process, restart it and match an authorized model request to managed AIPlex usage. An MCP tools/list result or reported telemetry record is insufficient. Test direct-provider bypass denial separately.")
 	if r.ProfileID == "antigravity-acp" {
-		p.Warnings = append(p.Warnings, `JetBrains IDEs and Zed require {"auth": {"type": "gateway"}} in ~/.gemini/antigravity-acp/settings.json alongside AGY_LLM_GATEWAY_URL and AGY_LLM_GATEWAY_API_KEY (using the genai wire protocol), avoiding direct aiplatform.googleapis.com PAYG spend-cap blocks when AIPlex routes to businessaicode.googleapis.com.`)
+		p.Warnings = append(p.Warnings, `JetBrains IDEs and Zed require {"auth": {"type": "gateway"}} in ~/.gemini/antigravity-acp/settings.json and AGY_LLM_GATEWAY_URL / AGY_LLM_GATEWAY_API_KEY in the IDE agent environment (genai only). A shell profile may not reach that process. Choosing an AIPlex upstream at aiplatform.googleapis.com or businessaicode.googleapis.com does not prove included-seat billing. Live ACP model routing and subscription billing have not been qualified.`)
 	}
 }
 func renderClaudeCode(p *Plan, r Registration, d Destination) {
@@ -160,7 +163,7 @@ func renderGeminiCLI(p *Plan, r Registration, d Destination) {
 	if line != "" {
 		p.Artifacts = append(p.Artifacts, Artifact{"workstation shell", "shell", "reviewed-fragment", line})
 	}
-	p.Warnings = append(p.Warnings, "Gemini CLI sends "+fragment.GeminiKeyEnv+" as the API key; resolve credential_ref at the workstation or trusted launcher, the token is not stored in this plan.", "Gemini CLI has no credential helper setting, so a short-lived token must be placed in "+fragment.GeminiKeyEnv+" by the launcher.", "The settings fragment is the one `aiplex connect --write` writes, which was observed with Gemini CLI 0.67 (2026-11-10); this plan itself has not been validated against a running client.")
+	p.Warnings = append(p.Warnings, "Gemini CLI sends "+fragment.GeminiKeyEnv+" as the API key; resolve credential_ref at the workstation or trusted launcher, the token is not stored in this plan.", "Gemini CLI has no credential helper setting, so a short-lived token must be placed in "+fragment.GeminiKeyEnv+" by the launcher.", "This selects Gemini API-key authentication. GOOGLE_GEMINI_BASE_URL applies to that flow; it does not reroute normal Google OAuth / Code Assist sign-in or native Antigravity Business AI Code traffic.", "The settings fragment is the one `aiplex connect --write` writes, which was observed with Gemini CLI 0.67 (2026-11-10); this plan itself has not been validated against a running client.")
 }
 
 // claudeTokenEnv is the variable Claude Code reads for a bearer credential.

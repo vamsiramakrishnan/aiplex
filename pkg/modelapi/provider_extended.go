@@ -270,7 +270,7 @@ func (g *Gateway) serveProviderExtended(w http.ResponseWriter, r *http.Request, 
 	if lease != nil {
 		run = &executionRun{lease: lease, ctx: r.Context()}
 		defer run.close()
-		if receipt, ok := lease.(execution.Receipt); ok {
+		if receipt, ok := lease.(execution.AttemptReceipt); ok {
 			if id := receipt.AttemptID(); id != "" && len(id) <= 1024 && !strings.ContainsAny(id, "\r\n") {
 				w.Header().Set(execution.AttemptHeader, id)
 			}
@@ -315,7 +315,7 @@ func (g *Gateway) serveProviderExtended(w http.ResponseWriter, r *http.Request, 
 		errorcode.Refuse(w, http.StatusServiceUnavailable, "CREDENTIAL_UNAVAILABLE", "upstream identity unavailable")
 		return true
 	}
-	if err = run.beforeDispatch(r.Context()); err != nil {
+	if err = g.beforeDispatch(r.Context(), run); err != nil {
 		writeExecutionError(w, err)
 		return true
 	}
@@ -572,6 +572,9 @@ func (x *extendedExchange) serve() {
 			x.fail(err, http.StatusBadGateway, "UPSTREAM_RESPONSE_UNACKNOWLEDGED", "upstream response could not be acknowledged")
 			return
 		}
+	}
+	if x.g.withholdHookError(x.w, x.r, x.response, x.op, x.metadata, x.run) {
+		return
 	}
 	if !x.success() {
 		data, err := x.readBounded()

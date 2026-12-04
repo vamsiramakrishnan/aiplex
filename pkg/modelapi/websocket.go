@@ -98,10 +98,7 @@ func (g *Gateway) prepareSession(r *http.Request, trusted contracts.RequestConte
 	}
 	run := &executionRun{lease: lease, ctx: r.Context()}
 	refuse := func(message string) (*executionRun, error) {
-		cleanup, cancel := executionContext(r.Context())
-		defer cancel()
-		run.closed = true
-		if err := lease.Abort(cleanup); err != nil {
+		if err := run.lifecycle().Abort(); err != nil {
 			return nil, err
 		}
 		return nil, &execution.StatusError{Status: http.StatusNotImplemented, Code: "UNSUPPORTED_EXECUTION_TRANSPORT", Message: message}
@@ -355,13 +352,17 @@ func (g *Gateway) serveProviderWebSocket(w http.ResponseWriter, r *http.Request,
 				return
 			}
 		}
+		if e = g.recheckDispatch(r.Context()); e != nil {
+			writeExecutionError(w, e)
+			return
+		}
 	} else if run, e = g.prepareSession(r, trusted, op, metadata, nil); e != nil {
 		writeExecutionError(w, e)
 		return
 	}
 	if run != nil {
 		defer run.close()
-		if receipt, ok := run.lease.(execution.Receipt); ok {
+		if receipt, ok := run.lease.(execution.AttemptReceipt); ok {
 			id := receipt.AttemptID()
 			if id != "" && len(id) <= 1024 && !strings.ContainsAny(id, "\r\n") {
 				w.Header().Set(execution.AttemptHeader, id)
@@ -386,13 +387,12 @@ func (g *Gateway) serveProviderWebSocket(w http.ResponseWriter, r *http.Request,
 	}
 	defer connection.Close()
 	connection.SetReadLimit(g.options.MaxBodyBytes)
-	if e = run.beforeDispatch(r.Context()); e != nil {
-		closeWebSocketForExecution(connection, e)
+	if e = g.options.Credential.Authenticate(r.Context(), signing); e != nil {
+		closeWebSocket(connection, websocket.CloseTryAgainLater, "upstream identity unavailable")
 		return
 	}
-	if e = g.options.Credential.Authenticate(r.Context(), signing); e != nil {
-		_ = run.finish(execution.Result{Err: e})
-		closeWebSocket(connection, websocket.CloseTryAgainLater, "upstream identity unavailable")
+	if e = g.beforeDispatch(r.Context(), run); e != nil {
+		closeWebSocketForExecution(connection, e)
 		return
 	}
 	dialContext := r.Context()

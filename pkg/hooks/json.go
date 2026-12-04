@@ -29,6 +29,11 @@ const maxJSONDepth = 128
 
 var errInvalidJSON = errors.New("body is not one unambiguous JSON value")
 
+// errJSONStructure distinguishes ambiguous or over-deep JSON from ordinary
+// non-JSON text. Whole-body inspectors must not silently stop decoding an
+// encoded object when its structure is ambiguous or exceeds the depth bound.
+var errJSONStructure = errors.New("body is not one unambiguous JSON value")
+
 // parseJSON parses one JSON value strictly: valid UTF-8, no trailing data,
 // no duplicate object keys at any depth (a duplicate could make AIPlex
 // inspect one value while the upstream uses another), bounded depth.
@@ -66,7 +71,10 @@ func (p *jsonParser) space() {
 }
 
 func (p *jsonParser) value(depth int) (*node, error) {
-	if depth > maxJSONDepth || p.pos >= len(p.data) {
+	if depth > maxJSONDepth {
+		return nil, errJSONStructure
+	}
+	if p.pos >= len(p.data) {
 		return nil, errInvalidJSON
 	}
 	start := p.pos
@@ -84,11 +92,14 @@ func (p *jsonParser) value(depth int) (*node, error) {
 		for {
 			p.space()
 			key, err := p.value(depth + 1)
-			if err != nil || key.kind != 's' {
+			if err != nil {
+				return nil, err
+			}
+			if key.kind != 's' {
 				return nil, errInvalidJSON
 			}
 			if seen[key.str] {
-				return nil, errInvalidJSON
+				return nil, errJSONStructure
 			}
 			seen[key.str] = true
 			p.space()

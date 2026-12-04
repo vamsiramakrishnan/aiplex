@@ -140,9 +140,10 @@ func TestErrorsExplainAndExitCodes(t *testing.T) {
 	if r.Code != 0 {
 		t.Fatal(r)
 	}
-	contains(t, r.Out, "Identity: bob@localhost", "whoami from env")
-	contains(t, r.Out, "Token:    from AIPLEX_TOKEN", "token source")
-	contains(t, r.Out, "Roles:    none", "roles")
+	contains(t, r.Out, "Principal:    principal-", "whoami principal ID")
+	contains(t, r.Out, "(bob@localhost)", "whoami from env")
+	contains(t, r.Out, "Token:        from AIPLEX_TOKEN", "token source")
+	contains(t, r.Out, "Roles:        none", "roles")
 
 	r = e.cliEnv([]string{"AIPLEX_URL=http://127.0.0.1:1"}, "access-points", "list")
 	if r.Code != 6 {

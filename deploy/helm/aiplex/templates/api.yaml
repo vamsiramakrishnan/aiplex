@@ -109,13 +109,28 @@ spec:
               key: {{ .databaseUrlSecret.key | default "url" | quote }}
         {{- end }}
         {{- end }}
+        {{- if .Values.api.requireAccessPoint }}
+        - name: AIPLEX_REQUIRE_ACCESS_POINT
+          value: "true"
+        {{- end }}
+        {{- if .Values.api.requireRegisteredTenant }}
+        - name: AIPLEX_REQUIRE_REGISTERED_TENANT
+          value: "true"
+        {{- end }}
         {{- with .Values.api.iap }}
+        {{- if and .required (not .enabled) }}
+        {{- fail "api.iap.required requires api.iap.enabled" }}
+        {{- end }}
         {{- if .enabled }}
         {{- $_ := required "api.iap.audience is required when api.iap.enabled" .audience }}
         - name: AIPLEX_IAP_ENABLED
           value: "true"
         - name: AIPLEX_IAP_AUDIENCE
           value: {{ .audience | quote }}
+        {{- if .required }}
+        - name: AIPLEX_IAP_REQUIRED
+          value: "true"
+        {{- end }}
         {{- if .accessLevels }}
         - name: AIPLEX_IAP_ACCESS_LEVELS
           value: {{ join "," .accessLevels | quote }}

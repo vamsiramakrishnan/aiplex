@@ -1,0 +1,15 @@
+{
+  "id": "research-budget",
+  "display_name": "Research budget",
+  "limit": {"unit": "cost", "currency": "USD", "amount": "9007199254.740993"},
+  "window": {"kind": "calendar", "unit": "month", "time_zone": "Australia/Melbourne", "day_of_month": 1, "reset_hour": 0},
+  "members": {"groups": [{"source": "workforce", "id": "research"}], "principals": ["user:alice"], "agents": ["research-agent"], "client_registrations": ["research-cli"], "access_points": ["research-team"], "projects": ["research"], "providers": ["mock"], "models": ["chat"]},
+  "partition": "per_principal",
+  "override_group": "research-default",
+  "precedence": 10,
+  "on_unknown_cost": "deny",
+  "include_tool_calls": true,
+  "include_agent_calls": true,
+  "include_skill_calls": true,
+  "thresholds": [50, 80, 100]
+}

@@ -25,11 +25,23 @@ the usage ledger knows, or a `principal-…` ID), `--allow-groups`, `--allow-age
 On `aiplex dev`, a second caller from `aiplex dev token --user bob` has the email `bob@localhost`, so
 `--allow-users bob@localhost` admits it. A caller that is not admitted gets `not found` from `aiplex connect team`.
 
+`--allow-groups` names and `--allow-users` subjects are qualified with the identity provider you are signed in
+with, and the output names it: `Allowed groups and users were resolved against your own identity provider <issuer>
+(pool <pool>); use --group-provider <user-provider-id> for another.` A group matches on `{source, id}`, so a group
+from one identity provider never matches a same-named group of another. To admit the groups or users of another
+configured [user identity provider](user-identity-federation.md), add `--group-provider <user-provider-id>`: the
+CLI reads the provider's `issuer` and `principal_pool` and qualifies every group and subject with them, as the
+server does for a user that provider verified. A provider that does not exist is refused with exit code 4 before
+anything is written. With `--group-provider`, give users by subject or `principal-…` ID; an email known to the usage
+ledger cannot be tied to a provider, so any value containing `@` is refused, and a subject that contains `@` must be
+given as its `principal-…` ID.
+
 ```sh
 aiplex access-points create team --model mock-gpt=local-models --tool local-tools
 aiplex access-points create ide --model gpt-4o-mini=openai --model claude=claude:claude-sonnet-4-5 --allow-groups eng
 aiplex access-points create ci --model gpt-4o-mini=openai --callers agent --allow-agents ci-bot
 aiplex access-points create bob-only --model mock-gpt=local-models --allow-users bob --update
+aiplex access-points create entra-eng --model gpt-4o-mini=openai --allow-groups eng --group-provider entra
 ```
 
 The output of the first command on `aiplex dev`, which has the `local-models` surface and the `local-tools`
@@ -43,9 +55,18 @@ Next:
   aiplex access-points get team
 ```
 
-The access point is created new. `--update` replaces an existing one; the CLI reads the current revision for you
-and writes against it. `--name` sets the display name. QoS classes and expose lists are
-not flags: use `aiplex access-points apply -f <file>` for them, and the [specification](#specification) below for the fields.
+The access point is created new; an existing ID is refused. `--update` replaces the whole specification of an
+existing one at its current revision, which the CLI reads for you, so a concurrent change is rejected rather than
+overwritten. Models, tools, allowed callers and other settings you do not give again are removed, including QoS
+classes and expose lists set with `apply -f`. `--callers` returns to its default (`user,agent,client`), and with no
+`--allow-*` flag every verified caller of those kinds is admitted. The output then says `Replaced access point …`
+instead of `Created access point …`, and a second line names the revision the write expected and whether it was
+read or pinned. `--expected-revision N` with `--update` pins that revision instead of reading it, so the write is
+refused (exit 5) if the access point is no longer at revision N; `--expected-revision 0` requires that it does not
+exist, and a positive value without `--update` is refused before any request (exit 2). `-o json` prints the saved
+record either way. `--name` sets the display name. QoS classes
+and expose lists are not flags: use `aiplex access-points apply -f <file>` for them, and the
+[specification](#specification) below for the fields.
 
 ## Specification
 
@@ -238,8 +259,17 @@ aiplex agents user-scopes get  <principal-id>
 aiplex agents user-scopes set  <principal-id> --scopes llm:model:mock-gpt,llm:surface:local-models:*
 ```
 
-`user-scopes set` replaces the caller's whole list, so include what `get` shows. Having only
-`llm:model:{model}` is not enough: the call is still refused. A caller that is admitted but
+`user-scopes set` replaces the caller's whole list, so include what `get` shows. Without
+`--expected-revision` it is apply (see [naming](naming.md)): it reads the current list and its
+revision, prints on stderr which grants the write removes and adds, then writes at that revision.
+A grant another admin added or revoked after your `get` is therefore replaced as well. To write
+only if the list is still the one `get` showed, pass the revision it printed:
+`--expected-revision N` sends N, never reads a newer one, and a changed list is refused with exit
+code 5 (`412 REVISION_CONFLICT`) and nothing written. The output says `Replaced grants` (or
+`Created grants` when no list was stored). In the Go SDK, `SetUserScopes` is the apply form and
+`SetUserScopesAtRevision` the pinned one.
+
+Having only `llm:model:{model}` is not enough: the call is still refused. A caller that is admitted but
 missing grants gets `403` in the wire's own error shape (`permission_error` on OpenAI-style
 wires), and the message names every missing grant and the command above with the caller's
 principal ID. A caller that is not admitted does not get that message: it gets the same answer
@@ -588,6 +618,14 @@ aiplex who user principal-ab12… --since 7d
 aiplex who --kind client -o json
 ```
 
+The tables show what the API knows and say what it does not. A `last_seen` of `null` is
+"not found": the API found no record of the caller, which does not prove it never called
+(the lookup is bounded). Without a ledger, or for a caller without the admin role (tenant-wide
+usage is withheld), usage and last seen are "unknown". When the usage scan stops at its record
+bound (`usage_truncated`), the figures cover the newest records only and are lower bounds,
+and a caller with no records in the part scanned shows unknown usage, not the `0` the API
+fills in. `-o json` prints the API's response unchanged.
+
 `aiplex connect` prints configuration for a client profile:
 
 ```sh
@@ -622,7 +660,23 @@ snippet contains a token or secret value. The caller still needs a token that th
 access point admits.
 
 `aiplex access-points` also has `list`, `get`, `create` (see [Create one with the CLI](#create-one-with-the-cli)),
-`apply -f <file>` (JSON or YAML), and `delete <id>`. `apply` creates or replaces the access point from the full specification.
+`apply -f <file>` (JSON or YAML), and `delete <id>`. `apply` creates or replaces the access point from the full specification:
+fields the file omits are removed, and the output says `Created` or `Replaced` and which revision the write expected.
+
+The file may be the bare specification or the record that `access-points get -o yaml` (or `-o json`) prints. The
+revision decides what a concurrent change does:
+
+| File | Revision sent in `If-Match` | If the access point changed |
+| --- | --- | --- |
+| A record with `revision: N` | `N`, pinned. The current revision is not read. | Refused with exit 5, so a stale file does not replace the change. |
+| A bare specification | The current revision, read just before the write. | Refused with exit 5 only if it changed between that read and the write. |
+| Either, with `--expected-revision N` | `N`, pinned (`0` requires that it does not exist). | Refused with exit 5. |
+
+`--expected-revision` and a record's revision must agree; if they differ the command exits 2 before sending
+anything. After a conflict on a pinned revision the CLI does not suggest running the same command again, because it
+would send the same revision: read the current record with `aiplex access-points get <id> -o yaml`, carry your edit
+over, and apply that. Reapplying an older record exported from another deployment conflicts too; remove its
+`revision` line to create it there.
 
 ## Response headers
 

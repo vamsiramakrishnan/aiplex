@@ -191,7 +191,7 @@ func (g *Gateway) admitSessionExchange(r *http.Request, trusted contracts.Reques
 		return nil, nil
 	}
 	run := &executionRun{lease: lease, ctx: r.Context(), dispatchedModel: dispatched}
-	if err = run.beforeDispatch(r.Context()); err != nil {
+	if err = g.beforeDispatch(r.Context(), run); err != nil {
 		run.close()
 		return nil, err
 	}

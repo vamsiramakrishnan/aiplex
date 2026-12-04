@@ -144,10 +144,6 @@ func (g *Gateway) serveLive(w http.ResponseWriter, r *http.Request, trusted cont
 		if run != nil {
 			defer run.close()
 		}
-		if err = run.beforeDispatch(r.Context()); err != nil {
-			closeWebSocketForExecution(connection, err)
-			return
-		}
 	}
 	var sessionGate wsGate
 	if gate != nil {
@@ -155,8 +151,11 @@ func (g *Gateway) serveLive(w http.ResponseWriter, r *http.Request, trusted cont
 	}
 	headers, e := g.liveUpstreamHeaders(r)
 	if e != nil {
-		_ = run.finish(execution.Result{Err: fmt.Errorf("upstream identity unavailable")})
 		closeWebSocket(connection, websocket.CloseTryAgainLater, "upstream identity unavailable")
+		return
+	}
+	if e = g.beforeDispatch(r.Context(), run); e != nil {
+		closeWebSocketForExecution(connection, e)
 		return
 	}
 	// The upstream URL is the surface origin and the operation path, with no

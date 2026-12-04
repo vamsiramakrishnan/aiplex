@@ -13,12 +13,13 @@ import (
 )
 
 // Request-hook policies bind an ordered list of hooks (redact, size_limit,
-// http sidecar) to a scope: the tenant, an access point, a model surface or
+// http sidecar or model_armor) to a scope: the tenant, an access point, a model surface or
 // a tool connection. Operator only; see docs/request-hooks.md.
 type (
-	HookPolicy = hooks.Policy
-	HookScope  = hooks.Scope
-	Hook       = hooks.Hook
+	HookPolicy           = hooks.Policy
+	HookScope            = hooks.Scope
+	Hook                 = hooks.Hook
+	HookModelArmorConfig = hooks.ModelArmorConfig
 )
 
 // HookPolicyResource is a stored hook policy with its revision. Pass

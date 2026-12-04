@@ -50,6 +50,10 @@ describe('authenticatedRequest error bodies', () => {
     expect((await fail(html())).message).toBe('Bad Gateway')
     expect((await fail(html(), false)).message).toBe('Bad Gateway')
   })
+  it.each(['application/json', 'text/plain-bogus', 'application/octet-stream'])('omits a non-JSON body with %s content type', async (contentType) => {
+    const response = new Response('intermediary response', { status: 502, statusText: 'Bad Gateway', headers: { 'Content-Type': contentType } })
+    expect((await fail(response)).message).toBe('Bad Gateway')
+  })
   it('uses a JSON-RPC error that is a bare string', async () => {
     expect((await fail(new Response(JSON.stringify({ jsonrpc: '2.0', error: 'tool grant required' }), { status: 403 }))).message).toBe('tool grant required')
   })

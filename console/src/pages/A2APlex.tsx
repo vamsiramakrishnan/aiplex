@@ -81,8 +81,8 @@ export default function A2APlex() {
         value={tab}
         onChange={setTab}
         items={[
-          { id: 'agents', label: 'Agents', count: agentCards.data?.length },
-          { id: 'catalog', label: 'Catalog', count: catalog.data?.total },
+          { id: 'agents', label: 'Deployed agents', count: agentCards.data?.length },
+          { id: 'catalog', label: 'Deployment templates', count: catalog.data?.total },
           { id: 'delegations', label: 'Delegations' },
         ]}
       >
@@ -98,7 +98,7 @@ export default function A2APlex() {
                   <Panel key={card.instance_id} className="space-y-2">
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-medium text-fg">{card.name || card.instance_id}</span>
-                      <StatusBadge status={card.status} />
+                      <StatusBadge domain="instance" status={card.status} />
                     </div>
                     <p className="text-xs text-muted">Endpoint <Code>{card.url}</Code></p>
                     {card.task_types?.length > 0 && (
@@ -111,7 +111,7 @@ export default function A2APlex() {
                 ))}
               </div>
             ) : agentCards.data?.length === 0 ? (
-              <EmptyState action={<Button onClick={() => setTab('catalog')}>Browse catalog</Button>}>No A2A agents deployed yet.</EmptyState>
+              <EmptyState action={<Button onClick={() => setTab('catalog')}>Browse deployment templates</Button>}>No A2A agents deployed yet.</EmptyState>
             ) : (
               <EmptyState>No agents match &ldquo;{search}&rdquo;.</EmptyState>
             )}
@@ -161,7 +161,7 @@ export default function A2APlex() {
                       <Td mono>{d.caller_agent_id}</Td>
                       <Td mono>{d.callee_agent_id}</Td>
                       <Td><Badge>{d.task_type}</Badge></Td>
-                      <Td><StatusBadge status={d.status} /></Td>
+                      <Td><StatusBadge domain="delegation" status={d.status} /></Td>
                       <Td numeric muted>{d.duration_ms != null ? `${formatCount(d.duration_ms)} ms` : 'unknown'}</Td>
                       <Td mono muted><ShortId value={d.trace_id} empty="unknown" /></Td>
                       <Td muted>{d.user_id || 'unknown'}</Td>

@@ -115,6 +115,53 @@ func (s *firestoreResources) List(ctx context.Context, t, k string) ([]resources
 		out = append(out, r)
 	}
 }
+
+func (s *firestoreResources) ListPage(ctx context.Context, tenant, kind string, q resources.Query) (resources.Page, error) {
+	limit, after, err := resources.NormalizeQuery(tenant, kind, q)
+	if err != nil {
+		return resources.Page{}, err
+	}
+	query := s.client.Collection("module_resources").Where("tenant_id", "==", tenant).Where("kind", "==", kind).OrderBy("id", firestore.Asc).Limit(limit + 1)
+	if after != "" {
+		query = query.StartAfter(after)
+	}
+	docs := query.Documents(ctx)
+	defer docs.Stop()
+	page := resources.Page{Records: []resources.Record{}}
+	last := ""
+	for {
+		doc, err := docs.Next()
+		if err == iterator.Done {
+			break
+		}
+		if err != nil {
+			return resources.Page{}, err
+		}
+		record, deleted, err := decodeResourceState(doc)
+		if err != nil {
+			return resources.Page{}, err
+		}
+		if record.TenantID != tenant || record.Kind != kind || record.ID <= after {
+			return resources.Page{}, fmt.Errorf("resource page namespace or order mismatch")
+		}
+		page.Scanned++
+		last = record.ID
+		if deleted {
+			continue
+		}
+		if len(page.Records) == limit {
+			page.NextCursor = resources.EncodeCursor(tenant, kind, page.Records[len(page.Records)-1].ID)
+			return page, nil
+		}
+		page.Records = append(page.Records, record)
+	}
+	// Old documents omit deleted=false, so tombstones are filtered after reading.
+	// A page of tombstones is still resumable and never means exhaustion.
+	if page.Scanned == limit+1 {
+		page.NextCursor = resources.EncodeCursor(tenant, kind, last)
+	}
+	return page, nil
+}
 func (s *firestoreResources) Put(ctx context.Context, r resources.Record, expected uint64) (resources.Record, error) {
 	if e := r.Validate(); e != nil {
 		return resources.Record{}, e

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 
@@ -12,6 +13,10 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/identitydiscover"
 	"github.com/vamsiramakrishnan/aiplex/pkg/mdm"
 )
+
+// EnvoyAuthorizationPath is the identity-only HTTP ext_authz endpoint. Envoy
+// prepends it to the original request path and preserves the original method.
+const EnvoyAuthorizationPath = "/internal/envoy/authorize"
 
 // SubsystemProbe checks one platform subsystem for /api/v1/platform/posture and /readyz?verbose.
 type SubsystemProbe struct {
@@ -148,10 +153,16 @@ func (h *IntegrationsHandler) PlatformPosture(w http.ResponseWriter, r *http.Req
 // EnvoyAuthorize serves as a unified fail-closed HTTP ext_authz endpoint for
 // EnvoyLite / Envoy Gateway (/internal/envoy/authorize), reusing AIPlex's full
 // WIFValidator (RS256, ES256/IAP, ES384, EdDSA, STS introspection, dynamic
-// federation) and emitting verified upstream identity headers.
+// federation) and emitting verified upstream identity headers. The original
+// path suffix and body never select another handler or authorize execution:
+// the downstream API still enforces route grants and access-point admission.
 func (h *IntegrationsHandler) EnvoyAuthorize(w http.ResponseWriter, r *http.Request) {
 	if h.WIF == nil {
 		Error(w, r, http.StatusServiceUnavailable, "AUTH_UNAVAILABLE", "identity validator unavailable")
+		return
+	}
+	if len(r.Header.Values("Authorization")) > 1 || len(r.Header.Values("X-Goog-Iap-Jwt-Assertion")) > 1 {
+		Error(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "ambiguous credentials")
 		return
 	}
 	identity, _, err := h.WIF.ExtractIdentityWithContext(r)
@@ -161,7 +172,7 @@ func (h *IntegrationsHandler) EnvoyAuthorize(w http.ResponseWriter, r *http.Requ
 	}
 	access, err := h.WIF.SyncUserScopes(r.Context(), identity)
 	if err != nil {
-		Error(w, r, http.StatusForbidden, "AUTHZ_FAILED", "access resolution failed")
+		Error(w, r, http.StatusServiceUnavailable, "AUTHZ_UNAVAILABLE", "access resolution unavailable")
 		return
 	}
 	callerKind := "agent"
@@ -171,16 +182,18 @@ func (h *IntegrationsHandler) EnvoyAuthorize(w http.ResponseWriter, r *http.Requ
 	if identity.AuthorizedParty != "" && identity.IsWorkforce {
 		callerKind = "client"
 	}
-	tenant := ""
-	for _, s := range access.Scopes {
-		if strings.HasPrefix(s, "aiplex:tenant:") {
-			if tenant != "" && tenant != strings.TrimPrefix(s, "aiplex:tenant:") {
-				Error(w, r, http.StatusForbidden, "TENANT_AMBIGUOUS", "ambiguous tenant scope")
-				return
-			}
-			tenant = strings.TrimPrefix(s, "aiplex:tenant:")
+	ctx := context.WithValue(r.Context(), keyWIFAccess, access)
+	ctx = context.WithValue(ctx, keyWIFIdentity, identity)
+	binding, err := TenantBindingFromContext(ctx)
+	if err != nil && !errors.Is(err, auth.ErrTenantRequired) {
+		code := "TENANT_REQUIRED"
+		if errors.Is(err, auth.ErrAmbiguousTenant) {
+			code = "TENANT_AMBIGUOUS"
 		}
+		Error(w, r, http.StatusForbidden, code, "verified tenant binding rejected")
+		return
 	}
+	tenant := binding.ID
 	w.Header().Set("X-Jwt-Sub", identity.PrincipalID)
 	w.Header().Set("X-Aiplex-Caller-Kind", callerKind)
 	if tenant != "" {

@@ -100,7 +100,7 @@ func listAgentsCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "agents",
 		Aliases: []string{"agent", "a"},
-		Short:   "List registered agents",
+		Short:   "List OAuth agent registrations",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			for {
 				c := newClient()
@@ -161,19 +161,27 @@ func sortAgents(list []aiplex.Agent, field string) {
 }
 
 func listDelegationsCmd() *cobra.Command {
-	var sortBy string
+	var sortBy, agent string
 	var watch bool
+	var limit int
 
 	cmd := &cobra.Command{
 		Use:     "delegations",
 		Aliases: []string{"del", "d"},
-		Short:   "List A2A delegations",
+		Short:   "List recent A2A delegations (same as: aiplex a2a delegations list)",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			opts := aiplex.ListDelegationsOptions{AgentID: agent}
+			if cmd.Flags().Changed("limit") {
+				if limit < 1 || limit > 1000 {
+					return usageError("--limit must be between 1 and 1000")
+				}
+				opts.Limit = limit
+			}
 			for {
 				c := newClient()
-				list, err := c.ListDelegations(context.Background())
+				list, err := c.ListDelegationsWithOptions(cmd.Context(), opts)
 				if err != nil {
-					return fmt.Errorf("list delegations: %w", err)
+					return a2aErr("list delegations", err)
 				}
 
 				if sortBy != "" {
@@ -185,19 +193,9 @@ func listDelegationsCmd() *cobra.Command {
 				} else if output == "yaml" {
 					printYAML(list)
 				} else {
-					headers := []string{"ID", "CALLER", "CALLEE", "TASK", "STATUS", "DURATION"}
-					var rows [][]string
-					for _, d := range list {
-						dur := "-"
-						if d.DurationMs > 0 {
-							dur = fmt.Sprintf("%dms", d.DurationMs)
-						}
-						rows = append(rows, []string{
-							d.ID, d.CallerAgentID, d.CalleeAgentID, d.TaskType, d.Status, dur,
-						})
-					}
-					printTable(headers, rows)
-					fmt.Printf("\n%d delegation(s)\n", len(list))
+					// The same columns as "aiplex a2a delegations list".
+					delegationTable(list).render(cmd.OutOrStdout())
+					writeDelegationFooter(cmd.OutOrStdout(), len(list), opts.Limit)
 				}
 
 				if !watch {
@@ -211,6 +209,8 @@ func listDelegationsCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&sortBy, "sort-by", "", "Sort results by field (id, caller, callee, status, task)")
 	cmd.Flags().BoolVarP(&watch, "watch", "w", false, "Watch for changes (refresh every 5s)")
+	cmd.Flags().StringVar(&agent, "agent", "", "Only delegations where this agent is the caller or callee")
+	cmd.Flags().IntVar(&limit, "limit", 0, "How many of the most recent to list (1-1000; the API's default is 50)")
 	return cmd
 }
 
@@ -234,6 +234,7 @@ func sortDelegations(list []aiplex.Delegation, field string) {
 func listDenialsCmd() *cobra.Command {
 	var sortBy string
 	var watch bool
+	var limit int
 
 	cmd := &cobra.Command{
 		Use:     "denials",
@@ -242,11 +243,19 @@ func listDenialsCmd() *cobra.Command {
 		Long: `List recent authorization denials: those the gateway's authz sidecar reports
 (when it is deployed and configured) and those the API records itself. Each row
 has the trace id of the refused request when the caller sent a traceparent.
-Denials are deployment-wide and need the admin role.`,
+Denials are deployment-wide and need the admin role. The list is the most
+recent page (50 unless --limit says otherwise); the API has no cursor for it.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			opts := aiplex.ListPolicyDenialsOptions{}
+			if cmd.Flags().Changed("limit") {
+				if limit < 1 || limit > 1000 {
+					return usageError("--limit must be between 1 and 1000")
+				}
+				opts.Limit = limit
+			}
 			for {
 				c := newClient()
-				list, err := c.ListPolicyDenials(context.Background())
+				list, err := c.ListPolicyDenialsWithOptions(cmd.Context(), opts)
 				if err != nil {
 					return fmt.Errorf("list denials: %w", err)
 				}
@@ -273,7 +282,7 @@ Denials are deployment-wide and need the admin role.`,
 						})
 					}
 					printTable(headers, rows)
-					fmt.Printf("\n%d denial(s)\n", len(list))
+					writePageNote(cmd.OutOrStdout(), len(list), opts.Limit, "denial")
 				}
 
 				if !watch {
@@ -287,6 +296,7 @@ Denials are deployment-wide and need the admin role.`,
 	}
 	cmd.Flags().StringVar(&sortBy, "sort-by", "", "Sort results by field (id, plane, agent, action, time)")
 	cmd.Flags().BoolVarP(&watch, "watch", "w", false, "Watch for changes (refresh every 5s)")
+	cmd.Flags().IntVar(&limit, "limit", 0, "How many of the most recent to list (1-1000; the API's default is 50)")
 	return cmd
 }
 

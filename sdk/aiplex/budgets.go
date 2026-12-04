@@ -2,13 +2,17 @@ package aiplex
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/url"
+	"reflect"
+	"sort"
 	"strconv"
 	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/budgets"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
+	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 )
 
@@ -26,6 +30,39 @@ type BudgetRecord struct {
 	ID       string `json:"id"`
 	Revision uint64 `json:"revision"`
 	Spec     Budget `json:"spec"`
+}
+
+// UnmarshalJSON refuses specifications the public Budget alias cannot retain.
+// A typed read must not silently prepare a lossy replacement of a newer
+// specification. GetResource and PutResource retain the complete raw JSON when
+// the server supports fields this SDK version does not yet model.
+func (r *BudgetRecord) UnmarshalJSON(data []byte) error {
+	var raw resources.Record
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	unknown := make(map[string]json.RawMessage)
+	collectUnknownNested(raw.Spec, reflect.TypeFor[Budget](), "spec", unknown)
+	if len(unknown) > 0 {
+		paths := make([]string, 0, len(unknown))
+		for path := range unknown {
+			paths = append(paths, path)
+		}
+		sort.Strings(paths)
+		path := paths[0]
+		if len(path) > 180 {
+			path = path[:180] + "…"
+		}
+		return inputErr("budget contains an unmodeled field at %q; a typed read would lose configuration. Upgrade the SDK or use GetResource/PutResource with the complete raw specification", path)
+	}
+	var spec Budget
+	if len(raw.Spec) != 0 {
+		if err := json.Unmarshal(raw.Spec, &spec); err != nil {
+			return err
+		}
+	}
+	*r = BudgetRecord{TenantID: raw.TenantID, Kind: raw.Kind, ID: raw.ID, Revision: raw.Revision, Spec: spec}
+	return nil
 }
 
 func budgetPath(id string) (string, error) {

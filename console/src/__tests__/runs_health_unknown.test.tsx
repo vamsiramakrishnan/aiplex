@@ -2,11 +2,11 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import Runs from '../pages/Runs'
-import { runRedrive, getRunsHealth, listOperatorAudit, listRunBudgets, listRunEffects, listRunObligations, listRuns, type ExecutionRun } from '../api/client'
+import { runRedrive, getRunsHealth, listCapabilities, listOperatorAudit, listRunBudgets, listRunEffects, listRunObligations, listRuns, type ExecutionRun } from '../api/client'
 
 vi.mock('../hooks/useRunTimelineSSE', () => ({ useRunTimelineSSE: () => ({ events: [], live: false }) }))
 vi.mock('../api/client', () => ({
-  listRuns: vi.fn(), listOperatorAudit: vi.fn(), listRunEffects: vi.fn(), listRunObligations: vi.fn(), listRunBudgets: vi.fn(), getRunsHealth: vi.fn(),
+  listCapabilities: vi.fn(), listRuns: vi.fn(), listOperatorAudit: vi.fn(), listRunEffects: vi.fn(), listRunObligations: vi.fn(), listRunBudgets: vi.fn(), getRunsHealth: vi.fn(),
   runRedrive: vi.fn(), runReconcile: vi.fn(), runSignal: vi.fn(), runCancel: vi.fn(), runCompensate: vi.fn(),
 }))
 
@@ -21,6 +21,9 @@ function show() {
 }
 beforeEach(() => {
   vi.resetAllMocks()
+  vi.mocked(listCapabilities).mockResolvedValue({ capabilities: [] })
+  vi.mocked(getRunsHealth).mockResolvedValue({ now: '2026-05-01T10:00:00Z' })
+  vi.mocked(listRunBudgets).mockResolvedValue({ budgets: [] })
   vi.mocked(listOperatorAudit).mockResolvedValue({ audit: [] })
   vi.mocked(listRunEffects).mockResolvedValue({ effects: [] })
   vi.mocked(listRunObligations).mockResolvedValue({ obligations: [] })
@@ -74,11 +77,16 @@ describe('Runs: failed operator action', () => {
   it('refreshes the operator audit when an action fails', async () => {
     vi.mocked(listRuns).mockResolvedValue({ runs: [run] })
     vi.mocked(getRunsHealth).mockResolvedValue({ now: 'x', operator_actions_available: true })
+    vi.mocked(listCapabilities).mockResolvedValue({ capabilities: [{
+      id: 'tape.actions', module: 'platform', enabled: true, configured: true, ready: true, simulated: false, state: 'ready',
+    }] })
     vi.mocked(runRedrive).mockRejectedValue(new Error('Bad Gateway'))
     show()
     fireEvent.click(await screen.findByRole('button', { name: `Run ${run.run_id}` }))
     await waitFor(() => expect(listOperatorAudit).toHaveBeenCalledTimes(1))
-    fireEvent.click(await screen.findByRole('button', { name: 'Redrive' }))
+    const redrive = await screen.findByRole('button', { name: 'Redrive' })
+    await waitFor(() => expect(redrive).toBeEnabled())
+    fireEvent.click(redrive)
     expect(await screen.findByText(/Redrive failed: Bad Gateway/)).toBeInTheDocument()
     await waitFor(() => expect(vi.mocked(listOperatorAudit).mock.calls.length).toBeGreaterThan(1))
   })

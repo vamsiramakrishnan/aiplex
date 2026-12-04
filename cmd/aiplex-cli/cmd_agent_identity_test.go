@@ -132,8 +132,9 @@ func TestIdentityBindCreateAndReplaceSendRevision(t *testing.T) {
 		t.Fatalf("body wrong: %s", put.body)
 	}
 	calls = nil
-	if _, err = runIdentity(t, "", append(args, "--replace")...); err != nil {
-		t.Fatal(err)
+	out, err = runIdentity(t, "", append(args, "--replace")...)
+	if err != nil || !strings.Contains(out, "Replaced identity binding gh") || strings.Contains(out, "Updated") {
+		t.Fatal(out, err)
 	}
 	var replaced bool
 	for _, c := range calls {

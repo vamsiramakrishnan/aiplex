@@ -2,15 +2,16 @@ import { useId, useState, type FormEvent, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
   CALLER_KINDS, parseFieldPath, surfaceOptionLabel, surfaceUnroutableReason, wiresForProtocol, WIRES, listAgents, listClientRegistrations, listModelSurfaces, listToolConnections, parseList,
-  type AccessPointSpec, type CallerKind, type FieldIssue, type GroupRef, type QoSScope,
+  type AccessPointSpec, type AccessPointModel, type AccessPointTool, type CallerKind, type FieldIssue, type GroupRef, type QoSScope,
 } from '../api/accessPoints'
 import { listInstances } from '../api/client'
 import { Button, Code, Field, FieldError as ErrorLine, Loading, Notice, Panel, checkboxClass, inputClass, selectClass, textareaClass } from './ui'
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
 const CLASS_PATTERN = /^[a-z][a-z0-9-]{0,62}$/
 
-interface ModelRow { name: string; surface_ref: string; native_model: string }
-interface ToolRow { connection_ref: string; expose: string }
+type ModelRow = Omit<AccessPointModel, 'surface_ref' | 'native_model'> & { surface_ref: string; native_model: string }
+const hasBackends = (model: ModelRow) => Array.isArray(model.backends) && model.backends.length > 0
+interface ToolRow { connection_ref: string; expose: string; original?: AccessPointTool }
 interface Draft {
   id: string
   display_name: string
@@ -41,8 +42,8 @@ export function draftFromSpec(spec: AccessPointSpec): Draft {
     groups: (spec.subjects.groups ?? []).map(g => ({ ...g })),
     agents: [...(spec.subjects.agents ?? [])],
     registrations: [...(spec.subjects.client_registrations ?? [])],
-    models: (spec.models ?? []).map(m => ({ ...m })),
-    tools: (spec.tools ?? []).map(t => ({ connection_ref: t.connection_ref, expose: (t.expose ?? []).join('\n') })),
+    models: (spec.models ?? []).map(m => ({ ...m, surface_ref: m.surface_ref ?? '', native_model: m.native_model ?? '' })),
+    tools: (spec.tools ?? []).map(t => ({ connection_ref: t.connection_ref, expose: (t.expose ?? []).join('\n'), original: t })),
     skills: (spec.skills ?? []).map(s => s.instance_ref),
     qosOn: !!spec.qos,
     qosClass: spec.qos?.class ?? '',
@@ -65,22 +66,27 @@ export function specFromDraft(d: Draft, original?: AccessPointSpec): AccessPoint
     else delete subjects[key]
   }
   set('principals', parseList(d.principals))
-  set('groups', d.groups.filter(g => g.source.trim() || g.id.trim()).map(g => ({ source: g.source.trim(), id: g.id.trim() })))
+  set('groups', d.groups.filter(g => g.source.trim() || g.id.trim()).map(g => ({ ...g, source: g.source.trim(), id: g.id.trim() })))
   set('agents', d.agents)
   set('client_registrations', d.registrations)
   const spec: AccessPointSpec = {
     ...original,
     id: d.id.trim(),
-    caller_kinds: CALLER_KINDS.filter(k => d.caller_kinds.includes(k)),
+    caller_kinds: [...CALLER_KINDS.filter(k => d.caller_kinds.includes(k)), ...(original?.caller_kinds.filter(k => !CALLER_KINDS.includes(k)) ?? [])],
     subjects,
-    models: d.models.map(m => ({ name: m.name.trim(), surface_ref: m.surface_ref, native_model: m.native_model.trim() })),
-    tools: d.tools.map(t => { const expose = parseList(t.expose); return { connection_ref: t.connection_ref, ...(expose.length ? { expose } : {}) } }),
-    skills: d.skills.map(s => ({ instance_ref: s })),
+    models: d.models.map(m => {
+      const model: AccessPointModel = { ...m, name: m.name.trim(), surface_ref: m.surface_ref, native_model: m.native_model.trim() }
+      if (hasBackends(m)) { if (!m.surface_ref) delete model.surface_ref; if (!m.native_model) delete model.native_model }
+      return model
+    }),
+    tools: d.tools.map(t => { const expose = parseList(t.expose); const tool = { ...t.original, connection_ref: t.connection_ref }; if (expose.length) tool.expose = expose; else delete tool.expose; return tool }),
+    skills: d.skills.map(s => ({ ...original?.skills?.find(skill => skill.instance_ref === s), instance_ref: s })),
   }
   if (d.display_name.trim()) spec.display_name = d.display_name.trim(); else delete spec.display_name
   if (d.qosOn) {
     const limits = { requests_per_minute: num(d.rpm), tokens_per_minute: num(d.tpm), concurrency: num(d.concurrency) }
-    const present = Object.fromEntries(Object.entries(limits).filter(([, v]) => v !== undefined))
+    const present: Record<string, unknown> = { ...original?.qos?.limits }
+    for (const [key, value] of Object.entries(limits)) { if (value === undefined) delete present[key]; else present[key] = value }
     const budgets = parseList(d.budgets)
     spec.qos = {
       ...original?.qos,
@@ -183,9 +189,9 @@ export default function AccessPointForm({ initial, saving, serverError, locked, 
   const idValid = ID_PATTERN.test(d.id)
   const kindsOk = d.caller_kinds.length > 0
   const qosOk = !d.qosOn || CLASS_PATTERN.test(d.qosClass)
-  const modelsOk = d.models.every(m => m.name.trim() && m.surface_ref && m.native_model.trim() && !(surfaces.data?.some(x => x.id === m.surface_ref && surfaceUnroutableReason(x.spec.surface))))
+  const modelsOk = d.models.every(m => m.name.trim() && (hasBackends(m) || (m.surface_ref && m.native_model.trim() && !(surfaces.data?.some(x => x.id === m.surface_ref && surfaceUnroutableReason(x.spec.surface))))))
   const toolsOk = d.tools.every(t => t.connection_ref)
-  const resources = d.models.length + d.tools.length + d.skills.length
+  const resources = d.models.length + d.tools.length + d.skills.length + (initial?.agents?.length ?? 0) + (initial?.skill_rules?.length ?? 0) + (initial?.agent_rules?.length ?? 0) + (initial?.min_skill_trust_tier ? 1 : 0) + (initial?.min_agent_trust_tier ? 1 : 0)
   const canSave = idValid && kindsOk && qosOk && modelsOk && toolsOk && resources > 0 && !saving && !locked
 
   const submit = (e: FormEvent) => {
@@ -276,7 +282,7 @@ export default function AccessPointForm({ initial, saving, serverError, locked, 
             <div key={i} role="group" aria-label={`Model ${i + 1}`} className="grid items-end gap-3 sm:grid-cols-4">
               <Field label="Model surface">
                 {c => (
-                  <select {...c} aria-invalid={!!rowMsg('models', i, 'surface_ref') || undefined} value={m.surface_ref} onChange={e => updateModel(i, { surface_ref: e.target.value })} className={selectClass}>
+                  <select {...c} disabled={hasBackends(m)} aria-invalid={!!rowMsg('models', i, 'surface_ref') || undefined} value={m.surface_ref} onChange={e => updateModel(i, { surface_ref: e.target.value })} className={selectClass}>
                     <option value="">Choose a surface…</option>
                     {(surfaces.data ?? []).map(s => <option key={s.id} value={s.id} disabled={!!surfaceUnroutableReason(s.spec.surface)}>{surfaceOptionLabel(s.spec.surface)}</option>)}
                     {m.surface_ref && !(surfaces.data ?? []).some(s => s.id === m.surface_ref) && <option value={m.surface_ref}>{m.surface_ref} (not found)</option>}
@@ -286,7 +292,7 @@ export default function AccessPointForm({ initial, saving, serverError, locked, 
               <Field label="Native model">
                 {c => (
                   <>
-                    <input {...c} aria-invalid={!!rowMsg('models', i, 'native_model') || undefined} list={`${c.id}-list`} value={m.native_model} onChange={e => updateModel(i, { native_model: e.target.value, ...(m.name === '' || m.name === m.native_model ? { name: e.target.value } : {}) })} className={`${inputClass} font-mono`} />
+                    <input {...c} disabled={hasBackends(m)} aria-invalid={!!rowMsg('models', i, 'native_model') || undefined} list={`${c.id}-list`} value={m.native_model} onChange={e => updateModel(i, { native_model: e.target.value, ...(m.name === '' || m.name === m.native_model ? { name: e.target.value } : {}) })} className={`${inputClass} font-mono`} />
                     <datalist id={`${c.id}-list`}>{surfaceModels(m.surface_ref).filter(x => !x.includes('*')).map(x => <option key={x} value={x} />)}</datalist>
                   </>
                 )}
@@ -297,6 +303,7 @@ export default function AccessPointForm({ initial, saving, serverError, locked, 
               <div><Button aria-label={`Remove model ${i + 1}`} onClick={() => patch({ models: d.models.filter((_, j) => j !== i) })}>Remove</Button></div>
               {surf && !why && <p className="text-xs text-muted sm:col-span-4">Reachable through: {wiresForProtocol(surf.spec.surface.protocol).map(w => w.label).join(', ')}.</p>}
               {why && <FieldError className="sm:col-span-4" message={`Surface ${m.surface_ref} is unavailable for access points: ${why}. Choose another surface.`} />}
+              {hasBackends(m) && <p className="text-xs text-muted sm:col-span-4">Saved routing and backend settings are preserved. Change backends through the CLI or API; the client-facing model name can be edited here.</p>}
               <FieldError className="sm:col-span-4" message={rowMsg('models', i)} />
             </div>
           )

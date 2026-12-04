@@ -129,3 +129,39 @@ func (r *Runtime) Ready(ctx context.Context) error {
 	}
 	return errors.Join(errs...)
 }
+
+// Readiness probes modules concurrently so an unavailable peer cannot consume
+// another module's entire deadline. The lifecycle lock excludes teardown until
+// every bounded probe has returned. Required dependency failures propagate in
+// startup order; an optional dependency does not make its consumer unavailable.
+func (r *Runtime) Readiness(ctx context.Context) map[string]bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make(map[string]bool, len(r.started))
+	ready := make([]bool, len(r.started))
+	if r.running && ctx.Err() == nil {
+		var probes sync.WaitGroup
+		for i, entry := range r.started {
+			probes.Add(1)
+			go func() {
+				defer probes.Done()
+				if ctx.Err() == nil {
+					ready[i] = entry.module.Ready(ctx) == nil && ctx.Err() == nil
+				}
+			}()
+		}
+		probes.Wait()
+	}
+	// Each goroutine owns one slice element; only this goroutine writes the
+	// map after Wait. started is already topologically ordered by the registry.
+	for i, entry := range r.started {
+		available := ready[i]
+		for _, dependency := range entry.descriptor.Dependencies {
+			if !dependency.Optional && !out[dependency.Name] {
+				available = false
+			}
+		}
+		out[entry.descriptor.Name] = available
+	}
+	return out
+}

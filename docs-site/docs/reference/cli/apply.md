@@ -9,17 +9,23 @@ This page is generated from the output of `aiplex --help` for the CLI built from
 ```text
 Apply instances, agents, and routes from a YAML/JSON file. The file is checked
 first with the same checks as "aiplex validate"; nothing is applied if it fails.
+The file's agents are OAuth agent registrations, as "aiplex agents register"
+creates. A deployed A2A agent is an instance with plane a2aplex, and a shared
+agent is managed with "aiplex a2a shared"; neither belongs under agents.
 
 Apply converges: running it again with the same file changes nothing. Each
-object is reported as created (it was absent), updated (it differed and could
-be replaced), unchanged (it already matched) or skipped, then a summary. The
-exit status is non-zero only when an object failed. --dry-run prints the same
-plan and writes nothing.
+object is reported as created (it was absent), updated (it differed and was
+written, as described for its kind below), unchanged (it already matched) or
+skipped, then a summary. The exit status is non-zero only when an object
+failed. --dry-run prints the same plan and writes nothing.
 
-  routes     Replaced at the revision just read (If-Match), keeping a saved
-             cache TTL and rate limit the file does not mention. A revision
-             written in the file is a precondition: apply fails if the saved
-             route is at a different revision.
+  routes     Only routes are ever updated. The route is written at the
+             revision just read (If-Match): its backends, fallbacks and budget
+             are replaced by the file's (a fallback list or budget the file
+             omits is removed), while a saved cache TTL and rate limit, which
+             the file cannot express, are kept. A revision written in the file
+             is a precondition: apply fails if the saved route is at a
+             different revision.
   agents     Created when absent. The API has no update for an agent (its OAuth
              client is issued once), so an agent that differs fails and names
              the field; delete it and apply again.

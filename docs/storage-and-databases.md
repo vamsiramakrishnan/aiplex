@@ -7,8 +7,8 @@ AIPlex supports memory, SQLite, PostgreSQL and Firestore through the same regist
 | Backend | Persistence and transactions | Query behavior | Validation boundary |
 | --- | --- | --- | --- |
 | `memory` | Process-local state. A restart loses data. Quota mutations are serialized within that process. | In-memory filtering with tenant and record-count bounds. | Used by unit tests and the default local stack. Refused for production QuotaPlex. |
-| `sqlite` | Pure-Go SQLite, WAL mode, one database connection per store, a process-local write mutex and a 5-second busy timeout. | Indexed tenant/time queries; some usage and audit filters run in Go. | File reopen, CAS, concurrent admission and ledger contracts are tested against SQLite. No throughput limit has been qualified. |
-| `postgres` | The shared SQL adapter uses `pgx`. Quota/resource transactions use `SERIALIZABLE` and retry serialization failures or deadlocks up to five attempts. | The same cursor and post-filter logic as SQLite. Record bodies are JSON in `TEXT` columns. | Placeholder translation is tested. Managed PostgreSQL, failover and concurrent multi-replica operation still need qualification. |
+| `sqlite` | Pure-Go SQLite, WAL mode, one database connection per store, a process-local write mutex and a 5-second busy timeout. | Indexed usage projections apply every current usage filter before JSON decoding; audit free-text filtering remains bounded in Go. | File reopen, CAS, concurrent admission and ledger contracts are tested against SQLite. No throughput limit has been qualified. |
+| `postgres` | The shared SQL adapter uses `pgx`. Quota/resource transactions use `SERIALIZABLE` and retry serialization failures or deadlocks up to five attempts. | Indexed usage projections and membership tables; canonical records are JSON in `TEXT` columns. | Local PostgreSQL 17.12 migration, advisory lock, projection and CAS tests run under the race detector. Managed PostgreSQL failover and deployment capacity remain unqualified. |
 | `firestore` | Native transactions; quota transactions retain the package's bounded record count. | Tenant-scoped ordered scans, with a continuation cursor when the filter scan bound is reached. | Transaction and recovery tests exist for the official emulator. Managed Firestore is not qualified by those tests. |
 
 The SQL adapter creates ordinary tables and indexes. It does **not** install PostgreSQL row-level security, JSONB indexes, SQL analytics rollups, per-tenant schemas or dedicated databases. Tenant isolation is enforced by the application and its store queries. Modern resource, quota, usage and audit records carry tenant keys; legacy registry tables also contain deployment-wide entities. A tenant's `isolation_tier` metadata does not provision a separate database.
@@ -25,11 +25,11 @@ The SQL adapter creates ordinary tables and indexes. It does **not** install Pos
 
 PostgreSQL hosting options include Cloud SQL, AlloyDB, RDS, Aurora, Azure Database for PostgreSQL, Neon and self-hosted PostgreSQL. These are deployment candidates for the shared adapter; the repository has not qualified each service. Connection authentication, TLS, backup/restore, network access and workload capacity remain deployment responsibilities.
 
-Startup fails if an explicitly selected SQL backend cannot connect or migrate. It also fails when QuotaPlex is enabled outside development mode with the memory backend. Schema creation is idempotent and runs in `sqlstore.Open`; it is not a general migration/rollback framework.
+Startup fails if an explicitly selected SQL backend cannot connect or migrate. It also fails when QuotaPlex is enabled outside development mode with the memory backend. Ordered embedded Goose migrations run in `sqlstore.Open` under a PostgreSQL advisory lock or portable SQLite file lock. Existing version-1 installations are preserved by an idempotent baseline; usage projections are backfilled transactionally. The API does not run destructive rollback migrations. See [persistence contracts](persistence-contracts.md).
 
 ## Pagination and retention
 
-SQL usage requests scan at most 10,000 candidate records when filters need inspection of the JSON body. Audit free-text searches scan at most 5,000 candidates. Reaching either bound returns a cursor after the last scanned record, including when the page is empty. Continue until `next_cursor` is absent; an empty page alone does not mean the search is complete. Pages remain ordered by timestamp and ID, so equal timestamps do not skip or duplicate records.
+SQL usage requests apply all supported predicates before decoding at most `limit + 1` records. Indexed projections include resource/operation, tags, budgets and caller visibility. Audit free-text searches still scan at most 5,000 candidates and return a continuation at the scan bound, including for empty pages. Firestore filtered pages can also be empty and resumable. Continue until `next_cursor` is absent; an empty page alone does not mean the search is complete. Pages remain ordered by timestamp and ID, so equal timestamps do not skip or duplicate records. Resource APIs also support opt-in pages; their cursor and compatibility rules are in [persistence contracts](persistence-contracts.md#resource-pagination).
 
 Usage `Get`, `List` and cost backfill exclude records outside the configured retention window. Feedback `Latest` and `History` exclude expired feedback. A backfill accepts only a known, valid cost and never replaces an existing estimated or settled cost.
 
@@ -37,7 +37,7 @@ SQL expiry controls API visibility. Automatic physical deletion of expired SQL u
 
 ## Work that remains
 
-- Qualify PostgreSQL transactions and recovery against a real server, then against the intended managed service and replica count.
+- Extend local PostgreSQL qualification to the intended managed service, failover mode, workload and replica count.
 - Add and qualify bounded SQL expiry cleanup, including indexes, crash recovery and operator visibility.
 - Measure realistic admission, settlement and filtered-query workloads before publishing capacity guidance.
 - Implement database-level isolation only if required by the deployment; a tenant directory entry does not provide it.
@@ -49,4 +49,4 @@ SQL expiry controls API visibility. Automatic physical deletion of expired SQL u
 go test -race ./internal/registry/sqlstore -count=1
 ```
 
-The suite exercises real SQLite transactions, CAS tombstones, restart durability, concurrent quota admission, sparse usage/audit pagination past the scan bounds, expiry, feedback, cost backfill and PostgreSQL placeholder translation. Passing it does not establish PostgreSQL or cloud-service qualification.
+The suite exercises real SQLite transactions, CAS tombstones, restart durability, concurrent quota admission, indexed sparse usage filtering, bounded audit pagination, expiry, feedback, cost backfill and PostgreSQL placeholder translation. PostgreSQL integration tests additionally require `AIPLEX_TEST_POSTGRES_DSN`; without it they are explicitly skipped. See [persistence qualification](persistence-contracts.md#generated-sql-and-validation) for the commands and measured query fixture. No local suite establishes cloud-service qualification.

@@ -1,4 +1,7 @@
-import { authenticatedRequest, pathId, listAgents, type Agent } from './client'
+import { assertCanonicalSpecification } from '@aiplex/sdk'
+import type { components, AccessPointWire } from '@aiplex/sdk/wire'
+import { encodeResourceId, revisionHeader, stringifyJSON } from '@aiplex/sdk/transport'
+import { authenticatedRequest, listAgents, type Agent } from './client'
 import type { ConnectEndpoint, ConnectInfo } from './overview'
 import { listToolConnections, type ToolConnectionRecord } from './toolAuth'
 
@@ -9,43 +12,33 @@ export type CallerKind = 'agent' | 'user' | 'client'
 export const CALLER_KINDS: readonly CallerKind[] = ['agent', 'user', 'client']
 
 export interface GroupRef { source: string; id: string }
-export interface AccessPointSubjects {
-  groups?: GroupRef[]
-  principals?: string[]
-  agents?: string[]
-  client_registrations?: string[]
-}
-export interface AccessPointModel { name: string; surface_ref: string; native_model: string }
-export interface AccessPointTool { connection_ref: string; expose?: string[] }
-export interface AccessPointSkill { instance_ref: string }
-export interface AccessPointLimits { requests_per_minute?: number; tokens_per_minute?: number; concurrency?: number }
-/** principal: limits apply to each caller separately; access_point: one pool shared by every caller. */
+export type AccessPointSubjects = components['schemas']['AccessPointSubjects']
+// The editor's single-backend rows retain their existing API; the inherited
+// wire shape also carries routing, cache and future policy fields unchanged.
+export type AccessPointModel = components['schemas']['AccessPointModel']
+export type AccessPointTool = Omit<components['schemas']['AccessPointTool'], 'expose'> & { expose?: string[] }
+export type AccessPointSkill = components['schemas']['AccessPointSkill']
+export type AccessPointLimits = components['schemas']['AccessPointLimit']
 export type QoSScope = 'principal' | 'access_point'
-/** What the limits are shared by. An absent scope is the server's default, which is per principal. */
 export const qosScopeLabel = (scope?: QoSScope) => (scope === 'access_point' ? 'shared pool (every caller)' : scope === 'principal' ? 'per caller' : 'per caller (default)')
-export interface AccessPointQoS { class: string; weight?: number; scope?: QoSScope; limits?: AccessPointLimits; budget_refs?: string[] }
-
-export interface AccessPointSpec {
-  id: string
-  display_name?: string
-  caller_kinds: CallerKind[]
-  subjects: AccessPointSubjects
-  models?: AccessPointModel[]
-  tools?: AccessPointTool[]
-  skills?: AccessPointSkill[]
-  qos?: AccessPointQoS
+export type AccessPointQoS = Omit<components['schemas']['AccessPointQoS'], 'scope' | 'limits' | 'budget_refs'> & { scope?: QoSScope; limits?: AccessPointLimits; budget_refs?: string[] }
+export type AccessPointSpec = Omit<AccessPointWire, 'caller_kinds' | 'subjects' | 'models' | 'tools' | 'skills' | 'qos'> & {
+  caller_kinds: CallerKind[]; subjects: AccessPointSubjects;
+  models?: AccessPointModel[]; tools?: AccessPointTool[]; skills?: AccessPointSkill[]; qos?: AccessPointQoS;
 }
 export interface AccessPointRecord { id: string; revision: number; tenant_id?: string; kind?: string; spec: AccessPointSpec }
 
 const base = '/api/v1/access-points'
-const ifMatch = (revision: number) => ({ 'If-Match': `"${revision}"` })
+const ifMatch = (revision: number, deletion = false) => ({ 'If-Match': revisionHeader(revision, deletion, true) })
 
 export async function listAccessPoints(): Promise<AccessPointRecord[]> {
   const records = await authenticatedRequest<AccessPointRecord[] | null>(`${base}/`)
   if (records == null) return []
   if (!Array.isArray(records)) throw new Error('Invalid access point list response')
   // A caller without an operator role gets reduced views (no spec); those are not records.
-  return records.filter((r) => !!r && typeof r === 'object' && !!(r as Partial<AccessPointRecord>).spec)
+  const full = records.filter((r) => !!r && typeof r === 'object' && !!(r as Partial<AccessPointRecord>).spec)
+  for (const record of full) assertCanonicalSpecification('AccessPoint', record.spec)
+  return full
 }
 /**
  * What `GET /api/v1/access-points` returns to a caller who is not an operator:
@@ -65,14 +58,20 @@ export const isFullAccessPoint = (r: AccessPointRecord | AccessPointView): r is 
 export const accessPointView = (r: AccessPointRecord | AccessPointView): AccessPointView =>
   isFullAccessPoint(r) ? { id: r.id, display_name: r.spec.display_name, endpoints: [] } : { id: r.id, display_name: r.display_name, endpoints: r.endpoints ?? [] }
 
-export const getAccessPoint = (id: string) => authenticatedRequest<AccessPointRecord>(`${base}/${pathId(id)}`)
+export const getAccessPoint = async (id: string) => {
+  const record = await authenticatedRequest<AccessPointRecord>(`${base}/${encodeResourceId(id)}`)
+  assertCanonicalSpecification('AccessPoint', record.spec)
+  return record
+}
 /** revision 0 creates; any other value must be the current revision (409 otherwise). */
-export const putAccessPoint = (spec: AccessPointSpec, revision: number) =>
-  authenticatedRequest<AccessPointRecord>(`${base}/${pathId(spec.id)}`, {
-    method: 'PUT', body: JSON.stringify(spec), headers: revision ? ifMatch(revision) : undefined,
+export const putAccessPoint = (spec: AccessPointSpec, revision: number) => {
+  assertCanonicalSpecification('AccessPoint', spec)
+  return authenticatedRequest<AccessPointRecord>(`${base}/${encodeResourceId(spec.id)}`, {
+    method: 'PUT', body: stringifyJSON(spec), headers: ifMatch(revision),
   })
+}
 export const deleteAccessPoint = (id: string, revision: number) =>
-  authenticatedRequest<void>(`${base}/${pathId(id)}`, { method: 'DELETE', headers: ifMatch(revision) })
+  authenticatedRequest<void>(`${base}/${encodeResourceId(id)}`, { method: 'DELETE', headers: ifMatch(revision, true) })
 
 // ---- quota plan ----------------------------------------------------------
 
@@ -88,7 +87,7 @@ export interface QuotaPlan {
 }
 /** Renders a QuotaPlex policy fragment for review. Applies nothing. */
 export const getQuotaPlan = (id: string) =>
-  authenticatedRequest<QuotaPlan>(`${base}/${pathId(id)}/quota-plan`, { method: 'POST' })
+  authenticatedRequest<QuotaPlan>(`${base}/${encodeResourceId(id)}/quota-plan`, { method: 'POST' })
 
 // ---- routing state (operators) and cache purge (admins) -----------------
 
@@ -106,10 +105,10 @@ export interface AccessPointRouting { access_point_id?: string; process_local?: 
 /** `POST /access-points/{id}/cache/purge` (AccessPointCachePurge handler). */
 export interface AccessPointCachePurge { access_point_id?: string; model?: string; purged?: number; process_local?: boolean }
 
-export const getAccessPointRouting = (id: string) => authenticatedRequest<AccessPointRouting>(`${base}/${pathId(id)}/routing`)
+export const getAccessPointRouting = (id: string) => authenticatedRequest<AccessPointRouting>(`${base}/${encodeResourceId(id)}/routing`)
 /** Removes this API process's cached answers of the access point (admins). Nothing is removed on other replicas. */
 export const purgeAccessPointCache = (id: string) =>
-  authenticatedRequest<AccessPointCachePurge>(`${base}/${pathId(id)}/cache/purge`, { method: 'POST' })
+  authenticatedRequest<AccessPointCachePurge>(`${base}/${encodeResourceId(id)}/cache/purge`, { method: 'POST' })
 
 // ---- reference pickers ---------------------------------------------------
 

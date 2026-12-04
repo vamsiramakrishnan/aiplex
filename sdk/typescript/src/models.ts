@@ -1,3 +1,5 @@
+import { assertCanonicalSpecification, foldWireKey } from './wire-guards.js';
+import type { CapabilityList } from "./wire.js";
 import { AiplexError } from "./errors.js";
 
 function decodeError(message: string): AiplexError {
@@ -93,8 +95,8 @@ function optInt(
   if (val === undefined || val === null) {
     return null;
   }
-  if (typeof val !== "number" || !Number.isInteger(val)) {
-    throw decodeError(`${context}.${key}: expected integer`);
+  if (typeof val !== "number" || !Number.isSafeInteger(val)) {
+    throw decodeError(`${context}.${key}: expected safe integer`);
   }
   return val;
 }
@@ -105,8 +107,8 @@ function reqInt(
   context: string,
 ): number {
   const val = obj[key];
-  if (typeof val !== "number" || !Number.isInteger(val)) {
-    throw decodeError(`${context}.${key}: expected integer`);
+  if (typeof val !== "number" || !Number.isSafeInteger(val)) {
+    throw decodeError(`${context}.${key}: expected safe integer`);
   }
   return val;
 }
@@ -213,7 +215,7 @@ function intMap(
       continue;
     }
     if (typeof v !== "number" || !Number.isInteger(v)) {
-      throw decodeError(`${context}.${key}.${k}: expected integer`);
+      throw decodeError(`${context}.${key}.${k}: expected safe integer`);
     }
     out[k] = v;
   }
@@ -247,6 +249,14 @@ export function formatMinorDecimal(amountMinor: string, scale: number): string {
 
 /**
  * Authenticated caller identity from `/api/v1/iam/whoami`.
+ *
+ * `principalId` is the canonical identifier; `email`, `displayName` and
+ * `subject` are labels of it. In a delegated call `principalId` is the subject
+ * on whose behalf the call is made and `actorId` / `actorSubject` name the
+ * delegated actor doing the calling. `authorizedParty` is the OAuth client the
+ * token was issued to (its `azp` claim). {@link parseIdentity} sets these to
+ * `null` when the server did not report them. `raw` keeps every field the
+ * server sent.
  */
 export interface Identity {
   principalId: string | null;
@@ -258,6 +268,9 @@ export interface Identity {
   provider: string | null;
   poolId: string | null;
   isWorkforce: boolean | null;
+  actorId?: string | null;
+  actorSubject?: string | null;
+  authorizedParty?: string | null;
   raw: Record<string, unknown>;
 }
 
@@ -276,12 +289,22 @@ export function parseIdentity(value: unknown): Identity {
     provider: optString(obj, "provider", "Identity"),
     poolId: optString(obj, "pool_id", "Identity"),
     isWorkforce: optBoolean(obj, "is_workforce", "Identity"),
+    actorId: optString(obj, "actor_id", "Identity"),
+    actorSubject: optString(obj, "actor_subject", "Identity"),
+    authorizedParty: optString(obj, "authorized_party", "Identity"),
     raw: obj,
   };
 }
 
 /**
  * Response from `GET /api/v1/iam/whoami`.
+ *
+ * `tenantId` is `null` when the server did not report a tenant for the
+ * request (it could not resolve one, or it predates the field): unknown, not
+ * "no tenant". `homeTenant` is the deployment's home tenant and `tenancyMode`
+ * is `"single"` or `"multi"`. {@link parseWhoami} sets the optional members
+ * to `null` (or `[]` for `manualScopes`) when the server left them out. `raw`
+ * keeps every field the server sent.
  */
 export interface Whoami {
   configurationRevision: number | null;
@@ -290,6 +313,11 @@ export interface Whoami {
   scopes: string[];
   groupScopes: string[];
   matchedBindings: string[];
+  manualScopes?: string[];
+  tenantId?: string | null;
+  homeTenant?: string | null;
+  tenancyMode?: string | null;
+  deploymentScoped?: boolean | null;
   raw: Record<string, unknown>;
 }
 
@@ -306,136 +334,150 @@ export function parseWhoami(value: unknown): Whoami {
     scopes: stringList(obj, "scopes", "Whoami"),
     groupScopes: stringList(obj, "group_scopes", "Whoami"),
     matchedBindings: stringList(obj, "matched_bindings", "Whoami"),
+    manualScopes: stringList(obj, "manual_scopes", "Whoami"),
+    tenantId: optString(obj, "tenant_id", "Whoami"),
+    homeTenant: optString(obj, "home_tenant", "Whoami"),
+    tenancyMode: optString(obj, "tenancy_mode", "Whoami"),
+    deploymentScoped: optBoolean(obj, "deployment_scoped", "Whoami"),
     raw: obj,
   };
 }
 
-/**
- * One backend of a routed access-point model (docs/reliability-and-routing.md).
- */
+// These canonical sets are checked against the server-derived wire schema.
+const BACKEND_KEYS = new Set(["surface_ref", "native_model", "weight", "priority"]);
+const CACHE_KEYS = new Set(["ttl", "scope", "max_entry_bytes"]);
+const MODEL_KEYS = new Set(["name", "surface_ref", "native_model", "backends", "routing", "cache"]);
+const TOOL_KEYS = new Set(["connection_ref", "expose", "rules"]);
+const SKILL_KEYS = new Set(["instance_ref"]);
+const AGENT_KEYS = new Set(["name", "connection_ref"]);
+const ACCESS_POINT_KEYS = new Set([
+  "id", "display_name", "caller_kinds", "subjects", "models", "tools", "skills", "agents", "qos",
+  "min_skill_trust_tier", "min_agent_trust_tier", "skill_rules", "agent_rules", "project", "labels",
+  "telemetry_ack_verbs", "max_telemetry_body_bytes",
+]);
+
+function checkWireKeys(obj: Record<string, unknown>, keys: ReadonlySet<string>): void {
+  for (const key of Object.keys(obj)) {
+    if (!keys.has(key) && keys.has(foldWireKey(key))) {
+      throw decodeError(`field '${key}' must use canonical spelling '${foldWireKey(key)}'`);
+    }
+  }
+}
+
+/** Keep only unknown extensions from raw; never restore old canonical policy. */
+function wireObject(raw: Record<string, unknown> | undefined, keys: ReadonlySet<string>, values: Record<string, unknown>): Record<string, unknown> {
+  const entries = Object.entries(raw ?? {}).filter(([key]) => !keys.has(foldWireKey(key)));
+  const out: Record<string, unknown> = structuredClone(Object.fromEntries(entries));
+  for (const [key, value] of Object.entries(values)) {
+    if (value !== null && value !== undefined) out[key] = structuredClone(value);
+    else if (raw && Object.hasOwn(raw, key) && raw[key] === null) out[key] = null;
+  }
+  return out;
+}
+
+function wireList(raw: Record<string, unknown> | undefined, key: string, values: unknown[] | undefined): unknown[] | undefined {
+  return values && (values.length > 0 || (raw && Object.hasOwn(raw, key) && raw[key] !== null)) ? values : undefined;
+}
+
+/** One backend of a routed access-point model. */
 export interface RoutingBackend {
   surfaceRef: string | null;
   nativeModel: string | null;
-  /** Share of first attempts under the weighted strategy (default 1). */
   weight?: number | null;
-  /** Order under the priority strategy (lower first, default 0). */
   priority?: number | null;
+  raw?: Record<string, unknown>;
 }
 
-/**
- * Parses a {@link RoutingBackend}.
- */
 export function parseRoutingBackend(value: unknown): RoutingBackend {
   const obj = asObject(value, "RoutingBackend");
+  checkWireKeys(obj, BACKEND_KEYS);
   return {
     surfaceRef: optString(obj, "surface_ref", "RoutingBackend"),
     nativeModel: optString(obj, "native_model", "RoutingBackend"),
-    weight: optInt(obj, "weight", "RoutingBackend"),
-    priority: optInt(obj, "priority", "RoutingBackend"),
+    weight: optInt(obj, "weight", "RoutingBackend"), priority: optInt(obj, "priority", "RoutingBackend"),
+    raw: structuredClone(obj),
   };
 }
 
 function toWireRoutingBackend(b: RoutingBackend): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  if (b.surfaceRef !== null && b.surfaceRef !== undefined) out["surface_ref"] = b.surfaceRef;
-  if (b.nativeModel !== null && b.nativeModel !== undefined) out["native_model"] = b.nativeModel;
-  if (b.weight !== null && b.weight !== undefined) out["weight"] = b.weight;
-  if (b.priority !== null && b.priority !== undefined) out["priority"] = b.priority;
-  return out;
+  return wireObject(b.raw, BACKEND_KEYS, { surface_ref: b.surfaceRef, native_model: b.nativeModel, weight: b.weight, priority: b.priority });
 }
 
-/**
- * Exact-match response cache of an access-point model (off unless set).
- * scope "access_point" shares answers between callers.
- */
+/** Exact-match response cache (off unless present). */
 export interface ResponseCacheConfig {
   ttl: string | null;
   scope?: string | null;
   maxEntryBytes?: number | null;
+  raw?: Record<string, unknown>;
 }
 
-/**
- * Model mapping entry within an access point specification: one
- * surfaceRef/nativeModel pair, or backends with a routing block.
- */
+/** A named single-backend or routed model, including opaque extensions. */
 export interface AccessPointModel {
   name: string | null;
   surfaceRef: string | null;
   nativeModel: string | null;
   backends?: RoutingBackend[];
-  /** The routing block as sent on the wire (strategy, retry, fallback, breaker, lowest_cost, deadline_ms). */
   routing?: Record<string, unknown> | null;
   cache?: ResponseCacheConfig | null;
   raw?: Record<string, unknown>;
 }
 
-/**
- * Parses an {@link AccessPointModel}.
- */
 export function parseAccessPointModel(value: unknown): AccessPointModel {
   const obj = asObject(value, "AccessPointModel");
-  const cacheRaw = optObject(obj, "cache", "AccessPointModel");
+  checkWireKeys(obj, MODEL_KEYS);
+  const cache = optObject(obj, "cache", "AccessPointModel");
+  if (cache) checkWireKeys(cache, CACHE_KEYS);
   return {
-    name: optString(obj, "name", "AccessPointModel"),
-    surfaceRef: optString(obj, "surface_ref", "AccessPointModel"),
+    name: optString(obj, "name", "AccessPointModel"), surfaceRef: optString(obj, "surface_ref", "AccessPointModel"),
     nativeModel: optString(obj, "native_model", "AccessPointModel"),
-    backends: objectList(obj, "backends", "AccessPointModel").map((b) => parseRoutingBackend(b)),
-    routing: optObject(obj, "routing", "AccessPointModel"),
-    cache:
-      cacheRaw !== null
-        ? {
-            ttl: optString(cacheRaw, "ttl", "AccessPointModel.cache"),
-            scope: optString(cacheRaw, "scope", "AccessPointModel.cache"),
-            maxEntryBytes: optInt(cacheRaw, "max_entry_bytes", "AccessPointModel.cache"),
-          }
-        : null,
-    raw: obj,
+    backends: objectList(obj, "backends", "AccessPointModel").map(parseRoutingBackend),
+    routing: structuredClone(optObject(obj, "routing", "AccessPointModel")),
+    cache: cache ? { ttl: optString(cache, "ttl", "cache"), scope: optString(cache, "scope", "cache"),
+      maxEntryBytes: optInt(cache, "max_entry_bytes", "cache"), raw: structuredClone(cache) } : null,
+    raw: structuredClone(obj),
   };
 }
 
-/**
- * Tool connection exposure entry within an access point specification.
- */
+/** Tool connection and additional access-point restrictions. */
 export interface AccessPointTool {
   connectionRef: string;
   expose: string[];
+  rules?: Record<string, unknown>[];
   raw?: Record<string, unknown>;
 }
 
-/**
- * Parses an {@link AccessPointTool}.
- */
 export function parseAccessPointTool(value: unknown): AccessPointTool {
   const obj = asObject(value, "AccessPointTool");
-  return {
-    connectionRef: reqString(obj, "connection_ref", "AccessPointTool"),
-    expose: stringList(obj, "expose", "AccessPointTool"),
-    raw: obj,
-  };
+  checkWireKeys(obj, TOOL_KEYS);
+  return { connectionRef: reqString(obj, "connection_ref", "AccessPointTool"), expose: stringList(obj, "expose", "AccessPointTool"),
+    rules: structuredClone(objectList(obj, "rules", "AccessPointTool")), raw: structuredClone(obj) };
 }
 
-/**
- * Skill server entry within an access point specification.
- */
 export interface AccessPointSkill {
   instanceRef: string | null;
   raw?: Record<string, unknown>;
 }
 
-/**
- * Parses an {@link AccessPointSkill}.
- */
 export function parseAccessPointSkill(value: unknown): AccessPointSkill {
   const obj = asObject(value, "AccessPointSkill");
-  return {
-    instanceRef: optString(obj, "instance_ref", "AccessPointSkill"),
-    raw: obj,
-  };
+  checkWireKeys(obj, SKILL_KEYS);
+  return { instanceRef: optString(obj, "instance_ref", "AccessPointSkill"), raw: structuredClone(obj) };
 }
 
-/**
- * Specification of an access point.
- */
+/** Saved native agent exposed under a client-facing name. */
+export interface AccessPointAgent {
+  name: string;
+  connectionRef: string;
+  raw?: Record<string, unknown>;
+}
+
+export function parseAccessPointAgent(value: unknown): AccessPointAgent {
+  const obj = asObject(value, "AccessPointAgent");
+  checkWireKeys(obj, AGENT_KEYS);
+  return { name: reqString(obj, "name", "AccessPointAgent"), connectionRef: reqString(obj, "connection_ref", "AccessPointAgent"), raw: structuredClone(obj) };
+}
+
+/** Full replaceable specification. Explicit typed values always override raw. */
 export interface AccessPointSpec {
   id: string;
   displayName: string | null;
@@ -445,119 +487,64 @@ export interface AccessPointSpec {
   tools: AccessPointTool[];
   skills: AccessPointSkill[];
   qos: Record<string, unknown> | null;
+  agents?: AccessPointAgent[];
+  minSkillTrustTier?: string | null;
+  minAgentTrustTier?: string | null;
+  skillRules?: Record<string, unknown>[];
+  agentRules?: Record<string, unknown>[];
+  project?: string | null;
+  labels?: Record<string, string> | null;
+  /** Empty, null and omission use the server's configured default verbs. */
+  telemetryAckVerbs?: string[] | null;
+  maxTelemetryBodyBytes?: number | null;
   raw?: Record<string, unknown>;
 }
 
-/**
- * Parses an {@link AccessPointSpec}.
- */
 export function parseAccessPointSpec(value: unknown): AccessPointSpec {
   const obj = asObject(value, "AccessPointSpec");
-  const modelsRaw = obj["models"];
-  let models: AccessPointModel[] = [];
-  if (modelsRaw !== undefined && modelsRaw !== null) {
-    if (!Array.isArray(modelsRaw)) {
-      throw decodeError("AccessPointSpec.models: expected array");
-    }
-    models = modelsRaw.map((m) => parseAccessPointModel(m));
-  }
-  const toolsRaw = obj["tools"];
-  let tools: AccessPointTool[] = [];
-  if (toolsRaw !== undefined && toolsRaw !== null) {
-    if (!Array.isArray(toolsRaw)) {
-      throw decodeError("AccessPointSpec.tools: expected array");
-    }
-    tools = toolsRaw.map((t) => parseAccessPointTool(t));
-  }
-  const skillsRaw = obj["skills"];
-  let skills: AccessPointSkill[] = [];
-  if (skillsRaw !== undefined && skillsRaw !== null) {
-    if (!Array.isArray(skillsRaw)) {
-      throw decodeError("AccessPointSpec.skills: expected array");
-    }
-    skills = skillsRaw.map((s) => parseAccessPointSkill(s));
-  }
+  assertCanonicalSpecification('AccessPoint', obj);
+  checkWireKeys(obj, ACCESS_POINT_KEYS);
   return {
-    id: reqString(obj, "id", "AccessPointSpec"),
-    displayName: optString(obj, "display_name", "AccessPointSpec"),
-    callerKinds: stringList(obj, "caller_kinds", "AccessPointSpec"),
-    subjects: optObject(obj, "subjects", "AccessPointSpec"),
-    models,
-    tools,
-    skills,
-    qos: optObject(obj, "qos", "AccessPointSpec"),
-    raw: obj,
+    id: reqString(obj, "id", "AccessPointSpec"), displayName: optString(obj, "display_name", "AccessPointSpec"),
+    callerKinds: stringList(obj, "caller_kinds", "AccessPointSpec"), subjects: structuredClone(optObject(obj, "subjects", "AccessPointSpec")),
+    models: objectList(obj, "models", "AccessPointSpec").map(parseAccessPointModel),
+    tools: objectList(obj, "tools", "AccessPointSpec").map(parseAccessPointTool),
+    skills: objectList(obj, "skills", "AccessPointSpec").map(parseAccessPointSkill),
+    agents: objectList(obj, "agents", "AccessPointSpec").map(parseAccessPointAgent),
+    minSkillTrustTier: optString(obj, "min_skill_trust_tier", "AccessPointSpec"),
+    minAgentTrustTier: optString(obj, "min_agent_trust_tier", "AccessPointSpec"),
+    skillRules: structuredClone(objectList(obj, "skill_rules", "AccessPointSpec")),
+    agentRules: structuredClone(objectList(obj, "agent_rules", "AccessPointSpec")),
+    qos: structuredClone(optObject(obj, "qos", "AccessPointSpec")), project: optString(obj, "project", "AccessPointSpec"),
+    labels: obj["labels"] == null ? null : stringMap(obj, "labels", "AccessPointSpec"),
+    telemetryAckVerbs: obj["telemetry_ack_verbs"] == null ? null : stringList(obj, "telemetry_ack_verbs", "AccessPointSpec"),
+    maxTelemetryBodyBytes: optInt(obj, "max_telemetry_body_bytes", "AccessPointSpec"), raw: structuredClone(obj),
   };
 }
 
-/**
- * Converts an {@link AccessPointSpec} to its snake_case wire representation.
- */
-export function toWireAccessPointSpec(
-  spec: AccessPointSpec,
-): Record<string, unknown> {
-  const out: Record<string, unknown> = {
-    id: spec.id,
-    caller_kinds: spec.callerKinds,
-  };
-  if (spec.displayName !== null && spec.displayName !== undefined) {
-    out["display_name"] = spec.displayName;
-  }
-  if (spec.subjects !== null && spec.subjects !== undefined) {
-    out["subjects"] = spec.subjects;
-  }
-  if (spec.models && spec.models.length > 0) {
-    out["models"] = spec.models.map((m) => {
-      const item: Record<string, unknown> = {};
-      if (m.name !== null && m.name !== undefined) {
-        item["name"] = m.name;
-      }
-      if (m.surfaceRef !== null && m.surfaceRef !== undefined) {
-        item["surface_ref"] = m.surfaceRef;
-      }
-      if (m.nativeModel !== null && m.nativeModel !== undefined) {
-        item["native_model"] = m.nativeModel;
-      }
-      if (m.backends && m.backends.length > 0) {
-        item["backends"] = m.backends.map((b) => toWireRoutingBackend(b));
-      }
-      if (m.routing !== null && m.routing !== undefined) {
-        item["routing"] = m.routing;
-      }
-      if (m.cache !== null && m.cache !== undefined) {
-        const cache: Record<string, unknown> = {};
-        if (m.cache.ttl !== null && m.cache.ttl !== undefined) cache["ttl"] = m.cache.ttl;
-        if (m.cache.scope !== null && m.cache.scope !== undefined) cache["scope"] = m.cache.scope;
-        if (m.cache.maxEntryBytes !== null && m.cache.maxEntryBytes !== undefined) cache["max_entry_bytes"] = m.cache.maxEntryBytes;
-        item["cache"] = cache;
-      }
-      return item;
-    });
-  }
-  if (spec.tools && spec.tools.length > 0) {
-    out["tools"] = spec.tools.map((t) => {
-      const item: Record<string, unknown> = {
-        connection_ref: t.connectionRef,
-      };
-      if (t.expose && t.expose.length > 0) {
-        item["expose"] = t.expose;
-      }
-      return item;
-    });
-  }
-  if (spec.skills && spec.skills.length > 0) {
-    out["skills"] = spec.skills.map((s) => {
-      const item: Record<string, unknown> = {};
-      if (s.instanceRef !== null && s.instanceRef !== undefined) {
-        item["instance_ref"] = s.instanceRef;
-      }
-      return item;
-    });
-  }
-  if (spec.qos !== null && spec.qos !== undefined) {
-    out["qos"] = spec.qos;
-  }
-  return out;
+/** Full replacement, preserving extensions without restoring cleared policy. */
+export function toWireAccessPointSpec(spec: AccessPointSpec): Record<string, unknown> {
+  const models = spec.models?.map((m) => wireObject(m.raw, MODEL_KEYS, {
+    name: m.name, surface_ref: m.surfaceRef, native_model: m.nativeModel,
+    backends: wireList(m.raw, "backends", m.backends?.map(toWireRoutingBackend)), routing: m.routing,
+    cache: m.cache ? wireObject(m.cache.raw, CACHE_KEYS, { ttl: m.cache.ttl, scope: m.cache.scope, max_entry_bytes: m.cache.maxEntryBytes }) : null,
+  }));
+  const tools = spec.tools?.map((t) => wireObject(t.raw, TOOL_KEYS, {
+    connection_ref: t.connectionRef, expose: wireList(t.raw, "expose", t.expose), rules: wireList(t.raw, "rules", t.rules),
+  }));
+  const skills = spec.skills?.map((s) => wireObject(s.raw, SKILL_KEYS, { instance_ref: s.instanceRef }));
+  const agents = spec.agents?.map((a) => wireObject(a.raw, AGENT_KEYS, { name: a.name, connection_ref: a.connectionRef }));
+  const result = wireObject(spec.raw, ACCESS_POINT_KEYS, {
+    id: spec.id, display_name: spec.displayName, caller_kinds: spec.callerKinds, subjects: spec.subjects,
+    models: wireList(spec.raw, "models", models), tools: wireList(spec.raw, "tools", tools),
+    skills: wireList(spec.raw, "skills", skills), agents: wireList(spec.raw, "agents", agents),
+    min_skill_trust_tier: spec.minSkillTrustTier, min_agent_trust_tier: spec.minAgentTrustTier,
+    skill_rules: wireList(spec.raw, "skill_rules", spec.skillRules), agent_rules: wireList(spec.raw, "agent_rules", spec.agentRules),
+    qos: spec.qos, project: spec.project, labels: spec.labels,
+    telemetry_ack_verbs: spec.telemetryAckVerbs, max_telemetry_body_bytes: spec.maxTelemetryBodyBytes,
+  });
+  assertCanonicalSpecification('AccessPoint', result);
+  return result;
 }
 
 /**
@@ -963,6 +950,25 @@ export interface UsageRecord {
   cache: CacheInfo | null;
   /** On a cache hit, the original exchange's usage; not provider usage of this record. */
   cachedResponseUsage: UsageCounters | null;
+  latencyKnown?: boolean | null;
+  resourceVersion?: string | null;
+  resourceDigest?: string | null;
+  toolName?: string | null;
+  skillName?: string | null;
+  actorId?: string | null;
+  actorDisplay?: string | null;
+  clientId?: string | null;
+  callerGroups?: string[] | null;
+  parentRequestId?: string | null;
+  quotaAttemptId?: string | null;
+  session?: boolean | null;
+  errorClass?: string | null;
+  usageBound?: string | null;
+  batch?: boolean | null;
+  imageSize?: string | null;
+  imageQuality?: string | null;
+  providerLimits?: Record<string, unknown> | null;
+  toolPolicyRule?: string | null;
   raw: Record<string, unknown>;
 }
 
@@ -1011,6 +1017,25 @@ export function parseUsageRecord(value: unknown): UsageRecord {
   const usageRaw = optObject(obj, "usage", "UsageRecord");
   const costRaw = optObject(obj, "cost", "UsageRecord");
   return {
+    latencyKnown: optBoolean(obj, "latency_known", "UsageRecord"),
+    resourceVersion: optString(obj, "resource_version", "UsageRecord"),
+    resourceDigest: optString(obj, "resource_digest", "UsageRecord"),
+    toolName: optString(obj, "tool_name", "UsageRecord"),
+    skillName: optString(obj, "skill_name", "UsageRecord"),
+    actorId: optString(obj, "actor_id", "UsageRecord"),
+    actorDisplay: optString(obj, "actor_display", "UsageRecord"),
+    clientId: optString(obj, "client_id", "UsageRecord"),
+    callerGroups: obj["caller_groups"] == null ? null : stringList(obj, "caller_groups", "UsageRecord"),
+    parentRequestId: optString(obj, "parent_request_id", "UsageRecord"),
+    quotaAttemptId: optString(obj, "quota_attempt_id", "UsageRecord"),
+    session: optBoolean(obj, "session", "UsageRecord"),
+    errorClass: optString(obj, "error_class", "UsageRecord"),
+    usageBound: optString(obj, "usage_bound", "UsageRecord"),
+    batch: optBoolean(obj, "batch", "UsageRecord"),
+    imageSize: optString(obj, "image_size", "UsageRecord"),
+    imageQuality: optString(obj, "image_quality", "UsageRecord"),
+    providerLimits: optObject(obj, "provider_limits", "UsageRecord"),
+    toolPolicyRule: optString(obj, "tool_policy_rule", "UsageRecord"),
     id: reqString(obj, "id", "UsageRecord"),
     tenantId: optString(obj, "tenant_id", "UsageRecord"),
     startedAt: optString(obj, "started_at", "UsageRecord"),
@@ -1076,6 +1101,7 @@ export function parseUsageRecord(value: unknown): UsageRecord {
 export interface UsageRecordPage {
   records: UsageRecord[];
   nextCursor: string | null;
+  scanned?: number | null;
   raw: Record<string, unknown>;
 }
 
@@ -1094,6 +1120,7 @@ export function parseUsageRecordPage(value: unknown): UsageRecordPage {
   }
   return {
     records,
+    scanned: optInt(obj, "scanned", "UsageRecordPage"),
     nextCursor: optString(obj, "next_cursor", "UsageRecordPage"),
     raw: obj,
   };
@@ -1162,6 +1189,9 @@ export interface UsageSummary {
   groupBy: string[];
   groups: UsageSummaryGroup[];
   recordsScanned: number | null;
+  recordsExamined?: number | null;
+  pagesRead?: number | null;
+  scanLimitReason?: string | null;
   truncated: boolean | null;
   /** True when managed and reported records are separate groups. */
   sourceSplit: boolean | null;
@@ -1189,6 +1219,9 @@ export function parseUsageSummary(value: unknown): UsageSummary {
     groupBy: stringList(obj, "group_by", "UsageSummary"),
     groups,
     recordsScanned: optInt(obj, "records_scanned", "UsageSummary"),
+    recordsExamined: optInt(obj, "records_examined", "UsageSummary"),
+    pagesRead: optInt(obj, "pages_read", "UsageSummary"),
+    scanLimitReason: optString(obj, "scan_limit_reason", "UsageSummary"),
     truncated: optBoolean(obj, "truncated", "UsageSummary"),
     sourceSplit: optBoolean(obj, "source_split", "UsageSummary"),
     excludedCorrelatedReported: optInt(
@@ -1330,6 +1363,14 @@ export function parseModelPrice(value: unknown): ModelPrice {
 /**
  * Converts a {@link ModelPrice} into its snake_case wire representation.
  */
+const MODEL_PRICE_KEYS = new Set(["id", "model_id", "currency", "scale", "meters", "service_tier", "tiers"]);
+
+/**
+ * Serializes a price for a write. Fields the SDK does not model (provider,
+ * effective_from and effective_until, batch, image_size, image_quality, source
+ * and any newer field) are written back from `raw` unchanged, so a price edited
+ * through the SDK keeps its selectors and effective window.
+ */
 export function toWireModelPrice(price: ModelPrice): Record<string, unknown> {
   const meters: Record<string, unknown> = {};
   for (const [k, rate] of Object.entries(price.meters)) {
@@ -1372,7 +1413,7 @@ export function toWireModelPrice(price: ModelPrice): Record<string, unknown> {
       return tier;
     });
   }
-  return out;
+  return { ...wireObject(price.raw, MODEL_PRICE_KEYS, {}), ...out };
 }
 
 /**
@@ -1835,3 +1876,38 @@ export {
   reqString,
   stringList,
 };
+
+/** Fail closed on malformed or contradictory availability metadata. */
+export function parseCapabilityList(value: unknown): CapabilityList {
+  const obj = asObject(value, "CapabilityList");
+  if (!Array.isArray(obj["capabilities"])) throw decodeError("capabilities: expected array");
+  const capabilities = obj["capabilities"].map((value) => {
+    const c = asObject(value, "capability");
+    if (!reqString(c, "id", "capability") || !reqString(c, "module", "capability")) throw decodeError("capability id and module must not be empty");
+    for (const key of ["enabled", "configured", "ready", "simulated"]) if (typeof c[key] !== "boolean") throw decodeError(`capability.${key}: expected boolean`);
+    const expected = !c["enabled"] ? "disabled" : c["simulated"] ? "simulated" : c["configured"] && c["ready"] ? "ready" : "unavailable";
+    if (c["state"] !== expected || (c["simulated"] && !c["enabled"]) || (c["ready"] && (!c["enabled"] || !c["configured"] || c["simulated"]))) throw decodeError("contradictory capability availability");
+    return structuredClone(c) as CapabilityList["capabilities"][number];
+  });
+  return { capabilities };
+}
+
+
+export interface ResourcePage<T> { records: T[]; nextCursor: string | null; scanned: number | null }
+export function parseResourcePage<T>(value: unknown, parseRecord: (value: unknown) => T): ResourcePage<T> {
+  const obj = asObject(value, "ResourcePage");
+  if (!Array.isArray(obj["records"])) throw decodeError("ResourcePage.records: expected array");
+  return { records: obj["records"].map(parseRecord), nextCursor: optString(obj, "next_cursor", "ResourcePage") || null, scanned: optInt(obj, "scanned", "ResourcePage") };
+}
+
+
+export interface AccessPointCallerView { id: string; displayName: string | null; endpoints: { kind: string; url: string }[] }
+export function parseAccessPointCallerView(value: unknown): AccessPointCallerView {
+  const obj = asObject(value, "AccessPointCallerView");
+  const spec = optObject(obj, "spec", "AccessPointCallerView");
+  if (!spec && !Array.isArray(obj["endpoints"])) throw decodeError("AccessPointCallerView.endpoints: expected array");
+  return { id: reqString(obj, "id", "AccessPointCallerView"),
+    displayName: optString(obj, "display_name", "AccessPointCallerView") ?? (spec ? optString(spec, "display_name", "AccessPointSpec") : null),
+    endpoints: objectList(obj, "endpoints", "AccessPointCallerView").map((endpoint) => ({ kind: reqString(endpoint, "kind", "endpoint"), url: reqString(endpoint, "url", "endpoint") })),
+  };
+}

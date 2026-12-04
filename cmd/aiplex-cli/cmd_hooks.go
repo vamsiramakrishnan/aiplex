@@ -182,7 +182,7 @@ read for you; --revision pins the revision you expect instead.`,
 			}
 			saved, err := c.PutHookPolicy(cmd.Context(), policy, revision)
 			if err != nil {
-				return hookPolicyError("set hook policy", policy.ID, err)
+				return hookPolicyError(cmd, "set hook policy", policy.ID, err)
 			}
 			if usageMachineOutput() {
 				usagePrint(saved)
@@ -222,7 +222,7 @@ func hookPoliciesDeleteCmd() *cobra.Command {
 				return err
 			}
 			if err := client.DeleteHookPolicy(cmd.Context(), args[0], revision); err != nil {
-				return hookPolicyError("delete hook policy", args[0], err)
+				return hookPolicyError(cmd, "delete hook policy", args[0], err)
 			}
 			fmt.Printf("Deleted hook policy %s (revision %d).\n", args[0], revision)
 			return nil
@@ -321,10 +321,10 @@ func readSpecFile(path string, out any) error {
 	return nil
 }
 
-func hookPolicyError(action, id string, err error) error {
+func hookPolicyError(cmd *cobra.Command, action, id string, err error) error {
 	if aiplex.IsRevisionConflict(err) {
 		return &cliError{msg: fmt.Sprintf("%s: hook policy %q was changed by someone else since it was read", action, id), code: exitConflict, err: err,
-			hints: []string{"Nothing was changed.", "See the current policy with: aiplex hooks policies get " + id, "Run the command again to apply your change on top of it."}}
+			hints: []string{"Nothing was changed.", "See the current policy with: aiplex hooks policies get " + id, rerunHint(cmd)}}
 	}
 	return fmt.Errorf("%s: %w", action, err)
 }

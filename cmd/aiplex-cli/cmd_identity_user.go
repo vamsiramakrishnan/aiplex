@@ -157,8 +157,9 @@ Fields this CLI does not know about are sent to the server unchanged; for
 example "acknowledge_overlap: true" saves a provider even though an agent
 identity binding trusts the same issuer and audience (the server's warning is
 printed). The
-provider is created, or replaced at its current revision when it exists.
-Use '-f -' to read stdin.`,
+provider is created, or its whole definition is replaced at its current
+revision when it exists: fields the file omits are removed, and the output says
+Replaced. Use '-f -' to read stdin.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			raw, err := spReadSpec(file, cmd.InOrStdin())
@@ -188,7 +189,7 @@ Use '-f -' to read stdin.`,
 			}
 			verb := "Created"
 			if expected > 0 {
-				verb = "Updated"
+				verb = "Replaced"
 			}
 			for _, w := range saved.Warnings() {
 				fmt.Fprintf(cmd.OutOrStdout(), "Warning: %s\n", w)

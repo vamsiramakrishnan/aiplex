@@ -257,6 +257,12 @@ environment variable AIPLEX_TOOL_SECRET_<NAME> (upper case, '-' as '_') of
 the shell that started aiplex dev, and the provider's origin must be allowed:
 aiplex dev --allow-origin https://api.openai.com.
 
+An existing surface is refused unless --update is given. --update replaces its
+whole specification at the current revision (the CLI reads it for you): models,
+a capacity policy and any other setting you do not give again are removed, and
+the operations return to the provider's defaults unless --operations is given.
+The output says Replaced.
+
 Then expose the models on an access point:
   aiplex access-points create team --model gpt-4o-mini=openai --allow-groups eng
 
@@ -284,7 +290,7 @@ Flags:
       --project string             Google Cloud project ID (required for --provider google-businessaicode)
       --provider string            Provider: openai, anthropic, gemini, google-businessaicode or openai-compatible
       --secret-ref string          Secret REFERENCE name holding the provider API key (never the key)
-      --update                     Replace the surface if it exists
+      --update                     If the surface exists, replace its whole specification at the current revision (settings you omit are removed)
       --user-tier string           Pinned Business AI Code entitlement user tier (for --provider google-businessaicode, default gcp-ge-standard-tier)
 
 Global Flags:

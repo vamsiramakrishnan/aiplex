@@ -45,6 +45,16 @@ describe('API Client', () => {
     );
   });
 
+  it.each([new Headers({ 'content-type': 'application/custom', 'x-request-id': 'r' }), [['Content-Type', 'application/custom'], ['X-Request-Id', 'r']]])('preserves Headers and tuple header inputs without numeric header names', async (headers) => {
+    mockFetch.mockResolvedValueOnce(new Response('{}'));
+    const { authenticatedRequest } = await import('../api/client');
+    await authenticatedRequest('/api/v1/test', { headers: headers as HeadersInit });
+    const sent = new Headers(mockFetch.mock.calls[0][1].headers);
+    expect(sent.get('content-type')).toBe('application/custom');
+    expect(sent.get('x-request-id')).toBe('r');
+    expect(sent.has('0')).toBe(false);
+  });
+
   it('throws on non-2xx response', async () => {
     mockFetch.mockResolvedValueOnce({
       ok: false,

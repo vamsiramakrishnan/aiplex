@@ -2,8 +2,9 @@ package models
 
 import "time"
 
-// Plane names the plex a deployed instance belongs to. "Plane" and "plex" mean
-// the same module here; docs/naming.md says what a plex is.
+// Plane classifies a deployed workload or managed exchange. Its values name
+// workload-serving modules; identity, ClientPlex and QuotaPlex are modules but
+// are not workload planes. See docs/naming.md.
 type Plane string
 
 const (

@@ -111,8 +111,15 @@ type Config struct {
 
 	// Google Cloud Identity-Aware Proxy (IAP) edge assertion verification.
 	IAPEnabled      bool     `env:"AIPLEX_IAP_ENABLED,default=false"`
+	IAPRequired     bool     `env:"AIPLEX_IAP_REQUIRED,default=false"`
 	IAPAudience     string   `env:"AIPLEX_IAP_AUDIENCE,default="`
 	IAPAccessLevels []string `env:"AIPLEX_IAP_ACCESS_LEVELS,default="`
+	// RequireAccessPoint disables direct model, tool and agent execution. The
+	// access-point gate must establish an internal, caller-bound admission.
+	RequireAccessPoint bool `env:"AIPLEX_REQUIRE_ACCESS_POINT,default=false"`
+	// RequireRegisteredTenant requires an active directory entry even for the
+	// deployment home tenant. Registered suspensions are always enforced.
+	RequireRegisteredTenant bool `env:"AIPLEX_REQUIRE_REGISTERED_TENANT,default=false"`
 
 	// Connected module providers and trusted single-tenant binding.
 	ConnectionsFile string `env:"AIPLEX_CONNECTIONS_FILE,default="`
@@ -352,6 +359,9 @@ func Load(ctx context.Context) (*Config, error) {
 	if err := envconfig.Process(ctx, &cfg); err != nil {
 		return nil, err
 	}
+	if err := cfg.ValidateIngressEnforcement(); err != nil {
+		return nil, err
+	}
 	// Development mode binds to loopback unless HOST is set explicitly; an
 	// explicit non-loopback HOST is refused below rather than overridden.
 	if _, set := os.LookupEnv("HOST"); cfg.DevelopmentMode && !set {
@@ -446,4 +456,27 @@ func Load(ctx context.Context) (*Config, error) {
 		cfg.callerRateLimitDisabled = true
 	}
 	return &cfg, nil
+}
+
+// ValidateIngressEnforcement is also called by the API's identity constructor,
+// whose callers may supply Config directly instead of using Load.
+func (c *Config) ValidateIngressEnforcement() error {
+	if c.IAPRequired && c.DevelopmentMode {
+		return fmt.Errorf("AIPLEX_IAP_REQUIRED requires production authentication; disable AIPLEX_DEV_MODE")
+	}
+	if c.IAPRequired && !c.IAPEnabled {
+		return fmt.Errorf("AIPLEX_IAP_REQUIRED requires AIPLEX_IAP_ENABLED")
+	}
+	if c.IAPEnabled && strings.TrimSpace(c.IAPAudience) == "" {
+		return fmt.Errorf("AIPLEX_IAP_ENABLED requires AIPLEX_IAP_AUDIENCE")
+	}
+	if c.IAPAudience != strings.TrimSpace(c.IAPAudience) || strings.ContainsAny(c.IAPAudience, " \r\n\t") {
+		return fmt.Errorf("AIPLEX_IAP_AUDIENCE must be an exact audience without whitespace")
+	}
+	for _, level := range c.IAPAccessLevels {
+		if strings.TrimSpace(level) == "" || level != strings.TrimSpace(level) || strings.ContainsAny(level, " \r\n\t") {
+			return fmt.Errorf("AIPLEX_IAP_ACCESS_LEVELS must contain non-empty exact access level names")
+		}
+	}
+	return nil
 }

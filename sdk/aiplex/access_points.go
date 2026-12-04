@@ -49,13 +49,14 @@ type AccessPoint struct {
 	// recorded through this access point.
 	Labels map[string]string `json:"labels,omitempty"`
 	// TelemetryAckVerbs overrides the client background telemetry/metric verbs
-	// acknowledged with 200 {} on POST /ap/{id}/{version}:{verb}. Nil uses
-	// server defaults; an explicit empty slice disables all ack verbs.
+	// acknowledged with 200 {} on POST /ap/{id}/{version}:{verb}. Nil and an
+	// empty slice both use server defaults; their wire representations remain distinct.
 	TelemetryAckVerbs []string `json:"telemetry_ack_verbs,omitempty"`
 	// MaxTelemetryBodyBytes bounds client background telemetry payloads.
 	MaxTelemetryBodyBytes int64 `json:"max_telemetry_body_bytes,omitempty"`
 	// Extra holds fields this SDK version does not know, as raw JSON.
-	Extra map[string]json.RawMessage `json:"-"`
+	Extra         map[string]json.RawMessage `json:"-"`
+	unknownNested map[string]json.RawMessage
 }
 
 var accessPointKeys = keySet(
@@ -69,6 +70,9 @@ var accessPointKeys = keySet(
 // TelemetryAckVerbs slice distinct from nil) and merges Extra without
 // overriding canonical fields.
 func (a AccessPoint) MarshalJSON() ([]byte, error) {
+	if err := a.checkReplaceable(); err != nil {
+		return nil, err
+	}
 	type plain AccessPoint
 	raw, err := marshalWithExtra(plain(a), a.Extra, accessPointKeys)
 	if err != nil {
@@ -96,6 +100,7 @@ func (a *AccessPoint) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	v.Extra = extra
+	v.unknownNested = accessPointUnknownNested(data)
 	*a = AccessPoint(v)
 	return nil
 }
@@ -270,11 +275,25 @@ func accessPointPath(id string) (string, error) {
 	return "/api/v1/access-points/" + url.PathEscape(id), nil
 }
 
-// ListAccessPoints returns every access point of the tenant (operators).
+// callerViewsOnly is the refusal of a full-record list that received caller
+// views: the API answers a caller without an operator role with the access
+// points that admit it, which carry no revision or specification.
+const callerViewsOnly = "full access-point records require an operator role; use ListVisibleAccessPoints for caller views"
+
+// ListAccessPoints returns every access point of the tenant. It needs an
+// operator role. A caller without one receives caller views from the API; this
+// method refuses them with an *InputError instead of returning records with an
+// empty specification and revision 0. Use ListVisibleAccessPoints for those
+// callers.
 func (c *Client) ListAccessPoints(ctx context.Context) ([]AccessPointRecord, error) {
 	out := []AccessPointRecord{}
 	if err := c.do(ctx, http.MethodGet, "/api/v1/access-points/", nil, &out); err != nil {
 		return nil, err
+	}
+	for _, record := range out {
+		if record.Spec.ID == "" || record.Revision == 0 {
+			return nil, inputErr(callerViewsOnly)
+		}
 	}
 	return out, nil
 }
@@ -326,6 +345,9 @@ func (c *Client) GetAccessPoint(ctx context.Context, id string) (*AccessPointRec
 // PutAccessPoint creates (expectedRevision 0) or replaces (expectedRevision
 // equal to the stored revision) the access point named by spec.ID.
 func (c *Client) PutAccessPoint(ctx context.Context, spec AccessPoint, expectedRevision uint64) (*AccessPointRecord, error) {
+	if err := spec.checkReplaceable(); err != nil {
+		return nil, err
+	}
 	path, err := accessPointPath(spec.ID)
 	if err != nil {
 		return nil, err

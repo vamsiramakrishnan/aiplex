@@ -29,7 +29,7 @@ var shortDescriptions = map[string]string{
 	"tool-auth": "Authorize a downstream tool for yourself (OAuth sign-in to the tool)",
 	"skills":    "Inspect skill servers and skill invocations",
 
-	"agents":   "Register agents, bind their cloud identities and set their permissions",
+	"agents":   "Manage OAuth agent registrations (not shared, deployed or connected agents)",
 	"a2a":      "Invoke connected agents, discover A2A agents and inspect delegations",
 	"identity": "Let people sign in with your corporate identity provider",
 	"iam":      "Map identity-provider groups to roles (admin, deployer, viewer) with role bindings",

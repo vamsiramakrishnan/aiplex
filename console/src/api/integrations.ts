@@ -66,6 +66,13 @@ export interface EnvoyLiteRequest {
   access_point_id?: string
   namespace?: string
   gateway_class_name?: string
+  require_access_point?: boolean
+  external_processing?: {
+    upstream: string
+    timeout_ms?: number
+    max_body_bytes?: number
+    response_mode?: 'buffer' | 'passthrough_uninspected'
+  }
 }
 
 export interface EnvoyLiteBundle {

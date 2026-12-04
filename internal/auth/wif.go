@@ -71,6 +71,8 @@ type WIFValidator struct {
 	federation              FederatedVerifier
 	acceptIAPHeader         bool
 	requiredIAPAccessLevels []string
+	requiredIAPAudience     string
+	now                     func() time.Time
 }
 
 // IdentityStore is the persistence surface required by identity resolution.
@@ -100,10 +102,21 @@ type WIFConfig struct {
 	Sources                 []IdentitySource
 	AcceptIAPHeader         bool
 	RequiredIAPAccessLevels []string
+	// RequiredIAPAudience makes a verified IAP header mandatory. The audience
+	// must identify an explicitly configured IAP source; other bearer sources
+	// and federation fallback cannot satisfy this edge requirement.
+	RequiredIAPAudience string
+	// Now supplies the clock for authorization evidence freshness. It defaults
+	// to time.Now; injected federation/directory clocks should use the same time.
+	Now func() time.Time
 }
 
 // NewWIFValidator creates a WIF validator.
 func NewWIFValidator(store IdentityStore, cfg WIFConfig) *WIFValidator {
+	now := cfg.Now
+	if now == nil {
+		now = time.Now
+	}
 	issuers := make(map[string]bool, len(cfg.TrustedIssuers))
 	for _, iss := range cfg.TrustedIssuers {
 		issuers[iss] = true
@@ -131,8 +144,13 @@ func NewWIFValidator(store IdentityStore, cfg WIFConfig) *WIFValidator {
 		sources:                 append([]IdentitySource(nil), cfg.Sources...),
 		acceptIAPHeader:         acceptIAP,
 		requiredIAPAccessLevels: append([]string(nil), cfg.RequiredIAPAccessLevels...),
+		requiredIAPAudience:     cfg.RequiredIAPAudience,
+		now:                     now,
 	}
 	v.configErr = validateSources(v.sources)
+	if v.configErr == nil && cfg.RequiredIAPAudience != "" {
+		v.configErr = v.validateRequiredIAPSource()
+	}
 	return v
 }
 
@@ -185,6 +203,15 @@ func (v *WIFValidator) ExtractIdentity(r *http.Request) (*models.WIFIdentity, er
 // context carrying the verified raw bearer assertion and expiry (never populated
 // when verification fails or no token is present).
 func (v *WIFValidator) ExtractIdentityWithContext(r *http.Request) (*models.WIFIdentity, context.Context, error) {
+	if v.configErr != nil {
+		return nil, r.Context(), v.configErr
+	}
+	if v.RequiresIAPAssertion() {
+		assertions := r.Header.Values("X-Goog-Iap-Jwt-Assertion")
+		if len(assertions) != 1 || strings.TrimSpace(assertions[0]) == "" || assertions[0] != strings.TrimSpace(assertions[0]) {
+			return nil, r.Context(), fmt.Errorf("verified IAP edge assertion required")
+		}
+	}
 	// Only trust X-Goog-Iap-Jwt-Assertion when an IAP identity source or
 	// federation verifier is configured, so an unconfigured deployment never lets
 	// a spoofed IAP header shadow a valid Authorization: Bearer credential.
@@ -200,9 +227,6 @@ func (v *WIFValidator) ExtractIdentityWithContext(r *http.Request) (*models.WIFI
 			return nil, r.Context(), fmt.Errorf("no authentication token found")
 		}
 		token = strings.TrimPrefix(auth, "Bearer ")
-	}
-	if v.configErr != nil {
-		return nil, r.Context(), v.configErr
 	}
 	verifier := v.verifier
 	poolID, isWorkforce := v.workloadPoolID, v.isWorkforce
@@ -287,6 +311,9 @@ func (v *WIFValidator) ExtractIdentityWithContext(r *http.Request) (*models.WIFI
 		}
 	} else if verifier == nil && v.federation != nil {
 		federated = true
+	}
+	if v.RequiresIAPAssertion() && (selected == nil || selected.Issuer != googleIAPIssuer || selected.Audience != v.requiredIAPAudience || federated || claimsVerified) {
+		return nil, r.Context(), fmt.Errorf("IAP assertion must match the configured edge issuer and audience")
 	}
 	if verifier == nil && !federated {
 		return nil, r.Context(), fmt.Errorf("identity token verifier is not configured")
@@ -447,6 +474,12 @@ func (v *WIFValidator) ExtractIdentityWithContext(r *http.Request) (*models.WIFI
 		identity.Groups = nil
 	}
 
+	if v.RequiresIAPAssertion() {
+		// The edge assertion is audience-bound to this backend, not a workforce
+		// subject token. A second Authorization header has not been verified or
+		// bound to the IAP identity either; neither may become an outbound JWT.
+		return identity, context.WithValue(r.Context(), rawBearerContextKey{}, rawBearerCredential{}), nil
+	}
 	return identity, withRawBearer(r.Context(), token, claims), nil
 }
 
@@ -489,12 +522,14 @@ func (v *WIFValidator) ResolveAccess(ctx context.Context, identity *models.WIFId
 }
 func (v *WIFValidator) resolveBindings(identity *models.WIFIdentity, bindings []models.RoleBinding) *models.ResolvedAccess {
 	access := &models.ResolvedAccess{Identity: *identity}
-	if !identity.HasKnownGroups() {
+	groups, known := VerifiedIdentityGroups(identity, v.now())
+	if !known {
 		access.Identity.Groups = nil
 		return access
 	}
-	groupSet := make(map[string]bool, len(identity.Groups))
-	for _, g := range identity.Groups {
+	access.Identity.Groups = groups.IDs
+	groupSet := make(map[string]bool, len(groups.IDs))
+	for _, g := range groups.IDs {
 		groupSet[g] = true
 	}
 

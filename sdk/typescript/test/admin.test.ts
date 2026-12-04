@@ -166,7 +166,7 @@ describe("admin operations", () => {
   });
 
   describe("null handling in specs", () => {
-    it("turns null members into absent ones, keeps unknown fields, never 0", async () => {
+    it("preserves budget nulls for replacement while legacy hook views keep optional normalization", async () => {
       api.route("GET", "/api/v1/budgets/team", {
         json: {
           id: "team",
@@ -175,9 +175,9 @@ describe("admin operations", () => {
         },
       });
       const b = await client.getBudget("team");
-      expect(b.spec.window.hours).toBeUndefined();
-      expect("hours" in b.spec.window).toBe(false);
-      expect(b.spec.thresholds).toBeUndefined();
+      expect(b.spec.window?.hours).toBeNull();
+      expect("hours" in b.spec.window!).toBe(true);
+      expect(b.spec.thresholds).toBeNull();
       expect((b.spec as Record<string, unknown>)["future_field"]).toEqual({ a: 1 });
       api.route("GET", "/api/v1/hooks/policies/pii", {
         json: { id: "pii", revision: 1, spec: { ...HOOK, hooks: [{ ...HOOK.hooks[0], timeout_ms: null }] } },
@@ -324,6 +324,22 @@ describe("admin operations", () => {
   });
 
   describe("hook policies", () => {
+    it("preserves mandatory Model Armor policy through a fetched edit", async () => {
+      const policy: HookPolicySpec = {
+        id: "pii", scope: { kind: "tenant" }, planes: ["llmplex", "mcplex"],
+        non_text: "deny", streaming: "buffer",
+        hooks: [{ id: "armor", type: "model_armor", phases: ["request", "response"], on_uninspectable: "deny",
+          model_armor: { template: "projects/security-project/locations/us-central1/templates/pii", identity_ref: "scanner", action: "deny" } }],
+      };
+      api.route("GET", "/api/v1/hooks/policies/pii", { json: { id: "pii", revision: 7, spec: policy } });
+      const current = await client.getHookPolicy("pii");
+      const edited = { ...current.policy, description: "Required sensitive-data inspection" };
+      api.route("PUT", "/api/v1/hooks/policies/pii", { json: { id: "pii", revision: 8, spec: edited } });
+      await client.putHookPolicy(edited, current.revision);
+      expect(last().headers["if-match"]).toBe("7");
+      expect(last().body).toEqual({ ...policy, description: "Required sensitive-data inspection" });
+    });
+
     it("lists and gets policies", async () => {
       api.route("GET", "/api/v1/hooks/policies/", { json: [HOOK_RECORD] });
       api.route("GET", "/api/v1/hooks/policies/pii", { json: HOOK_RECORD });

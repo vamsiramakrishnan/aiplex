@@ -49,13 +49,13 @@ func writeStoreError(w http.ResponseWriter, err error) {
 // the operator actions that mutate runtime state via Tape's
 // admin gRPC surface.
 type RunsHandler struct {
-	store registry.Store
+	store registry.RunStore
 	admin TapeAdmin // optional; defaults to UnavailableTapeAdmin
 }
 
-// NewRunsHandler constructs the handler with Noop admin (default).
-// Wire a real Tape admin client via WithTapeAdmin in main.go.
-func NewRunsHandler(store registry.Store) *RunsHandler {
+// NewRunsHandler constructs a handler whose operator actions are unavailable.
+// Wire a real Tape admin client via WithTapeAdmin in the server.
+func NewRunsHandler(store registry.RunStore) *RunsHandler {
 	return &RunsHandler{store: store}
 }
 

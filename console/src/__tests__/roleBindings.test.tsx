@@ -265,9 +265,9 @@ describe('Role binding requests', () => {
     const real = await vi.importActual<typeof import('../api/roleBindings')>('../api/roleBindings')
     const client = await import('../api/client')
     vi.mocked(client.authenticatedRequest).mockResolvedValue(ops)
-    await real.updateRoleBinding('a/b?c', 2, { group: 'g', role: 'viewer', scopes: [] })
-    await real.deleteRoleBinding('a/b?c', 2)
-    expect(vi.mocked(client.authenticatedRequest).mock.calls.map((c) => c[0])).toEqual(['/api/v1/iam/role-bindings/a%2Fb%3Fc', '/api/v1/iam/role-bindings/a%2Fb%3Fc'])
+    await real.updateRoleBinding('a:b?c', 2, { group: 'g', role: 'viewer', scopes: [] })
+    await real.deleteRoleBinding('a:b?c', 2)
+    expect(vi.mocked(client.authenticatedRequest).mock.calls.map((c) => c[0])).toEqual(['/api/v1/iam/role-bindings/a:b%3Fc', '/api/v1/iam/role-bindings/a:b%3Fc'])
   })
   it('create omits scopes unless stated', async () => {
     const real = await vi.importActual<typeof import('../api/roleBindings')>('../api/roleBindings')

@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/vamsiramakrishnan/aiplex/internal/auth"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/pkg/clientplex"
+	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/toolpolicy"
@@ -68,10 +70,11 @@ func (h *ConnectedHandler) resolveAccessPointCaller(ctx context.Context, tenant 
 // the verifier recorded that the group view is missing or invalid. Missing
 // groups never satisfy a group constraint.
 func identityGroups(identity *models.WIFIdentity) []string {
-	if e := identity.VerifiedEvidence; e != nil && (!e.GroupsPresent || !e.GroupsValid) {
+	view, known := auth.VerifiedIdentityGroups(identity, time.Now())
+	if !known {
 		return nil
 	}
-	return identity.Groups
+	return view.IDs
 }
 
 // admits applies caller_kinds and subjects. Identity constraints (principals,
@@ -134,6 +137,10 @@ func (ap AccessPoint) admits(identity *models.WIFIdentity, caller accessPointCal
 // accessPointCall travels in the request context from the access-point gate
 // to the managed handlers, quota host and usage ledger.
 type accessPointCall struct {
+	// admission is minted only by accessPointGate after verified caller and
+	// tenant admission. Attribution-only calls cannot authorize execution.
+	admission       *accessPointAdmission
+	tenantAdmission *tenantExecutionAdmission
 	// Project is the access point's administrator-set project label.
 	Project    string
 	ID         string
@@ -160,6 +167,9 @@ type accessPointCall struct {
 type accessPointKey struct{}
 
 func withAccessPointCall(ctx context.Context, call *accessPointCall) context.Context {
+	if call != nil && call.tenantAdmission != nil {
+		ctx = context.WithValue(ctx, tenantExecutionKey{}, call.tenantAdmission)
+	}
 	return context.WithValue(ctx, accessPointKey{}, call)
 }
 
@@ -226,6 +236,16 @@ func (h *ConnectedHandler) accessPointGate(w http.ResponseWriter, r *http.Reques
 		fail(w, r, http.StatusForbidden, "TENANT_REQUIRED", "verified tenant binding required")
 		return "", AccessPoint{}, nil, false
 	}
+	r, err = h.prepareTenantExecution(r, tenant)
+	if err != nil {
+		var failure *execution.StatusError
+		if errors.As(err, &failure) {
+			fail(w, r, failure.Status, failure.Code, failure.Message)
+		} else {
+			fail(w, r, http.StatusServiceUnavailable, "TENANT_UNAVAILABLE", "tenant directory is unavailable")
+		}
+		return "", AccessPoint{}, nil, false
+	}
 	id := chi.URLParam(r, "apid")
 	record, ap, err := h.loadAccessPointRecord(r.Context(), tenant, id)
 	if err != nil {
@@ -250,7 +270,7 @@ func (h *ConnectedHandler) accessPointGate(w http.ResponseWriter, r *http.Reques
 		return "", AccessPoint{}, nil, false
 	}
 	revision := record.Revision
-	call := &accessPointCall{ID: id, CallerKind: caller.Kind, ClientID: caller.ClientID, Revision: revision, QoS: ap.QoS != nil, Project: ap.Project, labels: ap.Labels}
+	call := &accessPointCall{ID: id, CallerKind: caller.Kind, ClientID: caller.ClientID, Revision: revision, QoS: ap.QoS != nil, Project: ap.Project, labels: ap.Labels, tenantAdmission: tenantExecutionAdmissionFrom(r.Context())}
 	for _, t := range ap.Tools {
 		if len(t.Rules) > 0 {
 			if call.toolRules == nil {
@@ -264,15 +284,40 @@ func (h *ConnectedHandler) accessPointGate(w http.ResponseWriter, r *http.Reques
 	}
 	call.Tags = h.Tags.requestTagsForIdentity(r, tenant, ap.Labels, identity)
 	call.recheck = func(ctx context.Context) error {
+		// Keep the original proof through internal child requests. A later
+		// reactivation cannot re-admit a request from an earlier generation.
+		checked := r.WithContext(ctx)
+		if call.tenantAdmission != nil {
+			checked = checked.WithContext(context.WithValue(ctx, tenantExecutionKey{}, call.tenantAdmission))
+		}
+		if err := h.recheckTenantExecution(checked, tenant); err != nil {
+			return err
+		}
+		if err := h.recheckExecutionAccess(checked.Context(), checked); err != nil {
+			return err
+		}
 		current, currentAP, err := h.loadAccessPointRecord(ctx, tenant, id)
-		if err != nil || current.Revision != revision {
-			return fmt.Errorf("access point changed")
+		if errors.Is(err, resources.ErrNotFound) {
+			return quotaStatus(http.StatusConflict, "ACCESS_POINT_CHANGED", "access point was removed after admission")
+		}
+		if err != nil {
+			return quotaStatus(http.StatusServiceUnavailable, "ACCESS_POINT_UNAVAILABLE", "access point configuration is unavailable")
+		}
+		if current.Revision != revision {
+			return quotaStatus(http.StatusConflict, "ACCESS_POINT_CHANGED", "access point changed after admission")
 		}
 		now, err := h.resolveAccessPointCaller(ctx, tenant, identity)
-		if err != nil || now != caller || !currentAP.admits(identity, now) {
-			return fmt.Errorf("caller no longer admitted")
+		if err != nil {
+			return quotaStatus(http.StatusServiceUnavailable, "CALLER_UNAVAILABLE", "caller resolution is unavailable")
+		}
+		if now != caller || !currentAP.admits(identity, now) {
+			return quotaStatus(http.StatusForbidden, "CALLER_NOT_ALLOWED", "caller is no longer admitted by this access point")
 		}
 		return nil
+	}
+	call.admission = &accessPointAdmission{
+		handler: h, tenant: tenant, principal: identity.PrincipalID, actor: identity.ActorID,
+		id: id, revision: revision,
 	}
 	return tenant, ap, call, true
 }

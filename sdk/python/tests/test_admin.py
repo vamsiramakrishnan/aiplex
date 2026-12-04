@@ -23,6 +23,7 @@ from aiplex import (
     Feedback,
     GroupRef,
     Hook,
+    HookModelArmorConfig,
     HookPolicy,
     HookPolicyRecord,
     HookPolicyTest,
@@ -472,6 +473,29 @@ def test_list_and_get_hook_policies(fake_api: FakeAPI, client: Client) -> None:
     assert exc.value.status_code == 404
     with pytest.raises(ValueError):
         client.get_hook_policy("")
+
+
+def test_model_armor_policy_round_trip_preserves_enforcement(fake_api: FakeAPI, client: Client) -> None:
+    from dataclasses import replace
+
+    policy = HookPolicy(
+        id="pii", scope=HookScope(kind="tenant"), planes=["llmplex", "mcplex"],
+        non_text="deny", streaming="buffer",
+        hooks=[Hook(id="armor", type="model_armor", phases=["request", "response"],
+                    on_uninspectable="deny", model_armor=HookModelArmorConfig(
+                        template="projects/security-project/locations/us-central1/templates/pii",
+                        identity_ref="scanner", action="deny"))],
+    )
+    wire = policy.to_wire()
+    fake_api.route("GET", "/api/v1/hooks/policies/pii", json={"id": "pii", "revision": 7, "spec": wire})
+    current = client.get_hook_policy("pii")
+    assert current.policy.hooks[0].model_armor == policy.hooks[0].model_armor
+    edited = replace(current.policy, description="Required sensitive-data inspection")
+    fake_api.route("PUT", "/api/v1/hooks/policies/pii", json={"id": "pii", "revision": 8, "spec": edited.to_wire()})
+    client.put_hook_policy(edited, current.revision)
+    req = fake_api.requests[-1]
+    assert req.headers["if-match"] == "7"
+    assert req.body == {**wire, "description": "Required sensitive-data inspection"}
 
 
 def test_put_hook_policy(fake_api: FakeAPI, client: Client) -> None:

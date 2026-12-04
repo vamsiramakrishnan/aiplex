@@ -1,5 +1,12 @@
-import { AiplexError, redactRecord, redactText } from "./errors.js";
+import { assertCanonicalSpecification } from './wire-guards.js';
+import { AiplexError } from "./errors.js";
+import { encodeResourceId, httpRequest, HTTPError, queryParams, revisionHeader } from "./transport.js";
+import type { CapabilityList } from "./wire.js";
 import {
+  type ResourcePage,
+  type AccessPointCallerView,
+  parseAccessPointCallerView,
+  parseResourcePage,
   type AccessPointRecord,
   type AccessPointSpec,
   type ConnectConfig,
@@ -18,6 +25,7 @@ import {
   type UsageRecordPage,
   type UsageSummary,
   type Whoami,
+  parseCapabilityList,
   parseAccessPointRecord,
   parseConnectConfig,
   parseList,
@@ -63,44 +71,6 @@ import {
 
 const USER_AGENT = "aiplex-sdk-ts/0.1.0";
 
-/** The longest DNS name; a longer host is not shown. */
-const MAX_HOST_LENGTH = 253;
-
-const REDIRECT_STATUSES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308]);
-
-/**
- * The error for a redirect answer. It names only the scheme and host of the
- * Location, never its path or query, which can carry a token. A 304 is not a
- * redirect to follow and is not handled here. An opaque redirect (a browser
- * fetch with redirect "manual") has status 0 and no readable Location.
- */
-function redirectRefused(response: Response, requestedUrl: string): AiplexError {
-  const status = response.status === 0 ? null : response.status;
-  let message =
-    `the API answered ${status === null ? "" : `${status} `}with a redirect and the client ` +
-    "does not follow redirects, because it would send the credentials to the redirect target";
-  let target = "";
-  const location = response.headers.get("location");
-  if (location) {
-    try {
-      const u = new URL(location, requestedUrl);
-      if (u.host !== "" && u.host.length <= MAX_HOST_LENGTH && u.protocol.endsWith(":") && u.protocol !== ":") {
-        target = `${u.protocol}//${u.host}`;
-      }
-    } catch {
-      target = "";
-    }
-  }
-  if (target !== "") {
-    message += ` to ${target}`;
-  } else {
-    message += " (the answer has no usable Location)";
-  }
-  message +=
-    ". The likely cause is a wrong AIPLEX_URL or a proxy that rewrites requests; " +
-    "point the client at the API's own address";
-  return new AiplexError({ statusCode: status, code: "redirect_refused", message });
-}
 const DEFAULT_TIMEOUT_MS = 30_000;
 
 const VALID_SUBJECT_KINDS = new Set<string>(["agent", "user", "client"]);
@@ -110,6 +80,10 @@ const VALID_GROUP_BY = new Set<string>([
   "provider",
   "model_id",
   "tool_name",
+  "resource_id",
+  "operation",
+  "skill",
+  "resource_digest",
   "actor_id",
   "principal_id",
   "client_id",
@@ -142,6 +116,11 @@ export interface UsageFilter {
   provider?: string;
   modelId?: string;
   toolName?: string;
+  resourceId?: string;
+  operation?: string;
+  skillName?: string;
+  resourceDigest?: string;
+  parentRequestId?: string;
   actorId?: string;
   principalId?: string;
   clientId?: string;
@@ -182,6 +161,8 @@ export interface AiplexClientOptions {
   token?: string;
   timeoutMs?: number;
   fetch?: typeof fetch;
+  /** Cancellation for every operation of this client view. */
+  signal?: AbortSignal;
 }
 
 function validateId(id: string, name = "id"): void {
@@ -190,29 +171,21 @@ function validateId(id: string, name = "id"): void {
   }
 }
 
-/** Reject resource IDs that URL parsing or a proxy could route elsewhere. */
-function encodeResourceId(id: string): string {
-  validateId(id);
-  if (id.trim() !== id || new TextEncoder().encode(id).length > 512) {
-    throw new TypeError("id must be at most 512 UTF-8 bytes without surrounding whitespace");
+const CALLER_VIEWS_ONLY =
+  "full access-point records require an operator role; use listVisibleAccessPoints for caller views";
+
+/**
+ * The access-point list answers a caller without an operator role with caller
+ * views (id, display_name, endpoints). They are not records: refuse them by
+ * name instead of failing on a missing revision or specification.
+ */
+function refuseCallerViews(items: unknown): void {
+  if (
+    Array.isArray(items) &&
+    items.some((i) => i !== null && typeof i === "object" && !("spec" in i) && !("revision" in i))
+  ) {
+    throw new AiplexError({ statusCode: null, code: "decode_error", message: CALLER_VIEWS_ONLY });
   }
-  const encoded = encodeURIComponent(id);
-  let current = encoded;
-  // Keep the same bounded, nested-decoding check as the Go SDK.
-  for (let depth = 0; depth < 8; depth++) {
-    if (current === "." || current === ".." || /[/\\\u0000\r\n]/.test(current)) {
-      throw new TypeError("id must be a single resource path segment");
-    }
-    let decoded: string;
-    try {
-      decoded = decodeURIComponent(current);
-    } catch {
-      throw new TypeError("id contains invalid path encoding");
-    }
-    if (decoded === current) return encoded;
-    current = decoded;
-  }
-  throw new TypeError("id contains excessive path encoding");
 }
 
 function validateLimit(limit: number | undefined): void {
@@ -229,25 +202,8 @@ function validateLimit(limit: number | undefined): void {
   }
 }
 
-function validatePutRevision(revision: number): void {
-  if (
-    typeof revision !== "number" ||
-    !Number.isInteger(revision) ||
-    revision < 0
-  ) {
-    throw new TypeError("revision must be a non-negative integer");
-  }
-}
-
-function validateDeleteRevision(revision: number): void {
-  if (
-    typeof revision !== "number" ||
-    !Number.isInteger(revision) ||
-    revision <= 0
-  ) {
-    throw new TypeError("revision for delete must be a positive integer");
-  }
-}
+function validatePutRevision(revision: number): void { revisionHeader(revision); }
+function validateDeleteRevision(revision: number): void { revisionHeader(revision, true); }
 
 function validateSubjectKind(kind: string): void {
   if (typeof kind !== "string" || !VALID_SUBJECT_KINDS.has(kind)) {
@@ -267,6 +223,11 @@ function applyUsageFilter(
     ["provider", filter.provider],
     ["model_id", filter.modelId],
     ["tool_name", filter.toolName],
+    ["resource_id", filter.resourceId],
+    ["operation", filter.operation],
+    ["skill", filter.skillName],
+    ["resource_digest", filter.resourceDigest],
+    ["parent_request_id", filter.parentRequestId],
     ["actor_id", filter.actorId],
     ["principal_id", filter.principalId],
     ["client_id", filter.clientId],
@@ -286,27 +247,9 @@ function applyUsageFilter(
     ["since", filter.since],
     ["until", filter.until],
   ];
-  for (const [key, val] of [
-    ["request_id", filter.requestId],
-    ["client_request_id", filter.clientRequestId],
-    ["trace_id", filter.traceId],
-  ] as Array<[string, string | undefined]>) {
-    if (val === "") {
-      // An empty id would read as "no filter" and match every record.
-      throw new Error(`${key} must not be empty; leave it undefined to not filter`);
-    }
-  }
-  for (const [key, val] of stringPairs) {
-    if (val !== undefined && val !== null && val !== "") {
-      params.set(key, val);
-    }
-  }
-  if (filter.batch !== undefined && filter.batch !== null) {
-    params.set("batch", filter.batch ? "true" : "false");
-  }
-  for (const [key, val] of Object.entries(filter.tags ?? {})) {
-    params.set(`tag.${key}`, val);
-  }
+  const values = Object.fromEntries(stringPairs);
+  for (const [key, value] of queryParams({ ...values, batch: filter.batch, tags: filter.tags })) params.set(key, value);
+
 }
 
 /**
@@ -317,9 +260,10 @@ export class AiplexClient {
   readonly #token: string;
   readonly #timeoutMs: number;
   readonly #fetch: typeof fetch;
+  readonly #signal?: AbortSignal;
 
   constructor(options?: AiplexClientOptions) {
-    const rawUrl = options?.baseUrl ?? process.env["AIPLEX_URL"] ?? "";
+    const rawUrl = options?.baseUrl ?? (typeof process !== "undefined" ? process.env["AIPLEX_URL"] : undefined) ?? "";
     const trimmedUrl = typeof rawUrl === "string" ? rawUrl.trim().replace(/\/+$/, "") : "";
     if (!trimmedUrl) {
       throw new TypeError(
@@ -327,7 +271,7 @@ export class AiplexClient {
       );
     }
 
-    const rawToken = options?.token ?? process.env["AIPLEX_TOKEN"] ?? "";
+    const rawToken = options?.token ?? (typeof process !== "undefined" ? process.env["AIPLEX_TOKEN"] : undefined) ?? "";
     const token = typeof rawToken === "string" ? rawToken.trim() : "";
     if (!token) {
       throw new TypeError(
@@ -353,6 +297,7 @@ export class AiplexClient {
     this.#token = token;
     this.#timeoutMs = timeoutMs;
     this.#fetch = fetchImpl;
+    this.#signal = options?.signal;
   }
 
   /**
@@ -379,169 +324,59 @@ export class AiplexClient {
     return this.toString();
   }
 
-  async #request(
-    method: string,
-    path: string,
-    options?: {
-      query?: URLSearchParams;
-      body?: unknown;
-      headers?: Record<string, string>;
-      expectNoContent?: boolean;
-    },
-  ): Promise<unknown> {
-    const queryStr = options?.query ? options.query.toString() : "";
-    const url =
-      queryStr.length > 0
-        ? `${this.#baseUrl}${path}?${queryStr}`
-        : `${this.#baseUrl}${path}`;
+  /** An independent cancellation view; credentials and timeout policy remain the same. */
+  public withSignal(signal: AbortSignal): AiplexClient {
+    return new AiplexClient({ baseUrl: this.#baseUrl, token: this.#token, timeoutMs: this.#timeoutMs, fetch: this.#fetch, signal });
+  }
 
-    const headers: Record<string, string> = {
-      Authorization: `Bearer ${this.#token}`,
-      Accept: "application/json",
-      "User-Agent": USER_AGENT,
-      ...options?.headers,
-    };
-
-    let bodyString: string | undefined;
-    if (options?.body !== undefined) {
-      headers["Content-Type"] = "application/json";
-      bodyString = JSON.stringify(options.body);
-    }
-
-    let response: Response;
+  async #request(method: string, path: string, options?: {
+    query?: URLSearchParams; body?: unknown; headers?: Record<string, string>; expectNoContent?: boolean;
+  }): Promise<unknown> {
+    const query = options?.query?.toString();
+    const url = `${this.#baseUrl}${path}${query ? `?${query}` : ""}`;
     try {
-      response = await this.#fetch(url, {
-        method,
-        headers,
-        body: bodyString,
-        // Never follow a redirect: it would carry the request, and with a
-        // 307 or 308 its body, to whatever the redirect names. The API does
-        // not redirect. A fetch the caller supplies must honour this too.
-        redirect: "manual",
-        signal: AbortSignal.timeout(this.#timeoutMs),
-      });
-    } catch (err: unknown) {
-      let errName = "Error";
-      if (err !== null && typeof err === "object" && "name" in err) {
-        const candidate = (err as { name?: unknown }).name;
-        if (typeof candidate === "string" && candidate.trim() !== "") {
-          errName = redactText(candidate, this.#token);
-        }
+      return await httpRequest(url, {
+        method, token: this.#token, timeoutMs: this.#timeoutMs, fetch: this.#fetch, signal: this.#signal,
+        json: options?.body, headers: { Accept: "application/json", "User-Agent": USER_AGENT, ...options?.headers },
+      }, options?.expectNoContent ? async () => undefined : undefined);
+    } catch (error) {
+      if (error instanceof HTTPError) {
+        const details = error.details !== null && typeof error.details === "object" && !Array.isArray(error.details) ? error.details as Record<string, unknown> : null;
+        throw new AiplexError({ statusCode: error.status, code: error.code, message: error.message, details, requestId: error.requestId, traceId: error.traceId, retryAfterMs: error.retryAfterMs });
       }
-      throw new AiplexError({
-        statusCode: null,
-        code: "transport_error",
-        message: `request failed: ${errName}`,
-      });
+      // A caller cancellation preserves AbortError/TimeoutError identity.
+      throw error;
     }
+  }
 
-    if (
-      response.type === "opaqueredirect" ||
-      REDIRECT_STATUSES.has(response.status)
-    ) {
-      void response.body?.cancel().catch(() => undefined);
-      throw redirectRefused(response, url);
-    }
+  /** Caller-facing discovery for admitted callers and operators. */
+  public async listVisibleAccessPoints(): Promise<AccessPointCallerView[]> {
+    return parseList(await this.#request("GET", "/api/v1/access-points/"), "accessPoints", parseAccessPointCallerView);
+  }
 
-    if (response.status < 200 || response.status >= 300) {
-      let text = "";
-      try {
-        text = await response.text();
-      } catch {
-        text = "";
-      }
-      const fallbackMessage = redactText(
-        response.statusText || String(response.status),
-        this.#token,
-      );
-      if (text.trim() !== "") {
-        try {
-          const parsed: unknown = JSON.parse(text);
-          if (
-            parsed !== null &&
-            typeof parsed === "object" &&
-            !Array.isArray(parsed)
-          ) {
-            const obj = parsed as Record<string, unknown>;
-            const rawCode = obj["code"];
-            if (typeof rawCode === "string" && rawCode.trim() !== "") {
-              const rawMsg =
-                typeof obj["message"] === "string" && obj["message"] !== ""
-                  ? obj["message"]
-                  : fallbackMessage;
-              const rawDetails =
-                obj["details"] !== null &&
-                typeof obj["details"] === "object" &&
-                !Array.isArray(obj["details"])
-                  ? (obj["details"] as Record<string, unknown>)
-                  : null;
-              const rawRequestId =
-                typeof obj["request_id"] === "string"
-                  ? obj["request_id"]
-                  : null;
-              const rawTraceId =
-                typeof obj["trace_id"] === "string" ? obj["trace_id"] : null;
+  /** A bounded caller-view page; visibility scan refusals remain errors. */
+  public async listVisibleAccessPointsPage(limit = 100, cursor?: string): Promise<ResourcePage<AccessPointCallerView>> {
+    validateLimit(limit);
+    return parseResourcePage(await this.#request("GET", "/api/v1/access-points/", { query: queryParams({ limit, cursor }) }), parseAccessPointCallerView);
+  }
 
-              throw new AiplexError({
-                statusCode: response.status,
-                code: redactText(rawCode, this.#token),
-                message: redactText(rawMsg, this.#token),
-                details: redactRecord(rawDetails, this.#token),
-                requestId:
-                  rawRequestId !== null
-                    ? redactText(rawRequestId, this.#token)
-                    : null,
-                traceId:
-                  rawTraceId !== null
-                    ? redactText(rawTraceId, this.#token)
-                    : null,
-              });
-            }
-          }
-        } catch (inner: unknown) {
-          if (inner instanceof AiplexError) {
-            throw inner;
-          }
-        }
-      }
-      throw new AiplexError({
-        statusCode: response.status,
-        code: "unknown",
-        message: fallbackMessage,
-      });
-    }
+  /** One operator page; a nonempty cursor continues even if records is empty. */
+  public async listAccessPointsPage(limit = 100, cursor?: string): Promise<ResourcePage<AccessPointRecord>> {
+    validateLimit(limit);
+    const data = await this.#request("GET", "/api/v1/access-points/", { query: queryParams({ limit, cursor }) });
+    if (data !== null && typeof data === "object" && !Array.isArray(data)) refuseCallerViews((data as Record<string, unknown>)["records"]);
+    return parseResourcePage(data, parseAccessPointRecord);
+  }
 
-    if (options?.expectNoContent || response.status === 204) {
-      return undefined;
-    }
+  /** Explicit pagination leaves the legacy listBudgets array API unchanged. */
+  public async listBudgetsPage(limit = 100, cursor?: string): Promise<ResourcePage<BudgetRecord>> {
+    validateLimit(limit);
+    return parseResourcePage(await this.#request("GET", "/api/v1/budgets/", { query: queryParams({ limit, cursor }) }), parseBudgetRecord);
+  }
 
-    let text: string;
-    try {
-      text = await response.text();
-    } catch (err: unknown) {
-      let errName = "Error";
-      if (err !== null && typeof err === "object" && "name" in err) {
-        const candidate = (err as { name?: unknown }).name;
-        if (typeof candidate === "string" && candidate.trim() !== "") {
-          errName = redactText(candidate, this.#token);
-        }
-      }
-      throw new AiplexError({
-        statusCode: null,
-        code: "transport_error",
-        message: `request failed: ${errName}`,
-      });
-    }
-
-    try {
-      return JSON.parse(text) as unknown;
-    } catch {
-      throw new AiplexError({
-        statusCode: null,
-        code: "decode_error",
-        message: "response body is not valid JSON",
-      });
-    }
+  /** Deployment availability metadata; it does not authorize any operation. */
+  public async listCapabilities(): Promise<CapabilityList> {
+    return parseCapabilityList(await this.#request("GET", "/api/v1/modules/capabilities"));
   }
 
   /**
@@ -557,6 +392,7 @@ export class AiplexClient {
    */
   public async listAccessPoints(): Promise<AccessPointRecord[]> {
     const data = await this.#request("GET", "/api/v1/access-points/");
+    refuseCallerViews(data);
     return parseList(data, "listAccessPoints", parseAccessPointRecord);
   }
 
@@ -1079,6 +915,7 @@ export class AiplexClient {
       throw new TypeError("spec must be a BudgetSpec object");
     }
     validateId(spec.id, "spec.id");
+    assertCanonicalSpecification('Budget', spec);
     validatePutRevision(revision);
     const data = await this.#request("PUT", `/api/v1/budgets/${encodeResourceId(spec.id)}`, {
       body: spec,

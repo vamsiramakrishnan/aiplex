@@ -36,13 +36,13 @@ describe('MCPlex: unknown is never zero', () => {
     vi.mocked(listInstances).mockReturnValue(new Promise(() => {}))
     const { unmount } = mount(<MCPlex />)
     expect(screen.getByRole('tab', { name: 'Instances' })).toBeInTheDocument()
-    expect(screen.getByRole('tab', { name: 'Catalog' })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Deployment templates' })).toBeInTheDocument()
     unmount()
     vi.mocked(getCatalog).mockResolvedValue({ templates: [], total: 0, page: 0, page_size: 20 })
     vi.mocked(listInstances).mockResolvedValue([])
     mount(<MCPlex />)
     expect(await screen.findByRole('tab', { name: 'Instances (0)' })).toBeInTheDocument()
-    expect(screen.getByRole('tab', { name: 'Catalog (0)' })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Deployment templates (0)' })).toBeInTheDocument()
   })
 
   it('shows a known zero when the instance list is null, which is how the API says there are none', async () => {
@@ -83,7 +83,7 @@ describe('A2APlex: tab counts', () => {
     vi.mocked(authenticatedRequest).mockRejectedValue(new Error('down'))
     mount(<A2APlex />)
     await screen.findByRole('alert')
-    for (const name of ['Agents', 'Catalog', 'Delegations']) expect(screen.getByRole('tab', { name })).toBeInTheDocument()
+    for (const name of ['Deployed agents', 'Deployment templates', 'Delegations']) expect(screen.getByRole('tab', { name })).toBeInTheDocument()
     expect(screen.queryByRole('tab', { name: /\(0\)/ })).not.toBeInTheDocument()
   })
 
@@ -91,9 +91,9 @@ describe('A2APlex: tab counts', () => {
     vi.mocked(getCatalog).mockResolvedValue({ templates: [], total: 0, page: 0, page_size: 20 })
     vi.mocked(authenticatedRequest).mockImplementation((path: string) => (path.endsWith('/agents') ? Promise.resolve([{ instance_id: 'a', name: 'a', url: 'u', task_types: [], status: 'running' }]) : Promise.resolve([])) as never)
     mount(<A2APlex />)
-    expect(await screen.findByRole('tab', { name: 'Agents (1)' })).toBeInTheDocument()
+    expect(await screen.findByRole('tab', { name: 'Deployed agents (1)' })).toBeInTheDocument()
     expect(await screen.findByRole('tab', { name: 'Delegations' })).toBeInTheDocument()
-    expect(screen.getByRole('tab', { name: 'Catalog (0)' })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Deployment templates (0)' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('tab', { name: 'Delegations' }))
     expect(await screen.findByText('No delegations recorded.')).toBeInTheDocument()
   })
@@ -107,7 +107,7 @@ describe('Module screens: shared patterns', () => {
     expect(screen.getByRole('link', { name: 'Deploy MCP server' })).toHaveAttribute('href', '/deploy?plane=mcplex')
     expect(await screen.findByText(/No MCP server instances yet/)).toBeInTheDocument()
     expect(screen.queryByRole('searchbox')).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Browse catalog' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Browse deployment templates' })).toBeInTheDocument()
   })
 
   it('A2APlex hides search when there are no agents, and says what a search did not match', async () => {

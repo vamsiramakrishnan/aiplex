@@ -24,7 +24,7 @@ describe('SkillsPlex tab counts', () => {
     vi.mocked(getCatalog).mockReturnValue(new Promise(() => {}))
     vi.mocked(authenticatedRequest).mockReturnValue(new Promise(() => {}))
     show()
-    for (const name of ['Servers', 'Catalog', 'Invocations']) expect(screen.getByRole('tab', { name })).toBeInTheDocument()
+    for (const name of ['Deployed servers', 'Deployment templates', 'Invocations']) expect(screen.getByRole('tab', { name })).toBeInTheDocument()
     expect(screen.queryByRole('tab', { name: /\(\d+\)/ })).not.toBeInTheDocument()
   })
 
@@ -33,16 +33,16 @@ describe('SkillsPlex tab counts', () => {
     vi.mocked(authenticatedRequest).mockRejectedValue(new Error('skills backend down'))
     show()
     expect(await screen.findByRole('alert')).toHaveTextContent('skills backend down')
-    for (const name of ['Servers', 'Catalog', 'Invocations']) expect(screen.getByRole('tab', { name })).toBeInTheDocument()
+    for (const name of ['Deployed servers', 'Deployment templates', 'Invocations']) expect(screen.getByRole('tab', { name })).toBeInTheDocument()
     expect(screen.queryByText('No skill servers deployed yet.')).not.toBeInTheDocument()
   })
 
   it('shows real counts, including a real 0', async () => {
     vi.mocked(authenticatedRequest).mockImplementation((path: string) => (path.endsWith('/servers') ? Promise.resolve([server]) : Promise.resolve([])) as never)
     show()
-    expect(await screen.findByRole('tab', { name: 'Servers (1)' })).toBeInTheDocument()
+    expect(await screen.findByRole('tab', { name: 'Deployed servers (1)' })).toBeInTheDocument()
     expect(await screen.findByRole('tab', { name: 'Invocations' })).toBeInTheDocument()  // the server caps the list, so the tab shows no count
-    expect(screen.getByRole('tab', { name: 'Catalog (0)' })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Deployment templates (0)' })).toBeInTheDocument()
   })
 })
 

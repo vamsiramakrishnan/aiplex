@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import path from 'node:path'
-import { statusTone } from '../components/StatusBadge'
+import { statusTone, statusPresentation } from '../components/StatusBadge'
 
 const root = path.resolve(__dirname, '..')
 const files = (dir: string): string[] => readdirSync(dir).flatMap((f) => {
@@ -30,5 +30,18 @@ describe('status colours come from the brand tokens', () => {
     expect(config).toContain('--aiplex-primary-')
     expect(config).not.toContain('color-mix')
     expect(readFileSync(path.join(root, 'index.css'), 'utf8')).not.toContain('color-mix')
+  })
+})
+
+
+describe('domain status contracts', () => {
+  it('recognizes reported success without conflating terminal or settlement with success', () => {
+    expect(statusPresentation('completed', 'delegation')).toEqual({ phase: 'terminal', outcome: 'success', tone: 'ok' })
+    expect(statusPresentation('success', 'skill-invocation').outcome).toBe('success')
+    expect(statusPresentation('terminal', 'run')).toEqual({ phase: 'terminal', outcome: 'unknown', tone: 'unknown' })
+    expect(statusPresentation('settled', 'accounting').outcome).toBe('unknown')
+    expect(statusPresentation('running', 'run').outcome).toBe('unknown')
+    expect(statusPresentation('success', 'run').tone).toBe('unknown')
+    expect(statusPresentation('future-state', 'delegation').tone).toBe('unknown')
   })
 })

@@ -11,9 +11,6 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/sdk/aiplex"
 )
 
-// Writable lists the client profiles whose configuration can be written.
-var Writable = []string{"claude-code", "codex", "gemini-cli", "antigravity", "branchyard"}
-
 // TokenEnv is the environment variable every written file refers to.
 const TokenEnv = "AIPLEX_TOKEN"
 
@@ -318,6 +315,7 @@ func PlanGeminiCLI(c *aiplex.AccessPointConnect, o Options) (*Plan, error) {
 		genaiBase = c.BaseURLs["businessaicode"]
 	}
 	if genaiBase != "" {
+		p.Preamble = append(p.Preamble, "Gemini model routing remains pending until the printed environment is applied to the client process. This selects API-key authentication; it does not preserve normal Google OAuth / Code Assist sign-in.")
 		p.Remaining = append(p.Remaining,
 			fragment.ExportLine(fragment.GeminiBaseURLEnv, genaiBase)+"   # Gemini CLI has no settings-file key for the base URL",
 			fragment.CopyLine(fragment.GeminiKeyEnv, TokenEnv)+"   # sent as the API key; "+TokenEnv+" must hold your access token")
@@ -365,6 +363,9 @@ func PlanGeminiCLI(c *aiplex.AccessPointConnect, o Options) (*Plan, error) {
 	}
 	p.Changes = append(p.Changes, ch)
 	p.Remaining = append(p.Remaining, tokenStep("gemini", c.AccessPointID))
+	if genaiBase != "" {
+		p.Remaining = append(p.Remaining, "After applying the environment, restart Gemini CLI and match an authorized model request to a managed AIPlex usage record. MCP connectivity and reported telemetry do not verify model routing; enforce and test direct-provider egress restrictions separately.")
+	}
 	if o.Telemetry != "" && o.TelemetryAIPlex {
 		p.Remaining = append(p.Remaining, "export GEMINI_TELEMETRY_OTLP_HEADERS=\"Authorization=Bearer $"+TokenEnv+"\"   # authenticates the telemetry export to AIPlex; not written to settings.json so the token never lands in a file")
 		p.Notes = append(p.Notes, "AIPlex's OTLP receiver records gemini_cli.api_response and api_error log events as source=reported usage; whether Gemini CLI appends /v1/logs to the endpoint has not been validated")
@@ -408,8 +409,8 @@ func PlanAntigravity(c *aiplex.AccessPointConnect, o Options) (*Plan, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := &Plan{Client: "antigravity", Changes: []Change{ch}}
-	p.Notes = append(p.Notes, "wrote the stdio server `aiplex mcp serve` (read-only tools, uses your aiplex login); `aiplex` must be on the PATH of Antigravity. Whether the IDE or App loads this file was not observed; the CLI listed it")
+	p := &Plan{Client: "antigravity", Changes: []Change{ch}, Preamble: []string{"MCP-only configuration: this write does not change Antigravity model routing, Google sign-in, or network enforcement."}}
+	p.Notes = append(p.Notes, "plans the stdio server `aiplex mcp serve` (read-only tools, uses your aiplex login); `aiplex` must be on the PATH of Antigravity. Whether the IDE or App loads this file was not observed; the CLI listed it")
 	if c.MCPURL != "" {
 		p.Remaining = append(p.Remaining, "the access point's MCP endpoint needs a bearer token header and Antigravity does not expand environment variables in mcp_config.json, so AIPlex does not write it. To add it yourself (the token will then be stored in that file): agy mcp add --header \"Authorization: Bearer $"+TokenEnv+"\" "+serverName(c)+" "+c.MCPURL)
 	}
@@ -419,7 +420,9 @@ func PlanAntigravity(c *aiplex.AccessPointConnect, o Options) (*Plan, error) {
 	}
 	if u != "" {
 		p.Remaining = append(p.Remaining, "model traffic: Antigravity's gateway and model settings are not written (see `aiplex connect "+c.AccessPointID+" --client antigravity` for the print-only fragment; for short-lived WIF tokens, run `aiplex auth token-proxy "+c.AccessPointID+" --listen 127.0.0.1:8787` and set gateway.url to http://127.0.0.1:8787/ap/"+c.AccessPointID+")")
+		p.Remaining = append(p.Remaining, "Choose the authentication path explicitly: Enterprise Gateway replaces normal Google sign-in. To retain Google sign-in, use a separately qualified corporate proxy/trust and egress policy; no native BAIC endpoint override is configured here. A gateway key or token proxy also does not supply an IAP credential.")
 	}
+	p.Remaining = append(p.Remaining, "Verify the actual model path after applying any separate gateway configuration: restart the client, make an authorized model request, and match managed AIPlex usage. `agy mcp list` proves only the MCP entry; it does not prove model interception, inspection, or bypass prevention.")
 	return p, nil
 }
 
@@ -450,26 +453,20 @@ func PlanCodex(c *aiplex.AccessPointConnect, o Options) (*Plan, error) {
 	}
 	path := filepath.Join(dir, "config.toml")
 
-	top := "model_provider = " + tomlString("aiplex") + "\nmodel = " + tomlString(model) + "\n"
-	var t strings.Builder
-	t.WriteString("[model_providers.aiplex]\n")
-	t.WriteString("name = " + tomlString("AIPlex access point "+c.AccessPointID) + "\n")
-	t.WriteString("base_url = " + tomlString(base) + "\n")
-	t.WriteString("wire_api = \"responses\"\n")
-	t.WriteString("requires_openai_auth = false\n")
+	config := fragment.CodexGateway{Model: model, Name: "AIPlex access point " + c.AccessPointID, BaseURL: base}
 	if o.TokenHelper {
 		fields := o.helperArgv()
-		args := make([]string, 0, len(fields))
-		for _, a := range fields[1:] {
-			args = append(args, tomlString(a))
-		}
-		t.WriteString("\n[model_providers.aiplex.auth]\n")
-		t.WriteString("command = " + tomlString(fields[0]) + "\n")
-		t.WriteString("args = [" + strings.Join(args, ", ") + "]\n")
+		config.Helper = &fragment.CodexTokenHelper{Command: fields[0], Args: fields[1:]}
 	} else {
-		t.WriteString("env_key = " + tomlString(TokenEnv) + "\n")
+		config.CredentialEnv = TokenEnv
 	}
-	owned := [][]string{{"model_providers", "aiplex"}}
+	modelFragment, err := fragment.RenderCodexGateway(config)
+	if err != nil {
+		return nil, err
+	}
+	var t strings.Builder
+	t.WriteString(modelFragment.Tables)
+	owned := modelFragment.OwnedTables
 	if c.MCPURL != "" {
 		t.WriteString("\n[mcp_servers." + tomlKey(serverName(c)) + "]\n")
 		t.WriteString("url = " + tomlString(c.MCPURL) + "\n")
@@ -504,7 +501,7 @@ func PlanCodex(c *aiplex.AccessPointConnect, o Options) (*Plan, error) {
 	if err != nil {
 		return nil, err
 	}
-	after, err := MergeTOML(string(data), top, t.String(), []string{"model", "model_provider"}, owned)
+	after, err := MergeTOML(string(data), modelFragment.Top, t.String(), modelFragment.OwnedTop, owned)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}

@@ -189,8 +189,8 @@ func (x *extendedExchange) serveMedia() {
 // image count is observed.
 func (x *extendedExchange) serveMediaSSE() {
 	x.writeHeaders()
-	input := bufio.NewReaderSize(x.response.Body, 32<<10)
-	var frame, tail bytes.Buffer
+	input := newSSEFrameReader(x.response.Body, x.g.maxSSEFrameBytes())
+	var tail bytes.Buffer
 	usage := mediaUsage{counters: map[string]int64{}, dimensions: map[string]string{}}
 	completed := int64(0)
 	tokenEvents := 0
@@ -199,18 +199,9 @@ func (x *extendedExchange) serveMediaSSE() {
 		_, err := flushWriter{x.w}.Write(data)
 		return err
 	}
-	maxFrame := x.g.maxSSEFrameBytes()
 	for {
-		chunk, readErr := input.ReadSlice('\n')
-		if frame.Len()+tail.Len()+len(chunk) > maxFrame {
-			_ = x.run.finish(execution.Result{StatusCode: x.response.StatusCode, Err: fmt.Errorf("SSE observation bound exceeded")})
-			return
-		}
-		_, _ = frame.Write(chunk)
-		complete := bytes.Equal(chunk, []byte("\n")) || bytes.Equal(chunk, []byte("\r\n"))
-		if complete {
-			raw := append([]byte(nil), frame.Bytes()...)
-			frame.Reset()
+		raw, readErr := input.Next(x.r.Context(), tail.Len())
+		if readErr == nil {
 			data, _ := sseFields(raw)
 			if len(data) > 0 && !bytes.Equal(data, []byte("[DONE]")) && x.spec.kind != kindSpeech {
 				var event map[string]json.RawMessage
@@ -257,8 +248,8 @@ func (x *extendedExchange) serveMediaSSE() {
 				return
 			}
 		}
-		if readErr != nil && !errors.Is(readErr, bufio.ErrBufferFull) {
-			if !errors.Is(readErr, io.EOF) || frame.Len() != 0 || x.r.Context().Err() != nil {
+		if readErr != nil {
+			if !errors.Is(readErr, io.EOF) || x.r.Context().Err() != nil {
 				_ = x.run.finish(execution.Result{StatusCode: x.response.StatusCode, Err: errors.Join(readErr, io.ErrUnexpectedEOF)})
 				return
 			}
@@ -368,7 +359,7 @@ func (x *extendedExchange) serveBatchCreate() {
 	if err == nil && x.g.options.Batches != nil {
 		record := BatchRecord{Owner: x.owner, Provider: x.spec.provider, BatchID: id, CreateOperation: x.op.ID, Model: x.metadata.Model, Expected: -1, CreatedAt: x.g.batchNow()}
 		if x.run != nil {
-			if receipt, ok := x.run.lease.(execution.Receipt); ok {
+			if receipt, ok := x.run.lease.(execution.AttemptReceipt); ok {
 				record.AttemptID = receipt.AttemptID()
 			}
 		}

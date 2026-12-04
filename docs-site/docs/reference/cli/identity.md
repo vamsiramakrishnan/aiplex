@@ -222,8 +222,9 @@ Fields this CLI does not know about are sent to the server unchanged; for
 example "acknowledge_overlap: true" saves a provider even though an agent
 identity binding trusts the same issuer and audience (the server's warning is
 printed). The
-provider is created, or replaced at its current revision when it exists.
-Use '-f -' to read stdin.
+provider is created, or its whole definition is replaced at its current
+revision when it exists: fields the file omits are removed, and the output says
+Replaced. Use '-f -' to read stdin.
 
 Usage:
   aiplex identity user-providers apply -f <file> [flags]

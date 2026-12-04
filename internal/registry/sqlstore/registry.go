@@ -5,12 +5,14 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/internal/registry"
+	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 )
 
 const (
@@ -801,54 +803,6 @@ func configKindToEntityKind(kind string) (string, error) {
 	}
 }
 
-func setRevisionOnPayload(kind string, raw json.RawMessage, rev int64) (string, string, error) {
-	switch kind {
-	case registry.ConfigAgent:
-		var v models.Agent
-		if err := json.Unmarshal(raw, &v); err != nil {
-			return "", "", err
-		}
-		v.Revision = rev
-		v.ClientSecret = ""
-		b, err := json.Marshal(v)
-		return string(b), "", err
-	case registry.ConfigRoute:
-		var v models.LLMRouteConfig
-		if err := json.Unmarshal(raw, &v); err != nil {
-			return "", "", err
-		}
-		v.Revision = rev
-		b, err := json.Marshal(v)
-		return string(b), "", err
-	case registry.ConfigProvider:
-		var v models.ProviderConfig
-		if err := json.Unmarshal(raw, &v); err != nil {
-			return "", "", err
-		}
-		v.Revision = rev
-		b, err := json.Marshal(v)
-		return string(b), "", err
-	case registry.ConfigRoleBinding:
-		var v models.RoleBinding
-		if err := json.Unmarshal(raw, &v); err != nil {
-			return "", "", err
-		}
-		v.Revision = rev
-		b, err := json.Marshal(v)
-		return string(b), v.Group, err
-	case registry.ConfigUserScopes:
-		var v sqlUserScopes
-		if err := json.Unmarshal(raw, &v); err != nil {
-			return "", "", err
-		}
-		v.Revision = rev
-		b, err := json.Marshal(v)
-		return string(b), "", err
-	default:
-		return "", "", fmt.Errorf("unknown configuration kind %q", kind)
-	}
-}
-
 func (s *Store) ConfigurationGeneration(ctx context.Context) (int64, error) {
 	var gen int64
 	err := s.db.QueryRowContext(ctx, `SELECT generation FROM configuration_head WHERE id = 1`).Scan(&gen)
@@ -861,29 +815,37 @@ func (s *Store) GetConfiguration(ctx context.Context, kind, id string) (registry
 		return registry.ConfigurationRecord{}, err
 	}
 	var payload string
-	err = s.db.QueryRowContext(ctx, s.rebind(`SELECT payload_json FROM legacy_entities WHERE kind = ? AND id = ?`), ek, id).Scan(&payload)
+	var revision int64
+	var deleted int
+	// One SQL statement observes payload and revision from the same snapshot.
+	err = s.db.QueryRowContext(ctx, s.rebind(`SELECT e.payload_json, COALESCE(r.revision,1), COALESCE(r.deleted,0)
+ FROM legacy_entities e LEFT JOIN configuration_revisions r ON r.config_key=?
+ WHERE e.kind=? AND e.id=?`), kind+":"+id, ek, id).Scan(&payload, &revision, &deleted)
 	if scanErrNotFound(err) {
 		return registry.ConfigurationRecord{}, registry.ErrNotFound
 	}
 	if err != nil {
 		return registry.ConfigurationRecord{}, err
 	}
-	var rev int64
-	err = s.db.QueryRowContext(ctx, s.rebind(`SELECT revision FROM configuration_revisions WHERE config_key = ?`), kind+":"+id).Scan(&rev)
-	if scanErrNotFound(err) {
-		rev = 1
-	} else if err != nil {
-		return registry.ConfigurationRecord{}, err
+	if deleted != 0 {
+		return registry.ConfigurationRecord{}, registry.ErrConfigurationConflict
 	}
-	return registry.ConfigurationRecord{
-		Kind:     kind,
-		ID:       id,
-		Revision: rev,
-		Spec:     json.RawMessage(payload),
-	}, nil
+	return registry.NormalizeConfiguration(registry.ConfigurationRecord{Kind: kind, ID: id, Spec: json.RawMessage(payload)}, revision)
 }
 
 func (s *Store) PutConfiguration(ctx context.Context, rec registry.ConfigurationRecord, expectedRev, expectedGen int64) (registry.ConfigurationRecord, error) {
+	if expectedRev < 0 {
+		return registry.ConfigurationRecord{}, resources.ErrInvalidPrecondition
+	}
+	return s.putConfiguration(ctx, rec, expectedRev, expectedGen)
+}
+
+// Negative revision is confined to private legacy operator bootstraps.
+func (s *Store) putConfiguration(ctx context.Context, rec registry.ConfigurationRecord, expectedRev, expectedGen int64) (registry.ConfigurationRecord, error) {
+	fence, err := resources.ParseGeneration(expectedGen)
+	if err != nil {
+		return registry.ConfigurationRecord{}, err
+	}
 	ek, err := configKindToEntityKind(rec.Kind)
 	if err != nil {
 		return registry.ConfigurationRecord{}, err
@@ -891,11 +853,12 @@ func (s *Store) PutConfiguration(ctx context.Context, rec registry.Configuration
 	cfgKey := rec.Kind + ":" + rec.ID
 	var out registry.ConfigurationRecord
 	err = s.withWriteTx(ctx, true, func(tx *sql.Tx) error {
+		out = registry.ConfigurationRecord{}
 		var curGen int64
 		if err := tx.QueryRowContext(ctx, `SELECT generation FROM configuration_head WHERE id = 1`).Scan(&curGen); err != nil {
 			return err
 		}
-		if expectedGen >= 0 && curGen != expectedGen {
+		if !fence.Matches(curGen) || curGen < 0 || curGen == math.MaxInt64 {
 			return registry.ErrConfigurationConflict
 		}
 		var curRev int64
@@ -906,6 +869,14 @@ func (s *Store) PutConfiguration(ctx context.Context, rec registry.Configuration
 			exists = false
 			curRev = 0
 			deleted = 0
+			// Legacy live objects without revision metadata still exist at revision 1.
+			var present int
+			if err := tx.QueryRowContext(ctx, s.rebind(`SELECT COUNT(*) FROM legacy_entities WHERE kind=? AND id=?`), ek, rec.ID).Scan(&present); err != nil {
+				return err
+			}
+			if present > 0 {
+				curRev = 1
+			}
 		} else if err != nil {
 			return err
 		}
@@ -914,10 +885,21 @@ func (s *Store) PutConfiguration(ctx context.Context, rec registry.Configuration
 				return registry.ErrConfigurationConflict
 			}
 		}
+		if curRev < 0 || curRev == math.MaxInt64 {
+			return registry.ErrConfigurationConflict
+		}
 		nextRev := curRev + 1
-		payload, groupKey, err := setRevisionOnPayload(rec.Kind, rec.Spec, nextRev)
+		normalized, err := registry.NormalizeConfiguration(rec, nextRev)
 		if err != nil {
 			return err
+		}
+		payload, groupKey := string(normalized.Spec), ""
+		if rec.Kind == registry.ConfigRoleBinding {
+			var binding models.RoleBinding
+			if err = json.Unmarshal(normalized.Spec, &binding); err != nil {
+				return err
+			}
+			groupKey = binding.Group
 		}
 		if _, err := tx.ExecContext(
 			ctx,
@@ -948,6 +930,16 @@ func (s *Store) PutConfiguration(ctx context.Context, rec registry.Configuration
 }
 
 func (s *Store) DeleteConfiguration(ctx context.Context, kind, id string, expectedRev, expectedGen int64) error {
+	if expectedRev < 0 {
+		return resources.ErrInvalidPrecondition
+	}
+	return s.deleteConfiguration(ctx, kind, id, expectedRev, expectedGen)
+}
+func (s *Store) deleteConfiguration(ctx context.Context, kind, id string, expectedRev, expectedGen int64) error {
+	fence, err := resources.ParseGeneration(expectedGen)
+	if err != nil {
+		return err
+	}
 	ek, err := configKindToEntityKind(kind)
 	if err != nil {
 		return err
@@ -958,7 +950,7 @@ func (s *Store) DeleteConfiguration(ctx context.Context, kind, id string, expect
 		if err := tx.QueryRowContext(ctx, `SELECT generation FROM configuration_head WHERE id = 1`).Scan(&curGen); err != nil {
 			return err
 		}
-		if expectedGen >= 0 && curGen != expectedGen {
+		if !fence.Matches(curGen) || curGen < 0 || curGen == math.MaxInt64 {
 			return registry.ErrConfigurationConflict
 		}
 		var curRev int64
@@ -990,6 +982,13 @@ func (s *Store) DeleteConfiguration(ctx context.Context, kind, id string, expect
 func (s *Store) ModifyUserScopes(ctx context.Context, userID string, fn func([]string) ([]string, error)) error {
 	cfgKey := registry.ConfigUserScopes + ":" + userID
 	return s.withWriteTx(ctx, true, func(tx *sql.Tx) error {
+		var generation int64
+		if err := tx.QueryRowContext(ctx, `SELECT generation FROM configuration_head WHERE id=1`).Scan(&generation); err != nil {
+			return err
+		}
+		if generation < 0 || generation == math.MaxInt64 {
+			return registry.ErrConfigurationConflict
+		}
 		var curScopes []string
 		var raw string
 		err := tx.QueryRowContext(ctx, s.rebind(`SELECT payload_json FROM legacy_entities WHERE kind = ? AND id = ?`), kindUserScopes, userID).Scan(&raw)
@@ -1007,7 +1006,13 @@ func (s *Store) ModifyUserScopes(ctx context.Context, userID string, fn func([]s
 			return err
 		}
 		var curRev int64
-		_ = tx.QueryRowContext(ctx, s.rebind(`SELECT revision FROM configuration_revisions WHERE config_key = ?`), cfgKey).Scan(&curRev)
+		err = tx.QueryRowContext(ctx, s.rebind(`SELECT revision FROM configuration_revisions WHERE config_key=?`), cfgKey).Scan(&curRev)
+		if err != nil && !scanErrNotFound(err) {
+			return err
+		}
+		if curRev < 0 || curRev == math.MaxInt64 {
+			return registry.ErrConfigurationConflict
+		}
 		nextRev := curRev + 1
 		b, err := json.Marshal(sqlUserScopes{Scopes: append([]string(nil), nextScopes...), Revision: nextRev})
 		if err != nil {
@@ -1089,9 +1094,9 @@ func (s *Store) putVersionedUnconditional(ctx context.Context, kind, id string, 
 	if err != nil {
 		return registry.ConfigurationRecord{}, err
 	}
-	return s.PutConfiguration(ctx, registry.ConfigurationRecord{Kind: kind, ID: id, Spec: raw}, -1, -1)
+	return s.putConfiguration(ctx, registry.ConfigurationRecord{Kind: kind, ID: id, Spec: raw}, -1, resources.BootstrapGeneration().ExpectedGeneration())
 }
 
 func (s *Store) deleteVersionedUnconditional(ctx context.Context, kind, id string) error {
-	return s.DeleteConfiguration(ctx, kind, id, -1, -1)
+	return s.deleteConfiguration(ctx, kind, id, -1, resources.BootstrapGeneration().ExpectedGeneration())
 }

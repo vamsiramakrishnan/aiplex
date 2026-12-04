@@ -150,7 +150,17 @@ func (c *Content) Apply(replacements map[int]string) []byte {
 	if len(c.docs) == 0 {
 		return nil
 	}
-	var edits []edit
+	perDoc := c.replacementEdits(replacements)
+	if len(perDoc[0]) == 0 {
+		return c.docs[0]
+	}
+	return splice(c.docs[0], perDoc[0])
+}
+
+// replacementEdits is shared by native transforms, stream re-emission, and
+// whole-body inspection of the current (possibly already transformed) content.
+func (c *Content) replacementEdits(replacements map[int]string) map[int][]edit {
+	perDoc := map[int][]edit{}
 	for i, text := range replacements {
 		if i < 0 || i >= len(c.Parts) || c.Parts[i].Text == text {
 			continue
@@ -160,14 +170,16 @@ func (c *Content) Apply(replacements map[int]string) []byte {
 			if j == 0 {
 				value = text
 			}
-			edits = append(edits, edit{s.start, s.end, value})
+			perDoc[s.doc] = append(perDoc[s.doc], edit{s.start, s.end, value})
 		}
 		for _, s := range c.Parts[i].repeats {
-			edits = append(edits, edit{s.start, s.end, text})
+			perDoc[s.doc] = append(perDoc[s.doc], edit{s.start, s.end, text})
 		}
 	}
-	if len(edits) == 0 {
-		return c.docs[0]
+	if len(perDoc) > 0 {
+		for _, s := range c.scrubs {
+			perDoc[s.doc] = append(perDoc[s.doc], edit{s.start, s.end, ""})
+		}
 	}
-	return splice(c.docs[0], edits)
+	return perDoc
 }

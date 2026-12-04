@@ -6,8 +6,11 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
+	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -96,8 +99,8 @@ var (
 )
 
 // explain turns any error into a cliError.
-func explain(cmd *cobra.Command, args []string, err error) *cliError {
-	var ce *cliError
+func explain(cmd *cobra.Command, args []string, err error) (ce *cliError) {
+	defer func() { addSupportIDs(ce, err) }()
 	if errors.As(err, &ce) {
 		return ce
 	}
@@ -147,6 +150,15 @@ func explain(cmd *cobra.Command, args []string, err error) *cliError {
 	}
 	var netErr net.Error
 	if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()) {
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) && !readOnlyMethod(urlErr.Op) {
+			// The connection was made (a refused or timed-out dial is handled
+			// above), so the API may have received the request and acted on it.
+			return &cliError{msg: t.URL + " did not answer in time; the outcome of this request is unknown", code: exitUnreachable, err: err, hints: []string{
+				"The request may have reached the API and been carried out: a change saved, or a model, tool or agent call run and charged. Giving up waiting does not stop it.",
+				"Check what happened before running the command again, for example with: aiplex usage records --since 15m",
+			}}
+		}
 		return &cliError{msg: t.URL + " did not answer in time", code: exitUnreachable, err: err, hints: []string{"Check the API is healthy with: aiplex health"}}
 	}
 
@@ -202,14 +214,12 @@ func explain(cmd *cobra.Command, args []string, err error) *cliError {
 				code:  exitConflict,
 				err:   err,
 			}
-		case "REVISION_CONFLICT", "REVISION_REQUIRED", "ALREADY_EXISTS":
-			return explainRevisionConflict(cmd, args, apiErr, what)
-		default:
-			if apiErr.StatusCode == 412 || apiErr.StatusCode == 428 {
-				return explainRevisionConflict(cmd, args, apiErr, what)
-			}
-			return &cliError{msg: what(apiErr.Message), hints: []string{"Nothing was changed."}, code: exitConflict, err: err}
 		}
+		if aiplex.IsRevisionConflict(apiErr) || aiplex.IsRevisionRequired(apiErr) || apiErr.Code == "ALREADY_EXISTS" ||
+			apiErr.StatusCode == 412 || apiErr.StatusCode == 428 {
+			return explainRevisionConflict(cmd, args, apiErr, what)
+		}
+		return &cliError{msg: what(apiErr.Message), hints: []string{"Nothing was changed."}, code: exitConflict, err: err}
 	case 400, 422:
 		hints := []string{}
 		if f := apiErr.Field(); f != "" {
@@ -232,15 +242,14 @@ func explain(cmd *cobra.Command, args []string, err error) *cliError {
 		return &cliError{msg: what(apiErr.Message), hints: hints, code: exitUsage, err: err}
 	case 429:
 		if apiErr.Code == "QUOTA_BUDGET_EXHAUSTED" {
-			return &cliError{
-				msg: what("budget exhausted: " + apiErr.Message),
-				hints: []string{
-					"Inspect budget spend, remaining balance, and window reset with: aiplex budgets status <id>",
-					"See spend by budget with: aiplex usage summary --by budget",
-				},
-				code: exitError,
-				err:  err,
+			hints := []string{
+				"Inspect the budget named above (spend, remaining balance and window reset) with: aiplex budgets status <id>",
+				"See spend by budget with: aiplex usage summary --by budget",
 			}
+			if apiErr.RetryAfter > 0 {
+				hints = append(hints, fmt.Sprintf("The API asked to retry after %s.", apiErr.RetryAfter.Round(time.Second)))
+			}
+			return &cliError{msg: what("budget exhausted: " + apiErr.Message), hints: hints, code: exitError, err: err}
 		}
 		hints := []string{"Wait a moment and try again."}
 		if apiErr.RetryAfter > 0 {
@@ -289,17 +298,103 @@ func explain(cmd *cobra.Command, args []string, err error) *cliError {
 	return &cliError{msg: what(apiErr.Message), code: exitError, err: err}
 }
 
+// explainRevisionConflict explains a refused precondition. What to do next
+// depends on the verb (docs/naming.md): create asserts absence (create
+// --update is apply under a create spelling), replace, an explicit
+// --expected-revision and a revision taken from the user's file send the
+// revision you gave, and only a command that reads the current revision
+// itself, such as apply without a pinned revision, picks up a newer one when
+// run again.
 func explainRevisionConflict(cmd *cobra.Command, args []string, apiErr *aiplex.Error, what func(string) string) *cliError {
 	hints := []string{"Nothing was changed."}
 	if get := siblingCommand(cmd, "get"); get != "" && len(args) > 0 {
-		hints = append(hints, "See the current version with: "+get+" "+args[0])
+		hints = append(hints, "See the current version with: "+get+" "+strings.Join(getArgs(cmd, "get", args), " "))
 	}
-	hints = append(hints, "Run the command again to apply your change on top of the latest revision.")
 	m := "it was changed by someone else since it was read, or it already exists"
-	if apiErr.Code == "REVISION_REQUIRED" {
+	switch {
+	case aiplex.IsRevisionRequired(apiErr):
 		m = "the server needs the current revision for this change"
+		hints = append(hints, "Read the resource first and send its revision with the change.")
+	case apiErr.Code == "ALREADY_EXISTS":
+		m = "it already exists"
+		hints = append(hints, "Nothing new was recorded under this id.")
+	case cmd != nil && cmd.Name() == "create" && !flagOn(cmd, "update"):
+		m = "it already exists"
+		hints = append(hints, "create only creates. To change the existing one, use replace with its current revision, or apply.")
+	default:
+		if revisionPinned(cmd) {
+			m = "its revision is no longer the one you gave"
+			if f := cmd.Flags().Lookup("expected-revision"); f != nil && f.Changed && f.Value.String() == "0" {
+				m = "it already exists, and --expected-revision 0 requires that it does not"
+			}
+		}
+		hints = append(hints, rerunHint(cmd))
 	}
 	return &cliError{msg: what(m), hints: hints, code: exitConflict, err: apiErr}
+}
+
+// rerunHint says whether running the command again can succeed after a stale
+// revision: only when the command reads the current revision itself.
+func rerunHint(cmd *cobra.Command) string {
+	if revisionPinned(cmd) {
+		return "This command sends the revision you gave and does not read a newer one. Check what changed, then run it again with the current revision."
+	}
+	return "Run the command again to apply your change on top of the latest revision."
+}
+
+// revisionPinned reports whether the command sent a revision the user gave
+// rather than one it read: replace, an explicit --expected-revision or
+// --revision flag, or the revision of a record in the user's file, which the
+// command marks with markRevisionPinned before it writes.
+func revisionPinned(cmd *cobra.Command) bool {
+	if cmd == nil {
+		return false
+	}
+	if cmd.Name() == "replace" || cmd.Annotations[revisionPinnedAnnotation] == "true" {
+		return true
+	}
+	for _, name := range []string{"expected-revision", "revision"} {
+		if f := cmd.Flags().Lookup(name); f != nil && f.Changed {
+			return true
+		}
+	}
+	return false
+}
+
+// revisionPinnedAnnotation marks a command run that sends a revision it took
+// from the user's file rather than one it read.
+const revisionPinnedAnnotation = "aiplex.revision-pinned"
+
+func markRevisionPinned(cmd *cobra.Command) {
+	if cmd.Annotations == nil {
+		cmd.Annotations = map[string]string{}
+	}
+	cmd.Annotations[revisionPinnedAnnotation] = "true"
+}
+
+// flagOn reports whether a boolean flag was given and is true.
+func flagOn(cmd *cobra.Command, name string) bool {
+	f := cmd.Flags().Lookup(name)
+	return f != nil && f.Changed && f.Value.String() == "true"
+}
+
+// getArgs returns as many leading args as the sibling verb takes positionally
+// (for example kind and id for "resources get <kind> <id>"), so the hint names
+// the same resource.
+func getArgs(cmd *cobra.Command, verb string, args []string) []string {
+	n := 1
+	for _, c := range cmd.Parent().Commands() {
+		if c.Name() == verb {
+			if k := strings.Count(c.Use, "<"); k > 0 {
+				n = k
+			}
+			break
+		}
+	}
+	if n > len(args) {
+		n = len(args)
+	}
+	return args[:n]
 }
 
 func usageHints(cmd *cobra.Command) []string {
@@ -391,6 +486,9 @@ func explainForbidden(apiErr *aiplex.Error, local bool, what func(string) string
 			err:  apiErr,
 		}
 	}
+	if ce := explainNonRoleForbidden(apiErr, local, what); ce != nil {
+		return ce
+	}
 	msg := "permission denied"
 	if m := requiredRolesRe.FindStringSubmatch(apiErr.Message); m != nil {
 		roles := strings.Split(strings.ReplaceAll(m[1], " ", ""), ",")
@@ -405,6 +503,99 @@ func explainForbidden(apiErr *aiplex.Error, local bool, what func(string) string
 	hints = append(hints, "See your roles and grants with: aiplex whoami --server",
 		"An administrator grants roles through role bindings for your group, and model or tool access with: aiplex agents user-scopes set")
 	return &cliError{msg: what(msg), hints: hints, code: exitAuth, err: apiErr}
+}
+
+// explainNonRoleForbidden explains a 403 whose cause is not a missing role:
+// the tenant of the verified identity, a trust or share decision, a pinned
+// digest, an access point's admission, or a route that requires one. Role
+// hints would send the reader to the wrong fix. It returns nil for the codes it
+// does not know, which the role explanation then handles.
+func explainNonRoleForbidden(apiErr *aiplex.Error, local bool, what func(string) string) *cliError {
+	refuse := func(msg string, hints ...string) *cliError {
+		if apiErr.Message != "" {
+			msg += ": " + apiErr.Message
+		}
+		return &cliError{msg: what(msg), hints: hints, code: exitAuth, err: apiErr}
+	}
+	whoami := "See the identity the API verified with: aiplex whoami --server"
+	switch apiErr.Code {
+	case "TENANT_REQUIRED":
+		return refuse("valid tenant authority is required",
+			"The tenant comes from one explicit tenant grant (aiplex:tenant:<id>), otherwise an operator-configured workforce domain mapping, otherwise the configured home tenant; never from a header, flag or request body.",
+			"This code also refuses a missing or mismatched internal admission proof. Reauthenticate and start a new request; if it persists, ask the operator to inspect the request ID and tenant policy.", whoami)
+	case "AUTHORIZATION_CHANGED":
+		return refuse("execution authority changed after admission",
+			"The credential, principal, actor, tenant or captured grants no longer satisfy admission. Reauthenticate and submit a new request under current authority.",
+			"Preserve any original attempt receipt and check its outcome before retrying a model, tool or agent call; this refusal does not establish whether earlier work ran.", whoami)
+	case "TENANT_AMBIGUOUS":
+		return refuse("your verified identity names more than one tenant",
+			"The API accepts exactly one aiplex:tenant:<id> grant per identity, and does not let a request choose among several.", whoami)
+	case "TENANT_MISMATCH":
+		return refuse("the tenant in this request is not your verified tenant",
+			"The tenant comes from your verified identity; a tenant named in the request must match it.", whoami)
+	case "TRUST_POLICY_DENIED":
+		return refuse("the trust policy refused this",
+			"A minimum trust tier or trust rule (on the access point you called through, or the calling agent) refused this skill or agent version. Nothing ran.",
+			"See its earned trust tier with: aiplex skills trust <id>  or  aiplex a2a shared trust <id>")
+	case "SHARE_ACCESS_DENIED":
+		return refuse("this was not shared with you",
+			"Its owner shares it with: aiplex skills share <id> --grant ...  or  aiplex a2a shared share <id> --grant ...")
+	case "DIGEST_MISMATCH":
+		return refuse("the version's digest is not the one you pinned",
+			"Nothing ran. A pinned digest stops a changed artifact from running under the same version; check which digest you expect.")
+	case "CALLER_NOT_ALLOWED":
+		return refuse("this access point does not admit you",
+			"List the access points that admit you with: aiplex access-points list")
+	case "MODEL_NOT_ALLOWED":
+		return refuse("this access point does not allow this model",
+			"See the models of the access points that admit you with: aiplex connect <access-point>")
+	case "ACCESS_POINT_REQUIRED":
+		return refuse("this call must go through an access point",
+			"This deployment runs managed model, tool and agent calls only on an admitted access-point route (/ap/<id>/...). List yours with: aiplex access-points list")
+	case "OAUTH_AGENT_DENIED":
+		return refuse("the OAuth client is not a registered, active agent",
+			"Check the agent's registration with: aiplex agents list")
+	case "PROXIED_DEVELOPMENT_REQUEST":
+		return refuse("development mode answers only direct loopback requests",
+			"aiplex dev is unauthenticated by design, so it refuses requests forwarded by a proxy. Call it directly on 127.0.0.1.")
+	}
+	if strings.HasPrefix(apiErr.Code, "TENANT_") {
+		// Another tenant refusal: about the tenant, not a role.
+		return refuse("the API refused your tenant", whoami)
+	}
+	return nil
+}
+
+// addSupportIDs ends the explanation of every API refusal with the request ID
+// and trace ID the API reported, so a person can quote them without --debug.
+// It is idempotent: explain may run more than once on the same error.
+func addSupportIDs(ce *cliError, err error) {
+	var apiErr *aiplex.Error
+	if ce == nil || err == nil || !errors.As(err, &apiErr) {
+		return
+	}
+	for _, line := range []string{prefixed("Request ID: ", apiErr.RequestID), prefixed("Trace ID: ", apiErr.TraceID)} {
+		if line != "" && !slices.Contains(ce.hints, line) {
+			ce.hints = append(ce.hints, line)
+		}
+	}
+}
+
+func prefixed(prefix, value string) string {
+	if value == "" {
+		return ""
+	}
+	return prefix + value
+}
+
+// readOnlyMethod reports whether a net/http url.Error operation ("Get",
+// "Head", ...) cannot have changed anything on the server.
+func readOnlyMethod(op string) bool {
+	switch strings.ToUpper(op) {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return true
+	}
+	return false
 }
 
 // describeCaller asks the server who the caller is, briefly; "" on failure.

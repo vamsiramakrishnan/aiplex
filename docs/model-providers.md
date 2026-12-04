@@ -484,7 +484,7 @@ mock-b        openai-compatible  openai-chat  1           1       auth:none     
 ```
 
 The port in that output is the one the mock upstream was given when `aiplex dev` started, and it changes each run.
-`--update` replaces a surface; the CLI reads its revision for you. `aiplex llm surfaces delete <id>` asks first on a terminal.
+`--update` replaces the whole specification of an existing surface at its current revision (the CLI reads it for you): models, a capacity policy and any other setting you do not give again are removed, the operations return to the provider's defaults unless `--operations` is given, and the output says `Replaced model surface …`. `aiplex llm surfaces delete <id>` asks first on a terminal.
 
 ## Surface configuration
 

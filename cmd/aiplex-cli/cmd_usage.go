@@ -56,9 +56,9 @@ func (f *usageFilterFlags) bind(cmd *cobra.Command) {
 	fl.StringVar(&f.resourceID, "resource-id", "", "Resource ID (resource_id)")
 	fl.StringVar(&f.operation, "operation", "", "Operation (for example skills/bundle, tools/call or invoke)")
 	fl.StringVar(&f.digest, "digest", "", "Resource content digest (resource_digest, sha256:...)")
-	fl.StringVar(&f.agent, "agent", "", "Agent / actor ID (actor_id)")
-	fl.StringVar(&f.user, "user", "", "User / principal ID (principal_id)")
-	fl.StringVar(&f.client, "client", "", "Client ID (client_id)")
+	fl.StringVar(&f.agent, "agent", "", "Delegated actor ID (actor_id): an agent acting for a principal. A workload calling as itself is a principal: use --user")
+	fl.StringVar(&f.user, "user", "", "Principal ID (principal_id): the person or workload the token verified")
+	fl.StringVar(&f.client, "client", "", "OAuth client ID, the token's authorized party (client_id)")
 	fl.StringVar(&f.accessPoint, "access-point", "", "Access point ID (access_point_id)")
 	fl.StringVar(&f.callerKind, "caller-kind", "", "Caller kind: agent, user or client (caller_kind)")
 	fl.StringVar(&f.budget, "budget", "", "Tenant budget ID: exchanges that drew from that budget")
@@ -1482,7 +1482,7 @@ expect instead of reading it.`,
 				}
 				saved, err := c.PutModelPrice(ctx, price, revision)
 				if err != nil {
-					return usagePriceError("set price", price.ID, err)
+					return usagePriceError(cmd, "set price", price.ID, err)
 				}
 				return printSavedPrice(saved, revision > 0)
 			}
@@ -1550,7 +1550,7 @@ expect instead of reading it.`,
 			}
 			saved, err := c.PutModelPrice(ctx, price, revision)
 			if err != nil {
-				return usagePriceError("set price", model, err)
+				return usagePriceError(cmd, "set price", model, err)
 			}
 			return printSavedPrice(saved, revision > 0)
 		},
@@ -1604,7 +1604,7 @@ func usagePricesDeleteCmd() *cobra.Command {
 				return err
 			}
 			if err := client.DeleteModelPrice(cmd.Context(), args[0], revision); err != nil {
-				return usagePriceError("delete price", args[0], err)
+				return usagePriceError(cmd, "delete price", args[0], err)
 			}
 			fmt.Printf("Deleted price %s (revision %d).\n", args[0], revision)
 			return nil
@@ -1615,10 +1615,10 @@ func usagePricesDeleteCmd() *cobra.Command {
 	return cmd
 }
 
-func usagePriceError(action, id string, err error) error {
+func usagePriceError(cmd *cobra.Command, action, id string, err error) error {
 	if aiplex.IsRevisionConflict(err) {
 		return &cliError{msg: fmt.Sprintf("%s: price %q was changed by someone else since it was read", action, id), code: exitConflict, err: err,
-			hints: []string{"Nothing was changed.", "See the current price with: aiplex usage prices get " + id, "Run the command again to apply your change on top of it."}}
+			hints: []string{"Nothing was changed.", "See the current price with: aiplex usage prices get " + id, rerunHint(cmd)}}
 	}
 	return fmt.Errorf("%s: %w", action, err)
 }

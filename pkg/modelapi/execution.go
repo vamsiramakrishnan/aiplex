@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/contracts"
@@ -51,8 +52,12 @@ func (g *Gateway) admit(r *http.Request, trusted contracts.RequestContext, op Op
 	return nil
 }
 
-// lease prepares the quota lease for the body that will be dispatched.
+// lease rechecks the host's admission even when quota control is disabled,
+// then prepares any quota lease for the body that will be dispatched.
 func (g *Gateway) lease(r *http.Request, trusted contracts.RequestContext, op Operation, metadata Metadata, body []byte) (execution.Lease, error) {
+	if err := g.recheckDispatch(r.Context()); err != nil {
+		return nil, err
+	}
 	if g.options.Execution == nil {
 		return nil, nil
 	}
@@ -77,8 +82,22 @@ func (g *Gateway) lease(r *http.Request, trusted contracts.RequestContext, op Op
 	return lease, err
 }
 
+func (g *Gateway) recheckDispatch(ctx context.Context) error {
+	if g.options.BeforeDispatch != nil {
+		return g.options.BeforeDispatch(ctx)
+	}
+	return nil
+}
+
+func (g *Gateway) beforeDispatch(ctx context.Context, run *executionRun) error {
+	if err := g.recheckDispatch(ctx); err != nil {
+		return err
+	}
+	return run.beforeDispatch(ctx)
+}
+
 func executionContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	return execution.CleanupContext(ctx, 10*time.Second)
 }
 
 func writeExecutionError(w http.ResponseWriter, err error) {
@@ -99,14 +118,22 @@ func writeExecutionError(w http.ResponseWriter, err error) {
 }
 
 type executionRun struct {
-	lease   execution.Lease
-	ctx     context.Context
-	claimed bool
-	closed  bool
+	lease execution.Lease
+	ctx   context.Context
+	once  sync.Once
+	run   *execution.Run
 	// dispatchedModel is the exact model the request was dispatched to, for
 	// protocols whose responses carry no model identifier (Bedrock Converse:
 	// the versioned modelId is the URL path selector and is not echoed).
 	dispatchedModel string
+}
+
+func (r *executionRun) lifecycle() *execution.Run {
+	if r == nil {
+		return nil
+	}
+	r.once.Do(func() { r.run = execution.NewRun(r.ctx, r.lease) })
+	return r.run
 }
 
 // modelIdentity fills an observation's model version from the dispatched
@@ -118,54 +145,17 @@ func (r *executionRun) modelIdentity(value *UsageObservation) {
 }
 
 func (r *executionRun) beforeDispatch(ctx context.Context) error {
-	if r == nil {
-		return nil
-	}
-	if err := r.lease.BeforeDispatch(ctx); err != nil {
-		return err
-	}
-	r.claimed = true
-	return nil
+	return r.lifecycle().BeforeDispatch(ctx)
 }
 func (r *executionRun) resource(value Resource) error {
-	if r == nil || value.ID == "" {
-		return nil
-	}
-	ctx, cancel := executionContext(r.ctx)
-	defer cancel()
-	return r.lease.Resource(ctx, execution.Resource{Kind: value.Kind, ID: value.ID})
+	return r.lifecycle().Resource(execution.Resource{Kind: value.Kind, ID: value.ID})
 }
 func (r *executionRun) observe(value UsageObservation) error {
-	if r == nil {
-		return nil
-	}
-	ctx, cancel := executionContext(r.ctx)
-	defer cancel()
-	copy := make(map[string]int64, len(value.Counters))
-	for key, n := range value.Counters {
-		copy[key] = n
-	}
-	return r.lease.Observe(ctx, execution.Observation{Source: value.Source, EventID: value.EventID, ResourceID: value.ResourceID, ModelVersion: value.ModelVersion, Counters: copy, Cumulative: value.Cumulative, Terminal: value.Terminal, Bound: value.Bound, Dimensions: cloneDimensions(value.Dimensions)})
+	return r.lifecycle().Observe(execution.Observation{Source: value.Source, EventID: value.EventID, ResourceID: value.ResourceID, ModelVersion: value.ModelVersion, Counters: value.Counters, Cumulative: value.Cumulative, Terminal: value.Terminal, Bound: value.Bound, Dimensions: value.Dimensions})
 }
 func (r *executionRun) finish(result execution.Result) error {
-	if r == nil || r.closed {
-		return nil
-	}
-	r.closed = true
-	ctx, cancel := executionContext(r.ctx)
-	defer cancel()
-	return r.lease.Finish(ctx, result)
+	return r.lifecycle().Finish(result)
 }
 func (r *executionRun) close() {
-	if r == nil || r.closed {
-		return
-	}
-	r.closed = true
-	ctx, cancel := executionContext(r.ctx)
-	defer cancel()
-	if !r.claimed {
-		_ = r.lease.Abort(ctx)
-		return
-	}
-	_ = r.lease.Finish(ctx, execution.Result{Err: errors.New("execution response incomplete")})
+	_ = r.lifecycle().Close(execution.Result{Err: errors.New("execution response incomplete")})
 }

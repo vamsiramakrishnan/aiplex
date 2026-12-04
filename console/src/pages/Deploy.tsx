@@ -1,3 +1,5 @@
+import { useCapability, type CapabilityDecision } from '../hooks/useCapability'
+import CapabilityNotice from '../components/CapabilityNotice'
 import { useState, useEffect } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router-dom'
@@ -14,6 +16,7 @@ type Step = 'plane' | 'template' | 'config' | 'review'
 
 export default function Deploy() {
   const [mode, setMode] = useState<'wizard' | 'manifest'>('wizard')
+  const capability = useCapability('deployment.instances')
 
   return (
     <Page>
@@ -21,19 +24,20 @@ export default function Deploy() {
         title="Deploy"
         description="Deploy a template from a module catalog, or apply a JSON manifest."
       />
+      <CapabilityNotice decision={capability} />
       <Tabs
         label="Deploy method"
         items={[{ id: 'wizard', label: 'Wizard' }, { id: 'manifest', label: 'JSON manifest' }] as const}
         value={mode}
         onChange={setMode}
       >
-        <div className="max-w-2xl">{mode === 'wizard' ? <DeployWizard /> : <ManifestApply />}</div>
+        <div className="max-w-2xl">{mode === 'wizard' ? <DeployWizard capability={capability} /> : <ManifestApply capability={capability} />}</div>
       </Tabs>
     </Page>
   )
 }
 
-function DeployWizard() {
+function DeployWizard({ capability }: { capability: CapabilityDecision }) {
   const queryClient = useQueryClient()
   const developmentMode = useAccess().platform?.development_mode === true
   const { enabled, loading: modulesLoading, error: modulesError } = useModules()
@@ -88,6 +92,7 @@ function DeployWizard() {
 
   const deploy = useMutation({
     mutationFn: (request: Parameters<typeof deployInstance>[0]) => {
+      if (!capability.allowed) throw new Error(capability.reason ?? 'Deployment is unavailable.')
       if (!availablePlanes.includes(request.plane)) throw new Error('Selected module is not enabled')
       return deployInstance(request)
     },
@@ -258,7 +263,7 @@ function DeployWizard() {
               display_name: displayName || undefined,
               config: Object.keys(config).length > 0 ? config : undefined,
             })}
-            disabled={deploy.isPending}
+            disabled={deploy.isPending || !capability.allowed}
           >
             {deploy.isPending ? 'Deploying…' : 'Deploy'}
           </Button>
@@ -269,11 +274,15 @@ function DeployWizard() {
   )
 }
 
-function ManifestApply() {
+function ManifestApply({ capability }: { capability: CapabilityDecision }) {
   const queryClient = useQueryClient()
   const { enabled } = useModules()
   const [manifestInput, setManifestInput] = useState('')
   const [result, setResult] = useState<{ applied: number; failed: string[] } | null>(null)
+  const needsDeployment = (() => {
+    try { const value = JSON.parse(manifestInput) as Manifest; return !!value.instances?.length || !!value.routes?.length }
+    catch { return false }
+  })()
 
   const apply = useMutation({
     mutationFn: async () => {
@@ -284,6 +293,7 @@ function ManifestApply() {
         throw new Error('Invalid JSON. Paste a valid JSON manifest.')
       }
       if (!manifest || typeof manifest !== 'object') throw new Error('A JSON manifest object is required.')
+      if ((manifest.instances?.length || manifest.routes?.length) && !capability.allowed) throw new Error(capability.reason ?? 'Deployment is unavailable.')
       const planes = enabled.map((module) => module.name)
       if (Array.isArray(manifest.instances) && manifest.instances.some((instance) => !planes.includes(instance.plane))) throw new Error('The manifest selects a deployment module that is not enabled.')
       if (Array.isArray(manifest.routes) && manifest.routes.length > 0 && !planes.includes('llmplex')) throw new Error('LLMPlex is not enabled for route configuration.')
@@ -330,7 +340,7 @@ function ManifestApply() {
       )}
 
       <div className="flex flex-wrap items-center gap-2">
-        <Button variant="primary" onClick={() => apply.mutate()} disabled={apply.isPending}
+        <Button variant="primary" onClick={() => apply.mutate()} disabled={apply.isPending || (needsDeployment && !capability.allowed)}
           disabledReason={manifestInput.trim() ? undefined : 'Paste a JSON manifest to apply it.'}>
           {apply.isPending ? 'Applying…' : 'Apply manifest'}
         </Button>

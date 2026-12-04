@@ -205,8 +205,11 @@ The CLI prints each warning from the server's response after a successful write.
 acknowledged overlap is one such warning.
 
 To change a binding, pass `--replace`. The CLI reads the current revision and sends it
-as `If-Match`, so a concurrent edit is rejected rather than overwritten. Remove a
-binding with `aiplex agents identity delete tutor-agent gh-ci`.
+as `If-Match`, so a concurrent edit is rejected rather than overwritten. The command
+replaces the whole binding: inputs, claims and a display name you do not give again are
+removed, the binding is enabled unless you pass `--disabled`, and the output says
+`Replaced identity binding …`. Remove a binding with
+`aiplex agents identity delete tutor-agent gh-ci`.
 
 ## Enable live authentication
 

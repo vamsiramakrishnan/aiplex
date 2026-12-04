@@ -31,6 +31,30 @@ file ([harness onboarding](harness-onboarding.md)); ClientPlex plans never do.
 The Console provides profile discovery, revision-aware registration editing and
 plan review. The SDK and `aiplex clients` commands use the same API.
 
+### Plan coverage is not a connection attestation
+
+Plans retain `support_status: "configured-unverified"` and include an additive
+`coverage` object:
+
+```json
+{
+  "model_routing": "gateway-plan",
+  "other_traffic": "outside-plan",
+  "client_verification": "not-observed",
+  "bypass_enforcement": "not-established"
+}
+```
+
+`model_routing` is `direct-provider` for a direct registration and `gateway-plan`
+for a gateway registration. The remaining fields describe what this planner
+has not established, even for a managed registration or a destination marked
+`configured`. They are not admission inputs, readiness checks or security
+attestations. Installing artifacts, connecting MCP, or receiving reported
+telemetry does not promote these states. Verify a real model request and its
+managed AIPlex usage separately; network bypass and required-inspection failure
+tests are separate controls. The Go SDK exposes the object as
+`ClientTrafficCoverage` within `ClientConnectionPlan`.
+
 ## Client contracts
 
 An Anthropic Messages destination can expose an installed native Messages
@@ -46,7 +70,7 @@ mutations still refresh the saved registration inventory.
 | Profile | Direct Google Cloud | Gateway |
 |---|---|---|
 | Antigravity App/CLI | ADC or enterprise workforce sign-in | GenAI or Chat Completions |
-| Antigravity ACP | Enterprise client flow | GenAI only |
+| Antigravity ACP | ADC; interactive workforce sign-in is not rendered | GenAI only |
 | Codex | Built-in `gcp` provider, project/location, optional ADC file | Responses-compatible endpoint |
 | Claude Code | Vertex provider configuration with ADC | Anthropic Messages, Vertex rawPredict, or native Claude apps gateway |
 | Gemini CLI | Not offered | Google GenAI, gateway key only |
@@ -57,13 +81,22 @@ Codex's GCP provider and custom authentication are documented in
 A configurable model name does not prove launch availability or project access.
 Product availability announcements do not change behaviour: only the documented, configured operations are used.
 
-Antigravity gateway mode uses a centralized service account and consumption
-billing, separately from seat-based included quotas. Plans preserve the required
-attribution headers and identify streaming requirements. Direct enterprise plans
-include global `businessaicode.googleapis.com` and `cloudcode-pa.googleapis.com`
-client-service dependencies even when inference is regional. These are not
-invented model inference APIs. See [enterprise setup](https://antigravity.google/docs/enterprise/)
-and [gateway deployment](https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools/deploy-enterprise-gateway).
+Antigravity Enterprise Gateway replaces normal Google sign-in. Google's
+documented service-account gateway deployment uses consumption billing rather
+than included seat quotas. AIPlex can also translate GenAI generation to a
+configured Business AI Code upstream; that implementation does not establish
+the upstream account's seat entitlement or billing treatment. Plans identify
+attribution and streaming requirements without claiming live qualification.
+See [gateway deployment](https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools/deploy-enterprise-gateway).
+
+Direct Antigravity plans leave native Google authentication and requests outside
+AIPlex. They list `businessaicode.googleapis.com`, `cloudcode-pa.googleapis.com`
+and enterprise discovery dependencies separately from the model host. ADC plans
+emit the selected `GOOGLE_CLOUD_LOCATION`; no native BAIC endpoint override is
+invented. Standard corporate proxy variables, trusted certificates and enforced
+egress are a separate deployment path. A gateway API key or a local AIPlex token
+proxy is not an IAP credential. See the [environment and authentication matrix](harness-onboarding.md#environment-variables-and-authentication)
+for source dates, minimum gateway versions, IDE exceptions and live-test limits.
 
 Claude Code's generic gateway [protocol guide](https://code.claude.com/docs/en/llm-gateway-protocol)
 requires provider-native paths, streaming events and beta/version headers.
@@ -72,16 +105,35 @@ own sign-in and bootstrap protocol. CLI managed login settings and Desktop's
 `bootstrapUrl` are rendered separately. Browser sign-in is required; unattended
 CI should use provider credentials directly.
 
-## One source of truth with `connect --write`
+## Shared configuration for connect
 
-The Claude Code (Anthropic Messages gateway) and Gemini CLI settings fragments
-are rendered by `internal/harness/fragment`, the same code `aiplex connect --write`
-uses to edit those files. A plan and a written file for the same client and
-inputs hold the same keys in the same order; tests compare the bytes. The
-package depends on nothing else in the repository, so both can import it.
-Codex, Antigravity and Claude Desktop fragments are still rendered by ClientPlex
-alone and are not covered by that guarantee.
+The Claude Code (Anthropic Messages gateway), Gemini CLI and Codex Responses
+gateway fragments are rendered by `internal/harness/fragment`, the same code
+`aiplex connect --write` uses to edit those files. Claude Code and Gemini CLI
+tests compare the fragment bytes. Codex tests compare parsed provider and
+authentication settings because the writer preserves existing comments and
+adds managed blocks. The fragment package has no other repository dependencies.
+Antigravity and Claude Desktop fragments remain outside this guarantee.
 
+The writer selects a trusted planner from `internal/harness`'s target registry;
+discovery, API client selection and execution use that same entry. A writable
+target is distinct from a ClientPlex registration profile: Branchyard has a
+writer without a registration, and print-only profiles acquire no filesystem
+access merely by appearing in profile discovery.
+
+- **Codex gateway.** One structured TOML fragment defines the Responses provider,
+  its owned paths and exactly one authentication source. Gateway-key mode writes
+  `env_key` and `requires_openai_auth = false`. Token-helper mode writes only the
+  provider's `auth` table, with distinct quoted command/argument strings,
+  `timeout_ms` defaulting to 5000 and `refresh_interval_ms` defaulting to 0. An
+  explicit registration timing value is retained. Existing `connect --write`
+  helper blocks gain those timing values and drop `requires_openai_auth` on the
+  next reviewed write; credentials are never executed or resolved by rendering.
+  A print-only plan retains `web_search = "disabled"`; the workstation writer
+  leaves the user's web-search setting unowned. The provider display label names
+  the access point in a local write and the gateway in a registration plan.
+  Direct Google Cloud mode retains its separate `gcp` provider, project/location
+  and optional ADC file; no gateway settings are introduced into that mode.
 - **Claude Code token helper.** `auth_mode: token-helper` is accepted for the
   Messages protocol and renders `apiKeyHelper` as one POSIX-quoted command line
   built from `token_helper.command` (an absolute path) and `args`. The plan

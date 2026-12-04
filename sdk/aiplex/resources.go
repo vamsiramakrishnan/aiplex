@@ -12,6 +12,8 @@ import (
 type ResourceKind string
 
 const (
+	AccessPoints       ResourceKind = "access-point"
+	Budgets            ResourceKind = "budget"
 	AgentBindings      ResourceKind = "agent-binding"
 	ModelSurfaces      ResourceKind = "model-surface"
 	AgentConnections   ResourceKind = "agent-connection"
@@ -23,6 +25,10 @@ const (
 
 func resourcePath(kind ResourceKind) (string, error) {
 	switch kind {
+	case AccessPoints:
+		return "/api/v1/access-points", nil
+	case Budgets:
+		return "/api/v1/budgets", nil
 	case AgentBindings:
 		return "/api/v1/iam/native/bindings", nil
 	case ModelSurfaces:

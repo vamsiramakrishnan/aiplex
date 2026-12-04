@@ -5,7 +5,7 @@ describe("resource path boundaries", () => {
   for (const id of [
     ".", "..", "%2e%2e", "%252e%252e", "team/other", "team%2fother",
     "team%252fother", "team\\other", "%5c", "team\0other", "team\r\nother",
-    " team", "team ", "%invalid", "x".repeat(513),
+    " team", "team ", "%invalid", "%2509", "team\u007fother", "x".repeat(513),
   ]) {
     it(`rejects ${JSON.stringify(id)} before dispatch`, async () => {
       let calls = 0;
@@ -29,8 +29,8 @@ describe("resource path boundaries", () => {
         return new Response(null, { status: 204 });
       },
     });
-    await client.deleteBudget("team@apac:budget-1", 7);
-    expect(requested).toBe("https://api.example/api/v1/budgets/team%40apac%3Abudget-1");
+    await client.deleteBudget("team@apac:,$&+;= café!'()*?#", 7);
+    expect(requested).toBe("https://api.example/api/v1/budgets/team@apac:,$&+;=%20caf%C3%A9%21%27%28%29%2A%3F%23");
     expect(revision).toBe("7");
   });
 });

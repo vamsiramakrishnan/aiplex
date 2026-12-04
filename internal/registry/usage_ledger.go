@@ -153,7 +153,6 @@ func (s *firestoreUsageLedger) List(ctx context.Context, tenant string, q usagel
 	}
 	base = base.OrderBy("started_at", firestore.Desc).OrderBy(firestore.DocumentID, firestore.Desc)
 	page := usageledger.Page{Records: []usageledger.Record{}}
-	scanned := 0
 	var last *usageledger.Record
 	for {
 		query := base.Limit(usageLedgerBatch)
@@ -175,7 +174,7 @@ func (s *firestoreUsageLedger) List(ctx context.Context, tenant string, q usagel
 				return usageledger.Page{}, err
 			}
 			fetched++
-			scanned++
+			page.Scanned++
 			var d usageLedgerDoc
 			if err := snapshot.DataTo(&d); err != nil {
 				docs.Stop()
@@ -196,7 +195,7 @@ func (s *firestoreUsageLedger) List(ctx context.Context, tenant string, q usagel
 			}
 			current := r
 			last = &current
-			if scanned >= usageLedgerScanBound {
+			if page.Scanned >= usageLedgerScanBound {
 				docs.Stop()
 				page.NextCursor = usageledger.EncodeCursor(current)
 				return page, nil

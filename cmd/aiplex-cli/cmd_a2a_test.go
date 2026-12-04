@@ -259,10 +259,10 @@ func TestA2ADelegationsGetAndChain(t *testing.T) {
 		"GET /api/v1/a2a/delegations/d-1/chain": `{"root":` + a2aDelegationJSON + `,"children":[{"id":"d-3","caller_agent_id":"research","callee_agent_id":"search","task_type":"q","status":"failed","started_at":"2026-11-01T10:00:01Z"}],"depth":2,"total_duration_ms":0}`,
 	})
 	out, err := runSP(t, "", a2aCmd(), "delegations", "get", "d-1")
-	if err != nil || !strings.Contains(out, "tutor") || !strings.Contains(out, "User:     -") || !strings.Contains(out, "not proof") {
+	if err != nil || !strings.Contains(out, "tutor") || !strings.Contains(out, "Reported user:   -") || !strings.Contains(out, "not proof") {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	if !strings.Contains(out, "Duration: unknown") || strings.Contains(out, "0ms") {
+	if !strings.Contains(out, "Duration:        unknown") || strings.Contains(out, "0ms") {
 		t.Fatalf("an unknown duration must not print as 0:\n%s", out)
 	}
 	out, err = runSP(t, "", a2aCmd(), "delegations", "chain", "d-1")
@@ -411,12 +411,13 @@ func TestA2AExistingDelegationCommandsStillWork(t *testing.T) {
 		old := os.Stdout
 		r, w, _ := os.Pipe()
 		os.Stdout = w
-		_, err := runSP(t, "", c, args...)
+		out, err := runSP(t, "", c, args...)
 		_ = w.Close()
 		os.Stdout = old
 		_, _ = buf.ReadFrom(r)
-		if err != nil || !strings.Contains(buf.String(), "tutor") {
-			t.Fatalf("%s: %v\n%s", c.Name(), err, buf.String())
+		// "list delegations" writes to the command's output, "get delegation" to stdout.
+		if got := buf.String() + out; err != nil || !strings.Contains(got, "tutor") || !strings.Contains(got, "collector") {
+			t.Fatalf("%s: %v\n%s", c.Name(), err, got)
 		}
 	}
 }
@@ -523,14 +524,14 @@ func TestBadIDsInOtherCommandsExitWithUsageCode(t *testing.T) {
 func TestA2ASharedAgentsAccessPointInvokeAndSkillsPlexUsage(t *testing.T) {
 	var calls []spCall
 	spServer(t, &calls, map[string]string{
-		"POST /api/v1/a2a/shared": `{"id":"pr-reviewer","name":"pr-reviewer","revision":1,"visibility":"shared","latest_version":"1.0.0","latest_digest":"sha256:111","trust":{"tier":"unverified","total_managed_uses":0}}`,
-		"POST /ap/local/agents/pr-reviewer/invoke": `{"agent_id":"pr-reviewer","version":"1.0.0","digest":"sha256:111","request_id":"req-ag-1","output":"Patch looks clean.","trust":{"tier":"emerging","total_managed_uses":6}}`,
-		"GET /api/v1/a2a/shared/pr-reviewer/trust": `{"tier":"unverified","digest":"sha256:111","total_managed_uses":0}`,
-		"POST /ap/local/agents/bedrock/invoke": `{"reply":"from-ap"}`,
+		"POST /api/v1/a2a/shared":                    `{"id":"pr-reviewer","name":"pr-reviewer","revision":1,"visibility":"shared","latest_version":"1.0.0","latest_digest":"sha256:111","trust":{"tier":"unverified","total_managed_uses":0}}`,
+		"POST /ap/local/agents/pr-reviewer/invoke":   `{"agent_id":"pr-reviewer","version":"1.0.0","digest":"sha256:111","request_id":"req-ag-1","output":"Patch looks clean.","trust":{"tier":"emerging","total_managed_uses":6}}`,
+		"GET /api/v1/a2a/shared/pr-reviewer/trust":   `{"tier":"unverified","digest":"sha256:111","total_managed_uses":0}`,
+		"POST /ap/local/agents/bedrock/invoke":       `{"reply":"from-ap"}`,
 		"PUT /api/v1/a2a/connections/bedrock/shares": `{"connection_id":"bedrock","tenant_id":"t","visibility":"shared","revision":2,"grants":[{"subject_kind":"group","subject":"eng","verbs":["read","invoke"]}],"trust":{"tier":"trusted","total_managed_uses":22}}`,
-		"GET /api/v1/a2a/connections/bedrock/trust": `{"tier":"trusted","total_managed_uses":22}`,
-		"GET /api/v1/usage/summary": `{"group_by":["skill","resource_digest"],"records_scanned":3,"groups":[{"key":{"skill":"go-review","resource_digest":"sha256:abc"},"records":3,"requests":3,"distinct_principals":2,"tokens":{},"tokens_unknown":{},"cost":[]}]}`,
-		"GET /api/v1/usage/records": `{"records":[{"id":"ul_child","plane":"skillsplex","skill_name":"go-review","resource_digest":"sha256:abc","parent_request_id":"req-ag-1","status":"ok","source":"managed","requests":1,"started_at":"2026-11-01T10:00:00Z","finished_at":"2026-11-01T10:00:01Z","cost":{"basis":"unknown"}}]}`,
+		"GET /api/v1/a2a/connections/bedrock/trust":  `{"tier":"trusted","total_managed_uses":22}`,
+		"GET /api/v1/usage/summary":                  `{"group_by":["skill","resource_digest"],"records_scanned":3,"groups":[{"key":{"skill":"go-review","resource_digest":"sha256:abc"},"records":3,"requests":3,"distinct_principals":2,"tokens":{},"tokens_unknown":{},"cost":[]}]}`,
+		"GET /api/v1/usage/records":                  `{"records":[{"id":"ul_child","plane":"skillsplex","skill_name":"go-review","resource_digest":"sha256:abc","parent_request_id":"req-ag-1","status":"ok","source":"managed","requests":1,"started_at":"2026-11-01T10:00:00Z","finished_at":"2026-11-01T10:00:01Z","cost":{"basis":"unknown"}}]}`,
 	})
 
 	out, err := runSP(t, "", a2aCmd(), "shared", "create", "pr-reviewer", "--model", "mock-gpt", "--instructions", "Check Go diffs.", "--skill-pin", "go-review@1.0.0|emerging", "--visibility", "shared")
@@ -593,3 +594,147 @@ func TestA2ASharedAgentsAccessPointInvokeAndSkillsPlexUsage(t *testing.T) {
 	}
 }
 
+// The verified reporter is the one identity on a delegation the API takes from
+// a credential, so the default table shows it; caller and callee stay as
+// reported. -o json is the API's record as it was.
+func TestA2ADelegationsListShowsTheVerifiedReporterByDefault(t *testing.T) {
+	unreported := `{"id":"d-9","caller_agent_id":"a","callee_agent_id":"b","task_type":"t","status":"pending","started_at":"2026-11-01T10:00:00Z"}`
+	var calls []spCall
+	spServer(t, &calls, map[string]string{"GET /api/v1/a2a/delegations": "[" + a2aDelegationJSON + "," + unreported + "]"})
+	out, err := runSP(t, "", a2aCmd(), "delegations", "list")
+	if err != nil {
+		t.Fatal(err, out)
+	}
+	if !strings.Contains(out, "REPORTED BY") {
+		t.Fatalf("the default table must show REPORTED BY:\n%s", out)
+	}
+	for _, l := range strings.Split(out, "\n") {
+		if strings.HasPrefix(l, "d-1") && !strings.Contains(l, "collector") {
+			t.Fatalf("the reporter is missing from its row:\n%s", out)
+		}
+		if strings.HasPrefix(l, "d-9") && !strings.Contains(l, "unknown") {
+			t.Fatalf("a record with no verified reporter must say unknown:\n%s", out)
+		}
+	}
+	if !strings.Contains(out, "as reported and not verified") {
+		t.Fatalf("the footer must say caller, callee and user are as reported:\n%s", out)
+	}
+
+	out, err = runSP(t, "", listCmd(), "delegations")
+	if err != nil || !strings.Contains(out, "REPORTED BY") || !strings.Contains(out, "collector") {
+		t.Fatalf("aiplex list delegations must show the same columns: %v\n%s", err, out)
+	}
+
+	output = "json"
+	out, err = runSP(t, "", a2aCmd(), "delegations", "list")
+	var rows []map[string]any
+	if err != nil || json.Unmarshal([]byte(out), &rows) != nil || len(rows) != 2 {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if rows[0]["reported_by"] != "collector" || rows[0]["caller_agent_id"] != "tutor" {
+		t.Fatalf("-o json must carry the API's fields unchanged: %v", rows[0])
+	}
+	if _, ok := rows[1]["reported_by"]; ok {
+		t.Fatalf("-o json must not invent a reporter: %v", rows[1])
+	}
+}
+
+func TestA2ADelegationsGetLabelsReportedValuesAndTheVerifiedReporter(t *testing.T) {
+	withUser := strings.Replace(a2aDelegationJSON, `"user_id":""`, `"user_id":"alice"`, 1)
+	unreported := `{"id":"d-9","caller_agent_id":"a","callee_agent_id":"b","task_type":"t","status":"pending","started_at":"2026-11-01T10:00:00Z"}`
+	var calls []spCall
+	spServer(t, &calls, map[string]string{
+		"GET /api/v1/a2a/delegations/d-1": withUser,
+		"GET /api/v1/a2a/delegations/d-9": unreported,
+	})
+	out, err := runSP(t, "", a2aCmd(), "delegations", "get", "d-1")
+	if err != nil {
+		t.Fatal(err, out)
+	}
+	for _, want := range []string{"Reported caller: tutor", "Reported callee: research", "Reported user:   alice", "Reported by:     collector (verified)"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q:\n%s", want, out)
+		}
+	}
+	for _, bare := range []string{"  Caller:", "  Callee:", "  User:"} {
+		if strings.Contains(out, bare) {
+			t.Errorf("%q reads as a verified identity:\n%s", bare, out)
+		}
+	}
+	out, err = runSP(t, "", a2aCmd(), "delegations", "get", "d-9")
+	if err != nil || !strings.Contains(out, "Reported by:     unknown (no verified reporter") {
+		t.Fatalf("a record without a verified reporter must say so: %v\n%s", err, out)
+	}
+}
+
+func TestA2ADelegationRecordSaysValuesAreReportedAndNothingRan(t *testing.T) {
+	cmd := a2aCmd()
+	rec, _, err := cmd.Find([]string{"delegations", "record"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"caller", "callee", "user"} {
+		if u := rec.Flags().Lookup(name).Usage; !strings.Contains(u, "as reported; not verified") {
+			t.Errorf("--%s help %q must say the value is as reported and not verified", name, u)
+		}
+	}
+	var calls []spCall
+	spServer(t, &calls, map[string]string{"POST /api/v1/a2a/delegations": a2aDelegationJSON})
+	out, err := runSP(t, "", a2aCmd(), "delegations", "record", "--caller", "tutor", "--callee", "research", "--task", "research")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"No agent was invoked", "Reported caller: tutor", "Reported by:     collector (verified)"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("record output missing %q:\n%s", want, out)
+		}
+	}
+}
+
+// --tool-ref and --subagent-ref are stored with the version and read by
+// nothing at run time; --delegate is a real managed invocation. The help and
+// "shared get" must say which is which.
+func TestA2ASharedAgentFlagsSayWhatRunsAndWhatIsOnlyDeclared(t *testing.T) {
+	for _, verb := range []string{"create", "publish"} {
+		c, _, err := a2aCmd().Find([]string{"shared", verb})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for flag, want := range map[string][]string{
+			"tool-ref":     {"not called"},
+			"subagent-ref": {"not called or spawned"},
+			"delegate":     {"invokes", "records no delegation history"},
+		} {
+			u := c.Flags().Lookup(flag).Usage
+			for _, w := range want {
+				if !strings.Contains(u, w) {
+					t.Errorf("shared %s --%s help %q must contain %q", verb, flag, u, w)
+				}
+			}
+		}
+		if !strings.Contains(c.Long, "Nothing calls those") {
+			t.Errorf("shared %s help must say references are not executed:\n%s", verb, c.Long)
+		}
+	}
+
+	var calls []spCall
+	spServer(t, &calls, map[string]string{
+		"GET /api/v1/a2a/shared/orchestrator": `{"id":"orchestrator","name":"orchestrator","revision":2,"visibility":"shared","latest_version":"1.0.0","latest_digest":"sha256:222","spec":{"name":"orchestrator","delegate_connection_id":"bedrock","tool_refs":["github.search","jira.create"],"subagent_refs":["researcher"]},"trust":{"tier":"unverified","total_managed_uses":0}}`,
+	})
+	out, err := runSP(t, "", a2aCmd(), "shared", "get", "orchestrator")
+	if err != nil {
+		t.Fatal(err, out)
+	}
+	for _, want := range []string{
+		"Invokes:        agent connection bedrock when run",
+		"Tool refs:      github.search, jira.create (declared, not executed",
+		"Subagent refs:  researcher (declared, not executed",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("shared get missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "Delegates to") {
+		t.Errorf("--delegate is an invocation, not a delegation record:\n%s", out)
+	}
+}

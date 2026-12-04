@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -101,6 +102,10 @@ func (h *ConnectedHandler) NativeTool(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	r, ok = h.requireExecutionAdmission(w, r, tenant)
+	if !ok {
+		return
+	}
 	id := idParam(r)
 	w, r, usage := h.beginUsage(w, r, tenant, usageledger.PlaneMCP, id)
 	defer usage.finish()
@@ -129,12 +134,27 @@ func (h *ConnectedHandler) NativeTool(w http.ResponseWriter, r *http.Request) {
 	// params._meta trace context is added).
 	client = telemetry.Client(client)
 	requestedTool := ""
-	opts := toolexec.Options{HTTPClient: client, TokenSource: toolexec.TokenSourceFunc(func(ctx context.Context) (string, error) { return h.Runtime.Token(outboundTokenContext(ctx, r), tenant, config.IdentityRef) }), Context: func(req *http.Request) (contracts.RequestContext, error) { return h.trusted(req, id) }, Authorize: func(ctx context.Context, _ contracts.RequestContext, _ toolexec.Connection, request toolexec.Request) error {
+	opts := toolexec.Options{HTTPClient: client, TokenSource: toolexec.TokenSourceFunc(func(ctx context.Context) (string, error) {
+		return h.Runtime.Token(outboundTokenContext(ctx, r), tenant, config.IdentityRef)
+	}), Context: func(req *http.Request) (contracts.RequestContext, error) { return h.trusted(req, id) }, Authorize: func(ctx context.Context, _ contracts.RequestContext, _ toolexec.Connection, request toolexec.Request) error {
 		requestedTool = request.Name
 		return h.authorizeCurrent(ctx, r, "mcp:tools:"+request.Name)
 	}, AllowHTTPForTests: h.Development}
 	opts.BeforeDispatch = func(ctx context.Context) error {
+		if err := h.executionAdmission(r.WithContext(ctx), tenant); err != nil {
+			return err
+		}
+		// tools/list uses its own authorizer to require at least one visible
+		// tool. It still needs the host lifecycle/current-authority fence above,
+		// but has no requested tool name and must not invent a blank-name grant.
+		if requestedTool == "" {
+			return nil
+		}
 		if err := h.authorizeCurrent(ctx, r, "mcp:tools:"+requestedTool); err != nil {
+			var failure *execution.StatusError
+			if errors.As(err, &failure) {
+				return err
+			}
 			return &execution.StatusError{Status: 403, Code: "TOOL_SCOPE_REVOKED", Message: "current tool grant required"}
 		}
 		return nil

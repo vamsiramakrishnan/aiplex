@@ -1,3 +1,4 @@
+vi.mock('../hooks/useCapability', () => ({ useCapability: () => ({ allowed: true, simulated: false, loading: false, reason: null }) }))
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
 import { enabledConsoleModules } from '../modules'

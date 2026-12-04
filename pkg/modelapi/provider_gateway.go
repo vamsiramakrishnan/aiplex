@@ -132,7 +132,7 @@ func (g *Gateway) serveProvider(w http.ResponseWriter, r *http.Request) {
 			run.dispatchedModel = metadata.Model
 		}
 		defer run.close()
-		if receipt, ok := lease.(execution.Receipt); ok {
+		if receipt, ok := lease.(execution.AttemptReceipt); ok {
 			id := receipt.AttemptID()
 			if id != "" && len(id) <= 1024 && !strings.ContainsAny(id, "\r\n") {
 				w.Header().Set(execution.AttemptHeader, id)
@@ -162,7 +162,7 @@ func (g *Gateway) serveProvider(w http.ResponseWriter, r *http.Request) {
 		errorcode.Refuse(w, http.StatusServiceUnavailable, "CREDENTIAL_UNAVAILABLE", "upstream identity unavailable")
 		return
 	}
-	if e = run.beforeDispatch(r.Context()); e != nil {
+	if e = g.beforeDispatch(r.Context(), run); e != nil {
 		writeExecutionError(w, e)
 		return
 	}
@@ -189,6 +189,9 @@ func (g *Gateway) serveProvider(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		errorcode.Refuse(w, http.StatusBadGateway, "UPSTREAM_REDIRECT_REFUSED", "upstream redirects are not supported")
+		return
+	}
+	if g.withholdHookError(w, r, response, op, metadata, run) {
 		return
 	}
 	success := response.StatusCode >= 200 && response.StatusCode < 300

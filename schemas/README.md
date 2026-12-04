@@ -1,5 +1,10 @@
 # Public wire contracts
 
+The control-plane API subset is generated separately in
+[`control-plane/openapi.json`](control-plane/openapi.json). Its source, stable
+operation IDs, generation commands, client checks and compatibility limits are
+documented in [Control-plane contracts](../docs/control-plane-contract.md).
+
 The self-contained JSON Schema Draft 2020-12 documents in `v1/` describe the
 public Go types in `pkg/contracts` and the descriptor in `pkg/modules`. Services
 in any language can implement the same JSON wire contract. The `$id` values are

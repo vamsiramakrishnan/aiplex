@@ -152,6 +152,13 @@ must match one of:
   --allow-agents  an agent ID (see: aiplex agents identity list <agent>)
 --allow-clients additionally requires a registered client ID.
 
+Groups and user subjects are qualified with the identity provider you are
+signed in with, and the output names it. To admit the groups or users of
+another configured user identity provider, name it with --group-provider
+<user-provider-id> (see: aiplex identity user-providers list); its issuer and
+principal pool are read from the API, and a provider that does not exist is
+refused before anything is written.
+
 Routing (see docs/reliability-and-routing.md): --backend name=surface[:native]
 adds a backend to model <name>; repeat it to list backends in priority order
 (the first is tried first; the others are fallbacks). --strategy
@@ -161,9 +168,16 @@ turns on the exact-match response cache (scope principal by default;
 access_point shares cached answers between callers: only for prompts that
 hold no personal data).
 
-The access point is created new; --update replaces an existing one (its
-revision is read for you). For QoS classes, expose lists, weights and the
-other routing settings use apply -f.
+The access point is created new. --update replaces the whole specification of
+an existing one at its current revision (the CLI reads it for you): models,
+tools, allowed callers and settings you do not give again, including those set
+with apply -f, are removed. --callers returns to its default (user, agent,
+client), and with no --allow-* flag every verified caller of those kinds is
+admitted. The output says Replaced and which revision the write expected.
+--expected-revision with --update pins that revision instead of reading it, so
+the write is refused (exit 5) if the access point has changed since; 0 requires
+that it does not exist. For QoS classes, expose lists, weights and the other
+routing settings use apply -f.
 
 Usage:
   aiplex access-points create <id> --model <name=surface[:native]> --tool <connection> [--allow-users ...] [flags]
@@ -176,23 +190,26 @@ Examples:
   aiplex access-points create ide --model gpt-4o-mini=openai --model claude=claude:claude-sonnet-4-5 --allow-groups eng
   aiplex access-points create ci --model gpt-4o-mini=openai --callers agent --allow-agents ci-bot
   aiplex access-points create bob-only --model mock-gpt=local-models --allow-users bob --update
+  aiplex access-points create entra-eng --model gpt-4o-mini=openai --allow-groups eng --group-provider entra
   aiplex access-points create ha --backend gpt=openai:gpt-4o-mini --backend gpt=azure:gpt-4o-mini --retry gpt --cache gpt=10m
 
 Flags:
-      --allow-agents strings    Agent IDs admitted (comma separated)
-      --allow-clients strings   Registered client IDs required (comma separated)
-      --allow-groups strings    Groups admitted (comma separated)
-      --allow-users strings     Users admitted (subject, email or principal ID; comma separated)
-      --backend stringArray     Backend of a routed model: name=surface[:native-model] (repeatable, in priority order)
-      --cache stringArray       Exact-match response cache for a model: name=ttl[:principal|access_point] (repeatable)
-      --callers strings         Caller kinds admitted: user, agent, client (default [user,agent,client])
-  -h, --help                    help for create
-      --model stringArray       Model to expose: name=surface[:native-model] (repeatable)
-      --name string             Display name
-      --retry stringArray       Turn on same-backend retries (defaults) for a model name (repeatable)
-      --strategy stringArray    Routing strategy of a model: name=priority|weighted|lowest_cost (repeatable)
-      --tool stringArray        Tool connection to expose (repeatable)
-      --update                  Replace the access point if it exists
+      --allow-agents strings     Agent IDs admitted (comma separated)
+      --allow-clients strings    Registered client IDs required (comma separated)
+      --allow-groups strings     Groups admitted (comma separated)
+      --allow-users strings      Users admitted (subject, email or principal ID; comma separated)
+      --backend stringArray      Backend of a routed model: name=surface[:native-model] (repeatable, in priority order)
+      --cache stringArray        Exact-match response cache for a model: name=ttl[:principal|access_point] (repeatable)
+      --callers strings          Caller kinds admitted: user, agent, client (default [user,agent,client])
+      --expected-revision uint   With --update: revision the access point must be at (pinned, not read for you; 0 requires that it does not exist)
+      --group-provider string    User identity provider ID the group and user members belong to (see: aiplex identity user-providers list); default: the identity provider you are signed in with
+  -h, --help                     help for create
+      --model stringArray        Model to expose: name=surface[:native-model] (repeatable)
+      --name string              Display name
+      --retry stringArray        Turn on same-backend retries (defaults) for a model name (repeatable)
+      --strategy stringArray     Routing strategy of a model: name=priority|weighted|lowest_cost (repeatable)
+      --tool stringArray         Tool connection to expose (repeatable)
+      --update                   If the access point exists, replace its whole specification at the current revision (fields you omit are removed)
 
 Global Flags:
       --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
@@ -215,21 +232,33 @@ Exit codes:
 ### `aiplex access-points apply`
 
 ```text
-Create the access point named by the file's id, or replace it when it already
-exists (the current revision is read first, so a concurrent change is not
-overwritten). The file may be the bare specification or the record printed by
-'access-points get -o yaml'. Use '-f -' to read stdin.
+Create the access point named by the file's id, or replace its whole
+specification when it already exists. Fields the file omits are removed. The
+output says Created or Replaced, and which revision the write expected.
+
+The file may be the bare specification or the record printed by
+'access-points get -o yaml'. A record's revision is pinned: the write succeeds
+only while the access point is still at that revision, so changes made since
+the record was read are refused (exit 5) rather than overwritten. A bare
+specification has no revision, so the current one is read just before the
+write, and a change made between that read and the write is refused.
+--expected-revision pins a revision explicitly (0 requires that the access
+point does not exist); with a record it must match the record's revision.
+Use '-f -' to read stdin.
 
 Usage:
   aiplex access-points apply -f <file> [flags]
 
 Examples:
   aiplex access-points apply -f ide.yaml
-  aiplex access-points get local -o yaml | aiplex access-points apply -f -
+  aiplex access-points get local -o yaml > ap.yaml   # edit, then:
+  aiplex access-points apply -f ap.yaml
+  aiplex access-points apply -f ide.yaml --expected-revision 3
 
 Flags:
-  -f, --file string   JSON or YAML file, or - for stdin
-  -h, --help          help for apply
+      --expected-revision uint   Revision the access point must be at (pinned; 0 requires that it does not exist). Default: the revision of a record file, else the current one, read for you
+  -f, --file string              JSON or YAML file, or - for stdin
+  -h, --help                     help for apply
 
 Global Flags:
       --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)

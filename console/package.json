@@ -10,9 +10,16 @@
     "preview": "vite preview",
     "lint": "eslint . --ext ts,tsx",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "preinstall": "npm --prefix ../sdk/typescript ci",
+    "prebuild": "npm --prefix ../sdk/typescript run build",
+    "predev": "npm --prefix ../sdk/typescript run build",
+    "pretest": "npm --prefix ../sdk/typescript run build",
+    "pretest:watch": "npm --prefix ../sdk/typescript run build",
+    "postinstall": "npm --prefix ../sdk/typescript run build"
   },
   "dependencies": {
+    "@aiplex/sdk": "file:../sdk/typescript",
     "@tanstack/react-query": "^5.60.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",

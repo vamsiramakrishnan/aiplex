@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/pelletier/go-toml/v2"
 	"github.com/vamsiramakrishnan/aiplex/internal/harness"
 	"github.com/vamsiramakrishnan/aiplex/internal/harness/fragment"
 	"github.com/vamsiramakrishnan/aiplex/pkg/clientplex"
@@ -56,10 +58,11 @@ func artifact(t *testing.T, p clientplex.Plan, target string) string {
 func connectFixture() *aiplex.AccessPointConnect {
 	return &aiplex.AccessPointConnect{
 		AccessPointID: "dev",
-		BaseURLs:      map[string]string{"anthropic": gatewayURL, "genai": gatewayURL},
+		BaseURLs:      map[string]string{"anthropic": gatewayURL, "genai": gatewayURL, "openai": gatewayURL},
 		Models: []aiplex.ConnectModel{
 			{Name: "claude-example", Protocols: []string{"anthropic-messages"}},
 			{Name: "gemini-example", Protocols: []string{"google-genai"}},
+			{Name: "codex-example", Protocols: []string{"openai-responses"}},
 		},
 	}
 }
@@ -70,6 +73,7 @@ func connectPlan(t *testing.T, plan func(home string) (*harness.Plan, error), fi
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("CODEX_HOME", "")
 	p, err := plan(home)
 	if err != nil {
 		t.Fatal(err)
@@ -90,6 +94,97 @@ func remainingHas(p *harness.Plan, line string) bool {
 
 // One helper argv feeds both sides, so the same inputs give the same bytes.
 var helperArgv = []string{"/usr/local/bin/aiplex", "--context", "work space", "auth", "print-token"}
+
+func TestCodexGatewayProviderMatchesConnectWrite(t *testing.T) {
+	for _, mode := range []string{"gateway-key", "token-helper"} {
+		t.Run(mode, func(t *testing.T) {
+			r := clientplex.Registration{ID: "codex", ProfileID: "codex", Mode: "gateway", Protocol: clientplex.Responses, DestinationRef: "models", PrincipalBinding: "principal:dev", ModelID: "codex-example", AuthMode: mode, CredentialRef: "credentials/dev"}
+			// Quotes, backslashes and a control character must round-trip through
+			// TOML as distinct argv entries, not shell syntax or invalid JSON escapes.
+			argv := []string{"/usr/local/bin/aiplex", "--context", "work \"space\"\\test\b", "auth", "print-token"}
+			if mode == "gateway-key" {
+				r.CredentialEnv = harness.TokenEnv
+			} else {
+				r.TokenHelper = &clientplex.TokenHelper{Command: argv[0], Args: argv[1:]}
+			}
+			p := plan(t, r, clientplex.Responses)
+			printed := artifact(t, p, "~/.codex/config.toml")
+			written, _ := connectPlan(t, func(home string) (*harness.Plan, error) {
+				return harness.PlanCodex(connectFixture(), harness.Options{Home: home, TokenHelper: mode == "token-helper", HelperArgv: argv})
+			}, ".codex", "config.toml")
+			var printedConfig, writtenConfig map[string]any
+			if err := toml.Unmarshal([]byte(printed), &printedConfig); err != nil {
+				t.Fatalf("printed TOML: %v\n%s", err, printed)
+			}
+			if err := toml.Unmarshal([]byte(written), &writtenConfig); err != nil {
+				t.Fatalf("written TOML: %v\n%s", err, written)
+			}
+			for _, key := range []string{"model", "model_provider"} {
+				if printedConfig[key] != writtenConfig[key] {
+					t.Fatalf("%s differs: print=%v write=%v", key, printedConfig[key], writtenConfig[key])
+				}
+			}
+			printedProvider := printedConfig["model_providers"].(map[string]any)["aiplex"].(map[string]any)
+			writtenProvider := writtenConfig["model_providers"].(map[string]any)["aiplex"].(map[string]any)
+			// A local writer identifies the access point; a registration plan has
+			// only a destination reference. This display label is intentionally local.
+			delete(printedProvider, "name")
+			delete(writtenProvider, "name")
+			if !reflect.DeepEqual(printedProvider, writtenProvider) {
+				t.Fatalf("provider contracts differ\nprint: %#v\nwrite: %#v", printedProvider, writtenProvider)
+			}
+			if printedProvider["base_url"] != gatewayURL || printedProvider["wire_api"] != "responses" {
+				t.Fatalf("wrong gateway protocol: %#v", printedProvider)
+			}
+			if mode == "gateway-key" {
+				if printedProvider["env_key"] != harness.TokenEnv || printedProvider["requires_openai_auth"] != false || printedProvider["auth"] != nil {
+					t.Fatalf("env credential contract: %#v", printedProvider)
+				}
+				if len(p.CredentialBindings) != 1 || p.CredentialBindings[0].Environment != harness.TokenEnv {
+					t.Fatalf("credential binding: %+v", p.CredentialBindings)
+				}
+			} else {
+				auth := printedProvider["auth"].(map[string]any)
+				var args []string
+				for _, arg := range auth["args"].([]any) {
+					args = append(args, arg.(string))
+				}
+				if auth["command"] != argv[0] || !reflect.DeepEqual(args, argv[1:]) || auth["timeout_ms"] != int64(5000) || auth["refresh_interval_ms"] != int64(0) {
+					t.Fatalf("helper defaults or argv changed: %#v", auth)
+				}
+				if _, ok := printedProvider["requires_openai_auth"]; ok || printedProvider["env_key"] != nil || len(p.CredentialBindings) != 0 {
+					t.Fatalf("helper competes with another auth source: %#v %+v", printedProvider, p.CredentialBindings)
+				}
+			}
+			// Print-only registration defaults do not expand writer ownership.
+			if printedConfig["web_search"] != "disabled" || writtenConfig["web_search"] != nil {
+				t.Fatalf("web_search ownership changed: print=%v write=%v", printedConfig["web_search"], writtenConfig["web_search"])
+			}
+			if strings.Contains(printed+written, "credentials/dev") {
+				t.Fatal("credential reference embedded in executable configuration")
+			}
+		})
+	}
+}
+
+func TestCodexTokenHelperKeepsExplicitTiming(t *testing.T) {
+	r := clientplex.Registration{ID: "codex", ProfileID: "codex", Mode: "gateway", Protocol: clientplex.Responses, DestinationRef: "models", PrincipalBinding: "principal:dev", AuthMode: "token-helper", CredentialRef: "credentials/dev", TokenHelper: &clientplex.TokenHelper{Command: "/usr/local/bin/aiplex", TimeoutMS: 12000, RefreshIntervalMS: 45000}}
+	p := plan(t, r, clientplex.Responses)
+	var config struct {
+		Providers map[string]struct {
+			Auth struct {
+				Timeout int `toml:"timeout_ms"`
+				Refresh int `toml:"refresh_interval_ms"`
+			} `toml:"auth"`
+		} `toml:"model_providers"`
+	}
+	if err := toml.Unmarshal([]byte(artifact(t, p, "~/.codex/config.toml")), &config); err != nil {
+		t.Fatal(err)
+	}
+	if auth := config.Providers["aiplex"].Auth; auth.Timeout != 12000 || auth.Refresh != 45000 {
+		t.Fatalf("explicit timing lost: %+v", auth)
+	}
+}
 
 func TestClaudeCodeTokenHelperPlanMatchesConnectWrite(t *testing.T) {
 	r := claudeRegistration()

@@ -175,9 +175,18 @@ body and is not bound by the client's HTTP timeout, and
 `delegations update` replaces the record's error text, so a record that already
 has one is refused (exit 2) until you pass `--error` or `--clear-error`. A
 completed or failed record is final (exit 5). A delegation is reported history:
-it is not proof that a call was authorized or that the reporter is who it
-says. The `aiplex list delegations` and `aiplex get delegation` commands still
-work and show the same fields.
+the caller, callee and user it names are as reported and not verified, and it is
+not proof that a call happened or was authorized. The one verified identity on
+it is `reported_by`, the verified principal of the request that created it (in a
+delegated call, the principal the actor acts for; the actor is not recorded). `delegations
+list` shows it in the default table as `REPORTED BY` (`unknown` when the record
+has none), and `delegations get` shows it as `Reported by` next to `Reported
+caller`, `Reported callee` and `Reported user`; `-o json` is unchanged. The
+`aiplex list delegations` and `aiplex get delegation` commands still
+work and show the same fields, the same `--agent` and `--limit` filters, and
+the same note when the list is as long as the limit (the API returns the 50
+most recent by default and has no cursor). The Go SDK's `ListDelegations` is
+that default page, not every recorded delegation.
 
 An agent connection's endpoint is a pinned `https` origin. Only in development
 mode (`aiplex dev`), where the endpoint policy has `allow_loopback`, may it also

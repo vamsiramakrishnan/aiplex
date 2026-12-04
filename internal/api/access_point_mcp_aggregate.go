@@ -3,9 +3,12 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"time"
+
+	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 )
 
 // Bounds on the aggregate tools/list. The aggregate answers with one page, so
@@ -37,10 +40,11 @@ type aggregateTruncation struct {
 
 // aggregateTools lists every configured connection, following cursors within
 // the bounds above. A connection that fails (error, denial, unavailable) at
-// any page is omitted entirely and its error is never relayed. Connections cut
-// short by a bound keep everything fetched and are reported in the second
-// return value.
-func (h *ConnectedHandler) aggregateTools(r *http.Request, call *accessPointCall, ap AccessPoint, meta json.RawMessage) ([]json.RawMessage, []aggregateTruncation, map[string]json.RawMessage) {
+// any page is omitted entirely and its error is never relayed. Request-wide
+// authority failures terminate discovery and discard accumulated results.
+// Connections cut short by a bound keep everything fetched and are reported in
+// the second return value.
+func (h *ConnectedHandler) aggregateTools(r *http.Request, call *accessPointCall, ap AccessPoint, meta json.RawMessage) ([]json.RawMessage, []aggregateTruncation, map[string]json.RawMessage, error) {
 	ctx, cancel := context.WithTimeout(r.Context(), aggregateListTimeout)
 	defer cancel()
 	r = r.WithContext(ctx)
@@ -65,6 +69,10 @@ func (h *ConnectedHandler) aggregateTools(r *http.Request, call *accessPointCall
 		for page := 0; ; page++ {
 			listed, _, _, err := h.managedList(r, call, tool.ConnectionRef, json.RawMessage(`"aiplex-aggregate"`), cursor, meta)
 			if err != nil {
+				var failure *execution.StatusError
+				if errors.As(err, &failure) {
+					return nil, nil, nil, err
+				}
 				if ctx.Err() != nil {
 					reason = "time_limit"
 				} else {
@@ -128,5 +136,5 @@ func (h *ConnectedHandler) aggregateTools(r *http.Request, call *accessPointCall
 	if len(truncated) > 0 {
 		slog.Warn("aggregate tools/list truncated", "access_point", ap.ID, "connections", truncated)
 	}
-	return tools, truncated, upstreamMeta
+	return tools, truncated, upstreamMeta, nil
 }

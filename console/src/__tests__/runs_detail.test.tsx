@@ -1,3 +1,4 @@
+vi.mock('../hooks/useCapability', () => ({ useCapability: () => ({ allowed: true, simulated: false, loading: false, reason: null }) }))
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { beforeEach, describe, expect, it, vi } from 'vitest'

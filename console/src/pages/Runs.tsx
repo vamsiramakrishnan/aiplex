@@ -1,3 +1,4 @@
+import { useCapability } from '../hooks/useCapability'
 import { useState } from 'react'
 import ShortId from '../components/ShortId'
 import { useRunTimelineSSE } from '../hooks/useRunTimelineSSE'
@@ -5,7 +6,6 @@ import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-q
 import {
   ExecutionEventKind,
   ExecutionRun,
-  ExecutionRunStatus,
   OperatorAudit,
   getRunsHealth,
   listOperatorAudit,
@@ -47,17 +47,6 @@ const KIND_STYLE: Record<ExecutionEventKind, { tone: Tone | 'neutral'; label: st
   'run.compacted':      { tone: 'neutral', label: 'archived' },
 }
 
-const STATUS_TONE: Record<ExecutionRunStatus, Tone> = {
-  runnable: 'unknown',
-  running: 'ok',
-  waiting: 'warning',
-  terminal: 'ok',
-  failed: 'denied',
-  compensating: 'warning',
-  stuck: 'denied',
-  cancelled: 'unknown',
-}
-
 const EFFECT_TONE: Record<string, Tone> = { confirmed: 'ok', failed: 'denied', duplicate: 'warning', [UNKNOWN]: 'unknown' }
 
 // The run API reports charges as a float number of US dollars. It is shown with its currency code and never
@@ -70,7 +59,7 @@ function formatUSD(amount: number): string {
   return `USD ${text}`
 }
 
-const TAPE_GUIDE = 'https://github.com/vamsiramakrishnan/aiplex/blob/main/docs-site/docs/guides/tape-runtime.md'
+const TAPE_GUIDE = 'https://github.com/vamsiramakrishnan/aiplex/blob/main/docs-site/docs/guides/runs.md'
 
 interface Filters {
   tenant_id: string
@@ -194,7 +183,7 @@ function RunList({
             </Td>
             <Td>
               <div className="flex flex-wrap items-center gap-1">
-                <StatusBadge status={r.status} tone={STATUS_TONE[r.status]} />
+                <StatusBadge domain="run" status={r.status} />
                 {r.compacted && <Badge title={r.compacted_at ? `Compacted ${r.compacted_at}` : 'Compacted'}>archived</Badge>}
               </div>
             </Td>
@@ -522,12 +511,12 @@ function OperatorToolbar({ runID, onActionTaken }: { runID: string; onActionTake
   const queryClient = useQueryClient()
   const [pending, setPending] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
-  // The API says whether it has a Tape admin client. A missing answer is unknown: the buttons stay enabled and
-  // the API's refusal is shown if the action cannot run.
+  const capability = useCapability('tape.actions')
+  // Health can rule out a missing Tape client; enabling actions also requires current capability evidence.
   const healthQ = useQuery({ queryKey: ['runs-health'], queryFn: getRunsHealth, refetchInterval: 30_000 })
   const unavailableReason = healthQ.data?.operator_actions_available === false
     ? 'Operator actions need Tape; TAPE_URL is not set on the API server.'
-    : undefined
+    : !capability.allowed ? capability.reason ?? 'Run actions are unavailable.' : undefined
   const [signalForm, setSignalForm] = useState<{ open: boolean; gate: string; resolution: string }>({
     open: false, gate: '', resolution: '',
   })
@@ -535,6 +524,7 @@ function OperatorToolbar({ runID, onActionTaken }: { runID: string; onActionTake
   const [cancelForm, setCancelForm] = useState<{ open: boolean; reason: string }>({ open: false, reason: '' })
 
   const fire = async (label: string, fn: () => Promise<unknown>) => {
+    if (unavailableReason) { setError(unavailableReason); return }
     setError(null)
     setPending(label)
     try {
@@ -564,7 +554,12 @@ function OperatorToolbar({ runID, onActionTaken }: { runID: string; onActionTake
   ]
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-3" onKeyDown={e => {
+      if (e.key !== 'Escape' || (!cancelForm.open && !signalForm.open)) return
+      e.stopPropagation()
+      setCancelForm({ open: false, reason: '' })
+      setSignalForm({ open: false, gate: '', resolution: '' })
+    }}>
       <div className="flex flex-wrap gap-2">
         {buttons.map(b => (
           <Button
@@ -588,6 +583,7 @@ function OperatorToolbar({ runID, onActionTaken }: { runID: string; onActionTake
           confirmLabel="Confirm compensate"
           pending={pending === 'Compensate'}
           pendingLabel="Compensating…"
+          disabledReason={unavailableReason}
           onConfirm={() => { setConfirmCompensate(false); void fire('Compensate', () => runCompensate(runID)) }}
           onCancel={() => setConfirmCompensate(false)}
         />
@@ -608,6 +604,8 @@ function OperatorToolbar({ runID, onActionTaken }: { runID: string; onActionTake
             <Button
               size="sm"
               variant="danger"
+              disabled={!!pending}
+              disabledReason={unavailableReason}
               onClick={() => {
                 void fire('Cancel run', () => runCancel(runID, cancelForm.reason))
                 setCancelForm({ open: false, reason: '' })
@@ -633,7 +631,8 @@ function OperatorToolbar({ runID, onActionTaken }: { runID: string; onActionTake
             <Button
               size="sm"
               variant="primary"
-              disabledReason={signalForm.gate ? undefined : 'Enter a gate name.'}
+              disabled={!!pending}
+              disabledReason={unavailableReason ?? (signalForm.gate ? undefined : 'Enter a gate name.')}
               onClick={() => {
                 void fire('Signal', () => runSignal(runID, signalForm.gate, signalForm.resolution))
                 setSignalForm({ open: false, gate: '', resolution: '' })

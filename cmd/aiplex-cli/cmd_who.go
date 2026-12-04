@@ -30,8 +30,11 @@ With no arguments, lists every caller, one table per kind. With --kind (or
 just a kind), lists callers of that kind with their identity, access points,
 last activity and usage over --since (default 24h).
 
-Unknown is shown as "unknown", never as zero. There is no user directory:
-known users are those named by an access point or seen in the usage ledger.`,
+Unknown is shown as "unknown", never as zero. LAST SEEN "not found" means the
+API found no record of the caller, not that it never called. When the usage
+scan stops at its bound, a caller with no records in the part scanned shows
+unknown usage. There is no user directory: known users are those named by an
+access point or seen in the usage ledger.`,
 		Example: "  aiplex who\n  aiplex who --kind agent\n  aiplex who agent tutor-agent\n  aiplex who user principal-ab12… --since 7d\n  aiplex who --kind client -o json",
 		Args:    cobra.MaximumNArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -108,9 +111,21 @@ func whoAllKinds(cmd *cobra.Command, c *aiplex.Client, since string, limit int, 
 
 func spLastSeen(t *time.Time) string {
 	if t == nil {
-		return "never"
+		return "not found"
 	}
 	return t.UTC().Format("2006-01-02 15:04Z")
+}
+
+// spSubjectLastSeen renders a caller's last_seen. The API sends null when it
+// found no record of the caller, and also when its lookup stopped at a bound
+// or failed, so a null is "not found", never "never". Where the caller's usage
+// is not known (no ledger, or a scan that stopped before it could rule usage
+// in or out) a null is unknown.
+func spSubjectLastSeen(t *time.Time, usageKnown bool) string {
+	if t == nil && !usageKnown {
+		return spUnknown
+	}
+	return spLastSeen(t)
 }
 
 func spRenderSubjects(out io.Writer, p *aiplex.OverviewSubjectPage) {
@@ -123,16 +138,29 @@ func spRenderSubjects(out io.Writer, p *aiplex.OverviewSubjectPage) {
 			if name == "" {
 				name = "-"
 			}
-			requests := spUnknown
-			if s.Usage != nil {
-				requests = strconv.FormatInt(s.Usage.Requests, 10)
+			usage := s.Usage
+			if p.UsageTruncated && usage != nil && usage.Records == 0 {
+				// The API fills an empty roll-up for a caller it found no
+				// records for, but a scan that stopped at its bound did not
+				// read the whole window: that zero was not measured.
+				usage = nil
 			}
-			rows = append(rows, []string{s.ID, name, s.Identity.Source, spJoin(s.AccessPoints), spLastSeen(s.LastSeen), requests, spTokensCell(s.Usage, "input_tokens"), spTokensCell(s.Usage, "output_tokens"), spCostCell(s.Usage)})
+			requests := spUnknown
+			if usage != nil {
+				requests = strconv.FormatInt(usage.Requests, 10)
+			}
+			lastSeen := spSubjectLastSeen(s.LastSeen, p.UsageAvailable && usage != nil)
+			rows = append(rows, []string{s.ID, name, s.Identity.Source, spJoin(s.AccessPoints), lastSeen, requests, spTokensCell(usage, "input_tokens"), spTokensCell(usage, "output_tokens"), spCostCell(usage)})
 		}
 		spTable(out, []string{strings.ToUpper(p.Kind), "NAME", "AUTH", "ACCESS POINTS", "LAST SEEN", "REQUESTS", "IN", "OUT", "COST"}, rows)
 	}
 	if !p.UsageAvailable {
-		fmt.Fprintln(out, "\nUsage is unavailable: the usage ledger is not configured.")
+		// The API withholds tenant-wide usage from a caller without the admin
+		// role in the same way as when no ledger is configured.
+		fmt.Fprintln(out, "\nUsage is unavailable: either no usage ledger is configured or tenant-wide usage needs the admin role.")
+	}
+	if p.UsageTruncated {
+		fmt.Fprintln(out, "\nThe usage scan stopped at its bound: figures cover the newest records only and are lower bounds. A caller with no records in that part shows unknown usage, not 0.")
 	}
 	for _, l := range p.Limitations {
 		fmt.Fprintf(out, "\nNote: %s", l)
@@ -173,7 +201,7 @@ func spRenderSubject(out io.Writer, d *aiplex.OverviewSubjectDetail) {
 	if d.DisplayName != "" {
 		fmt.Fprintf(out, " (%s)", d.DisplayName)
 	}
-	fmt.Fprintf(out, "\n  Authenticates: %s - %s\n  Last seen:     %s\n  Known from:    %s\n", d.Identity.Source, d.Identity.Detail, spLastSeen(d.LastSeen), spJoin(d.KnownFrom))
+	fmt.Fprintf(out, "\n  Authenticates: %s - %s\n  Last seen:     %s\n  Known from:    %s\n", d.Identity.Source, d.Identity.Detail, spSubjectLastSeen(d.LastSeen, d.Usage != nil), spJoin(d.KnownFrom))
 	for _, b := range d.Bindings {
 		fmt.Fprintf(out, "  Binding:       %s preset=%s issuer=%s %s=%s\n", b.ID, b.Preset, b.Issuer, b.Claim, b.Subject)
 	}
@@ -238,7 +266,7 @@ func spRenderSubject(out io.Writer, d *aiplex.OverviewSubjectDetail) {
 	spRenderBudgets(out, d.Budgets)
 	fmt.Fprintf(out, "\nUsage since %s\n", d.Since.UTC().Format(time.RFC3339))
 	if d.Usage == nil {
-		fmt.Fprintln(out, "  unknown (usage ledger not configured)")
+		fmt.Fprintln(out, "  unknown (no usage ledger is configured, or tenant-wide usage needs the admin role)")
 	} else {
 		fmt.Fprintf(out, "  Requests %d   In %s   Out %s   Cost %s\n", d.Usage.Requests, spTokensCell(d.Usage, "input_tokens"), spTokensCell(d.Usage, "output_tokens"), spCostCell(d.Usage))
 	}

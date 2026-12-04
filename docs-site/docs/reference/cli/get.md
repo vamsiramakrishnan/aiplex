@@ -21,7 +21,7 @@ Examples:
 
 Available Commands:
   instance    Get instance details
-  agent       Show an agent's details and the scopes it may be granted
+  agent       Show an OAuth agent registration and the scopes it may be granted
   delegation  Get delegation details
 
 Flags:
@@ -87,7 +87,7 @@ Exit codes:
 ### `aiplex get agent`
 
 ```text
-Show an agent's details and the scopes it may be granted
+Show an OAuth agent registration and the scopes it may be granted
 
 Usage:
   aiplex get agent <client-id> [flags]

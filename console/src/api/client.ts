@@ -1,112 +1,41 @@
+import { assertLocalPath, encodeResourceId, headersRecord, httpRequest, revisionHeader } from '@aiplex/sdk/transport'
+import { parseCapabilityList } from '@aiplex/sdk'
+import type { CapabilityAvailability, CapabilityList } from '@aiplex/sdk/wire'
+export type { CapabilityAvailability, CapabilityList }
+
 const BASE = '/api/v1'
 const TOKEN_KEY = 'aiplex_token'
 
-
-const MAX_ERROR_TEXT = 300
-
-/**
- * The message, code and details of a non-2xx answer. A JSON body keeps its
- * `message` and `code`; without a `message`, a JSON-RPC `error.message` and
- * `error.code` stand in. A body that is not JSON is the status text, unless the
- * caller opted in with `plainTextErrors` (for routes known to answer a refusal in
- * plain text, such as the tool gateway's invoke route): then it is one trimmed
- * line of at most 300 characters, shown as text, and only when the response
- * is text/plain (an HTML proxy page is never shown). It is never read by default,
- * because an error or proxy page may echo the request.
- */
-async function readErrorBody(res: Response, plainText: boolean): Promise<{ message?: string; code?: string; details?: unknown }> {
-  let raw: string | undefined
-  if (typeof res.text === 'function') raw = await res.text().catch(() => undefined)
-  let body: unknown
-  let parsed = false
-  if (raw !== undefined) {
-    try { body = JSON.parse(raw); parsed = true } catch { /* not JSON */ }
-  } else {
-    try { body = await res.json(); parsed = true } catch { /* not JSON */ }
-  }
-  if (!parsed) {
-    if (!plainText || !/^text\/plain\b/i.test(res.headers?.get?.('content-type') ?? '')) return { message: res.statusText || undefined }
-    const line = (raw ?? '').replace(/\s+/g, ' ').trim()
-    const text = line.length > MAX_ERROR_TEXT ? `${line.slice(0, MAX_ERROR_TEXT - 1)}…` : line
-    return { message: text || res.statusText || undefined }
-  }
-  const err = (body && typeof body === 'object' && !Array.isArray(body) ? body : {}) as { message?: unknown; code?: unknown; details?: unknown; error?: unknown }
-  const text = (v: unknown): string | undefined => (typeof v === 'string' || typeof v === 'number' ? String(v) : undefined)
-  const topCode = typeof err.code === 'string' ? err.code : undefined
-  if (text(err.message) !== undefined) return { message: text(err.message), code: topCode, details: err.details }
-  // A JSON-RPC envelope: error is an object with message and code, or a bare string.
-  const rpc = err.error && typeof err.error === 'object' && !Array.isArray(err.error) ? err.error as { message?: unknown; code?: unknown } : undefined
-  const rpcMessage = typeof err.error === 'string' ? err.error : text(rpc?.message)
-  if (rpcMessage !== undefined) return { message: rpcMessage, code: topCode ?? text(rpc?.code), details: err.details }
-  return { message: res.statusText || undefined, code: topCode, details: err.details }
+/** Browser session policy stays here; shared transport never reads session state. */
+export type RequestOptions = RequestInit & { plainTextErrors?: boolean }
+export async function authenticatedRequest<T>(path: string, options?: RequestOptions, decode?: (response: Response) => Promise<T>): Promise<T> {
+  assertLocalPath(path)
+  const token = (() => { try { return localStorage.getItem(TOKEN_KEY) } catch { return null } })()
+  const headers = headersRecord(options?.headers)
+  if (!Object.keys(headers).some(key => key.toLowerCase() === 'content-type')) headers['Content-Type'] = 'application/json'
+  return httpRequest<T>(path, {
+    ...options, token,
+    headers,
+    onUnauthorized: () => window.dispatchEvent(new CustomEvent('aiplex:session-invalid', { detail: { token } })),
+  }, decode)
 }
 
-// Shared transport for API and authentication endpoints. Credentials stay in
-// headers; callers get consistent non-2xx handling.
-export type RequestOptions = RequestInit & { plainTextErrors?: boolean }
-
-export async function authenticatedRequest<T>(path: string, options?: RequestOptions, decode?: (response: Response) => Promise<T>): Promise<T> {
-  const { plainTextErrors, ...init } = options ?? {}
-  const token = (() => {
-    try { return localStorage.getItem(TOKEN_KEY) } catch { return null }
-  })()
-
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    ...(init?.headers as Record<string, string> ?? {}),
-  }
-  if (token) {
-    headers['Authorization'] = `Bearer ${token}`
-  }
-
-  const res = await fetch(path, {
-    ...init,
-    headers,
-  })
-  if (!res.ok) {
-    const err = await readErrorBody(res, plainTextErrors === true)
-    if (res.status === 401) window.dispatchEvent(new CustomEvent('aiplex:session-invalid', { detail: { token } }))
-    throw Object.assign(new Error(err.message ?? `HTTP ${res.status}`), { status: res.status, code: err.code, details: err.details })
-  }
-  if (res.status === 204) return undefined as T
-  return decode ? decode(res) : res.json()
+export async function listCapabilities(signal?: AbortSignal): Promise<CapabilityList> {
+  return parseCapabilityList(await authenticatedRequest<unknown>(`${BASE}/modules/capabilities`, { signal }))
 }
 
 function request<T>(path: string, init?: RequestOptions): Promise<T> {
   return authenticatedRequest<T>(`${BASE}${path}`, init)
 }
 
-/**
- * Percent-encodes one path segment exactly as Go's URL parser would print it,
- * so the API sees no "raw path" and its router hands handlers the decoded ID.
- * Go leaves $ & + , : ; = @ as they are and escapes ! ' ( ) *; an ID like
- * "svc@example" sent as "svc%40example" would reach the handler still escaped.
- */
-function encodePathSegment(id: string): string {
-  return encodeURIComponent(id)
-    .replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)
-    .replace(/%(24|26|2B|2C|3A|3B|3D|40)/g, (m) => decodeURIComponent(m))
-}
-
-/**
- * A single URL path segment for a typed ID. encodeURIComponent leaves '.' and
- * '..' alone and fetch collapses them, so they would address a different route.
- * Refuses those, an empty value, '/', '\\', '?', '#' and control characters.
- */
+/** Free-text lookup fields also exclude query and fragment delimiters. */
 export function pathSegment(id: string): string {
-  if (typeof id !== 'string' || id === '' || id === '.' || id === '..' || /[/\\?#\u0000-\u001f\u007f]/.test(id)) throw new Error('The value is not a valid ID')
-  return encodePathSegment(id)
+  if (/[?#]/.test(id)) throw new TypeError('id must be a single resource path segment without a query or fragment')
+  return encodeResourceId(id)
 }
 
-/**
- * A URL path segment for an ID. Refuses only '', '.' and '..', which change the
- * route because fetch collapses dot segments; everything else is encoded.
- * Use pathSegment for free-text lookups that need the stricter check.
- */
-export function pathId(id: string): string {
-  if (typeof id !== 'string' || id === '' || id === '.' || id === '..') throw new Error('The value is not a valid ID')
-  return encodePathSegment(id)
-}
+/** Preserve the Console adapter name for existing resource clients. */
+export const pathId = encodeResourceId
 
 // Types matching Go models
 export interface ModuleDescriptor {
@@ -192,7 +121,7 @@ export const listInstances = (plane?: string) =>
   request<Instance[]>(`/instances?plane=${plane ?? ''}`)
 
 export const getInstance = (id: string) =>
-  request<Instance>(`/instances/${pathId(id)}`)
+  request<Instance>(`/instances/${encodeResourceId(id)}`)
 
 export const deployInstance = (body: {
   plane: string
@@ -202,11 +131,11 @@ export const deployInstance = (body: {
 }) => request<Instance>('/instances', { method: 'POST', body: JSON.stringify(body) })
 
 export const undeployInstance = (id: string) =>
-  request<void>(`/instances/${pathId(id)}`, { method: 'DELETE' })
+  request<void>(`/instances/${encodeResourceId(id)}`, { method: 'DELETE' })
 
 // Agents
 export const listAgents = () => request<Agent[]>('/agents')
-export const getAgent = (id: string) => request<Agent>(`/agents/${pathId(id)}`)
+export const getAgent = (id: string) => request<Agent>(`/agents/${encodeResourceId(id)}`)
 export const registerAgent = (body: {
   client_id: string
   display_name: string
@@ -219,7 +148,7 @@ export const registerAgent = (body: {
 export const deleteAgent = async (id: string, revision?: number) => {
  const current = revision ?? (await getAgent(id)).revision
  if (!current) throw new Error("Reload the agent before deleting it")
- return request<void>(`/agents/${pathId(id)}`, { method: "DELETE", headers: { "If-Match": String(current) } })
+ return request<void>(`/agents/${encodeResourceId(id)}`, { method: "DELETE", headers: { "If-Match": revisionHeader(current, true) } })
 }
 
 // LLM Routes
@@ -254,7 +183,7 @@ export const putLLMRoute = (modelId: string, body: Partial<LLMRouteConfig>) =>
 export const deleteLLMRoute = async (modelId: string, revision?: number) => {
  const current = revision ?? (await request<LLMRouteConfig>(`/llm/routes/${pathId(modelId)}`)).revision
  if (!current) throw new Error("Reload the route before deleting it")
- return request<void>(`/llm/routes/${pathId(modelId)}`, { method: "DELETE", headers: { "If-Match": String(current) } })
+ return request<void>(`/llm/routes/${pathId(modelId)}`, { method: "DELETE", headers: { "If-Match": revisionHeader(current, true) } })
 }
 
 // Manifest (apply YAML/JSON from UI)
@@ -334,7 +263,7 @@ export interface HistoryEntry {
 }
 
 export const getInstanceHistory = (id: string) =>
-  request<HistoryEntry[]>(`/instances/${pathId(id)}/history`)
+  request<HistoryEntry[]>(`/instances/${encodeResourceId(id)}/history`)
 
 // Dashboard stats
 export interface DashboardStats {

@@ -1,0 +1,24 @@
+{
+  "description": "A model price that sets every field of pkg/usageledger.Price. The Go SDK test decodes it with usageledger.DecodePrice, so every name here is one the API accepts. The Python and TypeScript SDK tests read a price like this one, add a field the SDK does not model, change one rate and write it back: every other field must be sent unchanged.",
+  "price": {
+    "id": "gpt-4o-batch-priority-2026",
+    "model_id": "gpt-4o",
+    "provider": "openai",
+    "currency": "USD",
+    "scale": 6,
+    "meters": {
+      "input_tokens": {"numerator": 2500000, "denominator": 1000000},
+      "output_tokens": {"numerator": 10000000, "denominator": 1000000}
+    },
+    "effective_from": "2026-01-01T00:00:00Z",
+    "effective_until": "2027-01-01T00:00:00Z",
+    "batch": true,
+    "image_size": "1024x1024",
+    "image_quality": "high",
+    "service_tier": "priority",
+    "tiers": [
+      {"above_input_tokens": 200000, "meters": {"input_tokens": {"numerator": 5000000, "denominator": 1000000}, "output_tokens": {"numerator": 15000000, "denominator": 1000000}}}
+    ],
+    "source": {"catalog": "example-catalog", "commit": "abc123", "retrieved_at": "2026-11-30T00:00:00Z", "source_url": "https://example.com/prices"}
+  }
+}

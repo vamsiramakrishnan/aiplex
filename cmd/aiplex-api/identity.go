@@ -35,6 +35,9 @@ type identitySourceFile struct {
 }
 
 func identityValidator(store auth.IdentityStore, cfg *config.Config) (*auth.WIFValidator, error) {
+	if err := cfg.ValidateIngressEnforcement(); err != nil {
+		return nil, err
+	}
 	// Development mode may run without any identity source (control-plane
 	// routes are then served anonymously on loopback). When an operator does
 	// configure a source in development mode — `aiplex dev` configures a
@@ -165,6 +168,12 @@ func identityValidator(store auth.IdentityStore, cfg *config.Config) (*auth.WIFV
 	}
 	if len(cfg.IAPAccessLevels) > 0 {
 		v.SetRequiredIAPAccessLevels(cfg.IAPAccessLevels)
+	}
+	if cfg.IAPRequired {
+		v = auth.NewWIFValidator(store, auth.WIFConfig{
+			Sources: trusted, RequiredIAPAudience: cfg.IAPAudience,
+			RequiredIAPAccessLevels: cfg.IAPAccessLevels,
+		})
 	}
 	return v, nil
 }

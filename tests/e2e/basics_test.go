@@ -61,7 +61,7 @@ func TestBasicsHealthDoctorWhoamiAndContexts(t *testing.T) {
 		if r.Code != 0 {
 			t.Fatal(r)
 		}
-		contains(t, r.Out, "Context:  local", "whoami")
+		contains(t, r.Out, "Context:      local", "whoami")
 		// The verified identity, through the server.
 		r = e.cli("whoami", "--server", "-o", "json")
 		if r.Code != 0 {
@@ -69,6 +69,9 @@ func TestBasicsHealthDoctorWhoamiAndContexts(t *testing.T) {
 		}
 		contains(t, r.Out, `"admin"`, "whoami --server roles")
 		contains(t, r.Out, "developer@localhost", "whoami --server email")
+		// The tenant the request resolved to is part of the answer.
+		contains(t, r.Out, `"tenant_id": "development"`, "whoami --server tenant")
+		contains(t, r.Out, `"home_tenant": "development"`, "whoami --server home tenant")
 	})
 
 	t.Run("doctor", func(t *testing.T) {

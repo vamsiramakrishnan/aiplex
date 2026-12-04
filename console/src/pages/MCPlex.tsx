@@ -41,7 +41,7 @@ export default function MCPlex() {
         onChange={setTab}
         items={[
           { id: 'instances', label: 'Instances', count: instances.isSuccess ? (instances.data ?? []).length : undefined },
-          { id: 'catalog', label: 'Catalog', count: catalog.data?.total },
+          { id: 'catalog', label: 'Deployment templates', count: catalog.data?.total },
           { id: 'connections', label: 'Tool connections', count: connections.isSuccess ? connections.data.length : undefined },
         ]}
       >
@@ -52,7 +52,7 @@ export default function MCPlex() {
         {tab === 'instances' && !instances.isLoading && !instances.error && (
           <Section title="Deployed MCP servers" description="MCP servers deployed from the catalog.">
             {!instances.data?.length ? (
-              <EmptyState action={<Button onClick={() => setTab('catalog')}>Browse catalog</Button>}>
+              <EmptyState action={<Button onClick={() => setTab('catalog')}>Browse deployment templates</Button>}>
                 No MCP server instances yet. Instances are MCP servers deployed from the catalog to a cluster.
               </EmptyState>
             ) : (
@@ -70,7 +70,7 @@ export default function MCPlex() {
                         <tr key={inst.id}>
                           <Td><TextLink to={`/instances/${encodeURIComponent(inst.id)}`} className="font-medium">{inst.display_name || inst.id}</TextLink></Td>
                           <Td muted>{inst.template_id}</Td>
-                          <Td><StatusBadge status={inst.status} /></Td>
+                          <Td><StatusBadge domain="instance" status={inst.status} /></Td>
                           <Td muted>{countOf(inst.scopes, 'tool')}</Td>
                         </tr>
                       ))}

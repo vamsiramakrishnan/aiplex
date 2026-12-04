@@ -52,7 +52,7 @@ Configuration refers to a token and never contains one. The model-side credentia
 - Claude Code settings files cannot reference an environment variable, and its model credential comes from `ANTHROPIC_AUTH_TOKEN` or `apiKeyHelper`. Without `--token-helper`, the command prints the remaining step (`export ANTHROPIC_AUTH_TOKEN="$AIPLEX_TOKEN"`) instead of writing a value.
 - `--token-helper` writes `apiKeyHelper: "aiplex --context NAME auth print-token"` for Claude Code, `[model_providers.aiplex.auth]` with `command = "aiplex"`, `args = ["--context", "NAME", "auth", "print-token"]` for Codex, and `auth = "token-proxy"` with `token_proxy = { access_point = "<id>" }` (omitting `[secrets]`) for Branchyard. For Claude Code and Codex, NAME is the context in effect for the `connect` command (`--context`, `AIPLEX_CONTEXT` or the current context): the client runs the helper later, where it would otherwise resolve the default context and return the wrong token. The name is shell-quoted in the single-string form. Because the helper reads a stored token, `--token-helper` on Claude Code and Codex is refused when the context in effect has none (credentials from `--token`, `AIPLEX_TOKEN` or `AIPLEX_URL` only): create and sign in to a context first with `aiplex config set-context NAME --url URL` and `aiplex login --context NAME`. Re-running with the same context is a no-op; a different context is a visible diff. `aiplex --context NAME auth print-token` prints that context's token (flag, `AIPLEX_TOKEN`, or the stored token, refreshed) and exits 3 if there is none. `aiplex` must be on the client's `PATH`; the shell quoting is for POSIX shells.
 
-Gemini CLI and Antigravity have no file-based credential helper setting. For static or short-lived environment tokens, `aiplex connect` prints `export GOOGLE_GEMINI_BASE_URL=<genai base URL>` and `export GEMINI_API_KEY="$AIPLEX_TOKEN"` (Gemini CLI). For rotating OIDC / WIF tokens, run the loopback-only token proxy (`aiplex auth token-proxy <access-point> --listen 127.0.0.1:0`), which confines paths strictly to `/ap/<access-point>/` and `/otlp/v1/`, strips placeholder client API keys (`x-goog-api-key`, `x-api-key`, `api-key`), and injects a fresh `Authorization: Bearer` token from the CLI's signed-in context on each request without installing a local TLS CA. Antigravity log events (`antigravity.*`) sent to `/otlp/v1/logs` are also mapped into `source=reported` usage records.
+Gemini CLI and Antigravity have no file-based credential helper setting. For static or short-lived environment tokens, `aiplex connect` prints `export GOOGLE_GEMINI_BASE_URL=<genai base URL>` and `export GEMINI_API_KEY="$AIPLEX_TOKEN"` (Gemini CLI). For rotating OIDC / WIF tokens, run the loopback-only token proxy (`aiplex auth token-proxy <access-point> --listen 127.0.0.1:0`), which confines paths strictly to `/ap/<access-point>/` and `/otlp/v1/`, strips placeholder client API keys (`x-goog-api-key`, `x-api-key`, `api-key`), and injects the current, periodically refreshed `Authorization: Bearer` token from the CLI's signed-in context without installing a local TLS CA. Antigravity log events (`antigravity.*`) sent to `/otlp/v1/logs` are also mapped into `source=reported` usage records.
 
 The command ends with a "Still to do by hand" list of exactly the parts a file cannot hold.
 
@@ -72,6 +72,19 @@ Backups are exact copies of your original files, so they contain whatever secret
 ### Codex TOML
 
 TOML libraries drop comments and reorder keys, so the Codex file is edited as text. AIPlex owns two delimited blocks (`# >>> aiplex connect ...` and `# <<< aiplex connect ...`): top-level keys at the start of the file, and the tables at the end. Everything else is left byte for byte. An existing top-level `model` or `model_provider` line is commented out with `# aiplex disabled: `, not deleted. After editing, the whole file is parsed and compared with the original: if anything outside the blocks would differ, or the result is not valid TOML (for example you already have an `[otel]` table or your own `[model_providers.aiplex]`), the command refuses and writes nothing. Codex ignores `model_providers` and `otel` in a project `.codex/config.toml`, so `--scope project` is refused for Codex.
+
+The Responses provider and its owned paths come from the same structured
+fragment as a [ClientPlex plan](clientplex.md#shared-configuration-for-connect).
+Environment mode references `AIPLEX_TOKEN` with `env_key` and sets
+`requires_openai_auth = false`. Helper mode uses the provider's `auth` table,
+with `timeout_ms = 5000` and `refresh_interval_ms = 0`, and omits both competing
+environment/provider-auth settings. On the next reviewed write, an older
+helper block gains the explicit timing and drops `requires_openai_auth`.
+The writer does not take ownership of `web_search`; a user's existing preference
+and comment survive, even though a print-only registration plan defaults it to
+`disabled`. Backup, stale-preview checks and undo remain the same for either
+authentication mode. Direct Google Cloud configuration is a separate ClientPlex
+mode and is not rewritten into an AIPlex gateway provider.
 
 ### Branchyard
 
@@ -120,91 +133,176 @@ Prompt text stays off, as with any `--with-telemetry` target.
 
 ## Gemini Enterprise AI developer tools and Antigravity
 
-AIPlex fronts [Gemini Enterprise AI developer tools](https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools-settings)
-for Antigravity App, `agy` CLI and `antigravity-acp` (JetBrains and Zed) across both
-enterprise deployment modes (see [Google native agent governance](google-agent-governance.md#gemini-enterprise-ai-developer-tools-governance)
-and [Business AI Code surfaces](model-surfaces.md#google-cloud-business-ai-code-surfaces)):
+AIPlex implements selected model and control operations for Antigravity, including
+native [Business AI Code surfaces](model-surfaces.md#google-cloud-business-ai-code-surfaces)
+and a GenAI generation facade. That is different from intercepting every request
+an installed App, CLI, IDE, browser or tool process sends. `connect --write` for
+Antigravity changes **MCP only** and says so before the diff. Its model settings
+remain a reviewed, separately applied plan; ACP has no `--write` adapter.
 
 ### Antigravity Enterprise Gateway mode
 
-When an organization deploys AIPlex as an [Antigravity Enterprise Gateway](https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools/deploy-enterprise-gateway),
-an access point (`/ap/<id>`) serves every wire and control-plane path Antigravity
-clients call:
+The [documented enterprise gateway](https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools/deploy-enterprise-gateway)
+replaces normal Google sign-in. Google's centralized-service-account deployment
+uses PAYG rather than included seat quota. An AIPlex BAIC upstream is a separate
+implementation choice whose live entitlement and billing treatment remain
+unqualified. Do not infer subscription preservation from a successful protocol
+translation, WIF exchange, client registration or MCP handshake.
 
-- **Short GenAI paths:** `/ap/<id>/v1beta/models/<model>:*` (generation, streaming
-  generation, token counting) and `GET /ap/<id>/v1beta/models`.
-- **Full Gemini Platform paths:**
-  `/ap/<id>/v1beta1/projects/<project>/locations/<location>/publishers/<publisher>/models/<model>:*`
-  and `/ap/<id>/v1/projects/<project>/locations/<location>/publishers/<publisher>/models/<model>:*`.
-- **Native `businessaicode` paths:**
-  `/ap/<id>/<version>/projects/<project>/locations/<location>:*` (`v1`, `v1alpha`,
-  `v1beta`, `v1main`, etc.) plus `GET /ap/<id>/<version>:fetchLicenses`.
-- **Telemetry acknowledgment and unbuffered SSE:** `POST /ap/<id>/<version>:*`
-  (such as `:recordTelemetry` and `:sendTelemetry`, or custom `telemetry_ack_verbs`) verifies caller admission and
-  bounded JSON (default `<= 256 KiB`, configurable via `max_telemetry_body_bytes`), answering `200 {}` with zero model quota draw, while
-  streamed SSE responses emit `X-Accel-Buffering: no` (and
-  `Cache-Control: no-cache, no-transform`) and flush every frame immediately.
+An access point can serve these configured paths:
 
-**JetBrains and Zed `antigravity-acp` workaround (WIF and `$0` Vertex spend caps).**
-`antigravity-acp` in JetBrains and Zed does not support interactive Workforce
-Identity Federation (WIF) login, and direct `aiplatform.googleapis.com` projects
-either hit `$0` Vertex PAYG spend-cap blocks or lack synchronous per-team/per-model
-spend caps (Cloud Billing budgets only alert asynchronously). Run the loopback
-token proxy on the workstation, set `{"auth":{"type":"gateway"}}` in
-`~/.gemini/antigravity-acp/settings.json` alongside `AGY_LLM_GATEWAY_URL` and a
-placeholder `AGY_LLM_GATEWAY_API_KEY` (using the `genai` wire protocol), and apply
-the `antigravity-acp` fragment:
+- GenAI model discovery and selected short operations under
+  `/ap/<id>/v1beta/models/`, and configured full publisher/model paths.
+- Native BAIC operations under
+  `/ap/<id>/<version>/projects/<project>/locations/<location>:<verb>` and
+  selected global operations such as `:fetchLicenses`.
+- For a BAIC model surface, the short GenAI facade translates **generateContent
+  and streamGenerateContent** into the installed BAIC generation operation. It
+  does not expose every Gemini API operation or arbitrary upstream URL.
+- Selected telemetry acknowledgement verbs validate caller admission and bounded
+  JSON, then acknowledge without model execution. Native `:sendTelemetry` is
+  forwarded only to an explicitly configured BAIC operation; it is not a generic
+  acknowledgement. SSE responses are flushed by the gateway.
 
-```bash
-aiplex login --context prod
-aiplex auth token-proxy ide-ge --listen 127.0.0.1:8787
-export AGY_LLM_GATEWAY_URL="http://127.0.0.1:8787/ap/ide-ge"
-export AGY_LLM_GATEWAY_API_KEY="$AIPLEX_TOKEN"
-aiplex connect ide-ge --client antigravity-acp
+Every model, operation, identity and policy still needs an allowed server-side
+configuration. Unknown operations fail closed. The route catalog does not show
+which routes a particular installed client will actually use.
+
+### Environment variables and authentication
+
+The following sources were checked on **2026-12-04**. Vendor minimum versions are
+not a substitute for testing the version installed on the workstation.
+
+| Client path | Supported settings and environment | Scope and evidence |
+| --- | --- | --- |
+| Antigravity enterprise gateway | `gateway.enabled/url/wireProtocol` in managed settings; `AGY_LLM_GATEWAY_URL`, `AGY_LLM_GATEWAY_API_KEY`, `AGY_LLM_GATEWAY_WIRE_PROTOCOL`; optional `AGY_LLM_GATEWAY_CA_CERT` (`SSL_CERT_FILE` fallback), `AGY_LLM_GATEWAY_MODELS`, `AGY_LLM_GATEWAY_HEADERS` | [Google gateway configuration](https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools/connect-enterprise-gateway). App >=2.15.0, agy >=1.2.15, ACP >=1.3.0 are the documented gateway minimums. The wire is GenAI or OpenAI Chat; ACP is GenAI only. Gateway mode replaces Google sign-in. |
+| Antigravity with normal Google sign-in | `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` for supported components; corporate trust in the OS root store | [Google transport guidance](https://docs.cloud.google.com/docs/security/compliance/deploy-antigravity-us-public-sector). The Visual Studio extension is explicitly excluded from HTTP proxy support. Qualify each App/CLI/IDE build and enforce egress separately. No native BAIC endpoint-override variable is emitted by AIPlex. |
+| agy Gemini API-key provider | `modelProvider: "gemini"` in `~/.gemini/antigravity-cli/settings.json`, `GEMINI_API_KEY`, optional `GOOGLE_GEMINI_BASE_URL` | [Antigravity authentication](https://antigravity.google/docs/install). This selects a separate API-key flow without a Google account session. It is not a BAIC seat-sign-in override. The page specifies no minimum version for that setting; AIPlex's writer does not enable it. |
+| Gemini CLI API-key gateway | `security.auth.selectedType: "gemini-api-key"`, `GOOGLE_GEMINI_BASE_URL`, `GEMINI_API_KEY` | [Gemini configuration](https://geminicli.com/docs/reference/configuration/). The base URL applies to API-key authentication, not normal Google OAuth / Code Assist sign-in. The repository records a model turn with Gemini CLI 0.67.0; that does not qualify other client versions. |
+| Gemini CLI corporate proxy and CA | `HTTP_PROXY` / `HTTPS_PROXY`; `NODE_USE_SYSTEM_CA=1` where supported by the Node runtime, or `NODE_EXTRA_CA_CERTS` naming an approved CA file | [Enterprise proxy guidance](https://geminicli.com/docs/cli/enterprise/) and [TLS troubleshooting](https://geminicli.com/docs/resources/troubleshooting/). These are Node/Gemini transport settings, not Antigravity native BAIC endpoint controls. Tool subprocesses need their own network enforcement. |
+
+`AGY_LLM_GATEWAY_PROXY_URL` is described in the Antigravity
+[changelog](https://antigravity.google/docs/changelog) for gateway transport. It
+is not emitted here and is not treated as a normal Google-sign-in endpoint
+switch. Gemini CLI's `CODE_ASSIST_ENDPOINT` is documented for development and
+testing; AIPlex does not treat it as a supported Antigravity BAIC interception
+contract.
+
+To retain normal Google sign-in, keep the enterprise gateway disabled in the
+administrator and user settings and avoid the Gemini API-key provider override.
+Configure the approved corporate **forward proxy**, for example:
+
+```sh
+export HTTPS_PROXY="http://proxy.corp.example:3128"
+export HTTP_PROXY="$HTTPS_PROXY"
+export NO_PROXY="localhost,127.0.0.1,::1"
+agy
 ```
+
+This example preserves the client authentication choice; it does not establish
+mandatory inspection. An HTTPS CONNECT tunnel can carry encrypted payloads that
+the proxy cannot inspect. Certificate deployment, supported TLS inspection,
+fail-closed processing and restrictions on bypass routes are separate controls.
+Do not use AIPlex's reverse-proxy token listener as `HTTPS_PROXY`. See
+[enforced egress](enforced-egress.md).
+
+Managed administrator settings take precedence over gateway environment
+variables. Desktop launchers and IDE processes may not inherit a terminal's
+shell profile. For ACP, pass the gateway environment through the IDE agent
+configuration and deploy this **separate per-user** file:
 
 ```json
-{
-  "auth": {"type": "gateway"},
-  "gateway": {
-    "enabled": true,
-    "url": "http://127.0.0.1:8787/ap/ide-ge",
-    "wireProtocol": "genai"
-  },
-  "models": {
-    "defaultModelId": "gemini-3.8-flash-low"
-  }
-}
+{"auth":{"type":"gateway"}}
 ```
 
-`aiplex auth token-proxy` binds strictly to loopback, confines paths to
-`/ap/ide-ge/` and `/otlp/v1/`, strips placeholder `x-goog-api-key` / `x-api-key`
-headers, and injects a refreshed `Authorization: Bearer` WIF/OIDC token on every
-request without installing a local TLS CA (supporting `--ca-file` for enterprise internal PKI on the target AIPlex URL), while AIPlex routes to
-`businessaicode.googleapis.com` (or Vertex) and QuotaPlex enforces hard `$0` or
-bounded USD caps synchronously before dispatch.
+Its target is `~/.gemini/antigravity-acp/settings.json`; gateway/model policy
+belongs in the administrator settings file. Generated fragments do not verify
+that either file was loaded by the real IDE.
 
-### Business AI Code seat + overage mode (`businessaicode.googleapis.com`)
+### AIPlex credentials, loopback and IAP
 
-To preserve included Gemini Enterprise seat entitlements while still enforcing
-team model allowlists and hard overage caps:
+The token proxy can be used when a client cannot refresh an AIPlex credential
+itself. Run it in the developer's signed-in AIPlex context, then point only the
+intended gateway client at its chosen loopback URL. The listener confines paths
+to the selected access point and OTLP ingestion, replaces placeholder credentials
+with the current AIPlex bearer token, refreshes that token periodically, and
+refuses requests when it has no usable token. It is not a TLS-intercepting
+forward proxy, a Google sign-in session, or an IAP login bridge.
 
-1. Point the access point's models at a `google-businessaicode` surface configured
-   with `identity_ref` set to a `gcp-wif-sts` profile (`subject_token_source: "inbound_jwt"`)
-   and `billing_project` set to the overage billing project (sent as
-   `X-Goog-User-Project`).
-2. Authenticate developer workstations through `aiplex auth token-proxy` (or
-   `AGY_LLM_GATEWAY_API_KEY` holding a short-lived federated JWT). AIPlex exchanges
-   the caller's federated token via Google STS so `businessaicode.googleapis.com`
-   (or regional `businessaicode.<location>.rep.googleapis.com`) validates the
-   developer's seat license (`gcp-ge-standard-tier` / `gcp-ge-plus-tier`).
-3. Enforce multi-interval [QuotaPlex budgets](budgets.md): for example, a 7-day
-   (`168h`) rolling budget (`window: {"kind": "rolling", "hours": 168}`) per user
-   or team mirroring the Gemini Enterprise 7-day rolling seat pool, paired with a
-   separate strict daily or monthly PAYG cost budget on third-party partner models
-   (`claude-opus-5-5`, `claude-sonnet-5-5`) via `members.models`, plus per-team
-   model allowlists (`surface.models` and `llm:model:<experience>`) and omitting
-   `businessaicode.selfAssignLicense` so developers cannot self-assign seats.
+Antigravity gateway clients supply a gateway credential in `Authorization` and
+do not mint an identity token for an IAP audience. Putting a gateway key or a
+native Google access token in front of IAP does not solve that requirement.
+The [gateway deployment guidance](https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools/deploy-enterprise-gateway)
+warns about this authentication conflict. Use a separately supported edge
+identity arrangement and verify it with the intended client. These onboarding
+artifacts do not create one.
+
+### Custom BAIC upstream: implemented mechanics and qualification limit
+
+A configured `google-businessaicode` surface can use an explicit
+`gcp-wif-sts` identity profile with `subject_token_source: "inbound_jwt"`, pinned
+entitlement/model values, and an operator-selected billing project. The adapter
+validates its generation payload and uses the configured credential path.
+QuotaPlex can enforce configured model, token and monetary limits when their
+required pricing and usage semantics are available. Those limits do not model
+or attest to Google's included subscription pool.
+
+The BAIC routing, GenAI translation and WIF exchange have been tested against
+hermetic upstreams. Included seats, account licensing, overage allocation, live
+billing and actual ACP/App model turns need provider and installed-client
+qualification. No automatic "$0 Vertex cap workaround" or preservation of
+included seats is promised.
+
+## Managed Gemini and ACP deployment
+
+`aiplex mdm export` renders files; it does not apply MDM policy, start a daemon,
+log a developer in, or observe model traffic. For example:
+
+```sh
+aiplex mdm export --target files --os linux --access-point eng \
+  --base-url https://ai.example.com --context-name enterprise \
+  --clients gemini-cli,antigravity-acp --token-proxy \
+  --token-proxy-addr 127.0.0.1:18443 --out-dir ./mdm-bundle
+```
+
+The bundle now includes a `README.md`, structured `next_steps`, system settings,
+and a Gemini launcher. Review the files before deploying them. The launcher is
+installed as `/usr/local/bin/aiplex-gemini` on Linux/macOS or
+`C:\ProgramData\aiplex\bin\aiplex-gemini.ps1` on Windows. It sets the model URL and
+system-settings path for the child process, selects API-key authentication,
+and forwards normal Gemini arguments. It never writes credential values.
+
+Without `--token-proxy`, the launcher obtains the selected context's credential
+once using `aiplex --context NAME auth print-token`, refusing an empty, multiline
+or failed result. Ambient `AIPLEX_TOKEN`, `AIPLEX_URL` and `AIPLEX_CONTEXT` do not
+select a different helper credential. Developers must first sign in to the
+matching context and restart the launcher after token expiry. With
+`--token-proxy`, model, MCP and enabled telemetry URLs use the configured
+loopback listener; the launcher supplies a non-secret marker that the proxy
+replaces. Proxy addresses must be loopback with a fixed nonzero port. Remote
+AIPlex base URLs must use HTTPS and contain no credentials, query or fragment.
+
+Antigravity and ACP select the remote AIPlex URL when no daemon is requested;
+ACP no longer silently selects an unprovisioned loopback listener. Both select
+loopback only when the bundle includes its daemon definition. The export states
+how to supply gateway credentials to the actual process. Per-user ACP settings
+are intentionally not installed into an administrator's home by system scripts.
+
+After installing system files, each developer must sign in and activate the
+user-session daemon: load the launchd agent, enable the systemd user unit, or
+register and start the Windows scheduled task. Merely writing a plist, unit or
+XML task does not activate it. Verify the configured AIPlex executable path and
+listener. Local HTTP gateway acceptance, App/IDE inheritance, Windows task
+activation and actual installed-client behavior remain qualification steps.
+
+Managed Gemini settings require API-key authentication with
+`security.auth.enforcedType` as described in the
+[enterprise guide](https://geminicli.com/docs/cli/enterprise/). They are used with
+the companion launcher; a developer who can run another binary can bypass a
+launcher. MDM file-presence checks are not ownership/content checks and do not
+prove traffic enforcement. Match an authorized model request to managed usage,
+then test direct-provider denial and the required inspection failure path
+separately. MCP connectivity and reported telemetry are insufficient evidence.
 
 ## `aiplex mcp serve`
 
@@ -212,7 +310,7 @@ A stdio MCP server. Configure a client with the command `aiplex mcp serve` (for 
 
 | Tool | Returns |
 | --- | --- |
-| `whoami` | Principal, email, provider, groups, roles, scopes |
+| `whoami` | The API's whoami answer: principal, email, provider, groups, roles, scopes, the tenant the request resolved to, and the delegated actor and OAuth client when the token names them |
 | `list_access_points` | The access points visible to the caller (uses the overview roll-up for operators and falls back to caller-visible access points on `403` for non-operators) |
 | `get_connect_config` | What `aiplex connect` prints, for an access point and client |
 | `list_models` | The models an access point offers, their protocols and the base URLs |
@@ -229,7 +327,31 @@ A stdio MCP server. Configure a client with the command `aiplex mcp serve` (for 
 
 Every tool is annotated read-only (`readOnlyHint`), and there are no mutating tools. Usage queries are filtered to the caller's own principal. Unknown counts, costs, `cache_hit_ratio` and `uncached_input_tokens` stay unknown, as in the CLI. Tool errors carry the API's message and next steps, and tokens are scrubbed from both `content` and `structuredContent`. Diagnostics go to stderr; stdout carries only protocol messages.
 
-Protocol: the server answers `server/discover` and requests that carry the per-request `_meta` of the 2026-07-28 revision, and answers the `initialize` handshake of 2025-11-25 and 2025-06-18, which current harnesses use. A request naming any other version gets the `UnsupportedProtocolVersion` error listing the supported ones. To investigate a denial, call `usage_records` with `status` `denied`, inspect the record with `get_usage_record` (`error_class`, `tool_policy_rule`, `budget_ids`), and check `budget_status` or `whoami`.
+The pinned official MCP Go SDK owns protocol framing, negotiation, concurrent
+request handling and cancellation. AIPlex retains the qualified revisions
+`2026-07-28`, `2025-11-25` and `2025-06-18`. Legacy clients perform the
+`initialize` handshake; sessionless requests carry both
+`io.modelcontextprotocol/protocolVersion` and
+`io.modelcontextprotocol/clientCapabilities` in their per-request `_meta`.
+The server answers `server/discover`; an explicitly unsupported metadata version
+returns `UnsupportedProtocolVersion` with the supported revisions.
+
+Inbound newline-delimited frames have a 1 MiB limit, including their delimiter.
+A byte-counting reader enforces that bound before SDK decoding, including when
+the decoder reads ahead into a pipelined frame. A malformed or oversized frame
+closes the session with an error. Cancellation can interrupt a concurrent tool
+request and reaches its upstream API context; server cancellation also cancels
+active API requests before the SDK drains the session, then closes a closable
+input to unblock its reader. These behaviors are qualified locally with the official
+SDK and hermetic API fixtures in
+[MCP protocol tests](../internal/mcpserve/protocol_test.go) and
+[server tests](../internal/mcpserve/server_test.go). This is not a new live-client
+interoperability claim. Read-only tools, caller scoping, credential scrubbing and
+protocol-only stdout remain AIPlex's responsibility.
+
+To investigate a denial, call `usage_records` with `status` `denied`, inspect the
+record with `get_usage_record` (`error_class`, `tool_policy_rule`, `budget_ids`),
+and check `budget_status` or `whoami`.
 
 ## Integrations
 
@@ -244,7 +366,7 @@ A test walks the CLI's command tree and fails if any `aiplex` command or flag in
 
 Config shapes follow the vendors' documentation for Claude Code (settings, MCP, monitoring, authentication, plugins), Codex (config file and reference), Gemini CLI (MCP, configuration, extensions), Antigravity (`antigravity` and `antigravity-acp`, Enterprise Gateway and Business AI Code settings) and the MCP specification.
 
-Tested: file merging, diffs, backup, undo, idempotence and token absence (unit and end-to-end tests against `aiplex dev` with an isolated home), the MCP handshake, `tools/list` and tool calls over stdio, and `google-businessaicode` / Antigravity Enterprise Gateway routing, WIF STS token exchange, `aiplex auth token-proxy` and OTLP log ingestion against hermetic mock upstreams under `-race`. Live Google Cloud `businessaicode.googleapis.com` subscription endpoints and live JetBrains/Zed `antigravity-acp` sessions were not called in CI.
+Tested: file merging, diffs, backup, undo, idempotence and token absence (unit and end-to-end tests against `aiplex dev` with an isolated home), the MCP handshake, `tools/list` and tool calls over stdio, and `google-businessaicode` / Antigravity Enterprise Gateway routing, WIF STS token exchange, `aiplex auth token-proxy` and OTLP log ingestion against hermetic mock upstreams under `-race`. The managed Gemini POSIX launchers are executed with fake local credential/client programs to verify literal quoting, context selection, model/MCP/telemetry route consistency, failed-credential refusal and argument/exit-code preservation. Windows PowerShell and daemon definitions are rendered and checked as artifacts, not exercised on Windows/macOS hosts. Live Google Cloud `businessaicode.googleapis.com` subscription endpoints and live JetBrains/Zed `antigravity-acp` sessions were not called in CI.
 
 ### Observed with real clients
 

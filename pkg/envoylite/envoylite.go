@@ -6,15 +6,17 @@ package envoylite
 
 import (
 	"fmt"
+	"net"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
 const (
-	ModeStandalone   = "standalone"
+	ModeStandalone    = "standalone"
 	ModeDockerSidecar = "docker-compose"
-	ModeEnvoyGateway = "envoy-gateway"
+	ModeEnvoyGateway  = "envoy-gateway"
 )
 
 var idRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
@@ -35,6 +37,13 @@ type Request struct {
 	AccessPointID    string `json:"access_point_id,omitempty"`
 	Namespace        string `json:"namespace,omitempty"`
 	GatewayClassName string `json:"gateway_class_name,omitempty"`
+	// RequireAccessPoint exposes only access-point execution and exact health
+	// paths. Also enable AIPLEX_REQUIRE_ACCESS_POINT on the API: an edge route
+	// restriction alone cannot protect a directly reachable backend.
+	RequireAccessPoint bool `json:"require_access_point,omitempty"`
+	// ExternalProcessing calls an operator-managed Envoy gRPC processor. This
+	// is not a Model Armor REST endpoint or a deployment of the processor.
+	ExternalProcessing *ExternalProcessing `json:"external_processing,omitempty"`
 }
 
 // Artifact is one generated configuration file.
@@ -84,6 +93,9 @@ func Render(req Request) (Bundle, error) {
 	req.AIPlexUpstream = strings.TrimSpace(req.AIPlexUpstream)
 	if req.AIPlexUpstream == "" {
 		req.AIPlexUpstream = "http://127.0.0.1:8080"
+		if req.Mode == ModeDockerSidecar {
+			req.AIPlexUpstream = "http://aiplex-api:8080"
+		}
 	}
 	upHost, upPort, upTLS, err := parseHostPort(req.AIPlexUpstream)
 	if err != nil {
@@ -102,9 +114,12 @@ func Render(req Request) (Bundle, error) {
 			req.AuthzUpstream = req.AIPlexUpstream
 		} else {
 			req.AuthzUpstream = "http://127.0.0.1:9191"
+			if req.Mode == ModeDockerSidecar {
+				req.AuthzUpstream = "http://aiplex-authz:9191"
+			}
 		}
 	}
-	authzHost, authzPort, _, err := parseHostPort(req.AuthzUpstream)
+	authzHost, authzPort, authzTLS, err := parseHostPort(req.AuthzUpstream)
 	if err != nil {
 		return Bundle{}, fmt.Errorf("invalid authz_upstream: %w", err)
 	}
@@ -120,18 +135,42 @@ func Render(req Request) (Bundle, error) {
 	if req.GatewayClassName == "" {
 		req.GatewayClassName = "eg"
 	}
+	if req.AccessPointID != "" && !idRe.MatchString(req.AccessPointID) {
+		return Bundle{}, fmt.Errorf("invalid access_point_id")
+	}
+	if req.RequireAccessPoint && req.Mode == ModeEnvoyGateway {
+		return Bundle{}, fmt.Errorf("require_access_point needs standalone or docker-compose mode; configure restricted HTTPRoutes and AIPLEX_REQUIRE_ACCESS_POINT for Envoy Gateway")
+	}
+	if req.ExternalProcessing != nil {
+		cfg, err := req.ExternalProcessing.normalized(req)
+		if err != nil {
+			return Bundle{}, err
+		}
+		req.ExternalProcessing = &cfg
+	}
 
 	bundle := Bundle{
 		Name: req.Name,
 		Mode: req.Mode,
 		Notes: []string{
-			"Streaming SSE and WebSocket routes set route timeout: 0s and inject X-Accel-Buffering: no so token streams flush immediately.",
+			"Model routes have no total route timeout. Content hooks or an external processor can still buffer or refuse streamed responses; X-Accel-Buffering does not override their policy.",
 			"ext_authz is configured fail-closed (failure_mode_allow: false); an authz outage refuses traffic rather than admitting unverified callers.",
 			"No secrets or tokens are embedded in generated Envoy manifests; mount TLS certificates and shared authz tokens from your secret store.",
 		},
 	}
+	if req.RequireAccessPoint {
+		bundle.Notes = append(bundle.Notes, "This ingress exposes only access-point paths and GET/HEAD health probes. Enable AIPLEX_REQUIRE_ACCESS_POINT on the API, restrict direct backend ingress, and serve operator APIs on a separate protected ingress.")
+	}
+	if req.ExternalProcessing != nil {
+		bundle.Notes = append(bundle.Notes, "External processing is synchronous and fail-closed. Deploy and qualify the gRPC processor separately; a Model Armor REST URL cannot be used as its upstream. WebSocket upgrades are disabled.")
+		if req.ExternalProcessing.ResponseMode == ResponseBuffer {
+			bundle.Notes = append(bundle.Notes, "External processing buffers complete requests and responses within the configured limit. Streaming responses are released only after inspection; this does not preserve Antigravity's immediate SSE delivery contract.")
+		} else {
+			bundle.Notes = append(bundle.Notes, "Response bodies explicitly pass through without external inspection. This profile does not establish response DLP coverage.")
+		}
+	}
 
-	envoyYAML := renderEnvoyBootstrap(req, upHost, upPort, upTLS, authzHost, authzPort)
+	envoyYAML := renderEnvoyBootstrap(req, upHost, upPort, upTLS, authzHost, authzPort, authzTLS)
 	bundle.Artifacts = append(bundle.Artifacts, Artifact{
 		Path:        "envoy.yaml",
 		Format:      "yaml",
@@ -160,13 +199,16 @@ func Render(req Request) (Bundle, error) {
 
 func parseHostPort(raw string) (host string, port int, tls bool, err error) {
 	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return "", 0, false, fmt.Errorf("must be http(s)://host[:port]")
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.Opaque != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || (u.Path != "" && u.Path != "/") || strings.ContainsAny(raw, "\\\r\n\t ") {
+		return "", 0, false, fmt.Errorf("must be an http(s) origin without credentials, path, query or fragment")
 	}
 	host = u.Hostname()
+	if host == "" || (net.ParseIP(host) == nil && !validDNSName(host)) {
+		return "", 0, false, fmt.Errorf("invalid upstream host")
+	}
 	tls = u.Scheme == "https"
 	if p := u.Port(); p != "" {
-		_, err = fmt.Sscanf(p, "%d", &port)
+		port, err = strconv.Atoi(p)
 		if err != nil || port < 1 || port > 65535 {
 			return "", 0, false, fmt.Errorf("invalid port %q", p)
 		}
@@ -175,41 +217,78 @@ func parseHostPort(raw string) (host string, port int, tls bool, err error) {
 	} else {
 		port = 80
 	}
+	if strings.HasSuffix(u.Host, ":") {
+		return "", 0, false, fmt.Errorf("empty upstream port")
+	}
 	return host, port, tls, nil
 }
 
-func renderEnvoyBootstrap(req Request, upHost string, upPort int, upTLS bool, authzHost string, authzPort int) string {
+func validDNSName(host string) bool {
+	if len(host) > 253 {
+		return false
+	}
+	for _, label := range strings.Split(strings.TrimSuffix(host, "."), ".") {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for _, ch := range label {
+			if !(ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || ch == '-') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func renderEnvoyBootstrap(req Request, upHost string, upPort int, upTLS bool, authzHost string, authzPort int, authzTLS bool) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# AIPlex EnvoyLite standalone/sidecar bootstrap (%s)\n", req.Name)
 	fmt.Fprintf(&b, "admin:\n  address:\n    socket_address:\n      address: 127.0.0.1\n      port_value: %d\n\n", req.AdminPort)
 	b.WriteString("static_resources:\n  listeners:\n    - name: aiplex_edge\n      address:\n        socket_address:\n          address: 0.0.0.0\n")
 	fmt.Fprintf(&b, "          port_value: %d\n", req.ListenPort)
+	if req.ExternalProcessing != nil {
+		fmt.Fprintf(&b, "      per_connection_buffer_limit_bytes: %d\n", req.ExternalProcessing.MaxBodyBytes)
+	}
 	b.WriteString("      filter_chains:\n        - filters:\n            - name: envoy.filters.network.http_connection_manager\n              typed_config:\n")
 	b.WriteString("                \"@type\": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager\n")
 	b.WriteString("                stat_prefix: aiplex_edge\n")
 	b.WriteString("                use_remote_address: true\n")
 	b.WriteString("                stream_idle_timeout: 300s\n")
-	b.WriteString("                upgrade_configs:\n                  - upgrade_type: websocket\n")
+	if req.ExternalProcessing == nil {
+		b.WriteString("                upgrade_configs:\n                  - upgrade_type: websocket\n")
+	}
 	b.WriteString("                access_log:\n                  - name: envoy.access_loggers.stdout\n                    typed_config:\n")
 	b.WriteString("                      \"@type\": type.googleapis.com/envoy.extensions.access_loggers.stream.v3.StdoutAccessLog\n")
 	b.WriteString("                      log_format:\n                        json_format:\n")
-	b.WriteString("                          ts: \"%START_TIME%\"\n                          method: \"%REQ(:METHOD)%\"\n                          path: \"%REQ(X-ENVOY-ORIGINAL-PATH?:PATH)%\"\n")
+	// URLs can contain provider keys, signed upload parameters, or private
+	// resource names. Correlate by request ID without logging the raw target.
+	b.WriteString("                          ts: \"%START_TIME%\"\n                          method: \"%REQ(:METHOD)%\"\n                          upstream_cluster: \"%UPSTREAM_CLUSTER%\"\n")
 	b.WriteString("                          status: \"%RESPONSE_CODE%\"\n                          duration_ms: \"%DURATION%\"\n                          request_id: \"%REQ(X-REQUEST-ID)%\"\n")
 	b.WriteString("                          aiplex_request_id: \"%RESP(X-AIPLEX-REQUEST-ID)%\"\n                          traceparent: \"%REQ(TRACEPARENT)%\"\n")
 
 	b.WriteString("                route_config:\n                  name: aiplex_routes\n                  virtual_hosts:\n                    - name: aiplex\n                      domains: [\"*\"]\n")
 	b.WriteString("                      response_headers_to_add:\n                        - header:\n                            key: X-Accel-Buffering\n                            value: \"no\"\n                          append_action: OVERWRITE_IF_EXISTS_OR_ADD\n")
 	b.WriteString("                      routes:\n")
+	writeHealthRoutes(&b, req)
 	if req.AccessPointID != "" {
-		fmt.Fprintf(&b, "                        - match: { prefix: \"/ap/%s/\" }\n                          route: { cluster: aiplex_api, timeout: 0s }\n", req.AccessPointID)
+		writeAccessPointRoute(&b, "/ap/"+req.AccessPointID+"/", req)
 	}
-	b.WriteString("                        - match: { prefix: \"/ap/\" }\n                          route: { cluster: aiplex_api, timeout: 0s }\n")
-	b.WriteString("                        - match: { prefix: \"/llm/\" }\n                          route: { cluster: aiplex_api, timeout: 0s }\n")
-	b.WriteString("                        - match: { prefix: \"/mcp/\" }\n                          route: { cluster: aiplex_api, timeout: 0s }\n")
-	b.WriteString("                        - match: { prefix: \"/a2a/\" }\n                          route: { cluster: aiplex_api, timeout: 0s }\n")
-	b.WriteString("                        - match: { prefix: \"/otlp/\" }\n                          route: { cluster: aiplex_api, timeout: 30s }\n")
-	b.WriteString("                        - match: { prefix: \"/events/\" }\n                          route: { cluster: aiplex_api, timeout: 0s }\n")
-	b.WriteString("                        - match: { prefix: \"/\" }\n                          route: { cluster: aiplex_api, timeout: 60s }\n")
+	if req.AccessPointID == "" || !req.RequireAccessPoint {
+		writeAccessPointRoute(&b, "/ap/", req)
+	}
+	if req.RequireAccessPoint {
+		b.WriteString("                        - match: { prefix: \"/\" }\n                          direct_response:\n                            status: 403\n                            body: { inline_string: \"Use the configured AIPlex access point\" }\n")
+		if req.ExternalProcessing != nil {
+			b.WriteString("                          typed_per_filter_config:\n")
+			writeDisabledProcessor(&b)
+		}
+	} else {
+		for _, prefix := range []string{"/llm/", "/mcp/", "/a2a/", "/events/"} {
+			fmt.Fprintf(&b, "                        - match: { prefix: %q }\n                          route: { cluster: aiplex_api, timeout: 0s }\n", prefix)
+		}
+		b.WriteString("                        - match: { prefix: \"/otlp/\" }\n                          route: { cluster: aiplex_api, timeout: 30s }\n")
+		b.WriteString("                        - match: { prefix: \"/\" }\n                          route: { cluster: aiplex_api, timeout: 60s }\n")
+	}
 
 	b.WriteString("                http_filters:\n")
 	if req.EnableIAP {
@@ -219,7 +298,11 @@ func renderEnvoyBootstrap(req Request, upHost string, upPort int, upTLS bool, au
 		fmt.Fprintf(&b, "                          audiences: [%q]\n", req.IAPAudience)
 		b.WriteString("                          from_headers:\n                            - name: X-Goog-Iap-Jwt-Assertion\n")
 		b.WriteString("                          forward: true\n                          remote_jwks:\n                            http_uri:\n                              uri: \"https://www.gstatic.com/iap/verify/public_key-jwk\"\n                              cluster: google_iap_jwks\n                              timeout: 5s\n                            cache_duration: 300s\n")
-		b.WriteString("                      rules:\n                        - match: { prefix: \"/healthz\" }\n                        - match: { prefix: \"/readyz\" }\n                        - match: { prefix: \"/\" }\n                          requires: { provider_name: google_iap }\n")
+		b.WriteString("                      rules:\n")
+		for _, path := range []string{"/healthz", "/readyz"} {
+			fmt.Fprintf(&b, "                        - match:\n                            path: %q\n                            headers:\n                              - name: :method\n                                string_match: { safe_regex: { regex: \"GET|HEAD\" } }\n", path)
+		}
+		b.WriteString("                        - match: { prefix: \"/\" }\n                          requires: { provider_name: google_iap }\n")
 	}
 	if req.AuthzMode != "none" {
 		pathPrefix := "/authorize"
@@ -229,19 +312,35 @@ func renderEnvoyBootstrap(req Request, upHost string, upPort int, upTLS bool, au
 		b.WriteString("                  - name: envoy.filters.http.ext_authz\n                    typed_config:\n")
 		b.WriteString("                      \"@type\": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthz\n")
 		b.WriteString("                      transport_api_version: V3\n                      failure_mode_allow: false\n")
-		b.WriteString("                      with_request_body:\n                        max_request_bytes: 65536\n                        allow_partial_message: false\n                        pack_as_bytes: true\n")
+		if req.AuthzMode == "aiplex-authz" {
+			b.WriteString("                      with_request_body:\n                        max_request_bytes: 65536\n                        allow_partial_message: false\n                        pack_as_bytes: true\n")
+		}
 		b.WriteString("                      http_service:\n                        server_uri:\n")
-		fmt.Fprintf(&b, "                          uri: \"http://%s:%d\"\n                          cluster: aiplex_authz\n                          timeout: 2s\n", authzHost, authzPort)
+		fmt.Fprintf(&b, "                          uri: %q\n                          cluster: aiplex_authz\n                          timeout: 2s\n", req.AuthzUpstream)
 		fmt.Fprintf(&b, "                        path_prefix: %q\n", pathPrefix)
 		b.WriteString("                        authorization_request:\n                          allowed_headers:\n                            patterns:\n                              - exact: authorization\n                              - exact: x-goog-iap-jwt-assertion\n                              - exact: traceparent\n                              - exact: x-request-id\n                              - exact: content-type\n")
+		if req.AuthzMode == "aiplex-api" {
+			// Native SDKs carry the AIPlex caller token in their own key
+			// header. The API applies the same path-bound normalization and
+			// ambiguity checks to the original authorization-request suffix.
+			b.WriteString("                              - exact: x-api-key\n                              - exact: x-goog-api-key\n                              - exact: api-key\n                              - exact: anthropic-version\n")
+		}
 		b.WriteString("                        authorization_response:\n                          allowed_upstream_headers:\n                            patterns:\n                              - exact: x-jwt-sub\n                              - exact: x-aiplex-caller-kind\n                              - exact: x-aiplex-tenant\n")
+	}
+	if req.ExternalProcessing != nil {
+		writeExternalProcessingFilter(&b, *req.ExternalProcessing)
 	}
 	b.WriteString("                  - name: envoy.filters.http.router\n                    typed_config:\n                      \"@type\": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router\n\n")
 
 	b.WriteString("  clusters:\n")
 	writeCluster(&b, "aiplex_api", upHost, upPort, upTLS)
 	if req.AuthzMode != "none" {
-		writeCluster(&b, "aiplex_authz", authzHost, authzPort, false)
+		writeCluster(&b, "aiplex_authz", authzHost, authzPort, authzTLS)
+	}
+	if req.ExternalProcessing != nil {
+		host, port, tls, _ := parseHostPort(req.ExternalProcessing.Upstream)
+		writeCluster(&b, "aiplex_ext_proc", host, port, tls)
+		b.WriteString("      typed_extension_protocol_options:\n        envoy.extensions.upstreams.http.v3.HttpProtocolOptions:\n          \"@type\": type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions\n          explicit_http_config:\n            http2_protocol_options: {}\n")
 	}
 	if req.EnableIAP {
 		writeCluster(&b, "google_iap_jwks", "www.gstatic.com", 443, true)
@@ -253,11 +352,19 @@ func writeCluster(b *strings.Builder, name, host string, port int, tls bool) {
 	fmt.Fprintf(b, "    - name: %s\n      type: LOGICAL_DNS\n      connect_timeout: 5s\n      lb_policy: ROUND_ROBIN\n", name)
 	b.WriteString("      circuit_breakers:\n        thresholds:\n          - max_connections: 1024\n            max_pending_requests: 1024\n            max_requests: 2048\n")
 	b.WriteString("      load_assignment:\n        cluster_name: " + name + "\n        endpoints:\n          - lb_endpoints:\n              - endpoint:\n                  address:\n                    socket_address:\n")
-	fmt.Fprintf(b, "                      address: %s\n                      port_value: %d\n", host, port)
+	fmt.Fprintf(b, "                      address: %q\n                      port_value: %d\n", host, port)
 	if tls {
 		b.WriteString("      transport_socket:\n        name: envoy.transport_sockets.tls\n        typed_config:\n")
 		b.WriteString("          \"@type\": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext\n")
-		fmt.Fprintf(b, "          sni: %s\n", host)
+		if net.ParseIP(host) == nil {
+			fmt.Fprintf(b, "          sni: %q\n", host)
+		}
+		b.WriteString("          common_tls_context:\n            validation_context:\n              trusted_ca:\n                filename: /etc/ssl/certs/ca-certificates.crt\n              match_typed_subject_alt_names:\n")
+		sanType := "DNS"
+		if net.ParseIP(host) != nil {
+			sanType = "IP_ADDRESS"
+		}
+		fmt.Fprintf(b, "                - san_type: %s\n                  matcher: { exact: %q }\n", sanType, host)
 	}
 }
 
@@ -272,15 +379,22 @@ func renderDockerCompose(req Request) string {
 	}
 	b.WriteString("\n  aiplex-api:\n    image: ghcr.io/vamsiramakrishnan/aiplex-api:latest\n    environment:\n")
 	b.WriteString("      AIPLEX_STORAGE_BACKEND: sqlite\n      AIPLEX_SQLITE_PATH: /data/aiplex.db\n      LOG_FORMAT: json\n")
+	_, apiPort, _, _ := parseHostPort(req.AIPlexUpstream)
+	fmt.Fprintf(&b, "      PORT: %q\n", strconv.Itoa(apiPort))
 	if req.EnableIAP {
-		fmt.Fprintf(&b, "      AIPLEX_IAP_ENABLED: \"true\"\n      AIPLEX_IAP_AUDIENCE: %q\n", req.IAPAudience)
+		fmt.Fprintf(&b, "      AIPLEX_IAP_ENABLED: \"true\"\n      AIPLEX_IAP_REQUIRED: \"true\"\n      AIPLEX_IAP_AUDIENCE: %q\n", req.IAPAudience)
+	}
+	if req.RequireAccessPoint {
+		b.WriteString("      AIPLEX_REQUIRE_ACCESS_POINT: \"true\"\n")
 	}
 	if req.EnableOTLP {
 		fmt.Fprintf(&b, "      OTEL_EXPORTER_OTLP_ENDPOINT: %q\n", req.OTLPEndpoint)
 	}
 	b.WriteString("    volumes:\n      - aiplex-data:/data\n")
 	if req.AuthzMode == "aiplex-authz" {
-		b.WriteString("\n  aiplex-authz:\n    image: ghcr.io/vamsiramakrishnan/aiplex-authz:latest\n    environment:\n      AUTHZ_BIND: 0.0.0.0\n      PORT: \"9191\"\n")
+		_, authzPort, _, _ := parseHostPort(req.AuthzUpstream)
+		b.WriteString("\n  aiplex-authz:\n    image: ghcr.io/vamsiramakrishnan/aiplex-authz:latest\n    environment:\n      AUTHZ_BIND: 0.0.0.0\n")
+		fmt.Fprintf(&b, "      PORT: %q\n", strconv.Itoa(authzPort))
 		if req.EnableIAP {
 			fmt.Fprintf(&b, "      IAP_ENABLED: \"true\"\n      IAP_AUDIENCE: %q\n", req.IAPAudience)
 		}
@@ -297,6 +411,10 @@ func renderEnvoyGatewayManifest(req Request) string {
 		pathPrefix = "/internal/envoy/authorize"
 		serviceName = "aiplex-api"
 		servicePort = 8080
+	}
+	bodySetting := ""
+	if req.AuthzMode == "aiplex-authz" {
+		bodySetting = "    bodyToExtAuth:\n      maxRequestBytes: 65536\n"
 	}
 	return fmt.Sprintf(`apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
@@ -331,7 +449,5 @@ spec:
         - x-jwt-sub
         - x-aiplex-caller-kind
         - x-aiplex-tenant
-    bodyToExtAuth:
-      maxRequestBytes: 65536
-`, req.Name, req.Namespace, req.GatewayClassName, req.ListenPort, req.Name, req.Namespace, req.Name, serviceName, servicePort, pathPrefix)
+%s`, req.Name, req.Namespace, req.GatewayClassName, req.ListenPort, req.Name, req.Namespace, req.Name, serviceName, servicePort, pathPrefix, bodySetting)
 }

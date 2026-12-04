@@ -1,0 +1,2431 @@
+// Generated from schemas/control-plane/openapi.json. Do not edit.
+// Regenerate with npm --prefix sdk/typescript run generate:contract.
+
+export interface paths {
+    "/api/v1/access-points/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Operators receive full resource records; other admitted callers receive reduced views. limit or cursor opts into a page envelope; no paging keys retains the legacy array. */
+        get: operations["listAccessPoints"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/access-points/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getAccessPoint"];
+        /** @description Create at revision 0 or replace the complete saved spec at its current revision. This is not a PATCH; omitted policy fields are removed. Unknown fields are rejected by this server version. */
+        put: operations["putAccessPoint"];
+        post?: never;
+        delete: operations["deleteAccessPoint"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/budgets/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listBudgets"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/budgets/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["previewBudget"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/budgets/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getBudget"];
+        put: operations["putBudget"];
+        post?: never;
+        delete: operations["deleteBudget"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/budgets/{id}/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getBudgetStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/modules/capabilities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Availability is explanatory metadata, never authorization. Missing or unavailable capability data must not enable an action. */
+        get: operations["listCapabilities"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/usage/records": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["queryUsageRecords"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/usage/records/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getUsageRecord"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/usage/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["summarizeUsage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+}
+export type webhooks = Record<string, never>;
+export interface components {
+    schemas: {
+        /** APIError */
+        APIError: {
+            code: string;
+            message: string;
+            details?: {
+                [key: string]: unknown;
+            };
+            request_id?: string;
+            trace_id?: string;
+        };
+        /** AccessPoint */
+        AccessPoint: {
+            id: string;
+            display_name?: string;
+            caller_kinds: null | string[];
+            subjects: {
+                groups?: null | {
+                    source: string;
+                    id: string;
+                }[];
+                principals?: null | string[];
+                agents?: null | string[];
+                client_registrations?: null | string[];
+            };
+            models?: null | {
+                name: string;
+                surface_ref?: string;
+                native_model?: string;
+                backends?: null | {
+                    surface_ref: string;
+                    native_model: string;
+                    weight?: null | number;
+                    priority?: number;
+                }[];
+                routing?: null | {
+                    strategy?: string;
+                    retry?: null | {
+                        max_attempts?: number;
+                        on?: null | string[];
+                        /** Format: int64 */
+                        base_backoff_ms?: number;
+                        /** Format: int64 */
+                        max_backoff_ms?: number;
+                        /** Format: int64 */
+                        max_retry_after_ms?: number;
+                    };
+                    fallback?: null | {
+                        disabled?: boolean;
+                        on?: null | string[];
+                        on_quota_denied?: string;
+                    };
+                    breaker?: null | {
+                        disabled?: boolean;
+                        failure_threshold?: number;
+                        /** Format: int64 */
+                        open_ms?: number;
+                    };
+                    lowest_cost?: null | {
+                        input_weight?: number;
+                        output_weight?: number;
+                        require_price?: boolean;
+                    };
+                    /** Format: int64 */
+                    deadline_ms?: number;
+                };
+                cache?: null | {
+                    ttl: string;
+                    scope?: string;
+                    /** Format: int64 */
+                    max_entry_bytes?: number;
+                };
+            }[];
+            tools?: null | {
+                connection_ref: string;
+                expose?: null | string[];
+                rules?: null | {
+                    id: string;
+                    description?: string;
+                    when: string;
+                    effect: string;
+                    message?: string;
+                }[];
+            }[];
+            skills?: null | {
+                instance_ref: string;
+            }[];
+            agents?: null | {
+                name: string;
+                connection_ref: string;
+            }[];
+            min_skill_trust_tier?: string;
+            min_agent_trust_tier?: string;
+            skill_rules?: null | {
+                id: string;
+                description?: string;
+                when: string;
+                effect: string;
+                message?: string;
+            }[];
+            agent_rules?: null | {
+                id: string;
+                description?: string;
+                when: string;
+                effect: string;
+                message?: string;
+            }[];
+            qos?: null | {
+                class: string;
+                weight?: number;
+                scope?: string;
+                limits?: null | {
+                    /** Format: int64 */
+                    requests_per_minute?: number;
+                    /** Format: int64 */
+                    tokens_per_minute?: number;
+                    /** Format: int64 */
+                    concurrency?: number;
+                };
+                budget_refs?: null | string[];
+            };
+            project?: string;
+            labels?: {
+                [key: string]: string;
+            };
+            telemetry_ack_verbs?: null | string[];
+            /** Format: int64 */
+            max_telemetry_body_bytes?: number;
+        };
+        /** AccessPointAgent */
+        AccessPointAgent: {
+            name: string;
+            connection_ref: string;
+        };
+        AccessPointCallerView: {
+            id: string;
+            display_name?: string;
+            endpoints: null | {
+                kind: string;
+                url: string;
+            }[];
+        };
+        /** @description Operators receive a full resource record; admitted nonoperators receive only the caller view. Typed record SDK methods require operator access. */
+        AccessPointDetail: components["schemas"]["AccessPointRecord"] | components["schemas"]["AccessPointCallerView"];
+        /** AccessPointLimit */
+        AccessPointLimit: {
+            /** Format: int64 */
+            requests_per_minute?: number;
+            /** Format: int64 */
+            tokens_per_minute?: number;
+            /** Format: int64 */
+            concurrency?: number;
+        };
+        AccessPointList: ((components["schemas"]["AccessPointRecord"] | components["schemas"]["AccessPointCallerView"])[] | null) | components["schemas"]["AccessPointPage"];
+        /** AccessPointModel */
+        AccessPointModel: {
+            name: string;
+            surface_ref?: string;
+            native_model?: string;
+            backends?: null | {
+                surface_ref: string;
+                native_model: string;
+                weight?: null | number;
+                priority?: number;
+            }[];
+            routing?: null | {
+                strategy?: string;
+                retry?: null | {
+                    max_attempts?: number;
+                    on?: null | string[];
+                    /** Format: int64 */
+                    base_backoff_ms?: number;
+                    /** Format: int64 */
+                    max_backoff_ms?: number;
+                    /** Format: int64 */
+                    max_retry_after_ms?: number;
+                };
+                fallback?: null | {
+                    disabled?: boolean;
+                    on?: null | string[];
+                    on_quota_denied?: string;
+                };
+                breaker?: null | {
+                    disabled?: boolean;
+                    failure_threshold?: number;
+                    /** Format: int64 */
+                    open_ms?: number;
+                };
+                lowest_cost?: null | {
+                    input_weight?: number;
+                    output_weight?: number;
+                    require_price?: boolean;
+                };
+                /** Format: int64 */
+                deadline_ms?: number;
+            };
+            cache?: null | {
+                ttl: string;
+                scope?: string;
+                /** Format: int64 */
+                max_entry_bytes?: number;
+            };
+        };
+        /** @description Continue while next_cursor is present, including an empty records page. scanned counts backend work, not total matches. */
+        AccessPointPage: {
+            next_cursor?: string;
+            records: (components["schemas"]["AccessPointRecord"] | components["schemas"]["AccessPointCallerView"])[] | null;
+            scanned?: number;
+        };
+        /** AccessPointQoS */
+        AccessPointQoS: {
+            class: string;
+            weight?: number;
+            scope?: string;
+            limits?: null | {
+                /** Format: int64 */
+                requests_per_minute?: number;
+                /** Format: int64 */
+                tokens_per_minute?: number;
+                /** Format: int64 */
+                concurrency?: number;
+            };
+            budget_refs?: null | string[];
+        };
+        /** AccessPointRecord */
+        AccessPointRecord: {
+            tenant_id: string;
+            kind: string;
+            id: string;
+            /** Format: uint64 */
+            revision: number;
+            spec: {
+                id: string;
+                display_name?: string;
+                caller_kinds: null | string[];
+                subjects: {
+                    groups?: null | {
+                        source: string;
+                        id: string;
+                    }[];
+                    principals?: null | string[];
+                    agents?: null | string[];
+                    client_registrations?: null | string[];
+                };
+                models?: null | {
+                    name: string;
+                    surface_ref?: string;
+                    native_model?: string;
+                    backends?: null | {
+                        surface_ref: string;
+                        native_model: string;
+                        weight?: null | number;
+                        priority?: number;
+                    }[];
+                    routing?: null | {
+                        strategy?: string;
+                        retry?: null | {
+                            max_attempts?: number;
+                            on?: null | string[];
+                            /** Format: int64 */
+                            base_backoff_ms?: number;
+                            /** Format: int64 */
+                            max_backoff_ms?: number;
+                            /** Format: int64 */
+                            max_retry_after_ms?: number;
+                        };
+                        fallback?: null | {
+                            disabled?: boolean;
+                            on?: null | string[];
+                            on_quota_denied?: string;
+                        };
+                        breaker?: null | {
+                            disabled?: boolean;
+                            failure_threshold?: number;
+                            /** Format: int64 */
+                            open_ms?: number;
+                        };
+                        lowest_cost?: null | {
+                            input_weight?: number;
+                            output_weight?: number;
+                            require_price?: boolean;
+                        };
+                        /** Format: int64 */
+                        deadline_ms?: number;
+                    };
+                    cache?: null | {
+                        ttl: string;
+                        scope?: string;
+                        /** Format: int64 */
+                        max_entry_bytes?: number;
+                    };
+                }[];
+                tools?: null | {
+                    connection_ref: string;
+                    expose?: null | string[];
+                    rules?: null | {
+                        id: string;
+                        description?: string;
+                        when: string;
+                        effect: string;
+                        message?: string;
+                    }[];
+                }[];
+                skills?: null | {
+                    instance_ref: string;
+                }[];
+                agents?: null | {
+                    name: string;
+                    connection_ref: string;
+                }[];
+                min_skill_trust_tier?: string;
+                min_agent_trust_tier?: string;
+                skill_rules?: null | {
+                    id: string;
+                    description?: string;
+                    when: string;
+                    effect: string;
+                    message?: string;
+                }[];
+                agent_rules?: null | {
+                    id: string;
+                    description?: string;
+                    when: string;
+                    effect: string;
+                    message?: string;
+                }[];
+                qos?: null | {
+                    class: string;
+                    weight?: number;
+                    scope?: string;
+                    limits?: null | {
+                        /** Format: int64 */
+                        requests_per_minute?: number;
+                        /** Format: int64 */
+                        tokens_per_minute?: number;
+                        /** Format: int64 */
+                        concurrency?: number;
+                    };
+                    budget_refs?: null | string[];
+                };
+                project?: string;
+                labels?: {
+                    [key: string]: string;
+                };
+                telemetry_ack_verbs?: null | string[];
+                /** Format: int64 */
+                max_telemetry_body_bytes?: number;
+            };
+        };
+        /** AccessPointSkill */
+        AccessPointSkill: {
+            instance_ref: string;
+        };
+        /** AccessPointSubjects */
+        AccessPointSubjects: {
+            groups?: null | {
+                source: string;
+                id: string;
+            }[];
+            principals?: null | string[];
+            agents?: null | string[];
+            client_registrations?: null | string[];
+        };
+        /** AccessPointTool */
+        AccessPointTool: {
+            connection_ref: string;
+            expose?: null | string[];
+            rules?: null | {
+                id: string;
+                description?: string;
+                when: string;
+                effect: string;
+                message?: string;
+            }[];
+        };
+        /** Budget */
+        Budget: {
+            id: string;
+            display_name?: string;
+            parent?: string;
+            limit?: {
+                unit: string;
+                currency?: string;
+                amount: string;
+            };
+            window?: {
+                kind: string;
+                unit?: string;
+                time_zone?: string;
+                hours?: number;
+                minutes?: number;
+                day_of_month?: number;
+                weekday?: string;
+                reset_hour?: null | number;
+            };
+            windows?: null | {
+                id: string;
+                limit: {
+                    unit: string;
+                    currency?: string;
+                    amount: string;
+                };
+                window: {
+                    kind: string;
+                    unit?: string;
+                    time_zone?: string;
+                    hours?: number;
+                    minutes?: number;
+                    day_of_month?: number;
+                    weekday?: string;
+                    reset_hour?: null | number;
+                };
+            }[];
+            members?: {
+                groups?: null | {
+                    source: string;
+                    id: string;
+                }[];
+                principals?: null | string[];
+                agents?: null | string[];
+                client_registrations?: null | string[];
+                access_points?: null | string[];
+                projects?: null | string[];
+                providers?: null | string[];
+                models?: null | string[];
+            };
+            partition?: string;
+            override_group?: string;
+            precedence?: number;
+            on_unknown_cost?: string;
+            include_tool_calls?: boolean;
+            include_agent_calls?: boolean;
+            include_skill_calls?: boolean;
+            thresholds?: null | number[];
+        };
+        BudgetList: (components["schemas"]["BudgetRecord"][] | null) | components["schemas"]["BudgetPage"];
+        /** @description Continue while next_cursor is present, including an empty records page. scanned counts backend work, not total matches. */
+        BudgetPage: {
+            next_cursor?: string;
+            records: components["schemas"]["BudgetRecord"][] | null;
+            scanned?: number;
+        };
+        /** BudgetPreview */
+        BudgetPreview: {
+            hypothetical: boolean;
+            plane: string;
+            access_point?: string;
+            project?: string;
+            draws: null | {
+                id: string;
+                display_name?: string;
+                parent?: string;
+                direct: boolean;
+                reasons?: null | string[];
+                via_child?: string;
+                unit: string;
+                currency?: string;
+                limit: string;
+                window: {
+                    kind: string;
+                    unit?: string;
+                    time_zone?: string;
+                    hours?: number;
+                    minutes?: number;
+                    day_of_month?: number;
+                    weekday?: string;
+                    reset_hour?: null | number;
+                };
+                windows?: null | {
+                    id: string;
+                    limit: {
+                        unit: string;
+                        currency?: string;
+                        amount: string;
+                    };
+                    window: {
+                        kind: string;
+                        unit?: string;
+                        time_zone?: string;
+                        hours?: number;
+                        minutes?: number;
+                        day_of_month?: number;
+                        weekday?: string;
+                        reset_hour?: null | number;
+                    };
+                }[];
+                partition?: string;
+                override_group?: string;
+                precedence?: number;
+                draft?: boolean;
+                include_tool_calls?: boolean;
+                include_agent_calls?: boolean;
+                include_skill_calls?: boolean;
+            }[];
+            skipped: null | {
+                id: string;
+                reason: string;
+            }[];
+            draft?: null | {
+                valid: boolean;
+                field?: string;
+                error?: string;
+            };
+            notes: null | string[];
+        };
+        /** BudgetPreviewRequest */
+        BudgetPreviewRequest: {
+            subject: {
+                principal?: string;
+                groups?: null | {
+                    source: string;
+                    id: string;
+                }[];
+                actor_groups?: null | {
+                    source: string;
+                    id: string;
+                }[];
+                agent?: string;
+                client?: string;
+            };
+            access_point?: string;
+            plane?: string;
+            provider?: string;
+            model?: string;
+            draft?: null | {
+                id: string;
+                display_name?: string;
+                parent?: string;
+                limit?: {
+                    unit: string;
+                    currency?: string;
+                    amount: string;
+                };
+                window?: {
+                    kind: string;
+                    unit?: string;
+                    time_zone?: string;
+                    hours?: number;
+                    minutes?: number;
+                    day_of_month?: number;
+                    weekday?: string;
+                    reset_hour?: null | number;
+                };
+                windows?: null | {
+                    id: string;
+                    limit: {
+                        unit: string;
+                        currency?: string;
+                        amount: string;
+                    };
+                    window: {
+                        kind: string;
+                        unit?: string;
+                        time_zone?: string;
+                        hours?: number;
+                        minutes?: number;
+                        day_of_month?: number;
+                        weekday?: string;
+                        reset_hour?: null | number;
+                    };
+                }[];
+                members?: {
+                    groups?: null | {
+                        source: string;
+                        id: string;
+                    }[];
+                    principals?: null | string[];
+                    agents?: null | string[];
+                    client_registrations?: null | string[];
+                    access_points?: null | string[];
+                    projects?: null | string[];
+                    providers?: null | string[];
+                    models?: null | string[];
+                };
+                partition?: string;
+                override_group?: string;
+                precedence?: number;
+                on_unknown_cost?: string;
+                include_tool_calls?: boolean;
+                include_agent_calls?: boolean;
+                include_skill_calls?: boolean;
+                thresholds?: null | number[];
+            };
+        };
+        /** BudgetRecord */
+        BudgetRecord: {
+            tenant_id: string;
+            kind: string;
+            id: string;
+            /** Format: uint64 */
+            revision: number;
+            spec: {
+                id: string;
+                display_name?: string;
+                parent?: string;
+                limit?: {
+                    unit: string;
+                    currency?: string;
+                    amount: string;
+                };
+                window?: {
+                    kind: string;
+                    unit?: string;
+                    time_zone?: string;
+                    hours?: number;
+                    minutes?: number;
+                    day_of_month?: number;
+                    weekday?: string;
+                    reset_hour?: null | number;
+                };
+                windows?: null | {
+                    id: string;
+                    limit: {
+                        unit: string;
+                        currency?: string;
+                        amount: string;
+                    };
+                    window: {
+                        kind: string;
+                        unit?: string;
+                        time_zone?: string;
+                        hours?: number;
+                        minutes?: number;
+                        day_of_month?: number;
+                        weekday?: string;
+                        reset_hour?: null | number;
+                    };
+                }[];
+                members?: {
+                    groups?: null | {
+                        source: string;
+                        id: string;
+                    }[];
+                    principals?: null | string[];
+                    agents?: null | string[];
+                    client_registrations?: null | string[];
+                    access_points?: null | string[];
+                    projects?: null | string[];
+                    providers?: null | string[];
+                    models?: null | string[];
+                };
+                partition?: string;
+                override_group?: string;
+                precedence?: number;
+                on_unknown_cost?: string;
+                include_tool_calls?: boolean;
+                include_agent_calls?: boolean;
+                include_skill_calls?: boolean;
+                thresholds?: null | number[];
+            };
+        };
+        /** BudgetStatus */
+        BudgetStatus: {
+            id: string;
+            display_name?: string;
+            parent?: string;
+            unit: string;
+            currency?: string;
+            limit: string;
+            spent: string;
+            reserved: string;
+            remaining: string;
+            over_limit?: boolean;
+            window: {
+                start: string;
+                end: string;
+            };
+            windows?: null | {
+                id: string;
+                limit: string;
+                spent: string;
+                reserved: string;
+                remaining: string;
+                over_limit?: boolean;
+                window: {
+                    start: string;
+                    end: string;
+                };
+            }[];
+            partition?: string;
+            scope_key?: string;
+            include_tool_calls?: boolean;
+            include_agent_calls?: boolean;
+            include_skill_calls?: boolean;
+            override_group?: string;
+            precedence?: number;
+            /** Format: int64 */
+            unknown_cost_requests?: null | number;
+            on_unknown_cost?: string;
+            thresholds?: null | number[];
+            threshold_events?: null | {
+                percent: number;
+                at: string;
+                consumed: string;
+            }[];
+            children?: null | {
+                id: string;
+                display_name?: string;
+                unit: string;
+                currency?: string;
+                limit: string;
+                spent: string;
+                reserved: string;
+                remaining: string;
+            }[];
+            top_spenders?: null | {
+                principal_id: string;
+                display?: string;
+                /** Format: int64 */
+                requests: number;
+                tokens?: {
+                    [key: string]: number;
+                };
+                cost?: null | {
+                    currency: string;
+                    basis: string;
+                    amount: string;
+                    scale: number;
+                    /** Format: int64 */
+                    records: number;
+                    exact?: string;
+                }[];
+                /** Format: int64 */
+                unknown_cost_records: number;
+            }[];
+            notes?: null | string[];
+        };
+        /** CapabilityAvailability */
+        CapabilityAvailability: {
+            id: string;
+            module: string;
+            enabled: boolean;
+            configured: boolean;
+            ready: boolean;
+            simulated: boolean;
+            state: string;
+            reason_code?: string;
+            reason?: string;
+        };
+        /** CapabilityList */
+        CapabilityList: {
+            capabilities: null | {
+                id: string;
+                module: string;
+                enabled: boolean;
+                configured: boolean;
+                ready: boolean;
+                simulated: boolean;
+                state: string;
+                reason_code?: string;
+                reason?: string;
+            }[];
+        };
+        /** PolicyRule */
+        PolicyRule: {
+            id: string;
+            description?: string;
+            when: string;
+            effect: string;
+            message?: string;
+        };
+        /** ResponseCache */
+        ResponseCache: {
+            ttl: string;
+            scope?: string;
+            /** Format: int64 */
+            max_entry_bytes?: number;
+        };
+        /** RoutingBackend */
+        RoutingBackend: {
+            surface_ref: string;
+            native_model: string;
+            weight?: null | number;
+            priority?: number;
+        };
+        /** UsageCost */
+        UsageCost: {
+            basis: string;
+            currency?: string;
+            amount?: string;
+            scale: number;
+            exact?: string;
+            price_id?: string;
+            backfilled_at?: null | string;
+        };
+        /** UsageCounters */
+        UsageCounters: {
+            /** Format: int64 */
+            input_tokens: null | number;
+            /** Format: int64 */
+            output_tokens: null | number;
+            /** Format: int64 */
+            cache_read_tokens: null | number;
+            /** Format: int64 */
+            cache_write_tokens: null | number;
+            /** Format: int64 */
+            reasoning_tokens: null | number;
+            /** Format: int64 */
+            total_tokens: null | number;
+            /** Format: int64 */
+            input_text_tokens?: null | number;
+            /** Format: int64 */
+            input_audio_tokens?: null | number;
+            /** Format: int64 */
+            input_image_tokens?: null | number;
+            /** Format: int64 */
+            input_video_tokens?: null | number;
+            /** Format: int64 */
+            output_text_tokens?: null | number;
+            /** Format: int64 */
+            output_audio_tokens?: null | number;
+            /** Format: int64 */
+            output_image_tokens?: null | number;
+            /** Format: int64 */
+            audio_input_milliseconds?: null | number;
+            /** Format: int64 */
+            voice_session_milliseconds?: null | number;
+            /** Format: int64 */
+            video_output_milliseconds?: null | number;
+            /** Format: int64 */
+            generated_images?: null | number;
+            /** Format: int64 */
+            tool_response_bytes?: null | number;
+            /** Format: int64 */
+            tool_duration_milliseconds?: null | number;
+            /** Format: int64 */
+            cache_write_5m_tokens?: null | number;
+            /** Format: int64 */
+            cache_write_1h_tokens?: null | number;
+            /** Format: int64 */
+            cache_write_30m_tokens?: null | number;
+            /** Format: int64 */
+            cache_write_12h_tokens?: null | number;
+            /** Format: int64 */
+            tool_use_prompt_tokens?: null | number;
+        };
+        UsageFilter: {
+            access_point_id?: string;
+            actor_id?: string;
+            batch?: boolean;
+            budget_id?: string;
+            caller_kind?: string;
+            client_id?: string;
+            client_request_id?: string;
+            cost_basis?: string;
+            error_class?: string;
+            harness?: string;
+            hook_decision?: string;
+            model_id?: string;
+            operation?: string;
+            parent_request_id?: string;
+            plane?: string;
+            principal_id?: string;
+            provider?: string;
+            request_id?: string;
+            resource_digest?: string;
+            resource_id?: string;
+            since?: string;
+            skill?: string;
+            source?: string;
+            status?: string;
+            /** @description Encode each pair as tag.<key>=<value>. */
+            tags?: {
+                [key: string]: string;
+            };
+            tool_name?: string;
+            trace_id?: string;
+            until?: string;
+            usage_bound?: string;
+        };
+        /** UsagePage */
+        UsagePage: {
+            records: null | {
+                id: string;
+                tenant_id: string;
+                started_at: string;
+                finished_at: string;
+                /** Format: int64 */
+                latency_ms: number;
+                latency_known?: boolean;
+                plane: string;
+                provider?: string;
+                resource_id?: string;
+                resource_version?: string;
+                resource_digest?: string;
+                operation?: string;
+                model_id?: string;
+                model_version?: string;
+                tool_name?: string;
+                skill_name?: string;
+                principal_id?: string;
+                principal_display?: string;
+                actor_id?: string;
+                actor_display?: string;
+                client_id?: string;
+                caller_groups: null | string[];
+                access_point_id?: string;
+                caller_kind?: string;
+                budget_ids?: null | string[];
+                request_id?: string;
+                parent_request_id?: string;
+                trace_id?: string;
+                span_id?: string;
+                quota_attempt_id?: string;
+                streaming: boolean;
+                session?: boolean;
+                status: string;
+                http_status?: number;
+                error_class?: string;
+                source: string;
+                harness?: string;
+                harness_version?: string;
+                session_id?: string;
+                client_request_id?: string;
+                caller_span_id?: string;
+                reported_attributes?: {
+                    [key: string]: string;
+                };
+                tags?: {
+                    [key: string]: string;
+                };
+                /** Format: int64 */
+                requests: number;
+                usage: null | {
+                    /** Format: int64 */
+                    input_tokens: null | number;
+                    /** Format: int64 */
+                    output_tokens: null | number;
+                    /** Format: int64 */
+                    cache_read_tokens: null | number;
+                    /** Format: int64 */
+                    cache_write_tokens: null | number;
+                    /** Format: int64 */
+                    reasoning_tokens: null | number;
+                    /** Format: int64 */
+                    total_tokens: null | number;
+                    /** Format: int64 */
+                    input_text_tokens?: null | number;
+                    /** Format: int64 */
+                    input_audio_tokens?: null | number;
+                    /** Format: int64 */
+                    input_image_tokens?: null | number;
+                    /** Format: int64 */
+                    input_video_tokens?: null | number;
+                    /** Format: int64 */
+                    output_text_tokens?: null | number;
+                    /** Format: int64 */
+                    output_audio_tokens?: null | number;
+                    /** Format: int64 */
+                    output_image_tokens?: null | number;
+                    /** Format: int64 */
+                    audio_input_milliseconds?: null | number;
+                    /** Format: int64 */
+                    voice_session_milliseconds?: null | number;
+                    /** Format: int64 */
+                    video_output_milliseconds?: null | number;
+                    /** Format: int64 */
+                    generated_images?: null | number;
+                    /** Format: int64 */
+                    tool_response_bytes?: null | number;
+                    /** Format: int64 */
+                    tool_duration_milliseconds?: null | number;
+                    /** Format: int64 */
+                    cache_write_5m_tokens?: null | number;
+                    /** Format: int64 */
+                    cache_write_1h_tokens?: null | number;
+                    /** Format: int64 */
+                    cache_write_30m_tokens?: null | number;
+                    /** Format: int64 */
+                    cache_write_12h_tokens?: null | number;
+                    /** Format: int64 */
+                    tool_use_prompt_tokens?: null | number;
+                };
+                usage_bound?: string;
+                batch?: boolean;
+                image_size?: string;
+                image_quality?: string;
+                service_tier?: string;
+                server_tools?: {
+                    [key: string]: number;
+                };
+                cost: {
+                    basis: string;
+                    currency?: string;
+                    amount?: string;
+                    scale: number;
+                    exact?: string;
+                    price_id?: string;
+                    backfilled_at?: null | string;
+                };
+                provider_limits?: null | {
+                    provider: string;
+                    observed_at: string;
+                    http_status?: number;
+                    classification?: string;
+                    /** Format: int64 */
+                    retry_after_ms?: null | number;
+                    requests?: null | {
+                        /** Format: int64 */
+                        limit?: null | number;
+                        /** Format: int64 */
+                        remaining?: null | number;
+                        reset_at?: null | string;
+                    };
+                    tokens?: null | {
+                        /** Format: int64 */
+                        limit?: null | number;
+                        /** Format: int64 */
+                        remaining?: null | number;
+                        reset_at?: null | string;
+                    };
+                    input_tokens?: null | {
+                        /** Format: int64 */
+                        limit?: null | number;
+                        /** Format: int64 */
+                        remaining?: null | number;
+                        reset_at?: null | string;
+                    };
+                    output_tokens?: null | {
+                        /** Format: int64 */
+                        limit?: null | number;
+                        /** Format: int64 */
+                        remaining?: null | number;
+                        reset_at?: null | string;
+                    };
+                };
+                hooks?: null | {
+                    decision: string;
+                    uninspected_parts: number;
+                    fail_open_used?: boolean;
+                    results: null | {
+                        id: string;
+                        type: string;
+                        phase: string;
+                        decision: string;
+                        rules?: null | {
+                            id: string;
+                            count: number;
+                        }[];
+                        /** Format: int64 */
+                        duration_ms: number;
+                        fail_open_used?: boolean;
+                    }[];
+                };
+                tool_policy_rule?: string;
+                attempts?: null | {
+                    surface_ref?: string;
+                    native_model?: string;
+                    outcome: string;
+                    upstream_status?: number;
+                    /** Format: int64 */
+                    retry_after_ms?: null | number;
+                    /** Format: int64 */
+                    duration_ms: number;
+                    breaker_state?: string;
+                    reason?: string;
+                }[];
+                backend?: null | {
+                    surface_ref: string;
+                    native_model: string;
+                };
+                routing_strategy?: string;
+                cache?: null | {
+                    status: string;
+                    reason?: string;
+                    scope?: string;
+                };
+                cached_response_usage?: null | {
+                    /** Format: int64 */
+                    input_tokens: null | number;
+                    /** Format: int64 */
+                    output_tokens: null | number;
+                    /** Format: int64 */
+                    cache_read_tokens: null | number;
+                    /** Format: int64 */
+                    cache_write_tokens: null | number;
+                    /** Format: int64 */
+                    reasoning_tokens: null | number;
+                    /** Format: int64 */
+                    total_tokens: null | number;
+                    /** Format: int64 */
+                    input_text_tokens?: null | number;
+                    /** Format: int64 */
+                    input_audio_tokens?: null | number;
+                    /** Format: int64 */
+                    input_image_tokens?: null | number;
+                    /** Format: int64 */
+                    input_video_tokens?: null | number;
+                    /** Format: int64 */
+                    output_text_tokens?: null | number;
+                    /** Format: int64 */
+                    output_audio_tokens?: null | number;
+                    /** Format: int64 */
+                    output_image_tokens?: null | number;
+                    /** Format: int64 */
+                    audio_input_milliseconds?: null | number;
+                    /** Format: int64 */
+                    voice_session_milliseconds?: null | number;
+                    /** Format: int64 */
+                    video_output_milliseconds?: null | number;
+                    /** Format: int64 */
+                    generated_images?: null | number;
+                    /** Format: int64 */
+                    tool_response_bytes?: null | number;
+                    /** Format: int64 */
+                    tool_duration_milliseconds?: null | number;
+                    /** Format: int64 */
+                    cache_write_5m_tokens?: null | number;
+                    /** Format: int64 */
+                    cache_write_1h_tokens?: null | number;
+                    /** Format: int64 */
+                    cache_write_30m_tokens?: null | number;
+                    /** Format: int64 */
+                    cache_write_12h_tokens?: null | number;
+                    /** Format: int64 */
+                    tool_use_prompt_tokens?: null | number;
+                };
+            }[];
+            next_cursor?: string;
+            scanned?: number;
+        };
+        /** UsageRecord */
+        UsageRecord: {
+            id: string;
+            tenant_id: string;
+            started_at: string;
+            finished_at: string;
+            /** Format: int64 */
+            latency_ms: number;
+            latency_known?: boolean;
+            plane: string;
+            provider?: string;
+            resource_id?: string;
+            resource_version?: string;
+            resource_digest?: string;
+            operation?: string;
+            model_id?: string;
+            model_version?: string;
+            tool_name?: string;
+            skill_name?: string;
+            principal_id?: string;
+            principal_display?: string;
+            actor_id?: string;
+            actor_display?: string;
+            client_id?: string;
+            caller_groups: null | string[];
+            access_point_id?: string;
+            caller_kind?: string;
+            budget_ids?: null | string[];
+            request_id?: string;
+            parent_request_id?: string;
+            trace_id?: string;
+            span_id?: string;
+            quota_attempt_id?: string;
+            streaming: boolean;
+            session?: boolean;
+            status: string;
+            http_status?: number;
+            error_class?: string;
+            source: string;
+            harness?: string;
+            harness_version?: string;
+            session_id?: string;
+            client_request_id?: string;
+            caller_span_id?: string;
+            reported_attributes?: {
+                [key: string]: string;
+            };
+            tags?: {
+                [key: string]: string;
+            };
+            /** Format: int64 */
+            requests: number;
+            usage: null | {
+                /** Format: int64 */
+                input_tokens: null | number;
+                /** Format: int64 */
+                output_tokens: null | number;
+                /** Format: int64 */
+                cache_read_tokens: null | number;
+                /** Format: int64 */
+                cache_write_tokens: null | number;
+                /** Format: int64 */
+                reasoning_tokens: null | number;
+                /** Format: int64 */
+                total_tokens: null | number;
+                /** Format: int64 */
+                input_text_tokens?: null | number;
+                /** Format: int64 */
+                input_audio_tokens?: null | number;
+                /** Format: int64 */
+                input_image_tokens?: null | number;
+                /** Format: int64 */
+                input_video_tokens?: null | number;
+                /** Format: int64 */
+                output_text_tokens?: null | number;
+                /** Format: int64 */
+                output_audio_tokens?: null | number;
+                /** Format: int64 */
+                output_image_tokens?: null | number;
+                /** Format: int64 */
+                audio_input_milliseconds?: null | number;
+                /** Format: int64 */
+                voice_session_milliseconds?: null | number;
+                /** Format: int64 */
+                video_output_milliseconds?: null | number;
+                /** Format: int64 */
+                generated_images?: null | number;
+                /** Format: int64 */
+                tool_response_bytes?: null | number;
+                /** Format: int64 */
+                tool_duration_milliseconds?: null | number;
+                /** Format: int64 */
+                cache_write_5m_tokens?: null | number;
+                /** Format: int64 */
+                cache_write_1h_tokens?: null | number;
+                /** Format: int64 */
+                cache_write_30m_tokens?: null | number;
+                /** Format: int64 */
+                cache_write_12h_tokens?: null | number;
+                /** Format: int64 */
+                tool_use_prompt_tokens?: null | number;
+            };
+            usage_bound?: string;
+            batch?: boolean;
+            image_size?: string;
+            image_quality?: string;
+            service_tier?: string;
+            server_tools?: {
+                [key: string]: number;
+            };
+            cost: {
+                basis: string;
+                currency?: string;
+                amount?: string;
+                scale: number;
+                exact?: string;
+                price_id?: string;
+                backfilled_at?: null | string;
+            };
+            provider_limits?: null | {
+                provider: string;
+                observed_at: string;
+                http_status?: number;
+                classification?: string;
+                /** Format: int64 */
+                retry_after_ms?: null | number;
+                requests?: null | {
+                    /** Format: int64 */
+                    limit?: null | number;
+                    /** Format: int64 */
+                    remaining?: null | number;
+                    reset_at?: null | string;
+                };
+                tokens?: null | {
+                    /** Format: int64 */
+                    limit?: null | number;
+                    /** Format: int64 */
+                    remaining?: null | number;
+                    reset_at?: null | string;
+                };
+                input_tokens?: null | {
+                    /** Format: int64 */
+                    limit?: null | number;
+                    /** Format: int64 */
+                    remaining?: null | number;
+                    reset_at?: null | string;
+                };
+                output_tokens?: null | {
+                    /** Format: int64 */
+                    limit?: null | number;
+                    /** Format: int64 */
+                    remaining?: null | number;
+                    reset_at?: null | string;
+                };
+            };
+            hooks?: null | {
+                decision: string;
+                uninspected_parts: number;
+                fail_open_used?: boolean;
+                results: null | {
+                    id: string;
+                    type: string;
+                    phase: string;
+                    decision: string;
+                    rules?: null | {
+                        id: string;
+                        count: number;
+                    }[];
+                    /** Format: int64 */
+                    duration_ms: number;
+                    fail_open_used?: boolean;
+                }[];
+            };
+            tool_policy_rule?: string;
+            attempts?: null | {
+                surface_ref?: string;
+                native_model?: string;
+                outcome: string;
+                upstream_status?: number;
+                /** Format: int64 */
+                retry_after_ms?: null | number;
+                /** Format: int64 */
+                duration_ms: number;
+                breaker_state?: string;
+                reason?: string;
+            }[];
+            backend?: null | {
+                surface_ref: string;
+                native_model: string;
+            };
+            routing_strategy?: string;
+            cache?: null | {
+                status: string;
+                reason?: string;
+                scope?: string;
+            };
+            cached_response_usage?: null | {
+                /** Format: int64 */
+                input_tokens: null | number;
+                /** Format: int64 */
+                output_tokens: null | number;
+                /** Format: int64 */
+                cache_read_tokens: null | number;
+                /** Format: int64 */
+                cache_write_tokens: null | number;
+                /** Format: int64 */
+                reasoning_tokens: null | number;
+                /** Format: int64 */
+                total_tokens: null | number;
+                /** Format: int64 */
+                input_text_tokens?: null | number;
+                /** Format: int64 */
+                input_audio_tokens?: null | number;
+                /** Format: int64 */
+                input_image_tokens?: null | number;
+                /** Format: int64 */
+                input_video_tokens?: null | number;
+                /** Format: int64 */
+                output_text_tokens?: null | number;
+                /** Format: int64 */
+                output_audio_tokens?: null | number;
+                /** Format: int64 */
+                output_image_tokens?: null | number;
+                /** Format: int64 */
+                audio_input_milliseconds?: null | number;
+                /** Format: int64 */
+                voice_session_milliseconds?: null | number;
+                /** Format: int64 */
+                video_output_milliseconds?: null | number;
+                /** Format: int64 */
+                generated_images?: null | number;
+                /** Format: int64 */
+                tool_response_bytes?: null | number;
+                /** Format: int64 */
+                tool_duration_milliseconds?: null | number;
+                /** Format: int64 */
+                cache_write_5m_tokens?: null | number;
+                /** Format: int64 */
+                cache_write_1h_tokens?: null | number;
+                /** Format: int64 */
+                cache_write_30m_tokens?: null | number;
+                /** Format: int64 */
+                cache_write_12h_tokens?: null | number;
+                /** Format: int64 */
+                tool_use_prompt_tokens?: null | number;
+            };
+        };
+        /** UsageRecordDetail */
+        UsageRecordDetail: {
+            id: string;
+            tenant_id: string;
+            started_at: string;
+            finished_at: string;
+            /** Format: int64 */
+            latency_ms: number;
+            latency_known?: boolean;
+            plane: string;
+            provider?: string;
+            resource_id?: string;
+            resource_version?: string;
+            resource_digest?: string;
+            operation?: string;
+            model_id?: string;
+            model_version?: string;
+            tool_name?: string;
+            skill_name?: string;
+            principal_id?: string;
+            principal_display?: string;
+            actor_id?: string;
+            actor_display?: string;
+            client_id?: string;
+            caller_groups: null | string[];
+            access_point_id?: string;
+            caller_kind?: string;
+            budget_ids?: null | string[];
+            request_id?: string;
+            parent_request_id?: string;
+            trace_id?: string;
+            span_id?: string;
+            quota_attempt_id?: string;
+            streaming: boolean;
+            session?: boolean;
+            status: string;
+            http_status?: number;
+            error_class?: string;
+            source: string;
+            harness?: string;
+            harness_version?: string;
+            session_id?: string;
+            client_request_id?: string;
+            caller_span_id?: string;
+            reported_attributes?: {
+                [key: string]: string;
+            };
+            tags?: {
+                [key: string]: string;
+            };
+            /** Format: int64 */
+            requests: number;
+            usage: null | {
+                /** Format: int64 */
+                input_tokens: null | number;
+                /** Format: int64 */
+                output_tokens: null | number;
+                /** Format: int64 */
+                cache_read_tokens: null | number;
+                /** Format: int64 */
+                cache_write_tokens: null | number;
+                /** Format: int64 */
+                reasoning_tokens: null | number;
+                /** Format: int64 */
+                total_tokens: null | number;
+                /** Format: int64 */
+                input_text_tokens?: null | number;
+                /** Format: int64 */
+                input_audio_tokens?: null | number;
+                /** Format: int64 */
+                input_image_tokens?: null | number;
+                /** Format: int64 */
+                input_video_tokens?: null | number;
+                /** Format: int64 */
+                output_text_tokens?: null | number;
+                /** Format: int64 */
+                output_audio_tokens?: null | number;
+                /** Format: int64 */
+                output_image_tokens?: null | number;
+                /** Format: int64 */
+                audio_input_milliseconds?: null | number;
+                /** Format: int64 */
+                voice_session_milliseconds?: null | number;
+                /** Format: int64 */
+                video_output_milliseconds?: null | number;
+                /** Format: int64 */
+                generated_images?: null | number;
+                /** Format: int64 */
+                tool_response_bytes?: null | number;
+                /** Format: int64 */
+                tool_duration_milliseconds?: null | number;
+                /** Format: int64 */
+                cache_write_5m_tokens?: null | number;
+                /** Format: int64 */
+                cache_write_1h_tokens?: null | number;
+                /** Format: int64 */
+                cache_write_30m_tokens?: null | number;
+                /** Format: int64 */
+                cache_write_12h_tokens?: null | number;
+                /** Format: int64 */
+                tool_use_prompt_tokens?: null | number;
+            };
+            usage_bound?: string;
+            batch?: boolean;
+            image_size?: string;
+            image_quality?: string;
+            service_tier?: string;
+            server_tools?: {
+                [key: string]: number;
+            };
+            cost: {
+                basis: string;
+                currency?: string;
+                amount?: string;
+                scale: number;
+                exact?: string;
+                price_id?: string;
+                backfilled_at?: null | string;
+            };
+            provider_limits?: null | {
+                provider: string;
+                observed_at: string;
+                http_status?: number;
+                classification?: string;
+                /** Format: int64 */
+                retry_after_ms?: null | number;
+                requests?: null | {
+                    /** Format: int64 */
+                    limit?: null | number;
+                    /** Format: int64 */
+                    remaining?: null | number;
+                    reset_at?: null | string;
+                };
+                tokens?: null | {
+                    /** Format: int64 */
+                    limit?: null | number;
+                    /** Format: int64 */
+                    remaining?: null | number;
+                    reset_at?: null | string;
+                };
+                input_tokens?: null | {
+                    /** Format: int64 */
+                    limit?: null | number;
+                    /** Format: int64 */
+                    remaining?: null | number;
+                    reset_at?: null | string;
+                };
+                output_tokens?: null | {
+                    /** Format: int64 */
+                    limit?: null | number;
+                    /** Format: int64 */
+                    remaining?: null | number;
+                    reset_at?: null | string;
+                };
+            };
+            hooks?: null | {
+                decision: string;
+                uninspected_parts: number;
+                fail_open_used?: boolean;
+                results: null | {
+                    id: string;
+                    type: string;
+                    phase: string;
+                    decision: string;
+                    rules?: null | {
+                        id: string;
+                        count: number;
+                    }[];
+                    /** Format: int64 */
+                    duration_ms: number;
+                    fail_open_used?: boolean;
+                }[];
+            };
+            tool_policy_rule?: string;
+            attempts?: null | {
+                surface_ref?: string;
+                native_model?: string;
+                outcome: string;
+                upstream_status?: number;
+                /** Format: int64 */
+                retry_after_ms?: null | number;
+                /** Format: int64 */
+                duration_ms: number;
+                breaker_state?: string;
+                reason?: string;
+            }[];
+            backend?: null | {
+                surface_ref: string;
+                native_model: string;
+            };
+            routing_strategy?: string;
+            cache?: null | {
+                status: string;
+                reason?: string;
+                scope?: string;
+            };
+            cached_response_usage?: null | {
+                /** Format: int64 */
+                input_tokens: null | number;
+                /** Format: int64 */
+                output_tokens: null | number;
+                /** Format: int64 */
+                cache_read_tokens: null | number;
+                /** Format: int64 */
+                cache_write_tokens: null | number;
+                /** Format: int64 */
+                reasoning_tokens: null | number;
+                /** Format: int64 */
+                total_tokens: null | number;
+                /** Format: int64 */
+                input_text_tokens?: null | number;
+                /** Format: int64 */
+                input_audio_tokens?: null | number;
+                /** Format: int64 */
+                input_image_tokens?: null | number;
+                /** Format: int64 */
+                input_video_tokens?: null | number;
+                /** Format: int64 */
+                output_text_tokens?: null | number;
+                /** Format: int64 */
+                output_audio_tokens?: null | number;
+                /** Format: int64 */
+                output_image_tokens?: null | number;
+                /** Format: int64 */
+                audio_input_milliseconds?: null | number;
+                /** Format: int64 */
+                voice_session_milliseconds?: null | number;
+                /** Format: int64 */
+                video_output_milliseconds?: null | number;
+                /** Format: int64 */
+                generated_images?: null | number;
+                /** Format: int64 */
+                tool_response_bytes?: null | number;
+                /** Format: int64 */
+                tool_duration_milliseconds?: null | number;
+                /** Format: int64 */
+                cache_write_5m_tokens?: null | number;
+                /** Format: int64 */
+                cache_write_1h_tokens?: null | number;
+                /** Format: int64 */
+                cache_write_30m_tokens?: null | number;
+                /** Format: int64 */
+                cache_write_12h_tokens?: null | number;
+                /** Format: int64 */
+                tool_use_prompt_tokens?: null | number;
+            };
+            feedback?: null | {
+                id: string;
+                tenant_id: string;
+                record_id: string;
+                by: string;
+                created_at: string;
+                score: number;
+                label?: string;
+                comment?: string;
+            };
+        };
+        /** UsageSummary */
+        UsageSummary: {
+            records_examined?: number;
+            pages_read?: number;
+            scan_limit_reason?: string;
+            group_by: null | string[];
+            bucket?: string;
+            groups: null | {
+                key: {
+                    [key: string]: string;
+                };
+                labels?: {
+                    [key: string]: string;
+                };
+                bucket_start?: null | string;
+                /** Format: int64 */
+                records: number;
+                /** Format: int64 */
+                requests: number;
+                /** Format: int64 */
+                errors: number;
+                /** Format: int64 */
+                denied: number;
+                /** Format: int64 */
+                unknown_status: number;
+                distinct_principals: number;
+                distinct_workforce_users: number;
+                distinct_actors: number;
+                distinct_groups?: null | number;
+                success_rate?: null | number;
+                /** Format: int64 */
+                p50_latency_ms?: null | number;
+                /** Format: int64 */
+                p95_latency_ms?: null | number;
+                tokens: {
+                    [key: string]: number;
+                };
+                tokens_unknown: {
+                    [key: string]: number;
+                };
+                /** Format: int64 */
+                unknown_usage_records: number;
+                /** Format: int64 */
+                bounded_usage_records?: number;
+                /** Format: int64 */
+                lower_bound_records?: number;
+                /** Format: int64 */
+                ambiguous_usage_records?: number;
+                /** Format: int64 */
+                partial_usage_records?: number;
+                cost: null | {
+                    currency: string;
+                    basis: string;
+                    amount: string;
+                    scale: number;
+                    /** Format: int64 */
+                    records: number;
+                    exact?: string;
+                }[];
+                /** Format: int64 */
+                unknown_cost_records: number;
+                modality_tokens?: {
+                    [key: string]: number;
+                };
+                units?: {
+                    [key: string]: number;
+                };
+                unit_records?: {
+                    [key: string]: number;
+                };
+                /** Format: int64 */
+                batch_records?: number;
+                /** Format: int64 */
+                cached_response_records?: number;
+                cache_hit_ratio?: null | number;
+                /** Format: int64 */
+                uncached_input_tokens?: null | number;
+                feedback?: null | {
+                    /** Format: int64 */
+                    records: number;
+                    /** Format: int64 */
+                    without_feedback: number;
+                    /** Format: int64 */
+                    positive: number;
+                    /** Format: int64 */
+                    negative: number;
+                    /** Format: int64 */
+                    neutral: number;
+                    average_score: null | number;
+                };
+            }[];
+            /** Format: int64 */
+            records_scanned: number;
+            truncated: boolean;
+            source_split?: boolean;
+            /** Format: int64 */
+            excluded_correlated_reported?: number;
+            notes?: null | string[];
+        };
+    };
+    responses: never;
+    parameters: never;
+    requestBodies: never;
+    headers: never;
+    pathItems: never;
+}
+export type $defs = Record<string, never>;
+export interface operations {
+    listAccessPoints: {
+        parameters: {
+            query?: {
+                limit?: number;
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccessPointList"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    getAccessPoint: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    /** @description Quoted resource revision. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccessPointDetail"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    putAccessPoint: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Exact uint64 revision (optionally quoted). PUT 0 creates; replacement and DELETE require the current revision. DELETE must be positive; stale values return 409. */
+                "If-Match"?: string;
+            };
+            path: {
+                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AccessPoint"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccessPointRecord"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    deleteAccessPoint: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Exact uint64 revision (optionally quoted). PUT 0 creates; replacement and DELETE require the current revision. DELETE must be positive; stale values return 409. */
+                "If-Match": string;
+            };
+            path: {
+                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    listBudgets: {
+        parameters: {
+            query?: {
+                limit?: number;
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetList"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    previewBudget: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BudgetPreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetPreview"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    getBudget: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    /** @description Quoted resource revision. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetRecord"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    putBudget: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Exact uint64 revision (optionally quoted). PUT 0 creates; replacement and DELETE require the current revision. DELETE must be positive; stale values return 409. */
+                "If-Match"?: string;
+            };
+            path: {
+                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Budget"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetRecord"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    deleteBudget: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Exact uint64 revision (optionally quoted). PUT 0 creates; replacement and DELETE require the current revision. DELETE must be positive; stale values return 409. */
+                "If-Match": string;
+            };
+            path: {
+                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    getBudgetStatus: {
+        parameters: {
+            query?: {
+                scope_key?: string;
+            };
+            header?: never;
+            path: {
+                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetStatus"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    listCapabilities: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CapabilityList"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    queryUsageRecords: {
+        parameters: {
+            query?: {
+                access_point_id?: string;
+                actor_id?: string;
+                batch?: boolean;
+                budget_id?: string;
+                caller_kind?: string;
+                client_id?: string;
+                client_request_id?: string;
+                cost_basis?: string;
+                error_class?: string;
+                harness?: string;
+                hook_decision?: string;
+                model_id?: string;
+                operation?: string;
+                parent_request_id?: string;
+                plane?: string;
+                principal_id?: string;
+                provider?: string;
+                request_id?: string;
+                resource_digest?: string;
+                resource_id?: string;
+                since?: string;
+                skill?: string;
+                source?: string;
+                status?: string;
+                tool_name?: string;
+                trace_id?: string;
+                until?: string;
+                usage_bound?: string;
+                limit?: number;
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UsagePage"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    getUsageRecord: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UsageRecordDetail"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    summarizeUsage: {
+        parameters: {
+            query?: {
+                access_point_id?: string;
+                actor_id?: string;
+                batch?: boolean;
+                budget_id?: string;
+                caller_kind?: string;
+                client_id?: string;
+                client_request_id?: string;
+                cost_basis?: string;
+                error_class?: string;
+                harness?: string;
+                hook_decision?: string;
+                model_id?: string;
+                operation?: string;
+                parent_request_id?: string;
+                plane?: string;
+                principal_id?: string;
+                provider?: string;
+                request_id?: string;
+                resource_digest?: string;
+                resource_id?: string;
+                since?: string;
+                skill?: string;
+                source?: string;
+                status?: string;
+                tool_name?: string;
+                trace_id?: string;
+                until?: string;
+                usage_bound?: string;
+                group_by?: string;
+                by?: string;
+                bucket?: string;
+                merge_sources?: boolean;
+                feedback?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UsageSummary"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+}

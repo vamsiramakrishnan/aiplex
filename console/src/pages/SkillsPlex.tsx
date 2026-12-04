@@ -63,8 +63,8 @@ export default function SkillsPlex() {
         value={tab}
         onChange={setTab}
         items={[
-          { id: 'servers', label: 'Servers', count: servers.data?.length },
-          { id: 'catalog', label: 'Catalog', count: catalog.data?.total },
+          { id: 'servers', label: 'Deployed servers', count: servers.data?.length },
+          { id: 'catalog', label: 'Deployment templates', count: catalog.data?.total },
           { id: 'invocations', label: 'Invocations' },
         ]}
       >
@@ -80,7 +80,7 @@ export default function SkillsPlex() {
                   <Panel key={s.instance_id} className="space-y-2">
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-medium text-fg">{s.name || s.instance_id}</span>
-                      <StatusBadge status={s.status} />
+                      <StatusBadge domain="instance" status={s.status} />
                     </div>
                     <p className="break-all font-mono text-xs text-muted">{s.url}</p>
                     {s.skill_bundle && <p className="text-xs text-muted">Bundle: <Code>{s.skill_bundle}</Code></p>}
@@ -94,7 +94,7 @@ export default function SkillsPlex() {
                 ))}
               </div>
             ) : servers.data?.length === 0 ? (
-              <EmptyState action={<Button onClick={() => setTab('catalog')}>Browse catalog</Button>}>No skill servers deployed yet.</EmptyState>
+              <EmptyState action={<Button onClick={() => setTab('catalog')}>Browse deployment templates</Button>}>No skill servers deployed yet.</EmptyState>
             ) : (
               <EmptyState>No skill servers match &ldquo;{search}&rdquo;.</EmptyState>
             )}
@@ -143,7 +143,7 @@ export default function SkillsPlex() {
                       <Td mono>{inv.agent_id}</Td>
                       <Td><Badge>{inv.skill_name}</Badge></Td>
                       <Td mono>{inv.instance_id}</Td>
-                      <Td><StatusBadge status={inv.status} /></Td>
+                      <Td><StatusBadge domain="skill-invocation" status={inv.status} /></Td>
                       <Td numeric muted>{inv.duration_ms != null ? `${formatCount(inv.duration_ms)} ms` : 'unknown'}</Td>
                       <Td mono muted><ShortId value={inv.trace_id} empty="unknown" /></Td>
                       <Td muted>{inv.user_id ?? 'unknown'}</Td>

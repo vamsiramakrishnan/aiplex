@@ -116,10 +116,11 @@ describe('Runs API client ', () => {
     mockFetch.mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({}) });
 
     const { getRun } = await import('../api/client');
-    await getRun('runs/with/slashes');
+    expect(() => getRun('runs/with/slashes')).toThrow(TypeError);
+    expect(mockFetch).not.toHaveBeenCalled();
+    await getRun('run:batch 1');
 
     const url = mockFetch.mock.calls[0][0] as string;
-    // encodeURIComponent turns / into %2F so the path doesn't fan out.
-    expect(url).toContain('runs%2Fwith%2Fslashes');
+    expect(url).toContain('/runs/run:batch%201');
   });
 });

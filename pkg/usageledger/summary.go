@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/vamsiramakrishnan/aiplex/pkg/pagination"
 	"math"
 	"math/big"
 	"sort"
@@ -20,6 +21,9 @@ const (
 	BucketDay  = "day"
 	// MaxSummaryRecords bounds the records one summary scans.
 	MaxSummaryRecords = 200_000
+	// MaxSummaryScanned bounds backend work even when filters match no records.
+	MaxSummaryScanned = 250_000
+	MaxSummaryPages   = 1024
 	// MaxSummaryGroups bounds the groups one summary returns.
 	MaxSummaryGroups = 10_000
 )
@@ -40,11 +44,14 @@ type SummaryQuery struct {
 // Summary aggregates records. Truncated means the scan or group bound was
 // reached and the totals cover only the newest records scanned.
 type Summary struct {
-	GroupBy        []string       `json:"group_by"`
-	Bucket         string         `json:"bucket,omitempty"`
-	Groups         []SummaryGroup `json:"groups"`
-	RecordsScanned int64          `json:"records_scanned"`
-	Truncated      bool           `json:"truncated"`
+	RecordsExamined int            `json:"records_examined,omitempty"`
+	PagesRead       int            `json:"pages_read,omitempty"`
+	ScanLimitReason string         `json:"scan_limit_reason,omitempty"`
+	GroupBy         []string       `json:"group_by"`
+	Bucket          string         `json:"bucket,omitempty"`
+	Groups          []SummaryGroup `json:"groups"`
+	RecordsScanned  int64          `json:"records_scanned"`
+	Truncated       bool           `json:"truncated"`
 	// SourceSplit is true when managed and reported records are kept in
 	// separate groups (the "source" key was added to group_by).
 	SourceSplit bool `json:"source_split,omitempty"`
@@ -578,11 +585,13 @@ func Summarize(ctx context.Context, store Store, tenant string, q SummaryQuery) 
 	}
 	var managed *ManagedKeys
 	keysTruncated := false
+	var correlationWork pagination.Result
 	if source == "" {
 		var err error
-		if managed, keysTruncated, err = managedKeys(ctx, store, tenant, q.Filter); err != nil {
+		if managed, correlationWork, err = managedKeys(ctx, store, tenant, q.Filter); err != nil {
 			return Summary{}, err
 		}
+		keysTruncated = !correlationWork.Complete
 	}
 	agg := NewAggregator(q)
 	agg.trackFeedback = q.Feedback != nil
@@ -598,14 +607,9 @@ func Summarize(ctx context.Context, store Store, tenant string, q SummaryQuery) 
 		}
 		return out
 	}
-	cursor := ""
-	for {
-		page, err := store.List(ctx, tenant, Query{Filter: q.Filter, Limit: MaxLimit, Cursor: cursor})
-		if err != nil {
-			return Summary{}, err
-		}
-		kept := make([]Record, 0, len(page.Records))
-		for _, r := range page.Records {
+	result, err := Walk(ctx, store, tenant, Query{Filter: q.Filter}, summaryWalkLimits(), func(ctx context.Context, records []Record) error {
+		kept := make([]Record, 0, len(records))
+		for _, r := range records {
 			if source == "" && managed.Correlates(r) {
 				excluded++
 				continue
@@ -621,28 +625,32 @@ func Summarize(ctx context.Context, store Store, tenant string, q SummaryQuery) 
 			for i, r := range kept {
 				ids[i] = r.ID
 			}
+			var err error
 			if latest, err = q.Feedback.Latest(ctx, tenant, ids); err != nil {
-				return Summary{}, err
+				return err
 			}
 		}
 		for _, r := range kept {
-			if agg.scanned >= MaxSummaryRecords {
-				agg.truncated = true
-				return finish(), nil
-			}
 			var fb *Feedback
 			if f, ok := latest[r.ID]; ok {
 				fb = &f
 			}
 			if err := agg.AddWithFeedback(r, fb); err != nil {
-				return Summary{}, err
+				return err
 			}
 		}
-		if page.NextCursor == "" {
-			return finish(), nil
-		}
-		cursor = page.NextCursor
+		return nil
+	})
+	if err != nil {
+		return Summary{}, err
 	}
+	agg.truncated = agg.truncated || !result.Complete || keysTruncated
+	out := finish()
+	out.RecordsExamined, out.PagesRead, out.ScanLimitReason = result.Scanned+correlationWork.Scanned, result.Pages+correlationWork.Pages, result.Reason
+	if keysTruncated && out.ScanLimitReason == "" {
+		out.ScanLimitReason = "correlation_" + correlationWork.Reason
+	}
+	return out, nil
 }
 
 // ceilRat rounds a nonnegative rational up to an integer.
@@ -660,7 +668,7 @@ const correlationWindow = time.Hour
 
 // managedKeys collects the correlation keys of managed records in the
 // summary's window and visibility.
-func managedKeys(ctx context.Context, store Store, tenant string, f Filter) (*ManagedKeys, bool, error) {
+func managedKeys(ctx context.Context, store Store, tenant string, f Filter) (*ManagedKeys, pagination.Result, error) {
 	keys := NewManagedKeys()
 	scan := Filter{Source: SourceManaged, Visibility: f.Visibility}
 	if !f.Since.IsZero() {
@@ -669,23 +677,13 @@ func managedKeys(ctx context.Context, store Store, tenant string, f Filter) (*Ma
 	if !f.Until.IsZero() {
 		scan.Until = f.Until.Add(correlationWindow)
 	}
-	cursor, scanned := "", 0
-	for {
-		page, err := store.List(ctx, tenant, Query{Filter: scan, Limit: MaxLimit, Cursor: cursor})
-		if err != nil {
-			return nil, false, err
-		}
-		for _, r := range page.Records {
-			if scanned++; scanned > MaxSummaryRecords {
-				return keys, true, nil
-			}
+	result, err := Walk(ctx, store, tenant, Query{Filter: scan}, summaryWalkLimits(), func(ctx context.Context, records []Record) error {
+		for _, r := range records {
 			keys.AddManaged(r)
 		}
-		if page.NextCursor == "" {
-			return keys, false, nil
-		}
-		cursor = page.NextCursor
-	}
+		return nil
+	})
+	return keys, result, err
 }
 
 func summaryNotes(source string, split, merged, reported, keysTruncated bool) []string {
@@ -702,4 +700,8 @@ func summaryNotes(source string, split, merged, reported, keysTruncated bool) []
 		notes = append(notes, "The managed records scanned for correlation were truncated, so some correlated reported records may be included.")
 	}
 	return notes
+}
+
+func summaryWalkLimits() pagination.Limits {
+	return pagination.Limits{PageSize: MaxLimit, MaxPages: MaxSummaryPages, MaxRecords: MaxSummaryRecords, MaxScanned: MaxSummaryScanned}
 }

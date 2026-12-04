@@ -1,10 +1,11 @@
 package main
 
 import (
+	"errors"
 	"net/http"
-	"strings"
 
 	"github.com/vamsiramakrishnan/aiplex/internal/api"
+	"github.com/vamsiramakrishnan/aiplex/internal/auth"
 	"github.com/vamsiramakrishnan/aiplex/internal/config"
 )
 
@@ -41,6 +42,10 @@ var routeRules = func() []api.RouteRule {
 		tenantPrefix(get, "/ap/{apid}/.well-known/oauth-protected-resource", api.RoutePublic),
 		tenantPrefix(nil, "/mcp/client-metadata/", api.RoutePublic),
 
+		// Envoy HTTP ext_authz forwards the caller's identity credential. This
+		// authenticates identity only; the suffix never grants execution access.
+		tenantRule(nil, api.EnvoyAuthorizationPath, api.RouteAuthenticated),
+		tenantRule(nil, api.EnvoyAuthorizationPath+"/*", api.RouteAuthenticated),
 		// Shared-secret callbacks; each route group carries its own BearerToken guard.
 		tenantRule(post, "/auth/token-hook", api.RouteInternal),
 		tenantPrefix(post, "/internal/", api.RouteInternal),
@@ -63,6 +68,7 @@ var routeRules = func() []api.RouteRule {
 		tenantRule(get, "/api/v1/alerts/event-types", api.RouteAuthenticated),
 		tenantRule(get, "/api/v1/integrations/mdm/catalog", api.RouteAuthenticated),
 		tenantRule(get, "/api/v1/modules", api.RouteAuthenticated),
+		tenantRule(get, "/api/v1/modules/capabilities", api.RouteAuthenticated),
 		tenantRule(get, "/api/v1/agents/identity-presets", api.RouteAuthenticated),
 		tenantRule(get, "/api/v1/identity/user-provider-presets", api.RouteAuthenticated),
 		tenantRule(get, "/api/v1/mcp/auth-types", api.RouteAuthenticated),
@@ -195,8 +201,8 @@ var routeRules = func() []api.RouteRule {
 }()
 
 // deploymentScope reports whether a verified caller may act on
-// deployment-wide state: callers with no explicit tenant grant, or whose one
-// tenant grant is the deployment's own tenant.
+// deployment-wide state. The same verified selection policy used by execution
+// applies to domain mappings as well as explicit grants.
 func deploymentScope(cfg *config.Config) func(*http.Request) bool {
 	home := cfg.TenantID
 	if home == "" && cfg.DevelopmentMode {
@@ -205,18 +211,15 @@ func deploymentScope(cfg *config.Config) func(*http.Request) bool {
 	return func(r *http.Request) bool {
 		access := api.GetWIFAccess(r.Context())
 		if access == nil {
-			return true
+			return cfg.DevelopmentMode
 		}
-		tenants := map[string]bool{}
-		for _, scope := range access.Scopes {
-			if strings.HasPrefix(scope, "aiplex:tenant:") {
-				tenants[strings.TrimPrefix(scope, "aiplex:tenant:")] = true
-			}
+		binding, err := api.TenantBindingFromContext(r.Context())
+		if errors.Is(err, auth.ErrTenantRequired) {
+			// A deployment without a home may still be administered by a
+			// verified, otherwise authorized deployment principal.
+			return home == ""
 		}
-		if len(tenants) == 0 {
-			return true
-		}
-		return len(tenants) == 1 && home != "" && tenants[home]
+		return err == nil && home != "" && binding.ID == home
 	}
 }
 
