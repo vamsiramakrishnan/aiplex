@@ -120,7 +120,7 @@ New or unrecognized states remain unknown rather than inheriting a success color
 | Domain state | Phase | Outcome |
 | --- | --- | --- |
 | Delegation `completed` | terminal | success, as reported by delegation history |
-| Skill invocation `success` | terminal | success, as reported by invocation history |
+| Skill invocation `success` | terminal | success, as reported by invocation history (the API also stores `success` for a report sent without a status) |
 | Tape run `terminal` | terminal | unknown until outcome evidence establishes more |
 | Accounting `settled` | terminal | unknown execution outcome; the accounting lifecycle is settled |
 | Instance `running` | active | unknown terminal outcome |

@@ -886,6 +886,13 @@ type SkillInvocation struct {
 }
 
 // RecordSkillInvocationRequest is the body sent to POST /api/v1/skills/invocations.
+// It describes a reported invocation; recording it does not run the skill or
+// prove that it ran.
+//
+// Status is the reported outcome, "success" or "failed"; the API refuses any
+// other value with 400 INVALID_STATUS. An empty Status is omitted from the
+// body, and the API then records the invocation as "success", whatever
+// happened. Set Status to record the reported outcome.
 type RecordSkillInvocationRequest struct {
 	StartedAt    time.Time `json:"started_at,omitempty"`
 	SpanID       string    `json:"span_id,omitempty"`
@@ -907,7 +914,10 @@ func (c *Client) ListSkillServers(ctx context.Context) ([]SkillServerSummary, er
 	return list, err
 }
 
-// RecordSkillInvocation appends a skill invocation audit record.
+// RecordSkillInvocation appends a reported skill invocation to the audit
+// history and returns the stored record. It does not run the skill. When
+// req.Status is empty the API records the invocation as "success"; the SDK
+// sends the request as given and does not refuse or fill in an empty Status.
 func (c *Client) RecordSkillInvocation(ctx context.Context, req *RecordSkillInvocationRequest) (*SkillInvocation, error) {
 	var inv SkillInvocation
 	err := c.do(ctx, "POST", "/api/v1/skills/invocations", req, &inv)
