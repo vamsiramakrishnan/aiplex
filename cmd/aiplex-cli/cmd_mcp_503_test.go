@@ -134,22 +134,39 @@ func TestGateway503AuthorityOutagesAndSupportIDs(t *testing.T) {
 
 func TestToolCallRecoveryAcrossWireEnvelopes(t *testing.T) {
 	for _, tc := range []struct {
-		name, code, body string
-		status, exit     int
-		want, excluded   string
+		name, code, attempt, requestID, body string
+		status, exit                         int
+		want                                 []string
+		excluded                             []string
 	}{
-		{"gateway hook", "HOOK_POLICY_UNAVAILABLE", `{"jsonrpc":"2.0","id":1,"error":{"code":-32001,"message":"hook policies are unavailable","data":{"reason":"hook_policy_unavailable"}}}`, 503, exitError, "HOOK_POLICY_UNAVAILABLE", "the tool server answered"},
-		{"quota replay", "QUOTA_ATTEMPT_CONFLICT", "quota attempt cannot be repeated with these facts", 409, exitConflict, "original attempt", "Nothing was changed"},
-		{"unrecognized conflict", "", `{"code":"OTHER_CONFLICT","message":"conflict"}`, 409, exitConflict, "conflict", "Nothing was changed"},
-		{"authority", "AUTHORIZATION_UNAVAILABLE", `{"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"unavailable","data":{"reason":"authorization_unavailable"}}}`, 503, exitError, "could not look up your current access", "the tool server answered"},
+		// The hook policy load runs in the request inspector, before quota
+		// admission, so the real gateway sends no attempt receipt with it.
+		{"hook policy before dispatch", "HOOK_POLICY_UNAVAILABLE", "", "req-wire", `{"jsonrpc":"2.0","id":1,"error":{"code":-32001,"message":"hook policies are unavailable; the call was refused","data":{"reason":"hook_policy_unavailable"}}}`, 503, exitError,
+			[]string{"HOOK_POLICY_UNAVAILABLE", "authorizes no dispatch to the tool server", "Request ID: req-wire", "check the API log"}, []string{"the tool server answered", "may already have completed", "aiplex quota attempt"}},
+		// A response hook runs after the tool answered.
+		{"response hook after dispatch", "HOOK_UNAVAILABLE", "attempt-wire", "req-wire", `{"jsonrpc":"2.0","id":1,"error":{"code":-32001,"message":"a hook could not decide","data":{"reason":"hook_unavailable"}}}`, 503, exitError,
+			[]string{"HOOK_UNAVAILABLE", "may already have completed", "Request ID: req-wire", "aiplex quota attempt attempt-wire"}, []string{"the tool server answered", "authorizes no dispatch"}},
+		{"quota replay", "QUOTA_ATTEMPT_CONFLICT", "attempt-wire", "req-wire", "quota attempt cannot be repeated with these facts", 409, exitConflict,
+			[]string{"original attempt", "Request ID: req-wire", "aiplex quota attempt attempt-wire"}, []string{"Nothing was changed"}},
+		{"unrecognized conflict", "", "attempt-wire", "req-wire", `{"code":"OTHER_CONFLICT","message":"conflict"}`, 409, exitConflict,
+			[]string{"conflict", "Request ID: req-wire", "aiplex quota attempt attempt-wire"}, []string{"Nothing was changed"}},
+		{"authority", "AUTHORIZATION_UNAVAILABLE", "attempt-wire", "req-wire", `{"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"unavailable","data":{"reason":"authorization_unavailable"}}}`, 503, exitError,
+			[]string{"could not look up your current access", "Request ID: req-wire", "aiplex quota attempt attempt-wire"}, []string{"the tool server answered"}},
+		// A tool server's own error is relayed without the error-code header,
+		// with the tool server's X-Request-ID. That ID is not AIPlex's, so it is
+		// not shown as the request ID; the gateway's attempt receipt is.
+		{"tool server error", "", "attempt-wire", "upstream-777", `{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"disk full","data":"see logs"}}`, 200, exitError,
+			[]string{"the tool server answered publish on files with an error (-32000): disk full", "not marked as an AIPlex refusal", "aiplex quota attempt attempt-wire"}, []string{"upstream-777", "returned no result"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != http.MethodPost || r.URL.Path != "/api/v1/mcp/connections/files/invoke" {
 					t.Errorf("unexpected call %s %s", r.Method, r.URL.Path)
 				}
-				w.Header().Set("X-Aiplex-Request-Id", "req-wire")
-				w.Header().Set("X-Aiplex-Attempt-ID", "attempt-wire")
+				w.Header().Set("X-Request-Id", tc.requestID)
+				if tc.attempt != "" {
+					w.Header().Set("X-Aiplex-Attempt-ID", tc.attempt)
+				}
 				if tc.code != "" {
 					w.Header().Set("X-Aiplex-Error-Code", tc.code)
 				}
@@ -164,15 +181,74 @@ func TestToolCallRecoveryAcrossWireEnvelopes(t *testing.T) {
 			}
 			ce := explain(nil, nil, err)
 			message := explainedText(ce)
-			for _, token := range []string{tc.want, "Request ID: req-wire", "aiplex quota attempt attempt-wire"} {
+			for _, token := range tc.want {
 				if !strings.Contains(message, token) {
 					t.Errorf("missing %q: %s", token, message)
 				}
 			}
-			if ce.code != tc.exit || strings.Contains(message, tc.excluded) {
-				t.Errorf("exit %d: %s", ce.code, message)
+			for _, token := range tc.excluded {
+				if strings.Contains(message, token) {
+					t.Errorf("unexpected %q: %s", token, message)
+				}
+			}
+			if ce.code != tc.exit {
+				t.Errorf("exit %d, want %d: %s", ce.code, tc.exit, message)
 			}
 		})
+	}
+}
+
+// The invoke route sends these 503s only before the gateway dispatches the
+// call (quota_tool.go, the hook policy load, quota admission), so a tools/call
+// refused with one of them must not say the tool may already have completed.
+// Any other 503, an unknown code included, still may follow a dispatch.
+func TestGateway503SaysWhetherTheToolCouldHaveRun(t *testing.T) {
+	for _, tc := range []struct {
+		code           string
+		beforeDispatch bool
+	}{
+		{"TOOL_CONFIGURATION_UNAVAILABLE", true},
+		{"TOOL_EXECUTION_UNAVAILABLE", true},
+		{"HOOK_POLICY_UNAVAILABLE", true},
+		{"QUOTA_UNAVAILABLE", true},
+		{"EXECUTION_UNAVAILABLE", false},
+		{"QUOTA_USAGE_UNACKNOWLEDGED", false},
+		{"QUOTA_DISPATCH_UNCERTAIN", false},
+		{"HOOK_UNAVAILABLE", false},
+		{"SOMETHING_NEWER", false},
+		{"unknown", false},
+	} {
+		apiErr := &aiplex.Error{Code: tc.code, Message: "unavailable", StatusCode: 503, RequestID: "req-1"}
+		text := cliErrText(explainToolCall("c1", "publish", apiErr))
+		if got := strings.Contains(text, "authorizes no dispatch to the tool server"); got != tc.beforeDispatch {
+			t.Errorf("%s: before-dispatch wording = %v:\n%s", tc.code, got, text)
+		}
+		if got := strings.Contains(text, "may already have completed"); got == tc.beforeDispatch {
+			t.Errorf("%s: may-have-completed wording = %v:\n%s", tc.code, got, text)
+		}
+		if !strings.Contains(text, "--request-id req-1") {
+			t.Errorf("%s: no lookup for the request:\n%s", tc.code, text)
+		}
+		// tools/list has nothing to have completed.
+		list := cliErrText(explainToolTest("c1", apiErr))
+		if strings.Contains(list, "may already have completed") || !strings.Contains(list, "check the API log") {
+			t.Errorf("%s: tools/list hint:\n%s", tc.code, list)
+		}
+	}
+	// A delegated OAuth connection without the caller's grant also answers
+	// TOOL_CONFIGURATION_UNAVAILABLE; retrying does not help.
+	config := cliErrText(explainToolCall("c1", "publish", &aiplex.Error{Code: "TOOL_CONFIGURATION_UNAVAILABLE", Message: "tool execution prerequisites are unavailable", StatusCode: 503}))
+	if !strings.Contains(config, "aiplex tool-auth status c1") || strings.Contains(config, "Retry when") {
+		t.Errorf("configuration hint:\n%s", config)
+	}
+	// The gateway fetches the credential again for each try, so a credential
+	// failure can follow a first try that reached the tool.
+	credential := &aiplex.Error{Code: "CREDENTIAL_UNAVAILABLE", Message: "operator tool credential unavailable", StatusCode: 503, RequestID: "req-2"}
+	if text := cliErrText(explainToolCall("c1", "publish", credential)); !strings.Contains(text, "first try may already have reached the tool") || !strings.Contains(text, "--request-id req-2") {
+		t.Errorf("credential failure on a call:\n%s", text)
+	}
+	if text := cliErrText(explainToolTest("c1", credential)); strings.Contains(text, "first try") {
+		t.Errorf("credential failure on tools/list:\n%s", text)
 	}
 }
 

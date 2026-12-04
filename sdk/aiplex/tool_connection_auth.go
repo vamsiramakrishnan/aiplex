@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strings"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 )
@@ -463,18 +464,28 @@ type ToolCallResult struct {
 
 // ToolCallError is a JSON-RPC error answered to a tools/call, by the gateway
 // (a policy denial, for example) or by the tool server. StatusCode is the HTTP
-// status it came with. Reason and Rule are the gateway's data.reason and
-// data.rule when it gave them.
+// status it came with. Reason and Rule are data.reason and data.rule when the
+// error's data is an object that gives them as strings.
+//
+// AttemptID is the X-Aiplex-Attempt-ID receipt the gateway set, when quota
+// accounting admitted the call; inspect it before issuing the call again.
+//
+// When the gateway refused the call itself (it marks its own refusals with
+// X-Aiplex-Error-Code), errors.As also finds an *Error carrying the refusal's
+// code and request ID. A tool server's own error does not unwrap to *Error:
+// its body and its X-Request-ID come from the tool server, not from AIPlex.
 type ToolCallError struct {
 	StatusCode int
 	Code       int
 	Message    string
 	Reason     string
 	Rule       string
+	AttemptID  string
 	apiErr     *Error
 }
 
-// Unwrap exposes the HTTP refusal and its correlation IDs alongside the RPC error.
+// Unwrap exposes the gateway's own refusal and its correlation IDs alongside
+// the RPC error. It returns nil for a tool server's error.
 func (e *ToolCallError) Unwrap() error {
 	if e.apiErr == nil {
 		return nil
@@ -498,9 +509,10 @@ func (e *ToolCallError) Error() string {
 // (POST /api/v1/mcp/connections/{id}/invoke), with the connection's configured
 // credential and policy applied and the caller's mcp:tools:{name} grant
 // checked. arguments must be a JSON object, or empty for none. A JSON-RPC
-// error, including a policy denial, is returned as *ToolCallError; any other
-// refusal is an *Error. A result with IsError set is returned as a result: the
-// tool ran and reported a failure.
+// error, including a policy denial, is returned as *ToolCallError (which
+// unwraps to *Error only for the gateway's own refusals); any other refusal is
+// an *Error. A result with IsError set is returned as a result: the tool ran
+// and reported a failure.
 func (c *Client) CallConnectionTool(ctx context.Context, id, tool string, arguments json.RawMessage) (*ToolCallResult, error) {
 	return c.CallConnectionToolWithOptions(ctx, id, tool, arguments, nil)
 }
@@ -570,15 +582,33 @@ func (c *Client) CallConnectionToolWithOptions(ctx context.Context, id, tool str
 		Error  *struct {
 			Code    int    `json:"code"`
 			Message string `json:"message"`
-			Data    struct {
-				Reason string `json:"reason"`
-				Rule   string `json:"rule"`
-			} `json:"data"`
+			// JSON-RPC lets data be any value; tool servers send strings
+			// and arrays as well as objects.
+			Data json.RawMessage `json:"data"`
 		} `json:"error"`
 	}
 	decodeErr := json.Unmarshal(raw, &envelope)
 	if decodeErr == nil && envelope.Error != nil {
-		return nil, &ToolCallError{StatusCode: resp.StatusCode, Code: envelope.Error.Code, Message: envelope.Error.Message, Reason: envelope.Error.Data.Reason, Rule: envelope.Error.Data.Rule, apiErr: decodeAPIError(resp, raw)}
+		callErr := &ToolCallError{StatusCode: resp.StatusCode, Code: envelope.Error.Code, Message: envelope.Error.Message, AttemptID: strings.TrimSpace(resp.Header.Get("X-Aiplex-Attempt-ID"))}
+		var data struct {
+			Reason *string `json:"reason"`
+			Rule   *string `json:"rule"`
+		}
+		// Best effort: data that is not an object, or whose reason or rule
+		// is not a string, leaves them empty without losing the error.
+		_ = json.Unmarshal(envelope.Error.Data, &data)
+		if data.Reason != nil {
+			callErr.Reason = *data.Reason
+		}
+		if data.Rule != nil {
+			callErr.Rule = *data.Rule
+		}
+		// Only the gateway's own refusals carry the error-code header; the
+		// gateway relays a tool server's response without it.
+		if strings.TrimSpace(resp.Header.Get("X-Aiplex-Error-Code")) != "" {
+			callErr.apiErr = decodeAPIError(resp, raw)
+		}
+		return nil, callErr
 	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		return nil, decodeAPIError(resp, raw)

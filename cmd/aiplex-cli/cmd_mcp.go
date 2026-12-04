@@ -559,7 +559,17 @@ func explainToolCall(id, tool string, err error) error {
 	}
 	var rpc *aiplex.ToolCallError
 	if errors.As(err, &rpc) {
-		out := explainToolRPCError(id, tool, rpc)
+		var out *cliError
+		var gateway *aiplex.Error
+		if errors.As(rpc, &gateway) {
+			out = explainToolRPCError(id, tool, rpc)
+		} else {
+			// The gateway relayed the tool server's own JSON-RPC error: AIPlex
+			// dispatched the call and did not refuse it, whatever code or
+			// reason the tool server chose (-32003 and quota_* included).
+			out = toolServerAnswered(id, tool, rpc)
+			out.hints = append([]string{"The answer is not marked as an AIPlex refusal, so the call reached the tool server, which answered with this error. Check what the tool did before calling it again."}, out.hints...)
+		}
 		out.err = err
 		return out
 	}
@@ -611,6 +621,10 @@ func explainToolRPCError(id, tool string, rpc *aiplex.ToolCallError) *cliError {
 	case http.StatusBadRequest, http.StatusUnprocessableEntity:
 		return newCLIError(exitUsage, fmt.Sprintf("call to %s on %s was refused: %s", tool, id, rpc.Message))
 	}
+	return toolServerAnswered(id, tool, rpc)
+}
+
+func toolServerAnswered(id, tool string, rpc *aiplex.ToolCallError) *cliError {
 	return newCLIError(exitError, fmt.Sprintf("the tool server answered %s on %s with an error (%d): %s", tool, id, rpc.Code, rpc.Message),
 		"List the tools the caller can see with: aiplex mcp connections test "+id)
 }
@@ -649,7 +663,10 @@ func printConnectionTools(ctx context.Context, out io.Writer, c *aiplex.Client, 
 // the text as the message) when it cannot get the credential the connection
 // names, a secret reference or an identity; only then is the credential
 // explained. Other 503s (TOOL_CONFIGURATION_UNAVAILABLE, QUOTA_UNAVAILABLE,
-// TOOL_EXECUTION_UNAVAILABLE, ...) are shown as the server said them. Tenant
+// TOOL_EXECUTION_UNAVAILABLE, ...) are shown as the server said them. For a
+// tools/call, a code sent only before dispatch (refusedBeforeToolDispatch)
+// says the refusal authorizes no dispatch; any other code says the tool may
+// already have completed, since the gateway can fail after the tool ran. Tenant
 // lifecycle and current-access outages (TENANT_*, AUTHORIZATION_*) are left to
 // explain, which says what they establish about earlier work. Every answer
 // keeps the API error, so its request and trace IDs are printed.
@@ -663,17 +680,51 @@ func explainGateway503(what, id string, apiErr *aiplex.Error) error {
 	}
 	msg := fmt.Sprintf("%s through the gateway failed (503): %s", what, detail)
 	if apiErr.Code != "CREDENTIAL_UNAVAILABLE" && (apiErr.Code != "unknown" || !strings.Contains(apiErr.Message, "credential unavailable")) {
-		hint := "The tool may already have completed. " + checkEarlierWork(apiErr.RequestID)
-		if what == "tools/list" {
-			hint = "Try listing tools again when the gateway is available."
+		var hints []string
+		switch {
+		case what == "tools/list":
+			hints = []string{"Try listing tools again when the gateway is available; check the API log if it persists."}
+		case refusedBeforeToolDispatch(apiErr.Code):
+			next := "Retry when the gateway is available; check the API log if it persists."
+			if apiErr.Code == "TOOL_CONFIGURATION_UNAVAILABLE" {
+				// Also the answer for a delegated OAuth connection with no
+				// active grant for the caller; retrying does not help.
+				next = "Check the connection's execution settings with: aiplex mcp connections get " + id + "; for a delegated OAuth connection, check your grant with: aiplex tool-auth status " + id
+			}
+			hints = []string{
+				"This refusal authorizes no dispatch to the tool server, but it does not show whether an earlier attempt ran. " + checkEarlierWork(apiErr.RequestID),
+				next,
+			}
+		default:
+			hints = []string{"The tool may already have completed. " + checkEarlierWork(apiErr.RequestID)}
 		}
-		return &cliError{msg: msg, hints: []string{hint}, code: exitError, err: apiErr}
+		return &cliError{msg: msg, hints: hints, code: exitError, err: apiErr}
 	}
 	hints := []string{"The gateway could not get the connection's credential: its secret reference has no readable value, or its identity profile could not produce a token. Check the connection's auth with: aiplex mcp connections get " + id}
 	if isLoopbackURL(resolveAPIURL()) {
 		hints = append(hints, "With aiplex dev, a secret reference NAME is read from the variable AIPLEX_TOOL_SECRET_<NAME> (upper case, - as _) in the environment aiplex dev started with.")
 	}
+	if what != "tools/list" {
+		// The gateway fetches the credential again for each try, and retries
+		// a read-only-annotated tool after a transport failure, so this can
+		// follow a first try that reached the tool.
+		hints = append(hints, "If the gateway retried this call, its first try may already have reached the tool. "+checkEarlierWork(apiErr.RequestID))
+	}
 	return &cliError{msg: msg, hints: hints, code: exitError, err: apiErr}
+}
+
+// refusedBeforeToolDispatch reports whether a 503 code is one the invoke route
+// sends only before the gateway dispatches the call to the tool server: the
+// saved connection or its execution prerequisites (internal/api/quota_tool.go),
+// the tool hook policy load in the request inspector (internal/api/hooks.go),
+// and quota admission (pkg/accounting AdmissionError). Every other 503, a code
+// this CLI does not know included, may follow a dispatch.
+func refusedBeforeToolDispatch(code string) bool {
+	switch code {
+	case "TOOL_CONFIGURATION_UNAVAILABLE", "TOOL_EXECUTION_UNAVAILABLE", "HOOK_POLICY_UNAVAILABLE", "QUOTA_UNAVAILABLE":
+		return true
+	}
+	return false
 }
 
 func explainToolTest(id string, err error) error {

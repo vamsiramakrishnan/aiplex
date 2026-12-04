@@ -1,4 +1,4 @@
-import { parseJSON, revisionHeader, stringifyJSON, type Revision } from '@aiplex/sdk/transport'
+import { HTTPError, parseJSON, revisionHeader, stringifyJSON, type Revision } from '@aiplex/sdk/transport'
 import { authenticatedRequest, pathId } from './client'
 import type { CostTotal } from './usage'
 
@@ -78,14 +78,35 @@ export const getCurrentTenant = () =>
 export const listTenants = () =>
   authenticatedRequest<ListTenantsResponse>('/api/v1/tenants')
 
+// A read that cannot be trusted for editing fails as a decode_error, so the page
+// shows why. A plain Error would be reported as a network failure.
+function untrustedTenant(message: string): HTTPError {
+  return new HTTPError(message, null, 'decode_error')
+}
+
 export const getTenant = (id: string) =>
   authenticatedRequest<TenantView>(`/api/v1/tenants/${pathId(id)}`, undefined, async response => {
-    const view = parseJSON(await response.text()) as TenantView
-    if (view.id !== id || typeof view.registered !== 'boolean' || view.spec?.id !== id) {
-      throw new Error('The API returned an incomplete tenant record.')
+    // A failure while reading the body is a transport failure and stays one.
+    const text = await response.text()
+    let view: TenantView
+    try {
+      view = parseJSON(text) as TenantView
+    } catch {
+      throw untrustedTenant('response body is not valid JSON')
     }
-    if (view.registered && response.headers.get('ETag') !== revisionHeader(view.revision, true, true)) {
-      throw new Error('The tenant revision could not be verified. Reload the tenant before editing.')
+    if (!view || view.id !== id || typeof view.registered !== 'boolean' || view.spec?.id !== id) {
+      throw untrustedTenant('The API returned an incomplete tenant record.')
+    }
+    if (view.registered) {
+      let expected: string
+      try {
+        expected = revisionHeader(view.revision, true, true)
+      } catch {
+        throw untrustedTenant('The API returned a tenant record without a valid revision.')
+      }
+      if (response.headers.get('ETag') !== expected) {
+        throw untrustedTenant('The tenant revision could not be verified: the response ETag is missing or does not match the record, so the form was not opened. If this repeats, a proxy between the Console and the API may be removing or changing ETag headers.')
+      }
     }
     return view
   })

@@ -105,7 +105,10 @@ missing-home admission. The API does not auto-create or resurrect a home entry.
 Direct database deletion bypasses these administration invariants and is not a
 supported lifecycle operation.
 
-In the Console, **Edit** reads the tenant before opening its form. A status
+In the Console, **Edit** reads the tenant before opening its form, and opens it
+only when the response's strong `ETag` names the record's revision. A missing or
+changed `ETag` (for example from a proxy that compresses responses) or an
+incomplete record is shown as the reason the form did not open. A status
 change preserves fields such as tags and the exact decimal budget hint. If the
 API returns `TENANT_VIEW_UNAVAILABLE` after saving, the Console shows the
 committed revision when available. **Reload latest version** reads the tenant

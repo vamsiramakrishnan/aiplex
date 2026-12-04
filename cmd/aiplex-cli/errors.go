@@ -639,16 +639,28 @@ func explainNonRoleForbidden(apiErr *aiplex.Error, local bool, what func(string)
 }
 
 // addSupportIDs ends the explanation of every API refusal with the request ID
-// and trace ID the API reported, so a person can quote them without --debug.
+// and trace ID the API reported, so a person can quote them without --debug,
+// and with the attempt lookup when the gateway sent an attempt receipt. A tool
+// server's own JSON-RPC error has no AIPlex request ID (its X-Request-ID is
+// the tool server's), but it keeps the gateway's attempt receipt.
 // It is idempotent: explain may run more than once on the same error.
 func addSupportIDs(ce *cliError, err error) {
-	var apiErr *aiplex.Error
-	if ce == nil || err == nil || !errors.As(err, &apiErr) {
+	if ce == nil || err == nil {
 		return
 	}
-	lines := []string{prefixed("Request ID: ", apiErr.RequestID), prefixed("Trace ID: ", apiErr.TraceID)}
-	if safeCandidate(apiErr.AttemptID) {
-		lines = append(lines, "Inspect attempt: aiplex quota attempt "+apiErr.AttemptID)
+	var lines []string
+	attempt := ""
+	var apiErr *aiplex.Error
+	if errors.As(err, &apiErr) {
+		lines = append(lines, prefixed("Request ID: ", apiErr.RequestID), prefixed("Trace ID: ", apiErr.TraceID))
+		attempt = apiErr.AttemptID
+	}
+	var rpc *aiplex.ToolCallError
+	if attempt == "" && errors.As(err, &rpc) {
+		attempt = rpc.AttemptID
+	}
+	if safeCandidate(attempt) {
+		lines = append(lines, "Inspect attempt: aiplex quota attempt "+attempt)
 	}
 	for _, line := range lines {
 		if line != "" && !slices.Contains(ce.hints, line) {

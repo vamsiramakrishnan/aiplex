@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -118,19 +119,35 @@ func TestSPExplainOnlyTreatsRevisionConflictsAsRevisionConflicts(t *testing.T) {
 	}
 }
 
+// Quota and budget wording is for the gateway's own refusals, which it marks
+// with X-Aiplex-Error-Code. The same JSON-RPC body without the mark is the tool
+// server's own error: the call reached the tool, so it is not a quota refusal.
 func TestExplainToolCallQuotaErrors(t *testing.T) {
-	rpc := &aiplex.ToolCallError{
-		StatusCode: http.StatusTooManyRequests,
-		Code:       -32003,
-		Message:    "budget exhausted",
-		Reason:     "quota_budget_exhausted",
+	call := func(t *testing.T, status int, code, body string) error {
+		t.Helper()
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if code != "" {
+				w.Header().Set("X-Aiplex-Error-Code", code)
+			}
+			w.WriteHeader(status)
+			w.Write([]byte(body))
+		}))
+		defer server.Close()
+		_, err := aiplex.NewClient(server.URL).CallConnectionTool(context.Background(), "local-tools", "echo", nil)
+		if err == nil {
+			t.Fatal("expected an error")
+		}
+		return explainToolCall("local-tools", "echo", err)
 	}
-	err := explainToolCall("local-tools", "echo", rpc)
-	var ce *cliError
-	if !errors.As(err, &ce) {
-		t.Fatalf("expected cliError, got %T: %v", err, err)
+	text := func(err error) string {
+		var ce *cliError
+		if !errors.As(err, &ce) {
+			t.Fatalf("expected cliError, got %T: %v", err, err)
+		}
+		return ce.msg + "\n" + strings.Join(ce.hints, "\n")
 	}
-	full := ce.msg + "\n" + strings.Join(ce.hints, "\n")
+	exhausted := `{"jsonrpc":"2.0","id":1,"error":{"code":-32003,"message":"budget exhausted","data":{"reason":"quota_budget_exhausted"}}}`
+	full := text(call(t, http.StatusTooManyRequests, "QUOTA_BUDGET_EXHAUSTED", exhausted))
 	if !strings.Contains(full, "aiplex budgets status") {
 		t.Errorf("expected budget status hint, got: %s", full)
 	}
@@ -138,15 +155,20 @@ func TestExplainToolCallQuotaErrors(t *testing.T) {
 		t.Errorf("quota error must not suggest tool policy rules: %s", full)
 	}
 
-	costRPC := &aiplex.ToolCallError{
-		StatusCode: http.StatusForbidden,
-		Code:       -32003,
-		Message:    "unknown tool cost",
-		Reason:     "quota_budget_cost_unknown",
+	cost := `{"jsonrpc":"2.0","id":1,"error":{"code":-32003,"message":"unknown tool cost","data":{"reason":"quota_budget_cost_unknown"}}}`
+	if full := text(call(t, http.StatusForbidden, "QUOTA_BUDGET_COST_UNKNOWN", cost)); !strings.Contains(full, "aiplex dev --quota-tariff") {
+		t.Fatalf("expected tariff hint for quota_budget_cost_unknown, got: %s", full)
 	}
-	costErr := explainToolCall("local-tools", "echo", costRPC)
-	if !errors.As(costErr, &ce) || !strings.Contains(ce.msg+strings.Join(ce.hints, "\n"), "aiplex dev --quota-tariff") {
-		t.Fatalf("expected tariff hint for quota_budget_cost_unknown, got: %v", costErr)
+
+	// A tool server that uses -32003 or a quota_* reason for its own error.
+	for _, body := range []string{exhausted, cost} {
+		full := text(call(t, http.StatusOK, "", body))
+		if !strings.Contains(full, "the tool server answered echo on local-tools") || strings.Contains(full, "refused by") || strings.Contains(full, "budgets status") || strings.Contains(full, "quota-tariff") {
+			t.Errorf("tool server error shown as an AIPlex refusal: %s", full)
+		}
+		if !strings.Contains(full, "not marked as an AIPlex refusal") {
+			t.Errorf("tool server error does not say the call reached the tool: %s", full)
+		}
 	}
 }
 
