@@ -59,7 +59,7 @@ A route is stored under its model identifier. The path `{modelId}` must be a val
 | `backends` | array of object | Caller | Weighted backends. At most 128. Each backend has `provider`, `model_id`, `weight`, `enabled` and `secret_ref`. |
 | `fallbacks` | array of string | Caller | Ordered fallback model identifiers. At most 32. Each must be a distinct valid identifier, not the route itself, and must name a saved route that is not pending. |
 | `cache_ttl_seconds` | integer | Caller | Optional. Omitted when zero. Recorded as metadata only. |
-| `budget` | object | Caller | Optional cost and token limits. Fields: `max_daily_cost_usd`, `max_monthly_cost_usd`, `max_daily_tokens`, `alert_threshold_pct`. |
+| `budget` | object | Caller | Optional reporting thresholds, warning only. Fields: `max_daily_cost_usd`, `max_monthly_cost_usd`, `max_daily_tokens`, `alert_threshold_pct`. They are compared only with usage reported to `POST /api/v1/llm/usage`, and a threshold that is reached adds `X-Budget-Warning` to that report's response. No request is refused or held. To cap spend, use a QuotaPlex budget. |
 | `rate_limit` | object | Caller | Optional. Fields: `requests_per_minute` and `tokens_per_minute`. |
 | `backend_naming_version` | integer | Server | Always `2` for routes saved through this API |
 | `activation_pending` | boolean | Server | `true` while a saved route has not been confirmed by the gateway |
