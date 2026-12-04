@@ -3713,6 +3713,12 @@
                 "parent_request_id": {
                   "type": "string"
                 },
+                "root_request_id": {
+                  "type": "string"
+                },
+                "delegation_run_id": {
+                  "type": "string"
+                },
                 "trace_id": {
                   "type": "string"
                 },
@@ -4650,6 +4656,12 @@
           "parent_request_id": {
             "type": "string"
           },
+          "root_request_id": {
+            "type": "string"
+          },
+          "delegation_run_id": {
+            "type": "string"
+          },
           "trace_id": {
             "type": "string"
           },
@@ -5572,6 +5584,12 @@
             "type": "string"
           },
           "parent_request_id": {
+            "type": "string"
+          },
+          "root_request_id": {
+            "type": "string"
+          },
+          "delegation_run_id": {
             "type": "string"
           },
           "trace_id": {

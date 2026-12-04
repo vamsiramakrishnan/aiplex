@@ -54,16 +54,19 @@ type SharedAgentInvokeInput struct {
 
 // SharedAgentInvokeResult is the structured reply from a managed SharedAgent invocation.
 type SharedAgentInvokeResult struct {
-	AgentID              string            `json:"agent_id"`
-	Version              string            `json:"version"`
-	Digest               string            `json:"digest"`
-	RequestID            string            `json:"request_id"`
-	Model                string            `json:"model,omitempty"`
-	DelegateConnectionID string            `json:"delegate_connection_id,omitempty"`
-	SkillDigests         map[string]string `json:"skill_digests,omitempty"`
-	Output               string            `json:"output"`
-	Response             json.RawMessage   `json:"response,omitempty"`
-	Trust                TrustSummary      `json:"trust"`
+	RootRequestID        string                      `json:"root_request_id,omitempty"`
+	DelegationRunID      string                      `json:"delegation_run_id,omitempty"`
+	Children             []agentplex.ChildInvocation `json:"children,omitempty"`
+	AgentID              string                      `json:"agent_id"`
+	Version              string                      `json:"version"`
+	Digest               string                      `json:"digest"`
+	RequestID            string                      `json:"request_id"`
+	Model                string                      `json:"model,omitempty"`
+	DelegateConnectionID string                      `json:"delegate_connection_id,omitempty"`
+	SkillDigests         map[string]string           `json:"skill_digests,omitempty"`
+	Output               string                      `json:"output"`
+	Response             json.RawMessage             `json:"response,omitempty"`
+	Trust                TrustSummary                `json:"trust"`
 }
 
 // AccessPointAgentsDiscovery is returned by GET /ap/{apid}/agents.

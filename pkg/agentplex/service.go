@@ -371,6 +371,19 @@ func (s *Service) verifyDelegateConnection(ctx context.Context, caller sharing.C
 	return nil
 }
 
+// A publishing principal must already be able to invoke every pinned target.
+func (s *Service) verifyDelegateAgents(ctx context.Context, caller sharing.Caller, delegation *Delegation, lookup TierLookup) error {
+	if delegation == nil {
+		return nil
+	}
+	for _, pin := range delegation.Children {
+		if _, _, err := s.ResolveForInvoke(ctx, caller, pin.AgentID, pin.Digest, lookup); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *Service) verifySkillRefs(ctx context.Context, caller sharing.Caller, pins []SkillPin) error {
 	if len(pins) == 0 || s.skillAuthz == nil {
 		return nil
@@ -503,11 +516,15 @@ func decodeAgentVersionRecord(rec resources.Record, expectedTenant string) (*Sha
 }
 
 // Create creates a new tenant-scoped shared agent and its initial version.
-func (s *Service) Create(ctx context.Context, caller sharing.Caller, in CreateInput) (*SharedAgent, *SharedAgentVersion, error) {
-	return s.createWithLineage(ctx, caller, in, nil)
+func (s *Service) Create(ctx context.Context, caller sharing.Caller, in CreateInput, tierLookup ...TierLookup) (*SharedAgent, *SharedAgentVersion, error) {
+	var lookup TierLookup
+	if len(tierLookup) > 0 {
+		lookup = tierLookup[0]
+	}
+	return s.createWithLineage(ctx, caller, in, nil, lookup)
 }
 
-func (s *Service) createWithLineage(ctx context.Context, caller sharing.Caller, in CreateInput, forkedFrom *sharing.LineageRef) (*SharedAgent, *SharedAgentVersion, error) {
+func (s *Service) createWithLineage(ctx context.Context, caller sharing.Caller, in CreateInput, forkedFrom *sharing.LineageRef, lookup TierLookup) (*SharedAgent, *SharedAgentVersion, error) {
 	if err := s.requireCallerTenant(caller); err != nil {
 		return nil, nil, err
 	}
@@ -534,6 +551,9 @@ func (s *Service) createWithLineage(ctx context.Context, caller sharing.Caller, 
 
 	now := s.now().UTC()
 	if err := s.verifyDelegateConnection(ctx, caller, normSpec.DelegateConnectionID, now); err != nil {
+		return nil, nil, err
+	}
+	if err := s.verifyDelegateAgents(ctx, caller, normSpec.Delegation, lookup); err != nil {
 		return nil, nil, err
 	}
 	if err := s.verifySkillRefs(ctx, caller, normSpec.SkillRefs); err != nil {
@@ -695,6 +715,9 @@ func (s *Service) PublishVersion(ctx context.Context, caller sharing.Caller, id 
 	}
 
 	if err := s.verifyDelegateConnection(ctx, caller, normSpec.DelegateConnectionID, now); err != nil {
+		return nil, nil, err
+	}
+	if err := s.verifyDelegateAgents(ctx, caller, normSpec.Delegation, lookup); err != nil {
 		return nil, nil, err
 	}
 	if err := s.verifySkillRefs(ctx, caller, normSpec.SkillRefs); err != nil {
@@ -1249,5 +1272,5 @@ func (s *Service) Fork(ctx context.Context, caller sharing.Caller, sourceID stri
 		Owner:      in.Owner,
 		Visibility: vis,
 		Grants:     in.Grants,
-	}, lineage)
+	}, lineage, tierLookup)
 }

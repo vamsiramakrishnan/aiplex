@@ -15,7 +15,7 @@ guarantees. This assessment describes the implementation checked on 4 December
 | Several logical tenants | Verified grants select one tenant; modern resource, quota, usage and audit stores use tenant keys | Dynamic user/agent federation is wired to one deployment home tenant; independent tenant administration and trust discovery are incomplete |
 | Different groups per tenant | Issuer/pool-qualified role bindings and source-qualified access-point/budget groups | Consistent directory enrichment across every authentication path, distributed revocation and a documented freshness bound |
 | Different periods and amounts | Shared and per-principal/per-actor budgets, ancestors, multiple windows, rates and concurrency | Organization escrow requires a shared quota store and protected dispatch paths; independent-database allocation and exact event-time sliding windows remain open |
-| Agents calling agents | Verified immediate actors, managed invocation boundaries and selected nested-call accounting | No general runtime for issuing attenuated child grants, enforcing a root-run budget or controlling recursive spawning |
+| Agents calling agents | Verified immediate actors and managed shared-agent trees with pinned children, bounded fan-out and optional per-run USD ceilings | External worker credentials and durable resumption |
 | Mandatory inspection | Required access-point execution and tenant/surface/tool content hooks; generated fail-closed Envoy processing | The managed network must prevent direct provider/tool access; opaque work inside an external agent is not automatically intercepted |
 | High availability | Shared transactional quota adapters for PostgreSQL/Firestore; durable recovery and contention tests | Target-service failover, realistic hot-account load, restore and native billing qualification |
 
@@ -166,7 +166,7 @@ about any company's actual allocations:
 | Agent | 200 calls | One-hour aligned rolling budget |
 | Provider pool | 60 accepted requests/minute, explicit burst | Token bucket |
 | Work class | 20 active attempts | Concurrency control |
-| Root workflow | USD 5 across all descendants | Proposed runtime/delegation control |
+| Root workflow | USD 5 across managed model descendants | Optional shared-agent `delegation.max_cost_usd` |
 
 Saved budgets support up to eight simultaneous windows. Calendar periods include
 hour/day/week/month, custom reset hour and monthly day 1..28. Fixed/anchored periods
@@ -242,13 +242,13 @@ nested calls share a concurrency permit while retaining independent request/rate
 spending accounting. The permit remains held until its final admitted descendant
 finishes or is safely aborted.
 
-Those mechanisms do not implement an arbitrary agent tree. `subagent_refs` and
+Explicit `delegation.children` now runs a bounded tree of digest-pinned shared agents with optional transactional USD ceilings. The current verified actor and principal remain bound to the admitted access point. See [managed delegation](a2a-skills-audit.md#invoke-pinned-child-agents). `subagent_refs` and
 `tool_refs` in a shared-agent specification are not consumed as a runtime spawning
 loop. A2A delegation history validates reported relationships; it does not issue
 child credentials, prove authorization, reserve descendant budgets or cancel
 workers. See [reported history and managed agents](a2a-skills-audit.md).
 
-The missing runtime should authorize each spawn and issue a short-lived grant
+Supporting separate agent processes would also require a broker to authorize each spawn and issue a short-lived grant
 binding tenant, initiating subject, immediate actor, parent grant, root run,
 permitted targets/actions, payer, expiry, policy revision and resource allowances.
 The child must receive no more authority than the parent can delegate and the
@@ -306,10 +306,11 @@ Prioritize the missing guarantees in this order:
 2. Integrate independently sourced principal/actor/group views through an explicit
    trust contract, including the IAP identity bridge where required. Shared evidence
    validation does not make the external quota authority an IAM authority.
-3. Add the delegation grant/runtime and conserved root-run allowances; refuse
-   unsupported recursive execution instead of relying on reported spans.
-4. Add safe organization-to-tenant allocation if static disjoint limits are
-   insufficient; define migration and cross-replica activation for saved budgets.
+3. Extend in-process delegation grants to remote workers with authenticated issuance, revocation, and durable recovery.
+4. Qualify shared-store organization escrow across replicas and define coordinated
+   migration for saved budgets. Independent quota databases still require a cross-store
+   allocation protocol. Each enrolled tenant has one organization pool and accounting
+   period. Its saved group budgets can enforce up to eight overlapping windows.
 5. Qualify the actual IdPs, clients, network perimeter, managed database and
    upstream profiles under concurrency, revocation, failure and recovery.
 

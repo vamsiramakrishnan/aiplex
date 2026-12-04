@@ -93,7 +93,10 @@ func (h *ConnectedHandler) executionAdmission(r *http.Request, tenant string) er
 	if err := h.recheckExecutionAccess(r.Context(), r); err != nil {
 		return err
 	}
-	return h.accessPointExecutionAdmission(r, tenant)
+	if err := h.accessPointExecutionAdmission(r, tenant); err != nil {
+		return err
+	}
+	return delegationFrom(r.Context()).recheck(r.Context())
 }
 
 func (h *ConnectedHandler) requireExecutionAdmission(w http.ResponseWriter, r *http.Request, tenant string) (*http.Request, bool) {

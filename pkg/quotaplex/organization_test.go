@@ -61,7 +61,7 @@ func TestOrganizationAllocationBoundsTwoTenantsAndPreservesUnknown(t *testing.T)
 	if !engineAdmit(t, w, d).Allowed || !engineAdmit(t, w, d).Allowed {
 		t.Fatal("lost admission or replay")
 	}
-	if deny := engineAdmit(t, w, makeDemand(w, "over", 1)); deny.Allowed || deny.BudgetID != organizationBudget {
+	if deny := engineAdmit(t, w, makeDemand(w, "over", 1)); deny.Allowed || deny.BudgetID != OrganizationBudgetID {
 		t.Fatal(deny)
 	}
 	claim, err := w.ClaimDispatch(ctx, w.tenant, "paid")
@@ -85,7 +85,7 @@ func TestOrganizationAllocationBoundsTwoTenantsAndPreservesUnknown(t *testing.T)
 	if wsc, err := w.GetOrganizationAllocation(ctx, now); err != nil || wsc.Allocated != 100 || wsc.Grant.Amount != 30 || wsc.Grant.Revision != 3 {
 		t.Fatal(wsc, err)
 	}
-	if deny := engineAdmit(t, l, makeDemand(l, "over", 50)); deny.Allowed || deny.BudgetID != organizationBudget {
+	if deny := engineAdmit(t, l, makeDemand(l, "over", 50)); deny.Allowed || deny.BudgetID != OrganizationBudgetID {
 		t.Fatal(deny)
 	}
 	if !engineAdmit(t, l, makeDemand(l, "fit", 40)).Allowed {

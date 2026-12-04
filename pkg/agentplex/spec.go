@@ -16,6 +16,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/vamsiramakrishnan/aiplex/pkg/budgets"
 	"github.com/vamsiramakrishnan/aiplex/pkg/sharing"
 )
 
@@ -31,6 +32,7 @@ const (
 	MaxSkillRefs         = 32
 	MaxToolRefs          = 64
 	MaxSubagentRefs      = 16
+	MaxDelegateChildren  = 4
 	MaxTags              = 16
 	MaxTokensUpperBound  = 10_000_000
 )
@@ -52,9 +54,9 @@ var (
 	tagKeyPattern     = regexp.MustCompile(`^[a-z][a-z0-9_.-]{0,31}$`)
 
 	forbiddenSchemaKeys = map[string]bool{
-		"secret_ref":   true,
-		"identity_ref": true,
-		"api_key":      true,
+		"secret_ref":    true,
+		"identity_ref":  true,
+		"api_key":       true,
 		"client_secret": true,
 	}
 )
@@ -68,6 +70,24 @@ type SkillPin struct {
 	MinTrustTier string `json:"min_trust_tier,omitempty"`
 }
 
+// AgentPin selects one immutable shared-agent target in the caller's tenant.
+type AgentPin struct {
+	AgentID string `json:"agent_id"`
+	Digest  string `json:"digest"`
+}
+
+// Delegation runs the pinned children sequentially with the same input.
+type Delegation struct {
+	Children   []AgentPin `json:"children"`
+	MaxCostUSD string     `json:"max_cost_usd,omitempty"`
+}
+
+// ChildInvocation records the identity of a managed child exchange.
+type ChildInvocation struct {
+	AgentPin
+	RequestID string `json:"request_id"`
+}
+
 // AgentSpec is the declarative, secret-free specification of a shared agent version.
 type AgentSpec struct {
 	Name                 string            `json:"name"`
@@ -76,6 +96,7 @@ type AgentSpec struct {
 	Model                string            `json:"model,omitempty"`
 	AccessPointID        string            `json:"access_point_id,omitempty"`
 	DelegateConnectionID string            `json:"delegate_connection_id,omitempty"`
+	Delegation           *Delegation       `json:"delegation,omitempty"`
 	SkillRefs            []SkillPin        `json:"skill_refs,omitempty"`
 	ToolRefs             []string          `json:"tool_refs,omitempty"`
 	SubagentRefs         []string          `json:"subagent_refs,omitempty"`
@@ -88,6 +109,11 @@ type AgentSpec struct {
 
 // Clone returns a deep copy of AgentSpec.
 func (s AgentSpec) Clone() AgentSpec {
+	if s.Delegation != nil {
+		d := *s.Delegation
+		d.Children = append([]AgentPin(nil), d.Children...)
+		s.Delegation = &d
+	}
 	s.SkillRefs = append([]SkillPin(nil), s.SkillRefs...)
 	s.ToolRefs = append([]string(nil), s.ToolRefs...)
 	s.SubagentRefs = append([]string(nil), s.SubagentRefs...)
@@ -234,7 +260,27 @@ func ValidateAndNormalizeSpec(agentID string, spec AgentSpec) (AgentSpec, error)
 	out.AccessPointID = strings.TrimSpace(out.AccessPointID)
 	out.DelegateConnectionID = strings.TrimSpace(out.DelegateConnectionID)
 
-	if out.DelegateConnectionID == "" && out.Model == "" {
+	if d := out.Delegation; d != nil {
+		if out.Model != "" || out.DelegateConnectionID != "" || len(out.SkillRefs) > 0 || out.Instructions != "" || out.MaxTokens != 0 || out.Temperature != nil {
+			return AgentSpec{}, fmt.Errorf("%w: delegation is its own execution mode; set model options and skills on the children", ErrInvalid)
+		}
+		if len(d.Children) == 0 || len(d.Children) > MaxDelegateChildren {
+			return AgentSpec{}, fmt.Errorf("%w: delegation requires 1..%d children", ErrInvalid, MaxDelegateChildren)
+		}
+		seen := make(map[string]bool, len(d.Children))
+		for _, pin := range d.Children {
+			if !ValidSlug(pin.AgentID) || pin.AgentID == agentID || seen[pin.AgentID] || !sharing.ValidDigest(pin.Digest) {
+				return AgentSpec{}, fmt.Errorf("%w: each child needs a distinct agent id and canonical digest", ErrInvalid)
+			}
+			seen[pin.AgentID] = true
+		}
+		if d.MaxCostUSD != "" {
+			if _, err := budgets.ParseAmount(d.MaxCostUSD, 6); err != nil {
+				return AgentSpec{}, fmt.Errorf("%w: max_cost_usd requires an exact nonnegative USD amount with at most six decimal places", ErrInvalid)
+			}
+		}
+	}
+	if out.Delegation == nil && out.DelegateConnectionID == "" && out.Model == "" {
 		return AgentSpec{}, fmt.Errorf("%w: model is required unless delegate_connection_id is set", ErrInvalid)
 	}
 	if out.Model != "" {

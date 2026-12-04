@@ -1069,6 +1069,8 @@ export interface components {
                 budget_ids?: null | string[];
                 request_id?: string;
                 parent_request_id?: string;
+                root_request_id?: string;
+                delegation_run_id?: string;
                 trace_id?: string;
                 span_id?: string;
                 quota_attempt_id?: string;
@@ -1319,6 +1321,8 @@ export interface components {
             budget_ids?: null | string[];
             request_id?: string;
             parent_request_id?: string;
+            root_request_id?: string;
+            delegation_run_id?: string;
             trace_id?: string;
             span_id?: string;
             quota_attempt_id?: string;
@@ -1566,6 +1570,8 @@ export interface components {
             budget_ids?: null | string[];
             request_id?: string;
             parent_request_id?: string;
+            root_request_id?: string;
+            delegation_run_id?: string;
             trace_id?: string;
             span_id?: string;
             quota_attempt_id?: string;

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -21,11 +22,12 @@ const (
 	toolRefFlagHelp     = "MCP tool name, stored with the version as a descriptive reference; not called at run time (repeatable)"
 	subagentRefFlagHelp = "Shared agent ID, stored with the version as a descriptive reference (checked for cycles); not called or spawned at run time (repeatable)"
 
-	sharedAgentRunNote = `When invoked, a version runs one of two ways. With --model it calls that model
+	sharedAgentRunNote = `With --model the version calls that model
 through an access point. With --delegate it instead sends one managed invocation
 to that saved agent connection, which the invoking caller must be allowed to
 invoke. That is an invocation, not a delegation record: it records no
-delegation history.
+delegation history. A manifest with delegation.children runs its digest-pinned
+shared agents in order through the same access point.
 
 --tool-ref and --subagent-ref are descriptive references stored with the
 version and shown by 'aiplex a2a shared get' as declared. Nothing calls those
@@ -161,7 +163,7 @@ func a2aSharedCreateCmd() *cobra.Command {
 				}
 				in.Spec.Tags = tagMap
 			}
-			if in.Spec.Model == "" && in.Spec.DelegateConnectionID == "" {
+			if in.Spec.Model == "" && in.Spec.DelegateConnectionID == "" && in.Spec.Delegation == nil {
 				return usageError("specify --model <model>, --delegate <connection>, or -f <manifest>")
 			}
 			if version != "" {
@@ -332,6 +334,11 @@ func a2aSharedGetCmd() *cobra.Command {
 				if ag.Spec.DelegateConnectionID != "" {
 					fmt.Fprintf(out, "  Invokes:        agent connection %s when run (managed invocation; records no delegation history)\n", ag.Spec.DelegateConnectionID)
 				}
+				if ag.Spec.Delegation != nil {
+					for _, child := range ag.Spec.Delegation.Children {
+						fmt.Fprintf(out, "  Invokes child:  %s %s\n", child.AgentID, child.Digest)
+					}
+				}
 				if len(ag.Spec.SkillRefs) > 0 {
 					fmt.Fprintln(out, "  Pinned skills:")
 					for _, sp := range ag.Spec.SkillRefs {
@@ -408,7 +415,7 @@ func a2aSharedPublishCmd() *cobra.Command {
 			if len(subagentRefs) > 0 {
 				in.Spec.SubagentRefs = subagentRefs
 			}
-			if in.Spec.Model == "" && in.Spec.DelegateConnectionID == "" {
+			if in.Spec.Model == "" && in.Spec.DelegateConnectionID == "" && in.Spec.Delegation == nil {
 				return usageError("specify --model <model>, --delegate <connection>, or -f <manifest>")
 			}
 			in.Version = version
@@ -603,6 +610,20 @@ func a2aSharedInvokeCmd() *cobra.Command {
 				Digest:      digest,
 			})
 			if err != nil {
+				var apiErr *aiplex.Error
+				if errors.As(err, &apiErr) && apiErr.Details["delegation_run_id"] != nil {
+					code := exitError
+					switch apiErr.StatusCode {
+					case 401, 403:
+						code = exitAuth
+					case 409, 412, 428:
+						code = exitConflict
+					case 400, 422:
+						code = exitUsage
+					}
+					return &cliError{code: code, msg: "invoke shared agent " + args[0] + ": " + apiErr.Code + ": " + apiErr.Message, err: err,
+						hints: []string{"Earlier children may have completed. Inspect the root request and its children before running the agent again.", checkEarlierWork(apiErr.RequestID)}}
+				}
 				return a2aErr("invoke shared agent "+args[0], err)
 			}
 			if spStructured(cmd, res) {

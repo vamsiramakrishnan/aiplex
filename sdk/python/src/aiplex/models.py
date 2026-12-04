@@ -980,6 +980,8 @@ class UsageRecord:
     image_quality: str | None = None
     provider_limits: dict[str, Any] | None = None
     tool_policy_rule: str | None = None
+    root_request_id: str | None = None
+    delegation_run_id: str | None = None
 
     @classmethod
     def from_wire(cls, data: Any) -> UsageRecord:
@@ -999,6 +1001,8 @@ class UsageRecord:
             client_id=_opt_str(d, "client_id"),
             caller_groups=_str_list(d, "caller_groups") if d.get("caller_groups") is not None else None,
             parent_request_id=_opt_str(d, "parent_request_id"),
+            root_request_id=_opt_str(d, "root_request_id"),
+            delegation_run_id=_opt_str(d, "delegation_run_id"),
             quota_attempt_id=_opt_str(d, "quota_attempt_id"),
             session=_opt_bool(d, "session"),
             error_class=_opt_str(d, "error_class"),

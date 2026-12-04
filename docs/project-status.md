@@ -118,3 +118,7 @@ Not validated:
 - Cost shown by `aiplex dev` is from placeholder prices. The local development server is unauthenticated and must stay on loopback.
 
 See [SECURITY.md](../SECURITY.md) for the security model's current limits.
+
+## Managed shared-agent delegation
+
+A2APlex can invoke a bounded tree of digest-pinned shared agents under one admitted access point. Local mounted API tests cover lineage, partial completion, replay refusal and a USD ceiling across two mock model calls. Concurrent QuotaPlex tests cover root and tenant holds. Separate worker credentials and live provider billing require additional qualification. See [pinned child agents](a2a-skills-audit.md#invoke-pinned-child-agents).

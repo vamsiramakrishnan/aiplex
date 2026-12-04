@@ -110,7 +110,7 @@ made.
 | `principal_id`, `actor_id` | Verified principal and delegated actor, when present. |
 | `client_id` | The verified token's authorized party (`azp`). A public OAuth client ID is attribution, not a security boundary. |
 | `access_point_id`, `caller_kind` | Set only when the exchange entered through an [access point](access-points.md). `caller_kind` is `agent`, `user` or `client`. |
-| `budget_ids` | The [tenant budgets](budgets.md) the exchange drew from (its own and every ancestor), sorted. Set only when QuotaPlex dispatched the attempt: a request refused or released before dispatch has none. `group_by=budget` counts a record in every budget it drew from, so budget groups overlap. Reported (`source=reported`) records never have budget ids; a summary by budget counts managed records only and is not source-split. |
+| `budget_ids` | The [saved tenant budgets](budgets.md) the exchange drew from (its own and every ancestor), sorted, up to 128 distinct budget IDs. The quota attempt records the organization grant and delegation ceiling separately. Set only when QuotaPlex dispatched the attempt: a request refused or released before dispatch has none. `group_by=budget` counts a record in every budget it drew from, so budget groups overlap. Reported (`source=reported`) records never have budget ids; a summary by budget counts managed records only and is not source-split. |
 | `status` | `ok`, `error`, `denied` (HTTP 401, 403, 407 or 429), or `unknown` (the response began but did not complete, or the client disconnected). |
 | `source` | `managed` for records captured on AIPlex paths. `reported` for records the caller or its client reported: `POST /api/v1/llm/usage`, or a harness's OpenTelemetry sent to [`/otlp`](#harness-telemetry-reported-records). |
 | `harness`, `harness_version`, `session_id` | Reported records from a harness: its name (`claude-code`, `codex`, `gemini-cli`), its version and its own session id. These are labels the sender chose, not identity. |
@@ -137,6 +137,7 @@ made.
 | `cache` | Set when the access-point model has a response cache: `status` (`hit`, `miss`, `bypass`), `reason` (why it bypassed or was not stored) and `scope`. |
 | `cached_response_usage` | On a cache hit, the usage of the original exchange whose answer was replayed. It is not provider usage of this exchange: on a hit `usage` is all zero and the cost is `{"basis": "cached", "amount": "0"}`. Summaries never add it to token totals. |
 | `tool_policy_rule` | The identifier of the [policy rule](tool-policy-rules.md) that refused a tool call (`error_class` `tool_policy_denied` or `tool_policy_error`). Omitted otherwise and for the default deny. Never the arguments. |
+| `delegation_run_id`, `root_request_id` | Shared across managed descendants of a digest-pinned shared-agent delegation. The run ID is server-issued. The root request ID and immediate `parent_request_id` correlate the exchange with its caller. |
 | `quota_attempt_id` | QuotaPlex attempt, when quota admitted the exchange. |
 | `session` | `true` for a WebSocket session. One record covers the whole session, and its usage is final only with a terminal observation. Omitted otherwise. |
 | `request_id` | The request's correlation identifier (`X-Request-Id`). |

@@ -147,6 +147,7 @@ func extendConnectedModules(available map[string]*httpModule, h *api.ConnectedHa
 		r.Handle("/llm/gateway/{id}/*", http.HandlerFunc(h.ClientGateway))
 	}
 	a2a := available["a2aplex"].mount
+	available["a2aplex"].descriptor.Capabilities = append(available["a2aplex"].descriptor.Capabilities, "a2aplex.managed-delegation")
 	available["a2aplex"].mount = func(r chi.Router) {
 		a2a(r)
 		r.Route("/a2a/connections", func(r chi.Router) {

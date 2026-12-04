@@ -8,6 +8,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/vamsiramakrishnan/aiplex/pkg/budgets"
 )
 
 var base = time.Date(2026, 11, 9, 10, 30, 0, 0, time.UTC)
@@ -46,7 +48,7 @@ func TestRecordValidation(t *testing.T) {
 		"large scale":     func(r *Record) { r.Cost = Cost{Basis: BasisEstimated, Currency: "USD", Amount: "1", Scale: 19} },
 		"bad basis":       func(r *Record) { r.Cost = Cost{Basis: "guess"} },
 		"too many budgets": func(r *Record) {
-			r.BudgetIDs = make([]string, 65)
+			r.BudgetIDs = make([]string, budgets.MaxPerTenant+1)
 			for i := range r.BudgetIDs {
 				r.BudgetIDs[i] = "b-" + strings.Repeat("x", 1) + string(rune('a'+i/26)) + string(rune('a'+i%26))
 			}
@@ -59,13 +61,29 @@ func TestRecordValidation(t *testing.T) {
 			t.Errorf("%s: expected invalid, got %v", name, err)
 		}
 	}
-	max64 := record("t", "a", base)
-	max64.BudgetIDs = make([]string, 64)
-	for i := range max64.BudgetIDs {
-		max64.BudgetIDs[i] = "b-" + string(rune('a'+i/26)) + string(rune('a'+i%26))
+	full := record("t", "a", base)
+	full.BudgetIDs = make([]string, budgets.MaxPerTenant)
+	for i := range full.BudgetIDs {
+		full.BudgetIDs[i] = "b-" + string(rune('a'+i/26)) + string(rune('a'+i%26))
 	}
-	if err := max64.Validate(); err != nil {
-		t.Fatalf("expected 64 budget_ids to be accepted, got %v", err)
+	if err := full.Validate(); err != nil {
+		t.Fatalf("expected a full tenant inventory to be accepted, got %v", err)
+	}
+}
+
+// Older append-only rows can contain a synthetic counter alongside saved budgets.
+// Reading a historical record preserves all of its original evidence.
+func TestHistoricalBudgetAttributionDecodes(t *testing.T) {
+	const historical = `{"id":"row","tenant_id":"t","started_at":"2026-11-09T10:30:00Z","finished_at":"2026-11-09T10:30:01Z","latency_ms":1000,"plane":"llmplex","status":"ok","source":"managed","requests":1,"budget_ids":["__organization_allocation__","engineering"],"cost":{"basis":"unknown"}}`
+	var entry Record
+	if err := json.Unmarshal([]byte(historical), &entry); err != nil {
+		t.Fatal(err)
+	}
+	if err := entry.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if len(entry.BudgetIDs) != 2 || entry.BudgetIDs[0] != "__organization_allocation__" || entry.BudgetIDs[1] != "engineering" || entry.DelegationRunID != "" || entry.RootRequestID != "" {
+		t.Fatalf("legacy attribution changed: %+v", entry)
 	}
 }
 
@@ -496,4 +514,3 @@ func TestConfigurableMaxTokensValidationAndStore(t *testing.T) {
 		t.Fatalf("stored record = %+v, err = %v", got, err)
 	}
 }
-

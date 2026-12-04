@@ -45,6 +45,75 @@ Alongside deployed-instance discovery and reported history, SkillsPlex and A2APl
 
 - **Shared skills (`/api/v1/skills`, `/ap/{id}/skills`)**: immutable, canonical SHA-256 content-addressed `SKILL.md` bundles (`aiplex skills create`, `publish`, `pull`, `share`, `fork`, `trust`, `attest`, `quarantine`). Pulling a bundle through `/ap/{id}/skills/{skill}/bundle` (or `/api/v1/skills/{skill}/versions/{version}`) verifies caller sharing grants (`private`, `shared`, `tenant`), enforces the access point's `min_skill_trust_tier` and `skill_rules`, and writes a `source=managed`, `plane=skillsplex`, `operation=skills/bundle` ledger record carrying `resource_digest`. `aiplex skills pull` recomputes the canonical SHA-256 digest locally before writing any file to disk.
 - **Shared agents (`/api/v1/a2a/shared`, `/ap/{id}/agents`)**: immutable, secret-free declarative or delegating agent versions (`aiplex a2a shared create`, `publish`, `share`, `fork`, `invoke`, `trust`, `attest`, `quarantine`) that pin `skill_refs` by version, digest, and minimum trust tier. Saved `agent-connection` resources also support companion sharing policies (`aiplex a2a connections share` and `trust`) without embedding ACLs inside provider connection specs. Invoking a shared agent resolves each pinned skill under the caller's own identity, injects verified `SKILL.md` instructions, dispatches through the access point's model surface or delegated connection, and correlates child `skillsplex` and `llmplex` ledger records to the parent `a2aplex` exchange via `parent_request_id`.
-- **What a shared-agent version runs, and what it only declares**: at run time the API reads the version's model or `delegate_connection_id`, and its pinned `skill_refs`. A version with `delegate_connection_id` (`--delegate` on `aiplex a2a shared create` and `publish`) sends one managed invocation to that saved agent connection instead of calling a model; the invoking caller must be allowed to invoke the connection, and the publisher must be allowed to when the version is published. That invocation records no delegation history. `tool_refs` (`--tool-ref`) and `subagent_refs` (`--subagent-ref`) are descriptive: they are checked for shape (subagent references also for self-reference, cycles and depth among the stored shared agents) and stored with the version, but nothing calls those tools or spawns those agents at run time, so no grant, budget or trust check applies to them. The CLI help says so, and `aiplex a2a shared get` shows them as declared, not executed (`TestA2ASharedAgentFlagsSayWhatRunsAndWhatIsOnlyDeclared`).
+- **What a shared-agent version runs, and what it only declares**: at run time the API reads the version's model or `delegate_connection_id`, and its pinned `skill_refs`. A version can also specify digest-pinned `delegation.children` as described below. A version with `delegate_connection_id` (`--delegate` on `aiplex a2a shared create` and `publish`) sends one managed invocation to that saved agent connection instead of calling a model; the invoking caller must be allowed to invoke the connection, and the publisher must be allowed to when the version is published. That invocation records no delegation history. `tool_refs` (`--tool-ref`) and `subagent_refs` (`--subagent-ref`) are descriptive: they are checked for shape (subagent references also for self-reference, cycles and depth among the stored shared agents) and stored with the version, but nothing calls those tools or spawns those agents at run time, so no grant, budget or trust check applies to them. The CLI help says so, and `aiplex a2a shared get` shows them as declared, not executed (`TestA2ASharedAgentFlagsSayWhatRunsAndWhatIsOnlyDeclared`).
 - **Earned trust vs reported history**: earned trust tiers (`quarantined` < `unverified` < `emerging` < `trusted` < `verified`) are computed strictly per canonical `resource_digest` from `source=managed` ledger records (Sybil-capped per principal per UTC day, requiring non-owner peer breadth and Wilson 95% confidence lower bounds, plus admin attestation for `verified` and automatic/operator quarantine). Reported records (`POST /api/v1/a2a/delegations`, `POST /api/v1/skills/invocations`, OTLP `source=reported` logs) appear only in advisory counters (`reported_uses_advisory`) and **never** promote earned trust tiers. Unknown ratios on zero attempts are omitted (`unknown` in the CLI), never zero.
+
+
+### Invoke pinned child agents
+
+A shared-agent version can publish a managed delegation. Create each child first and
+copy its canonical digest from `aiplex a2a shared get <id> -o json`. Save a parent
+manifest in this form, replacing both digest placeholders with the returned values.
+
+```yaml
+id: review
+visibility: tenant
+spec:
+  name: Review
+  delegation:
+    max_cost_usd: "1.00"
+    children:
+      - agent_id: reviewer
+        digest: "<reviewer canonical digest>"
+      - agent_id: verifier
+        digest: "<verifier canonical digest>"
+```
+
+```sh
+aiplex a2a shared create -f review.yaml
+aiplex a2a shared invoke review --access-point team --input 'Review this change.' -o json
+```
+
+AIPlex invokes the children in declaration order with the same text input. Every
+edge pins one immutable target. Each child resolves its own instructions, skills,
+model or further delegated children. A parent accepts one to four distinct children.
+A root admits at most sixteen child exchanges and four delegation edges per path.
+The whole tree shares the request cancellation signal and a five-minute deadline.
+Published `subagent_refs` and `tool_refs` continue to describe relationships.
+
+Invoke through an admitted access point. The publisher must have invoke access to
+each child. At execution the original verified principal and actor need access to
+the parent, each child and each leaf target. Every provider dispatch checks the
+pinned ancestors' sharing, revision, trust and access-point policy again, together
+with tenant lifecycle and current execution authority. The shared-agent owner also
+needs access to the pinned child. An in-process grant binds these checks to the
+managed child. It issues no portable credential to a remote agent.
+
+A decimal `max_cost_usd` adds a QuotaPlex ceiling for **one invocation of that
+subtree**. All managed model attempts draw from every enclosing ceiling together
+with their ordinary quota and tenant budgets. The transaction includes outstanding
+holds. A missing USD meter, an unpriced operation or a scale incapable of representing
+the limit refuses the attempt. A protected subtree refuses opaque native-agent
+connections. AIPlex has no evidence of the charges those agents can incur internally.
+The ceiling covers provider exposure under the configured meter, price and upper
+bound. Tariffs need deployment qualification. The in-process wrappers are local
+orchestration, and each records its own request accounting. A root with a ceiling
+requires QuotaPlex. A new root invocation receives a fresh subtree allowance.
+
+The success response contains `children` with immutable agent pins and child
+request IDs, followed in the output text by each child's answer in order. The
+root and its managed descendants share a server-issued `delegation_run_id`.
+Ledger rows also carry `root_request_id` and the immediate `parent_request_id`.
+The request ID correlates records and can originate at ingress. Only the verified
+context carries authority and the budget. Caller-supplied lineage cannot select
+an allowance.
+
+The first failed child stops later siblings. Completed siblings keep their effects.
+The error gives the root request ID and `details.completed_children` for verified
+immediate successes. A failed child's provider may already have executed. Read
+the root receipt with `aiplex quota attempt <attempt-id>` when present, and use
+`aiplex usage records --parent-request-id <id>` to follow recorded children. A
+missing row leaves the outcome unknown. The runtime never replays earlier siblings
+to recover a partial run. A fresh invocation can repeat their work. There is no
+durable workflow resumption or remote worker cancellation in this synchronous API.
 

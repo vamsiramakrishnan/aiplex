@@ -52,6 +52,10 @@ const (
 
 	// MaxTextLength bounds every identifier stored on a record.
 	MaxTextLength = 512
+
+	// MaxBudgetIDs bounds saved-budget attribution. Every budget in a tenant
+	// inventory may match the same managed exchange.
+	MaxBudgetIDs = 128
 	// MaxCallerGroups bounds caller_groups on one record, matching WIF claim bounds.
 	MaxCallerGroups = 1024
 	// MaxCallerGroupLength bounds a single caller_groups entry (72-byte source prefix + 1024-byte WIF claim).
@@ -266,11 +270,11 @@ func (c Cost) AmountInt() (*big.Int, bool) {
 
 // Record is one managed or reported exchange.
 type Record struct {
-	ID           string    `json:"id"`
-	TenantID     string    `json:"tenant_id"`
-	StartedAt    time.Time `json:"started_at"`
-	FinishedAt   time.Time `json:"finished_at"`
-	LatencyMS    int64     `json:"latency_ms"`
+	ID         string    `json:"id"`
+	TenantID   string    `json:"tenant_id"`
+	StartedAt  time.Time `json:"started_at"`
+	FinishedAt time.Time `json:"finished_at"`
+	LatencyMS  int64     `json:"latency_ms"`
 	// LatencyKnown distinguishes a measured 0ms sub-millisecond exchange from
 	// a record whose latency was not observed (such as an OTLP log without a
 	// duration attribute).
@@ -309,6 +313,8 @@ type Record struct {
 	BudgetIDs       []string `json:"budget_ids,omitempty"`
 	RequestID       string   `json:"request_id,omitempty"`
 	ParentRequestID string   `json:"parent_request_id,omitempty"`
+	RootRequestID   string   `json:"root_request_id,omitempty"`
+	DelegationRunID string   `json:"delegation_run_id,omitempty"`
 	// TraceID and SpanID are the W3C identifiers of the exchange's span (the
 	// CLIENT span of a managed exchange; for a record reported through the
 	// legacy usage report, the SERVER span of the request that reported it;
@@ -451,7 +457,7 @@ func (r Record) ValidateWith(opts ValidationOptions) error {
 		"model_version": r.ModelVersion, "tool_name": r.ToolName, "skill_name": r.SkillName,
 		"principal_id": r.PrincipalID, "principal_display": r.PrincipalDisplay,
 		"actor_id": r.ActorID, "actor_display": r.ActorDisplay, "client_id": r.ClientID,
-		"access_point_id": r.AccessPointID, "request_id": r.RequestID, "parent_request_id": r.ParentRequestID,
+		"access_point_id": r.AccessPointID, "request_id": r.RequestID, "parent_request_id": r.ParentRequestID, "root_request_id": r.RootRequestID, "delegation_run_id": r.DelegationRunID,
 		"trace_id": r.TraceID, "span_id": r.SpanID, "quota_attempt_id": r.QuotaAttemptID,
 		"error_class": r.ErrorClass, "tool_policy_rule": r.ToolPolicyRule,
 		"image_size": r.ImageSize, "image_quality": r.ImageQuality, "service_tier": r.ServiceTier,
@@ -473,8 +479,8 @@ func (r Record) ValidateWith(opts ValidationOptions) error {
 			return invalid("caller_groups entries are bounded printable text")
 		}
 	}
-	if len(r.BudgetIDs) > 64 {
-		return invalid("budget_ids is bounded to 64 entries")
+	if len(r.BudgetIDs) > MaxBudgetIDs {
+		return invalid("budget_ids is bounded to %d entries", MaxBudgetIDs)
 	}
 	for _, id := range r.BudgetIDs {
 		if !validText(id, true) {
@@ -495,6 +501,9 @@ func (r Record) ValidateWith(opts ValidationOptions) error {
 	case StatusOK, StatusError, StatusDenied, StatusUnknown:
 	default:
 		return invalid("status must be ok, error, denied or unknown")
+	}
+	if (r.DelegationRunID == "") != (r.RootRequestID == "") || r.DelegationRunID != "" && r.Source != SourceManaged {
+		return invalid("managed delegation lineage requires a root request id and a run id on a managed record")
 	}
 	switch r.Source {
 	case SourceManaged, SourceReported:
