@@ -35,6 +35,19 @@ Errors raise `aiplex.AiplexError` with `status_code`, `code`, `message`, `detail
 
 The client does not follow redirects, because a followed redirect would carry the token to the redirect target. The API never redirects, so a 301, 302, 303, 307 or 308 answer is a wrong `AIPLEX_URL` or a proxy that rewrites requests; it raises `AiplexError` with code `redirect_refused`, the status, and only the scheme and host of the `Location` (never its path or query). A 304 is not a redirect and raises the usual `unknown` error. If you pass your own `httpx.Client`, its redirect policy (`follow_redirects`) is yours: the SDK does not change it, and a client you configure to follow redirects will send the token wherever they lead.
 
+## Request boundaries and pagination
+
+Resource IDs must name one path segment. The client rejects dot segments, slashes,
+backslashes, NUL or newline characters, surrounding whitespace and invalid or
+excessively nested percent encoding before sending a request. IDs are limited to
+512 UTF-8 bytes, matching the Go client. Subject identities that contain `/`
+(such as a SPIFFE ID) use the overview endpoint's `id` query parameter instead.
+
+Pagination iterators follow `next_cursor` even when a page contains no records.
+They stop with `pagination_stalled` if the server returns any previously visited
+cursor, including a cycle across multiple pages. The client does not silently
+retry or restart the query.
+
 ## Covered operations
 
 - `whoami()`

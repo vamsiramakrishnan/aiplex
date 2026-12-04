@@ -7,7 +7,7 @@ import os
 import re
 from collections.abc import Iterator, Sequence
 from typing import Any
-from urllib.parse import quote, urljoin, urlsplit
+from urllib.parse import quote, unquote, urljoin, urlsplit
 
 import httpx
 
@@ -131,9 +131,27 @@ _OWNED_HOOKS = {"response": [_refuse_redirect_hook]}
 
 
 def _quote_segment(value: str, name: str = "id") -> str:
-    if not isinstance(value, str) or not value:
-        raise ValueError(f"{name} must be a non-empty string")
-    return quote(value, safe="")
+    if not isinstance(value, str) or not value or value.strip() != value:
+        raise ValueError(f"{name} must be a non-empty string without surrounding whitespace")
+    if len(value.encode("utf-8")) > 512:
+        raise ValueError(f"{name} must be at most 512 UTF-8 bytes")
+    encoded = quote(value, safe="")
+    current = encoded
+    # Match the Go SDK's router-boundary check, including nested percent
+    # encoding. Encoding alone does not protect dot segments from URL cleanup.
+    for _ in range(8):
+        if current in {".", ".."} or any(c in current for c in "/\\\x00\r\n"):
+            raise ValueError(f"{name} must be a single resource path segment")
+        if re.search(r"%(?![0-9a-fA-F]{2})", current):
+            raise ValueError(f"{name} contains invalid path encoding")
+        try:
+            decoded = unquote(current, errors="strict")
+        except UnicodeDecodeError:
+            raise ValueError(f"{name} contains invalid path encoding") from None
+        if decoded == current:
+            return encoded
+        current = decoded
+    raise ValueError(f"{name} contains excessive path encoding")
 
 
 def _validate_positive_revision(revision: int) -> None:
@@ -482,17 +500,19 @@ class Client:
         """Lazily iterate over all access point overview summaries across pages."""
         _validate_overview_limit(limit)
         cursor: str | None = None
+        seen_cursors: set[str] = set()
         while True:
             page = self.list_overview_access_points(limit=limit, cursor=cursor)
             yield from page.access_points
             if not page.next_cursor:
                 break
-            if page.next_cursor == cursor:
+            if page.next_cursor in seen_cursors:
                 raise AiplexError(
-                    "server returned the same cursor twice",
+                    "server returned a previously visited cursor",
                     code="pagination_stalled",
                     status_code=None,
                 )
+            seen_cursors.add(page.next_cursor)
             cursor = page.next_cursor
 
     def get_overview_access_point(
@@ -545,6 +565,7 @@ class Client:
         _validate_overview_kind(kind)
         _validate_overview_limit(limit)
         cursor: str | None = None
+        seen_cursors: set[str] = set()
         while True:
             page = self.list_overview_subjects(
                 kind,
@@ -555,12 +576,13 @@ class Client:
             yield from page.subjects
             if not page.next_cursor:
                 break
-            if page.next_cursor == cursor:
+            if page.next_cursor in seen_cursors:
                 raise AiplexError(
-                    "server returned the same cursor twice",
+                    "server returned a previously visited cursor",
                     code="pagination_stalled",
                     status_code=None,
                 )
+            seen_cursors.add(page.next_cursor)
             cursor = page.next_cursor
 
     def get_overview_subject(
@@ -613,17 +635,19 @@ class Client:
         """Lazily iterate over all usage records matching the filter across pages."""
         _validate_usage_limit(limit)
         cursor: str | None = None
+        seen_cursors: set[str] = set()
         while True:
             page = self.list_usage_records(filter, limit=limit, cursor=cursor)
             yield from page.records
             if not page.next_cursor:
                 break
-            if page.next_cursor == cursor:
+            if page.next_cursor in seen_cursors:
                 raise AiplexError(
-                    "server returned the same cursor twice",
+                    "server returned a previously visited cursor",
                     code="pagination_stalled",
                     status_code=None,
                 )
+            seen_cursors.add(page.next_cursor)
             cursor = page.next_cursor
 
     def get_usage_record(self, id: str) -> UsageRecord:

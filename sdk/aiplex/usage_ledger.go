@@ -335,6 +335,7 @@ type UsageRecordPager struct {
 	current UsageLedgerRecord
 	started bool
 	done    bool
+	seen    map[string]struct{}
 	err     error
 	// Pages counts the pages fetched so far.
 	Pages int
@@ -342,7 +343,11 @@ type UsageRecordPager struct {
 
 // PageUsageRecords returns a pager that starts at q.Cursor.
 func (c *Client) PageUsageRecords(q UsageRecordsQuery) *UsageRecordPager {
-	return &UsageRecordPager{client: c, query: q}
+	seen := make(map[string]struct{})
+	if q.Cursor != "" {
+		seen[q.Cursor] = struct{}{}
+	}
+	return &UsageRecordPager{client: c, query: q, seen: seen}
 }
 
 // Next advances to the next record, fetching a page when needed. It returns
@@ -363,9 +368,12 @@ func (p *UsageRecordPager) Next(ctx context.Context) bool {
 		}
 		p.started = true
 		p.Pages++
-		if page.NextCursor != "" && page.NextCursor == p.query.Cursor {
-			p.err = errors.New("aiplex: usage pagination did not advance")
-			return false
+		if page.NextCursor != "" {
+			if _, visited := p.seen[page.NextCursor]; visited {
+				p.err = errors.New("aiplex: usage pagination did not advance")
+				return false
+			}
+			p.seen[page.NextCursor] = struct{}{}
 		}
 		p.buf = page.Records
 		p.query.Cursor = page.NextCursor
