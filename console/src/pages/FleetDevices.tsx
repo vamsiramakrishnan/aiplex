@@ -7,9 +7,7 @@ import {
 } from '../api/fleet'
 import { Button, Code, ConfirmAction, EmptyState, Field, LoadError, Loading, Notice, Panel, ReloadButton, Section, Table, Td, Th, Time, inputClass, selectClass } from '../components/ui'
 import DeviceEvidence from './FleetEvidence'
-import { ConflictNotice, STALE, UNKNOWN_REVISION, fieldMessage, msg, osLabel, revisionText } from './FleetCommon'
-
-const codeOf = (e: unknown) => (e as { code?: string } | null)?.code
+import { ConflictNotice, STALE, UNKNOWN_REVISION, fieldMessage, msg, osLabel, refusalLine, revisionText } from './FleetCommon'
 
 export default function Devices() {
   const access = useAccess()
@@ -23,7 +21,7 @@ export default function Devices() {
   const refresh = () => { void cache.invalidateQueries({ queryKey: ['fleet', 'devices'] }); void cache.invalidateQueries({ queryKey: ['fleet', 'device'] }) }
   const adminReason = access.reason('admin')
   const ringIds = rings.data?.map((r) => r.id)
-  return <Section title="Devices" description="An enrolled device is a device credential's verified principal bound to a ring and an operating system. It holds no host name, serial number or user name."
+  return <Section title="Devices" description="An enrolled device is an agent identity binding, pinned at enrollment, bound to a ring and an operating system. Its principal is derived from the binding and the device reports with that binding's credential. It holds no host name, serial number or user name."
     actions={<>
       <Button variant="primary" disabledReason={adminReason ?? (enrolling ? 'The enroll form is already open.' : undefined)} onClick={() => setEnrolling(true)}>Enroll device</Button>
       <ReloadButton onClick={() => { void list.refetch(); void rings.refetch() }} fetching={list.isFetching} />
@@ -31,7 +29,7 @@ export default function Devices() {
     {access.isAdmin && enrolling && <EnrollForm rings={ringIds} onClose={() => setEnrolling(false)} onSaved={() => { setEnrolling(false); refresh() }} />}
     {list.isPending && <Loading label="Loading enrolled devices…" />}
     {failed && <LoadError what="enrolled devices" error={`${msg(list.error)}. ${rows ? 'The rows below were read earlier and may be out of date.' : 'This is an error, not an empty list.'}`} onRetry={() => void list.refetch()} />}
-    {rows && rows.length === 0 && !failed && <EmptyState>No enrolled devices. Enroll a device by the verified principal of its device credential.</EmptyState>}
+    {rows && rows.length === 0 && !failed && <EmptyState>No enrolled devices. Enroll a device by the agent identity binding its credential comes from.</EmptyState>}
     {rows && rows.length > 0 && <Table caption={failed ? 'Enrolled devices (possibly out of date)' : 'Enrolled devices'}>
       <thead><tr><Th>Device</Th><Th>Ring</Th><Th>OS</Th><Th>Enrolled</Th><Th align="right">Revision</Th><Th><span className="sr-only">Actions</span></Th></tr></thead>
       <tbody>{rows.map((r) => <Row key={r.id} record={r} rings={ringIds} stale={failed} adminReason={adminReason} open={open === r.id}
@@ -72,18 +70,21 @@ function Row({ record: r, rings, stale, adminReason, open, onToggle, onChanged, 
     {confirming && !conflict && <ConfirmAction colSpan={6}
       message={<>Delete the enrolled device <strong>{r.id}</strong> at revision {r.revision}? Its credential can no longer report evidence until it is enrolled again.</>}
       pending={remove.isPending} pendingLabel="Deleting…" onConfirm={() => remove.mutate()} onCancel={() => { setConfirming(false); remove.reset() }}
-      error={remove.isError ? `Could not delete: ${msg(remove.error)}${codeOf(remove.error) ? ` (${codeOf(remove.error)})` : ''}` : undefined} />}
-    {open && <tr><td colSpan={6} className="border-b border-line px-3 py-3"><DeviceDetailPanel id={r.id} principal={r.spec.principal_id} /></td></tr>}
+      error={remove.isError ? `Could not delete: ${refusalLine(remove.error)}` : undefined} />}
+    {open && <tr><td colSpan={6} className="border-b border-line px-3 py-3"><DeviceDetailPanel id={r.id} device={r.spec} /></td></tr>}
   </Fragment>
 }
 
-function DeviceDetailPanel({ id, principal }: { id: string; principal: string }) {
+function DeviceDetailPanel({ id, device }: { id: string; device: Device }) {
   const q = useQuery({ queryKey: ['fleet', 'device', id], queryFn: () => getDevice(id) })
   if (q.isPending) return <Loading label="Loading device evidence" />
   if (q.isError) return <div className="space-y-2"><LoadError what="device evidence" error={q.error} onRetry={() => void q.refetch()} /><Notice tone="unknown">The evidence is unknown: it did not load.</Notice></div>
   return <div className="space-y-3">
-    <p className="text-sm">Principal <Code>{principal}</Code>. {q.data.rollout_id ? <>Rollout <Code>{q.data.rollout_id}</Code>.</> : 'Not in a rollout.'} Last seen <Time value={q.data.report.last_seen_at} />.</p>
-    <DeviceEvidence report={q.data.report} />
+    {device.agent && device.binding && device.enrollment_id
+      ? <p className="text-sm">Agent <Code>{device.agent}</Code>, binding <Code>{device.binding}</Code>, enrollment <Code>{device.enrollment_id}</Code>.</p>
+      : <Notice tone="warning">This device has no agent, binding or enrollment ID, so it is not enrolled: it cannot report. Delete it and enroll it again.</Notice>}
+    <p className="text-sm">Principal (derived from the binding) <Code>{device.principal_id}</Code>. {q.data.rollout_id ? <>Rollout <Code>{q.data.rollout_id}</Code>.</> : 'Not in a rollout.'} Last seen <Time value={q.data.report.last_seen_at} />.</p>
+    <DeviceEvidence report={q.data.report} rolloutId={q.data.rollout_id} />
   </div>
 }
 
@@ -96,7 +97,7 @@ function ChangeRing({ record, rings, onClose, onSaved, onReload }: { record: Fle
   return <Panel className="space-y-3">
     <RingInput label={`New ring for ${record.id}`} rings={rings} value={ring} disabled={save.isPending || conflict} error={fe} onChange={(v) => { setRing(v); save.reset() }} />
     {conflict && <ConflictNotice gone={errorStatus(save.error) === 404} onReload={onReload} />}
-    {save.isError && !conflict && !fe && <Notice tone="denied" role="alert">Could not change the ring: {msg(save.error)}{codeOf(save.error) ? ` (${codeOf(save.error)})` : ''}</Notice>}
+    {save.isError && !conflict && !fe && <Notice tone="denied" role="alert">Could not change the ring: {refusalLine(save.error)}</Notice>}
     <div className="flex gap-2">
       <Button variant="primary" disabled={ring.trim() === '' || ring === record.spec.ring || save.isPending || conflict} onClick={() => save.mutate(undefined, { onSuccess: onSaved })}>{save.isPending ? 'Saving…' : 'Save ring'}</Button>
       <Button disabled={save.isPending} onClick={onClose}>Cancel</Button>
@@ -105,25 +106,27 @@ function ChangeRing({ record, rings, onClose, onSaved, onReload }: { record: Fle
 }
 
 function EnrollForm({ rings, onClose, onSaved }: { rings: string[] | undefined; onClose: () => void; onSaved: () => void }) {
-  const [principal, setPrincipal] = useState('')
+  const [agent, setAgent] = useState('')
+  const [binding, setBinding] = useState('')
   const [ring, setRing] = useState('')
   const [os, setOs] = useState<string>('macos')
   const first = useRef<HTMLDivElement>(null)
   useEffect(() => { first.current?.querySelector<HTMLElement>('input')?.focus(); first.current?.scrollIntoView?.({ block: 'nearest' }) }, [])
-  const save = useMutation({ mutationFn: () => enrollDevice({ principal_id: principal.trim(), ring: ring.trim(), os }) })
+  const save = useMutation({ mutationFn: () => enrollDevice({ agent: agent.trim(), binding: binding.trim(), ring: ring.trim(), os }) })
   const field = invalidField(save.error)
   const fe = (...n: string[]) => (save.isError ? fieldMessage(save.error, field, ...n) : undefined)
-  const named = ['principal_id', 'ring', 'os'].some((n) => save.isError && fieldMessage(save.error, field, n))
-  const already = save.isError && codeOf(save.error) === 'FLEET_DEVICE_ALREADY_ENROLLED'
-  const issues = [principal.trim() === '' && 'Give the principal ID of the device credential.', ring.trim() === '' && 'Choose a ring.'].filter((x): x is string => !!x)
+  const named = ['agent', 'binding', 'ring', 'os'].some((n) => save.isError && fieldMessage(save.error, field, n))
+  const issues = [agent.trim() === '' && 'Give the agent registration\'s client ID.', binding.trim() === '' && 'Give the agent identity binding ID.', ring.trim() === '' && 'Choose a ring.'].filter((x): x is string => !!x)
   const reset = () => save.reset()
   return <Section title="Enroll device" as="div"><Panel className="space-y-4">
-    <div ref={first} className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-      <Field label="Principal ID" hint="The verified principal of the device credential, from aiplex whoami." error={fe('principal_id')}>{(c) => <input {...c} className={inputClass} value={principal} disabled={save.isPending} placeholder="principal-…" onChange={(e) => { setPrincipal(e.target.value); reset() }} />}</Field>
+    <div ref={first} className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+      <Field label="Agent" hint="The agent registration's client ID." error={fe('agent')}>{(c) => <input {...c} className={inputClass} value={agent} disabled={save.isPending} onChange={(e) => { setAgent(e.target.value); reset() }} />}</Field>
+      <Field label="Binding" hint="The agent identity binding ID, a lowercase DNS label." error={fe('binding')}>{(c) => <input {...c} className={inputClass} value={binding} disabled={save.isPending} onChange={(e) => { setBinding(e.target.value); reset() }} />}</Field>
       <RingInput label="Ring" rings={rings} value={ring} disabled={save.isPending} error={fe('ring')} onChange={(v) => { setRing(v); reset() }} />
       <Field label="Operating system" error={fe('os')}>{(c) => <select {...c} className={selectClass} value={os} disabled={save.isPending} onChange={(e) => { setOs(e.target.value); reset() }}>{FLEET_OSES.map((o) => <option key={o} value={o}>{osLabel(o)}</option>)}</select>}</Field>
     </div>
-    {save.isError && !named && <Notice tone="denied" role="alert">{already ? 'This principal is already enrolled. Nothing was changed. ' : 'Could not enroll: '}{msg(save.error)}{codeOf(save.error) ? ` (${codeOf(save.error)})` : ''}</Notice>}
+    <p className="text-xs text-muted">The device's principal is derived from the binding's issuer and subject; it is never typed. The device must report with that binding's credential, a workload token for the binding's subject. A receipt from any other credential is refused. One binding is one device, and every machine presenting it reports as that one device.</p>
+    {save.isError && !named && <Notice tone="denied" role="alert">Could not enroll: {refusalLine(save.error)}</Notice>}
     {issues.length > 0 && <ul className="list-disc pl-5 text-xs text-muted">{issues.map((i) => <li key={i}>{i}</li>)}</ul>}
     <div className="flex gap-2">
       <Button variant="primary" disabled={issues.length > 0 || save.isPending} onClick={() => save.mutate(undefined, { onSuccess: onSaved })}>{save.isPending ? 'Enrolling…' : 'Enroll device'}</Button>

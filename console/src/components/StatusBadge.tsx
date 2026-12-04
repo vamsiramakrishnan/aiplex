@@ -32,7 +32,7 @@ const fleetWarn: StatusPresentation = { phase: 'waiting', outcome: 'unknown', to
 const fleetDenied: StatusPresentation = { phase: 'terminal', outcome: 'failure', tone: 'denied' }
 const FLEET: Record<string, StatusPresentation> = {
   verified: fleetOk, reported: fleetOk, active: { ...fleetOk, phase: 'active' }, completed: fleetOk,
-  pending: { ...fleetWarn, phase: 'pending' }, stale: fleetWarn, paused: fleetWarn, rolling_back: { ...fleetWarn, phase: 'active' },
+  pending: { ...fleetWarn, phase: 'pending' }, preparing: { ...fleetWarn, phase: 'pending' }, stale: fleetWarn, paused: fleetWarn, rolling_back: { ...fleetWarn, phase: 'active' },
   conflict: fleetDenied, failed: fleetDenied,
   offline: terminal, unknown, rolled_back: terminal,
 }
