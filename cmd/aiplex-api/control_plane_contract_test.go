@@ -85,4 +85,25 @@ func TestControlPlaneContractMatchesMountedRoutesAndPolicy(t *testing.T) {
 	if len(seen) == 0 {
 		t.Fatal("empty control-plane operation inventory")
 	}
+	// The public Fleet routes belong in the contract: a Fleet route mounted
+	// without an operation would ship without its schemas or preconditions.
+	described := map[string]bool{}
+	for path, methods := range document.Paths {
+		for method := range methods {
+			described[strings.ToUpper(method)+" "+strings.TrimSuffix(path, "/")] = true
+		}
+	}
+	fleetRoutes := 0
+	for _, route := range walkRoutes(t, server.handler) {
+		if route.Method == http.MethodHead || route.Method == http.MethodOptions || !strings.HasPrefix(route.Pattern, "/api/v1/fleet/") {
+			continue
+		}
+		fleetRoutes++
+		if !described[route.key()] {
+			t.Errorf("mounted Fleet route is not in the control-plane contract: %s", route.key())
+		}
+	}
+	if fleetRoutes == 0 {
+		t.Fatal("no Fleet routes mounted")
+	}
 }

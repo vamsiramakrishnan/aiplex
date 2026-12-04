@@ -130,6 +130,7 @@ var operations = []operation{
 		precondition{"FLEET_ROLLOUT_INTERRUPTED", 409, "Create only: the rollout could not finish activating; repeat the same create to resume it."},
 		precondition{"FLEET_ROLLOUT_PREPARING", 409, "Update only: the rollout is still preparing; repeat the create to finish it."},
 		precondition{"FLEET_ROLLOUT_IMMUTABLE", 409, "Update only: the body changes a field that cannot change, such as content_policy."},
+		precondition{"NOT_FOUND", 404, "Update only: no rollout has this ID."},
 		refuseStoreDown)},
 	{ID: "deleteFleetRollout", Method: "delete", Path: "/api/v1/fleet/rollouts/{id}", Access: "admin", Go: "DeleteFleetRollout", IfMatch: ifMatchRequired, Description: "Removes a preparing, completed or rolled back rollout and releases its claims.", Preconditions: pre(refuseRequired, refuseStale, refuseNotFound,
 		precondition{"FLEET_ROLLOUT_ACTIVE", 409, "The rollout is active, paused or rolling back."},

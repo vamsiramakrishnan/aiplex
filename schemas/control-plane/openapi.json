@@ -11199,6 +11199,11 @@
             "when": "Update only: the body changes a field that cannot change, such as content_policy."
           },
           {
+            "code": "NOT_FOUND",
+            "status": 404,
+            "when": "Update only: no rollout has this ID."
+          },
+          {
             "code": "FLEET_UNAVAILABLE",
             "status": 503,
             "when": "The fleet resources cannot be read or written."
