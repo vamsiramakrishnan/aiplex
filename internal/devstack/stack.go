@@ -398,6 +398,12 @@ func filterEnv(in []string) []string {
 	for _, name := range []string{"AIPLEX_STORAGE_BACKEND", "AIPLEX_DATABASE_URL", "AIPLEX_SQLITE_PATH"} {
 		drop[name] = true
 	}
+	// aiplex dev is unauthenticated on loopback and must not forward operator
+	// actions to an ambient Tape. Options.Env is merged afterwards, so an
+	// explicit harness setting still wins.
+	for _, name := range []string{"TAPE_URL", "AIPLEX_RETENTION_ENABLED"} {
+		drop[name] = true
+	}
 	out := make([]string, 0, len(in))
 	for _, kv := range in {
 		name, _, _ := strings.Cut(kv, "=")

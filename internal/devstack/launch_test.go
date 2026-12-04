@@ -69,3 +69,20 @@ func TestDevEnvironmentDoesNotInheritProductionSQLStorage(t *testing.T) {
 		}
 	}
 }
+
+func TestDevEnvironmentDoesNotInheritAmbientTape(t *testing.T) {
+	ambient := []string{"TAPE_URL=tape://prod.invalid:7878", "AIPLEX_RETENTION_ENABLED=true", "PATH=/usr/bin"}
+	got := filterEnv(ambient)
+	for _, item := range ambient[:2] {
+		if slices.Contains(got, item) {
+			t.Errorf("development API inherited %s", strings.SplitN(item, "=", 2)[0])
+		}
+	}
+	if !slices.Contains(got, "PATH=/usr/bin") {
+		t.Fatal("unrelated environment was discarded")
+	}
+	got = mergeEnv(got, []string{"TAPE_URL=tape://127.0.0.1:1"})
+	if !slices.Contains(got, "TAPE_URL=tape://127.0.0.1:1") {
+		t.Fatal("explicit harness TAPE_URL lost")
+	}
+}

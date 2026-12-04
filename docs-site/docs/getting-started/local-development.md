@@ -102,7 +102,7 @@ The access point `local` also serves the built-in MCP server at `http://127.0.0.
 aiplex dev stop
 ```
 
-Stopping the stack discards local records and restores the previous CLI context. Exports from `aiplex dev env` last for the shell session.
+Stopping the stack discards local records unless you started it with `--persist`, which keeps them in `~/.aiplex/dev/aiplex.db` (see [persistent restarts](../library/local-development.md#persistent-restarts)). It also restores the previous CLI context. Exports from `aiplex dev env` last for the shell session.
 
 ## Use a real provider
 
@@ -122,6 +122,6 @@ If a port is taken, `aiplex dev` says so and suggests another with `--port` or `
 
 ## What this does not establish
 
-Everything is in memory and loopback-only, and prices are placeholders. Local success does not establish cloud routing, provider access, identity federation or quota behaviour. For the next steps, see [Local stack with Docker](./docker-stack.md) (emulators and Ory services), [Install the platform](./install-platform.md) and [Deploy a tool](./first-deploy.md).
+By default everything is in memory and loopback-only, and prices are placeholders. Local success does not establish cloud routing, provider access, identity federation or quota behavior. For the next steps, see [Local stack with Docker](./docker-stack.md) (emulators and Ory services), [Install the platform](./install-platform.md) and [Deploy a tool](./first-deploy.md).
 
 The local stack also runs the commands for request hooks, budgets, routing, the MCP Registry, the price catalogue and usage feedback. The list, with a link to each guide, is in the [local development guide](../library/local-development.md#gateway-features-on-the-local-stack).

@@ -102,8 +102,8 @@ lint: ## Run Go vet
 
 # ─── Run ────────────────────────────────────────────────
 
-run-local: ## Run API server locally (port 8080)
-	HOST=0.0.0.0 PORT=8080 LOG_LEVEL=debug \
+run-local: ## Run API server locally (HOST and PORT from the environment, default 0.0.0.0:8080)
+	HOST=$${HOST:-0.0.0.0} PORT=$${PORT:-8080} LOG_LEVEL=debug \
 		$(GO) run ./cmd/aiplex-api
 
 dev: docker-up run-local ## Start local deps + API server

@@ -313,6 +313,9 @@ func (a API) Upsert(ctx context.Context, path string, spec any) error {
 	return a.Do(ctx, http.MethodPut, path, map[string]string{"If-Match": etag}, updated, nil)
 }
 
+// PersistedStatePath is where aiplex dev --persist keeps its SQLite state.
+const PersistedStatePath = "~/.aiplex/dev/aiplex.db"
+
 // refreshSeedEndpoints is an explicit field ownership rule, not a default-spec
 // merge. Custom names and records with no ephemeral endpoint are read-only.
 func refreshSeedEndpoints(path string, raw json.RawMessage, defaults any) (any, bool, error) {
@@ -351,26 +354,48 @@ func refreshSeedEndpoints(path string, raw json.RawMessage, defaults any) (any, 
 	if err != nil {
 		return nil, false, err
 	}
-	incompatible := func() (any, bool, error) {
-		return nil, false, fmt.Errorf("seed %s is incompatible with the selected provider, model or runtime; keep matching --provider/--model flags, or copy the resource to a custom ID before replacing it; no changes written to this resource", path)
+	// Only structural identifiers are compared and printed (protocol, provider
+	// id, model names, agent provider); endpoint values are never included.
+	incompatible := func(field, stored, selected string) (any, bool, error) {
+		return nil, false, fmt.Errorf("seed %s is incompatible with the selected flags: stored %s=%s, selected=%s. Local state is in %s. Restart with the previous flags to copy or edit the resource, or start without --persist. See docs/local-development.md#persistent-restarts. No changes written to this resource", path, field, stored, selected, PersistedStatePath)
+	}
+	show := func(v any) string {
+		switch t := v.(type) {
+		case string:
+			return t
+		case nil:
+			return "missing"
+		case []any:
+			names := make([]string, 0, len(t))
+			for _, item := range t {
+				if name, ok := item.(string); ok {
+					names = append(names, name)
+				}
+			}
+			return "[" + strings.Join(names, " ") + "]"
+		}
+		return "unreadable"
 	}
 	if modelSurface {
 		for _, keys := range [][]string{{"surface", "protocol"}, {"surface", "provider", "id"}} {
-			have, hok := seedField(current, keys).(string)
-			want, wok := seedField(desired, keys).(string)
+			haveV, wantV := seedField(current, keys), seedField(desired, keys)
+			have, hok := haveV.(string)
+			want, wok := wantV.(string)
 			if !hok || !wok || have != want {
-				return incompatible()
+				return incompatible(strings.Join(keys, "."), show(haveV), show(wantV))
 			}
 		}
-		have, hok := seedField(current, []string{"surface", "models"}).([]any)
-		want, wok := seedField(desired, []string{"surface", "models"}).([]any)
+		modelsKey := []string{"surface", "models"}
+		haveV, wantV := seedField(current, modelsKey), seedField(desired, modelsKey)
+		have, hok := haveV.([]any)
+		want, wok := wantV.([]any)
 		if !hok || !wok {
-			return incompatible()
+			return incompatible("surface.models", show(haveV), show(wantV))
 		}
 		for _, model := range want {
 			modelName, ok := model.(string)
 			if !ok || modelName == "" {
-				return incompatible()
+				return incompatible("surface.models", show(haveV), show(wantV))
 			}
 			found := false
 			for _, candidate := range have {
@@ -380,26 +405,28 @@ func refreshSeedEndpoints(path string, raw json.RawMessage, defaults any) (any, 
 				}
 			}
 			if !found {
-				return incompatible()
+				return incompatible("surface.models", show(haveV), modelName)
 			}
 		}
 	}
 	if agent {
-		have, hok := seedField(current, []string{"provider"}).(string)
-		want, wok := seedField(desired, []string{"provider"}).(string)
+		haveV, wantV := seedField(current, []string{"provider"}), seedField(desired, []string{"provider"})
+		have, hok := haveV.(string)
+		want, wok := wantV.(string)
 		if !hok || !wok || have != want {
-			return incompatible()
+			return incompatible("provider", show(haveV), show(wantV))
 		}
 	}
 	changed := false
 	for _, keys := range fields {
 		want, ok := seedField(desired, keys).(string)
+		field := strings.Join(keys, ".")
 		if !ok {
-			return incompatible()
+			return incompatible(field, "n/a", "unreadable")
 		}
 		u, err := url.Parse(want)
 		if err != nil || u.Host == "" {
-			return incompatible()
+			return incompatible(field, "n/a", "invalid endpoint")
 		}
 		ip, ipErr := netip.ParseAddr(u.Hostname())
 		if ipErr != nil || !ip.IsLoopback() || u.Scheme != "http" {
@@ -408,7 +435,7 @@ func refreshSeedEndpoints(path string, raw json.RawMessage, defaults any) (any, 
 		}
 		have, ok := seedField(current, keys).(string)
 		if !ok {
-			return incompatible()
+			return incompatible(field, "unreadable", "endpoint")
 		}
 		if have != want {
 			owner := current
