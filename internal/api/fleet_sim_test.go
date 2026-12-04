@@ -813,22 +813,17 @@ func TestFleetSimulationHundredDevices(t *testing.T) {
 		if res.Outcome != fleet.OutcomeUnverified || res.Reason != fleet.ReasonExchangeNotFound {
 			t.Errorf("cross-tenant request ID: %+v", res)
 		}
-		s.exp[devB] = simExp{fleet.StatePending, true}
+		// A claim AIPlex cannot find never replaces evidence backed by a ledger
+		// record, so the device stays verified.
+		if res.Applied {
+			t.Errorf("an unknown request ID replaced verified evidence: %+v", res)
+		}
 		s.checkCounts("cross-tenant claim", "B")
-		// The device's own exchange verifies again (a newer observation).
-		// Re-reporting the original exchange is not applied: a verified exchange is
-		// observed at its ledger start time, older than the unverified claim.
-		// A fresh managed call is newer and restores the evidence.
-		if again := s.exchange(devB, "inference", "cross-again", devB.request); again.Applied {
-			t.Errorf("an older exchange replaced a newer claim: %+v", again)
+		// Re-sending the verified request ID keeps the device verified.
+		if again := s.exchange(devB, "inference", "cross-again", devB.request); again.Outcome != fleet.OutcomeVerified {
+			t.Errorf("re-sent verified request: %+v", again)
 		}
-		devB.request = s.modelCall(devB)
-		s.h.Ledger.Flush()
-		if res := s.exchange(devB, "inference", "cross-fix", devB.request); res.Outcome != fleet.OutcomeVerified || !res.Applied {
-			t.Errorf("restore: %+v", res)
-		}
-		s.exp[devB] = phase1(bhNormal)
-		s.checkCounts("restored", "B")
+		s.checkCounts("re-sent verified request", "B")
 
 		// B's operators see no A data.
 		list := s.fleetCall("B devices", "b-admin", "GET", "/devices", nil, "", 200, "")

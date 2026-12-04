@@ -108,14 +108,20 @@ func gateOver(report RolloutReport, upTo int) GateResult {
 
 func rollbackGate(report RolloutReport) GateResult {
 	g := GateResult{Met: !report.Truncated, Rings: []RingReport{}}
+	total := 0
 	for _, r := range report.Rings {
 		if !r.Targeted {
 			continue
 		}
+		total += r.Counts.Devices
 		if r.Counts.FilesReported != r.Counts.Devices {
 			g.Met = false
 		}
 		g.Rings = append(g.Rings, cloneRingReport(r))
+	}
+	if total == 0 {
+		// No devices at all means no evidence that anything was rolled back.
+		g.Met = false
 	}
 	return g
 }

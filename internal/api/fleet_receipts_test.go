@@ -248,8 +248,10 @@ func TestFleetExchangeReceipts(t *testing.T) {
 	}
 	for _, c := range cases {
 		res := decodeResult(t, f.want(exchange("ta-dev1", c.kind, c.request), 200, ""))
-		if res.Outcome != c.outcome || res.Reason != c.reason || !res.Applied {
-			t.Errorf("%s %s: %+v, want %s %s", c.kind, c.request, res, c.outcome, c.reason)
+		// A claim AIPlex cannot find never replaces ledger-backed evidence.
+		wantApplied := c.reason != fleet.ReasonExchangeNotFound
+		if res.Outcome != c.outcome || res.Reason != c.reason || res.Applied != wantApplied {
+			t.Errorf("%s %s: %+v, want %s %s applied=%v", c.kind, c.request, res, c.outcome, c.reason, wantApplied)
 		}
 	}
 

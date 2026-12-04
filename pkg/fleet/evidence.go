@@ -216,7 +216,19 @@ func Ingest(ev Evidence, rec Receipt, ctx IngestContext) (Evidence, ReceiptResul
 		v := ctx.Exchange
 		obs.Outcome, obs.Reason = v.Outcome, v.Reason
 		res.Outcome, res.Reason = obs.Outcome, obs.Reason
-		res.Applied = *current == nil || !(*current).ObservedAt.After(observed)
+		newNF := obs.Reason == ReasonExchangeNotFound
+		switch {
+		case *current == nil:
+			res.Applied = true
+		case newNF && (*current).Reason != ReasonExchangeNotFound:
+			// A claim AIPlex cannot find never replaces ledger-backed evidence.
+			res.Applied = false
+		case !newNF && (*current).Reason == ReasonExchangeNotFound:
+			// The ledger write may only have been delayed; the record wins.
+			res.Applied = true
+		default:
+			res.Applied = !(*current).ObservedAt.After(observed)
+		}
 		if res.Applied {
 			ap := v.AccessPoint
 			if ap == "" && ctx.Rollout != nil {

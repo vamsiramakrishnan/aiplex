@@ -328,3 +328,41 @@ func TestIngestDoesNotMutateInput(t *testing.T) {
 		t.Fatal("Public")
 	}
 }
+
+func TestIngestNotFoundDoesNotBlockLaterFound(t *testing.T) {
+	ev := Evidence{SignIn: &SignInEvidence{PrincipalID: devl}}
+	mk := func(id string) Receipt {
+		return Receipt{ReceiptID: id, Kind: EvidenceInference, ObservedAt: t0.Add(time.Minute), Inference: &ExchangeReport{RequestID: "req"}}
+	}
+	nf := &ExchangeVerdict{Outcome: OutcomeUnverified, Reason: ReasonExchangeNotFound}
+	ev, res := mustIngest(t, ev, mk("receipt-1"), devlCtx(t0.Add(time.Minute), nf))
+	if !res.Applied || ev.Inference.Reason != ReasonExchangeNotFound {
+		t.Fatalf("%+v", res)
+	}
+	// The delayed ledger write lands; its start is before the report time.
+	found := &ExchangeVerdict{Outcome: OutcomeVerified, RecordID: "rec1", StartedAt: t0}
+	ev, res = mustIngest(t, ev, mk("receipt-2"), devlCtx(t0.Add(2*time.Minute), found))
+	if !res.Applied || ev.Inference.Outcome != OutcomeVerified || ev.Inference.RecordID != "rec1" {
+		t.Fatalf("%+v %+v", res, ev.Inference)
+	}
+}
+
+func TestIngestNotFoundDoesNotDowngradeVerified(t *testing.T) {
+	ev := Evidence{SignIn: &SignInEvidence{PrincipalID: devl}}
+	found := &ExchangeVerdict{Outcome: OutcomeVerified, RecordID: "rec1", StartedAt: t0}
+	r1 := Receipt{ReceiptID: "receipt-1", Kind: EvidenceInference, ObservedAt: t0, Inference: &ExchangeReport{RequestID: "req"}}
+	ev, _ = mustIngest(t, ev, r1, devlCtx(t0.Add(time.Minute), found))
+	nf := &ExchangeVerdict{Outcome: OutcomeUnverified, Reason: ReasonExchangeNotFound}
+	r2 := Receipt{ReceiptID: "receipt-2", Kind: EvidenceInference, ObservedAt: t0.Add(time.Hour), Inference: &ExchangeReport{RequestID: "typo"}}
+	ev, res := mustIngest(t, ev, r2, devlCtx(t0.Add(time.Hour), nf))
+	if res.Applied || res.Reason != ReasonExchangeNotFound || ev.Inference.Outcome != OutcomeVerified {
+		t.Fatalf("%+v %+v", res, ev.Inference)
+	}
+	// A newer found failure still replaces an older verified one.
+	wrong := &ExchangeVerdict{Outcome: OutcomeUnverified, Reason: ReasonWrongAccessPoint, RecordID: "rec2", StartedAt: t0.Add(30 * time.Minute)}
+	r3 := Receipt{ReceiptID: "receipt-3", Kind: EvidenceInference, ObservedAt: t0.Add(30 * time.Minute), Inference: &ExchangeReport{RequestID: "other"}}
+	ev, res = mustIngest(t, ev, r3, devlCtx(t0.Add(time.Hour), wrong))
+	if !res.Applied || ev.Inference.Reason != ReasonWrongAccessPoint {
+		t.Fatalf("%+v %+v", res, ev.Inference)
+	}
+}

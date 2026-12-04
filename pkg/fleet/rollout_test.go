@@ -234,3 +234,17 @@ func TestDecideCapsDecisions(t *testing.T) {
 		t.Fatalf("%d %+v", len(ds), ds[0])
 	}
 }
+
+func TestRollbackGateEmptyRingsNotMet(t *testing.T) {
+	rb := activeRollout(1, StateRollingBack)
+	empty := rep(rr("canary", true, nil, 0, 0), rr("early", true, nil, 0, 0))
+	var ge *GateError
+	_, _, err := Decide(rb, 1, req(ActionComplete), empty, "p", "", t0)
+	if !errors.As(err, &ge) || ge.Result.Met {
+		t.Fatalf("%v", err)
+	}
+	_, d, err := Decide(rb, 1, o2(ActionComplete), empty, "p", "", t0)
+	if err != nil || !d.GateOverridden || d.Gate == nil || len(d.Gate.Rings) != 2 || d.Gate.Rings[0].Counts.Devices != 0 {
+		t.Fatalf("%v %+v", err, d)
+	}
+}
