@@ -177,6 +177,14 @@ version-1 stamp and all durable records remain intact. Triggers maintain the
 new projections even when an older binary uses the previous insert shape during
 a rolling upgrade. No automatic destructive down migration is added.
 
+The first hosted CI run exposed a SQLite startup race before migration locking:
+concurrent processes could open the database while another process changed its
+journal mode. The follow-up acquires the canonical file lock before the first
+driver connection. Deterministic regressions hold that lock and verify that a
+waiting opener neither creates the database nor runs a connection-string PRAGMA.
+Lock identity follows the pinned driver's path and URI semantics, including
+symlink resolution before parent traversal; ambiguous forms are refused.
+
 Firestore paged reads require the new module-resource composite index before
 clients opt into paging. Lists without paging keys retain their existing array
 response. Page cursors remain tenant/kind scoped, and an empty page can carry a
@@ -199,8 +207,10 @@ gates remain in place.
 | Gate | Observed result |
 | --- | --- |
 | Go build and vet | Passed across the repository. |
-| Broad Go race suite | 4,460 passing test/subtest events across 75 tested packages; zero failures. Subsequent SDK/generator changes passed targeted race and generation checks. |
+| Broad Go race suite | 4,460 passing test/subtest events across 75 tested packages; zero failures. Subsequent SDK/generator and SQLite startup changes passed targeted race and generation checks. |
+| SQLite startup follow-up | Deterministic pre-connection locking and driver-identity regressions passed under the race detector; ten repetitions of the four-process concurrent migration test passed. The SQL-store tests also cross-compiled for Windows amd64 without CGO. |
 | Real PostgreSQL 17.12 | Concurrent migrations, projection/filter/CAS/configuration contracts, legacy upgrades and migration-lock cancellation passed under the race detector. |
+| Hosted Firestore emulator | 23 test/subtest events passed with zero skips, including paging, quota concurrency/recovery, usage and backfill. |
 | Windows amd64, CGO disabled | API and CLI compiled. Runtime behavior on Windows was not exercised. |
 | Real-binary end-to-end scenarios | All 76 scenarios passed across the full race-enabled run and the focused MCP rerun after correcting its optional-boolean assertion. |
 | Local first run | `make demo` passed. |
@@ -215,8 +225,8 @@ gates remain in place.
 
 The broad Go run skipped three PostgreSQL cases that were covered by the separate
 real PostgreSQL run. The remaining 21 skipped test/subtest events require the
-Firestore emulator. Their CI lane is enabled; local wire-level Firestore SDK
-tests passed, but no local emulator run is claimed.
+Firestore emulator. The hosted CI lane subsequently passed its emulator checks;
+local wire-level Firestore SDK tests passed, but no local emulator run is claimed.
 
 The examples' first attempt failed because the execution environment injected a
 SOCKS proxy without its optional Python dependency. The local-only rerun removed

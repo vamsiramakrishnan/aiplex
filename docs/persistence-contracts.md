@@ -23,7 +23,12 @@ resolved. Applied migrations are immutable; changes use a new numbered file.
 PostgreSQL migrations hold a session advisory lock for the complete sequence.
 SQLite startup holds an exclusive portable file lock on the resolved database
 filename plus `.migration.lock`; named in-memory databases are serialized within
-the process. Lock waits respect context cancellation. The SQLite lock file remains
+the process. The lock is acquired before the first driver connection, including
+ping and connection-string PRAGMAs, and remains held through migration completion.
+Plain paths and local `file:` URIs resolve their lock identity without opening the
+database. Repeated URI `mode` parameters, NULs and dangling final symlinks are
+refused when they would make that identity ambiguous. Lock waits respect context
+cancellation. The SQLite lock file remains
 on disk after release so concurrent processes never lock different inodes. Unix
 and Windows use [gofrs/flock](https://pkg.go.dev/github.com/gofrs/flock)'s platform implementation. Use a local
 filesystem that supports SQLite WAL and operating-system file locks.

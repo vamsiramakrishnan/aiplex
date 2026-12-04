@@ -8,8 +8,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -56,14 +54,11 @@ func Open(ctx context.Context, dialect Dialect, dsn string) (*Store, error) {
 	switch dialect {
 	case DialectSQLite:
 		driver = "sqlite"
-		if dsn != ":memory:" && !strings.HasPrefix(dsn, "file:") {
-			dir := filepath.Dir(dsn)
-			if dir != "" && dir != "." {
-				if err := os.MkdirAll(dir, 0o700); err != nil {
-					return nil, fmt.Errorf("create sqlite directory: %w", err)
-				}
-			}
+		release, err := lockSQLiteMigrations(ctx, dsn)
+		if err != nil {
+			return nil, fmt.Errorf("lock sqlite migrations: %w", err)
 		}
+		defer release()
 	case DialectPostgres:
 		driver = "pgx"
 	default:
@@ -93,12 +88,6 @@ func Open(ctx context.Context, dialect Dialect, dsn string) (*Store, error) {
 
 	s := &Store{db: db, dialect: dialect}
 	if dialect == DialectSQLite {
-		release, err := lockSQLiteMigrations(ctx, db)
-		if err != nil {
-			_ = db.Close()
-			return nil, fmt.Errorf("lock sqlite migrations: %w", err)
-		}
-		defer release()
 		pragmas := []string{
 			"PRAGMA busy_timeout = 5000;",
 			"PRAGMA journal_mode = WAL;",
