@@ -336,6 +336,9 @@ var intendedRoutePolicy = map[string]string{
 	"POST /api/v1/network/profiles/{id}/plan":                                      "op/t",
 
 	// QuotaPlex: role plus the aiplex:quota:<action> grant.
+	"GET /api/v1/quota/organization/allocations/{tenant}": "admin/g+grant",
+	"PUT /api/v1/quota/organization/allocations/{tenant}": "admin/g+grant",
+
 	"GET /api/v1/quota/attempts/{id}":               "auth/t",
 	"GET /api/v1/quota/policy":                      "op/t+grant",
 	"POST /api/v1/quota/policy/validate":            "op/t+grant",

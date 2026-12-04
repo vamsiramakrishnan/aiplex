@@ -1,5 +1,9 @@
 # Quota administration and reconciliation
 
+Organization-wide ceilings and deployer setup are described in
+[Allocate quota across tenants](organization-allocation.md).
+
+
 Quota administration is mounted only with the opt-in managed QuotaPlex runtime.
 It uses the same verified tenant, canonical principal/actor identity, current
 scope resolver and shared durable quota store as execution. No request body can

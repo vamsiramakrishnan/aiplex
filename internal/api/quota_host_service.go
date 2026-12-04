@@ -101,6 +101,12 @@ func NewQuotaHost(ctx context.Context, cfg QuotaHostConfig, store quotaplex.Stor
 		}
 	}
 	for _, tenant := range cfg.Tenants {
+		if cfg.Organization != nil {
+			if tenant.Policy.Organization != nil {
+				return nil, fmt.Errorf("declare organization policy on the host or tenant, not both")
+			}
+			tenant.Policy.Organization = cfg.Organization
+		}
 		compiled, err := quotaplex.Compile(tenant.Policy)
 		if err != nil {
 			return nil, err

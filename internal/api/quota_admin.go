@@ -26,6 +26,8 @@ func (h *ConnectedHandler) MountQuotaAdministration(r chi.Router) {
 	h.MountQuotaAdministrationWithOptions(r, QuotaAdminOptions{})
 }
 func (h *ConnectedHandler) MountQuotaAdministrationWithOptions(r chi.Router, options QuotaAdminOptions) {
+	r.Get("/quota/organization/allocations/{tenant}", h.organizationAllocation)
+	r.Put("/quota/organization/allocations/{tenant}", h.organizationAllocation)
 	r.Get("/quota/policy", h.quotaPolicy)
 	r.Post("/quota/policy/validate", h.quotaValidatePolicy)
 	r.Post("/quota/preview", h.quotaPreview)

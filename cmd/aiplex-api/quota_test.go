@@ -33,7 +33,7 @@ func (*partialQuotaRecovery) ReconcileLoans(context.Context, quotaplex.RecoveryP
 
 func TestQuotaWorkerRetainsPartialProgressWithoutStarvingLaterRecords(t *testing.T) {
 	fake := &partialQuotaRecovery{}
-	m := &quotaRuntime{workers: []quotaWorker{{tenant: "tenant", recovery: fake, cursors: [3]string{"start", "previous-attempt", "previous-loan"}}}}
+	m := &quotaRuntime{workers: []quotaWorker{{tenant: "tenant", recovery: fake, cursors: [4]string{"start", "previous-attempt", "previous-loan"}}}}
 	m.pass(context.Background())
 	m.pass(context.Background())
 	if len(fake.after) != 2 || fake.after[0] != "start" || fake.after[1] != "progress" {
@@ -267,4 +267,8 @@ func TestCanonicalFirestoreEnvironmentIsUsedByQuotaStorage(t *testing.T) {
 	if project, db = firestoreConfiguration(&config.Config{GCPProject: "canonical-project", FirestoreDB: "(default)"}); project != "canonical-project" || db != "(default)" {
 		t.Fatal("canonical default was overridden", project, db)
 	}
+}
+
+func (*partialQuotaRecovery) ReconcileOrganizationAllocations(context.Context, quotaplex.RecoveryPage) (quotaplex.RecoveryReport, error) {
+	return quotaplex.RecoveryReport{Done: true}, nil
 }

@@ -19,6 +19,7 @@ Examples:
 
 Available Commands:
   attempt         Read an owned or administratively visible quota attempt
+  organization    Inspect and assign organization quota across tenants
   policy          Inspect the active and configured quota policy
   policy-validate Validate a policy export without activating it
   preview         Simulate admission without reserving or dispatching
@@ -77,6 +78,117 @@ Global Flags:
   -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
       --token string     Bearer token (env: AIPLEX_TOKEN)
       --url string       AIPlex API URL (env: AIPLEX_URL)
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+
+### `aiplex quota organization`
+
+```text
+Inspect and assign organization quota across tenants
+
+Usage:
+  aiplex quota organization [flags]
+  aiplex quota organization [command]
+
+Examples:
+  aiplex quota organization get displays
+
+Available Commands:
+  get         Inspect the tenant grant and unallocated organization capacity
+  set         Assign an absolute allowance for one organization window
+
+Flags:
+  -h, --help                  help for organization
+      --window-start string   Exact window start in RFC3339 (get defaults to the current window)
+
+Global Flags:
+      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug            Show debug output, including raw API errors
+      --no-color         Disable colour (also: NO_COLOR=1)
+  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string     Bearer token (env: AIPLEX_TOKEN)
+      --url string       AIPlex API URL (env: AIPLEX_URL)
+
+Use "aiplex quota organization [command] --help" for more information about a command.
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+
+#### `aiplex quota organization get`
+
+```text
+Inspect the tenant grant and unallocated organization capacity
+
+Usage:
+  aiplex quota organization get <tenant> [flags]
+
+Aliases:
+  get, show, describe
+
+Examples:
+  aiplex quota organization get displays
+
+Flags:
+  -h, --help   help for get
+
+Global Flags:
+      --context string        Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug                 Show debug output, including raw API errors
+      --no-color              Disable colour (also: NO_COLOR=1)
+  -o, --output string         Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string          Bearer token (env: AIPLEX_TOKEN)
+      --url string            AIPlex API URL (env: AIPLEX_URL)
+      --window-start string   Exact window start in RFC3339 (get defaults to the current window)
+
+Exit codes:
+  0  success
+  1  error (including server errors)
+  2  invalid input: bad flags or arguments, or a specification the server rejected
+  3  not signed in, token rejected, or not permitted
+  4  not found
+  5  conflict: the resource changed since it was read, or already exists
+  6  the API could not be reached
+```
+
+#### `aiplex quota organization set`
+
+```text
+Assign an absolute allowance for one organization window
+
+Usage:
+  aiplex quota organization set <tenant> [flags]
+
+Examples:
+  aiplex quota organization set displays --window-start 2026-11-30T15:00:00Z --expected-revision 0 --amount 20000000000
+
+Flags:
+      --amount int              Absolute integer allowance in the configured unit and scale (default -1)
+      --expected-revision int   Current tenant grant revision (0 for a new grant) (default -1)
+  -h, --help                    help for set
+
+Global Flags:
+      --context string        Use this CLI context for one command (env: AIPLEX_CONTEXT)
+      --debug                 Show debug output, including raw API errors
+      --no-color              Disable colour (also: NO_COLOR=1)
+  -o, --output string         Output format: table, wide (every column, untruncated), json or yaml (default "table")
+      --token string          Bearer token (env: AIPLEX_TOKEN)
+      --url string            AIPlex API URL (env: AIPLEX_URL)
+      --window-start string   Exact window start in RFC3339 (get defaults to the current window)
 
 Exit codes:
   0  success

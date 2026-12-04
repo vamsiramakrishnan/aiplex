@@ -299,11 +299,12 @@ type quotaRecoveryRunner interface {
 	RunOnce(context.Context, quotaplex.RecoveryPage) (quotaplex.RecoveryReport, error)
 	RecoverAttempts(context.Context, quotaplex.RecoveryPage) (quotaplex.RecoveryReport, error)
 	ReconcileLoans(context.Context, quotaplex.RecoveryPage) (quotaplex.RecoveryReport, error)
+	ReconcileOrganizationAllocations(context.Context, quotaplex.RecoveryPage) (quotaplex.RecoveryReport, error)
 }
 type quotaWorker struct {
 	tenant   string
 	recovery quotaRecoveryRunner
-	cursors  [3]string
+	cursors  [4]string
 	// scan accumulates the unknown-attempt summary of the current attempts
 	// scan across pages; broken records that a page of it failed. unknown is
 	// the last complete scan (guarded by quotaRuntime.unknownMu).
@@ -530,7 +531,7 @@ func (m *quotaRuntime) run(ctx context.Context, done chan struct{}) {
 func (m *quotaRuntime) pass(ctx context.Context) {
 	for i := range m.workers {
 		w := &m.workers[i]
-		operations := []func(context.Context, quotaplex.RecoveryPage) (quotaplex.RecoveryReport, error){w.recovery.RunOnce, w.recovery.RecoverAttempts, w.recovery.ReconcileLoans}
+		operations := []func(context.Context, quotaplex.RecoveryPage) (quotaplex.RecoveryReport, error){w.recovery.RunOnce, w.recovery.RecoverAttempts, w.recovery.ReconcileLoans, w.recovery.ReconcileOrganizationAllocations}
 		for kind, operation := range operations {
 			if ctx.Err() != nil {
 				return

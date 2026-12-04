@@ -113,6 +113,7 @@ var routeRules = func() []api.RouteRule {
 		tenantRule(post, "/otlp/v1/logs", api.RouteAuthenticated),
 		tenantRule(post, "/otlp/v1/metrics", api.RouteAuthenticated),
 		tenantRule(post, "/otlp/v1/traces", api.RouteAuthenticated),
+		globalRule(nil, "/api/v1/quota/organization/allocations/{tenant}", api.RouteAdmin),
 		// Quota attempts: the caller's own, or the aiplex:quota:read grant.
 		tenantRule(get, "/api/v1/quota/attempts/{id}", api.RouteAuthenticated),
 

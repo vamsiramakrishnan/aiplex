@@ -16,6 +16,7 @@ func quotaCmd() *cobra.Command {
 		}
 		return nil
 	}})
+	cmd.AddCommand(quotaOrganizationCmd())
 	cmd.AddCommand(quotaAdminCommands()...)
 	return cmd
 }

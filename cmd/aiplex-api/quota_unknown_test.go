@@ -205,3 +205,7 @@ func TestQuotaUnknownWarnAfterIsBounded(t *testing.T) {
 		t.Fatal(s, ok)
 	}
 }
+
+func (*pagedUnknownRecovery) ReconcileOrganizationAllocations(context.Context, quotaplex.RecoveryPage) (quotaplex.RecoveryReport, error) {
+	return quotaplex.RecoveryReport{Done: true}, nil
+}
