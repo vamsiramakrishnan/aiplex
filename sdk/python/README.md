@@ -59,7 +59,8 @@ retry or restart the query.
 `list_budgets_page(limit=100, cursor=None)` return explicit page envelopes;
 legacy List methods still return arrays. Use `list_visible_access_points()` or
 `list_visible_access_points_page()` for reduced caller views without operator
-access. `list_capabilities()` reports availability, including explicit simulation;
+access; `list_access_points()` and `list_access_points_page()` raise an
+`AiplexError` naming them when the API answers with caller views. `list_capabilities()` reports availability, including explicit simulation;
 it does not authorize operations. Usage filters include `resource_id`,
 `operation`, `skill_name`, `resource_digest` and `parent_request_id` in addition
 to the existing filters.

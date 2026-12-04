@@ -59,7 +59,8 @@ retry or restart the query.
 `listAccessPointsPage(limit, cursor)` and `listBudgetsPage(limit, cursor)` opt into
 bounded resource pages without changing legacy List return types. Admitted
 nonoperators use `listVisibleAccessPoints()` or `listVisibleAccessPointsPage()`
-for reduced access-point views. `listCapabilities()` exposes explicit availability;
+for reduced access-point views; `listAccessPoints()` and `listAccessPointsPage()`
+throw an `AiplexError` naming them when the API answers with caller views. `listCapabilities()` exposes explicit availability;
 it does not grant permission. `client.withSignal(signal)` binds caller cancellation
 to requests and response decoding; `timeoutMs` remains a separate request bound.
 

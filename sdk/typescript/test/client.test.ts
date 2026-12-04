@@ -330,6 +330,17 @@ describe("AiplexClient", () => {
     );
   });
 
+  it("refuses caller views where access-point records are expected", async () => {
+    const client = new AiplexClient({ baseUrl: api.url, token: "t" });
+    // A caller without an operator role gets caller views from the same route.
+    const view = { id: "ide", display_name: "IDE", endpoints: [{ kind: "openai", url: "https://x/ap/ide/v1" }] };
+    api.route("GET", "/api/v1/access-points/", { json: [view] });
+    await expect(client.listAccessPoints()).rejects.toThrow(/operator role; use listVisibleAccessPoints/);
+    api.route("GET", "/api/v1/access-points/", { json: { records: [view] } });
+    await expect(client.listAccessPointsPage(10)).rejects.toThrow(/operator role; use listVisibleAccessPoints/);
+    expect((await client.listVisibleAccessPointsPage(10)).records[0]!.id).toBe("ide");
+  });
+
   it("handles access point list, get, put, delete, and connect", async () => {
     const client = new AiplexClient({ baseUrl: api.url, token: "t" });
 

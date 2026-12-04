@@ -688,3 +688,16 @@ def test_usage_filter_empty_correlation_id_is_refused(fake_api: FakeAPI, client:
         with pytest.raises(ValueError):
             client.list_usage_records(UsageFilter(**{field: ""}))
     assert len(fake_api.requests) == 0
+
+
+def test_access_point_records_refuse_caller_views(fake_api: FakeAPI, client: Client) -> None:
+    # A caller without an operator role gets caller views from the same route.
+    view = {"id": "ide", "display_name": "IDE", "endpoints": [{"kind": "openai", "url": "https://x/ap/ide/v1"}]}
+    # Responses are served in order; the last one repeats.
+    fake_api.route("GET", "/api/v1/access-points/", json=[view])
+    fake_api.route("GET", "/api/v1/access-points/", json={"records": [view]})
+    with pytest.raises(AiplexError, match="operator role; use list_visible_access_points"):
+        client.list_access_points()
+    with pytest.raises(AiplexError, match="operator role; use list_visible_access_points"):
+        client.list_access_points_page(limit=10)
+    assert client.list_visible_access_points_page(limit=10).records[0].id == "ide"

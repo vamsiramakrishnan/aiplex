@@ -171,6 +171,19 @@ def _validate_non_negative_revision(revision: int) -> None:
         raise ValueError("revision must be a non-negative integer")
 
 
+_CALLER_VIEWS_ONLY = (
+    "full access-point records require an operator role; use list_visible_access_points for caller views"
+)
+
+
+def _refuse_caller_views(items: Any) -> None:
+    """The access-point list answers a caller without an operator role with
+    caller views (id, display_name, endpoints). They are not records: refuse
+    them by name instead of failing on a missing revision or specification."""
+    if isinstance(items, list) and any(isinstance(i, dict) and "spec" not in i and "revision" not in i for i in items):
+        raise AiplexError(_CALLER_VIEWS_ONLY, code="decode_error", status_code=None)
+
+
 def _validate_usage_limit(limit: int | None) -> None:
     if limit is None:
         return
@@ -372,7 +385,10 @@ class Client:
         params = {"limit": str(limit)}
         if cursor is not None:
             params["cursor"] = cursor
-        return ResourcePage.from_wire(self._request("GET", "/api/v1/access-points/", params=params), AccessPointRecord.from_wire)
+        data = self._request("GET", "/api/v1/access-points/", params=params)
+        if isinstance(data, dict):
+            _refuse_caller_views(data.get("records"))
+        return ResourcePage.from_wire(data, AccessPointRecord.from_wire)
 
     def list_budgets_page(self, limit: int = 100, cursor: str | None = None) -> ResourcePage[BudgetRecord]:
         """Read one budget page without changing legacy list_budgets behavior."""
@@ -461,6 +477,7 @@ class Client:
                 code="decode_error",
                 status_code=None,
             )
+        _refuse_caller_views(data)
         return [AccessPointRecord.from_wire(item) for item in data]
 
     def get_access_point(self, id: str) -> AccessPointRecord:
