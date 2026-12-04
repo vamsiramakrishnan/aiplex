@@ -457,6 +457,25 @@ func (NoopTapeAdmin) CompactRun(_ context.Context, _ string) (TapeCompactResult,
 	return TapeCompactResult{}, nil
 }
 
+var errTapeUnavailable = errors.New("Tape admin is not configured")
+
+// UnavailableTapeAdmin keeps run reads available when no Tape backend is
+// configured, but cannot acknowledge runtime mutations it has not submitted.
+type UnavailableTapeAdmin struct{}
+
+func (UnavailableTapeAdmin) Redrive(context.Context, string) error   { return errTapeUnavailable }
+func (UnavailableTapeAdmin) Reconcile(context.Context, string) error { return errTapeUnavailable }
+func (UnavailableTapeAdmin) Cancel(context.Context, string, string) error {
+	return errTapeUnavailable
+}
+func (UnavailableTapeAdmin) Signal(context.Context, string, string, string) error {
+	return errTapeUnavailable
+}
+func (UnavailableTapeAdmin) Compensate(context.Context, string) error { return errTapeUnavailable }
+func (UnavailableTapeAdmin) CompactRun(context.Context, string) (TapeCompactResult, error) {
+	return TapeCompactResult{}, errTapeUnavailable
+}
+
 // WithTapeAdmin returns a copy of the handler bound to a Tape admin
 // client. Optional — uncalled, the handler falls back to NoopTapeAdmin.
 func (h *RunsHandler) WithTapeAdmin(admin TapeAdmin) *RunsHandler {
@@ -589,6 +608,10 @@ func (h *RunsHandler) operatorAction(w http.ResponseWriter, r *http.Request,
 		audit.Status = "failed"
 		audit.Error = err.Error()
 		_ = h.store.AppendOperatorAudit(ctx, audit)
+		if errors.Is(err, errTapeUnavailable) {
+			Error(w, r, http.StatusServiceUnavailable, "TAPE_UNAVAILABLE", "Tape admin is not configured")
+			return
+		}
 		http.Error(w, "tape admin call failed: "+err.Error(), http.StatusBadGateway)
 		return
 	}

@@ -43,8 +43,8 @@ type GRPCTapeAdmin struct {
 
 // NewGRPCTapeAdmin reads TAPE_URL and dials lazily on first use. When
 // the env var is empty the constructor returns (nil, false) and
-// main.go falls back to NoopTapeAdmin — local dev paths keep working
-// without Tape.
+// the server refuses operator actions outside development mode.
+// Explicit development mode may simulate those actions without Tape.
 func NewGRPCTapeAdmin() (*GRPCTapeAdmin, bool) {
 	url := os.Getenv("TAPE_URL")
 	if url == "" {
