@@ -15,8 +15,11 @@ With no arguments, lists every caller, one table per kind. With --kind (or
 just a kind), lists callers of that kind with their identity, access points,
 last activity and usage over --since (default 24h).
 
-Unknown is shown as "unknown", never as zero. There is no user directory:
-known users are those named by an access point or seen in the usage ledger.
+Unknown is shown as "unknown", never as zero. LAST SEEN "not found" means the
+API found no record of the caller, not that it never called. When the usage
+scan stops at its bound, a caller with no records in the part scanned shows
+unknown usage. There is no user directory: known users are those named by an
+access point or seen in the usage ledger.
 
 Usage:
   aiplex who [agent|user|client] [id] [flags]

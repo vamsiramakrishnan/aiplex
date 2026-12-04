@@ -2,7 +2,43 @@
 
 from __future__ import annotations
 
+import email.utils
+import re
+import time
 from typing import Any
+
+#: A write's expected revision is not the stored one (status 409 or 412, by resource).
+REVISION_CONFLICT = "REVISION_CONFLICT"
+#: A write sent no revision (428). Budgets and revisioned resources use this code.
+REVISION_REQUIRED = "REVISION_REQUIRED"
+#: A write sent no revision (428). Configuration objects use this code.
+PRECONDITION_REQUIRED = "PRECONDITION_REQUIRED"
+
+
+def parse_retry_after(value: str | None, now: float | None = None) -> float | None:
+    """Seconds a Retry-After header asks for (delay-seconds or an HTTP date).
+
+    None when there is no usable header; a date in the past is 0.
+    """
+    text = (value or "").strip()
+    if not text:
+        return None
+    if re.fullmatch(r"[0-9]+", text):
+        try:
+            return float(int(text))
+        except (ValueError, OverflowError):
+            # Optional retry metadata must not replace the actual API refusal.
+            return None
+    if not re.search(r"[A-Za-z]", text):
+        return None
+    try:
+        when = email.utils.parsedate_to_datetime(text)
+    except (TypeError, ValueError, IndexError, OverflowError):
+        return None
+    if when is None or when.tzinfo is None:
+        return None
+    current = time.time() if now is None else now
+    return max(0.0, when.timestamp() - current)
 
 
 class AiplexError(Exception):
@@ -14,6 +50,7 @@ class AiplexError(Exception):
     details: dict[str, Any] | None
     request_id: str | None
     trace_id: str | None
+    retry_after: float | None
 
     def __init__(
         self,
@@ -24,6 +61,7 @@ class AiplexError(Exception):
         details: dict[str, Any] | None = None,
         request_id: str | None = None,
         trace_id: str | None = None,
+        retry_after: float | None = None,
     ) -> None:
         self.message = message
         self.code = code
@@ -31,6 +69,8 @@ class AiplexError(Exception):
         self.details = details
         self.request_id = request_id
         self.trace_id = trace_id
+        #: Seconds the server asked the caller to wait (Retry-After), or None.
+        self.retry_after = retry_after
         super().__init__(self._format())
 
     def _format(self) -> str:
@@ -42,8 +82,26 @@ class AiplexError(Exception):
 
     @property
     def is_revision_conflict(self) -> bool:
-        """Return True when the server rejected the write with HTTP 409."""
-        return self.status_code == 409
+        """True for a stale revision.
+
+        The code REVISION_CONFLICT with any status (the API answers 409 or 412,
+        depending on the resource), or a 412 that carries no code. Other 409
+        refusals (QUOTAPLEX_REQUIRED, BUDGET_HAS_CHILDREN, ALREADY_EXISTS) are
+        False: re-reading and sending the same change does not resolve them.
+        Before this rule, any 409 was a revision conflict and a 412 was not.
+        The Go and TypeScript SDKs decide the same way
+        (schemas/control-plane/testdata/errors.json).
+        """
+        if self.code == REVISION_CONFLICT:
+            return True
+        return self.status_code == 412 and self.code in ("", "unknown")
+
+    @property
+    def is_revision_required(self) -> bool:
+        """True when the write sent no revision: REVISION_REQUIRED, PRECONDITION_REQUIRED, or a 428 with no code."""
+        if self.code in (REVISION_REQUIRED, PRECONDITION_REQUIRED):
+            return True
+        return self.status_code == 428 and self.code in ("", "unknown")
 
     def __str__(self) -> str:
         return self._format()
@@ -60,6 +118,7 @@ class AiplexError(Exception):
                 "details": self.details,
                 "request_id": self.request_id,
                 "trace_id": self.trace_id,
+                "retry_after": self.retry_after,
             },
         )
 

@@ -202,6 +202,47 @@ describe("AiplexClient", () => {
     expect(api.requests[0]!.path).toBe("/api/v1/iam/whoami");
     expect(api.requests[0]!.headers["authorization"]).toBe("Bearer test-token-123");
     expect(api.requests[0]!.headers["user-agent"]).toBe("aiplex-sdk-ts/0.1.0");
+    // Not delegated, no OAuth client, no tenant reported: unknown, not invented.
+    expect(who.identity?.actorId).toBeNull();
+    expect(who.identity?.authorizedParty).toBeNull();
+    expect(who.tenantId).toBeNull();
+    expect(who.deploymentScoped).toBeNull();
+  });
+
+  it("decodes the delegated actor, OAuth client and tenant from whoami", async () => {
+    api.route("GET", "/api/v1/iam/whoami", {
+      json: {
+        ...SAMPLE_WHOAMI,
+        identity: {
+          ...SAMPLE_WHOAMI.identity,
+          actor_id: "principal-" + "b".repeat(64),
+          actor_subject: "agent-7",
+          authorized_party: "harness-client",
+          trusted_tags: { by_branch: "main" },
+        },
+        roles: [],
+        manual_scopes: ["llm:model:mock-gpt"],
+        tenant_id: "acme",
+        home_tenant: "platform",
+        tenancy_mode: "multi",
+        deployment_scoped: false,
+        platform: { storage_backend: "memory" },
+      },
+    });
+    const client = new AiplexClient({ baseUrl: api.url, token: "tok" });
+    const who = await client.whoami();
+    expect(who.identity?.principalId).toBe(SAMPLE_WHOAMI.identity.principal_id);
+    expect(who.identity?.actorId).toBe("principal-" + "b".repeat(64));
+    expect(who.identity?.actorSubject).toBe("agent-7");
+    expect(who.identity?.authorizedParty).toBe("harness-client");
+    expect(who.tenantId).toBe("acme");
+    expect(who.homeTenant).toBe("platform");
+    expect(who.tenancyMode).toBe("multi");
+    expect(who.deploymentScoped).toBe(false);
+    expect(who.manualScopes).toEqual(["llm:model:mock-gpt"]);
+    // Fields the model does not name are kept.
+    expect(who.raw["platform"]).toEqual({ storage_backend: "memory" });
+    expect(who.identity?.raw["trusted_tags"]).toEqual({ by_branch: "main" });
   });
 
   it("redacts token in client representations, server errors, and transport errors", async () => {
@@ -304,7 +345,7 @@ describe("AiplexClient", () => {
 
     api.route("DELETE", "/api/v1/access-points/local", {
       status: 409,
-      json: { code: "CONFLICT", message: "revision mismatch" },
+      json: { code: "REVISION_CONFLICT", message: "resource revision changed" },
     });
     await expect(client.deleteAccessPoint("local", 1)).rejects.toSatisfy(
       (err: unknown) => {
@@ -314,6 +355,31 @@ describe("AiplexClient", () => {
         return true;
       },
     );
+
+    // A 409 that is not about a revision is not a revision conflict.
+    api.route("DELETE", "/api/v1/access-points/other", {
+      status: 409,
+      json: { code: "CONFLICT", message: "role binding already exists" },
+    });
+    await expect(client.deleteAccessPoint("other", 1)).rejects.toSatisfy(
+      (err: unknown) => {
+        const ae = err as AiplexError;
+        expect(ae.statusCode).toBe(409);
+        expect(ae.isRevisionConflict).toBe(false);
+        return true;
+      },
+    );
+  });
+
+  it("refuses caller views where access-point records are expected", async () => {
+    const client = new AiplexClient({ baseUrl: api.url, token: "t" });
+    // A caller without an operator role gets caller views from the same route.
+    const view = { id: "ide", display_name: "IDE", endpoints: [{ kind: "openai", url: "https://x/ap/ide/v1" }] };
+    api.route("GET", "/api/v1/access-points/", { json: [view] });
+    await expect(client.listAccessPoints()).rejects.toThrow(/operator role; use listVisibleAccessPoints/);
+    api.route("GET", "/api/v1/access-points/", { json: { records: [view] } });
+    await expect(client.listAccessPointsPage(10)).rejects.toThrow(/operator role; use listVisibleAccessPoints/);
+    expect((await client.listVisibleAccessPointsPage(10)).records[0]!.id).toBe("ide");
   });
 
   it("handles access point list, get, put, delete, and connect", async () => {

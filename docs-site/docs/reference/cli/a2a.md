@@ -16,8 +16,10 @@ reference used to call it:
   aiplex a2a connections list
   aiplex a2a invoke bedrock --operation invoke --payload '{"input":"hello"}'
 
-Delegations are reported history: a record says an agent reported handing a task
-to another, not that the call was authorized or that the reporter is who it says.
+Delegations are reported history: a record says that someone reported one agent
+handing a task to another. The caller, callee and user it names are as reported
+and not verified, and it does not show that the call happened or was authorized.
+Only the reporter (reported_by) comes from a verified credential.
 
 Usage:
   aiplex a2a [flags]
@@ -30,7 +32,6 @@ Examples:
 
 Available Commands:
   agents      List running A2A agents
-  delegate    Record delegation history (alias for delegations record)
   card        Get the Agent Card for a deployed A2A agent
   invoke      Invoke the cloud agent behind an agent connection
   delegations List, read and update the delegation history
@@ -73,42 +74,6 @@ Examples:
 
 Flags:
   -h, --help   help for agents
-
-Global Flags:
-      --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
-      --debug            Show debug output, including raw API errors
-      --no-color         Disable colour (also: NO_COLOR=1)
-  -o, --output string    Output format: table, wide (every column, untruncated), json or yaml (default "table")
-      --token string     Bearer token (env: AIPLEX_TOKEN)
-      --url string       AIPlex API URL (env: AIPLEX_URL)
-
-Exit codes:
-  0  success
-  1  error (including server errors)
-  2  invalid input: bad flags or arguments, or a specification the server rejected
-  3  not signed in, token rejected, or not permitted
-  4  not found
-  5  conflict: the resource changed since it was read, or already exists
-  6  the API could not be reached
-```
-
-### `aiplex a2a delegate`
-
-```text
-Record delegation history (alias for delegations record)
-
-Usage:
-  aiplex a2a delegate [flags]
-
-Examples:
-  aiplex a2a delegate --caller orchestrator --callee researcher --task research
-
-Flags:
-      --callee string   Callee agent ID (required)
-      --caller string   Caller agent ID (required)
-  -h, --help            help for delegate
-  -t, --task string     Task type (required)
-  -u, --user string     User ID
 
 Global Flags:
       --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
@@ -221,7 +186,7 @@ Exit codes:
 ### `aiplex a2a delegations`
 
 ```text
-Delegations are reported history. Delegations are reported history, not proof: a record does not show that the call was authorized or that the reporting agent is who it says.
+Delegations are reported history, not proof: the caller, callee and user are as reported and not verified, and a record does not show that the call happened or was authorized. Reported by is the verified principal of the request that recorded it.
 
 Usage:
   aiplex a2a delegations [flags]
@@ -276,11 +241,11 @@ Examples:
   aiplex a2a delegations record --caller orchestrator --callee researcher --task research
 
 Flags:
-      --callee string   Callee agent ID (required)
-      --caller string   Caller agent ID (required)
+      --callee string   Callee agent ID as reported; not verified (required)
+      --caller string   Caller agent ID as reported; not verified (required)
   -h, --help            help for record
-  -t, --task string     Task type (required)
-  -u, --user string     User ID
+  -t, --task string     Task type as reported (required)
+  -u, --user string     User ID as reported; not verified
 
 Global Flags:
       --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
@@ -379,7 +344,7 @@ Exit codes:
 ```text
 Shows the delegation and all its descendants, parents before children. The
 API refuses a chain it cannot return whole (more than 10,000 spans, or a loop)
-instead of returning part of it. Delegations are reported history, not proof: a record does not show that the call was authorized or that the reporting agent is who it says.
+instead of returning part of it. Delegations are reported history, not proof: the caller, callee and user are as reported and not verified, and a record does not show that the call happened or was authorized. Reported by is the verified principal of the request that recorded it.
 
 Usage:
   aiplex a2a delegations chain <id> [flags]
@@ -417,7 +382,7 @@ it). Completing or failing a record also stamps its end time and duration.
 
 The update replaces the record's error text. A record that already has one is
 therefore refused until you say what to do with it: --error <text> to set new
-text, or --clear-error to remove it. Delegations are reported history, not proof: a record does not show that the call was authorized or that the reporting agent is who it says.
+text, or --clear-error to remove it. Delegations are reported history, not proof: the caller, callee and user are as reported and not verified, and a record does not show that the call happened or was authorized. Reported by is the verified principal of the request that recorded it.
 
 Usage:
   aiplex a2a delegations update <id> --status <pending|running|completed|failed> [--error <text> | --clear-error] [flags]
@@ -732,7 +697,18 @@ Exit codes:
 #### `aiplex a2a shared create`
 
 ```text
-Create a shared agent and publish its initial immutable version
+Creates a shared agent and publishes its first immutable version.
+
+When invoked, a version runs one of two ways. With --model it calls that model
+through an access point. With --delegate it instead sends one managed invocation
+to that saved agent connection, which the invoking caller must be allowed to
+invoke. That is an invocation, not a delegation record: it records no
+delegation history.
+
+--tool-ref and --subagent-ref are descriptive references stored with the
+version and shown by 'aiplex a2a shared get' as declared. Nothing calls those
+tools or spawns those agents at run time, so no grant, budget or trust check
+applies to them.
 
 Usage:
   aiplex a2a shared create [<id>] (-f <manifest> | --model <model> | --delegate <connection>) [flags]
@@ -743,7 +719,7 @@ Examples:
 
 Flags:
       --access-point string        Publish through an access point
-      --delegate string            Saved agent-connection ID to delegate execution to
+      --delegate string            Saved agent-connection ID this agent invokes when run (a managed invocation; records no delegation history)
       --description string         Short description
   -f, --file string                Shared agent manifest file (JSON or YAML)
       --grant stringArray          Share grant <kind>:<subject>:<verbs> (repeatable)
@@ -755,9 +731,9 @@ Flags:
       --notes string               Release notes
       --owner-group string         Owning workforce group
       --skill-pin stringArray      Pin a skill as <id>[@<version>][#<sha256:...>][|<min-tier>] (repeatable)
-      --subagent-ref stringArray   Referenced shared subagent ID (repeatable)
+      --subagent-ref stringArray   Shared agent ID, stored with the version as a descriptive reference (checked for cycles); not called or spawned at run time (repeatable)
       --tag stringArray            Spec tag key=value (repeatable)
-      --tool-ref stringArray       Referenced MCP tool name (repeatable)
+      --tool-ref stringArray       MCP tool name, stored with the version as a descriptive reference; not called at run time (repeatable)
       --version string             Initial version label (default 1.0.0)
       --visibility string          Visibility: private, shared or tenant
 
@@ -864,7 +840,18 @@ Exit codes:
 #### `aiplex a2a shared publish`
 
 ```text
-Publish a new immutable version of a shared agent
+Publishes a new immutable version of a shared agent.
+
+When invoked, a version runs one of two ways. With --model it calls that model
+through an access point. With --delegate it instead sends one managed invocation
+to that saved agent connection, which the invoking caller must be allowed to
+invoke. That is an invocation, not a delegation record: it records no
+delegation history.
+
+--tool-ref and --subagent-ref are descriptive references stored with the
+version and shown by 'aiplex a2a shared get' as declared. Nothing calls those
+tools or spawns those agents at run time, so no grant, budget or trust check
+applies to them.
 
 Usage:
   aiplex a2a shared publish <id> (-f <manifest> | --model <model> | --delegate <connection>) --version <ver> [flags]
@@ -874,7 +861,7 @@ Examples:
 
 Flags:
       --access-point string        Publish through an access point
-      --delegate string            Saved agent-connection ID
+      --delegate string            Saved agent-connection ID this agent invokes when run (a managed invocation; records no delegation history)
       --description string         Description
   -f, --file string                Shared agent spec manifest (JSON or YAML)
   -h, --help                       help for publish
@@ -884,8 +871,8 @@ Flags:
       --notes string               Release notes
       --revision uint              Expected current revision (If-Match)
       --skill-pin stringArray      Pin a skill as <id>[@<version>][#<sha256:...>][|<min-tier>] (repeatable)
-      --subagent-ref stringArray   Referenced shared subagent ID (repeatable)
-      --tool-ref stringArray       Referenced MCP tool name (repeatable)
+      --subagent-ref stringArray   Shared agent ID, stored with the version as a descriptive reference (checked for cycles); not called or spawned at run time (repeatable)
+      --tool-ref stringArray       MCP tool name, stored with the version as a descriptive reference; not called at run time (repeatable)
       --version string             New immutable version label (required)
 
 Global Flags:
@@ -1002,8 +989,8 @@ Flags:
       --digest string         Expected canonical sha256:... digest
   -h, --help                  help for invoke
       --input string          Prompt text sent to the shared agent
-      --operation string      Operation for delegated agent-connection invocations (default invoke)
-      --payload string        JSON payload (for delegated agent-connection invocations)
+      --operation string      Operation for versions that invoke an agent connection (--delegate; default invoke)
+      --payload string        JSON payload (for versions that invoke an agent connection, --delegate)
       --payload-file string   Read JSON payload from file or - for stdin
       --session string        Optional session ID
       --version string        Immutable version to invoke (default latest)

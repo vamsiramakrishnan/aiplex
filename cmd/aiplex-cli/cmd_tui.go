@@ -36,6 +36,12 @@ type statsMsg struct {
 	err   error
 }
 
+// usageMsg carries the last 24 hours of managed usage from the usage ledger
+// summary; its err is shown in place of the cost, not as a dashboard error.
+type usageMsg struct {
+	usage managedUsage
+}
+
 type instancesMsg struct {
 	instances []aiplex.Instance
 	err       error
@@ -65,6 +71,7 @@ type tuiModel struct {
 
 	// Data
 	stats     *aiplex.DashboardStats
+	usage     *managedUsage // nil until the usage summary answers
 	instances []aiplex.Instance
 	agents    []aiplex.Agent
 	catalog   *aiplex.CatalogPage
@@ -140,6 +147,12 @@ func fetchStats(c *aiplex.Client) tea.Cmd {
 	}
 }
 
+func fetchUsage(c *aiplex.Client) tea.Cmd {
+	return func() tea.Msg {
+		return usageMsg{fetchManagedUsage(context.Background(), c, time.Now())}
+	}
+}
+
 func fetchInstances(c *aiplex.Client) tea.Cmd {
 	return func() tea.Msg {
 		instances, err := c.ListInstances(context.Background(), nil)
@@ -166,6 +179,7 @@ func fetchCatalog(c *aiplex.Client) tea.Cmd {
 func (m tuiModel) Init() tea.Cmd {
 	return tea.Batch(
 		fetchStats(m.client),
+		fetchUsage(m.client),
 		fetchInstances(m.client),
 		fetchAgents(m.client),
 		fetchCatalog(m.client),
@@ -194,6 +208,7 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.loading = true
 			return m, tea.Batch(
 				fetchStats(m.client),
+				fetchUsage(m.client),
 				fetchInstances(m.client),
 				fetchAgents(m.client),
 				fetchCatalog(m.client),
@@ -220,6 +235,11 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			m.stats = msg.stats
 		}
+		return m, nil
+
+	case usageMsg:
+		u := msg.usage
+		m.usage = &u
 		return m, nil
 
 	case instancesMsg:
@@ -286,6 +306,7 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(
 			fetchInstances(m.client),
 			fetchStats(m.client),
+			fetchUsage(m.client),
 		)
 	}
 
@@ -385,7 +406,7 @@ func (m tuiModel) renderDashboard() string {
 	row1 := lipgloss.JoinHorizontal(lipgloss.Top,
 		statStyle.Render(fmt.Sprintf("Instances\n%s", lipgloss.NewStyle().Bold(true).Render(fmt.Sprintf("%d running / %d total", s.RunningInstances, s.TotalInstances)))),
 		statStyle.Render(fmt.Sprintf("Agents\n%s", lipgloss.NewStyle().Bold(true).Render(fmt.Sprintf("%d registered", s.RegisteredAgents)))),
-		statStyle.Render(fmt.Sprintf("Planes\n%s", lipgloss.NewStyle().Bold(true).Render(fmt.Sprintf("%d active", s.ActivePlanes)))),
+		statStyle.Render(fmt.Sprintf("Planes\n%s", lipgloss.NewStyle().Bold(true).Render(fmt.Sprintf("%d with instances", s.ActivePlanes)))),
 	)
 	b.WriteString(row1)
 	b.WriteString("\n\n")
@@ -393,24 +414,37 @@ func (m tuiModel) renderDashboard() string {
 	// Per-plane breakdown
 	b.WriteString(lipgloss.NewStyle().Bold(true).Render("  Per Plane"))
 	b.WriteString("\n")
-	b.WriteString(fmt.Sprintf("  MCPlex:   %d instances\n", s.MCPlexInstances))
-	b.WriteString(fmt.Sprintf("  A2APlex:  %d instances\n", s.A2APlexInstances))
-	b.WriteString(fmt.Sprintf("  LLMPlex:  %d instances\n", s.LLMPlexInstances))
+	for _, p := range dashPlaneCounts(s) {
+		b.WriteString(fmt.Sprintf("  %-11s %d instances\n", p.name+":", p.count))
+	}
 	b.WriteString("\n")
 
-	// 24h metrics
-	b.WriteString(lipgloss.NewStyle().Bold(true).Render("  Last 24h"))
-	b.WriteString("\n")
-	b.WriteString(fmt.Sprintf("  LLM Cost:        %s\n", dashCost(s.DailyCostUSD, s.DailyUnknownCostRecords)))
-	b.WriteString(fmt.Sprintf("  LLM Tokens:      %s\n", dashCount(s.DailyTokens)))
-	b.WriteString(fmt.Sprintf("  LLM Requests:    %s\n", dashCount(s.DailyRequests)))
-	b.WriteString(fmt.Sprintf("  Tool Calls:      %s\n", dashCount(s.ToolCalls)))
-	b.WriteString(fmt.Sprintf("  A2A Delegations: %d\n", s.A2ADelegations))
-	if s.PolicyDenials > 0 {
-		b.WriteString(fmt.Sprintf("  Policy Denials:  %s\n", failStyle.Render(fmt.Sprintf("%d", s.PolicyDenials))))
+	// Managed usage on every plane, last 24 hours (the same block as `aiplex status`)
+	if m.usage == nil {
+		b.WriteString(lipgloss.NewStyle().Bold(true).Render("  " + dashUsageHeading))
+		b.WriteString("\n")
+		b.WriteString(dimStyle.Render("  Loading..."))
+		b.WriteString("\n")
 	} else {
-		b.WriteString(fmt.Sprintf("  Policy Denials:  %d\n", s.PolicyDenials))
+		block := managedUsageBlock(s, *m.usage)
+		b.WriteString(lipgloss.NewStyle().Bold(true).Render("  " + block.heading))
+		b.WriteString("\n")
+		for _, row := range block.rows {
+			b.WriteString(fmt.Sprintf("  %-13s %s\n", row[0]+":", row[1]))
+		}
+		for _, note := range block.notes {
+			b.WriteString(dimStyle.Render("  NOTE: " + note))
+			b.WriteString("\n")
+		}
 	}
+	b.WriteString("\n")
+
+	denials := fmt.Sprintf("%d", s.PolicyDenials)
+	if s.PolicyDenials > 0 {
+		denials = failStyle.Render(denials)
+	}
+	b.WriteString(fmt.Sprintf("  %s %s\n", dashDenialsLabel, denials))
+	b.WriteString("  " + dashDelegationsLine(s) + "\n")
 
 	return b.String()
 }

@@ -9,19 +9,51 @@ import (
 	"time"
 )
 
-// IsRevisionConflict reports whether err is a stale-revision refusal
-// (REVISION_CONFLICT, or a bare HTTP 412 Precondition Failed with no code).
-// Non-revision 409 conflicts such as QUOTAPLEX_REQUIRED or BUDGET_HAS_CHILDREN
-// return false.
+// Codes of the refusals that concern a revision. The Python and TypeScript SDKs
+// classify them the same way; schemas/control-plane/testdata/errors.json is the
+// shared fixture.
+const (
+	// CodeRevisionConflict refuses a write whose expected revision is not the
+	// stored one. Revisioned resources such as access points and budgets answer
+	// 409 with it; configuration objects, tenants and alert webhooks answer 412.
+	CodeRevisionConflict = "REVISION_CONFLICT"
+	// CodeRevisionRequired and CodePreconditionRequired refuse a write that
+	// sent no revision (428). Which one depends on the resource.
+	CodeRevisionRequired     = "REVISION_REQUIRED"
+	CodePreconditionRequired = "PRECONDITION_REQUIRED"
+)
+
+// noCode reports whether the response carried no AIPlex code.
+func noCode(apiErr *Error) bool { return apiErr.Code == "" || apiErr.Code == "unknown" }
+
+// IsRevisionConflict reports whether err is a stale-revision refusal: the code
+// REVISION_CONFLICT with any status (409 or 412), or a 412 Precondition Failed
+// that carries no code. Other 409 refusals, such as QUOTAPLEX_REQUIRED,
+// BUDGET_HAS_CHILDREN or ALREADY_EXISTS, return false: reading the current
+// revision and sending the same change again does not resolve them.
 func IsRevisionConflict(err error) bool {
 	var apiErr *Error
 	if !errors.As(err, &apiErr) {
 		return false
 	}
-	if apiErr.Code == "REVISION_CONFLICT" {
+	if apiErr.Code == CodeRevisionConflict {
 		return true
 	}
-	return apiErr.StatusCode == http.StatusPreconditionFailed && apiErr.Code == ""
+	return apiErr.StatusCode == http.StatusPreconditionFailed && noCode(apiErr)
+}
+
+// IsRevisionRequired reports whether err refuses a write that sent no revision:
+// REVISION_REQUIRED or PRECONDITION_REQUIRED, or a 428 Precondition Required
+// that carries no code. Read the resource and send its revision.
+func IsRevisionRequired(err error) bool {
+	var apiErr *Error
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	if apiErr.Code == CodeRevisionRequired || apiErr.Code == CodePreconditionRequired {
+		return true
+	}
+	return apiErr.StatusCode == http.StatusPreconditionRequired && noCode(apiErr)
 }
 
 // IsNotFound reports whether err is an HTTP 404 Not Found API error.

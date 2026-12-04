@@ -216,6 +216,7 @@ The ledger and the counters agree on requests and on cost when both come from th
 ```sh
 aiplex budgets create platform --name "Platform team" --unit cost --currency USD --amount 250.00 --window month --group platform-eng
 aiplex budgets create platform-chat --parent platform --unit tokens --amount 20000000 --window week --access-point ide
+aiplex budgets create entra-eng --unit tokens --amount 5000000 --window month --group eng --group-provider entra
 aiplex budgets list
 aiplex budgets get platform
 aiplex budgets update platform --amount 400.00 --add group=data-eng
@@ -226,7 +227,17 @@ aiplex budgets delete platform --yes
 aiplex who user <principal-id>          # includes the budgets that apply
 ```
 
-`--group` names are qualified with the identity provider you are signed in to, as for `access-points create --allow-groups`. `delete` needs `--yes` without a terminal. The generated CLI reference lists every flag (`aiplex budgets --help`).
+`create` refuses an ID that already exists. `create --update` replaces the whole specification of the existing budget at its current revision (the CLI reads it for you): members, the parent and any other field you do not give again are removed, a field with a default (such as the alert thresholds) returns to it, and the output says `Replaced budget …`. `update` changes only the fields you name and keeps the rest; the output says `Updated budget …`. `update -f <file>` replaces the whole specification from the file (then applies any other flags), and the output says `Replaced budget …`. Every write is conditional: a new budget is written at revision 0 (it must not exist), and the others at an expected revision (`If-Match`), so a concurrent change is rejected (exit 5) rather than overwritten. With `-o json` each prints the saved record.
+
+The expected revision of a whole-specification write (`update -f`, `create --update`) is pinned when you supply it and read for you otherwise:
+
+* A file that is the record `aiplex budgets get <id> -o yaml` prints carries the revision it was read at. That revision is sent as it is, and the current one is not read, so `get -o yaml`, edit, `update -f` refuses to replace a change made in between. `create` without `--update` refuses a record with a positive revision before any request (exit 2).
+* `--expected-revision N` pins `N` explicitly. It must agree with a record's revision (exit 2 otherwise). On `update` it needs `-f` and a positive `N`; on `create` a positive `N` needs `--update`, and `0` requires that the budget does not exist.
+* Without either, a bare specification and `create --update` from flags are written at the revision read just before the write.
+
+The output of these writes adds a line such as `Expected revision 4, from the file (pinned).` or `Expected revision 4, read just before the write.` `update` without `-f` changes the named fields of the budget it reads and writes at that revision; it takes no `--expected-revision`.
+
+Group names and user subjects (`create --group/--user`, `update --add/--remove group=…/user=…` and `preview --group/--user`) are qualified with the identity provider you are signed in to, as for `access-points create --allow-groups`: a group's `source` is derived from that provider's issuer and principal pool, and a subject becomes the principal ID the server derives from the same issuer and pool. The human output names them: `Group and user members were resolved against your own identity provider <issuer> (pool <pool>); use --group-provider <user-provider-id> for another.` A group from one identity provider never matches a same-named group of another, so a budget for another provider's group must name that provider. `--group-provider <user-provider-id>` does: the CLI reads the [user identity provider](user-identity-federation.md)'s `issuer` and `principal_pool` (`GET /api/v1/identity/user-providers/{id}`) and qualifies every group and user subject of the command with them, as the server does for a user that provider verified. A provider that does not exist is refused with exit code 4 before anything is written. With `--group-provider`, give users by subject or `principal-…` ID: an email known to the usage ledger cannot be tied to a provider, so any value containing `@` is refused, and a subject that contains `@` must be given as its `principal-…` ID. The flag without any group or user is a usage error. `delete` needs `--yes` without a terminal. The generated CLI reference lists every flag (`aiplex budgets --help`).
 
 ## Replicas and restart
 

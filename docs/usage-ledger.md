@@ -813,7 +813,10 @@ A record carries two readable names for the caller, set by the server from the v
 verified it: `principal_display` for the user (or client) and `actor_display` for the agent. The CLI shows the
 display name in `CALLER`, and falls back to a shortened principal ID when none is recorded. The display name is
 for people to read and is not a key. It can be an email address, so do not publish a ledger export without
-checking it. `principal_id` and `actor_id` are the keys that `--user` and `--agent` filter on.
+checking it. `principal_id` and `actor_id` are the keys that `--user` and `--agent` filter on. `--user` matches
+the verified principal, which is a person or a workload; a workload calling as itself is a principal, not an
+actor, so it is found with `--user`, not `--agent`. `--agent` matches the delegated actor only, and `--client`
+the OAuth client (`client_id`, the token's `azp`).
 
 `aiplex usage get <id>` prints every field of one record, including `principal_display`, `actor_display`,
 `http_status`, `error_class`, `usage_bound`, `batch`, `image_size`, `image_quality`, `service_tier`, `server_tools`,
@@ -844,6 +847,29 @@ mock-gpt  1         0       0       1   9    USD 0.000006 (estimated)
 
 1 records scanned.
 ```
+
+`aiplex status` and the dashboard tab of `aiplex tui` show the last 24 hours of managed usage on every plane,
+read with one `GET /api/v1/usage/summary?source=managed&group_by=plane,tool_name` call: requests, input plus
+output tokens, tool calls (MCPlex requests that name a tool) and cost. Each cost total is printed per currency and
+basis, for example `USD 0.004000 (estimated)`, as the exact sum of the summary's plane and tool groups; the summary
+rounds each group's total up to its minor unit, so records with fractional (back-estimated) amounts can make the
+total up to one minor unit per group higher than an ungrouped summary. Totals of different bases are listed apart,
+and the records without a price are counted on their own line. When every record was a cached response, the cost
+reads `none charged`. Tokens are counted per counter: a record that reported only input tokens counts as having no
+output count, and the line says how many records have no input or no output count. The text output does not use the dashboard's
+`daily_cost_usd`, a floating-point USD sum that mixes bases. When the summary is refused (401 or 403) the cost reads
+`not visible to your roles`; when it fails in any other way, or does not answer, the cost reads `unavailable`.
+Requests, tokens and tool calls then come from `GET /api/v1/dashboard/stats`, and the rest of the dashboard is
+still printed.
+If that API also has no usage ledger (`usage_source: legacy-store`), the heading says the figures are legacy
+registry usage records.
+
+The other dashboard figures say what they count. `Planes with instances` counts the planes that have at least one
+instance of any status, failed and stopped ones included; `aiplex health` uses the same words. Policy denials cover
+the last 24 hours. The delegation count is every delegation recorded, with no time window: the stats field is named
+`a2a_delegations_24h`, but the API counts all of them. It is reported history, not proof that the work ran.
+`aiplex status -o json` prints the stats object unchanged, `daily_cost_usd` included. This output is checked by
+tests against a stub API and was run against `aiplex dev`; it has not been run against a deployed API.
 
 ## Limits
 

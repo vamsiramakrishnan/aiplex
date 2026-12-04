@@ -171,6 +171,23 @@ function validateId(id: string, name = "id"): void {
   }
 }
 
+const CALLER_VIEWS_ONLY =
+  "full access-point records require an operator role; use listVisibleAccessPoints for caller views";
+
+/**
+ * The access-point list answers a caller without an operator role with caller
+ * views (id, display_name, endpoints). They are not records: refuse them by
+ * name instead of failing on a missing revision or specification.
+ */
+function refuseCallerViews(items: unknown): void {
+  if (
+    Array.isArray(items) &&
+    items.some((i) => i !== null && typeof i === "object" && !("spec" in i) && !("revision" in i))
+  ) {
+    throw new AiplexError({ statusCode: null, code: "decode_error", message: CALLER_VIEWS_ONLY });
+  }
+}
+
 function validateLimit(limit: number | undefined): void {
   if (limit === undefined) {
     return;
@@ -325,7 +342,7 @@ export class AiplexClient {
     } catch (error) {
       if (error instanceof HTTPError) {
         const details = error.details !== null && typeof error.details === "object" && !Array.isArray(error.details) ? error.details as Record<string, unknown> : null;
-        throw new AiplexError({ statusCode: error.status, code: error.code, message: error.message, details, requestId: error.requestId, traceId: error.traceId });
+        throw new AiplexError({ statusCode: error.status, code: error.code, message: error.message, details, requestId: error.requestId, traceId: error.traceId, retryAfterMs: error.retryAfterMs });
       }
       // A caller cancellation preserves AbortError/TimeoutError identity.
       throw error;
@@ -346,7 +363,9 @@ export class AiplexClient {
   /** One operator page; a nonempty cursor continues even if records is empty. */
   public async listAccessPointsPage(limit = 100, cursor?: string): Promise<ResourcePage<AccessPointRecord>> {
     validateLimit(limit);
-    return parseResourcePage(await this.#request("GET", "/api/v1/access-points/", { query: queryParams({ limit, cursor }) }), parseAccessPointRecord);
+    const data = await this.#request("GET", "/api/v1/access-points/", { query: queryParams({ limit, cursor }) });
+    if (data !== null && typeof data === "object" && !Array.isArray(data)) refuseCallerViews((data as Record<string, unknown>)["records"]);
+    return parseResourcePage(data, parseAccessPointRecord);
   }
 
   /** Explicit pagination leaves the legacy listBudgets array API unchanged. */
@@ -373,6 +392,7 @@ export class AiplexClient {
    */
   public async listAccessPoints(): Promise<AccessPointRecord[]> {
     const data = await this.#request("GET", "/api/v1/access-points/");
+    refuseCallerViews(data);
     return parseList(data, "listAccessPoints", parseAccessPointRecord);
   }
 

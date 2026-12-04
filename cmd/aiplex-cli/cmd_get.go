@@ -110,7 +110,7 @@ func getInstanceHistory(cmd *cobra.Command, c *aiplex.Client, id string) error {
 func getAgentCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "agent <client-id>",
-		Short: "Show an agent's details and the scopes it may be granted",
+		Short: "Show an OAuth agent registration and the scopes it may be granted",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c := newClient()

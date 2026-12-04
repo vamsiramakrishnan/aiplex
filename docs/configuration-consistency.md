@@ -22,11 +22,16 @@ an earlier incarnation never authorizes a later update or deletion. Caller JSON
 The Go SDK carries revisions on route/provider writes and provides
 `DeleteAgentAtRevision`, `DeleteLLMRouteAtRevision` and
 `SetUserScopesAtRevision`. Its convenience delete/manual-grant methods read the
-current representation first, then submit a conditional mutation. Console edit
-and delete flows use the revision of their selected object. Declarative route
-manifests accept `revision`; omitting it creates only and will not overwrite a
-saved route. Reload and review the newer object after a conflict rather than
-blindly replaying a stale mutation.
+current representation first, then submit a conditional mutation: a change made
+between that read and the write conflicts, but one made before it, after the
+caller's own earlier read, is deleted or replaced. `SetUserScopes` therefore
+replaces whatever grant list is stored when it runs.
+`aiplex agents user-scopes set` does the same read, prints on stderr the grants
+it removes and adds, and with `--expected-revision` sends the caller's revision
+instead of reading one. Console edit and delete flows use the revision of their
+selected object. Declarative route manifests accept `revision`; omitting it
+creates only and will not overwrite a saved route. Reload and review the newer
+object after a conflict rather than blindly replaying a stale mutation.
 
 ## Store mechanism
 

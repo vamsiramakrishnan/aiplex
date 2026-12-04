@@ -11,7 +11,7 @@ from urllib.parse import quote, unquote, urljoin, urlsplit
 
 import httpx
 
-from .errors import AiplexError, redact_value
+from .errors import AiplexError, parse_retry_after, redact_value
 from .models import (
     ResourcePage,
     AccessPointCallerView,
@@ -171,6 +171,19 @@ def _validate_non_negative_revision(revision: int) -> None:
         raise ValueError("revision must be a non-negative integer")
 
 
+_CALLER_VIEWS_ONLY = (
+    "full access-point records require an operator role; use list_visible_access_points for caller views"
+)
+
+
+def _refuse_caller_views(items: Any) -> None:
+    """The access-point list answers a caller without an operator role with
+    caller views (id, display_name, endpoints). They are not records: refuse
+    them by name instead of failing on a missing revision or specification."""
+    if isinstance(items, list) and any(isinstance(i, dict) and "spec" not in i and "revision" not in i for i in items):
+        raise AiplexError(_CALLER_VIEWS_ONLY, code="decode_error", status_code=None)
+
+
 def _validate_usage_limit(limit: int | None) -> None:
     if limit is None:
         return
@@ -314,6 +327,14 @@ class Client:
             ) from None
 
     def _parse_error(self, response: httpx.Response) -> AiplexError:
+        """Decode a refusal the way the Go and TypeScript SDKs do.
+
+        The code comes from the body (``code``, or ``error.code`` in a nested
+        envelope), else from ``X-Aiplex-Error-Code`` (a plain-text refusal AIPlex
+        produced), else ``"unknown"``. The request ID comes from the body, else
+        from ``X-Aiplex-Request-Id`` or ``X-Request-Id``. ``Retry-After``
+        becomes ``retry_after`` in seconds.
+        """
         status = response.status_code
         reason = response.reason_phrase or f"HTTP {status}"
         try:
@@ -321,45 +342,28 @@ class Client:
         except Exception:
             body = None
 
-        if isinstance(body, dict):
-            raw_code = body.get("code")
-            if isinstance(raw_code, str) and raw_code != "":
-                raw_msg = body.get("message")
-                msg = raw_msg if isinstance(raw_msg, str) else reason
-                msg = redact_value(msg, self._token)
+        def text(value: Any) -> str | None:
+            return redact_value(value, self._token) if isinstance(value, str) and value != "" else None
 
-                raw_details = body.get("details")
-                details: dict[str, Any] | None = None
-                if isinstance(raw_details, dict):
-                    details = redact_value(raw_details, self._token)
+        def header(name: str) -> str | None:
+            value = response.headers.get(name)
+            return value.strip() or None if isinstance(value, str) else None
 
-                raw_req_id = body.get("request_id")
-                request_id = (
-                    redact_value(raw_req_id, self._token)
-                    if isinstance(raw_req_id, str)
-                    else None
-                )
-
-                raw_trace_id = body.get("trace_id")
-                trace_id = (
-                    redact_value(raw_trace_id, self._token)
-                    if isinstance(raw_trace_id, str)
-                    else None
-                )
-
-                return AiplexError(
-                    msg,
-                    code=redact_value(raw_code, self._token),
-                    status_code=status,
-                    details=details,
-                    request_id=request_id,
-                    trace_id=trace_id,
-                )
-
+        obj: dict[str, Any] = body if isinstance(body, dict) else {}
+        nested = obj.get("error") if isinstance(obj.get("error"), dict) else {}
+        code = text(obj.get("code")) or text(nested.get("code")) or text(header("X-Aiplex-Error-Code")) or "unknown"
+        message = text(obj.get("message")) or text(nested.get("message")) or redact_value(reason, self._token)
+        raw_details = obj.get("details")
+        details = redact_value(raw_details, self._token) if isinstance(raw_details, dict) else None
+        request_id = text(obj.get("request_id")) or text(header("X-Aiplex-Request-Id")) or text(header("X-Request-Id"))
         return AiplexError(
-            redact_value(reason, self._token),
-            code="unknown",
+            message,
+            code=code,
             status_code=status,
+            details=details,
+            request_id=request_id,
+            trace_id=text(obj.get("trace_id")),
+            retry_after=parse_retry_after(response.headers.get("Retry-After")),
         )
 
     def list_visible_access_points(self) -> list[AccessPointCallerView]:
@@ -381,7 +385,10 @@ class Client:
         params = {"limit": str(limit)}
         if cursor is not None:
             params["cursor"] = cursor
-        return ResourcePage.from_wire(self._request("GET", "/api/v1/access-points/", params=params), AccessPointRecord.from_wire)
+        data = self._request("GET", "/api/v1/access-points/", params=params)
+        if isinstance(data, dict):
+            _refuse_caller_views(data.get("records"))
+        return ResourcePage.from_wire(data, AccessPointRecord.from_wire)
 
     def list_budgets_page(self, limit: int = 100, cursor: str | None = None) -> ResourcePage[BudgetRecord]:
         """Read one budget page without changing legacy list_budgets behavior."""
@@ -470,6 +477,7 @@ class Client:
                 code="decode_error",
                 status_code=None,
             )
+        _refuse_caller_views(data)
         return [AccessPointRecord.from_wire(item) for item in data]
 
     def get_access_point(self, id: str) -> AccessPointRecord:

@@ -47,7 +47,7 @@ func (c *Client) ListAccessPointsPage(ctx context.Context, options ResourcePageO
 	}
 	for _, record := range page.Records {
 		if record.Spec.ID == "" || record.Revision == 0 {
-			return nil, inputErr("full access-point records require an operator role; use ListVisibleAccessPoints for caller views")
+			return nil, inputErr(callerViewsOnly)
 		}
 	}
 	return &page, nil

@@ -24,7 +24,7 @@ Available Commands:
   preview         Simulate admission without reserving or dispatching
   inventory       Read a bounded quota administration page (kinds: budgets, loans, attempts, reconciliations, audit, terminal-work)
   unknown         Summarize attempts in the unknown state: count, oldest age and the exposure they hold
-  balance         Read a tenant-authorized budget balance
+  balance         Read one budget counter of your tenant by its key (not a saved budget by ID)
   loan            Inspect a quota allocation loan
   loan-grant      Grant a policy-authorized allocation loan
   loan-return     Return only currently unused borrowed allocation
@@ -259,13 +259,20 @@ Exit codes:
 ### `aiplex quota balance`
 
 ```text
-Read a tenant-authorized budget balance
+Reads one committed budget counter of your verified tenant by its key: the
+record ID that "aiplex quota inventory budgets" lists, or plan.budgets[].key of
+an attempt. A counter belongs either to a budget rule of the operator's quota
+policy or to one window of a saved budget (its rule_id is budget:<id>).
+
+The key is not a saved budget's ID. To see a saved budget and where it stands,
+use "aiplex budgets get <id>".
 
 Usage:
   aiplex quota balance <key> [flags]
 
 Examples:
-  aiplex quota balance team-eng
+  aiplex quota inventory budgets --limit 20
+  aiplex quota balance 3f9c2b7e…
 
 Flags:
   -h, --help   help for balance

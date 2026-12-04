@@ -737,6 +737,15 @@ type AuthSchemeInfo struct {
 	Config map[string]any `json:"config,omitempty"`
 }
 
+// Delegation is a reported delegation record. CallerAgentID, CalleeAgentID,
+// the instance IDs, TaskType and UserID are reported values (as the reporter
+// sent them, or inherited from the parent record when omitted): the API checks
+// their shape and parent-chain consistency, not that the agents or user took
+// part. ReportedBy is the verified principal (principal_id) of the request that
+// created the record; in a delegated call it is the principal, not the actor.
+// It is empty when there was none (as in development mode without a
+// token) and a later status update does not change it. A record is not proof
+// that the call happened or was authorized.
 type Delegation struct {
 	ReportedBy       string     `json:"reported_by,omitempty"`
 	ReportedAt       time.Time  `json:"reported_at"`
@@ -765,6 +774,10 @@ type DelegationChain struct {
 	TotalDurationMs int64        `json:"total_duration_ms"`
 }
 
+// RecordDelegationRequest records reported delegation history; it invokes no
+// agent. The caller, callee and user are recorded as given and are not
+// verified. The API sets reported_by from the verified credential; a request
+// cannot set it.
 type RecordDelegationRequest struct {
 	Status           string     `json:"status,omitempty"`
 	StartedAt        time.Time  `json:"started_at,omitempty"`
@@ -810,7 +823,9 @@ func (c *Client) RecordDelegation(ctx context.Context, req *RecordDelegationRequ
 	return &d, err
 }
 
-// ListDelegations returns all recorded delegations.
+// ListDelegations returns the most recent delegations, as many as the API's
+// default page holds (50). It is not every recorded delegation: use
+// ListDelegationsWithOptions for a larger limit (up to 1000) or one agent.
 func (c *Client) ListDelegations(ctx context.Context) ([]Delegation, error) {
 	var list []Delegation
 	err := c.do(ctx, "GET", "/api/v1/a2a/delegations", nil, &list)
@@ -884,6 +899,13 @@ type SkillInvocation struct {
 }
 
 // RecordSkillInvocationRequest is the body sent to POST /api/v1/skills/invocations.
+// It describes a reported invocation; recording it does not run the skill or
+// prove that it ran.
+//
+// Status is the reported outcome, "success" or "failed"; the API refuses any
+// other value with 400 INVALID_STATUS. An empty Status is omitted from the
+// body, and the API then records the invocation as "success", whatever
+// happened. Set Status to record the reported outcome.
 type RecordSkillInvocationRequest struct {
 	StartedAt    time.Time `json:"started_at,omitempty"`
 	SpanID       string    `json:"span_id,omitempty"`
@@ -905,7 +927,10 @@ func (c *Client) ListSkillServers(ctx context.Context) ([]SkillServerSummary, er
 	return list, err
 }
 
-// RecordSkillInvocation appends a skill invocation audit record.
+// RecordSkillInvocation appends a reported skill invocation to the audit
+// history and returns the stored record. It does not run the skill. When
+// req.Status is empty the API records the invocation as "success"; the SDK
+// sends the request as given and does not refuse or fill in an empty Status.
 func (c *Client) RecordSkillInvocation(ctx context.Context, req *RecordSkillInvocationRequest) (*SkillInvocation, error) {
 	var inv SkillInvocation
 	err := c.do(ctx, "POST", "/api/v1/skills/invocations", req, &inv)
@@ -995,10 +1020,33 @@ func (c *Client) GetDashboardStats(ctx context.Context) (*DashboardStats, error)
 	return &s, err
 }
 
-// ListPolicyDenials returns recent policy denial events.
+// ListPolicyDenials returns the most recent policy denials, as many as the
+// API's default page holds (50). Use ListPolicyDenialsWithOptions for another
+// limit.
 func (c *Client) ListPolicyDenials(ctx context.Context) ([]PolicyDenial, error) {
+	return c.ListPolicyDenialsWithOptions(ctx, ListPolicyDenialsOptions{})
+}
+
+// ListPolicyDenialsOptions bounds ListPolicyDenialsWithOptions.
+type ListPolicyDenialsOptions struct {
+	// Limit is how many of the most recent denials to return, 1 to 1000.
+	// Zero leaves the API's default (50).
+	Limit int
+}
+
+// ListPolicyDenialsWithOptions returns the most recent policy denials, newest
+// first. The API has no cursor for this list: a result as long as the limit
+// may have older denials beyond it.
+func (c *Client) ListPolicyDenialsWithOptions(ctx context.Context, opts ListPolicyDenialsOptions) ([]PolicyDenial, error) {
+	path := "/api/v1/dashboard/denials"
+	if opts.Limit != 0 {
+		if opts.Limit < 1 || opts.Limit > 1000 {
+			return nil, inputErr("limit must be between 1 and 1000")
+		}
+		path += "?limit=" + strconv.Itoa(opts.Limit)
+	}
 	var list []PolicyDenial
-	err := c.do(ctx, "GET", "/api/v1/dashboard/denials", nil, &list)
+	err := c.do(ctx, "GET", path, nil, &list)
 	return list, err
 }
 
@@ -1030,8 +1078,14 @@ func (c *Client) GetUserScopes(ctx context.Context, principalID string) (*UserSc
 	return &result, err
 }
 
-// SetUserScopes updates manual grants. The API returns204; read the authoritative
-// representation afterward rather than decoding a nonexistent response body.
+// SetUserScopes replaces the principal's whole list of manual grants with
+// scopes; nil or empty clears it. It is apply (docs/naming.md): it reads the
+// current revision itself and writes at that revision, so it replaces whatever
+// the list holds when it runs, including grants added or revoked since the
+// caller last read them. Only a change between its own read and its write is
+// refused (REVISION_CONFLICT). To write only at a revision the caller read,
+// use SetUserScopesAtRevision. The API answers 204, so the returned value is
+// read after the write.
 func (c *Client) SetUserScopes(ctx context.Context, principalID string, scopes []string) (*UserScopes, error) {
 	if scopes == nil {
 		scopes = []string{}
@@ -1247,6 +1301,12 @@ func (c *Client) DeleteLLMRouteAtRevision(ctx context.Context, id string, revisi
 	}
 	return c.doWithHeaders(ctx, http.MethodDelete, "/api/v1/llm/routes/"+url.PathEscape(id), nil, nil, map[string]string{"If-Match": strconv.FormatInt(revision, 10)})
 }
+
+// SetUserScopesAtRevision replaces the principal's whole list of manual grants
+// only if the stored list is still at the given revision (0: only if no list is
+// stored yet). The revision is sent as given and a newer one is never read: a
+// stale revision is refused with REVISION_CONFLICT (412) and nothing is
+// changed. The returned value is read after the write.
 func (c *Client) SetUserScopesAtRevision(ctx context.Context, id string, scopes []string, revision int64) (*UserScopes, error) {
 	if err := validatePrincipalID(id); err != nil {
 		return nil, err

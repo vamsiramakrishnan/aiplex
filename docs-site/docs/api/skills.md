@@ -142,7 +142,7 @@ Records one skill invocation that a collector reports. The handler does not run 
 | `instance_id` | string | No | Skill server instance. Up to 512 characters. |
 | `skill_name` | string | Yes | Skill that was invoked. Non-blank, up to 512 characters. |
 | `user_id` | string | No | User on whose behalf the call was made. Up to 512 characters. |
-| `status` | string | No | `success` or `failed`. Defaults to `success`. |
+| `status` | string | No | `success` or `failed`. Defaults to `success` when omitted or empty, whatever happened, so a stored `success` may be this default rather than a report. Send the reported outcome. |
 | `started_at` | RFC 3339 timestamp | No | Start of the invocation. Defaults to the time of the request. Cannot be more than five minutes in the future. |
 | `duration_ms` | integer | No | Duration in milliseconds. Cannot be negative. |
 | `error` | string | No | Error text. Up to 8192 characters. |

@@ -3,7 +3,13 @@
 from __future__ import annotations
 
 from .client import Client
-from .errors import AiplexError
+from .errors import (
+    PRECONDITION_REQUIRED,
+    REVISION_CONFLICT,
+    REVISION_REQUIRED,
+    AiplexError,
+    parse_retry_after,
+)
 from .models import (
     ResourcePage,
     CapabilityAvailability,
@@ -102,6 +108,10 @@ __all__ = [
     "CapabilityList",
     "__version__",
     "AiplexError",
+    "PRECONDITION_REQUIRED",
+    "REVISION_CONFLICT",
+    "REVISION_REQUIRED",
+    "parse_retry_after",
     "Client",
     "AccessPointAgent",
     "AccessPointCallerView",

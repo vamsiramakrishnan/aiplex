@@ -122,7 +122,7 @@ func TestAccessPointsApplyCreatesThenReplacesAtRevision(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, err = runSP(t, "", accessPointsCmd(), "apply", "-f", record)
-	if err != nil || !strings.Contains(out, "Updated access point ide (revision 3)") {
+	if err != nil || !strings.Contains(out, "Replaced access point ide (revision 3)") {
 		t.Fatal(out, err)
 	}
 	put = spCall{}
@@ -224,11 +224,11 @@ func TestWhoListShowsUnknownNotZero(t *testing.T) {
 		t.Errorf("tutor output tokens should read unknown: %q", l)
 	}
 	// The AUTH column legitimately reads "unknown" for both of these.
-	if l := lines["quiet"]; !strings.Contains(l, "never") || strings.Count(l, "unknown") != 1 || !strings.Contains(l, " 0 ") {
+	if l := lines["quiet"]; !strings.Contains(l, "not found") || strings.Contains(l, "never") || strings.Count(l, "unknown") != 1 || !strings.Contains(l, " 0 ") {
 		t.Errorf("an empty window is a real zero, with no unknown usage: %q", l)
 	}
-	if l := lines["nolog"]; strings.Count(l, "unknown") != 5 {
-		t.Errorf("no usage at all must read unknown for requests, in, out and cost (plus auth): %q", l)
+	if l := lines["nolog"]; strings.Count(l, "unknown") != 6 {
+		t.Errorf("no usage at all must read unknown for last seen, requests, in, out and cost (plus auth): %q", l)
 	}
 	if !strings.Contains(out, "More: aiplex who --kind agent --cursor abc") || !strings.Contains(out, "There is no user directory.") {
 		t.Errorf("missing footer: %s", out)
@@ -344,7 +344,7 @@ func TestUserProvidersCRUDKeepsUnknownFields(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, err = runSP(t, "", cmd(), "user-providers", "apply", "-f", file)
-	if err != nil || !strings.Contains(out, "Updated user identity provider okta (revision 2)") {
+	if err != nil || !strings.Contains(out, "Replaced user identity provider okta (revision 2)") {
 		t.Fatal(out, err)
 	}
 	var put spCall
@@ -434,5 +434,53 @@ func TestUserProvidersVerifyInvalidExitsNonZero(t *testing.T) {
 	}
 	if !strings.Contains(out, "FAIL") || !strings.Contains(out, "aud mismatch") || !strings.Contains(out, "Result: NOT valid") || strings.Contains(out, "SECRETBODY") {
 		t.Fatal(out)
+	}
+}
+
+// A scan that stopped at its bound did not read the whole window: a caller it
+// found no records for has unknown usage, not a measured 0, and a caller seen
+// in the part scanned keeps its (lower-bound) figures.
+func TestWhoListTruncatedScanIsNotZero(t *testing.T) {
+	truncated := strings.Replace(spSubjectsJSON, `"usage_truncated":false`, `"usage_truncated":true`, 1)
+	var calls []spCall
+	spServer(t, &calls, map[string]string{"GET /api/v1/overview/subjects": truncated})
+	out, err := runSP(t, "", whoCmd(), "--kind", "agent")
+	if err != nil {
+		t.Fatal(out, err)
+	}
+	lines := map[string]string{}
+	for _, l := range strings.Split(out, "\n") {
+		if f := strings.Fields(l); len(f) > 0 {
+			lines[f[0]] = l
+		}
+	}
+	if l := lines["quiet"]; strings.Contains(l, " 0 ") || strings.Count(l, "unknown") != 6 {
+		t.Errorf("quiet row after a truncated scan must read unknown, not 0: %q", l)
+	}
+	if l := lines["tutor"]; !strings.Contains(l, "2026-11-09 10:02Z") || !strings.Contains(l, "USD 0.1234 (settled)") {
+		t.Errorf("tutor row = %q", l)
+	}
+	if !strings.Contains(out, "lower bounds") {
+		t.Errorf("missing truncation note:\n%s", out)
+	}
+}
+
+// Without a ledger the API cannot look for a caller's records: last seen is
+// unknown, not "never" or "not found".
+func TestWhoListWithoutLedgerHasUnknownLastSeen(t *testing.T) {
+	page := `{"kind":"agent","since":"2026-11-08T12:00:00Z","subjects":[
+ {"kind":"agent","id":"tutor","identity":{"source":"spiffe","detail":"d"},"access_points":["agents"],"last_seen":null,"usage":null,"known_from":["identity-binding"]}],
+ "usage_available":false,"usage_truncated":false,"derived_from":["x"],"limitations":[]}`
+	var calls []spCall
+	spServer(t, &calls, map[string]string{"GET /api/v1/overview/subjects": page})
+	out, err := runSP(t, "", whoCmd(), "--kind", "agent")
+	if err != nil {
+		t.Fatal(out, err)
+	}
+	if strings.Contains(out, "never") || strings.Contains(out, "not found") {
+		t.Errorf("last seen without a ledger must be unknown:\n%s", out)
+	}
+	if !strings.Contains(out, "Usage is unavailable") {
+		t.Errorf("missing unavailable note:\n%s", out)
 	}
 }

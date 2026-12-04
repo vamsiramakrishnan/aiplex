@@ -182,7 +182,8 @@ read for you. This replaces the entire specification; omitted fields are removed
 --revision remains a compatibility alias. Use create to require absence, or
 replace with a positive expected revision to require an existing resource.
 
-The legacy form "resources put <kind> <id> <file> <revision>" still works.`,
+The legacy form "resources put <kind> <id> <file> <revision>" still works and
+prints a note on stderr; a revision given that way is pinned.`,
 		Example: `  aiplex resources apply tool-connection docs -f docs.json
   aiplex resources apply model-surface openai -f openai.yaml --expected-revision 3`,
 		Args: cobra.RangeArgs(2, 4),
@@ -193,6 +194,14 @@ The legacy form "resources put <kind> <id> <file> <revision>" still works.`,
 			}
 			id := args[1]
 			path := file
+			if cmd.CalledAs() == "put" {
+				legacyNote(cmd, `"aiplex resources put"`, `"aiplex resources apply"`,
+					"It reads the current revision unless you give one, then writes the whole specification once.")
+			}
+			if len(args) > 2 {
+				legacyNote(cmd, "giving the file and revision as arguments", "-f <file> and --expected-revision <n>",
+					"A revision given as an argument is pinned: the current one is not read for you.")
+			}
 			pinned := cmd.Flags().Changed("expected-revision") || cmd.Flags().Changed("revision")
 			if mode == "create" {
 				if revision != 0 {

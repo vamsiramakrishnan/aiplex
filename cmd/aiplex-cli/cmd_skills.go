@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
 
 	"github.com/spf13/cobra"
 
@@ -52,6 +53,29 @@ func skillsServersCmd() *cobra.Command {
 	}
 }
 
+// skillInvocationStatuses are the statuses POST /api/v1/skills/invocations
+// accepts. Anything else is refused with 400 INVALID_STATUS.
+var skillInvocationStatuses = []string{"success", "failed"}
+
+// skillStatusFlag holds --status and refuses, while the flags are parsed and
+// so before any request, a value the API would not accept. An explicit empty
+// value is refused too: the API would record it as success.
+type skillStatusFlag struct{ value string }
+
+func (f *skillStatusFlag) String() string { return f.value }
+func (f *skillStatusFlag) Type() string   { return "string" }
+func (f *skillStatusFlag) Set(s string) error {
+	if !slices.Contains(skillInvocationStatuses, s) {
+		return fmt.Errorf("must be success or failed")
+	}
+	f.value = s
+	return nil
+}
+
+// skillInvocationCaveat says what a record is. It follows every human-readable
+// record printed by record-invocation.
+const skillInvocationCaveat = "This records reported history: it does not run the skill or prove that it ran, succeeded or was authorized."
+
 func skillsInvokeCmd() *cobra.Command {
 	var (
 		agentID    string
@@ -59,33 +83,62 @@ func skillsInvokeCmd() *cobra.Command {
 		skill      string
 		userID     string
 		traceID    string
+		errText    string
+		status     skillStatusFlag
 	)
 
 	cmd := &cobra.Command{
 		Use:   "record-invocation",
-		Short: "Record a skill invocation audit event",
+		Short: "Record a reported skill invocation; does not run the skill",
+		Long: `Records one reported skill invocation in SkillsPlex history. Recording does
+not run the skill, and a record does not prove that the skill ran, succeeded or
+was authorized: it holds what the reporter said.
+
+--status is the reported outcome, success or failed. Without it no status is
+sent, and the API records the invocation as success; the command says so on
+stderr. For a failed record whose --error contains "missing scope:", the API
+also records, best effort, a policy denial with reason reported_scope_missing.`,
+		Example: `  aiplex skills record-invocation --agent tutor-agent --instance skills-abc --skill summarize --status success
+  aiplex skills record-invocation --agent tutor-agent --instance skills-abc --skill summarize --status failed --error 'upstream timeout'`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			statusGiven := cmd.Flags().Changed("status")
 			c := newClient()
-			inv, err := c.RecordSkillInvocation(context.Background(), &aiplex.RecordSkillInvocationRequest{
+			inv, err := c.RecordSkillInvocation(cmd.Context(), &aiplex.RecordSkillInvocationRequest{
 				AgentID:    agentID,
 				InstanceID: instanceID,
 				SkillName:  skill,
 				UserID:     userID,
 				TraceID:    traceID,
+				Status:     status.value,
+				Error:      errText,
 			})
 			if err != nil {
 				return fmt.Errorf("record invocation: %w", err)
 			}
+			if !statusGiven {
+				fmt.Fprintf(cmd.ErrOrStderr(), "Note: --status was not given, so no status was sent; the API records an invocation without a status as success (this record: %s). Pass --status success or --status failed to record the reported outcome.\n", unknownIfEmpty(inv.Status))
+			}
 
 			if output == "json" {
-				printJSON(inv)
+				spStructured(cmd, inv)
 				return nil
 			}
 
-			fmt.Printf("Invocation: %s\n", inv.ID)
-			fmt.Printf("  %s invoked %s on %s\n", inv.AgentID, inv.SkillName, inv.InstanceID)
-			fmt.Printf("  Status: %s\n", inv.Status)
-			fmt.Printf("  Trace:  %s\n", inv.TraceID)
+			reported := "(as reported)"
+			if !statusGiven {
+				reported = "(set by the API: no status was sent)"
+			}
+			out := cmd.OutOrStdout()
+			fmt.Fprintf(out, "Recorded reported skill invocation %s\n", inv.ID)
+			fmt.Fprintf(out, "  Status:   %s %s\n", unknownIfEmpty(inv.Status), reported)
+			fmt.Fprintf(out, "  Agent:    %s\n", inv.AgentID)
+			fmt.Fprintf(out, "  Skill:    %s\n", inv.SkillName)
+			fmt.Fprintf(out, "  Instance: %s\n", spDash(inv.InstanceID))
+			if inv.Error != "" {
+				fmt.Fprintf(out, "  Error:    %s\n", inv.Error)
+			}
+			fmt.Fprintf(out, "  Trace:    %s\n", spDash(inv.TraceID))
+			fmt.Fprintln(out, skillInvocationCaveat)
 			return nil
 		},
 	}
@@ -95,9 +148,12 @@ func skillsInvokeCmd() *cobra.Command {
 	cmd.Flags().StringVarP(&skill, "skill", "s", "", "Skill name (required)")
 	cmd.Flags().StringVarP(&userID, "user", "u", "", "User ID")
 	cmd.Flags().StringVar(&traceID, "trace", "", "W3C trace id (optional)")
+	cmd.Flags().Var(&status, "status", "Reported outcome: success or failed (without it the API records success)")
+	cmd.Flags().StringVar(&errText, "error", "", "Reported error text, for --status failed")
 	cmd.MarkFlagRequired("agent")
 	cmd.MarkFlagRequired("instance")
 	cmd.MarkFlagRequired("skill")
+	_ = cmd.RegisterFlagCompletionFunc("status", cobra.FixedCompletions(skillInvocationStatuses, cobra.ShellCompDirectiveNoFileComp))
 
 	return cmd
 }

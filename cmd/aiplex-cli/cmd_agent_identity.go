@@ -26,7 +26,7 @@ func agentIdentityCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "identity",
 		Aliases: []string{"identities"},
-		Short:   "Bind external cloud workload identities to an agent",
+		Short:   "Bind external cloud workload identities to an OAuth agent registration",
 		Long: `Let an agent running in another cloud (GCP, AWS, Azure, GitHub Actions,
 Kubernetes, SPIFFE, any OIDC issuer) authenticate to AIPlex with its native
 workload identity instead of a stored secret.
@@ -279,8 +279,11 @@ func agentIdentityBindCmd() *cobra.Command {
 Run 'aiplex agents identity presets' to see each preset's inputs. The server
 derives the exact issuer, subject and JWKS URL from the inputs.
 
-Use --replace to update an existing binding (the current revision is read
-and sent as If-Match, so concurrent edits are rejected, not overwritten).
+Use --replace to replace an existing binding (the current revision is read
+and sent as If-Match, so concurrent edits are rejected, not overwritten). The
+whole binding is rewritten from this command: inputs, claims and a display
+name you do not give again are removed, and it is enabled unless --disabled
+is given. The output says Replaced.
 
 Examples:
   aiplex agents identity bind tutor-agent gh-ci --preset github-actions \
@@ -341,7 +344,7 @@ audience the write is refused; pass --acknowledge-overlap to save it anyway
 			out := cmd.OutOrStdout()
 			verb := "Created"
 			if replace {
-				verb = "Updated"
+				verb = "Replaced"
 			}
 			fmt.Fprintf(out, "%s identity binding %s for agent %s (revision %d)\n", verb, b.ID, b.ClientID, b.Revision)
 			fmt.Fprintf(out, "  Issuer:  %s\n  Subject: %s\n  Audience: %s\n", b.Issuer, b.Subject, b.Audience)
@@ -360,7 +363,7 @@ audience the write is refused; pass --acknowledge-overlap to save it anyway
 	cmd.Flags().StringArrayVar(&claims, "claim", nil, "Extra exact-match token claim as key=value (repeatable)")
 	cmd.Flags().StringVar(&displayName, "display-name", "", "Human-readable name")
 	cmd.Flags().BoolVar(&disabled, "disabled", false, "Create the binding disabled")
-	cmd.Flags().BoolVar(&replace, "replace", false, "Replace an existing binding with this id")
+	cmd.Flags().BoolVar(&replace, "replace", false, "Replace the whole existing binding with this id at its current revision (settings you omit are removed)")
 	cmd.Flags().BoolVar(&ackOverlap, "acknowledge-overlap", false, "Save even though a user identity provider trusts the same issuer and audience (not persisted; repeat on every write)")
 	return cmd
 }

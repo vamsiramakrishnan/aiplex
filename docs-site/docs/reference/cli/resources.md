@@ -135,7 +135,8 @@ read for you. This replaces the entire specification; omitted fields are removed
 --revision remains a compatibility alias. Use create to require absence, or
 replace with a positive expected revision to require an existing resource.
 
-The legacy form "resources put <kind> <id> <file> <revision>" still works.
+The legacy form "resources put <kind> <id> <file> <revision>" still works and
+prints a note on stderr; a revision given that way is pinned.
 
 Usage:
   aiplex resources apply <kind> <id> -f <file> [flags]

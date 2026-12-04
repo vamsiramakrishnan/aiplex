@@ -195,7 +195,13 @@ func quotaAdminCommands() []*cobra.Command {
 		return printQuotaUnknown(cmd, unknownOlderThan, summary, truncated)
 	}}
 	unknown.Flags().DurationVar(&unknownOlderThan, "older-than", 0, "Only attempts dispatched at least this long ago, for example 1h (0s counts all of them)")
-	balance := &cobra.Command{Use: "balance <key>", Args: cobra.ExactArgs(1), Short: "Read a tenant-authorized budget balance", RunE: func(cmd *cobra.Command, args []string) error {
+	balance := &cobra.Command{Use: "balance <key>", Args: cobra.ExactArgs(1), Short: "Read one budget counter of your tenant by its key (not a saved budget by ID)", Long: `Reads one committed budget counter of your verified tenant by its key: the
+record ID that "aiplex quota inventory budgets" lists, or plan.budgets[].key of
+an attempt. A counter belongs either to a budget rule of the operator's quota
+policy or to one window of a saved budget (its rule_id is budget:<id>).
+
+The key is not a saved budget's ID. To see a saved budget and where it stands,
+use "aiplex budgets get <id>".`, RunE: func(cmd *cobra.Command, args []string) error {
 		v, err := newClient().GetQuotaBalance(cmd.Context(), args[0])
 		if err == nil {
 			quotaPrint(v)

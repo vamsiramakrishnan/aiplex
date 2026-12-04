@@ -310,7 +310,7 @@ A stdio MCP server. Configure a client with the command `aiplex mcp serve` (for 
 
 | Tool | Returns |
 | --- | --- |
-| `whoami` | Principal, email, provider, groups, roles, scopes |
+| `whoami` | The API's whoami answer: principal, email, provider, groups, roles, scopes, the tenant the request resolved to, and the delegated actor and OAuth client when the token names them |
 | `list_access_points` | The access points visible to the caller (uses the overview roll-up for operators and falls back to caller-visible access points on `403` for non-operators) |
 | `get_connect_config` | What `aiplex connect` prints, for an access point and client |
 | `list_models` | The models an access point offers, their protocols and the base URLs |

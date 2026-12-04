@@ -93,6 +93,48 @@ nested fields, before returning a reduced object. Use `GetResource` and
 specification, or upgrade the SDK. The raw escape hatch still requires the
 current revision and server validation; it is not a policy bypass.
 
+## Refusals in every client
+
+The Go, Python and TypeScript SDKs and the Console's shared transport decode a
+refused call the same way. `schemas/control-plane/testdata/errors.json` holds
+responses the API sends today, with the handler that sends each; every SDK's
+tests read it.
+
+| Field | Read from | Go | Python | TypeScript |
+| --- | --- | --- | --- | --- |
+| Code | the body's `code`, else a nested `error.code`, else the `X-Aiplex-Error-Code` header, else `unknown` | `Error.Code` | `AiplexError.code` | `code` |
+| Request ID | the body's `request_id`, else `X-Aiplex-Request-Id`, else `X-Request-Id` | `RequestID` | `request_id` | `requestId` |
+| Wait | `Retry-After`, as seconds or an HTTP date | `RetryAfter` (duration) | `retry_after` (seconds, `None` when absent) | `retryAfterMs` (`null` when absent) |
+
+A stale revision is the code `REVISION_CONFLICT`. Its status depends on the
+resource: access points, budgets and the other revisioned resources answer 409;
+configuration objects (agents, model routes, role bindings, user scopes),
+tenants and alert webhooks answer 412. A client decides on the code:
+`IsRevisionConflict` (Go), `is_revision_conflict` (Python) and
+`isRevisionConflict` (TypeScript, also exported from `@aiplex/sdk/transport` for
+the Console) are true for `REVISION_CONFLICT` with either status, and for a 412
+that carries no code. Every other 409 is false: `QUOTAPLEX_REQUIRED`,
+`BUDGET_HAS_CHILDREN`, `ALREADY_EXISTS`, `ROUTE_IN_USE` and the rest are not
+resolved by reading the current revision and sending the same change again.
+
+A write that sent no revision is 428 with `REVISION_REQUIRED` (budgets and
+revisioned resources) or `PRECONDITION_REQUIRED` (configuration objects).
+`IsRevisionRequired`, `is_revision_required` and `isRevisionRequired` are true
+for both codes, and for a 428 with no code.
+
+None of the SDKs retries a refused call. `Retry-After` is reported so a caller can
+decide; it is present on `429 RATE_LIMITED` and on some 503 answers.
+
+The CLI follows the verb (see [naming](naming.md)). After a stale revision,
+`apply` without a pinned revision says to run it again, because it reads the
+current revision; `replace`, `create` and any command given `--expected-revision`
+or `--revision`, or a file that is a record carrying its revision, say that running
+it again sends the same revision. `create --update` is apply under a create
+spelling, so its conflict is not answered with "create only creates": without a pinned
+revision it says to run the command again, which reads the new revision. A pinned
+`--expected-revision 0` that meets an existing resource says that it already exists.
+All exit 5.
+
 ## Exact values and unknown observations
 
 Costs and budget amounts remain exact strings. Python integers and Go int64

@@ -238,7 +238,9 @@ curl -s "$AIPLEX_URL/ap/team/v1/chat/completions" -H "Authorization: Bearer $BOB
   -H "Content-Type: application/json" -d '{"model":"mock-gpt","messages":[{"role":"user","content":"Hi"}]}'
 ```
 
-`user-scopes set` replaces the whole list. With only `llm:model:mock-gpt` the call is still refused (the surface
+`user-scopes set` replaces the whole list. Without `--expected-revision` it reads the list first and prints on
+stderr the grants it removes and adds. With `--expected-revision N` (the revision `user-scopes get` prints) it reads
+nothing first and writes only if the list has not changed since (see [access points](access-points.md)). With only `llm:model:mock-gpt` the call is still refused (the surface
 grant is missing); this is covered by `tests/e2e/model_grants_test.go`. Before, the refusal said only
 `operation denied`; it now names the missing grants and the command.
 
@@ -369,7 +371,7 @@ then report `live_authentication: false`. `aiplex dev` itself has no flag for it
 aiplex a2a connections list
 aiplex a2a invoke local-agent --operation query --payload '{"input":{"message":"hello"}}'
 aiplex usage records --plane a2aplex
-aiplex a2a delegate --caller research-agent --callee local-agent --task summarise
+aiplex a2a delegations record --caller research-agent --callee local-agent --task summarise
 aiplex a2a delegations list --agent research-agent
 ```
 
@@ -384,7 +386,7 @@ connection, grant and record path. It is not a model, runs no tools and makes no
 how a real agent runtime behaves. `stream-query` and the other providers' operations are not served (the mock answers `404`,
 and the record shows that).
 
-A delegation recorded with `aiplex a2a delegate` is reported history: the record carries who reported it (`reported_by`), and
+A delegation recorded with `aiplex a2a delegations record` is reported history: the record carries who reported it (`reported_by`), and
 it is not proof that the caller was authorized to call the callee, nor that a call happened. It grants nothing: a caller with no
 `a2a:agent:local-agent:query` grant is still refused after a delegation names it. A pending delegation has no duration
 (unknown), not `0`.
