@@ -10,12 +10,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -27,9 +29,13 @@ import (
 )
 
 // The local fleet file ties a device's last device receipt to the developer
-// receipts sent from it. It sits next to the system CLI configuration, is
-// readable by every user of the device (the presence code shows local access,
-// not a person) and is written atomically.
+// receipts sent from it. It sits next to the system CLI configuration, is owned
+// by the account that wrote it (root or SYSTEM under MDM), is readable by the
+// device's assigned OS user or by one configured group and by nobody else, and
+// is written atomically. The presence code in it shows that the authenticated
+// developer presented the code the device's last report wrote. It is a bearer
+// code: a copy can be presented from elsewhere, so it does not show physical
+// presence, device ownership or where a model call came from.
 const (
 	fleetFileName    = "fleet-device.json"
 	fleetFileVersion = "fleet-device-v1"
@@ -48,41 +54,51 @@ func fleetFilePath() string {
 }
 
 // writeFleetFile replaces the fleet file with a temporary file in the same
-// directory, so a reader never sees a partial file.
-func writeFleetFile(path string, f fleetDeviceFile) error {
+// directory that has its final owner, mode and access list before any content
+// is written, so a reader never sees a partial file or a wider one. Only the
+// reader can read it afterward. A file that fails the check is removed.
+func writeFleetFile(path string, f fleetDeviceFile, reader mdm.FileReader) error {
 	raw, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {
 		return err
 	}
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := mdm.WriteReadableFile(path, append(raw, '\n'), reader); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, ".fleet-device-*.tmp")
-	if err != nil {
-		return err
-	}
-	name := tmp.Name()
-	cleanup := func() { _ = os.Remove(name) }
-	if _, err := tmp.Write(append(raw, '\n')); err != nil {
-		tmp.Close()
-		cleanup()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		cleanup()
-		return err
-	}
-	if err := os.Chmod(name, 0o644); err != nil {
-		cleanup()
-		return err
-	}
-	if err := os.Rename(name, path); err != nil {
-		cleanup()
+	if err := mdm.CheckReadableFile(path, reader); err != nil {
+		_ = os.Remove(path)
 		return err
 	}
 	return nil
 }
+
+// presenceReader resolves --presence-user and --presence-group before anything
+// is sent, so a misconfigured MDM step records nothing.
+func presenceReader(user, group string) (mdm.FileReader, error) {
+	switch {
+	case user == "" && group == "":
+		return mdm.FileReader{}, usageError("name who may read the fleet file: --presence-user <the device's assigned OS user>, or --presence-group <group> on a shared workstation",
+			"The file holds the presence code, so it is readable by that one user or group and nobody else.",
+			"Nothing was sent.")
+	case user != "" && group != "":
+		return mdm.FileReader{}, usageError("give --presence-user or --presence-group, not both", "Nothing was sent.")
+	}
+	r := mdm.FileReader{User: user, Group: group}
+	if err := mdm.ValidateFileReader(r); err != nil {
+		return mdm.FileReader{}, usageError("the fleet file reader cannot be used: "+err.Error(), "Nothing was sent.")
+	}
+	return r, nil
+}
+
+func addPresenceFlags(cmd *cobra.Command, user, group *string) {
+	cmd.Flags().StringVar(user, "presence-user", "", "OS user who may read "+fleetFileName+": the device's assigned user (one of --presence-user and --presence-group is required)")
+	cmd.Flags().StringVar(group, "presence-group", "", "OS group that may read "+fleetFileName+", for shared workstations: a group of exactly the users to allow")
+}
+
+const presenceMeaning = "The presence code in that file shows that the authenticated developer presented\n" +
+	"the code the device's last report wrote. It is a bearer code, so a copy can be\n" +
+	"presented elsewhere. It does not show physical presence, device ownership or\n" +
+	"where a model call came from."
 
 // readFleetFile reads the file a device report wrote. A missing, unreadable or
 // invalid file is a usage-class error that says what to do.
@@ -97,6 +113,11 @@ func readFleetFile() (fleetDeviceFile, error) {
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return fleetDeviceFile{}, notReported("there is no fleet file")
+		}
+		if errors.Is(err, fs.ErrPermission) {
+			return fleetDeviceFile{}, usageError("this account cannot read the device's fleet file",
+				"The fleet file is "+path+"; only the device's assigned user (or the group an administrator configured) can read it.",
+				"Run this as the developer the device is assigned to. If that is you, ask an administrator to run the device report with --presence-user for your account.")
 		}
 		return fleetDeviceFile{}, notReported("the fleet file cannot be read")
 	}
@@ -160,11 +181,12 @@ func fleetReportCmd() *cobra.Command {
 		Long: `A device receipt is one observation sent to AIPlex. The device sends two kinds,
 with the device credential, in the system management context:
 
-  aiplex fleet report files --bundle enrollment.json --token-file /path/to/device-token
-  aiplex fleet report network --provider openai --token-file /path/to/device-token
+  aiplex fleet report files --bundle enrollment.json --presence-user alice --token-file /path/to/device-token
+  aiplex fleet report network --provider openai --presence-user alice --token-file /path/to/device-token
 
 The first writes fleet-device.json, next to the system CLI configuration, with the
-device ID and a presence code. The developer sends the other kinds from that
+device ID and a presence code, readable only by the device's assigned OS user
+(--presence-user) or by one configured group (--presence-group). The developer sends the other kinds from that
 device, as themselves, after aiplex login:
 
   aiplex fleet report sign-in --bundle enrollment.json
@@ -173,8 +195,10 @@ device, as themselves, after aiplex login:
 
 AIPlex checks sign-in against the developer's verified credential, and inference
 and content-policy against its own usage ledger. File and network results are
-what the device says about itself.`,
-		Example: "  aiplex fleet report files --bundle enrollment.json --token-file /path/to/device-token\n  aiplex fleet report sign-in --bundle enrollment.json",
+what the device says about itself.
+
+` + presenceMeaning,
+		Example: "  aiplex fleet report files --bundle enrollment.json --presence-user alice --token-file /path/to/device-token\n  aiplex fleet report sign-in --bundle enrollment.json",
 	}
 	cmd.AddCommand(fleetReportFilesCmd(), fleetReportNetworkCmd(), fleetReportSignInCmd(),
 		fleetReportExchangeCmd(fleet.EvidenceInference, "inference", "Report a managed model turn for this device",
@@ -236,7 +260,7 @@ func fleetNotEnrolled(apiErr *aiplex.Error, osName string) *cliError {
 
 // sendDeviceReceipt posts a device receipt, writes the fleet file from the
 // result and prints the outcome. The presence code is never printed.
-func sendDeviceReceipt(cmd *cobra.Command, c *aiplex.Client, r fleet.Receipt, osName string) error {
+func sendDeviceReceipt(cmd *cobra.Command, c *aiplex.Client, r fleet.Receipt, osName string, reader mdm.FileReader) error {
 	res, err := c.SubmitFleetReceipt(cmd.Context(), r)
 	if err != nil {
 		var apiErr *aiplex.Error
@@ -254,7 +278,7 @@ func sendDeviceReceipt(cmd *cobra.Command, c *aiplex.Client, r fleet.Receipt, os
 	case res.PresenceCode == "":
 		extra = append(extra, "The server issued no presence code, so the fleet file was not changed.")
 	default:
-		writeErr = writeFleetFile(path, fleetDeviceFile{Version: fleetFileVersion, DeviceID: res.DeviceID, PresenceCode: res.PresenceCode, ExpiresAt: res.PresenceExpiresAt})
+		writeErr = writeFleetFile(path, fleetDeviceFile{Version: fleetFileVersion, DeviceID: res.DeviceID, PresenceCode: res.PresenceCode, ExpiresAt: res.PresenceExpiresAt}, reader)
 		if writeErr == nil {
 			extra = append(extra, "Fleet file written: "+path)
 		}
@@ -265,7 +289,7 @@ func sendDeviceReceipt(cmd *cobra.Command, c *aiplex.Client, r fleet.Receipt, os
 	if writeErr != nil {
 		return newCLIError(exitError, "The receipt was recorded, but the fleet file could not be written: "+path,
 			"Developers cannot report sign-in or model turns from this device until it exists.",
-			"Fix the cause (for example the directory's permissions), then run the device report again. The cause: "+fleetPathErrorText(writeErr))
+			"Fix the cause (for example the directory's permissions or an unknown reader), then run the device report again. The cause: "+fleetPathErrorText(writeErr))
 	}
 	return nil
 }
@@ -279,6 +303,10 @@ func fleetPathErrorText(err error) string {
 	var le *os.LinkError
 	if errors.As(err, &le) {
 		return le.Op + ": " + le.Err.Error()
+	}
+	var errno syscall.Errno
+	if errors.Is(err, mdm.ErrFileReader) || errors.Is(err, mdm.ErrFileAccess) || errors.As(err, &errno) {
+		return err.Error()
 	}
 	return "write failed"
 }
@@ -300,7 +328,7 @@ func fleetFilesReason(err error) string {
 }
 
 func fleetReportFilesCmd() *cobra.Command {
-	var bundle, previous, tokenFile string
+	var bundle, previous, tokenFile, presenceUser, presenceGroup string
 	cmd := &cobra.Command{
 		Use:   "files --bundle FILE|-",
 		Short: "Report whether this device's system files match the approved bundle",
@@ -311,9 +339,17 @@ UNTRUSTED_PATH, BUNDLE_INVALID or CHECK_FAILED), never the error text.
 
 Run it in the device's system management context with the device credential.
 It then writes ` + fleetFileName + ` next to the system CLI configuration with the
-device ID and a presence code; the code is not printed. The token comes from
---token-file (or - for stdin); it is never a flag value.`,
-		Example: "  aiplex fleet report files --bundle enrollment.json --token-file /path/to/device-token\n  aiplex fleet report files --bundle enrollment.json --previous previous.json --token-file /path/to/device-token",
+device ID and a presence code; the code is not printed. The file is owned by the
+account that runs the command and readable only by the device's assigned OS user
+(--presence-user) or, on a shared workstation, by one configured group
+(--presence-group). One of the two is required, and a reader that does not exist
+is refused before anything is sent. Every device report replaces the file, so a
+re-enrolled device's new code overwrites the old one.
+
+` + presenceMeaning + `
+
+The token comes from --token-file (or - for stdin); it is never a flag value.`,
+		Example: "  aiplex fleet report files --bundle enrollment.json --presence-user alice --token-file /path/to/device-token\n  aiplex fleet report files --bundle enrollment.json --previous previous.json --presence-group dev-workstation --token-file /path/to/device-token",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if bundle == "" || (bundle == "-" && (previous == "-" || tokenFile == "-")) {
@@ -321,6 +357,10 @@ device ID and a presence code; the code is not printed. The token comes from
 			}
 			if previous == "-" && tokenFile == "-" {
 				return usageError("only one of --previous and --token-file can use stdin")
+			}
+			reader, err := presenceReader(presenceUser, presenceGroup)
+			if err != nil {
+				return err
 			}
 			c, err := fleetClient(cmd, tokenFile)
 			if err != nil {
@@ -356,12 +396,13 @@ device ID and a presence code; the code is not printed. The token comes from
 			if err != nil {
 				return fmt.Errorf("create receipt ID: %w", err)
 			}
-			return sendDeviceReceipt(cmd, c, fleet.Receipt{ReceiptID: id, Kind: fleet.EvidenceFiles, ObservedAt: now, Files: &report}, osName)
+			return sendDeviceReceipt(cmd, c, fleet.Receipt{ReceiptID: id, Kind: fleet.EvidenceFiles, ObservedAt: now, Files: &report}, osName, reader)
 		},
 	}
 	cmd.Flags().StringVar(&bundle, "bundle", "", "Enrollment JSON from mdm export, or - for stdin")
 	cmd.Flags().StringVar(&previous, "previous", "", "Previously approved enrollment JSON, when the bundle is not a transition")
 	cmd.Flags().StringVar(&tokenFile, "token-file", "", "File containing the device token, or - for stdin (default: the normal credentials)")
+	addPresenceFlags(cmd, &presenceUser, &presenceGroup)
 	_ = cmd.MarkFlagRequired("bundle")
 	return cmd
 }
@@ -443,7 +484,7 @@ func probeProviderEgress(ctx context.Context, provider string) (string, string) 
 }
 
 func fleetReportNetworkCmd() *cobra.Command {
-	var provider, tokenFile string
+	var provider, tokenFile, presenceUser, presenceGroup string
 	cmd := &cobra.Command{
 		Use:   "network --provider openai|anthropic|google",
 		Short: "Report whether this device can reach a model provider directly",
@@ -457,12 +498,20 @@ func fleetReportNetworkCmd() *cobra.Command {
 
 A completed connection through a TLS-inspecting proxy that the device trusts is
 reported as reachable: the probe cannot see where the proxy sends the traffic.
-Run it in the device's system management context with the device credential.`,
-		Example: "  aiplex fleet report network --provider openai --token-file /path/to/device-token",
+Run it in the device's system management context with the device credential.
+Like the files report it rewrites ` + fleetFileName + `, so it takes the same
+--presence-user or --presence-group, and one of them is required.
+
+` + presenceMeaning,
+		Example: "  aiplex fleet report network --provider openai --presence-user alice --token-file /path/to/device-token",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if _, ok := fleetProviderHosts[provider]; !ok {
 				return usageError(fmt.Sprintf("--provider %q is not one of openai, anthropic or google", provider))
+			}
+			reader, err := presenceReader(presenceUser, presenceGroup)
+			if err != nil {
+				return err
 			}
 			c, err := fleetClient(cmd, tokenFile)
 			if err != nil {
@@ -475,11 +524,12 @@ Run it in the device's system management context with the device credential.`,
 				return fmt.Errorf("create receipt ID: %w", err)
 			}
 			return sendDeviceReceipt(cmd, c, fleet.Receipt{ReceiptID: id, Kind: fleet.EvidenceNetwork, ObservedAt: now,
-				Network: &fleet.NetworkReport{Provider: provider, Outcome: outcome, Reason: reason}}, fleetLocalOS())
+				Network: &fleet.NetworkReport{Provider: provider, Outcome: outcome, Reason: reason}}, fleetLocalOS(), reader)
 		},
 	}
 	cmd.Flags().StringVar(&provider, "provider", "", "Provider to probe: openai, anthropic or google")
 	cmd.Flags().StringVar(&tokenFile, "token-file", "", "File containing the device token, or - for stdin (default: the normal credentials)")
+	addPresenceFlags(cmd, &presenceUser, &presenceGroup)
 	_ = cmd.MarkFlagRequired("provider")
 	return cmd
 }
