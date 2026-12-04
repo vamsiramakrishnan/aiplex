@@ -1332,6 +1332,14 @@ export function parseModelPrice(value: unknown): ModelPrice {
 /**
  * Converts a {@link ModelPrice} into its snake_case wire representation.
  */
+const MODEL_PRICE_KEYS = new Set(["id", "model_id", "currency", "scale", "meters", "service_tier", "tiers"]);
+
+/**
+ * Serializes a price for a write. Fields the SDK does not model (provider,
+ * effective_from and effective_until, batch, image_size, image_quality, source
+ * and any newer field) are written back from `raw` unchanged, so a price edited
+ * through the SDK keeps its selectors and effective window.
+ */
 export function toWireModelPrice(price: ModelPrice): Record<string, unknown> {
   const meters: Record<string, unknown> = {};
   for (const [k, rate] of Object.entries(price.meters)) {
@@ -1374,7 +1382,7 @@ export function toWireModelPrice(price: ModelPrice): Record<string, unknown> {
       return tier;
     });
   }
-  return out;
+  return { ...wireObject(price.raw, MODEL_PRICE_KEYS, {}), ...out };
 }
 
 /**

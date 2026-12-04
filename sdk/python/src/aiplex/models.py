@@ -1271,6 +1271,9 @@ class ModelPriceTier:
         return out
 
 
+_MODEL_PRICE_KEYS = frozenset({"id", "model_id", "currency", "scale", "meters", "service_tier", "tiers"})
+
+
 @dataclass(frozen=True)
 class ModelPrice:
     """Specification of a model price table entry."""
@@ -1313,8 +1316,17 @@ class ModelPrice:
         )
 
     def to_wire(self) -> dict[str, Any]:
-        """Serialize the model price specification to a wire dictionary."""
+        """Serialize the model price specification to a wire dictionary.
+
+        Fields this class does not model (provider, effective_from and
+        effective_until, batch, image_size, image_quality, source and any
+        newer field) are written back from ``raw`` unchanged: a price edited
+        through the SDK keeps its selectors and effective window.
+        """
         out: dict[str, Any] = {"id": self.id}
+        for key, value in self.raw.items():
+            if key.casefold() not in _MODEL_PRICE_KEYS:
+                out[key] = copy.deepcopy(value)
         if self.model_id is not None:
             out["model_id"] = self.model_id
         if self.currency is not None:
