@@ -391,3 +391,10 @@ func installFile(dst string, f ManagedFile, create bool) error {
 	}
 	return os.Rename(tmp.Name(), dst)
 }
+
+// IsManagedPath reports whether path is a system destination the renderer
+// manages, or has managed, for osName. Per-user and project paths are never
+// managed paths, so a path that passes contains no user name.
+func IsManagedPath(osName, path string) bool {
+	return allowedTarget(osName, path)
+}

@@ -93,6 +93,17 @@ These coordinates stay separate ([enterprise enforcement](enterprise-enforcement
 | **Attempt receipt** | `execution.AttemptReceipt`: the lifecycle handle for one dispatch attempt. It records claim, final evidence and cleanup. The historical `execution.Receipt` name remains an alias. |
 | **Reservation receipt** | `enforcement.ReservationReceipt`: the handle for admitted quota reservations. It is separate from provider completion or delivery acknowledgement; the historical `enforcement.Receipt` name remains an alias. |
 
+### Fleet rollouts
+
+| Term | Meaning |
+| --- | --- |
+| **Fleet rollout** | A saved tenant resource (`kind: fleet-rollout`, managed with `aiplex fleet rollouts`) that moves one approved enrollment bundle digest per operating system through an ordered list of rings, with its operator decisions. It records what each ring should have; an MDM product delivers the files. See [fleet rollouts](fleet-rollouts.md). |
+| **Ring** | A saved tenant resource (`kind: fleet-ring`) naming a cohort of enrolled devices and the gate a rollout must meet before it moves past them. |
+| **Enrolled device** | A saved tenant resource (`kind: fleet-device`) binding a pseudonymous device ID to the verified principal of one device credential, a ring and an operating system. It holds no hostname, serial number or user name. |
+| **Device evidence** | The latest observation of each evidence kind for one enrolled device (`files`, `sign_in`, `inference`, `content_policy`, `network`), each evaluated separately. |
+| **Device receipt** | A report sent to `POST /api/v1/fleet/receipts` by an enrolled device's credential or by a developer on that device. It is not an attempt receipt or a reservation receipt. |
+| **Presence code** | A short-lived value returned to an enrolled device's report and written to a local file its users can read. A developer's report presents it to show local access to that device. It grants no API access. |
+
 ## Mutation and execution verbs
 
 Use the following meanings in help, documentation and new commands. Existing
