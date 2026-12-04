@@ -275,11 +275,25 @@ func accessPointPath(id string) (string, error) {
 	return "/api/v1/access-points/" + url.PathEscape(id), nil
 }
 
-// ListAccessPoints returns every access point of the tenant (operators).
+// callerViewsOnly is the refusal of a full-record list that received caller
+// views: the API answers a caller without an operator role with the access
+// points that admit it, which carry no revision or specification.
+const callerViewsOnly = "full access-point records require an operator role; use ListVisibleAccessPoints for caller views"
+
+// ListAccessPoints returns every access point of the tenant. It needs an
+// operator role. A caller without one receives caller views from the API; this
+// method refuses them with an *InputError instead of returning records with an
+// empty specification and revision 0. Use ListVisibleAccessPoints for those
+// callers.
 func (c *Client) ListAccessPoints(ctx context.Context) ([]AccessPointRecord, error) {
 	out := []AccessPointRecord{}
 	if err := c.do(ctx, http.MethodGet, "/api/v1/access-points/", nil, &out); err != nil {
 		return nil, err
+	}
+	for _, record := range out {
+		if record.Spec.ID == "" || record.Revision == 0 {
+			return nil, inputErr(callerViewsOnly)
+		}
 	}
 	return out, nil
 }

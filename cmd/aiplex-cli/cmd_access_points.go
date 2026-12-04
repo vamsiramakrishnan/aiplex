@@ -93,7 +93,8 @@ and carries a QoS class that is rendered into quota controls.
 	}
 	cmd.AddCommand(spAPListCmd(), spAPGetCmd(), spAPCreateCmd(), spAPApplyCmd(), spAPDeleteCmd(), spAPQuotaPlanCmd(), spAPRoutingCmd(), spAPPurgeCacheCmd())
 	registerLister("access-points", func(ctx context.Context, c *aiplex.Client) ([]string, error) {
-		list, err := c.ListAccessPoints(ctx)
+		// Caller views carry the ID for every role.
+		list, err := c.ListVisibleAccessPoints(ctx)
 		ids := make([]string, 0, len(list))
 		for _, r := range list {
 			ids = append(ids, r.ID)
@@ -117,7 +118,15 @@ func spAPListCmd() *cobra.Command {
 		Example: "  aiplex access-points list\n  aiplex access-points list -o json",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			list, err := newClient().ListAccessPoints(cmd.Context())
+			c := newClient()
+			list, err := c.ListAccessPoints(cmd.Context())
+			var callerViews *aiplex.InputError
+			if errors.As(err, &callerViews) {
+				// Without an operator role the API answers with the access
+				// points that admit the caller, without their configuration.
+				// ListAccessPoints takes no input, so this is its only refusal.
+				return spAPListCallerViews(cmd, c)
+			}
 			if err != nil {
 				return fmt.Errorf("list access points: %w", err)
 			}
@@ -125,23 +134,7 @@ func spAPListCmd() *cobra.Command {
 				return nil
 			}
 			if len(list) == 0 {
-				fmt.Fprintln(cmd.OutOrStdout(), "No access points. Create one with: aiplex access-points create <id> --model <name=surface> --tool <connection>")
-				return nil
-			}
-			filtered := true
-			for _, r := range list {
-				filtered = filtered && r.Revision == 0
-			}
-			if filtered {
-				// A caller without an operator role sees only the access points
-				// that admit it, without their configuration.
-				base := resolveAPIURL()
-				t := newTable(keyCol("ID"), col("URL"))
-				for _, r := range list {
-					t.add(r.ID, base+"/ap/"+r.ID)
-				}
-				t.render(cmd.OutOrStdout())
-				fmt.Fprintln(cmd.OutOrStdout(), "\nThese are the access points that admit you. Client configuration: aiplex connect <id>")
+				fmt.Fprintln(cmd.OutOrStdout(), "No access points are visible to you. An administrator creates one with: aiplex access-points create <id> --model <name=surface> --tool <connection>")
 				return nil
 			}
 			rows := make([][]string, 0, len(list))
@@ -153,6 +146,32 @@ func spAPListCmd() *cobra.Command {
 			return nil
 		},
 	}
+}
+
+// spAPListCallerViews lists the access points that admit a caller without an
+// operator role: ID, name and URL, with no configuration or revision. JSON and
+// YAML output carry the caller views themselves, never empty records.
+func spAPListCallerViews(cmd *cobra.Command, c *aiplex.Client) error {
+	views, err := c.ListVisibleAccessPoints(cmd.Context())
+	if err != nil {
+		return fmt.Errorf("list access points: %w", err)
+	}
+	if spStructured(cmd, views) {
+		return nil
+	}
+	out := cmd.OutOrStdout()
+	if len(views) == 0 {
+		fmt.Fprintln(out, "No access point admits you. Ask an administrator to add you to one.")
+		return nil
+	}
+	base := resolveAPIURL()
+	t := newTable(keyCol("ID"), col("NAME"), col("URL"))
+	for _, v := range views {
+		t.add(v.ID, spDash(v.DisplayName), base+"/ap/"+v.ID)
+	}
+	t.render(out)
+	fmt.Fprintln(out, "\nThese are the access points that admit you. Client configuration: aiplex connect <id>")
+	return nil
 }
 
 func spAPGetCmd() *cobra.Command {

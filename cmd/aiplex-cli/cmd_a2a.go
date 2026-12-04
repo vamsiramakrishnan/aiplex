@@ -336,6 +336,30 @@ func delegationDuration(d aiplex.Delegation) string {
 	return fmt.Sprintf("%dms", d.DurationMs)
 }
 
+// apiDefaultPage is how many rows the API returns from a recent-first list
+// (delegations, denials) when no limit is sent.
+const apiDefaultPage = 50
+
+// writePageNote ends a recent-first list that has no cursor: the count, and,
+// when the list is as long as the limit, that older rows may exist beyond it.
+func writePageNote(out io.Writer, n, limit int, noun string) {
+	fmt.Fprintf(out, "\n%d %s(s)", n, noun)
+	if limit == 0 {
+		limit = apiDefaultPage
+	}
+	if n >= limit {
+		fmt.Fprintf(out, "; this is the most recent page, raise --limit (up to 1000) to see more")
+	}
+	fmt.Fprintln(out)
+}
+
+// writeDelegationFooter ends a delegation list: the page note, and that
+// delegations are reported history.
+func writeDelegationFooter(out io.Writer, n, limit int) {
+	writePageNote(out, n, limit, "delegation")
+	fmt.Fprintln(out, delegationCaveat)
+}
+
 func a2aDelegationsListCmd() *cobra.Command {
 	var agent string
 	var limit int
@@ -376,15 +400,7 @@ func a2aDelegationsListCmd() *cobra.Command {
 				t.add(d.ID, d.CallerAgentID, d.CalleeAgentID, d.TaskType, d.Status, delegationDuration(d), spDash(d.ReportedBy), d.StartedAt.Format("2006-01-02 15:04:05"))
 			}
 			t.render(out)
-			fmt.Fprintf(out, "\n%d delegation(s)", len(list))
-			shown := opts.Limit
-			if shown == 0 {
-				shown = 50 // the API's default page
-			}
-			if len(list) >= shown {
-				fmt.Fprintf(out, "; this is the most recent page, raise --limit (up to 1000) to see more")
-			}
-			fmt.Fprintf(out, "\n%s\n", delegationCaveat)
+			writeDelegationFooter(out, len(list), opts.Limit)
 			return nil
 		},
 	}

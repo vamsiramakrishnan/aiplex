@@ -810,7 +810,9 @@ func (c *Client) RecordDelegation(ctx context.Context, req *RecordDelegationRequ
 	return &d, err
 }
 
-// ListDelegations returns all recorded delegations.
+// ListDelegations returns the most recent delegations, as many as the API's
+// default page holds (50). It is not every recorded delegation: use
+// ListDelegationsWithOptions for a larger limit (up to 1000) or one agent.
 func (c *Client) ListDelegations(ctx context.Context) ([]Delegation, error) {
 	var list []Delegation
 	err := c.do(ctx, "GET", "/api/v1/a2a/delegations", nil, &list)
@@ -995,10 +997,33 @@ func (c *Client) GetDashboardStats(ctx context.Context) (*DashboardStats, error)
 	return &s, err
 }
 
-// ListPolicyDenials returns recent policy denial events.
+// ListPolicyDenials returns the most recent policy denials, as many as the
+// API's default page holds (50). Use ListPolicyDenialsWithOptions for another
+// limit.
 func (c *Client) ListPolicyDenials(ctx context.Context) ([]PolicyDenial, error) {
+	return c.ListPolicyDenialsWithOptions(ctx, ListPolicyDenialsOptions{})
+}
+
+// ListPolicyDenialsOptions bounds ListPolicyDenialsWithOptions.
+type ListPolicyDenialsOptions struct {
+	// Limit is how many of the most recent denials to return, 1 to 1000.
+	// Zero leaves the API's default (50).
+	Limit int
+}
+
+// ListPolicyDenialsWithOptions returns the most recent policy denials, newest
+// first. The API has no cursor for this list: a result as long as the limit
+// may have older denials beyond it.
+func (c *Client) ListPolicyDenialsWithOptions(ctx context.Context, opts ListPolicyDenialsOptions) ([]PolicyDenial, error) {
+	path := "/api/v1/dashboard/denials"
+	if opts.Limit != 0 {
+		if opts.Limit < 1 || opts.Limit > 1000 {
+			return nil, inputErr("limit must be between 1 and 1000")
+		}
+		path += "?limit=" + strconv.Itoa(opts.Limit)
+	}
 	var list []PolicyDenial
-	err := c.do(ctx, "GET", "/api/v1/dashboard/denials", nil, &list)
+	err := c.do(ctx, "GET", path, nil, &list)
 	return list, err
 }
 

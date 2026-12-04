@@ -199,10 +199,10 @@ func srcQuotaInventory(kind string) idSource {
 
 // The sources. Each cites the read route it calls; every one is a GET.
 var (
-	// GET /api/v1/access-points/
+	// GET /api/v1/access-points (caller views carry the ID for every role)
 	srcAccessPoints idSource = func(ctx context.Context, c *aiplex.Client, _ []string) ([]string, error) {
-		l, err := c.ListAccessPoints(ctx)
-		return idsOf(l, err, func(r aiplex.AccessPointRecord) string { return r.ID })
+		l, err := c.ListVisibleAccessPoints(ctx)
+		return idsOf(l, err, func(r aiplex.AccessPointCallerView) string { return r.ID })
 	}
 	// GET /api/v1/llm/surfaces/
 	srcSurfaces = fromLister("llm surfaces")

@@ -177,7 +177,10 @@ has one is refused (exit 2) until you pass `--error` or `--clear-error`. A
 completed or failed record is final (exit 5). A delegation is reported history:
 it is not proof that a call was authorized or that the reporter is who it
 says. The `aiplex list delegations` and `aiplex get delegation` commands still
-work and show the same fields.
+work and show the same fields, the same `--agent` and `--limit` filters, and
+the same note when the list is as long as the limit (the API returns the 50
+most recent by default and has no cursor). The Go SDK's `ListDelegations` is
+that default page, not every recorded delegation.
 
 An agent connection's endpoint is a pinned `https` origin. Only in development
 mode (`aiplex dev`), where the endpoint policy has `allow_loopback`, may it also
