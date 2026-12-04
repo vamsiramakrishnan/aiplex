@@ -24,7 +24,12 @@ def test_all_current_access_point_budget_and_filter_fields_are_exposed():
     assert query["batch"] == "false"
     for path in SCHEMA["paths"].values():
         for operation in path.values():
-            assert callable(getattr(Client, operation["x-aiplex-clients"]["python"]))
+            name = operation["x-aiplex-clients"].get("python")
+            if name is None:
+                # Fleet convenience methods have not landed; test_fleet_contract.py covers them.
+                assert "Fleet" in operation["operationId"]
+                continue
+            assert callable(getattr(Client, name))
 
 
 @pytest.mark.parametrize("name", ["budget", "budget-windows"])
@@ -160,8 +165,13 @@ def test_every_declared_operation_sends_its_manifest_method_and_path():
             "listCapabilities": client.list_capabilities,
         }
         seen = set()
+        without_method = set()
         for path, methods in SCHEMA["paths"].items():
             for method, operation in methods.items():
+                if "python" not in operation["x-aiplex-clients"]:
+                    assert "Fleet" in operation["operationId"]
+                    without_method.add(operation["operationId"])
+                    continue
                 with pytest.raises(AiplexError) as refusal:
                     calls[operation["operationId"]]()
                 assert refusal.value.code == "CONTRACT_PROBE"
@@ -170,3 +180,4 @@ def test_every_declared_operation_sends_its_manifest_method_and_path():
                 assert urlsplit(str(request.url)).path.rstrip("/") == path.replace("{id}", quote(resource_id, safe="")).rstrip("/")
                 seen.add(operation["operationId"])
         assert seen == set(calls)
+        assert len(without_method) == 16

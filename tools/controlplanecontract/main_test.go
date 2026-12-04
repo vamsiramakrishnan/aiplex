@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -89,4 +90,204 @@ func TestSharedAccessPointFixtureAndPolicyRules(t *testing.T) {
 	if _, err := toolpolicy.CompileCached(rules); err != nil {
 		t.Fatalf("fixture CEL must be real policy: %v", err)
 	}
+}
+
+func TestEveryRevisionedWriteDeclaresItsIfMatch(t *testing.T) {
+	document, err := build("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, op := range operations {
+		if (op.Method == "put" || op.Method == "delete") && op.IfMatch == "" {
+			t.Errorf("%s is a %s and declares no If-Match semantics", op.ID, op.Method)
+		}
+		if op.IfMatch != "" && op.IfMatch != ifMatchCreateOrReplace && op.IfMatch != ifMatchRequired {
+			t.Errorf("%s declares unknown If-Match semantics %q", op.ID, op.IfMatch)
+		}
+		entry := document["paths"].(object)[op.Path].(object)[op.Method].(object)
+		var header object
+		for _, p := range entry["parameters"].([]any) {
+			if p.(object)["name"] == "If-Match" {
+				header = p.(object)
+			}
+		}
+		if (op.IfMatch != "") != (header != nil) {
+			t.Errorf("%s: If-Match parameter present=%v, declared=%q", op.ID, header != nil, op.IfMatch)
+		}
+		if header != nil && header["required"] != (op.IfMatch == ifMatchRequired) {
+			t.Errorf("%s: If-Match required=%v for %q", op.ID, header["required"], op.IfMatch)
+		}
+		if op.IfMatch == ifMatchRequired {
+			hasRequired, hasStale := false, false
+			for _, p := range op.Preconditions {
+				hasRequired = hasRequired || (p.Code == "REVISION_REQUIRED" && p.Status == 428)
+				hasStale = hasStale || (p.Code == "REVISION_CONFLICT" && p.Status == 409)
+			}
+			if len(op.Preconditions) > 0 && (!hasRequired || !hasStale) {
+				t.Errorf("%s requires If-Match but does not list REVISION_REQUIRED and REVISION_CONFLICT", op.ID)
+			}
+		}
+	}
+}
+
+// A convenience method that does not exist yet is left out of x-aiplex-clients,
+// never emitted empty, and only Fleet operations may lack one.
+func TestOperationsWithoutAClientMethodAreFleetOperations(t *testing.T) {
+	document, err := build("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, op := range operations {
+		if op.Go == "" {
+			t.Errorf("%s has no Go method", op.ID)
+		}
+		clients := document["paths"].(object)[op.Path].(object)[op.Method].(object)["x-aiplex-clients"].(object)
+		for name, method := range map[string]string{"go": op.Go, "python": op.Python, "typescript": op.TypeScript} {
+			value, present := clients[name]
+			if method == "" && present {
+				t.Errorf("%s emits an empty %s client", op.ID, name)
+			}
+			if method != "" && value != method {
+				t.Errorf("%s %s client = %v, want %s", op.ID, name, value, method)
+			}
+			if method == "" && !strings.Contains(op.ID, "Fleet") {
+				t.Errorf("%s has no %s method; only Fleet operations may lack one until the convenience methods land", op.ID, name)
+			}
+		}
+	}
+}
+
+// Every refusal the manifest lists is a code the handlers send.
+func TestPreconditionCodesAreSentByHandlers(t *testing.T) {
+	files, err := filepath.Glob("../../internal/api/*.go")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("handlers not found: %v", err)
+	}
+	var source strings.Builder
+	for _, file := range files {
+		if strings.HasSuffix(file, "_test.go") {
+			continue
+		}
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		source.Write(data)
+	}
+	for _, op := range operations {
+		seen := map[string]bool{}
+		for _, p := range op.Preconditions {
+			if seen[p.Code] {
+				t.Errorf("%s lists %s twice", op.ID, p.Code)
+			}
+			seen[p.Code] = true
+			if !strings.Contains(source.String(), `"`+p.Code+`"`) {
+				t.Errorf("%s lists %s, which no handler sends", op.ID, p.Code)
+			}
+			if p.Status < 400 || p.Status > 599 || p.When == "" {
+				t.Errorf("%s: precondition %s needs a refusal status and a reason", op.ID, p.Code)
+			}
+		}
+		if len(op.Preconditions) > 0 && !strings.Contains(op.ID, "Fleet") {
+			t.Errorf("%s predates the preconditions list and must not invent one", op.ID)
+		}
+	}
+}
+
+func TestSharedFleetFixtureMatchesGeneratedSchemas(t *testing.T) {
+	document, err := build("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	components := document["components"].(object)["schemas"].(object)
+	data, err := os.ReadFile("../../schemas/control-plane/testdata/fleet.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file struct {
+		Scenarios []struct {
+			Name  string `json:"name"`
+			Steps []struct {
+				Method       string          `json:"method"`
+				Path         string          `json:"path"`
+				Body         json.RawMessage `json:"body"`
+				Schema       string          `json:"schema"`
+				ResponseBody json.RawMessage `json:"response_body"`
+			} `json:"steps"`
+		} `json:"scenarios"`
+	}
+	if err := json.Unmarshal(data, &file); err != nil {
+		t.Fatal(err)
+	}
+	validate := func(name string, body json.RawMessage) error {
+		component, ok := components[name]
+		if !ok {
+			t.Fatalf("component %s is not generated", name)
+		}
+		raw, err := json.Marshal(component)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var schema jsonschema.Schema
+		if err := json.Unmarshal(raw, &schema); err != nil {
+			t.Fatal(err)
+		}
+		resolved, err := schema.Resolve(nil)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		var wire any
+		if err := json.Unmarshal(body, &wire); err != nil {
+			t.Fatal(err)
+		}
+		return resolved.Validate(wire)
+	}
+	// What each request body is, by the operation it is sent to.
+	requests := map[string]string{
+		"PUT /api/v1/fleet/rings/{id}": "FleetRing", "PUT /api/v1/fleet/rollouts/{id}": "FleetRollout",
+		"POST /api/v1/fleet/devices": "FleetEnrollRequest", "POST /api/v1/fleet/receipts": "FleetReceipt",
+		"POST /api/v1/fleet/rollouts/{id}/decisions": "FleetDecisionRequest",
+	}
+	if len(file.Scenarios) == 0 {
+		t.Fatal("no scenarios")
+	}
+	for _, sc := range file.Scenarios {
+		for i, st := range sc.Steps {
+			if st.Schema != "" {
+				if err := validate(st.Schema, st.ResponseBody); err != nil {
+					t.Errorf("%s step %d response is not a %s: %v", sc.Name, i, st.Schema, err)
+				}
+			}
+			if len(st.Body) == 0 {
+				continue
+			}
+			var matched string
+			for key, name := range requests {
+				method, pattern, _ := strings.Cut(key, " ")
+				if method == st.Method && pathMatches(pattern, st.Path) {
+					matched = name
+				}
+			}
+			if matched == "" {
+				t.Errorf("%s step %d: no request schema for %s %s", sc.Name, i, st.Method, st.Path)
+			} else if err := validate(matched, st.Body); err != nil {
+				t.Errorf("%s step %d request is not a %s: %v", sc.Name, i, matched, err)
+			}
+		}
+	}
+}
+
+// pathMatches compares a path with an operation pattern whose {id} stands for
+// one segment.
+func pathMatches(pattern, path string) bool {
+	want, have := strings.Split(pattern, "/"), strings.Split(path, "/")
+	if len(want) != len(have) {
+		return false
+	}
+	for i := range want {
+		if want[i] != have[i] && !(strings.HasPrefix(want[i], "{") && have[i] != "") {
+			return false
+		}
+	}
+	return true
 }

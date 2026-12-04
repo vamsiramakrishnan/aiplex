@@ -60,7 +60,11 @@ describe("shared HTTP and wire mechanisms", () => {
 
   it("accepts every schema filter and names real SDK operations", () => {
     for (const path of Object.values(schema.paths) as Record<string, { [key: string]: any }>[]) {
-      for (const operation of Object.values(path)) expect(typeof (AiplexClient.prototype as any)[operation["x-aiplex-clients"].typescript]).toBe("function");
+      for (const operation of Object.values(path)) {
+        // Fleet operations have no convenience method yet; fleet-contract.test.ts covers them.
+        if (!operation["x-aiplex-clients"].typescript) { expect(operation.operationId).toMatch(/Fleet/); continue; }
+        expect(typeof (AiplexClient.prototype as any)[operation["x-aiplex-clients"].typescript]).toBe("function");
+      }
     }
     const wire = fixture("access-point");
     expect(Object.keys(wire).sort()).toEqual(Object.keys(schema.components.schemas.AccessPoint.properties).sort());

@@ -39,8 +39,18 @@ describe('operation route conformance', () => {
       queryUsageRecords: () => client.listUsageRecords(), getUsageRecord: () => client.getUsageRecord(id), summarizeUsage: () => client.usageSummary(), listCapabilities: () => client.listCapabilities(),
     };
     const seen: string[] = [];
+    const withoutMethod: string[] = [];
     for (const [path, methods] of Object.entries(schema.paths) as [string, Record<string, any>][]) {
       for (const [method, operation] of Object.entries(methods)) {
+        // An operation with no TypeScript method yet is reached through the
+        // transport; the Fleet test below covers it.
+        if (!operation['x-aiplex-clients'].typescript) {
+          expect(operation.operationId, 'only Fleet operations may lack a TypeScript method').toMatch(/Fleet/);
+          withoutMethod.push(operation.operationId);
+          continue;
+        }
+        expect(operation['x-aiplex-clients'].typescript, operation.operationId).toBeTypeOf('string');
+        expect(client[operation['x-aiplex-clients'].typescript as keyof typeof client], operation.operationId).toBeTypeOf('function');
         const call = calls[operation.operationId];
         expect(call, operation.operationId).toBeTypeOf('function');
         await expect(call!()).rejects.toMatchObject({ code: 'CONTRACT_PROBE' });
@@ -51,5 +61,6 @@ describe('operation route conformance', () => {
       }
     }
     expect(seen.sort()).toEqual(Object.keys(calls).sort());
+    expect(withoutMethod.length, 'the Fleet operations are in the schema').toBe(16);
   });
 });
