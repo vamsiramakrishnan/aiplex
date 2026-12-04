@@ -124,6 +124,8 @@ func (a *auditAdapter) List(ctx context.Context, tenant string, f audit.Filter) 
 
 	out := make([]audit.Event, 0, limit)
 	hasMore := false
+	scanned := 0
+	var last audit.Event
 	for rows.Next() {
 		var ev audit.Event
 		var tsNS int64
@@ -136,6 +138,8 @@ func (a *auditAdapter) List(ctx context.Context, tenant string, f audit.Filter) 
 			return audit.Page{}, err
 		}
 		ev.Timestamp = time.Unix(0, tsNS).UTC()
+		scanned++
+		last = ev
 		if !f.Matches(ev) {
 			continue
 		}
@@ -151,6 +155,10 @@ func (a *auditAdapter) List(ctx context.Context, tenant string, f audit.Filter) 
 	page := audit.Page{Events: out}
 	if hasMore && len(out) > 0 {
 		page.NextCursor = audit.EncodeCursor(out[len(out)-1])
+	} else if strings.TrimSpace(f.Query) != "" && scanned == sqlLimit {
+		// A sparse search can fill the scan bound without filling the page.
+		// Keep it resumable even when no event matched this batch.
+		page.NextCursor = audit.EncodeCursor(last)
 	}
 	return page, nil
 }
