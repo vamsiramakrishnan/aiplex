@@ -123,7 +123,7 @@ Every command exits with one of these codes. Scripts can branch on them.
 | 3 | not signed in, token rejected, or not permitted |
 | 4 | not found |
 | 5 | conflict: the resource changed since it was read, already exists, needs its revision, or is in a state that refuses the change (the message says which, and whether running the command again can help) |
-| 6 | the API could not be reached |
+| 6 | the API could not be reached, or did not answer in time. After a write that timed out, the message says the outcome is unknown: the API may have carried it out |
 
 A few examples. A mistyped access point ID exits 4:
 
@@ -155,8 +155,13 @@ Errors that name a resource often add a `Did you mean` line for a close match, a
 
 ## Debugging
 
+Every refusal from the API ends with its request ID (and trace ID when the API reported one). Send the request ID
+when you report a problem. A 403 is explained by its code: a missing role, a tenant the verified identity does not
+have (the tenant always comes from the verified identity), a trust or sharing decision, a pinned digest, or an
+access point that does not admit you.
+
 `--debug` prints the raw error after the friendly message, with the HTTP status, the API error code and the
-request ID. Send the request ID when you report a problem:
+request ID:
 
 ```text
 Error: access point "locl" not found

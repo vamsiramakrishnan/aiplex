@@ -6,8 +6,11 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
+	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -96,8 +99,8 @@ var (
 )
 
 // explain turns any error into a cliError.
-func explain(cmd *cobra.Command, args []string, err error) *cliError {
-	var ce *cliError
+func explain(cmd *cobra.Command, args []string, err error) (ce *cliError) {
+	defer func() { addSupportIDs(ce, err) }()
 	if errors.As(err, &ce) {
 		return ce
 	}
@@ -147,6 +150,15 @@ func explain(cmd *cobra.Command, args []string, err error) *cliError {
 	}
 	var netErr net.Error
 	if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()) {
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) && !readOnlyMethod(urlErr.Op) {
+			// The connection was made (a refused or timed-out dial is handled
+			// above), so the API may have received the request and acted on it.
+			return &cliError{msg: t.URL + " did not answer in time; the outcome of this request is unknown", code: exitUnreachable, err: err, hints: []string{
+				"The request may have reached the API and been carried out: a change saved, or a model, tool or agent call run and charged. Giving up waiting does not stop it.",
+				"Check what happened before running the command again, for example with: aiplex usage records --since 15m",
+			}}
+		}
 		return &cliError{msg: t.URL + " did not answer in time", code: exitUnreachable, err: err, hints: []string{"Check the API is healthy with: aiplex health"}}
 	}
 
@@ -230,15 +242,14 @@ func explain(cmd *cobra.Command, args []string, err error) *cliError {
 		return &cliError{msg: what(apiErr.Message), hints: hints, code: exitUsage, err: err}
 	case 429:
 		if apiErr.Code == "QUOTA_BUDGET_EXHAUSTED" {
-			return &cliError{
-				msg: what("budget exhausted: " + apiErr.Message),
-				hints: []string{
-					"Inspect budget spend, remaining balance, and window reset with: aiplex budgets status <id>",
-					"See spend by budget with: aiplex usage summary --by budget",
-				},
-				code: exitError,
-				err:  err,
+			hints := []string{
+				"Inspect the budget named above (spend, remaining balance and window reset) with: aiplex budgets status <id>",
+				"See spend by budget with: aiplex usage summary --by budget",
 			}
+			if apiErr.RetryAfter > 0 {
+				hints = append(hints, fmt.Sprintf("The API asked to retry after %s.", apiErr.RetryAfter.Round(time.Second)))
+			}
+			return &cliError{msg: what("budget exhausted: " + apiErr.Message), hints: hints, code: exitError, err: err}
 		}
 		hints := []string{"Wait a moment and try again."}
 		if apiErr.RetryAfter > 0 {
@@ -452,6 +463,9 @@ func explainForbidden(apiErr *aiplex.Error, local bool, what func(string) string
 			err:  apiErr,
 		}
 	}
+	if ce := explainNonRoleForbidden(apiErr, local, what); ce != nil {
+		return ce
+	}
 	msg := "permission denied"
 	if m := requiredRolesRe.FindStringSubmatch(apiErr.Message); m != nil {
 		roles := strings.Split(strings.ReplaceAll(m[1], " ", ""), ",")
@@ -466,6 +480,95 @@ func explainForbidden(apiErr *aiplex.Error, local bool, what func(string) string
 	hints = append(hints, "See your roles and grants with: aiplex whoami --server",
 		"An administrator grants roles through role bindings for your group, and model or tool access with: aiplex agents user-scopes set")
 	return &cliError{msg: what(msg), hints: hints, code: exitAuth, err: apiErr}
+}
+
+// explainNonRoleForbidden explains a 403 whose cause is not a missing role:
+// the tenant of the verified identity, a trust or share decision, a pinned
+// digest, an access point's admission, or a route that requires one. Role
+// hints would send the reader to the wrong fix. It returns nil for the codes it
+// does not know, which the role explanation then handles.
+func explainNonRoleForbidden(apiErr *aiplex.Error, local bool, what func(string) string) *cliError {
+	refuse := func(msg string, hints ...string) *cliError {
+		if apiErr.Message != "" {
+			msg += ": " + apiErr.Message
+		}
+		return &cliError{msg: what(msg), hints: hints, code: exitAuth, err: apiErr}
+	}
+	whoami := "See the identity the API verified with: aiplex whoami --server"
+	switch apiErr.Code {
+	case "TENANT_REQUIRED":
+		return refuse("your verified identity is bound to no tenant",
+			"The tenant comes from your verified identity (one aiplex:tenant:<id> grant), never from a header, flag or request body.", whoami,
+			"An administrator grants the tenant to your identity.")
+	case "TENANT_AMBIGUOUS":
+		return refuse("your verified identity names more than one tenant",
+			"The API accepts exactly one aiplex:tenant:<id> grant per identity, and does not let a request choose among several.", whoami)
+	case "TENANT_MISMATCH":
+		return refuse("the tenant in this request is not your verified tenant",
+			"The tenant comes from your verified identity; a tenant named in the request must match it.", whoami)
+	case "TRUST_POLICY_DENIED":
+		return refuse("the trust policy refused this",
+			"A minimum trust tier or trust rule (on the access point you called through, or the calling agent) refused this skill or agent version. Nothing ran.",
+			"See its earned trust tier with: aiplex skills trust <id>  or  aiplex a2a shared trust <id>")
+	case "SHARE_ACCESS_DENIED":
+		return refuse("this was not shared with you",
+			"Its owner shares it with: aiplex skills share <id> --grant ...  or  aiplex a2a shared share <id> --grant ...")
+	case "DIGEST_MISMATCH":
+		return refuse("the version's digest is not the one you pinned",
+			"Nothing ran. A pinned digest stops a changed artifact from running under the same version; check which digest you expect.")
+	case "CALLER_NOT_ALLOWED":
+		return refuse("this access point does not admit you",
+			"List the access points that admit you with: aiplex access-points list")
+	case "MODEL_NOT_ALLOWED":
+		return refuse("this access point does not allow this model",
+			"See the models of the access points that admit you with: aiplex connect <access-point>")
+	case "ACCESS_POINT_REQUIRED":
+		return refuse("this call must go through an access point",
+			"This deployment runs managed model, tool and agent calls only on an admitted access-point route (/ap/<id>/...). List yours with: aiplex access-points list")
+	case "OAUTH_AGENT_DENIED":
+		return refuse("the OAuth client is not a registered, active agent",
+			"Check the agent's registration with: aiplex agents list")
+	case "PROXIED_DEVELOPMENT_REQUEST":
+		return refuse("development mode answers only direct loopback requests",
+			"aiplex dev is unauthenticated by design, so it refuses requests forwarded by a proxy. Call it directly on 127.0.0.1.")
+	}
+	if strings.HasPrefix(apiErr.Code, "TENANT_") {
+		// Another tenant refusal: about the tenant, not a role.
+		return refuse("the API refused your tenant", whoami)
+	}
+	return nil
+}
+
+// addSupportIDs ends the explanation of every API refusal with the request ID
+// and trace ID the API reported, so a person can quote them without --debug.
+// It is idempotent: explain may run more than once on the same error.
+func addSupportIDs(ce *cliError, err error) {
+	var apiErr *aiplex.Error
+	if ce == nil || err == nil || !errors.As(err, &apiErr) {
+		return
+	}
+	for _, line := range []string{prefixed("Request ID: ", apiErr.RequestID), prefixed("Trace ID: ", apiErr.TraceID)} {
+		if line != "" && !slices.Contains(ce.hints, line) {
+			ce.hints = append(ce.hints, line)
+		}
+	}
+}
+
+func prefixed(prefix, value string) string {
+	if value == "" {
+		return ""
+	}
+	return prefix + value
+}
+
+// readOnlyMethod reports whether a net/http url.Error operation ("Get",
+// "Head", ...) cannot have changed anything on the server.
+func readOnlyMethod(op string) bool {
+	switch strings.ToUpper(op) {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return true
+	}
+	return false
 }
 
 // describeCaller asks the server who the caller is, briefly; "" on failure.
