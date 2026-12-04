@@ -7,12 +7,12 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/internal/harness/fragment"
 )
 
-func renderCodex(p *Plan, r Registration, d Destination) {
+func renderCodex(p *Plan, r Registration, d Destination) error {
 	var b strings.Builder
-	if r.ModelID != "" {
-		fmt.Fprintf(&b, "model = %s\n", q(r.ModelID))
-	}
 	if r.Mode == "direct" {
+		if r.ModelID != "" {
+			fmt.Fprintf(&b, "model = %s\n", q(r.ModelID))
+		}
 		fmt.Fprintf(&b, "model_provider = \"gcp\"\n\n[model_providers.gcp]\nproject_id = %s\nlocation = %s\n", q(r.ProjectID), q(r.Location))
 		if r.CredentialFile != "" {
 			fmt.Fprintf(&b, "credential_file = %s\n", q(r.CredentialFile))
@@ -20,28 +20,24 @@ func renderCodex(p *Plan, r Registration, d Destination) {
 		p.Services = append(p.Services, ServiceEndpoint{googleModelHost(r.Location), "model inference", true})
 		p.Warnings = append(p.Warnings, "Codex's Google Cloud provider obtains ADC tokens using gcloud; configure workforce/workload federation in ADC where appropriate.")
 	} else {
-		b.WriteString("model_provider = \"aiplex\"\nweb_search = \"disabled\"\n\n[model_providers.aiplex]\nname = \"Aiplex gateway\"\n")
-		fmt.Fprintf(&b, "base_url = %s\nwire_api = \"responses\"\n", q(d.Endpoint))
+		config := fragment.CodexGateway{Model: r.ModelID, Name: "Aiplex gateway", BaseURL: d.Endpoint, DisableWebSearch: true}
 		if r.AuthMode == "gateway-key" {
-			fmt.Fprintf(&b, "requires_openai_auth = false\nenv_key = %s\n", q(r.CredentialEnv))
+			config.CredentialEnv = r.CredentialEnv
 			p.CredentialBindings = append(p.CredentialBindings, CredentialBinding{r.CredentialRef, r.CredentialEnv})
 		} else {
-			fmt.Fprintf(&b, "\n[model_providers.aiplex.auth]\ncommand = %s\n", q(r.TokenHelper.Command))
-			args := make([]string, len(r.TokenHelper.Args))
-			for i, arg := range r.TokenHelper.Args {
-				args[i] = q(arg)
-			}
-			fmt.Fprintf(&b, "args = [%s]\n", strings.Join(args, ", "))
-			timeout, refresh := r.TokenHelper.TimeoutMS, r.TokenHelper.RefreshIntervalMS
-			if timeout == 0 {
-				timeout = 5000
-			}
-			fmt.Fprintf(&b, "timeout_ms = %d\nrefresh_interval_ms = %d\n", timeout, refresh)
+			helper := r.TokenHelper
+			config.Helper = &fragment.CodexTokenHelper{Command: helper.Command, Args: helper.Args, TimeoutMS: helper.TimeoutMS, RefreshIntervalMS: helper.RefreshIntervalMS}
 			p.Warnings = append(p.Warnings, "Configured token helper must print only the short-lived bearer token. Aiplex did not execute it or inspect credentials.", fmt.Sprintf("Registration field credential_ref (%q) names the credential the helper is expected to obtain; the reference is not resolved here.", r.CredentialRef))
 		}
+		gateway, err := fragment.RenderCodexGateway(config)
+		if err != nil {
+			return err
+		}
+		b.WriteString(gateway.String())
 		p.Warnings = append(p.Warnings, "Codex requires Responses-compatible semantics; a Chat Completions endpoint alone is insufficient.")
 	}
 	p.Artifacts = append(p.Artifacts, Artifact{"~/.codex/config.toml", "toml", "reviewed-fragment", b.String()})
+	return nil
 }
 func renderAntigravity(p *Plan, r Registration, d Destination) {
 	if r.Mode == "direct" {

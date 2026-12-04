@@ -227,7 +227,7 @@ func TestCodexKeepsCommentsAndOtherKeys(t *testing.T) {
 	home := isolate(t)
 	cfg := filepath.Join(home, ".codex", "config.toml")
 	os.MkdirAll(filepath.Dir(cfg), 0o755)
-	orig := "# my codex config\nmodel = \"gpt-old\"   # favourite\nsandbox_mode = \"read-only\"\n\n[profiles.fast]\nmodel = \"gpt-fast\"\n\n# my notes\n[mcp_servers.docs]\ncommand = \"npx\"\n"
+	orig := "# my codex config\nmodel = \"gpt-old\"   # favourite\nsandbox_mode = \"read-only\"\nweb_search = \"cached\" # user preference\n\n[profiles.fast]\nmodel = \"gpt-fast\"\n\n# my notes\n[mcp_servers.docs]\ncommand = \"npx\"\n"
 	os.WriteFile(cfg, []byte(orig), 0o600)
 
 	opts := Options{Home: home, Telemetry: "http://localhost:4318"}
@@ -237,7 +237,7 @@ func TestCodexKeepsCommentsAndOtherKeys(t *testing.T) {
 	}
 	apply(t, home, p)
 	got := read(t, cfg)
-	for _, want := range []string{"# my codex config", "# aiplex disabled: model = \"gpt-old\"   # favourite", "sandbox_mode = \"read-only\"", "[profiles.fast]\nmodel = \"gpt-fast\"", "# my notes",
+	for _, want := range []string{"# my codex config", "# aiplex disabled: model = \"gpt-old\"   # favourite", "sandbox_mode = \"read-only\"", "web_search = \"cached\" # user preference", "[profiles.fast]\nmodel = \"gpt-fast\"", "# my notes",
 		"model_provider = \"aiplex\"", "model = \"mock-responses\"", "[model_providers.aiplex]", `env_key = "AIPLEX_TOKEN"`, `wire_api = "responses"`,
 		"[mcp_servers.aiplex-local]", `bearer_token_env_var = "AIPLEX_TOKEN"`, "[otel]", "log_user_prompt = false", `otlp-http`, "http://localhost:4318/v1/logs"} {
 		if !strings.Contains(got, want) {
@@ -303,7 +303,7 @@ func TestCodexTokenHelper(t *testing.T) {
 	}
 	apply(t, home, p)
 	got := read(t, filepath.Join(home, ".codex", "config.toml"))
-	if !strings.Contains(got, "[model_providers.aiplex.auth]") || !strings.Contains(got, `args = ["auth", "print-token"]`) || strings.Contains(got, "env_key") {
+	if !strings.Contains(got, "[model_providers.aiplex.auth]") || !strings.Contains(got, `args = ["auth", "print-token"]`) || !strings.Contains(got, "timeout_ms = 5000") || !strings.Contains(got, "refresh_interval_ms = 0") || strings.Contains(got, "env_key") || strings.Contains(got, "requires_openai_auth") {
 		t.Errorf("helper config wrong:\n%s", got)
 	}
 }

@@ -72,16 +72,35 @@ own sign-in and bootstrap protocol. CLI managed login settings and Desktop's
 `bootstrapUrl` are rendered separately. Browser sign-in is required; unattended
 CI should use provider credentials directly.
 
-## One source of truth with `connect --write`
+## Shared configuration for connect
 
-The Claude Code (Anthropic Messages gateway) and Gemini CLI settings fragments
-are rendered by `internal/harness/fragment`, the same code `aiplex connect --write`
-uses to edit those files. A plan and a written file for the same client and
-inputs hold the same keys in the same order; tests compare the bytes. The
-package depends on nothing else in the repository, so both can import it.
-Codex, Antigravity and Claude Desktop fragments are still rendered by ClientPlex
-alone and are not covered by that guarantee.
+The Claude Code (Anthropic Messages gateway), Gemini CLI and Codex Responses
+gateway fragments are rendered by `internal/harness/fragment`, the same code
+`aiplex connect --write` uses to edit those files. Claude Code and Gemini CLI
+tests compare the fragment bytes. Codex tests compare parsed provider and
+authentication settings because the writer preserves existing comments and
+adds managed blocks. The fragment package has no other repository dependencies.
+Antigravity and Claude Desktop fragments remain outside this guarantee.
 
+The writer selects a trusted planner from `internal/harness`'s target registry;
+discovery, API client selection and execution use that same entry. A writable
+target is distinct from a ClientPlex registration profile: Branchyard has a
+writer without a registration, and print-only profiles acquire no filesystem
+access merely by appearing in profile discovery.
+
+- **Codex gateway.** One structured TOML fragment defines the Responses provider,
+  its owned paths and exactly one authentication source. Gateway-key mode writes
+  `env_key` and `requires_openai_auth = false`. Token-helper mode writes only the
+  provider's `auth` table, with distinct quoted command/argument strings,
+  `timeout_ms` defaulting to 5000 and `refresh_interval_ms` defaulting to 0. An
+  explicit registration timing value is retained. Existing `connect --write`
+  helper blocks gain those timing values and drop `requires_openai_auth` on the
+  next reviewed write; credentials are never executed or resolved by rendering.
+  A print-only plan retains `web_search = "disabled"`; the workstation writer
+  leaves the user's web-search setting unowned. The provider display label names
+  the access point in a local write and the gateway in a registration plan.
+  Direct Google Cloud mode retains its separate `gcp` provider, project/location
+  and optional ADC file; no gateway settings are introduced into that mode.
 - **Claude Code token helper.** `auth_mode: token-helper` is accepted for the
   Messages protocol and renders `apiKeyHelper` as one POSIX-quoted command line
   built from `token_helper.command` (an absolute path) and `args`. The plan
