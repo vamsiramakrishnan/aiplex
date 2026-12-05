@@ -300,9 +300,8 @@ type Resolved struct {
 
 // ResolvedHook is a hook with the policy it came from.
 type ResolvedHook struct {
-	PolicyID string
-	// PolicyRevision is the stored revision of the policy; 0 when unknown.
 	PolicyRevision uint64
+	PolicyID       string
 	Hook
 }
 

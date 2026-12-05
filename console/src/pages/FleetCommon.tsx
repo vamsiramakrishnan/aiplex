@@ -70,7 +70,7 @@ export const REASON_TEXT: Record<string, string> = {
   POLICY_REVISION_MISMATCH: 'The named hook ran from another policy revision than the rollout names.',
   RULE_NOT_REHEARSED: 'The stored rehearsal was judged against another content-policy rule, or none, than this rollout names. Rehearse this rollout\'s rule again.',
   HOOK_NOT_DECIDED: 'The named hook errored or was skipped, so it made no decision.',
-  MULTIPLE_ATTEMPTS: 'The exchange had more than one attempt, so a final response denial cannot be credited to the named hook.',
+  MULTIPLE_ATTEMPTS: 'Several attempts ran. The hook result cannot identify which attempt answered.',
   EXCHANGE_AMBIGUOUS: 'More than one managed record matches this request ID, so none is taken as the rehearsal.',
   DIRECT_EGRESS_REACHABLE: 'A provider was reachable directly, outside the managed route.',
   DIGEST_PENDING: 'The device is on the previous bundle and waiting for the expected one.',

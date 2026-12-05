@@ -25,6 +25,12 @@ type HookSummary struct {
 	// UninspectedParts counts parts (images, audio, files, unknown blocks)
 	// that were present but not inspected.
 	UninspectedParts int `json:"uninspected_parts"`
+	// OmittedResults counts evaluated results that did not fit in Results.
+	// Decision and FailOpenUsed cover all evaluated results.
+	OmittedResults int `json:"omitted_results,omitempty"`
+	// ResponseWithheld applies to the attempt that answered the caller.
+	// Older records have no explicit disposition. False does not prove delivery.
+	ResponseWithheld *bool `json:"response_withheld,omitempty"`
 	// FailOpenUsed is true when a hook configured with fail_open failed and
 	// the exchange continued without its decision.
 	FailOpenUsed bool         `json:"fail_open_used,omitempty"`
@@ -33,14 +39,13 @@ type HookSummary struct {
 
 // HookResult is one hook run in one phase.
 type HookResult struct {
-	ID       string `json:"id"`
-	Type     string `json:"type"`
-	Phase    string `json:"phase"`
-	Decision string `json:"decision"`
-	// PolicyRevision is the AIPlex hook policy revision the hook ran from.
-	// Absent (0) means unknown, never a match. Synthetic "policy" results
-	// carry none.
+	// PolicyRevision identifies the stored policy used at execution. Synthetic
+	// gateway decisions and historical results may have no policy revision.
 	PolicyRevision uint64          `json:"policy_revision,omitempty"`
+	ID             string          `json:"id"`
+	Type           string          `json:"type"`
+	Phase          string          `json:"phase"`
+	Decision       string          `json:"decision"`
 	Rules          []HookRuleCount `json:"rules,omitempty"`
 	DurationMS     int64           `json:"duration_ms"`
 	FailOpenUsed   bool            `json:"fail_open_used,omitempty"`
@@ -54,14 +59,109 @@ type HookRuleCount struct {
 
 var hookRank = map[string]int{HookSkipped: 1, HookAllow: 2, HookTransform: 3, HookError: 4, HookDeny: 5}
 
-// Summarize sets Decision and FailOpenUsed from Results.
-func (s *HookSummary) Summarize() {
-	s.Decision, s.FailOpenUsed = "", false
-	for _, r := range s.Results {
-		if hookRank[r.Decision] > hookRank[s.Decision] {
-			s.Decision = r.Decision
+func (r HookResult) withholdsResponse() bool {
+	if r.Phase != "response" {
+		return false
+	}
+	switch r.Decision {
+	case HookDeny:
+		return true
+	case HookError:
+		return !r.FailOpenUsed
+	case HookSkipped:
+		for _, rule := range r.Rules {
+			if rule.ID == "provider_error_withheld" {
+				return true
+			}
 		}
-		s.FailOpenUsed = s.FailOpenUsed || r.FailOpenUsed
+	}
+	return false
+}
+
+// Withheld reports evidence of a response policy refusal. It also reads
+// single-attempt records written before response_withheld was recorded.
+func (s *HookSummary) Withheld() bool {
+	if s == nil {
+		return false
+	}
+	if s.ResponseWithheld != nil {
+		return *s.ResponseWithheld
+	}
+	for _, r := range s.Results {
+		if r.withholdsResponse() {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *HookSummary) observe(decision string, failOpen bool) {
+	if hookRank[decision] > hookRank[s.Decision] {
+		s.Decision = decision
+	}
+	s.FailOpenUsed = s.FailOpenUsed || failOpen
+}
+
+func (r HookResult) retentionRank() int {
+	// Withholding a provider error is recorded as skipped because the body
+	// was never scanned, but the disposition matters as much as a refusal.
+	if r.withholdsResponse() {
+		return hookRank[HookDeny]
+	}
+	return hookRank[r.Decision]
+}
+
+// Add records an observation even if its detail exceeds the cap. On overflow
+// keep higher-priority evidence (e.g. a late denial), in observation order.
+// Ties retain the earlier observations.
+func (s *HookSummary) Add(r HookResult) {
+	s.observe(r.Decision, r.FailOpenUsed)
+	if withheld := r.withholdsResponse(); s.ResponseWithheld == nil || withheld && !*s.ResponseWithheld {
+		s.ResponseWithheld = &withheld
+	}
+	if len(s.Results) < MaxHookResults {
+		s.Results = append(s.Results, r)
+		return
+	}
+	s.OmittedResults++
+	lowest, drop := r.retentionRank(), -1
+	for i := len(s.Results) - 1; i >= 0; i-- {
+		if rank := s.Results[i].retentionRank(); rank < lowest {
+			lowest, drop = rank, i
+		}
+	}
+	if drop >= 0 {
+		copy(s.Results[drop:], s.Results[drop+1:])
+		s.Results[len(s.Results)-1] = r
+	}
+}
+
+// Merge combines two bounded sets of observations, preserving facts already
+// omitted from the source's detail. Routing selects the final attempt's
+// response disposition separately.
+func (s *HookSummary) Merge(source *HookSummary) {
+	if source == nil {
+		return
+	}
+	for _, r := range source.Results {
+		s.Add(r)
+	}
+	s.UninspectedParts += source.UninspectedParts
+	s.OmittedResults += source.OmittedResults
+	s.observe(source.Decision, source.FailOpenUsed)
+	if withheld := source.Withheld(); withheld {
+		s.ResponseWithheld = &withheld
+	}
+}
+
+// Summarize recomputes decision and fail-open from Results for callers building
+// a complete summary directly. Omitted observations cannot be reconstructed.
+func (s *HookSummary) Summarize() {
+	if s.OmittedResults == 0 {
+		s.Decision, s.FailOpenUsed = "", false
+	}
+	for _, r := range s.Results {
+		s.observe(r.Decision, r.FailOpenUsed)
 	}
 }
 
@@ -75,7 +175,7 @@ func (s *HookSummary) validate() error {
 	if s == nil {
 		return nil
 	}
-	if s.UninspectedParts < 0 || len(s.Results) > MaxHookResults {
+	if s.UninspectedParts < 0 || s.OmittedResults < 0 || len(s.Results) > MaxHookResults {
 		return invalid("hooks summary is out of bounds")
 	}
 	if s.Decision != "" && hookRank[s.Decision] == 0 {
@@ -111,6 +211,10 @@ func cloneHooks(s *HookSummary) *HookSummary {
 		return nil
 	}
 	out := *s
+	if s.ResponseWithheld != nil {
+		withheld := *s.ResponseWithheld
+		out.ResponseWithheld = &withheld
+	}
 	out.Results = make([]HookResult, len(s.Results))
 	for i, r := range s.Results {
 		r.Rules = append([]HookRuleCount(nil), r.Rules...)

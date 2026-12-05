@@ -164,3 +164,41 @@ func TestClassifyContentPolicyIgnoresTruncatedResults(t *testing.T) {
 		t.Fatalf("%+v", v)
 	}
 }
+
+func TestGenericRehearsalAttributesResponseDenial(t *testing.T) {
+	responseDeny := hres("dlp/armor", "model_armor", "response", usageledger.HookDeny, 7, "sdp_match")
+	requestDeny := hres("p/size", "size_limit", "request", usageledger.HookDeny, 3, "max_chars")
+	yes, no := true, false
+	one := []usageledger.Attempt{{Outcome: "refused"}}
+	fallbackOK := []usageledger.Attempt{{Outcome: "upstream_error"}, {Outcome: "ok"}}
+	fallbackRefused := []usageledger.Attempt{{Outcome: "upstream_error"}, {Outcome: "refused"}}
+	responseOnly := []usageledger.HookResult{responseDeny}
+	for _, tc := range []struct {
+		name     string
+		attempts []usageledger.Attempt
+		withheld *bool
+		status   string
+		results  []usageledger.HookResult
+		wantHook string
+	}{
+		{"single denied response", one, &yes, usageledger.StatusDenied, responseOnly, "dlp/armor"},
+		{"successful fallback", fallbackOK, &no, usageledger.StatusOK, responseOnly, ""},
+		{"withheld fallback without hook attribution", fallbackRefused, &yes, usageledger.StatusDenied, responseOnly, ""},
+		{"historical fallback", fallbackOK, nil, usageledger.StatusOK, responseOnly, ""},
+		{"request denial after discarded response", fallbackRefused, &no, usageledger.StatusDenied, []usageledger.HookResult{responseDeny, requestDeny}, "p/size"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			record := hookRec("a", tc.status, tc.results...)
+			record.Attempts = tc.attempts
+			record.Hooks.ResponseWithheld = tc.withheld
+			got := ClassifyExchange(EvidenceContentPolicy, "t", "eng", "p", "req", nil, []usageledger.Record{record})
+			if tc.wantHook == "" {
+				if got.Outcome != OutcomeUnverified || got.Reason != ReasonMultipleAttempts || got.Claim != "" || got.Hook != "" {
+					t.Fatalf("ambiguous response denial: %+v", got)
+				}
+			} else if got.Outcome != OutcomeEnforced || got.Claim != ClaimHookDenied || got.Hook != tc.wantHook {
+				t.Fatalf("want denial attributed to %s, got %+v", tc.wantHook, got)
+			}
+		})
+	}
+}

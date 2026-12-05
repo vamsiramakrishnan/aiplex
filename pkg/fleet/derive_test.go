@@ -54,7 +54,7 @@ func goodEvidence() Evidence {
 		DeviceID: "dev-a", LastSeenAt: &t0,
 		Files:     &FilesEvidence{Observation: obs(t0.Add(-10*time.Minute), OutcomeConverged), Digest: dg("a"), ConvergedSince: &since},
 		SignIn:    &SignInEvidence{Observation: obs(t0.Add(-20*time.Minute), OutcomeSignedIn), PrincipalID: devl},
-		Inference: &ExchangeEvidence{Observation: obs(t0.Add(-5*time.Minute), OutcomeVerified), PrincipalID: devl, RequestID: "req", RecordID: "rec", Harness: HarnessCodex},
+		Inference: &ExchangeEvidence{Observation: obs(t0.Add(-5*time.Minute), OutcomeVerified), AccessPoint: "eng", PrincipalID: devl, RequestID: "req", RecordID: "rec", Harness: HarnessCodex},
 	}
 }
 
@@ -238,7 +238,7 @@ func TestDeriveContentPolicyVerified(t *testing.T) {
 	r := activeRollout(0, StateActive)
 	r.RequiredEvidence = []EvidenceKind{EvidenceFiles, EvidenceContentPolicy}
 	ev := goodEvidence()
-	ev.ContentPolicy = &ExchangeEvidence{Observation: Observation{Outcome: OutcomeEnforced, ObservedAt: t0.Add(-time.Minute)}, PrincipalID: devl}
+	ev.ContentPolicy = &ExchangeEvidence{Observation: Observation{Outcome: OutcomeEnforced, ObservedAt: t0.Add(-time.Minute)}, AccessPoint: r.AccessPoint, PrincipalID: devl}
 	rep := DeriveDevice(Device{ID: "dev-a", Ring: "canary", OS: OSMacOS}, &ev, &r, t0)
 	if rep.State != StateVerified || status(rep, EvidenceContentPolicy).State != StateVerified {
 		t.Fatalf("%+v", rep)
@@ -278,7 +278,7 @@ func TestDeriveContentPolicyBoundToTheRolloutsRule(t *testing.T) {
 		r.RequiredEvidence = []EvidenceKind{EvidenceFiles, EvidenceContentPolicy}
 		r.ContentPolicy = c.rollout
 		ev := goodEvidence()
-		ev.ContentPolicy = &ExchangeEvidence{Observation: Observation{Outcome: OutcomeEnforced, ObservedAt: t0.Add(-time.Minute)}, PrincipalID: devl, Claim: c.claim, Hook: "dlp/armor", ContentPolicy: c.judged}
+		ev.ContentPolicy = &ExchangeEvidence{Observation: Observation{Outcome: OutcomeEnforced, ObservedAt: t0.Add(-time.Minute)}, AccessPoint: r.AccessPoint, PrincipalID: devl, Claim: c.claim, Hook: "dlp/armor", ContentPolicy: c.judged}
 		rep := DeriveDevice(Device{ID: "dev-a", Ring: "canary", OS: OSMacOS}, &ev, &r, t0)
 		s := status(rep, EvidenceContentPolicy)
 		if s.State != c.want || s.Reason != c.reason || s.Claim != c.claim {
@@ -287,6 +287,56 @@ func TestDeriveContentPolicyBoundToTheRolloutsRule(t *testing.T) {
 		if c.want != StateVerified && rep.State == StateVerified {
 			t.Errorf("%s: the device is verified on another rule's rehearsal: %+v", c.name, rep)
 		}
+	}
+}
+
+func TestEvaluateDeviceMoveRequiresExchangesAtDestination(t *testing.T) {
+	source := activeRollout(0, StateActive)
+	source.Rings = []string{"canary"}
+	source.RequiredEvidence = append(source.RequiredEvidence, EvidenceContentPolicy)
+	source.ContentPolicy = &ContentPolicyRule{Hook: "dlp/armor", PolicyRevision: 7, Phase: "request", Rule: "sdp_match"}
+	dest := source
+	dest.ID, dest.AccessPoint, dest.Rings = "r2", "research", []string{"early"}
+	rings := map[string]Ring{"canary": {Gate: goodGate()}, "early": {Gate: goodGate()}}
+	device := Device{ID: "dev-a", Ring: "canary", OS: OSMacOS}
+	ev := goodEvidence()
+	ev.ContentPolicy = &ExchangeEvidence{
+		Observation: Observation{Outcome: OutcomeEnforced, ObservedAt: t0},
+		AccessPoint: source.AccessPoint, PrincipalID: devl, Claim: ClaimRuleMatched, ContentPolicy: source.ContentPolicy,
+	}
+	report := func(r Rollout) RolloutReport {
+		return Evaluate(r, 1, rings, []Device{device}, map[string]Evidence{device.ID: ev}, t0)
+	}
+	if gate := report(source).Rings[0].GateMet; gate == nil || !*gate {
+		t.Fatal("valid source exchanges must open the source gate")
+	}
+	device.Ring = dest.Rings[0]
+	for _, tc := range []struct {
+		name, inferenceAP, policyAP string
+	}{
+		{"both from source", source.AccessPoint, source.AccessPoint},
+		{"missing access points", "", ""},
+		{"only destination inference", dest.AccessPoint, source.AccessPoint},
+		{"only destination rehearsal", source.AccessPoint, dest.AccessPoint},
+		{"both at destination", dest.AccessPoint, dest.AccessPoint},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ev.Inference.AccessPoint, ev.ContentPolicy.AccessPoint = tc.inferenceAP, tc.policyAP
+			rep := report(dest)
+			for kind, ap := range map[EvidenceKind]string{EvidenceInference: tc.inferenceAP, EvidenceContentPolicy: tc.policyAP} {
+				got := status(rep.Devices[0], kind)
+				if ap == dest.AccessPoint && got.State != StateVerified {
+					t.Errorf("%s from destination: %+v", kind, got)
+				}
+				if ap != dest.AccessPoint && (got.State != StatePending || got.Reason != ReasonWrongAccessPoint) {
+					t.Errorf("%s from %q: %+v", kind, ap, got)
+				}
+			}
+			want := tc.inferenceAP == dest.AccessPoint && tc.policyAP == dest.AccessPoint
+			if gate := rep.Rings[0].GateMet; gate == nil || *gate != want {
+				t.Errorf("destination gate: %+v, want gate_met=%v", rep.Rings[0], want)
+			}
+		})
 	}
 }
 

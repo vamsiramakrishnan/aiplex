@@ -125,7 +125,7 @@ func Run(ctx context.Context, rt Runtime, resolved Resolved, meta Meta, phase st
 	if content == nil {
 		out := Outcome{Action: Allow}
 		for _, h := range hooks {
-			result := usageledger.HookResult{ID: h.Name(), Type: h.Type, Phase: phase, PolicyRevision: h.PolicyRevision, Decision: usageledger.HookSkipped, Rules: []usageledger.HookRuleCount{{ID: "uninspectable", Count: 1}}}
+			result := usageledger.HookResult{ID: h.Name(), PolicyRevision: h.PolicyRevision, Type: h.Type, Phase: phase, Decision: usageledger.HookSkipped, Rules: []usageledger.HookRuleCount{{ID: "uninspectable", Count: 1}}}
 			if h.OnUninspectable != "allow" {
 				result.Decision = Deny
 				out.Results = append(out.Results, result)
@@ -153,7 +153,7 @@ func Run(ctx context.Context, rt Runtime, resolved Resolved, meta Meta, phase st
 			input.Parts = append(input.Parts, p)
 		}
 		verdict, err := runHook(ctx, rt, h, input)
-		result := usageledger.HookResult{ID: h.Name(), Type: h.Type, Phase: phase, PolicyRevision: h.PolicyRevision, DurationMS: time.Since(started).Milliseconds(), Rules: ruleCounts(verdict.Counts)}
+		result := usageledger.HookResult{ID: h.Name(), PolicyRevision: h.PolicyRevision, Type: h.Type, Phase: phase, DurationMS: time.Since(started).Milliseconds(), Rules: ruleCounts(verdict.Counts)}
 		if err != nil {
 			result.Decision = usageledger.HookError
 			if h.HTTP != nil && h.HTTP.FailOpen {

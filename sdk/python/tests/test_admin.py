@@ -587,16 +587,25 @@ def test_test_hook_policy(fake_api: FakeAPI, client: Client) -> None:
     assert out.decision == "transform" and out.texts == ["mail [EMAIL]"]
     assert out.results[0].rules[0].count == 1 and out.results[0].duration_ms == 0
     assert out.results[0].fail_open_used is None
+    assert out.results[0].policy_revision is None
     assert out.uninspected_parts == 0 and out.code is None
 
     fake_api.route(
         "POST",
         "/api/v1/hooks/policies/deny/test",
-        json={"policy": "deny", "phase": "request", "decision": "deny", "code": "HOOK_DENIED", "message": "no", "results": []},
+        json={
+            "policy": "deny",
+            "phase": "request",
+            "decision": "deny",
+            "code": "HOOK_DENIED",
+            "message": "no",
+            "results": [{"id": "deny/armor", "policy_revision": 7, "type": "model_armor", "phase": "request", "decision": "deny"}],
+        },
     )
     refused = client.test_hook_policy("deny", HookPolicyTest(texts=["x"]))
     # Absent counts are unknown, never zero.
     assert refused.code == "HOOK_DENIED" and refused.texts == [] and refused.uninspected_parts is None
+    assert refused.results[0].policy_revision == 7
     fake_api.route("POST", "/api/v1/hooks/policies/nope/test", status=404, json=NOT_FOUND)
     with pytest.raises(AiplexError):
         client.test_hook_policy("nope", HookPolicyTest(texts=["x"]))

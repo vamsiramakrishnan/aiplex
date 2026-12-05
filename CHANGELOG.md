@@ -12,6 +12,8 @@ Not yet released. This section lists the 0.1.0 contents by area. Exercised again
 
 ### Reliability and routing
 
+- Managed inspection receipts retain the executed policy revision and count omitted hook details. The aggregate decision includes every evaluated hook. Request explanations identify content withheld by the selected routing attempt.
+
 - An access-point model can list several `backends` with a `routing` block: `priority`, `weighted` or `lowest_cost` order (an unknown price is never assumed cheap), same-backend retries (opt-in; by default only for connection failures and 429/503/529), fallback to the next backend, and a per-backend circuit breaker (in memory, per API process). Nothing is retried or failed over after a byte was sent to the caller, and stateful requests never fall over. Each attempt takes its own grants check, capacity admission, quota lease and credential; request hooks run once. See `docs/reliability-and-routing.md`.
 - An exact-match response cache per access-point model, off unless configured, scoped to the principal by default, in memory per process; a hit is recorded with cost basis `cached` and the original usage in `cached_response_usage`.
 - Ledger records of routed exchanges carry `attempts`, `backend`, `routing_strategy` and `cache`; `aiplex access-points routing` shows live breaker state and `aiplex usage records -o wide` the attempts. A provably unsent attempt now settles its quota lease at zero.

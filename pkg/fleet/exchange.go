@@ -106,14 +106,23 @@ func anyDeny(results []usageledger.HookResult) bool {
 }
 
 func classifyGeneric(results []usageledger.HookResult, r usageledger.Record) ExchangeVerdict {
+	var ambiguousResponse bool
 	for _, res := range results {
 		if res.Decision == usageledger.HookDeny && res.Type != "policy" {
+			// Routed results span all attempts and carry no attempt ID. The
+			// response denial could belong to a backend that did not answer.
+			if res.Phase == "response" && len(r.Attempts) > 1 {
+				ambiguousResponse = true
+				continue
+			}
 			v := verdictFrom(OutcomeEnforced, "", r)
 			v.Claim, v.Hook = ClaimHookDenied, res.ID
 			return v
 		}
 	}
 	switch {
+	case ambiguousResponse:
+		return unverified(ReasonMultipleAttempts, r)
 	case anyDeny(results):
 		return unverified(ReasonUnrelatedDeny, r)
 	case r.Status == usageledger.StatusOK:

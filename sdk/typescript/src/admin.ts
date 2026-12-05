@@ -646,14 +646,13 @@ export function toWireHookPolicyTest(input: HookPolicyTestInput): Record<string,
 /** What one hook decided. */
 export interface HookResult {
   id: string;
+  policyRevision?: number;
   type: string;
   phase: string;
   decision: string;
   rules: Array<{ id: string; count: number }>;
   durationMs: number;
   failOpenUsed: boolean;
-  /** The hook policy revision the hook ran from; undefined when unknown. */
-  policyRevision?: number;
 }
 
 /**
@@ -686,6 +685,7 @@ export function parseHookPolicyTestResult(value: unknown): HookPolicyTestResult 
       const c = `${ctx}.results[${i}]`;
       return {
         id: reqString(r, "id", c),
+        policyRevision: u(optInt(r, "policy_revision", c)),
         type: reqString(r, "type", c),
         phase: reqString(r, "phase", c),
         decision: reqString(r, "decision", c),
@@ -695,7 +695,6 @@ export function parseHookPolicyTestResult(value: unknown): HookPolicyTestResult 
         })),
         durationMs: reqInt(r, "duration_ms", c),
         failOpenUsed: optBoolean(r, "fail_open_used", c) === true,
-        policyRevision: u(optInt(r, "policy_revision", c)),
       };
     }),
     uninspectedParts: reqInt(obj, "uninspected_parts", ctx),

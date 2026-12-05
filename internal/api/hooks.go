@@ -184,7 +184,7 @@ func (x *hookExchange) skipResponse(ctx context.Context, reason string) {
 	for _, h := range x.resolved.Hooks {
 		for _, phase := range h.Phases {
 			if phase == hooks.PhaseResponse {
-				out.Results = append(out.Results, usageledger.HookResult{ID: h.Name(), Type: h.Type, Phase: phase, PolicyRevision: h.PolicyRevision, Decision: usageledger.HookSkipped, Rules: []usageledger.HookRuleCount{{ID: reason, Count: 1}}})
+				out.Results = append(out.Results, usageledger.HookResult{ID: h.Name(), PolicyRevision: h.PolicyRevision, Type: h.Type, Phase: phase, Decision: usageledger.HookSkipped, Rules: []usageledger.HookRuleCount{{ID: reason, Count: 1}}})
 			}
 		}
 	}
@@ -392,7 +392,7 @@ func (m *modelHooks) WithholdErrorResponse(ctx context.Context, _ modelapi.HookE
 		}
 		for _, phase := range hook.Phases {
 			if phase == hooks.PhaseResponse {
-				out.Results = append(out.Results, usageledger.HookResult{ID: hook.Name(), Type: hook.Type, Phase: phase, PolicyRevision: hook.PolicyRevision, Decision: usageledger.HookSkipped, Rules: []usageledger.HookRuleCount{{ID: "provider_error_withheld", Count: 1}}})
+				out.Results = append(out.Results, usageledger.HookResult{ID: hook.Name(), PolicyRevision: hook.PolicyRevision, Type: hook.Type, Phase: phase, Decision: usageledger.HookSkipped, Rules: []usageledger.HookRuleCount{{ID: "provider_error_withheld", Count: 1}}})
 			}
 		}
 	}
@@ -468,11 +468,8 @@ func (c *usageCapture) hookResults(results []usageledger.HookResult, uninspected
 	}
 	c.hooks.UninspectedParts += uninspected
 	for _, r := range results {
-		if len(c.hooks.Results) < usageledger.MaxHookResults {
-			c.hooks.Results = append(c.hooks.Results, r)
-		}
+		c.hooks.Add(r)
 	}
-	c.hooks.Summarize()
 }
 
 // hookError records the stable error class of a hook refusal.
@@ -494,7 +491,7 @@ func hookSpanAttributes(record usageledger.Record) []attribute.KeyValue {
 	}
 	attrs := []attribute.KeyValue{
 		attribute.String(telemetry.AttrHooksDecision, s.Decision),
-		attribute.Int(telemetry.AttrHooksCount, len(s.Results)),
+		attribute.Int(telemetry.AttrHooksCount, len(s.Results)+s.OmittedResults),
 	}
 	for _, r := range s.Results {
 		if r.Decision == usageledger.HookDeny && len(r.Rules) > 0 {

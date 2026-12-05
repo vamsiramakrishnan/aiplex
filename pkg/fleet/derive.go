@@ -126,7 +126,7 @@ func deriveStatuses(ev *Evidence, r *Rollout, covered bool, expected string, tar
 	filesReported := files.State == StateReported
 	out := []EvidenceStatus{files,
 		deriveSignIn(ev.SignIn),
-		deriveExchange(EvidenceInference, ev.Inference, ev, filesReported),
+		deriveExchange(EvidenceInference, ev.Inference, r, ev, filesReported),
 		deriveContentPolicy(ev.ContentPolicy, r, ev, filesReported),
 		deriveNetwork(ev.Network),
 	}
@@ -185,7 +185,7 @@ func deriveSignIn(si *SignInEvidence) EvidenceStatus {
 	return s
 }
 
-func deriveExchange(kind EvidenceKind, x *ExchangeEvidence, ev *Evidence, filesReported bool) EvidenceStatus {
+func deriveExchange(kind EvidenceKind, x *ExchangeEvidence, r *Rollout, ev *Evidence, filesReported bool) EvidenceStatus {
 	if x == nil {
 		return EvidenceStatus{Kind: kind, State: StateUnknown}
 	}
@@ -196,6 +196,11 @@ func deriveExchange(kind EvidenceKind, x *ExchangeEvidence, ev *Evidence, filesR
 	case ev.SignIn == nil || x.PrincipalID != ev.SignIn.PrincipalID:
 		s.State, s.Reason = StatePending, ReasonDeveloperChanged
 	case x.Outcome == OutcomeVerified || x.Outcome == OutcomeEnforced:
+		// A device keeps its receipts when it moves to a different rollout.
+		if r != nil && x.AccessPoint != r.AccessPoint {
+			s.State, s.Reason = StatePending, ReasonWrongAccessPoint
+			break
+		}
 		cs := ev.Files != nil && ev.Files.ConvergedSince != nil
 		if filesReported && cs && !x.ObservedAt.Before(*ev.Files.ConvergedSince) {
 			s.State = StateVerified
@@ -216,7 +221,7 @@ func deriveExchange(kind EvidenceKind, x *ExchangeEvidence, ev *Evidence, filesR
 // another rule, another revision or no rule shows its claim but stays
 // pending with RULE_NOT_REHEARSED until the rollout's own rule is rehearsed.
 func deriveContentPolicy(x *ExchangeEvidence, r *Rollout, ev *Evidence, filesReported bool) EvidenceStatus {
-	s := deriveExchange(EvidenceContentPolicy, x, ev, filesReported)
+	s := deriveExchange(EvidenceContentPolicy, x, r, ev, filesReported)
 	if x == nil || r == nil {
 		return s
 	}

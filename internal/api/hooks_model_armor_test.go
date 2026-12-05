@@ -109,6 +109,9 @@ func TestModelArmorRequestDenialPrecedesLeaseAndProvider(t *testing.T) {
 				t.Fatalf("inspection refusal was not before dispatch/lease: status=%d provider=%d scans=%d tokens=%d attempt=%q body=%s", w.Code, f.calls.Load(), scans.Load(), tokens.Load(), w.Header().Get(execution.AttemptHeader), w.Body.String())
 			}
 			probe.assertClean(t, records(), w.Body.String())
+			if !strings.Contains(probe.metricText(t), "aiplex.hook.type=model_armor") {
+				t.Error("Model Armor decisions must have their own bounded hook type in metrics")
+			}
 		})
 	}
 }

@@ -791,19 +791,11 @@ func (x *routeExchange) finalize(final *routeAttempt) {
 			if hooks == nil {
 				hooks = &usageledger.HookSummary{Results: []usageledger.HookResult{}}
 			}
-			hooks.UninspectedParts += d.record.Hooks.UninspectedParts
-			for _, res := range d.record.Hooks.Results {
-				if len(hooks.Results) < usageledger.MaxHookResults {
-					hooks.Results = append(hooks.Results, res)
-				}
-			}
+			hooks.Merge(d.record.Hooks)
 		}
 		if d != chosen {
 			endAttemptSpan(d.span, d.record)
 		}
-	}
-	if hooks != nil {
-		hooks.Summarize()
 	}
 	x.span.SetAttributes(attribute.String(telemetry.AttrRoutingStrategy, x.policy.Strategy), attribute.Int(telemetry.AttrRoutingAttempts, len(attempts)))
 	if final.backend.SurfaceRef != "" && final.outcome != routing.OutcomeBackendMissing {
@@ -826,6 +818,8 @@ func (x *routeExchange) finalize(final *routeAttempt) {
 		record.Cache = &info
 	}
 	if hooks != nil {
+		withheld := record.Hooks.Withheld()
+		hooks.ResponseWithheld = &withheld
 		record.Hooks = hooks
 	}
 	// The record covers the whole exchange: every attempt and wait. Its
