@@ -35,13 +35,23 @@ Use the gateway’s `X-Aiplex-Request-Id` response value. The CLI, Console and S
 | `dispatch=responded` | The native transport observed provider response headers or an upstream routing attempt recorded an HTTP status. A provider error is still a response. |
 | `dispatch=cached` | The gateway served a response-cache hit. The attempt list shows any other backend activity in this exchange. |
 | `dispatch=unknown` | No definitive response or cache observation is available. Older records, early policy refusals and transports without response observations can have this state. |
-| `delivery=withheld` | A response hook refused the content or the gateway withheld the provider’s error body. A response-phase streaming refusal can take place before dispatch. |
+| `delivery=withheld` | The attempt selected to answer the caller withheld content. This includes withholding a provider error body. A response-phase streaming refusal can take place before dispatch. |
 | `delivery=unknown` | The gateway has no end-client receipt proving delivery. A successful HTTP status or provider response cannot establish stream completion at the client. |
 | `usage_bound` | `recorded` means saved counters with no incomplete-bound qualifier. `lower_bound`, `partial` and `ambiguous` preserve ledger uncertainty. Missing usage is `unknown`. Present zero counters are valid evidence. |
 | `quota_state` | Current QuotaPlex state for a separately authorized attempt lookup. `unknown` covers absent receipts, unavailable quota data and undisclosed attempts. A reservation or settlement is accounting evidence. |
 | `inspection` | The redacted hook summary recorded during this exchange, including skipped, denied or errored decisions when present. Content and credentials are excluded. |
 
 The endpoint bounds correlation at 64 ledger reads and 128 visible records. When `truncated` is true, repeat the lookup for a specific child. An empty result means the retained ledger has no visible managed exchange for that ID. Calls that bypass AIPlex, delayed or failed ledger writes and retention expiry can yield empty results. Correlation describes visible recorded relationships. It does not certify the absence of other execution.
+
+## Verify a named inspection policy
+
+For a rollout rehearsal, save the access point, hook name, policy revision, phase and expected rule from the approved configuration. Send an approved synthetic fixture through that access point with the enrolled user’s identity. Use its request ID to read the managed exchange. A generic `deny` can come from a size limit, an unsupported wire or another policy.
+
+For example, a sensitive-data rehearsal for the Model Armor hook `privacy/armor` at revision 7 expects a result with `id=privacy/armor`, `policy_revision=7`, the selected phase, `decision=deny` and a positive `sdp_match` rule count. `model_armor_match` identifies a different filter match. `sdp_no_match` records the configured detector’s result on the inspected input. The revision identifies the AIPlex policy loaded for the call. A separately administered Google template can change under the same resource name.
+
+Each new exchange stores an overall decision and whether any hook failed open, including outcomes outside its 64 retained detail rows. `inspection.omitted_results` counts discarded detail rows. When the expected result is absent from a truncated summary or an older row lacks a revision, the named claim remains unverified. Looking up today’s policy cannot recover historical evidence.
+
+On a routed request the summary covers evaluated attempts. `delivery=withheld` describes the attempt selected to answer. A denial on an earlier attempt can coexist with a successful fallback. For a rehearsal that requires attributing final withholding to one named rule, use a single-attempt route or independent per-attempt evidence. A client delivery receipt and a managed hook result establish different facts.
 
 ## Recover a control-plane write
 

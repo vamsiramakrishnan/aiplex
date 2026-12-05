@@ -1081,8 +1081,12 @@ export interface components {
                 inspection?: null | {
                     decision: string;
                     uninspected_parts: number;
+                    omitted_results?: number;
+                    response_withheld?: null | boolean;
                     fail_open_used?: boolean;
                     results: null | {
+                        /** Format: uint64 */
+                        policy_revision?: number;
                         id: string;
                         type: string;
                         phase: string;
@@ -1384,8 +1388,12 @@ export interface components {
                 hooks?: null | {
                     decision: string;
                     uninspected_parts: number;
+                    omitted_results?: number;
+                    response_withheld?: null | boolean;
                     fail_open_used?: boolean;
                     results: null | {
+                        /** Format: uint64 */
+                        policy_revision?: number;
                         id: string;
                         type: string;
                         phase: string;
@@ -1637,8 +1645,12 @@ export interface components {
             hooks?: null | {
                 decision: string;
                 uninspected_parts: number;
+                omitted_results?: number;
+                response_withheld?: null | boolean;
                 fail_open_used?: boolean;
                 results: null | {
+                    /** Format: uint64 */
+                    policy_revision?: number;
                     id: string;
                     type: string;
                     phase: string;
@@ -1887,8 +1899,12 @@ export interface components {
             hooks?: null | {
                 decision: string;
                 uninspected_parts: number;
+                omitted_results?: number;
+                response_withheld?: null | boolean;
                 fail_open_used?: boolean;
                 results: null | {
+                    /** Format: uint64 */
+                    policy_revision?: number;
                     id: string;
                     type: string;
                     phase: string;

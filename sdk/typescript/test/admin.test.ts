@@ -404,6 +404,7 @@ describe("admin operations", () => {
       expect(out.code).toBeUndefined();
       expect(out.results[0]!.rules[0]).toEqual({ id: "email", count: 1 });
       expect(out.results[0]!.durationMs).toBe(2);
+      expect(out.results[0]!.policyRevision).toBeUndefined();
       expect(out.uninspectedParts).toBe(0);
       await expect(client.testHookPolicy("pii", { texts: [] })).rejects.toThrow(TypeError);
     });
@@ -416,7 +417,9 @@ describe("admin operations", () => {
           decision: "deny",
           code: "HOOK_DENIED",
           message: "no",
-          results: [],
+          results: [
+            { id: "pii/armor", type: "model_armor", phase: "request", decision: "deny", policy_revision: 7, duration_ms: 0 },
+          ],
           uninspected_parts: 1,
         },
       });
@@ -425,6 +428,7 @@ describe("admin operations", () => {
       expect(out.code).toBe("HOOK_DENIED");
       expect(out.texts).toBeUndefined();
       expect(out.uninspectedParts).toBe(1);
+      expect(out.results[0]!.policyRevision).toBe(7);
     });
   });
 

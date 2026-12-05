@@ -338,13 +338,13 @@ function Decision({ result }: { result: HookTestResult }) {
             <Table>
               <thead>
                 <tr>
-                  <Th>Hook</Th><Th>Type</Th><Th>Phase</Th><Th>Decision</Th><Th align="right">Time</Th><Th>Rule matches</Th><Th>Note</Th>
+                  <Th>Hook</Th><Th>Revision</Th><Th>Type</Th><Th>Phase</Th><Th>Decision</Th><Th align="right">Time</Th><Th>Rule matches</Th><Th>Note</Th>
                 </tr>
               </thead>
               <tbody>
                 {hookResults.map((r, i) => (
                   <tr key={i}>
-                    <Td mono>{r.id || 'unknown'}</Td>
+                    <Td mono>{r.id || 'unknown'}</Td><Td>{r.policy_revision ?? 'unknown'}</Td>
                     <Td>{r.type || 'unknown'}</Td>
                     <Td>{r.phase || 'unknown'}</Td>
                     <Td>{r.decision || 'unknown'}</Td>

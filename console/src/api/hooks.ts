@@ -16,7 +16,7 @@ export type HookPhase = 'request' | 'response'
 export type HookPlane = 'llmplex' | 'mcplex'
 
 export interface HookRuleCount { id: string; count?: number }
-export interface HookResult { id?: string; type?: string; phase?: string; decision?: string; rules?: HookRuleCount[] | null; duration_ms?: number; fail_open_used?: boolean }
+export interface HookResult { id?: string; policy_revision?: number; type?: string; phase?: string; decision?: string; rules?: HookRuleCount[] | null; duration_ms?: number; fail_open_used?: boolean }
 
 /** What the dry run decided. `texts` is the output after transforms and is absent when refused. */
 export interface HookTestResult {

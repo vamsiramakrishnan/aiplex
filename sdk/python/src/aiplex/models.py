@@ -2729,7 +2729,9 @@ class HookResult(_WireModel):
     duration_ms: int | None = None
     fail_open_used: bool | None = None
     raw: dict[str, Any] = _raw_field()
+    policy_revision: int | None = None
     _FIELDS = {
+        "policy_revision": ("policy_revision", "int"),
         "id": ("id", "str"),
         "type": ("type", "str"),
         "phase": ("phase", "str"),

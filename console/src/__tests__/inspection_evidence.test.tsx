@@ -33,3 +33,28 @@ it('keeps access-point model policy separate from catalog coverage', async () =>
   expect(screen.getByText(/east, west via ide/)).toBeVisible()
   expect(call.mock.calls[1][0]).toBe('/api/v1/inspection/preview?model=chat&access_point=ide')
 })
+
+it('shows saved hook decisions, evaluated revisions, and bounded receipt detail for each exchange', async () => {
+  vi.spyOn(api, 'authenticatedRequest').mockResolvedValue({
+    request_id: 'root', exchanges: [
+      {record_id: 'r1', request_id: 'root', inspection: {decision: 'deny', omitted_results: 2, response_withheld: true, results: [
+        {id: 'pii/armor', type: 'model_armor', policy_revision: 7, phase: 'response', decision: 'deny', rules: [{id: 'sdp_match', count: 1}]},
+      ]}},
+      {record_id: 'r2', request_id: 'legacy', inspection: {decision: 'allow', results: [
+        {id: 'limits/size', type: 'size_limit', phase: 'request', decision: 'allow'},
+      ]}},
+    ],
+  })
+  show(<RequestExplanation />)
+  fireEvent.change(screen.getByLabelText('Request ID'), {target: {value: 'root'}})
+  fireEvent.click(screen.getByRole('button', {name: 'Explain request'}))
+  fireEvent.click(await screen.findByText('deny (partial detail)'))
+  expect(screen.getByText('pii/armor')).toBeVisible()
+  expect(screen.getByText('response · deny · revision 7')).toBeVisible()
+  expect(screen.getByText('sdp_match (1)')).toBeVisible()
+  expect(screen.getByText('Response withheld.')).toBeVisible()
+  expect(screen.getByText('Hook results omitted: 2')).toBeVisible()
+  fireEvent.click(screen.getByText('allow'))
+  expect(screen.getByText('request · allow · revision unknown')).toBeVisible()
+  expect(screen.getAllByText('Response withheld.')).toHaveLength(1)
+})

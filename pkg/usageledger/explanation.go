@@ -55,17 +55,10 @@ func ExchangeFacts(r Record) ExchangeEvidence {
 			break
 		}
 	}
-	if r.Hooks != nil {
-		for _, h := range r.Hooks.Results {
-			for _, rule := range h.Rules {
-				if h.Phase == "response" && h.Decision == HookSkipped && rule.ID == "provider_error_withheld" {
-					e.Delivery = "withheld"
-				}
-			}
-			if h.Phase == "response" && (h.Decision == HookDeny || h.Decision == HookError && !h.FailOpenUsed) {
-				e.Delivery = "withheld"
-			}
-		}
+	// Older routed summaries combined detail from all attempts without
+	// identifying which attempt withheld its response.
+	if r.Hooks != nil && (r.Hooks.ResponseWithheld != nil || len(r.Attempts) <= 1) && r.Hooks.Withheld() {
+		e.Delivery = "withheld"
 	}
 	return e
 }
