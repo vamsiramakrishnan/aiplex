@@ -100,6 +100,159 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/fleet/devices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listFleetDevices"];
+        put?: never;
+        /** @description Pins one agent identity binding to a device, a ring and an operating system. The device principal is derived from the binding; the body cannot supply it. */
+        post: operations["enrollFleetDevice"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/fleet/devices/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getFleetDevice"];
+        /** @description Moves an enrolled device to another ring or operating system at its current revision. It cannot create a device; enrollment is the POST. */
+        put: operations["updateFleetDevice"];
+        post?: never;
+        /** @description Removes the device and, best effort, its current enrollment's evidence. */
+        delete: operations["deleteFleetDevice"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/fleet/receipts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description One device or developer receipt, keyed by receipt_id. Sending the same receipt again returns 200 with replayed true and applied false; the same receipt_id with a different body is FLEET_RECEIPT_CONFLICT. The tenant, device and developer come from the verified credential, never the body. */
+        post: operations["submitFleetReceipt"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/fleet/rings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listFleetRings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/fleet/rings/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getFleetRing"];
+        /** @description Create at revision 0 or replace the complete ring at its current revision. Setting retired true takes the ring out of new rollouts, enrollments and moves; setting it false brings it back. */
+        put: operations["putFleetRing"];
+        post?: never;
+        /** @description Removes a retired ring that no rollout (in any state) and no device lists. */
+        delete: operations["deleteFleetRing"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/fleet/rollouts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listFleetRollouts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/fleet/rollouts/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getFleetRollout"];
+        /** @description Without a positive If-Match this creates the rollout: it is saved as preparing, takes one claim per ring and operating system, and is activated in one revision-checked write (revision 2). Repeating the same create resumes an interrupted one. With If-Match it updates the editable fields of the rollout; the server owns status. */
+        put: operations["putFleetRollout"];
+        post?: never;
+        /** @description Removes a preparing, completed or rolled back rollout and releases its claims. */
+        delete: operations["deleteFleetRollout"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/fleet/rollouts/{id}/decisions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Apply one decision (promote, pause, resume, rollback or complete) to the rollout at its current revision. A promotion needs the gate of the ring it leaves to be met unless override_gate is set with a reason. */
+        post: operations["decideFleetRollout"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/fleet/rollouts/{id}/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getFleetRolloutStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/inspection/coverage": {
         parameters: {
             query?: never;
@@ -968,6 +1121,519 @@ export interface components {
                 reason_code?: string;
                 reason?: string;
             }[];
+        };
+        /** FleetDecisionRequest */
+        FleetDecisionRequest: {
+            action: string;
+            reason: string;
+            override_gate?: boolean;
+        };
+        /** FleetDecisionResult */
+        FleetDecisionResult: {
+            decision: {
+                action: string;
+                from_state?: string;
+                to_state: string;
+                from_stage: number;
+                to_stage: number;
+                /** Format: uint64 */
+                from_revision: number;
+                principal_id: string;
+                actor_id?: string;
+                at: string;
+                reason: string;
+                gate_overridden?: boolean;
+                gate?: null | {
+                    met: boolean;
+                    rings: null | {
+                        ring: string;
+                        targeted: boolean;
+                        gate?: null | {
+                            min_verified_percent: number;
+                            min_verified_devices: number;
+                            max_failed_devices: number;
+                        };
+                        gate_met?: null | boolean;
+                        counts: {
+                            devices: number;
+                            verified: number;
+                            pending: number;
+                            conflict: number;
+                            failed: number;
+                            stale: number;
+                            offline: number;
+                            unknown: number;
+                            files_reported: number;
+                        };
+                    }[];
+                };
+            };
+            /** Format: uint64 */
+            revision: number;
+            rollout: {
+                id: string;
+                display_name?: string;
+                access_point: string;
+                bundles: null | {
+                    os: string;
+                    digest: string;
+                    previous_digest?: string;
+                }[];
+                rings: null | string[];
+                required_evidence: null | string[];
+                freshness: {
+                    /** Format: int64 */
+                    stale_after_seconds: number;
+                    /** Format: int64 */
+                    offline_after_seconds: number;
+                };
+                content_policy?: null | {
+                    hook: string;
+                    /** Format: uint64 */
+                    policy_revision: number;
+                    phase: string;
+                    rule: string;
+                };
+                status?: null | {
+                    state: string;
+                    stage: number;
+                    decisions: null | {
+                        action: string;
+                        from_state?: string;
+                        to_state: string;
+                        from_stage: number;
+                        to_stage: number;
+                        /** Format: uint64 */
+                        from_revision: number;
+                        principal_id: string;
+                        actor_id?: string;
+                        at: string;
+                        reason: string;
+                        gate_overridden?: boolean;
+                        gate?: null | {
+                            met: boolean;
+                            rings: null | {
+                                ring: string;
+                                targeted: boolean;
+                                gate?: null | {
+                                    min_verified_percent: number;
+                                    min_verified_devices: number;
+                                    max_failed_devices: number;
+                                };
+                                gate_met?: null | boolean;
+                                counts: {
+                                    devices: number;
+                                    verified: number;
+                                    pending: number;
+                                    conflict: number;
+                                    failed: number;
+                                    stale: number;
+                                    offline: number;
+                                    unknown: number;
+                                    files_reported: number;
+                                };
+                            }[];
+                        };
+                    }[];
+                };
+            };
+            notices?: null | string[];
+        };
+        /** FleetDevice */
+        FleetDevice: {
+            id: string;
+            principal_id: string;
+            agent: string;
+            binding: string;
+            enrollment_id: string;
+            ring: string;
+            os: string;
+            enrolled_at: string;
+            enrolled_by: string;
+        };
+        /** FleetDeviceDetail */
+        FleetDeviceDetail: {
+            device: {
+                tenant_id: string;
+                kind: string;
+                id: string;
+                /** Format: uint64 */
+                revision: number;
+                spec: {
+                    id: string;
+                    principal_id: string;
+                    agent: string;
+                    binding: string;
+                    enrollment_id: string;
+                    ring: string;
+                    os: string;
+                    enrolled_at: string;
+                    enrolled_by: string;
+                };
+            };
+            rollout_id?: string;
+            report: {
+                device_id: string;
+                ring: string;
+                os: string;
+                targeted: boolean;
+                expected_digest?: string;
+                state: string;
+                reason?: string;
+                last_seen_at?: null | string;
+                evidence: null | {
+                    kind: string;
+                    required: boolean;
+                    state: string;
+                    outcome?: string;
+                    reason?: string;
+                    observed_at?: null | string;
+                    verification?: string;
+                    digest?: string;
+                    request_id?: string;
+                    record_id?: string;
+                    harness?: string;
+                    principal_id?: string;
+                    provider?: string;
+                    claim?: string;
+                    hook?: string;
+                }[];
+            };
+        };
+        FleetDeviceList: (components["schemas"]["FleetDeviceRecord"][] | null) | components["schemas"]["FleetDevicePage"];
+        /** @description Continue while next_cursor is present, including an empty records page. scanned counts backend work, not total matches. */
+        FleetDevicePage: {
+            next_cursor?: string;
+            records: components["schemas"]["FleetDeviceRecord"][] | null;
+            scanned?: number;
+        };
+        /** FleetDeviceRecord */
+        FleetDeviceRecord: {
+            tenant_id: string;
+            kind: string;
+            id: string;
+            /** Format: uint64 */
+            revision: number;
+            spec: {
+                id: string;
+                principal_id: string;
+                agent: string;
+                binding: string;
+                enrollment_id: string;
+                ring: string;
+                os: string;
+                enrolled_at: string;
+                enrolled_by: string;
+            };
+        };
+        /** FleetDeviceUpdate */
+        FleetDeviceUpdate: {
+            ring: string;
+            os: string;
+        };
+        /** FleetEnrollRequest */
+        FleetEnrollRequest: {
+            agent: string;
+            binding: string;
+            ring: string;
+            os: string;
+        };
+        /** FleetReceipt */
+        FleetReceipt: {
+            receipt_id: string;
+            kind: string;
+            observed_at: string;
+            device_id?: string;
+            presence_code?: string;
+            files?: null | {
+                stage: string;
+                digest: string;
+                previous_digest?: string;
+                decisions: null | {
+                    path: string;
+                    action: string;
+                }[];
+                reason?: string;
+            };
+            sign_in?: null | {
+                named_context_matches: boolean;
+                active_context_matches: boolean;
+                url_source: string;
+            };
+            inference?: null | {
+                request_id: string;
+                harness?: string;
+            };
+            content_policy?: null | {
+                request_id: string;
+                harness?: string;
+            };
+            network?: null | {
+                provider: string;
+                outcome: string;
+                reason?: string;
+            };
+        };
+        /** FleetReceiptResult */
+        FleetReceiptResult: {
+            device_id: string;
+            kind: string;
+            applied: boolean;
+            replayed: boolean;
+            outcome: string;
+            reason?: string;
+            claim?: string;
+            hook?: string;
+            presence_code?: string;
+            presence_expires_at?: null | string;
+        };
+        /** FleetRing */
+        FleetRing: {
+            id: string;
+            display_name?: string;
+            description?: string;
+            gate: {
+                min_verified_percent: number;
+                min_verified_devices: number;
+                max_failed_devices: number;
+            };
+            retired?: boolean;
+        };
+        FleetRingList: (components["schemas"]["FleetRingRecord"][] | null) | components["schemas"]["FleetRingPage"];
+        /** @description Continue while next_cursor is present, including an empty records page. scanned counts backend work, not total matches. */
+        FleetRingPage: {
+            next_cursor?: string;
+            records: components["schemas"]["FleetRingRecord"][] | null;
+            scanned?: number;
+        };
+        /** FleetRingRecord */
+        FleetRingRecord: {
+            tenant_id: string;
+            kind: string;
+            id: string;
+            /** Format: uint64 */
+            revision: number;
+            spec: {
+                id: string;
+                display_name?: string;
+                description?: string;
+                gate: {
+                    min_verified_percent: number;
+                    min_verified_devices: number;
+                    max_failed_devices: number;
+                };
+                retired?: boolean;
+            };
+        };
+        /** FleetRollout */
+        FleetRollout: {
+            id: string;
+            display_name?: string;
+            access_point: string;
+            bundles: null | {
+                os: string;
+                digest: string;
+                previous_digest?: string;
+            }[];
+            rings: null | string[];
+            required_evidence: null | string[];
+            freshness: {
+                /** Format: int64 */
+                stale_after_seconds: number;
+                /** Format: int64 */
+                offline_after_seconds: number;
+            };
+            content_policy?: null | {
+                hook: string;
+                /** Format: uint64 */
+                policy_revision: number;
+                phase: string;
+                rule: string;
+            };
+            status?: null | {
+                state: string;
+                stage: number;
+                decisions: null | {
+                    action: string;
+                    from_state?: string;
+                    to_state: string;
+                    from_stage: number;
+                    to_stage: number;
+                    /** Format: uint64 */
+                    from_revision: number;
+                    principal_id: string;
+                    actor_id?: string;
+                    at: string;
+                    reason: string;
+                    gate_overridden?: boolean;
+                    gate?: null | {
+                        met: boolean;
+                        rings: null | {
+                            ring: string;
+                            targeted: boolean;
+                            gate?: null | {
+                                min_verified_percent: number;
+                                min_verified_devices: number;
+                                max_failed_devices: number;
+                            };
+                            gate_met?: null | boolean;
+                            counts: {
+                                devices: number;
+                                verified: number;
+                                pending: number;
+                                conflict: number;
+                                failed: number;
+                                stale: number;
+                                offline: number;
+                                unknown: number;
+                                files_reported: number;
+                            };
+                        }[];
+                    };
+                }[];
+            };
+        };
+        FleetRolloutList: (components["schemas"]["FleetRolloutRecord"][] | null) | components["schemas"]["FleetRolloutPage"];
+        /** @description Continue while next_cursor is present, including an empty records page. scanned counts backend work, not total matches. */
+        FleetRolloutPage: {
+            next_cursor?: string;
+            records: components["schemas"]["FleetRolloutRecord"][] | null;
+            scanned?: number;
+        };
+        /** FleetRolloutRecord */
+        FleetRolloutRecord: {
+            tenant_id: string;
+            kind: string;
+            id: string;
+            /** Format: uint64 */
+            revision: number;
+            spec: {
+                id: string;
+                display_name?: string;
+                access_point: string;
+                bundles: null | {
+                    os: string;
+                    digest: string;
+                    previous_digest?: string;
+                }[];
+                rings: null | string[];
+                required_evidence: null | string[];
+                freshness: {
+                    /** Format: int64 */
+                    stale_after_seconds: number;
+                    /** Format: int64 */
+                    offline_after_seconds: number;
+                };
+                content_policy?: null | {
+                    hook: string;
+                    /** Format: uint64 */
+                    policy_revision: number;
+                    phase: string;
+                    rule: string;
+                };
+                status?: null | {
+                    state: string;
+                    stage: number;
+                    decisions: null | {
+                        action: string;
+                        from_state?: string;
+                        to_state: string;
+                        from_stage: number;
+                        to_stage: number;
+                        /** Format: uint64 */
+                        from_revision: number;
+                        principal_id: string;
+                        actor_id?: string;
+                        at: string;
+                        reason: string;
+                        gate_overridden?: boolean;
+                        gate?: null | {
+                            met: boolean;
+                            rings: null | {
+                                ring: string;
+                                targeted: boolean;
+                                gate?: null | {
+                                    min_verified_percent: number;
+                                    min_verified_devices: number;
+                                    max_failed_devices: number;
+                                };
+                                gate_met?: null | boolean;
+                                counts: {
+                                    devices: number;
+                                    verified: number;
+                                    pending: number;
+                                    conflict: number;
+                                    failed: number;
+                                    stale: number;
+                                    offline: number;
+                                    unknown: number;
+                                    files_reported: number;
+                                };
+                            }[];
+                        };
+                    }[];
+                };
+            };
+        };
+        /** FleetRolloutReport */
+        FleetRolloutReport: {
+            rollout_id: string;
+            /** Format: uint64 */
+            revision: number;
+            state: string;
+            stage: number;
+            access_point: string;
+            generated_at: string;
+            rings: null | {
+                ring: string;
+                targeted: boolean;
+                gate?: null | {
+                    min_verified_percent: number;
+                    min_verified_devices: number;
+                    max_failed_devices: number;
+                };
+                gate_met?: null | boolean;
+                counts: {
+                    devices: number;
+                    verified: number;
+                    pending: number;
+                    conflict: number;
+                    failed: number;
+                    stale: number;
+                    offline: number;
+                    unknown: number;
+                    files_reported: number;
+                };
+            }[];
+            devices: null | {
+                device_id: string;
+                ring: string;
+                os: string;
+                targeted: boolean;
+                expected_digest?: string;
+                state: string;
+                reason?: string;
+                last_seen_at?: null | string;
+                evidence: null | {
+                    kind: string;
+                    required: boolean;
+                    state: string;
+                    outcome?: string;
+                    reason?: string;
+                    observed_at?: null | string;
+                    verification?: string;
+                    digest?: string;
+                    request_id?: string;
+                    record_id?: string;
+                    harness?: string;
+                    principal_id?: string;
+                    provider?: string;
+                    claim?: string;
+                    hook?: string;
+                }[];
+            }[];
+            truncated: boolean;
+            notices?: null | string[];
         };
         /** InspectionCoverage */
         InspectionCoverage: {
@@ -2440,6 +3106,567 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BudgetStatus"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    listFleetDevices: {
+        parameters: {
+            query?: {
+                limit?: number;
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetDeviceList"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    enrollFleetDevice: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FleetEnrollRequest"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            201: {
+                headers: {
+                    /** @description Quoted resource revision. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetDeviceRecord"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    getFleetDevice: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    /** @description Quoted resource revision. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetDeviceDetail"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    updateFleetDevice: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Exact uint64 revision (optionally quoted) of the current record. Required and positive: a missing or 0 value is 428 REVISION_REQUIRED, and a stale value is 409 REVISION_CONFLICT. */
+                "If-Match": string;
+            };
+            path: {
+                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FleetDeviceUpdate"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    /** @description Quoted resource revision. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetDeviceRecord"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    deleteFleetDevice: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Exact uint64 revision (optionally quoted). PUT 0 creates; replacement and DELETE require the current revision. DELETE must be positive; stale values return 409. */
+                "If-Match": string;
+            };
+            path: {
+                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    submitFleetReceipt: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FleetReceipt"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetReceiptResult"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    listFleetRings: {
+        parameters: {
+            query?: {
+                limit?: number;
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetRingList"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    getFleetRing: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    /** @description Quoted resource revision. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetRingRecord"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    putFleetRing: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Exact uint64 revision (optionally quoted). PUT 0 creates; replacement and DELETE require the current revision. DELETE must be positive; stale values return 409. */
+                "If-Match"?: string;
+            };
+            path: {
+                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FleetRing"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    /** @description Quoted resource revision. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetRingRecord"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    deleteFleetRing: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Exact uint64 revision (optionally quoted). PUT 0 creates; replacement and DELETE require the current revision. DELETE must be positive; stale values return 409. */
+                "If-Match": string;
+            };
+            path: {
+                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    listFleetRollouts: {
+        parameters: {
+            query?: {
+                limit?: number;
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetRolloutList"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    getFleetRollout: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    /** @description Quoted resource revision. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetRolloutRecord"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    putFleetRollout: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Exact uint64 revision (optionally quoted). PUT 0 creates; replacement and DELETE require the current revision. DELETE must be positive; stale values return 409. */
+                "If-Match"?: string;
+            };
+            path: {
+                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FleetRollout"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    /** @description Quoted resource revision. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetRolloutRecord"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    deleteFleetRollout: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Exact uint64 revision (optionally quoted). PUT 0 creates; replacement and DELETE require the current revision. DELETE must be positive; stale values return 409. */
+                "If-Match": string;
+            };
+            path: {
+                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    decideFleetRollout: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Exact uint64 revision (optionally quoted) of the current record. Required and positive: a missing or 0 value is 428 REVISION_REQUIRED, and a stale value is 409 REVISION_CONFLICT. */
+                "If-Match": string;
+            };
+            path: {
+                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FleetDecisionRequest"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    /** @description Quoted resource revision. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetDecisionResult"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    getFleetRolloutStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetRolloutReport"];
                 };
             };
             /** @description Structured refusal; no success should be inferred from an unavailable dependency. */

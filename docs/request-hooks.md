@@ -642,9 +642,22 @@ tokens were produced and are charged.
 ## Recording
 
 Each managed ledger record carries a [`hooks` summary](usage-ledger.md#record-fields):
-up to 64 individual results, with their `policy/hook` id, stored `policy_revision` when known, type, phase, decision (`allow`, `deny`,
-`transform`, `error`, `skipped`), the rule identifiers that matched with match
-counts, `duration_ms` and `fail_open_used`. The aggregate decision and fail-open flag cover every evaluated result. `omitted_results` counts detail rows beyond the bound. See [named inspection rehearsals](inspection-and-request-evidence.md#verify-a-named-inspection-policy) for interpreting historical and routed exchanges. Filter with `hook_decision` and group
+up to 64 individual results in execution order. Each result records the
+`policy/hook` ID, type, phase, decision (`allow`, `deny`, `transform`, `error`,
+`skipped`), matched rule IDs and counts, `duration_ms` and `fail_open_used`.
+The aggregate decision and fail-open flag cover every evaluated result.
+`omitted_results` counts detail rows discarded at the limit.
+
+A hook result carries the stored `policy_revision` used for that run when
+known. Historical results can lack a revision, and synthetic `policy` results
+for non-text, uninspectable or streaming refusals carry none.
+[Fleet rollouts](fleet-rollouts.md#content-policy-rehearsal) verify a named
+rehearsal against the recorded hook, phase, rule and revision. A missing
+revision leaves the named claim unverified. See [named inspection
+rehearsals](inspection-and-request-evidence.md#verify-a-named-inspection-policy)
+for historical and routed exchanges.
+
+Filter with `hook_decision` and group
 with `group_by=hook_decision` (CLI: `--hook-decision`, `--by hook`). The exchange
 span carries `aiplex.hooks.decision`, `aiplex.hooks.count`,
 `aiplex.hooks.denied_rule` and `aiplex.hooks.fail_open_used`; metrics

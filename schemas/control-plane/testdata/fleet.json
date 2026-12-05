@@ -1,0 +1,1013 @@
+{
+  "description": "Shared Fleet contract scenarios. Each scenario starts from an empty tenant that holds the prerequisites, then runs its steps in order. A step names who sends it (admin, operator or device), the request, and what a client must see: the status, the ETag header, the AIPlex error code, and the body fields that matter. response_body is the full body the server sent when the scenario was recorded. The Go test in internal/api runs every step through the real router and compares the whole response, so this file cannot drift from the handlers; the Go, Python and TypeScript SDK tests replay the same responses through their transports and assert the same fields. Values are fictitious. Fields use dotted paths (spec.status.state); a number segment indexes an array. A step that lists a volatile field is compared for presence only.",
+  "regenerate": "AIPLEX_UPDATE_FLEET_FIXTURE=1 go test ./internal/api -run TestFleetSharedContractFixture rewrites response_body from the real handlers; review the diff before committing.",
+  "callers": {
+    "admin": "a verified user with the admin role",
+    "device": "the agent identity binding credential of the enrolled device",
+    "operator": "a verified user with the deployer role (reads only)"
+  },
+  "prerequisites": {
+    "access_points": [
+      "eng"
+    ],
+    "agent": "fleet-devices",
+    "bindings": [
+      "device-0001"
+    ]
+  },
+  "scenarios": [
+    {
+      "name": "create_read",
+      "description": "Create a ring with If-Match 0 and a rollout with no If-Match, then read the rollout back. A create returns the record at its first revision with an ETag; a rollout is saved as preparing and activated in the same request, so it is returned active at revision 2 with the create and activate decisions.",
+      "steps": [
+        {
+          "source": "internal/api/fleet.go fleetRingPut",
+          "as": "admin",
+          "method": "PUT",
+          "path": "/api/v1/fleet/rings/canary",
+          "if_match": "0",
+          "body": {
+            "id": "canary",
+            "gate": {
+              "min_verified_percent": 100,
+              "min_verified_devices": 1,
+              "max_failed_devices": 0
+            }
+          },
+          "expect": {
+            "status": 200,
+            "etag": "\"1\"",
+            "fields": {
+              "id": "canary",
+              "kind": "fleet-ring",
+              "revision": 1,
+              "spec.id": "canary"
+            }
+          },
+          "schema": "FleetRingRecord",
+          "response_body": {
+            "id": "canary",
+            "kind": "fleet-ring",
+            "revision": 1,
+            "spec": {
+              "gate": {
+                "max_failed_devices": 0,
+                "min_verified_devices": 1,
+                "min_verified_percent": 100
+              },
+              "id": "canary"
+            },
+            "tenant_id": "ta"
+          }
+        },
+        {
+          "source": "internal/api/fleet.go fleetRolloutPut, fleetRolloutCreate",
+          "as": "admin",
+          "method": "PUT",
+          "path": "/api/v1/fleet/rollouts/rollout-2026-12",
+          "body": {
+            "id": "rollout-2026-12",
+            "access_point": "eng",
+            "bundles": [
+              {
+                "os": "macos",
+                "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "previous_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+              }
+            ],
+            "rings": [
+              "canary"
+            ],
+            "required_evidence": [
+              "files",
+              "sign_in",
+              "inference"
+            ],
+            "freshness": {
+              "stale_after_seconds": 86400,
+              "offline_after_seconds": 259200
+            }
+          },
+          "expect": {
+            "status": 200,
+            "etag": "\"2\"",
+            "fields": {
+              "revision": 2,
+              "spec.status.decisions.0.action": "create",
+              "spec.status.decisions.1.action": "activate",
+              "spec.status.stage": 0,
+              "spec.status.state": "active"
+            }
+          },
+          "schema": "FleetRolloutRecord",
+          "response_body": {
+            "id": "rollout-2026-12",
+            "kind": "fleet-rollout",
+            "revision": 2,
+            "spec": {
+              "access_point": "eng",
+              "bundles": [
+                {
+                  "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "os": "macos",
+                  "previous_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                }
+              ],
+              "freshness": {
+                "offline_after_seconds": 259200,
+                "stale_after_seconds": 86400
+              },
+              "id": "rollout-2026-12",
+              "required_evidence": [
+                "files",
+                "sign_in",
+                "inference"
+              ],
+              "rings": [
+                "canary"
+              ],
+              "status": {
+                "decisions": [
+                  {
+                    "action": "create",
+                    "at": "2026-12-04T12:00:00Z",
+                    "from_revision": 0,
+                    "from_stage": 0,
+                    "principal_id": "admin-ta",
+                    "reason": "Created",
+                    "to_stage": 0,
+                    "to_state": "preparing"
+                  },
+                  {
+                    "action": "activate",
+                    "at": "2026-12-04T12:00:00Z",
+                    "from_revision": 1,
+                    "from_stage": 0,
+                    "from_state": "preparing",
+                    "principal_id": "admin-ta",
+                    "reason": "Activated",
+                    "to_stage": 0,
+                    "to_state": "active"
+                  }
+                ],
+                "stage": 0,
+                "state": "active"
+              }
+            },
+            "tenant_id": "ta"
+          }
+        },
+        {
+          "source": "internal/api/fleet.go fleetGet",
+          "as": "operator",
+          "method": "GET",
+          "path": "/api/v1/fleet/rollouts/rollout-2026-12",
+          "expect": {
+            "status": 200,
+            "etag": "\"2\"",
+            "fields": {
+              "id": "rollout-2026-12",
+              "revision": 2,
+              "spec.status.state": "active"
+            }
+          },
+          "schema": "FleetRolloutRecord",
+          "response_body": {
+            "id": "rollout-2026-12",
+            "kind": "fleet-rollout",
+            "revision": 2,
+            "spec": {
+              "access_point": "eng",
+              "bundles": [
+                {
+                  "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "os": "macos",
+                  "previous_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                }
+              ],
+              "freshness": {
+                "offline_after_seconds": 259200,
+                "stale_after_seconds": 86400
+              },
+              "id": "rollout-2026-12",
+              "required_evidence": [
+                "files",
+                "sign_in",
+                "inference"
+              ],
+              "rings": [
+                "canary"
+              ],
+              "status": {
+                "decisions": [
+                  {
+                    "action": "create",
+                    "at": "2026-12-04T12:00:00Z",
+                    "from_revision": 0,
+                    "from_stage": 0,
+                    "principal_id": "admin-ta",
+                    "reason": "Created",
+                    "to_stage": 0,
+                    "to_state": "preparing"
+                  },
+                  {
+                    "action": "activate",
+                    "at": "2026-12-04T12:00:00Z",
+                    "from_revision": 1,
+                    "from_stage": 0,
+                    "from_state": "preparing",
+                    "principal_id": "admin-ta",
+                    "reason": "Activated",
+                    "to_stage": 0,
+                    "to_state": "active"
+                  }
+                ],
+                "stage": 0,
+                "state": "active"
+              }
+            },
+            "tenant_id": "ta"
+          }
+        }
+      ]
+    },
+    {
+      "name": "stale_if_match",
+      "description": "Replace a ring at its current revision, then send the old revision again: 409 REVISION_CONFLICT, and the stored ring is unchanged. A delete without If-Match is 428 REVISION_REQUIRED. A client keys on the code, not the status.",
+      "steps": [
+        {
+          "source": "internal/api/fleet.go fleetRingPut",
+          "as": "admin",
+          "method": "PUT",
+          "path": "/api/v1/fleet/rings/canary",
+          "body": {
+            "id": "canary",
+            "gate": {
+              "min_verified_percent": 100,
+              "min_verified_devices": 1,
+              "max_failed_devices": 0
+            }
+          },
+          "expect": {
+            "status": 200,
+            "etag": "\"1\"",
+            "fields": {
+              "revision": 1
+            }
+          },
+          "schema": "FleetRingRecord",
+          "response_body": {
+            "id": "canary",
+            "kind": "fleet-ring",
+            "revision": 1,
+            "spec": {
+              "gate": {
+                "max_failed_devices": 0,
+                "min_verified_devices": 1,
+                "min_verified_percent": 100
+              },
+              "id": "canary"
+            },
+            "tenant_id": "ta"
+          }
+        },
+        {
+          "source": "internal/api/fleet.go fleetRingPut",
+          "as": "admin",
+          "method": "PUT",
+          "path": "/api/v1/fleet/rings/canary",
+          "if_match": "1",
+          "body": {
+            "id": "canary",
+            "gate": {
+              "min_verified_percent": 90,
+              "min_verified_devices": 2,
+              "max_failed_devices": 0
+            }
+          },
+          "expect": {
+            "status": 200,
+            "etag": "\"2\"",
+            "fields": {
+              "revision": 2,
+              "spec.gate.min_verified_devices": 2,
+              "spec.gate.min_verified_percent": 90
+            }
+          },
+          "schema": "FleetRingRecord",
+          "response_body": {
+            "id": "canary",
+            "kind": "fleet-ring",
+            "revision": 2,
+            "spec": {
+              "gate": {
+                "max_failed_devices": 0,
+                "min_verified_devices": 2,
+                "min_verified_percent": 90
+              },
+              "id": "canary"
+            },
+            "tenant_id": "ta"
+          }
+        },
+        {
+          "source": "internal/api/fleet.go fleetRingPut, fleetStoreErr",
+          "as": "admin",
+          "method": "PUT",
+          "path": "/api/v1/fleet/rings/canary",
+          "if_match": "1",
+          "body": {
+            "id": "canary",
+            "gate": {
+              "min_verified_percent": 50,
+              "min_verified_devices": 1,
+              "max_failed_devices": 0
+            }
+          },
+          "expect": {
+            "status": 409,
+            "code": "REVISION_CONFLICT"
+          },
+          "schema": "APIError",
+          "response_body": {
+            "code": "REVISION_CONFLICT",
+            "message": "resource revision changed"
+          }
+        },
+        {
+          "source": "internal/api/fleet.go fleetGet",
+          "as": "operator",
+          "method": "GET",
+          "path": "/api/v1/fleet/rings/canary",
+          "expect": {
+            "status": 200,
+            "etag": "\"2\"",
+            "fields": {
+              "revision": 2,
+              "spec.gate.min_verified_percent": 90
+            }
+          },
+          "schema": "FleetRingRecord",
+          "response_body": {
+            "id": "canary",
+            "kind": "fleet-ring",
+            "revision": 2,
+            "spec": {
+              "gate": {
+                "max_failed_devices": 0,
+                "min_verified_devices": 2,
+                "min_verified_percent": 90
+              },
+              "id": "canary"
+            },
+            "tenant_id": "ta"
+          }
+        },
+        {
+          "source": "internal/api/fleet.go fleetRequiredRevision (via fleetRingDelete)",
+          "as": "admin",
+          "method": "DELETE",
+          "path": "/api/v1/fleet/rings/canary",
+          "expect": {
+            "status": 428,
+            "code": "REVISION_REQUIRED"
+          },
+          "schema": "APIError",
+          "response_body": {
+            "code": "REVISION_REQUIRED",
+            "message": "If-Match revision required"
+          }
+        }
+      ]
+    },
+    {
+      "name": "receipt_replay",
+      "description": "Enroll a device, then send the same device receipt twice. The first is applied. The second is a replay: the server returns the stored result with replayed true (applied stays as it was recorded, true here) and the evidence does not change, so a client keys on replayed, not on applied. The same receipt_id with a different body is 409 FLEET_RECEIPT_CONFLICT. The presence code is a placeholder in this file: a client must not read meaning into its value.",
+      "steps": [
+        {
+          "source": "internal/api/fleet.go fleetRingPut",
+          "as": "admin",
+          "method": "PUT",
+          "path": "/api/v1/fleet/rings/canary",
+          "body": {
+            "id": "canary",
+            "gate": {
+              "min_verified_percent": 100,
+              "min_verified_devices": 1,
+              "max_failed_devices": 0
+            }
+          },
+          "expect": {
+            "status": 200,
+            "etag": "\"1\"",
+            "fields": {
+              "revision": 1
+            }
+          },
+          "schema": "FleetRingRecord",
+          "response_body": {
+            "id": "canary",
+            "kind": "fleet-ring",
+            "revision": 1,
+            "spec": {
+              "gate": {
+                "max_failed_devices": 0,
+                "min_verified_devices": 1,
+                "min_verified_percent": 100
+              },
+              "id": "canary"
+            },
+            "tenant_id": "ta"
+          }
+        },
+        {
+          "source": "internal/api/fleet.go fleetRolloutPut, fleetRolloutCreate",
+          "as": "admin",
+          "method": "PUT",
+          "path": "/api/v1/fleet/rollouts/rollout-2026-12",
+          "body": {
+            "id": "rollout-2026-12",
+            "access_point": "eng",
+            "bundles": [
+              {
+                "os": "macos",
+                "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "previous_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+              }
+            ],
+            "rings": [
+              "canary"
+            ],
+            "required_evidence": [
+              "files",
+              "sign_in",
+              "inference"
+            ],
+            "freshness": {
+              "stale_after_seconds": 86400,
+              "offline_after_seconds": 259200
+            }
+          },
+          "expect": {
+            "status": 200,
+            "etag": "\"2\"",
+            "fields": {
+              "revision": 2,
+              "spec.status.state": "active"
+            }
+          },
+          "schema": "FleetRolloutRecord",
+          "response_body": {
+            "id": "rollout-2026-12",
+            "kind": "fleet-rollout",
+            "revision": 2,
+            "spec": {
+              "access_point": "eng",
+              "bundles": [
+                {
+                  "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "os": "macos",
+                  "previous_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                }
+              ],
+              "freshness": {
+                "offline_after_seconds": 259200,
+                "stale_after_seconds": 86400
+              },
+              "id": "rollout-2026-12",
+              "required_evidence": [
+                "files",
+                "sign_in",
+                "inference"
+              ],
+              "rings": [
+                "canary"
+              ],
+              "status": {
+                "decisions": [
+                  {
+                    "action": "create",
+                    "at": "2026-12-04T12:00:00Z",
+                    "from_revision": 0,
+                    "from_stage": 0,
+                    "principal_id": "admin-ta",
+                    "reason": "Created",
+                    "to_stage": 0,
+                    "to_state": "preparing"
+                  },
+                  {
+                    "action": "activate",
+                    "at": "2026-12-04T12:00:00Z",
+                    "from_revision": 1,
+                    "from_stage": 0,
+                    "from_state": "preparing",
+                    "principal_id": "admin-ta",
+                    "reason": "Activated",
+                    "to_stage": 0,
+                    "to_state": "active"
+                  }
+                ],
+                "stage": 0,
+                "state": "active"
+              }
+            },
+            "tenant_id": "ta"
+          }
+        },
+        {
+          "source": "internal/api/fleet.go fleetDeviceEnroll",
+          "as": "admin",
+          "method": "POST",
+          "path": "/api/v1/fleet/devices",
+          "body": {
+            "agent": "fleet-devices",
+            "binding": "device-0001",
+            "ring": "canary",
+            "os": "macos"
+          },
+          "expect": {
+            "status": 201,
+            "etag": "\"1\"",
+            "fields": {
+              "revision": 1,
+              "spec.agent": "fleet-devices",
+              "spec.binding": "device-0001",
+              "spec.os": "macos",
+              "spec.ring": "canary"
+            }
+          },
+          "schema": "FleetDeviceRecord",
+          "response_body": {
+            "id": "dev-bbb0162bfb6dc0f6851d99f8",
+            "kind": "fleet-device",
+            "revision": 1,
+            "spec": {
+              "agent": "fleet-devices",
+              "binding": "device-0001",
+              "enrolled_at": "2026-12-04T12:00:00Z",
+              "enrolled_by": "admin-ta",
+              "enrollment_id": "070e151c232a31383f464d545b626970",
+              "id": "dev-bbb0162bfb6dc0f6851d99f8",
+              "os": "macos",
+              "principal_id": "principal-ace6e2ebc07699bda39eba143f4b34c00ba075cfc2e2f309891609cdd8c10928",
+              "ring": "canary"
+            },
+            "tenant_id": "ta"
+          }
+        },
+        {
+          "source": "internal/api/fleet.go fleetReceipt",
+          "as": "device",
+          "method": "POST",
+          "path": "/api/v1/fleet/receipts",
+          "body": {
+            "receipt_id": "files-0001",
+            "kind": "files",
+            "observed_at": "2026-12-04T12:00:00Z",
+            "files": {
+              "stage": "verify",
+              "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "decisions": [
+                {
+                  "path": "/Library/Application Support/aiplex/config.json",
+                  "action": "current"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "fields": {
+              "applied": true,
+              "kind": "files",
+              "outcome": "converged",
+              "replayed": false
+            }
+          },
+          "schema": "FleetReceiptResult",
+          "volatile": [
+            "presence_code"
+          ],
+          "response_body": {
+            "applied": true,
+            "device_id": "dev-bbb0162bfb6dc0f6851d99f8",
+            "kind": "files",
+            "outcome": "converged",
+            "presence_code": "fixture-placeholder-not-a-real-value",
+            "presence_expires_at": "2026-12-11T12:00:00Z",
+            "replayed": false
+          }
+        },
+        {
+          "source": "internal/api/fleet.go fleetReceipt, pkg/fleet Ingest",
+          "as": "device",
+          "method": "POST",
+          "path": "/api/v1/fleet/receipts",
+          "body": {
+            "receipt_id": "files-0001",
+            "kind": "files",
+            "observed_at": "2026-12-04T12:00:00Z",
+            "files": {
+              "stage": "verify",
+              "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "decisions": [
+                {
+                  "path": "/Library/Application Support/aiplex/config.json",
+                  "action": "current"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "fields": {
+              "applied": true,
+              "kind": "files",
+              "outcome": "converged",
+              "replayed": true
+            }
+          },
+          "schema": "FleetReceiptResult",
+          "volatile": [
+            "presence_code"
+          ],
+          "response_body": {
+            "applied": true,
+            "device_id": "dev-bbb0162bfb6dc0f6851d99f8",
+            "kind": "files",
+            "outcome": "converged",
+            "presence_code": "fixture-placeholder-not-a-real-value",
+            "presence_expires_at": "2026-12-11T12:00:00Z",
+            "replayed": true
+          }
+        },
+        {
+          "source": "internal/api/fleet.go fleetReceipt (FLEET_RECEIPT_CONFLICT)",
+          "as": "device",
+          "method": "POST",
+          "path": "/api/v1/fleet/receipts",
+          "body": {
+            "receipt_id": "files-0001",
+            "kind": "files",
+            "observed_at": "2026-12-04T12:00:00Z",
+            "files": {
+              "stage": "verify",
+              "digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "decisions": [
+                {
+                  "path": "/Library/Application Support/aiplex/config.json",
+                  "action": "current"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "status": 409,
+            "code": "FLEET_RECEIPT_CONFLICT"
+          },
+          "schema": "APIError",
+          "response_body": {
+            "code": "FLEET_RECEIPT_CONFLICT",
+            "message": "receipt_id was already used with a different body"
+          }
+        }
+      ]
+    },
+    {
+      "name": "refused_promotion",
+      "description": "Promote a rollout whose current ring has no verified device. The server refuses with 409 FLEET_GATE_UNMET and returns the gate result in details.gate; nothing is written, so the rollout stays at its revision. The same promotion with override_gate and a reason is the explicit way past it (not part of this scenario).",
+      "steps": [
+        {
+          "source": "internal/api/fleet.go fleetRingPut",
+          "as": "admin",
+          "method": "PUT",
+          "path": "/api/v1/fleet/rings/canary",
+          "body": {
+            "id": "canary",
+            "gate": {
+              "min_verified_percent": 100,
+              "min_verified_devices": 1,
+              "max_failed_devices": 0
+            }
+          },
+          "expect": {
+            "status": 200,
+            "etag": "\"1\"",
+            "fields": {
+              "revision": 1
+            }
+          },
+          "schema": "FleetRingRecord",
+          "response_body": {
+            "id": "canary",
+            "kind": "fleet-ring",
+            "revision": 1,
+            "spec": {
+              "gate": {
+                "max_failed_devices": 0,
+                "min_verified_devices": 1,
+                "min_verified_percent": 100
+              },
+              "id": "canary"
+            },
+            "tenant_id": "ta"
+          }
+        },
+        {
+          "source": "internal/api/fleet.go fleetRingPut",
+          "as": "admin",
+          "method": "PUT",
+          "path": "/api/v1/fleet/rings/early",
+          "body": {
+            "id": "early",
+            "gate": {
+              "min_verified_percent": 100,
+              "min_verified_devices": 1,
+              "max_failed_devices": 0
+            }
+          },
+          "expect": {
+            "status": 200,
+            "etag": "\"1\"",
+            "fields": {
+              "revision": 1
+            }
+          },
+          "schema": "FleetRingRecord",
+          "response_body": {
+            "id": "early",
+            "kind": "fleet-ring",
+            "revision": 1,
+            "spec": {
+              "gate": {
+                "max_failed_devices": 0,
+                "min_verified_devices": 1,
+                "min_verified_percent": 100
+              },
+              "id": "early"
+            },
+            "tenant_id": "ta"
+          }
+        },
+        {
+          "source": "internal/api/fleet.go fleetRolloutPut, fleetRolloutCreate",
+          "as": "admin",
+          "method": "PUT",
+          "path": "/api/v1/fleet/rollouts/rollout-2026-12",
+          "body": {
+            "id": "rollout-2026-12",
+            "access_point": "eng",
+            "bundles": [
+              {
+                "os": "macos",
+                "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "previous_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+              }
+            ],
+            "rings": [
+              "canary",
+              "early"
+            ],
+            "required_evidence": [
+              "files",
+              "sign_in",
+              "inference"
+            ],
+            "freshness": {
+              "stale_after_seconds": 86400,
+              "offline_after_seconds": 259200
+            }
+          },
+          "expect": {
+            "status": 200,
+            "etag": "\"2\"",
+            "fields": {
+              "revision": 2,
+              "spec.status.stage": 0,
+              "spec.status.state": "active"
+            }
+          },
+          "schema": "FleetRolloutRecord",
+          "response_body": {
+            "id": "rollout-2026-12",
+            "kind": "fleet-rollout",
+            "revision": 2,
+            "spec": {
+              "access_point": "eng",
+              "bundles": [
+                {
+                  "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "os": "macos",
+                  "previous_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                }
+              ],
+              "freshness": {
+                "offline_after_seconds": 259200,
+                "stale_after_seconds": 86400
+              },
+              "id": "rollout-2026-12",
+              "required_evidence": [
+                "files",
+                "sign_in",
+                "inference"
+              ],
+              "rings": [
+                "canary",
+                "early"
+              ],
+              "status": {
+                "decisions": [
+                  {
+                    "action": "create",
+                    "at": "2026-12-04T12:00:00Z",
+                    "from_revision": 0,
+                    "from_stage": 0,
+                    "principal_id": "admin-ta",
+                    "reason": "Created",
+                    "to_stage": 0,
+                    "to_state": "preparing"
+                  },
+                  {
+                    "action": "activate",
+                    "at": "2026-12-04T12:00:00Z",
+                    "from_revision": 1,
+                    "from_stage": 0,
+                    "from_state": "preparing",
+                    "principal_id": "admin-ta",
+                    "reason": "Activated",
+                    "to_stage": 0,
+                    "to_state": "active"
+                  }
+                ],
+                "stage": 0,
+                "state": "active"
+              }
+            },
+            "tenant_id": "ta"
+          }
+        },
+        {
+          "source": "internal/api/fleet.go fleetDeviceEnroll",
+          "as": "admin",
+          "method": "POST",
+          "path": "/api/v1/fleet/devices",
+          "body": {
+            "agent": "fleet-devices",
+            "binding": "device-0001",
+            "ring": "canary",
+            "os": "macos"
+          },
+          "expect": {
+            "status": 201,
+            "etag": "\"1\"",
+            "fields": {
+              "revision": 1
+            }
+          },
+          "schema": "FleetDeviceRecord",
+          "response_body": {
+            "id": "dev-bbb0162bfb6dc0f6851d99f8",
+            "kind": "fleet-device",
+            "revision": 1,
+            "spec": {
+              "agent": "fleet-devices",
+              "binding": "device-0001",
+              "enrolled_at": "2026-12-04T12:00:00Z",
+              "enrolled_by": "admin-ta",
+              "enrollment_id": "070e151c232a31383f464d545b626970",
+              "id": "dev-bbb0162bfb6dc0f6851d99f8",
+              "os": "macos",
+              "principal_id": "principal-ace6e2ebc07699bda39eba143f4b34c00ba075cfc2e2f309891609cdd8c10928",
+              "ring": "canary"
+            },
+            "tenant_id": "ta"
+          }
+        },
+        {
+          "source": "internal/api/fleet.go fleetDecide (FLEET_GATE_UNMET)",
+          "as": "admin",
+          "method": "POST",
+          "path": "/api/v1/fleet/rollouts/rollout-2026-12/decisions",
+          "if_match": "2",
+          "body": {
+            "action": "promote",
+            "reason": "canary looks healthy"
+          },
+          "expect": {
+            "status": 409,
+            "code": "FLEET_GATE_UNMET",
+            "fields": {
+              "details.gate.met": false
+            }
+          },
+          "schema": "APIError",
+          "response_body": {
+            "code": "FLEET_GATE_UNMET",
+            "details": {
+              "gate": {
+                "met": false,
+                "rings": [
+                  {
+                    "counts": {
+                      "conflict": 0,
+                      "devices": 1,
+                      "failed": 0,
+                      "files_reported": 0,
+                      "offline": 0,
+                      "pending": 0,
+                      "stale": 0,
+                      "unknown": 1,
+                      "verified": 0
+                    },
+                    "gate": {
+                      "max_failed_devices": 0,
+                      "min_verified_devices": 1,
+                      "min_verified_percent": 100
+                    },
+                    "gate_met": false,
+                    "ring": "canary",
+                    "targeted": true
+                  }
+                ]
+              }
+            },
+            "message": "a ring gate is not met; set override_gate with a reason to proceed"
+          }
+        },
+        {
+          "source": "internal/api/fleet.go fleetGet",
+          "as": "operator",
+          "method": "GET",
+          "path": "/api/v1/fleet/rollouts/rollout-2026-12",
+          "expect": {
+            "status": 200,
+            "etag": "\"2\"",
+            "fields": {
+              "revision": 2,
+              "spec.status.stage": 0,
+              "spec.status.state": "active"
+            }
+          },
+          "schema": "FleetRolloutRecord",
+          "response_body": {
+            "id": "rollout-2026-12",
+            "kind": "fleet-rollout",
+            "revision": 2,
+            "spec": {
+              "access_point": "eng",
+              "bundles": [
+                {
+                  "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "os": "macos",
+                  "previous_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                }
+              ],
+              "freshness": {
+                "offline_after_seconds": 259200,
+                "stale_after_seconds": 86400
+              },
+              "id": "rollout-2026-12",
+              "required_evidence": [
+                "files",
+                "sign_in",
+                "inference"
+              ],
+              "rings": [
+                "canary",
+                "early"
+              ],
+              "status": {
+                "decisions": [
+                  {
+                    "action": "create",
+                    "at": "2026-12-04T12:00:00Z",
+                    "from_revision": 0,
+                    "from_stage": 0,
+                    "principal_id": "admin-ta",
+                    "reason": "Created",
+                    "to_stage": 0,
+                    "to_state": "preparing"
+                  },
+                  {
+                    "action": "activate",
+                    "at": "2026-12-04T12:00:00Z",
+                    "from_revision": 1,
+                    "from_stage": 0,
+                    "from_state": "preparing",
+                    "principal_id": "admin-ta",
+                    "reason": "Activated",
+                    "to_stage": 0,
+                    "to_state": "active"
+                  }
+                ],
+                "stage": 0,
+                "state": "active"
+              }
+            },
+            "tenant_id": "ta"
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -185,6 +185,9 @@ func explain(cmd *cobra.Command, args []string, err error) (ce *cliError) {
 			"Nothing was sent to the redirect target.",
 		}}
 	}
+	if ce := explainFleet(cmd, args, apiErr, what); ce != nil {
+		return ce
+	}
 	if apiErr.Code == "QUOTAPLEX_REQUIRED" {
 		hints := []string{}
 		if local {

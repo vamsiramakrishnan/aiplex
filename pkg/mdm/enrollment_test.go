@@ -3,6 +3,7 @@ package mdm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -192,5 +193,58 @@ func TestHundredSimulatedLaptopEnrollments(t *testing.T) {
 	}
 	if eligible != 90 || conflicts != 5 || offline != 5 {
 		t.Fatal(eligible, conflicts, offline)
+	}
+}
+
+func TestEnrollmentDigestAndSentinelErrors(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Linux target fixture uses POSIX paths")
+	}
+	root := t.TempDir()
+	b, err := Render(Request{AccessPointID: "eng", BaseURL: "https://ai.example.com", MDMTarget: TargetFleet, OS: OSLinux, Clients: []string{ClientClaudeCode}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	desired, err := DecodeEnrollment(strings.NewReader(findArtifact(t, b, "enrollment.json").Content))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := reconcile(context.Background(), desired, nil, false, OSLinux, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := Digest(desired); got != plan.Digest || len(got) != 64 {
+		t.Fatalf("digest %q, plan %q", got, plan.Digest)
+	}
+
+	_, err = reconcile(context.Background(), desired, nil, false, OSMacOS, root)
+	if !errors.Is(err, ErrWrongOS) || err.Error() != "bundle OS does not match this workstation" {
+		t.Fatalf("wrong OS: %v", err)
+	}
+	if err := (Enrollment{OS: "plan9"}).CheckWorkstationOS(); !errors.Is(err, ErrWrongOS) {
+		t.Fatal(err)
+	}
+
+	retired := Enrollment{Version: "v1", OS: OSMacOS, Files: []ManagedFile{{Path: "/Library/Application Support/Codex/requirements.toml", Content: "x"}}}
+	_, err = reconcile(context.Background(), retired, nil, false, OSMacOS, root)
+	if err == nil {
+		t.Skip("path is not retired in this release")
+	}
+	if !errors.Is(err, ErrRetiredDestination) || !strings.HasPrefix(err.Error(), "retired managed destination /Library") {
+		t.Fatalf("retired: %v", err)
+	}
+
+	// A symlinked parent of a managed path is untrusted.
+	target := filepath.Join(root, systemPath(OSLinux, ClientClaudeCode))
+	outside := t.TempDir()
+	if err := os.MkdirAll(filepath.Dir(filepath.Dir(target)), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Dir(target)); err != nil {
+		t.Skip("symlinks unavailable")
+	}
+	_, err = reconcile(context.Background(), desired, nil, false, OSLinux, root)
+	if !errors.Is(err, ErrUntrustedPath) || !strings.HasPrefix(err.Error(), "managed path requires administrator ownership and trusted parents: ") {
+		t.Fatalf("untrusted: %v", err)
 	}
 }

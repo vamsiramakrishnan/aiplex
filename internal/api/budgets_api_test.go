@@ -78,7 +78,7 @@ func (b *budgetAPIFixture) role(roles ...models.IAMRole) { b.access.Roles = role
 
 func (b *budgetAPIFixture) verified(subject string, groups ...string) {
 	identity := apUser(subject, groups...)
-	identity.VerifiedEvidence = &models.IdentityEvidence{Issuer: apIssuer, PoolID: "people", Subject: subject, IssuedAt: apQuotaNow.Add(-time.Minute), ExpiresAt: apQuotaNow.Add(time.Hour), LifetimeValid: true, GroupsPresent: true, GroupsValid: true, Groups: groups}
+	identity.VerifiedEvidence = &models.IdentityEvidence{Issuer: apIssuer, PoolID: "people", Subject: subject, IssuedAt: apQuotaNow.Add(-time.Minute), ExpiresAt: apCredentialExpiry(), LifetimeValid: true, GroupsPresent: true, GroupsValid: true, Groups: groups}
 	b.as(identity, apAllScopes...)
 	b.role() // callers are plain members unless a test grants a role
 	access := b.access

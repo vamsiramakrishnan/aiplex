@@ -89,6 +89,8 @@ var cannotCompleteIDs = map[string]string{
 	"access-points create":   "creates an access point under a new id",
 	"agents register":        "registers an agent under a new client id",
 	"budgets create":         "creates a budget under a new id",
+	"fleet rings create":     "creates a fleet ring under a new id",
+	"fleet rollouts create":  "creates a fleet rollout under a new id",
 	"llm surfaces create":    "creates a surface under a new id",
 	"mcp connections create": "creates a tool connection under a new id",
 	"skills create":          "creates a shared skill under a new id",

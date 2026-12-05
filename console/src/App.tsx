@@ -6,6 +6,7 @@ import Dashboard from './pages/Dashboard'
 import { consoleModules } from './modules'
 import { ModuleProvider, RequireModule } from './hooks/useModules'
 import Agents from './pages/Agents'
+import { FleetDevices, FleetRings, FleetRollouts } from './pages/Fleet'
 import Overview from './pages/Overview'
 import AccessPoints from './pages/AccessPoints'
 import Hooks from './pages/Hooks'
@@ -78,6 +79,9 @@ function AppRoutes() {
           <Route path="/quotaplex/usage" element={<Navigate to="/usage" replace />} />
           <Route path="/usage" element={<Usage />} />
           <Route path="/agents" element={<RequireRole need="operator" what="Agents"><Agents /></RequireRole>} />
+          <Route path="/fleet" element={<RequireRole need="operator" what="Fleet"><FleetRollouts /></RequireRole>} />
+          <Route path="/fleet/rings" element={<RequireRole need="operator" what="Fleet"><FleetRings /></RequireRole>} />
+          <Route path="/fleet/devices" element={<RequireRole need="operator" what="Fleet"><FleetDevices /></RequireRole>} />
           <Route path="/access-points/*" element={<AccessPoints />} />
           <Route path="/hooks" element={<RequireRole need="operator" what="Hooks"><Hooks /></RequireRole>} />
           <Route path="/identity" element={<Navigate to="/identity/users" replace />} />

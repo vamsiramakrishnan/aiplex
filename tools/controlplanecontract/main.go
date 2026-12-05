@@ -22,6 +22,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/internal/api"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/pkg/budgets"
+	"github.com/vamsiramakrishnan/aiplex/pkg/fleet"
 	"github.com/vamsiramakrishnan/aiplex/pkg/hooks"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modules"
 	"github.com/vamsiramakrishnan/aiplex/pkg/routing"
@@ -39,23 +40,68 @@ type record[T any] struct {
 	Spec     T      `json:"spec"`
 }
 
+// If-Match semantics an operation declares. An operation that takes no If-Match
+// leaves the field empty.
+const (
+	// ifMatchCreateOrReplace is a PUT: an absent or 0 header creates, a positive
+	// revision replaces the record only if it is still current.
+	ifMatchCreateOrReplace = "create-or-replace"
+	// ifMatchRequired is a write on an existing record: a missing or 0 header is
+	// 428 REVISION_REQUIRED, a stale one is 409 REVISION_CONFLICT.
+	ifMatchRequired = "required"
+)
+
+// precondition is one refusal an operation can send before it changes
+// anything. Each code is one the handler sends for that operation.
+type precondition struct {
+	Code   string `json:"code"`
+	Status int    `json:"status"`
+	When   string `json:"when"`
+}
+
 type operation struct {
 	ID, Method, Path, Access string
 	Response, Request        string
-	Go, Python, TypeScript   string
-	Description              string
-	Query                    []string
+	// Go, Python and TypeScript name the client method for each language. An
+	// empty name means that client has no convenience method for the operation
+	// yet; the shared transports still carry it.
+	Go, Python, TypeScript string
+	Description            string
+	Query                  []string
+	// IfMatch is the If-Match semantics: empty, ifMatchCreateOrReplace or
+	// ifMatchRequired.
+	IfMatch string
+	// ETag is set when a success response carries the quoted revision.
+	ETag bool
+	// Success overrides the success status (200, or 204 for DELETE).
+	Success string
+	// Preconditions lists the refusals the operation documents, emitted as
+	// x-aiplex-preconditions. Operations that predate the list leave it empty.
+	Preconditions []precondition
 }
+
+var (
+	refuseStale     = precondition{"REVISION_CONFLICT", 409, "If-Match is not the current revision."}
+	refuseRequired  = precondition{"REVISION_REQUIRED", 428, "If-Match is missing or 0."}
+	refuseNotFound  = precondition{"NOT_FOUND", 404, "No record has this ID."}
+	refuseBadSpec   = precondition{"INVALID_SPEC", 400, "The body is not a valid spec; details.field names the field."}
+	refuseBadRev    = precondition{"INVALID_REVISION", 400, "If-Match is not a revision."}
+	refuseRetired   = precondition{"FLEET_RING_RETIRED", 409, "The ring is retired; details.ring names it."}
+	refuseBadPage   = precondition{"INVALID_PAGE", 400, "limit or cursor is not valid."}
+	refuseStoreDown = precondition{"FLEET_UNAVAILABLE", 503, "The fleet resources cannot be read or written."}
+)
+
+func pre(list ...precondition) []precondition { return list }
 
 var operations = []operation{
 	{ID: "listAccessPoints", Method: "get", Path: "/api/v1/access-points/", Access: "authenticated", Response: "AccessPointList", Go: "ListAccessPoints", Python: "list_access_points", TypeScript: "listAccessPoints", Description: "Operators receive full resource records; other admitted callers receive reduced views. limit or cursor opts into a page envelope; no paging keys retains the legacy array.", Query: []string{"limit", "cursor"}},
-	{ID: "getAccessPoint", Method: "get", Path: "/api/v1/access-points/{id}", Access: "authenticated", Response: "AccessPointDetail", Go: "GetAccessPoint", Python: "get_access_point", TypeScript: "getAccessPoint"},
-	{ID: "putAccessPoint", Method: "put", Path: "/api/v1/access-points/{id}", Access: "admin", Response: "AccessPointRecord", Request: "AccessPoint", Go: "PutAccessPoint", Python: "put_access_point", TypeScript: "putAccessPoint", Description: "Create at revision 0 or replace the complete saved spec at its current revision. This is not a PATCH; omitted policy fields are removed. Unknown fields are rejected by this server version."},
-	{ID: "deleteAccessPoint", Method: "delete", Path: "/api/v1/access-points/{id}", Access: "admin", Go: "DeleteAccessPoint", Python: "delete_access_point", TypeScript: "deleteAccessPoint"},
+	{ID: "getAccessPoint", Method: "get", Path: "/api/v1/access-points/{id}", Access: "authenticated", Response: "AccessPointDetail", Go: "GetAccessPoint", Python: "get_access_point", TypeScript: "getAccessPoint", ETag: true},
+	{ID: "putAccessPoint", Method: "put", Path: "/api/v1/access-points/{id}", Access: "admin", Response: "AccessPointRecord", Request: "AccessPoint", Go: "PutAccessPoint", Python: "put_access_point", TypeScript: "putAccessPoint", Description: "Create at revision 0 or replace the complete saved spec at its current revision. This is not a PATCH; omitted policy fields are removed. Unknown fields are rejected by this server version.", IfMatch: ifMatchCreateOrReplace},
+	{ID: "deleteAccessPoint", Method: "delete", Path: "/api/v1/access-points/{id}", Access: "admin", Go: "DeleteAccessPoint", Python: "delete_access_point", TypeScript: "deleteAccessPoint", IfMatch: ifMatchRequired},
 	{ID: "listBudgets", Method: "get", Path: "/api/v1/budgets/", Access: "operator", Response: "BudgetList", Go: "ListBudgets", Python: "list_budgets", TypeScript: "listBudgets", Query: []string{"limit", "cursor"}},
-	{ID: "getBudget", Method: "get", Path: "/api/v1/budgets/{id}", Access: "operator", Response: "BudgetRecord", Go: "GetBudget", Python: "get_budget", TypeScript: "getBudget"},
-	{ID: "putBudget", Method: "put", Path: "/api/v1/budgets/{id}", Access: "admin", Response: "BudgetRecord", Request: "Budget", Go: "PutBudget", Python: "put_budget", TypeScript: "putBudget"},
-	{ID: "deleteBudget", Method: "delete", Path: "/api/v1/budgets/{id}", Access: "admin", Go: "DeleteBudget", Python: "delete_budget", TypeScript: "deleteBudget"},
+	{ID: "getBudget", Method: "get", Path: "/api/v1/budgets/{id}", Access: "operator", Response: "BudgetRecord", Go: "GetBudget", Python: "get_budget", TypeScript: "getBudget", ETag: true},
+	{ID: "putBudget", Method: "put", Path: "/api/v1/budgets/{id}", Access: "admin", Response: "BudgetRecord", Request: "Budget", Go: "PutBudget", Python: "put_budget", TypeScript: "putBudget", IfMatch: ifMatchCreateOrReplace},
+	{ID: "deleteBudget", Method: "delete", Path: "/api/v1/budgets/{id}", Access: "admin", Go: "DeleteBudget", Python: "delete_budget", TypeScript: "deleteBudget", IfMatch: ifMatchRequired},
 	{ID: "getBudgetStatus", Method: "get", Path: "/api/v1/budgets/{id}/status", Access: "authenticated", Response: "BudgetStatus", Go: "GetBudgetStatus", Python: "get_budget_status", TypeScript: "getBudgetStatus", Query: []string{"scope_key"}},
 	{ID: "previewBudget", Method: "post", Path: "/api/v1/budgets/preview", Access: "admin", Response: "BudgetPreview", Request: "BudgetPreviewRequest", Go: "PreviewBudgets", Python: "preview_budget", TypeScript: "previewBudget"},
 	{ID: "queryUsageRecords", Method: "get", Path: "/api/v1/usage/records", Access: "authenticated", Response: "UsagePage", Go: "QueryUsageRecords", Python: "list_usage_records", TypeScript: "listUsageRecords"},
@@ -65,6 +111,63 @@ var operations = []operation{
 	{ID: "inspectionCoverage", Method: "get", Path: "/api/v1/inspection/coverage", Access: "authenticated", Response: "InspectionCoverage", Go: "InspectionCoverage", Python: "inspection_coverage", TypeScript: "inspectionCoverage"},
 	{ID: "previewInspection", Method: "get", Path: "/api/v1/inspection/preview", Access: "operator", Response: "InspectionPreview", Go: "PreviewInspection", Python: "preview_inspection", TypeScript: "previewInspection", Query: []string{"surface", "connection", "access_point", "model"}},
 	{ID: "listCapabilities", Method: "get", Path: "/api/v1/modules/capabilities", Access: "authenticated", Response: "CapabilityList", Go: "ListCapabilities", Python: "list_capabilities", TypeScript: "listCapabilities", Description: "Availability is explanatory metadata, never authorization. Missing or unavailable capability data must not enable an action."},
+	// Fleet. The Python and TypeScript names stay empty until the convenience
+	// methods land; those clients reach these routes through their transports.
+	{ID: "listFleetRings", Method: "get", Path: "/api/v1/fleet/rings", Access: "operator", Response: "FleetRingList", Go: "ListFleetRings", Query: []string{"limit", "cursor"}, Preconditions: pre(refuseBadPage)},
+	{ID: "getFleetRing", Method: "get", Path: "/api/v1/fleet/rings/{id}", Access: "operator", Response: "FleetRingRecord", Go: "GetFleetRing", ETag: true, Preconditions: pre(refuseNotFound)},
+	{ID: "putFleetRing", Method: "put", Path: "/api/v1/fleet/rings/{id}", Access: "admin", Response: "FleetRingRecord", Request: "FleetRing", Go: "PutFleetRing", IfMatch: ifMatchCreateOrReplace, ETag: true, Description: "Create at revision 0 or replace the complete ring at its current revision. Setting retired true takes the ring out of new rollouts, enrollments and moves; setting it false brings it back.", Preconditions: pre(refuseBadRev, refuseBadSpec, refuseStale, refuseStoreDown)},
+	{ID: "deleteFleetRing", Method: "delete", Path: "/api/v1/fleet/rings/{id}", Access: "admin", Go: "DeleteFleetRing", IfMatch: ifMatchRequired, Description: "Removes a retired ring that no rollout (in any state) and no device lists.", Preconditions: pre(refuseRequired, refuseStale, refuseNotFound,
+		precondition{"FLEET_RING_NOT_RETIRED", 409, "The ring is not retired; details.ring names it. Checked after If-Match."},
+		precondition{"FLEET_RING_IN_USE", 409, "A rollout in any state, or an enrolled device, lists the ring, or the check could not be completed; details.ring names it."},
+		refuseStoreDown)},
+	{ID: "listFleetRollouts", Method: "get", Path: "/api/v1/fleet/rollouts", Access: "operator", Response: "FleetRolloutList", Go: "ListFleetRollouts", Query: []string{"limit", "cursor"}, Preconditions: pre(refuseBadPage)},
+	{ID: "getFleetRollout", Method: "get", Path: "/api/v1/fleet/rollouts/{id}", Access: "operator", Response: "FleetRolloutRecord", Go: "GetFleetRollout", ETag: true, Preconditions: pre(refuseNotFound)},
+	{ID: "putFleetRollout", Method: "put", Path: "/api/v1/fleet/rollouts/{id}", Access: "admin", Response: "FleetRolloutRecord", Request: "FleetRollout", Go: "PutFleetRollout", IfMatch: ifMatchCreateOrReplace, ETag: true, Description: "Without a positive If-Match this creates the rollout: it is saved as preparing, takes one claim per ring and operating system, and is activated in one revision-checked write (revision 2). Repeating the same create resumes an interrupted one. With If-Match it updates the editable fields of the rollout; the server owns status.", Preconditions: pre(refuseBadRev, refuseBadSpec, refuseStale,
+		precondition{"FLEET_CONTENT_POLICY_UNKNOWN", 409, "Create only: content_policy does not match a stored hook policy, its current revision, a hook in it and a phase that hook runs on; details.reason says which."},
+		precondition{"FLEET_RING_RETIRED", 409, "Create only: a ring in the rollout is retired; details.ring names it."},
+		precondition{"FLEET_ROLLOUT_OVERLAP", 409, "Create only: another rollout that is not completed or rolled back covers a ring and operating system; details.ring and details.os name them."},
+		precondition{"FLEET_ROLLOUT_EXISTS", 409, "Create only: a rollout with this ID and a different spec exists, or the same spec exists and has moved on; details.state names its state."},
+		precondition{"FLEET_ROLLOUT_INTERRUPTED", 409, "Create only: the rollout could not finish activating; repeat the same create to resume it."},
+		precondition{"FLEET_ROLLOUT_PREPARING", 409, "Update only: the rollout is still preparing; repeat the create to finish it."},
+		precondition{"FLEET_ROLLOUT_IMMUTABLE", 409, "Update only: the body changes a field that cannot change, such as content_policy."},
+		precondition{"NOT_FOUND", 404, "Update only: no rollout has this ID."},
+		refuseStoreDown)},
+	{ID: "deleteFleetRollout", Method: "delete", Path: "/api/v1/fleet/rollouts/{id}", Access: "admin", Go: "DeleteFleetRollout", IfMatch: ifMatchRequired, Description: "Removes a preparing, completed or rolled back rollout and releases its claims.", Preconditions: pre(refuseRequired, refuseStale, refuseNotFound,
+		precondition{"FLEET_ROLLOUT_ACTIVE", 409, "The rollout is active, paused or rolling back."},
+		refuseStoreDown)},
+	{ID: "getFleetRolloutStatus", Method: "get", Path: "/api/v1/fleet/rollouts/{id}/status", Access: "operator", Response: "FleetRolloutReport", Go: "FleetRolloutStatus", Preconditions: pre(refuseNotFound, refuseStoreDown)},
+	{ID: "decideFleetRollout", Method: "post", Path: "/api/v1/fleet/rollouts/{id}/decisions", Access: "admin", Response: "FleetDecisionResult", Request: "FleetDecisionRequest", Go: "DecideFleetRollout", IfMatch: ifMatchRequired, ETag: true, Description: "Apply one decision (promote, pause, resume, rollback or complete) to the rollout at its current revision. A promotion needs the gate of the ring it leaves to be met unless override_gate is set with a reason.", Preconditions: pre(refuseRequired, refuseStale, refuseNotFound,
+		precondition{"FLEET_DECISION_INVALID", 400, "The body is not a valid decision; details.field names the field."},
+		precondition{"FLEET_GATE_UNMET", 409, "A ring gate is not met; details.gate is the gate result."},
+		precondition{"FLEET_TRANSITION_INVALID", 409, "The action is not allowed in the rollout's state, including every action while it is preparing; details.state and details.action say which."},
+		precondition{"FLEET_ROLLBACK_UNAVAILABLE", 409, "A bundle has no previous_digest to roll back to."},
+		refuseStoreDown)},
+	{ID: "listFleetDevices", Method: "get", Path: "/api/v1/fleet/devices", Access: "operator", Response: "FleetDeviceList", Go: "ListFleetDevices", Query: []string{"limit", "cursor"}, Preconditions: pre(refuseBadPage)},
+	{ID: "getFleetDevice", Method: "get", Path: "/api/v1/fleet/devices/{id}", Access: "operator", Response: "FleetDeviceDetail", Go: "GetFleetDevice", ETag: true, Preconditions: pre(refuseNotFound, refuseStoreDown)},
+	{ID: "enrollFleetDevice", Method: "post", Path: "/api/v1/fleet/devices", Access: "admin", Response: "FleetDeviceRecord", Request: "FleetEnrollRequest", Go: "EnrollFleetDevice", ETag: true, Success: "201", Description: "Pins one agent identity binding to a device, a ring and an operating system. The device principal is derived from the binding; the body cannot supply it.", Preconditions: pre(refuseBadSpec,
+		precondition{"FLEET_BINDING_NOT_FOUND", 400, "No such agent identity binding."},
+		precondition{"FLEET_BINDING_DISABLED", 409, "The binding is disabled."},
+		precondition{"FLEET_BINDING_UNSUITABLE", 409, "The binding does not name one workload principal."},
+		precondition{"FLEET_DEVICE_ALREADY_ENROLLED", 409, "The binding's principal is already enrolled."},
+		refuseRetired, refuseStoreDown)},
+	{ID: "updateFleetDevice", Method: "put", Path: "/api/v1/fleet/devices/{id}", Access: "admin", Response: "FleetDeviceRecord", Request: "FleetDeviceUpdate", Go: "UpdateFleetDevice", IfMatch: ifMatchRequired, ETag: true, Description: "Moves an enrolled device to another ring or operating system at its current revision. It cannot create a device; enrollment is the POST.", Preconditions: pre(refuseRequired, refuseStale, refuseNotFound, refuseBadSpec, refuseRetired, refuseStoreDown)},
+	{ID: "deleteFleetDevice", Method: "delete", Path: "/api/v1/fleet/devices/{id}", Access: "admin", Go: "DeleteFleetDevice", IfMatch: ifMatchRequired, Description: "Removes the device and, best effort, its current enrollment's evidence.", Preconditions: pre(refuseRequired, refuseStale, refuseNotFound, refuseStoreDown)},
+	{ID: "submitFleetReceipt", Method: "post", Path: "/api/v1/fleet/receipts", Access: "authenticated", Response: "FleetReceiptResult", Request: "FleetReceipt", Go: "SubmitFleetReceipt", Description: "One device or developer receipt, keyed by receipt_id. Sending the same receipt again returns 200 with replayed true and applied false; the same receipt_id with a different body is FLEET_RECEIPT_CONFLICT. The tenant, device and developer come from the verified credential, never the body.", Preconditions: pre(
+		precondition{"FLEET_RECEIPT_INVALID", 400, "The body is not a valid receipt; details.field names the field."},
+		precondition{"FLEET_RECEIPT_CLOCK_SKEW", 400, "observed_at is more than five minutes ahead of the server."},
+		precondition{"FLEET_RECEIPT_TOO_OLD", 400, "observed_at is more than 30 days old."},
+		precondition{"FLEET_RECEIPT_CONFLICT", 409, "The receipt_id was already used for a different receipt."},
+		precondition{"FLEET_DEVICE_CREDENTIAL_REQUIRED", 403, "A device receipt was not sent with the device's agent identity binding credential."},
+		precondition{"FLEET_DEVICE_MISMATCH", 403, "device_id is not the caller's enrolled device."},
+		precondition{"FLEET_DEVICE_BINDING_MISMATCH", 403, "The credential is not the agent identity binding the device was enrolled with."},
+		precondition{"FLEET_DEVICE_NOT_ENROLLED", 403, "The caller is not an enrolled device, the enrollment predates agent identity bindings, or the device was removed or enrolled again while the receipt was recorded."},
+		precondition{"FLEET_DEVELOPER_CREDENTIAL_REQUIRED", 403, "Developer evidence was not sent with a developer's own credential."},
+		precondition{"FLEET_PRESENCE_REJECTED", 403, "The device is unknown or the presence code is not the current enrollment's."},
+		precondition{"FLEET_DEVICE_NOT_IN_ROLLOUT", 409, "An inference or content-policy receipt for a device no activated rollout covers."},
+		precondition{"FLEET_SIGN_IN_REQUIRED", 409, "An exchange receipt before a sign-in from this device."},
+		precondition{"USAGE_LEDGER_UNAVAILABLE", 503, "The usage ledger cannot confirm the exchange."},
+		precondition{"FLEET_EVIDENCE_BUSY", 503, "Concurrent receipts kept colliding; retry."},
+		refuseStoreDown)},
 }
 
 func ref(name string) object { return object{"$ref": "#/components/schemas/" + name} }
@@ -121,6 +224,13 @@ func build(root string) (object, error) {
 		"UsageSummary":      reflect.TypeFor[usageledger.Summary](), "UsageCost": reflect.TypeFor[usageledger.Cost](),
 		"UsageCounters": reflect.TypeFor[usageledger.Usage](), "APIError": reflect.TypeFor[models.APIError](),
 		"CapabilityAvailability": reflect.TypeFor[modules.CapabilityAvailability](), "CapabilityList": reflect.TypeFor[modules.CapabilityList](),
+		"FleetRing": reflect.TypeFor[fleet.Ring](), "FleetRingRecord": reflect.TypeFor[fleet.RingRecord](),
+		"FleetRollout": reflect.TypeFor[fleet.Rollout](), "FleetRolloutRecord": reflect.TypeFor[fleet.RolloutRecord](),
+		"FleetDevice": reflect.TypeFor[fleet.Device](), "FleetDeviceRecord": reflect.TypeFor[fleet.DeviceRecord](),
+		"FleetDeviceDetail": reflect.TypeFor[fleet.DeviceDetail](), "FleetEnrollRequest": reflect.TypeFor[fleet.EnrollRequest](),
+		"FleetDeviceUpdate": reflect.TypeFor[fleet.DeviceUpdate](), "FleetDecisionRequest": reflect.TypeFor[fleet.DecisionRequest](),
+		"FleetDecisionResult": reflect.TypeFor[fleet.DecisionResult](), "FleetRolloutReport": reflect.TypeFor[fleet.RolloutReport](),
+		"FleetReceipt": reflect.TypeFor[fleet.Receipt](), "FleetReceiptResult": reflect.TypeFor[fleet.ReceiptResult](),
 	}
 	schemas := object{}
 	for name, typ := range types {
@@ -147,7 +257,7 @@ func build(root string) (object, error) {
 	for _, item := range []struct {
 		name string
 		item any
-	}{{"AccessPoint", apItem}, {"Budget", ref("BudgetRecord")}} {
+	}{{"AccessPoint", apItem}, {"Budget", ref("BudgetRecord")}, {"FleetRing", ref("FleetRingRecord")}, {"FleetRollout", ref("FleetRolloutRecord")}, {"FleetDevice", ref("FleetDeviceRecord")}} {
 		page := object{"type": "object", "required": []string{"records"}, "properties": object{
 			"records": array(item.item), "next_cursor": object{"type": "string"}, "scanned": object{"type": "integer", "minimum": 0},
 		}, "description": "Continue while next_cursor is present, including an empty records page. scanned counts backend work, not total matches."}
@@ -175,8 +285,8 @@ func build(root string) (object, error) {
 		if strings.Contains(op.Path, "{id}") {
 			params = append(params, object{"name": "id", "in": "path", "required": true, "schema": object{"type": "string", "minLength": 1}, "description": "One resource path segment; encode once, refuse traversal and nested path separators."})
 		}
-		if op.Method == "put" || op.Method == "delete" {
-			params = append(params, object{"name": "If-Match", "in": "header", "required": op.Method == "delete", "schema": object{"type": "string", "pattern": "^(?:[0-9]+|\"[0-9]+\")$"}, "description": "Exact uint64 revision (optionally quoted). PUT 0 creates; replacement and DELETE require the current revision. DELETE must be positive; stale values return 409."})
+		if op.IfMatch != "" {
+			params = append(params, object{"name": "If-Match", "in": "header", "required": op.IfMatch == ifMatchRequired, "schema": object{"type": "string", "pattern": "^(?:[0-9]+|\"[0-9]+\")$"}, "description": ifMatchDescription(op)})
 		}
 		query := append([]string{}, op.Query...)
 		if op.ID == "queryUsageRecords" {
@@ -193,17 +303,23 @@ func build(root string) (object, error) {
 		if op.Method == "delete" {
 			status = "204"
 		}
+		if op.Success != "" {
+			status = op.Success
+		}
 		response := object{"description": "Success"}
 		if op.Response != "" {
 			response["content"] = object{"application/json": object{"schema": ref(op.Response)}}
 		}
-		if op.ID == "getAccessPoint" || op.ID == "getBudget" {
+		if op.ETag {
 			response["headers"] = object{"ETag": object{"schema": object{"type": "string"}, "description": "Quoted resource revision."}}
 		}
 		responses[status] = response
 		entry := object{"operationId": op.ID, "responses": responses, "parameters": params,
 			"x-aiplex-access": op.Access, "x-aiplex-tenant-scoped": true,
-			"x-aiplex-clients": object{"go": op.Go, "python": op.Python, "typescript": op.TypeScript},
+			"x-aiplex-clients": clients(op),
+		}
+		if len(op.Preconditions) > 0 {
+			entry["x-aiplex-preconditions"] = op.Preconditions
 		}
 		if op.Description != "" {
 			entry["description"] = op.Description
@@ -223,6 +339,29 @@ func build(root string) (object, error) {
 		"paths": paths, "components": object{"schemas": schemas, "securitySchemes": object{"bearerAuth": object{"type": "http", "scheme": "bearer"}}},
 		"security": []object{{"bearerAuth": []string{}}},
 	}, nil
+}
+
+// clients names the languages that have a convenience method for op. A
+// language without one is omitted, not empty: its users reach the operation
+// through the shared transport.
+func clients(op operation) object {
+	out := object{}
+	for _, c := range [][2]string{{"go", op.Go}, {"python", op.Python}, {"typescript", op.TypeScript}} {
+		if c[1] != "" {
+			out[c[0]] = c[1]
+		}
+	}
+	return out
+}
+
+// ifMatchDescription words the header for the operation's declared semantics.
+// The first form is the text every access point and budget write has always
+// carried.
+func ifMatchDescription(op operation) string {
+	if (op.IfMatch == ifMatchCreateOrReplace && op.Method == "put") || (op.IfMatch == ifMatchRequired && op.Method == "delete") {
+		return "Exact uint64 revision (optionally quoted). PUT 0 creates; replacement and DELETE require the current revision. DELETE must be positive; stale values return 409."
+	}
+	return "Exact uint64 revision (optionally quoted) of the current record. Required and positive: a missing or 0 value is 428 REVISION_REQUIRED, and a stale value is 409 REVISION_CONFLICT."
 }
 
 func querySchema(name string) object {

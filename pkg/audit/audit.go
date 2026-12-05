@@ -323,6 +323,11 @@ func ClassifyMutation(method, path string) (resourceKind, resourceID, action str
 		return "", "", "", true
 	}
 
+	// Fleet receipts are high-volume device evidence, not control-plane changes.
+	if path == "/api/v1/fleet/receipts" {
+		return "", "", "", true
+	}
+
 	switch method {
 	case http.MethodPost:
 		action = "create"
@@ -344,6 +349,9 @@ func ClassifyMutation(method, path string) (resourceKind, resourceID, action str
 		{"/api/v1/access-points", "access_point"},
 		{"/api/v1/tenants", "tenant"},
 		{"/api/v1/budgets", "budget"},
+		{"/api/v1/fleet/rings", "fleet-ring"},
+		{"/api/v1/fleet/rollouts", "fleet-rollout"},
+		{"/api/v1/fleet/devices", "fleet-device"},
 		{"/api/v1/alerts/webhooks", "alert_webhook"},
 		{"/api/v1/llm/surfaces", "model_surface"},
 		{"/api/v1/llm/routes", "llm_route"},

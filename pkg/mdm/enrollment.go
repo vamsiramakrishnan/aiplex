@@ -72,10 +72,43 @@ func (e Enrollment) ManagedContext() (name, endpoint string, err error) {
 	return "", "", errors.New("enrollment has no valid managed CLI context")
 }
 
+// Sentinel errors a caller can test with errors.Is to report a bounded reason
+// without sending the error text.
+var (
+	// ErrWrongOS means the bundle is for another operating system.
+	ErrWrongOS = errors.New("bundle OS does not match this workstation")
+	// ErrUntrustedPath means a managed path or one of its parents is not
+	// administrator-owned and trusted.
+	ErrUntrustedPath = errors.New("untrusted managed path")
+	// ErrRetiredDestination means the desired bundle writes a retired path.
+	ErrRetiredDestination = errors.New("retired managed destination")
+)
+
+// sentinelError keeps a detailed message while matching a sentinel.
+type sentinelError struct {
+	msg      string
+	sentinel error
+}
+
+func (e *sentinelError) Error() string { return e.msg }
+func (e *sentinelError) Unwrap() error { return e.sentinel }
+
+func wrapSentinel(sentinel error, format string, args ...any) error {
+	return &sentinelError{msg: fmt.Sprintf(format, args...), sentinel: sentinel}
+}
+
+// Digest returns the lowercase hex SHA-256 of the enrollment's JSON: the value
+// `aiplex mdm plan|verify` prints and fleet rollouts name.
+func Digest(e Enrollment) string {
+	raw, _ := json.Marshal(e)
+	hash := sha256.Sum256(raw)
+	return hex.EncodeToString(hash[:])
+}
+
 // CheckWorkstationOS verifies that the payload is intended for this host.
 func (e Enrollment) CheckWorkstationOS() error {
 	if e.OS != nativeOS() {
-		return errors.New("bundle OS does not match this workstation")
+		return ErrWrongOS
 	}
 	return nil
 }
@@ -190,7 +223,7 @@ func trustedPath(path, boundary string, ownership bool) error {
 			return err
 		}
 		if info.Mode()&fs.ModeSymlink != 0 || (current != path && !info.IsDir()) || ownership && !adminOwned(current, info) {
-			return fmt.Errorf("managed path requires administrator ownership and trusted parents: %s", current)
+			return wrapSentinel(ErrUntrustedPath, "managed path requires administrator ownership and trusted parents: %s", current)
 		}
 	}
 	return nil
@@ -243,7 +276,7 @@ func Reconcile(ctx context.Context, desired Enrollment, previous *Enrollment, ap
 func reconcile(ctx context.Context, desired Enrollment, previous *Enrollment, apply bool, system, root string) (EnrollmentPlan, error) {
 	plan := EnrollmentPlan{}
 	if desired.OS != system || previous != nil && previous.OS != system {
-		return plan, errors.New("bundle OS does not match this workstation")
+		return plan, ErrWrongOS
 	}
 
 	want, prior := map[string]*ManagedFile{}, map[string]*ManagedFile{}
@@ -266,15 +299,13 @@ func reconcile(ctx context.Context, desired Enrollment, previous *Enrollment, ap
 		for i := range valid.Files {
 			f := &valid.Files[i]
 			if pair.bundle == &desired && legacyTarget(system, f.Path) {
-				return plan, fmt.Errorf("retired managed destination %s: export a current bundle and use the old bundle as --previous", f.Path)
+				return plan, wrapSentinel(ErrRetiredDestination, "retired managed destination %s: export a current bundle and use the old bundle as --previous", f.Path)
 			}
 			pair.files[f.Path] = f
 			paths[f.Path] = true
 		}
 	}
-	raw, _ := json.Marshal(desired)
-	hash := sha256.Sum256(raw)
-	plan.Digest = hex.EncodeToString(hash[:])
+	plan.Digest = Digest(desired)
 	locations := make(map[string]installLocation, len(paths))
 	for path := range paths {
 		loc, err := resolveInstallLocation(system, path, root)
@@ -390,4 +421,11 @@ func installFile(dst string, f ManagedFile, create bool) error {
 		return os.Link(tmp.Name(), dst)
 	}
 	return os.Rename(tmp.Name(), dst)
+}
+
+// IsManagedPath reports whether path is a system destination the renderer
+// manages, or has managed, for osName. Per-user and project paths are never
+// managed paths, so a path that passes contains no user name.
+func IsManagedPath(osName, path string) bool {
+	return allowedTarget(osName, path)
 }

@@ -639,6 +639,7 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 		mountHookPolicies(r, connectedH) // /api/v1/hooks/policies
 		connectedH.MountAccessPoints(r)  // /api/v1/access-points
 		connectedH.MountBudgets(r)       // /api/v1/budgets
+		connectedH.MountFleet(r)         // /api/v1/fleet/*
 		tenantsH.Mount(r)                // /api/v1/tenant, /api/v1/tenants*
 		auditH.Mount(r)                  // /api/v1/audit, /api/v1/audit/export
 		alertsH.Mount(r)                 // /api/v1/alerts/*

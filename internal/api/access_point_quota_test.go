@@ -18,6 +18,15 @@ import (
 
 var apQuotaNow = time.Now().UTC().Truncate(time.Hour)
 
+// apCredentialExpiry is when a test credential expires. The current-access
+// check compares a credential's expiry with wall time, not with the quota
+// clock. apQuotaNow is the start of the hour the package started in, so an
+// expiry of apQuotaNow+1h passes at the top of the next hour, and a run that
+// crosses it refuses every later call as AUTHORIZATION_CHANGED. An hour from
+// wall time is also after the quota clock, and the quota host still caps the
+// membership at IssuedAt plus its maximum membership age.
+func apCredentialExpiry() time.Time { return time.Now().Add(time.Hour) }
+
 // withAPQuota protects github tools/call:search with a request-count binding
 // and the given extra controls, and gives the caller verified membership.
 func withAPQuota(t *testing.T, f *apFixture, concurrency []quotaplex.ConcurrencyRule) *QuotaHost {
@@ -30,7 +39,7 @@ func withAPQuota(t *testing.T, f *apFixture, concurrency []quotaplex.Concurrency
 	}
 	f.h.Quota = quota
 	identity := apUser("alice")
-	identity.VerifiedEvidence = &models.IdentityEvidence{Issuer: apIssuer, PoolID: "people", Subject: "alice", IssuedAt: apQuotaNow.Add(-time.Minute), ExpiresAt: apQuotaNow.Add(time.Hour), LifetimeValid: true, GroupsPresent: true, GroupsValid: true, Groups: []string{}}
+	identity.VerifiedEvidence = &models.IdentityEvidence{Issuer: apIssuer, PoolID: "people", Subject: "alice", IssuedAt: apQuotaNow.Add(-time.Minute), ExpiresAt: apCredentialExpiry(), LifetimeValid: true, GroupsPresent: true, GroupsValid: true, Groups: []string{}}
 	f.as(identity, apAllScopes...)
 	access := f.access
 	f.h.ResolveAccess = func(context.Context, *models.WIFIdentity) (*models.ResolvedAccess, error) { return access, nil }

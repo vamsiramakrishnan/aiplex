@@ -3214,6 +3214,2197 @@
         ],
         "additionalProperties": false
       },
+      "FleetDecisionRequest": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "override_gate": {
+            "type": "boolean"
+          }
+        },
+        "title": "FleetDecisionRequest",
+        "required": [
+          "action",
+          "reason"
+        ],
+        "additionalProperties": false
+      },
+      "FleetDecisionResult": {
+        "type": "object",
+        "properties": {
+          "decision": {
+            "type": "object",
+            "properties": {
+              "action": {
+                "type": "string"
+              },
+              "from_state": {
+                "type": "string"
+              },
+              "to_state": {
+                "type": "string"
+              },
+              "from_stage": {
+                "type": "integer"
+              },
+              "to_stage": {
+                "type": "integer"
+              },
+              "from_revision": {
+                "type": "integer",
+                "minimum": 0,
+                "format": "uint64"
+              },
+              "principal_id": {
+                "type": "string"
+              },
+              "actor_id": {
+                "type": "string"
+              },
+              "at": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "gate_overridden": {
+                "type": "boolean"
+              },
+              "gate": {
+                "type": [
+                  "null",
+                  "object"
+                ],
+                "properties": {
+                  "met": {
+                    "type": "boolean"
+                  },
+                  "rings": {
+                    "type": [
+                      "null",
+                      "array"
+                    ],
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "ring": {
+                          "type": "string"
+                        },
+                        "targeted": {
+                          "type": "boolean"
+                        },
+                        "gate": {
+                          "type": [
+                            "null",
+                            "object"
+                          ],
+                          "properties": {
+                            "min_verified_percent": {
+                              "type": "integer"
+                            },
+                            "min_verified_devices": {
+                              "type": "integer"
+                            },
+                            "max_failed_devices": {
+                              "type": "integer"
+                            }
+                          },
+                          "required": [
+                            "min_verified_percent",
+                            "min_verified_devices",
+                            "max_failed_devices"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "gate_met": {
+                          "type": [
+                            "null",
+                            "boolean"
+                          ]
+                        },
+                        "counts": {
+                          "type": "object",
+                          "properties": {
+                            "devices": {
+                              "type": "integer"
+                            },
+                            "verified": {
+                              "type": "integer"
+                            },
+                            "pending": {
+                              "type": "integer"
+                            },
+                            "conflict": {
+                              "type": "integer"
+                            },
+                            "failed": {
+                              "type": "integer"
+                            },
+                            "stale": {
+                              "type": "integer"
+                            },
+                            "offline": {
+                              "type": "integer"
+                            },
+                            "unknown": {
+                              "type": "integer"
+                            },
+                            "files_reported": {
+                              "type": "integer"
+                            }
+                          },
+                          "required": [
+                            "devices",
+                            "verified",
+                            "pending",
+                            "conflict",
+                            "failed",
+                            "stale",
+                            "offline",
+                            "unknown",
+                            "files_reported"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "required": [
+                        "ring",
+                        "targeted",
+                        "counts"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "required": [
+                  "met",
+                  "rings"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "action",
+              "to_state",
+              "from_stage",
+              "to_stage",
+              "from_revision",
+              "principal_id",
+              "at",
+              "reason"
+            ],
+            "additionalProperties": false
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0,
+            "format": "uint64"
+          },
+          "rollout": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "display_name": {
+                "type": "string"
+              },
+              "access_point": {
+                "type": "string"
+              },
+              "bundles": {
+                "type": [
+                  "null",
+                  "array"
+                ],
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "os": {
+                      "type": "string"
+                    },
+                    "digest": {
+                      "type": "string"
+                    },
+                    "previous_digest": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "os",
+                    "digest"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "rings": {
+                "type": [
+                  "null",
+                  "array"
+                ],
+                "items": {
+                  "type": "string"
+                }
+              },
+              "required_evidence": {
+                "type": [
+                  "null",
+                  "array"
+                ],
+                "items": {
+                  "type": "string"
+                }
+              },
+              "freshness": {
+                "type": "object",
+                "properties": {
+                  "stale_after_seconds": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "offline_after_seconds": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "required": [
+                  "stale_after_seconds",
+                  "offline_after_seconds"
+                ],
+                "additionalProperties": false
+              },
+              "content_policy": {
+                "type": [
+                  "null",
+                  "object"
+                ],
+                "properties": {
+                  "hook": {
+                    "type": "string"
+                  },
+                  "policy_revision": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "format": "uint64"
+                  },
+                  "phase": {
+                    "type": "string"
+                  },
+                  "rule": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "hook",
+                  "policy_revision",
+                  "phase",
+                  "rule"
+                ],
+                "additionalProperties": false
+              },
+              "status": {
+                "type": [
+                  "null",
+                  "object"
+                ],
+                "properties": {
+                  "state": {
+                    "type": "string"
+                  },
+                  "stage": {
+                    "type": "integer"
+                  },
+                  "decisions": {
+                    "type": [
+                      "null",
+                      "array"
+                    ],
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "action": {
+                          "type": "string"
+                        },
+                        "from_state": {
+                          "type": "string"
+                        },
+                        "to_state": {
+                          "type": "string"
+                        },
+                        "from_stage": {
+                          "type": "integer"
+                        },
+                        "to_stage": {
+                          "type": "integer"
+                        },
+                        "from_revision": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "format": "uint64"
+                        },
+                        "principal_id": {
+                          "type": "string"
+                        },
+                        "actor_id": {
+                          "type": "string"
+                        },
+                        "at": {
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": "string"
+                        },
+                        "gate_overridden": {
+                          "type": "boolean"
+                        },
+                        "gate": {
+                          "type": [
+                            "null",
+                            "object"
+                          ],
+                          "properties": {
+                            "met": {
+                              "type": "boolean"
+                            },
+                            "rings": {
+                              "type": [
+                                "null",
+                                "array"
+                              ],
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "ring": {
+                                    "type": "string"
+                                  },
+                                  "targeted": {
+                                    "type": "boolean"
+                                  },
+                                  "gate": {
+                                    "type": [
+                                      "null",
+                                      "object"
+                                    ],
+                                    "properties": {
+                                      "min_verified_percent": {
+                                        "type": "integer"
+                                      },
+                                      "min_verified_devices": {
+                                        "type": "integer"
+                                      },
+                                      "max_failed_devices": {
+                                        "type": "integer"
+                                      }
+                                    },
+                                    "required": [
+                                      "min_verified_percent",
+                                      "min_verified_devices",
+                                      "max_failed_devices"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  "gate_met": {
+                                    "type": [
+                                      "null",
+                                      "boolean"
+                                    ]
+                                  },
+                                  "counts": {
+                                    "type": "object",
+                                    "properties": {
+                                      "devices": {
+                                        "type": "integer"
+                                      },
+                                      "verified": {
+                                        "type": "integer"
+                                      },
+                                      "pending": {
+                                        "type": "integer"
+                                      },
+                                      "conflict": {
+                                        "type": "integer"
+                                      },
+                                      "failed": {
+                                        "type": "integer"
+                                      },
+                                      "stale": {
+                                        "type": "integer"
+                                      },
+                                      "offline": {
+                                        "type": "integer"
+                                      },
+                                      "unknown": {
+                                        "type": "integer"
+                                      },
+                                      "files_reported": {
+                                        "type": "integer"
+                                      }
+                                    },
+                                    "required": [
+                                      "devices",
+                                      "verified",
+                                      "pending",
+                                      "conflict",
+                                      "failed",
+                                      "stale",
+                                      "offline",
+                                      "unknown",
+                                      "files_reported"
+                                    ],
+                                    "additionalProperties": false
+                                  }
+                                },
+                                "required": [
+                                  "ring",
+                                  "targeted",
+                                  "counts"
+                                ],
+                                "additionalProperties": false
+                              }
+                            }
+                          },
+                          "required": [
+                            "met",
+                            "rings"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "required": [
+                        "action",
+                        "to_state",
+                        "from_stage",
+                        "to_stage",
+                        "from_revision",
+                        "principal_id",
+                        "at",
+                        "reason"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "required": [
+                  "state",
+                  "stage",
+                  "decisions"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "id",
+              "access_point",
+              "bundles",
+              "rings",
+              "required_evidence",
+              "freshness"
+            ],
+            "additionalProperties": false
+          },
+          "notices": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "title": "FleetDecisionResult",
+        "required": [
+          "decision",
+          "revision",
+          "rollout"
+        ],
+        "additionalProperties": false
+      },
+      "FleetDevice": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "principal_id": {
+            "type": "string"
+          },
+          "agent": {
+            "type": "string"
+          },
+          "binding": {
+            "type": "string"
+          },
+          "enrollment_id": {
+            "type": "string"
+          },
+          "ring": {
+            "type": "string"
+          },
+          "os": {
+            "type": "string"
+          },
+          "enrolled_at": {
+            "type": "string"
+          },
+          "enrolled_by": {
+            "type": "string"
+          }
+        },
+        "title": "FleetDevice",
+        "required": [
+          "id",
+          "principal_id",
+          "agent",
+          "binding",
+          "enrollment_id",
+          "ring",
+          "os",
+          "enrolled_at",
+          "enrolled_by"
+        ],
+        "additionalProperties": false
+      },
+      "FleetDeviceDetail": {
+        "type": "object",
+        "properties": {
+          "device": {
+            "type": "object",
+            "properties": {
+              "tenant_id": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              },
+              "revision": {
+                "type": "integer",
+                "minimum": 0,
+                "format": "uint64"
+              },
+              "spec": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "principal_id": {
+                    "type": "string"
+                  },
+                  "agent": {
+                    "type": "string"
+                  },
+                  "binding": {
+                    "type": "string"
+                  },
+                  "enrollment_id": {
+                    "type": "string"
+                  },
+                  "ring": {
+                    "type": "string"
+                  },
+                  "os": {
+                    "type": "string"
+                  },
+                  "enrolled_at": {
+                    "type": "string"
+                  },
+                  "enrolled_by": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "principal_id",
+                  "agent",
+                  "binding",
+                  "enrollment_id",
+                  "ring",
+                  "os",
+                  "enrolled_at",
+                  "enrolled_by"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "tenant_id",
+              "kind",
+              "id",
+              "revision",
+              "spec"
+            ],
+            "additionalProperties": false
+          },
+          "rollout_id": {
+            "type": "string"
+          },
+          "report": {
+            "type": "object",
+            "properties": {
+              "device_id": {
+                "type": "string"
+              },
+              "ring": {
+                "type": "string"
+              },
+              "os": {
+                "type": "string"
+              },
+              "targeted": {
+                "type": "boolean"
+              },
+              "expected_digest": {
+                "type": "string"
+              },
+              "state": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "last_seen_at": {
+                "type": [
+                  "null",
+                  "string"
+                ]
+              },
+              "evidence": {
+                "type": [
+                  "null",
+                  "array"
+                ],
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "string"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "state": {
+                      "type": "string"
+                    },
+                    "outcome": {
+                      "type": "string"
+                    },
+                    "reason": {
+                      "type": "string"
+                    },
+                    "observed_at": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    },
+                    "verification": {
+                      "type": "string"
+                    },
+                    "digest": {
+                      "type": "string"
+                    },
+                    "request_id": {
+                      "type": "string"
+                    },
+                    "record_id": {
+                      "type": "string"
+                    },
+                    "harness": {
+                      "type": "string"
+                    },
+                    "principal_id": {
+                      "type": "string"
+                    },
+                    "provider": {
+                      "type": "string"
+                    },
+                    "claim": {
+                      "type": "string"
+                    },
+                    "hook": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "required",
+                    "state"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "device_id",
+              "ring",
+              "os",
+              "targeted",
+              "state",
+              "evidence"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "title": "FleetDeviceDetail",
+        "required": [
+          "device",
+          "report"
+        ],
+        "additionalProperties": false
+      },
+      "FleetDeviceList": {
+        "oneOf": [
+          {
+            "items": {
+              "$ref": "#/components/schemas/FleetDeviceRecord"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          {
+            "$ref": "#/components/schemas/FleetDevicePage"
+          }
+        ]
+      },
+      "FleetDevicePage": {
+        "description": "Continue while next_cursor is present, including an empty records page. scanned counts backend work, not total matches.",
+        "properties": {
+          "next_cursor": {
+            "type": "string"
+          },
+          "records": {
+            "items": {
+              "$ref": "#/components/schemas/FleetDeviceRecord"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "scanned": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "records"
+        ],
+        "type": "object"
+      },
+      "FleetDeviceRecord": {
+        "type": "object",
+        "properties": {
+          "tenant_id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0,
+            "format": "uint64"
+          },
+          "spec": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "principal_id": {
+                "type": "string"
+              },
+              "agent": {
+                "type": "string"
+              },
+              "binding": {
+                "type": "string"
+              },
+              "enrollment_id": {
+                "type": "string"
+              },
+              "ring": {
+                "type": "string"
+              },
+              "os": {
+                "type": "string"
+              },
+              "enrolled_at": {
+                "type": "string"
+              },
+              "enrolled_by": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "principal_id",
+              "agent",
+              "binding",
+              "enrollment_id",
+              "ring",
+              "os",
+              "enrolled_at",
+              "enrolled_by"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "title": "FleetDeviceRecord",
+        "required": [
+          "tenant_id",
+          "kind",
+          "id",
+          "revision",
+          "spec"
+        ],
+        "additionalProperties": false
+      },
+      "FleetDeviceUpdate": {
+        "type": "object",
+        "properties": {
+          "ring": {
+            "type": "string"
+          },
+          "os": {
+            "type": "string"
+          }
+        },
+        "title": "FleetDeviceUpdate",
+        "required": [
+          "ring",
+          "os"
+        ],
+        "additionalProperties": false
+      },
+      "FleetEnrollRequest": {
+        "type": "object",
+        "properties": {
+          "agent": {
+            "type": "string"
+          },
+          "binding": {
+            "type": "string"
+          },
+          "ring": {
+            "type": "string"
+          },
+          "os": {
+            "type": "string"
+          }
+        },
+        "title": "FleetEnrollRequest",
+        "required": [
+          "agent",
+          "binding",
+          "ring",
+          "os"
+        ],
+        "additionalProperties": false
+      },
+      "FleetReceipt": {
+        "type": "object",
+        "properties": {
+          "receipt_id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "observed_at": {
+            "type": "string"
+          },
+          "device_id": {
+            "type": "string"
+          },
+          "presence_code": {
+            "type": "string"
+          },
+          "files": {
+            "type": [
+              "null",
+              "object"
+            ],
+            "properties": {
+              "stage": {
+                "type": "string"
+              },
+              "digest": {
+                "type": "string"
+              },
+              "previous_digest": {
+                "type": "string"
+              },
+              "decisions": {
+                "type": [
+                  "null",
+                  "array"
+                ],
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string"
+                    },
+                    "action": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "action"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "stage",
+              "digest",
+              "decisions"
+            ],
+            "additionalProperties": false
+          },
+          "sign_in": {
+            "type": [
+              "null",
+              "object"
+            ],
+            "properties": {
+              "named_context_matches": {
+                "type": "boolean"
+              },
+              "active_context_matches": {
+                "type": "boolean"
+              },
+              "url_source": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "named_context_matches",
+              "active_context_matches",
+              "url_source"
+            ],
+            "additionalProperties": false
+          },
+          "inference": {
+            "type": [
+              "null",
+              "object"
+            ],
+            "properties": {
+              "request_id": {
+                "type": "string"
+              },
+              "harness": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "request_id"
+            ],
+            "additionalProperties": false
+          },
+          "content_policy": {
+            "type": [
+              "null",
+              "object"
+            ],
+            "properties": {
+              "request_id": {
+                "type": "string"
+              },
+              "harness": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "request_id"
+            ],
+            "additionalProperties": false
+          },
+          "network": {
+            "type": [
+              "null",
+              "object"
+            ],
+            "properties": {
+              "provider": {
+                "type": "string"
+              },
+              "outcome": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "provider",
+              "outcome"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "title": "FleetReceipt",
+        "required": [
+          "receipt_id",
+          "kind",
+          "observed_at"
+        ],
+        "additionalProperties": false
+      },
+      "FleetReceiptResult": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "applied": {
+            "type": "boolean"
+          },
+          "replayed": {
+            "type": "boolean"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "claim": {
+            "type": "string"
+          },
+          "hook": {
+            "type": "string"
+          },
+          "presence_code": {
+            "type": "string"
+          },
+          "presence_expires_at": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        },
+        "title": "FleetReceiptResult",
+        "required": [
+          "device_id",
+          "kind",
+          "applied",
+          "replayed",
+          "outcome"
+        ],
+        "additionalProperties": false
+      },
+      "FleetRing": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "gate": {
+            "type": "object",
+            "properties": {
+              "min_verified_percent": {
+                "type": "integer"
+              },
+              "min_verified_devices": {
+                "type": "integer"
+              },
+              "max_failed_devices": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "min_verified_percent",
+              "min_verified_devices",
+              "max_failed_devices"
+            ],
+            "additionalProperties": false
+          },
+          "retired": {
+            "type": "boolean"
+          }
+        },
+        "title": "FleetRing",
+        "required": [
+          "id",
+          "gate"
+        ],
+        "additionalProperties": false
+      },
+      "FleetRingList": {
+        "oneOf": [
+          {
+            "items": {
+              "$ref": "#/components/schemas/FleetRingRecord"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          {
+            "$ref": "#/components/schemas/FleetRingPage"
+          }
+        ]
+      },
+      "FleetRingPage": {
+        "description": "Continue while next_cursor is present, including an empty records page. scanned counts backend work, not total matches.",
+        "properties": {
+          "next_cursor": {
+            "type": "string"
+          },
+          "records": {
+            "items": {
+              "$ref": "#/components/schemas/FleetRingRecord"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "scanned": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "records"
+        ],
+        "type": "object"
+      },
+      "FleetRingRecord": {
+        "type": "object",
+        "properties": {
+          "tenant_id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0,
+            "format": "uint64"
+          },
+          "spec": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "display_name": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              },
+              "gate": {
+                "type": "object",
+                "properties": {
+                  "min_verified_percent": {
+                    "type": "integer"
+                  },
+                  "min_verified_devices": {
+                    "type": "integer"
+                  },
+                  "max_failed_devices": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "min_verified_percent",
+                  "min_verified_devices",
+                  "max_failed_devices"
+                ],
+                "additionalProperties": false
+              },
+              "retired": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "id",
+              "gate"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "title": "FleetRingRecord",
+        "required": [
+          "tenant_id",
+          "kind",
+          "id",
+          "revision",
+          "spec"
+        ],
+        "additionalProperties": false
+      },
+      "FleetRollout": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "access_point": {
+            "type": "string"
+          },
+          "bundles": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "os": {
+                  "type": "string"
+                },
+                "digest": {
+                  "type": "string"
+                },
+                "previous_digest": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "os",
+                "digest"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "rings": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "required_evidence": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "freshness": {
+            "type": "object",
+            "properties": {
+              "stale_after_seconds": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "offline_after_seconds": {
+                "type": "integer",
+                "format": "int64"
+              }
+            },
+            "required": [
+              "stale_after_seconds",
+              "offline_after_seconds"
+            ],
+            "additionalProperties": false
+          },
+          "content_policy": {
+            "type": [
+              "null",
+              "object"
+            ],
+            "properties": {
+              "hook": {
+                "type": "string"
+              },
+              "policy_revision": {
+                "type": "integer",
+                "minimum": 0,
+                "format": "uint64"
+              },
+              "phase": {
+                "type": "string"
+              },
+              "rule": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "hook",
+              "policy_revision",
+              "phase",
+              "rule"
+            ],
+            "additionalProperties": false
+          },
+          "status": {
+            "type": [
+              "null",
+              "object"
+            ],
+            "properties": {
+              "state": {
+                "type": "string"
+              },
+              "stage": {
+                "type": "integer"
+              },
+              "decisions": {
+                "type": [
+                  "null",
+                  "array"
+                ],
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "action": {
+                      "type": "string"
+                    },
+                    "from_state": {
+                      "type": "string"
+                    },
+                    "to_state": {
+                      "type": "string"
+                    },
+                    "from_stage": {
+                      "type": "integer"
+                    },
+                    "to_stage": {
+                      "type": "integer"
+                    },
+                    "from_revision": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "format": "uint64"
+                    },
+                    "principal_id": {
+                      "type": "string"
+                    },
+                    "actor_id": {
+                      "type": "string"
+                    },
+                    "at": {
+                      "type": "string"
+                    },
+                    "reason": {
+                      "type": "string"
+                    },
+                    "gate_overridden": {
+                      "type": "boolean"
+                    },
+                    "gate": {
+                      "type": [
+                        "null",
+                        "object"
+                      ],
+                      "properties": {
+                        "met": {
+                          "type": "boolean"
+                        },
+                        "rings": {
+                          "type": [
+                            "null",
+                            "array"
+                          ],
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "ring": {
+                                "type": "string"
+                              },
+                              "targeted": {
+                                "type": "boolean"
+                              },
+                              "gate": {
+                                "type": [
+                                  "null",
+                                  "object"
+                                ],
+                                "properties": {
+                                  "min_verified_percent": {
+                                    "type": "integer"
+                                  },
+                                  "min_verified_devices": {
+                                    "type": "integer"
+                                  },
+                                  "max_failed_devices": {
+                                    "type": "integer"
+                                  }
+                                },
+                                "required": [
+                                  "min_verified_percent",
+                                  "min_verified_devices",
+                                  "max_failed_devices"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "gate_met": {
+                                "type": [
+                                  "null",
+                                  "boolean"
+                                ]
+                              },
+                              "counts": {
+                                "type": "object",
+                                "properties": {
+                                  "devices": {
+                                    "type": "integer"
+                                  },
+                                  "verified": {
+                                    "type": "integer"
+                                  },
+                                  "pending": {
+                                    "type": "integer"
+                                  },
+                                  "conflict": {
+                                    "type": "integer"
+                                  },
+                                  "failed": {
+                                    "type": "integer"
+                                  },
+                                  "stale": {
+                                    "type": "integer"
+                                  },
+                                  "offline": {
+                                    "type": "integer"
+                                  },
+                                  "unknown": {
+                                    "type": "integer"
+                                  },
+                                  "files_reported": {
+                                    "type": "integer"
+                                  }
+                                },
+                                "required": [
+                                  "devices",
+                                  "verified",
+                                  "pending",
+                                  "conflict",
+                                  "failed",
+                                  "stale",
+                                  "offline",
+                                  "unknown",
+                                  "files_reported"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
+                            "required": [
+                              "ring",
+                              "targeted",
+                              "counts"
+                            ],
+                            "additionalProperties": false
+                          }
+                        }
+                      },
+                      "required": [
+                        "met",
+                        "rings"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "action",
+                    "to_state",
+                    "from_stage",
+                    "to_stage",
+                    "from_revision",
+                    "principal_id",
+                    "at",
+                    "reason"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "state",
+              "stage",
+              "decisions"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "title": "FleetRollout",
+        "required": [
+          "id",
+          "access_point",
+          "bundles",
+          "rings",
+          "required_evidence",
+          "freshness"
+        ],
+        "additionalProperties": false
+      },
+      "FleetRolloutList": {
+        "oneOf": [
+          {
+            "items": {
+              "$ref": "#/components/schemas/FleetRolloutRecord"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          {
+            "$ref": "#/components/schemas/FleetRolloutPage"
+          }
+        ]
+      },
+      "FleetRolloutPage": {
+        "description": "Continue while next_cursor is present, including an empty records page. scanned counts backend work, not total matches.",
+        "properties": {
+          "next_cursor": {
+            "type": "string"
+          },
+          "records": {
+            "items": {
+              "$ref": "#/components/schemas/FleetRolloutRecord"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "scanned": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "records"
+        ],
+        "type": "object"
+      },
+      "FleetRolloutRecord": {
+        "type": "object",
+        "properties": {
+          "tenant_id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0,
+            "format": "uint64"
+          },
+          "spec": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "display_name": {
+                "type": "string"
+              },
+              "access_point": {
+                "type": "string"
+              },
+              "bundles": {
+                "type": [
+                  "null",
+                  "array"
+                ],
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "os": {
+                      "type": "string"
+                    },
+                    "digest": {
+                      "type": "string"
+                    },
+                    "previous_digest": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "os",
+                    "digest"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "rings": {
+                "type": [
+                  "null",
+                  "array"
+                ],
+                "items": {
+                  "type": "string"
+                }
+              },
+              "required_evidence": {
+                "type": [
+                  "null",
+                  "array"
+                ],
+                "items": {
+                  "type": "string"
+                }
+              },
+              "freshness": {
+                "type": "object",
+                "properties": {
+                  "stale_after_seconds": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "offline_after_seconds": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "required": [
+                  "stale_after_seconds",
+                  "offline_after_seconds"
+                ],
+                "additionalProperties": false
+              },
+              "content_policy": {
+                "type": [
+                  "null",
+                  "object"
+                ],
+                "properties": {
+                  "hook": {
+                    "type": "string"
+                  },
+                  "policy_revision": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "format": "uint64"
+                  },
+                  "phase": {
+                    "type": "string"
+                  },
+                  "rule": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "hook",
+                  "policy_revision",
+                  "phase",
+                  "rule"
+                ],
+                "additionalProperties": false
+              },
+              "status": {
+                "type": [
+                  "null",
+                  "object"
+                ],
+                "properties": {
+                  "state": {
+                    "type": "string"
+                  },
+                  "stage": {
+                    "type": "integer"
+                  },
+                  "decisions": {
+                    "type": [
+                      "null",
+                      "array"
+                    ],
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "action": {
+                          "type": "string"
+                        },
+                        "from_state": {
+                          "type": "string"
+                        },
+                        "to_state": {
+                          "type": "string"
+                        },
+                        "from_stage": {
+                          "type": "integer"
+                        },
+                        "to_stage": {
+                          "type": "integer"
+                        },
+                        "from_revision": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "format": "uint64"
+                        },
+                        "principal_id": {
+                          "type": "string"
+                        },
+                        "actor_id": {
+                          "type": "string"
+                        },
+                        "at": {
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": "string"
+                        },
+                        "gate_overridden": {
+                          "type": "boolean"
+                        },
+                        "gate": {
+                          "type": [
+                            "null",
+                            "object"
+                          ],
+                          "properties": {
+                            "met": {
+                              "type": "boolean"
+                            },
+                            "rings": {
+                              "type": [
+                                "null",
+                                "array"
+                              ],
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "ring": {
+                                    "type": "string"
+                                  },
+                                  "targeted": {
+                                    "type": "boolean"
+                                  },
+                                  "gate": {
+                                    "type": [
+                                      "null",
+                                      "object"
+                                    ],
+                                    "properties": {
+                                      "min_verified_percent": {
+                                        "type": "integer"
+                                      },
+                                      "min_verified_devices": {
+                                        "type": "integer"
+                                      },
+                                      "max_failed_devices": {
+                                        "type": "integer"
+                                      }
+                                    },
+                                    "required": [
+                                      "min_verified_percent",
+                                      "min_verified_devices",
+                                      "max_failed_devices"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  "gate_met": {
+                                    "type": [
+                                      "null",
+                                      "boolean"
+                                    ]
+                                  },
+                                  "counts": {
+                                    "type": "object",
+                                    "properties": {
+                                      "devices": {
+                                        "type": "integer"
+                                      },
+                                      "verified": {
+                                        "type": "integer"
+                                      },
+                                      "pending": {
+                                        "type": "integer"
+                                      },
+                                      "conflict": {
+                                        "type": "integer"
+                                      },
+                                      "failed": {
+                                        "type": "integer"
+                                      },
+                                      "stale": {
+                                        "type": "integer"
+                                      },
+                                      "offline": {
+                                        "type": "integer"
+                                      },
+                                      "unknown": {
+                                        "type": "integer"
+                                      },
+                                      "files_reported": {
+                                        "type": "integer"
+                                      }
+                                    },
+                                    "required": [
+                                      "devices",
+                                      "verified",
+                                      "pending",
+                                      "conflict",
+                                      "failed",
+                                      "stale",
+                                      "offline",
+                                      "unknown",
+                                      "files_reported"
+                                    ],
+                                    "additionalProperties": false
+                                  }
+                                },
+                                "required": [
+                                  "ring",
+                                  "targeted",
+                                  "counts"
+                                ],
+                                "additionalProperties": false
+                              }
+                            }
+                          },
+                          "required": [
+                            "met",
+                            "rings"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "required": [
+                        "action",
+                        "to_state",
+                        "from_stage",
+                        "to_stage",
+                        "from_revision",
+                        "principal_id",
+                        "at",
+                        "reason"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "required": [
+                  "state",
+                  "stage",
+                  "decisions"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "id",
+              "access_point",
+              "bundles",
+              "rings",
+              "required_evidence",
+              "freshness"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "title": "FleetRolloutRecord",
+        "required": [
+          "tenant_id",
+          "kind",
+          "id",
+          "revision",
+          "spec"
+        ],
+        "additionalProperties": false
+      },
+      "FleetRolloutReport": {
+        "type": "object",
+        "properties": {
+          "rollout_id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0,
+            "format": "uint64"
+          },
+          "state": {
+            "type": "string"
+          },
+          "stage": {
+            "type": "integer"
+          },
+          "access_point": {
+            "type": "string"
+          },
+          "generated_at": {
+            "type": "string"
+          },
+          "rings": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "ring": {
+                  "type": "string"
+                },
+                "targeted": {
+                  "type": "boolean"
+                },
+                "gate": {
+                  "type": [
+                    "null",
+                    "object"
+                  ],
+                  "properties": {
+                    "min_verified_percent": {
+                      "type": "integer"
+                    },
+                    "min_verified_devices": {
+                      "type": "integer"
+                    },
+                    "max_failed_devices": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "min_verified_percent",
+                    "min_verified_devices",
+                    "max_failed_devices"
+                  ],
+                  "additionalProperties": false
+                },
+                "gate_met": {
+                  "type": [
+                    "null",
+                    "boolean"
+                  ]
+                },
+                "counts": {
+                  "type": "object",
+                  "properties": {
+                    "devices": {
+                      "type": "integer"
+                    },
+                    "verified": {
+                      "type": "integer"
+                    },
+                    "pending": {
+                      "type": "integer"
+                    },
+                    "conflict": {
+                      "type": "integer"
+                    },
+                    "failed": {
+                      "type": "integer"
+                    },
+                    "stale": {
+                      "type": "integer"
+                    },
+                    "offline": {
+                      "type": "integer"
+                    },
+                    "unknown": {
+                      "type": "integer"
+                    },
+                    "files_reported": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "devices",
+                    "verified",
+                    "pending",
+                    "conflict",
+                    "failed",
+                    "stale",
+                    "offline",
+                    "unknown",
+                    "files_reported"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "ring",
+                "targeted",
+                "counts"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "devices": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "device_id": {
+                  "type": "string"
+                },
+                "ring": {
+                  "type": "string"
+                },
+                "os": {
+                  "type": "string"
+                },
+                "targeted": {
+                  "type": "boolean"
+                },
+                "expected_digest": {
+                  "type": "string"
+                },
+                "state": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                },
+                "last_seen_at": {
+                  "type": [
+                    "null",
+                    "string"
+                  ]
+                },
+                "evidence": {
+                  "type": [
+                    "null",
+                    "array"
+                  ],
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string"
+                      },
+                      "required": {
+                        "type": "boolean"
+                      },
+                      "state": {
+                        "type": "string"
+                      },
+                      "outcome": {
+                        "type": "string"
+                      },
+                      "reason": {
+                        "type": "string"
+                      },
+                      "observed_at": {
+                        "type": [
+                          "null",
+                          "string"
+                        ]
+                      },
+                      "verification": {
+                        "type": "string"
+                      },
+                      "digest": {
+                        "type": "string"
+                      },
+                      "request_id": {
+                        "type": "string"
+                      },
+                      "record_id": {
+                        "type": "string"
+                      },
+                      "harness": {
+                        "type": "string"
+                      },
+                      "principal_id": {
+                        "type": "string"
+                      },
+                      "provider": {
+                        "type": "string"
+                      },
+                      "claim": {
+                        "type": "string"
+                      },
+                      "hook": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "required",
+                      "state"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "required": [
+                "device_id",
+                "ring",
+                "os",
+                "targeted",
+                "state",
+                "evidence"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "notices": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "title": "FleetRolloutReport",
+        "required": [
+          "rollout_id",
+          "revision",
+          "state",
+          "stage",
+          "access_point",
+          "generated_at",
+          "rings",
+          "devices",
+          "truncated"
+        ],
+        "additionalProperties": false
+      },
       "InspectionCoverage": {
         "type": "object",
         "properties": {
@@ -7942,6 +10133,1289 @@
           "python": "get_budget_status",
           "typescript": "getBudgetStatus"
         },
+        "x-aiplex-tenant-scoped": true
+      }
+    },
+    "/api/v1/fleet/devices": {
+      "get": {
+        "operationId": "listFleetDevices",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 100,
+              "maximum": 1000,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FleetDeviceList"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "operator",
+        "x-aiplex-clients": {
+          "go": "ListFleetDevices"
+        },
+        "x-aiplex-preconditions": [
+          {
+            "code": "INVALID_PAGE",
+            "status": 400,
+            "when": "limit or cursor is not valid."
+          }
+        ],
+        "x-aiplex-tenant-scoped": true
+      },
+      "post": {
+        "description": "Pins one agent identity binding to a device, a ring and an operating system. The device principal is derived from the binding; the body cannot supply it.",
+        "operationId": "enrollFleetDevice",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FleetEnrollRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FleetDeviceRecord"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "ETag": {
+                "description": "Quoted resource revision.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "admin",
+        "x-aiplex-clients": {
+          "go": "EnrollFleetDevice"
+        },
+        "x-aiplex-preconditions": [
+          {
+            "code": "INVALID_SPEC",
+            "status": 400,
+            "when": "The body is not a valid spec; details.field names the field."
+          },
+          {
+            "code": "FLEET_BINDING_NOT_FOUND",
+            "status": 400,
+            "when": "No such agent identity binding."
+          },
+          {
+            "code": "FLEET_BINDING_DISABLED",
+            "status": 409,
+            "when": "The binding is disabled."
+          },
+          {
+            "code": "FLEET_BINDING_UNSUITABLE",
+            "status": 409,
+            "when": "The binding does not name one workload principal."
+          },
+          {
+            "code": "FLEET_DEVICE_ALREADY_ENROLLED",
+            "status": 409,
+            "when": "The binding's principal is already enrolled."
+          },
+          {
+            "code": "FLEET_RING_RETIRED",
+            "status": 409,
+            "when": "The ring is retired; details.ring names it."
+          },
+          {
+            "code": "FLEET_UNAVAILABLE",
+            "status": 503,
+            "when": "The fleet resources cannot be read or written."
+          }
+        ],
+        "x-aiplex-tenant-scoped": true
+      }
+    },
+    "/api/v1/fleet/devices/{id}": {
+      "delete": {
+        "description": "Removes the device and, best effort, its current enrollment's evidence.",
+        "operationId": "deleteFleetDevice",
+        "parameters": [
+          {
+            "description": "One resource path segment; encode once, refuse traversal and nested path separators.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exact uint64 revision (optionally quoted). PUT 0 creates; replacement and DELETE require the current revision. DELETE must be positive; stale values return 409.",
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "pattern": "^(?:[0-9]+|\"[0-9]+\")$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "admin",
+        "x-aiplex-clients": {
+          "go": "DeleteFleetDevice"
+        },
+        "x-aiplex-preconditions": [
+          {
+            "code": "REVISION_REQUIRED",
+            "status": 428,
+            "when": "If-Match is missing or 0."
+          },
+          {
+            "code": "REVISION_CONFLICT",
+            "status": 409,
+            "when": "If-Match is not the current revision."
+          },
+          {
+            "code": "NOT_FOUND",
+            "status": 404,
+            "when": "No record has this ID."
+          },
+          {
+            "code": "FLEET_UNAVAILABLE",
+            "status": 503,
+            "when": "The fleet resources cannot be read or written."
+          }
+        ],
+        "x-aiplex-tenant-scoped": true
+      },
+      "get": {
+        "operationId": "getFleetDevice",
+        "parameters": [
+          {
+            "description": "One resource path segment; encode once, refuse traversal and nested path separators.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FleetDeviceDetail"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "ETag": {
+                "description": "Quoted resource revision.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "operator",
+        "x-aiplex-clients": {
+          "go": "GetFleetDevice"
+        },
+        "x-aiplex-preconditions": [
+          {
+            "code": "NOT_FOUND",
+            "status": 404,
+            "when": "No record has this ID."
+          },
+          {
+            "code": "FLEET_UNAVAILABLE",
+            "status": 503,
+            "when": "The fleet resources cannot be read or written."
+          }
+        ],
+        "x-aiplex-tenant-scoped": true
+      },
+      "put": {
+        "description": "Moves an enrolled device to another ring or operating system at its current revision. It cannot create a device; enrollment is the POST.",
+        "operationId": "updateFleetDevice",
+        "parameters": [
+          {
+            "description": "One resource path segment; encode once, refuse traversal and nested path separators.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exact uint64 revision (optionally quoted) of the current record. Required and positive: a missing or 0 value is 428 REVISION_REQUIRED, and a stale value is 409 REVISION_CONFLICT.",
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "pattern": "^(?:[0-9]+|\"[0-9]+\")$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FleetDeviceUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FleetDeviceRecord"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "ETag": {
+                "description": "Quoted resource revision.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "admin",
+        "x-aiplex-clients": {
+          "go": "UpdateFleetDevice"
+        },
+        "x-aiplex-preconditions": [
+          {
+            "code": "REVISION_REQUIRED",
+            "status": 428,
+            "when": "If-Match is missing or 0."
+          },
+          {
+            "code": "REVISION_CONFLICT",
+            "status": 409,
+            "when": "If-Match is not the current revision."
+          },
+          {
+            "code": "NOT_FOUND",
+            "status": 404,
+            "when": "No record has this ID."
+          },
+          {
+            "code": "INVALID_SPEC",
+            "status": 400,
+            "when": "The body is not a valid spec; details.field names the field."
+          },
+          {
+            "code": "FLEET_RING_RETIRED",
+            "status": 409,
+            "when": "The ring is retired; details.ring names it."
+          },
+          {
+            "code": "FLEET_UNAVAILABLE",
+            "status": 503,
+            "when": "The fleet resources cannot be read or written."
+          }
+        ],
+        "x-aiplex-tenant-scoped": true
+      }
+    },
+    "/api/v1/fleet/receipts": {
+      "post": {
+        "description": "One device or developer receipt, keyed by receipt_id. Sending the same receipt again returns 200 with replayed true and applied false; the same receipt_id with a different body is FLEET_RECEIPT_CONFLICT. The tenant, device and developer come from the verified credential, never the body.",
+        "operationId": "submitFleetReceipt",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FleetReceipt"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FleetReceiptResult"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "authenticated",
+        "x-aiplex-clients": {
+          "go": "SubmitFleetReceipt"
+        },
+        "x-aiplex-preconditions": [
+          {
+            "code": "FLEET_RECEIPT_INVALID",
+            "status": 400,
+            "when": "The body is not a valid receipt; details.field names the field."
+          },
+          {
+            "code": "FLEET_RECEIPT_CLOCK_SKEW",
+            "status": 400,
+            "when": "observed_at is more than five minutes ahead of the server."
+          },
+          {
+            "code": "FLEET_RECEIPT_TOO_OLD",
+            "status": 400,
+            "when": "observed_at is more than 30 days old."
+          },
+          {
+            "code": "FLEET_RECEIPT_CONFLICT",
+            "status": 409,
+            "when": "The receipt_id was already used for a different receipt."
+          },
+          {
+            "code": "FLEET_DEVICE_CREDENTIAL_REQUIRED",
+            "status": 403,
+            "when": "A device receipt was not sent with the device's agent identity binding credential."
+          },
+          {
+            "code": "FLEET_DEVICE_MISMATCH",
+            "status": 403,
+            "when": "device_id is not the caller's enrolled device."
+          },
+          {
+            "code": "FLEET_DEVICE_BINDING_MISMATCH",
+            "status": 403,
+            "when": "The credential is not the agent identity binding the device was enrolled with."
+          },
+          {
+            "code": "FLEET_DEVICE_NOT_ENROLLED",
+            "status": 403,
+            "when": "The caller is not an enrolled device, the enrollment predates agent identity bindings, or the device was removed or enrolled again while the receipt was recorded."
+          },
+          {
+            "code": "FLEET_DEVELOPER_CREDENTIAL_REQUIRED",
+            "status": 403,
+            "when": "Developer evidence was not sent with a developer's own credential."
+          },
+          {
+            "code": "FLEET_PRESENCE_REJECTED",
+            "status": 403,
+            "when": "The device is unknown or the presence code is not the current enrollment's."
+          },
+          {
+            "code": "FLEET_DEVICE_NOT_IN_ROLLOUT",
+            "status": 409,
+            "when": "An inference or content-policy receipt for a device no activated rollout covers."
+          },
+          {
+            "code": "FLEET_SIGN_IN_REQUIRED",
+            "status": 409,
+            "when": "An exchange receipt before a sign-in from this device."
+          },
+          {
+            "code": "USAGE_LEDGER_UNAVAILABLE",
+            "status": 503,
+            "when": "The usage ledger cannot confirm the exchange."
+          },
+          {
+            "code": "FLEET_EVIDENCE_BUSY",
+            "status": 503,
+            "when": "Concurrent receipts kept colliding; retry."
+          },
+          {
+            "code": "FLEET_UNAVAILABLE",
+            "status": 503,
+            "when": "The fleet resources cannot be read or written."
+          }
+        ],
+        "x-aiplex-tenant-scoped": true
+      }
+    },
+    "/api/v1/fleet/rings": {
+      "get": {
+        "operationId": "listFleetRings",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 100,
+              "maximum": 1000,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FleetRingList"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "operator",
+        "x-aiplex-clients": {
+          "go": "ListFleetRings"
+        },
+        "x-aiplex-preconditions": [
+          {
+            "code": "INVALID_PAGE",
+            "status": 400,
+            "when": "limit or cursor is not valid."
+          }
+        ],
+        "x-aiplex-tenant-scoped": true
+      }
+    },
+    "/api/v1/fleet/rings/{id}": {
+      "delete": {
+        "description": "Removes a retired ring that no rollout (in any state) and no device lists.",
+        "operationId": "deleteFleetRing",
+        "parameters": [
+          {
+            "description": "One resource path segment; encode once, refuse traversal and nested path separators.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exact uint64 revision (optionally quoted). PUT 0 creates; replacement and DELETE require the current revision. DELETE must be positive; stale values return 409.",
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "pattern": "^(?:[0-9]+|\"[0-9]+\")$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "admin",
+        "x-aiplex-clients": {
+          "go": "DeleteFleetRing"
+        },
+        "x-aiplex-preconditions": [
+          {
+            "code": "REVISION_REQUIRED",
+            "status": 428,
+            "when": "If-Match is missing or 0."
+          },
+          {
+            "code": "REVISION_CONFLICT",
+            "status": 409,
+            "when": "If-Match is not the current revision."
+          },
+          {
+            "code": "NOT_FOUND",
+            "status": 404,
+            "when": "No record has this ID."
+          },
+          {
+            "code": "FLEET_RING_NOT_RETIRED",
+            "status": 409,
+            "when": "The ring is not retired; details.ring names it. Checked after If-Match."
+          },
+          {
+            "code": "FLEET_RING_IN_USE",
+            "status": 409,
+            "when": "A rollout in any state, or an enrolled device, lists the ring, or the check could not be completed; details.ring names it."
+          },
+          {
+            "code": "FLEET_UNAVAILABLE",
+            "status": 503,
+            "when": "The fleet resources cannot be read or written."
+          }
+        ],
+        "x-aiplex-tenant-scoped": true
+      },
+      "get": {
+        "operationId": "getFleetRing",
+        "parameters": [
+          {
+            "description": "One resource path segment; encode once, refuse traversal and nested path separators.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FleetRingRecord"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "ETag": {
+                "description": "Quoted resource revision.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "operator",
+        "x-aiplex-clients": {
+          "go": "GetFleetRing"
+        },
+        "x-aiplex-preconditions": [
+          {
+            "code": "NOT_FOUND",
+            "status": 404,
+            "when": "No record has this ID."
+          }
+        ],
+        "x-aiplex-tenant-scoped": true
+      },
+      "put": {
+        "description": "Create at revision 0 or replace the complete ring at its current revision. Setting retired true takes the ring out of new rollouts, enrollments and moves; setting it false brings it back.",
+        "operationId": "putFleetRing",
+        "parameters": [
+          {
+            "description": "One resource path segment; encode once, refuse traversal and nested path separators.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exact uint64 revision (optionally quoted). PUT 0 creates; replacement and DELETE require the current revision. DELETE must be positive; stale values return 409.",
+            "in": "header",
+            "name": "If-Match",
+            "required": false,
+            "schema": {
+              "pattern": "^(?:[0-9]+|\"[0-9]+\")$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FleetRing"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FleetRingRecord"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "ETag": {
+                "description": "Quoted resource revision.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "admin",
+        "x-aiplex-clients": {
+          "go": "PutFleetRing"
+        },
+        "x-aiplex-preconditions": [
+          {
+            "code": "INVALID_REVISION",
+            "status": 400,
+            "when": "If-Match is not a revision."
+          },
+          {
+            "code": "INVALID_SPEC",
+            "status": 400,
+            "when": "The body is not a valid spec; details.field names the field."
+          },
+          {
+            "code": "REVISION_CONFLICT",
+            "status": 409,
+            "when": "If-Match is not the current revision."
+          },
+          {
+            "code": "FLEET_UNAVAILABLE",
+            "status": 503,
+            "when": "The fleet resources cannot be read or written."
+          }
+        ],
+        "x-aiplex-tenant-scoped": true
+      }
+    },
+    "/api/v1/fleet/rollouts": {
+      "get": {
+        "operationId": "listFleetRollouts",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 100,
+              "maximum": 1000,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FleetRolloutList"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "operator",
+        "x-aiplex-clients": {
+          "go": "ListFleetRollouts"
+        },
+        "x-aiplex-preconditions": [
+          {
+            "code": "INVALID_PAGE",
+            "status": 400,
+            "when": "limit or cursor is not valid."
+          }
+        ],
+        "x-aiplex-tenant-scoped": true
+      }
+    },
+    "/api/v1/fleet/rollouts/{id}": {
+      "delete": {
+        "description": "Removes a preparing, completed or rolled back rollout and releases its claims.",
+        "operationId": "deleteFleetRollout",
+        "parameters": [
+          {
+            "description": "One resource path segment; encode once, refuse traversal and nested path separators.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exact uint64 revision (optionally quoted). PUT 0 creates; replacement and DELETE require the current revision. DELETE must be positive; stale values return 409.",
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "pattern": "^(?:[0-9]+|\"[0-9]+\")$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "admin",
+        "x-aiplex-clients": {
+          "go": "DeleteFleetRollout"
+        },
+        "x-aiplex-preconditions": [
+          {
+            "code": "REVISION_REQUIRED",
+            "status": 428,
+            "when": "If-Match is missing or 0."
+          },
+          {
+            "code": "REVISION_CONFLICT",
+            "status": 409,
+            "when": "If-Match is not the current revision."
+          },
+          {
+            "code": "NOT_FOUND",
+            "status": 404,
+            "when": "No record has this ID."
+          },
+          {
+            "code": "FLEET_ROLLOUT_ACTIVE",
+            "status": 409,
+            "when": "The rollout is active, paused or rolling back."
+          },
+          {
+            "code": "FLEET_UNAVAILABLE",
+            "status": 503,
+            "when": "The fleet resources cannot be read or written."
+          }
+        ],
+        "x-aiplex-tenant-scoped": true
+      },
+      "get": {
+        "operationId": "getFleetRollout",
+        "parameters": [
+          {
+            "description": "One resource path segment; encode once, refuse traversal and nested path separators.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FleetRolloutRecord"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "ETag": {
+                "description": "Quoted resource revision.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "operator",
+        "x-aiplex-clients": {
+          "go": "GetFleetRollout"
+        },
+        "x-aiplex-preconditions": [
+          {
+            "code": "NOT_FOUND",
+            "status": 404,
+            "when": "No record has this ID."
+          }
+        ],
+        "x-aiplex-tenant-scoped": true
+      },
+      "put": {
+        "description": "Without a positive If-Match this creates the rollout: it is saved as preparing, takes one claim per ring and operating system, and is activated in one revision-checked write (revision 2). Repeating the same create resumes an interrupted one. With If-Match it updates the editable fields of the rollout; the server owns status.",
+        "operationId": "putFleetRollout",
+        "parameters": [
+          {
+            "description": "One resource path segment; encode once, refuse traversal and nested path separators.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exact uint64 revision (optionally quoted). PUT 0 creates; replacement and DELETE require the current revision. DELETE must be positive; stale values return 409.",
+            "in": "header",
+            "name": "If-Match",
+            "required": false,
+            "schema": {
+              "pattern": "^(?:[0-9]+|\"[0-9]+\")$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FleetRollout"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FleetRolloutRecord"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "ETag": {
+                "description": "Quoted resource revision.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "admin",
+        "x-aiplex-clients": {
+          "go": "PutFleetRollout"
+        },
+        "x-aiplex-preconditions": [
+          {
+            "code": "INVALID_REVISION",
+            "status": 400,
+            "when": "If-Match is not a revision."
+          },
+          {
+            "code": "INVALID_SPEC",
+            "status": 400,
+            "when": "The body is not a valid spec; details.field names the field."
+          },
+          {
+            "code": "REVISION_CONFLICT",
+            "status": 409,
+            "when": "If-Match is not the current revision."
+          },
+          {
+            "code": "FLEET_CONTENT_POLICY_UNKNOWN",
+            "status": 409,
+            "when": "Create only: content_policy does not match a stored hook policy, its current revision, a hook in it and a phase that hook runs on; details.reason says which."
+          },
+          {
+            "code": "FLEET_RING_RETIRED",
+            "status": 409,
+            "when": "Create only: a ring in the rollout is retired; details.ring names it."
+          },
+          {
+            "code": "FLEET_ROLLOUT_OVERLAP",
+            "status": 409,
+            "when": "Create only: another rollout that is not completed or rolled back covers a ring and operating system; details.ring and details.os name them."
+          },
+          {
+            "code": "FLEET_ROLLOUT_EXISTS",
+            "status": 409,
+            "when": "Create only: a rollout with this ID and a different spec exists, or the same spec exists and has moved on; details.state names its state."
+          },
+          {
+            "code": "FLEET_ROLLOUT_INTERRUPTED",
+            "status": 409,
+            "when": "Create only: the rollout could not finish activating; repeat the same create to resume it."
+          },
+          {
+            "code": "FLEET_ROLLOUT_PREPARING",
+            "status": 409,
+            "when": "Update only: the rollout is still preparing; repeat the create to finish it."
+          },
+          {
+            "code": "FLEET_ROLLOUT_IMMUTABLE",
+            "status": 409,
+            "when": "Update only: the body changes a field that cannot change, such as content_policy."
+          },
+          {
+            "code": "NOT_FOUND",
+            "status": 404,
+            "when": "Update only: no rollout has this ID."
+          },
+          {
+            "code": "FLEET_UNAVAILABLE",
+            "status": 503,
+            "when": "The fleet resources cannot be read or written."
+          }
+        ],
+        "x-aiplex-tenant-scoped": true
+      }
+    },
+    "/api/v1/fleet/rollouts/{id}/decisions": {
+      "post": {
+        "description": "Apply one decision (promote, pause, resume, rollback or complete) to the rollout at its current revision. A promotion needs the gate of the ring it leaves to be met unless override_gate is set with a reason.",
+        "operationId": "decideFleetRollout",
+        "parameters": [
+          {
+            "description": "One resource path segment; encode once, refuse traversal and nested path separators.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exact uint64 revision (optionally quoted) of the current record. Required and positive: a missing or 0 value is 428 REVISION_REQUIRED, and a stale value is 409 REVISION_CONFLICT.",
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "pattern": "^(?:[0-9]+|\"[0-9]+\")$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FleetDecisionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FleetDecisionResult"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "ETag": {
+                "description": "Quoted resource revision.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "admin",
+        "x-aiplex-clients": {
+          "go": "DecideFleetRollout"
+        },
+        "x-aiplex-preconditions": [
+          {
+            "code": "REVISION_REQUIRED",
+            "status": 428,
+            "when": "If-Match is missing or 0."
+          },
+          {
+            "code": "REVISION_CONFLICT",
+            "status": 409,
+            "when": "If-Match is not the current revision."
+          },
+          {
+            "code": "NOT_FOUND",
+            "status": 404,
+            "when": "No record has this ID."
+          },
+          {
+            "code": "FLEET_DECISION_INVALID",
+            "status": 400,
+            "when": "The body is not a valid decision; details.field names the field."
+          },
+          {
+            "code": "FLEET_GATE_UNMET",
+            "status": 409,
+            "when": "A ring gate is not met; details.gate is the gate result."
+          },
+          {
+            "code": "FLEET_TRANSITION_INVALID",
+            "status": 409,
+            "when": "The action is not allowed in the rollout's state, including every action while it is preparing; details.state and details.action say which."
+          },
+          {
+            "code": "FLEET_ROLLBACK_UNAVAILABLE",
+            "status": 409,
+            "when": "A bundle has no previous_digest to roll back to."
+          },
+          {
+            "code": "FLEET_UNAVAILABLE",
+            "status": 503,
+            "when": "The fleet resources cannot be read or written."
+          }
+        ],
+        "x-aiplex-tenant-scoped": true
+      }
+    },
+    "/api/v1/fleet/rollouts/{id}/status": {
+      "get": {
+        "operationId": "getFleetRolloutStatus",
+        "parameters": [
+          {
+            "description": "One resource path segment; encode once, refuse traversal and nested path separators.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FleetRolloutReport"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIError"
+                }
+              }
+            },
+            "description": "Structured refusal; no success should be inferred from an unavailable dependency."
+          }
+        },
+        "x-aiplex-access": "operator",
+        "x-aiplex-clients": {
+          "go": "FleetRolloutStatus"
+        },
+        "x-aiplex-preconditions": [
+          {
+            "code": "NOT_FOUND",
+            "status": 404,
+            "when": "No record has this ID."
+          },
+          {
+            "code": "FLEET_UNAVAILABLE",
+            "status": 503,
+            "when": "The fleet resources cannot be read or written."
+          }
+        ],
         "x-aiplex-tenant-scoped": true
       }
     },

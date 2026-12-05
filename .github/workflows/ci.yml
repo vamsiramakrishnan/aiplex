@@ -159,6 +159,11 @@ jobs:
       - name: Go test
         run: go test ./... -v -count=1 -race
 
+      - name: Fleet file readable by one user (as root, two local accounts)
+        run: |
+          sudo env "PATH=$PATH" GOCACHE="$RUNNER_TEMP/gocache-root" GOMODCACHE="$(go env GOMODCACHE)" \
+            go test -count=1 -v -run TwoLocalUsers ./pkg/mdm ./cmd/aiplex-cli
+
       - name: Build API
         run: go build -trimpath -o bin/aiplex-api ./cmd/aiplex-api
 

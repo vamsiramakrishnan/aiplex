@@ -29,6 +29,7 @@ export const NAV_SPEC: readonly NavSpec[] = [
   { to: '/networking', label: 'Networking', purpose: 'Profiles & plans', group: 'Governance', need: 'operator' },
   { to: '/tenants', label: 'Tenants', purpose: 'Multi-tenant fleet', group: 'Operations', need: 'admin', deploymentOnly: true },
   { to: '/agents', label: 'Agents', purpose: 'Caller identities', group: 'Operations', need: 'operator' },
+  { to: '/fleet', label: 'Fleet', purpose: 'Rollouts & device evidence', group: 'Operations', need: 'operator' },
   { to: '/identity/users', label: 'User identity', group: 'Operations', need: 'operator' },
   { to: '/platform', label: 'Platform', purpose: 'Storage & health', group: 'Operations', need: 'operator' },
   { to: '/dashboard', label: 'Dashboard', group: 'Operations', need: 'admin', deploymentOnly: true },

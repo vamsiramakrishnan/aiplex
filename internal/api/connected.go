@@ -110,6 +110,11 @@ type ConnectedHandler struct {
 	// X-AIPlex-Tags header). Nil allows no caller-supplied tags.
 	Tags *TagPolicy
 
+	// fleetClock and fleetRandom let tests control fleet time and presence
+	// codes. Nil uses the wall clock and crypto/rand.
+	fleetClock  func() time.Time
+	fleetRandom io.Reader
+
 	// Request body bounds; <= 0 uses standard defaults (1 MiB control, 8 MiB model/agent).
 	MaxControlBodyBytes int64
 	MaxModelBodyBytes   int64
