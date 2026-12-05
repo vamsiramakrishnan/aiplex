@@ -33,7 +33,9 @@ Errors are `*aiplex.Error` values carrying the API's `code`, `message` and HTTP 
 
 ## Coverage
 
-The client has methods for the catalog, instances, agents, the identity features, model surfaces, access points and the overview, the usage ledger, QuotaPlex inspection and administration, and the connected-module resources. The source is in [`sdk/aiplex`](https://github.com/vamsiramakrishnan/aiplex/tree/main/sdk/aiplex); each file's package comments document its methods, and `go doc` lists them:
+The client has methods for the catalog, instances, agents, the identity features, model surfaces, access points and the overview, the usage ledger, QuotaPlex inspection and administration, and the connected-module resources. Use `PreviewInspection` for a route’s current policy, `ExplainRequest` for the receipt of a call that ran, and `FleetRolloutStatus` for the per-ring counts that govern promotion. [Inspection and request evidence](../library/inspection-and-request-evidence.md) · [Fleet API](../library/fleet-rollouts.md#routes)
+
+The source is in [`sdk/aiplex`](https://github.com/vamsiramakrishnan/aiplex/tree/main/sdk/aiplex); each file's package comments document its methods, and `go doc` lists them:
 
 ```bash
 go doc github.com/vamsiramakrishnan/aiplex/sdk/aiplex

@@ -19,6 +19,8 @@ Connect agents, models, tools and harnesses with AIPlex. [Start the local stack]
 
 - [Create a team access point](./guides/access-points.md) to choose which callers can reach its models, MCP tools and skill manifests.
 - [Set a shared budget](./guides/quotaplex.md) to cap spend across supported managed calls. Try a model and a tool against the same allowance.
+- [Stage a fleet rollout](./library/fleet-rollouts.md) to see which enrolled laptops meet the gate for the next ring.
+- [Explain a managed request](./library/inspection-and-request-evidence.md) to see which hook ran, under which policy revision, and what it decided.
 - [Inspect usage](./library/usage-ledger.md) to find who made a call, what it consumed and which costs are known.
 - [Follow a request](./concepts/request-path.md) to see where the managed API and Envoy enforce policy.
 

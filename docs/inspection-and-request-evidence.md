@@ -11,7 +11,7 @@ aiplex inspection preview --access-point ide --model gemini-pro
 aiplex inspection preview --access-point ide --connection github -o json
 ```
 
-`coverage` describes the wire adapters compiled into the running API. `preview` uses the current tenant’s saved hook policies and access-point configuration. It reports the ordered hooks, their policy revisions, fail-open settings, effective treatment of uninspectable input, non-text parts and streamed responses. An access-point model includes the policies of **every configured backend**, including fallback backends. The gateway runs the resolved chain on the request before choosing a backend. A direct surface resolves its tenant and surface hooks. A direct tool connection resolves its tenant and connection hooks. A tool binding on an access point adds the point’s hooks.
+`coverage` describes the wire adapters compiled into the running API. `preview` uses the current tenant’s saved hook policies and access-point configuration. It reports the ordered hooks, their policy revisions, fail-open settings, effective treatment of uninspectable input, non-text parts and streamed responses. An access-point model includes the policies of **every configured backend**, including fallback backends. The first attempt that reaches the request hooks runs them before provider dispatch. Later attempts reuse the inspected request when the body is compatible. A direct surface resolves its tenant and surface hooks. A direct tool connection resolves its tenant and connection hooks. A tool binding on an access point adds the point’s hooks.
 
 InspectionPlex is included in the default module list. Deployments that supply an explicit `AIPLEX_MODULES` list must include `inspectionplex` to serve catalog and preview requests. The existing workload hook pipeline enforces its configured policies independently of the discovery module.
 
@@ -39,19 +39,31 @@ Use the gateway’s `X-Aiplex-Request-Id` response value. The CLI, Console and S
 | `delivery=unknown` | The gateway has no end-client receipt proving delivery. A successful HTTP status or provider response cannot establish stream completion at the client. |
 | `usage_bound` | `recorded` means saved counters with no incomplete-bound qualifier. `lower_bound`, `partial` and `ambiguous` preserve ledger uncertainty. Missing usage is `unknown`. Present zero counters are valid evidence. |
 | `quota_state` | Current QuotaPlex state for a separately authorized attempt lookup. `unknown` covers absent receipts, unavailable quota data and undisclosed attempts. A reservation or settlement is accounting evidence. |
-| `inspection` | The redacted hook summary recorded during this exchange, including skipped, denied or errored decisions when present. Each hook result carries the `policy_revision` it ran from, or none when the revision is unknown (absent is never a match; synthetic policy results have none). Content and credentials are excluded. |
+| `inspection` | The gateway’s hook decisions, phases, rule counts and policy revisions for this exchange. Historical results and synthetic gateway decisions can lack a revision. The receipt excludes content and credentials. |
 
 The endpoint bounds correlation at 64 ledger reads and 128 visible records. When `truncated` is true, repeat the lookup for a specific child. An empty result means the retained ledger has no visible managed exchange for that ID. Calls that bypass AIPlex, delayed or failed ledger writes and retention expiry can yield empty results. Correlation describes visible recorded relationships. It does not certify the absence of other execution.
 
 ## Verify a named inspection policy
 
-For a rollout rehearsal, save the access point, hook name, policy revision, phase and expected rule from the approved configuration. Send an approved synthetic fixture through that access point with the enrolled user’s identity. Use its request ID to read the managed exchange. A generic `deny` can come from a size limit, an unsupported wire or another policy.
+For a Fleet rehearsal, send a synthetic test case through the rollout’s access point as the developer who signed in on the device. Set `REQUEST_ID` to the gateway’s `X-Aiplex-Request-Id` response header value. Inspect the exchange, then submit the ID as that developer.
 
-For example, a sensitive-data rehearsal for the Model Armor hook `privacy/armor` at revision 7 expects a result with `id=privacy/armor`, `policy_revision=7`, the selected phase, `decision=deny` and a positive `sdp_match` rule count. `model_armor_match` identifies a different filter match. `sdp_no_match` records the configured detector’s result on the inspected input. The revision identifies the AIPlex policy loaded for the call. A separately administered Google template can change under the same resource name.
+```sh
+aiplex requests explain "$REQUEST_ID" -o json
+aiplex fleet report content-policy --request-id "$REQUEST_ID"
+```
 
-Each new exchange stores an overall decision and whether any hook failed open, including outcomes outside its 64 retained detail rows. `inspection.omitted_results` counts discarded detail rows. When the expected result is absent from a truncated summary or an older row lacks a revision, the named claim remains unverified. Looking up today’s policy cannot recover historical evidence.
+Fleet requires exactly one managed LLMPlex record for the same tenant, developer, access point and request ID. Matching multiple records returns `EXCHANGE_AMBIGUOUS`.
 
-On a routed request the summary covers evaluated attempts. `delivery=withheld` describes the attempt selected to answer. A denial on an earlier attempt can coexist with a successful fallback. For a rehearsal that requires attributing final withholding to one named rule, use a single-attempt route or independent per-attempt evidence. A client delivery receipt and a managed hook result establish different facts.
+| Rollout configuration | What earns an `enforced` receipt |
+| --- | --- |
+| No `content_policy` | A retained result shows a configured hook denied the exchange. Fleet records `hook_denied` and the hook ID. A size limit qualifies. A synthetic gateway refusal on its own yields `UNRELATED_DENY`. |
+| Named `content_policy` | One retained result matches the rollout’s `policy/hook` ID, policy revision and phase, with `decision=deny` and a positive count for the expected rule. Fleet records `rule_matched` and the hook ID. |
+
+For example, pin the Model Armor hook `privacy/armor` at revision 7 with phase `request` and rule `sdp_match`. Check the positive case with a synthetic sensitive-data sample and a negative control that trips only a size limit. The positive case should earn `rule_matched`. The size-limit case should yield `UNRELATED_DENY`. Model Armor reports `model_armor_match` for a different filter match and `sdp_no_match` when the sensitive-data detector found no match. The revision identifies the AIPlex policy used for that call. An administrator can change the Google template under the same resource name. Verification against a live Model Armor template requires running the rehearsal in that deployment.
+
+The aggregate decision and fail-open flag cover every evaluated hook result. The gateway retains up to 64 details in execution order, prioritizing denials and other consequential outcomes when full. `inspection.omitted_results` counts discarded details. A missing result or unknown revision leaves a named claim unverified. A later policy edit cannot supply the missing evidence.
+
+Use a single-attempt route for a response-phase rehearsal. A routed receipt combines hook results across attempts. On new records, `inspection.response_withheld` describes only the attempt selected to answer. For example, a discarded backend can record a denial while a fallback succeeds. With multiple attempts, an otherwise qualifying response denial alone yields `MULTIPLE_ATTEMPTS` for both generic and named rehearsals because the detail has no attempt ID. A qualifying request-phase denial can still establish the claim. See [Fleet rehearsal outcomes](fleet-rollouts.md#content-policy-rehearsal).
 
 ## Recover a control-plane write
 
