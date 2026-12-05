@@ -16,6 +16,7 @@ description: Task-oriented guides for each module and for identity.
 
 | Guide | Covers |
 | --- | --- |
+| [InspectionPlex](../library/inspection-and-request-evidence.md) | Preview a route’s hooks and use a managed request ID to inspect the policy revision, rule and outcome |
 | [QuotaPlex](./quotaplex.md) | Shared budgets, admission, settlement and recovery |
 | [SkillsPlex](./skillsplex.md) | Skill discovery and reported invocation history |
 | [Access points and the single pane](./access-points.md) | One URL in front of models, tools and skills; `aiplex who` and `aiplex connect` |

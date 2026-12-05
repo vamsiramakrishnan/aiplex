@@ -43,6 +43,9 @@ Updates to revisioned resources send the current revision in `If-Match`. A stale
 | `/api/v1/catalog`, `/api/v1/instances`, `/healthz` and others | Template catalog, deployed instances, probes, dashboard | [Platform](./platform.md) |
 | `/api/v1/agents` | Agent registration and permissions | [Identity: agents](./identity-agents.md) |
 | `/api/v1/usage` | Usage ledger records, summary, prices | [Usage](./usage.md) |
+| `GET /api/v1/usage/requests/{id}/explanation` | Look up visible managed exchanges by request ID, including their inspection receipts | [Request evidence](../library/inspection-and-request-evidence.md#follow-a-managed-exchange) |
+| `/api/v1/inspection` | Read adapter coverage or preview the effective policy for a stored route | [Route preview](../library/inspection-and-request-evidence.md#check-a-stored-route) |
+| `/api/v1/fleet` | Manage rings and enrollments, record evidence, and decide whether to advance a rollout | [Routes and roles](../library/fleet-rollouts.md#routes) |
 | `/api/v1/access-points` | Access point management | [Access points](./access-points.md) |
 | `/api/v1/overview` | Single pane: callers, access points, connect | [Overview pane](./overview-pane.md) |
 | `/api/v1/iam` | Roles, role bindings, principal validation, native governance | [IAM](./iam.md), [Identity: agents](./identity-agents.md) |

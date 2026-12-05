@@ -103,6 +103,7 @@ const sidebars: SidebarsConfig = {
         },
         L('request-lifecycle', 'Request lifecycle (order of checks)'),
         L('request-hooks', 'Request hooks'),
+        L('inspection-and-request-evidence', 'InspectionPlex and request evidence'),
         L('enforced-egress', 'Enforce model and tool traffic'),
         L('enterprise-enforcement', 'Enterprise tenants and delegation'),
         L('tenant-authority', 'Tenant authority and suspension'),

@@ -1,20 +1,8 @@
 # Fleet rollouts and device evidence
 
-Use fleet rollouts to retrofit an existing developer estate in stages. Your MDM product (Jamf, Kandji, Intune or Fleet) delivers the enrollment bundle. AIPlex records:
+Your MDM delivers the approved bundle and runs the device checks. Fleet records which enrolled laptops report the expected files, which developers present their enrollment codes, and which managed exchanges the usage ledger verifies. Operators review the results by ring. Administrators record the decision to promote, pause or roll back the rollout.
 
-- which devices are enrolled;
-- which bundle each ring should have;
-- the evidence each device returns;
-- the operator decisions that move a rollout forward or back.
-
-Use the fleet view to answer four questions:
-
-- which laptops received the bundle;
-- which developers completed sign-in;
-- which harness made a managed model turn;
-- which devices need attention.
-
-Fleet rollouts do not deliver files, run commands on devices or change network policy. They record and check evidence.
+For an existing estate, select a canary with previously configured laptops for each OS and harness you deploy. Enroll each laptop with its own binding and compare the ring's enrolled count with your MDM assignment list. An unenrolled laptop is absent from the gate denominator. On the canary, preview the file changes, resolve conflicts with the policy owner, and check the effective CLI context in the developer's regular shell. Keep the current and previous approved bundles for the upgrade and rollback. See [enrolling an existing laptop fleet](integrations-iap-wif-envoylite-mdm.md#enrolling-an-existing-laptop-fleet).
 
 ## Resources
 
@@ -42,7 +30,7 @@ Rings, rollouts and enrolled devices are revisioned. Writes take the revision in
 }
 ```
 
-The gate is checked over the ring's devices that receive the desired bundle:
+The gate counts every enrolled device in the ring whose OS has a rollout bundle, including devices that have never reported. A ring passes when it meets all three thresholds.
 
 - `min_verified_percent` (1–100) of them must be verified;
 - at least `min_verified_devices` (1 or more) must be verified, so an empty ring never passes;
@@ -211,8 +199,8 @@ Each kind of evidence is recorded and evaluated separately. A device that passes
 | Kind | Reported by | Checked by AIPlex | What it shows |
 | --- | --- | --- | --- |
 | `files` | Device credential | No: an authenticated report of local state | The device's `aiplex mdm verify` result: bundle digest and per-path actions. |
-| `sign_in` | Developer credential, with the device's presence code | The developer's identity is verified; the context check is reported | A developer signed in to this deployment on this device. The report also says whether the CLI context on the device matches the bundle (`aiplex mdm verify-user`). |
-| `inference` | Developer credential, with the device's presence code | Yes: against the usage ledger | A managed LLMPlex exchange at the rollout's access point, made by the developer who signed in on this device. |
+| `sign_in` | Developer credential, with the device's presence code | AIPlex verifies the credential and enrollment code | The authenticated developer presented this enrollment's code. The CLI reports whether its effective context matches the bundle (`aiplex mdm verify-user`). |
+| `inference` | Developer credential, with the device's presence code | Yes: against the usage ledger | A completed managed LLMPlex exchange at the rollout's access point under the principal on the enrollment's sign-in receipt. The developer supplies the harness label. |
 | `content_policy` | Developer credential, with the device's presence code | Yes: against the usage ledger | A rehearsal exchange at the rollout's access point that a managed hook denied. The claim is either generic or names a rule. See [Content-policy rehearsal](#content-policy-rehearsal). |
 | `network` | Device credential | No: AIPlex cannot observe network policy | The device's probe of a direct connection to a provider. |
 
@@ -292,7 +280,7 @@ The exchange counts as `inference` evidence only when all of these hold:
 - the record was made by AIPlex (`source: managed`), not reported by a client;
 - its plane is `llmplex`;
 - its access point is the rollout's;
-- its requester is the developer who signed in on the device;
+- its requester matches the developer principal on the enrollment's current sign-in receipt;
 - it completed (`status: ok`).
 
 For a content-policy rehearsal the lookup must also match exactly one such record. More than one managed LLMPlex record at the rollout's access point with the same tenant, principal and request ID is `EXCHANGE_AMBIGUOUS`, and the claim is unverified.
@@ -313,7 +301,7 @@ A content-policy rehearsal is looked up the same way, and then judged on the hoo
 
 ### Content-policy rehearsal
 
-A rehearsal sends a request that a managed hook is meant to deny, and reports its request ID. The evidence comes from the hook results in the managed usage ledger record for that request, the same results that [InspectionPlex shows as `inspection`](inspection-and-request-evidence.md#follow-a-managed-exchange). Each result carries the hook ID (`policy/hook`), phase, decision, matched rules and the `policy_revision` the hook ran from. AIPlex does not read any content.
+A rehearsal sends a request that a managed hook is meant to deny, and reports its request ID. The evidence comes from the hook results in the managed usage ledger record for that request, the same results that [InspectionPlex shows as `inspection`](inspection-and-request-evidence.md#follow-a-managed-exchange). Fleet checks the retained hook ID (`policy/hook`), phase, decision, rule counts and execution-time `policy_revision`. The ledger receipt contains metadata. Historical and synthetic results can lack a revision.
 
 There are two kinds of claim.
 
@@ -330,11 +318,11 @@ There are two kinds of claim.
 - It is set at create and cannot change afterward (`409 FLEET_ROLLOUT_IMMUTABLE` for any change, addition or removal).
 - Create checks it against the tenant's stored hook policies. The policy must exist, its current revision must equal `policy_revision`, it must contain the hook, and the hook must run in that phase. Otherwise the create is refused with `409 FLEET_CONTENT_POLICY_UNKNOWN`, and `details.reason` is `policy_not_found`, `revision_mismatch`, `hook_not_found` or `phase_not_configured`. If the policies cannot be read the create is `503 FLEET_UNAVAILABLE` and nothing is stored. An invalid field is `400 INVALID_SPEC` with `details.field` such as `content_policy.rule`.
 
-The named claim is `rule_matched`. It needs all of these on the same hook result, never combined from different results: the named hook ID, the named phase, the decision `deny`, the named rule with a match count above 0 and the rollout's policy revision. A size-limit denial never satisfies it. Anything else leaves the claim unverified, with one reason:
+For a `rule_matched` claim, one retained result must contain the named hook, phase, policy revision, a `deny` decision and a positive match count for the named rule. A `max_chars` denial satisfies a rollout that names that size-limit rule. The same denial gives `UNRELATED_DENY` for a rollout that names Model Armor’s `sdp_match`. Reasons for unverified claims include the following.
 
 | Reason | Means |
 | --- | --- |
-| `HOOK_RESULT_MISSING` | The record has no result for the named hook in the named phase and no denial at all. The result may have been omitted, or the record kept only the first 64 results. |
+| `HOOK_RESULT_MISSING` | The retained results contain neither the named hook in the named phase nor a denial. The ledger keeps up to 64 results, prioritizing denials and response withholding on overflow. Check `inspection.omitted_results` in the request explanation. |
 | `UNRELATED_DENY` | Something else denied: another hook, another phase, another rule (including a size limit), or a synthetic `policy` result. It is also the reason when the named hook's result is absent but another result denied. |
 | `POLICY_REVISION_UNKNOWN` | The named hook's result has no `policy_revision`, as in an older record. Absent is never a match. |
 | `POLICY_REVISION_MISMATCH` | The named hook ran from another policy revision than the rollout names. |
@@ -350,7 +338,7 @@ What it does not establish: a verified named claim says the named hook, at the n
 
 Both kinds of evidence are shown on the device status with `claim` (`hook_denied` or `rule_matched`) and the `hook`. The rule, phase and policy revision come from the rollout. Stored content-policy evidence also keeps the rule it was judged against, and it counts only for a rollout that names that same rule, or none for a generic rehearsal. A rehearsal recorded under an earlier rollout with another rule, another revision or no rule shows its claim but stays `pending` with `RULE_NOT_REHEARSED` until the current rollout's rule is rehearsed. Set `content_policy` in the rollout body, for example in the file passed to `aiplex fleet rollouts create -f`. The receipt answer also carries `claim` and `hook`, and a replay repeats them. `aiplex fleet rollouts status` and `aiplex fleet devices get` print the named rule, hook, phase and revision from the rollout, and the Console's rollout detail shows them. The Console's device page names the rollout and the hook, because the device record carries only the rollout ID.
 
-Fleet rechecks the access point when it evaluates stored evidence. After a device moves, a successful inference or rehearsal at its former access point stays pending with `WRONG_ACCESS_POINT` until the device supplies evidence from the destination. Inference and content-policy evidence must be newer than the device's file convergence on the expected bundle. An older turn is shown as pending with `BEFORE_CONVERGENCE`. When a different developer signs in on the device, earlier inference and content-policy evidence is cleared.
+Fleet rechecks the access point when it evaluates stored evidence. After a device moves, a successful inference or rehearsal at its former access point stays pending with `WRONG_ACCESS_POINT` until the developer reports the corresponding exchange from the destination. Each exchange must start at or after the device's recorded file convergence on the expected bundle. An older turn is shown as pending with `BEFORE_CONVERGENCE`. An applied sign-in receipt from a different developer clears both earlier exchanges.
 
 ### States
 
@@ -490,7 +478,7 @@ aiplex fleet report content-policy --request-id <X-Aiplex-Request-Id>
 | `FLEET_DEVICE_MISMATCH` | 403 | A device receipt naming a device other than the caller's. |
 | `FLEET_DEVELOPER_CREDENTIAL_REQUIRED` | 403 | A `sign_in`, `inference` or `content_policy` receipt from anything but a workforce user credential with no delegated actor. |
 | `FLEET_PRESENCE_REJECTED` | 403 | An unknown device, or a missing, wrong or expired presence code, including a code from an earlier enrollment. |
-| `FLEET_SIGN_IN_REQUIRED` | 409 | An exchange receipt from a developer with no current sign-in on the device, or whose current sign-in belongs to a different developer. |
+| `FLEET_SIGN_IN_REQUIRED` | 409 | The enrollment has no sign-in receipt for the developer principal reporting the exchange. |
 | `FLEET_DEVICE_NOT_IN_ROLLOUT` | 409 | An exchange receipt for a device no rollout covers, or whose rollout is still `preparing`, so there is no access point to check against. |
 | `FLEET_RECEIPT_CONFLICT` | 409 | A receipt ID reused with a different body. |
 | `FLEET_RECEIPT_INVALID` | 400 | A receipt that fails validation, including a developer receipt without `device_id` or a path not managed for the device's operating system. `details.field` names the field. |
@@ -584,17 +572,13 @@ Receipts are evidence, not control-plane changes. They are not written to the au
   - A named claim is checked against hook results the ledger recorded. A record keeps at most 64 hook results, and a result with no `policy_revision` never matches.
   - It is verified only against ledger records produced by this code and test doubles, not a live Model Armor service.
 - **Not in the SDK convenience methods.** The fleet routes are in the generated control-plane contract. The Go SDK and the Console use them directly. The Python and TypeScript SDKs have no fleet convenience methods yet.
-- **Not validated against live services.**
-  - The simulation runs 100 devices against the real API handlers and usage ledger in one process.
-  - Live MDM delivery, real device credentials and employee devices have not been validated. See the [staging procedure](#staging-procedure).
+- **Qualification.**
+  - The in-process simulation at `01c6e28` ran 100 simulated Linux devices across two tenants (70 and 30) through the API and usage ledger. It sent 431 receipts, including 95 replays and 13 refusals. The same run passed the regression for a device moving between access points. [CI test log](https://github.com/vamsiramakrishnan/aiplex/actions/runs/47456705017/job/145471859374)
+  - Use the [staging procedure](#staging-procedure) to qualify live MDM delivery, your issuer and employee devices.
 
 ## Staging procedure
 
-Run this procedure once per supported operating system, on one real device each, before you roll a bundle out to a ring of employees. Nothing in this repository has run it: the unit, API, simulation and end-to-end tests use a loopback token issuer, mock upstreams and a Linux test environment where the bundle's system paths do not exist. The procedure is how you replace that gap with evidence of your own.
-
-You, the deployment operator, own the parts this repository cannot reach: the live MDM tenant and its credentials, the device token issuer, the employee devices and the people who sign in on them. AIPlex records the evidence you send it. It does not enroll devices in your MDM, deliver files or run the commands below.
-
-Use one device per operating system (macOS, Windows, Linux) and one developer who has volunteered, with an account that your access point admits.
+Before broad deployment, run the procedure under your MDM service identity on a previously configured laptop for each operating system you support. Use a volunteer developer whose account the access point admits. Record delivery, developer sign-in, a managed call and rollback in your own estate.
 
 ### Prerequisites
 
@@ -625,9 +609,9 @@ AIPLEX_TOKEN="$(cat /path/to/device-token)" aiplex whoami -o json
 aiplex fleet devices enroll --agent fleet-devices --binding laptop-0001 --ring canary --os macos
 ```
 
-`whoami` with the device token must show the `fleet-devices` agent. A 401 means the binding does not match the token. Enrollment pins the agent, the binding and the principal it names. Use one binding per laptop: a credential shared by several laptops is one device. Read the device back with `aiplex fleet devices get` and record its ID.
+`whoami` with the device token must show the `fleet-devices` agent. A 401 means the binding does not match the token. Enrollment pins the agent, the binding and the principal it names. Use one binding per laptop: a credential shared by several laptops is one device. Record the returned device ID and read it back with `aiplex fleet devices get <device-id>`.
 
-**2. Export the bundle and take its digest.** On an administrator's workstation:
+**2. Export the bundle and take its digest.** Run this macOS example on a macOS workstation. For each additional OS, run `mdm plan` on a host matching that bundle’s OS.
 
 ```bash
 aiplex mdm export --target jamf --os macos --access-point eng \
@@ -637,7 +621,7 @@ aiplex mdm plan --bundle ./approved/v2/enrollment.json -o json   # the digest is
 
 Create the rollout with that digest (and the approved predecessor's digest as `previous_digest`; see [Rollouts](#rollouts)).
 
-**3. Deliver the bundle by your MDM.** Deliver the generated installer script and `enrollment.json` as you would for any bundle. The delivered installer runs `aiplex mdm apply` under the MDM's identity. Check the device with `aiplex mdm verify --bundle enrollment.json` before you report: a device that reports before delivery shows as pending, which is correct but wastes a check.
+**3. Deliver the bundle by your MDM.** Deliver the generated installer script and `enrollment.json` as you would for any bundle. The delivered installer runs `aiplex mdm apply` under the MDM's identity. Run the file report in step 4 after each delivery attempt, including when apply detects a conflict. The report runs the same local checks as `aiplex mdm verify`. For an upgrade exported with `--previous`, verify and report against the generated `transition.json` so both checks include paths retired by the upgrade.
 
 **4. Run `fleet report files` in the MDM context.** The generated MDM scripts do not run `fleet report`. Add one script per MDM that runs the pinned CLI with the device token file, with the context your MDM uses for its own scripts. Name the reader of the fleet file in the same command: `--presence-user <the device's assigned OS user>`, or `--presence-group <group>` on a shared workstation. One of the two is required, and a command without it exits 2 and sends nothing:
 
@@ -690,7 +674,7 @@ Expect `verified`. If the outcome is `unverified`, the reason code says why (see
 aiplex fleet report content-policy --request-id <X-Aiplex-Request-Id>
 ```
 
-Expect `enforced`. For a rollout without `content_policy` that claim is "a managed hook denied the exchange", and any hook denial qualifies, a size limit included. To exercise a named rule, create the rollout with `content_policy` (the hook, the policy revision, the phase and the rule, for example `sdp_match`), send a request that trips exactly that rule, and for a response-phase rule make it a single-attempt exchange. Expect `enforced` with the claim `rule_matched` and the named hook. Also send one request that trips only a size limit and check that the named claim reports `UNRELATED_DENY` instead of `enforced`. A completed exchange the hooks did not deny is `not_enforced` with `POLICY_NOT_ENFORCED`.
+For a generic rollout, expect `enforced` and `hook_denied` from a configured hook denial. A synthetic gateway refusal alone gives `UNRELATED_DENY`. For a named rollout, trip the configured rule at the pinned revision and expect `rule_matched` with the named hook. Then trip a different hook alone and expect `UNRELATED_DENY`. Use a single-attempt exchange for a response-phase rehearsal. A completed exchange that the named hook allowed, with no other denial, gives `not_enforced` and `POLICY_NOT_ENFORCED`.
 
 **10. Report the network probe, once per provider.** In the management context, with the device token:
 
@@ -708,7 +692,7 @@ Expect `blocked` for every provider your egress policy forbids. `reachable` fail
 aiplex fleet rollouts status <rollout> -o wide
 ```
 
-For this device, expect `files` reported, `sign_in` verified, `inference` verified and `content_policy` verified. The inference and content-policy turns count only if they happened after files converged. If you made them first, make them again and report again.
+For this device, expect `files` reported, `sign_in` verified, `inference` verified and `content_policy` verified. Both exchanges must start at or after recorded file convergence and use the rollout's access point. If you made them first, make them again and report again.
 
 ### Ring exercise
 

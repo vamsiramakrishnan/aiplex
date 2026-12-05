@@ -40,6 +40,10 @@ An access point's detail shows who may call it, the models and tools it exposes,
 
 Usage lists the records of model and tool calls in the usage ledger, with totals and a summary you can group by any field (model, caller, access point, error class and more). Filter by time range, plane, status, model, tool or access point; More filters adds the caller, source, error class and batch. Missing usage and prices stay unknown. See the [usage ledger](../library/usage-ledger.md).
 
+## InspectionPlex
+
+Open **InspectionPlex → Effective policy** to preview the hooks for a model surface, an access-point model or a tool connection. To investigate a call that already ran, open **Usage → Explain a request** and paste its `X-Aiplex-Request-Id`. A hook result with a recorded revision shows which policy ran even after an administrator edits it. [Inspection and request evidence](../library/inspection-and-request-evidence.md)
+
 ## LLMPlex
 
 Model providers, routes and surfaces. See [LLMPlex](./llmplex.md).
@@ -130,7 +134,9 @@ Budgets cap spend, tokens or requests for a team or project, with live counters.
 
 ## Operations
 
-Registered agents, their runs and the hooks that act on traffic. See [Identity](./identity.md) and [Durable runs](./runs.md).
+Open **Fleet → Rollouts** to see verified, pending, failed and offline devices by ring. Open a device to see which evidence is missing. For a recorded request, select **Explain** to inspect its ledger entry. Administrators can promote a ring or record an override with a reason. [Fleet rollouts and device evidence](../library/fleet-rollouts.md)
+
+For registered agents and their runs, see [Identity](./identity.md) and [Durable runs](./runs.md).
 
 ![The Agents screen: two registered agents, and for one its allowed scopes and two workload identities.](/img/console/agents.webp)
 

@@ -60,6 +60,7 @@ ClientPlex prepares the harness configuration. QuotaPlex can reserve budget befo
 | **LLMPlex** | Expose named models and call them using their provider protocols. [Model surfaces](docs/model-surfaces.md) |
 | **MCPlex** | Connect MCP servers and decide which tools each caller may run. [Tool connections](docs/tool-connection-auth.md) |
 | **ClientPlex** | Configure a harness for the models and tools it can use. Preview supported file edits before applying them. [Harness onboarding](docs/harness-onboarding.md) |
+| **InspectionPlex** | Preview the hooks configured for a route. After a managed call, use its request ID to see which policy revision ran and which rules matched. [Inspect a route and explain a request](docs/inspection-and-request-evidence.md) |
 | **QuotaPlex** | Share a budget across supported managed calls and inspect what each call reserved or spent. [Quota and budgets][docs-quota] |
 | **SkillsPlex** | Discover skill manifests and inspect reported invocations. [Skill discovery and history](docs/a2a-skills-audit.md) |
 
@@ -105,6 +106,7 @@ A USD 0.003 budget covers a USD 0.001 model request and a USD 0.002 MCP call. AI
 | --- | --- |
 | Give a team its own endpoint | `aiplex access-points create team --model mock-gpt=local-models --tool local-tools` on the local stack. [Access points](docs/access-points.md) |
 | Point an IDE or harness at it | `aiplex connect local --client claude-code --write --dry-run` previews the proposed edit. [Harness onboarding](docs/harness-onboarding.md) |
+| Roll out a bundle to existing laptops | Plan the file changes on a canary device. Use `aiplex fleet rollouts status <rollout> -o wide` to see which devices meet the gate before advancing the next ring. [Fleet rollouts](docs/fleet-rollouts.md) |
 | Find what a caller used | `aiplex usage records` or `aiplex usage summary --by model`. Missing usage stays unknown. [Usage ledger](docs/usage-ledger.md) |
 | Run the Console | `make console && make build` with Node 22, then restart `aiplex dev`. [Local development][docs-local] |
 | Explore the API and SDKs | [CLI reference][docs-cli] · [API reference][docs-api] · [Runnable examples](examples/README.md) |
@@ -115,7 +117,7 @@ The source build produces `bin/aiplex` and `bin/aiplex-api`. Build from source u
 
 ## Project status
 
-AIPlex is pre-1.0. The repository records live model calls to the Gemini Developer API and z.ai. Local suites cover managed execution with mock upstreams, and Firestore transactions are exercised on the emulator. Live cloud deployment, first-party OpenAI and Anthropic endpoints, and invoice reconciliation still need qualification. [Validation inventory](docs/project-status.md) · [Production qualification](docs/production-qualification.md)
+AIPlex is pre-1.0. The repository records live model calls to the Gemini Developer API and z.ai. Local suites cover managed execution with mock upstreams, and Firestore transactions are exercised on the emulator. Fleet CI exercises 100 simulated devices across two tenants and runs the CLI and API together against local fixtures. Delivery through enterprise MDM and enforcement by a live Model Armor template still require staging. Live cloud deployment, first-party OpenAI and Anthropic endpoints, and invoice reconciliation still need qualification. [Validation inventory](docs/project-status.md) · [Production qualification](docs/production-qualification.md)
 
 ## Documentation
 

@@ -636,13 +636,15 @@ quota and calls no provider.
 For a routed model, request hooks run once, on the first attempt, with the
 policies of every backend's surface; later attempts reuse the hooked body (see
 [reliability and routing](reliability-and-routing.md#request-and-response-hooks)).
-A response refused by a response hook has already been metered and settled: the
-tokens were produced and are charged.
+When a hook withholds a provider response, the ledger still records observed
+provider usage. A response policy can also refuse an unsupported stream before
+the gateway calls the provider.
 
 ## Recording
 
-Each managed ledger record carries a [`hooks` summary](usage-ledger.md#record-fields):
-up to 64 individual results in execution order. Each result records the
+When the gateway records hook observations, the managed ledger record includes
+a [`hooks` summary](usage-ledger.md#record-fields) with up to 64 individual
+results in execution order. Each result records the
 `policy/hook` ID, type, phase, decision (`allow`, `deny`, `transform`, `error`,
 `skipped`), matched rule IDs and counts, `duration_ms` and `fail_open_used`.
 The aggregate decision and fail-open flag cover every evaluated result.
@@ -650,7 +652,8 @@ The aggregate decision and fail-open flag cover every evaluated result.
 
 A hook result carries the stored `policy_revision` used for that run when
 known. Historical results can lack a revision, and synthetic `policy` results
-for non-text, uninspectable or streaming refusals carry none.
+such as `policy/non_text` and `policy/streaming` carry none. A configured hook
+that refuses uninspectable input records its own ID and policy revision.
 [Fleet rollouts](fleet-rollouts.md#content-policy-rehearsal) verify a named
 rehearsal against the recorded hook, phase, rule and revision. A missing
 revision leaves the named claim unverified. See [named inspection
