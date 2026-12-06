@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/vamsiramakrishnan/aiplex/pkg/routing"
 )
 
 // Classifications of a limiting response.
@@ -196,35 +198,17 @@ func rfc3339Reset(raw string) *time.Time {
 	return &at
 }
 
-// retryAfter accepts retry-after-ms (milliseconds), Retry-After seconds or an
-// HTTP date. Values are bounded to one day.
+// retryAfter delegates to routing.RetryAfter and converts within-bound hints
+// to milliseconds rounded up, keeping values above MaxRetryAfterHint unknown.
 func retryAfter(h http.Header, now time.Time) (int64, bool) {
-	if raw := header(h, "Retry-After-Ms"); raw != "" {
-		if f, err := strconv.ParseFloat(raw, 64); err == nil && f >= 0 && f <= 86400000 && !math.IsNaN(f) {
-			return int64(math.Ceil(f)), true
-		}
-	}
-	raw := header(h, "Retry-After")
-	if raw == "" {
+	d, ok, capped := routing.RetryAfter(h, now)
+	if !ok || capped {
 		return 0, false
 	}
-	if f, err := strconv.ParseFloat(raw, 64); err == nil {
-		if f < 0 || f > 86400 || math.IsNaN(f) {
-			return 0, false
-		}
-		return int64(math.Ceil(f * 1000)), true
+	if d <= 0 {
+		return 0, true
 	}
-	if at, err := http.ParseTime(raw); err == nil {
-		d := at.Sub(now)
-		if d < 0 {
-			d = 0
-		}
-		if d > 24*time.Hour {
-			return 0, false
-		}
-		return d.Milliseconds(), true
-	}
-	return 0, false
+	return int64((d + time.Millisecond - 1) / time.Millisecond), true
 }
 
 // ParseRealtimeEvent reads an OpenAI Realtime rate_limits.updated server

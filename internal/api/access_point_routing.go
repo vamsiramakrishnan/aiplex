@@ -227,7 +227,7 @@ func (a *routeAttempt) classify(status int) {
 			// (observation bound, settlement, a response hook): final.
 			a.outcome = routing.OutcomeRefused
 		}
-		if hint, ok := routing.RetryAfter(a.dispatch.Header, time.Now()); ok && status >= 400 {
+		if hint, ok, _ := routing.RetryAfter(a.dispatch.Header, time.Now()); ok && status >= 400 {
 			a.retryAfter = &hint
 		}
 	case strings.HasPrefix(a.errorCode, "CAPACITY_"):

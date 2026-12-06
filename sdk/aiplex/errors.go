@@ -141,6 +141,8 @@ func decodeAPIError(resp *http.Response, raw []byte) *Error {
 	return &apiErr
 }
 
+// parseRetryAfter stays self-contained in the public SDK so sdk/aiplex remains
+// free of server-side package imports (the server uses pkg/routing.RetryAfter).
 func parseRetryAfter(value string) (time.Duration, bool) {
 	value = strings.TrimSpace(value)
 	if value == "" {

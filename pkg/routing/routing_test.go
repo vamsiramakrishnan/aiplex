@@ -90,20 +90,20 @@ func TestBackoffAndRetryAfter(t *testing.T) {
 	now := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
 	h := http.Header{}
 	h.Set("Retry-After", "3")
-	if d, ok := RetryAfter(h, now); !ok || d != 3*time.Second {
-		t.Fatal(d, ok)
+	if d, ok, capped := RetryAfter(h, now); !ok || capped || d != 3*time.Second {
+		t.Fatal(d, ok, capped)
 	}
 	h.Set("Retry-After-Ms", "250")
-	if d, ok := RetryAfter(h, now); !ok || d != 250*time.Millisecond {
-		t.Fatal(d, ok)
+	if d, ok, capped := RetryAfter(h, now); !ok || capped || d != 250*time.Millisecond {
+		t.Fatal(d, ok, capped)
 	}
 	h = http.Header{}
 	h.Set("Retry-After", now.Add(2*time.Second).Format(http.TimeFormat))
-	if d, ok := RetryAfter(h, now); !ok || d != 2*time.Second {
-		t.Fatal(d, ok)
+	if d, ok, capped := RetryAfter(h, now); !ok || capped || d != 2*time.Second {
+		t.Fatal(d, ok, capped)
 	}
 	h.Set("Retry-After", "soon")
-	if _, ok := RetryAfter(h, now); ok {
+	if _, ok, _ := RetryAfter(h, now); ok {
 		t.Fatal("garbage hint")
 	}
 	// A hint above the cap means "not here"; within it, it is honoured.
@@ -115,6 +115,61 @@ func TestBackoffAndRetryAfter(t *testing.T) {
 	}
 	if _, ok := Wait(100*time.Millisecond, time.Second, true, 5*time.Second, 500*time.Millisecond); ok {
 		t.Error("wait beyond remaining budget")
+	}
+}
+
+func TestRetryAfterTable(t *testing.T) {
+	now := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
+	hdr := func(kv ...string) http.Header {
+		h := http.Header{}
+		for i := 0; i < len(kv); i += 2 {
+			h.Set(kv[i], kv[i+1])
+		}
+		return h
+	}
+	tests := []struct {
+		name       string
+		h          http.Header
+		want       time.Duration
+		wantOK     bool
+		wantCapped bool
+	}{
+		{name: "nil header", h: nil, wantOK: false},
+		{name: "absent", h: hdr(), wantOK: false},
+		{name: "seconds integer", h: hdr("Retry-After", "12"), want: 12 * time.Second, wantOK: true},
+		{name: "seconds fractional", h: hdr("Retry-After", "1.5"), want: 1500 * time.Millisecond, wantOK: true},
+		{name: "seconds zero", h: hdr("Retry-After", "0"), want: 0, wantOK: true},
+		{name: "seconds exact day", h: hdr("Retry-After", "86400"), want: MaxRetryAfterHint, wantOK: true, wantCapped: false},
+		{name: "seconds over a day", h: hdr("Retry-After", "90000"), want: MaxRetryAfterHint, wantOK: true, wantCapped: true},
+		{name: "seconds +Inf", h: hdr("Retry-After", "+Inf"), want: MaxRetryAfterHint, wantOK: true, wantCapped: true},
+		{name: "seconds negative", h: hdr("Retry-After", "-5"), wantOK: false},
+		{name: "seconds -Inf", h: hdr("Retry-After", "-Inf"), wantOK: false},
+		{name: "seconds NaN", h: hdr("Retry-After", "NaN"), wantOK: false},
+		{name: "ms positive", h: hdr("Retry-After-Ms", "250", "Retry-After", "9"), want: 250 * time.Millisecond, wantOK: true},
+		{name: "ms fractional", h: hdr("Retry-After-Ms", "1.2"), want: 1200 * time.Microsecond, wantOK: true},
+		{name: "ms exact day", h: hdr("Retry-After-Ms", "86400000"), want: MaxRetryAfterHint, wantOK: true, wantCapped: false},
+		{name: "ms over a day", h: hdr("Retry-After-Ms", "90000000"), want: MaxRetryAfterHint, wantOK: true, wantCapped: true},
+		{name: "ms negative", h: hdr("Retry-After-Ms", "-10"), wantOK: false},
+		{name: "ms NaN", h: hdr("Retry-After-Ms", "NaN"), wantOK: false},
+		{name: "http date future", h: hdr("Retry-After", now.Add(45*time.Second).Format(http.TimeFormat)), want: 45 * time.Second, wantOK: true},
+		{name: "http date past clamps to zero", h: hdr("Retry-After", now.Add(-10*time.Second).Format(http.TimeFormat)), want: 0, wantOK: true},
+		{name: "http date over a day", h: hdr("Retry-After", now.Add(48*time.Hour).Format(http.TimeFormat)), want: MaxRetryAfterHint, wantOK: true, wantCapped: true},
+		{name: "unparseable", h: hdr("Retry-After", "soon"), wantOK: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok, capped := RetryAfter(tc.h, now)
+			if got != tc.want || ok != tc.wantOK || capped != tc.wantCapped {
+				t.Fatalf("RetryAfter() = (%v, %v, %v), want (%v, %v, %v)", got, ok, capped, tc.want, tc.wantOK, tc.wantCapped)
+			}
+			// An above-bound hint must remain distinguishable from absent so
+			// Wait refuses retrying on this backend instead of falling back to backoff.
+			if tc.wantCapped {
+				if _, retry := Wait(100*time.Millisecond, got, ok, DefaultMaxRetryAfter, time.Minute); retry {
+					t.Fatalf("capped hint %v allowed retry instead of refusing", got)
+				}
+			}
+		})
 	}
 }
 
