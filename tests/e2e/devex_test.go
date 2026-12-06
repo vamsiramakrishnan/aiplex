@@ -5,6 +5,8 @@ package e2e
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"regexp"
@@ -166,6 +168,33 @@ func TestErrorsExplainAndExitCodes(t *testing.T) {
 	}
 	if resp := e.do("GET", "/api/v1/access-points", "", append(e.auth(), "X-Forwarded-For", "203.0.113.9")...); resp.Status != 200 {
 		t.Fatalf("authenticated request through a proxy: %d %s", resp.Status, resp.Body)
+	}
+
+	// Development mode refuses unauthenticated non-loopback Host headers and
+	// non-loopback/unlisted browser Origin headers, while keeping loopback
+	// origins (e.g. a Vite dev server on another port) and bearer callers working.
+	hostReq, err := http.NewRequest("GET", e.stack.APIURL+"/api/v1/access-points", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostReq.Host = "rebind.evil.example:8080"
+	hostResp, err := (&http.Client{Timeout: 30 * time.Second}).Do(hostReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostBody, _ := io.ReadAll(hostResp.Body)
+	hostResp.Body.Close()
+	if hostResp.StatusCode != http.StatusForbidden || !strings.Contains(string(hostBody), "DEV_HOST_REFUSED") {
+		t.Fatalf("forged Host in dev mode: %d %s", hostResp.StatusCode, string(hostBody))
+	}
+	if resp := e.do("GET", "/api/v1/access-points", "", "Origin", "https://evil.example"); resp.Status != 403 || !strings.Contains(resp.Body, "DEV_ORIGIN_REFUSED") {
+		t.Fatalf("forged Origin in dev mode: %d %s", resp.Status, resp.Body)
+	}
+	if resp := e.do("GET", "/api/v1/access-points", "", "Origin", "http://localhost:5173"); resp.Status != 200 || resp.Header.Get("Access-Control-Allow-Origin") != "http://localhost:5173" {
+		t.Fatalf("loopback Origin on another port: %d ACAO=%q %s", resp.Status, resp.Header.Get("Access-Control-Allow-Origin"), resp.Body)
+	}
+	if resp := e.do("GET", "/api/v1/access-points", "", append(e.auth(), "Origin", "https://evil.example")...); resp.Status != 200 {
+		t.Fatalf("authenticated request with Origin in dev mode: %d %s", resp.Status, resp.Body)
 	}
 }
 

@@ -539,14 +539,17 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 	corsOrigins := cfg.AllowedOrigins
 	switch {
 	case len(corsOrigins) == 0 && cfg.DevelopmentMode:
-		log.Warn().Msg("CONSOLE_ORIGINS unset — allowing all origins (development mode)")
-		corsOrigins = []string{"*"}
+		log.Info().Msg("CONSOLE_ORIGINS unset — allowing loopback HTTP browser origins only (development mode)")
 	case len(corsOrigins) == 0:
 		log.Warn().Msg("CONSOLE_ORIGINS unset — cross-origin browser access is disabled")
 	default:
 		log.Info().Strs("origins", corsOrigins).Msg("CORS restricted to configured origins")
 	}
-	r.Use(api.CORS(corsOrigins...))
+	if cfg.DevelopmentMode {
+		r.Use(api.DevelopmentCORS(corsOrigins...))
+	} else {
+		r.Use(api.CORS(corsOrigins...))
+	}
 	r.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			next.ServeHTTP(w, r.WithContext(api.WithTenantPolicy(r.Context(), connectedH.TenantPolicy)))
@@ -574,8 +577,9 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 	r.Use(api.NativeKeyHeaders)                               // provider-native key headers -> bearer, model routes only
 	r.Use(api.WIFAuthMode(wifValidator, cfg.DevelopmentMode)) // Extract WIF identity + sync Dimension B
 	// Development mode: refuse unauthenticated requests that came through a
-	// proxy (the loopback-only API has been exposed).
+	// proxy or carry non-loopback Host / disallowed Origin headers.
 	r.Use(api.RefuseProxiedAnonymousInDevelopment(cfg.DevelopmentMode))
+	r.Use(api.RefuseUntrustedHostOrOriginInDevelopment(cfg.DevelopmentMode, corsOrigins...))
 	api.SetTrustedProxyHops(cfg.TrustedProxyHops)
 	r.Use(api.AuditLogWithStore(auditStore, connectedH.Tenant)) // Log and persist all control-plane mutations
 	r.Use(api.RateLimit(cfg.EffectiveCallerRateLimitRPM()))

@@ -629,6 +629,12 @@ func explainNonRoleForbidden(apiErr *aiplex.Error, local bool, what func(string)
 	case "PROXIED_DEVELOPMENT_REQUEST":
 		return refuse("development mode answers only direct loopback requests",
 			"aiplex dev is unauthenticated by design, so it refuses requests forwarded by a proxy. Call it directly on 127.0.0.1.")
+	case "DEV_HOST_REFUSED":
+		return refuse("development mode refuses unauthenticated requests for non-loopback Host headers",
+			"Connect to aiplex dev with a loopback Host header (localhost, 127.0.0.1, or [::1]), or authenticate with a bearer token.")
+	case "DEV_ORIGIN_REFUSED":
+		return refuse("development mode refuses unauthenticated browser requests from disallowed Origin headers",
+			"Call aiplex dev from a loopback HTTP origin, list the origin in CONSOLE_ORIGINS, or send a bearer token.")
 	}
 	if strings.HasPrefix(apiErr.Code, "TENANT_") {
 		// Another tenant refusal: about the tenant, not a role.

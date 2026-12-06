@@ -54,6 +54,8 @@ func TestForbiddenIsExplainedByItsCode(t *testing.T) {
 		{"CALLER_NOT_ALLOWED", "does not admit you"},
 		{"ACCESS_POINT_REQUIRED", "must go through an access point"},
 		{"PROXIED_DEVELOPMENT_REQUEST", "direct loopback"},
+		{"DEV_HOST_REFUSED", "non-loopback Host"},
+		{"DEV_ORIGIN_REFUSED", "disallowed Origin"},
 	}
 	for _, tc := range cases {
 		ce := explain(nil, nil, &aiplex.Error{StatusCode: 403, Code: tc.code, Message: "server says why"})

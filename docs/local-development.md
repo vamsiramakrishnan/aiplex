@@ -456,7 +456,7 @@ that carries a credential which does not verify (a mistyped, expired or foreign 
 {"code":"INVALID_CREDENTIAL","message":"the credential you sent was not accepted (...). Send a valid token, or send none to use the anonymous local developer. With aiplex dev, run: eval \"$(aiplex dev env)\"", ...}
 ```
 
-This rule covers `/api/…` and `/events/stream`. A request with no credential is still served as the developer.
+This rule covers `/api/…` and `/events/stream`. A request with no credential is served as the developer only when direct and local: unauthenticated requests with a non-loopback `Host` header are refused with `403 DEV_HOST_REFUSED`, unauthenticated requests with a non-loopback `Origin` header not listed in `CONSOLE_ORIGINS` are refused with `403 DEV_ORIGIN_REFUSED`, and unauthenticated requests with proxy forwarding headers are refused with `403 PROXIED_DEVELOPMENT_REQUEST`. Verified bearer-token clients are unaffected.
 
 ## The dev API environment
 
@@ -475,7 +475,7 @@ The command starts the API with these variables. They are set by `internal/devst
 | `AIPLEX_PUBLIC_URL` | The local API URL |
 | `AIPLEX_TENANT_ID` | `development` |
 | `LOG_LEVEL` | `info` |
-| `CONSOLE_ORIGINS` | The Console's loopback origins, when the Console is served |
+| `CONSOLE_ORIGINS` | The Console's loopback origins, when the Console is served; when unset, development mode allows loopback HTTP origins (`http://localhost:*`, `http://127.0.0.1:*`, `http://[::1]:*`) rather than `*` |
 | `AIPLEX_USER_FEDERATION`, `AIPLEX_AGENT_FEDERATION` | `enabled`. See [identity federation](#identity-federation). |
 | `AIPLEX_TAG_KEYS_ALLOWED` | Defaults to `by_branch,by_turn,by_harness,by_dag,by_skill_set,by_skills,sj_run` when unset in your environment, so Branchyard DAGs, skill sets, and Straitjacket runs correlate out of the box. If you already set `AIPLEX_TAG_KEYS_ALLOWED` in your environment (or via `devstack.Options.Env`), `aiplex dev` keeps your value. |
 | `AIPLEX_DEV_AGENT_TOKEN` | The mock agent's random bearer token, read through the `dev-agent-identity` profile in the connections file. |

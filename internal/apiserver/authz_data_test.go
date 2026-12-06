@@ -27,8 +27,12 @@ func (s *authzServer) put(t *testing.T, tenant, kind, id, spec string) {
 
 func (s *authzServer) do(t *testing.T, method, path, token, body string) *httptest.ResponseRecorder {
 	t.Helper()
+	req := authzRequest(method, path, token, body)
+	if s.cfg != nil && s.cfg.DevelopmentMode {
+		req.Host = "127.0.0.1:8080"
+	}
 	rec := httptest.NewRecorder()
-	s.handler.ServeHTTP(rec, authzRequest(method, path, token, body))
+	s.handler.ServeHTTP(rec, req)
 	return rec
 }
 

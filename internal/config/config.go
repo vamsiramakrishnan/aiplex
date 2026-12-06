@@ -142,9 +142,9 @@ type Config struct {
 	LogFormat string `env:"LOG_FORMAT,default=auto"`
 
 	// Console SPA origins allowed by CORS. Comma-separated list of full origins
-	// (scheme + host[:port]). When empty, CORS is permissive ("*") only in
-	// development mode (AIPLEX_DEV_MODE); otherwise no cross-origin request is
-	// allowed. Production should always set this.
+	// (scheme + host[:port]). When empty in development mode (AIPLEX_DEV_MODE),
+	// only HTTP loopback origins are allowed (never "*"); otherwise no
+	// cross-origin request is allowed. Production should always set this.
 	AllowedOrigins []string `env:"CONSOLE_ORIGINS,default="`
 
 	// TrustedProxyHops is how many reverse proxies in front of the API append

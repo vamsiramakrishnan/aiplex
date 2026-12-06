@@ -762,7 +762,7 @@ connection: `TestWebSocketUpgradeCarriesTheRequestIDs`).
 | Server | A panic | 500 | `INTERNAL` |
 | Provider-key headers | A credential in the URL query, or conflicting credentials (wire-shaped body) | 401 | `UNAUTHENTICATED` |
 | Identity | Identity policy unavailable | 503 | `IDENTITY_UNAVAILABLE` |
-| Development mode | A proxied request with no identity | 403 | `PROXIED_DEVELOPMENT_REQUEST` |
+| Development mode | A proxied request, non-loopback `Host`, or disallowed `Origin` with no identity | 403 | `PROXIED_DEVELOPMENT_REQUEST`, `DEV_HOST_REFUSED`, `DEV_ORIGIN_REFUSED` |
 | Rate limit | Over the per-caller limit | 429 | `RATE_LIMITED` |
 | Route policy | No verified identity | 401 | `UNAUTHENTICATED` |
 | Router | No route of the access point serves the path, or not the method | 404, 405 | `NOT_FOUND`, `METHOD_NOT_ALLOWED` |
