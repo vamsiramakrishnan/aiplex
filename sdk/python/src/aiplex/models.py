@@ -984,6 +984,7 @@ class UsageRecord:
     delegation_run_id: str | None = None
 
     provider_status: int | None = None
+    not_sent: bool | None = None
 
     @classmethod
     def from_wire(cls, data: Any) -> UsageRecord:
@@ -1010,6 +1011,7 @@ class UsageRecord:
             error_class=_opt_str(d, "error_class"),
             usage_bound=_opt_str(d, "usage_bound"),
             batch=_opt_bool(d, "batch"),
+            not_sent=_opt_bool(d, "not_sent"),
             image_size=_opt_str(d, "image_size"),
             image_quality=_opt_str(d, "image_quality"),
             provider_limits=copy.deepcopy(_opt_dict(d, "provider_limits")),
