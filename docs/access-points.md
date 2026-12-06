@@ -760,6 +760,7 @@ connection: `TestWebSocketUpgradeCarriesTheRequestIDs`).
 | Where | Situation | Status | Header value |
 | --- | --- | --- | --- |
 | Server | A panic | 500 | `INTERNAL` |
+| Server | Draining after `SIGTERM` (new metered admissions refused with `Retry-After` and retryable error) | 503 | `SERVER_DRAINING` |
 | Provider-key headers | A credential in the URL query, or conflicting credentials (wire-shaped body) | 401 | `UNAUTHENTICATED` |
 | Identity | Identity policy unavailable | 503 | `IDENTITY_UNAVAILABLE` |
 | Development mode | A proxied request, non-loopback `Host`, or disallowed `Origin` with no identity | 403 | `PROXIED_DEVELOPMENT_REQUEST`, `DEV_HOST_REFUSED`, `DEV_ORIGIN_REFUSED` |

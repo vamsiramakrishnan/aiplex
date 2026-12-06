@@ -1,10 +1,6 @@
 package main
 
 import (
-	"os"
-	"os/signal"
-	"syscall"
-
 	"github.com/spf13/cobra"
 
 	"github.com/vamsiramakrishnan/aiplex/internal/apiserver"
@@ -33,13 +29,14 @@ run 'aiplex dev' instead.`,
   AIPLEX_STORAGE_BACKEND=sqlite aiplex serve`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+			ctx, forceClose, stop := apiserver.NotifyShutdownSignals(cmd.Context())
 			defer stop()
 			v, _ := buildVersion()
 			return apiserver.Run(ctx, apiserver.RunOptions{
-				Version: v,
-				Host:    host,
-				Port:    port,
+				Version:    v,
+				Host:       host,
+				Port:       port,
+				ForceClose: forceClose,
 			})
 		},
 	}

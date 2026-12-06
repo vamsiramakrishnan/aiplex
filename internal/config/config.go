@@ -29,6 +29,7 @@ const (
 	DefaultDevRateLimitRPM     int           = 1200
 	DefaultReadHeaderTimeout   time.Duration = 10 * time.Second
 	DefaultIdleTimeout         time.Duration = 90 * time.Second
+	DefaultDrainTimeout        time.Duration = 25 * time.Second
 	DefaultMaxHeaderBytes      int           = 64 << 10
 	MaxAllowedHeaderBytes      int           = 16 << 20
 	DefaultUsageRetention      time.Duration = 90 * 24 * time.Hour
@@ -59,6 +60,7 @@ type Config struct {
 	Host              string        `env:"HOST,default=0.0.0.0"`
 	ReadHeaderTimeout time.Duration `env:"AIPLEX_READ_HEADER_TIMEOUT,default=10s"`
 	IdleTimeout       time.Duration `env:"AIPLEX_IDLE_TIMEOUT,default=90s"`
+	DrainTimeout      time.Duration `env:"AIPLEX_DRAIN_TIMEOUT,default=25s"`
 	MaxHeaderBytes    int           `env:"AIPLEX_MAX_HEADER_BYTES,default=65536"`
 
 	// Request body limits & caller rate limit
@@ -229,6 +231,15 @@ func (c *Config) EffectiveIdleTimeout() time.Duration {
 		return c.IdleTimeout
 	}
 	return DefaultIdleTimeout
+}
+
+// EffectiveDrainTimeout returns the graceful shutdown drain budget, falling
+// back to DefaultDrainTimeout.
+func (c *Config) EffectiveDrainTimeout() time.Duration {
+	if c != nil && c.DrainTimeout > 0 {
+		return c.DrainTimeout
+	}
+	return DefaultDrainTimeout
 }
 
 // EffectiveMaxHeaderBytes returns the HTTP MaxHeaderBytes, falling back to DefaultMaxHeaderBytes.

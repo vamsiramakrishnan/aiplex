@@ -20,6 +20,11 @@ api:
     limits:
       cpu: "1"
       memory: 512Mi
+  # Graceful shutdown drain settings. terminationGracePeriodSeconds must exceed
+  # drainTimeout + preStopSeconds so in-flight metered calls finish before SIGKILL.
+  drainTimeout: "25s"
+  preStopSeconds: 5
+  terminationGracePeriodSeconds: 45
   # Configure a pinned identity source before deployment. The API deliberately
   # refuses to start without issuer/audience/JWKS (or a provider config file).
   env: {}

@@ -142,6 +142,33 @@ understand its stored schema. A stale binary failing readiness is preferable to
 restarting with empty balances or replaying unknown work. Roll forward with a
 compatible fix when an older binary cannot safely interpret current state.
 
+## Graceful shutdown and drain
+
+On the first `SIGTERM` or `SIGINT`, `aiplex-api` (and `aiplex serve`) enters a
+draining state rather than immediately aborting in-flight work:
+
+1. `GET /readyz` immediately answers HTTP `503` with `{"status":"draining","code":"SERVER_DRAINING"}`
+   and `Retry-After: 5`.
+2. New metered execution admissions (model, tool, and agent invocations on
+   `/ap/{id}/...` and `/api/v1/{llm,mcp,a2a}/...`) are refused with HTTP `503`,
+   `X-Aiplex-Error-Code: SERVER_DRAINING`, and `Retry-After: 5`.
+3. Already-admitted in-flight metered attempts continue to completion up to
+   `AIPLEX_DRAIN_TIMEOUT` (default `25s`). Once in-flight attempts finish, the
+   HTTP server shuts down cleanly and exits `0`.
+4. If the drain budget expires with attempts still open, the server logs the
+   remaining `open_attempts` count, forces close, and exits non-zero.
+5. A second `SIGTERM` or `SIGINT` during drain forces immediate close, logs
+   remaining `open_attempts`, and exits non-zero.
+
+The Helm chart (`deploy/helm/aiplex/templates/api.yaml` and `values.yaml`) and
+raw Kubernetes manifest (`deploy/k8s/aiplex-api.yaml`) configure
+`AIPLEX_DRAIN_TIMEOUT=25s`, a 5-second native `lifecycle.preStop.sleep` pause
+(Kubernetes 1.29+, GA 1.30, requiring no shell in the distroless image), and
+`terminationGracePeriodSeconds: 45` (drain budget + `preStop` + margin).
+
+Evidence: hermetic (`internal/apiserver/drain_test.go` and
+`tests/deploy_drain_test.go`). Not done: a live Kubernetes rolling update.
+
 ## Sources
 
 - [Firestore emulator](https://docs.cloud.google.com/firestore/native/docs/emulator)

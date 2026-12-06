@@ -407,6 +407,8 @@ func (b *bufferedResponse) authorityFailure() error {
 		message = "caller is no longer admitted by this access point"
 	case "CALLER_UNAVAILABLE":
 		message = "caller resolution is unavailable"
+	case CodeServerDraining:
+		message = drainRefusalMessage
 	default:
 		// A newer request-wide authority refusal must not become an empty or
 		// partial successful catalogue when this wrapper has an older vocabulary.

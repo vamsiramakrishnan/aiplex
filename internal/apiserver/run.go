@@ -7,13 +7,18 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 
+	"github.com/vamsiramakrishnan/aiplex/internal/api"
 	"github.com/vamsiramakrishnan/aiplex/internal/config"
 	"github.com/vamsiramakrishnan/aiplex/pkg/telemetry"
 )
@@ -26,9 +31,61 @@ type RunOptions struct {
 	Host string
 	// Port overrides config.Port when positive.
 	Port int
+	// DrainTimeout overrides config.DrainTimeout when positive.
+	DrainTimeout time.Duration
+	// ForceClose, when closed during drain, forces immediate srv.Close()
+	// (wired to the second SIGTERM/SIGINT by NotifyShutdownSignals).
+	ForceClose <-chan struct{}
+	// Listener optionally supplies a pre-bound TCP listener (primarily for
+	// hermetic tests using kernel-assigned ephemeral ports).
+	Listener net.Listener
 }
 
-// Run configures, starts and gracefully shuts down the AIPlex API server when
+// NotifyShutdownSignals returns a context cancelled on the first SIGINT or
+// SIGTERM and a forceClose channel closed on a second signal. Call stop when
+// finished to deregister the signal handler.
+func NotifyShutdownSignals(parent context.Context) (ctx context.Context, forceClose <-chan struct{}, stop func()) {
+	ctx, cancel := context.WithCancel(parent)
+	force := make(chan struct{})
+	sigCh := make(chan os.Signal, 2)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	stopCh := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		select {
+		case <-stopCh:
+			return
+		case <-parent.Done():
+			cancel()
+			return
+		case sig := <-sigCh:
+			log.Info().Str("signal", sig.String()).Msg("received shutdown signal; starting drain")
+			cancel()
+		}
+		select {
+		case <-stopCh:
+			return
+		case <-parent.Done():
+			return
+		case sig := <-sigCh:
+			log.Warn().Str("signal", sig.String()).Msg("received second shutdown signal; forcing immediate close")
+			close(force)
+		}
+	}()
+	var once sync.Once
+	stop = func() {
+		once.Do(func() {
+			signal.Stop(sigCh)
+			close(stopCh)
+			cancel()
+			<-done
+		})
+	}
+	return ctx, force, stop
+}
+
+// Run configures, starts and gracefully drains the AIPlex API server when
 // ctx is cancelled (or when AIPLEX_EXIT_WITH_PARENT's parent exits).
 func Run(ctx context.Context, opts RunOptions) error {
 	ctx = watchParent(ctx)
@@ -43,6 +100,9 @@ func Run(ctx context.Context, opts RunOptions) error {
 	}
 	if opts.Port > 0 {
 		cfg.Port = opts.Port
+	}
+	if opts.DrainTimeout > 0 {
+		cfg.DrainTimeout = opts.DrainTimeout
 	}
 
 	// Logging: structured JSON in production by default (for SIEM/OTel collectors),
@@ -85,12 +145,25 @@ func Run(ctx context.Context, opts RunOptions) error {
 	}
 	defer app.close()
 
-	// Start server
+	return serveAndDrain(ctx, cfg, app, opts)
+}
+
+func serveAndDrain(ctx context.Context, cfg *config.Config, app *server, opts RunOptions) error {
 	addr := net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))
 	tlsConfig, err := serverTLS(cfg)
 	if err != nil {
 		return fmt.Errorf("TLS listener configuration failed: %w", err)
 	}
+	ln := opts.Listener
+	if ln == nil {
+		ln, err = net.Listen("tcp", addr)
+		if err != nil {
+			return fmt.Errorf("listen %s failed: %w", addr, err)
+		}
+	} else {
+		addr = ln.Addr().String()
+	}
+
 	srv := &http.Server{
 		TLSConfig:         tlsConfig,
 		Addr:              addr,
@@ -103,9 +176,9 @@ func Run(ctx context.Context, opts RunOptions) error {
 	errCh := make(chan error, 1)
 	go func() {
 		log.Info().Str("addr", addr).Msg("aiplex-api starting")
-		serve := srv.ListenAndServe
+		serve := func() error { return srv.Serve(ln) }
 		if cfg.TLSCertFile != "" {
-			serve = func() error { return srv.ListenAndServeTLS(cfg.TLSCertFile, cfg.TLSKeyFile) }
+			serve = func() error { return srv.ServeTLS(ln, cfg.TLSCertFile, cfg.TLSKeyFile) }
 		}
 		if err := serve(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- fmt.Errorf("server failed: %w", err)
@@ -118,13 +191,78 @@ func Run(ctx context.Context, opts RunOptions) error {
 		if err != nil {
 			return err
 		}
+		return nil
 	case <-ctx.Done():
 	}
-	log.Info().Msg("shutting down")
 
-	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	drainBudget := cfg.EffectiveDrainTimeout()
+	if opts.DrainTimeout > 0 {
+		drainBudget = opts.DrainTimeout
+	}
+	return drainAndShutdown(srv, app.drain, drainBudget, opts.ForceClose)
+}
+
+func drainAndShutdown(srv *http.Server, drain *api.DrainGate, budget time.Duration, forceClose <-chan struct{}) error {
+	start := time.Now()
+	drain.StartDraining()
+	log.Info().
+		Dur("drain_timeout", budget).
+		Int("open_attempts", drain.InFlight()).
+		Msg("draining server: /readyz now returns 503 and new metered admissions are refused")
+
+	open, drainErr := drain.Wait(budget, forceClose)
+	if drainErr != nil {
+		log.Error().
+			Err(drainErr).
+			Int("open_attempts", open).
+			Dur("drain_timeout", budget).
+			Msg("drain did not complete cleanly; forcing server close")
+		_ = srv.Close()
+		return fmt.Errorf("%w: %d metered attempt(s) still open", drainErr, open)
+	}
+
+	remaining := budget - time.Since(start)
+	if remaining <= 0 {
+		remaining = min(budget, 50*time.Millisecond)
+	}
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), remaining)
 	defer shutdownCancel()
-	_ = srv.Shutdown(shutdownCtx)
+
+	shutdownDone := make(chan struct{})
+	var forced atomic.Bool
+	if forceClose != nil {
+		go func() {
+			select {
+			case <-forceClose:
+				forced.Store(true)
+				_ = srv.Close()
+			case <-shutdownDone:
+			}
+		}()
+	}
+
+	err := srv.Shutdown(shutdownCtx)
+	close(shutdownDone)
+
+	if forced.Load() {
+		rem := drain.InFlight()
+		log.Error().Int("open_attempts", rem).Msg("forced server close on second signal")
+		return fmt.Errorf("%w: %d metered attempt(s) still open", api.ErrDrainForced, rem)
+	}
+	if err != nil {
+		rem := drain.InFlight()
+		log.Error().
+			Err(err).
+			Int("open_attempts", rem).
+			Dur("drain_timeout", budget).
+			Msg("http shutdown did not complete cleanly; forcing server close")
+		_ = srv.Close()
+		return fmt.Errorf("http shutdown failed with %d metered attempt(s) still open: %w", rem, err)
+	}
+	log.Info().
+		Int("open_attempts", drain.InFlight()).
+		Dur("elapsed", time.Since(start)).
+		Msg("server drained cleanly")
 	return nil
 }
 

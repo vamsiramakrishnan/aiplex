@@ -306,6 +306,14 @@ func (h *ConnectedHandler) AccessPointBusinessAICode(w http.ResponseWriter, r *h
 		fail(w, r, http.StatusNotFound, "MODULE_DISABLED", "model endpoints are disabled")
 		return
 	}
+	ctx, release, ok := h.Drain.Acquire(r.Context())
+	if !ok {
+		w.Header().Set("Retry-After", drainRetryAfterHeader)
+		fail(w, r, http.StatusServiceUnavailable, CodeServerDraining, drainRefusalMessage)
+		return
+	}
+	defer release()
+	r = r.WithContext(ctx)
 	local, ok := accessPointLocalPath(r)
 	if !ok {
 		fail(w, r, http.StatusBadRequest, "INVALID_PATH", "invalid request path")

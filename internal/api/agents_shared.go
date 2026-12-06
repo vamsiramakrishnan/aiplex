@@ -2884,10 +2884,11 @@ func (h *ConnectedHandler) InvokeSharedAgent(w http.ResponseWriter, r *http.Requ
 	if !ok {
 		return
 	}
-	r, ok = h.requireExecutionAdmission(w, r, tenant)
+	r, release, ok := h.requireExecutionAdmission(w, r, tenant)
 	if !ok {
 		return
 	}
+	defer release()
 	caller, err := h.sharingCaller(r, tenant)
 	if err != nil {
 		writeAgentPlexError(w, r, err)

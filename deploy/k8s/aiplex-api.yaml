@@ -25,6 +25,8 @@ spec:
         app.kubernetes.io/name: aiplex-api
     spec:
       serviceAccountName: aiplex-api
+      # At least AIPLEX_DRAIN_TIMEOUT (25s) + preStop (5s) plus margin.
+      terminationGracePeriodSeconds: 45
       containers:
       - name: aiplex-api
         image: REGISTRY/aiplex-api:latest
@@ -34,6 +36,8 @@ spec:
         env:
         - name: PORT
           value: "8080"
+        - name: AIPLEX_DRAIN_TIMEOUT
+          value: "25s"
         - name: GCP_PROJECT
           valueFrom:
             fieldRef:
@@ -70,6 +74,12 @@ spec:
           limits:
             cpu: "1"
             memory: 512Mi
+        # Brief preStop pause so Service/Gateway endpoints remove the pod before
+        # SIGTERM begins refusing new admissions (requires Kubernetes 1.29+, GA 1.30).
+        lifecycle:
+          preStop:
+            sleep:
+              seconds: 5
         livenessProbe:
           httpGet:
             path: /healthz

@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"os/signal"
-	"syscall"
 
 	"github.com/rs/zerolog/log"
 
@@ -17,10 +15,13 @@ var (
 )
 
 func main() {
-	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer cancel()
+	ctx, forceClose, stop := apiserver.NotifyShutdownSignals(context.Background())
+	defer stop()
 
-	if err := apiserver.Run(ctx, apiserver.RunOptions{Version: version}); err != nil {
+	if err := apiserver.Run(ctx, apiserver.RunOptions{
+		Version:    version,
+		ForceClose: forceClose,
+	}); err != nil {
 		log.Fatal().Err(err).Msg("aiplex-api failed")
 	}
 }

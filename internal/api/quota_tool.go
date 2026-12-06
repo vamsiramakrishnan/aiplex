@@ -102,10 +102,11 @@ func (h *ConnectedHandler) NativeTool(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	r, ok = h.requireExecutionAdmission(w, r, tenant)
+	r, release, ok := h.requireExecutionAdmission(w, r, tenant)
 	if !ok {
 		return
 	}
+	defer release()
 	id := idParam(r)
 	w, r, usage := h.beginUsage(w, r, tenant, usageledger.PlaneMCP, id)
 	defer usage.finish()

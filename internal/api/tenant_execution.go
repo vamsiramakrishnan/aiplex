@@ -99,7 +99,13 @@ func (h *ConnectedHandler) executionAdmission(r *http.Request, tenant string) er
 	return delegationFrom(r.Context()).recheck(r.Context())
 }
 
-func (h *ConnectedHandler) requireExecutionAdmission(w http.ResponseWriter, r *http.Request, tenant string) (*http.Request, bool) {
+func (h *ConnectedHandler) requireExecutionAdmission(w http.ResponseWriter, r *http.Request, tenant string) (*http.Request, func(), bool) {
+	ctx, release, ok := h.Drain.Acquire(r.Context())
+	if !ok {
+		writeDrainError(w, r)
+		return r, nil, false
+	}
+	r = r.WithContext(ctx)
 	admitted, err := h.prepareTenantExecution(r, tenant)
 	if err == nil {
 		// WIF middleware has just resolved ingress authority. The transport
@@ -108,10 +114,11 @@ func (h *ConnectedHandler) requireExecutionAdmission(w http.ResponseWriter, r *h
 		err = h.accessPointExecutionAdmission(admitted, tenant)
 	}
 	if err == nil {
-		return admitted, true
+		return admitted, release, true
 	}
+	release()
 	writeExecutionAdmissionError(w, r, err)
-	return r, false
+	return r, nil, false
 }
 
 func writeExecutionAdmissionError(w http.ResponseWriter, r *http.Request, err error) {

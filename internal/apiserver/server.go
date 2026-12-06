@@ -51,6 +51,8 @@ type serverOptions struct {
 	logsExported    bool
 	// closers are extra cleanup functions seeded into server.closers for tests.
 	closers []func()
+	// drain replaces the default DrainGate when set by tests.
+	drain *api.DrainGate
 }
 
 // server is the fully wired HTTP API. close releases resources acquired while
@@ -58,6 +60,7 @@ type serverOptions struct {
 type server struct {
 	handler http.Handler
 	store   registry.Store
+	drain   *api.DrainGate
 	closers []func()
 }
 
@@ -87,7 +90,11 @@ func newDeploymentK8sClient(developmentMode bool) deploy.K8sClient {
 // middleware order, module selection and route mounts. Tests construct it to
 // exercise authorization end to end.
 func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv *server, err error) {
-	s := &server{closers: append([]func(){}, opts.closers...)}
+	drain := opts.drain
+	if drain == nil {
+		drain = api.NewDrainGate()
+	}
+	s := &server{drain: drain, closers: append([]func(){}, opts.closers...)}
 	defer func() {
 		if err != nil {
 			s.close()
@@ -299,6 +306,7 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 	instanceH.Tenant = connectedH.Tenant
 	connectedH.ResolveAccess = wifValidator.SyncUserScopes
 	connectedH.AccessPoint = accessPointOptions(cfg, store)
+	connectedH.Drain = s.drain
 	federationH, err := agentFederation(cfg, store, resourceStore, connectedH.Runtime.Config.Network, connectedH.Tenant, wifValidator)
 	if err != nil {
 		return nil, fmt.Errorf("agent identity federation configuration failed: %w", err)
@@ -595,6 +603,14 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 	healthH := api.NewHealthHandler(store).WithProbes(subsystemProbes)
 	r.Get("/healthz", healthH.Liveness)
 	r.Get("/readyz", func(w http.ResponseWriter, r *http.Request) {
+		if s.drain.Draining() {
+			w.Header().Set("Retry-After", "5")
+			api.JSON(w, http.StatusServiceUnavailable, map[string]string{
+				"status": "draining",
+				"code":   api.CodeServerDraining,
+			})
+			return
+		}
 		probe, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 		defer cancel()
 		if err := runtime.Ready(probe); err != nil {
