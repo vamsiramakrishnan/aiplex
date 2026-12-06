@@ -69,6 +69,7 @@ func (h *CatalogHandler) List(w http.ResponseWriter, r *http.Request) {
 	templates := make([]models.Template, 0, len(result.Templates))
 	for _, template := range result.Templates {
 		if (h.enabled == nil || h.enabled[template.Plane]) && (plane == "" || template.Plane == plane) {
+			template.NormalizePricing()
 			templates = append(templates, template)
 		}
 	}
@@ -120,5 +121,6 @@ func (h *CatalogHandler) Get(w http.ResponseWriter, r *http.Request) {
 		Error(w, r, http.StatusNotFound, "MODULE_DISABLED", "catalog module is disabled")
 		return
 	}
+	t.NormalizePricing()
 	JSON(w, http.StatusOK, t)
 }

@@ -354,9 +354,10 @@ type Template struct {
 	Provider     string     `json:"provider,omitempty"`
 	Capabilities []string   `json:"capabilities,omitempty"`
 	Category     string     `json:"category"`
-	Verified     bool       `json:"verified"`
-	Tags         []string   `json:"tags,omitempty"`
-	Pricing      *Pricing   `json:"pricing,omitempty"`
+	Verified      bool       `json:"verified"`
+	Tags          []string   `json:"tags,omitempty"`
+	Pricing       *Pricing   `json:"pricing,omitempty"`
+	PricingStatus string     `json:"pricing_status,omitempty"`
 }
 
 type ToolInfo struct {
@@ -365,8 +366,13 @@ type ToolInfo struct {
 }
 
 type Pricing struct {
-	Input  float64 `json:"input"`
-	Output float64 `json:"output"`
+	Input       float64 `json:"input"`
+	Output      float64 `json:"output"`
+	Status      string  `json:"status,omitempty"`
+	Source      string  `json:"source,omitempty"`
+	RetrievedAt string  `json:"retrieved_at,omitempty"`
+	CatalogID   string  `json:"catalog_id,omitempty"`
+	SourceURL   string  `json:"source_url,omitempty"`
 }
 
 // ListCatalogOpts are options for listing catalog templates.

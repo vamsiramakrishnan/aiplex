@@ -291,7 +291,7 @@ Headers on the response:
 | Header | Meaning |
 |---|---|
 | `X-LLM-Policy-Mode` | `reporting-only` |
-| `X-LLM-Price-Warning` | `reporting_price_unavailable` when no price was available to compute cost |
+| `X-LLM-Price-Warning` | `reporting_price_unavailable` when no catalogued price was available (including templates with `pricing_status: "unknown"`), or `legacy_unsourced` when cost was computed from a legacy template row with no catalog source |
 | `X-Budget-Warning` | Budget state for the model: `daily_cost_exceeded`, `monthly_cost_exceeded`, `daily_cost_threshold`, `monthly_cost_threshold` or `daily_tokens_exceeded`. Added when the limit is reached. The report is still stored. |
 | `X-RateLimit-Warning` | `requests_per_minute_exceeded` or `tokens_per_minute_exceeded`, for the last minute. The report is still stored. |
 | `X-LLM-Reporting-Warning` | `configuration_unavailable`, `budget_summary_unavailable`, `rate_summary_unavailable` or `rate_summary_out_of_range` when a check could not be completed |

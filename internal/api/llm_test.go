@@ -11,6 +11,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/vamsiramakrishnan/aiplex/internal/api"
+	"github.com/vamsiramakrishnan/aiplex/internal/catalog"
 	"github.com/vamsiramakrishnan/aiplex/internal/deploy"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/internal/registry"
@@ -362,5 +363,96 @@ func TestLLM_TokenRateWarningsPreserveUsage(t *testing.T) {
 	retryAfter := w.Header().Get("Retry-After")
 	if retryAfter != "" {
 		t.Errorf("persisted reports must not invite a duplicate retry, got %q", retryAfter)
+	}
+}
+
+func TestLLM_UsagePricingCatalogUnknownAndLegacy(t *testing.T) {
+	store := registry.NewMemoryStore()
+	builtinTemplates, err := catalog.NewBuiltInProviders().Fetch(context.Background())
+	if err != nil {
+		t.Fatalf("fetch built-in providers: %v", err)
+	}
+	for i := range builtinTemplates {
+		if err := store.PutTemplate(context.Background(), &builtinTemplates[i]); err != nil {
+			t.Fatalf("put built-in template %s: %v", builtinTemplates[i].ID, err)
+		}
+	}
+	// Legacy unsourced template row (no catalog source).
+	if err := store.PutTemplate(context.Background(), &models.Template{
+		ID:      "legacy-model",
+		Plane:   models.PlaneLLMPlex,
+		ModelID: "legacy-model",
+		Pricing: &models.Pricing{Input: 1.0, Output: 2.0},
+	}); err != nil {
+		t.Fatalf("put legacy template: %v", err)
+	}
+
+	// Reading the legacy row back from the store flags it legacy_unsourced.
+	legacyTmpl, err := store.GetTemplate(context.Background(), "legacy-model")
+	if err != nil {
+		t.Fatalf("get legacy template: %v", err)
+	}
+	if legacyTmpl.PricingStatus != models.PricingStatusLegacyUnsourced || legacyTmpl.Pricing == nil || legacyTmpl.Pricing.Status != models.PricingStatusLegacyUnsourced {
+		t.Fatalf("expected legacy_unsourced flag on store read, got status=%q pricing=%+v", legacyTmpl.PricingStatus, legacyTmpl.Pricing)
+	}
+
+	k8s := deploy.NewNoOpK8sClient()
+	h := api.NewLLMHandler(store, k8s, "aiplex-gateway", nil)
+	r := chi.NewRouter()
+	r.Post("/api/v1/llm/usage", h.RecordUsage)
+
+	// 1. Catalog-sourced built-in model computes cost cleanly without warning.
+	req := httptest.NewRequest("POST", "/api/v1/llm/usage", strings.NewReader(`{
+		"model_id": "gemini-2.5-flash",
+		"provider": "google",
+		"input_tokens": 1000000,
+		"output_tokens": 1000000
+	}`))
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != 201 {
+		t.Fatalf("catalogued usage: got %d: %s", w.Code, w.Body.String())
+	}
+	if warn := w.Header().Get("X-LLM-Price-Warning"); warn != "" {
+		t.Errorf("catalogued model should not emit price warning, got %q", warn)
+	}
+	var rec models.UsageRecord
+	if err := json.NewDecoder(w.Body).Decode(&rec); err != nil {
+		t.Fatalf("decode catalogued record: %v", err)
+	}
+	if rec.CostUSD != 2.8 { // 0.30 input + 2.50 output from pricecatalog
+		t.Errorf("expected catalog cost 2.8, got %v", rec.CostUSD)
+	}
+
+	// 2. Uncatalogued built-in model (unknown price) emits reporting_price_unavailable.
+	req = httptest.NewRequest("POST", "/api/v1/llm/usage", strings.NewReader(`{
+		"model_id": "claude-opus-4",
+		"provider": "anthropic",
+		"input_tokens": 1000,
+		"output_tokens": 1000
+	}`))
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != 201 {
+		t.Fatalf("unknown-price usage: got %d: %s", w.Code, w.Body.String())
+	}
+	if warn := w.Header().Get("X-LLM-Price-Warning"); warn != "reporting_price_unavailable" {
+		t.Errorf("expected X-LLM-Price-Warning=reporting_price_unavailable, got %q", warn)
+	}
+
+	// 3. Legacy unsourced row flags legacy_unsourced warning while preserving cost calculation.
+	req = httptest.NewRequest("POST", "/api/v1/llm/usage", strings.NewReader(`{
+		"model_id": "legacy-model",
+		"provider": "openai",
+		"input_tokens": 1000000,
+		"output_tokens": 1000000
+	}`))
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != 201 {
+		t.Fatalf("legacy usage: got %d: %s", w.Code, w.Body.String())
+	}
+	if warn := w.Header().Get("X-LLM-Price-Warning"); warn != models.PricingStatusLegacyUnsourced {
+		t.Errorf("expected X-LLM-Price-Warning=%q, got %q", models.PricingStatusLegacyUnsourced, warn)
 	}
 }

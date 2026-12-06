@@ -145,6 +145,7 @@ func (f *FirestoreStore) GetTemplate(ctx context.Context, id string) (*models.Te
 	if err := doc.DataTo(&t); err != nil {
 		return nil, fmt.Errorf("firestore decode template: %w", err)
 	}
+	t.NormalizePricing()
 	return &t, nil
 }
 
@@ -171,6 +172,7 @@ func (f *FirestoreStore) ListTemplates(ctx context.Context, plane models.Plane, 
 		if err := doc.DataTo(&t); err != nil {
 			return nil, 0, fmt.Errorf("firestore decode template: %w", err)
 		}
+		t.NormalizePricing()
 		all = append(all, t)
 	}
 

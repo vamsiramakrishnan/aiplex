@@ -231,3 +231,39 @@ func TestSQLiteUsageLedgerBackfillFeedbackAndAudit(t *testing.T) {
 		t.Fatalf("GetConfiguration: %v", err)
 	}
 }
+
+func TestSQLiteLegacyTemplatePricingFlagged(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, err := Open(ctx, DialectSQLite, filepath.Join(t.TempDir(), "templates.db"))
+	if err != nil {
+		t.Fatalf("open sqlite store: %v", err)
+	}
+	defer store.Close()
+
+	if err := store.PutTemplate(ctx, &models.Template{
+		ID:      "legacy-row",
+		Plane:   models.PlaneLLMPlex,
+		Name:    "Legacy Row",
+		ModelID: "legacy-row",
+		Pricing: &models.Pricing{Input: 0.5, Output: 1.5},
+	}); err != nil {
+		t.Fatalf("put legacy template: %v", err)
+	}
+
+	got, err := store.GetTemplate(ctx, "legacy-row")
+	if err != nil {
+		t.Fatalf("GetTemplate: %v", err)
+	}
+	if got.PricingStatus != models.PricingStatusLegacyUnsourced || got.Pricing == nil || got.Pricing.Status != models.PricingStatusLegacyUnsourced {
+		t.Fatalf("GetTemplate did not flag legacy_unsourced: status=%q pricing=%+v", got.PricingStatus, got.Pricing)
+	}
+
+	listed, total, err := store.ListTemplates(ctx, models.PlaneLLMPlex, 1, 10)
+	if err != nil || total != 1 || len(listed) != 1 {
+		t.Fatalf("ListTemplates: total=%d len=%d err=%v", total, len(listed), err)
+	}
+	if listed[0].PricingStatus != models.PricingStatusLegacyUnsourced || listed[0].Pricing == nil || listed[0].Pricing.Status != models.PricingStatusLegacyUnsourced {
+		t.Fatalf("ListTemplates did not flag legacy_unsourced: status=%q pricing=%+v", listed[0].PricingStatus, listed[0].Pricing)
+	}
+}

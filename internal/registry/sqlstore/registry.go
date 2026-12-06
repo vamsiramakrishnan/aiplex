@@ -216,6 +216,7 @@ func (s *Store) GetTemplate(ctx context.Context, id string) (*models.Template, e
 	if err := s.getEntity(ctx, kindTemplate, id, &tmpl); err != nil {
 		return nil, err
 	}
+	tmpl.NormalizePricing()
 	return &tmpl, nil
 }
 
@@ -230,6 +231,7 @@ func (s *Store) ListTemplates(ctx context.Context, plane models.Plane, page, pag
 		if err := json.Unmarshal([]byte(r), &tmpl); err != nil {
 			return nil, 0, err
 		}
+		tmpl.NormalizePricing()
 		all = append(all, tmpl)
 	}
 	sort.Slice(all, func(i, j int) bool { return all[i].Name < all[j].Name })

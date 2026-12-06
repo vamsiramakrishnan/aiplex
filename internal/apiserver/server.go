@@ -175,7 +175,10 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 	providers := catalog.NewBuiltInProviders()
 	builtinSkills := catalog.NewBuiltInSkills()
 	if !cfg.CatalogSeedDisabled {
-		llmTemplates, _ := providers.Fetch(ctx)
+		llmTemplates, err := providers.Fetch(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("built-in LLM catalog templates failed: %w", err)
+		}
 		for i := range llmTemplates {
 			store.PutTemplate(ctx, &llmTemplates[i])
 		}

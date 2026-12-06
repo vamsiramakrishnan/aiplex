@@ -132,8 +132,19 @@ func catalogGetCmd() *cobra.Command {
 			if len(t.TaskTypes) > 0 {
 				fmt.Printf("  Task Types: %s\n", strings.Join(t.TaskTypes, ", "))
 			}
-			if t.Pricing != nil {
-				fmt.Printf("  Pricing:     $%.2f/M input, $%.2f/M output\n", t.Pricing.Input, t.Pricing.Output)
+			if t.Pricing != nil && t.Pricing.Status != "unknown" {
+				suffix := ""
+				switch {
+				case t.Pricing.Source != "" && t.Pricing.RetrievedAt != "":
+					suffix = fmt.Sprintf(" (source: %s, retrieved %s)", t.Pricing.Source, t.Pricing.RetrievedAt)
+				case t.Pricing.Source != "":
+					suffix = fmt.Sprintf(" (source: %s)", t.Pricing.Source)
+				case t.Pricing.Status != "":
+					suffix = fmt.Sprintf(" (%s)", t.Pricing.Status)
+				}
+				fmt.Printf("  Pricing:     $%.2f/M input, $%.2f/M output%s\n", t.Pricing.Input, t.Pricing.Output, suffix)
+			} else if t.PricingStatus == "unknown" || t.Plane == "llmplex" {
+				fmt.Println("  Pricing:     unknown")
 			}
 			if t.Verified {
 				fmt.Println("  Verified:    yes")
