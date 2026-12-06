@@ -4,7 +4,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
-Not yet released. This section lists the 0.1.0 contents by area. Exercised against the Gemini Developer API and z.ai (see [model providers](docs/model-providers.md#exercised-against-live-providers)). Not exercised against OpenAI or Anthropic first-party endpoints, provider invoices or a live cloud project; see the README's project status.
+## [0.1.0] - 2026-12-05
+
+First tagged release of AIPlex (pre-1.0). Exercised against the Gemini Developer API and z.ai (see [model providers](docs/model-providers.md#exercised-against-live-providers)). Not exercised against OpenAI or Anthropic first-party endpoints, provider invoices or a live cloud project; see the README's project status.
 
 ### Fleet rollouts and device evidence
 
@@ -273,4 +275,5 @@ An existing deployment needs steps before the Helm upgrade: the secret, Firestor
 - The API reference states the role each route needs and the code it returns, corrected from a running API: 43 read routes were documented as open to any verified identity and are operator-only, and the 403 code is `ROLE_REQUIRED`. `tools/apidoc-authz-check.py` repeats the check.
 - `docs/naming.md` defines the vocabulary (plex, caller, surface, wire, connection) and `docs/project-status.md` holds the inventory of what is implemented and validated; the README carries the summary.
 
-[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/commits/main
+[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/vamsiramakrishnan/aiplex/releases/tag/v0.1.0
