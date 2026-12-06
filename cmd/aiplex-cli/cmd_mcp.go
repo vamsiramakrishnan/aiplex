@@ -15,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/mcpdiscover"
+	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/sdk/aiplex"
 )
@@ -600,26 +601,57 @@ func toolDispatchHint(dispatch string) string {
 	}
 }
 
+func classifyQuotaRPCReason(rpc *aiplex.ToolCallError) (quotaplex.ReasonCategory, bool) {
+	if info, ok := quotaplex.LookupRPCReason(rpc.Reason); ok {
+		return info.Category, true
+	}
+	switch rpc.Reason {
+	case "quota_membership_unavailable", "quota_actor_membership_unavailable",
+		"quota_membership_stale", "quota_actor_membership_stale",
+		"quota_membership_changed":
+		return quotaplex.CategoryMembership, true
+	case "quota_budgets_unavailable", "quota_budget_ambiguous",
+		"quota_budget_actor_required", "quota_budget_unusable",
+		"quota_budget_too_many", "quota_budget_unsupported_operation":
+		return quotaplex.CategoryBudget, true
+	case "quota_funding_denied":
+		return quotaplex.CategoryFunding, true
+	case "quota_unavailable", "quota_attempt_conflict",
+		"quota_tenant_unavailable", "quota_identity_required",
+		"quota_coverage_unavailable", "quota_stream_shape_unsupported",
+		"quota_configuration_inactive", "quota_execution_revoked",
+		"quota_access_point_changed":
+		return quotaplex.CategoryPolicy, true
+	}
+	if rpc.Code == -32003 && rpc.Reason == "" {
+		return quotaplex.CategoryBudget, true
+	}
+	return "", false
+}
+
 func explainToolRPCError(id, tool string, rpc *aiplex.ToolCallError) *cliError {
-	switch {
-	case rpc.Reason == "quota_budget_cost_unknown":
-		return newCLIError(exitAuth, fmt.Sprintf("call to %s on %s was refused because tool cost is unknown: %s", tool, id, rpc.Message),
-			"The cost budget requires a price for this tool (on_unknown_cost is deny).",
-			"Start local dev with `aiplex dev --quota-tariff`, configure a tariff in the quota policy, or set `--on-unknown-cost allow_and_flag` on the budget.")
-	case rpc.Reason == "quota_budget_exhausted" || (rpc.Code == -32003 && (rpc.Reason == "" || strings.Contains(rpc.Reason, "exhausted"))):
-		return newCLIError(exitError, fmt.Sprintf("call to %s on %s was refused by budget: %s", tool, id, rpc.Message),
-			"Inspect budget spend, remaining balance, and window reset with: aiplex budgets status <id>",
-			"See spend by budget with: aiplex usage summary --by budget")
-	case rpc.Code == -32003 || strings.HasPrefix(rpc.Reason, "quota_"):
+	category, isQuota := classifyQuotaRPCReason(rpc)
+	if isQuota || rpc.Code == -32003 {
+		switch {
+		case rpc.Reason == "quota_"+quotaplex.ReasonBudgetCostUnknown || category == quotaplex.CategoryUnknownCost:
+			return newCLIError(exitAuth, fmt.Sprintf("call to %s on %s was refused because tool cost is unknown: %s", tool, id, rpc.Message),
+				"The cost budget requires a price for this tool (on_unknown_cost is deny).",
+				"Start local dev with `aiplex dev --quota-tariff`, configure a tariff in the quota policy, or set `--on-unknown-cost allow_and_flag` on the budget.")
+		case rpc.Reason == "quota_"+quotaplex.ReasonBudgetExhausted || (rpc.Code == -32003 && rpc.Reason == ""):
+			return newCLIError(exitError, fmt.Sprintf("call to %s on %s was refused by budget: %s", tool, id, rpc.Message),
+				"Inspect budget spend, remaining balance, and window reset with: aiplex budgets status <id>",
+				"See spend by budget with: aiplex usage summary --by budget")
+		}
 		hints := []string{}
 		if rpc.Reason != "" {
 			hints = append(hints, "Reason: "+rpc.Reason)
 		}
-		if strings.Contains(rpc.Reason, "membership") {
+		switch category {
+		case quotaplex.CategoryMembership:
 			hints = append(hints, "Inspect your verified identity and groups with: aiplex whoami --server")
-		} else if strings.Contains(rpc.Reason, "rate") {
+		case quotaplex.CategoryRate, quotaplex.CategoryConcurrency:
 			hints = append(hints, "Wait a moment and try again.")
-		} else {
+		default:
 			hints = append(hints, "Check quota configuration and budgets with: aiplex budgets list")
 		}
 		code := exitError

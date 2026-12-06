@@ -189,7 +189,7 @@ func (e *Engine) Abort(ctx context.Context, tenant, attempt string) error {
 		if err != nil {
 			return err
 		}
-		record.Decision.State, record.Decision.Reason = "aborted", "aborted"
+		record.Decision.State, record.Decision.Reason = "aborted", ReasonAborted
 		if err := tx.Put(attemptKind, attempt, record); err != nil {
 			return err
 		}
@@ -313,9 +313,9 @@ func (e *Engine) Settle(ctx context.Context, settlement Settlement) (Decision, e
 				overrun = true
 			}
 		}
-		record.Decision.State, record.Decision.Reason, record.Decision.Overrun = "settled", "settled", overrun
+		record.Decision.State, record.Decision.Reason, record.Decision.Overrun = "settled", ReasonSettled, overrun
 		if overrun {
-			record.Decision.Reason = "settled_overrun"
+			record.Decision.Reason = ReasonSettledOverrun
 		}
 		record.Actual, record.SettlementDigest, record.ProviderResource = actual, settlementDigest, settlement.ProviderResourceID
 		if err := tx.Put(attemptKind, settlement.AttemptID, record); err != nil {

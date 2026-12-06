@@ -226,3 +226,35 @@ func TestAccountingBatchCreationRetainsExposureUntilResults(t *testing.T) {
 		t.Fatalf("batch recovery coordinate lost: %+v %v", info, err)
 	}
 }
+
+func TestAdmissionErrorMapsClosedReasonSet(t *testing.T) {
+	all := quotaplex.AllDenialReasons()
+	if len(all) == 0 {
+		t.Fatal("expected non-empty closed denial reason set")
+	}
+	for _, info := range all {
+		err := AdmissionError(&quotaplex.AdmissionDenied{
+			Decision: quotaplex.Decision{
+				Reason:     info.Reason,
+				RetryAfter: 3 * time.Second,
+			},
+		})
+		var status *execution.StatusError
+		if !errors.As(err, &status) {
+			t.Fatalf("%s: expected StatusError, got %T", info.Reason, err)
+		}
+		wantStatus := 429
+		if info.Category == quotaplex.CategoryFunding {
+			wantStatus = 403
+		}
+		if status.Status != wantStatus {
+			t.Errorf("%s (%s): status = %d, want %d", info.Reason, info.Category, status.Status, wantStatus)
+		}
+		if wantCode := "QUOTA_" + strings.ToUpper(info.Reason); status.Code != wantCode {
+			t.Errorf("%s: code = %q, want %q", info.Reason, status.Code, wantCode)
+		}
+		if status.RetryAfter != 3*time.Second {
+			t.Errorf("%s: RetryAfter = %v, want 3s", info.Reason, status.RetryAfter)
+		}
+	}
+}

@@ -385,9 +385,9 @@ func (h *QuotaHost) budgetAdmissionError(ctx context.Context, tenant quotaTenant
 		return base
 	}
 	switch denied.Decision.Reason {
-	case "unpriced_meter", "budget_cost_unknown":
+	case quotaplex.ReasonUnpricedMeter, quotaplex.ReasonBudgetCostUnknown:
 		base.Status, base.Code = 403, "QUOTA_BUDGET_COST_UNKNOWN"
-	case "unsupported_meter":
+	case quotaplex.ReasonUnsupportedMeter:
 		base.Status, base.Code = 403, "QUOTA_BUDGET_UNSUPPORTED_OPERATION"
 	}
 	if !match.Direct {
@@ -398,7 +398,7 @@ func (h *QuotaHost) budgetAdmissionError(ctx context.Context, tenant quotaTenant
 			}
 		}
 		switch denied.Decision.Reason {
-		case "budget_exhausted":
+		case quotaplex.ReasonBudgetExhausted:
 			base.Message = fmt.Sprintf("a budget above %q is exhausted", child)
 		default:
 			base.Message = fmt.Sprintf("a budget above %q cannot account for this request", child)
@@ -407,7 +407,7 @@ func (h *QuotaHost) budgetAdmissionError(ctx context.Context, tenant quotaTenant
 	}
 	name := fmt.Sprintf("%q (%s)", match.Budget.Name(), match.ID)
 	switch denied.Decision.Reason {
-	case "budget_exhausted":
+	case quotaplex.ReasonBudgetExhausted:
 		base.Message = fmt.Sprintf("budget %s is exhausted", name)
 		if remaining, ok := h.budgetRemaining(ctx, tenant, tenantID, match.Budget, bd); ok {
 			base.Message += "; remaining " + remaining
@@ -419,7 +419,7 @@ func (h *QuotaHost) budgetAdmissionError(ctx context.Context, tenant quotaTenant
 			}
 			base.Message += fmt.Sprintf("; the window resets in %s", rounded)
 		}
-	case "unpriced_meter", "budget_cost_unknown":
+	case quotaplex.ReasonUnpricedMeter, quotaplex.ReasonBudgetCostUnknown:
 		what := "this model has"
 		switch bd.Plane {
 		case budgets.PlaneTools:

@@ -475,7 +475,7 @@ func checkBudgetLoanExpiry(tx Tx, limit BudgetLimit, now time.Time) error {
 			return fmt.Errorf("borrower loan index mismatch: %w", ErrConflict)
 		}
 		if available > 0 && !now.Before(record.Info.Request.ExpiresAt) {
-			return &ResolveError{Code: "loan_reconciliation_required", Message: "expired allocation requires unused-loan reconciliation before new admission"}
+			return &ResolveError{Code: ReasonLoanReconciliationRequired, Message: "expired allocation requires unused-loan reconciliation before new admission"}
 		}
 	}
 	return nil

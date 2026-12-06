@@ -305,7 +305,7 @@ func (c *CompiledPolicy) resolveDraws(demand Demand, plan *Plan, selected *Price
 	for _, d := range demand.Budgets {
 		window, err := d.Period.Resolve(now)
 		if err != nil {
-			return drawDenied("period_inactive", err.Error(), d.ID)
+			return drawDenied(ReasonPeriodInactive, err.Error(), d.ID)
 		}
 		lineage := d.lineage(policy.ID)
 		var rollingPeriod *Period
@@ -327,7 +327,7 @@ func (c *CompiledPolicy) resolveDraws(demand Demand, plan *Plan, selected *Price
 				}
 			}
 			if identity == "" {
-				return drawDenied("unsupported_meter", "the quota policy has no money meter for this currency and scale", d.ID)
+				return drawDenied(ReasonUnsupportedMeter, "the quota policy has no money meter for this currency and scale", d.ID)
 			}
 			limit.MeterID = identity
 			// Cost is computable only through a matching price book that
@@ -344,20 +344,20 @@ func (c *CompiledPolicy) resolveDraws(demand Demand, plan *Plan, selected *Price
 					plan.Budgets = append(plan.Budgets, limit)
 					continue
 				}
-				return drawDenied("budget_cost_unknown", "the request cannot be priced under a cost budget", d.ID)
+				return drawDenied(ReasonBudgetCostUnknown, "the request cannot be priced under a cost budget", d.ID)
 			}
 		}
 		if len(ids) == 0 {
-			return drawDenied("unsupported_meter", "the budget's unit has no bounded meter on this operation", d.ID)
+			return drawDenied(ReasonUnsupportedMeter, "the budget's unit has no bounded meter on this operation", d.ID)
 		}
 		var demandSum int64
 		for _, id := range ids {
 			if demandSum, err = checkedAdd(demandSum, plan.Bounds[id]); err != nil {
-				return drawDenied("quantity_overflow", "budget exposure overflows", d.ID)
+				return drawDenied(ReasonQuantityOverflow, "budget exposure overflows", d.ID)
 			}
 		}
 		if d.Unit == DrawRequests && demandSum == 0 {
-			return drawDenied("unsupported_meter", "requests require a positive attempt bound", d.ID)
+			return drawDenied(ReasonUnsupportedMeter, "requests require a positive attempt bound", d.ID)
 		}
 		if limit.MeterID == "" {
 			limit.MeterID = ids[0]

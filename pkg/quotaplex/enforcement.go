@@ -25,6 +25,14 @@ type AdmissionDenied struct{ Decision Decision }
 
 func (e *AdmissionDenied) Error() string { return "quota admission denied: " + e.Decision.Reason }
 
+// ReasonInfo returns the closed metadata for this denial's reason.
+func (e *AdmissionDenied) ReasonInfo() (ReasonInfo, bool) {
+	if e == nil {
+		return ReasonInfo{}, false
+	}
+	return LookupDenialReason(e.Decision.Reason)
+}
+
 // BoundProvider binds one typed demand to the generic enforcement pipeline.
 // ClaimDispatch and SettleTerminal remain explicit host lifecycle operations;
 // generic Outcome.Successful cannot establish terminal evidence or zero usage.

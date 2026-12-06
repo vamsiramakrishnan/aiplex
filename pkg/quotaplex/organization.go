@@ -118,7 +118,7 @@ func (e *Engine) organizationDraw(tx Tx, at time.Time) (BudgetDraw, error) {
 	p := e.policy.policy.Organization
 	window, err := p.Period.Resolve(at)
 	if err != nil {
-		return BudgetDraw{}, drawDenied("organization_window_inactive", "organization allocation window is inactive", OrganizationBudgetID)
+		return BudgetDraw{}, drawDenied(ReasonOrganizationWindowInactive, "organization allocation window is inactive", OrganizationBudgetID)
 	}
 	grant, err := allocationRecord[OrganizationGrant](tx, "org-local", quotaHash(p.ID, window))
 	if err != nil {
@@ -128,7 +128,7 @@ func (e *Engine) organizationDraw(tx Tx, at time.Time) (BudgetDraw, error) {
 		return BudgetDraw{}, fmt.Errorf("invalid tenant organization grant: %w", ErrConflict)
 	}
 	if grant.Revision < 1 || grant.Amount <= 0 {
-		return BudgetDraw{}, drawDenied("organization_unfunded", "no organization allocation in this window", OrganizationBudgetID)
+		return BudgetDraw{}, drawDenied(ReasonOrganizationUnfunded, "no organization allocation in this window", OrganizationBudgetID)
 	}
 	return p.draw(grant.Amount), nil
 }
