@@ -152,11 +152,28 @@ do_uninstall() {
 # ─── Resolve version ──────────────────────────────────────
 resolve_version() {
     if [[ "$VERSION" == "latest" ]]; then
-        local body
-        body="$(fetch_stdout "https://api.github.com/repos/${REPO}/releases/latest")" \
-            || err "Could not reach the GitHub API for the latest release. Specify with: --version v0.1.0"
-        VERSION="$(printf '%s\n' "$body" | { grep '"tag_name"' || true; } | head -n 1 | cut -d'"' -f4)"
-        if [[ -z "$VERSION" ]]; then
+        # Prefer the web redirect (never subject to the 60 req/hr unauthenticated
+        # api.github.com rate limit behind corporate NATs and cloud runners).
+        local redirect_url=""
+        if command -v curl >/dev/null 2>&1; then
+            redirect_url="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest" 2>/dev/null || true)"
+        elif command -v wget >/dev/null 2>&1; then
+            redirect_url="$(wget --max-redirect=5 --spider -S "https://github.com/${REPO}/releases/latest" 2>&1 | awk '/^[[:space:]]*[Ll]ocation:/ {loc=$2} END {gsub(/\r/, "", loc); print loc}' || true)"
+        else
+            err "curl or wget is required"
+        fi
+        if [[ "$redirect_url" == */releases/tag/* ]]; then
+            VERSION="${redirect_url##*/releases/tag/}"
+            VERSION="${VERSION%%\?*}"
+            VERSION="${VERSION%%#*}"
+        fi
+        if [[ -z "$VERSION" || "$VERSION" == "latest" ]]; then
+            local body
+            body="$(fetch_stdout "https://api.github.com/repos/${REPO}/releases/latest")" \
+                || err "Could not determine the latest release (GitHub redirect and API failed). Specify with: --version v0.1.0"
+            VERSION="$(printf '%s\n' "$body" | { grep '"tag_name"' || true; } | head -n 1 | cut -d'"' -f4)"
+        fi
+        if [[ -z "$VERSION" || "$VERSION" == "latest" ]]; then
             err "Could not determine latest version. Specify with: --version v0.1.0"
         fi
     fi
