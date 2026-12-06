@@ -80,7 +80,7 @@ var groupOf = map[string]string{
 	"platform": "operate", "upgrade": "operate", "infra": "operate", "native": "operate", "resources": "operate",
 	"modules": "operate", "apply": "operate", "export": "operate", "envoylite": "operate", "validate": "operate", "deploy": "operate", "undeploy": "operate",
 	"list": "operate", "get": "operate", "catalog": "operate", "logs": "operate", "runs": "operate",
-	"status": "operate", "tui": "operate", "console": "operate",
+	"status": "operate", "serve": "operate", "tui": "operate", "console": "operate",
 }
 
 // newRootCmd builds the whole command tree. Building it never contacts the
@@ -163,7 +163,7 @@ Try these commands locally with the built-in mocks:
 		usageCmd(), requestsCmd(), quotaCmd(), budgetsCmd(), hooksCmd(),
 		statusCmd(), resourcesCmd(), applyCmd(), exportCmd(), envoyliteCmd(), validateCmd(), modulesCmd(), platformCmd(), upgradeCmd(),
 		infrastructureCmd(), nativeCmd(), catalogCmd(), deployCmd(), undeployCmd(), listCmd(), getCmd(),
-		logsCmd(), runsCmd(), consoleCmd(), tuiCmd(),
+		logsCmd(), runsCmd(), serveCmd(), consoleCmd(), tuiCmd(),
 		completionCmd(),
 	)
 	registerModuleCommands(root)

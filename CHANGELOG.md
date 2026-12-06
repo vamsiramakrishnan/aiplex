@@ -51,9 +51,9 @@ Not yet released. This section lists the 0.1.0 contents by area. Exercised again
 
 ### Packaging and install
 
-- The release workflow (on a `v*` tag) publishes release archives with `checksums.txt`, a Homebrew cask for macOS (a cask, not a formula; Linux uses the install script or the archive) to `vamsiramakrishnan/homebrew-tap` (skipped when the `HOMEBREW_TAP_TOKEN` secret is not set), and multi-arch (linux/amd64, linux/arm64) container images `ghcr.io/vamsiramakrishnan/aiplex-api` and `ghcr.io/vamsiramakrishnan/aiplex`, built with GoReleaser `dockers_v2`. GoReleaser is pinned to v2.20.0. The images are distroless, run as a non-root user and carry OCI labels.
-- The release also produces an SBOM and signs `checksums.txt` and the images keyless with the workflow's GitHub identity. The signing and the SBOM have not been exercised against a real release.
-- `install.sh` refuses an archive when `checksums.txt` cannot be downloaded or does not list it, rejects a malformed `--version`, and names the missing platform asset when a release has no build for it.
+- AIPlex now ships as a single self-contained binary (`aiplex`) combining the CLI, API server (`aiplex serve`), local mock stack (`aiplex dev`, which re-executes `aiplex serve`), embedded Console (`aiplex console`), and stdio MCP server (`aiplex mcp serve`). `cmd/aiplex-api` remains a thin wrapper around `internal/apiserver` for the lean `ghcr.io/vamsiramakrishnan/aiplex-api` distroless container image.
+- The release workflow (on a `v*` tag, with `workflow_dispatch` rehearsal support) drafts a GitHub Release with single-binary archives (`linux`/`darwin`/`windows` × `amd64`/`arm64`), native Linux packages (`.deb`, `.rpm`, `.apk`), `checksums.txt`, Syft SBOMs, keyless Cosign signatures, GitHub Build Provenance Attestations, a cross-platform Homebrew formula (`Formula/aiplex.rb` for macOS and Linux, pushed to `vamsiramakrishnan/homebrew-tap` when `HOMEBREW_TAP_TOKEN` is set), and multi-arch distroless container images (`ghcr.io/vamsiramakrishnan/aiplex`, `ghcr.io/vamsiramakrishnan/aiplex-api`). GoReleaser is pinned to v2.20.0.
+- `install.sh` installs the single `aiplex` binary atomically (staging and smoke-testing `aiplex version` before replacing the target), fails closed on missing or mismatched `checksums.txt`, and supports `--prefix`, `--dir`, `--completions`, `--verify-attestation`, `--verify-cosign`, `--no-modify-path`, `--dry-run`, and `--uninstall`.
 
 ### Local development
 

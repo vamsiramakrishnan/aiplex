@@ -86,7 +86,7 @@ Available Commands:
 
 Flags:
       --allow-origin strings   Extra upstream origin the local API may call, e.g. https://mcp.example.com (repeatable)
-      --api-bin string         Path to the aiplex-api binary (default: next to this binary, then PATH; built from source when run in the repository)
+      --api-bin string         Optional path to an external aiplex-api binary (default: built-in 'aiplex serve')
       --api-key-env string     Name of the environment variable that holds the provider API key (not the key itself)
       --console-port int       Console port on 127.0.0.1 (default 9090)
       --context string         CLI context to create for the local API (default "local")

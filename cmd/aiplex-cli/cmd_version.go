@@ -34,13 +34,15 @@ func versionCmd() *cobra.Command {
 			if !consoleBuilt() {
 				console = "not embedded (source build without Node; make console && make build to include it)"
 			}
-			apiPath, apiErr := findAPIBinaryQuiet()
-			api := apiPath
-			if apiErr != nil {
-				api = "not found (aiplex dev needs it next to this binary or on PATH)"
+			apiPath, apiOverride := findAPIBinaryQuiet()
+			api := "built-in (aiplex serve)"
+			apiJSON := "built-in"
+			if apiOverride {
+				api = apiPath + " (override via AIPLEX_API_BIN)"
+				apiJSON = apiPath
 			}
 			if machineOutput() {
-				spStructured(cmd, map[string]any{"version": v, "commit": c, "go": runtime.Version(), "os": runtime.GOOS, "arch": runtime.GOARCH, "console_embedded": consoleBuilt(), "api_binary": apiPath})
+				spStructured(cmd, map[string]any{"version": v, "commit": c, "go": runtime.Version(), "os": runtime.GOOS, "arch": runtime.GOARCH, "console_embedded": consoleBuilt(), "api_embedded": true, "api_binary": apiJSON})
 				return nil
 			}
 			fmt.Printf("aiplex version %s\n", v)

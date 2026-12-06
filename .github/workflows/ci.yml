@@ -268,15 +268,21 @@ jobs:
           version: "v2.20.0"
           args: release --snapshot --clean --skip=publish,docker,sign,sbom
 
-      - name: Archives contain both binaries and checksums exist
+      - name: Single-binary archives, Linux packages, Homebrew formula and checksums exist
         run: |
           set -euo pipefail
           test -s dist/checksums.txt
           archive=$(ls dist/aiplex_*_linux_amd64.tar.gz)
           tar -tzf "$archive" | tee /dev/stderr | grep -qx 'aiplex'
-          tar -tzf "$archive" | grep -qx 'aiplex-api'
+          if tar -tzf "$archive" | grep -qx 'aiplex-api'; then
+            echo "unexpected separate aiplex-api binary in single-binary archive" >&2
+            exit 1
+          fi
+          ls dist/aiplex_*_linux_amd64.deb dist/aiplex_*_linux_amd64.rpm dist/aiplex_*_linux_amd64.apk >/dev/null
           mkdir "$RUNNER_TEMP/x" && tar -xzf "$archive" -C "$RUNNER_TEMP/x"
-          "$RUNNER_TEMP/x/aiplex" version
+          "$RUNNER_TEMP/x/aiplex" version | grep -q "built-in (aiplex serve)"
+          "$RUNNER_TEMP/x/aiplex" serve --help | grep -q "Run the AIPlex API server"
+          python3 -m unittest discover -s tools -p 'test_*.py' -v
 
   firestore:
     name: Firestore emulator

@@ -1,20 +1,16 @@
 #!/usr/bin/env bash
 # Emulates the release archive for this machine and checks the first run of a
-# user who installs only the archive (no clone, no Go, no Node on PATH):
+# user who installs only the single-binary archive (no clone, no Go, no Node on PATH):
 #
 #   1. builds the Console (when Node is available), runs `goreleaser check` and
-#      a snapshot build that skips docker, signing, SBOM and the Homebrew upload,
-#      then builds aiplex and aiplex-api with release ldflags, CGO disabled, like .goreleaser.yaml;
-#   2. packs them as goreleaser does: aiplex_<version>_<os>_<arch>.tar.gz with
-#      the binaries at the archive root, plus checksums.txt;
+#      a snapshot build that skips docker, signing and SBOM, verifying the single-
+#      binary archive, native Linux packages (.deb/.rpm/.apk), and Homebrew formula;
+#   2. packs the unified `aiplex` binary as GoReleaser does, plus checksums.txt;
 #   3. installs that archive with install.sh (AIPLEX_DOWNLOAD_BASE=file://...)
 #      into an empty directory, with an empty HOME and a PATH without Go;
-#   4. runs aiplex version, aiplex dev --detach, a chat request, aiplex usage
-#      records, aiplex dev status and aiplex dev stop.
-#
-# What it does not cover: the container image build (needs a Docker daemon),
-# cosign signing, the SBOM, the Homebrew cask install, other OS/arch
-# archives, and downloading from GitHub. Exits non-zero on the first failure.
+#   4. runs aiplex version, aiplex serve --help, aiplex dev --detach, a chat
+#      request, aiplex usage records, aiplex dev status, aiplex dev stop, and
+#      install.sh --uninstall.
 #
 #   bash tools/release-smoke.sh            # or: make release-smoke
 set -euo pipefail
@@ -40,52 +36,71 @@ else
     echo "npm not found: the archive will carry the placeholder Console (aiplex version says so)"
 fi
 
-step "goreleaser check and snapshot (no publish, no docker images, no signing, no SBOM, no Homebrew upload)"
-# One pinned GoReleaser version, shared with ci.yml, release.yml and the Makefile (GORELEASER_VERSION).
-# Bump all four deliberately. A goreleaser on PATH of another version is not used.
+step "Packaging unit tests"
+(cd "$ROOT" && python3 -m unittest discover -s tools -p 'test_*.py' -v) || fail "packaging tests"
+
+step "goreleaser check and snapshot (no publish, no docker images, no signing, no SBOM)"
 GORELEASER_VERSION="v2.20.0"
 GR="$(command -v goreleaser || true)"
 if [ -z "$GR" ] || ! "$GR" --version 2>/dev/null | grep -q "${GORELEASER_VERSION#v}"; then
-    echo "installing goreleaser $GORELEASER_VERSION with go install"
-    go install "github.com/goreleaser/goreleaser/v2@$GORELEASER_VERSION" || fail "go install goreleaser"
-    GR="$(go env GOPATH)/bin/goreleaser"
+    if [ -x "$HOME/.local/bin/goreleaser" ] && "$HOME/.local/bin/goreleaser" --version 2>/dev/null | grep -q "${GORELEASER_VERSION#v}"; then
+        GR="$HOME/.local/bin/goreleaser"
+    else
+        echo "installing goreleaser $GORELEASER_VERSION with go install"
+        go install "github.com/goreleaser/goreleaser/v2@$GORELEASER_VERSION" || fail "go install goreleaser"
+        GR="$(go env GOPATH)/bin/goreleaser"
+    fi
 fi
 [ -s "$ROOT/console/built/index.html" ] || fail "console/built/index.html is missing: goreleaser's before hook needs the built Console"
 (cd "$ROOT" && "$GR" check) || fail "goreleaser check"
-# goreleaser writes ./dist (as make release-dry does); the output is moved into the scratch
-# directory afterwards so the worktree is left as it was.
 (cd "$ROOT" && "$GR" release --snapshot --clean --skip=publish,docker,sign,sbom) || fail "goreleaser snapshot"
 mv "$ROOT/dist" "$WORK/goreleaser-dist" || fail "snapshot output directory dist/ not found"
 [ -s "$WORK/goreleaser-dist/checksums.txt" ] || fail "snapshot has no checksums.txt"
 SNAP_ARCHIVE="$(ls "$WORK/goreleaser-dist"/aiplex_*_"$OS"_"$ARCH".tar.gz 2>/dev/null | head -n 1 || true)"
 [ -n "$SNAP_ARCHIVE" ] || fail "snapshot has no archive for $OS/$ARCH"
-tar -tzf "$SNAP_ARCHIVE" | grep -qx aiplex-api || fail "snapshot archive lacks aiplex-api"
+tar -tzf "$SNAP_ARCHIVE" | grep -qx aiplex || fail "snapshot archive lacks aiplex"
+if tar -tzf "$SNAP_ARCHIVE" | grep -qx aiplex-api; then
+    fail "snapshot archive unexpectedly includes separate aiplex-api binary"
+fi
+ls "$WORK/goreleaser-dist"/aiplex_*_linux_amd64.deb \
+   "$WORK/goreleaser-dist"/aiplex_*_linux_amd64.rpm \
+   "$WORK/goreleaser-dist"/aiplex_*_linux_amd64.apk >/dev/null || fail "snapshot missing native Linux packages"
 
-step "Build aiplex and aiplex-api ($OS/$ARCH, release ldflags)"
+SNAP_VER="$(basename "$SNAP_ARCHIVE" | sed "s/^aiplex_//; s/_${OS}_${ARCH}\.tar\.gz$//")"
+python3 "$ROOT/tools/homebrew_formula.py" \
+    --version "$SNAP_VER" \
+    --checksums "$WORK/goreleaser-dist/checksums.txt" \
+    --output "$WORK/aiplex.rb" || fail "homebrew formula render"
+grep -q 'bin.install "aiplex"' "$WORK/aiplex.rb" || fail "homebrew formula missing bin.install"
+
+step "Build unified aiplex binary ($OS/$ARCH, release ldflags)"
 (cd "$ROOT" && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$VERSION -X main.commit=$COMMIT" -o "$STAGE/aiplex" ./cmd/aiplex-cli) || fail "build aiplex"
-(cd "$ROOT" && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "$STAGE/aiplex-api" ./cmd/aiplex-api) || fail "build aiplex-api"
-# The Console build writes to the git-ignored console/built; nothing to restore.
 cp "$ROOT/LICENSE" "$ROOT/README.md" "$ROOT/CHANGELOG.md" "$STAGE/"
 
-step "Pack aiplex_${VERSION}_${OS}_${ARCH}.tar.gz"
+step "Pack single-binary aiplex_${VERSION}_${OS}_${ARCH}.tar.gz"
 ARCHIVE="aiplex_${VERSION}_${OS}_${ARCH}.tar.gz"
-tar -czf "$DIST/$ARCHIVE" -C "$STAGE" aiplex aiplex-api LICENSE README.md CHANGELOG.md
+tar -czf "$DIST/$ARCHIVE" -C "$STAGE" aiplex LICENSE README.md CHANGELOG.md
 (cd "$DIST" && if command -v sha256sum >/dev/null; then sha256sum "$ARCHIVE"; else shasum -a 256 "$ARCHIVE"; fi) > "$DIST/checksums.txt"
 tar -tzf "$DIST/$ARCHIVE"
 
-step "install.sh from the local archive"
+step "install.sh --dry-run and install from local archive"
 mkdir -p "$WORK/download/v$VERSION" && cp "$DIST"/* "$WORK/download/v$VERSION/"
-AIPLEX_DOWNLOAD_BASE="file://$WORK/download" AIPLEX_INSTALL_DIR="$WORK/install" HOME="$DEV_HOME" bash "$ROOT/install.sh" --version "v$VERSION" || fail "install.sh"
+AIPLEX_DOWNLOAD_BASE="file://$WORK/download/" AIPLEX_INSTALL_DIR="$WORK/install" HOME="$DEV_HOME" \
+    bash "$ROOT/install.sh" --version "v$VERSION" --dry-run | grep -q "Dry run" || fail "install.sh --dry-run"
+AIPLEX_DOWNLOAD_BASE="file://$WORK/download/" AIPLEX_INSTALL_DIR="$WORK/install" HOME="$DEV_HOME" SHELL=/bin/bash \
+    bash "$ROOT/install.sh" --version "v$VERSION" --completions || fail "install.sh"
+[ -s "$DEV_HOME/.local/share/bash-completion/completions/aiplex" ] || fail "bash completion not installed"
 
 CLEAN_PATH="$WORK/install:/usr/bin:/bin"
 run() { env -i HOME="$DEV_HOME" PATH="$CLEAN_PATH" TERM=dumb "$@"; }
 
-step "aiplex version"
+step "aiplex version and serve --help"
 run aiplex version | tee "$WORK/version.txt"
 grep -q "aiplex version $VERSION" "$WORK/version.txt" || fail "version"
-grep -q "api:      $WORK/install/aiplex-api" "$WORK/version.txt" || fail "aiplex-api not found next to aiplex"
+grep -q "api:      built-in (aiplex serve)" "$WORK/version.txt" || fail "expected built-in API status"
+run aiplex serve --help | grep -q "Run the AIPlex API server" || fail "serve --help"
 
-step "aiplex dev --detach (no Go on PATH, no source tree)"
+step "aiplex dev --detach (single binary, no aiplex-api, no Go on PATH, no source tree)"
 PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
 CPORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
 (cd "$WORK" && run aiplex dev --detach --port "$PORT" --console-port "$CPORT") || fail "aiplex dev --detach"
@@ -101,4 +116,8 @@ run aiplex dev status || fail "dev status"
 run aiplex dev stop || fail "dev stop"
 if run aiplex dev status >/dev/null 2>&1; then fail "dev status after stop"; fi
 
-printf '\nRelease smoke passed (%s/%s).\n' "$OS" "$ARCH"
+step "install.sh --uninstall"
+AIPLEX_INSTALL_DIR="$WORK/install" HOME="$DEV_HOME" bash "$ROOT/install.sh" --uninstall || fail "uninstall"
+[ ! -e "$WORK/install/aiplex" ] || fail "aiplex still present after uninstall"
+
+printf '\nRelease smoke passed (%s/%s, single binary).\n' "$OS" "$ARCH"

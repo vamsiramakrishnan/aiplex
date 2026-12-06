@@ -1,31 +1,34 @@
-# GoReleaser: builds and publishes the aiplex CLI and the aiplex-api server.
+# GoReleaser: builds and publishes the unified `aiplex` single binary (CLI +
+# `aiplex serve` + `aiplex dev` + embedded Console + `aiplex mcp serve`), Linux
+# native packages (.deb/.rpm/.apk), and the lean `aiplex-api` container image.
 #
 # GoReleaser is pinned to one exact version (v2.20.0) in .github/workflows/ci.yml,
 # .github/workflows/release.yml, tools/release-smoke.sh and the Makefile
 # (GORELEASER_VERSION). Bump all four together, deliberately, after checking
 # `goreleaser check` on the new version for deprecations.
 #
-# Each release archive holds both binaries (aiplex and aiplex-api, plus
-# LICENSE, README.md and CHANGELOG.md), because `aiplex dev` starts the API
-# that sits next to the CLI. install.sh depends on the archive name and on the
-# binaries being at the archive root; keep both in step with it.
+# Each release archive holds the single `aiplex` binary (plus LICENSE, README.md
+# and CHANGELOG.md). `aiplex dev` re-executes `aiplex serve` directly, so no
+# sibling `aiplex-api` binary is needed on developer machines. install.sh depends
+# on the archive name and on `aiplex` being at the archive root; keep both in step.
 #
 # Usage:
-#   goreleaser check                       # validate this file
-#   goreleaser release --snapshot --clean --skip=publish,docker,sign,sbom   # snapshot dry run (local + CI)
-#   git tag -a v0.1.0 -m "v0.1.0" && git push origin v0.1.0  # real release, by CI
+#   goreleaser check
+#   goreleaser release --snapshot --clean --skip=publish,docker,sign,sbom
+#   git tag -a v0.1.0 -m "v0.1.0" && git push origin v0.1.0
 #
-# The release workflow (.github/workflows/release.yml) runs on a v* tag, builds the
-# Console first (it is embedded in the CLI), and uses the matching section of
-# CHANGELOG.md as the release notes.
-#
-# On a version tag the release also publishes:
-#   - container images to ghcr.io/vamsiramakrishnan/{aiplex,aiplex-api}, built in
-#     the publish phase by dockers_v2 (linux/amd64 and linux/arm64 in one entry each)
-#   - a Homebrew cask to vamsiramakrishnan/homebrew-tap for macOS only (Homebrew
-#     casks do not install on Linux); skipped when HOMEBREW_TAP_TOKEN is unset
-#   - SBOMs (syft) over the release archives
-#   - keyless cosign signatures of checksums.txt and of the container images
+# On a version tag, .github/workflows/release.yml publishes:
+#   - single-binary release archives (linux/darwin/windows x amd64/arm64) + checksums.txt
+#   - native Linux packages (.deb, .rpm, .apk) via nfpms
+#   - SBOMs (syft) over release archives
+#   - keyless cosign signatures of checksums.txt and container images
+#   - GitHub build provenance attestations (actions/attest-build-provenance)
+#   - cross-platform Homebrew formula (Formula/aiplex.rb for macOS + Linux)
+#     rendered by tools/homebrew_formula.py and pushed to vamsiramakrishnan/homebrew-tap
+#     when HOMEBREW_TAP_TOKEN is configured
+#   - multi-arch distroless container images:
+#       ghcr.io/vamsiramakrishnan/aiplex      (unified CLI + dev + serve)
+#       ghcr.io/vamsiramakrishnan/aiplex-api  (lean server-only production image)
 
 version: 2
 
@@ -33,12 +36,12 @@ project_name: aiplex
 
 before:
   hooks:
-    # The Console is embedded from console/built (go:embed), written by the Console build. Release binaries
-    # must carry the built Console, not the placeholder page: build it first
-    # (the release workflow runs `cd console && npm ci && npm run build`).
+    # The Console is embedded from console/built (go:embed), written by the Console build.
+    # Release binaries must carry the built Console, not the placeholder page.
     - sh -c 'test -s console/built/index.html || { echo "the Console is not built (console/built/index.html is missing); run make console before goreleaser" >&2; exit 1; }'
 
 builds:
+  # Primary unified single binary: CLI + API server (`aiplex serve`) + `aiplex dev` + Console + MCP.
   - id: aiplex
     main: ./cmd/aiplex-cli
     binary: aiplex
@@ -57,7 +60,9 @@ builds:
       - -s -w
       - -X main.version={{.Version}}
       - -X main.commit={{.ShortCommit}}
-  # The API ships beside the CLI so `aiplex dev` (local mode) finds it.
+
+  # Lean server-only binary for the production Linux distroless container image
+  # (ghcr.io/vamsiramakrishnan/aiplex-api). Not packed into desktop archives.
   - id: aiplex-api
     main: ./cmd/aiplex-api
     binary: aiplex-api
@@ -67,19 +72,18 @@ builds:
       - -trimpath
     goos:
       - linux
-      - darwin
-      - windows
     goarch:
       - amd64
       - arm64
     ldflags:
       - -s -w
+      - -X main.version={{.Version}}
+      - -X main.commit={{.ShortCommit}}
 
 archives:
   - id: default
     ids:
       - aiplex
-      - aiplex-api
     formats:
       - tar.gz
     format_overrides:
@@ -91,6 +95,26 @@ archives:
       - LICENSE
       - README.md
       - CHANGELOG.md
+
+nfpms:
+  - id: aiplex
+    package_name: aiplex
+    ids:
+      - aiplex
+    vendor: AIPlex
+    homepage: "https://github.com/vamsiramakrishnan/aiplex"
+    maintainer: "AIPlex Maintainers <https://github.com/vamsiramakrishnan/aiplex>"
+    description: "Connect agents, models, tools and coding harnesses (single binary: CLI, API server, local dev stack, Console, MCP)."
+    license: "Apache-2.0"
+    formats:
+      - deb
+      - rpm
+      - apk
+    bindir: /usr/bin
+    file_name_template: "aiplex_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    contents:
+      - src: LICENSE
+        dst: /usr/share/doc/aiplex/LICENSE
 
 checksum:
   name_template: "checksums.txt"
@@ -120,8 +144,6 @@ signs:
 # Container images. One dockers_v2 entry per image builds both platforms; the
 # Dockerfile finds each binary at $TARGETPLATFORM/<binary> in the build context.
 # Images are built in the publish phase (so --skip=publish or --skip=docker skips them).
-# The version tag is always pushed; `latest` only for a release without a prerelease
-# part (a version containing "-", such as v0.2.0-rc.1, does not move latest).
 dockers_v2:
   - id: aiplex-api
     ids:
@@ -166,37 +188,6 @@ docker_signs:
       - --yes
       - "${artifact}@${digest}"
 
-# Homebrew cask for macOS. Homebrew casks are macOS-only, so Linux users install
-# from the install script or the archive. The tap directory is Casks (the default).
-# The post-install step runs `aiplex version` from the staged binary so that a
-# broken install fails here rather than on first use.
-homebrew_casks:
-  - name: aiplex
-    binaries:
-      - aiplex
-      - aiplex-api
-    repository:
-      owner: vamsiramakrishnan
-      name: homebrew-tap
-      # `index` rather than .Env.X: a missing variable must read as empty, not fail the template.
-      token: '{{ index .Env "HOMEBREW_TAP_TOKEN" }}'
-    directory: Casks
-    # Skip the tap upload when HOMEBREW_TAP_TOKEN is empty or absent so the
-    # release still succeeds without it.
-    skip_upload: '{{ if index .Env "HOMEBREW_TAP_TOKEN" }}false{{ else }}true{{ end }}'
-    homepage: "https://github.com/vamsiramakrishnan/aiplex"
-    description: "CLI and API server for aiplex (aiplex, aiplex-api)."
-    caveats: |
-      aiplex-api is installed next to aiplex, which `aiplex dev` needs.
-      Release binaries are not notarised by Apple. If macOS blocks the first run,
-      allow it under System Settings > Privacy & Security, or remove the quarantine
-      attribute yourself after checking the checksum:
-        xattr -dr com.apple.quarantine "$(brew --prefix)/bin/aiplex"
-    hooks:
-      post:
-        install_steps: |
-          run "{{ .StagedPath }}/aiplex", args: ["version"]
-
 # Used when no --release-notes file is given (for example `make release-dry`).
 # The release workflow passes the CHANGELOG.md section instead.
 changelog:
@@ -212,20 +203,28 @@ release:
   github:
     owner: vamsiramakrishnan
     name: aiplex
+  # Draft first so CI can attach the cross-platform Homebrew formula, record
+  # GitHub build provenance attestations, and smoke-test the built archive
+  # before publication.
+  draft: true
   # A tag with a hyphen (v0.2.0-rc.1) is published as a pre-release.
   prerelease: auto
   header: |
     ## Installation
 
     ```bash
-    # macOS / Linux
+    # Homebrew (macOS & Linux)
+    brew install vamsiramakrishnan/tap/aiplex
+
+    # Shell installer (macOS / Linux / Git Bash on Windows)
     curl -fsSL https://raw.githubusercontent.com/vamsiramakrishnan/aiplex/main/install.sh | bash
 
-    # From source (Go 1.25+): builds bin/aiplex and bin/aiplex-api
-    git clone https://github.com/vamsiramakrishnan/aiplex.git && cd aiplex && make build
+    # From source (Go 1.25+): single unified binary
+    go install github.com/vamsiramakrishnan/aiplex/cmd/aiplex-cli@{{ .Tag }}
 
     # Then, locally with no cloud account:
     aiplex dev
     ```
 
-    Each archive contains `aiplex` and `aiplex-api`. Verify downloads against `checksums.txt`.
+    Native Linux packages (`.deb`, `.rpm`, `.apk`) are attached below alongside single-binary archives.
+    Verify downloads against `checksums.txt`, keyless Cosign signatures (`checksums.txt.sig` / `.pem`), or `gh attestation verify`.

@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
@@ -152,7 +151,7 @@ is never printed, accepted as a flag value, or written to disk.`,
 	cmd.Flags().StringVar(&provider, "provider", "mock", "Model provider: mock, openai, anthropic or gemini")
 	cmd.Flags().StringVar(&keyEnv, "api-key-env", "", "Name of the environment variable that holds the provider API key (not the key itself)")
 	cmd.Flags().StringVar(&model, "model", "", fmt.Sprintf("Model to expose (defaults: mock %s, OpenAI %s, Anthropic %s, Gemini %s)", devstack.DefaultModel("mock"), devstack.DefaultModel("openai"), devstack.DefaultModel("anthropic"), devstack.DefaultModel("gemini")))
-	cmd.Flags().StringVar(&apiBin, "api-bin", "", "Path to the aiplex-api binary (default: next to this binary, then PATH; built from source when run in the repository)")
+	cmd.Flags().StringVar(&apiBin, "api-bin", "", "Optional path to an external aiplex-api binary (default: built-in 'aiplex serve')")
 	cmd.Flags().StringVar(&contextName, "context", "local", "CLI context to create for the local API")
 	cmd.Flags().BoolVar(&noConsole, "no-console", false, "Do not serve the Console")
 	cmd.Flags().BoolVar(&open, "open", false, "Open the Console in a browser")
@@ -195,7 +194,7 @@ func runDev(parent context.Context, o devOptions) error {
 	ctx, stop := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	bin, err := findAPIBinary(ctx, o.apiBin)
+	bin, apiArgs, err := resolveDevAPICommand(o.apiBin)
 	if err != nil {
 		return err
 	}
@@ -236,7 +235,7 @@ func runDev(parent context.Context, o devOptions) error {
 		dbPath := filepath.Join(dbDir, "aiplex.db")
 		apiEnv = append(apiEnv, "AIPLEX_STORAGE_BACKEND=sqlite", "AIPLEX_SQLITE_PATH="+dbPath)
 	}
-	stack, err := devstack.Start(ctx, devstack.Options{APIBinary: bin, Port: o.port, Provider: o.provider, APIKeyEnv: o.keyEnv, Log: logFile, ConsoleOrigins: origins, ExtraOrigins: extra, Env: apiEnv, Quota: o.quota, QuotaNoTools: o.noTools, QuotaTariff: o.quotaTariff})
+	stack, err := devstack.Start(ctx, devstack.Options{APIBinary: bin, APIArgs: apiArgs, Port: o.port, Provider: o.provider, APIKeyEnv: o.keyEnv, Log: logFile, ConsoleOrigins: origins, ExtraOrigins: extra, Env: apiEnv, Quota: o.quota, QuotaNoTools: o.noTools, QuotaTariff: o.quotaTariff})
 	if err != nil {
 		return fmt.Errorf("%w\n  API log: %s", err, logPath)
 	}
@@ -314,67 +313,37 @@ func devLogFile() (string, *os.File, error) {
 	return path, f, nil
 }
 
-// findAPIBinary resolves aiplex-api: the flag, AIPLEX_API_BIN, next to this
-// executable, a fresh build when run inside the source repository, then PATH.
-func findAPIBinary(ctx context.Context, flag string) (string, error) {
+// resolveDevAPICommand returns the executable and arguments used by `aiplex dev`
+// to start the API process. By default it re-executes the running `aiplex`
+// binary with `serve`, keeping full process/env isolation without requiring a
+// separate `aiplex-api` binary on disk. Explicit `--api-bin` or `AIPLEX_API_BIN`
+// overrides remain supported for custom builds and tests.
+func resolveDevAPICommand(flag string) (string, []string, error) {
 	if flag != "" {
-		return requireExecutable(flag)
+		p, err := requireExecutable(flag)
+		return p, nil, err
 	}
 	if env := os.Getenv("AIPLEX_API_BIN"); env != "" {
-		return requireExecutable(env)
+		p, err := requireExecutable(env)
+		return p, nil, err
 	}
-	name := "aiplex-api"
-	if exe, err := os.Executable(); err == nil {
-		if resolved, err := filepath.EvalSymlinks(exe); err == nil {
-			exe = resolved
-		}
-		sibling := filepath.Join(filepath.Dir(exe), name)
-		if _, err := os.Stat(sibling); err == nil {
-			return sibling, nil
-		}
+	exe, err := os.Executable()
+	if err != nil {
+		return "", nil, fmt.Errorf("locate current aiplex executable: %w", err)
 	}
-	if root := sourceRoot(); root != "" {
-		if _, err := exec.LookPath("go"); err == nil {
-			dir, err := cliconfig.Dir()
-			if err != nil {
-				return "", err
-			}
-			out := filepath.Join(dir, "bin", name)
-			fmt.Println("  Building aiplex-api from", root, "...")
-			build := exec.CommandContext(ctx, "go", "build", "-o", out, "./cmd/aiplex-api")
-			build.Dir = root
-			build.Stdout, build.Stderr = os.Stderr, os.Stderr
-			if err := build.Run(); err != nil {
-				return "", fmt.Errorf("build aiplex-api: %w", err)
-			}
-			return out, nil
-		}
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = resolved
 	}
-	if path, err := exec.LookPath(name); err == nil {
-		return path, nil
-	}
-	return "", fmt.Errorf("aiplex-api not found. Install it next to the aiplex CLI (release archives include it), run `make build` in the source repository, or pass --api-bin PATH")
+	return exe, []string{"serve"}, nil
 }
 
-// findAPIBinaryQuiet locates aiplex-api without building it.
-func findAPIBinaryQuiet() (string, error) {
+// findAPIBinaryQuiet returns an explicit AIPLEX_API_BIN override when set.
+// Without an override, the API server is built into this binary (`aiplex serve`).
+func findAPIBinaryQuiet() (string, bool) {
 	if env := os.Getenv("AIPLEX_API_BIN"); env != "" {
-		return requireExecutable(env)
+		return env, true
 	}
-	name := "aiplex-api"
-	if runtime.GOOS == "windows" {
-		name += ".exe"
-	}
-	if exe, err := os.Executable(); err == nil {
-		if resolved, err := filepath.EvalSymlinks(exe); err == nil {
-			exe = resolved
-		}
-		sibling := filepath.Join(filepath.Dir(exe), name)
-		if _, err := os.Stat(sibling); err == nil {
-			return sibling, nil
-		}
-	}
-	return exec.LookPath(name)
+	return "", false
 }
 
 func requireExecutable(path string) (string, error) {
@@ -383,31 +352,6 @@ func requireExecutable(path string) (string, error) {
 		return "", fmt.Errorf("aiplex-api binary %q not found", path)
 	}
 	return path, nil
-}
-
-// sourceRoot returns the repository root when the working directory is inside
-// the AIPlex source tree.
-func sourceRoot() string {
-	dir, err := os.Getwd()
-	if err != nil {
-		return ""
-	}
-	for {
-		data, err := os.ReadFile(filepath.Join(dir, "go.mod"))
-		if err == nil {
-			if strings.Contains(string(data), "module github.com/vamsiramakrishnan/aiplex\n") {
-				if _, err := os.Stat(filepath.Join(dir, "cmd", "aiplex-api")); err == nil {
-					return dir
-				}
-			}
-			return ""
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			return ""
-		}
-		dir = parent
-	}
 }
 
 // useDevContext creates the local context with its token and makes it

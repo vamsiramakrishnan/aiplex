@@ -12,9 +12,9 @@ The code is the source of truth.
 
 | Path | What | Language |
 | --- | --- | --- |
-| `cmd/aiplex-api/` | The API server: routes, route policy, quota host, managed endpoints | Go |
-| `cmd/aiplex-cli/` | The `aiplex` CLI, including `aiplex dev` (local mode) | Go |
-| `internal/` | API handlers (`api`), auth, catalog, deploy engine, registry (Firestore and in-memory), `devstack` (what `aiplex dev` starts) | Go |
+| `cmd/aiplex-api/` | Thin container entrypoint delegating to `internal/apiserver` | Go |
+| `cmd/aiplex-cli/` | The unified `aiplex` single binary: CLI, `aiplex serve`, `aiplex dev`, embedded Console, and `aiplex mcp serve` | Go |
+| `internal/` | API server (`apiserver`), handlers (`api`), auth, catalog, deploy engine, registry (SQLite, Postgres, Firestore, memory), `devstack` (what `aiplex dev` starts) | Go |
 | `pkg/` | Importable packages: `modelapi`, `quotaplex`, `usageledger`, `toolauth`, `toolexec`, `agentfederation`, `userfederation`, `clientplex`, `networking`, `modules`, `contracts`, and more | Go |
 | `sdk/aiplex/` | Go client for the API | Go |
 | `console/` | The React Console (Vite, vitest). Its design rules are `console/DESIGN.md`. `console/built` is embedded into the CLI by `console/embed.go` | TypeScript |
@@ -69,7 +69,7 @@ Run the product with `bin/aiplex dev`, then `eval "$(bin/aiplex dev env)"` in an
 - **Unknown is never zero.** A missing token count, price, cost or usage field is recorded and shown as unknown, not `0`. Aggregates say when they include unknowns.
 - **Secrets are references.** Configuration holds a secret reference or an identity reference, never a value. Secrets must not reach logs, responses, the usage ledger or error messages.
 - **Tenant comes from the verified identity only.** Never from a header, query string or body field the caller controls.
-- **Every new route needs a policy entry.** Routes are classified in `cmd/aiplex-api/route_policy.go` (rules implemented in `internal/api/route_policy.go`). An unlisted route defaults to operator-only; add the narrowest rule that works and a test.
+- **Every new route needs a policy entry.** Routes are classified in `internal/apiserver/route_policy.go` (rules implemented in `internal/api/route_policy.go`). An unlisted route defaults to operator-only; add the narrowest rule that works and a test.
 - **Callers cannot set their own kind.** Agent, client or user is derived from the verified token.
 - **Development mode is loopback-only and unauthenticated by design.** Do not weaken the checks that keep it off non-loopback listeners.
 - **Console screens follow `console/DESIGN.md`.** Build them from `console/src/components/ui`; add or extend a primitive there instead of styling a one-off. `console/src/__tests__/design_system.test.ts` enforces the checkable rules.

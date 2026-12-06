@@ -5,7 +5,7 @@
 steps:
   # ─── 1. Run Go tests ───
   - id: test-api
-    name: golang:1.24-alpine
+    name: golang:1.25-alpine
     entrypoint: sh
     args:
       - -c
@@ -38,7 +38,7 @@ steps:
       - ${_REGISTRY}/aiplex-console:latest
       - -f
       - console/Dockerfile
-      - console/
+      - .
     waitFor: ['-']  # Can run in parallel with API tests
 
   # ─── 4. Push images to Artifact Registry ───

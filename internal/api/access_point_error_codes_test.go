@@ -124,7 +124,7 @@ func TestQuotaReasonsFitTheHeader(t *testing.T) {
 // Only pkg/errorcode writes the header; every other file reads or names it.
 func TestOnlyErrorcodeSetsTheHeader(t *testing.T) {
 	writes := regexp.MustCompile(`Header(\(\))?\.(Set|Add)\((errorcode\.Header|"X-Aiplex-Error-Code")|\[(errorcode\.Header|"X-Aiplex-Error-Code")\]\s*=`)
-	for _, dir := range []string{".", "../../pkg/modelapi", "../../pkg/toolexec", "../../cmd/aiplex-api"} {
+	for _, dir := range []string{".", "../../pkg/modelapi", "../../pkg/toolexec", "../../internal/apiserver"} {
 		for file, lines := range sourceFiles(t, dir) {
 			for i, line := range lines {
 				if writes.MatchString(line) {

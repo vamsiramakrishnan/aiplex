@@ -113,7 +113,20 @@ A USD 0.003 budget covers a USD 0.001 model request and a USD 0.002 MCP call. AI
 
 ## Install
 
-The source build produces `bin/aiplex` and `bin/aiplex-api`. Build from source until the first tagged release. For GKE, follow [Install the platform][docs-install] and run `aiplex platform preflight` to check the deployer's permissions.
+AIPlex ships as a single self-contained binary (`aiplex`) that includes the CLI, API server (`aiplex serve`), local mock stack (`aiplex dev`), embedded Console (`aiplex console`), and stdio MCP server (`aiplex mcp serve`).
+
+```bash
+# Homebrew (macOS & Linux)
+brew install vamsiramakrishnan/tap/aiplex
+
+# Shell installer (macOS / Linux / Git Bash on Windows)
+curl -fsSL https://raw.githubusercontent.com/vamsiramakrishnan/aiplex/main/install.sh | bash
+
+# From source (Go 1.25+): produces bin/aiplex (and bin/aiplex-api for lean container images)
+make build
+```
+
+Native Linux packages (`.deb`, `.rpm`, `.apk`) and multi-arch container images (`ghcr.io/vamsiramakrishnan/aiplex`, `ghcr.io/vamsiramakrishnan/aiplex-api`) are published with each tagged release. For GKE, follow [Install the platform][docs-install] and run `aiplex platform preflight` to check the deployer's permissions.
 
 ## Project status
 

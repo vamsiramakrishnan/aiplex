@@ -58,6 +58,7 @@ description: Every aiplex command, generated from the CLI's own help output.
 | [`aiplex get`](./get.md) | Show one instance, agent or delegation |
 | [`aiplex logs`](./logs.md) | Stream logs from a deployed instance |
 | [`aiplex runs`](./runs.md) | Inspect and operate agent runs |
+| [`aiplex serve`](./serve.md) | Run the AIPlex API server |
 | [`aiplex console`](./console.md) | Serve the Console locally against the current context |
 | [`aiplex tui`](./tui.md) | Open an interactive terminal dashboard |
 | [`aiplex inspection`](./inspection.md) | Inspect managed content inspection capabilities |
@@ -155,6 +156,7 @@ Operate:
   get           Show one instance, agent or delegation
   logs          Stream logs from a deployed instance
   runs          Inspect and operate agent runs
+  serve         Run the AIPlex API server
   console       Serve the Console locally against the current context
   tui           Open an interactive terminal dashboard
   inspection    Inspect managed content inspection capabilities

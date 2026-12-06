@@ -138,21 +138,11 @@ Error: aiplex dev is already running (pid <pid>) at http://127.0.0.1:8080
 When the default port is taken by another process, the start stops with
 `port 18080 on 127.0.0.1 is already in use; stop what is using it or pass --port`.
 
-### Finding `aiplex-api`
+### Running the API server
 
-The command looks for the API binary in this order:
+`aiplex` ships as a single self-contained binary with the API server built in (`aiplex serve`). By default, `aiplex dev` re-executes the running `aiplex` binary with `serve` so the local API runs in an isolated child process with no separate `aiplex-api` binary required.
 
-1. `--api-bin`.
-2. The `AIPLEX_API_BIN` environment variable.
-3. A file named `aiplex-api` next to the `aiplex` executable.
-4. When run inside the AIPlex source tree, a fresh build of `./cmd/aiplex-api`. The binary is written to
-   `~/.aiplex/bin/aiplex-api`.
-5. `aiplex-api` on `PATH`.
-
-If none is found, the command stops and says how to install or build it. A supplied
-relative binary path is resolved against the caller's working directory before
-the API starts in its generated configuration directory. The resolved executable
-is retained for restarts.
+To point `aiplex dev` at a separate server binary instead (for example a race-instrumented build in tests), pass `--api-bin PATH` or set `AIPLEX_API_BIN=PATH`. A supplied relative binary path is resolved against the caller's working directory before the API starts in its generated configuration directory, and the resolved executable is retained for restarts.
 
 ## Real provider keys
 

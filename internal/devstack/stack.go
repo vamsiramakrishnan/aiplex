@@ -45,8 +45,12 @@ const DefaultTagKeysAllowed = "by_branch,by_turn,by_harness,by_dag,by_skill_set,
 
 // Options configures a local stack.
 type Options struct {
-	// APIBinary is the aiplex-api executable to run.
+	// APIBinary is the executable to run for the API server (either aiplex with
+	// APIArgs: []string{"serve"} or a standalone aiplex-api binary).
 	APIBinary string
+	// APIArgs are optional command-line arguments passed to APIBinary (for
+	// example []string{"serve"} when re-executing the unified aiplex binary).
+	APIArgs []string
 	// Port for the API; 0 picks a free loopback port.
 	Port int
 	// Dir holds generated, secret-free configuration files. Empty creates a
@@ -343,9 +347,9 @@ func (s *Stack) launch() error {
 		return fmt.Errorf("resolve API binary %q: %w", s.opts.APIBinary, err)
 	}
 	s.opts.APIBinary = binary
-	s.cmd = exec.Command(binary)
+	s.cmd = exec.Command(binary, s.opts.APIArgs...)
 	// The API exits when this process does, even if this process is killed
-	// with SIGKILL (see watchParent in cmd/aiplex-api).
+	// with SIGKILL (see watchParent in internal/apiserver).
 	s.cmd.Env = append(append([]string{}, s.env...), "AIPLEX_EXIT_WITH_PARENT="+strconv.Itoa(os.Getpid()))
 	s.cmd.Dir = s.Dir
 	out := s.opts.Log

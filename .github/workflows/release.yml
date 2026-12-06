@@ -1,22 +1,35 @@
 name: Release
 
-# Runs when a version tag is pushed (git tag -a v0.1.0 -m "v0.1.0" && git push origin v0.1.0).
-# The release notes are the matching section of CHANGELOG.md, so the changelog
-# must be updated (the "Unreleased" heading renamed to the version) before tagging.
+# Runs automatically on a version tag (`git tag -a v0.1.0 -m "v0.1.0" && git push origin v0.1.0`)
+# or manually via workflow_dispatch (rehearsal mode by default).
+#
+# On a tag push:
+#   1. Builds the embedded Console and runs the Go + packaging test suites.
+#   2. Runs GoReleaser (draft GitHub Release with single-binary archives, .deb/.rpm/.apk,
+#      checksums.txt, Syft SBOMs, keyless Cosign signatures, and multi-arch GHCR images).
+#   3. Renders the cross-platform Homebrew formula (Formula/aiplex.rb) from checksums.txt
+#      and uploads it to the draft GitHub Release.
+#   4. Smoke-tests the freshly built linux/amd64 archive via install.sh + `aiplex dev`.
+#   5. Attaches GitHub Build Provenance Attestations (actions/attest-build-provenance).
+#   6. Updates vamsiramakrishnan/homebrew-tap (Formula/aiplex.rb) when HOMEBREW_TAP_TOKEN is set.
 #
 # Permissions notes:
-# - packages: write is REQUIRED to push the release container images to ghcr.io.
-# - id-token: write is REQUIRED for keyless cosign signing of checksums.txt
-#   and of the container images (no cosign secret is used).
-# - HOMEBREW_TAP_TOKEN is OPTIONAL: when the secret is empty/absent the Homebrew
-#   tap upload is skipped (see skip_upload in .goreleaser.yaml) and the release
-#   still succeeds. GITHUB_TOKEN is the only other credential used.
+# - contents: write      — create draft release & upload aiplex.rb
+# - packages: write      — push multi-arch container images to ghcr.io
+# - id-token: write      — keyless Cosign signing + GitHub OIDC attestations
+# - attestations: write  — publish GitHub build provenance attestations
+# - HOMEBREW_TAP_TOKEN   — OPTIONAL PAT with write access to vamsiramakrishnan/homebrew-tap
 
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      rehearsal:
+        description: "Run snapshot rehearsal without publishing (default: true)"
+        type: boolean
+        default: true
 
-# All permissions are granted on the release job only.
 permissions: {}
 
 jobs:
@@ -27,6 +40,7 @@ jobs:
       contents: write
       packages: write
       id-token: write
+      attestations: write
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -44,13 +58,16 @@ jobs:
           cache: npm
           cache-dependency-path: console/package-lock.json
 
-      - name: Build console (embedded in CLI)
+      - name: Build console (embedded in unified aiplex binary)
         run: cd console && npm ci && npm run build
 
-      - name: Run tests before release
-        run: go test ./... -count=1
+      - name: Run Go and packaging tests before release
+        run: |
+          go test ./... -count=1
+          python3 -m unittest discover -s tools -p 'test_*.py' -v
 
-      - name: Release notes from CHANGELOG.md
+      - name: Release notes from CHANGELOG.md (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
         run: |
           version="${GITHUB_REF_NAME#v}"
           awk -v v="$version" '
@@ -64,27 +81,108 @@ jobs:
             exit 1
           fi
 
-      # syft for the SBOMs over the release archives.
       - uses: anchore/sbom-action/download-syft@v0.17.9
+        if: startsWith(github.ref, 'refs/tags/v')
 
-      # cosign for keyless signing with the GitHub OIDC token (id-token: write).
       - uses: sigstore/cosign-installer@v3.7.0
+        if: startsWith(github.ref, 'refs/tags/v')
 
       - uses: docker/setup-buildx-action@v3
+        if: startsWith(github.ref, 'refs/tags/v')
 
       - uses: docker/login-action@v3
+        if: startsWith(github.ref, 'refs/tags/v')
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - uses: goreleaser/goreleaser-action@v6
+      - name: GoReleaser (publish draft release on tag)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: goreleaser/goreleaser-action@v6
         with:
           # Pinned to one version, shared with ci.yml, tools/release-smoke.sh and the Makefile.
-          # Bump all four deliberately, after `goreleaser check` passes on the new version.
           version: "v2.20.0"
           args: release --clean --release-notes=${{ runner.temp }}/release-notes.md
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           COSIGN_YES: "true"
+
+      - name: GoReleaser (snapshot rehearsal)
+        if: "!startsWith(github.ref, 'refs/tags/v')"
+        uses: goreleaser/goreleaser-action@v6
+        with:
+          version: "v2.20.0"
+          args: release --snapshot --clean --skip=publish,docker,sign,sbom
+
+      - name: Smoke-test built linux/amd64 single-binary archive via install.sh
+        run: |
+          set -euo pipefail
+          archive=$(ls dist/aiplex_*_linux_amd64.tar.gz | head -n 1)
+          test -s "$archive"
+          test -s dist/checksums.txt
+          ver=$(basename "$archive" | sed 's/^aiplex_//; s/_linux_amd64\.tar\.gz$//')
+          work=$(mktemp -d)
+          trap 'HOME="$work/home" "$work/install/aiplex" dev stop >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
+          mkdir -p "$work/download/v$ver" "$work/home" "$work/install"
+          cp "$archive" dist/checksums.txt "$work/download/v$ver/"
+          AIPLEX_DOWNLOAD_BASE="file://$work/download" AIPLEX_INSTALL_DIR="$work/install" HOME="$work/home" \
+            bash install.sh --version "v$ver"
+          env -i HOME="$work/home" PATH="$work/install:/usr/bin:/bin" TERM=dumb aiplex version | grep -q "built-in (aiplex serve)"
+          env -i HOME="$work/home" PATH="$work/install:/usr/bin:/bin" TERM=dumb aiplex serve --help | grep -q "Run the AIPlex API server"
+          PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+          CPORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+          (cd "$work" && env -i HOME="$work/home" PATH="$work/install:/usr/bin:/bin" TERM=dumb aiplex dev --detach --port "$PORT" --console-port "$CPORT")
+          eval "$(env -i HOME="$work/home" PATH="$work/install:/usr/bin:/bin" TERM=dumb aiplex dev env)"
+          curl --noproxy '*' -fsS "$AIPLEX_URL/ap/local/v1/chat/completions" \
+            -H "Authorization: Bearer $AIPLEX_TOKEN" -H "Content-Type: application/json" \
+            -d '{"model":"mock-gpt","messages":[{"role":"user","content":"hi"}]}' | grep -q "mock model"
+          env -i HOME="$work/home" PATH="$work/install:/usr/bin:/bin" TERM=dumb aiplex dev stop
+
+      - name: Render cross-platform Homebrew formula (macOS + Linux)
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          python3 tools/homebrew_formula.py \
+            --version "$version" \
+            --checksums dist/checksums.txt \
+            --output dist/aiplex.rb \
+            --repo "${{ github.repository }}"
+
+      - name: Upload aiplex.rb to draft GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "$GITHUB_REF_NAME" dist/aiplex.rb --clobber -R "${{ github.repository }}"
+
+      - name: Attest release artifacts (GitHub Build Provenance)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/aiplex_*.tar.gz
+            dist/aiplex_*.zip
+            dist/aiplex_*.deb
+            dist/aiplex_*.rpm
+            dist/aiplex_*.apk
+            dist/checksums.txt
+
+      - name: Publish Formula/aiplex.rb to vamsiramakrishnan/homebrew-tap
+        if: startsWith(github.ref, 'refs/tags/v') && env.HOMEBREW_TAP_TOKEN != ''
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          set -euo pipefail
+          tap_dir=$(mktemp -d)
+          git clone "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/vamsiramakrishnan/homebrew-tap.git" "$tap_dir"
+          mkdir -p "$tap_dir/Formula"
+          cp dist/aiplex.rb "$tap_dir/Formula/aiplex.rb"
+          cd "$tap_dir"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if ! git diff --quiet Formula/aiplex.rb || [ -n "$(git status --porcelain Formula/aiplex.rb)" ]; then
+            git add Formula/aiplex.rb
+            git commit -m "aiplex ${GITHUB_REF_NAME}"
+            git push origin main
+          fi

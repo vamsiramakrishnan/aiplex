@@ -12,7 +12,7 @@
 
 ## Checklist
 
-- [ ] New API routes have an entry in `cmd/aiplex-api/route_policy.go` and a test
+- [ ] New API routes have an entry in `internal/apiserver/route_policy.go` and a test
 - [ ] Docs under `docs/` are updated with the behaviour, including limits
 - [ ] No secrets, tokens or customer data in code, tests, logs or fixtures
 - [ ] Unknown values stay unknown (nothing defaults a missing count or price to zero)
