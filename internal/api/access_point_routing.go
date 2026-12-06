@@ -808,6 +808,12 @@ func (x *routeExchange) finalize(final *routeAttempt) {
 		return
 	}
 	record := chosen.record
+	for _, a := range attempts {
+		if a.UpstreamStatus > 0 || a.Outcome == routing.OutcomeTransportError || a.Outcome == routing.OutcomeOK {
+			record.NotSent = false
+			break
+		}
+	}
 	record.Attempts = attempts
 	record.RoutingStrategy = x.policy.Strategy
 	if final.outcome != routing.OutcomeBackendMissing {

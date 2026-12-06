@@ -43,6 +43,9 @@ func ExchangeFacts(r Record) ExchangeEvidence {
 			e.UsageBound = "recorded"
 		}
 	}
+	if r.NotSent {
+		e.Dispatch = "not_sent"
+	}
 	if r.ProviderStatus > 0 {
 		e.Dispatch = "responded"
 	}

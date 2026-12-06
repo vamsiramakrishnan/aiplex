@@ -326,7 +326,10 @@ type Record struct {
 	SpanID  string `json:"span_id,omitempty"`
 	// ProviderStatus is the last native model round trip for which the gateway
 	// received upstream HTTP response headers. It says nothing about body delivery.
-	ProviderStatus int    `json:"provider_status,omitempty"`
+	ProviderStatus int `json:"provider_status,omitempty"`
+	// NotSent is true when the gateway verified that no upstream connection was
+	// opened and zero request bytes were written (execution.Result.NotSent).
+	NotSent        bool   `json:"not_sent,omitempty"`
 	QuotaAttemptID string `json:"quota_attempt_id,omitempty"`
 	Streaming      bool   `json:"streaming"`
 	// Session is true for a WebSocket session exchange: one record covers the

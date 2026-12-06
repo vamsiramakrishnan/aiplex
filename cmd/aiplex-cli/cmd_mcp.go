@@ -563,6 +563,9 @@ func explainToolCall(id, tool string, err error) error {
 		var gateway *aiplex.Error
 		if errors.As(rpc, &gateway) {
 			out = explainToolRPCError(id, tool, rpc)
+			if hint := toolDispatchHint(rpc.Dispatch); hint != "" {
+				out.hints = append([]string{hint}, out.hints...)
+			}
 		} else {
 			// The gateway relayed the tool server's own JSON-RPC error: AIPlex
 			// dispatched the call and did not refuse it, whatever code or
@@ -574,9 +577,27 @@ func explainToolCall(id, tool string, err error) error {
 		return out
 	}
 	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusBadGateway {
-		return &cliError{code: exitError, msg: "the gateway could not get a valid answer from the tool server: " + apiErr.Message, hints: []string{checkEarlierWork(apiErr.RequestID)}, err: err}
+		var hints []string
+		if hint := toolDispatchHint(apiErr.Dispatch); hint != "" {
+			hints = append(hints, hint)
+		}
+		hints = append(hints, checkEarlierWork(apiErr.RequestID))
+		return &cliError{code: exitError, msg: "the gateway could not get a valid answer from the tool server: " + apiErr.Message, hints: hints, err: err}
 	}
 	return fmt.Errorf("call tool %s on %s: %w", tool, id, err)
+}
+
+func toolDispatchHint(dispatch string) string {
+	switch dispatch {
+	case "not_sent":
+		return "No upstream connection was opened and the call was not sent to the tool server (dispatch: not_sent)."
+	case "unknown":
+		return "A connection to the tool server opened before the error, so the call may still be running or have executed (dispatch: unknown); do not automatically retry."
+	case "responded":
+		return "The tool server started answering before the connection cut or failed validation (dispatch: responded); do not automatically retry."
+	default:
+		return ""
+	}
 }
 
 func explainToolRPCError(id, tool string, rpc *aiplex.ToolCallError) *cliError {
@@ -664,12 +685,13 @@ func printConnectionTools(ctx context.Context, out io.Writer, c *aiplex.Client, 
 // names, a secret reference or an identity; only then is the credential
 // explained. Other 503s (TOOL_CONFIGURATION_UNAVAILABLE, QUOTA_UNAVAILABLE,
 // TOOL_EXECUTION_UNAVAILABLE, ...) are shown as the server said them. For a
-// tools/call, a code sent only before dispatch (refusedBeforeToolDispatch)
-// says the refusal authorizes no dispatch; any other code says the tool may
-// already have completed, since the gateway can fail after the tool ran. Tenant
-// lifecycle and current-access outages (TENANT_*, AUTHORIZATION_*) are left to
-// explain, which says what they establish about earlier work. Every answer
-// keeps the API error, so its request and trace IDs are printed.
+// tools/call, a code sent only before dispatch (refusedBeforeToolDispatch) or
+// an explicit dispatch:"not_sent" field says the refusal authorizes no
+// dispatch; any other code or dispatch:"unknown" says the tool may already
+// have completed. Tenant lifecycle and current-access outages (TENANT_*,
+// AUTHORIZATION_*) are left to explain, which says what they establish about
+// earlier work. Every answer keeps the API error, so its request and trace IDs
+// are printed.
 func explainGateway503(what, id string, apiErr *aiplex.Error) error {
 	if strings.HasPrefix(apiErr.Code, "TENANT_") || strings.HasPrefix(apiErr.Code, "AUTHORIZATION_") {
 		return fmt.Errorf("%s through the gateway: %w", what, apiErr)
@@ -684,6 +706,10 @@ func explainGateway503(what, id string, apiErr *aiplex.Error) error {
 		switch {
 		case what == "tools/list":
 			hints = []string{"Try listing tools again when the gateway is available; check the API log if it persists."}
+		case apiErr.Dispatch == "not_sent":
+			hints = []string{toolDispatchHint("not_sent") + " " + checkEarlierWork(apiErr.RequestID)}
+		case apiErr.Dispatch == "unknown" || apiErr.Dispatch == "responded":
+			hints = []string{toolDispatchHint(apiErr.Dispatch) + " " + checkEarlierWork(apiErr.RequestID)}
 		case refusedBeforeToolDispatch(apiErr.Code):
 			next := "Retry when the gateway is available; check the API log if it persists."
 			if apiErr.Code == "TOOL_CONFIGURATION_UNAVAILABLE" {
@@ -705,10 +731,14 @@ func explainGateway503(what, id string, apiErr *aiplex.Error) error {
 		hints = append(hints, "With aiplex dev, a secret reference NAME is read from the variable AIPLEX_TOOL_SECRET_<NAME> (upper case, - as _) in the environment aiplex dev started with.")
 	}
 	if what != "tools/list" {
-		// The gateway fetches the credential again for each try, and retries
-		// a read-only-annotated tool after a transport failure, so this can
-		// follow a first try that reached the tool.
-		hints = append(hints, "If the gateway retried this call, its first try may already have reached the tool. "+checkEarlierWork(apiErr.RequestID))
+		if hint := toolDispatchHint(apiErr.Dispatch); hint != "" {
+			hints = append(hints, hint+" "+checkEarlierWork(apiErr.RequestID))
+		} else {
+			// Without an explicit dispatch field, the gateway fetches the
+			// credential again for each try and retries repeatable tools, so
+			// a credential failure can follow a first try that reached the tool.
+			hints = append(hints, "If the gateway retried this call, its first try may already have reached the tool. "+checkEarlierWork(apiErr.RequestID))
+		}
 	}
 	return &cliError{msg: msg, hints: hints, code: exitError, err: apiErr}
 }

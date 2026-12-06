@@ -242,6 +242,14 @@ type Error struct {
 	ETag string `json:"-"`
 	// RetryAfter is parsed from the Retry-After response header when present.
 	RetryAfter time.Duration `json:"-"`
+	// Dispatch is set on managed tool-call gateway failures when known
+	// ("not_sent", "unknown", or "responded").
+	Dispatch string `json:"dispatch,omitempty"`
+	// MayStillBeRunning reports whether an unknown-dispatch tool call may still
+	// be executing upstream.
+	MayStillBeRunning *bool `json:"may_still_be_running,omitempty"`
+	// AutomaticRetry reports whether the caller may safely retry automatically.
+	AutomaticRetry *bool `json:"automatic_retry,omitempty"`
 }
 
 // Field returns the specification field the server named in a validation

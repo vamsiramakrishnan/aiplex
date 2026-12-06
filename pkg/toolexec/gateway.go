@@ -3,6 +3,7 @@ package toolexec
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"net/url"
 	"reflect"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/contracts"
@@ -85,7 +87,10 @@ type Options struct {
 	// bytes and duration; usage.go) when the call has no execution lease.
 	// With a lease, the lease's terminal observation carries the same
 	// counters instead, so usage is reported once.
-	ObserveUsage      func(context.Context, map[string]int64)
+	ObserveUsage func(context.Context, map[string]int64)
+	// ObserveResult receives the gateway's dispatch/response outcome for one
+	// tools/call even when no metering quota lease is present.
+	ObserveResult     func(context.Context, execution.Result)
 	AllowHTTPForTests bool
 	MaxBodyBytes      int64
 	MaxResponseBytes  int64
@@ -296,19 +301,27 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// No try obtained a connection (a dial refused, an endpoint policy
 		// refusal, or a credential that could not be resolved for the try):
 		// nothing was sent.
-		if metered && !connected() {
-			finishEarly(execution.Result{NotSent: true, Err: err})
+		wasConnected := connected()
+		if !wasConnected {
+			if g.options.ObserveResult != nil {
+				g.options.ObserveResult(r.Context(), execution.Result{NotSent: true, Err: err})
+			}
+			if metered {
+				finishEarly(execution.Result{NotSent: true, Err: err})
+			}
+		} else if g.options.ObserveResult != nil {
+			g.options.ObserveResult(r.Context(), execution.Result{Err: err})
 		}
 		if _, ok := err.(errCredential); ok {
-			errorcode.Refuse(w, http.StatusServiceUnavailable, "CREDENTIAL_UNAVAILABLE", "operator tool credential unavailable")
+			writeToolDispatchOutcomeError(w, http.StatusServiceUnavailable, "CREDENTIAL_UNAVAILABLE", "operator tool credential unavailable", wasConnected)
 			return
 		}
 		var failure *execution.StatusError
 		if errors.As(err, &failure) {
-			executionError(w, err, "tool authorization changed")
+			executionDispatchError(w, err, "tool authorization changed", wasConnected)
 			return
 		}
-		errorcode.Refuse(w, http.StatusBadGateway, "UPSTREAM_UNAVAILABLE", "tool upstream unavailable")
+		writeToolDispatchOutcomeError(w, http.StatusBadGateway, "UPSTREAM_UNAVAILABLE", "tool upstream unavailable", wasConnected)
 		return
 	}
 	defer response.Body.Close()
@@ -324,11 +337,24 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	terminal := complete && response.StatusCode >= 200 && response.StatusCode < 300 && mediaErr == nil && response.Header.Get("MCP-Session-Id") == "" && validResponse
 	if !terminal {
-		if metered && complete && execution.RejectedBeforeProcessing(response.StatusCode) {
+		rejected := complete && execution.RejectedBeforeProcessing(response.StatusCode)
+		if g.options.ObserveResult != nil {
+			g.options.ObserveResult(r.Context(), execution.Result{StatusCode: response.StatusCode, ResponseComplete: complete, Rejected: rejected, Err: errors.New("tool response did not establish terminal usage")})
+		}
+		if metered && rejected {
 			finishEarly(execution.Result{StatusCode: response.StatusCode, ResponseComplete: true, Rejected: true, Err: errors.New("tool request refused before processing")})
 		}
-		errorcode.Refuse(w, http.StatusBadGateway, "UPSTREAM_RESPONSE_INVALID", "tool response did not establish terminal usage")
+		autoRetry := false
+		writeToolJSONError(w, http.StatusBadGateway, toolErrorBody{
+			Code:           "UPSTREAM_RESPONSE_INVALID",
+			Message:        "tool response did not establish terminal usage",
+			Dispatch:       "responded",
+			AutomaticRetry: &autoRetry,
+		})
 		return
+	}
+	if g.options.ObserveResult != nil {
+		g.options.ObserveResult(r.Context(), execution.Result{StatusCode: response.StatusCode, ResponseComplete: true, Terminal: true})
 	}
 	usage := map[string]int64{"requests": 1, "tool_calls": 1, CounterToolResponseBytes: int64(len(responseBody)), CounterToolDurationMilliseconds: durationMilliseconds(elapsed, g.options.MaxDuration)}
 	if lease == nil && g.options.ObserveUsage != nil {
@@ -381,6 +407,52 @@ func validBearer(token string) bool {
 		}
 	}
 	return true
+}
+
+type toolErrorBody struct {
+	Code              string `json:"code"`
+	Message           string `json:"message"`
+	Dispatch          string `json:"dispatch,omitempty"`
+	MayStillBeRunning *bool  `json:"may_still_be_running,omitempty"`
+	AutomaticRetry    *bool  `json:"automatic_retry,omitempty"`
+}
+
+func writeToolDispatchOutcomeError(w http.ResponseWriter, status int, code, message string, wasConnected bool) {
+	body := toolErrorBody{Code: code, Message: message, Dispatch: "not_sent"}
+	if wasConnected {
+		w.Header().Del("Retry-After")
+		mayStillBeRunning, autoRetry := true, false
+		body.Dispatch = "unknown"
+		body.MayStillBeRunning = &mayStillBeRunning
+		body.AutomaticRetry = &autoRetry
+	}
+	writeToolJSONError(w, status, body)
+}
+
+func writeToolJSONError(w http.ResponseWriter, status int, body toolErrorBody) {
+	if !errorcode.Valid(strings.ToUpper(body.Code)) {
+		body.Code = errorcode.Unspecified
+	}
+	errorcode.Set(w.Header(), body.Code)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(body)
+}
+
+func executionDispatchError(w http.ResponseWriter, err error, fallback string, wasConnected bool) {
+	var status *execution.StatusError
+	if errors.As(err, &status) && status.Status >= 400 && status.Status <= 599 {
+		if !wasConnected && status.RetryAfter > 0 && (status.Status == 429 || status.Status == 503) {
+			seconds := int64(status.RetryAfter / time.Second)
+			if status.RetryAfter%time.Second != 0 {
+				seconds++
+			}
+			w.Header().Set("Retry-After", strconv.FormatInt(seconds, 10))
+		}
+		writeToolDispatchOutcomeError(w, status.Status, status.Code, status.Message, wasConnected)
+		return
+	}
+	writeToolDispatchOutcomeError(w, http.StatusServiceUnavailable, "EXECUTION_UNAVAILABLE", fallback, wasConnected)
 }
 
 func executionError(w http.ResponseWriter, err error, fallback string) {

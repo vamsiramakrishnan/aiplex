@@ -313,3 +313,77 @@ func TestToolRecoveryAfterDispatchOnlyReadsReceipt(t *testing.T) {
 		t.Fatalf("tool dispatched %d times, receipt read %d times", calls.Load(), receiptReads.Load())
 	}
 }
+
+func TestToolCallDispatchHints(t *testing.T) {
+	for _, tc := range []struct {
+		name, code, body string
+		status           int
+		want, excluded   []string
+	}{
+		{
+			name:     "502 not_sent",
+			status:   http.StatusBadGateway,
+			code:     "UPSTREAM_UNAVAILABLE",
+			body:     `{"code":"UPSTREAM_UNAVAILABLE","message":"tool upstream unavailable","dispatch":"not_sent"}`,
+			want:     []string{"dispatch: not_sent", "not sent to the tool server"},
+			excluded: []string{"do not automatically retry"},
+		},
+		{
+			name:   "502 unknown",
+			status: http.StatusBadGateway,
+			code:   "UPSTREAM_UNAVAILABLE",
+			body:   `{"code":"UPSTREAM_UNAVAILABLE","message":"tool upstream unavailable","dispatch":"unknown","may_still_be_running":true,"automatic_retry":false}`,
+			want:   []string{"dispatch: unknown", "may still be running", "do not automatically retry"},
+		},
+		{
+			name:   "502 responded",
+			status: http.StatusBadGateway,
+			code:   "UPSTREAM_RESPONSE_INVALID",
+			body:   `{"code":"UPSTREAM_RESPONSE_INVALID","message":"tool response did not establish terminal usage","dispatch":"responded","automatic_retry":false}`,
+			want:   []string{"dispatch: responded", "do not automatically retry"},
+		},
+		{
+			name:     "503 credential not_sent avoids may-have-reached-tool claim",
+			status:   http.StatusServiceUnavailable,
+			code:     "CREDENTIAL_UNAVAILABLE",
+			body:     `{"code":"CREDENTIAL_UNAVAILABLE","message":"operator tool credential unavailable","dispatch":"not_sent"}`,
+			want:     []string{"dispatch: not_sent"},
+			excluded: []string{"first try may already have reached the tool"},
+		},
+		{
+			name:   "200 JSON-RPC error data unknown",
+			status: http.StatusOK,
+			code:   "UPSTREAM_UNAVAILABLE",
+			body:   `{"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"tool upstream unavailable","data":{"http_status":502,"reason":"upstream_unavailable","dispatch":"unknown","may_still_be_running":true,"automatic_retry":false}}}`,
+			want:   []string{"dispatch: unknown", "do not automatically retry"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("X-Request-Id", "req-dispatch")
+				w.Header().Set("X-Aiplex-Error-Code", tc.code)
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer srv.Close()
+			t.Setenv("AIPLEX_URL", srv.URL)
+			_, _, err := runCLI(t, "mcp", "connections", "call", "files", "publish")
+			if err == nil {
+				t.Fatal("expected error")
+			}
+			msg := explainedText(explain(nil, nil, err))
+			for _, w := range tc.want {
+				if !strings.Contains(msg, w) {
+					t.Errorf("missing %q in:\n%s", w, msg)
+				}
+			}
+			for _, ex := range tc.excluded {
+				if strings.Contains(msg, ex) {
+					t.Errorf("unexpected %q in:\n%s", ex, msg)
+				}
+			}
+		})
+	}
+}
+

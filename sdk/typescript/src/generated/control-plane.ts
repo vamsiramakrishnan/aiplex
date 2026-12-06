@@ -1928,6 +1928,7 @@ export interface components {
                 trace_id?: string;
                 span_id?: string;
                 provider_status?: number;
+                not_sent?: boolean;
                 quota_attempt_id?: string;
                 streaming: boolean;
                 session?: boolean;
@@ -2185,6 +2186,7 @@ export interface components {
             trace_id?: string;
             span_id?: string;
             provider_status?: number;
+            not_sent?: boolean;
             quota_attempt_id?: string;
             streaming: boolean;
             session?: boolean;
@@ -2439,6 +2441,7 @@ export interface components {
             trace_id?: string;
             span_id?: string;
             provider_status?: number;
+            not_sent?: boolean;
             quota_attempt_id?: string;
             streaming: boolean;
             session?: boolean;

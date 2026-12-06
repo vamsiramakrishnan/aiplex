@@ -475,13 +475,16 @@ type ToolCallResult struct {
 // code and request ID. A tool server's own error does not unwrap to *Error:
 // its body and its X-Request-ID come from the tool server, not from AIPlex.
 type ToolCallError struct {
-	StatusCode int
-	Code       int
-	Message    string
-	Reason     string
-	Rule       string
-	AttemptID  string
-	apiErr     *Error
+	StatusCode        int
+	Code              int
+	Message           string
+	Reason            string
+	Rule              string
+	AttemptID         string
+	Dispatch          string
+	MayStillBeRunning *bool
+	AutomaticRetry    *bool
+	apiErr            *Error
 }
 
 // Unwrap exposes the gateway's own refusal and its correlation IDs alongside
@@ -591,11 +594,14 @@ func (c *Client) CallConnectionToolWithOptions(ctx context.Context, id, tool str
 	if decodeErr == nil && envelope.Error != nil {
 		callErr := &ToolCallError{StatusCode: resp.StatusCode, Code: envelope.Error.Code, Message: envelope.Error.Message, AttemptID: strings.TrimSpace(resp.Header.Get("X-Aiplex-Attempt-ID"))}
 		var data struct {
-			Reason *string `json:"reason"`
-			Rule   *string `json:"rule"`
+			Reason            *string `json:"reason"`
+			Rule              *string `json:"rule"`
+			Dispatch          *string `json:"dispatch"`
+			MayStillBeRunning *bool   `json:"may_still_be_running"`
+			AutomaticRetry    *bool   `json:"automatic_retry"`
 		}
-		// Best effort: data that is not an object, or whose reason or rule
-		// is not a string, leaves them empty without losing the error.
+		// Best effort: data that is not an object, or whose fields have
+		// unexpected types, leaves them empty without losing the error.
 		_ = json.Unmarshal(envelope.Error.Data, &data)
 		if data.Reason != nil {
 			callErr.Reason = *data.Reason
@@ -603,10 +609,24 @@ func (c *Client) CallConnectionToolWithOptions(ctx context.Context, id, tool str
 		if data.Rule != nil {
 			callErr.Rule = *data.Rule
 		}
+		if data.Dispatch != nil {
+			callErr.Dispatch = *data.Dispatch
+		}
+		callErr.MayStillBeRunning = data.MayStillBeRunning
+		callErr.AutomaticRetry = data.AutomaticRetry
 		// Only the gateway's own refusals carry the error-code header; the
 		// gateway relays a tool server's response without it.
 		if strings.TrimSpace(resp.Header.Get("X-Aiplex-Error-Code")) != "" {
 			callErr.apiErr = decodeAPIError(resp, raw)
+			if callErr.apiErr.Dispatch == "" {
+				callErr.apiErr.Dispatch = callErr.Dispatch
+			}
+			if callErr.apiErr.MayStillBeRunning == nil {
+				callErr.apiErr.MayStillBeRunning = callErr.MayStillBeRunning
+			}
+			if callErr.apiErr.AutomaticRetry == nil {
+				callErr.apiErr.AutomaticRetry = callErr.AutomaticRetry
+			}
 		}
 		return nil, callErr
 	}

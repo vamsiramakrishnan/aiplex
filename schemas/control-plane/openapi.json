@@ -6481,6 +6481,9 @@
                 "provider_status": {
                   "type": "integer"
                 },
+                "not_sent": {
+                  "type": "boolean"
+                },
                 "quota_attempt_id": {
                   "type": "string"
                 },
@@ -7441,6 +7444,9 @@
           "provider_status": {
             "type": "integer"
           },
+          "not_sent": {
+            "type": "boolean"
+          },
           "quota_attempt_id": {
             "type": "string"
           },
@@ -8387,6 +8393,9 @@
           },
           "provider_status": {
             "type": "integer"
+          },
+          "not_sent": {
+            "type": "boolean"
           },
           "quota_attempt_id": {
             "type": "string"
