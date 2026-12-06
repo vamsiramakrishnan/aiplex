@@ -43,6 +43,7 @@ type breaker struct {
 	opened   time.Time
 	openFor  time.Duration
 	probing  bool
+	gen      uint64
 	recent   []RecentOutcome
 	touched  time.Time
 }
@@ -50,9 +51,10 @@ type breaker struct {
 // Breakers holds the circuit breakers of one process. State is in memory
 // only: it is not shared between replicas and is lost on restart.
 type Breakers struct {
-	mu  sync.Mutex
-	m   map[string]*breaker
-	now func() time.Time
+	mu   sync.Mutex
+	m    map[string]*breaker
+	next uint64
+	now  func() time.Time
 	// OnTransition, when set, is called (outside the lock) with the new
 	// state each time a breaker changes state.
 	OnTransition func(state string)
@@ -73,6 +75,12 @@ type Admission struct {
 	// closes or reopens the breaker.
 	Probe bool
 	State string
+	gen   uint64
+}
+
+func (s *Breakers) nextGen() uint64 {
+	s.next++
+	return s.next
 }
 
 func (s *Breakers) get(key string) *breaker {
@@ -81,7 +89,7 @@ func (s *Breakers) get(key string) *breaker {
 		if len(s.m) >= maxBreakers {
 			s.evict()
 		}
-		b = &breaker{state: StateClosed}
+		b = &breaker{state: StateClosed, gen: s.nextGen()}
 		s.m[key] = b
 	}
 	b.touched = s.now()
@@ -127,17 +135,17 @@ func (s *Breakers) Allow(key string, e Effective) Admission {
 		if now.Sub(b.opened) < b.openFor {
 			return Admission{State: StateOpen}
 		}
-		b.state, b.probing = StateHalfOpen, true
+		b.state, b.probing, b.gen = StateHalfOpen, true, s.nextGen()
 		transition = StateHalfOpen
-		return Admission{Allowed: true, Probe: true, State: StateHalfOpen}
+		return Admission{Allowed: true, Probe: true, State: StateHalfOpen, gen: b.gen}
 	case StateHalfOpen:
 		if b.probing {
 			return Admission{State: StateHalfOpen}
 		}
-		b.probing = true
-		return Admission{Allowed: true, Probe: true, State: StateHalfOpen}
+		b.probing, b.gen = true, s.nextGen()
+		return Admission{Allowed: true, Probe: true, State: StateHalfOpen, gen: b.gen}
 	}
-	return Admission{Allowed: true, State: StateClosed}
+	return Admission{Allowed: true, State: StateClosed, gen: b.gen}
 }
 
 // Record reports an attempt's outcome. A breaker failure counts towards the
@@ -145,12 +153,17 @@ func (s *Breakers) Allow(key string, e Effective) Admission {
 // AIPlex, a client error, a skip, a cache hit, which says nothing about the
 // backend) leaves the counts alone but ends a probe.
 func (s *Breakers) Record(key string, e Effective, a Admission, outcome string, upstreamStatus int) {
-	if !e.Breaker {
+	if !e.Breaker || a.gen == 0 {
 		return
 	}
 	s.mu.Lock()
-	b := s.get(key)
-	now := s.now()
+	b := s.m[key]
+	if b == nil || b.gen != a.gen {
+		s.mu.Unlock()
+		return
+	}
+	b.touched = s.now()
+	now := b.touched
 	b.recent = append(b.recent, RecentOutcome{At: now.UTC(), Outcome: outcome, UpstreamStatus: upstreamStatus})
 	if len(b.recent) > maxRecent {
 		b.recent = b.recent[len(b.recent)-maxRecent:]
@@ -165,11 +178,18 @@ func (s *Breakers) Record(key string, e Effective, a Admission, outcome string, 
 			transition = StateClosed
 		}
 		b.state, b.failures = StateClosed, 0
+		if a.Probe {
+			b.gen = s.nextGen()
+		}
 	case BreakerFailure(outcome):
 		b.failures++
 		if b.state == StateHalfOpen || (b.state == StateClosed && b.failures >= e.BreakerFailures) {
-			b.state, b.opened, b.openFor = StateOpen, now, e.BreakerOpen
+			b.state, b.opened, b.openFor, b.gen = StateOpen, now, e.BreakerOpen, s.nextGen()
 			transition = StateOpen
+		}
+	default:
+		if a.Probe {
+			b.gen = s.nextGen()
 		}
 	}
 	s.mu.Unlock()
@@ -180,12 +200,13 @@ func (s *Breakers) Record(key string, e Effective, a Admission, outcome string, 
 
 // Release ends a probe whose attempt never reached the backend.
 func (s *Breakers) Release(key string, a Admission) {
-	if !a.Probe {
+	if !a.Probe || a.gen == 0 {
 		return
 	}
 	s.mu.Lock()
-	if b := s.m[key]; b != nil {
+	if b := s.m[key]; b != nil && b.gen == a.gen {
 		b.probing = false
+		b.gen = s.nextGen()
 	}
 	s.mu.Unlock()
 }

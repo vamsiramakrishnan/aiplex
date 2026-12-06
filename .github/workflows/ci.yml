@@ -366,6 +366,21 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
 
+  stateright:
+    name: Formal verification (Stateright)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: formal/stateright
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+
   contracts:
     name: Public contract schemas
     runs-on: ubuntu-latest

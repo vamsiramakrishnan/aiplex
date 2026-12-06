@@ -142,6 +142,7 @@ type scopeState struct {
 	probing bool
 	probeAt time.Time
 	gen     uint64
+	touched time.Time
 }
 
 // Gate turns CapacitySignal observations into admission decisions. State is
@@ -258,7 +259,7 @@ func (g *Gate) Admit(tenant, surface string, p Policy, weight uint32) Decision {
 	}
 	var st *scopeState
 	if p.CooldownEnabled && limited(lim) {
-		st = g.stateFor(key, lim, p)
+		st = g.stateFor(key, lim, p, now)
 		if st != nil && !st.cleared && now.Before(st.until(p)) {
 			return Decision{Reason: ReasonCooldown, RetryAfter: st.until(p).Sub(now)}
 		}
@@ -279,7 +280,7 @@ func (g *Gate) Admit(tenant, surface string, p Policy, weight uint32) Decision {
 	if st.probing && now.Sub(st.probeAt) < g.probeTimeout {
 		return Decision{Reason: ReasonCooldown, RetryAfter: probeRetryHint}
 	}
-	st.probing, st.probeAt = true, now
+	st.probing, st.probeAt, st.touched = true, now, now
 	g.next++
 	st.gen = g.next
 	return Decision{Allow: true, Probe: true, gate: g, key: key, gen: st.gen}
@@ -287,9 +288,10 @@ func (g *Gate) Admit(tenant, surface string, p Policy, weight uint32) Decision {
 
 // stateFor returns the scope state for a limiting observation, deriving it
 // when the observation is new. Callers hold g.mu.
-func (g *Gate) stateFor(key string, lim Limits, p Policy) *scopeState {
+func (g *Gate) stateFor(key string, lim Limits, p Policy, now time.Time) *scopeState {
 	st := g.scopes[key]
 	if st != nil && st.obsAt.Equal(lim.ObservedAt) {
+		st.touched = now
 		return st
 	}
 	length, ok := cooldownLength(key, lim)
@@ -298,14 +300,45 @@ func (g *Gate) stateFor(key string, lim Limits, p Policy) *scopeState {
 		return nil
 	}
 	if st == nil && len(g.scopes) >= g.maxScopes {
-		for k := range g.scopes {
-			delete(g.scopes, k)
-			break
-		}
+		g.evictOne(now, p)
 	}
-	st = &scopeState{obsAt: lim.ObservedAt, length: length}
+	st = &scopeState{obsAt: lim.ObservedAt, length: length, touched: now}
 	g.scopes[key] = st
 	return st
+}
+
+// evictOne drops one entry when the table reaches maxScopes, preferring states
+// that are stale or lossless to re-derive from CapacitySignal over cleared
+// memory and active probes. Callers hold g.mu.
+func (g *Gate) evictOne(now time.Time, p Policy) {
+	var (
+		victim     string
+		victimTier int
+		victimAt   time.Time
+		victimObs  time.Time
+		found      bool
+	)
+	for k, s := range g.scopes {
+		liveProbe := s.probing && now.Sub(s.probeAt) < g.probeTimeout
+		tier := 3
+		switch {
+		case !liveProbe && now.Sub(s.until(p)) > p.maxAge():
+			tier = 0 // stale beyond SignalMaxAge
+		case !liveProbe && !s.cleared:
+			tier = 1 // pure cooling or timed-out probe; re-derived identically from Store
+		case !liveProbe && s.cleared:
+			tier = 2 // cleared state within SignalMaxAge
+		}
+		if !found || tier < victimTier ||
+			(tier == victimTier && (s.touched.Before(victimAt) ||
+				(s.touched.Equal(victimAt) && (s.obsAt.Before(victimObs) ||
+					(s.obsAt.Equal(victimObs) && k < victim))))) {
+			victim, victimTier, victimAt, victimObs, found = k, tier, s.touched, s.obsAt, true
+		}
+	}
+	if found {
+		delete(g.scopes, victim)
+	}
 }
 
 func (s *scopeState) until(p Policy) time.Time {
@@ -368,6 +401,7 @@ func (d Decision) Responded(response Limits) {
 		return
 	}
 	st.probing = false
+	st.touched = g.clock()
 	if !limited(response) {
 		st.cleared = true
 	}
@@ -385,6 +419,7 @@ func (d Decision) Done() {
 	defer g.mu.Unlock()
 	if st := g.scopes[d.key]; st != nil && st.gen == d.gen {
 		st.probing = false
+		st.touched = g.clock()
 	}
 }
 
