@@ -4,6 +4,21 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-05
+
+Patch release adding the Stateright formal verification suite, fixing two concurrency bugs proved by model checking, and updating release installation and Homebrew tap publishing.
+
+### Formal verification and concurrency fixes
+
+- Added the standalone Rust Stateright suite (`formal/stateright/`) modeling four concurrent state machines: QuotaPlex lifecycle/outbox fencing/shared concurrency (112,684 states), QuotaPlex loans and budget conservation (134,924 states), routing circuit breakers (5,645 states), and provider capacity gate eviction (85,045 states), bridged to Go via deterministic JSONL trace conformance and `LinearizabilityTester` histories across `MemoryStore` and SQLite `sqlstore`.
+- `pkg/routing/breaker.go`: fenced `Admission` with monotonically increasing generation tokens so stale `Release` or `Record` calls after `Reset` or across half-open epochs cannot clear a newer live probe or mutate a newer breaker epoch.
+- `pkg/providerlimits/gate.go`: replaced arbitrary map-key eviction at `maxScopes` with tiered priority eviction (`stale > pure cooling > cleared > live probe`) so active probes and fresh cleared memory are preserved.
+
+### Packaging and installation
+
+- `install.sh` resolves the latest release via GitHub's un-rate-limited redirect instead of the GitHub API.
+- Release publication workflow syncs `Formula/aiplex.rb` to `vamsiramakrishnan/homebrew-tap`.
+
 ## [0.1.0] - 2026-12-05
 
 First tagged release of AIPlex (pre-1.0). Exercised against the Gemini Developer API and z.ai (see [model providers](docs/model-providers.md#exercised-against-live-providers)). Not exercised against OpenAI or Anthropic first-party endpoints, provider invoices or a live cloud project; see the README's project status.
@@ -275,5 +290,6 @@ An existing deployment needs steps before the Helm upgrade: the secret, Firestor
 - The API reference states the role each route needs and the code it returns, corrected from a running API: 43 read routes were documented as open to any verified identity and are operator-only, and the 403 code is `ROLE_REQUIRED`. `tools/apidoc-authz-check.py` repeats the check.
 - `docs/naming.md` defines the vocabulary (plex, caller, surface, wire, connection) and `docs/project-status.md` holds the inventory of what is implemented and validated; the README carries the summary.
 
-[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/vamsiramakrishnan/aiplex/releases/tag/v0.1.0
