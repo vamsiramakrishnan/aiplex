@@ -11,14 +11,14 @@ name: Release
 #      and uploads it to the draft GitHub Release.
 #   4. Smoke-tests the freshly built linux/amd64 archive via install.sh + `aiplex dev`.
 #   5. Attaches GitHub Build Provenance Attestations (actions/attest-build-provenance).
-#   6. Updates vamsiramakrishnan/homebrew-tap (Formula/aiplex.rb) when HOMEBREW_TAP_TOKEN is set.
+#   6. When the draft release is published, .github/workflows/publish-homebrew.yml
+#      pushes Formula/aiplex.rb to vamsiramakrishnan/homebrew-tap (when HOMEBREW_TAP_TOKEN is set).
 #
 # Permissions notes:
 # - contents: write      — create draft release & upload aiplex.rb
 # - packages: write      — push multi-arch container images to ghcr.io
 # - id-token: write      — keyless Cosign signing + GitHub OIDC attestations
 # - attestations: write  — publish GitHub build provenance attestations
-# - HOMEBREW_TAP_TOKEN   — OPTIONAL PAT with write access to vamsiramakrishnan/homebrew-tap
 
 on:
   push:
@@ -167,22 +167,3 @@ jobs:
             dist/aiplex_*.rpm
             dist/aiplex_*.apk
             dist/checksums.txt
-
-      - name: Publish Formula/aiplex.rb to vamsiramakrishnan/homebrew-tap
-        if: startsWith(github.ref, 'refs/tags/v') && env.HOMEBREW_TAP_TOKEN != ''
-        env:
-          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-        run: |
-          set -euo pipefail
-          tap_dir=$(mktemp -d)
-          git clone "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/vamsiramakrishnan/homebrew-tap.git" "$tap_dir"
-          mkdir -p "$tap_dir/Formula"
-          cp dist/aiplex.rb "$tap_dir/Formula/aiplex.rb"
-          cd "$tap_dir"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if ! git diff --quiet Formula/aiplex.rb || [ -n "$(git status --porcelain Formula/aiplex.rb)" ]; then
-            git add Formula/aiplex.rb
-            git commit -m "aiplex ${GITHUB_REF_NAME}"
-            git push origin main
-          fi
