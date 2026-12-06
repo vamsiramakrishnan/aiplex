@@ -1,0 +1,76 @@
+{
+  "allowlist": [
+    {
+      "path": "cmd/aiplex-cli/browser.go",
+      "reason": "CLI opens the system browser during interactive OAuth login"
+    },
+    {
+      "path": "cmd/aiplex-cli/cmd_dev_lifecycle.go",
+      "reason": "CLI manages detached local aiplex dev child processes"
+    },
+    {
+      "path": "cmd/aiplex-cli/cmd_doctor.go",
+      "reason": "CLI doctor inspects local developer toolchain versions"
+    },
+    {
+      "path": "cmd/aiplex-cli/cmd_health.go",
+      "reason": "CLI health command checks local environment helper binaries"
+    },
+    {
+      "path": "cmd/aiplex-cli/cmd_init.go",
+      "reason": "CLI init runs operator-confirmed cloud deployment tooling"
+    },
+    {
+      "path": "cmd/aiplex-cli/cmd_logs.go",
+      "reason": "CLI logs tails cluster logs via kubectl on the user's workstation"
+    },
+    {
+      "path": "cmd/aiplex-cli/cmd_platform.go",
+      "reason": "CLI platform status inspects local cluster/tool commands"
+    },
+    {
+      "path": "cmd/aiplex-cli/cmd_quickstart.go",
+      "reason": "CLI quickstart invokes operator-approved setup tools"
+    },
+    {
+      "path": "cmd/aiplex-cli/cmd_token_proxy.go",
+      "reason": "CLI token-proxy spawns a detached loopback proxy process"
+    },
+    {
+      "path": "cmd/aiplex-cli/proc_unix.go",
+      "reason": "CLI Unix process group helper for detached child commands"
+    },
+    {
+      "path": "cmd/aiplex-cli/proc_windows.go",
+      "reason": "CLI Windows process creation helper for detached child commands"
+    },
+    {
+      "path": "internal/devstack/stack.go",
+      "reason": "Local development stack launches the local aiplex-api subprocess"
+    },
+    {
+      "path": "pkg/deployment/runner.go",
+      "reason": "Anvil infrastructure runner executes operator-approved deployment binaries"
+    },
+    {
+      "path": "pkg/deployment/runner_other.go",
+      "reason": "Anvil infrastructure runner non-Unix process lifecycle helper"
+    },
+    {
+      "path": "pkg/deployment/runner_unix.go",
+      "reason": "Anvil infrastructure runner Unix process-group lifecycle helper"
+    },
+    {
+      "path": "pkg/mdm/path_darwin.go",
+      "reason": "macOS-only (//go:build darwin) ACL inspection via system ls for managed enrollment paths"
+    },
+    {
+      "path": "pkg/mdm/readable_file_darwin.go",
+      "reason": "macOS-only (//go:build darwin) ACL inspection via system ls for enrollment presence files"
+    },
+    {
+      "path": "pkg/pricecatalog/genmodelsdev/main.go",
+      "reason": "Offline generator tool invoking git/node to refresh models.dev price snapshots"
+    }
+  ]
+}

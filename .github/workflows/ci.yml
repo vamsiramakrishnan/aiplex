@@ -156,6 +156,9 @@ jobs:
       - name: Go vet
         run: go vet ./...
 
+      - name: Hygiene baseline and os/exec allowlist
+        run: go test ./tools/hygiene -count=1 -v
+
       - name: Go test
         run: go test ./... -v -count=1 -race
 
