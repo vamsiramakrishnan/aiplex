@@ -30,10 +30,11 @@ type Instruments struct {
 	cacheWriteTokens    metric.Int64Counter
 	reasoningTokens     metric.Int64Counter
 	cost                metric.Float64Counter
-	unknownCost         metric.Int64Counter
-	unknownUsage        metric.Int64Counter
-	quotaDenials        metric.Int64Counter
-	upstreamErrors      metric.Int64Counter
+	unknownCost            metric.Int64Counter
+	unknownUsage           metric.Int64Counter
+	usageRecordWriteFailed metric.Int64Counter
+	quotaDenials           metric.Int64Counter
+	upstreamErrors         metric.Int64Counter
 	otlpIngest             metric.Int64Counter
 	tagRejected            metric.Int64Counter
 	budgetThresholdCrosses metric.Int64Counter
@@ -80,6 +81,7 @@ func newInstruments(m metric.Meter) *Instruments {
 		cost:                   cost,
 		unknownCost:            counter(MetricUnknownCostRecords, "{exchange}", "Managed exchanges whose cost is unknown (no settlement and no matching price)."),
 		unknownUsage:           counter(MetricUnknownUsage, "{exchange}", "Managed exchanges whose usage is unknown or not final (aiplex.usage.bound); their tokens are not in the token counters."),
+		usageRecordWriteFailed: counter(MetricUsageRecordWriteFailed, "{record}", "Usage ledger records that failed to persist, by plane and bounded failure reason."),
 		quotaDenials:           counter(MetricQuotaDenials, "{exchange}", "Managed exchanges refused by quota admission."),
 		upstreamErrors:         counter(MetricUpstreamErrors, "{exchange}", "Managed exchanges that ended in an error or incomplete (upstream errors passed through included), by error.type."),
 		otlpIngest:             counter(MetricOTLPIngest, "{record}", "Records, data points and spans received over OTLP from harnesses, by signal, harness and outcome (recorded, duplicate, rejected, dropped, forwarded)."),
@@ -92,6 +94,28 @@ func newInstruments(m metric.Meter) *Instruments {
 		toolPolicy:             newToolPolicyInstruments(counter),
 		quota:                  &quotaInstruments{meter: m},
 	}
+}
+
+// RecordUsageWriteFailed counts one failed usage-ledger write under strictly
+// bounded plane and reason labels (never tenant, record, or raw error text).
+func (in *Instruments) RecordUsageWriteFailed(ctx context.Context, plane, reason string) {
+	if in == nil {
+		return
+	}
+	switch plane {
+	case usageledger.PlaneLLM, usageledger.PlaneMCP, usageledger.PlaneA2A, usageledger.PlaneSkills:
+	default:
+		plane = "unknown"
+	}
+	switch reason {
+	case "store_error", "timeout", "conflict", "invalid", "build_error", "panic":
+	default:
+		reason = "store_error"
+	}
+	in.usageRecordWriteFailed.Add(ctx, 1, metric.WithAttributes(
+		attribute.String(AttrWriteFailurePlane, plane),
+		attribute.String(AttrWriteFailureReason, reason),
+	))
 }
 
 // RecordOTLP counts n received OTLP items. harness is a bounded label

@@ -103,11 +103,11 @@ func (h *RunsHandler) Ingest(w http.ResponseWriter, r *http.Request) {
 		// the quarantine collection — typically by registering the
 		// missing instance, then replaying.
 		if !h.agentKnown(ctx, ev.AIPlexInstanceID) {
-			_ = h.store.QuarantineExecutionEvent(ctx, &models.QuarantinedExecutionEvent{
+			bestEffortStoreWrite(ctx, "quarantine_execution_event", h.store.QuarantineExecutionEvent(ctx, &models.QuarantinedExecutionEvent{
 				ReceivedAt: time.Now(),
 				Reason:     "unknown_aiplex_instance_id",
 				Event:      *ev,
-			})
+			}))
 			resp.Quarantined++
 			continue
 		}
@@ -557,7 +557,7 @@ func (h *RunsHandler) Compact(w http.ResponseWriter, r *http.Request) {
 		if run, err := h.store.GetExecutionRun(ctx, runID); err == nil && run != nil {
 			run.Compacted = true
 			run.CompactedAt = &now
-			_ = h.store.UpsertExecutionRun(ctx, run)
+			bestEffortStoreWrite(ctx, "upsert_execution_run", h.store.UpsertExecutionRun(ctx, run))
 		}
 		return nil
 	}, nil)
@@ -601,7 +601,7 @@ func (h *RunsHandler) operatorAction(w http.ResponseWriter, r *http.Request,
 	if err := callTape(ctx, runID); err != nil {
 		audit.Status = "failed"
 		audit.Error = err.Error()
-		_ = h.store.AppendOperatorAudit(ctx, audit)
+		bestEffortStoreWrite(ctx, "append_operator_audit", h.store.AppendOperatorAudit(ctx, audit))
 		if errors.Is(err, ErrTapeUnavailable) {
 			Error(w, r, http.StatusServiceUnavailable, "TAPE_UNAVAILABLE", "Operator actions need Tape; TAPE_URL is not set")
 			return
@@ -611,7 +611,7 @@ func (h *RunsHandler) operatorAction(w http.ResponseWriter, r *http.Request,
 	}
 	// Best-effort audit: don't fail the action just because we couldn't
 	// write the audit row — Tape has already accepted the call.
-	_ = h.store.AppendOperatorAudit(ctx, audit)
+	bestEffortStoreWrite(ctx, "append_operator_audit", h.store.AppendOperatorAudit(ctx, audit))
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"accepted": true,
 		"action":   action,

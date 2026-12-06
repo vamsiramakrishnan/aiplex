@@ -35,7 +35,10 @@ type UsageHandler struct {
 	TraceURLTemplate string
 	// Tags is the tag policy (its allowlisted header keys are advertised).
 	Tags *TagPolicy
-	Now  func() time.Time
+	// WriteLoss tracks known in-process usage-ledger write failures so Summary
+	// reports completeness accurately instead of silently undercounting.
+	WriteLoss *usageledger.WriteLossTracker
+	Now       func() time.Time
 }
 
 func NewUsageHandler(ledger usageledger.Store, tenant TenantResolver, development bool) *UsageHandler {
@@ -393,7 +396,7 @@ func (h *UsageHandler) Summary(w http.ResponseWriter, r *http.Request) {
 		usageQueryError(w, r, "bucket must be hour or day")
 		return
 	}
-	query := usageledger.SummaryQuery{Filter: filter, GroupBy: groupBy, Bucket: bucket}
+	query := usageledger.SummaryQuery{Filter: filter, GroupBy: groupBy, Bucket: bucket, WriteLoss: h.WriteLoss}
 	switch r.URL.Query().Get("merge_sources") {
 	case "", "false":
 	case "true":

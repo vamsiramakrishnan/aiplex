@@ -59,6 +59,7 @@ func configureUsageTelemetry(store registry.Store, cfg *config.Config, usage *ap
 	if err != nil {
 		return nil, err
 	}
+	otlp.WriteLoss = usage.WriteLoss
 	if os.Getenv("AIPLEX_OTLP_MAX_BODY_BYTES") == "" && cfg != nil && cfg.MaxOTLPBodyBytes > 0 {
 		otlp.MaxWireBytes = cfg.MaxOTLPBodyBytes
 	}

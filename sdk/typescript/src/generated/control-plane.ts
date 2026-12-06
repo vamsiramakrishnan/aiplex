@@ -2765,6 +2765,11 @@ export interface components {
             /** Format: int64 */
             records_scanned: number;
             truncated: boolean;
+            completeness?: null | {
+                complete: boolean;
+                /** Format: int64 */
+                known_write_failures: number;
+            };
             source_split?: boolean;
             /** Format: int64 */
             excluded_correlated_reported?: number;

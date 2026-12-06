@@ -9568,6 +9568,26 @@
           "truncated": {
             "type": "boolean"
           },
+          "completeness": {
+            "type": [
+              "null",
+              "object"
+            ],
+            "properties": {
+              "complete": {
+                "type": "boolean"
+              },
+              "known_write_failures": {
+                "type": "integer",
+                "format": "int64"
+              }
+            },
+            "required": [
+              "complete",
+              "known_write_failures"
+            ],
+            "additionalProperties": false
+          },
           "source_split": {
             "type": "boolean"
           },

@@ -207,7 +207,7 @@ func (h *SkillsHandler) RecordInvocation(w http.ResponseWriter, r *http.Request)
 				RequestID: GetRequestID(r.Context()),
 			}
 			// Best-effort — do not fail the audit write if denial recording fails.
-			_ = h.store.AppendPolicyDenial(r.Context(), denial)
+			bestEffortStoreWrite(r.Context(), "append_policy_denial", h.store.AppendPolicyDenial(r.Context(), denial))
 		}
 	}
 

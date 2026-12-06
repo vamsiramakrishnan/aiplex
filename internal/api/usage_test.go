@@ -18,6 +18,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/internal/registry"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
+	"github.com/vamsiramakrishnan/aiplex/pkg/telemetry"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 )
 
@@ -268,6 +269,79 @@ func TestUsageLedgerUnmanagedToolAndLedgerFailureIsolation(t *testing.T) {
 	h.Ledger.Flush()
 	if w.Code != 200 || w.Body.String() != managedToolResponse || failures != 1 {
 		t.Fatalf("ledger failure leaked into the exchange: %d %s failures=%d", w.Code, w.Body.String(), failures)
+	}
+}
+
+func TestUsageLedgerWriteFailureCountedAndMarkedInSummary(t *testing.T) {
+	tel, err := telemetry.Setup(context.Background(), telemetry.Options{
+		Getenv: func(string) string { return "" },
+	})
+	if err != nil {
+		t.Fatalf("telemetry.Setup: %v", err)
+	}
+	t.Cleanup(func() { _ = tel.Shutdown(context.Background()) })
+
+	var upstreamCalls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, managedToolResponse)
+	}))
+	defer upstream.Close()
+
+	t.Setenv("COHESION_HOST_CREDENTIAL", "operator-tool-token")
+	h, _, request := protectedToolFixture(t, upstream.URL+"/mcp")
+	h.Quota = nil
+
+	backing := usageledger.NewMemoryStore()
+	failing := usageFailingStore{Store: backing}
+	writeLoss := usageledger.NewWriteLossTracker()
+	h.Ledger = usageledger.NewRecorder(
+		failing,
+		usageledger.WithWriteLossTracker(writeLoss),
+		usageledger.WithErrorHandler(LogAndCountUsageWriteFailure),
+	)
+
+	usageHandler := NewUsageHandler(backing, func(*http.Request) (string, error) { return "tenant", nil }, false)
+	usageHandler.WriteLoss = writeLoss
+
+	// Before any write failure, the summary reports completeness=true, known_write_failures=0.
+	var before usageledger.Summary
+	if err := json.Unmarshal(usageGet(t, usageHandler.Summary, "/api/v1/usage/summary", adminAccess("admin"), 200), &before); err != nil {
+		t.Fatalf("unmarshal initial summary: %v", err)
+	}
+	if before.Completeness == nil || !before.Completeness.Complete || before.Completeness.KnownWriteFailures != 0 {
+		t.Fatalf("initial summary completeness = %+v, want complete=true known_write_failures=0", before.Completeness)
+	}
+
+	// Execute one managed tool call against the failing ledger store.
+	w := httptest.NewRecorder()
+	h.NativeTool(w, request("failing-store-call"))
+	h.Ledger.Flush()
+
+	// The request completes normally and never re-issues the upstream call.
+	if w.Code != http.StatusOK || w.Body.String() != managedToolResponse {
+		t.Fatalf("ledger failure affected client response: status=%d body=%s", w.Code, w.Body.String())
+	}
+	if got := upstreamCalls.Load(); got != 1 {
+		t.Fatalf("upstream called %d times, want 1 (ledger write failure must never replay upstream)", got)
+	}
+
+	// Summary now flags completeness=false and known_write_failures=1.
+	var after usageledger.Summary
+	if err := json.Unmarshal(usageGet(t, usageHandler.Summary, "/api/v1/usage/summary", adminAccess("admin"), 200), &after); err != nil {
+		t.Fatalf("unmarshal summary after failure: %v", err)
+	}
+	if after.Completeness == nil || after.Completeness.Complete || after.Completeness.KnownWriteFailures != 1 {
+		t.Fatalf("summary completeness after failure = %+v, want complete=false known_write_failures=1", after.Completeness)
+	}
+
+	// Prometheus metrics expose aiplex_usage_record_write_failed_total{plane="mcplex",reason="store_error"}.
+	mRec := httptest.NewRecorder()
+	tel.MetricsHandler().ServeHTTP(mRec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	metricsBody := mRec.Body.String()
+	if !strings.Contains(metricsBody, `aiplex_usage_record_write_failed_total{plane="mcplex",reason="store_error"}`) {
+		t.Fatalf("expected aiplex_usage_record_write_failed_total{plane=\"mcplex\",reason=\"store_error\"} in /metrics:\n%s", metricsBody)
 	}
 }
 
