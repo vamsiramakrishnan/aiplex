@@ -37,7 +37,7 @@ else
 fi
 
 step "Packaging unit tests"
-(cd "$ROOT" && python3 -m unittest discover -s tools -p 'test_*.py' -v) || fail "packaging tests"
+(cd "$ROOT" && python3 -B -m unittest discover -s tools -p 'test_*.py' -v) || fail "packaging tests"
 
 step "goreleaser check and snapshot (no publish, no docker images, no signing, no SBOM)"
 GORELEASER_VERSION="v2.20.0"

@@ -142,7 +142,7 @@ Host execution tests are in
 Provider transport regressions are in
 [cumulative_stream_test.go](../pkg/modelapi/cumulative_stream_test.go).
 Scheduler integration is in
-[quota_scheduler_test.go](../cmd/aiplex-api/quota_scheduler_test.go).
+[quota_scheduler_test.go](../internal/apiserver/quota_scheduler_test.go).
 Accounting recovery is covered by the quota core tests in `pkg/quotaplex`.
 
 These tests cover request-bound identity, actual dispatch and bypass exclusion,
@@ -175,7 +175,7 @@ Focused execution evidence:
 ```sh
 go test -race ./pkg/execution ./pkg/enforcement ./pkg/accounting \
   ./pkg/modelapi ./pkg/toolexec ./internal/api \
-  ./cmd/aiplex-api -count=1
+  ./internal/apiserver -count=1
 ```
 
 The cross-plane regression uses the reference transactional store and distinct

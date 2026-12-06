@@ -282,7 +282,7 @@ jobs:
           mkdir "$RUNNER_TEMP/x" && tar -xzf "$archive" -C "$RUNNER_TEMP/x"
           "$RUNNER_TEMP/x/aiplex" version | grep -q "built-in (aiplex serve)"
           "$RUNNER_TEMP/x/aiplex" serve --help | grep -q "Run the AIPlex API server"
-          python3 -m unittest discover -s tools -p 'test_*.py' -v
+          python3 -B -m unittest discover -s tools -p 'test_*.py' -v
 
   firestore:
     name: Firestore emulator

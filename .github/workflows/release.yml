@@ -64,7 +64,7 @@ jobs:
       - name: Run Go and packaging tests before release
         run: |
           go test ./... -count=1
-          python3 -m unittest discover -s tools -p 'test_*.py' -v
+          python3 -B -m unittest discover -s tools -p 'test_*.py' -v
 
       - name: Release notes from CHANGELOG.md (tags only)
         if: startsWith(github.ref, 'refs/tags/v')
