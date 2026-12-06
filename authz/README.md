@@ -86,6 +86,10 @@ this binary does not expose a gRPC service.
 - Discovery methods require authentication and a matching protocol path. A discovery
   field injected into a model request does not bypass its model scope.
 - Unrecognized paths and operations deny by default.
+- Shared scope vectors live in `../policies/scope_vectors.json`, with intentional
+  differences between `aiplex-authz` and `../policies/aiplex_authz.rego` recorded in
+  `../policies/known_deviations.json`. Both engines verify them bidirectionally so
+  fixing a deviation without updating the list fails tests.
 
 Denial reporting is best-effort and bounded to 32 in-flight requests with a
 2-second timeout. Saturation can omit events; use gateway logs for durable audit.

@@ -21,59 +21,133 @@ mk_input(scope, path, method) := {
 
 test_runs_read_allowed if {
     authz.allow with input as mk_input("aiplex:runs:read", "/api/v1/runs", "GET")
-        with authz.token as ["", "", {"scope": "aiplex:runs:read"}]
+        with authz.verified_token as [true, {}, {"scope": "aiplex:runs:read"}]
 }
 
 test_runs_read_subroute_allowed if {
     authz.allow with input as mk_input("aiplex:runs:read", "/api/v1/runs/r-1/events", "GET")
-        with authz.token as ["", "", {"scope": "aiplex:runs:read"}]
+        with authz.verified_token as [true, {}, {"scope": "aiplex:runs:read"}]
 }
 
 test_runs_read_denied_without_scope if {
     not authz.allow with input as mk_input("", "/api/v1/runs", "GET")
-        with authz.token as ["", "", {"scope": ""}]
+        with authz.verified_token as [true, {}, {"scope": ""}]
 }
 
 # ── Runs operator actions ────────────────────────────────────────────────
 
 test_runs_redrive_allowed_with_scope if {
     authz.allow with input as mk_input("aiplex:runs:redrive", "/api/v1/runs/r-1/redrive", "POST")
-        with authz.token as ["", "", {"scope": "aiplex:runs:redrive"}]
+        with authz.verified_token as [true, {}, {"scope": "aiplex:runs:redrive"}]
 }
 
 test_runs_reconcile_allowed_with_scope if {
     authz.allow with input as mk_input("aiplex:runs:reconcile", "/api/v1/runs/r-1/reconcile", "POST")
-        with authz.token as ["", "", {"scope": "aiplex:runs:reconcile"}]
+        with authz.verified_token as [true, {}, {"scope": "aiplex:runs:reconcile"}]
 }
 
 test_runs_cancel_allowed_with_scope if {
     authz.allow with input as mk_input("aiplex:runs:cancel", "/api/v1/runs/r-1/cancel", "POST")
-        with authz.token as ["", "", {"scope": "aiplex:runs:cancel"}]
+        with authz.verified_token as [true, {}, {"scope": "aiplex:runs:cancel"}]
 }
 
 test_runs_signal_allowed_with_scope if {
     authz.allow with input as mk_input("aiplex:runs:signal", "/api/v1/runs/r-1/signal", "POST")
-        with authz.token as ["", "", {"scope": "aiplex:runs:signal"}]
+        with authz.verified_token as [true, {}, {"scope": "aiplex:runs:signal"}]
 }
 
 test_runs_compensate_allowed_with_scope if {
     authz.allow with input as mk_input("aiplex:runs:compensate", "/api/v1/runs/r-1/compensate", "POST")
-        with authz.token as ["", "", {"scope": "aiplex:runs:compensate"}]
+        with authz.verified_token as [true, {}, {"scope": "aiplex:runs:compensate"}]
 }
 
 # ── Denials ───────────────────────────────────────────────────────────────
 
 test_runs_redrive_denied_without_scope if {
     not authz.allow with input as mk_input("aiplex:runs:read", "/api/v1/runs/r-1/redrive", "POST")
-        with authz.token as ["", "", {"scope": "aiplex:runs:read"}]
+        with authz.verified_token as [true, {}, {"scope": "aiplex:runs:read"}]
 }
 
 test_runs_redrive_denied_with_wrong_action_scope if {
     not authz.allow with input as mk_input("aiplex:runs:cancel", "/api/v1/runs/r-1/redrive", "POST")
-        with authz.token as ["", "", {"scope": "aiplex:runs:cancel"}]
+        with authz.verified_token as [true, {}, {"scope": "aiplex:runs:cancel"}]
 }
 
 test_runs_unknown_action_denied if {
     not authz.allow with input as mk_input("aiplex:runs:redrive", "/api/v1/runs/r-1/delete", "POST")
-        with authz.token as ["", "", {"scope": "aiplex:runs:redrive aiplex:runs:cancel"}]
+        with authz.verified_token as [true, {}, {"scope": "aiplex:runs:redrive aiplex:runs:cancel"}]
+}
+
+# ── Shared scope vectors and bidirectional known deviations ──────────────
+# opa test policies/ loads policies/scope_vectors.json into data.scope_vectors
+# and policies/known_deviations.json into data.known_deviations.
+
+vectors_by_id[v.id] := v if {
+    some v in data.scope_vectors
+}
+
+opa_deviations[d.id] := d if {
+    some d in data.known_deviations
+    d.engine == "opa"
+}
+
+opa_deviation_list := [d |
+    some d in data.known_deviations
+    d.engine == "opa"
+]
+
+vector_body(v) := json.marshal(b) if {
+    b := object.get(v, "body", null)
+    b != null
+}
+
+vector_body(v) := "" if {
+    object.get(v, "body", null) == null
+}
+
+vector_input(v) := {
+    "attributes": {"request": {"http": {
+        "headers": object.union({"authorization": "Bearer fake"}, object.get(v, "headers", {})),
+        "path": v.path,
+        "method": v.method,
+        "body": vector_body(v),
+    }}},
+}
+
+eval_vector(v) := result if {
+    result := authz.allow with input as vector_input(v)
+        with authz.verified_token as [true, {}, {"scope": concat(" ", v.scopes)}]
+}
+
+deviation_holds(d) if {
+    v := vectors_by_id[d.id]
+    d.actual != v.expect
+    eval_vector(v) == d.actual
+}
+
+test_scope_vectors_loaded if {
+    count(data.scope_vectors) > 0
+    count(vectors_by_id) == count(data.scope_vectors)
+}
+
+test_known_deviations_unique_for_opa if {
+    count(opa_deviations) == count(opa_deviation_list)
+}
+
+test_scope_vectors_match_expected if {
+    mismatches := {v.id |
+        some v in data.scope_vectors
+        not opa_deviations[v.id]
+        eval_vector(v) != v.expect
+    }
+    count(mismatches) == 0
+}
+
+test_known_deviations_still_deviate if {
+    stale_or_invalid := {d.id |
+        some d in data.known_deviations
+        d.engine == "opa"
+        not deviation_holds(d)
+    }
+    count(stale_or_invalid) == 0
 }

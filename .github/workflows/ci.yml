@@ -366,6 +366,27 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
 
+  opa:
+    name: OPA scope policy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned OPA CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location https://github.com/open-policy-agent/opa/releases/download/v1.23.0/opa_linux_amd64_static -o "$RUNNER_TEMP/opa"
+          echo "5a3fe2aee94c370a5cdf59acca2101e2a48ae17d2cf911d45f0af6cdd3fe4e6a  $RUNNER_TEMP/opa" | sha256sum --check
+          chmod +x "$RUNNER_TEMP/opa"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Run Rego policy and shared scope-vector tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v opa >/dev/null
+          opa version
+          opa test policies/ -v
+
   stateright:
     name: Formal verification (Stateright)
     runs-on: ubuntu-latest

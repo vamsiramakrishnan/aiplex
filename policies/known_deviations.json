@@ -1,0 +1,88 @@
+{
+  "known_deviations": [
+    {
+      "id": "healthz-unauthenticated",
+      "engine": "opa",
+      "actual": false,
+      "reason": "policies/aiplex_authz.rego has no /healthz or /readyz allow rule; authz/src/lib.rs explicitly allows /healthz and /readyz"
+    },
+    {
+      "id": "ap-double-slash-denied",
+      "engine": "opa",
+      "actual": true,
+      "reason": "policies/aiplex_authz.rego counts split segments on /ap/ without rejecting an empty access-point ID"
+    },
+    {
+      "id": "mcp-wildcard-tool-scope",
+      "engine": "opa",
+      "actual": false,
+      "reason": "policies/aiplex_authz.rego checks exact scope membership only and does not expand trailing :* namespace wildcards"
+    },
+    {
+      "id": "cross-plane-tool-scope-on-llm-denied",
+      "engine": "opa",
+      "actual": true,
+      "reason": "policies/aiplex_authz.rego tools/call rule matches body.method without requiring a /mcp/ path prefix"
+    },
+    {
+      "id": "a2a-wildcard-task-scope",
+      "engine": "opa",
+      "actual": false,
+      "reason": "policies/aiplex_authz.rego checks exact scope membership only and does not expand trailing :* namespace wildcards"
+    },
+    {
+      "id": "llm-wildcard-model-scope",
+      "engine": "opa",
+      "actual": false,
+      "reason": "policies/aiplex_authz.rego checks exact scope membership only and does not expand trailing :* namespace wildcards"
+    },
+    {
+      "id": "llm-model-body-without-header",
+      "engine": "opa",
+      "actual": false,
+      "reason": "policies/aiplex_authz.rego reads x-model-id header instead of body.model for /llm/ requests"
+    },
+    {
+      "id": "llm-model-header-without-body",
+      "engine": "opa",
+      "actual": true,
+      "reason": "policies/aiplex_authz.rego authorizes /llm/ from x-model-id header alone while authz/src/lib.rs requires body.model"
+    },
+    {
+      "id": "discovery-body-on-llm-denied",
+      "engine": "opa",
+      "actual": true,
+      "reason": "policies/aiplex_authz.rego discovery rule does not constrain discovery methods by protocol path prefix"
+    },
+    {
+      "id": "discovery-models-list-on-llm",
+      "engine": "rust",
+      "actual": false,
+      "reason": "authz/src/lib.rs omits models/list from its path-constrained discovery allowlist"
+    },
+    {
+      "id": "cross-plane-skill-invoke-on-llm-denied",
+      "engine": "opa",
+      "actual": true,
+      "reason": "policies/aiplex_authz.rego skills/invoke rule matches body.method without requiring a /skills/ path prefix"
+    },
+    {
+      "id": "skills-wildcard-scope",
+      "engine": "opa",
+      "actual": false,
+      "reason": "policies/aiplex_authz.rego checks exact scope membership only and does not expand trailing :* namespace wildcards"
+    },
+    {
+      "id": "runs-read-allowed",
+      "engine": "rust",
+      "actual": false,
+      "reason": "authz/src/lib.rs implements data-plane rules only and has no /api/v1/runs scope rules"
+    },
+    {
+      "id": "runs-action-cancel-allowed",
+      "engine": "rust",
+      "actual": false,
+      "reason": "authz/src/lib.rs implements data-plane rules only and has no /api/v1/runs action rules"
+    }
+  ]
+}
