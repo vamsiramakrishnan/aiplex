@@ -160,6 +160,16 @@ func TestExplainToolCallQuotaErrors(t *testing.T) {
 		t.Fatalf("expected tariff hint for quota_budget_cost_unknown, got: %s", full)
 	}
 
+	membership := `{"jsonrpc":"2.0","id":1,"error":{"code":-32003,"message":"membership invalid","data":{"reason":"quota_membership_invalid"}}}`
+	if full := text(call(t, http.StatusTooManyRequests, "QUOTA_MEMBERSHIP_INVALID", membership)); !strings.Contains(full, "aiplex whoami --server") {
+		t.Fatalf("expected whoami hint for quota_membership_invalid, got: %s", full)
+	}
+
+	rate := `{"jsonrpc":"2.0","id":1,"error":{"code":-32003,"message":"rate exhausted","data":{"reason":"quota_rate_exhausted"}}}`
+	if full := text(call(t, http.StatusTooManyRequests, "QUOTA_RATE_EXHAUSTED", rate)); !strings.Contains(full, "Wait a moment and try again.") {
+		t.Fatalf("expected retry hint for quota_rate_exhausted, got: %s", full)
+	}
+
 	// A tool server that uses -32003 or a quota_* reason for its own error.
 	for _, body := range []string{exhausted, cost} {
 		full := text(call(t, http.StatusOK, "", body))

@@ -13,9 +13,11 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -187,6 +189,145 @@ func CORS(allowedOrigins ...string) func(http.Handler) http.Handler {
 				w.Header().Set("Access-Control-Max-Age", "86400")
 			}
 			if r.Method == http.MethodOptions {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+func validPortNumber(port string) bool {
+	if port == "" || len(port) > 5 || port[0] == '0' {
+		return false
+	}
+	n, err := strconv.Atoi(port)
+	return err == nil && n >= 1 && n <= 65535
+}
+
+// IsLoopbackHostHeader reports whether rawHost is a loopback Host header
+// (localhost, 127.0.0.0/8, or ::1) with an optional valid TCP port.
+func IsLoopbackHostHeader(rawHost string) bool {
+	if rawHost == "" || strings.ContainsAny(rawHost, " \t\r\n/@?#") {
+		return false
+	}
+	host := rawHost
+	if strings.HasPrefix(rawHost, "[") {
+		end := strings.IndexByte(rawHost, ']')
+		if end < 0 {
+			return false
+		}
+		host = rawHost[1:end]
+		rest := rawHost[end+1:]
+		if rest != "" {
+			if len(rest) < 2 || rest[0] != ':' || !validPortNumber(rest[1:]) {
+				return false
+			}
+		}
+		addr, err := netip.ParseAddr(host)
+		return err == nil && addr.Is6() && !addr.Is4In6() && addr.Zone() == "" && addr.IsLoopback()
+	}
+	if strings.Count(rawHost, ":") == 1 {
+		h, p, err := net.SplitHostPort(rawHost)
+		if err != nil || !validPortNumber(p) {
+			return false
+		}
+		host = h
+	} else if strings.Contains(rawHost, ":") {
+		addr, err := netip.ParseAddr(rawHost)
+		return err == nil && addr.Is6() && !addr.Is4In6() && addr.Zone() == "" && addr.IsLoopback()
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	addr, err := netip.ParseAddr(host)
+	return err == nil && addr.Is4() && addr.IsLoopback()
+}
+
+// IsLoopbackOrigin reports whether origin is an HTTP loopback origin
+// (http://localhost[:port], http://127.0.0.1[:port], or http://[::1][:port]).
+func IsLoopbackOrigin(origin string) bool {
+	if origin == "" || strings.ContainsAny(origin, " \t\r\n?#@") {
+		return false
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Scheme != "http" || u.User != nil || u.Path != "" || u.RawPath != "" || u.RawQuery != "" || u.Fragment != "" || u.ForceQuery {
+		return false
+	}
+	if strings.HasSuffix(u.Host, ":") {
+		return false
+	}
+	if strings.HasPrefix(u.Host, "[") {
+		end := strings.IndexByte(u.Host, ']')
+		if end < 0 {
+			return false
+		}
+		host := u.Host[1:end]
+		rest := u.Host[end+1:]
+		if rest != "" && (len(rest) < 2 || rest[0] != ':' || !validPortNumber(rest[1:])) {
+			return false
+		}
+		return host == "::1"
+	}
+	host := u.Host
+	if strings.Contains(u.Host, ":") {
+		h, p, err := net.SplitHostPort(u.Host)
+		if err != nil || !validPortNumber(p) {
+			return false
+		}
+		host = h
+	}
+	return strings.EqualFold(host, "localhost") || host == "127.0.0.1"
+}
+
+func devOriginAllowed(origin string, allowedOrigins []string) bool {
+	if origin == "" {
+		return false
+	}
+	if IsLoopbackOrigin(origin) {
+		return true
+	}
+	for _, o := range allowedOrigins {
+		if o != "" && o != "*" && o == origin {
+			return true
+		}
+	}
+	return false
+}
+
+// DevelopmentCORS applies development-mode CORS policy without a wildcard
+// default. It allows HTTP loopback origins (http://localhost:*,
+// http://127.0.0.1:*, http://[::1]:*) and explicitly configured origins,
+// echoing only the allowed origin (never "*"). Preflight OPTIONS requests
+// with a non-loopback Host or disallowed Origin are refused with 403.
+func DevelopmentCORS(allowedOrigins ...string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			origins := r.Header.Values("Origin")
+			w.Header().Add("Vary", "Origin")
+			hasSingleOrigin := len(origins) == 1 && origins[0] != ""
+			hostAllowed := IsLoopbackHostHeader(r.Host)
+			hasBearer := strings.HasPrefix(strings.TrimSpace(r.Header.Get("Authorization")), "Bearer ")
+
+			if hasSingleOrigin && devOriginAllowed(origins[0], allowedOrigins) && (hostAllowed || hasBearer) {
+				w.Header().Set("Access-Control-Allow-Origin", origins[0])
+				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+				headers := "Authorization, Content-Type, X-Request-Id, Idempotency-Key, X-Aiplex-Funding-Account, X-Aiplex-Operation-Id, MCP-Protocol-Version, If-Match, X-Client-Request-Id, X-AIPlex-Tags, Traceparent, Tracestate"
+				w.Header().Set("Access-Control-Allow-Headers", headers)
+				w.Header().Set("Access-Control-Expose-Headers", "X-Request-Id, "+AccessPointRequestIDHeader+", "+errorcode.Header+", X-Aiplex-Attempt-ID, Retry-After, ETag")
+				w.Header().Set("Access-Control-Max-Age", "86400")
+			}
+			if r.Method == http.MethodOptions {
+				if !hostAllowed {
+					Error(w, r, http.StatusForbidden, "DEV_HOST_REFUSED",
+						"this development-mode API serves unauthenticated requests only for loopback Host headers (localhost, 127.0.0.1, or ::1)")
+					return
+				}
+				if len(origins) > 1 || (len(origins) == 1 && !devOriginAllowed(origins[0], allowedOrigins)) {
+					Error(w, r, http.StatusForbidden, "DEV_ORIGIN_REFUSED",
+						"this development-mode API serves unauthenticated browser requests only from loopback HTTP origins or configured CONSOLE_ORIGINS")
+					return
+				}
 				w.WriteHeader(http.StatusNoContent)
 				return
 			}
@@ -698,6 +839,38 @@ func RefuseProxiedAnonymousInDevelopment(development bool) func(http.Handler) ht
 							"this development-mode API serves unauthenticated requests only to direct local clients, and this request came through a proxy ("+h+" is set); send a bearer token, or do not expose a development API through a proxy or tunnel")
 						return
 					}
+				}
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// RefuseUntrustedHostOrOriginInDevelopment refuses, in development mode only,
+// unauthenticated requests with a non-loopback Host header (403
+// DEV_HOST_REFUSED) or a browser Origin that is neither an HTTP loopback
+// origin nor explicitly listed in CONSOLE_ORIGINS (403 DEV_ORIGIN_REFUSED).
+// Non-browser clients (no Origin with a loopback Host) and requests carrying a
+// verified identity (or a bearer token on independent-credential routes) are
+// unaffected. Outside development mode it does nothing.
+func RefuseUntrustedHostOrOriginInDevelopment(development bool, allowedOrigins ...string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		if !development {
+			return next
+		}
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			bearerIndependent := independentCredentialPath(r.URL.Path) && strings.HasPrefix(strings.TrimSpace(r.Header.Get("Authorization")), "Bearer ")
+			if GetWIFIdentity(r.Context()) == nil && !bearerIndependent {
+				if !IsLoopbackHostHeader(r.Host) {
+					Error(w, r, http.StatusForbidden, "DEV_HOST_REFUSED",
+						"this development-mode API serves unauthenticated requests only for loopback Host headers (localhost, 127.0.0.1, or ::1); send a bearer token, or connect using a loopback Host")
+					return
+				}
+				origins := r.Header.Values("Origin")
+				if len(origins) > 1 || (len(origins) == 1 && !devOriginAllowed(origins[0], allowedOrigins)) {
+					Error(w, r, http.StatusForbidden, "DEV_ORIGIN_REFUSED",
+						"this development-mode API serves unauthenticated browser requests only from loopback HTTP origins or configured CONSOLE_ORIGINS; send a bearer token, or configure CONSOLE_ORIGINS")
+					return
 				}
 			}
 			next.ServeHTTP(w, r)

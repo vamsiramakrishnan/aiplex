@@ -52,6 +52,9 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      - name: Verify version lockstep across manifests, tag, and CHANGELOG.md
+        run: go test ./tools/versionlockstep -count=1 -v
+
       - uses: actions/setup-node@v4
         with:
           node-version: "22"

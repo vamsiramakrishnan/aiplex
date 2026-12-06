@@ -57,6 +57,26 @@ func TestRetryAfterFormsAndBedrockErrors(t *testing.T) {
 	if l := Parse(OpenAI, 503, headers("retry-after", now.Add(10*time.Second).Format(http.TimeFormat)), now); *l.RetryAfterMS != 10000 || l.Classification != Overloaded {
 		t.Fatalf("%+v", l)
 	}
+	// Millisecond ceiling is preserved for fractional headers.
+	if l := Parse(OpenAI, 429, headers("retry-after-ms", "1.2"), now); l.RetryAfterMS == nil || *l.RetryAfterMS != 2 {
+		t.Fatalf("fractional retry-after-ms did not ceil: %+v", l)
+	}
+	if l := Parse(OpenAI, 429, headers("retry-after", "0.0011"), now); l.RetryAfterMS == nil || *l.RetryAfterMS != 2 {
+		t.Fatalf("fractional retry-after seconds did not ceil: %+v", l)
+	}
+	// Invalid or over-a-day hints stay unknown (nil) in provider limit observations.
+	for _, h := range []http.Header{
+		headers("retry-after", "NaN"),
+		headers("retry-after-ms", "NaN"),
+		headers("retry-after", "-1"),
+		headers("retry-after", "90000"),
+		headers("retry-after-ms", "90000000"),
+		headers("retry-after", now.Add(48*time.Hour).Format(http.TimeFormat)),
+	} {
+		if l := Parse(OpenAI, 429, h, now); l.RetryAfterMS != nil {
+			t.Fatalf("expected unknown RetryAfterMS for %v, got %d", h, *l.RetryAfterMS)
+		}
+	}
 	for kind, want := range map[string]string{"ThrottlingException:http://internal.amazon.com/coral/": RateLimited, "ServiceQuotaExceededException": QuotaExceeded, "ServiceUnavailableException": Overloaded, "ValidationException": ""} {
 		if got := Parse(Bedrock, 400, headers("x-amzn-ErrorType", kind), now).Classification; got != want {
 			t.Fatalf("%s classified %q", kind, got)

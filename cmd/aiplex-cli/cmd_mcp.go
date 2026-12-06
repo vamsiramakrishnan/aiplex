@@ -15,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/mcpdiscover"
+	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/sdk/aiplex"
 )
@@ -563,6 +564,9 @@ func explainToolCall(id, tool string, err error) error {
 		var gateway *aiplex.Error
 		if errors.As(rpc, &gateway) {
 			out = explainToolRPCError(id, tool, rpc)
+			if hint := toolDispatchHint(rpc.Dispatch); hint != "" {
+				out.hints = append([]string{hint}, out.hints...)
+			}
 		} else {
 			// The gateway relayed the tool server's own JSON-RPC error: AIPlex
 			// dispatched the call and did not refuse it, whatever code or
@@ -574,31 +578,80 @@ func explainToolCall(id, tool string, err error) error {
 		return out
 	}
 	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusBadGateway {
-		return &cliError{code: exitError, msg: "the gateway could not get a valid answer from the tool server: " + apiErr.Message, hints: []string{checkEarlierWork(apiErr.RequestID)}, err: err}
+		var hints []string
+		if hint := toolDispatchHint(apiErr.Dispatch); hint != "" {
+			hints = append(hints, hint)
+		}
+		hints = append(hints, checkEarlierWork(apiErr.RequestID))
+		return &cliError{code: exitError, msg: "the gateway could not get a valid answer from the tool server: " + apiErr.Message, hints: hints, err: err}
 	}
 	return fmt.Errorf("call tool %s on %s: %w", tool, id, err)
 }
 
+func toolDispatchHint(dispatch string) string {
+	switch dispatch {
+	case "not_sent":
+		return "No upstream connection was opened and the call was not sent to the tool server (dispatch: not_sent)."
+	case "unknown":
+		return "A connection to the tool server opened before the error, so the call may still be running or have executed (dispatch: unknown); do not automatically retry."
+	case "responded":
+		return "The tool server started answering before the connection cut or failed validation (dispatch: responded); do not automatically retry."
+	default:
+		return ""
+	}
+}
+
+func classifyQuotaRPCReason(rpc *aiplex.ToolCallError) (quotaplex.ReasonCategory, bool) {
+	if info, ok := quotaplex.LookupRPCReason(rpc.Reason); ok {
+		return info.Category, true
+	}
+	switch rpc.Reason {
+	case "quota_membership_unavailable", "quota_actor_membership_unavailable",
+		"quota_membership_stale", "quota_actor_membership_stale",
+		"quota_membership_changed":
+		return quotaplex.CategoryMembership, true
+	case "quota_budgets_unavailable", "quota_budget_ambiguous",
+		"quota_budget_actor_required", "quota_budget_unusable",
+		"quota_budget_too_many", "quota_budget_unsupported_operation":
+		return quotaplex.CategoryBudget, true
+	case "quota_funding_denied":
+		return quotaplex.CategoryFunding, true
+	case "quota_unavailable", "quota_attempt_conflict",
+		"quota_tenant_unavailable", "quota_identity_required",
+		"quota_coverage_unavailable", "quota_stream_shape_unsupported",
+		"quota_configuration_inactive", "quota_execution_revoked",
+		"quota_access_point_changed":
+		return quotaplex.CategoryPolicy, true
+	}
+	if rpc.Code == -32003 && rpc.Reason == "" {
+		return quotaplex.CategoryBudget, true
+	}
+	return "", false
+}
+
 func explainToolRPCError(id, tool string, rpc *aiplex.ToolCallError) *cliError {
-	switch {
-	case rpc.Reason == "quota_budget_cost_unknown":
-		return newCLIError(exitAuth, fmt.Sprintf("call to %s on %s was refused because tool cost is unknown: %s", tool, id, rpc.Message),
-			"The cost budget requires a price for this tool (on_unknown_cost is deny).",
-			"Start local dev with `aiplex dev --quota-tariff`, configure a tariff in the quota policy, or set `--on-unknown-cost allow_and_flag` on the budget.")
-	case rpc.Reason == "quota_budget_exhausted" || (rpc.Code == -32003 && (rpc.Reason == "" || strings.Contains(rpc.Reason, "exhausted"))):
-		return newCLIError(exitError, fmt.Sprintf("call to %s on %s was refused by budget: %s", tool, id, rpc.Message),
-			"Inspect budget spend, remaining balance, and window reset with: aiplex budgets status <id>",
-			"See spend by budget with: aiplex usage summary --by budget")
-	case rpc.Code == -32003 || strings.HasPrefix(rpc.Reason, "quota_"):
+	category, isQuota := classifyQuotaRPCReason(rpc)
+	if isQuota || rpc.Code == -32003 {
+		switch {
+		case rpc.Reason == "quota_"+quotaplex.ReasonBudgetCostUnknown || category == quotaplex.CategoryUnknownCost:
+			return newCLIError(exitAuth, fmt.Sprintf("call to %s on %s was refused because tool cost is unknown: %s", tool, id, rpc.Message),
+				"The cost budget requires a price for this tool (on_unknown_cost is deny).",
+				"Start local dev with `aiplex dev --quota-tariff`, configure a tariff in the quota policy, or set `--on-unknown-cost allow_and_flag` on the budget.")
+		case rpc.Reason == "quota_"+quotaplex.ReasonBudgetExhausted || (rpc.Code == -32003 && rpc.Reason == ""):
+			return newCLIError(exitError, fmt.Sprintf("call to %s on %s was refused by budget: %s", tool, id, rpc.Message),
+				"Inspect budget spend, remaining balance, and window reset with: aiplex budgets status <id>",
+				"See spend by budget with: aiplex usage summary --by budget")
+		}
 		hints := []string{}
 		if rpc.Reason != "" {
 			hints = append(hints, "Reason: "+rpc.Reason)
 		}
-		if strings.Contains(rpc.Reason, "membership") {
+		switch category {
+		case quotaplex.CategoryMembership:
 			hints = append(hints, "Inspect your verified identity and groups with: aiplex whoami --server")
-		} else if strings.Contains(rpc.Reason, "rate") {
+		case quotaplex.CategoryRate, quotaplex.CategoryConcurrency:
 			hints = append(hints, "Wait a moment and try again.")
-		} else {
+		default:
 			hints = append(hints, "Check quota configuration and budgets with: aiplex budgets list")
 		}
 		code := exitError
@@ -664,12 +717,13 @@ func printConnectionTools(ctx context.Context, out io.Writer, c *aiplex.Client, 
 // names, a secret reference or an identity; only then is the credential
 // explained. Other 503s (TOOL_CONFIGURATION_UNAVAILABLE, QUOTA_UNAVAILABLE,
 // TOOL_EXECUTION_UNAVAILABLE, ...) are shown as the server said them. For a
-// tools/call, a code sent only before dispatch (refusedBeforeToolDispatch)
-// says the refusal authorizes no dispatch; any other code says the tool may
-// already have completed, since the gateway can fail after the tool ran. Tenant
-// lifecycle and current-access outages (TENANT_*, AUTHORIZATION_*) are left to
-// explain, which says what they establish about earlier work. Every answer
-// keeps the API error, so its request and trace IDs are printed.
+// tools/call, a code sent only before dispatch (refusedBeforeToolDispatch) or
+// an explicit dispatch:"not_sent" field says the refusal authorizes no
+// dispatch; any other code or dispatch:"unknown" says the tool may already
+// have completed. Tenant lifecycle and current-access outages (TENANT_*,
+// AUTHORIZATION_*) are left to explain, which says what they establish about
+// earlier work. Every answer keeps the API error, so its request and trace IDs
+// are printed.
 func explainGateway503(what, id string, apiErr *aiplex.Error) error {
 	if strings.HasPrefix(apiErr.Code, "TENANT_") || strings.HasPrefix(apiErr.Code, "AUTHORIZATION_") {
 		return fmt.Errorf("%s through the gateway: %w", what, apiErr)
@@ -684,6 +738,10 @@ func explainGateway503(what, id string, apiErr *aiplex.Error) error {
 		switch {
 		case what == "tools/list":
 			hints = []string{"Try listing tools again when the gateway is available; check the API log if it persists."}
+		case apiErr.Dispatch == "not_sent":
+			hints = []string{toolDispatchHint("not_sent") + " " + checkEarlierWork(apiErr.RequestID)}
+		case apiErr.Dispatch == "unknown" || apiErr.Dispatch == "responded":
+			hints = []string{toolDispatchHint(apiErr.Dispatch) + " " + checkEarlierWork(apiErr.RequestID)}
 		case refusedBeforeToolDispatch(apiErr.Code):
 			next := "Retry when the gateway is available; check the API log if it persists."
 			if apiErr.Code == "TOOL_CONFIGURATION_UNAVAILABLE" {
@@ -705,10 +763,14 @@ func explainGateway503(what, id string, apiErr *aiplex.Error) error {
 		hints = append(hints, "With aiplex dev, a secret reference NAME is read from the variable AIPLEX_TOOL_SECRET_<NAME> (upper case, - as _) in the environment aiplex dev started with.")
 	}
 	if what != "tools/list" {
-		// The gateway fetches the credential again for each try, and retries
-		// a read-only-annotated tool after a transport failure, so this can
-		// follow a first try that reached the tool.
-		hints = append(hints, "If the gateway retried this call, its first try may already have reached the tool. "+checkEarlierWork(apiErr.RequestID))
+		if hint := toolDispatchHint(apiErr.Dispatch); hint != "" {
+			hints = append(hints, hint+" "+checkEarlierWork(apiErr.RequestID))
+		} else {
+			// Without an explicit dispatch field, the gateway fetches the
+			// credential again for each try and retries repeatable tools, so
+			// a credential failure can follow a first try that reached the tool.
+			hints = append(hints, "If the gateway retried this call, its first try may already have reached the tool. "+checkEarlierWork(apiErr.RequestID))
+		}
 	}
 	return &cliError{msg: msg, hints: hints, code: exitError, err: apiErr}
 }

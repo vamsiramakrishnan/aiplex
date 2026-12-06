@@ -31,6 +31,30 @@ spec:
             summary: "QuotaPlex has unsettled unknown-outcome attempts older than 15m"
             description: "Investigate stuck or unfinalized quota attempts with `aiplex quota inventory`."
 
+        # Documented bound: 300s (5m) vs the 5s default recovery_interval.
+        # A stale scan means unknown exposure, not zero.
+        - alert: AIPlexQuotaUnknownScanStale
+          expr: aiplex_quota_unknown_scan_age_seconds > 300
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "QuotaPlex unknown-attempt recovery scan is stale (> 5m)"
+            description: "The stalest tenant recovery scan is older than 300s (default recovery interval is 5s). Held unknown exposure is unknown, not zero; check quota store health and API logs."
+
+        # Absent gauge family while aiplex-api is up means unknown exposure, not zero.
+        # Disable this rule if QuotaPlex is intentionally disabled in the deployment.
+        - alert: AIPlexQuotaUnknownMetricsAbsent
+          expr: |
+            (absent(aiplex_quota_unknown_scan_age_seconds) or absent(aiplex_quota_unknown_attempts))
+            and on() (sum(up{job=~".*aiplex-api.*"}) > 0)
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "QuotaPlex unknown-attempt metrics are absent while aiplex-api is up"
+            description: "aiplex-api is being scraped, but the aiplex_quota_unknown_* gauge family has been absent for 10m. Absent metrics mean unknown exposure, not zero; verify QuotaPlex recovery scans are completing."
+
         - alert: AIPlexUnknownCostSpike
           expr: sum(increase(aiplex_usage_unknown_cost_records_total[15m])) > 25
           for: 5m

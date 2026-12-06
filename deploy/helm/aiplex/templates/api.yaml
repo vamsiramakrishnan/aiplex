@@ -51,6 +51,9 @@ spec:
         app.kubernetes.io/name: aiplex-api
     spec:
       serviceAccountName: aiplex-api
+      # At least drainTimeout + preStopSeconds plus margin so in-flight metered
+      # attempts drain cleanly before kubelet sends SIGKILL.
+      terminationGracePeriodSeconds: {{ .Values.api.terminationGracePeriodSeconds | default 45 }}
       # The API keeps the Kubernetes service account token: the deploy engine
       # (internal/deploy) talks to the Kubernetes API in-cluster, with the
       # namespaced Roles in api-rbac.yaml.
@@ -76,6 +79,8 @@ spec:
         env:
         - name: PORT
           value: "8080"
+        - name: AIPLEX_DRAIN_TIMEOUT
+          value: {{ .Values.api.drainTimeout | default "25s" | quote }}
         - name: GCP_PROJECT
           value: {{ .Values.global.projectId | quote }}
         - name: HYDRA_ADMIN_URL
@@ -223,6 +228,13 @@ spec:
         {{- end }}
         resources:
           {{- toYaml .Values.api.resources | nindent 10 }}
+        # Brief preStop pause so Service/Gateway endpoints remove the pod before
+        # SIGTERM begins refusing new admissions. Uses the native sleep handler
+        # (Kubernetes 1.29+, GA 1.30) because the distroless image has no shell.
+        lifecycle:
+          preStop:
+            sleep:
+              seconds: {{ .Values.api.preStopSeconds | default 5 }}
         livenessProbe:
           httpGet:
             path: /healthz

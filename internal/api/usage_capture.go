@@ -56,6 +56,7 @@ type usageCapture struct {
 	attemptIDs   []string
 	errorCode    string
 	noCost       bool
+	notSent      bool
 	incomplete   bool
 	streaming    bool
 	finished     bool
@@ -261,6 +262,11 @@ func (c *usageCapture) instrumentModel(opts *modelapi.Options, connection ModelC
 		if outcome.Status > 0 {
 			c.set(func(r *usageledger.Record) { r.ProviderStatus = outcome.Status })
 		}
+		if outcome.NotSent {
+			c.mu.Lock()
+			c.notSent = true
+			c.mu.Unlock()
+		}
 		if observeDispatch != nil {
 			observeDispatch(ctx, outcome)
 		}
@@ -330,6 +336,16 @@ func (c *usageCapture) instrumentTool(opts *toolexec.Options) {
 	// carries them (wrapLease).
 	opts.ObserveUsage = func(_ context.Context, counters map[string]int64) {
 		c.observe(counters, true, "", true, "")
+	}
+	opts.ObserveResult = func(_ context.Context, result execution.Result) {
+		c.mu.Lock()
+		if result.NotSent {
+			c.notSent = true
+		}
+		if result.StatusCode > 0 {
+			c.record.ProviderStatus = result.StatusCode
+		}
+		c.mu.Unlock()
 	}
 	if opts.List != nil && opts.List.Authorize != nil {
 		list := *opts.List
@@ -489,6 +505,12 @@ func (l *usageLease) Resource(ctx context.Context, resource execution.Resource) 
 func (l *usageLease) Finish(ctx context.Context, result execution.Result) error {
 	err := l.inner.Finish(ctx, result)
 	l.capture.mu.Lock()
+	if result.NotSent {
+		l.capture.notSent = true
+	}
+	if result.StatusCode > 0 {
+		l.capture.record.ProviderStatus = result.StatusCode
+	}
 	if result.Err != nil && !result.NotSent && !result.Rejected {
 		l.capture.incomplete = true
 	}
@@ -564,7 +586,7 @@ func (c *usageCapture) finish() {
 	c.finished = true
 	record := c.record.Clone()
 	leases := append([]*usageLease(nil), c.leases...)
-	anthropicRaw, attemptID, code, incomplete := c.anthropicRaw, c.attemptID, c.errorCode, c.incomplete
+	anthropicRaw, attemptID, code, incomplete, notSent := c.anthropicRaw, c.attemptID, c.errorCode, c.incomplete, c.notSent
 	var attemptIDs []string
 	if len(c.attemptIDs) > 1 {
 		attemptIDs = append([]string(nil), c.attemptIDs...)
@@ -628,6 +650,7 @@ func (c *usageCapture) finish() {
 	record.LatencyKnown = true
 	record.HTTPStatus = status
 	record.Streaming = streaming
+	record.NotSent = notSent
 	record.QuotaAttemptID = attemptID
 	switch {
 	case status == 401 || status == 403 || status == 407 || status == 429:

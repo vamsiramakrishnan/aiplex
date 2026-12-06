@@ -42,6 +42,7 @@ type OTLPHandler struct {
 	// reported none; nil leaves such cost unknown.
 	Prices      func(context.Context, string) ([]usageledger.Price, error)
 	Tags        *TagPolicy
+	WriteLoss   *usageledger.WriteLossTracker
 	Forwarder   *otlpingest.Forwarder
 	Limiter     *otlpingest.Limiter
 	Development bool
@@ -421,6 +422,8 @@ func (h *OTLPHandler) store(ctx context.Context, records []usageledger.Record) (
 				duplicate++
 				h.recent.add(rec.ID)
 			default:
+				h.WriteLoss.RecordFailure(rec.TenantID)
+				LogAndCountUsageWriteFailure(rec, appendErr)
 				if firstErr == nil {
 					firstErr = appendErr
 				}

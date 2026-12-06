@@ -4,7 +4,6 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/rs/zerolog/log"
 	"github.com/vamsiramakrishnan/aiplex/internal/api"
 	"github.com/vamsiramakrishnan/aiplex/internal/config"
 	"github.com/vamsiramakrishnan/aiplex/internal/registry"
@@ -23,15 +22,18 @@ func configureUsageLedger(store registry.Store, cfg *config.Config, connected *a
 	} else {
 		ledger = newMemoryUsageLedger(cfg)
 	}
-	recorder := usageledger.NewRecorder(ledger, usageledger.WithErrorHandler(func(record usageledger.Record, err error) {
-		// Never log usage contents beyond identifiers; records hold no payloads.
-		log.Error().Err(err).Str("usage_record", record.ID).Str("tenant", record.TenantID).Str("plane", record.Plane).Msg("usage ledger write failed")
-	}))
+	writeLoss := usageledger.NewWriteLossTracker()
+	recorder := usageledger.NewRecorder(
+		ledger,
+		usageledger.WithWriteLossTracker(writeLoss),
+		usageledger.WithErrorHandler(api.LogAndCountUsageWriteFailure),
+	)
 	connected.Ledger = recorder
 	connected.ConfigureSharingAndTrust(ledger, nil)
 	llm.WithUsageLedger(recorder, connected.Tenant, connected.ModelPrices)
 	handler := api.NewUsageHandler(ledger, connected.Tenant, cfg.DevelopmentMode)
 	handler.Prices = connected.ModelPrices
+	handler.WriteLoss = writeLoss
 	return handler
 }
 

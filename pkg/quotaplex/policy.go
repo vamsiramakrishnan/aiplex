@@ -540,7 +540,7 @@ func policyScopeValue(scope Scope, demand Demand, payer string) (string, bool, e
 		value = policyKey(demand.Target.Provider, demand.Target.ResourceID)
 	case "pool":
 		if demand.Target.PoolID == "" {
-			return "", false, policyDenied("unsupported_target", "a capacity pool is required by the matched policy")
+			return "", false, policyDenied(ReasonUnsupportedTarget, "a capacity pool is required by the matched policy")
 		}
 		value = demand.Target.PoolID
 	case "group":
@@ -562,10 +562,10 @@ func policyScopeValue(scope Scope, demand Demand, payer string) (string, bool, e
 func policyMeterDemand(meter string, bounds Vector, meters map[string]Meter) (int64, error) {
 	quantity, ok := bounds[meter]
 	if !ok {
-		return 0, policyDenied("unsupported_meter", "matched meter has no bounded exposure: "+meter)
+		return 0, policyDenied(ReasonUnsupportedMeter, "matched meter has no bounded exposure: "+meter)
 	}
 	if (meters[meter].Unit == "requests" || meters[meter].Unit == "calls") && quantity == 0 {
-		return 0, policyDenied("unsupported_meter", "requests/calls require a positive attempt bound")
+		return 0, policyDenied(ReasonUnsupportedMeter, "requests/calls require a positive attempt bound")
 	}
 	return quantity, nil
 }
@@ -578,14 +578,14 @@ func (c *CompiledPolicy) Resolve(demand Demand, now time.Time) (Plan, error) {
 	}
 	policy := c.policy
 	if demand.Context.TenantID != policy.TenantID {
-		return Plan{}, policyDenied("tenant_mismatch", "demand crosses policy tenant")
+		return Plan{}, policyDenied(ReasonTenantMismatch, "demand crosses policy tenant")
 	}
 	if now.Before(policy.EffectiveAt) || (!policy.ExpiresAt.IsZero() && !now.Before(policy.ExpiresAt)) {
-		return Plan{}, policyDenied("policy_not_effective", "policy is not effective at admission")
+		return Plan{}, policyDenied(ReasonPolicyNotEffective, "policy is not effective at admission")
 	}
 	for _, subject := range []*Subject{&demand.Principal, demand.Actor} {
 		if subject != nil && (subject.Membership.IssuedAt.After(now) || !subject.Membership.ExpiresAt.After(now)) {
-			return Plan{}, policyDenied("membership_invalid", "subject membership is stale or not yet valid")
+			return Plan{}, policyDenied(ReasonMembershipInvalid, "subject membership is stale or not yet valid")
 		}
 	}
 	var payer *Account
@@ -610,19 +610,19 @@ func (c *CompiledPolicy) Resolve(demand Demand, now time.Time) (Plan, error) {
 		}
 	}
 	if payer == nil {
-		return Plan{}, policyDenied("funding_unavailable", "no eligible funding account")
+		return Plan{}, policyDenied(ReasonFundingUnavailable, "no eligible funding account")
 	}
 	if ambiguous {
-		return Plan{}, policyDenied("funding_ambiguous", "equal funding priorities require an explicit eligible selection")
+		return Plan{}, policyDenied(ReasonFundingAmbiguous, "equal funding priorities require an explicit eligible selection")
 	}
 	plan := Plan{Policy: c.ref, PayerID: payer.ID, Bounds: CloneVector(demand.Bounds), Meters: policyCopy(policy.Meters)}
 	for id, quantity := range demand.Bounds {
 		meter, ok := policy.Meters[id]
 		if !ok || meter.Unit == "money" {
-			return Plan{}, policyDenied("unsupported_meter", "bounds require known raw meters: "+id)
+			return Plan{}, policyDenied(ReasonUnsupportedMeter, "bounds require known raw meters: "+id)
 		}
 		if (meter.Unit == "requests" || meter.Unit == "calls") && quantity == 0 {
-			return Plan{}, policyDenied("unsupported_meter", "requests/calls require a positive attempt bound")
+			return Plan{}, policyDenied(ReasonUnsupportedMeter, "requests/calls require a positive attempt bound")
 		}
 	}
 	var selected *PriceBook
@@ -632,7 +632,7 @@ func (c *CompiledPolicy) Resolve(demand Demand, now time.Time) (Plan, error) {
 			continue
 		}
 		if selected != nil {
-			return Plan{}, policyDenied("pricebook_ambiguous", "more than one price book matches the native target")
+			return Plan{}, policyDenied(ReasonPriceBookAmbiguous, "more than one price book matches the native target")
 		}
 		selected = book
 	}
@@ -662,13 +662,13 @@ func (c *CompiledPolicy) Resolve(demand Demand, now time.Time) (Plan, error) {
 		}
 	}
 	if len(moneyMeters) > 0 && selected == nil {
-		return Plan{}, policyDenied("unpriced_meter", "money controls require a matching versioned price book")
+		return Plan{}, policyDenied(ReasonUnpricedMeter, "money controls require a matching versioned price book")
 	}
 	if selected != nil {
 		coverage := map[string]map[string]bool{}
 		for _, price := range selected.Prices {
 			if _, known := demand.Bounds[price.MeterID]; !known {
-				return Plan{}, policyDenied("unsupported_meter", "price input has no bounded exposure: "+price.MeterID)
+				return Plan{}, policyDenied(ReasonUnsupportedMeter, "price input has no bounded exposure: "+price.MeterID)
 			}
 			if coverage[price.MoneyMeterID] == nil {
 				coverage[price.MoneyMeterID] = map[string]bool{}
@@ -677,11 +677,11 @@ func (c *CompiledPolicy) Resolve(demand Demand, now time.Time) (Plan, error) {
 		}
 		for money := range moneyMeters {
 			if coverage[money] == nil {
-				return Plan{}, policyDenied("unpriced_meter", "price book does not price the required currency/money meter")
+				return Plan{}, policyDenied(ReasonUnpricedMeter, "price book does not price the required currency/money meter")
 			}
 			for raw := range demand.Bounds {
 				if policy.Meters[raw].Billable && !coverage[money][raw] {
-					return Plan{}, policyDenied("unpriced_meter", "billable meter is missing an explicit price: "+raw)
+					return Plan{}, policyDenied(ReasonUnpricedMeter, "billable meter is missing an explicit price: "+raw)
 				}
 			}
 		}
@@ -692,10 +692,10 @@ func (c *CompiledPolicy) Resolve(demand Demand, now time.Time) (Plan, error) {
 			// then count it as unknown cost instead.
 			tolerant, firstDeny := drawsPriceTolerance(demand.Budgets)
 			if len(moneyMeters) > 0 || !(tolerant || firstDeny != "") {
-				return Plan{}, policyDenied("unpriced_meter", err.Error())
+				return Plan{}, policyDenied(ReasonUnpricedMeter, err.Error())
 			}
 			if !tolerant {
-				return Plan{}, drawDenied("unpriced_meter", err.Error(), firstDeny)
+				return Plan{}, drawDenied(ReasonUnpricedMeter, err.Error(), firstDeny)
 			}
 			selected = nil
 		} else {
@@ -724,14 +724,14 @@ func (c *CompiledPolicy) Resolve(demand Demand, now time.Time) (Plan, error) {
 		}
 		window, err := rule.Period.Resolve(now)
 		if err != nil {
-			return Plan{}, policyDenied("period_inactive", err.Error())
+			return Plan{}, policyDenied(ReasonPeriodInactive, err.Error())
 		}
 		limit := rule.Limit
 		if rule.Population != nil {
 			// Compilation already validated account/group binding and overflow.
 			limit = rule.Population.Count * rule.Population.PerMember
 			if rule.Population.ObservedAt.After(now) {
-				return Plan{}, policyDenied("population_invalid", "allocation population snapshot is not yet valid")
+				return Plan{}, policyDenied(ReasonPopulationInvalid, "allocation population snapshot is not yet valid")
 			}
 		}
 		lineage := policyLineage(policy.ID, "budget", rule.ID)
@@ -782,7 +782,7 @@ func (c *CompiledPolicy) Resolve(demand Demand, now time.Time) (Plan, error) {
 		plan.Concurrency = append(plan.Concurrency, ConcurrencyLimit{Key: policyKey(lineage, scope), LineageKey: lineage, Shape: c.lineages[lineage], RuleID: rule.ID, Limit: rule.Limit, Demand: 1})
 	}
 	if len(plan.Budgets)+len(plan.Rates)+len(plan.Concurrency) == 0 {
-		return Plan{}, policyDenied("no_matching_controls", "protected demand matches no quota control")
+		return Plan{}, policyDenied(ReasonNoMatchingControls, "protected demand matches no quota control")
 	}
 	return plan, nil
 }

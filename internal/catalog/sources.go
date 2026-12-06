@@ -60,6 +60,7 @@ func LoadTemplatesFile(path string) ([]models.Template, error) {
 		if strings.TrimSpace(templates[i].ID) == "" || strings.TrimSpace(templates[i].Name) == "" || strings.TrimSpace(string(templates[i].Plane)) == "" {
 			return nil, fmt.Errorf("catalog seed entry %d requires id, name and plane", i)
 		}
+		templates[i].NormalizePricing()
 	}
 	return templates, nil
 }
@@ -127,6 +128,7 @@ func (a *Aggregator) Fetch(ctx context.Context, plane models.Plane) FetchResult 
 					continue
 				}
 				seen[key] = true
+				t.NormalizePricing()
 				result.Templates = append(result.Templates, t)
 			}
 		}

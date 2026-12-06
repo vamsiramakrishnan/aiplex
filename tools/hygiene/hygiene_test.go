@@ -1,0 +1,157 @@
+package hygiene
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestBaselineRatchet(t *testing.T) {
+	t.Parallel()
+
+	repoRoot := filepath.Join("..", "..")
+	rep, base, err := CheckBaseline(repoRoot, "baseline.json")
+	if err != nil {
+		t.Fatalf("hygiene baseline exceeded: %v\n  test_sleeps (%d/%d): %+v\n  swallowed_store_errors (%d/%d): %+v",
+			err,
+			len(rep.TestSleeps), base.TestSleeps, rep.TestSleeps,
+			len(rep.SwallowedStoreErrors), base.SwallowedStoreErrors, rep.SwallowedStoreErrors,
+		)
+	}
+	t.Logf("hygiene counts within baseline: test_sleeps=%d/%d swallowed_store_errors=%d/%d",
+		len(rep.TestSleeps), base.TestSleeps,
+		len(rep.SwallowedStoreErrors), base.SwallowedStoreErrors,
+	)
+}
+
+func TestExecImportAllowlist(t *testing.T) {
+	t.Parallel()
+
+	repoRoot := filepath.Join("..", "..")
+	entries, err := CheckExecAllowlist(repoRoot, "exec_allowlist.json")
+	if err != nil {
+		t.Fatalf("os/exec allowlist check failed:\n%v", err)
+	}
+
+	// Verify that among files compiled into the Linux API server binary
+	// (`GOOS=linux go list -deps -json ./cmd/aiplex-api`), ONLY
+	// pkg/deployment/runner*.go directly import os/exec.
+	// Note: pkg/mdm is imported by the API for MDM rendering, but its
+	// os/exec files (pkg/mdm/*_darwin.go) carry `//go:build darwin` and are
+	// excluded from Linux server builds.
+	cmd := exec.Command("go", "list", "-deps", "-json", "./cmd/aiplex-api")
+	cmd.Dir = repoRoot
+	cmd.Env = append(os.Environ(), "GOOS=linux")
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("go list -deps ./cmd/aiplex-api: %v", err)
+	}
+
+	const modulePrefix = "github.com/vamsiramakrishnan/aiplex/"
+	compiledAPIFiles := map[string]bool{}
+	firstPartyExecPkgs := map[string]bool{}
+
+	dec := json.NewDecoder(bytes.NewReader(out))
+	for {
+		var pkg struct {
+			ImportPath string   `json:"ImportPath"`
+			GoFiles    []string `json:"GoFiles"`
+			Imports    []string `json:"Imports"`
+		}
+		err := dec.Decode(&pkg)
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatalf("decode go list output: %v", err)
+		}
+		if !strings.HasPrefix(pkg.ImportPath, modulePrefix) {
+			continue
+		}
+		relPkg := strings.TrimPrefix(pkg.ImportPath, modulePrefix)
+		for _, f := range pkg.GoFiles {
+			compiledAPIFiles[relPkg+"/"+f] = true
+		}
+		for _, imp := range pkg.Imports {
+			if imp == "os/exec" {
+				firstPartyExecPkgs[pkg.ImportPath] = true
+			}
+		}
+	}
+
+	for _, entry := range entries {
+		if compiledAPIFiles[entry.Path] && !strings.HasPrefix(entry.Path, "pkg/deployment/runner") {
+			t.Errorf("allowlisted os/exec importer %s is compiled into ./cmd/aiplex-api (only pkg/deployment/runner*.go is allowed)", entry.Path)
+		}
+	}
+	for pkgPath := range firstPartyExecPkgs {
+		if pkgPath != modulePrefix+"pkg/deployment" {
+			t.Errorf("first-party package %s directly imports os/exec in ./cmd/aiplex-api dependency graph (only pkg/deployment is allowed)", pkgPath)
+		}
+	}
+}
+
+func TestBaselineFailsOnPlantedSleepAndSwallowedStoreError(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	basePath := filepath.Join(dir, "baseline.json")
+	if err := os.WriteFile(basePath, []byte(`{"test_sleeps": 0, "swallowed_store_errors": 0}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Clean tree passes.
+	if _, _, err := CheckBaseline(dir, basePath); err != nil {
+		t.Fatalf("expected clean tree to pass baseline, got %v", err)
+	}
+
+	// Plant a fixed time.Sleep in a test file -> must fail.
+	sleepFile := filepath.Join(dir, "sample_test.go")
+	if err := os.WriteFile(sleepFile, []byte("package sample\nimport (\n\t\"testing\"\n\t\"time\"\n)\nfunc TestX(t *testing.T) { time.Sleep(time.Millisecond) }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := CheckBaseline(dir, basePath); err == nil || !strings.Contains(err.Error(), "test_sleeps") {
+		t.Fatalf("expected planted time.Sleep to fail baseline, got %v", err)
+	}
+	if err := os.Remove(sleepFile); err != nil {
+		t.Fatal(err)
+	}
+
+	// Plant a swallowed store write error -> must fail.
+	storeFile := filepath.Join(dir, "sample.go")
+	if err := os.WriteFile(storeFile, []byte("package sample\ntype S struct{}\nfunc (S) Put() error { return nil }\nfunc f(store S) { _ = store.Put() }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := CheckBaseline(dir, basePath); err == nil || !strings.Contains(err.Error(), "swallowed_store_errors") {
+		t.Fatalf("expected planted swallowed store error to fail baseline, got %v", err)
+	}
+}
+
+func TestExecAllowlistFailsOnPlantedImport(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	allowPath := filepath.Join(dir, "exec_allowlist.json")
+	if err := os.WriteFile(allowPath, []byte(`{"allowlist": []}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Clean tree passes.
+	if _, err := CheckExecAllowlist(dir, allowPath); err != nil {
+		t.Fatalf("expected clean tree to pass allowlist, got %v", err)
+	}
+
+	// Plant a first-party non-test os/exec import -> must fail.
+	planted := filepath.Join(dir, "sneaky.go")
+	if err := os.WriteFile(planted, []byte("package sample\nimport \"os/exec\"\nvar _ = exec.Command\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CheckExecAllowlist(dir, allowPath); err == nil || !strings.Contains(err.Error(), "sneaky.go") {
+		t.Fatalf("expected planted os/exec import to fail allowlist, got %v", err)
+	}
+}

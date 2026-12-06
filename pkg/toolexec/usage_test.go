@@ -2,6 +2,7 @@ package toolexec
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -12,7 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vamsiramakrishnan/aiplex/pkg/errorcode"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
+	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 )
 
 // profiledLease is a recording lease that declares a metering profile.
@@ -25,6 +28,8 @@ func (l *profiledLease) MeteringProfile() string { return l.profile }
 
 type usageRun struct {
 	code    int
+	body    string
+	header  http.Header
 	lease   *profiledLease
 	ledger  []map[string]int64
 	upCalls int32
@@ -64,8 +69,20 @@ func runToolUsage(t *testing.T, handler http.HandlerFunc, profile string, mutate
 	}
 	w := httptest.NewRecorder()
 	gateway.ServeHTTP(w, toolRequest(toolBody))
-	run.code, run.lease, run.upCalls = w.Code, lease, upCalls.Load()
+	run.code, run.body, run.header, run.lease, run.upCalls = w.Code, w.Body.String(), w.Header().Clone(), lease, upCalls.Load()
 	return run
+}
+
+func decodeToolError(t *testing.T, name string, run usageRun) toolErrorBody {
+	t.Helper()
+	var body toolErrorBody
+	if err := json.Unmarshal([]byte(run.body), &body); err != nil {
+		t.Fatalf("%s: expected JSON error body, got %q: %v", name, run.body, err)
+	}
+	if gotHeader := run.header.Get(errorcode.Header); gotHeader == "" || gotHeader != body.Code {
+		t.Fatalf("%s: X-Aiplex-Error-Code=%q body.Code=%q", name, gotHeader, body.Code)
+	}
+	return body
 }
 
 func jsonResult(w http.ResponseWriter, _ *http.Request) {
@@ -151,47 +168,134 @@ func assertUnknown(t *testing.T, name string, run usageRun) {
 	}
 }
 
-// Endings without a complete response report neither bytes nor duration and
-// leave the outcome unknown.
+// Endings without a complete response report neither bytes nor duration,
+// leave the outcome unknown in the ledger, and tell the client whether the
+// upstream responded or dispatch remains unknown (never setting automatic retry).
 func TestToolUsageIncompleteEndingsAreUnknown(t *testing.T) {
 	big := strings.Repeat("x", 4096)
+	var revokedAfterConnect atomic.Bool
 	cases := map[string]struct {
-		handler http.HandlerFunc
-		mutate  func(*Connection, *Options)
+		handler      http.HandlerFunc
+		mutate       func(*Connection, *Options)
+		wantCode     string
+		wantDispatch string
 	}{
-		"cut at the size bound": {handler: func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":7,"result":{"content":[{"type":"text","text":"`+big+`"}]}}`)
-		}, mutate: func(c *Connection, _ *Options) { c.MaxResponseBytes = 1024 }},
-		"connection reset mid-body": {handler: func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			w.Header().Set("Content-Length", "1000")
-			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":7,"result":`)
-			w.(http.Flusher).Flush()
-			conn, _, err := w.(http.Hijacker).Hijack()
-			if err == nil {
-				if tcp, ok := conn.(*net.TCPConn); ok {
-					_ = tcp.SetLinger(0)
+		"cut at the size bound": {
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":7,"result":{"content":[{"type":"text","text":"`+big+`"}]}}`)
+			},
+			mutate:       func(c *Connection, _ *Options) { c.MaxResponseBytes = 1024 },
+			wantCode:     "UPSTREAM_RESPONSE_INVALID",
+			wantDispatch: "responded",
+		},
+		"connection reset mid-body": {
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Content-Length", "1000")
+				_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":7,"result":`)
+				w.(http.Flusher).Flush()
+				conn, _, err := w.(http.Hijacker).Hijack()
+				if err == nil {
+					if tcp, ok := conn.(*net.TCPConn); ok {
+						_ = tcp.SetLinger(0)
+					}
+					_ = conn.Close()
 				}
-				_ = conn.Close()
-			}
-		}},
-		"timeout at the duration bound": {handler: func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":7,"result":`)
-			w.(http.Flusher).Flush()
-			select {
-			case <-r.Context().Done():
-			case <-time.After(3 * time.Second):
-			}
-		}, mutate: func(c *Connection, _ *Options) { c.MaxDurationSeconds = 1 }},
-		"upstream error status with a body": {handler: func(w http.ResponseWriter, r *http.Request) {
-			http.Error(w, `{"error":"tool server failure"}`, http.StatusInternalServerError)
-		}},
+			},
+			wantCode:     "UPSTREAM_RESPONSE_INVALID",
+			wantDispatch: "responded",
+		},
+		"timeout at the duration bound": {
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":7,"result":`)
+				w.(http.Flusher).Flush()
+				select {
+				case <-r.Context().Done():
+				case <-time.After(3 * time.Second):
+				}
+			},
+			mutate:       func(c *Connection, _ *Options) { c.MaxDurationSeconds = 1 },
+			wantCode:     "UPSTREAM_RESPONSE_INVALID",
+			wantDispatch: "responded",
+		},
+		"upstream error status with a body": {
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				http.Error(w, `{"error":"tool server failure"}`, http.StatusInternalServerError)
+			},
+			wantCode:     "UPSTREAM_RESPONSE_INVALID",
+			wantDispatch: "responded",
+		},
+		"connection reset before headers": {
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.ReadAll(r.Body)
+				conn, _, err := w.(http.Hijacker).Hijack()
+				if err == nil {
+					if tcp, ok := conn.(*net.TCPConn); ok {
+						_ = tcp.SetLinger(0)
+					}
+					_ = conn.Close()
+				}
+			},
+			wantCode:     "UPSTREAM_UNAVAILABLE",
+			wantDispatch: "unknown",
+		},
+		"status error after connect strips Retry-After": {
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.ReadAll(r.Body)
+				revokedAfterConnect.Store(true)
+				conn, _, err := w.(http.Hijacker).Hijack()
+				if err == nil {
+					if tcp, ok := conn.(*net.TCPConn); ok {
+						_ = tcp.SetLinger(0)
+					}
+					_ = conn.Close()
+				}
+			},
+			mutate: func(_ *Connection, o *Options) {
+				o.Retry = &TransportRetry{Attempts: 2, Call: func(context.Context, Request) bool { return true }}
+				o.BeforeDispatch = func(context.Context) error {
+					if revokedAfterConnect.Load() {
+						return &execution.StatusError{Status: http.StatusServiceUnavailable, Code: "AUTHORIZATION_UNAVAILABLE", Message: "authority unavailable", RetryAfter: 5 * time.Second}
+					}
+					return nil
+				}
+			},
+			wantCode:     "AUTHORIZATION_UNAVAILABLE",
+			wantDispatch: "unknown",
+		},
 	}
 	for name, c := range cases {
-		run := runToolUsage(t, c.handler, MeteringProfileToolUsage, c.mutate)
-		assertUnknown(t, name, run)
+		t.Run(name, func(t *testing.T) {
+			run := runToolUsage(t, c.handler, MeteringProfileToolUsage, c.mutate)
+			assertUnknown(t, name, run)
+			errBody := decodeToolError(t, name, run)
+			if errBody.Code != c.wantCode {
+				t.Fatalf("%s: code=%q, want %q", name, errBody.Code, c.wantCode)
+			}
+			if errBody.Dispatch != c.wantDispatch {
+				t.Fatalf("%s: dispatch=%q, want %q", name, errBody.Dispatch, c.wantDispatch)
+			}
+			if errBody.AutomaticRetry == nil || *errBody.AutomaticRetry {
+				t.Fatalf("%s: automatic_retry=%v, want false", name, errBody.AutomaticRetry)
+			}
+			if c.wantDispatch == "unknown" {
+				if errBody.MayStillBeRunning == nil || !*errBody.MayStillBeRunning {
+					t.Fatalf("%s: may_still_be_running=%v, want true", name, errBody.MayStillBeRunning)
+				}
+			}
+			if retryAfter := run.header.Get("Retry-After"); retryAfter != "" {
+				t.Fatalf("%s: unexpected Retry-After=%q", name, retryAfter)
+			}
+			facts := usageledger.ExchangeFacts(usageledger.Record{
+				NotSent:        run.lease.results[0].NotSent,
+				ProviderStatus: run.lease.results[0].StatusCode,
+			})
+			if facts.Dispatch != c.wantDispatch {
+				t.Fatalf("%s: ledger ExchangeFacts.Dispatch=%q, want %q", name, facts.Dispatch, c.wantDispatch)
+			}
+		})
 	}
 }
 
@@ -210,9 +314,21 @@ func TestToolUsageNeverStartedCalls(t *testing.T) {
 	if run.upCalls != 0 || len(run.lease.results) != 1 || !run.lease.results[0].NotSent || run.lease.results[0].Err == nil {
 		t.Fatalf("refused connection: %+v", run.lease.results)
 	}
+	errBody := decodeToolError(t, "never-connected metered", run)
+	if errBody.Code != "UPSTREAM_UNAVAILABLE" || errBody.Dispatch != "not_sent" {
+		t.Fatalf("never-connected metered body: %+v", errBody)
+	}
+	if facts := usageledger.ExchangeFacts(usageledger.Record{NotSent: run.lease.results[0].NotSent}); facts.Dispatch != "not_sent" {
+		t.Fatalf("never-connected ExchangeFacts.Dispatch=%q, want not_sent", facts.Dispatch)
+	}
+
 	run = runToolUsage(t, jsonResult, "request-count", refused)
 	if len(run.lease.results) != 1 || run.lease.results[0].NotSent {
 		t.Fatalf("a request-count lease must keep today's result: %+v", run.lease.results)
+	}
+	errBody = decodeToolError(t, "never-connected request-count", run)
+	if errBody.Code != "UPSTREAM_UNAVAILABLE" || errBody.Dispatch != "not_sent" {
+		t.Fatalf("never-connected request-count body: %+v", errBody)
 	}
 
 	forbidden := func(w http.ResponseWriter, r *http.Request) {
@@ -221,6 +337,10 @@ func TestToolUsageNeverStartedCalls(t *testing.T) {
 	run = runToolUsage(t, forbidden, MeteringProfileToolUsage, nil)
 	if run.code == 200 || len(run.lease.results) != 1 || !run.lease.results[0].Rejected || !run.lease.results[0].ResponseComplete || run.lease.results[0].StatusCode != 403 || len(run.lease.observations) != 0 {
 		t.Fatalf("403: %+v %+v", run.lease.results, run.lease.observations)
+	}
+	errBody = decodeToolError(t, "403 rejected", run)
+	if errBody.Code != "UPSTREAM_RESPONSE_INVALID" || errBody.Dispatch != "responded" || errBody.AutomaticRetry == nil || *errBody.AutomaticRetry {
+		t.Fatalf("403 rejected body: %+v", errBody)
 	}
 	run = runToolUsage(t, forbidden, "request-count", nil)
 	if len(run.lease.results) != 1 || run.lease.results[0].Rejected || run.lease.results[0].ResponseComplete {
@@ -247,6 +367,10 @@ func TestToolUsageCredentialFailureAtSendIsNotSent(t *testing.T) {
 		}
 		if len(run.lease.results) != 1 || run.lease.results[0].NotSent != wantNotSent {
 			t.Fatalf("%s: %+v", profile, run.lease.results)
+		}
+		errBody := decodeToolError(t, profile+" credential failure", run)
+		if errBody.Code != "CREDENTIAL_UNAVAILABLE" || errBody.Dispatch != "not_sent" {
+			t.Fatalf("%s: credential failure body: %+v", profile, errBody)
 		}
 	}
 }

@@ -407,6 +407,8 @@ func (b *bufferedResponse) authorityFailure() error {
 		message = "caller is no longer admitted by this access point"
 	case "CALLER_UNAVAILABLE":
 		message = "caller resolution is unavailable"
+	case CodeServerDraining:
+		message = drainRefusalMessage
 	default:
 		// A newer request-wide authority refusal must not become an empty or
 		// partial successful catalogue when this wrapper has an older vocabulary.
@@ -658,6 +660,20 @@ func (h *ConnectedHandler) mcpToolsCall(w http.ResponseWriter, r *http.Request, 
 		reason = refusal
 	}
 	data := map[string]any{"http_status": out.status, "reason": strings.ToLower(reason)}
+	if dispatch, mayStillBeRunning, automaticRetry := aiplexToolDispatchMeta(out.header.Get("Content-Type"), out.body.Bytes()); dispatch != "" || mayStillBeRunning != nil || automaticRetry != nil {
+		if dispatch != "" {
+			data["dispatch"] = dispatch
+			if dispatch == "unknown" {
+				w.Header().Del("Retry-After")
+			}
+		}
+		if mayStillBeRunning != nil {
+			data["may_still_be_running"] = *mayStillBeRunning
+		}
+		if automaticRetry != nil {
+			data["automatic_retry"] = *automaticRetry
+		}
+	}
 	if len(message) > 512 || message == "" {
 		message = http.StatusText(out.status)
 	}

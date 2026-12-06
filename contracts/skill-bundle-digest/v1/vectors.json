@@ -1,0 +1,328 @@
+{
+  "contract": "skill-bundle-digest/v1",
+  "algorithm": "sha256(\"aiplex-skill-bundle-v1\\x00\" || concat(u64_be(len(path_utf8)) || path_utf8 || u64_be(len(content_utf8)) || content_utf8) sorted by path_utf8 byte order)",
+  "limits": {
+    "max_bundle_bytes": 1048576,
+    "max_files_per_bundle": 200,
+    "max_path_length": 256
+  },
+  "vectors": [
+    {
+      "id": "single_file_basic",
+      "category": "basic",
+      "description": "Single valid SKILL.md entrypoint with YAML frontmatter and markdown body",
+      "files": [
+        {
+          "path": "SKILL.md",
+          "content": "---\nname: demo-skill\n---\n# Demo\nHello world.\n"
+        }
+      ],
+      "expect_digest": "sha256:6435989dc9cb546c6e2c9eb418080c121869a80cb0c618fb0acac82f667bcee4",
+      "expect_error": false
+    },
+    {
+      "id": "path_ordering_unsorted_a",
+      "category": "path_ordering",
+      "description": "Multiple files supplied out of lexicographical order (order A)",
+      "files": [
+        {
+          "path": "z/last.txt",
+          "content": "last\n"
+        },
+        {
+          "path": "SKILL.md",
+          "content": "# Ordered Skill\n"
+        },
+        {
+          "path": "a/first.txt",
+          "content": "first\n"
+        }
+      ],
+      "expect_digest": "sha256:d0645bb7606467052a2c2cfa622db059da9f0c8759be63c4d0a93f1ebd8cbc3c",
+      "expect_error": false
+    },
+    {
+      "id": "path_ordering_unsorted_b",
+      "category": "path_ordering",
+      "description": "Same files as path_ordering_unsorted_a supplied in a different order (order B); must produce identical digest",
+      "files": [
+        {
+          "path": "a/first.txt",
+          "content": "first\n"
+        },
+        {
+          "path": "z/last.txt",
+          "content": "last\n"
+        },
+        {
+          "path": "SKILL.md",
+          "content": "# Ordered Skill\n"
+        }
+      ],
+      "expect_digest": "sha256:d0645bb7606467052a2c2cfa622db059da9f0c8759be63c4d0a93f1ebd8cbc3c",
+      "expect_error": false
+    },
+    {
+      "id": "path_ordering_byte_order",
+      "category": "path_ordering",
+      "description": "Lexicographical UTF-8 byte order distinguishes case and '-' (0x2D) vs '/' (0x2F)",
+      "files": [
+        {
+          "path": "a/b",
+          "content": "4"
+        },
+        {
+          "path": "a-b",
+          "content": "2"
+        },
+        {
+          "path": "a/a",
+          "content": "3"
+        },
+        {
+          "path": "A/a",
+          "content": "1"
+        }
+      ],
+      "expect_digest": "sha256:dddfcd50eaa780e4df3a00b05de9988af33b69b34e5a3b67bddcd49f74aa24ad",
+      "expect_error": false
+    },
+    {
+      "id": "unicode_paths_and_content",
+      "category": "unicode",
+      "description": "Multi-byte UTF-8 paths and contents; length prefixes count UTF-8 bytes, not runes",
+      "files": [
+        {
+          "path": "notes/日本語.txt",
+          "content": "こんにちは世界\n"
+        },
+        {
+          "path": "docs/café.md",
+          "content": "crème brûlée — naïve\n"
+        },
+        {
+          "path": "scripts/🚀.sh",
+          "content": "#!/bin/sh\necho '🚀'\n"
+        }
+      ],
+      "expect_digest": "sha256:9447d0812d6099ed86d559c0e591472ecb6e45a6d252c51df86cda8bf5e63470",
+      "expect_error": false
+    },
+    {
+      "id": "empty_content_non_entrypoint",
+      "category": "empty_content",
+      "description": "Valid bundle containing non-entrypoint files with zero-length content",
+      "files": [
+        {
+          "path": "SKILL.md",
+          "content": "# Skill with empty companions\n"
+        },
+        {
+          "path": "empty.txt",
+          "content": ""
+        },
+        {
+          "path": "dir/also-empty.md",
+          "content": ""
+        }
+      ],
+      "expect_digest": "sha256:242f9b729af77899d87a64c70da567745365e793dd94e191bf3995a5fe59fc83",
+      "expect_error": false
+    },
+    {
+      "id": "empty_content_single_file",
+      "category": "empty_content",
+      "description": "Single non-entrypoint file with empty content (CanonicalDigest does not require SKILL.md)",
+      "files": [
+        {
+          "path": "empty.txt",
+          "content": ""
+        }
+      ],
+      "expect_digest": "sha256:b2fa88c8c61822d1affb6c5c0fc590bdc1e310f52c53b1efe2d76a4db614a533",
+      "expect_error": false
+    },
+    {
+      "id": "empty_content_skill_entrypoint_invalid",
+      "category": "empty_content",
+      "description": "SKILL.md with empty content is rejected",
+      "files": [
+        {
+          "path": "SKILL.md",
+          "content": ""
+        }
+      ],
+      "expect_error": true,
+      "error_kind": "empty_skill_entrypoint"
+    },
+    {
+      "id": "duplicate_path_identical_content",
+      "category": "duplicate_path",
+      "description": "Duplicate file path with identical content is rejected",
+      "files": [
+        {
+          "path": "a.txt",
+          "content": "same"
+        },
+        {
+          "path": "a.txt",
+          "content": "same"
+        }
+      ],
+      "expect_error": true,
+      "error_kind": "duplicate_path"
+    },
+    {
+      "id": "duplicate_path_different_content",
+      "category": "duplicate_path",
+      "description": "Duplicate file path with differing content is rejected",
+      "files": [
+        {
+          "path": "notes/dup.md",
+          "content": "one"
+        },
+        {
+          "path": "notes/dup.md",
+          "content": "two"
+        }
+      ],
+      "expect_error": true,
+      "error_kind": "duplicate_path"
+    },
+    {
+      "id": "size_limit_empty_bundle_invalid",
+      "category": "size_limits",
+      "description": "Zero-file bundle is rejected",
+      "files": [],
+      "expect_error": true,
+      "error_kind": "empty_bundle"
+    },
+    {
+      "id": "size_limit_max_bundle_bytes_valid",
+      "category": "size_limits",
+      "description": "Bundle at exact MaxBundleBytes (1048576 bytes) is accepted",
+      "files": [
+        {
+          "path": "blob.txt",
+          "content_repeat": {
+            "unit": "a",
+            "count": 1048576
+          }
+        }
+      ],
+      "expect_digest": "sha256:af4731678ee2f61943642f671da9951b21dc5d934ea06160154f819ae4b200cc",
+      "expect_error": false
+    },
+    {
+      "id": "size_limit_over_max_bundle_bytes_invalid",
+      "category": "size_limits",
+      "description": "Bundle exceeding MaxBundleBytes by 1 byte (1048577 bytes) is rejected",
+      "files": [
+        {
+          "path": "a.txt",
+          "content_repeat": {
+            "unit": "a",
+            "count": 1048576
+          }
+        },
+        {
+          "path": "b.txt",
+          "content": "b"
+        }
+      ],
+      "expect_error": true,
+      "error_kind": "bundle_too_large"
+    },
+    {
+      "id": "size_limit_max_path_length_valid",
+      "category": "size_limits",
+      "description": "File path at exact MaxPathLength (256 bytes) is accepted",
+      "files": [
+        {
+          "path": "dir/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "content": "ok"
+        }
+      ],
+      "expect_digest": "sha256:51e545def0b4b1d4a4020255530d6df48676af9eeca723ef749eeec284a69b03",
+      "expect_error": false
+    },
+    {
+      "id": "size_limit_over_max_path_length_invalid",
+      "category": "size_limits",
+      "description": "File path exceeding MaxPathLength by 1 byte (257 bytes) is rejected",
+      "files": [
+        {
+          "path": "dir/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "content": "nope"
+        }
+      ],
+      "expect_error": true,
+      "error_kind": "path_too_long"
+    },
+    {
+      "id": "size_limit_max_files_valid",
+      "category": "size_limits",
+      "description": "Bundle at exact MaxFilesPerBundle (200 files) is accepted",
+      "files_generate": {
+        "prefix": "f-",
+        "suffix": ".txt",
+        "count": 200,
+        "content": "x"
+      },
+      "expect_digest": "sha256:fe9046e72cf49d6e250da781044d182ae4ca7477e911958ff87e0e67ce337843",
+      "expect_error": false
+    },
+    {
+      "id": "size_limit_over_max_files_invalid",
+      "category": "size_limits",
+      "description": "Bundle exceeding MaxFilesPerBundle by 1 file (201 files) is rejected",
+      "files_generate": {
+        "prefix": "f-",
+        "suffix": ".txt",
+        "count": 201,
+        "content": "x"
+      },
+      "expect_error": true,
+      "error_kind": "too_many_files"
+    },
+    {
+      "id": "invalid_path_traversal",
+      "category": "invalid_path",
+      "description": "Parent directory traversal segment is rejected",
+      "files": [
+        {
+          "path": "../escape.txt",
+          "content": "x"
+        }
+      ],
+      "expect_error": true,
+      "error_kind": "invalid_path"
+    },
+    {
+      "id": "invalid_path_leading_slash",
+      "category": "invalid_path",
+      "description": "Absolute path with leading slash is rejected",
+      "files": [
+        {
+          "path": "/abs.txt",
+          "content": "x"
+        }
+      ],
+      "expect_error": true,
+      "error_kind": "invalid_path"
+    },
+    {
+      "id": "invalid_path_backslash",
+      "category": "invalid_path",
+      "description": "Path containing backslash separator is rejected",
+      "files": [
+        {
+          "path": "a\\b.txt",
+          "content": "x"
+        }
+      ],
+      "expect_error": true,
+      "error_kind": "invalid_path"
+    }
+  ]
+}

@@ -760,9 +760,10 @@ connection: `TestWebSocketUpgradeCarriesTheRequestIDs`).
 | Where | Situation | Status | Header value |
 | --- | --- | --- | --- |
 | Server | A panic | 500 | `INTERNAL` |
+| Server | Draining after `SIGTERM` (new metered admissions refused with `Retry-After` and retryable error) | 503 | `SERVER_DRAINING` |
 | Provider-key headers | A credential in the URL query, or conflicting credentials (wire-shaped body) | 401 | `UNAUTHENTICATED` |
 | Identity | Identity policy unavailable | 503 | `IDENTITY_UNAVAILABLE` |
-| Development mode | A proxied request with no identity | 403 | `PROXIED_DEVELOPMENT_REQUEST` |
+| Development mode | A proxied request, non-loopback `Host`, or disallowed `Origin` with no identity | 403 | `PROXIED_DEVELOPMENT_REQUEST`, `DEV_HOST_REFUSED`, `DEV_ORIGIN_REFUSED` |
 | Rate limit | Over the per-caller limit | 429 | `RATE_LIMITED` |
 | Route policy | No verified identity | 401 | `UNAUTHENTICATED` |
 | Router | No route of the access point serves the path, or not the method | 404, 405 | `NOT_FOUND`, `METHOD_NOT_ALLOWED` |
@@ -786,7 +787,7 @@ connection: `TestWebSocketUpgradeCarriesTheRequestIDs`).
 | MCP | Not POST; origin; content type; body too large; invalid JSON-RPC, id or version; module disabled; connection not exposed | 405, 403, 415, 413, 400, 404 | `METHOD_NOT_ALLOWED`, `ORIGIN_NOT_ALLOWED`, `UNSUPPORTED_MEDIA_TYPE`, `REQUEST_TOO_LARGE`, `INVALID_REQUEST`, `UNSUPPORTED_PROTOCOL_VERSION`, `MODULE_DISABLED`, `NOT_FOUND` |
 | MCP (HTTP 200 JSON-RPC errors) | Unknown method; invalid params; QoS without quota; listing unavailable | 200 | `METHOD_NOT_FOUND`, `INVALID_PARAMS`, `QUOTA_UNAVAILABLE`, `TOOL_LISTING_UNAVAILABLE` |
 | MCP tools | A governed denial: grant, connection policy, tool policy, hook (the reason in upper case, for example `SCOPE`, `HOOK_DENIED`, `TOOL_POLICY_DENIED`) | 200, 403 | the denial's reason |
-| MCP tools | Tool quota, configuration, upstream unavailable or invalid, credential unavailable, bad request (an answer of the managed tool path that has no code of its own is `TOOL_CALL_FAILED`) | 200 | `QUOTA_*`, `TOOL_CONFIGURATION_UNAVAILABLE`, `UPSTREAM_UNAVAILABLE`, `UPSTREAM_RESPONSE_INVALID`, `CREDENTIAL_UNAVAILABLE`, `INVALID_REQUEST`, `TOOL_CALL_FAILED` |
+| MCP tools | Tool quota, configuration, upstream unavailable or invalid, credential unavailable, bad request (an answer of the managed tool path that has no code of its own is `TOOL_CALL_FAILED`). Failed `tools/call` send and invalid-response errors also report `dispatch` (`not_sent`, `unknown` with `may_still_be_running: true` and `automatic_retry: false` and no `Retry-After`, or `responded` with `automatic_retry: false`): top-level JSON fields on `POST /api/v1/mcp/connections/{id}/invoke` (`502`/`503`/status), and JSON-RPC `error.data` fields on `POST /ap/{id}/mcp` (`200`) | 200 (`/ap/{id}/mcp`), 502/503 (`/api/v1/mcp/connections/{id}/invoke`) | `QUOTA_*`, `TOOL_CONFIGURATION_UNAVAILABLE`, `UPSTREAM_UNAVAILABLE`, `UPSTREAM_RESPONSE_INVALID`, `CREDENTIAL_UNAVAILABLE`, `INVALID_REQUEST`, `TOOL_CALL_FAILED` |
 | Discovery & shared skills/agents | `/v0.1/servers`, `/skills` and `/agents` use the gate rows above, plus `MODULE_DISABLED`; shared skill bundle pulls and agent invocations return `403` when caller sharing grants (`SHARE_ACCESS_DENIED`) or access-point trust / CEL rules (`TRUST_POLICY_DENIED`) refuse; protected-resource metadata under `/ap/{id}/.well-known/...` with a bad id or no configuration returns `404` | 403, 404 | `SHARE_ACCESS_DENIED`, `TRUST_POLICY_DENIED`, `NOT_FOUND`, `NOT_CONFIGURED` |
 
 The provider's own errors (the provider answered `400`, `429`, `500` and so on) are relayed as they

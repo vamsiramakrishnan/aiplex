@@ -119,6 +119,10 @@ type ConnectedHandler struct {
 	MaxControlBodyBytes int64
 	MaxModelBodyBytes   int64
 	MaxAgentBodyBytes   int64
+
+	// Drain coordinates SIGTERM draining for metered admissions; nil disables
+	// drain gating (used by standalone unit tests).
+	Drain *DrainGate
 }
 
 func (h *ConnectedHandler) maxControlBodyBytes() int64 {
@@ -704,10 +708,11 @@ func (h *ConnectedHandler) NativeModel(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	r, ok = h.requireExecutionAdmission(w, r, tenant)
+	r, release, ok := h.requireExecutionAdmission(w, r, tenant)
 	if !ok {
 		return
 	}
+	defer release()
 	id := idParam(r)
 	w, r, usage := h.beginUsage(w, r, tenant, usageledger.PlaneLLM, id)
 	defer usage.finish()
@@ -813,10 +818,11 @@ func (h *ConnectedHandler) InvokeAgent(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	r, ok = h.requireExecutionAdmission(w, r, tenant)
+	r, release, ok := h.requireExecutionAdmission(w, r, tenant)
 	if !ok {
 		return
 	}
+	defer release()
 	id := idParam(r)
 	record, e := h.Store.Get(r.Context(), tenant, "agent-connection", id)
 	if e != nil {

@@ -211,7 +211,9 @@ func (m *MemoryStore) GetTemplate(_ context.Context, id string) (*models.Templat
 	if !ok {
 		return nil, ErrNotFound
 	}
-	return memorySnapshot(t), nil
+	cp := memorySnapshot(t)
+	cp.NormalizePricing()
+	return cp, nil
 }
 
 func (m *MemoryStore) ListTemplates(_ context.Context, plane models.Plane, page, pageSize int) ([]models.Template, int, error) {
@@ -223,7 +225,9 @@ func (m *MemoryStore) ListTemplates(_ context.Context, plane models.Plane, page,
 	var filtered []models.Template
 	for _, t := range m.templates {
 		if plane == "" || t.Plane == plane {
-			filtered = append(filtered, *memorySnapshot(t))
+			cp := *memorySnapshot(t)
+			cp.NormalizePricing()
+			filtered = append(filtered, cp)
 		}
 	}
 	total := len(filtered)

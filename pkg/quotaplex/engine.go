@@ -348,11 +348,11 @@ func (e *Engine) Admit(ctx context.Context, demand Demand) (Decision, error) {
 		persistDenial := func(reason string, retry time.Duration) error { return persistDenialFor(reason, "", retry) }
 		var head PolicyRef
 		if err := tx.Get(policyHeadKind, "active", &head); errors.Is(err, ErrNotFound) {
-			return persistDenial("policy_inactive", 0)
+			return persistDenial(ReasonPolicyInactive, 0)
 		} else if err != nil {
 			return err
 		} else if head != e.policy.Reference() {
-			return persistDenial("policy_inactive", 0)
+			return persistDenial(ReasonPolicyInactive, 0)
 		}
 		// A request may wait behind another transaction after its ingress clock
 		// sample. Observe accounting time after the consistent read so contention
@@ -469,7 +469,7 @@ func (e *Engine) Admit(ctx context.Context, demand Demand) (Decision, error) {
 			changes = append(changes, budgetMutation{Key: limit.Key, MeterID: limit.MeterID, Held: limit.Demand})
 		}
 		if exhausted {
-			return persistDenialFor("budget_exhausted", worstBudgetID, worstRetry)
+			return persistDenialFor(ReasonBudgetExhausted, worstBudgetID, worstRetry)
 		}
 		for _, limit := range plan.Rates {
 			state, retry, allowed, err := nextRate(tx, limit, now)
@@ -477,7 +477,7 @@ func (e *Engine) Admit(ctx context.Context, demand Demand) (Decision, error) {
 				return err
 			}
 			if !allowed {
-				return persistDenial("rate_exhausted", retry)
+				return persistDenial(ReasonRateExhausted, retry)
 			}
 			rates[limit.Key] = state
 		}
@@ -494,7 +494,7 @@ func (e *Engine) Admit(ctx context.Context, demand Demand) (Decision, error) {
 			}
 			if ownerID := parentHeldConcurrency[limit.Key]; ownerID != "" {
 				if state.Active < 1 || state.Active > limit.Limit {
-					return persistDenial("concurrency_exhausted", 0)
+					return persistDenial(ReasonConcurrencyExhausted, 0)
 				}
 				owner, _, err := loadConcurrencyOwner(tx, permitOwners, ownerID, demand, *limit)
 				if err != nil {
@@ -513,7 +513,7 @@ func (e *Engine) Admit(ctx context.Context, demand Demand) (Decision, error) {
 				continue
 			}
 			if state.Active > limit.Limit || limit.Demand > limit.Limit-state.Active {
-				return persistDenial("concurrency_exhausted", 0)
+				return persistDenial(ReasonConcurrencyExhausted, 0)
 			}
 			var err error
 			state.Active, err = checkedAdd(state.Active, limit.Demand)
@@ -542,7 +542,7 @@ func (e *Engine) Admit(ctx context.Context, demand Demand) (Decision, error) {
 				return err
 			}
 		}
-		decision.Allowed, decision.Reason, decision.State = true, "allowed", "admitted"
+		decision.Allowed, decision.Reason, decision.State = true, ReasonAllowed, "admitted"
 		if err := tx.Create(ledgerKind, quotaHash(demand.AttemptID, "admit"), ledgerEntry{AttemptID: demand.AttemptID, Action: "hold", At: now, Policy: plan.Policy, Budgets: changes}); err != nil {
 			return err
 		}

@@ -344,7 +344,7 @@ gateway routes, and `POST /api/v1/iam/native/bindings/{id}/read`.
   the literal `*` in `Access-Control-Allow-Origin`.
 - Cross-origin callers can supply a bearer token in `Authorization`. The API omits
   `Access-Control-Allow-Credentials`, so browsers cannot use credentials mode `include`.
-- With no `CONSOLE_ORIGINS` and development mode off, no cross-origin read is allowed.
+- With no `CONSOLE_ORIGINS` and development mode off, no cross-origin read is allowed. With development mode on, `CONSOLE_ORIGINS` unset allows loopback HTTP origins (`http://localhost:*`, `http://127.0.0.1:*`, `http://[::1]:*`) and never defaults to `*`.
 - Allowed methods: `GET, POST, PUT, PATCH, DELETE, OPTIONS`.
 - Allowed request headers: `Authorization, Content-Type, X-Request-Id, Idempotency-Key,
   X-Aiplex-Funding-Account, X-Aiplex-Operation-Id, MCP-Protocol-Version`.
@@ -355,7 +355,7 @@ gateway routes, and `POST /api/v1/iam/native/bindings/{id}/read`.
   access-point response, use `X-Aiplex-Request-Id` to find its ledger record
   and `X-Aiplex-Error-Code` to identify an AIPlex refusal.
 - Preflight `Access-Control-Max-Age` is 86400 seconds.
-- `OPTIONS` requests get `204 No Content` before authorization runs.
+- `OPTIONS` requests get `204 No Content` before authorization runs (except in development mode when the `Host` or `Origin` fails the dev-mode check, which returns `403`).
 
 **Request IDs.** A client's `X-Request-Id` is kept only when it matches `^[A-Za-z0-9._:-]{1,128}$`.
 Otherwise the server generates `req-<token>-<n>` (a random 16-hex token read when the process starts,
@@ -380,11 +380,13 @@ Some access point and MCP authorization responses set `no-store` themselves.
   address is used. Set it to the number of proxies in front of the API, and only then. A caller that can reach the
   API without those proxies can send any value in the header.
 - **Development mode.** `AIPLEX_DEV_MODE=true` admits requests with no verified identity to routes that
-  need one. It raises the general limit to 1200 per minute and allows every origin when `CONSOLE_ORIGINS`
-  is empty. The server refuses a non-loopback `HOST` in this mode. Do not expose a development API.
-  As a second guard, in development mode an anonymous request (one with no verified identity) that carries
-  `X-Forwarded-For`, `Forwarded` or `X-Real-IP` is refused with `403 PROXIED_DEVELOPMENT_REQUEST`. The message says the request came through a proxy. A request with a bearer token is not refused
-  for these headers.
+  need one. It raises the general limit to 1200 per minute and allows HTTP loopback origins (`http://localhost:*`,
+  `http://127.0.0.1:*`, `http://[::1]:*`) plus explicitly configured `CONSOLE_ORIGINS` (no wildcard `*` default).
+  The server refuses a non-loopback `HOST` in this mode. Do not expose a development API.
+  As additional guards, in development mode an anonymous request (one with no verified identity) is refused
+  if it carries `X-Forwarded-For`, `Forwarded` or `X-Real-IP` (`403 PROXIED_DEVELOPMENT_REQUEST`), a non-loopback
+  `Host` (`403 DEV_HOST_REFUSED`), or a disallowed browser `Origin` (`403 DEV_ORIGIN_REFUSED`). A request with a
+  verified bearer token is not refused for these headers.
 - **The route class is not the whole check.** A route classed `authenticated` depends on its handler for
   scoping and grants. The route table shows the class; it does not prove each handler is correct.
 - **Two tenant grants are not resolved.** On tenant routes an identity with two `aiplex:tenant:<id>` scopes

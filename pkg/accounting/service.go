@@ -132,11 +132,10 @@ func statusError(status int, code, message string) error {
 func AdmissionError(err error) error {
 	var denied *quotaplex.AdmissionDenied
 	if errors.As(err, &denied) {
-		status := 429
-		if strings.HasPrefix(denied.Decision.Reason, "funding_") {
-			status = 403
+		if info, ok := denied.ReasonInfo(); ok {
+			return &execution.StatusError{Status: info.HTTPStatus, Code: info.WireCode, Message: "quota admission denied", RetryAfter: denied.Decision.RetryAfter}
 		}
-		return &execution.StatusError{Status: status, Code: "QUOTA_" + strings.ToUpper(denied.Decision.Reason), Message: "quota admission denied", RetryAfter: denied.Decision.RetryAfter}
+		return &execution.StatusError{Status: 429, Code: "QUOTA_" + strings.ToUpper(denied.Decision.Reason), Message: "quota admission denied", RetryAfter: denied.Decision.RetryAfter}
 	}
 	if errors.Is(err, quotaplex.ErrConflict) || errors.Is(err, quotaplex.ErrInvalidTransition) || errors.Is(err, quotaplex.ErrDispatchClaimed) {
 		return statusError(409, "QUOTA_ATTEMPT_CONFLICT", "quota attempt cannot be repeated with these facts")

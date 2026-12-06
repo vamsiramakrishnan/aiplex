@@ -7,11 +7,13 @@ import (
 	"time"
 )
 
-// Recorder writes records off the request path. A write failure is reported
-// to OnError and never propagates to the exchange that produced the record.
+// Recorder writes records off the request path. A write failure is counted on
+// WriteLoss, reported to OnError, and never propagates to or re-issues the
+// exchange that produced the record.
 type Recorder struct {
 	store     Store
 	onError   func(Record, error)
+	writeLoss *WriteLossTracker
 	timeout   time.Duration
 	maxTokens int64
 	sem       chan struct{}
@@ -22,7 +24,21 @@ type RecorderOption func(*Recorder)
 
 // WithErrorHandler receives records that could not be built or stored.
 func WithErrorHandler(fn func(Record, error)) RecorderOption {
-	return func(r *Recorder) { r.onError = fn }
+	return func(r *Recorder) {
+		if fn != nil {
+			r.onError = fn
+		}
+	}
+}
+
+// WithWriteLossTracker attaches a shared tracker so summaries can reflect
+// write failures observed by this recorder.
+func WithWriteLossTracker(tracker *WriteLossTracker) RecorderOption {
+	return func(r *Recorder) {
+		if tracker != nil {
+			r.writeLoss = tracker
+		}
+	}
 }
 
 // WithConcurrency bounds background writes; extra writes run inline.
@@ -53,7 +69,13 @@ func WithRecorderMaxTokens(maxTokens int64) RecorderOption {
 }
 
 func NewRecorder(store Store, opts ...RecorderOption) *Recorder {
-	r := &Recorder{store: store, timeout: 10 * time.Second, sem: make(chan struct{}, 64), onError: func(Record, error) {}}
+	r := &Recorder{
+		store:     store,
+		writeLoss: NewWriteLossTracker(),
+		timeout:   10 * time.Second,
+		sem:       make(chan struct{}, 64),
+		onError:   func(Record, error) {},
+	}
 	for _, opt := range opts {
 		opt(r)
 	}
@@ -66,6 +88,14 @@ func (r *Recorder) Store() Store {
 		return nil
 	}
 	return r.store
+}
+
+// WriteLoss returns the tracker recording failed usage-ledger writes.
+func (r *Recorder) WriteLoss() *WriteLossTracker {
+	if r == nil {
+		return nil
+	}
+	return r.writeLoss
 }
 
 // Submit builds and appends a record in the background. build runs with a
@@ -96,12 +126,18 @@ func (r *Recorder) write(ctx context.Context, build func(context.Context) (Recor
 	var record Record
 	defer func() {
 		if p := recover(); p != nil {
-			r.onError(record, fmt.Errorf("usage record panicked: %v", p))
+			err := fmt.Errorf("%w: %v", ErrWritePanicked, p)
+			r.writeLoss.RecordFailure(record.TenantID)
+			r.onError(record, err)
 		}
 	}()
 	bounded, cancel := context.WithTimeout(ctx, r.timeout)
 	defer cancel()
-	record, err := build(bounded)
+	var err error
+	record, err = build(bounded)
+	if err != nil {
+		err = fmt.Errorf("%w: %w", ErrBuildFailed, err)
+	}
 	if err == nil && r.maxTokens > 0 {
 		err = record.ValidateWith(ValidationOptions{MaxTokens: r.maxTokens})
 	}
@@ -109,6 +145,7 @@ func (r *Recorder) write(ctx context.Context, build func(context.Context) (Recor
 		err = r.store.Append(bounded, record)
 	}
 	if err != nil {
+		r.writeLoss.RecordFailure(record.TenantID)
 		r.onError(record, err)
 	}
 }

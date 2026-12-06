@@ -906,6 +906,14 @@ tests against a stub API and was run against `aiplex dev`; it has not been run a
   and no export route.
 - Summaries count bounded records in full and report them in the `*_records` counts (see
   [bounded usage](#bounded-usage)). Records and summaries both filter on `usage_bound`.
+- Usage-ledger writes run off the request path so a storage failure never fails or re-issues an
+  upstream call. Every failed write logs identifiers once (never payloads), increments
+  `aiplex_usage_record_write_failed_total{plane,reason}` with bounded `plane` and `reason` labels,
+  and increments the in-process per-tenant write-loss counter. `GET /api/v1/usage/summary` includes
+  a `completeness` object (`{"complete": bool, "known_write_failures": int64}`) so callers can
+  detect undercounting when `known_write_failures > 0` or `truncated` is `true`. Because the
+  write-loss counter is held in process, it resets when a replica restarts and does not aggregate
+  across replicas.
 - The memory store is not durable. Firestore-backed records follow the bundled
   90-day retention bound.
 - Live and asynchronous job billing is outside this ledger. A managed request that

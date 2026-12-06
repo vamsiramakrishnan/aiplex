@@ -432,7 +432,8 @@ func (h *ConnectedHandler) observeAnnotations(ctx context.Context, tenant string
 		return
 	}
 	payload, _ := json.Marshal(next)
-	_, _ = h.Store.Put(ctx, resources.Record{TenantID: tenant, Kind: toolAnnotationsKind, ID: record.ID, Spec: payload}, expected)
+	_, err := h.Store.Put(ctx, resources.Record{TenantID: tenant, Kind: toolAnnotationsKind, ID: record.ID, Spec: payload}, expected)
+	bestEffortStoreWrite(ctx, "put_tool_annotations", err)
 }
 
 // ToolAuthTypes describes every auth type and the tools policy for forms.

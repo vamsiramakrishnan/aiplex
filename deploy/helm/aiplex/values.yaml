@@ -20,6 +20,11 @@ api:
     limits:
       cpu: "1"
       memory: 512Mi
+  # Graceful shutdown drain settings. terminationGracePeriodSeconds must exceed
+  # drainTimeout + preStopSeconds so in-flight metered calls finish before SIGKILL.
+  drainTimeout: "25s"
+  preStopSeconds: 5
+  terminationGracePeriodSeconds: 45
   # Configure a pinned identity source before deployment. The API deliberately
   # refuses to start without issuer/audience/JWKS (or a provider config file).
   env: {}
@@ -145,7 +150,8 @@ gateway:
 opa:
   enabled: true
   replicas: 2
-  image: openpolicyagent/opa:latest-envoy
+  # Pinned; update deliberately (never :latest-envoy).
+  image: openpolicyagent/opa:1.23.0-envoy@sha256:b6eb5f80d5328728838cda58083b72a144fe8782ca6d6b7d55d7436987a53a9b
   resources:
     requests:
       cpu: 100m

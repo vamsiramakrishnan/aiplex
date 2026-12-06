@@ -96,3 +96,16 @@ Pull requests are merged from a topic branch with a merge commit (`Merge pull re
 2. Make the change with tests, and run the checks above for the parts you touched.
 3. Fill in the pull request template: what changed, why, and how you verified it. Say what you did not verify.
 4. Keep it small enough to review; open an issue first for a large change.
+
+## Versioning and releases
+
+Release versions are kept in lockstep across component manifests and verified by `go test ./tools/versionlockstep` (which also runs at the start of `.github/workflows/release.yml` on `v*` tags). Before cutting a `vX.Y.Z` tag, the release maintainer bumps all of the following in one commit:
+
+| File | Field(s) | Notes |
+| --- | --- | --- |
+| `deploy/helm/aiplex/Chart.yaml` | `version`, `appVersion` | Both must equal `X.Y.Z` |
+| `console/package.json` | `version` | Must equal `X.Y.Z` |
+| `authz/Cargo.toml` | `[package].version` | Must equal `X.Y.Z` (update `authz/Cargo.lock` if needed) |
+| `CHANGELOG.md` | `## [X.Y.Z] - YYYY-MM-DD` | Dated heading required before tagging |
+
+The Go binaries (`cmd/aiplex-cli` and `cmd/aiplex-api`) receive their version from the Git tag via GoReleaser `-ldflags` during the release workflow, so they do not store a separate hardcoded version file.

@@ -92,7 +92,7 @@ reads `HOST` and `PORT`, not `AIPLEX_HOST` or `AIPLEX_PORT`.
 | --- | --- | --- |
 | `HOST` | `0.0.0.0` | Address the API listens on. With `AIPLEX_DEV_MODE=true` and `HOST` unset, the default is `127.0.0.1`. Development mode accepts only a loopback `HOST` (`127.0.0.1`, `::1` or `localhost`). Any other value stops startup. |
 | `PORT` | `8080` | Port the API listens on. |
-| `CONSOLE_ORIGINS` | empty | Comma-separated list of full browser origins (scheme, host and optional port) allowed to read API responses cross-origin. A `*` entry allows any origin, without credentials. When empty and development mode is off, cross-origin browser access is disabled. When empty and development mode is on, every origin is allowed. Set it in production. |
+| `CONSOLE_ORIGINS` | empty | Comma-separated list of full browser origins (scheme, host and optional port) allowed to read API responses cross-origin. When empty and development mode is off, cross-origin browser access is disabled. When empty and development mode is on, only loopback HTTP origins (`http://localhost:*`, `http://127.0.0.1:*`, `http://[::1]:*`) are allowed (no wildcard `*` default). Set it explicitly in production. |
 | `AIPLEX_TENANT_ID` | empty | The tenant this deployment serves. It is the single-tenant binding for deployment-wide state and for live federation. Live federation requires it unless development mode is on. With development mode on and this empty, the tenant is `development`. |
 | `AIPLEX_DEV_MODE` | `false` | Local development mode. See the warning below. |
 | `AIPLEX_REQUIRE_ACCESS_POINT` | `false` | Require genuine access-point admission for managed model/tool/agent execution, including direct native routes. Helm: `api.requireAccessPoint`. Routes without an AP façade become unavailable. |
@@ -111,7 +111,10 @@ behaviours:
   identity or tenant.
 - An anonymous request that carries `X-Forwarded-For`, `Forwarded` or `X-Real-IP` is refused with
   `403 PROXIED_DEVELOPMENT_REQUEST`, because it came through a proxy. See [authorization](authorization.md).
-- Browser origins are not restricted when `CONSOLE_ORIGINS` is empty.
+- An anonymous request with a non-loopback `Host` header is refused with `403 DEV_HOST_REFUSED`, and an
+  anonymous browser request from a disallowed `Origin` is refused with `403 DEV_ORIGIN_REFUSED`. Loopback
+  HTTP origins (`http://localhost:*`, `http://127.0.0.1:*`, `http://[::1]:*`) and explicitly configured
+  `CONSOLE_ORIGINS` are allowed (no wildcard `*` default).
 - The per-caller rate limit is 1200 requests per minute, not 200.
 - Connection configuration may allow loopback upstreams (`network.allow_loopback`).
 - Instance deployment uses a no-op Kubernetes client, even when the shell inherits

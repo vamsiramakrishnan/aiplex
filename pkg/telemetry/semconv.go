@@ -125,12 +125,15 @@ const (
 	QuotaDecisionAdmit  = "admitted"
 	QuotaDecisionDenied = "denied"
 
-	MetricCost                 = "aiplex.usage.cost"
-	MetricUnknownCostRecords   = "aiplex.usage.unknown_cost"
-	MetricUnknownUsage         = "aiplex.usage.unknown_usage"
-	MetricQuotaDenials         = "aiplex.quota.denials"
-	MetricUpstreamErrors       = "aiplex.upstream.errors"
-	MetricSkillsClientDuration = "aiplex.skills.operation.duration"
+	MetricCost                   = "aiplex.usage.cost"
+	MetricUnknownCostRecords     = "aiplex.usage.unknown_cost"
+	MetricUnknownUsage           = "aiplex.usage.unknown_usage"
+	MetricUsageRecordWriteFailed = "aiplex.usage.record_write_failed"
+	AttrWriteFailurePlane        = "plane"
+	AttrWriteFailureReason       = "reason"
+	MetricQuotaDenials           = "aiplex.quota.denials"
+	MetricUpstreamErrors         = "aiplex.upstream.errors"
+	MetricSkillsClientDuration   = "aiplex.skills.operation.duration"
 )
 
 // Harness telemetry received over OTLP and record labels. All names here are

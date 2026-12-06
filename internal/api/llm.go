@@ -348,11 +348,17 @@ func (h *LLMHandler) RecordUsage(w http.ResponseWriter, r *http.Request) {
 	record.TotalTokens = record.InputTokens + record.OutputTokens
 	if record.CostUSD == 0 {
 		tmpl, err := h.store.GetTemplate(r.Context(), record.ModelID)
-		if err == nil && tmpl != nil && tmpl.Pricing != nil && validLLMPrice(tmpl.Pricing.Input) && validLLMPrice(tmpl.Pricing.Output) {
+		if err == nil && tmpl != nil {
+			tmpl.NormalizePricing()
+		}
+		if err == nil && tmpl != nil && tmpl.Pricing != nil && tmpl.Pricing.Status != models.PricingStatusUnknown && validLLMPrice(tmpl.Pricing.Input) && validLLMPrice(tmpl.Pricing.Output) {
 			record.CostUSD = float64(record.InputTokens)*tmpl.Pricing.Input/1_000_000 + float64(record.OutputTokens)*tmpl.Pricing.Output/1_000_000
 			if !validLLMPrice(record.CostUSD) {
 				Error(w, r, http.StatusBadRequest, "INVALID_USAGE", "calculated reporting cost exceeds supported range")
 				return
+			}
+			if tmpl.Pricing.Status == models.PricingStatusLegacyUnsourced {
+				w.Header().Add("X-LLM-Price-Warning", models.PricingStatusLegacyUnsourced)
 			}
 		} else {
 			w.Header().Set("X-LLM-Price-Warning", "reporting_price_unavailable")

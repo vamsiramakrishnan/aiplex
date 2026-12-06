@@ -218,6 +218,14 @@ func (h *ConnectedHandler) AccessPointResponsesWebSocket(w http.ResponseWriter, 
 		fail(w, r, http.StatusNotFound, "MODULE_DISABLED", "model endpoints are disabled")
 		return
 	}
+	ctx, release, ok := h.Drain.Acquire(r.Context())
+	if !ok {
+		w.Header().Set("Retry-After", drainRetryAfterHeader)
+		fail(w, r, http.StatusServiceUnavailable, CodeServerDraining, drainRefusalMessage)
+		return
+	}
+	defer release()
+	r = r.WithContext(ctx)
 	query := r.URL.Query()
 	if len(query) != 1 || len(query["model"]) != 1 || query.Get("model") == "" {
 		fail(w, r, http.StatusBadRequest, "INVALID_REQUEST", "Responses WebSocket surface selection accepts at most one ?model= query parameter")
@@ -383,6 +391,13 @@ func (h *ConnectedHandler) AccessPointInvokeAgent(w http.ResponseWriter, r *http
 		Error(w, r, http.StatusNotFound, "MODULE_DISABLED", "agent endpoints are disabled")
 		return
 	}
+	ctx, release, ok := h.Drain.Acquire(r.Context())
+	if !ok {
+		writeDrainError(w, r)
+		return
+	}
+	defer release()
+	r = r.WithContext(ctx)
 	if ap.QoS != nil && h.Quota == nil {
 		Error(w, r, http.StatusServiceUnavailable, "QUOTA_UNAVAILABLE", "access point QoS requires quota enforcement, which is not configured")
 		return

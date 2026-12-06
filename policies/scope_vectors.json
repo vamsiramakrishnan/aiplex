@@ -1,0 +1,304 @@
+{
+  "scope_vectors": [
+    {
+      "id": "healthz-unauthenticated",
+      "method": "GET",
+      "path": "/healthz",
+      "headers": {},
+      "body": null,
+      "scopes": [],
+      "expect": true,
+      "reason": "liveness endpoint allows empty scopes in the data-plane authz service"
+    },
+    {
+      "id": "ap-subpath-allowed",
+      "method": "POST",
+      "path": "/ap/team-ap/v1/chat/completions",
+      "headers": {},
+      "body": {"model": "mock-gpt"},
+      "scopes": [],
+      "expect": true,
+      "reason": "authenticated access-point subpaths pass to aiplex-api for admission and grant checks"
+    },
+    {
+      "id": "ap-no-subpath-denied",
+      "method": "GET",
+      "path": "/ap/team-ap",
+      "headers": {},
+      "body": null,
+      "scopes": [],
+      "expect": false,
+      "reason": "access-point root without a subpath segment is denied"
+    },
+    {
+      "id": "ap-double-slash-denied",
+      "method": "POST",
+      "path": "/ap//v1/chat/completions",
+      "headers": {},
+      "body": {"model": "mock-gpt"},
+      "scopes": [],
+      "expect": false,
+      "reason": "empty access-point identifier after /ap/ must not be admitted"
+    },
+    {
+      "id": "mcp-tools-call-allowed",
+      "method": "POST",
+      "path": "/mcp/server",
+      "headers": {},
+      "body": {"method": "tools/call", "params": {"name": "search"}},
+      "scopes": ["mcp:tools:search"],
+      "expect": true,
+      "reason": "matching mcp:tools:<name> scope permits MCP tools/call"
+    },
+    {
+      "id": "mcp-tools-call-wrong-scope-denied",
+      "method": "POST",
+      "path": "/mcp/server",
+      "headers": {},
+      "body": {"method": "tools/call", "params": {"name": "search"}},
+      "scopes": ["mcp:tools:other"],
+      "expect": false,
+      "reason": "non-matching MCP tool scope denies tools/call"
+    },
+    {
+      "id": "mcp-wildcard-tool-scope",
+      "method": "POST",
+      "path": "/mcp/server",
+      "headers": {},
+      "body": {"method": "tools/call", "params": {"name": "search"}},
+      "scopes": ["mcp:tools:*"],
+      "expect": true,
+      "reason": "namespace wildcard mcp:tools:* permits tools/call in Rust authz"
+    },
+    {
+      "id": "cross-plane-tool-scope-on-llm-denied",
+      "method": "POST",
+      "path": "/llm/chat",
+      "headers": {},
+      "body": {"method": "tools/call", "params": {"name": "search"}},
+      "scopes": ["mcp:tools:search"],
+      "expect": false,
+      "reason": "an MCP tool scope must not authorize an /llm/ path request"
+    },
+    {
+      "id": "mcp-discovery-tools-list",
+      "method": "POST",
+      "path": "/mcp/server",
+      "headers": {},
+      "body": {"method": "tools/list"},
+      "scopes": [],
+      "expect": true,
+      "reason": "tools/list on /mcp/ is an allowed discovery call"
+    },
+    {
+      "id": "a2a-task-allowed",
+      "method": "POST",
+      "path": "/a2a/research-agent",
+      "headers": {},
+      "body": {"task_type": "research"},
+      "scopes": ["a2a:task:research"],
+      "expect": true,
+      "reason": "matching a2a:task:<type> scope permits /a2a/ task invocation"
+    },
+    {
+      "id": "a2a-task-wrong-scope-denied",
+      "method": "POST",
+      "path": "/a2a/research-agent",
+      "headers": {},
+      "body": {"task_type": "research"},
+      "scopes": ["a2a:task:other"],
+      "expect": false,
+      "reason": "non-matching A2A task scope denies /a2a/ call"
+    },
+    {
+      "id": "a2a-wildcard-task-scope",
+      "method": "POST",
+      "path": "/a2a/research-agent",
+      "headers": {},
+      "body": {"task_type": "research"},
+      "scopes": ["a2a:task:*"],
+      "expect": true,
+      "reason": "namespace wildcard a2a:task:* permits /a2a/ call in Rust authz"
+    },
+    {
+      "id": "a2a-discovery-tasks-list",
+      "method": "POST",
+      "path": "/a2a/research-agent",
+      "headers": {},
+      "body": {"method": "tasks/list"},
+      "scopes": [],
+      "expect": true,
+      "reason": "tasks/list on /a2a/ is an allowed discovery call"
+    },
+    {
+      "id": "llm-model-allowed-matching-header-and-body",
+      "method": "POST",
+      "path": "/llm/v1/chat",
+      "headers": {"x-model-id": "gemini-2.5-flash"},
+      "body": {"model": "gemini-2.5-flash"},
+      "scopes": ["llm:model:gemini-2.5-flash"],
+      "expect": true,
+      "reason": "matching llm:model:<id> scope permits /llm/ call when header and body agree"
+    },
+    {
+      "id": "llm-model-wrong-scope-denied",
+      "method": "POST",
+      "path": "/llm/v1/chat",
+      "headers": {"x-model-id": "gemini-2.5-flash"},
+      "body": {"model": "gemini-2.5-flash"},
+      "scopes": ["llm:model:other"],
+      "expect": false,
+      "reason": "non-matching LLM model scope denies /llm/ call"
+    },
+    {
+      "id": "llm-wildcard-model-scope",
+      "method": "POST",
+      "path": "/llm/v1/chat",
+      "headers": {"x-model-id": "gemini-2.5-flash"},
+      "body": {"model": "gemini-2.5-flash"},
+      "scopes": ["llm:model:*"],
+      "expect": true,
+      "reason": "namespace wildcard llm:model:* permits /llm/ call in Rust authz"
+    },
+    {
+      "id": "llm-model-body-without-header",
+      "method": "POST",
+      "path": "/llm/v1/chat",
+      "headers": {},
+      "body": {"model": "gemini-2.5-flash"},
+      "scopes": ["llm:model:gemini-2.5-flash"],
+      "expect": true,
+      "reason": "model identifier in JSON body authorizes /llm/ request in Rust authz"
+    },
+    {
+      "id": "llm-model-header-without-body",
+      "method": "POST",
+      "path": "/llm/v1/chat",
+      "headers": {"x-model-id": "gemini-2.5-flash"},
+      "body": {},
+      "scopes": ["llm:model:gemini-2.5-flash"],
+      "expect": false,
+      "reason": "x-model-id header without a body model field is denied by Rust authz"
+    },
+    {
+      "id": "discovery-body-on-llm-denied",
+      "method": "POST",
+      "path": "/llm/chat",
+      "headers": {},
+      "body": {"method": "tools/list", "model": "expensive"},
+      "scopes": [],
+      "expect": false,
+      "reason": "JSON-RPC discovery method on /llm/ path must not bypass model authorization"
+    },
+    {
+      "id": "discovery-models-list-on-llm",
+      "method": "POST",
+      "path": "/llm/models",
+      "headers": {},
+      "body": {"method": "models/list"},
+      "scopes": [],
+      "expect": true,
+      "reason": "models/list discovery is enabled in Rego policy"
+    },
+    {
+      "id": "skills-invoke-rpc-allowed",
+      "method": "POST",
+      "path": "/skills/code-review",
+      "headers": {},
+      "body": {"method": "skills/invoke", "params": {"name": "review_pr"}},
+      "scopes": ["skill:invoke:review_pr"],
+      "expect": true,
+      "reason": "matching skill:invoke:<name> scope permits JSON-RPC skills/invoke on /skills/"
+    },
+    {
+      "id": "skills-invoke-rpc-denied",
+      "method": "POST",
+      "path": "/skills/code-review",
+      "headers": {},
+      "body": {"method": "skills/invoke", "params": {"name": "review_pr"}},
+      "scopes": ["skill:invoke:other"],
+      "expect": false,
+      "reason": "non-matching skill scope denies skills/invoke"
+    },
+    {
+      "id": "cross-plane-skill-invoke-on-llm-denied",
+      "method": "POST",
+      "path": "/llm/chat",
+      "headers": {},
+      "body": {"method": "skills/invoke", "params": {"name": "review_pr"}},
+      "scopes": ["skill:invoke:review_pr"],
+      "expect": false,
+      "reason": "skill:invoke scope must not authorize an /llm/ path request"
+    },
+    {
+      "id": "skills-http-path-allowed",
+      "method": "POST",
+      "path": "/skills/writing",
+      "headers": {},
+      "body": {"skill_name": "draft"},
+      "scopes": ["skill:invoke:draft"],
+      "expect": true,
+      "reason": "matching skill:invoke:<name> scope permits HTTP-style /skills/ skill_name calls"
+    },
+    {
+      "id": "skills-wildcard-scope",
+      "method": "POST",
+      "path": "/skills/writing",
+      "headers": {},
+      "body": {"skill_name": "draft"},
+      "scopes": ["skill:invoke:*"],
+      "expect": true,
+      "reason": "namespace wildcard skill:invoke:* permits /skills/ call in Rust authz"
+    },
+    {
+      "id": "skills-discovery-list",
+      "method": "POST",
+      "path": "/skills/code-review",
+      "headers": {},
+      "body": {"method": "skills/list"},
+      "scopes": [],
+      "expect": true,
+      "reason": "skills/list on /skills/ is an allowed discovery call"
+    },
+    {
+      "id": "runs-read-allowed",
+      "method": "GET",
+      "path": "/api/v1/runs",
+      "headers": {},
+      "body": {},
+      "scopes": ["aiplex:runs:read"],
+      "expect": true,
+      "reason": "aiplex:runs:read authorizes GET /api/v1/runs in Rego policy"
+    },
+    {
+      "id": "runs-read-denied-without-scope",
+      "method": "GET",
+      "path": "/api/v1/runs",
+      "headers": {},
+      "body": {},
+      "scopes": [],
+      "expect": false,
+      "reason": "GET /api/v1/runs without aiplex:runs:read is denied"
+    },
+    {
+      "id": "runs-action-cancel-allowed",
+      "method": "POST",
+      "path": "/api/v1/runs/r-1/cancel",
+      "headers": {},
+      "body": {},
+      "scopes": ["aiplex:runs:cancel"],
+      "expect": true,
+      "reason": "aiplex:runs:cancel authorizes POST /api/v1/runs/{id}/cancel in Rego policy"
+    },
+    {
+      "id": "unknown-path-denied",
+      "method": "GET",
+      "path": "/unknown/path",
+      "headers": {},
+      "body": null,
+      "scopes": ["mcp:tools:search"],
+      "expect": false,
+      "reason": "unrecognized routes fail closed by default"
+    }
+  ]
+}

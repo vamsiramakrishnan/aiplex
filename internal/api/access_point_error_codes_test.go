@@ -69,6 +69,8 @@ func TestRefusalCodesFitTheHeader(t *testing.T) {
 	patterns := []*regexp.Regexp{
 		regexp.MustCompile(`\bErrors?\([^,]+, [^,]+, [^,]+, "([^"]+)"`),
 		regexp.MustCompile(`errorcode\.(?:Refuse|Set)\([^,]+, (?:[^,"]+, )?"([^"]+)"`),
+		regexp.MustCompile(`writeToolDispatchOutcomeError\([^,]+, [^,]+, "([^"]+)"`),
+		regexp.MustCompile(`toolErrorBody\{[^}]*Code:\s*"([^"]+)"`),
 		regexp.MustCompile(`\b(?:refuseNative|writeRPCError)\(.*?"([A-Z][A-Z0-9_]+)", `),
 		regexp.MustCompile(`quotaStatus\([^,]+, "([^"]+)"`),
 		regexp.MustCompile(`StatusError\{[^}]*Code: "([^"]+)"`),

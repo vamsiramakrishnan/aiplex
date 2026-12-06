@@ -9,11 +9,11 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/internal/devstack"
 )
 
-// Repro 1: Branchyard Rust & Python post verified branch outcome feedback to
+// Contract 1: Branchyard Rust & Python post verified branch outcome feedback to
 // POST /api/v1/usage/records/{request_id}/feedback using the `request_id` ("req-...")
-// returned by GET /ap/{apid}/skills/{id}/bundle and X-Aiplex-Request-Id, whereas
-// UsageHandler.PostFeedback looks up internal Record.ID ("ul_...") -> ALWAYS 404 NOT_FOUND!
-func TestAdversary_BranchyardPostFeedbackByRequestIDReturns404(t *testing.T) {
+// returned by GET /ap/{apid}/skills/{id}/bundle and X-Aiplex-Request-Id, and
+// UsageHandler.PostFeedback resolves external `req-...` IDs as well as Record.ID ("ul_...").
+func TestBranchyardWire_PostFeedbackByRequestID(t *testing.T) {
 	env := newSharingTrustEnv(t)
 	env.putAccessPoint(AccessPoint{
 		ID:          "team-ap",
@@ -52,11 +52,11 @@ func TestAdversary_BranchyardPostFeedbackByRequestIDReturns404(t *testing.T) {
 	}
 }
 
-// Repro 2: Branchyard `publish_skill` / `publish_skill_version` sends PublishSkillRequest
+// Contract 2: Branchyard `publish_skill` / `publish_skill_version` sends PublishSkillRequest
 // (containing `id`, `name`, `visibility`, `version`, `description`, `files`) to
-// POST /ap/{apid}/skills/{id}/versions -> ALWAYS rejected 400 INVALID_SKILL by DisallowUnknownFields(),
-// AND POST /ap/{apid}/skills omits top-level `version` and `digest` expected by Branchyard!
-func TestAdversary_BranchyardPublishSkillVersionFails400AndCreateOmitsVersionDigest(t *testing.T) {
+// POST /ap/{apid}/skills/{id}/versions, which accepts that request shape,
+// and POST /ap/{apid}/skills returns top-level `version` and `digest` alongside `skill`.
+func TestBranchyardWire_PublishSkillVersionAndCreateReturnVersionDigest(t *testing.T) {
 	env := newSharingTrustEnv(t)
 	env.putAccessPoint(AccessPoint{
 		ID:          "team-ap",
@@ -94,10 +94,10 @@ func TestAdversary_BranchyardPublishSkillVersionFails400AndCreateOmitsVersionDig
 	}
 }
 
-// Repro 3: GET /ap/{apid}/agents omits `id` on native connected `agents[]` entries
-// (crashing Branchyard Rust `AgentListResponse` deserialization with `missing field 'id'`),
-// and omits `version` on `shared_agents[]` entries!
-func TestAdversary_BranchyardListAgentsMissingIDOnConnectedAgentsAndVersionOnSharedAgents(t *testing.T) {
+// Contract 3: GET /ap/{apid}/agents includes `id` on native connected `agents[]` entries
+// (required by Branchyard Rust `AgentListResponse` deserialization),
+// and includes `version` on `shared_agents[]` entries.
+func TestBranchyardWire_ListAgentsIncludesConnectedIDAndSharedVersion(t *testing.T) {
 	env := newSharingTrustEnv(t)
 	seedNativeAgentConnection(t, env, "native-bot")
 	env.putAccessPoint(AccessPoint{
@@ -140,9 +140,9 @@ func TestAdversary_BranchyardListAgentsMissingIDOnConnectedAgentsAndVersionOnSha
 	}
 }
 
-// Repro 4: Branchyard ShareGrant only permits verbs ["read", "use", "fork"] (rejecting "invoke"),
-// while AIPlex AgentPlex ResolveForInvoke requires VerbInvoke ("invoke") and VerbImplies("use", "invoke") == false!
-func TestAdversary_BranchyardShareVerbUseCannotInvokeSharedAgent(t *testing.T) {
+// Contract 4: Branchyard ShareGrant uses verbs ["read", "use", "fork"], and
+// AIPlex AgentPlex ResolveForInvoke allows invocation via VerbImplies("use", "invoke").
+func TestBranchyardWire_ShareVerbUseInvokesSharedAgent(t *testing.T) {
 	env := newSharingTrustEnv(t)
 	env.putAccessPoint(AccessPoint{
 		ID:          "team-ap",
@@ -180,11 +180,11 @@ func TestAdversary_BranchyardShareVerbUseCannotInvokeSharedAgent(t *testing.T) {
 	}
 }
 
-// Repro 5: X-AIPlex-Tags drops `by_skill_set` and `by_skills` under AIPlex's standard
-// devstack tag allowlist (`by_branch,by_turn,by_harness,by_dag,sj_run`), AND even when
-// allowlisted, MaxTags=8 drops trailing Branchyard/Straitjacket tags when combined with
-// federated `by_tenant` + 2 AccessPoint labels!
-func TestAdversary_BranchyardSkillTagsDroppedByDefaultAllowlistAndMaxTags8Cap(t *testing.T) {
+// Contract 5: X-AIPlex-Tags retains `by_skill_set` and `by_skills` under AIPlex's standard
+// devstack tag allowlist (`by_branch,by_turn,by_harness,by_dag,by_skill_set,by_skills,sj_run`),
+// and `usageledger.MaxTags` (16) retains Branchyard/Straitjacket tags alongside
+// federated `by_tenant` and AccessPoint labels.
+func TestBranchyardWire_SkillTagsRetainedByDefaultAllowlistAndMaxTagsCap(t *testing.T) {
 	// 1. Default devstack allowlist (internal/devstack/stack.go):
 	defaultDevstackKeys := strings.Split(devstack.DefaultTagKeysAllowed, ",")
 	polDefault, err := NewTagPolicy(defaultDevstackKeys, 0)
@@ -194,8 +194,8 @@ func TestAdversary_BranchyardSkillTagsDroppedByDefaultAllowlistAndMaxTags8Cap(t 
 	req := httptestNewTagReq("by_branch=main,by_turn=1,by_harness=claude-code,by_skill_set=a1b2c3d4e5f6,by_skills=aiplex:go-review+aiplex:sec")
 	resolvedDefault := polDefault.requestTags(req, "tenant-a", nil)
 
-	// 2. Even if operator adds by_skill_set and by_skills (7 keys), 2 AP labels + federated by_tenant
-	// hits usageledger.MaxTags == 8 and silently drops by_skills & sj_run!
+	// 2. With all 7 keys allowlisted, 2 AP labels + federated by_tenant stays within
+	// usageledger.MaxTags (16) and retains both by_skills and sj_run.
 	polExpanded, err := NewTagPolicy([]string{"by_branch", "by_turn", "by_harness", "by_dag", "by_skill_set", "by_skills", "sj_run"}, 0)
 	if err != nil {
 		t.Fatalf("NewTagPolicy expanded: %v", err)
@@ -209,10 +209,10 @@ func TestAdversary_BranchyardSkillTagsDroppedByDefaultAllowlistAndMaxTags8Cap(t 
 	}
 }
 
-// Repro 6: Branchyard CreateSharedAgentRequest sends top-level `name`, `description`, and
+// Contract 6: Branchyard CreateSharedAgentRequest sends top-level `name`, `description`, and
 // optional `spec: {...}`; when `spec` is non-null, AIPlex extractAgentSpecFromEnvelope
-// ignores top-level `env.Name` and `env.Description`, silently dropping both!
-func TestAdversary_BranchyardCreateSharedAgentEnvelopeDropsTopLevelNameAndDescription(t *testing.T) {
+// preserves top-level `env.Name` and `env.Description` when `spec` omits them.
+func TestBranchyardWire_CreateSharedAgentEnvelopePreservesTopLevelNameAndDescription(t *testing.T) {
 	env := newSharingTrustEnv(t)
 	env.putAccessPoint(AccessPoint{
 		ID:          "team-ap",
@@ -243,10 +243,10 @@ func TestAdversary_BranchyardCreateSharedAgentEnvelopeDropsTopLevelNameAndDescri
 	}
 }
 
-// Repro 7: Forking a skill on AIPlex leaves `name: <sourceID>` inside SKILL.md frontmatter
-// (causing subsequent `by skills pull <new_id>` to fail closed with frontmatter name mismatch!),
-// AND SharedSkillBundleResponse omits `visibility` (leaving Branchyard aiplex-meta.json visibility=null)!
-func TestAdversary_BranchyardForkSkillLeavesSourceFrontmatterNameAndBundleOmitsVisibility(t *testing.T) {
+// Contract 7: Forking a skill on AIPlex rewrites `name: <forkID>` inside SKILL.md frontmatter
+// (so subsequent `by skills pull <new_id>` passes frontmatter name validation),
+// and SharedSkillBundleResponse includes `visibility`.
+func TestBranchyardWire_ForkSkillRewritesFrontmatterNameAndBundleIncludesVisibility(t *testing.T) {
 	env := newSharingTrustEnv(t)
 	env.putAccessPoint(AccessPoint{
 		ID:          "team-ap",

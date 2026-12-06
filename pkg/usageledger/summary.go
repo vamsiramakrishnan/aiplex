@@ -39,6 +39,16 @@ type SummaryQuery struct {
 	MergeSources bool
 	// Feedback, when set, adds the latest feedback totals to every group.
 	Feedback FeedbackStore
+	// WriteLoss, when set, reports known in-process usage-ledger write
+	// failures in Summary.Completeness.
+	WriteLoss *WriteLossTracker
+}
+
+// SummaryCompleteness reports whether the summary may undercount because of
+// known usage-ledger write failures or scan truncation.
+type SummaryCompleteness struct {
+	Complete           bool  `json:"complete"`
+	KnownWriteFailures int64 `json:"known_write_failures"`
 }
 
 // Summary aggregates records. Truncated means the scan or group bound was
@@ -52,6 +62,9 @@ type Summary struct {
 	Groups          []SummaryGroup `json:"groups"`
 	RecordsScanned  int64          `json:"records_scanned"`
 	Truncated       bool           `json:"truncated"`
+	// Completeness reports whether any usage-record writes are known to have
+	// failed for the tenant (or whether the scan was truncated).
+	Completeness *SummaryCompleteness `json:"completeness,omitempty"`
 	// SourceSplit is true when managed and reported records are kept in
 	// separate groups (the "source" key was added to group_by).
 	SourceSplit bool `json:"source_split,omitempty"`
@@ -599,6 +612,11 @@ func Summarize(ctx context.Context, store Store, tenant string, q SummaryQuery) 
 	sawReported := false
 	finish := func() Summary {
 		out := agg.Result()
+		knownFailures := q.WriteLoss.Count(tenant)
+		out.Completeness = &SummaryCompleteness{
+			Complete:           knownFailures == 0 && !out.Truncated,
+			KnownWriteFailures: knownFailures,
+		}
 		out.SourceSplit = split
 		out.ExcludedCorrelatedReported = excluded
 		out.Notes = summaryNotes(source, split, q.MergeSources, sawReported || excluded > 0, keysTruncated)

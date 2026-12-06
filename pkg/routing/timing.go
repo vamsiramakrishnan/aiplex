@@ -29,34 +29,59 @@ func Backoff(n int, base, max time.Duration, random func() float64) time.Duratio
 	return time.Duration(d/2 + r*d/2)
 }
 
+// MaxRetryAfterHint is the upper bound applied by RetryAfter to any parsed
+// provider backoff hint (Retry-After-Ms, Retry-After seconds, or HTTP-date).
+// Hints above this bound are returned capped at MaxRetryAfterHint with
+// ok=true and capped=true so callers like Wait still treat them as "do not
+// retry here" rather than falling back to normal backoff.
+const MaxRetryAfterHint = 24 * time.Hour
+
 // RetryAfter reads a provider's backoff hint: Retry-After-Ms (milliseconds,
 // sent by some OpenAI-compatible providers) or Retry-After (delay seconds or
-// an HTTP date). ok is false when there is no usable hint. A hint is never
-// negative.
-func RetryAfter(h http.Header, now time.Time) (time.Duration, bool) {
+// an HTTP date). ok is false when there is no usable hint (absent, negative,
+// NaN, or unparseable). A parsed hint above MaxRetryAfterHint returns
+// (MaxRetryAfterHint, true, true) so callers can distinguish "above the bound"
+// from "absent". A hint is never negative.
+func RetryAfter(h http.Header, now time.Time) (d time.Duration, ok bool, capped bool) {
+	if h == nil {
+		return 0, false, false
+	}
+	const (
+		maxHintSeconds = float64(MaxRetryAfterHint / time.Second)
+		maxHintMillis  = float64(MaxRetryAfterHint / time.Millisecond)
+	)
 	if v := strings.TrimSpace(h.Get("Retry-After-Ms")); v != "" {
-		if ms, err := strconv.ParseFloat(v, 64); err == nil && ms >= 0 && ms < float64(24*time.Hour/time.Millisecond) {
-			return time.Duration(ms * float64(time.Millisecond)), true
+		if ms, err := strconv.ParseFloat(v, 64); err == nil && !math.IsNaN(ms) && ms >= 0 {
+			if math.IsInf(ms, 1) || ms > maxHintMillis {
+				return MaxRetryAfterHint, true, true
+			}
+			return time.Duration(math.Ceil(ms * float64(time.Millisecond))), true, false
 		}
 	}
 	v := strings.TrimSpace(h.Get("Retry-After"))
 	if v == "" {
-		return 0, false
+		return 0, false, false
 	}
 	if s, err := strconv.ParseFloat(v, 64); err == nil {
-		if s < 0 || s > 86400 {
-			return 0, false
+		if math.IsNaN(s) || s < 0 {
+			return 0, false, false
 		}
-		return time.Duration(s * float64(time.Second)), true
+		if math.IsInf(s, 1) || s > maxHintSeconds {
+			return MaxRetryAfterHint, true, true
+		}
+		return time.Duration(math.Ceil(s * float64(time.Second))), true, false
 	}
 	if t, err := http.ParseTime(v); err == nil {
 		d := t.Sub(now)
 		if d < 0 {
 			d = 0
 		}
-		return d, true
+		if d > MaxRetryAfterHint {
+			return MaxRetryAfterHint, true, true
+		}
+		return d, true, false
 	}
-	return 0, false
+	return 0, false, false
 }
 
 // Wait decides the wait before retrying on the same backend. It honours the

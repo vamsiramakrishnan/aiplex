@@ -62,10 +62,11 @@ func (h *ConnectedHandler) ClientGateway(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	r, ok = h.requireExecutionAdmission(w, r, tenant)
+	r, release, ok := h.requireExecutionAdmission(w, r, tenant)
 	if !ok {
 		return
 	}
+	defer release()
 	id := idParam(r)
 	rec, e := h.Store.Get(r.Context(), tenant, "model-surface", id)
 	if e != nil {

@@ -342,12 +342,39 @@ func aiplexError(contentType string, body []byte) (code, message string, ok bool
 	if json.Unmarshal(probe["code"], &code) != nil || json.Unmarshal(probe["message"], &message) != nil || code == "" {
 		return "", "", false
 	}
-	for key := range probe {
-		if key != "code" && key != "message" && key != "request_id" && key != "trace_id" && key != "details" {
+	for key, rawVal := range probe {
+		switch key {
+		case "code", "message", "request_id", "trace_id", "details":
+		case "dispatch":
+			var s string
+			if json.Unmarshal(rawVal, &s) != nil || s == "" {
+				return "", "", false
+			}
+		case "may_still_be_running", "automatic_retry":
+			var b bool
+			if json.Unmarshal(rawVal, &b) != nil {
+				return "", "", false
+			}
+		default:
 			return "", "", false
 		}
 	}
 	return code, message, true
+}
+
+func aiplexToolDispatchMeta(contentType string, body []byte) (dispatch string, mayStillBeRunning, automaticRetry *bool) {
+	if _, _, ok := aiplexError(contentType, body); !ok {
+		return "", nil, nil
+	}
+	var meta struct {
+		Dispatch          string `json:"dispatch"`
+		MayStillBeRunning *bool  `json:"may_still_be_running"`
+		AutomaticRetry    *bool  `json:"automatic_retry"`
+	}
+	if json.Unmarshal(body, &meta) != nil {
+		return "", nil, nil
+	}
+	return meta.Dispatch, meta.MayStillBeRunning, meta.AutomaticRetry
 }
 
 func (w *nativeErrorWriter) finish() {
@@ -537,6 +564,14 @@ func (h *ConnectedHandler) AccessPointModel(protocol string) http.HandlerFunc {
 			fail(w, r, http.StatusNotFound, "MODULE_DISABLED", "model endpoints are disabled")
 			return
 		}
+		ctx, release, ok := h.Drain.Acquire(r.Context())
+		if !ok {
+			w.Header().Set("Retry-After", drainRetryAfterHeader)
+			fail(w, r, http.StatusServiceUnavailable, CodeServerDraining, drainRefusalMessage)
+			return
+		}
+		defer release()
+		r = r.WithContext(ctx)
 		local, ok := accessPointLocalPath(r)
 		if !ok {
 			fail(w, r, http.StatusBadRequest, "INVALID_PATH", "invalid request path")

@@ -551,6 +551,18 @@ gauges lag by that much. The API also logs one warning per tenant and per
 completed scan when the oldest unknown attempt is older than
 `unknown_warn_after` (default `1h`); see the
 [administration guide](quotaplex-administration.md#attempts-in-the-unknown-state).
-These gauges and the warning report; they do not alert anyone. Alerting rules
-are the collector's or the monitoring system's job. They have not been run
-against a real collector.
+
+**A stale scan or absent metric means unknown exposure, never zero.** While scans
+keep failing, the gauges retain the previous complete scan's figures while
+`aiplex_quota_unknown_scan_age_seconds` keeps climbing; before the first complete
+scan (or if reporting stops), the gauge family is omitted altogether rather than
+emitting `0`. The bundled Prometheus rules in `deploy/observability/prometheus-rules.yaml`
+include three alerts for this family:
+
+- `AIPlexQuotaUnknownExposureAging`: fires when `aiplex_quota_unknown_oldest_age_seconds > 900` for `5m`.
+- `AIPlexQuotaUnknownScanStale`: fires when `aiplex_quota_unknown_scan_age_seconds > 300` (5 minutes, against the 5-second default `recovery_interval`) for `5m`.
+- `AIPlexQuotaUnknownMetricsAbsent`: fires when `aiplex_quota_unknown_scan_age_seconds` or `aiplex_quota_unknown_attempts` is `absent()` for `10m` while `aiplex-api` is `up` (disable this rule if QuotaPlex is intentionally off).
+
+These gauges and rules have not been run against a live Prometheus server or
+checked with `promtool test rules`; the rules YAML structure is checked by
+`tests/prometheus_rules_test.go`.
