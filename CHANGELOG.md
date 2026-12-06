@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-06
+
+Hardening release implementing all 14 OpenWorker audit findings across security, metering, authorization parity, graceful shutdown, and release hygiene.
+
+- **Security & authorization**: refused non-loopback `Host` (`DEV_HOST_REFUSED`) and untrusted `Origin` (`DEV_ORIGIN_REFUSED`) requests in dev mode; pinned the OPA Envoy image by digest (`openpolicyagent/opa:1.23.0-envoy@sha256:b6eb5f80...`); added shared scope vectors (`policies/scope_vectors.json`), bidirectional `known_deviations.json`, Rust/OPA/Helm/K8s policy sync tests, and a pinned `opa` v1.23.0 CI job.
+- **Tool dispatch, metering & observability**: added additive `dispatch` (`not_sent | unknown | responded | cached`), `may_still_be_running`, and `automatic_retry` fields on tool-call error bodies plus `not_sent` on usage records and Python/TypeScript SDK models; unified server-side `Retry-After` parsing with NaN guard and 24 h cap; replaced string-prefix admission reason checks with a closed reason/category set; counted usage-ledger write failures (`aiplex_usage_record_write_failed_total`) and exposed summary `completeness`; added Prometheus alerts for stale and absent quota-unknown scans; retired unsourced hand-typed template prices in favor of `pricecatalog` or explicit unknown pricing.
+- **Shutdown, contracts & hygiene**: added SIGTERM draining (`/readyz` 503, retryable refusal of new metered admissions, in-flight drain budget, and Helm/K8s `terminationGracePeriodSeconds` + `preStop`); added `contracts/skill-bundle-digest/v1/` shared digest vectors; added test-hygiene baseline (`internal/testutil/wait`, `os/exec` allowlist), doc-facts verification, and manifest/tag/changelog version lockstep (`tools/versionlockstep`).
+
 ## [0.2.0] - 2026-12-06
 
 Minor release adding multi-tenant org blueprints (`aiplex org`), the `aiplex tenants` CLI and Go SDK, multi-tenant Agent and User Federation, deeper Branchyard integration, and the unified Anvil pluggable-module architecture specification.
