@@ -4,6 +4,22 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-06
+
+Minor release adding multi-tenant org blueprints (`aiplex org`), the `aiplex tenants` CLI and Go SDK, multi-tenant Agent and User Federation, deeper Branchyard integration, and the unified Anvil pluggable-module architecture specification.
+
+### Multi-tenant org blueprints and tenant lifecycle
+
+- Added `aiplex tenants` (`current`, `list`, `get`, `create`, `suspend`, `activate`, `delete`) and corresponding Go SDK methods (`sdk/aiplex/tenants.go`), shell completions, and refusal remediation hints.
+- Added declarative multi-tenant org manifests (`version: aiplex.org/v1`) via `aiplex org init`, `validate`, `apply`, and `render-branchyard`, generating multi-tenant Branchyard `server.json` (per-tenant `turn-token` `models` and `skills`), per-tenant developer `branchyard.toml`, `aiplex-env.sh`, and `bootstrap-federation.sh`.
+- Added live multi-tenant discovery for Agent Federation (`AIPLEX_AGENT_FEDERATION=multi-tenant`) and User Federation (`AIPLEX_USER_FEDERATION=multi-tenant`) alongside `TenantSourceFederation` pool-backed tenant resolution, failing closed on cross-tenant subject collisions.
+
+### Branchyard, Anvil, and ecosystem integration
+
+- Extended `aiplex connect --client branchyard --write` with `--scope user` (`~/.config/branchyard/config.toml`), `--auth key|token-proxy|turn-token` with `--audience`, and `--with-skills`.
+- Fixed Branchyard MDM template generation (`pkg/mdm/mdm.go`) to emit valid per-wire `api`/`url`/`control_plane = "aiplex"` backends, routes, telemetry, and `[skills]`, and expanded `PresetBranchyard` federation plans.
+- Added the unified Anvil pluggable-module architecture spec (`docs/anvil-pluggable-module.md`) and cross-referenced Branchyard, Anvil, and Straitjacket across README, AGENTS.md, CLI help, and guides.
+
 ## [0.1.1] - 2026-12-05
 
 Patch release adding the Stateright formal verification suite, fixing two concurrency bugs proved by model checking, and updating release installation and Homebrew tap publishing.
