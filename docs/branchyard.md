@@ -24,13 +24,14 @@ An AIPlex access point is a Branchyard backend. A turn's model calls go harness,
 1. **Write the backends and routes.** From the repository's root:
 
    ```bash
-   aiplex connect ide --client branchyard                                                       # print the tables
-   aiplex connect ide --client branchyard --write --dry-run                                     # the diff against ./branchyard.toml
-   aiplex connect ide --client branchyard --write                                               # diff, confirm, write
-   aiplex connect ide --client branchyard --write --token-helper --with-telemetry aiplex        # WIF token-proxy + telemetry
+   aiplex connect ide --client branchyard                                                                     # print the tables
+   aiplex connect ide --client branchyard --write --dry-run                                                   # the diff against ./branchyard.toml
+   aiplex connect ide --client branchyard --write --token-helper --with-skills --with-telemetry aiplex        # WIF token-proxy + skills + telemetry
+   aiplex connect ide --client branchyard --write --scope user --token-helper --with-skills --with-telemetry aiplex # ~/.config/branchyard/config.toml for every repo
+   aiplex connect ide --client branchyard --write --auth turn-token --audience https://aiplex.example.com --with-skills --file server-tenant.toml --with-telemetry aiplex
    ```
 
-   `--write` edits `./branchyard.toml`, which must already exist: if it does not, the command says so and prints the tables instead of creating a file in a directory that may not be a Branchyard project. `--file PATH` names another file (Branchyard's user-level configuration, say) and creates it when missing. The backup, `--dry-run`, `--yes` and `--undo` behaviour is that of the other `--write` targets ([harness onboarding](harness-onboarding.md#what-it-does-to-your-files)). `--scope user`, `--model`, and `--with-telemetry` values other than `aiplex` do not apply to this client and are refused (usage error, exit 2) before AIPlex is contacted.
+   `--write` edits `./branchyard.toml` by default (which must already exist: if it does not, the command says so and prints the tables instead of creating a file in a directory that may not be a Branchyard project). `--scope user` targets Branchyard's user-level configuration (`$BRANCHYARD_USER_CONFIG`, or `~/.config/branchyard/config.toml`) and creates it when missing, so one command connects every Branchyard repository on the machine. `--file PATH` names another file and creates it when missing (`--scope user` and `--file` cannot be combined). `--auth` selects `key` (default), `token-proxy` (same as `--token-helper`), or `turn-token` (requires `--audience`). `--with-skills` also merges `[skills] backend = "<first-aiplex-backend>"`. The backup, `--dry-run`, `--yes` and `--undo` behaviour is that of the other `--write` targets ([harness onboarding](harness-onboarding.md#what-it-does-to-your-files)). `--model` and `--with-telemetry` values other than `aiplex` do not apply to this client and are refused (usage error, exit 2) before AIPlex is contacted.
 
    What is written, for an access point `ide` that has Anthropic Messages, OpenAI, Google GenAI and Business AI Code models:
 
@@ -138,7 +139,9 @@ What the harness sees of AIPlex is deliberately little. Branchyard relays respon
 
 ## Federated identity for a Branchyard server
 
-A Branchyard server can authenticate to AIPlex without any AIPlex secret in its configuration: the backend has `auth = "turn-token"` and `audience = "<value>"` instead of `key`, Branchyard's model gateway presents a token that Branchyard signs for the turn, and AIPlex verifies it against the server's published key set. In AIPlex this is the `branchyard` preset of agent identity federation, bound to an AIPlex agent; see [agent identity federation](agent-identity-federation.md). The calling identity is that agent. `aiplex connect --client branchyard` does not write this form: it writes the `key` form of the first step.
+A Branchyard server can authenticate to AIPlex without any AIPlex secret in its configuration: the backend has `auth = "turn-token"` and `audience = "<value>"` instead of `key`, Branchyard's model gateway presents a token that Branchyard signs for the turn, and AIPlex verifies it against the server's published key set. In AIPlex this is the `branchyard` preset of agent identity federation, bound to an AIPlex agent; see [agent identity federation](agent-identity-federation.md). The calling identity is that agent. Use `aiplex connect <ap> --client branchyard --write --auth turn-token --audience <value> --with-skills --file <path> --with-telemetry aiplex` to emit that form for one access point, or `aiplex org init` + `aiplex org apply -f org.yaml` + `aiplex org render-branchyard -f org.yaml --out ./deploy/branchyard` to generate a complete multi-tenant Branchyard `server.json` (with per-tenant `models` and `skills`) and matching AIPlex tenant/federation bootstrap.
+
+On a multi-tenant AIPlex deployment, enable `AIPLEX_AGENT_FEDERATION=multi-tenant` (and optionally `AIPLEX_USER_FEDERATION=multi-tenant`) so bindings across all active registered tenants in `/api/v1/tenants` authenticate live without pinning `AIPLEX_TENANT_ID` to a single tenant; any cross-tenant subject collision fails closed.
 
 On the AIPlex side an operator registers an agent for the Branchyard tenant, binds it to the server, and grants it what its turns may call:
 
@@ -170,8 +173,7 @@ A Branchyard run on one machine rather than on a server (its issuer is `branchya
 
 ## Not done
 
-- Tools through AIPlex's MCP endpoint. Branchyard would have to write the AIPlex token into the harness's own configuration, which both products forbid; it needs a Branchyard-side proxy.
-- Harness telemetry sent to AIPlex's OTLP receiver.
+- Tools through AIPlex's MCP endpoint. Branchyard would have to write the AIPlex token into the harness's own configuration, which both products forbid; it needs a Branchyard-side proxy (or a unified [Anvil pluggable module](anvil-pluggable-module.md)).
 - A person's identity in AIPlex: the caller is the token's owner, or the Branchyard tenant's AIPlex agent.
 - Budgets in AIPlex that match on a branch. Tags can be grouped and filtered, not budgeted.
 - A ClientPlex profile for Branchyard: its harnesses never talk to AIPlex themselves.

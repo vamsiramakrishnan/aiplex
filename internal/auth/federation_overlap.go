@@ -104,13 +104,13 @@ func TokenClaimants(ctx context.Context, tenant, token string, bindings *agentfe
 	var user *userfederation.Provider
 	var err error
 	if bindings != nil {
-		agent, err = (&AgentFederation{Tenant: tenant, Bindings: bindings, Engine: &agentfederation.Engine{}}).candidate(ctx, token)
+		agent, _, err = (&AgentFederation{Tenant: tenant, Bindings: bindings, Engine: &agentfederation.Engine{}}).candidate(ctx, token)
 		if err != nil {
 			return nil, nil, err
 		}
 	}
 	if providers != nil {
-		user, err = (&UserFederation{Tenant: tenant, Providers: providers, Engine: &userfederation.Engine{}}).candidate(ctx, token)
+		user, _, err = (&UserFederation{Tenant: tenant, Providers: providers, Engine: &userfederation.Engine{}}).candidate(ctx, token)
 		if err != nil {
 			return nil, nil, err
 		}

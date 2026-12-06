@@ -34,6 +34,11 @@ func TestAgentFederationWiring(t *testing.T) {
 	if err != nil || !h.LiveEnabled {
 		t.Fatalf("enabled wiring: %v", err)
 	}
+	t.Setenv("AIPLEX_AGENT_FEDERATION", "multi-tenant")
+	h, err = agentFederation(&config.Config{}, store, resources.NewMemoryStore(), endpointpolicy.Config{}, tenant, wif)
+	if err != nil || !h.LiveEnabled {
+		t.Fatalf("multi-tenant wiring without AIPLEX_TENANT_ID must succeed: %v", err)
+	}
 	t.Setenv("AIPLEX_AGENT_FEDERATION", "yes")
 	if _, err = agentFederation(&config.Config{TenantID: "acme"}, store, resources.NewMemoryStore(), endpointpolicy.Config{}, tenant, wif); err == nil {
 		t.Fatal("unknown mode accepted")

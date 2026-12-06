@@ -18,8 +18,8 @@ import (
 // connectWriteFlags are the flags of `aiplex connect` that write or undo
 // client configuration.
 type connectWriteFlags struct {
-	write, dryRun, yes, undo, tokenHelper            bool
-	scope, model, telemetry, telemetryProtocol, file string
+	write, dryRun, yes, undo, tokenHelper, withSkills              bool
+	scope, model, telemetry, telemetryProtocol, file, auth, aud string
 }
 
 func (f *connectWriteFlags) bind(cmd *cobra.Command) {
@@ -28,17 +28,20 @@ func (f *connectWriteFlags) bind(cmd *cobra.Command) {
 	fl.BoolVar(&f.dryRun, "dry-run", false, "With --write or --undo: show the diff and write nothing")
 	fl.BoolVarP(&f.yes, "yes", "y", false, "Do not ask for confirmation (required without a terminal)")
 	fl.BoolVar(&f.undo, "undo", false, "Restore the most recent backup made by --write (for --client, or the latest of any)")
-	fl.StringVar(&f.scope, "scope", "user", "With --write: user (home directory files) or project (this directory's files; claude-code and gemini-cli)")
+	fl.StringVar(&f.scope, "scope", "user", "With --write: user (home directory files, including ~/.config/branchyard/config.toml) or project (this directory's files)")
 	fl.StringVar(&f.file, "file", "", "With --write and --client branchyard: the branchyard.toml to edit, created when missing (default: ./branchyard.toml, which must exist)")
 	fl.StringVar(&f.model, "model", "", "With --write: model to select, instead of the first one the access point offers on the client's API")
 	fl.BoolVar(&f.tokenHelper, "token-helper", false, "With --write: let the client fetch its token dynamically via credential helper / token-proxy (claude-code, codex, branchyard)")
+	fl.StringVar(&f.auth, "auth", "", "With --client branchyard: backend auth mode ('key', 'token-proxy', or 'turn-token')")
+	fl.StringVar(&f.aud, "audience", "", "With --client branchyard --auth turn-token: expected JWT audience bound in AIPlex agent federation")
+	fl.BoolVar(&f.withSkills, "with-skills", false, "With --client branchyard: also configure [skills] backend pointing at the AIPlex access point")
 	fl.StringVar(&f.telemetry, "with-telemetry", "", "With --write: also point the client's own OpenTelemetry export at this OTLP endpoint, or 'aiplex' for this deployment's own receiver, which records the client's usage events as reported records (prompts stay redacted; the token is never written)")
 	fl.StringVar(&f.telemetryProtocol, "telemetry-protocol", "", "With --write and --with-telemetry: override OTLP protocol inference ('http' or 'grpc')")
 }
 
 // rejectWriteOnly refuses write-only flags used without --write.
 func (f *connectWriteFlags) rejectWriteOnly(cmd *cobra.Command) error {
-	for _, name := range []string{"scope", "model", "token-helper", "with-telemetry", "telemetry-protocol", "yes", "file"} {
+	for _, name := range []string{"scope", "model", "token-helper", "with-telemetry", "telemetry-protocol", "yes", "file", "auth", "audience", "with-skills"} {
 		if cmd.Flags().Changed(name) {
 			return usageError("--"+name+" only applies with --write or --undo", "Add --write, or drop the flag")
 		}
@@ -51,7 +54,7 @@ func connectWriteHint(ap, client string) string {
 		return ""
 	}
 	if client == "branchyard" {
-		return "To merge these tables into branchyard.toml (diff first, backup, undo with --undo; ./branchyard.toml must exist, or name a file with --file): aiplex connect " + ap + " --client branchyard --write"
+		return "To merge these tables into branchyard.toml (diff first, backup, undo with --undo; ./branchyard.toml must exist, or use --scope user for ~/.config/branchyard/config.toml or --file PATH): aiplex connect " + ap + " --client branchyard --write"
 	}
 	if client == "generic" {
 		client = "claude-code"
@@ -107,6 +110,9 @@ func runConnectWrite(cmd *cobra.Command, ap, client string, f *connectWriteFlags
 	if f.file != "" && client != "branchyard" {
 		return usageError("--file only applies to --client branchyard")
 	}
+	if (f.auth != "" || f.aud != "" || f.withSkills) && client != "branchyard" {
+		return usageError("--auth, --audience and --with-skills only apply to --client branchyard")
+	}
 	if cmd.Flags().Changed("telemetry-protocol") {
 		tp := strings.ToLower(strings.TrimSpace(f.telemetryProtocol))
 		if tp != "http" && tp != "grpc" {
@@ -119,29 +125,60 @@ func runConnectWrite(cmd *cobra.Command, ap, client string, f *connectWriteFlags
 			return usageError("AIPlex's OTLP receiver speaks HTTP only (--telemetry-protocol http)")
 		}
 	}
-	if client == "branchyard" && cmd.Flags().Changed("scope") && f.scope != "project" {
-		return usageError("--scope user does not apply to branchyard", "Branchyard's project file is ./branchyard.toml; name another file with --file")
-	}
 	if client == "branchyard" {
+		if cmd.Flags().Changed("scope") && f.scope == "user" && f.file != "" {
+			return usageError("--scope user and --file cannot be combined for branchyard", "Drop --file to write ~/.config/branchyard/config.toml, or drop --scope user to edit the named file")
+		}
+		if cmd.Flags().Changed("scope") && f.scope != "project" && f.scope != "user" {
+			return usageError(fmt.Sprintf("--scope must be project or user, not %q", f.scope))
+		}
 		if cmd.Flags().Changed("model") {
 			return usageError("--model does not apply to --client branchyard", "Its routes name every model the access point offers; drop the flag")
 		}
 		if cmd.Flags().Changed("with-telemetry") && !strings.EqualFold(strings.TrimSpace(f.telemetry), harness.TelemetryAIPlex) {
 			return usageError(fmt.Sprintf("--with-telemetry %q does not apply to --client branchyard", f.telemetry), "Branchyard routes model-gateway telemetry through its AIPlex backend: pass --with-telemetry aiplex, or drop the flag")
 		}
+		authMode := strings.ToLower(strings.TrimSpace(f.auth))
+		switch authMode {
+		case "", "key", "token-proxy", "turn-token":
+		default:
+			return usageError(fmt.Sprintf("--auth must be key, token-proxy, or turn-token, not %q", f.auth))
+		}
+		if authMode == "turn-token" && strings.TrimSpace(f.aud) == "" {
+			return usageError("--auth turn-token requires --audience", "Pass --audience matching your `aiplex agents identity bind ... --preset branchyard` binding")
+		}
+		if authMode != "turn-token" && strings.TrimSpace(f.aud) != "" {
+			return usageError("--audience requires --auth turn-token")
+		}
+		if (authMode == "turn-token" || authMode == "key") && f.tokenHelper {
+			return usageError(fmt.Sprintf("--auth %s cannot be combined with --token-helper", authMode))
+		}
 	}
 	c, err := newClient().ConnectAccessPoint(cmd.Context(), ap, target.ConnectClient)
 	if err != nil {
 		return fmt.Errorf("connect: %w", err)
 	}
-	opts := harness.Options{Home: home, Cwd: cwd, Scope: f.scope, Model: f.model, TokenHelper: f.tokenHelper, Telemetry: f.telemetry, TelemetryProtocol: f.telemetryProtocol, File: f.file}
-	if client == "branchyard" {
+	opts := harness.Options{
+		Home:              home,
+		Cwd:               cwd,
+		Scope:             f.scope,
+		Model:             f.model,
+		TokenHelper:       f.tokenHelper,
+		Telemetry:         f.telemetry,
+		TelemetryProtocol: f.telemetryProtocol,
+		File:              f.file,
+		AuthMode:          f.auth,
+		Audience:          f.aud,
+		WithSkills:        f.withSkills,
+	}
+	if client == "branchyard" && !cmd.Flags().Changed("scope") {
 		opts.Scope = "project"
 	}
 	if strings.EqualFold(strings.TrimSpace(f.telemetry), harness.TelemetryAIPlex) {
 		opts.Telemetry, opts.TelemetryAIPlex = aiplexOTLPURL(c), true
 	}
-	if f.tokenHelper && (client != "branchyard" || cmd.Flags().Changed("context") || os.Getenv("AIPLEX_CONTEXT") != "") {
+	useTokenHelper := f.tokenHelper || strings.EqualFold(strings.TrimSpace(f.auth), "token-proxy")
+	if useTokenHelper && (client != "branchyard" || cmd.Flags().Changed("context") || os.Getenv("AIPLEX_CONTEXT") != "") {
 		name, err := tokenHelperContext()
 		if err != nil {
 			return err

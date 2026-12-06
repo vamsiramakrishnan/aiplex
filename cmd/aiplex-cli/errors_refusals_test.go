@@ -146,7 +146,7 @@ func TestTimedOutWriteFromTheSDK(t *testing.T) {
 // directory or access-lookup outage as a denied permission.
 func TestTenantAuthorityRefusalsAreExplainedByCode(t *testing.T) {
 	t.Setenv("AIPLEX_URL", "http://127.0.0.1:1")
-	never := []string{"Nothing was changed", "Nothing ran", "Nothing was dispatched", "nothing was sent", "role bindings", "bound to no tenant", "aiplex tenants", "refused your tenant"}
+	never := []string{"Nothing was changed", "Nothing ran", "Nothing was dispatched", "nothing was sent", "role bindings", "bound to no tenant", "refused your tenant"}
 	outage := []string{"permission denied", "not allowed", "not permitted", "revoked.", "was revoked", "is suspended", "no data"}
 	for _, test := range []struct {
 		status  int

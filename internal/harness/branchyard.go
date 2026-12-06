@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -82,6 +83,8 @@ type byBackend struct {
 	url           string
 	accessPoint   string
 	tokenHelper   bool
+	turnToken     bool
+	audience      string
 	helperContext string
 	helperBinary  string
 }
@@ -89,17 +92,29 @@ type byBackend struct {
 type byRoute struct{ model, backend, api string }
 
 // byTables is what the access point asks for: backends and routes in a fixed
-// order, optional telemetry routing, auth mode, and what was left out.
+// order, optional telemetry routing, optional skills backend, auth mode, and what was left out.
 type byTables struct {
 	backends         []byBackend
 	routes           []byRoute
 	notWritten       []string
 	accessPoint      string
 	tokenHelper      bool
+	turnToken        bool
+	audience         string
 	telemetryBackend string
+	skillsBackend    string
 }
 
 func (b byBackend) fields() map[string]any {
+	if b.turnToken {
+		return map[string]any{
+			"api":           b.api,
+			"url":           b.url,
+			"auth":          "turn-token",
+			"audience":      b.audience,
+			"control_plane": byControlPlane,
+		}
+	}
 	if b.tokenHelper {
 		tp := map[string]any{"access_point": b.accessPoint}
 		if b.helperContext != "" {
@@ -177,7 +192,28 @@ func branchyardTables(c *aiplex.AccessPointConnect, o Options) (*byTables, error
 			return nil, fmt.Errorf("branchyard [models.telemetry] speaks http/protobuf only (--telemetry-protocol http)")
 		}
 	}
-	t := &byTables{accessPoint: c.AccessPointID, tokenHelper: o.TokenHelper}
+	authMode := strings.ToLower(strings.TrimSpace(o.AuthMode))
+	switch authMode {
+	case "", "key", "token-proxy", "turn-token":
+	default:
+		return nil, fmt.Errorf("--auth for branchyard must be key, token-proxy, or turn-token (got %q)", o.AuthMode)
+	}
+	useTokenHelper := o.TokenHelper || authMode == "token-proxy"
+	useTurnToken := authMode == "turn-token"
+	if useTurnToken && o.TokenHelper {
+		return nil, fmt.Errorf("--auth turn-token cannot be combined with --token-helper")
+	}
+	if authMode == "key" && o.TokenHelper {
+		return nil, fmt.Errorf("--auth key cannot be combined with --token-helper")
+	}
+	audience := strings.TrimSpace(o.Audience)
+	if !useTurnToken && audience != "" {
+		return nil, fmt.Errorf("--audience only applies with --auth turn-token")
+	}
+	if useTurnToken && audience == "" {
+		return nil, fmt.Errorf("--auth turn-token requires --audience (the audience bound in `aiplex agents identity bind ... --preset branchyard`)")
+	}
+	t := &byTables{accessPoint: c.AccessPointID, tokenHelper: useTokenHelper, turnToken: useTurnToken, audience: audience}
 	have := map[string]bool{}
 	skipped := map[string][]string{}
 	for _, m := range c.Models {
@@ -220,7 +256,7 @@ func branchyardTables(c *aiplex.AccessPointConnect, o Options) (*byTables, error
 	if len(have) == 0 {
 		return nil, fmt.Errorf("access point %s offers no model on a wire Branchyard's gateway speaks (Anthropic Messages, OpenAI Chat Completions, OpenAI Responses, Google GenAI, Business AI Code); nothing to write. %s", c.AccessPointID, strings.Join(t.notWritten, "; "))
 	}
-	if o.TokenHelper {
+	if useTokenHelper {
 		if len(c.AccessPointID) > 64 {
 			return nil, fmt.Errorf("access point ID %q (%d characters) exceeds the 64-character limit of Branchyard's token_proxy.access_point and `aiplex auth token-proxy`; shorten the access point ID or omit --token-helper", c.AccessPointID, len(c.AccessPointID))
 		}
@@ -239,9 +275,11 @@ func branchyardTables(c *aiplex.AccessPointConnect, o Options) (*byTables, error
 				api:         api,
 				url:         base,
 				accessPoint: c.AccessPointID,
-				tokenHelper: o.TokenHelper,
+				tokenHelper: useTokenHelper,
+				turnToken:   useTurnToken,
+				audience:    audience,
 			}
-			if o.TokenHelper {
+			if useTokenHelper {
 				b.helperContext = o.HelperContext
 			}
 			t.backends = append(t.backends, b)
@@ -250,10 +288,17 @@ func branchyardTables(c *aiplex.AccessPointConnect, o Options) (*byTables, error
 	if o.isTelemetryAIPlex() {
 		t.telemetryBackend = t.backends[0].name
 	}
+	if o.WithSkills {
+		t.skillsBackend = t.backends[0].name
+	}
 	return t, nil
 }
 
 func (b byBackend) text() string {
+	if b.turnToken {
+		return "[models.backends." + tomlKey(b.name) + "]\napi = " + tomlString(b.api) + "\nurl = " + tomlString(b.url) +
+			"\nauth = \"turn-token\"\naudience = " + tomlString(b.audience) + "\ncontrol_plane = " + tomlString(byControlPlane) + "\n"
+	}
 	if b.tokenHelper {
 		tpParts := []string{"access_point = " + tomlString(b.accessPoint)}
 		if b.helperContext != "" {
@@ -284,12 +329,23 @@ func (t *byTables) telemetryFields() map[string]any {
 	return map[string]any{"backend": t.telemetryBackend, "protocol": "http/protobuf"}
 }
 
+func (t *byTables) skillsText() string {
+	if t.skillsBackend == "" {
+		return ""
+	}
+	return "[skills]\nbackend = " + tomlString(t.skillsBackend) + "\n"
+}
+
+func (t *byTables) needsSecret() bool {
+	return !t.tokenHelper && !t.turnToken
+}
+
 const bySecretsText = "[secrets]\n" + bySecretName + " = \"" + TokenEnv + "\"\n"
 
 // text is the whole fragment, as printed.
 func (t *byTables) text() string {
 	var parts []string
-	if !t.tokenHelper {
+	if t.needsSecret() {
 		parts = append(parts, bySecretsText)
 	}
 	for _, b := range t.backends {
@@ -298,13 +354,16 @@ func (t *byTables) text() string {
 	if tel := t.telemetryText(); tel != "" {
 		parts = append(parts, tel)
 	}
+	if sk := t.skillsText(); sk != "" {
+		parts = append(parts, sk)
+	}
 	for _, r := range t.routes {
 		parts = append(parts, r.text())
 	}
 	return strings.Join(parts, "\n")
 }
 
-const branchyardGatewayStep = "put branches on the model gateway: `by run --model-gateway ...`, or set `[models] allow = [\"*\"]` in branchyard.toml (not written: it decides which branches use it)"
+const branchyardGatewayStep = "put branches on the model gateway: `by run --model-gateway ...`, or set `[models] allow = [\"*\"]` in branchyard.toml (newer Branchyard defaults to routing through AIPlex automatically once an AIPlex backend is configured)"
 
 var (
 	varName   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
@@ -327,6 +386,12 @@ func safeToPrintRef(v string) bool {
 }
 
 func branchyardRemainingFor(t *byTables, ref string) []string {
+	if t.turnToken {
+		return []string{
+			"bind your Branchyard server tenant to an AIPlex agent with `aiplex agents identity bind <agent> by --preset branchyard --input server=<branchyard-url> --input tenant=<tenant> --input audience=" + t.audience + "` and grant model scopes to that agent",
+			branchyardGatewayStep,
+		}
+	}
 	if t.tokenHelper {
 		return []string{
 			"ensure `aiplex` is on PATH and signed in (`aiplex auth print-token` must succeed) in the shell that runs `by`, so Branchyard's token-proxy helper can refresh tokens for access point " + t.accessPoint,
@@ -363,6 +428,15 @@ func branchyardNotes(t *byTables) []string {
 	return notes
 }
 
+// BranchyardUserConfigPath returns Branchyard's user-level config file path
+// ($BRANCHYARD_USER_CONFIG, or ~/.config/branchyard/config.toml).
+func BranchyardUserConfigPath(home string) string {
+	if custom := strings.TrimSpace(os.Getenv("BRANCHYARD_USER_CONFIG")); custom != "" {
+		return custom
+	}
+	return filepath.Join(home, ".config", "branchyard", "config.toml")
+}
+
 // BranchyardFragment returns the tables to add to branchyard.toml, with the
 // notes and remaining steps, without touching any file.
 func BranchyardFragment(c *aiplex.AccessPointConnect, o Options) (*Plan, error) {
@@ -373,14 +447,15 @@ func BranchyardFragment(c *aiplex.AccessPointConnect, o Options) (*Plan, error) 
 	return &Plan{Client: "branchyard", Print: t.text(), Notes: branchyardNotes(t), Remaining: branchyardRemainingFor(t, TokenEnv)}, nil
 }
 
-// PlanBranchyard plans the merge into branchyard.toml: ./branchyard.toml,
-// which must exist, or Options.File, which is created when missing.
+// PlanBranchyard plans the merge into branchyard.toml: ./branchyard.toml
+// (project scope, which must exist), ~/.config/branchyard/config.toml (user
+// scope, created when missing), or Options.File (created when missing).
 func PlanBranchyard(c *aiplex.AccessPointConnect, o Options) (*Plan, error) {
 	if o.Home == "" {
 		return nil, fmt.Errorf("cannot find your home directory")
 	}
-	if o.scope() != "project" {
-		return nil, fmt.Errorf("branchyard has no user-scope file here: the default is %s in this directory; name another file with --file", BranchyardFile)
+	if o.scope() == "user" && o.File != "" {
+		return nil, fmt.Errorf("--scope user and --file cannot be combined for branchyard; drop one")
 	}
 	t, err := branchyardTables(c, o)
 	if err != nil {
@@ -388,11 +463,17 @@ func PlanBranchyard(c *aiplex.AccessPointConnect, o Options) (*Plan, error) {
 	}
 	p := &Plan{Client: "branchyard", Notes: branchyardNotes(t), Remaining: branchyardRemainingFor(t, TokenEnv)}
 	path := o.File
+	createIfMissing := o.File != ""
 	if path == "" {
-		if o.Cwd == "" {
-			return nil, fmt.Errorf("cannot find the working directory")
+		if o.scope() == "user" {
+			path = BranchyardUserConfigPath(o.Home)
+			createIfMissing = true
+		} else {
+			if o.Cwd == "" {
+				return nil, fmt.Errorf("cannot find the working directory")
+			}
+			path = filepath.Join(o.Cwd, BranchyardFile)
 		}
-		path = filepath.Join(o.Cwd, BranchyardFile)
 	} else if !filepath.IsAbs(path) && o.Cwd != "" {
 		path = filepath.Join(o.Cwd, path)
 	}
@@ -400,9 +481,9 @@ func PlanBranchyard(c *aiplex.AccessPointConnect, o Options) (*Plan, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !existed && o.File == "" {
+	if !existed && !createIfMissing {
 		p.Print = t.text()
-		p.Notes = append([]string{"no " + BranchyardFile + " in " + o.Cwd + ", so nothing was written (this may not be a Branchyard project): the tables above are what to add to your configuration, or pass --file PATH to create one"}, p.Notes...)
+		p.Notes = append([]string{"no " + BranchyardFile + " in " + o.Cwd + ", so nothing was written (this may not be a Branchyard project): the tables above are what to add to your configuration, or pass --scope user (to write ~/.config/branchyard/config.toml for every repo) or --file PATH to create one"}, p.Notes...)
 		return p, nil
 	}
 	m, err := mergeBranchyard(string(data), t)
@@ -830,9 +911,9 @@ func mergeBranchyard(before string, t *byTables) (*merged, error) {
 		}
 	}
 
-	// [secrets] (omitted when tokenHelper is enabled)
+	// [secrets] (omitted when tokenHelper or turnToken is enabled)
 	var appended []string
-	if !t.tokenHelper {
+	if t.needsSecret() {
 		secrets := asMap(orig["secrets"])
 		if orig["secrets"] != nil && secrets == nil {
 			return nil, fmt.Errorf("`secrets` is not a table; fix it first, nothing was changed")
@@ -897,14 +978,19 @@ func mergeBranchyard(before string, t *byTables) (*merged, error) {
 			_, hasAudience := m["audience"]
 			compat, compatStr := m["compat"].(string)
 			compatOK := m["compat"] == nil || (compatStr && (compat == "" || compat == "none"))
-			right = right && !hasKeyCmd && !hasAudience && compatOK
-			if b.tokenHelper {
+			right = right && !hasKeyCmd && compatOK
+			switch {
+			case b.turnToken:
 				_, hasKey := m["key"]
-				right = right && !hasKey
-			} else {
+				_, hasTP := m["token_proxy"]
+				right = right && !hasKey && !hasTP
+			case b.tokenHelper:
+				_, hasKey := m["key"]
+				right = right && !hasKey && !hasAudience
+			default:
 				_, hasAuth := m["auth"]
 				_, hasTP := m["token_proxy"]
-				right = right && !hasAuth && !hasTP
+				right = right && !hasAuth && !hasTP && !hasAudience
 			}
 			if right { // already as it would be written: keep it, comments and extra keys too
 				continue
@@ -980,6 +1066,48 @@ func mergeBranchyard(before string, t *byTables) (*merged, error) {
 		}
 	}
 
+	// [skills] (when --with-skills is enabled)
+	wroteSkills := false
+	if t.skillsBackend != "" {
+		userSkills := asMap(orig["skills"])
+		if orig["skills"] != nil && userSkills == nil {
+			return nil, fmt.Errorf("`skills` is not a table; fix it first, nothing was changed")
+		}
+		curBackend, hasSkillsBackend := userSkills["backend"]
+		if !hasSkillsBackend || curBackend != t.skillsBackend {
+			wroteSkills = true
+			shk := -1
+			for k, h := range hs {
+				if !h.array && samePath(h.path, []string{"skills"}) {
+					shk = k
+				}
+			}
+			switch {
+			case !hasSkillsBackend && shk >= 0:
+				edits = append(edits, lineEdit{hs[shk].line + 1, hs[shk].line + 1, ins("backend = " + tomlString(t.skillsBackend))})
+			case hasSkillsBackend && shk >= 0:
+				start, end := span(lines, hs, shk)
+				replacedLine := false
+				for ln := start + 1; ln < end; ln++ {
+					trimmed := strings.TrimSpace(lines[ln])
+					if strings.HasPrefix(trimmed, "backend") && strings.Contains(trimmed, "=") {
+						edits = append(edits, lineEdit{ln, ln + 1, ins("backend = " + tomlString(t.skillsBackend))})
+						replacedLine = true
+						res.notes = append(res.notes, fmt.Sprintf("updated [skills] backend to %q; see the diff", t.skillsBackend))
+						break
+					}
+				}
+				if !replacedLine {
+					return nil, fmt.Errorf("`skills.backend` is defined in a form this command cannot edit; set it under [skills], nothing was changed")
+				}
+			case orig["skills"] != nil:
+				return nil, fmt.Errorf("`skills` is defined in a form this command cannot extend (an inline table or dotted keys); write it as a [skills] table, nothing was changed")
+			default:
+				appended = append(appended, t.skillsText())
+			}
+		}
+	}
+
 	// routes
 	for i, ours := range replaced {
 		start, end := span(lines, hs, routeHeaders[i])
@@ -1023,7 +1151,7 @@ func mergeBranchyard(before string, t *byTables) (*merged, error) {
 		return nil, fmt.Errorf("the merged file would not be valid TOML (%v). It probably defines [models], its backends or its routes in a form this command cannot extend (an inline table, dotted keys that define an entry written here, or an inline `routes = [...]` array); write them as tables or add the tables by hand (`aiplex connect <access-point> --client branchyard` prints them). Nothing was changed", err)
 	}
 	want, _ := parseTOML(before)
-	if !t.tokenHelper {
+	if t.needsSecret() {
 		ws := asMap(want["secrets"])
 		if ws == nil {
 			ws = map[string]any{}
@@ -1048,6 +1176,14 @@ func mergeBranchyard(before string, t *byTables) (*merged, error) {
 	}
 	if wroteTelemetry {
 		wm["telemetry"] = t.telemetryFields()
+	}
+	if wroteSkills {
+		wsk := asMap(want["skills"])
+		if wsk == nil {
+			wsk = map[string]any{}
+			want["skills"] = wsk
+		}
+		wsk["backend"] = t.skillsBackend
 	}
 	wr, _ := wm["routes"].([]any)
 	for i, ours := range replaced {

@@ -18,9 +18,10 @@ var (
 type TenantSource string
 
 const (
-	TenantSourceGrant  TenantSource = "grant"
-	TenantSourceDomain TenantSource = "workforce-domain"
-	TenantSourceHome   TenantSource = "home"
+	TenantSourceGrant      TenantSource = "grant"
+	TenantSourceDomain     TenantSource = "workforce-domain"
+	TenantSourceFederation TenantSource = "federation"
+	TenantSourceHome       TenantSource = "home"
 )
 
 // TenantBinding records the operator-controlled source of a tenant selection.
@@ -31,7 +32,8 @@ type TenantBinding struct {
 }
 
 // TenantPolicy is an immutable deployment policy shared by request surfaces.
-// A verified explicit grant wins over a workforce-domain mapping, then home.
+// A verified explicit grant wins over a workforce-domain mapping, then an
+// operator-owned federation pool binding, then home.
 type TenantPolicy struct {
 	home    string
 	domains map[string][]string
@@ -89,6 +91,15 @@ func TenantGrant(scopes []string) (string, error) {
 	return selected, nil
 }
 
+func federationPoolTenant(poolID string) string {
+	for _, prefix := range []string{"agent-federation/", "user-federation/"} {
+		if id, ok := strings.CutPrefix(poolID, prefix); ok && tenants.ValidID(id) {
+			return id
+		}
+	}
+	return ""
+}
+
 func (p *TenantPolicy) Resolve(access *models.ResolvedAccess) (TenantBinding, error) {
 	if p == nil || access == nil {
 		return TenantBinding{}, ErrTenantRequired
@@ -111,6 +122,9 @@ func (p *TenantPolicy) Resolve(access *models.ResolvedAccess) (TenantBinding, er
 		if selected != "" {
 			return TenantBinding{ID: selected, Source: TenantSourceDomain}, nil
 		}
+	}
+	if fedTenant := federationPoolTenant(access.Identity.PoolID); fedTenant != "" {
+		return TenantBinding{ID: fedTenant, Source: TenantSourceFederation}, nil
 	}
 	if p.home != "" {
 		return TenantBinding{ID: p.home, Source: TenantSourceHome}, nil

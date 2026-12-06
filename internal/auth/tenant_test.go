@@ -27,6 +27,9 @@ func TestTenantPolicyPrecedenceAndTrust(t *testing.T) {
 		{name: "ambiguous domain", access: &models.ResolvedAccess{Identity: models.WIFIdentity{IsWorkforce: true, Domain: "amb.example"}}, wantError: ErrAmbiguousTenant},
 		{name: "ambiguous grants", access: &models.ResolvedAccess{Scopes: []string{"aiplex:tenant:one", "aiplex:tenant:two", "aiplex:runs:read:cross_tenant"}}, wantError: ErrAmbiguousTenant},
 		{name: "reverse ambiguous grants", access: &models.ResolvedAccess{Scopes: []string{"aiplex:tenant:two", "aiplex:tenant:one"}}, wantError: ErrAmbiguousTenant},
+		{name: "agent federation pool selects tenant", access: &models.ResolvedAccess{Identity: models.WIFIdentity{PoolID: FederationPoolID("acme")}}, id: "acme", source: TenantSourceFederation},
+		{name: "user federation pool selects tenant", access: &models.ResolvedAccess{Identity: models.WIFIdentity{PoolID: UserFederationPoolID("beta"), IsWorkforce: true}}, id: "beta", source: TenantSourceFederation},
+		{name: "invalid federation pool falls back to home", access: &models.ResolvedAccess{Identity: models.WIFIdentity{PoolID: "agent-federation/__platform__"}}, id: "home", source: TenantSourceHome},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			binding, err := policy.Resolve(tc.access)

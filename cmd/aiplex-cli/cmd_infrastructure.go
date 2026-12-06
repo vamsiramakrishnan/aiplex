@@ -6,7 +6,13 @@ import (
 )
 
 func infrastructureCmd() *cobra.Command {
-	cmd := &cobra.Command{Use: "infra", Short: "Review, execute and inspect saved infrastructure plans"}
+	cmd := &cobra.Command{
+		Use:   "infra",
+		Short: "Review, execute and inspect saved infrastructure plans (including Anvil bindings)",
+		Long: `Approve, execute, inspect receipts and observe saved infrastructure deployment
+plans produced by native networking or the Anvil deployment provider
+(see docs/anvil-deployment-provider.md).`,
+	}
 	shorts := map[string]string{
 		"approve":     "Approve a reviewed infrastructure plan by its digest",
 		"execute":     "Run an approved infrastructure plan",

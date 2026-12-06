@@ -537,17 +537,42 @@ func buildGeminiManaged(req Request, endpoint, otlpURL string) map[string]any {
 
 func buildBranchyardManaged(req Request, apURL string) string {
 	var b strings.Builder
-	b.WriteString("# Managed by AIPlex MDM — Branchyard model gateway backend\n")
-	fmt.Fprintf(&b, "[models.backends.%q]\n", "aiplex-"+req.AccessPointID)
-	b.WriteString("control_plane = \"aiplex\"\n")
-	fmt.Fprintf(&b, "base_url = %q\n", apURL)
-	b.WriteString("auth = \"token-proxy\"\n")
-	fmt.Fprintf(&b, "token_proxy = { access_point = %q, context = %q }\n", req.AccessPointID, req.ContextName)
-	if req.Guardrails.EnableTelemetry {
-		b.WriteString("\n[models.telemetry]\n")
-		fmt.Fprintf(&b, "backend = %q\n", "aiplex-"+req.AccessPointID)
-		b.WriteString("protocol = \"http/protobuf\"\n")
+	b.WriteString("# Managed by AIPlex MDM — Branchyard model gateway configuration\n")
+	b.WriteString("[models]\n")
+	b.WriteString("allow = [\"*\"]\n\n")
+	wires := []struct {
+		api    string
+		models []string
+	}{
+		{"anthropic", []string{"claude-*"}},
+		{"openai", []string{"gpt-*", "o1-*", "o3-*", "o4-*"}},
+		{"genai", []string{"gemini-*"}},
 	}
+	firstBackend := "aiplex-" + req.AccessPointID + "-anthropic"
+	for _, w := range wires {
+		name := "aiplex-" + req.AccessPointID + "-" + w.api
+		fmt.Fprintf(&b, "[models.backends.%q]\n", name)
+		fmt.Fprintf(&b, "api = %q\n", w.api)
+		fmt.Fprintf(&b, "url = %q\n", apURL)
+		b.WriteString("auth = \"token-proxy\"\n")
+		fmt.Fprintf(&b, "token_proxy = { access_point = %q, context = %q }\n", req.AccessPointID, req.ContextName)
+		b.WriteString("control_plane = \"aiplex\"\n\n")
+	}
+	for _, w := range wires {
+		name := "aiplex-" + req.AccessPointID + "-" + w.api
+		for _, pattern := range w.models {
+			b.WriteString("[[models.routes]]\n")
+			fmt.Fprintf(&b, "model = %q\n", pattern)
+			fmt.Fprintf(&b, "backends = [%q]\n\n", name)
+		}
+	}
+	if req.Guardrails.EnableTelemetry {
+		b.WriteString("[models.telemetry]\n")
+		fmt.Fprintf(&b, "backend = %q\n", firstBackend)
+		b.WriteString("protocol = \"http/protobuf\"\n\n")
+	}
+	b.WriteString("[skills]\n")
+	fmt.Fprintf(&b, "backend = %q\n", firstBackend)
 	return b.String()
 }
 

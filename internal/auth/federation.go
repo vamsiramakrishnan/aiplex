@@ -127,7 +127,8 @@ func (k *JWKSKeyResolver) forTrust(issuer, audience, jwksURL string, algorithms 
 }
 
 // AgentFederation authenticates workload tokens that match an agent identity
-// binding in one tenant. The resulting identity is:
+// binding in one tenant (Tenant) or across registered active tenants (Tenants,
+// for multi-tenant deployments). The resulting identity is:
 //
 //	iss = external issuer, sub = bound external subject  -> PrincipalID
 //	azp = agent client ID, act.sub = AgentActorSubject   -> ActorID
@@ -136,6 +137,7 @@ func (k *JWKSKeyResolver) forTrust(issuer, audience, jwksURL string, algorithms 
 // a binding grants no scopes by itself.
 type AgentFederation struct {
 	Tenant   string
+	Tenants  func(ctx context.Context) ([]string, error)
 	Bindings *agentfederation.Store
 	Engine   *agentfederation.Engine
 }
@@ -147,16 +149,20 @@ func (c verifiedClaims) Verify(context.Context, string) (map[string]any, error) 
 }
 
 func (f *AgentFederation) VerifyFederated(r *http.Request, token string) (map[string]any, string, error) {
-	if f == nil || f.Tenant == "" || f.Bindings == nil || f.Engine == nil {
+	if f == nil || (f.Tenant == "" && f.Tenants == nil) || f.Bindings == nil || f.Engine == nil {
 		return nil, "", ErrNoFederatedBinding
 	}
-	candidate, err := f.candidate(r.Context(), token)
+	candidate, matchedTenant, err := f.candidate(r.Context(), token)
 	if err != nil {
 		return nil, "", err
 	}
 	if candidate == nil {
 		return nil, "", ErrNoFederatedBinding
 	}
+	return f.verifyCandidate(r, token, candidate, matchedTenant)
+}
+
+func (f *AgentFederation) verifyCandidate(r *http.Request, token string, candidate *agentfederation.Binding, matchedTenant string) (map[string]any, string, error) {
 	result := f.Engine.Evaluate(r.Context(), agentfederation.Input{Token: token, Pinned: candidate, Live: true})
 	claims, binding := result.VerifiedClaims(), result.MatchedBinding()
 	if claims == nil || binding == nil {
@@ -200,7 +206,7 @@ func (f *AgentFederation) VerifyFederated(r *http.Request, token string) (map[st
 		}
 	}
 	ev := agentFederationEvidence{
-		Tenant:    f.Tenant,
+		Tenant:    matchedTenant,
 		BindingID: binding.ID,
 		Preset:    binding.Preset,
 		ClientID:  binding.ClientID,
@@ -210,7 +216,7 @@ func (f *AgentFederation) VerifyFederated(r *http.Request, token string) (map[st
 		ev.ReservedTagKeys = []string{"by_branch", "by_turn", "by_tenant"}
 	}
 	normalized[agentFederationEvidenceClaim] = ev
-	return normalized, FederationPoolID(f.Tenant), nil
+	return normalized, FederationPoolID(matchedTenant), nil
 }
 
 // branchyardTrustedTags extracts cryptographically verified Branchyard turn
@@ -281,40 +287,72 @@ func isBranchyardTagByte(b byte) bool {
 	return false
 }
 
-// candidate selects, from unverified routing claims only, the binding that
-// claims the token (nil when none). More than one match is an error.
-func (f *AgentFederation) candidate(ctx context.Context, token string) (*agentfederation.Binding, error) {
-	if f == nil || f.Tenant == "" || f.Bindings == nil || f.Engine == nil {
+func (f *AgentFederation) tenantList(ctx context.Context) ([]string, error) {
+	if f.Tenant != "" {
+		return []string{f.Tenant}, nil
+	}
+	if f.Tenants == nil {
 		return nil, nil
+	}
+	raw, err := f.Tenants(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("agent identity bindings unavailable")
+	}
+	seen := make(map[string]bool, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, id := range raw {
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	return out, nil
+}
+
+// candidate selects, from unverified routing claims only, the binding that
+// claims the token (nil when none) and the tenant that owns it. More than one
+// match across any configured tenant is a fail-closed error.
+func (f *AgentFederation) candidate(ctx context.Context, token string) (*agentfederation.Binding, string, error) {
+	if f == nil || (f.Tenant == "" && f.Tenants == nil) || f.Bindings == nil || f.Engine == nil {
+		return nil, "", nil
 	}
 	routing, err := routingClaims(token)
 	if err != nil {
-		return nil, nil
+		return nil, "", nil
 	}
 	issuer, _ := routing["iss"].(string)
 	if issuer == "" {
-		return nil, nil
+		return nil, "", nil
+	}
+	tenantsToCheck, err := f.tenantList(ctx)
+	if err != nil {
+		return nil, "", err
 	}
 	var candidate *agentfederation.Binding
-	for _, claim := range []string{"sub", "oid"} {
-		subject, _ := routing[claim].(string)
-		if subject == "" {
-			continue
+	var matchedTenant string
+	for _, tenantID := range tenantsToCheck {
+		for _, claim := range []string{"sub", "oid"} {
+			subject, _ := routing[claim].(string)
+			if subject == "" {
+				continue
+			}
+			b, err := f.Bindings.FindBySubject(ctx, tenantID, issuer, claim, subject)
+			if errors.Is(err, agentfederation.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return nil, "", fmt.Errorf("agent identity bindings unavailable")
+			}
+			if candidate != nil {
+				return nil, "", fmt.Errorf("token matches more than one agent identity binding")
+			}
+			bound := b
+			candidate = &bound
+			matchedTenant = tenantID
 		}
-		b, err := f.Bindings.FindBySubject(ctx, f.Tenant, issuer, claim, subject)
-		if errors.Is(err, agentfederation.ErrNotFound) {
-			continue
-		}
-		if err != nil {
-			return nil, fmt.Errorf("agent identity bindings unavailable")
-		}
-		if candidate != nil {
-			return nil, fmt.Errorf("token matches more than one agent identity binding")
-		}
-		bound := b
-		candidate = &bound
 	}
-	return candidate, nil
+	return candidate, matchedTenant, nil
 }
 
 func agentIdentityConfig(b agentfederation.Binding) (agentidentity.Config, error) {

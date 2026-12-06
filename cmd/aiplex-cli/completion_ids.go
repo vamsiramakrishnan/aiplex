@@ -529,6 +529,24 @@ var completionTable = map[string][]idSource{
 	"resources apply":   {srcResourceKinds, srcResourceIDs},
 	"resources create":  {srcResourceKinds},
 	"resources replace": {srcResourceKinds, srcResourceIDs},
+
+	"tenants get":      {srcTenants},
+	"tenants create":   {srcTenants},
+	"tenants suspend":  {srcTenants},
+	"tenants activate": {srcTenants},
+	"tenants delete":   {srcTenants},
+}
+
+func srcTenants(ctx context.Context, c *aiplex.Client, _ []string) ([]string, error) {
+	resp, err := c.ListTenants(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(resp.Tenants))
+	for _, t := range resp.Tenants {
+		ids = append(ids, t.ID)
+	}
+	return ids, nil
 }
 
 // contextCompletions complete the names of the CLI's own contexts, read from

@@ -106,6 +106,8 @@ A USD 0.003 budget covers a USD 0.001 model request and a USD 0.002 MCP call. AI
 | --- | --- |
 | Give a team its own endpoint | `aiplex access-points create team --model mock-gpt=local-models --tool local-tools` on the local stack. [Access points](docs/access-points.md) |
 | Point an IDE or harness at it | `aiplex connect local --client claude-code --write --dry-run` previews the proposed edit. [Harness onboarding](docs/harness-onboarding.md) |
+| Connect Branchyard (multi-agent branches) | `aiplex connect local --client branchyard --write --token-helper --with-skills --with-telemetry aiplex` (or `--scope user` for every repo). [Branchyard integration](docs/branchyard.md) |
+| Configure a multi-tenant org & Branchyard server | `aiplex org init && aiplex org apply -f org.yaml && aiplex org render-branchyard -f org.yaml --out ./deploy/branchyard`. [Tenant authority](docs/tenant-authority.md) |
 | Roll out a bundle to existing laptops | Plan the file changes on a canary device. Use `aiplex fleet rollouts status <rollout> -o wide` to see which devices meet the gate before advancing the next ring. [Fleet rollouts](docs/fleet-rollouts.md) |
 | Find what a caller used | `aiplex usage records` or `aiplex usage summary --by model`. Missing usage stays unknown. [Usage ledger](docs/usage-ledger.md) |
 | Run the Console | `make console && make build` with Node 22, then restart `aiplex dev`. [Local development][docs-local] |
@@ -151,4 +153,6 @@ AIPlex is pre-1.0. The repository records live model calls to the Gemini Develop
 
 ## Related projects
 
-- [anvil](https://github.com/vamsiramakrishnan/anvil). Generate MCP tools, CLIs and SDKs from existing API contracts.
+- [branchyard](https://github.com/vamsiramakrishnan/branchyard). Multi-agent branch runner and meta-harness that defaults to AIPlex for org-wide models, telemetry, skills, agents, and federated multi-tenant servers.
+- [anvil](https://github.com/vamsiramakrishnan/anvil). Compile existing API specs (OpenAPI, SOAP/WSDL, gRPC, GraphQL) into reviewed MCP tools, CLIs, SDKs, and connectors for AIPlex and Branchyard.
+- [straitjacket](https://github.com/vamsiramakrishnan/straitjacket). Lossless context sidecar for coding agents with `sj_run` usage-ledger attribution.

@@ -723,10 +723,33 @@ func TestBranchyardRefusalsLeaveTheFileAlone(t *testing.T) {
 	}
 	o := byOpts(home)
 	o.Scope = "user"
+	o.File = cfg
 	if _, err := PlanBranchyard(connectFixture(), o); err == nil {
-		t.Error("user scope must be refused")
+		t.Error("user scope combined with --file must be refused")
 	}
-	for _, o := range []Options{{Model: "m"}, {Telemetry: "http://x"}, {TelemetryAIPlex: true, TelemetryProtocol: "grpc"}} {
+	userPlan, err := PlanBranchyard(connectFixture(), Options{Home: home, Cwd: home, Scope: "user", TokenHelper: true, WithSkills: true})
+	if err != nil {
+		t.Fatalf("user scope plan failed: %v", err)
+	}
+	if len(userPlan.Changes) != 1 || userPlan.Changes[0].Path != BranchyardUserConfigPath(home) {
+		t.Fatalf("user scope target = %+v, want %s", userPlan.Changes, BranchyardUserConfigPath(home))
+	}
+	if got := string(userPlan.Changes[0].After); !strings.Contains(got, "[skills]\nbackend = \"aiplex-local-anthropic\"") {
+		t.Fatalf("user scope with --with-skills missing [skills] table:\n%s", got)
+	}
+	turnPlan, err := BranchyardFragment(connectFixture(), Options{Home: home, AuthMode: "turn-token", Audience: "https://aiplex.example.com", WithSkills: true})
+	if err != nil {
+		t.Fatalf("turn-token fragment failed: %v", err)
+	}
+	for _, want := range []string{`auth = "turn-token"`, `audience = "https://aiplex.example.com"`, `[skills]`} {
+		if !strings.Contains(turnPlan.Print, want) {
+			t.Fatalf("turn-token fragment missing %q:\n%s", want, turnPlan.Print)
+		}
+	}
+	if strings.Contains(turnPlan.Print, "[secrets]") {
+		t.Fatalf("turn-token must omit [secrets]:\n%s", turnPlan.Print)
+	}
+	for _, o := range []Options{{Model: "m"}, {Telemetry: "http://x"}, {TelemetryAIPlex: true, TelemetryProtocol: "grpc"}, {AuthMode: "turn-token"}, {Audience: "https://aud.example"}} {
 		o.Home, o.Cwd, o.Scope = home, home, "project"
 		if _, err := PlanBranchyard(connectFixture(), o); err == nil {
 			t.Errorf("%+v must be refused", o)

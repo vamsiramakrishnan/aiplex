@@ -585,15 +585,14 @@ func explainNonRoleForbidden(apiErr *aiplex.Error, local bool, what func(string)
 			"The tenant comes from one explicit tenant grant (aiplex:tenant:<id>), otherwise an operator-configured workforce domain mapping, otherwise the configured home tenant; never from a header, flag or request body.",
 			"This code also refuses a missing or mismatched internal admission proof. Reauthenticate and start a new request; if it persists, ask the operator to inspect the request ID and tenant policy.", whoami)
 	case "TENANT_SUSPENDED":
-		// Recovery is administrative; there is no CLI command for tenants.
 		return refuse("new managed execution is refused for your tenant",
 			"The tenant directory marks your tenant suspended, which denies new managed model, tool and agent calls. Suspension is not a blanket block on reading configuration, audit or usage.",
-			"Reactivation is an administrative action: an authorized deployment administrator reads the tenant (GET /api/v1/tenants/<id>) and writes its full specification back with status: active (PUT /api/v1/tenants/<id>, If-Match set to the ETag it read). PUT replaces the whole specification; it is not a status-only patch. Granting you a role does not lift a suspension.",
+			"Reactivation is an administrative action: an authorized deployment administrator runs `aiplex tenants activate <id>`, or reads the tenant (GET /api/v1/tenants/<id>) and writes its full specification back with status: active (PUT /api/v1/tenants/<id>, If-Match set to the ETag it read). PUT replaces the whole specification; it is not a status-only patch. Granting you a role does not lift a suspension.",
 			authorityOutageWork(apiErr.RequestID), whoami)
 	case "TENANT_NOT_REGISTERED":
 		return refuse("the tenant selected for you has no directory record, and this deployment requires one",
-			"Registration is an administrative action: an authorized deployment administrator writes the tenant's full specification with status: active (PUT /api/v1/tenants/<id>). Granting you a role does not register it.",
-			"If you expected a different tenant: it comes from one explicit tenant grant, otherwise an operator-configured workforce domain mapping, otherwise the configured home tenant.",
+			"Registration is an administrative action: an authorized deployment administrator runs `aiplex tenants create <id>`, or writes the tenant's full specification with status: active (PUT /api/v1/tenants/<id>). Granting you a role does not register it.",
+			"If you expected a different tenant: it comes from one explicit tenant grant, otherwise an operator-configured workforce domain mapping, otherwise a verified federation binding, otherwise the configured home tenant.",
 			authorityOutageWork(apiErr.RequestID), whoami)
 	case "AUTHORIZATION_CHANGED":
 		return refuse("execution authority changed after admission",

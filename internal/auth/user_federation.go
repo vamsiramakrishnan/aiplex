@@ -44,6 +44,7 @@ func (k UserKeyResolver) ForProvider(_ context.Context, p userfederation.Provide
 // provider's pinned claim. It grants no scopes by itself.
 type UserFederation struct {
 	Tenant    string
+	Tenants   func(ctx context.Context) ([]string, error)
 	Providers *userfederation.Store
 	Engine    *userfederation.Engine
 }
@@ -59,33 +60,73 @@ type directoryGroups struct {
 	ExpiresAt  time.Time
 }
 
-// candidate selects the provider that claims the token from unverified routing
-// claims (issuer and audience). nil means no provider claims it.
-func (f *UserFederation) candidate(ctx context.Context, token string) (*userfederation.Provider, error) {
-	if f == nil || f.Tenant == "" || f.Providers == nil || f.Engine == nil {
+func (f *UserFederation) tenantList(ctx context.Context) ([]string, error) {
+	if f.Tenant != "" {
+		return []string{f.Tenant}, nil
+	}
+	if f.Tenants == nil {
 		return nil, nil
 	}
-	routing, err := routingClaims(token)
-	if err != nil {
-		return nil, nil
-	}
-	issuer, _ := routing["iss"].(string)
-	if issuer == "" {
-		return nil, nil
-	}
-	providers, err := f.Providers.ByIssuer(ctx, f.Tenant, issuer)
+	raw, err := f.Tenants(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("user identity providers unavailable")
 	}
-	candidate, _, problem := userfederation.SelectProvider(providers, issuer, routing["aud"])
-	if problem != "" {
-		return nil, fmt.Errorf("%s", problem)
+	seen := make(map[string]bool, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, id := range raw {
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
 	}
-	return candidate, nil
+	return out, nil
 }
 
-func (f *UserFederation) verify(r *http.Request, token string, candidate *userfederation.Provider) (map[string]any, string, error) {
-	result := f.Engine.Evaluate(r.Context(), userfederation.Input{Token: token, Pinned: candidate, Live: true, Tenant: f.Tenant})
+// candidate selects the provider that claims the token from unverified routing
+// claims (issuer and audience) and the tenant that owns it. nil means no
+// provider claims it. Matches across multiple tenants fail closed.
+func (f *UserFederation) candidate(ctx context.Context, token string) (*userfederation.Provider, string, error) {
+	if f == nil || (f.Tenant == "" && f.Tenants == nil) || f.Providers == nil || f.Engine == nil {
+		return nil, "", nil
+	}
+	routing, err := routingClaims(token)
+	if err != nil {
+		return nil, "", nil
+	}
+	issuer, _ := routing["iss"].(string)
+	if issuer == "" {
+		return nil, "", nil
+	}
+	tenantsToCheck, err := f.tenantList(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	var matched *userfederation.Provider
+	var matchedTenant string
+	for _, tenantID := range tenantsToCheck {
+		providers, err := f.Providers.ByIssuer(ctx, tenantID, issuer)
+		if err != nil {
+			return nil, "", fmt.Errorf("user identity providers unavailable")
+		}
+		candidate, _, problem := userfederation.SelectProvider(providers, issuer, routing["aud"])
+		if problem != "" {
+			return nil, "", fmt.Errorf("%s", problem)
+		}
+		if candidate == nil {
+			continue
+		}
+		if matched != nil {
+			return nil, "", fmt.Errorf("token matches more than one user identity provider")
+		}
+		matched = candidate
+		matchedTenant = tenantID
+	}
+	return matched, matchedTenant, nil
+}
+
+func (f *UserFederation) verify(r *http.Request, token string, candidate *userfederation.Provider, matchedTenant string) (map[string]any, string, error) {
+	result := f.Engine.Evaluate(r.Context(), userfederation.Input{Token: token, Pinned: candidate, Live: true, Tenant: matchedTenant})
 	claims, provider := result.VerifiedClaims(), result.MatchedProvider()
 	if claims == nil || provider == nil {
 		failed := "verification"
@@ -125,19 +166,19 @@ func (f *UserFederation) verify(r *http.Request, token string, candidate *userfe
 	if client := result.VerifiedClient(); client != "" {
 		normalized["azp"] = client
 	}
-	return normalized, UserFederationPoolID(f.Tenant), nil
+	return normalized, UserFederationPoolID(matchedTenant), nil
 }
 
 // VerifyFederatedIdentity implements WorkforceFederatedVerifier.
 func (f *UserFederation) VerifyFederatedIdentity(r *http.Request, token string) (map[string]any, string, bool, error) {
-	candidate, err := f.candidate(r.Context(), token)
+	candidate, matchedTenant, err := f.candidate(r.Context(), token)
 	if err != nil {
 		return nil, "", false, err
 	}
 	if candidate == nil {
 		return nil, "", false, ErrNoFederatedBinding
 	}
-	claims, pool, err := f.verify(r, token, candidate)
+	claims, pool, err := f.verify(r, token, candidate, matchedTenant)
 	return claims, pool, true, err
 }
 
@@ -158,11 +199,11 @@ type FederationChain struct {
 }
 
 func (c *FederationChain) VerifyFederatedIdentity(r *http.Request, token string) (map[string]any, string, bool, error) {
-	agent, err := c.Agent.candidate(r.Context(), token)
+	agent, agentTenant, err := c.Agent.candidate(r.Context(), token)
 	if err != nil {
 		return nil, "", false, err
 	}
-	user, err := c.User.candidate(r.Context(), token)
+	user, userTenant, err := c.User.candidate(r.Context(), token)
 	if err != nil {
 		return nil, "", false, err
 	}
@@ -170,10 +211,10 @@ func (c *FederationChain) VerifyFederatedIdentity(r *http.Request, token string)
 	case agent != nil && user != nil:
 		return nil, "", false, ErrAmbiguousFederation
 	case agent != nil:
-		claims, pool, err := c.Agent.VerifyFederated(r, token)
+		claims, pool, err := c.Agent.verifyCandidate(r, token, agent, agentTenant)
 		return claims, pool, false, err
 	case user != nil:
-		claims, pool, err := c.User.verify(r, token, user)
+		claims, pool, err := c.User.verify(r, token, user, userTenant)
 		return claims, pool, true, err
 	}
 	return nil, "", false, ErrNoFederatedBinding

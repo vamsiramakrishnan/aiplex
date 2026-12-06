@@ -187,7 +187,10 @@ jobs:
 		}
 		p.TokenSnippet = Step{Title: "Acquire a token", Description: "Fetch a JWT-SVID for audience " + aud + " from the SPIFFE Workload API (for example with the go-spiffe workloadapi client) and send it as a bearer token."}
 	case PresetBranchyard:
-		backend := `[models.backends.aiplex-anthropic]
+		backend := `[models]
+allow = ["*"]
+
+[models.backends.aiplex-anthropic]
 api = "anthropic"
 url = ` + jsonString(api+"/ap/ACCESS_POINT") + `
 auth = "turn-token"
@@ -199,10 +202,24 @@ api = "openai"
 url = ` + jsonString(api+"/ap/ACCESS_POINT") + `
 auth = "turn-token"
 audience = ` + jsonString(aud) + `
-control_plane = "aiplex"`
+control_plane = "aiplex"
+
+[models.backends.aiplex-genai]
+api = "genai"
+url = ` + jsonString(api+"/ap/ACCESS_POINT") + `
+auth = "turn-token"
+audience = ` + jsonString(aud) + `
+control_plane = "aiplex"
+
+[models.telemetry]
+backend = "aiplex-anthropic"
+protocol = "http/protobuf"
+
+[skills]
+backend = "aiplex-anthropic"`
 		p.Steps = []Step{
 			{Title: "Confirm the server's issuer and keys", Description: "The binding pins issuer " + b.Issuer + " exactly and reads its Ed25519 keys from " + b.JWKSURL + ", which must be reachable under the AIPlex outbound endpoint policy. The server's tokens must carry exactly this iss."},
-			{Title: "Point the tenant's model backends at an AIPlex access point", Description: "In the Branchyard configuration for tenant " + strings.TrimPrefix(b.Subject, "branchyard:") + ", one backend per wire. Replace ACCESS_POINT with the access point's ID. The audience must equal the binding audience.", Language: "toml", Content: backend},
+			{Title: "Point the tenant's model backends at an AIPlex access point", Description: "In the Branchyard configuration for tenant " + strings.TrimPrefix(b.Subject, "branchyard:") + ", one backend per wire (anthropic, openai, genai, google-businessaicode). Or generate exact routes directly with: aiplex connect ACCESS_POINT --client branchyard --auth turn-token --audience " + shellQuote(aud) + " --with-telemetry aiplex --with-skills. Replace ACCESS_POINT with the access point's ID. The audience must equal the binding audience.", Language: "toml", Content: backend},
 		}
 		p.TokenSnippet = Step{Title: "Acquire a token", Description: "Branchyard's gateway mints a token for each turn and sends it as the bearer; nothing is run by hand. To dry-run one, take a token the gateway minted (sub " + b.Subject + ", by_purpose aiplex, aud " + aud + ")."}
 	default:

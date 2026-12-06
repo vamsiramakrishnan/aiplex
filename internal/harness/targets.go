@@ -46,8 +46,17 @@ type Options struct {
 	// holds it: see telemetryAuth.
 	TelemetryAIPlex bool
 	// File is the Branchyard configuration file to edit (--file). Without it
-	// the target edits ./branchyard.toml and only when that file exists.
+	// the target edits ./branchyard.toml (project scope, must exist) or
+	// ~/.config/branchyard/config.toml (user scope, created when missing).
 	File string
+	// AuthMode selects Branchyard backend auth ("", "key", "token-proxy", or
+	// "turn-token"). Empty defaults to "token-proxy" when TokenHelper is set,
+	// otherwise "key".
+	AuthMode string
+	// Audience is the expected JWT audience when AuthMode is "turn-token".
+	Audience string
+	// WithSkills writes [skills] backend pointing at the primary AIPlex backend.
+	WithSkills bool
 }
 
 // Plan is the result of planning: file changes plus what must still be done
