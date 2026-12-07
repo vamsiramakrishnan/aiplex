@@ -332,12 +332,18 @@ jobs:
       - name: Build console (embedded in CLI)
         run: cd console && npm ci && npm run build
 
-      - name: Snapshot release (PR single-target; no publish, docker, signing or SBOM)
+      - name: Restrict PR snapshot release to linux/amd64
+        if: github.event_name == 'pull_request'
+        run: |
+          set -euo pipefail
+          yq '(.builds[].goos) = ["linux"] | (.builds[].goarch) = ["amd64"]' .goreleaser.yaml > "$RUNNER_TEMP/goreleaser-pr.yaml"
+
+      - name: Snapshot release (PR linux/amd64; no publish, docker, signing or SBOM)
         if: github.event_name == 'pull_request'
         uses: goreleaser/goreleaser-action@v6
         with:
           version: "v2.20.0"
-          args: release --snapshot --single-target --clean --skip=publish,docker,sign,sbom
+          args: release --config ${{ runner.temp }}/goreleaser-pr.yaml --snapshot --clean --skip=publish,docker,sign,sbom
 
       - name: Snapshot release (full matrix; no publish, docker, signing or SBOM)
         if: github.event_name != 'pull_request'
