@@ -63,12 +63,27 @@ func TestMain(m *testing.M) {
 		return cmd.Run()
 	}
 	race := os.Getenv("E2E_RACE") == "1"
-	if err := build(apiBin, "./cmd/aiplex-api", race); err != nil {
-		fmt.Fprintln(os.Stderr, "build aiplex-api:", err)
+	var (
+		wg     sync.WaitGroup
+		apiErr error
+		cliErr error
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		apiErr = build(apiBin, "./cmd/aiplex-api", race)
+	}()
+	go func() {
+		defer wg.Done()
+		cliErr = build(cliBin, "./cmd/aiplex-cli", false)
+	}()
+	wg.Wait()
+	if apiErr != nil {
+		fmt.Fprintln(os.Stderr, "build aiplex-api:", apiErr)
 		os.Exit(1)
 	}
-	if err := build(cliBin, "./cmd/aiplex-cli", false); err != nil {
-		fmt.Fprintln(os.Stderr, "build aiplex:", err)
+	if cliErr != nil {
+		fmt.Fprintln(os.Stderr, "build aiplex:", cliErr)
 		os.Exit(1)
 	}
 	code := m.Run()

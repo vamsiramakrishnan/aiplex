@@ -29,9 +29,11 @@ trap cleanup EXIT
 command -v go >/dev/null || fail "go is required (https://go.dev/dl)"
 command -v curl >/dev/null || fail "curl is required"
 
-step "Build aiplex and aiplex-api"
-mkdir -p "$BIN"
-(cd "$ROOT" && go build -o "$BIN/aiplex" ./cmd/aiplex-cli && go build -o "$BIN/aiplex-api" ./cmd/aiplex-api) || fail "build"
+if [[ "${DEMO_SKIP_BUILD:-0}" != "1" || ! -x "$BIN/aiplex" || ! -x "$BIN/aiplex-api" ]]; then
+    step "Build aiplex and aiplex-api"
+    mkdir -p "$BIN"
+    (cd "$ROOT" && go build -o "$BIN/aiplex" ./cmd/aiplex-cli && go build -o "$BIN/aiplex-api" ./cmd/aiplex-api) || fail "build"
+fi
 
 export HOME="$WORK/home" CODEX_HOME="$WORK/home/.codex" PATH="$BIN:$PATH"
 mkdir -p "$HOME"
