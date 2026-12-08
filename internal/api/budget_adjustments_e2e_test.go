@@ -827,6 +827,7 @@ func TestE2EConnectedHandlerDelegatedOAuthFlow(t *testing.T) {
 	}
 
 	handler := NewConnectedHandler(store, rt, func(*http.Request) (string, error) { return "tenant-a", nil }, nil, true)
+	handler.authorizationClock = clockFn
 	r := chi.NewRouter()
 	r.Use(RequestID)
 	r.Handle("/api/v1/llm/native/{id}/*", http.HandlerFunc(handler.NativeModel))
