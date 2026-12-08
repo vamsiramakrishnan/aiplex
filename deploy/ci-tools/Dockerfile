@@ -19,8 +19,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && tar -xzf /tmp/google-cloud-cli.tar.gz -C /opt \
     && rm -f /tmp/google-cloud-cli.tar.gz \
     && /opt/google-cloud-sdk/bin/gcloud components install --quiet cloud-firestore-emulator \
-    && /opt/google-cloud-sdk/bin/gcloud components clean --quiet \
-    && rm -rf /root/.config/gcloud \
+    && rm -rf /opt/google-cloud-sdk/.install/.backup /root/.config/gcloud \
     && curl --fail --silent --show-error --location \
         "https://github.com/open-policy-agent/opa/releases/download/${OPA_VERSION}/opa_linux_amd64_static" \
         -o /usr/local/bin/opa \
