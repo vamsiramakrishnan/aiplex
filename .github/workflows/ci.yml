@@ -96,9 +96,10 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/gocacheprog-store
-          key: gocacheprog-${{ runner.os }}-race-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          key: gocacheprog-${{ runner.os }}-sql-contracts-${{ hashFiles('go.sum') }}-${{ github.sha }}
           restore-keys: |
-            gocacheprog-${{ runner.os }}-race-${{ hashFiles('go.sum') }}-
+            gocacheprog-${{ runner.os }}-sql-contracts-${{ hashFiles('go.sum') }}-
+            gocacheprog-${{ runner.os }}-test-${{ hashFiles('go.sum') }}-
             gocacheprog-${{ runner.os }}-race-
       - name: Configure Go 1.25 GOCACHEPROG
         shell: bash
@@ -150,9 +151,10 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/gocacheprog-store
-          key: gocacheprog-${{ runner.os }}-race-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          key: gocacheprog-${{ runner.os }}-envoy-ingress-${{ hashFiles('go.sum') }}-${{ github.sha }}
           restore-keys: |
-            gocacheprog-${{ runner.os }}-race-${{ hashFiles('go.sum') }}-
+            gocacheprog-${{ runner.os }}-envoy-ingress-${{ hashFiles('go.sum') }}-
+            gocacheprog-${{ runner.os }}-test-${{ hashFiles('go.sum') }}-
             gocacheprog-${{ runner.os }}-race-
       - name: Configure Go 1.25 GOCACHEPROG
         shell: bash
@@ -232,9 +234,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/gocacheprog-store
-          key: gocacheprog-${{ runner.os }}-race-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          key: gocacheprog-${{ runner.os }}-test-${{ hashFiles('go.sum') }}-${{ github.sha }}
           restore-keys: |
-            gocacheprog-${{ runner.os }}-race-${{ hashFiles('go.sum') }}-
+            gocacheprog-${{ runner.os }}-test-${{ hashFiles('go.sum') }}-
             gocacheprog-${{ runner.os }}-race-
 
       - name: Configure Go 1.25 GOCACHEPROG
@@ -282,9 +284,10 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/gocacheprog-store
-          key: gocacheprog-${{ runner.os }}-race-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          key: gocacheprog-${{ runner.os }}-test-heavy-${{ hashFiles('go.sum') }}-${{ github.sha }}
           restore-keys: |
-            gocacheprog-${{ runner.os }}-race-${{ hashFiles('go.sum') }}-
+            gocacheprog-${{ runner.os }}-test-heavy-${{ hashFiles('go.sum') }}-
+            gocacheprog-${{ runner.os }}-test-${{ hashFiles('go.sum') }}-
             gocacheprog-${{ runner.os }}-race-
 
       - name: Configure Go 1.25 GOCACHEPROG
@@ -312,9 +315,10 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/gocacheprog-store
-          key: gocacheprog-${{ runner.os }}-race-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          key: gocacheprog-${{ runner.os }}-e2e-race-${{ hashFiles('go.sum') }}-${{ github.sha }}
           restore-keys: |
-            gocacheprog-${{ runner.os }}-race-${{ hashFiles('go.sum') }}-
+            gocacheprog-${{ runner.os }}-e2e-race-${{ hashFiles('go.sum') }}-
+            gocacheprog-${{ runner.os }}-test-${{ hashFiles('go.sum') }}-
             gocacheprog-${{ runner.os }}-race-
 
       - name: Configure Go 1.25 GOCACHEPROG
@@ -502,9 +506,10 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/gocacheprog-store
-          key: gocacheprog-${{ runner.os }}-race-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          key: gocacheprog-${{ runner.os }}-firestore-${{ hashFiles('go.sum') }}-${{ github.sha }}
           restore-keys: |
-            gocacheprog-${{ runner.os }}-race-${{ hashFiles('go.sum') }}-
+            gocacheprog-${{ runner.os }}-firestore-${{ hashFiles('go.sum') }}-
+            gocacheprog-${{ runner.os }}-test-${{ hashFiles('go.sum') }}-
             gocacheprog-${{ runner.os }}-race-
       - name: Configure Go 1.25 GOCACHEPROG
         shell: bash

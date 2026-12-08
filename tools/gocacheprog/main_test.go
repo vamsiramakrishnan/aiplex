@@ -37,6 +37,7 @@ func TestServeLocalPutGetZeroAndNonZeroBody(t *testing.T) {
 		t.Fatalf("newStore: %v", err)
 	}
 
+	actionMiss := []byte("99999999999999999999999999999999")
 	action1 := []byte("0123456789abcdef0123456789abcdef")
 	output1 := []byte("fedcba9876543210fedcba9876543210")
 	body1 := []byte("compiled object bytes")
@@ -52,7 +53,7 @@ func TestServeLocalPutGetZeroAndNonZeroBody(t *testing.T) {
 		}
 	}
 
-	must(request{ID: 1, Command: cmdGet, ActionID: action1})
+	must(request{ID: 1, Command: cmdGet, ActionID: actionMiss})
 	must(request{ID: 2, Command: cmdPut, ActionID: action1, OutputID: output1, BodySize: int64(len(body1))})
 	must(body1)
 	must(request{ID: 3, Command: cmdPut, ActionID: actionEmpty, OutputID: outputEmpty, BodySize: 0})
