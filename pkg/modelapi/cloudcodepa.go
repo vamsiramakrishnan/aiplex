@@ -220,6 +220,21 @@ func (s Surface) validateCloudCodePA() error {
 	return nil
 }
 
+var (
+	cloudCodePAInnerReservedKeys = []string{
+		"model", "project", "contents",
+		"systemInstruction", "system_instruction",
+		"tools", "toolConfig", "tool_config",
+		"generationConfig", "generation_config",
+		"safetySettings", "safety_settings",
+		"labels", "cachedContent", "cached_content",
+	}
+	cloudCodePAEnvelopeReservedKeys = append(
+		[]string{"request", "user_prompt_id", "userPromptId"},
+		cloudCodePAInnerReservedKeys...,
+	)
+)
+
 // TranslateGenAIToCloudCodePA converts a standard Google GenAI
 // generateContent / streamGenerateContent JSON request body and path-selected
 // model into a Cloud Code PA {"model": model, "project": s.Project, "request": {...}}
@@ -239,12 +254,8 @@ func TranslateGenAIToCloudCodePA(s Surface, model string, body []byte) ([]byte, 
 	if err := json.Unmarshal(body, &doc); err != nil || doc == nil {
 		return nil, badRequest("JSON object required")
 	}
-	for key := range doc {
-		for _, reserved := range []string{"model", "project", "request", "user_prompt_id", "userPromptId", "contents", "systemInstruction", "system_instruction", "tools", "toolConfig", "tool_config", "generationConfig", "generation_config", "safetySettings", "safety_settings", "labels", "cachedContent", "cached_content"} {
-			if strings.EqualFold(key, reserved) && key != reserved {
-				return nil, forbidden("ambiguous security field spelling")
-			}
-		}
+	if err := rejectCaseVariants(doc, cloudCodePAEnvelopeReservedKeys...); err != nil {
+		return nil, err
 	}
 	if rawModel := doc["model"]; rawModel != nil && !bytes.Equal(bytes.TrimSpace(rawModel), []byte("null")) {
 		var m string
@@ -347,12 +358,8 @@ func (g *Gateway) validateCloudCodePABody(op Operation, metadata *Metadata, body
 }
 
 func (g *Gateway) validateCloudCodePAGenerateEnvelope(metadata *Metadata, body []byte, doc map[string]json.RawMessage) ([]byte, error) {
-	for key := range doc {
-		for _, reserved := range []string{"model", "project", "user_prompt_id", "userPromptId", "request", "contents", "systemInstruction", "system_instruction", "tools", "toolConfig", "tool_config", "generationConfig", "generation_config", "labels", "cachedContent", "cached_content", "safetySettings", "safety_settings"} {
-			if strings.EqualFold(key, reserved) && key != reserved {
-				return nil, forbidden("ambiguous security field spelling")
-			}
-		}
+	if err := rejectCaseVariants(doc, cloudCodePAEnvelopeReservedKeys...); err != nil {
+		return nil, err
 	}
 	for key := range doc {
 		switch key {
@@ -405,12 +412,8 @@ func (g *Gateway) validateCloudCodePAGenerateEnvelope(metadata *Metadata, body [
 	if json.Unmarshal(rawReq, &inner) != nil || inner == nil {
 		return nil, badRequest("request must be a JSON object")
 	}
-	for key := range inner {
-		for _, reserved := range []string{"model", "project", "contents", "systemInstruction", "system_instruction", "tools", "toolConfig", "tool_config", "generationConfig", "generation_config", "labels", "cachedContent", "cached_content", "safetySettings", "safety_settings"} {
-			if strings.EqualFold(key, reserved) && key != reserved {
-				return nil, forbidden("ambiguous security field spelling")
-			}
-		}
+	if err := rejectCaseVariants(inner, cloudCodePAInnerReservedKeys...); err != nil {
+		return nil, err
 	}
 
 	outInner := map[string]json.RawMessage{}
@@ -478,23 +481,21 @@ func (g *Gateway) validateCloudCodePAGenerateEnvelope(metadata *Metadata, body [
 	return normalized, nil
 }
 
+var cloudCodePACodeReservedKeys = []string{
+	"model", "project", "user_prompt_id", "userPromptId",
+	"prefix", "suffix", "prompt", "contents",
+	"file_path", "filePath", "language",
+	"generationConfig", "generation_config",
+	"systemInstruction", "system_instruction",
+	"tools", "toolConfig", "tool_config", "labels",
+	"metadata", "additional_context", "additionalContext",
+	"completion_config", "completionConfig",
+	"cachedContent", "cached_content", "safetySettings", "safety_settings", "request",
+}
+
 func (g *Gateway) validateCloudCodePACodeBody(op Operation, metadata *Metadata, body []byte, doc map[string]json.RawMessage) ([]byte, error) {
-	for key := range doc {
-		for _, reserved := range []string{
-			"model", "project", "user_prompt_id", "userPromptId",
-			"prefix", "suffix", "prompt", "contents",
-			"file_path", "filePath", "language",
-			"generationConfig", "generation_config",
-			"systemInstruction", "system_instruction",
-			"tools", "toolConfig", "tool_config", "labels",
-			"metadata", "additional_context", "additionalContext",
-			"completion_config", "completionConfig",
-			"cachedContent", "cached_content", "safetySettings", "safety_settings", "request",
-		} {
-			if strings.EqualFold(key, reserved) && key != reserved {
-				return nil, forbidden("ambiguous security field spelling")
-			}
-		}
+	if err := rejectCaseVariants(doc, cloudCodePACodeReservedKeys...); err != nil {
+		return nil, err
 	}
 
 	needRewrite := false
@@ -666,12 +667,8 @@ func (g *Gateway) validateCloudCodePACodeBody(op Operation, metadata *Metadata, 
 }
 
 func (g *Gateway) validateCloudCodePAControlBody(op Operation, metadata *Metadata, body []byte, doc map[string]json.RawMessage) ([]byte, error) {
-	for key := range doc {
-		for _, reserved := range []string{"project", "cloudaicompanionProject", "cloudaicompanion_project", "model", "request", "cachedContent", "cached_content"} {
-			if strings.EqualFold(key, reserved) && key != reserved {
-				return nil, forbidden("ambiguous security field spelling")
-			}
-		}
+	if err := rejectCaseVariants(doc, "project", "cloudaicompanionProject", "cloudaicompanion_project", "model", "request", "cachedContent", "cached_content"); err != nil {
+		return nil, err
 	}
 	if doc["cloudaicompanionProject"] != nil && doc["cloudaicompanion_project"] != nil {
 		return nil, badRequest("conflicting cloudaicompanionProject and cloudaicompanion_project")
@@ -724,12 +721,8 @@ func (g *Gateway) validateCloudCodePAControlBody(op Operation, metadata *Metadat
 			if json.Unmarshal(rawReq, &inner) != nil || inner == nil {
 				return nil, badRequest("request must be a JSON object")
 			}
-			for key := range inner {
-				for _, reserved := range []string{"project", "model", "cachedContent", "cached_content"} {
-					if strings.EqualFold(key, reserved) && key != reserved {
-						return nil, forbidden("ambiguous security field spelling")
-					}
-				}
+			if err := rejectCaseVariants(inner, "project", "model", "cachedContent", "cached_content"); err != nil {
+				return nil, err
 			}
 			if err := checkProj("request.project", inner["project"]); err != nil {
 				return nil, err
@@ -749,51 +742,15 @@ func applyCloudCodePAHeaders(s Surface, out, in http.Header) error {
 	if !s.IsCloudCodePA() {
 		return nil
 	}
-	for _, key := range []string{"X-Aicode-Trajectory-Id", "X-Aicode-Request-Id"} {
-		vals := in.Values(key)
-		if len(vals) == 0 {
-			continue
-		}
-		if len(vals) > 1 || !aicodeHeaderIDPattern.MatchString(vals[0]) {
-			return badRequest("invalid %s header", key)
-		}
-		out.Set(key, vals[0])
-	}
-	uaVals := in.Values("User-Agent")
-	if len(uaVals) > 1 {
-		return badRequest("multiple User-Agent headers are not allowed")
-	}
-	if len(uaVals) == 1 && !validHeaderToken(uaVals[0]) {
-		return badRequest("invalid User-Agent header")
-	}
-	ua := ""
-	if len(uaVals) == 1 {
-		ua = strings.TrimSpace(uaVals[0])
-	}
-	var clientUA, policy, reqSub string
+	var cfg codeAssistHeaderConfig
 	if s.CloudCodePA != nil {
-		clientUA = strings.TrimSpace(s.CloudCodePA.ClientUserAgent)
-		policy = s.CloudCodePA.UserAgentPolicy
-		reqSub = s.CloudCodePA.RequiredUserAgentSubstring
-	}
-	if clientUA != "" && policy != UserAgentPolicyPassthrough {
-		switch policy {
-		case UserAgentPolicyOverride:
-			out.Set("User-Agent", clientUA)
-			return nil
-		case UserAgentPolicyRequireSubstring, UserAgentPolicyDefault, "":
-			if ua == "" || (reqSub != "" && !strings.Contains(ua, reqSub)) {
-				out.Set("User-Agent", clientUA)
-				return nil
-			}
+		cfg = codeAssistHeaderConfig{
+			ClientUserAgent:            s.CloudCodePA.ClientUserAgent,
+			UserAgentPolicy:            s.CloudCodePA.UserAgentPolicy,
+			RequiredUserAgentSubstring: s.CloudCodePA.RequiredUserAgentSubstring,
 		}
 	}
-	if ua != "" {
-		out.Set("User-Agent", ua)
-	} else {
-		out["User-Agent"] = []string{""}
-	}
-	return nil
+	return applyCodeAssistHeaders(cfg, out, in)
 }
 
 func sanitizeCloudCodePAQuery(op Operation, rawQuery string) (string, error) {

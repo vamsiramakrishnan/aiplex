@@ -216,12 +216,8 @@ func isJSONNull(raw json.RawMessage) bool {
 }
 
 func checkCaseSpelling(doc map[string]json.RawMessage, reserved ...string) error {
-	for key := range doc {
-		for _, canonical := range reserved {
-			if strings.EqualFold(key, canonical) && key != canonical {
-				return fmt.Errorf("ambiguous field spelling %q", key)
-			}
-		}
+	if key, ambiguous := modelapi.HasCaseVariantKey(doc, reserved...); ambiguous {
+		return fmt.Errorf("ambiguous field spelling %q", key)
 	}
 	return nil
 }

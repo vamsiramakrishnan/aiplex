@@ -281,10 +281,11 @@ func TestFirestoreUsageFiltersPrecedeLimitAndSummary(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	now := time.Now().UTC()
+	i64 := func(v int64) *int64 { return &v }
 	for _, record := range []models.UsageRecord{
-		{ID: "target", ModelID: "model", AgentID: "agent", Timestamp: now, InputTokens: 2, OutputTokens: 3, TotalTokens: 5},
-		{ID: "other-model", ModelID: "other", AgentID: "agent", Timestamp: now.Add(time.Second), TotalTokens: 90},
-		{ID: "other-agent", ModelID: "model", AgentID: "other", Timestamp: now.Add(2 * time.Second), TotalTokens: 90},
+		{ID: "target", ModelID: "model", AgentID: "agent", Timestamp: now, InputTokens: i64(2), OutputTokens: i64(3), TotalTokens: i64(5)},
+		{ID: "other-model", ModelID: "other", AgentID: "agent", Timestamp: now.Add(time.Second), TotalTokens: i64(90)},
+		{ID: "other-agent", ModelID: "model", AgentID: "other", Timestamp: now.Add(2 * time.Second), TotalTokens: i64(90)},
 	} {
 		if err := store.AppendUsage(ctx, &record); err != nil {
 			t.Fatal(err)

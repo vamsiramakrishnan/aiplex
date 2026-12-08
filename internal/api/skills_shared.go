@@ -1654,7 +1654,7 @@ func beginSkillQuotaLease(
 		lease = usage.wrapLease(rawLease)
 	}
 	if dispErr := lease.BeforeDispatch(ctx); dispErr != nil {
-		_ = lease.Finish(ctx, execution.Result{Err: dispErr, NotSent: true})
+		_ = finishLease(ctx, usageledger.PlaneSkills, lease, execution.Result{Err: dispErr, NotSent: true})
 		return nil, attemptID, dispErr
 	}
 	return lease, attemptID, nil
@@ -1676,10 +1676,10 @@ func finishSkillQuotaLease(
 		Cumulative: true,
 		Terminal:   true,
 	}); obsErr != nil {
-		_ = lease.Finish(ctx, execution.Result{Err: obsErr})
+		_ = finishLease(ctx, usageledger.PlaneSkills, lease, execution.Result{Err: obsErr})
 		return obsErr
 	}
-	return lease.Finish(ctx, execution.Result{
+	return finishLease(ctx, usageledger.PlaneSkills, lease, execution.Result{
 		StatusCode:       http.StatusOK,
 		ResponseComplete: true,
 		Terminal:         true,

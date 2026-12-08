@@ -18,10 +18,12 @@ import (
 )
 
 // Baseline records the upper-bound ratchet counts in tools/hygiene/baseline.json.
-// Counts may only fall; introducing a new sleep or swallowed store error fails CI.
+// Counts may only fall; introducing a new sleep, swallowed store error, or
+// swallowed Finish error fails CI.
 type Baseline struct {
-	TestSleeps           int `json:"test_sleeps"`
-	SwallowedStoreErrors int `json:"swallowed_store_errors"`
+	TestSleeps            int `json:"test_sleeps"`
+	SwallowedStoreErrors  int `json:"swallowed_store_errors"`
+	SwallowedFinishErrors int `json:"swallowed_finish_errors"`
 }
 
 // Finding identifies a single file:line hygiene hit.
@@ -33,8 +35,9 @@ type Finding struct {
 
 // Report holds the findings from Scan.
 type Report struct {
-	TestSleeps           []Finding
-	SwallowedStoreErrors []Finding
+	TestSleeps            []Finding
+	SwallowedStoreErrors  []Finding
+	SwallowedFinishErrors []Finding
 }
 
 // ExecAllowlistEntry documents one first-party non-test file permitted to
@@ -135,31 +138,55 @@ func Scan(repoRoot string) (Report, error) {
 		}
 
 		ast.Inspect(file, func(n ast.Node) bool {
-			assign, ok := n.(*ast.AssignStmt)
-			if !ok || assign.Tok != token.ASSIGN || len(assign.Rhs) != 1 || len(assign.Lhs) == 0 {
-				return true
-			}
-			for _, lhs := range assign.Lhs {
-				id, ok := lhs.(*ast.Ident)
-				if !ok || id.Name != "_" {
+			switch node := n.(type) {
+			case *ast.AssignStmt:
+				if node.Tok != token.ASSIGN || len(node.Rhs) != 1 || len(node.Lhs) == 0 {
 					return true
 				}
-			}
-			call, ok := assign.Rhs[0].(*ast.CallExpr)
-			if !ok {
-				return true
-			}
-			sel, ok := call.Fun.(*ast.SelectorExpr)
-			if !ok || !storeWriteMethods[sel.Sel.Name] {
-				return true
-			}
-			if looksLikeStoreReceiver(sel.X) {
-				pos := fset.Position(assign.Pos())
-				rep.SwallowedStoreErrors = append(rep.SwallowedStoreErrors, Finding{
-					File:   rel,
-					Line:   pos.Line,
-					Detail: sel.Sel.Name,
-				})
+				for _, lhs := range node.Lhs {
+					id, ok := lhs.(*ast.Ident)
+					if !ok || id.Name != "_" {
+						return true
+					}
+				}
+				call, ok := node.Rhs[0].(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				sel, ok := call.Fun.(*ast.SelectorExpr)
+				if !ok {
+					return true
+				}
+				if sel.Sel.Name == "Finish" {
+					pos := fset.Position(node.Pos())
+					rep.SwallowedFinishErrors = append(rep.SwallowedFinishErrors, Finding{
+						File:   rel,
+						Line:   pos.Line,
+						Detail: "Finish",
+					})
+				}
+				if storeWriteMethods[sel.Sel.Name] && looksLikeStoreReceiver(sel.X) {
+					pos := fset.Position(node.Pos())
+					rep.SwallowedStoreErrors = append(rep.SwallowedStoreErrors, Finding{
+						File:   rel,
+						Line:   pos.Line,
+						Detail: sel.Sel.Name,
+					})
+				}
+			case *ast.ExprStmt:
+				call, ok := node.X.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				sel, ok := call.Fun.(*ast.SelectorExpr)
+				if ok && sel.Sel.Name == "Finish" {
+					pos := fset.Position(node.Pos())
+					rep.SwallowedFinishErrors = append(rep.SwallowedFinishErrors, Finding{
+						File:   rel,
+						Line:   pos.Line,
+						Detail: "Finish",
+					})
+				}
 			}
 			return true
 		})
@@ -170,6 +197,7 @@ func Scan(repoRoot string) (Report, error) {
 	}
 	sortFindings(rep.TestSleeps)
 	sortFindings(rep.SwallowedStoreErrors)
+	sortFindings(rep.SwallowedFinishErrors)
 	return rep, nil
 }
 
@@ -243,10 +271,67 @@ func CheckBaseline(repoRoot, baselinePath string) (Report, Baseline, error) {
 	if len(rep.SwallowedStoreErrors) > base.SwallowedStoreErrors {
 		errs = append(errs, fmt.Sprintf("swallowed_store_errors grew from baseline %d to %d", base.SwallowedStoreErrors, len(rep.SwallowedStoreErrors)))
 	}
+	if len(rep.SwallowedFinishErrors) > base.SwallowedFinishErrors {
+		errs = append(errs, fmt.Sprintf("swallowed_finish_errors grew from baseline %d to %d", base.SwallowedFinishErrors, len(rep.SwallowedFinishErrors)))
+	}
 	if len(errs) > 0 {
 		return rep, base, fmt.Errorf("%s", strings.Join(errs, "; "))
 	}
 	return rep, base, nil
+}
+
+// CheckFileComplexity parses path and verifies every top-level function stays
+// within maxCyclo cyclomatic complexity and maxLines line length.
+func CheckFileComplexity(path string, maxCyclo, maxLines int) error {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, path, nil, 0)
+	if err != nil {
+		return fmt.Errorf("parse %s: %w", path, err)
+	}
+	var violations []string
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Body == nil {
+			continue
+		}
+		lines := fset.Position(fn.End()).Line - fset.Position(fn.Pos()).Line + 1
+		cyclo := funcCyclomaticComplexity(fn)
+		if maxCyclo > 0 && cyclo > maxCyclo {
+			violations = append(violations, fmt.Sprintf("%s: cyclomatic complexity %d > %d", fn.Name.Name, cyclo, maxCyclo))
+		}
+		if maxLines > 0 && lines > maxLines {
+			violations = append(violations, fmt.Sprintf("%s: line count %d > %d", fn.Name.Name, lines, maxLines))
+		}
+	}
+	if len(violations) > 0 {
+		sort.Strings(violations)
+		return fmt.Errorf("%s exceeds complexity bounds:\n%s", path, strings.Join(violations, "\n"))
+	}
+	return nil
+}
+
+func funcCyclomaticComplexity(fn *ast.FuncDecl) int {
+	complexity := 1
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		switch node := n.(type) {
+		case *ast.IfStmt, *ast.ForStmt, *ast.RangeStmt:
+			complexity++
+		case *ast.CaseClause:
+			if len(node.List) > 0 {
+				complexity++
+			}
+		case *ast.CommClause:
+			if node.Comm != nil {
+				complexity++
+			}
+		case *ast.BinaryExpr:
+			if node.Op == token.LAND || node.Op == token.LOR {
+				complexity++
+			}
+		}
+		return true
+	})
+	return complexity
 }
 
 // ScanExecImporters parses every first-party, non-test .go file under repoRoot

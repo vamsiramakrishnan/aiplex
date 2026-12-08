@@ -494,12 +494,6 @@ func (h *ConnectedHandler) now() time.Time {
 	return time.Now().UTC()
 }
 
-// budgetStatus builds the status of one budget. full adds the operator-only
-// blocks; spenders adds the ledger-derived top spenders (admin only).
-func (h *ConnectedHandler) budgetStatus(ctx context.Context, tenant string, tree *budgets.Tree, b budgets.Budget, scopeKey string, full, spenders bool) (BudgetStatus, error) {
-	return h.budgetStatusForModel(ctx, tenant, tree, b, scopeKey, "", full, spenders)
-}
-
 func (h *ConnectedHandler) budgetStatusForModel(ctx context.Context, tenant string, tree *budgets.Tree, b budgets.Budget, scopeKey, model string, full, spenders bool) (BudgetStatus, error) {
 	now := h.now()
 	bals, scale, err := h.budgetAllWindowCountersForModel(ctx, tenant, b, scopeKey, model, now)

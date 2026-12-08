@@ -308,6 +308,7 @@ trace ID is ever a metric attribute**, and exemplars are off.
 | `aiplex.usage.unknown_cost` | counter | `{exchange}` | Exchanges whose cost is unknown. They are not added to `aiplex.usage.cost`. |
 | `aiplex.usage.unknown_usage` | counter | `{exchange}` | Exchanges with unknown usage (`aiplex.usage.bound="unknown"`) or non-final usage (`lower_bound`, `ambiguous`). Their tokens are not added to the token counters. |
 | `aiplex.quota.denials` | counter | `{exchange}` | Exchanges refused by QuotaPlex admission, by `error.type`. A provider's own 429 is not counted here. |
+| `aiplex.quota.lease_finish_failed` | counter | `{lease}` | Quota lease settlements whose cleanup `Finish` call returned an error, by bounded `aiplex.quota.plane` label. |
 | `aiplex.upstream.errors` | counter | `{exchange}` | Exchanges that ended in `error` or `unknown`, by `error.type`. This includes upstream errors passed through to the caller. |
 | `aiplex.hooks.decisions` | counter | `{decision}` | One per [request-hook](request-hooks.md) run, by `aiplex.hook.type` (`redact`, `size_limit`, `http`, `policy`), `aiplex.hook.phase` (`request`, `response`) and `aiplex.hook.decision` (`allow`, `deny`, `transform`, `error`, `skipped`). No policy, hook or rule identifier is a label. |
 | `aiplex.hooks.duration` | histogram | s | Duration of one hook run, with the same three attributes. |

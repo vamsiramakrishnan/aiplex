@@ -2608,7 +2608,7 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 			}()
 			if skillErr != nil {
 				if parentLease != nil {
-					_ = parentLease.Finish(r.Context(), execution.Result{Err: skillErr, NotSent: true})
+					_ = finishLease(r.Context(), usageledger.PlaneA2A, parentLease, execution.Result{Err: skillErr, NotSent: true})
 				}
 				quotaFailedErr = skillErr
 				parentUsage.noteError(skillErr)
@@ -2878,7 +2878,7 @@ func beginSharedAgentQuotaLease(
 		lease = usage.wrapLease(rawLease)
 	}
 	if dispErr := lease.BeforeDispatch(ctx); dispErr != nil {
-		_ = lease.Finish(ctx, execution.Result{Err: dispErr, NotSent: true})
+		_ = finishLease(ctx, usageledger.PlaneA2A, lease, execution.Result{Err: dispErr, NotSent: true})
 		return nil, attemptID, dispErr
 	}
 	return lease, attemptID, nil

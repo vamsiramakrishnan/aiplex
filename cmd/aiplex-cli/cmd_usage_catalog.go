@@ -71,10 +71,6 @@ type catalogueSet struct {
 	byName  map[string]*pricecatalog.Catalog
 }
 
-func loadCatalogues() (*catalogueSet, error) {
-	return loadCataloguesFrom("")
-}
-
 func loadCataloguesFrom(flagPath string) (*catalogueSet, error) {
 	if path := effectiveCatalogFile(flagPath); path != "" {
 		c, err := pricecatalog.LoadFile(path)

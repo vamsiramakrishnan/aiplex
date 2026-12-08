@@ -392,7 +392,11 @@ func validateLLMUsage(r models.UsageRecord) error {
 	if r.ModelID == "" || r.Provider == "" || len(r.ModelID) > 512 || len(r.Provider) > 128 || len(r.ID) > 512 || len(r.AgentID) > 512 || len(r.UserID) > 1024 || strings.ContainsAny(r.ID, "/\x00\r\n") || strings.ContainsAny(r.ModelID+r.Provider+r.AgentID+r.UserID, "\x00\r\n") {
 		return fmt.Errorf("bounded model, provider and report identifiers required")
 	}
-	if r.InputTokens < 0 || r.OutputTokens < 0 || r.InputTokens > math.MaxInt-r.OutputTokens || r.LatencyMs < 0 || !validLLMPrice(r.CostUSD) {
+	if (r.InputTokens != nil && *r.InputTokens < 0) ||
+		(r.OutputTokens != nil && *r.OutputTokens < 0) ||
+		(r.TotalTokens != nil && *r.TotalTokens < 0) ||
+		(r.InputTokens != nil && r.OutputTokens != nil && *r.InputTokens > math.MaxInt64-*r.OutputTokens) ||
+		r.LatencyMs < 0 || !validLLMPrice(r.CostUSD) {
 		return fmt.Errorf("usage counters and reporting cost must be nonnegative and within range")
 	}
 	return nil
@@ -440,11 +444,14 @@ func (h *LLMHandler) usageWarnings(w http.ResponseWriter, r *http.Request, recor
 		}
 		var tokens int64
 		for _, usage := range recent {
-			if usage.TotalTokens < 0 || int64(usage.TotalTokens) > math.MaxInt64-tokens {
+			if usage.TotalTokens == nil {
+				continue
+			}
+			if *usage.TotalTokens < 0 || *usage.TotalTokens > math.MaxInt64-tokens {
 				w.Header().Set("X-LLM-Reporting-Warning", "rate_summary_out_of_range")
 				return
 			}
-			tokens += int64(usage.TotalTokens)
+			tokens += *usage.TotalTokens
 		}
 		if limits.TokensPerMinute > 0 && tokens > int64(limits.TokensPerMinute) {
 			w.Header().Add("X-RateLimit-Warning", "tokens_per_minute_exceeded")

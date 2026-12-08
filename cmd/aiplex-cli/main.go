@@ -192,7 +192,3 @@ func main() {
 		os.Exit(reportError(os.Stderr, cmd, args, err))
 	}
 }
-
-func exitErr(msg string, err error) {
-	os.Exit(reportError(os.Stderr, nil, nil, fmt.Errorf("%s: %w", msg, err)))
-}

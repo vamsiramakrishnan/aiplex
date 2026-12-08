@@ -449,9 +449,15 @@ func (s *Store) GetUsageSummary(ctx context.Context, modelID, agentID, period st
 	sum := &models.UsageSummary{ModelID: modelID, AgentID: agentID, Period: period}
 	var totalLatency int64
 	for _, r := range recs {
-		sum.InputTokens += int64(r.InputTokens)
-		sum.OutputTokens += int64(r.OutputTokens)
-		sum.TotalTokens += int64(r.TotalTokens)
+		if r.InputTokens != nil {
+			sum.InputTokens += *r.InputTokens
+		}
+		if r.OutputTokens != nil {
+			sum.OutputTokens += *r.OutputTokens
+		}
+		if r.TotalTokens != nil {
+			sum.TotalTokens += *r.TotalTokens
+		}
 		sum.TotalCostUSD += r.CostUSD
 		sum.RequestCount++
 		if r.Cached {

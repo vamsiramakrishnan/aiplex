@@ -93,9 +93,6 @@ func terminalWidth() int {
 	return unlimitedWidth
 }
 
-// stdoutIsTerminal reports whether stdout is attached to a terminal.
-func stdoutIsTerminal() bool { return term.IsTerminal(os.Stdout.Fd()) }
-
 // stderrIsTerminal reports whether stderr (where prompts are written) is a terminal.
 func stderrIsTerminal() bool { return term.IsTerminal(os.Stderr.Fd()) }
 

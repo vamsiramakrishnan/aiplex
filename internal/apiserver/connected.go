@@ -2,6 +2,7 @@ package apiserver
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -19,11 +20,61 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/internal/connections"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/internal/secrets"
+	"github.com/vamsiramakrishnan/aiplex/pkg/alerts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modules"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/tenants"
 	"github.com/vamsiramakrishnan/aiplex/pkg/toolauth"
+	"github.com/vamsiramakrishnan/aiplex/pkg/toolexec"
 )
+
+type tenantResolution struct {
+	homeTenant string
+	policy     *auth.TenantPolicy
+	gate       *tenants.Gate
+	resolve    api.TenantResolver
+}
+
+func newTenantResolution(store resources.Store, cfg *config.Config) (tenantResolution, error) {
+	homeTenant := cfg.TenantID
+	if homeTenant == "" && cfg.DevelopmentMode {
+		homeTenant = "development"
+	}
+	tenantPolicy, e := auth.NewTenantPolicy(homeTenant, os.Getenv("AIPLEX_DOMAIN_TENANT_MAP"))
+	if e != nil {
+		return tenantResolution{}, e
+	}
+	tenantGate, e := tenants.NewGate(store, tenants.Config{HomeTenantID: homeTenant, RequireRegistered: cfg.RequireRegisteredTenant})
+	if e != nil {
+		return tenantResolution{}, e
+	}
+	resolve := func(r *http.Request) (string, error) {
+		access := api.GetWIFAccess(r.Context())
+		if access == nil && cfg.DevelopmentMode {
+			access = &models.ResolvedAccess{}
+		}
+		binding, err := tenantPolicy.Resolve(access)
+		return binding.ID, err
+	}
+	return tenantResolution{
+		homeTenant: homeTenant,
+		policy:     tenantPolicy,
+		gate:       tenantGate,
+		resolve:    resolve,
+	}, nil
+}
+
+type connectedDeps struct {
+	Store         resources.Store
+	Secrets       *secrets.Manager
+	Config        *config.Config
+	Tenants       tenantResolution
+	ResolveAccess func(context.Context, *models.WIFIdentity) (*models.ResolvedAccess, error)
+	AccessPoint   api.AccessPointOptions
+	Drain         *api.DrainGate
+	Alerts        alerts.EventSink
+	MCPSessions   toolexec.SessionStore
+}
 
 func loadConnectedConfig(path string, development bool) (connections.Config, error) {
 	var cfg connections.Config
@@ -55,7 +106,10 @@ func loadConnectedConfig(path string, development bool) (connections.Config, err
 	}
 	return cfg, nil
 }
-func connectedHandlers(store resources.Store, sm *secrets.Manager, cfg *config.Config) (*api.ConnectedHandler, *api.ClientHandler, error) {
+func connectedHandlers(deps connectedDeps) (*api.ConnectedHandler, *api.ClientHandler, error) {
+	cfg := deps.Config
+	store := deps.Store
+	sm := deps.Secrets
 	if cfg.PublicURL != "" {
 		public, e := url.Parse(cfg.PublicURL)
 		if e != nil || public.User != nil || public.RawQuery != "" || public.Fragment != "" || public.Host == "" || (public.Path != "" && public.Path != "/") || (!cfg.DevelopmentMode && public.Scheme != "https") {
@@ -70,25 +124,12 @@ func connectedHandlers(store resources.Store, sm *secrets.Manager, cfg *config.C
 	if e != nil {
 		return nil, nil, e
 	}
-	homeTenant := cfg.TenantID
-	if homeTenant == "" && cfg.DevelopmentMode {
-		homeTenant = "development"
-	}
-	tenantPolicy, e := auth.NewTenantPolicy(homeTenant, os.Getenv("AIPLEX_DOMAIN_TENANT_MAP"))
-	if e != nil {
-		return nil, nil, e
-	}
-	tenantGate, e := tenants.NewGate(store, tenants.Config{HomeTenantID: homeTenant, RequireRegistered: cfg.RequireRegisteredTenant})
-	if e != nil {
-		return nil, nil, e
-	}
-	tenant := func(r *http.Request) (string, error) {
-		access := api.GetWIFAccess(r.Context())
-		if access == nil && cfg.DevelopmentMode {
-			access = &models.ResolvedAccess{}
+	tenantsRes := deps.Tenants
+	if tenantsRes.resolve == nil {
+		tenantsRes, e = newTenantResolution(store, cfg)
+		if e != nil {
+			return nil, nil, e
 		}
-		binding, err := tenantPolicy.Resolve(access)
-		return binding.ID, err
 	}
 	var tools *toolauth.Service
 	if len(providerConfig.Network.AllowedOrigins) > 0 {
@@ -101,9 +142,22 @@ func connectedHandlers(store resources.Store, sm *secrets.Manager, cfg *config.C
 			return nil, nil, e
 		}
 	}
-	connected := api.NewConnectedHandler(store, runtime, tenant, tools, cfg.DevelopmentMode)
-	connected.TenantPolicy = tenantPolicy
-	connected.TenantGate = tenantGate
+	connected := api.NewConnectedHandler(store, runtime, tenantsRes.resolve, tools, cfg.DevelopmentMode)
+	connected.TenantPolicy = tenantsRes.policy
+	connected.TenantGate = tenantsRes.gate
+	if deps.ResolveAccess != nil {
+		connected.ResolveAccess = deps.ResolveAccess
+	}
+	connected.AccessPoint = deps.AccessPoint
+	if deps.Drain != nil {
+		connected.Drain = deps.Drain
+	}
+	if deps.Alerts != nil {
+		connected.Alerts = deps.Alerts
+	}
+	if deps.MCPSessions != nil {
+		connected.MCPSessions = deps.MCPSessions
+	}
 	if connected.ToolCredentials, e = toolCredentialProvider(runtime, sm, cfg.DevelopmentMode); e != nil {
 		return nil, nil, e
 	}
@@ -129,7 +183,7 @@ func connectedHandlers(store resources.Store, sm *secrets.Manager, cfg *config.C
 	if e := connected.ConfigureNativeGovernance(); e != nil {
 		return nil, nil, e
 	}
-	return connected, api.NewClientHandler(store, tenant, connected), nil
+	return connected, api.NewClientHandler(store, tenantsRes.resolve, connected), nil
 }
 func extendConnectedModules(available map[string]*httpModule, h *api.ConnectedHandler, clients *api.ClientHandler) {
 	if m := available["inspectionplex"]; m != nil && h != nil {

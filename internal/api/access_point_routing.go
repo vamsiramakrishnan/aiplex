@@ -23,6 +23,7 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/rs/zerolog/log"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/pkg/contracts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/errorcode"
@@ -675,7 +676,9 @@ backends:
 			}
 			h.ClientGateway(outW, inner)
 			if brw != nil {
-				_ = brw.Finish()
+				if finishErr := brw.Finish(); finishErr != nil {
+					log.Warn().Err(finishErr).Str("request_id", GetRequestID(r.Context())).Msg("bridge response finish failed")
+				}
 			}
 			if !rw.decided {
 				// The handler returned without a status: an empty 200.

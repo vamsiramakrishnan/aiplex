@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/netip"
 	"regexp"
@@ -248,12 +249,8 @@ func isVertexAIHost(host string) bool {
 }
 
 func checkAmbiguousKeys(doc map[string]json.RawMessage, reserved ...string) error {
-	for key := range doc {
-		for _, want := range reserved {
-			if strings.EqualFold(key, want) && key != want {
-				return fmt.Errorf("%w: ambiguous field spelling %q", ErrInvalidRequest, key)
-			}
-		}
+	if key, ambiguous := modelapi.HasCaseVariantKey(doc, reserved...); ambiguous {
+		return fmt.Errorf("%w: ambiguous field spelling %q", ErrInvalidRequest, key)
 	}
 	return nil
 }
@@ -1892,9 +1889,7 @@ func (e *Engine) Evaluate(ctx context.Context, id Identity, req EvaluateRequest)
 
 	stored, err := e.backend.Put(ctx, res)
 	if err != nil {
-		if e.opts.QuotaAborter != nil && res.QuotaAttemptID != "" {
-			_ = e.opts.QuotaAborter(ctx, res)
-		}
+		e.abortQuota(ctx, res)
 		return EvaluateResponse{
 			Decision:         DecisionDeny,
 			Code:             "RESERVATION_UNAVAILABLE",
@@ -2045,4 +2040,19 @@ func usagesConflict(a, b *ObservedUsage) bool {
 		diff(a.CacheWriteTokens, b.CacheWriteTokens) ||
 		diff(a.ThoughtTokens, b.ThoughtTokens) ||
 		diff(a.TotalTokens, b.TotalTokens)
+}
+
+func (e *Engine) abortQuota(ctx context.Context, res Reservation) {
+	if e.opts.QuotaAborter == nil || res.QuotaAttemptID == "" {
+		return
+	}
+	abortCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := e.opts.QuotaAborter(abortCtx, res); err != nil {
+		slog.Error("egress callout quota abort failed",
+			"reservation_id", res.ReservationID,
+			"quota_attempt_id", res.QuotaAttemptID,
+			"error", err,
+		)
+	}
 }

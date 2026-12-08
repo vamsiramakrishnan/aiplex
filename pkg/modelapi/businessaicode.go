@@ -387,12 +387,8 @@ func TranslateGenAIToBusinessAICode(s Surface, experience string, body []byte) (
 	if err := json.Unmarshal(body, &doc); err != nil || doc == nil {
 		return nil, badRequest("JSON object required")
 	}
-	for key := range doc {
-		for _, reserved := range []string{"model", "project", "aicode", "entitlement", "contents", "systemInstruction", "system_instruction", "tools", "toolConfig", "tool_config", "generationConfig", "generation_config", "safetySettings", "safety_settings", "labels", "cachedContent", "cached_content"} {
-			if strings.EqualFold(key, reserved) && key != reserved {
-				return nil, forbidden("ambiguous security field spelling")
-			}
-		}
+	if err := rejectCaseVariants(doc, businessAICodeReservedKeys...); err != nil {
+		return nil, err
 	}
 	if rawModel := doc["model"]; rawModel != nil && !bytes.Equal(bytes.TrimSpace(rawModel), []byte("null")) {
 		var m string
@@ -579,12 +575,8 @@ func (g *Gateway) validateBusinessAICodeBody(op Operation, metadata *Metadata, b
 	if err := json.Unmarshal(body, &doc); err != nil || doc == nil {
 		return nil, badRequest("JSON object required")
 	}
-	for key := range doc {
-		for _, reserved := range []string{"model", "project", "aicode", "entitlement", "contents", "systemInstruction", "system_instruction", "tools", "toolConfig", "tool_config", "generationConfig", "generation_config", "safetySettings", "safety_settings", "labels", "cachedContent", "cached_content"} {
-			if strings.EqualFold(key, reserved) && key != reserved {
-				return nil, forbidden("ambiguous security field spelling")
-			}
-		}
+	if err := rejectCaseVariants(doc, businessAICodeReservedKeys...); err != nil {
+		return nil, err
 	}
 	rawAICode := doc["aicode"]
 	if rawAICode == nil {
@@ -667,57 +659,31 @@ func (g *Gateway) validateBusinessAICodeBody(op Operation, metadata *Metadata, b
 	return normalized, nil
 }
 
-var aicodeHeaderIDPattern = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,256}$`)
+var (
+	aicodeHeaderIDPattern      = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,256}$`)
+	businessAICodeReservedKeys = []string{
+		"model", "project", "aicode", "entitlement", "contents",
+		"systemInstruction", "system_instruction",
+		"tools", "toolConfig", "tool_config",
+		"generationConfig", "generation_config",
+		"safetySettings", "safety_settings",
+		"labels", "cachedContent", "cached_content",
+	}
+)
 
 func applyBusinessAICodeHeaders(s Surface, out, in http.Header) error {
 	if !s.IsBusinessAICode() {
 		return nil
 	}
-	for _, key := range []string{"X-Aicode-Trajectory-Id", "X-Aicode-Request-Id"} {
-		vals := in.Values(key)
-		if len(vals) == 0 {
-			continue
-		}
-		if len(vals) > 1 || !aicodeHeaderIDPattern.MatchString(vals[0]) {
-			return badRequest("invalid %s header", key)
-		}
-		out.Set(key, vals[0])
-	}
-	uaVals := in.Values("User-Agent")
-	if len(uaVals) > 1 {
-		return badRequest("multiple User-Agent headers are not allowed")
-	}
-	if len(uaVals) == 1 && !validHeaderToken(uaVals[0]) {
-		return badRequest("invalid User-Agent header")
-	}
-	ua := ""
-	if len(uaVals) == 1 {
-		ua = strings.TrimSpace(uaVals[0])
-	}
-	var clientUA, policy, reqSub string
+	var cfg codeAssistHeaderConfig
 	if s.BusinessAICode != nil {
-		clientUA = strings.TrimSpace(s.BusinessAICode.ClientUserAgent)
-		policy = s.BusinessAICode.UserAgentPolicy
-		reqSub = s.BusinessAICode.RequiredUserAgentSubstring
-	}
-	if clientUA != "" && policy != UserAgentPolicyPassthrough {
-		switch policy {
-		case UserAgentPolicyOverride:
-			out.Set("User-Agent", clientUA)
-			return nil
-		case UserAgentPolicyRequireSubstring, UserAgentPolicyDefault, "":
-			if ua == "" || (reqSub != "" && !strings.Contains(ua, reqSub)) {
-				out.Set("User-Agent", clientUA)
-				return nil
-			}
+		cfg = codeAssistHeaderConfig{
+			ClientUserAgent:            s.BusinessAICode.ClientUserAgent,
+			UserAgentPolicy:            s.BusinessAICode.UserAgentPolicy,
+			RequiredUserAgentSubstring: s.BusinessAICode.RequiredUserAgentSubstring,
 		}
 	}
-	if ua != "" {
-		out.Set("User-Agent", ua)
-	} else {
-		out["User-Agent"] = []string{""}
-	}
-	return nil
+	return applyCodeAssistHeaders(cfg, out, in)
 }
 
 func stripCredentialQueryParams(query url.Values) {

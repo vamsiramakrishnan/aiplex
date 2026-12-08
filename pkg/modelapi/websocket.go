@@ -672,12 +672,8 @@ func (a *responsesSocketAdapter) clientMessage(ctx context.Context, payload []by
 	if eventType != "response.create" {
 		return nil
 	}
-	for key := range doc {
-		for _, reserved := range []string{"model", "previous_response_id", "conversation", "type", "input"} {
-			if strings.EqualFold(key, reserved) && key != reserved {
-				return fmt.Errorf("ambiguous security field spelling")
-			}
-		}
+	if _, ambiguous := HasCaseVariantKey(doc, "model", "previous_response_id", "conversation", "type", "input"); ambiguous {
+		return fmt.Errorf("ambiguous security field spelling")
 	}
 	var model string
 	if json.Unmarshal(doc["model"], &model) != nil || !a.gateway.allowedModel(model) {

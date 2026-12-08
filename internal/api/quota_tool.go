@@ -337,12 +337,12 @@ func (h *ConnectedHandler) NativeTool(w http.ResponseWriter, r *http.Request) {
 		if status >= 200 && status < 300 {
 			obsErr := primLease.Observe(r.Context(), execution.Observation{Source: "upstream", Counters: counters, Cumulative: true, Terminal: true})
 			if obsErr == nil {
-				_ = primLease.Finish(r.Context(), execution.Result{StatusCode: status, ResponseComplete: true, Terminal: true})
+				_ = finishLease(r.Context(), usageledger.PlaneMCP, primLease, execution.Result{StatusCode: status, ResponseComplete: true, Terminal: true})
 			} else {
-				_ = primLease.Finish(r.Context(), execution.Result{StatusCode: status, Err: obsErr})
+				_ = finishLease(r.Context(), usageledger.PlaneMCP, primLease, execution.Result{StatusCode: status, Err: obsErr})
 			}
 		} else {
-			_ = primLease.Finish(r.Context(), execution.Result{
+			_ = finishLease(r.Context(), usageledger.PlaneMCP, primLease, execution.Result{
 				StatusCode: status,
 				NotSent:    !connected(),
 				Err:        fmt.Errorf("primitive failed with status %d", status),

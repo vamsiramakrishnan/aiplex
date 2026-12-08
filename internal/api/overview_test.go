@@ -487,3 +487,13 @@ func TestOverviewSubjectIDQueryForm(t *testing.T) {
 		t.Fatalf("unknown agent = %d", w.Code)
 	}
 }
+
+func TestOverviewSinceRejectsOverflowingDays(t *testing.T) {
+	f := newOverviewFixture(t)
+	for _, since := range []string{"106752d", "213504d", "9999999999d"} {
+		w := f.get("/api/v1/overview/subjects?kind=user&since=" + since)
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("GET subjects?since=%s = %d, want 400: %s", since, w.Code, w.Body.String())
+		}
+	}
+}

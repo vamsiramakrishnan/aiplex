@@ -9,7 +9,6 @@ import (
 	"mime/multipart"
 	"os"
 	"sort"
-	"strings"
 )
 
 // Multipart uploads (audio files, image edits, batch input files) are relayed
@@ -209,13 +208,9 @@ func spoolMultipart(body io.Reader, contentType string, limit int64) (*spooledUp
 		upload.Close()
 		return nil, err
 	}
-	for key := range upload.fields {
-		for _, reserved := range []string{"model", "stream", "purpose", "n"} {
-			if strings.EqualFold(key, reserved) && key != reserved {
-				upload.Close()
-				return nil, &providerRequestError{status: 403, code: "FORBIDDEN", message: "ambiguous security field spelling"}
-			}
-		}
+	if err := rejectCaseVariants(upload.fields, "model", "stream", "purpose", "n"); err != nil {
+		upload.Close()
+		return nil, err
 	}
 	return upload, nil
 }

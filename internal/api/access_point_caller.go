@@ -18,6 +18,29 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/toolpolicy"
 )
 
+// CallerKind classifies a verified caller across access points, policies, and
+// Envoy ext_authz headers.
+type CallerKind string
+
+const (
+	CallerKindAgent  CallerKind = CallerAgent
+	CallerKindUser   CallerKind = CallerUser
+	CallerKindClient CallerKind = CallerClient
+)
+
+// CallerKindOf derives CallerKind strictly from verified identity fields and a
+// tenant-verified ClientPlex registration ID (never an unregistered OAuth azp).
+func CallerKindOf(identity *models.WIFIdentity, registeredClientID string) CallerKind {
+	switch {
+	case identity == nil || identity.ActorID != "" || !identity.IsWorkforce:
+		return CallerKindAgent
+	case registeredClientID != "":
+		return CallerKindClient
+	default:
+		return CallerKindUser
+	}
+}
+
 // accessPointCaller is derived only from the verified identity and saved
 // tenant resources.
 type accessPointCaller struct {
@@ -25,6 +48,30 @@ type accessPointCaller struct {
 	// ClientID is a ClientPlex registration id equal to the verified token's
 	// authorized party (azp), or empty when no registration matches.
 	ClientID string
+}
+
+// resolveCallerIdentity resolves CallerKind and ClientID strictly from the
+// verified identity and saved ClientPlex registrations in tenant.
+func resolveCallerIdentity(ctx context.Context, store resources.Store, tenant string, identity *models.WIFIdentity) (accessPointCaller, error) {
+	if identity == nil || identity.PrincipalID == "" {
+		return accessPointCaller{}, fmt.Errorf("verified identity required")
+	}
+	caller := accessPointCaller{}
+	if azp := identity.AuthorizedParty; store != nil && tenant != "" && azp != "" && len(azp) <= 256 {
+		record, err := store.Get(ctx, tenant, clientplex.Kind, azp)
+		switch {
+		case err == nil:
+			var registration clientplex.Registration
+			if json.Unmarshal(record.Spec, &registration) == nil && registration.ID == azp && record.TenantID == tenant {
+				caller.ClientID = azp
+			}
+		case errors.Is(err, resources.ErrNotFound):
+		default:
+			return accessPointCaller{}, err
+		}
+	}
+	caller.Kind = string(CallerKindOf(identity, caller.ClientID))
+	return caller, nil
 }
 
 // resolveAccessPointCaller derives caller_kind:
@@ -38,32 +85,11 @@ type accessPointCaller struct {
 // user presenting a registered client is still attributed to it. A public
 // OAuth client id is attribution, not a security boundary.
 func (h *ConnectedHandler) resolveAccessPointCaller(ctx context.Context, tenant string, identity *models.WIFIdentity) (accessPointCaller, error) {
-	if identity == nil || identity.PrincipalID == "" {
-		return accessPointCaller{}, fmt.Errorf("verified identity required")
+	var store resources.Store
+	if h != nil {
+		store = h.Store
 	}
-	caller := accessPointCaller{}
-	if azp := identity.AuthorizedParty; azp != "" && len(azp) <= 256 {
-		record, err := h.Store.Get(ctx, tenant, clientplex.Kind, azp)
-		switch {
-		case err == nil:
-			var registration clientplex.Registration
-			if json.Unmarshal(record.Spec, &registration) == nil && registration.ID == azp && record.TenantID == tenant {
-				caller.ClientID = azp
-			}
-		case errors.Is(err, resources.ErrNotFound):
-		default:
-			return accessPointCaller{}, err
-		}
-	}
-	switch {
-	case identity.ActorID != "" || !identity.IsWorkforce:
-		caller.Kind = CallerAgent
-	case caller.ClientID != "":
-		caller.Kind = CallerClient
-	default:
-		caller.Kind = CallerUser
-	}
-	return caller, nil
+	return resolveCallerIdentity(ctx, store, tenant, identity)
 }
 
 // identityGroups returns the verified groups of the principal, or nil when

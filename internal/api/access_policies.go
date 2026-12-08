@@ -44,7 +44,6 @@ type compiledPolicySnapshot struct {
 	useVersion  bool
 	version     uint64
 	fingerprint string
-	policies    []accesspolicy.Policy
 	compiled    []*accesspolicy.CompiledPolicy
 }
 
@@ -77,7 +76,6 @@ func buildCompiledPolicySnapshot(records []resources.Record, useVersion bool, ve
 	if len(records) == 0 {
 		return compiledPolicySnapshot{useVersion: useVersion, version: ver, fingerprint: fp}, nil
 	}
-	policies := make([]accesspolicy.Policy, 0, len(records))
 	compiled := make([]*accesspolicy.CompiledPolicy, 0, len(records))
 	for _, rec := range records {
 		policy, cp, err := accesspolicy.CompileRawPolicy(rec.Spec)
@@ -85,17 +83,14 @@ func buildCompiledPolicySnapshot(records []resources.Record, useVersion bool, ve
 			return compiledPolicySnapshot{}, fmt.Errorf("stored access policy %q is invalid: %w", rec.ID, err)
 		}
 		if policy.ID == "" {
-			policy.ID = rec.ID
 			cp.Policy.ID = rec.ID
 		}
-		policies = append(policies, policy)
 		compiled = append(compiled, cp)
 	}
 	return compiledPolicySnapshot{
 		useVersion:  useVersion,
 		version:     ver,
 		fingerprint: fp,
-		policies:    policies,
 		compiled:    compiled,
 	}, nil
 }
@@ -169,14 +164,6 @@ func (h *ConnectedHandler) compiledAccessPolicies(ctx context.Context, tenant st
 	return snap.compiled, nil
 }
 
-func (h *ConnectedHandler) accessPolicies(ctx context.Context, tenant string) ([]accesspolicy.Policy, error) {
-	snap, err := h.accessPolicySnapshot(ctx, tenant)
-	if err != nil {
-		return nil, err
-	}
-	return snap.policies, nil
-}
-
 func (h *ConnectedHandler) accessPolicyCaller(r *http.Request) accesspolicy.Caller {
 	var caller accesspolicy.Caller
 	if r == nil {
@@ -202,10 +189,8 @@ func (h *ConnectedHandler) accessPolicyCaller(r *http.Request) accesspolicy.Call
 		}
 		if call != nil && call.CallerKind != "" {
 			caller.Kind = call.CallerKind
-		} else if identity.ActorID != "" || !identity.IsWorkforce {
-			caller.Kind = CallerAgent
 		} else {
-			caller.Kind = CallerUser
+			caller.Kind = string(CallerKindOf(identity, ""))
 		}
 		if view, known := auth.VerifiedIdentityGroups(identity, time.Now()); known {
 			caller.GroupsKnown = true
@@ -909,21 +894,6 @@ func skillVisibleCompiledByAccessPolicy(
 	return accesspolicy.VisibleCompiled(ctx, compiled, skillEvalInput(tenant, caller, skill, nil, ap, now))
 }
 
-func skillVisibleByAccessPolicy(
-	ctx context.Context,
-	policies []accesspolicy.Policy,
-	tenant string,
-	caller sharing.Caller,
-	skill accesspolicy.SkillFacts,
-	ap *AccessPoint,
-	now time.Time,
-) bool {
-	if len(policies) == 0 {
-		return true
-	}
-	return accesspolicy.Visible(ctx, policies, skillEvalInput(tenant, caller, skill, nil, ap, now))
-}
-
 func (h *ConnectedHandler) evaluateAgentAccessPolicy(
 	ctx context.Context,
 	tenant string,
@@ -971,21 +941,6 @@ func agentVisibleCompiledByAccessPolicy(
 		return true
 	}
 	return accesspolicy.VisibleCompiled(ctx, compiled, agentEvalInput(tenant, caller, agent, nil, ap, now))
-}
-
-func agentVisibleByAccessPolicy(
-	ctx context.Context,
-	policies []accesspolicy.Policy,
-	tenant string,
-	caller sharing.Caller,
-	agent accesspolicy.AgentFacts,
-	ap *AccessPoint,
-	now time.Time,
-) bool {
-	if len(policies) == 0 {
-		return true
-	}
-	return accesspolicy.Visible(ctx, policies, agentEvalInput(tenant, caller, agent, nil, ap, now))
 }
 
 func (h *ConnectedHandler) evaluateDirectAgentAccessPolicy(

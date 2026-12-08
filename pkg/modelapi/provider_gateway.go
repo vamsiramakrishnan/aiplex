@@ -431,12 +431,8 @@ func (g *Gateway) validateProviderBody(ctx context.Context, owner Owner, op Oper
 	if json.Unmarshal(body, &doc) != nil || doc == nil {
 		return nil, badRequest("a native JSON object is required")
 	}
-	for key := range doc {
-		for _, reserved := range []string{"model", "stream", "stream_options", "previous_response_id", "conversation", "modelId", "input"} {
-			if strings.EqualFold(key, reserved) && key != reserved {
-				return nil, forbidden("ambiguous security field spelling")
-			}
-		}
+	if err := rejectCaseVariants(doc, "model", "stream", "stream_options", "previous_response_id", "conversation", "modelId", "input"); err != nil {
+		return nil, err
 	}
 	if format == FormatBedrockConverse || format == FormatBedrockInvoke {
 		// The model is the path segment; a body model selector is not part of
@@ -518,12 +514,8 @@ func (g *Gateway) checkResponsesInputItemReferences(ctx context.Context, owner O
 		if item == nil {
 			continue
 		}
-		for key := range item {
-			for _, reserved := range []string{"type", "id", "item_reference"} {
-				if strings.EqualFold(key, reserved) && key != reserved {
-					return forbidden("ambiguous security field spelling")
-				}
-			}
+		if err := rejectCaseVariants(item, "type", "id", "item_reference"); err != nil {
+			return err
 		}
 		var itemType string
 		if tRaw := item["type"]; tRaw != nil && !bytes.Equal(bytes.TrimSpace(tRaw), []byte("null")) {

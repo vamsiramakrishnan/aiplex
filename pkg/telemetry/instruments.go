@@ -34,6 +34,7 @@ type Instruments struct {
 	unknownUsage           metric.Int64Counter
 	usageRecordWriteFailed metric.Int64Counter
 	quotaDenials           metric.Int64Counter
+	quotaLeaseFinishFailed metric.Int64Counter
 	upstreamErrors         metric.Int64Counter
 	otlpIngest             metric.Int64Counter
 	tagRejected            metric.Int64Counter
@@ -84,6 +85,7 @@ func newInstruments(m metric.Meter) *Instruments {
 		unknownUsage:           counter(MetricUnknownUsage, "{exchange}", "Managed exchanges whose usage is unknown or not final (aiplex.usage.bound); their tokens are not in the token counters."),
 		usageRecordWriteFailed: counter(MetricUsageRecordWriteFailed, "{record}", "Usage ledger records that failed to persist, by plane and bounded failure reason."),
 		quotaDenials:           counter(MetricQuotaDenials, "{exchange}", "Managed exchanges refused by quota admission."),
+		quotaLeaseFinishFailed: counter(MetricQuotaLeaseFinishFailed, "{lease}", "Quota lease settlements that failed to finish, by bounded plane label."),
 		upstreamErrors:         counter(MetricUpstreamErrors, "{exchange}", "Managed exchanges that ended in an error or incomplete (upstream errors passed through included), by error.type."),
 		otlpIngest:             counter(MetricOTLPIngest, "{record}", "Records, data points and spans received over OTLP from harnesses, by signal, harness and outcome (recorded, duplicate, rejected, dropped, forwarded)."),
 		tagRejected:            counter(MetricTagRejected, "{tag}", "Record tags not stored, by reason (not_allowed, invalid, overflow)."),
@@ -118,6 +120,20 @@ func (in *Instruments) RecordUsageWriteFailed(ctx context.Context, plane, reason
 		attribute.String(AttrWriteFailurePlane, plane),
 		attribute.String(AttrWriteFailureReason, reason),
 	))
+}
+
+// RecordQuotaLeaseFinishFailed counts one failed quota lease settlement under
+// a strictly bounded plane label (never tenant, principal, attempt, or error text).
+func (in *Instruments) RecordQuotaLeaseFinishFailed(ctx context.Context, plane string) {
+	if in == nil {
+		return
+	}
+	switch plane {
+	case usageledger.PlaneLLM, usageledger.PlaneMCP, usageledger.PlaneA2A, usageledger.PlaneSkills:
+	default:
+		plane = "unknown"
+	}
+	in.quotaLeaseFinishFailed.Add(ctx, 1, metric.WithAttributes(attribute.String(AttrQuotaLeasePlane, plane)))
 }
 
 // RecordOTLP counts n received OTLP items. harness is a bounded label

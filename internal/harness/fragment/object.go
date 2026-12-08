@@ -49,6 +49,8 @@ func (o *Object) Child(key string) (*Object, error) {
 	return c, nil
 }
 
+const maxFragmentJSONDepth = 128
+
 // ParseObject parses a JSON document whose top level must be an object. An
 // empty document is an empty object.
 func ParseObject(data []byte) (*Object, error) {
@@ -57,7 +59,7 @@ func ParseObject(data []byte) (*Object, error) {
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
-	v, err := decodeValue(dec)
+	v, err := decodeValue(dec, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -71,7 +73,7 @@ func ParseObject(data []byte) (*Object, error) {
 	return o, nil
 }
 
-func decodeValue(dec *json.Decoder) (any, error) {
+func decodeValue(dec *json.Decoder, depth int) (any, error) {
 	tok, err := dec.Token()
 	if err != nil {
 		return nil, err
@@ -79,6 +81,9 @@ func decodeValue(dec *json.Decoder) (any, error) {
 	d, isDelim := tok.(json.Delim)
 	if !isDelim {
 		return tok, nil
+	}
+	if depth >= maxFragmentJSONDepth {
+		return nil, fmt.Errorf("JSON nesting exceeds maximum depth (%d)", maxFragmentJSONDepth)
 	}
 	switch d {
 	case '{':
@@ -89,7 +94,7 @@ func decodeValue(dec *json.Decoder) (any, error) {
 				return nil, err
 			}
 			key := kt.(string)
-			v, err := decodeValue(dec)
+			v, err := decodeValue(dec, depth+1)
 			if err != nil {
 				return nil, err
 			}
@@ -102,7 +107,7 @@ func decodeValue(dec *json.Decoder) (any, error) {
 	case '[':
 		arr := []any{}
 		for dec.More() {
-			v, err := decodeValue(dec)
+			v, err := decodeValue(dec, depth+1)
 			if err != nil {
 				return nil, err
 			}

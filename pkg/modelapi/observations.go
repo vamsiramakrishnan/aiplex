@@ -851,16 +851,3 @@ func (g *Gateway) observeSSEFrame(ctx context.Context, owner Owner, op Operation
 	}
 	return nil
 }
-
-func (g *Gateway) observeSSE(ctx context.Context, owner Owner, op Operation, event []byte) error {
-	seenTerminal, seenDone, seenError := false, false, false
-	var pending *UsageObservation
-	if err := g.observeSSEFrame(ctx, owner, op, event, &seenTerminal, &seenDone, &seenError, &pending); err != nil {
-		return err
-	}
-	if pending != nil {
-		pending.Terminal = !seenError && seenTerminal
-		g.emitLegacy(ctx, owner, pending)
-	}
-	return nil
-}

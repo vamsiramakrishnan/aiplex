@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/vamsiramakrishnan/aiplex/internal/auth"
@@ -190,15 +192,85 @@ func TestPersistentAuditMiddlewareAndSIEMExport(t *testing.T) {
 		t.Fatalf("expected 0 events for beta tenant, got %d", len(betaPage.Events))
 	}
 
-	// SIEM NDJSON export returns application/x-ndjson.
+	// SIEM NDJSON export returns application/x-ndjson with a complete trailer.
 	expReq := withTenantIdentity(httptest.NewRequest(http.MethodGet, "/api/v1/audit/export", nil), "alice", "acme", models.RoleAdmin)
 	expRec := httptest.NewRecorder()
 	r.ServeHTTP(expRec, expReq)
 	if expRec.Code != http.StatusOK || !strings.Contains(expRec.Header().Get("Content-Type"), "application/x-ndjson") {
 		t.Fatalf("GET /api/v1/audit/export = %d ct=%q", expRec.Code, expRec.Header().Get("Content-Type"))
 	}
-	if !strings.Contains(expRec.Body.String(), `"resource_id":"eng-usd"`) {
-		t.Fatalf("NDJSON missing event: %s", expRec.Body.String())
+	if !strings.Contains(expRec.Body.String(), `"resource_id":"eng-usd"`) || !strings.Contains(expRec.Body.String(), `"export_status":"complete"`) {
+		t.Fatalf("NDJSON missing event or complete trailer: %s", expRec.Body.String())
+	}
+}
+
+type failingAuditStore struct {
+	listFn func(ctx context.Context, tenant string, f audit.Filter) (audit.Page, error)
+}
+
+func (s failingAuditStore) Append(context.Context, audit.Event) error { return nil }
+func (s failingAuditStore) List(ctx context.Context, tenant string, f audit.Filter) (audit.Page, error) {
+	return s.listFn(ctx, tenant, f)
+}
+
+func TestAuditExportFailClosedAndStreamTrailer(t *testing.T) {
+	tr := fixedTenantResolver("acme")
+
+	// Nil store -> 503 for both List and Export.
+	nilH := &AuditHandler{Store: nil, Tenant: tr}
+	nilR := chi.NewRouter()
+	nilH.Mount(nilR)
+	for _, path := range []string{"/audit", "/audit/export"} {
+		req := withTenantIdentity(httptest.NewRequest(http.MethodGet, path, nil), "alice", "acme", models.RoleAdmin)
+		rec := httptest.NewRecorder()
+		nilR.ServeHTTP(rec, req)
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("GET %s with nil store = %d, want 503 (%s)", path, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Page-1 error -> 503 without partial NDJSON headers.
+	p1FailH := &AuditHandler{
+		Tenant: tr,
+		Store: failingAuditStore{listFn: func(context.Context, string, audit.Filter) (audit.Page, error) {
+			return audit.Page{}, errors.New("db down")
+		}},
+	}
+	p1R := chi.NewRouter()
+	p1FailH.Mount(p1R)
+	p1Rec := httptest.NewRecorder()
+	p1R.ServeHTTP(p1Rec, withTenantIdentity(httptest.NewRequest(http.MethodGet, "/audit/export", nil), "alice", "acme", models.RoleAdmin))
+	if p1Rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("page-1 fail = %d, want 503 (%s)", p1Rec.Code, p1Rec.Body.String())
+	}
+
+	// Page-2 error -> 200 with page-1 event and error trailer line.
+	p2FailH := &AuditHandler{
+		Tenant: tr,
+		Store: failingAuditStore{listFn: func(_ context.Context, _ string, f audit.Filter) (audit.Page, error) {
+			if f.Cursor == "" {
+				return audit.Page{
+					Events:     []audit.Event{{ID: "aud_1", TenantID: "acme", Timestamp: time.Unix(100, 0).UTC(), Method: http.MethodPut, Path: "/api/v1/budgets/b1", Action: "upsert", ResourceKind: "budget", PrincipalID: "alice", StatusCode: 200}},
+					NextCursor: "cur-2",
+				}, nil
+			}
+			return audit.Page{}, errors.New("page 2 boom")
+		}},
+	}
+	p2R := chi.NewRouter()
+	p2FailH.Mount(p2R)
+	p2Rec := httptest.NewRecorder()
+	p2R.ServeHTTP(p2Rec, withTenantIdentity(httptest.NewRequest(http.MethodGet, "/audit/export", nil), "alice", "acme", models.RoleAdmin))
+	if p2Rec.Code != http.StatusOK {
+		t.Fatalf("page-2 fail = %d, want 200 (%s)", p2Rec.Code, p2Rec.Body.String())
+	}
+	lines := strings.Split(strings.TrimSpace(p2Rec.Body.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 NDJSON lines (1 event + error trailer), got %d: %s", len(lines), p2Rec.Body.String())
+	}
+	var trailer audit.ExportTrailer
+	if err := json.Unmarshal([]byte(lines[1]), &trailer); err != nil || trailer.ExportStatus != audit.ExportStatusError || trailer.Events != 1 || trailer.NextCursor != "cur-2" {
+		t.Fatalf("unexpected error trailer: err=%v trailer=%+v", err, trailer)
 	}
 }
 

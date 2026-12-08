@@ -31,7 +31,10 @@ func TestIdentityConstructorRequiresIAPVerifierAndAudience(t *testing.T) {
 
 func TestConnectedConstructorWiresMandatoryAccessPoint(t *testing.T) {
 	for _, required := range []bool{false, true} {
-		h, _, err := connectedHandlers(resources.NewMemoryStore(), nil, &config.Config{RequireAccessPoint: required})
+		h, _, err := connectedHandlers(connectedDeps{
+			Store:  resources.NewMemoryStore(),
+			Config: &config.Config{RequireAccessPoint: required},
+		})
 		if err != nil || h.RequireAccessPoint != required {
 			t.Fatalf("mandatory access-point flag not wired: %v", err)
 		}

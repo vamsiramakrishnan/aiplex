@@ -162,8 +162,8 @@ func TestLLM_UsageTracking(t *testing.T) {
 
 	var record models.UsageRecord
 	json.NewDecoder(w.Body).Decode(&record)
-	if record.TotalTokens != 1500 {
-		t.Errorf("expected 1500 total tokens, got %d", record.TotalTokens)
+	if record.TotalTokens == nil || *record.TotalTokens != 1500 {
+		t.Errorf("expected 1500 total tokens, got %v", record.TotalTokens)
 	}
 	if record.CostUSD == 0 {
 		t.Error("expected auto-calculated cost")

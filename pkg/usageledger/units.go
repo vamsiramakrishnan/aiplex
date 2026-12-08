@@ -221,10 +221,6 @@ func isHeldTokenCounter(name string) bool {
 	return false
 }
 
-func (u *UnitUsage) validate() error {
-	return u.validateWith(MaxRecordTokens)
-}
-
 func (u *UnitUsage) validateWith(maxTokens int64) error {
 	if maxTokens <= 0 {
 		maxTokens = MaxRecordTokens

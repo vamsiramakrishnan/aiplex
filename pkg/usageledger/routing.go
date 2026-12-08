@@ -68,10 +68,6 @@ func (a Attempt) validate() error {
 	return nil
 }
 
-func (r Record) validateRouting() error {
-	return r.validateRoutingWith(ValidationOptions{})
-}
-
 func (r Record) validateRoutingWith(opts ValidationOptions) error {
 	if len(r.Attempts) > MaxAttempts {
 		return invalid("at most %d attempts", MaxAttempts)

@@ -118,20 +118,3 @@ func jwtExpiry(tok string) (time.Time, bool) {
 	}
 	return time.Unix(claims.Exp, 0), true
 }
-
-// jwtClaims reads display claims of a JWT without verifying it.
-func jwtClaims(tok string) map[string]any {
-	parts := strings.Split(tok, ".")
-	if len(parts) != 3 {
-		return nil
-	}
-	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return nil
-	}
-	var claims map[string]any
-	if json.Unmarshal(raw, &claims) != nil {
-		return nil
-	}
-	return claims
-}

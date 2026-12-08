@@ -149,7 +149,7 @@ func (h *AuditHandler) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h.Store == nil {
-		JSON(w, http.StatusOK, audit.Page{Events: []audit.Event{}})
+		Error(w, r, http.StatusServiceUnavailable, "AUDIT_UNAVAILABLE", "audit store unavailable")
 		return
 	}
 	f, err := h.parseFilter(r)
@@ -177,13 +177,29 @@ func (h *AuditHandler) Export(w http.ResponseWriter, r *http.Request) {
 		Error(w, r, http.StatusForbidden, "TENANT_REQUIRED", err.Error())
 		return
 	}
+	if h.Store == nil {
+		Error(w, r, http.StatusServiceUnavailable, "AUDIT_UNAVAILABLE", "audit store unavailable")
+		return
+	}
 	f, err := h.parseFilter(r)
 	if err != nil {
 		Error(w, r, http.StatusBadRequest, "INVALID_FILTER", err.Error())
 		return
 	}
+	f.Limit = audit.MaxLimit
+	firstPage, err := h.Store.List(r.Context(), tenantID, f)
+	if errors.Is(err, audit.ErrInvalidFilter) {
+		Error(w, r, http.StatusBadRequest, "INVALID_FILTER", err.Error())
+		return
+	}
+	if err != nil {
+		Error(w, r, http.StatusServiceUnavailable, "AUDIT_UNAVAILABLE", "could not export audit log")
+		return
+	}
 	w.Header().Set("Content-Type", "application/x-ndjson")
 	w.Header().Set("Content-Disposition", `attachment; filename="aiplex-audit-`+tenantID+`.ndjson"`)
 	w.WriteHeader(http.StatusOK)
-	_, _ = audit.ExportNDJSON(r.Context(), h.Store, tenantID, f, w)
+	if _, err := audit.WriteExportNDJSON(r.Context(), h.Store, tenantID, f, firstPage, w); err != nil {
+		log.Error().Err(err).Str("tenant_id", tenantID).Str("request_id", GetRequestID(r.Context())).Msg("audit export interrupted")
+	}
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -103,11 +104,86 @@ func TestMemoryStorePaginationFilterAndExport(t *testing.T) {
 		t.Fatalf("export got (%d, %v), want (3, nil)", n, err)
 	}
 	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
-	if len(lines) != 3 {
-		t.Fatalf("expected 3 NDJSON lines, got %d", len(lines))
+	if len(lines) != 4 {
+		t.Fatalf("expected 4 NDJSON lines (3 events + trailer), got %d: %s", len(lines), buf.String())
 	}
 	var decoded Event
 	if err := json.Unmarshal([]byte(lines[0]), &decoded); err != nil || decoded.TenantID != "t1" {
 		t.Fatalf("bad ndjson line: %v (%+v)", err, decoded)
+	}
+	var trailer ExportTrailer
+	if err := json.Unmarshal([]byte(lines[3]), &trailer); err != nil || trailer.ExportStatus != ExportStatusComplete || trailer.Events != 3 {
+		t.Fatalf("bad complete trailer: %v (%+v)", err, trailer)
+	}
+}
+
+type stubAuditStore struct {
+	listFn func(ctx context.Context, tenant string, f Filter) (Page, error)
+}
+
+func (s stubAuditStore) Append(context.Context, Event) error { return nil }
+func (s stubAuditStore) List(ctx context.Context, tenant string, f Filter) (Page, error) {
+	return s.listFn(ctx, tenant, f)
+}
+
+func TestExportNDJSONStatusTrailersAndFailures(t *testing.T) {
+	ctx := context.Background()
+
+	// Nil store fails closed with ErrStoreUnavailable and writes nothing.
+	var nilBuf bytes.Buffer
+	if n, err := ExportNDJSON(ctx, nil, "t1", Filter{}, &nilBuf); !errors.Is(err, ErrStoreUnavailable) || n != 0 || nilBuf.Len() != 0 {
+		t.Fatalf("nil store export = (%d, %v, %q), want (0, ErrStoreUnavailable, empty)", n, err, nilBuf.String())
+	}
+
+	// Page-2 failure writes page-1 events followed by error trailer and returns err.
+	page2Err := errors.New("db read timeout")
+	storePage2Fail := stubAuditStore{
+		listFn: func(_ context.Context, _ string, f Filter) (Page, error) {
+			if f.Cursor == "" {
+				return Page{
+					Events:     []Event{{ID: "e2", TenantID: "t1", Timestamp: time.Unix(100, 0).UTC(), Method: http.MethodPut, Path: "/api/v1/budgets/b1", Action: "upsert", ResourceKind: "budget", PrincipalID: "alice", StatusCode: 200}},
+					NextCursor: "cur-p2",
+				}, nil
+			}
+			return Page{}, page2Err
+		},
+	}
+	var errBuf bytes.Buffer
+	n, err := ExportNDJSON(ctx, storePage2Fail, "t1", Filter{}, &errBuf)
+	if !errors.Is(err, page2Err) || n != 1 {
+		t.Fatalf("page2 failure = (%d, %v), want (1, page2Err)", n, err)
+	}
+	lines := strings.Split(strings.TrimSpace(errBuf.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 lines (1 event + error trailer), got %d: %s", len(lines), errBuf.String())
+	}
+	var errTrailer ExportTrailer
+	if err := json.Unmarshal([]byte(lines[1]), &errTrailer); err != nil || errTrailer.ExportStatus != ExportStatusError || errTrailer.Events != 1 || errTrailer.NextCursor != "cur-p2" || errTrailer.Error == "" {
+		t.Fatalf("unexpected error trailer: err=%v trailer=%+v", err, errTrailer)
+	}
+	if strings.Contains(errTrailer.Error, "db read timeout") {
+		t.Fatalf("error trailer leaked raw store error: %+v", errTrailer)
+	}
+
+	// Truncation at cap emits truncated trailer with resume cursor.
+	firstPage := Page{
+		Events: []Event{
+			{ID: "e3", TenantID: "t1", Timestamp: time.Unix(300, 0).UTC(), Method: http.MethodPut, Path: "/api/v1/budgets/b3", Action: "upsert", ResourceKind: "budget", PrincipalID: "alice", StatusCode: 200},
+			{ID: "e2", TenantID: "t1", Timestamp: time.Unix(200, 0).UTC(), Method: http.MethodPut, Path: "/api/v1/budgets/b2", Action: "upsert", ResourceKind: "budget", PrincipalID: "alice", StatusCode: 200},
+		},
+		NextCursor: "cur-next",
+	}
+	var truncBuf bytes.Buffer
+	written, err := writeExportNDJSONWithCap(ctx, stubAuditStore{}, "t1", Filter{}, firstPage, &truncBuf, 1)
+	if err != nil || written != 1 {
+		t.Fatalf("capped export = (%d, %v), want (1, nil)", written, err)
+	}
+	truncLines := strings.Split(strings.TrimSpace(truncBuf.String()), "\n")
+	if len(truncLines) != 2 {
+		t.Fatalf("expected 2 lines (1 event + truncated trailer), got %d: %s", len(truncLines), truncBuf.String())
+	}
+	var truncTrailer ExportTrailer
+	if err := json.Unmarshal([]byte(truncLines[1]), &truncTrailer); err != nil || truncTrailer.ExportStatus != ExportStatusTruncated || truncTrailer.Events != 1 || truncTrailer.NextCursor == "" {
+		t.Fatalf("unexpected truncated trailer: err=%v trailer=%+v", err, truncTrailer)
 	}
 }

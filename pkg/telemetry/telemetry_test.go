@@ -171,12 +171,13 @@ func TestMetricsAreBoundedAndServedAsPrometheusText(t *testing.T) {
 	Metrics().RecordExchange(context.Background(), Exchange{Plane: usageledger.PlaneLLM, OperationName: OpChat, ProviderName: ProviderOpenAI, RequestModel: "m", AccessPointID: "ap", CallerKind: "user", PrincipalID: "alice@example.com", RequestID: "req-1", RecordID: "ul_x", Status: "ok", Duration: time.Second, Usage: &usageledger.Usage{InputTokens: usageledger.Int64(3), OutputTokens: usageledger.Int64(2)}, Cost: cost})
 	Metrics().RecordExchange(context.Background(), Exchange{Plane: usageledger.PlaneLLM, OperationName: OpChat, RequestModel: "m", Status: "denied", ErrorType: "quota_budget_exhausted", QuotaDenied: true, Cost: usageledger.UnknownCost()})
 	Metrics().RecordUsageWriteFailed(context.Background(), usageledger.PlaneLLM, usageledger.WriteFailureStoreError)
+	Metrics().RecordQuotaLeaseFinishFailed(context.Background(), usageledger.PlaneMCP)
 	Metrics().RecordHTTP(context.Background(), "GET", "/healthz", 200, 0.01)
 	rec := httptest.NewRecorder()
 	tel.MetricsHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	body, _ := io.ReadAll(rec.Body)
 	text := string(body)
-	for _, want := range []string{"gen_ai_client_inference_usage_input_tokens", "gen_ai_client_inference_duration_seconds", "aiplex_usage_cost", `aiplex_cost_currency="USD"`, "aiplex_usage_unknown_cost", "aiplex_usage_record_write_failed_total", `plane="llmplex"`, `reason="store_error"`, "aiplex_quota_denials", "http_server_request_duration_seconds"} {
+	for _, want := range []string{"gen_ai_client_inference_usage_input_tokens", "gen_ai_client_inference_duration_seconds", "aiplex_usage_cost", `aiplex_cost_currency="USD"`, "aiplex_usage_unknown_cost", "aiplex_usage_record_write_failed_total", "aiplex_quota_lease_finish_failed_total", `plane="llmplex"`, `reason="store_error"`, "aiplex_quota_denials", "http_server_request_duration_seconds"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("metrics lack %s:\n%s", want, text)
 		}

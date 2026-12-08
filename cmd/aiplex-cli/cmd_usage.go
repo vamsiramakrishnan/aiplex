@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"os"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -146,34 +145,15 @@ func (f *usageFilterFlags) filter(now time.Time) (aiplex.UsageFilter, error) {
 	return out, nil
 }
 
-var usageDurationPattern = regexp.MustCompile(`^(\d+)([smhdw])$`)
-
 // parseUsageTime accepts "" (unset), a relative duration meaning that long
 // before now (30m, 24h, 7d, 2w, or any Go duration), or an RFC3339 timestamp.
 func parseUsageTime(value string, now time.Time) (time.Time, error) {
-	value = strings.TrimSpace(value)
-	if value == "" {
-		return time.Time{}, nil
-	}
-	if m := usageDurationPattern.FindStringSubmatch(value); m != nil {
-		n, err := strconv.ParseInt(m[1], 10, 32)
-		if err != nil || n == 0 {
-			return time.Time{}, fmt.Errorf("duration %q must be positive and fit in range", value)
-		}
-		unit := map[string]time.Duration{"s": time.Second, "m": time.Minute, "h": time.Hour, "d": 24 * time.Hour, "w": 7 * 24 * time.Hour}[m[2]]
-		return now.Add(-time.Duration(n) * unit).UTC(), nil
-	}
-	if d, err := time.ParseDuration(value); err == nil {
-		if d <= 0 {
-			return time.Time{}, fmt.Errorf("duration %q must be positive", value)
-		}
-		return now.Add(-d).UTC(), nil
-	}
-	t, err := time.Parse(time.RFC3339Nano, value)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("%q is neither a duration (24h, 7d) nor an RFC3339 timestamp", value)
-	}
-	return t.UTC(), nil
+	return usageledger.ParseSince(value, now, usageledger.ParseSinceOptions{
+		AllowEmpty:    true,
+		AllowAllUnits: true,
+		RFC3339Layout: time.RFC3339Nano,
+		UTC:           true,
+	})
 }
 
 func usageCmd() *cobra.Command {
