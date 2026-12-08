@@ -373,3 +373,73 @@ func TestOTLPTagsFromTheAllowlistedHeader(t *testing.T) {
 
 // usageFailingStore is defined in usage_test.go.
 var _ usageledger.Store = usageFailingStore{}
+
+func TestOTLPAllowlistedSkillMetricsRecordIdempotentlyAndBoundDataPoints(t *testing.T) {
+	o := newOTLPHarness(t)
+	tags, err := NewTagPolicy([]string{"experiment"}, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.h.Tags = tags
+	o.h.MaxRecords = 4
+
+	payload := `{
+		"resourceMetrics": [{
+			"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "codex"}}]},
+			"scopeMetrics": [{
+				"metrics": [
+					{
+						"name": "claude_code.token.usage",
+						"sum": {"aggregationTemporality": 1, "isMonotonic": true, "dataPoints": [{"asInt": "500", "timeUnixNano": "1794312000000000000"}]}
+					},
+					{
+						"name": "codex.skill.injected",
+						"sum": {"aggregationTemporality": 1, "isMonotonic": true, "dataPoints": [
+							{"asInt": "3", "startTimeUnixNano": "1794311995000000000", "timeUnixNano": "1794312000000000000", "attributes": [{"key": "skill", "value": {"stringValue": "pstack"}}, {"key": "invoke_type", "value": {"stringValue": "explicit"}}]},
+							{"asInt": "1", "timeUnixNano": "1794312000000000000", "attributes": [{"key": "invoke_type", "value": {"stringValue": "implicit"}}]}
+						]}
+					}
+				]
+			}]
+		}]
+	}`
+
+	header := func(r *http.Request) { r.Header.Set(TagsHeader, "experiment=skill-a") }
+	w := o.post(t, o.h.Metrics, "application/json", []byte(payload), header)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), `"rejectedDataPoints":"1"`) && !strings.Contains(w.Body.String(), `"rejectedDataPoints":1`) {
+		t.Fatalf("expected partial success rejectedDataPoints=1, got %s", w.Body.String())
+	}
+	recs := o.records(t)
+	if len(recs) != 1 || recs[0].Operation != "codex.skill.injected" || recs[0].Requests != 3 || recs[0].Tags["experiment"] != "skill-a" {
+		t.Fatalf("unexpected records: %+v", recs)
+	}
+	// Retry must be idempotent.
+	w2 := o.post(t, o.h.Metrics, "application/json", []byte(payload), header)
+	if w2.Code != http.StatusOK || len(o.records(t)) != 1 {
+		t.Fatalf("retry duplicated metric record: code=%d len=%d", w2.Code, len(o.records(t)))
+	}
+
+	// Single metric descriptor with > MaxRecords datapoints (5 > 4) must fail with 413!
+	flood := `{
+		"resourceMetrics": [{
+			"scopeMetrics": [{
+				"metrics": [{
+					"name": "codex.skill.injected",
+					"sum": {"aggregationTemporality": 1, "isMonotonic": true, "dataPoints": [
+						{"asInt": "1", "timeUnixNano": "1794312000000000000", "attributes": [{"key": "skill", "value": {"stringValue": "a"}}]},
+						{"asInt": "1", "timeUnixNano": "1794312000000000000", "attributes": [{"key": "skill", "value": {"stringValue": "b"}}]},
+						{"asInt": "1", "timeUnixNano": "1794312000000000000", "attributes": [{"key": "skill", "value": {"stringValue": "c"}}]},
+						{"asInt": "1", "timeUnixNano": "1794312000000000000", "attributes": [{"key": "skill", "value": {"stringValue": "d"}}]},
+						{"asInt": "1", "timeUnixNano": "1794312000000000000", "attributes": [{"key": "skill", "value": {"stringValue": "e"}}]}
+					]}
+				}]
+			}]
+		}]
+	}`
+	if w3 := o.post(t, o.h.Metrics, "application/json", []byte(flood), nil); w3.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413 on datapoint flood, got %d %s", w3.Code, w3.Body.String())
+	}
+}

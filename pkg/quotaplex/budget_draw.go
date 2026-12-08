@@ -41,11 +41,13 @@ const (
 //
 // Limit is an integer quantity of the unit: requests, the sum of the token
 // meters the binding maps, or, for cost, minor units at Scale of the policy's
-// money meters in Currency. The counter is keyed by the budget id, the
-// draw's shape (unit, currency, scale, period) and the window, so editing the
-// amount keeps the counter and editing the unit or window starts a new one.
+// money meters in Currency. The counter is keyed by CounterID (or ID when
+// CounterID is empty), the draw's shape (unit, currency, scale, period,
+// partition) and the window, so editing the amount keeps the counter and
+// editing the unit or window starts a new one.
 type BudgetDraw struct {
 	ID            string `json:"id"`
+	CounterID     string `json:"counter_id,omitempty"`
 	ScopeKey      string `json:"scope_key,omitempty"`
 	Partition     string `json:"partition,omitempty"`
 	WindowID      string `json:"window_id,omitempty"`
@@ -87,7 +89,11 @@ func DrawShape(d BudgetDraw) string {
 }
 
 func (d BudgetDraw) lineage(policyID string) string {
-	return policyLineage(policyID, "tenant-budget", d.ID+"\x00"+DrawShape(d))
+	id := d.CounterID
+	if id == "" {
+		id = d.ID
+	}
+	return policyLineage(policyID, "tenant-budget", id+"\x00"+DrawShape(d))
 }
 
 // DrawKey is the counter key of a draw in a resolved window under a policy.
@@ -107,7 +113,7 @@ func DrawKey(policyID string, d BudgetDraw, w Window) string {
 
 // ValidateDraw checks one draw's shape without a policy.
 func ValidateDraw(d BudgetDraw) error {
-	if policyText(d.ID, false) != nil || policyText(d.ScopeKey, true) != nil || policyText(d.WindowID, true) != nil || d.Limit < 0 {
+	if policyText(d.ID, false) != nil || policyText(d.CounterID, true) != nil || policyText(d.ScopeKey, true) != nil || policyText(d.WindowID, true) != nil || d.Limit < 0 {
 		return fmt.Errorf("budget draw needs a bounded id and a nonnegative limit")
 	}
 	switch d.Partition {
@@ -192,12 +198,22 @@ func validateDraws(draws []BudgetDraw) error {
 		id, scopeKey, windowID string
 	}
 	seen := map[drawIdentity]bool{}
+	seenCounter := map[drawIdentity]bool{}
 	for _, d := range draws {
 		ident := drawIdentity{id: d.ID, scopeKey: d.ScopeKey, windowID: d.WindowID}
 		if seen[ident] {
 			return fmt.Errorf("duplicate budget draw")
 		}
 		seen[ident] = true
+		counterID := d.CounterID
+		if counterID == "" {
+			counterID = d.ID
+		}
+		counterIdent := drawIdentity{id: counterID, scopeKey: d.ScopeKey, windowID: d.WindowID}
+		if seenCounter[counterIdent] {
+			return fmt.Errorf("duplicate budget draw counter %q", counterID)
+		}
+		seenCounter[counterIdent] = true
 		if err := ValidateDraw(d); err != nil {
 			return err
 		}

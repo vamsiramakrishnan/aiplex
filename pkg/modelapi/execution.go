@@ -159,3 +159,24 @@ func (r *executionRun) finish(result execution.Result) error {
 func (r *executionRun) close() {
 	_ = r.lifecycle().Close(execution.Result{Err: errors.New("execution response incomplete")})
 }
+
+func writeAuthorizeError(w http.ResponseWriter, err error) {
+	var status *execution.StatusError
+	if errors.As(err, &status) && status != nil {
+		httpStatus := status.Status
+		if httpStatus == 0 {
+			httpStatus = http.StatusForbidden
+		}
+		code := status.Code
+		if code == "" {
+			code = "ACTION_DENIED"
+		}
+		msg := status.Message
+		if msg == "" {
+			msg = "operation denied"
+		}
+		errorcode.Refuse(w, httpStatus, code, msg)
+		return
+	}
+	errorcode.Refuse(w, http.StatusForbidden, "ACTION_DENIED", "operation denied")
+}

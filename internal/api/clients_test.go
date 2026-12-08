@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"github.com/vamsiramakrishnan/aiplex/pkg/clientplex"
+	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"net/http"
 	"net/http/httptest"
@@ -112,5 +113,76 @@ func TestClientNetworkReferenceCannotCrossTenant(t *testing.T) {
 	h.Plan(w, clientTestRequest("POST", "", ""))
 	if w.Code != 409 {
 		t.Fatal("deleted network ref accepted", w.Code)
+	}
+}
+
+func TestResolveDestinationAccessPointAndAmbiguity(t *testing.T) {
+	f := newAPFixture(t)
+	f.h.PublicURL = "https://gateway.internal.example/"
+
+	antSurf := providerConnection(t, f.upstream.URL, modelapi.Provider{ID: modelapi.ProviderAnthropic, AnthropicVersion: "2023-06-01"}, "anthropic-messages", bearerRef, "anthropic.messages")
+	antSurf.Surface.ID = "ant-surf"
+	oaSurf := providerConnection(t, f.upstream.URL, modelapi.Provider{ID: modelapi.ProviderOpenAI}, "openai-responses", bearerRef, "openai.v1.responses")
+	oaSurf.Surface.ID = "oa-surf"
+	f.put("model-surface", "ant-surf", antSurf)
+	f.put("model-surface", "oa-surf", oaSurf)
+	f.put(AccessPointKind, "team-ap", AccessPoint{
+		ID:          "team-ap",
+		CallerKinds: []string{CallerUser},
+		Models: []AccessPointModel{
+			{Name: "claude-sonnet-4-5", SurfaceRef: "ant-surf", NativeModel: "model-v1"},
+			{Name: "gpt-4o", SurfaceRef: "oa-surf", NativeModel: "model-v1"},
+		},
+	})
+
+	dest, err := f.h.ResolveDestination(context.Background(), "tenant", "team-ap")
+	if err != nil {
+		t.Fatalf("ResolveDestination(team-ap): %v", err)
+	}
+	if dest.Endpoint != "https://gateway.internal.example/ap/team-ap" || dest.Provider != "aiplex" || dest.Availability != "configured" {
+		t.Fatalf("unexpected AP destination: %+v", dest)
+	}
+	if len(dest.ModelIDs) != 2 || dest.ModelIDs[0] != "claude-sonnet-4-5" || dest.ModelIDs[1] != "gpt-4o" {
+		t.Fatalf("unexpected AP destination models: %+v", dest.ModelIDs)
+	}
+
+	plan, err := clientplex.BuildPlan(context.Background(), "tenant", clientplex.Registration{
+		ID:               "claude-team",
+		ProfileID:        "claude-code",
+		Mode:             "gateway",
+		Protocol:         clientplex.Messages,
+		DestinationRef:   "team-ap",
+		PrincipalBinding: "principal:dev",
+		ModelID:          "claude-sonnet-4-5",
+		AllowedModels:    []string{"claude-sonnet-4-5"},
+		AuthMode:         "token-helper",
+		TokenHelper:      &clientplex.TokenHelper{Command: "/usr/local/bin/aiplex", Args: []string{"auth", "print-token"}},
+	}, f.h)
+	if err != nil || len(plan.Artifacts) == 0 {
+		t.Fatalf("BuildPlan against access-point destination failed: plan=%+v err=%v", plan, err)
+	}
+
+	// Collision across access-point and model-surface must fail closed as ambiguous.
+	sharedSurf := providerConnection(t, f.upstream.URL, modelapi.Provider{ID: modelapi.ProviderAnthropic, AnthropicVersion: "2023-06-01"}, "anthropic-messages", bearerRef, "anthropic.messages")
+	sharedSurf.Surface.ID = "shared-id"
+	f.put("model-surface", "shared-id", sharedSurf)
+	f.put(AccessPointKind, "shared-id", AccessPoint{
+		ID:     "shared-id",
+		Models: []AccessPointModel{{Name: "claude-sonnet-4-5", SurfaceRef: "ant-surf", NativeModel: "model-v1"}},
+	})
+	if _, err := f.h.ResolveDestination(context.Background(), "tenant", "shared-id"); err == nil || !strings.Contains(err.Error(), "ambiguous") {
+		t.Fatalf("expected ambiguity error across model-surface and access-point, got %v", err)
+	}
+
+	// Collision across access-point and client-destination must also fail closed as ambiguous.
+	f.put("client-destination", "dest-ap-collision", clientplex.Destination{
+		ID: "dest-ap-collision", Provider: "custom", Endpoint: "https://custom.example", Protocols: []string{clientplex.Messages}, Availability: "configured",
+	})
+	f.put(AccessPointKind, "dest-ap-collision", AccessPoint{
+		ID:     "dest-ap-collision",
+		Models: []AccessPointModel{{Name: "claude-sonnet-4-5", SurfaceRef: "ant-surf", NativeModel: "model-v1"}},
+	})
+	if _, err := f.h.ResolveDestination(context.Background(), "tenant", "dest-ap-collision"); err == nil || !strings.Contains(err.Error(), "ambiguous") {
+		t.Fatalf("expected ambiguity error across client-destination and access-point, got %v", err)
 	}
 }

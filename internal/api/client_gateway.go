@@ -15,9 +15,11 @@ import (
 )
 
 var (
-	genaiClientPath        = regexp.MustCompile(`^/v1beta/models/([A-Za-z0-9._@-]+):(generateContent|streamGenerateContent|countTokens|embedContent|batchEmbedContents)$`)
-	baicClientLocationPath = regexp.MustCompile(`^/(v[0-9][A-Za-z0-9._-]{0,31})/projects/([A-Za-z0-9._-]+)/locations/[a-z0-9-]+:(generateContent|streamGenerateContent|queryConfig|fetchQuotaStatus|fetchConfig|selfAssignLicense|sendTelemetry)$`)
-	baicClientGlobalPath   = regexp.MustCompile(`^/(v[0-9][A-Za-z0-9._-]{0,31}):(fetchLicenses|sendTelemetry)$`)
+	genaiClientPath               = regexp.MustCompile(`^/v1beta/models/([A-Za-z0-9._@-]+):(generateContent|streamGenerateContent|countTokens|embedContent|batchEmbedContents)$`)
+	baicClientLocationPath        = regexp.MustCompile(`^/(v[0-9][A-Za-z0-9._-]{0,31})/projects/([A-Za-z0-9._-]+)/locations/[a-z0-9-]+:(generateContent|streamGenerateContent|queryConfig|fetchQuotaStatus|fetchConfig|selfAssignLicense|sendTelemetry)$`)
+	baicClientGlobalPath          = regexp.MustCompile(`^/(v[0-9][A-Za-z0-9._-]{0,31}):(fetchLicenses|sendTelemetry)$`)
+	cloudCodePAClientPath         = regexp.MustCompile(`^/(v[0-9][A-Za-z0-9._-]{0,31}):(generateContent|streamGenerateContent|completeCode|generateCode|countTokens|loadCodeAssist|onboardUser|retrieveUserQuota|recordCodeAssistMetrics)$`)
+	azureCompletionsDeploymentRef = regexp.MustCompile(`^/openai/deployments/([A-Za-z0-9._:@-]+)/completions$`)
 )
 
 type clientPathError struct {
@@ -48,6 +50,7 @@ func classifyBusinessAICodeTranslateError(err error) (int, string) {
 		"entitlement.userTier is not allowed by surface",
 		"ambiguous security field spelling",
 		"body model differs from path model",
+		"body project differs from surface project",
 		"aicode.experience differs from path model":
 		return http.StatusForbidden, "FORBIDDEN"
 	}
@@ -94,6 +97,9 @@ func (h *ConnectedHandler) ClientGateway(w http.ResponseWriter, r *http.Request)
 	if connection.Surface.IsBusinessAICode() && genaiClientPath.MatchString(local) {
 		ctx = modelapi.WithUnwrapBusinessAICodeResponse(ctx)
 	}
+	if connection.Surface.IsCloudCodePA() && genaiClientPath.MatchString(local) {
+		ctx = modelapi.WithUnwrapCloudCodePAResponse(ctx)
+	}
 	cloned := r.Clone(ctx)
 	copiedURL := *r.URL
 	cloned.URL = &copiedURL
@@ -119,7 +125,77 @@ func clientNativePathWithLimit(s modelapi.Surface, r *http.Request, path string,
 	if strings.ContainsAny(path, "%\\\r\n") || strings.Contains(path, "..") {
 		return "", nil, fmt.Errorf("invalid client path")
 	}
+	if s.IsCloudCodePA() {
+		if match := genaiClientPath.FindStringSubmatch(path); match != nil {
+			if r.Method != http.MethodPost {
+				return "", nil, fmt.Errorf("GenAI operation unsupported by client facade")
+			}
+			if match[2] != "generateContent" && match[2] != "streamGenerateContent" {
+				return "", nil, fmt.Errorf("GenAI operation %s is not supported on cloudcode_pa surfaces", match[2])
+			}
+			surfVer := s.APIVersion
+			if surfVer == "" {
+				surfVer = "v1internal"
+			}
+			nativePath := "/" + surfVer + ":" + match[2]
+			if _, _, installed := s.OperationFor(r.Method, nativePath); !installed {
+				return "", nil, &clientPathError{status: http.StatusNotFound, code: "UNSUPPORTED_OPERATION", message: "operation is not allowed by this surface"}
+			}
+			data, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
+			if err != nil || int64(len(data)) > maxBody {
+				return "", nil, &clientPathError{status: http.StatusRequestEntityTooLarge, code: "REQUEST_TOO_LARGE", message: formatBodyLimitMessage(maxBody)}
+			}
+			translated, err := modelapi.TranslateGenAIToCloudCodePA(s, match[1], data)
+			if err != nil {
+				status, code := classifyBusinessAICodeTranslateError(err)
+				return "", nil, &clientPathError{status: status, code: code, message: err.Error()}
+			}
+			return nativePath, translated, nil
+		}
+		if cm := cloudCodePAClientPath.FindStringSubmatch(path); cm != nil {
+			if r.Method != http.MethodPost {
+				return "", nil, fmt.Errorf("cloudcode_pa operation unsupported by client facade")
+			}
+			ver, verb := cm[1], cm[2]
+			if ver == "v1main" || (s.APIVersion != "" && ver != s.APIVersion) || (s.APIVersion == "" && ver != "v1internal" && ver != "v1alpha" && ver != "v1beta") {
+				return "", nil, &clientPathError{status: http.StatusNotFound, code: "UNSUPPORTED_OPERATION", message: "operation is not allowed by this surface"}
+			}
+			nativePath := "/" + ver + ":" + verb
+			if _, _, installed := s.OperationFor(r.Method, nativePath); !installed {
+				return "", nil, &clientPathError{status: http.StatusNotFound, code: "UNSUPPORTED_OPERATION", message: "operation is not allowed by this surface"}
+			}
+			return nativePath, nil, nil
+		}
+		return "", nil, fmt.Errorf("cloudcode_pa operation unsupported by client facade")
+	}
 	if s.Provider != nil && s.Provider.ID != "" {
+		if r.Method == http.MethodPost {
+			switch s.Provider.ID {
+			case modelapi.ProviderOpenAI:
+				if path == "/v1/completions" || path == "/completions" {
+					if _, _, ok := s.OperationFor(http.MethodPost, "/v1/completions"); ok {
+						return "/v1/completions", nil, nil
+					}
+				}
+			case modelapi.ProviderAzureOpenAI:
+				if azureCompletionsDeploymentRef.MatchString(path) {
+					if _, _, ok := s.OperationFor(http.MethodPost, path); ok {
+						return path, nil, nil
+					}
+				}
+			case modelapi.ProviderOpenAICompatible:
+				base := s.Provider.BasePath
+				if base == "" {
+					base = "/v1"
+				}
+				if path == base+"/completions" || path == "/completions" {
+					native := base + "/completions"
+					if _, _, ok := s.OperationFor(http.MethodPost, native); ok {
+						return native, nil, nil
+					}
+				}
+			}
+		}
 		return providerClientNativePath(s, r, path)
 	}
 	base := "/" + s.APIVersion + "/projects/" + s.Project + "/locations/" + s.Location
@@ -189,6 +265,12 @@ func clientNativePathWithLimit(s modelapi.Surface, r *http.Request, path string,
 		}
 		return base + "/endpoints/" + s.Endpoint + path, nil, nil
 	case "vertex-anthropic":
+		if r.Method == http.MethodPost && path == "/v1/messages" && (s.Publisher == "" || s.Publisher == "anthropic") {
+			if s.APIVersion == "" || s.Project == "" || s.Location == "" {
+				return "", nil, fmt.Errorf("Vertex Anthropic surface requires api_version, project and location")
+			}
+			return translateVertexAnthropicMessagesBody(s, r, base, maxBody)
+		}
 		// Claude Code's Vertex client supplies the canonical project/model path.
 		if !strings.HasPrefix(path, base+"/publishers/anthropic/models/") {
 			return "", nil, fmt.Errorf("Vertex path must match configured project/location")
@@ -203,44 +285,48 @@ func clientNativePathWithLimit(s modelapi.Surface, r *http.Request, path string,
 			// body and headers. Only Vertex operations require a translated body.
 			return path, nil, nil
 		}
-		data, e := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
-		if e != nil || int64(len(data)) > maxBody {
-			return "", nil, &clientPathError{status: http.StatusRequestEntityTooLarge, code: "REQUEST_TOO_LARGE", message: formatBodyLimitMessage(maxBody)}
-		}
-		if e = modelapi.ValidateJSON(data); e != nil {
-			return "", nil, fmt.Errorf("invalid native JSON: %w", e)
-		}
-		var payload map[string]json.RawMessage
-		if e = json.Unmarshal(data, &payload); e != nil {
-			return "", nil, e
-		}
-		var model string
-		if e = json.Unmarshal(payload["model"], &model); e != nil || !regexp.MustCompile(`^[A-Za-z0-9._@-]+$`).MatchString(model) {
-			return "", nil, fmt.Errorf("model required")
-		}
-		delete(payload, "model")
-		anthropicVer := "vertex-2023-10-16"
-		if s.Provider != nil && s.Provider.AnthropicVersion != "" {
-			anthropicVer = s.Provider.AnthropicVersion
-		}
-		encodedVer, err := json.Marshal(anthropicVer)
-		if err != nil {
-			return "", nil, err
-		}
-		payload["anthropic_version"] = json.RawMessage(encodedVer)
-		method := "rawPredict"
-		var stream bool
-		if raw := payload["stream"]; raw != nil {
-			if e = json.Unmarshal(raw, &stream); e != nil {
-				return "", nil, fmt.Errorf("stream must be a boolean")
-			}
-		}
-		if stream {
-			method = "streamRawPredict"
-		}
-		body, e := json.Marshal(payload)
-		return base + "/publishers/anthropic/models/" + url.PathEscape(model) + ":" + method, body, e
+		return translateVertexAnthropicMessagesBody(s, r, base, maxBody)
 	default:
 		return "", nil, fmt.Errorf("client protocol requires an explicit adapter")
 	}
+}
+
+func translateVertexAnthropicMessagesBody(s modelapi.Surface, r *http.Request, base string, maxBody int64) (string, []byte, error) {
+	data, e := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
+	if e != nil || int64(len(data)) > maxBody {
+		return "", nil, &clientPathError{status: http.StatusRequestEntityTooLarge, code: "REQUEST_TOO_LARGE", message: formatBodyLimitMessage(maxBody)}
+	}
+	if e = modelapi.ValidateJSON(data); e != nil {
+		return "", nil, fmt.Errorf("invalid native JSON: %w", e)
+	}
+	var payload map[string]json.RawMessage
+	if e = json.Unmarshal(data, &payload); e != nil {
+		return "", nil, e
+	}
+	var model string
+	if e = json.Unmarshal(payload["model"], &model); e != nil || !regexp.MustCompile(`^[A-Za-z0-9._@-]+$`).MatchString(model) {
+		return "", nil, fmt.Errorf("model required")
+	}
+	delete(payload, "model")
+	anthropicVer := "vertex-2023-10-16"
+	if s.Provider != nil && s.Provider.AnthropicVersion != "" {
+		anthropicVer = s.Provider.AnthropicVersion
+	}
+	encodedVer, err := json.Marshal(anthropicVer)
+	if err != nil {
+		return "", nil, err
+	}
+	payload["anthropic_version"] = json.RawMessage(encodedVer)
+	method := "rawPredict"
+	var stream bool
+	if raw := payload["stream"]; raw != nil {
+		if e = json.Unmarshal(raw, &stream); e != nil {
+			return "", nil, fmt.Errorf("stream must be a boolean")
+		}
+	}
+	if stream {
+		method = "streamRawPredict"
+	}
+	body, e := json.Marshal(payload)
+	return base + "/publishers/anthropic/models/" + url.PathEscape(model) + ":" + method, body, e
 }

@@ -1,11 +1,11 @@
 import type { BudgetWire } from "./wire.js";
-import { assertCanonicalSpecification } from './wire-guards.js';
+import { assertCanonicalSpecification, foldWireKey } from './wire-guards.js';
 /**
  * Types and parsers for the administrative operations: budgets, model
- * surface and tool connection writes, hook policies, usage configuration.
+ * surface and tool connection writes, hook policies, access policies, usage configuration.
  *
  * Specifications you write (`BudgetSpec`, `ModelSurfaceSpec`,
- * `ToolConnectionSpec`, `HookPolicySpec`) use the stored JSON field names
+ * `ToolConnectionSpec`, `HookPolicySpec`, `AccessPolicy`) use the stored JSON field names
  * (snake_case), exactly as the API and the Go SDK do, so a read-modify-write
  * never drops a field. Results of dry runs and status reads are camelCase.
  * An absent optional value is `undefined`, never `0` or an empty string.
@@ -22,6 +22,7 @@ import {
   reqInt,
   reqString,
   stringList,
+  stringMap,
 } from "./models.js";
 
 function u<T>(value: T | null): T | undefined {
@@ -722,6 +723,643 @@ export function parseUsageConfig(value: unknown): UsageConfig {
     feedback: reqBoolean(obj, "feedback", ctx),
     feedbackComments: reqBoolean(obj, "feedback_comments", ctx),
     tagKeysAllowed: stringList(obj, "tag_keys_allowed", ctx),
+    raw: obj,
+  };
+}
+
+// -------------------------------------------------------- access policies
+
+/** Pinpoints where in the tenant -> access_point -> surface/connection hierarchy a policy applies. */
+export interface AccessPolicyScope {
+  kind: string;
+  id?: string;
+}
+
+/** A group selector, optionally qualified by identity source. */
+export interface AccessPolicyGroupRef {
+  source?: string;
+  id: string;
+}
+
+/** Selects which verified callers a policy or rule matches. */
+export interface AccessPolicySubjectSpec {
+  any?: boolean;
+  principals?: string[] | null;
+  subjects?: string[] | null;
+  groups?: AccessPolicyGroupRef[] | null;
+  roles?: string[] | null;
+  workloads?: string[] | null;
+  scopes?: string[] | null;
+}
+
+/** Selects which models, surfaces, providers, tools, skills, or agents a rule matches. */
+export interface AccessPolicyTargetSpec {
+  any?: boolean;
+  models?: string[] | null;
+  native_models?: string[] | null;
+  providers?: string[] | null;
+  surfaces?: string[] | null;
+  protocols?: string[] | null;
+  operations?: string[] | null;
+  model_labels?: Record<string, string[] | null>;
+  connections?: string[] | null;
+  tools?: string[] | null;
+  tool_sets?: string[] | null;
+  skills?: string[] | null;
+  agents?: string[] | null;
+  access_points?: string[] | null;
+}
+
+/** A single structured + optional CEL rule inside an access policy. */
+export interface AccessPolicyRule {
+  id: string;
+  description?: string;
+  planes?: string[] | null;
+  effect: string;
+  subjects?: AccessPolicySubjectSpec;
+  except?: AccessPolicySubjectSpec | null;
+  targets?: AccessPolicyTargetSpec;
+  when?: string;
+  message?: string;
+  expires_at?: string | null;
+}
+
+/** A tenant-scoped, fail-closed access policy specification. */
+export interface AccessPolicy {
+  id?: string;
+  description?: string;
+  scope: AccessPolicyScope;
+  planes?: string[] | null;
+  mode: string;
+  default_effect?: string;
+  subjects?: AccessPolicySubjectSpec | null;
+  rules?: AccessPolicyRule[] | null;
+  expires_at?: string | null;
+  [extension: string]: unknown;
+}
+
+/** A stored access policy with the revision to pass to put and delete. */
+export interface AccessPolicyRecord {
+  id: string;
+  revision: number;
+  tenantId?: string;
+  kind?: string;
+  spec: AccessPolicy;
+  raw: Record<string, unknown>;
+}
+
+/** A bounded page of stored access policies. */
+export interface AccessPolicyRecordPage {
+  records: AccessPolicyRecord[];
+  nextCursor?: string | null;
+  scanned?: number | null;
+}
+
+/** Verified caller facts supplied to access policy dry-run evaluation. */
+export interface AccessPolicyCallerFacts {
+  principal?: string;
+  subject?: string;
+  kind?: string;
+  workload?: string;
+  groups_known: boolean;
+  groups?: string[] | null;
+  group_refs?: AccessPolicyGroupRef[] | null;
+  roles?: string[] | null;
+  scopes?: string[] | null;
+  auth_method?: string;
+}
+
+/** Access point facts supplied to access policy dry-run evaluation. */
+export interface AccessPolicyAccessPointFacts {
+  id?: string;
+  group_provider?: string;
+  labels?: Record<string, string>;
+}
+
+/** Request transport metadata supplied to access policy dry-run evaluation. */
+export interface AccessPolicyRequestFacts {
+  tenant_id?: string;
+  method?: string;
+  path?: string;
+  protocol?: string;
+  operation?: string;
+  alias?: string;
+  client_kind?: string;
+  trace_id?: string;
+}
+
+/** Model facts supplied to access policy evaluation or returned in group projections. */
+export interface AccessPolicyModelFacts {
+  id?: string;
+  alias?: string;
+  native_model?: string;
+  provider?: string;
+  protocol?: string;
+  operation?: string;
+  surface_id?: string;
+  labels?: Record<string, string>;
+}
+
+/** Surface facts supplied to access policy dry-run evaluation. */
+export interface AccessPolicySurfaceFacts {
+  id?: string;
+  provider?: string;
+  protocol?: string;
+  origin?: string;
+  location?: string;
+  publisher?: string;
+}
+
+/** MCP tool behavioral annotations. */
+export interface AccessPolicyToolAnnotations {
+  read_only_hint: boolean;
+  destructive_hint: boolean;
+  idempotent_hint: boolean;
+  open_world_hint: boolean;
+}
+
+/** Tool facts supplied to access policy dry-run evaluation. */
+export interface AccessPolicyToolFacts {
+  connection_id?: string;
+  name?: string;
+  title?: string;
+  tool_set?: string;
+  annotations?: AccessPolicyToolAnnotations;
+}
+
+/** Trust telemetry facts for shared skills or agents. */
+export interface AccessPolicyTrustFacts {
+  available: boolean;
+  verified: boolean;
+  tier?: string;
+  digest?: string;
+  attested: boolean;
+  quarantined: boolean;
+  has_metrics: boolean;
+  deduplicated_uses: number;
+  distinct_principals: number;
+  distinct_non_owner_principals: number;
+  score?: number | null;
+  trust_score?: number | null;
+  success_rate?: number | null;
+  wilson_lower_bound?: number | null;
+  distinct_groups?: number | null;
+}
+
+/** Shared skill facts supplied to access policy dry-run evaluation. */
+export interface AccessPolicySkillFacts {
+  id?: string;
+  name?: string;
+  owner?: string;
+  tenant_id?: string;
+  visibility?: string;
+  scope?: string;
+  tags?: string[] | null;
+  trust?: AccessPolicyTrustFacts;
+}
+
+/** Shared A2A agent facts supplied to access policy dry-run evaluation. */
+export interface AccessPolicyAgentFacts {
+  id?: string;
+  name?: string;
+  owner?: string;
+  tenant_id?: string;
+  visibility?: string;
+  protocol?: string;
+  skills?: string[] | null;
+  trust?: AccessPolicyTrustFacts;
+}
+
+/** Synthetic request facts for {@link AiplexClient.explainPolicy} and {@link AiplexClient.testPolicy}. */
+export interface AccessPolicyEvalInput {
+  plane: string;
+  now?: string;
+  caller: AccessPolicyCallerFacts;
+  access_point?: AccessPolicyAccessPointFacts;
+  request?: AccessPolicyRequestFacts;
+  model?: AccessPolicyModelFacts;
+  surface?: AccessPolicySurfaceFacts;
+  tool?: AccessPolicyToolFacts;
+  args?: unknown;
+  skill?: AccessPolicySkillFacts;
+  agent?: AccessPolicyAgentFacts;
+  trust?: AccessPolicyTrustFacts | null;
+}
+
+/** Request payload for {@link AiplexClient.explainPolicy}. */
+export interface AccessPolicyExplainRequest {
+  input: AccessPolicyEvalInput;
+  candidate?: AccessPolicy | null;
+}
+
+/** Request payload for {@link AiplexClient.projectPolicies}. */
+export interface AccessPolicyProjectRequest {
+  access_point_id: string;
+  group: AccessPolicyGroupRef;
+  now?: string | null;
+}
+
+/** Request payload for {@link AiplexClient.testPolicy}. */
+export interface AccessPolicyTestRequest {
+  policy?: AccessPolicy | null;
+  input: AccessPolicyEvalInput;
+}
+
+/** Outcome of evaluating a single access policy or rule. */
+export interface AccessPolicyDecision {
+  allowed: boolean;
+  decision: string;
+  class: string;
+  reason: string;
+  policyId?: string;
+  ruleId?: string;
+  mode?: string;
+  scope?: AccessPolicyScope;
+  message?: string;
+  error?: string;
+  raw: Record<string, unknown>;
+}
+
+/** Outcome of evaluating the tenant access policy stack. */
+export interface AccessPolicyStackDecision {
+  allowed: boolean;
+  decision: string;
+  class: string;
+  reason: string;
+  policyId?: string;
+  ruleId?: string;
+  scope?: AccessPolicyScope;
+  message?: string;
+  error?: string;
+  evaluated: number;
+  matched: AccessPolicyDecision[];
+  auditHits: AccessPolicyDecision[];
+  raw: Record<string, unknown>;
+}
+
+/** Projected effective access outcome for one candidate model under a caller group. */
+export interface AccessPolicyProjectedModel {
+  model: AccessPolicyModelFacts;
+  allowed: boolean;
+  conditional?: boolean;
+  class?: string;
+  reason?: string;
+  policyId?: string;
+  ruleId?: string;
+  scope?: AccessPolicyScope;
+  message?: string;
+  raw: Record<string, unknown>;
+}
+
+/** Effective allowed and denied models projected for a group on an access point. */
+export interface AccessPolicyGroupProjection {
+  group: AccessPolicyGroupRef;
+  allowed: AccessPolicyProjectedModel[];
+  denied: AccessPolicyProjectedModel[];
+  raw: Record<string, unknown>;
+}
+
+const ACCESS_POLICY_KEYS = new Set([
+  "id",
+  "description",
+  "scope",
+  "planes",
+  "mode",
+  "default_effect",
+  "subjects",
+  "rules",
+  "expires_at",
+]);
+const ACCESS_POLICY_SCOPE_KEYS = new Set(["kind", "id"]);
+const ACCESS_POLICY_GROUP_REF_KEYS = new Set(["source", "id"]);
+const ACCESS_POLICY_SUBJECT_KEYS = new Set([
+  "any",
+  "principals",
+  "subjects",
+  "groups",
+  "roles",
+  "workloads",
+  "scopes",
+]);
+const ACCESS_POLICY_TARGET_KEYS = new Set([
+  "any",
+  "models",
+  "native_models",
+  "providers",
+  "surfaces",
+  "protocols",
+  "operations",
+  "model_labels",
+  "connections",
+  "tools",
+  "tool_sets",
+  "skills",
+  "agents",
+  "access_points",
+]);
+const ACCESS_POLICY_RULE_KEYS = new Set([
+  "id",
+  "description",
+  "planes",
+  "effect",
+  "subjects",
+  "except",
+  "targets",
+  "when",
+  "message",
+  "expires_at",
+]);
+
+function reqNonEmptyString(obj: Record<string, unknown>, key: string, context: string): string {
+  const val = reqString(obj, key, context);
+  if (val.trim() === "") {
+    throw decodeError(`${context}.${key}: must not be empty`);
+  }
+  return val;
+}
+
+function checkPolicyWireKeys(obj: Record<string, unknown>, keys: ReadonlySet<string>, path: string): void {
+  for (const key of Object.keys(obj)) {
+    const folded = foldWireKey(key);
+    if (!keys.has(key) && keys.has(folded)) {
+      throw decodeError(`field '${path}.${key}' must use canonical spelling '${folded}'`);
+    }
+  }
+}
+
+function checkSubjectSpecCanonical(value: unknown, path: string): void {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return;
+  const obj = value as Record<string, unknown>;
+  checkPolicyWireKeys(obj, ACCESS_POLICY_SUBJECT_KEYS, path);
+  if (Array.isArray(obj["groups"])) {
+    obj["groups"].forEach((g, i) => {
+      if (g !== null && typeof g === "object" && !Array.isArray(g)) {
+        checkPolicyWireKeys(g as Record<string, unknown>, ACCESS_POLICY_GROUP_REF_KEYS, `${path}.groups[${i}]`);
+      }
+    });
+  }
+}
+
+/** Reject ambiguous alternate-case or Unicode-folded keys on an AccessPolicy spec. */
+export function assertCanonicalAccessPolicy(value: unknown, path = "AccessPolicy"): void {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return;
+  const obj = value as Record<string, unknown>;
+  checkPolicyWireKeys(obj, ACCESS_POLICY_KEYS, path);
+  if (obj["scope"] !== null && typeof obj["scope"] === "object" && !Array.isArray(obj["scope"])) {
+    checkPolicyWireKeys(obj["scope"] as Record<string, unknown>, ACCESS_POLICY_SCOPE_KEYS, `${path}.scope`);
+  }
+  checkSubjectSpecCanonical(obj["subjects"], `${path}.subjects`);
+  if (Array.isArray(obj["rules"])) {
+    obj["rules"].forEach((rule, i) => {
+      if (rule === null || typeof rule !== "object" || Array.isArray(rule)) return;
+      const r = rule as Record<string, unknown>;
+      const rp = `${path}.rules[${i}]`;
+      checkPolicyWireKeys(r, ACCESS_POLICY_RULE_KEYS, rp);
+      checkSubjectSpecCanonical(r["subjects"], `${rp}.subjects`);
+      checkSubjectSpecCanonical(r["except"], `${rp}.except`);
+      if (r["targets"] !== null && typeof r["targets"] === "object" && !Array.isArray(r["targets"])) {
+        checkPolicyWireKeys(r["targets"] as Record<string, unknown>, ACCESS_POLICY_TARGET_KEYS, `${rp}.targets`);
+      }
+    });
+  }
+}
+
+function parseAccessPolicyGroupRef(value: unknown, context: string): AccessPolicyGroupRef {
+  const obj = asObject(value, context);
+  checkPolicyWireKeys(obj, ACCESS_POLICY_GROUP_REF_KEYS, context);
+  const id = reqNonEmptyString(obj, "id", context);
+  const source = u(optString(obj, "source", context));
+  return source !== undefined ? { source, id } : { id };
+}
+
+function validateAccessPolicySubjectSpec(value: unknown, context: string): void {
+  const obj = asObject(value, context);
+  checkPolicyWireKeys(obj, ACCESS_POLICY_SUBJECT_KEYS, context);
+  optBoolean(obj, "any", context);
+  for (const key of ["principals", "subjects", "roles", "workloads", "scopes"] as const) {
+    if (obj[key] !== undefined && obj[key] !== null) {
+      stringList(obj, key, context);
+    }
+  }
+  if (obj["groups"] !== undefined && obj["groups"] !== null) {
+    objectList(obj, "groups", context).forEach((g, i) => {
+      parseAccessPolicyGroupRef(g, `${context}.groups[${i}]`);
+    });
+  }
+}
+
+function validateAccessPolicyTargetSpec(value: unknown, context: string): void {
+  const obj = asObject(value, context);
+  checkPolicyWireKeys(obj, ACCESS_POLICY_TARGET_KEYS, context);
+  optBoolean(obj, "any", context);
+  for (const key of [
+    "models",
+    "native_models",
+    "providers",
+    "surfaces",
+    "protocols",
+    "operations",
+    "connections",
+    "tools",
+    "tool_sets",
+    "skills",
+    "agents",
+    "access_points",
+  ] as const) {
+    if (obj[key] !== undefined && obj[key] !== null) {
+      stringList(obj, key, context);
+    }
+  }
+  const labelsVal = obj["model_labels"];
+  if (labelsVal !== undefined && labelsVal !== null) {
+    const labelsObj = asObject(labelsVal, `${context}.model_labels`);
+    for (const labelKey of Object.keys(labelsObj)) {
+      if (labelsObj[labelKey] !== undefined && labelsObj[labelKey] !== null) {
+        stringList(labelsObj, labelKey, `${context}.model_labels`);
+      }
+    }
+  }
+}
+
+function parseAccessPolicySpec(value: unknown, context = "AccessPolicy"): AccessPolicy {
+  const obj = asObject(value, context);
+  checkPolicyWireKeys(obj, ACCESS_POLICY_KEYS, context);
+  if (obj["id"] !== undefined && obj["id"] !== null) {
+    reqNonEmptyString(obj, "id", context);
+  }
+  optString(obj, "description", context);
+  const scope = reqObject(obj, "scope", context);
+  checkPolicyWireKeys(scope, ACCESS_POLICY_SCOPE_KEYS, `${context}.scope`);
+  reqNonEmptyString(scope, "kind", `${context}.scope`);
+  optString(scope, "id", `${context}.scope`);
+  if (obj["planes"] !== undefined && obj["planes"] !== null) {
+    stringList(obj, "planes", context);
+  }
+  reqNonEmptyString(obj, "mode", context);
+  optString(obj, "default_effect", context);
+  if (obj["subjects"] !== undefined && obj["subjects"] !== null) {
+    validateAccessPolicySubjectSpec(obj["subjects"], `${context}.subjects`);
+  }
+  if (obj["rules"] !== undefined && obj["rules"] !== null) {
+    objectList(obj, "rules", context).forEach((r, i) => {
+      const rc = `${context}.rules[${i}]`;
+      checkPolicyWireKeys(r, ACCESS_POLICY_RULE_KEYS, rc);
+      reqNonEmptyString(r, "id", rc);
+      optString(r, "description", rc);
+      if (r["planes"] !== undefined && r["planes"] !== null) {
+        stringList(r, "planes", rc);
+      }
+      reqNonEmptyString(r, "effect", rc);
+      if (r["subjects"] !== undefined && r["subjects"] !== null) {
+        validateAccessPolicySubjectSpec(r["subjects"], `${rc}.subjects`);
+      }
+      if (r["except"] !== undefined && r["except"] !== null) {
+        validateAccessPolicySubjectSpec(r["except"], `${rc}.except`);
+      }
+      if (r["targets"] !== undefined && r["targets"] !== null) {
+        validateAccessPolicyTargetSpec(r["targets"], `${rc}.targets`);
+      }
+      optString(r, "when", rc);
+      optString(r, "message", rc);
+      optString(r, "expires_at", rc);
+    });
+  }
+  optString(obj, "expires_at", context);
+  return withoutNulls(obj) as unknown as AccessPolicy;
+}
+
+function parseOptionalDecisionScope(value: unknown, context: string): AccessPolicyScope | undefined {
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+  const obj = asObject(value, context);
+  const kind = reqString(obj, "kind", context);
+  const id = u(optString(obj, "id", context));
+  if (kind === "" && (id === undefined || id === "")) {
+    return undefined;
+  }
+  if (kind.trim() === "") {
+    throw decodeError(`${context}.kind: must not be empty`);
+  }
+  return id !== undefined ? { kind, id } : { kind };
+}
+
+/** Parses a stored {@link AccessPolicyRecord}. */
+export function parseAccessPolicyRecord(value: unknown): AccessPolicyRecord {
+  const ctx = "AccessPolicyRecord";
+  const obj = asObject(value, ctx);
+  const id = reqNonEmptyString(obj, "id", ctx);
+  const revision = reqInt(obj, "revision", ctx);
+  if (revision < 0) {
+    throw decodeError(`${ctx}.revision: expected non-negative safe integer`);
+  }
+  return {
+    id,
+    revision,
+    tenantId: u(optString(obj, "tenant_id", ctx)),
+    kind: u(optString(obj, "kind", ctx)),
+    spec: parseAccessPolicySpec(obj["spec"], `${ctx}.spec`),
+    raw: obj,
+  };
+}
+
+/** Parses a bounded {@link AccessPolicyRecordPage}. */
+export function parseAccessPolicyRecordPage(value: unknown): AccessPolicyRecordPage {
+  const ctx = "AccessPolicyRecordPage";
+  const obj = asObject(value, ctx);
+  if (!Array.isArray(obj["records"])) {
+    throw decodeError(`${ctx}.records: expected array`);
+  }
+  const scanned = optInt(obj, "scanned", ctx);
+  if (scanned !== null && scanned < 0) {
+    throw decodeError(`${ctx}.scanned: expected non-negative safe integer`);
+  }
+  return {
+    records: obj["records"].map((item) => parseAccessPolicyRecord(item)),
+    nextCursor: optString(obj, "next_cursor", ctx) || null,
+    scanned,
+  };
+}
+
+/** Parses a single {@link AccessPolicyDecision}. */
+export function parseAccessPolicyDecision(value: unknown, context = "AccessPolicyDecision"): AccessPolicyDecision {
+  const obj = asObject(value, context);
+  return {
+    allowed: reqBoolean(obj, "allowed", context),
+    decision: reqNonEmptyString(obj, "decision", context),
+    class: reqNonEmptyString(obj, "class", context),
+    reason: reqNonEmptyString(obj, "reason", context),
+    policyId: u(optString(obj, "policy_id", context)),
+    ruleId: u(optString(obj, "rule_id", context)),
+    mode: u(optString(obj, "mode", context)),
+    scope: parseOptionalDecisionScope(obj["scope"], `${context}.scope`),
+    message: u(optString(obj, "message", context)),
+    error: u(optString(obj, "error", context)),
+    raw: obj,
+  };
+}
+
+/** Parses an {@link AccessPolicyStackDecision}. */
+export function parseAccessPolicyStackDecision(value: unknown): AccessPolicyStackDecision {
+  const ctx = "AccessPolicyStackDecision";
+  const obj = asObject(value, ctx);
+  const evaluated = reqInt(obj, "evaluated", ctx);
+  if (evaluated < 0) {
+    throw decodeError(`${ctx}.evaluated: expected non-negative safe integer`);
+  }
+  return {
+    allowed: reqBoolean(obj, "allowed", ctx),
+    decision: reqNonEmptyString(obj, "decision", ctx),
+    class: reqNonEmptyString(obj, "class", ctx),
+    reason: reqNonEmptyString(obj, "reason", ctx),
+    policyId: u(optString(obj, "policy_id", ctx)),
+    ruleId: u(optString(obj, "rule_id", ctx)),
+    scope: parseOptionalDecisionScope(obj["scope"], `${ctx}.scope`),
+    message: u(optString(obj, "message", ctx)),
+    error: u(optString(obj, "error", ctx)),
+    evaluated,
+    matched: objectList(obj, "matched", ctx).map((m, i) => parseAccessPolicyDecision(m, `${ctx}.matched[${i}]`)),
+    auditHits: objectList(obj, "audit_hits", ctx).map((m, i) => parseAccessPolicyDecision(m, `${ctx}.audit_hits[${i}]`)),
+    raw: obj,
+  };
+}
+
+function parseAccessPolicyProjectedModel(value: unknown, context: string): AccessPolicyProjectedModel {
+  const obj = asObject(value, context);
+  const modelObj = reqObject(obj, "model", context);
+  const mc = `${context}.model`;
+  optString(modelObj, "id", mc);
+  optString(modelObj, "alias", mc);
+  optString(modelObj, "native_model", mc);
+  optString(modelObj, "provider", mc);
+  optString(modelObj, "protocol", mc);
+  optString(modelObj, "operation", mc);
+  optString(modelObj, "surface_id", mc);
+  if (modelObj["labels"] !== undefined && modelObj["labels"] !== null) {
+    stringMap(modelObj, "labels", mc);
+  }
+  return {
+    model: withoutNulls(modelObj) as unknown as AccessPolicyModelFacts,
+    allowed: reqBoolean(obj, "allowed", context),
+    conditional: u(optBoolean(obj, "conditional", context)),
+    class: u(optString(obj, "class", context)),
+    reason: u(optString(obj, "reason", context)),
+    policyId: u(optString(obj, "policy_id", context)),
+    ruleId: u(optString(obj, "rule_id", context)),
+    scope: parseOptionalDecisionScope(obj["scope"], `${context}.scope`),
+    message: u(optString(obj, "message", context)),
+    raw: obj,
+  };
+}
+
+/** Parses an {@link AccessPolicyGroupProjection}. */
+export function parseAccessPolicyGroupProjection(value: unknown): AccessPolicyGroupProjection {
+  const ctx = "AccessPolicyGroupProjection";
+  const obj = asObject(value, ctx);
+  return {
+    group: parseAccessPolicyGroupRef(reqObject(obj, "group", ctx), `${ctx}.group`),
+    allowed: objectList(obj, "allowed", ctx).map((m, i) => parseAccessPolicyProjectedModel(m, `${ctx}.allowed[${i}]`)),
+    denied: objectList(obj, "denied", ctx).map((m, i) => parseAccessPolicyProjectedModel(m, `${ctx}.denied[${i}]`)),
     raw: obj,
   };
 }

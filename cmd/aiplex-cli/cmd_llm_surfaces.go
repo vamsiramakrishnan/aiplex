@@ -9,6 +9,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -479,6 +480,27 @@ func llmxRenderSurface(out io.Writer, id string, revision uint64, c aiplex.Model
 	fmt.Fprintf(out, "  Provider:    %s (protocol %s)\n", provider, s.Protocol)
 	fmt.Fprintf(out, "  Origin:      %s\n", usageDash(s.Origin))
 	fmt.Fprintf(out, "  Models:      %s\n", usageDash(strings.Join(s.Models, ", ")))
+	if len(s.ModelLabels) > 0 {
+		mNames := make([]string, 0, len(s.ModelLabels))
+		for m := range s.ModelLabels {
+			mNames = append(mNames, m)
+		}
+		sort.Strings(mNames)
+		var labelParts []string
+		for _, m := range mNames {
+			keys := make([]string, 0, len(s.ModelLabels[m]))
+			for k := range s.ModelLabels[m] {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			var pairs []string
+			for _, k := range keys {
+				pairs = append(pairs, k+"="+s.ModelLabels[m][k])
+			}
+			labelParts = append(labelParts, m+"("+strings.Join(pairs, ",")+")")
+		}
+		fmt.Fprintf(out, "  Labels:      %s\n", strings.Join(labelParts, "; "))
+	}
 	ops := make([]string, 0, len(s.Operations))
 	for _, o := range s.Operations {
 		ops = append(ops, o.ID)

@@ -81,7 +81,8 @@ controls.
 | `caller.kind` | string | `user`, `agent` or `client`, derived from the verified token (the same derivation as access point admission). |
 | `caller.principal` | string | The verified principal id. |
 | `caller.groups` | list of string | The verified group ids as the identity provider sent them (not qualified by source). **Absent unless `caller.groups_known`.** |
-| `caller.groups_known` | bool | `false` when the verifier recorded the caller's group view as missing or invalid. Unknown membership is not empty membership: an `allow` rule on a group never matches an unknown caller, and reading `caller.groups` unguarded is an evaluation error. |
+| `caller.group_refs` | list of map (`{source, id}`) | The verified source-qualified group references (`source` + `id`). **Absent unless `caller.groups_known`.** Reading it unguarded when `groups_known` is false fails closed. |
+| `caller.groups_known` | bool | `false` when the verifier recorded the caller's group view as missing or invalid. Unknown membership is not empty membership: an `allow` rule on a group never matches an unknown caller, and reading `caller.groups` or `caller.group_refs` unguarded is an evaluation error. |
 | `caller.agent` | string | The delegated actor id (RFC 8693 `act`), or the principal id of a workload identity; `""` for a person. |
 | `caller.client` | string | The ClientPlex registration id the token's authorized party matches; `""` when none. |
 | `access_point.id` | string | The access point the call came through; `""` for a call to `/api/v1/mcp/connections/{id}/invoke` directly. |
@@ -105,6 +106,7 @@ AIPlex adds a few pure functions. None has side effects, reads a clock, touches 
 | `path_under(path, root)` | True when `path` is `root` or below it after lexical normalization: `.`, `..` and repeated `/` are resolved first. Both must be absolute (start with `/`), at most 4096 bytes, with no NUL or backslash; otherwise it is an error. It does not decode percent escapes and does not resolve symbolic links. |
 | `url_host(u)` | The lower-case host of a strictly parsed `http` or `https` URL, without port or trailing dot. A URL with credentials, spaces, backslashes, control or non-ASCII characters, a percent-encoded host, no host or another scheme is an error. Compare with `==` or `in`; do not use `endsWith` without a leading dot. |
 | `any_in(a, b)` | True when the lists share an element. At most 256 entries each. |
+| `in_group(caller.group_refs, id)` / `in_group(caller.group_refs, source, id)` | True when the verified `caller.group_refs` list contains `id` (or matching `{source, id}`). Shared with [access policies](access-policies.md). |
 
 ## Fail closed
 
@@ -205,8 +207,7 @@ logs and the error body. The rule id is operator-chosen text: do not put sensiti
   made before the tools were listed through the gateway, or more than 24 hours after, has no
   annotations (absent), so a rule that reads one unguarded refuses it. Hints for annotations other
   than `readOnlyHint` are recorded from listings made after this feature; list again to record them.
-- **Group ids are not source-qualified.** Two identity providers using the same group id are the same
-  string to a rule.
+- **Raw `caller.groups` ids are not source-qualified.** Two identity providers using the same group id are the same string in `caller.groups`; use `caller.group_refs` with `in_group(caller.group_refs, source, id)` or unified [access policies](access-policies.md) to match source-qualified `{source, id}` pairs.
 - **`path_under` is lexical.** It does not resolve symbolic links, case folding or encodings the tool
   applies itself. A tool that interprets paths differently from the gateway is outside what a rule can know.
 - **Cost is limited at run time**, not estimated when you save, so an expensive expression is found by the

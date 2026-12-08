@@ -43,6 +43,7 @@ type Instruments struct {
 	hooks                  hookInstruments
 	routing                routingInstruments
 	toolPolicy             toolPolicyInstruments
+	accessPolicy           accessPolicyInstruments
 	quota                  *quotaInstruments
 }
 
@@ -92,6 +93,7 @@ func newInstruments(m metric.Meter) *Instruments {
 		hooks:                  newHookInstruments(histogram, counter),
 		routing:                newRoutingInstruments(m, counter),
 		toolPolicy:             newToolPolicyInstruments(counter),
+		accessPolicy:           newAccessPolicyInstruments(counter),
 		quota:                  &quotaInstruments{meter: m},
 	}
 }

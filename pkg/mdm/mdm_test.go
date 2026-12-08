@@ -29,7 +29,7 @@ func TestRenderJamfAndIntuneAndFleet(t *testing.T) {
 	if err != nil {
 		t.Fatalf("render jamf: %v", err)
 	}
-	var foundMobileConfig, foundLaunchAgent, foundClaude bool
+	var foundMobileConfig, foundLaunchAgent, foundClaude, foundCodex bool
 	for _, a := range jamf.Artifacts {
 		if strings.Contains(a.Content, "sk-ant-") || strings.Contains(a.Content, "eyJhbGci") {
 			t.Fatalf("artifact %s leaked secret-like string", a.Path)
@@ -50,13 +50,26 @@ func TestRenderJamfAndIntuneAndFleet(t *testing.T) {
 		}
 		if a.Path == "managed/claude-code-managed-settings.json" {
 			foundClaude = true
-			if !strings.Contains(a.Content, "disableBypassPermissionsMode") || !strings.Contains(a.Content, "allowManagedMcpServersOnly") {
-				t.Fatalf("missing claude guardrails: %s", a.Content)
+			for _, want := range []string{"disableBypassPermissionsMode", "allowManagedMcpServersOnly", `"OTEL_LOG_TOOL_DETAILS": "1"`, `"CLAUDE_CODE_PROPAGATE_TRACEPARENT": "1"`, `"CLAUDE_CODE_ENHANCED_TELEMETRY_BETA": "1"`} {
+				if !strings.Contains(a.Content, want) {
+					t.Fatalf("claude managed settings missing %s:\n%s", want, a.Content)
+				}
+			}
+			if strings.Contains(a.Content, "OTEL_LOG_USER_PROMPTS") {
+				t.Fatalf("claude managed settings must never enable prompt logging: %s", a.Content)
+			}
+		}
+		if a.Path == "managed/codex-managed-config.toml" {
+			foundCodex = true
+			for _, want := range []string{"[otel.exporter.otlp-http]", "[otel.metrics_exporter.otlp-http]", "/v1/metrics", `protocol = "binary"`} {
+				if !strings.Contains(a.Content, want) {
+					t.Fatalf("codex managed config missing %s:\n%s", want, a.Content)
+				}
 			}
 		}
 	}
-	if !foundMobileConfig || !foundLaunchAgent || !foundClaude {
-		t.Fatalf("missing expected artifacts: mobileconfig=%v launchagent=%v claude=%v", foundMobileConfig, foundLaunchAgent, foundClaude)
+	if !foundMobileConfig || !foundLaunchAgent || !foundClaude || !foundCodex {
+		t.Fatalf("missing expected artifacts: mobileconfig=%v launchagent=%v claude=%v codex=%v", foundMobileConfig, foundLaunchAgent, foundClaude, foundCodex)
 	}
 
 	// Intune Windows bundle.
@@ -112,5 +125,40 @@ func TestRenderJamfAndIntuneAndFleet(t *testing.T) {
 	// Jamf on Windows must fail closed.
 	if _, err := Render(Request{AccessPointID: "eng", BaseURL: "https://aiplex.example.com", MDMTarget: TargetJamf, OS: OSWindows, Clients: []string{ClientClaudeCode}}); err == nil {
 		t.Fatalf("expected error for Jamf on Windows")
+	}
+}
+
+func TestRenderWithPolicyAllowedModels(t *testing.T) {
+	b, err := Render(Request{
+		AccessPointID: "ide",
+		BaseURL:       "https://aiplex.example.com",
+		MDMTarget:     TargetFiles,
+		OS:            OSMacOS,
+		Clients:       []string{ClientAntigravity, ClientBranchyard},
+		DefaultModel:  "gemini-2.5-flash",
+		AllowedModels: []string{"gemini-2.5-flash", "claude-sonnet-4-5"},
+	})
+	if err != nil {
+		t.Fatalf("Render with AllowedModels failed: %v", err)
+	}
+	var sawAgy, sawBY bool
+	for _, a := range b.Artifacts {
+		if a.Path == "managed/antigravity-admin-settings.json" {
+			sawAgy = true
+			if !strings.Contains(a.Content, `"defaultModelId": "gemini-2.5-flash"`) ||
+				!strings.Contains(a.Content, `"modelId": "gemini-2.5-flash"`) ||
+				!strings.Contains(a.Content, `"modelId": "claude-sonnet-4-5"`) {
+				t.Fatalf("antigravity admin_settings missing projected models:\n%s", a.Content)
+			}
+		}
+		if a.Path == "managed/branchyard-aiplex.toml" {
+			sawBY = true
+			if !strings.Contains(a.Content, `allow = ["gemini-2.5-flash", "claude-sonnet-4-5"]`) {
+				t.Fatalf("branchyard config missing projected allowlist:\n%s", a.Content)
+			}
+		}
+	}
+	if !sawAgy || !sawBY {
+		t.Fatalf("missing artifacts: agy=%v by=%v", sawAgy, sawBY)
 	}
 }

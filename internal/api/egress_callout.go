@@ -1,0 +1,1092 @@
+package api
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"net/http"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/vamsiramakrishnan/aiplex/internal/auth"
+	"github.com/vamsiramakrishnan/aiplex/internal/models"
+	"github.com/vamsiramakrishnan/aiplex/pkg/accesspolicy"
+	"github.com/vamsiramakrishnan/aiplex/pkg/budgets"
+	"github.com/vamsiramakrishnan/aiplex/pkg/contracts"
+	"github.com/vamsiramakrishnan/aiplex/pkg/egresscallout"
+	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
+	"github.com/vamsiramakrishnan/aiplex/pkg/hooks"
+	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
+	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
+	"github.com/vamsiramakrishnan/aiplex/pkg/sharing"
+	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
+	"go.opentelemetry.io/otel/trace"
+)
+
+// EgressCalloutHandler serves fail-closed /api/v1/egress/evaluate and
+// /api/v1/egress/settle for enterprise proxies (e.g. Secure Web Proxy,
+// Envoy ext_proc, or managed browser companion extensions).
+type EgressCalloutHandler struct {
+	Connected          *ConnectedHandler
+	Engine             *egresscallout.Engine
+	ReservationBackend egresscallout.ReservationBackend
+
+	initOnce sync.Once
+}
+
+// NewEgressCalloutHandler constructs an EgressCalloutHandler backed by connected
+// and store (a default in-memory ReservationStore is created if store is nil).
+func NewEgressCalloutHandler(connected *ConnectedHandler, store *egresscallout.ReservationStore) *EgressCalloutHandler {
+	h := &EgressCalloutHandler{Connected: connected}
+	if store == nil {
+		store = egresscallout.NewReservationStore()
+	}
+	h.Engine = egresscallout.NewEngine(store, h.engineOptions())
+	return h
+}
+
+// NewEgressCalloutHandlerWithBackend constructs an EgressCalloutHandler backed by
+// a durable ReservationBackend (for example, egresscallout.ResourceReservationStore).
+func NewEgressCalloutHandlerWithBackend(connected *ConnectedHandler, backend egresscallout.ReservationBackend) *EgressCalloutHandler {
+	h := &EgressCalloutHandler{
+		Connected:          connected,
+		ReservationBackend: backend,
+	}
+	if backend != nil {
+		h.Engine = egresscallout.NewEngineWithBackend(backend, h.engineOptions())
+	} else {
+		h.Engine = egresscallout.NewEngine(egresscallout.NewReservationStore(), h.engineOptions())
+	}
+	return h
+}
+
+func (h *EgressCalloutHandler) engine() *egresscallout.Engine {
+	if h == nil {
+		return nil
+	}
+	h.initOnce.Do(func() {
+		if h.Engine == nil {
+			if h.ReservationBackend != nil {
+				h.Engine = egresscallout.NewEngineWithBackend(h.ReservationBackend, h.engineOptions())
+			} else {
+				h.Engine = egresscallout.NewEngine(egresscallout.NewReservationStore(), h.engineOptions())
+			}
+		}
+	})
+	return h.Engine
+}
+
+// MountAPI mounts /egress/evaluate and /egress/settle under /api/v1.
+func (h *EgressCalloutHandler) MountAPI(r chi.Router) {
+	r.Post("/egress/evaluate", h.Evaluate)
+	r.Post("/egress/settle", h.Settle)
+}
+
+type egressContextKey struct{}
+
+type egressExchangeState struct {
+	r               *http.Request
+	identity        *models.WIFIdentity
+	caller          accessPointCaller
+	ap              *AccessPoint
+	apProject       string
+	apLabels        map[string]string
+	apTags          map[string]string
+	surfaceID       string
+	modelAlias      string
+	reqHookResults  []usageledger.HookResult
+	reqUninspected  int
+	respHookResults []usageledger.HookResult
+	respUninspected int
+	quotaStatusErr  *execution.StatusError
+}
+
+func withEgressState(ctx context.Context, state *egressExchangeState) context.Context {
+	return context.WithValue(ctx, egressContextKey{}, state)
+}
+
+func egressStateFrom(ctx context.Context) *egressExchangeState {
+	if ctx == nil {
+		return nil
+	}
+	s, _ := ctx.Value(egressContextKey{}).(*egressExchangeState)
+	return s
+}
+
+func (h *EgressCalloutHandler) verifiedIdentity(w http.ResponseWriter, r *http.Request) (egresscallout.Identity, *egressExchangeState, *http.Request, bool) {
+	if h == nil || h.Connected == nil {
+		Error(w, r, http.StatusServiceUnavailable, "EGRESS_CALLOUT_UNAVAILABLE", "egress callout handler unavailable")
+		return egresscallout.Identity{}, nil, r, false
+	}
+	tenant, ok := h.Connected.tenant(w, r)
+	if !ok {
+		return egresscallout.Identity{}, nil, r, false
+	}
+	identity := GetWIFIdentity(r.Context())
+	if identity == nil || strings.TrimSpace(identity.PrincipalID) == "" {
+		Error(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "verified principal identity required")
+		return egresscallout.Identity{}, nil, r, false
+	}
+	preparedReq, err := h.Connected.prepareTenantExecution(r, tenant)
+	if err != nil {
+		var failure *execution.StatusError
+		if errors.As(err, &failure) && failure != nil {
+			Error(w, r, failure.Status, failure.Code, failure.Message)
+		} else {
+			Error(w, r, http.StatusServiceUnavailable, "TENANT_UNAVAILABLE", "tenant directory is unavailable")
+		}
+		return egresscallout.Identity{}, nil, r, false
+	}
+
+	caller := accessPointCaller{}
+	if h.Connected.Store == nil {
+		Error(w, r, http.StatusServiceUnavailable, "CALLER_UNAVAILABLE", "resource store unavailable")
+		return egresscallout.Identity{}, nil, preparedReq, false
+	}
+	caller, err = h.Connected.resolveAccessPointCaller(preparedReq.Context(), tenant, identity)
+	if err != nil {
+		Error(w, r, http.StatusServiceUnavailable, "CALLER_UNAVAILABLE", "caller resolution is unavailable")
+		return egresscallout.Identity{}, nil, preparedReq, false
+	}
+
+	var callerGroups []string
+	if view, known := auth.VerifiedIdentityGroups(identity, h.Connected.now()); known {
+		groups := view.IDs
+		if groups == nil {
+			groups = []string{}
+		}
+		callerGroups = usageledger.SanitizeCallerGroups(sharing.QualifyGroups(view.Source, groups))
+	}
+
+	var traceID, spanID string
+	if sc := trace.SpanContextFromContext(preparedReq.Context()); sc.IsValid() {
+		traceID = sc.TraceID().String()
+		spanID = sc.SpanID().String()
+	}
+
+	var boundAP string
+	if call := accessPointCallFrom(preparedReq.Context()); call != nil {
+		boundAP = call.ID
+	}
+
+	id := egresscallout.Identity{
+		TenantID:         tenant,
+		PrincipalID:      identity.PrincipalID,
+		PrincipalDisplay: principalDisplay(identity),
+		CallerKind:       caller.Kind,
+		CallerGroups:     callerGroups,
+		ClientID:         caller.ClientID,
+		AccessPointID:    boundAP,
+		RequestID:        GetRequestID(preparedReq.Context()),
+		TraceID:          traceID,
+		SpanID:           spanID,
+	}
+	state := &egressExchangeState{
+		r:        preparedReq,
+		identity: identity,
+		caller:   caller,
+	}
+	return id, state, preparedReq, true
+}
+
+// Evaluate handles POST /api/v1/egress/evaluate.
+func (h *EgressCalloutHandler) Evaluate(w http.ResponseWriter, r *http.Request) {
+	id, state, reqCtxReq, ok := h.verifiedIdentity(w, r)
+	if !ok {
+		return
+	}
+	maxBody := h.Connected.maxControlBodyBytes()
+	raw, err := io.ReadAll(io.LimitReader(reqCtxReq.Body, maxBody+1))
+	if err != nil {
+		Error(w, reqCtxReq, http.StatusBadRequest, "INVALID_REQUEST", "unable to read request body")
+		return
+	}
+	if int64(len(raw)) > maxBody {
+		Error(w, reqCtxReq, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", fmt.Sprintf("request body exceeds %d bytes", maxBody))
+		return
+	}
+	req, err := egresscallout.DecodeEvaluateRequest(raw)
+	if err != nil {
+		Error(w, reqCtxReq, http.StatusBadRequest, "INVALID_REQUEST", err.Error())
+		return
+	}
+	eng := h.engine()
+	if eng == nil {
+		Error(w, reqCtxReq, http.StatusServiceUnavailable, "EGRESS_CALLOUT_UNAVAILABLE", "egress callout engine unavailable")
+		return
+	}
+	ctx := withEgressState(reqCtxReq.Context(), state)
+	resp, err := eng.Evaluate(ctx, id, req)
+	if err != nil {
+		status := http.StatusServiceUnavailable
+		var statusErr *execution.StatusError
+		switch {
+		case errors.Is(err, egresscallout.ErrInvalidRequest):
+			status = http.StatusBadRequest
+		case errors.Is(err, egresscallout.ErrReservationForbidden):
+			status = http.StatusForbidden
+		case errors.As(err, &statusErr) && statusErr != nil:
+			status = statusErr.Status
+			if statusErr.Code != "" {
+				resp.Code = statusErr.Code
+			}
+			if statusErr.Message != "" {
+				resp.Message = statusErr.Message
+			}
+		}
+		JSON(w, status, resp)
+		return
+	}
+	JSON(w, http.StatusOK, resp)
+}
+
+// Settle handles POST /api/v1/egress/settle.
+func (h *EgressCalloutHandler) Settle(w http.ResponseWriter, r *http.Request) {
+	id, state, reqCtxReq, ok := h.verifiedIdentity(w, r)
+	if !ok {
+		return
+	}
+	maxBody := h.Connected.maxControlBodyBytes()
+	raw, err := io.ReadAll(io.LimitReader(reqCtxReq.Body, maxBody+1))
+	if err != nil {
+		Error(w, reqCtxReq, http.StatusBadRequest, "INVALID_REQUEST", "unable to read request body")
+		return
+	}
+	if int64(len(raw)) > maxBody {
+		Error(w, reqCtxReq, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", fmt.Sprintf("request body exceeds %d bytes", maxBody))
+		return
+	}
+	req, err := egresscallout.DecodeSettleRequest(raw)
+	if err != nil {
+		Error(w, reqCtxReq, http.StatusBadRequest, "INVALID_REQUEST", err.Error())
+		return
+	}
+	eng := h.engine()
+	if eng == nil {
+		Error(w, reqCtxReq, http.StatusServiceUnavailable, "EGRESS_CALLOUT_UNAVAILABLE", "egress callout engine unavailable")
+		return
+	}
+	ctx := withEgressState(reqCtxReq.Context(), state)
+	resp, err := eng.Settle(ctx, id, req)
+	if err != nil {
+		status := http.StatusServiceUnavailable
+		switch {
+		case errors.Is(err, egresscallout.ErrInvalidRequest):
+			status = http.StatusBadRequest
+		case errors.Is(err, egresscallout.ErrReservationNotFound):
+			status = http.StatusNotFound
+		case errors.Is(err, egresscallout.ErrReservationForbidden):
+			status = http.StatusForbidden
+		case errors.Is(err, egresscallout.ErrReservationExpired), errors.Is(err, egresscallout.ErrAlreadySettled):
+			status = http.StatusConflict
+		}
+		JSON(w, status, resp)
+		return
+	}
+	JSON(w, http.StatusOK, resp)
+}
+
+func (h *EgressCalloutHandler) engineOptions() egresscallout.EngineOptions {
+	return egresscallout.EngineOptions{
+		PolicyEvaluator:       h.evaluatePolicy,
+		RequestHookEvaluator:  h.evaluateRequestHooks,
+		ResponseHookEvaluator: h.evaluateResponseHooks,
+		QuotaReserver:         h.reserveQuota,
+		QuotaAborter:          h.abortQuota,
+		QuotaSettler:          h.settleQuota,
+		LedgerRecorder:        h.recordLedger,
+	}
+}
+
+func (h *EgressCalloutHandler) evaluatePolicy(ctx context.Context, id egresscallout.Identity, target egresscallout.ExtractedTarget, req egresscallout.EvaluateRequest) (egresscallout.PolicyOutcome, error) {
+	if h == nil || h.Connected == nil || h.Connected.Store == nil {
+		return egresscallout.PolicyOutcome{}, fmt.Errorf("access policy store unavailable")
+	}
+	state := egressStateFrom(ctx)
+	apID := req.AccessPointID
+	if apID == "" {
+		apID = id.AccessPointID
+	}
+	if h.Connected.RequireAccessPoint && apID == "" {
+		return egresscallout.PolicyOutcome{
+			Allowed: false,
+			Code:    "ACCESS_POINT_REQUIRED",
+			Message: "access_point_id is required when AIPLEX_REQUIRE_ACCESS_POINT is enabled",
+		}, nil
+	}
+
+	var apFacts accesspolicy.AccessPoint
+	var surfaceID string
+	var modelAlias string
+
+	if apID != "" {
+		_, ap, err := h.Connected.loadAccessPointRecord(ctx, id.TenantID, apID)
+		if errors.Is(err, resources.ErrNotFound) {
+			return egresscallout.PolicyOutcome{
+				Allowed: false,
+				Code:    "ACCESS_POINT_NOT_FOUND",
+				Message: "access point not found",
+			}, nil
+		}
+		if err != nil {
+			return egresscallout.PolicyOutcome{}, err
+		}
+		var identity *models.WIFIdentity
+		var caller accessPointCaller
+		if state != nil && state.identity != nil {
+			identity = state.identity
+			caller = state.caller
+		} else {
+			identity = GetWIFIdentity(ctx)
+			if identity == nil {
+				return egresscallout.PolicyOutcome{}, fmt.Errorf("verified identity required for access point admission")
+			}
+			caller, err = h.Connected.resolveAccessPointCaller(ctx, id.TenantID, identity)
+			if err != nil {
+				return egresscallout.PolicyOutcome{}, err
+			}
+		}
+		if !ap.admits(identity, caller) {
+			return egresscallout.PolicyOutcome{
+				Allowed: false,
+				Code:    "CALLER_NOT_ALLOWED",
+				Message: "caller kind " + caller.Kind + " or identity is not admitted by this access point",
+			}, nil
+		}
+		if !target.ControlOp && len(ap.Models) > 0 {
+			matchedModel := false
+			for _, m := range ap.Models {
+				if m.Name == target.Model || m.NativeModel == target.Model {
+					matchedModel = true
+					surfaceID = m.primary().SurfaceRef
+					modelAlias = m.Name
+					break
+				}
+			}
+			if !matchedModel {
+				return egresscallout.PolicyOutcome{
+					Allowed: false,
+					Code:    "MODEL_NOT_ALLOWED",
+					Message: fmt.Sprintf("model %q is not permitted on access point %q", target.Model, apID),
+				}, nil
+			}
+		}
+		apFacts = accesspolicy.AccessPoint{ID: ap.ID, Labels: ap.Labels}
+		if state != nil {
+			apCopy := ap
+			state.ap = &apCopy
+			state.apProject = ap.Project
+			state.apLabels = ap.Labels
+			state.surfaceID = surfaceID
+			state.modelAlias = modelAlias
+			if state.r != nil {
+				state.apTags = h.Connected.Tags.requestTagsForIdentity(state.r, id.TenantID, ap.Labels, identity)
+			}
+		}
+	}
+
+	compiled, err := h.Connected.compiledAccessPolicies(ctx, id.TenantID)
+	if err != nil {
+		return egresscallout.PolicyOutcome{}, err
+	}
+	if len(compiled) == 0 {
+		return egresscallout.PolicyOutcome{Allowed: true}, nil
+	}
+
+	var apCaller accesspolicy.Caller
+	if state != nil && state.r != nil {
+		apCaller = h.Connected.accessPolicyCaller(state.r)
+		if id.CallerKind != "" {
+			apCaller.Kind = id.CallerKind
+		}
+	} else {
+		apCaller = accesspolicy.Caller{
+			Principal:   id.PrincipalID,
+			Subject:     id.PrincipalID,
+			Kind:        id.CallerKind,
+			GroupsKnown: id.CallerGroups != nil,
+		}
+		if len(id.CallerGroups) > 0 {
+			for _, q := range id.CallerGroups {
+				if idx := strings.LastIndex(q, ":"); idx > 0 {
+					apCaller.GroupRefs = append(apCaller.GroupRefs, accesspolicy.GroupRef{
+						Source: q[:idx],
+						ID:     q[idx+1:],
+					})
+					apCaller.Groups = append(apCaller.Groups, q[idx+1:])
+				} else {
+					apCaller.Groups = append(apCaller.Groups, q)
+				}
+			}
+		}
+	}
+
+	in := accesspolicy.EvalInput{
+		Plane:       accesspolicy.PlaneModel,
+		Now:         h.Connected.now().UTC(),
+		Caller:      apCaller,
+		AccessPoint: apFacts,
+		Request: accesspolicy.RequestFacts{
+			TenantID:  id.TenantID,
+			Method:    req.Method,
+			Path:      req.DestinationPath,
+			Protocol:  target.WireFormat,
+			Operation: target.Operation,
+			Alias:     modelAlias,
+			TraceID:   id.RequestID,
+		},
+		Model: accesspolicy.ModelFacts{
+			ID:          target.Model,
+			Alias:       modelAlias,
+			NativeModel: target.Model,
+			Provider:    target.Provider,
+			Protocol:    target.WireFormat,
+			Operation:   target.Operation,
+			SurfaceID:   surfaceID,
+		},
+		Surface: accesspolicy.SurfaceFacts{
+			ID:       surfaceID,
+			Provider: target.Provider,
+			Protocol: target.WireFormat,
+			Origin:   req.DestinationHost,
+		},
+	}
+
+	dec := accesspolicy.EvaluateCompiledStack(ctx, compiled, in)
+	var auditRules []string
+	for _, hit := range dec.AuditHits {
+		if len(auditRules) >= maxAccessPolicyAuditEntries {
+			break
+		}
+		entry := hit.PolicyID
+		if hit.RuleID != "" {
+			if entry != "" {
+				entry += "/" + hit.RuleID
+			} else {
+				entry = hit.RuleID
+			}
+		}
+		if entry != "" && len(entry) <= 256 && !slices.Contains(auditRules, entry) {
+			auditRules = append(auditRules, entry)
+		}
+	}
+
+	if !dec.Allowed {
+		if dec.Class == accesspolicy.ClassEvalError {
+			msg := "access policy evaluation unavailable"
+			if dec.Reason == accesspolicy.ReasonGroupsUnknown {
+				msg = "verified group membership is required to evaluate access policy"
+			}
+			return egresscallout.PolicyOutcome{}, &execution.StatusError{
+				Status:  http.StatusServiceUnavailable,
+				Code:    "ACCESS_POLICY_UNAVAILABLE",
+				Message: msg,
+			}
+		}
+		msg := dec.Message
+		if msg == "" {
+			msg = "model access denied by access policy"
+		}
+		return egresscallout.PolicyOutcome{
+			Allowed:          false,
+			Code:             "ACCESS_POLICY_DENIED",
+			Message:          msg,
+			PolicyID:         dec.PolicyID,
+			PolicyRule:       dec.RuleID,
+			AuditPolicyRules: auditRules,
+		}, nil
+	}
+
+	return egresscallout.PolicyOutcome{
+		Allowed:          true,
+		PolicyID:         dec.PolicyID,
+		PolicyRule:       dec.RuleID,
+		AuditPolicyRules: auditRules,
+	}, nil
+}
+
+func egressHookFormat(target egresscallout.ExtractedTarget) string {
+	if target.ControlOp {
+		return ""
+	}
+	switch target.WireFormat {
+	case egresscallout.WireOpenAI:
+		if strings.Contains(target.Operation, "response") {
+			return hooks.FormatOpenAIResponses
+		}
+		if strings.Contains(target.Operation, "embedding") {
+			return hooks.FormatOpenAIEmbeddings
+		}
+		return hooks.FormatOpenAIChat
+	case egresscallout.WireAnthropic:
+		return hooks.FormatAnthropicMessages
+	case egresscallout.WireGenAI, egresscallout.WireBusinessAICode, egresscallout.WireCloudCodePA, egresscallout.WireAntigravityWeb:
+		return hooks.FormatGemini
+	default:
+		return ""
+	}
+}
+
+func (h *EgressCalloutHandler) evaluateRequestHooks(ctx context.Context, id egresscallout.Identity, target egresscallout.ExtractedTarget, req egresscallout.EvaluateRequest) (egresscallout.HookOutcome, error) {
+	if h == nil || h.Connected == nil || h.Connected.Store == nil {
+		return egresscallout.HookOutcome{}, fmt.Errorf("hook policy store unavailable")
+	}
+	policies, err := h.Connected.hookPolicies(ctx, id.TenantID)
+	if err != nil {
+		return egresscallout.HookOutcome{}, err
+	}
+	state := egressStateFrom(ctx)
+	var surfaceID string
+	if state != nil {
+		surfaceID = state.surfaceID
+	}
+	apID := req.AccessPointID
+	if apID == "" {
+		apID = id.AccessPointID
+	}
+	resolved := hooks.Resolve(policies, hooks.Target{
+		Plane:         hooks.PlaneModels,
+		ModelSurface:  surfaceID,
+		AccessPointID: apID,
+	})
+	if len(resolved.Hooks) == 0 {
+		return egresscallout.HookOutcome{Allowed: true}, nil
+	}
+	format := egressHookFormat(target)
+	meta := hooks.Meta{
+		Plane:         hooks.PlaneModels,
+		Operation:     target.Operation,
+		Provider:      target.Provider,
+		Model:         target.Model,
+		CallerKind:    id.CallerKind,
+		PrincipalID:   id.PrincipalID,
+		AccessPointID: apID,
+	}
+	rt := h.Connected.hookRuntime(id.TenantID)
+
+	if resolved.HasPhase(hooks.PhaseResponse) && !hooks.Inspectable(format) {
+		out := hooks.Run(ctx, rt, resolved, meta, hooks.PhaseResponse, nil, hooks.ErrUninspectable)
+		if state != nil {
+			state.reqHookResults = append(state.reqHookResults, out.Results...)
+			state.reqUninspected += out.Uninspected
+		}
+		if out.Refused() {
+			return egresscallout.HookOutcome{
+				Allowed:  false,
+				Decision: usageledger.HookDeny,
+				Code:     out.Code,
+				Message:  out.Message,
+			}, nil
+		}
+	}
+
+	if !resolved.HasPhase(hooks.PhaseRequest) || (len(req.Body) == 0 && !resolved.HasHook(hooks.TypeModelArmor, hooks.PhaseRequest)) {
+		return egresscallout.HookOutcome{Allowed: true, Decision: usageledger.HookAllow}, nil
+	}
+
+	var content *hooks.Content
+	var extractErr error
+	if format != "" {
+		content, extractErr = hooks.ExtractRequest(format, req.Body)
+	} else {
+		extractErr = hooks.ErrUninspectable
+	}
+	out := hooks.Run(ctx, rt, resolved, meta, hooks.PhaseRequest, content, extractErr)
+	if state != nil {
+		state.reqHookResults = append(state.reqHookResults, out.Results...)
+		state.reqUninspected += out.Uninspected
+	}
+	if out.Code == hooks.CodeUnavailable {
+		return egresscallout.HookOutcome{
+			Allowed:  false,
+			Decision: usageledger.HookError,
+			Code:     out.Code,
+			Message:  out.Message,
+		}, errors.New(out.Message)
+	}
+	if out.Refused() {
+		return egresscallout.HookOutcome{
+			Allowed:  false,
+			Decision: usageledger.HookDeny,
+			Code:     out.Code,
+			Message:  out.Message,
+		}, nil
+	}
+	decision := out.Action
+	if decision == "" {
+		decision = usageledger.HookAllow
+	}
+	return egresscallout.HookOutcome{
+		Allowed:  true,
+		Decision: decision,
+	}, nil
+}
+
+func (h *EgressCalloutHandler) evaluateResponseHooks(ctx context.Context, res egresscallout.Reservation, req egresscallout.SettleRequest) (egresscallout.HookOutcome, error) {
+	if h == nil || h.Connected == nil || h.Connected.Store == nil {
+		return egresscallout.HookOutcome{}, fmt.Errorf("hook policy store unavailable")
+	}
+	policies, err := h.Connected.hookPolicies(ctx, res.TenantID)
+	if err != nil {
+		return egresscallout.HookOutcome{}, err
+	}
+	resolved := hooks.Resolve(policies, hooks.Target{
+		Plane:         hooks.PlaneModels,
+		AccessPointID: res.AccessPointID,
+	})
+	if len(resolved.Hooks) == 0 || !resolved.HasPhase(hooks.PhaseResponse) {
+		return egresscallout.HookOutcome{Allowed: true}, nil
+	}
+	format := egressHookFormat(res.Target)
+	var content *hooks.Content
+	var extractErr error
+	if format != "" && len(req.ResponseBody) > 0 {
+		content, extractErr = hooks.ExtractResponse(format, "application/json", req.ResponseBody)
+		if extractErr != nil {
+			content = nil
+		}
+	} else {
+		extractErr = hooks.ErrUninspectable
+	}
+	meta := hooks.Meta{
+		Plane:         hooks.PlaneModels,
+		Operation:     res.Target.Operation,
+		Provider:      res.Target.Provider,
+		Model:         res.Target.Model,
+		CallerKind:    res.CallerKind,
+		PrincipalID:   res.PrincipalID,
+		AccessPointID: res.AccessPointID,
+	}
+	out := hooks.Run(ctx, h.Connected.hookRuntime(res.TenantID), resolved, meta, hooks.PhaseResponse, content, extractErr)
+	if state := egressStateFrom(ctx); state != nil {
+		state.respHookResults = append(state.respHookResults, out.Results...)
+		state.respUninspected += out.Uninspected
+	}
+	if out.Code == hooks.CodeUnavailable {
+		return egresscallout.HookOutcome{
+			Allowed:  false,
+			Decision: usageledger.HookError,
+			Code:     out.Code,
+			Message:  out.Message,
+		}, errors.New(out.Message)
+	}
+	return egresscallout.HookOutcome{
+		Allowed:  !out.Refused(),
+		Decision: out.Action,
+		Code:     out.Code,
+		Message:  out.Message,
+	}, nil
+}
+
+func (h *EgressCalloutHandler) reserveQuota(ctx context.Context, id egresscallout.Identity, target egresscallout.ExtractedTarget, req egresscallout.EvaluateRequest) (egresscallout.QuotaReservation, error) {
+	if h == nil || h.Connected == nil {
+		return egresscallout.QuotaReservation{}, fmt.Errorf("quota host unavailable")
+	}
+	if h.Connected.Quota == nil {
+		if h.Connected.EnabledModules != nil && h.Connected.EnabledModules["quotaplex"] {
+			return egresscallout.QuotaReservation{}, fmt.Errorf("quotaplex module enabled but quota host unavailable")
+		}
+		return egresscallout.QuotaReservation{Allowed: true}, nil
+	}
+	tenantQuota, ok := h.Connected.Quota.tenants[id.TenantID]
+	if !ok || tenantQuota.engine == nil {
+		if h.Connected.EnabledModules != nil && h.Connected.EnabledModules["quotaplex"] {
+			return egresscallout.QuotaReservation{}, fmt.Errorf("quotaplex engine unavailable for tenant %q", id.TenantID)
+		}
+		return egresscallout.QuotaReservation{Allowed: true}, nil
+	}
+
+	state := egressStateFrom(ctx)
+	var r *http.Request
+	var identity *models.WIFIdentity
+	var apProject string
+	var apObj *AccessPoint
+	if state != nil {
+		r = state.r
+		identity = state.identity
+		apProject = state.apProject
+		apObj = state.ap
+	}
+	if identity == nil {
+		identity = GetWIFIdentity(ctx)
+	}
+	if r == nil {
+		r = (&http.Request{}).WithContext(ctx)
+	}
+
+	now := h.Connected.Quota.clock().UTC()
+	principal, actor, err := h.Connected.Quota.subjects(ctx, r, id.TenantID, now)
+	if err != nil {
+		return egresscallout.QuotaReservation{}, err
+	}
+
+	apID := req.AccessPointID
+	if apID == "" {
+		apID = id.AccessPointID
+	}
+	resourceID := apID
+	if resourceID == "" {
+		resourceID = "egress:" + req.ProxyID
+	}
+
+	qTarget := quotaplex.Target{
+		Plane:     usageledger.PlaneLLM,
+		Provider:  target.Provider,
+		Operation: target.Operation,
+	}
+	if apID != "" {
+		qTarget.ResourceID = apID
+		qTarget.AccessPointID = apID
+		qTarget.CallerKind = id.CallerKind
+		qTarget.ClientID = id.ClientID
+	} else {
+		qTarget.ResourceID = resourceID
+	}
+
+	configDigest, err := quotaDigest(struct {
+		ProxyID string
+		Host    string
+		Path    string
+		Wire    string
+		Model   string
+		APID    string
+	}{req.ProxyID, req.DestinationHost, req.DestinationPath, target.WireFormat, target.Model, apID})
+	if err != nil {
+		return egresscallout.QuotaReservation{}, err
+	}
+	qTarget.ConfigurationDigest = configDigest
+
+	policy := tenantQuota.policy.Policy()
+	if apObj != nil && apObj.QoS != nil {
+		call := &accessPointCall{ID: apID, CallerKind: id.CallerKind, ClientID: id.ClientID, QoS: true}
+		if err := call.applyQuotaTarget(policy, &qTarget); err != nil {
+			return egresscallout.QuotaReservation{}, err
+		}
+	}
+
+	budgetSet, err := h.Connected.Quota.resolveBudgets(
+		ctx,
+		id.TenantID,
+		tenantQuota,
+		budgetFactsWithModel(principal, actor, identity, qTarget, apProject, target.Model),
+		budgets.PlaneModels,
+		false,
+	)
+	if err != nil {
+		var statusErr *execution.StatusError
+		if errors.As(err, &statusErr) && statusErr != nil && statusErr.Status < 500 {
+			return egresscallout.QuotaReservation{
+				Allowed: false,
+				Code:    statusErr.Code,
+				Message: statusErr.Message,
+			}, nil
+		}
+		return egresscallout.QuotaReservation{}, err
+	}
+
+	budgetIDs := uniqueBudgetIDs(budgetSet.Draws)
+	reqMeter, hasReqMeter, ambiguousReqMeter := meterOfUnit(policy.Meters, "requests", "requests")
+	if ambiguousReqMeter {
+		return egresscallout.QuotaReservation{}, fmt.Errorf("quota policy has ambiguous requests meters")
+	}
+	if !hasReqMeter {
+		if len(budgetSet.Draws) > 0 || len(policy.Budgets) > 0 || len(policy.Rates) > 0 || len(policy.Concurrency) > 0 || policy.Organization != nil {
+			return egresscallout.QuotaReservation{}, fmt.Errorf("quota policy requires a requests meter for egress callout admission")
+		}
+		return egresscallout.QuotaReservation{Allowed: true, BudgetIDs: budgetIDs}, nil
+	}
+
+	payloadSum := sha256.Sum256(req.Body)
+	payloadDigest := hex.EncodeToString(payloadSum[:])
+	attemptID := "ec_" + egresscallout.NewReservationID()
+	reqID := id.RequestID
+	if reqID == "" {
+		reqID = attemptID
+	}
+	var actorID, authParty string
+	if identity != nil {
+		actorID = identity.ActorID
+		authParty = identity.AuthorizedParty
+	}
+
+	demand := quotaplex.Demand{
+		Version: quotaplex.Version,
+		Context: contracts.RequestContext{
+			Version:               contracts.Version,
+			TenantID:              id.TenantID,
+			RequestID:             reqID,
+			PrincipalID:           id.PrincipalID,
+			ActorID:               actorID,
+			ResourceID:            qTarget.ResourceID,
+			MembershipSnapshotRef: &principal.Membership.Ref,
+			ApplicationID:         authParty,
+			Purpose:               "egress-callout",
+		},
+		Principal:          principal,
+		Actor:              actor,
+		LogicalOperationID: "egress:" + target.WireFormat + ":" + target.Operation,
+		AttemptID:          attemptID,
+		PayloadDigest:      payloadDigest,
+		Target:             qTarget,
+		Bounds:             quotaplex.Vector{reqMeter: 1},
+		Budgets:            budgetSet.Draws,
+	}
+
+	dec, err := tenantQuota.engine.Admit(ctx, demand)
+	if err != nil {
+		return egresscallout.QuotaReservation{}, err
+	}
+	if !dec.Allowed {
+		statusErr := h.Connected.Quota.budgetAdmissionError(ctx, tenantQuota, id.TenantID, &quotaplex.AdmissionDenied{Decision: dec}, budgetSet)
+		var se *execution.StatusError
+		code := "QUOTA_EXCEEDED"
+		msg := "egress request denied by quota control"
+		if errors.As(statusErr, &se) && se != nil {
+			if se.Code != "" {
+				code = se.Code
+			}
+			if se.Message != "" {
+				msg = se.Message
+			}
+		}
+		var retryAfterSec int64
+		if dec.RetryAfter > 0 {
+			retryAfterSec = int64(math.Ceil(dec.RetryAfter.Seconds()))
+			if retryAfterSec < 1 {
+				retryAfterSec = 1
+			}
+		}
+		return egresscallout.QuotaReservation{
+			Allowed:           false,
+			Code:              code,
+			Message:           msg,
+			QuotaAttemptID:    attemptID,
+			BudgetIDs:         budgetIDs,
+			RetryAfterSeconds: retryAfterSec,
+		}, nil
+	}
+
+	var unknownHint bool
+	if info, gerr := tenantQuota.engine.GetAttempt(ctx, id.TenantID, attemptID); gerr == nil {
+		for _, limit := range info.Plan.Budgets {
+			if limit.UnknownCost {
+				unknownHint = true
+				break
+			}
+		}
+	}
+
+	return egresscallout.QuotaReservation{
+		Allowed:            true,
+		QuotaAttemptID:     attemptID,
+		QuotaReservationID: attemptID,
+		BudgetIDs:          budgetIDs,
+		UsageUnknownHint:   unknownHint,
+	}, nil
+}
+
+func (h *EgressCalloutHandler) abortQuota(ctx context.Context, res egresscallout.Reservation) error {
+	if res.QuotaAttemptID == "" || h == nil || h.Connected == nil {
+		return nil
+	}
+	engine := h.Connected.budgetEngine(res.TenantID)
+	if engine == nil {
+		return nil
+	}
+	return engine.Abort(ctx, res.TenantID, res.QuotaAttemptID)
+}
+
+func (h *EgressCalloutHandler) settleQuota(ctx context.Context, res egresscallout.Reservation, req egresscallout.SettleRequest, _ *egresscallout.ObservedUsage, unknownExposure bool) error {
+	if res.QuotaAttemptID == "" || h == nil || h.Connected == nil {
+		return nil
+	}
+	engine := h.Connected.budgetEngine(res.TenantID)
+	if engine == nil {
+		return fmt.Errorf("quotaplex engine unavailable for settlement")
+	}
+	info, err := engine.GetAttempt(ctx, res.TenantID, res.QuotaAttemptID)
+	if err != nil {
+		return err
+	}
+	switch info.Decision.State {
+	case "settled":
+		return nil
+	case "admitted":
+		claim, cerr := engine.ClaimDispatch(ctx, res.TenantID, res.QuotaAttemptID)
+		if cerr != nil {
+			return cerr
+		}
+		info.Claim = claim
+	case "dispatching", "unknown":
+		if info.Claim.Fence == 0 {
+			return fmt.Errorf("missing dispatch claim on attempt %q", res.QuotaAttemptID)
+		}
+	default:
+		return fmt.Errorf("cannot settle quota attempt in state %q", info.Decision.State)
+	}
+
+	actual := quotaplex.Vector{}
+	for meter, boundVal := range info.Demand.Bounds {
+		actual[meter] = boundVal
+	}
+	unpriced := res.UsageUnknownHint || unknownExposure || len(info.Plan.Prices) == 0
+	_, err = engine.Settle(ctx, quotaplex.Settlement{
+		TenantID:  res.TenantID,
+		AttemptID: res.QuotaAttemptID,
+		EventID:   "egress-settle:" + res.ReservationID,
+		Claim:     info.Claim,
+		Usage:     actual,
+		Unpriced:  unpriced,
+	})
+	return err
+}
+
+func (h *EgressCalloutHandler) recordLedger(ctx context.Context, res egresscallout.Reservation, req egresscallout.SettleRequest, usage *egresscallout.ObservedUsage, unknownExposure bool) (string, error) {
+	if h == nil || h.Connected == nil || h.Connected.Ledger == nil || h.Connected.Ledger.Store() == nil {
+		return "", nil
+	}
+	finishedAt := h.Connected.now().UTC()
+	startedAt := res.CreatedAt.UTC()
+	if startedAt.IsZero() {
+		startedAt = finishedAt
+	}
+	if startedAt.After(finishedAt) {
+		finishedAt = startedAt
+	}
+
+	requestID := res.RequestID
+	if requestID == "" {
+		requestID = res.ReservationID
+	}
+	resourceID := res.AccessPointID
+	if resourceID == "" {
+		resourceID = res.ProxyID
+	}
+
+	var callerGroups []string
+	var clientID string
+	var tags map[string]string
+	if state := egressStateFrom(ctx); state != nil {
+		clientID = state.caller.ClientID
+		tags = state.apTags
+		if state.identity != nil {
+			if view, known := auth.VerifiedIdentityGroups(state.identity, finishedAt); known {
+				groups := view.IDs
+				if groups == nil {
+					groups = []string{}
+				}
+				callerGroups = usageledger.SanitizeCallerGroups(sharing.QualifyGroups(view.Source, groups))
+			}
+		}
+	}
+
+	status := usageledger.StatusOK
+	errClass := ""
+	switch {
+	case req.Aborted:
+		status = usageledger.StatusUnknown
+		errClass = "egress_aborted"
+	case req.HTTPStatus >= 400:
+		status = usageledger.StatusError
+		errClass = errorClass(req.HTTPStatus)
+	case unknownExposure:
+		status = usageledger.StatusUnknown
+		errClass = "usage_unknown"
+	}
+
+	ledgerUsage := usage.ToLedgerUsage()
+	usageBound := ""
+	if unknownExposure && ledgerUsage != nil {
+		usageBound = usageledger.UsageLowerBound
+	}
+
+	var hookSummary *usageledger.HookSummary
+	if state := egressStateFrom(ctx); state != nil {
+		allHooks := append(append([]usageledger.HookResult(nil), state.reqHookResults...), state.respHookResults...)
+		uninspected := state.reqUninspected + state.respUninspected
+		if len(allHooks) > 0 || uninspected > 0 {
+			hookSummary = &usageledger.HookSummary{UninspectedParts: uninspected}
+			for _, hr := range allHooks {
+				hookSummary.Add(hr)
+			}
+			hookSummary.Summarize()
+		}
+	}
+
+	rec := usageledger.Record{
+		ID:               usageledger.NewID(),
+		TenantID:         res.TenantID,
+		StartedAt:        startedAt,
+		FinishedAt:       finishedAt,
+		LatencyMS:        req.LatencyMS,
+		LatencyKnown:     req.LatencyMS > 0,
+		Plane:            usageledger.PlaneLLM,
+		Provider:         res.Target.Provider,
+		ResourceID:       resourceID,
+		Operation:        res.Target.Operation,
+		ModelID:          res.Target.Model,
+		PrincipalID:      res.PrincipalID,
+		PrincipalDisplay: res.PrincipalDisplay,
+		ClientID:         clientID,
+		CallerGroups:     callerGroups,
+		AccessPointID:    res.AccessPointID,
+		CallerKind:       res.CallerKind,
+		BudgetIDs:        append([]string(nil), res.BudgetIDs...),
+		RequestID:        requestID,
+		TraceID:          res.TraceID,
+		SpanID:           res.SpanID,
+		ProviderStatus:   req.HTTPStatus,
+		QuotaAttemptID:   res.QuotaAttemptID,
+		Streaming:        res.Target.Streaming,
+		Status:           status,
+		HTTPStatus:       req.HTTPStatus,
+		ErrorClass:       errClass,
+		Source:           usageledger.SourceEgressCallout,
+		Tags:             tags,
+		Requests:         1,
+		Usage:            ledgerUsage,
+		UsageBound:       usageBound,
+		Cost:             usageledger.UnknownCost(),
+		Hooks:            hookSummary,
+		PolicyID:         res.PolicyID,
+		PolicyRule:       res.PolicyRule,
+		AuditPolicyRules: append([]string(nil), res.AuditPolicyRules...),
+	}
+
+	if !unknownExposure && !res.Target.ControlOp && req.HTTPStatus >= 200 && req.HTTPStatus < 300 && rec.Usage != nil && h.Connected.Store != nil {
+		if prices, err := h.Connected.ModelPrices(ctx, res.TenantID); err == nil && len(prices) > 0 {
+			rec.Cost = usageledger.Estimate(prices, rec)
+		}
+	}
+
+	if err := rec.ValidateWith(usageledger.ValidationOptions{MaxTokens: usageledger.MaxRecordTokens}); err != nil {
+		return "", err
+	}
+	if err := h.Connected.Ledger.Store().Append(ctx, rec); err != nil {
+		return "", err
+	}
+	return rec.ID, nil
+}
+
+func uniqueBudgetIDs(draws []quotaplex.BudgetDraw) []string {
+	if len(draws) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(draws))
+	var out []string
+	for _, d := range draws {
+		if d.ID != "" && d.ID != quotaplex.OrganizationBudgetID && !strings.HasPrefix(d.ID, "delegation/") && !seen[d.ID] {
+			seen[d.ID] = true
+			out = append(out, d.ID)
+		}
+	}
+	sort.Strings(out)
+	return out
+}

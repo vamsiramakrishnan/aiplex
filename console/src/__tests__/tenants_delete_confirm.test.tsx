@@ -11,7 +11,7 @@ vi.mock('../api/tenants', () => ({ listTenants: vi.fn(), getTenant: vi.fn(), get
 const tenant = (id: string, registered: boolean, status: string) => ({
   id, revision: 1, registered, is_home: false,
   spec: { id, display_name: id, status, isolation_tier: 'shared' },
-  counts: { access_points: 0, budgets: 0, model_surfaces: 0, tool_connections: 0, agent_connections: 0, hook_policies: 0, alert_webhooks: 0 },
+  counts: { access_points: 0, budgets: 0, model_surfaces: 0, tool_connections: 0, agent_connections: 0, hook_policies: 0, access_policies: 0, alert_webhooks: 0 },
 })
 function show() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })

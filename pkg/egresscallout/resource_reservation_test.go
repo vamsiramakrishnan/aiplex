@@ -1,0 +1,298 @@
+package egresscallout
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
+)
+
+func TestResourceReservationStoreOwnershipExpiryAndGet(t *testing.T) {
+	var clockMu sync.Mutex
+	now := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
+	clock := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		now = now.Add(d)
+		clockMu.Unlock()
+	}
+
+	resStore := resources.NewMemoryStore()
+	store := NewResourceReservationStore(
+		resStore,
+		WithResourceReservationTTL(10*time.Minute),
+		WithResourceReservationClock(clock),
+	)
+	ctx := context.Background()
+
+	res1, err := store.Put(ctx, Reservation{
+		TenantID:    "tenant-a",
+		PrincipalID: "user-1",
+		ProxyID:     "swp-1",
+		Target:      ExtractedTarget{Provider: "openai", Model: "gpt-4o", Operation: "openai.v1.chat-completions", WireFormat: WireOpenAI},
+	})
+	if err != nil {
+		t.Fatalf("Put res1: %v", err)
+	}
+	if res1.ReservationID == "" || res1.Settled {
+		t.Fatalf("unexpected res1: %+v", res1)
+	}
+
+	// Verify record is keyed under (tenant, KindReservation, res1.ReservationID).
+	rec, err := resStore.Get(ctx, "tenant-a", KindReservation, res1.ReservationID)
+	if err != nil || rec.Revision != 1 {
+		t.Fatalf("resources.Store.Get: rec=%+v err=%v", rec, err)
+	}
+
+	// Duplicate ReservationID fails closed with ErrInvalidRequest.
+	if _, err := store.Put(ctx, Reservation{
+		ReservationID: res1.ReservationID,
+		TenantID:      "tenant-a",
+		PrincipalID:   "user-1",
+		ProxyID:       "swp-1",
+	}); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("duplicate Put got %v, want ErrInvalidRequest", err)
+	}
+
+	// Ownership checks on Get and Claim.
+	if _, err := store.Get(ctx, "tenant-b", "user-1", res1.ReservationID); !errors.Is(err, ErrReservationNotFound) {
+		t.Fatalf("cross-tenant Get got %v, want ErrReservationNotFound", err)
+	}
+	if _, err := store.Get(ctx, "tenant-a", "user-2", res1.ReservationID); !errors.Is(err, ErrReservationForbidden) {
+		t.Fatalf("wrong-principal Get got %v, want ErrReservationForbidden", err)
+	}
+	got, err := store.Get(ctx, "tenant-a", "user-1", res1.ReservationID)
+	if err != nil || got.ReservationID != res1.ReservationID {
+		t.Fatalf("owner Get: got=%+v err=%v", got, err)
+	}
+
+	if _, err := store.Claim(ctx, res1.ReservationID, "tenant-b", "user-1"); !errors.Is(err, ErrReservationNotFound) {
+		t.Fatalf("cross-tenant Claim got %v, want ErrReservationNotFound", err)
+	}
+	if _, err := store.Claim(ctx, res1.ReservationID, "tenant-a", "user-2"); !errors.Is(err, ErrReservationForbidden) {
+		t.Fatalf("wrong-principal Claim got %v, want ErrReservationForbidden", err)
+	}
+
+	// True owner Claim settles once; replay returns ErrAlreadySettled.
+	claimed, err := store.Claim(ctx, res1.ReservationID, "tenant-a", "user-1")
+	if err != nil || !claimed.Settled || !claimed.SettledAt.Equal(now) {
+		t.Fatalf("valid Claim: got=%+v err=%v", claimed, err)
+	}
+	if _, err := store.Claim(ctx, res1.ReservationID, "tenant-a", "user-1"); !errors.Is(err, ErrAlreadySettled) {
+		t.Fatalf("second Claim got %v, want ErrAlreadySettled", err)
+	}
+
+	// Exact expiry boundary fails closed with ErrReservationExpired.
+	res2, err := store.Put(ctx, Reservation{
+		TenantID:    "tenant-a",
+		PrincipalID: "user-1",
+		ProxyID:     "swp-1",
+	})
+	if err != nil {
+		t.Fatalf("Put res2: %v", err)
+	}
+	advance(10 * time.Minute)
+	if _, err := store.Claim(ctx, res2.ReservationID, "tenant-a", "user-1"); !errors.Is(err, ErrReservationExpired) {
+		t.Fatalf("expired Claim got %v, want ErrReservationExpired", err)
+	}
+}
+
+func TestResourceReservationStoreCASRace16Goroutines(t *testing.T) {
+	now := time.Date(2026, 12, 8, 10, 30, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	resStore := resources.NewMemoryStore()
+
+	replicaA := NewResourceReservationStore(resStore, WithResourceReservationClock(clock))
+	replicaB := NewResourceReservationStore(resStore, WithResourceReservationClock(clock))
+
+	res, err := replicaA.Put(context.Background(), Reservation{
+		TenantID:    "tenant-a",
+		PrincipalID: "alice",
+		ProxyID:     "swp-prod",
+		Target:      ExtractedTarget{Provider: "openai", Model: "gpt-4o", Operation: "openai.v1.chat-completions", WireFormat: WireOpenAI},
+	})
+	if err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+
+	const workers = 16
+	var ready sync.WaitGroup
+	ready.Add(workers)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	var winners atomic.Int64
+	var alreadySettled atomic.Int64
+
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		backend := replicaA
+		if i%2 == 1 {
+			backend = replicaB
+		}
+		go func(s *ResourceReservationStore) {
+			defer wg.Done()
+			ready.Done()
+			<-start
+			claimed, cerr := s.Claim(context.Background(), res.ReservationID, "tenant-a", "alice")
+			switch {
+			case cerr == nil:
+				if !claimed.Settled {
+					t.Errorf("claimed reservation not marked Settled")
+				}
+				winners.Add(1)
+			case errors.Is(cerr, ErrAlreadySettled):
+				alreadySettled.Add(1)
+			default:
+				t.Errorf("unexpected Claim error during CAS race: %v", cerr)
+			}
+		}(backend)
+	}
+
+	ready.Wait()
+	close(start)
+	wg.Wait()
+
+	if winners.Load() != 1 || alreadySettled.Load() != 15 {
+		t.Fatalf("expected 1 winner and 15 ErrAlreadySettled losers, got winners=%d settled=%d", winners.Load(), alreadySettled.Load())
+	}
+}
+
+func TestEngineWithResourceReservationBackendMultiReplica(t *testing.T) {
+	var clockMu sync.Mutex
+	now := time.Date(2026, 12, 8, 11, 0, 0, 0, time.UTC)
+	clock := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+
+	resStore := resources.NewMemoryStore()
+	replicaA := NewResourceReservationStore(resStore, WithResourceReservationTTL(5*time.Minute), WithResourceReservationClock(clock))
+	replicaB := NewResourceReservationStore(resStore, WithResourceReservationTTL(5*time.Minute), WithResourceReservationClock(clock))
+
+	var quotaSettleCount atomic.Int64
+	var ledgerCount atomic.Int64
+	opts := EngineOptions{
+		PolicyEvaluator: func(_ context.Context, _ Identity, _ ExtractedTarget, _ EvaluateRequest) (PolicyOutcome, error) {
+			return PolicyOutcome{Allowed: true, PolicyID: "pol-1", PolicyRule: "allow-openai"}, nil
+		},
+		QuotaReserver: func(_ context.Context, _ Identity, _ ExtractedTarget, _ EvaluateRequest) (QuotaReservation, error) {
+			return QuotaReservation{Allowed: true, QuotaAttemptID: "att-1", BudgetIDs: []string{"b-1"}}, nil
+		},
+		QuotaSettler: func(_ context.Context, _ Reservation, _ SettleRequest, _ *ObservedUsage, _ bool) error {
+			quotaSettleCount.Add(1)
+			return nil
+		},
+		LedgerRecorder: func(_ context.Context, res Reservation, _ SettleRequest, _ *ObservedUsage, _ bool) (string, error) {
+			n := ledgerCount.Add(1)
+			return fmt.Sprintf("ul_%s_%d", res.ReservationID, n), nil
+		},
+	}
+
+	engA := NewEngineWithBackend(replicaA, opts)
+	engB := NewEngineWithBackend(replicaB, opts)
+	if engA.Store() != nil || engA.Backend() != replicaA {
+		t.Fatalf("unexpected Store/Backend on engA: store=%v backend=%v", engA.Store(), engA.Backend())
+	}
+
+	// NewEngine(nil, EngineOptions{ReservationBackend: replicaA}) also routes via backend.
+	engViaOpts := NewEngine(nil, EngineOptions{ReservationBackend: replicaA})
+	if engViaOpts.Backend() != replicaA {
+		t.Fatalf("NewEngine did not preserve opts.ReservationBackend")
+	}
+	// NewEngineWithBackend(nil, EngineOptions{}) creates a default in-memory backend.
+	engDefault := NewEngineWithBackend(nil, EngineOptions{})
+	if engDefault.Store() == nil || engDefault.Backend() == nil {
+		t.Fatalf("NewEngineWithBackend(nil, ...) did not initialize default store")
+	}
+
+	alice := Identity{TenantID: "tenant-a", PrincipalID: "alice", AccessPointID: "eng-ap"}
+	evalReq, err := DecodeEvaluateRequest([]byte(`{
+		"proxy_id":"swp-1",
+		"access_point_id":"eng-ap",
+		"destination_host":"api.openai.com",
+		"destination_path":"/v1/chat/completions",
+		"method":"POST",
+		"wire_format":"openai",
+		"body":{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}]}
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	evalResp, err := engA.Evaluate(context.Background(), alice, evalReq)
+	if err != nil || evalResp.Decision != DecisionAllow || evalResp.ReservationID == "" {
+		t.Fatalf("engA.Evaluate failed: resp=%+v err=%v", evalResp, err)
+	}
+
+	// Cross-tenant and cross-principal settle on replica B fail closed.
+	if _, err := engB.Settle(context.Background(), Identity{TenantID: "tenant-b", PrincipalID: "alice"}, SettleRequest{
+		ReservationID: evalResp.ReservationID,
+		HTTPStatus:    http.StatusOK,
+	}); !errors.Is(err, ErrReservationNotFound) {
+		t.Fatalf("cross-tenant settle got %v, want ErrReservationNotFound", err)
+	}
+	if _, err := engB.Settle(context.Background(), Identity{TenantID: "tenant-a", PrincipalID: "bob"}, SettleRequest{
+		ReservationID: evalResp.ReservationID,
+		HTTPStatus:    http.StatusOK,
+	}); !errors.Is(err, ErrReservationForbidden) {
+		t.Fatalf("wrong-principal settle got %v, want ErrReservationForbidden", err)
+	}
+
+	// 16-goroutine multi-replica settle race across engA and engB.
+	const workers = 16
+	var ready sync.WaitGroup
+	ready.Add(workers)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	var wins, conflicts atomic.Int64
+	settleBody := json.RawMessage(`{"usage":{"prompt_tokens":10,"completion_tokens":5}}`)
+
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		eng := engA
+		if i%2 == 1 {
+			eng = engB
+		}
+		go func(e *Engine) {
+			defer wg.Done()
+			ready.Done()
+			<-start
+			sr, serr := e.Settle(context.Background(), alice, SettleRequest{
+				ReservationID: evalResp.ReservationID,
+				HTTPStatus:    http.StatusOK,
+				ResponseBody:  settleBody,
+			})
+			switch {
+			case serr == nil && sr.Settled:
+				wins.Add(1)
+			case errors.Is(serr, ErrAlreadySettled):
+				conflicts.Add(1)
+			default:
+				t.Errorf("unexpected settle race outcome: resp=%+v err=%v", sr, serr)
+			}
+		}(eng)
+	}
+
+	ready.Wait()
+	close(start)
+	wg.Wait()
+
+	if wins.Load() != 1 || conflicts.Load() != 15 {
+		t.Fatalf("expected 1 winner and 15 ErrAlreadySettled, got wins=%d conflicts=%d", wins.Load(), conflicts.Load())
+	}
+	if quotaSettleCount.Load() != 1 || ledgerCount.Load() != 1 {
+		t.Fatalf("expected single settle/ledger invocation, got settle=%d ledger=%d", quotaSettleCount.Load(), ledgerCount.Load())
+	}
+}

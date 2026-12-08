@@ -14,6 +14,7 @@ func TestFilterBatchErrorClassAndUsageBound(t *testing.T) {
 	batch.Batch = true
 	failed := record("t", "failed", base.Add(2*time.Second))
 	failed.Status, failed.ErrorClass = StatusError, "rate_limited"
+	failed.PolicyID, failed.PolicyRule = "pol-1", "rule-1"
 	bounded := record("t", "bounded", base.Add(3*time.Second))
 	bounded.UsageBound = UsageLowerBound
 	for _, r := range []Record{plain, batch, failed, bounded} {
@@ -41,6 +42,8 @@ func TestFilterBatchErrorClassAndUsageBound(t *testing.T) {
 		"batch":       {Filter{Batch: &yes}, "batch,"},
 		"not batch":   {Filter{Batch: &no}, "bounded,failed,plain,"},
 		"error class": {Filter{ErrorClass: "rate_limited"}, "failed,"},
+		"policy id":   {Filter{PolicyID: "pol-1"}, "failed,"},
+		"policy rule": {Filter{PolicyRule: "rule-1"}, "failed,"},
 		"bound":       {Filter{UsageBound: UsageLowerBound}, "bounded,"},
 		"bound none":  {Filter{UsageBound: UsageBoundNone}, "failed,batch,plain,"},
 		"other bound": {Filter{UsageBound: UsagePartial}, ""},
@@ -56,7 +59,7 @@ func TestEveryFilterDimensionIsGroupable(t *testing.T) {
 	for _, f := range GroupByFields {
 		groupable[f] = true
 	}
-	for _, f := range []string{"plane", "provider", "model_id", "tool_name", "actor_id", "principal_id", "client_id", "access_point_id", "caller_kind", "status", "source", "error_class", "usage_bound", "batch"} {
+	for _, f := range []string{"plane", "provider", "model_id", "tool_name", "actor_id", "principal_id", "client_id", "access_point_id", "caller_kind", "status", "source", "error_class", "policy_id", "policy_rule", "usage_bound", "batch"} {
 		if !groupable[f] {
 			t.Errorf("filterable dimension %s is not in GroupByFields", f)
 		}

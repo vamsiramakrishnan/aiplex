@@ -96,7 +96,8 @@ func (g *Gateway) serveLive(w http.ResponseWriter, r *http.Request, trusted cont
 		return
 	}
 	if e = g.options.Authorize(r.Context(), trusted, g.Surface(), op, metadata); e != nil {
-		closeWebSocket(connection, websocket.ClosePolicyViolation, "operation denied")
+		code, reason := authorizeWSClose(e, "operation denied")
+		closeWebSocket(connection, code, reason)
 		return
 	}
 	var gate *liveWindowGate

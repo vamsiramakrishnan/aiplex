@@ -34,11 +34,13 @@ export const wireShapes = {
             "name": {},
             "surface_ref": {},
             "native_model": {},
+            "bridge": {},
             "backends": {
               "items": {
                 "properties": {
                   "surface_ref": {},
                   "native_model": {},
+                  "bridge": {},
                   "weight": {},
                   "priority": {}
                 }
@@ -79,6 +81,12 @@ export const wireShapes = {
                     "input_weight": {},
                     "output_weight": {},
                     "require_price": {}
+                  }
+                },
+                "affinity": {
+                  "properties": {
+                    "mode": {},
+                    "max_prefix_bytes": {}
                   }
                 },
                 "deadline_ms": {}
@@ -176,7 +184,16 @@ export const wireShapes = {
       "telemetry_ack_verbs": {
         "items": {}
       },
-      "max_telemetry_body_bytes": {}
+      "max_telemetry_body_bytes": {},
+      "browser_policy": {
+        "properties": {
+          "allowed_origins": {
+            "items": {}
+          },
+          "allow_credentials": {},
+          "max_age_seconds": {}
+        }
+      }
     }
   },
   "Budget": {
@@ -264,6 +281,7 @@ export const wireShapes = {
       },
       "partition": {},
       "override_group": {},
+      "counter_scope": {},
       "precedence": {},
       "on_unknown_cost": {},
       "include_tool_calls": {},

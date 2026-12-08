@@ -16,6 +16,7 @@ type TenantSpec = tenants.Spec
 // TenantCounts summarizes configured resources in one tenant.
 type TenantCounts struct {
 	AccessPoints     int `json:"access_points"`
+	AccessPolicies   int `json:"access_policies"`
 	Budgets          int `json:"budgets"`
 	ModelSurfaces    int `json:"model_surfaces"`
 	ToolConnections  int `json:"tool_connections"`

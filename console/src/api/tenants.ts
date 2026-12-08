@@ -26,6 +26,7 @@ export interface TenantCounts {
   tool_connections: number
   agent_connections: number
   hook_policies: number
+  access_policies: number
   alert_webhooks: number
 }
 

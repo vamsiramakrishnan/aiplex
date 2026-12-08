@@ -1,15 +1,12 @@
 package toolpolicy
 
 import (
-	"fmt"
-	"net/url"
-	"path"
-	"strings"
-
 	"cel.dev/cel-go/cel"
 	"cel.dev/cel-go/common/types"
 	"cel.dev/cel-go/common/types/ref"
 	"cel.dev/cel-go/common/types/traits"
+
+	"github.com/vamsiramakrishnan/aiplex/pkg/accesspolicy"
 )
 
 // The helper functions are pure: no network, no clock, no files. Every one of
@@ -30,30 +27,15 @@ func stringArg(v ref.Val, name string) (string, ref.Val) {
 }
 
 func lowerBinding(v ref.Val) ref.Val {
-	s, e := stringArg(v, "lower")
-	if e != nil {
-		return e
+	s, ok := v.Value().(string)
+	if !ok {
+		return types.NewErr("lower: string argument required")
 	}
-	return types.String(strings.ToLower(s))
-}
-
-// pathUnder reports whether p, after lexical normalization (".", ".." and
-// repeated separators are resolved), is root or lies below it. Both must be
-// absolute. It does not decode percent escapes and does not resolve symlinks.
-func pathUnder(p, root string) (bool, error) {
-	for _, s := range []string{p, root} {
-		if len(s) > 4096 || strings.ContainsAny(s, "\x00\\") {
-			return false, fmt.Errorf("path_under: path is too long or contains a NUL or backslash")
-		}
-		if !strings.HasPrefix(s, "/") {
-			return false, fmt.Errorf("path_under: absolute paths are required")
-		}
+	out, err := accesspolicy.Lower(s)
+	if err != nil {
+		return types.NewErr("%v", err)
 	}
-	p, root = path.Clean(p), path.Clean(root)
-	if root == "/" {
-		return true, nil
-	}
-	return p == root || strings.HasPrefix(p, root+"/"), nil
+	return types.String(out)
 }
 
 func pathUnderBinding(p, root ref.Val) ref.Val {
@@ -62,34 +44,11 @@ func pathUnderBinding(p, root ref.Val) ref.Val {
 	if !ok1 || !ok2 {
 		return types.NewErr("path_under: string arguments required")
 	}
-	under, err := pathUnder(a, b)
+	under, err := accesspolicy.PathUnder(a, b)
 	if err != nil {
 		return types.NewErr("%s", err.Error())
 	}
 	return types.Bool(under)
-}
-
-// urlHost returns the lower-case host of a strictly parsed http or https URL.
-// URLs with credentials, non-ASCII or percent-encoded hosts, control
-// characters, backslashes or no host are errors.
-func urlHost(raw string) (string, error) {
-	if len(raw) == 0 || len(raw) > 2048 {
-		return "", fmt.Errorf("url_host: url is empty or too long")
-	}
-	for _, c := range raw {
-		if c <= 0x20 || c == 0x7f || c == '\\' || c > 0x7e {
-			return "", fmt.Errorf("url_host: url contains a control, space, backslash or non-ASCII character")
-		}
-	}
-	u, err := url.Parse(raw)
-	if err != nil || u.Opaque != "" || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") {
-		return "", fmt.Errorf("url_host: not a plain http or https URL")
-	}
-	host := u.Hostname()
-	if host == "" || strings.ContainsAny(u.Host, "%") {
-		return "", fmt.Errorf("url_host: url has no usable host")
-	}
-	return strings.TrimSuffix(strings.ToLower(host), "."), nil
 }
 
 func urlHostBinding(v ref.Val) ref.Val {
@@ -97,7 +56,7 @@ func urlHostBinding(v ref.Val) ref.Val {
 	if !ok {
 		return types.NewErr("url_host: string argument required")
 	}
-	host, err := urlHost(s)
+	host, err := accesspolicy.URLHost(s)
 	if err != nil {
 		return types.NewErr("%s", err.Error())
 	}
@@ -127,23 +86,6 @@ func anyInBinding(a, b ref.Val) ref.Val {
 	return types.False
 }
 
-func policyTierRank(tier string) (int, bool) {
-	switch tier {
-	case "quarantined":
-		return -1, true
-	case "unverified":
-		return 0, true
-	case "emerging":
-		return 1, true
-	case "trusted":
-		return 2, true
-	case "verified":
-		return 3, true
-	default:
-		return 0, false
-	}
-}
-
 func tierAtLeastBinding(actual, required ref.Val) ref.Val {
 	aStr, e1 := stringArg(actual, "tier_at_least")
 	if e1 != nil {
@@ -153,15 +95,15 @@ func tierAtLeastBinding(actual, required ref.Val) ref.Val {
 	if e2 != nil {
 		return e2
 	}
-	aRank, okA := policyTierRank(aStr)
-	rRank, okR := policyTierRank(rStr)
+	aRank, okA := accesspolicy.PolicyTierRank(aStr)
+	rRank, okR := accesspolicy.PolicyTierRank(rStr)
 	if !okA || !okR || rRank < 0 {
 		return types.NewErr("tier_at_least: invalid trust tier")
 	}
 	if aRank < 0 {
 		return types.False
 	}
-	return types.Bool(aRank >= rRank)
+	return types.Bool(accesspolicy.TierAtLeast(aStr, rStr))
 }
 
 // functions returns the environment options that declare the helpers. The
@@ -175,5 +117,6 @@ func functions() []cel.EnvOption {
 		cel.Function("url_host", cel.Overload("url_host_string", []*cel.Type{str}, str, cel.UnaryBinding(urlHostBinding))),
 		cel.Function("any_in", cel.Overload("any_in_list_list", []*cel.Type{cel.ListType(dyn), cel.ListType(dyn)}, cel.BoolType, cel.BinaryBinding(anyInBinding))),
 		cel.Function("tier_at_least", cel.Overload("tier_at_least_string_string", []*cel.Type{str, str}, cel.BoolType, cel.BinaryBinding(tierAtLeastBinding))),
+		accesspolicy.InGroupFunction(),
 	}
 }

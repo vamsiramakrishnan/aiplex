@@ -256,7 +256,7 @@ func (g *Gateway) serveProviderExtended(w http.ResponseWriter, r *http.Request, 
 		return true
 	}
 	if err = g.options.Authorize(r.Context(), trusted, g.Surface(), op, metadata); err != nil {
-		errorcode.Refuse(w, http.StatusForbidden, "ACTION_DENIED", "operation denied")
+		writeAuthorizeError(w, err)
 		return true
 	}
 	// Extended operations (images, audio, files, batches) have no response

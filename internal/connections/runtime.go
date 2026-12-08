@@ -27,6 +27,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/internal/secrets"
 	"github.com/vamsiramakrishnan/aiplex/pkg/deployment"
 	"github.com/vamsiramakrishnan/aiplex/pkg/endpointpolicy"
+	"github.com/vamsiramakrishnan/aiplex/pkg/identityplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/toolauth"
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
@@ -54,6 +55,7 @@ type Identity struct {
 	AWSRegion           string   `json:"aws_region,omitempty"`
 	AzureTenantID       string   `json:"azure_tenant_id,omitempty"`
 	AzureClientID       string   `json:"azure_client_id,omitempty"`
+	OAuthProfileRef     string   `json:"oauth_profile_ref,omitempty" yaml:"oauth_profile_ref,omitempty"`
 }
 
 // TokenCacheConfig bounds STS/WIF/impersonation token caches and exchange response sizes.
@@ -78,6 +80,8 @@ type Runtime struct {
 	Streaming          *http.Client
 	Config             Config
 	Secrets            *secrets.Manager
+	OAuthBroker        *identityplex.OAuthBroker
+	OAuthProfiles      func(ctx context.Context, tenant, profileRef string) (identityplex.OAuthProfile, error)
 	mu                 sync.Mutex
 	sources            map[string]oauth2.TokenSource
 	azure              map[string]*azidentity.DefaultAzureCredential
@@ -205,6 +209,113 @@ func validateSubjectTokenSource(id Identity) error {
 	}
 }
 
+// Validate checks that id is a well-formed identity profile configuration under
+// strict production rules (HTTPS endpoints and valid adapter-specific fields).
+func (id Identity) Validate() error {
+	return id.validateWith(nil, false)
+}
+
+func (id Identity) validateWith(netPolicy *endpointpolicy.Policy, allowLoopback bool) error {
+	if id.ID == "" || id.TenantID == "" {
+		return fmt.Errorf("identity id and tenant_id are required")
+	}
+	if _, err := validateTokenLifetime(id.TokenLifetime); err != nil {
+		return err
+	}
+	if err := validateScopeList(id.Scopes, "scopes"); err != nil {
+		return err
+	}
+	if err := validateScopeList(id.BaseScopes, "base_scopes"); err != nil {
+		return err
+	}
+	if id.Type != "delegated-oauth" && id.OAuthProfileRef != "" {
+		return fmt.Errorf("oauth_profile_ref is only supported for delegated-oauth identities")
+	}
+	switch id.Type {
+	case "gcp-adc", "azure-default":
+	case "bearer-env":
+		if id.TokenEnv == "" {
+			return fmt.Errorf("bearer identity needs operator environment reference")
+		}
+	case "aws-default":
+		if id.AWSRegion != "" {
+			if err := validateAWSRegion(id.AWSRegion); err != nil {
+				return err
+			}
+		}
+	case "gcp-sa-impersonation":
+		if id.ServiceAccountEmail == "" {
+			return fmt.Errorf("gcp-sa-impersonation requires service_account_email")
+		}
+		if err := validateServiceAccountEmail(id.ServiceAccountEmail); err != nil {
+			return err
+		}
+		if err := validateAdapterEndpointURL(id.IAMCredentialsURL, netPolicy, allowLoopback); err != nil {
+			return err
+		}
+	case "gcp-wif-sts":
+		if id.Audience == "" {
+			return fmt.Errorf("gcp-wif-sts requires audience")
+		}
+		if id.ServiceAccountEmail != "" {
+			if err := validateServiceAccountEmail(id.ServiceAccountEmail); err != nil {
+				return err
+			}
+		}
+		if err := validateSubjectTokenSource(id); err != nil {
+			return err
+		}
+		if err := validateAdapterEndpointURL(id.TokenURL, netPolicy, allowLoopback); err != nil {
+			return err
+		}
+		if err := validateAdapterEndpointURL(id.IAMCredentialsURL, netPolicy, allowLoopback); err != nil {
+			return err
+		}
+	case "azure-wif":
+		if id.AzureTenantID == "" || id.AzureClientID == "" {
+			return fmt.Errorf("azure-wif requires azure_tenant_id and azure_client_id")
+		}
+		if err := validateAzureTenantID(id.AzureTenantID); err != nil {
+			return err
+		}
+		if err := validateSubjectTokenSource(id); err != nil {
+			return err
+		}
+		if err := validateAdapterEndpointURL(id.TokenURL, netPolicy, allowLoopback); err != nil {
+			return err
+		}
+	case "aws-sts-web-identity":
+		if id.AWSRoleARN == "" || id.AWSRegion == "" {
+			return fmt.Errorf("aws-sts-web-identity requires aws_role_arn and aws_region")
+		}
+		if err := validateAWSRegion(id.AWSRegion); err != nil {
+			return err
+		}
+		if err := validateSubjectTokenSource(id); err != nil {
+			return err
+		}
+		if err := validateAdapterEndpointURL(id.TokenURL, netPolicy, allowLoopback); err != nil {
+			return err
+		}
+	case "delegated-oauth":
+		if err := validateOAuthProfileRef(id.OAuthProfileRef); err != nil {
+			return err
+		}
+		if id.TokenLifetime != "" || id.TokenEnv != "" || id.Audience != "" ||
+			id.ServiceAccountEmail != "" || len(id.Delegates) > 0 || len(id.BaseScopes) > 0 ||
+			id.TokenURL != "" || id.IAMCredentialsURL != "" ||
+			id.SubjectTokenSource != "" || id.SubjectTokenFile != "" ||
+			id.MetadataAudience != "" || id.SubjectTokenType != "" ||
+			id.AWSRoleARN != "" || id.AWSRegion != "" ||
+			id.AzureTenantID != "" || id.AzureClientID != "" {
+			return fmt.Errorf("delegated-oauth identity cannot set non-OAuth credential adapter fields")
+		}
+	default:
+		return fmt.Errorf("unsupported credential adapter %q", id.Type)
+	}
+	return nil
+}
+
 func New(cfg Config, sm *secrets.Manager) (*Runtime, error) {
 	if cfg.TokenCache.MaxEntries < 0 || cfg.TokenCache.RefreshLead < 0 || cfg.TokenCache.MaxResponseBytes < 0 || cfg.TokenCache.MaxResponseBytes > 16<<20 {
 		return nil, fmt.Errorf("invalid token_cache bounds")
@@ -234,83 +345,8 @@ func New(cfg Config, sm *secrets.Manager) (*Runtime, error) {
 			return nil, fmt.Errorf("invalid duplicate identity profile")
 		}
 		seen[k] = true
-		if _, err := validateTokenLifetime(id.TokenLifetime); err != nil {
+		if err := id.validateWith(netPolicy, cfg.Network.AllowLoopback); err != nil {
 			return nil, err
-		}
-		if err := validateScopeList(id.Scopes, "scopes"); err != nil {
-			return nil, err
-		}
-		if err := validateScopeList(id.BaseScopes, "base_scopes"); err != nil {
-			return nil, err
-		}
-		switch id.Type {
-		case "gcp-adc", "azure-default":
-		case "bearer-env":
-			if id.TokenEnv == "" {
-				return nil, fmt.Errorf("bearer identity needs operator environment reference")
-			}
-		case "aws-default":
-			if id.AWSRegion != "" {
-				if err := validateAWSRegion(id.AWSRegion); err != nil {
-					return nil, err
-				}
-			}
-		case "gcp-sa-impersonation":
-			if id.ServiceAccountEmail == "" {
-				return nil, fmt.Errorf("gcp-sa-impersonation requires service_account_email")
-			}
-			if err := validateServiceAccountEmail(id.ServiceAccountEmail); err != nil {
-				return nil, err
-			}
-			if err := validateAdapterEndpointURL(id.IAMCredentialsURL, netPolicy, cfg.Network.AllowLoopback); err != nil {
-				return nil, err
-			}
-		case "gcp-wif-sts":
-			if id.Audience == "" {
-				return nil, fmt.Errorf("gcp-wif-sts requires audience")
-			}
-			if id.ServiceAccountEmail != "" {
-				if err := validateServiceAccountEmail(id.ServiceAccountEmail); err != nil {
-					return nil, err
-				}
-			}
-			if err := validateSubjectTokenSource(id); err != nil {
-				return nil, err
-			}
-			if err := validateAdapterEndpointURL(id.TokenURL, netPolicy, cfg.Network.AllowLoopback); err != nil {
-				return nil, err
-			}
-			if err := validateAdapterEndpointURL(id.IAMCredentialsURL, netPolicy, cfg.Network.AllowLoopback); err != nil {
-				return nil, err
-			}
-		case "azure-wif":
-			if id.AzureTenantID == "" || id.AzureClientID == "" {
-				return nil, fmt.Errorf("azure-wif requires azure_tenant_id and azure_client_id")
-			}
-			if err := validateAzureTenantID(id.AzureTenantID); err != nil {
-				return nil, err
-			}
-			if err := validateSubjectTokenSource(id); err != nil {
-				return nil, err
-			}
-			if err := validateAdapterEndpointURL(id.TokenURL, netPolicy, cfg.Network.AllowLoopback); err != nil {
-				return nil, err
-			}
-		case "aws-sts-web-identity":
-			if id.AWSRoleARN == "" || id.AWSRegion == "" {
-				return nil, fmt.Errorf("aws-sts-web-identity requires aws_role_arn and aws_region")
-			}
-			if err := validateAWSRegion(id.AWSRegion); err != nil {
-				return nil, err
-			}
-			if err := validateSubjectTokenSource(id); err != nil {
-				return nil, err
-			}
-			if err := validateAdapterEndpointURL(id.TokenURL, netPolicy, cfg.Network.AllowLoopback); err != nil {
-				return nil, err
-			}
-		default:
-			return nil, fmt.Errorf("unsupported credential adapter %q", id.Type)
 		}
 	}
 	runtime := &Runtime{
@@ -417,7 +453,11 @@ func (r *Runtime) maxTokenResponseBytes() int64 {
 	}
 	return maxTokenResponseBytes
 }
+// Identity returns a defensive copy of the configured tenant identity profile.
 func (r *Runtime) Identity(tenant, ref string) (Identity, error) {
+	if r == nil {
+		return Identity{}, fmt.Errorf("connections runtime is unavailable")
+	}
 	for _, id := range r.Config.Identities {
 		if id.TenantID == tenant && id.ID == ref {
 			id.Scopes = append([]string(nil), id.Scopes...)
@@ -429,7 +469,12 @@ func (r *Runtime) Identity(tenant, ref string) (Identity, error) {
 	}
 	return Identity{}, fmt.Errorf("tenant identity profile not configured")
 }
+
+// Token acquires a bearer token for the tenant identity profile identified by ref.
 func (r *Runtime) Token(ctx context.Context, tenant, ref string) (string, error) {
+	if r == nil {
+		return "", fmt.Errorf("connections runtime is unavailable")
+	}
 	id, e := r.Identity(tenant, ref)
 	if e != nil {
 		return "", e
@@ -442,6 +487,9 @@ func (r *Runtime) Token(ctx context.Context, tenant, ref string) (string, error)
 		}
 		return value, nil
 	case "azure-default":
+		if ctx == nil {
+			ctx = context.Background()
+		}
 		key := tenant + "\x00" + ref
 		r.mu.Lock()
 		credential := r.azure[key]
@@ -471,6 +519,8 @@ func (r *Runtime) Token(ctx context.Context, tenant, ref string) (string, error)
 		return r.gcpWIFSTSToken(ctx, tenant, ref, id)
 	case "azure-wif":
 		return r.azureWIFToken(ctx, tenant, ref, id)
+	case "delegated-oauth":
+		return r.delegatedOAuthToken(ctx, tenant, ref, id)
 	default:
 		return "", fmt.Errorf("profile is not a bearer credential adapter")
 	}

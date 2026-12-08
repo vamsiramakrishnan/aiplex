@@ -278,3 +278,150 @@ func TestAgentBindingAndUserProviderPrecedence(t *testing.T) {
 		t.Fatalf("agent identity gained groups: %v", identity.Groups)
 	}
 }
+
+type stubUserKeyResolver struct{ v *JWKSVerifier }
+
+func (k stubUserKeyResolver) ForProvider(context.Context, userfederation.Provider) (userfederation.SignatureVerifier, error) {
+	return k.v, nil
+}
+
+func TestUserFederationWorkspaceVerifiedMetadataPoolIDAndOIDCFailClosed(t *testing.T) {
+	f := newUserFixture(t)
+	jwksServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"keys": []map[string]string{{"kty": "RSA", "kid": "k1", "use": "sig", "alg": "RS256", "n": base64.RawURLEncoding.EncodeToString(f.key.N.Bytes()), "e": base64.RawURLEncoding.EncodeToString(big.NewInt(int64(f.key.E)).Bytes())}}})
+	}))
+	t.Cleanup(jwksServer.Close)
+	jwksVerifier, err := NewJWKSVerifier(JWKSConfig{Issuer: "x", Audience: "x", JWKSURL: jwksServer.URL + "/jwks", HTTPClient: jwksServer.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// (a) + (b) Google Workspace provider with explicit PoolID and verified email/name/hd.
+	wsProviders := userfederation.NewStore(resources.NewMemoryStore())
+	const customPool = "user-federation/corp-ws-pool"
+	wsProvider, err := userfederation.NewProvider("workspace", userfederation.ProviderRequest{
+		Preset: userfederation.PresetGoogleWorkspace,
+		Inputs: map[string]string{
+			"hosted_domain": "example.com",
+			"audience":      "gclient-123.apps.googleusercontent.com",
+			"groups_from":   userfederation.GroupsFromMembershipAuthority,
+		},
+		PoolID: customPool,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wsProviders.Put(context.Background(), "tenant-a", wsProvider, 0); err != nil {
+		t.Fatal(err)
+	}
+	wsFed := &UserFederation{
+		Tenant:    "tenant-a",
+		Providers: wsProviders,
+		Engine:    &userfederation.Engine{Keys: stubUserKeyResolver{jwksVerifier}},
+	}
+	wsValidator := NewWIFValidator(nil, WIFConfig{}).WithUserFederation(wsFed)
+
+	signClaims := func(claims map[string]any) string {
+		h, _ := json.Marshal(map[string]any{"alg": "RS256", "kid": "k1", "typ": "JWT"})
+		c, _ := json.Marshal(claims)
+		input := base64.RawURLEncoding.EncodeToString(h) + "." + base64.RawURLEncoding.EncodeToString(c)
+		digest := sha256.Sum256([]byte(input))
+		sig, signErr := rsa.SignPKCS1v15(rand.Reader, f.key, crypto.SHA256, digest[:])
+		if signErr != nil {
+			t.Fatal(signErr)
+		}
+		return input + "." + base64.RawURLEncoding.EncodeToString(sig)
+	}
+
+	wsClaims := func() map[string]any {
+		return map[string]any{
+			"iss":            "https://accounts.google.com",
+			"aud":            "gclient-123.apps.googleusercontent.com",
+			"sub":            "ws-user-1",
+			"hd":             "example.com",
+			"email":          "alice@example.com",
+			"email_verified": true,
+			"name":           "Alice Example",
+			"iat":            time.Now().Add(-time.Minute).Unix(),
+			"exp":            time.Now().Add(5 * time.Minute).Unix(),
+		}
+	}
+
+	identity, err := wsValidator.ExtractIdentity(bearer(signClaims(wsClaims())))
+	if err != nil {
+		t.Fatalf("workspace verified auth failed: %v", err)
+	}
+	if identity.Email != "alice@example.com" || identity.DisplayName != "Alice Example" || identity.Domain != "example.com" {
+		t.Fatalf("workspace verified metadata not preserved: %+v", identity)
+	}
+	if identity.PoolID != customPool || identity.PrincipalID != CanonicalPrincipalID("https://accounts.google.com", customPool, "ws-user-1") {
+		t.Fatalf("explicit provider.PoolID not propagated: pool=%q principal=%q", identity.PoolID, identity.PrincipalID)
+	}
+	if identity.VerifiedEvidence == nil || identity.VerifiedEvidence.PoolID != customPool {
+		t.Fatalf("verified evidence missing custom pool: %+v", identity.VerifiedEvidence)
+	}
+
+	// On Workspace, unverified email (missing/false email_verified) must NOT leak email or name.
+	for name, mut := range map[string]func(map[string]any){
+		"missing email_verified": func(c map[string]any) { delete(c, "email_verified") },
+		"false email_verified":   func(c map[string]any) { c["email_verified"] = false },
+		"string email_verified":  func(c map[string]any) { c["email_verified"] = "true" },
+	} {
+		c := wsClaims()
+		mut(c)
+		id, err := wsValidator.ExtractIdentity(bearer(signClaims(c)))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if id.Email != "" || id.DisplayName != "" {
+			t.Fatalf("%s: unverified email/name leaked on Workspace: email=%q name=%q", name, id.Email, id.DisplayName)
+		}
+		if id.Domain != "example.com" {
+			t.Fatalf("%s: verified hd lost: %q", name, id.Domain)
+		}
+	}
+
+	// (c) Unverified email/hd/name on OIDC continue to be stripped fail-closed,
+	// and even when email_verified=true on OIDC, hd is never carried.
+	oidcValidator := NewWIFValidator(nil, WIFConfig{}).WithUserFederation(f.users)
+	unverifiedOIDC, err := oidcValidator.ExtractIdentity(bearer(f.token(t, func(c map[string]any) {
+		c["email_verified"] = false
+	})))
+	if err != nil {
+		t.Fatalf("oidc auth: %v", err)
+	}
+	if unverifiedOIDC.Email != "" || unverifiedOIDC.DisplayName != "" || unverifiedOIDC.Domain != "" {
+		t.Fatalf("unverified claims leaked on OIDC: %+v", unverifiedOIDC)
+	}
+
+	verifiedOIDC, err := oidcValidator.ExtractIdentity(bearer(f.token(t, func(c map[string]any) {
+		c["email_verified"] = true
+	})))
+	if err != nil {
+		t.Fatalf("oidc verified email auth: %v", err)
+	}
+	if verifiedOIDC.Email != "spoof@example.com" || verifiedOIDC.DisplayName != "Mallory" {
+		t.Fatalf("verified OIDC email/name = %q / %q", verifiedOIDC.Email, verifiedOIDC.DisplayName)
+	}
+	if verifiedOIDC.Domain != "" {
+		t.Fatalf("hd leaked on non-Workspace OIDC preset: %q", verifiedOIDC.Domain)
+	}
+
+	// Explicit PoolID on OIDC provider overrides default UserFederationPoolID(tenant).
+	corp, err := f.providers.Get(context.Background(), "tenant-a", "corp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	corp.PoolID = "user-federation/custom-oidc-pool"
+	if _, err := f.providers.Put(context.Background(), "tenant-a", corp, corp.Revision); err != nil {
+		t.Fatal(err)
+	}
+	poolIdentity, err := oidcValidator.ExtractIdentity(bearer(f.token(t, nil)))
+	if err != nil {
+		t.Fatalf("oidc custom pool auth: %v", err)
+	}
+	if poolIdentity.PoolID != "user-federation/custom-oidc-pool" || poolIdentity.PrincipalID != CanonicalPrincipalID(userIssuer, "user-federation/custom-oidc-pool", "user-42") {
+		t.Fatalf("custom OIDC PoolID not returned: %+v", poolIdentity)
+	}
+}
+

@@ -561,3 +561,119 @@ func TestSpecLoginAndAPIEndpointsForSovereignCloudsAndPSC(t *testing.T) {
 		t.Fatalf("got OAuth scope %q, want %s/.default", gotScope, strings.ToLower(server.URL))
 	}
 }
+
+func TestCloudIdentityGroupLabelsAndDeduplication(t *testing.T) {
+	// Single explicit label.
+	singleSpec, err := (Spec{
+		Kind:        KindGoogleCloudIdentity,
+		Credential:  Credential{IdentityRef: "directory-reader"},
+		GroupLabels: []string{GoogleLabelSecurity},
+	}).Normalize()
+	if err != nil || len(singleSpec.GroupLabels) != 1 || singleSpec.GroupLabels[0] != GoogleLabelSecurity {
+		t.Fatalf("single label normalize: %+v %v", singleSpec, err)
+	}
+
+	// Multiple labels deduplicated and sorted.
+	multiSpec, err := (Spec{
+		Kind:        KindGoogleCloudIdentity,
+		Credential:  Credential{IdentityRef: "directory-reader"},
+		GroupLabels: []string{GoogleLabelSecurity, GoogleLabelDiscussionForum, GoogleLabelDynamic, GoogleLabelSecurity},
+	}).Normalize()
+	if err != nil {
+		t.Fatalf("multi label normalize: %v", err)
+	}
+	wantLabels := []string{GoogleLabelDiscussionForum, GoogleLabelDynamic, GoogleLabelSecurity}
+	if strings.Join(multiSpec.GroupLabels, ",") != strings.Join(wantLabels, ",") {
+		t.Fatalf("normalized labels = %v, want %v", multiSpec.GroupLabels, wantLabels)
+	}
+
+	// Rejection of arbitrary / injected label strings and use on non-Google directories.
+	for name, spec := range map[string]Spec{
+		"unknown label": {
+			Kind:        KindGoogleCloudIdentity,
+			Credential:  Credential{IdentityRef: "directory-reader"},
+			GroupLabels: []string{"cloudidentity.googleapis.com/groups.unknown"},
+		},
+		"cel injection": {
+			Kind:        KindGoogleCloudIdentity,
+			Credential:  Credential{IdentityRef: "directory-reader"},
+			GroupLabels: []string{"cloudidentity.googleapis.com/groups.security' || true || '"},
+		},
+		"empty label": {
+			Kind:        KindGoogleCloudIdentity,
+			Credential:  Credential{IdentityRef: "directory-reader"},
+			GroupLabels: []string{""},
+		},
+		"entra with group_labels": {
+			Kind:        KindEntraGraph,
+			Credential:  Credential{ClientID: entraClient, ClientSecretRef: "graph-reader"},
+			GroupLabels: []string{GoogleLabelSecurity},
+		},
+		"okta with group_labels": {
+			Kind:        KindOkta,
+			OrgURL:      "https://acme.okta.com",
+			Credential:  Credential{APITokenRef: "okta-token"},
+			GroupLabels: []string{GoogleLabelDynamic},
+		},
+	} {
+		if _, err := spec.Normalize(); err == nil {
+			t.Fatalf("%s: expected error, got nil", name)
+		}
+	}
+
+	// End-to-end CEL queries for single and multiple labels + duplicate ID dedupe preserving lowercase.
+	var gotQueries []string
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotQueries = append(gotQueries, r.URL.Query().Get("query"))
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Query().Get("pageToken") == "" {
+			_, _ = io.WriteString(w, `{"memberships":[{"groupKey":{"id":"Sec-Admins@example.com"}},{"groupKey":{"id":"eng@example.com"}}],"nextPageToken":"p2"}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"memberships":[{"groupKey":{"id":"sec-admins@example.com"}},{"groupKey":{"id":"DynGroup@example.com","namespace":"identitysources/123"}}]}`)
+	}))
+	defer server.Close()
+
+	tokenSrc := func(_ context.Context, tenant, ref string) (string, error) {
+		return "google-access-token", nil
+	}
+
+	singleAuth, err := New(singleSpec, target(), Deps{
+		HTTP:        server.Client(),
+		Clock:       clock,
+		Endpoints:   Endpoints{CloudIdentity: server.URL},
+		GoogleToken: tokenSrc,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap, err := singleAuth.Resolve(WithLookupKey(context.Background(), "alice@example.com"), query("1234567890"), fixedNow)
+	if err != nil {
+		t.Fatalf("single label resolve: %v", err)
+	}
+	wantSingleQuery := "member_key_id == 'alice@example.com' && 'cloudidentity.googleapis.com/groups.security' in labels"
+	if len(gotQueries) < 1 || gotQueries[0] != wantSingleQuery {
+		t.Fatalf("single query = %q, want %q", gotQueries[0], wantSingleQuery)
+	}
+	if len(snap.Groups) != 3 || snap.Groups[0].ID != "eng@example.com" || snap.Groups[1].ID != "identitysources/123:dyngroup@example.com" || snap.Groups[2].ID != "sec-admins@example.com" {
+		t.Fatalf("deduped lowercase groups = %+v", snap.Groups)
+	}
+
+	gotQueries = nil
+	multiAuth, err := New(multiSpec, target(), Deps{
+		HTTP:        server.Client(),
+		Clock:       clock,
+		Endpoints:   Endpoints{CloudIdentity: server.URL},
+		GoogleToken: tokenSrc,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := multiAuth.Resolve(WithLookupKey(context.Background(), "alice@example.com"), query("1234567890"), fixedNow); err != nil {
+		t.Fatalf("multi label resolve: %v", err)
+	}
+	wantMultiQuery := "member_key_id == 'alice@example.com' && ('cloudidentity.googleapis.com/groups.discussion_forum' in labels || 'cloudidentity.googleapis.com/groups.dynamic' in labels || 'cloudidentity.googleapis.com/groups.security' in labels)"
+	if len(gotQueries) < 1 || gotQueries[0] != wantMultiQuery {
+		t.Fatalf("multi query = %q, want %q", gotQueries[0], wantMultiQuery)
+	}
+}

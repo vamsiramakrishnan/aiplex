@@ -7,12 +7,16 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/vamsiramakrishnan/aiplex/pkg/accesspolicy"
+	"github.com/vamsiramakrishnan/aiplex/pkg/clientplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/envoylite"
 	"github.com/vamsiramakrishnan/aiplex/pkg/mdm"
+	"github.com/vamsiramakrishnan/aiplex/sdk/aiplex"
 )
 
 func mdmCmd() *cobra.Command {
@@ -37,22 +41,34 @@ func mdmExportCmd() *cobra.Command {
 		contextName    string
 		org            string
 		defaultModel   string
+		group          string
+		groupProvider  string
 		tokenAddr      string
 		clients        []string
 		previousBundle string
 		outDir         string
-		noBypass       bool
-		managedOnly    bool
-		telemetryOn    bool
-		tokenProxy     bool
+		noBypass                  bool
+		managedOnly               bool
+		telemetryOn               bool
+		tokenProxy                bool
+		allowedWorkspaceDomains   []string
+		proxyPacURL               string
+		blockUnmanagedAntigravity bool
+		extensionID               string
+		extensionUpdateURL        string
+		egressCalloutURL          string
+		managedOrigins            []string
 	)
 	cmd := &cobra.Command{
 		Use:   "export",
 		Short: "Export a zero-secret MDM fleet bundle",
 		Example: `  aiplex mdm export --target jamf --os macos --access-point eng --base-url https://ai.example.com --clients claude-code,codex
-  aiplex mdm export --target intune --os windows --access-point eng --base-url https://ai.example.com --out-dir ./mdm-intune`,
+  aiplex mdm export --target intune --os windows --access-point eng --base-url https://ai.example.com --clients antigravity-web --allowed-workspace-domains corp.example.com --out-dir ./mdm-intune`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if groupProvider != "" && group == "" {
+				return usageError("--group-provider applies to --group", "Pass --group <name> or omit --group-provider")
+			}
 			if strings.TrimSpace(baseURL) == "" {
 				t := resolveTarget()
 				baseURL = t.URL
@@ -62,6 +78,38 @@ func mdmExportCmd() *cobra.Command {
 			}
 			if len(clients) == 0 {
 				clients = []string{mdm.ClientClaudeCode, mdm.ClientCodex, mdm.ClientGeminiCLI}
+			}
+			var (
+				allowedModels  []string
+				groupSource    string
+				policyWarnings []string
+				groupNote      string
+			)
+			if strings.TrimSpace(group) != "" {
+				apiClient := newClient()
+				ms, err := resolveMemberSource(cmd.Context(), apiClient, groupProvider, "--group")
+				if err != nil {
+					return err
+				}
+				ref := ms.group(group)
+				groupSource = ref.Source
+				groupNote = ms.note("Groups")
+				proj, err := apiClient.ProjectPolicies(cmd.Context(), aiplex.AccessPolicyProjectRequest{
+					AccessPointID: accessPoint,
+					Group:         accesspolicy.GroupRef{Source: ref.Source, ID: ref.ID},
+				})
+				if err != nil {
+					return fmt.Errorf("project policies for group %q: %w", group, err)
+				}
+				agy := clientplex.ProjectAntigravityModels(*proj)
+				if defaultModel != "" && !slices.Contains(agy.AllowedModels, defaultModel) {
+					return usageError(fmt.Sprintf("--default-model %q is denied by access policy for group %q", defaultModel, group), "Pick an allowed model or omit --default-model")
+				}
+				allowedModels = agy.AllowedModels
+				if defaultModel == "" {
+					defaultModel = agy.DefaultModel
+				}
+				policyWarnings = agy.Warnings
 			}
 			var previous *mdm.Enrollment
 			if previousBundle != "" {
@@ -74,6 +122,29 @@ func mdmExportCmd() *cobra.Command {
 				}
 				previous = &e
 			}
+			var browserPolicy *mdm.BrowserMDMPolicy
+			for _, flagName := range []string{
+				"allowed-workspace-domains",
+				"proxy-pac-url",
+				"block-unmanaged-antigravity-web",
+				"extension-id",
+				"extension-update-url",
+				"egress-callout-url",
+				"managed-origins",
+			} {
+				if cmd.Flags().Changed(flagName) {
+					browserPolicy = &mdm.BrowserMDMPolicy{
+						AllowedWorkspaceDomains:      allowedWorkspaceDomains,
+						ProxyPacURL:                  proxyPacURL,
+						BlockUnmanagedAntigravityWeb: blockUnmanagedAntigravity,
+						ExtensionID:                  extensionID,
+						ExtensionUpdateURL:           extensionUpdateURL,
+						EgressCalloutURL:             egressCalloutURL,
+						ManagedOrigins:               managedOrigins,
+					}
+					break
+				}
+			}
 			bundle, err := mdm.Render(mdm.Request{
 				PreviousEnrollment: previous,
 				AccessPointID:      accessPoint,
@@ -84,7 +155,11 @@ func mdmExportCmd() *cobra.Command {
 				OS:                 osTarget,
 				Clients:            clients,
 				DefaultModel:       defaultModel,
+				Group:              strings.TrimSpace(group),
+				GroupSource:        groupSource,
+				AllowedModels:      allowedModels,
 				TokenProxyAddr:     tokenAddr,
+				BrowserPolicy:      browserPolicy,
 				Guardrails: mdm.Guardrails{
 					DisableBypassPermissions: noBypass,
 					ManagedPermissionsOnly:   managedOnly,
@@ -97,6 +172,7 @@ func mdmExportCmd() *cobra.Command {
 			if err != nil {
 				return usageError(err.Error(), "Check --target (jamf|kandji|intune|fleet|files), --os (macos|windows|linux), and --clients")
 			}
+			bundle.Warnings = append(bundle.Warnings, policyWarnings...)
 			if outDir != "" {
 				if err := writeArtifactsToDir(outDir, func() []struct{ Path, Content string } {
 					out := make([]struct{ Path, Content string }, len(bundle.Artifacts))
@@ -119,6 +195,9 @@ func mdmExportCmd() *cobra.Command {
 					fmt.Printf("  %s (%s) — %s\n", a.Path, a.Format, a.Description)
 				}
 			}
+			if groupNote != "" {
+				fmt.Fprintln(cmd.OutOrStdout(), "\n"+groupNote)
+			}
 			if outDir == "" {
 				fmt.Println("\nPass --out-dir ./mdm-bundle to write files to disk, or -o json to inspect contents.")
 			}
@@ -139,14 +218,23 @@ func mdmExportCmd() *cobra.Command {
 	cmd.Flags().StringVar(&contextName, "context-name", "enterprise", "Managed CLI context name")
 	cmd.Flags().StringVar(&org, "organization", "AIPlex Enterprise", "Organization name placed in MDM profiles")
 	cmd.Flags().StringVar(&defaultModel, "default-model", "", "Optional default model ID")
+	cmd.Flags().StringVar(&group, "group", "", "Project policy-allowed models for a verified caller group")
+	cmd.Flags().StringVar(&groupProvider, "group-provider", "", groupProviderHelp)
 	cmd.Flags().StringVar(&tokenAddr, "token-proxy-addr", "127.0.0.1:18443", "Loopback listen address for aiplex auth token-proxy")
-	cmd.Flags().StringSliceVar(&clients, "clients", nil, "Clients to include (claude-code,codex,gemini-cli,antigravity,antigravity-acp,branchyard)")
+	cmd.Flags().StringSliceVar(&clients, "clients", nil, "Clients to include (claude-code,codex,gemini-cli,antigravity,antigravity-acp,antigravity-web,chrome-enterprise,edge-enterprise,branchyard)")
 	cmd.Flags().StringVar(&previousBundle, "previous", "", "Previous enrollment.json to embed in installers and drift checks")
 	cmd.Flags().StringVar(&outDir, "out-dir", "", "Write rendered artifacts under this directory")
 	cmd.Flags().BoolVar(&noBypass, "disable-bypass-permissions", true, "Lock out dangerous permission bypass modes")
 	cmd.Flags().BoolVar(&managedOnly, "managed-only", true, "Enforce managed-only hooks, MCP servers, and permissions")
 	cmd.Flags().BoolVar(&telemetryOn, "telemetry", true, "Point client OTel export at AIPlex /otlp")
 	cmd.Flags().BoolVar(&tokenProxy, "token-proxy", true, "Include launchd/systemd/Task Scheduler token-proxy daemon")
+	cmd.Flags().StringSliceVar(&allowedWorkspaceDomains, "allowed-workspace-domains", nil, "Workspace domains permitted for hosted browser sign-in (Chrome/Edge AllowedDomainsForApps)")
+	cmd.Flags().StringVar(&proxyPacURL, "proxy-pac-url", "", "Corporate forward-proxy / SWP PAC URL for managed Chrome/Edge")
+	cmd.Flags().BoolVar(&blockUnmanagedAntigravity, "block-unmanaged-antigravity-web", false, "Disable guest/incognito profiles and restrict unmanaged antigravity.google browser access")
+	cmd.Flags().StringVar(&extensionID, "extension-id", "", "32-character Chrome/Edge companion extension ID to force-install")
+	cmd.Flags().StringVar(&extensionUpdateURL, "extension-update-url", "", "HTTPS update URL for force-installed companion extension (requires --extension-id)")
+	cmd.Flags().StringVar(&egressCalloutURL, "egress-callout-url", "", "AIPlex egress callout base URL for companion extension managed storage")
+	cmd.Flags().StringSliceVar(&managedOrigins, "managed-origins", nil, "Exact canonical HTTPS/loopback origins allowed for browser companion extension runtime_allowed_hosts")
 	return cmd
 }
 
@@ -179,11 +267,13 @@ func envoyliteRenderCmd() *cobra.Command {
 		accessPoint string
 		namespace   string
 		outDir      string
-		requireAP   bool
-		extProcUp   string
-		extProcMS   int
-		extProcMax  int
-		extProcResp string
+		requireAP          bool
+		allowEgressCallout bool
+		browserOrigins     []string
+		extProcUp          string
+		extProcMS          int
+		extProcMax         int
+		extProcResp        string
 	)
 	cmd := &cobra.Command{
 		Use:   "render",
@@ -213,6 +303,8 @@ func envoyliteRenderCmd() *cobra.Command {
 				AccessPointID:      accessPoint,
 				Namespace:          namespace,
 				RequireAccessPoint: requireAP,
+				AllowEgressCallout: allowEgressCallout,
+				BrowserOrigins:     browserOrigins,
 				ExternalProcessing: externalProcessing,
 			})
 			if err != nil {
@@ -261,6 +353,8 @@ func envoyliteRenderCmd() *cobra.Command {
 	cmd.Flags().StringVar(&namespace, "namespace", "aiplex-system", "Kubernetes namespace (envoy-gateway mode)")
 	cmd.Flags().StringVar(&outDir, "out-dir", "", "Write rendered artifacts under this directory")
 	cmd.Flags().BoolVar(&requireAP, "require-access-point", false, "Expose only access-point paths and exact health probes; also requires API-side enforcement")
+	cmd.Flags().BoolVar(&allowEgressCallout, "allow-egress-callout", false, "Expose /api/v1/egress/ alongside access points when --require-access-point is set (standalone and docker-compose modes)")
+	cmd.Flags().StringSliceVar(&browserOrigins, "browser-origins", nil, "Exact canonical browser origins permitted for CORS and OPTIONS preflight (HTTPS, or loopback HTTP)")
 	cmd.Flags().StringVar(&extProcUp, "ext-proc-upstream", "", "Operator-managed gRPC ext_proc HTTPS origin (HTTP allowed on loopback); requires --require-access-point")
 	cmd.Flags().IntVar(&extProcMS, "ext-proc-timeout-ms", 2000, "Deadline for each external processing decision (1..30000 ms)")
 	cmd.Flags().IntVar(&extProcMax, "ext-proc-max-body-bytes", 8<<20, "External processing connection buffer limit in bytes (1024..67108864)")

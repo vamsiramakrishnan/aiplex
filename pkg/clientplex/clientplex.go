@@ -18,6 +18,7 @@ const (
 	Kind            = "client-registration"
 	GenAI           = "google-genai"
 	BusinessAICode  = "google-businessaicode"
+	CloudCodePA     = "google-cloudcode-pa"
 	OpenAIChat      = "openai-chat"
 	Responses       = "openai-responses"
 	Messages        = "anthropic-messages"
@@ -35,8 +36,9 @@ type Profile struct {
 }
 
 var builtin = []Profile{
-	{"antigravity", "Antigravity App / CLI", "app-cli", []string{"direct", "gateway"}, []string{GenAI, BusinessAICode, OpenAIChat}, []string{"https://antigravity.google/docs/enterprise/", "https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools-settings", "https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools/deploy-enterprise-gateway", "https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools/connect-enterprise-gateway"}},
-	{"antigravity-acp", "Antigravity ACP", "acp", []string{"direct", "gateway"}, []string{GenAI, BusinessAICode}, []string{"https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools-settings", "https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools/deploy-enterprise-gateway", "https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools/connect-enterprise-gateway"}},
+	{"antigravity", "Antigravity App / CLI", "app-cli", []string{"direct", "gateway"}, []string{GenAI, BusinessAICode, CloudCodePA, OpenAIChat}, []string{"https://antigravity.google/docs/enterprise/", "https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools-settings", "https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools/deploy-enterprise-gateway", "https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools/connect-enterprise-gateway"}},
+	{"antigravity-acp", "Antigravity ACP", "acp", []string{"direct", "gateway"}, []string{GenAI, BusinessAICode, CloudCodePA}, []string{"https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools-settings", "https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools/deploy-enterprise-gateway", "https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools/connect-enterprise-gateway"}},
+	{"antigravity-web", "Antigravity Web", "web", []string{"managed-egress", "gateway-bridge"}, []string{BusinessAICode, CloudCodePA, GenAI}, []string{"https://antigravity.google/docs/enterprise/", "https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools-settings", "https://chromeenterprise.google/policies/"}},
 	{"codex", "Codex", "cli", []string{"direct", "gateway"}, []string{Responses}, []string{"https://learn.chatgpt.com/docs/config-file/config-advanced", "https://learn.chatgpt.com/docs/enterprise/connect-to-a-gateway"}},
 	{"claude-code", "Claude Code", "cli", []string{"direct", "gateway", "claude-apps-gateway"}, []string{Messages, VertexAnthropic, ClaudeApps}, []string{"https://code.claude.com/docs/en/google-vertex-ai", "https://code.claude.com/docs/en/llm-gateway-connect", "https://code.claude.com/docs/en/claude-apps-gateway"}},
 	{"gemini-cli", "Gemini CLI", "cli", []string{"gateway"}, []string{GenAI}, []string{"https://github.com/google-gemini/gemini-cli/blob/main/docs/get-started/configuration.md"}},
@@ -122,7 +124,7 @@ func (r Registration) validateProfile(p Profile) error {
 		return fmt.Errorf("native Claude apps protocol requires managed gateway sign-in")
 	}
 	if r.Mode == "direct" {
-		if strings.HasPrefix(r.ProfileID, "antigravity") && r.Protocol != GenAI && r.Protocol != BusinessAICode {
+		if strings.HasPrefix(r.ProfileID, "antigravity") && r.Protocol != GenAI && r.Protocol != BusinessAICode && r.Protocol != CloudCodePA {
 			return fmt.Errorf("Antigravity direct mode uses the Google GenAI client flow")
 		}
 		if r.DestinationRef != "" {
@@ -154,7 +156,7 @@ func (r Registration) validateProfile(p Profile) error {
 			}
 		}
 		switch r.AuthMode {
-		case "gateway-key", "token-helper", "oidc":
+		case "gateway-key", "token-helper", "oidc", "delegated-oauth":
 		default:
 			return fmt.Errorf("unsupported gateway auth_mode %q", r.AuthMode)
 		}
@@ -164,8 +166,26 @@ func (r Registration) validateProfile(p Profile) error {
 		if r.Mode == "gateway" && r.AuthMode == "oidc" {
 			return fmt.Errorf("generic gateway auth_mode oidc needs an explicit supported auth adapter")
 		}
-		if strings.HasPrefix(r.ProfileID, "antigravity") && r.AuthMode != "gateway-key" {
-			return fmt.Errorf("Antigravity gateway mode requires its gateway-issued key")
+		if r.ProfileID == "antigravity-web" {
+			switch r.Mode {
+			case "managed-egress":
+				if r.AuthMode != "oidc" {
+					return fmt.Errorf("antigravity-web managed-egress mode requires auth_mode oidc")
+				}
+			case "gateway-bridge":
+				if r.AuthMode != "oidc" && r.AuthMode != "gateway-key" {
+					return fmt.Errorf("antigravity-web gateway-bridge mode requires auth_mode oidc or gateway-key")
+				}
+			}
+		} else if strings.HasPrefix(r.ProfileID, "antigravity") {
+			if r.AuthMode != "gateway-key" && r.AuthMode != "delegated-oauth" {
+				return fmt.Errorf("Antigravity gateway mode requires auth_mode gateway-key or delegated-oauth")
+			}
+			if r.AuthMode == "delegated-oauth" && (strings.TrimSpace(r.CredentialRef) == "" || len(r.CredentialRef) > 256 || strings.ContainsAny(r.CredentialRef, " \t\r\n\x00")) {
+				return fmt.Errorf("Antigravity delegated-oauth requires a valid opaque credential_ref referencing an OAuth profile")
+			}
+		} else if r.AuthMode == "delegated-oauth" {
+			return fmt.Errorf("delegated-oauth auth_mode is supported only for Antigravity gateway mode")
 		}
 		if r.AuthMode == "gateway-key" && (!envPattern.MatchString(r.CredentialEnv) || r.CredentialRef == "") {
 			return fmt.Errorf("gateway key needs credential_env and an opaque credential_ref")
@@ -435,8 +455,8 @@ func protocolSupported(r Registration, destProtocols []string) bool {
 	if slices.Contains(destProtocols, r.Protocol) {
 		return true
 	}
-	if strings.HasPrefix(r.ProfileID, "antigravity") && (r.Protocol == GenAI || r.Protocol == BusinessAICode) {
-		return slices.Contains(destProtocols, GenAI) || slices.Contains(destProtocols, BusinessAICode)
+	if strings.HasPrefix(r.ProfileID, "antigravity") && (r.Protocol == GenAI || r.Protocol == BusinessAICode || r.Protocol == CloudCodePA) {
+		return slices.Contains(destProtocols, GenAI) || slices.Contains(destProtocols, BusinessAICode) || slices.Contains(destProtocols, CloudCodePA)
 	}
 	return false
 }

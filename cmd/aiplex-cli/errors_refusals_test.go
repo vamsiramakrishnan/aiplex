@@ -52,6 +52,8 @@ func TestForbiddenIsExplainedByItsCode(t *testing.T) {
 		{"SHARE_ACCESS_DENIED", "not shared with you"},
 		{"DIGEST_MISMATCH", "digest is not the one you pinned"},
 		{"CALLER_NOT_ALLOWED", "does not admit you"},
+		{"MODEL_NOT_ALLOWED", "does not allow this model"},
+		{"ACCESS_POLICY_DENIED", "access policy refused this request"},
 		{"ACCESS_POINT_REQUIRED", "must go through an access point"},
 		{"PROXIED_DEVELOPMENT_REQUEST", "direct loopback"},
 		{"DEV_HOST_REFUSED", "non-loopback Host"},
@@ -63,6 +65,10 @@ func TestForbiddenIsExplainedByItsCode(t *testing.T) {
 		if ce.code != exitAuth || !strings.Contains(text, tc.want) || !strings.Contains(text, "server says why") || strings.Contains(text, "role bindings") {
 			t.Errorf("%s (exit %d):\n%s", tc.code, ce.code, text)
 		}
+	}
+	ceUnavail := explain(nil, nil, &aiplex.Error{StatusCode: 503, Code: "ACCESS_POLICY_UNAVAILABLE", Message: "group claim missing"})
+	if text := explainedText(ceUnavail); !strings.Contains(text, "aiplex whoami --server") || !strings.Contains(text, "aiplex policies list") {
+		t.Errorf("ACCESS_POLICY_UNAVAILABLE hints:\n%s", text)
 	}
 	if text := explainedText(explain(nil, nil, &aiplex.Error{StatusCode: 403, Code: "TENANT_REQUIRED"})); !strings.Contains(text, "never from a header") {
 		t.Errorf("tenant source not stated:\n%s", text)

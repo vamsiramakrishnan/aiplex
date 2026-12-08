@@ -105,6 +105,10 @@ interface UsageRecordView {
   tags?: Record<string, string>
   /** Request-hook summary; present only when a hook ran on the exchange. Never holds content or matched text. */
   hooks?: UsageHooks
+  /** Access-policy decision attribution when a policy denied or audited the exchange. */
+  policy_id?: string
+  policy_rule?: string
+  audit_policy_rules?: string[] | null
   streaming: boolean
   /** True for a WebSocket session record (one record per session; usage is advisory). Absent on older servers and on non-session records. */
   session?: boolean
@@ -144,7 +148,7 @@ export interface UsagePage { records: UsageRecord[]; next_cursor?: string; scann
 /** Accept the existing form's string boolean and the generated wire boolean. */
 export type UsageFilter = Omit<UsageFilterWire, 'batch'> & { batch?: string | boolean }
 
-export const GROUP_FIELDS = ['plane', 'provider', 'resource_id', 'operation', 'model_id', 'tool_name', 'skill', 'resource_digest', 'budget', 'actor_id', 'principal_id', 'client_id', 'access_point_id', 'caller_kind', 'status', 'source', 'error_class', 'usage_bound', 'batch', 'hook_decision', 'harness'] as const
+export const GROUP_FIELDS = ['plane', 'provider', 'resource_id', 'operation', 'model_id', 'tool_name', 'skill', 'resource_digest', 'budget', 'actor_id', 'principal_id', 'client_id', 'access_point_id', 'caller_kind', 'status', 'source', 'error_class', 'policy_id', 'policy_rule', 'usage_bound', 'batch', 'hook_decision', 'harness'] as const
 /** A record field, or a record tag written tag:<key>. */
 export type GroupField = (typeof GROUP_FIELDS)[number] | `tag:${string}`
 export type Bucket = '' | 'hour' | 'day'

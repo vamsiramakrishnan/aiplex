@@ -1,14 +1,33 @@
 # Harness onboarding
 
-How to point a coding agent (Claude Code, Codex, Gemini CLI, Antigravity), or Branchyard's model gateway, at an AIPlex access point, and how to let that agent inspect AIPlex itself. Three pieces:
+How to sign in to AIPlex, manage delegated OAuth sessions, point a coding agent (Claude Code, Codex, Gemini CLI, Antigravity) or Branchyard's model gateway at an access point, configure browser/OS MDM policies, and let that agent inspect AIPlex itself. Four pieces:
 
 | Piece | What it is |
 | --- | --- |
+| `aiplex login` and `aiplex identity` | Discovers sign-in methods via `GET /.well-known/aiplex-auth`, runs PKCE S256 login (or device flow), and authorizes per-user `delegated-oauth` profiles |
 | `aiplex connect <access-point> --client <client> --write` | Merges the connection settings into the client's own config file, with a diff, a backup and an undo |
 | `aiplex mcp serve` | A stdio MCP server with read-only tools, using your own token |
-| `integrations/` and `AGENTS.md` | A Claude Code plugin, a Gemini CLI extension and harness-neutral onboarding instructions |
+| `aiplex mdm export` and `integrations/` | Zero-secret OS/browser MDM packages (`chrome-enterprise`, `edge-enterprise`, `antigravity-web`, harnesses), a Claude Code plugin, a Gemini CLI extension, and `AGENTS.md` |
 
 AIPlex does not install the client binary. It writes configuration only when you ask, and only the files listed below.
+
+## Signing in (`aiplex login`) and `aiplex identity`
+
+```sh
+aiplex identity discover                # inspect GET /.well-known/aiplex-auth
+aiplex login                            # PKCE S256 login to active context (falls back to --device)
+aiplex login --context prod --provider okta
+aiplex login --device                   # force RFC 8628 device authorization grant
+aiplex login --token "$AIPLEX_TOKEN"    # store an explicit token in ~/.aiplex/credentials.json
+
+# Delegated downstream OAuth (e.g., Workspace connectors without GCP WIF)
+aiplex identity oauth-profiles list
+aiplex identity authorize google-ws     # loopback 127.0.0.1:0/callback PKCE flow (or --code --state)
+aiplex identity status google-ws
+aiplex identity revoke google-ws
+```
+
+When `--device` is omitted, `aiplex login` queries `GET /.well-known/aiplex-auth`, excludes `delegated_oauth` profiles, opens the browser for S256 PKCE authorization on an ephemeral loopback callback (`127.0.0.1:0/callback`), exchanges the code directly at `token_endpoint` (no redirects followed), validates expiry, and writes `~/.aiplex/credentials.json`. Use `aiplex identity authorize <profile-id>` (with `--no-browser` / `--no-listen` / `--code` `--state` in headless environments) to grant or inspect per-user `delegated-oauth` sessions ([IdentityPlex](identityplex.md)).
 
 ## `aiplex connect --write`
 
@@ -22,9 +41,9 @@ Supported clients and the files they touch (user scope; paths are under your hom
 
 | Client | Files | What is merged |
 | --- | --- | --- |
-| `claude-code` | `~/.claude/settings.json`, `~/.claude.json` (or `$CLAUDE_CONFIG_DIR/settings.json` and `$CLAUDE_CONFIG_DIR/.claude.json` when `CLAUDE_CONFIG_DIR` is set) | `env.ANTHROPIC_BASE_URL`, `env.ANTHROPIC_MODEL`; the access point's MCP server under top-level `mcpServers` |
+| `claude-code` | `~/.claude/settings.json`, `~/.claude.json` (or `$CLAUDE_CONFIG_DIR/settings.json` and `$CLAUDE_CONFIG_DIR/.claude.json` when `CLAUDE_CONFIG_DIR` is set) | `env.ANTHROPIC_BASE_URL`, `env.ANTHROPIC_MODEL`; the access point's MCP server under top-level `mcpServers` (which also exposes `io.modelcontextprotocol/skills` SEP-2640 when `skillsplex` is enabled); with `--with-telemetry aiplex`, also sets `OTEL_LOG_TOOL_DETAILS=1`, `CLAUDE_CODE_PROPAGATE_TRACEPARENT=1`, and `CLAUDE_CODE_ENHANCED_TELEMETRY_BETA=1` (keeping `OTEL_LOG_USER_PROMPTS` off) |
 | `claude-code --scope project` | `./.claude/settings.local.json`, `./.mcp.json` | The same, for this project only |
-| `codex` | `~/.codex/config.toml` (or `$CODEX_HOME/config.toml`) | `model_provider`, `model`, `[model_providers.aiplex]`, `[mcp_servers.aiplex-<id>]` |
+| `codex` | `~/.codex/config.toml` (or `$CODEX_HOME/config.toml`) | `model_provider`, `model`, `[model_providers.aiplex]`, `[mcp_servers.aiplex-<id>]`; with `--with-telemetry aiplex`, also emits `[otel]` `metrics_exporter` pointing to `/v1/metrics` alongside log export so Delta `codex.skill.injected` metrics arrive without prompt capture |
 | `gemini-cli` | `~/.gemini/settings.json` (`./.gemini/settings.json` with `--scope project`) | `mcpServers.aiplex-<id>`, `security.auth.selectedType = "gemini-api-key"`, `model.name` (the first Google GenAI model of the access point, or `--model`) |
 | `antigravity` | `~/.gemini/config/mcp_config.json` (`./.agents/mcp_config.json` with `--scope project`) | MCP only: `mcpServers.aiplex` = the stdio server `aiplex mcp serve`. The access point's own MCP endpoint is not written (see below). Model and gateway settings stay print-only |
 | `branchyard` | `./branchyard.toml` (must exist), or the file named with `--file` (created when missing) | `[secrets] aiplex` (or `auth = "token-proxy"` with `--token-helper`), `[models.backends.aiplex-<id>-{anthropic,openai,genai,google-businessaicode}]`, optional `[models.telemetry]` (`--with-telemetry aiplex`), and one `[[models.routes]]` per model. See [Branchyard](#branchyard) |
@@ -224,10 +243,29 @@ that either file was loaded by the real IDE.
 The token proxy can be used when a client cannot refresh an AIPlex credential
 itself. Run it in the developer's signed-in AIPlex context, then point only the
 intended gateway client at its chosen loopback URL. The listener confines paths
-to the selected access point and OTLP ingestion, replaces placeholder credentials
-with the current AIPlex bearer token, refreshes that token periodically, and
-refuses requests when it has no usable token. It is not a TLS-intercepting
-forward proxy, a Google sign-in session, or an IAP login bridge.
+to `/ap/<access-point>` (or `/ap/<access-point>/...`) and `/otlp/v1/`, replaces
+placeholder credentials (`Authorization`, `Cookie`, `X-Api-Key`,
+`X-Goog-Api-Key`, `Api-Key`, `X-Goog-Iap-Jwt-Assertion`) with the current
+AIPlex bearer token, refreshes that token periodically, and refuses requests when
+it has no usable token. It is not a TLS-intercepting forward proxy, a Google
+sign-in session, or an IAP login bridge.
+
+For local browser extensions or web clients on loopback, pass repeatable
+`--cors-origin` flags (`https://` or literal loopback `http://127.0.0.1`,
+`localhost`, `[::1]`; no wildcards, paths, queries, or fragments):
+
+```sh
+aiplex auth token-proxy engineering --listen 127.0.0.1:18443 \
+  --cors-origin https://antigravity.google
+```
+
+With CORS enabled (and even without `--cors-origin`), `token-proxy` enforces
+browser CSRF guards fail closed: duplicate `Origin` or `Sec-Fetch-Site` headers,
+unlisted `Origin` values, and `Sec-Fetch-Site: cross-site` requests without an
+allowlisted `Origin` return `403`. Valid `OPTIONS` preflight requests answer
+`204` (`Vary: Origin`, `Access-Control-Allow-Methods: GET, POST, OPTIONS`,
+`Access-Control-Max-Age: 3600`, never `Access-Control-Allow-Credentials`), and
+upstream CORS response headers are stripped before adding the validated header.
 
 Antigravity gateway clients supply a gateway credential in `Authorization` and
 do not mint an identity token for an IAP audience. Putting a gateway key or a
@@ -253,17 +291,39 @@ billing and actual ACP/App model turns need provider and installed-client
 qualification. No automatic "$0 Vertex cap workaround" or preservation of
 included seats is promised.
 
-## Managed Gemini and ACP deployment
+## Managed Gemini, ACP, and Enterprise Browser MDM (`aiplex mdm`)
 
-`aiplex mdm export` renders files; it does not apply MDM policy, start a daemon,
-log a developer in, or observe model traffic. For example:
+`aiplex mdm` (top-level subcommands `export`, `plan`, `apply`, `verify`; or the
+API equivalent `POST /api/v1/integrations/mdm/render`) renders zero-secret MDM
+bundles; `export` does not apply MDM policy, start a daemon, log a developer in,
+or observe model traffic. For example:
 
 ```sh
 aiplex mdm export --target files --os linux --access-point eng \
   --base-url https://ai.example.com --context-name enterprise \
   --clients gemini-cli,antigravity-acp --token-proxy \
   --token-proxy-addr 127.0.0.1:18443 --out-dir ./mdm-bundle
+
+# Enterprise Chrome / Edge / Antigravity Web policies (Jamf, Kandji, Intune, or OS files)
+aiplex mdm export --target intune --os windows --access-point eng \
+  --base-url https://ai.example.com --clients antigravity-web \
+  --allowed-workspace-domains corp.example.com \
+  --proxy-pac-url https://swp.corp.example/proxy.pac \
+  --extension-id abcdefghijklmnopabcdefghijklmnop \
+  --egress-callout-url https://ai.example.com/api/v1/egress \
+  --managed-origins https://antigravity.google \
+  --out-dir ./mdm-browser
 ```
+
+The `--clients` flag accepts `claude-code`, `codex`, `gemini-cli`, `antigravity`,
+`antigravity-acp`, `antigravity-web`, `chrome-enterprise`, `edge-enterprise`, and
+`branchyard`. Browser policy flags are `--allowed-workspace-domains`,
+`--proxy-pac-url`, `--block-unmanaged-antigravity-web`, `--extension-id`,
+`--extension-update-url` (requires `--extension-id`), `--egress-callout-url`, and
+`--managed-origins` (zero secrets permitted). See
+[managed Chrome and Edge MDM](enforced-egress.md#managed-chrome-and-edge-mdm-with-the-mv3-companion)
+and [`integrations/chrome-enterprise/`](../integrations/chrome-enterprise/README.md)
+for OS target paths and SWP enforcement boundaries.
 
 The bundle now includes a `README.md`, structured `next_steps`, system settings,
 and a Gemini launcher. Review the files before deploying them. The launcher is
@@ -294,7 +354,8 @@ user-session daemon: load the launchd agent, enable the systemd user unit, or
 register and start the Windows scheduled task. Merely writing a plist, unit or
 XML task does not activate it. Verify the configured AIPlex executable path and
 listener. Local HTTP gateway acceptance, App/IDE inheritance, Windows task
-activation and actual installed-client behavior remain qualification steps.
+activation, Chrome/Edge MDM fleet rollout, and actual installed-client behavior
+remain qualification steps.
 
 Managed Gemini settings require API-key authentication with
 `security.auth.enforcedType` as described in the
@@ -315,12 +376,14 @@ A stdio MCP server. Configure a client with the command `aiplex mcp serve` (for 
 | `list_access_points` | The access points visible to the caller (uses the overview roll-up for operators and falls back to caller-visible access points on `403` for non-operators) |
 | `get_connect_config` | What `aiplex connect` prints, for an access point and client |
 | `list_models` | The models an access point offers, their protocols and the base URLs |
-| `usage_summary` | Totals of the caller's own usage (including `cache_hit_ratio` and `uncached_input_tokens` when known), with filters (`tags`, `budget_id`, `plane`, `model_id`, `skill`, `resource_id`, `operation`, `resource_digest`, `access_point_id`, `status`, `source`, `error_class`, `harness`, `since`, `until`, `merge_sources`, `feedback`) and optional `group_by` |
-| `usage_records` | A page (at most 100) of the caller's own records, with filters (`tags`, `trace_id`, `request_id`, `parent_request_id`, `client_request_id`, `budget_id`, `plane`, `model_id`, `tool_name`, `skill`, `resource_id`, `operation`, `resource_digest`, `access_point_id`, `status`, `source`, `error_class`, `harness`, `cost_basis`, `usage_bound`, `batch`, `hook_decision`, `since`, `until`; `since` defaults to 7d unless an exact correlation ID is given) |
-| `get_usage_record` | Full detail for one usage record by ID, including `budget_ids`, routing `attempts`, `hooks`, `tool_policy_rule`, `tags` and `feedback` |
+| `usage_summary` | Totals of the caller's own usage (including `cache_hit_ratio` and `uncached_input_tokens` when known), with filters (`tags`, `budget_id`, `plane`, `model_id`, `skill`, `resource_id`, `operation`, `resource_digest`, `access_point_id`, `status`, `source`, `error_class`, `policy_id`, `policy_rule`, `harness`, `since`, `until`, `merge_sources`, `feedback`) and optional `group_by` (including `policy_id` and `policy_rule`) |
+| `usage_records` | A page (at most 100) of the caller's own records, with filters (`tags`, `trace_id`, `request_id`, `parent_request_id`, `client_request_id`, `budget_id`, `plane`, `model_id`, `tool_name`, `skill`, `resource_id`, `operation`, `resource_digest`, `access_point_id`, `status`, `source`, `error_class`, `policy_id`, `policy_rule`, `harness`, `cost_basis`, `usage_bound`, `batch`, `hook_decision`, `since`, `until`; `since` defaults to 7d unless an exact correlation ID is given) |
+| `get_usage_record` | Full detail for one usage record by ID, including `budget_ids`, routing `attempts`, `hooks`, `policy_id`, `policy_rule`, `audit_policy_rules`, `tool_policy_rule`, `tags` and `feedback` |
 | `get_usage_config` | The deployment's usage settings, including `tag_keys_allowed` (for example `by_dag`, `by_branch`) |
 | `budget_status` | Spent, reserved, remaining and window for one budget ID (works for budget members and operators) |
 | `list_budgets` | Tenant budgets (operators; non-operators receive an actionable hint to call `budget_status` with the budget ID) |
+| `list_access_policies` | Tenant access policies visible to an operator (`GET /api/v1/policies/`) |
+| `explain_access_policy` | Explain the effective access-policy stack decision (`allow`/`deny`/`audit` hits) for synthetic request facts (`POST /api/v1/policies/explain`) |
 | `list_shared_skills` | Shared skills visible to the caller, optionally filtered by `access_point`, `owner`, `owner_group`, `visibility`, `min_trust_tier`, `query` and `tags`, with digest-pinned `trust` summaries |
 | `get_skill_trust` | Earned trust summary (tier, attestation, quarantine, deduplicated uses, distinct non-owner principals, Wilson 95% lower bound, feedback) for a skill version or digest |
 | `list_shared_agents` | Shared agents visible to the caller, optionally filtered by `access_point`, `owner`, `owner_group`, `visibility`, `min_trust_tier`, `query` and `tags`, with digest-pinned `trust` summaries |
@@ -358,6 +421,7 @@ and check `budget_status` or `whoami`.
 
 - `integrations/claude-code/`: a Claude Code plugin with the skills `aiplex-onboard`, `aiplex-usage` and `aiplex-gcp-setup`, and an `.mcp.json` that launches `aiplex mcp serve`. Try it with `claude --plugin-dir ./integrations/claude-code`. A plugin cannot set the base URL or a credential (plugin settings carry only `agent` and `subagentStatusLine`), which is why `connect --write` exists.
 - `integrations/gemini-cli/`: a Gemini CLI extension (`gemini-extension.json` and a `GEMINI.md` context file). Link it with `gemini extensions link ./integrations/gemini-cli`.
+- `integrations/chrome-enterprise/`: zero-secret Chrome/Edge Manifest V3 companion scaffold (`manifest.json`, `managed_schema.json`, `policy_bridge.js`) paired with `aiplex mdm export --clients antigravity-web|chrome-enterprise|edge-enterprise`.
 - Codex and Antigravity: register the stdio server with `codex mcp add aiplex -- aiplex mcp serve` (Codex) or `aiplex connect <access-point> --client antigravity --write` (Antigravity).
 - `AGENTS.md` at the repository root: harness-neutral instructions to onboard a machine and to work in the repository.
 
@@ -365,9 +429,9 @@ A test walks the CLI's command tree and fails if any `aiplex` command or flag in
 
 ## Validation status
 
-Config shapes follow the vendors' documentation for Claude Code (settings, MCP, monitoring, authentication, plugins), Codex (config file and reference), Gemini CLI (MCP, configuration, extensions), Antigravity (`antigravity` and `antigravity-acp`, Enterprise Gateway and Business AI Code settings) and the MCP specification.
+Config shapes follow the vendors' documentation for Claude Code (settings, MCP, monitoring, authentication, plugins), Codex (config file and reference), Gemini CLI (MCP, configuration, extensions), Antigravity (`antigravity`, `antigravity-acp`, and `antigravity-web` Enterprise Gateway, Business AI Code, and Chrome/Edge Enterprise policy settings) and the MCP specification.
 
-Tested: file merging, diffs, backup, undo, idempotence and token absence (unit and end-to-end tests against `aiplex dev` with an isolated home), the MCP handshake, `tools/list` and tool calls over stdio, and `google-businessaicode` / Antigravity Enterprise Gateway routing, WIF STS token exchange, `aiplex auth token-proxy` and OTLP log ingestion against hermetic mock upstreams under `-race`. The managed Gemini POSIX launchers are executed with fake local credential/client programs to verify literal quoting, context selection, model/MCP/telemetry route consistency, failed-credential refusal and argument/exit-code preservation. Windows PowerShell and daemon definitions are rendered and checked as artifacts, not exercised on Windows/macOS hosts. Live Google Cloud `businessaicode.googleapis.com` subscription endpoints and live JetBrains/Zed `antigravity-acp` sessions were not called in CI.
+Tested: file merging, diffs, backup, undo, idempotence and token absence (unit and end-to-end tests against `aiplex dev` with an isolated home), the MCP handshake, `tools/list`, `tools/call`, and aggregate `/ap/{id}/mcp` SEP-2640 (`io.modelcontextprotocol/skills` `skills/list`, `skills/get`, `resources/read`, `resources/directory/read`) over HTTP and stdio, `aiplex login` PKCE discovery and fallback (`cmd_login_test.go`), `aiplex identity` OAuth profile/authorize/status/revoke flows (`cmd_identity_test.go`), `google-businessaicode` / `google-cloudcode-pa` / Antigravity Enterprise Gateway routing, WIF STS token exchange, `aiplex auth token-proxy` (including `--cors-origin` and `Sec-Fetch-Site` CSRF refusal tests in `cmd_token_proxy_cors_test.go`), Chrome/Edge MDM policy rendering (`pkg/mdm/browser_test.go`, `pkg/mdm/mdm_test.go`), and OTLP skill/model log & allowlisted Delta `codex.skill.injected` metric ingestion plus read-time trace corroboration against hermetic mock upstreams under `-race`. The managed Gemini POSIX launchers are executed with fake local credential/client programs to verify literal quoting, context selection, model/MCP/telemetry route consistency, failed-credential refusal and argument/exit-code preservation. Windows PowerShell, Windows Registry `.reg` / Intune OMA-URI, macOS `.mobileconfig`, and daemon definitions are rendered and checked as artifacts, not exercised on Windows/macOS hosts or enrolled browser fleets. Live Google Cloud `businessaicode.googleapis.com` / `cloudcode-pa.googleapis.com` subscription endpoints, live Google Workspace OIDC / Cloud Identity flows, live Chrome Web Store / enrolled Chrome/Edge fleet deployments of `integrations/chrome-enterprise/`, live client OTLP skill-event/SEP-2640 runs, and live JetBrains/Zed `antigravity-acp` sessions or hosted `antigravity.google` sessions were not called in CI.
 
 ### Observed with real clients
 

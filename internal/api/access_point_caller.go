@@ -166,6 +166,8 @@ type accessPointCall struct {
 
 type accessPointKey struct{}
 
+type accessPointModelAliasKey struct{}
+
 func withAccessPointCall(ctx context.Context, call *accessPointCall) context.Context {
 	if call != nil && call.tenantAdmission != nil {
 		ctx = context.WithValue(ctx, tenantExecutionKey{}, call.tenantAdmission)
@@ -176,6 +178,18 @@ func withAccessPointCall(ctx context.Context, call *accessPointCall) context.Con
 func accessPointCallFrom(ctx context.Context) *accessPointCall {
 	call, _ := ctx.Value(accessPointKey{}).(*accessPointCall)
 	return call
+}
+
+func withAccessPointModelAlias(ctx context.Context, alias string) context.Context {
+	if alias == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, accessPointModelAliasKey{}, alias)
+}
+
+func accessPointModelAliasFrom(ctx context.Context) string {
+	alias, _ := ctx.Value(accessPointModelAliasKey{}).(string)
+	return alias
 }
 
 // recheckCall confirms, at dispatch, that the access point is unchanged and

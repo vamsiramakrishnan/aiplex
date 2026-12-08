@@ -5,16 +5,19 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
+	"github.com/vamsiramakrishnan/aiplex/pkg/accesspolicy"
 	"github.com/vamsiramakrishnan/aiplex/pkg/errorcode"
 	"github.com/vamsiramakrishnan/aiplex/pkg/toolpolicy"
 )
 
 // MountAccessPointEndpoints mounts the client-facing access-point URLs at the
 // server root: /ap/{id}/… and the RFC 9728 well-known metadata.
-func (h *ConnectedHandler) MountAccessPointEndpoints(r chi.Router) {
+func (h *ConnectedHandler) MountAccessPointEndpoints(r chi.Router, apExt ...func(chi.Router)) {
 	r.Route("/ap/{apid}", func(r chi.Router) {
+		r.Use(h.accessPointBrowserCORS())
 		r.Use(markUnservedRoutes(r))
 		r.Post("/v1/chat/completions", h.AccessPointModel(WireOpenAIChat))
+		r.Post("/v1/completions", h.AccessPointModel(WireOpenAICompletions))
 		r.Post("/v1/responses", h.AccessPointModel(WireOpenAIResponses))
 		r.Get("/v1/responses", h.AccessPointResponsesWebSocket)
 		r.Post("/v1/messages", h.AccessPointModel(WireAnthropic))
@@ -65,6 +68,11 @@ func (h *ConnectedHandler) MountAccessPointEndpoints(r chi.Router) {
 		r.Get("/.well-known/oauth-protected-resource", h.AccessPointProtectedResource)
 		r.Get("/.well-known/oauth-protected-resource/mcp", h.AccessPointProtectedResource)
 		r.Get("/.well-known/oauth-protected-resource/mcp/{connection}", h.AccessPointProtectedResource)
+		for _, ext := range apExt {
+			if ext != nil {
+				ext(r)
+			}
+		}
 	})
 	r.Get("/.well-known/oauth-protected-resource/ap/{apid}/mcp", h.AccessPointProtectedResource)
 	r.Get("/.well-known/oauth-protected-resource/ap/{apid}/mcp/{connection}", h.AccessPointProtectedResource)
@@ -166,6 +174,11 @@ func (h *ConnectedHandler) AccessPointSkills(w http.ResponseWriter, r *http.Requ
 		writeSkillsPlexError(w, r, err)
 		return
 	}
+	compiledPolicies, err := h.compiledAccessPolicies(r.Context(), tenant)
+	if err != nil {
+		Error(w, r, http.StatusServiceUnavailable, "ACCESS_POLICY_UNAVAILABLE", "access policy evaluation unavailable")
+		return
+	}
 	sharedSkills, err := h.listVisibleSkillViews(r.Context(), tenant, caller, filter, createdByKind, minTrustTier, &ap, skillRules)
 	if err != nil {
 		writeSkillsPlexError(w, r, err)
@@ -177,6 +190,7 @@ func (h *ConnectedHandler) AccessPointSkills(w http.ResponseWriter, r *http.Requ
 	if access != nil {
 		scopes = h.effectiveScopes(r.Context(), GetWIFIdentity(r.Context()), access.Scopes)
 	}
+	now := h.now()
 	manifests := []map[string]any{}
 	unavailable := []string{}
 	for _, entry := range ap.Skills {
@@ -192,9 +206,17 @@ func (h *ConnectedHandler) AccessPointSkills(w http.ResponseWriter, r *http.Requ
 		}
 		visible := []models.SkillInfo{}
 		for _, skill := range deployedSkills(instance, template) {
-			if scopeAllowed(scopes, "skill:invoke:"+skill.Name) {
-				visible = append(visible, skill)
+			if !scopeAllowed(scopes, "skill:invoke:"+skill.Name) {
+				continue
 			}
+			if !skillVisibleCompiledByAccessPolicy(r.Context(), compiledPolicies, tenant, caller, accesspolicy.SkillFacts{
+				ID:       skill.Name,
+				Name:     skill.Name,
+				TenantID: tenant,
+			}, &ap, now) {
+				continue
+			}
+			visible = append(visible, skill)
 		}
 		manifests = append(manifests, skillsManifest(instance, template, visible))
 	}

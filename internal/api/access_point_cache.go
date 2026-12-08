@@ -8,10 +8,12 @@ import (
 	"fmt"
 	"mime"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
+	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi/bridge"
 	"github.com/vamsiramakrishnan/aiplex/pkg/routing"
 	"github.com/vamsiramakrishnan/aiplex/pkg/telemetry"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
@@ -39,7 +41,7 @@ type routeCache struct {
 // cacheableWires are the client wires whose non-streamed answers may be
 // kept: generation and embeddings in JSON. Responses API requests are
 // listed but its operation is stateful (stored responses), so they bypass.
-var cacheableWires = map[string]bool{WireOpenAIChat: true, WireOpenAIResponses: true, WireAnthropic: true, WireGenAI: true, WireBusinessAICode: true, WireBedrockConverse: true, WireOpenAIEmbeddings: true}
+var cacheableWires = map[string]bool{WireOpenAIChat: true, WireOpenAICompletions: true, WireOpenAIResponses: true, WireAnthropic: true, WireGenAI: true, WireBusinessAICode: true, WireCloudCodePA: true, WireBedrockConverse: true, WireOpenAIEmbeddings: true}
 
 // cacheBypass returns why a request is not served from or kept in the
 // cache, or "" when it is eligible. The rule is conservative: only
@@ -54,7 +56,7 @@ func (x *routeExchange) cacheBypass(op modelapi.Operation, metadata modelapi.Met
 		}
 	}
 	switch {
-	case !cacheableWires[x.in.protocol] || ((x.in.protocol == WireGenAI || x.in.protocol == WireBusinessAICode) && x.in.method != "generateContent"):
+	case !cacheableWires[x.in.protocol] || ((x.in.protocol == WireGenAI || x.in.protocol == WireBusinessAICode) && x.in.method != "generateContent") || (x.in.protocol == WireCloudCodePA && x.in.method != "generateContent" && x.in.method != "completeCode" && x.in.method != "generateCode"):
 		return "operation"
 	case x.stateful || op.Stateful:
 		return "stateful"
@@ -329,7 +331,16 @@ func (h *ConnectedHandler) validateRoutedModel(ctx context.Context, tenant strin
 		// One backend: the surface_ref/native_model checks follow.
 		return nil
 	}
-	var firstWires []string
+	type backendWireMeta struct {
+		surfaceRef  string
+		nativeModel string
+		effBridge   string
+		hasExplicit bool
+		spec        bridge.BridgeSpec
+		wires       []string
+	}
+	metas := make([]backendWireMeta, len(m.Backends))
+	anyBridge := m.Bridge != ""
 	for j, b := range m.Backends {
 		field := func(name string) string { return fmt.Sprintf("backends/%d/%s", j, name) }
 		if !accessPointModelPattern.MatchString(b.NativeModel) || strings.Contains(b.NativeModel, "..") || b.SurfaceRef == "" {
@@ -339,8 +350,29 @@ func (h *ConnectedHandler) validateRoutedModel(ctx context.Context, tenant strin
 		if err != nil {
 			return withField(at(field("surface_ref")), err)
 		}
-		if err = accessPointSurfaceServes(connection.Surface, b.NativeModel); err != nil {
-			return withField(at(field("native_model")), fmt.Errorf("model surface %q cannot serve native model %q: %w", b.SurfaceRef, b.NativeModel, err))
+		effBridge := b.Bridge
+		if effBridge == "" {
+			effBridge = m.Bridge
+		}
+		var spec bridge.BridgeSpec
+		if effBridge != "" {
+			anyBridge = true
+			bridgeField := "bridge"
+			if b.Bridge != "" {
+				bridgeField = field("bridge")
+			}
+			var ok bool
+			spec, ok = bridge.LookupSpec(effBridge)
+			if !ok {
+				return withField(at(bridgeField), fmt.Errorf("unsupported model bridge %q", effBridge))
+			}
+			if err = validateModelBridgeTarget(connection.Surface, spec, b.NativeModel); err != nil {
+				return withField(at(bridgeField), err)
+			}
+		} else {
+			if err = accessPointSurfaceServes(connection.Surface, b.NativeModel); err != nil {
+				return withField(at(field("native_model")), fmt.Errorf("model surface %q cannot serve native model %q: %w", b.SurfaceRef, b.NativeModel, err))
+			}
 		}
 		if _, err = connection.Surface.ModelID(b.NativeModel); err != nil {
 			return withField(at(field("native_model")), fmt.Errorf("model surface %q does not list native model %q", b.SurfaceRef, b.NativeModel))
@@ -348,13 +380,47 @@ func (h *ConnectedHandler) validateRoutedModel(ctx context.Context, tenant strin
 		if m.Name != b.NativeModel && !accessPointAliasRewritable(connection.Surface) {
 			return withField(at(field("native_model")), fmt.Errorf("model %q backend %d: surface %q relays the request body verbatim, so its native_model must equal the model name", m.Name, j+1, b.SurfaceRef))
 		}
-		wires := accessPointServedWires(connection.Surface, b.NativeModel)
-		if j == 0 {
-			firstWires = wires
-			continue
+		wires := accessPointServedWiresWithBridge(connection.Surface, b.NativeModel, effBridge)
+		metas[j] = backendWireMeta{
+			surfaceRef:  b.SurfaceRef,
+			nativeModel: b.NativeModel,
+			effBridge:   effBridge,
+			hasExplicit: b.Bridge != "",
+			spec:        spec,
+			wires:       wires,
 		}
-		if strings.Join(wires, ",") != strings.Join(firstWires, ",") {
-			return withField(at(field("surface_ref")), fmt.Errorf("model %q backend %d (%s/%s) serves %s, but backend 1 (%s/%s) serves %s: every backend of a model must speak the same client wire protocols natively (AIPlex does not translate between protocols)", m.Name, j+1, b.SurfaceRef, b.NativeModel, strings.Join(wires, ", "), m.Backends[0].SurfaceRef, m.Backends[0].NativeModel, strings.Join(firstWires, ", ")))
+	}
+	if !anyBridge {
+		firstWires := metas[0].wires
+		for j := 1; j < len(metas); j++ {
+			field := func(name string) string { return fmt.Sprintf("backends/%d/%s", j, name) }
+			if strings.Join(metas[j].wires, ",") != strings.Join(firstWires, ",") {
+				return withField(at(field("surface_ref")), fmt.Errorf("model %q backend %d (%s/%s) serves %s, but backend 1 (%s/%s) serves %s: every backend of a model must speak the same client wire protocols natively (AIPlex does not translate between protocols)", m.Name, j+1, metas[j].surfaceRef, metas[j].nativeModel, strings.Join(metas[j].wires, ", "), metas[0].surfaceRef, metas[0].nativeModel, strings.Join(firstWires, ", ")))
+			}
+		}
+		return nil
+	}
+	common := append([]string(nil), metas[0].wires...)
+	for j := 1; j < len(metas); j++ {
+		next := make([]string, 0, len(common))
+		for _, w := range common {
+			if slices.Contains(metas[j].wires, w) {
+				next = append(next, w)
+			}
+		}
+		if len(next) == 0 {
+			field := func(name string) string { return fmt.Sprintf("backends/%d/%s", j, name) }
+			return withField(at(field("surface_ref")), fmt.Errorf("model %q backend %d (%s/%s) serves %s, which shares no common client wire protocol with backend 1 (%s/%s) serving %s", m.Name, j+1, metas[j].surfaceRef, metas[j].nativeModel, strings.Join(metas[j].wires, ", "), metas[0].surfaceRef, metas[0].nativeModel, strings.Join(metas[0].wires, ", ")))
+		}
+		common = next
+	}
+	for j, meta := range metas {
+		if meta.effBridge != "" && !slices.Contains(common, meta.spec.SourceWire) {
+			fieldName := "bridge"
+			if meta.hasExplicit {
+				fieldName = fmt.Sprintf("backends/%d/bridge", j)
+			}
+			return withField(at(fieldName), fmt.Errorf("model %q backend %d bridge %q source wire %s is not supported across all backends (%s)", m.Name, j+1, meta.effBridge, meta.spec.SourceWire, strings.Join(common, ", ")))
 		}
 	}
 	return nil

@@ -312,6 +312,8 @@ var actionOnlyRoutes = map[string]string{
 	"/api/v1/quota/policy/validate":          "validate",
 	"/api/v1/agents/identities/verify":       "verify",
 	"/api/v1/identity/user-providers/verify": "verify",
+	"/api/v1/policies/explain":               "explain",
+	"/api/v1/policies/project":               "project",
 }
 
 // ClassifyMutation maps a control-plane HTTP method and path to a structured
@@ -363,6 +365,7 @@ func ClassifyMutation(method, path string) (resourceKind, resourceID, action str
 		{"/api/v1/clients/registrations", "client_registration"},
 		{"/api/v1/clients/destinations", "client_destination"},
 		{"/api/v1/hooks/policies", "hook_policy"},
+		{"/api/v1/policies", "access_policy"},
 		{"/api/v1/usage/prices", "model_price"},
 		{"/api/v1/usage/price-catalog", "price_catalog"},
 		{"/api/v1/usage/backfill", "usage_backfill"},

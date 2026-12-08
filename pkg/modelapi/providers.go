@@ -350,6 +350,9 @@ func (s Surface) ProviderID() string {
 	if s.IsBusinessAICode() {
 		return ProviderBusinessAICode
 	}
+	if s.IsCloudCodePA() {
+		return ProviderCloudCodePA
+	}
 	if s.Publisher != "" {
 		return s.Publisher
 	}
@@ -594,7 +597,7 @@ func NoCredential() Credential {
 }
 
 func azureDeploymentOperation(id string) bool {
-	return id == "azure.deployments.chat-completions" || id == "azure.deployments.embeddings"
+	return id == "azure.deployments.chat-completions" || id == "azure.deployments.embeddings" || id == azureCompletionsOperation
 }
 
 // upstreamOrigin is the surface origin plus the provider's path prefix: for

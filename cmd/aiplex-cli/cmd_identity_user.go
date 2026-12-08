@@ -12,11 +12,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/sdk/aiplex"
 )
 
-func identityUserCmd() *cobra.Command {
-	cmd := &cobra.Command{
-		Use:   "identity",
-		Short: "Workforce identity: let people sign in with their corporate identity provider",
-	}
+func identityUserProvidersCmd() *cobra.Command {
 	providers := &cobra.Command{
 		Use:     "user-providers",
 		Aliases: []string{"user-provider"},
@@ -32,7 +28,15 @@ role bindings and quota eligibility.
   aiplex identity user-providers verify --token-file token.txt`,
 	}
 	providers.AddCommand(uipPresetsCmd(), uipListCmd(), uipGetCmd(), uipApplyCmd(), uipDeleteCmd(), uipPlanCmd(), uipVerifyCmd(), uipInvalidateMembershipCmd())
-	cmd.AddCommand(providers)
+	return providers
+}
+
+func identityUserCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "identity",
+		Short: "Workforce identity: let people sign in with their corporate identity provider",
+	}
+	cmd.AddCommand(identityUserProvidersCmd())
 	return cmd
 }
 

@@ -11,6 +11,8 @@ import (
 
 	"cel.dev/cel-go/cel"
 	"cel.dev/cel-go/common/ast"
+
+	"github.com/vamsiramakrishnan/aiplex/pkg/accesspolicy"
 )
 
 // Error classes recorded in the ledger and shown as data.reason.
@@ -43,6 +45,8 @@ type Caller struct {
 	// when GroupsKnown: unknown membership is not empty membership, and
 	// reading caller.groups when it is unknown is an evaluation error.
 	Groups      []string
+	GroupSource string
+	GroupRefs   []accesspolicy.GroupRef
 	GroupsKnown bool
 	Agent       string
 	Client      string
@@ -148,7 +152,7 @@ var (
 
 var topLevelFields = map[string]map[string]bool{
 	"tool":         {"name": true, "connection": true, "annotations": true},
-	"caller":       {"kind": true, "principal": true, "groups": true, "groups_known": true, "agent": true, "client": true},
+	"caller":       {"kind": true, "principal": true, "groups": true, "group_refs": true, "groups_known": true, "agent": true, "client": true},
 	"access_point": {"id": true, "labels": true},
 	"request":      {"time": true},
 	"trust": {
@@ -449,6 +453,17 @@ func (f Facts) activation() (map[string]any, bool) {
 		groups := make([]string, len(f.Caller.Groups))
 		copy(groups, f.Caller.Groups)
 		caller["groups"] = groups
+		refs := make([]map[string]any, 0, max(len(f.Caller.GroupRefs), len(f.Caller.Groups)))
+		if len(f.Caller.GroupRefs) > 0 {
+			for _, g := range f.Caller.GroupRefs {
+				refs = append(refs, map[string]any{"source": g.Source, "id": g.ID})
+			}
+		} else {
+			for _, g := range f.Caller.Groups {
+				refs = append(refs, map[string]any{"source": f.Caller.GroupSource, "id": g})
+			}
+		}
+		caller["group_refs"] = refs
 	}
 	labels := map[string]string{}
 	for k, v := range f.AccessPointTags {

@@ -98,7 +98,8 @@ func TestClaudeCodeMergeIdempotentAndUndo(t *testing.T) {
 	dir := apply(t, home, p)
 	got := read(t, settings)
 	for _, want := range []string{`"theme": "dark"`, `"FOO": "bar"`, `"Bash(ls)"`, `"ANTHROPIC_BASE_URL": "http://127.0.0.1:18590/ap/local"`, `"ANTHROPIC_MODEL": "mock-claude"`,
-		`"CLAUDE_CODE_ENABLE_TELEMETRY": "1"`, `"OTEL_EXPORTER_OTLP_PROTOCOL": "http/protobuf"`, `"OTEL_EXPORTER_OTLP_ENDPOINT": "http://localhost:4318"`} {
+		`"CLAUDE_CODE_ENABLE_TELEMETRY": "1"`, `"OTEL_EXPORTER_OTLP_PROTOCOL": "http/protobuf"`, `"OTEL_EXPORTER_OTLP_ENDPOINT": "http://localhost:4318"`,
+		`"OTEL_LOG_TOOL_DETAILS": "1"`, `"CLAUDE_CODE_PROPAGATE_TRACEPARENT": "1"`, `"CLAUDE_CODE_ENHANCED_TELEMETRY_BETA": "1"`} {
 		if !strings.Contains(got, want) {
 			t.Errorf("settings.json lacks %s:\n%s", want, got)
 		}
@@ -239,7 +240,7 @@ func TestCodexKeepsCommentsAndOtherKeys(t *testing.T) {
 	got := read(t, cfg)
 	for _, want := range []string{"# my codex config", "# aiplex disabled: model = \"gpt-old\"   # favourite", "sandbox_mode = \"read-only\"", "web_search = \"cached\" # user preference", "[profiles.fast]\nmodel = \"gpt-fast\"", "# my notes",
 		"model_provider = \"aiplex\"", "model = \"mock-responses\"", "[model_providers.aiplex]", `env_key = "AIPLEX_TOKEN"`, `wire_api = "responses"`,
-		"[mcp_servers.aiplex-local]", `bearer_token_env_var = "AIPLEX_TOKEN"`, "[otel]", "log_user_prompt = false", `otlp-http`, "http://localhost:4318/v1/logs"} {
+		"[mcp_servers.aiplex-local]", `bearer_token_env_var = "AIPLEX_TOKEN"`, "[otel]", "log_user_prompt = false", `otlp-http`, "http://localhost:4318/v1/logs", "metrics_exporter =", "http://localhost:4318/v1/metrics"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("config.toml lacks %q:\n%s", want, got)
 		}

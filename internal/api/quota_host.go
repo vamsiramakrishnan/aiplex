@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
@@ -87,6 +88,18 @@ func WithQuotaAdmissionController(controller QuotaAdmissionController) QuotaHost
 	}
 }
 
+// WithBudgetAdjustments configures the per-principal / per-actor adjustment
+// source on the QuotaHost.
+func WithBudgetAdjustments(src AdjustmentSource) QuotaHostOption {
+	return func(h *QuotaHost) error {
+		if !quotaInterfacePresent(src) {
+			return fmt.Errorf("budget adjustment source required")
+		}
+		h.adjustments = src
+		return nil
+	}
+}
+
 type QuotaBoundsRequest struct {
 	TenantID        string
 	BindingID       string
@@ -131,8 +144,11 @@ type QuotaHost struct {
 	configurationDigests map[string]string
 	// budgets resolves a tenant's budget tree; nil means no tenant budgets.
 	budgets BudgetSource
+	// adjustments resolves per-principal / per-actor budget overrides and top-ups.
+	adjustmentsMu sync.RWMutex
+	adjustments   AdjustmentSource
 	// MaxBudgetDraws bounds the budget windows one request may draw from;
-	// <= 0 defaults to budgets.MaxPerTenant * budgets.MaxWindowsPerBudget (1024).
+	// <= 0 defaults to quotaplex.MaxDrawsPerDemand (256).
 	MaxBudgetDraws int
 }
 

@@ -63,11 +63,58 @@ func (c ExternalProcessing) normalized(req Request) (ExternalProcessing, error) 
 }
 
 func writeAccessPointRoute(b *strings.Builder, prefix string, req Request) {
+	if len(req.BrowserOrigins) > 0 {
+		writeCorsPreflightRoute(b, prefix, req)
+	}
 	fmt.Fprintf(b, "                        - match: { prefix: %q }\n                          route: { cluster: aiplex_api, timeout: 0s }\n", prefix)
 	if req.AuthzMode == "aiplex-authz" {
 		// Rust delegates AP resource authorization to the API after verifying
 		// identity. Do not copy prompts into a body-independent edge check.
 		b.WriteString("                          typed_per_filter_config:\n                            envoy.filters.http.ext_authz:\n                              \"@type\": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute\n                              check_settings:\n                                disable_request_body_buffering: true\n")
+	}
+}
+
+func writeEgressCalloutRoute(b *strings.Builder, req Request) {
+	if len(req.BrowserOrigins) > 0 {
+		writeCorsPreflightRoute(b, "/api/v1/egress/", req)
+	}
+	b.WriteString("                        - match: { prefix: \"/api/v1/egress/\" }\n                          route: { cluster: aiplex_api, timeout: 30s }\n")
+	if req.AuthzMode == "aiplex-authz" {
+		// Egress callout bodies up to 8 MiB are validated by aiplex-api after
+		// ext_authz verifies caller identity without copying payloads into authz.
+		b.WriteString("                          typed_per_filter_config:\n                            envoy.filters.http.ext_authz:\n                              \"@type\": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute\n                              check_settings:\n                                disable_request_body_buffering: true\n")
+	}
+}
+
+func writeCorsPolicy(b *strings.Builder, origins []string) {
+	b.WriteString("                      typed_per_filter_config:\n")
+	b.WriteString("                        envoy.filters.http.cors:\n")
+	b.WriteString("                          \"@type\": type.googleapis.com/envoy.extensions.filters.http.cors.v3.CorsPolicy\n")
+	b.WriteString("                          allow_origin_string_match:\n")
+	for _, origin := range origins {
+		fmt.Fprintf(b, "                            - exact: %q\n", origin)
+	}
+	b.WriteString("                          allow_methods: \"GET, POST, PUT, PATCH, DELETE, OPTIONS\"\n")
+	b.WriteString("                          allow_headers: \"Authorization, Content-Type, Accept, Cache-Control, Traceparent, X-Request-Id, Idempotency-Key, X-Goog-Api-Key, X-Api-Key, Api-Key, Anthropic-Version, Anthropic-Beta, X-Goog-Api-Client, X-Goog-User-Project\"\n")
+	b.WriteString("                          expose_headers: \"X-Aiplex-Request-Id, X-Aiplex-Error-Code, X-Request-Id, Retry-After\"\n")
+	b.WriteString("                          allow_credentials: false\n")
+	b.WriteString("                          max_age: \"86400\"\n")
+	b.WriteString("                          forward_not_matching_preflights: false\n")
+}
+
+func writeCorsPreflightRoute(b *strings.Builder, prefix string, req Request) {
+	fmt.Fprintf(b, "                        - match:\n                            prefix: %q\n                            headers:\n                              - name: :method\n                                string_match: { exact: \"OPTIONS\" }\n                          route: { cluster: aiplex_api, timeout: 10s }\n", prefix)
+	if req.EnableIAP || req.AuthzMode != "none" || req.ExternalProcessing != nil {
+		b.WriteString("                          typed_per_filter_config:\n")
+	}
+	if req.EnableIAP {
+		b.WriteString("                            envoy.filters.http.jwt_authn:\n                              \"@type\": type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.PerRouteConfig\n                              disabled: true\n")
+	}
+	if req.AuthzMode != "none" {
+		b.WriteString("                            envoy.filters.http.ext_authz:\n                              \"@type\": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute\n                              disabled: true\n")
+	}
+	if req.ExternalProcessing != nil {
+		writeDisabledProcessor(b)
 	}
 }
 

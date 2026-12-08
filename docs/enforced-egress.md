@@ -147,7 +147,7 @@ remove a tenant policy. Use AP-only policy for additional team restrictions,
 not as the sole deployment-wide policy when direct routes remain enabled.
 See [request hooks](request-hooks.md).
 
-For a separate execution ingress, EnvoyLite can restrict routes too:
+For a separate execution ingress, EnvoyLite can restrict routes and enable explicit browser CORS:
 
 ```bash
 aiplex envoylite render \
@@ -156,18 +156,16 @@ aiplex envoylite render \
   --authz-mode aiplex-api \
   --require-access-point \
   --access-point engineering \
+  --allow-egress-callout \
+  --browser-origins https://antigravity.google \
   --out-dir ./execution-edge
 ```
 
-This permits only `/ap/engineering/` and exact GET/HEAD health probes. Without
-`--access-point`, it permits the access-point subtree. All other paths receive a
-local refusal. Serve administration and telemetry through separately controlled
-ingress as needed. The API switch still matters if the backend is reachable by
-another route.
+This permits only `/ap/engineering/` (or the `/ap/` subtree without `--access-point`), `/api/v1/egress/` when `--allow-egress-callout` is set (available in `standalone` and `docker-compose` modes), and exact GET/HEAD health probes. All other paths receive a local refusal. Serve administration and telemetry through separately controlled ingress as needed. The API switch still matters if the backend is reachable by another route.
 
-Envoy Gateway mode does not silently ignore this option: the renderer refuses
-it. Configure restrictive Gateway API HTTPRoutes and the API switch explicitly,
-or use the standalone Envoy configuration as a sidecar.
+When `--browser-origins` is supplied (up to 64 exact `https://` or literal loopback `http://` origins), EnvoyLite enables `envoy.filters.http.cors` with `allow_credentials: false` and permits **only** exact `:method == OPTIONS` preflight requests on exposed paths (`/ap/` and, when enabled, `/api/v1/egress/`) to bypass `jwt_authn`, `ext_authz`, and `ext_proc`. All non-`OPTIONS` calls remain subject to authentication and policy checks.
+
+Envoy Gateway mode refuses `--require-access-point` (and `--allow-egress-callout` when paired with it) rather than silently ignoring them. Configure restrictive Gateway API HTTPRoutes and the API switch explicitly, or use the standalone Envoy configuration as a sidecar.
 
 ## Use IAP to protect the AIPlex boundary
 
@@ -342,6 +340,33 @@ a generic third-party API proxy. Files, uploads, compressed bodies, bidirectiona
 streams, and opaque encodings each need supported extraction or an explicit
 refusal. Destination control without TLS termination cannot run content DLP.
 
+## Egress callouts (evaluate and settle)
+
+When an enterprise forward proxy, Google Cloud Secure Web Proxy (SWP), Envoy `ext_proc`, or managed browser companion inspects outbound AI requests whose wire remains external to AIPlex access points, it can delegate admission, policy, hook scanning, quota reservation, and usage ledger accounting to two fail-closed tenant-scoped endpoints (`pkg/egresscallout/`, `internal/api/egress_callout.go`):
+
+- **`POST /api/v1/egress/evaluate`** (`RouteAuthenticated`, body capped at `MaxBodyBytes = 8 MiB`, `DisallowUnknownFields`, duplicate JSON keys rejected):
+  - Identity (`tenant_id`, `principal_id`) is derived strictly from the server-verified credential (`caller-supplied tenant_id` / `principal_id` fields fail closed).
+  - Supports `wire_format` values `businessaicode`, `cloudcode-pa`, `genai`, `anthropic`, `openai`, and `antigravity-web` alongside `proxy_id`, `destination_host`, `destination_path`, `method`, optional `access_point_id`, `model`, and `body`.
+  - Evaluates access-point admission (including caller kinds and `ap.Models`), compiled `access-policy` rules, request hooks, and QuotaPlex reservations, persisting an ownership-bound single-use `reservation_id` via `ResourceReservationStore` (`resources.Store` CAS `Put(..., 0)` + revision-checked `Claim` returning `ErrAlreadySettled` on concurrent or duplicate settlement, enforcing exact `(tenant, principal)` ownership, `MaxReservations = 16384`, default TTL `15m`; falls back to process-local storage only when no durable store is wired). Returns `decision: "allow" | "deny"`, `reservation_id`, `policy_id`, `policy_rule`, `audit_policy_rules`, `hook_decision`, `budget_ids`, and `observed_model` / `observed_provider`. Policy and budget denials emit content-free `policy.denial` / `budget.*` alerts via `DeduplicatingSink`, and settled `egress_callout` records appear alongside `managed` gateway telemetry in [marketplace analytics](marketplace.md).
+- **`POST /api/v1/egress/settle`** (`RouteAuthenticated`, ownership-bound single-use consumption of `reservation_id`):
+  - Accepts `reservation_id`, `http_status`, `aborted`, `latency_ms`, optional `response_body`, and optional `observed_usage` (`input_tokens`, `output_tokens`, `cached_tokens`, `cache_write_tokens`, `thought_tokens`, `total_tokens`, `usage_unknown`, preserving `nil` vs `0`).
+  - Runs response hooks, settles or releases the QuotaPlex reservation, and writes a usage ledger record with **`source = "egress_callout"`** (`usageledger.SourceEgressCallout`). Missing, foreign-owned (`403`), expired (`409`), or duplicate settlements fail closed.
+
+## Managed Chrome and Edge MDM with the MV3 companion
+
+For hosted `antigravity.google` (`antigravity-web`), AIPlex renders zero-secret Chrome Enterprise and Microsoft Edge Enterprise MDM policies alongside the companion Manifest V3 scaffold (`pkg/mdm/browser.go`, `integrations/chrome-enterprise/`):
+
+- **Platforms and target artifacts (`aiplex mdm export`):**
+  - **Linux:** `/etc/opt/chrome/policies/managed/aiplex-browser-policy.json` and `/etc/opt/edge/policies/managed/aiplex-browser-policy.json`
+  - **macOS:** Jamf Pro / Kandji `.mobileconfig` payloads (`com.google.Chrome`, `com.microsoft.Edge`, and `3rdparty` extension managed storage) plus staged JSON under `/Library/Application Support/aiplex/browser/`
+  - **Windows:** Intune ADMX OMA-URI descriptors (`./Device/Vendor/MSFT/Policy/Config/Chrome~Policy~googlechrome/...` and `Edge~Policy~microsoft_edge/...`) plus `.reg` files under `C:\ProgramData\aiplex\browser\`
+- **Zero-secret managed schema (`integrations/chrome-enterprise/managed_schema.json`):** `aiplex_base_url`, `access_point_id`, `egress_callout_url`, `mode` (`managed-egress` | `gateway-bridge`), and `allowed_workspace_domains` (mapped to `AllowedDomainsForApps` and `RestrictSigninToPattern`).
+- **Companion service worker (`integrations/chrome-enterprise/policy_bridge.js`):** Reads `chrome.storage.managed`, validates endpoints (`https://` or loopback `http://`), and fails closed when calling `<egress_callout_url>/evaluate` with a caller-supplied runtime OIDC bearer token; never stores or fabricates credentials.
+- **Enforcement boundaries:**
+  1. Hosted `antigravity.google` has **no native `gateway.enabled` switch** and keeps interactive Google Workspace login.
+  2. The MV3 companion extension **does not inspect or block raw browser network traffic on its own**; full payload inspection and blocking require a corporate forward proxy / SWP configured via `ProxyMode: pac_script` / `ProxyPacUrl` (calling `/api/v1/egress/evaluate`) plus OS/network egress blocks against unproxied traffic.
+  3. Chrome/Edge `URLBlocklist` is unconditional and cannot gate access on whether the extension or PAC proxy is healthy—pair `--block-unmanaged-antigravity-web` with SWP rules rather than relying on `URLBlocklist` alone.
+
 ## Prove enforcement before enabling it for a fleet
 
 | Test | Required evidence |
@@ -358,8 +383,13 @@ refusal. Destination control without TLS termination cannot run content DLP.
 | Files, tool definitions, provider errors, A2A, and unmanaged subprocesses | Each has explicit tested coverage or an explicit block/exception; no implied coverage |
 
 Use synthetic test data. Do not upload customer PII merely to prove a detector
-works. Live provider/IAP/Model Armor tests require the operator's configured
-resources and authorization; this repository's hermetic tests do not replace
-that acceptance run.
+works. Live provider, IAP, Model Armor, Secure Web Proxy / Envoy callout fleet,
+and enrolled Chrome/Edge Enterprise browser MDM tests require the operator's
+configured infrastructure and authorization; this repository's hermetic unit,
+`-race`, and mock-API integration tests (`pkg/egresscallout/`, `pkg/envoylite/`,
+`pkg/mdm/browser_test.go`, `internal/apiserver/enterprise_wiring_test.go`) do
+not replace live fleet qualification. The Chrome Enterprise MV3 companion scaffold
+in `integrations/chrome-enterprise/` has not been published to the Chrome Web
+Store or run inside an enrolled browser fleet here.
 
 See [project status](project-status.md) for the current qualification inventory.

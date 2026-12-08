@@ -47,6 +47,15 @@ import {
   type BudgetStatus,
 } from "./models.js";
 import {
+  type AccessPolicy,
+  type AccessPolicyDecision,
+  type AccessPolicyExplainRequest,
+  type AccessPolicyGroupProjection,
+  type AccessPolicyProjectRequest,
+  type AccessPolicyRecord,
+  type AccessPolicyRecordPage,
+  type AccessPolicyStackDecision,
+  type AccessPolicyTestRequest,
   type BudgetPreview,
   type BudgetPreviewInput,
   type BudgetRecord,
@@ -59,6 +68,12 @@ import {
   type SurfaceCapacity,
   type ToolConnectionSpec,
   type UsageConfig,
+  assertCanonicalAccessPolicy,
+  parseAccessPolicyDecision,
+  parseAccessPolicyGroupProjection,
+  parseAccessPolicyRecord,
+  parseAccessPolicyRecordPage,
+  parseAccessPolicyStackDecision,
   parseBudgetPreview,
   parseBudgetRecord,
   parseHookPolicyRecord,
@@ -93,6 +108,8 @@ const VALID_GROUP_BY = new Set<string>([
   "status",
   "source",
   "error_class",
+  "policy_id",
+  "policy_rule",
   "usage_bound",
   "batch",
   "hook_decision",
@@ -131,6 +148,10 @@ export interface UsageFilter {
   status?: string;
   source?: string;
   errorClass?: string;
+  /** Records decided or audited by this access policy ID. */
+  policyId?: string;
+  /** Records decided by this access policy rule ID. */
+  policyRule?: string;
   usageBound?: string;
   batch?: boolean;
   /** Reported records from one harness (claude-code, codex, gemini-cli). */
@@ -165,7 +186,7 @@ export interface AiplexClientOptions {
   signal?: AbortSignal;
 }
 
-function validateId(id: string, name = "id"): void {
+function validateId(id: unknown, name = "id"): asserts id is string {
   if (typeof id !== "string" || id.trim() === "") {
     throw new TypeError(`${name} must be a non-empty string`);
   }
@@ -237,6 +258,8 @@ function applyUsageFilter(
     ["status", filter.status],
     ["source", filter.source],
     ["error_class", filter.errorClass],
+    ["policy_id", filter.policyId],
+    ["policy_rule", filter.policyRule],
     ["usage_bound", filter.usageBound],
     ["harness", filter.harness],
     ["hook_decision", filter.hookDecision],
@@ -1148,5 +1171,131 @@ export class AiplexClient {
       return [];
     }
     return parseList(list, "listUsageFeedback", parseFeedback);
+  }
+
+  /**
+   * Lists the tenant's access policies with their revisions (operators only).
+   */
+  public async listPolicies(): Promise<AccessPolicyRecord[]> {
+    const data = await this.#request("GET", "/api/v1/policies/");
+    if (Array.isArray(data)) {
+      return parseList(data, "listPolicies", parseAccessPolicyRecord);
+    }
+    if (data !== null && typeof data === "object" && Object.hasOwn(data, "records")) {
+      return parseAccessPolicyRecordPage(data).records;
+    }
+    throw new AiplexError({
+      statusCode: null,
+      code: "decode_error",
+      message: "listPolicies: expected JSON array or page envelope",
+    });
+  }
+
+  /**
+   * Lists a bounded page of tenant access policies (operators only).
+   */
+  public async listPoliciesPage(limit = 100, cursor?: string): Promise<AccessPolicyRecordPage> {
+    validateLimit(limit);
+    const data = await this.#request("GET", "/api/v1/policies/", {
+      query: queryParams({ limit, cursor }),
+    });
+    return parseAccessPolicyRecordPage(data);
+  }
+
+  /**
+   * Gets one access policy with its current revision (operators only).
+   */
+  public async getPolicy(id: string): Promise<AccessPolicyRecord> {
+    validateId(id, "id");
+    const data = await this.#request("GET", `/api/v1/policies/${encodeResourceId(id)}`);
+    return parseAccessPolicyRecord(data);
+  }
+
+  /**
+   * Creates (`revision` 0) or replaces (`revision` equal to the stored one) the
+   * access policy named by `spec.id` (operators only).
+   */
+  public async putPolicy(spec: AccessPolicy, revision = 0): Promise<AccessPolicyRecord> {
+    if (!spec || typeof spec !== "object" || Array.isArray(spec)) {
+      throw new TypeError("spec must be an AccessPolicy object");
+    }
+    validateId(spec.id, "spec.id");
+    assertCanonicalAccessPolicy(spec, "AccessPolicy");
+    validatePutRevision(revision);
+    const data = await this.#request("PUT", `/api/v1/policies/${encodeResourceId(spec.id)}`, {
+      body: spec,
+      headers: { "If-Match": String(revision) },
+    });
+    return parseAccessPolicyRecord(data);
+  }
+
+  /**
+   * Deletes an access policy at the specified positive revision (operators only).
+   */
+  public async deletePolicy(id: string, revision: number): Promise<void> {
+    validateId(id, "id");
+    validateDeleteRevision(revision);
+    await this.#request("DELETE", `/api/v1/policies/${encodeResourceId(id)}`, {
+      headers: { "If-Match": String(revision) },
+      expectNoContent: true,
+    });
+  }
+
+  /**
+   * Dry-runs the tenant access policy stack (optionally overlaying an unsaved
+   * candidate policy) without writing ledger records.
+   */
+  public async explainPolicy(req: AccessPolicyExplainRequest): Promise<AccessPolicyStackDecision> {
+    if (!req || typeof req !== "object" || Array.isArray(req) || !req.input || typeof req.input !== "object" || Array.isArray(req.input)) {
+      throw new TypeError("req.input is required");
+    }
+    if (typeof req.input.plane !== "string" || req.input.plane.trim() === "") {
+      throw new TypeError("req.input.plane must be a non-empty string");
+    }
+    if (!req.input.caller || typeof req.input.caller !== "object" || Array.isArray(req.input.caller)) {
+      throw new TypeError("req.input.caller is required");
+    }
+    if (req.candidate !== undefined && req.candidate !== null) {
+      assertCanonicalAccessPolicy(req.candidate, "AccessPolicyExplainRequest.candidate");
+    }
+    const data = await this.#request("POST", "/api/v1/policies/explain", { body: req });
+    return parseAccessPolicyStackDecision(data);
+  }
+
+  /**
+   * Computes effective allowed and denied models for a single group against a saved access point.
+   */
+  public async projectPolicies(req: AccessPolicyProjectRequest): Promise<AccessPolicyGroupProjection> {
+    if (!req || typeof req !== "object" || Array.isArray(req)) {
+      throw new TypeError("req must be an AccessPolicyProjectRequest object");
+    }
+    validateId(req.access_point_id, "req.access_point_id");
+    if (!req.group || typeof req.group !== "object" || Array.isArray(req.group)) {
+      throw new TypeError("req.group is required");
+    }
+    validateId(req.group.id, "req.group.id");
+    const data = await this.#request("POST", "/api/v1/policies/project", { body: req });
+    return parseAccessPolicyGroupProjection(data);
+  }
+
+  /**
+   * Dry-runs a saved or inline access policy against synthetic request facts.
+   */
+  public async testPolicy(id: string, req: AccessPolicyTestRequest): Promise<AccessPolicyDecision> {
+    validateId(id, "id");
+    if (!req || typeof req !== "object" || Array.isArray(req) || !req.input || typeof req.input !== "object" || Array.isArray(req.input)) {
+      throw new TypeError("req.input is required");
+    }
+    if (typeof req.input.plane !== "string" || req.input.plane.trim() === "") {
+      throw new TypeError("req.input.plane must be a non-empty string");
+    }
+    if (!req.input.caller || typeof req.input.caller !== "object" || Array.isArray(req.input.caller)) {
+      throw new TypeError("req.input.caller is required");
+    }
+    if (req.policy !== undefined && req.policy !== null) {
+      assertCanonicalAccessPolicy(req.policy, "AccessPolicyTestRequest.policy");
+    }
+    const data = await this.#request("POST", `/api/v1/policies/${encodeResourceId(id)}/test`, { body: req });
+    return parseAccessPolicyDecision(data);
   }
 }

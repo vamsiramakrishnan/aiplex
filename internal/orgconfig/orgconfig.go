@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/vamsiramakrishnan/aiplex/pkg/accesspolicy"
 	"github.com/vamsiramakrishnan/aiplex/pkg/agentfederation"
 	"github.com/vamsiramakrishnan/aiplex/pkg/tenants"
 )
@@ -69,6 +70,7 @@ type Tenant struct {
 	ContactEmail     string                `json:"contact_email,omitempty" yaml:"contact_email,omitempty"`
 	Tags             map[string]string     `json:"tags,omitempty" yaml:"tags,omitempty"`
 	AccessPoints     []AccessPointSpec     `json:"access_points,omitempty" yaml:"access_points,omitempty"`
+	AccessPolicies   []accesspolicy.Policy `json:"access_policies,omitempty" yaml:"access_policies,omitempty"`
 	Branchyard       *BranchyardTenantSpec `json:"branchyard,omitempty" yaml:"branchyard,omitempty"`
 }
 
@@ -271,6 +273,24 @@ func Validate(m *Manifest) []string {
 				if !validBranchyardAPIs[model.API] {
 					problems = append(problems, fmt.Sprintf("%s.models[%d]: unsupported Branchyard wire api %q (expected anthropic, openai, genai, or google-businessaicode)", apPrefix, k, model.API))
 				}
+			}
+		}
+
+		seenPolicies := map[string]bool{}
+		for j, pol := range t.AccessPolicies {
+			polPrefix := fmt.Sprintf("%s (%s).access_policies[%d]", prefix, spec.ID, j)
+			if strings.TrimSpace(pol.ID) == "" {
+				problems = append(problems, fmt.Sprintf("%s: policy id is required", polPrefix))
+			} else if seenPolicies[pol.ID] {
+				problems = append(problems, fmt.Sprintf("%s: duplicate policy id %q", polPrefix, pol.ID))
+			} else {
+				seenPolicies[pol.ID] = true
+			}
+			if _, err := accesspolicy.CompilePolicy(pol); err != nil {
+				problems = append(problems, fmt.Sprintf("%s (%s): %v", polPrefix, pol.ID, err))
+			}
+			if pol.Scope.Kind == accesspolicy.ScopeAccessPoint && len(t.AccessPoints) > 0 && !seenAP[pol.Scope.ID] {
+				problems = append(problems, fmt.Sprintf("%s (%s): scope.id %q is not declared in tenant's access_points", polPrefix, pol.ID, pol.Scope.ID))
 			}
 		}
 

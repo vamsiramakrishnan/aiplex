@@ -120,3 +120,123 @@ func TestValidateRejectsCrossTenantCollisionsAndInvalidFields(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateAccessPoliciesYAML(t *testing.T) {
+	validYAML := `version: aiplex.org/v1
+organization:
+  name: acme
+  aiplex_url: https://aiplex.example.com
+tenants:
+  - id: eng
+    display_name: Engineering
+    status: active
+    isolation_tier: shared
+    allowed_domains:
+      - eng.example.com
+    access_points:
+      - id: eng-ide
+        models:
+          - name: claude-sonnet-4-5
+            api: anthropic
+    access_policies:
+      - id: eng-model-guard
+        scope:
+          kind: access_point
+          id: eng-ide
+        planes: [model]
+        mode: enforce
+        default_effect: allow
+        rules:
+          - id: deny-opus-interns
+            effect: deny
+            subjects:
+              groups:
+                - source: okta
+                  id: interns
+            targets:
+              models: [claude-opus-*]
+            when: request.tenant_id != ""
+`
+	var m Manifest
+	if err := yaml.Unmarshal([]byte(validYAML), &m); err != nil {
+		t.Fatalf("yaml.Unmarshal(validYAML) failed: %v", err)
+	}
+	if len(m.Tenants) != 1 || len(m.Tenants[0].AccessPolicies) != 1 {
+		t.Fatalf("expected 1 parsed access policy, got %+v", m.Tenants)
+	}
+	if probs := Validate(&m); len(probs) != 0 {
+		t.Fatalf("expected 0 validation problems for valid access_policies YAML, got: %v", probs)
+	}
+
+	invalidYAML := `version: aiplex.org/v1
+organization:
+  name: acme
+  aiplex_url: https://aiplex.example.com
+tenants:
+  - id: eng
+    display_name: Engineering
+    status: active
+    isolation_tier: shared
+    allowed_domains:
+      - eng.example.com
+    access_points:
+      - id: eng-ide
+        models:
+          - name: claude-sonnet-4-5
+            api: anthropic
+    access_policies:
+      - id: ""
+        scope:
+          kind: tenant
+        planes: [model]
+        mode: enforce
+        rules:
+          - id: r1
+            effect: deny
+            subjects:
+              any: true
+            targets:
+              models: [gpt-4o]
+      - id: dup-pol
+        scope:
+          kind: access_point
+          id: missing-ap
+        planes: [model]
+        mode: enforce
+        rules:
+          - id: r-bad-cel
+            effect: deny
+            subjects:
+              any: true
+            targets:
+              models: [gpt-4o]
+            when: unknown.field == 1
+      - id: dup-pol
+        scope:
+          kind: tenant
+        planes: [model]
+        mode: enforce
+        rules:
+          - id: r2
+            effect: deny
+            subjects:
+              any: true
+            targets:
+              models: [gpt-4o]
+`
+	var badManifest Manifest
+	if err := yaml.Unmarshal([]byte(invalidYAML), &badManifest); err != nil {
+		t.Fatalf("yaml.Unmarshal(invalidYAML) failed: %v", err)
+	}
+	problems := strings.Join(Validate(&badManifest), "\n")
+	for _, want := range []string{
+		"policy id is required",
+		"duplicate policy id \"dup-pol\"",
+		"is not declared in tenant's access_points",
+		"access_policies[1]",
+	} {
+		if !strings.Contains(problems, want) {
+			t.Errorf("expected validation problem containing %q, got:\n%s", want, problems)
+		}
+	}
+}

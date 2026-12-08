@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 )
@@ -204,6 +205,11 @@ func quotaProviderTextOutput(binding QuotaBinding, body []byte) (int64, error) {
 			if raw := object["instructions"]; raw != nil && !quotaTextValue(raw) {
 				return 0, fmt.Errorf("inline instructions required")
 			}
+			if raw := object["reasoning"]; raw != nil {
+				if err := quotaValidOpenAIReasoning(raw); err != nil {
+					return 0, err
+				}
+			}
 			if raw := object["text"]; raw != nil {
 				var format map[string]json.RawMessage
 				if json.Unmarshal(raw, &format) != nil || !quotaOnlyFields(format, "format") {
@@ -220,8 +226,16 @@ func quotaProviderTextOutput(binding QuotaBinding, body []byte) (int64, error) {
 			}
 			return quotaPositiveInteger(object["max_output_tokens"])
 		}
+		if isOpenAICompletionsOperation(binding.OperationID) {
+			return quotaOpenAICompletionsOutput(object, false)
+		}
 		if !quotaOnlyFields(object, "model", "messages", "max_completion_tokens", "stream", "stream_options", "n", "temperature", "top_p", "seed", "stop", "reasoning_effort", "store") || !quotaMessages(object["messages"]) || !quotaFalse(object, "store", false) {
 			return 0, fmt.Errorf("bounded inline text chat required")
+		}
+		if raw := object["reasoning_effort"]; raw != nil {
+			if err := quotaValidOpenAIReasoningEffort(raw); err != nil {
+				return 0, err
+			}
 		}
 		if raw := object["n"]; raw != nil {
 			n, e := quotaPositiveInteger(raw)
@@ -240,7 +254,7 @@ func quotaProviderTextOutput(binding QuotaBinding, body []byte) (int64, error) {
 		}
 		return quotaPositiveInteger(object["max_completion_tokens"])
 	case quotaProfileAnthropic:
-		if !quotaOnlyFields(object, "model", "messages", "system", "max_tokens", "stream", "anthropic_version", "temperature", "top_p", "top_k", "stop_sequences", "thinking", "cache_control") || !quotaMessagesWith(object["messages"], cache) {
+		if !quotaOnlyFields(object, "model", "messages", "system", "max_tokens", "stream", "anthropic_version", "temperature", "top_p", "top_k", "stop_sequences", "thinking", "output_config", "cache_control") || !quotaMessagesWith(object["messages"], cache) {
 			return 0, fmt.Errorf("inline text messages required")
 		}
 		if raw := object["system"]; raw != nil && !quotaTextValue(raw) && !(cache && quotaAnthropicTextBlocks(raw)) {
@@ -257,18 +271,13 @@ func quotaProviderTextOutput(binding QuotaBinding, body []byte) (int64, error) {
 			return 0, e
 		}
 		if raw := object["thinking"]; raw != nil {
-			var thinking map[string]json.RawMessage
-			var kind string
-			if json.Unmarshal(raw, &thinking) != nil || !quotaOnlyFields(thinking, "type", "budget_tokens") || json.Unmarshal(thinking["type"], &kind) != nil {
-				return 0, fmt.Errorf("bounded thinking required")
+			if err := quotaValidAnthropicThinking(raw, maximum); err != nil {
+				return 0, err
 			}
-			if kind == "enabled" {
-				n, e := quotaPositiveInteger(thinking["budget_tokens"])
-				if e != nil || n > maximum {
-					return 0, fmt.Errorf("thinking exceeds output bound")
-				}
-			} else if kind != "disabled" || thinking["budget_tokens"] != nil {
-				return 0, fmt.Errorf("unsupported thinking mode")
+		}
+		if raw := object["output_config"]; raw != nil {
+			if err := quotaValidAnthropicOutputConfig(raw, false); err != nil {
+				return 0, err
 			}
 		}
 		return maximum, nil
@@ -276,28 +285,42 @@ func quotaProviderTextOutput(binding QuotaBinding, body []byte) (int64, error) {
 		if !quotaOnlyFields(object, "model", "input", "generation_config", "generationConfig", "system_instruction", "systemInstruction", "stream", "store", "background") || !quotaTextValue(object["input"]) || !quotaFalse(object, "store", true) {
 			return 0, fmt.Errorf("stateless model-backed text interaction required")
 		}
+		if err := quotaNoCamelSnakeDuplicates(object,
+			[2]string{"generation_config", "generationConfig"},
+			[2]string{"system_instruction", "systemInstruction"},
+		); err != nil {
+			return 0, err
+		}
 		for _, key := range []string{"system_instruction", "systemInstruction"} {
 			if raw := object[key]; raw != nil && !quotaTextValue(raw) {
 				return 0, fmt.Errorf("inline system instruction required")
 			}
 		}
 		raw := object["generation_config"]
-		if other := object["generationConfig"]; other != nil {
-			if raw != nil {
-				return 0, fmt.Errorf("ambiguous generation configuration")
-			}
-			raw = other
+		if raw == nil {
+			raw = object["generationConfig"]
 		}
 		var generation map[string]json.RawMessage
-		if json.Unmarshal(raw, &generation) != nil || !quotaOnlyFields(generation, "max_output_tokens", "maxOutputTokens", "temperature", "top_p", "topP", "seed", "thinking_level", "thinkingLevel") {
+		if raw == nil || isJSONNull(raw) || json.Unmarshal(raw, &generation) != nil || generation == nil || !quotaOnlyFields(generation, "max_output_tokens", "maxOutputTokens", "temperature", "top_p", "topP", "seed", "thinking_level", "thinkingLevel") {
 			return 0, fmt.Errorf("bounded interaction configuration required")
 		}
-		output := generation["max_output_tokens"]
-		if other := generation["maxOutputTokens"]; other != nil {
-			if output != nil {
-				return 0, fmt.Errorf("ambiguous output bound")
+		if err := quotaNoCamelSnakeDuplicates(generation,
+			[2]string{"max_output_tokens", "maxOutputTokens"},
+			[2]string{"thinking_level", "thinkingLevel"},
+			[2]string{"top_p", "topP"},
+		); err != nil {
+			return 0, err
+		}
+		for _, key := range []string{"thinking_level", "thinkingLevel"} {
+			if tRaw := generation[key]; tRaw != nil {
+				if err := quotaValidGeminiThinkingLevel(tRaw); err != nil {
+					return 0, err
+				}
 			}
-			output = other
+		}
+		output := generation["max_output_tokens"]
+		if output == nil {
+			output = generation["maxOutputTokens"]
 		}
 		return quotaPositiveInteger(output)
 	}
@@ -334,4 +357,121 @@ func quotaRealtimeResponseOutput(object map[string]json.RawMessage) (int64, erro
 		}
 	}
 	return quotaPositiveInteger(response["max_output_tokens"])
+}
+
+func isOpenAICompletionsOperation(opID string) bool {
+	return opID == "openai.v1.completions" || opID == "azure.v1.completions" || opID == "compat.completions"
+}
+
+func quotaOpenAICompletionsPrompt(raw json.RawMessage) bool {
+	if raw == nil || isJSONNull(raw) {
+		return false
+	}
+	if quotaTextValue(raw) {
+		return true
+	}
+	var prompts []json.RawMessage
+	if json.Unmarshal(raw, &prompts) != nil || len(prompts) == 0 || len(prompts) > 16 {
+		return false
+	}
+	for _, p := range prompts {
+		if !quotaTextValue(p) {
+			return false
+		}
+	}
+	return true
+}
+
+func quotaOpenAICompletionsOutput(object map[string]json.RawMessage, agentic bool) (int64, error) {
+	if agentic {
+		if !quotaOnlyFields(object,
+			"model", "prompt", "suffix", "max_tokens",
+			"stream", "stream_options", "n",
+			"temperature", "top_p", "seed", "stop",
+			"presence_penalty", "frequency_penalty",
+			"metadata", "user", "safety_identifier", "service_tier",
+		) {
+			return 0, fmt.Errorf("unsupported OpenAI completions agentic field")
+		}
+	} else if !quotaOnlyFields(object,
+		"model", "prompt", "suffix", "max_tokens",
+		"stream", "stream_options", "n",
+		"temperature", "top_p", "seed", "stop",
+	) {
+		return 0, fmt.Errorf("bounded inline completions required")
+	}
+	if !quotaOpenAICompletionsPrompt(object["prompt"]) {
+		return 0, fmt.Errorf("inline completions prompt required")
+	}
+	if raw := object["suffix"]; raw != nil && !quotaTextValue(raw) {
+		return 0, fmt.Errorf("inline completions suffix required")
+	}
+	if raw := object["n"]; raw != nil {
+		n, e := quotaPositiveInteger(raw)
+		if e != nil || n != 1 {
+			return 0, fmt.Errorf("one completion required")
+		}
+	}
+	for _, key := range []string{"temperature", "top_p"} {
+		if raw := object[key]; raw != nil {
+			var value float64
+			maximum := 2.0
+			if key == "top_p" {
+				maximum = 1.0
+			}
+			if isJSONNull(raw) || json.Unmarshal(raw, &value) != nil || math.IsNaN(value) || math.IsInf(value, 0) || value < 0 || value > maximum {
+				return 0, fmt.Errorf("invalid sampling configuration")
+			}
+		}
+	}
+	if raw := object["seed"]; raw != nil {
+		var value int32
+		if isJSONNull(raw) || json.Unmarshal(raw, &value) != nil {
+			return 0, fmt.Errorf("invalid seed")
+		}
+	}
+	if raw := object["stop"]; raw != nil {
+		if !quotaTextValue(raw) {
+			var stops []string
+			if isJSONNull(raw) || json.Unmarshal(raw, &stops) != nil || len(stops) > 16 {
+				return 0, fmt.Errorf("invalid stop sequence")
+			}
+			for _, s := range stops {
+				if len(s) > 1024 {
+					return 0, fmt.Errorf("oversized stop sequence")
+				}
+			}
+		}
+	}
+	if agentic {
+		for _, key := range []string{"presence_penalty", "frequency_penalty"} {
+			if raw := object[key]; raw != nil {
+				var value float64
+				if isJSONNull(raw) || json.Unmarshal(raw, &value) != nil || math.IsNaN(value) || math.IsInf(value, 0) || value < -2.0 || value > 2.0 {
+					return 0, fmt.Errorf("invalid penalty configuration")
+				}
+			}
+		}
+		for _, key := range []string{"user", "safety_identifier"} {
+			if raw := object[key]; raw != nil && !quotaTextValue(raw) {
+				return 0, fmt.Errorf("invalid %s", key)
+			}
+		}
+		if raw := object["metadata"]; raw != nil {
+			var meta map[string]string
+			if isJSONNull(raw) || json.Unmarshal(raw, &meta) != nil || len(meta) > 64 {
+				return 0, fmt.Errorf("invalid metadata")
+			}
+		}
+	}
+	var streaming bool
+	_ = json.Unmarshal(object["stream"], &streaming)
+	if streaming {
+		var options map[string]json.RawMessage
+		var usage bool
+		if json.Unmarshal(object["stream_options"], &options) != nil || !quotaOnlyFields(options, "include_usage") || json.Unmarshal(options["include_usage"], &usage) != nil || !usage {
+			return 0, fmt.Errorf("streaming completions requires final usage")
+		}
+	}
+	return quotaPositiveInteger(object["max_tokens"])
 }

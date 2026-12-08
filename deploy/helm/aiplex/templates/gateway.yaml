@@ -94,7 +94,8 @@ spec:
       port: 80
 ---
 # API: /api/*, /auth/*, /healthz, /readyz, /v0.1/*, /events, /otlp/*, /ap/*,
-# /.well-known/oauth-protected-resource/*, /mcp/client-metadata/* and /skills/*
+# /.well-known/aiplex-auth, /.well-known/oauth-protected-resource/*,
+# /mcp/client-metadata/* and /skills/*
 # (including the OTLP/HTTP receiver for coding-harness telemetry: /otlp/v1/logs,
 # /metrics, /traces; an exporter's endpoint is https://<domain>/otlp). The receiver
 # bounds its own bodies (4 MiB as sent by default, AIPLEX_OTLP_MAX_BODY_BYTES); the
@@ -148,6 +149,9 @@ spec:
     - path:
         type: PathPrefix
         value: /ap/
+    - path:
+        type: Exact
+        value: /.well-known/aiplex-auth
     - path:
         type: PathPrefix
         value: /.well-known/oauth-protected-resource/

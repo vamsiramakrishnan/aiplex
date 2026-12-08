@@ -1,33 +1,56 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/vamsiramakrishnan/aiplex/internal/cliconfig"
+	"github.com/vamsiramakrishnan/aiplex/pkg/identityplex"
 	"github.com/vamsiramakrishnan/aiplex/sdk/aiplex"
 )
 
+var (
+	loginBrowserOpener     = openBrowser
+	loginHTTPClientFactory = authHTTPClient
+	loginCallbackTimeout   = 5 * time.Minute
+)
+
 func loginCmd() *cobra.Command {
-	var contextName string
+	var (
+		contextName string
+		providerID  string
+		useDevice   bool
+	)
 
 	cmd := &cobra.Command{
 		Use:   "login",
 		Short: "Authenticate with your AIPlex instance",
-		Long: `Login using OAuth 2.0 Device Authorization Grant (RFC 8628).
+		Long: `Login using your organization's configured OAuth/OIDC provider (PKCE S256)
+discovered from /.well-known/aiplex-auth, or fall back to OAuth 2.0 Device
+Authorization Grant (RFC 8628).
 
 This opens a browser for you to approve the CLI, then stores credentials
-in ~/.aiplex/credentials.json. No browser? Use the displayed code.
+in ~/.aiplex/credentials.json. No browser? Use --device or --token.
 
 Examples:
   aiplex login                      # login to current context
   aiplex login --context prod       # login to specific context
+  aiplex login --provider okta      # select a specific discovered provider
+  aiplex login --device             # force device authorization grant
   aiplex login --token <token>      # store a token directly`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cfg, err := cliconfig.Load()
@@ -43,7 +66,7 @@ Examples:
 			if ctxName == "" {
 				return fmt.Errorf("no context set — run: aiplex config set-context <name> --url <url>")
 			}
-			ctx, ok := cfg.Contexts[ctxName]
+			cliCtx, ok := cfg.Contexts[ctxName]
 			if !ok {
 				return fmt.Errorf("context %q not found", ctxName)
 			}
@@ -52,57 +75,311 @@ Examples:
 			if token != "" {
 				return storeToken(ctxName, token, "", 0)
 			}
+			if useDevice && providerID != "" {
+				return usageError("--provider cannot be combined with --device")
+			}
 
-			fmt.Printf("Logging in to %s (%s)...\n\n", ctxName, ctx.URL)
+			reqCtx := cmd.Context()
+			if reqCtx == nil {
+				reqCtx = context.Background()
+			}
+			out := cmd.OutOrStdout()
+			fmt.Fprintf(out, "Logging in to %s (%s)...\n\n", ctxName, cliCtx.URL)
 
-			// Step 1: Request device code from Hydra
-			deviceResp, err := requestDeviceCode(ctx.URL)
+			if !useDevice {
+				disc, discErr := discoverLoginMethods(reqCtx, cliCtx.URL)
+				if discErr == nil {
+					selected, selErr := selectInteractiveLoginProvider(disc, providerID)
+					if selErr != nil {
+						return selErr
+					}
+					if selected != nil {
+						return loginWithPKCE(reqCtx, cmd, ctxName, *selected)
+					}
+				} else if providerID != "" {
+					return fmt.Errorf("cannot discover login provider %q at %s: %w", providerID, cliCtx.URL, discErr)
+				}
+			}
+
+			// Fallback: Request device code from Hydra
+			deviceResp, err := requestDeviceCode(cliCtx.URL)
 			if err != nil {
-				fmt.Println("Device flow not available. Falling back to manual token entry.")
-				fmt.Println()
-				fmt.Println("To get a token:")
-				fmt.Printf("  1. Open %s/auth/login in your browser\n", ctx.URL)
-				fmt.Println("  2. Copy the access token from the response")
-				fmt.Println("  3. Run: aiplex login --token <your-token>")
+				fmt.Fprintln(out, "Device flow not available. Falling back to manual token entry.")
+				fmt.Fprintln(out)
+				fmt.Fprintln(out, "To get a token:")
+				fmt.Fprintf(out, "  1. Open %s/auth/login in your browser\n", cliCtx.URL)
+				fmt.Fprintln(out, "  2. Copy the access token from the response")
+				fmt.Fprintln(out, "  3. Run: aiplex login --token <your-token>")
 				return nil
 			}
 
-			// Step 2: Show user the code
-			fmt.Println("To authorize this CLI, visit:")
-			fmt.Printf("  %s\n\n", deviceResp.VerificationURIComplete)
-			fmt.Printf("  Or go to: %s\n", deviceResp.VerificationURI)
-			fmt.Printf("  Enter code: %s\n", deviceResp.UserCode)
-			fmt.Println()
+			// Show user the code
+			fmt.Fprintln(out, "To authorize this CLI, visit:")
+			fmt.Fprintf(out, "  %s\n\n", deviceResp.VerificationURIComplete)
+			fmt.Fprintf(out, "  Or go to: %s\n", deviceResp.VerificationURI)
+			fmt.Fprintf(out, "  Enter code: %s\n", deviceResp.UserCode)
+			fmt.Fprintln(out)
 
 			// Auto-open browser
-			if err := openBrowser(deviceResp.VerificationURIComplete); err == nil {
-				fmt.Println("  Browser opened automatically.")
+			if err := loginBrowserOpener(deviceResp.VerificationURIComplete); err == nil {
+				fmt.Fprintln(out, "  Browser opened automatically.")
 			} else {
-				fmt.Println("  Open the URL above in your browser.")
+				fmt.Fprintln(out, "  Open the URL above in your browser.")
 			}
 
-			fmt.Println()
-			fmt.Println("Waiting for authorization...")
+			fmt.Fprintln(out)
+			fmt.Fprintln(out, "Waiting for authorization...")
 
-			// Step 3: Poll for token
-			tokenResp, err := pollForToken(ctx.URL, deviceResp.DeviceCode, deviceResp.Interval)
+			// Poll for token
+			tokenResp, err := pollForToken(cliCtx.URL, deviceResp.DeviceCode, deviceResp.Interval)
 			if err != nil {
 				return fmt.Errorf("authorization failed: %w", err)
 			}
 
-			// Step 4: Store credentials
+			// Store credentials
 			if err := storeToken(ctxName, tokenResp.AccessToken, tokenResp.RefreshToken, tokenResp.ExpiresIn); err != nil {
 				return err
 			}
 
-			fmt.Println()
-			fmt.Printf("Logged in to %s.\n", ctxName)
+			fmt.Fprintln(out)
+			fmt.Fprintf(out, "Logged in to %s.\n", ctxName)
 			return nil
 		},
 	}
 
 	cmd.Flags().StringVar(&contextName, "context", "", "Context to login to (default: current)")
+	cmd.Flags().StringVar(&providerID, "provider", "", "Identity provider ID from /.well-known/aiplex-auth")
+	cmd.Flags().BoolVar(&useDevice, "device", false, "Use OAuth 2.0 Device Authorization Grant instead of PKCE discovery")
 	return cmd
+}
+
+func discoverLoginMethods(ctx context.Context, baseURL string) (identityplex.LoginDiscovery, error) {
+	u := strings.TrimRight(baseURL, "/") + "/.well-known/aiplex-auth"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return identityplex.LoginDiscovery{}, err
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := loginHTTPClientFactory(10 * time.Second).Do(req)
+	if err != nil {
+		return identityplex.LoginDiscovery{}, err
+	}
+	defer resp.Body.Close()
+	if rerr := aiplex.RefusedRedirect(req.URL, resp); rerr != nil {
+		return identityplex.LoginDiscovery{}, rerr
+	}
+	if resp.StatusCode != http.StatusOK {
+		return identityplex.LoginDiscovery{}, fmt.Errorf("discovery returned HTTP %d", resp.StatusCode)
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
+	if err != nil || len(raw) > 1<<20 {
+		return identityplex.LoginDiscovery{}, fmt.Errorf("discovery response unreadable or too large")
+	}
+	var disc identityplex.LoginDiscovery
+	if err := json.Unmarshal(raw, &disc); err != nil {
+		return identityplex.LoginDiscovery{}, fmt.Errorf("invalid discovery JSON: %w", err)
+	}
+	return disc, nil
+}
+
+func isInteractiveLoginProvider(p identityplex.LoginProviderMethod) bool {
+	if p.AuthorizationEndpoint == "" || p.TokenEndpoint == "" || p.ClientID == "" {
+		return false
+	}
+	return p.TokenUse != "delegated_oauth"
+}
+
+func selectInteractiveLoginProvider(disc identityplex.LoginDiscovery, providerID string) (*identityplex.LoginProviderMethod, error) {
+	if providerID != "" {
+		for i := range disc.Providers {
+			p := disc.Providers[i]
+			if p.ProviderID != providerID {
+				continue
+			}
+			if !isInteractiveLoginProvider(p) {
+				return nil, fmt.Errorf("provider %q is not an interactive AIPlex sign-in provider", providerID)
+			}
+			return &p, nil
+		}
+		return nil, fmt.Errorf("login provider %q not found in discovery", providerID)
+	}
+	for i := range disc.Providers {
+		if isInteractiveLoginProvider(disc.Providers[i]) {
+			p := disc.Providers[i]
+			return &p, nil
+		}
+	}
+	return nil, nil
+}
+
+func validateLoginEndpointURL(raw, label string) (*url.URL, error) {
+	if raw == "" || len(raw) > 2048 || strings.ContainsAny(raw, "*\\ \t\r\n") {
+		return nil, fmt.Errorf("invalid %s URL", label)
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" {
+		return nil, fmt.Errorf("invalid %s URL", label)
+	}
+	host := u.Hostname()
+	switch u.Scheme {
+	case "https":
+		return u, nil
+	case "http":
+		if host == "127.0.0.1" || host == "::1" || strings.EqualFold(host, "localhost") {
+			return u, nil
+		}
+		return nil, fmt.Errorf("%s requires https (http allowed only on loopback)", label)
+	default:
+		return nil, fmt.Errorf("%s requires https", label)
+	}
+}
+
+func randomPKCE32() (string, error) {
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(raw[:]), nil
+}
+
+func loginWithPKCE(ctx context.Context, cmd *cobra.Command, ctxName string, provider identityplex.LoginProviderMethod) error {
+	authBase, err := validateLoginEndpointURL(provider.AuthorizationEndpoint, "authorization_endpoint")
+	if err != nil {
+		return err
+	}
+	if _, err := validateLoginEndpointURL(provider.TokenEndpoint, "token_endpoint"); err != nil {
+		return err
+	}
+	verifier, err := randomPKCE32()
+	if err != nil {
+		return fmt.Errorf("generate PKCE verifier: %w", err)
+	}
+	state, err := randomPKCE32()
+	if err != nil {
+		return fmt.Errorf("generate OAuth state: %w", err)
+	}
+	sum := sha256.Sum256([]byte(verifier))
+	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return fmt.Errorf("listen on loopback callback: %w", err)
+	}
+	defer ln.Close()
+	redirectURI := "http://" + ln.Addr().String() + "/callback"
+
+	authURL := *authBase
+	q := authURL.Query()
+	q.Set("response_type", "code")
+	q.Set("client_id", provider.ClientID)
+	q.Set("redirect_uri", redirectURI)
+	q.Set("state", state)
+	q.Set("code_challenge", challenge)
+	q.Set("code_challenge_method", "S256")
+	scopes := provider.Scopes
+	if len(scopes) == 0 {
+		scopes = []string{"openid", "email", "profile"}
+	}
+	q.Set("scope", strings.Join(scopes, " "))
+	if provider.HostedDomain != "" {
+		q.Set("hd", provider.HostedDomain)
+	}
+	authURL.RawQuery = q.Encode()
+
+	out := cmd.OutOrStdout()
+	fmt.Fprintf(out, "Using provider %s (%s)\n", provider.ProviderID, provider.Issuer)
+	fmt.Fprintln(out, "To authorize this CLI, visit:")
+	fmt.Fprintf(out, "  %s\n\n", authURL.String())
+	if err := loginBrowserOpener(authURL.String()); err == nil {
+		fmt.Fprintln(out, "  Browser opened automatically.")
+	} else {
+		fmt.Fprintln(out, "  Open the URL above in your browser.")
+	}
+	fmt.Fprintln(out, "\nWaiting for authorization...")
+
+	cbCtx, cancel := context.WithTimeout(ctx, loginCallbackTimeout)
+	defer cancel()
+	code, _, err := waitForOAuthCallback(cbCtx, ln, "/callback", state)
+	if err != nil {
+		return err
+	}
+
+	form := url.Values{
+		"grant_type":    {"authorization_code"},
+		"code":          {code},
+		"redirect_uri":  {redirectURI},
+		"client_id":     {provider.ClientID},
+		"code_verifier": {verifier},
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, provider.TokenEndpoint, strings.NewReader(form.Encode()))
+	if err != nil {
+		return fmt.Errorf("construct token request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := loginHTTPClientFactory(15 * time.Second).Do(req)
+	if err != nil {
+		return fmt.Errorf("token exchange failed: %w", err)
+	}
+	defer resp.Body.Close()
+	if rerr := aiplex.RefusedRedirect(req.URL, resp); rerr != nil {
+		return rerr
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
+	if err != nil || len(body) > 1<<20 {
+		return fmt.Errorf("token response unreadable or exceeded size limit")
+	}
+
+	var tr struct {
+		AccessToken  string `json:"access_token"`
+		IDToken      string `json:"id_token"`
+		RefreshToken string `json:"refresh_token"`
+		TokenType    string `json:"token_type"`
+		ExpiresIn    int    `json:"expires_in"`
+		Error        string `json:"error"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(body))
+	if err := dec.Decode(&tr); err != nil || dec.Decode(new(any)) != io.EOF {
+		if resp.StatusCode != http.StatusOK {
+			return fmt.Errorf("token endpoint returned HTTP %d", resp.StatusCode)
+		}
+		return fmt.Errorf("malformed token response")
+	}
+	if resp.StatusCode != http.StatusOK || tr.Error != "" {
+		if tr.Error != "" {
+			return fmt.Errorf("token exchange rejected: %s", sanitizeOAuthErrorParam(tr.Error))
+		}
+		return fmt.Errorf("token endpoint returned HTTP %d", resp.StatusCode)
+	}
+	if tr.TokenType != "" && !strings.EqualFold(tr.TokenType, "Bearer") {
+		return fmt.Errorf("token endpoint did not return a Bearer token")
+	}
+	if tr.ExpiresIn < 0 || tr.ExpiresIn > 365*24*3600 {
+		return fmt.Errorf("token response contained invalid expires_in")
+	}
+
+	chosen := tr.AccessToken
+	if provider.TokenUse == "id_token" {
+		chosen = tr.IDToken
+	}
+	if strings.TrimSpace(chosen) == "" || strings.ContainsAny(chosen, "\x00\r\n") {
+		return errors.New("token response missing required token")
+	}
+	if exp, ok := jwtExpiry(chosen); ok {
+		if !exp.After(time.Now()) {
+			return errors.New("token response returned an already-expired JWT")
+		}
+	} else if tr.ExpiresIn <= 0 {
+		return errors.New("token response missing valid expires_in")
+	}
+
+	if err := storeToken(ctxName, chosen, tr.RefreshToken, tr.ExpiresIn); err != nil {
+		return err
+	}
+	fmt.Fprintln(out)
+	fmt.Fprintf(out, "Logged in to %s.\n", ctxName)
+	return nil
 }
 
 // authHTTPClient is the client for the sign-in requests, which carry a device

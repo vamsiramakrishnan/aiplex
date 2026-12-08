@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -15,6 +17,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/internal/registry"
 	"github.com/vamsiramakrishnan/aiplex/pkg/clientplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
+	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi/bridge"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/routing"
@@ -69,6 +72,18 @@ type AccessPoint struct {
 	// MaxTelemetryBodyBytes bounds client background telemetry payloads; <= 0
 	// uses AccessPointOptions.MaxTelemetryBodyBytes or 256 KiB.
 	MaxTelemetryBodyBytes int64 `json:"max_telemetry_body_bytes,omitempty"`
+	// BrowserPolicy enables explicit per-access-point browser CORS headers.
+	// Wildcards and non-loopback http:// origins are rejected at decode time.
+	BrowserPolicy *AccessPointBrowserPolicy `json:"browser_policy,omitempty"`
+}
+
+// AccessPointBrowserPolicy configures explicit browser CORS allow-listing for
+// an access point. AllowedOrigins must be exact https:// origins or literal
+// loopback http:// origins (127.0.0.1, localhost, [::1]).
+type AccessPointBrowserPolicy struct {
+	AllowedOrigins   []string `json:"allowed_origins,omitempty"`
+	AllowCredentials bool     `json:"allow_credentials,omitempty"`
+	MaxAgeSeconds    int      `json:"max_age_seconds,omitempty"`
 }
 
 // AccessPointSubjects narrows who may call. Principals, groups and agents are
@@ -94,6 +109,7 @@ type AccessPointModel struct {
 	Name        string            `json:"name"`
 	SurfaceRef  string            `json:"surface_ref,omitempty"`
 	NativeModel string            `json:"native_model,omitempty"`
+	Bridge      string            `json:"bridge,omitempty"`
 	Backends    []routing.Backend `json:"backends,omitempty"`
 	Routing     *routing.Routing  `json:"routing,omitempty"`
 	Cache       *routing.Cache    `json:"cache,omitempty"`
@@ -233,8 +249,11 @@ var (
 		"createinteraction":     true,
 		"assist":                true,
 		"streamassist":          true,
-		"converse":              true,
-		"conversestream":        true,
+		"converse":                true,
+		"conversestream":          true,
+		"completecode":            true,
+		"generatecode":            true,
+		"recordcodeassistmetrics": true,
 	}
 	// ':' appears in Bedrock model and inference-profile ids ("...-v1:0").
 	accessPointModelPattern = regexp.MustCompile(`^[A-Za-z0-9._@-][A-Za-z0-9._@/:-]{0,255}$`)
@@ -283,9 +302,9 @@ func uniqueTexts(field string, values []string, max int) error {
 // client-facing name must be the native one.
 func accessPointAliasRewritable(s modelapi.Surface) bool {
 	switch s.Protocol {
-	case clientplex.GenAI, modelapi.ProtocolBusinessAICode:
+	case clientplex.GenAI, modelapi.ProtocolBusinessAICode, modelapi.ProtocolCloudCodePA:
 		return true
-	case clientplex.Messages, clientplex.OpenAIChat, clientplex.Responses, modelapi.ProtocolOpenAIEmbeddings:
+	case clientplex.Messages, clientplex.VertexAnthropic, clientplex.OpenAIChat, clientplex.Responses, modelapi.ProtocolOpenAIEmbeddings:
 		return true
 	case modelapi.ProtocolOpenAIImages, modelapi.ProtocolOpenAIAudio:
 		return true
@@ -313,7 +332,15 @@ func decodeAccessPoint(id string, raw []byte) (AccessPoint, error) {
 	if ap.ID != id || !accessPointIDPattern.MatchString(id) {
 		return ap, withField("id", fmt.Errorf("access point id must match the resource id and [A-Za-z0-9._-]{1,128}"))
 	}
+	if ap.BrowserPolicy != nil {
+		if err := validateBrowserPolicy(*ap.BrowserPolicy); err != nil {
+			return ap, err
+		}
+	}
 	for i := range ap.Models {
+		if ap.Models[i].Bridge != "" && !bridge.Supported(ap.Models[i].Bridge) {
+			return ap, withField(fmt.Sprintf("models/%d/bridge", i), fmt.Errorf("unsupported model bridge %q: allowed values are %s, %s, %s, %s", ap.Models[i].Bridge, bridge.GenAIToAnthropic, bridge.OpenAIChatToAnthropic, bridge.AnthropicToOpenAIChat, bridge.AnthropicToGenAI))
+		}
 		// A backends list fills the single-backend fields with its first
 		// backend, so readers that describe one surface per model (connect,
 		// overview, quota plan) describe the primary backend.
@@ -322,6 +349,84 @@ func decodeAccessPoint(id string, raw []byte) (AccessPoint, error) {
 		}
 	}
 	return ap, nil
+}
+
+func validateBrowserPolicy(p AccessPointBrowserPolicy) error {
+	if len(p.AllowedOrigins) > 64 {
+		return withField("browser_policy/allowed_origins", fmt.Errorf("allowed_origins is bounded to 64 origins"))
+	}
+	if p.MaxAgeSeconds < 0 || p.MaxAgeSeconds > 86400 {
+		return withField("browser_policy/max_age_seconds", fmt.Errorf("max_age_seconds must be between 0 and 86400"))
+	}
+	seen := make(map[string]bool, len(p.AllowedOrigins))
+	for i, raw := range p.AllowedOrigins {
+		field := fmt.Sprintf("browser_policy/allowed_origins/%d", i)
+		if err := validateBrowserOrigin(raw); err != nil {
+			return withField(field, err)
+		}
+		if seen[raw] {
+			return withField(field, fmt.Errorf("duplicate allowed origin %q", raw))
+		}
+		seen[raw] = true
+	}
+	return nil
+}
+
+func validateBrowserOrigin(raw string) error {
+	if !accessPointText(raw, 256) {
+		return fmt.Errorf("origin must be bounded printable text")
+	}
+	if strings.ContainsAny(raw, "*?#@\\ \t") || strings.HasSuffix(raw, "/") {
+		return fmt.Errorf("origin %q must be exact scheme://host[:port] with no wildcards, userinfo, query, fragment or path", raw)
+	}
+	if !strings.HasPrefix(raw, "https://") && !strings.HasPrefix(raw, "http://") {
+		return fmt.Errorf("origin %q must use https:// or literal loopback http://", raw)
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Path != "" || u.RawPath != "" || u.RawQuery != "" || u.Fragment != "" || u.User != nil || u.Host == "" {
+		return fmt.Errorf("origin %q must be exact scheme://host[:port]", raw)
+	}
+	if raw != u.Scheme+"://"+u.Host {
+		return fmt.Errorf("origin %q must be canonical scheme://host[:port]", raw)
+	}
+	host := u.Hostname()
+	if host == "" || strings.ContainsAny(host, "/\\ \t") {
+		return fmt.Errorf("origin %q has invalid host", raw)
+	}
+	port := u.Port()
+	if port != "" {
+		n, pErr := strconv.Atoi(port)
+		if pErr != nil || n < 1 || n > 65535 || strconv.Itoa(n) != port {
+			return fmt.Errorf("origin %q has invalid port %q", raw, port)
+		}
+	} else if strings.Contains(u.Host, ":") && u.Host != "["+host+"]" {
+		return fmt.Errorf("origin %q has invalid host/port", raw)
+	}
+	if u.Scheme == "http" {
+		switch host {
+		case "127.0.0.1", "localhost":
+		case "::1":
+			if u.Host != "[::1]" && !strings.HasPrefix(u.Host, "[::1]:") {
+				return fmt.Errorf("origin %q http:// loopback must use literal 127.0.0.1, localhost or [::1]", raw)
+			}
+		default:
+			return fmt.Errorf("origin %q uses http:// for non-loopback host %q; only literal 127.0.0.1, localhost or [::1] may use http://", raw, host)
+		}
+	}
+	return nil
+}
+
+func validateModelBridgeSurface(s modelapi.Surface, bridgeName, native string) error {
+	if bridgeName == "" {
+		return nil
+	}
+	if !bridge.Supported(bridgeName) {
+		return fmt.Errorf("unsupported model bridge %q", bridgeName)
+	}
+	if s.Protocol != clientplex.Messages && s.Protocol != clientplex.VertexAnthropic {
+		return fmt.Errorf("bridge %q requires an Anthropic target surface (%s or %s), got protocol %q", bridgeName, clientplex.Messages, clientplex.VertexAnthropic, s.Protocol)
+	}
+	return accessPointBridgeServes(s, native)
 }
 
 // validateAccessPoint checks the specification and resolves every reference
@@ -520,11 +625,21 @@ func (h *ConnectedHandler) validateAccessPointModels(ctx context.Context, tenant
 		if err != nil {
 			return withField(at("surface_ref"), err)
 		}
-		if len(accessPointWireProtocols(connection.Surface.Protocol)) == 0 {
-			return withField(at("surface_ref"), fmt.Errorf("model surface %q protocol %q is not served by any access-point wire protocol", m.SurfaceRef, connection.Surface.Protocol))
-		}
-		if err = accessPointSurfaceServes(connection.Surface, m.NativeModel); err != nil {
-			return withField(at("native_model"), fmt.Errorf("model surface %q cannot serve native model %q: %w", m.SurfaceRef, m.NativeModel, err))
+		if m.Bridge != "" {
+			spec, ok := bridge.LookupSpec(m.Bridge)
+			if !ok {
+				return withField(at("bridge"), fmt.Errorf("unsupported model bridge %q", m.Bridge))
+			}
+			if err = validateModelBridgeTarget(connection.Surface, spec, m.NativeModel); err != nil {
+				return withField(at("bridge"), err)
+			}
+		} else {
+			if len(accessPointWireProtocols(connection.Surface.Protocol)) == 0 {
+				return withField(at("surface_ref"), fmt.Errorf("model surface %q protocol %q is not served by any access-point wire protocol", m.SurfaceRef, connection.Surface.Protocol))
+			}
+			if err = accessPointSurfaceServes(connection.Surface, m.NativeModel); err != nil {
+				return withField(at("native_model"), fmt.Errorf("model surface %q cannot serve native model %q: %w", m.SurfaceRef, m.NativeModel, err))
+			}
 		}
 		if _, err = connection.Surface.ModelID(m.NativeModel); err != nil {
 			return withField(at("native_model"), fmt.Errorf("model surface %q does not list native model %q", m.SurfaceRef, m.NativeModel))

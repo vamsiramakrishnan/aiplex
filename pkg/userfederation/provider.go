@@ -7,11 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"regexp"
 	"slices"
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/agentfederation"
 	"github.com/vamsiramakrishnan/aiplex/pkg/directory"
@@ -39,11 +41,41 @@ func (e *DuplicateSourceError) Error() string {
 }
 func (e *DuplicateSourceError) Unwrap() error { return ErrDuplicateSource }
 
-var providerID = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$`)
+var (
+	providerID = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$`)
+	poolIDPat  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$`)
+)
 
 // ValidProviderID reports whether id is a lower-case DNS label of at most 64
 // characters. "verify" is reserved for the dry-run route.
 func ValidProviderID(id string) bool { return providerID.MatchString(id) && id != "verify" }
+
+// LoginConfig holds public OAuth 2.0 / OIDC login discovery metadata for a user
+// identity provider. It contains zero secrets.
+type LoginConfig struct {
+	Enabled                     bool     `json:"enabled"`
+	AuthorizationEndpoint       string   `json:"authorization_endpoint,omitempty"`
+	TokenEndpoint               string   `json:"token_endpoint,omitempty"`
+	DeviceAuthorizationEndpoint string   `json:"device_authorization_endpoint,omitempty"`
+	ClientID                    string   `json:"client_id,omitempty"`
+	Scopes                      []string `json:"scopes,omitempty"`
+	TokenUse                    string   `json:"token_use,omitempty"`
+	PKCERequired                bool     `json:"pkce_required"`
+}
+
+// GoogleWorkspaceDefaultLogin returns the standard public OAuth 2.0 / OIDC
+// login discovery configuration for a Google Workspace provider.
+func GoogleWorkspaceDefaultLogin(audience string) *LoginConfig {
+	return &LoginConfig{
+		Enabled:               true,
+		AuthorizationEndpoint: GoogleWorkspaceAuthorizationEndpoint,
+		TokenEndpoint:         GoogleWorkspaceTokenEndpoint,
+		ClientID:              audience,
+		Scopes:                []string{"openid", "email", "profile"},
+		TokenUse:              "id_token",
+		PKCERequired:          true,
+	}
+}
 
 // ProviderRequest is the operator-supplied part of a provider (PUT body).
 type ProviderRequest struct {
@@ -52,6 +84,11 @@ type ProviderRequest struct {
 	RequiredClaims map[string]string `json:"required_claims,omitempty"`
 	DisplayName    string            `json:"display_name,omitempty"`
 	Disabled       bool              `json:"disabled,omitempty"`
+	// PoolID optionally overrides the provider's workforce pool identifier.
+	// Empty keeps the default user-federation/<tenant> behavior downstream.
+	PoolID string `json:"pool_id,omitempty"`
+	// Login optionally configures public OAuth/OIDC login discovery metadata.
+	Login *LoginConfig `json:"login,omitempty"`
 	// Directory optionally resolves groups from the IdP's directory.
 	Directory *directory.Spec `json:"directory,omitempty"`
 	// ClientClaim overrides the preset's default client claim; "none" disables it.
@@ -75,6 +112,8 @@ type Provider struct {
 	Inputs      map[string]string `json:"inputs"`
 	DisplayName string            `json:"display_name,omitempty"`
 	Disabled    bool              `json:"disabled"`
+	PoolID      string            `json:"pool_id,omitempty"`
+	Login       *LoginConfig      `json:"login,omitempty"`
 	Trust
 	// Directory resolves groups from the IdP's directory (see pkg/directory).
 	Directory *directory.Spec `json:"directory,omitempty"`
@@ -91,6 +130,97 @@ func (p Provider) DirectoryMode() string {
 	return p.Directory.Mode
 }
 
+func validPoolID(id string) bool {
+	return len(id) <= 128 && poolIDPat.MatchString(id) && !strings.Contains(id, "..")
+}
+
+func validLoginHTTPS(raw, label string) error {
+	if err := agentfederation.ValidHTTPSURL(raw, label, true); err != nil {
+		return err
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || strings.Contains(u.Host, "%") || strings.HasSuffix(u.Host, ":") {
+		return fmt.Errorf("%s must be a clean https URL", label)
+	}
+	return nil
+}
+
+func normalizeLoginConfig(presetID string, trust Trust, raw *LoginConfig) (*LoginConfig, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	cfg := *raw
+	if raw.Scopes != nil {
+		cfg.Scopes = append([]string(nil), raw.Scopes...)
+	}
+	if presetID == PresetGoogleWorkspace && cfg.Enabled {
+		if cfg.AuthorizationEndpoint == "" {
+			cfg.AuthorizationEndpoint = GoogleWorkspaceAuthorizationEndpoint
+		}
+		if cfg.TokenEndpoint == "" {
+			cfg.TokenEndpoint = GoogleWorkspaceTokenEndpoint
+		}
+		if cfg.ClientID == "" {
+			cfg.ClientID = trust.Audience
+		}
+		if len(cfg.Scopes) == 0 {
+			cfg.Scopes = []string{"openid", "email", "profile"}
+		}
+		if cfg.TokenUse == "" {
+			cfg.TokenUse = "id_token"
+		}
+	}
+	switch cfg.TokenUse {
+	case "", "id_token", "access_token":
+	default:
+		return nil, fmt.Errorf("login.token_use must be empty, id_token, or access_token")
+	}
+	if cfg.AuthorizationEndpoint != "" {
+		if err := validLoginHTTPS(cfg.AuthorizationEndpoint, "login.authorization_endpoint"); err != nil {
+			return nil, err
+		}
+	}
+	if cfg.TokenEndpoint != "" {
+		if err := validLoginHTTPS(cfg.TokenEndpoint, "login.token_endpoint"); err != nil {
+			return nil, err
+		}
+	}
+	if cfg.DeviceAuthorizationEndpoint != "" {
+		if err := validLoginHTTPS(cfg.DeviceAuthorizationEndpoint, "login.device_authorization_endpoint"); err != nil {
+			return nil, err
+		}
+	}
+	if cfg.ClientID != "" {
+		if err := agentfederation.ExactValue("login.client_id", cfg.ClientID); err != nil || strings.ContainsAny(cfg.ClientID, " \t\r\n") {
+			return nil, fmt.Errorf("login.client_id must be a bounded exact identifier")
+		}
+	}
+	if len(cfg.Scopes) > 64 {
+		return nil, fmt.Errorf("login.scopes must contain at most 64 entries")
+	}
+	seenScopes := make(map[string]bool, len(cfg.Scopes))
+	for _, s := range cfg.Scopes {
+		if s == "" || len(s) > 256 || !utf8.ValidString(s) || strings.TrimSpace(s) != s || strings.ContainsAny(s, " \t\r\n\"\\") || seenScopes[s] {
+			return nil, fmt.Errorf("login.scopes must contain unique clean non-empty strings")
+		}
+		for _, r := range s {
+			if r < 0x20 || r == 0x7f {
+				return nil, fmt.Errorf("login.scopes must contain printable strings")
+			}
+		}
+		seenScopes[s] = true
+	}
+	if cfg.Enabled {
+		if cfg.AuthorizationEndpoint == "" || cfg.TokenEndpoint == "" || cfg.ClientID == "" {
+			return nil, fmt.Errorf("enabled login configuration requires authorization_endpoint, token_endpoint, and client_id")
+		}
+		if len(cfg.Scopes) == 0 {
+			return nil, fmt.Errorf("enabled login configuration requires at least one scope")
+		}
+	}
+	return &cfg, nil
+}
+
 // NewProvider derives and validates a provider from a request.
 func NewProvider(id string, req ProviderRequest) (Provider, error) {
 	if !ValidProviderID(id) {
@@ -98,6 +228,9 @@ func NewProvider(id string, req ProviderRequest) (Provider, error) {
 	}
 	if len(req.DisplayName) > 256 {
 		return Provider{}, fmt.Errorf("display_name is too long")
+	}
+	if req.PoolID != "" && !validPoolID(req.PoolID) {
+		return Provider{}, fmt.Errorf("pool_id must be a bounded identifier of at most 128 safe characters without '..'")
 	}
 	trust, err := Derive(req.Preset, req.Inputs, req.RequiredClaims)
 	if err != nil {
@@ -119,6 +252,10 @@ func NewProvider(id string, req ProviderRequest) (Provider, error) {
 	if err := trust.Validate(); err != nil {
 		return Provider{}, err
 	}
+	login, err := normalizeLoginConfig(req.Preset, trust, req.Login)
+	if err != nil {
+		return Provider{}, err
+	}
 	dir, err := providerDirectory(preset, trust, req.Directory)
 	if err != nil {
 		return Provider{}, err
@@ -136,7 +273,7 @@ func NewProvider(id string, req ProviderRequest) (Provider, error) {
 			extra[k] = v
 		}
 	}
-	return Provider{ID: id, Preset: req.Preset, Inputs: inputs, DisplayName: req.DisplayName, Disabled: req.Disabled, Trust: trust, Directory: dir, ExtraClaims: extra}, nil
+	return Provider{ID: id, Preset: req.Preset, Inputs: inputs, DisplayName: req.DisplayName, Disabled: req.Disabled, PoolID: req.PoolID, Login: login, Trust: trust, Directory: dir, ExtraClaims: extra}, nil
 }
 
 // providerDirectory validates the directory block against the preset and the

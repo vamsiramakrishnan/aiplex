@@ -10,7 +10,9 @@ import (
 	"math/big"
 	"net/http"
 	"sort"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/vamsiramakrishnan/aiplex/internal/auth"
@@ -32,6 +34,7 @@ const budgetMaxBody = 64 << 10
 // read the status of a budget it is a direct member of.
 func (h *ConnectedHandler) MountBudgets(r chi.Router) {
 	h.AttachBudgets()
+	h.AttachBudgetAdjustments()
 	r.Route("/budgets", func(r chi.Router) {
 		r.Get("/", h.budgetList)
 		r.Post("/preview", h.budgetPreview)
@@ -39,6 +42,7 @@ func (h *ConnectedHandler) MountBudgets(r chi.Router) {
 		r.Put("/{id}", h.budgetPut)
 		r.Delete("/{id}", h.budgetDelete)
 		r.Get("/{id}/status", h.budgetStatusHandler)
+		h.MountBudgetAdjustments(r, h.budgetAdjustmentCache())
 	})
 }
 
@@ -400,7 +404,29 @@ func (h *ConnectedHandler) budgetCountersForScope(ctx context.Context, tenant st
 	return bals[0], scale, nil
 }
 
+func (h *ConnectedHandler) effectiveAdjustmentSource() AdjustmentSource {
+	if h == nil {
+		return nil
+	}
+	h.budgetMu.Lock()
+	cached := h.adjustmentCache
+	h.budgetMu.Unlock()
+	if cached != nil {
+		return cached
+	}
+	if h.Quota != nil {
+		if src := h.Quota.budgetAdjustments(); src != nil {
+			return src
+		}
+	}
+	return h.budgetAdjustmentCache()
+}
+
 func (h *ConnectedHandler) budgetAllWindowCounters(ctx context.Context, tenant string, b budgets.Budget, scopeKey string, now time.Time) ([]quotaplex.DrawBalance, uint8, error) {
+	return h.budgetAllWindowCountersForModel(ctx, tenant, b, scopeKey, "", now)
+}
+
+func (h *ConnectedHandler) budgetAllWindowCountersForModel(ctx context.Context, tenant string, b budgets.Budget, scopeKey, model string, now time.Time) ([]quotaplex.DrawBalance, uint8, error) {
 	engine := h.budgetEngine(tenant)
 	if engine == nil {
 		return nil, 0, errors.New("QuotaPlex is not enabled")
@@ -412,6 +438,33 @@ func (h *ConnectedHandler) budgetAllWindowCounters(ctx context.Context, tenant s
 	draws, err := b.Draws(scale, scopeKey)
 	if err != nil {
 		return nil, 0, err
+	}
+	if b.IsPartitioned() && scopeKey != "" {
+		if adjSrc := h.effectiveAdjustmentSource(); adjSrc != nil {
+			var adjs []*budgets.Adjustment
+			if b.OverrideGroup != "" {
+				ogAdj, found, aerr := adjSrc.Get(ctx, tenant, budgets.AdjustmentTargetOverrideGroup, b.OverrideGroup, scopeKey)
+				if aerr != nil {
+					return nil, 0, aerr
+				}
+				if found && ogAdj != nil {
+					adjs = append(adjs, ogAdj)
+				}
+			}
+			bAdj, found, aerr := adjSrc.Get(ctx, tenant, budgets.AdjustmentTargetBudget, b.ID, scopeKey)
+			if aerr != nil {
+				return nil, 0, aerr
+			}
+			if found && bAdj != nil {
+				adjs = append(adjs, bAdj)
+			}
+			if len(adjs) > 0 {
+				draws, _, err = budgets.ApplyAdjustments(draws, b, scale, model, now, adjs...)
+				if err != nil {
+					return nil, 0, err
+				}
+			}
+		}
 	}
 	bals := make([]quotaplex.DrawBalance, 0, len(draws))
 	for _, d := range draws {
@@ -444,8 +497,12 @@ func (h *ConnectedHandler) now() time.Time {
 // budgetStatus builds the status of one budget. full adds the operator-only
 // blocks; spenders adds the ledger-derived top spenders (admin only).
 func (h *ConnectedHandler) budgetStatus(ctx context.Context, tenant string, tree *budgets.Tree, b budgets.Budget, scopeKey string, full, spenders bool) (BudgetStatus, error) {
+	return h.budgetStatusForModel(ctx, tenant, tree, b, scopeKey, "", full, spenders)
+}
+
+func (h *ConnectedHandler) budgetStatusForModel(ctx context.Context, tenant string, tree *budgets.Tree, b budgets.Budget, scopeKey, model string, full, spenders bool) (BudgetStatus, error) {
 	now := h.now()
-	bals, scale, err := h.budgetAllWindowCounters(ctx, tenant, b, scopeKey, now)
+	bals, scale, err := h.budgetAllWindowCountersForModel(ctx, tenant, b, scopeKey, model, now)
 	if err != nil {
 		return BudgetStatus{}, err
 	}
@@ -649,9 +706,23 @@ func (h *ConnectedHandler) callerFacts(ctx context.Context, tenant string, ident
 		return nil, errors.New("verified identity required")
 	}
 	base := budgets.Facts{PrincipalID: identity.PrincipalID}
-	source := auth.MembershipSource(identity.Provider, identity.PoolID)
-	for _, g := range identityGroups(identity) {
-		base.Groups = append(base.Groups, quotaplex.GroupRef{Source: source, ID: g})
+	if h.Quota != nil && quotaInterfacePresent(h.Quota.membership) {
+		now := h.now()
+		principal, err := h.Quota.membership.ResolveQuotaSubject(ctx, tenant, identity, "principal", now)
+		now = h.now()
+		kind := "agent"
+		if identity.IsWorkforce {
+			kind = "human"
+		}
+		if err != nil || !quotaResolvedSubjectValid(principal, tenant, identity.PrincipalID, kind, now, h.Quota.maxMembershipAge) {
+			return nil, errors.New("authoritative principal membership unavailable")
+		}
+		base.Groups = append([]quotaplex.GroupRef(nil), principal.Membership.Groups...)
+	} else {
+		source := auth.MembershipSource(identity.Provider, identity.PoolID)
+		for _, g := range identityGroups(identity) {
+			base.Groups = append(base.Groups, quotaplex.GroupRef{Source: source, ID: g})
+		}
 	}
 	if identity.ActorID != "" {
 		base.AgentIDs = append(base.AgentIDs, identity.ActorID)
@@ -721,6 +792,19 @@ func (h *ConnectedHandler) budgetStatusHandler(w http.ResponseWriter, r *http.Re
 		Error(w, r, http.StatusForbidden, "FORBIDDEN", "inspecting another subject's partition requires the admin or deployer role")
 		return
 	}
+	model := strings.TrimSpace(r.URL.Query().Get("model"))
+	if model != "" {
+		if len(model) > 256 || !utf8.ValidString(model) {
+			Error(w, r, http.StatusBadRequest, "INVALID_SPEC", "model filter is invalid")
+			return
+		}
+		for _, ch := range model {
+			if ch < 0x20 || ch == 0x7f {
+				Error(w, r, http.StatusBadRequest, "INVALID_SPEC", "model filter is invalid")
+				return
+			}
+		}
+	}
 	id := idParam(r)
 	all, err := LoadBudgets(r.Context(), h.Store, tenant)
 	var tree *budgets.Tree
@@ -786,7 +870,7 @@ func (h *ConnectedHandler) budgetStatusHandler(w http.ResponseWriter, r *http.Re
 		Error(w, r, http.StatusBadRequest, "INVALID_SPEC", fmt.Sprintf("budget %q is not partitioned", b.ID))
 		return
 	}
-	st, err := h.budgetStatus(r.Context(), tenant, tree, b, scopeKey, operator, operator && h.isAdmin(r))
+	st, err := h.budgetStatusForModel(r.Context(), tenant, tree, b, scopeKey, model, operator, operator && h.isAdmin(r))
 	if err != nil {
 		Error(w, r, http.StatusServiceUnavailable, "BUDGET_STATUS_UNAVAILABLE", "budget counters are unavailable")
 		return
@@ -996,8 +1080,8 @@ func (h *ConnectedHandler) budgetPreview(w http.ResponseWriter, r *http.Request)
 		totalWindowDraws += len(m.Budget.EffectiveWindows())
 		out.Draws = append(out.Draws, previewDraw(m, isDraft))
 	}
-	if totalWindowDraws > 64 {
-		out.Notes = append(out.Notes, "a real request would be refused: it draws from more than 64 budget windows")
+	if totalWindowDraws > quotaplex.MaxDrawsPerDemand {
+		out.Notes = append(out.Notes, fmt.Sprintf("a real request would be refused: it draws from more than %d budget windows", quotaplex.MaxDrawsPerDemand))
 	}
 	JSON(w, http.StatusOK, out)
 }

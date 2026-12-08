@@ -19,6 +19,21 @@ def test_access_point_model_backends_round_trip() -> None:
     assert m.to_wire() == wire
 
 
+def test_access_point_model_backend_bridge_and_affinity_round_trip() -> None:
+    wire = {
+        "name": "claude-sonnet",
+        "backends": [
+            {"surface_ref": "anthropic-us", "native_model": "claude-sonnet-4-5", "priority": 0},
+            {"surface_ref": "vertex-global", "native_model": "gemini-2.5-pro", "bridge": "anthropic-to-genai", "priority": 1},
+        ],
+        "routing": {"strategy": "priority", "affinity": {"mode": "prefix_hash", "max_prefix_bytes": 256}},
+    }
+    m = AccessPointModel.from_wire(wire)
+    assert m.backends[1].bridge == "anthropic-to-genai"
+    assert m.routing is not None and m.routing["affinity"] == {"mode": "prefix_hash", "max_prefix_bytes": 256}
+    assert m.to_wire() == wire
+
+
 def test_routed_record_and_cache_hit() -> None:
     r = UsageRecord.from_wire(
         {

@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/agentfederation"
 	"github.com/vamsiramakrishnan/aiplex/pkg/directory"
@@ -95,6 +97,12 @@ type Result struct {
 	// ClientID is the verified client application the token was issued to
 	// (from the provider's client_claim); empty when not configured or absent.
 	ClientID string `json:"client_id,omitempty"`
+	// Email is the verified email claim, preserved ONLY when email_verified == true.
+	Email string `json:"email,omitempty"`
+	// DisplayName is the bounded printable verified name claim (<= 256 bytes).
+	DisplayName string `json:"display_name,omitempty"`
+	// HostedDomain is the verified hd claim when present and well-formed.
+	HostedDomain string `json:"hosted_domain,omitempty"`
 
 	claims   map[string]any
 	provider *Provider
@@ -141,6 +149,31 @@ func (r *Result) VerifiedClient() string {
 		return ""
 	}
 	return r.client
+}
+
+// VerifiedEmail returns the verified email address of a valid result when
+// email_verified == true was explicitly proven in the verified claims.
+func (r *Result) VerifiedEmail() string {
+	if r == nil || !r.Valid {
+		return ""
+	}
+	return r.Email
+}
+
+// VerifiedDisplayName returns the bounded printable name claim of a valid result.
+func (r *Result) VerifiedDisplayName() string {
+	if r == nil || !r.Valid {
+		return ""
+	}
+	return r.DisplayName
+}
+
+// VerifiedHostedDomain returns the verified hd claim of a valid result.
+func (r *Result) VerifiedHostedDomain() string {
+	if r == nil || !r.Valid {
+		return ""
+	}
+	return r.HostedDomain
 }
 
 // Failed returns the first failing check, if any.
@@ -450,6 +483,9 @@ func (e *Engine) Evaluate(ctx context.Context, in Input) *Result {
 		res.claims, res.provider, res.subject, res.groups, res.client = verifiedClaims, candidate, subject, groups, client
 		res.ClientID = client
 		res.GroupsSource = groups.Source
+		res.Email = verifiedEmailClaim(verifiedClaims)
+		res.DisplayName = verifiedDisplayNameClaim(verifiedClaims)
+		res.HostedDomain = verifiedHostedDomainClaim(verifiedClaims)
 		if groups.Available {
 			list := append([]string{}, groups.List...)
 			res.GroupsAvailable, res.Groups = true, &list
@@ -458,6 +494,51 @@ func (e *Engine) Evaluate(ctx context.Context, in Input) *Result {
 		}
 	}
 	return res
+}
+
+func verifiedEmailClaim(claims map[string]any) string {
+	verified, ok := claims["email_verified"].(bool)
+	if !ok || !verified {
+		return ""
+	}
+	email, ok := claims["email"].(string)
+	if !ok || len(email) < 3 || len(email) > 254 || !utf8.ValidString(email) || strings.TrimSpace(email) != email {
+		return ""
+	}
+	if strings.Count(email, "@") != 1 || strings.HasPrefix(email, "@") || strings.HasSuffix(email, "@") {
+		return ""
+	}
+	for _, r := range email {
+		if r <= 0x20 || r == 0x7f || unicode.IsControl(r) || unicode.IsSpace(r) {
+			return ""
+		}
+	}
+	return email
+}
+
+func verifiedDisplayNameClaim(claims map[string]any) string {
+	raw, ok := claims["name"].(string)
+	if !ok || !utf8.ValidString(raw) {
+		return ""
+	}
+	name := strings.TrimSpace(raw)
+	if name == "" || len(name) > 256 {
+		return ""
+	}
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f || unicode.IsControl(r) {
+			return ""
+		}
+	}
+	return name
+}
+
+func verifiedHostedDomainClaim(claims map[string]any) string {
+	hd, ok := claims["hd"].(string)
+	if !ok || hd == "" || !dnsDomain.MatchString(hd) {
+		return ""
+	}
+	return hd
 }
 
 // groups computes the group view of a fully verified token: token groups, or
@@ -490,10 +571,8 @@ func (e *Engine) groups(ctx context.Context, tenant string, reference, candidate
 		return unavailable(source + " not consulted: tenant unknown")
 	}
 	lookup := DirectoryLookup{Subject: subject}
-	if email, _ := claims["email"].(string); email != "" {
-		if verified, _ := claims["email_verified"].(bool); verified {
-			lookup.Email = email
-		}
+	if email := verifiedEmailClaim(claims); email != "" {
+		lookup.Email = email
 	}
 	now := time.Now()
 	if e.Now != nil {

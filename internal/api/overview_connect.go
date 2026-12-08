@@ -10,12 +10,15 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
+	"github.com/vamsiramakrishnan/aiplex/pkg/accesspolicy"
 	"github.com/vamsiramakrishnan/aiplex/pkg/clientplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
+	"github.com/vamsiramakrishnan/aiplex/pkg/routing"
 )
 
 // overviewTokenEnv is the placeholder variable every snippet reads the bearer
@@ -78,7 +81,7 @@ type OverviewConnect struct {
 // overviewWireFamily maps a wire protocol to the base-url family it uses.
 func overviewWireFamily(wire string) string {
 	switch wire {
-	case WireOpenAIChat, WireOpenAIResponses, WireOpenAIEmbeddings, WireOpenAIModerations, WireOpenAIImages, WireOpenAIAudio:
+	case WireOpenAIChat, WireOpenAICompletions, WireOpenAIResponses, WireOpenAIEmbeddings, WireOpenAIModerations, WireOpenAIImages, WireOpenAIAudio:
 		return "openai"
 	case WireAnthropic:
 		return "anthropic"
@@ -86,6 +89,8 @@ func overviewWireFamily(wire string) string {
 		return "genai"
 	case WireBusinessAICode:
 		return "businessaicode"
+	case WireCloudCodePA:
+		return "cloudcodepa"
 	}
 	return ""
 }
@@ -96,7 +101,7 @@ func overviewWireFamily(wire string) string {
 func overviewProfileUsesAccessPoint(p clientplex.Profile) bool {
 	for _, protocol := range p.Protocols {
 		switch protocol {
-		case clientplex.OpenAIChat, clientplex.Responses, clientplex.Messages, clientplex.GenAI, modelapi.ProtocolBusinessAICode:
+		case clientplex.OpenAIChat, clientplex.Responses, clientplex.Messages, clientplex.GenAI, modelapi.ProtocolBusinessAICode, clientplex.CloudCodePA:
 			return true
 		}
 	}
@@ -140,7 +145,7 @@ func (h *OverviewHandler) connect(w http.ResponseWriter, r *http.Request, restri
 	if !ok {
 		return
 	}
-	if err := overviewParams(r, "client"); err != nil {
+	if err := overviewParams(r, "client", "group", "group_source"); err != nil {
 		overviewQueryError(w, r, err.Error())
 		return
 	}
@@ -148,6 +153,8 @@ func (h *OverviewHandler) connect(w http.ResponseWriter, r *http.Request, restri
 	if client == "" {
 		client = "generic"
 	}
+	previewGroup := strings.TrimSpace(r.URL.Query().Get("group"))
+	previewGroupSource := strings.TrimSpace(r.URL.Query().Get("group_source"))
 	var profile clientplex.Profile
 	if client != "generic" && client != "branchyard" {
 		p, err := clientplex.FindProfile(client)
@@ -198,54 +205,176 @@ func (h *OverviewHandler) connect(w http.ResponseWriter, r *http.Request, restri
 		accessPointLoadError(w, r, err, errorsIsNotFound)
 		return
 	}
+	if restricted && (previewGroup != "" || previewGroupSource != "") {
+		Error(w, r, http.StatusForbidden, "FORBIDDEN", "group preview requires the admin or deployer role")
+		return
+	}
+	if !restricted && previewGroup == "" && previewGroupSource != "" {
+		overviewQueryError(w, r, "group_source requires group")
+		return
+	}
 	ap = overviewNormalizeAccessPoint(ap)
 	out := OverviewConnect{AccessPointID: id, Client: client, BaseURLs: map[string]string{}, Endpoints: []OverviewEndpoint{}, Models: []OverviewConnectModel{}, Snippets: []OverviewSnippet{}, Notes: []string{}}
 	apBase := base + "/ap/" + id
+
+	var (
+		compiledPolicies []*accesspolicy.CompiledPolicy
+		apCaller         accesspolicy.Caller
+		apFacts          accesspolicy.AccessPoint
+		now              time.Time
+		previewAllowed   map[string]accesspolicy.ProjectedModel
+		hasGroupPreview  bool
+		filterRestricted bool
+	)
+	if restricted {
+		loaded, pErr := h.Connected.compiledAccessPolicies(r.Context(), tenant)
+		if pErr != nil {
+			Error(w, r, http.StatusServiceUnavailable, "ACCESS_POLICY_UNAVAILABLE", "access policy evaluation unavailable")
+			return
+		}
+		compiledPolicies = loaded
+		if len(compiledPolicies) > 0 {
+			filterRestricted = true
+			apCaller = h.Connected.accessPolicyCaller(r)
+			apCaller.Kind = callerKind
+			apFacts = accesspolicy.AccessPoint{ID: ap.ID, Labels: ap.Labels}
+			now = h.now()
+		}
+	} else if previewGroup != "" {
+		hasGroupPreview = true
+		proj, status, code, msg := h.Connected.projectAccessPointForGroupHTTP(r.Context(), tenant, id, accesspolicy.GroupRef{Source: previewGroupSource, ID: previewGroup}, h.now())
+		if status != 0 {
+			Error(w, r, status, code, msg)
+			return
+		}
+		previewAllowed = make(map[string]accesspolicy.ProjectedModel, len(proj.Allowed))
+		for _, pm := range proj.Allowed {
+			key := pm.Model.Alias
+			if key == "" {
+				key = pm.Model.ID
+			}
+			previewAllowed[key] = pm
+			if pm.Conditional {
+				out.Notes = append(out.Notes, fmt.Sprintf("model %q depends on conditional request facts for group %q; gateway runtime enforcement applies on request", key, previewGroup))
+			}
+		}
+	}
 
 	// Which wire protocols reach at least one model, and an example model each.
 	wires := map[string]string{}
 	wireSurfaces := map[string]modelapi.Surface{}
 	surfaceProtocols := map[string]string{}
+	visibleModels := make([]AccessPointModel, 0, len(ap.Models))
 	for _, m := range ap.Models {
-		conn, err := h.Connected.accessPointSurface(r.Context(), tenant, m.SurfaceRef)
-		if err != nil {
-			if !restricted {
+		if hasGroupPreview {
+			if _, ok := previewAllowed[m.Name]; !ok {
+				continue
+			}
+		}
+		var chosenBackend *routing.Backend
+		var chosenConn ModelConnection
+		var resolvedAny bool
+		for _, backend := range m.allBackends() {
+			conn, sErr := h.Connected.accessPointSurface(r.Context(), tenant, backend.SurfaceRef)
+			if sErr != nil {
+				continue
+			}
+			resolvedAny = true
+			if filterRestricted {
+				modelID, mErr := conn.Surface.ModelID(backend.NativeModel)
+				if mErr != nil {
+					continue
+				}
+				visible := accesspolicy.VisibleCompiled(r.Context(), compiledPolicies, accesspolicy.EvalInput{
+					Plane:       accesspolicy.PlaneModel,
+					Now:         now,
+					Caller:      apCaller,
+					AccessPoint: apFacts,
+					Request: accesspolicy.RequestFacts{
+						TenantID:   tenant,
+						Method:     r.Method,
+						Path:       r.URL.Path,
+						Protocol:   conn.Surface.Protocol,
+						Alias:      m.Name,
+						ClientKind: callerKind,
+						TraceID:    GetRequestID(r.Context()),
+					},
+					Model: accesspolicy.ModelFacts{
+						ID:          modelID,
+						Alias:       m.Name,
+						NativeModel: backend.NativeModel,
+						Provider:    conn.Surface.EffectiveProvider(),
+						Protocol:    conn.Surface.Protocol,
+						SurfaceID:   backend.SurfaceRef,
+						Labels:      conn.Surface.LabelsForModel(backend.NativeModel),
+					},
+					Surface: accesspolicy.SurfaceFacts{
+						ID:        backend.SurfaceRef,
+						Provider:  conn.Surface.EffectiveProvider(),
+						Protocol:  conn.Surface.Protocol,
+						Origin:    conn.Surface.Origin,
+						Location:  conn.Surface.Location,
+						Publisher: conn.Surface.Publisher,
+					},
+				})
+				if !visible {
+					continue
+				}
+			} else if hasGroupPreview {
+				if pm, ok := previewAllowed[m.Name]; ok && pm.Model.SurfaceID != "" && backend.SurfaceRef != pm.Model.SurfaceID {
+					continue
+				}
+			}
+			bCopy := backend
+			chosenBackend = &bCopy
+			chosenConn = conn
+			break
+		}
+		if chosenBackend == nil {
+			if !resolvedAny && !restricted {
 				out.Notes = append(out.Notes, fmt.Sprintf("model %q is omitted: its surface %q does not resolve", m.Name, m.SurfaceRef))
 			}
 			continue
 		}
-		reach := filterAliasServedWires(m.Name, accessPointServedWires(conn.Surface, m.NativeModel))
-		out.Models = append(out.Models, OverviewConnectModel{Name: m.Name, Protocols: reach})
+		mCopy := m
+		mCopy.SurfaceRef = chosenBackend.SurfaceRef
+		mCopy.NativeModel = chosenBackend.NativeModel
+		mCopy.Backends = nil
+		visibleModels = append(visibleModels, mCopy)
+		conn := chosenConn
+		reach := filterAliasServedWires(mCopy.Name, accessPointServedWires(conn.Surface, mCopy.NativeModel))
+		out.Models = append(out.Models, OverviewConnectModel{Name: mCopy.Name, Protocols: reach})
 		for _, wire := range reach {
 			if _, seen := wires[wire]; !seen {
-				wires[wire] = m.Name
+				wires[wire] = mCopy.Name
 				wireSurfaces[wire] = conn.Surface
 			}
 			if wire == WireGenAI && conn.Surface.IsBusinessAICode() {
 				if _, seen := surfaceProtocols[clientplex.GenAI]; !seen {
-					surfaceProtocols[clientplex.GenAI] = m.Name
+					surfaceProtocols[clientplex.GenAI] = mCopy.Name
 				}
 			}
 			if wire == WireBusinessAICode {
 				if _, seen := surfaceProtocols[modelapi.ProtocolBusinessAICode]; !seen {
-					surfaceProtocols[modelapi.ProtocolBusinessAICode] = m.Name
+					surfaceProtocols[modelapi.ProtocolBusinessAICode] = mCopy.Name
 				}
 			}
 		}
 		if len(reach) > 0 && conn.Surface.Protocol != clientplex.GenAI {
 			if _, seen := surfaceProtocols[conn.Surface.Protocol]; !seen {
-				surfaceProtocols[conn.Surface.Protocol] = m.Name
+				surfaceProtocols[conn.Surface.Protocol] = mCopy.Name
 			}
 		} else if conn.Surface.Protocol == clientplex.GenAI {
 			for _, wire := range reach {
 				if wire == WireGenAI || wire == WireGeminiLive {
 					if _, seen := surfaceProtocols[clientplex.GenAI]; !seen {
-						surfaceProtocols[clientplex.GenAI] = m.Name
+						surfaceProtocols[clientplex.GenAI] = mCopy.Name
 					}
 				}
 			}
 		}
 	}
+	ap.Models = visibleModels
 	for wire := range wires {
 		switch overviewWireFamily(wire) {
 		case "openai":

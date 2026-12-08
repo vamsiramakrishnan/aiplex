@@ -37,17 +37,34 @@ type Store interface {
 	Put(context.Context, Record, uint64) (Record, error)
 	Delete(context.Context, string, string, string, uint64) error
 }
+// VersionedStore is an optional Store capability exposing a per-(tenant, kind)
+// mutation version incremented on every committed Put or Delete.
+type VersionedStore interface {
+	KindVersion(tenant, kind string) uint64
+}
+
 type key struct{ tenant, kind, id string }
+type kindKey struct{ tenant, kind string }
 type MemoryStore struct {
-	mu      sync.RWMutex
-	records map[key]Record
-	deleted map[key]bool
+	mu       sync.RWMutex
+	records  map[key]Record
+	deleted  map[key]bool
+	versions map[kindKey]uint64
 }
 
 func NewMemoryStore() *MemoryStore {
-	return &MemoryStore{records: map[key]Record{}, deleted: map[key]bool{}}
+	return &MemoryStore{
+		records:  map[key]Record{},
+		deleted:  map[key]bool{},
+		versions: map[kindKey]uint64{},
+	}
 }
 func clone(r Record) Record { r.Spec = append(json.RawMessage(nil), r.Spec...); return r }
+func (s *MemoryStore) KindVersion(tenant, kind string) uint64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.versions[kindKey{tenant, kind}]
+}
 func (s *MemoryStore) Get(ctx context.Context, t, k, id string) (Record, error) {
 	if e := ctx.Err(); e != nil {
 		return Record{}, e
@@ -98,6 +115,10 @@ func (s *MemoryStore) Put(ctx context.Context, r Record, expected uint64) (Recor
 	r.Revision = current.Revision + 1
 	s.records[k] = clone(r)
 	delete(s.deleted, k)
+	if s.versions == nil {
+		s.versions = make(map[kindKey]uint64)
+	}
+	s.versions[kindKey{r.TenantID, r.Kind}]++
 	return clone(r), nil
 }
 func (s *MemoryStore) Delete(ctx context.Context, t, k, id string, expected uint64) error {
@@ -122,5 +143,9 @@ func (s *MemoryStore) Delete(ctx context.Context, t, k, id string, expected uint
 		s.deleted = make(map[key]bool)
 	}
 	s.deleted[resourceKey] = true
+	if s.versions == nil {
+		s.versions = make(map[kindKey]uint64)
+	}
+	s.versions[kindKey{t, k}]++
 	return nil
 }

@@ -182,8 +182,9 @@ func (g *Gateway) pumpWebSocket(ctx context.Context, client, upstream *websocket
 			}
 			mu.Unlock()
 			if err != nil {
-				closeWebSocket(client, websocket.ClosePolicyViolation, "message denied")
-				ends <- wsEnd{err: err, code: websocket.ClosePolicyViolation, reason: "message denied"}
+				code, reason := authorizeWSClose(err, "message denied")
+				closeWebSocket(client, code, reason)
+				ends <- wsEnd{err: err, code: code, reason: reason}
 				return
 			}
 			if reply != nil {
@@ -332,7 +333,7 @@ func (g *Gateway) serveProviderWebSocket(w http.ResponseWriter, r *http.Request,
 	}
 	headers.Del("Content-Type")
 	if e = g.options.Authorize(r.Context(), trusted, g.Surface(), op, metadata); e != nil {
-		errorcode.Refuse(w, http.StatusForbidden, "ACTION_DENIED", "operation denied")
+		writeAuthorizeError(w, e)
 		return
 	}
 	if !g.sessionHooks(w, r, op, metadata) {
@@ -785,4 +786,24 @@ func upgradeResponseHeader(w http.ResponseWriter) http.Header {
 		}
 	}
 	return out
+}
+
+func authorizeWSClose(err error, fallbackReason string) (int, string) {
+	var status *execution.StatusError
+	if errors.As(err, &status) && status != nil {
+		code := websocket.ClosePolicyViolation
+		if status.Status >= http.StatusInternalServerError {
+			code = websocket.CloseInternalServerErr
+		}
+		msg := status.Message
+		if msg == "" {
+			msg = fallbackReason
+		}
+		// RFC 6455 close reason payload must stay <= 123 bytes (125 minus 2-byte code).
+		if len(msg) > 120 {
+			msg = msg[:120]
+		}
+		return code, msg
+	}
+	return websocket.ClosePolicyViolation, fallbackReason
 }

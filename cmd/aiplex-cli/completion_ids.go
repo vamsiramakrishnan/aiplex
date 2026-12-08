@@ -13,6 +13,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/internal/auth"
 	"github.com/vamsiramakrishnan/aiplex/internal/cliconfig"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
+	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 	"github.com/vamsiramakrishnan/aiplex/sdk/aiplex"
 )
@@ -226,11 +227,18 @@ var (
 		l, err := c.ListUserIdentityProviders(ctx)
 		return idsOf(l, err, func(p aiplex.UserIdentityProvider) string { return p.ID })
 	}
+	// GET /api/v1/identity/oauth-profiles
+	srcOAuthProfiles idSource = func(ctx context.Context, c *aiplex.Client, _ []string) ([]string, error) {
+		l, err := c.ListIdentityOAuthProfiles(ctx)
+		return idsOf(l, err, func(r resources.Record) string { return r.ID })
+	}
 	// GET /api/v1/hooks/policies/
 	srcHookPolicies idSource = func(ctx context.Context, c *aiplex.Client, _ []string) ([]string, error) {
 		l, err := c.ListHookPolicies(ctx)
 		return idsOf(l, err, func(p aiplex.HookPolicyResource) string { return p.ID })
 	}
+	// GET /api/v1/policies/
+	srcPolicies = fromLister("policies")
 	// GET /api/v1/clients/registrations
 	srcClients idSource = func(ctx context.Context, c *aiplex.Client, _ []string) ([]string, error) {
 		l, err := c.ListClientRegistrations(ctx)
@@ -427,10 +435,14 @@ var completionTable = map[string][]idSource{
 	"a2a shared attest":      {srcSharedAgents},
 	"a2a shared quarantine":  {srcSharedAgents},
 
-	"budgets get":    {srcBudgets},
-	"budgets delete": {srcBudgets},
-	"budgets status": {srcBudgets},
-	"budgets update": {srcBudgets},
+	"budgets get":                {srcBudgets},
+	"budgets delete":             {srcBudgets},
+	"budgets status":             {srcBudgets},
+	"budgets update":             {srcBudgets},
+	"budgets top-up":             {srcBudgets},
+	"budgets adjustments list":   {srcBudgets},
+	"budgets adjustments set":    {srcBudgets},
+	"budgets adjustments delete": {srcBudgets},
 
 	"fleet rings get":         {srcFleetRings},
 	"fleet rings update":      {srcFleetRings},
@@ -453,15 +465,27 @@ var completionTable = map[string][]idSource{
 	"usage prices get":    {srcPrices},
 	"usage prices delete": {srcPrices},
 
-	"identity user-providers get":    {srcUserProviders},
-	"identity user-providers delete": {srcUserProviders},
-	"identity user-providers plan":   {srcUserProviders},
-
+	"identity user-providers get":                   {srcUserProviders},
+	"identity user-providers delete":                {srcUserProviders},
+	"identity user-providers plan":                  {srcUserProviders},
 	"identity user-providers invalidate-membership": {srcUserProviders},
+	"identity oauth-profiles get":                   {srcOAuthProfiles},
+	"identity oauth-profiles set":                   {srcOAuthProfiles},
+	"identity oauth-profiles delete":                {srcOAuthProfiles},
+	"identity authorize":                            {srcOAuthProfiles},
+	"identity status":                               {srcOAuthProfiles},
+	"identity revoke":                               {srcOAuthProfiles},
 
 	"hooks policies get":    {srcHookPolicies},
 	"hooks policies delete": {srcHookPolicies},
 	"hooks policies test":   {srcHookPolicies},
+
+	"policies get":         {srcPolicies},
+	"policies apply":       {srcPolicies},
+	"policies delete":      {srcPolicies},
+	"policies deny-model":  {srcPolicies},
+	"policies allow-model": {srcPolicies},
+	"policies test":        {srcPolicies},
 
 	"clients get":    {srcClients},
 	"clients delete": {srcClients},

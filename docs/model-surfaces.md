@@ -157,6 +157,45 @@ Pair the surface with a `gcp-wif-sts` identity profile (`subject_token_source: "
 }
 ```
 
+## Google Cloud Code PA surfaces (`google-cloudcode-pa`)
+
+`CloudCodePAOperations` (`pkg/modelapi/cloudcodepa.go`) exposes the Google Cloud Code PA API (`cloudcode-pa.googleapis.com`), which serves Code Assist / Gemini CLI / IDE generation, code completion, onboarding, quota, and metrics operations using `protocol: "google-cloudcode-pa"`, `api_version` in `v1internal`, `v1alpha`, or `v1beta`, and optional `cloud_code_pa` `User-Agent` policy configuration (`client_user_agent`, `user_agent_policy`, `required_user_agent_substring`).
+
+| Operation ID | Method and path | Transport | Action | Metering / behavior |
+| --- | --- | --- | --- | --- |
+| `cloudcodepa.generateContent` | `POST /{version}:generateContent` | `http` | `invoke` | Enveloped `{"model","project","request"}` (`gemini-text` / `gemini-agentic-text` bounds). |
+| `cloudcodepa.streamGenerateContent` | `POST /{version}:streamGenerateContent` | `sse` | `invoke` | Streamed SSE generation with immediate flush (`X-Accel-Buffering: no`). |
+| `cloudcodepa.completeCode` | `POST /{version}:completeCode` | `http` | `invoke` | Code completion generation (enveloped body). |
+| `cloudcodepa.generateCode` | `POST /{version}:generateCode` | `http` | `invoke` | Code generation (enveloped body). |
+| `cloudcodepa.countTokens` | `POST /{version}:countTokens` | `http` | `read` | Stateless control operation (`request-count` only). |
+| `cloudcodepa.loadCodeAssist` | `POST /{version}:loadCodeAssist` | `http` | `read` | Stateless onboarding/configuration discovery (`request-count` only). |
+| `cloudcodepa.onboardUser` | `POST /{version}:onboardUser` | `http` | `invoke` | Stateless user onboarding control op (`request-count` only). |
+| `cloudcodepa.retrieveUserQuota` | `POST /{version}:retrieveUserQuota` | `http` | `read` | Stateless quota status read (`request-count` only). |
+| `cloudcodepa.recordCodeAssistMetrics` | `POST /{version}:recordCodeAssistMetrics` | `http` | `invoke` | Stateless telemetry/metrics write (`request-count` only). |
+
+Access points expose both the native `google-cloudcode-pa` wire at `/ap/{id}/v1internal:{method}` (injecting `native_model` into code-assist payloads when absent) and a Google GenAI facade via `TranslateGenAIToCloudCodePA` (`generateContent`, `streamGenerateContent`, `countTokens`), enforcing camelCase normalization and rejecting mismatched path/body `model` or `project` values fail closed.
+
+## Legacy FIM `/v1/completions` operations
+
+`pkg/modelapi/ops_openai_utility.go` supports Fill-In-the-Middle (FIM) text completion routes alongside Chat Completions and Responses:
+
+- `openai.v1.completions` — `POST /v1/completions` (`ProviderOpenAI`)
+- `azure.v1.completions` — `POST /openai/deployments/{model}/completions` (`ProviderAzureOpenAI`)
+- `compat.completions` — `POST {base}/completions` (`ProviderOpenAICompatible`, requiring `provider.usage_semantics: "openai"` or `"deepseek"` under token profiles)
+
+On token-metered surfaces (`openai-text` / `openai-agentic-text`), `quotaOpenAICompletionsOutput` requires an inline string `prompt` (or 1..16 strings), optional `suffix`, `n=1` (when present), `max_tokens > 0`, and `stream_options.include_usage: true` when `stream: true`. Usage is recorded cumulatively on SSE streams and unary responses.
+
+## Opt-in cross-protocol bridges (`AccessPointModel.bridge` and `backends[].bridge`)
+
+An access-point model can configure `bridge` (`pkg/modelapi/bridge/`) at the top level (`AccessPointModel.bridge`) or per backend on a routed model (`backends[].bridge`) to translate requests, unary responses, and incremental SSE streams between supported client and provider wire protocols:
+
+- **`genai-to-anthropic`** — Accepts Google GenAI `generateContent` and `streamGenerateContent` requests (JSON or SSE), translates system instructions, contents/parts, function tools, `generationConfig`, and thinking controls (`thinkingBudget` or `thinkingLevel` -> Anthropic `thinking` + `output_config.effort`) into Anthropic Messages (`anthropic-messages` / `vertex-anthropic-messages`), and translates Anthropic unary or incremental SSE responses back into GenAI responses/SSE chunks. Other GenAI methods and unsupported fields (`cachedContent`, `safetySettings`, `responseMimeType != "text/plain"`, etc.) fail closed (`400`).
+- **`openai-chat-to-anthropic`** — Accepts OpenAI Chat Completions requests (`/v1/chat/completions`), translates messages, tool calls/choices, `max_completion_tokens` / `max_tokens`, stop sequences, and `reasoning_effort` (`minimal`/`low`/`medium`/`high`/`xhigh` -> `thinking: {"type": "adaptive"}` + `output_config.effort`), and translates Anthropic unary or incremental SSE responses back into Chat Completions JSON/SSE (`anthropic-messages` / `vertex-anthropic-messages`). Requests with `store: true`, `n != 1`, non-`text` `response_format`, or `parallel_tool_calls` fail closed (`400`).
+- **`anthropic-to-openai-chat`** — Accepts Anthropic Messages requests (`anthropic-messages`) and translates `system`, `messages` (text, base64 images, `thinking`, `tool_use`, `tool_result`), `max_tokens`, `temperature`, `top_p`, `stop_sequences`, `tools`, `tool_choice` (including `disable_parallel_tool_use` -> `parallel_tool_calls`), `thinking` / `output_config.effort` (-> `reasoning_effort`), and `metadata.user_id` into OpenAI Chat Completions (`openai-chat-completions`), converting unary and SSE responses back to Anthropic Messages. Requests carrying `top_k` or unsupported top-level fields (`cache_control`, `context_management`, `service_tier`, `anthropic_version`, `mcp_servers`, `container`) fail closed (`400`).
+- **`anthropic-to-genai`** — Accepts Anthropic Messages requests (`anthropic-messages`) and translates `system` (-> `systemInstruction`), `messages` (`user`/`model` roles, text, `inlineData`, `thought`/`thoughtSignature`, `functionCall`, `functionResponse`), `tools` (-> `functionDeclarations`), `tool_choice` (-> `toolConfig.functionCallingConfig`), and `generationConfig` (`maxOutputTokens`, `temperature`, `topP`, `topK`, `stopSequences`, and `thinkingConfig`) into Google GenAI (`google-genai`), converting GenAI unary and incremental SSE responses back to Anthropic Messages. Requests carrying `metadata`, `disable_parallel_tool_use: true`, or unsupported top-level fields (`cache_control`, `context_management`, `service_tier`, `anthropic_version`, `mcp_servers`, `container`) fail closed (`400`).
+
+**Mixed-protocol routing, failover, and streaming invariants.** Bridge compatibility is validated at access-point save time (`validateModelBridgeSurface` for single-backend models; `validateRoutedModel` for `backends[].bridge`), allowing a routed model to pair native and bridged backends (for example, failing over an Anthropic Messages route across native Anthropic, `anthropic-to-openai-chat`, and `anthropic-to-genai` backends). Inside `bridge.ResponseWriter`, upstream HTTP errors (`status >= 400`, `< 200`, or `3xx`) pass through without response synthesis or fabricated completions, and `serveRoutedModel` retries or fails over before committing headers to the client (`rw.committed`). See [reliability and routing](reliability-and-routing.md).
+
 ## Authorization and credentials
 
 `NewGateway` requires a trusted request-context resolver, an authorizer, a
@@ -228,11 +267,7 @@ For client steering, mandatory access-point admission, IAP and inspection, see
 [enforced egress](enforced-egress.md). Native BAIC protocol support does not
 redirect an installed client's Google requests or preserve its original login.
 
-Google Cloud and `google-businessaicode` surface validation, GenAI-to-Business-AI-Code
-translation, response-wrapped SSE unwrapping, seat-tier enforcement and QuotaPlex
-lease settlement are validated against hermetic mock upstreams under `-race`. Live
-Google Cloud `businessaicode.googleapis.com` subscription endpoints and Vertex AI
-endpoints were not called in CI.
+Google Cloud and `google-businessaicode` surface validation, `google-cloudcode-pa` (`v1internal`) code-assist & GenAI translation, FIM `/v1/completions`, all four symmetric cross-protocol bridges (`genai-to-anthropic`, `openai-chat-to-anthropic`, `anthropic-to-openai-chat`, `anthropic-to-genai`) plus per-backend `backends[].bridge` mixed-protocol routing, response-wrapped SSE unwrapping, seat-tier enforcement, and QuotaPlex lease settlement are validated against hermetic mock upstreams under `-race`. Live Google Cloud `businessaicode.googleapis.com`, `cloudcode-pa.googleapis.com`, Vertex AI, OpenAI `/v1/completions` / Chat Completions, and Anthropic endpoints were not called in CI.
 
 ## Primary references
 

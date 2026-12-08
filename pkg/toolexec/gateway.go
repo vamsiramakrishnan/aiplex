@@ -90,7 +90,29 @@ type Options struct {
 	ObserveUsage func(context.Context, map[string]int64)
 	// ObserveResult receives the gateway's dispatch/response outcome for one
 	// tools/call even when no metering quota lease is present.
-	ObserveResult     func(context.Context, execution.Result)
+	ObserveResult func(context.Context, execution.Result)
+	// SchemaPin verifies upstream tools/list responses against pinned schema
+	// digests to detect rug-pull modifications and unpinned additions.
+	SchemaPin *SchemaPinPolicy
+	// OnSchemaDrift receives schema drift findings when VerifyToolList detects
+	// modified or unpinned tools (in both "audit" and "enforce" modes).
+	OnSchemaDrift func(context.Context, Connection, []SchemaDrift)
+	// AuthorizePrimitive authorizes governed MCP primitive requests (tools/call,
+	// tools/list, resources/list, resources/read, resources/templates/list,
+	// prompts/list, prompts/get). Nil keeps tools/call (+ optional List) only.
+	AuthorizePrimitive func(context.Context, contracts.RequestContext, Connection, PrimitiveRequest) error
+	// Sessions enables ownership-bound MCP-Session-Id verification and binding.
+	// Nil retains stateless-only refusal of MCP-Session-Id headers.
+	Sessions SessionStore
+	// AccessPointID optionally resolves the current access point ID for
+	// session ownership binding.
+	AccessPointID func(*http.Request) string
+	// SessionTTL sets the TTL applied when creating sessions or extending them
+	// on Touch. Zero defaults to DefaultSessionTTL on creation and preserves
+	// existing expiration on Touch.
+	SessionTTL time.Duration
+	// Now optionally overrides the clock used when creating sessions.
+	Now               func() time.Time
 	AllowHTTPForTests bool
 	MaxBodyBytes      int64
 	MaxResponseBytes  int64
@@ -111,8 +133,20 @@ func NewGateway(connection Connection, options Options) (*Gateway, error) {
 	if u.Scheme != "https" && !options.AllowHTTPForTests {
 		return nil, fmt.Errorf("tool endpoint requires HTTPS")
 	}
-	if options.HTTPClient == nil || (!tokenSourcePresent(options.TokenSource) && options.Credentials == nil) || options.Context == nil || options.Authorize == nil {
+	if options.HTTPClient == nil || (!tokenSourcePresent(options.TokenSource) && options.Credentials == nil) || options.Context == nil || (options.Authorize == nil && options.AuthorizePrimitive == nil) {
 		return nil, fmt.Errorf("safe HTTP, operator token, verified context and authorizer are required")
+	}
+	if options.SchemaPin != nil {
+		if err := options.SchemaPin.Validate(); err != nil {
+			return nil, err
+		}
+		options.SchemaPin = options.SchemaPin.Clone()
+	}
+	if options.SessionTTL < 0 {
+		return nil, fmt.Errorf("session TTL must be non-negative")
+	}
+	if options.Now == nil {
+		options.Now = time.Now
 	}
 	if options.MaxBodyBytes == 0 {
 		options.MaxBodyBytes = 1 << 20
@@ -155,14 +189,132 @@ func (g *Gateway) Connection() Connection {
 	return c
 }
 
+func (g *Gateway) now() time.Time {
+	if g.options.Now != nil {
+		return g.options.Now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (g *Gateway) sessionOwner(r *http.Request, trusted contracts.RequestContext) SessionOwner {
+	apID := ""
+	if g.options.AccessPointID != nil {
+		apID = g.options.AccessPointID(r)
+	}
+	return SessionOwner{
+		TenantID:      trusted.TenantID,
+		PrincipalID:   trusted.PrincipalID,
+		ActorID:       trusted.ActorID,
+		AccessPointID: apID,
+		ConnectionID:  g.connection.ID,
+	}
+}
+
+func (g *Gateway) writeSessionError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, ErrSessionForbidden):
+		errorcode.Refuse(w, http.StatusForbidden, "SESSION_FORBIDDEN", "session ownership mismatch")
+	case errors.Is(err, ErrSessionExpired):
+		errorcode.Refuse(w, http.StatusUnauthorized, "SESSION_EXPIRED", "session expired")
+	case errors.Is(err, ErrSessionNotFound):
+		errorcode.Refuse(w, http.StatusNotFound, "SESSION_NOT_FOUND", "session not found")
+	case errors.Is(err, ErrInvalidSession):
+		errorcode.Refuse(w, http.StatusBadRequest, "INVALID_REQUEST", "invalid session")
+	default:
+		errorcode.Refuse(w, http.StatusServiceUnavailable, "SESSION_UNAVAILABLE", "session store unavailable")
+	}
+}
+
+func (g *Gateway) upstreamSessionAllowed(reqSessionID, respSessionID string) bool {
+	if g.options.Sessions == nil {
+		return respSessionID == ""
+	}
+	if respSessionID == "" {
+		return true
+	}
+	if !validSessionID(respSessionID) {
+		return false
+	}
+	if reqSessionID != "" && respSessionID != reqSessionID {
+		return false
+	}
+	return true
+}
+
+func (g *Gateway) bindResponseSession(ctx context.Context, w http.ResponseWriter, owner SessionOwner, reqSessionID, respSessionID string) bool {
+	if g.options.Sessions == nil || respSessionID == "" || reqSessionID != "" {
+		return true
+	}
+	now := g.now()
+	ttl := g.options.SessionTTL
+	if ttl <= 0 {
+		ttl = DefaultSessionTTL
+	}
+	sess := Session{
+		ID:              respSessionID,
+		Owner:           owner,
+		ProtocolVersion: g.connection.ProtocolVersion,
+		CreatedAt:       now,
+		LastSeenAt:      now,
+		ExpiresAt:       now.Add(ttl),
+	}
+	if err := g.options.Sessions.Put(ctx, sess); err != nil {
+		g.writeSessionError(w, err)
+		return false
+	}
+	return true
+}
+
+func (g *Gateway) finishResponseSession(ctx context.Context, w http.ResponseWriter, owner SessionOwner, reqSessionID, respSessionID string) bool {
+	if !g.bindResponseSession(ctx, w, owner, reqSessionID, respSessionID) {
+		return false
+	}
+	if g.options.Sessions != nil && respSessionID != "" {
+		w.Header().Set("MCP-Session-Id", respSessionID)
+	}
+	return true
+}
+
 func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	g.serveHTTP(w, r)
+}
+
+// ServePrimitiveHTTP serves governed MCP primitive requests (tools/list,
+// tools/call, resources/list, resources/read, resources/templates/list,
+// prompts/list, prompts/get) failing closed if AuthorizePrimitive is nil.
+func (g *Gateway) ServePrimitiveHTTP(w http.ResponseWriter, r *http.Request) {
+	if g.options.AuthorizePrimitive == nil {
+		errorcode.Refuse(w, http.StatusForbidden, "FORBIDDEN", "primitive authorization is not configured")
+		return
+	}
+	g.serveHTTP(w, r)
+}
+
+func (g *Gateway) serveHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodDelete && g.options.Sessions != nil {
+		g.serveSessionDelete(w, r)
+		return
+	}
 	if r.Method != http.MethodPost {
-		w.Header().Set("Allow", http.MethodPost)
+		if g.options.Sessions != nil {
+			w.Header().Set("Allow", "POST, DELETE")
+		} else {
+			w.Header().Set("Allow", http.MethodPost)
+		}
 		errorcode.Refuse(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "POST required")
 		return
 	}
-	if r.Header.Get("MCP-Session-Id") != "" || r.Header.Get("Last-Event-ID") != "" {
+	if r.Header.Get("Last-Event-ID") != "" {
 		errorcode.Refuse(w, http.StatusBadRequest, "INVALID_REQUEST", "session and replay transports are unsupported by this connection")
+		return
+	}
+	reqSessionID := r.Header.Get("MCP-Session-Id")
+	if g.options.Sessions == nil && reqSessionID != "" {
+		errorcode.Refuse(w, http.StatusBadRequest, "INVALID_REQUEST", "session and replay transports are unsupported by this connection")
+		return
+	}
+	if g.options.Sessions != nil && reqSessionID != "" && !validSessionID(reqSessionID) {
+		errorcode.Refuse(w, http.StatusBadRequest, "INVALID_REQUEST", "invalid MCP-Session-Id header")
 		return
 	}
 	if v := r.Header.Get("MCP-Protocol-Version"); v != "" && v != g.connection.ProtocolVersion {
@@ -185,27 +337,199 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		errorcode.Refuse(w, http.StatusForbidden, "FORBIDDEN", "request context connection mismatch")
 		return
 	}
+	var owner SessionOwner
+	if g.options.Sessions != nil {
+		owner = g.sessionOwner(r, trusted)
+		if reqSessionID != "" {
+			sess, err := g.options.Sessions.GetVerified(r.Context(), owner, reqSessionID)
+			if err != nil {
+				g.writeSessionError(w, err)
+				return
+			}
+			if sess.ProtocolVersion != "" {
+				if v := r.Header.Get("MCP-Protocol-Version"); v != "" && v != sess.ProtocolVersion {
+					errorcode.Refuse(w, http.StatusBadRequest, "INVALID_REQUEST", "MCP protocol version does not match the session")
+					return
+				}
+			}
+			if _, err = g.options.Sessions.Touch(r.Context(), owner, reqSessionID, g.options.SessionTTL); err != nil {
+				g.writeSessionError(w, err)
+				return
+			}
+		}
+	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, g.options.MaxBodyBytes+1))
 	if err != nil || int64(len(body)) > g.options.MaxBodyBytes {
 		errorcode.Refuse(w, http.StatusBadRequest, "INVALID_REQUEST", "invalid or oversized tool request")
 		return
 	}
 	if g.options.List != nil && isListRequest(body) {
-		g.serveList(w, r, trusted, body)
+		g.serveList(w, r, trusted, body, reqSessionID, owner)
 		return
 	}
+	if g.options.AuthorizePrimitive != nil {
+		primReq, err := parsePrimitiveRequest(body, g.options.MaxBodyBytes)
+		if err != nil {
+			errorcode.Refuse(w, http.StatusBadRequest, "INVALID_REQUEST", err.Error())
+			return
+		}
+		if primReq.Method != MethodToolsCall {
+			g.servePrimitive(w, r, trusted, primReq, reqSessionID, owner)
+			return
+		}
+		g.serveToolCall(w, r, trusted, body, &primReq, reqSessionID, owner)
+		return
+	}
+	g.serveToolCall(w, r, trusted, body, nil, reqSessionID, owner)
+}
+
+func (g *Gateway) serveSessionDelete(w http.ResponseWriter, r *http.Request) {
+	bounded, cancel := context.WithTimeout(r.Context(), g.options.MaxDuration)
+	defer cancel()
+	r = r.WithContext(bounded)
+	trusted, err := g.options.Context(r)
+	if err != nil || trusted.Validate() != nil {
+		errorcode.Refuse(w, http.StatusUnauthorized, "UNAUTHENTICATED", "verified request context required")
+		return
+	}
+	if trusted.ResourceID != g.connection.ID {
+		errorcode.Refuse(w, http.StatusForbidden, "FORBIDDEN", "request context connection mismatch")
+		return
+	}
+	sessionID := r.Header.Get("MCP-Session-Id")
+	if !validSessionID(sessionID) {
+		errorcode.Refuse(w, http.StatusBadRequest, "INVALID_REQUEST", "valid MCP-Session-Id header is required")
+		return
+	}
+	owner := g.sessionOwner(r, trusted)
+	if err := g.options.Sessions.Delete(r.Context(), owner, sessionID); err != nil {
+		g.writeSessionError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (g *Gateway) servePrimitive(w http.ResponseWriter, r *http.Request, trusted contracts.RequestContext, req PrimitiveRequest, reqSessionID string, owner SessionOwner) {
+	if err := g.options.AuthorizePrimitive(r.Context(), copyContext(trusted), g.Connection(), copyPrimitiveRequest(req)); err != nil {
+		var failure *execution.StatusError
+		if errors.As(err, &failure) {
+			executionError(w, err, "primitive authorization unavailable")
+			return
+		}
+		rpcDenied(w, req.ID, err)
+		return
+	}
+	upstreamBody, err := withTraceMeta(r.Context(), req.Body)
+	if err != nil {
+		errorcode.Refuse(w, http.StatusBadRequest, "INVALID_REQUEST", err.Error())
+		return
+	}
+	credential, response, err := g.sendWithSession(r.Context(), upstreamBody, true, reqSessionID)
+	if err != nil {
+		if _, ok := err.(errCredential); ok {
+			errorcode.Refuse(w, http.StatusServiceUnavailable, "CREDENTIAL_UNAVAILABLE", "operator tool credential unavailable")
+			return
+		}
+		var failure *execution.StatusError
+		if errors.As(err, &failure) {
+			executionError(w, err, "tool authorization changed")
+			return
+		}
+		errorcode.Refuse(w, http.StatusBadGateway, "UPSTREAM_UNAVAILABLE", "tool upstream unavailable")
+		return
+	}
+	defer response.Body.Close()
+	g.unauthorized(r.Context(), response, credential)
+	raw, readErr := io.ReadAll(io.LimitReader(response.Body, g.options.MaxResponseBytes+1))
+	media, _, mediaErr := mime.ParseMediaType(response.Header.Get("Content-Type"))
+	respSessionID := response.Header.Get("MCP-Session-Id")
+	sessionHeaderValid := g.upstreamSessionAllowed(reqSessionID, respSessionID)
+	var message []byte
+	switch {
+	case readErr != nil || int64(len(raw)) > g.options.MaxResponseBytes || mediaErr != nil || response.StatusCode < 200 || response.StatusCode > 299 || !sessionHeaderValid:
+	case media == "application/json" && ValidateResponse(raw, req.ID) == nil:
+		message = raw
+	case media == "text/event-stream" && g.connection.Mode == StatelessStreamableHTTP:
+		message, _ = streamTerminal(raw, req.ID)
+	}
+	if message == nil {
+		errorcode.Refuse(w, http.StatusBadGateway, "UPSTREAM_RESPONSE_INVALID", "primitive response was invalid")
+		return
+	}
+	if req.Method == MethodToolsList && g.options.SchemaPin != nil && g.options.SchemaPin.Mode != SchemaPinModeOff {
+		var envelope struct {
+			Result json.RawMessage `json:"result"`
+			Error  json.RawMessage `json:"error"`
+		}
+		if json.Unmarshal(message, &envelope) != nil {
+			errorcode.Refuse(w, http.StatusBadGateway, "UPSTREAM_RESPONSE_INVALID", "tool list response was invalid")
+			return
+		}
+		if len(envelope.Error) == 0 {
+			var result map[string]json.RawMessage
+			var entries []json.RawMessage
+			if json.Unmarshal(envelope.Result, &result) != nil || json.Unmarshal(result["tools"], &entries) != nil || len(entries) > 4096 {
+				errorcode.Refuse(w, http.StatusBadGateway, "UPSTREAM_RESPONSE_INVALID", "tool list response was invalid")
+				return
+			}
+			if !g.verifyListSchemaPins(r.Context(), w, req.ID, entries) {
+				return
+			}
+		}
+	}
+	if !g.finishResponseSession(r.Context(), w, owner, reqSessionID, respSessionID) {
+		return
+	}
+	for _, name := range []string{"Content-Type", "Cache-Control", "X-Request-ID"} {
+		if value := response.Header.Get(name); value != "" {
+			w.Header().Set(name, value)
+		}
+	}
+	w.WriteHeader(response.StatusCode)
+	_, _ = w.Write(raw)
+}
+
+func (g *Gateway) serveToolCall(w http.ResponseWriter, r *http.Request, trusted contracts.RequestContext, body []byte, primReq *PrimitiveRequest, reqSessionID string, owner SessionOwner) {
 	request, err := ParseRequest(body, g.connection.AllowedTools)
 	if err != nil {
 		errorcode.Refuse(w, http.StatusBadRequest, "INVALID_REQUEST", err.Error())
 		return
 	}
-	if err = g.options.Authorize(r.Context(), copyContext(trusted), g.Connection(), copyRequest(request)); err != nil {
-		var failure *execution.StatusError
-		if errors.As(err, &failure) {
-			executionError(w, err, "tool authorization unavailable")
+	if g.options.Authorize != nil {
+		if err = g.options.Authorize(r.Context(), copyContext(trusted), g.Connection(), copyRequest(request)); err != nil {
+			var failure *execution.StatusError
+			if errors.As(err, &failure) {
+				executionError(w, err, "tool authorization unavailable")
+				return
+			}
+			rpcDenied(w, request.ID, err)
 			return
 		}
-		rpcDenied(w, request.ID, err)
+	}
+	if g.options.AuthorizePrimitive != nil {
+		var reqPrimitive PrimitiveRequest
+		if primReq != nil {
+			reqPrimitive = copyPrimitiveRequest(*primReq)
+		} else {
+			parsed, pErr := parsePrimitiveRequest(body, g.options.MaxBodyBytes)
+			if pErr != nil {
+				errorcode.Refuse(w, http.StatusBadRequest, "INVALID_REQUEST", pErr.Error())
+				return
+			}
+			reqPrimitive = parsed
+		}
+		if err = g.options.AuthorizePrimitive(r.Context(), copyContext(trusted), g.Connection(), reqPrimitive); err != nil {
+			var failure *execution.StatusError
+			if errors.As(err, &failure) {
+				executionError(w, err, "tool authorization unavailable")
+				return
+			}
+			rpcDenied(w, request.ID, err)
+			return
+		}
+	}
+	if g.options.Authorize == nil && g.options.AuthorizePrimitive == nil {
+		rpcDenied(w, request.ID, errors.New("tool authorizer unavailable"))
 		return
 	}
 	if g.options.InspectRequest != nil {
@@ -270,7 +594,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if _, _, err = g.upstreamRequest(r.Context(), upstreamBody); err != nil {
+	if _, _, err = g.upstreamRequestWithSession(r.Context(), upstreamBody, reqSessionID); err != nil {
 		errorcode.Refuse(w, http.StatusServiceUnavailable, "CREDENTIAL_UNAVAILABLE", "operator tool credential unavailable")
 		return
 	}
@@ -296,7 +620,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// The duration runs on the monotonic clock from the first dispatch to
 	// the end of the response body (time.Since uses the monotonic reading).
 	dispatchedAt := time.Now()
-	credential, response, err := g.send(sendContext, upstreamBody, repeatable)
+	credential, response, err := g.sendWithSession(sendContext, upstreamBody, repeatable, reqSessionID)
 	if err != nil {
 		// No try obtained a connection (a dial refused, an endpoint policy
 		// refusal, or a credential that could not be resolved for the try):
@@ -335,7 +659,9 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if media == "text/event-stream" && g.connection.Mode == StatelessStreamableHTTP {
 		validResponse = validateStreamResponse(responseBody, request.ID) == nil
 	}
-	terminal := complete && response.StatusCode >= 200 && response.StatusCode < 300 && mediaErr == nil && response.Header.Get("MCP-Session-Id") == "" && validResponse
+	respSessionID := response.Header.Get("MCP-Session-Id")
+	sessionHeaderValid := g.upstreamSessionAllowed(reqSessionID, respSessionID)
+	terminal := complete && response.StatusCode >= 200 && response.StatusCode < 300 && mediaErr == nil && sessionHeaderValid && validResponse
 	if !terminal {
 		rejected := complete && execution.RejectedBeforeProcessing(response.StatusCode)
 		if g.options.ObserveResult != nil {
@@ -351,6 +677,9 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			Dispatch:       "responded",
 			AutomaticRetry: &autoRetry,
 		})
+		return
+	}
+	if !g.bindResponseSession(r.Context(), w, owner, reqSessionID, respSessionID) {
 		return
 	}
 	if g.options.ObserveResult != nil {
@@ -379,6 +708,9 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		responseBody = inspected
+	}
+	if g.options.Sessions != nil && respSessionID != "" {
+		w.Header().Set("MCP-Session-Id", respSessionID)
 	}
 	for _, name := range []string{"Content-Type", "Cache-Control", "X-Request-ID"} {
 		if value := response.Header.Get(name); value != "" {

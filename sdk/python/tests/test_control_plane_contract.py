@@ -5,7 +5,26 @@ from urllib.parse import quote, urlsplit
 
 import httpx
 import pytest
-from aiplex import AccessPointSpec, Budget, BudgetMembers, BudgetWindow, BudgetWindowSpec, BudgetPreviewRequest, BudgetPreviewSubject, Client, CapabilityList, AiplexError, UsageFilter, UsageRecord
+from aiplex import (
+    AccessPointSpec,
+    AccessPolicy,
+    AccessPolicyExplainRequest,
+    AccessPolicyGroupRef,
+    AccessPolicyProjectRequest,
+    AccessPolicyScope,
+    AccessPolicyTestRequest,
+    AiplexError,
+    Budget,
+    BudgetMembers,
+    BudgetPreviewRequest,
+    BudgetPreviewSubject,
+    BudgetWindow,
+    BudgetWindowSpec,
+    CapabilityList,
+    Client,
+    UsageFilter,
+    UsageRecord,
+)
 
 ROOT = Path(__file__).resolve().parents[3]
 SCHEMA = json.loads((ROOT / "schemas/control-plane/openapi.json").read_text())
@@ -145,11 +164,19 @@ def test_every_declared_operation_sends_its_manifest_method_and_path():
         resource_id = "contract?probe"
         access_point = replace(AccessPointSpec.from_wire(json.loads((ROOT / "schemas/control-plane/testdata/access-point.json").read_text())), id=resource_id)
         budget = replace(Budget.from_wire(json.loads((ROOT / "schemas/control-plane/testdata/budget.json").read_text())), id=resource_id)
+        policy = AccessPolicy(id=resource_id, scope=AccessPolicyScope(kind="tenant"), mode="enforce", default_effect="deny")
         calls = {
             "listAccessPoints": client.list_access_points,
             "getAccessPoint": lambda: client.get_access_point(resource_id),
             "putAccessPoint": lambda: client.put_access_point(access_point, 3),
             "deleteAccessPoint": lambda: client.delete_access_point(resource_id, 3),
+            "listAccessPolicies": client.list_policies,
+            "getAccessPolicy": lambda: client.get_policy(resource_id),
+            "putAccessPolicy": lambda: client.put_policy(policy, 3),
+            "deleteAccessPolicy": lambda: client.delete_policy(resource_id, 3),
+            "explainAccessPolicy": lambda: client.explain_policy(AccessPolicyExplainRequest(input={"plane": "model", "caller": {"groups_known": True}})),
+            "projectAccessPolicies": lambda: client.project_policies(AccessPolicyProjectRequest(access_point_id="ap", group=AccessPolicyGroupRef(id="eng"))),
+            "testAccessPolicy": lambda: client.test_policy(resource_id, AccessPolicyTestRequest(input={"plane": "model", "caller": {"groups_known": True}})),
             "listBudgets": client.list_budgets,
             "getBudget": lambda: client.get_budget(resource_id),
             "putBudget": lambda: client.put_budget(budget, 3),

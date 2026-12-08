@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any, Callable, ClassVar, Generic, TypeVar
 
@@ -277,6 +278,8 @@ class UsageFilter:
     skill_name: str | None = None
     resource_digest: str | None = None
     parent_request_id: str | None = None
+    policy_id: str | None = None
+    policy_rule: str | None = None
 
     def to_query(self) -> dict[str, str]:
         """Convert filter fields to query string parameters."""
@@ -309,6 +312,8 @@ class UsageFilter:
             ("trace_id", self.trace_id),
             ("since", self.since),
             ("until", self.until),
+            ("policy_id", self.policy_id),
+            ("policy_rule", self.policy_rule),
         )
         for name in ("request_id", "client_request_id", "trace_id", "parent_request_id"):
             if getattr(self, name) == "":
@@ -424,17 +429,19 @@ class RoutingBackend:
 
     surface_ref: str | None = None
     native_model: str | None = None
+    bridge: str | None = None
     weight: int | None = None
     priority: int | None = None
     raw: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
-    _keys: ClassVar[frozenset[str]] = frozenset({"surface_ref", "native_model", "weight", "priority"})
+    _keys: ClassVar[frozenset[str]] = frozenset({"surface_ref", "native_model", "bridge", "weight", "priority"})
 
     @classmethod
     def from_wire(cls, data: Any) -> RoutingBackend:
         d = _expect_dict(data, "backend")
         _check_wire_keys(d, cls._keys)
         return cls(surface_ref=_opt_str(d, "surface_ref"), native_model=_opt_str(d, "native_model"),
-                   weight=_opt_int(d, "weight"), priority=_opt_int(d, "priority"), raw=copy.deepcopy(d))
+                   bridge=_opt_str(d, "bridge"), weight=_opt_int(d, "weight"), priority=_opt_int(d, "priority"),
+                   raw=copy.deepcopy(d))
 
     def to_wire(self) -> dict[str, Any]:
         return _wire_object(self.raw, self._keys, {key: getattr(self, key) for key in self._keys})
@@ -467,17 +474,19 @@ class AccessPointModel:
     name: str | None = None
     surface_ref: str | None = None
     native_model: str | None = None
+    bridge: str | None = None
     backends: list[RoutingBackend] = field(default_factory=list)
     routing: dict[str, Any] | None = None
     cache: ResponseCacheConfig | None = None
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
-    _keys: ClassVar[frozenset[str]] = frozenset({"name", "surface_ref", "native_model", "backends", "routing", "cache"})
+    _keys: ClassVar[frozenset[str]] = frozenset({"name", "surface_ref", "native_model", "bridge", "backends", "routing", "cache"})
 
     @classmethod
     def from_wire(cls, data: Any) -> AccessPointModel:
         d = _expect_dict(data, "access_point.model")
         _check_wire_keys(d, cls._keys)
         return cls(name=_opt_str(d, "name"), surface_ref=_opt_str(d, "surface_ref"), native_model=_opt_str(d, "native_model"),
+                   bridge=_opt_str(d, "bridge"),
                    backends=[RoutingBackend.from_wire(b) for b in _dict_list(d, "backends")],
                    routing=copy.deepcopy(_opt_dict(d, "routing")),
                    cache=ResponseCacheConfig.from_wire(d["cache"]) if d.get("cache") is not None else None,
@@ -485,7 +494,7 @@ class AccessPointModel:
 
     def to_wire(self) -> dict[str, Any]:
         return _wire_object(self.raw, self._keys, {
-            "name": self.name, "surface_ref": self.surface_ref, "native_model": self.native_model,
+            "name": self.name, "surface_ref": self.surface_ref, "native_model": self.native_model, "bridge": self.bridge,
             "backends": _wire_list(self.raw, "backends", [b.to_wire() for b in self.backends]),
             "routing": self.routing, "cache": self.cache.to_wire() if self.cache is not None else None,
         })
@@ -576,10 +585,11 @@ class AccessPointSpec:
     labels: dict[str, str] | None = None
     telemetry_ack_verbs: list[str] | None = None
     max_telemetry_body_bytes: int | None = None
+    browser_policy: dict[str, Any] | None = None
     _keys: ClassVar[frozenset[str]] = frozenset({
         "id", "display_name", "caller_kinds", "subjects", "models", "tools", "skills", "agents", "qos",
         "min_skill_trust_tier", "min_agent_trust_tier", "skill_rules", "agent_rules", "project", "labels",
-        "telemetry_ack_verbs", "max_telemetry_body_bytes",
+        "telemetry_ack_verbs", "max_telemetry_body_bytes", "browser_policy",
     })
 
     @classmethod
@@ -602,7 +612,9 @@ class AccessPointSpec:
             qos=copy.deepcopy(_opt_dict(d, "qos")), project=_opt_str(d, "project"),
             labels=_str_map(d, "labels") if d.get("labels") is not None else None,
             telemetry_ack_verbs=_str_list(d, "telemetry_ack_verbs") if d.get("telemetry_ack_verbs") is not None else None,
-            max_telemetry_body_bytes=_opt_int(d, "max_telemetry_body_bytes"), raw=copy.deepcopy(d),
+            max_telemetry_body_bytes=_opt_int(d, "max_telemetry_body_bytes"),
+            browser_policy=copy.deepcopy(_opt_dict(d, "browser_policy")),
+            raw=copy.deepcopy(d),
         )
 
     def to_wire(self) -> dict[str, Any]:
@@ -985,6 +997,9 @@ class UsageRecord:
 
     provider_status: int | None = None
     not_sent: bool | None = None
+    policy_id: str | None = None
+    policy_rule: str | None = None
+    audit_policy_rules: list[str] = field(default_factory=list)
 
     @classmethod
     def from_wire(cls, data: Any) -> UsageRecord:
@@ -1016,6 +1031,9 @@ class UsageRecord:
             image_quality=_opt_str(d, "image_quality"),
             provider_limits=copy.deepcopy(_opt_dict(d, "provider_limits")),
             tool_policy_rule=_opt_str(d, "tool_policy_rule"),
+            policy_id=_opt_str(d, "policy_id"),
+            policy_rule=_opt_str(d, "policy_rule"),
+            audit_policy_rules=_str_list(d, "audit_policy_rules"),
             id=_opt_str(d, "id"),
             tenant_id=_opt_str(d, "tenant_id"),
             started_at=_opt_str(d, "started_at"),
@@ -1773,8 +1791,63 @@ def _int_list(obj: dict[str, Any], key: str) -> list[int]:
     return out
 
 
+def _opt_str_or_empty(obj: dict[str, Any], key: str) -> str:
+    val = _opt_str(obj, key)
+    return "" if val is None else val
+
+
+def _dict_str_list(obj: dict[str, Any], key: str) -> dict[str, list[str]]:
+    val = obj.get(key)
+    if val is None:
+        return {}
+    if not isinstance(val, dict):
+        raise _decode_err(f"field '{key}' must be an object")
+    out: dict[str, list[str]] = {}
+    for k, v in val.items():
+        if not isinstance(k, str):
+            raise _decode_err(f"keys of '{key}' must be strings")
+        if v is None:
+            out[k] = []
+            continue
+        if not isinstance(v, list):
+            raise _decode_err(f"values of '{key}' must be lists")
+        items: list[str] = []
+        for item in v:
+            if not isinstance(item, str):
+                raise _decode_err(f"elements of '{key}.{k}' must be strings")
+            items.append(item)
+        out[k] = items
+    return out
+
+
+def _opt_timestamp(obj: dict[str, Any], key: str) -> str | None:
+    return _opt_str(obj, key)
+
+
+def _serialize_timestamp(value: Any) -> str:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, datetime):
+        dt = value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+        return dt.isoformat().replace("+00:00", "Z")
+    raise ValueError("timestamp must be an ISO-8601 string or datetime")
+
+
+def _serialize_wire_value(val: Any) -> Any:
+    if hasattr(val, "to_wire"):
+        return val.to_wire()
+    if isinstance(val, datetime):
+        return _serialize_timestamp(val)
+    if isinstance(val, dict):
+        return {k: _serialize_wire_value(v) for k, v in val.items()}
+    if isinstance(val, list):
+        return [_serialize_wire_value(item) for item in val]
+    return copy.deepcopy(val)
+
+
 _SCALAR_PARSERS: dict[str, Any] = {
     "str": _opt_str,
+    "str_or_empty": _opt_str_or_empty,
     "int": _opt_int,
     "float": _opt_float,
     "bool": _opt_bool,
@@ -1782,9 +1855,13 @@ _SCALAR_PARSERS: dict[str, Any] = {
     "ints": _int_list,
     "dicts": _dict_list,
     "dict": _opt_dict,
+    "str_map": _str_map,
+    "dict_str_list": _dict_str_list,
+    "optional_timestamp": _opt_timestamp,
 }
 
 _LIST_KINDS = frozenset({"strs", "ints", "dicts"})
+_MAP_KINDS = frozenset({"str_map", "dict_str_list"})
 
 
 def _parse_member(d: dict[str, Any], wire: str, kind: Any) -> Any:
@@ -1838,6 +1915,12 @@ class _WireModel:
                 if kind in _LIST_KINDS:
                     if value or attr in self._ALWAYS or preserve_empty:
                         out[wire] = copy.deepcopy(list(value or []))
+                elif kind in _MAP_KINDS:
+                    if value or attr in self._ALWAYS or preserve_empty:
+                        out[wire] = copy.deepcopy(dict(value or {}))
+                elif kind == "optional_timestamp":
+                    if value is not None:
+                        out[wire] = _serialize_timestamp(value)
                 elif value is not None:
                     out[wire] = copy.deepcopy(value)
             elif value is not None:
@@ -1962,6 +2045,7 @@ class Budget(_WireModel):
     windows: list[BudgetWindowSpec] | None = field(default_factory=list)
     partition: str | None = None
     override_group: str | None = None
+    counter_scope: str | None = None
     precedence: int | None = None
     include_agent_calls: bool | None = None
     include_skill_calls: bool | None = None
@@ -1970,6 +2054,7 @@ class Budget(_WireModel):
         "windows": ("windows", [BudgetWindowSpec]),
         "partition": ("partition", "str"),
         "override_group": ("override_group", "str"),
+        "counter_scope": ("counter_scope", "str"),
         "precedence": ("precedence", "int"),
         "include_agent_calls": ("include_agent_calls", "bool"),
         "include_skill_calls": ("include_skill_calls", "bool"),
@@ -2868,3 +2953,443 @@ class AccessPointCallerView:
             _req_str(endpoint, "kind")
             _req_str(endpoint, "url")
         return cls(id=_req_str(d, "id"), display_name=_opt_str(d, "display_name") or (_opt_str(spec, "display_name") if spec else None), endpoints=copy.deepcopy(endpoints))
+
+
+# ---- access policies ----
+
+
+AccessPolicyGroupRef = GroupRef
+
+
+@dataclass(frozen=True)
+class AccessPolicyScope(_WireModel):
+    """Where an access policy applies: ``tenant``, ``access_point``, ``model_surface``, or ``tool_connection``."""
+
+    kind: str = ""
+    id: str | None = None
+    raw: dict[str, Any] = _raw_field()
+    _FIELDS = {"kind": ("kind", "str_or_empty"), "id": ("id", "str")}
+
+
+@dataclass(frozen=True)
+class AccessPolicySubjectSpec(_WireModel):
+    """Selectors matching verified callers on a policy or rule."""
+
+    any: bool | None = None
+    principals: list[str] = _list_field()
+    subjects: list[str] = _list_field()
+    groups: list[AccessPolicyGroupRef] = _list_field()
+    roles: list[str] = _list_field()
+    workloads: list[str] = _list_field()
+    scopes: list[str] = _list_field()
+    raw: dict[str, Any] = _raw_field()
+    _FIELDS = {
+        "any": ("any", "bool"),
+        "principals": ("principals", "strs"),
+        "subjects": ("subjects", "strs"),
+        "groups": ("groups", [AccessPolicyGroupRef]),
+        "roles": ("roles", "strs"),
+        "workloads": ("workloads", "strs"),
+        "scopes": ("scopes", "strs"),
+    }
+
+
+@dataclass(frozen=True)
+class AccessPolicyTargetSpec(_WireModel):
+    """Selectors matching target models, surfaces, tools, skills, or agents."""
+
+    any: bool | None = None
+    models: list[str] = _list_field()
+    native_models: list[str] = _list_field()
+    providers: list[str] = _list_field()
+    surfaces: list[str] = _list_field()
+    protocols: list[str] = _list_field()
+    operations: list[str] = _list_field()
+    model_labels: dict[str, list[str]] = field(default_factory=dict)
+    connections: list[str] = _list_field()
+    tools: list[str] = _list_field()
+    tool_sets: list[str] = _list_field()
+    skills: list[str] = _list_field()
+    agents: list[str] = _list_field()
+    access_points: list[str] = _list_field()
+    raw: dict[str, Any] = _raw_field()
+    _FIELDS = {
+        "any": ("any", "bool"),
+        "models": ("models", "strs"),
+        "native_models": ("native_models", "strs"),
+        "providers": ("providers", "strs"),
+        "surfaces": ("surfaces", "strs"),
+        "protocols": ("protocols", "strs"),
+        "operations": ("operations", "strs"),
+        "model_labels": ("model_labels", "dict_str_list"),
+        "connections": ("connections", "strs"),
+        "tools": ("tools", "strs"),
+        "tool_sets": ("tool_sets", "strs"),
+        "skills": ("skills", "strs"),
+        "agents": ("agents", "strs"),
+        "access_points": ("access_points", "strs"),
+    }
+
+
+@dataclass(frozen=True)
+class AccessPolicyRule(_WireModel):
+    """A single structured and optional CEL rule inside an access policy."""
+
+    id: str | None = None
+    description: str | None = None
+    planes: list[str] = _list_field()
+    effect: str | None = None
+    subjects: AccessPolicySubjectSpec | None = None
+    except_subjects: AccessPolicySubjectSpec | None = None
+    targets: AccessPolicyTargetSpec | None = None
+    when: str | None = None
+    message: str | None = None
+    expires_at: str | None = None
+    raw: dict[str, Any] = _raw_field()
+    _FIELDS = {
+        "id": ("id", "str"),
+        "description": ("description", "str"),
+        "planes": ("planes", "strs"),
+        "effect": ("effect", "str"),
+        "subjects": ("subjects", AccessPolicySubjectSpec),
+        "except_subjects": ("except", AccessPolicySubjectSpec),
+        "targets": ("targets", AccessPolicyTargetSpec),
+        "when": ("when", "str"),
+        "message": ("message", "str"),
+        "expires_at": ("expires_at", "optional_timestamp"),
+    }
+
+
+@dataclass(frozen=True)
+class AccessPolicy(_WireModel):
+    """Tenant-scoped, fail-closed, multi-plane access policy specification."""
+
+    id: str | None = None
+    description: str | None = None
+    scope: AccessPolicyScope | None = None
+    planes: list[str] = _list_field()
+    mode: str | None = None
+    default_effect: str | None = None
+    subjects: AccessPolicySubjectSpec | None = None
+    rules: list[AccessPolicyRule] = _list_field()
+    expires_at: str | None = None
+    raw: dict[str, Any] = _raw_field()
+    _FIELDS = {
+        "id": ("id", "str"),
+        "description": ("description", "str"),
+        "scope": ("scope", AccessPolicyScope),
+        "planes": ("planes", "strs"),
+        "mode": ("mode", "str"),
+        "default_effect": ("default_effect", "str"),
+        "subjects": ("subjects", AccessPolicySubjectSpec),
+        "rules": ("rules", [AccessPolicyRule]),
+        "expires_at": ("expires_at", "optional_timestamp"),
+    }
+
+
+@dataclass(frozen=True)
+class AccessPolicyRecord:
+    """Stored access policy record with optimistic concurrency revision."""
+
+    id: str
+    revision: int
+    spec: AccessPolicy
+    tenant_id: str | None = None
+    kind: str | None = None
+    raw: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
+
+    @classmethod
+    def from_wire(cls, data: Any) -> AccessPolicyRecord:
+        d = _expect_dict(data, "access_policy_record")
+        rec_id = _req_str(d, "id")
+        rev = _req_int(d, "revision")
+        spec_raw = d.get("spec")
+        if spec_raw is None:
+            raise _decode_err("missing required object field 'spec'")
+        return cls(
+            id=rec_id,
+            revision=rev,
+            spec=AccessPolicy.from_wire(spec_raw),
+            tenant_id=_opt_str(d, "tenant_id"),
+            kind=_opt_str(d, "kind"),
+            raw=copy.deepcopy(d),
+        )
+
+
+@dataclass(frozen=True)
+class AccessPolicyRecordPage:
+    """Page of access policy records with optional pagination cursor."""
+
+    records: list[AccessPolicyRecord] = field(default_factory=list)
+    next_cursor: str | None = None
+    scanned: int | None = None
+    raw: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
+
+    @classmethod
+    def from_wire(cls, data: Any) -> AccessPolicyRecordPage:
+        d = _expect_dict(data, "access_policy_record_page")
+        recs_raw = d.get("records")
+        records: list[AccessPolicyRecord] = []
+        if recs_raw is not None:
+            for item in _expect_list(recs_raw, "records"):
+                records.append(AccessPolicyRecord.from_wire(item))
+        next_cursor = _opt_str(d, "next_cursor")
+        if next_cursor == "":
+            next_cursor = None
+        return cls(
+            records=records,
+            next_cursor=next_cursor,
+            scanned=_opt_int(d, "scanned"),
+            raw=copy.deepcopy(d),
+        )
+
+
+@dataclass(frozen=True)
+class AccessPolicyDecision(_WireModel):
+    """Outcome of evaluating a single access policy or rule."""
+
+    allowed: bool | None = None
+    decision: str | None = None
+    class_: str | None = None
+    reason: str | None = None
+    policy_id: str | None = None
+    rule_id: str | None = None
+    mode: str | None = None
+    scope: AccessPolicyScope | None = None
+    message: str | None = None
+    error: str | None = None
+    raw: dict[str, Any] = _raw_field()
+    _FIELDS = {
+        "allowed": ("allowed", "bool"),
+        "decision": ("decision", "str"),
+        "class_": ("class", "str"),
+        "reason": ("reason", "str"),
+        "policy_id": ("policy_id", "str"),
+        "rule_id": ("rule_id", "str"),
+        "mode": ("mode", "str"),
+        "scope": ("scope", AccessPolicyScope),
+        "message": ("message", "str"),
+        "error": ("error", "str"),
+    }
+
+    @property
+    def error_class(self) -> str | None:
+        return self.class_
+
+
+@dataclass(frozen=True)
+class AccessPolicyStackDecision(_WireModel):
+    """Outcome of evaluating a hierarchical access-policy stack."""
+
+    allowed: bool | None = None
+    decision: str | None = None
+    class_: str | None = None
+    reason: str | None = None
+    policy_id: str | None = None
+    rule_id: str | None = None
+    scope: AccessPolicyScope | None = None
+    message: str | None = None
+    error: str | None = None
+    evaluated: int | None = None
+    matched: list[AccessPolicyDecision] = _list_field()
+    audit_hits: list[AccessPolicyDecision] = _list_field()
+    raw: dict[str, Any] = _raw_field()
+    _FIELDS = {
+        "allowed": ("allowed", "bool"),
+        "decision": ("decision", "str"),
+        "class_": ("class", "str"),
+        "reason": ("reason", "str"),
+        "policy_id": ("policy_id", "str"),
+        "rule_id": ("rule_id", "str"),
+        "scope": ("scope", AccessPolicyScope),
+        "message": ("message", "str"),
+        "error": ("error", "str"),
+        "evaluated": ("evaluated", "int"),
+        "matched": ("matched", [AccessPolicyDecision]),
+        "audit_hits": ("audit_hits", [AccessPolicyDecision]),
+    }
+
+    @property
+    def error_class(self) -> str | None:
+        return self.class_
+
+
+@dataclass(frozen=True)
+class AccessPolicyModelFacts(_WireModel):
+    """Target model metadata evaluated during access-policy projection."""
+
+    id: str | None = None
+    alias: str | None = None
+    native_model: str | None = None
+    provider: str | None = None
+    protocol: str | None = None
+    operation: str | None = None
+    surface_id: str | None = None
+    labels: dict[str, str] = field(default_factory=dict)
+    raw: dict[str, Any] = _raw_field()
+    _FIELDS = {
+        "id": ("id", "str"),
+        "alias": ("alias", "str"),
+        "native_model": ("native_model", "str"),
+        "provider": ("provider", "str"),
+        "protocol": ("protocol", "str"),
+        "operation": ("operation", "str"),
+        "surface_id": ("surface_id", "str"),
+        "labels": ("labels", "str_map"),
+    }
+
+
+@dataclass(frozen=True)
+class AccessPolicyProjectedModel(_WireModel):
+    """Projected access-policy outcome for one model under a caller group."""
+
+    model: AccessPolicyModelFacts | None = None
+    allowed: bool | None = None
+    conditional: bool | None = None
+    class_: str | None = None
+    reason: str | None = None
+    policy_id: str | None = None
+    rule_id: str | None = None
+    scope: AccessPolicyScope | None = None
+    message: str | None = None
+    raw: dict[str, Any] = _raw_field()
+    _FIELDS = {
+        "model": ("model", AccessPolicyModelFacts),
+        "allowed": ("allowed", "bool"),
+        "conditional": ("conditional", "bool"),
+        "class_": ("class", "str"),
+        "reason": ("reason", "str"),
+        "policy_id": ("policy_id", "str"),
+        "rule_id": ("rule_id", "str"),
+        "scope": ("scope", AccessPolicyScope),
+        "message": ("message", "str"),
+    }
+
+    @property
+    def error_class(self) -> str | None:
+        return self.class_
+
+
+@dataclass(frozen=True)
+class AccessPolicyGroupProjection(_WireModel):
+    """Effective allowed and denied models for one group on an access point."""
+
+    group: AccessPolicyGroupRef | None = None
+    allowed: list[AccessPolicyProjectedModel] = _list_field()
+    denied: list[AccessPolicyProjectedModel] = _list_field()
+    raw: dict[str, Any] = _raw_field()
+    _FIELDS = {
+        "group": ("group", AccessPolicyGroupRef),
+        "allowed": ("allowed", [AccessPolicyProjectedModel]),
+        "denied": ("denied", [AccessPolicyProjectedModel]),
+    }
+
+
+@dataclass(frozen=True)
+class AccessPolicyExplainRequest:
+    """Dry-run request evaluating the tenant policy stack and an optional candidate policy."""
+
+    input: dict[str, Any] | Any = field(default_factory=dict)
+    candidate: AccessPolicy | dict[str, Any] | None = None
+    raw: dict[str, Any] = _raw_field()
+    _KEYS: ClassVar[frozenset[str]] = frozenset({"input", "candidate"})
+
+    @classmethod
+    def from_wire(cls, data: Any) -> AccessPolicyExplainRequest:
+        d = _expect_dict(data, "access_policy_explain_request")
+        _check_wire_keys(d, cls._KEYS)
+        inp = copy.deepcopy(_opt_dict(d, "input") or {})
+        cand_raw = d.get("candidate")
+        candidate = AccessPolicy.from_wire(cand_raw) if cand_raw is not None else None
+        return cls(input=inp, candidate=candidate, raw=copy.deepcopy(d))
+
+    def to_wire(self) -> dict[str, Any]:
+        if hasattr(self.input, "to_wire"):
+            inp = self.input.to_wire()
+        elif isinstance(self.input, dict):
+            inp = _serialize_wire_value(self.input)
+        else:
+            raise ValueError("input must be a dict or wire-serializable object")
+        if self.candidate is None:
+            cand = None
+        elif hasattr(self.candidate, "to_wire"):
+            cand = self.candidate.to_wire()
+        elif isinstance(self.candidate, dict):
+            cand = _serialize_wire_value(self.candidate)
+        else:
+            raise ValueError("candidate must be an AccessPolicy, dict, or None")
+        return _wire_object(self.raw, self._KEYS, {"input": inp, "candidate": cand})
+
+
+@dataclass(frozen=True)
+class AccessPolicyProjectRequest:
+    """Dry-run request computing effective allowed and denied models for a group on an access point."""
+
+    access_point_id: str = ""
+    group: AccessPolicyGroupRef | dict[str, Any] = field(default_factory=AccessPolicyGroupRef)
+    now: str | datetime | None = None
+    raw: dict[str, Any] = _raw_field()
+    _KEYS: ClassVar[frozenset[str]] = frozenset({"access_point_id", "group", "now"})
+
+    @classmethod
+    def from_wire(cls, data: Any) -> AccessPolicyProjectRequest:
+        d = _expect_dict(data, "access_policy_project_request")
+        _check_wire_keys(d, cls._KEYS)
+        grp_raw = d.get("group")
+        group = AccessPolicyGroupRef.from_wire(grp_raw) if grp_raw is not None else AccessPolicyGroupRef()
+        return cls(
+            access_point_id=_opt_str(d, "access_point_id") or "",
+            group=group,
+            now=_opt_timestamp(d, "now"),
+            raw=copy.deepcopy(d),
+        )
+
+    def to_wire(self) -> dict[str, Any]:
+        if hasattr(self.group, "to_wire"):
+            grp = self.group.to_wire()
+        elif isinstance(self.group, dict):
+            grp = _serialize_wire_value(self.group)
+        else:
+            raise ValueError("group must be an AccessPolicyGroupRef or dict")
+        now_val = _serialize_timestamp(self.now) if self.now is not None else None
+        return _wire_object(
+            self.raw,
+            self._KEYS,
+            {"access_point_id": self.access_point_id, "group": grp, "now": now_val},
+        )
+
+
+@dataclass(frozen=True)
+class AccessPolicyTestRequest:
+    """Dry-run request evaluating a saved or inline access policy against sample facts."""
+
+    input: dict[str, Any] | Any = field(default_factory=dict)
+    policy: AccessPolicy | dict[str, Any] | None = None
+    raw: dict[str, Any] = _raw_field()
+    _KEYS: ClassVar[frozenset[str]] = frozenset({"policy", "input"})
+
+    @classmethod
+    def from_wire(cls, data: Any) -> AccessPolicyTestRequest:
+        d = _expect_dict(data, "access_policy_test_request")
+        _check_wire_keys(d, cls._KEYS)
+        inp = copy.deepcopy(_opt_dict(d, "input") or {})
+        pol_raw = d.get("policy")
+        policy = AccessPolicy.from_wire(pol_raw) if pol_raw is not None else None
+        return cls(input=inp, policy=policy, raw=copy.deepcopy(d))
+
+    def to_wire(self) -> dict[str, Any]:
+        if hasattr(self.input, "to_wire"):
+            inp = self.input.to_wire()
+        elif isinstance(self.input, dict):
+            inp = _serialize_wire_value(self.input)
+        else:
+            raise ValueError("input must be a dict or wire-serializable object")
+        if self.policy is None:
+            pol = None
+        elif hasattr(self.policy, "to_wire"):
+            pol = self.policy.to_wire()
+        elif isinstance(self.policy, dict):
+            pol = _serialize_wire_value(self.policy)
+        else:
+            raise ValueError("policy must be an AccessPolicy, dict, or None")
+        return _wire_object(self.raw, self._KEYS, {"input": inp, "policy": pol})

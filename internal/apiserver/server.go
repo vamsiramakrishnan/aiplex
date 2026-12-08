@@ -2,6 +2,7 @@ package apiserver
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -17,18 +18,25 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/internal/auth"
 	"github.com/vamsiramakrishnan/aiplex/internal/catalog"
 	"github.com/vamsiramakrishnan/aiplex/internal/config"
+	"github.com/vamsiramakrishnan/aiplex/internal/connections"
 	"github.com/vamsiramakrishnan/aiplex/internal/deploy"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/internal/registry"
 	"github.com/vamsiramakrishnan/aiplex/internal/registry/sqlstore"
 	"github.com/vamsiramakrishnan/aiplex/internal/secrets"
+	"github.com/vamsiramakrishnan/aiplex/pkg/a2aprotocol"
+	"github.com/vamsiramakrishnan/aiplex/pkg/accesspolicy"
 	"github.com/vamsiramakrishnan/aiplex/pkg/alerts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/audit"
+	"github.com/vamsiramakrishnan/aiplex/pkg/egresscallout"
 	"github.com/vamsiramakrishnan/aiplex/pkg/endpointpolicy"
+	"github.com/vamsiramakrishnan/aiplex/pkg/identityplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modules"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/skillsplex"
+	"github.com/vamsiramakrishnan/aiplex/pkg/toolexec"
+	"github.com/vamsiramakrishnan/aiplex/pkg/userfederation"
 )
 
 // serverOptions are test seams. Production leaves every field zero and gets
@@ -296,7 +304,8 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 	dashH := api.NewDashboardHandler(store)
 	iamH := api.NewIAMHandler(store, wifValidator)
 	moduleRegistry := modules.NewRegistry()
-	if err := moduleRegistry.Register(&httpModule{descriptor: modules.Descriptor{Name: "identity", Version: "1.0.0", ContractVersion: modules.ContractVersion, Capabilities: []string{"identity.resolve", "identity.governance"}, APIPrefixes: []string{"/api/v1/iam/native"}, Commands: []modules.Command{{Name: "native", Description: "Govern native agent identities and registries"}}}}); err != nil {
+	identityMod := identityplex.NewModule()
+	if err := moduleRegistry.Register(&httpModule{descriptor: identityMod.Descriptor(), mount: func(chi.Router) {}, lifecycle: identityMod}); err != nil {
 		return nil, fmt.Errorf("register identity: %w", err)
 	}
 	connectedH, clientH, err := connectedHandlers(resourceStore, sm, cfg)
@@ -323,6 +332,70 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 	// Write-time and dry-run overlap detection between the two federation kinds.
 	federationH.Providers = userFederationH.Providers
 	userFederationH.Bindings = federationH.Bindings
+
+	homeTenant := cfg.TenantID
+	if homeTenant == "" && cfg.DevelopmentMode {
+		homeTenant = "development"
+	}
+	var oauthSecrets identityplex.SecretResolver
+	switch {
+	case sm != nil:
+		oauthSecrets = connections.ToolSecrets{Manager: sm}
+	case cfg.DevelopmentMode:
+		oauthSecrets = connections.DevelopmentToolSecrets{}
+	}
+	var oauthBroker *identityplex.OAuthBroker
+	if sm != nil || cfg.DevelopmentMode {
+		sessionStore, sErr := connections.NewDelegatedOAuthSessionStore(sm, cfg.DevelopmentMode)
+		if sErr != nil {
+			return nil, fmt.Errorf("delegated OAuth session store configuration failed: %w", sErr)
+		}
+		var oauthHTTP *http.Client
+		if connectedH.Runtime != nil && len(connectedH.Runtime.Config.Network.AllowedOrigins) > 0 {
+			oauthHTTP = connectedH.Runtime.HTTP
+		}
+		oauthBroker, err = identityplex.NewOAuthBroker(identityplex.OAuthBrokerConfig{
+			HTTP:                 oauthHTTP,
+			Secrets:              oauthSecrets,
+			Sessions:             sessionStore,
+			PendingStatesBackend: identityplex.NewResourcePendingStateStore(resourceStore, 0, nil),
+			AllowLoopback:        cfg.DevelopmentMode,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("delegated OAuth broker configuration failed: %w", err)
+		}
+	}
+	if connectedH.Runtime != nil {
+		connectedH.Runtime.OAuthBroker = oauthBroker
+		connectedH.Runtime.OAuthProfiles = func(pctx context.Context, tenant, profileRef string) (identityplex.OAuthProfile, error) {
+			rec, gErr := resourceStore.Get(pctx, tenant, identityplex.KindOAuthProfile, profileRef)
+			if gErr != nil {
+				return identityplex.OAuthProfile{}, gErr
+			}
+			var prof identityplex.OAuthProfile
+			if uErr := json.Unmarshal(rec.Spec, &prof); uErr != nil {
+				return identityplex.OAuthProfile{}, uErr
+			}
+			if prof.ID == "" {
+				prof.ID = rec.ID
+			}
+			return identityplex.NormalizeOAuthProfileWithOptions(rec.ID, prof, cfg.DevelopmentMode)
+		}
+	}
+	identityH := &api.IdentityPlexHandler{
+		Store:         resourceStore,
+		Broker:        oauthBroker,
+		Tenant:        connectedH.Tenant,
+		Development:   cfg.DevelopmentMode,
+		DefaultTenant: homeTenant,
+		HydraEnabled:  cfg.HydraAdminURL != "" && !(cfg.DevelopmentMode && os.Getenv("HYDRA_ADMIN_URL") == ""),
+		PublicURL:     cfg.PublicURL,
+		ListUserProviders: func(lctx context.Context, tenant string) ([]userfederation.Provider, error) {
+			return userFederationH.Providers.List(lctx, tenant)
+		},
+	}
+	egressH := api.NewEgressCalloutHandlerWithBackend(connectedH, egresscallout.NewResourceReservationStore(resourceStore))
+
 	usageH := configureUsageLedger(store, cfg, connectedH, llmH)
 	otlpH, err := configureUsageTelemetry(store, cfg, usageH, connectedH, &s.closers)
 	if err != nil {
@@ -333,6 +406,7 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 	if err != nil {
 		return nil, fmt.Errorf("quota module configuration failed: %w", err)
 	}
+	connectedH.AttachBudgetAdjustments()
 	availableModules := builtinModules(llmH, a2aH, skillsH)
 	extendConnectedModules(availableModules, connectedH, clientH)
 	if quotaRuntime != nil {
@@ -382,10 +456,6 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 		}
 	})
 
-	homeTenant := cfg.TenantID
-	if homeTenant == "" && cfg.DevelopmentMode {
-		homeTenant = "development"
-	}
 	enabledModuleNames := make([]string, 0, len(enabledModules))
 	for _, m := range enabledModules {
 		enabledModuleNames = append(enabledModuleNames, m.descriptor.Name)
@@ -484,6 +554,12 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 	alertsH.Dispatcher = alertsDispatcher
 	s.closers = append(s.closers, alertsDispatcher.Close)
 
+	alertsSink := alerts.NewDeduplicatingSink(alertsDispatcher, 30*time.Second)
+	connectedH.Alerts = alertsSink
+	connectedH.MCPSessions = toolexec.NewResourceSessionStore(resourceStore)
+	a2aGatewayH := api.NewA2AGatewayHandler(connectedH, a2aprotocol.NewResourceTaskStore(resourceStore))
+	marketplaceH := api.NewMarketplaceHandler(connectedH, usageH.Ledger)
+
 	priceCatalogH := &api.PriceCatalogHandler{
 		Store:  resourceStore,
 		Tenant: connectedH.Tenant,
@@ -498,6 +574,9 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 		EnabledModules:  enabledModuleNames,
 		IAPAudienceHint: cfg.IAPAudience,
 		Probes:          subsystemProbes,
+		ProjectAccessPoint: func(ctx context.Context, tenant, apID string, group accesspolicy.GroupRef) (accesspolicy.GroupProjection, error) {
+			return connectedH.ProjectAccessPointForGroup(ctx, tenant, apID, group, time.Now().UTC())
+		},
 	}
 	iamH.Tenant = connectedH.Tenant
 	iamH.HomeTenant = homeTenant
@@ -556,6 +635,7 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 	default:
 		log.Info().Strs("origins", corsOrigins).Msg("CORS restricted to configured origins")
 	}
+	r.Use(connectedH.AccessPointBrowserPreflight())
 	if cfg.DevelopmentMode {
 		r.Use(api.DevelopmentCORS(corsOrigins...))
 	} else {
@@ -619,6 +699,7 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 		}
 		healthH.Readiness(w, r.WithContext(probe))
 	})
+	identityH.MountRoot(r) // public GET /.well-known/aiplex-auth
 	// Prometheus text exposition for an in-cluster scraper: a shared-secret
 	// internal route (route_policy.go) that the gateway does not publish.
 	metrics := opts.metrics
@@ -652,6 +733,7 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 		r.Get("/agents/{clientId}/permissions", agentH.GetPermissions)
 		federationH.Mount(r)     // cross-cloud agent identity presets, bindings, plans, verify
 		userFederationH.Mount(r) // workforce user identity providers, plans, verify
+		identityH.MountAPI(r)    // IdentityPlex delegated OAuth profiles and sessions
 
 		for _, module := range enabledModules {
 			module.mount(r)
@@ -659,18 +741,21 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 		r.Get("/modules", moduleDiscovery(moduleRegistry))
 		r.Get("/modules/capabilities", capabilityDiscovery(moduleRegistry, runtime, availableModules, k8sClient, runsH))
 		mountUsageLedger(r, usageH, connectedH, priceCatalogH)
-		mountHookPolicies(r, connectedH) // /api/v1/hooks/policies
-		connectedH.MountAccessPoints(r)  // /api/v1/access-points
-		connectedH.MountBudgets(r)       // /api/v1/budgets
-		connectedH.MountFleet(r)         // /api/v1/fleet/*
-		tenantsH.Mount(r)                // /api/v1/tenant, /api/v1/tenants*
-		auditH.Mount(r)                  // /api/v1/audit, /api/v1/audit/export
-		alertsH.Mount(r)                 // /api/v1/alerts/*
-		integrationsH.MountAPI(r)        // /api/v1/integrations/*, /api/v1/identity/discover, /api/v1/platform/posture
+		mountHookPolicies(r, connectedH)   // /api/v1/hooks/policies
+		mountAccessPolicies(r, connectedH) // /api/v1/policies
+		connectedH.MountAccessPoints(r)    // /api/v1/access-points
+		connectedH.MountBudgets(r)         // /api/v1/budgets
+		connectedH.MountFleet(r)           // /api/v1/fleet/*
+		egressH.MountAPI(r)                // /api/v1/egress/*
+		tenantsH.Mount(r)                  // /api/v1/tenant, /api/v1/tenants*
+		auditH.Mount(r)                    // /api/v1/audit, /api/v1/audit/export
+		alertsH.Mount(r)                   // /api/v1/alerts/*
+		integrationsH.MountAPI(r)          // /api/v1/integrations/*, /api/v1/identity/discover, /api/v1/platform/posture
 		// Single-pane overview: /api/v1/overview
 		overviewH := api.NewOverviewHandler(connectedH, usageH.Ledger, store, federationH.Bindings)
 		overviewH.Retention = cfg.EffectiveUsageRetention()
 		overviewH.Mount(r)
+		marketplaceH.MountAPI(r) // /api/v1/marketplace, /api/v1/marketplace/analytics
 
 		// Dashboard — unified observability
 		r.Route("/dashboard", func(r chi.Router) {
@@ -796,8 +881,8 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 		r.With(api.RequireIdentity(cfg.DevelopmentMode)).Get("/v0.1/servers", catalogH.List)
 	}
 
-	// Access points: /ap/{id}/… model, MCP, catalog and skill endpoints.
-	connectedH.MountAccessPointEndpoints(r)
+	// Access points: /ap/{id}/… model, MCP, catalog, skill, and A2A protocol endpoints.
+	connectedH.MountAccessPointEndpoints(r, a2aGatewayH.MountAP)
 
 	// OTLP receiver for harness telemetry: /otlp/v1/{logs,metrics,traces}.
 	// Any verified caller may report its own telemetry (route_policy.go).

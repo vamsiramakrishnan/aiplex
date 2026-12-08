@@ -1,0 +1,36 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "aiplex_base_url": {
+      "type": "string",
+      "title": "AIPlex Base URL",
+      "description": "Enterprise AIPlex control-plane or access-point HTTPS URL configured by MDM."
+    },
+    "access_point_id": {
+      "type": "string",
+      "title": "Access Point ID",
+      "description": "AIPlex access point identifier associated with this managed browser policy."
+    },
+    "egress_callout_url": {
+      "type": "string",
+      "title": "Egress Callout URL",
+      "description": "AIPlex egress evaluation base URL (HTTPS or loopback HTTP for local development). Requests post to <egress_callout_url>/evaluate."
+    },
+    "mode": {
+      "type": "string",
+      "title": "Integration Mode",
+      "enum": ["managed-egress", "gateway-bridge"],
+      "description": "Whether browser traffic is routed through a managed SWP/egress proxy (managed-egress) or companion-enabled AIPlex web access point (gateway-bridge)."
+    },
+    "allowed_workspace_domains": {
+      "type": "array",
+      "title": "Allowed Workspace Domains",
+      "description": "Permitted Google Workspace domains aligned with Chrome/Edge AllowedDomainsForApps.",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}

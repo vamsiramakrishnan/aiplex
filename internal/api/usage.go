@@ -50,7 +50,7 @@ func NewUsageHandler(ledger usageledger.Store, tenant TenantResolver, developmen
 var traceIDPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
 var (
-	usageFilterParams  = []string{"plane", "provider", "resource_id", "operation", "model_id", "tool_name", "skill", "resource_digest", "actor_id", "principal_id", "client_id", "access_point_id", "caller_kind", "budget_id", "status", "source", "error_class", "usage_bound", "batch", "harness", "hook_decision", "cost_basis", "request_id", "client_request_id", "parent_request_id", "trace_id", "since", "until"}
+	usageFilterParams  = []string{"plane", "provider", "resource_id", "operation", "model_id", "tool_name", "skill", "resource_digest", "actor_id", "principal_id", "client_id", "access_point_id", "caller_kind", "budget_id", "status", "source", "error_class", "policy_id", "policy_rule", "usage_bound", "batch", "harness", "hook_decision", "cost_basis", "request_id", "client_request_id", "parent_request_id", "trace_id", "since", "until"}
 	usageListParams    = append(append([]string{}, usageFilterParams...), "limit", "cursor")
 	usageSummaryParams = append(append([]string{}, usageFilterParams...), "group_by", "by", "bucket", "merge_sources", "feedback")
 )
@@ -139,8 +139,8 @@ func parseUsageFilter(r *http.Request, allowed []string) (usageledger.Filter, er
 		ActorID: values.Get("actor_id"), PrincipalID: values.Get("principal_id"), ClientID: values.Get("client_id"),
 		AccessPointID: values.Get("access_point_id"), CallerKind: values.Get("caller_kind"),
 		BudgetID: values.Get("budget_id"), Status: values.Get("status"), Source: values.Get("source"),
-		ErrorClass: values.Get("error_class"), UsageBound: values.Get("usage_bound"),
-		Harness: values.Get("harness"), HookDecision: values.Get("hook_decision"), CostBasis: values.Get("cost_basis"),
+		ErrorClass: values.Get("error_class"), PolicyID: values.Get("policy_id"), PolicyRule: values.Get("policy_rule"),
+		UsageBound: values.Get("usage_bound"), Harness: values.Get("harness"), HookDecision: values.Get("hook_decision"), CostBasis: values.Get("cost_basis"),
 		RequestID: values.Get("request_id"), ClientRequestID: values.Get("client_request_id"),
 		ParentRequestID: values.Get("parent_request_id"), TraceID: values.Get("trace_id"),
 	}
@@ -163,9 +163,9 @@ func parseUsageFilter(r *http.Request, allowed []string) (usageledger.Filter, er
 		return f, errors.New("status must be ok, error, denied or unknown")
 	}
 	switch f.Source {
-	case "", usageledger.SourceManaged, usageledger.SourceReported:
+	case "", usageledger.SourceManaged, usageledger.SourceReported, usageledger.SourceEgressCallout:
 	default:
-		return f, errors.New("source must be managed or reported")
+		return f, errors.New("source must be managed, reported or egress_callout")
 	}
 	switch f.CostBasis {
 	case "", usageledger.BasisSettled, usageledger.BasisEstimated, usageledger.BasisReported, usageledger.BasisCached, usageledger.BasisUnknown:
@@ -262,7 +262,8 @@ func (h *UsageHandler) ListRecords(w http.ResponseWriter, r *http.Request) {
 
 // resolveRecord resolves a visible usage record by internal Record.ID ("ul_...")
 // or, when Get returns ErrNotFound and id is a valid RequestID ("req-..."), by
-// RequestID (falling back to ParentRequestID), preferring SourceManaged records.
+// RequestID (falling back to ParentRequestID), preferring authoritative managed
+// records over reported records.
 func (h *UsageHandler) resolveRecord(ctx context.Context, tenant, id string, visibility []string) (usageledger.Record, error) {
 	record, err := h.Ledger.Get(ctx, tenant, id)
 	if err == nil {
@@ -285,7 +286,7 @@ func (h *UsageHandler) resolveRecord(ctx context.Context, tenant, id string, vis
 				best = r
 				continue
 			}
-			if best.Source != usageledger.SourceManaged && r.Source == usageledger.SourceManaged {
+			if !usageledger.IsAuthoritativeManagedSource(best.Source) && usageledger.IsAuthoritativeManagedSource(r.Source) {
 				best = r
 				continue
 			}

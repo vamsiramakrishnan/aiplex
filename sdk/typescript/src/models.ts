@@ -345,16 +345,17 @@ export function parseWhoami(value: unknown): Whoami {
 }
 
 // These canonical sets are checked against the server-derived wire schema.
-const BACKEND_KEYS = new Set(["surface_ref", "native_model", "weight", "priority"]);
+const BACKEND_KEYS = new Set(["surface_ref", "native_model", "bridge", "weight", "priority"]);
 const CACHE_KEYS = new Set(["ttl", "scope", "max_entry_bytes"]);
-const MODEL_KEYS = new Set(["name", "surface_ref", "native_model", "backends", "routing", "cache"]);
+const MODEL_KEYS = new Set(["name", "surface_ref", "native_model", "bridge", "backends", "routing", "cache"]);
+const BROWSER_POLICY_KEYS = new Set(["allowed_origins", "allow_credentials", "max_age_seconds"]);
 const TOOL_KEYS = new Set(["connection_ref", "expose", "rules"]);
 const SKILL_KEYS = new Set(["instance_ref"]);
 const AGENT_KEYS = new Set(["name", "connection_ref"]);
 const ACCESS_POINT_KEYS = new Set([
   "id", "display_name", "caller_kinds", "subjects", "models", "tools", "skills", "agents", "qos",
   "min_skill_trust_tier", "min_agent_trust_tier", "skill_rules", "agent_rules", "project", "labels",
-  "telemetry_ack_verbs", "max_telemetry_body_bytes",
+  "telemetry_ack_verbs", "max_telemetry_body_bytes", "browser_policy",
 ]);
 
 function checkWireKeys(obj: Record<string, unknown>, keys: ReadonlySet<string>): void {
@@ -384,6 +385,7 @@ function wireList(raw: Record<string, unknown> | undefined, key: string, values:
 export interface RoutingBackend {
   surfaceRef: string | null;
   nativeModel: string | null;
+  bridge?: string | null;
   weight?: number | null;
   priority?: number | null;
   raw?: Record<string, unknown>;
@@ -395,13 +397,14 @@ export function parseRoutingBackend(value: unknown): RoutingBackend {
   return {
     surfaceRef: optString(obj, "surface_ref", "RoutingBackend"),
     nativeModel: optString(obj, "native_model", "RoutingBackend"),
+    bridge: optString(obj, "bridge", "RoutingBackend"),
     weight: optInt(obj, "weight", "RoutingBackend"), priority: optInt(obj, "priority", "RoutingBackend"),
     raw: structuredClone(obj),
   };
 }
 
 function toWireRoutingBackend(b: RoutingBackend): Record<string, unknown> {
-  return wireObject(b.raw, BACKEND_KEYS, { surface_ref: b.surfaceRef, native_model: b.nativeModel, weight: b.weight, priority: b.priority });
+  return wireObject(b.raw, BACKEND_KEYS, { surface_ref: b.surfaceRef, native_model: b.nativeModel, bridge: b.bridge, weight: b.weight, priority: b.priority });
 }
 
 /** Exact-match response cache (off unless present). */
@@ -412,11 +415,31 @@ export interface ResponseCacheConfig {
   raw?: Record<string, unknown>;
 }
 
+/** Opt-in CORS and browser access rules attached to an access point. */
+export interface AccessPointBrowserPolicy {
+  allowedOrigins?: string[];
+  allowCredentials?: boolean | null;
+  maxAgeSeconds?: number | null;
+  raw?: Record<string, unknown>;
+}
+
+export function parseAccessPointBrowserPolicy(value: unknown): AccessPointBrowserPolicy {
+  const obj = asObject(value, "AccessPointBrowserPolicy");
+  checkWireKeys(obj, BROWSER_POLICY_KEYS);
+  return {
+    allowedOrigins: stringList(obj, "allowed_origins", "AccessPointBrowserPolicy"),
+    allowCredentials: optBoolean(obj, "allow_credentials", "AccessPointBrowserPolicy"),
+    maxAgeSeconds: optInt(obj, "max_age_seconds", "AccessPointBrowserPolicy"),
+    raw: structuredClone(obj),
+  };
+}
+
 /** A named single-backend or routed model, including opaque extensions. */
 export interface AccessPointModel {
   name: string | null;
   surfaceRef: string | null;
   nativeModel: string | null;
+  bridge?: string | null;
   backends?: RoutingBackend[];
   routing?: Record<string, unknown> | null;
   cache?: ResponseCacheConfig | null;
@@ -431,6 +454,7 @@ export function parseAccessPointModel(value: unknown): AccessPointModel {
   return {
     name: optString(obj, "name", "AccessPointModel"), surfaceRef: optString(obj, "surface_ref", "AccessPointModel"),
     nativeModel: optString(obj, "native_model", "AccessPointModel"),
+    bridge: optString(obj, "bridge", "AccessPointModel"),
     backends: objectList(obj, "backends", "AccessPointModel").map(parseRoutingBackend),
     routing: structuredClone(optObject(obj, "routing", "AccessPointModel")),
     cache: cache ? { ttl: optString(cache, "ttl", "cache"), scope: optString(cache, "scope", "cache"),
@@ -498,6 +522,7 @@ export interface AccessPointSpec {
   /** Empty, null and omission use the server's configured default verbs. */
   telemetryAckVerbs?: string[] | null;
   maxTelemetryBodyBytes?: number | null;
+  browserPolicy?: AccessPointBrowserPolicy | null;
   raw?: Record<string, unknown>;
 }
 
@@ -505,6 +530,7 @@ export function parseAccessPointSpec(value: unknown): AccessPointSpec {
   const obj = asObject(value, "AccessPointSpec");
   assertCanonicalSpecification('AccessPoint', obj);
   checkWireKeys(obj, ACCESS_POINT_KEYS);
+  const browserPolicy = optObject(obj, "browser_policy", "AccessPointSpec");
   return {
     id: reqString(obj, "id", "AccessPointSpec"), displayName: optString(obj, "display_name", "AccessPointSpec"),
     callerKinds: stringList(obj, "caller_kinds", "AccessPointSpec"), subjects: structuredClone(optObject(obj, "subjects", "AccessPointSpec")),
@@ -519,14 +545,16 @@ export function parseAccessPointSpec(value: unknown): AccessPointSpec {
     qos: structuredClone(optObject(obj, "qos", "AccessPointSpec")), project: optString(obj, "project", "AccessPointSpec"),
     labels: obj["labels"] == null ? null : stringMap(obj, "labels", "AccessPointSpec"),
     telemetryAckVerbs: obj["telemetry_ack_verbs"] == null ? null : stringList(obj, "telemetry_ack_verbs", "AccessPointSpec"),
-    maxTelemetryBodyBytes: optInt(obj, "max_telemetry_body_bytes", "AccessPointSpec"), raw: structuredClone(obj),
+    maxTelemetryBodyBytes: optInt(obj, "max_telemetry_body_bytes", "AccessPointSpec"),
+    browserPolicy: browserPolicy ? parseAccessPointBrowserPolicy(browserPolicy) : null,
+    raw: structuredClone(obj),
   };
 }
 
 /** Full replacement, preserving extensions without restoring cleared policy. */
 export function toWireAccessPointSpec(spec: AccessPointSpec): Record<string, unknown> {
   const models = spec.models?.map((m) => wireObject(m.raw, MODEL_KEYS, {
-    name: m.name, surface_ref: m.surfaceRef, native_model: m.nativeModel,
+    name: m.name, surface_ref: m.surfaceRef, native_model: m.nativeModel, bridge: m.bridge,
     backends: wireList(m.raw, "backends", m.backends?.map(toWireRoutingBackend)), routing: m.routing,
     cache: m.cache ? wireObject(m.cache.raw, CACHE_KEYS, { ttl: m.cache.ttl, scope: m.cache.scope, max_entry_bytes: m.cache.maxEntryBytes }) : null,
   }));
@@ -543,6 +571,13 @@ export function toWireAccessPointSpec(spec: AccessPointSpec): Record<string, unk
     skill_rules: wireList(spec.raw, "skill_rules", spec.skillRules), agent_rules: wireList(spec.raw, "agent_rules", spec.agentRules),
     qos: spec.qos, project: spec.project, labels: spec.labels,
     telemetry_ack_verbs: spec.telemetryAckVerbs, max_telemetry_body_bytes: spec.maxTelemetryBodyBytes,
+    browser_policy: spec.browserPolicy
+      ? wireObject(spec.browserPolicy.raw, BROWSER_POLICY_KEYS, {
+          allowed_origins: wireList(spec.browserPolicy.raw, "allowed_origins", spec.browserPolicy.allowedOrigins),
+          allow_credentials: spec.browserPolicy.allowCredentials,
+          max_age_seconds: spec.browserPolicy.maxAgeSeconds,
+        })
+      : spec.browserPolicy,
   });
   assertCanonicalSpecification('AccessPoint', result);
   return result;
@@ -974,6 +1009,10 @@ export interface UsageRecord {
   imageQuality?: string | null;
   providerLimits?: Record<string, unknown> | null;
   toolPolicyRule?: string | null;
+  notSent?: boolean | null;
+  policyId?: string | null;
+  policyRule?: string | null;
+  auditPolicyRules?: string[];
   raw: Record<string, unknown>;
 }
 
@@ -1043,6 +1082,10 @@ export function parseUsageRecord(value: unknown): UsageRecord {
     imageQuality: optString(obj, "image_quality", "UsageRecord"),
     providerLimits: optObject(obj, "provider_limits", "UsageRecord"),
     toolPolicyRule: optString(obj, "tool_policy_rule", "UsageRecord"),
+    notSent: optBoolean(obj, "not_sent", "UsageRecord"),
+    policyId: optString(obj, "policy_id", "UsageRecord"),
+    policyRule: optString(obj, "policy_rule", "UsageRecord"),
+    auditPolicyRules: stringList(obj, "audit_policy_rules", "UsageRecord"),
     id: reqString(obj, "id", "UsageRecord"),
     tenantId: optString(obj, "tenant_id", "UsageRecord"),
     startedAt: optString(obj, "started_at", "UsageRecord"),
@@ -1883,6 +1926,7 @@ export {
   reqInt,
   reqString,
   stringList,
+  stringMap,
 };
 
 /** Fail closed on malformed or contradictory availability metadata. */

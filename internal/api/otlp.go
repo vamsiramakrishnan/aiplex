@@ -333,9 +333,11 @@ func (h *OTLPHandler) Logs(w http.ResponseWriter, r *http.Request) {
 	h.succeed(w, req, res.Rejected, message)
 }
 
-// Metrics accepts an OTLP metrics export. Metrics are not recorded: events
-// are the source of truth for usage, and a counter cannot be added to them
-// without counting a request twice. They are forwarded when forwarding is on.
+// Metrics accepts an OTLP metrics export. LLM token/cost/request metrics and
+// cumulative counters are never recorded (events are the source of truth so a
+// request cannot be counted twice). Only strictly allowlisted Delta skill
+// counters (codex.skill.injected) become PlaneSkills SourceReported records;
+// unrecorded metrics are forwarded when forwarding is on.
 // POST /otlp/v1/metrics
 func (h *OTLPHandler) Metrics(w http.ResponseWriter, r *http.Request) {
 	req, ok := h.prepare(w, r, otlpingest.SignalMetrics)
@@ -346,17 +348,50 @@ func (h *OTLPHandler) Metrics(w http.ResponseWriter, r *http.Request) {
 	if !h.decode(w, r, req, &export) {
 		return
 	}
-	total := 0
-	for _, rm := range export.GetResourceMetrics() {
-		for _, sm := range rm.GetScopeMetrics() {
-			total += len(sm.GetMetrics())
-		}
-	}
+	total := otlpingest.CountMetricDataPoints(&export)
 	if !h.admitCount(w, r, req, total) {
 		return
 	}
-	h.passThrough(r, req, &export, total)
-	h.succeed(w, req, 0, "")
+	now := time.Now()
+	if h.Now != nil {
+		now = h.Now()
+	}
+	res := otlpingest.MapMetrics(&export, req.sender, now, h.Retention)
+	if len(res.Records) > 0 {
+		tags := h.Tags.requestTagsForIdentity(r, req.sender.TenantID, nil, GetWIFIdentity(r.Context()))
+		if len(tags) > 0 {
+			for i := range res.Records {
+				res.Records[i].Tags = tags
+			}
+		}
+		recorded, duplicate, err := h.store(r.Context(), res.Records)
+		if err != nil {
+			log.Error().Err(err).Str("tenant", req.sender.TenantID).Msg("otlp metrics not stored")
+			h.fail(w, req.kind, http.StatusServiceUnavailable, otlpingest.CodeUnavailable, "usage ledger unavailable; retry", 5*time.Second)
+			return
+		}
+		harness := res.Records[0].Harness
+		m := telemetry.Metrics()
+		m.RecordOTLP(r.Context(), "metrics", harness, telemetry.OTLPRecorded, recorded)
+		m.RecordOTLP(r.Context(), "metrics", harness, telemetry.OTLPDuplicate, duplicate)
+	}
+	m := telemetry.Metrics()
+	if res.Rejected > 0 {
+		m.RecordOTLP(r.Context(), "metrics", otlpingest.HarnessCodex, telemetry.OTLPRejected, res.Rejected)
+	}
+	for h2, n := range res.UnmappedByHarness {
+		m.RecordOTLP(r.Context(), "metrics", h2, telemetry.OTLPDropped, n)
+	}
+	if res.Forward != nil && h.Forwarder != nil {
+		if h.Forwarder.Forward(req.sender, otlpingest.SignalMetrics, res.Forward) {
+			m.RecordOTLP(r.Context(), "metrics", otlpingest.HarnessUnknown, telemetry.OTLPForwarded, res.Unmapped)
+		}
+	}
+	message := ""
+	if res.Rejected > 0 {
+		message = strings.Join(res.Errors, "; ")
+	}
+	h.succeed(w, req, res.Rejected, message)
 }
 
 // Traces accepts an OTLP traces export. Spans are not recorded (see Metrics).

@@ -3,13 +3,18 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/vamsiramakrishnan/aiplex/internal/auth"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
+	"github.com/vamsiramakrishnan/aiplex/pkg/accesspolicy"
+	"github.com/vamsiramakrishnan/aiplex/pkg/clientplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/envoylite"
+	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 	"github.com/vamsiramakrishnan/aiplex/pkg/identitydiscover"
 	"github.com/vamsiramakrishnan/aiplex/pkg/mdm"
 )
@@ -28,15 +33,16 @@ type SubsystemProbe struct {
 // IntegrationsHandler serves MDM fleet bundle export, EnvoyLite rendering,
 // OIDC discovery + IaC export, platform posture, and unified Envoy ext_authz.
 type IntegrationsHandler struct {
-	PublicURL       string
-	Development     bool
-	WIF             *auth.WIFValidator
-	Tenant          TenantResolver
-	Posture         func(context.Context) models.PlatformPosture
-	TenancyMode     func(context.Context) string
-	EnabledModules  []string
-	IAPAudienceHint string
-	Probes          func(context.Context) []SubsystemProbe
+	PublicURL          string
+	Development        bool
+	WIF                *auth.WIFValidator
+	Tenant             TenantResolver
+	Posture            func(context.Context) models.PlatformPosture
+	TenancyMode        func(context.Context) string
+	EnabledModules     []string
+	IAPAudienceHint    string
+	Probes             func(context.Context) []SubsystemProbe
+	ProjectAccessPoint func(ctx context.Context, tenant, apID string, group accesspolicy.GroupRef) (accesspolicy.GroupProjection, error)
 }
 
 // MountAPI mounts /api/v1/integrations/*, /api/v1/identity/discover, and /api/v1/platform/posture.
@@ -75,11 +81,58 @@ func (h *IntegrationsHandler) RenderMDM(w http.ResponseWriter, r *http.Request) 
 			req.BaseURL = scheme + "://" + r.Host
 		}
 	}
+	var policyWarnings []string
+	if group := strings.TrimSpace(req.Group); group != "" {
+		if h.Tenant == nil {
+			Error(w, r, http.StatusServiceUnavailable, "TENANT_UNAVAILABLE", "tenant resolver unavailable")
+			return
+		}
+		tenant, err := h.Tenant(r)
+		if err != nil || tenant == "" {
+			Error(w, r, http.StatusForbidden, "TENANT_REQUIRED", "verified tenant binding required")
+			return
+		}
+		if h.ProjectAccessPoint == nil {
+			Error(w, r, http.StatusServiceUnavailable, "ACCESS_POLICY_UNAVAILABLE", "access policy projection unavailable")
+			return
+		}
+		apID := strings.TrimSpace(req.AccessPointID)
+		if apID == "" {
+			Error(w, r, http.StatusBadRequest, "INVALID_MDM_REQUEST", "access_point_id is required when group is set")
+			return
+		}
+		proj, err := h.ProjectAccessPoint(r.Context(), tenant, apID, accesspolicy.GroupRef{
+			Source: strings.TrimSpace(req.GroupSource),
+			ID:     group,
+		})
+		if err != nil {
+			var statusErr *execution.StatusError
+			if errors.As(err, &statusErr) && statusErr != nil {
+				Error(w, r, statusErr.Status, statusErr.Code, statusErr.Message)
+				return
+			}
+			Error(w, r, http.StatusServiceUnavailable, "ACCESS_POLICY_UNAVAILABLE", "access policy projection unavailable")
+			return
+		}
+		agy := clientplex.ProjectAntigravityModels(proj)
+		if def := strings.TrimSpace(req.DefaultModel); def != "" && !slices.Contains(agy.AllowedModels, def) {
+			Error(w, r, http.StatusBadRequest, "INVALID_MDM_REQUEST", fmt.Sprintf("default_model %q is denied by access policy for group %q", def, group))
+			return
+		}
+		if len(req.AllowedModels) == 0 {
+			req.AllowedModels = agy.AllowedModels
+		}
+		if strings.TrimSpace(req.DefaultModel) == "" {
+			req.DefaultModel = agy.DefaultModel
+		}
+		policyWarnings = agy.Warnings
+	}
 	bundle, err := mdm.Render(req)
 	if err != nil {
 		Error(w, r, http.StatusBadRequest, "INVALID_MDM_REQUEST", err.Error())
 		return
 	}
+	bundle.Warnings = append(bundle.Warnings, policyWarnings...)
 	JSON(w, http.StatusOK, bundle)
 }
 

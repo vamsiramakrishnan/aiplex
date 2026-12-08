@@ -252,6 +252,22 @@ content type or encoding, `400` for a body that is not an OTLP request, `401` an
 without a verified identity or tenant, `503` with `Retry-After` when the ledger cannot be
 written (the exporter retries; the deterministic ids make the retry safe).
 
+**Native harness skill events and allowlisted Delta metrics.** On `/otlp/v1/logs`, AIPlex maps
+native harness skill and plugin telemetry (`claude_code.skill_activated`, `plugin_installed`,
+`plugin_loaded`, `Skill`-only `tool_result`, optional `skill.name` on `api_request`,
+`gemini_cli.tool_call` skill loaders, `gen_ai.skill.*`, and `codex.skill_invocation`) into
+`plane=skillsplex`, `source=reported` records with normalized `trigger` (`explicit`, `proactive`,
+`nested`, `unknown`) and stripped prompt/file text. On `/otlp/v1/metrics`, only strictly allowlisted
+Delta (`AGGREGATION_TEMPORALITY_DELTA`) `codex.skill.injected` datapoints with finite integer counts
+`[1..10000]` become `plane=skillsplex`, `source=reported` records (carrying exemplar trace/span IDs
+when present); Cumulative skill sums and all LLM token/cost/request metrics remain unrecorded and
+eligible for forwarding so LLM usage is never double-counted. `aiplex connect --with-telemetry aiplex`
+and `aiplex mdm export` enable `OTEL_LOG_TOOL_DETAILS=1`, `CLAUDE_CODE_PROPAGATE_TRACEPARENT=1`, and
+`CLAUDE_CODE_ENHANCED_TELEMETRY_BETA=1` for Claude Code (leaving `OTEL_LOG_USER_PROMPTS` off) and emit
+`[otel] metrics_exporter` (`/v1/metrics`) for Codex so skill events carry propagated trace context
+without changing harness behavior. Trace-corroboration against managed `PlaneLLM` calls happens at
+analytics read time (`ManagedTraceEvidence`), never on the hot path.
+
 **Forwarding.** With `AIPLEX_OTLP_FORWARD=true`, what AIPlex does not record (unmapped log
 events, all metrics and traces) is sent on to your collector (`OTEL_EXPORTER_OTLP_ENDPOINT`
 or the per-signal endpoints, `http/protobuf`, the headers in `OTEL_EXPORTER_OTLP_HEADERS`).
@@ -420,7 +436,9 @@ before applying (see the comment at the top of `deploy/k8s/otel-collector.yaml`)
   documentation, an end-to-end test against `aiplex dev`, and a real Claude Code 2.1.322
   exporting to a local `aiplex dev` (see
   [harness onboarding](harness-onboarding.md#observed-with-real-clients)). Codex,
-  Gemini CLI and Antigravity client mappings have not been run against the real clients.
+  Gemini CLI and Antigravity client mappings (as well as native skill logs,
+  Delta `codex.skill.injected` metrics, and read-time trace corroboration) are verified
+  hermetically under `-race` and have not been run against live client processes.
   Gemini Enterprise Business AI Code `InferenceResponseLog` OTLP ingestion (and
   `InferenceRequestLog` omission) is validated against hermetic mock upstreams and OTLP
   payloads under `-race`; live Google Cloud `businessaicode.googleapis.com` subscription

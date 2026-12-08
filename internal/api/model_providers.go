@@ -212,7 +212,7 @@ func (h *ConnectedHandler) providerCredential(r *http.Request, tenant string, re
 		ref := c.IdentityRef
 		region, service := c.Surface.Provider.Region, c.Surface.BedrockSigningService()
 		return originBound(origin, modelapi.CredentialFunc(func(ctx context.Context, req *http.Request) error {
-			creds, _, err := h.Runtime.AWSCredentials(outboundTokenContext(ctx, r), tenant, ref)
+			creds, _, err := h.Runtime.AWSCredentials(outboundTokenContextWithTenant(ctx, r, tenant), tenant, ref)
 			if err != nil {
 				return err
 			}
@@ -224,7 +224,7 @@ func (h *ConnectedHandler) providerCredential(r *http.Request, tenant string, re
 	default: // azure-default, azure-wif, and bearer-env
 		ref := c.IdentityRef
 		return originBound(origin, modelapi.BearerCredential(modelapi.TokenSourceFunc(func(ctx context.Context) (string, error) {
-			return h.Runtime.Token(outboundTokenContext(ctx, r), tenant, ref)
+			return h.Runtime.Token(outboundTokenContextWithTenant(ctx, r, tenant), tenant, ref)
 		}))), nil
 	}
 }

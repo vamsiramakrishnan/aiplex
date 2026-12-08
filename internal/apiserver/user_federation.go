@@ -97,8 +97,8 @@ func userFederation(cfg *config.Config, store resources.Store, network endpointp
 //     https://cloudidentity.googleapis.com or the Okta org must be allowed);
 //   - secret references resolved in the tenant's tool secret namespace
 //     (Secret Manager, or AIPLEX_TOOL_SECRET_<REF> in development mode);
-//   - Google access tokens from gcp-adc identity profiles (Application Default
-//     Credentials), bound to their allowed_origins.
+//   - Google access tokens from gcp-adc or gcp-sa-impersonation identity
+//     profiles, bound to their allowed_origins.
 //
 //	AIPLEX_USER_DIRECTORY_CACHE_TTL   resolved-view cache lifetime (default 1m, at most 5m)
 //
@@ -131,8 +131,8 @@ func userDirectories(runtime *connections.Runtime, sm *secrets.Manager, developm
 		CheckDestination: runtime.CheckDestination,
 		GoogleToken: func(ctx context.Context, tenant, ref string) (string, error) {
 			identity, err := runtime.Identity(tenant, ref)
-			if err != nil || identity.Type != "gcp-adc" {
-				return "", fmt.Errorf("google-cloud-identity directories require a gcp-adc identity profile")
+			if err != nil || (identity.Type != "gcp-adc" && identity.Type != "gcp-sa-impersonation") {
+				return "", fmt.Errorf("google-cloud-identity directories require a gcp-adc or gcp-sa-impersonation identity profile")
 			}
 			return runtime.Token(ctx, tenant, ref)
 		},

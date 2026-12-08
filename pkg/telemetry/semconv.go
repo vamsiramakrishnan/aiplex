@@ -257,6 +257,19 @@ const (
 	MetricIAPVerifications       = "aiplex.iap.verifications"
 )
 
+// Access policy enforcement and audit decisions (AIPlex). Metric labels
+// remain strictly bounded (plane, mode, decision); policy/rule IDs belong on
+// spans and ledger records only.
+const (
+	AttrAccessPolicyPlane    = "aiplex.access_policy.plane"
+	AttrAccessPolicyMode     = "aiplex.access_policy.mode"
+	AttrAccessPolicyDecision = "aiplex.access_policy.decision"
+	AttrAccessPolicyID       = "aiplex.access_policy.id"
+	AttrAccessPolicyRule     = "aiplex.access_policy.rule"
+
+	MetricAccessPolicyDecisions = "aiplex.access_policy.decisions"
+)
+
 // Configuration environment variables AIPlex reads in addition to the
 // standard OTEL_* variables the SDK and exporters read themselves.
 const (

@@ -154,6 +154,17 @@ aiplex dev env --context local`,
 	"clients plan":       "aiplex clients plan cursor-team",
 	"clients register":   "aiplex clients register --file cursor.json",
 	"clients delete":     "aiplex clients delete cursor-team",
+
+	"policies":             "aiplex policies list\naiplex policies deny-model interns-no-opus --group interns --model claude-opus-4-6",
+	"policies list":        "aiplex policies list\naiplex policies list -o json",
+	"policies get":         "aiplex policies get interns-no-opus\naiplex policies get interns-no-opus -o yaml",
+	"policies apply":       "aiplex policies apply interns-no-opus -f policy.yaml",
+	"policies delete":      "aiplex policies delete interns-no-opus --yes",
+	"policies deny-model":  "aiplex policies deny-model interns-no-opus --group interns --model claude-opus-4-6",
+	"policies allow-model": "aiplex policies allow-model eng-opus --group eng --model claude-opus-4-6",
+	"policies explain":     "aiplex policies explain --model claude-opus-4-6 --group interns --access-point ide",
+	"policies project":     "aiplex policies project --access-point ide --group interns --format claude-gateway",
+	"policies test":        "aiplex policies test interns-no-opus --model claude-opus-4-6 --group interns",
 }
 
 // applyExamples sets the examples above on commands without their own,

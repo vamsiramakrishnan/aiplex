@@ -28,7 +28,7 @@ type usageFilterFlags struct {
 	skill, resourceID, operation, digest, parentRequestID             string
 	accessPoint, callerKind, budget                                   string
 	since, until                                                      string
-	errorClass, bound, batch                                          string
+	errorClass, policyID, policyRule, bound, batch                    string
 	harness                                                           string
 	tags                                                              []string
 	hookDecision, costBasis                                           string
@@ -63,8 +63,10 @@ func (f *usageFilterFlags) bind(cmd *cobra.Command) {
 	fl.StringVar(&f.callerKind, "caller-kind", "", "Caller kind: agent, user or client (caller_kind)")
 	fl.StringVar(&f.budget, "budget", "", "Tenant budget ID: exchanges that drew from that budget")
 	fl.StringVar(&f.status, "status", "", "Status: ok, error, denied or unknown")
-	fl.StringVar(&f.source, "source", "", "Source: managed or reported")
+	fl.StringVar(&f.source, "source", "", "Source: managed, reported or egress_callout")
 	fl.StringVar(&f.errorClass, "error-class", "", "Error class (error_class)")
+	fl.StringVar(&f.policyID, "policy-id", "", "Access policy ID that decided or audited the call (policy_id)")
+	fl.StringVar(&f.policyRule, "policy-rule", "", "Access policy rule ID (policy_rule)")
 	fl.StringVar(&f.harness, "harness", "", "Reported records from one harness: claude-code, codex or gemini-cli")
 	fl.StringArrayVar(&f.tags, "tag", nil, "Records carrying a tag, key=value (repeatable)")
 	fl.StringVar(&f.bound, "bound", "", "Usage bound: lower_bound, ambiguous, partial or none (usage_bound)")
@@ -87,7 +89,13 @@ func (f *usageFilterFlags) filter(now time.Time) (aiplex.UsageFilter, error) {
 		ActorID: f.agent, PrincipalID: f.user, ClientID: f.client, AccessPointID: f.accessPoint,
 		CallerKind: f.callerKind, BudgetID: f.budget, Status: f.status, Source: f.source,
 	}
-	out.ErrorClass, out.UsageBound, out.HookDecision, out.CostBasis = f.errorClass, f.bound, f.hookDecision, f.costBasis
+	out.ErrorClass, out.PolicyID, out.PolicyRule = f.errorClass, f.policyID, f.policyRule
+	out.UsageBound, out.HookDecision, out.CostBasis = f.bound, f.hookDecision, f.costBasis
+	switch f.source {
+	case "", usageledger.SourceManaged, usageledger.SourceReported, usageledger.SourceEgressCallout:
+	default:
+		return out, fmt.Errorf("--source must be managed, reported or egress_callout")
+	}
 	switch f.costBasis {
 	case "", usageledger.BasisSettled, usageledger.BasisEstimated, usageledger.BasisReported, usageledger.BasisCached, usageledger.BasisUnknown:
 	default:
@@ -178,10 +186,13 @@ and cost always carries its basis (settled, estimated or reported). Non-administ
 see only their own records.
 
 Records have a source. "managed" records are requests that went through an
-access point. "reported" records come from a harness's own telemetry
-(Claude Code, Codex, Gemini CLI) sent to AIPlex over OTLP; their cost, when the
-harness reported one, has the basis "reported". The two sources can describe the
-same request, so a summary keeps them apart and never adds them silently.`,
+access point. "egress_callout" records are authoritative managed records settled
+through egress callout (forward-proxy or managed browser companions). "reported"
+records come from a harness's own telemetry (Claude Code, Codex, Gemini CLI)
+sent to AIPlex over OTLP; their cost, when the harness reported one, has the
+basis "reported". Reported records can describe the same request as a managed or
+egress_callout record, so a summary keeps sources apart and never adds reported
+totals silently.`,
 	}
 	cmd.AddCommand(usageRecordsCmd(), usageGetCmd(), usageSummaryCmd(), usageFeedbackCmd(), usagePricesCmd(), usageConfigCmd())
 	return cmd
@@ -403,29 +414,32 @@ func usageSummaryCmd() *cobra.Command {
 		Short: "Totals of requests, tokens and cost, optionally grouped",
 		Long: `Aggregate usage. --by takes plane, provider, resource-id, operation, model, tool,
 skill, digest, agent, user, client, access-point, caller-kind, budget, status,
-source, error-class, bound (usage_bound), hook-decision (hook_decision),
+source, error-class, policy-id, policy-rule, bound (usage_bound), hook-decision (hook_decision),
 harness, batch or tag:<key> (a record tag, for example tag:by_dag or
 tag:experiment) (aliases: model=model_id, agent=actor_id, user=principal_id,
 client=client_id, tool=tool_name, resource-id=resource_id, digest=resource_digest,
-access-point=access_point_id, caller-kind=caller_kind, hook-decision=hook_decision).
+access-point=access_point_id, caller-kind=caller_kind, policy=policy_id, policy-rule=policy_rule, hook-decision=hook_decision).
 Records whose usage is bounded (lower_bound, ambiguous or partial) are included
 in the sums and counted in the BOUNDED column; their totals are not final. Costs
 are never summed across currencies or bases. When the scan limit is reached the
 totals cover only the newest records and the command says so.
 
-Managed and reported records are separate rows (a SOURCE column) unless you
-filter with --source. Reported records that share a trace, client request id
-or request id with a managed record are left out, because they describe the same
-request; the command says how many. --merge-sources adds the two together and
-says that it cannot rule out double counting. With -o wide the FEEDBACK column
+Records with different sources (managed, egress_callout, reported) are separate
+rows (a SOURCE column) unless you filter with --source or group by budget.
+Reported records that share a trace, client request id or request id with a
+managed or egress_callout record are left out, because they describe the same
+request; the command says how many. --merge-sources adds them together and says
+that it cannot rule out double counting. With -o wide the FEEDBACK column
 shows the average score of records that have feedback and how many do not.`,
 		Example: `  aiplex usage summary --by model,agent --since 7d
   aiplex usage summary --by access-point,caller-kind --since 7d
   aiplex usage summary --by budget --since 7d
+  aiplex usage summary --by policy-id,policy-rule --since 7d
   aiplex usage summary --plane skillsplex --by skill,digest --since 7d -o wide
   aiplex usage summary --by tag:by_dag --since 7d -o wide
   aiplex usage summary --by model --bucket day --since 30d -o json
   aiplex usage summary --by tag:experiment --since 7d -o wide
+  aiplex usage summary --source egress_callout --by model --since 7d
   aiplex usage summary --source reported --by harness,model --since 7d`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -473,7 +487,7 @@ shows the average score of records that have feedback and how many do not.`,
 		},
 	}
 	flags.bind(cmd)
-	cmd.Flags().StringSliceVar(&by, "by", nil, "Group by (comma separated): plane,provider,resource-id,operation,model,tool,skill,digest,agent,user,client,access-point,caller-kind,budget,status,source,error-class,bound,hook-decision,batch,harness,tag:<key>")
+	cmd.Flags().StringSliceVar(&by, "by", nil, "Group by (comma separated): plane,provider,resource-id,operation,model,tool,skill,digest,agent,user,client,access-point,caller-kind,budget,status,source,error-class,policy-id,policy-rule,bound,hook-decision,batch,harness,tag:<key>")
 	cmd.Flags().StringVar(&bucket, "bucket", "", "Time bucket: hour or day")
 	cmd.Flags().BoolVar(&merge, "merge-sources", false, "Add managed and reported records together (may count a request twice)")
 	return cmd
@@ -642,18 +656,18 @@ func usageExchangeLabel(operation string) string {
 // columns needed to answer "who used what, did it work, what did it cost";
 // -o wide adds identifiers and every counter.
 func usageRecordTable(records []usageledger.Record) *outTable {
-	// Reported records have no access point; they are shown by harness. A
-	// SOURCE column appears only when some record is reported.
-	reported := false
+	// A SOURCE column appears when any record is not a plain access-point
+	// managed record (reported or egress_callout).
+	showSource := false
 	for _, r := range records {
-		reported = reported || r.Source == usageledger.SourceReported
+		showSource = showSource || r.Source == usageledger.SourceReported || r.Source == usageledger.SourceEgressCallout
 	}
 	columns := []column{
 		wideCol("ID").trunc(truncNever), col("TIME"), wideCol("PLANE"), col("MODEL/TOOL"), col("CALLER").trunc(truncMiddle),
 		wideCol("AGENT"), wideCol("USER").trunc(truncNever), wideCol("PRINCIPAL ID").trunc(truncNever), wideCol("CLIENT"), col("ACCESS POINT"), wideCol("SESSION"), wideCol("BATCH"), wideCol("TAGS"), wideCol("BUDGETS"),
 		col("STATUS"), wideCol("HOOKS"), wideCol("ATTEMPTS"), wideCol("BACKEND"), wideCol("CACHE"), col("IN"), col("OUT"), wideCol("CACHE-R"), wideCol("CACHE-W"), wideCol("MODALITY"), wideCol("UNITS"), col("COST").trunc(truncNever), wideCol("LATENCY"),
 	}
-	if reported {
+	if showSource {
 		columns = append(columns[:4], append([]column{col("SOURCE")}, columns[4:]...)...)
 	}
 	t := newTable(columns...)
@@ -670,7 +684,7 @@ func usageRecordTable(records []usageledger.Record) *outTable {
 			usageAttemptsCell(r), usageBackendCell(r), usageCacheCell(r),
 			usageRecordCounter(r, usageledger.CounterInput), usageRecordCounter(r, usageledger.CounterOutput), usageRecordCounter(r, usageledger.CounterCacheRead), usageCacheWriteCell(r),
 			usageModalityCell(r), usageUnitsCell(r), cost, latency}
-		if reported {
+		if showSource {
 			row = append(row[:4], append([]string{usageSourceCell(r)}, row[4:]...)...)
 		}
 		t.add(row...)
@@ -954,7 +968,7 @@ func usageRecordDetail(r usageledger.Record) [][2]string {
 		{"access_point_id", usageDash(r.AccessPointID)}, {"caller_kind", usageDash(r.CallerKind)}, {"budget_ids", usageDash(strings.Join(r.BudgetIDs, ", "))},
 		{"trace_id", usageDash(r.TraceID)}, {"span_id", usageDash(r.SpanID)}, {"quota_attempt_id", usageDash(r.QuotaAttemptID)}, {"streaming", strconv.FormatBool(r.Streaming)}, {"session", strconv.FormatBool(r.Session)},
 		{"usage_bound", usageDash(r.UsageBound)},
-		{"status", r.Status}, {"http_status", httpStatus}, {"error_class", usageDash(r.ErrorClass)}, {"tool_policy_rule", usageDash(r.ToolPolicyRule)}, {"source", r.Source},
+		{"status", r.Status}, {"http_status", httpStatus}, {"error_class", usageDash(r.ErrorClass)}, {"tool_policy_rule", usageDash(r.ToolPolicyRule)}, {"policy_id", usageDash(r.PolicyID)}, {"policy_rule", usageDash(r.PolicyRule)}, {"audit_policy_rules", usageDash(strings.Join(r.AuditPolicyRules, ", "))}, {"source", r.Source},
 		{"requests", strconv.FormatInt(r.Requests, 10)},
 		{"harness", usageDash(r.Harness)}, {"harness_version", usageDash(r.HarnessVersion)}, {"session_id", usageDash(r.SessionID)},
 		{"client_request_id", usageDash(r.ClientRequestID)}, {"caller_span_id", usageDash(r.CallerSpanID)},
@@ -1110,7 +1124,7 @@ var usageGroupHeader = map[string]string{
 	"plane": "PLANE", "provider": "PROVIDER", "resource_id": "RESOURCE", "operation": "OPERATION",
 	"model_id": "MODEL", "tool_name": "TOOL", "skill": "SKILL", "resource_digest": "DIGEST", "actor_id": "AGENT",
 	"principal_id": "USER", "client_id": "CLIENT", "access_point_id": "ACCESS POINT", "caller_kind": "CALLER KIND", "status": "STATUS",
-	"source": "SOURCE", "error_class": "ERROR CLASS", "usage_bound": "BOUND", "batch": "BATCH", "harness": "HARNESS", "hook_decision": "HOOKS",
+	"source": "SOURCE", "error_class": "ERROR CLASS", "policy_id": "POLICY", "policy_rule": "POLICY RULE", "usage_bound": "BOUND", "batch": "BATCH", "harness": "HARNESS", "hook_decision": "HOOKS",
 }
 
 // usageTokens renders one summed token counter. A counter no record reported

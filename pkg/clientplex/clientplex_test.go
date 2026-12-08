@@ -216,3 +216,276 @@ func TestProfileRegistryIsPerCompositionAndDefensivelyCopied(t *testing.T) {
 		t.Fatal("profile leaked across composition")
 	}
 }
+
+func TestCloudCodePAProtocolAndAntigravityDelegatedOAuth(t *testing.T) {
+	if CloudCodePA != "google-cloudcode-pa" {
+		t.Fatalf("CloudCodePA = %q, want google-cloudcode-pa", CloudCodePA)
+	}
+	for _, id := range []string{"antigravity", "antigravity-acp", "antigravity-web"} {
+		prof, err := FindProfile(id)
+		if err != nil {
+			t.Fatalf("FindProfile(%q): %v", id, err)
+		}
+		hasCloudCode := false
+		for _, proto := range prof.Protocols {
+			if proto == CloudCodePA {
+				hasCloudCode = true
+				break
+			}
+		}
+		if !hasCloudCode {
+			t.Errorf("profile %s missing CloudCodePA protocol: %v", id, prof.Protocols)
+		}
+	}
+
+	// CloudCodePA on antigravity and antigravity-acp works across CloudCodePA, BusinessAICode, and GenAI destinations.
+	for _, profileID := range []string{"antigravity", "antigravity-acp"} {
+		for _, destProto := range []string{CloudCodePA, BusinessAICode, GenAI} {
+			r := gatewayRegistration()
+			r.ProfileID = profileID
+			r.Protocol = CloudCodePA
+			r.AuthMode = "delegated-oauth"
+			r.CredentialEnv = ""
+			r.CredentialRef = "corp-oauth-profile"
+			p, err := BuildPlan(context.Background(), "tenant-a", r, destination(destProto))
+			if err != nil {
+				t.Fatalf("BuildPlan(%s, CloudCodePA -> %s): %v", profileID, destProto, err)
+			}
+			if !strings.Contains(p.Artifacts[0].Content, `"wireProtocol": "genai"`) {
+				t.Fatalf("expected genai wireProtocol for %s: %s", profileID, p.Artifacts[0].Content)
+			}
+			hasCloudCodeSvc := false
+			for _, svc := range p.Services {
+				if svc.Host == "cloudcode-pa.googleapis.com" {
+					hasCloudCodeSvc = true
+				}
+			}
+			if !hasCloudCodeSvc {
+				t.Fatalf("expected cloudcode-pa.googleapis.com service endpoint for %s: %+v", profileID, p.Services)
+			}
+			warnings := strings.Join(p.Warnings, "\n")
+			if !strings.Contains(warnings, "aiplex identity connect <profile>") || !strings.Contains(warnings, "without requiring WIF") {
+				t.Fatalf("expected delegated-oauth guidance without WIF in warnings:\n%s", warnings)
+			}
+			if len(p.Commands) == 0 || strings.Join(p.Commands[0], " ") != "aiplex identity connect corp-oauth-profile" {
+				t.Fatalf("expected identity connect command, got %+v", p.Commands)
+			}
+		}
+	}
+
+	// delegated-oauth still requires credential_ref and is refused on non-Antigravity profiles.
+	badOAuth := gatewayRegistration()
+	badOAuth.ProfileID = "antigravity"
+	badOAuth.Protocol = GenAI
+	badOAuth.AuthMode = "delegated-oauth"
+	badOAuth.CredentialEnv = ""
+	badOAuth.CredentialRef = ""
+	if err := badOAuth.Validate(); err == nil {
+		t.Fatal("delegated-oauth accepted without credential_ref")
+	}
+	codexOAuth := gatewayRegistration()
+	codexOAuth.AuthMode = "delegated-oauth"
+	if err := codexOAuth.Validate(); err == nil {
+		t.Fatal("delegated-oauth accepted on codex")
+	}
+
+	// Setting credential_env on Antigravity delegated-oauth emits a noEffect warning.
+	withEnv := gatewayRegistration()
+	withEnv.ProfileID = "antigravity"
+	withEnv.Protocol = GenAI
+	withEnv.AuthMode = "delegated-oauth"
+	withEnv.CredentialRef = "corp-oauth"
+	p, err := BuildPlan(context.Background(), "tenant-a", withEnv, destination(GenAI))
+	if err != nil {
+		t.Fatalf("delegated-oauth with credential_env refused: %v", err)
+	}
+	if !strings.Contains(strings.Join(p.Warnings, "\n"), "field credential_env has no effect") {
+		t.Fatalf("expected credential_env noEffect warning, got %v", p.Warnings)
+	}
+
+	// Generic gateway auth_mode oidc must remain refused.
+	genericOIDC := gatewayRegistration()
+	genericOIDC.AuthMode = "oidc"
+	if err := genericOIDC.Validate(); err == nil || !strings.Contains(err.Error(), "generic gateway auth_mode oidc needs an explicit supported auth adapter") {
+		t.Fatalf("expected generic gateway oidc refusal, got %v", err)
+	}
+}
+
+func TestAntigravityWebManagedEgressAndGatewayBridge(t *testing.T) {
+	prof, err := FindProfile("antigravity-web")
+	if err != nil {
+		t.Fatalf("FindProfile(antigravity-web): %v", err)
+	}
+	if prof.Surface != "web" || strings.Join(prof.Modes, ",") != "managed-egress,gateway-bridge" ||
+		strings.Join(prof.Protocols, ",") != strings.Join([]string{BusinessAICode, CloudCodePA, GenAI}, ",") {
+		t.Fatalf("unexpected antigravity-web profile: %+v", prof)
+	}
+
+	apResolver := ResolverFunc(func(_ context.Context, tenant, id string) (Destination, error) {
+		return Destination{
+			ID:           id,
+			Provider:     "aiplex",
+			Endpoint:     "https://aiplex.corp.example/ap/web-ap",
+			Protocols:    []string{BusinessAICode, CloudCodePA, GenAI},
+			Availability: "configured",
+			ModelIDs:     []string{"gemini-2.5-flash", "gemini-2.5-pro"},
+		}, nil
+	})
+
+	// 1. managed-egress with oidc and managed=true.
+	egressReg := Registration{
+		ID:               "agy-web-egress",
+		ProfileID:        "antigravity-web",
+		Mode:             "managed-egress",
+		Protocol:         BusinessAICode,
+		DestinationRef:   "web-ap",
+		PrincipalBinding: "principal:web-users",
+		AuthMode:         "oidc",
+		Managed:          true,
+		AllowedModels:    []string{"gemini-2.5-flash"},
+		ProjectID:        "ignored-proj",
+		Location:         "global",
+		ModelID:          "gemini-2.5-flash",
+		CredentialEnv:    "IGNORED_ENV",
+		CredentialRef:    "credentials/ignored",
+	}
+	p, err := BuildPlan(context.Background(), "tenant-a", egressReg, apResolver)
+	if err != nil {
+		t.Fatalf("BuildPlan(antigravity-web managed-egress): %v", err)
+	}
+	if p.Coverage != (TrafficCoverage{ModelRouting: "gateway-plan", OtherTraffic: "outside-plan", ClientVerification: "not-observed", BypassEnforcement: "not-established"}) {
+		t.Fatalf("unexpected coverage: %+v", p.Coverage)
+	}
+	if len(p.Artifacts) != 1 || p.Artifacts[0].Target != "chrome/managed-policy.json" {
+		t.Fatalf("unexpected antigravity-web artifacts: %+v", p.Artifacts)
+	}
+	content := p.Artifacts[0].Content
+	if strings.Contains(content, "credentials/ignored") {
+		t.Fatal("credential reference leaked into managed browser policy")
+	}
+	var policy map[string]any
+	if err := json.Unmarshal([]byte(content), &policy); err != nil {
+		t.Fatalf("invalid chrome/managed-policy.json: %v", err)
+	}
+	if policy["ProxyMode"] != "pac_script" || policy["ProxyPacUrl"] != "https://aiplex.corp.example/api/v1/egress/proxy.pac" {
+		t.Fatalf("unexpected proxy policy: %+v", policy)
+	}
+	extSettings := policy["ExtensionSettings"].(map[string]any)["<chrome-extension-id>"].(map[string]any)
+	if extSettings["installation_mode"] != "force_installed" {
+		t.Fatalf("expected force_installed when managed=true, got %+v", extSettings)
+	}
+	ms := extSettings["managed_storage"].(map[string]any)
+	if ms["aiplex_base_url"] != "https://aiplex.corp.example/ap/web-ap" ||
+		ms["access_point_id"] != "web-ap" ||
+		ms["egress_callout_url"] != "https://aiplex.corp.example/api/v1/egress" ||
+		ms["mode"] != "managed-egress" {
+		t.Fatalf("unexpected managed_storage: %+v", ms)
+	}
+
+	svcHosts := map[string]bool{}
+	for _, s := range p.Services {
+		svcHosts[s.Host] = true
+	}
+	for _, wantHost := range []string{"antigravity.google", "businessaicode.googleapis.com", "cloudcode-pa.googleapis.com", "discoveryengine.googleapis.com", "aiplex.corp.example"} {
+		if !svcHosts[wantHost] {
+			t.Errorf("missing expected service endpoint %s in %+v", wantHost, p.Services)
+		}
+	}
+
+	warnings := strings.Join(p.Warnings, "\n")
+	for _, wantWarn := range []string{
+		"gateway.enabled",
+		"managed-egress",
+		"gateway-bridge",
+		"/api/v1/egress/evaluate",
+		"field project_id has no effect",
+		"field location has no effect",
+		"field model_id has no effect",
+		"field credential_env has no effect",
+		"field credential_ref has no effect",
+		"allowed_models is not enforced by the client configuration",
+	} {
+		if !strings.Contains(warnings, wantWarn) {
+			t.Errorf("antigravity-web warnings missing %q:\n%s", wantWarn, warnings)
+		}
+	}
+
+	// Managed=false changes installation_mode to allowed.
+	egressUnmanaged := egressReg
+	egressUnmanaged.Managed = false
+	pUnmanaged, err := BuildPlan(context.Background(), "tenant-a", egressUnmanaged, apResolver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(pUnmanaged.Artifacts[0].Content, `"installation_mode": "allowed"`) {
+		t.Fatalf("expected installation_mode allowed when managed=false: %s", pUnmanaged.Artifacts[0].Content)
+	}
+
+	// 2. managed-egress refuses gateway-key, direct mode, missing destination_ref.
+	for name, mutate := range map[string]func(*Registration){
+		"gateway-key in managed-egress": func(r *Registration) { r.AuthMode = "gateway-key"; r.CredentialEnv = "AIPLEX_TOKEN" },
+		"direct mode":                   func(r *Registration) { r.Mode = "direct"; r.DestinationRef = "" },
+		"missing destination_ref":       func(r *Registration) { r.DestinationRef = "" },
+	} {
+		bad := egressReg
+		mutate(&bad)
+		if err := bad.Validate(); err == nil {
+			t.Errorf("%s: expected validation error", name)
+		}
+	}
+
+	// 3. gateway-bridge accepts oidc and gateway-key, refuses token-helper and delegated-oauth.
+	bridgeKey := Registration{
+		ID:               "agy-web-bridge",
+		ProfileID:        "antigravity-web",
+		Mode:             "gateway-bridge",
+		Protocol:         GenAI,
+		DestinationRef:   "web-ap",
+		PrincipalBinding: "principal:web-users",
+		AuthMode:         "gateway-key",
+		CredentialEnv:    "AIPLEX_TOKEN",
+		CredentialRef:    "credentials/web-bridge",
+		Managed:          true,
+	}
+	bp, err := BuildPlan(context.Background(), "tenant-a", bridgeKey, apResolver)
+	if err != nil {
+		t.Fatalf("BuildPlan(gateway-bridge gateway-key): %v", err)
+	}
+	if len(bp.CredentialBindings) != 1 || bp.CredentialBindings[0].Environment != "AIPLEX_TOKEN" || bp.CredentialBindings[0].Reference != "credentials/web-bridge" {
+		t.Fatalf("unexpected gateway-bridge credential bindings: %+v", bp.CredentialBindings)
+	}
+	if strings.Contains(bp.Artifacts[0].Content, "credentials/web-bridge") {
+		t.Fatal("credential reference leaked into gateway-bridge artifact")
+	}
+	if !strings.Contains(bp.Artifacts[0].Content, `"mode": "gateway-bridge"`) {
+		t.Fatalf("missing gateway-bridge mode in artifact: %s", bp.Artifacts[0].Content)
+	}
+	if strings.Contains(strings.Join(bp.Warnings, "\n"), "field credential_env has no effect") {
+		t.Fatalf("gateway-key credential_env should not warn noEffect in gateway-bridge mode")
+	}
+
+	bridgeOIDC := bridgeKey
+	bridgeOIDC.AuthMode = "oidc"
+	bridgeOIDC.CredentialEnv = ""
+	bridgeOIDC.CredentialRef = ""
+	if err := bridgeOIDC.Validate(); err != nil {
+		t.Fatalf("gateway-bridge with oidc rejected: %v", err)
+	}
+
+	for _, badAuth := range []string{"token-helper", "delegated-oauth", "adc"} {
+		bad := bridgeKey
+		bad.AuthMode = badAuth
+		if badAuth == "token-helper" {
+			bad.TokenHelper = &TokenHelper{Command: "/usr/local/bin/aiplex"}
+		}
+		if err := bad.Validate(); err == nil {
+			t.Errorf("gateway-bridge accepted unsupported auth_mode %q", badAuth)
+		}
+	}
+
+	// Verify BuildPlan via NewBuiltinRegistry() includes antigravity-web.
+	if _, err := NewBuiltinRegistry().BuildPlan(context.Background(), "tenant-a", egressReg, apResolver); err != nil {
+		t.Fatalf("NewBuiltinRegistry().BuildPlan(antigravity-web) failed: %v", err)
+	}
+}
+

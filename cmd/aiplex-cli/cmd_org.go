@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -180,6 +182,62 @@ can keep deployment policy and tenant bindings aligned.`,
 			}
 			if failed > 0 {
 				return fmt.Errorf("%d tenant(s) failed to converge", failed)
+			}
+			hasPolicies := false
+			for _, t := range m.Tenants {
+				if len(t.AccessPolicies) > 0 {
+					hasPolicies = true
+					break
+				}
+			}
+			if hasPolicies {
+				curTenant, err := client.CurrentTenant(cmd.Context())
+				if err != nil {
+					return fmt.Errorf("resolve current tenant for access_policies: %w", err)
+				}
+				polFailed := 0
+				for _, t := range m.Tenants {
+					if len(t.AccessPolicies) == 0 {
+						continue
+					}
+					if t.ID != curTenant.Tenant.ID {
+						fmt.Fprintf(out, "tenant/%s: skipped %d access policy(s) — policies are tenant-scoped (current tenant is %q); switch context to apply\n", t.ID, len(t.AccessPolicies), curTenant.Tenant.ID)
+						continue
+					}
+					for _, desired := range t.AccessPolicies {
+						cur, err := client.GetPolicy(cmd.Context(), desired.ID)
+						var rev uint64
+						action := "create"
+						if err == nil && cur != nil {
+							rev = cur.Revision
+							curJSON, _ := json.Marshal(cur.Policy)
+							desJSON, _ := json.Marshal(desired)
+							if bytes.Equal(curJSON, desJSON) {
+								fmt.Fprintf(out, "policy/%s: unchanged (revision=%d)\n", desired.ID, cur.Revision)
+								continue
+							}
+							action = "update"
+						} else if err != nil && !isNotFoundErr(err) {
+							fmt.Fprintf(cmd.ErrOrStderr(), "policy/%s: read failed: %v\n", desired.ID, err)
+							polFailed++
+							continue
+						}
+						if dryRun {
+							fmt.Fprintf(out, "policy/%s: would %s (scope=%s, mode=%s)\n", desired.ID, action, policyScopeLabel(desired.Scope), policyMode(desired))
+							continue
+						}
+						saved, err := client.PutPolicy(cmd.Context(), desired, rev)
+						if err != nil {
+							fmt.Fprintf(cmd.ErrOrStderr(), "policy/%s: %s failed: %v\n", desired.ID, action, err)
+							polFailed++
+							continue
+						}
+						fmt.Fprintf(out, "policy/%s: %sd (revision=%d)\n", saved.ID, action, saved.Revision)
+					}
+				}
+				if polFailed > 0 {
+					return fmt.Errorf("%d access policy(s) failed to converge", polFailed)
+				}
 			}
 			if rendered, err := orgconfig.RenderBranchyard(m); err == nil {
 				fmt.Fprintf(out, "\nMulti-tenant AIPlex server environment:\n%s", rendered.AIPlexEnvSH)

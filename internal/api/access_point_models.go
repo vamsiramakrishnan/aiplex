@@ -12,12 +12,16 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/vamsiramakrishnan/aiplex/pkg/accesspolicy"
 	"github.com/vamsiramakrishnan/aiplex/pkg/clientplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/errorcode"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
+	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi/bridge"
 	"github.com/vamsiramakrishnan/aiplex/pkg/routing"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 )
@@ -27,11 +31,13 @@ import (
 // (clientNativePath) maps the client path onto the surface's native path, so
 // new providers that reuse a surface protocol need no change here.
 const (
-	WireOpenAIChat      = "openai-chat-completions"
-	WireOpenAIResponses = "openai-responses"
-	WireAnthropic       = "anthropic-messages"
-	WireGenAI           = "google-genai"
-	WireBusinessAICode  = "google-businessaicode"
+	WireOpenAIChat        = "openai-chat-completions"
+	WireOpenAICompletions = "openai-completions"
+	WireOpenAIResponses   = "openai-responses"
+	WireAnthropic         = "anthropic-messages"
+	WireGenAI             = "google-genai"
+	WireBusinessAICode    = "google-businessaicode"
+	WireCloudCodePA       = "google-cloudcode-pa"
 	// Bedrock Runtime native paths: the model is the path segment.
 	WireBedrockConverse = "bedrock-converse"
 	WireBedrockInvoke   = "bedrock-invoke"
@@ -55,10 +61,12 @@ type accessPointWire struct {
 
 var accessPointWires = []accessPointWire{
 	{WireOpenAIChat, "/v1/chat/completions", []string{clientplex.OpenAIChat}},
+	{WireOpenAICompletions, "/v1/completions", []string{clientplex.OpenAIChat}},
 	{WireOpenAIResponses, "/v1/responses", []string{clientplex.Responses}},
 	{WireAnthropic, "/v1/messages", []string{clientplex.Messages}},
-	{WireGenAI, "/v1beta/models/{model}:{method}", []string{clientplex.GenAI, modelapi.ProtocolBusinessAICode}},
+	{WireGenAI, "/v1beta/models/{model}:{method}", []string{clientplex.GenAI, modelapi.ProtocolBusinessAICode, modelapi.ProtocolCloudCodePA}},
 	{WireBusinessAICode, "/v1beta/projects/{project}/locations/{location}:generateContent", []string{modelapi.ProtocolBusinessAICode}},
+	{WireCloudCodePA, "/v1internal:{method}", []string{modelapi.ProtocolCloudCodePA}},
 	{WireBedrockConverse, "/model/{model}/converse[-stream]", []string{modelapi.ProtocolBedrockConverse}},
 	{WireBedrockInvoke, "/model/{model}/invoke[-with-response-stream]", []string{modelapi.ProtocolBedrockInvoke}},
 	{WireOpenAIRealtime, "/v1/realtime?model={model} (WebSocket)", []string{modelapi.ProtocolOpenAIRealtime}},
@@ -190,7 +198,7 @@ func nativeErrorBody(protocol string, status int, code, message string) []byte {
 	switch protocol {
 	case WireAnthropic:
 		value = map[string]any{"type": "error", "error": map[string]any{"type": anthropicErrorType(status), "message": message}}
-	case WireGenAI, WireGeminiLive, WireBusinessAICode:
+	case WireGenAI, WireGeminiLive, WireBusinessAICode, WireCloudCodePA:
 		value = map[string]any{"error": map[string]any{"code": status, "message": message, "status": googleErrorStatus(status)}}
 	case WireBedrockConverse, WireBedrockInvoke:
 		// AWS JSON protocol error: {"message"} plus the X-Amzn-ErrorType header.
@@ -198,13 +206,13 @@ func nativeErrorBody(protocol string, status int, code, message string) []byte {
 	default:
 		value = map[string]any{"error": map[string]any{"message": message, "type": openAIErrorType(status), "param": nil, "code": strings.ToLower(code)}}
 	}
-	if hookCode(code) {
+	if hookCode(code) || policyCode(code) {
 		// Request-hook refusals carry their stable code in each protocol's
 		// own place for a machine-readable reason.
 		switch protocol {
 		case WireAnthropic:
 			value.(map[string]any)["error"].(map[string]any)["code"] = strings.ToLower(code)
-		case WireGenAI, WireGeminiLive, WireBusinessAICode:
+		case WireGenAI, WireGeminiLive, WireBusinessAICode, WireCloudCodePA:
 			value.(map[string]any)["error"].(map[string]any)["details"] = []any{map[string]any{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": code, "domain": "aiplex"}}
 		case WireBedrockConverse, WireBedrockInvoke:
 			value.(map[string]any)["code"] = strings.ToLower(code)
@@ -382,6 +390,9 @@ func (w *nativeErrorWriter) finish() {
 		return
 	}
 	if code, message, ok := aiplexError(w.Header().Get("Content-Type"), w.buf.Bytes()); ok {
+		if hdrCode := strings.TrimSpace(w.Header().Get("X-Aiplex-Error-Code")); code == "" && policyCode(hdrCode) {
+			code = hdrCode
+		}
 		if code == "" {
 			code = googleErrorStatus(w.status)
 		}
@@ -488,7 +499,7 @@ func rewriteBodyModel(data []byte, model string) ([]byte, error) {
 // file parts and are rewritten by rewriteMultipartAlias instead.
 func accessPointBodyModelWire(protocol, contentType string) bool {
 	switch protocol {
-	case WireOpenAIChat, WireOpenAIResponses, WireAnthropic, WireOpenAIEmbeddings:
+	case WireOpenAIChat, WireOpenAICompletions, WireOpenAIResponses, WireAnthropic, WireOpenAIEmbeddings, WireCloudCodePA:
 		return true
 	case WireOpenAIImages, WireOpenAIAudio:
 		media, _, _ := mime.ParseMediaType(contentType)
@@ -651,38 +662,163 @@ func (h *ConnectedHandler) AccessPointModel(protocol string) http.HandlerFunc {
 				entry = &ap.Models[i]
 			}
 		}
-		if entry == nil {
-			// The caller passed the access point's gate, so the refusal is
-			// recorded: who asked for what, with the requested name bounded
-			// and sanitized because it is caller-controlled text. Requests
-			// that fail the gate (unauthenticated, not admitted) write
-			// nothing, so they cannot fill the ledger.
-			unknownModel(h, w, r, tenant, call, name, fail)
-			return
-		}
-		entryMax := h.entryMaxModelBodyBytes(r.Context(), tenant, *entry)
-		if int64(len(data)) > entryMax {
-			fail(w, r, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", formatBodyLimitMessage(entryMax))
-			return
-		}
-		if ap.QoS != nil && h.Quota == nil {
-			fail(w, r, http.StatusServiceUnavailable, "QUOTA_UNAVAILABLE", "access point QoS requires quota enforcement, which is not configured")
-			return
-		}
-		in := accessPointClientRequest{protocol: protocol, local: local, deployment: deployment, azure: azure, data: data, name: name, method: method, bodyHasModel: bodyHasModel}
-		if entry.routed() {
-			h.serveRoutedModel(w, r, tenant, ap, call, *entry, in)
-			return
-		}
-		inner, failure := h.accessPointBackendRequest(r, tenant, call, entry.primary(), in)
-		if failure != nil {
-			fail(w, r, failure.status, failure.code, failure.message)
-			return
-		}
-		writer := &nativeErrorWriter{ResponseWriter: w, protocol: protocol, call: call}
-		defer writer.finish()
-		h.ClientGateway(writer, inner)
+		h.dispatchAccessPointModel(w, r, tenant, ap, call, fail, entry, accessPointClientRequest{protocol: protocol, local: local, deployment: deployment, azure: azure, data: data, name: name, method: method, bodyHasModel: bodyHasModel})
 	}
+}
+
+func (h *ConnectedHandler) dispatchAccessPointModel(w http.ResponseWriter, r *http.Request, tenant string, ap AccessPoint, call *accessPointCall, fail accessPointErrorWriter, entry *AccessPointModel, in accessPointClientRequest) {
+	if entry == nil {
+		// The caller passed the access point's gate, so the refusal is
+		// recorded: who asked for what, with the requested name bounded
+		// and sanitized because it is caller-controlled text. Requests
+		// that fail the gate (unauthenticated, not admitted) write
+		// nothing, so they cannot fill the ledger.
+		unknownModel(h, w, r, tenant, call, in.name, fail)
+		return
+	}
+	entryMax := h.entryMaxModelBodyBytes(r.Context(), tenant, *entry)
+	if int64(len(in.data)) > entryMax {
+		fail(w, r, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", formatBodyLimitMessage(entryMax))
+		return
+	}
+	if ap.QoS != nil && h.Quota == nil {
+		fail(w, r, http.StatusServiceUnavailable, "QUOTA_UNAVAILABLE", "access point QoS requires quota enforcement, which is not configured")
+		return
+	}
+	r = r.WithContext(withAlertSink(r.Context(), h.alertSink()))
+	if entry.routed() {
+		// Routed attempts resolve each backend's effective bridge and wrap
+		// responses per attempt inside serveRoutedModel so failover can mix
+		// bridged and native backends cleanly.
+		h.serveRoutedModel(w, r, tenant, ap, call, *entry, in)
+		return
+	}
+	in.bridge = effectiveBackendBridge(*entry, entry.primary())
+	inner, failure := h.accessPointBackendRequest(r, tenant, call, entry.primary(), in)
+	if failure != nil {
+		fail(w, r, failure.status, failure.code, failure.message)
+		return
+	}
+	outW := w
+	if brw, ok := newBridgeResponseWriter(w, *entry, in); ok {
+		outW = brw
+		defer brw.Finish()
+	}
+	writer := &nativeErrorWriter{ResponseWriter: outW, protocol: in.protocol, call: call}
+	defer writer.finish()
+	h.ClientGateway(writer, inner)
+}
+
+func effectiveBackendBridge(entry AccessPointModel, b routing.Backend) string {
+	if b.Bridge != "" {
+		return b.Bridge
+	}
+	return entry.Bridge
+}
+
+func bridgeInputWire(bridgeName string) string {
+	if spec, ok := bridge.LookupSpec(bridgeName); ok {
+		return spec.SourceWire
+	}
+	return ""
+}
+
+func validateModelBridgeTarget(s modelapi.Surface, spec bridge.BridgeSpec, native string) error {
+	if spec.TargetWire == bridge.WireAnthropic {
+		return validateModelBridgeSurface(s, spec.Name, native)
+	}
+	if err := accessPointWireServes(s, spec.TargetWire, native); err != nil {
+		return fmt.Errorf("bridge %q requires target wire %s on surface %q for native model %q: %w", spec.Name, spec.TargetWire, s.ID, native, err)
+	}
+	return nil
+}
+
+func accessPointServedWiresWithBridge(s modelapi.Surface, native, bridgeName string) []string {
+	wires := accessPointServedWires(s, native)
+	if bridgeName == "" {
+		return wires
+	}
+	spec, ok := bridge.LookupSpec(bridgeName)
+	if !ok || validateModelBridgeTarget(s, spec, native) != nil {
+		return wires
+	}
+	if !slices.Contains(wires, spec.SourceWire) {
+		wires = append(wires, spec.SourceWire)
+	}
+	return wires
+}
+
+func (h *ConnectedHandler) routedModelServedWires(ctx context.Context, tenant string, entry AccessPointModel) []string {
+	backends := entry.allBackends()
+	if len(backends) == 0 {
+		return nil
+	}
+	var common []string
+	for j, b := range backends {
+		connection, err := h.accessPointSurface(ctx, tenant, b.SurfaceRef)
+		if err != nil {
+			continue
+		}
+		wires := accessPointServedWiresWithBridge(connection.Surface, b.NativeModel, effectiveBackendBridge(entry, b))
+		if j == 0 || common == nil {
+			common = append([]string(nil), wires...)
+			continue
+		}
+		next := make([]string, 0, len(common))
+		for _, w := range common {
+			if slices.Contains(wires, w) {
+				next = append(next, w)
+			}
+		}
+		common = next
+	}
+	return common
+}
+
+func matchModelBridge(bridgeName, clientWire, surfaceProtocol string) bool {
+	if bridgeName == "" {
+		return false
+	}
+	spec, ok := bridge.LookupSpec(bridgeName)
+	if !ok || spec.SourceWire != clientWire {
+		return false
+	}
+	if spec.TargetWire == bridge.WireAnthropic {
+		return surfaceProtocol == clientplex.Messages || surfaceProtocol == clientplex.VertexAnthropic
+	}
+	return slices.Contains(accessPointWireProtocols(surfaceProtocol), spec.TargetWire)
+}
+
+func openAIChatStreamRequested(data []byte) bool {
+	var doc map[string]json.RawMessage
+	if json.Unmarshal(data, &doc) != nil {
+		return false
+	}
+	raw, ok := doc["stream"]
+	return ok && bytes.Equal(bytes.TrimSpace(raw), []byte("true"))
+}
+
+func newBridgeResponseWriter(w http.ResponseWriter, entry AccessPointModel, in accessPointClientRequest) (*bridge.ResponseWriter, bool) {
+	return newBridgeResponseWriterForBridge(w, effectiveBackendBridge(entry, entry.primary()), in)
+}
+
+func newBridgeResponseWriterForBridge(w http.ResponseWriter, bridgeName string, in accessPointClientRequest) (*bridge.ResponseWriter, bool) {
+	if bridgeName == "" || bridgeInputWire(bridgeName) != in.protocol {
+		return nil, false
+	}
+	stream := false
+	switch bridgeName {
+	case bridge.GenAIToAnthropic:
+		if in.method != "generateContent" && in.method != "streamGenerateContent" {
+			return nil, false
+		}
+		stream = in.method == "streamGenerateContent"
+	case bridge.OpenAIChatToAnthropic, bridge.AnthropicToOpenAIChat, bridge.AnthropicToGenAI:
+		stream = openAIChatStreamRequested(in.data)
+	default:
+		return nil, false
+	}
+	return bridge.NewResponseWriter(w, bridgeName, in.name, stream), true
 }
 
 // accessPointClientRequest is what the access point read from the caller's
@@ -696,6 +832,7 @@ type accessPointClientRequest struct {
 	name         string // the client-facing model name
 	method       string // GenAI or Bedrock method from the path
 	bodyHasModel bool
+	bridge       string // opt-in cross-protocol bridge name
 }
 
 // backendFailure is a refusal raised while building a backend request.
@@ -753,6 +890,75 @@ func (h *ConnectedHandler) accessPointBackendRequest(r *http.Request, tenant str
 	if int64(len(data)) > surfaceMax {
 		return nil, &backendFailure{http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", formatBodyLimitMessage(surfaceMax)}
 	}
+	if matchModelBridge(in.bridge, protocol, connection.Surface.Protocol) {
+		spec, _ := bridge.LookupSpec(in.bridge)
+		if protocol == WireGenAI && in.method != "generateContent" && in.method != "streamGenerateContent" {
+			return nil, &backendFailure{http.StatusBadRequest, "UNSUPPORTED_OPERATION", fmt.Sprintf("bridge %q only supports generateContent and streamGenerateContent, not %q", in.bridge, in.method)}
+		}
+		rawQuery := r.URL.RawQuery
+		var parsedQuery url.Values
+		if rawQuery != "" {
+			q, qErr := url.ParseQuery(rawQuery)
+			if qErr != nil {
+				return nil, &backendFailure{http.StatusBadRequest, "INVALID_REQUEST", "invalid request query string"}
+			}
+			if protocol == WireGenAI {
+				for k, vals := range q {
+					if k != "alt" || len(vals) != 1 || (vals[0] != "json" && vals[0] != "sse") {
+						return nil, &backendFailure{http.StatusBadRequest, "INVALID_REQUEST", fmt.Sprintf("unsupported GenAI query parameter %q", k)}
+					}
+					if in.method == "generateContent" && vals[0] == "sse" {
+						return nil, &backendFailure{http.StatusBadRequest, "INVALID_REQUEST", "alt=sse is only valid on streamGenerateContent"}
+					}
+				}
+				q.Del("alt")
+				rawQuery = q.Encode()
+			}
+			parsedQuery = q
+		}
+		clientStream := openAIChatStreamRequested(data)
+		if protocol == WireGenAI {
+			clientStream = in.method == "streamGenerateContent"
+		}
+		translated, bridgeStream, tErr := bridge.TranslateRequest(in.bridge, backend.NativeModel, clientStream, data)
+		if tErr != nil {
+			return nil, &backendFailure{http.StatusBadRequest, "INVALID_REQUEST", tErr.Error()}
+		}
+		targetWire := spec.TargetWire
+		rawTargetPath := "/v1/messages"
+		switch spec.TargetWire {
+		case bridge.WireAnthropic:
+			targetWire = WireAnthropic
+			rawTargetPath = "/v1/messages"
+		case bridge.WireOpenAIChat:
+			targetWire = WireOpenAIChat
+			rawTargetPath = "/v1/chat/completions"
+		case bridge.WireGenAI:
+			targetWire = WireGenAI
+			genMethod := "generateContent"
+			if bridgeStream {
+				genMethod = "streamGenerateContent"
+				if parsedQuery == nil {
+					parsedQuery = url.Values{}
+				}
+				parsedQuery.Set("alt", "sse")
+				rawQuery = parsedQuery.Encode()
+			}
+			rawTargetPath = "/v1beta/models/" + backend.NativeModel + ":" + genMethod
+		}
+		facadePath, fErr := accessPointFacadePath(connection.Surface, targetWire, backend.NativeModel, rawTargetPath)
+		if fErr != nil {
+			return nil, &backendFailure{http.StatusServiceUnavailable, "SURFACE_UNSUPPORTED", "model surface cannot serve this protocol"}
+		}
+		inner := delegateRequest(r, call, "/api/v1/llm/gateway/"+backend.SurfaceRef+facadePath, backend.SurfaceRef, translated)
+		inner = inner.WithContext(withAccessPointModelAlias(inner.Context(), in.name))
+		inner.URL.RawQuery = rawQuery
+		inner.Header.Set("Content-Type", "application/json")
+		if bridgeStream {
+			inner.Header.Set("Accept", "text/event-stream")
+		}
+		return inner, nil
+	}
 	serving := accessPointWireProtocols(connection.Surface.Protocol)
 	reachable := false
 	for _, p := range serving {
@@ -761,7 +967,7 @@ func (h *ConnectedHandler) accessPointBackendRequest(r *http.Request, tenant str
 		}
 	}
 	if !reachable {
-		served := accessPointServedWires(connection.Surface, backend.NativeModel)
+		served := accessPointServedWiresWithBridge(connection.Surface, backend.NativeModel, in.bridge)
 		paths := make([]string, 0, len(served))
 		for _, p := range served {
 			paths = append(paths, p+" ("+accessPointWirePath(p)+")")
@@ -774,9 +980,9 @@ func (h *ConnectedHandler) accessPointBackendRequest(r *http.Request, tenant str
 		// api-version is accepted and ignored: the surface pins its own.
 		rawQuery = dropAPIVersion(rawQuery)
 	}
-	if in.deployment != "" && !in.bodyHasModel {
-		// A deployment-route body without a model gets the native one, so
-		// every surface sees the model where its own wire expects it.
+	if (in.deployment != "" || protocol == WireCloudCodePA) && !in.bodyHasModel {
+		// A deployment-route or CloudCodePA code-assist body without a model
+		// gets the native one, so every surface and quota bound sees the model.
 		if body, err = insertBodyModel(data, backend.NativeModel); err != nil {
 			return nil, &backendFailure{http.StatusBadRequest, "INVALID_REQUEST", err.Error()}
 		}
@@ -814,7 +1020,9 @@ func (h *ConnectedHandler) accessPointBackendRequest(r *http.Request, tenant str
 		case accessPointBodyModelWire(protocol, r.Header.Get("Content-Type")) && accessPointAliasRewritable(connection.Surface):
 			// Only the request's model value changes; the response keeps
 			// the provider's native model name.
-			if body, err = rewriteBodyModel(data, backend.NativeModel); err != nil {
+			if protocol == WireCloudCodePA && !in.bodyHasModel {
+				// insertBodyModel above already wrote backend.NativeModel.
+			} else if body, err = rewriteBodyModel(data, backend.NativeModel); err != nil {
 				return nil, &backendFailure{http.StatusBadRequest, "INVALID_REQUEST", err.Error()}
 			}
 		case accessPointMultipartModelWire(protocol, r.Header.Get("Content-Type")) && accessPointAliasRewritable(connection.Surface):
@@ -847,6 +1055,7 @@ func (h *ConnectedHandler) accessPointBackendRequest(r *http.Request, tenant str
 		return nil, &backendFailure{http.StatusServiceUnavailable, "SURFACE_UNSUPPORTED", "model surface cannot serve this protocol"}
 	}
 	inner := delegateRequest(r, call, "/api/v1/llm/gateway/"+backend.SurfaceRef+path, backend.SurfaceRef, body)
+	inner = inner.WithContext(withAccessPointModelAlias(inner.Context(), in.name))
 	inner.URL.RawQuery = rawQuery
 	return inner, nil
 }
@@ -874,24 +1083,57 @@ type accessPointListedModel struct {
 }
 
 func genAISupportedMethods(s modelapi.Surface) []string {
-	if !s.IsBusinessAICode() {
-		return []string{"generateContent", "streamGenerateContent", "countTokens", "embedContent"}
-	}
-	methods := []string{}
-	for _, op := range s.Operations {
-		switch op.ID {
-		case modelapi.BusinessAICodeGenerateOperation:
-			methods = append(methods, "generateContent")
-		case modelapi.BusinessAICodeStreamGenerateOperation:
-			methods = append(methods, "streamGenerateContent")
+	if s.IsBusinessAICode() {
+		methods := []string{}
+		for _, op := range s.Operations {
+			switch op.ID {
+			case modelapi.BusinessAICodeGenerateOperation:
+				methods = append(methods, "generateContent")
+			case modelapi.BusinessAICodeStreamGenerateOperation:
+				methods = append(methods, "streamGenerateContent")
+			}
 		}
+		return methods
 	}
-	return methods
+	if s.IsCloudCodePA() {
+		methods := []string{}
+		for _, op := range s.Operations {
+			switch op.ID {
+			case modelapi.CloudCodePAGenerateOperation:
+				methods = append(methods, "generateContent")
+			case modelapi.CloudCodePAStreamGenerateOperation:
+				methods = append(methods, "streamGenerateContent")
+			case modelapi.CloudCodePACountTokensOperation:
+				methods = append(methods, "countTokens")
+			}
+		}
+		return methods
+	}
+	return []string{"generateContent", "streamGenerateContent", "countTokens", "embedContent"}
+}
+
+func genAISupportedMethodsForEntry(s modelapi.Surface, bridgeName string) []string {
+	if bridgeName == bridge.GenAIToAnthropic {
+		return []string{"generateContent", "streamGenerateContent"}
+	}
+	return genAISupportedMethods(s)
 }
 
 // listedModels returns the access point's models the caller may use now.
 func (h *ConnectedHandler) listedModels(r *http.Request, tenant string, ap AccessPoint) []accessPointListedModel {
 	out := []accessPointListedModel{}
+	compiled, pErr := h.compiledAccessPolicies(r.Context(), tenant)
+	if pErr != nil {
+		// Fail closed: never disclose models if access policy state cannot be loaded.
+		return out
+	}
+	var apCaller accesspolicy.Caller
+	var apFacts accesspolicy.AccessPoint
+	now := time.Now().UTC()
+	if len(compiled) > 0 {
+		apCaller = h.accessPolicyCaller(r)
+		apFacts = accesspolicy.AccessPoint{ID: ap.ID, Labels: ap.Labels}
+	}
 	for _, entry := range ap.Models {
 		// A routed model is listed when the caller may use any backend; it
 		// is described by the first such backend (backends serve the same
@@ -905,7 +1147,55 @@ func (h *ConnectedHandler) listedModels(r *http.Request, tenant string, ap Acces
 			if err != nil || h.authorize(r, "llm:model:"+modelID) != nil {
 				continue
 			}
-			out = append(out, accessPointListedModel{Entry: entry, ModelID: modelID, Publisher: connection.Surface.Publisher, Protocols: filterAliasServedWires(entry.Name, accessPointServedWires(connection.Surface, backend.NativeModel)), GenAIMethods: genAISupportedMethods(connection.Surface)})
+			if len(compiled) > 0 {
+				visible := accesspolicy.VisibleCompiled(r.Context(), compiled, accesspolicy.EvalInput{
+					Plane:       accesspolicy.PlaneModel,
+					Now:         now,
+					Caller:      apCaller,
+					AccessPoint: apFacts,
+					Request: accesspolicy.RequestFacts{
+						TenantID: tenant,
+						Method:   r.Method,
+						Path:     r.URL.Path,
+						Protocol: connection.Surface.Protocol,
+						Alias:    entry.Name,
+						TraceID:  GetRequestID(r.Context()),
+					},
+					Model: accesspolicy.ModelFacts{
+						ID:          modelID,
+						Alias:       entry.Name,
+						NativeModel: backend.NativeModel,
+						Provider:    connection.Surface.EffectiveProvider(),
+						Protocol:    connection.Surface.Protocol,
+						SurfaceID:   backend.SurfaceRef,
+						Labels:      connection.Surface.LabelsForModel(backend.NativeModel),
+					},
+					Surface: accesspolicy.SurfaceFacts{
+						ID:        backend.SurfaceRef,
+						Provider:  connection.Surface.EffectiveProvider(),
+						Protocol:  connection.Surface.Protocol,
+						Origin:    connection.Surface.Origin,
+						Location:  connection.Surface.Location,
+						Publisher: connection.Surface.Publisher,
+					},
+				})
+				if !visible {
+					continue
+				}
+			}
+			effBridge := effectiveBackendBridge(entry, backend)
+			var wires []string
+			if entry.routed() {
+				wires = h.routedModelServedWires(r.Context(), tenant, entry)
+			}
+			if len(wires) == 0 {
+				wires = accessPointServedWiresWithBridge(connection.Surface, backend.NativeModel, effBridge)
+			}
+			genMethods := genAISupportedMethodsForEntry(connection.Surface, effBridge)
+			if slices.Contains(wires, WireGenAI) && len(genMethods) == 0 {
+				genMethods = []string{"generateContent", "streamGenerateContent"}
+			}
+			out = append(out, accessPointListedModel{Entry: entry, ModelID: modelID, Publisher: connection.Surface.Publisher, Protocols: filterAliasServedWires(entry.Name, wires), GenAIMethods: genMethods})
 			break
 		}
 	}

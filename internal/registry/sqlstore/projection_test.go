@@ -24,11 +24,13 @@ func assertUsageProjectionFilters(t *testing.T, s *Store) {
 		r.ActorID = "agent"
 		if i%2 == 0 {
 			r.Batch = true
+			r.PolicyID = "pol-a"
 			r.Hooks = &usageledger.HookSummary{Decision: usageledger.HookAllow}
 		}
 		if i%3 == 0 {
 			r.UsageBound = usageledger.UsageLowerBound
 			r.ResourceID = "other"
+			r.PolicyRule = "rule-b"
 		}
 		if i%5 == 0 {
 			r.PrincipalID = "other"
@@ -49,12 +51,13 @@ func assertUsageProjectionFilters(t *testing.T, s *Store) {
 	yes, no := true, false
 	for _, filter := range []usageledger.Filter{
 		{}, {ResourceID: "surface"}, {Operation: "responses"}, {ResourceDigest: "digest"}, {SkillName: "skill"}, {ParentRequestID: "parent"},
+		{PolicyID: "pol-a"}, {PolicyRule: "rule-b"}, {PolicyID: "pol-a", PolicyRule: "rule-b"},
 		{UsageBound: usageledger.UsageLowerBound}, {UsageBound: usageledger.UsageBoundNone}, {Batch: &yes}, {Batch: &no},
 		{HookDecision: usageledger.HookAllow}, {HookDecision: usageledger.HookDecisionNone}, {BudgetID: "budget"},
 		{Tags: map[string]string{"workflow": "one"}}, {Tags: map[string]string{"phase": "first"}},
 		{Visibility: []string{"alice"}}, {Visibility: []string{"agent"}}, {Visibility: []string{"alice", "other-agent"}},
 		{ResourceID: "surface", Operation: "responses", Visibility: []string{"alice"}, BudgetID: "budget", Tags: map[string]string{"workflow": "one", "phase": "first"}},
-		{ResourceID: "missing"}, {Visibility: []string{"denied"}},
+		{ResourceID: "missing"}, {PolicyID: "missing"}, {Visibility: []string{"denied"}},
 	} {
 		want, err := memory.List(ctx, "acme", usageledger.Query{Filter: filter, Limit: 1000})
 		if err != nil {

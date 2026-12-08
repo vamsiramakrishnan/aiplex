@@ -86,6 +86,18 @@ var routeRules = func() []api.RouteRule {
 		// only. Purging the response cache: admins.
 		tenantRule(get, "/api/v1/access-points/{id}/routing", api.RouteOperator),
 		tenantRule(post, "/api/v1/access-points/{id}/cache/purge", api.RouteAdmin),
+		// Public IdentityPlex login discovery metadata.
+		tenantRule(get, "/.well-known/aiplex-auth", api.RoutePublic),
+
+		// IdentityPlex delegated OAuth profile admin + self-service authorization/session flows.
+		tenantRule(get, "/api/v1/identity/oauth-profiles", api.RouteOperator),
+		tenantRule(get, "/api/v1/identity/oauth-profiles/{id}", api.RouteOperator),
+		tenantRule([]string{http.MethodPut, http.MethodDelete}, "/api/v1/identity/oauth-profiles/{id}", api.RouteAdmin),
+		tenantRule(post, "/api/v1/identity/oauth-profiles/{id}/authorize", api.RouteAuthenticated),
+		tenantRule(post, "/api/v1/identity/oauth-profiles/{id}/callback", api.RouteAuthenticated),
+		tenantRule(get, "/api/v1/identity/oauth-profiles/{id}/status", api.RouteAuthenticated),
+		tenantRule([]string{http.MethodDelete}, "/api/v1/identity/oauth-profiles/{id}/session", api.RouteAuthenticated),
+
 		// Budgets: operators read definitions, admins write and preview. Any
 		// verified caller may ask for the status of a budget; the handler
 		// answers only a direct member (404 otherwise) with spent and
@@ -93,6 +105,20 @@ var routeRules = func() []api.RouteRule {
 		tenantRule(get, "/api/v1/budgets/{id}/status", api.RouteAuthenticated),
 		tenantRule(post, "/api/v1/budgets/preview", api.RouteAdmin),
 		tenantRule([]string{http.MethodPut, http.MethodDelete}, "/api/v1/budgets/{id}", api.RouteAdmin),
+		tenantRule(get, "/api/v1/budgets/{id}/adjustments", api.RouteOperator),
+		tenantRule([]string{http.MethodPut}, "/api/v1/budgets/{id}/adjustments", api.RouteAdmin),
+		tenantRule([]string{http.MethodDelete}, "/api/v1/budgets/{id}/adjustments/{adj_id}", api.RouteAdmin),
+		tenantRule([]string{http.MethodDelete}, "/api/v1/budgets/{id}/adjustments/{adj_prefix}/{adj_digest}", api.RouteAdmin),
+		tenantRule(post, "/api/v1/budgets/{id}/top-ups", api.RouteAdmin),
+		tenantRule(get, "/api/v1/budgets/override-groups/{group}/adjustments", api.RouteOperator),
+		tenantRule([]string{http.MethodPut}, "/api/v1/budgets/override-groups/{group}/adjustments", api.RouteAdmin),
+		tenantRule([]string{http.MethodDelete}, "/api/v1/budgets/override-groups/{group}/adjustments/{adj_id}", api.RouteAdmin),
+		tenantRule([]string{http.MethodDelete}, "/api/v1/budgets/override-groups/{group}/adjustments/{adj_prefix}/{adj_digest}", api.RouteAdmin),
+		tenantRule(post, "/api/v1/budgets/override-groups/{group}/top-ups", api.RouteAdmin),
+
+		// Enforced egress callout API (tenant and principal come strictly from verified identity).
+		tenantRule(post, "/api/v1/egress/evaluate", api.RouteAuthenticated),
+		tenantRule(post, "/api/v1/egress/settle", api.RouteAuthenticated),
 		// Fleet rollouts: operators read, admins write and decide. Receipts are
 		// open to any verified caller; the handler checks the origin.
 		tenantRule(post, "/api/v1/fleet/receipts", api.RouteAuthenticated),
@@ -110,6 +136,10 @@ var routeRules = func() []api.RouteRule {
 		tenantRule(get, "/api/v1/usage/records", api.RouteAuthenticated),
 		tenantRule(get, "/api/v1/usage/records/{id}", api.RouteAuthenticated),
 		tenantRule(get, "/api/v1/usage/summary", api.RouteAuthenticated),
+		// Marketplace: catalog enforces caller sharing/policy and rejects include_unadmitted for non-operators;
+		// tenant-wide analytics roll-up is operator-scoped.
+		tenantRule(get, "/api/v1/marketplace", api.RouteAuthenticated),
+		tenantRule(get, "/api/v1/marketplace/analytics", api.RouteOperator),
 		// Back-estimation rewrites unknown costs in the ledger: admins only.
 		tenantRule(post, "/api/v1/usage/backfill", api.RouteAdmin),
 		tenantRule(get, "/api/v1/usage/config", api.RouteAuthenticated),
@@ -194,6 +224,8 @@ var routeRules = func() []api.RouteRule {
 		// evade it. A caller learns of a policy only from a refusal's safe
 		// public message.
 		tenantPrefix(nil, "/api/v1/hooks/", api.RouteOperator),
+		tenantRule(nil, "/api/v1/policies", api.RouteOperator),
+		tenantPrefix(nil, "/api/v1/policies/", api.RouteOperator),
 		tenantPrefix(nil, "/api/v1/iam/native/", api.RouteOperator),
 
 		// Deployment-wide administration (refused to other tenants).

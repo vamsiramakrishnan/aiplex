@@ -1,0 +1,277 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/vamsiramakrishnan/aiplex/pkg/alerts"
+	"github.com/vamsiramakrishnan/aiplex/pkg/budgets"
+	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
+	"github.com/vamsiramakrishnan/aiplex/pkg/trust"
+)
+
+type alertSinkContextKey struct{}
+
+func (h *ConnectedHandler) alertSink() alerts.EventSink {
+	if h == nil {
+		return nil
+	}
+	return h.Alerts
+}
+
+func withAlertSink(ctx context.Context, sink alerts.EventSink) context.Context {
+	if sink == nil {
+		return ctx
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, alertSinkContextKey{}, sink)
+}
+
+func alertSinkFromContext(ctx context.Context) alerts.EventSink {
+	if ctx == nil {
+		return nil
+	}
+	sink, _ := ctx.Value(alertSinkContextKey{}).(alerts.EventSink)
+	return sink
+}
+
+// sanitizeAlertField ensures a string is safe, bounded, single-line, and
+// strictly free of credentials/tokens/prompts before placing it in an alert.
+func sanitizeAlertField(value string, maxLen int, allowSpaces bool, fallback string) string {
+	var b strings.Builder
+	b.Grow(min(len(value), maxLen))
+	for _, r := range value {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+			if allowSpaces {
+				r = ' '
+			} else {
+				continue
+			}
+		}
+		if !allowSpaces && (r == ' ' || r == '\t') {
+			r = '_'
+		}
+		if b.Len()+utf8.RuneLen(r) > maxLen {
+			break
+		}
+		b.WriteRune(r)
+	}
+	cleaned := strings.TrimSpace(b.String())
+	if cleaned == "" {
+		return fallback
+	}
+	if alerts.ContainsSensitivePattern(cleaned) {
+		return fallback
+	}
+	return cleaned
+}
+
+func enqueueValidatedAlert(sink alerts.EventSink, ev alerts.Event) {
+	if sink == nil {
+		return
+	}
+	if ev.ID == "" {
+		ev.ID = alerts.NewEventID()
+	}
+	if ev.Timestamp.IsZero() {
+		ev.Timestamp = time.Now().UTC()
+	}
+	if ev.ValidateContentFree() != nil {
+		return
+	}
+	_ = sink.Enqueue(ev)
+}
+
+func emitPolicyDenialAlert(sink alerts.EventSink, tenant, resourceKind, resourceID, reason string) {
+	if sink == nil {
+		return
+	}
+	t := sanitizeAlertField(tenant, 512, false, "")
+	if t == "" {
+		return
+	}
+	rk := sanitizeAlertField(resourceKind, 128, false, "policy")
+	ri := sanitizeAlertField(resourceID, 512, false, "unknown")
+	rs := sanitizeAlertField(reason, 256, true, "access policy denied")
+	enqueueValidatedAlert(sink, alerts.Event{
+		Type:         alerts.EventPolicyDenial,
+		TenantID:     t,
+		Severity:     "warning",
+		Title:        "Access policy denied",
+		Summary:      sanitizeAlertField(fmt.Sprintf("%s %s denied (%s)", rk, ri, rs), 1024, true, "Access policy denied"),
+		ResourceKind: rk,
+		ResourceID:   ri,
+		Reason:       rs,
+	})
+}
+
+func emitBudgetThresholdAlert(sink alerts.EventSink, tenant, budgetID string, percent int, spent, limit, currency string) {
+	if sink == nil || percent < 50 {
+		return
+	}
+	var evType, severity string
+	switch {
+	case percent >= 100:
+		evType = alerts.EventBudgetThreshold100
+		severity = "critical"
+	case percent >= 80:
+		evType = alerts.EventBudgetThreshold80
+		severity = "warning"
+	default:
+		evType = alerts.EventBudgetThreshold50
+		severity = "info"
+	}
+	t := sanitizeAlertField(tenant, 512, false, "")
+	bID := sanitizeAlertField(budgetID, 256, false, "")
+	if t == "" || bID == "" {
+		return
+	}
+	cur := sanitizeAlertField(currency, 32, false, "units")
+	sp := sanitizeAlertField(spent, 64, false, "0")
+	lim := sanitizeAlertField(limit, 64, false, "0")
+	enqueueValidatedAlert(sink, alerts.Event{
+		Type:     evType,
+		TenantID: t,
+		Severity: severity,
+		Title:    fmt.Sprintf("Budget reached %d%% threshold", percent),
+		Summary:  sanitizeAlertField(fmt.Sprintf("Budget %s reached %d%% (%s / %s %s)", bID, percent, sp, lim, cur), 1024, true, "Budget threshold reached"),
+		BudgetID: bID,
+		Percent:  percent,
+		Spent:    sp,
+		Limit:    lim,
+		Currency: cur,
+	})
+}
+
+func emitBudgetExhaustedAlert(sink alerts.EventSink, tenant, budgetID, currency, limit string) {
+	if sink == nil {
+		return
+	}
+	t := sanitizeAlertField(tenant, 512, false, "")
+	bID := sanitizeAlertField(budgetID, 256, false, "")
+	if t == "" || bID == "" {
+		return
+	}
+	cur := sanitizeAlertField(currency, 32, false, "units")
+	lim := sanitizeAlertField(limit, 64, false, "0")
+	enqueueValidatedAlert(sink, alerts.Event{
+		Type:     alerts.EventBudgetExhausted,
+		TenantID: t,
+		Severity: "critical",
+		Title:    "Budget exhausted",
+		Summary:  sanitizeAlertField(fmt.Sprintf("Budget %s exhausted (%s %s limit)", bID, lim, cur), 1024, true, "Budget exhausted"),
+		BudgetID: bID,
+		Percent:  100,
+		Limit:    lim,
+		Currency: cur,
+	})
+}
+
+func emitTrustQuarantinedAlert(sink alerts.EventSink, tenant, plane, resourceID, digest, reason string) {
+	if sink == nil {
+		return
+	}
+	t := sanitizeAlertField(tenant, 512, false, "")
+	if t == "" {
+		return
+	}
+	rk := sanitizeAlertField(plane, 128, false, "trust")
+	ri := sanitizeAlertField(resourceID, 512, false, "unknown")
+	rs := sanitizeAlertField(reason, 256, true, "quarantined")
+	dig := sanitizeAlertField(digest, 256, false, "")
+	var details map[string]string
+	if dig != "" {
+		details = map[string]string{"digest": dig}
+	}
+	enqueueValidatedAlert(sink, alerts.Event{
+		Type:         alerts.EventTrustQuarantined,
+		TenantID:     t,
+		Severity:     "critical",
+		Title:        "Resource quarantined",
+		Summary:      sanitizeAlertField(fmt.Sprintf("%s %s quarantined (%s)", rk, ri, rs), 1024, true, "Resource quarantined"),
+		ResourceKind: rk,
+		ResourceID:   ri,
+		Reason:       rs,
+		Details:      details,
+	})
+}
+
+func emitToolSchemaDriftAlert(sink alerts.EventSink, tenant, connID, toolName, kind string) {
+	if sink == nil {
+		return
+	}
+	t := sanitizeAlertField(tenant, 512, false, "")
+	if t == "" {
+		return
+	}
+	ci := sanitizeAlertField(connID, 512, false, "unknown")
+	tn := sanitizeAlertField(toolName, 256, false, "unknown")
+	kd := sanitizeAlertField(kind, 128, false, "schema_drift")
+	enqueueValidatedAlert(sink, alerts.Event{
+		Type:         alerts.EventToolSchemaDrift,
+		TenantID:     t,
+		Severity:     "warning",
+		Title:        "MCP tool schema drift detected",
+		Summary:      sanitizeAlertField(fmt.Sprintf("Tool connection %s detected %s on %s", ci, kd, tn), 1024, true, "Tool schema drift detected"),
+		ResourceKind: "tool-connection",
+		ResourceID:   ci,
+		Reason:       sanitizeAlertField(kd+": "+tn, 256, true, kd),
+		Details: map[string]string{
+			"tool_name":  tn,
+			"drift_kind": kd,
+		},
+	})
+}
+
+func budgetAlertCurrency(b budgets.Budget) string {
+	if b.EffectiveUnit() == budgets.UnitCost && b.EffectiveCurrency() != "" {
+		return b.EffectiveCurrency()
+	}
+	return b.EffectiveUnit()
+}
+
+func isTrustRecordQuarantined(ctx context.Context, store resources.Store, tenant, plane, resourceID, digest string) bool {
+	if store == nil || tenant == "" || plane == "" || resourceID == "" {
+		return false
+	}
+	checkKey := func(d string) bool {
+		rec, err := store.Get(ctx, tenant, trust.KindTrustQuarantine, trust.RecordKey(plane, resourceID, d))
+		if err != nil {
+			return false
+		}
+		var q trust.QuarantineRecord
+		if json.Unmarshal(rec.Spec, &q) != nil {
+			return false
+		}
+		return q.Active
+	}
+	if checkKey(digest) {
+		return true
+	}
+	if digest != "" && checkKey("") {
+		return true
+	}
+	return false
+}
+
+func evaluateTrustWithQuarantineAlert(ctx context.Context, store resources.Store, sink alerts.EventSink, ts *trust.Service, target trust.Target) (trust.Summary, error) {
+	wasQuarantined := false
+	if sink != nil {
+		wasQuarantined = isTrustRecordQuarantined(ctx, store, target.TenantID, target.Plane, target.ResourceID, target.TargetDigest)
+	}
+	sum, err := ts.Evaluate(ctx, target)
+	if err == nil && sink != nil && sum.Quarantined && !wasQuarantined {
+		reason := sum.QuarantineReason
+		if reason == "" {
+			reason = "auto-quarantined"
+		}
+		emitTrustQuarantinedAlert(sink, target.TenantID, target.Plane, target.ResourceID, target.TargetDigest, reason)
+	}
+	return sum, err
+}

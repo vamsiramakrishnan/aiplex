@@ -12,7 +12,9 @@ import (
 	"strings"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/vamsiramakrishnan/aiplex/internal/connections"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
+	"github.com/vamsiramakrishnan/aiplex/pkg/accesspolicy"
 	"github.com/vamsiramakrishnan/aiplex/pkg/agentplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/clientplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/cloudagents"
@@ -135,7 +137,7 @@ func (h *ConnectedHandler) agentTierLookup(tenant string) agentplex.TierLookup {
 				prov = ag.Provenance
 			}
 		}
-		sum, err := ts.Evaluate(ctx, trust.Target{
+		sum, err := evaluateTrustWithQuarantineAlert(ctx, h.Store, h.alertSink(), ts, trust.Target{
 			TenantID:     tenant,
 			Plane:        usageledger.PlaneA2A,
 			ResourceID:   agentID,
@@ -166,7 +168,7 @@ func (h *ConnectedHandler) evaluateAgentTrust(ctx context.Context, tenant string
 		prov = ag.Provenance
 		agentID = ag.ID
 	}
-	return ts.Evaluate(ctx, trust.Target{
+	return evaluateTrustWithQuarantineAlert(ctx, h.Store, h.alertSink(), ts, trust.Target{
 		TenantID:     tenant,
 		Plane:        usageledger.PlaneA2A,
 		ResourceID:   agentID,
@@ -185,7 +187,7 @@ func (h *ConnectedHandler) evaluateConnectionTrust(ctx context.Context, tenant, 
 	if ts == nil {
 		return trust.Summary{Tier: trust.TierUnverified, Digest: connDigest}, nil
 	}
-	return ts.Evaluate(ctx, trust.Target{
+	return evaluateTrustWithQuarantineAlert(ctx, h.Store, h.alertSink(), ts, trust.Target{
 		TenantID:     tenant,
 		Plane:        usageledger.PlaneA2A,
 		ResourceID:   connID,
@@ -448,6 +450,10 @@ func (h *ConnectedHandler) listVisibleAgentViews(
 	if err != nil {
 		return nil, err
 	}
+	compiledPolicies, pErr := h.compiledAccessPolicies(ctx, tenant)
+	if pErr != nil {
+		return nil, pErr
+	}
 	out := make([]SharedAgentView, 0, len(items))
 	pCaller := policyCallerFromSharing(caller)
 	now := h.now()
@@ -492,6 +498,17 @@ func (h *ConnectedHandler) listVisibleAgentViews(
 						continue
 					}
 				}
+			}
+			if !agentVisibleCompiledByAccessPolicy(ctx, compiledPolicies, tenant, caller, accesspolicy.AgentFacts{
+				ID:         ag.ID,
+				Name:       ag.Name,
+				Owner:      ag.Owner.PrincipalID,
+				TenantID:   tenant,
+				Visibility: string(ag.Visibility),
+				Protocol:   "agentplex",
+				Trust:      *accessPolicyTrustFacts(sum),
+			}, ap, now) {
+				continue
 			}
 			vsCopy := vs
 			chosen = &vsCopy
@@ -1352,10 +1369,14 @@ func (h *ConnectedHandler) QuarantineSharedAgent(w http.ResponseWriter, r *http.
 	if reason == "" {
 		reason = req.Notes
 	}
+	wasQuarantined := isTrustRecordQuarantined(r.Context(), h.Store, tenant, usageledger.PlaneA2A, ag.ID, targetDigest)
 	q, err := ts.Quarantine(r.Context(), opCaller, usageledger.PlaneA2A, ag.ID, targetDigest, reason)
 	if err != nil {
 		writeAgentPlexError(w, r, err)
 		return
+	}
+	if q.Active && !wasQuarantined {
+		emitTrustQuarantinedAlert(h.alertSink(), tenant, usageledger.PlaneA2A, ag.ID, q.Digest, q.Reason)
 	}
 	evalDigest := targetDigest
 	if evalDigest == "" {
@@ -1510,6 +1531,22 @@ func (h *ConnectedHandler) checkAgentTrustAndRules(
 			}
 			return false, dec.RuleID, dec.Class, msg
 		}
+	}
+	agentID := agentName
+	proto := ""
+	if connLabel == "agentplex" {
+		proto = "agentplex"
+	} else if connLabel != "" {
+		agentID = connLabel
+	}
+	if ok, ruleID, errClass, msg := h.evaluateAgentAccessPolicy(ctx, caller.TenantID, caller, accesspolicy.AgentFacts{
+		ID:       agentID,
+		Name:     agentName,
+		TenantID: caller.TenantID,
+		Protocol: proto,
+		Trust:    *accessPolicyTrustFacts(sum),
+	}, rawArgs, ap); !ok {
+		return false, ruleID, errClass, msg
 	}
 	return true, "", "", ""
 }
@@ -2255,7 +2292,7 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 		delegateForwardBody = synthesized
 	}
 
-	allowed, _, _, denyMsg := h.checkAgentTrustAndRules(
+	allowed, _, errClass, denyMsg := h.checkAgentTrustAndRules(
 		r.Context(),
 		caller,
 		shared.ID,
@@ -2267,11 +2304,12 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 		effectiveAP,
 	)
 	if !allowed {
-		Error(w, r, http.StatusForbidden, "TRUST_POLICY_DENIED", denyMsg)
+		status, code := trustOrAccessPolicyHTTPError(errClass)
+		Error(w, r, status, code, denyMsg)
 		return
 	}
 	if ver.Spec.DelegateConnectionID != "" && !bytes.Equal(rawBody, delegateForwardBody) {
-		rawAllowed, _, _, rawDenyMsg := h.checkAgentTrustAndRules(
+		rawAllowed, _, rawErrClass, rawDenyMsg := h.checkAgentTrustAndRules(
 			r.Context(),
 			caller,
 			shared.ID,
@@ -2283,7 +2321,8 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 			effectiveAP,
 		)
 		if !rawAllowed {
-			Error(w, r, http.StatusForbidden, "TRUST_POLICY_DENIED", rawDenyMsg)
+			status, code := trustOrAccessPolicyHTTPError(rawErrClass)
+			Error(w, r, status, code, rawDenyMsg)
 			return
 		}
 	}
@@ -2311,7 +2350,7 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 			writeAgentPlexError(w, r, tErr)
 			return
 		}
-		connAllowed, _, _, connDenyMsg := h.checkAgentTrustAndRules(
+		connAllowed, _, connErrClass, connDenyMsg := h.checkAgentTrustAndRules(
 			r.Context(),
 			caller,
 			exposedName,
@@ -2323,7 +2362,8 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 			effectiveAP,
 		)
 		if !connAllowed {
-			Error(w, r, http.StatusForbidden, "TRUST_POLICY_DENIED", connDenyMsg)
+			status, code := trustOrAccessPolicyHTTPError(connErrClass)
+			Error(w, r, status, code, connDenyMsg)
 			return
 		}
 		allowedConn, cErr := h.authorizeDelegateConnection(r.Context(), caller, connID)
@@ -2388,9 +2428,10 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 					effectiveMinSkillTier = effectiveAP.MinSkillTrustTier
 				}
 			}
-			skAllowed, _, _, skDenyMsg := h.checkSkillTrustAndRules(r.Context(), caller, sk, skVer, skSum, effectiveMinSkillTier, effectiveAP)
+			skAllowed, _, skErrClass, skDenyMsg := h.checkSkillTrustAndRules(r.Context(), caller, sk, skVer, skSum, effectiveMinSkillTier, effectiveAP)
 			if !skAllowed {
-				Error(w, r, http.StatusForbidden, "TRUST_POLICY_DENIED", skDenyMsg)
+				status, code := trustOrAccessPolicyHTTPError(skErrClass)
+				Error(w, r, status, code, skDenyMsg)
 				return
 			}
 			recordedName := sk.Name
@@ -2598,6 +2639,10 @@ func (h *ConnectedHandler) executeSharedAgentInvocation(
 		}
 
 		if ver.Spec.DelegateConnectionID != "" {
+			if identity := GetWIFIdentity(r.Context()); identity != nil && identity.PrincipalID != "" {
+				childDispatchCtx = connections.WithDelegatedPrincipal(childDispatchCtx, tenant, identity.PrincipalID)
+			}
+			childDispatchCtx = withAlertSink(childDispatchCtx, h.alertSink())
 			inner := delegateRequest(r.WithContext(childDispatchCtx), effectiveCall, "/api/v1/a2a/connections/"+ver.Spec.DelegateConnectionID+"/invoke", ver.Spec.DelegateConnectionID, delegateForwardBody)
 			namespaceChildIdempotencyHeader(inner.Header, "child-delegate:"+shared.ID)
 			childBuf := newBufferedResponseWriter()
@@ -2801,6 +2846,7 @@ func (h *ConnectedHandler) prepareSharedAgentQuotaLease(
 		}
 		return nil
 	}
+	ctx = withAlertSink(ctx, h.alertSink())
 	return h.Quota.Prepare(ctx, r, QuotaInvocation{
 		Context:       trustedCtx,
 		Plane:         usageledger.PlaneA2A,

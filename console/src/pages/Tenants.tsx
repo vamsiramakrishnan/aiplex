@@ -326,13 +326,14 @@ export default function Tenants() {
             <ErrorNotice error={summaryQuery.error} need="admin" />
           ) : summaryQuery.data ? (
             <div className="space-y-4">
-              <div className="grid grid-cols-2 gap-4 sm:grid-cols-4 lg:grid-cols-7">
+              <div className="grid grid-cols-2 gap-4 sm:grid-cols-4 lg:grid-cols-4">
                 <Stat label="Access points" value={summaryQuery.data.tenant.counts.access_points} />
                 <Stat label="Budgets" value={summaryQuery.data.tenant.counts.budgets} />
                 <Stat label="Models" value={summaryQuery.data.tenant.counts.model_surfaces} />
                 <Stat label="Tools" value={summaryQuery.data.tenant.counts.tool_connections} />
                 <Stat label="Agents" value={summaryQuery.data.tenant.counts.agent_connections} />
                 <Stat label="Hooks" value={summaryQuery.data.tenant.counts.hook_policies} />
+                <Stat label="Access policies" value={summaryQuery.data.tenant.counts.access_policies} />
                 <Stat label="Alerts" value={summaryQuery.data.tenant.counts.alert_webhooks} />
               </div>
               <p className="text-sm text-muted">

@@ -2,6 +2,7 @@ package clientplex
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 
 	"github.com/vamsiramakrishnan/aiplex/internal/harness/fragment"
@@ -71,10 +72,20 @@ func renderAntigravity(p *Plan, r Registration, d Destination) {
 		addJSON(p, "~/.gemini/antigravity-acp/settings.json", map[string]any{"auth": map[string]any{"type": "gateway"}})
 		p.Artifacts = append(p.Artifacts, Artifact{"workstation environment", "environment", "reviewed-fragment", "AGY_LLM_GATEWAY_URL=" + d.Endpoint + "\n"})
 	}
-	bindEnv, line := credentialTarget(r, "AGY_LLM_GATEWAY_API_KEY")
-	p.CredentialBindings = append(p.CredentialBindings, CredentialBinding{r.CredentialRef, bindEnv})
-	if line != "" {
-		p.Artifacts = append(p.Artifacts, Artifact{"workstation shell", "shell", "reviewed-fragment", line})
+	if r.AuthMode == "delegated-oauth" {
+		p.CredentialBindings = append(p.CredentialBindings, CredentialBinding{r.CredentialRef, "AIPLEX_OAUTH_PROFILE"})
+		p.Commands = append(p.Commands, []string{"aiplex", "identity", "connect", r.CredentialRef})
+		p.Warnings = append(p.Warnings, fmt.Sprintf("Delegated OAuth uses `aiplex identity connect <profile>` (profile reference %q) without requiring WIF; obtain and refresh short-lived delegated OAuth tokens via that identity flow rather than configuring Workforce Identity Federation.", r.CredentialRef))
+	} else {
+		bindEnv, line := credentialTarget(r, "AGY_LLM_GATEWAY_API_KEY")
+		p.CredentialBindings = append(p.CredentialBindings, CredentialBinding{r.CredentialRef, bindEnv})
+		if line != "" {
+			p.Artifacts = append(p.Artifacts, Artifact{"workstation shell", "shell", "reviewed-fragment", line})
+		}
+	}
+	if r.Protocol == CloudCodePA {
+		p.Services = append(p.Services, ServiceEndpoint{"cloudcode-pa.googleapis.com", "CloudCode PA client services and telemetry", true})
+		p.Warnings = append(p.Warnings, "Protocol google-cloudcode-pa maps to Antigravity wireProtocol \"genai\" in gateway settings; verify that the destination supports required CloudCode PA / Business AI Code operations and qualify live client turns separately.")
 	}
 	p.PreserveHeaders = []string{"User-Agent", "X-Goog-Api-Client"}
 	p.Warnings = append(p.Warnings,
@@ -87,6 +98,86 @@ func renderAntigravity(p *Plan, r Registration, d Destination) {
 	if r.ProfileID == "antigravity-acp" {
 		p.Warnings = append(p.Warnings, `JetBrains IDEs and Zed require {"auth": {"type": "gateway"}} in ~/.gemini/antigravity-acp/settings.json and AGY_LLM_GATEWAY_URL / AGY_LLM_GATEWAY_API_KEY in the IDE agent environment (genai only). A shell profile may not reach that process. Choosing an AIPlex upstream at aiplatform.googleapis.com or businessaicode.googleapis.com does not prove included-seat billing. Live ACP model routing and subscription billing have not been qualified.`)
 	}
+}
+
+func renderAntigravityWeb(p *Plan, r Registration, d Destination) {
+	base := strings.TrimRight(d.Endpoint, "/")
+	egressBase := egressCalloutFromEndpoint(base)
+	installMode := "allowed"
+	if r.Managed {
+		installMode = "force_installed"
+	}
+	extEntry := map[string]any{
+		"installation_mode":     installMode,
+		"runtime_allowed_hosts": []string{"https://antigravity.google"},
+		"managed_storage": map[string]any{
+			"aiplex_base_url":    base,
+			"access_point_id":    d.ID,
+			"egress_callout_url": egressBase,
+			"mode":               r.Mode,
+		},
+	}
+	if r.Managed {
+		extEntry["update_url"] = "https://clients2.google.com/service/update2/crx"
+	}
+	policyDoc := map[string]any{
+		"_comment_antigravity_web":          "Hosted antigravity.google uses interactive Google Workspace sign-in and has no native gateway.enabled setting; deploy Chrome/Edge Enterprise policies via `aiplex mdm export`.",
+		"_comment_allowed_domains_for_apps": "AllowedDomainsForApps placeholder: configure browser_policy.allowed_workspace_domains in `pkg/mdm` to enforce Google Workspace domain restrictions.",
+		"_comment_url_blocklist":            "URLBlocklist note: configure browser_policy.block_unmanaged_antigravity_web in `pkg/mdm` if blocking unmanaged antigravity.google access.",
+		"AllowedDomainsForApps":             "<workspace-domain.example>",
+		"URLBlocklist":                      []string{},
+		"ExtensionSettings": map[string]any{
+			"<chrome-extension-id>": extEntry,
+		},
+	}
+	if r.Mode == "managed-egress" {
+		policyDoc["ProxyMode"] = "pac_script"
+		policyDoc["ProxyPacUrl"] = egressBase + "/proxy.pac"
+		policyDoc["_comment_proxy_pac"] = "Replace ProxyPacUrl with your corporate forward proxy / Secure Web Proxy (SWP) PAC URL routing antigravity.google traffic through an egress proxy calling " + egressBase + "/evaluate."
+	} else {
+		policyDoc["_comment_gateway_bridge"] = "gateway-bridge configures the managed companion extension to call the CORS-enabled AIPlex web access point at " + base + " without altering native Google Workspace sign-in."
+	}
+	addJSON(p, "chrome/managed-policy.json", policyDoc)
+
+	if r.Mode == "gateway-bridge" && r.AuthMode == "gateway-key" {
+		p.CredentialBindings = append(p.CredentialBindings, CredentialBinding{r.CredentialRef, r.CredentialEnv})
+		p.Warnings = append(p.Warnings, "Gateway-bridge with auth_mode \"gateway-key\" does not embed credentials in chrome/managed-policy.json or ExtensionSettings; supply short-lived bearer tokens at runtime via the managed browser session.")
+	}
+
+	p.Services = append(p.Services,
+		ServiceEndpoint{"antigravity.google", "hosted Antigravity Web application (interactive Google Workspace sign-in)", true},
+		ServiceEndpoint{"businessaicode.googleapis.com", "global license discovery and model catalog", true},
+		ServiceEndpoint{"cloudcode-pa.googleapis.com", "global client services and telemetry", true},
+		ServiceEndpoint{"discoveryengine.googleapis.com", "enterprise license discovery", true},
+	)
+	p.Warnings = append(p.Warnings,
+		"Hosted antigravity.google uses interactive Google Workspace sign-in and has no native gateway URL setting (`gateway.enabled` does NOT apply to Antigravity Web).",
+		"Zero tokens, API keys, or secrets are embedded in chrome/managed-policy.json or ExtensionSettings managed storage; replace `<chrome-extension-id>`, `<workspace-domain.example>`, and placeholder PAC URLs via `pkg/mdm` browser_policy.",
+	)
+	if r.Mode == "managed-egress" {
+		p.Warnings = append(p.Warnings, "Mode managed-egress preserves Google Workspace sign-in and Workspace connectors on antigravity.google via Chrome/Edge enterprise proxy policy pointing at a corporate forward proxy / Secure Web Proxy (SWP) calling /api/v1/egress/evaluate. Unlike gateway-bridge, it relies on SWP/network proxy enforcement; Chrome/Edge policy files alone do not inspect payloads or stop unproxied OS egress.")
+	} else {
+		p.Warnings = append(p.Warnings, "Mode gateway-bridge configures the managed MV3 companion extension (`integrations/chrome-enterprise`) for a CORS-enabled AIPlex web access point (/ap/{id}). Unlike managed-egress, gateway-bridge does not proxy native antigravity.google backend traffic or block unmanaged network egress without a corporate forward proxy / SWP.")
+	}
+	if !r.Managed {
+		p.Warnings = append(p.Warnings, "Set managed=true to emit force_installed ExtensionSettings policy for enterprise MDM deployment.")
+	}
+}
+
+func egressCalloutFromEndpoint(base string) string {
+	u, err := url.Parse(base)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return base + "/api/v1/egress"
+	}
+	p := strings.TrimRight(u.Path, "/")
+	if idx := strings.Index(p, "/ap/"); idx >= 0 {
+		p = p[:idx]
+	} else if strings.HasSuffix(p, "/ap") {
+		p = strings.TrimSuffix(p, "/ap")
+	}
+	u.Path = p + "/api/v1/egress"
+	u.RawPath = ""
+	return u.String()
 }
 func renderClaudeCode(p *Plan, r Registration, d Destination) {
 	if r.Mode == "claude-apps-gateway" {

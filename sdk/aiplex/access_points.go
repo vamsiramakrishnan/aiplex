@@ -54,9 +54,19 @@ type AccessPoint struct {
 	TelemetryAckVerbs []string `json:"telemetry_ack_verbs,omitempty"`
 	// MaxTelemetryBodyBytes bounds client background telemetry payloads.
 	MaxTelemetryBodyBytes int64 `json:"max_telemetry_body_bytes,omitempty"`
+	// BrowserPolicy configures explicit browser CORS allow-listing for /ap/{id}.
+	BrowserPolicy *AccessPointBrowserPolicy `json:"browser_policy,omitempty"`
 	// Extra holds fields this SDK version does not know, as raw JSON.
 	Extra         map[string]json.RawMessage `json:"-"`
 	unknownNested map[string]json.RawMessage
+}
+
+// AccessPointBrowserPolicy configures explicit browser CORS allow-listing
+// for an access point.
+type AccessPointBrowserPolicy struct {
+	AllowedOrigins   []string `json:"allowed_origins,omitempty"`
+	AllowCredentials bool     `json:"allow_credentials,omitempty"`
+	MaxAgeSeconds    int      `json:"max_age_seconds,omitempty"`
 }
 
 var accessPointKeys = keySet(
@@ -64,6 +74,7 @@ var accessPointKeys = keySet(
 	"models", "tools", "skills", "agents",
 	"min_skill_trust_tier", "min_agent_trust_tier", "skill_rules", "agent_rules",
 	"qos", "project", "labels", "telemetry_ack_verbs", "max_telemetry_body_bytes",
+	"browser_policy",
 )
 
 // MarshalJSON writes known AccessPoint fields (preserving an explicit empty
@@ -138,6 +149,7 @@ type AccessPointModel struct {
 	Name        string            `json:"name"`
 	SurfaceRef  string            `json:"surface_ref,omitempty"`
 	NativeModel string            `json:"native_model,omitempty"`
+	Bridge      string            `json:"bridge,omitempty"`
 	Backends    []RoutingBackend  `json:"backends,omitempty"`
 	Routing     *RoutingPolicy    `json:"routing,omitempty"`
 	Cache       *ResponseCacheSet `json:"cache,omitempty"`

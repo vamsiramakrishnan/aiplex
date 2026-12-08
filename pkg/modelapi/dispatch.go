@@ -98,7 +98,7 @@ func (g *Gateway) serveCached(w http.ResponseWriter, r *http.Request, op Operati
 		}
 		data = out
 	}
-	if shouldUnwrapBusinessAICodeResponse(r.Context(), g.surface) {
+	if shouldUnwrapEnvelopeResponse(r.Context(), g.surface) {
 		data = UnwrapBusinessAICodeJSON(data)
 	}
 	for _, key := range []string{"Content-Type"} {

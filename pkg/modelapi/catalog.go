@@ -90,8 +90,9 @@ type Surface struct {
 	Location     string      `json:"location"`
 	Publisher    string      `json:"publisher,omitempty"`
 	DataPrefixes []string    `json:"data_prefixes,omitempty"`
-	Models       []string    `json:"models"`
-	Agents       []string    `json:"agents,omitempty"`
+	Models       []string                     `json:"models"`
+	ModelLabels  map[string]map[string]string `json:"model_labels,omitempty"`
+	Agents       []string                     `json:"agents,omitempty"`
 	Endpoint     string      `json:"endpoint,omitempty"`
 	Operations   []Operation `json:"operations"`
 	// Provider selects a non-Google native provider. Nil keeps the Google
@@ -104,6 +105,9 @@ type Surface struct {
 	// BusinessAICode configures operator-pinned entitlement and User-Agent
 	// settings for Google Cloud Business AI Code surfaces.
 	BusinessAICode *BusinessAICodeConfig `json:"business_ai_code,omitempty"`
+	// CloudCodePA configures operator-pinned User-Agent settings for Google
+	// Cloud Code PA surfaces.
+	CloudCodePA *CloudCodePAConfig `json:"cloud_code_pa,omitempty"`
 	// Limits configures optional per-surface request/response body, SSE frame,
 	// and stream duration bounds.
 	Limits *SurfaceLimits `json:"limits,omitempty"`
@@ -253,6 +257,18 @@ func (s Surface) Validate() error {
 				return fmt.Errorf("websocket.metering %q is not supported for %s (usage snapshots are not documented as cumulative); use %q", SessionMeteringToken, geminiLiveOperation, SessionMeteringSession)
 			}
 		}
+	}
+	if e := validateModelLabels(s.ModelLabels); e != nil {
+		return e
+	}
+	if s.IsCloudCodePA() && (s.IsBusinessAICode() || s.Provider != nil) {
+		return fmt.Errorf("cloud_code_pa surface cannot be combined with business_ai_code or provider")
+	}
+	if s.CloudCodePA != nil && !s.IsCloudCodePA() {
+		return fmt.Errorf("cloud_code_pa configuration requires protocol %q", ProtocolCloudCodePA)
+	}
+	if s.IsCloudCodePA() {
+		return s.validateCloudCodePA()
 	}
 	if s.IsBusinessAICode() {
 		return s.validateBusinessAICode()
@@ -451,10 +467,12 @@ func (r *Registry) List() []Surface {
 func cloneSurface(s Surface) Surface {
 	s.DataPrefixes = append([]string(nil), s.DataPrefixes...)
 	s.Models = append([]string(nil), s.Models...)
+	s.ModelLabels = cloneModelLabels(s.ModelLabels)
 	s.Agents = append([]string(nil), s.Agents...)
 	s.Operations = append([]Operation(nil), s.Operations...)
 	s.Provider = cloneProvider(s.Provider)
 	s.BusinessAICode = cloneBusinessAICode(s.BusinessAICode)
+	s.CloudCodePA = cloneCloudCodePA(s.CloudCodePA)
 	if s.WebSocket != nil {
 		copy := *s.WebSocket
 		s.WebSocket = &copy
@@ -464,6 +482,95 @@ func cloneSurface(s Surface) Surface {
 		s.Limits = &copy
 	}
 	return s
+}
+
+func cloneModelLabels(in map[string]map[string]string) map[string]map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]map[string]string, len(in))
+	for model, labels := range in {
+		if labels == nil {
+			continue
+		}
+		mCopy := make(map[string]string, len(labels))
+		for k, v := range labels {
+			mCopy[k] = v
+		}
+		out[model] = mCopy
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func validateModelLabels(all map[string]map[string]string) error {
+	if len(all) > 128 {
+		return fmt.Errorf("surface model_labels exceeds max 128 entries")
+	}
+	for model, labels := range all {
+		if model == "" || len(model) > 256 || strings.ContainsAny(model, "?#%\\\r\n") || strings.Contains(model, "..") || strings.HasPrefix(model, "/") || !isPrintableUTF8(model) {
+			return fmt.Errorf("invalid model_labels key %q", model)
+		}
+		if len(labels) == 0 || len(labels) > 32 {
+			return fmt.Errorf("model_labels[%q] must have 1..32 labels", model)
+		}
+		for k, v := range labels {
+			if k == "" || len(k) > 64 || strings.ContainsAny(k, " \t\r\n") || !isPrintableUTF8(k) {
+				return fmt.Errorf("invalid model_labels[%q] label key %q", model, k)
+			}
+			if v == "" || len(v) > 256 || !isPrintableUTF8(v) {
+				return fmt.Errorf("invalid model_labels[%q][%q] label value", model, k)
+			}
+		}
+	}
+	return nil
+}
+
+func isPrintableUTF8(s string) bool {
+	for _, r := range s {
+		if r == 0xFFFD || r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+			return false
+		}
+	}
+	return true
+}
+
+// LabelsForModel returns a shallow clone of configured ModelLabels matching nativeModel
+// or its normalized ModelID, or nil when no labels apply.
+func (s Surface) LabelsForModel(nativeModel string) map[string]string {
+	if len(s.ModelLabels) == 0 || nativeModel == "" {
+		return nil
+	}
+	raw := s.ModelLabels[nativeModel]
+	if len(raw) == 0 {
+		if id, err := s.ModelID(nativeModel); err == nil && id != nativeModel {
+			raw = s.ModelLabels[id]
+		}
+	}
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(raw))
+	for k, v := range raw {
+		out[k] = v
+	}
+	return out
+}
+
+// EffectiveProvider returns the surface's canonical provider identifier.
+func (s Surface) EffectiveProvider() string {
+	if s.Provider != nil && s.Provider.ID != "" {
+		return s.Provider.ID
+	}
+	if s.IsBusinessAICode() {
+		return ProviderBusinessAICode
+	}
+	if s.IsCloudCodePA() {
+		return ProviderCloudCodePA
+	}
+	return "google"
 }
 
 // ModelID gives policy engines a profile-normalized model ID while retaining

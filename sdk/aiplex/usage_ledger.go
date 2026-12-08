@@ -60,6 +60,8 @@ type UsageFilter struct {
 	// ErrorClass selects an exact error_class. UsageBound selects
 	// lower_bound, ambiguous, partial or "none" (final or unknown usage).
 	ErrorClass, UsageBound string
+	// PolicyID and PolicyRule select records decided by that access policy or rule.
+	PolicyID, PolicyRule string
 	// HookDecision selects records by their request-hook decision (allow,
 	// deny, transform, error, skipped) or "none" (no hook ran).
 	HookDecision string
@@ -81,7 +83,8 @@ func (f UsageFilter) values() url.Values {
 		"model_id": f.ModelID, "tool_name": f.ToolName, "skill": f.SkillName, "resource_digest": f.ResourceDigest,
 		"actor_id": f.ActorID, "principal_id": f.PrincipalID, "client_id": f.ClientID, "access_point_id": f.AccessPointID,
 		"caller_kind": f.CallerKind, "budget_id": f.BudgetID, "status": f.Status, "source": f.Source,
-		"error_class": f.ErrorClass, "usage_bound": f.UsageBound, "harness": f.Harness, "hook_decision": f.HookDecision,
+		"error_class": f.ErrorClass, "policy_id": f.PolicyID, "policy_rule": f.PolicyRule,
+		"usage_bound": f.UsageBound, "harness": f.Harness, "hook_decision": f.HookDecision,
 		"cost_basis": f.CostBasis, "request_id": f.RequestID, "parent_request_id": f.ParentRequestID,
 		"client_request_id": f.ClientRequestID, "trace_id": f.TraceID,
 	} {
@@ -136,7 +139,9 @@ var usageGroupAliases = map[string]string{
 	"skills": "skill", "resource": "resource_id", "resource-id": "resource_id",
 	"digest": "resource_digest", "resource-digest": "resource_digest",
 	"access-point": "access_point_id", "access_point": "access_point_id", "accesspoint": "access_point_id",
-	"error-class": "error_class", "errorclass": "error_class", "bound": "usage_bound", "usage-bound": "usage_bound",
+	"error-class": "error_class", "errorclass": "error_class",
+	"policy": "policy_id", "policy-id": "policy_id", "policy-rule": "policy_rule",
+	"bound": "usage_bound", "usage-bound": "usage_bound",
 	"hook": "hook_decision", "hooks": "hook_decision", "hook-decision": "hook_decision",
 	"budget": "budget", "budgets": "budget",
 	"caller-kind": "caller_kind", "caller_kind": "caller_kind", "callerkind": "caller_kind",

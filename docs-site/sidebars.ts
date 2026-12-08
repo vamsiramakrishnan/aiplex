@@ -95,12 +95,14 @@ const sidebars: SidebarsConfig = {
           ],
         },
         'guides/skillsplex',
+        L('marketplace', 'Marketplace and analytics'),
         {
           type: 'category',
           label: 'Access points and the single pane',
           link: {type: 'doc', id: 'guides/access-points'},
           items: [L('access-points', 'Specification and routes')],
         },
+        L('access-policies', 'Access policies'),
         L('request-lifecycle', 'Request lifecycle (order of checks)'),
         L('request-hooks', 'Request hooks'),
         L('inspection-and-request-evidence', 'InspectionPlex and request evidence'),
@@ -113,6 +115,7 @@ const sidebars: SidebarsConfig = {
           label: 'Identity',
           link: {type: 'doc', id: 'guides/identity'},
           items: [
+            L('identityplex', 'IdentityPlex'),
             L('agent-identity-federation', 'Agent identity federation'),
             L('user-identity-federation', 'User identity federation'),
             L('membership-authority', 'Authoritative membership'),
