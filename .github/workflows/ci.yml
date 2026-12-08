@@ -4,13 +4,54 @@ on:
   push:
     branches: [main]
   pull_request:
+  merge_group:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  changes:
+    name: Detect changed surfaces
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      workstation: ${{ steps.detect.outputs.workstation }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: detect
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" != "pull_request" ] || [ -z "$BASE_REF" ]; then
+            echo "workstation=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git fetch --no-tags origin "$BASE_REF:refs/remotes/origin/$BASE_REF" || {
+            echo "workstation=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+          if changed="$(git diff --name-only "origin/$BASE_REF...HEAD")" && [ -n "$changed" ]; then
+            if printf '%s\n' "$changed" | grep -qE '^(pkg/mdm/|internal/cliconfig/|go\.(mod|sum)$|\.github/workflows/ci\.yml$)'; then
+              echo "workstation=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "workstation=false" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "workstation=true" >> "$GITHUB_OUTPUT"
+          fi
+
   workstation-enrollment:
     name: Workstation enrollment (${{ matrix.os }})
+    needs: [changes]
+    if: needs.changes.outputs.workstation == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -29,6 +70,7 @@ jobs:
   sql-contracts:
     name: SQL migrations and generated queries
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     services:
       postgres:
         image: postgres:17
@@ -39,6 +81,7 @@ jobs:
         ports:
           - 5432:5432
         options: >-
+          --tmpfs /var/lib/postgresql/data:rw,size=1g
           --health-cmd "pg_isready -U aiplex_test -d aiplex_test"
           --health-interval 5s
           --health-timeout 5s
@@ -49,6 +92,31 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      - name: Restore GOCACHEPROG store
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/gocacheprog-store
+          key: gocacheprog-${{ runner.os }}-sql-contracts-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            gocacheprog-${{ runner.os }}-sql-contracts-${{ hashFiles('go.sum') }}-
+            gocacheprog-${{ runner.os }}-test-${{ hashFiles('go.sum') }}-
+            gocacheprog-${{ runner.os }}-race-
+      - name: Configure Go 1.25 GOCACHEPROG
+        shell: bash
+        run: |
+          go build -o "$RUNNER_TEMP/gocacheprog" ./tools/gocacheprog
+          echo "GOCACHEPROG=$RUNNER_TEMP/gocacheprog -dir $RUNNER_TEMP/gocacheprog-store" >> "$GITHUB_ENV"
+      - name: Tune ephemeral PostgreSQL for speed
+        shell: bash
+        run: |
+          if command -v psql >/dev/null 2>&1; then
+            PGPASSWORD=local-test-only psql -h 127.0.0.1 -U aiplex_test -d aiplex_test \
+              -c "ALTER SYSTEM SET fsync = off;" \
+              -c "ALTER SYSTEM SET synchronous_commit = off;" \
+              -c "ALTER SYSTEM SET full_page_writes = off;" \
+              -c "ALTER SYSTEM SET checkpoint_timeout = '30min';" \
+              -c "SELECT pg_reload_conf();"
+          fi
       - name: Install the pinned SQL generator
         shell: bash
         run: |
@@ -79,6 +147,20 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      - name: Restore GOCACHEPROG store
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/gocacheprog-store
+          key: gocacheprog-${{ runner.os }}-envoy-ingress-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            gocacheprog-${{ runner.os }}-envoy-ingress-${{ hashFiles('go.sum') }}-
+            gocacheprog-${{ runner.os }}-test-${{ hashFiles('go.sum') }}-
+            gocacheprog-${{ runner.os }}-race-
+      - name: Configure Go 1.25 GOCACHEPROG
+        shell: bash
+        run: |
+          go build -o "$RUNNER_TEMP/gocacheprog" ./tools/gocacheprog
+          echo "GOCACHEPROG=$RUNNER_TEMP/gocacheprog -dir $RUNNER_TEMP/gocacheprog-store" >> "$GITHUB_ENV"
       - name: Pull and record the Envoy runtime
         shell: bash
         run: |
@@ -105,6 +187,7 @@ jobs:
   sdk-contracts:
     name: SDK and control-plane contracts
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -138,6 +221,119 @@ jobs:
   test:
     name: Test & Build
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Restore GOCACHEPROG store
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/gocacheprog-store
+          key: gocacheprog-${{ runner.os }}-test-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            gocacheprog-${{ runner.os }}-test-${{ hashFiles('go.sum') }}-
+            gocacheprog-${{ runner.os }}-race-
+
+      - name: Configure Go 1.25 GOCACHEPROG
+        shell: bash
+        run: |
+          go build -o "$RUNNER_TEMP/gocacheprog" ./tools/gocacheprog
+          echo "GOCACHEPROG=$RUNNER_TEMP/gocacheprog -dir $RUNNER_TEMP/gocacheprog-store" >> "$GITHUB_ENV"
+
+      - name: Go vet
+        run: go vet ./...
+
+      - name: Hygiene baseline and os/exec allowlist
+        run: go test ./tools/hygiene -count=1 -v
+
+      - name: Go test (-race, excluding sqlstore & api)
+        shell: bash
+        run: |
+          set -euo pipefail
+          pkgs="$(go list ./... | grep -Ev '/(internal/registry/sqlstore|internal/api)$')"
+          test -n "$pkgs"
+          go test -race -count=1 $pkgs
+
+      - name: Fleet file readable by one user (as root, two local accounts)
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -race -c -o "$RUNNER_TEMP/mdm.test" ./pkg/mdm
+          go test -race -c -o "$RUNNER_TEMP/aiplex-cli.test" ./cmd/aiplex-cli
+          sudo "$RUNNER_TEMP/mdm.test" -test.v -test.run TwoLocalUsers
+          sudo "$RUNNER_TEMP/aiplex-cli.test" -test.v -test.run TwoLocalUsers
+
+  test-heavy:
+    name: Test (sqlstore & api)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Restore GOCACHEPROG store
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/gocacheprog-store
+          key: gocacheprog-${{ runner.os }}-test-heavy-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            gocacheprog-${{ runner.os }}-test-heavy-${{ hashFiles('go.sum') }}-
+            gocacheprog-${{ runner.os }}-test-${{ hashFiles('go.sum') }}-
+            gocacheprog-${{ runner.os }}-race-
+
+      - name: Configure Go 1.25 GOCACHEPROG
+        shell: bash
+        run: |
+          go build -o "$RUNNER_TEMP/gocacheprog" ./tools/gocacheprog
+          echo "GOCACHEPROG=$RUNNER_TEMP/gocacheprog -dir $RUNNER_TEMP/gocacheprog-store" >> "$GITHUB_ENV"
+
+      - name: Go test (-race, sqlstore & api)
+        run: go test -race -count=1 -v ./internal/registry/sqlstore ./internal/api
+
+  e2e-race:
+    name: End-to-end (race)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Restore GOCACHEPROG store
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/gocacheprog-store
+          key: gocacheprog-${{ runner.os }}-e2e-race-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            gocacheprog-${{ runner.os }}-e2e-race-${{ hashFiles('go.sum') }}-
+            gocacheprog-${{ runner.os }}-test-${{ hashFiles('go.sum') }}-
+            gocacheprog-${{ runner.os }}-race-
+
+      - name: Configure Go 1.25 GOCACHEPROG
+        shell: bash
+        run: |
+          go build -o "$RUNNER_TEMP/gocacheprog" ./tools/gocacheprog
+          echo "GOCACHEPROG=$RUNNER_TEMP/gocacheprog -dir $RUNNER_TEMP/gocacheprog-store" >> "$GITHUB_ENV"
+
+      - name: End-to-end (real binaries, local mocks; API under -race)
+        run: make e2e-race
+
+  demo-and-examples:
+    name: Demo & Examples
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
@@ -150,34 +346,26 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Go build
-        run: go build ./...
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/pip
+            ~/.npm
+          key: ${{ runner.os }}-examples-sdks-${{ hashFiles('examples/test.sh') }}
+          restore-keys: |
+            ${{ runner.os }}-examples-sdks-
 
-      - name: Go vet
-        run: go vet ./...
-
-      - name: Hygiene baseline and os/exec allowlist
-        run: go test ./tools/hygiene -count=1 -v
-
-      - name: Go test
-        run: go test ./... -v -count=1 -race
-
-      - name: Fleet file readable by one user (as root, two local accounts)
+      - name: Build API & CLI
         run: |
-          sudo env "PATH=$PATH" GOCACHE="$RUNNER_TEMP/gocache-root" GOMODCACHE="$(go env GOMODCACHE)" \
-            go test -count=1 -v -run TwoLocalUsers ./pkg/mdm ./cmd/aiplex-cli
-
-      - name: Build API
-        run: go build -trimpath -o bin/aiplex-api ./cmd/aiplex-api
-
-      - name: Build CLI
-        run: go build -trimpath -o bin/aiplex ./cmd/aiplex-cli
+          mkdir -p bin
+          go build -trimpath -o bin/aiplex-api ./cmd/aiplex-api &
+          go build -trimpath -o bin/aiplex ./cmd/aiplex-cli &
+          wait
 
       - name: Local first run (make demo)
+        env:
+          DEMO_SKIP_BUILD: "1"
         run: make demo
-
-      - name: End-to-end (real binaries, local mocks; API under -race)
-        run: make e2e-race
 
       - name: Examples (against aiplex dev; installs the OpenAI SDKs temporarily)
         run: make examples-test
@@ -188,6 +376,7 @@ jobs:
   console:
     name: Console Build
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: console
@@ -208,6 +397,7 @@ jobs:
   docs-site:
     name: Docs site
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: docs-site
@@ -237,6 +427,7 @@ jobs:
   release-config:
     name: Release config
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -265,7 +456,21 @@ jobs:
       - name: Build console (embedded in CLI)
         run: cd console && npm ci && npm run build
 
-      - name: Snapshot release (no publish, docker, signing or SBOM)
+      - name: Restrict PR snapshot release to linux/amd64
+        if: github.event_name == 'pull_request'
+        run: |
+          set -euo pipefail
+          yq '(.builds[].goos) = ["linux"] | (.builds[].goarch) = ["amd64"]' .goreleaser.yaml > "$RUNNER_TEMP/goreleaser-pr.yaml"
+
+      - name: Snapshot release (PR linux/amd64; no publish, docker, signing or SBOM)
+        if: github.event_name == 'pull_request'
+        uses: goreleaser/goreleaser-action@v6
+        with:
+          version: "v2.20.0"
+          args: release --config ${{ runner.temp }}/goreleaser-pr.yaml --snapshot --clean --skip=publish,docker,sign,sbom
+
+      - name: Snapshot release (full matrix; no publish, docker, signing or SBOM)
+        if: github.event_name != 'pull_request'
         uses: goreleaser/goreleaser-action@v6
         with:
           version: "v2.20.0"
@@ -297,13 +502,41 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      - name: Restore GOCACHEPROG store
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/gocacheprog-store
+          key: gocacheprog-${{ runner.os }}-firestore-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            gocacheprog-${{ runner.os }}-firestore-${{ hashFiles('go.sum') }}-
+            gocacheprog-${{ runner.os }}-test-${{ hashFiles('go.sum') }}-
+            gocacheprog-${{ runner.os }}-race-
+      - name: Configure Go 1.25 GOCACHEPROG
+        shell: bash
+        run: |
+          go build -o "$RUNNER_TEMP/gocacheprog" ./tools/gocacheprog
+          echo "GOCACHEPROG=$RUNNER_TEMP/gocacheprog -dir $RUNNER_TEMP/gocacheprog-store" >> "$GITHUB_ENV"
+      - name: Check pre-baked GHCR CI tools image
+        id: ci-image
+        shell: bash
+        run: |
+          OWNER="${GITHUB_REPOSITORY_OWNER,,}"
+          IMAGE="ghcr.io/${OWNER}/aiplex-ci-tools:latest"
+          if docker pull "$IMAGE" >/dev/null 2>&1; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+            echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/setup-java@v4
+        if: steps.ci-image.outputs.available != 'true'
         with:
           distribution: temurin
           java-version: '25'
       - name: Check exact billing evidence comparison
         run: python3 -m unittest discover -s tools/qualification -p 'test_*.py'
       - uses: google-github-actions/setup-gcloud@v3
+        if: steps.ci-image.outputs.available != 'true'
         with:
           version: '592.0.0'
           install_components: cloud-firestore-emulator
@@ -311,12 +544,21 @@ jobs:
         env:
           FIRESTORE_EMULATOR_HOST: 127.0.0.1:8787
           CLOUDSDK_CORE_DISABLE_PROMPTS: '1'
+          CI_TOOLS_AVAILABLE: ${{ steps.ci-image.outputs.available }}
+          CI_TOOLS_IMAGE: ${{ steps.ci-image.outputs.image }}
         shell: bash
         run: |
           set -euo pipefail
-          gcloud emulators firestore start --host-port="$FIRESTORE_EMULATOR_HOST" --project=aiplex-emulator --quiet > "$RUNNER_TEMP/firestore-emulator.log" 2>&1 &
+          if [ "$CI_TOOLS_AVAILABLE" = "true" ]; then
+            docker run --rm --name aiplex-firestore-emu -p 8787:8787 "$CI_TOOLS_IMAGE" \
+              gcloud emulators firestore start --host-port=0.0.0.0:8787 --project=aiplex-emulator --quiet \
+              > "$RUNNER_TEMP/firestore-emulator.log" 2>&1 &
+          else
+            gcloud emulators firestore start --host-port="$FIRESTORE_EMULATOR_HOST" --project=aiplex-emulator --quiet \
+              > "$RUNNER_TEMP/firestore-emulator.log" 2>&1 &
+          fi
           emulator_pid=$!
-          trap 'curl --silent --max-time 2 -X POST "http://$FIRESTORE_EMULATOR_HOST/shutdown" >/dev/null || true; kill "$emulator_pid" 2>/dev/null || true' EXIT
+          trap 'curl --silent --max-time 2 -X POST "http://$FIRESTORE_EMULATOR_HOST/shutdown" >/dev/null || true; docker rm -f aiplex-firestore-emu >/dev/null 2>&1 || true; kill "$emulator_pid" 2>/dev/null || true' EXIT
           python3 - <<'PY'
           import os, socket, time
           address, port = os.environ['FIRESTORE_EMULATOR_HOST'].split(':')
@@ -343,6 +585,7 @@ jobs:
   helm:
     name: Helm Lint
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 
@@ -357,6 +600,7 @@ jobs:
   authz:
     name: Rust authorization
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: authz
@@ -365,6 +609,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: authz
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
@@ -372,16 +619,26 @@ jobs:
   opa:
     name: OPA scope policy
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+      - name: Restore cached OPA CLI
+        id: opa-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/opa-bin
+          key: opa-linux-amd64-v1.23.0-5a3fe2aee94c
       - name: Install pinned OPA CLI
         shell: bash
         run: |
           set -euo pipefail
-          curl --fail --silent --show-error --location https://github.com/open-policy-agent/opa/releases/download/v1.23.0/opa_linux_amd64_static -o "$RUNNER_TEMP/opa"
-          echo "5a3fe2aee94c370a5cdf59acca2101e2a48ae17d2cf911d45f0af6cdd3fe4e6a  $RUNNER_TEMP/opa" | sha256sum --check
-          chmod +x "$RUNNER_TEMP/opa"
-          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+          mkdir -p "$RUNNER_TEMP/opa-bin"
+          if [ ! -x "$RUNNER_TEMP/opa-bin/opa" ]; then
+            curl --fail --silent --show-error --location https://github.com/open-policy-agent/opa/releases/download/v1.23.0/opa_linux_amd64_static -o "$RUNNER_TEMP/opa-bin/opa"
+            chmod +x "$RUNNER_TEMP/opa-bin/opa"
+          fi
+          echo "5a3fe2aee94c370a5cdf59acca2101e2a48ae17d2cf911d45f0af6cdd3fe4e6a  $RUNNER_TEMP/opa-bin/opa" | sha256sum --check
+          echo "$RUNNER_TEMP/opa-bin" >> "$GITHUB_PATH"
       - name: Run Rego policy and shared scope-vector tests
         shell: bash
         run: |
@@ -393,6 +650,7 @@ jobs:
   stateright:
     name: Formal verification (Stateright)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: formal/stateright
@@ -401,6 +659,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: formal/stateright
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
@@ -408,6 +669,7 @@ jobs:
   contracts:
     name: Public contract schemas
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
