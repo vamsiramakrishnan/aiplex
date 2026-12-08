@@ -693,7 +693,7 @@ jobs:
       - name: Run golangci-lint (unused)
         uses: golangci/golangci-lint-action@v7
         with:
-          version: v2.1.6
+          version: v2.15.0
       - name: Fetch PR base ref
         if: github.event_name == 'pull_request' && github.base_ref != ''
         env:
@@ -703,5 +703,5 @@ jobs:
         if: github.event_name == 'pull_request' && github.base_ref != ''
         uses: golangci/golangci-lint-action@v7
         with:
-          version: v2.1.6
+          version: v2.15.0
           args: --enable=gocyclo,funlen --new-from-rev=origin/${{ github.base_ref }}
