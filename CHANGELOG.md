@@ -4,6 +4,27 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-08
+
+### Security & Reliability
+
+- **Strict JSON nesting depth cap (`MaxJSONDepth = 128`)**: bounded recursion in `modelapi.ValidateJSON` so deeply nested arrays/objects return validation errors instead of exhausting the Go stack.
+- **Fail-closed audit exports**: return `503` when the audit store is unavailable or the first page fails, and emit an `ExportTrailer` record marking `complete`, `truncated`, or `error` outcomes.
+- **Detached egress callout quota abort**: run `QuotaAborter` on `context.WithoutCancel(ctx)` with a 5-second timeout and log abort failures when backend writes fail.
+- **Consistent caller-kind resolution**: unified caller classification in `CallerKindOf` and wired `resourceStore` into `EnvoyAuthorize` with fail-closed `503 AUTHZ_UNAVAILABLE` handling so `X-Aiplex-Caller-Kind` matches access-point routing.
+
+### Fixed
+
+- **Quota lease settlement accounting**: routed previously discarded `Lease.Finish` calls through `finishLease` with structured error logging and the `aiplex.quota.lease_finish_failed` metric, enforced by a hygiene ratchet (`swallowed_finish_errors: 0`).
+- **Unknown reported token counts**: made reported usage token count fields `*int64` so omitted token counts are stored as `nil` (unknown) rather than `0`.
+- **Window duration overflow guard**: replaced unchecked day multiplications in `ParseSince` across API overview, MCP tools, and CLI with an overflow-checked shared helper.
+
+### Changed
+
+- **Server wiring & complexity decomposition**: consolidated `ConnectedHandler` dependencies into `connectedDeps` (removing post-construction field mutations) and decomposed `newServer` into focused helpers backed by a file complexity ratchet (`maxCyclo=25`, `maxLines=120`).
+- **Shared validator & header helpers**: deduplicated Code Assist security headers into `applyCodeAssistHeaders` and consolidated 19 reserved-key case-variant loops under `HasCaseVariantKey`.
+- **Dead code & CI lint enforcement**: removed unreachable legacy wrappers and pre-compilation access policy code, added `.golangci.yml` (`unused`, `gocyclo`, `funlen`), and enabled a CI `Go lint` job.
+
 ## [0.3.0] - 2026-12-08
 
 ### Enterprise identity, federation & AccessPolicies
@@ -339,7 +360,8 @@ An existing deployment needs steps before the Helm upgrade: the secret, Firestor
 - The API reference states the role each route needs and the code it returns, corrected from a running API: 43 read routes were documented as open to any verified identity and are operator-only, and the 403 code is `ROLE_REQUIRED`. `tools/apidoc-authz-check.py` repeats the check.
 - `docs/naming.md` defines the vocabulary (plex, caller, surface, wire, connection) and `docs/project-status.md` holds the inventory of what is implemented and validated; the README carries the summary.
 
-[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.1.1...v0.2.0
