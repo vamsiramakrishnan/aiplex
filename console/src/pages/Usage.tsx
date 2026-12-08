@@ -16,7 +16,7 @@ const muted = 'text-xs text-muted'
 
 
 export const GROUP_LABELS: Record<string, string> = {
-  plane: 'Plane', provider: 'Provider', model_id: 'Model', tool_name: 'Tool', actor_id: 'Agent', principal_id: 'Principal', client_id: 'Client', access_point_id: 'Access point', caller_kind: 'Caller kind', status: 'Status', source: 'Source', error_class: 'Error class', usage_bound: 'Usage bound', batch: 'Batch', hook_decision: 'Hooks', harness: 'Harness',
+  plane: 'Plane', provider: 'Provider', model_id: 'Model', tool_name: 'Tool', actor_id: 'Agent', principal_id: 'Principal', client_id: 'Client', access_point_id: 'Access point', caller_kind: 'Caller kind', status: 'Status', source: 'Source', error_class: 'Error class', policy_id: 'Policy', policy_rule: 'Policy rule', usage_bound: 'Usage bound', batch: 'Batch', hook_decision: 'Hooks', harness: 'Harness',
 }
 /** Heading for a group field; a tag is shown as "Tag key". */
 export const groupName = (f: string): string => GROUP_LABELS[f] ?? (f.startsWith('tag:') ? `Tag ${f.slice(4)}` : f)
@@ -36,11 +36,13 @@ export interface FilterDraft {
   status: string
   source: string
   error_class: string
+  policy_id: string
+  policy_rule: string
   usage_bound: string
   batch: string
   harness: string
 }
-export const emptyDraft: FilterDraft = { preset: '24h', plane: '', model_id: '', tool_name: '', actor_id: '', principal_id: '', client_id: '', access_point_id: '', caller_kind: '', status: '', source: '', error_class: '', usage_bound: '', batch: '', harness: '' }
+export const emptyDraft: FilterDraft = { preset: '24h', plane: '', model_id: '', tool_name: '', actor_id: '', principal_id: '', client_id: '', access_point_id: '', caller_kind: '', status: '', source: '', error_class: '', policy_id: '', policy_rule: '', usage_bound: '', batch: '', harness: '' }
 
 const STATUSES = ['ok', 'error', 'denied', 'unknown']
 /** The filter a link asks for: /usage?status=denied&since=24h. Only known values are taken; anything else is ignored. */
@@ -52,13 +54,15 @@ export function draftFromQuery(search: string): FilterDraft {
     ...emptyDraft,
     status: STATUSES.includes(status) ? status : '',
     preset: api.TIME_PRESETS.find((p) => p.id === since)?.id ?? emptyDraft.preset,
+    policy_id: q.get('policy_id')?.trim() ?? '',
+    policy_rule: q.get('policy_rule')?.trim() ?? '',
   }
 }
 
 /** Turns the form into API filters; the time window is resolved once, at apply time. */
 export function buildFilter(draft: FilterDraft, now: Date = new Date()): api.UsageFilter {
   const filter: api.UsageFilter = { since: api.presetSince(draft.preset, now) }
-  for (const name of ['plane', 'model_id', 'tool_name', 'actor_id', 'principal_id', 'client_id', 'access_point_id', 'caller_kind', 'status', 'source', 'error_class', 'usage_bound', 'batch', 'harness'] as const) {
+  for (const name of ['plane', 'model_id', 'tool_name', 'actor_id', 'principal_id', 'client_id', 'access_point_id', 'caller_kind', 'status', 'source', 'error_class', 'policy_id', 'policy_rule', 'usage_bound', 'batch', 'harness'] as const) {
     const value = draft[name].trim()
     if (value) filter[name] = value
   }
@@ -66,7 +70,7 @@ export function buildFilter(draft: FilterDraft, now: Date = new Date()): api.Usa
 }
 
 /** Filters kept behind "More filters"; the six most used stay visible. */
-export const MORE_FILTERS = ['actor_id', 'principal_id', 'client_id', 'caller_kind', 'source', 'error_class', 'usage_bound', 'batch', 'harness'] as const
+export const MORE_FILTERS = ['actor_id', 'principal_id', 'client_id', 'caller_kind', 'source', 'error_class', 'policy_id', 'policy_rule', 'usage_bound', 'batch', 'harness'] as const
 /** How many of the less common filters hold a value. */
 export const activeMoreFilters = (draft: FilterDraft): number => MORE_FILTERS.filter((n) => draft[n].trim() !== '').length
 
@@ -95,6 +99,8 @@ function UsageFilters({ draft, onChange, onApply }: { draft: FilterDraft; onChan
         <Field label="Caller kind">{(c) => <select {...c} className={selectClass} value={draft.caller_kind} onChange={set('caller_kind')}><option value="">Any caller kind</option><option value="agent">agent</option><option value="user">user</option><option value="client">client</option></select>}</Field>
         <Field label="Source">{(c) => <select {...c} className={selectClass} value={draft.source} onChange={set('source')}><option value="">Any source</option><option value="managed">managed (through AIPlex)</option><option value="reported">reported (by the client’s own telemetry)</option></select>}</Field>
         <Field label="Error class">{(c) => <input {...c} className={inputClass} value={draft.error_class} onChange={set('error_class')} placeholder="e.g. rate_limited" />}</Field>
+        <Field label="Policy">{(c) => <input {...c} className={inputClass} value={draft.policy_id} onChange={set('policy_id')} placeholder="access policy ID" />}</Field>
+        <Field label="Policy rule">{(c) => <input {...c} className={inputClass} value={draft.policy_rule} onChange={set('policy_rule')} placeholder="rule ID" />}</Field>
         <Field label="Usage bound">{(c) => <select {...c} className={selectClass} value={draft.usage_bound} onChange={set('usage_bound')}><option value="">Any</option><option value="lower_bound">lower bound</option><option value="ambiguous">ambiguous</option><option value="partial">partial</option><option value="none">exact (no bound)</option></select>}</Field>
         <Field label="Batch">{(c) => <select {...c} className={selectClass} value={draft.batch} onChange={set('batch')}><option value="">Any exchange</option><option value="true">Provider batches only</option><option value="false">Not batches</option></select>}</Field>
       </div>}
@@ -329,7 +335,7 @@ const DETAIL_FIELDS: [string, (r: api.UsageRecord) => string][] = [
   ['Principal', (r) => r.principal_id || none], ['Agent', (r) => r.actor_id || none], ['Client', (r) => r.client_id || none], ['Access point', (r) => r.access_point_id || none], ['Caller kind', (r) => r.caller_kind || none],
   ['Request ID', (r) => r.request_id || none], ['Quota attempt', (r) => r.quota_attempt_id || none],
   ['Streaming', (r) => (r.streaming ? 'yes' : 'no')], ['Status', (r) => r.status], ['HTTP status', (r) => (r.http_status ? String(r.http_status) : none)],
-  ['Error class', (r) => r.error_class || none], ['Source', (r) => r.source], ['Harness', (r) => (r.harness ? `${r.harness}${r.harness_version ? ` ${r.harness_version}` : ''}` : none)], ['Harness session', (r) => r.session_id || none], ['Client request ID', (r) => r.client_request_id || none], ['Caller span ID', (r) => r.caller_span_id || none], ['Tags', (r) => labelText(r.tags)], ['Hooks', (r) => hooksText(r.hooks)], ['Reported attributes', (r) => labelText(r.reported_attributes)], ['Requests', (r) => api.formatCount(r.requests)],
+  ['Error class', (r) => r.error_class || none], ['Policy', (r) => r.policy_id || none], ['Policy rule', (r) => r.policy_rule || none], ['Audit policy rules', (r) => (r.audit_policy_rules?.length ? r.audit_policy_rules.join(', ') : none)], ['Source', (r) => r.source], ['Harness', (r) => (r.harness ? `${r.harness}${r.harness_version ? ` ${r.harness_version}` : ''}` : none)], ['Harness session', (r) => r.session_id || none], ['Client request ID', (r) => r.client_request_id || none], ['Caller span ID', (r) => r.caller_span_id || none], ['Tags', (r) => labelText(r.tags)], ['Hooks', (r) => hooksText(r.hooks)], ['Reported attributes', (r) => labelText(r.reported_attributes)], ['Requests', (r) => api.formatCount(r.requests)],
   ['Input tokens', (r) => counter(r, 'input_tokens')], ['Output tokens', (r) => counter(r, 'output_tokens')], ['Cache read tokens', (r) => counter(r, 'cache_read_tokens')],
   ['Cache write tokens', (r) => counter(r, 'cache_write_tokens')], ['Reasoning tokens', (r) => counter(r, 'reasoning_tokens')], ['Total tokens', (r) => counter(r, 'total_tokens')],
   ['Batch', (r) => (r.batch ? 'yes' : 'no')], ['Image size', (r) => r.image_size || none], ['Image quality', (r) => r.image_quality || none],

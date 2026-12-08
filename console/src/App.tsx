@@ -10,6 +10,7 @@ import { FleetDevices, FleetRings, FleetRollouts } from './pages/Fleet'
 import Overview from './pages/Overview'
 import AccessPoints from './pages/AccessPoints'
 import Hooks from './pages/Hooks'
+import Policies from './pages/Policies'
 import UserIdentity from './pages/UserIdentity'
 import Deploy from './pages/Deploy'
 import Permissions from './pages/Permissions'
@@ -84,6 +85,7 @@ function AppRoutes() {
           <Route path="/fleet/devices" element={<RequireRole need="operator" what="Fleet"><FleetDevices /></RequireRole>} />
           <Route path="/access-points/*" element={<AccessPoints />} />
           <Route path="/hooks" element={<RequireRole need="operator" what="Hooks"><Hooks /></RequireRole>} />
+          <Route path="/policies" element={<RequireRole need="operator" what="Access policies"><Policies /></RequireRole>} />
           <Route path="/identity" element={<Navigate to="/identity/users" replace />} />
           <Route path="/identity/users" element={<RequireRole need="operator" what="User identity"><UserIdentity /></RequireRole>} />
           <Route path="/runs" element={<RequireRole need="operator" what="Runs"><Runs /></RequireRole>} />

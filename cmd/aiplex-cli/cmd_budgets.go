@@ -1,18 +1,24 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/budgets"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
+	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/sdk/aiplex"
 )
 
@@ -42,7 +48,7 @@ not tool calls for this purpose: they are never charged or refused by it.`,
 		Example:     "  aiplex budgets list\n  aiplex budgets status platform",
 		Annotations: map[string]string{"kind": "budget"},
 	}
-	cmd.AddCommand(budgetsListCmd(), budgetsGetCmd(), budgetsCreateCmd(), budgetsUpdateCmd(), budgetsDeleteCmd(), budgetsStatusCmd(), budgetsPreviewCmd())
+	cmd.AddCommand(budgetsListCmd(), budgetsGetCmd(), budgetsCreateCmd(), budgetsUpdateCmd(), budgetsDeleteCmd(), budgetsStatusCmd(), budgetsPreviewCmd(), budgetsAdjustmentsCmd(), budgetsTopUpCmd())
 	registerLister("budgets", func(ctx context.Context, c *aiplex.Client) ([]string, error) {
 		list, err := c.ListBudgets(ctx)
 		ids := make([]string, 0, len(list))
@@ -1173,4 +1179,528 @@ func spRenderBudgets(out io.Writer, b aiplex.OverviewBudgets) {
 	if b.Note != "" {
 		fmt.Fprintf(out, "  Note: %s\n", b.Note)
 	}
+}
+
+type cliAdjustmentTarget struct {
+	kind     string
+	id       string
+	basePath string
+}
+
+func resolveCLIAdjustmentTarget(args []string, overrideGroup string) (cliAdjustmentTarget, error) {
+	group := strings.TrimSpace(overrideGroup)
+	if group != "" {
+		if len(args) > 0 {
+			return cliAdjustmentTarget{}, usageError("specify either a budget ID argument or --override-group, not both")
+		}
+		return cliAdjustmentTarget{
+			kind:     budgets.AdjustmentTargetOverrideGroup,
+			id:       group,
+			basePath: "/api/v1/budgets/override-groups/" + url.PathEscape(group),
+		}, nil
+	}
+	if len(args) != 1 || strings.TrimSpace(args[0]) == "" {
+		return cliAdjustmentTarget{}, usageError("specify a budget ID argument or --override-group <group>")
+	}
+	id := strings.TrimSpace(args[0])
+	return cliAdjustmentTarget{
+		kind:     budgets.AdjustmentTargetBudget,
+		id:       id,
+		basePath: "/api/v1/budgets/" + url.PathEscape(id),
+	}, nil
+}
+
+func budgetAdjustmentDo(ctx context.Context, method, path string, body any, out any, headers map[string]string) error {
+	c := newClient()
+	u := strings.TrimRight(c.BaseURL, "/") + path
+
+	var reqBody io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return fmt.Errorf("marshal request: %w", err)
+		}
+		reqBody = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, u, reqBody)
+	if err != nil {
+		return fmt.Errorf("create request: %w", err)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if tok := resolveToken(); tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+
+	hc := c.HTTPClient
+	if hc == nil {
+		hc = aiplex.NewNoRedirectHTTPClient(30 * time.Second)
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	if redirErr := aiplex.RefusedRedirect(req.URL, resp); redirErr != nil {
+		return redirErr
+	}
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		apiErr := &aiplex.Error{
+			StatusCode: resp.StatusCode,
+			Code:       http.StatusText(resp.StatusCode),
+			Message:    strings.TrimSpace(string(raw)),
+			ETag:       resp.Header.Get("ETag"),
+		}
+		var parsed struct {
+			Code      string         `json:"code"`
+			Message   string         `json:"message"`
+			Details   map[string]any `json:"details"`
+			RequestID string         `json:"request_id"`
+			TraceID   string         `json:"trace_id"`
+		}
+		if json.Unmarshal(raw, &parsed) == nil && (parsed.Code != "" || parsed.Message != "") {
+			if parsed.Code != "" {
+				apiErr.Code = parsed.Code
+			}
+			if parsed.Message != "" {
+				apiErr.Message = parsed.Message
+			}
+			apiErr.Details = parsed.Details
+			apiErr.RequestID = parsed.RequestID
+			apiErr.TraceID = parsed.TraceID
+		}
+		return apiErr
+	}
+	if out != nil && resp.StatusCode != http.StatusNoContent {
+		if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+			return fmt.Errorf("decode response: %w", err)
+		}
+	}
+	return nil
+}
+
+func budgetsAdjustmentsCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:     "adjustments",
+		Aliases: []string{"adjustment", "adj"},
+		Short:   "Manage per-principal / per-actor budget overrides and adjustments",
+		Long: `Inspect, replace, or remove per-principal and per-actor limit overrides and
+expiring top-ups targeting a partitioned budget or override_group.`,
+		Example: `  aiplex budgets adjustments list seat-default
+  aiplex budgets adjustments set seat-default --scope-key alice --override-limit 150.00 --unit cost --currency USD
+  aiplex budgets adjustments delete --override-group dev-pool --scope-key principal:alice --yes`,
+	}
+	cmd.AddCommand(budgetsAdjustmentsListCmd(), budgetsAdjustmentsSetCmd(), budgetsAdjustmentsDeleteCmd())
+	return cmd
+}
+
+func budgetsAdjustmentsListCmd() *cobra.Command {
+	var (
+		overrideGroup string
+		scopeKey      string
+	)
+	cmd := &cobra.Command{
+		Use:   "list [budget-id]",
+		Short: "List adjustments for a budget or override group",
+		Example: `  aiplex budgets adjustments list seat-default
+  aiplex budgets adjustments list --override-group dev-pool --scope-key alice`,
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			target, err := resolveCLIAdjustmentTarget(args, overrideGroup)
+			if err != nil {
+				return err
+			}
+			path := target.basePath + "/adjustments"
+			if sk := strings.TrimSpace(scopeKey); sk != "" {
+				path += "?scope_key=" + url.QueryEscape(sk)
+			}
+			var recs []resources.Record
+			if err := budgetAdjustmentDo(cmd.Context(), http.MethodGet, path, nil, &recs, nil); err != nil {
+				return spExplain("list adjustments", err)
+			}
+			if spStructured(cmd, recs) {
+				return nil
+			}
+			if len(recs) == 0 {
+				fmt.Fprintln(cmd.OutOrStdout(), "No budget adjustments.")
+				return nil
+			}
+			t := newTable(keyCol("ID"), col("TARGET"), col("SCOPE"), col("ENTRIES"), col("REV"))
+			for _, rec := range recs {
+				var adj budgets.Adjustment
+				_ = json.Unmarshal(rec.Spec, &adj)
+				t.add(rec.ID, adj.TargetKind+":"+adj.TargetID, spDash(adj.ScopeKey), strconv.Itoa(len(adj.Entries)), strconv.FormatUint(rec.Revision, 10))
+			}
+			t.render(cmd.OutOrStdout())
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&overrideGroup, "override-group", "", "Target override group instead of a single budget")
+	cmd.Flags().StringVar(&scopeKey, "scope-key", "", "Filter by partition scope key (e.g. principal:<id> or actor:<id>)")
+	return cmd
+}
+
+func budgetsAdjustmentsSetCmd() *cobra.Command {
+	var (
+		overrideGroup string
+		scopeKey      string
+		filePath      string
+		overrideLimit string
+		unit          string
+		currency      string
+		entryID       string
+		model         string
+		windowID      string
+		expiresAt     string
+		reason        string
+		expected      uint64
+	)
+	cmd := &cobra.Command{
+		Use:   "set [budget-id]",
+		Short: "Create or replace an adjustment for a principal or actor",
+		Example: `  aiplex budgets adjustments set seat-default --scope-key alice --override-limit 50.00 --model gemini-2.5-pro --reason "launch week"
+  aiplex budgets adjustments set --override-group dev-pool --scope-key principal:bob -f adjustment.json`,
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			target, err := resolveCLIAdjustmentTarget(args, overrideGroup)
+			if err != nil {
+				return err
+			}
+
+			var adj budgets.Adjustment
+			var fileRevision *uint64
+			if filePath != "" {
+				if cmd.Flags().Changed("override-limit") {
+					return usageError("use either -f or --override-limit, not both")
+				}
+				raw, rerr := spReadSpec(filePath, cmd.InOrStdin())
+				if rerr != nil {
+					return rerr
+				}
+				split, serr := spSplitRecord(raw)
+				if serr == nil {
+					serr = spStrictDecode(split.spec, &adj)
+				}
+				if serr != nil {
+					return usageError(fmt.Sprintf("invalid adjustment spec: %v", serr))
+				}
+				if split.record && adj.ID != "" && split.id != adj.ID {
+					return usageError(fmt.Sprintf("record id %q differs from spec id %q", split.id, adj.ID))
+				}
+				fileRevision = split.revision
+				if adj.ScopeKey == "" {
+					adj.ScopeKey = strings.TrimSpace(scopeKey)
+				} else if sk := strings.TrimSpace(scopeKey); sk != "" && sk != adj.ScopeKey {
+					return usageError(fmt.Sprintf("--scope-key %q differs from file scope_key %q", sk, adj.ScopeKey))
+				}
+				if adj.TargetKind == "" {
+					adj.TargetKind = target.kind
+				} else if adj.TargetKind != target.kind {
+					return usageError(fmt.Sprintf("file target_kind %q differs from target kind %q", adj.TargetKind, target.kind))
+				}
+				if adj.TargetID == "" {
+					adj.TargetID = target.id
+				} else if adj.TargetID != target.id {
+					return usageError(fmt.Sprintf("file target_id %q differs from target %q", adj.TargetID, target.id))
+				}
+			} else {
+				if strings.TrimSpace(scopeKey) == "" {
+					return usageError("--scope-key is required when -f is not set")
+				}
+				if strings.TrimSpace(overrideLimit) == "" {
+					return usageError("specify either -f <file> or --override-limit <amount>")
+				}
+				if strings.TrimSpace(unit) == "" && target.kind == budgets.AdjustmentTargetBudget {
+					if bRec, berr := newClient().GetBudget(cmd.Context(), target.id); berr == nil {
+						unit = bRec.Spec.EffectiveUnit()
+						if currency == "" {
+							currency = bRec.Spec.EffectiveCurrency()
+						}
+					}
+				}
+				if strings.TrimSpace(unit) == "" {
+					return usageError("--unit is required with --override-limit (cost, tokens, or requests)")
+				}
+				var expPtr *time.Time
+				if strings.TrimSpace(expiresAt) != "" {
+					parsedExp, perr := time.Parse(time.RFC3339, strings.TrimSpace(expiresAt))
+					if perr != nil {
+						return usageError(fmt.Sprintf("invalid --expires-at: %v", perr))
+					}
+					expUTC := parsedExp.UTC()
+					expPtr = &expUTC
+				}
+				eid := strings.TrimSpace(entryID)
+				if eid == "" {
+					eid = "override"
+				}
+				adj = budgets.Adjustment{
+					TargetKind: target.kind,
+					TargetID:   target.id,
+					ScopeKey:   strings.TrimSpace(scopeKey),
+					Entries: []budgets.AdjustmentEntry{{
+						ID:        eid,
+						Mode:      budgets.AdjustmentModeOverrideLimit,
+						Unit:      strings.TrimSpace(unit),
+						Currency:  strings.TrimSpace(currency),
+						Amount:    strings.TrimSpace(overrideLimit),
+						Model:     strings.TrimSpace(model),
+						WindowID:  strings.TrimSpace(windowID),
+						ExpiresAt: expPtr,
+						Reason:    strings.TrimSpace(reason),
+					}},
+				}
+			}
+
+			if adj.ScopeKey == "" {
+				return usageError("scope_key is required")
+			}
+
+			rev, err := spPinRevision(cmd, expected, fileRevision)
+			if err != nil {
+				return err
+			}
+			if !rev.pinned {
+				var existing []resources.Record
+				qPath := target.basePath + "/adjustments?scope_key=" + url.QueryEscape(adj.ScopeKey)
+				gerr := budgetAdjustmentDo(cmd.Context(), http.MethodGet, qPath, nil, &existing, nil)
+				switch {
+				case gerr == nil && len(existing) == 1:
+					rev.read(existing[0].Revision)
+				case gerr == nil && len(existing) == 0:
+					rev.read(0)
+				case spIsNotFound(gerr):
+					rev.read(0)
+				default:
+					return spExplain("read adjustment", gerr)
+				}
+			}
+
+			var saved resources.Record
+			headers := map[string]string{"If-Match": strconv.FormatUint(rev.value, 10)}
+			if err := budgetAdjustmentDo(cmd.Context(), http.MethodPut, target.basePath+"/adjustments", adj, &saved, headers); err != nil {
+				return spExplain("set adjustment", err)
+			}
+			if spStructured(cmd, saved) {
+				return nil
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Saved adjustment %s (revision %d)\n", saved.ID, saved.Revision)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&overrideGroup, "override-group", "", "Target override group instead of a single budget")
+	cmd.Flags().StringVar(&scopeKey, "scope-key", "", "Partition scope key (e.g. principal:<id>, actor:<id>, or <id>)")
+	cmd.Flags().StringVarP(&filePath, "file", "f", "", "Adjustment specification file (JSON or YAML; use '-' for stdin)")
+	cmd.Flags().StringVar(&overrideLimit, "override-limit", "", "Limit override amount for an inline override_limit entry")
+	cmd.Flags().StringVar(&unit, "unit", "", "Unit for inline --override-limit: cost, tokens, or requests")
+	cmd.Flags().StringVar(&currency, "currency", "", "ISO currency for inline cost --override-limit (e.g. USD)")
+	cmd.Flags().StringVar(&entryID, "entry-id", "", "Entry ID for inline --override-limit (default: override)")
+	cmd.Flags().StringVar(&model, "model", "", "Optional model selector for inline --override-limit")
+	cmd.Flags().StringVar(&windowID, "window-id", "", "Optional window ID selector for inline --override-limit")
+	cmd.Flags().StringVar(&expiresAt, "expires-at", "", "Optional RFC3339 expiry timestamp for inline --override-limit")
+	cmd.Flags().StringVar(&reason, "reason", "", "Optional audit reason for inline --override-limit")
+	cmd.Flags().Uint64Var(&expected, "expected-revision", 0, "Expected revision (If-Match). Default: file revision or current server revision")
+	return cmd
+}
+
+func budgetsAdjustmentsDeleteCmd() *cobra.Command {
+	var (
+		overrideGroup string
+		adjID         string
+		scopeKey      string
+		expected      uint64
+		yes           bool
+	)
+	cmd := &cobra.Command{
+		Use:   "delete [budget-id]",
+		Short: "Delete an adjustment for a principal or actor",
+		Example: `  aiplex budgets adjustments delete seat-default --scope-key alice --yes
+  aiplex budgets adjustments delete --override-group dev-pool --adj-id adj-123 --expected-revision 2 --yes`,
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			target, err := resolveCLIAdjustmentTarget(args, overrideGroup)
+			if err != nil {
+				return err
+			}
+			adjID = strings.TrimSpace(adjID)
+			scopeKey = strings.TrimSpace(scopeKey)
+			if adjID == "" && scopeKey == "" {
+				return usageError("specify either --adj-id or --scope-key")
+			}
+			if adjID != "" && scopeKey != "" {
+				return usageError("specify either --adj-id or --scope-key, not both")
+			}
+
+			rev := expected
+			revPinned := cmd.Flags().Changed("expected-revision")
+			if adjID == "" {
+				var existing []resources.Record
+				qPath := target.basePath + "/adjustments?scope_key=" + url.QueryEscape(scopeKey)
+				gerr := budgetAdjustmentDo(cmd.Context(), http.MethodGet, qPath, nil, &existing, nil)
+				if gerr == nil && len(existing) == 1 {
+					adjID = existing[0].ID
+					if !revPinned {
+						rev = existing[0].Revision
+					}
+				} else if (gerr == nil && len(existing) == 0) || spIsNotFound(gerr) {
+					if revPinned && (strings.HasPrefix(scopeKey, "principal:") || strings.HasPrefix(scopeKey, "actor:")) {
+						adjID = budgets.AdjustmentResourceID(target.kind, target.id, scopeKey)
+					} else {
+						return newCLIError(exitNotFound, fmt.Sprintf("no adjustment found for %s %s scope %q", target.kind, target.id, scopeKey))
+					}
+				} else {
+					return spExplain("read adjustment", gerr)
+				}
+			} else if !revPinned {
+				var list []resources.Record
+				if lerr := budgetAdjustmentDo(cmd.Context(), http.MethodGet, target.basePath+"/adjustments", nil, &list, nil); lerr != nil {
+					return spExplain("list adjustments", lerr)
+				}
+				found := false
+				for _, rec := range list {
+					if rec.ID == adjID {
+						rev = rec.Revision
+						found = true
+						break
+					}
+				}
+				if !found {
+					return newCLIError(exitNotFound, fmt.Sprintf("adjustment %q not found on %s %s", adjID, target.kind, target.id))
+				}
+			}
+
+			if rev == 0 {
+				return usageError("could not determine non-zero revision for adjustment delete; pass --expected-revision")
+			}
+			if err := confirm(cmd, yes, "Delete budget adjustment "+adjID+"?"); err != nil {
+				return err
+			}
+			delPath := target.basePath + "/adjustments/" + url.PathEscape(adjID)
+			if err := budgetAdjustmentDo(cmd.Context(), http.MethodDelete, delPath, nil, nil, map[string]string{"If-Match": strconv.FormatUint(rev, 10)}); err != nil {
+				return spExplain("delete adjustment", err)
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Deleted adjustment %s\n", adjID)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&overrideGroup, "override-group", "", "Target override group instead of a single budget")
+	cmd.Flags().StringVar(&adjID, "adj-id", "", "Canonical adjustment resource ID to delete")
+	cmd.Flags().StringVar(&scopeKey, "scope-key", "", "Partition scope key (e.g. principal:<id> or actor:<id>)")
+	cmd.Flags().Uint64Var(&expected, "expected-revision", 0, "Expected revision (If-Match)")
+	addYesFlag(cmd, &yes)
+	return cmd
+}
+
+func budgetsTopUpCmd() *cobra.Command {
+	var (
+		overrideGroup string
+		scopeKey      string
+		entryID       string
+		amount        string
+		unit          string
+		currency      string
+		model         string
+		windowID      string
+		windowStart   string
+		expiresIn     string
+		expiresAt     string
+		reason        string
+	)
+	cmd := &cobra.Command{
+		Use:   "top-up [budget-id]",
+		Short: "Grant an expiring top-up to a principal or actor budget partition",
+		Example: `  aiplex budgets top-up seat-default --scope-key alice --amount 25.00 --expires-in 24h --reason "incident response"
+  aiplex budgets top-up --override-group dev-pool --scope-key principal:bob --amount 100.00 --expires-at 2026-12-31T23:59:59Z`,
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			target, err := resolveCLIAdjustmentTarget(args, overrideGroup)
+			if err != nil {
+				return err
+			}
+			if strings.TrimSpace(scopeKey) == "" {
+				return usageError("--scope-key is required")
+			}
+			if strings.TrimSpace(amount) == "" {
+				return usageError("--amount is required")
+			}
+			hasIn := strings.TrimSpace(expiresIn) != ""
+			hasAt := strings.TrimSpace(expiresAt) != ""
+			if hasIn == hasAt {
+				return usageError("specify exactly one of --expires-in or --expires-at")
+			}
+
+			payload := map[string]any{
+				"scope_key": strings.TrimSpace(scopeKey),
+				"amount":    strings.TrimSpace(amount),
+			}
+			if v := strings.TrimSpace(entryID); v != "" {
+				payload["entry_id"] = v
+			}
+			if v := strings.TrimSpace(unit); v != "" {
+				payload["unit"] = v
+			}
+			if v := strings.TrimSpace(currency); v != "" {
+				payload["currency"] = v
+			}
+			if v := strings.TrimSpace(model); v != "" {
+				payload["model"] = v
+			}
+			if v := strings.TrimSpace(windowID); v != "" {
+				payload["window_id"] = v
+			}
+			if v := strings.TrimSpace(reason); v != "" {
+				payload["reason"] = v
+			}
+			if v := strings.TrimSpace(windowStart); v != "" {
+				ws, perr := time.Parse(time.RFC3339, v)
+				if perr != nil {
+					return usageError(fmt.Sprintf("invalid --window-start: %v", perr))
+				}
+				payload["window_start"] = ws.UTC()
+			}
+			if hasIn {
+				d, derr := time.ParseDuration(strings.TrimSpace(expiresIn))
+				if derr != nil || d < time.Second {
+					return usageError("--expires-in must be a positive duration of at least 1s (e.g. 1h, 30m)")
+				}
+				payload["expires_in_seconds"] = int64(d.Seconds())
+			}
+			if hasAt {
+				exp, perr := time.Parse(time.RFC3339, strings.TrimSpace(expiresAt))
+				if perr != nil {
+					return usageError(fmt.Sprintf("invalid --expires-at: %v", perr))
+				}
+				payload["expires_at"] = exp.UTC()
+			}
+
+			var saved resources.Record
+			if err := budgetAdjustmentDo(cmd.Context(), http.MethodPost, target.basePath+"/top-ups", payload, &saved, nil); err != nil {
+				return spExplain("grant budget top-up", err)
+			}
+			if spStructured(cmd, saved) {
+				return nil
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Granted top-up on %s (revision %d)\n", saved.ID, saved.Revision)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&overrideGroup, "override-group", "", "Target override group instead of a single budget")
+	cmd.Flags().StringVar(&scopeKey, "scope-key", "", "Partition scope key (e.g. principal:<id>, actor:<id>, or <id>)")
+	cmd.Flags().StringVar(&entryID, "entry-id", "", "Optional unique top-up entry ID (auto-generated if omitted)")
+	cmd.Flags().StringVar(&amount, "amount", "", "Positive top-up amount in the budget's unit")
+	cmd.Flags().StringVar(&unit, "unit", "", "Optional unit check (cost, tokens, or requests)")
+	cmd.Flags().StringVar(&currency, "currency", "", "Optional ISO currency check for cost budgets")
+	cmd.Flags().StringVar(&model, "model", "", "Optional model selector")
+	cmd.Flags().StringVar(&windowID, "window-id", "", "Optional window ID selector")
+	cmd.Flags().StringVar(&windowStart, "window-start", "", "Optional RFC3339 window start pin")
+	cmd.Flags().StringVar(&expiresIn, "expires-in", "", "Top-up lifetime duration (e.g. 24h, 30m)")
+	cmd.Flags().StringVar(&expiresAt, "expires-at", "", "Top-up RFC3339 expiration timestamp")
+	cmd.Flags().StringVar(&reason, "reason", "", "Optional audit reason")
+	return cmd
 }

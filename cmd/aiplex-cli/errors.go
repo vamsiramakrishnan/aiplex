@@ -318,6 +318,12 @@ func explain(cmd *cobra.Command, args []string, err error) (ce *cliError) {
 				authorityOutageWork(apiErr.RequestID),
 				"Try again shortly; if it persists, ask the operator to check the API's current-access lookup and quote the request ID.",
 			)
+		case "ACCESS_POLICY_UNAVAILABLE", "POLICY_STORE_UNAVAILABLE":
+			hints = append(hints,
+				"Access-policy evaluation failed closed because stored policies could not be verified or authoritative group membership is unavailable.",
+				"Inspect your verified identity and groups with: aiplex whoami --server",
+				"Operators can check saved access policies with: aiplex policies list",
+			)
 		case "TENANT_VIEW_UNAVAILABLE":
 			// The tenant write committed; only its read-back failed.
 			hints = append(hints,
@@ -620,6 +626,11 @@ func explainNonRoleForbidden(apiErr *aiplex.Error, local bool, what func(string)
 	case "MODEL_NOT_ALLOWED":
 		return refuse("this access point does not allow this model",
 			"See the models of the access points that admit you with: aiplex connect <access-point>")
+	case "ACCESS_POLICY_DENIED":
+		return refuse("an access policy refused this request",
+			"Your verified identity, group, or request context is blocked by a tenant, access-point, or resource access policy. Nothing ran.",
+			"Inspect your verified identity and groups with: aiplex whoami --server",
+			"Operators can diagnose with: aiplex policies explain --access-point <ap> ... or inspect recent denials with: aiplex usage records --error-class access_policy_denied")
 	case "ACCESS_POINT_REQUIRED":
 		return refuse("this call must go through an access point",
 			"This deployment runs managed model, tool and agent calls only on an admitted access-point route (/ap/<id>/...). List yours with: aiplex access-points list")

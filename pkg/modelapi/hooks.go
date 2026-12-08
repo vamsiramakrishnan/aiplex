@@ -184,7 +184,7 @@ func (g *Gateway) serveInspected(w http.ResponseWriter, r *http.Request, respons
 	switch {
 	case mediaType == "text/event-stream" || (mediaType == "application/vnd.amazon.eventstream" && op.Transport == EventStream):
 		buffer := &bufferWriter{header: http.Header{}, limit: g.options.MaxBodyBytes}
-		rawReq := r.WithContext(withoutUnwrapBusinessAICodeResponse(r.Context()))
+		rawReq := r.WithContext(withoutUnwrapEnvelopeResponse(r.Context()))
 		switch {
 		case mediaType != "text/event-stream":
 			g.copyEventStream(buffer, rawReq, response.Body, owner, op, run, response.StatusCode)
@@ -239,7 +239,7 @@ func (g *Gateway) serveInspected(w http.ResponseWriter, r *http.Request, respons
 		// again on every hit); a denied answer is never kept.
 		store(response.StatusCode, response.Header, data)
 	}
-	if shouldUnwrapBusinessAICodeResponse(r.Context(), g.surface) {
+	if shouldUnwrapEnvelopeResponse(r.Context(), g.surface) {
 		switch {
 		case mediaType == "text/event-stream":
 			out = unwrapBusinessAICodeSSEStream(out)

@@ -472,12 +472,28 @@ func (c *Client) GetOverviewAccessPoint(ctx context.Context, id, since string) (
 // ConnectAccessPoint returns ready-to-paste configuration for a client
 // profile ID (for example claude-code) or "generic" (also the empty string).
 func (c *Client) ConnectAccessPoint(ctx context.Context, id, client string) (*AccessPointConnect, error) {
+	return c.ConnectAccessPointForGroup(ctx, id, client, "", "")
+}
+
+// ConnectAccessPointForGroup returns client configuration optionally filtered
+// to the models allowed for one operator-specified group reference.
+func (c *Client) ConnectAccessPointForGroup(ctx context.Context, id, client, groupSource, groupID string) (*AccessPointConnect, error) {
 	if err := validateResourceID(id); err != nil {
 		return nil, err
 	}
-	path := "/api/v1/overview/access-points/" + url.PathEscape(id) + "/connect"
+	q := url.Values{}
 	if client != "" {
-		path += "?" + url.Values{"client": {client}}.Encode()
+		q.Set("client", client)
+	}
+	if groupID != "" {
+		q.Set("group", groupID)
+	}
+	if groupSource != "" {
+		q.Set("group_source", groupSource)
+	}
+	path := "/api/v1/overview/access-points/" + url.PathEscape(id) + "/connect"
+	if encoded := q.Encode(); encoded != "" {
+		path += "?" + encoded
 	}
 	var out AccessPointConnect
 	if err := c.do(ctx, http.MethodGet, path, nil, &out); err != nil {

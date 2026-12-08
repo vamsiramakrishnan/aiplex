@@ -29,12 +29,15 @@ const (
 	OSWindows = "windows"
 	OSLinux   = "linux"
 
-	ClientClaudeCode     = "claude-code"
-	ClientCodex          = "codex"
-	ClientGeminiCLI      = "gemini-cli"
-	ClientAntigravity    = "antigravity"
-	ClientAntigravityACP = "antigravity-acp"
-	ClientBranchyard     = "branchyard"
+	ClientClaudeCode       = "claude-code"
+	ClientCodex            = "codex"
+	ClientGeminiCLI        = "gemini-cli"
+	ClientAntigravity      = "antigravity"
+	ClientAntigravityACP   = "antigravity-acp"
+	ClientAntigravityWeb   = "antigravity-web"
+	ClientChromeEnterprise = "chrome-enterprise"
+	ClientEdgeEnterprise   = "edge-enterprise"
+	ClientBranchyard       = "branchyard"
 )
 
 var (
@@ -42,7 +45,8 @@ var (
 	validOS      = map[string]bool{OSMacOS: true, OSWindows: true, OSLinux: true}
 	validClients = map[string]bool{
 		ClientClaudeCode: true, ClientCodex: true, ClientGeminiCLI: true,
-		ClientAntigravity: true, ClientAntigravityACP: true, ClientBranchyard: true,
+		ClientAntigravity: true, ClientAntigravityACP: true, ClientAntigravityWeb: true,
+		ClientChromeEnterprise: true, ClientEdgeEnterprise: true, ClientBranchyard: true,
 	}
 	idRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 )
@@ -82,6 +86,9 @@ func Catalog() CatalogInfo {
 			{ID: ClientGeminiCLI, Label: "Gemini CLI", Description: "System settings.json and aiplex-gemini launcher (model URL, local credential resolution, MCP, optional OTLP)"},
 			{ID: ClientAntigravity, Label: "Antigravity", Description: "admin_settings.json (Enterprise Gateway URL, wire protocol, default model)"},
 			{ID: ClientAntigravityACP, Label: "Antigravity ACP (JetBrains / Zed)", Description: "admin_settings.json + per-user ACP settings; loopback only with the optional token-proxy daemon"},
+			{ID: ClientAntigravityWeb, Label: "Antigravity Web", Description: "Chrome/Edge Enterprise policies (PAC egress proxy, domain restrictions, companion extension storage) for hosted antigravity.google"},
+			{ID: ClientChromeEnterprise, Label: "Chrome Enterprise", Description: "Managed Chrome browser policy JSON / .mobileconfig / Intune OMA-URI & Windows registry policy"},
+			{ID: ClientEdgeEnterprise, Label: "Edge Enterprise", Description: "Managed Microsoft Edge browser policy JSON / .mobileconfig / Intune OMA-URI & Windows registry policy"},
 			{ID: ClientBranchyard, Label: "Branchyard", Description: "Managed branchyard.toml backend snippet with token-proxy & OTLP"},
 		},
 	}
@@ -99,17 +106,21 @@ type Guardrails struct {
 
 // Request specifies an MDM fleet distribution bundle to render.
 type Request struct {
-	PreviousEnrollment *Enrollment `json:"previous_enrollment,omitempty"`
-	AccessPointID      string      `json:"access_point_id"`
-	BaseURL            string      `json:"base_url"`
-	ContextName        string      `json:"context_name,omitempty"`
-	Organization       string      `json:"organization,omitempty"`
-	MDMTarget          string      `json:"mdm_target"`
-	OS                 string      `json:"os"`
-	Clients            []string    `json:"clients"`
-	DefaultModel       string      `json:"default_model,omitempty"`
-	TokenProxyAddr     string      `json:"token_proxy_addr,omitempty"`
-	Guardrails         Guardrails  `json:"guardrails"`
+	PreviousEnrollment *Enrollment       `json:"previous_enrollment,omitempty"`
+	BrowserPolicy      *BrowserMDMPolicy `json:"browser_policy,omitempty"`
+	AccessPointID      string            `json:"access_point_id"`
+	BaseURL            string            `json:"base_url"`
+	ContextName        string            `json:"context_name,omitempty"`
+	Organization       string            `json:"organization,omitempty"`
+	MDMTarget          string            `json:"mdm_target"`
+	OS                 string            `json:"os"`
+	Clients            []string          `json:"clients"`
+	DefaultModel       string            `json:"default_model,omitempty"`
+	Group              string            `json:"group,omitempty"`
+	GroupSource        string            `json:"group_source,omitempty"`
+	AllowedModels      []string          `json:"allowed_models,omitempty"`
+	TokenProxyAddr     string            `json:"token_proxy_addr,omitempty"`
+	Guardrails         Guardrails        `json:"guardrails"`
 }
 
 // Artifact is one generated, reviewable file in the MDM bundle.
@@ -180,6 +191,12 @@ func Render(req Request) (Bundle, error) {
 	if err := validateTokenProxyAddr(req.TokenProxyAddr); err != nil {
 		return Bundle{}, err
 	}
+	if req.BrowserPolicy != nil {
+		if err := req.BrowserPolicy.Validate(); err != nil {
+			return Bundle{}, err
+		}
+	}
+	wantChrome, wantEdge := browserSelection(req, seen)
 
 	apURL := req.BaseURL + "/ap/" + req.AccessPointID
 	otlpURL := req.BaseURL + "/otlp"
@@ -280,8 +297,30 @@ func Render(req Request) (Bundle, error) {
 					"wireProtocol": "genai",
 				},
 			}
-			if req.DefaultModel != "" {
-				adminCfg["models"] = map[string]any{"defaultModelId": req.DefaultModel}
+			if req.DefaultModel != "" || len(req.AllowedModels) > 0 {
+				modelsCfg := map[string]any{}
+				if req.DefaultModel != "" {
+					modelsCfg["defaultModelId"] = req.DefaultModel
+				}
+				if len(req.AllowedModels) > 0 {
+					list := make([]map[string]string, 0, len(req.AllowedModels)+1)
+					seenModels := make(map[string]bool, len(req.AllowedModels)+1)
+					for _, m := range req.AllowedModels {
+						m = strings.TrimSpace(m)
+						if m == "" || seenModels[m] {
+							continue
+						}
+						seenModels[m] = true
+						list = append(list, map[string]string{"modelId": m})
+					}
+					if req.DefaultModel != "" && !seenModels[req.DefaultModel] {
+						list = append(list, map[string]string{"modelId": req.DefaultModel})
+					}
+					if len(list) > 0 {
+						modelsCfg["list"] = list
+					}
+				}
+				adminCfg["models"] = modelsCfg
 			}
 			bundle.Artifacts = append(bundle.Artifacts, Artifact{
 				Path:        "managed/" + client + "-admin-settings.json",
@@ -301,6 +340,8 @@ func Render(req Request) (Bundle, error) {
 				})
 			}
 			bundle.NextSteps = append(bundle.NextSteps, antigravityNextStep(req, client, endpoint))
+		case ClientAntigravityWeb, ClientChromeEnterprise, ClientEdgeEnterprise:
+			// Rendered once below so Chrome/Edge/Antigravity Web do not emit duplicate browser policy artifacts.
 		case ClientBranchyard:
 			byToml := buildBranchyardManaged(req, apURL)
 			bundle.Artifacts = append(bundle.Artifacts, Artifact{
@@ -310,6 +351,11 @@ func Render(req Request) (Bundle, error) {
 				Description: "Branchyard model gateway snippet referencing AIPlex with token-proxy authentication.",
 				Content:     byToml,
 			})
+		}
+	}
+	if wantChrome || wantEdge {
+		if err := appendBrowserArtifacts(&bundle, req, wantChrome, wantEdge); err != nil {
+			return Bundle{}, err
 		}
 	}
 
@@ -347,6 +393,13 @@ func Render(req Request) (Bundle, error) {
 	case TargetIntune:
 		bundle.Artifacts = append(bundle.Artifacts, buildIntuneProfileJSON(req, bundle.Artifacts))
 		if req.OS == OSWindows {
+			if wantChrome || wantEdge {
+				resolved, err := resolveRequestBrowserPolicy(req)
+				if err != nil {
+					return Bundle{}, err
+				}
+				bundle.Artifacts = append(bundle.Artifacts, buildIntuneBrowserOMAUri(req, resolved, wantChrome, wantEdge))
+			}
 			bundle.Artifacts = append(bundle.Artifacts,
 				buildIntunePowerShellRemediation(req, bundle.Artifacts),
 				buildIntunePowerShellDetection(req, bundle.Artifacts),
@@ -444,6 +497,9 @@ func buildClaudeManaged(req Request, apURL, otlpURL string) map[string]any {
 		env["OTEL_METRICS_EXPORTER"] = "otlp"
 		env["OTEL_EXPORTER_OTLP_PROTOCOL"] = "http/protobuf"
 		env["OTEL_EXPORTER_OTLP_ENDPOINT"] = otlpURL
+		env["OTEL_LOG_TOOL_DETAILS"] = "1"
+		env["CLAUDE_CODE_PROPAGATE_TRACEPARENT"] = "1"
+		env["CLAUDE_CODE_ENHANCED_TELEMETRY_BETA"] = "1"
 	}
 	cfg := map[string]any{
 		"apiKeyHelper": fmt.Sprintf("aiplex --context %s auth print-token", req.ContextName),
@@ -499,6 +555,11 @@ func buildCodexManaged(req Request, apURL, otlpURL string) (requirements, config
 	if req.Guardrails.EnableTelemetry {
 		cb.WriteString("\n[otel]\nlog_user_prompt = false\n\n[otel.exporter.otlp-http]\n")
 		fmt.Fprintf(&cb, "endpoint = %q\n", otlpURL+"/v1/logs")
+		cb.WriteString("protocol = \"binary\"\n")
+		cb.WriteString("headers = { \"Authorization\" = \"Bearer ${AIPLEX_TOKEN}\" }\n")
+		cb.WriteString("\n[otel.metrics_exporter.otlp-http]\n")
+		fmt.Fprintf(&cb, "endpoint = %q\n", otlpURL+"/v1/metrics")
+		cb.WriteString("protocol = \"binary\"\n")
 		cb.WriteString("headers = { \"Authorization\" = \"Bearer ${AIPLEX_TOKEN}\" }\n")
 	}
 	return rb.String(), cb.String()
@@ -539,7 +600,25 @@ func buildBranchyardManaged(req Request, apURL string) string {
 	var b strings.Builder
 	b.WriteString("# Managed by AIPlex MDM — Branchyard model gateway configuration\n")
 	b.WriteString("[models]\n")
-	b.WriteString("allow = [\"*\"]\n\n")
+	if len(req.AllowedModels) > 0 {
+		quoted := make([]string, 0, len(req.AllowedModels))
+		seenModels := make(map[string]bool, len(req.AllowedModels))
+		for _, m := range req.AllowedModels {
+			m = strings.TrimSpace(m)
+			if m == "" || seenModels[m] {
+				continue
+			}
+			seenModels[m] = true
+			quoted = append(quoted, fmt.Sprintf("%q", m))
+		}
+		if len(quoted) > 0 {
+			fmt.Fprintf(&b, "allow = [%s]\n\n", strings.Join(quoted, ", "))
+		} else {
+			b.WriteString("allow = [\"*\"]\n\n")
+		}
+	} else {
+		b.WriteString("allow = [\"*\"]\n\n")
+	}
 	wires := []struct {
 		api    string
 		models []string
@@ -669,6 +748,12 @@ func buildAppleMobileConfig(req Request, artifacts []Artifact) Artifact {
 	rootUUID := deterministicUUID("root:" + req.MDMTarget + ":" + req.AccessPointID)
 	payloadUUID := deterministicUUID("pref:" + req.MDMTarget + ":" + req.AccessPointID)
 	apURL := req.BaseURL + "/ap/" + req.AccessPointID
+	seen := make(map[string]bool, len(req.Clients))
+	for _, c := range req.Clients {
+		seen[c] = true
+	}
+	wantChrome, wantEdge := browserSelection(req, seen)
+	browserPayloads := buildAppleBrowserPayloads(req, wantChrome, wantEdge)
 	content := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -709,7 +794,7 @@ func buildAppleMobileConfig(req Request, artifacts []Artifact) Artifact {
         </dict>
       </dict>
     </dict>
-  </array>
+%s  </array>
   <key>PayloadDisplayName</key>
   <string>AIPlex AI Control Plane — %s</string>
   <key>PayloadIdentifier</key>
@@ -728,6 +813,7 @@ func buildAppleMobileConfig(req Request, artifacts []Artifact) Artifact {
 </plist>
 `, xmlEscape(req.AccessPointID), xmlEscape(req.AccessPointID), payloadUUID,
 		xmlEscape(req.ContextName), xmlEscape(req.BaseURL), xmlEscape(req.AccessPointID), xmlEscape(apURL),
+		browserPayloads,
 		xmlEscape(req.AccessPointID), xmlEscape(req.AccessPointID), xmlEscape(req.Organization), rootUUID)
 	_ = artifacts
 	return Artifact{

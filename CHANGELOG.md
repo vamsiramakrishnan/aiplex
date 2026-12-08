@@ -4,6 +4,31 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-08
+
+### Enterprise identity, federation & AccessPolicies
+
+- **Unified fail-closed CEL `AccessPolicy` (`pkg/accesspolicy`)**: Enforced across LLMPlex (every model wire), MCPlex, A2APlex, and SkillsPlex, with `/api/v1/policies` CRUD and dry runs, compiled policy cache, org config `access_policies`, policy-aware `aiplex connect` (`--group`), `aiplex policies` CLI (including legacy `aiplex policies migrate`), read-only MCP `list_access_policies` & `explain_access_policy`, usage-ledger/audit policy attribution (`policy_id`, `policy_rule`, `audit_policy_rules`), OpenAPI/Go/Python/TypeScript SDK parity, and the Console Policies page.
+- **IdentityPlex without mandatory WIF**: `pkg/identityplex` module, `google-cloud-identity` multi-label group lookups (`discussion_forum`, `security`, `dynamic`) via `gcp-adc` or `gcp-sa-impersonation`, `GET /.well-known/aiplex-auth`, `OAuthProfile` CRUD, CLI `aiplex identity` & `aiplex login`, and plane-agnostic `delegated-oauth` PKCE S256 broker backed across replicas by CAS `ResourcePendingStateStore` (falling back to in-memory `PendingStateStore` when `resources.Store` is unconfigured).
+- **QuotaPlex enterprise scale**: `CounterID` lineage preserving active counters across tier changes, `override_group` precedence with `counter_scope`, and O(1) SHA-256 `budget-adjustment` overrides and expiring `top_up` grants (plus checked `ApplyAdjustments`, API/CLI/Console support) designed for 4,000+ per-user × per-model overrides without expanding past the 128-budget ceiling.
+
+### LLMPlex, browser clients & egress governance
+
+- **Thinking & reasoning bounds**: Fail-closed mutual-exclusion checks, strict output+thought token exposure caps, and overrun quarantine across Gemini `thinking_level`/`thinkingLevel` (incl. Business AI Code), Anthropic `adaptive`/`output_config.effort`, and OpenAI/Bedrock Converse `reasoning_effort`/`reasoning`.
+- **New surfaces, FIM & symmetric protocol bridges**: Google Cloud Code PA (`v1internal`) surface and GenAI facade, FIM `/v1/completions`, opt-in symmetric cross-protocol bridges (`genai-to-anthropic`, `openai-chat-to-anthropic`, `anthropic-to-openai-chat`, `anthropic-to-genai` for unary and SSE streams), and stateless `prefix_hash` Rendezvous routing affinity (`routing.affinity.mode`).
+- **Browser / Antigravity Web, MDM & egress callouts**: `clientplex` `antigravity-web` profiles (`managed-egress` / `gateway-bridge`, `google-cloudcode-pa`, `delegated-oauth`), `AccessPoint.browser_policy` CORS with hardened path/smuggling checks, EnvoyLite AP-only callout routes (`--allow-egress-callout`, `--browser-origins`), durable CAS `ResourceReservationStore` `/api/v1/egress/evaluate` and `/settle` (`egress_callout` ledger source), zero-secret Chrome/Edge Enterprise MDM bundles (`aiplex mdm export`), and the Chrome MV3 companion extension scaffold (`integrations/chrome-enterprise/`).
+
+### MCPlex, A2APlex, Marketplace & Non-Invasive Skills Observability
+
+- **MCPlex & A2APlex cohesion**: SHA-256 canonical MCP `schema_pin` audit/enforcement (`TOOL_SCHEMA_DRIFT`), durable CAS `ResourceSessionStore` (`mcp-session` with ownership checks and `DELETE` revocation), governed `resources/*` and `prompts/*` primitives, open `ProviderA2A` (`"a2a"`), A2A protocol gateway (`GET /ap/{id}/.well-known/agent.json`, strict JSON-RPC 2.0 `POST /ap/{id}/a2a/{agent}` with `ResourceTaskStore`), companion `agent-connection-acl`, and live HMAC-SHA256 `DeduplicatingSink` alert webhooks (`trust.quarantined`, `tool.schema_drift`).
+- **Marketplace & analytics (`pkg/marketplace`)**: Unified fail-closed, secret-free catalog (`GET /api/v1/marketplace`) across `skill`, `tool`, and `agent` planes with `AccessPolicy` gating and ACL sharing, plus operator-only `GET /api/v1/marketplace/analytics` separating authoritative `managed`/`egress_callout` counts from advisory `reported` counts with exact minor-unit decimal costs, nearest-rank p50/p95 latencies, version deltas, `unknown != zero` fidelity, `aiplex marketplace`, and MCP `search_marketplace`/`marketplace_analytics`.
+- **Non-Invasive Skills Observability (Native OTel + Trace Corroboration)**: Ingests unmodified harness skill signals on `/otlp/v1/logs` (`claude_code.skill_activated`, `plugin_*`, `Skill` `tool_result`, `gemini_cli` `tool_call`, `gen_ai.skill.*`, `codex.skill_invocation`) and allowlisted Delta `codex.skill.injected` metrics on `/otlp/v1/metrics` without recording LLM/Cumulative metrics; MDM and `aiplex connect --with-telemetry` set `OTEL_LOG_TOOL_DETAILS=1`, `CLAUDE_CODE_PROPAGATE_TRACEPARENT=1`, and `CLAUDE_CODE_ENHANCED_TELEMETRY_BETA=1` (prompts stay disabled) plus Codex metrics exporter; Marketplace analytics corroborates `reported` records against `managed` trace evidence (`corroborated_reported_calls`, `uncorroborated_reported_calls`).
+- **MCP SEP-2640 (`io.modelcontextprotocol/skills`)**: Aggregate `/ap/{id}/mcp` advertises `experimental["io.modelcontextprotocol/skills"]`, serves caller-visible skills (`skills/list`, `skills/get`, `resources/read`, and `resources/directory/read`) over `skill://{id}` and `skill://{id}/{path}` with byte-exact SHA-256 manifests, zero-oracle 404 masking, `AccessPolicy`/`skill_rules`/quarantine enforcement, and QuotaPlex `skills/mcp_read` metering.
+
+### Validation
+
+- Validated hermetically across the Go build/vet/race & full test suites, `tools/hygiene`, OpenAPI/SDK/JSON Schema contract checks, Python `pytest` (194 passed, 1 skipped), TypeScript SDK checks/tests (214 passed, 1 skipped), Console Vitest (66 files, 909 tests) and build, Rust `authz` formatting/clippy/unit tests, and Python packaging unit tests. Not exercised live against enterprise Google Workspace/Cloud Identity directories, live Chrome/Edge MDM fleets, or live Antigravity Web sessions.
+
 ## [0.2.1] - 2026-12-06
 
 Hardening release implementing all 14 OpenWorker audit findings across security, metering, authorization parity, graceful shutdown, and release hygiene.
@@ -314,6 +339,9 @@ An existing deployment needs steps before the Helm upgrade: the secret, Firestor
 - The API reference states the role each route needs and the code it returns, corrected from a running API: 43 read routes were documented as open to any verified identity and are operator-only, and the 403 code is `ROLE_REQUIRED`. `tools/apidoc-authz-check.py` repeats the check.
 - `docs/naming.md` defines the vocabulary (plex, caller, surface, wire, connection) and `docs/project-status.md` holds the inventory of what is implemented and validated; the README carries the summary.
 
-[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.2.1...v0.3.0
+[0.2.1]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.2.0...v0.2.1
+[0.2.0]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/vamsiramakrishnan/aiplex/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/vamsiramakrishnan/aiplex/releases/tag/v0.1.0

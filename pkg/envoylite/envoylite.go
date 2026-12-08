@@ -7,8 +7,10 @@ package envoylite
 import (
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -41,6 +43,14 @@ type Request struct {
 	// paths. Also enable AIPLEX_REQUIRE_ACCESS_POINT on the API: an edge route
 	// restriction alone cannot protect a directly reachable backend.
 	RequireAccessPoint bool `json:"require_access_point,omitempty"`
+	// AllowEgressCallout exposes /api/v1/egress/ alongside access points when
+	// RequireAccessPoint is true in standalone or docker-compose mode, keeping
+	// operator and other APIs unreachable at the edge.
+	AllowEgressCallout bool `json:"allow_egress_callout,omitempty"`
+	// BrowserOrigins enables explicit CORS enforcement and OPTIONS preflight
+	// handling for exact canonical origins (https://host[:port], or loopback
+	// http://localhost[:port] / http://127.0.0.1[:port] / http://[::1][:port]).
+	BrowserOrigins []string `json:"browser_origins,omitempty"`
 	// ExternalProcessing calls an operator-managed Envoy gRPC processor. This
 	// is not a Model Armor REST endpoint or a deployment of the processor.
 	ExternalProcessing *ExternalProcessing `json:"external_processing,omitempty"`
@@ -141,6 +151,19 @@ func Render(req Request) (Bundle, error) {
 	if req.RequireAccessPoint && req.Mode == ModeEnvoyGateway {
 		return Bundle{}, fmt.Errorf("require_access_point needs standalone or docker-compose mode; configure restricted HTTPRoutes and AIPLEX_REQUIRE_ACCESS_POINT for Envoy Gateway")
 	}
+	if req.AllowEgressCallout && req.Mode == ModeEnvoyGateway {
+		return Bundle{}, fmt.Errorf("allow_egress_callout needs standalone or docker-compose mode; configure restricted HTTPRoutes for Envoy Gateway")
+	}
+	if len(req.BrowserOrigins) > 0 {
+		if req.Mode == ModeEnvoyGateway {
+			return Bundle{}, fmt.Errorf("browser_origins needs standalone or docker-compose mode; configure CORS filters on HTTPRoutes for Envoy Gateway")
+		}
+		origins, err := normalizeBrowserOrigins(req.BrowserOrigins)
+		if err != nil {
+			return Bundle{}, err
+		}
+		req.BrowserOrigins = origins
+	}
 	if req.ExternalProcessing != nil {
 		cfg, err := req.ExternalProcessing.normalized(req)
 		if err != nil {
@@ -159,7 +182,16 @@ func Render(req Request) (Bundle, error) {
 		},
 	}
 	if req.RequireAccessPoint {
-		bundle.Notes = append(bundle.Notes, "This ingress exposes only access-point paths and GET/HEAD health probes. Enable AIPLEX_REQUIRE_ACCESS_POINT on the API, restrict direct backend ingress, and serve operator APIs on a separate protected ingress.")
+		if req.AllowEgressCallout {
+			bundle.Notes = append(bundle.Notes, "This ingress exposes only access-point paths, /api/v1/egress/, and GET/HEAD health probes. Enable AIPLEX_REQUIRE_ACCESS_POINT on the API, restrict direct backend ingress, and serve operator APIs on a separate protected ingress.")
+		} else {
+			bundle.Notes = append(bundle.Notes, "This ingress exposes only access-point paths and GET/HEAD health probes. Enable AIPLEX_REQUIRE_ACCESS_POINT on the API, restrict direct backend ingress, and serve operator APIs on a separate protected ingress.")
+		}
+	} else if req.AllowEgressCallout {
+		bundle.Notes = append(bundle.Notes, "Explicit /api/v1/egress/ routing is enabled for proxy and managed browser callouts.")
+	}
+	if len(req.BrowserOrigins) > 0 {
+		bundle.Notes = append(bundle.Notes, "Browser CORS policy restricts cross-origin access to the exact configured browser_origins with allow_credentials: false; only :method == OPTIONS preflight requests on exposed paths bypass jwt_authn, ext_authz, and ext_proc.")
 	}
 	if req.ExternalProcessing != nil {
 		bundle.Notes = append(bundle.Notes, "External processing is synchronous and fail-closed. Deploy and qualify the gRPC processor separately; a Model Armor REST URL cannot be used as its upstream. WebSocket upgrades are disabled.")
@@ -240,6 +272,112 @@ func validDNSName(host string) bool {
 	return true
 }
 
+const maxBrowserOrigins = 64
+
+func normalizeBrowserOrigins(raw []string) ([]string, error) {
+	if len(raw) > maxBrowserOrigins {
+		return nil, fmt.Errorf("browser_origins exceeds maximum of %d origins", maxBrowserOrigins)
+	}
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, item := range raw {
+		origin, err := validateBrowserOrigin(item)
+		if err != nil {
+			return nil, fmt.Errorf("invalid browser_origin %q: %w", item, err)
+		}
+		if _, dup := seen[origin]; dup {
+			continue
+		}
+		seen[origin] = struct{}{}
+		out = append(out, origin)
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
+func validateBrowserOrigin(raw string) (string, error) {
+	if raw == "" {
+		return "", fmt.Errorf("must not be empty")
+	}
+	for i := 0; i < len(raw); i++ {
+		b := raw[i]
+		if b <= 0x20 || b >= 0x7f || b == '\\' {
+			return "", fmt.Errorf("contains invalid whitespace, control, or non-ASCII characters")
+		}
+	}
+	if !strings.HasPrefix(raw, "https://") && !strings.HasPrefix(raw, "http://") {
+		return "", fmt.Errorf("must start with https:// (or loopback http://)")
+	}
+	if strings.ContainsAny(raw, "?#@") {
+		return "", fmt.Errorf("must not contain credentials, query, or fragment")
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.User != nil || u.Opaque != "" || u.Path != "" || u.RawPath != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return "", fmt.Errorf("must be a canonical origin without path, query, fragment, or credentials")
+	}
+	if strings.HasSuffix(u.Host, ":") {
+		return "", fmt.Errorf("empty port")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	host := strings.ToLower(u.Hostname())
+	if host == "" {
+		return "", fmt.Errorf("empty host")
+	}
+
+	var formattedHost string
+	if addr, err := netip.ParseAddr(host); err == nil {
+		if addr.Zone() != "" {
+			return "", fmt.Errorf("IPv6 zone IDs are not allowed")
+		}
+		if scheme == "http" && addr != netip.MustParseAddr("127.0.0.1") && addr != netip.MustParseAddr("::1") {
+			return "", fmt.Errorf("http:// origin is allowed only for loopback (localhost, 127.0.0.1, [::1])")
+		}
+		if addr.Is6() {
+			if !strings.HasPrefix(u.Host, "[") {
+				return "", fmt.Errorf("IPv6 origin host must be bracketed")
+			}
+			formattedHost = "[" + addr.String() + "]"
+		} else {
+			formattedHost = addr.String()
+		}
+	} else {
+		if strings.HasSuffix(host, ".") || !validDNSName(host) || !hasAlphabeticFinalLabel(host) {
+			return "", fmt.Errorf("invalid DNS host")
+		}
+		if scheme == "http" && host != "localhost" {
+			return "", fmt.Errorf("http:// origin is allowed only for loopback (localhost, 127.0.0.1, [::1])")
+		}
+		formattedHost = host
+	}
+
+	port := 0
+	if portStr := u.Port(); portStr != "" {
+		parsedPort, err := strconv.Atoi(portStr)
+		if err != nil || parsedPort < 1 || parsedPort > 65535 || strconv.Itoa(parsedPort) != portStr {
+			return "", fmt.Errorf("invalid port %q", portStr)
+		}
+		if !((scheme == "https" && parsedPort == 443) || (scheme == "http" && parsedPort == 80)) {
+			port = parsedPort
+		}
+	}
+
+	if port > 0 {
+		return fmt.Sprintf("%s://%s:%d", scheme, formattedHost, port), nil
+	}
+	return fmt.Sprintf("%s://%s", scheme, formattedHost), nil
+}
+
+func hasAlphabeticFinalLabel(host string) bool {
+	parts := strings.Split(host, ".")
+	last := parts[len(parts)-1]
+	for i := 0; i < len(last); i++ {
+		if last[i] >= 'a' && last[i] <= 'z' {
+			return true
+		}
+	}
+	return false
+}
+
 func renderEnvoyBootstrap(req Request, upHost string, upPort int, upTLS bool, authzHost string, authzPort int, authzTLS bool) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# AIPlex EnvoyLite standalone/sidecar bootstrap (%s)\n", req.Name)
@@ -267,6 +405,9 @@ func renderEnvoyBootstrap(req Request, upHost string, upPort int, upTLS bool, au
 	b.WriteString("                          aiplex_request_id: \"%RESP(X-AIPLEX-REQUEST-ID)%\"\n                          traceparent: \"%REQ(TRACEPARENT)%\"\n")
 
 	b.WriteString("                route_config:\n                  name: aiplex_routes\n                  virtual_hosts:\n                    - name: aiplex\n                      domains: [\"*\"]\n")
+	if len(req.BrowserOrigins) > 0 {
+		writeCorsPolicy(&b, req.BrowserOrigins)
+	}
 	b.WriteString("                      response_headers_to_add:\n                        - header:\n                            key: X-Accel-Buffering\n                            value: \"no\"\n                          append_action: OVERWRITE_IF_EXISTS_OR_ADD\n")
 	b.WriteString("                      routes:\n")
 	writeHealthRoutes(&b, req)
@@ -275,6 +416,9 @@ func renderEnvoyBootstrap(req Request, upHost string, upPort int, upTLS bool, au
 	}
 	if req.AccessPointID == "" || !req.RequireAccessPoint {
 		writeAccessPointRoute(&b, "/ap/", req)
+	}
+	if req.AllowEgressCallout {
+		writeEgressCalloutRoute(&b, req)
 	}
 	if req.RequireAccessPoint {
 		b.WriteString("                        - match: { prefix: \"/\" }\n                          direct_response:\n                            status: 403\n                            body: { inline_string: \"Use the configured AIPlex access point\" }\n")
@@ -291,6 +435,10 @@ func renderEnvoyBootstrap(req Request, upHost string, upPort int, upTLS bool, au
 	}
 
 	b.WriteString("                http_filters:\n")
+	if len(req.BrowserOrigins) > 0 {
+		b.WriteString("                  - name: envoy.filters.http.cors\n                    typed_config:\n")
+		b.WriteString("                      \"@type\": type.googleapis.com/envoy.extensions.filters.http.cors.v3.Cors\n")
+	}
 	if req.EnableIAP {
 		b.WriteString("                  - name: envoy.filters.http.jwt_authn\n                    typed_config:\n")
 		b.WriteString("                      \"@type\": type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.JwtAuthentication\n")

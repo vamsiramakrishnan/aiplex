@@ -46,44 +46,53 @@ func correlationKey(kind, principal string, parts ...string) string {
 	return kind + "\x00" + principal + "\x00" + strings.Join(parts, "\x00")
 }
 
-// exactKeys are keys that identify one request.
+func correlationPlane(plane string) string {
+	if plane == "" {
+		return PlaneLLM
+	}
+	return plane
+}
+
+// exactKeys are keys that identify one request within its plane.
 func exactKeys(r Record) []string {
 	if r.PrincipalID == "" {
 		return nil
 	}
+	plane := correlationPlane(r.Plane)
 	var keys []string
 	add := func(k string) {
 		if k != "" {
 			keys = append(keys, k)
 		}
 	}
-	add(correlationKey("client", r.PrincipalID, r.ClientRequestID))
+	add(correlationKey("client", r.PrincipalID, plane, r.ClientRequestID))
 	switch r.Source {
-	case SourceManaged:
-		add(correlationKey("trace", r.PrincipalID, r.TraceID, r.CallerSpanID))
+	case SourceManaged, SourceEgressCallout:
+		add(correlationKey("trace", r.PrincipalID, plane, r.TraceID, r.CallerSpanID))
 	case SourceReported:
-		add(correlationKey("trace", r.PrincipalID, r.TraceID, r.SpanID))
+		add(correlationKey("trace", r.PrincipalID, plane, r.TraceID, r.SpanID))
 	}
 	if r.RequestID != "" && !serverRequestID.MatchString(r.RequestID) {
-		add(correlationKey("request", r.PrincipalID, r.RequestID))
+		add(correlationKey("request", r.PrincipalID, plane, r.RequestID))
 	}
 	return keys
 }
 
-// traceKey is the weaker key shared by every request in one propagated trace.
+// traceKey is the weaker key shared by every request of one plane in one propagated trace.
 func traceKey(r Record) string {
 	if r.PrincipalID == "" {
 		return ""
 	}
+	plane := correlationPlane(r.Plane)
 	switch r.Source {
-	case SourceManaged:
+	case SourceManaged, SourceEgressCallout:
 		// Only a trace the caller propagated says anything about the caller.
 		if r.CallerSpanID == "" {
 			return ""
 		}
-		return correlationKey("tracelevel", r.PrincipalID, r.TraceID)
+		return correlationKey("tracelevel", r.PrincipalID, plane, r.TraceID)
 	case SourceReported:
-		return correlationKey("tracelevel", r.PrincipalID, r.TraceID)
+		return correlationKey("tracelevel", r.PrincipalID, plane, r.TraceID)
 	}
 	return ""
 }
@@ -113,7 +122,7 @@ func NewManagedKeys() *ManagedKeys {
 
 // AddManaged records a managed record's keys.
 func (m *ManagedKeys) AddManaged(r Record) {
-	if m == nil || r.Source != SourceManaged {
+	if m == nil || !IsAuthoritativeManagedSource(r.Source) {
 		return
 	}
 	entry := &managedEntry{}
@@ -128,8 +137,8 @@ func (m *ManagedKeys) AddManaged(r Record) {
 }
 
 // Correlates reports whether a reported record describes a request that has a
-// managed record. An exact key matches the record it names; the trace
-// fallback uses up one not yet matched managed record of the trace.
+// managed record in the same plane. An exact key matches the record it names;
+// the trace fallback uses up one not yet matched managed record of the trace.
 func (m *ManagedKeys) Correlates(r Record) bool {
 	if m == nil || r.Source != SourceReported {
 		return false
@@ -149,4 +158,73 @@ func (m *ManagedKeys) Correlates(r Record) bool {
 		}
 	}
 	return false
+}
+
+// ManagedTraceEvidence indexes authoritative managed records by verified principal
+// and caller-propagated W3C trace ID (or request ID) so client-reported events
+// can be corroborated across planes at read time without changing stored records.
+type ManagedTraceEvidence struct {
+	byTrace     map[string][]Record
+	byRequestID map[string][]Record
+}
+
+// NewManagedTraceEvidence constructs an empty cross-plane corroboration index.
+func NewManagedTraceEvidence() *ManagedTraceEvidence {
+	return &ManagedTraceEvidence{
+		byTrace:     map[string][]Record{},
+		byRequestID: map[string][]Record{},
+	}
+}
+
+// AddManaged indexes an authoritative managed record if its trace was propagated
+// by the caller (CallerSpanID != "") or it carries a server/caller RequestID.
+func (e *ManagedTraceEvidence) AddManaged(r Record) {
+	if e == nil || !IsAuthoritativeManagedSource(r.Source) || r.PrincipalID == "" {
+		return
+	}
+	if r.TraceID != "" && r.CallerSpanID != "" {
+		k := r.PrincipalID + "\x00" + r.TraceID
+		e.byTrace[k] = append(e.byTrace[k], r)
+	}
+	if r.RequestID != "" {
+		k := r.PrincipalID + "\x00" + r.RequestID
+		e.byRequestID[k] = append(e.byRequestID[k], r)
+	}
+}
+
+// Match reports whether r matches one or more authoritative managed exchanges for
+// the same principal via propagated TraceID or ParentRequestID, returning deduplicated
+// managed PlaneLLM records in those traces for attribution.
+func (e *ManagedTraceEvidence) Match(r Record) (bool, []Record) {
+	if e == nil || r.Source != SourceReported || r.PrincipalID == "" {
+		return false, nil
+	}
+	var matched bool
+	var llm []Record
+	seen := map[string]struct{}{}
+	collect := func(recs []Record) {
+		if len(recs) == 0 {
+			return
+		}
+		matched = true
+		for _, m := range recs {
+			if m.Plane != PlaneLLM {
+				continue
+			}
+			if m.ID != "" {
+				if _, dup := seen[m.ID]; dup {
+					continue
+				}
+				seen[m.ID] = struct{}{}
+			}
+			llm = append(llm, m)
+		}
+	}
+	if r.TraceID != "" {
+		collect(e.byTrace[r.PrincipalID+"\x00"+r.TraceID])
+	}
+	if r.ParentRequestID != "" {
+		collect(e.byRequestID[r.PrincipalID+"\x00"+r.ParentRequestID])
+	}
+	return matched, llm
 }

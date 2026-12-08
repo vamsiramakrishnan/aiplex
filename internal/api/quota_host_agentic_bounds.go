@@ -59,6 +59,15 @@ func quotaGeminiAgenticOutput(binding QuotaBinding, body []byte) (int64, error) 
 	if err != nil {
 		return 0, err
 	}
+	switch binding.OperationID {
+	case modelapi.CloudCodePACompleteCodeOperation, modelapi.CloudCodePAGenerateCodeOperation:
+		return quotaCloudCodePACodeAgenticOutput(object, binding.Model)
+	case modelapi.CloudCodePAGenerateOperation, modelapi.CloudCodePAStreamGenerateOperation:
+		object, err = quotaCloudCodePAGenerateUnwrap(object, binding.Model)
+		if err != nil {
+			return 0, err
+		}
+	}
 	if !quotaOnlyFields(object,
 		"contents",
 		"systemInstruction", "system_instruction",
@@ -134,21 +143,130 @@ func quotaGeminiAgenticOutput(binding QuotaBinding, body []byte) (int64, error) 
 			}
 		}
 	}
+	if err := quotaGeminiAgenticToolsAndConfig(object); err != nil {
+		return 0, err
+	}
+	return quotaGeminiAgenticGenerationConfig(object)
+}
+
+func quotaCloudCodePACodeAgenticOutput(object map[string]json.RawMessage, boundModel string) (int64, error) {
+	if !quotaOnlyFields(object,
+		"model", "project", "user_prompt_id", "userPromptId",
+		"prefix", "suffix", "prompt", "contents",
+		"systemInstruction", "system_instruction",
+		"generationConfig", "generation_config",
+		"completionConfig", "completion_config",
+		"additionalContext", "additional_context",
+		"tools", "toolConfig", "tool_config",
+		"file_path", "filePath", "language",
+		"metadata", "labels",
+	) {
+		return 0, fmt.Errorf("unsupported CloudCodePA agentic code feature")
+	}
+	if err := quotaNoCamelSnakeDuplicates(object,
+		[2]string{"user_prompt_id", "userPromptId"},
+		[2]string{"systemInstruction", "system_instruction"},
+		[2]string{"generationConfig", "generation_config"},
+		[2]string{"completionConfig", "completion_config"},
+		[2]string{"additionalContext", "additional_context"},
+		[2]string{"toolConfig", "tool_config"},
+		[2]string{"file_path", "filePath"},
+	); err != nil {
+		return 0, err
+	}
+	if raw := object["model"]; raw != nil && !isJSONNull(raw) {
+		var model string
+		if !quotaTextValue(raw) || json.Unmarshal(raw, &model) != nil || !quotaText(model, true) {
+			return 0, fmt.Errorf("invalid model field")
+		}
+		if boundModel != "" && model != boundModel {
+			return 0, fmt.Errorf("model must match bound selection")
+		}
+	}
+	for _, sKey := range []string{"project", "user_prompt_id", "userPromptId", "file_path", "filePath", "language"} {
+		if raw := object[sKey]; raw != nil && !isJSONNull(raw) && !quotaTextValue(raw) {
+			return 0, fmt.Errorf("invalid %s field", sKey)
+		}
+	}
+	hasInput := false
+	for _, sKey := range []string{"prefix", "prompt"} {
+		if raw := object[sKey]; raw != nil && !isJSONNull(raw) {
+			if !quotaTextValue(raw) {
+				return 0, fmt.Errorf("invalid %s field", sKey)
+			}
+			hasInput = true
+		}
+	}
+	if raw := object["suffix"]; raw != nil && !isJSONNull(raw) && !quotaTextValue(raw) {
+		return 0, fmt.Errorf("invalid suffix field")
+	}
+	if raw := object["contents"]; raw != nil && !isJSONNull(raw) {
+		var contents []json.RawMessage
+		if json.Unmarshal(raw, &contents) != nil || len(contents) == 0 || len(contents) > 4096 {
+			return 0, fmt.Errorf("bounded agentic contents required")
+		}
+		for _, item := range contents {
+			if err := quotaGeminiAgenticContent(item, false); err != nil {
+				return 0, err
+			}
+		}
+		hasInput = true
+	}
+	if !hasInput {
+		return 0, fmt.Errorf("prefix, prompt or contents is required")
+	}
+	for _, sysKey := range []string{"systemInstruction", "system_instruction"} {
+		if raw := object[sysKey]; raw != nil && !isJSONNull(raw) {
+			if err := quotaGeminiAgenticContent(raw, true); err != nil {
+				return 0, err
+			}
+		}
+	}
+	for _, objKey := range []string{"completionConfig", "completion_config", "metadata"} {
+		if raw := object[objKey]; raw != nil && !isJSONNull(raw) {
+			var m map[string]json.RawMessage
+			if json.Unmarshal(raw, &m) != nil || m == nil {
+				return 0, fmt.Errorf("%s must be a JSON object", objKey)
+			}
+		}
+	}
+	if raw := object["labels"]; raw != nil && !isJSONNull(raw) {
+		var labels map[string]string
+		if json.Unmarshal(raw, &labels) != nil || len(labels) > 64 {
+			return 0, fmt.Errorf("invalid labels")
+		}
+	}
+	for _, ctxKey := range []string{"additionalContext", "additional_context"} {
+		if raw := object[ctxKey]; raw != nil && !isJSONNull(raw) {
+			var m map[string]json.RawMessage
+			var arr []json.RawMessage
+			if json.Unmarshal(raw, &m) != nil && json.Unmarshal(raw, &arr) != nil {
+				return 0, fmt.Errorf("additionalContext must be a JSON array or object")
+			}
+		}
+	}
+	if err := quotaGeminiAgenticToolsAndConfig(object); err != nil {
+		return 0, err
+	}
+	return quotaGeminiAgenticGenerationConfig(object)
+}
+
+func quotaGeminiAgenticToolsAndConfig(object map[string]json.RawMessage) error {
 	if raw := object["tools"]; raw != nil {
 		var tools []map[string]json.RawMessage
 		if isJSONNull(raw) || json.Unmarshal(raw, &tools) != nil || len(tools) > 256 {
-			return 0, fmt.Errorf("bounded Gemini tool declarations required")
+			return fmt.Errorf("bounded Gemini tool declarations required")
 		}
 		for _, tool := range tools {
 			if tool == nil || !quotaOnlyFields(tool, "functionDeclarations", "function_declarations") {
-				return 0, fmt.Errorf("server-executed Gemini tools are not metered by token profiles")
+				return fmt.Errorf("server-executed Gemini tools are not metered by token profiles")
 			}
 			if err := quotaNoCamelSnakeDuplicates(tool, [2]string{"functionDeclarations", "function_declarations"}); err != nil {
-				return 0, err
+				return err
 			}
 			for _, fdKey := range []string{"functionDeclarations", "function_declarations"} {
 				if fdRaw := tool[fdKey]; fdRaw != nil && isJSONNull(fdRaw) {
-					return 0, fmt.Errorf("invalid Gemini functionDeclarations")
+					return fmt.Errorf("invalid Gemini functionDeclarations")
 				}
 			}
 		}
@@ -157,18 +275,22 @@ func quotaGeminiAgenticOutput(binding QuotaBinding, body []byte) (int64, error) 
 		if raw := object[tcKey]; raw != nil {
 			var tc map[string]json.RawMessage
 			if isJSONNull(raw) || json.Unmarshal(raw, &tc) != nil || tc == nil || !quotaOnlyFields(tc, "functionCallingConfig", "function_calling_config") {
-				return 0, fmt.Errorf("unsupported Gemini toolConfig")
+				return fmt.Errorf("unsupported Gemini toolConfig")
 			}
 			if err := quotaNoCamelSnakeDuplicates(tc, [2]string{"functionCallingConfig", "function_calling_config"}); err != nil {
-				return 0, err
+				return err
 			}
 			for _, fccKey := range []string{"functionCallingConfig", "function_calling_config"} {
 				if fccRaw := tc[fccKey]; fccRaw != nil && isJSONNull(fccRaw) {
-					return 0, fmt.Errorf("invalid Gemini functionCallingConfig")
+					return fmt.Errorf("invalid Gemini functionCallingConfig")
 				}
 			}
 		}
 	}
+	return nil
+}
+
+func quotaGeminiAgenticGenerationConfig(object map[string]json.RawMessage) (int64, error) {
 	genRaw := object["generationConfig"]
 	if genRaw == nil {
 		genRaw = object["generation_config"]
@@ -192,7 +314,7 @@ func quotaGeminiAgenticOutput(binding QuotaBinding, body []byte) (int64, error) 
 	) {
 		return 0, fmt.Errorf("unsupported Gemini generationConfig field")
 	}
-	if err = quotaNoCamelSnakeDuplicates(generation,
+	if err := quotaNoCamelSnakeDuplicates(generation,
 		[2]string{"maxOutputTokens", "max_output_tokens"},
 		[2]string{"candidateCount", "candidate_count"},
 		[2]string{"thinkingConfig", "thinking_config"},
@@ -248,20 +370,31 @@ func quotaGeminiAgenticOutput(binding QuotaBinding, body []byte) (int64, error) 
 	for _, thinkKey := range []string{"thinkingConfig", "thinking_config"} {
 		if raw := generation[thinkKey]; raw != nil {
 			var thinking map[string]json.RawMessage
-			if isJSONNull(raw) || json.Unmarshal(raw, &thinking) != nil || thinking == nil || !quotaOnlyFields(thinking, "thinkingBudget", "thinking_budget", "includeThoughts", "include_thoughts") {
+			if isJSONNull(raw) || json.Unmarshal(raw, &thinking) != nil || thinking == nil || !quotaOnlyFields(thinking, "thinkingBudget", "thinking_budget", "thinkingLevel", "thinking_level", "includeThoughts", "include_thoughts") {
 				return 0, fmt.Errorf("unsupported thinkingConfig")
 			}
 			if err := quotaNoCamelSnakeDuplicates(thinking,
 				[2]string{"thinkingBudget", "thinking_budget"},
+				[2]string{"thinkingLevel", "thinking_level"},
 				[2]string{"includeThoughts", "include_thoughts"},
 			); err != nil {
 				return 0, err
+			}
+			if (thinking["thinkingBudget"] != nil || thinking["thinking_budget"] != nil) && (thinking["thinkingLevel"] != nil || thinking["thinking_level"] != nil) {
+				return 0, fmt.Errorf("thinkingBudget and thinkingLevel are mutually exclusive")
 			}
 			for _, bKey := range []string{"thinkingBudget", "thinking_budget"} {
 				if bRaw := thinking[bKey]; bRaw != nil {
 					var value int64
 					if isJSONNull(bRaw) || json.Unmarshal(bRaw, &value) != nil || value < 0 || value > output {
 						return 0, fmt.Errorf("thinking budget exceeds protected output exposure")
+					}
+				}
+			}
+			for _, lKey := range []string{"thinkingLevel", "thinking_level"} {
+				if lRaw := thinking[lKey]; lRaw != nil {
+					if err := quotaValidGeminiThinkingLevel(lRaw); err != nil {
+						return 0, err
 					}
 				}
 			}
@@ -471,23 +604,13 @@ func quotaAnthropicAgenticOutput(binding QuotaBinding, body []byte) (int64, erro
 		return 0, err
 	}
 	if raw := object["thinking"]; raw != nil {
-		var thinking map[string]json.RawMessage
-		var kind string
-		if json.Unmarshal(raw, &thinking) != nil || !quotaOnlyFields(thinking, "type", "budget_tokens") || json.Unmarshal(thinking["type"], &kind) != nil {
-			return 0, fmt.Errorf("bounded thinking required")
+		if err := quotaValidAnthropicThinking(raw, maximum); err != nil {
+			return 0, err
 		}
-		switch kind {
-		case "enabled":
-			n, e := quotaPositiveInteger(thinking["budget_tokens"])
-			if e != nil || n > maximum {
-				return 0, fmt.Errorf("thinking exceeds output bound")
-			}
-		case "disabled", "adaptive":
-			if thinking["budget_tokens"] != nil {
-				return 0, fmt.Errorf("budget_tokens applies only to enabled thinking")
-			}
-		default:
-			return 0, fmt.Errorf("unsupported thinking mode")
+	}
+	if raw := object["output_config"]; raw != nil {
+		if err := quotaValidAnthropicOutputConfig(raw, true); err != nil {
+			return 0, err
 		}
 	}
 	return maximum, nil
@@ -633,6 +756,10 @@ func quotaOpenAIAgenticOutput(binding QuotaBinding, body []byte) (int64, error) 
 		}
 	}
 
+	if isOpenAICompletionsOperation(binding.OperationID) {
+		return quotaOpenAICompletionsOutput(object, true)
+	}
+
 	if modelapi.ResponsesOperation(binding.OperationID) || binding.OperationID == "openai.v1.responses-websocket" {
 		if !quotaOnlyFields(object,
 			"model", "input", "instructions", "max_output_tokens",
@@ -648,6 +775,11 @@ func quotaOpenAIAgenticOutput(binding QuotaBinding, body []byte) (int64, error) 
 		}
 		if raw := object["instructions"]; raw != nil && !quotaTextValue(raw) {
 			return 0, fmt.Errorf("inline instructions required")
+		}
+		if raw := object["reasoning"]; raw != nil {
+			if err := quotaValidOpenAIReasoning(raw); err != nil {
+				return 0, err
+			}
 		}
 		if raw := object["tools"]; raw != nil {
 			if err := quotaOpenAIAgenticTools(raw); err != nil {
@@ -667,6 +799,11 @@ func quotaOpenAIAgenticOutput(binding QuotaBinding, body []byte) (int64, error) 
 	}
 	if !quotaOpenAIChatAgenticMessages(object["messages"]) {
 		return 0, fmt.Errorf("bounded OpenAI chat messages required")
+	}
+	if raw := object["reasoning_effort"]; raw != nil {
+		if err := quotaValidOpenAIReasoningEffort(raw); err != nil {
+			return 0, err
+		}
 	}
 	if raw := object["tools"]; raw != nil {
 		if err := quotaOpenAIAgenticTools(raw); err != nil {
@@ -916,7 +1053,7 @@ func quotaConverseAgenticOutput(body []byte, cache bool) (int64, error) {
 	}
 	if extra := object["additionalModelRequestFields"]; extra != nil {
 		var add map[string]json.RawMessage
-		if json.Unmarshal(extra, &add) != nil || !quotaOnlyFields(add, "thinking", "anthropic_beta", "top_k") {
+		if isJSONNull(extra) || json.Unmarshal(extra, &add) != nil || add == nil || !quotaOnlyFields(add, "thinking", "output_config", "anthropic_beta", "top_k") {
 			return 0, fmt.Errorf("unsupported Converse additionalModelRequestFields")
 		}
 		if raw := add["anthropic_beta"]; raw != nil {
@@ -926,18 +1063,13 @@ func quotaConverseAgenticOutput(body []byte, cache bool) (int64, error) {
 			}
 		}
 		if raw := add["thinking"]; raw != nil {
-			var thinking map[string]json.RawMessage
-			var kind string
-			if json.Unmarshal(raw, &thinking) != nil || !quotaOnlyFields(thinking, "type", "budget_tokens") || json.Unmarshal(thinking["type"], &kind) != nil {
-				return 0, fmt.Errorf("bounded Converse thinking required")
+			if err := quotaValidAnthropicThinking(raw, output); err != nil {
+				return 0, err
 			}
-			if kind == "enabled" {
-				n, e := quotaPositiveInteger(thinking["budget_tokens"])
-				if e != nil || n > output {
-					return 0, fmt.Errorf("Converse thinking exceeds maxTokens")
-				}
-			} else if kind != "disabled" && kind != "adaptive" {
-				return 0, fmt.Errorf("unsupported Converse thinking mode")
+		}
+		if raw := add["output_config"]; raw != nil {
+			if err := quotaValidAnthropicOutputConfig(raw, false); err != nil {
+				return 0, err
 			}
 		}
 	}

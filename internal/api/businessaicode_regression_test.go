@@ -21,6 +21,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/internal/registry"
 	"github.com/vamsiramakrishnan/aiplex/pkg/clientplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/endpointpolicy"
+	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 	"github.com/vamsiramakrishnan/aiplex/pkg/hooks"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
@@ -332,7 +333,10 @@ func TestBusinessAICodeCarbonInterrogateRegressions(t *testing.T) {
 		}{
 			{"thinkingBudget_null", `{"aicode":{"experience":"claude-opus-5-5"},"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"maxOutputTokens":10,"thinkingConfig":{"thinkingBudget":null}}}`},
 			{"includeThoughts_null", `{"aicode":{"experience":"claude-opus-5-5"},"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"maxOutputTokens":10,"thinkingConfig":{"includeThoughts":null}}}`},
-			{"thinkingLevel_unbounded_HIGH", `{"aicode":{"experience":"claude-opus-5-5"},"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"maxOutputTokens":10,"thinkingConfig":{"thinkingLevel":"HIGH"}}}`},
+			{"thinkingLevel_invalid_ULTRA", `{"aicode":{"experience":"claude-opus-5-5"},"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"maxOutputTokens":10,"thinkingConfig":{"thinkingLevel":"ULTRA"}}}`},
+			{"thinkingLevel_null", `{"aicode":{"experience":"claude-opus-5-5"},"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"maxOutputTokens":10,"thinkingConfig":{"thinkingLevel":null}}}`},
+			{"thinkingLevel_and_budget_conflict", `{"aicode":{"experience":"claude-opus-5-5"},"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"maxOutputTokens":10,"thinkingConfig":{"thinkingLevel":"HIGH","thinkingBudget":5}}}`},
+			{"dup_thinkingLevel", `{"aicode":{"experience":"claude-opus-5-5"},"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"maxOutputTokens":10,"thinkingConfig":{"thinkingLevel":"HIGH","thinking_level":"HIGH"}}}`},
 			{"part_text_null", `{"aicode":{"experience":"claude-opus-5-5"},"contents":[{"role":"user","parts":[{"text":null}]}],"generationConfig":{"maxOutputTokens":10}}`},
 			{"responseMimeType_audio", `{"aicode":{"experience":"claude-opus-5-5"},"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"maxOutputTokens":10,"responseMimeType":"audio/mp3"}}`},
 			{"temperature_null", `{"aicode":{"experience":"claude-opus-5-5"},"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"maxOutputTokens":10,"temperature":null}}`},
@@ -457,6 +461,143 @@ func TestBusinessAICodeCarbonInterrogateRegressions(t *testing.T) {
 		router.ServeHTTP(recAfterQuarantine, reqAfterQuarantine)
 		if recAfterQuarantine.Code != http.StatusServiceUnavailable {
 			t.Fatalf("expected 503 quarantine after candidates+thoughts > maxOutputTokens, got %d %s", recAfterQuarantine.Code, recAfterQuarantine.Body.String())
+		}
+	})
+
+	t.Run("ThinkingLevelHighAdmissionSettlementAndOverrunQuarantine", func(t *testing.T) {
+		var exceedCombined atomic.Bool
+		var upstreamCalls atomic.Int32
+		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			upstreamCalls.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			if exceedCombined.Load() {
+				// 15 candidates + 10 thoughts = 25 > maxOutputTokens(20)
+				_, _ = io.WriteString(w, `{"response":{"candidates":[{"index":0,"finishReason":"STOP","content":{"role":"model","parts":[{"text":"overrun"}]}}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":15,"thoughtsTokenCount":10,"totalTokenCount":35}}}`)
+				return
+			}
+			// 8 candidates + 10 thoughts = 18 <= maxOutputTokens(20)
+			_, _ = io.WriteString(w, `{"response":{"candidates":[{"index":0,"finishReason":"STOP","content":{"role":"model","parts":[{"text":"ok"}]}}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":8,"thoughtsTokenCount":10,"totalTokenCount":28}}}`)
+		}))
+		defer up.Close()
+
+		t.Setenv("COHESION_HOST_CREDENTIAL", "host-tok")
+		now := time.Now().UTC()
+		resStore := resources.NewMemoryStore()
+		iamStore := registry.NewMemoryStore()
+		_ = iamStore.PutRoleBinding(context.Background(), &models.RoleBinding{
+			ID: "devs", Group: "devs", Role: models.RoleViewer,
+			Scopes: []string{"llm:surface:baic-tl:*", "llm:model:claude-opus-5-5"},
+		})
+		validator := auth.NewWIFValidator(iamStore, auth.WIFConfig{
+			Verifier: multiCallerVerifier{
+				now: func() time.Time { return now },
+				users: map[string]struct {
+					sub    string
+					groups []any
+				}{"jwt-bob": {sub: "bob", groups: []any{"devs"}}, "jwt-alice": {sub: "alice", groups: []any{"devs"}}},
+			},
+			TrustedIssuers: []string{apIssuer}, WorkforcePoolID: "people", IsWorkforce: true,
+		})
+		rt, err := connections.New(connections.Config{
+			Network:    endpointpolicy.Config{AllowedOrigins: []string{up.URL}, AllowLoopback: true},
+			Identities: []connections.Identity{{ID: "host", TenantID: "tenant", Type: "bearer-env", TokenEnv: "COHESION_HOST_CREDENTIAL", AllowedOrigins: []string{up.URL}}},
+		}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tokenMeters := map[string]string{
+			"requests": "requests", "uncached_input_tokens": "uncached_input_tokens",
+			"cached_tokens": "cached_tokens", "output_tokens": "output_tokens", "thought_tokens": "thought_tokens",
+		}
+		qPolicy := quotaplex.Policy{
+			Version: quotaplex.Version, TenantID: "tenant", ID: "p-tl", Revision: 1, EffectiveAt: now.Add(-time.Hour),
+			Meters: map[string]quotaplex.Meter{
+				"requests":              {ID: "requests", Unit: "requests"},
+				"uncached_input_tokens": {ID: "uncached_input_tokens", Unit: "tokens"},
+				"cached_tokens":         {ID: "cached_tokens", Unit: "tokens"},
+				"output_tokens":         {ID: "output_tokens", Unit: "tokens"},
+				"thought_tokens":        {ID: "thought_tokens", Unit: "tokens"},
+			},
+			Accounts:    []quotaplex.Account{{ID: "corp", TenantWide: true}},
+			Concurrency: []quotaplex.ConcurrencyRule{{ID: "c1", Scope: quotaplex.Scope{Kind: "tenant"}, Limit: 8}},
+		}
+		qHost, err := NewQuotaHost(context.Background(), QuotaHostConfig{
+			Tenants: []QuotaTenantConfig{{Policy: qPolicy, Activate: true}},
+			Bindings: []QuotaBinding{{
+				ID: "b-tl", TenantID: "tenant", Plane: "llmplex", ResourceID: "baic-tl",
+				OperationID: modelapi.BusinessAICodeGenerateOperation, Provider: modelapi.ProviderBusinessAICode,
+				BillingAccount: "ge-prod", Region: "global", Model: "claude-opus-5-5", ModelVersion: "claude-opus-5-5",
+				Profile: quotaProfileGeminiAgentic, FundingAccountID: "corp", Meters: tokenMeters,
+			}},
+		}, quotaplex.NewMemoryStore(), func() time.Time { return now }, nil, &quotaHostTestBounds{input: 50, expiry: now.Add(time.Hour)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := NewConnectedHandler(resStore, rt, func(*http.Request) (string, error) { return "tenant", nil }, nil, true)
+		h.Quota = qHost
+		h.ResolveAccess = validator.SyncUserScopes
+		ops, _ := modelapi.SelectOperations(modelapi.BusinessAICodeGenerateOperation)
+		cohesionRecord(t, resStore, "model-surface", "baic-tl", ModelConnection{
+			Surface: modelapi.Surface{
+				ID: "baic-tl", Protocol: modelapi.ProtocolBusinessAICode, Origin: up.URL, APIVersion: "v1beta",
+				Project: "ge-prod", Location: "global", Models: []string{"claude-opus-5-5"}, Operations: ops,
+				BusinessAICode: &modelapi.BusinessAICodeConfig{UserTier: "gcp-ge-standard-tier"},
+			},
+			IdentityRef: "host",
+		})
+		cohesionRecord(t, resStore, AccessPointKind, "agy", AccessPoint{
+			ID: "agy", CallerKinds: []string{CallerUser},
+			Models: []AccessPointModel{{Name: "claude-opus-5-5", SurfaceRef: "baic-tl", NativeModel: "claude-opus-5-5"}},
+		})
+		router := chi.NewRouter()
+		router.Use(RequestID, NativeKeyHeaders, WIFAuthMode(validator, false))
+		h.MountAccessPointEndpoints(router)
+
+		body := `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"maxOutputTokens":20,"thinkingConfig":{"thinkingLevel":"HIGH","includeThoughts":true}}}`
+		reqOK := httptest.NewRequest(http.MethodPost, "/ap/agy/v1beta/models/claude-opus-5-5:generateContent", strings.NewReader(body))
+		reqOK.Header.Set("Authorization", "Bearer jwt-bob")
+		reqOK.Header.Set("Content-Type", "application/json")
+		recOK := httptest.NewRecorder()
+		router.ServeHTTP(recOK, reqOK)
+		if recOK.Code != http.StatusOK {
+			t.Fatalf("expected 200 OK for valid thinkingLevel HIGH within maxOutputTokens=20, got %d %s", recOK.Code, recOK.Body.String())
+		}
+		attemptID := recOK.Header().Get(execution.AttemptHeader)
+		if attemptID == "" {
+			t.Fatal("missing X-Aiplex-Attempt-ID header on admitted thinkingLevel HIGH response")
+		}
+		info, err := qHost.Engines()["tenant"].GetAttempt(context.Background(), "tenant", attemptID)
+		if err != nil {
+			t.Fatalf("GetAttempt failed: %v", err)
+		}
+		if info.Decision.State != "settled" || info.Decision.Overrun || info.Demand.Bounds["output_tokens"] != 20 || info.Demand.Bounds["thought_tokens"] != 20 || info.Actual["output_tokens"] != 8 || info.Actual["thought_tokens"] != 10 {
+			t.Fatalf("unexpected settled attempt state for thinkingLevel HIGH: %+v", info)
+		}
+
+		exceedCombined.Store(true)
+		reqExceed := httptest.NewRequest(http.MethodPost, "/ap/agy/v1beta/models/claude-opus-5-5:generateContent", strings.NewReader(body))
+		reqExceed.Header.Set("Authorization", "Bearer jwt-bob")
+		reqExceed.Header.Set("Content-Type", "application/json")
+		recExceed := httptest.NewRecorder()
+		router.ServeHTTP(recExceed, reqExceed)
+		if recExceed.Code != http.StatusOK {
+			t.Fatalf("expected 200 OK delivering upstream overrun response before quarantine, got %d %s", recExceed.Code, recExceed.Body.String())
+		}
+		overrunInfo, err := qHost.Engines()["tenant"].GetAttempt(context.Background(), "tenant", recExceed.Header().Get(execution.AttemptHeader))
+		if err != nil {
+			t.Fatalf("GetAttempt overrun failed: %v", err)
+		}
+		if overrunInfo.Decision.State != "settled" || overrunInfo.Actual["output_tokens"] != 15 || overrunInfo.Actual["thought_tokens"] != 10 {
+			t.Fatalf("expected settled combined-output overrun preserving actual output=15 thought=10, got %+v", overrunInfo)
+		}
+
+		reqAfterQuarantine := httptest.NewRequest(http.MethodPost, "/ap/agy/v1beta/models/claude-opus-5-5:generateContent", strings.NewReader(body))
+		reqAfterQuarantine.Header.Set("Authorization", "Bearer jwt-alice")
+		reqAfterQuarantine.Header.Set("Content-Type", "application/json")
+		recAfterQuarantine := httptest.NewRecorder()
+		router.ServeHTTP(recAfterQuarantine, reqAfterQuarantine)
+		if recAfterQuarantine.Code != http.StatusServiceUnavailable || upstreamCalls.Load() != 2 {
+			t.Fatalf("expected 503 quarantine with 2 total upstream calls after candidates+thoughts > maxOutputTokens, got status=%d calls=%d body=%s", recAfterQuarantine.Code, upstreamCalls.Load(), recAfterQuarantine.Body.String())
 		}
 	})
 

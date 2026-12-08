@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/vamsiramakrishnan/aiplex/pkg/accesspolicy"
 )
 
 func facts(args string) Facts {
@@ -254,13 +256,13 @@ func TestPathUnderNormalizes(t *testing.T) {
 		{"/srvx", "/srv", false},
 		{"/anything", "/", true},
 	} {
-		got, err := pathUnder(c.p, c.root)
+		got, err := accesspolicy.PathUnder(c.p, c.root)
 		if err != nil || got != c.want {
 			t.Errorf("%s under %s: %v %v", c.p, c.root, got, err)
 		}
 	}
 	for _, bad := range [][2]string{{"rel", "/srv"}, {"/srv\\x", "/srv"}, {"/a\x00", "/a"}, {"/a", "relroot"}} {
-		if _, err := pathUnder(bad[0], bad[1]); err == nil {
+		if _, err := accesspolicy.PathUnder(bad[0], bad[1]); err == nil {
 			t.Errorf("%q accepted", bad)
 		}
 	}
@@ -268,7 +270,7 @@ func TestPathUnderNormalizes(t *testing.T) {
 
 func TestURLHostStrict(t *testing.T) {
 	for _, bad := range []string{"", "ftp://x.com", "https://user:pw@x.com/", "https://x.com\\@evil.com", "https://xn--é.com", "//x.com", "https://%65xample.com/", "https:///path", "https://a b.com", "mailto:a@b.c"} {
-		if _, err := urlHost(bad); err == nil {
+		if _, err := accesspolicy.URLHost(bad); err == nil {
 			t.Errorf("%q accepted", bad)
 		}
 	}
@@ -318,5 +320,82 @@ func TestErrorMessageNeverContainsArguments(t *testing.T) {
 	_ = raw
 	if d.Class != ClassError {
 		t.Fatalf("%+v", d)
+	}
+}
+
+func TestSourceQualifiedGroupRefs(t *testing.T) {
+	ctx := context.Background()
+	set := mustCompile(t,
+		deny("deny-okta-interns", `in_group(caller.group_refs, "source-aaaa:okta", "interns")`),
+		allow("allow-google-eng", `caller.groups_known && in_group(caller.group_refs, "source-bbbb:google", "eng")`),
+	)
+
+	oktaIntern := Facts{
+		ToolName:   "fs_read",
+		HasArgs:    true,
+		Args:       map[string]any{},
+		Time:       time.Now().UTC(),
+		Caller: Caller{
+			Kind:        "user",
+			Principal:   "alice",
+			GroupsKnown: true,
+			GroupSource: "source-aaaa:okta",
+			Groups:      []string{"interns", "eng"},
+		},
+	}
+	if d := set.Evaluate(ctx, oktaIntern); d.Allowed || d.RuleID != "deny-okta-interns" {
+		t.Fatalf("expected okta intern deny, got %+v", d)
+	}
+
+	googleEng := Facts{
+		ToolName:   "fs_read",
+		HasArgs:    true,
+		Args:       map[string]any{},
+		Time:       time.Now().UTC(),
+		Caller: Caller{
+			Kind:        "user",
+			Principal:   "bob",
+			GroupsKnown: true,
+			GroupSource: "source-bbbb:google",
+			Groups:      []string{"eng"},
+		},
+	}
+	if d := set.Evaluate(ctx, googleEng); !d.Allowed {
+		t.Fatalf("expected google eng allow, got %+v", d)
+	}
+
+	spoofedSource := Facts{
+		ToolName:   "fs_read",
+		HasArgs:    true,
+		Args:       map[string]any{},
+		Time:       time.Now().UTC(),
+		Caller: Caller{
+			Kind:        "user",
+			Principal:   "eve",
+			GroupsKnown: true,
+			GroupSource: "source-other:local",
+			Groups:      []string{"eng"},
+		},
+	}
+	if d := set.Evaluate(ctx, spoofedSource); d.Allowed || d.Class != ClassDenied || d.Reason != ReasonNoAllowRule {
+		t.Fatalf("expected different source eng to be denied, got %+v", d)
+	}
+
+	unknownGroups := Facts{
+		ToolName:   "fs_read",
+		HasArgs:    true,
+		Args:       map[string]any{},
+		Time:       time.Now().UTC(),
+		Caller: Caller{
+			Kind:        "user",
+			Principal:   "unknown",
+			GroupsKnown: false,
+		},
+	}
+	if d := set.Evaluate(ctx, unknownGroups); d.Allowed || d.Class != ClassError || d.RuleID != "deny-okta-interns" {
+		t.Fatalf("expected unknown groups in_group to fail closed with ClassError, got %+v", d)
+	}
+	if !set.Hidden(ctx, unknownGroups) {
+		t.Fatalf("expected unknown groups rule set to hide tool when in_group errors")
 	}
 }

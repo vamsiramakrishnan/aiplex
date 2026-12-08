@@ -250,6 +250,9 @@ func PlanClaudeCode(c *aiplex.AccessPointConnect, o Options) (*Plan, error) {
 			env.Set("OTEL_LOGS_EXPORTER", "otlp")
 			env.Set("OTEL_EXPORTER_OTLP_PROTOCOL", proto)
 			env.Set("OTEL_EXPORTER_OTLP_ENDPOINT", o.Telemetry)
+			env.Set("OTEL_LOG_TOOL_DETAILS", "1")
+			env.Set("CLAUDE_CODE_PROPAGATE_TRACEPARENT", "1")
+			env.Set("CLAUDE_CODE_ENHANCED_TELEMETRY_BETA", "1")
 			if v, ok := env.Get("OTEL_LOG_USER_PROMPTS"); ok && v == "1" {
 				p.Notes = append(p.Notes, "your settings already set OTEL_LOG_USER_PROMPTS=1, which exports prompt text; AIPlex left it alone, consider removing it")
 			}
@@ -290,7 +293,7 @@ func PlanClaudeCode(c *aiplex.AccessPointConnect, o Options) (*Plan, error) {
 		// Claude Code's settings env holds literal values, so the export header
 		// (which carries the token) is set in the shell, never in the file.
 		p.Remaining = append(p.Remaining, "export OTEL_EXPORTER_OTLP_HEADERS=\"Authorization=Bearer $"+TokenEnv+"\"   # authenticates the telemetry export to AIPlex; settings.json cannot reference an environment variable, so the token is not written there")
-		p.Notes = append(p.Notes, "AIPlex's OTLP receiver records api_request and api_error log events as source=reported usage; metrics and traces are accepted but not recorded")
+		p.Notes = append(p.Notes, "AIPlex's OTLP receiver records api_request, api_error, skill_activated, plugin_installed, and plugin_loaded events with W3C traceparent correlation (OTEL_LOG_TOOL_DETAILS=1, CLAUDE_CODE_PROPAGATE_TRACEPARENT=1, CLAUDE_CODE_ENHANCED_TELEMETRY_BETA=1); prompts and LLM token metrics remain unrecorded")
 	}
 	if o.TokenHelper {
 		p.Remaining = append(p.Remaining,
@@ -487,23 +490,39 @@ func PlanCodex(c *aiplex.AccessPointConnect, o Options) (*Plan, error) {
 		switch {
 		case o.TelemetryAIPlex:
 			// Codex posts to the endpoint exactly as given, so name the logs
-			// route; the header refers to the token by environment variable.
-			endpoint = strings.TrimRight(endpoint, "/") + "/v1/logs"
+			// and metrics routes; headers refer to the token by environment variable.
+			base := strings.TrimRight(endpoint, "/")
+			endpoint = base + "/v1/logs"
+			metricsEndpoint := base + "/v1/metrics"
 			t.WriteString("\n[otel]\nlog_user_prompt = false\n")
 			t.WriteString("exporter = { otlp-http = { endpoint = " + tomlString(endpoint) + ", protocol = \"binary\", headers = { \"Authorization\" = " + tomlString("Bearer ${"+TokenEnv+"}") + " } } }\n")
-			p.Notes = append(p.Notes, "AIPlex records Codex's response.completed event as source=reported usage. The export header refers to ${"+TokenEnv+"}, Codex's documented placeholder form for header values; that has not been validated against a live Codex, and the token is not written to the file")
+			t.WriteString("metrics_exporter = { otlp-http = { endpoint = " + tomlString(metricsEndpoint) + ", protocol = \"binary\", headers = { \"Authorization\" = " + tomlString("Bearer ${"+TokenEnv+"}") + " } } }\n")
+			p.Notes = append(p.Notes, "AIPlex records Codex's response.completed event and Delta codex.skill.injected metric as source=reported usage (set OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta in your shell if needed). The export header refers to ${"+TokenEnv+"}, Codex's documented placeholder form for header values; that has not been validated against a live Codex, and the token is not written to the file")
 		case o.effectiveOTLPProtocol(endpoint) == "grpc":
 			t.WriteString("\n[otel]\nlog_user_prompt = false\n")
 			t.WriteString("exporter = { otlp-grpc = { endpoint = " + tomlString(endpoint) + " } }\n")
+			t.WriteString("metrics_exporter = { otlp-grpc = { endpoint = " + tomlString(endpoint) + " } }\n")
 		default:
-			if u, err := url.Parse(endpoint); err == nil && (u.Path == "" || u.Path == "/") {
-				endpoint = strings.TrimRight(endpoint, "/") + "/v1/logs"
+			logsEndpoint := endpoint
+			metricsEndpoint := ""
+			if u, err := url.Parse(endpoint); err == nil {
+				switch {
+				case u.Path == "" || u.Path == "/":
+					base := strings.TrimRight(endpoint, "/")
+					logsEndpoint = base + "/v1/logs"
+					metricsEndpoint = base + "/v1/metrics"
+				case strings.HasSuffix(u.Path, "/v1/logs"):
+					metricsEndpoint = strings.TrimSuffix(endpoint, "/v1/logs") + "/v1/metrics"
+				}
 			}
 			t.WriteString("\n[otel]\nlog_user_prompt = false\n")
-			t.WriteString("exporter = { otlp-http = { endpoint = " + tomlString(endpoint) + ", protocol = \"binary\" } }\n")
+			t.WriteString("exporter = { otlp-http = { endpoint = " + tomlString(logsEndpoint) + ", protocol = \"binary\" } }\n")
+			if metricsEndpoint != "" {
+				t.WriteString("metrics_exporter = { otlp-http = { endpoint = " + tomlString(metricsEndpoint) + ", protocol = \"binary\" } }\n")
+			}
 		}
 		owned = append(owned, []string{"otel"})
-		p.Notes = append(p.Notes, "Codex exports log events through [otel]; it has no metrics exporter setting, and prompts stay redacted (log_user_prompt = false)")
+		p.Notes = append(p.Notes, "Codex exports log events and skill metrics through [otel]; prompts stay redacted (log_user_prompt = false)")
 	}
 
 	data, existed, mode, err := readFile(path)

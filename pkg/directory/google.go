@@ -7,17 +7,11 @@ import (
 	"strings"
 )
 
-// googleLabel selects Google Groups in searchTransitiveGroups. Security groups
-// carry this label as well. Confirmed against
-// https://docs.cloud.google.com/identity/docs/how-to/query-memberships
-// ("member_key_id == '{}' && 'cloudidentity.googleapis.com/groups.discussion_forum' in labels").
-const googleLabel = "cloudidentity.googleapis.com/groups.discussion_forum"
-
 // googleGroups searches the member's transitive groups in Cloud Identity.
 //
 // Request: GET https://cloudidentity.googleapis.com/v1/groups/-/memberships:searchTransitiveGroups
-// with query (CEL: member_key_id and a label), pageSize (default 200, max
-// 1000) and pageToken; response memberships[].groupKey{id,namespace},
+// with query (CEL: member_key_id and one or more allowlisted labels), pageSize
+// (default 200, max 1000) and pageToken; response memberships[].groupKey{id,namespace},
 // relationType and nextPageToken (empty on the last page). Authorization
 // scopes: cloud-identity.groups.readonly, cloud-identity.groups,
 // cloud-identity or cloud-platform. The caller must be able to view the
@@ -37,6 +31,13 @@ func (a *Authority) googleGroups(ctx context.Context, email string) ([]string, e
 	if !validEmail(email) {
 		return nil, fail("the verified token carries no verified email address to look the user up in Cloud Identity")
 	}
+	labels, err := normalizeGoogleGroupLabels(a.spec.GroupLabels)
+	if err != nil {
+		return nil, fail("Google Cloud Identity group_labels configuration is invalid")
+	}
+	if len(labels) == 0 {
+		labels = []string{GoogleLabelDiscussionForum}
+	}
 	if a.deps.CheckDestination != nil {
 		if err := a.deps.CheckDestination(a.target.Tenant, a.spec.Credential.IdentityRef, a.endpoints.CloudIdentity); err != nil {
 			return nil, fail("identity profile %q is not approved for the Cloud Identity origin", a.spec.Credential.IdentityRef)
@@ -48,8 +49,18 @@ func (a *Authority) googleGroups(ctx context.Context, email string) ([]string, e
 	}
 	base := strings.TrimSuffix(a.endpoints.CloudIdentity, "/") + "/v1/groups/-/memberships:searchTransitiveGroups"
 	authorize := func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+token) }
-	query := "member_key_id == '" + email + "' && '" + googleLabel + "' in labels"
+	var query string
+	if len(labels) == 1 {
+		query = "member_key_id == '" + email + "' && '" + labels[0] + "' in labels"
+	} else {
+		clauses := make([]string, len(labels))
+		for i, label := range labels {
+			clauses[i] = "'" + label + "' in labels"
+		}
+		query = "member_key_id == '" + email + "' && (" + strings.Join(clauses, " || ") + ")"
+	}
 	ids := []string{}
+	seenIDs := map[string]bool{}
 	pageToken := ""
 	seen := map[string]bool{}
 	for page := 0; ; page++ {
@@ -82,11 +93,14 @@ func (a *Authority) googleGroups(ctx context.Context, email string) ([]string, e
 			}
 			id := strings.ToLower(m.GroupKey.ID)
 			if m.GroupKey.Namespace != "" {
-				id = m.GroupKey.Namespace + ":" + m.GroupKey.ID
+				id = m.GroupKey.Namespace + ":" + id
 			}
-			ids = append(ids, id)
-			if len(ids) > maxGroups*4 {
-				return nil, fail("the user is a member of more than %d groups; AIPlex refuses a truncated view", maxGroups)
+			if !seenIDs[id] {
+				seenIDs[id] = true
+				ids = append(ids, id)
+				if len(ids) > maxGroups*4 {
+					return nil, fail("the user is a member of more than %d groups; AIPlex refuses a truncated view", maxGroups)
+				}
 			}
 		}
 		if doc.NextPageToken == "" {

@@ -10,6 +10,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 
 	"github.com/vamsiramakrishnan/aiplex/internal/auth"
+	"github.com/vamsiramakrishnan/aiplex/pkg/accesspolicy"
 	"github.com/vamsiramakrishnan/aiplex/pkg/contracts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/telemetry"
@@ -78,7 +79,13 @@ func (h *ConnectedHandler) toolPolicyCaller(ctx context.Context, tenant string) 
 	// verifier recorded as missing or invalid is unknown, not empty.
 	if view, known := auth.VerifiedIdentityGroups(identity, time.Now()); known {
 		caller.GroupsKnown = true
+		caller.GroupSource = view.Source
 		caller.Groups = view.IDs
+		refs := make([]accesspolicy.GroupRef, 0, len(view.IDs))
+		for _, gid := range view.IDs {
+			refs = append(refs, accesspolicy.GroupRef{Source: view.Source, ID: gid})
+		}
+		caller.GroupRefs = refs
 	}
 	return caller, nil
 }
@@ -97,18 +104,25 @@ func policyDenial(d toolpolicy.Decision) *toolexec.Denial {
 // established or whose arguments cannot be evaluated is refused.
 func (h *ConnectedHandler) installToolRules(r *http.Request, tenant string, record resources.Record, connection ToolConnection, opts *toolexec.Options, usage *usageCapture) {
 	connRules, apRules, apID, rulesErr := h.rulesFor(r, connection)
-	if rulesErr == nil && connRules.Len()+apRules.Len() == 0 {
+	policies, apPolErr := h.compiledAccessPolicies(r.Context(), tenant)
+	if rulesErr == nil && apPolErr == nil && connRules.Len()+apRules.Len() == 0 && len(policies) == 0 {
 		return
 	}
 	unavailable := func() error {
-		usage.policyDecision(toolpolicy.ClassError, "")
-		telemetry.Metrics().RecordToolPolicy(r.Context(), "error")
-		return &toolexec.Denial{Code: toolexec.RPCForbidden, Reason: toolpolicy.ClassError, Message: "tool policy could not be evaluated; the call was refused"}
+		if rulesErr != nil {
+			usage.policyDecision(toolpolicy.ClassError, "")
+			telemetry.Metrics().RecordToolPolicy(r.Context(), "error")
+			return &toolexec.Denial{Code: toolexec.RPCForbidden, Reason: toolpolicy.ClassError, Message: "tool policy could not be evaluated; the call was refused"}
+		}
+		usage.accessPolicyDecision("", "", "access_policy_unavailable")
+		telemetry.Metrics().RecordAccessPolicy(r.Context(), accesspolicy.PlaneTool, accesspolicy.ModeEnforce, "error")
+		return &toolexec.Denial{Code: toolexec.RPCForbidden, Reason: "access_policy_unavailable", Message: "access policy could not be evaluated; the call was refused"}
 	}
+	reqMethod, reqPath, reqTraceID := r.Method, r.URL.Path, GetRequestID(r.Context())
+	apLabels := accessPointLabels(r)
 	inner := opts.Authorize
-	if rulesErr != nil {
-		// Saved rules that no longer compile: refuse every call and every
-		// listing rather than run without them.
+	if rulesErr != nil || apPolErr != nil {
+		// Saved rules or access policies cannot be loaded/compiled: fail closed on calls and listings.
 		opts.Authorize = func(context.Context, contracts.RequestContext, toolexec.Connection, toolexec.Request) error {
 			return unavailable()
 		}
@@ -123,23 +137,87 @@ func (h *ConnectedHandler) installToolRules(r *http.Request, tenant string, reco
 		if err := inner(ctx, trusted, c, request); err != nil {
 			return err
 		}
-		caller, err := h.toolPolicyCaller(r.Context(), tenant)
-		if err != nil {
-			return unavailable()
+		var caller toolpolicy.Caller
+		if connRules.Len()+apRules.Len() > 0 {
+			var err error
+			caller, err = h.toolPolicyCaller(r.Context(), tenant)
+			if err != nil {
+				usage.policyDecision(toolpolicy.ClassError, "")
+				telemetry.Metrics().RecordToolPolicy(r.Context(), "error")
+				return &toolexec.Denial{Code: toolexec.RPCForbidden, Reason: toolpolicy.ClassError, Message: "tool policy could not be evaluated; the call was refused"}
+			}
+			facts := toolpolicy.Facts{ToolName: request.Name, ToolConnection: connection.ID, HasArgs: true, Caller: caller, AccessPointID: apID, Time: time.Now().UTC(), AccessPointTags: apLabels}
+			args, err := toolpolicy.ParseArgs(request.Arguments)
+			if err != nil {
+				usage.policyDecision(toolpolicy.ClassError, "")
+				telemetry.Metrics().RecordToolPolicy(r.Context(), "error")
+				return &toolexec.Denial{Code: toolexec.RPCForbidden, Reason: toolpolicy.ClassError, Message: "tool policy could not be evaluated; the call was refused"}
+			}
+			facts.Args = args
+			facts.Annotations = h.policyAnnotationsFor(ctx, tenant, record, request.Name)
+			for _, set := range []*toolpolicy.Set{connRules, apRules} {
+				d := set.Evaluate(ctx, facts)
+				telemetry.Metrics().RecordToolPolicy(ctx, decisionLabel(d))
+				if !d.Allowed {
+					usage.policyDecision(d.Class, d.RuleID)
+					return policyDenial(d)
+				}
+			}
 		}
-		facts := toolpolicy.Facts{ToolName: request.Name, ToolConnection: connection.ID, HasArgs: true, Caller: caller, AccessPointID: apID, Time: time.Now().UTC(), AccessPointTags: accessPointLabels(r)}
-		args, err := toolpolicy.ParseArgs(request.Arguments)
-		if err != nil {
-			return unavailable()
-		}
-		facts.Args = args
-		facts.Annotations = h.policyAnnotationsFor(ctx, tenant, record, request.Name)
-		for _, set := range []*toolpolicy.Set{connRules, apRules} {
-			d := set.Evaluate(ctx, facts)
-			telemetry.Metrics().RecordToolPolicy(ctx, decisionLabel(d))
-			if !d.Allowed {
-				usage.policyDecision(d.Class, d.RuleID)
-				return policyDenial(d)
+		if len(policies) > 0 {
+			annotations := h.policyAnnotationsFor(ctx, tenant, record, request.Name)
+			dec := accesspolicy.EvaluateCompiledStack(ctx, policies, accesspolicy.EvalInput{
+				Plane:       accesspolicy.PlaneTool,
+				Now:         time.Now().UTC(),
+				Caller:      h.accessPolicyCaller(r),
+				AccessPoint: accesspolicy.AccessPoint{ID: apID, Labels: apLabels},
+				Request: accesspolicy.RequestFacts{
+					TenantID: tenant,
+					Method:   reqMethod,
+					Path:     reqPath,
+					TraceID:  reqTraceID,
+				},
+				Tool: accesspolicy.ToolFacts{
+					ConnectionID: connection.ID,
+					Name:         request.Name,
+					Annotations:  accessPolicyToolAnnotations(annotations),
+				},
+				Args: request.Arguments,
+			})
+			if len(dec.AuditHits) > 0 {
+				usage.accessPolicyAudit(dec.AuditHits)
+				for _, hit := range dec.AuditHits {
+					outcome := "deny"
+					if hit.Class == accesspolicy.ClassEvalError {
+						outcome = "error"
+					}
+					telemetry.Metrics().RecordAccessPolicy(ctx, accesspolicy.PlaneTool, accesspolicy.ModeAudit, outcome)
+				}
+			}
+			enforceEvaluated := dec.Evaluated - len(auditMatchedCount(dec.Matched))
+			if !dec.Allowed {
+				outcome := "deny"
+				class := "access_policy_denied"
+				if dec.Class == accesspolicy.ClassEvalError {
+					outcome = "error"
+					class = "access_policy_unavailable"
+				}
+				telemetry.Metrics().RecordAccessPolicy(ctx, accesspolicy.PlaneTool, accesspolicy.ModeEnforce, outcome)
+				usage.accessPolicyDecision(dec.PolicyID, dec.RuleID, class)
+				msg := dec.Message
+				if dec.Class == accesspolicy.ClassEvalError {
+					if dec.Reason == accesspolicy.ReasonGroupsUnknown {
+						msg = "verified group membership is required to evaluate access policy"
+					} else {
+						msg = "access policy could not be evaluated; the call was refused"
+					}
+				} else if msg == "" {
+					msg = "tool call denied by access policy"
+				}
+				return &toolexec.Denial{Code: toolexec.RPCForbidden, Reason: class, Message: msg, Rule: dec.RuleID}
+			}
+			if enforceEvaluated > 0 {
+				telemetry.Metrics().RecordAccessPolicy(ctx, accesspolicy.PlaneTool, accesspolicy.ModeEnforce, "allow")
 			}
 		}
 		return nil
@@ -151,12 +229,14 @@ func (h *ConnectedHandler) installToolRules(r *http.Request, tenant string, reco
 	visible := list.Visible
 	var caller toolpolicy.Caller
 	var callerErr error
+	var apCaller accesspolicy.Caller
 	authorize := list.Authorize
 	list.Authorize = func(ctx context.Context, trusted contracts.RequestContext, c toolexec.Connection) error {
 		if err := authorize(ctx, trusted, c); err != nil {
 			return err
 		}
 		caller, callerErr = h.toolPolicyCaller(r.Context(), tenant)
+		apCaller = h.accessPolicyCaller(r)
 		return nil
 	}
 	list.Visible = func(ctx context.Context, trusted contracts.RequestContext, tool toolexec.ListedTool) bool {
@@ -166,8 +246,33 @@ func (h *ConnectedHandler) installToolRules(r *http.Request, tenant string, reco
 		if callerErr != nil {
 			return false
 		}
-		facts := toolpolicy.Facts{ToolName: tool.Name, ToolConnection: connection.ID, Annotations: policyAnnotations(tool), Caller: caller, AccessPointID: apID, Time: time.Now().UTC(), AccessPointTags: accessPointLabels(r)}
-		return !connRules.Hidden(ctx, facts) && !apRules.Hidden(ctx, facts)
+		ann := policyAnnotations(tool)
+		facts := toolpolicy.Facts{ToolName: tool.Name, ToolConnection: connection.ID, Annotations: ann, Caller: caller, AccessPointID: apID, Time: time.Now().UTC(), AccessPointTags: apLabels}
+		if connRules.Hidden(ctx, facts) || apRules.Hidden(ctx, facts) {
+			return false
+		}
+		if len(policies) > 0 {
+			if !accesspolicy.VisibleCompiled(ctx, policies, accesspolicy.EvalInput{
+				Plane:       accesspolicy.PlaneTool,
+				Now:         time.Now().UTC(),
+				Caller:      apCaller,
+				AccessPoint: accesspolicy.AccessPoint{ID: apID, Labels: apLabels},
+				Request: accesspolicy.RequestFacts{
+					TenantID: tenant,
+					Method:   reqMethod,
+					Path:     reqPath,
+					TraceID:  reqTraceID,
+				},
+				Tool: accesspolicy.ToolFacts{
+					ConnectionID: connection.ID,
+					Name:         tool.Name,
+					Annotations:  accessPolicyToolAnnotations(ann),
+				},
+			}) {
+				return false
+			}
+		}
+		return true
 	}
 	opts.List = &list
 }

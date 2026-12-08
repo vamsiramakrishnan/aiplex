@@ -29,6 +29,7 @@ const (
 	AgentCoreRuntime Provider = "aws-agentcore-runtime"
 	FoundryAgent     Provider = "azure-foundry-agent"
 	CopilotStudio    Provider = "copilot-studio"
+	ProviderA2A      Provider = "a2a"
 )
 
 type Connection struct {
@@ -78,9 +79,15 @@ func (c Connection) ValidateWith(allowLoopback bool) error {
 	if !segment.MatchString(c.ID) || c.TenantID == "" || c.IdentityRef == "" || c.ResourceID == "" {
 		return fmt.Errorf("connection id, tenant, resource and identity reference required")
 	}
-	u, e := url.Parse(c.Endpoint)
-	if e != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") || !(u.Scheme == "https" || allowLoopback && u.Scheme == "http" && loopbackOrigin(c.Endpoint)) {
-		return fmt.Errorf("agent endpoint must be a pinned HTTPS origin")
+	if c.Provider == ProviderA2A {
+		if e := validateA2AEndpoint(c.Endpoint, allowLoopback); e != nil {
+			return e
+		}
+	} else {
+		u, e := url.Parse(c.Endpoint)
+		if e != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") || !(u.Scheme == "https" || allowLoopback && u.Scheme == "http" && loopbackOrigin(c.Endpoint)) {
+			return fmt.Errorf("agent endpoint must be a pinned HTTPS origin")
+		}
 	}
 	if c.GovernanceMode != "invocation" {
 		return fmt.Errorf("native adapter governs invocation only; egress enforcement needs a separately configured gateway/network control point")
@@ -139,6 +146,10 @@ func (c Connection) ValidateWith(allowLoopback bool) error {
 			return fmt.Errorf("invalid Foundry agent id")
 		}
 	case CopilotStudio:
+	case ProviderA2A:
+		if !validA2AResource(c.ResourceID) {
+			return fmt.Errorf("A2A agent requires a valid non-empty resource id or agent slug")
+		}
 	default:
 		return fmt.Errorf("unsupported native agent provider %q", c.Provider)
 	}
@@ -275,7 +286,7 @@ func (v *Invoker) Invoke(ctx context.Context, request contracts.RequestContext, 
 		} else if req.Body == nil {
 			body = nil
 		}
-		snapshot := ExecutionRequest{Context: cloneExecutionContext(request), Connection: v.connection, Invocation: in, Method: req.Method, Path: req.URL.EscapedPath(), RawQuery: req.URL.RawQuery, Body: body, Headers: req.Header.Clone()}
+		snapshot := ExecutionRequest{Context: cloneExecutionContext(request), Connection: v.connection, Invocation: in, Method: req.Method, Path: req.URL.EscapedPath(), RawQuery: req.URL.RawQuery, Body: body, Headers: req.Header.Clone(), Streaming: IsStreamingOperation(v.connection.Provider, in.Operation)}
 		snapshot.Invocation.Payload = append(json.RawMessage(nil), in.Payload...)
 		lease, err := v.execution.Prepare(ctx, snapshot)
 		if err != nil {
@@ -386,6 +397,36 @@ func (v *Invoker) build(ctx context.Context, in Invocation) (*http.Request, erro
 	}
 	if int64(len(payload)) > maxPayload {
 		return nil, fmt.Errorf("native agent payload exceeds configured limit (%d bytes)", maxPayload)
+	}
+	if c.Provider == ProviderA2A {
+		a2aMethod, endpoint, a2aPayload, defaultAccept, err := buildA2AInvocation(c, in, v.allowLoopback)
+		if err != nil {
+			return nil, err
+		}
+		var bodyReader io.Reader
+		if a2aPayload != nil {
+			bodyReader = bytes.NewReader(a2aPayload)
+		}
+		req, e := http.NewRequestWithContext(ctx, a2aMethod, endpoint, bodyReader)
+		if e != nil {
+			return nil, e
+		}
+		content := in.ContentType
+		if content == "" && a2aMethod != http.MethodGet {
+			content = "application/json"
+		}
+		accept := in.Accept
+		if accept == "" {
+			accept = defaultAccept
+		}
+		if strings.ContainsAny(content+accept, "\r\n") {
+			return nil, fmt.Errorf("invalid native media type")
+		}
+		if content != "" {
+			req.Header.Set("Content-Type", content)
+		}
+		req.Header.Set("Accept", accept)
+		return req, nil
 	}
 	// NewRequest escapes path segments exactly once. No native request may choose
 	// its own destination, identity, resource ARN or credential headers.

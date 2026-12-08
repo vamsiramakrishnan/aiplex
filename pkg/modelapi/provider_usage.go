@@ -7,14 +7,25 @@ import (
 	"strings"
 )
 
-// chatCompletionsOperation reports Chat Completions wire-format operations,
-// whose streams end with a data: [DONE] marker after the final usage chunk.
+// completionsUsageOperation reports legacy /v1/completions wire operations
+// whose SSE streams end with data: [DONE] and report OpenAI usage objects.
+func completionsUsageOperation(op Operation) bool {
+	switch op.ID {
+	case openAICompletionsOperation, azureCompletionsOperation, compatCompletionsOperation:
+		return true
+	}
+	return false
+}
+
+// chatCompletionsOperation reports Chat Completions and legacy Completions
+// wire-format operations, whose streams end with a data: [DONE] marker after
+// the final usage chunk.
 func chatCompletionsOperation(op Operation) bool {
 	switch op.ID {
 	case "openai.chat-completions", "openai.v1.chat-completions", "azure.v1.chat-completions", "azure.deployments.chat-completions", "compat.chat-completions":
 		return true
 	}
-	return false
+	return completionsUsageOperation(op)
 }
 
 // providerOpenAITokenOperation reports provider operations whose OpenAI usage
@@ -24,7 +35,8 @@ func chatCompletionsOperation(op Operation) bool {
 // their counter semantics are not established by a provider contract.
 func providerOpenAITokenOperation(op Operation) bool {
 	switch op.ID {
-	case "openai.v1.chat-completions", "openai.v1.responses", "azure.v1.chat-completions", "azure.v1.responses", "azure.deployments.chat-completions":
+	case "openai.v1.chat-completions", "openai.v1.responses", "azure.v1.chat-completions", "azure.v1.responses", "azure.deployments.chat-completions",
+		openAICompletionsOperation, azureCompletionsOperation:
 		return true
 	}
 	return false

@@ -82,7 +82,7 @@ type surfaceAddFlags struct {
 	provider, origin, secretRef, identityRef string
 	anthropicVersion, userTier               string
 	project, location                        string
-	models, operations                       []string
+	models, operations, modelLabels          []string
 	update                                   bool
 }
 
@@ -233,6 +233,15 @@ Then expose the models on an access point:
 					"auth":    preset.auth(f.secretRef),
 				}
 			}
+			if len(f.modelLabels) > 0 {
+				parsedLabels, err := parseSurfaceModelLabelFlags(f.modelLabels)
+				if err != nil {
+					return usageError(err.Error())
+				}
+				if surf, ok := generic["surface"].(map[string]any); ok {
+					surf["model_labels"] = parsedLabels
+				}
+			}
 			c := newClient()
 			if err := llmxExpandOperationIDs(generic, llmxClientCatalog(cmd.Context(), c)); err != nil {
 				return usageError(err.Error())
@@ -281,6 +290,7 @@ Then expose the models on an access point:
 	fl := cmd.Flags()
 	fl.StringVar(&f.provider, "provider", "", "Provider: "+surfacePresetNames())
 	fl.StringSliceVar(&f.models, "models", nil, "Model names callers may use (comma separated)")
+	fl.StringSliceVar(&f.modelLabels, "model-label", nil, "Per-model metadata label in model:key=value form (repeatable)")
 	fl.StringVar(&f.secretRef, "secret-ref", "", "Secret REFERENCE name holding the provider API key (never the key)")
 	fl.StringVar(&f.identityRef, "identity-ref", "", "Cloud identity binding ID (required for google-businessaicode)")
 	fl.StringVar(&f.origin, "origin", "", "Provider base URL (default: the provider's public API; required for openai-compatible)")
@@ -291,4 +301,23 @@ Then expose the models on an access point:
 	fl.StringSliceVar(&f.operations, "operations", nil, "Operation IDs to allow instead of the defaults (see: aiplex llm providers <provider>)")
 	fl.BoolVar(&f.update, "update", false, "If the surface exists, replace its whole specification at the current revision (settings you omit are removed)")
 	return cmd
+}
+
+func parseSurfaceModelLabelFlags(flags []string) (map[string]map[string]string, error) {
+	out := make(map[string]map[string]string)
+	for _, raw := range flags {
+		model, kv, ok := strings.Cut(raw, ":")
+		model = strings.TrimSpace(model)
+		k, v, hasEq := strings.Cut(kv, "=")
+		k = strings.TrimSpace(k)
+		v = strings.TrimSpace(v)
+		if !ok || !hasEq || model == "" || k == "" || v == "" {
+			return nil, fmt.Errorf("--model-label %q must be model:key=value", raw)
+		}
+		if out[model] == nil {
+			out[model] = map[string]string{}
+		}
+		out[model][k] = v
+	}
+	return out, nil
 }

@@ -133,7 +133,7 @@ func (h *ConnectedHandler) ModelExecutionPreparer(r *http.Request, record resour
 			}
 			return h.authorizeAllCurrent(callCtx, r, required...)
 		}
-		if input.Operation.ID == "models.streamGenerateContent" || input.Operation.ID == "endpoints.streamGenerateContent" || input.Operation.ID == "gemini.models.streamGenerateContent" || input.Operation.ID == modelapi.BusinessAICodeStreamGenerateOperation {
+		if input.Operation.ID == "models.streamGenerateContent" || input.Operation.ID == "endpoints.streamGenerateContent" || input.Operation.ID == "gemini.models.streamGenerateContent" || input.Operation.ID == modelapi.BusinessAICodeStreamGenerateOperation || input.Operation.ID == modelapi.CloudCodePAStreamGenerateOperation {
 			query, err := url.ParseQuery(input.RawQuery)
 			// alt=sse streams frames; without alt the response is one JSON
 			// array, which a lease buffers (bounded by the body limit),
@@ -156,6 +156,6 @@ func (h *ConnectedHandler) ModelExecutionPreparer(r *http.Request, record resour
 		if connection.Surface.Provider != nil {
 			semantics = connection.Surface.Provider.UsageSemantics
 		}
-		return h.Quota.Prepare(ctx, r, QuotaInvocation{Context: input.Context, Plane: "llmplex", ResourceID: record.ID, OperationID: input.Operation.ID, Model: model, Target: target, Body: append([]byte(nil), input.Body...), Method: input.Method, Path: input.Path, RawQuery: input.RawQuery, Headers: input.Headers, Configuration: invocationConfiguration, Reauthorize: reauthorize, SessionAllowance: connection.Surface.SessionAllowance(), SessionMaxSeconds: connection.Surface.SessionMaxSeconds(), UsageSemantics: semantics, DeploymentAction: modelapi.IsBusinessAICodeControlOperation(input.Operation)})
+		return h.Quota.Prepare(ctx, r, QuotaInvocation{Context: input.Context, Plane: "llmplex", ResourceID: record.ID, OperationID: input.Operation.ID, Model: model, Target: target, Body: append([]byte(nil), input.Body...), Method: input.Method, Path: input.Path, RawQuery: input.RawQuery, Headers: input.Headers, Configuration: invocationConfiguration, Reauthorize: reauthorize, SessionAllowance: connection.Surface.SessionAllowance(), SessionMaxSeconds: connection.Surface.SessionMaxSeconds(), UsageSemantics: semantics, DeploymentAction: modelapi.IsBusinessAICodeControlOperation(input.Operation) || modelapi.IsCloudCodePAControlOperation(input.Operation.ID)})
 	})
 }

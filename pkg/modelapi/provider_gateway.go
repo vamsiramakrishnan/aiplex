@@ -80,7 +80,7 @@ func (g *Gateway) serveProvider(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if e = g.options.Authorize(r.Context(), trusted, g.Surface(), op, metadata); e != nil {
-			errorcode.Refuse(w, http.StatusForbidden, "ACTION_DENIED", "operation denied")
+			writeAuthorizeError(w, e)
 			return
 		}
 		if !g.sessionHooks(w, r, op, metadata) {
@@ -117,7 +117,7 @@ func (g *Gateway) serveProvider(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if e = g.options.Authorize(r.Context(), trusted, g.Surface(), op, metadata); e != nil {
-		errorcode.Refuse(w, http.StatusForbidden, "ACTION_DENIED", "operation denied")
+		writeAuthorizeError(w, e)
 		return
 	}
 	body, inspect, lease, e := g.prepareDispatch(r, trusted, op, metadata, body)

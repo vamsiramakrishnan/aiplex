@@ -8,6 +8,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/vamsiramakrishnan/aiplex/pkg/accesspolicy"
+	"github.com/vamsiramakrishnan/aiplex/pkg/marketplace"
+	"github.com/vamsiramakrishnan/aiplex/pkg/sharing"
+	"github.com/vamsiramakrishnan/aiplex/pkg/trust"
 	"github.com/vamsiramakrishnan/aiplex/sdk/aiplex"
 )
 
@@ -42,17 +46,18 @@ func objectSchema(required []string, props map[string]any) map[string]any {
 }
 
 var (
-	sinceDesc          = "Start of the window: a duration such as 24h or 7d, or an RFC 3339 time. Default 7d (omitted automatically when an exact request_id, client_request_id, or trace_id is given)."
-	untilDesc          = "End of the window (exclusive): a duration such as 1h or an RFC 3339 time."
-	clientEnumVals     = []string{"generic", "claude-code", "codex", "gemini-cli", "antigravity", "antigravity-acp", "branchyard"}
-	planeEnumVals      = []string{"llmplex", "mcplex", "a2aplex", "skillsplex"}
-	statusEnumVals     = []string{"ok", "error", "denied", "unknown"}
-	bucketEnumVals     = []string{"hour", "day"}
-	sourceEnumVals     = []string{"managed", "reported"}
-	costEnumVals       = []string{"settled", "estimated", "reported", "cached", "unknown"}
-	boundEnumVals      = []string{"lower_bound", "ambiguous", "partial", "none"}
-	visibilityEnumVals = []string{"private", "shared", "tenant"}
-	trustTierEnumVals  = []string{"unverified", "emerging", "trusted", "verified"}
+	sinceDesc                = "Start of the window: a duration such as 24h or 7d, or an RFC 3339 time. Default 7d (omitted automatically when an exact request_id, client_request_id, or trace_id is given)."
+	untilDesc                = "End of the window (exclusive): a duration such as 1h or an RFC 3339 time."
+	clientEnumVals           = []string{"generic", "claude-code", "codex", "gemini-cli", "antigravity", "antigravity-acp", "branchyard"}
+	planeEnumVals            = []string{"llmplex", "mcplex", "a2aplex", "skillsplex"}
+	marketplacePlaneEnumVals = []string{marketplace.PlaneSkill, marketplace.PlaneTool, marketplace.PlaneAgent}
+	statusEnumVals           = []string{"ok", "error", "denied", "unknown"}
+	bucketEnumVals           = []string{"hour", "day"}
+	sourceEnumVals           = []string{"managed", "reported", "egress_callout"}
+	costEnumVals             = []string{"settled", "estimated", "reported", "cached", "unknown"}
+	boundEnumVals            = []string{"lower_bound", "ambiguous", "partial", "none"}
+	visibilityEnumVals       = []string{"private", "shared", "tenant"}
+	trustTierEnumVals        = []string{"unverified", "emerging", "trusted", "verified"}
 )
 
 var tools = []tool{
@@ -200,7 +205,7 @@ var tools = []tool{
 		schema: objectSchema(nil, map[string]any{
 			"since":           str(sinceDesc),
 			"until":           str(untilDesc),
-			"group_by":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Dimensions: model, provider, tool, skill, resource_id, operation, resource_digest, access-point, status, error-class, caller-kind, source, bound, budget, plane, harness, hook_decision, or tag:<key> (e.g. tag:by_dag, tag:by_branch)."},
+			"group_by":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Dimensions: model, provider, tool, skill, resource_id, operation, resource_digest, access-point, status, error-class, policy_id, policy_rule, caller-kind, source, bound, budget, plane, harness, hook_decision, or tag:<key> (e.g. tag:by_dag, tag:by_branch)."},
 			"bucket":          strEnum("Time bucket.", bucketEnumVals...),
 			"model_id":        str("Only this model ID."),
 			"model":           str("Alias for model_id."),
@@ -213,6 +218,8 @@ var tools = []tool{
 			"status":          strEnum("Only this status.", statusEnumVals...),
 			"source":          strEnum("Only this record source.", sourceEnumVals...),
 			"error_class":     str("Only this error class."),
+			"policy_id":       str("Only records decided or audited by this access policy ID."),
+			"policy_rule":     str("Only records decided by this access policy rule ID."),
 			"harness":         str("Only reported records from this harness."),
 			"tags":            map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}, "description": "Match records carrying all given tag key/value pairs (e.g. {\"by_dag\": \"dag-1\", \"by_branch\": \"main\"})."},
 			"budget_id":       str("Only records that drew from this budget ID."),
@@ -237,6 +244,8 @@ var tools = []tool{
 				Status         string            `json:"status"`
 				Source         string            `json:"source"`
 				ErrorClass     string            `json:"error_class"`
+				PolicyID       string            `json:"policy_id"`
+				PolicyRule     string            `json:"policy_rule"`
 				Harness        string            `json:"harness"`
 				Tags           map[string]string `json:"tags"`
 				BudgetID       string            `json:"budget_id"`
@@ -267,7 +276,7 @@ var tools = []tool{
 			}
 			f.ModelID, f.AccessPointID, f.Status, f.Source = modelID, apID, a.Status, a.Source
 			f.SkillName, f.ResourceID, f.Operation, f.ResourceDigest = a.Skill, a.ResourceID, a.Operation, a.ResourceDigest
-			f.ErrorClass, f.Harness = a.ErrorClass, a.Harness
+			f.ErrorClass, f.PolicyID, f.PolicyRule, f.Harness = a.ErrorClass, a.PolicyID, a.PolicyRule, a.Harness
 			f.Tags, f.BudgetID, f.Plane = a.Tags, a.BudgetID, a.Plane
 			return s.Client.SummarizeUsage(ctx, aiplex.UsageSummaryQuery{
 				UsageFilter:  f,
@@ -296,6 +305,8 @@ var tools = []tool{
 			"resource_digest":   str("Only records for this canonical sha256:... resource digest."),
 			"status":            strEnum("Only this status.", statusEnumVals...),
 			"error_class":       str("Only this error class."),
+			"policy_id":         str("Only records decided or audited by this access policy ID."),
+			"policy_rule":       str("Only records decided by this access policy rule ID."),
 			"source":            strEnum("Only this record source.", sourceEnumVals...),
 			"harness":           str("Only reported records from this harness."),
 			"cost_basis":        strEnum("Only records with this cost basis.", costEnumVals...),
@@ -327,6 +338,8 @@ var tools = []tool{
 				ResourceDigest  string            `json:"resource_digest"`
 				Status          string            `json:"status"`
 				ErrorClass      string            `json:"error_class"`
+				PolicyID        string            `json:"policy_id"`
+				PolicyRule      string            `json:"policy_rule"`
 				Source          string            `json:"source"`
 				Harness         string            `json:"harness"`
 				CostBasis       string            `json:"cost_basis"`
@@ -371,6 +384,7 @@ var tools = []tool{
 				return nil, err
 			}
 			f.AccessPointID, f.ModelID, f.Status, f.ErrorClass = apID, modelID, a.Status, a.ErrorClass
+			f.PolicyID, f.PolicyRule = a.PolicyID, a.PolicyRule
 			f.SkillName, f.ResourceID, f.Operation, f.ResourceDigest = a.Skill, a.ResourceID, a.Operation, a.ResourceDigest
 			f.Source, f.Harness, f.CostBasis, f.UsageBound = a.Source, a.Harness, a.CostBasis, a.UsageBound
 			f.Batch, f.HookDecision = a.Batch, a.HookDecision
@@ -514,6 +528,250 @@ var tools = []tool{
 				AccessPoint: a.AccessPoint,
 				Version:     a.Version,
 				Digest:      a.Digest,
+			})
+		},
+	},
+	{
+		name: "list_access_policies", title: "List access policies",
+		description: "List the tenant's saved access policies (models, tools, skills, and agents) with scopes, enforcement modes, rules, and revisions. Operator role required on the API.",
+		schema:      objectSchema(nil, map[string]any{}),
+		run: func(ctx context.Context, s *Server, args json.RawMessage) (any, error) {
+			var empty struct{}
+			if err := decodeArgs(args, &empty); err != nil {
+				return nil, err
+			}
+			policies, err := s.Client.ListPolicies(ctx)
+			if err != nil {
+				return nil, err
+			}
+			if policies == nil {
+				policies = []aiplex.AccessPolicyResource{}
+			}
+			return map[string]any{"policies": policies}, nil
+		},
+	},
+	{
+		name: "explain_access_policy", title: "Explain access policy decision",
+		description: "Dry-run the full hierarchical access-policy stack against synthetic caller, group, model/tool/skill/agent, and access-point facts without mutating state or ledger records. Operator role required on the API.",
+		schema: objectSchema(nil, map[string]any{
+			"plane":         strEnum("Target plane (default model).", "model", "tool", "skill", "agent"),
+			"access_point":  str("Access point ID."),
+			"model":         str("Canonical model ID."),
+			"alias":         str("Access-point model alias (defaults to model if omitted)."),
+			"native_model":  str("Upstream surface native model name."),
+			"provider":      str("Provider ID."),
+			"protocol":      str("Wire protocol."),
+			"surface_id":    str("Model surface ID."),
+			"connection_id": str("MCP tool connection ID (tool plane)."),
+			"tool_name":     str("MCP tool name (tool plane)."),
+			"skill_id":      str("Shared skill ID (skill plane)."),
+			"agent_id":      str("Agent ID (agent plane)."),
+			"principal":     str("Caller principal ID."),
+			"caller_kind":   strEnum("Caller kind (default user).", "user", "agent", "client"),
+			"groups":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Verified caller group IDs."},
+			"group_source":  str("Optional group source ID qualifying groups."),
+		}),
+		run: func(ctx context.Context, s *Server, args json.RawMessage) (any, error) {
+			var a struct {
+				Plane        string   `json:"plane"`
+				AccessPoint  string   `json:"access_point"`
+				Model        string   `json:"model"`
+				Alias        string   `json:"alias"`
+				NativeModel  string   `json:"native_model"`
+				Provider     string   `json:"provider"`
+				Protocol     string   `json:"protocol"`
+				SurfaceID    string   `json:"surface_id"`
+				ConnectionID string   `json:"connection_id"`
+				ToolName     string   `json:"tool_name"`
+				SkillID      string   `json:"skill_id"`
+				AgentID      string   `json:"agent_id"`
+				Principal    string   `json:"principal"`
+				CallerKind   string   `json:"caller_kind"`
+				Groups       []string `json:"groups"`
+				GroupSource  string   `json:"group_source"`
+			}
+			if err := decodeArgs(args, &a); err != nil {
+				return nil, err
+			}
+			plane := a.Plane
+			if plane == "" {
+				plane = accesspolicy.PlaneModel
+			}
+			callerKind := a.CallerKind
+			if callerKind == "" {
+				callerKind = "user"
+			}
+			alias := a.Alias
+			if alias == "" {
+				alias = a.Model
+			}
+			caller := accesspolicy.Caller{
+				Principal: a.Principal,
+				Subject:   a.Principal,
+				Kind:      callerKind,
+			}
+			if len(a.Groups) > 0 {
+				caller.GroupsKnown = true
+				caller.Groups = append([]string(nil), a.Groups...)
+				refs := make([]accesspolicy.GroupRef, 0, len(a.Groups))
+				for _, gid := range a.Groups {
+					refs = append(refs, accesspolicy.GroupRef{Source: a.GroupSource, ID: gid})
+				}
+				caller.GroupRefs = refs
+			}
+			return s.Client.ExplainPolicy(ctx, aiplex.AccessPolicyExplainRequest{
+				Input: accesspolicy.EvalInput{
+					Plane:       plane,
+					Now:         time.Now().UTC(),
+					Caller:      caller,
+					AccessPoint: accesspolicy.AccessPoint{ID: a.AccessPoint},
+					Model: accesspolicy.ModelFacts{
+						ID:          a.Model,
+						Alias:       alias,
+						NativeModel: a.NativeModel,
+						Provider:    a.Provider,
+						Protocol:    a.Protocol,
+						SurfaceID:   a.SurfaceID,
+					},
+					Surface: accesspolicy.SurfaceFacts{
+						ID:       a.SurfaceID,
+						Provider: a.Provider,
+						Protocol: a.Protocol,
+					},
+					Tool: accesspolicy.ToolFacts{
+						ConnectionID: a.ConnectionID,
+						Name:         a.ToolName,
+					},
+					Skill: accesspolicy.SkillFacts{
+						ID:   a.SkillID,
+						Name: a.SkillID,
+					},
+					Agent: accesspolicy.AgentFacts{
+						ID:       a.AgentID,
+						Name:     a.AgentID,
+						Protocol: a.Protocol,
+					},
+				},
+			})
+		},
+	},
+	{
+		name:        "search_marketplace",
+		title:       "Search marketplace",
+		description: "Search the tenant-scoped marketplace catalog across shared skills, tool connections, and agents (sanitized, sharing-authorized, and policy-filtered). Unknown trust scores, sample counts, and distinct groups are omitted, never zero.",
+		schema: objectSchema(nil, map[string]any{
+			"plane":              strEnum("Filter by asset plane (skill, tool, or agent).", marketplacePlaneEnumVals...),
+			"query":              str("Substring search across ID, name, description, and capabilities."),
+			"tag":                str("Filter by metadata tag (key=value, key:value, or tag key)."),
+			"min_trust_tier":     strEnum("Only assets meeting at least this trust tier.", trustTierEnumVals...),
+			"visibility":         strEnum("Filter by visibility.", visibilityEnumVals...),
+			"include_unadmitted": boolProp("Include quarantined or policy-unadmitted assets (operators only)."),
+			"limit":              map[string]any{"type": "integer", "minimum": 1, "maximum": marketplace.MaxLimit, "description": fmt.Sprintf("Page size (default %d, at most %d).", marketplace.DefaultLimit, marketplace.MaxLimit)},
+			"offset":             map[string]any{"type": "integer", "minimum": 0, "description": "Zero-based pagination offset."},
+		}),
+		run: func(ctx context.Context, s *Server, args json.RawMessage) (any, error) {
+			var a struct {
+				Plane             string `json:"plane"`
+				Query             string `json:"query"`
+				Tag               string `json:"tag"`
+				MinTrustTier      string `json:"min_trust_tier"`
+				Visibility        string `json:"visibility"`
+				IncludeUnadmitted bool   `json:"include_unadmitted"`
+				Limit             int    `json:"limit"`
+				Offset            int    `json:"offset"`
+			}
+			if err := decodeArgs(args, &a); err != nil {
+				return nil, err
+			}
+			plane := strings.TrimSpace(a.Plane)
+			if plane != "" && !marketplace.ValidPlane(plane) {
+				return nil, fmt.Errorf("plane must be skill, tool, or agent")
+			}
+			minTier := strings.TrimSpace(a.MinTrustTier)
+			if minTier != "" {
+				if r, ok := trust.TierRank(minTier); !ok || r < 0 {
+					return nil, fmt.Errorf("min_trust_tier must be unverified, emerging, trusted, or verified")
+				}
+			}
+			vis := strings.TrimSpace(a.Visibility)
+			if vis != "" && !sharing.ValidVisibility(sharing.Visibility(vis)) {
+				return nil, fmt.Errorf("visibility must be private, shared, or tenant")
+			}
+			if a.Limit < 0 || a.Limit > marketplace.MaxLimit {
+				return nil, fmt.Errorf("limit must be between 1 and %d", marketplace.MaxLimit)
+			}
+			if a.Offset < 0 {
+				return nil, fmt.Errorf("offset must be 0 or more")
+			}
+			return s.Client.ListMarketplace(ctx, &aiplex.MarketplaceListOptions{
+				Plane:             plane,
+				Query:             a.Query,
+				Tag:               a.Tag,
+				MinTrustTier:      minTier,
+				Visibility:        vis,
+				IncludeUnadmitted: a.IncludeUnadmitted,
+				Limit:             a.Limit,
+				Offset:            a.Offset,
+			})
+		},
+	},
+	{
+		name:        "marketplace_analytics",
+		title:       "Inspect marketplace analytics",
+		description: "Return authoritative managed usage, success rate, p50/p95 latency, cost, and version deltas for marketplace skills, tools, and agents. Unknown rates, latencies, and partial or mixed-currency costs are omitted, never zero; optional reported_count is strictly advisory.",
+		schema: objectSchema(nil, map[string]any{
+			"plane":            strEnum("Filter by asset plane (skill, tool, or agent).", marketplacePlaneEnumVals...),
+			"resource_id":      str("Filter to a specific skill, tool connection, or agent ID."),
+			"since":            str("Start of the window: a duration such as 24h or 7d, or an RFC 3339 time."),
+			"until":            str("End of the window (exclusive): a duration such as 1h or an RFC 3339 time."),
+			"include_reported": boolProp("Include separate advisory reported_count alongside authoritative managed metrics."),
+			"limit":            map[string]any{"type": "integer", "minimum": 1, "maximum": marketplace.MaxLimit, "description": fmt.Sprintf("Max rows (default %d, at most %d).", marketplace.DefaultLimit, marketplace.MaxLimit)},
+		}),
+		run: func(ctx context.Context, s *Server, args json.RawMessage) (any, error) {
+			var a struct {
+				Plane           string `json:"plane"`
+				ResourceID      string `json:"resource_id"`
+				Since           string `json:"since"`
+				Until           string `json:"until"`
+				IncludeReported bool   `json:"include_reported"`
+				Limit           int    `json:"limit"`
+			}
+			if err := decodeArgs(args, &a); err != nil {
+				return nil, err
+			}
+			plane := strings.TrimSpace(a.Plane)
+			if plane != "" && !marketplace.ValidPlane(plane) {
+				return nil, fmt.Errorf("plane must be skill, tool, or agent")
+			}
+			if a.Limit < 0 || a.Limit > marketplace.MaxLimit {
+				return nil, fmt.Errorf("limit must be between 1 and %d", marketplace.MaxLimit)
+			}
+			now := time.Now()
+			var sinceTime, untilTime time.Time
+			if strings.TrimSpace(a.Since) != "" {
+				var err error
+				sinceTime, err = parseSince(a.Since, now)
+				if err != nil {
+					return nil, err
+				}
+			}
+			if strings.TrimSpace(a.Until) != "" {
+				var err error
+				untilTime, err = parseSince(a.Until, now)
+				if err != nil {
+					return nil, fmt.Errorf("until %q is not a duration like 1h or an RFC 3339 time", a.Until)
+				}
+			}
+			if !sinceTime.IsZero() && !untilTime.IsZero() && untilTime.Before(sinceTime) {
+				return nil, fmt.Errorf("until must not precede since")
+			}
+			return s.Client.GetMarketplaceAnalytics(ctx, &aiplex.MarketplaceAnalyticsOptions{
+				Plane:           plane,
+				ResourceID:      a.ResourceID,
+				Since:           sinceTime,
+				Until:           untilTime,
+				IncludeReported: a.IncludeReported,
+				Limit:           a.Limit,
 			})
 		},
 	},

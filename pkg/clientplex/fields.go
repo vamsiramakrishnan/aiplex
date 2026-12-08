@@ -67,8 +67,8 @@ func (r Registration) fieldEffects() effects {
 	}
 	noManaged := fmt.Sprintf("%s has no managed configuration that this plan renders in %s mode, so managed would promise a policy it does not deliver; remove managed", r.ProfileID, r.Mode)
 	noAllowed := "in direct mode the client calls Google Cloud itself and no gateway restricts its models, so allowed_models would promise a restriction that does not exist; remove allowed_models, or use a gateway mode and enforce the list at the destination"
-	// Antigravity renders allowed_models into its model list, so it is used there.
-	e.allowedNote = set["allowed_models"] && r.Mode != "direct" && !strings.HasPrefix(r.ProfileID, "antigravity")
+	// Antigravity App/CLI and ACP render allowed_models into their model list; Antigravity Web does not.
+	e.allowedNote = set["allowed_models"] && r.Mode != "direct" && (r.ProfileID == "antigravity-web" || !strings.HasPrefix(r.ProfileID, "antigravity"))
 	switch {
 	case r.ProfileID == "codex":
 		refuse("managed", noManaged)
@@ -103,6 +103,11 @@ func (r Registration) fieldEffects() effects {
 		refuse("managed", noManaged)
 		refuse("project_id", "Gemini CLI plans use a gateway only; remove project_id")
 		refuse("location", "Gemini CLI plans use a gateway only; remove location")
+	case r.ProfileID == "antigravity-web":
+		none("project_id", "location", "model_id")
+		if r.AuthMode != "gateway-key" {
+			none("credential_env", "credential_ref")
+		}
 	case strings.HasPrefix(r.ProfileID, "antigravity"):
 		if r.Mode == "direct" {
 			refuse("allowed_models", noAllowed)
@@ -113,6 +118,9 @@ func (r Registration) fieldEffects() effects {
 			}
 		} else {
 			none("project_id", "location")
+			if r.AuthMode == "delegated-oauth" {
+				none("credential_env")
+			}
 		}
 	}
 	return e

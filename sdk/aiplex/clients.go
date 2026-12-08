@@ -3,10 +3,12 @@ package aiplex
 import (
 	"context"
 	"fmt"
-	"github.com/vamsiramakrishnan/aiplex/pkg/clientplex"
-	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"net/http"
 	"regexp"
+
+	"github.com/vamsiramakrishnan/aiplex/pkg/accesspolicy"
+	"github.com/vamsiramakrishnan/aiplex/pkg/clientplex"
+	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 )
 
 type ClientProfile = clientplex.Profile
@@ -14,6 +16,14 @@ type ClientRegistration = clientplex.Registration
 type ClientConnectionPlan = clientplex.Plan
 type ClientTrafficCoverage = clientplex.TrafficCoverage
 type ClientRegistrationRecord = resources.Record
+
+// ClientPlanRequest optionally projects access-point policies for one or more groups onto a client plan.
+type ClientPlanRequest struct {
+	AccessPointID string                  `json:"access_point_id,omitempty"`
+	Group         *accesspolicy.GroupRef  `json:"group,omitempty"`
+	Groups        []accesspolicy.GroupRef `json:"groups,omitempty"`
+	Desktop       bool                    `json:"desktop,omitempty"`
+}
 
 var clientIDPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
 
@@ -72,5 +82,16 @@ func (c *Client) PlanClientConnection(ctx context.Context, id string) (ClientCon
 	}
 	var result ClientConnectionPlan
 	e = c.do(ctx, http.MethodPost, path+"/plan", nil, &result)
+	return result, e
+}
+
+// PlanClientConnectionForGroups produces a client connection plan with group access policies projected onto allowed models or GatewayServer policies.
+func (c *Client) PlanClientConnectionForGroups(ctx context.Context, id string, req ClientPlanRequest) (ClientConnectionPlan, error) {
+	path, e := clientRegistrationPath(id)
+	if e != nil {
+		return ClientConnectionPlan{}, e
+	}
+	var result ClientConnectionPlan
+	e = c.do(ctx, http.MethodPost, path+"/plan", req, &result)
 	return result, e
 }

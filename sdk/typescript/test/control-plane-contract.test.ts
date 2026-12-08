@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
-import { AiplexClient, assertCanonicalSpecification, parseAccessPointSpec, parseBudgetSpec } from '../src/index.js';
+import { type AccessPolicy, AiplexClient, assertCanonicalSpecification, parseAccessPointSpec, parseBudgetSpec } from '../src/index.js';
 
 const fixture = (name: string) => JSON.parse(readFileSync(new URL(`../../../schemas/control-plane/testdata/${name}.json`, import.meta.url), 'utf8'));
 const schema = JSON.parse(readFileSync(new URL('../../../schemas/control-plane/openapi.json', import.meta.url), 'utf8'));
@@ -21,6 +21,20 @@ describe('canonical specification keys', () => {
     await expect(client.putBudget({ ...wire, Limit: { unit: 'requests', amount: '999' } }, 1)).rejects.toThrow(/canonical spelling/);
     expect(fetcher).not.toHaveBeenCalled();
   });
+  it('rejects AccessPolicy aliases before writes, including nested rules and targets', async () => {
+    const fetcher = vi.fn();
+    const client = new AiplexClient({ baseUrl: 'https://aiplex.invalid', token: 'session', fetch: fetcher });
+    const policy = { id: 'p1', scope: { kind: 'tenant' }, mode: 'enforce', default_effect: 'allow', Rules: [] } as unknown as AccessPolicy;
+    await expect(client.putPolicy(policy, 1)).rejects.toThrow(/canonical spelling/);
+    const nested = {
+      id: 'p1',
+      scope: { kind: 'tenant' },
+      mode: 'enforce',
+      rules: [{ id: 'r1', effect: 'deny', targets: { Modelſ: ['gpt-*'] } }],
+    } as unknown as AccessPolicy;
+    await expect(client.putPolicy(nested, 1)).rejects.toThrow(/canonical spelling/);
+    expect(fetcher).not.toHaveBeenCalled();
+  });
 });
 
 describe('operation route conformance', () => {
@@ -30,6 +44,7 @@ describe('operation route conformance', () => {
     const id = 'contract?probe';
     const accessPoint = parseAccessPointSpec({ ...fixture('access-point'), id });
     const budget = parseBudgetSpec({ ...fixture('budget'), id });
+    const policy: AccessPolicy = { id, scope: { kind: 'tenant' }, mode: 'enforce', default_effect: 'allow' };
     const calls: Record<string, () => Promise<unknown>> = {
       listAccessPoints: () => client.listAccessPoints(), getAccessPoint: () => client.getAccessPoint(id),
       putAccessPoint: () => client.putAccessPoint(accessPoint, 3), deleteAccessPoint: () => client.deleteAccessPoint(id, 3),
@@ -37,6 +52,11 @@ describe('operation route conformance', () => {
       getBudgetStatus: () => client.getBudgetStatus(id), previewBudget: () => client.previewBudget({ subject: { principal: 'user' } }),
       explainRequest: () => client.explainRequest(id), inspectionCoverage: () => client.inspectionCoverage(), previewInspection: () => client.previewInspection({surface:"demo"}),
       queryUsageRecords: () => client.listUsageRecords(), getUsageRecord: () => client.getUsageRecord(id), summarizeUsage: () => client.usageSummary(), listCapabilities: () => client.listCapabilities(),
+      listAccessPolicies: () => client.listPolicies(), getAccessPolicy: () => client.getPolicy(id),
+      putAccessPolicy: () => client.putPolicy(policy, 3), deleteAccessPolicy: () => client.deletePolicy(id, 3),
+      explainAccessPolicy: () => client.explainPolicy({ input: { plane: 'model', caller: { groups_known: true } } }),
+      projectAccessPolicies: () => client.projectPolicies({ access_point_id: 'ap', group: { id: 'eng' } }),
+      testAccessPolicy: () => client.testPolicy(id, { input: { plane: 'model', caller: { groups_known: true } } }),
     };
     const seen: string[] = [];
     const withoutMethod: string[] = [];

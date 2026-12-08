@@ -101,3 +101,66 @@ func TestDeleteRecreateNeverReusesRevision(t *testing.T) {
 		t.Fatal("later incarnation reused revision", final, e)
 	}
 }
+
+func TestMemoryStoreKindVersionIsolation(t *testing.T) {
+	ctx := context.Background()
+	s := NewMemoryStore()
+	var vs VersionedStore = s
+
+	if got := vs.KindVersion("t1", "access-policy"); got != 0 {
+		t.Fatalf("initial KindVersion = %d, want 0", got)
+	}
+
+	r1, err := s.Put(ctx, Record{TenantID: "t1", Kind: "access-policy", ID: "p1", Spec: []byte(`{"id":"p1"}`)}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := vs.KindVersion("t1", "access-policy"); got != 1 {
+		t.Fatalf("after first Put KindVersion = %d, want 1", got)
+	}
+
+	// Mutations to other kinds or other tenants do not change t1/access-policy version.
+	if _, err := s.Put(ctx, Record{TenantID: "t1", Kind: "tool-connection", ID: "c1", Spec: []byte(`{}`)}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Put(ctx, Record{TenantID: "t2", Kind: "access-policy", ID: "p1", Spec: []byte(`{"id":"p1"}`)}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := vs.KindVersion("t1", "access-policy"); got != 1 {
+		t.Fatalf("unrelated Put changed KindVersion to %d, want 1", got)
+	}
+	if got := vs.KindVersion("t1", "tool-connection"); got != 1 {
+		t.Fatalf("t1/tool-connection KindVersion = %d, want 1", got)
+	}
+	if got := vs.KindVersion("t2", "access-policy"); got != 1 {
+		t.Fatalf("t2/access-policy KindVersion = %d, want 1", got)
+	}
+
+	// Updating t1/access-policy increments only t1/access-policy.
+	r1Upd, err := s.Put(ctx, Record{TenantID: "t1", Kind: "access-policy", ID: "p1", Spec: []byte(`{"id":"p1","v":2}`)}, r1.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := vs.KindVersion("t1", "access-policy"); got != 2 {
+		t.Fatalf("after update KindVersion = %d, want 2", got)
+	}
+
+	// Conflicting Delete must fail without bumping KindVersion.
+	if err := s.Delete(ctx, "t1", "access-policy", "p1", r1.Revision); err != ErrConflict {
+		t.Fatalf("stale Delete err = %v, want ErrConflict", err)
+	}
+	if got := vs.KindVersion("t1", "access-policy"); got != 2 {
+		t.Fatalf("failed Delete changed KindVersion to %d, want 2", got)
+	}
+
+	// Deleting t1/access-policy increments t1/access-policy and leaves t2 untouched.
+	if err := s.Delete(ctx, "t1", "access-policy", "p1", r1Upd.Revision); err != nil {
+		t.Fatal(err)
+	}
+	if got := vs.KindVersion("t1", "access-policy"); got != 3 {
+		t.Fatalf("after Delete KindVersion = %d, want 3", got)
+	}
+	if got := vs.KindVersion("t2", "access-policy"); got != 1 {
+		t.Fatalf("t2/access-policy KindVersion = %d, want 1", got)
+	}
+}

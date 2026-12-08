@@ -115,3 +115,10 @@ func (c *Client) ResourcePlan(ctx context.Context, kind ResourceKind, id string,
 	e = c.doWithHeaders(ctx, http.MethodPost, path+"/"+url.PathEscape(id)+"/plan", nil, &out, headers)
 	return out, e
 }
+
+// ListIdentityOAuthProfiles lists the tenant's delegated OAuth profiles.
+func (c *Client) ListIdentityOAuthProfiles(ctx context.Context) ([]resources.Record, error) {
+	var out []resources.Record
+	err := c.do(ctx, http.MethodGet, "/api/v1/identity/oauth-profiles", nil, &out)
+	return out, err
+}

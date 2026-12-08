@@ -49,6 +49,8 @@ type Filter struct {
 	BudgetID string
 	Status   string
 	Source   string
+	// Sources, when non-empty, selects records whose Source matches any entry.
+	Sources []string
 	// ErrorClass selects records with exactly that error_class.
 	ErrorClass string
 	// CostBasis selects records by cost.basis: settled, estimated or unknown.
@@ -68,9 +70,12 @@ type Filter struct {
 	// transform, error, skipped), or HookDecisionNone for records no hook
 	// ran on. Empty matches everything.
 	HookDecision string
-	Since        time.Time
-	Until        time.Time
-	Visibility   []string
+	// PolicyID and PolicyRule select records decided by that access policy or rule.
+	PolicyID   string
+	PolicyRule string
+	Since      time.Time
+	Until      time.Time
+	Visibility []string
 }
 
 // Matches applies every filter field, including visibility and the window.
@@ -96,10 +101,24 @@ func (f Filter) Matches(r Record) bool {
 		{f.Status, r.Status},
 		{f.Source, r.Source},
 		{f.ErrorClass, r.ErrorClass},
+		{f.PolicyID, r.PolicyID},
+		{f.PolicyRule, r.PolicyRule},
 		{f.Harness, r.Harness},
 		{f.CostBasis, r.Cost.Basis},
 	} {
 		if c[0] != "" && c[0] != c[1] {
+			return false
+		}
+	}
+	if len(f.Sources) > 0 {
+		matched := false
+		for _, src := range f.Sources {
+			if r.Source == src {
+				matched = true
+				break
+			}
+		}
+		if !matched {
 			return false
 		}
 	}

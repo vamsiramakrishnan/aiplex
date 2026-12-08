@@ -6,6 +6,7 @@ package alerts
 
 import (
 	"bytes"
+	"container/list"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -19,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/endpointpolicy"
 )
@@ -36,11 +38,14 @@ const (
 	EventBudgetExhausted    = "budget.exhausted"
 	EventUnknownExposure    = "quota.unknown_exposure"
 	EventPolicyDenial       = "policy.denial"
+	EventTrustQuarantined   = "trust.quarantined"
+	EventToolSchemaDrift    = "tool.schema_drift"
 	EventTest               = "alert.test"
 
 	DefaultTimeoutMS = 5000
 	MaxTimeoutMS     = 30000
 	MaxQueueSize     = 256
+	MaxDedupeKeys    = 4096
 )
 
 var (
@@ -52,6 +57,8 @@ var (
 		EventBudgetExhausted:    true,
 		EventUnknownExposure:    true,
 		EventPolicyDenial:       true,
+		EventTrustQuarantined:   true,
+		EventToolSchemaDrift:    true,
 	}
 )
 
@@ -64,6 +71,8 @@ func AllEventTypes() []string {
 		EventBudgetExhausted,
 		EventUnknownExposure,
 		EventPolicyDenial,
+		EventTrustQuarantined,
+		EventToolSchemaDrift,
 	}
 }
 
@@ -171,19 +180,241 @@ func (w WebhookSpec) Subscribes(eventType, budgetID string) bool {
 
 // Event is a content-free operational alert delivered to subscribed webhooks.
 type Event struct {
-	ID        string            `json:"id"`
-	Type      string            `json:"type"`
-	Timestamp time.Time         `json:"timestamp"`
-	TenantID  string            `json:"tenant_id"`
-	Severity  string            `json:"severity"`
-	Title     string            `json:"title"`
-	Summary   string            `json:"summary"`
-	BudgetID  string            `json:"budget_id,omitempty"`
-	Percent   int               `json:"percent,omitempty"`
-	Currency  string            `json:"currency,omitempty"`
-	Spent     string            `json:"spent,omitempty"`
-	Limit     string            `json:"limit,omitempty"`
-	Details   map[string]string `json:"details,omitempty"`
+	ID           string            `json:"id"`
+	Type         string            `json:"type"`
+	Timestamp    time.Time         `json:"timestamp"`
+	TenantID     string            `json:"tenant_id"`
+	Severity     string            `json:"severity"`
+	Title        string            `json:"title"`
+	Summary      string            `json:"summary"`
+	BudgetID     string            `json:"budget_id,omitempty"`
+	Percent      int               `json:"percent,omitempty"`
+	Currency     string            `json:"currency,omitempty"`
+	Spent        string            `json:"spent,omitempty"`
+	Limit        string            `json:"limit,omitempty"`
+	ResourceKind string            `json:"resource_kind,omitempty"`
+	ResourceID   string            `json:"resource_id,omitempty"`
+	Reason       string            `json:"reason,omitempty"`
+	Details      map[string]string `json:"details,omitempty"`
+}
+
+func isBoundedSingleLine(v string, max int, allowSpaces bool) bool {
+	if len(v) > max || !utf8.ValidString(v) {
+		return false
+	}
+	for _, r := range v {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+			return false
+		}
+		if !allowSpaces && (r == ' ' || r == '\t') {
+			return false
+		}
+	}
+	return true
+}
+
+func isASCIIAlnum(b byte) bool {
+	return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
+}
+
+func isBase64URLChar(b byte) bool {
+	return isASCIIAlnum(b) || b == '-' || b == '_'
+}
+
+func hasAWSAccessKey(v string) bool {
+	for _, prefix := range []string{"AKIA", "ASIA"} {
+		offset := 0
+		for {
+			idx := strings.Index(v[offset:], prefix)
+			if idx < 0 {
+				break
+			}
+			pos := offset + idx
+			if pos+20 <= len(v) && (pos == 0 || !isASCIIAlnum(v[pos-1])) && (pos+20 == len(v) || !isASCIIAlnum(v[pos+20])) {
+				valid := true
+				for j := pos + 4; j < pos+20; j++ {
+					b := v[j]
+					if !((b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')) {
+						valid = false
+						break
+					}
+				}
+				if valid {
+					return true
+				}
+			}
+			offset = pos + len(prefix)
+		}
+	}
+	return false
+}
+
+func hasOpenAIKey(v string) bool {
+	offset := 0
+	for {
+		idx := strings.Index(v[offset:], "sk-")
+		if idx < 0 {
+			return false
+		}
+		pos := offset + idx
+		if pos == 0 || (!isASCIIAlnum(v[pos-1]) && v[pos-1] != '_') {
+			n := 0
+			for j := pos + 3; j < len(v) && isBase64URLChar(v[j]); j++ {
+				n++
+			}
+			if n >= 16 {
+				return true
+			}
+		}
+		offset = pos + 3
+	}
+}
+
+func hasJWT(v string) bool {
+	offset := 0
+	for {
+		idx := strings.Index(v[offset:], "eyJ")
+		if idx < 0 {
+			return false
+		}
+		pos := offset + idx
+		if pos == 0 || !isBase64URLChar(v[pos-1]) {
+			hEnd := pos + 3
+			for hEnd < len(v) && isBase64URLChar(v[hEnd]) {
+				hEnd++
+			}
+			if hEnd-pos >= 7 && hEnd+1 < len(v) && v[hEnd] == '.' && strings.HasPrefix(v[hEnd+1:], "eyJ") {
+				pEnd := hEnd + 4
+				for pEnd < len(v) && isBase64URLChar(v[pEnd]) {
+					pEnd++
+				}
+				if pEnd-(hEnd+1) >= 7 {
+					return true
+				}
+			}
+		}
+		offset = pos + 3
+	}
+}
+
+// ContainsSensitivePattern reports whether v appears to contain prompt text,
+// credentials, API keys, bearer tokens, JWTs, or PEM key blocks.
+func ContainsSensitivePattern(v string) bool {
+	if v == "" {
+		return false
+	}
+	lower := strings.ToLower(v)
+	for _, pat := range []string{
+		"-----begin ",
+		"bearer ",
+		"authorization:",
+		"proxy-authorization:",
+		"x-api-key:",
+		"x-goog-api-key:",
+		"sk-ant-",
+		"sk-proj-",
+		"sk-live-",
+		"ghp_",
+		"gho_",
+		"prompt:",
+		"prompt=",
+		"\"prompt\"",
+		"system prompt",
+		"user prompt",
+		"system_prompt",
+		"user_prompt",
+		"messages:",
+		"messages=[",
+		"\"messages\"",
+		"\"role\":\"user\"",
+		"\"role\": \"user\"",
+		"\"role\":\"system\"",
+		"\"role\": \"system\"",
+		"\"role\":\"assistant\"",
+		"\"role\": \"assistant\"",
+	} {
+		if strings.Contains(lower, pat) {
+			return true
+		}
+	}
+	return strings.Contains(v, "AIza") || strings.Contains(v, "ya29.") ||
+		hasAWSAccessKey(v) || hasOpenAIKey(v) || hasJWT(v)
+}
+
+func isForbiddenDetailKey(k string) bool {
+	switch strings.ToLower(strings.TrimSpace(k)) {
+	case "prompt", "prompts", "system_prompt", "user_prompt", "raw_prompt", "prompt_text",
+		"messages", "body", "request_body", "response_body",
+		"secret", "secret_key", "private_key", "client_secret",
+		"access_token", "refresh_token", "id_token", "bearer",
+		"api_key", "aws_access_key_id", "aws_secret_access_key",
+		"password", "authorization", "cookie", "credentials":
+		return true
+	default:
+		return false
+	}
+}
+
+// ValidateContentFree ensures all alert fields remain bounded, control-free,
+// and free of prompt or secret material.
+func (ev Event) ValidateContentFree() error {
+	if !isBoundedSingleLine(ev.ID, 128, false) || ContainsSensitivePattern(ev.ID) {
+		return fmt.Errorf("invalid alert event id")
+	}
+	if !isBoundedSingleLine(ev.Type, 128, false) || ContainsSensitivePattern(ev.Type) {
+		return fmt.Errorf("invalid alert event type")
+	}
+	if !isBoundedSingleLine(ev.TenantID, 512, false) || ContainsSensitivePattern(ev.TenantID) {
+		return fmt.Errorf("invalid alert tenant_id")
+	}
+	if !isBoundedSingleLine(ev.Severity, 64, false) || ContainsSensitivePattern(ev.Severity) {
+		return fmt.Errorf("invalid alert severity")
+	}
+	if !isBoundedSingleLine(ev.BudgetID, 256, false) || ContainsSensitivePattern(ev.BudgetID) {
+		return fmt.Errorf("invalid alert budget_id")
+	}
+	if !isBoundedSingleLine(ev.Currency, 32, false) || !isBoundedSingleLine(ev.Spent, 64, false) || !isBoundedSingleLine(ev.Limit, 64, false) ||
+		ContainsSensitivePattern(ev.Currency) || ContainsSensitivePattern(ev.Spent) || ContainsSensitivePattern(ev.Limit) {
+		return fmt.Errorf("invalid alert amount field")
+	}
+	if !isBoundedSingleLine(ev.ResourceKind, 128, false) || ContainsSensitivePattern(ev.ResourceKind) {
+		return fmt.Errorf("invalid alert resource_kind")
+	}
+	if !isBoundedSingleLine(ev.ResourceID, 512, false) || ContainsSensitivePattern(ev.ResourceID) {
+		return fmt.Errorf("invalid alert resource_id")
+	}
+	if !isBoundedSingleLine(ev.Reason, 256, true) || ContainsSensitivePattern(ev.Reason) {
+		return fmt.Errorf("invalid alert reason")
+	}
+	if !isBoundedSingleLine(ev.Title, 256, true) || ContainsSensitivePattern(ev.Title) {
+		return fmt.Errorf("invalid alert title")
+	}
+	if !isBoundedSingleLine(ev.Summary, 1024, true) || ContainsSensitivePattern(ev.Summary) {
+		return fmt.Errorf("invalid alert summary")
+	}
+	if len(ev.Details) > 16 {
+		return fmt.Errorf("alert details exceed maximum 16 entries")
+	}
+	for k, v := range ev.Details {
+		if k == "" || !isBoundedSingleLine(k, 64, false) || isForbiddenDetailKey(k) || ContainsSensitivePattern(k) {
+			return fmt.Errorf("invalid alert detail key")
+		}
+		if !isBoundedSingleLine(v, 256, true) || ContainsSensitivePattern(v) {
+			return fmt.Errorf("invalid alert detail value")
+		}
+	}
+	return nil
+}
+
+func cloneEvent(ev Event) Event {
+	if ev.Details != nil {
+		cp := make(map[string]string, len(ev.Details))
+		for k, v := range ev.Details {
+			cp[k] = v
+		}
+		ev.Details = cp
+	}
+	return ev
 }
 
 // NewEventID returns a random alert delivery ID.
@@ -197,8 +428,19 @@ func NewEventID() string {
 
 // FormatPayload renders the outbound JSON body for Generic, Slack, or PagerDuty.
 func FormatPayload(format string, ev Event) ([]byte, error) {
+	if err := ev.ValidateContentFree(); err != nil {
+		return nil, err
+	}
 	switch format {
 	case FormatSlack:
+		meta := fmt.Sprintf("*Tenant:* `%s` · *Event:* `%s` · *Severity:* `%s`", ev.TenantID, ev.Type, ev.Severity)
+		if ev.ResourceKind != "" || ev.ResourceID != "" {
+			resLabel := strings.Trim(ev.ResourceKind+"/"+ev.ResourceID, "/")
+			meta += fmt.Sprintf(" · *Resource:* `%s`", strings.ReplaceAll(resLabel, "`", "'"))
+		}
+		if ev.Reason != "" {
+			meta += fmt.Sprintf(" · *Reason:* `%s`", strings.ReplaceAll(ev.Reason, "`", "'"))
+		}
 		body := map[string]any{
 			"text": fmt.Sprintf("[%s] %s (%s): %s", strings.ToUpper(ev.Severity), ev.Title, ev.TenantID, ev.Summary),
 			"blocks": []map[string]any{
@@ -210,7 +452,7 @@ func FormatPayload(format string, ev Event) ([]byte, error) {
 					"type": "section",
 					"text": map[string]string{
 						"type": "mrkdwn",
-						"text": fmt.Sprintf("*Tenant:* `%s` · *Event:* `%s` · *Severity:* `%s`\n%s", ev.TenantID, ev.Type, ev.Severity, ev.Summary),
+						"text": fmt.Sprintf("%s\n%s", meta, ev.Summary),
 					},
 				},
 			},
@@ -218,28 +460,42 @@ func FormatPayload(format string, ev Event) ([]byte, error) {
 		return json.Marshal(body)
 	case FormatPagerDuty:
 		pdSeverity := "warning"
-		if ev.Severity == "critical" || ev.Type == EventBudgetExhausted || ev.Type == EventBudgetThreshold100 {
+		if ev.Severity == "critical" || ev.Type == EventBudgetExhausted || ev.Type == EventBudgetThreshold100 || (ev.Severity == "" && ev.Type == EventTrustQuarantined) {
 			pdSeverity = "critical"
 		} else if ev.Severity == "info" {
 			pdSeverity = "info"
 		}
+		dedupKey := fmt.Sprintf("aiplex:%s:%s:%s", ev.TenantID, ev.Type, ev.BudgetID)
+		if ev.ResourceKind != "" || ev.ResourceID != "" {
+			dedupKey = fmt.Sprintf("aiplex:%s:%s:%s:%s:%s", ev.TenantID, ev.Type, ev.BudgetID, ev.ResourceKind, ev.ResourceID)
+		}
+		customDetails := map[string]any{
+			"tenant_id": ev.TenantID,
+			"event":     ev.Type,
+			"budget_id": ev.BudgetID,
+			"percent":   ev.Percent,
+			"spent":     ev.Spent,
+			"limit":     ev.Limit,
+			"currency":  ev.Currency,
+		}
+		if ev.ResourceKind != "" {
+			customDetails["resource_kind"] = ev.ResourceKind
+		}
+		if ev.ResourceID != "" {
+			customDetails["resource_id"] = ev.ResourceID
+		}
+		if ev.Reason != "" {
+			customDetails["reason"] = ev.Reason
+		}
 		body := map[string]any{
 			"event_action": "trigger",
-			"dedup_key":    fmt.Sprintf("aiplex:%s:%s:%s", ev.TenantID, ev.Type, ev.BudgetID),
+			"dedup_key":    dedupKey,
 			"payload": map[string]any{
-				"summary":   fmt.Sprintf("[%s] %s: %s", ev.TenantID, ev.Title, ev.Summary),
-				"source":    "aiplex-control-plane",
-				"severity":  pdSeverity,
-				"timestamp": ev.Timestamp.UTC().Format(time.RFC3339),
-				"custom_details": map[string]any{
-					"tenant_id": ev.TenantID,
-					"event":     ev.Type,
-					"budget_id": ev.BudgetID,
-					"percent":   ev.Percent,
-					"spent":     ev.Spent,
-					"limit":     ev.Limit,
-					"currency":  ev.Currency,
-				},
+				"summary":        fmt.Sprintf("[%s] %s: %s", ev.TenantID, ev.Title, ev.Summary),
+				"source":         "aiplex-control-plane",
+				"severity":       pdSeverity,
+				"timestamp":      ev.Timestamp.UTC().Format(time.RFC3339),
+				"custom_details": customDetails,
 			},
 		}
 		return json.Marshal(body)
@@ -271,6 +527,160 @@ type SecretResolver func(ctx context.Context, tenant, ref string) (string, error
 // WebhookLister lists enabled webhook specs for a tenant.
 type WebhookLister func(ctx context.Context, tenant string) ([]WebhookSpec, error)
 
+// EventSink accepts content-free operational alert events without blocking.
+type EventSink interface {
+	Enqueue(ev Event) bool
+}
+
+var (
+	_ EventSink = (*Dispatcher)(nil)
+	_ EventSink = (*DeduplicatingSink)(nil)
+)
+
+type dedupKey struct {
+	tenantID     string
+	eventType    string
+	budgetID     string
+	resourceKind string
+	resourceID   string
+}
+
+type dedupEntry struct {
+	key       dedupKey
+	expiresAt time.Time
+}
+
+// DeduplicatingSink wraps an EventSink and suppresses duplicate
+// (TenantID, Type, BudgetID, ResourceKind, ResourceID) events within window,
+// using a bounded cache of at most MaxDedupeKeys (4096) keys.
+type DeduplicatingSink struct {
+	next       EventSink
+	window     time.Duration
+	maxEntries int
+	clock      func() time.Time
+
+	mu      sync.Mutex
+	order   *list.List
+	entries map[dedupKey]*list.Element
+}
+
+// NewDeduplicatingSink creates a thread-safe deduplicating EventSink wrapping next.
+func NewDeduplicatingSink(next EventSink, window time.Duration, clock ...func() time.Time) *DeduplicatingSink {
+	if window < 0 {
+		window = 0
+	}
+	clk := time.Now
+	if len(clock) > 0 && clock[0] != nil {
+		clk = clock[0]
+	}
+	return &DeduplicatingSink{
+		next:       next,
+		window:     window,
+		maxEntries: MaxDedupeKeys,
+		clock:      clk,
+		order:      list.New(),
+		entries:    make(map[dedupKey]*list.Element),
+	}
+}
+
+func (s *DeduplicatingSink) now() time.Time {
+	if s != nil && s.clock != nil {
+		return s.clock().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (s *DeduplicatingSink) purgeExpiredLocked(now time.Time) {
+	for el := s.order.Front(); el != nil; {
+		next := el.Next()
+		entry := el.Value.(*dedupEntry)
+		if !now.Before(entry.expiresAt) {
+			s.order.Remove(el)
+			delete(s.entries, entry.key)
+		}
+		el = next
+	}
+}
+
+// Enqueue forwards ev to the wrapped EventSink unless an identical
+// (TenantID, Type, BudgetID, ResourceKind, ResourceID) tuple was accepted within
+// the deduplication window, or ev fails content-free validation.
+func (s *DeduplicatingSink) Enqueue(ev Event) bool {
+	if s == nil || s.next == nil {
+		return false
+	}
+	if err := ev.ValidateContentFree(); err != nil {
+		return false
+	}
+	ev = cloneEvent(ev)
+	now := s.now()
+	if ev.Timestamp.IsZero() {
+		ev.Timestamp = now
+	}
+	if s.window <= 0 {
+		return s.next.Enqueue(ev)
+	}
+
+	k := dedupKey{
+		tenantID:     ev.TenantID,
+		eventType:    ev.Type,
+		budgetID:     ev.BudgetID,
+		resourceKind: ev.ResourceKind,
+		resourceID:   ev.ResourceID,
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.maxEntries <= 0 {
+		s.maxEntries = MaxDedupeKeys
+	}
+	if s.order == nil {
+		s.order = list.New()
+	}
+	if s.entries == nil {
+		s.entries = make(map[dedupKey]*list.Element)
+	}
+	if el, ok := s.entries[k]; ok {
+		entry := el.Value.(*dedupEntry)
+		if now.Before(entry.expiresAt) {
+			return false
+		}
+		s.order.Remove(el)
+		delete(s.entries, k)
+	}
+	if !s.next.Enqueue(ev) {
+		return false
+	}
+	if len(s.entries) >= s.maxEntries {
+		s.purgeExpiredLocked(now)
+		for len(s.entries) >= s.maxEntries {
+			oldest := s.order.Front()
+			if oldest == nil {
+				break
+			}
+			oldEntry := oldest.Value.(*dedupEntry)
+			s.order.Remove(oldest)
+			delete(s.entries, oldEntry.key)
+		}
+	}
+	el := s.order.PushBack(&dedupEntry{
+		key:       k,
+		expiresAt: now.Add(s.window),
+	})
+	s.entries[k] = el
+	return true
+}
+
+// Len returns the number of deduplication keys currently tracked.
+func (s *DeduplicatingSink) Len() int {
+	if s == nil {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.entries)
+}
+
 // Dispatcher delivers alert events asynchronously with bounded concurrency and
 // SSRF protection via endpointpolicy.
 type Dispatcher struct {
@@ -296,11 +706,15 @@ func NewDispatcher(lister WebhookLister, resolveSecret SecretResolver, allowDevL
 	return d
 }
 
-// Enqueue queues an event without blocking callers; drops when full.
+// Enqueue queues an event without blocking callers; drops when full or invalid.
 func (d *Dispatcher) Enqueue(ev Event) bool {
 	if d == nil {
 		return false
 	}
+	if err := ev.ValidateContentFree(); err != nil {
+		return false
+	}
+	ev = cloneEvent(ev)
 	if ev.ID == "" {
 		ev.ID = NewEventID()
 	}

@@ -1,7 +1,7 @@
 # Request lifecycle: order of checks
 
 This is the one place that states the order in which AIPlex checks a request.
-The guides for [request hooks](request-hooks.md), [policy rules on tool
+The guides for [access policies](access-policies.md), [request hooks](request-hooks.md), [policy rules on tool
 calls](tool-policy-rules.md), [reliability and routing](reliability-and-routing.md)
 and [budgets](budgets.md) link here instead of restating it. The order was read
 from the code paths named under each list. Where a guide and this page differ,
@@ -27,11 +27,14 @@ Code: `pkg/modelapi` `Gateway.ServeHTTP` and `prepareDispatch`
 
 1. **Identity and access point.** The caller is verified; the tenant comes from
    that identity. Access-point admission (subjects, the access point's model
-   list) applies before any model work.
+   list) applies before any model work. `/ap/{id}/v1/models` hides models
+   unconditionally denied by `access-policy` rules.
 2. **Model resolution.** The client-facing model name is resolved to a surface
    and native model; resource references in the body are checked for ownership.
-3. **Grants.** The operation grant and the model grant (`llm:model:{model}`,
-   `llm:surface:{surface}:{operation}`) are checked.
+3. **Grants and access policies.** The operation grant, the model grant
+   (`llm:model:{model}`, `llm:surface:{surface}:{operation}`), and the unified
+   `access-policy` stack (`tenant -> access_point -> model_surface`) are
+   evaluated fail closed in `Authorize` (before capacity admission and hooks).
 4. **Capacity admission** (`Admit`). Capacity gates refuse before any hook runs.
 5. **Request hooks.** Redaction, size limits and sidecar hooks may transform the
    body or refuse it.
@@ -51,8 +54,8 @@ Code: `pkg/modelapi` `Gateway.ServeHTTP` and `prepareDispatch`
 
 Which wire formats response hooks inspect, and how streams are buffered, is
 described in [request hooks](request-hooks.md#what-is-inspected-per-wire-format).
-A WebSocket session checks its operation and runs request hooks once at setup
-(`sessionHooks`); each exchange then takes its own lease.
+A WebSocket session checks its operation, `access-policy` rules, and request
+hooks once at setup (`sessionHooks`); each exchange then takes its own lease.
 
 ## Tools
 
@@ -62,17 +65,18 @@ handler wiring in `internal/api/tool_connection_auth.go`,
 
 1. **Transport and identity.** POST, JSON, the verified request context, and the
    connection named in the context. `tools/list` takes a separate path that
-   filters the listing by the same allow, deny, scope and rule checks (see
-   [policy rules](tool-policy-rules.md#toolslist)).
+   filters the listing by the same allow, deny, scope, `toolpolicy`, and
+   `access-policy` checks (see [policy rules](tool-policy-rules.md#toolslist)).
 2. **Protocol.** The JSON-RPC `tools/call` is parsed; the tool must be in
    `execution.allowed_tools`.
 3. **Connection lists.** `tools.allow` and `tools.deny`.
 4. **Scope.** The caller's `mcp:tools:{name}` grant.
 5. **`read_only`**, when set: the tool must be annotated `readOnlyHint: true`
    (an unknown annotation refuses).
-6. **Policy rules.** The connection's rules, then the access point's rules, for
-   calls through an access point. Every rule runs; a rule that cannot be
-   evaluated refuses.
+6. **Policy rules and access policies.** The connection's `toolpolicy` rules, the
+   access point's `toolpolicy` rules (for calls through an access point), and the
+   unified `access-policy` stack (`plane: tool`) are evaluated fail closed. Every
+   rule runs; a rule that cannot be evaluated refuses.
 7. **Request hooks** (`InspectRequest`). A transformed body is parsed again so
    the lease and the dispatch describe the bytes sent.
 8. **Quota lease** (`Prepare`), with the `Idempotency-Key` and funding headers.
@@ -90,6 +94,12 @@ handler wiring in `internal/api/tool_connection_auth.go`,
 lease, but every credential-bearing discovery send/retry still invokes host
 admission. A tenant or current-authority refusal is preserved through individual
 and aggregate access-point discovery; it cannot become an empty successful list.
+
+Shared skills (`/ap/{id}/skills`, `/api/v1/skills/shared`) and A2A agents
+(`/ap/{id}/agents`, `/ap/{id}/a2a`, `/api/v1/a2a/connections/{id}/invoke`,
+`/api/v1/a2a/shared`) likewise enforce unified `access-policy` rules fail closed
+across both discovery filtering and invocation, after admission and sharing/trust
+checks.
 
 ## Where the code and the guides were compared
 

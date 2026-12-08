@@ -53,6 +53,17 @@ func mountHookPolicies(r chi.Router, connected *api.ConnectedHandler) {
 	})
 }
 
+// mountAccessPolicies serves /api/v1/policies: tenant access-policy resources
+// on the shared revisioned resource handler plus dry-run explain, project, and test.
+func mountAccessPolicies(r chi.Router, connected *api.ConnectedHandler) {
+	r.Route("/policies", func(r chi.Router) {
+		resourceRoutes(r, connected, api.AccessPolicyKind)
+		r.Post("/explain", connected.ExplainAccessPolicy)
+		r.Post("/project", connected.ProjectAccessPolicy)
+		r.Post("/{id}/test", connected.TestAccessPolicy)
+	})
+}
+
 // mountUsageLedger serves /api/v1/usage. Prices are tenant resources of kind
 // model-price and use the shared revisioned resource handler.
 func mountUsageLedger(r chi.Router, usage *api.UsageHandler, connected *api.ConnectedHandler, priceCatalog *api.PriceCatalogHandler) {

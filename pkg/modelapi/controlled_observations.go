@@ -12,7 +12,8 @@ import (
 )
 
 func geminiGeneration(op Operation) bool {
-	return strings.HasSuffix(op.ID, ".generateContent") || strings.HasSuffix(op.ID, ".streamGenerateContent")
+	return strings.HasSuffix(op.ID, ".generateContent") || strings.HasSuffix(op.ID, ".streamGenerateContent") ||
+		op.ID == CloudCodePACompleteCodeOperation || op.ID == CloudCodePAGenerateCodeOperation
 }
 
 // Gemini's documented total is prompt + candidates + thoughts; cached input is
@@ -153,7 +154,7 @@ func (g *Gateway) copyControlledSSE(w http.ResponseWriter, r *http.Request, read
 	input := newSSEFrameReader(reader, g.maxSSEFrameBytes())
 	anthropic := anthropicMessagesOperation(op) || (g.surface.Publisher == "anthropic" && anthropicOperation(op))
 	validateCumulative := anthropic || !requestCountRun(run)
-	unwrap := shouldUnwrapBusinessAICodeResponse(r.Context(), g.surface)
+	unwrap := shouldUnwrapEnvelopeResponse(r.Context(), g.surface)
 	var tail bytes.Buffer
 	var latest *UsageObservation
 	seenFinal, seenDone := false, false

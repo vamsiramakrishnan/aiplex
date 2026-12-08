@@ -72,14 +72,14 @@ var commandGroups = []*cobra.Group{
 var groupOf = map[string]string{
 	"dev": "start", "login": "start", "auth": "start", "logout": "start", "whoami": "start", "config": "start", "ctx": "start",
 	"doctor": "start", "health": "start", "init": "start", "quickstart": "start", "version": "start",
-	"access-points": "access", "connect": "harnesses", "clients": "harnesses", "mdm": "harnesses", "fleet": "harnesses", "who": "access",
+	"access-points": "access", "policies": "access", "connect": "harnesses", "clients": "harnesses", "mdm": "harnesses", "fleet": "harnesses", "who": "access",
 	"llm": "models",
 	"mcp": "tools", "tools": "tools", "tool-auth": "tools", "skills": "tools",
 	"agents": "agents", "a2a": "agents", "identity": "access", "iam": "access", "tenants": "access", "org": "operate",
 	"requests": "usage", "inspection": "operate", "usage": "usage", "quota": "usage", "hooks": "usage", "budgets": "usage",
 	"platform": "operate", "upgrade": "operate", "infra": "operate", "native": "operate", "resources": "operate",
 	"modules": "operate", "apply": "operate", "export": "operate", "envoylite": "operate", "validate": "operate", "deploy": "operate", "undeploy": "operate",
-	"list": "operate", "get": "operate", "catalog": "operate", "logs": "operate", "runs": "operate",
+	"list": "operate", "get": "operate", "catalog": "operate", "marketplace": "operate", "logs": "operate", "runs": "operate",
 	"status": "operate", "serve": "operate", "tui": "operate", "console": "operate",
 }
 
@@ -157,12 +157,12 @@ Try these commands locally with the built-in mocks:
 	root.AddCommand(
 		devCmd(), loginCmd(), logoutCmd(), authCmd(), whoamiCmd(), configCmd(), ctxCmd(), doctorCmd(), healthCmd(),
 		versionCmd(), initCmd(), quickstartCmd(),
-		accessPointsCmd(), connectCmd(), mdmCmd(), fleetCmd(), whoCmd(),
+		accessPointsCmd(), policiesCmd(), connectCmd(), mdmCmd(), fleetCmd(), whoCmd(),
 		mcpCmd(), toolsCmd(), toolAuthCmd(),
-		agentsCmd(), identityUserCmd(), iamCmd(), tenantsCmd(), orgCmd(),
+		agentsCmd(), identityCmd(), iamCmd(), tenantsCmd(), orgCmd(),
 		usageCmd(), requestsCmd(), quotaCmd(), budgetsCmd(), hooksCmd(),
 		statusCmd(), resourcesCmd(), applyCmd(), exportCmd(), envoyliteCmd(), validateCmd(), modulesCmd(), platformCmd(), upgradeCmd(),
-		infrastructureCmd(), nativeCmd(), catalogCmd(), deployCmd(), undeployCmd(), listCmd(), getCmd(),
+		infrastructureCmd(), nativeCmd(), catalogCmd(), marketplaceCmd(), deployCmd(), undeployCmd(), listCmd(), getCmd(),
 		logsCmd(), runsCmd(), serveCmd(), consoleCmd(), tuiCmd(),
 		completionCmd(),
 	)

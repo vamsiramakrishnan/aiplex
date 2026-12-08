@@ -127,7 +127,7 @@ func TestTenantReadUsesOneDirectorySnapshotForETagAndStatus(t *testing.T) {
 }
 
 func TestTenantReadCountFailuresNeverAppearAsZero(t *testing.T) {
-	for _, kind := range []string{AccessPointKind, budgets.Kind, "model-surface", "tool-connection", "agent-connection", HookPolicyKind, "alert-webhook"} {
+	for _, kind := range []string{AccessPointKind, budgets.Kind, "model-surface", "tool-connection", "agent-connection", HookPolicyKind, AccessPolicyKind, "alert-webhook"} {
 		t.Run(kind, func(t *testing.T) {
 			store := resources.NewMemoryStore()
 			putExecutionTenant(t, store, "home", tenants.StatusActive)

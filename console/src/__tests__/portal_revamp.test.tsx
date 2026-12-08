@@ -94,7 +94,7 @@ describe('Revamped Single-Pane-of-Glass Admin Portal screens', () => {
           registered: false,
           is_home: true,
           spec: { id: 'default', display_name: 'Default Org', status: 'active', isolation_tier: 'shared' },
-          counts: { access_points: 2, budgets: 1, model_surfaces: 3, tool_connections: 1, agent_connections: 1, hook_policies: 0, alert_webhooks: 1 },
+          counts: { access_points: 2, budgets: 1, model_surfaces: 3, tool_connections: 1, agent_connections: 1, hook_policies: 0, access_policies: 0, alert_webhooks: 1 },
           usage_24h: { requests: 42, denied: 1, errors: 0, unknown_cost_records: 3, cost_totals: [] },
         },
         {
@@ -103,7 +103,7 @@ describe('Revamped Single-Pane-of-Glass Admin Portal screens', () => {
           registered: true,
           is_home: false,
           spec: { id: 'payments', display_name: 'Payments', status: 'active', isolation_tier: 'dedicated-db' },
-          counts: { access_points: 1, budgets: 2, model_surfaces: 1, tool_connections: 0, agent_connections: 0, hook_policies: 1, alert_webhooks: 0 },
+          counts: { access_points: 1, budgets: 2, model_surfaces: 1, tool_connections: 0, agent_connections: 0, hook_policies: 1, access_policies: 1, alert_webhooks: 0 },
           usage_24h: { requests: 12, denied: 0, errors: 0, unknown_cost_records: 0, cost_totals: [{ currency: 'USD', basis: 'settled', amount: '250000', scale: 6, records: 12 }] },
         },
       ],
@@ -123,7 +123,7 @@ describe('Revamped Single-Pane-of-Glass Admin Portal screens', () => {
   it('shows a tenant ID once when the tenant has no display name', async () => {
     vi.mocked(tenantsApi.listTenants).mockResolvedValue({
       tenancy_mode: 'multi', home_tenant: 'development',
-      tenants: [{ id: 'development', revision: 0, registered: false, is_home: true, spec: { id: 'development', status: 'active', isolation_tier: 'shared' }, counts: { access_points: 0, budgets: 0, model_surfaces: 0, tool_connections: 0, agent_connections: 0, hook_policies: 0, alert_webhooks: 0 } }],
+      tenants: [{ id: 'development', revision: 0, registered: false, is_home: true, spec: { id: 'development', status: 'active', isolation_tier: 'shared' }, counts: { access_points: 0, budgets: 0, model_surfaces: 0, tool_connections: 0, agent_connections: 0, hook_policies: 0, access_policies: 0, alert_webhooks: 0 } }],
     } as never)
     mount(<Tenants />)
     const row = (await screen.findByRole('button', { name: 'development' })).closest('tr') as HTMLElement

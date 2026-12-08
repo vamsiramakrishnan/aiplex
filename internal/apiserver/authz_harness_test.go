@@ -150,6 +150,11 @@ func newAuthzServerWithResources(t *testing.T, resourceStore resources.Store, mu
 
 func newAuthzServerWithOptions(t *testing.T, resourceStore resources.Store, opts serverOptions, mutate ...func(*config.Config)) *authzServer {
 	t.Helper()
+	return newAuthzServerWithStores(t, resourceStore, nil, opts, mutate...)
+}
+
+func newAuthzServerWithStores(t *testing.T, resourceStore resources.Store, quotaStore quotaplex.Store, opts serverOptions, mutate ...func(*config.Config)) *authzServer {
+	t.Helper()
 	registryURL := httptest.NewServer(http.NotFoundHandler())
 	t.Cleanup(registryURL.Close)
 	hydra := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -158,7 +163,10 @@ func newAuthzServerWithOptions(t *testing.T, resourceStore resources.Store, opts
 	t.Cleanup(hydra.Close)
 	memory := registry.NewMemoryStore()
 	authzRoleBindings(t, memory)
-	store := authzStore{MemoryStore: memory, quota: quotaplex.NewMemoryStore(), resources: resourceStore}
+	if quotaStore == nil {
+		quotaStore = quotaplex.NewMemoryStore()
+	}
+	store := authzStore{MemoryStore: memory, quota: quotaStore, resources: resourceStore}
 	cfg := &config.Config{
 		Host:           "0.0.0.0",
 		HydraAdminURL:  hydra.URL,

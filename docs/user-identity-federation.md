@@ -2,11 +2,12 @@
 
 User identity federation lets people sign in to AIPlex with a token from their own
 identity provider: Google Workspace, Microsoft Entra ID, Okta, a Google Workforce
-pool, or any OIDC issuer that signs RS256, ES256 or ES384 tokens. A user identity provider
+pool, Google Cloud IAP, or any OIDC issuer that signs RS256, ES256 or ES384 tokens. A user identity provider
 pins the issuer, audience, subject claim and group source. A verified user gets a
 canonical principal ID and, when groups are verified, a group view that role
-bindings and quota eligibility can use.
+bindings and quota eligibility can use. AIPlex does **not** require Google Cloud Workforce Identity Federation (WIF STS): Workspace, Entra, Okta, OIDC, or IAP logins work directly alongside Cloud Identity directory lookups and per-user [`delegated-oauth`](identityplex.md) forwarding.
 
+See [IdentityPlex](identityplex.md) for public login discovery (`GET /.well-known/aiplex-auth`), delegated OAuth brokering, and supported multi-identity shapes.
 Membership sources for quota are described in [membership authority](membership-authority.md).
 Agent workloads use the parallel mechanism in [agent identity federation](agent-identity-federation.md).
 A provider grants no scopes by itself. When federation is enabled, group role bindings must pin both
@@ -77,6 +78,10 @@ Notes that are enforced:
   either, so both are operator inputs. Copy the issuer from a decoded token or the
   issuer's discovery document.
 - The workforce preset also has no directory kind.
+- `login` (optional `LoginConfig`) configures public discovery metadata (`enabled`,
+  `authorization_endpoint`, `token_endpoint`, `device_authorization_endpoint`, `client_id`,
+  `scopes`, `token_use`, `pkce_required`) surfaced on `GET /.well-known/aiplex-auth` for `aiplex login` ([IdentityPlex](identityplex.md)).
+- `pool_id` (optional) overrides/documents the workforce or identity pool identifier without relaxing token trust matching.
 
 ## The `directory` block
 
@@ -97,6 +102,9 @@ directory:
 | `kind` | Directory type. Each preset accepts only its own kind. |
 | `mode` | `fallback` queries the directory only when the verified token has no usable group view. `always` makes the directory the only group authority, and token groups are ignored even when present. |
 | `credential` | References only. Never secret values. |
+| `group_labels` | `google-cloud-identity` only. Optional list of allowlisted Cloud Identity group labels to query (`cloudidentity.googleapis.com/groups.discussion_forum`, `cloudidentity.googleapis.com/groups.security`, `cloudidentity.googleapis.com/groups.dynamic`). Defaults to `discussion_forum` when omitted. AIPlex queries transitive memberships across all specified labels via a single deduplicated CEL filter (capped at 1024 groups) and fails closed on unknown labels or query failure. |
+| `api_endpoint` | Optional HTTPS (or loopback HTTP in explicit dev/network-allowlisted mode) endpoint override for `entra-graph` or `google-cloud-identity` (for example, Private Service Connect). Refused for `okta` (use `org_url`). |
+| `login_endpoint` | `entra-graph` only. Optional token-authority origin override. |
 | `org_url` | Okta only. The Okta org origin, for example `https://acme.okta.com`. AIPlex does not derive it from the issuer. Required for `okta`. |
 | `group_id` | Okta only. `id` (immutable group ID, the default) or `name`. In `fallback` mode it must be set. Okta's default groups claim carries names, so `name` matches it. |
 
@@ -105,7 +113,7 @@ Credentials by kind:
 | Kind | Credential fields |
 | --- | --- |
 | `entra-graph` | `client_id` (a lower-case GUID of an app registration with an application permission that reads group membership) and `client_secret_ref` |
-| `google-cloud-identity` | `identity_ref`, the name of a `gcp-adc` identity profile configured for the tenant |
+| `google-cloud-identity` | `identity_ref`, the name of a `gcp-adc` or `gcp-sa-impersonation` identity profile configured for the tenant (`delegated-oauth` is refused for directory queries) |
 | `okta` | `api_token_ref`, or `client_id` with `private_key_ref` and optional `key_id` for an OAuth service app |
 
 Mode rules:
@@ -120,6 +128,10 @@ go through the outbound endpoint policy. The vendor origins (for example
 `https://graph.microsoft.com`, `https://login.microsoftonline.com`,
 `https://cloudidentity.googleapis.com`, or the Okta org) must be allowed in the
 connections file named by `AIPLEX_CONNECTIONS_FILE`.
+
+### Delegated Workspace OAuth alongside Cloud Identity Groups
+
+Because `google-cloud-identity` looks up groups via `gcp-adc` or `gcp-sa-impersonation` independently of how downstream user connectors authenticate, teams can verify callers with `google-workspace` (or `google-iap`), enforce multi-label Cloud Identity group policies, and separately attach a `delegated-oauth` profile ([IdentityPlex](identityplex.md#plane-agnostic-delegated-oauth-pkce-s256-broker)) to Google Workspace tool or agent connections. This preserves per-user Workspace OAuth forwarding for Workspace connectors without requiring GCP Workforce Identity Federation (`google-workforce-pool`).
 
 ## Worked example
 
@@ -168,12 +180,12 @@ Providers, plans and dry runs are always mounted. Live authentication with
 providers is off by default:
 
 ```sh
-export AIPLEX_USER_FEDERATION=enabled
-export AIPLEX_TENANT_ID=example-tenant    # required unless AIPLEX_DEV_MODE is on
+export AIPLEX_USER_FEDERATION=enabled     # or multi-tenant (scopes verification per tenant)
+export AIPLEX_TENANT_ID=example-tenant    # required for single-tenant unless AIPLEX_DEV_MODE is on
 export AIPLEX_USER_DIRECTORY_CACHE_TTL=1m # optional; default 1m, at most 5m
 ```
 
-Any value other than `enabled`, `disabled` or unset stops startup. With `enabled`,
+Any value other than `enabled`, `multi-tenant`, `disabled` or unset stops startup. With `enabled` or `multi-tenant`,
 providers act as a fallback identity source behind the statically configured
 sources. A token claimed by both a user identity provider and an agent identity
 binding is rejected. Restart the API after changing these variables.
@@ -207,8 +219,7 @@ receives the request. Run it on every replica, or wait for the TTL to expire.
 ## Limits
 
 - Google Workspace tokens carry no group membership. Use `membership-authority`
-  groups from a configured authority, or a `google-cloud-identity` directory with
-  `groups_from: membership-authority`.
+  groups from a configured authority, or a `google-cloud-identity` directory (`gcp-adc` or `gcp-sa-impersonation`, with optional multi-label `group_labels`) alongside `groups_from: membership-authority`. Use `delegated-oauth` ([IdentityPlex](identityplex.md)) when downstream Workspace connectors need per-user OAuth forwarding without GCP WIF.
 - Dry-run `verify` checks the provider's signature, issuer, audience, subject, client
   claim and group view. It does not prove that the user has any access.
 - Signatures are verified with the same rules as agent identity federation: RS256 only with
@@ -221,7 +232,7 @@ receives the request. Run it on every replica, or wait for the TTL to expire.
   the connections file (`AIPLEX_CONNECTIONS_FILE`). The API refuses that option unless
   development mode is on (`AIPLEX_DEV_MODE`), and stops at startup otherwise.
 - The dry-run rate limit is per API process, so each replica allows 20 per minute per caller.
-- Live authentication applies only to the tenant named by `AIPLEX_TENANT_ID`.
+- Single-tenant live authentication (`AIPLEX_USER_FEDERATION=enabled`) applies only to the tenant named by `AIPLEX_TENANT_ID`; use `multi-tenant` for multi-tenant lookup.
 - Proof-of-possession (`cnf`) tokens are rejected. User tokens must be bearer tokens.
 - Setup plans are rendered text. Nothing is provisioned in the identity provider.
 - Directory credentials are references. Rotate the referenced secrets in the secret

@@ -92,6 +92,10 @@ func (g *Gateway) credential(ctx context.Context) (Credential, error) {
 }
 
 func (g *Gateway) upstreamRequest(ctx context.Context, body []byte) (Credential, *http.Request, error) {
+	return g.upstreamRequestWithSession(ctx, body, "")
+}
+
+func (g *Gateway) upstreamRequestWithSession(ctx context.Context, body []byte, sessionID string) (Credential, *http.Request, error) {
 	credential, err := g.credential(ctx)
 	if err != nil {
 		return nil, nil, err
@@ -106,6 +110,9 @@ func (g *Gateway) upstreamRequest(ctx context.Context, body []byte) (Credential,
 		upstream.Header.Set("Accept", "application/json, text/event-stream")
 	}
 	upstream.Header.Set("MCP-Protocol-Version", g.connection.ProtocolVersion)
+	if sessionID != "" {
+		upstream.Header.Set("MCP-Session-Id", sessionID)
+	}
 	if err = credential.Apply(upstream); err != nil {
 		return nil, nil, err
 	}
@@ -162,11 +169,52 @@ func rpcDenied(w http.ResponseWriter, id json.RawMessage, err error) {
 	_, _ = w.Write(body)
 }
 
-func (g *Gateway) serveList(w http.ResponseWriter, r *http.Request, trusted contracts.RequestContext, body []byte) {
+func (g *Gateway) verifyListSchemaPins(ctx context.Context, w http.ResponseWriter, id json.RawMessage, entries []json.RawMessage) bool {
+	if g.options.SchemaPin == nil || g.options.SchemaPin.Mode == SchemaPinModeOff {
+		return true
+	}
+	drifts, err := VerifyToolList(entries, *g.options.SchemaPin)
+	if len(drifts) > 0 && g.options.OnSchemaDrift != nil {
+		g.options.OnSchemaDrift(ctx, g.Connection(), append([]SchemaDrift(nil), drifts...))
+	}
+	if err != nil {
+		var driftErr *SchemaDriftError
+		if errors.As(err, &driftErr) {
+			rpcDenied(w, id, &Denial{
+				Status:  http.StatusBadGateway,
+				Code:    RPCForbidden,
+				Reason:  "tool_schema_drift",
+				Message: "upstream tool schema failed pin verification",
+			})
+			return false
+		}
+		errorcode.Refuse(w, http.StatusBadGateway, "UPSTREAM_RESPONSE_INVALID", "tool list response was invalid")
+		return false
+	}
+	return true
+}
+
+func (g *Gateway) serveList(w http.ResponseWriter, r *http.Request, trusted contracts.RequestContext, body []byte, reqSessionID string, owner SessionOwner) {
 	id, err := parseListRequest(body)
 	if err != nil {
 		errorcode.Refuse(w, http.StatusBadRequest, "INVALID_REQUEST", err.Error())
 		return
+	}
+	if g.options.AuthorizePrimitive != nil {
+		primReq, primErr := parsePrimitiveRequest(body, g.options.MaxBodyBytes)
+		if primErr != nil {
+			errorcode.Refuse(w, http.StatusBadRequest, "INVALID_REQUEST", primErr.Error())
+			return
+		}
+		if err = g.options.AuthorizePrimitive(r.Context(), copyContext(trusted), g.Connection(), copyPrimitiveRequest(primReq)); err != nil {
+			var failure *execution.StatusError
+			if errors.As(err, &failure) {
+				executionError(w, err, "tool authorization unavailable")
+				return
+			}
+			rpcDenied(w, id, err)
+			return
+		}
 	}
 	list := g.options.List
 	if list.Authorize == nil || list.Visible == nil {
@@ -188,7 +236,7 @@ func (g *Gateway) serveList(w http.ResponseWriter, r *http.Request, trusted cont
 		return
 	}
 	// Listing only reads: a transport failure may be retried (retry.go).
-	credential, response, err := g.send(r.Context(), upstreamBody, true)
+	credential, response, err := g.sendWithSession(r.Context(), upstreamBody, true, reqSessionID)
 	if err != nil {
 		if _, ok := err.(errCredential); ok {
 			errorcode.Refuse(w, http.StatusServiceUnavailable, "CREDENTIAL_UNAVAILABLE", "operator tool credential unavailable")
@@ -206,9 +254,11 @@ func (g *Gateway) serveList(w http.ResponseWriter, r *http.Request, trusted cont
 	g.unauthorized(r.Context(), response, credential)
 	raw, readErr := io.ReadAll(io.LimitReader(response.Body, g.options.MaxResponseBytes+1))
 	media, _, mediaErr := mime.ParseMediaType(response.Header.Get("Content-Type"))
+	respSessionID := response.Header.Get("MCP-Session-Id")
+	sessionHeaderValid := g.upstreamSessionAllowed(reqSessionID, respSessionID)
 	var message []byte
 	switch {
-	case readErr != nil || int64(len(raw)) > g.options.MaxResponseBytes || mediaErr != nil || response.StatusCode < 200 || response.StatusCode > 299 || response.Header.Get("MCP-Session-Id") != "":
+	case readErr != nil || int64(len(raw)) > g.options.MaxResponseBytes || mediaErr != nil || response.StatusCode < 200 || response.StatusCode > 299 || !sessionHeaderValid:
 	case media == "application/json" && ValidateResponse(raw, id) == nil:
 		message = raw
 	case media == "text/event-stream" && g.connection.Mode == StatelessStreamableHTTP:
@@ -227,6 +277,9 @@ func (g *Gateway) serveList(w http.ResponseWriter, r *http.Request, trusted cont
 		return
 	}
 	if len(envelope.Error) > 0 {
+		if !g.finishResponseSession(r.Context(), w, owner, reqSessionID, respSessionID) {
+			return
+		}
 		writeRPC(w, id, "error", envelope.Error)
 		return
 	}
@@ -234,6 +287,9 @@ func (g *Gateway) serveList(w http.ResponseWriter, r *http.Request, trusted cont
 	var entries []json.RawMessage
 	if json.Unmarshal(envelope.Result, &result) != nil || json.Unmarshal(result["tools"], &entries) != nil || len(entries) > 4096 {
 		errorcode.Refuse(w, http.StatusBadGateway, "UPSTREAM_RESPONSE_INVALID", "tool list response was invalid")
+		return
+	}
+	if !g.verifyListSchemaPins(r.Context(), w, id, entries) {
 		return
 	}
 	observed := make([]ListedTool, 0, len(entries))
@@ -268,6 +324,9 @@ func (g *Gateway) serveList(w http.ResponseWriter, r *http.Request, trusted cont
 	encoded, err := json.Marshal(result)
 	if err != nil {
 		errorcode.Refuse(w, http.StatusBadGateway, "UPSTREAM_RESPONSE_INVALID", "tool list response was invalid")
+		return
+	}
+	if !g.finishResponseSession(r.Context(), w, owner, reqSessionID, respSessionID) {
 		return
 	}
 	writeRPC(w, id, "result", encoded)

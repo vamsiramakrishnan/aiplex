@@ -39,6 +39,7 @@ type TenantCounts struct {
 	ToolConnections  int `json:"tool_connections"`
 	AgentConnections int `json:"agent_connections"`
 	HookPolicies     int `json:"hook_policies"`
+	AccessPolicies   int `json:"access_policies"`
 	AlertWebhooks    int `json:"alert_webhooks"`
 }
 
@@ -391,6 +392,7 @@ func (h *TenantsHandler) enrichTenantView(ctx context.Context, view TenantView, 
 		{"tool-connection", &view.Counts.ToolConnections},
 		{"agent-connection", &view.Counts.AgentConnections},
 		{HookPolicyKind, &view.Counts.HookPolicies},
+		{AccessPolicyKind, &view.Counts.AccessPolicies},
 		{"alert-webhook", &view.Counts.AlertWebhooks},
 	} {
 		list, err := h.listTenantResources(ctx, view.ID, counter.kind)

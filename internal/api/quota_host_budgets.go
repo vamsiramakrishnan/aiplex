@@ -148,11 +148,42 @@ func (h *QuotaHost) SetBudgets(source BudgetSource) {
 	}
 }
 
-// AttachBudgets connects the handler's budget cache to the quota host.
+// SetBudgetAdjustments attaches the budget adjustment source. Call it before serving.
+func (h *QuotaHost) SetBudgetAdjustments(src AdjustmentSource) {
+	if h == nil {
+		return
+	}
+	h.adjustmentsMu.Lock()
+	defer h.adjustmentsMu.Unlock()
+	if !quotaInterfacePresent(src) {
+		h.adjustments = nil
+		return
+	}
+	h.adjustments = src
+}
+
+func (h *QuotaHost) budgetAdjustments() AdjustmentSource {
+	if h == nil {
+		return nil
+	}
+	h.adjustmentsMu.RLock()
+	defer h.adjustmentsMu.RUnlock()
+	return h.adjustments
+}
+
+func (h *QuotaHost) now() time.Time {
+	if h != nil && h.clock != nil {
+		return h.clock().UTC()
+	}
+	return time.Now().UTC()
+}
+
+// AttachBudgets connects the handler's budget cache and adjustment cache to the quota host.
 func (h *ConnectedHandler) AttachBudgets() {
 	if h != nil && h.Quota != nil {
 		h.Quota.SetBudgets(h.budgetCache())
 	}
+	h.AttachBudgetAdjustments()
 }
 
 func (h *ConnectedHandler) budgetCache() *BudgetCache {
@@ -330,6 +361,8 @@ func (h *QuotaHost) resolveBudgets(ctx context.Context, tenantID string, tenant 
 	}
 	out.Skipped = append(out.Skipped, skipped...)
 	meters := tenant.policy.Policy().Meters
+	adjSrc := h.budgetAdjustments()
+	now := h.now()
 	for _, m := range matches {
 		scopeKey, err := budgetPartitionScopeKey(m.Budget, facts)
 		if err != nil {
@@ -342,6 +375,37 @@ func (h *QuotaHost) resolveBudgets(ctx context.Context, tenantID string, tenant 
 		draws, err := m.Budget.Draws(scale, scopeKey)
 		if err != nil {
 			return out, quotaStatus(503, "QUOTA_BUDGET_UNUSABLE", "a budget cannot be enforced under the quota policy")
+		}
+		// Only partitioned budgets accept per-principal / per-actor adjustments;
+		// unpartitioned parent budgets keep their configured limits untouched.
+		if m.Budget.IsPartitioned() && adjSrc != nil && scopeKey != "" {
+			var adjs []*budgets.Adjustment
+			if m.Budget.OverrideGroup != "" {
+				grpAdj, found, gerr := adjSrc.Get(ctx, tenantID, budgets.AdjustmentTargetOverrideGroup, m.Budget.OverrideGroup, scopeKey)
+				if gerr != nil {
+					log.Error().Err(gerr).Str("tenant", tenantID).Str("override_group", m.Budget.OverrideGroup).Msg("budget override_group adjustments unavailable")
+					return out, quotaStatus(503, "QUOTA_BUDGETS_UNAVAILABLE", "tenant budget adjustments cannot be verified")
+				}
+				if found && grpAdj != nil {
+					adjs = append(adjs, grpAdj)
+				}
+			}
+			budAdj, found, berr := adjSrc.Get(ctx, tenantID, budgets.AdjustmentTargetBudget, m.ID, scopeKey)
+			if berr != nil {
+				log.Error().Err(berr).Str("tenant", tenantID).Str("budget_id", m.ID).Msg("budget adjustments unavailable")
+				return out, quotaStatus(503, "QUOTA_BUDGETS_UNAVAILABLE", "tenant budget adjustments cannot be verified")
+			}
+			if found && budAdj != nil {
+				adjs = append(adjs, budAdj)
+			}
+			if len(adjs) > 0 {
+				adjusted, _, aerr := budgets.ApplyAdjustments(draws, m.Budget, scale, facts.Model, now, adjs...)
+				if aerr != nil {
+					log.Error().Err(aerr).Str("tenant", tenantID).Str("budget_id", m.ID).Msg("budget adjustments invalid")
+					return out, quotaStatus(503, "QUOTA_BUDGETS_UNAVAILABLE", "tenant budget adjustments cannot be verified")
+				}
+				draws = adjusted
+			}
 		}
 		out.Draws = append(out.Draws, draws...)
 		out.Matches = append(out.Matches, m)
@@ -437,7 +501,7 @@ func (h *QuotaHost) budgetAdmissionError(ctx context.Context, tenant quotaTenant
 }
 
 func (h *QuotaHost) budgetRemaining(ctx context.Context, tenant quotaTenant, tenantID string, b budgets.Budget, bd budgetDraws) (string, bool) {
-	now := h.clock().UTC()
+	now := h.now()
 	var bestAvail int64
 	var bestScale uint8
 	var bestWindowID string

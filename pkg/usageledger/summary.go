@@ -14,7 +14,7 @@ import (
 )
 
 // GroupByFields are the record fields a summary may group by.
-var GroupByFields = []string{"plane", "provider", "resource_id", "operation", "model_id", "tool_name", "skill", "resource_digest", "actor_id", "principal_id", "client_id", "access_point_id", "caller_kind", "budget", "status", "source", "error_class", "usage_bound", "batch", "hook_decision", "harness"}
+var GroupByFields = []string{"plane", "provider", "resource_id", "operation", "model_id", "tool_name", "skill", "resource_digest", "actor_id", "principal_id", "client_id", "access_point_id", "caller_kind", "budget", "status", "source", "error_class", "policy_id", "policy_rule", "usage_bound", "batch", "hook_decision", "harness"}
 
 const (
 	BucketHour = "hour"
@@ -234,6 +234,10 @@ func groupValue(r Record, field string) string {
 		return r.Source
 	case "error_class":
 		return r.ErrorClass
+	case "policy_id":
+		return r.PolicyID
+	case "policy_rule":
+		return r.PolicyRule
 	case "usage_bound":
 		return r.UsageBound
 	case "batch":
@@ -320,7 +324,7 @@ func (g *groupAccumulator) add(r Record) error {
 			}
 		}
 	}
-	if r.LatencyKnown || r.LatencyMS > 0 || (r.Source == SourceManaged && r.FinishedAt.After(r.StartedAt)) {
+	if r.LatencyKnown || r.LatencyMS > 0 || (IsAuthoritativeManagedSource(r.Source) && r.FinishedAt.After(r.StartedAt)) {
 		g.latencies = append(g.latencies, r.LatencyMS)
 	}
 	if !r.Usage.Known() {
@@ -578,28 +582,36 @@ func Summarize(ctx context.Context, store Store, tenant string, q SummaryQuery) 
 	}
 	budgetManaged := false
 	for _, f := range q.GroupBy {
-		if f == "budget" && q.Filter.Source == "" {
-			// Budgets are drawn only by managed exchanges: reported records
-			// (for example OTLP-ingested) never drew from one, so a summary by
-			// budget counts managed records only.
-			q.Filter.Source, budgetManaged = SourceManaged, true
+		if f == "budget" && q.Filter.Source == "" && len(q.Filter.Sources) == 0 {
+			// Budgets are drawn only by authoritative managed exchanges
+			// (managed and egress_callout): reported records (for example
+			// OTLP-ingested) never drew from one, so a summary by budget
+			// counts authoritative managed records only.
+			budgetManaged = true
 		}
 	}
+	if budgetManaged {
+		q.Filter.Sources = []string{SourceManaged, SourceEgressCallout}
+	}
 	source := q.Filter.Source
-	split := source == "" && !q.MergeSources
+	includesReported := source == SourceReported || (source == "" && (len(q.Filter.Sources) == 0 || hasSource(q.Filter.Sources, SourceReported)))
+	explicitReportedOnly := source == SourceReported || (source == "" && len(q.Filter.Sources) == 1 && q.Filter.Sources[0] == SourceReported)
+	multipleSources := source == "" && (len(q.Filter.Sources) == 0 || (len(q.Filter.Sources) > 1 && includesReported))
+	split := multipleSources && !q.MergeSources && !budgetManaged
 	if split {
-		hasSource := false
+		hasSourceField := false
 		for _, f := range q.GroupBy {
-			hasSource = hasSource || f == "source"
+			hasSourceField = hasSourceField || f == "source"
 		}
-		if !hasSource {
+		if !hasSourceField {
 			q.GroupBy = append(append([]string{}, q.GroupBy...), "source")
 		}
 	}
 	var managed *ManagedKeys
 	keysTruncated := false
 	var correlationWork pagination.Result
-	if source == "" {
+	runCorrelation := includesReported && !explicitReportedOnly
+	if runCorrelation {
 		var err error
 		if managed, correlationWork, err = managedKeys(ctx, store, tenant, q.Filter); err != nil {
 			return Summary{}, err
@@ -619,16 +631,19 @@ func Summarize(ctx context.Context, store Store, tenant string, q SummaryQuery) 
 		}
 		out.SourceSplit = split
 		out.ExcludedCorrelatedReported = excluded
-		out.Notes = summaryNotes(source, split, q.MergeSources, sawReported || excluded > 0, keysTruncated)
+		out.Notes = summaryNotes(explicitReportedOnly, split, q.MergeSources, sawReported || excluded > 0, keysTruncated, runCorrelation)
 		if budgetManaged {
-			out.Notes = append(out.Notes, "Grouped by budget: only managed records are counted, because reported records never draw from a budget.")
+			out.Notes = append(out.Notes, "Grouped by budget: only authoritative managed records (managed and egress_callout) are counted, because reported records never draw from a budget.")
 		}
 		return out
 	}
 	result, err := Walk(ctx, store, tenant, Query{Filter: q.Filter}, summaryWalkLimits(), func(ctx context.Context, records []Record) error {
 		kept := make([]Record, 0, len(records))
 		for _, r := range records {
-			if source == "" && managed.Correlates(r) {
+			if budgetManaged && !IsAuthoritativeManagedSource(r.Source) {
+				continue
+			}
+			if runCorrelation && managed.Correlates(r) {
 				excluded++
 				continue
 			}
@@ -684,11 +699,11 @@ func ceilRat(r *big.Rat) *big.Int {
 // a managed record that started just before a reported one is still seen.
 const correlationWindow = time.Hour
 
-// managedKeys collects the correlation keys of managed records in the
-// summary's window and visibility.
+// managedKeys collects the correlation keys of authoritative managed records
+// (managed and egress_callout) in the summary's window and visibility.
 func managedKeys(ctx context.Context, store Store, tenant string, f Filter) (*ManagedKeys, pagination.Result, error) {
 	keys := NewManagedKeys()
-	scan := Filter{Source: SourceManaged, Visibility: f.Visibility}
+	scan := Filter{Sources: []string{SourceManaged, SourceEgressCallout}, Visibility: f.Visibility}
 	if !f.Since.IsZero() {
 		scan.Since = f.Since.Add(-correlationWindow)
 	}
@@ -704,17 +719,26 @@ func managedKeys(ctx context.Context, store Store, tenant string, f Filter) (*Ma
 	return keys, result, err
 }
 
-func summaryNotes(source string, split, merged, reported, keysTruncated bool) []string {
+func hasSource(sources []string, target string) bool {
+	for _, s := range sources {
+		if s == target {
+			return true
+		}
+	}
+	return false
+}
+
+func summaryNotes(reportedOnly, split, merged, reported, keysTruncated, runCorrelation bool) []string {
 	var notes []string
 	switch {
-	case source == SourceReported:
+	case reportedOnly:
 		notes = append(notes, "Reported records are included whether or not a managed record describes the same request; do not add these totals to managed totals.")
 	case split && reported:
 		notes = append(notes, "Managed and reported records are separate groups and are not added together. Reported records that share a trace, client request id or request id with a managed record are left out.")
 	case merged && reported:
 		notes = append(notes, "Managed and reported records are combined. Reported records that share no correlation key with a managed record may describe requests that are also counted as managed.")
 	}
-	if keysTruncated && source == "" {
+	if keysTruncated && runCorrelation {
 		notes = append(notes, "The managed records scanned for correlation were truncated, so some correlated reported records may be included.")
 	}
 	return notes

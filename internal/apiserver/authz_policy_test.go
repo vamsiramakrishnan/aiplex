@@ -31,9 +31,10 @@ import (
 // A trailing "+grant" documents an additional handler-level action grant.
 var intendedRoutePolicy = map[string]string{
 	// Health, login, metadata.
-	"GET /healthz":    "public/t",
-	"GET /readyz":     "public/t",
-	"GET /auth/login": "public/t",
+	"GET /healthz":                 "public/t",
+	"GET /readyz":                  "public/t",
+	"GET /auth/login":              "public/t",
+	"GET /.well-known/aiplex-auth": "public/t",
 	"GET /.well-known/oauth-protected-resource/ap/{apid}/mcp":              "public/t",
 	"GET /.well-known/oauth-protected-resource/ap/{apid}/mcp/{connection}": "public/t",
 	"GET /ap/{apid}/.well-known/oauth-protected-resource":                  "public/t",
@@ -64,6 +65,7 @@ var intendedRoutePolicy = map[string]string{
 	"GET /skills/{instanceId}/.well-known/skills.json": "auth/g",
 
 	// Access-point client endpoints: admission is enforced by the handler.
+	"POST /ap/{apid}/v1/completions":            "auth/t",
 	"POST /ap/{apid}/v1/chat/completions":       "auth/t",
 	"POST /ap/{apid}/v1/responses":              "auth/t",
 	"GET /ap/{apid}/v1/responses":               "auth/t",
@@ -134,6 +136,8 @@ var intendedRoutePolicy = map[string]string{
 	"POST /ap/{apid}/agents/shared/{id}/fork":                          "auth/t",
 	"GET /ap/{apid}/agents/{agent}/trust":                              "auth/t",
 	"POST /ap/{apid}/agents/{agent}/invoke":                            "auth/t",
+	"GET /ap/{apid}/.well-known/agent.json":                            "auth/t",
+	"POST /ap/{apid}/a2a/{agent}":                                      "auth/t",
 	"GET /ap/{apid}/usage/records/{id}/feedback":                       "auth/t",
 	"POST /ap/{apid}/usage/records/{id}/feedback":                      "auth/t",
 	// MCP Streamable HTTP is mounted for every method.
@@ -185,12 +189,36 @@ var intendedRoutePolicy = map[string]string{
 
 	// Budgets: operators read, admins write and preview, a verified member
 	// reads the status of its own budget (handler-scoped).
-	"GET /api/v1/budgets":             "op/t",
-	"GET /api/v1/budgets/{id}":        "op/t",
-	"PUT /api/v1/budgets/{id}":        "admin/t",
-	"DELETE /api/v1/budgets/{id}":     "admin/t",
-	"POST /api/v1/budgets/preview":    "admin/t",
-	"GET /api/v1/budgets/{id}/status": "auth/t",
+	"GET /api/v1/budgets":                                                                  "op/t",
+	"GET /api/v1/budgets/{id}":                                                             "op/t",
+	"PUT /api/v1/budgets/{id}":                                                             "admin/t",
+	"DELETE /api/v1/budgets/{id}":                                                          "admin/t",
+	"POST /api/v1/budgets/preview":                                                         "admin/t",
+	"GET /api/v1/budgets/{id}/status":                                                      "auth/t",
+	"GET /api/v1/budgets/{id}/adjustments":                                                 "op/t",
+	"PUT /api/v1/budgets/{id}/adjustments":                                                 "admin/t",
+	"DELETE /api/v1/budgets/{id}/adjustments/{adj_id}":                                     "admin/t",
+	"DELETE /api/v1/budgets/{id}/adjustments/{adj_prefix}/{adj_digest}":                    "admin/t",
+	"POST /api/v1/budgets/{id}/top-ups":                                                    "admin/t",
+	"GET /api/v1/budgets/override-groups/{group}/adjustments":                              "op/t",
+	"PUT /api/v1/budgets/override-groups/{group}/adjustments":                              "admin/t",
+	"DELETE /api/v1/budgets/override-groups/{group}/adjustments/{adj_id}":                  "admin/t",
+	"DELETE /api/v1/budgets/override-groups/{group}/adjustments/{adj_prefix}/{adj_digest}": "admin/t",
+	"POST /api/v1/budgets/override-groups/{group}/top-ups":                                 "admin/t",
+
+	// Enforced egress callout API (tenant and principal verified from caller token).
+	"POST /api/v1/egress/evaluate": "auth/t",
+	"POST /api/v1/egress/settle":   "auth/t",
+
+	// IdentityPlex delegated OAuth profiles & self-service authorization/session flows.
+	"GET /api/v1/identity/oauth-profiles":                 "op/t",
+	"GET /api/v1/identity/oauth-profiles/{id}":            "op/t",
+	"PUT /api/v1/identity/oauth-profiles/{id}":            "admin/t",
+	"DELETE /api/v1/identity/oauth-profiles/{id}":         "admin/t",
+	"POST /api/v1/identity/oauth-profiles/{id}/authorize": "auth/t",
+	"POST /api/v1/identity/oauth-profiles/{id}/callback":  "auth/t",
+	"GET /api/v1/identity/oauth-profiles/{id}/status":     "auth/t",
+	"DELETE /api/v1/identity/oauth-profiles/{id}/session": "auth/t",
 	// Fleet rollouts: operators read, admins write and decide, any verified
 	// caller may post a receipt (the handler checks the origin).
 	"GET /api/v1/fleet/rings":                    "op/t",
@@ -217,6 +245,8 @@ var intendedRoutePolicy = map[string]string{
 	"GET /api/v1/usage/records":                   "auth/t",
 	"GET /api/v1/usage/records/{id}":              "auth/t",
 	"GET /api/v1/usage/summary":                   "auth/t",
+	"GET /api/v1/marketplace":                     "auth/t",
+	"GET /api/v1/marketplace/analytics":           "op/t",
 	"GET /api/v1/usage/config":                    "auth/t",
 	"POST /api/v1/usage/backfill":                 "admin/t",
 	"GET /api/v1/usage/records/{id}/feedback":     "auth/t",
@@ -237,6 +267,15 @@ var intendedRoutePolicy = map[string]string{
 	"PUT /api/v1/hooks/policies/{id}":       "op/t",
 	"DELETE /api/v1/hooks/policies/{id}":    "op/t",
 	"POST /api/v1/hooks/policies/{id}/test": "op/t",
+
+	// Access policies: operator only (prevent enumeration of group/rule criteria).
+	"GET /api/v1/policies":            "op/t",
+	"POST /api/v1/policies/explain":   "op/t",
+	"POST /api/v1/policies/project":   "op/t",
+	"GET /api/v1/policies/{id}":       "op/t",
+	"PUT /api/v1/policies/{id}":       "op/t",
+	"DELETE /api/v1/policies/{id}":    "op/t",
+	"POST /api/v1/policies/{id}/test": "op/t",
 
 	// Overview (usage roll-ups inside it are admin-only; see overview tests).
 	"GET /api/v1/overview/subjects":             "op/t",
@@ -513,6 +552,10 @@ func concretePath(pattern string) string {
 		"{id}", "id-1", "{clientId}", "client-1", "{userId}", "principal-"+strings.Repeat("0", 64),
 		"{kind}", "user", "{provider}", "provider-1", "{binding}", "binding-1", "{modelId}", "model-1",
 		"{run_id}", "run-1", "{instanceId}", "instance-1", "{deployment}", "deployment-1",
+		"{group}", "tier-group",
+		"{adj_id}", "adj-1",
+		"{adj_prefix}", "budget:id-1",
+		"{adj_digest}", strings.Repeat("0", 64),
 	)
 	path := replacer.Replace(pattern)
 	if strings.HasSuffix(path, "/*") {

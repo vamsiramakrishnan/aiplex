@@ -30,6 +30,12 @@ const (
 	PresetOIDC                = "oidc"
 )
 
+// Public Google Workspace OAuth 2.0 endpoints.
+const (
+	GoogleWorkspaceAuthorizationEndpoint = "https://accounts.google.com/o/oauth2/v2/auth"
+	GoogleWorkspaceTokenEndpoint         = "https://oauth2.googleapis.com/token"
+)
+
 // Group sources.
 const (
 	GroupsFromClaim               = "claim"

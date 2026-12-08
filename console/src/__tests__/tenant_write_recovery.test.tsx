@@ -15,7 +15,7 @@ it('preserves the complete tenant spec, reloads a committed write, and uses the 
     contact_email: 'billing@example.org',
   }
   const view = () => ({ id: 'lab', revision: 'revision-placeholder', registered: true, is_home: true, spec,
-    counts: { access_points: 0, budgets: 0, model_surfaces: 0, tool_connections: 0, agent_connections: 0, hook_policies: 0, alert_webhooks: 0 } })
+    counts: { access_points: 0, budgets: 0, model_surfaces: 0, tool_connections: 0, agent_connections: 0, hook_policies: 0, access_policies: 0, alert_webhooks: 0 } })
   const json = (body: unknown) => new Response(JSON.stringify(body).replace('"revision-placeholder"', String(revision)), { headers: { 'Content-Type': 'application/json', ETag: `"${revision}"` } })
   let writes = 0
   let detailFails = false
@@ -68,7 +68,7 @@ it.each([
 ])('explains %s on Edit without blaming the network', async (_name, opts: { ETag: string; incomplete?: boolean }, reason) => {
   const spec = { id: 'lab', display_name: 'Lab', status: 'active', isolation_tier: 'shared' }
   const view = { id: 'lab', revision: 7, registered: true, is_home: true, spec: opts.incomplete ? { ...spec, id: 'other' } : spec,
-    counts: { access_points: 0, budgets: 0, model_surfaces: 0, tool_connections: 0, agent_connections: 0, hook_policies: 0, alert_webhooks: 0 } }
+    counts: { access_points: 0, budgets: 0, model_surfaces: 0, tool_connections: 0, agent_connections: 0, hook_policies: 0, access_policies: 0, alert_webhooks: 0 } }
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
     if (url === '/api/v1/tenants') return new Response(JSON.stringify({ tenants: [view], tenancy_mode: 'single', home_tenant: 'lab' }), { headers: { 'Content-Type': 'application/json' } })
     const headers: Record<string, string> = { 'Content-Type': 'application/json' }
@@ -86,7 +86,7 @@ it.each([
 // A body that fails while it is read is a transport failure, not an invalid record.
 it('keeps a failed body read a network failure', async () => {
   const view = { id: 'lab', revision: 7, registered: true, is_home: true, spec: { id: 'lab', display_name: 'Lab', status: 'active', isolation_tier: 'shared' },
-    counts: { access_points: 0, budgets: 0, model_surfaces: 0, tool_connections: 0, agent_connections: 0, hook_policies: 0, alert_webhooks: 0 } }
+    counts: { access_points: 0, budgets: 0, model_surfaces: 0, tool_connections: 0, agent_connections: 0, hook_policies: 0, access_policies: 0, alert_webhooks: 0 } }
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
     if (url === '/api/v1/tenants') return new Response(JSON.stringify({ tenants: [view], tenancy_mode: 'single', home_tenant: 'lab' }), { headers: { 'Content-Type': 'application/json' } })
     const broken = new ReadableStream({ pull(controller) { controller.error(new TypeError('connection reset')) } })

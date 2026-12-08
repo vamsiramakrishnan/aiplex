@@ -365,6 +365,11 @@ func denialPrincipalKey(r usageledger.Record) string {
 	return "anon:" + r.ID
 }
 
+// HasLedger reports whether this trust service is backed by a usage ledger.
+func (s *Service) HasLedger() bool {
+	return s != nil && s.ledger != nil
+}
+
 func (s *Service) scanResourceRecords(ctx context.Context, tenantID, plane, resourceID string) (managed []usageledger.Record, reportedCount int64, err error) {
 	if s.ledger == nil {
 		return nil, 0, nil

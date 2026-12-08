@@ -398,3 +398,99 @@ func TestPinnedEvaluation(t *testing.T) {
 		t.Fatalf("pinned mismatch: %+v", r.Checks)
 	}
 }
+
+func TestResultPreservesVerifiedEmailDisplayNameAndHostedDomain(t *testing.T) {
+	f := newFixture(t)
+	ws, err := NewProvider("workspace", ProviderRequest{
+		Preset: PresetGoogleWorkspace,
+		Inputs: map[string]string{"hosted_domain": "example.com", "audience": "gclient", "groups_from": "membership-authority"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.Put(context.Background(), "tenant-a", ws, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	validClaims := func() map[string]any {
+		return map[string]any{
+			"iss":            "https://accounts.google.com",
+			"aud":            "gclient",
+			"sub":            "1234567890",
+			"hd":             "example.com",
+			"email":          "alice@example.com",
+			"email_verified": true,
+			"name":           "Alice Example",
+			"exp":            f.now.Add(5 * time.Minute).Unix(),
+			"iat":            f.now.Add(-time.Minute).Unix(),
+		}
+	}
+
+	// Happy path: email_verified==true, bounded printable name, valid hd.
+	r := f.eval(t, sign(t, testKey, nil, validClaims()))
+	if !r.Valid {
+		t.Fatalf("expected valid result, got %+v", r.Checks)
+	}
+	if r.Email != "alice@example.com" || r.VerifiedEmail() != "alice@example.com" {
+		t.Fatalf("Email = %q / %q", r.Email, r.VerifiedEmail())
+	}
+	if r.DisplayName != "Alice Example" || r.VerifiedDisplayName() != "Alice Example" {
+		t.Fatalf("DisplayName = %q / %q", r.DisplayName, r.VerifiedDisplayName())
+	}
+	if r.HostedDomain != "example.com" || r.VerifiedHostedDomain() != "example.com" {
+		t.Fatalf("HostedDomain = %q / %q", r.HostedDomain, r.VerifiedHostedDomain())
+	}
+
+	// Email MUST NOT be populated unless email_verified == true (boolean true).
+	for name, mut := range map[string]func(map[string]any){
+		"missing email_verified":  func(c map[string]any) { delete(c, "email_verified") },
+		"false email_verified":    func(c map[string]any) { c["email_verified"] = false },
+		"string email_verified":   func(c map[string]any) { c["email_verified"] = "true" },
+		"numeric email_verified":  func(c map[string]any) { c["email_verified"] = 1 },
+		"malformed email":         func(c map[string]any) { c["email"] = "alice\nbob@example.com" },
+		"whitespace around email": func(c map[string]any) { c["email"] = " alice@example.com " },
+	} {
+		c := validClaims()
+		mut(c)
+		res := f.eval(t, sign(t, testKey, nil, c))
+		if !res.Valid {
+			t.Fatalf("%s: expected valid auth, got %+v", name, res.Checks)
+		}
+		if res.Email != "" || res.VerifiedEmail() != "" {
+			t.Fatalf("%s: unverified/malformed email leaked: %q", name, res.Email)
+		}
+	}
+
+	// DisplayName rejects overlong (>256) or control characters; HostedDomain rejects invalid domains.
+	for name, mut := range map[string]func(map[string]any){
+		"overlong name": func(c map[string]any) { c["name"] = strings.Repeat("a", 257) },
+		"control name":  func(c map[string]any) { c["name"] = "Alice\nEvil" },
+		"blank name":    func(c map[string]any) { c["name"] = "   " },
+	} {
+		c := validClaims()
+		mut(c)
+		res := f.eval(t, sign(t, testKey, nil, c))
+		if !res.Valid || res.DisplayName != "" || res.VerifiedDisplayName() != "" {
+			t.Fatalf("%s: bad name preserved: valid=%v name=%q", name, res.Valid, res.DisplayName)
+		}
+	}
+
+	// On entra provider, verify optional valid hd is preserved and invalid hd is dropped.
+	ec := entraClaims(f.now)
+	ec["hd"] = "corp.example.com"
+	er := f.eval(t, sign(t, testKey, nil, ec))
+	if !er.Valid || er.HostedDomain != "corp.example.com" {
+		t.Fatalf("valid hd on entra = %q (valid=%v)", er.HostedDomain, er.Valid)
+	}
+	ec["hd"] = "*.corp.example.com"
+	er2 := f.eval(t, sign(t, testKey, nil, ec))
+	if !er2.Valid || er2.HostedDomain != "" {
+		t.Fatalf("wildcard hd preserved: %q", er2.HostedDomain)
+	}
+
+	// Failed signature/validation MUST NEVER expose Email, DisplayName, or HostedDomain.
+	bad := f.eval(t, sign(t, otherKey, nil, validClaims()))
+	if bad.Valid || bad.Email != "" || bad.DisplayName != "" || bad.HostedDomain != "" {
+		t.Fatalf("invalid token exposed verified profile fields: %+v", bad)
+	}
+}

@@ -1,0 +1,24 @@
+{
+  "manifest_version": 3,
+  "name": "AIPlex Enterprise Browser Companion",
+  "version": "0.1.0",
+  "description": "Reads MDM-enforced AIPlex managed policy storage and calls enterprise egress evaluation without embedding credentials.",
+  "permissions": [
+    "storage",
+    "identity"
+  ],
+  "host_permissions": [
+    "https://antigravity.google/*"
+  ],
+  "optional_host_permissions": [
+    "https://*/*",
+    "http://127.0.0.1/*",
+    "http://localhost/*"
+  ],
+  "storage": {
+    "managed_schema": "managed_schema.json"
+  },
+  "background": {
+    "service_worker": "policy_bridge.js"
+  }
+}

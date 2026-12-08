@@ -443,14 +443,21 @@ func spAPQuotaPlanCmd() *cobra.Command {
 // ---- connect --------------------------------------------------------------
 
 func connectCmd() *cobra.Command {
-	var client string
-	var wf connectWriteFlags
+	var (
+		client        string
+		group         string
+		groupProvider string
+		wf            connectWriteFlags
+	)
 	cmd := &cobra.Command{
 		Use:   "connect <access-point>",
 		Short: "Show, or write, the configuration that points a client at an access point",
 		Long: `Shows the base URLs, MCP and skills URLs, how to obtain a token, and snippets
 for a client. --client takes a client profile (for example claude-code, codex,
 antigravity) or "generic" (the default) for environment variables and curl.
+
+With --group (and optional --group-provider), an operator previews the
+access-policy filtered model list and client snippets for a verified group.
 
 Snippets read the token from $AIPLEX_TOKEN; no token or secret is printed.
 
@@ -474,6 +481,7 @@ antigravity's model and gateway settings, and antigravity-acp, stay print-only.
 --dry-run shows the diff and writes nothing. aiplex does not install the client.`,
 		Example: `  aiplex connect ide
   aiplex connect ide --client claude-code
+  aiplex connect ide --client claude-code --group interns
   aiplex connect local --client claude-code --write
   aiplex connect local --client codex --write --dry-run
   aiplex connect local --client gemini-cli --write --with-telemetry http://localhost:4318
@@ -483,7 +491,13 @@ antigravity's model and gateway settings, and antigravity-acp, stay print-only.
   aiplex connect ide -o json`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if groupProvider != "" && group == "" {
+				return usageError("--group-provider applies to --group", "Pass --group <name> or omit --group-provider")
+			}
 			if wf.undo {
+				if group != "" {
+					return usageError("--group cannot be combined with --undo")
+				}
 				if len(args) > 0 {
 					return usageError("--undo does not take an access point ID", "Run: aiplex connect --undo [--client <client>]")
 				}
@@ -493,12 +507,32 @@ antigravity's model and gateway settings, and antigravity-acp, stay print-only.
 				return usageError("connect needs an access point ID", "List the ones you can use with: aiplex access-points list")
 			}
 			if wf.write || wf.dryRun {
+				if group != "" {
+					return usageError("--group cannot be combined with --write or --dry-run", "Run without --write to preview the connect configuration for a group, or use: aiplex policies project")
+				}
 				return runConnectWrite(cmd, args[0], client, &wf)
 			}
 			if err := wf.rejectWriteOnly(cmd); err != nil {
 				return err
 			}
-			c, err := newClient().ConnectAccessPoint(cmd.Context(), args[0], client)
+			apiClient := newClient()
+			var (
+				c            *aiplex.AccessPointConnect
+				ms           memberSource
+				hasGroupNote bool
+				err          error
+			)
+			if group != "" {
+				ms, err = resolveMemberSource(cmd.Context(), apiClient, groupProvider, "--group")
+				if err != nil {
+					return err
+				}
+				hasGroupNote = true
+				ref := ms.group(group)
+				c, err = apiClient.ConnectAccessPointForGroup(cmd.Context(), args[0], client, ref.Source, ref.ID)
+			} else {
+				c, err = apiClient.ConnectAccessPoint(cmd.Context(), args[0], client)
+			}
 			if err != nil {
 				return fmt.Errorf("connect: %w", err)
 			}
@@ -519,6 +553,9 @@ antigravity's model and gateway settings, and antigravity-acp, stay print-only.
 				for _, n := range plan.Notes {
 					fmt.Fprintf(out, "Note: %s\n", n)
 				}
+				if hasGroupNote {
+					fmt.Fprintln(out, ms.note("Groups"))
+				}
 				fmt.Fprintln(out, "\nStill to do by hand:")
 				for _, r := range plan.Remaining {
 					fmt.Fprintf(out, "  - %s\n", r)
@@ -532,6 +569,9 @@ antigravity's model and gateway settings, and antigravity-acp, stay print-only.
 				return nil
 			}
 			spRenderConnect(cmd.OutOrStdout(), c)
+			if hasGroupNote {
+				fmt.Fprintln(cmd.OutOrStdout(), "\n"+ms.note("Groups"))
+			}
 			if hint := connectWriteHint(args[0], client); hint != "" {
 				fmt.Fprintln(cmd.OutOrStdout(), "\n"+hint)
 			}
@@ -539,6 +579,8 @@ antigravity's model and gateway settings, and antigravity-acp, stay print-only.
 		},
 	}
 	cmd.Flags().StringVar(&client, "client", "generic", "Client profile ID, gemini-cli, branchyard, or generic")
+	cmd.Flags().StringVar(&group, "group", "", "Preview effective models and snippets for one verified group (operator preview; cannot combine with --write)")
+	cmd.Flags().StringVar(&groupProvider, "group-provider", "", groupProviderHelp)
 	wf.bind(cmd)
 	return cmd
 }

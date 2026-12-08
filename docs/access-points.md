@@ -100,7 +100,7 @@ and expose lists are not flags: use `aiplex access-points apply -f <file>` for t
 | `id` | `[A-Za-z0-9._-]`, 1 to 128 characters, starting with a letter or digit. It must equal the resource ID. |
 | `caller_kinds` | One to three of `agent`, `user`, `client`. Unknown kinds are rejected. |
 | `subjects` | Narrows who may call. An empty block admits every caller of an allowed kind. See [admission](#admission). |
-| `models[]` | `name` is the client-facing name, `surface_ref` a saved model surface, `native_model` the model the surface lists. Names are unique. Instead of `surface_ref`/`native_model`, a model can list `backends` (surface and native model pairs, with optional `weight` and `priority`) and a `routing` block for retry, fallback, circuit breakers and cost-aware ordering; `cache` turns on the exact-match response cache. Every backend must serve the same client wires natively. See [reliability and routing](reliability-and-routing.md). |
+| `models[]` | `name` is the client-facing name, `surface_ref` a saved model surface, `native_model` the model the surface lists. Names are unique. An optional top-level `bridge` translates supported client/provider wire formats. Instead of `surface_ref`/`native_model`, a model can list `backends` (surface and native model pairs, with optional per-backend `bridge`, `weight`, and `priority`) and a `routing` block for retry, fallback, circuit breakers, cost-aware ordering, and `routing.affinity` (`mode: "prefix_hash"`, `max_prefix_bytes`); `cache` turns on the exact-match response cache. All backends must share a common effective client wire set after optional `bridge` translation. See [reliability and routing](reliability-and-routing.md) and [model surfaces](model-surfaces.md). |
 | `tools[]` | `connection_ref` names a saved tool connection. `expose` is an optional list of tool names or prefixes ending in `*`. Omitted means every tool the connection permits. `rules` is an optional list of [policy rules](tool-policy-rules.md) for calls through this access point; they run in addition to the connection's own rules, so an access point can only add restrictions. Rules are compiled when the access point is saved. |
 | `skills[]` | `instance_ref` names a deployed skill instance. Requires the `skillsplex` module. |
 | `agents[]` | `name` is the client-facing agent name and `connection_ref` names a saved native cloud agent connection (`agent-connection`, including `google-gemini-enterprise` and Vertex Reasoning Engines). Requires the `a2aplex` module. |
@@ -164,11 +164,13 @@ caller's own bearer token. A request without a verified identity is refused.
 | `GET /ws/google.cloud.aiplatform.v1.LlmBidiService/BidiGenerateContent?model={model}` (WebSocket upgrade) | Gemini Live (Vertex Live) | Query. See [WebSocket sessions](#websocket-sessions). |
 | `GET /v1/models` | OpenAI-shaped list | Anthropic-shaped when the request carries `anthropic-version`. Only models the caller may use. |
 | `GET /v1beta/models` | Google GenAI list | Only models reachable through that protocol. |
-| `POST /mcp` | MCP Streamable HTTP | Aggregates every exposed tool as `{connection}__{tool}`. See [aggregate tools/list](#aggregate-toolslist). |
-| `POST /mcp/{connection}` | MCP Streamable HTTP | One connection, with original tool names. |
+| `POST /mcp`, `DELETE /mcp` | MCP Streamable HTTP | Aggregates every exposed tool as `{connection}__{tool}`, runs `schema_pin` verification on `tools/list` (`TOOL_SCHEMA_DRIFT`), and manages durable `MCP-Session-Id` lifecycle (`DELETE` returns `204` when `ResourceSessionStore` is wired; omits header for stateless `405`). Primitive `resources/*` and `prompts/*` remain `METHOD_NOT_FOUND` on the aggregate route. See [aggregate tools/list](#aggregate-toolslist). |
+| `POST /mcp/{connection}`, `DELETE /mcp/{connection}` | MCP Streamable HTTP | Single connection with original tool names, `schema_pin` verification (`TOOL_SCHEMA_DRIFT`), durable `MCP-Session-Id` (`ResourceSessionStore`, `DELETE` revocation), and governed `resources/list`, `resources/read`, `resources/templates/list`, `prompts/list`, and `prompts/get` primitives. |
 | `GET /v0.1/servers` | MCP registry listing | For clients that take a catalog URL. Served in the MCP Registry response shape (`servers[]` of `{server, _meta}`, `metadata.count`; server.json schema 2025-12-11) next to the AIPlex catalog members (`templates`, `total`, `page`, `page_size`). See [MCP Registry import](mcp-registry-import.md#related-the-access-points-own-registry-shaped-listing). |
 | `GET /skills`, `POST /skills`, `GET /skills/{id}/bundle`, `GET /skills/{id}/trust`, `POST /skills/{id}/versions`, `PUT /skills/{id}/shares`, `POST /skills/{id}/fork` | Skill manifests & shared bundles | Lists exposed deployed skill servers alongside `shared_skills[]` filtered by caller sharing grants, `min_skill_trust_tier` and `skill_rules`; pulls digest-verified `SKILL.md` bundles (`403 SHARE_ACCESS_DENIED` or `TRUST_POLICY_DENIED` when refused) and records `plane=skillsplex` usage. Requires `skillsplex`. |
 | `GET /agents`, `POST /agents/{agent}/invoke`, `GET /agents/{agent}/trust`, `POST /agents/shared`, `POST /agents/shared/{id}/versions`, `PUT /agents/shared/{id}/shares`, `POST /agents/shared/{id}/fork` | Native cloud & shared agents | Lists and invokes exposed `agents[]` connections and visible `shared_agents[]` under access-point admission, `min_agent_trust_tier`, `agent_rules`, pinned skill trust gates, project/label attribution, and QuotaPlex budgets. Requires `a2aplex`. |
+| `GET /.well-known/agent.json` | A2A Agent Card | Caller-filtered, secret-free `AgentCard` combining visible `shared_agents[]` and admitted `agents[]` on this access point (`url` points to `<PublicURL>/ap/{id}/a2a`; never exposes credentials, `identity_ref`, `secret_ref`, or upstream endpoints). Requires `a2aplex`. See [Open A2A protocol gateway](a2a-skills-audit.md#open-a2a-protocol-gateway-well-knownagentjson-and-a2aagent). |
+| `POST /a2a/{agent}` | Open A2A JSON-RPC 2.0 | Strict JSON-RPC 2.0 gateway (`tasks/send`, `tasks/sendSubscribe` with bounded terminal-validated SSE, `tasks/get`, `tasks/cancel`) against `ProviderA2A` (`"a2a"`) connections or `SharedAgent` targets, enforcing `ResourceTaskStore` CAS ownership (`a2a-task-owner`), `AccessPolicy`, sharing grants, trust rules, and `a2a:agent:{id}:{op}` scopes. Requires `a2aplex`. |
 | `GET /.well-known/oauth-protected-resource`, `…/mcp`, `…/mcp/{connection}` | RFC 9728 metadata | Public. Points at the operator's authorization server. |
 
 Batch and file operations (`/v1/batches`, `/v1/files`, `/v1/messages/batches`,
@@ -238,10 +240,7 @@ described in [reliability and routing](reliability-and-routing.md): each attempt
 pass through this same path for one backend, with that backend's grants, capacity
 admission, quota lease and credential.
 
-A model is reachable through a protocol only when its surface speaks that protocol
-natively. There is no cross-protocol translation. A request that uses a protocol the
-surface does not serve returns `400 PROTOCOL_MISMATCH` in that protocol's own error
-shape, and the message lists the paths that do serve the model.
+A model is reachable through a protocol when its surface speaks that protocol natively or when an opt-in cross-protocol `bridge` is configured on the model (`AccessPointModel.bridge`) or individually per routed backend (`backends[].bridge` — `genai-to-anthropic`, `openai-chat-to-anthropic`, `anthropic-to-openai-chat`, or `anthropic-to-genai`; see [model surfaces](model-surfaces.md)). A request that uses a wire protocol outside the model's effective client wire set returns `400 PROTOCOL_MISMATCH` in that protocol's own error shape, and the message lists the paths that do serve the model.
 
 ### Admission is not a grant
 
@@ -274,13 +273,17 @@ missing grants gets `403` in the wire's own error shape (`permission_error` on O
 wires), and the message names every missing grant and the command above with the caller's
 principal ID. A caller that is not admitted does not get that message: it gets the same answer
 as before, which does not say whether the access point exists. `GET /v1/models` lists only models
-the caller holds `llm:model:{model}` for; it does not check the surface grant.
+the caller holds `llm:model:{model}` for and that are not unconditionally denied by [access policies](access-policies.md); it does not check the surface grant.
+
+Access points also enforce the tenant, access-point, and surface [access-policy](access-policies.md) stack fail closed before quota or dispatch (`403 ACCESS_POLICY_DENIED`, or `503 ACCESS_POLICY_UNAVAILABLE` when policy state or required group membership cannot be verified). ClientPlex registrations can also reference an access point directly as `destination_ref` (`/ap/{id}`).
 
 Other model errors:
 
 | Status and code | Meaning |
 | --- | --- |
 | `403 permission_denied` | The caller is admitted but lacks a model, surface or agent grant. The message lists them. |
+| `403 ACCESS_POLICY_DENIED` | A tenant, access-point, or model-surface `access-policy` rule denied the request. |
+| `503 ACCESS_POLICY_UNAVAILABLE` | Access policies could not be read/evaluated, or verified group membership is unavailable for a group-targeted rule. |
 | `404 MODEL_NOT_FOUND` | The model is not in the access point, or the caller may not use it. For a caller the access point admitted, the refusal is recorded in the usage ledger: status `error`, `error_class` `model_not_found`, operation `unknown-model`, the requested name as `model_id` (control characters dropped, at most 128 characters), no usage and no cost. A caller the access point does not admit, or that is not authenticated, gets its refusal with no ledger record, so strangers cannot fill the ledger. |
 | `404 UNSUPPORTED_OPERATION` | A GenAI operation that the surface does not implement. |
 | `503 SURFACE_UNAVAILABLE` | The surface cannot be resolved right now. |
@@ -466,9 +469,13 @@ upstream credential and the usage ledger. See
 [tool connection auth](tool-connection-auth.md) and
 [policy rules on tool calls](tool-policy-rules.md).
 
-The MCP endpoints accept `POST` only (other methods return `405`). The body must be
-`application/json`. Browser origins are checked against the public URL's own origin
-and against `CONSOLE_ORIGINS`. A value of `*` in `CONSOLE_ORIGINS` accepts any origin.
+The MCP endpoints accept `POST` for JSON-RPC 2.0 requests and, when durable session state (`ResourceSessionStore`, kind `mcp-session`, default 30m TTL, max 4096 sessions) is wired, accept `DELETE` with `MCP-Session-Id` to revoke the session (`204 No Content`). When no session store is configured and `MCP-Session-Id` is omitted, stateless `POST`-only behavior is preserved (other methods return `405`). The `POST` body must be `application/json`. Browser origins are checked against the public URL's own origin and against `CONSOLE_ORIGINS`. A value of `*` in `CONSOLE_ORIGINS` accepts any origin.
+
+### Durable sessions (`MCP-Session-Id`), schema pinning (`schema_pin`), and primitives
+
+- **Ownership-bound sessions (`ResourceSessionStore`)**: `initialize` mints an `MCP-Session-Id` bound to `(tenant_id, principal_id, actor_id, access_point_id, connection_id)` (`_aggregate` on `POST /mcp`). Subsequent requests verify ownership and touch TTL via optimistic CAS (`Touch`); cross-tenant, cross-principal, cross-actor, or cross-connection session reuse fails closed with `403 SESSION_FORBIDDEN`, expired sessions return `401 SESSION_EXPIRED`, and revoked or missing sessions return `404 SESSION_NOT_FOUND`.
+- **Tool schema pinning (`tool-connection.schema_pin`)**: an optional `SchemaPinPolicy` (`mode`: `"enforce"` or `"audit"`, `pins`: up to 4096 `tool -> sha256:<64-hex>` digests of canonical `{name, description, inputSchema, annotations}`). When `"enforce"` is configured, any modified or unpinned tool returned by `tools/list` fails closed with `502 TOOL_SCHEMA_DRIFT` (`mode: "enforce"` requires a non-empty `pins` map). Both `"enforce"` and `"audit"` emit content-free `tool.schema_drift` alerts on mismatch.
+- **Governed MCP primitives (`resources/*` and `prompts/*`)**: on single-connection endpoints (`POST /ap/{id}/mcp/{connection}` and `POST /api/v1/tools/connections/{id}/mcp`), AIPlex supports `resources/list`, `resources/read`, `resources/templates/list`, `prompts/list`, and `prompts/get` (`MaxPrimitiveBodyBytes = 1 MiB`, duplicate JSON keys and batches rejected, `resources/read` URIs capped at `2048` bytes and blocked against `javascript:`/`vbscript:` schemes, userinfo, backslashes, and control characters). Every primitive request checks scopes (`mcp:resources:*`, `mcp:resources:list`, `mcp:resources:read`, `mcp:prompts:*`, `mcp:prompts:list`, `mcp:prompts:get`, or `mcp:tools:{allowed}` / `mcp:tools:*`), compiled `AccessPolicy`, QuotaPlex prepare/settle, and `UsageLedger` recording. Aggregate `POST /ap/{id}/mcp` leaves primitive methods returning `METHOD_NOT_FOUND`.
 
 Protocol versions implemented:
 
@@ -775,6 +782,7 @@ connection: `TestWebSocketUpgradeCarriesTheRequestIDs`).
 | Model routes | Model-less operation: ambiguous or unowned | 400, 404, 409 | `AMBIGUOUS_SURFACE`, `NOT_FOUND`, `AMBIGUOUS_RESOURCE` |
 | Routed models | No backend could be asked (breakers open, deadline) | 503 | `NO_BACKEND_AVAILABLE` |
 | Managed model path | Missing grant: operation, shared listing (body code `permission_denied` with the missing grants named) | 403 | `ACTION_DENIED` |
+| Managed model path | Unified access-policy denial (`access-policy`) or unverified group/store policy state | 403, 503 | `ACCESS_POLICY_DENIED`, `ACCESS_POLICY_UNAVAILABLE` |
 | Managed model path | Model not on the surface's list; resource ownership; other denied resource or model; context mismatch | 403 | `MODEL_NOT_ALLOWED`, `RESOURCE_FORBIDDEN`, `FORBIDDEN` |
 | Managed model path | Verified context missing; unsupported operation; invalid body, identifier or upstream request | 401, 404, 400 | `UNAUTHENTICATED`, `UNSUPPORTED_OPERATION`, `INVALID_REQUEST` |
 | Managed model path | Request hook refused, could not decide, policies unavailable; backend body mismatch (body code in lower case) | 403, 503 | `HOOK_DENIED`, `HOOK_UNAVAILABLE`, `HOOK_POLICY_UNAVAILABLE`, `ROUTE_BODY_MISMATCH` |
@@ -784,11 +792,11 @@ connection: `TestWebSocketUpgradeCarriesTheRequestIDs`).
 | Managed model path | Credential, network, live or execution control unavailable | 503 | `CREDENTIAL_UNAVAILABLE`, `NETWORK_PROFILE_UNAVAILABLE`, `CREDENTIAL_DESTINATION_DENIED`, `NETWORK_UNAVAILABLE`, `LIVE_UNAVAILABLE`, `EXECUTION_UNAVAILABLE`, `UPLOAD_UNAVAILABLE` |
 | Managed model path | Provider unreachable, redirected, or its answer too large, invalid or not acknowledged; ownership or batch not recorded. A routed model whose held provider error is over the 1 MiB retained bound is also `UPSTREAM_RESPONSE_TOO_LARGE`, with the provider's status | 502 | `UPSTREAM_UNAVAILABLE`, `UPSTREAM_REDIRECT_REFUSED`, `UPSTREAM_RESPONSE_TOO_LARGE`, `UPSTREAM_RESPONSE_INVALID`, `UPSTREAM_RESPONSE_UNACKNOWLEDGED`, `OWNERSHIP_UNAVAILABLE`, `BATCH_UNAVAILABLE` |
 | WebSocket | Handshake refused | 4xx | `WEBSOCKET_HANDSHAKE_REFUSED` |
-| MCP | Not POST; origin; content type; body too large; invalid JSON-RPC, id or version; module disabled; connection not exposed | 405, 403, 415, 413, 400, 404 | `METHOD_NOT_ALLOWED`, `ORIGIN_NOT_ALLOWED`, `UNSUPPORTED_MEDIA_TYPE`, `REQUEST_TOO_LARGE`, `INVALID_REQUEST`, `UNSUPPORTED_PROTOCOL_VERSION`, `MODULE_DISABLED`, `NOT_FOUND` |
-| MCP (HTTP 200 JSON-RPC errors) | Unknown method; invalid params; QoS without quota; listing unavailable | 200 | `METHOD_NOT_FOUND`, `INVALID_PARAMS`, `QUOTA_UNAVAILABLE`, `TOOL_LISTING_UNAVAILABLE` |
-| MCP tools | A governed denial: grant, connection policy, tool policy, hook (the reason in upper case, for example `SCOPE`, `HOOK_DENIED`, `TOOL_POLICY_DENIED`) | 200, 403 | the denial's reason |
+| MCP | Not POST/DELETE; origin; content type; body too large; invalid JSON-RPC, id or version; module disabled; connection not exposed; schema pin drift; session error | 405, 403, 415, 413, 400, 401, 404, 502, 503 | `METHOD_NOT_ALLOWED`, `ORIGIN_NOT_ALLOWED`, `UNSUPPORTED_MEDIA_TYPE`, `REQUEST_TOO_LARGE`, `INVALID_REQUEST`, `UNSUPPORTED_PROTOCOL_VERSION`, `MODULE_DISABLED`, `NOT_FOUND`, `TOOL_SCHEMA_DRIFT`, `SESSION_FORBIDDEN`, `SESSION_EXPIRED`, `SESSION_NOT_FOUND`, `SESSION_UNAVAILABLE` |
+| MCP (HTTP 200 JSON-RPC errors) | Unknown method (including `resources/*`/`prompts/*` on aggregate `/mcp`); invalid params; QoS without quota; listing unavailable | 200 | `METHOD_NOT_FOUND`, `INVALID_PARAMS`, `QUOTA_UNAVAILABLE`, `TOOL_LISTING_UNAVAILABLE` |
+| MCP tools | A governed denial: grant, connection policy, tool policy, unified access policy, hook (the reason in upper case, for example `SCOPE`, `HOOK_DENIED`, `TOOL_POLICY_DENIED`, `ACCESS_POLICY_DENIED`) | 200, 403 | the denial's reason |
 | MCP tools | Tool quota, configuration, upstream unavailable or invalid, credential unavailable, bad request (an answer of the managed tool path that has no code of its own is `TOOL_CALL_FAILED`). Failed `tools/call` send and invalid-response errors also report `dispatch` (`not_sent`, `unknown` with `may_still_be_running: true` and `automatic_retry: false` and no `Retry-After`, or `responded` with `automatic_retry: false`): top-level JSON fields on `POST /api/v1/mcp/connections/{id}/invoke` (`502`/`503`/status), and JSON-RPC `error.data` fields on `POST /ap/{id}/mcp` (`200`) | 200 (`/ap/{id}/mcp`), 502/503 (`/api/v1/mcp/connections/{id}/invoke`) | `QUOTA_*`, `TOOL_CONFIGURATION_UNAVAILABLE`, `UPSTREAM_UNAVAILABLE`, `UPSTREAM_RESPONSE_INVALID`, `CREDENTIAL_UNAVAILABLE`, `INVALID_REQUEST`, `TOOL_CALL_FAILED` |
-| Discovery & shared skills/agents | `/v0.1/servers`, `/skills` and `/agents` use the gate rows above, plus `MODULE_DISABLED`; shared skill bundle pulls and agent invocations return `403` when caller sharing grants (`SHARE_ACCESS_DENIED`) or access-point trust / CEL rules (`TRUST_POLICY_DENIED`) refuse; protected-resource metadata under `/ap/{id}/.well-known/...` with a bad id or no configuration returns `404` | 403, 404 | `SHARE_ACCESS_DENIED`, `TRUST_POLICY_DENIED`, `NOT_FOUND`, `NOT_CONFIGURED` |
+| Discovery, shared skills/agents & A2A gateway | `/v0.1/servers`, `/skills`, `/agents`, `/.well-known/agent.json` and `/a2a/{agent}` use the gate rows above, plus `MODULE_DISABLED`; shared skill bundle pulls and agent invocations return `403` or `503` when caller sharing grants (`SHARE_ACCESS_DENIED`), access-point trust / CEL rules (`TRUST_POLICY_DENIED`), or unified access policies (`ACCESS_POLICY_DENIED`, `ACCESS_POLICY_UNAVAILABLE`) refuse; A2A task ownership and JSON-RPC checks return `TASK_FORBIDDEN`, `TASK_NOT_FOUND`, `TASK_EXPIRED`, `TASK_STORE_FULL`, `UNSUPPORTED_A2A_METHOD`, `INVALID_TASK`, `A2A_STREAM_INVALID`, `AGENT_INVOKE_FAILED`; protected-resource metadata under `/ap/{id}/.well-known/...` with a bad id or no configuration returns `404` | 400, 403, 404, 410, 502, 503 | `SHARE_ACCESS_DENIED`, `TRUST_POLICY_DENIED`, `ACCESS_POLICY_DENIED`, `ACCESS_POLICY_UNAVAILABLE`, `TASK_FORBIDDEN`, `TASK_NOT_FOUND`, `TASK_EXPIRED`, `TASK_STORE_FULL`, `UNSUPPORTED_A2A_METHOD`, `INVALID_TASK`, `A2A_STREAM_INVALID`, `AGENT_INVOKE_FAILED`, `NOT_FOUND`, `NOT_CONFIGURED` |
 
 The provider's own errors (the provider answered `400`, `429`, `500` and so on) are relayed as they
 are and carry no code, including a plain-text provider error that AIPlex renders in the caller's
@@ -797,8 +805,10 @@ answer that is finally delivered, with that answer's header or none.
 
 ## Limits
 
-- No cross-protocol translation. A model is reachable only through the wire protocols
-  its surface speaks natively.
+- Cross-protocol translation is strictly opt-in (`AccessPointModel.bridge` or per-backend
+  `backends[].bridge` for `genai-to-anthropic`, `openai-chat-to-anthropic`,
+  `anthropic-to-openai-chat`, and `anthropic-to-genai`); models without a compatible
+  bridge are reachable only through the wire protocols their surface speaks natively.
 - Access points do not intercept traffic that bypasses them. Envoy routes, direct
   provider calls and other paths are unaffected.
 - A client ID from a public OAuth client is attribution only. Do not use it as the sole
@@ -823,3 +833,10 @@ answer that is finally delivered, with that answer's header or none.
   or the client facade. See [model batches](model-batches.md).
 - The aggregate `tools/list` is bounded. It is not a complete listing when the result carries
   a truncation marker. See [aggregate tools/list](#aggregate-toolslist).
+- Bounded protocol limits: durable MCP sessions cap at `4096` entries (`30m` default TTL),
+  `schema_pin` caps at `4096` tool pins, `resources/read` URIs cap at `2048` bytes (no
+  `javascript:`/`vbscript:`/userinfo), A2A `AgentCard` parsing caps at `256 KiB` / `64`
+  skills, A2A JSON-RPC requests cap at `8 MiB` / JSON depth `64`, A2A task ownership caps
+  at `16384` records (`24h` default TTL), and `tasks/sendSubscribe` SSE streams cap at
+  `8 MiB`, `4096` events, and `5m`. All MCP/A2A/bridged-routing tests ran against hermetic
+  mocks in CI; live third-party MCP/A2A servers and vendor endpoints were not executed.

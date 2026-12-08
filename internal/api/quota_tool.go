@@ -6,12 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/internal/connections"
+	"github.com/vamsiramakrishnan/aiplex/pkg/accesspolicy"
 	"github.com/vamsiramakrishnan/aiplex/pkg/contracts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/endpointpolicy"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
@@ -20,6 +23,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/telemetry"
 	"github.com/vamsiramakrishnan/aiplex/pkg/toolauth"
 	"github.com/vamsiramakrishnan/aiplex/pkg/toolexec"
+	"github.com/vamsiramakrishnan/aiplex/pkg/toolpolicy"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 )
 
@@ -110,6 +114,7 @@ func (h *ConnectedHandler) NativeTool(w http.ResponseWriter, r *http.Request) {
 	id := idParam(r)
 	w, r, usage := h.beginUsage(w, r, tenant, usageledger.PlaneMCP, id)
 	defer usage.finish()
+	r = r.WithContext(withAlertSink(r.Context(), h.alertSink()))
 	record, err := h.Store.Get(r.Context(), tenant, "tool-connection", id)
 	if err != nil {
 		resourceError(w, r, err)
@@ -125,6 +130,21 @@ func (h *ConnectedHandler) NativeTool(w http.ResponseWriter, r *http.Request) {
 		Error(w, r, 503, "TOOL_CONFIGURATION_UNAVAILABLE", "tool execution prerequisites are unavailable")
 		return
 	}
+	var rawBody []byte
+	var primReq toolexec.PrimitiveRequest
+	var isNonCallPrimitive bool
+	if r.Method == http.MethodPost && r.Body != nil {
+		const maxToolBody = 1 << 20
+		rawBody, _ = io.ReadAll(io.LimitReader(r.Body, maxToolBody+1))
+		r.Body = io.NopCloser(bytes.NewReader(rawBody))
+		r.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(rawBody)), nil }
+		if len(rawBody) <= maxToolBody {
+			if parsed, pErr := toolexec.ParsePrimitiveRequest(rawBody); pErr == nil && isGovernedNonCallPrimitive(parsed.Method) {
+				primReq = parsed
+				isNonCallPrimitive = true
+			}
+		}
+	}
 	config := *connection.Execution
 	client := h.Runtime.Streaming
 	if client == nil {
@@ -136,7 +156,7 @@ func (h *ConnectedHandler) NativeTool(w http.ResponseWriter, r *http.Request) {
 	client = telemetry.Client(client)
 	requestedTool := ""
 	opts := toolexec.Options{HTTPClient: client, TokenSource: toolexec.TokenSourceFunc(func(ctx context.Context) (string, error) {
-		return h.Runtime.Token(outboundTokenContext(ctx, r), tenant, config.IdentityRef)
+		return h.Runtime.Token(outboundTokenContextWithTenant(ctx, r, tenant), tenant, config.IdentityRef)
 	}), Context: func(req *http.Request) (contracts.RequestContext, error) { return h.trusted(req, id) }, Authorize: func(ctx context.Context, _ contracts.RequestContext, _ toolexec.Connection, request toolexec.Request) error {
 		requestedTool = request.Name
 		return h.authorizeCurrent(ctx, r, "mcp:tools:"+request.Name)
@@ -184,6 +204,23 @@ func (h *ConnectedHandler) NativeTool(w http.ResponseWriter, r *http.Request) {
 		Error(w, r, 503, "TOOL_CONFIGURATION_UNAVAILABLE", "tool execution prerequisites are unavailable")
 		return
 	}
+	if connection.SchemaPin != nil {
+		opts.SchemaPin = connection.SchemaPin.Clone()
+		opts.OnSchemaDrift = func(ctx context.Context, _ toolexec.Connection, drifts []toolexec.SchemaDrift) {
+			sink := h.alertSink()
+			for _, d := range drifts {
+				emitToolSchemaDriftAlert(sink, tenant, id, d.ToolName, d.Kind)
+			}
+		}
+	}
+	if h.MCPSessions != nil {
+		opts.Sessions = h.MCPSessions
+		opts.Now = h.now
+		if call := accessPointCallFrom(r.Context()); call != nil && call.ID != "" {
+			apID := call.ID
+			opts.AccessPointID = func(*http.Request) string { return apID }
+		}
+	}
 	if h.Quota != nil {
 		opts.Prepare = h.ToolExecutionPreparer(r, record, connection)
 	}
@@ -197,12 +234,297 @@ func (h *ConnectedHandler) NativeTool(w http.ResponseWriter, r *http.Request) {
 	usage.instrumentTool(&opts)
 	h.installToolRules(r, tenant, record, connection, &opts, usage)
 	h.installToolHooks(r, tenant, id, &opts, usage)
+	if origAuthorize := opts.Authorize; origAuthorize != nil {
+		opts.Authorize = func(ctx context.Context, trusted contracts.RequestContext, conn toolexec.Connection, req toolexec.Request) error {
+			err := origAuthorize(ctx, trusted, conn, req)
+			if err != nil {
+				var d *toolexec.Denial
+				if errors.As(err, &d) && d.Reason == "access_policy_denied" {
+					reason := "access_policy_denied"
+					if d.Rule != "" {
+						reason = "rule:" + d.Rule
+					}
+					emitPolicyDenialAlert(h.alertSink(), tenant, accesspolicy.PlaneTool, id, reason)
+				}
+			}
+			return err
+		}
+	}
+	if !isNonCallPrimitive {
+		gateway, err := toolexec.NewGateway(config, opts)
+		if err != nil {
+			Error(w, r, 503, "TOOL_EXECUTION_UNAVAILABLE", "managed tool execution is unavailable")
+			return
+		}
+		gateway.ServeHTTP(w, r)
+		return
+	}
+
+	usage.set(func(rec *usageledger.Record) {
+		rec.Provider = "mcp"
+		rec.Operation = primReq.Method
+		if primReq.Name != "" {
+			rec.ToolName = primReq.Name
+		}
+	})
+	var authorizedContext contracts.RequestContext
+	var primLease execution.Lease
+	var prepOnce sync.Once
+	var prepErr error
+	opts.AuthorizePrimitive = func(ctx context.Context, trusted contracts.RequestContext, conn toolexec.Connection, req toolexec.PrimitiveRequest) error {
+		if err := h.authorizeMCPPrimitiveScope(ctx, r, connection, req); err != nil {
+			return err
+		}
+		if err := h.evaluateMCPPrimitiveAccessPolicy(ctx, r, tenant, connection, req, usage); err != nil {
+			return err
+		}
+		authorizedContext = trusted
+		return nil
+	}
+	origBefore := opts.BeforeDispatch
+	opts.BeforeDispatch = func(ctx context.Context) error {
+		if origBefore != nil {
+			if err := origBefore(ctx); err != nil {
+				return err
+			}
+		}
+		if opts.Prepare != nil {
+			prepOnce.Do(func() {
+				var rawLease execution.Lease
+				rawLease, prepErr = opts.Prepare(ctx, toolexec.Invocation{
+					Context:    authorizedContext,
+					Connection: config,
+					Request: toolexec.Request{
+						ID:   primReq.ID,
+						Name: primReq.Method,
+						Body: rawBody,
+					},
+					Headers: r.Header.Clone(),
+				})
+				if prepErr != nil {
+					return
+				}
+				primLease = usage.wrapLease(rawLease)
+				prepErr = primLease.BeforeDispatch(ctx)
+			})
+			if prepErr != nil {
+				return prepErr
+			}
+		}
+		return nil
+	}
 	gateway, err := toolexec.NewGateway(config, opts)
 	if err != nil {
 		Error(w, r, 503, "TOOL_EXECUTION_UNAVAILABLE", "managed tool execution is unavailable")
 		return
 	}
-	gateway.ServeHTTP(w, r)
+	sendCtx, connected := execution.ConnectionTrace(r.Context())
+	r = r.WithContext(sendCtx)
+	started := time.Now()
+	cw := &primitiveCaptureWriter{ResponseWriter: w}
+	gateway.ServePrimitiveHTTP(cw, r)
+	status := cw.status
+	if status == 0 {
+		status = http.StatusOK
+	}
+	durationMS := max(int64(0), time.Since(started).Milliseconds())
+	counters := map[string]int64{
+		"requests":                               1,
+		toolexec.CounterToolResponseBytes:        cw.bytes,
+		toolexec.CounterToolDurationMilliseconds: durationMS,
+	}
+	if primLease != nil {
+		if status >= 200 && status < 300 {
+			obsErr := primLease.Observe(r.Context(), execution.Observation{Source: "upstream", Counters: counters, Cumulative: true, Terminal: true})
+			if obsErr == nil {
+				_ = primLease.Finish(r.Context(), execution.Result{StatusCode: status, ResponseComplete: true, Terminal: true})
+			} else {
+				_ = primLease.Finish(r.Context(), execution.Result{StatusCode: status, Err: obsErr})
+			}
+		} else {
+			_ = primLease.Finish(r.Context(), execution.Result{
+				StatusCode: status,
+				NotSent:    !connected(),
+				Err:        fmt.Errorf("primitive failed with status %d", status),
+			})
+		}
+	} else if status >= 200 && status < 300 {
+		usage.observe(counters, true, "", true, "")
+	}
+}
+
+func isGovernedNonCallPrimitive(method string) bool {
+	switch method {
+	case toolexec.MethodResourcesList,
+		toolexec.MethodResourcesRead,
+		toolexec.MethodResourcesTemplatesList,
+		toolexec.MethodPromptsList,
+		toolexec.MethodPromptsGet:
+		return true
+	}
+	return false
+}
+
+func (h *ConnectedHandler) authorizeMCPPrimitiveScope(ctx context.Context, r *http.Request, connection ToolConnection, req toolexec.PrimitiveRequest) error {
+	scopes, err := h.currentScopes(ctx, r)
+	if err != nil {
+		var failure *execution.StatusError
+		if errors.As(err, &failure) {
+			return err
+		}
+		return &toolexec.Denial{Code: toolexec.RPCForbidden, Reason: "scope", Message: "current tool grant required"}
+	}
+	var directScopes []string
+	switch req.Method {
+	case toolexec.MethodResourcesList, toolexec.MethodResourcesTemplatesList:
+		directScopes = []string{"mcp:tools:*", "mcp:resources:*", "mcp:resources:list", "mcp:resources:read"}
+	case toolexec.MethodResourcesRead:
+		directScopes = []string{"mcp:tools:*", "mcp:resources:*", "mcp:resources:read"}
+	case toolexec.MethodPromptsList:
+		directScopes = []string{"mcp:tools:*", "mcp:prompts:*", "mcp:prompts:list", "mcp:prompts:get"}
+	case toolexec.MethodPromptsGet:
+		directScopes = []string{"mcp:tools:*", "mcp:prompts:*", "mcp:prompts:get"}
+	}
+	for _, s := range directScopes {
+		if scopeAllowed(scopes, s) {
+			return nil
+		}
+	}
+	if connection.Execution != nil {
+		for _, name := range connection.Execution.AllowedTools {
+			if connection.Tools != nil && !connection.Tools.Permits(name) {
+				continue
+			}
+			if scopeAllowed(scopes, "mcp:tools:"+name) {
+				return nil
+			}
+		}
+	}
+	return &toolexec.Denial{Code: toolexec.RPCForbidden, Reason: "scope", Message: "caller lacks grant for MCP primitive " + req.Method}
+}
+
+func primitiveAccessPolicyArgs(req toolexec.PrimitiveRequest) json.RawMessage {
+	payload := map[string]any{"method": req.Method}
+	if req.URI != "" {
+		payload["uri"] = req.URI
+	}
+	if req.Name != "" {
+		payload["name"] = req.Name
+	}
+	if req.Cursor != "" {
+		payload["cursor"] = req.Cursor
+	}
+	if len(req.Arguments) > 0 {
+		payload["arguments"] = req.Arguments
+	}
+	raw, _ := json.Marshal(payload)
+	return raw
+}
+
+func (h *ConnectedHandler) evaluateMCPPrimitiveAccessPolicy(ctx context.Context, r *http.Request, tenant string, connection ToolConnection, req toolexec.PrimitiveRequest, usage *usageCapture) error {
+	_, _, apID, rulesErr := h.rulesFor(r, connection)
+	policies, apPolErr := h.compiledAccessPolicies(ctx, tenant)
+	if rulesErr != nil {
+		usage.policyDecision(toolpolicy.ClassError, "")
+		telemetry.Metrics().RecordToolPolicy(ctx, "error")
+		return &toolexec.Denial{Code: toolexec.RPCForbidden, Reason: toolpolicy.ClassError, Message: "tool policy could not be evaluated; the call was refused"}
+	}
+	if apPolErr != nil {
+		usage.accessPolicyDecision("", "", "access_policy_unavailable")
+		telemetry.Metrics().RecordAccessPolicy(ctx, accesspolicy.PlaneTool, accesspolicy.ModeEnforce, "error")
+		return &toolexec.Denial{Code: toolexec.RPCForbidden, Reason: "access_policy_unavailable", Message: "access policy could not be evaluated; the call was refused"}
+	}
+	if len(policies) == 0 {
+		return nil
+	}
+	dec := accesspolicy.EvaluateCompiledStack(ctx, policies, accesspolicy.EvalInput{
+		Plane:       accesspolicy.PlaneTool,
+		Now:         time.Now().UTC(),
+		Caller:      h.accessPolicyCaller(r),
+		AccessPoint: accesspolicy.AccessPoint{ID: apID, Labels: accessPointLabels(r)},
+		Request: accesspolicy.RequestFacts{
+			TenantID: tenant,
+			Method:   r.Method,
+			Path:     r.URL.Path,
+			TraceID:  GetRequestID(ctx),
+		},
+		Tool: accesspolicy.ToolFacts{
+			ConnectionID: connection.ID,
+			Name:         req.Method,
+		},
+		Args: primitiveAccessPolicyArgs(req),
+	})
+	if len(dec.AuditHits) > 0 {
+		usage.accessPolicyAudit(dec.AuditHits)
+		for _, hit := range dec.AuditHits {
+			outcome := "deny"
+			if hit.Class == accesspolicy.ClassEvalError {
+				outcome = "error"
+			}
+			telemetry.Metrics().RecordAccessPolicy(ctx, accesspolicy.PlaneTool, accesspolicy.ModeAudit, outcome)
+		}
+	}
+	enforceEvaluated := dec.Evaluated - len(auditMatchedCount(dec.Matched))
+	if !dec.Allowed {
+		outcome := "deny"
+		class := "access_policy_denied"
+		if dec.Class == accesspolicy.ClassEvalError {
+			outcome = "error"
+			class = "access_policy_unavailable"
+		}
+		telemetry.Metrics().RecordAccessPolicy(ctx, accesspolicy.PlaneTool, accesspolicy.ModeEnforce, outcome)
+		usage.accessPolicyDecision(dec.PolicyID, dec.RuleID, class)
+		if class == "access_policy_denied" {
+			reason := "access_policy_denied"
+			if dec.RuleID != "" {
+				reason = "rule:" + dec.RuleID
+			}
+			emitPolicyDenialAlert(h.alertSink(), tenant, accesspolicy.PlaneTool, connection.ID, reason)
+		}
+		msg := dec.Message
+		if dec.Class == accesspolicy.ClassEvalError {
+			if dec.Reason == accesspolicy.ReasonGroupsUnknown {
+				msg = "verified group membership is required to evaluate access policy"
+			} else {
+				msg = "access policy could not be evaluated; the call was refused"
+			}
+		} else if msg == "" {
+			msg = "tool primitive denied by access policy"
+		}
+		return &toolexec.Denial{Code: toolexec.RPCForbidden, Reason: class, Message: msg, Rule: dec.RuleID}
+	}
+	if enforceEvaluated > 0 {
+		telemetry.Metrics().RecordAccessPolicy(ctx, accesspolicy.PlaneTool, accesspolicy.ModeEnforce, "allow")
+	}
+	return nil
+}
+
+type primitiveCaptureWriter struct {
+	http.ResponseWriter
+	status int
+	bytes  int64
+}
+
+func (w *primitiveCaptureWriter) WriteHeader(code int) {
+	if w.status == 0 {
+		w.status = code
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *primitiveCaptureWriter) Write(p []byte) (int, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	n, err := w.ResponseWriter.Write(p)
+	w.bytes += int64(n)
+	return n, err
+}
+
+func (w *primitiveCaptureWriter) Flush() {
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
 }
 
 func (h *ConnectedHandler) toolSessionKey(ctx context.Context, tenant string, record resources.Record, connection ToolConnection) (toolauth.SessionKey, error) {
@@ -226,8 +548,13 @@ func (h *ConnectedHandler) ToolExecutionPreparer(r *http.Request, record resourc
 		if err != nil {
 			return nil, err
 		}
+		operationID := "tools/call:" + in.Request.Name
+		isPrimitive := isGovernedNonCallPrimitive(in.Request.Name)
+		if isPrimitive {
+			operationID = in.Request.Name
+		}
 		endpoint, _ := url.Parse(connection.Execution.Endpoint)
-		return h.Quota.Prepare(ctx, r, QuotaInvocation{Context: in.Context, Plane: "mcplex", ResourceID: connection.ID, OperationID: "tools/call:" + in.Request.Name, Target: quotaplex.Target{Provider: "mcp"}, Method: http.MethodPost, Path: endpoint.EscapedPath(), RawQuery: endpoint.RawQuery, Body: in.Request.Body, Headers: in.Headers, Configuration: configuration, ToolMaxResponseBytes: connection.Execution.MaxResponseBytes, ToolMaxDurationMilliseconds: connection.Execution.MaxDurationSeconds * 1000, Reauthorize: func(recheck context.Context) error {
+		return h.Quota.Prepare(ctx, r, QuotaInvocation{Context: in.Context, Plane: "mcplex", ResourceID: connection.ID, OperationID: operationID, Target: quotaplex.Target{Provider: "mcp"}, Method: http.MethodPost, Path: endpoint.EscapedPath(), RawQuery: endpoint.RawQuery, Body: in.Request.Body, Headers: in.Headers, Configuration: configuration, ToolMaxResponseBytes: connection.Execution.MaxResponseBytes, ToolMaxDurationMilliseconds: connection.Execution.MaxDurationSeconds * 1000, Reauthorize: func(recheck context.Context) error {
 			current, err := h.Store.Get(recheck, in.Context.TenantID, "tool-connection", connection.ID)
 			if err != nil {
 				return &execution.StatusError{Status: 409, Code: "TOOL_CONFIGURATION_CHANGED", Message: "tool configuration changed"}
@@ -243,6 +570,9 @@ func (h *ConnectedHandler) ToolExecutionPreparer(r *http.Request, record resourc
 			now, err := json.Marshal(currentConfiguration)
 			if err != nil || !bytes.Equal(original, now) {
 				return &execution.StatusError{Status: 409, Code: "TOOL_CONFIGURATION_CHANGED", Message: "tool configuration changed"}
+			}
+			if isPrimitive {
+				return h.authorizeMCPPrimitiveScope(recheck, r, currentConnection, toolexec.PrimitiveRequest{Method: in.Request.Name})
 			}
 			return h.authorizeCurrent(recheck, r, "mcp:tools:"+in.Request.Name)
 		}})

@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/vamsiramakrishnan/aiplex/internal/connections"
+	"github.com/vamsiramakrishnan/aiplex/pkg/accesspolicy"
 	"github.com/vamsiramakrishnan/aiplex/pkg/cloudagents"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
@@ -31,6 +33,8 @@ func agentConnectionOperations(c cloudagents.Connection) []string {
 		return []string{"query", "stream-query"}
 	case cloudagents.GeminiEnterprise:
 		return []string{"assist", "stream-assist", "search", "answer", "converse"}
+	case cloudagents.ProviderA2A:
+		return []string{"send", "send-subscribe", "get", "cancel", "card"}
 	case cloudagents.BedrockAgent, cloudagents.AgentCoreRuntime:
 		return []string{"invoke"}
 	case cloudagents.FoundryAgent:
@@ -115,6 +119,17 @@ func (h *ConnectedHandler) AccessPointGenAITelemetry(w http.ResponseWriter, r *h
 		fail(w, r, http.StatusNotFound, "UNSUPPORTED_OPERATION", "unsupported GenAI operation")
 		return
 	}
+	if isCloudCodePAInferenceVerb(verb) || isCloudCodePAControlVerb(verb) {
+		candidates := h.findCloudCodePAOperationSurfaces(r.Context(), tenant, ap, r.Method, ver, verb)
+		if len(candidates) > 0 {
+			if isCloudCodePAInferenceVerb(verb) {
+				h.serveCloudCodePAInference(w, r, tenant, ap, call, ver, verb, candidates)
+				return
+			}
+			h.serveCloudCodePAControl(w, r, tenant, ap, call, verb, candidates)
+			return
+		}
+	}
 	if verb == "sendTelemetry" {
 		if ver == "v1main" {
 			fail(w, r, http.StatusNotFound, "UNSUPPORTED_OPERATION", "unsupported GenAI operation")
@@ -156,6 +171,214 @@ func (h *ConnectedHandler) AccessPointGenAITelemetry(w http.ResponseWriter, r *h
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	JSON(w, http.StatusOK, map[string]any{})
+}
+
+func isCloudCodePAInferenceVerb(verb string) bool {
+	switch verb {
+	case "generateContent", "streamGenerateContent", "completeCode", "generateCode":
+		return true
+	}
+	return false
+}
+
+func isCloudCodePAControlVerb(verb string) bool {
+	switch verb {
+	case "loadCodeAssist", "onboardUser", "retrieveUserQuota", "countTokens", "recordCodeAssistMetrics":
+		return true
+	}
+	return false
+}
+
+func (h *ConnectedHandler) findCloudCodePAOperationSurfaces(ctx context.Context, tenant string, ap AccessPoint, httpMethod, ver, verb string) []baicSurfaceCandidate {
+	if ver == "v1main" {
+		return nil
+	}
+	seenSurface := map[string]bool{}
+	var surfaceOrder []string
+	exposedBySurface := map[string][]string{}
+	seenModel := map[string]bool{}
+	for _, entry := range ap.Models {
+		for _, b := range entry.allBackends() {
+			if !seenSurface[b.SurfaceRef] {
+				seenSurface[b.SurfaceRef] = true
+				surfaceOrder = append(surfaceOrder, b.SurfaceRef)
+			}
+			key := b.SurfaceRef + "\x00" + b.NativeModel
+			if !seenModel[key] {
+				seenModel[key] = true
+				exposedBySurface[b.SurfaceRef] = append(exposedBySurface[b.SurfaceRef], b.NativeModel)
+			}
+		}
+	}
+	var candidates []baicSurfaceCandidate
+	for _, ref := range surfaceOrder {
+		conn, err := h.accessPointSurface(ctx, tenant, ref)
+		if err != nil || !conn.Surface.IsCloudCodePA() {
+			continue
+		}
+		if conn.Surface.APIVersion != "" && conn.Surface.APIVersion != ver {
+			continue
+		}
+		if conn.Surface.APIVersion == "" && ver != "v1internal" && ver != "v1alpha" && ver != "v1beta" {
+			continue
+		}
+		nativePath := "/" + ver + ":" + verb
+		if op, _, installed := conn.Surface.OperationFor(httpMethod, nativePath); installed {
+			var models []string
+			for _, rawModel := range exposedBySurface[ref] {
+				if modelID, mErr := conn.Surface.ModelID(rawModel); mErr == nil {
+					models = append(models, modelID)
+				}
+			}
+			if len(models) == 0 && len(conn.Surface.Models) > 0 {
+				models = append(models, conn.Surface.Models...)
+			}
+			candidates = append(candidates, baicSurfaceCandidate{
+				ref:           ref,
+				nativePath:    nativePath,
+				opID:          op.ID,
+				exposedModels: models,
+			})
+		}
+	}
+	return candidates
+}
+
+func (h *ConnectedHandler) serveCloudCodePAInference(w http.ResponseWriter, r *http.Request, tenant string, ap AccessPoint, call *accessPointCall, ver, verb string, candidates []baicSurfaceCandidate) {
+	fail := modelErrorWriter(WireCloudCodePA)
+	ctx, release, ok := h.Drain.Acquire(r.Context())
+	if !ok {
+		w.Header().Set("Retry-After", drainRetryAfterHeader)
+		fail(w, r, http.StatusServiceUnavailable, CodeServerDraining, drainRefusalMessage)
+		return
+	}
+	defer release()
+	r = r.WithContext(ctx)
+
+	maxBody := h.accessPointMaxModelBodyBytes(r.Context(), tenant, ap)
+	data, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
+	if err != nil || int64(len(data)) > maxBody {
+		fail(w, r, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", formatBodyLimitMessage(maxBody))
+		return
+	}
+	var name string
+	bodyHasModel := false
+	if parsed, mErr := bodyModel(data); mErr == nil {
+		name = strings.TrimPrefix(parsed, "models/")
+		bodyHasModel = true
+	} else {
+		var doc map[string]json.RawMessage
+		if json.Unmarshal(data, &doc) != nil || doc == nil {
+			fail(w, r, http.StatusBadRequest, "INVALID_REQUEST", "request body must be a JSON object")
+			return
+		}
+		if rawModel, hasModelField := doc["model"]; hasModelField && len(strings.TrimSpace(string(rawModel))) > 0 && strings.TrimSpace(string(rawModel)) != "null" {
+			fail(w, r, http.StatusBadRequest, "INVALID_REQUEST", mErr.Error())
+			return
+		}
+		if verb != "completeCode" && verb != "generateCode" {
+			fail(w, r, http.StatusBadRequest, "INVALID_REQUEST", mErr.Error())
+			return
+		}
+		candRefs := make(map[string]bool, len(candidates))
+		for _, cand := range candidates {
+			candRefs[cand.ref] = true
+		}
+		var matched []string
+		for _, entry := range ap.Models {
+			for _, b := range entry.allBackends() {
+				if candRefs[b.SurfaceRef] {
+					matched = append(matched, entry.Name)
+					break
+				}
+			}
+		}
+		if len(matched) != 1 {
+			fail(w, r, http.StatusBadRequest, "INVALID_REQUEST", "model is required")
+			return
+		}
+		name = matched[0]
+	}
+
+	var entry *AccessPointModel
+	for i := range ap.Models {
+		if ap.Models[i].Name == name {
+			entry = &ap.Models[i]
+		}
+	}
+	h.dispatchAccessPointModel(w, r, tenant, ap, call, fail, entry, accessPointClientRequest{
+		protocol:     WireCloudCodePA,
+		local:        "/" + ver + ":" + verb,
+		data:         data,
+		name:         name,
+		method:       verb,
+		bodyHasModel: bodyHasModel,
+	})
+}
+
+func (h *ConnectedHandler) serveCloudCodePAControl(w http.ResponseWriter, r *http.Request, tenant string, ap AccessPoint, call *accessPointCall, verb string, candidates []baicSurfaceCandidate) {
+	fail := modelErrorWriter(WireCloudCodePA)
+	ctx, release, ok := h.Drain.Acquire(r.Context())
+	if !ok {
+		w.Header().Set("Retry-After", drainRetryAfterHeader)
+		fail(w, r, http.StatusServiceUnavailable, CodeServerDraining, drainRefusalMessage)
+		return
+	}
+	defer release()
+	r = r.WithContext(ctx)
+
+	maxBody := h.maxControlBodyBytes()
+	data, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
+	if err != nil || int64(len(data)) > maxBody {
+		fail(w, r, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", "request body exceeds 1 MiB")
+		return
+	}
+	var forwardBody []byte
+	if len(data) > 0 {
+		forwardBody = data
+	}
+	if verb == "countTokens" && len(forwardBody) > 0 {
+		if requested, mErr := bodyModel(forwardBody); mErr == nil {
+			requested = strings.TrimPrefix(requested, "models/")
+			var entry *AccessPointModel
+			for i := range ap.Models {
+				if ap.Models[i].Name == requested {
+					entry = &ap.Models[i]
+					break
+				}
+			}
+			if entry == nil {
+				unknownModel(h, w, r, tenant, call, requested, fail)
+				return
+			}
+			var matchedPrimarySurface string
+			var matchedNative string
+			filtered := make([]baicSurfaceCandidate, 0, len(candidates))
+			for _, b := range entry.allBackends() {
+				for _, cand := range candidates {
+					if cand.ref == b.SurfaceRef {
+						if matchedPrimarySurface == "" {
+							matchedPrimarySurface = b.SurfaceRef
+							matchedNative = b.NativeModel
+						}
+						cand.exposedModels = []string{b.NativeModel}
+						filtered = append(filtered, cand)
+					}
+				}
+			}
+			if len(filtered) == 0 {
+				fail(w, r, http.StatusBadRequest, "PROTOCOL_MISMATCH", fmt.Sprintf("model %q is not served through %s", requested, WireCloudCodePA))
+				return
+			}
+			candidates = filtered
+			if requested != matchedNative && matchedNative != "" {
+				if rewritten, rErr := rewriteBodyModel(forwardBody, matchedNative); rErr == nil {
+					forwardBody = rewritten
+				}
+			}
+		}
+	}
+	h.serveBusinessAICodeControlCandidates(w, r, ap, call, candidates, forwardBody, fail)
 }
 
 func (h *ConnectedHandler) isTelemetryAckVerb(ap AccessPoint, verb string) bool {
@@ -291,6 +514,11 @@ func (h *ConnectedHandler) AccessPointListAgents(w http.ResponseWriter, r *http.
 		Error(w, r, http.StatusServiceUnavailable, "ACCESS_POINT_UNAVAILABLE", "access point agent policy rules are invalid")
 		return
 	}
+	compiledPolicies, err := h.compiledAccessPolicies(r.Context(), tenant)
+	if err != nil {
+		Error(w, r, http.StatusServiceUnavailable, "ACCESS_POLICY_UNAVAILABLE", "access policy evaluation unavailable")
+		return
+	}
 	filter, createdByKind, minTrustTier, err := parseAgentListFilter(r)
 	if err != nil {
 		Error(w, r, http.StatusBadRequest, "INVALID_FILTER", err.Error())
@@ -353,6 +581,15 @@ func (h *ConnectedHandler) AccessPointListAgents(w http.ResponseWriter, r *http.
 				continue
 			}
 		}
+		if !agentVisibleCompiledByAccessPolicy(r.Context(), compiledPolicies, tenant, caller, accesspolicy.AgentFacts{
+			ID:       entry.ConnectionRef,
+			Name:     entry.Name,
+			TenantID: tenant,
+			Protocol: string(conn.Provider),
+			Trust:    *accessPolicyTrustFacts(sum),
+		}, &ap, now) {
+			continue
+		}
 		agents = append(agents, map[string]any{
 			"id":         entry.Name,
 			"name":       entry.Name,
@@ -386,7 +623,10 @@ func (h *ConnectedHandler) AccessPointInvokeAgent(w http.ResponseWriter, r *http
 	if !ok {
 		return
 	}
-	r = r.WithContext(withAccessPointCall(r.Context(), call))
+	r = r.WithContext(withAccessPointCall(withAlertSink(r.Context(), h.alertSink()), call))
+	if identity := GetWIFIdentity(r.Context()); identity != nil && identity.PrincipalID != "" {
+		r = r.WithContext(connections.WithDelegatedPrincipal(r.Context(), tenant, identity.PrincipalID))
+	}
 	if !h.moduleEnabled("a2aplex") {
 		Error(w, r, http.StatusNotFound, "MODULE_DISABLED", "agent endpoints are disabled")
 		return
@@ -440,7 +680,7 @@ func (h *ConnectedHandler) AccessPointInvokeAgent(w http.ResponseWriter, r *http
 				writeAgentPlexError(w, r, tErr)
 				return
 			}
-			allowed, _, _, denyMsg := h.checkAgentTrustAndRules(
+			allowed, _, errClass, denyMsg := h.checkAgentTrustAndRules(
 				r.Context(),
 				caller,
 				entry.Name,
@@ -456,7 +696,8 @@ func (h *ConnectedHandler) AccessPointInvokeAgent(w http.ResponseWriter, r *http
 					Error(w, r, http.StatusForbidden, "ACTION_DENIED", "action grant required")
 					return
 				}
-				Error(w, r, http.StatusForbidden, "TRUST_POLICY_DENIED", denyMsg)
+				status, code := trustOrAccessPolicyHTTPError(errClass)
+				Error(w, r, status, code, denyMsg)
 				return
 			}
 			inner := delegateRequest(r, call, "/api/v1/a2a/connections/"+entry.ConnectionRef+"/invoke", entry.ConnectionRef, data)

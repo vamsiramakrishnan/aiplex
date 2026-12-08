@@ -96,7 +96,7 @@ export interface RoutingOutcome { at?: string; outcome?: string; upstream_status
 /** A backend's circuit breaker in the answering API process (routing.BreakerState). */
 export interface RoutingBreaker { state?: string; consecutive_failures?: number; opened_at?: string; half_open_at?: string; recent?: RoutingOutcome[] }
 /** One backend of a routed model, in routing order (RoutedBackendView). */
-export interface RoutedBackend { surface_ref?: string; native_model?: string; weight?: number; priority?: number; breaker?: RoutingBreaker }
+export interface RoutedBackend { surface_ref?: string; native_model?: string; bridge?: string; weight?: number; priority?: number; breaker?: RoutingBreaker }
 /** One routed model of an access point (RoutedModelView). */
 export interface RoutedModel { name?: string; strategy?: string; backends?: RoutedBackend[] }
 export interface ResponseCacheStats { entries?: number; bytes?: number; max_bytes?: number }

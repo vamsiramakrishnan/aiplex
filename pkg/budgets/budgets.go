@@ -63,6 +63,12 @@ const (
 	PartitionPerActor     = "per_actor"
 )
 
+// Counter scopes for partitioned budgets in an override_group.
+const (
+	CounterScopeBudget        = "budget"
+	CounterScopeOverrideGroup = "override_group"
+)
+
 // On-unknown-cost behaviours.
 const (
 	OnUnknownCostDeny         = "deny"
@@ -99,7 +105,10 @@ type Budget struct {
 	// higher precedence to supersede lower-precedence defaults in the same
 	// override_group.
 	OverrideGroup string `json:"override_group,omitempty"`
-	Precedence    int    `json:"precedence,omitempty"`
+	// CounterScope selects whether counters are isolated per budget ("budget",
+	// default) or shared across tiers in the same override_group ("override_group").
+	CounterScope string `json:"counter_scope,omitempty"`
+	Precedence   int    `json:"precedence,omitempty"`
 	// OnUnknownCost applies to cost budgets: deny (default) refuses a request
 	// whose cost cannot be computed; allow_and_flag admits it and counts it as
 	// unknown cost.
@@ -306,6 +315,14 @@ func (b Budget) IsPartitioned() bool {
 	return p == PartitionPerPrincipal || p == PartitionPerActor
 }
 
+// EffectiveCounterScope returns the normalized counter scope ("budget" or "override_group").
+func (b Budget) EffectiveCounterScope() string {
+	if b.CounterScope == CounterScopeOverrideGroup {
+		return CounterScopeOverrideGroup
+	}
+	return CounterScopeBudget
+}
+
 // Validate checks one specification on its own.
 func (b Budget) Validate() error {
 	if !idPattern.MatchString(b.ID) {
@@ -370,6 +387,15 @@ func (b Budget) Validate() error {
 		if b.Precedence < 0 || b.Precedence > MaxPrecedence {
 			return fieldErr("precedence", "precedence must be between 0 and %d", MaxPrecedence)
 		}
+	}
+	switch b.CounterScope {
+	case "", CounterScopeBudget:
+	case CounterScopeOverrideGroup:
+		if !b.IsPartitioned() || b.OverrideGroup == "" {
+			return fieldErr("counter_scope", "counter_scope %q requires partition per_principal or per_actor and a non-empty override_group", CounterScopeOverrideGroup)
+		}
+	default:
+		return fieldErr("counter_scope", "counter_scope must be budget or override_group")
 	}
 	m := b.Members
 	if len(m.Groups) > MaxMembers {
@@ -743,6 +769,15 @@ func FormatAmount(v int64, scale uint8) string {
 }
 
 func (b Budget) windowDraw(ws WindowSpec, idx int, scale uint8, scopeKey string, multi bool) (quotaplex.BudgetDraw, error) {
+	switch b.CounterScope {
+	case "", CounterScopeBudget:
+	case CounterScopeOverrideGroup:
+		if !b.IsPartitioned() || b.OverrideGroup == "" {
+			return quotaplex.BudgetDraw{}, fieldErr("counter_scope", "counter_scope %q requires partition per_principal or per_actor and a non-empty override_group", CounterScopeOverrideGroup)
+		}
+	default:
+		return quotaplex.BudgetDraw{}, fieldErr("counter_scope", "counter_scope must be budget or override_group")
+	}
 	prefix := "window"
 	limitPrefix := "limit/amount"
 	if multi {
@@ -764,6 +799,9 @@ func (b Budget) windowDraw(ws WindowSpec, idx int, scale uint8, scopeKey string,
 		Unit:       ws.Limit.Unit,
 		Period:     period,
 		Thresholds: b.EffectiveThresholds(),
+	}
+	if b.CounterScope == CounterScopeOverrideGroup {
+		d.CounterID = "override-group:" + b.OverrideGroup
 	}
 	if multi {
 		d.WindowID = ws.ID
@@ -824,8 +862,10 @@ type Tree struct {
 
 // NewTree validates a tenant's budgets together: parents must exist, there
 // must be no cycle, partitioned budgets cannot have children, the depth is
-// bounded, and a cost budget's currency must equal that of its nearest cost
-// ancestors (no cross-currency roll-up).
+// bounded, a cost budget's currency must equal that of its nearest cost
+// ancestors (no cross-currency roll-up), and override_group members sharing
+// counter_scope "override_group" must agree on partition, unit, currency,
+// and window structure.
 func NewTree(all []Budget) (*Tree, error) {
 	if len(all) > MaxPerTenant {
 		return nil, fmt.Errorf("a tenant has at most %d budgets", MaxPerTenant)
@@ -853,6 +893,7 @@ func NewTree(all []Budget) (*Tree, error) {
 	for id := range t.children {
 		sort.Strings(t.children[id])
 	}
+	overrideGroupMembers := map[string][]Budget{}
 	for _, b := range all {
 		depth, seen := 0, map[string]bool{}
 		for cur := b; ; {
@@ -878,8 +919,105 @@ func NewTree(all []Budget) (*Tree, error) {
 				}
 			}
 		}
+		switch b.CounterScope {
+		case "", CounterScopeBudget:
+		case CounterScopeOverrideGroup:
+			if !b.IsPartitioned() || b.OverrideGroup == "" {
+				return nil, fieldErr("counter_scope", "budget %q uses counter_scope %q without partitioned override_group", b.ID, CounterScopeOverrideGroup)
+			}
+			overrideGroupMembers[b.OverrideGroup] = append(overrideGroupMembers[b.OverrideGroup], b)
+		default:
+			return nil, fieldErr("counter_scope", "budget %q has invalid counter_scope %q", b.ID, b.CounterScope)
+		}
+	}
+	if len(overrideGroupMembers) > 0 {
+		groups := make([]string, 0, len(overrideGroupMembers))
+		for grp := range overrideGroupMembers {
+			groups = append(groups, grp)
+		}
+		sort.Strings(groups)
+		for _, grp := range groups {
+			members := overrideGroupMembers[grp]
+			sort.Slice(members, func(i, j int) bool { return members[i].ID < members[j].ID })
+			first := members[0]
+			for _, m := range members[1:] {
+				if m.EffectivePartition() != first.EffectivePartition() {
+					return nil, fieldErr("partition", "override_group %q budgets with counter_scope %q must share partition (%q is %s, %q is %s)", grp, CounterScopeOverrideGroup, first.ID, first.EffectivePartition(), m.ID, m.EffectivePartition())
+				}
+				if m.EffectiveUnit() != first.EffectiveUnit() {
+					return nil, fieldErr("limit/unit", "override_group %q budgets with counter_scope %q must share unit (%q is %s, %q is %s)", grp, CounterScopeOverrideGroup, first.ID, first.EffectiveUnit(), m.ID, m.EffectiveUnit())
+				}
+				if m.EffectiveCurrency() != first.EffectiveCurrency() {
+					return nil, fieldErr("limit/currency", "override_group %q budgets with counter_scope %q must share currency (%q is %s, %q is %s)", grp, CounterScopeOverrideGroup, first.ID, first.EffectiveCurrency(), m.ID, m.EffectiveCurrency())
+				}
+				if err := checkOverrideGroupWindowsMatch(grp, first, m); err != nil {
+					return nil, err
+				}
+			}
+		}
 	}
 	return t, nil
+}
+
+func checkOverrideGroupWindowsMatch(grp string, a, b Budget) error {
+	multiA, multiB := len(a.Windows) > 0, len(b.Windows) > 0
+	if multiA != multiB {
+		return fieldErr("windows", "override_group %q budgets with counter_scope %q must match single/multi-window form (%q vs %q)", grp, CounterScopeOverrideGroup, a.ID, b.ID)
+	}
+	aw, bw := a.EffectiveWindows(), b.EffectiveWindows()
+	if len(aw) != len(bw) {
+		return fieldErr("windows", "override_group %q budgets with counter_scope %q must have matching windows (%q vs %q)", grp, CounterScopeOverrideGroup, a.ID, b.ID)
+	}
+	if !multiA {
+		if !windowsHaveSameShape(a.Window, b.Window) {
+			return fieldErr("window", "override_group %q budgets with counter_scope %q must have matching window shape (%q vs %q)", grp, CounterScopeOverrideGroup, a.ID, b.ID)
+		}
+		return nil
+	}
+	byID := make(map[string]Window, len(aw))
+	for _, ws := range aw {
+		byID[ws.ID] = ws.Window
+	}
+	for _, ws := range bw {
+		wa, ok := byID[ws.ID]
+		if !ok {
+			return fieldErr("windows", "override_group %q budgets with counter_scope %q must share window ids (%q missing %q)", grp, CounterScopeOverrideGroup, a.ID, ws.ID)
+		}
+		if !windowsHaveSameShape(wa, ws.Window) {
+			return fieldErr("windows", "override_group %q budgets with counter_scope %q must have matching window %q (%q vs %q)", grp, CounterScopeOverrideGroup, ws.ID, a.ID, b.ID)
+		}
+	}
+	return nil
+}
+
+func windowsHaveSameShape(wa, wb Window) bool {
+	if windowIsZero(wa) && windowIsZero(wb) {
+		return true
+	}
+	pa, errA := windowToPeriod(wa, "window", false)
+	pb, errB := windowToPeriod(wb, "window", false)
+	if errA != nil || errB != nil {
+		if errA == nil || errB == nil {
+			return false
+		}
+		ra, rb := 0, 0
+		if wa.ResetHour != nil {
+			ra = *wa.ResetHour
+		}
+		if wb.ResetHour != nil {
+			rb = *wb.ResetHour
+		}
+		wa.ResetHour, wb.ResetHour = nil, nil
+		return wa == wb && ra == rb
+	}
+	return pa.Kind == pb.Kind &&
+		pa.Start.Equal(pb.Start) &&
+		pa.End.Equal(pb.End) &&
+		pa.Anchor.Equal(pb.Anchor) &&
+		pa.Duration == pb.Duration &&
+		pa.Granularity == pb.Granularity &&
+		pa.CalendarUnit == pb.CalendarUnit &&
+		pa.TimeZone == pb.TimeZone
 }
 
 // Get returns a budget by id.

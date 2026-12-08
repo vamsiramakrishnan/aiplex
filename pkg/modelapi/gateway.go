@@ -299,7 +299,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// Operation-level authorization before the upgrade; the model-level
 		// decision and request-count admission follow the bounded setup.
 		if e = g.options.Authorize(r.Context(), trusted, g.Surface(), op, metadata); e != nil {
-			errorcode.Refuse(w, http.StatusForbidden, "ACTION_DENIED", "operation denied")
+			writeAuthorizeError(w, e)
 			return
 		}
 		if !g.sessionHooks(w, r, op, metadata) {
@@ -313,7 +313,13 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		errorcode.Refuse(w, http.StatusBadRequest, "INVALID_REQUEST", "invalid or oversized request body")
 		return
 	}
-	if g.surface.IsBusinessAICode() {
+	if g.surface.IsCloudCodePA() {
+		body, e = g.validateCloudCodePABody(op, &metadata, body)
+		if e != nil {
+			writeProviderRequestError(w, e)
+			return
+		}
+	} else if g.surface.IsBusinessAICode() {
 		body, e = g.validateBusinessAICodeBody(op, &metadata, body)
 		if e != nil {
 			writeProviderRequestError(w, e)
@@ -334,13 +340,17 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeProviderRequestError(w, e)
 		return
 	}
-	upstreamRawQuery, e := sanitizeGoogleQuery(g.surface, op, r.URL.RawQuery)
+	if e = applyCloudCodePAHeaders(g.surface, requestHeaders, r.Header); e != nil {
+		writeProviderRequestError(w, e)
+		return
+	}
+	upstreamRawQuery, e := sanitizeGoogleQueryForSurface(g.surface, op, r.URL.RawQuery)
 	if e != nil {
 		errorcode.Refuse(w, http.StatusBadRequest, "INVALID_REQUEST", e.Error())
 		return
 	}
 	if e = g.options.Authorize(r.Context(), trusted, g.Surface(), op, metadata); e != nil {
-		errorcode.Refuse(w, http.StatusForbidden, "ACTION_DENIED", "operation denied")
+		writeAuthorizeError(w, e)
 		return
 	}
 	body, inspect, lease, e := g.prepareDispatch(r, trusted, op, metadata, body)
@@ -463,7 +473,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			store(response.StatusCode, response.Header, data)
 		}
 		out := data
-		if success && jsonResponse && shouldUnwrapBusinessAICodeResponse(r.Context(), g.surface) {
+		if success && jsonResponse && shouldUnwrapEnvelopeResponse(r.Context(), g.surface) {
 			out = UnwrapBusinessAICodeJSON(out)
 		}
 		copyResponseHeaders(w.Header(), response.Header)
@@ -487,7 +497,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			store(response.StatusCode, response.Header, data)
 		}
 		out := data
-		if jsonResponse && shouldUnwrapBusinessAICodeResponse(r.Context(), g.surface) {
+		if jsonResponse && shouldUnwrapEnvelopeResponse(r.Context(), g.surface) {
 			out = UnwrapBusinessAICodeJSON(out)
 		}
 		copyResponseHeaders(w.Header(), response.Header)
@@ -520,7 +530,7 @@ func (g *Gateway) match(method, path string) (Operation, map[string]string, bool
 	return Operation{}, nil, false
 }
 func (g *Gateway) allowedModel(model string) bool {
-	if g.surface.Provider != nil || g.surface.IsBusinessAICode() {
+	if g.surface.Provider != nil || g.surface.IsBusinessAICode() || g.surface.IsCloudCodePA() {
 		for _, allowed := range g.surface.Models {
 			if model == allowed {
 				return true
@@ -773,7 +783,7 @@ func BoundedContext(ctx context.Context) (context.Context, context.CancelFunc) {
 }
 
 func (g *Gateway) normalizeModel(model string) string {
-	if g.surface.Provider != nil || g.surface.IsBusinessAICode() {
+	if g.surface.Provider != nil || g.surface.IsBusinessAICode() || g.surface.IsCloudCodePA() {
 		return model
 	}
 	prefix := "projects/" + g.surface.Project + "/locations/" + g.surface.Location + "/publishers/" + g.surface.Publisher + "/models/"

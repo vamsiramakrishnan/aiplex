@@ -9,23 +9,27 @@ type Explanation struct {
 }
 
 type ExchangeEvidence struct {
-	RecordID        string       `json:"record_id"`
-	RequestID       string       `json:"request_id"`
-	ParentRequestID string       `json:"parent_request_id,omitempty"`
-	RootRequestID   string       `json:"root_request_id,omitempty"`
-	DelegationRunID string       `json:"delegation_run_id,omitempty"`
-	Plane           string       `json:"plane"`
-	Operation       string       `json:"operation"`
-	Status          string       `json:"status"`
-	Dispatch        string       `json:"dispatch"`
-	Delivery        string       `json:"delivery"`
-	ProviderStatus  int          `json:"provider_status,omitempty"`
-	UsageBound      string       `json:"usage_bound"`
-	Usage           *Usage       `json:"usage,omitempty"`
-	Inspection      *HookSummary `json:"inspection,omitempty"`
-	AttemptID       string       `json:"attempt_id,omitempty"`
-	QuotaState      string       `json:"quota_state"`
-	Attempts        []Attempt    `json:"attempts,omitempty"`
+	RecordID         string       `json:"record_id"`
+	RequestID        string       `json:"request_id"`
+	ParentRequestID  string       `json:"parent_request_id,omitempty"`
+	RootRequestID    string       `json:"root_request_id,omitempty"`
+	DelegationRunID  string       `json:"delegation_run_id,omitempty"`
+	Plane            string       `json:"plane"`
+	Operation        string       `json:"operation"`
+	Status           string       `json:"status"`
+	ErrorClass       string       `json:"error_class,omitempty"`
+	PolicyID         string       `json:"policy_id,omitempty"`
+	PolicyRule       string       `json:"policy_rule,omitempty"`
+	AuditPolicyRules []string     `json:"audit_policy_rules,omitempty"`
+	Dispatch         string       `json:"dispatch"`
+	Delivery         string       `json:"delivery"`
+	ProviderStatus   int          `json:"provider_status,omitempty"`
+	UsageBound       string       `json:"usage_bound"`
+	Usage            *Usage       `json:"usage,omitempty"`
+	Inspection       *HookSummary `json:"inspection,omitempty"`
+	AttemptID        string       `json:"attempt_id,omitempty"`
+	QuotaState       string       `json:"quota_state"`
+	Attempts         []Attempt    `json:"attempts,omitempty"`
 }
 
 // ExchangeFacts only projects observed facts. In particular, a gateway status
@@ -33,7 +37,10 @@ type ExchangeEvidence struct {
 func ExchangeFacts(r Record) ExchangeEvidence {
 	e := ExchangeEvidence{RecordID: r.ID, RequestID: r.RequestID, ParentRequestID: r.ParentRequestID,
 		RootRequestID: r.RootRequestID, DelegationRunID: r.DelegationRunID,
-		Plane: r.Plane, Operation: r.Operation, Status: r.Status, Dispatch: "unknown", Delivery: "unknown", QuotaState: "unknown",
+		Plane: r.Plane, Operation: r.Operation, Status: r.Status,
+		ErrorClass: r.ErrorClass, PolicyID: r.PolicyID, PolicyRule: r.PolicyRule,
+		AuditPolicyRules: append([]string(nil), r.AuditPolicyRules...),
+		Dispatch:         "unknown", Delivery: "unknown", QuotaState: "unknown",
 		AttemptID: r.QuotaAttemptID, Attempts: r.Attempts}
 	e.ProviderStatus, e.Usage, e.Inspection = r.ProviderStatus, r.Usage, r.Hooks
 	e.UsageBound = r.UsageBound

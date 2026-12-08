@@ -174,17 +174,23 @@ func quotaProfileOperation(binding QuotaBinding) bool {
 		if binding.Provider == modelapi.ProviderBusinessAICode {
 			return binding.OperationID == modelapi.BusinessAICodeGenerateOperation || binding.OperationID == modelapi.BusinessAICodeStreamGenerateOperation
 		}
+		if binding.Provider == modelapi.ProviderCloudCodePA {
+			return binding.OperationID == modelapi.CloudCodePAGenerateOperation ||
+				binding.OperationID == modelapi.CloudCodePAStreamGenerateOperation ||
+				binding.OperationID == modelapi.CloudCodePACompleteCodeOperation ||
+				binding.OperationID == modelapi.CloudCodePAGenerateCodeOperation
+		}
 		return binding.Provider == "google" && (binding.OperationID == "models.generateContent" || binding.OperationID == "models.streamGenerateContent" || binding.OperationID == "endpoints.generateContent" || binding.OperationID == "endpoints.streamGenerateContent")
 	case quotaProfileOpenAI, quotaProfileOpenAIAgentic:
 		// Provider operations share the OpenAI wire format and usage composition.
 		switch binding.OperationID {
-		case "openai.chat-completions", "response.create", "openai.v1.chat-completions", "openai.v1.responses", "azure.v1.chat-completions", "azure.v1.responses", "azure.deployments.chat-completions":
+		case "openai.chat-completions", "response.create", "openai.v1.chat-completions", "openai.v1.completions", "openai.v1.responses", "azure.v1.chat-completions", "azure.v1.completions", "azure.v1.responses", "azure.deployments.chat-completions":
 			return true
 		case "openai.v1.responses-websocket":
 			// One admitted response.create per exchange (token-metered
 			// WebSocket session).
 			return true
-		case "compat.chat-completions":
+		case "compat.chat-completions", "compat.completions":
 			// Generic compatible servers carry no provider usage contract;
 			// the surface must declare OpenAI or DeepSeek usage semantics
 			// (checked when the invocation is prepared). Both settle as

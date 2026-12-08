@@ -16,17 +16,54 @@ import (
 // delta counters) and traces are accepted but never turned into records, so a
 // request cannot be counted twice by also arriving as a counter or a span.
 
+// normalizeSkillTrigger canonicalizes harness skill activation trigger values.
+// Unrecognized or empty values return "" so unknown stays absent, never coerced.
+func normalizeSkillTrigger(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "user-slash", "explicit":
+		return "explicit"
+	case "claude-proactive", "proactive", "implicit":
+		return "proactive"
+	case "nested-skill", "nested":
+		return "nested"
+	default:
+		return ""
+	}
+}
+
+func isRedactedSkillPlaceholder(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "custom_skill", "third-party", "custom":
+		return true
+	default:
+		return false
+	}
+}
+
 // claudeEvent maps Claude Code events. Documented attributes of
 // claude_code.api_request: model, cost_usd, cost_usd_micros, duration_ms,
 // input_tokens (excludes cache tokens), output_tokens, cache_read_tokens,
 // cache_creation_tokens, request_id, client_request_id, speed, effort,
-// query_source; common: session.id, prompt.id, event.sequence.
+// query_source, skill.name (when OTEL_LOG_TOOL_DETAILS=1); common: session.id,
+// prompt.id, event.sequence. Also maps skill_activated, plugin_installed,
+// plugin_loaded, and Skill-tool tool_result onto PlaneSkills.
 func claudeEvent(name string, a attrSet) (*event, string) {
 	switch name {
 	case "api_request":
-		ev := &event{name: name, model: a.str("model"), status: usageledger.StatusOK, session: a.str("session.id"),
-			sequence: a.str("event.sequence"), promptID: a.str("prompt.id"), requestID: a.str("request_id"), clientReq: a.str("client_request_id"),
-			extra: map[string]string{"query_source": a.str("query_source"), "speed": a.str("speed"), "effort": a.str("effort")}}
+		extra := map[string]string{
+			"query_source": a.str("query_source"),
+			"speed":        a.str("speed"),
+			"effort":       a.str("effort"),
+		}
+		skillName := boundedText(a.str("skill.name", "gen_ai.skill.name"), usageledger.MaxTextLength)
+		if skillName != "" {
+			extra["skill_name"] = skillName
+		}
+		ev := &event{
+			name: name, skillName: skillName, model: a.str("model"), status: usageledger.StatusOK,
+			session: a.str("session.id"), sequence: a.str("event.sequence"), promptID: a.str("prompt.id"),
+			requestID: a.str("request_id"), clientReq: a.str("client_request_id"), extra: extra,
+		}
 		ev.latencyMS = optionalNonNeg(a, "duration_ms")
 		var bad bool
 		counter := func(keys ...string) *int64 {
@@ -66,6 +103,125 @@ func claudeEvent(name string, a attrSet) (*event, string) {
 		if attempt, ok := a.integer("attempt"); ok && attempt >= 0 && attempt < 1000 {
 			ev.extra["attempt"] = strconv.FormatInt(attempt, 10)
 		}
+		return ev, ""
+	case "skill_activated":
+		skillName := boundedText(a.str("skill.name", "skill_name", "gen_ai.skill.name"), usageledger.MaxTextLength)
+		if skillName == "" {
+			return nil, "missing skill.name"
+		}
+		resourceID := boundedText(a.str("skill.id", "gen_ai.skill.id", "resource_id"), usageledger.MaxTextLength)
+		if resourceID == "" {
+			resourceID = skillName
+		}
+		status, errClass, httpCode, ok := parseReportedStatus(a)
+		if !ok {
+			return nil, "invalid status"
+		}
+		extra := map[string]string{
+			"skill_event":      "activated",
+			"trigger":          normalizeSkillTrigger(a.str("invocation_trigger", "skill.trigger", "gen_ai.skill.trigger", "trigger")),
+			"skill_source":     a.str("skill.source"),
+			"skill_kind":       a.str("skill.kind"),
+			"plugin_name":      a.str("plugin.name"),
+			"marketplace_name": a.str("marketplace.name"),
+		}
+		if isRedactedSkillPlaceholder(skillName) {
+			extra["redacted"] = "true"
+		}
+		ev := &event{
+			name:            name,
+			plane:           usageledger.PlaneSkills,
+			skillName:       skillName,
+			resourceID:      resourceID,
+			resourceVersion: boundedText(a.str("skill.version", "gen_ai.skill.version", "resource_version"), 128),
+			resourceDigest:  boundedText(a.str("skill.digest", "gen_ai.skill.digest", "resource_digest"), 128),
+			status:          status,
+			errClass:        errClass,
+			http:            httpCode,
+			session:         a.str("session.id"),
+			sequence:        a.str("event.sequence"),
+			promptID:        a.str("prompt.id"),
+			requestID:       a.str("request_id"),
+			clientReq:       a.str("client_request_id"),
+			extra:           extra,
+		}
+		ev.latencyMS = optionalNonNeg(a, "duration_ms")
+		return ev, ""
+	case "plugin_installed", "plugin_loaded":
+		pluginName := boundedText(a.str("plugin.name", "plugin_name"), usageledger.MaxTextLength)
+		if pluginName == "" {
+			return nil, "missing plugin.name"
+		}
+		extra := map[string]string{
+			"skill_event":      name,
+			"plugin_name":      pluginName,
+			"marketplace_name": a.str("marketplace.name"),
+			"plugin_scope":     a.str("plugin.scope"),
+			"enabled_via":      a.str("enabled_via"),
+			"install_trigger":  a.str("install.trigger"),
+		}
+		if isRedactedSkillPlaceholder(pluginName) {
+			extra["redacted"] = "true"
+		}
+		ev := &event{
+			name:       name,
+			plane:      usageledger.PlaneSkills,
+			skillName:  pluginName,
+			resourceID: pluginName,
+			status:     usageledger.StatusOK,
+			session:    a.str("session.id"),
+			sequence:   a.str("event.sequence"),
+			promptID:   a.str("prompt.id"),
+			requestID:  a.str("request_id"),
+			clientReq:  a.str("client_request_id"),
+			extra:      extra,
+		}
+		return ev, ""
+	case "tool_result":
+		toolName := strings.TrimSpace(a.str("tool_name", "gen_ai.tool.name"))
+		skillName := boundedText(a.str("skill.name", "skill_name", "gen_ai.skill.name"), usageledger.MaxTextLength)
+		if !strings.EqualFold(toolName, "Skill") || skillName == "" {
+			return nil, ""
+		}
+		resourceID := boundedText(a.str("skill.id", "gen_ai.skill.id", "resource_id"), usageledger.MaxTextLength)
+		if resourceID == "" {
+			resourceID = skillName
+		}
+		status, errClass, httpCode, ok := parseReportedStatus(a)
+		if !ok {
+			return nil, "invalid status"
+		}
+		if strings.EqualFold(strings.TrimSpace(a.str("success")), "false") && status == usageledger.StatusOK {
+			status, errClass = usageledger.StatusError, "tool_error"
+		}
+		extra := map[string]string{
+			"skill_event":      "activated",
+			"tool_name":        "Skill",
+			"trigger":          normalizeSkillTrigger(a.str("invocation_trigger", "skill.trigger", "gen_ai.skill.trigger", "trigger")),
+			"plugin_name":      a.str("plugin.name"),
+			"marketplace_name": a.str("marketplace.name"),
+		}
+		if isRedactedSkillPlaceholder(skillName) {
+			extra["redacted"] = "true"
+		}
+		ev := &event{
+			name:            name,
+			plane:           usageledger.PlaneSkills,
+			skillName:       skillName,
+			resourceID:      resourceID,
+			resourceVersion: boundedText(a.str("skill.version", "gen_ai.skill.version", "resource_version"), 128),
+			resourceDigest:  boundedText(a.str("skill.digest", "gen_ai.skill.digest", "resource_digest"), 128),
+			status:          status,
+			errClass:        errClass,
+			http:            httpCode,
+			session:         a.str("session.id"),
+			sequence:        a.str("event.sequence"),
+			promptID:        a.str("prompt.id"),
+			requestID:       a.str("request_id"),
+			clientReq:       a.str("client_request_id"),
+			extra:           extra,
+		}
+		ev.latencyMS = optionalNonNeg(a, "duration_ms")
 		return ev, ""
 	}
 	return nil, ""
@@ -174,6 +330,52 @@ func geminiEvent(name string, a attrSet) (*event, string) {
 				ev.errClass = "rate_limited"
 			}
 		}
+		return ev, ""
+	case "tool_call":
+		fn := strings.TrimSpace(a.str("function_name", "tool_name", "gen_ai.tool.name"))
+		skillName := boundedText(a.str("gen_ai.skill.name", "skill.name", "skill_name", "skill"), usageledger.MaxTextLength)
+		isSkillTool := fn == "activate_skill" || fn == "load_skill" || fn == "use_skill" || fn == "skill"
+		hasExplicitSkillAttr := a.str("gen_ai.skill.name", "skill.name") != ""
+		if skillName == "" || (!isSkillTool && !hasExplicitSkillAttr) {
+			return nil, ""
+		}
+		resourceID := boundedText(a.str("gen_ai.skill.id", "skill.id", "skill_id", "resource_id"), usageledger.MaxTextLength)
+		if resourceID == "" {
+			resourceID = skillName
+		}
+		status, errClass, httpCode, ok := parseReportedStatus(a)
+		if !ok {
+			return nil, "invalid status"
+		}
+		if strings.EqualFold(strings.TrimSpace(a.str("success")), "false") && status == usageledger.StatusOK {
+			status, errClass = usageledger.StatusError, "tool_error"
+		}
+		extra := map[string]string{
+			"skill_event": "activated",
+			"tool_name":   fn,
+			"trigger":     normalizeSkillTrigger(a.str("invocation_trigger", "skill.trigger", "gen_ai.skill.trigger", "trigger", "invoke_type", "activation_mode")),
+		}
+		if isRedactedSkillPlaceholder(skillName) {
+			extra["redacted"] = "true"
+		}
+		ev := &event{
+			name:            name,
+			plane:           usageledger.PlaneSkills,
+			skillName:       skillName,
+			resourceID:      resourceID,
+			resourceVersion: boundedText(a.str("gen_ai.skill.version", "skill.version", "skill_version", "resource_version"), 128),
+			resourceDigest:  boundedText(a.str("gen_ai.skill.digest", "skill.digest", "skill_digest", "resource_digest"), 128),
+			status:          status,
+			errClass:        errClass,
+			http:            httpCode,
+			session:         a.str("session.id"),
+			sequence:        a.str("event.sequence"),
+			promptID:        a.str("prompt_id", "prompt.id"),
+			requestID:       a.str("request_id"),
+			clientReq:       a.str("client_request_id"),
+			extra:           extra,
+		}
+		ev.latencyMS = optionalNonNeg(a, "duration_ms", "duration")
 		return ev, ""
 	}
 	return nil, ""
@@ -484,11 +686,12 @@ func parseReportedStatus(a attrSet) (status, errClass string, httpCode int, ok b
 }
 
 // skillInvocationEvent maps reported skill invocation / usage events
-// (aiplex.skill_invocation, branchyard.skill_usage, skill_invocation) onto
-// PlaneSkills with SourceReported.
+// (aiplex.skill_invocation, branchyard.skill_usage, skill_invocation,
+// codex.skill_invocation, gen_ai.skill.activated, gen_ai.load_skill,
+// skill.load_inst) onto PlaneSkills with SourceReported.
 func skillInvocationEvent(name string, a attrSet) (*event, string) {
-	skillName := boundedText(a.str("skill_name", "skill.name", "aiplex.skill.name", "skill"), usageledger.MaxTextLength)
-	resourceID := boundedText(a.str("resource_id", "aiplex.resource.id", "skill_id", "skill.id", "aiplex.skill.id"), usageledger.MaxTextLength)
+	skillName := boundedText(a.str("skill_name", "skill.name", "gen_ai.skill.name", "aiplex.skill.name", "skill"), usageledger.MaxTextLength)
+	resourceID := boundedText(a.str("resource_id", "aiplex.resource.id", "skill_id", "skill.id", "gen_ai.skill.id", "aiplex.skill.id"), usageledger.MaxTextLength)
 	if skillName == "" {
 		skillName = resourceID
 	}
@@ -502,13 +705,23 @@ func skillInvocationEvent(name string, a attrSet) (*event, string) {
 	if !ok {
 		return nil, "invalid status"
 	}
+	extra := map[string]string{
+		"skill_event":      "activated",
+		"trigger":          normalizeSkillTrigger(a.str("invocation_trigger", "skill.trigger", "gen_ai.skill.trigger", "trigger", "invoke_type", "activation_mode")),
+		"plugin_name":      a.str("plugin.name", "plugin_name"),
+		"marketplace_name": a.str("marketplace.name"),
+		"skill_source":     a.str("skill.source"),
+	}
+	if isRedactedSkillPlaceholder(skillName) {
+		extra["redacted"] = "true"
+	}
 	ev := &event{
 		name:            name,
 		plane:           usageledger.PlaneSkills,
 		skillName:       skillName,
 		resourceID:      resourceID,
-		resourceVersion: boundedText(a.str("resource_version", "aiplex.resource.version", "skill_version", "skill.version", "version"), 128),
-		resourceDigest:  boundedText(a.str("resource_digest", "aiplex.resource.digest", "skill_digest", "skill.digest", "digest"), 128),
+		resourceVersion: boundedText(a.str("resource_version", "aiplex.resource.version", "skill_version", "skill.version", "gen_ai.skill.version", "version"), 128),
+		resourceDigest:  boundedText(a.str("resource_digest", "aiplex.resource.digest", "skill_digest", "skill.digest", "gen_ai.skill.digest", "digest"), 128),
 		status:          status,
 		errClass:        errClass,
 		http:            httpCode,
@@ -518,7 +731,7 @@ func skillInvocationEvent(name string, a attrSet) (*event, string) {
 		requestID:       a.str("request_id", "aiplex.request.id"),
 		clientReq:       a.str("client_request_id"),
 		parentReq:       a.str("parent_request_id", "aiplex.parent_request.id"),
-		extra:           map[string]string{},
+		extra:           extra,
 	}
 	ev.latencyMS = optionalNonNeg(a, "duration_ms", "latency_ms", "duration")
 	var bad bool
@@ -604,4 +817,3 @@ func agentInvocationEvent(name string, a attrSet) (*event, string) {
 	ev.cost = claudeCost(a)
 	return ev, ""
 }
-

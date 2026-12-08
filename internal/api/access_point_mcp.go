@@ -2,6 +2,8 @@ package api
 
 import (
 	"bytes"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -157,9 +159,22 @@ func (h *ConnectedHandler) AccessPointMCP(w http.ResponseWriter, r *http.Request
 		http.NotFound(w, r)
 		return
 	}
+	rawSessionID := r.Header.Get("MCP-Session-Id")
+	if r.Method == http.MethodDelete {
+		if h.MCPSessions == nil && rawSessionID == "" {
+			w.Header().Set("Allow", http.MethodPost)
+			errorcode.Refuse(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "this MCP endpoint accepts POST only")
+			return
+		}
+		h.mcpDeleteSession(w, r, apID, connection, rawSessionID)
+		return
+	}
 	if r.Method != http.MethodPost {
-		// No server-initiated stream and no sessions to delete.
-		w.Header().Set("Allow", http.MethodPost)
+		if h.MCPSessions != nil {
+			w.Header().Set("Allow", "POST, DELETE")
+		} else {
+			w.Header().Set("Allow", http.MethodPost)
+		}
 		errorcode.Refuse(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "this MCP endpoint accepts POST only")
 		return
 	}
@@ -208,17 +223,53 @@ func (h *ConnectedHandler) AccessPointMCP(w http.ResponseWriter, r *http.Request
 		writeRPCError(w, http.StatusBadRequest, id, rpcInvalidRequest, "UNSUPPORTED_PROTOCOL_VERSION", "unsupported MCP-Protocol-Version "+strconv.Quote(version)+"; supported: "+strings.Join(accessPointMCPVersions, ", "), map[string]any{"supported": accessPointMCPVersions})
 		return
 	}
-	_, ap, call, ok := h.accessPointGate(w, r, h.mcpGateErrorWriter(apID, connection, &id))
+	tenant, ap, call, ok := h.accessPointGate(w, r, h.mcpGateErrorWriter(apID, connection, &id))
 	if !ok {
 		return
 	}
-	if !h.moduleEnabled("mcplex") {
-		writeRPCError(w, http.StatusNotFound, id, rpcInvalidRequest, "MODULE_DISABLED", "tool endpoints are disabled", nil)
+	r = r.WithContext(withAlertSink(r.Context(), h.alertSink()))
+	hasTools := h.moduleEnabled("mcplex")
+	hasSkills := h.moduleEnabled("skillsplex")
+	if connection != "" {
+		if !hasTools {
+			writeRPCError(w, http.StatusNotFound, id, rpcInvalidRequest, "MODULE_DISABLED", "tool endpoints are disabled", nil)
+			return
+		}
+		if ap.tool(connection) == nil {
+			writeRPCError(w, http.StatusNotFound, id, rpcInvalidRequest, "NOT_FOUND", "connection is not exposed by this access point", nil)
+			return
+		}
+	} else if !hasTools && !hasSkills {
+		writeRPCError(w, http.StatusNotFound, id, rpcInvalidRequest, "MODULE_DISABLED", "tool and skill endpoints are disabled", nil)
 		return
 	}
-	if connection != "" && ap.tool(connection) == nil {
-		writeRPCError(w, http.StatusNotFound, id, rpcInvalidRequest, "NOT_FOUND", "connection is not exposed by this access point", nil)
-		return
+	if rawSessionID != "" {
+		rpcID := id
+		if len(rpcID) == 0 {
+			rpcID = null
+		}
+		if h.MCPSessions == nil {
+			writeRPCError(w, http.StatusForbidden, rpcID, toolexec.RPCForbidden, "SESSION_FORBIDDEN", "MCP session store is unavailable", nil)
+			return
+		}
+		owner, ownerOK := mcpSessionOwner(tenant, r, ap.ID, connection)
+		if !ownerOK {
+			writeRPCError(w, http.StatusForbidden, rpcID, toolexec.RPCForbidden, "SESSION_FORBIDDEN", "verified session owner is required", nil)
+			return
+		}
+		sess, sErr := h.MCPSessions.GetVerified(r.Context(), owner, rawSessionID)
+		if sErr != nil {
+			writeMCPSessionRPCError(w, rpcID, sErr)
+			return
+		}
+		if explicitProto := r.Header.Get("MCP-Protocol-Version"); explicitProto != "" && sess.ProtocolVersion != "" && explicitProto != sess.ProtocolVersion {
+			writeRPCError(w, http.StatusBadRequest, rpcID, rpcInvalidRequest, "INVALID_REQUEST", "MCP-Protocol-Version does not match the session", nil)
+			return
+		}
+		if _, tErr := h.MCPSessions.Touch(r.Context(), owner, rawSessionID, 0); tErr != nil {
+			writeMCPSessionRPCError(w, rpcID, tErr)
+			return
+		}
 	}
 	if len(id) == 0 {
 		// Notifications (including notifications/initialized) are accepted.
@@ -227,16 +278,181 @@ func (h *ConnectedHandler) AccessPointMCP(w http.ResponseWriter, r *http.Request
 	}
 	switch message.Method {
 	case "initialize":
-		h.mcpInitialize(w, id, message.Params, ap, connection)
+		h.mcpInitialize(w, r, tenant, id, message.Params, ap, connection, rawSessionID)
 	case "ping":
 		writeRPCResult(w, http.StatusOK, id, map[string]any{})
 	case "tools/list":
+		if !hasTools {
+			writeRPCError(w, http.StatusNotFound, id, rpcInvalidRequest, "MODULE_DISABLED", "tool endpoints are disabled", nil)
+			return
+		}
 		h.mcpToolsList(w, r, call, ap, connection, id, message.Params)
 	case "tools/call":
+		if !hasTools {
+			writeRPCError(w, http.StatusNotFound, id, rpcInvalidRequest, "MODULE_DISABLED", "tool endpoints are disabled", nil)
+			return
+		}
 		h.mcpToolsCall(w, r, call, ap, connection, id, message.Params)
+	case "skills/list":
+		if connection != "" {
+			writeRPCError(w, http.StatusOK, id, rpcMethodNotFound, "METHOD_NOT_FOUND", "method not found: "+message.Method, nil)
+			return
+		}
+		if !hasSkills {
+			writeRPCError(w, http.StatusNotFound, id, rpcInvalidRequest, "MODULE_DISABLED", "skill endpoints are disabled", nil)
+			return
+		}
+		h.mcpSkillsList(w, r, tenant, call, ap, id, message.Params)
+	case "skills/get":
+		if connection != "" {
+			writeRPCError(w, http.StatusOK, id, rpcMethodNotFound, "METHOD_NOT_FOUND", "method not found: "+message.Method, nil)
+			return
+		}
+		if !hasSkills {
+			writeRPCError(w, http.StatusNotFound, id, rpcInvalidRequest, "MODULE_DISABLED", "skill endpoints are disabled", nil)
+			return
+		}
+		h.mcpSkillsGet(w, r, tenant, call, ap, id, message.Params)
+	case "resources/directory/read":
+		if connection != "" {
+			writeRPCError(w, http.StatusOK, id, rpcMethodNotFound, "METHOD_NOT_FOUND", "method not found: "+message.Method, nil)
+			return
+		}
+		if !hasSkills {
+			writeRPCError(w, http.StatusNotFound, id, rpcInvalidRequest, "MODULE_DISABLED", "skill endpoints are disabled", nil)
+			return
+		}
+		h.mcpResourcesDirectoryRead(w, r, tenant, call, ap, id, message.Params)
+	case toolexec.MethodResourcesRead:
+		if connection == "" {
+			if !hasSkills {
+				writeRPCError(w, http.StatusOK, id, rpcMethodNotFound, "METHOD_NOT_FOUND", "method not found: "+message.Method, nil)
+				return
+			}
+			h.mcpSkillsResourceRead(w, r, tenant, call, ap, id, message.Params)
+			return
+		}
+		h.mcpPrimitive(w, r, call, ap, connection, id, message.Params, raw)
+	case toolexec.MethodResourcesList, toolexec.MethodResourcesTemplatesList, toolexec.MethodPromptsList, toolexec.MethodPromptsGet:
+		if connection == "" {
+			writeRPCError(w, http.StatusOK, id, rpcMethodNotFound, "METHOD_NOT_FOUND", "method not found: "+message.Method, nil)
+			return
+		}
+		h.mcpPrimitive(w, r, call, ap, connection, id, message.Params, raw)
 	default:
 		writeRPCError(w, http.StatusOK, id, rpcMethodNotFound, "METHOD_NOT_FOUND", "method not found: "+message.Method, nil)
 	}
+}
+
+func mcpSessionOwner(tenant string, r *http.Request, apID, connection string) (toolexec.SessionOwner, bool) {
+	id := GetWIFIdentity(r.Context())
+	if id == nil || id.PrincipalID == "" || tenant == "" || apID == "" {
+		return toolexec.SessionOwner{}, false
+	}
+	connID := connection
+	if connID == "" {
+		connID = "_aggregate"
+	}
+	return toolexec.SessionOwner{
+		TenantID:      tenant,
+		PrincipalID:   id.PrincipalID,
+		ActorID:       id.ActorID,
+		AccessPointID: apID,
+		ConnectionID:  connID,
+	}, true
+}
+
+func newMCPSessionID() string {
+	var raw [24]byte
+	_, _ = rand.Read(raw[:])
+	return hex.EncodeToString(raw[:])
+}
+
+func mcpSessionHTTPStatus(err error) (int, string, string) {
+	switch {
+	case errors.Is(err, toolexec.ErrSessionForbidden):
+		return http.StatusForbidden, "SESSION_FORBIDDEN", "session ownership mismatch"
+	case errors.Is(err, toolexec.ErrSessionExpired):
+		return http.StatusUnauthorized, "SESSION_EXPIRED", "session expired"
+	case errors.Is(err, toolexec.ErrSessionNotFound):
+		return http.StatusNotFound, "SESSION_NOT_FOUND", "session not found"
+	case errors.Is(err, toolexec.ErrInvalidSession):
+		return http.StatusBadRequest, "INVALID_REQUEST", "invalid session"
+	default:
+		return http.StatusServiceUnavailable, "SESSION_UNAVAILABLE", "session store unavailable"
+	}
+}
+
+func writeMCPSessionHTTPError(w http.ResponseWriter, err error) {
+	status, code, msg := mcpSessionHTTPStatus(err)
+	errorcode.Refuse(w, status, code, msg)
+}
+
+func writeMCPSessionRPCError(w http.ResponseWriter, id json.RawMessage, err error) {
+	status, code, msg := mcpSessionHTTPStatus(err)
+	rpcCode := rpcInternalError
+	switch status {
+	case http.StatusForbidden:
+		rpcCode = toolexec.RPCForbidden
+	case http.StatusBadRequest:
+		rpcCode = rpcInvalidRequest
+	}
+	writeRPCError(w, status, id, rpcCode, code, msg, nil)
+}
+
+func (h *ConnectedHandler) mcpDeleteSession(w http.ResponseWriter, r *http.Request, apID, connection, rawSessionID string) {
+	if !h.originAllowed(r.Header.Get("Origin")) {
+		errorcode.Refuse(w, http.StatusForbidden, "ORIGIN_NOT_ALLOWED", "origin not allowed")
+		return
+	}
+	if GetWIFIdentity(r.Context()) == nil {
+		h.mcpGateErrorWriter(apID, connection, nil)(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "verified identity required")
+		return
+	}
+	tenant, ap, _, ok := h.accessPointGate(w, r, func(w http.ResponseWriter, _ *http.Request, status int, code, message string) {
+		errorcode.Refuse(w, status, code, message)
+	})
+	if !ok {
+		return
+	}
+	hasTools := h.moduleEnabled("mcplex")
+	hasSkills := h.moduleEnabled("skillsplex")
+	if connection != "" {
+		if !hasTools {
+			errorcode.Refuse(w, http.StatusNotFound, "MODULE_DISABLED", "tool endpoints are disabled")
+			return
+		}
+		if ap.tool(connection) == nil {
+			errorcode.Refuse(w, http.StatusNotFound, "NOT_FOUND", "connection is not exposed by this access point")
+			return
+		}
+	} else if !hasTools && !hasSkills {
+		errorcode.Refuse(w, http.StatusNotFound, "MODULE_DISABLED", "tool and skill endpoints are disabled")
+		return
+	}
+	if h.MCPSessions == nil {
+		errorcode.Refuse(w, http.StatusForbidden, "SESSION_FORBIDDEN", "MCP session store is unavailable")
+		return
+	}
+	if rawSessionID == "" {
+		errorcode.Refuse(w, http.StatusBadRequest, "INVALID_REQUEST", "MCP-Session-Id header is required")
+		return
+	}
+	owner, ownerOK := mcpSessionOwner(tenant, r, ap.ID, connection)
+	if !ownerOK {
+		errorcode.Refuse(w, http.StatusForbidden, "SESSION_FORBIDDEN", "verified session owner is required")
+		return
+	}
+	if _, err := h.MCPSessions.GetVerified(r.Context(), owner, rawSessionID); err != nil {
+		writeMCPSessionHTTPError(w, err)
+		return
+	}
+	if err := h.MCPSessions.Delete(r.Context(), owner, rawSessionID); err != nil {
+		writeMCPSessionHTTPError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func validRPCID(id json.RawMessage) bool {
@@ -281,7 +497,7 @@ func (t AccessPointTool) exposes(name string) bool {
 	return toolexec.ToolPolicy{Allow: t.Expose}.Permits(name)
 }
 
-func (h *ConnectedHandler) mcpInitialize(w http.ResponseWriter, id, params json.RawMessage, ap AccessPoint, connection string) {
+func (h *ConnectedHandler) mcpInitialize(w http.ResponseWriter, r *http.Request, tenant string, id, params json.RawMessage, ap AccessPoint, connection, reqSessionID string) {
 	var input struct {
 		ProtocolVersion string `json:"protocolVersion"`
 	}
@@ -289,6 +505,28 @@ func (h *ConnectedHandler) mcpInitialize(w http.ResponseWriter, id, params json.
 	version := accessPointMCPVersions[0]
 	if accessPointMCPSupported(input.ProtocolVersion) {
 		version = input.ProtocolVersion
+	}
+	if h.MCPSessions != nil && reqSessionID == "" {
+		owner, ownerOK := mcpSessionOwner(tenant, r, ap.ID, connection)
+		if !ownerOK {
+			writeRPCError(w, http.StatusForbidden, id, toolexec.RPCForbidden, "SESSION_FORBIDDEN", "verified session owner is required", nil)
+			return
+		}
+		now := h.now()
+		sid := newMCPSessionID()
+		sess := toolexec.Session{
+			ID:              sid,
+			Owner:           owner,
+			ProtocolVersion: version,
+			CreatedAt:       now,
+			LastSeenAt:      now,
+			ExpiresAt:       now.Add(toolexec.DefaultSessionTTL),
+		}
+		if err := h.MCPSessions.Put(r.Context(), sess); err != nil {
+			writeMCPSessionRPCError(w, id, err)
+			return
+		}
+		w.Header().Set("MCP-Session-Id", sid)
 	}
 	name := "aiplex-access-point/" + ap.ID
 	if connection != "" {
@@ -298,7 +536,19 @@ func (h *ConnectedHandler) mcpInitialize(w http.ResponseWriter, id, params json.
 	if ap.DisplayName != "" {
 		info["title"] = ap.DisplayName
 	}
-	writeRPCResult(w, http.StatusOK, id, map[string]any{"protocolVersion": version, "capabilities": map[string]any{"tools": map[string]any{"listChanged": false}}, "serverInfo": info})
+	capabilities := map[string]any{}
+	if connection != "" || h.moduleEnabled("mcplex") {
+		capabilities["tools"] = map[string]any{"listChanged": false}
+	}
+	if connection == "" && h.moduleEnabled("skillsplex") && h.skillsPlexService() != nil {
+		capabilities["resources"] = map[string]any{}
+		capabilities["extensions"] = map[string]any{
+			sep2640ExtensionKey: map[string]any{
+				"directoryRead": true,
+			},
+		}
+	}
+	writeRPCResult(w, http.StatusOK, id, map[string]any{"protocolVersion": version, "capabilities": capabilities, "serverInfo": info})
 }
 
 // bufferedResponse captures a managed handler's bounded response.
@@ -409,6 +659,8 @@ func (b *bufferedResponse) authorityFailure() error {
 		message = "caller resolution is unavailable"
 	case CodeServerDraining:
 		message = drainRefusalMessage
+	case toolexec.SchemaPinErrorCode:
+		message = "tool schema drift detected"
 	default:
 		// A newer request-wide authority refusal must not become an empty or
 		// partial successful catalogue when this wrapper has an older vocabulary.
@@ -614,6 +866,34 @@ func (h *ConnectedHandler) mcpToolsCall(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	out := h.invokeManagedTool(r, call, target, body)
+	writeManagedToolResponse(w, id, out)
+}
+
+func (h *ConnectedHandler) mcpPrimitive(w http.ResponseWriter, r *http.Request, call *accessPointCall, ap AccessPoint, connection string, id, rawParams json.RawMessage, raw []byte) {
+	if len(rawParams) > 0 && string(bytes.TrimSpace(rawParams)) != "null" {
+		var envelope struct {
+			Meta json.RawMessage `json:"_meta"`
+		}
+		if json.Unmarshal(rawParams, &envelope) == nil {
+			if _, ok := validMCPMeta(envelope.Meta); !ok {
+				writeRPCError(w, http.StatusOK, id, rpcInvalidParams, "INVALID_PARAMS", "params._meta must be an object", nil)
+				return
+			}
+		}
+	}
+	if _, err := toolexec.ParsePrimitiveRequest(raw); err != nil {
+		writeRPCError(w, http.StatusOK, id, rpcInvalidParams, "INVALID_PARAMS", err.Error(), nil)
+		return
+	}
+	if ap.QoS != nil && h.Quota == nil {
+		writeRPCError(w, http.StatusOK, id, rpcInternalError, "QUOTA_UNAVAILABLE", "access point QoS requires quota enforcement, which is not configured", map[string]any{"reason": "quota_unavailable"})
+		return
+	}
+	out := h.invokeManagedTool(r, call, connection, raw)
+	writeManagedToolResponse(w, id, out)
+}
+
+func writeManagedToolResponse(w http.ResponseWriter, id json.RawMessage, out *bufferedResponse) {
 	if retry := out.header.Get("Retry-After"); retry != "" {
 		w.Header().Set("Retry-After", retry)
 	}

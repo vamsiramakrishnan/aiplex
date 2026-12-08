@@ -560,3 +560,238 @@ func TestSharedSkillsAndAgentsTrustTools(t *testing.T) {
 		}
 	}
 }
+
+func TestAccessPoliciesMCPTools(t *testing.T) {
+	var seenRecordsQuery, seenSummaryQuery, seenExplainBody string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/iam/whoami", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"identity":{"principal_id":"principal-abc","email":"dev@localhost"},"roles":["admin"],"scopes":[]}`))
+	})
+	mux.HandleFunc("/api/v1/policies/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[{"id":"interns-no-opus","revision":2,"spec":{"id":"interns-no-opus","scope":{"kind":"tenant"},"planes":["model"],"mode":"enforce","default_effect":"allow","rules":[{"id":"deny-opus","planes":["model"],"effect":"deny","subjects":{"groups":[{"source":"idp:pool","id":"interns"}]},"targets":{"models":["claude-opus-*"]}}]}}]`))
+	})
+	mux.HandleFunc("/api/v1/policies/explain", func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		seenExplainBody = string(raw)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"allowed":false,"decision":"deny","class":"explicit_deny","reason":"deny_rule_matched","policy_id":"interns-no-opus","rule_id":"deny-opus","message":"opus disabled","evaluated":1}`))
+	})
+	mux.HandleFunc("/api/v1/usage/records", func(w http.ResponseWriter, r *http.Request) {
+		seenRecordsQuery = r.URL.RawQuery
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"records":[]}`))
+	})
+	mux.HandleFunc("/api/v1/usage/summary", func(w http.ResponseWriter, r *http.Request) {
+		seenSummaryQuery = r.URL.RawQuery
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"groups":[]}`))
+	})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	s := &Server{Client: aiplex.NewClient(ts.URL, aiplex.WithToken("secret-tok")), Version: "test", Secrets: []string{"secret-tok"}}
+	res := roundTrip(t, s,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_access_policies","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"explain_access_policy","arguments":{"plane":"model","access_point":"ide","model":"claude-opus-4-6","provider":"anthropic","groups":["interns"],"group_source":"idp:pool"}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"usage_records","arguments":{"policy_id":"interns-no-opus","policy_rule":"deny-opus"}}}`,
+		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"usage_summary","arguments":{"policy_id":"interns-no-opus","policy_rule":"deny-opus","group_by":["policy_id","policy_rule"]}}}`,
+	)
+
+	listed := res[0]["result"].(map[string]any)["tools"].([]any)
+	byName := map[string]map[string]any{}
+	for _, raw := range listed {
+		tl := raw.(map[string]any)
+		byName[tl["name"].(string)] = tl
+		ann := tl["annotations"].(map[string]any)
+		if ann["readOnlyHint"] != true || ann["destructiveHint"] != false {
+			t.Fatalf("tool %v must be read-only: %+v", tl["name"], ann)
+		}
+		if tl["inputSchema"].(map[string]any)["additionalProperties"] != false {
+			t.Fatalf("tool %v must set additionalProperties=false", tl["name"])
+		}
+	}
+	for _, want := range []string{"list_access_policies", "explain_access_policy"} {
+		if _, ok := byName[want]; !ok {
+			t.Fatalf("missing tool %q in tools/list", want)
+		}
+	}
+	for i := 1; i < len(res); i++ {
+		if res[i]["result"].(map[string]any)["isError"] == true {
+			t.Fatalf("call %d failed: %v", i, res[i])
+		}
+	}
+	listText := res[1]["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
+	if !strings.Contains(listText, `"interns-no-opus"`) {
+		t.Errorf("list_access_policies text missing policy ID:\n%s", listText)
+	}
+	explainText := res[2]["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
+	if !strings.Contains(explainText, `"deny-opus"`) || !strings.Contains(seenExplainBody, `"claude-opus-4-6"`) || !strings.Contains(seenExplainBody, `"idp:pool"`) {
+		t.Errorf("explain_access_policy mismatch: explainText=%s seenBody=%s", explainText, seenExplainBody)
+	}
+	for _, want := range []string{"policy_id=interns-no-opus", "policy_rule=deny-opus"} {
+		if !strings.Contains(seenRecordsQuery, want) {
+			t.Errorf("usage_records query %q missing %q", seenRecordsQuery, want)
+		}
+		if !strings.Contains(seenSummaryQuery, want) {
+			t.Errorf("usage_summary query %q missing %q", seenSummaryQuery, want)
+		}
+	}
+	if !strings.Contains(seenSummaryQuery, "group_by=policy_id%2Cpolicy_rule") {
+		t.Errorf("usage_summary query %q missing group_by=policy_id,policy_rule", seenSummaryQuery)
+	}
+}
+
+func TestMarketplaceAndEgressCalloutMCPTools(t *testing.T) {
+	var seenRecordsQuery, seenSummaryQuery, seenSearchQuery, seenAnalyticsQuery, seenAnalyticsBareQuery string
+	analyticsCalls := 0
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/iam/whoami", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"identity":{"principal_id":"principal-abc","email":"dev@localhost"},"roles":["admin"],"scopes":[]}`))
+	})
+	mux.HandleFunc("/api/v1/usage/records", func(w http.ResponseWriter, r *http.Request) {
+		seenRecordsQuery = r.URL.RawQuery
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"records":[]}`))
+	})
+	mux.HandleFunc("/api/v1/usage/summary", func(w http.ResponseWriter, r *http.Request) {
+		seenSummaryQuery = r.URL.RawQuery
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"groups":[]}`))
+	})
+	mux.HandleFunc("/api/v1/marketplace", func(w http.ResponseWriter, r *http.Request) {
+		seenSearchQuery = r.URL.RawQuery
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"entries":[{"id":"go-review","plane":"skill","resource_kind":"skill","name":"Go Review","owner":{"principal_id":"alice"},"visibility":"tenant","trust_tier":"trusted","trust_score":0.95,"sample_count":25},{"id":"new-tool","plane":"tool","resource_kind":"tool-connection","name":"New Tool","owner":{},"visibility":"shared","trust_tier":"unverified"},{"id":"zero-samples","plane":"agent","resource_kind":"shared-agent","name":"Zero Samples","owner":{"principal_id":"bob"},"visibility":"private","trust_tier":"verified","sample_count":0}],"total":3,"limit":10,"offset":0}`))
+	})
+	mux.HandleFunc("/api/v1/marketplace/analytics", func(w http.ResponseWriter, r *http.Request) {
+		analyticsCalls++
+		if analyticsCalls == 1 {
+			seenAnalyticsQuery = r.URL.RawQuery
+		} else {
+			seenAnalyticsBareQuery = r.URL.RawQuery
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"rows":[{"plane":"skill","resource_kind":"skill","resource_id":"code-review","version":"v1","invocations":20,"ok_count":16,"error_count":2,"denied_count":2,"reported_count":5,"success_rate":0.8,"unique_principals":4,"unique_groups":2,"latency_p50_ms":0,"latency_p95_ms":120,"currency":"USD","known_cost_minor":"1900","unknown_cost_count":1},{"plane":"skill","resource_kind":"skill","resource_id":"ghost-skill","invocations":0,"ok_count":0,"error_count":0,"denied_count":0,"reported_count":1,"unique_principals":0,"unique_groups":0,"unknown_cost_count":0}],"deltas":[{"asset_id":"code-review","plane":"skill","from_version":"v1","from_digest":"sha256:a","to_version":"v2","to_digest":"sha256:b","notes":"leaked ` + secret + `"}],"truncated":false}`))
+	})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	s := &Server{Client: aiplex.NewClient(ts.URL, aiplex.WithToken(secret)), Version: "test", Secrets: []string{secret}}
+	res := roundTrip(t, s,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"usage_records","arguments":{"source":"egress_callout"}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"usage_summary","arguments":{"source":"egress_callout","group_by":["model"]}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"search_marketplace","arguments":{"plane":"skill","query":"review","tag":"lang:go","min_trust_tier":"emerging","visibility":"tenant","limit":10}}}`,
+		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"marketplace_analytics","arguments":{"plane":"skill","resource_id":"code-review","since":"2026-12-01T00:00:00Z","until":"2026-12-02T00:00:00Z","include_reported":true,"limit":20}}}`,
+		`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"marketplace_analytics","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"search_marketplace","arguments":{"unknown_arg":true}}}`,
+		`{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"search_marketplace","arguments":{"min_trust_tier":"quarantined"}}}`,
+	)
+
+	listed := res[0]["result"].(map[string]any)["tools"].([]any)
+	byName := map[string]map[string]any{}
+	for _, raw := range listed {
+		tl := raw.(map[string]any)
+		byName[tl["name"].(string)] = tl
+		ann := tl["annotations"].(map[string]any)
+		if ann["readOnlyHint"] != true || ann["destructiveHint"] != false || ann["idempotentHint"] != true || ann["openWorldHint"] != false {
+			t.Fatalf("tool %v must be read-only: %+v", tl["name"], ann)
+		}
+		if tl["inputSchema"].(map[string]any)["additionalProperties"] != false {
+			t.Fatalf("tool %v must set additionalProperties=false", tl["name"])
+		}
+	}
+	for _, want := range []string{"search_marketplace", "marketplace_analytics"} {
+		if _, ok := byName[want]; !ok {
+			t.Fatalf("missing tool %q in tools/list", want)
+		}
+	}
+
+	// Verify egress_callout is in source enum for both usage_records and usage_summary.
+	for _, toolName := range []string{"usage_records", "usage_summary"} {
+		enumAny := byName[toolName]["inputSchema"].(map[string]any)["properties"].(map[string]any)["source"].(map[string]any)["enum"].([]any)
+		hasEC := false
+		for _, v := range enumAny {
+			if v == "egress_callout" {
+				hasEC = true
+			}
+		}
+		if !hasEC {
+			t.Errorf("%s source enum missing egress_callout: %v", toolName, enumAny)
+		}
+	}
+
+	for i := 1; i <= 5; i++ {
+		if res[i]["result"].(map[string]any)["isError"] == true {
+			t.Fatalf("call %d failed unexpectedly: %v", i, res[i])
+		}
+	}
+	if !strings.Contains(seenRecordsQuery, "source=egress_callout") {
+		t.Errorf("usage_records query %q missing source=egress_callout", seenRecordsQuery)
+	}
+	if !strings.Contains(seenSummaryQuery, "source=egress_callout") {
+		t.Errorf("usage_summary query %q missing source=egress_callout", seenSummaryQuery)
+	}
+
+	for _, want := range []string{"plane=skill", "q=review", "tag=lang%3Ago", "min_trust_tier=emerging", "visibility=tenant", "limit=10"} {
+		if !strings.Contains(seenSearchQuery, want) {
+			t.Errorf("search_marketplace query %q missing %q", seenSearchQuery, want)
+		}
+	}
+	for _, want := range []string{"plane=skill", "resource_id=code-review", "since=2026-12-01T00%3A00%3A00Z", "until=2026-12-02T00%3A00%3A00Z", "include_reported=true", "limit=20"} {
+		if !strings.Contains(seenAnalyticsQuery, want) {
+			t.Errorf("marketplace_analytics query %q missing %q", seenAnalyticsQuery, want)
+		}
+	}
+	if seenAnalyticsBareQuery != "" {
+		t.Errorf("marketplace_analytics with empty args must omit zero fields, got %q", seenAnalyticsBareQuery)
+	}
+
+	// Unknown preservation in search_marketplace: nil trust_score/sample_count omitted; measured sample_count=0 kept.
+	searchStructured := res[3]["result"].(map[string]any)["structuredContent"].(map[string]any)
+	entries := searchStructured["entries"].([]any)
+	newTool := entries[1].(map[string]any)
+	if _, has := newTool["trust_score"]; has {
+		t.Errorf("nil trust_score must be omitted, got %+v", newTool)
+	}
+	if _, has := newTool["sample_count"]; has {
+		t.Errorf("nil sample_count must be omitted, got %+v", newTool)
+	}
+	zeroSamples := entries[2].(map[string]any)
+	if v, has := zeroSamples["sample_count"]; !has || v != float64(0) {
+		t.Errorf("measured sample_count=0 must be preserved, got %+v", zeroSamples)
+	}
+
+	// Unknown preservation and secret scrubbing in marketplace_analytics.
+	anaBytes, _ := json.Marshal(res[4]["result"])
+	if strings.Contains(string(anaBytes), secret) || !strings.Contains(string(anaBytes), "[redacted]") {
+		t.Fatalf("marketplace_analytics response did not scrub secret: %s", anaBytes)
+	}
+	anaStructured := res[4]["result"].(map[string]any)["structuredContent"].(map[string]any)
+	rows := anaStructured["rows"].([]any)
+	crRow := rows[0].(map[string]any)
+	if _, has := crRow["total_cost_minor"]; has {
+		t.Errorf("partial unknown total_cost_minor must remain omitted, got %+v", crRow)
+	}
+	if p50, has := crRow["latency_p50_ms"]; !has || p50 != float64(0) {
+		t.Errorf("measured 0ms latency_p50_ms must be preserved, got %+v", crRow)
+	}
+	ghostRow := rows[1].(map[string]any)
+	for _, field := range []string{"success_rate", "latency_p50_ms", "latency_p95_ms", "total_cost_minor", "known_cost_minor"} {
+		if _, has := ghostRow[field]; has {
+			t.Errorf("ghost-skill nil %s must be omitted, got %+v", field, ghostRow)
+		}
+	}
+
+	// Unknown argument & quarantined min_trust_tier rejected as tool errors.
+	if res[6]["result"].(map[string]any)["isError"] != true {
+		t.Errorf("search_marketplace must reject unknown field via additionalProperties=false: %v", res[6])
+	}
+	if res[7]["result"].(map[string]any)["isError"] != true {
+		t.Errorf("search_marketplace must reject min_trust_tier=quarantined: %v", res[7])
+	}
+}

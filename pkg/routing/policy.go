@@ -19,6 +19,18 @@ const (
 	StrategyLowestCost = "lowest_cost"
 )
 
+// Affinity modes order backends deterministically for prompt-cache locality
+// without storing prompt bytes.
+const (
+	AffinityPrefixHash = "prefix_hash"
+)
+
+// Affinity bounds and defaults.
+const (
+	DefaultAffinityPrefixBytes = 4096
+	MaxAffinityPrefixBytes     = 65536
+)
+
 // Fallback behaviour after a quota denial.
 const (
 	QuotaDeniedFail        = "fail"
@@ -64,6 +76,9 @@ const (
 type Backend struct {
 	SurfaceRef  string `json:"surface_ref"`
 	NativeModel string `json:"native_model"`
+	// Bridge optionally names a cross-protocol bridge applied when routing to
+	// this backend.
+	Bridge string `json:"bridge,omitempty"`
 	// Weight is the relative share of first attempts under the weighted
 	// strategy (default 1; 0 means only ever a fallback).
 	Weight *int `json:"weight,omitempty"`
@@ -80,6 +95,12 @@ func (b Backend) EffectiveWeight() int {
 	return *b.Weight
 }
 
+// Affinity configures stateless prefix-affinity backend ordering.
+type Affinity struct {
+	Mode           string `json:"mode,omitempty"`
+	MaxPrefixBytes int    `json:"max_prefix_bytes,omitempty"`
+}
+
 // Routing is the routing block of an access-point model.
 type Routing struct {
 	Strategy   string      `json:"strategy,omitempty"`
@@ -87,6 +108,7 @@ type Routing struct {
 	Fallback   *Fallback   `json:"fallback,omitempty"`
 	Breaker    *Breaker    `json:"breaker,omitempty"`
 	LowestCost *LowestCost `json:"lowest_cost,omitempty"`
+	Affinity   *Affinity   `json:"affinity,omitempty"`
 	// DeadlineMS bounds, from the start of the exchange, when a retry or a
 	// fallback may still start (default 30000). It never cuts an attempt that
 	// is already running, and it is further bounded by the caller's context.
@@ -228,22 +250,29 @@ func BreakerFailure(outcome string) bool { return member(outcome, breakerFailure
 
 // Effective is a routing block with every default applied.
 type Effective struct {
-	Strategy        string
-	MaxAttempts     int
-	RetryOn         []string
-	BaseBackoff     time.Duration
-	MaxBackoff      time.Duration
-	MaxRetryAfter   time.Duration
-	Fallback        bool
-	FallbackOn      []string
-	QuotaFallback   bool
-	Breaker         bool
-	BreakerFailures int
-	BreakerOpen     time.Duration
-	InputWeight     int
-	OutputWeight    int
-	RequirePrice    bool
-	Deadline        time.Duration
+	Strategy               string
+	MaxAttempts            int
+	RetryOn                []string
+	BaseBackoff            time.Duration
+	MaxBackoff             time.Duration
+	MaxRetryAfter          time.Duration
+	Fallback               bool
+	FallbackOn             []string
+	QuotaFallback          bool
+	Breaker                bool
+	BreakerFailures        int
+	BreakerOpen            time.Duration
+	InputWeight            int
+	OutputWeight           int
+	RequirePrice           bool
+	AffinityMode           string
+	AffinityMaxPrefixBytes int
+	Deadline               time.Duration
+}
+
+// Compile compiles r into an Effective routing configuration with defaults applied.
+func Compile(r *Routing) Effective {
+	return r.Effective()
 }
 
 // Effective returns the configuration with defaults. A nil block is the
@@ -302,6 +331,18 @@ func (r *Routing) Effective() Effective {
 			e.InputWeight, e.OutputWeight = c.InputWeight, c.OutputWeight
 		}
 		e.RequirePrice = c.RequirePrice
+	}
+	if a := r.Affinity; a != nil {
+		mode := a.Mode
+		if mode == "" {
+			mode = AffinityPrefixHash
+		}
+		maxBytes := a.MaxPrefixBytes
+		if maxBytes <= 0 {
+			maxBytes = DefaultAffinityPrefixBytes
+		}
+		e.AffinityMode = mode
+		e.AffinityMaxPrefixBytes = maxBytes
 	}
 	return e
 }
@@ -411,6 +452,16 @@ func (r *Routing) Validate(n int) error {
 			return fieldErr("routing/lowest_cost", "routing.lowest_cost weights must be between 0 and 1000")
 		}
 	}
+	if a := r.Affinity; a != nil {
+		switch a.Mode {
+		case "", AffinityPrefixHash:
+		default:
+			return fieldErr("routing/affinity/mode", "routing.affinity.mode must be %s", AffinityPrefixHash)
+		}
+		if a.MaxPrefixBytes < 0 || a.MaxPrefixBytes > MaxAffinityPrefixBytes {
+			return fieldErr("routing/affinity/max_prefix_bytes", "routing.affinity.max_prefix_bytes must be between 1 and %d", MaxAffinityPrefixBytes)
+		}
+	}
 	return nil
 }
 
@@ -473,6 +524,9 @@ func ValidateBackends(backends []Backend) error {
 			return fieldErr(fmt.Sprintf("backends/%d", i), "backend %s/%s is listed twice", b.SurfaceRef, b.NativeModel)
 		}
 		seen[key] = true
+		if b.Bridge != "" && (strings.TrimSpace(b.Bridge) != b.Bridge || strings.ContainsAny(b.Bridge, " \t\r\n\x00")) {
+			return fieldErr(fmt.Sprintf("backends/%d/bridge", i), "bridge must be a valid identifier without whitespace")
+		}
 		if b.Weight != nil && (*b.Weight < 0 || *b.Weight > MaxWeight) {
 			return fieldErr(fmt.Sprintf("backends/%d/weight", i), "weight must be between 0 and %d", MaxWeight)
 		}

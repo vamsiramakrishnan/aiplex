@@ -336,6 +336,204 @@ func DevelopmentCORS(allowedOrigins ...string) func(http.Handler) http.Handler {
 	}
 }
 
+func addVaryOrigin(h http.Header) {
+	for _, existing := range h.Values("Vary") {
+		for _, part := range strings.Split(existing, ",") {
+			if strings.EqualFold(strings.TrimSpace(part), "Origin") {
+				return
+			}
+		}
+	}
+	h.Add("Vary", "Origin")
+}
+
+func isAccessPointMCPRequest(r *http.Request) bool {
+	local, ok := accessPointLocalPath(r)
+	if !ok {
+		return false
+	}
+	return local == "/mcp" || strings.HasPrefix(local, "/mcp/")
+}
+
+func (h *ConnectedHandler) accessPointBrowserCORSTenant(r *http.Request) string {
+	if h.Tenant != nil {
+		if tenant, err := h.Tenant(r); err == nil && tenant != "" {
+			return tenant
+		}
+	}
+	if h.TenantPolicy != nil {
+		if binding, err := h.TenantPolicy.Resolve(&models.ResolvedAccess{}); err == nil && binding.ID != "" {
+			return binding.ID
+		}
+	}
+	if h.Development {
+		return "development"
+	}
+	return ""
+}
+
+func (h *ConnectedHandler) resolveAPBrowserPolicy(r *http.Request, apID string) *AccessPointBrowserPolicy {
+	if h == nil || h.Store == nil || !accessPointIDPattern.MatchString(apID) {
+		return nil
+	}
+	tenant := h.accessPointBrowserCORSTenant(r)
+	if tenant == "" {
+		return nil
+	}
+	_, ap, err := h.loadAccessPointRecord(r.Context(), tenant, apID)
+	if err != nil {
+		return nil
+	}
+	return ap.BrowserPolicy
+}
+
+func matchAndApplyAPBrowserCORS(w http.ResponseWriter, r *http.Request, policy *AccessPointBrowserPolicy) bool {
+	const (
+		allowMethods  = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
+		allowHeaders  = "Authorization, Content-Type, X-Goog-Api-Key, X-Goog-Api-Client, Anthropic-Version, Anthropic-Beta, X-Request-Id, X-Client-Request-Id, X-AIPlex-Tags, Traceparent, Tracestate"
+		exposeHeaders = "X-Request-Id, X-Aiplex-Request-Id, X-Aiplex-Error-Code, X-Aiplex-Attempt-ID, Retry-After, ETag"
+	)
+	if policy == nil {
+		return false
+	}
+	origins := r.Header.Values("Origin")
+	origin := ""
+	if len(origins) == 1 && origins[0] != "" {
+		origin = origins[0]
+	}
+	if origin == "" {
+		return false
+	}
+	for _, allowed := range policy.AllowedOrigins {
+		if allowed == origin {
+			maxAge := policy.MaxAgeSeconds
+			if maxAge <= 0 {
+				maxAge = 3600
+			}
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Access-Control-Allow-Methods", allowMethods)
+			w.Header().Set("Access-Control-Allow-Headers", allowHeaders)
+			w.Header().Set("Access-Control-Expose-Headers", exposeHeaders)
+			w.Header().Set("Access-Control-Max-Age", strconv.Itoa(maxAge))
+			if policy.AllowCredentials {
+				w.Header().Set("Access-Control-Allow-Credentials", "true")
+			}
+			return true
+		}
+	}
+	return false
+}
+
+// AccessPointBrowserPreflight handles OPTIONS CORS preflight requests for
+// /ap/{apid}/... at the router root before global CORS/DevelopmentCORS middleware
+// when the target access point explicitly configures BrowserPolicy. Non-OPTIONS
+// requests and access points without BrowserPolicy pass through unchanged so
+// authentication, admission, and global CORS behavior stay intact.
+func accessPointPreflightPathSafe(r *http.Request, rest, apID string) bool {
+	if r == nil || rest == "" || apID == "" {
+		return false
+	}
+	if strings.HasPrefix(rest, "/") || strings.Contains(rest, "//") || strings.Contains(rest, "\\") {
+		return false
+	}
+	if strings.Contains(r.URL.RawPath, "\\") || strings.Contains(r.RequestURI, "\\") {
+		return false
+	}
+	lowerURI := strings.ToLower(r.RequestURI)
+	if strings.Contains(lowerURI, "%2e") || strings.Contains(lowerURI, "%5c") {
+		return false
+	}
+	for _, seg := range strings.Split(rest, "/") {
+		if seg == "." || seg == ".." {
+			return false
+		}
+	}
+	if r.URL.RawPath != "" {
+		if !strings.HasPrefix(r.URL.RawPath, accessPointPathPrefix) {
+			return false
+		}
+		rawRest := strings.TrimPrefix(r.URL.RawPath, accessPointPathPrefix)
+		rawAP, _, _ := strings.Cut(rawRest, "/")
+		if rawAP != apID {
+			return false
+		}
+	}
+	return true
+}
+
+func (h *ConnectedHandler) AccessPointBrowserPreflight() func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodOptions || !strings.HasPrefix(r.URL.Path, accessPointPathPrefix) {
+				next.ServeHTTP(w, r)
+				return
+			}
+			rest := strings.TrimPrefix(r.URL.Path, accessPointPathPrefix)
+			apID, _, _ := strings.Cut(rest, "/")
+			if !accessPointPreflightPathSafe(r, rest, apID) {
+				Error(w, r, http.StatusForbidden, "ORIGIN_NOT_ALLOWED", "access point browser preflight path is invalid")
+				return
+			}
+			policy := h.resolveAPBrowserPolicy(r, apID)
+			if policy == nil {
+				next.ServeHTTP(w, r)
+				return
+			}
+			addVaryOrigin(w.Header())
+			if matchAndApplyAPBrowserCORS(w, r, policy) {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			Error(w, r, http.StatusForbidden, "ORIGIN_NOT_ALLOWED", "origin is not allowed by this access point browser policy")
+		})
+	}
+}
+
+// accessPointBrowserCORS enforces explicit per-access-point browser CORS
+// rules on /ap/{apid}/... endpoints without short-circuiting authentication,
+// authorization, quota, or ledger recording on non-OPTIONS requests.
+func (h *ConnectedHandler) accessPointBrowserCORS() func(http.Handler) http.Handler {
+	const (
+		allowMethods  = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
+		allowHeaders  = "Authorization, Content-Type, X-Goog-Api-Key, X-Goog-Api-Client, Anthropic-Version, Anthropic-Beta, X-Request-Id, X-Client-Request-Id, X-AIPlex-Tags, Traceparent, Tracestate"
+		exposeHeaders = "X-Request-Id, X-Aiplex-Request-Id, X-Aiplex-Error-Code, X-Aiplex-Attempt-ID, Retry-After, ETag"
+	)
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			origins := r.Header.Values("Origin")
+			if len(origins) == 0 && r.Method != http.MethodOptions {
+				next.ServeHTTP(w, r)
+				return
+			}
+			addVaryOrigin(w.Header())
+			policy := h.resolveAPBrowserPolicy(r, chi.URLParam(r, "apid"))
+			if matchAndApplyAPBrowserCORS(w, r, policy) {
+				if r.Method == http.MethodOptions {
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
+			} else if r.Method == http.MethodOptions {
+				origin := ""
+				if len(origins) == 1 && origins[0] != "" {
+					origin = origins[0]
+				}
+				if origin != "" && isAccessPointMCPRequest(r) && h != nil && h.originAllowed(origin) {
+					w.Header().Set("Access-Control-Allow-Origin", origin)
+					w.Header().Set("Access-Control-Allow-Methods", allowMethods)
+					w.Header().Set("Access-Control-Allow-Headers", allowHeaders)
+					w.Header().Set("Access-Control-Expose-Headers", exposeHeaders)
+					w.Header().Set("Access-Control-Max-Age", "3600")
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
+				Error(w, r, http.StatusForbidden, "ORIGIN_NOT_ALLOWED", "origin is not allowed by this access point browser policy")
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
 // MaxBody limits request body size. Returns 413 if exceeded.
 func MaxBody(maxBytes int64) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {

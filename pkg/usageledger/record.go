@@ -33,8 +33,9 @@ const (
 	StatusDenied  = "denied"
 	StatusUnknown = "unknown"
 
-	SourceManaged  = "managed"
-	SourceReported = "reported"
+	SourceManaged       = "managed"
+	SourceReported      = "reported"
+	SourceEgressCallout = "egress_callout"
 
 	UsageLowerBound = "lower_bound"
 	UsageAmbiguous  = "ambiguous"
@@ -69,6 +70,13 @@ const (
 
 // ValidPlanes lists the supported AIPlex planes in wire order.
 var ValidPlanes = []string{PlaneLLM, PlaneMCP, PlaneA2A, PlaneSkills}
+
+// IsAuthoritativeManagedSource reports whether s is an authoritative managed
+// record source (access-point managed exchanges or egress callout
+// settlements), as opposed to client-reported telemetry.
+func IsAuthoritativeManagedSource(s string) bool {
+	return s == SourceManaged || s == SourceEgressCallout
+}
 
 var (
 	ErrNotFound = errors.New("usage record not found")
@@ -388,6 +396,11 @@ type Record struct {
 	// the call (error_class tool_policy_denied or tool_policy_error). Empty
 	// for a default deny and when no rule decided. Never arguments.
 	ToolPolicyRule string `json:"tool_policy_rule,omitempty"`
+	// PolicyID and PolicyRule identify the enforcing access policy and rule
+	// that refused or decided the call. Empty when none decided. Never inputs/args.
+	PolicyID         string   `json:"policy_id,omitempty"`
+	PolicyRule       string   `json:"policy_rule,omitempty"`
+	AuditPolicyRules []string `json:"audit_policy_rules,omitempty"`
 	// Attempts, Backend and RoutingStrategy describe a routed access-point
 	// exchange (routing.go): every attempt in order, the backend that
 	// served, and the strategy. Provider, model and cost are those of the
@@ -466,10 +479,25 @@ func (r Record) ValidateWith(opts ValidationOptions) error {
 		"access_point_id": r.AccessPointID, "request_id": r.RequestID, "parent_request_id": r.ParentRequestID, "root_request_id": r.RootRequestID, "delegation_run_id": r.DelegationRunID,
 		"trace_id": r.TraceID, "span_id": r.SpanID, "quota_attempt_id": r.QuotaAttemptID,
 		"error_class": r.ErrorClass, "tool_policy_rule": r.ToolPolicyRule,
+		"policy_id": r.PolicyID, "policy_rule": r.PolicyRule,
 		"image_size": r.ImageSize, "image_quality": r.ImageQuality, "service_tier": r.ServiceTier,
 	} {
 		if !validText(value, false) {
 			return invalid("%s is not bounded printable text", name)
+		}
+	}
+	if len(r.PolicyID) > 128 {
+		return invalid("policy_id is bounded to 128 bytes")
+	}
+	if len(r.PolicyRule) > 128 {
+		return invalid("policy_rule is bounded to 128 bytes")
+	}
+	if len(r.AuditPolicyRules) > 16 {
+		return invalid("audit_policy_rules is bounded to 16 entries")
+	}
+	for _, entry := range r.AuditPolicyRules {
+		if entry == "" || len(entry) > 256 || !validText(entry, true) {
+			return invalid("audit_policy_rules entries are bounded printable text")
 		}
 	}
 	switch r.CallerKind {
@@ -512,9 +540,9 @@ func (r Record) ValidateWith(opts ValidationOptions) error {
 		return invalid("managed delegation lineage requires a root request id and a run id on a managed record")
 	}
 	switch r.Source {
-	case SourceManaged, SourceReported:
+	case SourceManaged, SourceReported, SourceEgressCallout:
 	default:
-		return invalid("source must be managed or reported")
+		return invalid("source must be managed, reported or egress_callout")
 	}
 	if r.StartedAt.IsZero() || r.FinishedAt.IsZero() || r.FinishedAt.Before(r.StartedAt) {
 		return invalid("started_at and finished_at required in order")
@@ -658,6 +686,10 @@ func (r Record) Clone() Record {
 	r.BudgetIDs = append([]string(nil), r.BudgetIDs...)
 	if len(r.BudgetIDs) == 0 {
 		r.BudgetIDs = nil
+	}
+	r.AuditPolicyRules = append([]string(nil), r.AuditPolicyRules...)
+	if len(r.AuditPolicyRules) == 0 {
+		r.AuditPolicyRules = nil
 	}
 	return r
 }

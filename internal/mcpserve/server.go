@@ -34,10 +34,10 @@ type Server struct {
 }
 
 const instructions = "Read-only view of AIPlex for the signed-in caller: identity, visible access points, " +
-	"models, client config, budgets, and your own usage. Nothing here changes AIPlex. " +
+	"models, client config, access policies, budgets, and your own usage. Nothing here changes AIPlex. " +
 	"A missing token count, cost, cache_hit_ratio, or uncached_input_tokens is unknown, never zero — report it as unknown. " +
 	"Never ask for or print bearer tokens or secrets. " +
-	"Diagnostic flow: call whoami to check identity/roles/scopes -> usage_records or get_usage_record to inspect failures, error_class, budget_ids, tool_policy_rule, and tags (e.g. by_dag, by_branch) -> budget_status to check remaining allowance."
+	"Diagnostic flow: call whoami to check identity/roles/scopes -> usage_records or get_usage_record to inspect failures, error_class, budget_ids, policy_id, policy_rule, tool_policy_rule, and tags (e.g. by_dag, by_branch) -> list_access_policies / explain_access_policy or budget_status to check governing controls."
 
 func (s *Server) protocolServer(lifetime context.Context) *mcp.Server {
 	logOutput := io.Writer(io.Discard)

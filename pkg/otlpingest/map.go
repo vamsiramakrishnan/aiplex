@@ -937,8 +937,10 @@ func classify(lr *logspb.LogRecord, attrs attrSet) (harness, event string) {
 		return resolveInvocationHarness(attrs, HarnessAIPlex), "skill_invocation"
 	case "branchyard.skill_usage":
 		return HarnessBranchyard, "skill_usage"
-	case "skill_invocation":
+	case "skill_invocation", "gen_ai.skill.activated", "gen_ai.load_skill", "skill.load_inst":
 		return resolveInvocationHarness(attrs, HarnessAIPlex), "skill_invocation"
+	case "codex.skill_invocation":
+		return HarnessCodex, "skill_invocation"
 	case "aiplex.agent_invocation":
 		return resolveInvocationHarness(attrs, HarnessAIPlex), "agent_invocation"
 	case "agent_invocation":
@@ -955,6 +957,9 @@ func classify(lr *logspb.LogRecord, attrs attrSet) (harness, event string) {
 		}
 		if name != "" && attrs.str("service.name") == HarnessClaudeCode {
 			return HarnessClaudeCode, name
+		}
+		if name != "" && attrs.str("service.name") == HarnessGeminiCLI {
+			return HarnessGeminiCLI, name
 		}
 		if name != "" && attrs.str("service.name") == HarnessAntigravity {
 			return HarnessAntigravity, name
@@ -984,6 +989,7 @@ type event struct {
 	status          string
 	errClass        string
 	http            int
+	requests        int64
 	usage           *usageledger.Usage
 	cost            usageledger.Cost
 	latencyMS       *int64
@@ -1065,6 +1071,10 @@ func finalizeMappedEvent(harness, name string, ev *event, reason string, lr *log
 	if plane == "" {
 		plane = usageledger.PlaneLLM
 	}
+	requests := ev.requests
+	if requests <= 0 {
+		requests = 1
+	}
 	rec := usageledger.Record{
 		TenantID: sender.TenantID, PrincipalID: sender.PrincipalID, PrincipalDisplay: sender.PrincipalDisplay,
 		ActorID: sender.ActorID, ActorDisplay: sender.ActorDisplay, ClientID: sender.ClientID, CallerKind: sender.CallerKind,
@@ -1074,7 +1084,7 @@ func finalizeMappedEvent(harness, name string, ev *event, reason string, lr *log
 		ResourceDigest:  boundedText(ev.resourceDigest, 128),
 		SkillName:       boundedText(ev.skillName, usageledger.MaxTextLength),
 		ParentRequestID: validRequestID(ev.parentReq),
-		Source:          usageledger.SourceReported, Requests: 1,
+		Source:          usageledger.SourceReported, Requests: requests,
 		Status: ev.status, ErrorClass: ev.errClass, HTTPStatus: ev.http,
 		Usage: ev.usage, Cost: ev.cost,
 		Harness: harness, HarnessVersion: boundedText(attrs.str("service.version", "app.version"), 64),
@@ -1110,7 +1120,7 @@ func RecordID(tenant, principal, harness string, ev *event, at time.Time) string
 		h.Write([]byte{0})
 	}
 	if ev.plane != "" && ev.plane != usageledger.PlaneLLM {
-		for _, part := range []string{ev.plane, ev.resourceID, ev.skillName, ev.resourceVersion, ev.resourceDigest, ev.parentReq} {
+		for _, part := range []string{ev.plane, ev.resourceID, ev.skillName, ev.resourceVersion, ev.resourceDigest, ev.parentReq, ev.extra["skill_event"], ev.extra["trigger"]} {
 			h.Write([]byte(part))
 			h.Write([]byte{0})
 		}

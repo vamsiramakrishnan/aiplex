@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -9,7 +10,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"reflect"
 	"strconv"
 	"strings"
@@ -21,13 +24,16 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/internal/connections"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/pkg/agentplex"
+	"github.com/vamsiramakrishnan/aiplex/pkg/alerts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/clientplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/cloudagents"
 	"github.com/vamsiramakrishnan/aiplex/pkg/contracts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/deployment"
 	"github.com/vamsiramakrishnan/aiplex/pkg/endpointpolicy"
+	"github.com/vamsiramakrishnan/aiplex/pkg/errorcode"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 	"github.com/vamsiramakrishnan/aiplex/pkg/governance"
+	"github.com/vamsiramakrishnan/aiplex/pkg/identityplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/mcpregistry"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/networking"
@@ -48,17 +54,18 @@ type TenantResolver func(*http.Request) (string, error)
 type ModelConnection = modelapi.Connection
 
 type ToolConnection struct {
-	Execution             *toolexec.Connection   `json:"execution,omitempty"`
-	ClientRegistrationRef string                 `json:"client_registration_ref,omitempty"`
-	ID                    string                 `json:"id"`
-	ResourceURL           string                 `json:"resource_url"`
-	Issuer                string                 `json:"issuer,omitempty"`
-	Client                toolauth.ClientProfile `json:"client"`
-	NetworkProfileRef     string                 `json:"network_profile_ref,omitempty"`
+	Execution             *toolexec.Connection     `json:"execution,omitempty"`
+	ClientRegistrationRef string                   `json:"client_registration_ref,omitempty"`
+	ID                    string                   `json:"id"`
+	ResourceURL           string                   `json:"resource_url"`
+	Issuer                string                   `json:"issuer,omitempty"`
+	Client                toolauth.ClientProfile   `json:"client"`
+	NetworkProfileRef     string                   `json:"network_profile_ref,omitempty"`
 	// Auth selects the upstream credential; nil keeps the execution
 	// credential mode's existing behaviour. Tools is connection-level policy.
-	Auth  *toolcredential.Auth `json:"auth,omitempty"`
-	Tools *toolexec.ToolPolicy `json:"tools,omitempty"`
+	Auth      *toolcredential.Auth      `json:"auth,omitempty"`
+	Tools     *toolexec.ToolPolicy     `json:"tools,omitempty"`
+	SchemaPin *toolexec.SchemaPinPolicy `json:"schema_pin,omitempty"`
 	// Provenance records the MCP Registry entry the connection was imported
 	// from. It is informational and never read by authorization or dispatch.
 	Provenance *mcpregistry.Provenance `json:"provenance,omitempty"`
@@ -103,9 +110,14 @@ type ConnectedHandler struct {
 	// (created on first use); nothing is shared between replicas.
 	Breakers      *routing.Breakers
 	ResponseCache routing.CacheStore
+	Alerts        alerts.EventSink
+	MCPSessions   toolexec.SessionStore
 
-	budgetMu  sync.Mutex
-	budgetSrc *BudgetCache
+	budgetMu        sync.Mutex
+	budgetSrc       *BudgetCache
+	adjustmentCache *AdjustmentCache
+	policyCacheMu   sync.RWMutex
+	policyCache     map[string]compiledPolicySnapshot
 	// Tags resolves record tags (access point labels and the allowlisted
 	// X-AIPlex-Tags header). Nil allows no caller-supplied tags.
 	Tags *TagPolicy
@@ -310,6 +322,9 @@ func (h *ConnectedHandler) Resources(kind string) http.HandlerFunc {
 				resourceError(w, r, e)
 				return
 			}
+			if kind == AccessPolicyKind {
+				h.invalidateAccessPolicyCache(tenant)
+			}
 			w.Header().Set("ETag", fmt.Sprintf("\"%d\"", rec.Revision))
 			JSON(w, 200, rec)
 		case http.MethodDelete:
@@ -321,6 +336,9 @@ func (h *ConnectedHandler) Resources(kind string) http.HandlerFunc {
 			if e = h.Store.Delete(r.Context(), tenant, kind, id, expected); e != nil {
 				resourceError(w, r, e)
 				return
+			}
+			if kind == AccessPolicyKind {
+				h.invalidateAccessPolicyCache(tenant)
 			}
 			w.WriteHeader(204)
 		default:
@@ -345,6 +363,9 @@ func (h *ConnectedHandler) validate(ctx context.Context, tenant, kind, id string
 	}
 	if kind == HookPolicyKind {
 		return h.validateHookPolicy(ctx, tenant, id, raw)
+	}
+	if kind == AccessPolicyKind {
+		return h.validateAccessPolicy(id, raw)
 	}
 	validateNetworkRef := func(ref string) error {
 		if ref == "" {
@@ -684,23 +705,261 @@ func (h *ConnectedHandler) authorizeAllCurrent(ctx context.Context, r *http.Requ
 	return nil
 }
 
+func (h *ConnectedHandler) budgetAdjustmentCache() *AdjustmentCache {
+	if h == nil {
+		return nil
+	}
+	h.budgetMu.Lock()
+	defer h.budgetMu.Unlock()
+	if h.adjustmentCache == nil && h.Store != nil {
+		c := NewAdjustmentCache(h.Store)
+		c.Now = h.now
+		h.adjustmentCache = c
+	}
+	return h.adjustmentCache
+}
+
+// AttachBudgetAdjustments initializes the handler's AdjustmentCache once when
+// Store is configured and attaches it to QuotaHost.
+func (h *ConnectedHandler) AttachBudgetAdjustments() {
+	if h == nil {
+		return
+	}
+	cache := h.budgetAdjustmentCache()
+	if h.Quota != nil && cache != nil {
+		h.Quota.SetBudgetAdjustments(cache)
+	}
+}
+
 func outboundTokenContext(reqCtx context.Context, r *http.Request) context.Context {
+	return outboundTokenContextWithTenant(reqCtx, r, "")
+}
+
+func outboundTokenContextWithTenant(reqCtx context.Context, r *http.Request, verifiedTenant string) context.Context {
 	if reqCtx == nil {
 		reqCtx = context.Background()
 	}
 	if r == nil {
 		return reqCtx
 	}
-	tok, exp, ok := auth.RawBearerFromContext(r.Context())
 	id := GetWIFIdentity(r.Context())
-	if ok && id != nil && id.PrincipalID != "" && tok != "" && connections.IsCompactSignedJWT(tok) {
-		return connections.WithSubjectToken(reqCtx, connections.SubjectToken{
+	if id == nil || id.PrincipalID == "" {
+		return reqCtx
+	}
+	if tok, exp, ok := auth.RawBearerFromContext(r.Context()); ok && tok != "" && connections.IsCompactSignedJWT(tok) {
+		reqCtx = connections.WithSubjectToken(reqCtx, connections.SubjectToken{
 			PrincipalID: id.PrincipalID,
 			Token:       tok,
 			ExpiresAt:   exp,
 		})
 	}
+	tenant := ""
+	if binding, err := TenantBindingFromContext(r.Context()); err == nil && binding.ID != "" {
+		if verifiedTenant == "" || binding.ID == verifiedTenant {
+			tenant = binding.ID
+		}
+	} else if errors.Is(err, auth.ErrTenantRequired) && verifiedTenant != "" {
+		tenant = verifiedTenant
+	}
+	if tenant != "" {
+		reqCtx = connections.WithDelegatedPrincipal(reqCtx, tenant, id.PrincipalID)
+	}
 	return reqCtx
+}
+
+type delegatedOAuthState struct {
+	mu  sync.Mutex
+	err *connections.DelegatedOAuthRequiredError
+}
+
+func (s *delegatedOAuthState) record(tenant, identityRef string, err error) {
+	if s == nil || err == nil {
+		return
+	}
+	var oauthErr *connections.DelegatedOAuthRequiredError
+	if errors.As(err, &oauthErr) && oauthErr != nil {
+		s.mu.Lock()
+		s.err = oauthErr
+		s.mu.Unlock()
+		return
+	}
+	if errors.Is(err, identityplex.ErrDelegatedOAuthRequired) {
+		s.mu.Lock()
+		s.err = &connections.DelegatedOAuthRequiredError{
+			TenantID:    tenant,
+			IdentityRef: identityRef,
+			Reason:      "delegated OAuth authorization required",
+		}
+		s.mu.Unlock()
+	}
+}
+
+func (s *delegatedOAuthState) get() *connections.DelegatedOAuthRequiredError {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.err
+}
+
+type delegatedOAuthResponseWriter struct {
+	http.ResponseWriter
+	state       *delegatedOAuthState
+	wrote       bool
+	intercepted bool
+}
+
+func (w *delegatedOAuthResponseWriter) WriteHeader(status int) {
+	if w.wrote || w.intercepted {
+		return
+	}
+	if status == http.StatusServiceUnavailable && w.state.get() != nil {
+		w.intercepted = true
+		return
+	}
+	w.wrote = true
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *delegatedOAuthResponseWriter) Write(p []byte) (int, error) {
+	if !w.wrote && !w.intercepted {
+		w.WriteHeader(http.StatusOK)
+	}
+	if w.intercepted {
+		return len(p), nil
+	}
+	return w.ResponseWriter.Write(p)
+}
+
+func (w *delegatedOAuthResponseWriter) Flush() {
+	if w.intercepted {
+		return
+	}
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (w *delegatedOAuthResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	if w.intercepted || w.wrote {
+		return nil, nil, fmt.Errorf("response already written")
+	}
+	h, ok := w.ResponseWriter.(http.Hijacker)
+	if !ok {
+		return nil, nil, fmt.Errorf("hijack unsupported")
+	}
+	w.wrote = true
+	return h.Hijack()
+}
+
+func (w *delegatedOAuthResponseWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
+func sanitizeHeaderQuoted(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f || r == '"' || r == '\\' {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+func writeDelegatedOAuthRequired(w http.ResponseWriter, r *http.Request, err error) bool {
+	var oauthErr *connections.DelegatedOAuthRequiredError
+	hasTyped := errors.As(err, &oauthErr) && oauthErr != nil
+	if !hasTyped && !errors.Is(err, identityplex.ErrDelegatedOAuthRequired) {
+		return false
+	}
+	if !hasTyped {
+		oauthErr = &connections.DelegatedOAuthRequiredError{
+			Reason: "delegated OAuth authorization required",
+		}
+	}
+
+	details := map[string]any{}
+	if oauthErr.IdentityRef != "" {
+		details["identity_ref"] = oauthErr.IdentityRef
+	}
+	authorizePath := ""
+	if oauthErr.OAuthProfileRef != "" {
+		escapedRef := url.PathEscape(oauthErr.OAuthProfileRef)
+		authorizePath = "/api/v1/identity/oauth-profiles/" + escapedRef + "/authorize"
+		details["oauth_profile_ref"] = oauthErr.OAuthProfileRef
+		details["authorize_path"] = authorizePath
+		details["callback_path"] = "/api/v1/identity/oauth-profiles/" + escapedRef + "/callback"
+		details["status_path"] = "/api/v1/identity/oauth-profiles/" + escapedRef + "/status"
+	}
+	if oauthErr.Preset != "" {
+		details["preset"] = oauthErr.Preset
+	}
+	if oauthErr.DisplayName != "" {
+		details["display_name"] = oauthErr.DisplayName
+	}
+	if oauthErr.Issuer != "" {
+		details["issuer"] = oauthErr.Issuer
+	}
+	if oauthErr.AuthorizationEndpoint != "" {
+		details["authorization_endpoint"] = oauthErr.AuthorizationEndpoint
+	}
+	if oauthErr.TokenEndpoint != "" {
+		details["token_endpoint"] = oauthErr.TokenEndpoint
+	}
+	if oauthErr.ClientID != "" {
+		details["client_id"] = oauthErr.ClientID
+	}
+	if len(oauthErr.Scopes) > 0 {
+		details["scopes"] = append([]string(nil), oauthErr.Scopes...)
+	}
+	if len(oauthErr.RedirectURIs) > 0 {
+		details["redirect_uris"] = append([]string(nil), oauthErr.RedirectURIs...)
+	}
+	if oauthErr.PKCERequired {
+		details["pkce_required"] = true
+	}
+	if oauthErr.HostedDomain != "" {
+		details["hosted_domain"] = oauthErr.HostedDomain
+	}
+	if oauthErr.LoginMethod != nil {
+		details["login_method"] = oauthErr.LoginMethod
+	}
+	if oauthErr.Reason != "" {
+		details["reason"] = oauthErr.Reason
+	}
+
+	wwwAuth := `Bearer realm="aiplex", error="delegated_oauth_required", error_description="delegated OAuth authorization required"`
+	if oauthErr.OAuthProfileRef != "" {
+		wwwAuth += fmt.Sprintf(`, oauth_profile_ref="%s", authorize_path="%s"`,
+			sanitizeHeaderQuoted(oauthErr.OAuthProfileRef),
+			sanitizeHeaderQuoted(authorizePath))
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("WWW-Authenticate", wwwAuth)
+	if r != nil && accessPointRequest(r) {
+		errorcode.Set(w.Header(), "DELEGATED_OAUTH_REQUIRED")
+	}
+
+	msg := "delegated OAuth authorization required"
+	if oauthErr.OAuthProfileRef != "" {
+		msg = fmt.Sprintf("delegated OAuth authorization required for profile %q; authorize via POST %s", oauthErr.OAuthProfileRef, authorizePath)
+	}
+	var reqID, traceID string
+	if r != nil {
+		reqID = GetRequestID(r.Context())
+		traceID = telemetry.TraceID(r.Context())
+	}
+	JSON(w, http.StatusUnauthorized, models.APIError{
+		Code:      "DELEGATED_OAUTH_REQUIRED",
+		Message:   msg,
+		Details:   details,
+		RequestID: reqID,
+		TraceID:   traceID,
+	})
+	return true
 }
 
 func (h *ConnectedHandler) NativeModel(w http.ResponseWriter, r *http.Request) {
@@ -748,8 +1007,13 @@ func (h *ConnectedHandler) NativeModel(w http.ResponseWriter, r *http.Request) {
 	if connection.BillingProject != "" {
 		headers.Set("X-Goog-User-Project", connection.BillingProject)
 	}
+	oauthState := &delegatedOAuthState{}
 	opts := modelapi.Options{MaxBodyBytes: min(effectiveSurfaceMaxBody(connection.Surface, h.maxModelBodyBytes()), modelapi.MaxMaxBodyBytes), UpstreamHeaders: headers, HTTPClient: telemetry.Client(h.Runtime.Streaming), TokenSource: modelapi.TokenSourceFunc(func(ctx context.Context) (string, error) {
-		return h.Runtime.Token(outboundTokenContext(ctx, r), tenant, connection.IdentityRef)
+		tok, err := h.Runtime.Token(outboundTokenContextWithTenant(ctx, r, tenant), tenant, connection.IdentityRef)
+		if err != nil {
+			oauthState.record(tenant, connection.IdentityRef, err)
+		}
+		return tok, err
 	}), Context: func(req *http.Request) (contracts.RequestContext, error) { return h.trusted(req, id) }, Authorize: func(ctx context.Context, request contracts.RequestContext, s modelapi.Surface, op modelapi.Operation, m modelapi.Metadata) error {
 		// Every required grant is checked (not just the first) so a refusal
 		// through an access point can name all that are missing.
@@ -771,7 +1035,7 @@ func (h *ConnectedHandler) NativeModel(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if len(missing) == 0 {
-			return nil
+			return h.evaluateModelAccessPolicy(r, tenant, id, s, op, m, usage)
 		}
 		if call := accessPointCallFrom(r.Context()); call != nil {
 			principal := ""
@@ -811,7 +1075,18 @@ func (h *ConnectedHandler) NativeModel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	prefix := "/api/v1/llm/native/" + id
-	http.StripPrefix(prefix, gateway).ServeHTTP(w, r)
+	wrappedW := &delegatedOAuthResponseWriter{ResponseWriter: w, state: oauthState}
+	http.StripPrefix(prefix, gateway).ServeHTTP(wrappedW, r)
+	if oauthErr := oauthState.get(); oauthErr != nil && (wrappedW.intercepted || !wrappedW.wrote) {
+		w.Header().Del("Content-Length")
+		w.Header().Del("X-Content-Type-Options")
+		w.Header().Del("Content-Type")
+		w.Header().Del(errorcode.Header)
+		usage.uncosted()
+		usage.noteClass("delegated_oauth_required")
+		writeDelegatedOAuthRequired(w, r, oauthErr)
+		return
+	}
 }
 func (h *ConnectedHandler) InvokeAgent(w http.ResponseWriter, r *http.Request) {
 	tenant, ok := h.tenant(w, r)
@@ -868,10 +1143,12 @@ func (h *ConnectedHandler) InvokeAgent(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if sum, tErr := h.evaluateConnectionTrust(r.Context(), tenant, id, connDigest); tErr != nil {
+	sum, tErr := h.evaluateConnectionTrust(r.Context(), tenant, id, connDigest)
+	if tErr != nil {
 		writeAgentPlexError(w, r, tErr)
 		return
-	} else if sum.Quarantined || sum.Tier == trust.TierQuarantined {
+	}
+	if sum.Quarantined || sum.Tier == trust.TierQuarantined {
 		reason := sum.QuarantineReason
 		if reason == "" {
 			reason = "quarantined"
@@ -916,7 +1193,7 @@ func (h *ConnectedHandler) InvokeAgent(w http.ResponseWriter, r *http.Request) {
 		credential = lazyAWSAgentCredentials{handler: h, request: r, tenant: tenant, connection: c, identityType: identity.Type, service: service}
 	} else {
 		credential = cloudagents.BearerCredentials{Token: func(ctx context.Context) (string, error) {
-			return h.Runtime.Token(outboundTokenContext(ctx, r), tenant, c.IdentityRef)
+			return h.Runtime.Token(outboundTokenContextWithTenant(ctx, r, tenant), tenant, c.IdentityRef)
 		}}
 	}
 	options := []cloudagents.Option{cloudagents.WithSessionStore(cloudSessions{h.Store}), cloudagents.AllowLoopbackHTTP(h.allowLoopback())}
@@ -940,6 +1217,9 @@ func (h *ConnectedHandler) InvokeAgent(w http.ResponseWriter, r *http.Request) {
 				return quotaStatus(403, "ACTION_DENIED", "current native agent action grant required")
 			}
 		}
+		if err := h.evaluateDirectAgentAccessPolicy(ctx, r, tenant, id, "", a.Operation, string(c.Provider), sum, rawInv, usage); err != nil {
+			return err
+		}
 		return nil
 	}), telemetry.Client(h.Runtime.Streaming), credential, options...)
 	if e != nil {
@@ -951,6 +1231,11 @@ func (h *ConnectedHandler) InvokeAgent(w http.ResponseWriter, r *http.Request) {
 	response, e := invoker.Invoke(invokeCtx, trusted, in)
 	if e != nil {
 		usage.noteError(e)
+		if writeDelegatedOAuthRequired(w, r, e) {
+			usage.uncosted()
+			usage.noteClass("delegated_oauth_required")
+			return
+		}
 		var failure *execution.StatusError
 		if errors.As(e, &failure) {
 			if failure.RetryAfter > 0 {
@@ -1026,27 +1311,48 @@ func (s resourceOwnership) Check(ctx context.Context, o modelapi.Owner, r modela
 }
 
 func (h *ConnectedHandler) ResolveDestination(ctx context.Context, tenant, ref string) (clientplex.Destination, error) {
-	rec, e := h.Store.Get(ctx, tenant, "model-surface", ref)
-	if e != nil && !errors.Is(e, resources.ErrNotFound) {
-		return clientplex.Destination{}, e
+	surfRec, surfErr := h.Store.Get(ctx, tenant, "model-surface", ref)
+	if surfErr != nil && !errors.Is(surfErr, resources.ErrNotFound) {
+		return clientplex.Destination{}, surfErr
 	}
-	if e == nil {
-		if _, collision := h.Store.Get(ctx, tenant, "client-destination", ref); collision == nil {
-			return clientplex.Destination{}, fmt.Errorf("destination reference is ambiguous across resource kinds")
-		} else if !errors.Is(collision, resources.ErrNotFound) {
-			return clientplex.Destination{}, collision
-		}
+	destRec, destErr := h.Store.Get(ctx, tenant, "client-destination", ref)
+	if destErr != nil && !errors.Is(destErr, resources.ErrNotFound) {
+		return clientplex.Destination{}, destErr
+	}
+	apRec, apErr := h.Store.Get(ctx, tenant, AccessPointKind, ref)
+	if apErr != nil && !errors.Is(apErr, resources.ErrNotFound) {
+		return clientplex.Destination{}, apErr
+	}
+
+	found := 0
+	if surfErr == nil {
+		found++
+	}
+	if destErr == nil {
+		found++
+	}
+	if apErr == nil {
+		found++
+	}
+	if found == 0 {
+		return clientplex.Destination{}, resources.ErrNotFound
+	}
+	if found > 1 {
+		return clientplex.Destination{}, fmt.Errorf("destination reference is ambiguous across resource kinds")
+	}
+
+	if surfErr == nil {
 		if h.EnabledModules != nil && !h.EnabledModules["llmplex"] {
 			return clientplex.Destination{}, fmt.Errorf("destination LLMPlex module is disabled")
 		}
 		var c ModelConnection
-		if e = json.Unmarshal(rec.Spec, &c); e != nil {
+		if e := json.Unmarshal(surfRec.Spec, &c); e != nil {
 			return clientplex.Destination{}, e
 		}
 		if c.Surface.ID != ref {
 			return clientplex.Destination{}, fmt.Errorf("surface identity mismatch")
 		}
-		if e = h.validate(ctx, tenant, "model-surface", ref, rec.Spec); e != nil {
+		if e := h.validate(ctx, tenant, "model-surface", ref, surfRec.Spec); e != nil {
 			return clientplex.Destination{}, e
 		}
 		if h.PublicURL == "" {
@@ -1061,12 +1367,72 @@ func (h *ConnectedHandler) ResolveDestination(ctx context.Context, tenant, ref s
 		}
 		return clientplex.Destination{ID: ref, Provider: "aiplex", Endpoint: strings.TrimSuffix(h.PublicURL, "/") + "/api/v1/llm/gateway/" + ref, Protocols: protocols, ProjectID: c.Surface.Project, Location: c.Surface.Location, Availability: "configured", ModelIDs: c.Surface.Models}, nil
 	}
-	rec, e = h.Store.Get(ctx, tenant, "client-destination", ref)
-	if e != nil {
-		return clientplex.Destination{}, e
+
+	if apErr == nil {
+		if h.EnabledModules != nil && !h.EnabledModules["llmplex"] {
+			return clientplex.Destination{}, fmt.Errorf("destination LLMPlex module is disabled")
+		}
+		var ap AccessPoint
+		if e := json.Unmarshal(apRec.Spec, &ap); e != nil {
+			return clientplex.Destination{}, e
+		}
+		if ap.ID != "" && ap.ID != ref {
+			return clientplex.Destination{}, fmt.Errorf("access point identity mismatch")
+		}
+		if h.PublicURL == "" {
+			return clientplex.Destination{}, fmt.Errorf("trusted public gateway URL not configured")
+		}
+		protoSeen := map[string]bool{}
+		modelSeen := map[string]bool{}
+		var protocols, modelIDs []string
+		addProto := func(p string) {
+			if p != "" && !protoSeen[p] {
+				protoSeen[p] = true
+				protocols = append(protocols, p)
+			}
+		}
+		for _, entry := range ap.Models {
+			entryServed := false
+			for _, backend := range entry.allBackends() {
+				conn, err := h.accessPointSurface(ctx, tenant, backend.SurfaceRef)
+				if err != nil {
+					if !errors.Is(err, resources.ErrNotFound) {
+						return clientplex.Destination{}, err
+					}
+					continue
+				}
+				wires := filterAliasServedWires(entry.Name, accessPointServedWires(conn.Surface, backend.NativeModel))
+				if len(wires) == 0 && !conn.Surface.IsBusinessAICode() {
+					continue
+				}
+				entryServed = true
+				if conn.Surface.IsBusinessAICode() {
+					addProto(string(modelapi.ProtocolBusinessAICode))
+				}
+				for _, w := range wires {
+					addProto(w)
+				}
+			}
+			if entryServed && entry.Name != "" && !modelSeen[entry.Name] {
+				modelSeen[entry.Name] = true
+				modelIDs = append(modelIDs, entry.Name)
+			}
+		}
+		if len(protocols) == 0 {
+			return clientplex.Destination{}, fmt.Errorf("access point exposes no enabled inference operation for any client protocol")
+		}
+		return clientplex.Destination{
+			ID:           ref,
+			Provider:     "aiplex",
+			Endpoint:     strings.TrimSuffix(h.PublicURL, "/") + "/ap/" + ref,
+			Protocols:    protocols,
+			Availability: "configured",
+			ModelIDs:     modelIDs,
+		}, nil
 	}
+
 	var d clientplex.Destination
-	if e = json.Unmarshal(rec.Spec, &d); e != nil {
+	if e := json.Unmarshal(destRec.Spec, &d); e != nil {
 		return d, e
 	}
 	if d.ID != ref {

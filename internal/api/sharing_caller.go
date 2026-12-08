@@ -15,6 +15,7 @@ import (
 
 	"github.com/vamsiramakrishnan/aiplex/internal/auth"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
+	"github.com/vamsiramakrishnan/aiplex/pkg/accesspolicy"
 	"github.com/vamsiramakrishnan/aiplex/pkg/agentplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/cloudagents"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
@@ -242,19 +243,34 @@ func (h *ConnectedHandler) sharingCaller(r *http.Request, tenant string) (sharin
 	}
 	if view, known := auth.VerifiedIdentityGroups(identity, time.Now()); known {
 		caller.GroupsKnown = true
+		caller.GroupSource = view.Source
 		caller.RawGroups = append([]string{}, view.IDs...)
 		caller.Groups = sharing.QualifyGroups(view.Source, view.IDs)
 	}
 	return caller, nil
 }
 
+func splitSharingGroup(c sharing.Caller, rawID, qualified string) (source, id string) {
+	source = c.GroupSource
+	id = rawID
+	if id == "" {
+		id = sharing.StripGroupSource(qualified)
+	}
+	if source == "" && sharing.IsSourceQualifiedGroup(qualified) {
+		source = qualified[:71]
+	}
+	return source, id
+}
+
 // policyCallerFromSharing converts a verified sharing.Caller into toolpolicy.Caller
 // for CEL evaluation on SkillRules and AgentRules. Per docs/tool-policy-rules.md,
-// CEL caller.groups holds raw IdP group IDs (unqualified by membership source).
+// CEL caller.groups holds raw IdP group IDs (unqualified by membership source),
+// while caller.group_refs preserves the verified source qualification.
 func policyCallerFromSharing(c sharing.Caller) toolpolicy.Caller {
 	out := toolpolicy.Caller{
 		Kind:        c.CallerKind,
 		Principal:   c.PrincipalID,
+		GroupSource: c.GroupSource,
 		GroupsKnown: c.GroupsKnown,
 		Agent:       c.AgentID,
 		Client:      c.ClientID,
@@ -267,6 +283,64 @@ func policyCallerFromSharing(c sharing.Caller) toolpolicy.Caller {
 			for i, g := range c.Groups {
 				out.Groups[i] = sharing.StripGroupSource(g)
 			}
+		}
+		refs := make([]accesspolicy.GroupRef, 0, max(len(c.Groups), len(out.Groups)))
+		for i := 0; i < len(out.Groups) || i < len(c.Groups); i++ {
+			var raw, qual string
+			if i < len(out.Groups) {
+				raw = out.Groups[i]
+			}
+			if i < len(c.Groups) {
+				qual = c.Groups[i]
+			}
+			src, gid := splitSharingGroup(c, raw, qual)
+			if gid != "" {
+				refs = append(refs, accesspolicy.GroupRef{Source: src, ID: gid})
+			}
+		}
+		out.GroupRefs = refs
+	}
+	return out
+}
+
+func accessPolicyCallerFromSharing(c sharing.Caller) accesspolicy.Caller {
+	out := accesspolicy.Caller{
+		Principal:   c.PrincipalID,
+		Subject:     c.PrincipalID,
+		Kind:        c.CallerKind,
+		Workload:    c.AgentID,
+		GroupsKnown: c.GroupsKnown,
+	}
+	if !c.IsWorkforce && out.Workload == "" {
+		out.Workload = c.PrincipalID
+	}
+	if c.GroupsKnown {
+		var raw []string
+		if c.RawGroups != nil {
+			raw = append([]string{}, c.RawGroups...)
+		} else if len(c.Groups) > 0 {
+			raw = make([]string, len(c.Groups))
+			for i, g := range c.Groups {
+				raw[i] = sharing.StripGroupSource(g)
+			}
+		}
+		if len(raw) > 0 || len(c.Groups) > 0 {
+			out.Groups = raw
+			refs := make([]accesspolicy.GroupRef, 0, max(len(raw), len(c.Groups)))
+			for i := 0; i < len(raw) || i < len(c.Groups); i++ {
+				var rID, qID string
+				if i < len(raw) {
+					rID = raw[i]
+				}
+				if i < len(c.Groups) {
+					qID = c.Groups[i]
+				}
+				src, gid := splitSharingGroup(c, rID, qID)
+				if gid != "" {
+					refs = append(refs, accesspolicy.GroupRef{Source: src, ID: gid})
+				}
+			}
+			out.GroupRefs = refs
 		}
 	}
 	return out

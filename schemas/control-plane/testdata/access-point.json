@@ -38,5 +38,10 @@
   "project": "research",
   "labels": {"team": "research", "experiment": "baseline"},
   "telemetry_ack_verbs": ["recordTelemetry"],
-  "max_telemetry_body_bytes": 16384
+  "max_telemetry_body_bytes": 16384,
+  "browser_policy": {
+    "allowed_origins": ["https://antigravity.example.com"],
+    "allow_credentials": true,
+    "max_age_seconds": 3600
+  }
 }

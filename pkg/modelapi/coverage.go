@@ -12,13 +12,16 @@ type ExecutionCoverage struct {
 
 func Coverage(op Operation) ExecutionCoverage {
 	switch op.ID {
-	case "models.generateContent", "models.streamGenerateContent", "endpoints.generateContent", "endpoints.streamGenerateContent", BusinessAICodeGenerateOperation, BusinessAICodeStreamGenerateOperation:
+	case "models.generateContent", "models.streamGenerateContent", "endpoints.generateContent", "endpoints.streamGenerateContent",
+		BusinessAICodeGenerateOperation, BusinessAICodeStreamGenerateOperation,
+		CloudCodePAGenerateOperation, CloudCodePAStreamGenerateOperation, CloudCodePACompleteCodeOperation, CloudCodePAGenerateCodeOperation:
 		return ExecutionCoverage{RequestCount: true, TokenProfile: "gemini-text"}
 	case "openai.chat-completions", "response.create":
 		return ExecutionCoverage{RequestCount: true, TokenProfile: "openai-text"}
 	// Provider surfaces: a token profile only where exact usage observation is
 	// implemented and tested for the operation's native format.
-	case "openai.v1.chat-completions", "openai.v1.responses", "azure.v1.chat-completions", "azure.v1.responses", "azure.deployments.chat-completions":
+	case "openai.v1.chat-completions", "openai.v1.responses", "azure.v1.chat-completions", "azure.v1.responses", "azure.deployments.chat-completions",
+		openAICompletionsOperation, azureCompletionsOperation:
 		return ExecutionCoverage{RequestCount: true, TokenProfile: "openai-text"}
 	case "bedrock.converse", "bedrock.converse-stream":
 		return ExecutionCoverage{RequestCount: true, TokenProfile: "bedrock-converse-text"}
@@ -26,7 +29,7 @@ func Coverage(op Operation) ExecutionCoverage {
 		// Anthropic Messages bodies only; other model-native bodies report no
 		// usage the gateway understands and stay request-count.
 		return ExecutionCoverage{RequestCount: true, TokenProfile: "anthropic-text"}
-	case "compat.chat-completions":
+	case "compat.chat-completions", compatCompletionsOperation:
 		// No provider usage contract: request-count unless the surface
 		// declares OpenAI or DeepSeek usage semantics
 		// (Provider.UsageSemantics), which the quota host checks per
@@ -52,7 +55,8 @@ func Coverage(op Operation) ExecutionCoverage {
 	case "openai.v1.responses-websocket":
 		return ExecutionCoverage{RequestCount: true, TokenProfile: "openai-text"}
 	case "models.embedContent", "models.countTokens", "models.computeTokens", "models.predict", "endpoints.countTokens", "endpoints.computeTokens", "endpoints.predict", "endpoints.rawPredict", "endpoints.streamRawPredict",
-		BusinessAICodeQueryConfigOperation, BusinessAICodeGetQueryConfigOperation, BusinessAICodeFetchQuotaStatusOperation, BusinessAICodeGetQuotaStatusOperation, BusinessAICodeFetchConfigOperation, BusinessAICodePostFetchConfigOperation, BusinessAICodeFetchLicensesOperation, BusinessAICodeSelfAssignLicenseOperation, BusinessAICodeSendTelemetryOperation, BusinessAICodeSendGlobalTelemetryOperation:
+		BusinessAICodeQueryConfigOperation, BusinessAICodeGetQueryConfigOperation, BusinessAICodeFetchQuotaStatusOperation, BusinessAICodeGetQuotaStatusOperation, BusinessAICodeFetchConfigOperation, BusinessAICodePostFetchConfigOperation, BusinessAICodeFetchLicensesOperation, BusinessAICodeSelfAssignLicenseOperation, BusinessAICodeSendTelemetryOperation, BusinessAICodeSendGlobalTelemetryOperation,
+		CloudCodePACountTokensOperation, CloudCodePALoadCodeAssistOperation, CloudCodePAOnboardUserOperation, CloudCodePARetrieveUserQuotaOperation, CloudCodePARecordMetricsOperation:
 		return ExecutionCoverage{RequestCount: true}
 	case "models.predictLongRunning", "batch.create", "cache.create", "tuning.create", "operation.get", "models.fetchPredictOperation", "response.get", "response.delete", "interaction.get", "interaction.cancel", "interaction.delete", "cache.get", "cache.list", "cache.update", "cache.delete", "batch.get", "batch.list", "batch.cancel", "batch.delete", "tuning.get", "tuning.list", "tuning.cancel", "operation.cancel", "operation.delete":
 		return ExecutionCoverage{RequestCount: true, Asynchronous: true}
@@ -72,5 +76,7 @@ func AnthropicOperations() []Operation {
 
 // Operations returns the combined native operation catalog. Each call owns its slice.
 func Operations() []Operation {
-	return append(append(GoogleOperations(), BusinessAICodeOperations()...), AnthropicOperations()...)
+	ops := append(GoogleOperations(), BusinessAICodeOperations()...)
+	ops = append(ops, CloudCodePAOperations()...)
+	return append(ops, AnthropicOperations()...)
 }

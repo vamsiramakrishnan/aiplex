@@ -63,6 +63,13 @@ const (
 	GroupIDName     = "name"
 )
 
+// Google Cloud Identity group labels permitted in searchTransitiveGroups CEL queries.
+const (
+	GoogleLabelDiscussionForum = "cloudidentity.googleapis.com/groups.discussion_forum"
+	GoogleLabelSecurity        = "cloudidentity.googleapis.com/groups.security"
+	GoogleLabelDynamic         = "cloudidentity.googleapis.com/groups.dynamic"
+)
+
 // Spec is the optional `directory` block of a user identity provider.
 type Spec struct {
 	Kind       string     `json:"kind"`
@@ -77,6 +84,9 @@ type Spec struct {
 	// default) or "name" (profile.name, which is what Okta's groups claim
 	// carries by default). Okta only.
 	GroupID string `json:"group_id,omitempty"`
+	// GroupLabels selects which Google Cloud Identity group labels to query
+	// (google-cloud-identity only). Empty defaults to GoogleLabelDiscussionForum.
+	GroupLabels []string `json:"group_labels,omitempty"`
 	// LoginEndpoint overrides the OAuth token authority origin for entra-graph
 	// (for example https://login.microsoftonline.us in Azure Government or
 	// https://login.chinacloudapi.cn in Azure China). Empty uses DefaultEndpoints.EntraLogin.
@@ -107,6 +117,27 @@ var (
 	opaqueID        = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
 	dirHostLabelPat = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
 )
+
+func normalizeGoogleGroupLabels(labels []string) ([]string, error) {
+	if len(labels) == 0 {
+		return nil, nil
+	}
+	seen := make(map[string]bool, len(labels))
+	clean := make([]string, 0, len(labels))
+	for _, label := range labels {
+		switch label {
+		case GoogleLabelDiscussionForum, GoogleLabelSecurity, GoogleLabelDynamic:
+			if !seen[label] {
+				seen[label] = true
+				clean = append(clean, label)
+			}
+		default:
+			return nil, fmt.Errorf("directory.group_labels entries must be one of %s, %s, or %s", GoogleLabelDiscussionForum, GoogleLabelSecurity, GoogleLabelDynamic)
+		}
+	}
+	sort.Strings(clean)
+	return clean, nil
+}
 
 // Normalize validates the block's shape and fills defaults. Preset-specific
 // rules (which kind fits which preset, which mode fits the group source) are
@@ -145,6 +176,9 @@ func (s Spec) Normalize() (Spec, error) {
 	}
 	if s.Kind != KindOkta && (s.OrgURL != "" || s.GroupID != "") {
 		return Spec{}, fmt.Errorf("directory.org_url and directory.group_id apply to directory kind %s only", KindOkta)
+	}
+	if s.Kind != KindGoogleCloudIdentity && len(s.GroupLabels) > 0 {
+		return Spec{}, fmt.Errorf("directory.group_labels applies to directory kind %s only", KindGoogleCloudIdentity)
 	}
 	switch s.Kind {
 	case KindEntraGraph:
@@ -188,6 +222,11 @@ func (s Spec) Normalize() (Spec, error) {
 			}
 			s.APIEndpoint = orig
 		}
+		labels, err := normalizeGoogleGroupLabels(s.GroupLabels)
+		if err != nil {
+			return Spec{}, err
+		}
+		s.GroupLabels = labels
 	case KindOkta:
 		if s.LoginEndpoint != "" || s.APIEndpoint != "" {
 			return Spec{}, fmt.Errorf("directory.login_endpoint and directory.api_endpoint do not apply to directory kind %s; use directory.org_url", KindOkta)

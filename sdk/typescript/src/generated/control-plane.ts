@@ -302,6 +302,90 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/policies/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listAccessPolicies"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/policies/explain": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Dry-run the tenant access policy stack (optionally overlaying an unsaved candidate policy) without writing ledger records. */
+        post: operations["explainAccessPolicy"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/policies/project": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Compute effective allowed and denied models for a single group against a saved access point. */
+        post: operations["projectAccessPolicies"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/policies/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getAccessPolicy"];
+        /** @description Create at revision 0 or replace the complete access policy spec at its current revision. */
+        put: operations["putAccessPolicy"];
+        post?: never;
+        delete: operations["deleteAccessPolicy"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/policies/{id}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Dry-run a saved or inline access policy against synthetic request facts. */
+        post: operations["testAccessPolicy"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/usage/records": {
         parameters: {
             query?: never;
@@ -398,9 +482,11 @@ export interface components {
                 name: string;
                 surface_ref?: string;
                 native_model?: string;
+                bridge?: string;
                 backends?: null | {
                     surface_ref: string;
                     native_model: string;
+                    bridge?: string;
                     weight?: null | number;
                     priority?: number;
                 }[];
@@ -431,6 +517,10 @@ export interface components {
                         input_weight?: number;
                         output_weight?: number;
                         require_price?: boolean;
+                    };
+                    affinity?: null | {
+                        mode?: string;
+                        max_prefix_bytes?: number;
                     };
                     /** Format: int64 */
                     deadline_ms?: number;
@@ -497,6 +587,11 @@ export interface components {
             telemetry_ack_verbs?: null | string[];
             /** Format: int64 */
             max_telemetry_body_bytes?: number;
+            browser_policy?: null | {
+                allowed_origins?: null | string[];
+                allow_credentials?: boolean;
+                max_age_seconds?: number;
+            };
         };
         /** AccessPointAgent */
         AccessPointAgent: {
@@ -528,9 +623,11 @@ export interface components {
             name: string;
             surface_ref?: string;
             native_model?: string;
+            bridge?: string;
             backends?: null | {
                 surface_ref: string;
                 native_model: string;
+                bridge?: string;
                 weight?: null | number;
                 priority?: number;
             }[];
@@ -561,6 +658,10 @@ export interface components {
                     input_weight?: number;
                     output_weight?: number;
                     require_price?: boolean;
+                };
+                affinity?: null | {
+                    mode?: string;
+                    max_prefix_bytes?: number;
                 };
                 /** Format: int64 */
                 deadline_ms?: number;
@@ -617,9 +718,11 @@ export interface components {
                     name: string;
                     surface_ref?: string;
                     native_model?: string;
+                    bridge?: string;
                     backends?: null | {
                         surface_ref: string;
                         native_model: string;
+                        bridge?: string;
                         weight?: null | number;
                         priority?: number;
                     }[];
@@ -650,6 +753,10 @@ export interface components {
                             input_weight?: number;
                             output_weight?: number;
                             require_price?: boolean;
+                        };
+                        affinity?: null | {
+                            mode?: string;
+                            max_prefix_bytes?: number;
                         };
                         /** Format: int64 */
                         deadline_ms?: number;
@@ -716,6 +823,11 @@ export interface components {
                 telemetry_ack_verbs?: null | string[];
                 /** Format: int64 */
                 max_telemetry_body_bytes?: number;
+                browser_policy?: null | {
+                    allowed_origins?: null | string[];
+                    allow_credentials?: boolean;
+                    max_age_seconds?: number;
+                };
             };
         };
         /** AccessPointSkill */
@@ -743,6 +855,756 @@ export interface components {
                 effect: string;
                 message?: string;
             }[];
+        };
+        /** AccessPolicy */
+        AccessPolicy: {
+            id?: string;
+            description?: string;
+            scope: {
+                kind: string;
+                id?: string;
+            };
+            planes?: null | string[];
+            mode: string;
+            default_effect?: string;
+            subjects?: null | {
+                any?: boolean;
+                principals?: null | string[];
+                subjects?: null | string[];
+                groups?: null | {
+                    source?: string;
+                    id: string;
+                }[];
+                roles?: null | string[];
+                workloads?: null | string[];
+                scopes?: null | string[];
+            };
+            rules?: null | {
+                id: string;
+                description?: string;
+                planes?: null | string[];
+                effect: string;
+                subjects?: {
+                    any?: boolean;
+                    principals?: null | string[];
+                    subjects?: null | string[];
+                    groups?: null | {
+                        source?: string;
+                        id: string;
+                    }[];
+                    roles?: null | string[];
+                    workloads?: null | string[];
+                    scopes?: null | string[];
+                };
+                except?: null | {
+                    any?: boolean;
+                    principals?: null | string[];
+                    subjects?: null | string[];
+                    groups?: null | {
+                        source?: string;
+                        id: string;
+                    }[];
+                    roles?: null | string[];
+                    workloads?: null | string[];
+                    scopes?: null | string[];
+                };
+                targets?: {
+                    any?: boolean;
+                    models?: null | string[];
+                    native_models?: null | string[];
+                    providers?: null | string[];
+                    surfaces?: null | string[];
+                    protocols?: null | string[];
+                    operations?: null | string[];
+                    model_labels?: {
+                        [key: string]: null | string[];
+                    };
+                    connections?: null | string[];
+                    tools?: null | string[];
+                    tool_sets?: null | string[];
+                    skills?: null | string[];
+                    agents?: null | string[];
+                    access_points?: null | string[];
+                };
+                when?: string;
+                message?: string;
+                expires_at?: null | string;
+            }[];
+            expires_at?: null | string;
+        };
+        /** AccessPolicyDecision */
+        AccessPolicyDecision: {
+            allowed: boolean;
+            decision: string;
+            class: string;
+            reason: string;
+            policy_id?: string;
+            rule_id?: string;
+            mode?: string;
+            scope?: {
+                kind: string;
+                id?: string;
+            };
+            message?: string;
+            error?: string;
+        };
+        /** AccessPolicyExplainRequest */
+        AccessPolicyExplainRequest: {
+            input: {
+                plane: string;
+                now?: string;
+                caller: {
+                    principal?: string;
+                    subject?: string;
+                    kind?: string;
+                    workload?: string;
+                    groups_known: boolean;
+                    groups?: null | string[];
+                    group_refs?: null | {
+                        source?: string;
+                        id: string;
+                    }[];
+                    roles?: null | string[];
+                    scopes?: null | string[];
+                    auth_method?: string;
+                };
+                access_point?: {
+                    id?: string;
+                    group_provider?: string;
+                    labels?: {
+                        [key: string]: string;
+                    };
+                };
+                request?: {
+                    tenant_id?: string;
+                    method?: string;
+                    path?: string;
+                    protocol?: string;
+                    operation?: string;
+                    alias?: string;
+                    client_kind?: string;
+                    trace_id?: string;
+                };
+                model?: {
+                    id?: string;
+                    alias?: string;
+                    native_model?: string;
+                    provider?: string;
+                    protocol?: string;
+                    operation?: string;
+                    surface_id?: string;
+                    labels?: {
+                        [key: string]: string;
+                    };
+                };
+                surface?: {
+                    id?: string;
+                    provider?: string;
+                    protocol?: string;
+                    origin?: string;
+                    location?: string;
+                    publisher?: string;
+                };
+                tool?: {
+                    connection_id?: string;
+                    name?: string;
+                    title?: string;
+                    tool_set?: string;
+                    annotations?: {
+                        read_only_hint: boolean;
+                        destructive_hint: boolean;
+                        idempotent_hint: boolean;
+                        open_world_hint: boolean;
+                    };
+                };
+                args?: unknown;
+                skill?: {
+                    id?: string;
+                    name?: string;
+                    owner?: string;
+                    tenant_id?: string;
+                    visibility?: string;
+                    scope?: string;
+                    tags?: null | string[];
+                    trust?: {
+                        available: boolean;
+                        verified: boolean;
+                        tier?: string;
+                        digest?: string;
+                        attested: boolean;
+                        quarantined: boolean;
+                        has_metrics: boolean;
+                        /** Format: int64 */
+                        deduplicated_uses: number;
+                        /** Format: int64 */
+                        distinct_principals: number;
+                        /** Format: int64 */
+                        distinct_non_owner_principals: number;
+                        score?: null | number;
+                        trust_score?: null | number;
+                        success_rate?: null | number;
+                        wilson_lower_bound?: null | number;
+                        /** Format: int64 */
+                        distinct_groups?: null | number;
+                    };
+                };
+                agent?: {
+                    id?: string;
+                    name?: string;
+                    owner?: string;
+                    tenant_id?: string;
+                    visibility?: string;
+                    protocol?: string;
+                    skills?: null | string[];
+                    trust?: {
+                        available: boolean;
+                        verified: boolean;
+                        tier?: string;
+                        digest?: string;
+                        attested: boolean;
+                        quarantined: boolean;
+                        has_metrics: boolean;
+                        /** Format: int64 */
+                        deduplicated_uses: number;
+                        /** Format: int64 */
+                        distinct_principals: number;
+                        /** Format: int64 */
+                        distinct_non_owner_principals: number;
+                        score?: null | number;
+                        trust_score?: null | number;
+                        success_rate?: null | number;
+                        wilson_lower_bound?: null | number;
+                        /** Format: int64 */
+                        distinct_groups?: null | number;
+                    };
+                };
+                trust?: null | {
+                    available: boolean;
+                    verified: boolean;
+                    tier?: string;
+                    digest?: string;
+                    attested: boolean;
+                    quarantined: boolean;
+                    has_metrics: boolean;
+                    /** Format: int64 */
+                    deduplicated_uses: number;
+                    /** Format: int64 */
+                    distinct_principals: number;
+                    /** Format: int64 */
+                    distinct_non_owner_principals: number;
+                    score?: null | number;
+                    trust_score?: null | number;
+                    success_rate?: null | number;
+                    wilson_lower_bound?: null | number;
+                    /** Format: int64 */
+                    distinct_groups?: null | number;
+                };
+            };
+            candidate?: null | {
+                id?: string;
+                description?: string;
+                scope: {
+                    kind: string;
+                    id?: string;
+                };
+                planes?: null | string[];
+                mode: string;
+                default_effect?: string;
+                subjects?: null | {
+                    any?: boolean;
+                    principals?: null | string[];
+                    subjects?: null | string[];
+                    groups?: null | {
+                        source?: string;
+                        id: string;
+                    }[];
+                    roles?: null | string[];
+                    workloads?: null | string[];
+                    scopes?: null | string[];
+                };
+                rules?: null | {
+                    id: string;
+                    description?: string;
+                    planes?: null | string[];
+                    effect: string;
+                    subjects?: {
+                        any?: boolean;
+                        principals?: null | string[];
+                        subjects?: null | string[];
+                        groups?: null | {
+                            source?: string;
+                            id: string;
+                        }[];
+                        roles?: null | string[];
+                        workloads?: null | string[];
+                        scopes?: null | string[];
+                    };
+                    except?: null | {
+                        any?: boolean;
+                        principals?: null | string[];
+                        subjects?: null | string[];
+                        groups?: null | {
+                            source?: string;
+                            id: string;
+                        }[];
+                        roles?: null | string[];
+                        workloads?: null | string[];
+                        scopes?: null | string[];
+                    };
+                    targets?: {
+                        any?: boolean;
+                        models?: null | string[];
+                        native_models?: null | string[];
+                        providers?: null | string[];
+                        surfaces?: null | string[];
+                        protocols?: null | string[];
+                        operations?: null | string[];
+                        model_labels?: {
+                            [key: string]: null | string[];
+                        };
+                        connections?: null | string[];
+                        tools?: null | string[];
+                        tool_sets?: null | string[];
+                        skills?: null | string[];
+                        agents?: null | string[];
+                        access_points?: null | string[];
+                    };
+                    when?: string;
+                    message?: string;
+                    expires_at?: null | string;
+                }[];
+                expires_at?: null | string;
+            };
+        };
+        /** AccessPolicyGroupProjection */
+        AccessPolicyGroupProjection: {
+            group: {
+                source?: string;
+                id: string;
+            };
+            allowed?: null | {
+                model: {
+                    id?: string;
+                    alias?: string;
+                    native_model?: string;
+                    provider?: string;
+                    protocol?: string;
+                    operation?: string;
+                    surface_id?: string;
+                    labels?: {
+                        [key: string]: string;
+                    };
+                };
+                allowed: boolean;
+                conditional?: boolean;
+                class?: string;
+                reason?: string;
+                policy_id?: string;
+                rule_id?: string;
+                scope?: {
+                    kind: string;
+                    id?: string;
+                };
+                message?: string;
+            }[];
+            denied?: null | {
+                model: {
+                    id?: string;
+                    alias?: string;
+                    native_model?: string;
+                    provider?: string;
+                    protocol?: string;
+                    operation?: string;
+                    surface_id?: string;
+                    labels?: {
+                        [key: string]: string;
+                    };
+                };
+                allowed: boolean;
+                conditional?: boolean;
+                class?: string;
+                reason?: string;
+                policy_id?: string;
+                rule_id?: string;
+                scope?: {
+                    kind: string;
+                    id?: string;
+                };
+                message?: string;
+            }[];
+        };
+        AccessPolicyList: (components["schemas"]["AccessPolicyRecord"][] | null) | components["schemas"]["AccessPolicyPage"];
+        /** @description Continue while next_cursor is present, including an empty records page. scanned counts backend work, not total matches. */
+        AccessPolicyPage: {
+            next_cursor?: string;
+            records: components["schemas"]["AccessPolicyRecord"][] | null;
+            scanned?: number;
+        };
+        /** AccessPolicyProjectRequest */
+        AccessPolicyProjectRequest: {
+            access_point_id: string;
+            group: {
+                source?: string;
+                id: string;
+            };
+            now?: null | string;
+        };
+        /** AccessPolicyRecord */
+        AccessPolicyRecord: {
+            tenant_id: string;
+            kind: string;
+            id: string;
+            /** Format: uint64 */
+            revision: number;
+            spec: {
+                id?: string;
+                description?: string;
+                scope: {
+                    kind: string;
+                    id?: string;
+                };
+                planes?: null | string[];
+                mode: string;
+                default_effect?: string;
+                subjects?: null | {
+                    any?: boolean;
+                    principals?: null | string[];
+                    subjects?: null | string[];
+                    groups?: null | {
+                        source?: string;
+                        id: string;
+                    }[];
+                    roles?: null | string[];
+                    workloads?: null | string[];
+                    scopes?: null | string[];
+                };
+                rules?: null | {
+                    id: string;
+                    description?: string;
+                    planes?: null | string[];
+                    effect: string;
+                    subjects?: {
+                        any?: boolean;
+                        principals?: null | string[];
+                        subjects?: null | string[];
+                        groups?: null | {
+                            source?: string;
+                            id: string;
+                        }[];
+                        roles?: null | string[];
+                        workloads?: null | string[];
+                        scopes?: null | string[];
+                    };
+                    except?: null | {
+                        any?: boolean;
+                        principals?: null | string[];
+                        subjects?: null | string[];
+                        groups?: null | {
+                            source?: string;
+                            id: string;
+                        }[];
+                        roles?: null | string[];
+                        workloads?: null | string[];
+                        scopes?: null | string[];
+                    };
+                    targets?: {
+                        any?: boolean;
+                        models?: null | string[];
+                        native_models?: null | string[];
+                        providers?: null | string[];
+                        surfaces?: null | string[];
+                        protocols?: null | string[];
+                        operations?: null | string[];
+                        model_labels?: {
+                            [key: string]: null | string[];
+                        };
+                        connections?: null | string[];
+                        tools?: null | string[];
+                        tool_sets?: null | string[];
+                        skills?: null | string[];
+                        agents?: null | string[];
+                        access_points?: null | string[];
+                    };
+                    when?: string;
+                    message?: string;
+                    expires_at?: null | string;
+                }[];
+                expires_at?: null | string;
+            };
+        };
+        /** AccessPolicyStackDecision */
+        AccessPolicyStackDecision: {
+            allowed: boolean;
+            decision: string;
+            class: string;
+            reason: string;
+            policy_id?: string;
+            rule_id?: string;
+            scope?: {
+                kind: string;
+                id?: string;
+            };
+            message?: string;
+            error?: string;
+            evaluated: number;
+            matched?: null | {
+                allowed: boolean;
+                decision: string;
+                class: string;
+                reason: string;
+                policy_id?: string;
+                rule_id?: string;
+                mode?: string;
+                scope?: {
+                    kind: string;
+                    id?: string;
+                };
+                message?: string;
+                error?: string;
+            }[];
+            audit_hits?: null | {
+                allowed: boolean;
+                decision: string;
+                class: string;
+                reason: string;
+                policy_id?: string;
+                rule_id?: string;
+                mode?: string;
+                scope?: {
+                    kind: string;
+                    id?: string;
+                };
+                message?: string;
+                error?: string;
+            }[];
+        };
+        /** AccessPolicyTestRequest */
+        AccessPolicyTestRequest: {
+            policy?: null | {
+                id?: string;
+                description?: string;
+                scope: {
+                    kind: string;
+                    id?: string;
+                };
+                planes?: null | string[];
+                mode: string;
+                default_effect?: string;
+                subjects?: null | {
+                    any?: boolean;
+                    principals?: null | string[];
+                    subjects?: null | string[];
+                    groups?: null | {
+                        source?: string;
+                        id: string;
+                    }[];
+                    roles?: null | string[];
+                    workloads?: null | string[];
+                    scopes?: null | string[];
+                };
+                rules?: null | {
+                    id: string;
+                    description?: string;
+                    planes?: null | string[];
+                    effect: string;
+                    subjects?: {
+                        any?: boolean;
+                        principals?: null | string[];
+                        subjects?: null | string[];
+                        groups?: null | {
+                            source?: string;
+                            id: string;
+                        }[];
+                        roles?: null | string[];
+                        workloads?: null | string[];
+                        scopes?: null | string[];
+                    };
+                    except?: null | {
+                        any?: boolean;
+                        principals?: null | string[];
+                        subjects?: null | string[];
+                        groups?: null | {
+                            source?: string;
+                            id: string;
+                        }[];
+                        roles?: null | string[];
+                        workloads?: null | string[];
+                        scopes?: null | string[];
+                    };
+                    targets?: {
+                        any?: boolean;
+                        models?: null | string[];
+                        native_models?: null | string[];
+                        providers?: null | string[];
+                        surfaces?: null | string[];
+                        protocols?: null | string[];
+                        operations?: null | string[];
+                        model_labels?: {
+                            [key: string]: null | string[];
+                        };
+                        connections?: null | string[];
+                        tools?: null | string[];
+                        tool_sets?: null | string[];
+                        skills?: null | string[];
+                        agents?: null | string[];
+                        access_points?: null | string[];
+                    };
+                    when?: string;
+                    message?: string;
+                    expires_at?: null | string;
+                }[];
+                expires_at?: null | string;
+            };
+            input: {
+                plane: string;
+                now?: string;
+                caller: {
+                    principal?: string;
+                    subject?: string;
+                    kind?: string;
+                    workload?: string;
+                    groups_known: boolean;
+                    groups?: null | string[];
+                    group_refs?: null | {
+                        source?: string;
+                        id: string;
+                    }[];
+                    roles?: null | string[];
+                    scopes?: null | string[];
+                    auth_method?: string;
+                };
+                access_point?: {
+                    id?: string;
+                    group_provider?: string;
+                    labels?: {
+                        [key: string]: string;
+                    };
+                };
+                request?: {
+                    tenant_id?: string;
+                    method?: string;
+                    path?: string;
+                    protocol?: string;
+                    operation?: string;
+                    alias?: string;
+                    client_kind?: string;
+                    trace_id?: string;
+                };
+                model?: {
+                    id?: string;
+                    alias?: string;
+                    native_model?: string;
+                    provider?: string;
+                    protocol?: string;
+                    operation?: string;
+                    surface_id?: string;
+                    labels?: {
+                        [key: string]: string;
+                    };
+                };
+                surface?: {
+                    id?: string;
+                    provider?: string;
+                    protocol?: string;
+                    origin?: string;
+                    location?: string;
+                    publisher?: string;
+                };
+                tool?: {
+                    connection_id?: string;
+                    name?: string;
+                    title?: string;
+                    tool_set?: string;
+                    annotations?: {
+                        read_only_hint: boolean;
+                        destructive_hint: boolean;
+                        idempotent_hint: boolean;
+                        open_world_hint: boolean;
+                    };
+                };
+                args?: unknown;
+                skill?: {
+                    id?: string;
+                    name?: string;
+                    owner?: string;
+                    tenant_id?: string;
+                    visibility?: string;
+                    scope?: string;
+                    tags?: null | string[];
+                    trust?: {
+                        available: boolean;
+                        verified: boolean;
+                        tier?: string;
+                        digest?: string;
+                        attested: boolean;
+                        quarantined: boolean;
+                        has_metrics: boolean;
+                        /** Format: int64 */
+                        deduplicated_uses: number;
+                        /** Format: int64 */
+                        distinct_principals: number;
+                        /** Format: int64 */
+                        distinct_non_owner_principals: number;
+                        score?: null | number;
+                        trust_score?: null | number;
+                        success_rate?: null | number;
+                        wilson_lower_bound?: null | number;
+                        /** Format: int64 */
+                        distinct_groups?: null | number;
+                    };
+                };
+                agent?: {
+                    id?: string;
+                    name?: string;
+                    owner?: string;
+                    tenant_id?: string;
+                    visibility?: string;
+                    protocol?: string;
+                    skills?: null | string[];
+                    trust?: {
+                        available: boolean;
+                        verified: boolean;
+                        tier?: string;
+                        digest?: string;
+                        attested: boolean;
+                        quarantined: boolean;
+                        has_metrics: boolean;
+                        /** Format: int64 */
+                        deduplicated_uses: number;
+                        /** Format: int64 */
+                        distinct_principals: number;
+                        /** Format: int64 */
+                        distinct_non_owner_principals: number;
+                        score?: null | number;
+                        trust_score?: null | number;
+                        success_rate?: null | number;
+                        wilson_lower_bound?: null | number;
+                        /** Format: int64 */
+                        distinct_groups?: null | number;
+                    };
+                };
+                trust?: null | {
+                    available: boolean;
+                    verified: boolean;
+                    tier?: string;
+                    digest?: string;
+                    attested: boolean;
+                    quarantined: boolean;
+                    has_metrics: boolean;
+                    /** Format: int64 */
+                    deduplicated_uses: number;
+                    /** Format: int64 */
+                    distinct_principals: number;
+                    /** Format: int64 */
+                    distinct_non_owner_principals: number;
+                    score?: null | number;
+                    trust_score?: null | number;
+                    success_rate?: null | number;
+                    wilson_lower_bound?: null | number;
+                    /** Format: int64 */
+                    distinct_groups?: null | number;
+                };
+            };
         };
         /** Budget */
         Budget: {
@@ -797,6 +1659,7 @@ export interface components {
             };
             partition?: string;
             override_group?: string;
+            counter_scope?: string;
             precedence?: number;
             on_unknown_cost?: string;
             include_tool_calls?: boolean;
@@ -945,6 +1808,7 @@ export interface components {
                 };
                 partition?: string;
                 override_group?: string;
+                counter_scope?: string;
                 precedence?: number;
                 on_unknown_cost?: string;
                 include_tool_calls?: boolean;
@@ -1012,6 +1876,7 @@ export interface components {
                 };
                 partition?: string;
                 override_group?: string;
+                counter_scope?: string;
                 precedence?: number;
                 on_unknown_cost?: string;
                 include_tool_calls?: boolean;
@@ -1690,6 +2555,10 @@ export interface components {
                 plane: string;
                 operation: string;
                 status: string;
+                error_class?: string;
+                policy_id?: string;
+                policy_rule?: string;
+                audit_policy_rules?: null | string[];
                 dispatch: string;
                 delivery: string;
                 provider_status?: number;
@@ -1794,6 +2663,7 @@ export interface components {
         RoutingBackend: {
             surface_ref: string;
             native_model: string;
+            bridge?: string;
             weight?: null | number;
             priority?: number;
         };
@@ -1874,6 +2744,8 @@ export interface components {
             operation?: string;
             parent_request_id?: string;
             plane?: string;
+            policy_id?: string;
+            policy_rule?: string;
             principal_id?: string;
             provider?: string;
             request_id?: string;
@@ -2075,6 +2947,9 @@ export interface components {
                     }[];
                 };
                 tool_policy_rule?: string;
+                policy_id?: string;
+                policy_rule?: string;
+                audit_policy_rules?: null | string[];
                 attempts?: null | {
                     surface_ref?: string;
                     native_model?: string;
@@ -2333,6 +3208,9 @@ export interface components {
                 }[];
             };
             tool_policy_rule?: string;
+            policy_id?: string;
+            policy_rule?: string;
+            audit_policy_rules?: null | string[];
             attempts?: null | {
                 surface_ref?: string;
                 native_model?: string;
@@ -2588,6 +3466,9 @@ export interface components {
                 }[];
             };
             tool_policy_rule?: string;
+            policy_id?: string;
+            policy_rule?: string;
+            audit_policy_rules?: null | string[];
             attempts?: null | {
                 surface_ref?: string;
                 native_model?: string;
@@ -3780,6 +4661,246 @@ export interface operations {
             };
         };
     };
+    listAccessPolicies: {
+        parameters: {
+            query?: {
+                limit?: number;
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccessPolicyList"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    explainAccessPolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AccessPolicyExplainRequest"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccessPolicyStackDecision"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    projectAccessPolicies: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AccessPolicyProjectRequest"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccessPolicyGroupProjection"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    getAccessPolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    /** @description Quoted resource revision. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccessPolicyRecord"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    putAccessPolicy: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Exact uint64 revision (optionally quoted). PUT 0 creates; replacement and DELETE require the current revision. DELETE must be positive; stale values return 409. */
+                "If-Match"?: string;
+            };
+            path: {
+                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AccessPolicy"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccessPolicyRecord"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    deleteAccessPolicy: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Exact uint64 revision (optionally quoted). PUT 0 creates; replacement and DELETE require the current revision. DELETE must be positive; stale values return 409. */
+                "If-Match": string;
+            };
+            path: {
+                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    testAccessPolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AccessPolicyTestRequest"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccessPolicyDecision"];
+                };
+            };
+            /** @description Structured refusal; no success should be inferred from an unavailable dependency. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
     queryUsageRecords: {
         parameters: {
             query?: {
@@ -3798,6 +4919,8 @@ export interface operations {
                 operation?: string;
                 parent_request_id?: string;
                 plane?: string;
+                policy_id?: string;
+                policy_rule?: string;
                 principal_id?: string;
                 provider?: string;
                 request_id?: string;
@@ -3922,6 +5045,8 @@ export interface operations {
                 operation?: string;
                 parent_request_id?: string;
                 plane?: string;
+                policy_id?: string;
+                policy_rule?: string;
                 principal_id?: string;
                 provider?: string;
                 request_id?: string;

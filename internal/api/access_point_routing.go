@@ -13,6 +13,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -27,6 +28,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/errorcode"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
+	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi/bridge"
 	"github.com/vamsiramakrishnan/aiplex/pkg/routing"
 	"github.com/vamsiramakrishnan/aiplex/pkg/telemetry"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
@@ -151,7 +153,7 @@ func (a *routeAttempt) instrument(r *http.Request, opts *modelapi.Options, usage
 	opts.Authorize = func(ctx context.Context, request contracts.RequestContext, s modelapi.Surface, op modelapi.Operation, m modelapi.Metadata) error {
 		a.set(func(a *routeAttempt) { a.operation = op })
 		err := authorize(ctx, request, s, op, m)
-		if err != nil {
+		if err != nil && !isServerStatusError(err) {
 			a.set(func(a *routeAttempt) { a.notGranted = true })
 		}
 		return err
@@ -573,12 +575,28 @@ func (h *ConnectedHandler) serveRoutedModel(w http.ResponseWriter, r *http.Reque
 	ctx, span := telemetry.Tracer().Start(r.Context(), "aiplex.route "+entry.Name, trace.WithSpanKind(trace.SpanKindInternal))
 	defer span.End()
 	x.span = span
-	r = r.WithContext(ctx)
+	r = r.WithContext(withAlertSink(ctx, h.alertSink()))
 	breakers := h.routeBreakers()
 
-	order, excluded := routing.Order(x.policy, x.backends, nil, func(n int) int { return rand.IntN(n) })
+	var order, excluded []routing.Choice
+	randIntN := func(n int) int { return rand.IntN(n) }
+	var prices []routing.Price
 	if x.policy.Strategy == routing.StrategyLowestCost {
-		order, excluded = routing.Order(x.policy, x.backends, x.prices(ctx), nil)
+		prices = x.prices(ctx)
+	}
+	if x.policy.AffinityMode == routing.AffinityPrefixHash {
+		affinityHash := routing.PrefixHash(in.data, x.policy.AffinityMaxPrefixBytes)
+		var orderRandom func(int) int
+		if x.policy.Strategy != routing.StrategyLowestCost {
+			orderRandom = randIntN
+		}
+		order, excluded = routing.OrderWithAffinity(x.policy, x.backends, prices, orderRandom, affinityHash)
+	} else {
+		var orderRandom func(int) int
+		if x.policy.Strategy != routing.StrategyLowestCost {
+			orderRandom = randIntN
+		}
+		order, excluded = routing.Order(x.policy, x.backends, prices, orderRandom)
 	}
 	if x.stateful {
 		if owner, ok := x.owningBackend(ctx); ok {
@@ -589,6 +607,17 @@ func (h *ConnectedHandler) serveRoutedModel(w http.ResponseWriter, r *http.Reque
 	for _, c := range excluded {
 		b := x.backends[c.Index]
 		x.addAttempt(usageledger.Attempt{SurfaceRef: b.SurfaceRef, NativeModel: b.NativeModel, Outcome: routing.OutcomeBackendMissing, Reason: c.Reason})
+	}
+	if len(entry.Backends) > 1 {
+		if commonWires := h.routedModelServedWires(ctx, tenant, entry); len(commonWires) > 0 && !slices.Contains(commonWires, in.protocol) {
+			paths := make([]string, 0, len(commonWires))
+			for _, p := range commonWires {
+				paths = append(paths, p+" ("+accessPointWirePath(p)+")")
+			}
+			fail(w, r, http.StatusBadRequest, "PROTOCOL_MISMATCH", fmt.Sprintf("model %q serves %s, not %s", entry.Name, strings.Join(paths, ", "), in.protocol))
+			h.routeLedgerWithoutAttempt(w, r, x, http.StatusBadRequest)
+			return
+		}
 	}
 
 	var final *routeAttempt
@@ -620,7 +649,9 @@ backends:
 				ar.Header = r.Header.Clone()
 				ar.Header.Set("Idempotency-Key", retryKey(idempotency, backend, number))
 			}
-			inner, failure := h.accessPointBackendRequest(ar, tenant, call, backend, in)
+			attemptIn := in
+			attemptIn.bridge = effectiveBackendBridge(entry, backend)
+			inner, failure := h.accessPointBackendRequest(ar, tenant, call, backend, attemptIn)
 			if failure != nil {
 				breakers.Release(key, admission)
 				x.addAttempt(usageledger.Attempt{SurfaceRef: backend.SurfaceRef, NativeModel: backend.NativeModel, Outcome: routing.OutcomeBackendMissing, BreakerState: admission.State, Reason: choice.Reason})
@@ -636,7 +667,16 @@ backends:
 			// protocol, exactly as for a single-backend model.
 			native := &nativeErrorWriter{ResponseWriter: w, protocol: in.protocol, call: call}
 			rw := &routeWriter{w: native, attempt: attempt, header: http.Header{}}
-			h.ClientGateway(rw, inner)
+			var outW http.ResponseWriter = rw
+			var brw *bridge.ResponseWriter
+			if b, ok := newBridgeResponseWriterForBridge(rw, attemptIn.bridge, attemptIn); ok {
+				outW = b
+				brw = b
+			}
+			h.ClientGateway(outW, inner)
+			if brw != nil {
+				_ = brw.Finish()
+			}
 			if !rw.decided {
 				// The handler returned without a status: an empty 200.
 				rw.WriteHeader(http.StatusOK)

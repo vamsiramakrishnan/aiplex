@@ -139,6 +139,26 @@ func TestProviderStatusCollectedOnlyOnRealModelResponse(t *testing.T) {
 			t.Fatalf("invented upstream %+v", rec)
 		}
 	}
+
+	polRec := usageledger.Record{
+		ID:               "pol-rec-1",
+		TenantID:         "tenant",
+		RequestID:        "req-pol-1",
+		Plane:            usageledger.PlaneLLM,
+		Operation:        "chat.completions",
+		Status:           usageledger.StatusDenied,
+		ErrorClass:       "access_policy_denied",
+		PolicyID:         "interns-no-opus",
+		PolicyRule:       "deny-opus",
+		AuditPolicyRules: []string{"audit-pol:rule-1"},
+		NotSent:          true,
+		StartedAt:        time.Now().UTC(),
+		FinishedAt:       time.Now().UTC(),
+	}
+	ev := usageledger.ExchangeFacts(polRec)
+	if ev.ErrorClass != "access_policy_denied" || ev.PolicyID != "interns-no-opus" || ev.PolicyRule != "deny-opus" || len(ev.AuditPolicyRules) != 1 || ev.AuditPolicyRules[0] != "audit-pol:rule-1" || ev.Dispatch != "not_sent" {
+		t.Fatalf("unexpected policy evidence: %+v", ev)
+	}
 }
 
 func TestExplanationQualifiesUsageAndWithheldProviderError(t *testing.T) {

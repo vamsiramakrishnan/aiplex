@@ -25,7 +25,7 @@ deployer gets the overview's configuration view with usage withheld (see
 
 | Route | Purpose |
 | --- | --- |
-| `GET /api/v1/usage/records` | List records, newest first. Filters: `request_id`, `client_request_id`, `trace_id` ([find the record of a call](#find-the-record-of-a-call)), `plane`, `provider`, `model_id`, `tool_name`, `actor_id`, `principal_id`, `client_id`, `access_point_id`, `caller_kind`, `budget_id`, `status`, `source`, `error_class`, `usage_bound`, `batch`, `hook_decision`, `harness`, `tag.<key>`, `cost_basis`, `since`, `until`. Pagination: `limit` (1 to 1000), `cursor`. |
+| `GET /api/v1/usage/records` | List records, newest first. Filters: `request_id`, `client_request_id`, `trace_id` ([find the record of a call](#find-the-record-of-a-call)), `plane`, `provider`, `model_id`, `tool_name`, `actor_id`, `principal_id`, `client_id`, `access_point_id`, `caller_kind`, `budget_id`, `status`, `source`, `error_class`, `policy_id`, `policy_rule`, `usage_bound`, `batch`, `hook_decision`, `harness`, `tag.<key>`, `cost_basis`, `since`, `until`. Pagination: `limit` (1 to 1000), `cursor`. |
 | `GET /api/v1/usage/records/{id}` | One record, with its latest `feedback` when it has any. |
 | `GET /api/v1/usage/records/{id}/feedback` | The record's feedback history, newest first. |
 | `POST /api/v1/usage/records/{id}/feedback` | Add feedback to a record: the record's own principal or actor, or an operator (admin or deployer). See [feedback](#feedback). |
@@ -40,7 +40,7 @@ deployer gets the overview's configuration view with usage withheld (see
 Unknown query parameters, repeated parameters, and unknown `group_by` fields are rejected with
 `400 INVALID_QUERY`. The valid `group_by` fields are `plane`, `provider`,
 `model_id`, `tool_name`, `actor_id`, `principal_id`, `client_id`,
-`access_point_id`, `caller_kind`, `status`, `source`, `error_class`, `usage_bound`,
+`access_point_id`, `caller_kind`, `status`, `source`, `error_class`, `policy_id`, `policy_rule`, `usage_bound`,
 `batch`, `hook_decision` and `harness`, or `tag:<key>` to group by a record [tag](#tags). A `group_by`
 field may appear once.
 
@@ -137,6 +137,8 @@ made.
 | `cache` | Set when the access-point model has a response cache: `status` (`hit`, `miss`, `bypass`), `reason` (why it bypassed or was not stored) and `scope`. |
 | `cached_response_usage` | On a cache hit, the usage of the original exchange whose answer was replayed. It is not provider usage of this exchange: on a hit `usage` is all zero and the cost is `{"basis": "cached", "amount": "0"}`. Summaries never add it to token totals. |
 | `tool_policy_rule` | The identifier of the [policy rule](tool-policy-rules.md) that refused a tool call (`error_class` `tool_policy_denied` or `tool_policy_error`). Omitted otherwise and for the default deny. Never the arguments. |
+| `policy_id`, `policy_rule`, `audit_policy_rules` | The enforcing [access policy](access-policies.md) and rule ID that decided/refused the call (`error_class` `access_policy_denied` or `access_policy_unavailable`), plus up to 16 `policy_id/rule_id` hits recorded by `mode: audit` policies. |
+| `not_sent` | `true` when AIPlex blocked the request before opening an upstream connection (`dispatch: "not_sent"` in request explanations). |
 | `delegation_run_id`, `root_request_id` | Shared across managed descendants of a digest-pinned shared-agent delegation. The run ID is server-issued. The root request ID and immediate `parent_request_id` correlate the exchange with its caller. |
 | `quota_attempt_id` | QuotaPlex attempt, when quota admitted the exchange. |
 | `session` | `true` for a WebSocket session. One record covers the whole session, and its usage is final only with a terminal observation. Omitted otherwise. |
@@ -686,7 +688,9 @@ adds them silently:
   roll-ups under `/api/v1/overview` count managed records only.
 
 A reported record is matched to a managed one only by an explicit key both carry, within one
-tenant and one verified principal; model, time and token counts are never used to guess:
+tenant, one verified principal, **and the same billing plane** (`llmplex`, `mcplex`, `a2aplex`,
+or `skillsplex`; records in different planes never deduplicate or evict one another); model,
+time and token counts are never used to guess:
 
 1. `client_request_id` on both (the harness sends it as `X-Client-Request-Id`; AIPlex stores
    it on the managed record).
@@ -695,9 +699,16 @@ tenant and one verified principal; model, time and token counts are never used t
 3. A `request_id` the caller chose with `X-Request-Id` (the server-generated `req-<token>-<number>`
    form, and the older `req-<number>` that earlier records carry, are never keys; the API ignores a
    caller's id of that form).
-4. As a fallback, the same trace: the harness propagated a trace and the managed record
-   continued it, but the event's span is not the request's span. Each managed record absorbs
-   at most one reported record this way.
+4. As a fallback, the same trace within the same plane: the harness propagated a trace and the
+   managed record continued it, but the event's span is not the request's span. Each managed record
+   absorbs at most one reported record in its own plane this way.
+
+Cross-plane trace corroboration (`ManagedTraceEvidence`): when `marketplace` analytics joins
+`source=reported` `PlaneSkills` activation records (`include_reported=true`) with managed `PlaneLLM`
+records over `[since-1h, until+1h)`, a skill activation is **corroborated** only when a managed
+`PlaneLLM` record shares the same tenant, verified principal, non-empty `trace_id`, and a valid
+propagated client span (`caller_span_id != ""`). Repeated activations inside the same trace
+attribute each managed LLM record (`ManagedLLMRecords`, tokens, cache hit ratio, cost) at most once.
 
 When no key exists the records stay in separate groups. Whether a given harness provides a
 key depends on how it is configured; see [harness onboarding](harness-onboarding.md#observed-with-real-clients).
@@ -755,9 +766,11 @@ Capture needs no switch. Each completed exchange on these paths writes one recor
 | `/api/v1/llm/native/{id}/*` and `/api/v1/llm/gateway/{id}/*` | `plane=llmplex`, `source=managed` |
 | `/api/v1/a2a/connections/{id}/invoke` and `/api/v1/a2a/shared/{id}/invoke` | `plane=a2aplex`, `source=managed` (stamping `resource_digest`; shared-agent runs correlate child `skillsplex`/`llmplex` exchanges via `parent_request_id`) |
 | `/api/v1/skills/{id}/versions/{version}` and `/ap/{id}/skills/{id}/bundle` | `plane=skillsplex`, `source=managed`, `operation=skills/bundle`, `skill_name`, `resource_version`, `resource_digest` |
+| `/ap/{id}/mcp` (`resources/read` on `skill://<slug>/<path>`) | `plane=skillsplex`, `source=managed`, `operation=skills/mcp_read`, `skill_name`, `resource_version`, `resource_digest` |
 | `/api/v1/mcp/connections/{id}/invoke` | `plane=mcplex`, `source=managed` |
 | `POST /api/v1/llm/usage` | `plane=llmplex`, `source=reported`. The route requires the admin role, and a verified tenant is needed to mirror the report. |
-| `POST /otlp/v1/logs` | `plane=llmplex`, `source=reported`, one record per recognized harness usage event. Any verified caller reports its own telemetry. |
+| `POST /otlp/v1/logs` | `plane=llmplex` (model events) or `plane=skillsplex` (native skill/plugin events), `source=reported`. Any verified caller reports its own telemetry. |
+| `POST /otlp/v1/metrics` | `plane=skillsplex`, `source=reported` for strictly allowlisted Delta `codex.skill.injected` datapoints (LLM and Cumulative metrics remain unrecorded and forwardable). |
 
 The access-point model, tool, skill and agent endpoints call the same handlers, so their
 exchanges are recorded with `access_point_id` and `caller_kind` set.
@@ -784,12 +797,12 @@ ID and does not change the response to the client.
 
 `aiplex usage records` and `aiplex usage summary` take the same filters: `--plane` (`llmplex`, `mcplex`, `a2aplex` or `skillsplex`),
 `--provider`, `--resource-id`, `--operation`, `--model`, `--tool`, `--skill`, `--digest`, `--agent`, `--user`, `--client`, `--access-point`,
-`--caller-kind`, `--budget`, `--status`, `--source`, `--error-class`, `--bound`, `--batch`, `--hook-decision`, `--cost-basis`, `--request-id`, `--parent-request-id`, `--client-request-id`, `--trace-id`, `--since` and `--until`.
+`--caller-kind`, `--budget`, `--status`, `--source`, `--error-class`, `--policy-id`, `--policy-rule`, `--bound`, `--batch`, `--hook-decision`, `--cost-basis`, `--request-id`, `--parent-request-id`, `--client-request-id`, `--trace-id`, `--since` and `--until`.
 `--error-class` and `--bound` pass through to `error_class` and `usage_bound`. `--bound` accepts
 `lower_bound`, `ambiguous`, `partial` or `none`. `--batch` takes `true` or `false`. Given alone,
 `--batch` means `--batch=true`. `--since` and `--until` also accept a duration such as `24h` or
 `7d`, measured back from now. `--until` is exclusive. `records` also takes
-`--limit`, `--cursor` and `--all`. `summary` takes `--by` (including `skill`, `resource-id`, `operation`, `digest`) and `--bucket` (`hour` or `day`), and `-o wide` adds `DISTINCT PRINCIPALS` and `SUCCESS RATE` (`unknown` when zero attempts were observed, never `0%`).
+`--limit`, `--cursor` and `--all`. `summary` takes `--by` (including `skill`, `resource-id`, `operation`, `digest`, `policy_id`, `policy_rule`) and `--bucket` (`hour` or `day`), and `-o wide` adds `DISTINCT PRINCIPALS` and `SUCCESS RATE` (`unknown` when zero attempts were observed, never `0%`).
 
 `aiplex usage records` prints one row per record. Tables fit the terminal width (from `$COLUMNS`, then the
 terminal size). When standard output is not a terminal, nothing is shortened. `-o wide` prints every column,

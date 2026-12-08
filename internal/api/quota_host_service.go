@@ -12,11 +12,15 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
+	"weak"
 
 	"github.com/vamsiramakrishnan/aiplex/internal/auth"
 	"github.com/vamsiramakrishnan/aiplex/pkg/accounting"
+	"github.com/vamsiramakrishnan/aiplex/pkg/alerts"
+	"github.com/vamsiramakrishnan/aiplex/pkg/budgets"
 	"github.com/vamsiramakrishnan/aiplex/pkg/contracts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
@@ -433,7 +437,7 @@ func (h *QuotaHost) prepare(ctx context.Context, r *http.Request, in QuotaInvoca
 	if !ok && in.Plane == "a2aplex" && in.OperationID == "invoke" && in.Target.Provider == "aiplex-agent" && in.Model != "" {
 		binding, ok = h.bindings[quotaBindingKey(in.Context.TenantID, in.Plane, in.ResourceID, in.OperationID, "")]
 	}
-	if !ok && in.Plane == "skillsplex" && in.OperationID == "skills/bundle" && in.Model == "" {
+	if !ok && in.Plane == "skillsplex" && (in.OperationID == "skills/bundle" || in.OperationID == "skills/mcp_read") && in.Model == "" {
 		if reqMeter, hasMeter, _ := meterOfUnit(tenant.policy.Policy().Meters, "requests", "requests"); hasMeter {
 			binding = QuotaBinding{
 				ID:          "skillsplex:" + in.ResourceID + ":" + in.OperationID,
@@ -649,9 +653,17 @@ func (h *QuotaHost) prepare(ctx context.Context, r *http.Request, in QuotaInvoca
 			return h.admission.Admit(callCtx, tenant.engine, admitted)
 		}
 	}
+	alertSink := alertSinkFromContext(ctx)
+	var preCrossed map[budgetCrossedKey]bool
+	if alertSink != nil && len(budgetSet.Draws) > 0 {
+		preCrossed = snapshotCrossedDraws(ctx, tenant.engine, request.TenantID, budgetSet.Draws, h.now())
+	}
 	denial := func(err error) error {
 		var denied *quotaplex.AdmissionDenied
 		if errors.As(err, &denied) {
+			if alertSink != nil && denied.Decision.Reason == quotaplex.ReasonBudgetExhausted && denied.Decision.BudgetID != "" {
+				emitExhaustedBudgetFromDecision(ctx, tenant.engine, request.TenantID, denied.Decision.BudgetID, budgetSet, h.now(), alertSink)
+			}
 			return h.budgetAdmissionError(ctx, tenant, in.Context.TenantID, denied, budgetSet)
 		}
 		return quotaAdmissionError(err)
@@ -666,7 +678,202 @@ func (h *QuotaHost) prepare(ctx context.Context, r *http.Request, in QuotaInvoca
 	if err != nil {
 		return nil, denial(err)
 	}
+	if alertSink != nil && len(budgetSet.Draws) > 0 {
+		return &budgetAlertLease{
+			inner:      lease,
+			sink:       alertSink,
+			tenantID:   request.TenantID,
+			engine:     tenant.engine,
+			now:        h.now,
+			draws:      budgetSet.Draws,
+			matches:    budgetSet.Matches,
+			preCrossed: preCrossed,
+		}, nil
+	}
 	return lease, nil
+}
+
+type budgetCrossedKey struct {
+	budgetID string
+	windowID string
+	scopeKey string
+	percent  int
+}
+
+func snapshotCrossedDraws(ctx context.Context, engine *quotaplex.Engine, tenantID string, draws []quotaplex.BudgetDraw, now time.Time) map[budgetCrossedKey]bool {
+	if engine == nil {
+		return nil
+	}
+	out := make(map[budgetCrossedKey]bool)
+	for _, d := range draws {
+		bal, err := engine.DrawBalance(ctx, tenantID, d, now)
+		if err != nil {
+			continue
+		}
+		for _, c := range bal.Crossed {
+			out[budgetCrossedKey{budgetID: d.ID, windowID: d.WindowID, scopeKey: d.ScopeKey, percent: c.Percent}] = true
+		}
+	}
+	return out
+}
+
+func emitExhaustedBudgetFromDecision(ctx context.Context, engine *quotaplex.Engine, tenantID, budgetID string, bd budgetDraws, now time.Time, sink alerts.EventSink) {
+	if sink == nil || budgetID == "" {
+		return
+	}
+	var matched *budgets.Budget
+	for i := range bd.Matches {
+		if bd.Matches[i].ID == budgetID {
+			matched = &bd.Matches[i].Budget
+			break
+		}
+	}
+	currency := "units"
+	limitStr := "0"
+	if matched != nil {
+		currency = budgetAlertCurrency(*matched)
+		for _, d := range bd.Draws {
+			if d.ID != budgetID {
+				continue
+			}
+			bal, err := engine.DrawBalance(ctx, tenantID, d, now)
+			if err == nil {
+				limitStr = budgetAmount(*matched, bal.Limit, d.Scale)
+				break
+			}
+		}
+	}
+	emitBudgetExhaustedAlert(sink, tenantID, budgetID, currency, limitStr)
+}
+
+type budgetAlertLease struct {
+	inner      execution.Lease
+	sink       alerts.EventSink
+	tenantID   string
+	engine     *quotaplex.Engine
+	now        func() time.Time
+	draws      []quotaplex.BudgetDraw
+	matches    []budgets.Match
+	preCrossed map[budgetCrossedKey]bool
+}
+
+func (l *budgetAlertLease) BeforeDispatch(ctx context.Context) error {
+	return l.inner.BeforeDispatch(ctx)
+}
+
+func (l *budgetAlertLease) Observe(ctx context.Context, obs execution.Observation) error {
+	return l.inner.Observe(ctx, obs)
+}
+
+func (l *budgetAlertLease) Resource(ctx context.Context, res execution.Resource) error {
+	return l.inner.Resource(ctx, res)
+}
+
+func (l *budgetAlertLease) Abort(ctx context.Context) error {
+	return l.inner.Abort(ctx)
+}
+
+func (l *budgetAlertLease) AttemptID() string {
+	if r, ok := l.inner.(execution.AttemptReceipt); ok {
+		return r.AttemptID()
+	}
+	return ""
+}
+
+func (l *budgetAlertLease) MeteringProfile() string {
+	if p, ok := l.inner.(interface{ MeteringProfile() string }); ok {
+		return p.MeteringProfile()
+	}
+	return ""
+}
+
+func (l *budgetAlertLease) Finish(ctx context.Context, result execution.Result) error {
+	err := l.inner.Finish(ctx, result)
+	if l.sink != nil && l.engine != nil && len(l.draws) > 0 {
+		l.checkCrossed(context.WithoutCancel(ctx))
+	}
+	return err
+}
+
+func (l *budgetAlertLease) checkCrossed(ctx context.Context) {
+	now := l.now()
+	matchByID := make(map[string]budgets.Budget, len(l.matches))
+	for _, m := range l.matches {
+		matchByID[m.ID] = m.Budget
+	}
+	for _, d := range l.draws {
+		b, ok := matchByID[d.ID]
+		if !ok {
+			continue
+		}
+		bal, err := l.engine.DrawBalance(ctx, l.tenantID, d, now)
+		if err != nil {
+			continue
+		}
+		currency := budgetAlertCurrency(b)
+		limitStr := budgetAmount(b, bal.Limit, d.Scale)
+		for _, c := range bal.Crossed {
+			if c.Percent < 50 {
+				continue
+			}
+			k := budgetCrossedKey{budgetID: d.ID, windowID: d.WindowID, scopeKey: d.ScopeKey, percent: c.Percent}
+			if l.preCrossed[k] {
+				continue
+			}
+			if !markBudgetThresholdEmitted(l.engine, l.tenantID, k, c.At.UnixNano()) {
+				continue
+			}
+			spentStr := budgetAmount(b, c.Consumed, d.Scale)
+			emitBudgetThresholdAlert(l.sink, l.tenantID, d.ID, c.Percent, spentStr, limitStr, currency)
+		}
+	}
+}
+
+type thresholdEmittedKey struct {
+	engine   weak.Pointer[quotaplex.Engine]
+	tenantID string
+	budgetID string
+	windowID string
+	scopeKey string
+	percent  int
+	atUnix   int64
+}
+
+var (
+	thresholdEmittedMu   sync.Mutex
+	thresholdEmittedSeen = map[thresholdEmittedKey]struct{}{}
+)
+
+func markBudgetThresholdEmitted(engine *quotaplex.Engine, tenantID string, k budgetCrossedKey, atUnix int64) bool {
+	if engine == nil {
+		return false
+	}
+	entry := thresholdEmittedKey{
+		engine:   weak.Make(engine),
+		tenantID: tenantID,
+		budgetID: k.budgetID,
+		windowID: k.windowID,
+		scopeKey: k.scopeKey,
+		percent:  k.percent,
+		atUnix:   atUnix,
+	}
+	thresholdEmittedMu.Lock()
+	defer thresholdEmittedMu.Unlock()
+	if _, exists := thresholdEmittedSeen[entry]; exists {
+		return false
+	}
+	if len(thresholdEmittedSeen) >= 1024 {
+		for existing := range thresholdEmittedSeen {
+			if existing.engine.Value() == nil {
+				delete(thresholdEmittedSeen, existing)
+			}
+		}
+		if len(thresholdEmittedSeen) >= 4096 {
+			clear(thresholdEmittedSeen)
+		}
+	}
+	thresholdEmittedSeen[entry] = struct{}{}
+	return true
 }
 
 type parentQuotaAttemptKey struct{}

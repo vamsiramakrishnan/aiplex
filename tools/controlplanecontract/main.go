@@ -21,6 +21,7 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/vamsiramakrishnan/aiplex/internal/api"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
+	"github.com/vamsiramakrishnan/aiplex/pkg/accesspolicy"
 	"github.com/vamsiramakrishnan/aiplex/pkg/budgets"
 	"github.com/vamsiramakrishnan/aiplex/pkg/fleet"
 	"github.com/vamsiramakrishnan/aiplex/pkg/hooks"
@@ -111,6 +112,13 @@ var operations = []operation{
 	{ID: "inspectionCoverage", Method: "get", Path: "/api/v1/inspection/coverage", Access: "authenticated", Response: "InspectionCoverage", Go: "InspectionCoverage", Python: "inspection_coverage", TypeScript: "inspectionCoverage"},
 	{ID: "previewInspection", Method: "get", Path: "/api/v1/inspection/preview", Access: "operator", Response: "InspectionPreview", Go: "PreviewInspection", Python: "preview_inspection", TypeScript: "previewInspection", Query: []string{"surface", "connection", "access_point", "model"}},
 	{ID: "listCapabilities", Method: "get", Path: "/api/v1/modules/capabilities", Access: "authenticated", Response: "CapabilityList", Go: "ListCapabilities", Python: "list_capabilities", TypeScript: "listCapabilities", Description: "Availability is explanatory metadata, never authorization. Missing or unavailable capability data must not enable an action."},
+	{ID: "listAccessPolicies", Method: "get", Path: "/api/v1/policies/", Access: "operator", Response: "AccessPolicyList", Go: "ListPolicies", Python: "list_policies", TypeScript: "listPolicies", Query: []string{"limit", "cursor"}},
+	{ID: "getAccessPolicy", Method: "get", Path: "/api/v1/policies/{id}", Access: "operator", Response: "AccessPolicyRecord", Go: "GetPolicy", Python: "get_policy", TypeScript: "getPolicy", ETag: true},
+	{ID: "putAccessPolicy", Method: "put", Path: "/api/v1/policies/{id}", Access: "operator", Response: "AccessPolicyRecord", Request: "AccessPolicy", Go: "PutPolicy", Python: "put_policy", TypeScript: "putPolicy", Description: "Create at revision 0 or replace the complete access policy spec at its current revision.", IfMatch: ifMatchCreateOrReplace},
+	{ID: "deleteAccessPolicy", Method: "delete", Path: "/api/v1/policies/{id}", Access: "operator", Go: "DeletePolicy", Python: "delete_policy", TypeScript: "deletePolicy", IfMatch: ifMatchRequired},
+	{ID: "explainAccessPolicy", Method: "post", Path: "/api/v1/policies/explain", Access: "operator", Response: "AccessPolicyStackDecision", Request: "AccessPolicyExplainRequest", Go: "ExplainPolicy", Python: "explain_policy", TypeScript: "explainPolicy", Description: "Dry-run the tenant access policy stack (optionally overlaying an unsaved candidate policy) without writing ledger records."},
+	{ID: "projectAccessPolicies", Method: "post", Path: "/api/v1/policies/project", Access: "operator", Response: "AccessPolicyGroupProjection", Request: "AccessPolicyProjectRequest", Go: "ProjectPolicies", Python: "project_policies", TypeScript: "projectPolicies", Description: "Compute effective allowed and denied models for a single group against a saved access point."},
+	{ID: "testAccessPolicy", Method: "post", Path: "/api/v1/policies/{id}/test", Access: "operator", Response: "AccessPolicyDecision", Request: "AccessPolicyTestRequest", Go: "TestPolicy", Python: "test_policy", TypeScript: "testPolicy", Description: "Dry-run a saved or inline access policy against synthetic request facts."},
 	// Fleet. The Python and TypeScript names stay empty until the convenience
 	// methods land; those clients reach these routes through their transports.
 	{ID: "listFleetRings", Method: "get", Path: "/api/v1/fleet/rings", Access: "operator", Response: "FleetRingList", Go: "ListFleetRings", Query: []string{"limit", "cursor"}, Preconditions: pre(refuseBadPage)},
@@ -231,6 +239,10 @@ func build(root string) (object, error) {
 		"FleetDeviceUpdate": reflect.TypeFor[fleet.DeviceUpdate](), "FleetDecisionRequest": reflect.TypeFor[fleet.DecisionRequest](),
 		"FleetDecisionResult": reflect.TypeFor[fleet.DecisionResult](), "FleetRolloutReport": reflect.TypeFor[fleet.RolloutReport](),
 		"FleetReceipt": reflect.TypeFor[fleet.Receipt](), "FleetReceiptResult": reflect.TypeFor[fleet.ReceiptResult](),
+		"AccessPolicy": reflect.TypeFor[accesspolicy.Policy](), "AccessPolicyRecord": reflect.TypeFor[record[accesspolicy.Policy]](),
+		"AccessPolicyExplainRequest": reflect.TypeFor[api.AccessPolicyExplainRequest](), "AccessPolicyProjectRequest": reflect.TypeFor[api.AccessPolicyProjectRequest](),
+		"AccessPolicyTestRequest": reflect.TypeFor[api.AccessPolicyTestRequest](), "AccessPolicyDecision": reflect.TypeFor[accesspolicy.Decision](),
+		"AccessPolicyStackDecision": reflect.TypeFor[accesspolicy.StackDecision](), "AccessPolicyGroupProjection": reflect.TypeFor[accesspolicy.GroupProjection](),
 	}
 	schemas := object{}
 	for name, typ := range types {
@@ -257,7 +269,7 @@ func build(root string) (object, error) {
 	for _, item := range []struct {
 		name string
 		item any
-	}{{"AccessPoint", apItem}, {"Budget", ref("BudgetRecord")}, {"FleetRing", ref("FleetRingRecord")}, {"FleetRollout", ref("FleetRolloutRecord")}, {"FleetDevice", ref("FleetDeviceRecord")}} {
+	}{{"AccessPoint", apItem}, {"AccessPolicy", ref("AccessPolicyRecord")}, {"Budget", ref("BudgetRecord")}, {"FleetRing", ref("FleetRingRecord")}, {"FleetRollout", ref("FleetRolloutRecord")}, {"FleetDevice", ref("FleetDeviceRecord")}} {
 		page := object{"type": "object", "required": []string{"records"}, "properties": object{
 			"records": array(item.item), "next_cursor": object{"type": "string"}, "scanned": object{"type": "integer", "minimum": 0},
 		}, "description": "Continue while next_cursor is present, including an empty records page. scanned counts backend work, not total matches."}

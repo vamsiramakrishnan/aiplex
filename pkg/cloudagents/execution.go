@@ -1,16 +1,35 @@
 package cloudagents
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
+	"net/url"
+	"path"
+	"regexp"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/vamsiramakrishnan/aiplex/pkg/a2aprotocol"
 	"github.com/vamsiramakrishnan/aiplex/pkg/contracts"
+	"github.com/vamsiramakrishnan/aiplex/pkg/endpointpolicy"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 )
+
+const (
+	A2AOperationSend          = "send"
+	A2AOperationSendSubscribe = "send-subscribe"
+	A2AOperationGet           = "get"
+	A2AOperationCancel        = "cancel"
+	A2AOperationCard          = "card"
+)
+
+var a2aResourcePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]{0,511}$`)
 
 // ExecutionRequest is a private snapshot after native request validation and
 // authorization, before credential acquisition. It describes the managed HTTP
@@ -22,6 +41,163 @@ type ExecutionRequest struct {
 	Method, Path, RawQuery string
 	Body                   []byte
 	Headers                http.Header
+	Streaming              bool
+}
+
+// IsStreamingOperation reports whether operation on provider expects a
+// streaming response (such as A2A "send-subscribe").
+func IsStreamingOperation(provider Provider, operation string) bool {
+	switch provider {
+	case ProviderA2A:
+		return operation == A2AOperationSendSubscribe
+	case GoogleRuntime:
+		return operation == "stream-query"
+	case GeminiEnterprise:
+		return operation == "stream-assist"
+	default:
+		return strings.Contains(strings.ToLower(operation), "stream")
+	}
+}
+
+// A2AOperations returns the ordered list of supported ProviderA2A operations.
+func A2AOperations() []string {
+	return []string{
+		A2AOperationSend,
+		A2AOperationSendSubscribe,
+		A2AOperationGet,
+		A2AOperationCancel,
+		A2AOperationCard,
+	}
+}
+
+// A2AExpectedRPCMethod returns the JSON-RPC 2.0 method required for an A2A
+// invocation operation ("send", "send-subscribe", "get", or "cancel").
+func A2AExpectedRPCMethod(operation string) (string, bool) {
+	switch operation {
+	case A2AOperationSend:
+		return a2aprotocol.MethodTasksSend, true
+	case A2AOperationSendSubscribe:
+		return a2aprotocol.MethodTasksSendSubscribe, true
+	case A2AOperationGet:
+		return a2aprotocol.MethodTasksGet, true
+	case A2AOperationCancel:
+		return a2aprotocol.MethodTasksCancel, true
+	default:
+		return "", false
+	}
+}
+
+// A2ATargetURL constructs the HTTP method, canonical target URL, and streaming
+// classification for an A2A operation against endpoint. Loopback HTTP is
+// accepted here for local callers; connection validation enforces allowLoopback.
+func A2ATargetURL(endpoint, operation string) (method, targetURL string, streaming bool, err error) {
+	return A2ATargetURLWith(endpoint, operation, true)
+}
+
+// A2ATargetURLWith is A2ATargetURL with explicit allowLoopback enforcement.
+func A2ATargetURLWith(endpoint, operation string, allowLoopback bool) (method, targetURL string, streaming bool, err error) {
+	if err := validateA2AEndpoint(endpoint, allowLoopback); err != nil {
+		return "", "", false, err
+	}
+	u, _ := url.Parse(endpoint)
+	base := strings.TrimSuffix(endpoint, "/")
+	rpcTarget := base
+	if u.Path == "" || u.Path == "/" {
+		rpcTarget = u.Scheme + "://" + u.Host + "/"
+	}
+	switch operation {
+	case A2AOperationSend:
+		return http.MethodPost, rpcTarget, false, nil
+	case A2AOperationSendSubscribe:
+		return http.MethodPost, rpcTarget, true, nil
+	case A2AOperationGet, A2AOperationCancel:
+		return http.MethodPost, rpcTarget, false, nil
+	case A2AOperationCard:
+		return http.MethodGet, base + "/.well-known/agent.json", false, nil
+	default:
+		return "", "", false, fmt.Errorf("unsupported A2A agent operation %q", operation)
+	}
+}
+
+func validateA2AEndpoint(raw string, allowLoopback bool) error {
+	if raw == "" || len(raw) > 2048 || strings.ContainsAny(raw, "\\\x00\r\n?#") || strings.TrimSpace(raw) != raw {
+		return fmt.Errorf("A2A endpoint must be a canonical HTTPS URL without query, fragment, or userinfo")
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" {
+		return fmt.Errorf("A2A endpoint must be a canonical HTTPS URL without query, fragment, or userinfo")
+	}
+	if !strings.HasPrefix(raw, "https://") && !(allowLoopback && strings.HasPrefix(raw, "http://")) {
+		return fmt.Errorf("A2A endpoint must use canonical https (or loopback http when allow_loopback is enabled)")
+	}
+	if strings.Contains(u.Hostname(), "%") {
+		return fmt.Errorf("A2A endpoint does not support scoped IPv6 hosts")
+	}
+	if ip, ipErr := netip.ParseAddr(u.Hostname()); ipErr == nil {
+		ip = ip.Unmap()
+		if !ip.IsValid() || ip.IsUnspecified() || ip.IsMulticast() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+			return fmt.Errorf("A2A endpoint IP literal is disallowed")
+		}
+		for _, blocked := range []string{"169.254.0.0/16", "100.100.100.200/32", "168.63.129.16/32", "fd00:ec2::254/128", "fd20:ce::254/128"} {
+			if netip.MustParsePrefix(blocked).Contains(ip) {
+				return fmt.Errorf("A2A endpoint metadata or reserved IP is disallowed")
+			}
+		}
+	}
+	origin := u.Scheme + "://" + u.Host
+	if _, err := endpointpolicy.New(endpointpolicy.Config{AllowedOrigins: []string{origin}, AllowLoopback: allowLoopback}); err != nil {
+		return err
+	}
+	if strings.Contains(u.EscapedPath(), "%") {
+		return fmt.Errorf("A2A endpoint path must not contain percent-encoded escapes")
+	}
+	if u.Path != "" && u.Path != "/" {
+		if strings.Contains(u.Path, "//") || path.Clean(u.Path) != u.Path {
+			return fmt.Errorf("A2A endpoint path is not canonical")
+		}
+	}
+	return nil
+}
+
+func validA2AResource(resourceID string) bool {
+	if !a2aResourcePattern.MatchString(resourceID) {
+		return false
+	}
+	if strings.Contains(resourceID, "..") || strings.Contains(resourceID, "//") || strings.Contains(resourceID, "://") || strings.HasSuffix(resourceID, "/") {
+		return false
+	}
+	for _, seg := range strings.Split(resourceID, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+func buildA2AInvocation(c Connection, in Invocation, allowLoopback bool) (method, targetURL string, payload []byte, defaultAccept string, err error) {
+	method, targetURL, streaming, err := A2ATargetURLWith(c.Endpoint, in.Operation, allowLoopback)
+	if err != nil {
+		return "", "", nil, "", err
+	}
+	if in.Operation == A2AOperationCard {
+		if len(bytes.TrimSpace(in.Payload)) > 0 {
+			return "", "", nil, "", fmt.Errorf("A2A card discovery does not accept a request payload")
+		}
+		return method, targetURL, nil, "application/json", nil
+	}
+	req, err := a2aprotocol.ParseRequest(in.Payload)
+	if err != nil {
+		return "", "", nil, "", fmt.Errorf("invalid A2A JSON-RPC request: %w", err)
+	}
+	wantMethod, _ := A2AExpectedRPCMethod(in.Operation)
+	if req.Method != wantMethod {
+		return "", "", nil, "", fmt.Errorf("A2A payload method %q does not match operation %q", req.Method, in.Operation)
+	}
+	accept := "application/json"
+	if streaming {
+		accept = "text/event-stream"
+	}
+	return method, targetURL, in.Payload, accept, nil
 }
 type ExecutionPreparer interface {
 	Prepare(context.Context, ExecutionRequest) (execution.Lease, error)

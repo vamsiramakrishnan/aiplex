@@ -13,16 +13,24 @@ import httpx
 
 from .errors import AiplexError, parse_retry_after, redact_value
 from .models import (
-    ResourcePage,
     AccessPointCallerView,
-    CapabilityList,
     AccessPointRecord,
     AccessPointSpec,
+    AccessPolicy,
+    AccessPolicyDecision,
+    AccessPolicyExplainRequest,
+    AccessPolicyGroupProjection,
+    AccessPolicyProjectRequest,
+    AccessPolicyRecord,
+    AccessPolicyRecordPage,
+    AccessPolicyStackDecision,
+    AccessPolicyTestRequest,
     Budget,
     BudgetPreview,
     BudgetPreviewRequest,
     BudgetRecord,
     BudgetStatus,
+    CapabilityList,
     ConnectConfig,
     Feedback,
     HookPolicy,
@@ -39,6 +47,7 @@ from .models import (
     OverviewSubject,
     OverviewSubjectDetail,
     OverviewSubjectPage,
+    ResourcePage,
     SurfaceCapacity,
     ToolConnection,
     ToolConnectionSpec,
@@ -48,6 +57,7 @@ from .models import (
     UsageRecordPage,
     UsageSummary,
     Whoami,
+    _serialize_wire_value,
 )
 
 _USER_AGENT = "aiplex-sdk-python/0.1.0"
@@ -73,6 +83,8 @@ _VALID_GROUP_BY = frozenset(
         "status",
         "source",
         "error_class",
+        "policy_id",
+        "policy_rule",
         "usage_bound",
         "batch",
         "hook_decision",
@@ -997,3 +1009,104 @@ class Client:
         if items is None:
             return []
         return [Feedback.from_wire(item) for item in _expect_array(items, "feedback")]
+
+    def list_policies(self) -> list[AccessPolicyRecord]:
+        """List every access policy of the tenant (operators only)."""
+        data = self._request("GET", "/api/v1/policies/")
+        return [AccessPolicyRecord.from_wire(item) for item in _expect_array(data, "access policies list")]
+
+    def list_policies_page(
+        self,
+        limit: int | None = None,
+        cursor: str | None = None,
+    ) -> AccessPolicyRecordPage:
+        """Read one access-policy page without changing list_policies behavior."""
+        _validate_usage_limit(limit)
+        params: dict[str, str] = {}
+        if limit is not None:
+            params["limit"] = str(limit)
+        elif cursor is None or cursor == "":
+            params["limit"] = "100"
+        if cursor is not None and cursor != "":
+            params["cursor"] = cursor
+        data = self._request("GET", "/api/v1/policies/", params=params)
+        return AccessPolicyRecordPage.from_wire(data)
+
+    def get_policy(self, id: str) -> AccessPolicyRecord:
+        """Fetch one access policy with its current revision (operators only)."""
+        quoted = _quote_segment(id, "id")
+        return AccessPolicyRecord.from_wire(self._request("GET", f"/api/v1/policies/{quoted}"))
+
+    def put_policy(self, spec: AccessPolicy, revision: int = 0) -> AccessPolicyRecord:
+        """Create (revision 0) or replace (the stored revision) the access policy named by ``spec.id``.
+
+        A stale revision raises an ``AiplexError`` for which ``is_revision_conflict`` is true.
+        """
+        if not isinstance(spec, AccessPolicy):
+            raise ValueError("spec must be an AccessPolicy")
+        _validate_non_negative_revision(revision)
+        if not isinstance(spec.id, str) or not spec.id:
+            raise ValueError("spec.id must be a non-empty string")
+        quoted = _quote_segment(spec.id, "spec.id")
+        data = self._request(
+            "PUT",
+            f"/api/v1/policies/{quoted}",
+            json_body=spec.to_wire(),
+            headers={"If-Match": str(revision)},
+        )
+        return AccessPolicyRecord.from_wire(data)
+
+    def delete_policy(self, id: str, revision: int) -> None:
+        """Delete an access policy at the given positive revision."""
+        quoted = _quote_segment(id, "id")
+        _validate_positive_revision(revision)
+        self._request(
+            "DELETE",
+            f"/api/v1/policies/{quoted}",
+            headers={"If-Match": str(revision)},
+            expect_no_content=True,
+        )
+
+    def explain_policy(
+        self,
+        request: AccessPolicyExplainRequest | dict[str, Any],
+    ) -> AccessPolicyStackDecision:
+        """Dry-run the hierarchical access-policy stack (plus optional candidate) without mutating state."""
+        if isinstance(request, AccessPolicyExplainRequest):
+            body = request.to_wire()
+        elif isinstance(request, dict):
+            body = _serialize_wire_value(request)
+        else:
+            raise ValueError("request must be an AccessPolicyExplainRequest or dict")
+        data = self._request("POST", "/api/v1/policies/explain", json_body=body)
+        return AccessPolicyStackDecision.from_wire(data)
+
+    def project_policies(
+        self,
+        request: AccessPolicyProjectRequest | dict[str, Any],
+    ) -> AccessPolicyGroupProjection:
+        """Compute effective allowed and denied models for a single group on an access point."""
+        if isinstance(request, AccessPolicyProjectRequest):
+            body = request.to_wire()
+        elif isinstance(request, dict):
+            body = _serialize_wire_value(request)
+        else:
+            raise ValueError("request must be an AccessPolicyProjectRequest or dict")
+        data = self._request("POST", "/api/v1/policies/project", json_body=body)
+        return AccessPolicyGroupProjection.from_wire(data)
+
+    def test_policy(
+        self,
+        id: str,
+        request: AccessPolicyTestRequest | dict[str, Any],
+    ) -> AccessPolicyDecision:
+        """Dry-run one saved or inline access policy against synthetic request facts."""
+        quoted = _quote_segment(id, "id")
+        if isinstance(request, AccessPolicyTestRequest):
+            body = request.to_wire()
+        elif isinstance(request, dict):
+            body = _serialize_wire_value(request)
+        else:
+            raise ValueError("request must be an AccessPolicyTestRequest or dict")
+        data = self._request("POST", f"/api/v1/policies/{quoted}/test", json_body=body)
+        return AccessPolicyDecision.from_wire(data)

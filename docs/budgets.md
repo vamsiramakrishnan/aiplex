@@ -46,10 +46,12 @@ Every managed operation still needs its QuotaPlex binding; budgets do not add co
 | `window` / `windows[]` | Either one `limit` + `window`, or `windows[]` of 1 to 8 `{id, limit, window}` entries enforced atomically together (for example a `5h` rolling window plus a `month` calendar window). See [windows](#windows). |
 | `partition` | `shared` (default: one counter shared by all matching members), `per_principal` (an isolated counter per verified caller principal without creating one budget resource per user), or `per_actor` (an isolated counter per delegated or workload agent actor). |
 | `override_group`, `precedence` | Optional override group (`[A-Za-z0-9._-]`, up to 64 characters) and integer `precedence`, for `per_principal` or `per_actor` budgets only. When multiple matching budgets share an `override_group`, only the highest `precedence` budget (and its ancestors) draws; an equal-precedence tie fails closed with `409 QUOTA_BUDGET_AMBIGUOUS`. Shared caps remain additive. |
+| `counter_scope` | `budget` (default: each budget keeps its own counter) or `override_group` (requires `per_principal` or `per_actor` and a non-empty `override_group`). Sets QuotaPlex `CounterID` to `override-group:<group>` so spent, reserved, and threshold counters carry over when a caller moves between tier budgets in the same `override_group`. All `counter_scope: "override_group"` budgets in the same group must agree on `partition`, `unit`, `currency`, and single/multi-window shapes and window IDs. |
 | `members` | See [members](#members). Empty members match nobody directly; such a budget draws only through its children. |
 | `on_unknown_cost` | `cost` only. `deny` (default) or `allow_and_flag`. See [unknown cost](#cost-and-unknown-prices). |
 | `include_tool_calls` | `cost` only, optional, default `false`. When `true` the budget also counts managed tool calls at their price. Deployment actions are not counted by it: they are never charged or refused through this field, whatever the price book says. See [tool calls in a cost budget](#tool-calls-in-a-cost-budget). Refused on `requests` and `tokens` budgets. |
-| `include_agent_calls` | `cost` only, optional, default `false`. When `true` the budget also counts priced managed `a2aplex` agent invocations (including `google-gemini-enterprise`) at their policy price-book rate. Refused on `requests` (already counts agent calls) and `tokens` budgets. |
+| `include_agent_calls` | `cost` or `tokens`, optional, default `false`. When `true` the budget also counts managed `a2aplex` agent invocations (including `google-gemini-enterprise`) per policy rules. Refused on `requests` (already counts agent calls). |
+| `include_skill_calls` | `cost` or `tokens`, optional, default `false`. When `true` the budget also counts managed `skillsplex` skill calls. Refused on `requests` (already counts every plane). |
 | `thresholds` | Up to 8 distinct percentages from 1 to 100. Default 50, 80, 100. See [thresholds](#thresholds-and-status). |
 
 Unknown fields are refused. A cost budget's currency must equal the currency of every cost budget above it: budgets do not roll up across currencies. Saving also checks, when QuotaPlex runs, that the quota policy has a money meter in that currency (for cost) or a meter of that unit, and that the amount is exact at the meter's scale.
@@ -199,9 +201,25 @@ All routes are tenant-scoped; the tenant comes from the verified binding. Writes
 | `PUT /api/v1/budgets/{id}` | admin | Create (`If-Match: 0`) or replace. Validation errors name the field (`limit/currency`, `parent`, `window/kind`, and so on). |
 | `DELETE /api/v1/budgets/{id}` | admin | Delete (`If-Match: <revision>`). `409 BUDGET_HAS_CHILDREN` while it has children. Counters stay until their windows end. |
 | `POST /api/v1/budgets/preview` | admin | The dry run above. |
-| `GET /api/v1/budgets/{id}/status` | any verified caller | Counters; scoped as described. |
+| `GET /api/v1/budgets/{id}/status` | any verified caller | Counters; scoped as described (`?scope_key=...` for operators inspecting partitions). |
+| `GET /api/v1/budgets/{id}/adjustments` | admin, deployer | List per-principal/actor `budget-adjustment` resources targeting `{id}` (optional `?scope_key=...`). |
+| `PUT /api/v1/budgets/{id}/adjustments` | admin | Create or replace (`If-Match`) a `budget-adjustment` for `{id}` (`?scope_key=...`). |
+| `DELETE /api/v1/budgets/{id}/adjustments/{adj_id}` | admin | Delete an adjustment at `If-Match` (also mounted as `/{id}/adjustments/{adj_prefix}/{adj_digest}`). |
+| `POST /api/v1/budgets/{id}/top-ups` | admin | Atomically append an expiring `top_up` entry to a partitioned budget adjustment. |
+| `GET /api/v1/budgets/override-groups/{group}/adjustments` | admin, deployer | List adjustments targeting partitioned members of `override_group`. |
+| `PUT /api/v1/budgets/override-groups/{group}/adjustments` | admin | Create or replace an adjustment targeting `override_group`. |
+| `DELETE /api/v1/budgets/override-groups/{group}/adjustments/{adj_id}` | admin | Delete an `override_group` adjustment at `If-Match` (also supports `/{adj_prefix}/{adj_digest}`). |
+| `POST /api/v1/budgets/override-groups/{group}/top-ups` | admin | Atomically append an expiring `top_up` entry targeting `override_group`. |
 
 Each replica caches budget definitions for 5 seconds. A local write invalidates the cached tree and forces any in-flight refresh of that tree to read again before publishing or using its result. A replica that cannot refresh keeps using its previous tree for at most 30 more seconds, then refuses requests (`503 QUOTA_BUDGETS_UNAVAILABLE`). Saved budgets that do not validate (for example a tree broken by concurrent edits) also refuse requests until fixed; the system does not enforce a partial tree.
+
+### Per-principal / per-actor overrides and expiring top-ups (`budget-adjustment`)
+
+Tenants remain bounded to at most 128 budget resources, 4 tree levels, 8 windows per budget, and 256 draws per demand (fitting within Firestore's 500-write transaction limit). To support large teams without creating per-user budget documents in that tree, `pkg/budgets/adjustments.go` and `internal/api/budget_adjustments.go` store per-principal and per-actor exceptions separately as `kind: budget-adjustment` resources:
+
+- **O(1) SHA-256 lookup.** Each resource ID has canonical deterministic form `<target_kind>:<target_id>/<sha256(scope_key)>`, where `target_kind` is `budget` or `override_group` and `scope_key` is `principal:<id>` or `actor:<id>`. At admission, `AdjustmentCache` issues targeted `Store.Get` reads by SHA-256 key rather than scanning tenant collections, and invalidates per tenant on writes or store `KindVersion` advances (failing closed on store errors or invalid stored specs). Each adjustment holds at most 64 entries (`MaxAdjustmentEntries`).
+- **Precedence without counter loss (`counter_scope: "override_group"`).** Setting `counter_scope: "override_group"` on partitioned budgets in an `override_group` sets QuotaPlex `CounterID` to `override-group:<group>`. Moving a principal from one tier budget to another in that group updates the effective limit without resetting or splitting spent/reserved/threshold counters.
+- **`override_limit` vs expiring `top_up`.** `override_limit` replaces the matching window limit using specificity scoring (`model` adds `+2`, `window_id` adds `+1`; an equal highest specificity tie fails closed as ambiguous). Additive `top_up` entries increase effective allowance without changing counter or draw identity and automatically stop contributing at `expires_at`.
 
 The [overview](access-points.md#the-single-pane) adds a `budgets` block to a subject's and an access point's detail: the applicable budgets, whether each matches directly or through a child, and their counters. Budgets that select by group apply per request from the token's groups, which the overview cannot know; it says so in its `note`. `counters` is `unavailable` when QuotaPlex is off, never zero.
 
@@ -222,10 +240,23 @@ aiplex budgets get platform
 aiplex budgets update platform --amount 400.00 --add group=data-eng
 aiplex budgets update platform --include-tool-calls          # count tool calls too; =false turns it off
 aiplex budgets status platform
+aiplex budgets status seat-default --scope-key alice
 aiplex budgets preview --group platform-eng --access-point ide
 aiplex budgets delete platform --yes
 aiplex who user <principal-id>          # includes the budgets that apply
+
+# Per-principal / per-actor overrides and expiring top-ups
+aiplex budgets adjustments list seat-default
+aiplex budgets adjustments list --override-group dev-pool --scope-key alice
+aiplex budgets adjustments set seat-default --scope-key alice --override-limit 150.00 --unit cost --currency USD --model gemini-2.5-pro --reason "launch week"
+aiplex budgets adjustments set --override-group dev-pool --scope-key principal:bob -f adjustment.json
+aiplex budgets adjustments delete seat-default --scope-key alice --yes
+aiplex budgets adjustments delete --override-group dev-pool --adj-id <canonical-id> --expected-revision 2 --yes
+aiplex budgets top-up seat-default --scope-key alice --amount 25.00 --expires-in 24h --reason "incident response"
+aiplex budgets top-up --override-group dev-pool --scope-key principal:bob --amount 100.00 --expires-at 2026-12-31T23:59:59Z
 ```
+
+Note that `counter_scope` (`"budget"` | `"override_group"`) and `include_skill_calls` are configured in JSON/YAML budget specs via `-f <file>` (`aiplex budgets create -f ...` / `update -f ...`) rather than standalone CLI create/update flags.
 
 `create` refuses an ID that already exists. `create --update` replaces the whole specification of the existing budget at its current revision (the CLI reads it for you): members, the parent and any other field you do not give again are removed, a field with a default (such as the alert thresholds) returns to it, and the output says `Replaced budget …`. `update` changes only the fields you name and keeps the rest; the output says `Updated budget …`. `update -f <file>` replaces the whole specification from the file (then applies any other flags), and the output says `Replaced budget …`. Every write is conditional: a new budget is written at revision 0 (it must not exist), and the others at an expected revision (`If-Match`), so a concurrent change is rejected (exit 5) rather than overwritten. With `-o json` each prints the saved record.
 
@@ -265,7 +296,7 @@ Both modes use in-memory counters. The tariffs are fixtures for exercising admis
 * **Notifications.** Threshold events are recorded and readable; nothing is sent.
 * **Cross-currency roll-up** and currency conversion. A tree's cost budgets share one currency.
 * **Forecasting** and burn-rate projection.
-* **Agent-internal work, and tool/agent tokens.** Token budgets never count tool or agent calls. Cost budgets count tool calls only with `include_tool_calls` and managed `a2aplex` agent invocations only with `include_agent_calls` (priced per invocation by the policy's price book; opaque internal model or tool work inside a remote agent is not observed).
+* **Agent-internal work, and tool/agent tokens.** Token budgets never count tool calls (`include_tool_calls` is `cost` only), and count managed `a2aplex` agent or `skillsplex` skill calls only when `include_agent_calls` / `include_skill_calls` is enabled (priced/metered at the policy boundary; opaque internal model or tool work inside a remote agent is not observed).
 * **Tool-internal work.** Managed tool-usage bindings meter response bytes and elapsed milliseconds. Internal provider work such as rows scanned requires a separate trusted meter.
-* **Budgets without QuotaPlex.** Direct provider, Envoy and other paths that bypass managed dispatch are not metered, as for all of QuotaPlex.
-* **Live validation.** Budgets (including multi-window `windows[]`, aligned `rolling` windows of up to 32 sub-buckets, `partition` counters, and `override_group` precedence) are exercised with the in-memory store, mock upstreams and placeholder prices. Counters against managed Firestore (only the emulator was exercised, see above), real provider usage and live billing have not been compared with budgets. Mixed model, tool and agent spend is exercised end to end against local mocks and fixed tariffs. The tool-usage integration tests also exercise priced response bytes.
+* **Budgets without QuotaPlex.** Direct provider, Envoy and other paths that bypass managed dispatch are not metered unless explicitly routed through `/api/v1/egress/evaluate` and `/settle`, as for all of QuotaPlex.
+* **Live validation.** Budgets (including multi-window `windows[]`, aligned `rolling` windows of up to 32 sub-buckets, `partition` counters, `override_group` precedence, `counter_scope: "override_group"`, and `budget-adjustment` `override_limit` / expiring `top_up` rules) are exercised with the in-memory store, mock upstreams, and placeholder prices under `-race`. Counters against managed Firestore (only the emulator was exercised for base budgets, see above), real provider usage, and live billing have not been compared with budgets or adjustments. Mixed model, tool, skill, and agent spend is exercised end to end against local mocks and fixed tariffs. The tool-usage integration tests also exercise priced response bytes.

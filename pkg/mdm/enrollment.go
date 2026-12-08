@@ -152,11 +152,20 @@ func allowedTarget(osName, path string) bool {
 	}
 	switch osName {
 	case OSWindows:
-		return path == `C:\ProgramData\aiplex\bin\aiplex-gemini.ps1` || path == `C:\ProgramData\aiplex\aiplex-token-proxy-task.xml`
+		return path == `C:\ProgramData\aiplex\bin\aiplex-gemini.ps1` ||
+			path == `C:\ProgramData\aiplex\aiplex-token-proxy-task.xml` ||
+			path == `C:\ProgramData\aiplex\browser\chrome-policy.reg` ||
+			path == `C:\ProgramData\aiplex\browser\edge-policy.reg`
 	case OSLinux:
-		return path == "/usr/local/bin/aiplex-gemini" || path == "/etc/systemd/user/aiplex-token-proxy.service"
+		return path == "/usr/local/bin/aiplex-gemini" ||
+			path == "/etc/systemd/user/aiplex-token-proxy.service" ||
+			path == "/etc/opt/chrome/policies/managed/aiplex-browser-policy.json" ||
+			path == "/etc/opt/edge/policies/managed/aiplex-browser-policy.json"
 	case OSMacOS:
-		return path == macGeminiLauncher || path == "/Library/LaunchAgents/com.aiplex.token-proxy.plist"
+		return path == macGeminiLauncher ||
+			path == "/Library/LaunchAgents/com.aiplex.token-proxy.plist" ||
+			path == "/Library/Application Support/aiplex/browser/chrome-managed-policy.json" ||
+			path == "/Library/Application Support/aiplex/browser/edge-managed-policy.json"
 	}
 	return false
 }

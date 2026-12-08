@@ -195,7 +195,7 @@ func normalizeControlledFinal(op Operation, value *UsageObservation) error {
 		return normalizeGeminiFinal(value)
 	case op.ID == "openai.chat-completions":
 		return normalizeVertexOpenAIChat(value)
-	case op.ID == "response.create" || providerOpenAITokenOperation(op) || op.ID == "compat.chat-completions":
+	case op.ID == "response.create" || providerOpenAITokenOperation(op) || op.ID == "compat.chat-completions" || op.ID == compatCompletionsOperation:
 		// compat: the quota host admits a token profile only when the
 		// surface declares OpenAI or DeepSeek usage semantics
 		// (usage_semantics); DeepSeek's cache split is settled by the

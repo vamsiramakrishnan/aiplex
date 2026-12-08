@@ -135,8 +135,8 @@ func (f *UserFederation) verify(r *http.Request, token string, candidate *userfe
 		}
 		return nil, "", fmt.Errorf("user identity provider rejected token at %s check", failed)
 	}
-	// Claims are rebuilt from scratch: act, azp, roles, email, hd, tenancy and
-	// every other external claim are dropped so an IdP cannot inject them.
+	// Claims are rebuilt from scratch: act, azp, roles and every other
+	// unverified external claim are dropped so an IdP cannot inject them.
 	normalized := map[string]any{
 		"iss": provider.Issuer,
 		"sub": result.VerifiedSubject(),
@@ -145,6 +145,21 @@ func (f *UserFederation) verify(r *http.Request, token string, candidate *userfe
 	for _, name := range []string{"exp", "iat", "nbf"} {
 		if value, ok := claims[name]; ok {
 			normalized[name] = value
+		}
+	}
+	// Email and display name are carried ONLY when email_verified == true was
+	// explicitly proven; unverified email or name claims never leak.
+	if email := result.VerifiedEmail(); email != "" {
+		normalized["email"] = email
+		if name := result.VerifiedDisplayName(); name != "" {
+			normalized["name"] = name
+		}
+	}
+	// Hosted domain is carried ONLY for Google Workspace providers where hd was
+	// explicitly verified against the provider's pinned domain.
+	if provider.Preset == userfederation.PresetGoogleWorkspace {
+		if hd := result.VerifiedHostedDomain(); hd != "" {
+			normalized["hd"] = hd
 		}
 	}
 	// Groups are carried only when read from the pinned claim of the verified
@@ -166,7 +181,11 @@ func (f *UserFederation) verify(r *http.Request, token string, candidate *userfe
 	if client := result.VerifiedClient(); client != "" {
 		normalized["azp"] = client
 	}
-	return normalized, UserFederationPoolID(matchedTenant), nil
+	poolID := UserFederationPoolID(matchedTenant)
+	if provider.PoolID != "" {
+		poolID = provider.PoolID
+	}
+	return normalized, poolID, nil
 }
 
 // VerifyFederatedIdentity implements WorkforceFederatedVerifier.

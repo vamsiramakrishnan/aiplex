@@ -25,6 +25,25 @@ describe("routing fields", () => {
     expect((spec["models"] as unknown[])[0]).toEqual(wire);
   });
 
+  it("round-trips per-backend bridge and prefix-hash affinity routing", () => {
+    const wire = {
+      name: "claude-sonnet",
+      backends: [
+        { surface_ref: "anthropic-us", native_model: "claude-sonnet-4-5", priority: 0 },
+        { surface_ref: "openai-backup", native_model: "gpt-4o", bridge: "anthropic-to-openai-chat", priority: 1 },
+      ],
+      routing: {
+        strategy: "priority",
+        affinity: { mode: "prefix_hash", max_prefix_bytes: 256 },
+      },
+    };
+    const m = parseAccessPointModel(wire);
+    expect(m.backends?.[1]?.bridge).toBe("anthropic-to-openai-chat");
+    expect((m.routing as Record<string, unknown>)?.["affinity"]).toEqual({ mode: "prefix_hash", max_prefix_bytes: 256 });
+    const spec = toWireAccessPointSpec({ id: "ap", callerKinds: ["user"], models: [m] } as never);
+    expect((spec["models"] as unknown[])[0]).toEqual(wire);
+  });
+
   it("parses attempts, backend and a cache hit", () => {
     const r = parseUsageRecord({
       id: "ul_1",

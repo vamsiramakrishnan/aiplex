@@ -8,7 +8,9 @@ import (
 	"net/http/httptest"
 	"strings"
 
+	"github.com/vamsiramakrishnan/aiplex/pkg/clientplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
+	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi/bridge"
 )
 
 // accessPointFacadePath translates an access point's wire path into the path
@@ -40,6 +42,11 @@ func accessPointFacadePath(s modelapi.Surface, wire, native, path string) (strin
 				return "/openai/deployments/" + native + "/chat/completions", nil
 			}
 			return "", fmt.Errorf("azure-openai surface %q installs no chat-completions operation", s.ID)
+		case WireOpenAICompletions:
+			if has("azure.v1.completions") {
+				return "/openai/deployments/" + native + "/completions", nil
+			}
+			return "", fmt.Errorf("azure-openai surface %q installs no completions operation", s.ID)
 		case WireOpenAIResponses:
 			if has("azure.v1.responses") {
 				return "/openai/v1/responses", nil
@@ -63,12 +70,15 @@ func accessPointFacadePath(s modelapi.Surface, wire, native, path string) (strin
 			return "", fmt.Errorf("azure-openai surface %q installs no anthropic messages operation", s.ID)
 		}
 	case modelapi.ProviderOpenAICompatible:
-		if wire == WireOpenAIChat {
-			base := s.Provider.BasePath
-			if base == "" {
-				base = "/v1"
-			}
+		base := s.Provider.BasePath
+		if base == "" {
+			base = "/v1"
+		}
+		switch wire {
+		case WireOpenAIChat:
 			return base + "/chat/completions", nil
+		case WireOpenAICompletions:
+			return base + "/completions", nil
 		}
 	}
 	return path, nil
@@ -82,6 +92,8 @@ func accessPointWireSample(wire, native string) string {
 		return "/v1beta/models/" + native + ":generateContent"
 	case WireBusinessAICode:
 		return "/v1beta/projects/probe/locations/global:generateContent"
+	case WireCloudCodePA:
+		return "/v1internal:generateContent"
 	case WireBedrockConverse:
 		return "/model/" + native + "/converse"
 	case WireBedrockInvoke:
@@ -195,6 +207,81 @@ func accessPointWireServes(s modelapi.Surface, wire, native string) error {
 			return fmt.Errorf("business_ai_code surface %q does not serve %s", s.ID, wire)
 		}
 	}
+	if s.IsCloudCodePA() {
+		has := func(id string) bool {
+			for _, op := range s.Operations {
+				if op.ID == id {
+					return true
+				}
+			}
+			return false
+		}
+		hasGen := has(modelapi.CloudCodePAGenerateOperation)
+		hasStream := has(modelapi.CloudCodePAStreamGenerateOperation)
+		hasComplete := has(modelapi.CloudCodePACompleteCodeOperation)
+		hasGenCode := has(modelapi.CloudCodePAGenerateCodeOperation)
+		ver := s.APIVersion
+		if ver == "" {
+			ver = "v1internal"
+		}
+		switch wire {
+		case WireGenAI:
+			if !hasGen && !hasStream {
+				return fmt.Errorf("cloudcode_pa surface %q installs no generation operation", s.ID)
+			}
+			sample := "/v1beta/models/" + native + ":generateContent"
+			if !hasGen && hasStream {
+				sample = "/v1beta/models/" + native + ":streamGenerateContent"
+			}
+			probeBody, _ := json.Marshal(map[string]any{
+				"contents": []map[string]any{{"role": "user", "parts": []map[string]any{{"text": "hi"}}}},
+			})
+			probe := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(probeBody))
+			nativePath, _, err := clientNativePath(s, probe, sample)
+			if err != nil {
+				return err
+			}
+			if _, _, ok := s.OperationFor(http.MethodPost, nativePath); !ok {
+				return fmt.Errorf("surface %q installs no operation for POST %s", s.ID, nativePath)
+			}
+			return nil
+		case WireCloudCodePA:
+			if !hasGen && !hasStream && !hasComplete && !hasGenCode {
+				return fmt.Errorf("cloudcode_pa surface %q installs no inference operation", s.ID)
+			}
+			if _, err := s.ModelID(native); err != nil {
+				return err
+			}
+			var verb string
+			var probeDoc map[string]any
+			switch {
+			case hasGen:
+				verb = "generateContent"
+				probeDoc = map[string]any{"model": native, "request": map[string]any{"contents": []map[string]any{{"role": "user", "parts": []map[string]any{{"text": "hi"}}}}}}
+			case hasStream:
+				verb = "streamGenerateContent"
+				probeDoc = map[string]any{"model": native, "request": map[string]any{"contents": []map[string]any{{"role": "user", "parts": []map[string]any{{"text": "hi"}}}}}}
+			case hasComplete:
+				verb = "completeCode"
+				probeDoc = map[string]any{"model": native, "prefix": "hi"}
+			default:
+				verb = "generateCode"
+				probeDoc = map[string]any{"model": native, "prompt": "hi"}
+			}
+			probeBody, _ := json.Marshal(probeDoc)
+			probe := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(probeBody))
+			nativePath, _, err := clientNativePath(s, probe, "/"+ver+":"+verb)
+			if err != nil {
+				return err
+			}
+			if _, _, ok := s.OperationFor(http.MethodPost, nativePath); !ok {
+				return fmt.Errorf("surface %q installs no operation for POST %s", s.ID, nativePath)
+			}
+			return nil
+		default:
+			return fmt.Errorf("cloudcode_pa surface %q does not serve %s", s.ID, wire)
+		}
+	}
 	method := http.MethodPost
 	if accessPointWebSocket(wire) {
 		method = http.MethodGet
@@ -205,15 +292,38 @@ func accessPointWireServes(s modelapi.Surface, wire, native string) error {
 		var native string
 		native, _, err = clientNativePath(s, probe, path)
 		// A provider surface serves only the operations it installs: the
-		// media client paths are well formed for an OpenAI surface that
-		// installs chat or responses alone, so check the install.
-		if err == nil && s.Provider != nil && (wire == WireOpenAIImages || wire == WireOpenAIAudio) {
+		// media and completions client paths are well formed for an OpenAI surface
+		// that installs chat or responses alone, so check the install.
+		if err == nil && s.Provider != nil && (wire == WireOpenAIImages || wire == WireOpenAIAudio || wire == WireOpenAICompletions) {
 			if _, _, ok := s.OperationFor(method, strings.SplitN(native, "?", 2)[0]); !ok {
 				err = fmt.Errorf("surface %q installs no operation for %s %s", s.ID, method, native)
 			}
 		}
 	}
 	return err
+}
+
+func accessPointBridgeServes(s modelapi.Surface, native string) error {
+	path, err := accessPointFacadePath(s, WireAnthropic, native, "/v1/messages")
+	if err != nil {
+		return err
+	}
+	probeBody, _ := json.Marshal(map[string]any{
+		"model":      native,
+		"max_tokens": 1,
+		"messages":   []map[string]any{{"role": "user", "content": "hi"}},
+	})
+	probe := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(probeBody))
+	nativePath, _, err := clientNativePath(s, probe, path)
+	if err != nil {
+		return err
+	}
+	if len(s.Operations) > 0 {
+		if _, _, ok := s.OperationFor(http.MethodPost, strings.SplitN(nativePath, "?", 2)[0]); !ok {
+			return fmt.Errorf("surface %q installs no operation for POST %s", s.ID, nativePath)
+		}
+	}
+	return nil
 }
 
 // accessPointServedWires lists the wires that reach the surface's protocol
@@ -229,6 +339,29 @@ func accessPointServedWires(s modelapi.Surface, native string) []string {
 		}
 	}
 	return out
+}
+
+func accessPointServedWiresForEntry(s modelapi.Surface, native, bridgeName string) []string {
+	wires := accessPointServedWires(s, native)
+	if bridgeName == "" || !bridge.Supported(bridgeName) {
+		return wires
+	}
+	if s.Protocol != clientplex.Messages && s.Protocol != clientplex.VertexAnthropic {
+		return wires
+	}
+	if accessPointBridgeServes(s, native) != nil {
+		return wires
+	}
+	clientWire := bridgeInputWire(bridgeName)
+	if clientWire == "" {
+		return wires
+	}
+	for _, existing := range wires {
+		if existing == clientWire {
+			return wires
+		}
+	}
+	return append(wires, clientWire)
 }
 
 // accessPointSurfaceServes reports whether at least one wire that reaches the

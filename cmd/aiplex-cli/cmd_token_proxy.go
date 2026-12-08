@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -20,7 +21,62 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var accessPointSlugRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+var (
+	accessPointSlugRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	corsHostLabelRe   = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
+)
+
+func validTCPPort(port string) bool {
+	if port == "" || len(port) > 5 || port[0] == '0' {
+		return false
+	}
+	n, err := strconv.Atoi(port)
+	return err == nil && n >= 1 && n <= 65535
+}
+
+func validateCORSOrigin(raw string) (string, error) {
+	if raw == "" || len(raw) > 2048 || strings.ContainsAny(raw, "*\\ \t\r\n?,#@") {
+		return "", fmt.Errorf("invalid --cors-origin %q: must be an exact scheme://host[:port] origin without wildcards, path, query, or fragment", raw)
+	}
+	if !strings.HasPrefix(raw, "https://") && !strings.HasPrefix(raw, "http://") {
+		return "", fmt.Errorf("invalid --cors-origin %q: scheme must be https or loopback http", raw)
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.User != nil || u.Path != "" || u.RawPath != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Opaque != "" {
+		return "", fmt.Errorf("invalid --cors-origin %q: must be an exact scheme://host[:port] origin without path, query, fragment, or userinfo", raw)
+	}
+	if strings.Contains(u.Host, "%") || strings.HasSuffix(u.Host, ":") {
+		return "", fmt.Errorf("invalid --cors-origin %q: invalid host", raw)
+	}
+	if port := u.Port(); port != "" && !validTCPPort(port) {
+		return "", fmt.Errorf("invalid --cors-origin %q: invalid port", raw)
+	}
+	host := u.Hostname()
+	if host == "" || strings.HasPrefix(host, ".") || strings.HasSuffix(host, ".") || strings.Contains(host, "..") {
+		return "", fmt.Errorf("invalid --cors-origin %q: invalid hostname", raw)
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if ip.IsUnspecified() || ip.IsMulticast() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+			return "", fmt.Errorf("invalid --cors-origin %q: IP address is not allowed", raw)
+		}
+	} else {
+		for _, label := range strings.Split(host, ".") {
+			if !corsHostLabelRe.MatchString(label) {
+				return "", fmt.Errorf("invalid --cors-origin %q: invalid hostname", raw)
+			}
+		}
+	}
+	switch u.Scheme {
+	case "https":
+	case "http":
+		if host != "127.0.0.1" && host != "::1" && !strings.EqualFold(host, "localhost") {
+			return "", fmt.Errorf("invalid --cors-origin %q: plain http is allowed only for literal loopback hosts (127.0.0.1, [::1], localhost)", raw)
+		}
+	default:
+		return "", fmt.Errorf("invalid --cors-origin %q: scheme must be https or loopback http", raw)
+	}
+	return u.Scheme + "://" + strings.ToLower(u.Host), nil
+}
 
 func computeNextRefreshDelay(refreshInterval time.Duration, explicitRefresh bool, exp time.Time) time.Duration {
 	delay := refreshInterval
@@ -82,7 +138,10 @@ func validateProxyRequestPath(r *http.Request, ap string) (int, string) {
 	} else if rawTarget != "" && !strings.HasPrefix(rawTarget, "http://") && !strings.HasPrefix(rawTarget, "https://") {
 		return http.StatusNotFound, "Not Found"
 	}
-	if strings.Contains(escaped, "\\") {
+	if strings.Contains(rawTarget, "\\") || strings.Contains(escaped, "\\") || strings.Contains(r.URL.Path, "\\") {
+		return http.StatusNotFound, "Not Found"
+	}
+	if strings.Contains(escaped, "//") || strings.Contains(r.URL.Path, "//") {
 		return http.StatusNotFound, "Not Found"
 	}
 	// Reject dot segments on raw/escaped path and on a single URL-unescape pass
@@ -92,6 +151,9 @@ func validateProxyRequestPath(r *http.Request, ap string) (int, string) {
 		if err != nil {
 			return http.StatusBadRequest, "Bad Request"
 		}
+		if strings.Contains(unescapedSeg, "\\") {
+			return http.StatusNotFound, "Not Found"
+		}
 		if seg == "." || seg == ".." || unescapedSeg == "." || unescapedSeg == ".." {
 			return http.StatusNotFound, "Not Found"
 		}
@@ -99,6 +161,9 @@ func validateProxyRequestPath(r *http.Request, ap string) (int, string) {
 	unescapedPath, err := url.PathUnescape(escaped)
 	if err != nil {
 		return http.StatusBadRequest, "Bad Request"
+	}
+	if strings.Contains(unescapedPath, "\\") || strings.Contains(unescapedPath, "//") {
+		return http.StatusNotFound, "Not Found"
 	}
 	for _, seg := range strings.Split(unescapedPath, "/") {
 		if seg == "." || seg == ".." {
@@ -121,6 +186,7 @@ func authTokenProxyCmd() *cobra.Command {
 	var listen string
 	var tokenCommand string
 	var caFile string
+	var corsOrigins []string
 	var refreshInterval time.Duration
 	var tokenTimeout time.Duration
 	var readHeaderTimeout time.Duration
@@ -137,6 +203,15 @@ Designed for harnesses (like Antigravity and Gemini CLI) that lack native creden
 			ap := args[0]
 			if !accessPointSlugRe.MatchString(ap) {
 				return usageError(fmt.Sprintf("invalid access point ID %q: must be a safe slug", ap))
+			}
+
+			allowedCORSOrigins := make(map[string]bool, len(corsOrigins))
+			for _, rawOrigin := range corsOrigins {
+				normOrigin, oerr := validateCORSOrigin(rawOrigin)
+				if oerr != nil {
+					return usageError(oerr.Error())
+				}
+				allowedCORSOrigins[normOrigin] = true
 			}
 
 			// Validate --listen
@@ -304,8 +379,9 @@ Designed for harnesses (like Antigravity and Gemini CLI) that lack native creden
 					req.URL.Host = parsedTarget.Host
 					req.Host = parsedTarget.Host
 
-					// Strip incoming placeholder keys, authorization, and IAP assertion headers
+					// Strip incoming placeholder keys, authorization, browser cookies, and IAP assertion headers
 					req.Header.Del("Authorization")
+					req.Header.Del("Cookie")
 					req.Header.Del("X-Api-Key")
 					req.Header.Del("X-Goog-Api-Key")
 					req.Header.Del("Api-Key")
@@ -318,15 +394,74 @@ Designed for harnesses (like Antigravity and Gemini CLI) that lack native creden
 						req.Header.Set("Authorization", "Bearer "+tok)
 					}
 				},
+				ModifyResponse: func(resp *http.Response) error {
+					// Never allow upstream responses to inject wildcard CORS or credentialed CORS headers.
+					resp.Header.Del("Access-Control-Allow-Origin")
+					resp.Header.Del("Access-Control-Allow-Credentials")
+					resp.Header.Del("Access-Control-Allow-Methods")
+					resp.Header.Del("Access-Control-Allow-Headers")
+					resp.Header.Del("Access-Control-Expose-Headers")
+					resp.Header.Del("Access-Control-Max-Age")
+					return nil
+				},
+				ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+					// Return a static message so upstream/request details (including headers) cannot leak.
+					http.Error(w, "upstream request failed", http.StatusBadGateway)
+				},
 				FlushInterval: -1, // Immediate SSE streaming
 			}
 
-			mux := http.NewServeMux()
-			mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				originValues := r.Header.Values("Origin")
+				secFetchValues := r.Header.Values("Sec-Fetch-Site")
+				if len(originValues) > 1 || len(secFetchValues) > 1 {
+					http.Error(w, "forbidden: ambiguous origin headers", http.StatusForbidden)
+					return
+				}
+
+				hasOrigin := len(originValues) == 1
+				origin := ""
+				if hasOrigin {
+					origin = originValues[0]
+				}
+				originAllowed := hasOrigin && origin != "" && allowedCORSOrigins[origin]
+
+				secFetchSite := ""
+				if len(secFetchValues) == 1 {
+					secFetchSite = strings.TrimSpace(secFetchValues[0])
+				}
+
+				if hasOrigin && !originAllowed {
+					http.Error(w, "forbidden: origin not allowed", http.StatusForbidden)
+					return
+				}
+				if strings.EqualFold(secFetchSite, "cross-site") && !originAllowed {
+					http.Error(w, "forbidden: cross-site request rejected", http.StatusForbidden)
+					return
+				}
+
 				if status, msg := validateProxyRequestPath(r, ap); status != 0 {
 					http.Error(w, msg, status)
 					return
 				}
+
+				if r.Method == http.MethodOptions && hasOrigin {
+					w.Header().Set("Access-Control-Allow-Origin", origin)
+					w.Header().Add("Vary", "Origin")
+					w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+					w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Goog-Api-Key, X-Goog-Api-Client, Anthropic-Version, Anthropic-Beta, X-Request-Id, X-Client-Request-Id, X-AIPlex-Tags, Traceparent, Tracestate")
+					w.Header().Set("Access-Control-Max-Age", "3600")
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
+
+				if originAllowed {
+					w.Header().Set("Access-Control-Allow-Origin", origin)
+					w.Header().Add("Vary", "Origin")
+				} else if len(allowedCORSOrigins) > 0 {
+					w.Header().Add("Vary", "Origin")
+				}
+
 				mu.RLock()
 				tok := cachedToken
 				exp := tokenExpiresAt
@@ -338,7 +473,7 @@ Designed for harnesses (like Antigravity and Gemini CLI) that lack native creden
 				proxy.ServeHTTP(w, r)
 			})
 
-			server := &http.Server{Handler: mux, ReadHeaderTimeout: readHeaderTimeout}
+			server := &http.Server{Handler: handler, ReadHeaderTimeout: readHeaderTimeout}
 
 			serverErrors := make(chan error, 1)
 			go func() {
@@ -368,6 +503,7 @@ Designed for harnesses (like Antigravity and Gemini CLI) that lack native creden
 	cmd.Flags().DurationVar(&tokenTimeout, "token-timeout", 10*time.Second, "Timeout for each token fetch")
 	cmd.Flags().StringVar(&caFile, "ca-file", "", "Custom PEM root CA bundle for TLS connections to the target AIPlex URL")
 	cmd.Flags().DurationVar(&readHeaderTimeout, "read-header-timeout", 10*time.Second, "ReadHeaderTimeout on the loopback HTTP listener")
+	cmd.Flags().StringArrayVar(&corsOrigins, "cors-origin", nil, "Allowed exact browser Origin (repeatable, https or literal loopback http)")
 
 	return cmd
 }

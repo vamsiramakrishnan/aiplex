@@ -121,6 +121,13 @@ func (a *usageAdapter) List(ctx context.Context, tenant string, q usageledger.Qu
 	addEq("trace_id", f.TraceID)
 	addEq("status", f.Status)
 	addEq("source", f.Source)
+	if len(f.Sources) > 0 {
+		markers := strings.TrimSuffix(strings.Repeat("?,", len(f.Sources)), ",")
+		where = append(where, "source IN ("+markers+")")
+		for _, src := range f.Sources {
+			args = append(args, src)
+		}
+	}
 	addEq("error_class", f.ErrorClass)
 	addEq("cost_basis", f.CostBasis)
 	addEq("harness", f.Harness)
@@ -135,6 +142,19 @@ func (a *usageAdapter) List(ctx context.Context, tenant string, q usageledger.Qu
 		addEq("usage_bound", f.UsageBound)
 	}
 	addEq("hook_decision", f.HookDecision)
+	addJSONEq := func(jsonField, val string) {
+		if val == "" {
+			return
+		}
+		if a.s.dialect == DialectPostgres {
+			where = append(where, "COALESCE(record_json::jsonb ->> '"+jsonField+"', '') = ?")
+		} else {
+			where = append(where, "COALESCE(json_extract(record_json, '$."+jsonField+"'), '') = ?")
+		}
+		args = append(args, val)
+	}
+	addJSONEq("policy_id", f.PolicyID)
+	addJSONEq("policy_rule", f.PolicyRule)
 	if f.Batch != nil {
 		batch := 0
 		if *f.Batch {

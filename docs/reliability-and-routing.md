@@ -47,17 +47,14 @@ aiplex access-points purge-cache ide      # drop cached answers (admins)
 | --- | --- | --- |
 | `surface_ref` | required | A saved model surface of the tenant. |
 | `native_model` | required | The model the surface is asked for. It may differ per backend; only the model name in the request is rewritten. |
+| `bridge` | none | Optional cross-protocol bridge for this backend (`genai-to-anthropic`, `openai-chat-to-anthropic`, `anthropic-to-openai-chat`, or `anthropic-to-genai`). Lets mixed-protocol backends share one routed model when their effective client wires intersect. |
 | `weight` | 1 | Share of first attempts under `weighted` (0 to 1000; 0 means only ever a fallback). At least one backend needs a weight above 0. |
 | `priority` | 0 | Order under `priority` (lower first; list order within a priority) and tie-break under `lowest_cost`. |
 
-At most 8 backends; a backend (surface and native model) may be listed once.
+At most 8 backends; a backend (surface and native model, plus optional `bridge`) may be listed once.
 A model uses either `surface_ref`/`native_model` or `backends`, not both.
 
-**Every backend must speak the caller's wire protocol natively.** AIPlex does
-not translate between protocols. When the access point is saved, each backend's
-served client wires (OpenAI Chat Completions, Anthropic Messages, GenAI, and so
-on) are compared with the first backend's; a backend that differs is refused
-with a message that names it and both wire lists, for example:
+**Backends must share a common client wire protocol after optional per-backend bridging.** Unbridged backends serve their native wire protocol; bridged backends serve the bridge's source wire protocol (`anthropic-messages`, `openai-chat-completions`, or `google-genai`) when the backend's surface speaks the bridge's target wire protocol. When the access point is saved, AIPlex intersects the effective served client wires across all backends (and checks that each bridged backend's source wire sits in that common set); a backend that leaves the intersection empty or targets an incompatible surface is refused with a message that names it and both wire lists, for example:
 
 ```text
 model "gpt" backend 2 (emb/m) serves openai-embeddings, but backend 1 (a/m) serves openai-chat-completions: every backend of a model must speak the same client wire protocols natively (AIPlex does not translate between protocols)
@@ -79,7 +76,16 @@ model "gpt" backend 2 (emb/m) serves openai-embeddings, but backend 1 (a/m) serv
 | `breaker.failure_threshold`, `breaker.open_ms` | 5, 30000 | Consecutive failures that open a backend's breaker, and how long it stays open before one probe. `breaker.disabled: true` turns it off. |
 | `lowest_cost.input_weight`, `lowest_cost.output_weight` | 3, 1 | Weighting of input and output token rates. |
 | `lowest_cost.require_price` | false | Exclude backends whose price is unknown instead of trying them last. |
+| `affinity.mode` | none | Set to `"prefix_hash"` for stateless prompt-cache stickiness using HRW Rendezvous ordering over `EffectiveWeight()`. |
+| `affinity.max_prefix_bytes` | 4096 | Byte cap over canonical prompt-bearing JSON keys (`system`, `systemInstruction`, `instructions`, `tools`, `messages`, `contents`, `input`, `prompt`, etc.) up to `65536`. Zero prompt bytes are retained in memory or logs. |
 | `deadline_ms` | 30000 | From the start of the exchange, the time within which a retry or fallback may still start (at most 10 minutes). Further bounded by the caller's own context. It never cuts an attempt that is already running; that attempt is bounded by the gateway's stream duration as before. |
+
+### Prefix-hash affinity (`routing.affinity`)
+
+Setting `routing.affinity.mode: "prefix_hash"` steers repeated requests that share the same prompt prefix (for example, large system prompts, tool catalogs, or conversation history prefixes) toward the same healthy backend to maximize upstream prompt-cache reuse:
+
+- **Stateless and content-free (`pkg/routing/order.go`)**: `PrefixHash` hashes up to `max_prefix_bytes` (default `4096`, max `65536`) across prompt-bearing JSON keys (`system`, `systemInstruction`, `system_instruction`, `instructions`, `tools`, `tool_choice`, `toolConfig`, `tool_config`, `messages`, `contents`, `input`, `prompt`, `prefix`, `suffix`), ignoring `model`, `stream`, `stream_options`, `aicode`, and `entitlement`. Only the SHA-256 hash (`"aiplex.prefix.v1\x00"`) enters Rendezvous (HRW) ordering (`"aiplex.hrw.v1\x00"`), retaining zero prompt bytes.
+- **Circuit-breaker failover and mixed-protocol compatibility**: `OrderWithAffinity` preserves HRW order across weighted/positive-weight candidates (recording `affinity_prefix` on the primary choice and `affinity_fallback` on subsequent candidates), respects `lowest_cost.require_price` exclusions, and keeps `weight: 0` backups last. When the top-affinity backend's circuit breaker opens or a pre-commit error triggers retry/fallback, traffic shifts automatically to the next healthy backend—even when that backup uses a per-backend `bridge` (`anthropic-to-openai-chat` or `anthropic-to-genai`).
 
 Unknown fields are refused at every level.
 
@@ -442,3 +448,8 @@ surface on Mock B listing `gpt`, as two backends of one model, show a fallback;
   name on every backend, as for single-backend aliases.
 - Routing configuration is not part of the rendered gateway (Envoy) routes in
   `internal/deploy`; it is enforced by the API process.
+- Mixed-protocol `backends[].bridge` routing and `routing.affinity.mode = "prefix_hash"`
+  (including zero prompt-byte retention, `affinity_prefix`/`affinity_fallback` ordering,
+  and circuit-breaker failover across bridged protocols) are tested against hermetic mock
+  upstreams (`internal/api/wave2a_cohesion_test.go`, `pkg/routing/`); live vendor
+  prompt-cache hit-ratio benchmarks were not run in CI.

@@ -14,6 +14,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
+	"github.com/vamsiramakrishnan/aiplex/pkg/accesspolicy"
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
@@ -116,7 +117,7 @@ func (h *ConnectedHandler) skillTierLookup(tenant string) skillsplex.TierLookup 
 				prov = sk.Provenance
 			}
 		}
-		sum, err := ts.Evaluate(ctx, trust.Target{
+		sum, err := evaluateTrustWithQuarantineAlert(ctx, h.Store, h.alertSink(), ts, trust.Target{
 			TenantID:     tenant,
 			Plane:        usageledger.PlaneSkills,
 			ResourceID:   skillID,
@@ -147,7 +148,7 @@ func (h *ConnectedHandler) evaluateSkillTrust(ctx context.Context, tenant string
 		prov = sk.Provenance
 		skillID = sk.ID
 	}
-	return ts.Evaluate(ctx, trust.Target{
+	return evaluateTrustWithQuarantineAlert(ctx, h.Store, h.alertSink(), ts, trust.Target{
 		TenantID:     tenant,
 		Plane:        usageledger.PlaneSkills,
 		ResourceID:   skillID,
@@ -280,6 +281,10 @@ func (h *ConnectedHandler) listVisibleSkillViews(
 	if err != nil {
 		return nil, err
 	}
+	compiledPolicies, pErr := h.compiledAccessPolicies(ctx, tenant)
+	if pErr != nil {
+		return nil, pErr
+	}
 	out := make([]SharedSkillView, 0, len(items))
 	pCaller := policyCallerFromSharing(caller)
 	now := h.now()
@@ -287,6 +292,7 @@ func (h *ConnectedHandler) listVisibleSkillViews(
 		if createdByKind != "" && sk.Provenance.CreatedByCallerKind != createdByKind {
 			continue
 		}
+		tags := accessPolicyMapTags(sk.Tags)
 		var readable []skillsplex.VersionSummary
 		var chosen *skillsplex.VersionSummary
 		var chosenSum trust.Summary
@@ -324,6 +330,17 @@ func (h *ConnectedHandler) listVisibleSkillViews(
 						continue
 					}
 				}
+			}
+			if !skillVisibleCompiledByAccessPolicy(ctx, compiledPolicies, tenant, caller, accesspolicy.SkillFacts{
+				ID:         sk.ID,
+				Name:       sk.Name,
+				Owner:      sk.Owner.PrincipalID,
+				TenantID:   tenant,
+				Visibility: string(sk.Visibility),
+				Tags:       tags,
+				Trust:      *accessPolicyTrustFacts(sum),
+			}, ap, now) {
+				continue
 			}
 			vsCopy := vs
 			chosen = &vsCopy
@@ -1182,10 +1199,14 @@ func (h *ConnectedHandler) QuarantineSharedSkill(w http.ResponseWriter, r *http.
 	if reason == "" {
 		reason = req.Notes
 	}
+	wasQuarantined := isTrustRecordQuarantined(r.Context(), h.Store, tenant, usageledger.PlaneSkills, sk.ID, targetDigest)
 	q, err := ts.Quarantine(r.Context(), opCaller, usageledger.PlaneSkills, sk.ID, targetDigest, reason)
 	if err != nil {
 		writeSkillsPlexError(w, r, err)
 		return
+	}
+	if q.Active && !wasQuarantined {
+		emitTrustQuarantinedAlert(h.alertSink(), tenant, usageledger.PlaneSkills, sk.ID, q.Digest, q.Reason)
 	}
 	evalDigest := targetDigest
 	if evalDigest == "" {
@@ -1326,6 +1347,17 @@ func (h *ConnectedHandler) checkSkillTrustAndRules(
 			return false, dec.RuleID, dec.Class, msg
 		}
 	}
+	if ok, ruleID, errClass, msg := h.evaluateSkillAccessPolicy(ctx, caller.TenantID, caller, accesspolicy.SkillFacts{
+		ID:         sk.ID,
+		Name:       sk.Name,
+		Owner:      sk.Owner.PrincipalID,
+		TenantID:   sk.TenantID,
+		Visibility: string(sk.Visibility),
+		Tags:       accessPolicyMapTags(sk.Tags),
+		Trust:      *accessPolicyTrustFacts(sum),
+	}, ver.Version, ver.Digest, ap); !ok {
+		return false, ruleID, errClass, msg
+	}
 	return true, "", "", ""
 }
 
@@ -1381,9 +1413,10 @@ func (h *ConnectedHandler) serveManagedSkillBundle(
 	if ap != nil {
 		minTier = ap.MinSkillTrustTier
 	}
-	allowed, _, _, denyMsg := h.checkSkillTrustAndRules(r.Context(), caller, sk, ver, sum, minTier, ap)
+	allowed, _, errClass, denyMsg := h.checkSkillTrustAndRules(r.Context(), caller, sk, ver, sum, minTier, ap)
 	if !allowed {
-		Error(w, r, http.StatusForbidden, "TRUST_POLICY_DENIED", denyMsg)
+		status, code := trustOrAccessPolicyHTTPError(errClass)
+		Error(w, r, status, code, denyMsg)
 		return
 	}
 
@@ -1523,8 +1556,27 @@ func (h *ConnectedHandler) prepareSkillQuotaLease(
 	ap *AccessPoint,
 	idempotencySuffix string,
 ) (execution.Lease, error) {
+	return h.prepareSkillQuotaLeaseForOperation(ctx, r, tenant, caller, ownerCaller, sk, ver, minTier, ap, idempotencySuffix, "skills/bundle")
+}
+
+func (h *ConnectedHandler) prepareSkillQuotaLeaseForOperation(
+	ctx context.Context,
+	r *http.Request,
+	tenant string,
+	caller sharing.Caller,
+	ownerCaller *sharing.Caller,
+	sk *skillsplex.Skill,
+	ver *skillsplex.SkillVersion,
+	minTier string,
+	ap *AccessPoint,
+	idempotencySuffix string,
+	operationID string,
+) (execution.Lease, error) {
 	if h.Quota == nil {
 		return nil, nil
+	}
+	if strings.TrimSpace(operationID) == "" {
+		operationID = "skills/bundle"
 	}
 	trustedCtx, err := h.trusted(r, sk.ID)
 	if err != nil {
@@ -1571,11 +1623,12 @@ func (h *ConnectedHandler) prepareSkillQuotaLease(
 		}
 		return nil
 	}
+	ctx = withAlertSink(ctx, h.alertSink())
 	return h.Quota.Prepare(ctx, r, QuotaInvocation{
 		Context:       trustedCtx,
 		Plane:         usageledger.PlaneSkills,
 		ResourceID:    sk.ID,
-		OperationID:   "skills/bundle",
+		OperationID:   operationID,
 		Target:        quotaplex.Target{Provider: "aiplex-skills"},
 		Method:        r.Method,
 		Path:          r.URL.Path,

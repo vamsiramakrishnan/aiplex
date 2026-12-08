@@ -69,8 +69,9 @@ mutations still refresh the saved registration inventory.
 
 | Profile | Direct Google Cloud | Gateway |
 |---|---|---|
-| Antigravity App/CLI | ADC or enterprise workforce sign-in | GenAI or Chat Completions |
-| Antigravity ACP | ADC; interactive workforce sign-in is not rendered | GenAI only |
+| Antigravity App/CLI | ADC or enterprise workforce sign-in | `google-genai`, `google-businessaicode`, `google-cloudcode-pa`, or `openai-chat-completions` (`gateway-key` or `delegated-oauth`) |
+| Antigravity ACP | ADC; interactive workforce sign-in is not rendered | `google-genai`, `google-businessaicode`, or `google-cloudcode-pa` (`gateway-key` or `delegated-oauth`) |
+| Antigravity Web (`antigravity-web`) | Hosted `antigravity.google` interactive Google Workspace sign-in (no native `gateway.enabled`) | `managed-egress` (Chrome/Edge SWP PAC + `AllowedDomainsForApps`) or `gateway-bridge` (MV3 companion extension targeting CORS-enabled `/ap/{id}`) |
 | Codex | Built-in `gcp` provider, project/location, optional ADC file | Responses-compatible endpoint |
 | Claude Code | Vertex provider configuration with ADC | Anthropic Messages, Vertex rawPredict, or native Claude apps gateway |
 | Gemini CLI | Not offered | Google GenAI, gateway key only |
@@ -83,11 +84,14 @@ Product availability announcements do not change behaviour: only the documented,
 
 Antigravity Enterprise Gateway replaces normal Google sign-in. Google's
 documented service-account gateway deployment uses consumption billing rather
-than included seat quotas. AIPlex can also translate GenAI generation to a
-configured Business AI Code upstream; that implementation does not establish
-the upstream account's seat entitlement or billing treatment. Plans identify
-attribution and streaming requirements without claiming live qualification.
-See [gateway deployment](https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools/deploy-enterprise-gateway).
+than included seat quotas. AIPlex can translate GenAI generation to configured
+Business AI Code (`google-businessaicode`) or Cloud Code PA (`google-cloudcode-pa`,
+which maps to Antigravity `wireProtocol: "genai"` in rendered gateway settings)
+upstreams, and supports `auth_mode: "delegated-oauth"` (`credential_ref` naming
+a tenant `OAuthProfile` authorized with `aiplex identity authorize <profile-id>`,
+requiring no GCP WIF). Neither implementation establishes upstream seat entitlement
+or billing treatment. Plans identify attribution and streaming requirements without
+claiming live qualification. See [gateway deployment](https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools/deploy-enterprise-gateway).
 
 Direct Antigravity plans leave native Google authentication and requests outside
 AIPlex. They list `businessaicode.googleapis.com`, `cloudcode-pa.googleapis.com`
@@ -97,6 +101,44 @@ invented. Standard corporate proxy variables, trusted certificates and enforced
 egress are a separate deployment path. A gateway API key or a local AIPlex token
 proxy is not an IAP credential. See the [environment and authentication matrix](harness-onboarding.md#environment-variables-and-authentication)
 for source dates, minimum gateway versions, IDE exceptions and live-test limits.
+
+### Antigravity Web (`antigravity-web`) and browser access-point CORS
+
+Because hosted `antigravity.google` uses interactive Google Workspace sign-in and
+exposes no native `gateway.enabled` switch, the `antigravity-web` profile
+(`surface: "web"`, protocols `google-businessaicode`, `google-cloudcode-pa`,
+`google-genai`) emits `chrome/managed-policy.json` with zero secrets for two
+browser integration modes:
+
+- **`managed-egress`** (`auth_mode: "oidc"`). Configures Chrome/Edge
+  `AllowedDomainsForApps`, `ProxyMode: "pac_script"`, and `ProxyPacUrl` pointing
+  to an enterprise forward proxy / Secure Web Proxy (SWP) that preserves native
+  Google Workspace sign-in and Workspace connectors while calling
+  [`POST /api/v1/egress/evaluate`](enforced-egress.md#egress-callouts-evaluate-and-settle).
+- **`gateway-bridge`** (`auth_mode: "oidc"` or `"gateway-key"`). Configures the
+  zero-secret Manifest V3 companion extension (`integrations/chrome-enterprise/`)
+  to call a browser-enabled AIPlex access point (`/ap/{id}`). Companion policy
+  storage alone does not inspect raw browser network traffic; unproxied egress
+  control still requires SWP and network policy ([enforced egress](enforced-egress.md)).
+
+To allow managed browser callers onto `/ap/{apid}/...` without exposing wildcard
+CORS, set `AccessPoint.browser_policy` on the access point (`internal/api/access_point.go`):
+
+- `allowed_origins` — up to 64 exact `https://` origins or literal loopback
+  `http://` origins (`127.0.0.1`, `localhost`, `[::1]`; no wildcards, userinfo,
+  paths, queries, or fragments).
+- `allow_credentials`, `max_age_seconds` (`0..86400`, default `3600`).
+
+`AccessPointBrowserPreflight` runs at the router root before global middleware for
+`OPTIONS /ap/{apid}/...` when `browser_policy` is set (returning `204` with
+`Vary: Origin` and echoed origin or `403 ORIGIN_NOT_ALLOWED`), while
+`accessPointBrowserCORS` enforces the same origin allowlist on non-`OPTIONS`
+requests without bypassing authentication, admission, quota, or ledger recording.
+For local browser testing via loopback, `aiplex auth token-proxy` accepts repeatable
+`--cors-origin` flags with strict `Origin` and `Sec-Fetch-Site: cross-site` CSRF
+enforcement ([harness onboarding](harness-onboarding.md#aiplex-credentials-loopback-and-iap)).
+Access-point connect snippets (`GET /api/v1/overview/access-points/{id}/connect`)
+also emit `cloudcodepa` and OpenAI/FIM `completions` snippets where exposed on the access point.
 
 Claude Code's generic gateway [protocol guide](https://code.claude.com/docs/en/llm-gateway-protocol)
 requires provider-native paths, streaming events and beta/version headers.
@@ -193,11 +235,14 @@ access merely by appearing in profile discovery.
     stored registration can carry their unused fields; those stay strict
     (`project_id`, `location`, and for the Claude Code helper `credential_env`
     and `credential_ref`).
+- **`destination_ref` can target an access point directly.** `ResolveDestination` checks `model-surface`, `client-destination`, and `access-point` records in the caller's tenant. An access point resolves to `https://<public-url>/ap/<id>` with its aggregated served protocols and declared model aliases. Collisions where the same ID exists across more than one of those three resource kinds fail closed as ambiguous.
 - **`allowed_models` is not enforced by the client configuration.** In a gateway
   mode it is only checked against the destination's declared model ids when the
   registration is saved or planned, and the plan says so. What the client may
-  actually use is decided by the destination's own model list: an Aiplex access
-  point answers `404 MODEL_NOT_FOUND` for a model outside its list
+  actually use is decided by the destination's own model list and [access policies](access-policies.md):
+  an Aiplex access point checks tenant, access-point, and model-surface
+  `access-policy` rules (`403 ACCESS_POLICY_DENIED`, `503 ACCESS_POLICY_UNAVAILABLE`)
+  and answers `404 MODEL_NOT_FOUND` for a model outside its list
   (`internal/api/access_point_models.go`, the unknown-model branch after the
   lookup in `ap.Models`), and a model surface refuses one outside its allowlist
   (`pkg/modelapi/gateway.go`, `allowedModel`, `403 model is not allowed`). A
@@ -205,8 +250,12 @@ access merely by appearing in profile discovery.
   The registration's list is read nowhere at request time
   (`internal/api/access_point_caller.go` only looks the registration up to
   attribute the client). Antigravity renders the list into the client's model
-  list, so it is used there. The Overview connect page does not pass the list for
-  the other profiles, so its notes do not carry the warning.
+  list, so it is used there; `clientplex.ProjectAntigravityModels` (or
+  `aiplex policies project --format antigravity`) derives that list directly
+  from an access point's per-group `access-policy` evaluation and emits warnings
+  when conditional request-time rules cannot be rendered statically. The Overview
+  connect page does not pass the list for the other profiles, so its notes do not
+  carry the warning.
 - **`credential_env`.** For Claude Code, Gemini CLI and Antigravity gateway mode
   it is where the launcher already holds the credential. Those clients read one
   fixed variable, so when the names differ the plan binds `credential_ref` to
@@ -229,6 +278,17 @@ nothing, issues no credentials and never runs a helper. Every plan is
 A native gateway registration can include a complete `gateway_server` spec.
 `RenderClaudeGateway` then renders `gateway.yaml`, the command arguments, secret
 bindings and network requirements for the separately supplied Claude binary.
+`ProjectClaudeGatewayPolicies` (and `aiplex policies project --format claude-gateway`)
+converts per-group `access-policy` projections (`[]accesspolicy.GroupProjection`)
+into deterministic `GroupModelRule` entries—merging groups with identical allowed
+model sets and warning on conditional CEL/request-time rules or groups with zero
+allowed models. `POST /api/v1/clients/registrations/{id}/plan` (via optional
+`group`, `groups`, `access_point_id`, and `desktop` request body fields;
+`PlanClientConnectionForGroups` in Go) and `aiplex mdm export --group` /
+`POST /api/v1/integrations/mdm/render` project these group policies automatically
+for Antigravity (`models.list`), Branchyard (`allow`), and Claude Apps Gateway
+server artifacts while refusing denied explicit `model_id` / `default_model` values
+fail-closed (`409` / `400`).
 The renderer requires a pinned corporate OIDC issuer, group claim and scopes,
 distinct environment references for secrets, a private ingress allowlist,
 PostgreSQL hostname, explicit model mappings, group rules and HTTPS OTLP collector.
@@ -241,3 +301,4 @@ Aiplex does not distribute the licensed binary or emulate its sign-in service.
 Actual installed-version schema, group matching, IAM and model access must be
 verified before deployment. Google Workspace ID tokens do not carry groups;
 organizations must supply a reviewed directory integration when using that IdP.
+
