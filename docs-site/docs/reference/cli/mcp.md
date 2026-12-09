@@ -222,7 +222,7 @@ Flags:
       --secret-ref string           Secret REFERENCE name holding the API key, bearer token or password (never the value)
       --token-endpoint string       oauth-client-credentials: token endpoint URL
       --tools strings               Tools callers may use (comma separated); default: discovered from the server
-      --update                      Replace the connection if it exists
+      --update                      Replace the whole connection at its current revision if it exists; fields you omit are removed
       --url string                  MCP server URL (streamable HTTP endpoint, e.g. https://host/mcp)
       --username string             basic: username
 
@@ -291,10 +291,12 @@ Usage:
 
 Examples:
   aiplex mcp connections test local-tools
-  aiplex mcp connections test local-tools -o json
+  aiplex mcp connections test local-tools --timeout 30s -o json
 
 Flags:
-  -h, --help   help for test
+      --client-request-id string   Client correlation ID sent in X-Client-Request-Id and X-Request-Id (generated when omitted)
+  -h, --help                       help for test
+      --timeout duration           Cancel the tools/list request after this duration (0 waits until the server answers or the context ends)
 
 Global Flags:
       --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
@@ -326,20 +328,23 @@ Arguments are a JSON (or YAML) object from --args, or from --args-file (use -
 for stdin). A policy denial exits 3 and names the rule. A tool that ran and
 reported a failure prints its text and exits 1, as does a tool server error.
 
-Calls are real: a tool with side effects runs.
+Calls are real: a tool with side effects runs. Bound long-running calls with
+--timeout; the client imposes no hidden 30-second timeout of its own.
 
 Usage:
   aiplex mcp connections call <id> <tool> [--args JSON | --args-file <file>|-] [flags]
 
 Examples:
   aiplex mcp connections call local-tools echo --args '{"text":"hi"}'
-  aiplex mcp connections call search query --args-file query.json -o json
+  aiplex mcp connections call search query --args-file query.json --timeout 2m -o json
   echo '{"a":1,"b":2}' | aiplex mcp connections call local-tools add --args-file -
 
 Flags:
-      --args string        Tool arguments as a JSON object
-      --args-file string   Read the tool arguments from a JSON or YAML file ('-' for stdin)
-  -h, --help               help for call
+      --args string                Tool arguments as a JSON object
+      --args-file string           Read the tool arguments from a JSON or YAML file ('-' for stdin)
+      --client-request-id string   Client correlation ID sent in X-Client-Request-Id and X-Request-Id (generated when omitted)
+  -h, --help                       help for call
+      --timeout duration           Cancel the tools/call request after this duration (0 waits until the server answers or the context ends)
 
 Global Flags:
       --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
@@ -839,16 +844,38 @@ Serves the Model Context Protocol on stdin and stdout. Point an MCP client
 (Claude Code, Codex, Gemini CLI, Antigravity) at the command "aiplex mcp serve".
 
 Tools, all read-only and made with your own token and context:
-  whoami                who AIPlex sees you as, with roles and scopes
-  list_access_points    the access points you can use (works for operators and non-operators)
-  get_connect_config    what "aiplex connect" prints, for an access point and client
-  list_models           the models an access point offers
-  usage_summary         totals of your own usage (including cache_hit_ratio and uncached_input_tokens)
-  usage_records         a bounded page of your own usage records
-  get_usage_record      full detail of one usage record (budget_ids, attempts, hooks, tool_policy_rule)
-  get_usage_config      deployment usage settings, including allowed tag keys (e.g. by_dag, by_branch)
-  budget_status         spent, reserved, remaining and window for one budget
-  list_budgets          list tenant budgets (operators; members call budget_status directly)
+  whoami                  principal, delegated actor, OAuth client, tenant, roles and scopes
+  list_access_points      cursor-paginated access points visible to you (operator or caller-scoped)
+  get_connect_config      what "aiplex connect" prints, for an access point and client
+  list_models             the models an access point offers
+  list_model_surfaces     cursor-paginated saved LLM model surfaces (operators)
+  list_tool_connections   cursor-paginated saved MCP tool connections (operators)
+  usage_summary           totals of your own usage (including cache_hit_ratio and uncached_input_tokens)
+  usage_records           a bounded page of your own usage records
+  get_usage_record        full detail of one usage record (budget_ids, attempts, hooks, tool_policy_rule)
+  get_usage_config        deployment usage settings, including allowed tag keys (e.g. by_dag, by_branch)
+  budget_status           spent, reserved, remaining and window for one budget
+  list_budgets            list tenant budgets (operators; members call budget_status directly)
+  list_shared_skills      shared skills visible to you with trust summaries
+  get_skill_trust         earned trust summary for a shared skill version or digest
+  list_shared_agents      shared agents visible to you with trust summaries
+  get_agent_trust         earned trust summary for a shared agent or access-point agent
+  list_access_policies    saved access policies across models, tools, skills, and agents (operators)
+  explain_access_policy   dry-run access policy evaluation without mutating state (operators)
+  list_policy_denials     cursor-paginated recorded policy denials
+  search_marketplace      search the marketplace catalog across skills, tools, agents, and models
+  marketplace_analytics   managed usage, success rate, latency, cost, and version deltas
+  list_audit_events       cursor-paginated tenant audit log (operators; fails closed when unavailable)
+  list_alert_webhooks     configured alert webhooks and revisions (operators; secret references only)
+  list_runs               paginated execution runs with scan/truncation metadata
+  get_run                 projected summary for one execution run
+  list_tenants            registered tenants (admins) or your verified tenant
+  list_delegations        cursor-paginated reported A2A delegation history
+
+Resources (read-only JSON snapshots):
+  aiplex://whoami         signed-in caller identity and tenant posture
+  aiplex://access-points  first page of visible access points
+  aiplex://marketplace    tenant-scoped marketplace catalog
 
 Nothing is changed through this server. Errors carry the API's message and next
 steps; the token is never included. Diagnostics go to stderr, never to stdout.

@@ -142,7 +142,7 @@ Records one skill invocation that a collector reports. The handler does not run 
 | `instance_id` | string | No | Skill server instance. Up to 512 characters. |
 | `skill_name` | string | Yes | Skill that was invoked. Non-blank, up to 512 characters. |
 | `user_id` | string | No | User on whose behalf the call was made. Up to 512 characters. |
-| `status` | string | No | `success` or `failed`. Defaults to `success` when omitted or empty, whatever happened, so a stored `success` may be this default rather than a report. Send the reported outcome. |
+| `status` | string | No | Client sends `success` or `failed`. When omitted or `""`, the server records `unknown` rather than assuming success. Explicitly sending `"status": "unknown"` is rejected with `400 INVALID_STATUS`. |
 | `started_at` | RFC 3339 timestamp | No | Start of the invocation. Defaults to the time of the request. Cannot be more than five minutes in the future. |
 | `duration_ms` | integer | No | Duration in milliseconds. Cannot be negative. |
 | `error` | string | No | Error text. Up to 8192 characters. |
@@ -165,7 +165,7 @@ The `reported_by` and `reported_at` fields are set by the server. They are not a
 |---|---|---|
 | 201 | none | Record stored. Body is the stored record. |
 | 400 | `BAD_REQUEST` | Body does not decode, has unknown fields, or fails the label, error-length or duration checks |
-| 400 | `INVALID_STATUS` | `status` is not `success` or `failed` |
+| 400 | `INVALID_STATUS` | Non-empty `status` is not `success` or `failed` (including explicitly sending `"unknown"`) |
 | 400 | `INVALID_TIME` | `started_at` is more than five minutes in the future |
 | 400 | `INVALID_ID` | `id` does not match the identifier pattern |
 | 400 | `TRACE_CONTEXT` | The `traceparent` header is invalid, disagrees with the body, or a trace or span identifier is invalid |
@@ -222,7 +222,7 @@ Returns recorded skill invocations as a JSON array, filtered by the query parame
 | `instance_id` | string | Skill server instance, as reported |
 | `skill_name` | string | Skill name |
 | `user_id` | string | Omitted when empty |
-| `status` | string | `success` or `failed` |
+| `status` | string | `success`, `failed`, or `unknown` (`unknown` is recorded server-side when the collector omitted `status` or sent `""`) |
 | `started_at` | RFC 3339 timestamp | Start of the invocation |
 | `duration_ms` | integer | Omitted when zero |
 | `error` | string | Omitted when empty |

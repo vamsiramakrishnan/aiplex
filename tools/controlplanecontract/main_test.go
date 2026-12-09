@@ -315,9 +315,9 @@ func TestWave4ContractInvariants(t *testing.T) {
 	}
 	paths := parsed["paths"].(map[string]any)
 	assertHasQueryParam(t, paths, "/api/v1/budgets/{id}/status", "get", "model")
-	assertHasHeaderParam(t, paths, "/api/v1/runs/{id}/redrive", "post", "Idempotency-Key")
-	assertHasHeaderParam(t, paths, "/api/v1/runs/{id}/cancel", "post", "Idempotency-Key")
-	assertHasHeaderParam(t, paths, "/api/v1/runs/{id}/compact", "post", "Idempotency-Key")
+	assertHasHeaderParam(t, paths, "/api/v1/runs/{run_id}/redrive", "post", "Idempotency-Key")
+	assertHasHeaderParam(t, paths, "/api/v1/runs/{run_id}/cancel", "post", "Idempotency-Key")
+	assertHasHeaderParam(t, paths, "/api/v1/runs/{run_id}/compact", "post", "Idempotency-Key")
 	assertHasPathParams(t, paths, "/ap/{apid}/a2a/{agent}", "post", []string{"apid", "agent"})
 	assertHasPathParams(t, paths, "/api/v1/budgets/override-groups/{group}/adjustments/{adj_id}", "delete", []string{"group", "adj_id"})
 	exportOp := paths["/api/v1/audit/export"].(map[string]any)["get"].(map[string]any)

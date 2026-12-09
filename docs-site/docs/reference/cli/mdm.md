@@ -118,7 +118,7 @@ Flags:
       --target string                       MDM platform: jamf, kandji, intune, fleet, or files (default "jamf")
       --telemetry                           Point client OTel export at AIPlex /otlp (default true)
       --token-proxy                         Include launchd/systemd/Task Scheduler token-proxy daemon (default true)
-      --token-proxy-addr string             Loopback listen address for aiplex auth token-proxy (default "127.0.0.1:18443")
+      --token-proxy-addr string             Loopback listen address for aiplex auth token-proxy (default "127.0.0.1:8787")
 
 Global Flags:
       --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)

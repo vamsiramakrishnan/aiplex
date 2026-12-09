@@ -76,6 +76,7 @@ Examples:
 
 Flags:
       --agent string      filter by agent_id
+      --cursor string     continue from the next_cursor of a previous page
       --has-obligations   only runs with obligations
       --has-unknown       only runs with UNKNOWN effects
   -h, --help              help for list
@@ -243,9 +244,11 @@ Exit codes:
 ### `aiplex runs budgets`
 
 ```text
-Show the run's budget charge events. A charge whose amount is missing
-from the event is shown as unknown, and the total says how many it leaves
-out. The API reads at most the first 10000 events of the run for this view.
+Show the run's budget charge events (reported by Tape, not QuotaPlex
+settlement). Amounts are rendered as exact decimals without rounding. A charge
+whose amount is missing from the event is shown as unknown, and the total says
+how many it leaves out. The API reads at most the first 10000 events of the run
+for this view.
 
 Usage:
   aiplex runs budgets <run_id> [flags]
@@ -352,7 +355,8 @@ Examples:
   aiplex runs redrive run-0123
 
 Flags:
-  -h, --help   help for redrive
+  -h, --help                     help for redrive
+      --idempotency-key string   idempotency key sent in Idempotency-Key header for safe retries
 
 Global Flags:
       --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
@@ -384,7 +388,8 @@ Examples:
   aiplex runs reconcile run-0123
 
 Flags:
-  -h, --help   help for reconcile
+  -h, --help                     help for reconcile
+      --idempotency-key string   idempotency key sent in Idempotency-Key header for safe retries
 
 Global Flags:
       --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
@@ -416,8 +421,9 @@ Examples:
   aiplex runs cancel run-0123 --reason "superseded"
 
 Flags:
-  -h, --help            help for cancel
-      --reason string   human-readable cancellation reason
+  -h, --help                     help for cancel
+      --idempotency-key string   idempotency key sent in Idempotency-Key header for safe retries
+      --reason string            human-readable cancellation reason
 
 Global Flags:
       --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
@@ -449,9 +455,10 @@ Examples:
   aiplex runs signal run-0123 --gate-name approval --resolution approved
 
 Flags:
-      --gate-name string    name of the gate to signal (required)
-  -h, --help                help for signal
-      --resolution string   JSON-encoded resolution payload
+      --gate-name string         name of the gate to signal (required)
+  -h, --help                     help for signal
+      --idempotency-key string   idempotency key sent in Idempotency-Key header for safe retries
+      --resolution string        JSON-encoded resolution payload
 
 Global Flags:
       --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
@@ -483,7 +490,8 @@ Examples:
   aiplex runs compensate run-0123
 
 Flags:
-  -h, --help   help for compensate
+  -h, --help                     help for compensate
+      --idempotency-key string   idempotency key sent in Idempotency-Key header for safe retries
 
 Global Flags:
       --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)
@@ -519,7 +527,8 @@ Examples:
   aiplex runs compact run-0123
 
 Flags:
-  -h, --help   help for compact
+  -h, --help                     help for compact
+      --idempotency-key string   idempotency key sent in Idempotency-Key header for safe retries
 
 Global Flags:
       --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)

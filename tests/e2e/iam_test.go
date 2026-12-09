@@ -41,7 +41,7 @@ func TestIAMRoleBindingsLifecycle(t *testing.T) {
 	// Save what was read, change the role, apply it: the revision matches.
 	saved := e.mustCLI("iam", "role-bindings", "get", "e2e-viewers", "-o", "yaml").Out
 	edited := writeFile(t, "edited.yaml", strings.Replace(saved, "role: viewer", "role: deployer", 1))
-	if r := e.mustCLI("iam", "role-bindings", "apply", "-f", edited); !strings.Contains(r.Out, "Updated role binding e2e-viewers") {
+	if r := e.mustCLI("iam", "role-bindings", "apply", "-f", edited); !strings.Contains(r.Out, "Replaced role binding e2e-viewers") {
 		t.Fatalf("update: %s", r)
 	}
 	var second struct {
@@ -86,7 +86,7 @@ func TestIAMRoleBindingsLifecycle(t *testing.T) {
 	}
 	// get -o yaml applies back for a seeded (bootstrap) binding.
 	seeded := e.mustCLI("iam", "role-bindings", "get", "local-deployer", "-o", "yaml").Out
-	if r := e.mustCLI("iam", "role-bindings", "apply", "-f", writeFile(t, "seeded.yaml", seeded)); !strings.Contains(r.Out, "Updated role binding local-deployer") {
+	if r := e.mustCLI("iam", "role-bindings", "apply", "-f", writeFile(t, "seeded.yaml", seeded)); !strings.Contains(r.Out, "Replaced role binding local-deployer") {
 		t.Fatalf("round trip of a seeded binding: %s", r)
 	}
 

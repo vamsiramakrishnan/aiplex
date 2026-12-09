@@ -27058,7 +27058,7 @@
           "python": "discover_login",
           "typescript": "discoverLogin"
         },
-        "x-aiplex-tenant-scoped": false
+        "x-aiplex-tenant-scoped": true
       }
     },
     "/ap/{apid}/.well-known/agent.json": {
@@ -27260,7 +27260,7 @@
           "python": "list_delegations",
           "typescript": "listDelegations"
         },
-        "x-aiplex-tenant-scoped": true
+        "x-aiplex-tenant-scoped": false
       }
     },
     "/api/v1/a2a/delegations/{id}": {
@@ -27306,7 +27306,7 @@
           "python": "get_delegation",
           "typescript": "getDelegation"
         },
-        "x-aiplex-tenant-scoped": true
+        "x-aiplex-tenant-scoped": false
       }
     },
     "/api/v1/a2a/delegations/{id}/chain": {
@@ -27352,7 +27352,7 @@
           "python": "get_delegation_chain",
           "typescript": "getDelegationChain"
         },
-        "x-aiplex-tenant-scoped": true
+        "x-aiplex-tenant-scoped": false
       }
     },
     "/api/v1/a2a/shared": {
@@ -27843,7 +27843,7 @@
           "python": "verify_agent_identity_token",
           "typescript": "verifyAgentIdentityToken"
         },
-        "x-aiplex-tenant-scoped": true
+        "x-aiplex-tenant-scoped": false
       }
     },
     "/api/v1/agents/identity-presets": {
@@ -27872,7 +27872,7 @@
             "description": "Structured refusal; no success should be inferred from an unavailable dependency."
           }
         },
-        "x-aiplex-access": "operator",
+        "x-aiplex-access": "authenticated",
         "x-aiplex-clients": {
           "go": "ListAgentIdentityPresets",
           "python": "list_agent_identity_presets",
@@ -27924,7 +27924,7 @@
           "python": "list_agent_identities",
           "typescript": "listAgentIdentities"
         },
-        "x-aiplex-tenant-scoped": true
+        "x-aiplex-tenant-scoped": false
       }
     },
     "/api/v1/agents/{clientId}/identities/{id}": {
@@ -27983,7 +27983,7 @@
           "python": "delete_agent_identity",
           "typescript": "deleteAgentIdentity"
         },
-        "x-aiplex-tenant-scoped": true
+        "x-aiplex-tenant-scoped": false
       },
       "get": {
         "operationId": "getAgentIdentity",
@@ -28045,7 +28045,7 @@
           "python": "get_agent_identity",
           "typescript": "getAgentIdentity"
         },
-        "x-aiplex-tenant-scoped": true
+        "x-aiplex-tenant-scoped": false
       },
       "put": {
         "operationId": "putAgentIdentity",
@@ -28127,7 +28127,7 @@
           "python": "put_agent_identity",
           "typescript": "putAgentIdentity"
         },
-        "x-aiplex-tenant-scoped": true
+        "x-aiplex-tenant-scoped": false
       }
     },
     "/api/v1/agents/{clientId}/identities/{id}/plan": {
@@ -28183,7 +28183,7 @@
           "python": "plan_agent_identity",
           "typescript": "planAgentIdentity"
         },
-        "x-aiplex-tenant-scoped": true
+        "x-aiplex-tenant-scoped": false
       }
     },
     "/api/v1/alerts/event-types": {
@@ -28212,7 +28212,7 @@
             "description": "Structured refusal; no success should be inferred from an unavailable dependency."
           }
         },
-        "x-aiplex-access": "admin",
+        "x-aiplex-access": "authenticated",
         "x-aiplex-clients": {
           "go": "ListAlertEventTypes",
           "python": "list_alert_event_types",
@@ -28247,7 +28247,7 @@
             "description": "Structured refusal; no success should be inferred from an unavailable dependency."
           }
         },
-        "x-aiplex-access": "admin",
+        "x-aiplex-access": "operator",
         "x-aiplex-clients": {
           "go": "ListAlertWebhooks",
           "python": "list_alert_webhooks",
@@ -28348,7 +28348,7 @@
             "description": "Structured refusal; no success should be inferred from an unavailable dependency."
           }
         },
-        "x-aiplex-access": "admin",
+        "x-aiplex-access": "operator",
         "x-aiplex-clients": {
           "go": "GetAlertWebhook",
           "python": "get_alert_webhook",
@@ -28577,7 +28577,7 @@
             "description": "Structured refusal; no success should be inferred from an unavailable dependency."
           }
         },
-        "x-aiplex-access": "admin",
+        "x-aiplex-access": "operator",
         "x-aiplex-clients": {
           "go": "ListAuditEvents",
           "python": "list_audit_events",
@@ -29570,13 +29570,13 @@
             "description": "Structured refusal; no success should be inferred from an unavailable dependency."
           }
         },
-        "x-aiplex-access": "operator",
+        "x-aiplex-access": "admin",
         "x-aiplex-clients": {
           "go": "ListPolicyDenialsPage",
           "python": "list_policy_denials",
           "typescript": "listPolicyDenials"
         },
-        "x-aiplex-tenant-scoped": true
+        "x-aiplex-tenant-scoped": false
       },
       "post": {
         "operationId": "recordPolicyDenial",
@@ -29619,7 +29619,7 @@
           "python": "record_policy_denial",
           "typescript": "recordPolicyDenial"
         },
-        "x-aiplex-tenant-scoped": true
+        "x-aiplex-tenant-scoped": false
       }
     },
     "/api/v1/dashboard/stats": {
@@ -29648,13 +29648,13 @@
             "description": "Structured refusal; no success should be inferred from an unavailable dependency."
           }
         },
-        "x-aiplex-access": "operator",
+        "x-aiplex-access": "admin",
         "x-aiplex-clients": {
           "go": "GetDashboardStats",
           "python": "get_dashboard_stats",
           "typescript": "getDashboardStats"
         },
-        "x-aiplex-tenant-scoped": true
+        "x-aiplex-tenant-scoped": false
       }
     },
     "/api/v1/egress/evaluate": {
@@ -29693,7 +29693,7 @@
             "description": "Structured refusal; no success should be inferred from an unavailable dependency."
           }
         },
-        "x-aiplex-access": "admin",
+        "x-aiplex-access": "authenticated",
         "x-aiplex-clients": {
           "go": "EvaluateEgress",
           "python": "evaluate_egress",
@@ -29738,7 +29738,7 @@
             "description": "Structured refusal; no success should be inferred from an unavailable dependency."
           }
         },
-        "x-aiplex-access": "admin",
+        "x-aiplex-access": "authenticated",
         "x-aiplex-clients": {
           "go": "SettleEgress",
           "python": "settle_egress",
@@ -31102,13 +31102,13 @@
             "description": "Structured refusal; no success should be inferred from an unavailable dependency."
           }
         },
-        "x-aiplex-access": "admin",
+        "x-aiplex-access": "operator",
         "x-aiplex-clients": {
           "go": "DiscoverOIDC",
           "python": "discover_oidc",
           "typescript": "discoverOidc"
         },
-        "x-aiplex-tenant-scoped": false
+        "x-aiplex-tenant-scoped": true
       }
     },
     "/api/v1/identity/oauth-profiles": {
@@ -31137,7 +31137,7 @@
             "description": "Structured refusal; no success should be inferred from an unavailable dependency."
           }
         },
-        "x-aiplex-access": "admin",
+        "x-aiplex-access": "operator",
         "x-aiplex-clients": {
           "go": "ListOAuthProfiles",
           "python": "list_oauth_profiles",
@@ -31238,7 +31238,7 @@
             "description": "Structured refusal; no success should be inferred from an unavailable dependency."
           }
         },
-        "x-aiplex-access": "admin",
+        "x-aiplex-access": "operator",
         "x-aiplex-clients": {
           "go": "GetOAuthProfile",
           "python": "get_oauth_profile",
@@ -31543,7 +31543,7 @@
             "description": "Structured refusal; no success should be inferred from an unavailable dependency."
           }
         },
-        "x-aiplex-access": "operator",
+        "x-aiplex-access": "authenticated",
         "x-aiplex-clients": {
           "go": "ListUserIdentityPresets",
           "python": "list_user_identity_presets",
@@ -31584,7 +31584,7 @@
           "python": "list_user_identity_providers",
           "typescript": "listUserIdentityProviders"
         },
-        "x-aiplex-tenant-scoped": true
+        "x-aiplex-tenant-scoped": false
       }
     },
     "/api/v1/identity/user-providers/verify": {
@@ -31629,7 +31629,7 @@
           "python": "verify_user_identity_token",
           "typescript": "verifyUserIdentityToken"
         },
-        "x-aiplex-tenant-scoped": true
+        "x-aiplex-tenant-scoped": false
       }
     },
     "/api/v1/identity/user-providers/{id}": {
@@ -31678,7 +31678,7 @@
           "python": "delete_user_identity_provider",
           "typescript": "deleteUserIdentityProvider"
         },
-        "x-aiplex-tenant-scoped": true
+        "x-aiplex-tenant-scoped": false
       },
       "get": {
         "operationId": "getUserIdentityProvider",
@@ -31730,7 +31730,7 @@
           "python": "get_user_identity_provider",
           "typescript": "getUserIdentityProvider"
         },
-        "x-aiplex-tenant-scoped": true
+        "x-aiplex-tenant-scoped": false
       },
       "put": {
         "operationId": "putUserIdentityProvider",
@@ -31802,7 +31802,7 @@
           "python": "put_user_identity_provider",
           "typescript": "putUserIdentityProvider"
         },
-        "x-aiplex-tenant-scoped": true
+        "x-aiplex-tenant-scoped": false
       }
     },
     "/api/v1/identity/user-providers/{id}/membership/invalidate": {
@@ -31858,7 +31858,7 @@
           "python": "invalidate_user_membership",
           "typescript": "invalidateUserMembership"
         },
-        "x-aiplex-tenant-scoped": true
+        "x-aiplex-tenant-scoped": false
       }
     },
     "/api/v1/identity/user-providers/{id}/plan": {
@@ -31904,7 +31904,7 @@
           "python": "plan_user_identity_provider",
           "typescript": "planUserIdentityProvider"
         },
-        "x-aiplex-tenant-scoped": true
+        "x-aiplex-tenant-scoped": false
       }
     },
     "/api/v1/inspection/coverage": {
@@ -32077,13 +32077,13 @@
             "description": "Structured refusal; no success should be inferred from an unavailable dependency."
           }
         },
-        "x-aiplex-access": "operator",
+        "x-aiplex-access": "authenticated",
         "x-aiplex-clients": {
           "go": "GetMDMCatalog",
           "python": "get_mdm_catalog",
           "typescript": "getMdmCatalog"
         },
-        "x-aiplex-tenant-scoped": false
+        "x-aiplex-tenant-scoped": true
       }
     },
     "/api/v1/integrations/mdm/render": {
@@ -32299,7 +32299,7 @@
             "description": "Structured refusal; no success should be inferred from an unavailable dependency."
           }
         },
-        "x-aiplex-access": "admin",
+        "x-aiplex-access": "operator",
         "x-aiplex-clients": {
           "go": "GetMarketplaceAnalytics",
           "python": "get_marketplace_analytics",
@@ -33527,7 +33527,7 @@
           "python": "list_runs",
           "typescript": "listRuns"
         },
-        "x-aiplex-tenant-scoped": true
+        "x-aiplex-tenant-scoped": false
       }
     },
     "/api/v1/runs/_health": {
@@ -33562,17 +33562,17 @@
           "python": "get_runs_health",
           "typescript": "getRunsHealth"
         },
-        "x-aiplex-tenant-scoped": true
+        "x-aiplex-tenant-scoped": false
       }
     },
-    "/api/v1/runs/{id}": {
+    "/api/v1/runs/{run_id}": {
       "get": {
         "operationId": "getRun",
         "parameters": [
           {
-            "description": "One resource path segment; encode once, refuse traversal and nested path separators.",
+            "description": "One path segment; encode once and refuse traversal.",
             "in": "path",
-            "name": "id",
+            "name": "run_id",
             "required": true,
             "schema": {
               "minLength": 1,
@@ -33608,17 +33608,17 @@
           "python": "get_run",
           "typescript": "getRun"
         },
-        "x-aiplex-tenant-scoped": true
+        "x-aiplex-tenant-scoped": false
       }
     },
-    "/api/v1/runs/{id}/budgets": {
+    "/api/v1/runs/{run_id}/budgets": {
       "get": {
         "operationId": "listRunBudgets",
         "parameters": [
           {
-            "description": "One resource path segment; encode once, refuse traversal and nested path separators.",
+            "description": "One path segment; encode once and refuse traversal.",
             "in": "path",
-            "name": "id",
+            "name": "run_id",
             "required": true,
             "schema": {
               "minLength": 1,
@@ -33654,17 +33654,17 @@
           "python": "list_run_budgets",
           "typescript": "listRunBudgets"
         },
-        "x-aiplex-tenant-scoped": true
+        "x-aiplex-tenant-scoped": false
       }
     },
-    "/api/v1/runs/{id}/cancel": {
+    "/api/v1/runs/{run_id}/cancel": {
       "post": {
         "operationId": "cancelRun",
         "parameters": [
           {
-            "description": "One resource path segment; encode once, refuse traversal and nested path separators.",
+            "description": "One path segment; encode once and refuse traversal.",
             "in": "path",
-            "name": "id",
+            "name": "run_id",
             "required": true,
             "schema": {
               "minLength": 1,
@@ -33707,23 +33707,23 @@
             "description": "Structured refusal; no success should be inferred from an unavailable dependency."
           }
         },
-        "x-aiplex-access": "admin",
+        "x-aiplex-access": "operator",
         "x-aiplex-clients": {
           "go": "CancelRun",
           "python": "cancel_run",
           "typescript": "cancelRun"
         },
-        "x-aiplex-tenant-scoped": true
+        "x-aiplex-tenant-scoped": false
       }
     },
-    "/api/v1/runs/{id}/compact": {
+    "/api/v1/runs/{run_id}/compact": {
       "post": {
         "operationId": "compactRun",
         "parameters": [
           {
-            "description": "One resource path segment; encode once, refuse traversal and nested path separators.",
+            "description": "One path segment; encode once and refuse traversal.",
             "in": "path",
-            "name": "id",
+            "name": "run_id",
             "required": true,
             "schema": {
               "minLength": 1,
@@ -33756,23 +33756,23 @@
             "description": "Structured refusal; no success should be inferred from an unavailable dependency."
           }
         },
-        "x-aiplex-access": "admin",
+        "x-aiplex-access": "operator",
         "x-aiplex-clients": {
           "go": "CompactRun",
           "python": "compact_run",
           "typescript": "compactRun"
         },
-        "x-aiplex-tenant-scoped": true
+        "x-aiplex-tenant-scoped": false
       }
     },
-    "/api/v1/runs/{id}/compensate": {
+    "/api/v1/runs/{run_id}/compensate": {
       "post": {
         "operationId": "compensateRun",
         "parameters": [
           {
-            "description": "One resource path segment; encode once, refuse traversal and nested path separators.",
+            "description": "One path segment; encode once and refuse traversal.",
             "in": "path",
-            "name": "id",
+            "name": "run_id",
             "required": true,
             "schema": {
               "minLength": 1,
@@ -33805,23 +33805,23 @@
             "description": "Structured refusal; no success should be inferred from an unavailable dependency."
           }
         },
-        "x-aiplex-access": "admin",
+        "x-aiplex-access": "operator",
         "x-aiplex-clients": {
           "go": "CompensateRun",
           "python": "compensate_run",
           "typescript": "compensateRun"
         },
-        "x-aiplex-tenant-scoped": true
+        "x-aiplex-tenant-scoped": false
       }
     },
-    "/api/v1/runs/{id}/effects": {
+    "/api/v1/runs/{run_id}/effects": {
       "get": {
         "operationId": "listRunEffects",
         "parameters": [
           {
-            "description": "One resource path segment; encode once, refuse traversal and nested path separators.",
+            "description": "One path segment; encode once and refuse traversal.",
             "in": "path",
-            "name": "id",
+            "name": "run_id",
             "required": true,
             "schema": {
               "minLength": 1,
@@ -33857,17 +33857,17 @@
           "python": "list_run_effects",
           "typescript": "listRunEffects"
         },
-        "x-aiplex-tenant-scoped": true
+        "x-aiplex-tenant-scoped": false
       }
     },
-    "/api/v1/runs/{id}/events": {
+    "/api/v1/runs/{run_id}/events": {
       "get": {
         "operationId": "listRunEvents",
         "parameters": [
           {
-            "description": "One resource path segment; encode once, refuse traversal and nested path separators.",
+            "description": "One path segment; encode once and refuse traversal.",
             "in": "path",
-            "name": "id",
+            "name": "run_id",
             "required": true,
             "schema": {
               "minLength": 1,
@@ -33922,17 +33922,17 @@
           "python": "list_run_events",
           "typescript": "listRunEvents"
         },
-        "x-aiplex-tenant-scoped": true
+        "x-aiplex-tenant-scoped": false
       }
     },
-    "/api/v1/runs/{id}/obligations": {
+    "/api/v1/runs/{run_id}/obligations": {
       "get": {
         "operationId": "listRunObligations",
         "parameters": [
           {
-            "description": "One resource path segment; encode once, refuse traversal and nested path separators.",
+            "description": "One path segment; encode once and refuse traversal.",
             "in": "path",
-            "name": "id",
+            "name": "run_id",
             "required": true,
             "schema": {
               "minLength": 1,
@@ -33968,17 +33968,17 @@
           "python": "list_run_obligations",
           "typescript": "listRunObligations"
         },
-        "x-aiplex-tenant-scoped": true
+        "x-aiplex-tenant-scoped": false
       }
     },
-    "/api/v1/runs/{id}/operator-audit": {
+    "/api/v1/runs/{run_id}/operator-audit": {
       "get": {
         "operationId": "listRunOperatorAudit",
         "parameters": [
           {
-            "description": "One resource path segment; encode once, refuse traversal and nested path separators.",
+            "description": "One path segment; encode once and refuse traversal.",
             "in": "path",
-            "name": "id",
+            "name": "run_id",
             "required": true,
             "schema": {
               "minLength": 1,
@@ -34014,17 +34014,17 @@
           "python": "list_run_operator_audit",
           "typescript": "listRunOperatorAudit"
         },
-        "x-aiplex-tenant-scoped": true
+        "x-aiplex-tenant-scoped": false
       }
     },
-    "/api/v1/runs/{id}/reconcile": {
+    "/api/v1/runs/{run_id}/reconcile": {
       "post": {
         "operationId": "reconcileRun",
         "parameters": [
           {
-            "description": "One resource path segment; encode once, refuse traversal and nested path separators.",
+            "description": "One path segment; encode once and refuse traversal.",
             "in": "path",
-            "name": "id",
+            "name": "run_id",
             "required": true,
             "schema": {
               "minLength": 1,
@@ -34057,23 +34057,23 @@
             "description": "Structured refusal; no success should be inferred from an unavailable dependency."
           }
         },
-        "x-aiplex-access": "admin",
+        "x-aiplex-access": "operator",
         "x-aiplex-clients": {
           "go": "ReconcileRun",
           "python": "reconcile_run",
           "typescript": "reconcileRun"
         },
-        "x-aiplex-tenant-scoped": true
+        "x-aiplex-tenant-scoped": false
       }
     },
-    "/api/v1/runs/{id}/redrive": {
+    "/api/v1/runs/{run_id}/redrive": {
       "post": {
         "operationId": "redriveRun",
         "parameters": [
           {
-            "description": "One resource path segment; encode once, refuse traversal and nested path separators.",
+            "description": "One path segment; encode once and refuse traversal.",
             "in": "path",
-            "name": "id",
+            "name": "run_id",
             "required": true,
             "schema": {
               "minLength": 1,
@@ -34106,23 +34106,23 @@
             "description": "Structured refusal; no success should be inferred from an unavailable dependency."
           }
         },
-        "x-aiplex-access": "admin",
+        "x-aiplex-access": "operator",
         "x-aiplex-clients": {
           "go": "RedriveRun",
           "python": "redrive_run",
           "typescript": "redriveRun"
         },
-        "x-aiplex-tenant-scoped": true
+        "x-aiplex-tenant-scoped": false
       }
     },
-    "/api/v1/runs/{id}/signal": {
+    "/api/v1/runs/{run_id}/signal": {
       "post": {
         "operationId": "signalRun",
         "parameters": [
           {
-            "description": "One resource path segment; encode once, refuse traversal and nested path separators.",
+            "description": "One path segment; encode once and refuse traversal.",
             "in": "path",
-            "name": "id",
+            "name": "run_id",
             "required": true,
             "schema": {
               "minLength": 1,
@@ -34165,13 +34165,13 @@
             "description": "Structured refusal; no success should be inferred from an unavailable dependency."
           }
         },
-        "x-aiplex-access": "admin",
+        "x-aiplex-access": "operator",
         "x-aiplex-clients": {
           "go": "SignalRun",
           "python": "signal_run",
           "typescript": "signalRun"
         },
-        "x-aiplex-tenant-scoped": true
+        "x-aiplex-tenant-scoped": false
       }
     },
     "/api/v1/skills/invocations": {
@@ -34231,7 +34231,7 @@
           "python": "list_skill_invocations",
           "typescript": "listSkillInvocations"
         },
-        "x-aiplex-tenant-scoped": true
+        "x-aiplex-tenant-scoped": false
       },
       "post": {
         "operationId": "recordSkillInvocation",
@@ -34268,13 +34268,13 @@
             "description": "Structured refusal; no success should be inferred from an unavailable dependency."
           }
         },
-        "x-aiplex-access": "authenticated",
+        "x-aiplex-access": "operator",
         "x-aiplex-clients": {
           "go": "RecordSkillInvocation",
           "python": "record_skill_invocation",
           "typescript": "recordSkillInvocation"
         },
-        "x-aiplex-tenant-scoped": true
+        "x-aiplex-tenant-scoped": false
       }
     },
     "/api/v1/tenant": {
@@ -34309,7 +34309,7 @@
           "python": "current_tenant",
           "typescript": "currentTenant"
         },
-        "x-aiplex-tenant-scoped": false
+        "x-aiplex-tenant-scoped": true
       }
     },
     "/api/v1/tenants": {
@@ -34346,7 +34346,7 @@
             "description": "Structured refusal; no success should be inferred from an unavailable dependency."
           }
         },
-        "x-aiplex-access": "platform_admin",
+        "x-aiplex-access": "admin",
         "x-aiplex-clients": {
           "go": "ListTenants",
           "python": "list_tenants",
@@ -34395,7 +34395,7 @@
             "description": "Structured refusal; no success should be inferred from an unavailable dependency."
           }
         },
-        "x-aiplex-access": "platform_admin",
+        "x-aiplex-access": "admin",
         "x-aiplex-clients": {
           "go": "DeleteTenant",
           "python": "delete_tenant",
@@ -34439,7 +34439,7 @@
             "description": "Structured refusal; no success should be inferred from an unavailable dependency."
           }
         },
-        "x-aiplex-access": "platform_admin",
+        "x-aiplex-access": "admin",
         "x-aiplex-clients": {
           "go": "GetTenant",
           "python": "get_tenant",
@@ -34511,7 +34511,7 @@
             "description": "Structured refusal; no success should be inferred from an unavailable dependency."
           }
         },
-        "x-aiplex-access": "platform_admin",
+        "x-aiplex-access": "admin",
         "x-aiplex-clients": {
           "go": "PutTenant",
           "python": "put_tenant",
@@ -34557,7 +34557,7 @@
             "description": "Structured refusal; no success should be inferred from an unavailable dependency."
           }
         },
-        "x-aiplex-access": "platform_admin",
+        "x-aiplex-access": "admin",
         "x-aiplex-clients": {
           "go": "GetTenantSummary",
           "python": "get_tenant_summary",
@@ -35368,7 +35368,7 @@
           "python": "get_readiness",
           "typescript": "getReadiness"
         },
-        "x-aiplex-tenant-scoped": false
+        "x-aiplex-tenant-scoped": true
       }
     }
   },

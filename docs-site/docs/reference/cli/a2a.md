@@ -141,7 +141,8 @@ connection when invoked through --access-point); without it the call is refused
 (exit 3).
 
 With -o json (or yaml) the whole reply is read first and printed as one object
-with the HTTP status, content type, request id and body.
+with the HTTP status, content type, request id, upstream request id (when
+present) and body.
 
 Usage:
   aiplex a2a invoke <connection> --operation <operation> [--access-point <ap>] [--payload '<json>' | --payload-file <file>|-] [flags]
@@ -271,7 +272,7 @@ Exit codes:
 List recent delegations, optionally for one agent
 
 Usage:
-  aiplex a2a delegations list [--agent <id>] [--limit N] [flags]
+  aiplex a2a delegations list [--agent <id>] [--limit N] [--cursor <token>] [flags]
 
 Aliases:
   list, ls
@@ -281,9 +282,10 @@ Examples:
   aiplex a2a delegations list --agent research-agent --limit 20 -o json
 
 Flags:
-      --agent string   Only delegations where this agent is the caller or callee
-  -h, --help           help for list
-      --limit int      How many to list (1-1000; the API's default is 50)
+      --agent string    Only delegations where this agent is the caller or callee
+      --cursor string   Continue from the next_cursor of a previous page (pass --cursor '' for page 1 with a cursor)
+  -h, --help            help for list
+      --limit int       How many to list (1-1000; the API's default is 50)
 
 Global Flags:
       --context string   Use this CLI context for one command (env: AIPLEX_CONTEXT)

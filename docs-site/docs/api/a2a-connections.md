@@ -190,7 +190,7 @@ Forwards one native agent call through the saved connection. The handler checks,
 6. The governance binding, the network profile, the credential destination and the outbound policy. Each failure is a `503` with its own code.
 7. The identity and the invoker. The identity is resolved, and the invoker is created from the saved connection. Before dispatch, the grant is checked again against the current authority snapshot when a resolver is configured.
 
-On success the upstream response is returned with its own status code. The handler copies `Content-Type`, `Cache-Control`, `X-Request-Id` and `Retry-After` from the upstream response and streams the body. Quota and execution layers can reject a call with their own status and code, and they can set `Retry-After`. The call is recorded in the usage ledger on the A2A plane.
+On success the upstream response is returned with its own status code. The handler copies `Content-Type`, `Cache-Control` and `Retry-After` from the upstream response, preserves AIPlex's own ledger request ID in `X-Aiplex-Request-Id`, relays any upstream `X-Request-Id` as `X-Upstream-Request-Id`, and streams the body. Quota and execution layers can reject a call with their own status and code, and they can set `Retry-After`. The call is recorded in the usage ledger on the A2A plane.
 
 ### Status codes and errors
 
@@ -267,7 +267,7 @@ curl -sS "$AIPLEX_URL/api/v1/a2a/agents" -H "Authorization: Bearer $AIPLEX_TOKEN
 
 ## GET `/api/v1/a2a/delegations`
 
-Returns recent reported delegations. The handler passes the filter and the limit to the registry and returns its result as given.
+Returns recent reported delegations, newest first. When `cursor` is omitted, returns a JSON array (setting `X-Next-Cursor` if older rows remain). When `cursor` is present (including `cursor=`), returns `{"delegations": [...], "next_cursor": "..."}` (`next_cursor` omitted on the final page).
 
 ### Query parameters
 
@@ -275,10 +275,11 @@ Returns recent reported delegations. The handler passes the filter and the limit
 |---|---|---|---|
 | `agent_id` | string | No | Filter by agent identifier. Passed to the registry as given. |
 | `limit` | integer | No | From 1 to 1000. Default 50. |
+| `cursor` | string | No | Opaque `next_cursor` token from a previous page; passing `cursor=` selects the `{delegations, next_cursor}` envelope |
 
 ### Response
 
-A JSON array of delegation objects, described below.
+A JSON array of delegation objects when `cursor` is omitted, or `{"delegations": [...], "next_cursor": "..."}` when `cursor` is present.
 
 ### Delegation fields
 
@@ -286,6 +287,8 @@ A JSON array of delegation objects, described below.
 |---|---|---|
 | `reported_by` | string | Omitted when empty. Verified collector that submitted the audit event. |
 | `reported_at` | RFC 3339 timestamp | When the event was reported |
+| `updated_by` | string | Omitted when empty. Verified caller recorded by the server on `PATCH`. |
+| `updated_at` | RFC 3339 timestamp | Omitted until updated. Server timestamp of the last `PATCH`. |
 | `id` | string | Delegation identifier |
 | `caller_agent_id` | string | Calling agent, as reported |
 | `callee_agent_id` | string | Called agent, as reported |
@@ -309,8 +312,9 @@ The identity fields describe reported history. They are not authenticated proof 
 
 | Status | Code | When |
 |---|---|---|
-| 200 | none | Array returned |
+| 200 | none | Array (or `{delegations, next_cursor}` when `cursor` is given) returned |
 | 400 | `INVALID_LIMIT` | `limit` is not an integer from 1 to 1000 |
+| 400 | `INVALID_CURSOR` | `cursor` is malformed |
 | 401 | `UNAUTHENTICATED` | No verified identity outside development mode |
 | 403 | `ROLE_REQUIRED` | The caller is signed in but lacks `admin` or `deployer` role |
 | 500 | `STORE_ERROR` | Registry store failed |

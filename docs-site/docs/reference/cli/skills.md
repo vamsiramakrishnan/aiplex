@@ -95,7 +95,7 @@ not run the skill, and a record does not prove that the skill ran, succeeded or
 was authorized: it holds what the reporter said.
 
 --status is the reported outcome, success or failed. Without it no status is
-sent, and the API records the invocation as success; the command says so on
+sent, and the API records the invocation as unknown; the command notes this on
 stderr. For a failed record whose --error contains "missing scope:", the API
 also records, best effort, a policy denial with reason reported_scope_missing.
 
@@ -112,7 +112,7 @@ Flags:
   -h, --help              help for record-invocation
       --instance string   Skill server instance ID (required)
   -s, --skill string      Skill name (required)
-      --status string     Reported outcome: success or failed (without it the API records success)
+      --status string     Reported outcome: success or failed (without it the API records unknown)
       --trace string      W3C trace id (optional)
   -u, --user string       User ID
 

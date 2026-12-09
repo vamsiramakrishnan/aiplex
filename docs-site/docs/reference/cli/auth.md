@@ -87,7 +87,8 @@ Exit codes:
 
 ```text
 Runs a local loopback-only reverse proxy that injects a fresh AIPlex access token
-into requests forwarded to an access point, refreshing the token periodically.
+into requests forwarded to an access point, refreshing stored OAuth/OIDC tokens
+automatically on demand and in the background.
 Designed for harnesses (like Antigravity and Gemini CLI) that lack native credential-helper commands.
 
 Usage:
@@ -100,7 +101,7 @@ Flags:
       --ca-file string                 Custom PEM root CA bundle for TLS connections to the target AIPlex URL
       --cors-origin stringArray        Allowed exact browser Origin (repeatable, https or literal loopback http)
   -h, --help                           help for token-proxy
-      --listen string                  Loopback listen address (host:port) (default "127.0.0.1:0")
+      --listen string                  Loopback listen address (host:port) (default "127.0.0.1:8787")
       --read-header-timeout duration   ReadHeaderTimeout on the loopback HTTP listener (default 10s)
       --refresh-interval duration      Token refresh interval (default 4m0s)
       --token-command string           Command to fetch token

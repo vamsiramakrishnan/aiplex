@@ -196,6 +196,7 @@ describe('operation route conformance', () => {
     const resolveTemplate = (tmpl: string) =>
       tmpl
         .replace('{id}', encodeURIComponent(id))
+        .replace('{run_id}', encodeURIComponent(id))
         .replace('{kind}', encodeURIComponent(kind))
         .replace('{apid}', encodeURIComponent(apid))
         .replace('{agent}', encodeURIComponent(agent))

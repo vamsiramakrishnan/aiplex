@@ -331,6 +331,7 @@ def test_every_declared_operation_sends_its_manifest_method_and_path():
                 else:
                     expected_path = (
                         path.replace("{id}", quoted)
+                        .replace("{run_id}", quoted)
                         .replace("{apid}", quoted)
                         .replace("{agent}", quoted)
                         .replace("{kind}", "user")

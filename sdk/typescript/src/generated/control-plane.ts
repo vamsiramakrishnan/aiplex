@@ -1383,7 +1383,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/runs/{id}": {
+    "/api/v1/runs/{run_id}": {
         parameters: {
             query?: never;
             header?: never;
@@ -1399,7 +1399,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/runs/{id}/budgets": {
+    "/api/v1/runs/{run_id}/budgets": {
         parameters: {
             query?: never;
             header?: never;
@@ -1415,7 +1415,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/runs/{id}/cancel": {
+    "/api/v1/runs/{run_id}/cancel": {
         parameters: {
             query?: never;
             header?: never;
@@ -1431,7 +1431,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/runs/{id}/compact": {
+    "/api/v1/runs/{run_id}/compact": {
         parameters: {
             query?: never;
             header?: never;
@@ -1447,7 +1447,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/runs/{id}/compensate": {
+    "/api/v1/runs/{run_id}/compensate": {
         parameters: {
             query?: never;
             header?: never;
@@ -1463,7 +1463,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/runs/{id}/effects": {
+    "/api/v1/runs/{run_id}/effects": {
         parameters: {
             query?: never;
             header?: never;
@@ -1479,7 +1479,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/runs/{id}/events": {
+    "/api/v1/runs/{run_id}/events": {
         parameters: {
             query?: never;
             header?: never;
@@ -1495,7 +1495,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/runs/{id}/obligations": {
+    "/api/v1/runs/{run_id}/obligations": {
         parameters: {
             query?: never;
             header?: never;
@@ -1511,7 +1511,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/runs/{id}/operator-audit": {
+    "/api/v1/runs/{run_id}/operator-audit": {
         parameters: {
             query?: never;
             header?: never;
@@ -1527,7 +1527,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/runs/{id}/reconcile": {
+    "/api/v1/runs/{run_id}/reconcile": {
         parameters: {
             query?: never;
             header?: never;
@@ -1543,7 +1543,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/runs/{id}/redrive": {
+    "/api/v1/runs/{run_id}/redrive": {
         parameters: {
             query?: never;
             header?: never;
@@ -1559,7 +1559,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/runs/{id}/signal": {
+    "/api/v1/runs/{run_id}/signal": {
         parameters: {
             query?: never;
             header?: never;
@@ -12322,8 +12322,8 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
-                id: string;
+                /** @description One path segment; encode once and refuse traversal. */
+                run_id: string;
             };
             cookie?: never;
         };
@@ -12354,8 +12354,8 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
-                id: string;
+                /** @description One path segment; encode once and refuse traversal. */
+                run_id: string;
             };
             cookie?: never;
         };
@@ -12389,8 +12389,8 @@ export interface operations {
                 "Idempotency-Key"?: string;
             };
             path: {
-                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
-                id: string;
+                /** @description One path segment; encode once and refuse traversal. */
+                run_id: string;
             };
             cookie?: never;
         };
@@ -12426,8 +12426,8 @@ export interface operations {
                 "Idempotency-Key"?: string;
             };
             path: {
-                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
-                id: string;
+                /** @description One path segment; encode once and refuse traversal. */
+                run_id: string;
             };
             cookie?: never;
         };
@@ -12459,8 +12459,8 @@ export interface operations {
                 "Idempotency-Key"?: string;
             };
             path: {
-                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
-                id: string;
+                /** @description One path segment; encode once and refuse traversal. */
+                run_id: string;
             };
             cookie?: never;
         };
@@ -12489,8 +12489,8 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
-                id: string;
+                /** @description One path segment; encode once and refuse traversal. */
+                run_id: string;
             };
             cookie?: never;
         };
@@ -12524,8 +12524,8 @@ export interface operations {
             };
             header?: never;
             path: {
-                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
-                id: string;
+                /** @description One path segment; encode once and refuse traversal. */
+                run_id: string;
             };
             cookie?: never;
         };
@@ -12556,8 +12556,8 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
-                id: string;
+                /** @description One path segment; encode once and refuse traversal. */
+                run_id: string;
             };
             cookie?: never;
         };
@@ -12588,8 +12588,8 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
-                id: string;
+                /** @description One path segment; encode once and refuse traversal. */
+                run_id: string;
             };
             cookie?: never;
         };
@@ -12623,8 +12623,8 @@ export interface operations {
                 "Idempotency-Key"?: string;
             };
             path: {
-                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
-                id: string;
+                /** @description One path segment; encode once and refuse traversal. */
+                run_id: string;
             };
             cookie?: never;
         };
@@ -12656,8 +12656,8 @@ export interface operations {
                 "Idempotency-Key"?: string;
             };
             path: {
-                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
-                id: string;
+                /** @description One path segment; encode once and refuse traversal. */
+                run_id: string;
             };
             cookie?: never;
         };
@@ -12689,8 +12689,8 @@ export interface operations {
                 "Idempotency-Key"?: string;
             };
             path: {
-                /** @description One resource path segment; encode once, refuse traversal and nested path separators. */
-                id: string;
+                /** @description One path segment; encode once and refuse traversal. */
+                run_id: string;
             };
             cookie?: never;
         };
