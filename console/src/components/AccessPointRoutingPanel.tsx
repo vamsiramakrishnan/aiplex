@@ -98,7 +98,16 @@ function RoutingView({ view }: { view: AccessPointRouting }) {
       )}
       {Array.isArray(models) && models.map((m, i) => (
         <Section level={3} key={`${m.name ?? 'model'}-${i}`} title={text(m.name)}>
-          <p className="text-sm">Strategy: <span className="font-semibold">{text(m.strategy)}</span></p>
+          <div className="flex flex-wrap items-center gap-3 text-sm">
+            <p>Strategy: <span className="font-semibold">{text(m.strategy)}</span></p>
+            {m.bridge && <p>Bridge: <span className="font-mono font-semibold">{m.bridge}</span></p>}
+            {m.affinity?.mode && (
+              <p>
+                Affinity: <span className="font-mono font-semibold">{m.affinity.mode}</span>
+                {typeof m.affinity.max_prefix_bytes === 'number' ? ` (${m.affinity.max_prefix_bytes} B)` : ''}
+              </p>
+            )}
+          </div>
           {!Array.isArray(m.backends) ? <p className="text-sm">Backends: {UNKNOWN}</p> : m.backends.length === 0 ? <EmptyState>No backends.</EmptyState> : (
             <Table caption={`Backends of ${text(m.name)}`}>
               <thead>
@@ -116,7 +125,7 @@ function RoutingView({ view }: { view: AccessPointRouting }) {
                 {m.backends.map((b, j) => (
                   <tr key={j}>
                     <Td numeric>{j + 1}</Td>
-                    <Td mono>{`${text(b.surface_ref)}/${text(b.native_model)}`}</Td>
+                    <Td mono>{`${text(b.surface_ref)}/${text(b.native_model)}`}{b.bridge ? ` (bridge: ${b.bridge})` : ''}</Td>
                     <Td numeric>{num(b.weight)}</Td>
                     <Td numeric>{num(b.priority)}</Td>
                     <Td>{breakerText(b)}</Td>

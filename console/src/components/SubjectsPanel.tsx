@@ -4,6 +4,7 @@ import { listSubjects, type OverviewSubject, type SubjectKind } from '../api/ove
 import { errorStatus } from '../api/accessPoints'
 import SubjectTable, { type SubjectRow } from './SubjectTable'
 import { CostText, LastSeen, RequestsText, TokensText } from './OverviewUsageCells'
+import { UsageTruncationNotice } from './UsageTruncationNotice'
 import { LoadError, Loading, Notice, Pager } from './ui'
 
 /** The server's derived_from values for users, in plain words. An unknown value is shown as received. */
@@ -42,9 +43,7 @@ export default function SubjectsPanel({ kind, since, onOpen }: { kind: SubjectKi
   return (
     <div className="space-y-3">
       {limitations.length > 0 && <p className="text-xs text-muted">{limitations.join(' ')}</p>}
-      {page.usage_truncated && (
-        <Notice tone="warning" role="alert">Usage is truncated: totals cover only the newest ledger records scanned. Choose a shorter range for complete numbers.</Notice>
-      )}
+      <UsageTruncationNotice truncated={page.usage_truncated} subject="Usage" />
       {!page.usage_available && <Notice tone="warning" role="note">The usage ledger is not configured, so usage and last seen are unavailable (shown as unknown).</Notice>}
       <SubjectTable
         rows={rows}
@@ -55,7 +54,7 @@ export default function SubjectsPanel({ kind, since, onOpen }: { kind: SubjectKi
         columns={[
           // Access point IDs never split at a hyphen; the list breaks only between IDs.
           { header: 'Access points', cell: r => { const aps = byId.get(r.id)?.access_points ?? []; return aps.length ? <span className="font-mono text-xs">{aps.map((a, i) => <span key={a}>{i > 0 && ', '}<span className="whitespace-nowrap">{a}</span></span>)}</span> : '—' } },
-          { header: 'Last seen', cell: r => (page.usage_available ? <span className="whitespace-nowrap"><LastSeen value={byId.get(r.id)?.last_seen} /></span> : 'unknown') },
+          { header: 'Last seen', cell: r => (page.usage_available ? <span className="whitespace-nowrap"><LastSeen value={byId.get(r.id)?.last_seen} state={byId.get(r.id)?.last_seen_state} /></span> : 'unknown') },
           { header: 'Requests', numeric: true, cell: r => <RequestsText usage={page.usage_available ? byId.get(r.id)?.usage : null} /> },
           { header: 'Tokens', numeric: true, cell: r => <TokensText usage={page.usage_available ? byId.get(r.id)?.usage : null} /> },
           { header: 'Cost', numeric: true, cell: r => <CostText usage={page.usage_available ? byId.get(r.id)?.usage : null} /> },

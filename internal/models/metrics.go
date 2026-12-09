@@ -1,6 +1,10 @@
 package models
 
-import "time"
+import (
+	"time"
+
+	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
+)
 
 // MetricPoint is a single data point for dashboard charts.
 type MetricPoint struct {
@@ -23,13 +27,17 @@ type DashboardStats struct {
 	SkillsPlexInstances int `json:"skillsplex_instances"`
 
 	// Usage (last 24h), from the usage ledger. A null value is unknown, never
-	// zero: daily_cost_usd is null when no record carried a USD cost and
-	// daily_tokens when no record reported tokens. If the ledger cannot be read
+	// zero: daily_cost / daily_cost_usd are null when no priced record is present
+	// and daily_tokens when no record reported tokens. If the ledger cannot be read
 	// the dashboard handler answers 503 STATS_UNAVAILABLE rather than a body,
 	// so no usage figure is ever reported for an unreadable source.
-	DailyCostUSD  *float64 `json:"daily_cost_usd"`
-	DailyTokens   *int64   `json:"daily_tokens"`
-	DailyRequests *int64   `json:"daily_requests"`
+	//
+	// Legacy float USD total kept for backward compatibility; prefer DailyCost for exact per-currency, per-basis totals.
+	DailyCostUSD        *float64                `json:"daily_cost_usd"`
+	DailyCost           []usageledger.CostTotal `json:"daily_cost"`
+	DailyTokens         *int64                  `json:"daily_tokens"`
+	DailyRequests       *int64                  `json:"daily_requests"`
+	DailyUsageTruncated bool                    `json:"daily_usage_truncated,omitempty"`
 	// DailyUnknownCostRecords and DailyUnknownUsageRecords count the records
 	// the totals above could not include (no price, or no token usage).
 	DailyUnknownCostRecords  int64 `json:"daily_unknown_cost_records"`
@@ -37,10 +45,12 @@ type DashboardStats struct {
 	// UsageSource is "ledger", or "legacy-store" (no ledger configured).
 	UsageSource string `json:"usage_source"`
 
-	// Activity (last 24h)
-	ToolCalls      *int64 `json:"tool_calls_24h"`
-	A2ADelegations int64  `json:"a2a_delegations_24h"`
-	PolicyDenials  int64  `json:"policy_denials_24h"`
+	// Activity
+	ToolCalls                *int64 `json:"tool_calls_24h"`
+	DelegationsRecordedTotal int64  `json:"delegations_recorded_total"`
+	// Legacy all-time count kept for backward compatibility; prefer DelegationsRecordedTotal.
+	A2ADelegations int64 `json:"a2a_delegations_24h"`
+	PolicyDenials  int64 `json:"policy_denials_24h"`
 }
 
 // PolicyDenial records a single OPA/authz denial event.

@@ -332,6 +332,8 @@ func (a *feedbackAdapter) Append(ctx context.Context, f usageledger.Feedback) er
 	})
 }
 
+const maxFeedbackBatch = 500
+
 func (a *feedbackAdapter) Latest(ctx context.Context, tenant string, recordIDs []string) (map[string]usageledger.Feedback, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -340,10 +342,24 @@ func (a *feedbackAdapter) Latest(ctx context.Context, tenant string, recordIDs [
 	if len(recordIDs) == 0 {
 		return out, nil
 	}
-	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(recordIDs)), ",")
-	args := make([]any, 0, len(recordIDs)+2)
-	args = append(args, tenant, time.Now().UTC().UnixNano())
-	for _, id := range recordIDs {
+	nowNS := time.Now().UTC().UnixNano()
+	for start := 0; start < len(recordIDs); start += maxFeedbackBatch {
+		end := start + maxFeedbackBatch
+		if end > len(recordIDs) {
+			end = len(recordIDs)
+		}
+		if err := a.latestChunk(ctx, tenant, nowNS, recordIDs[start:end], out); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+func (a *feedbackAdapter) latestChunk(ctx context.Context, tenant string, nowNS int64, chunk []string, out map[string]usageledger.Feedback) error {
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
+	args := make([]any, 0, len(chunk)+2)
+	args = append(args, tenant, nowNS)
+	for _, id := range chunk {
 		args = append(args, id)
 	}
 	rows, err := a.s.db.QueryContext(
@@ -352,24 +368,24 @@ func (a *feedbackAdapter) Latest(ctx context.Context, tenant string, recordIDs [
 		args...,
 	)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var recordID, raw string
 		if err := rows.Scan(&recordID, &raw); err != nil {
-			return nil, err
+			return err
 		}
 		if _, seen := out[recordID]; seen {
 			continue
 		}
 		var fb usageledger.Feedback
 		if err := json.Unmarshal([]byte(raw), &fb); err != nil {
-			return nil, err
+			return err
 		}
 		out[recordID] = fb
 	}
-	return out, rows.Err()
+	return rows.Err()
 }
 
 func (a *feedbackAdapter) History(ctx context.Context, tenant, recordID string, limit int) ([]usageledger.Feedback, error) {

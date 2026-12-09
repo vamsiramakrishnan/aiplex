@@ -14,6 +14,7 @@ import (
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/agentplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/cloudagents"
+	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/sharing"
 	"github.com/vamsiramakrishnan/aiplex/pkg/skillsplex"
@@ -102,11 +103,13 @@ func NewCatalogService(store resources.Store, opts ...CatalogOption) *CatalogSer
 }
 
 type trustInfo struct {
-	tier           string
-	quarantined    bool
-	score          *float64
-	sampleCount    *int64
-	distinctGroups *int64
+	tier                   string
+	quarantined            bool
+	score                  *float64
+	sampleCount            *int64
+	distinctPrincipals     *int64
+	distinctWorkforceUsers *int64
+	distinctGroups         *int64
 }
 
 type trustCache struct {
@@ -159,12 +162,77 @@ func (c *trustCache) resolve(
 	if hl, ok := c.eval.(interface{ HasLedger() bool }); ok {
 		ledgerKnown = hl.HasLedger()
 	}
-	if digest != "" && (ledgerKnown || sum.TotalManagedUses > 0) {
+	if digest != "" && (ledgerKnown || sum.TotalManagedUses > 0 || sum.DistinctPrincipals > 0 || sum.DistinctWorkforceUsers > 0) {
 		sc := sum.TotalManagedUses
 		info.sampleCount = &sc
+		dp := sum.DistinctPrincipals
+		info.distinctPrincipals = &dp
+		dw := sum.DistinctWorkforceUsers
+		info.distinctWorkforceUsers = &dw
 	}
 	c.entries[key] = info
 	return info, nil
+}
+
+type validatedCatalogQuery struct {
+	tenantID          string
+	plane             string
+	visFilter         sharing.Visibility
+	minTier           string
+	limit             int
+	offset            int
+	isOperator        bool
+	includeUnadmitted bool
+	effectiveCaller   sharing.Caller
+}
+
+func validateCatalogQuery(q CatalogQuery) (validatedCatalogQuery, error) {
+	tenantID := strings.TrimSpace(q.TenantID)
+	if tenantID == "" {
+		return validatedCatalogQuery{}, fmt.Errorf("%w: tenant_id is required", sharing.ErrUnauthorized)
+	}
+	if strings.TrimSpace(q.Caller.TenantID) == "" || q.Caller.TenantID != tenantID {
+		return validatedCatalogQuery{}, fmt.Errorf("%w: caller tenant mismatch", sharing.ErrForbidden)
+	}
+	plane := strings.TrimSpace(q.Plane)
+	if plane != "" && !ValidPlane(plane) {
+		return validatedCatalogQuery{}, fmt.Errorf("%w: unsupported plane %q", ErrInvalidQuery, q.Plane)
+	}
+	visFilter := sharing.Visibility(strings.TrimSpace(q.Visibility))
+	if visFilter != "" && !sharing.ValidVisibility(visFilter) {
+		return validatedCatalogQuery{}, fmt.Errorf("%w: invalid visibility %q", ErrInvalidQuery, q.Visibility)
+	}
+	minTier := strings.TrimSpace(q.MinTrustTier)
+	if minTier != "" {
+		if rank, ok := trust.TierRank(minTier); !ok || rank < 0 {
+			return validatedCatalogQuery{}, fmt.Errorf("%w: invalid min_trust_tier %q", ErrInvalidQuery, q.MinTrustTier)
+		}
+	}
+	if q.Limit < 0 || q.Offset < 0 {
+		return validatedCatalogQuery{}, fmt.Errorf("%w: limit and offset must be non-negative", ErrInvalidQuery)
+	}
+	limit := q.Limit
+	if limit == 0 {
+		limit = DefaultLimit
+	} else if limit > MaxLimit {
+		limit = MaxLimit
+	}
+	// Delegated agents can never exercise operator privileges.
+	isOperator := q.Caller.CallerKind != sharing.CallerAgent && (q.IsOperator || q.Caller.IsAdmin)
+	includeUnadmitted := q.Caller.CallerKind != sharing.CallerAgent && q.IsOperator && q.IncludeUnadmitted
+	effectiveCaller := q.Caller
+	effectiveCaller.IsAdmin = isOperator
+	return validatedCatalogQuery{
+		tenantID:          tenantID,
+		plane:             plane,
+		visFilter:         visFilter,
+		minTier:           minTier,
+		limit:             limit,
+		offset:            q.Offset,
+		isOperator:        isOperator,
+		includeUnadmitted: includeUnadmitted,
+		effectiveCaller:   effectiveCaller,
+	}, nil
 }
 
 // List returns a tenant-scoped, fail-closed, deterministically sorted and
@@ -173,51 +241,15 @@ func (s *CatalogService) List(ctx context.Context, q CatalogQuery) (CatalogPage,
 	if err := ctx.Err(); err != nil {
 		return CatalogPage{}, err
 	}
-	tenantID := strings.TrimSpace(q.TenantID)
-	if tenantID == "" {
-		return CatalogPage{}, fmt.Errorf("%w: tenant_id is required", sharing.ErrUnauthorized)
+	vq, err := validateCatalogQuery(q)
+	if err != nil {
+		return CatalogPage{}, err
 	}
-	if strings.TrimSpace(q.Caller.TenantID) == "" || q.Caller.TenantID != tenantID {
-		return CatalogPage{}, fmt.Errorf("%w: caller tenant mismatch", sharing.ErrForbidden)
-	}
-
-	plane := strings.TrimSpace(q.Plane)
-	if plane != "" && !ValidPlane(plane) {
-		return CatalogPage{}, fmt.Errorf("%w: unsupported plane %q", ErrInvalidQuery, q.Plane)
-	}
-	visFilter := sharing.Visibility(strings.TrimSpace(q.Visibility))
-	if visFilter != "" && !sharing.ValidVisibility(visFilter) {
-		return CatalogPage{}, fmt.Errorf("%w: invalid visibility %q", ErrInvalidQuery, q.Visibility)
-	}
-	minTier := strings.TrimSpace(q.MinTrustTier)
-	if minTier != "" {
-		if rank, ok := trust.TierRank(minTier); !ok || rank < 0 {
-			return CatalogPage{}, fmt.Errorf("%w: invalid min_trust_tier %q", ErrInvalidQuery, q.MinTrustTier)
-		}
-	}
-	if q.Limit < 0 || q.Offset < 0 {
-		return CatalogPage{}, fmt.Errorf("%w: limit and offset must be non-negative", ErrInvalidQuery)
-	}
-	limit := q.Limit
-	if limit == 0 {
-		limit = DefaultLimit
-	} else if limit > MaxLimit {
-		limit = MaxLimit
-	}
-	offset := q.Offset
-
-	// Delegated agents can never exercise operator privileges.
-	isOperator := q.Caller.CallerKind != sharing.CallerAgent && (q.IsOperator || q.Caller.IsAdmin)
-	includeUnadmitted := q.Caller.CallerKind != sharing.CallerAgent && q.IsOperator && q.IncludeUnadmitted
-
-	effectiveCaller := q.Caller
-	effectiveCaller.IsAdmin = isOperator
 
 	now := time.Now().UTC()
 	if s != nil && s.now != nil {
 		now = s.now().UTC()
 	}
-
 	var trustEval TrustEvaluator
 	if s != nil {
 		trustEval = s.trust
@@ -226,64 +258,86 @@ func (s *CatalogService) List(ctx context.Context, q CatalogQuery) (CatalogPage,
 
 	checkPolicy := func(planeName, id, kind string) (bool, error) {
 		if s != nil && s.policyChecker != nil {
-			allowed, err := s.policyChecker(ctx, planeName, id, kind)
-			if err != nil {
-				return false, err
+			allowed, pErr := s.policyChecker(ctx, planeName, id, kind)
+			if pErr != nil {
+				return false, pErr
 			}
-			if !allowed && !includeUnadmitted {
+			if !allowed && !vq.includeUnadmitted {
 				return false, nil
 			}
 		}
 		if q.PolicyFilter != nil {
-			allowed, err := q.PolicyFilter(ctx, planeName, id, kind)
-			if err != nil {
-				return false, err
+			allowed, pErr := q.PolicyFilter(ctx, planeName, id, kind)
+			if pErr != nil {
+				return false, pErr
 			}
-			if !allowed && !includeUnadmitted {
+			if !allowed && !vq.includeUnadmitted {
 				return false, nil
 			}
 		}
 		return true, nil
 	}
 
-	var entries []CatalogEntry
+	entries, err := s.collectCatalogEntries(ctx, vq, q.Tag, q.Query, now, tc, checkPolicy)
+	if err != nil {
+		return CatalogPage{}, err
+	}
+	return paginateCatalogEntries(entries, vq.limit, vq.offset), nil
+}
 
-	// 1. Skills (PlaneSkill / KindSkill).
-	if (plane == "" || plane == PlaneSkill) && s != nil && s.skills != nil {
-		skillEntries, err := s.collectSkills(ctx, tenantID, effectiveCaller, includeUnadmitted, visFilter, minTier, q.Tag, q.Query, now, tc, checkPolicy)
+func (s *CatalogService) collectCatalogEntries(
+	ctx context.Context,
+	vq validatedCatalogQuery,
+	tagFilter, queryFilter string,
+	now time.Time,
+	tc *trustCache,
+	checkPolicy func(plane, id, kind string) (bool, error),
+) ([]CatalogEntry, error) {
+	var entries []CatalogEntry
+	if s == nil {
+		return entries, nil
+	}
+	if (vq.plane == "" || vq.plane == PlaneSkill) && s.skills != nil {
+		skillEntries, err := s.collectSkills(ctx, vq.tenantID, vq.effectiveCaller, vq.includeUnadmitted, vq.visFilter, vq.minTier, tagFilter, queryFilter, now, tc, checkPolicy)
 		if err != nil {
-			return CatalogPage{}, err
+			return nil, err
 		}
 		entries = append(entries, skillEntries...)
 	}
-
-	// 2. Agents (PlaneAgent / KindSharedAgent + KindAgentConnection).
-	if (plane == "" || plane == PlaneAgent) && s != nil {
+	if vq.plane == "" || vq.plane == PlaneAgent {
 		if s.agents != nil {
-			sharedAgentEntries, err := s.collectSharedAgents(ctx, tenantID, effectiveCaller, includeUnadmitted, visFilter, minTier, q.Tag, q.Query, now, tc, checkPolicy)
+			sharedAgentEntries, err := s.collectSharedAgents(ctx, vq.tenantID, vq.effectiveCaller, vq.includeUnadmitted, vq.visFilter, vq.minTier, tagFilter, queryFilter, now, tc, checkPolicy)
 			if err != nil {
-				return CatalogPage{}, err
+				return nil, err
 			}
 			entries = append(entries, sharedAgentEntries...)
 		}
 		if s.store != nil {
-			connAgentEntries, err := s.collectAgentConnections(ctx, tenantID, effectiveCaller, isOperator, includeUnadmitted, visFilter, minTier, q.Tag, q.Query, now, tc, checkPolicy)
+			connAgentEntries, err := s.collectAgentConnections(ctx, vq.tenantID, vq.effectiveCaller, vq.isOperator, vq.includeUnadmitted, vq.visFilter, vq.minTier, tagFilter, queryFilter, now, tc, checkPolicy)
 			if err != nil {
-				return CatalogPage{}, err
+				return nil, err
 			}
 			entries = append(entries, connAgentEntries...)
 		}
 	}
-
-	// 3. Tools (PlaneTool / KindToolConnection).
-	if (plane == "" || plane == PlaneTool) && s != nil && s.store != nil {
-		toolEntries, err := s.collectToolConnections(ctx, tenantID, effectiveCaller, isOperator, includeUnadmitted, visFilter, minTier, q.Tag, q.Query, now, tc, checkPolicy)
+	if (vq.plane == "" || vq.plane == PlaneTool) && s.store != nil {
+		toolEntries, err := s.collectToolConnections(ctx, vq.tenantID, vq.effectiveCaller, vq.isOperator, vq.includeUnadmitted, vq.visFilter, vq.minTier, tagFilter, queryFilter, now, tc, checkPolicy)
 		if err != nil {
-			return CatalogPage{}, err
+			return nil, err
 		}
 		entries = append(entries, toolEntries...)
 	}
+	if (vq.plane == "" || vq.plane == PlaneModel) && s.store != nil {
+		modelEntries, err := s.collectModelSurfaces(ctx, vq.tenantID, vq.effectiveCaller, vq.includeUnadmitted, vq.visFilter, vq.minTier, tagFilter, queryFilter, now, tc, checkPolicy)
+		if err != nil {
+			return nil, err
+		}
+		entries = append(entries, modelEntries...)
+	}
+	return entries, nil
+}
 
+func paginateCatalogEntries(entries []CatalogEntry, limit, offset int) CatalogPage {
 	sort.Slice(entries, func(i, j int) bool {
 		ri := tierSortRank(entries[i].TrustTier)
 		rj := tierSortRank(entries[j].TrustTier)
@@ -309,7 +363,7 @@ func (s *CatalogService) List(ctx context.Context, q CatalogQuery) (CatalogPage,
 			Total:   total,
 			Limit:   limit,
 			Offset:  offset,
-		}, nil
+		}
 	}
 	end := offset + limit
 	if end > total {
@@ -322,7 +376,30 @@ func (s *CatalogService) List(ctx context.Context, q CatalogQuery) (CatalogPage,
 		Total:   total,
 		Limit:   limit,
 		Offset:  offset,
-	}, nil
+	}
+}
+
+func loadOwnershipMeta(ctx context.Context, store resources.Store, tenantID, kind string) (map[string]sharing.Owner, map[string]sharing.Provenance, error) {
+	ownerByID := make(map[string]sharing.Owner)
+	provByID := make(map[string]sharing.Provenance)
+	if store == nil {
+		return ownerByID, provByID, nil
+	}
+	recs, err := store.List(ctx, tenantID, kind)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, rec := range recs {
+		var meta struct {
+			Owner      sharing.Owner      `json:"owner"`
+			Provenance sharing.Provenance `json:"provenance"`
+		}
+		if json.Unmarshal(rec.Spec, &meta) == nil {
+			ownerByID[rec.ID] = meta.Owner
+			provByID[rec.ID] = meta.Provenance
+		}
+	}
+	return ownerByID, provByID, nil
 }
 
 func (s *CatalogService) collectSkills(
@@ -336,27 +413,15 @@ func (s *CatalogService) collectSkills(
 	tc *trustCache,
 	checkPolicy func(plane, id, kind string) (bool, error),
 ) ([]CatalogEntry, error) {
-	ownerByID := make(map[string]sharing.Owner)
-	provByID := make(map[string]sharing.Provenance)
-	if s.store != nil {
-		if recs, err := s.store.List(ctx, tenantID, skillsplex.KindSkill); err == nil {
-			for _, rec := range recs {
-				var meta struct {
-					Owner      sharing.Owner      `json:"owner"`
-					Provenance sharing.Provenance `json:"provenance"`
-				}
-				if json.Unmarshal(rec.Spec, &meta) == nil {
-					ownerByID[rec.ID] = meta.Owner
-					provByID[rec.ID] = meta.Provenance
-				}
-			}
-		}
+	ownerByID, provByID, err := loadOwnershipMeta(ctx, s.store, tenantID, skillsplex.KindSkill)
+	if err != nil {
+		return nil, err
 	}
 
 	tierLookup := func(ctx context.Context, skillID, digest string) (string, error) {
-		info, err := tc.resolve(ctx, tenantID, usageledger.PlaneSkills, skillID, digest, ownerByID[skillID], provByID[skillID])
-		if err != nil {
-			return "", err
+		info, tErr := tc.resolve(ctx, tenantID, usageledger.PlaneSkills, skillID, digest, ownerByID[skillID], provByID[skillID])
+		if tErr != nil {
+			return "", tErr
 		}
 		return info.tier, nil
 	}
@@ -376,24 +441,14 @@ func (s *CatalogService) collectSkills(
 			continue
 		}
 		tags := sanitizeTags(sk.Tags)
-		if !matchesTagFilter(tags, tagFilter) {
+		if !matchesTagFilter(tags, tagFilter) || !matchesQueryFilter(sk.ID, sk.Name, sk.Description, nil, queryFilter) {
 			continue
 		}
-		if !matchesQueryFilter(sk.ID, sk.Name, sk.Description, nil, queryFilter) {
-			continue
-		}
-
 		chosenVer, chosenDigest, info, ok, err := selectReadableSkillVersion(ctx, caller, sk, now, tc)
 		if err != nil {
 			return nil, err
 		}
-		if !ok {
-			continue
-		}
-		if info.quarantined && !includeUnadmitted {
-			continue
-		}
-		if minTier != "" && !trust.MeetTier(info.tier, minTier) {
+		if !ok || (info.quarantined && !includeUnadmitted) || (minTier != "" && !trust.MeetTier(info.tier, minTier)) {
 			continue
 		}
 		allowed, err := checkPolicy(PlaneSkill, sk.ID, skillsplex.KindSkill)
@@ -408,20 +463,22 @@ func (s *CatalogService) collectSkills(
 			name = sk.ID
 		}
 		out = append(out, CatalogEntry{
-			ID:             sk.ID,
-			Plane:          PlaneSkill,
-			ResourceKind:   skillsplex.KindSkill,
-			Name:           name,
-			Description:    sk.Description,
-			LatestVersion:  chosenVer,
-			LatestDigest:   chosenDigest,
-			Owner:          sk.Owner,
-			Visibility:     vis,
-			Tags:           tags,
-			TrustTier:      info.tier,
-			TrustScore:     copyFloat64Ptr(info.score),
-			SampleCount:    copyInt64Ptr(info.sampleCount),
-			DistinctGroups: copyInt64Ptr(info.distinctGroups),
+			ID:                     sk.ID,
+			Plane:                  PlaneSkill,
+			ResourceKind:           skillsplex.KindSkill,
+			Name:                   name,
+			Description:            sk.Description,
+			LatestVersion:          chosenVer,
+			LatestDigest:           chosenDigest,
+			Owner:                  sk.Owner,
+			Visibility:             vis,
+			Tags:                   tags,
+			TrustTier:              info.tier,
+			TrustScore:             copyFloat64Ptr(info.score),
+			SampleCount:            copyInt64Ptr(info.sampleCount),
+			DistinctPrincipals:     copyInt64Ptr(info.distinctPrincipals),
+			DistinctWorkforceUsers: copyInt64Ptr(info.distinctWorkforceUsers),
+			DistinctGroups:         copyInt64Ptr(info.distinctGroups),
 		})
 	}
 	return out, nil
@@ -468,27 +525,15 @@ func (s *CatalogService) collectSharedAgents(
 	tc *trustCache,
 	checkPolicy func(plane, id, kind string) (bool, error),
 ) ([]CatalogEntry, error) {
-	ownerByID := make(map[string]sharing.Owner)
-	provByID := make(map[string]sharing.Provenance)
-	if s.store != nil {
-		if recs, err := s.store.List(ctx, tenantID, agentplex.KindSharedAgent); err == nil {
-			for _, rec := range recs {
-				var meta struct {
-					Owner      sharing.Owner      `json:"owner"`
-					Provenance sharing.Provenance `json:"provenance"`
-				}
-				if json.Unmarshal(rec.Spec, &meta) == nil {
-					ownerByID[rec.ID] = meta.Owner
-					provByID[rec.ID] = meta.Provenance
-				}
-			}
-		}
+	ownerByID, provByID, err := loadOwnershipMeta(ctx, s.store, tenantID, agentplex.KindSharedAgent)
+	if err != nil {
+		return nil, err
 	}
 
 	tierLookup := func(ctx context.Context, agentID, digest string) (string, error) {
-		info, err := tc.resolve(ctx, tenantID, usageledger.PlaneA2A, agentID, digest, ownerByID[agentID], provByID[agentID])
-		if err != nil {
-			return "", err
+		info, tErr := tc.resolve(ctx, tenantID, usageledger.PlaneA2A, agentID, digest, ownerByID[agentID], provByID[agentID])
+		if tErr != nil {
+			return "", tErr
 		}
 		return info.tier, nil
 	}
@@ -508,24 +553,14 @@ func (s *CatalogService) collectSharedAgents(
 			continue
 		}
 		tags := sanitizeTags(ag.Tags)
-		if !matchesTagFilter(tags, tagFilter) {
+		if !matchesTagFilter(tags, tagFilter) || !matchesQueryFilter(ag.ID, ag.Name, ag.Description, nil, queryFilter) {
 			continue
 		}
-		if !matchesQueryFilter(ag.ID, ag.Name, ag.Description, nil, queryFilter) {
-			continue
-		}
-
 		chosenVer, chosenDigest, info, ok, err := selectReadableAgentVersion(ctx, caller, ag, now, tc)
 		if err != nil {
 			return nil, err
 		}
-		if !ok {
-			continue
-		}
-		if info.quarantined && !includeUnadmitted {
-			continue
-		}
-		if minTier != "" && !trust.MeetTier(info.tier, minTier) {
+		if !ok || (info.quarantined && !includeUnadmitted) || (minTier != "" && !trust.MeetTier(info.tier, minTier)) {
 			continue
 		}
 		allowed, err := checkPolicy(PlaneAgent, ag.ID, agentplex.KindSharedAgent)
@@ -540,20 +575,22 @@ func (s *CatalogService) collectSharedAgents(
 			name = ag.ID
 		}
 		out = append(out, CatalogEntry{
-			ID:             ag.ID,
-			Plane:          PlaneAgent,
-			ResourceKind:   agentplex.KindSharedAgent,
-			Name:           name,
-			Description:    ag.Description,
-			LatestVersion:  chosenVer,
-			LatestDigest:   chosenDigest,
-			Owner:          ag.Owner,
-			Visibility:     vis,
-			Tags:           tags,
-			TrustTier:      info.tier,
-			TrustScore:     copyFloat64Ptr(info.score),
-			SampleCount:    copyInt64Ptr(info.sampleCount),
-			DistinctGroups: copyInt64Ptr(info.distinctGroups),
+			ID:                     ag.ID,
+			Plane:                  PlaneAgent,
+			ResourceKind:           agentplex.KindSharedAgent,
+			Name:                   name,
+			Description:            ag.Description,
+			LatestVersion:          chosenVer,
+			LatestDigest:           chosenDigest,
+			Owner:                  ag.Owner,
+			Visibility:             vis,
+			Tags:                   tags,
+			TrustTier:              info.tier,
+			TrustScore:             copyFloat64Ptr(info.score),
+			SampleCount:            copyInt64Ptr(info.sampleCount),
+			DistinctPrincipals:     copyInt64Ptr(info.distinctPrincipals),
+			DistinctWorkforceUsers: copyInt64Ptr(info.distinctWorkforceUsers),
+			DistinctGroups:         copyInt64Ptr(info.distinctGroups),
 		})
 	}
 	return out, nil
@@ -636,107 +673,115 @@ func (s *CatalogService) collectAgentConnections(
 	}
 	out := make([]CatalogEntry, 0, len(records))
 	for _, rec := range records {
-		if rec.TenantID != tenantID || rec.Kind != agentplex.KindAgentConnection {
-			continue
+		entry, ok, entryErr := s.agentConnectionEntry(ctx, tenantID, rec, caller, isOperator, includeUnadmitted, visFilter, minTier, tagFilter, queryFilter, now, tc, checkPolicy)
+		if entryErr != nil {
+			return nil, entryErr
 		}
-		var spec struct {
-			ID           string               `json:"id"`
-			TenantID     string               `json:"tenant_id"`
-			Name         string               `json:"name"`
-			Description  string               `json:"description"`
-			Provider     cloudagents.Provider `json:"provider"`
-			AgentID      string               `json:"agent_id"`
-			APIVersion   string               `json:"api_version"`
-			Tags         map[string]string    `json:"tags"`
-			Capabilities []string             `json:"capabilities"`
-			Owner        sharing.Owner        `json:"owner"`
-			Visibility   sharing.Visibility   `json:"visibility"`
-			Grants       []sharing.Grant      `json:"grants"`
+		if ok {
+			out = append(out, entry)
 		}
-		if err := json.Unmarshal(rec.Spec, &spec); err != nil {
-			continue
-		}
-		if spec.TenantID != "" && spec.TenantID != tenantID {
-			continue
-		}
-		if spec.ID != "" && spec.ID != rec.ID {
-			continue
-		}
-
-		owner, vis, grants := spec.Owner, spec.Visibility, spec.Grants
-		aclOwner, aclVis, aclGrants, found, malformed, aclErr := loadConnectionACL(ctx, s.store, tenantID, KindAgentConnectionACL, rec.ID)
-		if aclErr != nil {
-			return nil, aclErr
-		}
-		if malformed && !isOperator {
-			continue
-		}
-		if found && !malformed {
-			owner, vis, grants = aclOwner, aclVis, aclGrants
-		}
-		vis = normalizeVisibility(vis)
-
-		digest := canonicalSpecDigest(rec.Spec)
-		info, err := tc.resolve(ctx, tenantID, usageledger.PlaneA2A, rec.ID, digest, owner, sharing.Provenance{})
-		if err != nil {
-			return nil, err
-		}
-		dec := sharing.Authorize(caller, tenantID, owner, vis, grants, sharing.VerbRead, spec.APIVersion, digest, info.tier, trust.TierRank, now)
-		if !dec.Allowed {
-			continue
-		}
-		if info.quarantined && !includeUnadmitted {
-			continue
-		}
-		if minTier != "" && !trust.MeetTier(info.tier, minTier) {
-			continue
-		}
-		if visFilter != "" && vis != visFilter {
-			continue
-		}
-
-		name := strings.TrimSpace(spec.Name)
-		if name == "" {
-			name = rec.ID
-		}
-		tags := sanitizeTags(spec.Tags)
-		if !matchesTagFilter(tags, tagFilter) {
-			continue
-		}
-		caps := sanitizeCapabilities(spec.Capabilities)
-		if len(caps) == 0 {
-			caps = agentProviderCapabilities(spec.Provider, spec.AgentID)
-		}
-		if !matchesQueryFilter(rec.ID, name, spec.Description, caps, queryFilter) {
-			continue
-		}
-		allowed, err := checkPolicy(PlaneAgent, rec.ID, agentplex.KindAgentConnection)
-		if err != nil {
-			return nil, err
-		}
-		if !allowed {
-			continue
-		}
-
-		out = append(out, CatalogEntry{
-			ID:             rec.ID,
-			Plane:          PlaneAgent,
-			ResourceKind:   agentplex.KindAgentConnection,
-			Name:           name,
-			Description:    spec.Description,
-			LatestVersion:  spec.APIVersion,
-			LatestDigest:   digest,
-			Owner:          owner,
-			Visibility:     vis,
-			Tags:           tags,
-			TrustTier:      info.tier,
-			TrustScore:     copyFloat64Ptr(info.score),
-			SampleCount:    copyInt64Ptr(info.sampleCount),
-			DistinctGroups: copyInt64Ptr(info.distinctGroups),
-			Capabilities:   caps,
-		})
 	}
 	return out, nil
+}
+
+func (s *CatalogService) agentConnectionEntry(
+	ctx context.Context,
+	tenantID string,
+	rec resources.Record,
+	caller sharing.Caller,
+	isOperator, includeUnadmitted bool,
+	visFilter sharing.Visibility,
+	minTier, tagFilter, queryFilter string,
+	now time.Time,
+	tc *trustCache,
+	checkPolicy func(plane, id, kind string) (bool, error),
+) (CatalogEntry, bool, error) {
+	if rec.TenantID != tenantID || rec.Kind != agentplex.KindAgentConnection {
+		return CatalogEntry{}, false, nil
+	}
+	var spec struct {
+		ID           string               `json:"id"`
+		TenantID     string               `json:"tenant_id"`
+		Name         string               `json:"name"`
+		Description  string               `json:"description"`
+		Provider     cloudagents.Provider `json:"provider"`
+		AgentID      string               `json:"agent_id"`
+		APIVersion   string               `json:"api_version"`
+		Tags         map[string]string    `json:"tags"`
+		Capabilities []string             `json:"capabilities"`
+		Owner        sharing.Owner        `json:"owner"`
+		Visibility   sharing.Visibility   `json:"visibility"`
+		Grants       []sharing.Grant      `json:"grants"`
+	}
+	if err := json.Unmarshal(rec.Spec, &spec); err != nil {
+		return CatalogEntry{}, false, nil
+	}
+	if (spec.TenantID != "" && spec.TenantID != tenantID) || (spec.ID != "" && spec.ID != rec.ID) {
+		return CatalogEntry{}, false, nil
+	}
+	owner, vis, grants := spec.Owner, spec.Visibility, spec.Grants
+	aclOwner, aclVis, aclGrants, found, malformed, aclErr := loadConnectionACL(ctx, s.store, tenantID, KindAgentConnectionACL, rec.ID)
+	if aclErr != nil {
+		return CatalogEntry{}, false, aclErr
+	}
+	if malformed && !isOperator {
+		return CatalogEntry{}, false, nil
+	}
+	if found && !malformed {
+		owner, vis, grants = aclOwner, aclVis, aclGrants
+	}
+	vis = normalizeVisibility(vis)
+
+	digest := canonicalSpecDigest(rec.Spec)
+	info, err := tc.resolve(ctx, tenantID, usageledger.PlaneA2A, rec.ID, digest, owner, sharing.Provenance{})
+	if err != nil {
+		return CatalogEntry{}, false, err
+	}
+	dec := sharing.Authorize(caller, tenantID, owner, vis, grants, sharing.VerbRead, spec.APIVersion, digest, info.tier, trust.TierRank, now)
+	if !dec.Allowed || (info.quarantined && !includeUnadmitted) || (minTier != "" && !trust.MeetTier(info.tier, minTier)) || (visFilter != "" && vis != visFilter) {
+		return CatalogEntry{}, false, nil
+	}
+	name := strings.TrimSpace(spec.Name)
+	if name == "" {
+		name = rec.ID
+	}
+	tags := sanitizeTags(spec.Tags)
+	if !matchesTagFilter(tags, tagFilter) {
+		return CatalogEntry{}, false, nil
+	}
+	caps := sanitizeCapabilities(spec.Capabilities)
+	if len(caps) == 0 {
+		caps = agentProviderCapabilities(spec.Provider, spec.AgentID)
+	}
+	if !matchesQueryFilter(rec.ID, name, spec.Description, caps, queryFilter) {
+		return CatalogEntry{}, false, nil
+	}
+	allowed, err := checkPolicy(PlaneAgent, rec.ID, agentplex.KindAgentConnection)
+	if err != nil {
+		return CatalogEntry{}, false, err
+	}
+	if !allowed {
+		return CatalogEntry{}, false, nil
+	}
+	return CatalogEntry{
+		ID:                     rec.ID,
+		Plane:                  PlaneAgent,
+		ResourceKind:           agentplex.KindAgentConnection,
+		Name:                   name,
+		Description:            spec.Description,
+		LatestVersion:          spec.APIVersion,
+		LatestDigest:           digest,
+		Owner:                  owner,
+		Visibility:             vis,
+		Tags:                   tags,
+		TrustTier:              info.tier,
+		TrustScore:             copyFloat64Ptr(info.score),
+		SampleCount:            copyInt64Ptr(info.sampleCount),
+		DistinctPrincipals:     copyInt64Ptr(info.distinctPrincipals),
+		DistinctWorkforceUsers: copyInt64Ptr(info.distinctWorkforceUsers),
+		DistinctGroups:         copyInt64Ptr(info.distinctGroups),
+		Capabilities:           caps,
+	}, true, nil
 }
 
 func (s *CatalogService) collectToolConnections(
@@ -756,117 +801,304 @@ func (s *CatalogService) collectToolConnections(
 	}
 	out := make([]CatalogEntry, 0, len(records))
 	for _, rec := range records {
-		if rec.TenantID != tenantID || rec.Kind != KindToolConnection {
-			continue
+		entry, ok, entryErr := s.toolConnectionEntry(ctx, tenantID, rec, caller, isOperator, includeUnadmitted, visFilter, minTier, tagFilter, queryFilter, now, tc, checkPolicy)
+		if entryErr != nil {
+			return nil, entryErr
 		}
-		// Decode strictly an allowlist of safe metadata fields; never touch
-		// auth, secret_ref, client_secret_ref, identity_ref, or endpoint URLs.
-		var spec struct {
-			ID          string             `json:"id"`
-			Name        string             `json:"name"`
-			Description string             `json:"description"`
-			Tags        map[string]string  `json:"tags"`
-			Owner       sharing.Owner      `json:"owner"`
-			Visibility  sharing.Visibility `json:"visibility"`
-			Grants      []sharing.Grant    `json:"grants"`
-			Execution   *struct {
-				AllowedTools []string `json:"allowed_tools"`
-			} `json:"execution"`
-			Tools      *toolexec.ToolPolicy `json:"tools"`
-			Provenance *struct {
-				Name    string `json:"name"`
-				Version string `json:"version"`
-			} `json:"provenance"`
+		if ok {
+			out = append(out, entry)
 		}
-		if err := json.Unmarshal(rec.Spec, &spec); err != nil {
-			continue
-		}
-		if spec.ID != "" && spec.ID != rec.ID {
-			continue
-		}
-
-		owner, vis, grants := spec.Owner, spec.Visibility, spec.Grants
-		aclOwner, aclVis, aclGrants, found, malformed, aclErr := loadConnectionACL(ctx, s.store, tenantID, KindToolConnectionACL, rec.ID)
-		if aclErr != nil {
-			return nil, aclErr
-		}
-		if malformed && !isOperator {
-			continue
-		}
-		if found && !malformed {
-			owner, vis, grants = aclOwner, aclVis, aclGrants
-		}
-		vis = normalizeVisibility(vis)
-
-		var version string
-		if spec.Provenance != nil {
-			version = spec.Provenance.Version
-		}
-		digest := canonicalSpecDigest(rec.Spec)
-		info, err := tc.resolve(ctx, tenantID, usageledger.PlaneMCP, rec.ID, digest, owner, sharing.Provenance{})
-		if err != nil {
-			return nil, err
-		}
-		dec := sharing.Authorize(caller, tenantID, owner, vis, grants, sharing.VerbRead, version, digest, info.tier, trust.TierRank, now)
-		if !dec.Allowed {
-			continue
-		}
-		if info.quarantined && !includeUnadmitted {
-			continue
-		}
-		if minTier != "" && !trust.MeetTier(info.tier, minTier) {
-			continue
-		}
-		if visFilter != "" && vis != visFilter {
-			continue
-		}
-
-		name := strings.TrimSpace(spec.Name)
-		if name == "" && spec.Provenance != nil {
-			name = strings.TrimSpace(spec.Provenance.Name)
-		}
-		if name == "" {
-			name = rec.ID
-		}
-		tags := sanitizeTags(spec.Tags)
-		if !matchesTagFilter(tags, tagFilter) {
-			continue
-		}
-		var allowedTools []string
-		if spec.Execution != nil {
-			allowedTools = spec.Execution.AllowedTools
-		}
-		caps := extractToolCapabilities(allowedTools, spec.Tools)
-		if !matchesQueryFilter(rec.ID, name, spec.Description, caps, queryFilter) {
-			continue
-		}
-		allowed, err := checkPolicy(PlaneTool, rec.ID, KindToolConnection)
-		if err != nil {
-			return nil, err
-		}
-		if !allowed {
-			continue
-		}
-
-		out = append(out, CatalogEntry{
-			ID:             rec.ID,
-			Plane:          PlaneTool,
-			ResourceKind:   KindToolConnection,
-			Name:           name,
-			Description:    spec.Description,
-			LatestVersion:  version,
-			LatestDigest:   digest,
-			Owner:          owner,
-			Visibility:     vis,
-			Tags:           tags,
-			TrustTier:      info.tier,
-			TrustScore:     copyFloat64Ptr(info.score),
-			SampleCount:    copyInt64Ptr(info.sampleCount),
-			DistinctGroups: copyInt64Ptr(info.distinctGroups),
-			Capabilities:   caps,
-		})
 	}
 	return out, nil
+}
+
+func (s *CatalogService) toolConnectionEntry(
+	ctx context.Context,
+	tenantID string,
+	rec resources.Record,
+	caller sharing.Caller,
+	isOperator, includeUnadmitted bool,
+	visFilter sharing.Visibility,
+	minTier, tagFilter, queryFilter string,
+	now time.Time,
+	tc *trustCache,
+	checkPolicy func(plane, id, kind string) (bool, error),
+) (CatalogEntry, bool, error) {
+	if rec.TenantID != tenantID || rec.Kind != KindToolConnection {
+		return CatalogEntry{}, false, nil
+	}
+	// Decode strictly an allowlist of safe metadata fields; never touch
+	// auth, secret_ref, client_secret_ref, identity_ref, or endpoint URLs.
+	var spec struct {
+		ID          string             `json:"id"`
+		Name        string             `json:"name"`
+		Description string             `json:"description"`
+		Tags        map[string]string  `json:"tags"`
+		Owner       sharing.Owner      `json:"owner"`
+		Visibility  sharing.Visibility `json:"visibility"`
+		Grants      []sharing.Grant    `json:"grants"`
+		Execution   *struct {
+			AllowedTools []string `json:"allowed_tools"`
+		} `json:"execution"`
+		Tools      *toolexec.ToolPolicy `json:"tools"`
+		Provenance *struct {
+			Name    string `json:"name"`
+			Version string `json:"version"`
+		} `json:"provenance"`
+	}
+	if err := json.Unmarshal(rec.Spec, &spec); err != nil {
+		return CatalogEntry{}, false, nil
+	}
+	if spec.ID != "" && spec.ID != rec.ID {
+		return CatalogEntry{}, false, nil
+	}
+	owner, vis, grants := spec.Owner, spec.Visibility, spec.Grants
+	aclOwner, aclVis, aclGrants, found, malformed, aclErr := loadConnectionACL(ctx, s.store, tenantID, KindToolConnectionACL, rec.ID)
+	if aclErr != nil {
+		return CatalogEntry{}, false, aclErr
+	}
+	if malformed && !isOperator {
+		return CatalogEntry{}, false, nil
+	}
+	if found && !malformed {
+		owner, vis, grants = aclOwner, aclVis, aclGrants
+	}
+	vis = normalizeVisibility(vis)
+
+	var version string
+	if spec.Provenance != nil {
+		version = spec.Provenance.Version
+	}
+	digest := canonicalSpecDigest(rec.Spec)
+	info, err := tc.resolve(ctx, tenantID, usageledger.PlaneMCP, rec.ID, digest, owner, sharing.Provenance{})
+	if err != nil {
+		return CatalogEntry{}, false, err
+	}
+	dec := sharing.Authorize(caller, tenantID, owner, vis, grants, sharing.VerbRead, version, digest, info.tier, trust.TierRank, now)
+	if !dec.Allowed || (info.quarantined && !includeUnadmitted) || (minTier != "" && !trust.MeetTier(info.tier, minTier)) || (visFilter != "" && vis != visFilter) {
+		return CatalogEntry{}, false, nil
+	}
+	name := strings.TrimSpace(spec.Name)
+	if name == "" && spec.Provenance != nil {
+		name = strings.TrimSpace(spec.Provenance.Name)
+	}
+	if name == "" {
+		name = rec.ID
+	}
+	tags := sanitizeTags(spec.Tags)
+	if !matchesTagFilter(tags, tagFilter) {
+		return CatalogEntry{}, false, nil
+	}
+	var allowedTools []string
+	if spec.Execution != nil {
+		allowedTools = spec.Execution.AllowedTools
+	}
+	caps := extractToolCapabilities(allowedTools, spec.Tools)
+	if !matchesQueryFilter(rec.ID, name, spec.Description, caps, queryFilter) {
+		return CatalogEntry{}, false, nil
+	}
+	allowed, err := checkPolicy(PlaneTool, rec.ID, KindToolConnection)
+	if err != nil {
+		return CatalogEntry{}, false, err
+	}
+	if !allowed {
+		return CatalogEntry{}, false, nil
+	}
+	return CatalogEntry{
+		ID:                     rec.ID,
+		Plane:                  PlaneTool,
+		ResourceKind:           KindToolConnection,
+		Name:                   name,
+		Description:            spec.Description,
+		LatestVersion:          version,
+		LatestDigest:           digest,
+		Owner:                  owner,
+		Visibility:             vis,
+		Tags:                   tags,
+		TrustTier:              info.tier,
+		TrustScore:             copyFloat64Ptr(info.score),
+		SampleCount:            copyInt64Ptr(info.sampleCount),
+		DistinctPrincipals:     copyInt64Ptr(info.distinctPrincipals),
+		DistinctWorkforceUsers: copyInt64Ptr(info.distinctWorkforceUsers),
+		DistinctGroups:         copyInt64Ptr(info.distinctGroups),
+		Capabilities:           caps,
+	}, true, nil
+}
+
+func (s *CatalogService) collectModelSurfaces(
+	ctx context.Context,
+	tenantID string,
+	caller sharing.Caller,
+	includeUnadmitted bool,
+	visFilter sharing.Visibility,
+	minTier, tagFilter, queryFilter string,
+	now time.Time,
+	tc *trustCache,
+	checkPolicy func(plane, id, kind string) (bool, error),
+) ([]CatalogEntry, error) {
+	records, err := s.store.List(ctx, tenantID, KindModelSurface)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]CatalogEntry, 0, len(records))
+	for _, rec := range records {
+		entry, ok, entryErr := s.modelSurfaceEntry(ctx, tenantID, rec, caller, includeUnadmitted, visFilter, minTier, tagFilter, queryFilter, now, tc, checkPolicy)
+		if entryErr != nil {
+			return nil, entryErr
+		}
+		if ok {
+			out = append(out, entry)
+		}
+	}
+	return out, nil
+}
+
+func (s *CatalogService) modelSurfaceEntry(
+	ctx context.Context,
+	tenantID string,
+	rec resources.Record,
+	caller sharing.Caller,
+	includeUnadmitted bool,
+	visFilter sharing.Visibility,
+	minTier, tagFilter, queryFilter string,
+	now time.Time,
+	tc *trustCache,
+	checkPolicy func(plane, id, kind string) (bool, error),
+) (CatalogEntry, bool, error) {
+	if rec.TenantID != tenantID || rec.Kind != KindModelSurface {
+		return CatalogEntry{}, false, nil
+	}
+	// Decode strictly safe surface metadata; never expose auth, identity_ref,
+	// network_profile_ref, billing_project, origin, endpoint, or capacity_policy.
+	var spec struct {
+		TenantID    string             `json:"tenant_id"`
+		Name        string             `json:"name"`
+		Description string             `json:"description"`
+		Tags        map[string]string  `json:"tags"`
+		Owner       sharing.Owner      `json:"owner"`
+		Visibility  sharing.Visibility `json:"visibility"`
+		Grants      []sharing.Grant    `json:"grants"`
+		Surface     struct {
+			ID         string   `json:"id"`
+			Protocol   string   `json:"protocol"`
+			APIVersion string   `json:"api_version"`
+			Location   string   `json:"location"`
+			Publisher  string   `json:"publisher"`
+			Models     []string `json:"models"`
+			Provider   *struct {
+				ID string `json:"id"`
+			} `json:"provider"`
+			BusinessAICode *struct{} `json:"business_ai_code"`
+			CloudCodePA    *struct{} `json:"cloud_code_pa"`
+		} `json:"surface"`
+	}
+	if err := json.Unmarshal(rec.Spec, &spec); err != nil {
+		return CatalogEntry{}, false, nil
+	}
+	if (spec.TenantID != "" && spec.TenantID != tenantID) || (spec.Surface.ID != "" && spec.Surface.ID != rec.ID) {
+		return CatalogEntry{}, false, nil
+	}
+	vis := spec.Visibility
+	if vis == "" && spec.Owner == (sharing.Owner{}) && len(spec.Grants) == 0 {
+		vis = sharing.VisibilityTenant
+	}
+	vis = normalizeVisibility(vis)
+
+	version := strings.TrimSpace(spec.Surface.APIVersion)
+	digest := canonicalSpecDigest(rec.Spec)
+	info, err := tc.resolve(ctx, tenantID, usageledger.PlaneLLM, rec.ID, digest, spec.Owner, sharing.Provenance{})
+	if err != nil {
+		return CatalogEntry{}, false, err
+	}
+	dec := sharing.Authorize(caller, tenantID, spec.Owner, vis, spec.Grants, sharing.VerbRead, version, digest, info.tier, trust.TierRank, now)
+	if !dec.Allowed || (info.quarantined && !includeUnadmitted) || (minTier != "" && !trust.MeetTier(info.tier, minTier)) || (visFilter != "" && vis != visFilter) {
+		return CatalogEntry{}, false, nil
+	}
+
+	name := strings.TrimSpace(spec.Name)
+	if name == "" {
+		name = strings.TrimSpace(spec.Surface.ID)
+	}
+	if name == "" {
+		name = rec.ID
+	}
+	provider := modelSurfaceEffectiveProvider(spec.Surface.Protocol, spec.Surface.Provider, spec.Surface.BusinessAICode != nil, spec.Surface.CloudCodePA != nil)
+	tags := sanitizeTags(spec.Tags)
+	tags = mergeSafeTag(tags, "provider", provider)
+	tags = mergeSafeTag(tags, "protocol", strings.TrimSpace(spec.Surface.Protocol))
+	tags = mergeSafeTag(tags, "location", strings.TrimSpace(spec.Surface.Location))
+	tags = mergeSafeTag(tags, "publisher", strings.TrimSpace(spec.Surface.Publisher))
+	if !matchesTagFilter(tags, tagFilter) {
+		return CatalogEntry{}, false, nil
+	}
+
+	caps := sanitizeCapabilities(spec.Surface.Models)
+	searchTerms := append([]string{provider, spec.Surface.Protocol, spec.Surface.Location, spec.Surface.Publisher}, caps...)
+	if !matchesQueryFilter(rec.ID, name, spec.Description, searchTerms, queryFilter) {
+		return CatalogEntry{}, false, nil
+	}
+	allowed, err := checkPolicy(PlaneModel, rec.ID, KindModelSurface)
+	if err != nil {
+		return CatalogEntry{}, false, err
+	}
+	if !allowed {
+		return CatalogEntry{}, false, nil
+	}
+	return CatalogEntry{
+		ID:                     rec.ID,
+		Plane:                  PlaneModel,
+		ResourceKind:           KindModelSurface,
+		Name:                   name,
+		Description:            spec.Description,
+		LatestVersion:          version,
+		LatestDigest:           digest,
+		Owner:                  spec.Owner,
+		Visibility:             vis,
+		Tags:                   tags,
+		TrustTier:              info.tier,
+		TrustScore:             copyFloat64Ptr(info.score),
+		SampleCount:            copyInt64Ptr(info.sampleCount),
+		DistinctPrincipals:     copyInt64Ptr(info.distinctPrincipals),
+		DistinctWorkforceUsers: copyInt64Ptr(info.distinctWorkforceUsers),
+		DistinctGroups:         copyInt64Ptr(info.distinctGroups),
+		Capabilities:           caps,
+	}, true, nil
+}
+
+func modelSurfaceEffectiveProvider(protocol string, provider *struct {
+	ID string `json:"id"`
+}, isBAIC, isCCPA bool) string {
+	var p *modelapi.Provider
+	if provider != nil && provider.ID != "" {
+		p = &modelapi.Provider{ID: provider.ID}
+	}
+	var baic *modelapi.BusinessAICodeConfig
+	if isBAIC {
+		baic = &modelapi.BusinessAICodeConfig{}
+	}
+	var ccpa *modelapi.CloudCodePAConfig
+	if isCCPA {
+		ccpa = &modelapi.CloudCodePAConfig{}
+	}
+	return modelapi.Surface{
+		Protocol:       protocol,
+		Provider:       p,
+		BusinessAICode: baic,
+		CloudCodePA:    ccpa,
+	}.EffectiveProvider()
+}
+
+func mergeSafeTag(tags map[string]string, k, v string) map[string]string {
+	if v == "" || isSensitiveKey(k) {
+		return tags
+	}
+	if tags == nil {
+		tags = make(map[string]string)
+	}
+	if _, exists := tags[k]; !exists {
+		tags[k] = v
+	}
+	return tags
 }
 
 func extractToolCapabilities(allowedTools []string, policy *toolexec.ToolPolicy) []string {

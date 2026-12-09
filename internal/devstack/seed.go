@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/vamsiramakrishnan/aiplex/internal/auth"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/sdk/aiplex"
 )
@@ -22,8 +23,8 @@ const (
 	SeedAccessPoint = "local"
 	SeedSurface     = "local-models"
 	// SeedSurfaceB is the chat surface on the second mock provider (Mock B),
-	// created with the mock provider but on no access point, for trying
-	// routing: list it as a second backend of mock-gpt.
+	// seeded alongside SeedSurface so MockModelHA provides out-of-the-box
+	// failover and circuit-breaker routing across two independent providers.
 	SeedSurfaceB   = "local-models-b"
 	SeedConnection = "local-tools"
 	// SeedKeyedConnection is the tool connection to the keyed MCP server: its
@@ -32,10 +33,25 @@ const (
 	// point "local"; add it with: aiplex access-points create team --tool local-tools-keyed
 	SeedKeyedConnection = "local-tools-keyed"
 	MockModel           = "mock-gpt"
+	// MockModelHA is the seeded failover model alias routing across
+	// SeedSurface and SeedSurfaceB in priority order with circuit breaking.
+	MockModelHA = "mock-gpt-ha"
 	// MockSecretRef is the secret reference the extra mock surfaces use. Their
 	// providers require a credential scheme, so the stack gives the API process
 	// a throwaway value under this reference (the mock ignores it).
 	MockSecretRef = "dev-mock-key"
+	// SeedTenant is the home tenant directory record seeded in local development.
+	SeedTenant = DevTenant
+	// SeedSkill is the starter shared skill seeded for discovery, trust, and SEP-2640 inspection.
+	SeedSkill = "dev-repo-audit"
+	// SeedSharedAgent is the starter shared assistant seeded on the local access point.
+	SeedSharedAgent = "dev-local-assistant"
+	// SeedAccessPolicy is the starter audit-mode access policy for destructive MCP tools.
+	SeedAccessPolicy = "dev-audit-destructive-tools"
+	// SeedBudget is the starter team budget seeded when quota mode is enabled.
+	SeedBudget = "dev-team-daily"
+	// SeedClientRegistration is the starter ClientPlex registration seeded on local.
+	SeedClientRegistration = "dev-cli"
 )
 
 // MockSurface is one built-in mock model surface: a wire the local demo
@@ -80,6 +96,18 @@ type Seeded struct {
 	// AgentConnection is the agent connection to the mock agent runtime.
 	AgentConnection string
 	Tools           []string
+	// Tenant is the seeded home tenant directory record id.
+	Tenant string
+	// Skill is the seeded starter shared skill id.
+	Skill string
+	// SharedAgent is the seeded starter shared agent id.
+	SharedAgent string
+	// AccessPolicy is the seeded mode: "audit" starter access policy id.
+	AccessPolicy string
+	// Budget is the seeded starter budget id when quota mode is enabled.
+	Budget string
+	// ClientRegistration is the seeded starter ClientPlex registration id.
+	ClientRegistration string
 }
 
 // DefaultModel is the model wired for each provider unless overridden.
@@ -313,6 +341,43 @@ func (a API) Upsert(ctx context.Context, path string, spec any) error {
 	return a.Do(ctx, http.MethodPut, path, map[string]string{"If-Match": etag}, updated, nil)
 }
 
+// PostSeed creates a POST-only resource (such as shared skills or shared agents).
+// When upsert is true, HTTP 409 is treated as already seeded after verifying GET
+// succeeds so operator edits, versions, and shares survive restarts intact.
+func (a API) PostSeed(ctx context.Context, createPath, checkPath string, spec any, upsert bool) error {
+	err := a.Do(ctx, http.MethodPost, createPath, nil, spec, nil)
+	if err == nil {
+		return nil
+	}
+	if !upsert {
+		return err
+	}
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusConflict {
+		return err
+	}
+	return a.Do(ctx, http.MethodGet, checkPath, nil, nil, nil)
+}
+
+// PutNewClient creates a ClientPlex registration without an If-Match header
+// (matching clientRevision semantics where empty If-Match expects revision 0).
+// When upsert is true, HTTP 409 preserves any existing registration untouched.
+func (a API) PutNewClient(ctx context.Context, id string, spec any, upsert bool) error {
+	path := "/api/v1/clients/registrations/" + id
+	err := a.Do(ctx, http.MethodPut, path, nil, spec, nil)
+	if err == nil {
+		return nil
+	}
+	if !upsert {
+		return err
+	}
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusConflict {
+		return err
+	}
+	return a.Do(ctx, http.MethodGet, path, nil, nil, nil)
+}
+
 // PersistedStatePath is where aiplex dev --persist keeps its SQLite state.
 const PersistedStatePath = "~/.aiplex/dev/aiplex.db"
 
@@ -471,9 +536,11 @@ type SeedOptions struct {
 	Upsert bool
 }
 
-// Seed creates, through the normal resource APIs, a model surface for the
-// selected provider, a price for the mock model, a tool connection to the
-// built-in MCP server and an access point exposing both.
+// Seed creates, through the normal resource APIs, the Full-Plex local
+// development environment: home tenant, model surfaces and failover route,
+// mock tools, native agent connection attached to local, shared skill and
+// agent, audit access policy, ClientPlex registration, and starter budget
+// (when quota mode is enabled).
 func (s *Stack) Seed(ctx context.Context, o SeedOptions) (*Seeded, error) {
 	if o.Provider == "" {
 		o.Provider = s.opts.Provider
@@ -489,47 +556,26 @@ func (s *Stack) Seed(ctx context.Context, o SeedOptions) (*Seeded, error) {
 	if o.Upsert {
 		put = api.Upsert
 	}
+	if err := put(ctx, "/api/v1/tenants/"+SeedTenant, tenantSeedSpec()); err != nil {
+		return nil, fmt.Errorf("create tenant %s: %w", SeedTenant, err)
+	}
 	origin := s.ModelsURL
 	if o.Provider != "mock" {
 		origin, _ = ProviderOrigin(o.Provider)
 	}
-	out := &Seeded{AccessPoint: SeedAccessPoint, Surface: SeedSurface, Provider: o.Provider, Model: o.Model}
 	surface, protocol, err := SurfaceSpec(SeedSurface, o.Provider, origin, o.Model)
 	if err != nil {
 		return nil, err
 	}
-	out.Protocol = protocol
+	out := &Seeded{AccessPoint: SeedAccessPoint, Surface: SeedSurface, Provider: o.Provider, Model: o.Model, Protocol: protocol, Tenant: SeedTenant}
 	if err = put(ctx, "/api/v1/llm/surfaces/"+SeedSurface, surface); err != nil {
 		return nil, fmt.Errorf("create model surface: %w", err)
 	}
 	apModels := []map[string]any{{"name": o.Model, "surface_ref": SeedSurface, "native_model": o.Model}}
 	out.Models = []SeededModel{{Name: o.Model, Surface: SeedSurface, Protocol: protocol}}
 	if o.Provider == "mock" {
-		if err = put(ctx, "/api/v1/usage/prices/"+o.Model, MockPrice(o.Model)); err != nil {
-			return nil, fmt.Errorf("create model price: %w", err)
-		}
-		out.Price = o.Model
-		out.Models[0].Price = o.Model
-		specB, _, e := SurfaceSpec(SeedSurfaceB, o.Provider, s.ModelsBURL, o.Model)
-		if e != nil {
-			return nil, e
-		}
-		if err = put(ctx, "/api/v1/llm/surfaces/"+SeedSurfaceB, specB); err != nil {
-			return nil, fmt.Errorf("create model surface %s: %w", SeedSurfaceB, err)
-		}
-		for _, m := range MockSurfaces {
-			spec, e := MockSurfaceSpec(m, origin)
-			if e != nil {
-				return nil, e
-			}
-			if err = put(ctx, "/api/v1/llm/surfaces/"+m.Surface, spec); err != nil {
-				return nil, fmt.Errorf("create model surface %s: %w", m.Surface, err)
-			}
-			if err = put(ctx, "/api/v1/usage/prices/"+m.Model, MockPrice(m.Model)); err != nil {
-				return nil, fmt.Errorf("create model price %s: %w", m.Model, err)
-			}
-			apModels = append(apModels, map[string]any{"name": m.Model, "surface_ref": m.Surface, "native_model": m.Model})
-			out.Models = append(out.Models, SeededModel{Name: m.Model, Surface: m.Surface, Protocol: m.Wire, Price: m.Model})
+		if err = s.seedMockCatalog(ctx, put, o.Model, origin, protocol, &apModels, out); err != nil {
+			return nil, err
 		}
 	}
 	ap := map[string]any{
@@ -538,16 +584,9 @@ func (s *Stack) Seed(ctx context.Context, o SeedOptions) (*Seeded, error) {
 		"models":   apModels,
 	}
 	if !o.NoTools {
-		if err = put(ctx, "/api/v1/mcp/connections/"+SeedConnection, ToolConnectionSpec(SeedConnection, s.MCPURL, MockTools, nil, nil)); err != nil {
-			return nil, fmt.Errorf("create tool connection: %w", err)
+		if err = s.seedTools(ctx, put, ap, out); err != nil {
+			return nil, err
 		}
-		keyedAuth := map[string]any{"type": "api_key", "in": "header", "name": KeyedMCPHeader, "secret_ref": KeyedSecretRef}
-		if err = put(ctx, "/api/v1/mcp/connections/"+SeedKeyedConnection, ToolConnectionSpec(SeedKeyedConnection, s.KeyedMCPURL, MockTools, keyedAuth, nil)); err != nil {
-			return nil, fmt.Errorf("create tool connection %s: %w", SeedKeyedConnection, err)
-		}
-		out.KeyedConnection = SeedKeyedConnection
-		ap["tools"] = []map[string]any{{"connection_ref": SeedConnection}}
-		out.Connection, out.Tools = SeedConnection, append([]string(nil), MockTools...)
 	}
 	agent := map[string]any{
 		"id": SeedAgentConnection, "tenant_id": DevTenant, "provider": "google-agent-runtime", "endpoint": s.AgentURL,
@@ -557,8 +596,235 @@ func (s *Stack) Seed(ctx context.Context, o SeedOptions) (*Seeded, error) {
 		return nil, fmt.Errorf("create agent connection: %w", err)
 	}
 	out.AgentConnection = SeedAgentConnection
+	ap["agents"] = []map[string]any{{"name": SeedAgentConnection, "connection_ref": SeedAgentConnection}}
 	if err = put(ctx, "/api/v1/access-points/"+SeedAccessPoint, ap); err != nil {
 		return nil, fmt.Errorf("create access point: %w", err)
 	}
+	if err = s.seedFullPlexExtras(ctx, api, put, o, protocol, out); err != nil {
+		return nil, err
+	}
 	return out, nil
+}
+
+func (s *Stack) seedMockCatalog(ctx context.Context, put func(context.Context, string, any) error, model, origin, protocol string, apModels *[]map[string]any, out *Seeded) error {
+	if err := put(ctx, "/api/v1/usage/prices/"+model, MockPrice(model)); err != nil {
+		return fmt.Errorf("create model price: %w", err)
+	}
+	out.Price = model
+	out.Models[0].Price = model
+	specB, _, err := SurfaceSpec(SeedSurfaceB, "mock", s.ModelsBURL, model)
+	if err != nil {
+		return err
+	}
+	if err = put(ctx, "/api/v1/llm/surfaces/"+SeedSurfaceB, specB); err != nil {
+		return fmt.Errorf("create model surface %s: %w", SeedSurfaceB, err)
+	}
+	*apModels = append(*apModels, failoverModelSpec(model))
+	out.Models = append(out.Models, SeededModel{Name: MockModelHA, Surface: SeedSurface, Protocol: protocol, Price: model})
+	for _, m := range MockSurfaces {
+		spec, e := MockSurfaceSpec(m, origin)
+		if e != nil {
+			return e
+		}
+		if err = put(ctx, "/api/v1/llm/surfaces/"+m.Surface, spec); err != nil {
+			return fmt.Errorf("create model surface %s: %w", m.Surface, err)
+		}
+		if err = put(ctx, "/api/v1/usage/prices/"+m.Model, MockPrice(m.Model)); err != nil {
+			return fmt.Errorf("create model price %s: %w", m.Model, err)
+		}
+		*apModels = append(*apModels, map[string]any{"name": m.Model, "surface_ref": m.Surface, "native_model": m.Model})
+		out.Models = append(out.Models, SeededModel{Name: m.Model, Surface: m.Surface, Protocol: m.Wire, Price: m.Model})
+	}
+	return nil
+}
+
+func (s *Stack) seedTools(ctx context.Context, put func(context.Context, string, any) error, ap map[string]any, out *Seeded) error {
+	if err := put(ctx, "/api/v1/mcp/connections/"+SeedConnection, ToolConnectionSpec(SeedConnection, s.MCPURL, MockTools, nil, nil)); err != nil {
+		return fmt.Errorf("create tool connection: %w", err)
+	}
+	keyedAuth := map[string]any{"type": "api_key", "in": "header", "name": KeyedMCPHeader, "secret_ref": KeyedSecretRef}
+	if err := put(ctx, "/api/v1/mcp/connections/"+SeedKeyedConnection, ToolConnectionSpec(SeedKeyedConnection, s.KeyedMCPURL, MockTools, keyedAuth, nil)); err != nil {
+		return fmt.Errorf("create tool connection %s: %w", SeedKeyedConnection, err)
+	}
+	out.KeyedConnection = SeedKeyedConnection
+	ap["tools"] = []map[string]any{{"connection_ref": SeedConnection}}
+	out.Connection, out.Tools = SeedConnection, append([]string(nil), MockTools...)
+	return nil
+}
+
+func (s *Stack) seedFullPlexExtras(ctx context.Context, api API, put func(context.Context, string, any) error, o SeedOptions, protocol string, out *Seeded) error {
+	if err := api.PostSeed(ctx, "/api/v1/skills", "/api/v1/skills/"+SeedSkill, skillSeedSpec(), o.Upsert); err != nil {
+		return fmt.Errorf("create shared skill %s: %w", SeedSkill, err)
+	}
+	out.Skill = SeedSkill
+	if err := api.PostSeed(ctx, "/api/v1/a2a/shared", "/api/v1/a2a/shared/"+SeedSharedAgent, sharedAgentSeedSpec(o.Model, o.NoTools), o.Upsert); err != nil {
+		return fmt.Errorf("create shared agent %s: %w", SeedSharedAgent, err)
+	}
+	out.SharedAgent = SeedSharedAgent
+	if err := put(ctx, "/api/v1/policies/"+SeedAccessPolicy, accessPolicySeedSpec()); err != nil {
+		return fmt.Errorf("create access policy %s: %w", SeedAccessPolicy, err)
+	}
+	out.AccessPolicy = SeedAccessPolicy
+	if err := api.PutNewClient(ctx, SeedClientRegistration, clientRegistrationSeedSpec(o.Provider, protocol, o.Model), o.Upsert); err != nil {
+		return fmt.Errorf("create client registration %s: %w", SeedClientRegistration, err)
+	}
+	out.ClientRegistration = SeedClientRegistration
+	if s.opts.Quota {
+		if err := put(ctx, "/api/v1/budgets/"+SeedBudget, budgetSeedSpec(s.IssuerURL, s.opts.QuotaTariff)); err != nil {
+			return fmt.Errorf("create budget %s: %w", SeedBudget, err)
+		}
+		out.Budget = SeedBudget
+	}
+	return nil
+}
+
+func tenantSeedSpec() map[string]any {
+	return map[string]any{
+		"id":             SeedTenant,
+		"display_name":   "Development",
+		"description":    "Local development home tenant seeded by aiplex dev.",
+		"status":         "active",
+		"isolation_tier": "shared",
+		"contact_email":  DevEmail,
+		"tags":           map[string]string{"env": "dev", "seeded": "true"},
+	}
+}
+
+func failoverModelSpec(primaryModel string) map[string]any {
+	return map[string]any{
+		"name": MockModelHA,
+		"backends": []map[string]any{
+			{"surface_ref": SeedSurface, "native_model": primaryModel, "priority": 1},
+			{"surface_ref": SeedSurfaceB, "native_model": primaryModel, "priority": 2},
+		},
+		"routing": map[string]any{
+			"strategy": "priority",
+			"retry":    map[string]any{"max_attempts": 1},
+			"breaker":  map[string]any{"failure_threshold": 2, "open_ms": 5000},
+		},
+	}
+}
+
+func skillSeedSpec() map[string]any {
+	skillMD := "---\nname: dev-repo-audit\ndescription: Inspect repository status, policies, and safety checks in local development.\nversion: v1\n---\n\n# dev-repo-audit\n\nPerform a read-only local repository audit before running destructive tools:\n\n1. Summarize workspace state without modifying tracked files.\n2. Inspect active access policies, tool annotations, and budget guardrails.\n3. Confirm safety requirements before invoking mutating or destructive operations.\n"
+	return map[string]any{
+		"id":          SeedSkill,
+		"name":        SeedSkill,
+		"description": "Starter repository audit skill seeded by aiplex dev for discovery, trust evaluation, and SEP-2640 marketplace inspection.",
+		"version":     "v1",
+		"notes":       "Seeded local development skill",
+		"visibility":  "tenant",
+		"tags":        map[string]string{"env": "dev", "seeded": "true", "category": "audit"},
+		"triggers":    []string{"repo-audit", "audit"},
+		"files": []map[string]any{
+			{"path": "SKILL.md", "content": skillMD},
+		},
+	}
+}
+
+func sharedAgentSeedSpec(model string, noTools bool) map[string]any {
+	spec := map[string]any{
+		"name":            "Dev Local Assistant",
+		"description":     "Starter shared assistant wired to the local access point, mock model, and dev-repo-audit skill.",
+		"instructions":    "You are the local AIPlex development assistant. Answer concisely and follow dev-repo-audit safety checks.",
+		"model":           model,
+		"access_point_id": SeedAccessPoint,
+		"skill_refs": []map[string]any{
+			{"skill_id": SeedSkill, "version": "v1"},
+		},
+		"tags": map[string]string{"env": "dev", "seeded": "true"},
+	}
+	if !noTools {
+		spec["tool_refs"] = []string{SeedConnection + "__echo", SeedConnection + "__add"}
+	}
+	return map[string]any{
+		"id":         SeedSharedAgent,
+		"version":    "v1",
+		"notes":      "Seeded local development shared assistant",
+		"visibility": "tenant",
+		"spec":       spec,
+	}
+}
+
+func accessPolicySeedSpec() map[string]any {
+	return map[string]any{
+		"id":             SeedAccessPolicy,
+		"description":    "Audit-only starter policy logging calls to destructive MCP tools without blocking local development requests.",
+		"scope":          map[string]any{"kind": "tenant"},
+		"planes":         []string{"tool"},
+		"mode":           "audit",
+		"default_effect": "allow",
+		"rules": []map[string]any{
+			{
+				"id":          "audit-destructive-tool-hints",
+				"description": "Audit MCP tool calls declared destructive or targeting reset_counter.",
+				"planes":      []string{"tool"},
+				"effect":      "deny",
+				"subjects":    map[string]any{"any": true},
+				"targets":     map[string]any{"any": true},
+				"when":        `(has(tool.annotations.destructive_hint) && tool.annotations.destructive_hint) || tool.name == "reset_counter"`,
+				"message":     "destructive tool invocation recorded by starter audit policy",
+			},
+		},
+	}
+}
+
+func clientRegistrationSeedSpec(provider, protocol, model string) map[string]any {
+	profileID := "claude-code"
+	proto := "anthropic-messages"
+	targetModel := "mock-claude"
+	if provider != "mock" {
+		targetModel = model
+		switch protocol {
+		case "anthropic-messages":
+			profileID, proto = "claude-code", "anthropic-messages"
+		case "openai-responses":
+			profileID, proto = "codex", "openai-responses"
+		case "google-genai":
+			profileID, proto = "gemini-cli", "google-genai"
+		default:
+			profileID, proto = "antigravity", "openai-chat"
+		}
+	}
+	return map[string]any{
+		"id":                SeedClientRegistration,
+		"profile_id":        profileID,
+		"mode":              "gateway",
+		"protocol":          proto,
+		"destination_ref":   SeedAccessPoint,
+		"principal_binding": DevSubject,
+		"model_id":          targetModel,
+		"allowed_models":    []string{targetModel},
+		"auth_mode":         "gateway-key",
+		"credential_env":    "AIPLEX_TOKEN",
+		"credential_ref":    "aiplex-access-token",
+	}
+}
+
+func budgetSeedSpec(issuerURL string, tariff bool) map[string]any {
+	limit := map[string]any{"unit": "requests", "amount": "1000"}
+	if tariff {
+		limit = map[string]any{"unit": "cost", "currency": "USD", "amount": "25.00"}
+	}
+	members := map[string]any{
+		"access_points": []string{SeedAccessPoint},
+	}
+	if issuerURL != "" {
+		members["groups"] = []map[string]any{
+			{"source": auth.MembershipSource(issuerURL, DevPoolID), "id": DevGroup},
+		}
+	}
+	spec := map[string]any{
+		"id":           SeedBudget,
+		"display_name": "Dev team daily",
+		"limit":        limit,
+		"window":       map[string]any{"kind": "calendar", "unit": "day", "time_zone": "UTC"},
+		"members":      members,
+	}
+	if tariff {
+		spec["on_unknown_cost"] = "allow_and_flag"
+		spec["include_tool_calls"] = true
+		spec["include_agent_calls"] = true
+	}
+	return spec
 }

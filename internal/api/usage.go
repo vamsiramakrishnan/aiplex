@@ -75,15 +75,13 @@ func (h *UsageHandler) scope(w http.ResponseWriter, r *http.Request) (string, []
 		Error(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "verified identity required")
 		return "", nil, false
 	}
-	for _, role := range access.Roles {
-		if role == models.RoleAdmin {
-			return tenant, nil, true
-		}
-	}
 	identity := GetWIFIdentity(r.Context())
 	if identity == nil || identity.PrincipalID == "" {
 		Error(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "verified identity required")
 		return "", nil, false
+	}
+	if identity.ActorID == "" && privilegedOrDevelopment(r, h.Development, models.RoleAdmin) {
+		return tenant, nil, true
 	}
 	return tenant, []string{identity.PrincipalID}, true
 }

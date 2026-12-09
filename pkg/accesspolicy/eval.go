@@ -799,6 +799,20 @@ func buildActivation(in EvalInput) (map[string]any, error) {
 		apLabels[k] = v
 	}
 
+	toolAnnotations := map[string]any{}
+	if in.Tool.Annotations.ReadOnlyHint != nil {
+		toolAnnotations["read_only_hint"] = *in.Tool.Annotations.ReadOnlyHint
+	}
+	if in.Tool.Annotations.DestructiveHint != nil {
+		toolAnnotations["destructive_hint"] = *in.Tool.Annotations.DestructiveHint
+	}
+	if in.Tool.Annotations.IdempotentHint != nil {
+		toolAnnotations["idempotent_hint"] = *in.Tool.Annotations.IdempotentHint
+	}
+	if in.Tool.Annotations.OpenWorldHint != nil {
+		toolAnnotations["open_world_hint"] = *in.Tool.Annotations.OpenWorldHint
+	}
+
 	return map[string]any{
 		"caller": callerMap,
 		"access_point": map[string]any{
@@ -839,12 +853,7 @@ func buildActivation(in EvalInput) (map[string]any, error) {
 			"name":          in.Tool.Name,
 			"title":         in.Tool.Title,
 			"tool_set":      in.Tool.ToolSet,
-			"annotations": map[string]any{
-				"read_only_hint":   in.Tool.Annotations.ReadOnlyHint,
-				"destructive_hint": in.Tool.Annotations.DestructiveHint,
-				"idempotent_hint":  in.Tool.Annotations.IdempotentHint,
-				"open_world_hint":  in.Tool.Annotations.OpenWorldHint,
-			},
+			"annotations":   toolAnnotations,
 		},
 		"args": argsMap,
 		"skill": map[string]any{

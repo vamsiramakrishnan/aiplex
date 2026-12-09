@@ -19,6 +19,7 @@ package aiplex
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -30,6 +31,8 @@ import (
 	"sync"
 	"time"
 	"unicode"
+
+	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 )
 
 // ClientOption configures a Client created by NewClient or NewClientFromEnv.
@@ -238,6 +241,8 @@ type Error struct {
 	TraceID string `json:"trace_id,omitempty"`
 	// AttemptID identifies the quota attempt when the server supplied a receipt.
 	AttemptID string `json:"-"`
+	// UpstreamRequestID carries X-Upstream-Request-Id when relayed from an upstream provider/agent.
+	UpstreamRequestID string `json:"-"`
 	// ETag is the response entity tag, including a committed tenant revision on a read-back failure.
 	ETag string `json:"-"`
 	// RetryAfter is parsed from the Retry-After response header when present.
@@ -266,11 +271,48 @@ func (e *Error) Error() string {
 	return fmt.Sprintf("aiplex: %s (%d): %s", e.Code, e.StatusCode, e.Message)
 }
 
+func (c *Client) standardHTTPClient() *http.Client {
+	if c.HTTPClient != nil {
+		return c.HTTPClient
+	}
+	return &http.Client{
+		Timeout:       30 * time.Second,
+		CheckRedirect: NoFollowRedirects,
+		Transport:     redirectGuard{},
+	}
+}
+
+func (c *Client) streamingHTTPClient() *http.Client {
+	hc := http.Client{
+		CheckRedirect: NoFollowRedirects,
+		Transport:     redirectGuard{},
+	}
+	if c.HTTPClient != nil {
+		hc = *c.HTTPClient
+	}
+	hc.Timeout = 0
+	return &hc
+}
+
+func newClientRequestUUID() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Sprintf("req-sdk-%d", time.Now().UnixNano())
+	}
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
 func (c *Client) do(ctx context.Context, method, path string, body any, out any) error {
 	return c.doWithHeaders(ctx, method, path, body, out, nil)
 }
 
 func (c *Client) doWithHeaders(ctx context.Context, method, path string, body, out any, headers map[string]string) error {
+	return c.doJSONWithClient(ctx, c.standardHTTPClient(), method, path, body, out, headers)
+}
+
+func (c *Client) doJSONWithClient(ctx context.Context, hc *http.Client, method, path string, body, out any, headers map[string]string) error {
 	if err := validateAPIPath(path); err != nil {
 		return err
 	}
@@ -301,7 +343,7 @@ func (c *Client) doWithHeaders(ctx context.Context, method, path string, body, o
 	for name, value := range headers {
 		req.Header.Set(name, value)
 	}
-	resp, err := c.HTTPClient.Do(req)
+	resp, err := hc.Do(req)
 	if err != nil {
 		return fmt.Errorf("aiplex: request failed: %w", err)
 	}
@@ -609,10 +651,12 @@ type LLMBackend struct {
 }
 
 type UsageBudget struct {
-	MaxDailyCostUSD   float64 `json:"max_daily_cost_usd,omitempty"`
-	MaxMonthlyCostUSD float64 `json:"max_monthly_cost_usd,omitempty"`
-	MaxDailyTokens    int64   `json:"max_daily_tokens,omitempty"`
-	AlertThreshold    float64 `json:"alert_threshold_pct,omitempty"`
+	MaxDailyCostUSD   float64           `json:"max_daily_cost_usd,omitempty"`
+	MaxDailyCost      *usageledger.Cost `json:"max_daily_cost,omitempty"`
+	MaxMonthlyCostUSD float64           `json:"max_monthly_cost_usd,omitempty"`
+	MaxMonthlyCost    *usageledger.Cost `json:"max_monthly_cost,omitempty"`
+	MaxDailyTokens    int64             `json:"max_daily_tokens,omitempty"`
+	AlertThreshold    float64           `json:"alert_threshold_pct,omitempty"`
 }
 
 type ModelRateLimit struct {
@@ -624,35 +668,37 @@ type ModelRateLimit struct {
 //
 // Deprecated: Use UsageLedgerRecord with Client.QueryUsageRecords instead.
 type UsageRecord struct {
-	ID           string    `json:"id"`
-	ModelID      string    `json:"model_id"`
-	Provider     string    `json:"provider"`
-	AgentID      string    `json:"agent_id"`
-	UserID       string    `json:"user_id"`
-	InputTokens  int       `json:"input_tokens"`
-	OutputTokens int       `json:"output_tokens"`
-	TotalTokens  int       `json:"total_tokens"`
-	CostUSD      float64   `json:"cost_usd"`
-	LatencyMs    int       `json:"latency_ms"`
-	Cached       bool      `json:"cached"`
-	Timestamp    time.Time `json:"timestamp"`
+	ID           string            `json:"id"`
+	ModelID      string            `json:"model_id"`
+	Provider     string            `json:"provider"`
+	AgentID      string            `json:"agent_id"`
+	UserID       string            `json:"user_id"`
+	InputTokens  int               `json:"input_tokens"`
+	OutputTokens int               `json:"output_tokens"`
+	TotalTokens  int               `json:"total_tokens"`
+	CostUSD      float64           `json:"cost_usd"`
+	Cost         *usageledger.Cost `json:"cost,omitempty"`
+	LatencyMs    int               `json:"latency_ms"`
+	Cached       bool              `json:"cached"`
+	Timestamp    time.Time         `json:"timestamp"`
 }
 
 // UsageSummary is a legacy LLM-only usage roll-up returned by GetUsageSummary.
 //
 // Deprecated: Use UsageLedgerSummary with Client.SummarizeUsage instead.
 type UsageSummary struct {
-	Provider     string  `json:"provider,omitempty"`
-	AgentID      string  `json:"agent_id,omitempty"`
-	ModelID      string  `json:"model_id,omitempty"`
-	Period       string  `json:"period"`
-	InputTokens  int64   `json:"input_tokens"`
-	OutputTokens int64   `json:"output_tokens"`
-	TotalTokens  int64   `json:"total_tokens"`
-	TotalCostUSD float64 `json:"total_cost_usd"`
-	RequestCount int64   `json:"request_count"`
-	CacheHits    int64   `json:"cache_hits"`
-	AvgLatencyMs float64 `json:"avg_latency_ms"`
+	Provider     string            `json:"provider,omitempty"`
+	AgentID      string            `json:"agent_id,omitempty"`
+	ModelID      string            `json:"model_id,omitempty"`
+	Period       string            `json:"period"`
+	InputTokens  int64             `json:"input_tokens"`
+	OutputTokens int64             `json:"output_tokens"`
+	TotalTokens  int64             `json:"total_tokens"`
+	TotalCostUSD float64           `json:"total_cost_usd"`
+	TotalCost    *usageledger.Cost `json:"total_cost,omitempty"`
+	RequestCount int64             `json:"request_count"`
+	CacheHits    int64             `json:"cache_hits"`
+	AvgLatencyMs float64           `json:"avg_latency_ms"`
 }
 
 type ProviderConfig struct {
@@ -767,6 +813,8 @@ type AuthSchemeInfo struct {
 type Delegation struct {
 	ReportedBy       string     `json:"reported_by,omitempty"`
 	ReportedAt       time.Time  `json:"reported_at"`
+	UpdatedBy        string     `json:"updated_by,omitempty"`
+	UpdatedAt        *time.Time `json:"updated_at,omitempty"`
 	CompletedAt      *time.Time `json:"completed_at,omitempty"`
 	Error            string     `json:"error,omitempty"`
 	TraceID          string     `json:"trace_id,omitempty"`
@@ -916,14 +964,22 @@ type SkillInvocation struct {
 	ParentSpanID string    `json:"parent_span_id,omitempty"`
 }
 
+// Skill invocation statuses. When RecordSkillInvocation omits Status, the API
+// assigns SkillStatusUnknown ("unknown"); passing "unknown" on input is refused.
+const (
+	SkillStatusUnknown = "unknown"
+	SkillStatusSuccess = "success"
+	SkillStatusFailed  = "failed"
+)
+
 // RecordSkillInvocationRequest is the body sent to POST /api/v1/skills/invocations.
 // It describes a reported invocation; recording it does not run the skill or
 // prove that it ran.
 //
 // Status is the reported outcome, "success" or "failed"; the API refuses any
-// other value with 400 INVALID_STATUS. An empty Status is omitted from the
-// body, and the API then records the invocation as "success", whatever
-// happened. Set Status to record the reported outcome.
+// other non-empty value (including "unknown") with 400 INVALID_STATUS. An empty
+// Status is omitted from the body, and the API records "unknown" so callers
+// cannot silently report unknown outcomes as success.
 type RecordSkillInvocationRequest struct {
 	StartedAt    time.Time `json:"started_at,omitempty"`
 	SpanID       string    `json:"span_id,omitempty"`
@@ -947,8 +1003,8 @@ func (c *Client) ListSkillServers(ctx context.Context) ([]SkillServerSummary, er
 
 // RecordSkillInvocation appends a reported skill invocation to the audit
 // history and returns the stored record. It does not run the skill. When
-// req.Status is empty the API records the invocation as "success"; the SDK
-// sends the request as given and does not refuse or fill in an empty Status.
+// req.Status is empty the API records "unknown"; the SDK sends the request as
+// given and does not refuse or fill in an empty Status.
 func (c *Client) RecordSkillInvocation(ctx context.Context, req *RecordSkillInvocationRequest) (*SkillInvocation, error) {
 	var inv SkillInvocation
 	err := c.do(ctx, "POST", "/api/v1/skills/invocations", req, &inv)
@@ -1006,15 +1062,18 @@ type DashboardStats struct {
 	LLMPlexInstances    int `json:"llmplex_instances"`
 	// DailyCostUSD, DailyTokens, DailyRequests and ToolCalls are null when
 	// unknown or unavailable (see UsageSource), never zero.
-	DailyCostUSD             *float64 `json:"daily_cost_usd"`
-	DailyTokens              *int64   `json:"daily_tokens"`
-	DailyRequests            *int64   `json:"daily_requests"`
-	DailyUnknownCostRecords  int64    `json:"daily_unknown_cost_records"`
-	DailyUnknownUsageRecords int64    `json:"daily_unknown_usage_records"`
-	UsageSource              string   `json:"usage_source"`
-	ToolCalls                *int64   `json:"tool_calls_24h"`
-	A2ADelegations           int64    `json:"a2a_delegations_24h"`
-	PolicyDenials            int64    `json:"policy_denials_24h"`
+	DailyCostUSD             *float64                `json:"daily_cost_usd"`
+	DailyCost                []usageledger.CostTotal `json:"daily_cost,omitempty"`
+	DailyTokens              *int64                  `json:"daily_tokens"`
+	DailyRequests            *int64                  `json:"daily_requests"`
+	DailyUsageTruncated      bool                    `json:"daily_usage_truncated,omitempty"`
+	DailyUnknownCostRecords  int64                   `json:"daily_unknown_cost_records"`
+	DailyUnknownUsageRecords int64                   `json:"daily_unknown_usage_records"`
+	UsageSource              string                  `json:"usage_source"`
+	ToolCalls                *int64                  `json:"tool_calls_24h"`
+	DelegationsRecordedTotal int64                   `json:"delegations_recorded_total"`
+	A2ADelegations           int64                   `json:"a2a_delegations_24h"`
+	PolicyDenials            int64                   `json:"policy_denials_24h"`
 }
 
 type PolicyDenial struct {
@@ -1040,22 +1099,35 @@ func (c *Client) GetDashboardStats(ctx context.Context) (*DashboardStats, error)
 
 // ListPolicyDenials returns the most recent policy denials, as many as the
 // API's default page holds (50). Use ListPolicyDenialsWithOptions for another
-// limit.
+// limit or ListPolicyDenialsPage for cursor pagination.
 func (c *Client) ListPolicyDenials(ctx context.Context) ([]PolicyDenial, error) {
 	return c.ListPolicyDenialsWithOptions(ctx, ListPolicyDenialsOptions{})
 }
 
-// ListPolicyDenialsOptions bounds ListPolicyDenialsWithOptions.
+// ListPolicyDenialsOptions bounds ListPolicyDenialsWithOptions and ListPolicyDenialsPage.
 type ListPolicyDenialsOptions struct {
 	// Limit is how many of the most recent denials to return, 1 to 1000.
 	// Zero leaves the API's default (50).
-	Limit int
+	Limit  int
+	Cursor string
+}
+
+// PolicyDenialsPage is a cursor-paginated page from GET /api/v1/dashboard/denials.
+type PolicyDenialsPage struct {
+	Denials    []PolicyDenial `json:"denials"`
+	NextCursor string         `json:"next_cursor,omitempty"`
 }
 
 // ListPolicyDenialsWithOptions returns the most recent policy denials, newest
-// first. The API has no cursor for this list: a result as long as the limit
-// may have older denials beyond it.
+// first. Use ListPolicyDenialsPage to page through older denials with NextCursor.
 func (c *Client) ListPolicyDenialsWithOptions(ctx context.Context, opts ListPolicyDenialsOptions) ([]PolicyDenial, error) {
+	if opts.Cursor != "" {
+		page, err := c.ListPolicyDenialsPage(ctx, opts)
+		if err != nil {
+			return nil, err
+		}
+		return page.Denials, nil
+	}
 	path := "/api/v1/dashboard/denials"
 	if opts.Limit != 0 {
 		if opts.Limit < 1 || opts.Limit > 1000 {
@@ -1066,6 +1138,26 @@ func (c *Client) ListPolicyDenialsWithOptions(ctx context.Context, opts ListPoli
 	var list []PolicyDenial
 	err := c.do(ctx, "GET", path, nil, &list)
 	return list, err
+}
+
+// ListPolicyDenialsPage returns one cursor-paginated page of policy denials.
+func (c *Client) ListPolicyDenialsPage(ctx context.Context, opts ListPolicyDenialsOptions) (*PolicyDenialsPage, error) {
+	if opts.Limit != 0 && (opts.Limit < 1 || opts.Limit > 1000) {
+		return nil, inputErr("limit must be between 1 and 1000")
+	}
+	q := url.Values{}
+	q.Set("cursor", opts.Cursor)
+	if opts.Limit > 0 {
+		q.Set("limit", strconv.Itoa(opts.Limit))
+	}
+	var page PolicyDenialsPage
+	if err := c.do(ctx, http.MethodGet, "/api/v1/dashboard/denials?"+q.Encode(), nil, &page); err != nil {
+		return nil, err
+	}
+	if page.Denials == nil {
+		page.Denials = []PolicyDenial{}
+	}
+	return &page, nil
 }
 
 // RecordPolicyDenial records a new policy denial (admin). The server assigns
@@ -1127,25 +1219,26 @@ func (c *Client) Health(ctx context.Context) error {
 
 // ExecutionRun is the projected per-run summary returned by /api/v1/runs.
 type ExecutionRun struct {
-	RunID            string     `json:"run_id"`
-	TenantID         string     `json:"tenant_id"`
-	AgentID          string     `json:"agent_id"`
-	Plane            string     `json:"plane"`
-	Actor            string     `json:"actor"`
-	Subject          string     `json:"subject"`
-	AIPlexInstanceID string     `json:"aiplex_instance_id,omitempty"`
-	Status           string     `json:"status"`
-	StartedAt        time.Time  `json:"started_at"`
-	EndedAt          *time.Time `json:"ended_at,omitempty"`
-	DecisionsCount   int64      `json:"decisions_count"`
-	EffectsCount     int64      `json:"effects_count"`
-	UnknownEffects   int64      `json:"unknown_effects"`
-	Obligations      int64      `json:"obligations"`
-	PolicyViolations int64      `json:"policy_violations"`
-	BudgetUSDCharged float64    `json:"budget_usd_charged"`
-	Compacted        bool       `json:"compacted"`
-	CompactedAt      *time.Time `json:"compacted_at,omitempty"`
-	RetainedUntil    *time.Time `json:"retained_until,omitempty"`
+	RunID            string            `json:"run_id"`
+	TenantID         string            `json:"tenant_id"`
+	AgentID          string            `json:"agent_id"`
+	Plane            string            `json:"plane"`
+	Actor            string            `json:"actor"`
+	Subject          string            `json:"subject"`
+	AIPlexInstanceID string            `json:"aiplex_instance_id,omitempty"`
+	Status           string            `json:"status"`
+	StartedAt        time.Time         `json:"started_at"`
+	EndedAt          *time.Time        `json:"ended_at,omitempty"`
+	DecisionsCount   int64             `json:"decisions_count"`
+	EffectsCount     int64             `json:"effects_count"`
+	UnknownEffects   int64             `json:"unknown_effects"`
+	Obligations      int64             `json:"obligations"`
+	PolicyViolations int64             `json:"policy_violations"`
+	BudgetUSDCharged float64           `json:"budget_usd_charged"`
+	BudgetCharged    *usageledger.Cost `json:"budget_charged,omitempty"`
+	Compacted        bool              `json:"compacted"`
+	CompactedAt      *time.Time        `json:"compacted_at,omitempty"`
+	RetainedUntil    *time.Time        `json:"retained_until,omitempty"`
 }
 
 // ExecutionEvent is one journaled row in a run's timeline.
@@ -1186,29 +1279,15 @@ type ListRunsOpts struct {
 	HasUnknownEffects bool
 	HasObligations    bool
 	Limit             int
+	Cursor            string
 }
 
 // ListRuns returns the most recent runs matching opts.
+// Use ListRunsPage to observe scanned/truncated/next_cursor metadata (H4).
 func (c *Client) ListRuns(ctx context.Context, opts ListRunsOpts) ([]ExecutionRun, error) {
-	q := url.Values{}
-	if opts.TenantID != "" {
-		q.Set("tenant_id", opts.TenantID)
-	}
-	if opts.AgentID != "" {
-		q.Set("agent_id", opts.AgentID)
-	}
-	if opts.HasUnknownEffects {
-		q.Set("has_unknown_effects", "true")
-	}
-	if opts.HasObligations {
-		q.Set("has_obligations", "true")
-	}
-	if opts.Limit > 0 {
-		q.Set("limit", fmt.Sprintf("%d", opts.Limit))
-	}
-	path := "/api/v1/runs"
-	if s := q.Encode(); s != "" {
-		path += "?" + s
+	path, err := buildRunsListPath(opts)
+	if err != nil {
+		return nil, err
 	}
 	var resp struct {
 		Runs []ExecutionRun `json:"runs"`
@@ -1277,33 +1356,40 @@ func (c *Client) ListRunOperatorAudit(ctx context.Context, runID string) ([]Oper
 
 // Operator actions — each returns nil on 202 Accepted.
 
-func (c *Client) RedriveRun(ctx context.Context, runID string) error {
-	return c.do(ctx, "POST", "/api/v1/runs/"+url.PathEscape(runID)+"/redrive", struct{}{}, nil)
+func (c *Client) doRunAction(ctx context.Context, runID, action string, body any, opts []RunActionOptions) error {
+	headers, err := runActionHeaders(opts)
+	if err != nil {
+		return err
+	}
+	return c.doWithHeaders(ctx, http.MethodPost, "/api/v1/runs/"+url.PathEscape(runID)+"/"+action, body, nil, headers)
 }
 
-func (c *Client) ReconcileRun(ctx context.Context, runID string) error {
-	return c.do(ctx, "POST", "/api/v1/runs/"+url.PathEscape(runID)+"/reconcile", struct{}{}, nil)
+func (c *Client) RedriveRun(ctx context.Context, runID string, opts ...RunActionOptions) error {
+	return c.doRunAction(ctx, runID, "redrive", struct{}{}, opts)
 }
 
-func (c *Client) CancelRun(ctx context.Context, runID, reason string) error {
-	return c.do(ctx, "POST", "/api/v1/runs/"+url.PathEscape(runID)+"/cancel",
-		map[string]string{"reason": reason}, nil)
+func (c *Client) ReconcileRun(ctx context.Context, runID string, opts ...RunActionOptions) error {
+	return c.doRunAction(ctx, runID, "reconcile", struct{}{}, opts)
 }
 
-func (c *Client) SignalRun(ctx context.Context, runID, gateName, resolutionJSON string) error {
+func (c *Client) CancelRun(ctx context.Context, runID, reason string, opts ...RunActionOptions) error {
+	return c.doRunAction(ctx, runID, "cancel", map[string]string{"reason": reason}, opts)
+}
+
+func (c *Client) SignalRun(ctx context.Context, runID, gateName, resolutionJSON string, opts ...RunActionOptions) error {
 	body := map[string]string{"gate_name": gateName, "resolution_json": resolutionJSON}
-	return c.do(ctx, "POST", "/api/v1/runs/"+url.PathEscape(runID)+"/signal", body, nil)
+	return c.doRunAction(ctx, runID, "signal", body, opts)
 }
 
-func (c *Client) CompensateRun(ctx context.Context, runID string) error {
-	return c.do(ctx, "POST", "/api/v1/runs/"+url.PathEscape(runID)+"/compensate", struct{}{}, nil)
+func (c *Client) CompensateRun(ctx context.Context, runID string, opts ...RunActionOptions) error {
+	return c.doRunAction(ctx, runID, "compensate", struct{}{}, opts)
 }
 
 // CompactRun triggers an out-of-band compaction of a settled run. The
 // scheduled retention reactor handles the policy-driven path; this is
 // the manual override for ops who want to free payload bytes early.
-func (c *Client) CompactRun(ctx context.Context, runID string) error {
-	return c.do(ctx, "POST", "/api/v1/runs/"+url.PathEscape(runID)+"/compact", struct{}{}, nil)
+func (c *Client) CompactRun(ctx context.Context, runID string, opts ...RunActionOptions) error {
+	return c.doRunAction(ctx, runID, "compact", struct{}{}, opts)
 }
 
 // Explicit revision methods preserve a selection made by an earlier read.

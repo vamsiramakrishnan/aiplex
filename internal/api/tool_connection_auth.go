@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
-	"sync"
 	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/internal/auth"
@@ -36,8 +35,6 @@ const toolAnnotationsKind = "tool-annotations"
 // toolAnnotationTTL bounds how long an observed readOnlyHint authorizes calls
 // on a read_only connection before a fresh tools/list is required.
 const toolAnnotationTTL = 24 * time.Hour
-
-var toolCredentialsMu sync.Mutex
 
 // validateToolAuth checks the auth and tools blocks of a saved connection.
 func (h *ConnectedHandler) validateToolAuth(ctx context.Context, tenant string, c ToolConnection) error {
@@ -150,8 +147,8 @@ func (h *ConnectedHandler) connectionAuthConfiguration(tenant string, connection
 // toolCredentials returns the configured provider or a default bound to the
 // outbound endpoint policy with no secret storage and no ID-token source.
 func (h *ConnectedHandler) toolCredentials() (*toolcredential.Provider, error) {
-	toolCredentialsMu.Lock()
-	defer toolCredentialsMu.Unlock()
+	h.toolCredentialsMu.Lock()
+	defer h.toolCredentialsMu.Unlock()
 	if h.ToolCredentials != nil {
 		return h.ToolCredentials, nil
 	}
@@ -340,8 +337,13 @@ func (a toolAnnotations) names() map[string]bool {
 	return names
 }
 
-// toolAnnotationClock is the clock for annotation ages; tests replace it.
-var toolAnnotationClock = time.Now
+// annotationNow returns the configured clock or time.Now.
+func (h *ConnectedHandler) annotationNow() time.Time {
+	if h != nil && h.toolAnnotationClock != nil {
+		return h.toolAnnotationClock()
+	}
+	return time.Now()
+}
 
 // observedAt is when the tool's hint was seen, or false when it has no
 // recorded observation.
@@ -365,7 +367,7 @@ func (h *ConnectedHandler) readOnlyHint(ctx context.Context, tenant string, reco
 		return false, false
 	}
 	var annotations toolAnnotations
-	if json.Unmarshal(saved.Spec, &annotations) != nil || annotations.ConnectionID != record.ID || annotations.Revision != record.Revision || !annotations.fresh(name, toolAnnotationClock()) {
+	if json.Unmarshal(saved.Spec, &annotations) != nil || annotations.ConnectionID != record.ID || annotations.Revision != record.Revision || !annotations.fresh(name, h.annotationNow()) {
 		return false, false
 	}
 	value, ok := annotations.ReadOnly[name]
@@ -375,7 +377,7 @@ func (h *ConnectedHandler) readOnlyHint(ctx context.Context, tenant string, reco
 // observeAnnotations merges explicit readOnlyHint values for configured tools.
 // Writes are best effort: a lost write leaves the hint unknown (fail closed).
 func (h *ConnectedHandler) observeAnnotations(ctx context.Context, tenant string, record resources.Record, allowed map[string]bool, tools []toolexec.ListedTool) {
-	now := toolAnnotationClock().UTC()
+	now := h.annotationNow().UTC()
 	next := toolAnnotations{ConnectionID: record.ID, Revision: record.Revision, ObservedAt: now, ObservedBy: map[string]time.Time{}, ReadOnly: map[string]bool{}, Destructive: map[string]bool{}, Idempotent: map[string]bool{}, OpenWorld: map[string]bool{}}
 	expected := uint64(0)
 	if saved, err := h.Store.Get(ctx, tenant, toolAnnotationsKind, record.ID); err == nil {

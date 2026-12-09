@@ -402,4 +402,3 @@ func TestBudgetsMultiWireTariffCoversAllSeededModelsAndTools(t *testing.T) {
 		t.Fatalf("multi-wire status: %v", st)
 	}
 }
-

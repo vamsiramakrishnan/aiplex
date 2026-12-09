@@ -287,9 +287,9 @@ func TestNewReadOnlyToolsFallbacksHintsAndSecretScrubbing(t *testing.T) {
 		w.WriteHeader(http.StatusForbidden)
 		_, _ = w.Write([]byte(`{"code":"FORBIDDEN","message":"operator role required"}`))
 	})
-	mux.HandleFunc("/api/v1/access-points", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/api/v1/access-points/", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`[{"id":"local","display_name":"Local","endpoints":[{"kind":"models","url":"http://127.0.0.1:8080/ap/local/v1/models"}]}]`))
+		_, _ = w.Write([]byte(`{"records":[{"id":"local","display_name":"Local","endpoints":[{"kind":"models","url":"http://127.0.0.1:8080/ap/local/v1/models"}]}],"scanned":1}`))
 	})
 	mux.HandleFunc("/api/v1/budgets", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
@@ -802,5 +802,297 @@ func TestParseSinceRejectsOverflowingDays(t *testing.T) {
 		if _, err := parseSince(raw, now); err == nil {
 			t.Errorf("parseSince(%q) succeeded, want overflow rejection error", raw)
 		}
+	}
+}
+
+func TestListAccessPointsPaginationAndWhoamiDescription(t *testing.T) {
+	var seenOverviewQueries, seenCallerQueries []string
+	forbidOverview := false
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/overview/access-points", func(w http.ResponseWriter, r *http.Request) {
+		if forbidOverview {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"code":"FORBIDDEN","message":"operator role required"}`))
+			return
+		}
+		seenOverviewQueries = append(seenOverviewQueries, r.URL.RawQuery)
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Query().Get("cursor") == "op-page-2" {
+			_, _ = w.Write([]byte(`{"access_points":[{"id":"ap-b","caller_kinds":["user"],"counts":{"models":1,"tools":0,"skills":0},"quota_coverage":{"state":"none","detail":""}}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"access_points":[{"id":"ap-a","caller_kinds":["user"],"counts":{"models":1,"tools":0,"skills":0},"quota_coverage":{"state":"none","detail":""}}],"next_cursor":"op-page-2"}`))
+	})
+	mux.HandleFunc("/api/v1/access-points/", func(w http.ResponseWriter, r *http.Request) {
+		seenCallerQueries = append(seenCallerQueries, r.URL.RawQuery)
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Query().Get("cursor") == "caller-page-2" {
+			_, _ = w.Write([]byte(`{"records":[{"id":"ap-2","endpoints":[{"kind":"mcp","url":"https://gw.example/ap/ap-2/mcp"}]}],"scanned":2}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"records":[{"id":"ap-1","endpoints":[{"kind":"mcp","url":"https://gw.example/ap/ap-1/mcp"}]}],"next_cursor":"caller-page-2","scanned":1}`))
+	})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	s := &Server{Client: aiplex.NewClient(ts.URL, aiplex.WithToken(secret)), Version: "test", Secrets: []string{secret}}
+	res := roundTrip(t, s,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_access_points","arguments":{"limit":1}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_access_points","arguments":{"limit":1,"cursor":"op-page-2"}}}`,
+	)
+	listed := res[0]["result"].(map[string]any)["tools"].([]any)
+	byName := map[string]map[string]any{}
+	for _, raw := range listed {
+		tl := raw.(map[string]any)
+		byName[tl["name"].(string)] = tl
+	}
+	whoDesc := strings.ToLower(byName["whoami"]["description"].(string))
+	for _, want := range []string{"tenant", "delegated actor", "oauth client"} {
+		if !strings.Contains(whoDesc, want) {
+			t.Errorf("whoami description missing %q: %q", want, whoDesc)
+		}
+	}
+	apProps := byName["list_access_points"]["inputSchema"].(map[string]any)["properties"].(map[string]any)
+	if _, ok := apProps["cursor"]; !ok {
+		t.Fatal("list_access_points schema missing cursor property")
+	}
+	page1 := res[1]["result"].(map[string]any)["structuredContent"].(map[string]any)
+	if page1["next_cursor"] != "op-page-2" {
+		t.Fatalf("operator page 1 missing next_cursor: %+v", page1)
+	}
+	page2 := res[2]["result"].(map[string]any)["structuredContent"].(map[string]any)
+	if _, hasNext := page2["next_cursor"]; hasNext {
+		t.Fatalf("operator page 2 should not have next_cursor: %+v", page2)
+	}
+	if len(seenOverviewQueries) != 2 || !strings.Contains(seenOverviewQueries[1], "cursor=op-page-2") {
+		t.Fatalf("overview queries = %v", seenOverviewQueries)
+	}
+
+	// Non-operator caller-scoped pagination.
+	forbidOverview = true
+	resCaller := roundTrip(t, s,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_access_points","arguments":{"limit":1}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_access_points","arguments":{"limit":1,"cursor":"caller-page-2"}}}`,
+	)
+	cPage1 := resCaller[0]["result"].(map[string]any)["structuredContent"].(map[string]any)
+	if cPage1["caller_scoped"] != true || cPage1["next_cursor"] != "caller-page-2" {
+		t.Fatalf("caller page 1 unexpected: %+v", cPage1)
+	}
+	cPage2 := resCaller[1]["result"].(map[string]any)["structuredContent"].(map[string]any)
+	if cPage2["caller_scoped"] != true || cPage2["access_points"].([]any)[0].(map[string]any)["id"] != "ap-2" {
+		t.Fatalf("caller page 2 unexpected: %+v", cPage2)
+	}
+	if len(seenCallerQueries) != 2 || !strings.Contains(seenCallerQueries[1], "cursor=caller-page-2") {
+		t.Fatalf("caller queries = %v", seenCallerQueries)
+	}
+}
+
+func TestExpandedReadOnlyPlaneToolsAndResources(t *testing.T) {
+	var auditQuery, runsQuery, delegationsQuery, denialsQuery, toolsQuery, surfacesQuery, marketQuery string
+	forbidTenants := false
+	failAudit := false
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/iam/whoami", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"identity":{"principal_id":"ops-1","actor_id":"agent-1","client_id":"cli-1"},"tenant_id":"acme","roles":["admin"],"scopes":[]}`))
+	})
+	mux.HandleFunc("/api/v1/audit", func(w http.ResponseWriter, r *http.Request) {
+		auditQuery = r.URL.RawQuery
+		if failAudit {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"code":"AUDIT_UNAVAILABLE","message":"audit store offline"}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"events":[{"id":"aud-1","tenant_id":"acme","action":"put","resource_kind":"access-point","resource_id":"ide","path":"/api/v1/access-points/` + secret + `","status_code":200}],"next_cursor":"aud-cur-2"}`))
+	})
+	mux.HandleFunc("/api/v1/alerts/webhooks", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"webhooks":[{"id":"wh-ops","revision":3,"spec":{"id":"wh-ops","url":"https://hooks.example/aiplex","events":["budget.exhausted"],"signing_secret_ref":"hook-hmac-key"}}]}`))
+	})
+	mux.HandleFunc("/api/v1/runs", func(w http.ResponseWriter, r *http.Request) {
+		runsQuery = r.URL.RawQuery
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"runs":[{"run_id":"run-42","tenant_id":"acme","agent_id":"coder","status":"terminal","has_unknown_effects":true}],"scanned":10,"truncated":true,"next_cursor":"run-cur-2"}`))
+	})
+	mux.HandleFunc("/api/v1/runs/run-42", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"run_id":"run-42","tenant_id":"acme","agent_id":"coder","status":"terminal","has_unknown_effects":true}`))
+	})
+	mux.HandleFunc("/api/v1/tenants", func(w http.ResponseWriter, r *http.Request) {
+		if forbidTenants {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"code":"FORBIDDEN","message":"deployment admin required"}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"tenants":[{"id":"acme","revision":2,"registered":true,"is_home":true,"spec":{"id":"acme","display_name":"Acme"},"counts":{"access_points":2}}],"tenancy_mode":"multi","home_tenant":"acme"}`))
+	})
+	mux.HandleFunc("/api/v1/tenant", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"tenant":{"id":"acme","revision":2,"registered":true,"is_home":true,"spec":{"id":"acme"},"counts":{"access_points":2}},"tenancy_mode":"multi","home_tenant":"acme"}`))
+	})
+	mux.HandleFunc("/api/v1/mcp/connections/", func(w http.ResponseWriter, r *http.Request) {
+		toolsQuery = r.URL.RawQuery
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"records":[{"tenant_id":"acme","kind":"tool-connection","id":"github","revision":4,"spec":{"id":"github","resource_url":"https://mcp.github.example"}}],"next_cursor":"tc-2","scanned":1}`))
+	})
+	mux.HandleFunc("/api/v1/a2a/delegations", func(w http.ResponseWriter, r *http.Request) {
+		delegationsQuery = r.URL.RawQuery
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"delegations":[{"id":"del-1","caller_agent_id":"planner","target_agent_id":"coder","status":"completed"}],"next_cursor":"del-2"}`))
+	})
+	mux.HandleFunc("/api/v1/llm/surfaces/", func(w http.ResponseWriter, r *http.Request) {
+		surfacesQuery = r.URL.RawQuery
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"records":[{"tenant_id":"acme","kind":"model-surface","id":"anthropic-prod","revision":2,"spec":{"id":"anthropic-prod","provider":"anthropic"}}],"next_cursor":"ms-2","scanned":1}`))
+	})
+	mux.HandleFunc("/api/v1/dashboard/denials", func(w http.ResponseWriter, r *http.Request) {
+		denialsQuery = r.URL.RawQuery
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"denials":[{"id":"den-1","agent_id":"coder","action":"tools/call","reason":"policy deny"}],"next_cursor":"den-2"}`))
+	})
+	mux.HandleFunc("/api/v1/marketplace", func(w http.ResponseWriter, r *http.Request) {
+		marketQuery = r.URL.RawQuery
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"entries":[{"id":"anthropic-prod","plane":"model","resource_kind":"model-surface","name":"Anthropic Prod","owner":{},"visibility":"tenant","trust_tier":"trusted"}],"total":1,"limit":10,"offset":0}`))
+	})
+	mux.HandleFunc("/api/v1/overview/access-points", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_points":[{"id":"ide","caller_kinds":["user"],"counts":{"models":1,"tools":0,"skills":1},"quota_coverage":{"state":"none","detail":""}}]}`))
+	})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	s := &Server{Client: aiplex.NewClient(ts.URL, aiplex.WithToken(secret)), Version: "test", Secrets: []string{secret}}
+	res := roundTrip(t, s,
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}`,
+		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`,
+		`{"jsonrpc":"2.0","id":3,"method":"resources/list"}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"list_audit_events","arguments":{"resource_kind":"access-point","status_code":200,"limit":10,"cursor":"aud-cur-1"}}}`,
+		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"list_alert_webhooks","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"list_runs","arguments":{"agent_id":"coder","has_unknown_effects":true,"limit":10,"cursor":"run-cur-1"}}}`,
+		`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"get_run","arguments":{"run_id":"run-42"}}}`,
+		`{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"list_tenants","arguments":{"query":"ac"}}}`,
+		`{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"list_tool_connections","arguments":{"limit":5,"cursor":"tc-1"}}}`,
+		`{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"list_delegations","arguments":{"agent_id":"planner","limit":10,"cursor":"del-1"}}}`,
+		`{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"list_model_surfaces","arguments":{"limit":5,"cursor":"ms-1"}}}`,
+		`{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"list_policy_denials","arguments":{"limit":10,"cursor":"den-1"}}}`,
+		`{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"search_marketplace","arguments":{"plane":"model","limit":10}}}`,
+		`{"jsonrpc":"2.0","id":14,"method":"resources/read","params":{"uri":"aiplex://access-points"}}`,
+	)
+
+	// 1. Capabilities advertise both tools and resources.
+	caps := res[0]["result"].(map[string]any)["capabilities"].(map[string]any)
+	if _, ok := caps["tools"]; !ok {
+		t.Fatal("initialize missing tools capability")
+	}
+	if _, ok := caps["resources"]; !ok {
+		t.Fatal("initialize missing resources capability")
+	}
+
+	// 2. All 27 tools listed with read-only annotations and additionalProperties=false.
+	listedTools := res[1]["result"].(map[string]any)["tools"].([]any)
+	byName := map[string]map[string]any{}
+	for _, raw := range listedTools {
+		tl := raw.(map[string]any)
+		byName[tl["name"].(string)] = tl
+		ann := tl["annotations"].(map[string]any)
+		if ann["readOnlyHint"] != true || ann["destructiveHint"] != false || ann["idempotentHint"] != true || ann["openWorldHint"] != false {
+			t.Fatalf("tool %v has unexpected annotations: %+v", tl["name"], ann)
+		}
+		if tl["inputSchema"].(map[string]any)["additionalProperties"] != false {
+			t.Fatalf("tool %v must set additionalProperties=false", tl["name"])
+		}
+	}
+	if len(byName) != 27 {
+		t.Fatalf("expected 27 read-only tools, got %d", len(byName))
+	}
+	newToolNames := []string{
+		"list_audit_events", "list_alert_webhooks", "list_runs", "get_run",
+		"list_tenants", "list_tool_connections", "list_delegations",
+		"list_model_surfaces", "list_policy_denials",
+	}
+	for _, want := range newToolNames {
+		if _, ok := byName[want]; !ok {
+			t.Fatalf("missing new tool %q in tools/list", want)
+		}
+	}
+	// list_runs must never expose caller-controlled tenant_id override.
+	runProps := byName["list_runs"]["inputSchema"].(map[string]any)["properties"].(map[string]any)
+	if _, hasTenant := runProps["tenant_id"]; hasTenant {
+		t.Fatal("list_runs must not accept caller-controlled tenant_id")
+	}
+
+	// 3. Resources list contains the 3 canonical resources.
+	listedRes := res[2]["result"].(map[string]any)["resources"].([]any)
+	if len(listedRes) != 3 {
+		t.Fatalf("expected 3 resources, got %d: %+v", len(listedRes), listedRes)
+	}
+
+	// 4. Every tool call succeeded and scrubbed secrets.
+	for i := 3; i <= 12; i++ {
+		callRes := res[i]["result"].(map[string]any)
+		if callRes["isError"] == true {
+			t.Fatalf("tool call index %d failed: %+v", i, callRes)
+		}
+	}
+	auditBytes, _ := json.Marshal(res[3]["result"])
+	if strings.Contains(string(auditBytes), secret) || !strings.Contains(string(auditBytes), "[redacted]") {
+		t.Fatalf("list_audit_events leaked secret: %s", auditBytes)
+	}
+	if !strings.Contains(auditQuery, "resource_kind=access-point") || !strings.Contains(auditQuery, "cursor=aud-cur-1") || !strings.Contains(auditQuery, "status_code=200") {
+		t.Errorf("unexpected auditQuery: %q", auditQuery)
+	}
+	if !strings.Contains(runsQuery, "agent_id=coder") || !strings.Contains(runsQuery, "has_unknown_effects=true") || !strings.Contains(runsQuery, "cursor=run-cur-1") {
+		t.Errorf("unexpected runsQuery: %q", runsQuery)
+	}
+	if !strings.Contains(toolsQuery, "limit=5") || !strings.Contains(toolsQuery, "cursor=tc-1") {
+		t.Errorf("unexpected toolsQuery: %q", toolsQuery)
+	}
+	if !strings.Contains(delegationsQuery, "agent_id=planner") || !strings.Contains(delegationsQuery, "cursor=del-1") {
+		t.Errorf("unexpected delegationsQuery: %q", delegationsQuery)
+	}
+	if !strings.Contains(surfacesQuery, "limit=5") || !strings.Contains(surfacesQuery, "cursor=ms-1") {
+		t.Errorf("unexpected surfacesQuery: %q", surfacesQuery)
+	}
+	if !strings.Contains(denialsQuery, "limit=10") || !strings.Contains(denialsQuery, "cursor=den-1") {
+		t.Errorf("unexpected denialsQuery: %q", denialsQuery)
+	}
+	if !strings.Contains(marketQuery, "plane=model") {
+		t.Errorf("unexpected marketQuery: %q", marketQuery)
+	}
+
+	// 5. Resource read returned access points JSON.
+	readRes := res[13]["result"].(map[string]any)
+	contents := readRes["contents"].([]any)
+	if len(contents) != 1 || !strings.Contains(contents[0].(map[string]any)["text"].(string), `"ide"`) {
+		t.Fatalf("unexpected resources/read result: %+v", readRes)
+	}
+
+	// 6. Fail-closed checks: list_tenants falls back to CurrentTenant on 403 without query, refuses with query, and list_audit_events fails closed on 503.
+	forbidTenants = true
+	failAudit = true
+	resFail := roundTrip(t, s,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_tenants","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_tenants","arguments":{"query":"other"}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_audit_events","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"get_run","arguments":{}}}`,
+	)
+	tenantFallback := resFail[0]["result"].(map[string]any)["structuredContent"].(map[string]any)
+	if tenantFallback["caller_scoped"] != true {
+		t.Fatalf("list_tenants non-admin fallback expected caller_scoped=true: %+v", tenantFallback)
+	}
+	if resFail[1]["result"].(map[string]any)["isError"] != true {
+		t.Fatalf("list_tenants with query on 403 must fail closed: %+v", resFail[1])
+	}
+	if resFail[2]["result"].(map[string]any)["isError"] != true {
+		t.Fatalf("list_audit_events on 503 must fail closed: %+v", resFail[2])
+	}
+	if resFail[3]["result"].(map[string]any)["isError"] != true {
+		t.Fatalf("get_run without run_id must return tool error: %+v", resFail[3])
 	}
 }

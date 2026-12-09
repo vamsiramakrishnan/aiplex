@@ -15,6 +15,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -467,4 +468,219 @@ func TestGeminiDeveloperLiveRelayRefusesTokenMetering(t *testing.T) {
 	if dials != 0 || credentials != 0 || prepares != 0 || admits != 0 || len(lease.observations) != 0 || len(lease.results) != 0 {
 		t.Fatalf("refused session reached: dials=%d credentials=%d prepares=%d admits=%d observations=%d results=%d", dials, credentials, prepares, admits, len(lease.observations), len(lease.results))
 	}
+}
+
+func TestLiveSetupResumptionRejectsCaseVariantSmuggling(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	defer server.Close()
+
+	ownership := newOwnership()
+	owner := Owner{"tenant", "alice", "native"}
+	if err := ownership.Bind(context.Background(), owner, Resource{"live-session", "owned-h"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ownership.Bind(context.Background(), Owner{"tenant", "mallory", "native"}, Resource{"live-session", "foreign-h"}); err != nil {
+		t.Fatal(err)
+	}
+
+	g, err := NewGateway(surface(t, server.URL, "live.connect"), options(t, server.URL, ownership))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cases := map[string]string{
+		"model+MODEL allowlist bypass":     `{"setup":{"model":"model-a","MODEL":"forbidden-model"}}`,
+		"MODEL+model allowlist bypass":     `{"setup":{"MODEL":"model-a","model":"forbidden-model"}}`,
+		"single MODEL":                     `{"setup":{"MODEL":"model-a"}}`,
+		"single SETUP":                     `{"SETUP":{"model":"model-a"}}`,
+		"setup+SETUP":                      `{"setup":{"model":"model-a"},"SETUP":{"model":"model-b"}}`,
+		"handle+HANDLE hijack":             `{"setup":{"model":"model-a","sessionResumption":{"handle":"owned-h","HANDLE":"foreign-h"}}}`,
+		"HANDLE+handle hijack":             `{"setup":{"model":"model-a","sessionResumption":{"HANDLE":"owned-h","handle":"foreign-h"}}}`,
+		"single HANDLE":                    `{"setup":{"model":"model-a","sessionResumption":{"HANDLE":"foreign-h"}}}`,
+		"snake_case foreign handle":        `{"setup":{"model":"model-a","session_resumption":{"handle":"foreign-h"}}}`,
+		"camel+snake sessionResumption":    `{"setup":{"model":"model-a","sessionResumption":{"handle":"owned-h"},"session_resumption":{"handle":"foreign-h"}}}`,
+		"case-variant SESSIONRESUMPTION":   `{"setup":{"model":"model-a","SESSIONRESUMPTION":{"handle":"foreign-h"}}}`,
+		"case-variant SESSION_RESUMPTION":  `{"setup":{"model":"model-a","SESSION_RESUMPTION":{"handle":"foreign-h"}}}`,
+		"nested case-variant inside setup": `{"setup":{"model":"model-a","SessionResumption":{"Handle":"foreign-h"}}}`,
+	}
+	for name, payload := range cases {
+		t.Run("validate_"+name, func(t *testing.T) {
+			if meta, resumed, err := g.validateLiveSetupResumption(context.Background(), owner, []byte(payload)); err == nil {
+				t.Fatalf("%s: accepted smuggled setup (meta=%+v resumed=%v)", name, meta, resumed)
+			}
+		})
+	}
+
+	// Token-metered session cannot bypass !resumed check via snake_case session_resumption or HANDLE.
+	sToken := surface(t, server.URL, "live.connect")
+	sToken.WebSocket = &WebSocketSessions{Metering: SessionMeteringToken, TokenAllowance: MinTokenAllowance}
+	var prepares int
+	dialer := &captureLiveDialer{}
+	opts := options(t, server.URL, ownership)
+	opts.Execution = ExecutionPreparerFunc(func(context.Context, ExecutionRequest) (execution.Lease, error) {
+		prepares++
+		return &collectingLease{profile: "live-allowance"}, nil
+	})
+	opts.LiveDialer = dialer
+	gToken, err := NewGateway(sToken, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, setupPayload := range []string{
+		`{"setup":{"model":"model-a","session_resumption":{"handle":"owned-h"}}}`,
+		`{"setup":{"model":"model-a","sessionResumption":{"HANDLE":"owned-h"}}}`,
+		`{"setup":{"model":"model-a","MODEL":"forbidden"}}`,
+	} {
+		conn, _, err := dialGateway(t, gToken, "/ws/google.cloud.aiplatform.v1.LlmBidiService/BidiGenerateContent", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = conn.WriteMessage(websocket.TextMessage, []byte(setupPayload))
+		var closeErr *websocket.CloseError
+		if err = drain(conn); !errors.As(err, &closeErr) || closeErr.Code != websocket.ClosePolicyViolation {
+			t.Fatalf("expected policy close for %s, got %v", setupPayload, err)
+		}
+	}
+	dialer.mu.Lock()
+	dialURL := dialer.dialURL
+	dialer.mu.Unlock()
+	if dialURL != "" || prepares != 0 {
+		t.Fatalf("smuggled setup reached dial/prepare: dialURL=%q prepares=%d", dialURL, prepares)
+	}
+}
+
+func TestLiveTokenMeteredPreConnectAuthAndDialFailuresAreNotSent(t *testing.T) {
+	setup := `{"setup":{"model":"model-a"}}`
+	path := "/ws/google.cloud.aiplatform.v1.LlmBidiService/BidiGenerateContent"
+
+	for _, tc := range []struct {
+		name         string
+		tokenErr     error
+		revokeOnAuth bool
+		dialErr      bool
+		wantClaims   int
+		wantAborts   int
+		wantResults  int
+		wantNotSent  bool
+		wantClose    int
+	}{
+		{
+			name:        "credential error before connect",
+			tokenErr:    errors.New("secret backend unavailable"),
+			wantClaims:  0,
+			wantAborts:  0,
+			wantResults: 1,
+			wantNotSent: true,
+			wantClose:   websocket.CloseTryAgainLater,
+		},
+		{
+			name:         "admission revoked after credentials before dial",
+			revokeOnAuth: true,
+			wantClaims:   0,
+			wantAborts:   1,
+			wantResults:  0,
+			wantClose:    websocket.ClosePolicyViolation,
+		},
+		{
+			name:        "pre-connect dial refused",
+			dialErr:     true,
+			wantClaims:  1,
+			wantAborts:  0,
+			wantResults: 1,
+			wantNotSent: true,
+			wantClose:   websocket.CloseTryAgainLater,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			closed := httptest.NewServer(http.NotFoundHandler())
+			origin := closed.URL
+			closed.Close()
+
+			s := surface(t, origin, "live.connect")
+			s.WebSocket = &WebSocketSessions{Metering: SessionMeteringToken, TokenAllowance: MinTokenAllowance}
+
+			opts := options(t, origin, newOwnership())
+			lease := &collectingLease{profile: "live-allowance"}
+			opts.Execution = ExecutionPreparerFunc(func(context.Context, ExecutionRequest) (execution.Lease, error) {
+				return lease, nil
+			})
+			var revoked atomic.Bool
+			var dialCalls atomic.Int32
+			opts.TokenSource = TokenSourceFunc(func(context.Context) (string, error) {
+				if tc.tokenErr != nil {
+					return "", tc.tokenErr
+				}
+				if tc.revokeOnAuth {
+					revoked.Store(true)
+				}
+				return "operator-token", nil
+			})
+			opts.BeforeDispatch = func(context.Context) error {
+				if revoked.Load() {
+					return &execution.StatusError{Status: http.StatusConflict, Code: "ACCESS_POINT_CHANGED", Message: "revoked"}
+				}
+				return nil
+			}
+			if !tc.dialErr {
+				opts.LiveDialer = &countFailDialer{calls: &dialCalls}
+			}
+
+			g, err := NewGateway(s, opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			finished := make(chan struct{})
+			gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				defer close(finished)
+				g.ServeHTTP(w, r)
+			}))
+			defer gw.Close()
+
+			conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(gw.URL, "http")+path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = conn.WriteMessage(websocket.TextMessage, []byte(setup))
+			err = drain(conn)
+			conn.Close()
+			<-finished
+
+			var closeErr *websocket.CloseError
+			if !errors.As(err, &closeErr) || closeErr.Code != tc.wantClose {
+				t.Fatalf("close err=%v, want code=%d", err, tc.wantClose)
+			}
+			if dialCalls.Load() != 0 {
+				t.Fatalf("dialer was invoked unexpectedly: %d", dialCalls.Load())
+			}
+			lease.mu.Lock()
+			defer lease.mu.Unlock()
+			claims := 0
+			for _, c := range lease.calls {
+				if c == "claim" {
+					claims++
+				}
+			}
+			if claims != tc.wantClaims || lease.aborts != tc.wantAborts || len(lease.results) != tc.wantResults {
+				t.Fatalf("claims=%d (want %d) aborts=%d (want %d) results=%+v (want %d)", claims, tc.wantClaims, lease.aborts, tc.wantAborts, lease.results, tc.wantResults)
+			}
+			if tc.wantResults > 0 {
+				res := lease.results[0]
+				if res.NotSent != tc.wantNotSent || res.Terminal {
+					t.Fatalf("expected NotSent=%t Terminal=false, got %+v", tc.wantNotSent, res)
+				}
+				if _, normErr := res.Normalize(); normErr != nil {
+					t.Fatalf("result normalization failed: %v", normErr)
+				}
+			}
+		})
+	}
+}
+
+type countFailDialer struct {
+	calls *atomic.Int32
+}
+
+func (d *countFailDialer) DialContext(context.Context, string, http.Header) (*websocket.Conn, *http.Response, error) {
+	d.calls.Add(1)
+	return nil, nil, errors.New("unexpected dial")
 }

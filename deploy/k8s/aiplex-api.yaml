@@ -27,9 +27,21 @@ spec:
       serviceAccountName: aiplex-api
       # At least AIPLEX_DRAIN_TIMEOUT (25s) + preStop (5s) plus margin.
       terminationGracePeriodSeconds: 45
+      automountServiceAccountToken: true
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
       containers:
       - name: aiplex-api
-        image: REGISTRY/aiplex-api:latest
+        image: REGISTRY/aiplex-api:0.3.1
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: ["ALL"]
         ports:
         - containerPort: 8080
           name: http
@@ -39,9 +51,7 @@ spec:
         - name: AIPLEX_DRAIN_TIMEOUT
           value: "25s"
         - name: GCP_PROJECT
-          valueFrom:
-            fieldRef:
-              fieldPath: metadata.namespace
+          value: "PROJECT_ID"
         - name: HYDRA_ADMIN_URL
           value: "http://hydra-admin:4445"
         - name: HYDRA_PUBLIC_URL
@@ -67,6 +77,16 @@ spec:
               name: aiplex-metrics
               key: token
               optional: true
+        # POST /auth/token-hook (Hydra webhook) shares this Secret with Hydra.
+        - name: AUTH_HOOK_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: aiplex-auth-hook-token
+              key: token
+              optional: true
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
         resources:
           requests:
             cpu: 200m
@@ -92,12 +112,18 @@ spec:
             port: http
           initialDelaySeconds: 3
           periodSeconds: 5
+      volumes:
+      - name: tmp
+        emptyDir: {}
 ---
 apiVersion: v1
 kind: Service
 metadata:
   name: aiplex-api
   namespace: aiplex-system
+  labels:
+    app.kubernetes.io/name: aiplex-api
+    app.kubernetes.io/part-of: aiplex
 spec:
   selector:
     app.kubernetes.io/name: aiplex-api

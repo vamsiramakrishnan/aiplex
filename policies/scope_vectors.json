@@ -197,8 +197,8 @@
       "headers": {},
       "body": {"method": "models/list"},
       "scopes": [],
-      "expect": true,
-      "reason": "models/list discovery is enabled in Rego policy"
+      "expect": false,
+      "reason": "JSON-RPC models/list on /llm/ path must not bypass model authorization"
     },
     {
       "id": "skills-invoke-rpc-allowed",

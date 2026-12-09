@@ -274,3 +274,71 @@ func TestToolAuthStatusHasDescription(t *testing.T) {
 		}
 	}
 }
+
+func TestMCPConnectionsCallAndTestPropagateClientRequestIDAndTimeout(t *testing.T) {
+	var seenClientReqID, seenReqID string
+	block := false
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if block {
+			select {
+			case <-r.Context().Done():
+			case <-release:
+			}
+			return
+		}
+		seenClientReqID = r.Header.Get("X-Client-Request-Id")
+		seenReqID = r.Header.Get("X-Request-Id")
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(r.URL.Path, "/invoke") {
+			raw, _ := io.ReadAll(r.Body)
+			if strings.Contains(string(raw), `"tools/list"`) {
+				_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"echo","description":"Echo"}]}}`))
+				return
+			}
+			_, _ = w.Write([]byte(echoOK))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(release) })
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("AIPLEX_URL", srv.URL)
+	t.Setenv("AIPLEX_TOKEN", "tok")
+
+	// Explicit --client-request-id is sent on call.
+	if _, e, err := runCLI(t, "mcp", "connections", "call", "files", "echo", "--client-request-id", "cli-req-123"); err != nil {
+		t.Fatalf("call with client-request-id: %v (%s)", err, e)
+	}
+	if seenClientReqID != "cli-req-123" || seenReqID != "cli-req-123" {
+		t.Fatalf("call headers: X-Client-Request-Id=%q X-Request-Id=%q", seenClientReqID, seenReqID)
+	}
+
+	// Explicit --client-request-id is sent on test.
+	seenClientReqID, seenReqID = "", ""
+	if _, e, err := runCLI(t, "mcp", "connections", "test", "files", "--client-request-id", "cli-list-456"); err != nil {
+		t.Fatalf("test with client-request-id: %v (%s)", err, e)
+	}
+	if seenClientReqID != "cli-list-456" || seenReqID != "cli-list-456" {
+		t.Fatalf("test headers: X-Client-Request-Id=%q X-Request-Id=%q", seenClientReqID, seenReqID)
+	}
+
+	// Negative --timeout fails with exit 2 before network.
+	seenClientReqID = ""
+	if _, _, err := runCLI(t, "mcp", "connections", "call", "files", "echo", "--timeout", "-1s"); err == nil || exitOf(t, err) != exitUsage {
+		t.Fatalf("negative --timeout must exit 2: %v", err)
+	}
+	if seenClientReqID != "" {
+		t.Fatalf("negative --timeout reached API")
+	}
+
+	// Positive --timeout bounds a hanging call via context cancellation.
+	block = true
+	_, _, err := runCLI(t, "mcp", "connections", "call", "files", "echo", "--timeout", "25ms")
+	if err == nil || exitOf(t, err) != exitUnreachable {
+		t.Fatalf("expected timeout exit %d, got exit %d err=%v", exitUnreachable, exitOf(t, err), err)
+	}
+}

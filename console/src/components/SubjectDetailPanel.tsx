@@ -100,7 +100,7 @@ function Body({ d }: { d: SubjectDetail }) {
         {d.aliases?.length ? <p className="text-xs text-muted">Also known as: {d.aliases.join(', ')}</p> : null}
         {d.identity_bindings?.map(b => <p key={b.id} className="text-xs text-fg">Identity binding <Code>{b.id}</Code> ({b.preset}): issuer <Code>{b.issuer}</Code>, subject <Code>{b.subject}</Code></p>)}
         {d.user_identity_providers?.map(p => <p key={p.id} className="text-xs text-fg">User identity provider <Code>{p.id}</Code>{p.disabled ? ' (disabled)' : ''}: issuer <Code>{p.issuer}</Code></p>)}
-        <p className="text-xs text-muted">Last seen: <LastSeen value={d.last_seen} /></p>
+        <p className="text-xs text-muted">Last seen: <LastSeen value={d.last_seen} state={d.last_seen_state} /></p>
       </Section>
 
       <Section level={3} title="Access points">

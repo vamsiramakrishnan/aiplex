@@ -140,6 +140,7 @@ Examples:
 
 Flags:
       --agent string     Only delegations where this agent is the caller or callee
+      --cursor string    Continue from the next_cursor of a previous page (pass --cursor '' for page 1 with a cursor)
   -h, --help             help for delegations
       --limit int        How many of the most recent to list (1-1000; the API's default is 50)
       --sort-by string   Sort results by field (id, caller, callee, status, task)
@@ -169,8 +170,8 @@ Exit codes:
 List recent authorization denials: those the gateway's authz sidecar reports
 (when it is deployed and configured) and those the API records itself. Each row
 has the trace id of the refused request when the caller sent a traceparent.
-Denials are deployment-wide and need the admin role. The list is the most
-recent page (50 unless --limit says otherwise); the API has no cursor for it.
+Denials are deployment-wide and need the admin role. Pass --cursor '' to start
+cursor pagination and receive next_cursor for older pages.
 
 Usage:
   aiplex list denials [flags]
@@ -182,6 +183,7 @@ Examples:
   aiplex list denials
 
 Flags:
+      --cursor string    Continue from the next_cursor of a previous page (pass --cursor '' for page 1 with a cursor)
   -h, --help             help for denials
       --limit int        How many of the most recent to list (1-1000; the API's default is 50)
       --sort-by string   Sort results by field (id, plane, agent, action, time)

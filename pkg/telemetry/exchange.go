@@ -219,7 +219,8 @@ func (in *Instruments) RecordExchange(ctx context.Context, e Exchange) {
 		in.skillsDuration.Record(ctx, seconds, e.metricAttributes(errorType...))
 	}
 	attrs := e.metricAttributes()
-	finalUsage := e.Usage != nil && (e.UsageBound == "" || e.UsageBound == usageledger.UsagePartial)
+	hasKnownUsage := e.Usage != nil && e.Usage.Known()
+	finalUsage := hasKnownUsage && (e.UsageBound == "" || e.UsageBound == usageledger.UsagePartial)
 	// The conventions' token counters apply to any GenAI operation, told apart
 	// by gen_ai.operation.name (chat, invoke_agent, ...); MCP has no tokens.
 	if (e.Plane == usageledger.PlaneLLM || e.Plane == usageledger.PlaneA2A || e.Plane == usageledger.PlaneSkills) && finalUsage {
@@ -232,7 +233,8 @@ func (in *Instruments) RecordExchange(ctx context.Context, e Exchange) {
 			}
 		}
 	}
-	if !finalUsage {
+	expectsUsage := e.Plane == usageledger.PlaneLLM || e.Plane == usageledger.PlaneA2A
+	if expectsUsage && !finalUsage {
 		in.unknownUsage.Add(ctx, 1, e.metricAttributes(attribute.String(AttrUsageBound, boundLabel(e))))
 	}
 	if amount, ok := costFloat(e.Cost); ok {
@@ -249,7 +251,7 @@ func (in *Instruments) RecordExchange(ctx context.Context, e Exchange) {
 }
 
 func boundLabel(e Exchange) string {
-	if e.Usage == nil {
+	if e.Usage == nil || e.UsageBound == "" {
 		return "unknown"
 	}
 	return e.UsageBound

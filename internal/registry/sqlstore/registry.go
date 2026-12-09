@@ -2,7 +2,9 @@ package sqlstore
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -72,7 +74,11 @@ func (s *Store) deleteEntity(ctx context.Context, kind, id string) error {
 		if err != nil {
 			return err
 		}
-		if n, _ := res.RowsAffected(); n == 0 {
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n == 0 {
 			return registry.ErrNotFound
 		}
 		return nil
@@ -90,7 +96,7 @@ func (s *Store) listEntitiesRaw(ctx context.Context, kind, groupKey string) ([]s
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []string{}
 	for rows.Next() {
 		var raw string
@@ -102,24 +108,53 @@ func (s *Store) listEntitiesRaw(ctx context.Context, kind, groupKey string) ([]s
 	return out, rows.Err()
 }
 
+func randomEventID(kind string, now time.Time) (string, error) {
+	var b [12]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%s_%d_%s", kind, now.UTC().UnixNano(), hex.EncodeToString(b[:])), nil
+}
+
 func (s *Store) appendEvent(ctx context.Context, kind, id, scopeKey, secondaryKey string, ts time.Time, v any) error {
+	return s.insertEvent(ctx, kind, id, scopeKey, secondaryKey, ts, v, false)
+}
+
+func (s *Store) insertEvent(ctx context.Context, kind, id, scopeKey, secondaryKey string, ts time.Time, v any, failOnConflict bool) error {
+	now := time.Now().UTC()
 	if id == "" {
-		id = fmt.Sprintf("%s_%d", kind, time.Now().UTC().UnixNano())
+		generated, err := randomEventID(kind, now)
+		if err != nil {
+			return err
+		}
+		id = generated
 	}
 	if ts.IsZero() {
-		ts = time.Now().UTC()
+		ts = now
 	}
 	raw, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
 	return s.withWriteTx(ctx, false, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(
+		res, err := tx.ExecContext(
 			ctx,
 			s.rebind(`INSERT INTO legacy_events (kind, id, scope_key, secondary_key, timestamp_ns, payload_json) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (kind, id) DO NOTHING`),
 			kind, id, scopeKey, secondaryKey, ts.UTC().UnixNano(), string(raw),
 		)
-		return err
+		if err != nil {
+			return err
+		}
+		if failOnConflict {
+			n, err := res.RowsAffected()
+			if err != nil {
+				return err
+			}
+			if n == 0 {
+				return registry.ErrAlreadyExists
+			}
+		}
+		return nil
 	})
 }
 
@@ -234,15 +269,23 @@ func (s *Store) ListTemplates(ctx context.Context, plane models.Plane, page, pag
 		tmpl.NormalizePricing()
 		all = append(all, tmpl)
 	}
-	sort.Slice(all, func(i, j int) bool { return all[i].Name < all[j].Name })
+	sort.Slice(all, func(i, j int) bool {
+		if all[i].Name != all[j].Name {
+			return all[i].Name < all[j].Name
+		}
+		return all[i].ID < all[j].ID
+	})
 	total := len(all)
-	if page <= 0 {
-		page = 1
+	if page < 0 {
+		page = 0
 	}
 	if pageSize <= 0 {
 		pageSize = 50
 	}
-	start := (page - 1) * pageSize
+	if page > total/pageSize {
+		return []models.Template{}, total, nil
+	}
+	start := page * pageSize
 	if start >= total {
 		return []models.Template{}, total, nil
 	}
@@ -474,7 +517,31 @@ func (s *Store) GetUsageSummary(ctx context.Context, modelID, agentID, period st
 // --- Delegations ------------------------------------------------------------
 
 func (s *Store) AppendDelegation(ctx context.Context, d *models.Delegation) error {
-	return s.putEntity(ctx, kindDelegation, d.ID, d.CallerAgentID, d)
+	if d == nil {
+		return fmt.Errorf("delegation required")
+	}
+	raw, err := json.Marshal(d)
+	if err != nil {
+		return err
+	}
+	return s.withWriteTx(ctx, false, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(
+			ctx,
+			s.rebind(`INSERT INTO legacy_entities (kind, id, group_key, payload_json, updated_at_ns) VALUES (?, ?, ?, ?, ?) ON CONFLICT (kind, id) DO NOTHING`),
+			kindDelegation, d.ID, d.CallerAgentID, string(raw), d.StartedAt.UTC().UnixNano(),
+		)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return registry.ErrAlreadyExists
+		}
+		return nil
+	})
 }
 
 func (s *Store) GetDelegation(ctx context.Context, id string) (*models.Delegation, error) {
@@ -486,30 +553,102 @@ func (s *Store) GetDelegation(ctx context.Context, id string) (*models.Delegatio
 }
 
 func (s *Store) UpdateDelegation(ctx context.Context, d *models.Delegation) error {
-	return s.putEntity(ctx, kindDelegation, d.ID, d.CallerAgentID, d)
+	if d == nil {
+		return fmt.Errorf("delegation required")
+	}
+	return s.withWriteTx(ctx, true, func(tx *sql.Tx) error {
+		var raw string
+		err := tx.QueryRowContext(
+			ctx,
+			s.rebind(`SELECT payload_json FROM legacy_entities WHERE kind = ? AND id = ?`),
+			kindDelegation, d.ID,
+		).Scan(&raw)
+		if scanErrNotFound(err) {
+			return registry.ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		var previous models.Delegation
+		if err := json.Unmarshal([]byte(raw), &previous); err != nil {
+			return err
+		}
+		if err := registry.ValidateDelegationTransition(&previous, d); err != nil {
+			return err
+		}
+		nextRaw, err := json.Marshal(d)
+		if err != nil {
+			return err
+		}
+		res, err := tx.ExecContext(
+			ctx,
+			s.rebind(`UPDATE legacy_entities SET group_key = ?, payload_json = ?, updated_at_ns = ? WHERE kind = ? AND id = ?`),
+			d.CallerAgentID, string(nextRaw), d.StartedAt.UTC().UnixNano(), kindDelegation, d.ID,
+		)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return registry.ErrNotFound
+		}
+		return nil
+	})
 }
 
 func (s *Store) ListDelegations(ctx context.Context, agentID string, limit int) ([]models.Delegation, error) {
-	raws, err := s.listEntitiesRaw(ctx, kindDelegation, "")
+	return s.queryDelegations(ctx, agentID, false, "", limit)
+}
+
+func (s *Store) ListDelegationTrace(ctx context.Context, traceID string, limit int) ([]models.Delegation, error) {
+	return s.queryDelegations(ctx, "", true, traceID, limit)
+}
+
+func (s *Store) queryDelegations(ctx context.Context, agentID string, filterTrace bool, traceID string, limit int) ([]models.Delegation, error) {
+	where := []string{"kind = ?"}
+	args := []any{kindDelegation}
+	if agentID != "" {
+		if s.dialect == DialectPostgres {
+			where = append(where, `(group_key = ? OR COALESCE(payload_json::jsonb ->> 'caller_agent_id', '') = ? OR COALESCE(payload_json::jsonb ->> 'callee_agent_id', '') = ?)`)
+		} else {
+			where = append(where, `(group_key = ? OR COALESCE(json_extract(payload_json, '$.caller_agent_id'), '') = ? OR COALESCE(json_extract(payload_json, '$.callee_agent_id'), '') = ?)`)
+		}
+		args = append(args, agentID, agentID, agentID)
+	}
+	if filterTrace {
+		if s.dialect == DialectPostgres {
+			where = append(where, `COALESCE(payload_json::jsonb ->> 'trace_id', '') = ?`)
+		} else {
+			where = append(where, `COALESCE(json_extract(payload_json, '$.trace_id'), '') = ?`)
+		}
+		args = append(args, traceID)
+	}
+	q := `SELECT payload_json FROM legacy_entities WHERE ` + strings.Join(where, " AND ") + ` ORDER BY updated_at_ns DESC, id ASC`
+	if limit > 0 {
+		q += ` LIMIT ?`
+		args = append(args, limit)
+	}
+	rows, err := s.db.QueryContext(ctx, s.rebind(q), args...)
 	if err != nil {
 		return nil, err
 	}
+	defer func() { _ = rows.Close() }()
 	out := []models.Delegation{}
-	for _, r := range raws {
-		var d models.Delegation
-		if err := json.Unmarshal([]byte(r), &d); err != nil {
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
 			return nil, err
 		}
-		if agentID != "" && d.CallerAgentID != agentID && d.CalleeAgentID != agentID {
-			continue
+		var d models.Delegation
+		if err := json.Unmarshal([]byte(raw), &d); err != nil {
+			return nil, err
 		}
 		out = append(out, d)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].StartedAt.After(out[j].StartedAt) })
-	if limit > 0 && len(out) > limit {
-		out = out[:limit]
-	}
-	return out, nil
+	return out, rows.Err()
 }
 
 func (s *Store) CountDelegations(ctx context.Context) (int64, error) {
@@ -521,7 +660,10 @@ func (s *Store) CountDelegations(ctx context.Context) (int64, error) {
 // --- Skills & Policy Denials ------------------------------------------------
 
 func (s *Store) AppendSkillInvocation(ctx context.Context, inv *models.SkillInvocation) error {
-	return s.appendEvent(ctx, evSkillInv, inv.ID, inv.AgentID, inv.SkillName, inv.StartedAt, inv)
+	if inv == nil {
+		return fmt.Errorf("skill invocation required")
+	}
+	return s.insertEvent(ctx, evSkillInv, inv.ID, inv.AgentID, inv.SkillName, inv.StartedAt, inv, true)
 }
 
 func (s *Store) ListSkillInvocations(ctx context.Context, agentID, skillName string, limit int) ([]models.SkillInvocation, error) {
@@ -627,6 +769,9 @@ func (s *Store) DeleteRoleBinding(ctx context.Context, id string) error {
 // --- Tape Execution Runs & Events -------------------------------------------
 
 func (s *Store) AppendExecutionEvent(ctx context.Context, ev *models.ExecutionEvent) (bool, error) {
+	if ev == nil || ev.RunID == "" {
+		return false, fmt.Errorf("execution event: run_id required")
+	}
 	raw, err := json.Marshal(ev)
 	if err != nil {
 		return false, err
@@ -641,7 +786,11 @@ func (s *Store) AppendExecutionEvent(ctx context.Context, ev *models.ExecutionEv
 		if err != nil {
 			return err
 		}
-		if n, _ := res.RowsAffected(); n > 0 {
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n > 0 {
 			inserted = true
 		}
 		return nil
@@ -671,12 +820,15 @@ func (s *Store) GetExecutionRun(ctx context.Context, runID string) (*models.Exec
 }
 
 func (s *Store) UpsertExecutionRun(ctx context.Context, run *models.ExecutionRun) error {
+	if run == nil || run.RunID == "" {
+		return fmt.Errorf("upsert execution run: run_id required")
+	}
 	raw, err := json.Marshal(run)
 	if err != nil {
 		return err
 	}
 	ts := run.StartedAt.UTC().UnixNano()
-	if ts == 0 {
+	if run.StartedAt.IsZero() {
 		ts = time.Now().UTC().UnixNano()
 	}
 	return s.withWriteTx(ctx, false, func(tx *sql.Tx) error {
@@ -964,22 +1116,36 @@ func (s *Store) deleteConfiguration(ctx context.Context, kind, id string, expect
 		var curRev int64
 		var deleted int
 		err := tx.QueryRowContext(ctx, s.rebind(`SELECT revision, deleted FROM configuration_revisions WHERE config_key = ?`), cfgKey).Scan(&curRev, &deleted)
-		if scanErrNotFound(err) || deleted != 0 {
-			if err != nil && !scanErrNotFound(err) {
-				return err
+		if scanErrNotFound(err) {
+			var present int
+			if perr := tx.QueryRowContext(ctx, s.rebind(`SELECT COUNT(*) FROM legacy_entities WHERE kind = ? AND id = ?`), ek, id).Scan(&present); perr != nil {
+				return perr
 			}
-			return registry.ErrNotFound
-		}
-		if err != nil {
+			if present == 0 {
+				return registry.ErrNotFound
+			}
+			curRev = 1
+			deleted = 0
+		} else if err != nil {
 			return err
 		}
+		if deleted != 0 {
+			return registry.ErrNotFound
+		}
 		if expectedRev >= 0 && curRev != expectedRev {
+			return registry.ErrConfigurationConflict
+		}
+		if curRev <= 0 || curRev == math.MaxInt64 {
 			return registry.ErrConfigurationConflict
 		}
 		if _, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM legacy_entities WHERE kind = ? AND id = ?`), ek, id); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE configuration_revisions SET deleted = 1 WHERE config_key = ?`), cfgKey); err != nil {
+		if _, err := tx.ExecContext(
+			ctx,
+			s.rebind(`INSERT INTO configuration_revisions (config_key, revision, deleted) VALUES (?, ?, 1) ON CONFLICT (config_key) DO UPDATE SET revision = excluded.revision, deleted = 1`),
+			cfgKey, curRev,
+		); err != nil {
 			return err
 		}
 		_, err = tx.ExecContext(ctx, `UPDATE configuration_head SET generation = generation + 1 WHERE id = 1`)

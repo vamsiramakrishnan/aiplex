@@ -22,7 +22,7 @@
       "title": "Unpriced Exchanges (24h)",
       "gridPos": { "h": 5, "w": 6, "x": 6, "y": 0 },
       "targets": [
-        { "expr": "sum(increase(aiplex_usage_unknown_cost_records_total[24h]))", "legendFormat": "Unknown cost" }
+        { "expr": "sum(increase(aiplex_usage_unknown_cost_total[24h]))", "legendFormat": "Unknown cost" }
       ]
     },
     {
@@ -84,6 +84,43 @@
         { "expr": "sum(rate(aiplex_routing_retries_total[5m]))", "legendFormat": "Retries/s" },
         { "expr": "sum(rate(aiplex_routing_fallbacks_total[5m]))", "legendFormat": "Fallbacks/s" },
         { "expr": "sum(rate(aiplex_cache_lookups_total{aiplex_cache_status=\"hit\"}[5m]))", "legendFormat": "Cache hits/s" }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Ledger Write & Quota Lease Finalization Failures",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 21 },
+      "targets": [
+        { "expr": "sum by (plane, reason) (rate(aiplex_usage_record_write_failed_total[5m]))", "legendFormat": "Usage write fail ({{plane}}/{{reason}})" },
+        { "expr": "sum by (aiplex_quota_plane) (rate(aiplex_quota_lease_finish_failed_total[5m]))", "legendFormat": "Quota finish fail ({{aiplex_quota_plane}})" }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Access Policy Decisions",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 21 },
+      "targets": [
+        { "expr": "sum by (aiplex_access_policy_plane, aiplex_access_policy_decision) (rate(aiplex_access_policy_decisions_total[5m]))", "legendFormat": "{{aiplex_access_policy_plane}} {{aiplex_access_policy_decision}}" }
+      ]
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "Hook Decisions",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 29 },
+      "targets": [
+        { "expr": "sum by (aiplex_hook_type, aiplex_hook_decision) (rate(aiplex_hooks_decisions_total[5m]))", "legendFormat": "{{aiplex_hook_type}} {{aiplex_hook_decision}}" }
+      ]
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "OTLP Harness Ingest Outcomes",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 29 },
+      "targets": [
+        { "expr": "sum by (aiplex_otlp_signal, aiplex_otlp_outcome) (rate(aiplex_otlp_ingest_total[5m]))", "legendFormat": "{{aiplex_otlp_signal}} {{aiplex_otlp_outcome}}" }
       ]
     }
   ],

@@ -14,7 +14,7 @@ func TestDeploymentHelperProcess(t *testing.T) {
 		return
 	}
 	if os.Getenv("HELPER_MODE") == "wait" {
-		time.Sleep(20 * time.Second)
+		<-make(chan struct{})
 	}
 	fmt.Print(strings.Repeat("x", 10000))
 	os.Exit(0)

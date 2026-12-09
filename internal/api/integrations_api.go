@@ -18,6 +18,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/identitydiscover"
 	"github.com/vamsiramakrishnan/aiplex/pkg/mdm"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
+	"github.com/vamsiramakrishnan/aiplex/pkg/tenants"
 )
 
 // EnvoyAuthorizationPath is the identity-only HTTP ext_authz endpoint. Envoy
@@ -28,6 +29,7 @@ const EnvoyAuthorizationPath = "/internal/envoy/authorize"
 type SubsystemProbe struct {
 	Name    string `json:"name"`
 	Healthy bool   `json:"healthy"`
+	Status  string `json:"status,omitempty"`
 	Detail  string `json:"detail,omitempty"`
 }
 
@@ -39,6 +41,7 @@ type IntegrationsHandler struct {
 	WIF                *auth.WIFValidator
 	Store              resources.Store
 	Tenant             TenantResolver
+	TenantGate         *tenants.Gate
 	Posture            func(context.Context) models.PlatformPosture
 	TenancyMode        func(context.Context) string
 	EnabledModules     []string
@@ -242,6 +245,12 @@ func (h *IntegrationsHandler) EnvoyAuthorize(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	tenant := binding.ID
+	if h.TenantGate != nil && tenant != "" {
+		if _, err := h.TenantGate.Admit(ctx, tenant); err != nil {
+			writeExecutionAdmissionError(w, r, tenantExecutionError(err))
+			return
+		}
+	}
 	if h.Store == nil {
 		Error(w, r, http.StatusServiceUnavailable, "AUTHZ_UNAVAILABLE", "caller store unavailable")
 		return

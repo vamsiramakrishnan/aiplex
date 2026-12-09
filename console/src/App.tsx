@@ -17,7 +17,7 @@ import Permissions from './pages/Permissions'
 import Login from './pages/Login'
 import InstanceDetail from './pages/InstanceDetail'
 import Runs from './pages/Runs'
-import { QuotaBudgets } from './pages/QuotaTabs'
+import { QuotaBudgets, QuotaOrganization } from './pages/QuotaTabs'
 import Usage from './pages/Usage'
 import Tenants from './pages/Tenants'
 import IntegrationsHub from './pages/IntegrationsHub'
@@ -25,6 +25,7 @@ import AuditLog from './pages/AuditLog'
 import Alerts from './pages/Alerts'
 import Networking from './pages/Networking'
 import Platform from './pages/Platform'
+import Marketplace from './pages/Marketplace'
 import { RequireRole } from './components/Forbidden'
 import CommandPalette from './components/CommandPalette'
 import { Loading, LinkButton, Page, PageHeader, Code } from './components/ui'
@@ -77,8 +78,10 @@ function AppRoutes() {
             <Route key={name} path={path} element={<RequireRole need="operator" what="This screen"><RequireModule name={name}><Component /></RequireModule></RequireRole>} />
           ))}
           <Route path="/quotaplex/budgets" element={<RequireRole need="operator" what="QuotaPlex"><RequireModule name="quotaplex"><QuotaBudgets /></RequireModule></RequireRole>} />
+          <Route path="/quotaplex/organization" element={<RequireRole need="operator" what="QuotaPlex"><RequireModule name="quotaplex"><QuotaOrganization /></RequireModule></RequireRole>} />
           <Route path="/quotaplex/usage" element={<Navigate to="/usage" replace />} />
           <Route path="/usage" element={<Usage />} />
+          <Route path="/marketplace" element={<Marketplace />} />
           <Route path="/agents" element={<RequireRole need="operator" what="Agents"><Agents /></RequireRole>} />
           <Route path="/fleet" element={<RequireRole need="operator" what="Fleet"><FleetRollouts /></RequireRole>} />
           <Route path="/fleet/rings" element={<RequireRole need="operator" what="Fleet"><FleetRings /></RequireRole>} />
@@ -87,7 +90,9 @@ function AppRoutes() {
           <Route path="/hooks" element={<RequireRole need="operator" what="Hooks"><Hooks /></RequireRole>} />
           <Route path="/policies" element={<RequireRole need="operator" what="Access policies"><Policies /></RequireRole>} />
           <Route path="/identity" element={<Navigate to="/identity/users" replace />} />
-          <Route path="/identity/users" element={<RequireRole need="operator" what="User identity"><UserIdentity /></RequireRole>} />
+          <Route path="/identity/users" element={<RequireRole need="operator" what="User identity"><UserIdentity initialTab="providers" /></RequireRole>} />
+          <Route path="/identity/oauth-profiles" element={<RequireRole need="operator" what="OAuth profiles"><UserIdentity initialTab="oauth-profiles" /></RequireRole>} />
+          <Route path="/identity/agents" element={<RequireRole need="operator" what="Agent federation"><UserIdentity initialTab="agent-federation" /></RequireRole>} />
           <Route path="/runs" element={<RequireRole need="operator" what="Runs"><Runs /></RequireRole>} />
           <Route path="/deploy" element={<RequireRole need="operator" what="Deploy"><Deploy /></RequireRole>} />
           <Route path="/permissions" element={<RequireRole need="admin" what="Permissions"><Permissions /></RequireRole>} />

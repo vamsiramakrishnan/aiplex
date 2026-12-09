@@ -52,7 +52,7 @@ func TestWhoAndConnect(t *testing.T) {
 		// The seeded surfaces install only their own chat/messages/responses/
 		// generateContent operation; connect must not advertise image or audio
 		// endpoints that answer "not supported".
-		want := map[string]string{"mock-gpt": "openai-chat-completions", "mock-responses": "openai-responses", "mock-claude": "anthropic-messages", "mock-gemini": "google-genai"}
+		want := map[string]string{"mock-gpt": "openai-chat-completions", "mock-gpt-ha": "openai-chat-completions", "mock-responses": "openai-responses", "mock-claude": "anthropic-messages", "mock-gemini": "google-genai"}
 		got := map[string]bool{}
 		for _, m := range c.Models {
 			wire, ok := want[m.Name]

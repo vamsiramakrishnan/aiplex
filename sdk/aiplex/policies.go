@@ -77,6 +77,13 @@ type AccessPolicyTestRequest struct {
 
 const accessPoliciesPath = "/api/v1/policies/"
 
+// AccessPolicyPage is one cursor-paginated page of access policies.
+type AccessPolicyPage struct {
+	Records    []AccessPolicyResource `json:"records"`
+	NextCursor string                 `json:"next_cursor,omitempty"`
+	Scanned    int                    `json:"scanned,omitempty"`
+}
+
 // ListPolicies returns the tenant's configured access policies.
 func (c *Client) ListPolicies(ctx context.Context) ([]AccessPolicyResource, error) {
 	var raw []accessPolicyRecord
@@ -90,6 +97,35 @@ func (c *Client) ListPolicies(ctx context.Context) ([]AccessPolicyResource, erro
 			return nil, err
 		}
 		out = append(out, item)
+	}
+	return out, nil
+}
+
+// ListPoliciesPage returns one cursor-paginated page of tenant access policies.
+func (c *Client) ListPoliciesPage(ctx context.Context, options ResourcePageOptions) (*AccessPolicyPage, error) {
+	query, err := options.query()
+	if err != nil {
+		return nil, err
+	}
+	var raw struct {
+		Records    []accessPolicyRecord `json:"records"`
+		NextCursor string               `json:"next_cursor,omitempty"`
+		Scanned    int                  `json:"scanned,omitempty"`
+	}
+	if err := c.do(ctx, http.MethodGet, accessPoliciesPath+query, nil, &raw); err != nil {
+		return nil, err
+	}
+	out := &AccessPolicyPage{
+		Records:    make([]AccessPolicyResource, 0, len(raw.Records)),
+		NextCursor: raw.NextCursor,
+		Scanned:    raw.Scanned,
+	}
+	for _, r := range raw.Records {
+		item, err := r.resource()
+		if err != nil {
+			return nil, err
+		}
+		out.Records = append(out.Records, item)
 	}
 	return out, nil
 }

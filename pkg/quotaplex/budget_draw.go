@@ -424,7 +424,7 @@ func (e *Engine) DrawBalance(ctx context.Context, tenant string, d BudgetDraw, a
 	}
 	if d.Period.Kind == "rolling" && record.Key != "" {
 		p := d.Period
-		limit := BudgetLimit{Key: key, Window: window, Period: &p, Limit: d.Limit, BudgetID: d.ID}
+		limit := BudgetLimit{Key: key, Window: window, Period: &p, Limit: d.Limit, BudgetID: d.ID, Thresholds: d.Thresholds}
 		if err := pruneRolling(&record, limit, at.UTC()); err != nil {
 			return DrawBalance{}, err
 		}

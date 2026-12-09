@@ -59,7 +59,7 @@ var skillInvocationStatuses = []string{"success", "failed"}
 
 // skillStatusFlag holds --status and refuses, while the flags are parsed and
 // so before any request, a value the API would not accept. An explicit empty
-// value is refused too: the API would record it as success.
+// value is refused too: omit --status when the outcome is unknown.
 type skillStatusFlag struct{ value string }
 
 func (f *skillStatusFlag) String() string { return f.value }
@@ -95,7 +95,7 @@ not run the skill, and a record does not prove that the skill ran, succeeded or
 was authorized: it holds what the reporter said.
 
 --status is the reported outcome, success or failed. Without it no status is
-sent, and the API records the invocation as success; the command says so on
+sent, and the API records the invocation as unknown; the command notes this on
 stderr. For a failed record whose --error contains "missing scope:", the API
 also records, best effort, a policy denial with reason reported_scope_missing.`,
 		Example: `  aiplex skills record-invocation --agent tutor-agent --instance skills-abc --skill summarize --status success
@@ -116,11 +116,10 @@ also records, best effort, a policy denial with reason reported_scope_missing.`,
 				return fmt.Errorf("record invocation: %w", err)
 			}
 			if !statusGiven {
-				fmt.Fprintf(cmd.ErrOrStderr(), "Note: --status was not given, so no status was sent; the API records an invocation without a status as success (this record: %s). Pass --status success or --status failed to record the reported outcome.\n", unknownIfEmpty(inv.Status))
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Note: --status was not given, so no status was sent; the API records an invocation without a status as unknown (this record: %s). Pass --status success or --status failed to record the reported outcome.\n", unknownIfEmpty(inv.Status))
 			}
 
-			if output == "json" {
-				spStructured(cmd, inv)
+			if spStructured(cmd, inv) {
 				return nil
 			}
 
@@ -148,7 +147,7 @@ also records, best effort, a policy denial with reason reported_scope_missing.`,
 	cmd.Flags().StringVarP(&skill, "skill", "s", "", "Skill name (required)")
 	cmd.Flags().StringVarP(&userID, "user", "u", "", "User ID")
 	cmd.Flags().StringVar(&traceID, "trace", "", "W3C trace id (optional)")
-	cmd.Flags().Var(&status, "status", "Reported outcome: success or failed (without it the API records success)")
+	cmd.Flags().Var(&status, "status", "Reported outcome: success or failed (without it the API records unknown)")
 	cmd.Flags().StringVar(&errText, "error", "", "Reported error text, for --status failed")
 	cmd.MarkFlagRequired("agent")
 	cmd.MarkFlagRequired("instance")
@@ -174,7 +173,7 @@ func skillsInvocationsCmd() *cobra.Command {
 				return usageError("--limit must be between 1 and 1000")
 			}
 			c := newClient()
-			invs, err := c.ListSkillInvocations(context.Background(), agentID, skill, aiplex.ListSkillInvocationsOpts{Limit: limit})
+			invs, err := c.ListSkillInvocations(cmd.Context(), agentID, skill, aiplex.ListSkillInvocationsOpts{Limit: limit})
 			if err != nil {
 				return fmt.Errorf("list invocations: %w", err)
 			}
@@ -197,7 +196,7 @@ func skillsInvocationsCmd() *cobra.Command {
 				if len(trace) > 8 {
 					trace = trace[:8]
 				}
-				rows = append(rows, []string{inv.ID, inv.AgentID, inv.SkillName, inv.Status, dur, trace})
+				rows = append(rows, []string{inv.ID, inv.AgentID, inv.SkillName, unknownIfEmpty(inv.Status), dur, trace})
 			}
 			spTable(cmd.OutOrStdout(), headers, rows)
 			fmt.Fprintf(cmd.OutOrStdout(), "\n%d invocation(s)\n", len(invs))

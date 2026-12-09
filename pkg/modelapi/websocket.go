@@ -35,6 +35,7 @@ package modelapi
 // duration bound); token usage reaches the ledger as advisory telemetry.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -52,6 +53,66 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/execution"
 	"github.com/vamsiramakrishnan/aiplex/pkg/providerlimits"
 )
+
+const (
+	maxTrackedResponseIDs = 4096
+	maxPendingResponseIDs = 4096
+)
+
+type boundedIDSet struct {
+	cap   int
+	items map[string]bool
+	ring  []string
+	head  int
+}
+
+func newBoundedIDSet(capacity int) boundedIDSet {
+	return boundedIDSet{cap: capacity, items: map[string]bool{}}
+}
+
+func (s *boundedIDSet) effectiveCap() int {
+	if s.cap <= 0 {
+		return maxTrackedResponseIDs
+	}
+	return s.cap
+}
+
+func (s *boundedIDSet) len() int {
+	if s == nil {
+		return 0
+	}
+	return len(s.items)
+}
+
+func (s *boundedIDSet) has(id string) bool {
+	if s == nil || s.items == nil {
+		return false
+	}
+	return s.items[id]
+}
+
+func (s *boundedIDSet) add(id string) {
+	if s == nil {
+		return
+	}
+	if s.items == nil {
+		s.items = map[string]bool{}
+	}
+	if s.items[id] {
+		return
+	}
+	cap := s.effectiveCap()
+	if len(s.ring) < cap {
+		s.ring = append(s.ring, id)
+		s.items[id] = true
+		return
+	}
+	evict := s.ring[s.head]
+	delete(s.items, evict)
+	s.ring[s.head] = id
+	s.head = (s.head + 1) % cap
+	s.items[id] = true
+}
 
 type wsEffects struct {
 	observations []UsageObservation
@@ -302,73 +363,16 @@ func BackgroundContext(ctx context.Context) context.Context { return context.Wit
 // at connect time), authorization and request-count admission are resolved
 // before the upgrade, so refusals are ordinary HTTP errors.
 func (g *Gateway) serveProviderWebSocket(w http.ResponseWriter, r *http.Request, trusted contracts.RequestContext, owner Owner, op Operation) {
-	query := r.URL.Query()
-	upstreamQuery := url.Values{}
-	metadata := Metadata{Transport: WebSocket}
-	for key := range query {
-		if key != "model" {
-			// call_id (SIP sideband) and any other selector are not
-			// ownership-scoped by this surface.
-			errorcode.Refuse(w, http.StatusBadRequest, "INVALID_REQUEST", "query parameter "+key+" is not supported by this surface")
-			return
-		}
-	}
-	if op.ID == "openai.v1.realtime" || op.ID == openAILiveOperation {
-		if len(query["model"]) != 1 || !g.allowedModel(query.Get("model")) {
-			errorcode.Refuse(w, http.StatusForbidden, "MODEL_NOT_ALLOWED", "model is not allowed")
-			return
-		}
-		metadata.Model = query.Get("model")
-		if op.ID == "openai.v1.realtime" {
-			upstreamQuery.Set("model", metadata.Model)
-		}
-	} else if len(query["model"]) > 0 {
-		errorcode.Refuse(w, http.StatusBadRequest, "INVALID_REQUEST", "the model is selected per response.create event")
+	metadata, upstreamQuery, headers, ok := g.validateProviderWebSocketRequest(w, r, trusted, op)
+	if !ok {
 		return
 	}
-	headers, e := g.providerRequestHeaders(r.Header)
-	if e != nil {
-		writeProviderRequestError(w, e)
-		return
-	}
-	headers.Del("Content-Type")
-	if e = g.options.Authorize(r.Context(), trusted, g.Surface(), op, metadata); e != nil {
-		writeAuthorizeError(w, e)
-		return
-	}
-	if !g.sessionHooks(w, r, op, metadata) {
-		return
-	}
-	var gate *responseGate
-	var run *executionRun
-	if g.surface.WebSocket.tokenMetering() && g.options.Execution != nil && op.ID != openAILiveOperation {
-		// Per-response admission: no session lease; each response.create is
-		// admitted (see session_metering.go).
-		gate = &responseGate{gateway: g, request: r, trusted: trusted, owner: owner, op: op, realtime: op.ID == "openai.v1.realtime", model: metadata.Model}
-		// The capacity hook runs once, at session admission (before the
-		// upgrade); per-response admissions skip it.
-		if g.options.Admit != nil {
-			if e = g.options.Admit(r.Context(), trusted, op, metadata); e != nil {
-				writeExecutionError(w, e)
-				return
-			}
-		}
-		if e = g.recheckDispatch(r.Context()); e != nil {
-			writeExecutionError(w, e)
-			return
-		}
-	} else if run, e = g.prepareSession(r, trusted, op, metadata, nil); e != nil {
-		writeExecutionError(w, e)
+	gate, run, ok := g.admitProviderWebSocket(w, r, trusted, owner, op, metadata)
+	if !ok {
 		return
 	}
 	if run != nil {
 		defer run.close()
-		if receipt, ok := run.lease.(execution.AttemptReceipt); ok {
-			id := receipt.AttemptID()
-			if id != "" && len(id) <= 1024 && !strings.ContainsAny(id, "\r\n") {
-				w.Header().Set(execution.AttemptHeader, id)
-			}
-		}
 	}
 	// The credential is applied to a request for the HTTPS form of the
 	// upstream URL, and only its resulting headers are used for the dial.
@@ -431,15 +435,91 @@ func (g *Gateway) serveProviderWebSocket(w http.ResponseWriter, r *http.Request,
 	}
 	switch op.ID {
 	case "openai.v1.realtime":
-		adapter = &realtimeAdapter{gateway: g, model: metadata.Model, pending: map[string]bool{}, done: map[string]bool{}, now: time.Now}
+		adapter = &realtimeAdapter{gateway: g, model: metadata.Model, pending: map[string]bool{}, done: newBoundedIDSet(maxTrackedResponseIDs), now: time.Now}
 	case openAILiveOperation:
 		// Live voice: the model is pinned by ?model= and checked against
 		// session.start (live_voice.go); admission is unchanged.
 		adapter = newLiveVoiceAdapter(g, metadata.Model)
 	default:
-		adapter = &responsesSocketAdapter{gateway: g, owner: owner, trusted: trusted, op: op, pending: map[string]bool{}, done: map[string]bool{}}
+		adapter = &responsesSocketAdapter{gateway: g, owner: owner, trusted: trusted, op: op, pending: map[string]bool{}, done: newBoundedIDSet(maxTrackedResponseIDs)}
 	}
 	g.pumpWebSocket(r.Context(), connection, upstream, owner, op, adapter, run, sessionGate)
+}
+
+func (g *Gateway) admitProviderWebSocket(w http.ResponseWriter, r *http.Request, trusted contracts.RequestContext, owner Owner, op Operation, metadata Metadata) (*responseGate, *executionRun, bool) {
+	if g.surface.WebSocket.tokenMetering() && g.options.Execution != nil && op.ID != openAILiveOperation {
+		// Per-response admission: no session lease; each response.create is
+		// admitted (see session_metering.go).
+		gate := &responseGate{gateway: g, request: r, trusted: trusted, owner: owner, op: op, realtime: op.ID == "openai.v1.realtime", model: metadata.Model}
+		// The capacity hook runs once, at session admission (before the
+		// upgrade); per-response admissions skip it.
+		if g.options.Admit != nil {
+			if e := g.options.Admit(r.Context(), trusted, op, metadata); e != nil {
+				writeExecutionError(w, e)
+				return nil, nil, false
+			}
+		}
+		if e := g.recheckDispatch(r.Context()); e != nil {
+			writeExecutionError(w, e)
+			return nil, nil, false
+		}
+		return gate, nil, true
+	}
+	run, e := g.prepareSession(r, trusted, op, metadata, nil)
+	if e != nil {
+		writeExecutionError(w, e)
+		return nil, nil, false
+	}
+	if run != nil {
+		if receipt, ok := run.lease.(execution.AttemptReceipt); ok {
+			id := receipt.AttemptID()
+			if id != "" && len(id) <= 1024 && !strings.ContainsAny(id, "\r\n") {
+				w.Header().Set(execution.AttemptHeader, id)
+			}
+		}
+	}
+	return nil, run, true
+}
+
+func (g *Gateway) validateProviderWebSocketRequest(w http.ResponseWriter, r *http.Request, trusted contracts.RequestContext, op Operation) (Metadata, url.Values, http.Header, bool) {
+	query := r.URL.Query()
+	upstreamQuery := url.Values{}
+	metadata := Metadata{Transport: WebSocket}
+	for key := range query {
+		if key != "model" {
+			// call_id (SIP sideband) and any other selector are not
+			// ownership-scoped by this surface.
+			errorcode.Refuse(w, http.StatusBadRequest, "INVALID_REQUEST", "query parameter "+key+" is not supported by this surface")
+			return Metadata{}, nil, nil, false
+		}
+	}
+	if op.ID == "openai.v1.realtime" || op.ID == openAILiveOperation {
+		if len(query["model"]) != 1 || !g.allowedModel(query.Get("model")) {
+			errorcode.Refuse(w, http.StatusForbidden, "MODEL_NOT_ALLOWED", "model is not allowed")
+			return Metadata{}, nil, nil, false
+		}
+		metadata.Model = query.Get("model")
+		if op.ID == "openai.v1.realtime" {
+			upstreamQuery.Set("model", metadata.Model)
+		}
+	} else if len(query["model"]) > 0 {
+		errorcode.Refuse(w, http.StatusBadRequest, "INVALID_REQUEST", "the model is selected per response.create event")
+		return Metadata{}, nil, nil, false
+	}
+	headers, e := g.providerRequestHeaders(r.Header)
+	if e != nil {
+		writeProviderRequestError(w, e)
+		return Metadata{}, nil, nil, false
+	}
+	headers.Del("Content-Type")
+	if e = g.options.Authorize(r.Context(), trusted, g.Surface(), op, metadata); e != nil {
+		writeAuthorizeError(w, e)
+		return Metadata{}, nil, nil, false
+	}
+	if !g.sessionHooks(w, r, op, metadata) {
+		return Metadata{}, nil, nil, false
+	}
+	return metadata, upstreamQuery, headers, true
 }
 
 // ---- OpenAI Realtime ----
@@ -460,28 +540,68 @@ type realtimeAdapter struct {
 	gateway      *Gateway
 	model        string
 	pending      map[string]bool
-	done         map[string]bool
+	done         boundedIDSet
 	totals       map[string]int64
 	missingUsage bool
 	nonToken     bool
 	now          func() time.Time
 }
 
+func checkRealtimeSessionCaseVariants(rawSession json.RawMessage) (map[string]json.RawMessage, bool, error) {
+	session, hasSession, err := decodeObjectStrictCase(rawSession, "model", "turn_detection", "audio")
+	if err != nil || !hasSession {
+		return nil, false, err
+	}
+	if rawTD, ok := session["turn_detection"]; ok {
+		if _, _, err := decodeObjectStrictCase(rawTD, "create_response"); err != nil {
+			return nil, false, err
+		}
+	}
+	if audio, hasAudio, err := decodeObjectStrictCase(session["audio"], "input"); err != nil {
+		return nil, false, err
+	} else if hasAudio {
+		if input, hasInput, err := decodeObjectStrictCase(audio["input"], "turn_detection"); err != nil {
+			return nil, false, err
+		} else if hasInput {
+			if rawTD, ok := input["turn_detection"]; ok {
+				if _, _, err := decodeObjectStrictCase(rawTD, "create_response"); err != nil {
+					return nil, false, err
+				}
+			}
+		}
+	}
+	return session, true, nil
+}
+
 func (a *realtimeAdapter) clientMessage(_ context.Context, payload []byte, kind int) error {
 	if kind != websocket.TextMessage {
 		return nil
 	}
-	var event struct {
-		Type    string `json:"type"`
-		Session *struct {
-			Model *string `json:"model"`
-		} `json:"session"`
+	if err := validateJSON(payload); err != nil {
+		return err
 	}
-	if json.Unmarshal(payload, &event) != nil {
-		return nil // the provider rejects malformed events in-band
+	doc, ok, err := decodeObjectStrictCase(payload, "type", "session", "model", "turn_detection", "audio", "input", "create_response", "stream_id")
+	if err != nil || !ok {
+		return fmt.Errorf("invalid client event")
 	}
-	if event.Type == "session.update" && event.Session != nil && event.Session.Model != nil && *event.Session.Model != a.model {
-		return fmt.Errorf("the session model is pinned at connect time")
+	var eventType string
+	if rawType, ok := doc["type"]; ok && json.Unmarshal(rawType, &eventType) != nil {
+		return fmt.Errorf("invalid client event type")
+	}
+	session, hasSession, err := checkRealtimeSessionCaseVariants(doc["session"])
+	if err != nil {
+		return err
+	}
+	if eventType == "session.update" && hasSession {
+		if rawModel, ok := session["model"]; ok {
+			var model *string
+			if json.Unmarshal(rawModel, &model) != nil {
+				return fmt.Errorf("invalid session model")
+			}
+			if model != nil && *model != a.model {
+				return fmt.Errorf("the session model is pinned at connect time")
+			}
+		}
 	}
 	return nil
 }
@@ -505,15 +625,18 @@ func (a *realtimeAdapter) serverMessage(_ context.Context, payload []byte) (wsEf
 			effects.limits = &limits
 		}
 	case "response.created":
-		if event.Response != nil && event.Response.ID != "" && !a.done[event.Response.ID] {
+		if event.Response != nil && event.Response.ID != "" && !a.done.has(event.Response.ID) {
+			if !a.pending[event.Response.ID] && len(a.pending) >= maxPendingResponseIDs {
+				return effects, fmt.Errorf("too many concurrent in-flight responses")
+			}
 			a.pending[event.Response.ID] = true
 		}
 	case "response.done":
-		if event.Response == nil || event.Response.ID == "" || a.done[event.Response.ID] {
+		if event.Response == nil || event.Response.ID == "" || a.done.has(event.Response.ID) {
 			return effects, nil
 		}
 		delete(a.pending, event.Response.ID)
-		a.done[event.Response.ID] = true
+		a.done.add(event.Response.ID)
 		counters := openAIRealtimeUsage(event.Response.Usage)
 		if counters == nil {
 			a.missingUsage = true
@@ -651,7 +774,7 @@ type responsesSocketAdapter struct {
 	trusted      contracts.RequestContext
 	op           Operation
 	pending      map[string]bool
-	done         map[string]bool
+	done         boundedIDSet
 	totals       map[string]int64
 	missingUsage bool
 }
@@ -664,26 +787,28 @@ func (a *responsesSocketAdapter) clientMessage(ctx context.Context, payload []by
 		return err
 	}
 	var doc map[string]json.RawMessage
-	if json.Unmarshal(payload, &doc) != nil {
+	if json.Unmarshal(payload, &doc) != nil || doc == nil {
 		return fmt.Errorf("invalid client event")
 	}
+	if _, ambiguous := HasCaseVariantKey(doc, "model", "previous_response_id", "conversation", "type", "input", "stream_id"); ambiguous {
+		return fmt.Errorf("ambiguous security field spelling")
+	}
 	var eventType string
-	_ = json.Unmarshal(doc["type"], &eventType)
+	if rawType, ok := doc["type"]; ok && json.Unmarshal(rawType, &eventType) != nil {
+		return fmt.Errorf("invalid client event type")
+	}
 	if eventType != "response.create" {
 		return nil
-	}
-	if _, ambiguous := HasCaseVariantKey(doc, "model", "previous_response_id", "conversation", "type", "input"); ambiguous {
-		return fmt.Errorf("ambiguous security field spelling")
 	}
 	var model string
 	if json.Unmarshal(doc["model"], &model) != nil || !a.gateway.allowedModel(model) {
 		return fmt.Errorf("model is not allowed")
 	}
-	if raw := doc["conversation"]; raw != nil && strings.TrimSpace(string(raw)) != "null" {
+	if raw := doc["conversation"]; raw != nil && !bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
 		return fmt.Errorf("provider conversations are not ownership-scoped by this surface")
 	}
 	metadata := Metadata{Model: model, Transport: WebSocket}
-	if raw := doc["previous_response_id"]; raw != nil && strings.TrimSpace(string(raw)) != "null" {
+	if raw := doc["previous_response_id"]; raw != nil && !bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
 		var id string
 		if json.Unmarshal(raw, &id) != nil || !validSegment(id) || a.gateway.options.Ownership == nil {
 			return fmt.Errorf("invalid previous response")
@@ -720,15 +845,18 @@ func (a *responsesSocketAdapter) serverMessage(ctx context.Context, payload []by
 		if err := a.gateway.options.Ownership.Bind(ctx, a.owner, Resource{"response", id}); err != nil {
 			return effects, err
 		}
-		if !a.done[id] {
+		if !a.done.has(id) {
+			if !a.pending[id] && len(a.pending) >= maxPendingResponseIDs {
+				return effects, fmt.Errorf("too many concurrent in-flight responses")
+			}
 			a.pending[id] = true
 		}
 	case "response.completed", "response.failed", "response.incomplete", "response.cancelled":
-		if a.done[id] {
+		if a.done.has(id) {
 			return effects, nil
 		}
 		delete(a.pending, id)
-		a.done[id] = true
+		a.done.add(id)
 		value, err := a.gateway.inspectJSON(ctx, a.owner, Operation{ID: "openai.v1.responses"}, payload, true, true)
 		if err != nil || value.usage == nil {
 			a.missingUsage = true

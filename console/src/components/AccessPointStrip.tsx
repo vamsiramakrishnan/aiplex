@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { listAccessPoints } from '../api/accessPoints'
+import { legacyAgentSelectors, listAccessPoints } from '../api/accessPoints'
 import { listAllOverviewAccessPoints, type QuotaCoverage } from '../api/overview'
 import ConnectWizard from './ConnectWizard'
 import { CoverageBadge } from './SubjectDetailPanel'
@@ -26,11 +26,17 @@ export default function AccessPointStrip() {
   if (list.isError) return <LoadError what="access points" error={list.error} onRetry={() => void list.refetch()} />
 
   const uncovered = aps.filter(r => coverageById.get(r.id)?.state === 'uncovered')
+  const legacyAgentAps = aps.filter(r => legacyAgentSelectors(r.spec).length > 0)
   return (
     <Section title="Access points" actions={<LinkButton to="/access-points" variant="link">Manage access points</LinkButton>}>
       {uncovered.length > 0 && (
         <Notice tone="denied" role="alert">
           <strong>{uncovered.length === 1 ? '1 access point rejects' : `${uncovered.length} access points reject`} requests</strong> because no active quota binding covers {uncovered.length === 1 ? 'it' : 'them'}: {uncovered.map(r => r.id).join(', ')}.
+        </Notice>
+      )}
+      {legacyAgentAps.length > 0 && (
+        <Notice tone="warning" role="note">
+          <strong>Legacy agent selectors on {legacyAgentAps.map(r => r.id).join(', ')}</strong> never matches at runtime; replace them with canonical <Code>principal-...</Code> IDs in Access points.
         </Notice>
       )}
       {aps.length === 0 && (

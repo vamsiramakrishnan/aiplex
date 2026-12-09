@@ -37,7 +37,7 @@ func NewAgentHandler(store registry.AgentStore, hydra ...*auth.HydraClient) *Age
 func (h *AgentHandler) List(w http.ResponseWriter, r *http.Request) {
 	agents, err := h.store.ListAgents(r.Context())
 	if err != nil {
-		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", "agent registry unavailable")
 		return
 	}
 	JSON(w, http.StatusOK, agents)
@@ -53,7 +53,7 @@ func (h *AgentHandler) Get(w http.ResponseWriter, r *http.Request) {
 			Error(w, r, http.StatusNotFound, "NOT_FOUND", "agent not found")
 			return
 		}
-		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", "agent registry unavailable")
 		return
 	}
 	configurationETag(w, agent.Revision)
@@ -279,7 +279,7 @@ func (h *AgentHandler) GetPermissions(w http.ResponseWriter, r *http.Request) {
 			Error(w, r, http.StatusNotFound, "NOT_FOUND", "agent not found")
 			return
 		}
-		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", "agent registry unavailable")
 		return
 	}
 

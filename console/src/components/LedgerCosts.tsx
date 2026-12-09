@@ -16,7 +16,20 @@ export default function LedgerCosts() {
       {q.isError && <ErrorNotice error={q.error} need="operator" what="usage" onRetry={() => void q.refetch()} />}
       {q.data && (q.data.groups.length === 0
         ? <EmptyState>No model usage in the last 24 hours.</EmptyState>
-        : <><UsageHeadline groups={q.data.groups} label="Model usage totals" /><UsageSummaryTable groups={q.data.groups} keyField="model_id" heading="Model" /></>)}
+        : (
+          <>
+            <UsageHeadline
+              groups={q.data.groups}
+              label="Model usage totals"
+              truncated={q.data.truncated}
+              recordsScanned={q.data.records_scanned}
+              completeness={q.data.completeness}
+              excludedCorrelatedReported={q.data.excluded_correlated_reported}
+              notes={q.data.notes}
+            />
+            <UsageSummaryTable groups={q.data.groups} keyField="model_id" heading="Model" />
+          </>
+        ))}
     </Section>
   )
 }

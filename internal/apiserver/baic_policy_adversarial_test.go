@@ -111,7 +111,12 @@ func TestRepro_HelmGatewayHTTPRouteDropsAccessPointAndWellKnownRoutes(t *testing
 	seen := map[string]bool{}
 	for _, r := range walkRoutes(t, s.handler) {
 		p := concretePath(r.Pattern)
-		if p == "/metrics" || strings.HasPrefix(p, "/internal/") {
+		if p == "/metrics" || p == "/auth/token-hook" || strings.HasPrefix(p, "/internal/") {
+			for _, pre := range apiPrefixes {
+				if p == pre || strings.HasPrefix(p, pre) {
+					t.Errorf("gateway.yaml exposes cluster-internal route %q via api-route prefix %q", p, pre)
+				}
+			}
 			continue
 		}
 		matchedAPI := false

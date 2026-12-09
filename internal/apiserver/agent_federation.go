@@ -66,6 +66,40 @@ func activeFederationTenants(store resources.Store, homeTenant string) func(cont
 	}
 }
 
+func singleActiveFederationTenant(store resources.Store, tenantID string) func(context.Context) ([]string, error) {
+	list := activeFederationTenants(store, tenantID)
+	return func(ctx context.Context) ([]string, error) {
+		active, err := list(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range active {
+			if id == tenantID {
+				return []string{tenantID}, nil
+			}
+		}
+		return nil, nil
+	}
+}
+
+func tenantLiveChecker(list func(context.Context) ([]string, error)) func(context.Context, string) bool {
+	return func(ctx context.Context, tenant string) bool {
+		if tenant == "" {
+			return false
+		}
+		active, err := list(ctx)
+		if err != nil {
+			return false
+		}
+		for _, id := range active {
+			if id == tenant {
+				return true
+			}
+		}
+		return false
+	}
+}
+
 // agentFederation wires cross-cloud agent identity (AgentPlex section 2).
 //
 // The API (presets, bindings, plans, dry-run verification) is always mounted.
@@ -107,13 +141,17 @@ func agentFederation(cfg *config.Config, agents registry.AgentStore, store resou
 	case "", "disabled":
 	case "enabled":
 		if cfg.TenantID != "" {
-			wif.WithFederation(&auth.AgentFederation{Tenant: cfg.TenantID, Bindings: bindings, Engine: engine})
+			tenantsFn := singleActiveFederationTenant(store, cfg.TenantID)
+			wif.WithFederation(&auth.AgentFederation{Tenants: tenantsFn, Bindings: bindings, Engine: engine})
 			handler.LiveEnabled = true
+			handler.LiveForTenant = tenantLiveChecker(tenantsFn)
 			break
 		}
 		if cfg.DevelopmentMode {
-			wif.WithFederation(&auth.AgentFederation{Tenants: activeFederationTenants(store, "development"), Bindings: bindings, Engine: engine})
+			tenantsFn := activeFederationTenants(store, "development")
+			wif.WithFederation(&auth.AgentFederation{Tenants: tenantsFn, Bindings: bindings, Engine: engine})
 			handler.LiveEnabled = true
+			handler.LiveForTenant = tenantLiveChecker(tenantsFn)
 			break
 		}
 		return nil, fmt.Errorf("AIPLEX_AGENT_FEDERATION=enabled requires AIPLEX_TENANT_ID (or use AIPLEX_AGENT_FEDERATION=multi-tenant)")
@@ -122,8 +160,10 @@ func agentFederation(cfg *config.Config, agents registry.AgentStore, store resou
 		if home == "" && cfg.DevelopmentMode {
 			home = "development"
 		}
-		wif.WithFederation(&auth.AgentFederation{Tenants: activeFederationTenants(store, home), Bindings: bindings, Engine: engine})
+		tenantsFn := activeFederationTenants(store, home)
+		wif.WithFederation(&auth.AgentFederation{Tenants: tenantsFn, Bindings: bindings, Engine: engine})
 		handler.LiveEnabled = true
+		handler.LiveForTenant = tenantLiveChecker(tenantsFn)
 	default:
 		return nil, fmt.Errorf("AIPLEX_AGENT_FEDERATION must be enabled, multi-tenant, or disabled")
 	}

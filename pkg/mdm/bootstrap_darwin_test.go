@@ -51,17 +51,21 @@ func TestMacOSBootstrapRejectsWritableACLs(t *testing.T) {
 					t.Fatalf("set native ACL: %v %s", err, out)
 				}
 			}
+			idx := strings.Index(installer, "<<'AIPLEX_ENROLLMENT'")
+			if idx < 0 {
+				t.Fatal("missing heredoc marker in bootstrap installer")
+			}
 			script := strings.NewReplacer(
 				"cli=/opt/aiplex/bin/aiplex", "cli=\"$FIXTURE/bin/aiplex\"",
 				"for item in / /opt /opt/aiplex /opt/aiplex/bin", "for item in \"$FIXTURE\" \"$FIXTURE/bin\"",
 				`[ "$owner" != 0 ]`, `[ "$owner" != `+strconv.Itoa(os.Getuid())+` ]`,
-			).Replace(installer)
+			).Replace(installer[:idx])
 			if strings.Contains(script, "/opt/aiplex") {
 				t.Fatal("bootstrap fixture did not replace system paths")
 			}
 			cmd := exec.Command("/bin/sh")
 			cmd.Env = []string{"FIXTURE=" + root, "LC_ALL=C"}
-			cmd.Stdin = strings.NewReader(script[:strings.Index(script, "<<'AIPLEX_ENROLLMENT'")])
+			cmd.Stdin = strings.NewReader(script)
 			out, err := cmd.CombinedOutput()
 			var exit *exec.ExitError
 			if !errors.As(err, &exit) || exit.ExitCode() != tc.exit {

@@ -12,7 +12,7 @@ api:
   replicas: 2
   image:
     repository: ""  # defaults to global.registry/aiplex-api
-    tag: latest
+    tag: ""         # defaults to the chart appVersion
   resources:
     requests:
       cpu: 200m
@@ -45,6 +45,12 @@ api:
   metricsTokenSecret:
     name: ""
     key: token
+  # POST /auth/token-hook (Ory Hydra claims webhook) needs AUTH_HOOK_TOKEN;
+  # when unset the route fails closed. Reference an existing Kubernetes Secret
+  # shared with Hydra's oauth2.token_hook.auth header configuration.
+  authHookTokenSecret:
+    name: ""
+    key: token
   # Pluggable storage backend: auto | memory | sqlite | postgres | firestore
   # For PostgreSQL (Cloud SQL, AlloyDB, RDS/Aurora, Azure, Neon), reference an
   # existing Kubernetes Secret holding the DSN — never embed passwords in values.
@@ -69,7 +75,7 @@ api:
   # JWT_ISSUER: https://your-issuer.example
   # JWT_AUDIENCE: aiplex-api
   # JWT_JWKS_URL: https://your-issuer.example/.well-known/jwks.json
-  # AIPLEX_MODULES: mcplex,a2aplex,llmplex,skillsplex
+  # AIPLEX_MODULES: mcplex,a2aplex,llmplex,skillsplex,clientplex,networking,inspectionplex
   # AIPLEX_IDENTITY_PROVIDERS_FILE: /etc/aiplex/identity.json
   # Extra environment variables
   # MY_VAR: my-value
@@ -91,7 +97,7 @@ denialIngest:
 # The release pipeline does not build or push this image yet. Build it from
 # authz/Dockerfile with authz/ as the context and push it to
 # <global.registry>/aiplex-authz:<tag> (tag defaults to the chart appVersion):
-#   docker build -t "$REGISTRY/aiplex-authz:0.1.0" authz/ && docker push "$REGISTRY/aiplex-authz:0.1.0"
+#   docker build -t "$REGISTRY/aiplex-authz:0.3.1" authz/ && docker push "$REGISTRY/aiplex-authz:0.3.1"
 # See docs/policy-denials.md.
 authz:
   enabled: false
@@ -119,7 +125,7 @@ console:
   replicas: 2
   image:
     repository: ""  # defaults to global.registry/aiplex-console
-    tag: latest
+    tag: ""         # defaults to the chart appVersion
   resources:
     requests:
       cpu: 50m
@@ -141,9 +147,9 @@ gateway:
   cloudArmorPolicy: aiplex-waf    # google_compute_security_policy (security.tf); "" skips the attachment
   # Hostnames the routes answer for. Empty: [global.domain].
   hostnames: []
-  # Also render the Envoy Gateway SecurityPolicy (ext_authz through OPA) and
-  # rate-limit policy, and attach the SecurityPolicy to the /mcp/ route. Only
-  # for clusters running Envoy Gateway; the GKE Gateway controller ignores them.
+  # Also render Envoy Gateway SecurityPolicy (ext_authz targeting data-plane
+  # HTTPRoutes via OPA or aiplex-authz) and BackendTrafficPolicy rate limiting.
+  # Only for clusters running Envoy Gateway; GKE Gateway ignores them.
   envoyGatewayPolicies: false
 
 # ─── OPA ext_authz ───
@@ -216,6 +222,11 @@ hydra:
       oauth2:
         token_hook:
           url: http://aiplex-api:8080/auth/token-hook
+          # When api.authHookTokenSecret is set, configure Hydra's webhook auth
+          # (via Terraform/external secret injection, never plaintext in values):
+          # auth:
+          #   type: api_key
+          #   config: { in: header, name: Authorization, value: "Bearer $(AUTH_HOOK_TOKEN)" }
       strategies:
         access_token: jwt
         scope: exact
@@ -262,7 +273,7 @@ usage:
   # Distinct header-supplied values per key and tenant before "(other)" (API default 50).
   tagMaxValues: ""
   # OTLP/HTTP receiver for harness telemetry at /otlp/v1/{logs,metrics,traces}.
-  # Empty values use the API defaults: 1000 records, 4 MiB, 20 requests/s and
+  # Empty values use the API defaults: 1000 records, 8 MiB, 20 requests/s and
   # 2000 records/s per principal (in process, per replica).
   otlp:
     maxRecordsPerRequest: ""

@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/pkg/agentfederation"
 	"github.com/vamsiramakrishnan/aiplex/pkg/endpointpolicy"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
@@ -422,5 +423,33 @@ func TestUserFederationWorkspaceVerifiedMetadataPoolIDAndOIDCFailClosed(t *testi
 	}
 	if poolIdentity.PoolID != "user-federation/custom-oidc-pool" || poolIdentity.PrincipalID != CanonicalPrincipalID(userIssuer, "user-federation/custom-oidc-pool", "user-42") {
 		t.Fatalf("custom OIDC PoolID not returned: %+v", poolIdentity)
+	}
+	if poolIdentity.FederatedTenantID != "tenant-a" {
+		t.Fatalf("FederatedTenantID = %q, want tenant-a", poolIdentity.FederatedTenantID)
+	}
+	tp, err := NewTenantPolicy("home", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding, err := tp.Resolve(&models.ResolvedAccess{Identity: *poolIdentity})
+	if err != nil || binding.ID != "tenant-a" || binding.Source != TenantSourceFederation {
+		t.Fatalf("TenantPolicy.Resolve with custom user-federation PoolID = (%+v, %v), want tenant-a/federation", binding, err)
+	}
+	q := DirectoryQuery("tenant-a", corp, "user-42")
+	if q.PoolID != corp.PoolID || q.SubjectID != poolIdentity.PrincipalID {
+		t.Fatalf("DirectoryQuery mismatch with custom PoolID: %+v vs principal %q", q, poolIdentity.PrincipalID)
+	}
+	// Non-prefixed custom PoolID also retains verified FederatedTenantID instead of falling back to home.
+	corp.PoolID = "custom-workforce-pool"
+	if _, err := f.providers.Put(context.Background(), "tenant-a", corp, corp.Revision+1); err != nil {
+		t.Fatal(err)
+	}
+	customIdentity, err := oidcValidator.ExtractIdentity(bearer(f.token(t, nil)))
+	if err != nil {
+		t.Fatalf("non-prefixed custom pool auth: %v", err)
+	}
+	binding, err = tp.Resolve(&models.ResolvedAccess{Identity: *customIdentity})
+	if err != nil || binding.ID != "tenant-a" || binding.Source != TenantSourceFederation {
+		t.Fatalf("TenantPolicy.Resolve fell back instead of using FederatedTenantID: (%+v, %v)", binding, err)
 	}
 }

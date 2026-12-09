@@ -173,6 +173,8 @@ export interface SummaryGroup {
   partial_usage_records?: Count
   cost: CostTotal[]
   unknown_cost_records: Count
+  /** Records served from the response cache (cost basis "cached"); not unknown cost. */
+  cached_response_records?: Count
   /** Sums of modality token splits (subsets of the token totals). A split missing here was reported by no record. */
   modality_tokens?: Partial<Record<ModalityCounter, Count>>
   /** Sums of non-token units, and how many records reported each. A unit missing here was reported by no record: unknown, not zero. */
@@ -184,11 +186,16 @@ export interface SummaryGroup {
   feedback?: FeedbackTotals
 }
 export interface FeedbackTotals { records: Count; without_feedback: Count; positive: Count; negative: Count; neutral: Count; average_score: number | null }
+export interface UsageCompleteness {
+  complete?: boolean
+  known_write_failures?: number
+}
 export interface UsageSummary {
   records_examined?: Count
   pages_read?: number
   scan_limit_reason?: string
   group_by: GroupField[]; bucket?: string; groups: SummaryGroup[]; records_scanned: Count; truncated: boolean
+  completeness?: UsageCompleteness | string
   /** True when managed and reported records are separate groups (the source key was added). */
   source_split?: boolean
   /** Reported records left out because they describe a request that has a managed record. */
@@ -330,9 +337,20 @@ export function formatMoney(amount: string, scale: number): string {
   return `${negative && !zero ? '-' : ''}${whole}${fraction ? `.${fraction}` : ''}`
 }
 
-/** "USD 0.001135" with its basis, or "unknown". Never zero for unknown. */
+/** "USD 0.001135" with its basis, "USD 0.00 (cached)" / "cached" for cached, or "unknown". Never zero for unknown. */
 export function formatCost(cost: UsageCost | null | undefined): string {
-  if (!cost || (cost.basis !== 'settled' && cost.basis !== 'estimated' && cost.basis !== 'reported')) return UNKNOWN
+  if (!cost) return UNKNOWN
+  if (cost.basis === 'cached') {
+    if (cost.amount !== undefined && cost.amount !== '') {
+      try {
+        return `${cost.currency ?? 'USD'} ${formatMoney(cost.amount, cost.scale ?? 0)} (cached)`
+      } catch {
+        return 'cached (no new charge)'
+      }
+    }
+    return 'cached (no new charge)'
+  }
+  if (cost.basis !== 'settled' && cost.basis !== 'estimated' && cost.basis !== 'reported') return UNKNOWN
   try { return `${cost.currency ?? '?'} ${formatMoney(cost.amount ?? '', cost.scale ?? 0)}` } catch { return 'invalid amount' }
 }
 
@@ -413,6 +431,39 @@ export const CAPACITY_REASONS: Record<string, { label: string; text: string }> =
 
 export const toBig = (value: Count): bigint => BigInt(value)
 export const sumCounts = (values: readonly (Count | null | undefined)[]): bigint => values.reduce<bigint>((sum, v) => (v === null || v === undefined ? sum : sum + toBig(v)), 0n)
+
+export interface KnownCountSum {
+  known: boolean
+  partial: boolean
+  total: bigint
+}
+
+/**
+ * Sums integer counts without silently coercing all-null/missing values to zero.
+ * When empty (length === 0), returns known: true, total: 0n.
+ * When non-empty and every entry is null/undefined, returns known: false.
+ */
+export function sumKnownCounts(values: readonly (Count | null | undefined)[]): KnownCountSum {
+  if (values.length === 0) return { known: true, partial: false, total: 0n }
+  let total = 0n
+  let knownCount = 0
+  let missingCount = 0
+  for (const v of values) {
+    if (v === null || v === undefined) {
+      missingCount++
+      continue
+    }
+    try {
+      total += toBig(v)
+      knownCount++
+    } catch {
+      missingCount++
+    }
+  }
+  if (knownCount === 0) return { known: false, partial: true, total: 0n }
+  return { known: true, partial: missingCount > 0, total }
+}
+
 export const compareBig = (a: bigint, b: bigint) => (a < b ? -1 : a > b ? 1 : 0)
 
 const pow10 = (n: number) => 10n ** BigInt(n)

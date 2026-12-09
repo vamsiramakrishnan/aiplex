@@ -89,7 +89,11 @@ func dashPlanesLine(s *aiplex.DashboardStats) string {
 // a2a_delegations_24h but the API counts all of them), and reported history
 // that does not prove the work ran.
 func dashDelegationsLine(s *aiplex.DashboardStats) string {
-	return fmt.Sprintf("Recorded delegations, all time: %d (reported history, not proof of execution)", s.A2ADelegations)
+	count := s.DelegationsRecordedTotal
+	if count == 0 && s.A2ADelegations != 0 {
+		count = s.A2ADelegations
+	}
+	return fmt.Sprintf("Recorded delegations, all time: %d (reported history, not proof of execution)", count)
 }
 
 type dashPlaneCount struct {

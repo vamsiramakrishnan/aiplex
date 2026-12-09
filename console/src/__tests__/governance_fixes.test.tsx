@@ -82,7 +82,8 @@ describe('Alerts', () => {
     mount(<Alerts />)
     fireEvent.click(await screen.findByRole('button', { name: 'Delete webhook finops-slack' }))
     fireEvent.click(screen.getByRole('button', { name: 'Confirm delete' }))
-    expect(await screen.findByText('This webhook changed or no longer exists. Nothing was deleted.')).toBeInTheDocument()
+    expect(await screen.findByText(/Nothing was saved; load latest/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Reload latest version' })).toBeInTheDocument()
   })
 })
 

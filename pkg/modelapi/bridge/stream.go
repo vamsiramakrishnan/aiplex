@@ -52,6 +52,14 @@ type anthropicMessageResp struct {
 	Usage        *anthropicUsage      `json:"usage,omitempty"`
 }
 
+const (
+	maxSSELineBytes       = 4 << 20
+	maxSSEEventBytes      = 16 << 20
+	maxSSEDataLines       = 65536
+	maxToolInputBytes     = 4 << 20
+	maxUnaryResponseBytes = 16 << 20
+)
+
 type streamBlockState struct {
 	kind      string
 	id        string
@@ -70,6 +78,7 @@ type StreamTranslator struct {
 	lineBuf    bytes.Buffer
 	eventType  string
 	dataLines  [][]byte
+	dataBytes  int
 	finished   bool
 }
 
@@ -123,7 +132,7 @@ func (st *StreamTranslator) Flush() {
 	flushWriter(st.w)
 }
 
-// Finish dispatches any pending complete SSE frame without trailing newline and
+// Finish dispatches any pending SSE line/event without trailing newline and
 // finalizes the stream translator. It is safe to call multiple times.
 func (st *StreamTranslator) Finish() error {
 	st.mu.Lock()
@@ -132,7 +141,14 @@ func (st *StreamTranslator) Finish() error {
 		return nil
 	}
 	st.finished = true
-	if st.lineBuf.Len() == 0 && len(st.dataLines) > 0 {
+	if st.lineBuf.Len() > 0 {
+		line := st.lineBuf.Bytes()
+		st.lineBuf.Reset()
+		if _, err := st.processLineLocked(line); err != nil {
+			return err
+		}
+	}
+	if len(st.dataLines) > 0 || st.eventType != "" {
 		if err := st.dispatchEventLocked(); err != nil {
 			return err
 		}
@@ -152,37 +168,55 @@ func (st *StreamTranslator) Close() error {
 func (st *StreamTranslator) consumeBytesLocked(p []byte) error {
 	for _, b := range p {
 		if b != '\n' {
+			if st.lineBuf.Len() >= maxSSELineBytes {
+				return fmt.Errorf("SSE line exceeds maximum size (%d bytes)", maxSSELineBytes)
+			}
 			st.lineBuf.WriteByte(b)
 			continue
 		}
 		line := st.lineBuf.Bytes()
 		st.lineBuf.Reset()
-		line = bytes.TrimSuffix(line, []byte("\r"))
-		if len(line) == 0 {
-			if len(st.dataLines) > 0 || st.eventType != "" {
-				if err := st.dispatchEventLocked(); err != nil {
-					return err
-				}
+		dispatch, err := st.processLineLocked(line)
+		if err != nil {
+			return err
+		}
+		if dispatch {
+			if err := st.dispatchEventLocked(); err != nil {
+				return err
 			}
-			continue
-		}
-		if line[0] == ':' {
-			continue
-		}
-		field, val, found := bytes.Cut(line, []byte(":"))
-		if !found {
-			continue
-		}
-		val = bytes.TrimPrefix(val, []byte(" "))
-		switch string(field) {
-		case "event":
-			st.eventType = string(val)
-		case "data":
-			cp := append([]byte(nil), val...)
-			st.dataLines = append(st.dataLines, cp)
 		}
 	}
 	return nil
+}
+
+func (st *StreamTranslator) processLineLocked(raw []byte) (bool, error) {
+	line := bytes.TrimSuffix(raw, []byte("\r"))
+	if len(line) == 0 {
+		return len(st.dataLines) > 0 || st.eventType != "", nil
+	}
+	if line[0] == ':' {
+		return false, nil
+	}
+	field, val, found := bytes.Cut(line, []byte(":"))
+	if !found {
+		return false, nil
+	}
+	val = bytes.TrimPrefix(val, []byte(" "))
+	switch string(field) {
+	case "event":
+		if len(val) > maxSSELineBytes {
+			return false, fmt.Errorf("SSE event name exceeds maximum size")
+		}
+		st.eventType = string(val)
+	case "data":
+		if len(st.dataLines) >= maxSSEDataLines || st.dataBytes+len(val) > maxSSEEventBytes {
+			return false, fmt.Errorf("SSE event payload exceeds maximum size (%d bytes)", maxSSEEventBytes)
+		}
+		cp := append([]byte(nil), val...)
+		st.dataLines = append(st.dataLines, cp)
+		st.dataBytes += len(cp)
+	}
+	return false, nil
 }
 
 func (st *StreamTranslator) dispatchEventLocked() error {
@@ -190,6 +224,7 @@ func (st *StreamTranslator) dispatchEventLocked() error {
 	data := bytes.Join(st.dataLines, []byte("\n"))
 	st.eventType = ""
 	st.dataLines = nil
+	st.dataBytes = 0
 	return st.handler.consumeEvent(eventName, data)
 }
 
@@ -302,6 +337,9 @@ func (rw *ResponseWriter) Write(p []byte) (int, error) {
 		return rw.w.Write(p)
 	}
 	if !rw.stream {
+		if rw.buf.Len()+len(p) > maxUnaryResponseBytes {
+			return 0, fmt.Errorf("upstream response exceeds maximum size (%d bytes)", maxUnaryResponseBytes)
+		}
 		return rw.buf.Write(p)
 	}
 	if rw.initErr != nil {
@@ -382,9 +420,14 @@ func writeSSEEvent(w io.Writer, eventName string, data []byte) error {
 		frame.WriteString(eventName)
 		frame.WriteByte('\n')
 	}
-	frame.WriteString("data: ")
-	frame.Write(data)
-	frame.WriteString("\n\n")
+	normalized := bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
+	normalized = bytes.ReplaceAll(normalized, []byte("\r"), []byte("\n"))
+	for _, line := range bytes.Split(normalized, []byte("\n")) {
+		frame.WriteString("data: ")
+		frame.Write(line)
+		frame.WriteByte('\n')
+	}
+	frame.WriteByte('\n')
 	if _, err := w.Write(frame.Bytes()); err != nil {
 		return err
 	}
@@ -431,30 +474,80 @@ func newAnthropicToClientStream(w io.Writer, bridgeName, clientModel string, cre
 	}
 }
 
-func (s *anthropicToClientStream) finish() error          { return nil }
+func (s *anthropicToClientStream) finish() error {
+	if s.sawError || !s.sawStop || s.sentFinish {
+		return nil
+	}
+	s.sentFinish = true
+	if s.bridgeName == GenAIToAnthropic {
+		cand := map[string]any{
+			"index": 0,
+			"content": map[string]any{
+				"role":  "model",
+				"parts": []any{},
+			},
+		}
+		if s.stopReason != "" {
+			cand["finishReason"] = mapStopReasonToGemini(s.stopReason)
+		}
+		frame := map[string]any{"candidates": []any{cand}}
+		if m := s.effectiveModel(); m != "" {
+			frame["modelVersion"] = m
+		}
+		if s.msgID != "" {
+			frame["responseId"] = s.msgID
+		}
+		if s.hasUsage {
+			if gm := buildGeminiUsage(&s.usage); len(gm) > 0 {
+				frame["usageMetadata"] = gm
+			}
+		}
+		return writeJSONSSEEvent(s.w, "", frame)
+	}
+	if s.bridgeName == OpenAIChatToAnthropic {
+		if s.stopReason != "" {
+			fr := mapStopReasonToOpenAI(s.stopReason)
+			if err := s.writeOpenAIChunk(map[string]any{}, &fr, nil); err != nil {
+				return err
+			}
+		}
+		if s.hasUsage {
+			if om := buildOpenAIUsage(&s.usage); len(om) > 0 {
+				if err := s.writeOpenAIUsageChunk(om); err != nil {
+					return err
+				}
+			}
+		}
+		return writeSSEEvent(s.w, "", []byte("[DONE]"))
+	}
+	return nil
+}
+
 func (s *anthropicToClientStream) sawTerminalError() bool { return s.sawError }
+
+type anthropicSSEEnvelope struct {
+	Type         string                `json:"type"`
+	Index        int                   `json:"index"`
+	Message      *anthropicMessageResp `json:"message"`
+	ContentBlock *anthropicRespBlock   `json:"content_block"`
+	Delta        *struct {
+		Type        string `json:"type"`
+		Text        string `json:"text"`
+		Thinking    string `json:"thinking"`
+		Signature   string `json:"signature"`
+		PartialJSON string `json:"partial_json"`
+		StopReason  string `json:"stop_reason"`
+	} `json:"delta"`
+	Usage *anthropicUsage `json:"usage"`
+	Error json.RawMessage `json:"error"`
+}
 
 func (s *anthropicToClientStream) consumeEvent(eventName string, data []byte) error {
 	trimmed := bytes.TrimSpace(data)
 	if len(trimmed) == 0 {
 		return nil
 	}
-	var env struct {
-		Type         string                `json:"type"`
-		Index        int                   `json:"index"`
-		Message      *anthropicMessageResp `json:"message"`
-		ContentBlock *anthropicRespBlock   `json:"content_block"`
-		Delta        *struct {
-			Type        string `json:"type"`
-			Text        string `json:"text"`
-			Thinking    string `json:"thinking"`
-			Signature   string `json:"signature"`
-			PartialJSON string `json:"partial_json"`
-			StopReason  string `json:"stop_reason"`
-		} `json:"delta"`
-		Usage *anthropicUsage `json:"usage"`
-		Error json.RawMessage `json:"error"`
-	}
+	var env anthropicSSEEnvelope
 	if err := json.Unmarshal(trimmed, &env); err != nil {
 		return nil
 	}
@@ -468,131 +561,17 @@ func (s *anthropicToClientStream) consumeEvent(eventName string, data []byte) er
 	switch eventName {
 	case "ping":
 		return nil
-
 	case "error":
 		s.sawError = true
 		return writeSSEEvent(s.w, "", trimmed)
-
 	case "message_start":
-		if env.Message != nil {
-			if env.Message.ID != "" {
-				s.msgID = env.Message.ID
-			}
-			if env.Message.Model != "" {
-				s.model = env.Message.Model
-			}
-			if env.Message.Usage != nil {
-				s.mergeUsage(env.Message.Usage, false)
-			}
-		}
-		if s.bridgeName == OpenAIChatToAnthropic && !s.sentRole {
-			s.sentRole = true
-			return s.writeOpenAIChunk(map[string]any{
-				"role":    "assistant",
-				"content": "",
-			}, nil, nil)
-		}
-		return nil
-
+		return s.consumeMessageStart(env.Message)
 	case "content_block_start":
-		if env.ContentBlock == nil {
-			return nil
-		}
-		st := &streamBlockState{
-			kind: env.ContentBlock.Type,
-			id:   env.ContentBlock.ID,
-			name: env.ContentBlock.Name,
-		}
-		s.blocks[env.Index] = st
-		switch env.ContentBlock.Type {
-		case "text":
-			if env.ContentBlock.Text != "" {
-				return s.emitTextDelta(env.ContentBlock.Text)
-			}
-		case "thinking":
-			if env.ContentBlock.Thinking != "" {
-				return s.emitThinkingDelta(env.ContentBlock.Thinking)
-			}
-		case "tool_use":
-			if s.bridgeName == OpenAIChatToAnthropic {
-				st.openAIIdx = s.toolCallSeq
-				s.toolCallSeq++
-				return s.writeOpenAIChunk(map[string]any{
-					"tool_calls": []any{
-						map[string]any{
-							"index": st.openAIIdx,
-							"id":    st.id,
-							"type":  "function",
-							"function": map[string]any{
-								"name":      st.name,
-								"arguments": "",
-							},
-						},
-					},
-				}, nil, nil)
-			}
-		}
-		return nil
-
+		return s.consumeBlockStart(env.Index, env.ContentBlock)
 	case "content_block_delta":
-		if env.Delta == nil {
-			return nil
-		}
-		st := s.blocks[env.Index]
-		switch env.Delta.Type {
-		case "text_delta":
-			return s.emitTextDelta(env.Delta.Text)
-		case "thinking_delta":
-			return s.emitThinkingDelta(env.Delta.Thinking)
-		case "signature_delta":
-			if s.bridgeName == GenAIToAnthropic && env.Delta.Signature != "" {
-				return s.emitGeminiPart(map[string]any{
-					"thought":          true,
-					"thoughtSignature": env.Delta.Signature,
-				})
-			}
-		case "input_json_delta":
-			if st != nil && st.kind == "tool_use" {
-				if s.bridgeName == GenAIToAnthropic {
-					st.inputBuf.WriteString(env.Delta.PartialJSON)
-				} else if s.bridgeName == OpenAIChatToAnthropic {
-					return s.writeOpenAIChunk(map[string]any{
-						"tool_calls": []any{
-							map[string]any{
-								"index": st.openAIIdx,
-								"function": map[string]any{
-									"arguments": env.Delta.PartialJSON,
-								},
-							},
-						},
-					}, nil, nil)
-				}
-			}
-		}
-		return nil
-
+		return s.consumeBlockDelta(env.Index, env.Delta)
 	case "content_block_stop":
-		st := s.blocks[env.Index]
-		if st != nil && st.kind == "tool_use" && s.bridgeName == GenAIToAnthropic {
-			rawArgs := strings.TrimSpace(st.inputBuf.String())
-			if rawArgs == "" {
-				rawArgs = "{}"
-			}
-			var args any
-			if err := json.Unmarshal([]byte(rawArgs), &args); err != nil {
-				args = map[string]any{}
-			}
-			fc := map[string]any{
-				"name": st.name,
-				"args": args,
-			}
-			if st.id != "" {
-				fc["id"] = st.id
-			}
-			return s.emitGeminiPart(map[string]any{"functionCall": fc})
-		}
-		return nil
-
+		return s.consumeBlockStop(env.Index)
 	case "message_delta":
 		if env.Delta != nil && env.Delta.StopReason != "" {
 			s.stopReason = env.Delta.StopReason
@@ -600,57 +579,142 @@ func (s *anthropicToClientStream) consumeEvent(eventName string, data []byte) er
 		if env.Usage != nil {
 			s.mergeUsage(env.Usage, true)
 		}
-		if s.bridgeName == OpenAIChatToAnthropic && s.stopReason != "" && !s.sentFinish {
-			s.sentFinish = true
-			fr := mapStopReasonToOpenAI(s.stopReason)
-			return s.writeOpenAIChunk(map[string]any{}, &fr, nil)
-		}
 		return nil
-
 	case "message_stop":
 		s.sawStop = true
-		if s.bridgeName == GenAIToAnthropic {
-			cand := map[string]any{
-				"index": 0,
-				"content": map[string]any{
-					"role":  "model",
-					"parts": []any{},
-				},
-			}
-			if s.stopReason != "" {
-				cand["finishReason"] = mapStopReasonToGemini(s.stopReason)
-			}
-			frame := map[string]any{
-				"candidates": []any{cand},
-			}
-			if m := s.effectiveModel(); m != "" {
-				frame["modelVersion"] = m
-			}
-			if s.msgID != "" {
-				frame["responseId"] = s.msgID
-			}
-			if s.hasUsage {
-				frame["usageMetadata"] = buildGeminiUsage(&s.usage)
-			}
-			return writeJSONSSEEvent(s.w, "", frame)
+		return nil
+	}
+	return nil
+}
+
+func (s *anthropicToClientStream) consumeMessageStart(msg *anthropicMessageResp) error {
+	if msg != nil {
+		if msg.ID != "" {
+			s.msgID = msg.ID
 		}
+		if msg.Model != "" {
+			s.model = msg.Model
+		}
+		if msg.Usage != nil {
+			s.mergeUsage(msg.Usage, false)
+		}
+	}
+	if s.bridgeName == OpenAIChatToAnthropic && !s.sentRole {
+		s.sentRole = true
+		return s.writeOpenAIChunk(map[string]any{
+			"role":    "assistant",
+			"content": "",
+		}, nil, nil)
+	}
+	return nil
+}
+
+func (s *anthropicToClientStream) consumeBlockStart(index int, cb *anthropicRespBlock) error {
+	if cb == nil {
+		return nil
+	}
+	st := &streamBlockState{kind: cb.Type, id: cb.ID, name: cb.Name}
+	s.blocks[index] = st
+	switch cb.Type {
+	case "text":
+		if cb.Text != "" {
+			return s.emitTextDelta(cb.Text)
+		}
+	case "thinking":
+		if cb.Thinking != "" {
+			return s.emitThinkingDelta(cb.Thinking)
+		}
+	case "tool_use":
 		if s.bridgeName == OpenAIChatToAnthropic {
-			if !s.sentFinish && s.stopReason != "" {
-				s.sentFinish = true
-				fr := mapStopReasonToOpenAI(s.stopReason)
-				if err := s.writeOpenAIChunk(map[string]any{}, &fr, nil); err != nil {
-					return err
-				}
-			}
-			if s.hasUsage {
-				if err := s.writeOpenAIUsageChunk(buildOpenAIUsage(&s.usage)); err != nil {
-					return err
-				}
-			}
-			return writeSSEEvent(s.w, "", []byte("[DONE]"))
+			st.openAIIdx = s.toolCallSeq
+			s.toolCallSeq++
+			return s.writeOpenAIChunk(map[string]any{
+				"tool_calls": []any{
+					map[string]any{
+						"index": st.openAIIdx,
+						"id":    st.id,
+						"type":  "function",
+						"function": map[string]any{
+							"name":      st.name,
+							"arguments": "",
+						},
+					},
+				},
+			}, nil, nil)
 		}
 	}
 	return nil
+}
+
+func (s *anthropicToClientStream) consumeBlockDelta(index int, delta *struct {
+	Type        string `json:"type"`
+	Text        string `json:"text"`
+	Thinking    string `json:"thinking"`
+	Signature   string `json:"signature"`
+	PartialJSON string `json:"partial_json"`
+	StopReason  string `json:"stop_reason"`
+}) error {
+	if delta == nil {
+		return nil
+	}
+	st := s.blocks[index]
+	switch delta.Type {
+	case "text_delta":
+		return s.emitTextDelta(delta.Text)
+	case "thinking_delta":
+		return s.emitThinkingDelta(delta.Thinking)
+	case "signature_delta":
+		if s.bridgeName == GenAIToAnthropic && delta.Signature != "" {
+			return s.emitGeminiPart(map[string]any{
+				"thought":          true,
+				"thoughtSignature": delta.Signature,
+			})
+		}
+	case "input_json_delta":
+		if st != nil && st.kind == "tool_use" {
+			if s.bridgeName == GenAIToAnthropic {
+				if st.inputBuf.Len()+len(delta.PartialJSON) > maxToolInputBytes {
+					return fmt.Errorf("tool_use input JSON exceeds maximum size (%d bytes)", maxToolInputBytes)
+				}
+				st.inputBuf.WriteString(delta.PartialJSON)
+			} else if s.bridgeName == OpenAIChatToAnthropic {
+				return s.writeOpenAIChunk(map[string]any{
+					"tool_calls": []any{
+						map[string]any{
+							"index": st.openAIIdx,
+							"function": map[string]any{
+								"arguments": delta.PartialJSON,
+							},
+						},
+					},
+				}, nil, nil)
+			}
+		}
+	}
+	return nil
+}
+
+func (s *anthropicToClientStream) consumeBlockStop(index int) error {
+	st := s.blocks[index]
+	if st == nil || st.kind != "tool_use" || s.bridgeName != GenAIToAnthropic {
+		return nil
+	}
+	rawArgs := strings.TrimSpace(st.inputBuf.String())
+	if rawArgs == "" {
+		rawArgs = "{}"
+	}
+	args, err := decodeToolObject([]byte(rawArgs))
+	if err != nil {
+		return fmt.Errorf("invalid tool_use input JSON: %w", err)
+	}
+	fc := map[string]any{
+		"name": st.name,
+		"args": args,
+	}
+	if st.id != "" {
+		fc["id"] = st.id
+	}
+	return s.emitGeminiPart(map[string]any{"functionCall": fc})
 }
 
 func (s *anthropicToClientStream) mergeUsage(u *anthropicUsage, final bool) {
@@ -785,34 +849,80 @@ type openAIUsagePayload struct {
 	} `json:"completion_tokens_details"`
 }
 
+type toolBlockState struct {
+	blockIdx int
+	id       string
+	name     string
+	closed   bool
+}
+
 type openAIToAnthropicStream struct {
-	w                io.Writer
-	clientModel      string
-	msgID            string
-	model            string
-	sentStart        bool
-	nextBlockIdx     int
-	activeBlockOpen  bool
-	activeBlockIdx   int
-	activeBlockKind  string
-	activeToolOAIIdx int
-	sawToolUse       bool
-	toolCallSeq      int
-	stopReason       string
-	usage            *anthropicUsage
-	sawDone          bool
-	sawError         bool
+	w               io.Writer
+	clientModel     string
+	msgID           string
+	model           string
+	sentStart       bool
+	nextBlockIdx    int
+	activeBlockOpen bool
+	activeBlockIdx  int
+	activeBlockKind string
+	toolBlocks      map[int]toolBlockState
+	toolBlockOrder  []int
+	sawToolUse      bool
+	toolCallSeq     int
+	stopReason      string
+	sawFinishReason bool
+	usage           *anthropicUsage
+	sawDone         bool
+	sentTerminal    bool
+	sawError        bool
 }
 
 func newOpenAIToAnthropicStream(w io.Writer, clientModel string) *openAIToAnthropicStream {
 	return &openAIToAnthropicStream{
-		w:                w,
-		clientModel:      clientModel,
-		activeToolOAIIdx: -1,
+		w:           w,
+		clientModel: clientModel,
+		toolBlocks:  map[int]toolBlockState{},
 	}
 }
 
-func (s *openAIToAnthropicStream) finish() error          { return nil }
+func (s *openAIToAnthropicStream) finish() error {
+	if s.sawError || s.sentTerminal || (!s.sawDone && !s.sawFinishReason) {
+		return nil
+	}
+	s.sentTerminal = true
+	if err := s.ensureStarted(); err != nil {
+		return err
+	}
+	if err := s.closeAllOpenBlocks(); err != nil {
+		return err
+	}
+	sr := s.stopReason
+	if sr == "" {
+		if s.sawToolUse {
+			sr = "tool_use"
+		} else {
+			sr = "end_turn"
+		}
+	}
+	md := map[string]any{
+		"type": "message_delta",
+		"delta": map[string]any{
+			"stop_reason":   sr,
+			"stop_sequence": nil,
+		},
+	}
+	if s.usage != nil && s.usage.hasAnyCounter() {
+		md["usage"] = s.usage
+	}
+	if err := writeJSONSSEEvent(s.w, "message_delta", md); err != nil {
+		return err
+	}
+	return writeJSONSSEEvent(s.w, "message_stop", map[string]any{
+		"type": "message_stop",
+	})
+}
+
 func (s *openAIToAnthropicStream) sawTerminalError() bool { return s.sawError }
 
 func (s *openAIToAnthropicStream) effectiveModel() string {
@@ -856,12 +966,36 @@ func (s *openAIToAnthropicStream) closeActiveBlock() error {
 	})
 	s.activeBlockOpen = false
 	s.activeBlockKind = ""
-	s.activeToolOAIIdx = -1
 	return err
 }
 
-func (s *openAIToAnthropicStream) openBlock(kind string, block map[string]any) error {
+func (s *openAIToAnthropicStream) closeToolBlocks() error {
+	for _, oaiIdx := range s.toolBlockOrder {
+		tb, ok := s.toolBlocks[oaiIdx]
+		if !ok || tb.closed {
+			continue
+		}
+		if err := writeJSONSSEEvent(s.w, "content_block_stop", map[string]any{
+			"type":  "content_block_stop",
+			"index": tb.blockIdx,
+		}); err != nil {
+			return err
+		}
+		tb.closed = true
+		s.toolBlocks[oaiIdx] = tb
+	}
+	return nil
+}
+
+func (s *openAIToAnthropicStream) closeAllOpenBlocks() error {
 	if err := s.closeActiveBlock(); err != nil {
+		return err
+	}
+	return s.closeToolBlocks()
+}
+
+func (s *openAIToAnthropicStream) openBlock(kind string, block map[string]any) error {
+	if err := s.closeAllOpenBlocks(); err != nil {
 		return err
 	}
 	idx := s.nextBlockIdx
@@ -884,48 +1018,25 @@ func (s *openAIToAnthropicStream) emitDelta(delta map[string]any) error {
 	})
 }
 
+type openAIToolCallDelta struct {
+	Index    *int   `json:"index"`
+	ID       string `json:"id"`
+	Type     string `json:"type"`
+	Function *struct {
+		Name      string `json:"name"`
+		Arguments string `json:"arguments"`
+	} `json:"function"`
+}
+
 func (s *openAIToAnthropicStream) consumeEvent(_ string, data []byte) error {
 	trimmed := bytes.TrimSpace(data)
 	if len(trimmed) == 0 || s.sawError {
 		return nil
 	}
 	if bytes.Equal(trimmed, []byte("[DONE]")) {
-		if s.sawDone {
-			return nil
-		}
 		s.sawDone = true
-		if err := s.ensureStarted(); err != nil {
-			return err
-		}
-		if err := s.closeActiveBlock(); err != nil {
-			return err
-		}
-		sr := s.stopReason
-		if sr == "" {
-			if s.sawToolUse {
-				sr = "tool_use"
-			} else {
-				sr = "end_turn"
-			}
-		}
-		md := map[string]any{
-			"type": "message_delta",
-			"delta": map[string]any{
-				"stop_reason":   sr,
-				"stop_sequence": nil,
-			},
-		}
-		if s.usage != nil && s.usage.hasAnyCounter() {
-			md["usage"] = s.usage
-		}
-		if err := writeJSONSSEEvent(s.w, "message_delta", md); err != nil {
-			return err
-		}
-		return writeJSONSSEEvent(s.w, "message_stop", map[string]any{
-			"type": "message_stop",
-		})
+		return nil
 	}
-
 	if errFrame, isErr := normalizeSSEErrorFrame(trimmed); isErr {
 		s.sawError = true
 		return writeSSEEvent(s.w, "error", errFrame)
@@ -937,19 +1048,11 @@ func (s *openAIToAnthropicStream) consumeEvent(_ string, data []byte) error {
 		Choices []struct {
 			Index int `json:"index"`
 			Delta struct {
-				Role             string `json:"role"`
-				Content          string `json:"content"`
-				ReasoningContent string `json:"reasoning_content"`
-				Refusal          string `json:"refusal"`
-				ToolCalls        []struct {
-					Index    *int   `json:"index"`
-					ID       string `json:"id"`
-					Type     string `json:"type"`
-					Function *struct {
-						Name      string `json:"name"`
-						Arguments string `json:"arguments"`
-					} `json:"function"`
-				} `json:"tool_calls"`
+				Role             string                `json:"role"`
+				Content          string                `json:"content"`
+				ReasoningContent string                `json:"reasoning_content"`
+				Refusal          string                `json:"refusal"`
+				ToolCalls        []openAIToolCallDelta `json:"tool_calls"`
 			} `json:"delta"`
 			FinishReason *string `json:"finish_reason"`
 		} `json:"choices"`
@@ -980,42 +1083,63 @@ func (s *openAIToAnthropicStream) consumeEvent(_ string, data []byte) error {
 		return nil
 	}
 	ch := chunk.Choices[0]
-	if ch.Delta.ReasoningContent != "" {
+	if err := s.emitTextAndReasoning(ch.Delta.ReasoningContent, ch.Delta.Content, ch.Delta.Refusal); err != nil {
+		return err
+	}
+	if err := s.applyToolCallDeltas(ch.Delta.ToolCalls); err != nil {
+		return err
+	}
+	if ch.FinishReason != nil && *ch.FinishReason != "" {
+		s.stopReason = mapOpenAIFinishReasonToAnthropic(*ch.FinishReason)
+		s.sawFinishReason = true
+		if err := s.closeAllOpenBlocks(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *openAIToAnthropicStream) emitTextAndReasoning(reasoning, content, refusal string) error {
+	if reasoning != "" {
 		if !s.activeBlockOpen || s.activeBlockKind != "thinking" {
 			if err := s.openBlock("thinking", map[string]any{"type": "thinking", "thinking": "", "signature": ""}); err != nil {
 				return err
 			}
 		}
-		if err := s.emitDelta(map[string]any{"type": "thinking_delta", "thinking": ch.Delta.ReasoningContent}); err != nil {
+		if err := s.emitDelta(map[string]any{"type": "thinking_delta", "thinking": reasoning}); err != nil {
 			return err
 		}
 	}
-	if ch.Delta.Content != "" {
+	for _, txt := range []string{content, refusal} {
+		if txt == "" {
+			continue
+		}
 		if !s.activeBlockOpen || s.activeBlockKind != "text" {
 			if err := s.openBlock("text", map[string]any{"type": "text", "text": ""}); err != nil {
 				return err
 			}
 		}
-		if err := s.emitDelta(map[string]any{"type": "text_delta", "text": ch.Delta.Content}); err != nil {
+		if err := s.emitDelta(map[string]any{"type": "text_delta", "text": txt}); err != nil {
 			return err
 		}
 	}
-	if ch.Delta.Refusal != "" {
-		if !s.activeBlockOpen || s.activeBlockKind != "text" {
-			if err := s.openBlock("text", map[string]any{"type": "text", "text": ""}); err != nil {
-				return err
-			}
-		}
-		if err := s.emitDelta(map[string]any{"type": "text_delta", "text": ch.Delta.Refusal}); err != nil {
-			return err
-		}
+	return nil
+}
+
+func (s *openAIToAnthropicStream) applyToolCallDeltas(toolCalls []openAIToolCallDelta) error {
+	if len(toolCalls) == 0 {
+		return nil
 	}
-	for _, tc := range ch.Delta.ToolCalls {
+	if err := s.closeActiveBlock(); err != nil {
+		return err
+	}
+	for _, tc := range toolCalls {
 		oaiIdx := 0
 		if tc.Index != nil {
 			oaiIdx = *tc.Index
 		}
-		if !s.activeBlockOpen || s.activeBlockKind != "tool_use" || s.activeToolOAIIdx != oaiIdx {
+		tb, exists := s.toolBlocks[oaiIdx]
+		if !exists || tb.closed {
 			id := tc.ID
 			if id == "" {
 				id = fmt.Sprintf("toolu_b_%d", s.toolCallSeq)
@@ -1025,30 +1149,36 @@ func (s *openAIToAnthropicStream) consumeEvent(_ string, data []byte) error {
 			if tc.Function != nil {
 				name = tc.Function.Name
 			}
-			if err := s.openBlock("tool_use", map[string]any{
-				"type":  "tool_use",
-				"id":    id,
-				"name":  name,
-				"input": map[string]any{},
+			blockIdx := s.nextBlockIdx
+			s.nextBlockIdx++
+			if err := writeJSONSSEEvent(s.w, "content_block_start", map[string]any{
+				"type":  "content_block_start",
+				"index": blockIdx,
+				"content_block": map[string]any{
+					"type":  "tool_use",
+					"id":    id,
+					"name":  name,
+					"input": map[string]any{},
+				},
 			}); err != nil {
 				return err
 			}
-			s.activeToolOAIIdx = oaiIdx
+			tb = toolBlockState{blockIdx: blockIdx, id: id, name: name}
+			s.toolBlocks[oaiIdx] = tb
+			s.toolBlockOrder = append(s.toolBlockOrder, oaiIdx)
 			s.sawToolUse = true
 		}
 		if tc.Function != nil && tc.Function.Arguments != "" {
-			if err := s.emitDelta(map[string]any{
-				"type":         "input_json_delta",
-				"partial_json": tc.Function.Arguments,
+			if err := writeJSONSSEEvent(s.w, "content_block_delta", map[string]any{
+				"type":  "content_block_delta",
+				"index": tb.blockIdx,
+				"delta": map[string]any{
+					"type":         "input_json_delta",
+					"partial_json": tc.Function.Arguments,
+				},
 			}); err != nil {
 				return err
 			}
-		}
-	}
-	if ch.FinishReason != nil && *ch.FinishReason != "" {
-		s.stopReason = mapOpenAIFinishReasonToAnthropic(*ch.FinishReason)
-		if err := s.closeActiveBlock(); err != nil {
-			return err
 		}
 	}
 	return nil
@@ -1103,6 +1233,8 @@ type genAIToAnthropicStream struct {
 	activeBlockKind string
 	sawToolUse      bool
 	toolCallSeq     int
+	stopReason      string
+	sawFinishReason bool
 	usage           *anthropicUsage
 	sawStop         bool
 	sawError        bool
@@ -1115,7 +1247,36 @@ func newGenAIToAnthropicStream(w io.Writer, clientModel string) *genAIToAnthropi
 	}
 }
 
-func (s *genAIToAnthropicStream) finish() error          { return nil }
+func (s *genAIToAnthropicStream) finish() error {
+	if s.sawError || s.sawStop || !s.sawFinishReason {
+		return nil
+	}
+	s.sawStop = true
+	if err := s.closeActiveBlock(); err != nil {
+		return err
+	}
+	sr := s.stopReason
+	if sr == "" {
+		sr = mapGenAIFinishReasonToAnthropic("STOP", s.sawToolUse)
+	}
+	md := map[string]any{
+		"type": "message_delta",
+		"delta": map[string]any{
+			"stop_reason":   sr,
+			"stop_sequence": nil,
+		},
+	}
+	if s.usage != nil && s.usage.hasAnyCounter() {
+		md["usage"] = s.usage
+	}
+	if err := writeJSONSSEEvent(s.w, "message_delta", md); err != nil {
+		return err
+	}
+	return writeJSONSSEEvent(s.w, "message_stop", map[string]any{
+		"type": "message_stop",
+	})
+}
+
 func (s *genAIToAnthropicStream) sawTerminalError() bool { return s.sawError }
 
 func (s *genAIToAnthropicStream) effectiveModel() string {
@@ -1162,6 +1323,39 @@ func (s *genAIToAnthropicStream) emitDelta(delta map[string]any) error {
 	})
 }
 
+func (s *genAIToAnthropicStream) ensureStarted() error {
+	if s.sentStart {
+		return nil
+	}
+	s.sentStart = true
+	id := s.msgID
+	if id == "" {
+		id = "msg_bridge"
+	}
+	startUsage := map[string]any{}
+	if s.usage != nil {
+		if s.usage.InputTokens != nil {
+			startUsage["input_tokens"] = *s.usage.InputTokens
+		}
+		if s.usage.CacheReadInputTokens != nil {
+			startUsage["cache_read_input_tokens"] = *s.usage.CacheReadInputTokens
+		}
+	}
+	return writeJSONSSEEvent(s.w, "message_start", map[string]any{
+		"type": "message_start",
+		"message": map[string]any{
+			"id":            id,
+			"type":          "message",
+			"role":          "assistant",
+			"model":         s.effectiveModel(),
+			"content":       []any{},
+			"stop_reason":   nil,
+			"stop_sequence": nil,
+			"usage":         startUsage,
+		},
+	})
+}
+
 func (s *genAIToAnthropicStream) consumeEvent(_ string, data []byte) error {
 	trimmed := bytes.TrimSpace(data)
 	if len(trimmed) == 0 || s.sawError {
@@ -1194,142 +1388,131 @@ func (s *genAIToAnthropicStream) consumeEvent(_ string, data []byte) error {
 			s.usage = u
 		}
 	}
-	if !s.sentStart {
-		s.sentStart = true
-		id := s.msgID
-		if id == "" {
-			id = "msg_bridge"
-		}
-		startUsage := map[string]any{}
-		if s.usage != nil {
-			if s.usage.InputTokens != nil {
-				startUsage["input_tokens"] = *s.usage.InputTokens
-			}
-			if s.usage.CacheReadInputTokens != nil {
-				startUsage["cache_read_input_tokens"] = *s.usage.CacheReadInputTokens
-			}
-		}
-		if err := writeJSONSSEEvent(s.w, "message_start", map[string]any{
-			"type": "message_start",
-			"message": map[string]any{
-				"id":            id,
-				"type":          "message",
-				"role":          "assistant",
-				"model":         s.effectiveModel(),
-				"content":       []any{},
-				"stop_reason":   nil,
-				"stop_sequence": nil,
-				"usage":         startUsage,
-			},
-		}); err != nil {
-			return err
-		}
+	if err := s.ensureStarted(); err != nil {
+		return err
 	}
 	if len(chunk.Candidates) == 0 {
 		return nil
 	}
 	cand := chunk.Candidates[0]
 	if cand.Content != nil {
-		for _, part := range cand.Content.Parts {
-			switch {
-			case part.Thought:
-				if !s.activeBlockOpen || s.activeBlockKind != "thinking" {
-					if err := s.openBlock("thinking", map[string]any{"type": "thinking", "thinking": "", "signature": ""}); err != nil {
-						return err
-					}
-				}
-				if part.Text != nil && *part.Text != "" {
-					if err := s.emitDelta(map[string]any{"type": "thinking_delta", "thinking": *part.Text}); err != nil {
-						return err
-					}
-				}
-				if part.ThoughtSignature != "" {
-					if err := s.emitDelta(map[string]any{"type": "signature_delta", "signature": part.ThoughtSignature}); err != nil {
-						return err
-					}
-				}
-			case part.Text != nil:
-				if !s.activeBlockOpen || s.activeBlockKind != "text" {
-					if err := s.openBlock("text", map[string]any{"type": "text", "text": ""}); err != nil {
-						return err
-					}
-				}
-				if *part.Text != "" {
-					if err := s.emitDelta(map[string]any{"type": "text_delta", "text": *part.Text}); err != nil {
-						return err
-					}
-				}
-			case part.FunctionCall != nil:
-				if err := s.closeActiveBlock(); err != nil {
-					return err
-				}
-				id := part.FunctionCall.ID
-				if id == "" {
-					id = fmt.Sprintf("toolu_b_%d", s.toolCallSeq)
-					s.toolCallSeq++
-				}
-				argsBytes, err := marshalFunctionCallArgs(part.FunctionCall.Args)
-				if err != nil {
-					return err
-				}
-				idx := s.nextBlockIdx
-				s.nextBlockIdx++
-				s.sawToolUse = true
-				if err := writeJSONSSEEvent(s.w, "content_block_start", map[string]any{
-					"type":  "content_block_start",
-					"index": idx,
-					"content_block": map[string]any{
-						"type":  "tool_use",
-						"id":    id,
-						"name":  part.FunctionCall.Name,
-						"input": map[string]any{},
-					},
-				}); err != nil {
-					return err
-				}
-				if err := writeJSONSSEEvent(s.w, "content_block_delta", map[string]any{
-					"type":  "content_block_delta",
-					"index": idx,
-					"delta": map[string]any{
-						"type":         "input_json_delta",
-						"partial_json": string(argsBytes),
-					},
-				}); err != nil {
-					return err
-				}
-				if err := writeJSONSSEEvent(s.w, "content_block_stop", map[string]any{
-					"type":  "content_block_stop",
-					"index": idx,
-				}); err != nil {
-					return err
-				}
-			}
+		if err := s.emitCandidateParts(cand.Content.Parts); err != nil {
+			return err
 		}
 	}
-	if cand.FinishReason != "" && cand.FinishReason != "FINISH_REASON_UNSPECIFIED" && !s.sawStop {
+	if cand.FinishReason != "" && cand.FinishReason != "FINISH_REASON_UNSPECIFIED" {
 		if err := s.closeActiveBlock(); err != nil {
 			return err
 		}
-		sr := mapGenAIFinishReasonToAnthropic(cand.FinishReason, s.sawToolUse)
-		md := map[string]any{
-			"type": "message_delta",
-			"delta": map[string]any{
-				"stop_reason":   sr,
-				"stop_sequence": nil,
-			},
-		}
-		if s.usage != nil && s.usage.hasAnyCounter() {
-			md["usage"] = s.usage
-		}
-		if err := writeJSONSSEEvent(s.w, "message_delta", md); err != nil {
-			return err
-		}
-		s.sawStop = true
-		return writeJSONSSEEvent(s.w, "message_stop", map[string]any{
-			"type": "message_stop",
-		})
+		s.stopReason = mapGenAIFinishReasonToAnthropic(cand.FinishReason, s.sawToolUse)
+		s.sawFinishReason = true
 	}
 	return nil
+}
+
+func (s *genAIToAnthropicStream) emitCandidateParts(parts []genAIPartPayload) error {
+	for _, part := range parts {
+		switch {
+		case part.Thought:
+			if !s.activeBlockOpen || s.activeBlockKind != "thinking" {
+				if err := s.openBlock("thinking", map[string]any{"type": "thinking", "thinking": "", "signature": ""}); err != nil {
+					return err
+				}
+			}
+			if part.Text != nil && *part.Text != "" {
+				if err := s.emitDelta(map[string]any{"type": "thinking_delta", "thinking": *part.Text}); err != nil {
+					return err
+				}
+			}
+			if part.ThoughtSignature != "" {
+				if err := s.emitDelta(map[string]any{"type": "signature_delta", "signature": part.ThoughtSignature}); err != nil {
+					return err
+				}
+			}
+		case part.Text != nil:
+			if !s.activeBlockOpen || s.activeBlockKind != "text" {
+				if err := s.openBlock("text", map[string]any{"type": "text", "text": ""}); err != nil {
+					return err
+				}
+			}
+			if *part.Text != "" {
+				if err := s.emitDelta(map[string]any{"type": "text_delta", "text": *part.Text}); err != nil {
+					return err
+				}
+			}
+		case part.FunctionCall != nil:
+			if err := s.emitFunctionCallPart(part.FunctionCall); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (s *genAIToAnthropicStream) emitFunctionCallPart(fc *struct {
+	ID   string          `json:"id"`
+	Name string          `json:"name"`
+	Args json.RawMessage `json:"args"`
+}) error {
+	if err := s.closeActiveBlock(); err != nil {
+		return err
+	}
+	id := fc.ID
+	if id == "" {
+		id = fmt.Sprintf("toolu_b_%d", s.toolCallSeq)
+		s.toolCallSeq++
+	}
+	argsBytes, err := marshalFunctionCallArgs(fc.Args)
+	if err != nil {
+		return err
+	}
+	idx := s.nextBlockIdx
+	s.nextBlockIdx++
+	s.sawToolUse = true
+	if err := writeJSONSSEEvent(s.w, "content_block_start", map[string]any{
+		"type":  "content_block_start",
+		"index": idx,
+		"content_block": map[string]any{
+			"type":  "tool_use",
+			"id":    id,
+			"name":  fc.Name,
+			"input": map[string]any{},
+		},
+	}); err != nil {
+		return err
+	}
+	if err := writeJSONSSEEvent(s.w, "content_block_delta", map[string]any{
+		"type":  "content_block_delta",
+		"index": idx,
+		"delta": map[string]any{
+			"type":         "input_json_delta",
+			"partial_json": string(argsBytes),
+		},
+	}); err != nil {
+		return err
+	}
+	return writeJSONSSEEvent(s.w, "content_block_stop", map[string]any{
+		"type":  "content_block_stop",
+		"index": idx,
+	})
+}
+
+func decodeToolObject(raw json.RawMessage) (map[string]any, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || isJSONNull(trimmed) {
+		return map[string]any{}, nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.UseNumber()
+	var obj map[string]any
+	if err := dec.Decode(&obj); err != nil || obj == nil {
+		return nil, fmt.Errorf("tool input must be a JSON object")
+	}
+	var trailing any
+	if dec.Decode(&trailing) == nil {
+		return nil, fmt.Errorf("tool input contains trailing JSON")
+	}
+	return obj, nil
 }
 
 // ── Unary Translators ─────────────────────────────────────────────────────
@@ -1351,11 +1534,9 @@ func translateAnthropicUnaryToGenAI(clientModel string, raw []byte) ([]byte, err
 			}
 			parts = append(parts, p)
 		case "tool_use":
-			var args any = map[string]any{}
-			if len(b.Input) > 0 && !isJSONNull(b.Input) {
-				if err := json.Unmarshal(b.Input, &args); err != nil {
-					args = map[string]any{}
-				}
+			args, err := decodeToolObject(b.Input)
+			if err != nil {
+				return nil, err
 			}
 			fc := map[string]any{
 				"name": b.Name,
@@ -1389,7 +1570,9 @@ func translateAnthropicUnaryToGenAI(clientModel string, raw []byte) ([]byte, err
 		out["responseId"] = msg.ID
 	}
 	if msg.Usage != nil {
-		out["usageMetadata"] = buildGeminiUsage(msg.Usage)
+		if gm := buildGeminiUsage(msg.Usage); len(gm) > 0 {
+			out["usageMetadata"] = gm
+		}
 	}
 	return json.Marshal(out)
 }
@@ -1411,16 +1594,20 @@ func translateAnthropicUnaryToOpenAI(clientModel string, created int64, raw []by
 				reasoningParts = append(reasoningParts, b.Thinking)
 			}
 		case "tool_use":
-			args := "{}"
-			if len(b.Input) > 0 && !isJSONNull(b.Input) {
-				args = string(b.Input)
+			argsObj, err := decodeToolObject(b.Input)
+			if err != nil {
+				return nil, err
+			}
+			rawArgs, err := json.Marshal(argsObj)
+			if err != nil {
+				return nil, err
 			}
 			toolCalls = append(toolCalls, map[string]any{
 				"id":   b.ID,
 				"type": "function",
 				"function": map[string]any{
 					"name":      b.Name,
-					"arguments": args,
+					"arguments": string(rawArgs),
 				},
 			})
 		}
@@ -1465,7 +1652,9 @@ func translateAnthropicUnaryToOpenAI(clientModel string, created int64, raw []by
 		},
 	}
 	if msg.Usage != nil {
-		out["usage"] = buildOpenAIUsage(msg.Usage)
+		if om := buildOpenAIUsage(msg.Usage); len(om) > 0 {
+			out["usage"] = om
+		}
 	}
 	return json.Marshal(out)
 }
@@ -1931,66 +2120,76 @@ func mapGenAIFinishReasonToAnthropic(finishReason string, hasToolUse bool) strin
 }
 
 func buildGeminiUsage(u *anthropicUsage) map[string]any {
-	var inTok, outTok, cacheRead, cacheWrite int64
+	if u == nil {
+		return nil
+	}
+	out := map[string]any{}
+	var promptTotal int64
 	if u.InputTokens != nil {
-		inTok = *u.InputTokens
+		promptTotal = *u.InputTokens
+		if u.CacheReadInputTokens != nil {
+			promptTotal += *u.CacheReadInputTokens
+		}
+		if u.CacheCreationInputTokens != nil {
+			promptTotal += *u.CacheCreationInputTokens
+		}
+		out["promptTokenCount"] = promptTotal
+	}
+	if u.CacheReadInputTokens != nil && *u.CacheReadInputTokens > 0 {
+		out["cachedContentTokenCount"] = *u.CacheReadInputTokens
+	}
+	var thoughts *int64
+	if u.OutputTokensDetails != nil && u.OutputTokensDetails.ThinkingTokens != nil && *u.OutputTokensDetails.ThinkingTokens >= 0 {
+		t := *u.OutputTokensDetails.ThinkingTokens
+		thoughts = &t
 	}
 	if u.OutputTokens != nil {
-		outTok = *u.OutputTokens
-	}
-	if u.CacheReadInputTokens != nil {
-		cacheRead = *u.CacheReadInputTokens
-	}
-	if u.CacheCreationInputTokens != nil {
-		cacheWrite = *u.CacheCreationInputTokens
-	}
-	promptTotal := inTok + cacheRead + cacheWrite
-	candidates := outTok
-	var thoughts *int64
-	if u.OutputTokensDetails != nil && u.OutputTokensDetails.ThinkingTokens != nil {
-		t := *u.OutputTokensDetails.ThinkingTokens
-		if t >= 0 && t <= outTok {
-			thoughts = &t
-			candidates = outTok - t
+		candidates := *u.OutputTokens
+		if thoughts != nil && *thoughts <= *u.OutputTokens {
+			candidates -= *thoughts
+			out["thoughtsTokenCount"] = *thoughts
 		}
-	}
-	out := map[string]any{
-		"promptTokenCount":     promptTotal,
-		"candidatesTokenCount": candidates,
-		"totalTokenCount":      promptTotal + outTok,
-	}
-	if cacheRead > 0 {
-		out["cachedContentTokenCount"] = cacheRead
-	}
-	if thoughts != nil {
+		out["candidatesTokenCount"] = candidates
+		if u.InputTokens != nil {
+			out["totalTokenCount"] = promptTotal + *u.OutputTokens
+		}
+	} else if thoughts != nil {
 		out["thoughtsTokenCount"] = *thoughts
 	}
 	return out
 }
 
 func buildOpenAIUsage(u *anthropicUsage) map[string]any {
-	var inTok, outTok, cacheRead, cacheWrite int64
+	if u == nil {
+		return nil
+	}
+	out := map[string]any{}
+	var promptTotal int64
 	if u.InputTokens != nil {
-		inTok = *u.InputTokens
+		promptTotal = *u.InputTokens
+		if u.CacheReadInputTokens != nil {
+			promptTotal += *u.CacheReadInputTokens
+		}
+		if u.CacheCreationInputTokens != nil {
+			promptTotal += *u.CacheCreationInputTokens
+		}
+		out["prompt_tokens"] = promptTotal
 	}
-	if u.OutputTokens != nil {
-		outTok = *u.OutputTokens
-	}
+	ptDetails := map[string]any{}
 	if u.CacheReadInputTokens != nil {
-		cacheRead = *u.CacheReadInputTokens
+		ptDetails["cached_tokens"] = *u.CacheReadInputTokens
 	}
 	if u.CacheCreationInputTokens != nil {
-		cacheWrite = *u.CacheCreationInputTokens
+		ptDetails["cache_write_tokens"] = *u.CacheCreationInputTokens
 	}
-	promptTotal := inTok + cacheRead + cacheWrite
-	out := map[string]any{
-		"prompt_tokens":     promptTotal,
-		"completion_tokens": outTok,
-		"total_tokens":      promptTotal + outTok,
-		"prompt_tokens_details": map[string]any{
-			"cached_tokens":      cacheRead,
-			"cache_write_tokens": cacheWrite,
-		},
+	if len(ptDetails) > 0 {
+		out["prompt_tokens_details"] = ptDetails
+	}
+	if u.OutputTokens != nil {
+		out["completion_tokens"] = *u.OutputTokens
+		if u.InputTokens != nil {
+			out["total_tokens"] = promptTotal + *u.OutputTokens
+		}
 	}
 	if u.OutputTokensDetails != nil && u.OutputTokensDetails.ThinkingTokens != nil {
 		out["completion_tokens_details"] = map[string]any{

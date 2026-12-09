@@ -86,7 +86,7 @@ export default function UserProviderForm({ presets, existing, onDone, onCancel }
     onSuccess: onDone,
     onError: (e) => {
       const o = overlapConflict(e)
-      if (o && o.code === 'IDENTITY_OVERLAPS_AGENT_BINDING') { setOverlap(o); setError(''); return }
+      if (o && (o.code === 'IDENTITY_OVERLAPS_AGENT_BINDING' || o.code === 'OVERLAPS_STATIC_SOURCE')) { setOverlap(o); setError(''); return }
       setOverlap(undefined)
       setError(describeProviderError(e, editing ? 'Could not save provider' : 'Could not add provider'))
     },
@@ -260,7 +260,14 @@ export default function UserProviderForm({ presets, existing, onDone, onCancel }
             <Notice tone="warning" role="alert" className="space-y-2">
               <p>{overlap.message}</p>
               {overlap.conflict.id && <p>Conflicting {overlap.conflict.kind ?? 'resource'}: <Code>{overlap.conflict.id}</Code>{overlap.conflict.issuer && <> (issuer <Code>{overlap.conflict.issuer}</Code>)</>}</p>}
-              <p>Live authentication rejects tokens claimed by both an agent identity binding and a user identity provider. You can save anyway, knowing those tokens will be rejected.</p>
+              {overlap.shadowedBy && (
+                <p>Static source: issuer <Code>{overlap.shadowedBy.issuer}</Code>{overlap.shadowedBy.audience && <>, audience <Code>{overlap.shadowedBy.audience}</Code></>} (pool <Code>{overlap.shadowedBy.pool_id}</Code>).</p>
+              )}
+              <p>
+                {overlap.code === 'OVERLAPS_STATIC_SOURCE'
+                  ? 'Static identity sources take precedence over provider rules on live tokens. You can save anyway to keep this provider configured.'
+                  : 'Live authentication rejects tokens claimed by both an agent identity binding and a user identity provider. You can save anyway, knowing those tokens will be rejected.'}
+              </p>
               <Button disabled={save.isPending || !pending}
                 onClick={() => { const body = build(true); if (body) { setOverlap(undefined); save.mutate(body) } }}>Save anyway (acknowledge overlap)</Button>
             </Notice>

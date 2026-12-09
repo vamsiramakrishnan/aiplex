@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"sort"
 	"strconv"
@@ -404,7 +405,7 @@ func (h *TenantsHandler) enrichTenantView(ctx context.Context, view TenantView, 
 	if includeUsage && h.Ledger != nil {
 		since := time.Now().UTC().Add(-24 * time.Hour)
 		sum, err := usageledger.Summarize(ctx, h.Ledger, view.ID, usageledger.SummaryQuery{
-			Filter: usageledger.Filter{Since: since},
+			Filter: usageledger.Filter{Since: since, Source: usageledger.SourceManaged},
 		})
 		if err != nil {
 			return TenantView{}, &tenants.Error{Code: tenants.CodeUnavailable}
@@ -503,10 +504,17 @@ func parseStrictETag(w http.ResponseWriter, r *http.Request, raw string) (uint64
 }
 
 func decodeStrictJSON(r *http.Request, out any) error {
+	if r == nil || r.Body == nil {
+		return errors.New("request body required")
+	}
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(out); err != nil {
 		return err
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		return errors.New("request body must contain a single JSON value")
 	}
 	return nil
 }

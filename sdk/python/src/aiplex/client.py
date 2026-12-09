@@ -1,17 +1,61 @@
-"""Synchronous HTTP client for the AIPlex control-plane API."""
+"""Synchronous and asynchronous HTTP clients for the AIPlex control-plane API."""
 
 from __future__ import annotations
 
+import contextlib
 import json
+import math
 import os
 import re
 from collections.abc import Iterator, Sequence
+from dataclasses import replace
 from typing import Any
-from urllib.parse import quote, unquote, urljoin, urlsplit
+from urllib.parse import urljoin, urlsplit
 
 import httpx
 
-from .errors import AiplexError, parse_retry_after, redact_value
+from ._client_wave4 import (
+    _USE_DEFAULT_TIMEOUT,
+    _ClientWave4Mixin,
+    _clean_optional_param,
+    _decode_json_strict,
+    _dump_json_strict,
+    _expect_array,
+    _expect_array_or_null,
+    _quote_segment,
+    _validate_non_negative_revision,
+    _validate_positive_revision,
+    _validate_usage_limit,
+    format_tags,
+    new_client_request_uuid,
+    validate_client_request_id,
+    validate_tenant_id,
+)
+from ._client_wave4 import _execution_headers
+from ._models_wave4 import (
+    A2AGatewayRPCResponse,
+    CurrentTenantResponse,
+    EgressEvaluateRequest,
+    EgressEvaluateResponse,
+    EgressSettleRequest,
+    EgressSettleResponse,
+    ExecutionRun,
+    MarketplaceAnalyticsReport,
+    MarketplaceCatalogPage,
+    Plane,
+    RunsPage,
+    SharedAgentInvokeInput,
+    SharedAgentInvokeResult,
+    ToolCallResult,
+)
+from .errors import (
+    AiplexError,
+    parse_retry_after,
+    plain_error_text,
+    redact_sensitive_map,
+    redact_sensitive_text,
+    redact_value,
+)
 from .models import (
     AccessPointCallerView,
     AccessPointRecord,
@@ -57,6 +101,7 @@ from .models import (
     UsageRecordPage,
     UsageSummary,
     Whoami,
+    _expect_dict,
     _serialize_wire_value,
 )
 
@@ -146,41 +191,13 @@ def _refuse_redirect_hook(response: httpx.Response) -> None:
         raise _redirect_refused(response, str(response.request.url))
 
 
+async def _async_refuse_redirect_hook(response: httpx.Response) -> None:
+    if response.status_code in _REDIRECT_STATUSES:
+        raise _redirect_refused(response, str(response.request.url))
+
+
 _OWNED_HOOKS = {"response": [_refuse_redirect_hook]}
-
-
-def _quote_segment(value: str, name: str = "id") -> str:
-    if not isinstance(value, str) or not value or value.strip() != value:
-        raise ValueError(f"{name} must be a non-empty string without surrounding whitespace")
-    if len(value.encode("utf-8")) > 512:
-        raise ValueError(f"{name} must be at most 512 UTF-8 bytes")
-    encoded = quote(value, safe="")
-    current = encoded
-    # Match the Go SDK's router-boundary check, including nested percent
-    # encoding. Encoding alone does not protect dot segments from URL cleanup.
-    for _ in range(8):
-        if current in {".", ".."} or any(c in current for c in "/\\\x00\r\n"):
-            raise ValueError(f"{name} must be a single resource path segment")
-        if re.search(r"%(?![0-9a-fA-F]{2})", current):
-            raise ValueError(f"{name} contains invalid path encoding")
-        try:
-            decoded = unquote(current, errors="strict")
-        except UnicodeDecodeError:
-            raise ValueError(f"{name} contains invalid path encoding") from None
-        if decoded == current:
-            return encoded
-        current = decoded
-    raise ValueError(f"{name} contains excessive path encoding")
-
-
-def _validate_positive_revision(revision: int) -> None:
-    if isinstance(revision, bool) or not isinstance(revision, int) or revision <= 0:
-        raise ValueError("revision must be a positive integer")
-
-
-def _validate_non_negative_revision(revision: int) -> None:
-    if isinstance(revision, bool) or not isinstance(revision, int) or revision < 0:
-        raise ValueError("revision must be a non-negative integer")
+_ASYNC_OWNED_HOOKS = {"response": [_async_refuse_redirect_hook]}
 
 
 _CALLER_VIEWS_ONLY = (
@@ -196,13 +213,6 @@ def _refuse_caller_views(items: Any) -> None:
         raise AiplexError(_CALLER_VIEWS_ONLY, code="decode_error", status_code=None)
 
 
-def _validate_usage_limit(limit: int | None) -> None:
-    if limit is None:
-        return
-    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1 or limit > 1000:
-        raise ValueError("limit must be between 1 and 1000")
-
-
 def _validate_overview_limit(limit: int | None) -> None:
     if limit is None:
         return
@@ -215,13 +225,172 @@ def _validate_overview_kind(kind: str) -> None:
         raise ValueError(f"invalid overview subject kind: {kind!r}")
 
 
-def _expect_array(data: Any, name: str) -> list[Any]:
-    if not isinstance(data, list):
-        raise AiplexError(f"{name} must be a JSON array", code="decode_error", status_code=None)
-    return data
+def _validate_client_timeout(timeout: float | None) -> float | None:
+    if timeout is None:
+        return None
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError("timeout must be None or a finite positive number")
+    return float(timeout)
 
 
-class Client:
+def _format_error_code(val: Any) -> tuple[str | None, str | None]:
+    """Return (string_code, numeric_code) from a JSON error.code value."""
+    if val is None or isinstance(val, bool):
+        return None, None
+    if isinstance(val, str):
+        cleaned = val.strip()
+        return (cleaned if cleaned else None), None
+    if isinstance(val, int):
+        return None, str(val)
+    if isinstance(val, float) and math.isfinite(val):
+        if float(int(val)) == val:
+            return None, str(int(val))
+        return None, str(val)
+    return None, None
+
+
+class _ClientBase:
+    """Shared request preparation, redirect checking, and error decoding."""
+
+    _base_url: str
+    _token: str
+    _timeout: float | None
+
+    def _prepare_request(
+        self,
+        path: str,
+        *,
+        params: dict[str, str] | None = None,
+        json_body: Any = None,
+        headers: dict[str, str] | None = None,
+        timeout: Any = _USE_DEFAULT_TIMEOUT,
+    ) -> tuple[str, dict[str, str] | None, bytes | None, dict[str, str], float | None]:
+        url = f"{self._base_url}{path}"
+        req_headers: dict[str, str] = {
+            "Authorization": f"Bearer {self._token}",
+            "Accept": "application/json",
+            "User-Agent": _USER_AGENT,
+        }
+        content: bytes | None = None
+        if json_body is not None:
+            req_headers["Content-Type"] = "application/json"
+            content = _dump_json_strict(json_body)
+        if headers:
+            req_headers.update(headers)
+
+        clean_params: dict[str, str] | None = None
+        if params:
+            clean_params = {k: v for k, v in params.items() if v is not None and v != ""}
+
+        req_timeout = self._timeout if timeout is _USE_DEFAULT_TIMEOUT else timeout
+        return url, clean_params, content, req_headers, req_timeout
+
+    def _decode_response(
+        self,
+        response: httpx.Response,
+        url: str,
+        *,
+        expect_no_content: bool = False,
+    ) -> tuple[Any, httpx.Headers]:
+        status = response.status_code
+        if status in _REDIRECT_STATUSES:
+            raise _redirect_refused(response, url)
+        if status < 200 or status >= 300:
+            raise self._parse_error(response)
+
+        if expect_no_content or status == 204:
+            return None, response.headers
+
+        try:
+            return _decode_json_strict(response.content), response.headers
+        except Exception:
+            raise AiplexError(
+                "invalid JSON in response body",
+                code="decode_error",
+                status_code=None,
+            ) from None
+
+    def _parse_error(self, response: httpx.Response) -> AiplexError:
+        """Decode a refusal the way the Go and TypeScript SDKs do."""
+        status = response.status_code
+        reason = response.reason_phrase or f"HTTP {status}"
+        try:
+            body = _decode_json_strict(response.content)
+        except Exception:
+            body = None
+
+        def clean_str(value: Any) -> str | None:
+            if not isinstance(value, str):
+                return None
+            stripped = value.strip()
+            return stripped or None
+
+        def scrub_text(value: Any) -> str | None:
+            if not isinstance(value, str) or value == "":
+                return None
+            redacted = redact_value(value, self._token)
+            return redact_sensitive_text(redacted)
+
+        def header(name: str) -> str | None:
+            value = response.headers.get(name)
+            return value.strip() or None if isinstance(value, str) else None
+
+        def scrub_clean(value: Any) -> str | None:
+            text = clean_str(value)
+            if text is None:
+                return None
+            return clean_str(scrub_text(text))
+
+        obj: dict[str, Any] = body if isinstance(body, dict) else {}
+        nested = obj.get("error") if isinstance(obj.get("error"), dict) else {}
+
+        top_str_code, top_num_code = _format_error_code(obj.get("code"))
+        nested_str_code, nested_num_code = _format_error_code(nested.get("code"))
+        header_code = scrub_clean(header("X-Aiplex-Error-Code"))
+        numeric_code = top_num_code or nested_num_code
+
+        code = scrub_clean(top_str_code) or scrub_clean(nested_str_code)
+        if not code or code == "unknown":
+            code = header_code or numeric_code or "unknown"
+
+        raw_msg = (
+            scrub_text(obj.get("message"))
+            or scrub_text(nested.get("message"))
+            or scrub_text(plain_error_text(response.content, reason))
+            or redact_sensitive_text(str(redact_value(reason, self._token)))
+        )
+
+        raw_details = obj.get("details")
+        if not isinstance(raw_details, dict):
+            raw_details = nested.get("data") if isinstance(nested.get("data"), dict) else None
+        details = (
+            redact_sensitive_map(redact_value(raw_details, self._token))
+            if isinstance(raw_details, dict)
+            else None
+        )
+
+        upstream_request_id = scrub_clean(header("X-Upstream-Request-Id"))
+        request_id = (
+            scrub_clean(obj.get("request_id"))
+            or scrub_clean(header("X-Aiplex-Request-Id"))
+            or scrub_clean(header("X-Request-Id"))
+            or upstream_request_id
+        )
+        return AiplexError(
+            raw_msg,
+            code=code,
+            status_code=status,
+            details=details,
+            request_id=request_id,
+            upstream_request_id=upstream_request_id,
+            trace_id=scrub_clean(obj.get("trace_id")),
+            attempt_id=scrub_clean(header("X-Aiplex-Attempt-ID")),
+            etag=scrub_clean(header("ETag")),
+            retry_after=parse_retry_after(response.headers.get("Retry-After")),
+        )
+
+
+class Client(_ClientBase, _ClientWave4Mixin):
     """HTTP client for the AIPlex control-plane API."""
 
     def __init__(
@@ -229,7 +398,7 @@ class Client:
         base_url: str | None = None,
         token: str | None = None,
         *,
-        timeout: float = 30.0,
+        timeout: float | None = 30.0,
         http_client: httpx.Client | None = None,
     ) -> None:
         resolved_url = base_url if base_url is not None else os.environ.get("AIPLEX_URL")
@@ -239,9 +408,9 @@ class Client:
         if not resolved_token or not resolved_token.strip():
             raise ValueError("token is required (pass token or set AIPLEX_TOKEN)")
 
-        self._base_url: str = resolved_url.rstrip("/")
+        self._base_url: str = resolved_url.strip().rstrip("/")
         self._token: str = resolved_token
-        self._timeout: float = timeout
+        self._timeout: float | None = _validate_client_timeout(timeout)
         if http_client is not None:
             self._client: httpx.Client = http_client
             self._owns_client: bool = False
@@ -251,7 +420,7 @@ class Client:
             # The response hook runs before httpx builds the redirect request,
             # which raises on a Location it cannot parse and would hide the status.
             self._client = httpx.Client(
-                timeout=timeout,
+                timeout=self._timeout,
                 follow_redirects=False,
                 event_hooks=_OWNED_HOOKS,
             )
@@ -274,7 +443,7 @@ class Client:
     def __str__(self) -> str:
         return self.__repr__()
 
-    def _request(
+    def _request_with_headers(
         self,
         method: str,
         path: str,
@@ -283,24 +452,15 @@ class Client:
         json_body: Any = None,
         headers: dict[str, str] | None = None,
         expect_no_content: bool = False,
-    ) -> Any:
-        url = f"{self._base_url}{path}"
-        req_headers: dict[str, str] = {
-            "Authorization": f"Bearer {self._token}",
-            "Accept": "application/json",
-            "User-Agent": _USER_AGENT,
-        }
-        content: bytes | None = None
-        if json_body is not None:
-            req_headers["Content-Type"] = "application/json"
-            content = json.dumps(json_body).encode("utf-8")
-        if headers:
-            req_headers.update(headers)
-
-        clean_params: dict[str, str] | None = None
-        if params:
-            clean_params = {k: v for k, v in params.items() if v is not None and v != ""}
-
+        timeout: Any = _USE_DEFAULT_TIMEOUT,
+    ) -> tuple[Any, httpx.Headers]:
+        url, clean_params, content, req_headers, req_timeout = self._prepare_request(
+            path,
+            params=params,
+            json_body=json_body,
+            headers=headers,
+            timeout=timeout,
+        )
         try:
             response = self._client.request(
                 method=method,
@@ -308,7 +468,7 @@ class Client:
                 params=clean_params,
                 content=content,
                 headers=req_headers,
-                timeout=self._timeout,
+                timeout=req_timeout,
             )
         except AiplexError:
             raise
@@ -320,70 +480,78 @@ class Client:
                 status_code=None,
             ) from None
 
-        status = response.status_code
-        if status in _REDIRECT_STATUSES:
-            raise _redirect_refused(response, url)
-        if status < 200 or status >= 300:
-            raise self._parse_error(response)
+        return self._decode_response(response, url, expect_no_content=expect_no_content)
 
-        if expect_no_content or status == 204:
-            return None
+    def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: dict[str, str] | None = None,
+        json_body: Any = None,
+        headers: dict[str, str] | None = None,
+        expect_no_content: bool = False,
+        timeout: Any = _USE_DEFAULT_TIMEOUT,
+    ) -> Any:
+        data, _ = self._request_with_headers(
+            method,
+            path,
+            params=params,
+            json_body=json_body,
+            headers=headers,
+            expect_no_content=expect_no_content,
+            timeout=timeout,
+        )
+        return data
 
+    @contextlib.contextmanager
+    def _open_stream(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: dict[str, str] | None = None,
+        json_body: Any = None,
+        headers: dict[str, str] | None = None,
+        timeout: Any = None,
+    ) -> Iterator[httpx.Response]:
+        url, clean_params, content, req_headers, req_timeout = self._prepare_request(
+            path,
+            params=params,
+            json_body=json_body,
+            headers=headers,
+            timeout=timeout,
+        )
         try:
-            return response.json()
-        except Exception:
+            with self._client.stream(
+                method=method,
+                url=url,
+                params=clean_params,
+                content=content,
+                headers=req_headers,
+                timeout=req_timeout,
+            ) as response:
+                status = response.status_code
+                if status in _REDIRECT_STATUSES:
+                    raise _redirect_refused(response, url)
+                if status < 200 or status >= 300:
+                    response.read()
+                    raise self._parse_error(response)
+                yield response
+        except AiplexError:
+            raise
+        except Exception as exc:
+            cls_name = type(exc).__name__
             raise AiplexError(
-                "invalid JSON in response body",
-                code="decode_error",
+                f"request failed: {cls_name}",
+                code="transport_error",
                 status_code=None,
             ) from None
-
-    def _parse_error(self, response: httpx.Response) -> AiplexError:
-        """Decode a refusal the way the Go and TypeScript SDKs do.
-
-        The code comes from the body (``code``, or ``error.code`` in a nested
-        envelope), else from ``X-Aiplex-Error-Code`` (a plain-text refusal AIPlex
-        produced), else ``"unknown"``. The request ID comes from the body, else
-        from ``X-Aiplex-Request-Id`` or ``X-Request-Id``. ``Retry-After``
-        becomes ``retry_after`` in seconds.
-        """
-        status = response.status_code
-        reason = response.reason_phrase or f"HTTP {status}"
-        try:
-            body = response.json()
-        except Exception:
-            body = None
-
-        def text(value: Any) -> str | None:
-            return redact_value(value, self._token) if isinstance(value, str) and value != "" else None
-
-        def header(name: str) -> str | None:
-            value = response.headers.get(name)
-            return value.strip() or None if isinstance(value, str) else None
-
-        obj: dict[str, Any] = body if isinstance(body, dict) else {}
-        nested = obj.get("error") if isinstance(obj.get("error"), dict) else {}
-        code = text(obj.get("code")) or text(nested.get("code")) or text(header("X-Aiplex-Error-Code")) or "unknown"
-        message = text(obj.get("message")) or text(nested.get("message")) or redact_value(reason, self._token)
-        raw_details = obj.get("details")
-        details = redact_value(raw_details, self._token) if isinstance(raw_details, dict) else None
-        request_id = text(obj.get("request_id")) or text(header("X-Aiplex-Request-Id")) or text(header("X-Request-Id"))
-        return AiplexError(
-            message,
-            code=code,
-            status_code=status,
-            details=details,
-            request_id=request_id,
-            trace_id=text(obj.get("trace_id")),
-            attempt_id=text(header("X-Aiplex-Attempt-ID")),
-            etag=text(header("ETag")),
-            retry_after=parse_retry_after(response.headers.get("Retry-After")),
-        )
 
     def list_visible_access_points(self) -> list[AccessPointCallerView]:
         """Read caller-facing views for admitted callers or operators."""
         data = self._request("GET", "/api/v1/access-points/")
-        return [AccessPointCallerView.from_wire(x) for x in _expect_array(data, "access_points")]
+        return [AccessPointCallerView.from_wire(x) for x in _expect_array_or_null(data, "access_points")]
 
     def list_visible_access_points_page(self, limit: int = 100, cursor: str | None = None) -> ResourcePage[AccessPointCallerView]:
         """Read a bounded caller-view page. A visibility scan failure stays an error."""
@@ -432,19 +600,33 @@ class Client:
         """Read deployment availability; missing metadata never enables an action."""
         return CapabilityList.from_wire(self._request("GET", "/api/v1/modules/capabilities"))
 
-    def get_budget_status(self, id: str) -> BudgetStatus:
+    def get_budget_status(
+        self,
+        id: str,
+        *,
+        scope_key: str | None = None,
+        model: str | None = None,
+    ) -> BudgetStatus:
         """Counters of a budget in its current window.
 
         Members of the budget see spent, reserved and remaining; operators see
         more. A caller who is not a direct member gets a not-found error.
+        Optional ``scope_key`` and ``model`` select scoped/model-attributed counters.
         """
         quoted = _quote_segment(id, "id")
-        return BudgetStatus.from_wire(self._request("GET", f"/api/v1/budgets/{quoted}/status"))
+        params: dict[str, str] = {}
+        cleaned_scope = _clean_optional_param(scope_key, "scope_key")
+        if cleaned_scope is not None:
+            params["scope_key"] = cleaned_scope
+        cleaned_model = _clean_optional_param(model, "model")
+        if cleaned_model is not None:
+            params["model"] = cleaned_model
+        return BudgetStatus.from_wire(self._request("GET", f"/api/v1/budgets/{quoted}/status", params=params))
 
     def list_budgets(self) -> list[BudgetRecord]:
         """List every budget of the tenant (operators only)."""
         data = self._request("GET", "/api/v1/budgets")
-        return [BudgetRecord.from_wire(item) for item in _expect_array(data, "budgets list")]
+        return [BudgetRecord.from_wire(item) for item in _expect_array_or_null(data, "budgets list")]
 
     def get_budget(self, id: str) -> BudgetRecord:
         """Fetch one budget with its current revision (operators only)."""
@@ -501,20 +683,23 @@ class Client:
     def list_access_points(self) -> list[AccessPointRecord]:
         """List all access points in the tenant."""
         data = self._request("GET", "/api/v1/access-points/")
-        if not isinstance(data, list):
-            raise AiplexError(
-                "access points list must be a JSON array",
-                code="decode_error",
-                status_code=None,
-            )
-        _refuse_caller_views(data)
-        return [AccessPointRecord.from_wire(item) for item in data]
+        items = _expect_array_or_null(data, "access points list")
+        _refuse_caller_views(items)
+        return [AccessPointRecord.from_wire(item) for item in items]
 
     def get_access_point(self, id: str) -> AccessPointRecord:
         """Fetch a single access point by ID."""
         quoted = _quote_segment(id, "id")
         data = self._request("GET", f"/api/v1/access-points/{quoted}")
+        if isinstance(data, dict) and "spec" not in data and "revision" not in data:
+            raise AiplexError(_CALLER_VIEWS_ONLY, code="decode_error", status_code=None)
         return AccessPointRecord.from_wire(data)
+
+    def get_visible_access_point(self, id: str) -> AccessPointCallerView:
+        """Fetch caller-facing discovery endpoints for a single access point."""
+        quoted = _quote_segment(id, "id")
+        data = self._request("GET", f"/api/v1/access-points/{quoted}")
+        return AccessPointCallerView.from_wire(data)
 
     def put_access_point(self, spec: AccessPointSpec, revision: int = 0) -> AccessPointRecord:
         """Create (revision 0) or replace an access point specification."""
@@ -541,12 +726,21 @@ class Client:
             expect_no_content=True,
         )
 
-    def connect_access_point(self, id: str, client: str | None = None) -> ConnectConfig:
+    def connect_access_point(
+        self,
+        id: str,
+        client: str | None = None,
+        *,
+        group: str | None = None,
+        group_source: str | None = None,
+    ) -> ConnectConfig:
         """Return client connection configuration for an access point."""
         quoted = _quote_segment(id, "id")
         params: dict[str, str] = {}
-        if client is not None and client != "":
-            params["client"] = client
+        for k, v in (("client", client), ("group", group), ("group_source", group_source)):
+            cleaned = _clean_optional_param(v, k)
+            if cleaned is not None:
+                params[k] = cleaned
         data = self._request(
             "GET",
             f"/api/v1/overview/access-points/{quoted}/connect",
@@ -672,12 +866,17 @@ class Client:
     ) -> OverviewSubjectDetail:
         """Return the detailed overview for a single subject."""
         _validate_overview_kind(kind)
-        if not isinstance(id, str) or not id:
-            raise ValueError("id must be a non-empty string")
+        if not isinstance(id, str) or not id or id.strip() != id:
+            raise ValueError("id must be a non-empty string without surrounding whitespace")
+        if any(c in id for c in "\\\x00\r\n") or len(id.encode("utf-8")) > 1024:
+            raise ValueError("id contains invalid characters or exceeds 1024 UTF-8 bytes")
+        if ".." in id.split("/"):
+            raise ValueError("id must not contain path traversal segments")
         quoted_kind = _quote_segment(kind, "kind")
         params: dict[str, str] = {}
-        if since is not None and since != "":
-            params["since"] = since
+        cleaned_since = _clean_optional_param(since, "since")
+        if cleaned_since is not None:
+            params["since"] = cleaned_since
         if "/" in id:
             params["id"] = id
             path = f"/api/v1/overview/subjects/{quoted_kind}"
@@ -790,8 +989,13 @@ class Client:
         comment: str | None = None,
     ) -> Feedback:
         """Add feedback (-1 to 1) to a record the caller may see. Append-only."""
-        if isinstance(score, bool) or not isinstance(score, (int, float)) or not -1 <= score <= 1:
-            raise ValueError("score must be a number between -1 and 1")
+        if (
+            isinstance(score, bool)
+            or not isinstance(score, (int, float))
+            or not math.isfinite(score)
+            or not -1 <= score <= 1
+        ):
+            raise ValueError("score must be a finite number between -1 and 1")
         body: dict[str, Any] = {"score": score}
         if label:
             body["label"] = label
@@ -805,13 +1009,7 @@ class Client:
     def list_prices(self) -> list[ModelPriceRecord]:
         """List all configured model prices."""
         data = self._request("GET", "/api/v1/usage/prices/")
-        if not isinstance(data, list):
-            raise AiplexError(
-                "model prices list must be a JSON array",
-                code="decode_error",
-                status_code=None,
-            )
-        return [ModelPriceRecord.from_wire(item) for item in data]
+        return [ModelPriceRecord.from_wire(item) for item in _expect_array_or_null(data, "model prices list")]
 
     def get_price(self, id: str) -> ModelPriceRecord:
         """Fetch a single model price record by ID."""
@@ -847,13 +1045,7 @@ class Client:
     def list_model_surfaces(self) -> list[ModelSurface]:
         """List all configured LLM model surfaces."""
         data = self._request("GET", "/api/v1/llm/surfaces")
-        if not isinstance(data, list):
-            raise AiplexError(
-                "model surfaces list must be a JSON array",
-                code="decode_error",
-                status_code=None,
-            )
-        return [ModelSurface.from_wire(item) for item in data]
+        return [ModelSurface.from_wire(item) for item in _expect_array_or_null(data, "model surfaces list")]
 
     def get_model_surface(self, id: str) -> ModelSurface:
         """Fetch a single LLM model surface by ID."""
@@ -864,13 +1056,7 @@ class Client:
     def list_tool_connections(self) -> list[ToolConnection]:
         """List all configured MCP tool connections."""
         data = self._request("GET", "/api/v1/mcp/connections")
-        if not isinstance(data, list):
-            raise AiplexError(
-                "tool connections list must be a JSON array",
-                code="decode_error",
-                status_code=None,
-            )
-        return [ToolConnection.from_wire(item) for item in data]
+        return [ToolConnection.from_wire(item) for item in _expect_array_or_null(data, "tool connections list")]
 
     def get_tool_connection(self, id: str) -> ToolConnection:
         """Fetch a single MCP tool connection by ID."""
@@ -951,7 +1137,7 @@ class Client:
     def list_hook_policies(self) -> list[HookPolicyRecord]:
         """List the tenant's request-hook policies (operators only)."""
         data = self._request("GET", "/api/v1/hooks/policies/")
-        return [HookPolicyRecord.from_wire(item) for item in _expect_array(data, "hook policies list")]
+        return [HookPolicyRecord.from_wire(item) for item in _expect_array_or_null(data, "hook policies list")]
 
     def get_hook_policy(self, id: str) -> HookPolicyRecord:
         """Fetch one hook policy with its current revision."""
@@ -1013,7 +1199,7 @@ class Client:
     def list_policies(self) -> list[AccessPolicyRecord]:
         """List every access policy of the tenant (operators only)."""
         data = self._request("GET", "/api/v1/policies/")
-        return [AccessPolicyRecord.from_wire(item) for item in _expect_array(data, "access policies list")]
+        return [AccessPolicyRecord.from_wire(item) for item in _expect_array_or_null(data, "access policies list")]
 
     def list_policies_page(
         self,
@@ -1110,3 +1296,381 @@ class Client:
             raise ValueError("request must be an AccessPolicyTestRequest or dict")
         data = self._request("POST", f"/api/v1/policies/{quoted}/test", json_body=body)
         return AccessPolicyDecision.from_wire(data)
+
+
+class AsyncClient(_ClientBase):
+    """Asynchronous HTTP client for the AIPlex control-plane API."""
+
+    def __init__(
+        self,
+        base_url: str | None = None,
+        token: str | None = None,
+        *,
+        timeout: float | None = 30.0,
+        http_client: httpx.AsyncClient | None = None,
+    ) -> None:
+        resolved_url = base_url if base_url is not None else os.environ.get("AIPLEX_URL")
+        if not resolved_url or not resolved_url.strip():
+            raise ValueError("base_url is required (pass base_url or set AIPLEX_URL)")
+        resolved_token = token if token is not None else os.environ.get("AIPLEX_TOKEN")
+        if not resolved_token or not resolved_token.strip():
+            raise ValueError("token is required (pass token or set AIPLEX_TOKEN)")
+
+        self._base_url: str = resolved_url.strip().rstrip("/")
+        self._token: str = resolved_token
+        self._timeout: float | None = _validate_client_timeout(timeout)
+        if http_client is not None:
+            self._client: httpx.AsyncClient = http_client
+            self._owns_client: bool = False
+        else:
+            # Never follow a redirect: it would carry the bearer token to
+            # whatever the redirect names.
+            self._client = httpx.AsyncClient(
+                timeout=self._timeout,
+                follow_redirects=False,
+                event_hooks=_ASYNC_OWNED_HOOKS,
+            )
+            self._owns_client = True
+
+    async def aclose(self) -> None:
+        """Close the underlying async HTTP client if owned by this instance."""
+        if self._owns_client:
+            await self._client.aclose()
+
+    async def __aenter__(self) -> AsyncClient:
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        await self.aclose()
+
+    def __repr__(self) -> str:
+        return f"AsyncClient(base_url={self._base_url!r}, token=<redacted>)"
+
+    def __str__(self) -> str:
+        return self.__repr__()
+
+    async def _request_with_headers(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: dict[str, str] | None = None,
+        json_body: Any = None,
+        headers: dict[str, str] | None = None,
+        expect_no_content: bool = False,
+        timeout: Any = _USE_DEFAULT_TIMEOUT,
+    ) -> tuple[Any, httpx.Headers]:
+        url, clean_params, content, req_headers, req_timeout = self._prepare_request(
+            path,
+            params=params,
+            json_body=json_body,
+            headers=headers,
+            timeout=timeout,
+        )
+        try:
+            response = await self._client.request(
+                method=method,
+                url=url,
+                params=clean_params,
+                content=content,
+                headers=req_headers,
+                timeout=req_timeout,
+            )
+        except AiplexError:
+            raise
+        except Exception as exc:
+            cls_name = type(exc).__name__
+            raise AiplexError(
+                f"request failed: {cls_name}",
+                code="transport_error",
+                status_code=None,
+            ) from None
+
+        return self._decode_response(response, url, expect_no_content=expect_no_content)
+
+    async def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: dict[str, str] | None = None,
+        json_body: Any = None,
+        headers: dict[str, str] | None = None,
+        expect_no_content: bool = False,
+        timeout: Any = _USE_DEFAULT_TIMEOUT,
+    ) -> Any:
+        data, _ = await self._request_with_headers(
+            method,
+            path,
+            params=params,
+            json_body=json_body,
+            headers=headers,
+            expect_no_content=expect_no_content,
+            timeout=timeout,
+        )
+        return data
+
+    async def whoami(self) -> Whoami:
+        """Return the authenticated caller's identity, roles, and scopes."""
+        return Whoami.from_wire(await self._request("GET", "/api/v1/iam/whoami"))
+
+    async def current_tenant(self) -> CurrentTenantResponse:
+        """Return the caller's verified tenant and deployment tenancy posture."""
+        return CurrentTenantResponse.from_wire(await self._request("GET", "/api/v1/tenant"))
+
+    async def get_access_point(self, id: str) -> AccessPointRecord:
+        """Fetch a single operator access point by ID."""
+        quoted = _quote_segment(id, "id")
+        data = await self._request("GET", f"/api/v1/access-points/{quoted}")
+        if isinstance(data, dict) and "spec" not in data and "revision" not in data:
+            raise AiplexError(_CALLER_VIEWS_ONLY, code="decode_error", status_code=None)
+        return AccessPointRecord.from_wire(data)
+
+    async def get_visible_access_point(self, id: str) -> AccessPointCallerView:
+        """Fetch caller-facing discovery endpoints for an access point."""
+        quoted = _quote_segment(id, "id")
+        return AccessPointCallerView.from_wire(await self._request("GET", f"/api/v1/access-points/{quoted}"))
+
+    async def get_budget_status(
+        self,
+        id: str,
+        *,
+        scope_key: str | None = None,
+        model: str | None = None,
+    ) -> BudgetStatus:
+        """Fetch counters of a budget in its current window."""
+        quoted = _quote_segment(id, "id")
+        params: dict[str, str] = {}
+        cleaned_scope = _clean_optional_param(scope_key, "scope_key")
+        if cleaned_scope is not None:
+            params["scope_key"] = cleaned_scope
+        cleaned_model = _clean_optional_param(model, "model")
+        if cleaned_model is not None:
+            params["model"] = cleaned_model
+        return BudgetStatus.from_wire(await self._request("GET", f"/api/v1/budgets/{quoted}/status", params=params))
+
+    async def list_marketplace(
+        self,
+        *,
+        plane: str | Plane | None = None,
+        q: str | None = None,
+        tag: str | None = None,
+        min_trust_tier: str | None = None,
+        visibility: str | None = None,
+        include_unadmitted: bool = False,
+        limit: int | None = None,
+        offset: int | None = None,
+    ) -> MarketplaceCatalogPage:
+        """Query the unified, tenant-scoped marketplace catalog asynchronously."""
+        params: dict[str, str] = {}
+        for k, v in (
+            ("plane", plane),
+            ("q", q),
+            ("tag", tag),
+            ("min_trust_tier", min_trust_tier),
+            ("visibility", visibility),
+        ):
+            cleaned = _clean_optional_param(v, k)
+            if cleaned is not None:
+                params[k] = cleaned
+        if include_unadmitted:
+            params["include_unadmitted"] = "true"
+        if limit is not None:
+            params["limit"] = str(limit)
+        if offset is not None:
+            params["offset"] = str(offset)
+        return MarketplaceCatalogPage.from_wire(await self._request("GET", "/api/v1/marketplace", params=params))
+
+    async def get_marketplace_analytics(
+        self,
+        *,
+        plane: str | Plane | None = None,
+        resource_id: str | None = None,
+        since: str | None = None,
+        until: str | None = None,
+        include_reported: bool = False,
+        limit: int | None = None,
+    ) -> MarketplaceAnalyticsReport:
+        """Fetch marketplace usage & corroborated skill analytics asynchronously."""
+        params: dict[str, str] = {}
+        for k, v in (("plane", plane), ("resource_id", resource_id), ("since", since), ("until", until)):
+            cleaned = _clean_optional_param(v, k)
+            if cleaned is not None:
+                params[k] = cleaned
+        if include_reported:
+            params["include_reported"] = "true"
+        if limit is not None:
+            params["limit"] = str(limit)
+        return MarketplaceAnalyticsReport.from_wire(
+            await self._request("GET", "/api/v1/marketplace/analytics", params=params)
+        )
+
+    async def evaluate_egress(
+        self, request: EgressEvaluateRequest | dict[str, Any]
+    ) -> EgressEvaluateResponse:
+        """Evaluate an outbound LLM egress call asynchronously."""
+        body = request.to_wire() if hasattr(request, "to_wire") else _serialize_wire_value(request)
+        return EgressEvaluateResponse.from_wire(
+            await self._request("POST", "/api/v1/egress/evaluate", json_body=body)
+        )
+
+    async def settle_egress(
+        self, request: EgressSettleRequest | dict[str, Any]
+    ) -> EgressSettleResponse:
+        """Settle an outbound LLM egress call asynchronously."""
+        body = request.to_wire() if hasattr(request, "to_wire") else _serialize_wire_value(request)
+        return EgressSettleResponse.from_wire(
+            await self._request("POST", "/api/v1/egress/settle", json_body=body)
+        )
+
+    async def call_connection_tool(
+        self,
+        id: str,
+        tool: str,
+        arguments: dict[str, Any] | None = None,
+        *,
+        client_request_id: str | None = None,
+        tags: dict[str, str] | None = None,
+        meta: dict[str, Any] | None = None,
+    ) -> ToolCallResult:
+        """Invoke an MCP tool asynchronously without client-side timeout truncation."""
+        quoted = _quote_segment(id, "id")
+        if not isinstance(tool, str) or not tool.strip():
+            raise ValueError("tool is required")
+        headers, sent_req_id = _execution_headers(client_request_id, tags)
+        params: dict[str, Any] = {
+            "name": tool.strip(),
+            "arguments": _serialize_wire_value(arguments) if arguments is not None else {},
+        }
+        if meta:
+            params["_meta"] = _serialize_wire_value(meta)
+        data, resp_headers = await self._request_with_headers(
+            "POST",
+            f"/api/v1/mcp/connections/{quoted}/invoke",
+            json_body={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params},
+            headers=headers,
+            timeout=None,
+        )
+        req_id = (
+            resp_headers.get("X-Aiplex-Request-Id")
+            or resp_headers.get("X-Request-Id")
+            or sent_req_id
+        )
+        d = _expect_dict(data, "tool_call_response")
+        if isinstance(d.get("error"), dict):
+            err_obj = d["error"]
+            raise AiplexError(
+                str(err_obj.get("message") or "tools/call failed"),
+                code=str(err_obj.get("code") or "rpc_error"),
+                status_code=None,
+                details=err_obj.get("data") if isinstance(err_obj.get("data"), dict) else None,
+                request_id=req_id,
+            )
+        if "result" in d:
+            if d["result"] is None:
+                raise AiplexError("tools/call returned no result", code="decode_error", status_code=None)
+            return ToolCallResult.from_wire(d["result"], request_id=req_id)
+        return ToolCallResult.from_wire(d, request_id=req_id)
+
+    async def invoke_shared_agent(
+        self,
+        id: str,
+        request: SharedAgentInvokeInput | dict[str, Any] | None = None,
+        *,
+        access_point: str | None = None,
+        client_request_id: str | None = None,
+        tags: dict[str, str] | None = None,
+    ) -> SharedAgentInvokeResult:
+        """Invoke a shared agent asynchronously with unbounded execution timeout."""
+        quoted = _quote_segment(id, "id")
+        body = (
+            request.to_wire()
+            if hasattr(request, "to_wire")
+            else (_serialize_wire_value(request) if request is not None else {})
+        )
+        headers, sent_req_id = _execution_headers(
+            client_request_id or getattr(request, "client_request_id", None),
+            tags if tags is not None else getattr(request, "tags", None),
+        )
+        ap = access_point if access_point is not None else getattr(request, "access_point", None)
+        cleaned_ap = _clean_optional_param(ap, "access_point")
+        path = (
+            f"/ap/{_quote_segment(cleaned_ap, 'access_point')}/agents/{quoted}/invoke"
+            if cleaned_ap
+            else f"/api/v1/a2a/shared/{quoted}/invoke"
+        )
+        data, resp_headers = await self._request_with_headers(
+            "POST", path, json_body=body, headers=headers, timeout=None
+        )
+        res = SharedAgentInvokeResult.from_wire(data)
+        if res.request_id is None:
+            req_id = (
+                resp_headers.get("X-Aiplex-Request-Id")
+                or resp_headers.get("X-Request-Id")
+                or sent_req_id
+            )
+            if req_id is not None:
+                res = replace(res, request_id=req_id)
+        return res
+
+    async def call_a2a_gateway(
+        self,
+        apid: str,
+        agent: str,
+        method: str = "message/send",
+        rpc_id: Any = 1,
+        params: dict[str, Any] | None = None,
+        *,
+        client_request_id: str | None = None,
+        tags: dict[str, str] | None = None,
+    ) -> A2AGatewayRPCResponse:
+        """Call an Open A2A gateway agent asynchronously with correlation headers."""
+        quoted_ap = _quote_segment(apid, "apid")
+        quoted_agent = _quote_segment(agent, "agent")
+        if not isinstance(method, str) or not method.strip():
+            raise ValueError("method is required")
+        headers, sent_req_id = _execution_headers(client_request_id, tags)
+        body: dict[str, Any] = {
+            "jsonrpc": "2.0",
+            "id": 1 if rpc_id is None else _serialize_wire_value(rpc_id),
+            "method": method.strip(),
+        }
+        if params is not None:
+            body["params"] = _serialize_wire_value(params)
+        data, resp_headers = await self._request_with_headers(
+            "POST",
+            f"/ap/{quoted_ap}/a2a/{quoted_agent}",
+            json_body=body,
+            headers=headers,
+            timeout=None,
+        )
+        req_id = (
+            resp_headers.get("X-Aiplex-Request-Id")
+            or resp_headers.get("X-Request-Id")
+            or sent_req_id
+        )
+        return A2AGatewayRPCResponse.from_wire(data, request_id=req_id)
+
+    async def list_runs(
+        self,
+        *,
+        tenant_id: str | None = None,
+        agent_id: str | None = None,
+        limit: int | None = None,
+        cursor: str | None = None,
+    ) -> RunsPage:
+        """List execution runs asynchronously."""
+        _validate_usage_limit(limit)
+        params: dict[str, str] = {}
+        for k, v in (("tenant_id", tenant_id), ("agent_id", agent_id), ("cursor", cursor)):
+            cleaned = _clean_optional_param(v, k)
+            if cleaned is not None:
+                params[k] = cleaned
+        if limit is not None:
+            params["limit"] = str(limit)
+        return RunsPage.from_wire(await self._request("GET", "/api/v1/runs", params=params))
+
+    async def get_run(self, id: str) -> ExecutionRun:
+        """Fetch a single execution run asynchronously."""
+        quoted = _quote_segment(id, "id")
+        return ExecutionRun.from_wire(await self._request("GET", f"/api/v1/runs/{quoted}"))

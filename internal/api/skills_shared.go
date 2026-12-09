@@ -1372,6 +1372,7 @@ func (h *ConnectedHandler) serveManagedSkillBundle(
 	skillNameFromMetadata bool,
 	ap *AccessPoint,
 ) {
+	w, r, _ = ensureDispatchResponseWriter(w, r)
 	svc := h.skillsPlexService()
 	if svc == nil {
 		Error(w, r, http.StatusServiceUnavailable, "STORE_UNAVAILABLE", "skill registry unavailable")

@@ -42,12 +42,64 @@ export interface ToolPolicy {
   rules?: Record<string, unknown>[]
 }
 
+export interface ToolSchemaPinPolicy {
+  mode?: '' | 'audit' | 'enforce' | string
+  pins?: Record<string, string>
+}
+
+export interface ToolAuthorizationChallenge {
+  flow_id: string
+  authorization_url: string
+  expires_at: string
+  state?: string
+  redirect_uri?: string
+}
+
+export interface ToolAuthorizationResponse {
+  flow_id: string
+  state: string
+  code: string
+  iss?: string
+}
+
+export interface ToolAuthorizationSessionInfo {
+  binding: {
+    owner: {
+      tenant_id: string
+      principal_id: string
+      actor_id?: string
+    }
+    connection_id: string
+    connection_revision: number
+    resource: string
+    issuer: string
+    profile_id: string
+  }
+  grant_id: string
+  status: string
+  scopes: string[] | null
+  created_at: string
+  expires_at: string
+  access_expires_at: string
+  has_refresh_token?: boolean
+  access_token_present?: boolean
+}
+
+export type ToolAuthorizationState =
+  | { state: 'authorized'; session: ToolAuthorizationSessionInfo }
+  | { state: 'none'; message?: string }
+  | { state: 'unavailable'; message: string }
+
 export interface ToolConnectionSpec extends Record<string, unknown> {
   id: string
   resource_url?: string
+  issuer?: string
+  client_registration_ref?: string
+  client?: Record<string, unknown> | null
   execution?: { credential_mode?: string; identity_ref?: string } & Record<string, unknown>
   auth?: ToolAuth
   tools?: ToolPolicy
+  schema_pin?: ToolSchemaPinPolicy | null
 }
 
 export interface ToolConnectionRecord {
@@ -87,10 +139,7 @@ export function putToolConnection(id: string, spec: ToolConnectionSpec, revision
   })
 }
 
-export function isRevisionConflict(error: unknown): boolean {
-  const e = error as { status?: number; code?: string } | null
-  return !!e && (e.status === 409 || e.code === 'REVISION_CONFLICT')
-}
+export { isRevisionConflict, isRevisionRequired } from './errors'
 
 export function hasManagedExecution(spec: ToolConnectionSpec): boolean {
   return !!spec.execution && Object.keys(spec.execution).length > 0
@@ -299,3 +348,112 @@ export function notValidJson(text: string): string {
     return `Not valid JSON (line ${line}, column ${col})`
   }
 }
+
+const SHA256_PIN_RE = /^sha256:[0-9a-f]{64}$/
+
+export function describeSchemaPin(pin?: ToolSchemaPinPolicy | null): string {
+  if (!pin) return 'Not configured'
+  const mode = (pin.mode ?? '').trim()
+  const count = pin.pins ? Object.keys(pin.pins).length : 0
+  if (!mode && count === 0) return 'Not configured'
+  const label = mode === 'enforce' ? 'Enforce' : 'Audit'
+  return `${label} · ${count} pin${count === 1 ? '' : 's'}`
+}
+
+export function validateSchemaPin(pin: ToolSchemaPinPolicy): string | null {
+  const mode = (pin.mode ?? '').trim()
+  if (mode !== '' && mode !== 'audit' && mode !== 'enforce') {
+    return 'Mode must be audit, enforce, or unset.'
+  }
+  const pins = pin.pins ?? {}
+  const entries = Object.entries(pins)
+  if (mode === 'enforce' && entries.length === 0) {
+    return 'Enforce mode requires at least one pinned tool digest.'
+  }
+  for (const [toolName, digest] of entries) {
+    const name = toolName.trim()
+    if (!name || name.length > 128) return `Invalid pinned tool name "${toolName}".`
+    if (name.includes('*')) return `Pinned tool name "${toolName}" must be exact (no "*" wildcards).`
+    if (!SHA256_PIN_RE.test(digest.trim())) {
+      return `Digest for "${toolName}" must match sha256:<64 lowercase hex characters>.`
+    }
+  }
+  return null
+}
+
+export function withSchemaPin(spec: ToolConnectionSpec, pin?: ToolSchemaPinPolicy | null): ToolConnectionSpec {
+  const next: ToolConnectionSpec = { ...spec }
+  const mode = pin?.mode?.trim() || ''
+  const cleanPins: Record<string, string> = {}
+  for (const [k, v] of Object.entries(pin?.pins ?? {})) {
+    const key = k.trim()
+    const val = v.trim()
+    if (key && val) cleanPins[key] = val
+  }
+  if (!mode && Object.keys(cleanPins).length === 0) {
+    delete next.schema_pin
+    return next
+  }
+  const nextPin: ToolSchemaPinPolicy = {}
+  if (mode) nextPin.mode = mode
+  if (Object.keys(cleanPins).length > 0) nextPin.pins = cleanPins
+  next.schema_pin = nextPin
+  return next
+}
+
+export function putToolConnectionSchemaPin(record: ToolConnectionRecord, pin?: ToolSchemaPinPolicy | null): Promise<ToolConnectionRecord> {
+  return authenticatedRequest<ToolConnectionRecord>(
+    `/api/v1/mcp/connections/${encodeURIComponent(record.id)}`,
+    {
+      method: 'PUT',
+      headers: { 'If-Match': String(record.revision) },
+      body: JSON.stringify(withSchemaPin(record.spec, pin)),
+    },
+  )
+}
+
+export async function fetchToolAuthorizationState(id: string): Promise<ToolAuthorizationState> {
+  try {
+    const session = await authenticatedRequest<ToolAuthorizationSessionInfo>(
+      `/api/v1/mcp/connections/${encodeURIComponent(id)}/authorization`,
+    )
+    return { state: 'authorized', session }
+  } catch (err) {
+    const e = err as { status?: number; code?: string; message?: string }
+    if (e.status === 404 || e.code === 'TOOL_AUTHORIZATION_REQUIRED') {
+      return { state: 'none', message: e.message }
+    }
+    if (e.status === 409 && e.code === 'TOOL_AUTHORIZATION_UNAVAILABLE') {
+      return { state: 'unavailable', message: e.message || 'Connection does not support delegated OAuth.' }
+    }
+    throw err
+  }
+}
+
+export function startToolAuthorization(id: string, redirectUri?: string): Promise<ToolAuthorizationChallenge> {
+  return authenticatedRequest<ToolAuthorizationChallenge>(
+    `/api/v1/mcp/connections/${encodeURIComponent(id)}/authorization`,
+    {
+      method: 'POST',
+      body: JSON.stringify(redirectUri ? { redirect_uri: redirectUri } : {}),
+    },
+  )
+}
+
+export function completeToolAuthorization(id: string, body: ToolAuthorizationResponse): Promise<ToolAuthorizationSessionInfo> {
+  return authenticatedRequest<ToolAuthorizationSessionInfo>(
+    `/api/v1/mcp/connections/${encodeURIComponent(id)}/authorization/complete`,
+    {
+      method: 'POST',
+      body: JSON.stringify(body),
+    },
+  )
+}
+
+export async function revokeToolAuthorization(id: string): Promise<void> {
+  await authenticatedRequest<unknown>(
+    `/api/v1/mcp/connections/${encodeURIComponent(id)}/authorization`,
+    { method: 'DELETE' },
+  )
+}
+

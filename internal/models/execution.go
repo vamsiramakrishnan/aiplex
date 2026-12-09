@@ -1,6 +1,10 @@
 package models
 
-import "time"
+import (
+	"time"
+
+	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
+)
 
 // ExecutionEventKind classifies a Tape journal entry surfaced into
 // AIPlex audit. Tape writes a small set of `kind` values
@@ -97,12 +101,14 @@ type ExecutionRun struct {
 
 	// Counters projected from the events list — cheap to compute, expensive
 	// to query without (otherwise every list of runs is O(events)).
-	DecisionsCount   int64   `json:"decisions_count"`
-	EffectsCount     int64   `json:"effects_count"`
-	UnknownEffects   int64   `json:"unknown_effects"`
-	Obligations      int64   `json:"obligations"`
-	PolicyViolations int64   `json:"policy_violations"`
-	BudgetUSDCharged float64 `json:"budget_usd_charged"`
+	DecisionsCount   int64 `json:"decisions_count"`
+	EffectsCount     int64 `json:"effects_count"`
+	UnknownEffects   int64 `json:"unknown_effects"`
+	Obligations      int64 `json:"obligations"`
+	PolicyViolations int64 `json:"policy_violations"`
+	// Legacy float USD charge kept for backward compatibility; prefer BudgetCharged for exact decimal charges (nil when no charge event was observed).
+	BudgetUSDCharged float64           `json:"budget_usd_charged"`
+	BudgetCharged    *usageledger.Cost `json:"budget_charged"`
 
 	// Compaction. Tape's compactor reactor zeroes the bulky
 	// JSON payloads on settled, retention-aged runs; AIPlex sees the

@@ -1142,3 +1142,124 @@ func TestEvaluatePutFailureAbortsQuotaWithDetachedContext(t *testing.T) {
 		t.Fatalf("expected QuotaAborter with live detached context + deadline; called=%v live=%v hasDeadline=%v", abortCalled, ctxLive, hasDeadline)
 	}
 }
+
+func TestSettlePartialUsageMergeTransientRetryAndUsageConflict(t *testing.T) {
+	ctx := context.Background()
+	id := Identity{TenantID: "t-merge", PrincipalID: "p-merge"}
+	evalReq := EvaluateRequest{
+		ProxyID:         "swp-prod",
+		DestinationHost: "api.openai.com",
+		DestinationPath: "/v1/chat/completions",
+		Method:          http.MethodPost,
+		WireFormat:      WireOpenAI,
+		Body:            json.RawMessage(`{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}]}`),
+	}
+
+	// 1. Partial ObservedUsage merges with ResponseBody counters before settling.
+	var gotUsage *ObservedUsage
+	engMerge := NewEngine(NewReservationStore(), EngineOptions{
+		LedgerRecorder: func(_ context.Context, _ Reservation, _ SettleRequest, usage *ObservedUsage, unknown bool) (string, error) {
+			if unknown {
+				t.Fatalf("unexpected unknown=true for merged usage")
+			}
+			gotUsage = usage.Clone()
+			return "led-merge-1", nil
+		},
+	})
+	ev1, err := engMerge.Evaluate(ctx, id, evalReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sr1, err := engMerge.Settle(ctx, id, SettleRequest{
+		ReservationID: ev1.ReservationID,
+		HTTPStatus:    http.StatusOK,
+		ObservedUsage: &ObservedUsage{OutputTokens: int64Ptr(25)},
+		ResponseBody:  json.RawMessage(`{"usage":{"prompt_tokens":100,"completion_tokens":25,"total_tokens":125}}`),
+	})
+	if err != nil || !sr1.Settled {
+		t.Fatalf("merged Settle failed: resp=%+v err=%v", sr1, err)
+	}
+	if gotUsage == nil || gotUsage.InputTokens == nil || *gotUsage.InputTokens != 100 || gotUsage.OutputTokens == nil || *gotUsage.OutputTokens != 25 || gotUsage.TotalTokens == nil || *gotUsage.TotalTokens != 125 {
+		t.Fatalf("partial usage merge lost response_body counters: %+v", gotUsage)
+	}
+
+	// 2. Transient QuotaSettler failure -> LedgerRecorder failure -> safe retry completes without duplicate QuotaSettler.
+	var quotaCalls, ledgerCalls atomic.Int64
+	engRetry := NewEngine(NewReservationStore(), EngineOptions{
+		QuotaSettler: func(_ context.Context, _ Reservation, _ SettleRequest, _ *ObservedUsage, _ bool) error {
+			if quotaCalls.Add(1) == 1 {
+				return errors.New("transient quota timeout")
+			}
+			return nil
+		},
+		LedgerRecorder: func(_ context.Context, _ Reservation, _ SettleRequest, _ *ObservedUsage, _ bool) (string, error) {
+			if ledgerCalls.Add(1) == 1 {
+				return "", errors.New("transient ledger timeout")
+			}
+			return "led-retry-ok", nil
+		},
+	})
+	ev2, err := engRetry.Evaluate(ctx, id, evalReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settleReq2 := SettleRequest{
+		ReservationID: ev2.ReservationID,
+		HTTPStatus:    http.StatusOK,
+		ObservedUsage: &ObservedUsage{InputTokens: int64Ptr(10), OutputTokens: int64Ptr(5)},
+	}
+	if sr, err := engRetry.Settle(ctx, id, settleReq2); err == nil || sr.Code != "QUOTA_SETTLE_FAILED" || errors.Is(err, ErrAlreadySettled) {
+		t.Fatalf("expected transient QUOTA_SETTLE_FAILED without ErrAlreadySettled, got resp=%+v err=%v", sr, err)
+	}
+	if sr, err := engRetry.Settle(ctx, id, settleReq2); err == nil || sr.Code != "LEDGER_WRITE_FAILED" || errors.Is(err, ErrAlreadySettled) {
+		t.Fatalf("expected transient LEDGER_WRITE_FAILED without ErrAlreadySettled, got resp=%+v err=%v", sr, err)
+	}
+	sr2, err := engRetry.Settle(ctx, id, settleReq2)
+	if err != nil || !sr2.Settled || sr2.LedgerRecordID != "led-retry-ok" {
+		t.Fatalf("retry Settle failed: resp=%+v err=%v", sr2, err)
+	}
+	if quotaCalls.Load() != 2 || ledgerCalls.Load() != 2 {
+		t.Fatalf("expected quotaCalls=2 (1 fail + 1 win), ledgerCalls=2 (1 fail + 1 win), got quota=%d ledger=%d", quotaCalls.Load(), ledgerCalls.Load())
+	}
+	if _, err := engRetry.Settle(ctx, id, settleReq2); !errors.Is(err, ErrAlreadySettled) {
+		t.Fatalf("expected replay after completed retry to return ErrAlreadySettled, got %v", err)
+	}
+
+	// 3. USAGE_CONFLICT settles quota with unknownExposure=true before releasing lease without marking Settled.
+	var conflictQuotaCalls int
+	var conflictUnknown bool
+	var conflictUsage *ObservedUsage
+	engConflict := NewEngine(NewReservationStore(), EngineOptions{
+		QuotaSettler: func(_ context.Context, _ Reservation, _ SettleRequest, u *ObservedUsage, unk bool) error {
+			conflictQuotaCalls++
+			conflictUnknown = unk
+			conflictUsage = u
+			return nil
+		},
+	})
+	ev3, err := engConflict.Evaluate(ctx, id, evalReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sr3, err := engConflict.Settle(ctx, id, SettleRequest{
+		ReservationID: ev3.ReservationID,
+		HTTPStatus:    http.StatusOK,
+		ObservedUsage: &ObservedUsage{InputTokens: int64Ptr(1), OutputTokens: int64Ptr(1)},
+		ResponseBody:  json.RawMessage(`{"usage":{"prompt_tokens":50,"completion_tokens":10}}`),
+	})
+	if !errors.Is(err, ErrInvalidRequest) || sr3.Code != "USAGE_CONFLICT" || !sr3.UnknownExposure || sr3.Settled {
+		t.Fatalf("unexpected USAGE_CONFLICT response: resp=%+v err=%v", sr3, err)
+	}
+	if conflictQuotaCalls != 1 || !conflictUnknown || conflictUsage != nil {
+		t.Fatalf("USAGE_CONFLICT did not settle quota as unknownExposure=true: calls=%d unknown=%v usage=%+v", conflictQuotaCalls, conflictUnknown, conflictUsage)
+	}
+	// Caller is not stranded with RESERVATION_ALREADY_SETTLED; corrected settle succeeds without double-charging quota.
+	sr3Retry, err := engConflict.Settle(ctx, id, SettleRequest{
+		ReservationID: ev3.ReservationID,
+		HTTPStatus:    http.StatusOK,
+		ResponseBody:  json.RawMessage(`{"usage":{"prompt_tokens":50,"completion_tokens":10}}`),
+	})
+	if err != nil || !sr3Retry.Settled || conflictQuotaCalls != 1 {
+		t.Fatalf("follow-up settle after USAGE_CONFLICT failed: resp=%+v err=%v quotaCalls=%d", sr3Retry, err, conflictQuotaCalls)
+	}
+}

@@ -42,6 +42,7 @@ type MarketplaceDeps struct {
 	EvaluateSkillTrust      func(ctx context.Context, tenant string, sk *skillsplex.Skill, digest string) (trust.Summary, error)
 	EvaluateAgentTrust      func(ctx context.Context, tenant string, ag *agentplex.SharedAgent, digest string) (trust.Summary, error)
 	EvaluateConnectionTrust func(ctx context.Context, tenant, connID, connDigest string) (trust.Summary, error)
+	EvaluateModelTrust      func(ctx context.Context, tenant, surfaceID, surfaceDigest string) (trust.Summary, error)
 }
 
 // MarketplaceHandler serves tenant-scoped catalog discovery (/api/v1/marketplace)
@@ -74,6 +75,16 @@ func NewMarketplaceHandler(connected *ConnectedHandler, ledger usageledger.Store
 		deps.EvaluateSkillTrust = connected.evaluateSkillTrust
 		deps.EvaluateAgentTrust = connected.evaluateAgentTrust
 		deps.EvaluateConnectionTrust = connected.evaluateConnectionTrust
+		if ts := connected.trustService(); ts != nil {
+			deps.EvaluateModelTrust = func(ctx context.Context, tenant, surfaceID, surfaceDigest string) (trust.Summary, error) {
+				return ts.Evaluate(ctx, trust.Target{
+					TenantID:     tenant,
+					Plane:        usageledger.PlaneLLM,
+					ResourceID:   surfaceID,
+					TargetDigest: surfaceDigest,
+				})
+			}
+		}
 		deps.IsOperator = func(r *http.Request) bool {
 			return privilegedOrDevelopment(r, connected.Development, models.RoleAdmin, models.RoleDeployer)
 		}
@@ -124,32 +135,26 @@ func (h *MarketplaceHandler) MountAPI(r chi.Router) {
 	r.Get("/marketplace/analytics", h.GetAnalytics)
 }
 
-// GetMarketplace serves GET /api/v1/marketplace with verified caller sharing,
-// fail-closed AccessPolicy filtering, strict query validation, and operator
-// gating on include_unadmitted=true.
-func (h *MarketplaceHandler) GetMarketplace(w http.ResponseWriter, r *http.Request) {
-	if h == nil || h.deps.Catalog == nil || h.deps.ResolveTenant == nil || h.deps.SharingCaller == nil {
-		Error(w, r, http.StatusServiceUnavailable, "MARKETPLACE_UNAVAILABLE", "marketplace catalog unavailable")
-		return
-	}
-	tenant, ok := h.deps.ResolveTenant(w, r)
-	if !ok {
-		return
-	}
-	caller, err := h.deps.SharingCaller(r, tenant)
-	if err != nil {
-		Error(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "verified identity required")
-		return
-	}
+type marketplaceCatalogParams struct {
+	plane             string
+	queryText         string
+	tag               string
+	minTrustTier      string
+	vis               string
+	includeUnadmitted bool
+	limit             int
+	offset            int
+}
 
+func (h *MarketplaceHandler) parseMarketplaceCatalogParams(w http.ResponseWriter, r *http.Request, tenant string, caller sharing.Caller, isOperator bool) (marketplaceCatalogParams, bool) {
 	q := r.URL.Query()
 	plane := strings.TrimSpace(q.Get("plane"))
 	if plane != "" {
 		switch plane {
-		case marketplace.PlaneSkill, marketplace.PlaneTool, marketplace.PlaneAgent:
+		case marketplace.PlaneSkill, marketplace.PlaneTool, marketplace.PlaneAgent, marketplace.PlaneModel:
 		default:
-			Error(w, r, http.StatusBadRequest, "INVALID_QUERY", "plane must be one of skill, tool, agent")
-			return
+			Error(w, r, http.StatusBadRequest, "INVALID_QUERY", "plane must be one of skill, tool, agent, model")
+			return marketplaceCatalogParams{}, false
 		}
 	}
 
@@ -157,7 +162,7 @@ func (h *MarketplaceHandler) GetMarketplace(w http.ResponseWriter, r *http.Reque
 	altQuery := strings.TrimSpace(q.Get("query"))
 	if queryText != "" && altQuery != "" && queryText != altQuery {
 		Error(w, r, http.StatusBadRequest, "INVALID_QUERY", "conflicting q and query parameters")
-		return
+		return marketplaceCatalogParams{}, false
 	}
 	if queryText == "" {
 		queryText = altQuery
@@ -168,7 +173,7 @@ func (h *MarketplaceHandler) GetMarketplace(w http.ResponseWriter, r *http.Reque
 	if minTrustTier != "" {
 		if rank, valid := trust.TierRank(minTrustTier); !valid || rank < 0 {
 			Error(w, r, http.StatusBadRequest, "INVALID_QUERY", "min_trust_tier must be one of unverified, emerging, trusted, verified")
-			return
+			return marketplaceCatalogParams{}, false
 		}
 	}
 
@@ -178,7 +183,7 @@ func (h *MarketplaceHandler) GetMarketplace(w http.ResponseWriter, r *http.Reque
 		case sharing.VisibilityPrivate, sharing.VisibilityShared, sharing.VisibilityTenant:
 		default:
 			Error(w, r, http.StatusBadRequest, "INVALID_QUERY", "visibility must be one of private, shared, tenant")
-			return
+			return marketplaceCatalogParams{}, false
 		}
 	}
 
@@ -187,16 +192,14 @@ func (h *MarketplaceHandler) GetMarketplace(w http.ResponseWriter, r *http.Reque
 		parsed, pErr := strconv.ParseBool(rawInc)
 		if pErr != nil {
 			Error(w, r, http.StatusBadRequest, "INVALID_QUERY", "include_unadmitted must be a boolean")
-			return
+			return marketplaceCatalogParams{}, false
 		}
 		includeUnadmitted = parsed
 	}
-
-	isOperator := h.isOperatorCaller(r, caller)
 	if includeUnadmitted && !isOperator {
 		h.emitAlert(r.Context(), tenant, alerts.EventPolicyDenial, "marketplace", "catalog", "include_unadmitted_forbidden")
 		Error(w, r, http.StatusForbidden, "FORBIDDEN", "include_unadmitted requires an operator identity")
-		return
+		return marketplaceCatalogParams{}, false
 	}
 
 	limit := 0
@@ -204,7 +207,7 @@ func (h *MarketplaceHandler) GetMarketplace(w http.ResponseWriter, r *http.Reque
 		parsed, pErr := strconv.Atoi(rawLimit)
 		if pErr != nil || parsed < 0 {
 			Error(w, r, http.StatusBadRequest, "INVALID_QUERY", "limit must be a non-negative integer")
-			return
+			return marketplaceCatalogParams{}, false
 		}
 		limit = parsed
 	}
@@ -214,31 +217,31 @@ func (h *MarketplaceHandler) GetMarketplace(w http.ResponseWriter, r *http.Reque
 		parsed, pErr := strconv.Atoi(rawOffset)
 		if pErr != nil || parsed < 0 {
 			Error(w, r, http.StatusBadRequest, "INVALID_QUERY", "offset must be a non-negative integer")
-			return
+			return marketplaceCatalogParams{}, false
 		}
 		offset = parsed
 	}
 
-	var compiledPolicies []*accesspolicy.CompiledPolicy
-	if h.deps.CompiledAccessPolicies != nil {
-		var polErr error
-		compiledPolicies, polErr = h.deps.CompiledAccessPolicies(r.Context(), tenant)
-		if polErr != nil {
-			Error(w, r, http.StatusServiceUnavailable, "ACCESS_POLICY_UNAVAILABLE", "access policy could not be evaluated; the request was refused")
-			return
-		}
-	}
+	return marketplaceCatalogParams{
+		plane:             plane,
+		queryText:         queryText,
+		tag:               tag,
+		minTrustTier:      minTrustTier,
+		vis:               vis,
+		includeUnadmitted: includeUnadmitted,
+		limit:             limit,
+		offset:            offset,
+	}, true
+}
 
-	now := h.now()
-	var apCaller accesspolicy.Caller
-	if h.deps.AccessPolicyCaller != nil {
-		apCaller = h.deps.AccessPolicyCaller(r)
-	} else {
-		apCaller = accessPolicyCallerFromSharing(caller)
-	}
-	reqMethod, reqPath, reqTraceID := r.Method, r.URL.Path, GetRequestID(r.Context())
-
-	policyFilter := func(ctx context.Context, assetPlane, id, kind string) (bool, error) {
+func (h *MarketplaceHandler) buildCatalogPolicyFilter(
+	tenant, reqMethod, reqPath, reqTraceID string,
+	caller sharing.Caller,
+	apCaller accesspolicy.Caller,
+	compiledPolicies []*accesspolicy.CompiledPolicy,
+	now time.Time,
+) marketplace.PolicyChecker {
+	return func(ctx context.Context, assetPlane, id, kind string) (bool, error) {
 		if len(compiledPolicies) == 0 {
 			return true, nil
 		}
@@ -270,24 +273,87 @@ func (h *MarketplaceHandler) GetMarketplace(w http.ResponseWriter, r *http.Reque
 					ConnectionID: id,
 				},
 			}), nil
+		case marketplace.PlaneModel:
+			modelFacts, surfaceFacts, trustFacts, fErr := h.loadModelFacts(ctx, tenant, id)
+			if fErr != nil {
+				return false, fErr
+			}
+			return accesspolicy.VisibleCompiled(ctx, compiledPolicies, accesspolicy.EvalInput{
+				Plane:  accesspolicy.PlaneModel,
+				Now:    now,
+				Caller: apCaller,
+				Request: accesspolicy.RequestFacts{
+					TenantID: tenant,
+					Method:   reqMethod,
+					Path:     reqPath,
+					Protocol: surfaceFacts.Protocol,
+					TraceID:  reqTraceID,
+				},
+				Model:   modelFacts,
+				Surface: surfaceFacts,
+				Trust:   trustFacts,
+			}), nil
 		default:
 			return false, nil
 		}
 	}
+}
+
+// GetMarketplace serves GET /api/v1/marketplace with verified caller sharing,
+// fail-closed AccessPolicy filtering, strict query validation, and operator
+// gating on include_unadmitted=true.
+func (h *MarketplaceHandler) GetMarketplace(w http.ResponseWriter, r *http.Request) {
+	if h == nil || h.deps.Catalog == nil || h.deps.ResolveTenant == nil || h.deps.SharingCaller == nil {
+		Error(w, r, http.StatusServiceUnavailable, "MARKETPLACE_UNAVAILABLE", "marketplace catalog unavailable")
+		return
+	}
+	tenant, ok := h.deps.ResolveTenant(w, r)
+	if !ok {
+		return
+	}
+	caller, err := h.deps.SharingCaller(r, tenant)
+	if err != nil {
+		Error(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "verified identity required")
+		return
+	}
+
+	isOperator := h.isOperatorCaller(r, caller)
+	params, ok := h.parseMarketplaceCatalogParams(w, r, tenant, caller, isOperator)
+	if !ok {
+		return
+	}
+
+	var compiledPolicies []*accesspolicy.CompiledPolicy
+	if h.deps.CompiledAccessPolicies != nil {
+		var polErr error
+		compiledPolicies, polErr = h.deps.CompiledAccessPolicies(r.Context(), tenant)
+		if polErr != nil {
+			Error(w, r, http.StatusServiceUnavailable, "ACCESS_POLICY_UNAVAILABLE", "access policy could not be evaluated; the request was refused")
+			return
+		}
+	}
+
+	var apCaller accesspolicy.Caller
+	if h.deps.AccessPolicyCaller != nil {
+		apCaller = h.deps.AccessPolicyCaller(r)
+	} else {
+		apCaller = accessPolicyCallerFromSharing(caller)
+	}
+	policyFilter := h.buildCatalogPolicyFilter(tenant, r.Method, r.URL.Path, GetRequestID(r.Context()), caller, apCaller, compiledPolicies, h.now())
 
 	page, err := h.deps.Catalog.List(r.Context(), marketplace.CatalogQuery{
 		TenantID:          tenant,
 		Caller:            caller,
 		IsOperator:        isOperator,
-		Plane:             plane,
-		Query:             queryText,
-		Tag:               tag,
-		MinTrustTier:      minTrustTier,
-		Visibility:        vis,
-		IncludeUnadmitted: includeUnadmitted,
+		Plane:             params.plane,
+		Query:             params.queryText,
+		Tag:               params.tag,
+		MinTrustTier:      params.minTrustTier,
+		Visibility:        params.vis,
+		IncludeUnadmitted: params.includeUnadmitted,
 		PolicyFilter:      policyFilter,
-		Limit:             limit,
-		Offset:            offset,
+		Limit:             params.limit,
+		Offset:            params.offset,
 	})
 	if err != nil {
 		switch {
@@ -419,7 +485,10 @@ func (h *MarketplaceHandler) loadSkillFacts(ctx context.Context, tenant, id stri
 	}
 	rec, err := h.deps.Store.Get(ctx, tenant, skillsplex.KindSkill, id)
 	if err != nil {
-		return facts, nil
+		if errors.Is(err, resources.ErrNotFound) {
+			return facts, nil
+		}
+		return facts, err
 	}
 	var sk skillsplex.Skill
 	if json.Unmarshal(rec.Spec, &sk) == nil {
@@ -453,64 +522,119 @@ func (h *MarketplaceHandler) loadAgentFacts(ctx context.Context, tenant, id, kin
 	}
 	if kind == agentplex.KindSharedAgent {
 		rec, err := h.deps.Store.Get(ctx, tenant, agentplex.KindSharedAgent, id)
-		if err == nil {
-			var ag agentplex.SharedAgent
-			if json.Unmarshal(rec.Spec, &ag) == nil {
-				if ag.Name != "" {
-					facts.Name = ag.Name
+		if err != nil {
+			if errors.Is(err, resources.ErrNotFound) {
+				return facts, nil
+			}
+			return facts, err
+		}
+		var ag agentplex.SharedAgent
+		if json.Unmarshal(rec.Spec, &ag) == nil {
+			if ag.Name != "" {
+				facts.Name = ag.Name
+			}
+			facts.Owner = ag.Owner.PrincipalID
+			facts.Visibility = string(ag.Visibility)
+			facts.Protocol = "aiplex"
+			if h.deps.EvaluateAgentTrust != nil {
+				sum, tErr := h.deps.EvaluateAgentTrust(ctx, tenant, &ag, ag.LatestDigest)
+				if tErr != nil {
+					return facts, tErr
 				}
-				facts.Owner = ag.Owner.PrincipalID
-				facts.Visibility = string(ag.Visibility)
-				facts.Protocol = "aiplex"
-				if h.deps.EvaluateAgentTrust != nil {
-					sum, tErr := h.deps.EvaluateAgentTrust(ctx, tenant, &ag, ag.LatestDigest)
-					if tErr != nil {
-						return facts, tErr
-					}
-					if ptr := accessPolicyTrustFacts(sum); ptr != nil {
-						facts.Trust = *ptr
-					}
+				if ptr := accessPolicyTrustFacts(sum); ptr != nil {
+					facts.Trust = *ptr
 				}
 			}
 		}
 		return facts, nil
 	}
 	rec, err := h.deps.Store.Get(ctx, tenant, agentplex.KindAgentConnection, id)
-	if err == nil {
-		var conn struct {
-			Provider string `json:"provider"`
+	if err != nil {
+		if errors.Is(err, resources.ErrNotFound) {
+			return facts, nil
 		}
-		if json.Unmarshal(rec.Spec, &conn) == nil {
-			facts.Protocol = conn.Provider
+		return facts, err
+	}
+	var conn struct {
+		Provider string `json:"provider"`
+	}
+	if json.Unmarshal(rec.Spec, &conn) == nil {
+		facts.Protocol = conn.Provider
+	}
+	if h.deps.EvaluateConnectionTrust != nil {
+		sum, tErr := h.deps.EvaluateConnectionTrust(ctx, tenant, id, agentConnectionDigest(rec.Spec))
+		if tErr != nil {
+			return facts, tErr
 		}
-		if h.deps.EvaluateConnectionTrust != nil {
-			sum, tErr := h.deps.EvaluateConnectionTrust(ctx, tenant, id, agentConnectionDigest(rec.Spec))
-			if tErr != nil {
-				return facts, tErr
-			}
-			if ptr := accessPolicyTrustFacts(sum); ptr != nil {
-				facts.Trust = *ptr
-			}
+		if ptr := accessPolicyTrustFacts(sum); ptr != nil {
+			facts.Trust = *ptr
 		}
 	}
 	return facts, nil
 }
 
-func (h *MarketplaceHandler) emitAlert(ctx context.Context, tenant, evType, kind, id, reason string) {
-	if h.deps.Alerts == nil || tenant == "" || evType == "" {
+func (h *MarketplaceHandler) loadModelFacts(ctx context.Context, tenant, id string) (accesspolicy.ModelFacts, accesspolicy.SurfaceFacts, *accesspolicy.TrustFacts, error) {
+	modelFacts := accesspolicy.ModelFacts{SurfaceID: id}
+	surfaceFacts := accesspolicy.SurfaceFacts{ID: id}
+	if h.deps.Store == nil {
+		return modelFacts, surfaceFacts, nil, nil
+	}
+	rec, err := h.deps.Store.Get(ctx, tenant, marketplace.KindModelSurface, id)
+	if err != nil {
+		if errors.Is(err, resources.ErrNotFound) {
+			return modelFacts, surfaceFacts, nil, nil
+		}
+		return modelFacts, surfaceFacts, nil, err
+	}
+	var conn ModelConnection
+	var trustFacts *accesspolicy.TrustFacts
+	if json.Unmarshal(rec.Spec, &conn) == nil {
+		provider := conn.Surface.EffectiveProvider()
+		modelFacts.Provider = provider
+		modelFacts.Protocol = conn.Surface.Protocol
+		surfaceFacts.Provider = provider
+		surfaceFacts.Protocol = conn.Surface.Protocol
+		surfaceFacts.Origin = conn.Surface.Origin
+		surfaceFacts.Location = conn.Surface.Location
+		surfaceFacts.Publisher = conn.Surface.Publisher
+		if h.deps.EvaluateModelTrust != nil {
+			sum, tErr := h.deps.EvaluateModelTrust(ctx, tenant, id, agentConnectionDigest(rec.Spec))
+			if tErr != nil {
+				return modelFacts, surfaceFacts, nil, tErr
+			}
+			trustFacts = accessPolicyTrustFacts(sum)
+		}
+	}
+	return modelFacts, surfaceFacts, trustFacts, nil
+}
+
+func (h *MarketplaceHandler) emitAlert(_ context.Context, tenant, evType, kind, id, reason string) {
+	if h == nil || h.deps.Alerts == nil || tenant == "" || evType == "" {
 		return
 	}
-	_ = h.deps.Alerts.Enqueue(alerts.Event{
-		ID:           alerts.NewEventID(),
-		Type:         evType,
-		Timestamp:    h.now().UTC(),
-		TenantID:     tenant,
+	ts := h.now().UTC()
+	if evType == alerts.EventPolicyDenial {
+		emitMarketplacePolicyDenialAlert(h.deps.Alerts, tenant, kind, id, reason, ts)
+		return
+	}
+	t := sanitizeAlertField(tenant, 512, false, "")
+	if t == "" {
+		return
+	}
+	et := sanitizeAlertField(evType, 128, false, alerts.EventPolicyDenial)
+	rk := sanitizeAlertField(kind, 128, false, "marketplace")
+	ri := sanitizeAlertField(id, 512, false, "unknown")
+	rs := sanitizeAlertField(reason, 256, true, "marketplace alert")
+	enqueueValidatedAlert(h.deps.Alerts, alerts.Event{
+		Type:         et,
+		Timestamp:    ts,
+		TenantID:     t,
 		Severity:     "warning",
-		Title:        fmt.Sprintf("Marketplace %s", evType),
-		Summary:      fmt.Sprintf("Marketplace request denied (%s)", reason),
-		ResourceKind: kind,
-		ResourceID:   id,
-		Reason:       reason,
+		Title:        sanitizeAlertField("Marketplace "+et, 256, true, "Marketplace alert"),
+		Summary:      sanitizeAlertField(fmt.Sprintf("%s %s (%s)", rk, ri, rs), 1024, true, "Marketplace alert"),
+		ResourceKind: rk,
+		ResourceID:   ri,
+		Reason:       rs,
 	})
 }
 

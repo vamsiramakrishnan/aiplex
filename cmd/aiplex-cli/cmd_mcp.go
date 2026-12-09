@@ -257,7 +257,7 @@ replaced (the revision is read for you); without it the id must be new.`,
 	fl.StringVar(&f.mode, "mode", "streamable-http", "Server transport: streamable-http or json")
 	fl.StringVar(&f.protocolVersion, "protocol-version", "2025-06-18", "MCP protocol version to send")
 	fl.BoolVar(&f.noTest, "no-test", false, "Do not run tools/list through the gateway after writing")
-	fl.BoolVar(&f.update, "update", false, "Replace the connection if it exists")
+	fl.BoolVar(&f.update, "update", false, "Replace the whole connection at its current revision if it exists; fields you omit are removed")
 	return cmd
 }
 
@@ -293,7 +293,7 @@ func runMCPAdd(cmd *cobra.Command, id string, f mcpAddFlags) error {
 	case err == nil:
 		if !f.update {
 			return newCLIError(exitConflict, fmt.Sprintf("tool connection %q already exists (revision %d)", id, existing.Revision),
-				"Replace it with: aiplex mcp connections add "+id+" ... --update",
+				"Replace the whole connection with: aiplex mcp connections add "+id+" ... --update (fields you omit are removed)",
 				"Or change only its credential or tools policy with: aiplex tools set-auth "+id)
 		}
 		expected = existing.Revision
@@ -310,7 +310,7 @@ func runMCPAdd(cmd *cobra.Command, id string, f mcpAddFlags) error {
 	}
 	verb := "Added"
 	if expected > 0 {
-		verb = "Updated"
+		verb = "Replaced"
 	}
 	fmt.Fprintf(out, "%s tool connection %s (revision %d).\n", verb, id, saved.Revision)
 	if !f.noTest {
@@ -440,32 +440,79 @@ func discoverMCPToolsWith(ctx context.Context, endpoint, version string, noRedir
 	return mcpdiscover.Names(tools), nil
 }
 
+func withOptionalTimeout(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc, error) {
+	if timeout < 0 {
+		return nil, nil, usageError("--timeout cannot be negative")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if timeout > 0 {
+		c, cancel := context.WithTimeout(ctx, timeout)
+		return c, cancel, nil
+	}
+	return ctx, func() {}, nil
+}
+
+func parseToolCallArgs(argsJSON, argsFile string, stdin io.Reader) (json.RawMessage, error) {
+	if argsJSON != "" && argsFile != "" {
+		return nil, usageError("--args and --args-file cannot be combined")
+	}
+	if argsFile != "" {
+		raw, err := spReadSpec(argsFile, stdin)
+		if err != nil {
+			return nil, usageError(err.Error())
+		}
+		argsJSON = string(raw)
+	}
+	if argsJSON == "" {
+		return nil, nil
+	}
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(argsJSON), &object); err != nil || object == nil {
+		return nil, usageError("the tool arguments must be a JSON object", `Example: --args '{"text":"hi"}'`)
+	}
+	return json.RawMessage(argsJSON), nil
+}
+
 func mcpConnTestCmd() *cobra.Command {
-	return &cobra.Command{
+	var timeout time.Duration
+	var clientRequestID string
+	cmd := &cobra.Command{
 		Use:   "test <id>",
 		Short: "Send a real tools/list through the gateway and print the tools",
 		Long: `Calls tools/list on the connection's server through the gateway, with the
 connection's credential and tools policy applied, and prints the tools callers
 can see. A failure here is what a client would hit.`,
-		Example: "  aiplex mcp connections test local-tools\n  aiplex mcp connections test local-tools -o json",
+		Example: "  aiplex mcp connections test local-tools\n  aiplex mcp connections test local-tools --timeout 30s -o json",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx, cancel, err := withOptionalTimeout(cmd.Context(), timeout)
+			if err != nil {
+				return err
+			}
+			defer cancel()
+			opts := &aiplex.ToolCallOptions{ClientRequestID: clientRequestID}
 			c := newClient()
 			if machineOutput() {
-				tools, err := c.ListConnectionTools(cmd.Context(), args[0])
+				tools, err := c.ListConnectionToolsWithOptions(ctx, args[0], opts)
 				if err != nil {
 					return explainToolTest(args[0], err)
 				}
 				spStructured(cmd, tools)
 				return nil
 			}
-			return printConnectionTools(cmd.Context(), cmd.OutOrStdout(), c, args[0])
+			return printConnectionToolsWithOptions(ctx, cmd.OutOrStdout(), c, args[0], opts)
 		},
 	}
+	cmd.Flags().DurationVar(&timeout, "timeout", 0, "Cancel the tools/list request after this duration (0 waits until the server answers or the context ends)")
+	cmd.Flags().StringVar(&clientRequestID, "client-request-id", "", "Client correlation ID sent in X-Client-Request-Id and X-Request-Id (generated when omitted)")
+	return cmd
 }
 
 func mcpConnCallCmd() *cobra.Command {
-	var argsJSON, argsFile string
+	var argsJSON, argsFile, clientRequestID string
+	var timeout time.Duration
 	cmd := &cobra.Command{
 		Use:   "call <id> <tool> [--args JSON | --args-file <file>|-]",
 		Short: "Call one tool through the gateway and print the result",
@@ -478,9 +525,10 @@ Arguments are a JSON (or YAML) object from --args, or from --args-file (use -
 for stdin). A policy denial exits 3 and names the rule. A tool that ran and
 reported a failure prints its text and exits 1, as does a tool server error.
 
-Calls are real: a tool with side effects runs.`,
+Calls are real: a tool with side effects runs. Bound long-running calls with
+--timeout; the client imposes no hidden 30-second timeout of its own.`,
 		Example: `  aiplex mcp connections call local-tools echo --args '{"text":"hi"}'
-  aiplex mcp connections call search query --args-file query.json -o json
+  aiplex mcp connections call search query --args-file query.json --timeout 2m -o json
   echo '{"a":1,"b":2}' | aiplex mcp connections call local-tools add --args-file -`,
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -488,25 +536,17 @@ Calls are real: a tool with side effects runs.`,
 			if err := aiplex.ValidateToolConnectionID(id); err != nil {
 				return usageError(fmt.Sprintf("%q is not a valid connection ID", id))
 			}
-			if argsJSON != "" && argsFile != "" {
-				return usageError("--args and --args-file cannot be combined")
+			ctx, cancel, err := withOptionalTimeout(cmd.Context(), timeout)
+			if err != nil {
+				return err
 			}
-			if argsFile != "" {
-				raw, err := spReadSpec(argsFile, cmd.InOrStdin())
-				if err != nil {
-					return usageError(err.Error())
-				}
-				argsJSON = string(raw)
+			defer cancel()
+			arguments, err := parseToolCallArgs(argsJSON, argsFile, cmd.InOrStdin())
+			if err != nil {
+				return err
 			}
-			var arguments json.RawMessage
-			if argsJSON != "" {
-				var object map[string]json.RawMessage
-				if err := json.Unmarshal([]byte(argsJSON), &object); err != nil || object == nil {
-					return usageError("the tool arguments must be a JSON object", `Example: --args '{"text":"hi"}'`)
-				}
-				arguments = json.RawMessage(argsJSON)
-			}
-			result, err := newClient().CallConnectionTool(cmd.Context(), id, tool, arguments)
+			opts := &aiplex.ToolCallOptions{ClientRequestID: clientRequestID}
+			result, err := newClient().CallConnectionToolWithOptions(ctx, id, tool, arguments, opts)
 			if err != nil {
 				return explainToolCall(id, tool, err)
 			}
@@ -517,17 +557,7 @@ Calls are real: a tool with side effects runs.`,
 				}
 				spStructured(cmd, raw)
 			} else {
-				out := cmd.OutOrStdout()
-				if len(result.Content) == 0 {
-					fmt.Fprintln(out, "(the tool returned no content)")
-				}
-				for _, item := range result.Content {
-					if item.Type == "text" {
-						fmt.Fprintln(out, item.Text)
-						continue
-					}
-					fmt.Fprintf(out, "[%s content%s not shown; use -o json]\n", spDash(item.Type), mimeSuffix(item.MimeType))
-				}
+				renderToolCallContent(cmd.OutOrStdout(), result)
 			}
 			if result.IsError {
 				return newCLIError(exitError, "the tool ran and reported an error ("+tool+" on "+id+")")
@@ -537,7 +567,22 @@ Calls are real: a tool with side effects runs.`,
 	}
 	cmd.Flags().StringVar(&argsJSON, "args", "", "Tool arguments as a JSON object")
 	cmd.Flags().StringVar(&argsFile, "args-file", "", "Read the tool arguments from a JSON or YAML file ('-' for stdin)")
+	cmd.Flags().DurationVar(&timeout, "timeout", 0, "Cancel the tools/call request after this duration (0 waits until the server answers or the context ends)")
+	cmd.Flags().StringVar(&clientRequestID, "client-request-id", "", "Client correlation ID sent in X-Client-Request-Id and X-Request-Id (generated when omitted)")
 	return cmd
+}
+
+func renderToolCallContent(out io.Writer, result *aiplex.ToolCallResult) {
+	if len(result.Content) == 0 {
+		_, _ = fmt.Fprintln(out, "(the tool returned no content)")
+	}
+	for _, item := range result.Content {
+		if item.Type == "text" {
+			_, _ = fmt.Fprintln(out, item.Text)
+			continue
+		}
+		_, _ = fmt.Fprintf(out, "[%s content%s not shown; use -o json]\n", spDash(item.Type), mimeSuffix(item.MimeType))
+	}
 }
 
 func mimeSuffix(mime string) string {
@@ -683,8 +728,12 @@ func toolServerAnswered(id, tool string, rpc *aiplex.ToolCallError) *cliError {
 }
 
 func printConnectionTools(ctx context.Context, out io.Writer, c *aiplex.Client, id string) error {
+	return printConnectionToolsWithOptions(ctx, out, c, id, nil)
+}
+
+func printConnectionToolsWithOptions(ctx context.Context, out io.Writer, c *aiplex.Client, id string, opts *aiplex.ToolCallOptions) error {
 	start := time.Now()
-	tools, err := c.ListConnectionTools(ctx, id)
+	tools, err := c.ListConnectionToolsWithOptions(ctx, id, opts)
 	if err != nil {
 		return explainToolTest(id, err)
 	}

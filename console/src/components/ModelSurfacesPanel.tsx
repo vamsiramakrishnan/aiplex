@@ -1,6 +1,7 @@
 import { Fragment, type ReactNode, useEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import * as api from '../api/modelSurfaces'
+import { REVISION_CONFLICT_MESSAGE, describeApiError, isRevisionConflict, isRevisionRequired } from '../api/errors'
 import ModelSurfaceEditor from './ModelSurfaceEditor'
 import SurfaceCapacityPanel from './SurfaceCapacityPanel'
 import { Button, Code, ConfirmAction, EmptyState, Loading, LoadError, Notice, Section, Table, Td, Th } from './ui'
@@ -33,9 +34,13 @@ export default function ModelSurfacesPanel() {
       setConfirmDelete(null)
       await client.invalidateQueries({ queryKey: ['model-surfaces'] })
     } catch (err) {
-      const status = (err as { status?: number } | null)?.status
-      setMessage(status === 409 ? `${record.id} was changed by someone else, so it was not deleted. The list has been refreshed.` : status === 403 ? 'Only administrators can delete model surfaces.' : err instanceof Error ? err.message : String(err))
-      if (status === 409) { setConfirmDelete(null); await client.invalidateQueries({ queryKey: ['model-surfaces'] }) }
+      if (isRevisionConflict(err) || isRevisionRequired(err)) {
+        setMessage(`${REVISION_CONFLICT_MESSAGE} for ${record.id}. The list has been refreshed.`)
+        setConfirmDelete(null)
+        await client.invalidateQueries({ queryKey: ['model-surfaces'] })
+      } else {
+        setMessage(describeApiError(err).summary)
+      }
     } finally { setBusy(false) }
   }
 

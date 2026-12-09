@@ -296,7 +296,7 @@ func (h *ConnectedHandler) policyAnnotationsFor(ctx context.Context, tenant stri
 		return toolpolicy.Annotations{}
 	}
 	var annotations toolAnnotations
-	if json.Unmarshal(saved.Spec, &annotations) != nil || annotations.ConnectionID != record.ID || annotations.Revision != record.Revision || !annotations.fresh(name, toolAnnotationClock()) {
+	if json.Unmarshal(saved.Spec, &annotations) != nil || annotations.ConnectionID != record.ID || annotations.Revision != record.Revision || !annotations.fresh(name, h.annotationNow()) {
 		return toolpolicy.Annotations{}
 	}
 	pick := func(m map[string]bool) *bool {

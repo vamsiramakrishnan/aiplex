@@ -39,38 +39,76 @@ func delegationPath(id string) (string, error) {
 	return "/api/v1/a2a/delegations/" + url.PathEscape(id), nil
 }
 
-// ListDelegationsOptions filters ListDelegationsWithOptions. The zero value
-// asks for the server's default page of all agents.
+// ListDelegationsOptions filters ListDelegationsWithOptions and ListDelegationsPage.
+// The zero value asks for the server's default page of all agents.
 type ListDelegationsOptions struct {
 	// AgentID restricts the list to delegations where this agent is caller or callee.
 	AgentID string
 	// Limit is 1..1000; 0 leaves the server's default (50).
 	Limit int
+	// Cursor continues from a previous DelegationsPage.NextCursor.
+	Cursor string
 }
 
-// ListDelegationsWithOptions lists recent delegations with the server-side
-// agent and limit filters. ListDelegations is the unfiltered form.
-func (c *Client) ListDelegationsWithOptions(ctx context.Context, opts ListDelegationsOptions) ([]Delegation, error) {
+// DelegationsPage is a cursor-paginated page from GET /api/v1/a2a/delegations.
+type DelegationsPage struct {
+	Delegations []Delegation `json:"delegations"`
+	NextCursor  string       `json:"next_cursor,omitempty"`
+}
+
+func buildDelegationsPath(opts ListDelegationsOptions, withCursor bool) (string, error) {
 	q := url.Values{}
 	if opts.AgentID != "" {
 		if strings.TrimSpace(opts.AgentID) != opts.AgentID || len(opts.AgentID) > 512 || strings.ContainsAny(opts.AgentID, "\r\n\x00") {
-			return nil, inputErr("invalid agent ID")
+			return "", inputErr("invalid agent ID")
 		}
 		q.Set("agent_id", opts.AgentID)
 	}
 	if opts.Limit != 0 {
 		if opts.Limit < 1 || opts.Limit > 1000 {
-			return nil, inputErr("limit must be between 1 and 1000")
+			return "", inputErr("limit must be between 1 and 1000")
 		}
 		q.Set("limit", strconv.Itoa(opts.Limit))
 	}
-	path := "/api/v1/a2a/delegations"
-	if len(q) > 0 {
-		path += "?" + q.Encode()
+	if withCursor {
+		q.Set("cursor", opts.Cursor)
+	}
+	return withQuery("/api/v1/a2a/delegations", q), nil
+}
+
+// ListDelegationsWithOptions lists recent delegations with the server-side
+// agent and limit filters. ListDelegations is the unfiltered form.
+func (c *Client) ListDelegationsWithOptions(ctx context.Context, opts ListDelegationsOptions) ([]Delegation, error) {
+	if opts.Cursor != "" {
+		page, err := c.ListDelegationsPage(ctx, opts)
+		if err != nil {
+			return nil, err
+		}
+		return page.Delegations, nil
+	}
+	path, err := buildDelegationsPath(opts, false)
+	if err != nil {
+		return nil, err
 	}
 	var list []Delegation
-	err := c.do(ctx, http.MethodGet, path, nil, &list)
+	err = c.do(ctx, http.MethodGet, path, nil, &list)
 	return list, err
+}
+
+// ListDelegationsPage returns one cursor-paginated page of delegations (H8).
+func (c *Client) ListDelegationsPage(ctx context.Context, opts ListDelegationsOptions) (*DelegationsPage, error) {
+	path, err := buildDelegationsPath(opts, true)
+	if err != nil {
+		return nil, err
+	}
+	var page DelegationsPage
+	if err := c.do(ctx, http.MethodGet, path, nil, &page); err != nil {
+		return nil, err
+	}
+	if page.Delegations == nil {
+		page.Delegations = []Delegation{}
+	}
+	return &page, nil
 }
 
 // Validate mirrors the server's PATCH checks (internal/api/a2a.go).

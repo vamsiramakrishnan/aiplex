@@ -17,10 +17,10 @@ const QuotaModules = "mcplex,a2aplex,llmplex,skillsplex,clientplex,networking,in
 // requests work locally without a hand-written policy.
 //
 // It has no token bounds. The optional tariff prices a request on every seeded
-// mock model surface ($0.001) and a call on every seeded mock tool connection
-// ($0.002), unless a surface is named in unpriced (used by tests that exercise
-// unknown-cost budgets). Only an operator can attest token bounds and prices
-// for real provider traffic.
+// mock model surface ($0.001), a call on every seeded mock tool connection
+// ($0.002), and a request on the seeded local agent connection ($0.002), unless
+// named in unpriced (used by tests that exercise unknown-cost budgets). Only an
+// operator can attest token bounds and prices for real provider traffic.
 //
 // The membership age is the 24 hour maximum so a long-lived developer token
 // keeps its group view. The store is the API's in-memory one: counters reset
@@ -109,43 +109,7 @@ func quotaFile(tenant string, noTools, tariff bool, unpriced ...string) (map[str
 		"concurrency": []any{map[string]any{"id": "dev-active", "scope": map[string]any{"kind": "tenant"}, "match": map[string]any{}, "limit": 64}},
 	}
 	if tariff {
-		// Placeholder per-request USD tariffs across all seeded mock model
-		// surfaces ($0.001/req) and seeded mock tool connections ($0.002/call),
-		// so multi-harness swarms share one USD budget under on_unknown_cost: deny.
-		// These are local mock tariffs, not provider prices.
-		skip := map[string]bool{}
-		for _, s := range unpriced {
-			skip[s] = true
-		}
-		policy["meters"].(map[string]any)["requests"] = map[string]any{"id": "requests", "unit": "requests", "billable": true}
-		policy["meters"].(map[string]any)["usd"] = map[string]any{"id": "usd", "unit": "money", "currency": "USD", "scale": 6}
-		modelPrice := []any{map[string]any{"meter_id": "requests", "money_meter_id": "usd", "numerator": 1000, "denominator": 1}}
-		books := []any{}
-		addModelBook := func(id, surface string) {
-			if skip[surface] {
-				return
-			}
-			books = append(books, map[string]any{
-				"id": id, "revision": 1,
-				"match":  map[string]any{"plane": "llmplex", "resource_id": surface},
-				"prices": modelPrice,
-			})
-		}
-		addModelBook("dev-tariff", SeedSurface)
-		addModelBook("dev-tariff-b", SeedSurfaceB)
-		for _, m := range MockSurfaces {
-			addModelBook("dev-tariff-"+m.Surface, m.Surface)
-		}
-		if !noTools {
-			toolPrice := []any{map[string]any{"meter_id": "requests", "money_meter_id": "usd", "numerator": 2000, "denominator": 1}}
-			if !skip[SeedConnection] {
-				books = append(books, map[string]any{"id": "dev-tool-tariff", "revision": 1, "match": map[string]any{"plane": "mcplex", "resource_id": SeedConnection}, "prices": toolPrice})
-			}
-			if !skip[SeedKeyedConnection] {
-				books = append(books, map[string]any{"id": "dev-keyed-tool-tariff", "revision": 1, "match": map[string]any{"plane": "mcplex", "resource_id": SeedKeyedConnection}, "prices": toolPrice})
-			}
-		}
-		policy["price_books"] = books
+		applyTariffPriceBooks(policy, noTools, unpriced)
 	}
 	return map[string]any{
 		"version": "v1",
@@ -155,6 +119,56 @@ func quotaFile(tenant string, noTools, tariff bool, unpriced ...string) (map[str
 			"bindings":           bindings,
 		},
 	}, nil
+}
+
+func applyTariffPriceBooks(policy map[string]any, noTools bool, unpriced []string) {
+	// Placeholder per-request USD tariffs across all seeded mock model
+	// surfaces ($0.001/req), seeded mock tool connections ($0.002/call), and
+	// the seeded agent connection ($0.002/req), so multi-harness swarms share
+	// one USD budget under on_unknown_cost: deny. These are local mock tariffs,
+	// not provider prices.
+	skip := map[string]bool{}
+	for _, s := range unpriced {
+		skip[s] = true
+	}
+	policy["meters"].(map[string]any)["requests"] = map[string]any{"id": "requests", "unit": "requests", "billable": true}
+	policy["meters"].(map[string]any)["usd"] = map[string]any{"id": "usd", "unit": "money", "currency": "USD", "scale": 6}
+	modelPrice := []any{map[string]any{"meter_id": "requests", "money_meter_id": "usd", "numerator": 1000, "denominator": 1}}
+	books := []any{}
+	addModelBook := func(id, surface string) {
+		if skip[surface] {
+			return
+		}
+		books = append(books, map[string]any{
+			"id": id, "revision": 1,
+			"match":  map[string]any{"plane": "llmplex", "resource_id": surface},
+			"prices": modelPrice,
+		})
+	}
+	addModelBook("dev-tariff", SeedSurface)
+	addModelBook("dev-tariff-b", SeedSurfaceB)
+	for _, m := range MockSurfaces {
+		addModelBook("dev-tariff-"+m.Surface, m.Surface)
+	}
+	if !noTools {
+		toolPrice := []any{map[string]any{"meter_id": "requests", "money_meter_id": "usd", "numerator": 2000, "denominator": 1}}
+		if !skip[SeedConnection] {
+			books = append(books, map[string]any{"id": "dev-tool-tariff", "revision": 1, "match": map[string]any{"plane": "mcplex", "resource_id": SeedConnection}, "prices": toolPrice})
+		}
+		if !skip[SeedKeyedConnection] {
+			books = append(books, map[string]any{"id": "dev-keyed-tool-tariff", "revision": 1, "match": map[string]any{"plane": "mcplex", "resource_id": SeedKeyedConnection}, "prices": toolPrice})
+		}
+	}
+	if !skip[SeedAgentConnection] {
+		agentPrice := []any{map[string]any{"meter_id": "requests", "money_meter_id": "usd", "numerator": 2000, "denominator": 1}}
+		books = append(books, map[string]any{
+			"id":       "dev-agent-tariff",
+			"revision": 1,
+			"match":    map[string]any{"plane": "a2aplex", "resource_id": SeedAgentConnection},
+			"prices":   agentPrice,
+		})
+	}
+	policy["price_books"] = books
 }
 
 // writeQuotaFile writes the local quota deployment file into dir.

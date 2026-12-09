@@ -162,14 +162,119 @@ def test_every_declared_operation_sends_its_manifest_method_and_path():
     with httpx.Client(transport=httpx.MockTransport(probe)) as transport:
         client = Client("https://aiplex.invalid", "session", http_client=transport)
         resource_id = "contract?probe"
+        tenant_id = "contract-tenant"
+        adj_id = "contract-adj"
         access_point = replace(AccessPointSpec.from_wire(json.loads((ROOT / "schemas/control-plane/testdata/access-point.json").read_text())), id=resource_id)
         budget = replace(Budget.from_wire(json.loads((ROOT / "schemas/control-plane/testdata/budget.json").read_text())), id=resource_id)
         policy = AccessPolicy(id=resource_id, scope=AccessPolicyScope(kind="tenant"), mode="enforce", default_effect="deny")
+        from aiplex import (
+            AgentBindingRequest,
+            AlertWebhookSpec,
+            BudgetAdjustment,
+            BudgetTopUpRequest,
+            EgressEvaluateRequest,
+            EgressSettleRequest,
+            EnvoyLiteRequest,
+            MDMRenderRequest,
+            OAuthProfile,
+            OIDCDiscoveryRequest,
+            PolicyDenial,
+            PriceCatalogImportRequest,
+            RecordSkillInvocationRequest,
+            SharedAgentInvokeInput,
+            TenantSpec,
+            ToolAuthorizationResponse,
+            ToolRulesTestRequest,
+            UserProviderRequest,
+        )
+
         calls = {
+            "getIdentity": client.whoami,
+            "discoverLogin": client.discover_login,
+            "getAccessPointAgentCard": lambda: client.get_access_point_agent_card(resource_id),
+            "callA2AGateway": lambda: client.call_a2a_gateway(resource_id, resource_id, "message/send"),
+            "listDelegations": client.list_delegations,
+            "getDelegation": lambda: client.get_delegation(resource_id),
+            "getDelegationChain": lambda: client.get_delegation_chain(resource_id),
+            "listSharedAgents": client.list_shared_agents,
+            "getSharedAgent": lambda: client.get_shared_agent(resource_id),
+            "invokeSharedAgent": lambda: client.invoke_shared_agent(resource_id, SharedAgentInvokeInput(input="hi")),
             "listAccessPoints": client.list_access_points,
             "getAccessPoint": lambda: client.get_access_point(resource_id),
             "putAccessPoint": lambda: client.put_access_point(access_point, 3),
             "deleteAccessPoint": lambda: client.delete_access_point(resource_id, 3),
+            "verifyAgentIdentityToken": lambda: client.verify_agent_identity_token("eyJ.eyJ.sig"),
+            "listAgentIdentityPresets": client.list_agent_identity_presets,
+            "listAgentIdentities": lambda: client.list_agent_identities(resource_id),
+            "getAgentIdentity": lambda: client.get_agent_identity(resource_id, resource_id),
+            "putAgentIdentity": lambda: client.put_agent_identity(resource_id, resource_id, AgentBindingRequest(preset="gcp"), 1),
+            "deleteAgentIdentity": lambda: client.delete_agent_identity(resource_id, resource_id, 1),
+            "planAgentIdentity": lambda: client.plan_agent_identity(resource_id, resource_id),
+            "listAlertEventTypes": client.list_alert_event_types,
+            "listAlertWebhooks": client.list_alert_webhooks,
+            "getAlertWebhook": lambda: client.get_alert_webhook(resource_id),
+            "putAlertWebhook": lambda: client.put_alert_webhook(AlertWebhookSpec(id=resource_id, display_name="A", enabled=True, format="json", url="https://h.invalid"), 1),
+            "deleteAlertWebhook": lambda: client.delete_alert_webhook(resource_id, 1),
+            "testAlertWebhook": lambda: client.test_alert_webhook(resource_id),
+            "listAuditEvents": client.list_audit_events,
+            "exportAuditEvents": client.export_audit_events,
+            "listBudgets": client.list_budgets,
+            "getBudget": lambda: client.get_budget(resource_id),
+            "putBudget": lambda: client.put_budget(budget, 3),
+            "deleteBudget": lambda: client.delete_budget(resource_id, 3),
+            "getBudgetStatus": lambda: client.get_budget_status(resource_id),
+            "previewBudget": lambda: client.preview_budget(BudgetPreviewRequest(subject=BudgetPreviewSubject(principal="user"))),
+            "listBudgetAdjustments": lambda: client.list_budget_adjustments(resource_id),
+            "putBudgetAdjustment": lambda: client.put_budget_adjustment(resource_id, BudgetAdjustment(id=resource_id, scope_key="user:u"), 1),
+            "deleteBudgetAdjustment": lambda: client.delete_budget_adjustment(resource_id, adj_id, 1),
+            "createBudgetTopUp": lambda: client.create_budget_top_up(resource_id, BudgetTopUpRequest(scope_key="user:u", amount="10")),
+            "listOverrideGroupAdjustments": lambda: client.list_override_group_adjustments(resource_id),
+            "putOverrideGroupAdjustment": lambda: client.put_override_group_adjustment(resource_id, BudgetAdjustment(id=resource_id, scope_key="user:u"), 1),
+            "deleteOverrideGroupAdjustment": lambda: client.delete_override_group_adjustment(resource_id, adj_id, 1),
+            "createOverrideGroupTopUp": lambda: client.create_override_group_top_up(resource_id, BudgetTopUpRequest(scope_key="user:u", amount="10")),
+            "listPolicyDenials": client.list_policy_denials,
+            "recordPolicyDenial": lambda: client.record_policy_denial(PolicyDenial(id="d", plane="llm", agent_id="a", user_id="u", action="deny", scope="s", reason="r", request_id="req")),
+            "getDashboardStats": client.get_dashboard_stats,
+            "evaluateEgress": lambda: client.evaluate_egress(EgressEvaluateRequest(proxy_id="p", destination_host="api.openai.com", destination_path="/v1/chat/completions", method="POST", wire_format="openai-chat")),
+            "settleEgress": lambda: client.settle_egress(EgressSettleRequest(reservation_id="res_1", http_status=200)),
+            "discoverOIDC": lambda: client.discover_oidc(OIDCDiscoveryRequest(issuer="https://accounts.google.com")),
+            "listOAuthProfiles": client.list_oauth_profiles,
+            "getOAuthProfile": lambda: client.get_oauth_profile(resource_id),
+            "putOAuthProfile": lambda: client.put_oauth_profile(OAuthProfile(id=resource_id, issuer="https://idp.invalid", authorization_endpoint="https://idp.invalid/auth", token_endpoint="https://idp.invalid/token", client_id="cid"), 1),
+            "deleteOAuthProfile": lambda: client.delete_oauth_profile(resource_id, 1),
+            "startOAuthAuthorization": lambda: client.start_oauth_authorization(resource_id),
+            "completeOAuthAuthorization": lambda: client.complete_oauth_authorization(resource_id, "code", "state"),
+            "getOAuthStatus": lambda: client.get_oauth_status(resource_id),
+            "revokeOAuthSession": lambda: client.revoke_oauth_session(resource_id),
+            "listUserIdentityPresets": client.list_user_identity_presets,
+            "verifyUserIdentityToken": lambda: client.verify_user_identity_token("eyJ.eyJ.sig"),
+            "listUserIdentityProviders": client.list_user_identity_providers,
+            "getUserIdentityProvider": lambda: client.get_user_identity_provider(resource_id),
+            "putUserIdentityProvider": lambda: client.put_user_identity_provider(resource_id, UserProviderRequest(preset="google"), 1),
+            "deleteUserIdentityProvider": lambda: client.delete_user_identity_provider(resource_id, 1),
+            "planUserIdentityProvider": lambda: client.plan_user_identity_provider(resource_id),
+            "invalidateUserMembership": lambda: client.invalidate_user_membership(resource_id, "user-1"),
+            "inspectionCoverage": client.inspection_coverage,
+            "previewInspection": lambda: client.preview_inspection(surface="demo"),
+            "renderEnvoyLite": lambda: client.render_envoy_lite(EnvoyLiteRequest(name="gw", mode="sidecar", aiplex_upstream="http://aiplex:8080")),
+            "getMDMCatalog": client.get_mdm_catalog,
+            "renderMDM": lambda: client.render_mdm(MDMRenderRequest(access_point_id="team", base_url="https://aiplex.invalid", mdm_target="jamf", os="macos", clients=["claude-code"])),
+            "listMarketplace": client.list_marketplace,
+            "getMarketplaceAnalytics": lambda: client.get_marketplace_analytics(),
+            "getToolConnection": lambda: client.get_tool_connection(resource_id),
+            "revokeToolAuthorization": lambda: client.revoke_tool_authorization(resource_id),
+            "getToolAuthorization": lambda: client.get_tool_authorization(resource_id),
+            "startToolAuthorization": lambda: client.start_tool_authorization(resource_id),
+            "completeToolAuthorization": lambda: client.complete_tool_authorization(resource_id, ToolAuthorizationResponse(flow_id="f", state="s", code="c")),
+            "callConnectionTool": lambda: client.call_connection_tool(resource_id, "ping", {}),
+            "testToolRules": lambda: client.test_tool_rules(resource_id, ToolRulesTestRequest(tool="ping", subject={"principal_id": "u"})),
+            "listCapabilities": client.list_capabilities,
+            "listOverviewAccessPoints": client.list_overview_access_points,
+            "getOverviewAccessPoint": lambda: client.get_overview_access_point(resource_id),
+            "connectAccessPoint": lambda: client.connect_access_point(resource_id),
+            "listOverviewSubjects": lambda: client.list_overview_subjects("user"),
+            "getOverviewSubject": lambda: client.get_overview_subject("user", resource_id),
+            "getPlatformPosture": client.get_platform_posture,
             "listAccessPolicies": client.list_policies,
             "getAccessPolicy": lambda: client.get_policy(resource_id),
             "putAccessPolicy": lambda: client.put_policy(policy, 3),
@@ -177,22 +282,39 @@ def test_every_declared_operation_sends_its_manifest_method_and_path():
             "explainAccessPolicy": lambda: client.explain_policy(AccessPolicyExplainRequest(input={"plane": "model", "caller": {"groups_known": True}})),
             "projectAccessPolicies": lambda: client.project_policies(AccessPolicyProjectRequest(access_point_id="ap", group=AccessPolicyGroupRef(id="eng"))),
             "testAccessPolicy": lambda: client.test_policy(resource_id, AccessPolicyTestRequest(input={"plane": "model", "caller": {"groups_known": True}})),
-            "listBudgets": client.list_budgets,
-            "getBudget": lambda: client.get_budget(resource_id),
-            "putBudget": lambda: client.put_budget(budget, 3),
-            "deleteBudget": lambda: client.delete_budget(resource_id, 3),
-            "getBudgetStatus": lambda: client.get_budget_status(resource_id),
-            "previewBudget": lambda: client.preview_budget(BudgetPreviewRequest(subject=BudgetPreviewSubject(principal="user"))),
+            "listRuns": client.list_runs,
+            "getRunsHealth": client.get_runs_health,
+            "getRun": lambda: client.get_run(resource_id),
+            "listRunEvents": lambda: client.list_run_events(resource_id),
+            "listRunEffects": lambda: client.list_run_effects(resource_id),
+            "listRunObligations": lambda: client.list_run_obligations(resource_id),
+            "listRunBudgets": lambda: client.list_run_budgets(resource_id),
+            "listRunOperatorAudit": lambda: client.list_run_operator_audit(resource_id),
+            "redriveRun": lambda: client.redrive_run(resource_id),
+            "reconcileRun": lambda: client.reconcile_run(resource_id),
+            "cancelRun": lambda: client.cancel_run(resource_id, "stop"),
+            "signalRun": lambda: client.signal_run(resource_id, "approval", "{}"),
+            "compensateRun": lambda: client.compensate_run(resource_id),
+            "compactRun": lambda: client.compact_run(resource_id),
+            "listSkillInvocations": client.list_skill_invocations,
+            "recordSkillInvocation": lambda: client.record_skill_invocation(RecordSkillInvocationRequest(agent_id="a", instance_id="i", skill_name="s")),
+            "getCurrentTenant": client.current_tenant,
+            "listTenants": client.list_tenants,
+            "getTenant": lambda: client.get_tenant(tenant_id),
+            "putTenant": lambda: client.put_tenant(TenantSpec(id=tenant_id, display_name="Contract Tenant"), 1),
+            "deleteTenant": lambda: client.delete_tenant(tenant_id, 1),
+            "getTenantSummary": lambda: client.get_tenant_summary(tenant_id),
+            "searchPriceCatalog": client.search_price_catalog,
+            "importPriceCatalog": lambda: client.import_price_catalog(PriceCatalogImportRequest(ids=["openai/gpt-4o"])),
             "explainRequest": lambda: client.explain_request(resource_id),
-            "inspectionCoverage": client.inspection_coverage,
-            "previewInspection": lambda: client.preview_inspection(surface="demo"),
             "queryUsageRecords": client.list_usage_records,
             "getUsageRecord": lambda: client.get_usage_record(resource_id),
             "summarizeUsage": client.usage_summary,
-            "listCapabilities": client.list_capabilities,
+            "getReadiness": client.get_readiness,
         }
         seen = set()
         without_method = set()
+        quoted = quote(resource_id, safe="")
         for path, methods in SCHEMA["paths"].items():
             for method, operation in methods.items():
                 if "python" not in operation["x-aiplex-clients"]:
@@ -204,7 +326,20 @@ def test_every_declared_operation_sends_its_manifest_method_and_path():
                 assert refusal.value.code == "CONTRACT_PROBE"
                 request = requests[-1]
                 assert request.method == method.upper()
-                assert urlsplit(str(request.url)).path.rstrip("/") == path.replace("{id}", quote(resource_id, safe="")).rstrip("/")
+                if path.startswith("/api/v1/tenants/"):
+                    expected_path = path.replace("{id}", quote(tenant_id, safe=""))
+                else:
+                    expected_path = (
+                        path.replace("{id}", quoted)
+                        .replace("{run_id}", quoted)
+                        .replace("{apid}", quoted)
+                        .replace("{agent}", quoted)
+                        .replace("{kind}", "user")
+                        .replace("{clientId}", quoted)
+                        .replace("{group}", quoted)
+                        .replace("{adj_id}", quote(adj_id, safe=""))
+                    )
+                assert urlsplit(str(request.url)).path.rstrip("/") == expected_path.rstrip("/")
                 seen.add(operation["operationId"])
         assert seen == set(calls)
         assert len(without_method) == 16

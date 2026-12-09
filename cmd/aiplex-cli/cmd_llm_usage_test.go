@@ -50,3 +50,45 @@ func TestLLMUsageEmptyPageNoCursor(t *testing.T) {
 		t.Fatal(out, err)
 	}
 }
+
+func TestLLMRoutesPrintsExactBudgetThresholdsAsReportingWarningOnly(t *testing.T) {
+	var calls []spCall
+	spServer(t, &calls, map[string]string{
+		"GET /api/v1/llm/routes": `[
+			{
+				"model_id": "gpt-exact",
+				"backends": [{"provider": "openai", "model_id": "gpt-4o", "weight": 100, "enabled": true}],
+				"budget": {
+					"max_daily_cost": {"basis": "reported", "currency": "USD", "amount": "12500", "scale": 6},
+					"max_monthly_cost": {"basis": "unknown"},
+					"max_daily_tokens": 50000
+				}
+			},
+			{
+				"model_id": "gpt-legacy-float",
+				"backends": [{"provider": "openai", "model_id": "gpt-4o-mini", "weight": 100, "enabled": true}],
+				"budget": {
+					"max_daily_cost_usd": 0.0045
+				}
+			}
+		]`,
+	})
+	out, err := runSP(t, "", llmRoutesCmd())
+	if err != nil {
+		t.Fatalf("llm routes: %v\n%s", err, out)
+	}
+	for _, want := range []string{
+		"USD 0.012500/day",
+		"unknown/month",
+		"50000 tokens/day",
+		"reporting threshold (warning only)",
+		"USD 0.0045/day",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "$0.00") || strings.Contains(out, "$0.01") {
+		t.Errorf("route thresholds must not round to cents:\n%s", out)
+	}
+}

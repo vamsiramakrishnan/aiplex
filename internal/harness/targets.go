@@ -21,6 +21,10 @@ const DefaultHelper = "aiplex auth print-token"
 // TelemetryAIPlex is the --with-telemetry sentinel targeting this deployment's OTLP receiver.
 const TelemetryAIPlex = "aiplex"
 
+// DefaultTokenProxyAddr is the unified default loopback listen address for
+// `aiplex auth token-proxy` across CLI, harness onboarding hints, and MDM.
+const DefaultTokenProxyAddr = "127.0.0.1:8787"
+
 // Options controls what a plan writes.
 type Options struct {
 	Home        string // user home; required
@@ -193,6 +197,74 @@ func mcpHTTPEntry(mcpURL string) *fragment.Object {
 	return fragment.Obj("type", "http", "url", mcpURL, "headers", fragment.Obj("Authorization", "Bearer ${"+TokenEnv+"}"))
 }
 
+func setClaudeTelemetryEnv(env *fragment.Object, o Options, p *Plan) {
+	proto := "http/protobuf"
+	if o.effectiveOTLPProtocol(o.Telemetry) == "grpc" {
+		proto = "grpc"
+	}
+	env.Set("CLAUDE_CODE_ENABLE_TELEMETRY", "1")
+	env.Set("OTEL_METRICS_EXPORTER", "otlp")
+	env.Set("OTEL_LOGS_EXPORTER", "otlp")
+	env.Set("OTEL_EXPORTER_OTLP_PROTOCOL", proto)
+	env.Set("OTEL_EXPORTER_OTLP_ENDPOINT", o.Telemetry)
+	env.Set("OTEL_LOG_TOOL_DETAILS", "1")
+	env.Set("CLAUDE_CODE_PROPAGATE_TRACEPARENT", "1")
+	env.Set("CLAUDE_CODE_ENHANCED_TELEMETRY_BETA", "1")
+	if v, ok := env.Get("OTEL_LOG_USER_PROMPTS"); ok && v == "1" {
+		p.Notes = append(p.Notes, "your settings already set OTEL_LOG_USER_PROMPTS=1, which exports prompt text; AIPlex left it alone, consider removing it")
+	}
+}
+
+func sep2640SkillsNote(c *aiplex.AccessPointConnect, missingModelLabel string) string {
+	if missingModelLabel != "" {
+		if c.SkillsURL != "" {
+			return fmt.Sprintf("this access point has no %s endpoint; only its MCP server (exposing SEP-2640 skills at %s; REST catalog at %s) is configured", missingModelLabel, c.MCPURL, c.SkillsURL)
+		}
+		return fmt.Sprintf("this access point has no %s endpoint; only its MCP server is configured", missingModelLabel)
+	}
+	if c.SkillsURL != "" && c.MCPURL != "" {
+		return fmt.Sprintf("SEP-2640 skills for access point %s are exposed through the configured MCP server (%s; REST catalog at %s)", c.AccessPointID, c.MCPURL, c.SkillsURL)
+	}
+	return ""
+}
+
+func claudeCodePaths(o Options, claudeConfigDir string) (settingsPath, mcpPath string) {
+	if o.scope() == "project" {
+		return filepath.Join(o.Cwd, ".claude", "settings.local.json"), filepath.Join(o.Cwd, ".mcp.json")
+	}
+	if claudeConfigDir != "" {
+		return filepath.Join(claudeConfigDir, "settings.json"), filepath.Join(claudeConfigDir, ".claude.json")
+	}
+	return filepath.Join(o.Home, ".claude", "settings.json"), filepath.Join(o.Home, ".claude.json")
+}
+
+func appendClaudeCodeSummary(c *aiplex.AccessPointConnect, o Options, base string, p *Plan) {
+	if base == "" {
+		p.Notes = append(p.Notes, sep2640SkillsNote(c, "Anthropic Messages"))
+	} else if note := sep2640SkillsNote(c, ""); note != "" {
+		p.Notes = append(p.Notes, note)
+	}
+	if o.Telemetry != "" && o.TelemetryAIPlex {
+		// Claude Code's settings env holds literal values, so the export header
+		// (which carries the token) is set in the shell, never in the file.
+		p.Remaining = append(p.Remaining, "export OTEL_EXPORTER_OTLP_HEADERS=\"Authorization=Bearer $"+TokenEnv+"\"   # authenticates the telemetry export to AIPlex; settings.json cannot reference an environment variable, so the token is not written there")
+		p.Notes = append(p.Notes, "AIPlex's OTLP receiver records api_request, api_error, skill_activated, plugin_installed, and plugin_loaded events with W3C traceparent correlation (OTEL_LOG_TOOL_DETAILS=1, CLAUDE_CODE_PROPAGATE_TRACEPARENT=1, CLAUDE_CODE_ENHANCED_TELEMETRY_BETA=1); prompts and LLM token metrics remain unrecorded")
+	}
+	if base == "" {
+		p.Remaining = append(p.Remaining, tokenStep("claude", c.AccessPointID))
+		return
+	}
+	if o.TokenHelper {
+		p.Remaining = append(p.Remaining,
+			"apiKeyHelper runs `"+o.helper()+"`; `aiplex` must be on PATH for Claude Code, and an ANTHROPIC_AUTH_TOKEN in your shell would take precedence over it",
+			tokenStep("claude", c.AccessPointID)+"   # still needed for the MCP server header")
+		return
+	}
+	p.Remaining = append(p.Remaining,
+		"Claude Code reads the model credential from ANTHROPIC_AUTH_TOKEN, and settings files cannot reference an environment variable, so set it in the shell instead of a file: "+fragment.CopyLine(fragment.ClaudeCodeTokenEnv, TokenEnv)+"  (or rerun with --token-helper)",
+		tokenStep("claude", c.AccessPointID))
+}
+
 // PlanClaudeCode plans the Claude Code configuration.
 //
 //	user:    ~/.claude/settings.json (env, apiKeyHelper) and ~/.claude.json (mcpServers),
@@ -207,65 +279,55 @@ func PlanClaudeCode(c *aiplex.AccessPointConnect, o Options) (*Plan, error) {
 		return nil, fmt.Errorf("CLAUDE_CONFIG_DIR must be an absolute path, got %q", claudeConfigDir)
 	}
 	base := c.BaseURLs["anthropic"]
-	if base == "" {
+	if base == "" && c.MCPURL == "" {
 		return nil, fmt.Errorf("access point %s has no Anthropic Messages endpoint, which Claude Code needs; see `aiplex connect %s` for what it offers", c.AccessPointID, c.AccessPointID)
+	}
+	if base == "" {
+		if o.Model != "" {
+			return nil, fmt.Errorf("--model does not apply: access point %s has no Anthropic Messages endpoint", c.AccessPointID)
+		}
+		if o.TokenHelper {
+			return nil, fmt.Errorf("--token-helper configures Claude Code's model apiKeyHelper, but access point %s has no Anthropic Messages endpoint; export %s for its MCP server instead", c.AccessPointID, TokenEnv)
+		}
 	}
 	if o.Telemetry != "" && o.scope() == "project" {
 		return nil, fmt.Errorf("Claude Code ignores OpenTelemetry export variables in project settings (they only apply from user or managed settings); use --scope user with --with-telemetry")
 	}
 	model := o.Model
-	if model == "" {
+	if model == "" && base != "" {
 		model = firstModel(c, "anthropic-messages")
 	}
 	p := &Plan{Client: "claude-code"}
+	settingsPath, mcpPath := claudeCodePaths(o, claudeConfigDir)
 
-	settingsPath := filepath.Join(o.Home, ".claude", "settings.json")
-	mcpPath := filepath.Join(o.Home, ".claude.json")
-	if o.scope() == "project" {
-		settingsPath = filepath.Join(o.Cwd, ".claude", "settings.local.json")
-		mcpPath = filepath.Join(o.Cwd, ".mcp.json")
-	} else if claudeConfigDir != "" {
-		settingsPath = filepath.Join(claudeConfigDir, "settings.json")
-		mcpPath = filepath.Join(claudeConfigDir, ".claude.json")
-	}
-	ch, err := editJSON(settingsPath, func(root *fragment.Object) error {
-		env, err := root.Child("env")
+	if base != "" || o.Telemetry != "" {
+		ch, err := editJSON(settingsPath, func(root *fragment.Object) error {
+			env, err := root.Child("env")
+			if err != nil {
+				return err
+			}
+			if base != "" {
+				if _, has := env.Get("ANTHROPIC_API_KEY"); has {
+					// Observed with Claude Code 2.1.322: it sends this as x-api-key
+					// next to the AIPlex token, and the access point refuses a request
+					// whose credentials differ (401 "conflicting credentials").
+					p.Notes = append(p.Notes, "this settings file sets ANTHROPIC_API_KEY, which Claude Code would send to the access point as x-api-key beside your AIPlex token: the access point refuses that (conflicting credentials) and your provider key would reach AIPlex. AIPlex does not remove keys; delete it from env in this file, or use a separate Claude Code settings scope for AIPlex")
+				}
+				fragment.SetClaudeCodeEnv(env, base, model)
+			}
+			if o.Telemetry != "" {
+				setClaudeTelemetryEnv(env, o, p)
+			}
+			if o.TokenHelper && base != "" {
+				fragment.SetClaudeCodeHelper(root, o.helper())
+			}
+			return nil
+		})
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if _, has := env.Get("ANTHROPIC_API_KEY"); has {
-			// Observed with Claude Code 2.1.322: it sends this as x-api-key
-			// next to the AIPlex token, and the access point refuses a request
-			// whose credentials differ (401 "conflicting credentials").
-			p.Notes = append(p.Notes, "this settings file sets ANTHROPIC_API_KEY, which Claude Code would send to the access point as x-api-key beside your AIPlex token: the access point refuses that (conflicting credentials) and your provider key would reach AIPlex. AIPlex does not remove keys; delete it from env in this file, or use a separate Claude Code settings scope for AIPlex")
-		}
-		fragment.SetClaudeCodeEnv(env, base, model)
-		if o.Telemetry != "" {
-			proto := "http/protobuf"
-			if o.effectiveOTLPProtocol(o.Telemetry) == "grpc" {
-				proto = "grpc"
-			}
-			env.Set("CLAUDE_CODE_ENABLE_TELEMETRY", "1")
-			env.Set("OTEL_METRICS_EXPORTER", "otlp")
-			env.Set("OTEL_LOGS_EXPORTER", "otlp")
-			env.Set("OTEL_EXPORTER_OTLP_PROTOCOL", proto)
-			env.Set("OTEL_EXPORTER_OTLP_ENDPOINT", o.Telemetry)
-			env.Set("OTEL_LOG_TOOL_DETAILS", "1")
-			env.Set("CLAUDE_CODE_PROPAGATE_TRACEPARENT", "1")
-			env.Set("CLAUDE_CODE_ENHANCED_TELEMETRY_BETA", "1")
-			if v, ok := env.Get("OTEL_LOG_USER_PROMPTS"); ok && v == "1" {
-				p.Notes = append(p.Notes, "your settings already set OTEL_LOG_USER_PROMPTS=1, which exports prompt text; AIPlex left it alone, consider removing it")
-			}
-		}
-		if o.TokenHelper {
-			fragment.SetClaudeCodeHelper(root, o.helper())
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, err
+		p.Changes = append(p.Changes, ch)
 	}
-	p.Changes = append(p.Changes, ch)
 
 	if c.MCPURL != "" {
 		ch, err := editJSON(mcpPath, func(root *fragment.Object) error {
@@ -288,22 +350,7 @@ func PlanClaudeCode(c *aiplex.AccessPointConnect, o Options) (*Plan, error) {
 			p.Notes = append(p.Notes, "~/.claude.json is also written by Claude Code itself; run this while no Claude Code session is open so a running session does not overwrite the change")
 		}
 	}
-
-	if o.Telemetry != "" && o.TelemetryAIPlex {
-		// Claude Code's settings env holds literal values, so the export header
-		// (which carries the token) is set in the shell, never in the file.
-		p.Remaining = append(p.Remaining, "export OTEL_EXPORTER_OTLP_HEADERS=\"Authorization=Bearer $"+TokenEnv+"\"   # authenticates the telemetry export to AIPlex; settings.json cannot reference an environment variable, so the token is not written there")
-		p.Notes = append(p.Notes, "AIPlex's OTLP receiver records api_request, api_error, skill_activated, plugin_installed, and plugin_loaded events with W3C traceparent correlation (OTEL_LOG_TOOL_DETAILS=1, CLAUDE_CODE_PROPAGATE_TRACEPARENT=1, CLAUDE_CODE_ENHANCED_TELEMETRY_BETA=1); prompts and LLM token metrics remain unrecorded")
-	}
-	if o.TokenHelper {
-		p.Remaining = append(p.Remaining,
-			"apiKeyHelper runs `"+o.helper()+"`; `aiplex` must be on PATH for Claude Code, and an ANTHROPIC_AUTH_TOKEN in your shell would take precedence over it",
-			tokenStep("claude", c.AccessPointID)+"   # still needed for the MCP server header")
-	} else {
-		p.Remaining = append(p.Remaining,
-			"Claude Code reads the model credential from ANTHROPIC_AUTH_TOKEN, and settings files cannot reference an environment variable, so set it in the shell instead of a file: "+fragment.CopyLine(fragment.ClaudeCodeTokenEnv, TokenEnv)+"  (or rerun with --token-helper)",
-			tokenStep("claude", c.AccessPointID))
-	}
+	appendClaudeCodeSummary(c, o, base, p)
 	return p, nil
 }
 
@@ -319,7 +366,7 @@ func PlanGeminiCLI(c *aiplex.AccessPointConnect, o Options) (*Plan, error) {
 		return nil, err
 	}
 	if o.TokenHelper {
-		return nil, fmt.Errorf("Gemini CLI has no credential helper setting, so --token-helper is not available for gemini-cli; for short-lived WIF tokens, run `aiplex auth token-proxy %s --listen 127.0.0.1:8787` and set %s=http://127.0.0.1:8787/ap/%s", c.AccessPointID, fragment.GeminiBaseURLEnv, c.AccessPointID)
+		return nil, fmt.Errorf("Gemini CLI has no credential helper setting, so --token-helper is not available for gemini-cli; for short-lived WIF tokens, run `aiplex auth token-proxy %s --listen %s` and set %s=http://%s/ap/%s", c.AccessPointID, DefaultTokenProxyAddr, fragment.GeminiBaseURLEnv, DefaultTokenProxyAddr, c.AccessPointID)
 	}
 	p := &Plan{Client: "gemini-cli"}
 	genaiBase := c.BaseURLs["genai"]
@@ -331,6 +378,11 @@ func PlanGeminiCLI(c *aiplex.AccessPointConnect, o Options) (*Plan, error) {
 		p.Remaining = append(p.Remaining,
 			fragment.ExportLine(fragment.GeminiBaseURLEnv, genaiBase)+"   # Gemini CLI has no settings-file key for the base URL",
 			fragment.CopyLine(fragment.GeminiKeyEnv, TokenEnv)+"   # sent as the API key; "+TokenEnv+" must hold your access token")
+		if note := sep2640SkillsNote(c, ""); note != "" {
+			p.Notes = append(p.Notes, note)
+		}
+	} else if c.MCPURL != "" && c.SkillsURL != "" {
+		p.Notes = append(p.Notes, fmt.Sprintf("this access point has no Google GenAI endpoint, so Gemini CLI cannot use its models; only the MCP server (exposing SEP-2640 skills at %s; REST catalog at %s) is configured", c.MCPURL, c.SkillsURL))
 	} else {
 		p.Notes = append(p.Notes, "this access point has no Google GenAI endpoint, so Gemini CLI cannot use its models; only the MCP server is configured")
 	}
@@ -404,7 +456,7 @@ func PlanAntigravity(c *aiplex.AccessPointConnect, o Options) (*Plan, error) {
 		return nil, err
 	}
 	if o.TokenHelper || o.Telemetry != "" {
-		return nil, fmt.Errorf("--token-helper and --with-telemetry do not apply to antigravity: only its MCP server list is written; for short-lived WIF tokens on model traffic, run `aiplex auth token-proxy %s --listen 127.0.0.1:8787`", c.AccessPointID)
+		return nil, fmt.Errorf("--token-helper and --with-telemetry do not apply to antigravity: only its MCP server list is written; for short-lived WIF tokens on model traffic, run `aiplex auth token-proxy %s --listen %s`", c.AccessPointID, DefaultTokenProxyAddr)
 	}
 	path := filepath.Join(o.Home, ".gemini", "config", "mcp_config.json")
 	if o.scope() == "project" {
@@ -426,16 +478,60 @@ func PlanAntigravity(c *aiplex.AccessPointConnect, o Options) (*Plan, error) {
 	if c.MCPURL != "" {
 		p.Remaining = append(p.Remaining, "the access point's MCP endpoint needs a bearer token header and Antigravity does not expand environment variables in mcp_config.json, so AIPlex does not write it. To add it yourself (the token will then be stored in that file): agy mcp add --header \"Authorization: Bearer $"+TokenEnv+"\" "+serverName(c)+" "+c.MCPURL)
 	}
+	if note := sep2640SkillsNote(c, ""); note != "" {
+		p.Notes = append(p.Notes, note)
+	}
 	u := c.BaseURLs["genai"]
 	if u == "" {
 		u = c.BaseURLs["businessaicode"]
 	}
 	if u != "" {
-		p.Remaining = append(p.Remaining, "model traffic: Antigravity's gateway and model settings are not written (see `aiplex connect "+c.AccessPointID+" --client antigravity` for the print-only fragment; for short-lived WIF tokens, run `aiplex auth token-proxy "+c.AccessPointID+" --listen 127.0.0.1:8787` and set gateway.url to http://127.0.0.1:8787/ap/"+c.AccessPointID+")")
+		p.Remaining = append(p.Remaining, "model traffic: Antigravity's gateway and model settings are not written (see `aiplex connect "+c.AccessPointID+" --client antigravity` for the print-only fragment; for short-lived WIF tokens, run `aiplex auth token-proxy "+c.AccessPointID+" --listen "+DefaultTokenProxyAddr+"` and set gateway.url to http://"+DefaultTokenProxyAddr+"/ap/"+c.AccessPointID+")")
 		p.Remaining = append(p.Remaining, "Choose the authentication path explicitly: Enterprise Gateway replaces normal Google sign-in. To retain Google sign-in, use a separately qualified corporate proxy/trust and egress policy; no native BAIC endpoint override is configured here. A gateway key or token proxy also does not supply an IAP credential.")
+	} else if c.SkillsURL != "" {
+		p.Notes = append(p.Notes, "this access point exposes skills/MCP only and has no Google GenAI or Business AI Code model endpoint")
 	}
 	p.Remaining = append(p.Remaining, "Verify the actual model path after applying any separate gateway configuration: restart the client, make an authorized model request, and match managed AIPlex usage. `agy mcp list` proves only the MCP entry; it does not prove model interception, inspection, or bypass prevention.")
 	return p, nil
+}
+
+func writeCodexTelemetry(t *strings.Builder, o Options, p *Plan) {
+	endpoint := o.Telemetry
+	switch {
+	case o.TelemetryAIPlex:
+		// Codex posts to the endpoint exactly as given, so name the logs
+		// and metrics routes; headers refer to the token by environment variable.
+		base := strings.TrimRight(endpoint, "/")
+		endpoint = base + "/v1/logs"
+		metricsEndpoint := base + "/v1/metrics"
+		t.WriteString("\n[otel]\nlog_user_prompt = false\n")
+		t.WriteString("exporter = { otlp-http = { endpoint = " + tomlString(endpoint) + ", protocol = \"binary\", headers = { \"Authorization\" = " + tomlString("Bearer ${"+TokenEnv+"}") + " } } }\n")
+		t.WriteString("metrics_exporter = { otlp-http = { endpoint = " + tomlString(metricsEndpoint) + ", protocol = \"binary\", headers = { \"Authorization\" = " + tomlString("Bearer ${"+TokenEnv+"}") + " } } }\n")
+		p.Notes = append(p.Notes, "AIPlex records Codex's response.completed event and Delta codex.skill.injected metric as source=reported usage (set OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta in your shell if needed). The export header refers to ${"+TokenEnv+"}, Codex's documented placeholder form for header values; that has not been validated against a live Codex, and the token is not written to the file")
+	case o.effectiveOTLPProtocol(endpoint) == "grpc":
+		t.WriteString("\n[otel]\nlog_user_prompt = false\n")
+		t.WriteString("exporter = { otlp-grpc = { endpoint = " + tomlString(endpoint) + " } }\n")
+		t.WriteString("metrics_exporter = { otlp-grpc = { endpoint = " + tomlString(endpoint) + " } }\n")
+	default:
+		logsEndpoint := endpoint
+		metricsEndpoint := ""
+		if u, err := url.Parse(endpoint); err == nil {
+			switch {
+			case u.Path == "" || u.Path == "/":
+				base := strings.TrimRight(endpoint, "/")
+				logsEndpoint = base + "/v1/logs"
+				metricsEndpoint = base + "/v1/metrics"
+			case strings.HasSuffix(u.Path, "/v1/logs"):
+				metricsEndpoint = strings.TrimSuffix(endpoint, "/v1/logs") + "/v1/metrics"
+			}
+		}
+		t.WriteString("\n[otel]\nlog_user_prompt = false\n")
+		t.WriteString("exporter = { otlp-http = { endpoint = " + tomlString(logsEndpoint) + ", protocol = \"binary\" } }\n")
+		if metricsEndpoint != "" {
+			t.WriteString("metrics_exporter = { otlp-http = { endpoint = " + tomlString(metricsEndpoint) + ", protocol = \"binary\" } }\n")
+		}
+	}
+	p.Notes = append(p.Notes, "Codex exports log events and skill metrics through [otel]; prompts stay redacted (log_user_prompt = false)")
 }
 
 // PlanCodex plans ~/.codex/config.toml (or $CODEX_HOME/config.toml).
@@ -447,95 +543,88 @@ func PlanCodex(c *aiplex.AccessPointConnect, o Options) (*Plan, error) {
 		return nil, fmt.Errorf("Codex ignores model providers and OpenTelemetry settings in a project .codex/config.toml; use --scope user")
 	}
 	base := c.BaseURLs["openai"]
-	if base == "" {
+	if base == "" && c.MCPURL == "" {
 		return nil, fmt.Errorf("access point %s has no OpenAI-compatible endpoint, which Codex needs; see `aiplex connect %s`", c.AccessPointID, c.AccessPointID)
 	}
-	model := o.Model
-	if model == "" {
-		model = firstModel(c, "openai-responses")
+	if base == "" {
+		if o.Model != "" {
+			return nil, fmt.Errorf("--model does not apply: access point %s has no OpenAI-compatible endpoint", c.AccessPointID)
+		}
+		if o.TokenHelper {
+			return nil, fmt.Errorf("--token-helper configures Codex's model provider auth command, but access point %s has no OpenAI-compatible endpoint; export %s for its MCP server instead", c.AccessPointID, TokenEnv)
+		}
 	}
-	if model == "" {
-		return nil, fmt.Errorf("access point %s offers no model on the OpenAI Responses API, which Codex requires; pass --model to choose one anyway", c.AccessPointID)
-	}
-	p := &Plan{Client: "codex"}
 
+	p := &Plan{Client: "codex"}
 	dir := os.Getenv("CODEX_HOME")
 	if dir == "" {
 		dir = filepath.Join(o.Home, ".codex")
 	}
 	path := filepath.Join(dir, "config.toml")
 
-	config := fragment.CodexGateway{Model: model, Name: "AIPlex access point " + c.AccessPointID, BaseURL: base}
-	if o.TokenHelper {
-		fields := o.helperArgv()
-		config.Helper = &fragment.CodexTokenHelper{Command: fields[0], Args: fields[1:]}
-	} else {
-		config.CredentialEnv = TokenEnv
+	var (
+		top      string
+		ownedTop []string
+		owned    [][]string
+		t        strings.Builder
+	)
+	if base != "" {
+		model := o.Model
+		if model == "" {
+			model = firstModel(c, "openai-responses")
+		}
+		if model == "" {
+			return nil, fmt.Errorf("access point %s offers no model on the OpenAI Responses API, which Codex requires; pass --model to choose one anyway", c.AccessPointID)
+		}
+		config := fragment.CodexGateway{Model: model, Name: "AIPlex access point " + c.AccessPointID, BaseURL: base}
+		if o.TokenHelper {
+			fields := o.helperArgv()
+			config.Helper = &fragment.CodexTokenHelper{Command: fields[0], Args: fields[1:]}
+		} else {
+			config.CredentialEnv = TokenEnv
+		}
+		modelFragment, err := fragment.RenderCodexGateway(config)
+		if err != nil {
+			return nil, err
+		}
+		top = modelFragment.Top
+		ownedTop = modelFragment.OwnedTop
+		owned = modelFragment.OwnedTables
+		t.WriteString(modelFragment.Tables)
 	}
-	modelFragment, err := fragment.RenderCodexGateway(config)
-	if err != nil {
-		return nil, err
-	}
-	var t strings.Builder
-	t.WriteString(modelFragment.Tables)
-	owned := modelFragment.OwnedTables
 	if c.MCPURL != "" {
-		t.WriteString("\n[mcp_servers." + tomlKey(serverName(c)) + "]\n")
+		if t.Len() > 0 {
+			t.WriteString("\n")
+		}
+		t.WriteString("[mcp_servers." + tomlKey(serverName(c)) + "]\n")
 		t.WriteString("url = " + tomlString(c.MCPURL) + "\n")
 		t.WriteString("bearer_token_env_var = " + tomlString(TokenEnv) + "\n")
 		owned = append(owned, []string{"mcp_servers", serverName(c)})
 	}
 	if o.Telemetry != "" {
-		endpoint := o.Telemetry
-		switch {
-		case o.TelemetryAIPlex:
-			// Codex posts to the endpoint exactly as given, so name the logs
-			// and metrics routes; headers refer to the token by environment variable.
-			base := strings.TrimRight(endpoint, "/")
-			endpoint = base + "/v1/logs"
-			metricsEndpoint := base + "/v1/metrics"
-			t.WriteString("\n[otel]\nlog_user_prompt = false\n")
-			t.WriteString("exporter = { otlp-http = { endpoint = " + tomlString(endpoint) + ", protocol = \"binary\", headers = { \"Authorization\" = " + tomlString("Bearer ${"+TokenEnv+"}") + " } } }\n")
-			t.WriteString("metrics_exporter = { otlp-http = { endpoint = " + tomlString(metricsEndpoint) + ", protocol = \"binary\", headers = { \"Authorization\" = " + tomlString("Bearer ${"+TokenEnv+"}") + " } } }\n")
-			p.Notes = append(p.Notes, "AIPlex records Codex's response.completed event and Delta codex.skill.injected metric as source=reported usage (set OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta in your shell if needed). The export header refers to ${"+TokenEnv+"}, Codex's documented placeholder form for header values; that has not been validated against a live Codex, and the token is not written to the file")
-		case o.effectiveOTLPProtocol(endpoint) == "grpc":
-			t.WriteString("\n[otel]\nlog_user_prompt = false\n")
-			t.WriteString("exporter = { otlp-grpc = { endpoint = " + tomlString(endpoint) + " } }\n")
-			t.WriteString("metrics_exporter = { otlp-grpc = { endpoint = " + tomlString(endpoint) + " } }\n")
-		default:
-			logsEndpoint := endpoint
-			metricsEndpoint := ""
-			if u, err := url.Parse(endpoint); err == nil {
-				switch {
-				case u.Path == "" || u.Path == "/":
-					base := strings.TrimRight(endpoint, "/")
-					logsEndpoint = base + "/v1/logs"
-					metricsEndpoint = base + "/v1/metrics"
-				case strings.HasSuffix(u.Path, "/v1/logs"):
-					metricsEndpoint = strings.TrimSuffix(endpoint, "/v1/logs") + "/v1/metrics"
-				}
-			}
-			t.WriteString("\n[otel]\nlog_user_prompt = false\n")
-			t.WriteString("exporter = { otlp-http = { endpoint = " + tomlString(logsEndpoint) + ", protocol = \"binary\" } }\n")
-			if metricsEndpoint != "" {
-				t.WriteString("metrics_exporter = { otlp-http = { endpoint = " + tomlString(metricsEndpoint) + ", protocol = \"binary\" } }\n")
-			}
-		}
+		writeCodexTelemetry(&t, o, p)
 		owned = append(owned, []string{"otel"})
-		p.Notes = append(p.Notes, "Codex exports log events and skill metrics through [otel]; prompts stay redacted (log_user_prompt = false)")
 	}
 
 	data, existed, mode, err := readFile(path)
 	if err != nil {
 		return nil, err
 	}
-	after, err := MergeTOML(string(data), modelFragment.Top, t.String(), modelFragment.OwnedTop, owned)
+	after, err := MergeTOML(string(data), top, t.String(), ownedTop, owned)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	p.Changes = append(p.Changes, Change{Path: path, Before: data, Existed: existed, After: []byte(after), Mode: mode})
-	p.Notes = append(p.Notes, "Codex's TOML is edited as two delimited AIPlex blocks so your comments and other keys are untouched; an existing top-level model or model_provider line is commented out, not deleted")
-	if o.TokenHelper {
+	if base == "" {
+		p.Notes = append(p.Notes, sep2640SkillsNote(c, "OpenAI-compatible"))
+		p.Notes = append(p.Notes, "Codex's TOML is edited as a delimited AIPlex table block so your existing model, provider, comments, and other keys are untouched")
+	} else {
+		p.Notes = append(p.Notes, "Codex's TOML is edited as two delimited AIPlex blocks so your comments and other keys are untouched; an existing top-level model or model_provider line is commented out, not deleted")
+		if note := sep2640SkillsNote(c, ""); note != "" {
+			p.Notes = append(p.Notes, note)
+		}
+	}
+	if base != "" && o.TokenHelper {
 		p.Remaining = append(p.Remaining, "the provider runs `"+o.helper()+"` for its token; `aiplex` must be on PATH for Codex", tokenStep("codex", c.AccessPointID)+"   # still needed for the MCP server")
 	} else {
 		p.Remaining = append(p.Remaining, tokenStep("codex", c.AccessPointID))

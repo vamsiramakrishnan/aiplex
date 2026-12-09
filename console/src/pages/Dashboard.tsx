@@ -2,10 +2,12 @@ import { useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useSSE } from '../hooks/useSSE'
 import { authenticatedRequest } from '../api/client'
+import { describeApiError } from '../api/errors'
 import { Badge, Button, EmptyState, Loading, ModuleName, Notice, Page, PageHeader, Section, Stat, StatusBadge, Table, Td, Th, Time } from '../components/ui'
 import { UsageHeadline } from '../components/UsageSummaryTable'
+import { UsageTruncationNotice } from '../components/UsageTruncationNotice'
 import { formatTime } from '../lib/format'
-import { presetSince, sumCounts, formatCount, usageSummary, UNKNOWN } from '../api/usage'
+import { presetSince, sumKnownCounts, sumCounts, formatCount, formatTotal, usageSummary, UNKNOWN, type CostTotal } from '../api/usage'
 
 /** A field the server did not send is unknown, never zero. */
 interface DashboardStats {
@@ -19,10 +21,15 @@ interface DashboardStats {
   skillsplex_instances?: number | null
   /** null = unknown or unavailable, never zero (see usage_source). */
   daily_cost_usd?: number | null
+  daily_cost?: CostTotal[] | null
   daily_tokens?: number | null
   daily_requests?: number | null
+  daily_usage_truncated?: boolean | null
+  daily_unknown_cost_records?: number | null
+  daily_unknown_usage_records?: number | null
   tool_calls_24h?: number | null
   usage_source?: string
+  delegations_recorded_total?: number | null
   a2a_delegations_24h?: number | null
   policy_denials_24h?: number | null
 }
@@ -47,10 +54,19 @@ export default function Dashboard() {
   // Fallback polling query (1 minute interval in case SSE disconnects)
   const statsQuery = useQuery({ queryKey: ['dashboard-stats'], queryFn: getStats, refetchInterval: 60000 })
   const denials = useQuery({ queryKey: ['dashboard-denials'], queryFn: getDenials })
-  // Requests, tokens and cost come from the usage ledger (what `aiplex usage summary` shows),
-  // not from the deployed-instance counters the dashboard endpoints report.
+  // Requests, tokens and cost come from the managed usage ledger (source=managed);
+  // self-reported client telemetry is queried and displayed separately.
   const since = useMemo(() => presetSince('24h'), [])
-  const ledger = useQuery({ queryKey: ['dashboard-ledger', since], queryFn: () => usageSummary({ since }, []), refetchInterval: 60000 })
+  const ledger = useQuery({
+    queryKey: ['dashboard-ledger', since],
+    queryFn: () => usageSummary({ since, source: 'managed' }, []),
+    refetchInterval: 60000,
+  })
+  const reportedLedger = useQuery({
+    queryKey: ['dashboard-reported-ledger', since],
+    queryFn: () => usageSummary({ since, source: 'reported' }, []),
+    refetchInterval: 60000,
+  })
 
   // The live stream carries instance counts only; every other figure keeps the polled value.
   // A null in the stream means the server could not read that figure: keep the polled value.
@@ -65,11 +81,16 @@ export default function Dashboard() {
     llmplex_instances: live(sseStats.llmplex, statsQuery.data?.llmplex_instances),
     a2a_delegations_24h: live(sseStats.delegations, statsQuery.data?.a2a_delegations_24h),
   } : {}) }
+  const delegationsTotal = s.delegations_recorded_total ?? s.a2a_delegations_24h
   const groups = ledger.data?.groups ?? []
-  const denied = sumCounts(groups.map(g => g.denied))
-  // A failed refresh keeps the last good data; it is shown, labelled with when it was fetched (see FailedRefresh).
+  const denied = sumKnownCounts(groups.map(g => g.denied))
   const ledgerKnown = !!ledger.data
-  const deniedCount = ledgerKnown ? formatCount(denied.toString()) : UNKNOWN
+  const deniedCount = ledgerKnown && denied.known ? formatCount(denied.total.toString()) : UNKNOWN
+  const reportedGroups = reportedLedger.data?.groups ?? []
+  const hasReportedRecords = reportedGroups.length > 0 && sumCounts(reportedGroups.map(g => g.records)) > 0n
+  const dailyCostFallback = !ledgerKnown && Array.isArray(s.daily_cost) && s.daily_cost.length > 0
+    ? s.daily_cost
+    : null
   // In navigation order, the same as the sidebar.
   const modules: Array<{ name: string; count: number | null | undefined }> = [
     { name: 'a2aplex', count: s.a2aplex_instances },
@@ -82,14 +103,14 @@ export default function Dashboard() {
     <Page>
       <PageHeader title="Dashboard" description="Deployed instances, usage ledger figures for the last 24 hours and recent policy denials." />
 
-      {statsQuery.isError && <FailedRefresh what="dashboard stats" error={statsQuery.error as Error} hasData={!!statsQuery.data} updatedAt={statsQuery.dataUpdatedAt} onRetry={() => void statsQuery.refetch()} />}
-      {ledger.isError && <FailedRefresh what="usage ledger figures" error={ledger.error as Error} hasData={!!ledger.data} updatedAt={ledger.dataUpdatedAt} onRetry={() => void ledger.refetch()} />}
+      {statsQuery.isError && <FailedRefresh what="dashboard stats" error={statsQuery.error} hasData={!!statsQuery.data} updatedAt={statsQuery.dataUpdatedAt} onRetry={() => void statsQuery.refetch()} />}
+      {ledger.isError && <FailedRefresh what="usage ledger figures" error={ledger.error} hasData={!!ledger.data} updatedAt={ledger.dataUpdatedAt} onRetry={() => void ledger.refetch()} />}
 
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <Stat label="Total instances" value={s.total_instances ?? UNKNOWN} />
         <Stat label="Running" value={s.running_instances ?? UNKNOWN} />
         <Stat label="Registered agents" value={s.registered_agents ?? UNKNOWN} />
-        <Stat label="A2A delegations (all time)" value={formatCount(s.a2a_delegations_24h)} detail="Every delegation recorded, not a 24-hour count" />
+        <Stat label="A2A delegations (all time)" value={formatCount(delegationsTotal)} detail="Every delegation recorded, not a 24-hour count" />
       </div>
 
       <Section title="Instances by module">
@@ -106,26 +127,67 @@ export default function Dashboard() {
         </Table>
       </Section>
 
-      <Section title="Last 24 hours" description="From the usage ledger. Cost is shown with its basis, estimated or settled; unknown means the ledger holds no figure.">
+      <Section title="Last 24 hours" description="From the managed usage ledger (source=managed). Cost is shown with its basis, estimated, settled or cached; unknown means the ledger holds no figure.">
+        {!ledgerKnown && s.daily_usage_truncated && (
+          <UsageTruncationNotice truncated={true} subject="Daily usage stats" />
+        )}
         <div className="grid gap-4 lg:grid-cols-4">
           <div className="lg:col-span-3">
             {ledgerKnown
-              ? <UsageHeadline groups={groups} label="Usage in the last 24 hours" />
-              : <div className="grid gap-4 md:grid-cols-3">
-                  <Stat label="Requests" value={UNKNOWN} />
-                  <Stat label="Tokens" value={UNKNOWN} />
-                  <Stat label="Cost (per currency and basis)" value={UNKNOWN} detail={ledger.isError ? 'usage ledger unavailable' : undefined} />
-                </div>}
+              ? (
+                <UsageHeadline
+                  groups={groups}
+                  label="Usage in the last 24 hours"
+                  truncated={Boolean(ledger.data?.truncated || s.daily_usage_truncated)}
+                  recordsScanned={ledger.data?.records_scanned}
+                  completeness={ledger.data?.completeness}
+                  excludedCorrelatedReported={ledger.data?.excluded_correlated_reported}
+                  notes={ledger.data?.notes}
+                />
+              )
+              : (
+                <div className="grid gap-4 md:grid-cols-3">
+                  <Stat label="Requests" value={formatCount(s.daily_requests)} />
+                  <Stat
+                    label="Tokens"
+                    value={formatCount(s.daily_tokens)}
+                    detail={typeof s.daily_unknown_usage_records === 'number' && s.daily_unknown_usage_records > 0 ? `${formatCount(s.daily_unknown_usage_records)} records unreported` : undefined}
+                  />
+                  <Stat
+                    label="Cost (per currency and basis)"
+                    lines={dailyCostFallback ? dailyCostFallback.map(c => <>{formatTotal(c)} <span className="text-xs font-normal text-muted">{c.basis}</span></>) : [UNKNOWN]}
+                    detail={ledger.isError
+                      ? 'usage ledger unavailable'
+                      : typeof s.daily_unknown_cost_records === 'number' && s.daily_unknown_cost_records > 0
+                        ? `${formatCount(s.daily_unknown_cost_records)} records with unknown cost`
+                        : undefined}
+                  />
+                </div>
+              )}
           </div>
           <Stat label="Denied requests" value={deniedCount} />
         </div>
       </Section>
 
+      {hasReportedRecords && (
+        <Section title="Reported usage (last 24 hours)" description="Self-reported client telemetry (source=reported); kept separate from managed totals and not verified by the gateway.">
+          <UsageHeadline
+            groups={reportedGroups}
+            label="Reported usage in the last 24 hours"
+            truncated={reportedLedger.data?.truncated}
+            recordsScanned={reportedLedger.data?.records_scanned}
+            completeness={reportedLedger.data?.completeness}
+            excludedCorrelatedReported={reportedLedger.data?.excluded_correlated_reported}
+            notes={reportedLedger.data?.notes}
+          />
+        </Section>
+      )}
+
       <Section title="Recent policy denials" description="The latest denials of any age, newest first.">
         <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
           <Stat label="Policy denials (24h)" value={formatCount(s.policy_denials_24h)} detail="From the registry, not the usage ledger" />
         </div>
-        {denials.isError && <FailedRefresh what="policy denials" error={denials.error as Error} hasData={!!denials.data} updatedAt={denials.dataUpdatedAt} onRetry={() => void denials.refetch()} />}
+        {denials.isError && <FailedRefresh what="policy denials" error={denials.error} hasData={!!denials.data} updatedAt={denials.dataUpdatedAt} onRetry={() => void denials.refetch()} />}
         {denials.isError && !denials.data ? null : denials.isPending ? (
           <Loading label="Loading policy denials" />
         ) : denials.data && denials.data.length > 0 ? (
@@ -154,12 +216,13 @@ export default function Dashboard() {
 }
 
 /** Says what is true after a failed fetch: nothing was ever loaded (figures are unknown), or the figures shown are from the last good refresh. */
-function FailedRefresh({ what, error, hasData, updatedAt, onRetry }: { what: string; error: Error; hasData: boolean; updatedAt: number; onRetry: () => void }) {
+function FailedRefresh({ what, error, hasData, updatedAt, onRetry }: { what: string; error: unknown; hasData: boolean; updatedAt: number; onRetry: () => void }) {
+  const msg = describeApiError(error).summary
   return (
     <Notice tone="denied" role="alert">
       {hasData
-        ? `The latest refresh of ${what} failed (${error.message}). The figures shown are from the last successful refresh at ${formatTime(new Date(updatedAt).toISOString())}.`
-        : `Could not load ${what}: ${error.message}. Figures that depend on them are shown as unknown.`}
+        ? `The latest refresh of ${what} failed (${msg}). The figures shown are from the last successful refresh at ${formatTime(new Date(updatedAt).toISOString())}.`
+        : `Could not load ${what}: ${msg}. Figures that depend on them are shown as unknown.`}
       {' '}<Button variant="link" onClick={onRetry}>Retry</Button>
     </Notice>
   )

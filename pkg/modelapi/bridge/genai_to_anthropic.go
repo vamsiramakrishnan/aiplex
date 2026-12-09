@@ -654,7 +654,11 @@ func parseGenAIToolConfig(raw json.RawMessage, declared []map[string]any) (map[s
 		return map[string]any{"type": "auto"}, nil, nil
 	case "ANY":
 		if len(allowedNames) == 1 {
-			return map[string]any{"type": "tool", "name": allowedNames[0]}, nil, nil
+			filtered, err := filterTools(allowedNames)
+			if err != nil {
+				return nil, nil, err
+			}
+			return map[string]any{"type": "tool", "name": allowedNames[0]}, filtered, nil
 		}
 		if len(allowedNames) > 1 {
 			filtered, err := filterTools(allowedNames)
@@ -752,8 +756,23 @@ func applyGenAIGenerationConfig(raw json.RawMessage, out map[string]any) error {
 		}
 	}
 
+	if err := applyGenAISamplingAndStop(gc, out); err != nil {
+		return err
+	}
+
+	tcRaw, err := pickCamelSnake(gc, "thinkingConfig", "thinking_config")
+	if err != nil {
+		return err
+	}
+	if tcRaw != nil && !isJSONNull(tcRaw) {
+		return applyGenAIThinkingConfig(tcRaw, maxTokens, out)
+	}
+	return nil
+}
+
+func applyGenAISamplingAndStop(gc map[string]json.RawMessage, out map[string]any) error {
 	if gc["temperature"] != nil && !isJSONNull(gc["temperature"]) {
-		t, err := parseFloatBound(gc["temperature"], "temperature", 0, 2.0)
+		t, err := parseFloatBound(gc["temperature"], "temperature", 0, 1.0)
 		if err != nil {
 			return err
 		}
@@ -788,83 +807,80 @@ func applyGenAIGenerationConfig(raw json.RawMessage, out map[string]any) error {
 			out["stop_sequences"] = stops
 		}
 	}
+	return nil
+}
 
-	tcRaw, err := pickCamelSnake(gc, "thinkingConfig", "thinking_config")
+func applyGenAIThinkingConfig(tcRaw json.RawMessage, maxTokens int64, out map[string]any) error {
+	var tc map[string]json.RawMessage
+	if err := json.Unmarshal(tcRaw, &tc); err != nil || tc == nil {
+		return fmt.Errorf("thinkingConfig must be an object")
+	}
+	if err := checkCaseSpelling(tc, "thinkingBudget", "thinking_budget", "thinkingLevel", "thinking_level", "includeThoughts", "include_thoughts"); err != nil {
+		return err
+	}
+	for k := range tc {
+		switch k {
+		case "thinkingBudget", "thinking_budget", "thinkingLevel", "thinking_level", "includeThoughts", "include_thoughts":
+		default:
+			return fmt.Errorf("unsupported thinkingConfig field %q", k)
+		}
+	}
+	if incRaw, err := pickCamelSnake(tc, "includeThoughts", "include_thoughts"); err != nil {
+		return err
+	} else if incRaw != nil && !isJSONNull(incRaw) {
+		if _, err := parseBool(incRaw, "includeThoughts"); err != nil {
+			return err
+		}
+	}
+
+	budgetRaw, err := pickCamelSnake(tc, "thinkingBudget", "thinking_budget")
 	if err != nil {
 		return err
 	}
-	if tcRaw != nil && !isJSONNull(tcRaw) {
-		var tc map[string]json.RawMessage
-		if err := json.Unmarshal(tcRaw, &tc); err != nil || tc == nil {
-			return fmt.Errorf("thinkingConfig must be an object")
-		}
-		if err := checkCaseSpelling(tc, "thinkingBudget", "thinking_budget", "thinkingLevel", "thinking_level", "includeThoughts", "include_thoughts"); err != nil {
-			return err
-		}
-		for k := range tc {
-			switch k {
-			case "thinkingBudget", "thinking_budget", "thinkingLevel", "thinking_level", "includeThoughts", "include_thoughts":
-			default:
-				return fmt.Errorf("unsupported thinkingConfig field %q", k)
-			}
-		}
-		if incRaw, err := pickCamelSnake(tc, "includeThoughts", "include_thoughts"); err != nil {
-			return err
-		} else if incRaw != nil && !isJSONNull(incRaw) {
-			if _, err := parseBool(incRaw, "includeThoughts"); err != nil {
-				return err
-			}
-		}
-
-		budgetRaw, err := pickCamelSnake(tc, "thinkingBudget", "thinking_budget")
+	levelRaw, err := pickCamelSnake(tc, "thinkingLevel", "thinking_level")
+	if err != nil {
+		return err
+	}
+	hasBudget := budgetRaw != nil && !isJSONNull(budgetRaw)
+	hasLevel := levelRaw != nil && !isJSONNull(levelRaw)
+	if hasBudget && hasLevel {
+		return fmt.Errorf("thinkingBudget and thinkingLevel cannot both be set")
+	}
+	if hasBudget {
+		budget, err := parseNonNegInt(budgetRaw, "thinkingBudget")
 		if err != nil {
 			return err
 		}
-		levelRaw, err := pickCamelSnake(tc, "thinkingLevel", "thinking_level")
+		if budget == 0 {
+			out["thinking"] = map[string]any{"type": "disabled"}
+		} else {
+			if budget > maxTokens {
+				return fmt.Errorf("thinkingBudget %d exceeds max_tokens %d", budget, maxTokens)
+			}
+			out["thinking"] = map[string]any{
+				"type":          "enabled",
+				"budget_tokens": budget,
+			}
+		}
+	}
+	if hasLevel {
+		level, err := parseString(levelRaw, "thinkingLevel")
 		if err != nil {
 			return err
 		}
-		hasBudget := budgetRaw != nil && !isJSONNull(budgetRaw)
-		hasLevel := levelRaw != nil && !isJSONNull(levelRaw)
-		if hasBudget && hasLevel {
-			return fmt.Errorf("thinkingBudget and thinkingLevel cannot both be set")
+		var effort string
+		switch level {
+		case "MINIMAL", "LOW":
+			effort = "low"
+		case "MEDIUM":
+			effort = "medium"
+		case "HIGH":
+			effort = "high"
+		default:
+			return fmt.Errorf("unsupported thinkingLevel %q", level)
 		}
-		if hasBudget {
-			budget, err := parseNonNegInt(budgetRaw, "thinkingBudget")
-			if err != nil {
-				return err
-			}
-			if budget == 0 {
-				out["thinking"] = map[string]any{"type": "disabled"}
-			} else {
-				if budget > maxTokens {
-					return fmt.Errorf("thinkingBudget %d exceeds max_tokens %d", budget, maxTokens)
-				}
-				out["thinking"] = map[string]any{
-					"type":          "enabled",
-					"budget_tokens": budget,
-				}
-			}
-		}
-		if hasLevel {
-			level, err := parseString(levelRaw, "thinkingLevel")
-			if err != nil {
-				return err
-			}
-			var effort string
-			switch level {
-			case "MINIMAL", "LOW":
-				effort = "low"
-			case "MEDIUM":
-				effort = "medium"
-			case "HIGH":
-				effort = "high"
-			default:
-				return fmt.Errorf("unsupported thinkingLevel %q", level)
-			}
-			out["thinking"] = map[string]any{"type": "adaptive"}
-			out["output_config"] = map[string]any{"effort": effort}
-		}
+		out["thinking"] = map[string]any{"type": "adaptive"}
+		out["output_config"] = map[string]any{"effort": effort}
 	}
 	return nil
 }

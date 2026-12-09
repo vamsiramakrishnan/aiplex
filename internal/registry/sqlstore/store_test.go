@@ -259,7 +259,7 @@ func TestSQLiteLegacyTemplatePricingFlagged(t *testing.T) {
 		t.Fatalf("GetTemplate did not flag legacy_unsourced: status=%q pricing=%+v", got.PricingStatus, got.Pricing)
 	}
 
-	listed, total, err := store.ListTemplates(ctx, models.PlaneLLMPlex, 1, 10)
+	listed, total, err := store.ListTemplates(ctx, models.PlaneLLMPlex, 0, 10)
 	if err != nil || total != 1 || len(listed) != 1 {
 		t.Fatalf("ListTemplates: total=%d len=%d err=%v", total, len(listed), err)
 	}

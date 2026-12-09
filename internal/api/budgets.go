@@ -139,7 +139,11 @@ func (h *ConnectedHandler) validateBudget(ctx context.Context, tenant, id string
 	if h.Quota == nil || h.budgetEngine(tenant) == nil {
 		return b, errBudgetsNeedQuota
 	}
-	if err = h.validateBudgetReferences(ctx, tenant, b); err != nil {
+	legacyAgents, err := h.existingBudgetAgentSelectors(ctx, tenant, id)
+	if err != nil {
+		return b, referenceUnavailable(err)
+	}
+	if err = h.validateBudgetReferences(ctx, tenant, b, legacyAgents); err != nil {
 		return b, err
 	}
 	all, err := LoadBudgets(ctx, h.Store, tenant)
@@ -199,7 +203,34 @@ func (h *ConnectedHandler) checkBudgetMetering(tenant string, b budgets.Budget) 
 	return withField("limit/unit", fmt.Errorf("the quota policy has no %s meter, so this budget cannot be enforced", unit))
 }
 
-func (h *ConnectedHandler) validateBudgetReferences(ctx context.Context, tenant string, b budgets.Budget) error {
+func (h *ConnectedHandler) existingBudgetAgentSelectors(ctx context.Context, tenant, id string) (map[string]bool, error) {
+	if h == nil || h.Store == nil || id == "" {
+		return nil, nil
+	}
+	rec, err := h.Store.Get(ctx, tenant, budgets.Kind, id)
+	if err != nil {
+		if errors.Is(err, resources.ErrNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var prev budgets.Budget
+	if json.Unmarshal(rec.Spec, &prev) != nil || len(prev.Members.Agents) == 0 {
+		return nil, nil
+	}
+	legacy := make(map[string]bool, len(prev.Members.Agents))
+	for _, a := range prev.Members.Agents {
+		legacy[a] = true
+	}
+	return legacy, nil
+}
+
+func (h *ConnectedHandler) validateBudgetReferences(ctx context.Context, tenant string, b budgets.Budget, legacyAgents map[string]bool) error {
+	for i, a := range b.Members.Agents {
+		if !auth.IsCanonicalPrincipalID(a) && !legacyAgents[a] {
+			return withField(fmt.Sprintf("members/agents/%d", i), fmt.Errorf("agent selector %q must be a canonical principal ID (principal-...); resolve it via GET /api/v1/agents/{id}/identities", a))
+		}
+	}
 	for i, ref := range b.Members.ClientRegistrations {
 		record, err := h.Store.Get(ctx, tenant, clientplex.Kind, ref)
 		if err != nil && !errors.Is(err, resources.ErrNotFound) {

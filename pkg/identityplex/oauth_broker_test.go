@@ -638,3 +638,99 @@ func TestPendingStateStoreBoundsAndExpiry(t *testing.T) {
 		t.Fatalf("default pending store = (%v, %d)", def.ttl, def.maxEntries)
 	}
 }
+
+func TestOAuthBrokerNonRefreshableTokenWithinRefreshLeadAndClientPool(t *testing.T) {
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	var tokenCalls atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tokenCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"access_token":"norefresh-tok","token_type":"Bearer","expires_in":180}`)
+	}))
+	defer srv.Close()
+
+	broker, err := NewOAuthBroker(OAuthBrokerConfig{
+		HTTP:        srv.Client(),
+		Secrets:     testSecretResolver{"t/sec": "client-secret"},
+		Sessions:    NewMemorySessionSecretStore(),
+		RefreshLead: 5 * time.Minute,
+		Clock:       func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile := OAuthProfile{
+		ID: "p-norefresh", Issuer: srv.URL, AuthorizationEndpoint: srv.URL + "/auth", TokenEndpoint: srv.URL + "/token",
+		ClientID: "c1", ClientSecretRef: "sec", RedirectURIs: []string{"https://app.example/cb"}, PKCERequired: true,
+	}
+	start, err := broker.StartAuthorization(context.Background(), "t", "u", profile, "https://app.example/cb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := broker.CompleteAuthorization(context.Background(), "t", "u", profile, "code-1", start.State); err != nil {
+		t.Fatal(err)
+	}
+	if tokenCalls.Load() != 1 {
+		t.Fatalf("expected 1 code exchange call, got %d", tokenCalls.Load())
+	}
+
+	// Within RefreshLead (5m) before ExpiresAt (180s): non-refreshable token must still be returned without hitting token endpoint.
+	now = now.Add(60 * time.Second)
+	tok, err := broker.AccessToken(context.Background(), "t", "u", profile)
+	if err != nil || tok != "norefresh-tok" {
+		t.Fatalf("AccessToken within refreshLead = (%q, %v), want norefresh-tok", tok, err)
+	}
+	if tokenCalls.Load() != 1 {
+		t.Fatalf("unexpected token endpoint call for non-refreshable token: %d", tokenCalls.Load())
+	}
+
+	// Once expired (at >= ExpiresAt), non-refreshable token must fail closed with ErrDelegatedOAuthRequired.
+	now = now.Add(120 * time.Second)
+	if _, err := broker.AccessToken(context.Background(), "t", "u", profile); !errors.Is(err, ErrDelegatedOAuthRequired) {
+		t.Fatalf("expired non-refreshable AccessToken err = %v, want ErrDelegatedOAuthRequired", err)
+	}
+
+	// Verify bounded per-origin HTTP client pooling and Close() cleanup when HTTP == nil.
+	pooled, err := NewOAuthBroker(OAuthBrokerConfig{
+		Secrets:       testSecretResolver{"t/sec": "client-secret"},
+		Sessions:      NewMemorySessionSecretStore(),
+		AllowLoopback: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c1, clean1, err := pooled.clientForEndpoint("https://127.0.0.1:8443/token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	clean1()
+	c2, clean2, err := pooled.clientForEndpoint("https://127.0.0.1:8443/revoke")
+	if err != nil {
+		t.Fatal(err)
+	}
+	clean2()
+	if c1 != c2 {
+		t.Fatal("expected clientForEndpoint to reuse pooled *http.Client for same origin")
+	}
+	c3, clean3, err := pooled.clientForEndpoint("https://127.0.0.1:9443/token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	clean3()
+	if c3 == c1 {
+		t.Fatal("expected distinct *http.Client for different origin")
+	}
+	pooled.clientsMu.Lock()
+	poolLen := len(pooled.clients)
+	pooled.clientsMu.Unlock()
+	if poolLen != 2 {
+		t.Fatalf("pooled clients = %d, want 2", poolLen)
+	}
+	pooled.Close()
+	pooled.clientsMu.Lock()
+	poolAfterClose := len(pooled.clients)
+	pooled.clientsMu.Unlock()
+	if poolAfterClose != 0 {
+		t.Fatalf("expected pooled clients cleared after Close(), got %d", poolAfterClose)
+	}
+}

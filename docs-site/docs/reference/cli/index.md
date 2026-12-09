@@ -55,13 +55,16 @@ description: Every aiplex command, generated from the CLI's own help output.
 | [`aiplex infra`](./infra.md) | Review, execute and inspect saved infrastructure plans |
 | [`aiplex native`](./native.md) | Read and apply native cloud governance plans |
 | [`aiplex catalog`](./catalog.md) | Browse templates you can deploy |
-| [`aiplex marketplace`](./marketplace.md) | Browse shared skills, tools and agents and inspect their usage analytics |
+| [`aiplex marketplace`](./marketplace.md) | Browse shared skills, tools, agents and models and inspect their usage analytics |
 | [`aiplex deploy`](./deploy.md) | Deploy an instance from a catalog template |
 | [`aiplex undeploy`](./undeploy.md) | Remove a deployed instance |
 | [`aiplex list`](./list.md) | List instances, agents, delegations or policy denials |
 | [`aiplex get`](./get.md) | Show one instance, agent or delegation |
 | [`aiplex logs`](./logs.md) | Stream logs from a deployed instance |
 | [`aiplex runs`](./runs.md) | Inspect and operate agent runs |
+| [`aiplex audit`](./audit.md) | Inspect and export tenant audit logs |
+| [`aiplex alerts`](./alerts.md) | Manage alert webhooks and inspect supported alert event types |
+| [`aiplex egress`](./egress.md) | Evaluate and settle outbound proxy egress callouts |
 | [`aiplex serve`](./serve.md) | Run the AIPlex API server |
 | [`aiplex console`](./console.md) | Serve the Console locally against the current context |
 | [`aiplex tui`](./tui.md) | Open an interactive terminal dashboard |
@@ -157,13 +160,16 @@ Operate:
   infra         Review, execute and inspect saved infrastructure plans
   native        Read and apply native cloud governance plans
   catalog       Browse templates you can deploy
-  marketplace   Browse shared skills, tools and agents and inspect their usage analytics
+  marketplace   Browse shared skills, tools, agents and models and inspect their usage analytics
   deploy        Deploy an instance from a catalog template
   undeploy      Remove a deployed instance
   list          List instances, agents, delegations or policy denials
   get           Show one instance, agent or delegation
   logs          Stream logs from a deployed instance
   runs          Inspect and operate agent runs
+  audit         Inspect and export tenant audit logs
+  alerts        Manage alert webhooks and inspect supported alert event types
+  egress        Evaluate and settle outbound proxy egress callouts
   serve         Run the AIPlex API server
   console       Serve the Console locally against the current context
   tui           Open an interactive terminal dashboard

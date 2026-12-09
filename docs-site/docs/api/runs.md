@@ -74,7 +74,7 @@ The route sections below list these again only where it helps, and add the route
 
 ## GET `/api/v1/runs`
 
-Returns the projected runs as `{"runs": [...]}`. Results come from the store and are capped by `limit`.
+Returns projected runs as `{"runs": [...], "scanned": N, "truncated": false}` (with `next_cursor` when more results or unscanned runs remain). Each request reads at most `1000` visible runs from the store per page. When `has_unknown_effects=true` or `has_obligations=true` is set, the handler scans up to `1000` visible runs before applying the predicates so matches deeper in the window are not dropped by `limit`; if that scan cap is reached before finding `limit` matches, `truncated` is `true` and `next_cursor` is returned so the caller can continue paging with `cursor` (even when `runs` on that page is empty).
 
 ### Query parameters
 
@@ -82,19 +82,26 @@ Returns the projected runs as `{"runs": [...]}`. Results come from the store and
 |---|---|---|---|
 | `tenant_id` | string | No | Tenant filter. Subject to the tenant scope above. |
 | `agent_id` | string | No | Filter by agent identifier |
-| `limit` | integer | No | Maximum runs to read. Default 100. A value that is not a positive integer falls back to the default. |
-| `has_unknown_effects` | string | No | `true` keeps only runs with at least one unknown effect. Applied after the store read. |
-| `has_obligations` | string | No | `true` keeps only runs with at least one obligation. Applied after the store read. |
+| `limit` | integer | No | Maximum runs to return per page. Default `100`, capped at `1000`. A value that is not a positive integer falls back to `100`. |
+| `cursor` | string | No | Opaque `next_cursor` token from a previous page |
+| `has_unknown_effects` | string | No | `true` keeps only runs with `unknown_effects > 0`, evaluated across up to `1000` scanned runs per page |
+| `has_obligations` | string | No | `true` keeps only runs with `obligations > 0`, evaluated across up to `1000` scanned runs per page |
 
-### Run fields
+### Response fields
 
-The run objects are described under [Run summary fields](#run-summary-fields).
+| Field | Type | Meaning |
+|---|---|---|
+| `runs` | array of object | Run summaries matching the filters, described under [Run summary fields](#run-summary-fields) |
+| `scanned` | integer | Number of visible runs scanned in this page window (at most `1000`) |
+| `truncated` | boolean | `true` when the scan reached the `1000`-run cap and older runs remain unscanned |
+| `next_cursor` | string | Omitted when no further runs or matches remain. Pass as `cursor` to read the next page. |
 
 ### Status codes and errors
 
 | Status | Body | When |
 |---|---|---|
-| 200 | `{"runs": [...]}` | Runs returned |
+| 200 | `{"runs": [...], "scanned": ..., "truncated": ...}` | Runs returned (`next_cursor` included when present) |
+| 400 | `INVALID_CURSOR` (AIPlex shape) | `cursor` is malformed |
 | 401 | `UNAUTHENTICATED` (AIPlex shape) | No verified identity outside development mode |
 | 403 | `ROLE_REQUIRED` (AIPlex shape) | The caller is signed in but lacks `admin` or `deployer` role |
 | 403 | `TENANT_REQUIRED` (AIPlex shape) | No tenant and no cross-tenant scope, and `AIPLEX_REQUIRE_TENANT` is not `0` |
@@ -106,8 +113,17 @@ The run objects are described under [Run summary fields](#run-summary-fields).
 ### Example
 
 ```bash
-curl -sS "$AIPLEX_URL/api/v1/runs?agent_id=agent-example&has_unknown_effects=true" \
+curl -sS "$AIPLEX_URL/api/v1/runs?agent_id=agent-example&has_unknown_effects=true&limit=50" \
   -H "Authorization: Bearer $AIPLEX_TOKEN"
+```
+
+```json
+{
+  "runs": [],
+  "scanned": 1000,
+  "truncated": true,
+  "next_cursor": "opaque-cursor"
+}
 ```
 
 ## GET `/api/v1/runs/_health`
@@ -264,7 +280,7 @@ Returns the operator actions recorded for one run as `{"audit": [...]}`. Each en
 | `id` | string | Audit row identifier |
 | `run_id` | string | Run the action applied to |
 | `action` | string | `redrive`, `reconcile`, `cancel`, `signal`, `compensate` or `compact` |
-| `actor` | string | The verified identity's email, or its subject when there is no email. Without a verified identity, the `X-Aiplex-Actor` header. Without that, `authenticated` when an `Authorization` header is present, and otherwise `unknown`. |
+| `actor` | string | The verified identity's email, or its subject when there is no email. Without a verified identity, `authenticated` when an `Authorization` header is present, and otherwise `unknown`. Unverified actor headers are ignored. |
 | `at` | RFC 3339 timestamp | Time of the action, UTC |
 | `reason` | string | Omitted when empty. Set by `cancel`. |
 | `gate_name` | string | Omitted when empty. Set by `signal`. |
@@ -367,7 +383,8 @@ curl -sS -X POST "$AIPLEX_URL/api/v1/runs/run-example/signal" \
 | `unknown_effects` | integer | Effects whose outcome is unknown |
 | `obligations` | integer | Obligations created |
 | `policy_violations` | integer | Policy violation events |
-| `budget_usd_charged` | number | Total charged to the run budget, in US dollars |
+| `budget_charged` | object or `null` | Exact accumulated charge (`currency`, `basis`, `amount` decimal integer string, `scale`) from `budget.charged` events; `null` when no charge event was observed (unknown is never zero) |
+| `budget_usd_charged` | number | **Deprecated:** float64 total charged to the run budget, in US dollars (`0` when unobserved); prefer `budget_charged` |
 | `compacted` | boolean | `true` once Tape has archived the bulky payloads |
 | `compacted_at` | RFC 3339 timestamp | Omitted until the run is compacted |
 | `retained_until` | RFC 3339 timestamp | Omitted when not set |
@@ -396,5 +413,5 @@ Event kinds: `run.started`, `run.completed`, `run.failed`, `decision.recorded`, 
 
 - **Runs are a projection.** The run and event data come from Tape's journal through the ingest path. This API only reads and projects them. The ingest route is internal and is not part of this reference.
 - **Operator actions do not rewrite the journal.** Each action is sent to Tape and recorded in the operator audit trail. The event timeline is unchanged.
-- **Limits are read limits.** The effect, obligation and budget routes read up to 10000 events. The list route reads up to `limit` runs.
+- **Limits are read limits.** The effect, obligation and budget routes read up to 10000 events. The list route caps `limit` at `1000`, scans at most `1000` visible runs per page (pre-filter when `has_unknown_effects` or `has_obligations` is set), and returns `scanned`, `truncated`, and `next_cursor` so callers can page further.
 - **Tenant isolation is tested route by route.** `cmd/aiplex-api/runs_tenant_test.go` walks every mounted runs route of the production router; a route it cannot classify fails the test. It has not been validated against a live identity provider.

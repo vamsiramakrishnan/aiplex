@@ -103,6 +103,7 @@ func parentRequestIDFrom(ctx context.Context) string {
 // carries the exchange's CLIENT span, whose context upstream requests
 // propagate); finish must be deferred.
 func (h *ConnectedHandler) beginUsage(w http.ResponseWriter, r *http.Request, tenant, plane, resourceID string) (http.ResponseWriter, *http.Request, *usageCapture) {
+	w, r, rid := ensureDispatchResponseWriter(w, r)
 	if h == nil || h.Ledger == nil || tenant == "" {
 		return w, r, nil
 	}
@@ -112,7 +113,7 @@ func (h *ConnectedHandler) beginUsage(w http.ResponseWriter, r *http.Request, te
 	r = r.WithContext(ctx)
 	c := &usageCapture{h: h, r: r, started: time.Now().UTC(), span: span}
 	c.writer = &usageWriter{ResponseWriter: w}
-	c.record = usageledger.Record{TenantID: tenant, Plane: plane, ResourceID: resourceID, Source: usageledger.SourceManaged, Requests: 1, RequestID: GetRequestID(r.Context()), ParentRequestID: parentRequestIDFrom(r.Context()), TraceID: telemetry.TraceID(ctx), SpanID: telemetry.SpanID(ctx)}
+	c.record = usageledger.Record{TenantID: tenant, Plane: plane, ResourceID: resourceID, Source: usageledger.SourceManaged, Requests: 1, RequestID: rid, ParentRequestID: parentRequestIDFrom(r.Context()), TraceID: telemetry.TraceID(ctx), SpanID: telemetry.SpanID(ctx)}
 	if grant := delegationFrom(r.Context()); grant != nil {
 		c.record.RootRequestID = grant.run.rootRequest
 		c.record.DelegationRunID = grant.run.id
@@ -276,7 +277,11 @@ func (c *usageCapture) instrumentModel(opts *modelapi.Options, connection ModelC
 		// Operators (admin or deployer) see the surface id in gateway-made
 		// upstream errors; every other caller sees none.
 		opts.OperatorDetail = func(ctx context.Context) bool {
-			return HasRole(GetWIFAccess(ctx), models.RoleAdmin, models.RoleDeployer)
+			identity := GetWIFIdentity(ctx)
+			access := GetWIFAccess(ctx)
+			return identity != nil && identity.ActorID == "" &&
+				(access == nil || access.Identity.ActorID == "") &&
+				HasRole(access, models.RoleAdmin, models.RoleDeployer)
 		}
 	}
 	authorize := opts.Authorize

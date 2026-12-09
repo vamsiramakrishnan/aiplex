@@ -760,3 +760,79 @@ func TestA2ASharedPartialDelegationRecoveryKeepsRoot(t *testing.T) {
 		t.Fatalf("unsafe recovery: %d %d %s", calls, ce.code, text)
 	}
 }
+
+func TestA2AInvokeJSONSurfacesAiplexAndUpstreamRequestIDs(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Aiplex-Request-Id", "aiplex-req-1")
+		w.Header().Set("X-Request-Id", "upstream-legacy")
+		w.Header().Set("X-Upstream-Request-Id", "up-req-99")
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	}))
+	t.Cleanup(srv.Close)
+	prevURL, prevTok, prevOut := apiURL, token, output
+	apiURL, token, output = srv.URL, "t", "json"
+	t.Cleanup(func() { apiURL, token, output = prevURL, prevTok, prevOut })
+
+	out, err := runSP(t, "", a2aCmd(), "invoke", "c1", "--operation", "invoke")
+	if err != nil {
+		t.Fatalf("invoke: %v\n%s", err, out)
+	}
+	var env map[string]any
+	if err := json.Unmarshal([]byte(out), &env); err != nil {
+		t.Fatalf("invalid json: %v\n%s", err, out)
+	}
+	if env["request_id"] != "aiplex-req-1" || env["upstream_request_id"] != "up-req-99" {
+		t.Fatalf("expected X-Aiplex-Request-Id and X-Upstream-Request-Id, got %+v", env)
+	}
+}
+
+func TestA2ADelegationsSurfaceUpdatedByAndCursorPagination(t *testing.T) {
+	const updatedDel = `{"id":"d-9","caller_agent_id":"tutor","callee_agent_id":"research","task_type":"research","status":"completed","user_id":"","started_at":"2026-11-01T10:00:00Z","completed_at":"2026-11-01T10:00:02Z","duration_ms":2000,"reported_by":"principal-reporter","updated_by":"principal-updater","updated_at":"2026-11-01T10:00:05Z"}`
+	var calls []spCall
+	spServer(t, &calls, map[string]string{
+		"GET /api/v1/a2a/delegations/d-9":   updatedDel,
+		"PATCH /api/v1/a2a/delegations/d-9": updatedDel,
+		"GET /api/v1/a2a/delegations":       `{"delegations":[` + updatedDel + `],"next_cursor":"del-cur-2"}`,
+		"GET /api/v1/dashboard/denials":     `{"denials":[{"id":"x1","plane":"llmplex","agent_id":"a","action":"chat","reason":"scope","timestamp":"2026-11-01T10:00:00Z"}],"next_cursor":"den-cur-2"}`,
+	})
+
+	// H15: get shows Last updated by.
+	out, err := runSP(t, "", a2aCmd(), "delegations", "get", "d-9")
+	if err != nil || !strings.Contains(out, "Last updated by: principal-updater (verified) at 2026-11-01 10:00:05Z") {
+		t.Fatalf("delegations get H15: %v\n%s", err, out)
+	}
+
+	// H15: update shows Last updated by.
+	out, err = runSP(t, "", a2aCmd(), "delegations", "update", "d-9", "--status", "completed")
+	if err != nil || !strings.Contains(out, "Last updated by: principal-updater (verified) at 2026-11-01 10:00:05Z") {
+		t.Fatalf("delegations update H15: %v\n%s", err, out)
+	}
+
+	// H8 + H15: a2a delegations list --cursor '' returns next_cursor and wide columns show UPDATED BY.
+	output = "wide"
+	out, err = runSP(t, "", a2aCmd(), "delegations", "list", "--cursor", "")
+	if err != nil || !strings.Contains(out, "principal-updater") || !strings.Contains(out, "--cursor del-cur-2") {
+		t.Fatalf("delegations list --cursor wide: %v\n%s", err, out)
+	}
+
+	output = "json"
+	jout, err := runSP(t, "", a2aCmd(), "delegations", "list", "--cursor", "del-cur-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var delPage map[string]any
+	if json.Unmarshal([]byte(jout), &delPage) != nil || delPage["next_cursor"] != "del-cur-2" {
+		t.Fatalf("delegations page json: %s", jout)
+	}
+
+	// H8: list denials --cursor '' preserves next_cursor.
+	jout, err = runSP(t, "", listCmd(), "denials", "--cursor", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var denPage map[string]any
+	if json.Unmarshal([]byte(jout), &denPage) != nil || denPage["next_cursor"] != "den-cur-2" {
+		t.Fatalf("denials page json: %s", jout)
+	}
+}

@@ -12,56 +12,8 @@ func translateOpenAIChatToAnthropic(targetModel string, isStream bool, body []by
 	if err := json.Unmarshal(body, &doc); err != nil || doc == nil {
 		return nil, false, fmt.Errorf("JSON object required")
 	}
-	if err := checkCaseSpelling(doc,
-		"model", "messages", "tools", "tool_choice",
-		"max_completion_tokens", "max_tokens",
-		"temperature", "top_p", "stop", "stream", "stream_options",
-		"reasoning_effort", "n", "store", "parallel_tool_calls",
-		"user", "metadata", "response_format", "service_tier",
-	); err != nil {
+	if err := validateOpenAIChatHeader(doc); err != nil {
 		return nil, false, err
-	}
-	for key := range doc {
-		switch key {
-		case "model", "messages", "tools", "tool_choice",
-			"max_completion_tokens", "max_tokens",
-			"temperature", "top_p", "stop", "stream", "stream_options",
-			"reasoning_effort", "n", "store", "parallel_tool_calls",
-			"user", "metadata", "response_format":
-		default:
-			return nil, false, fmt.Errorf("unsupported OpenAI Chat field %q", key)
-		}
-	}
-
-	if rawModel := doc["model"]; rawModel != nil && !isJSONNull(rawModel) {
-		if _, err := parseString(rawModel, "model"); err != nil {
-			return nil, false, err
-		}
-	}
-	if rawStore := doc["store"]; rawStore != nil && !isJSONNull(rawStore) {
-		store, err := parseBool(rawStore, "store")
-		if err != nil {
-			return nil, false, err
-		}
-		if store {
-			return nil, false, fmt.Errorf("store=true is not supported on bridged Anthropic surfaces")
-		}
-	}
-	if rawN := doc["n"]; rawN != nil && !isJSONNull(rawN) {
-		n, err := parsePositiveInt(rawN, "n")
-		if err != nil || n != 1 {
-			return nil, false, fmt.Errorf("n must be 1")
-		}
-	}
-	if rawRF := doc["response_format"]; rawRF != nil && !isJSONNull(rawRF) {
-		var rf map[string]json.RawMessage
-		if err := json.Unmarshal(rawRF, &rf); err != nil || rf == nil {
-			return nil, false, fmt.Errorf("response_format must be an object")
-		}
-		t, err := parseString(rf["type"], "response_format.type")
-		if err != nil || t != "text" {
-			return nil, false, fmt.Errorf("unsupported response_format type %q", t)
-		}
 	}
 
 	out := map[string]any{
@@ -127,66 +79,8 @@ func translateOpenAIChatToAnthropic(targetModel string, isStream bool, body []by
 	}
 	out["max_tokens"] = maxTokens
 
-	if doc["temperature"] != nil && !isJSONNull(doc["temperature"]) {
-		t, err := parseFloatBound(doc["temperature"], "temperature", 0, 2.0)
-		if err != nil {
-			return nil, false, err
-		}
-		out["temperature"] = t
-	}
-	if doc["top_p"] != nil && !isJSONNull(doc["top_p"]) {
-		p, err := parseFloatBound(doc["top_p"], "top_p", 0, 1.0)
-		if err != nil {
-			return nil, false, err
-		}
-		out["top_p"] = p
-	}
-	if rawStop := doc["stop"]; rawStop != nil && !isJSONNull(rawStop) {
-		if s, err := parseString(rawStop, "stop"); err == nil {
-			if s != "" {
-				out["stop_sequences"] = []string{s}
-			}
-		} else {
-			var stops []string
-			if err := json.Unmarshal(rawStop, &stops); err != nil {
-				return nil, false, fmt.Errorf("stop must be a string or string array")
-			}
-			if len(stops) > 0 {
-				out["stop_sequences"] = stops
-			}
-		}
-	}
-
-	if rawEffort := doc["reasoning_effort"]; rawEffort != nil && !isJSONNull(rawEffort) {
-		rawStr, err := parseString(rawEffort, "reasoning_effort")
-		if err != nil {
-			return nil, false, err
-		}
-		var effort string
-		switch rawStr {
-		case "minimal", "low":
-			effort = "low"
-		case "medium":
-			effort = "medium"
-		case "high":
-			effort = "high"
-		case "xhigh":
-			effort = "max"
-		default:
-			return nil, false, fmt.Errorf("unsupported reasoning_effort %q", rawStr)
-		}
-		out["thinking"] = map[string]any{"type": "adaptive"}
-		out["output_config"] = map[string]any{"effort": effort}
-	}
-
-	if rawUser := doc["user"]; rawUser != nil && !isJSONNull(rawUser) {
-		u, err := parseString(rawUser, "user")
-		if err != nil {
-			return nil, false, err
-		}
-		if u != "" {
-			out["metadata"] = map[string]any{"user_id": u}
-		}
+	if err := applyOpenAIGenParams(doc, out); err != nil {
+		return nil, false, err
 	}
 
 	// Messages.
@@ -207,11 +101,143 @@ func translateOpenAIChatToAnthropic(targetModel string, isStream bool, body []by
 	}
 	out["messages"] = messages
 
-	// Tools & tool_choice.
+	if err := applyOpenAIToolsAndChoice(doc, out); err != nil {
+		return nil, false, err
+	}
+
+	encoded, err := json.Marshal(out)
+	if err != nil {
+		return nil, false, err
+	}
+	return encoded, effectiveStream, nil
+}
+
+func validateOpenAIChatHeader(doc map[string]json.RawMessage) error {
+	if err := checkCaseSpelling(doc,
+		"model", "messages", "tools", "tool_choice",
+		"max_completion_tokens", "max_tokens",
+		"temperature", "top_p", "stop", "stream", "stream_options",
+		"reasoning_effort", "n", "store", "parallel_tool_calls",
+		"user", "metadata", "response_format", "service_tier",
+	); err != nil {
+		return err
+	}
+	for key := range doc {
+		switch key {
+		case "model", "messages", "tools", "tool_choice",
+			"max_completion_tokens", "max_tokens",
+			"temperature", "top_p", "stop", "stream", "stream_options",
+			"reasoning_effort", "n", "store", "parallel_tool_calls",
+			"user", "metadata", "response_format":
+		default:
+			return fmt.Errorf("unsupported OpenAI Chat field %q", key)
+		}
+	}
+	if rawModel := doc["model"]; rawModel != nil && !isJSONNull(rawModel) {
+		if _, err := parseString(rawModel, "model"); err != nil {
+			return err
+		}
+	}
+	if rawStore := doc["store"]; rawStore != nil && !isJSONNull(rawStore) {
+		store, err := parseBool(rawStore, "store")
+		if err != nil {
+			return err
+		}
+		if store {
+			return fmt.Errorf("store=true is not supported on bridged Anthropic surfaces")
+		}
+	}
+	if rawN := doc["n"]; rawN != nil && !isJSONNull(rawN) {
+		n, err := parsePositiveInt(rawN, "n")
+		if err != nil || n != 1 {
+			return fmt.Errorf("n must be 1")
+		}
+	}
+	if rawRF := doc["response_format"]; rawRF != nil && !isJSONNull(rawRF) {
+		var rf map[string]json.RawMessage
+		if err := json.Unmarshal(rawRF, &rf); err != nil || rf == nil {
+			return fmt.Errorf("response_format must be an object")
+		}
+		t, err := parseString(rf["type"], "response_format.type")
+		if err != nil || t != "text" {
+			return fmt.Errorf("unsupported response_format type %q", t)
+		}
+	}
+	return nil
+}
+
+func applyOpenAIGenParams(doc map[string]json.RawMessage, out map[string]any) error {
+	if doc["temperature"] != nil && !isJSONNull(doc["temperature"]) {
+		t, err := parseFloatBound(doc["temperature"], "temperature", 0, 1.0)
+		if err != nil {
+			return err
+		}
+		out["temperature"] = t
+	}
+	if doc["top_p"] != nil && !isJSONNull(doc["top_p"]) {
+		p, err := parseFloatBound(doc["top_p"], "top_p", 0, 1.0)
+		if err != nil {
+			return err
+		}
+		out["top_p"] = p
+	}
+	if rawStop := doc["stop"]; rawStop != nil && !isJSONNull(rawStop) {
+		if s, err := parseString(rawStop, "stop"); err == nil {
+			if s != "" {
+				out["stop_sequences"] = []string{s}
+			}
+		} else {
+			var stops []string
+			if err := json.Unmarshal(rawStop, &stops); err != nil {
+				return fmt.Errorf("stop must be a string or string array")
+			}
+			if len(stops) > 0 {
+				out["stop_sequences"] = stops
+			}
+		}
+	}
+	if rawEffort := doc["reasoning_effort"]; rawEffort != nil && !isJSONNull(rawEffort) {
+		rawStr, err := parseString(rawEffort, "reasoning_effort")
+		if err != nil {
+			return err
+		}
+		if rawStr == "none" {
+			out["thinking"] = map[string]any{"type": "disabled"}
+		} else {
+			var effort string
+			switch rawStr {
+			case "minimal", "low":
+				effort = "low"
+			case "medium":
+				effort = "medium"
+			case "high":
+				effort = "high"
+			case "xhigh":
+				effort = "max"
+			default:
+				return fmt.Errorf("unsupported reasoning_effort %q", rawStr)
+			}
+			out["thinking"] = map[string]any{"type": "adaptive"}
+			out["output_config"] = map[string]any{"effort": effort}
+		}
+	}
+	if rawUser := doc["user"]; rawUser != nil && !isJSONNull(rawUser) {
+		u, err := parseString(rawUser, "user")
+		if err != nil {
+			return err
+		}
+		if u != "" {
+			out["metadata"] = map[string]any{"user_id": u}
+		}
+	}
+	return nil
+}
+
+func applyOpenAIToolsAndChoice(doc map[string]json.RawMessage, out map[string]any) error {
 	if rawTools := doc["tools"]; rawTools != nil && !isJSONNull(rawTools) {
 		tools, err := parseOpenAITools(rawTools)
 		if err != nil {
-			return nil, false, err
+			return err
 		}
 		if len(tools) > 0 {
 			out["tools"] = tools
@@ -222,16 +248,17 @@ func translateOpenAIChatToAnthropic(targetModel string, isStream bool, body []by
 	if rawParallel := doc["parallel_tool_calls"]; rawParallel != nil && !isJSONNull(rawParallel) {
 		p, err := parseBool(rawParallel, "parallel_tool_calls")
 		if err != nil {
-			return nil, false, err
+			return err
 		}
 		disableParallel = !p
 	}
 
 	var toolChoice map[string]any
 	if rawTC := doc["tool_choice"]; rawTC != nil && !isJSONNull(rawTC) {
+		var err error
 		toolChoice, err = parseOpenAIToolChoice(rawTC)
 		if err != nil {
-			return nil, false, err
+			return err
 		}
 	}
 	if disableParallel {
@@ -245,12 +272,7 @@ func translateOpenAIChatToAnthropic(targetModel string, isStream bool, body []by
 	if toolChoice != nil {
 		out["tool_choice"] = toolChoice
 	}
-
-	encoded, err := json.Marshal(out)
-	if err != nil {
-		return nil, false, err
-	}
-	return encoded, effectiveStream, nil
+	return nil
 }
 
 func parseOpenAITextParts(raw json.RawMessage) ([]any, string, error) {

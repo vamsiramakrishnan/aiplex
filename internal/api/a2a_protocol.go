@@ -340,6 +340,7 @@ func (h *A2AGatewayHandler) GetAgentCard(w http.ResponseWriter, r *http.Request)
 // enforcement, delegated OAuth propagation, bounded SSE streaming validation,
 // and UsageLedger PlaneA2A recording.
 func (h *A2AGatewayHandler) HandleA2A(w http.ResponseWriter, r *http.Request) {
+	w, r, _ = ensureDispatchResponseWriter(w, r)
 	if h == nil || h.deps.IsDraining != nil && h.deps.IsDraining() {
 		Error(w, r, http.StatusServiceUnavailable, "DRAINING", "server is draining")
 		return
@@ -628,6 +629,9 @@ func (h *A2AGatewayHandler) handleConnectionA2A(
 		return
 	}
 	defer resp.Body.Close()
+	if upstreamID := resp.Header.Get("X-Request-Id"); upstreamID != "" {
+		w.Header().Set(UpstreamRequestIDHeader, upstreamID)
+	}
 
 	bodyReader := usage.agentBody(resp.Body)
 	if resp.StatusCode >= 400 {

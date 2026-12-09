@@ -1,6 +1,28 @@
 import { assertCanonicalSpecification, foldWireKey } from './wire-guards.js';
 import type { CapabilityList } from "./wire.js";
 import { AiplexError } from "./errors.js";
+import type { Revision } from "./transport.js";
+
+export type { Revision };
+
+export const PLANES = ["llmplex", "mcplex", "a2aplex", "skillsplex"] as const;
+export type Plane = (typeof PLANES)[number];
+
+export const MODULE_PLANES = [
+  "llmplex",
+  "mcplex",
+  "a2aplex",
+  "skillsplex",
+  "quotaplex",
+  "identityplex",
+  "clientplex",
+] as const;
+export type ModulePlane = (typeof MODULE_PLANES)[number];
+
+export const MARKETPLACE_PLANES = ["skill", "tool", "agent", "model"] as const;
+export type MarketplacePlane = (typeof MARKETPLACE_PLANES)[number];
+
+export type ProbeStatus = "healthy" | "unhealthy" | "not_checked";
 
 function decodeError(message: string): AiplexError {
   return new AiplexError({
@@ -109,6 +131,44 @@ function reqInt(
   const val = obj[key];
   if (typeof val !== "number" || !Number.isSafeInteger(val)) {
     throw decodeError(`${context}.${key}: expected safe integer`);
+  }
+  return val;
+}
+
+const MAX_INT64 = 9223372036854775807n;
+
+export function optRevision(
+  obj: Record<string, unknown>,
+  key: string,
+  context: string,
+): Revision | null {
+  const val = obj[key];
+  if (val === undefined || val === null) {
+    return null;
+  }
+  if (typeof val === "number") {
+    if (!Number.isSafeInteger(val) || val < 0) {
+      throw decodeError(`${context}.${key}: expected non-negative revision`);
+    }
+    return val;
+  }
+  if (typeof val === "bigint") {
+    if (val < 0n || val > MAX_INT64) {
+      throw decodeError(`${context}.${key}: revision out of int64 range`);
+    }
+    return val;
+  }
+  throw decodeError(`${context}.${key}: expected revision integer`);
+}
+
+export function reqRevision(
+  obj: Record<string, unknown>,
+  key: string,
+  context: string,
+): Revision {
+  const val = optRevision(obj, key, context);
+  if (val === null) {
+    throw decodeError(`${context}.${key}: expected revision integer`);
   }
   return val;
 }
@@ -264,6 +324,7 @@ export interface Identity {
   email: string | null;
   displayName: string | null;
   groups: string[];
+  groupsKnown?: boolean | null;
   domain: string | null;
   provider: string | null;
   poolId: string | null;
@@ -285,6 +346,7 @@ export function parseIdentity(value: unknown): Identity {
     email: optString(obj, "email", "Identity"),
     displayName: optString(obj, "display_name", "Identity"),
     groups: stringList(obj, "groups", "Identity"),
+    groupsKnown: optBoolean(obj, "groups_known", "Identity"),
     domain: optString(obj, "domain", "Identity"),
     provider: optString(obj, "provider", "Identity"),
     poolId: optString(obj, "pool_id", "Identity"),
@@ -308,7 +370,7 @@ export function parseIdentity(value: unknown): Identity {
  * out. `raw` keeps every field the server sent.
  */
 export interface Whoami {
-  configurationRevision: number | null;
+  configurationRevision: Revision | null;
   identity: Identity | null;
   roles: string[];
   scopes: string[];
@@ -316,7 +378,9 @@ export interface Whoami {
   matchedBindings: string[];
   manualScopes?: string[];
   tenantId?: string | null;
+  tenantUnresolvedReason?: string | null;
   homeTenant?: string | null;
+  tokenExpiresAt?: string | null;
   tenancyMode?: string | null;
   deploymentScoped?: boolean | null;
   raw: Record<string, unknown>;
@@ -329,7 +393,7 @@ export function parseWhoami(value: unknown): Whoami {
   const obj = asObject(value, "Whoami");
   const idRaw = optObject(obj, "identity", "Whoami");
   return {
-    configurationRevision: optInt(obj, "configuration_revision", "Whoami"),
+    configurationRevision: optRevision(obj, "configuration_revision", "Whoami"),
     identity: idRaw !== null ? parseIdentity(idRaw) : null,
     roles: stringList(obj, "roles", "Whoami"),
     scopes: stringList(obj, "scopes", "Whoami"),
@@ -337,7 +401,9 @@ export function parseWhoami(value: unknown): Whoami {
     matchedBindings: stringList(obj, "matched_bindings", "Whoami"),
     manualScopes: stringList(obj, "manual_scopes", "Whoami"),
     tenantId: optString(obj, "tenant_id", "Whoami"),
+    tenantUnresolvedReason: optString(obj, "tenant_unresolved_reason", "Whoami"),
     homeTenant: optString(obj, "home_tenant", "Whoami"),
+    tokenExpiresAt: optString(obj, "token_expires_at", "Whoami"),
     tenancyMode: optString(obj, "tenancy_mode", "Whoami"),
     deploymentScoped: optBoolean(obj, "deployment_scoped", "Whoami"),
     raw: obj,
@@ -590,7 +656,7 @@ export interface AccessPointRecord {
   tenantId: string | null;
   kind: string | null;
   id: string;
-  revision: number;
+  revision: Revision;
   spec: AccessPointSpec;
   raw: Record<string, unknown>;
 }
@@ -605,7 +671,7 @@ export function parseAccessPointRecord(value: unknown): AccessPointRecord {
     tenantId: optString(obj, "tenant_id", "AccessPointRecord"),
     kind: optString(obj, "kind", "AccessPointRecord"),
     id: reqString(obj, "id", "AccessPointRecord"),
-    revision: reqInt(obj, "revision", "AccessPointRecord"),
+    revision: reqRevision(obj, "revision", "AccessPointRecord"),
     spec: parseAccessPointSpec(specObj),
     raw: obj,
   };
@@ -666,6 +732,7 @@ export interface ConnectConfig {
   models: ConnectModel[];
   mcpUrl: string | null;
   mcpCatalogUrl: string | null;
+  skillsUrl?: string | null;
   auth: Record<string, unknown> | null;
   snippets: ConnectSnippet[];
   notes: string[];
@@ -701,6 +768,7 @@ export function parseConnectConfig(value: unknown): ConnectConfig {
     models,
     mcpUrl: optString(obj, "mcp_url", "ConnectConfig"),
     mcpCatalogUrl: optString(obj, "mcp_catalog_url", "ConnectConfig"),
+    skillsUrl: optString(obj, "skills_url", "ConnectConfig"),
     auth: optObject(obj, "auth", "ConnectConfig"),
     snippets,
     notes: stringList(obj, "notes", "ConnectConfig"),
@@ -709,7 +777,7 @@ export function parseConnectConfig(value: unknown): ConnectConfig {
 }
 
 /**
- * Token counters on a usage record. Unknown counters are `null`, never `0`.
+ * Token and unit counters on a usage record. Unknown counters are `null`, never `0`.
  */
 export interface UsageCounters {
   inputTokens: number | null;
@@ -718,6 +786,17 @@ export interface UsageCounters {
   cacheWriteTokens: number | null;
   reasoningTokens: number | null;
   totalTokens: number | null;
+  inputTextTokens?: number | null;
+  inputAudioTokens?: number | null;
+  inputImageTokens?: number | null;
+  inputVideoTokens?: number | null;
+  outputTextTokens?: number | null;
+  outputAudioTokens?: number | null;
+  outputImageTokens?: number | null;
+  audioInputMilliseconds?: number | null;
+  voiceSessionMilliseconds?: number | null;
+  videoOutputMilliseconds?: number | null;
+  generatedImages?: number | null;
   /**
    * Parts of cacheWriteTokens written with each TTL (subsets, never added to
    * it): 5m and 1h for Anthropic and Bedrock, 30m and 12h for OpenAI.
@@ -747,6 +826,17 @@ export function parseUsageCounters(value: unknown): UsageCounters {
     cacheWriteTokens: optInt(obj, "cache_write_tokens", "UsageCounters"),
     reasoningTokens: optInt(obj, "reasoning_tokens", "UsageCounters"),
     totalTokens: optInt(obj, "total_tokens", "UsageCounters"),
+    inputTextTokens: optInt(obj, "input_text_tokens", "UsageCounters"),
+    inputAudioTokens: optInt(obj, "input_audio_tokens", "UsageCounters"),
+    inputImageTokens: optInt(obj, "input_image_tokens", "UsageCounters"),
+    inputVideoTokens: optInt(obj, "input_video_tokens", "UsageCounters"),
+    outputTextTokens: optInt(obj, "output_text_tokens", "UsageCounters"),
+    outputAudioTokens: optInt(obj, "output_audio_tokens", "UsageCounters"),
+    outputImageTokens: optInt(obj, "output_image_tokens", "UsageCounters"),
+    audioInputMilliseconds: optInt(obj, "audio_input_milliseconds", "UsageCounters"),
+    voiceSessionMilliseconds: optInt(obj, "voice_session_milliseconds", "UsageCounters"),
+    videoOutputMilliseconds: optInt(obj, "video_output_milliseconds", "UsageCounters"),
+    generatedImages: optInt(obj, "generated_images", "UsageCounters"),
     cacheWrite5mTokens: optInt(obj, "cache_write_5m_tokens", "UsageCounters"),
     cacheWrite1hTokens: optInt(obj, "cache_write_1h_tokens", "UsageCounters"),
     cacheWrite30mTokens: optInt(obj, "cache_write_30m_tokens", "UsageCounters"),
@@ -816,6 +906,7 @@ export interface CostTotal {
   amountMinor: string | null;
   scale: number | null;
   amountDecimal: string | null;
+  exact?: string | null;
   records: number | null;
   raw: Record<string, unknown>;
 }
@@ -847,6 +938,7 @@ export function parseCostTotal(value: unknown): CostTotal {
     amountMinor,
     scale,
     amountDecimal,
+    exact: basis === "unknown" ? null : optString(obj, "exact", "CostTotal"),
     records,
     raw: obj,
   };
@@ -1182,20 +1274,39 @@ export function parseUsageRecordPage(value: unknown): UsageRecordPage {
  */
 export interface UsageSummaryGroup {
   key: Record<string, string | null>;
+  labels?: Record<string, string>;
+  bucketStart?: string | null;
   records: number | null;
   requests: number | null;
   errors: number | null;
   denied: number | null;
   unknownStatus: number | null;
+  distinctPrincipals?: number | null;
+  distinctWorkforceUsers?: number | null;
+  distinctActors?: number | null;
+  distinctGroups?: number | null;
+  successRate?: number | null;
+  p50LatencyMs?: number | null;
+  p95LatencyMs?: number | null;
   unknownUsageRecords: number | null;
+  boundedUsageRecords?: number | null;
+  lowerBoundRecords?: number | null;
+  ambiguousUsageRecords?: number | null;
+  partialUsageRecords?: number | null;
   unknownCostRecords: number | null;
   tokens: Record<string, number>;
   tokensUnknown: Record<string, number>;
+  modalityTokens?: Record<string, number>;
+  units?: Record<string, number>;
+  unitRecords?: Record<string, number>;
+  batchRecords?: number | null;
   cost: CostTotal[];
   /** Present when the summary asked for feedback. */
   feedback: FeedbackTotals | null;
   /** Answers served from the response cache (cost basis "cached"); not provider usage, not unknown cost. */
   cachedResponseRecords: number | null;
+  cacheHitRatio?: number | null;
+  uncachedInputTokens?: number | null;
   raw: Record<string, unknown>;
 }
 
@@ -1206,16 +1317,29 @@ export function parseUsageSummaryGroup(value: unknown): UsageSummaryGroup {
   const obj = asObject(value, "UsageSummaryGroup");
   return {
     key: nullableStringMap(obj, "key", "UsageSummaryGroup"),
+    labels: stringMap(obj, "labels", "UsageSummaryGroup"),
+    bucketStart: optString(obj, "bucket_start", "UsageSummaryGroup"),
     records: optInt(obj, "records", "UsageSummaryGroup"),
     requests: optInt(obj, "requests", "UsageSummaryGroup"),
     errors: optInt(obj, "errors", "UsageSummaryGroup"),
     denied: optInt(obj, "denied", "UsageSummaryGroup"),
     unknownStatus: optInt(obj, "unknown_status", "UsageSummaryGroup"),
+    distinctPrincipals: optInt(obj, "distinct_principals", "UsageSummaryGroup"),
+    distinctWorkforceUsers: optInt(obj, "distinct_workforce_users", "UsageSummaryGroup"),
+    distinctActors: optInt(obj, "distinct_actors", "UsageSummaryGroup"),
+    distinctGroups: optInt(obj, "distinct_groups", "UsageSummaryGroup"),
+    successRate: optNumber(obj, "success_rate", "UsageSummaryGroup"),
+    p50LatencyMs: optInt(obj, "p50_latency_ms", "UsageSummaryGroup"),
+    p95LatencyMs: optInt(obj, "p95_latency_ms", "UsageSummaryGroup"),
     unknownUsageRecords: optInt(
       obj,
       "unknown_usage_records",
       "UsageSummaryGroup",
     ),
+    boundedUsageRecords: optInt(obj, "bounded_usage_records", "UsageSummaryGroup"),
+    lowerBoundRecords: optInt(obj, "lower_bound_records", "UsageSummaryGroup"),
+    ambiguousUsageRecords: optInt(obj, "ambiguous_usage_records", "UsageSummaryGroup"),
+    partialUsageRecords: optInt(obj, "partial_usage_records", "UsageSummaryGroup"),
     unknownCostRecords: optInt(
       obj,
       "unknown_cost_records",
@@ -1223,14 +1347,28 @@ export function parseUsageSummaryGroup(value: unknown): UsageSummaryGroup {
     ),
     tokens: intMap(obj, "tokens", "UsageSummaryGroup"),
     tokensUnknown: intMap(obj, "tokens_unknown", "UsageSummaryGroup"),
+    modalityTokens: intMap(obj, "modality_tokens", "UsageSummaryGroup"),
+    units: intMap(obj, "units", "UsageSummaryGroup"),
+    unitRecords: intMap(obj, "unit_records", "UsageSummaryGroup"),
+    batchRecords: optInt(obj, "batch_records", "UsageSummaryGroup"),
     cost: parseCostTotalList(obj, "cost", "UsageSummaryGroup"),
     feedback:
       optObject(obj, "feedback", "UsageSummaryGroup") !== null
         ? parseFeedbackTotals(obj["feedback"])
         : null,
     cachedResponseRecords: optInt(obj, "cached_response_records", "UsageSummaryGroup"),
+    cacheHitRatio: optNumber(obj, "cache_hit_ratio", "UsageSummaryGroup"),
+    uncachedInputTokens: optInt(obj, "uncached_input_tokens", "UsageSummaryGroup"),
     raw: obj,
   };
+}
+
+/**
+ * Ledger write-completeness metadata returned on {@link UsageSummary}.
+ */
+export interface UsageCompleteness {
+  complete: boolean;
+  knownWriteFailures: number;
 }
 
 /**
@@ -1238,12 +1376,14 @@ export function parseUsageSummaryGroup(value: unknown): UsageSummaryGroup {
  */
 export interface UsageSummary {
   groupBy: string[];
+  bucket?: string | null;
   groups: UsageSummaryGroup[];
   recordsScanned: number | null;
   recordsExamined?: number | null;
   pagesRead?: number | null;
   scanLimitReason?: string | null;
   truncated: boolean | null;
+  completeness?: UsageCompleteness | null;
   /** True when managed and reported records are separate groups. */
   sourceSplit: boolean | null;
   /** Reported records left out because they describe a request that has a managed record; null when the server omitted it (zero is omitted). */
@@ -1266,14 +1406,28 @@ export function parseUsageSummary(value: unknown): UsageSummary {
     }
     groups = groupsVal.map((g) => parseUsageSummaryGroup(g));
   }
+  const compObj = optObject(obj, "completeness", "UsageSummary");
+  let completeness: UsageCompleteness | null = null;
+  if (compObj !== null) {
+    const complete = optBoolean(compObj, "complete", "UsageSummary.completeness");
+    if (complete === null) {
+      throw decodeError("UsageSummary.completeness.complete: expected boolean");
+    }
+    completeness = {
+      complete,
+      knownWriteFailures: reqInt(compObj, "known_write_failures", "UsageSummary.completeness"),
+    };
+  }
   return {
     groupBy: stringList(obj, "group_by", "UsageSummary"),
+    bucket: optString(obj, "bucket", "UsageSummary"),
     groups,
     recordsScanned: optInt(obj, "records_scanned", "UsageSummary"),
     recordsExamined: optInt(obj, "records_examined", "UsageSummary"),
     pagesRead: optInt(obj, "pages_read", "UsageSummary"),
     scanLimitReason: optString(obj, "scan_limit_reason", "UsageSummary"),
     truncated: optBoolean(obj, "truncated", "UsageSummary"),
+    completeness,
     sourceSplit: optBoolean(obj, "source_split", "UsageSummary"),
     excludedCorrelatedReported: optInt(
       obj,
@@ -1295,8 +1449,14 @@ export interface UsageTotals {
   denied: number | null;
   tokens: Record<string, number>;
   tokensUnknown: Record<string, number>;
+  modalityTokens?: Record<string, number>;
+  units?: Record<string, number>;
   cost: CostTotal[];
   unknownCostRecords: number | null;
+  boundedUsageRecords?: number | null;
+  lowerBoundRecords?: number | null;
+  ambiguousUsageRecords?: number | null;
+  partialUsageRecords?: number | null;
   raw: Record<string, unknown>;
 }
 
@@ -1312,8 +1472,14 @@ export function parseUsageTotals(value: unknown): UsageTotals {
     denied: optInt(obj, "denied", "UsageTotals"),
     tokens: intMap(obj, "tokens", "UsageTotals"),
     tokensUnknown: intMap(obj, "tokens_unknown", "UsageTotals"),
+    modalityTokens: intMap(obj, "modality_tokens", "UsageTotals"),
+    units: intMap(obj, "units", "UsageTotals"),
     cost: parseCostTotalList(obj, "cost", "UsageTotals"),
     unknownCostRecords: optInt(obj, "unknown_cost_records", "UsageTotals"),
+    boundedUsageRecords: optInt(obj, "bounded_usage_records", "UsageTotals"),
+    lowerBoundRecords: optInt(obj, "lower_bound_records", "UsageTotals"),
+    ambiguousUsageRecords: optInt(obj, "ambiguous_usage_records", "UsageTotals"),
+    partialUsageRecords: optInt(obj, "partial_usage_records", "UsageTotals"),
     raw: obj,
   };
 }
@@ -1472,7 +1638,7 @@ export function toWireModelPrice(price: ModelPrice): Record<string, unknown> {
  */
 export interface ModelPriceRecord {
   id: string;
-  revision: number;
+  revision: Revision;
   tenantId: string | null;
   kind: string | null;
   price: ModelPrice;
@@ -1487,7 +1653,7 @@ export function parseModelPriceRecord(value: unknown): ModelPriceRecord {
   const specObj = asObject(obj["spec"], "ModelPriceRecord.spec");
   return {
     id: reqString(obj, "id", "ModelPriceRecord"),
-    revision: reqInt(obj, "revision", "ModelPriceRecord"),
+    revision: reqRevision(obj, "revision", "ModelPriceRecord"),
     tenantId: optString(obj, "tenant_id", "ModelPriceRecord"),
     kind: optString(obj, "kind", "ModelPriceRecord"),
     price: parseModelPrice(specObj),
@@ -1500,7 +1666,7 @@ export function parseModelPriceRecord(value: unknown): ModelPriceRecord {
  */
 export interface ModelSurface {
   id: string;
-  revision: number;
+  revision: Revision;
   tenantId: string | null;
   kind: string | null;
   protocol: string | null;
@@ -1523,7 +1689,7 @@ export function parseModelSurface(value: unknown): ModelSurface {
       : null;
   return {
     id: reqString(obj, "id", "ModelSurface"),
-    revision: reqInt(obj, "revision", "ModelSurface"),
+    revision: reqRevision(obj, "revision", "ModelSurface"),
     tenantId: optString(obj, "tenant_id", "ModelSurface"),
     kind: optString(obj, "kind", "ModelSurface"),
     protocol:
@@ -1547,36 +1713,46 @@ export function parseModelSurface(value: unknown): ModelSurface {
  */
 export interface ToolConnection {
   id: string;
-  revision: number;
+  revision: Revision;
   tenantId: string | null;
   kind: string | null;
   resourceUrl: string | null;
+  issuer?: string | null;
+  clientRegistrationRef?: string | null;
+  client?: Record<string, unknown> | null;
+  networkProfileRef?: string | null;
+  schemaPin?: Record<string, unknown> | null;
+  provenance?: Record<string, unknown> | null;
   authType: string | null;
   allowedTools: string[];
+  executionId?: string | null;
+  executionProtocolVersion?: string | null;
+  executionMode?: string | null;
+  maxResponseBytes?: number | null;
+  maxDurationSeconds?: number | null;
   raw: Record<string, unknown>;
 }
 
 /**
- * Parses a {@link ToolConnection}.
+ * Parses a {@link ToolConnection}. Supports both envelope (`spec`) and flat {@link ToolConnectionRecord} shapes.
  */
 export function parseToolConnection(value: unknown): ToolConnection {
   const obj = asObject(value, "ToolConnection");
-  const specObj = optObject(obj, "spec", "ToolConnection");
-  const authObj =
-    specObj !== null ? optObject(specObj, "auth", "ToolConnection.spec") : null;
-  const execObj =
-    specObj !== null
-      ? optObject(specObj, "execution", "ToolConnection.spec")
-      : null;
+  const specObj = optObject(obj, "spec", "ToolConnection") ?? obj;
+  const authObj = optObject(specObj, "auth", "ToolConnection.spec");
+  const execObj = optObject(specObj, "execution", "ToolConnection.spec");
   return {
     id: reqString(obj, "id", "ToolConnection"),
-    revision: reqInt(obj, "revision", "ToolConnection"),
+    revision: reqRevision(obj, "revision", "ToolConnection"),
     tenantId: optString(obj, "tenant_id", "ToolConnection"),
     kind: optString(obj, "kind", "ToolConnection"),
-    resourceUrl:
-      specObj !== null
-        ? optString(specObj, "resource_url", "ToolConnection.spec")
-        : null,
+    resourceUrl: optString(specObj, "resource_url", "ToolConnection.spec"),
+    issuer: optString(specObj, "issuer", "ToolConnection.spec"),
+    clientRegistrationRef: optString(specObj, "client_registration_ref", "ToolConnection.spec"),
+    client: optObject(specObj, "client", "ToolConnection.spec"),
+    networkProfileRef: optString(specObj, "network_profile_ref", "ToolConnection.spec"),
+    schemaPin: optObject(specObj, "schema_pin", "ToolConnection.spec"),
+    provenance: optObject(specObj, "provenance", "ToolConnection.spec"),
     authType:
       authObj !== null
         ? optString(authObj, "type", "ToolConnection.spec.auth")
@@ -1585,6 +1761,14 @@ export function parseToolConnection(value: unknown): ToolConnection {
       execObj !== null
         ? stringList(execObj, "allowed_tools", "ToolConnection.spec.execution")
         : [],
+    executionId: execObj !== null ? optString(execObj, "id", "ToolConnection.spec.execution") : null,
+    executionProtocolVersion:
+      execObj !== null ? optString(execObj, "protocol_version", "ToolConnection.spec.execution") : null,
+    executionMode: execObj !== null ? optString(execObj, "mode", "ToolConnection.spec.execution") : null,
+    maxResponseBytes:
+      execObj !== null ? optInt(execObj, "max_response_bytes", "ToolConnection.spec.execution") : null,
+    maxDurationSeconds:
+      execObj !== null ? optInt(execObj, "max_duration_seconds", "ToolConnection.spec.execution") : null,
     raw: obj,
   };
 }
@@ -1596,6 +1780,7 @@ export interface OverviewAccessPointSummary {
   id: string;
   displayName: string | null;
   callerKinds: string[];
+  qosClass?: string | null;
   counts: Record<string, number>;
   quotaCoverageState: string | null;
   quotaCoverageDetail: string | null;
@@ -1622,6 +1807,7 @@ export function parseOverviewAccessPointSummary(
       "caller_kinds",
       "OverviewAccessPointSummary",
     ),
+    qosClass: optString(obj, "qos_class", "OverviewAccessPointSummary"),
     counts: intMap(obj, "counts", "OverviewAccessPointSummary"),
     quotaCoverageState:
       qcObj !== null
@@ -1649,6 +1835,7 @@ export function parseOverviewAccessPointSummary(
 export interface OverviewAccessPointPage {
   accessPoints: OverviewAccessPointSummary[];
   nextCursor: string | null;
+  skippedInvalid?: number | null;
   raw: Record<string, unknown>;
 }
 
@@ -1670,6 +1857,7 @@ export function parseOverviewAccessPointPage(
   return {
     accessPoints,
     nextCursor: optString(obj, "next_cursor", "OverviewAccessPointPage"),
+    skippedInvalid: optInt(obj, "skipped_invalid", "OverviewAccessPointPage"),
     raw: obj,
   };
 }
@@ -1680,7 +1868,7 @@ export function parseOverviewAccessPointPage(
 export interface OverviewAccessPointDetail {
   id: string;
   displayName: string | null;
-  revision: number | null;
+  revision: Revision | null;
   since: string | null;
   usageAvailable: boolean | null;
   usageTruncated: boolean | null;
@@ -1724,7 +1912,7 @@ export function parseOverviewAccessPointDetail(
   return {
     id,
     displayName,
-    revision: optInt(obj, "revision", "OverviewAccessPointDetail"),
+    revision: optRevision(obj, "revision", "OverviewAccessPointDetail"),
     since: optString(obj, "since", "OverviewAccessPointDetail"),
     usageAvailable,
     usageTruncated,
@@ -1743,6 +1931,7 @@ export interface OverviewSubject {
   identity: Record<string, unknown> | null;
   accessPoints: string[];
   lastSeen: string | null;
+  lastSeenState?: string | null;
   knownFrom: string[];
   usage: UsageTotals | null;
   raw: Record<string, unknown>;
@@ -1761,6 +1950,7 @@ export function parseOverviewSubject(value: unknown): OverviewSubject {
     identity: optObject(obj, "identity", "OverviewSubject"),
     accessPoints: stringList(obj, "access_points", "OverviewSubject"),
     lastSeen: optString(obj, "last_seen", "OverviewSubject"),
+    lastSeenState: optString(obj, "last_seen_state", "OverviewSubject"),
     knownFrom: stringList(obj, "known_from", "OverviewSubject"),
     usage: usageObj !== null ? parseUsageTotals(usageObj) : null,
     raw: obj,
@@ -1814,10 +2004,15 @@ export function parseOverviewSubjectPage(value: unknown): OverviewSubjectPage {
 export interface OverviewSubjectDetail {
   kind: string;
   id: string;
+  displayName?: string | null;
   identity: Record<string, unknown> | null;
+  aliases?: string[];
+  identityBindings?: Record<string, unknown>[];
+  userIdentityProviders?: Record<string, unknown>[];
   accessPoints: Record<string, unknown>[];
   since: string | null;
   lastSeen: string | null;
+  lastSeenState?: string | null;
   usage: UsageTotals | null;
   notes: string[];
   knownFrom: string[];
@@ -1835,10 +2030,15 @@ export function parseOverviewSubjectDetail(
   return {
     kind: reqString(obj, "kind", "OverviewSubjectDetail"),
     id: reqString(obj, "id", "OverviewSubjectDetail"),
+    displayName: optString(obj, "display_name", "OverviewSubjectDetail"),
     identity: optObject(obj, "identity", "OverviewSubjectDetail"),
+    aliases: stringList(obj, "aliases", "OverviewSubjectDetail"),
+    identityBindings: objectList(obj, "identity_bindings", "OverviewSubjectDetail"),
+    userIdentityProviders: objectList(obj, "user_identity_providers", "OverviewSubjectDetail"),
     accessPoints: objectList(obj, "access_points", "OverviewSubjectDetail"),
     since: optString(obj, "since", "OverviewSubjectDetail"),
     lastSeen: optString(obj, "last_seen", "OverviewSubjectDetail"),
+    lastSeenState: optString(obj, "last_seen_state", "OverviewSubjectDetail"),
     usage: usageObj !== null ? parseUsageTotals(usageObj) : null,
     notes: stringList(obj, "notes", "OverviewSubjectDetail"),
     knownFrom: stringList(obj, "known_from", "OverviewSubjectDetail"),
@@ -1864,6 +2064,22 @@ export function parseList<T>(
  * A budget's counters in its current window. Amounts are exact decimal
  * strings. Operator-only fields are null or empty for a member: unknown, not zero.
  */
+export interface BudgetWindowStatus {
+  id: string;
+  limit: string;
+  spent: string;
+  reserved: string;
+  remaining: string;
+  overLimit: boolean;
+  windowStart: string | null;
+  windowEnd: string | null;
+  raw: Record<string, unknown>;
+}
+
+/**
+ * A budget's counters in its current window. Amounts are exact decimal
+ * strings. Operator-only fields are null or empty for a member: unknown, not zero.
+ */
 export interface BudgetStatus {
   id: string;
   displayName: string | null;
@@ -1877,10 +2093,21 @@ export interface BudgetStatus {
   overLimit: boolean;
   windowStart: string | null;
   windowEnd: string | null;
+  windows?: BudgetWindowStatus[];
+  partition?: string | null;
+  scopeKey?: string | null;
+  includeToolCalls?: boolean | null;
+  includeAgentCalls?: boolean | null;
+  includeSkillCalls?: boolean | null;
+  overrideGroup?: string | null;
+  precedence?: number | null;
   unknownCostRequests: number | null;
+  onUnknownCost?: string | null;
+  thresholds?: number[] | null;
   thresholdEvents: Array<Record<string, unknown>>;
   children: Array<Record<string, unknown>>;
   topSpenders: Array<Record<string, unknown>>;
+  notes?: string[];
   raw: Record<string, unknown>;
 }
 
@@ -1891,9 +2118,43 @@ function budgetObjectList(obj: Record<string, unknown>, key: string): Array<Reco
     : [];
 }
 
+function optIntList(obj: Record<string, unknown>, key: string, ctx: string): number[] | null {
+  const val = obj[key];
+  if (val === undefined || val === null) {
+    return null;
+  }
+  if (!Array.isArray(val)) {
+    throw decodeError(`${ctx}.${key}: expected array`);
+  }
+  const out: number[] = [];
+  for (let i = 0; i < val.length; i++) {
+    const item = val[i];
+    if (typeof item !== "number" || !Number.isSafeInteger(item)) {
+      throw decodeError(`${ctx}.${key}[${i}]: expected safe integer`);
+    }
+    out.push(item);
+  }
+  return out;
+}
+
 export function parseBudgetStatus(data: unknown): BudgetStatus {
   const obj = asObject(data, "BudgetStatus");
   const window = optObject(obj, "window", "BudgetStatus") ?? {};
+  const windows = budgetObjectList(obj, "windows").map((w, i) => {
+    const c = `BudgetStatus.windows[${i}]`;
+    const ww = optObject(w, "window", c) ?? {};
+    return {
+      id: reqString(w, "id", c),
+      limit: reqString(w, "limit", c),
+      spent: reqString(w, "spent", c),
+      reserved: reqString(w, "reserved", c),
+      remaining: reqString(w, "remaining", c),
+      overLimit: optBoolean(w, "over_limit", c) === true,
+      windowStart: optString(ww, "start", `${c}.window`),
+      windowEnd: optString(ww, "end", `${c}.window`),
+      raw: w,
+    };
+  });
   return {
     id: reqString(obj, "id", "BudgetStatus"),
     displayName: optString(obj, "display_name", "BudgetStatus"),
@@ -1907,10 +2168,21 @@ export function parseBudgetStatus(data: unknown): BudgetStatus {
     overLimit: optBoolean(obj, "over_limit", "BudgetStatus") === true,
     windowStart: optString(window, "start", "BudgetStatus.window"),
     windowEnd: optString(window, "end", "BudgetStatus.window"),
+    windows,
+    partition: optString(obj, "partition", "BudgetStatus"),
+    scopeKey: optString(obj, "scope_key", "BudgetStatus"),
+    includeToolCalls: optBoolean(obj, "include_tool_calls", "BudgetStatus"),
+    includeAgentCalls: optBoolean(obj, "include_agent_calls", "BudgetStatus"),
+    includeSkillCalls: optBoolean(obj, "include_skill_calls", "BudgetStatus"),
+    overrideGroup: optString(obj, "override_group", "BudgetStatus"),
+    precedence: optInt(obj, "precedence", "BudgetStatus"),
     unknownCostRequests: optInt(obj, "unknown_cost_requests", "BudgetStatus"),
+    onUnknownCost: optString(obj, "on_unknown_cost", "BudgetStatus"),
+    thresholds: optIntList(obj, "thresholds", "BudgetStatus"),
     thresholdEvents: budgetObjectList(obj, "threshold_events"),
     children: budgetObjectList(obj, "children"),
     topSpenders: budgetObjectList(obj, "top_spenders"),
+    notes: stringList(obj, "notes", "BudgetStatus"),
     raw: obj,
   };
 }
@@ -1918,9 +2190,11 @@ export function parseBudgetStatus(data: unknown): BudgetStatus {
 export {
   asObject,
   decodeError,
+  intMap,
   objectList,
   optBoolean,
   optInt,
+  optNumber,
   optObject,
   optString,
   reqInt,

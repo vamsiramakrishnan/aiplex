@@ -16,6 +16,10 @@ func RunsTestCaller(access *models.ResolvedAccess, development bool) func(http.H
 			ctx := context.WithValue(r.Context(), keyDevelopment, development)
 			if access != nil {
 				ctx = context.WithValue(ctx, keyWIFAccess, access)
+				if access.Identity.Email != "" || access.Identity.Subject != "" || access.Identity.PrincipalID != "" {
+					cp := access.Identity
+					ctx = context.WithValue(ctx, keyWIFIdentity, &cp)
+				}
 			}
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})

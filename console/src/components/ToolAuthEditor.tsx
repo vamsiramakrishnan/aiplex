@@ -4,6 +4,7 @@ import {
   applySelection,
   hasManagedExecution,
   isRevisionConflict,
+  isRevisionRequired,
   putToolConnection,
   validateAuthValues,
   valuesFromAuth,
@@ -12,6 +13,8 @@ import {
   type ToolAuthField,
   type ToolConnectionRecord,
 } from '../api/toolAuth'
+import { describeApiError } from '../api/errors'
+import { RevisionConflictNotice } from './RevisionConflictNotice'
 import { Button, Field, Notice, Panel, Section, checkboxClass, selectClass, textareaClass, inputClass } from './ui'
 
 interface Props {
@@ -69,7 +72,8 @@ export default function ToolAuthEditor({ record, catalog, onSaved, onReload, onC
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [saving, setSaving] = useState(false)
   const [failure, setFailure] = useState<string | null>(null)
-  const [conflict, setConflict] = useState(false)
+  const [conflictError, setConflictError] = useState<unknown>(null)
+  const conflict = conflictError !== null
   const [reloading, setReloading] = useState(false)
 
   const selected = catalog.types.find((t) => t.type === authType)
@@ -93,8 +97,8 @@ export default function ToolAuthEditor({ record, catalog, onSaved, onReload, onC
       const next = applySelection(spec, catalog, { authType, values, allow, deny, readOnly })
       onSaved(await putToolConnection(record.id, next, record.revision))
     } catch (e) {
-      if (isRevisionConflict(e)) setConflict(true)
-      else setFailure(e instanceof Error ? `${e.message}${(e as { code?: string }).code ? ` (code ${(e as { code?: string }).code})` : ''}` : 'Could not save the connection')
+      if (isRevisionConflict(e) || isRevisionRequired(e)) setConflictError(e)
+      else setFailure(describeApiError(e).summary || 'Could not save the connection')
     } finally {
       setSaving(false)
     }
@@ -102,8 +106,8 @@ export default function ToolAuthEditor({ record, catalog, onSaved, onReload, onC
 
   const reload = async () => {
     setReloading(true)
-    try { await onReload() } catch (e) {
-      setFailure(e instanceof Error ? e.message : 'Could not reload the connection')
+    try { setConflictError(null); await onReload() } catch (e) {
+      setFailure(describeApiError(e).summary || 'Could not reload the connection')
     } finally { setReloading(false) }
   }
 
@@ -113,11 +117,7 @@ export default function ToolAuthEditor({ record, catalog, onSaved, onReload, onC
         <Section as="div" level={3} title={`Auth and tool policy: ${record.id}`} description={`Revision ${record.revision}`} />
 
         {conflict && (
-          <Notice tone="warning" role="alert" className="space-y-2">
-            <p className="font-medium">This connection was changed by someone else.</p>
-            <p>Your edits were not saved. Reload the latest version, then review it and make your changes again.</p>
-            <Button onClick={reload} disabled={reloading}>{reloading ? 'Reloading…' : 'Reload latest version'}</Button>
-          </Notice>
+          <RevisionConflictNotice error={conflictError} onReload={() => void reload()} loading={reloading} resource={record.id} />
         )}
         {failure && <Notice tone="denied" role="alert">Could not save: {failure}</Notice>}
 

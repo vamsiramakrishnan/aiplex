@@ -13,7 +13,12 @@ const maxDepth = Math.max(1, Number(args.depth ?? 3))
 const maxActions = Math.max(10, Number(args['max-actions'] ?? 80))
 
 const destructiveRe = /\b(delete|remove|revoke|suspend|sign out|signout|logout|reset|confirm)\b/i
-const badUnknownRe = /\bNaN\b|\bundefined\b|\[object Object\]|\$0\.00\b/
+const badUnknownRe = /\bNaN\b|\bundefined\b|\[object Object\]|\$0\.00\b|\bInvalid Date\b/
+const SEED_ROUTES = {
+  admin: ['/marketplace', '/identity/users', '/identity/oauth-profiles', '/identity/agents', '/skillsplex', '/a2aplex', '/mcplex', '/quotaplex/budgets', '/quotaplex/organization', '/clientplex', '/access-points'],
+  deployer: ['/marketplace', '/identity/users', '/skillsplex', '/a2aplex', '/mcplex', '/quotaplex/budgets', '/clientplex', '/access-points'],
+  norole: ['/overview', '/marketplace', '/usage', '/access-points'],
+}
 
 const report = new Report()
 const browser = await chromium.launch()
@@ -61,7 +66,7 @@ function checkPage(role, route, s) {
   return s.page.textContent('main').then((text) => {
     const clean = (text ?? '').trim()
     const bad = badUnknownRe.exec(clean)
-    report.ok(`${role} ${route}: main renders without NaN/undefined/$0.00`, !bad, bad ? `matched ${bad[0]} in ${clean.slice(0, 160)}` : '')
+    report.ok(`${role} ${route}: main renders without NaN/undefined/$0.00/Invalid Date`, !bad, bad ? `matched ${bad[0]} in ${clean.slice(0, 160)}` : '')
   })
 }
 
@@ -102,6 +107,10 @@ for (const [role, token] of [['admin', h.admin_token], ['deployer', h.deployer_t
   await settle(page, 400)
   await checkPage(role, '/', s)
   visitedStates.add('/')
+
+  for (const seedRoute of SEED_ROUTES[role] ?? []) {
+    queue.push({ route: '/', control: { key: `href:${seedRoute}`, label: seedRoute, href: seedRoute, inNav: false, isTab: false }, depth: 1 })
+  }
 
   const initialControls = await collectControls(page, base)
   for (const c of initialControls) {

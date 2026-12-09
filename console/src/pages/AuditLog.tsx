@@ -1,9 +1,11 @@
 import { Fragment, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { exportAuditNDJSON, listAuditEvents, type AuditEvent, type AuditFilter } from '../api/audit'
-import { ErrorNotice, isForbidden } from '../components/Forbidden'
+import { parseAuditExportNDJSON } from '../api/auditExport'
+import { describeApiError } from '../api/errors'
+import { ErrorNotice } from '../components/Forbidden'
 import {
-  Button, Code, DescriptionList, EmptyState, Field, FilterBar, LoadError, Loading, Page, PageHeader, Section,
+  Button, Code, DescriptionList, EmptyState, Field, FilterBar, Loading, Page, PageHeader, Section,
   Notice, Pager, StatusBadge, Table, Td, Th, Time, inputClass, selectClass, type Tone,
   ReloadButton,
 } from '../components/ui'
@@ -42,7 +44,7 @@ export default function AuditLog() {
   const [cursors, setCursors] = useState<string[]>([])
   const [expanded, setExpanded] = useState<string | null>(null)
   const [exporting, setExporting] = useState(false)
-  const [exportResult, setExportResult] = useState<{ ok: boolean; text: string } | null>(null)
+  const [exportResult, setExportResult] = useState<{ tone: Tone; text: string } | null>(null)
 
   const query = useQuery({
     queryKey: ['audit-events', filter],
@@ -55,6 +57,16 @@ export default function AuditLog() {
     setExportResult(null)
     try {
       const ndjson = await exportAuditNDJSON({ ...filter, cursor: undefined, limit: undefined })
+      const parsed = parseAuditExportNDJSON(ndjson)
+      if (parsed.status === 'error') {
+        const detail = parsed.trailer?.error || 'audit store read failed'
+        const cursorHint = parsed.trailer?.next_cursor ? ` (resume cursor: ${parsed.trailer.next_cursor})` : ''
+        setExportResult({
+          tone: 'denied',
+          text: `SIEM audit export failed after ${parsed.trailer?.events ?? parsed.events.length} event(s): ${detail}${cursorHint}.`,
+        })
+        return
+      }
       const blob = new Blob([ndjson], { type: 'application/x-ndjson' })
       const url = URL.createObjectURL(blob)
       const a = document.createElement('a')
@@ -62,9 +74,25 @@ export default function AuditLog() {
       a.download = `aiplex-audit-${new Date().toISOString().slice(0, 10)}.ndjson`
       a.click()
       URL.revokeObjectURL(url)
-      setExportResult({ ok: true, text: 'Exported SIEM audit log (NDJSON).' })
+      if (parsed.status === 'truncated' && parsed.trailer) {
+        const cursorHint = parsed.trailer.next_cursor ? ` Resume from cursor ${parsed.trailer.next_cursor}.` : ''
+        setExportResult({
+          tone: 'warning',
+          text: `SIEM audit export truncated at ${parsed.trailer.events} event(s); the download is partial.${cursorHint}`,
+        })
+      } else if (parsed.status === 'complete' && parsed.trailer) {
+        setExportResult({
+          tone: 'ok',
+          text: `Exported ${parsed.trailer.events} SIEM audit event(s) (NDJSON, complete).`,
+        })
+      } else {
+        setExportResult({
+          tone: 'warning',
+          text: `Exported ${parsed.events.length} SIEM audit event(s) (NDJSON), without a completion trailer to confirm completeness.`,
+        })
+      }
     } catch (err) {
-      setExportResult({ ok: false, text: err instanceof Error ? err.message : 'SIEM export failed.' })
+      setExportResult({ tone: 'denied', text: describeApiError(err, { action: 'export audit log' }).summary })
     } finally {
       setExporting(false)
     }
@@ -99,7 +127,7 @@ export default function AuditLog() {
         </>}
       />
 
-      {exportResult && <Notice tone={exportResult.ok ? 'ok' : 'denied'} role={exportResult.ok ? 'status' : 'alert'}>{exportResult.text}</Notice>}
+      {exportResult && <Notice tone={exportResult.tone} role={exportResult.tone === 'denied' ? 'alert' : 'status'}>{exportResult.text}</Notice>}
 
       <FilterBar label="Audit filters">
         <Field label="Resource kind">
@@ -130,9 +158,7 @@ export default function AuditLog() {
 
       <Section title="Events">
         {query.isError ? (
-          isForbidden(query.error)
-            ? <ErrorNotice error={query.error} need="operator" what="audit log" />
-            : <LoadError what="audit events" error={query.error} onRetry={() => void query.refetch()} />
+          <ErrorNotice error={query.error} need="operator" what="audit events" onRetry={() => void query.refetch()} />
         ) : !query.data ? (
           <Loading label="Loading audit events" />
         ) : events.length === 0 ? (

@@ -371,9 +371,8 @@ func (w *routeWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	return hijacker.Hijack()
 }
 
-// Unwrap exposes the caller's writer for an upgrade.
+// Unwrap exposes the caller's writer for http.ResponseController.
 func (w *routeWriter) Unwrap() http.ResponseWriter {
-	w.upgrade()
 	return w.w
 }
 
@@ -412,29 +411,33 @@ func (x *routeExchange) decorate(h http.Header) {
 // ── the router ────────────────────────────────────────────────────────────
 
 func (h *ConnectedHandler) routeBreakers() *routing.Breakers {
-	routeStateMu.Lock()
-	defer routeStateMu.Unlock()
+	h.routeMu.Lock()
+	defer h.routeMu.Unlock()
 	if h.Breakers == nil {
 		h.Breakers = routing.NewBreakers(nil)
-		h.Breakers.OnTransition = func(state string) {
-			telemetry.Metrics().RecordBreakerTransition(context.Background(), state)
-		}
+	}
+	if h.observedBreakers != h.Breakers {
 		breakers := h.Breakers
+		prev := breakers.OnTransition
+		breakers.OnTransition = func(state string) {
+			telemetry.Metrics().RecordBreakerTransition(context.Background(), state)
+			if prev != nil {
+				prev(state)
+			}
+		}
+		h.observedBreakers = breakers
 		telemetry.Metrics().ObserveBreakers(breakers.Counts)
 	}
 	return h.Breakers
 }
-
 func (h *ConnectedHandler) responseCache() routing.CacheStore {
-	routeStateMu.Lock()
-	defer routeStateMu.Unlock()
+	h.routeMu.Lock()
+	defer h.routeMu.Unlock()
 	if h.ResponseCache == nil {
 		h.ResponseCache = routing.NewMemoryCache(0)
 	}
 	return h.ResponseCache
 }
-
-var routeStateMu sync.Mutex
 
 // statefulRequest reports a request whose state lives at one provider:
 // WebSocket sessions, Responses requests that store or continue a response,
@@ -694,7 +697,11 @@ backends:
 				asked = true
 			}
 			if outcome == routing.OutcomeNotGranted {
-				isOperator := HasRole(GetWIFAccess(r.Context()), models.RoleAdmin, models.RoleDeployer)
+				identity := GetWIFIdentity(r.Context())
+				access := GetWIFAccess(r.Context())
+				isOperator := identity != nil && identity.ActorID == "" &&
+					(access == nil || access.Identity.ActorID == "") &&
+					HasRole(access, models.RoleAdmin, models.RoleDeployer)
 				if isOperator || (len(x.backends) > 0 && backend == x.backends[0]) {
 					x.mu.Lock()
 					if x.firstMissingGrant == "" {

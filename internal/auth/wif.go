@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
+	"github.com/vamsiramakrishnan/aiplex/internal/registry"
 )
 
 type rawBearerContextKey struct{}
@@ -170,6 +171,15 @@ func (v *WIFValidator) SetRequiredIAPAccessLevels(levels []string) {
 	v.requiredIAPAccessLevels = append([]string(nil), levels...)
 }
 
+// StaticSources returns a shallow copy of the statically configured identity
+// sources (in dispatch order).
+func (v *WIFValidator) StaticSources() []IdentitySource {
+	if v == nil || len(v.sources) == 0 {
+		return nil
+	}
+	return append([]IdentitySource(nil), v.sources...)
+}
+
 func validateSources(sources []IdentitySource) error {
 	for i, source := range sources {
 		if source.Issuer == "" || source.PoolID == "" || source.Verifier == nil {
@@ -199,6 +209,44 @@ func (v *WIFValidator) ExtractIdentity(r *http.Request) (*models.WIFIdentity, er
 	return identity, err
 }
 
+func (v *WIFValidator) extractRequestToken(r *http.Request) (token string, usedIAP bool, err error) {
+	assertions := r.Header.Values("X-Goog-Iap-Jwt-Assertion")
+	if v.RequiresIAPAssertion() {
+		if len(assertions) != 1 || strings.TrimSpace(assertions[0]) == "" || assertions[0] != strings.TrimSpace(assertions[0]) {
+			return "", false, fmt.Errorf("verified IAP edge assertion required")
+		}
+		return assertions[0], true, nil
+	}
+	if v.acceptIAPHeader && len(assertions) > 0 {
+		if len(assertions) > 1 {
+			return "", false, fmt.Errorf("multiple IAP assertion headers")
+		}
+		if iapTok := assertions[0]; iapTok != "" {
+			if iapTok != strings.TrimSpace(iapTok) || strings.TrimSpace(iapTok) == "" {
+				return "", false, fmt.Errorf("malformed IAP assertion header")
+			}
+			for _, authHdr := range r.Header.Values("Authorization") {
+				if strings.TrimSpace(authHdr) != "" {
+					return "", false, fmt.Errorf("ambiguous authorization and IAP assertion headers")
+				}
+			}
+			return iapTok, true, nil
+		}
+	}
+	authValues := r.Header.Values("Authorization")
+	if len(authValues) > 1 {
+		return "", false, fmt.Errorf("multiple authorization headers")
+	}
+	auth := ""
+	if len(authValues) == 1 {
+		auth = authValues[0]
+	}
+	if !strings.HasPrefix(auth, "Bearer ") {
+		return "", false, fmt.Errorf("no authentication token found")
+	}
+	return strings.TrimPrefix(auth, "Bearer "), false, nil
+}
+
 // ExtractIdentityWithContext verifies the request token and returns a derived
 // context carrying the verified raw bearer assertion and expiry (never populated
 // when verification fails or no token is present).
@@ -206,27 +254,9 @@ func (v *WIFValidator) ExtractIdentityWithContext(r *http.Request) (*models.WIFI
 	if v.configErr != nil {
 		return nil, r.Context(), v.configErr
 	}
-	if v.RequiresIAPAssertion() {
-		assertions := r.Header.Values("X-Goog-Iap-Jwt-Assertion")
-		if len(assertions) != 1 || strings.TrimSpace(assertions[0]) == "" || assertions[0] != strings.TrimSpace(assertions[0]) {
-			return nil, r.Context(), fmt.Errorf("verified IAP edge assertion required")
-		}
-	}
-	// Only trust X-Goog-Iap-Jwt-Assertion when an IAP identity source or
-	// federation verifier is configured, so an unconfigured deployment never lets
-	// a spoofed IAP header shadow a valid Authorization: Bearer credential.
-	token := ""
-	if v.acceptIAPHeader || v.federation != nil {
-		if iapTok := r.Header.Get("X-Goog-Iap-Jwt-Assertion"); iapTok != "" {
-			token = iapTok
-		}
-	}
-	if token == "" {
-		auth := r.Header.Get("Authorization")
-		if !strings.HasPrefix(auth, "Bearer ") {
-			return nil, r.Context(), fmt.Errorf("no authentication token found")
-		}
-		token = strings.TrimPrefix(auth, "Bearer ")
+	token, usedIAP, err := v.extractRequestToken(r)
+	if err != nil {
+		return nil, r.Context(), err
 	}
 	verifier := v.verifier
 	poolID, isWorkforce := v.workloadPoolID, v.isWorkforce
@@ -252,12 +282,18 @@ func (v *WIFValidator) ExtractIdentityWithContext(r *http.Request) (*models.WIFI
 		if routingErr == nil {
 			for i := range v.sources {
 				source := &v.sources[i]
+				if usedIAP && source.Issuer != googleIAPIssuer {
+					continue
+				}
 				if routing["iss"] == source.Issuer && (source.Audience == "" || hasAudience(routing["aud"], source.Audience)) {
 					if selected != nil {
 						return nil, r.Context(), fmt.Errorf("ambiguous identity token source")
 					}
 					selected = source
 				}
+			}
+			if usedIAP && selected == nil {
+				return nil, r.Context(), fmt.Errorf("IAP assertion does not match a configured IAP identity source")
 			}
 			if selected == nil && v.federation == nil {
 				return nil, r.Context(), fmt.Errorf("no trusted identity source matches token")
@@ -268,6 +304,9 @@ func (v *WIFValidator) ExtractIdentityWithContext(r *http.Request) (*models.WIFI
 				federated = true
 			}
 		} else {
+			if usedIAP {
+				return nil, r.Context(), routingErr
+			}
 			var opaqueSources []*IdentitySource
 			for i := range v.sources {
 				if ov, ok := v.sources[i].Verifier.(OpaqueTokenVerifier); ok && ov.SupportsOpaqueTokens() {
@@ -309,11 +348,14 @@ func (v *WIFValidator) ExtractIdentityWithContext(r *http.Request) (*models.WIFI
 			claimsVerified = true
 			requestBound = matchedRequestBound
 		}
-	} else if verifier == nil && v.federation != nil {
+	} else if !usedIAP && verifier == nil && v.federation != nil {
 		federated = true
 	}
 	if v.RequiresIAPAssertion() && (selected == nil || selected.Issuer != googleIAPIssuer || selected.Audience != v.requiredIAPAudience || federated || claimsVerified) {
 		return nil, r.Context(), fmt.Errorf("IAP assertion must match the configured edge issuer and audience")
+	}
+	if usedIAP && len(v.sources) > 0 && (selected == nil || selected.Issuer != googleIAPIssuer || federated || claimsVerified) {
+		return nil, r.Context(), fmt.Errorf("IAP assertion must match a configured IAP identity source")
 	}
 	if verifier == nil && !federated {
 		return nil, r.Context(), fmt.Errorf("identity token verifier is not configured")
@@ -404,6 +446,9 @@ func (v *WIFValidator) ExtractIdentityWithContext(r *http.Request) (*models.WIFI
 	if issuer == "" || (len(v.trustedIssuers) > 0 && !v.trustedIssuers[issuer]) {
 		return nil, r.Context(), fmt.Errorf("untrusted identity issuer")
 	}
+	if usedIAP && issuer != googleIAPIssuer {
+		return nil, r.Context(), fmt.Errorf("IAP assertion must match Google Cloud IAP issuer")
+	}
 	if issuer == "https://cloud.google.com/iap" && len(v.requiredIAPAccessLevels) > 0 {
 		matchedLevel := false
 		for _, want := range v.requiredIAPAccessLevels {
@@ -457,12 +502,18 @@ func (v *WIFValidator) ExtractIdentityWithContext(r *http.Request) (*models.WIFI
 		}
 		identity.ActorID = CanonicalPrincipalID(identity.Provider, identity.PoolID, identity.ActorSubject)
 	}
-	if ev, ok := claims[agentFederationEvidenceClaim].(agentFederationEvidence); ok {
-		if len(ev.TrustedTags) > 0 {
-			identity.TrustedTags = maps.Clone(ev.TrustedTags)
+	if federated {
+		if ev, ok := claims[agentFederationEvidenceClaim].(agentFederationEvidence); ok {
+			identity.FederatedTenantID = ev.Tenant
+			if len(ev.TrustedTags) > 0 {
+				identity.TrustedTags = maps.Clone(ev.TrustedTags)
+			}
+			if len(ev.ReservedTagKeys) > 0 {
+				identity.ReservedTagKeys = append([]string(nil), ev.ReservedTagKeys...)
+			}
 		}
-		if len(ev.ReservedTagKeys) > 0 {
-			identity.ReservedTagKeys = append([]string(nil), ev.ReservedTagKeys...)
+		if fedTenant, ok := claims[userFederationEvidenceClaim].(string); ok && fedTenant != "" {
+			identity.FederatedTenantID = fedTenant
 		}
 	}
 	identity.VerifiedEvidence = verifiedIdentityEvidence(claims, identity)
@@ -474,7 +525,7 @@ func (v *WIFValidator) ExtractIdentityWithContext(r *http.Request) (*models.WIFI
 		identity.Groups = nil
 	}
 
-	if v.RequiresIAPAssertion() {
+	if usedIAP || v.RequiresIAPAssertion() {
 		// The edge assertion is audience-bound to this backend, not a workforce
 		// subject token. A second Authorization header has not been verified or
 		// bound to the IAP identity either; neither may become an outbound JWT.
@@ -518,7 +569,11 @@ func (v *WIFValidator) ResolveAccess(ctx context.Context, identity *models.WIFId
 		return nil, fmt.Errorf("failed to list role bindings: %w", err)
 	}
 
-	return v.resolveBindings(identity, bindings), nil
+	access := v.resolveBindings(identity, bindings)
+	if identity.ActorID != "" {
+		access.Roles = nil
+	}
+	return access, nil
 }
 func (v *WIFValidator) resolveBindings(identity *models.WIFIdentity, bindings []models.RoleBinding) *models.ResolvedAccess {
 	access := &models.ResolvedAccess{Identity: *identity}
@@ -577,22 +632,30 @@ func (v *WIFValidator) resolveBindings(identity *models.WIFIdentity, bindings []
 
 // LookupDelegatedAgent resolves a registered models.Agent matching a verified
 // delegated actor (by direct ClientID, ActorSubject, or canonical ActorID).
-func LookupDelegatedAgent(ctx context.Context, store any, identity *models.WIFIdentity) *models.Agent {
+// Non-ErrNotFound store errors are returned rather than treated as absent.
+func LookupDelegatedAgent(ctx context.Context, store any, identity *models.WIFIdentity) (*models.Agent, error) {
 	if identity == nil || identity.ActorID == "" || store == nil {
-		return nil
+		return nil, nil
 	}
 	getter, hasGetter := store.(interface {
 		GetAgent(context.Context, string) (*models.Agent, error)
 	})
 	if hasGetter {
-		if ag, err := getter.GetAgent(ctx, identity.ActorID); err == nil && ag != nil {
-			return ag
+		ag, err := getter.GetAgent(ctx, identity.ActorID)
+		if err == nil && ag != nil {
+			return ag, nil
+		}
+		if err != nil && !errors.Is(err, registry.ErrNotFound) {
+			return nil, fmt.Errorf("lookup delegated agent: %w", err)
 		}
 		if identity.ActorSubject != "" {
-			if ag, err := getter.GetAgent(ctx, identity.ActorSubject); err == nil && ag != nil {
+			ag, err = getter.GetAgent(ctx, identity.ActorSubject)
+			if err == nil && ag != nil {
 				if CanonicalPrincipalID(identity.Provider, identity.PoolID, AgentActorSubject(ag)) == identity.ActorID || ag.ClientID == identity.ActorSubject {
-					return ag
+					return ag, nil
 				}
+			} else if err != nil && !errors.Is(err, registry.ErrNotFound) {
+				return nil, fmt.Errorf("lookup delegated agent: %w", err)
 			}
 		}
 	}
@@ -600,19 +663,21 @@ func LookupDelegatedAgent(ctx context.Context, store any, identity *models.WIFId
 		ListAgents(context.Context) ([]models.Agent, error)
 	})
 	if hasLister {
-		if agents, err := lister.ListAgents(ctx); err == nil {
-			for i := range agents {
-				ag := &agents[i]
-				if ag.ClientID == identity.ActorID ||
-					(identity.ActorSubject != "" && AgentActorSubject(ag) == identity.ActorSubject) ||
-					CanonicalPrincipalID(identity.Provider, identity.PoolID, AgentActorSubject(ag)) == identity.ActorID {
-					cp := *ag
-					return &cp
-				}
+		agents, err := lister.ListAgents(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("list delegated agents: %w", err)
+		}
+		for i := range agents {
+			ag := &agents[i]
+			if ag.ClientID == identity.ActorID ||
+				(identity.ActorSubject != "" && AgentActorSubject(ag) == identity.ActorSubject) ||
+				CanonicalPrincipalID(identity.Provider, identity.PoolID, AgentActorSubject(ag)) == identity.ActorID {
+				cp := *ag
+				return &cp, nil
 			}
 		}
 	}
-	return nil
+	return nil, nil
 }
 
 // SyncUserScopes computes fresh effective scopes without persisting derived
@@ -620,8 +685,8 @@ func LookupDelegatedAgent(ctx context.Context, store any, identity *models.WIFId
 // records require an explicit migration because their provenance was lost.
 // When identity carries a delegated ActorID, operator roles are cleared and
 // effective Scopes are intersected with the registered Agent's Dimension A
-// ceiling (failing closed for suspended, zero-scope, or unregistered workforce
-// delegated actors).
+// ceiling (failing closed for suspended, zero-scope, or unregistered delegated
+// actors).
 func (v *WIFValidator) SyncUserScopes(ctx context.Context, identity *models.WIFIdentity) (*models.ResolvedAccess, error) {
 	if identity == nil || identity.Subject == "" || identity.Provider == "" || v.store == nil {
 		return nil, fmt.Errorf("verified identity and policy store required")
@@ -658,14 +723,16 @@ func (v *WIFValidator) SyncUserScopes(ctx context.Context, identity *models.WIFI
 	access.Scopes = mergeScopes(manual, access.GroupScopes)
 	if identity.ActorID != "" {
 		access.Roles = nil
-		if ag := LookupDelegatedAgent(ctx, v.store, identity); ag != nil {
-			if ag.Status != "" && ag.Status != models.AgentStatusActive {
-				access.Scopes = IntersectScopePatterns(access.Scopes, nil)
-			} else {
-				access.Scopes = IntersectScopePatterns(access.Scopes, ag.AllowedScopes)
-			}
-		} else if identity.IsWorkforce {
+		ag, err := LookupDelegatedAgent(ctx, v.store, identity)
+		if err != nil {
+			return nil, err
+		}
+		if ag == nil {
 			access.Scopes = IntersectScopePatterns(access.Scopes, nil)
+		} else if ag.Status != "" && ag.Status != models.AgentStatusActive {
+			access.Scopes = IntersectScopePatterns(access.Scopes, nil)
+		} else {
+			access.Scopes = IntersectScopePatterns(access.Scopes, ag.AllowedScopes)
 		}
 	}
 	return access, nil

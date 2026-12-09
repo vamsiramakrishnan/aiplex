@@ -46,6 +46,7 @@ package modelapi
 // resumption is not documented.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -178,19 +179,23 @@ func sessionExchange(ctx context.Context) bool {
 	return marked
 }
 
-func (g *Gateway) admitSessionExchange(r *http.Request, trusted contracts.RequestContext, op Operation, model string, body []byte, n int, dispatched string) (*executionRun, error) {
+func (g *Gateway) prepareSessionExchange(r *http.Request, trusted contracts.RequestContext, op Operation, model string, body []byte, n int, dispatched string) (*executionRun, error) {
 	request := sessionLeaseRequest(r, n)
 	if n > 0 || op.ID != "live.connect" {
 		request = request.WithContext(context.WithValue(request.Context(), sessionExchangeKey{}, true))
 	}
 	lease, err := g.prepareExecution(request, trusted, op, Metadata{Model: model, Transport: WebSocket}, body)
-	if err != nil {
+	if err != nil || lease == nil {
 		return nil, err
 	}
-	if lease == nil {
-		return nil, nil
+	return &executionRun{lease: lease, ctx: r.Context(), dispatchedModel: dispatched}, nil
+}
+
+func (g *Gateway) admitSessionExchange(r *http.Request, trusted contracts.RequestContext, op Operation, model string, body []byte, n int, dispatched string) (*executionRun, error) {
+	run, err := g.prepareSessionExchange(r, trusted, op, model, body, n, dispatched)
+	if err != nil || run == nil {
+		return nil, err
 	}
-	run := &executionRun{lease: lease, ctx: r.Context(), dispatchedModel: dispatched}
 	if err = g.beforeDispatch(r.Context(), run); err != nil {
 		run.close()
 		return nil, err
@@ -246,45 +251,70 @@ func nullable(value string) any {
 	return value
 }
 
+func decodeObjectStrictCase(raw json.RawMessage, reserved ...string) (map[string]json.RawMessage, bool, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil, false, nil
+	}
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(trimmed, &obj) != nil || obj == nil {
+		return nil, false, fmt.Errorf("JSON object required")
+	}
+	if _, ambiguous := HasCaseVariantKey(obj, reserved...); ambiguous {
+		return nil, false, fmt.Errorf("ambiguous security field spelling")
+	}
+	return obj, true, nil
+}
+
 // realtimeAutoResponses reports whether a Realtime session.update leaves
 // automatic response creation on (enables), turns it off (disables), or does
 // not mention turn detection. Both the GA (session.audio.input.turn_detection)
 // and beta (session.turn_detection) locations are read.
 func realtimeAutoResponses(payload []byte) (mentioned, enabled bool, err error) {
-	var event struct {
-		Session map[string]json.RawMessage `json:"session"`
-	}
-	if json.Unmarshal(payload, &event) != nil {
+	if err := validateJSON(payload); err != nil {
 		return false, false, fmt.Errorf("invalid session.update")
 	}
-	var locations []json.RawMessage
-	if raw, ok := event.Session["turn_detection"]; ok {
-		locations = append(locations, raw)
+	doc, ok, err := decodeObjectStrictCase(payload, "type", "session", "model", "turn_detection", "audio", "input", "create_response", "stream_id")
+	if err != nil || !ok {
+		return false, false, fmt.Errorf("invalid session.update")
 	}
-	if raw := event.Session["audio"]; raw != nil {
-		var audio struct {
-			Input map[string]json.RawMessage `json:"input"`
+	session, hasSession, err := decodeObjectStrictCase(doc["session"], "model", "turn_detection", "audio")
+	if err != nil {
+		return false, false, err
+	}
+	var locations []json.RawMessage
+	if hasSession {
+		if raw, ok := session["turn_detection"]; ok {
+			locations = append(locations, raw)
 		}
-		if json.Unmarshal(raw, &audio) != nil {
+		if audio, hasAudio, err := decodeObjectStrictCase(session["audio"], "input"); err != nil {
 			return false, false, fmt.Errorf("invalid session audio")
-		}
-		if detection, ok := audio.Input["turn_detection"]; ok {
-			locations = append(locations, detection)
+		} else if hasAudio {
+			if input, hasInput, err := decodeObjectStrictCase(audio["input"], "turn_detection"); err != nil {
+				return false, false, fmt.Errorf("invalid session audio")
+			} else if hasInput {
+				if detection, ok := input["turn_detection"]; ok {
+					locations = append(locations, detection)
+				}
+			}
 		}
 	}
 	for _, raw := range locations {
 		mentioned = true
-		if strings.TrimSpace(string(raw)) == "null" {
+		if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
 			continue
 		}
-		var detection struct {
-			CreateResponse *bool `json:"create_response"`
+		detMap, hasDet, err := decodeObjectStrictCase(raw, "create_response")
+		if err != nil || !hasDet {
+			return true, true, fmt.Errorf("invalid turn_detection")
 		}
-		if json.Unmarshal(raw, &detection) != nil {
-			return true, true, nil
-		}
-		// create_response defaults to true when turn detection is on.
-		if detection.CreateResponse == nil || *detection.CreateResponse {
+		if rawCreate, ok := detMap["create_response"]; ok {
+			var cr *bool
+			if json.Unmarshal(rawCreate, &cr) != nil || cr == nil || *cr {
+				enabled = true
+			}
+		} else {
+			// create_response defaults to true when turn detection is on.
 			enabled = true
 		}
 	}
@@ -298,19 +328,14 @@ func (a *responseGate) client(ctx context.Context, payload []byte, kind int) ([]
 		}
 		return nil, true, nil
 	}
-	var event struct {
-		Type     string          `json:"type"`
-		EventID  string          `json:"event_id"`
-		Model    string          `json:"model"`
-		StreamID json.RawMessage `json:"stream_id"`
+	doc, eventID, eventType, model, errReply := a.parseResponseGateClientEvent(payload)
+	if errReply != nil {
+		return errReply, false, nil
 	}
-	if json.Unmarshal(payload, &event) != nil {
-		return a.errorEvent("", 400, "INVALID_EVENT", "client event must be a JSON object"), false, nil
-	}
-	if a.realtime && event.Type == "session.update" {
+	if a.realtime && eventType == "session.update" {
 		mentioned, enabled, err := realtimeAutoResponses(payload)
 		if err != nil || enabled {
-			return a.errorEvent(event.EventID, 400, "AUTOMATIC_RESPONSES_ENABLED", "token-metered sessions admit each response.create; automatic responses (turn_detection create_response) must stay disabled"), false, nil
+			return a.errorEvent(eventID, 400, "AUTOMATIC_RESPONSES_ENABLED", "token-metered sessions admit each response.create; automatic responses (turn_detection create_response) must stay disabled"), false, nil
 		}
 		if mentioned {
 			a.armed = true
@@ -318,29 +343,60 @@ func (a *responseGate) client(ctx context.Context, payload []byte, kind int) ([]
 		return nil, true, nil
 	}
 	if a.realtime && !a.armed {
-		return a.errorEvent(event.EventID, 400, "AUTOMATIC_RESPONSES_ENABLED", "send a session.update with turn_detection null or create_response false before any other event"), false, nil
+		return a.errorEvent(eventID, 400, "AUTOMATIC_RESPONSES_ENABLED", "send a session.update with turn_detection null or create_response false before any other event"), false, nil
 	}
-	if event.Type != "response.create" {
+	if eventType != "response.create" {
 		return nil, true, nil
 	}
-	if !a.realtime && len(event.StreamID) > 0 && strings.TrimSpace(string(event.StreamID)) != "null" {
-		return a.errorEvent(event.EventID, 400, "CONCURRENT_RESPONSES_UNSUPPORTED", "token-metered sessions run one response at a time; stream_id lanes are not admitted"), false, nil
+	if rawStreamID, ok := doc["stream_id"]; !a.realtime && ok && !bytes.Equal(bytes.TrimSpace(rawStreamID), []byte("null")) {
+		return a.errorEvent(eventID, 400, "CONCURRENT_RESPONSES_UNSUPPORTED", "token-metered sessions run one response at a time; stream_id lanes are not admitted"), false, nil
 	}
 	if a.pending != nil || a.active != nil {
-		return a.errorEvent(event.EventID, 409, "RESPONSE_IN_PROGRESS", "a response is already in progress; wait for its terminal event"), false, nil
+		return a.errorEvent(eventID, 409, "RESPONSE_IN_PROGRESS", "a response is already in progress; wait for its terminal event"), false, nil
 	}
-	model := a.model
-	if !a.realtime {
-		model = event.Model
+	if a.realtime {
+		model = a.model
 	}
 	a.n++
 	run, err := a.gateway.admitSessionExchange(a.request, a.trusted, a.op, model, payload, a.n, a.model)
 	if err != nil {
 		status, code, message := statusOf(err)
-		return a.errorEvent(event.EventID, status, code, message), false, nil
+		return a.errorEvent(eventID, status, code, message), false, nil
 	}
 	a.pending = run
 	return nil, true, nil
+}
+
+func (a *responseGate) parseResponseGateClientEvent(payload []byte) (map[string]json.RawMessage, string, string, string, []byte) {
+	if validateJSON(payload) != nil {
+		return nil, "", "", "", a.errorEvent("", 400, "INVALID_EVENT", "client event must be a JSON object")
+	}
+	var doc map[string]json.RawMessage
+	if json.Unmarshal(payload, &doc) != nil || doc == nil {
+		return nil, "", "", "", a.errorEvent("", 400, "INVALID_EVENT", "client event must be a JSON object")
+	}
+	var eventID string
+	if rawID, ok := doc["event_id"]; ok && !bytes.Equal(bytes.TrimSpace(rawID), []byte("null")) {
+		var parsedID string
+		if json.Unmarshal(rawID, &parsedID) == nil {
+			eventID = parsedID
+		}
+	}
+	if _, ambiguous := HasCaseVariantKey(doc, "type", "session", "model", "turn_detection", "audio", "input", "create_response", "stream_id"); ambiguous {
+		return nil, "", "", "", a.errorEvent(eventID, 400, "INVALID_EVENT", "ambiguous security field spelling")
+	}
+	var eventType, model string
+	if rawType, ok := doc["type"]; ok {
+		if json.Unmarshal(rawType, &eventType) != nil {
+			return nil, "", "", "", a.errorEvent(eventID, 400, "INVALID_EVENT", "client event type must be a string")
+		}
+	}
+	if rawModel, ok := doc["model"]; ok && !bytes.Equal(bytes.TrimSpace(rawModel), []byte("null")) {
+		if json.Unmarshal(rawModel, &model) != nil {
+			return nil, "", "", "", a.errorEvent(eventID, 400, "INVALID_EVENT", "client event model must be a string")
+		}
+	}
+	return doc, eventID, eventType, model, nil
 }
 
 func (a *responseGate) server(ctx context.Context, payload []byte) ([]byte, error) {

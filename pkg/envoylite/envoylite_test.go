@@ -195,8 +195,11 @@ func TestBrowserOriginsAndPreflightBypass(t *testing.T) {
 			t.Fatalf("preflight prefix = %q, want %q", r.GetMatch().GetPrefix(), wantPrefix)
 		}
 		hdrs := r.GetMatch().GetHeaders()
-		if len(hdrs) != 1 || hdrs[0].GetName() != ":method" || hdrs[0].GetStringMatch().GetExact() != "OPTIONS" {
-			t.Fatalf("preflight route %q must match exact :method == OPTIONS, got %+v", wantPrefix, hdrs)
+		if len(hdrs) != 3 ||
+			hdrs[0].GetName() != ":method" || hdrs[0].GetStringMatch().GetExact() != "OPTIONS" ||
+			hdrs[1].GetName() != "origin" || hdrs[1].GetStringMatch().GetSafeRegex().GetRegex() != ".+" ||
+			hdrs[2].GetName() != "access-control-request-method" || hdrs[2].GetStringMatch().GetSafeRegex().GetRegex() != ".+" {
+			t.Fatalf("preflight route %q must match :method=OPTIONS + non-empty Origin + Access-Control-Request-Method, got %+v", wantPrefix, hdrs)
 		}
 		perFilter := r.GetTypedPerFilterConfig()
 		var jwtCfg jwtauthnv3.PerRouteConfig
@@ -340,5 +343,163 @@ func TestAllowEgressCalloutRouting(t *testing.T) {
 		AllowEgressCallout: true,
 	}); err == nil {
 		t.Fatalf("expected error for allow_egress_callout in envoy-gateway mode")
+	}
+}
+
+func TestPathNormalizationAndIdentityHeaderRemoval(t *testing.T) {
+	_, hcm, _ := decodeBootstrap(t, Request{
+		Mode:      ModeStandalone,
+		AuthzMode: "aiplex-authz",
+	})
+	if !hcm.GetNormalizePath().GetValue() {
+		t.Fatal("expected HttpConnectionManager.normalize_path = true")
+	}
+	if !hcm.GetMergeSlashes() {
+		t.Fatal("expected HttpConnectionManager.merge_slashes = true")
+	}
+	if got := hcm.GetPathWithEscapedSlashesAction().String(); got != "REJECT_REQUEST" {
+		t.Fatalf("path_with_escaped_slashes_action = %q, want REJECT_REQUEST", got)
+	}
+	vh := hcm.GetRouteConfig().GetVirtualHosts()[0]
+	wantRemoved := map[string]bool{
+		"x-jwt-sub":            false,
+		"x-aiplex-caller-kind": false,
+		"x-aiplex-tenant":      false,
+		"x-aiplex-auth-source": false,
+	}
+	for _, hdr := range vh.GetRequestHeadersToRemove() {
+		if _, ok := wantRemoved[hdr]; ok {
+			wantRemoved[hdr] = true
+		}
+	}
+	for hdr, seen := range wantRemoved {
+		if !seen {
+			t.Fatalf("virtual host request_headers_to_remove missing %q (got %v)", hdr, vh.GetRequestHeadersToRemove())
+		}
+	}
+}
+
+func TestPublicDiscoveryExemptionsAndStreamingTimeouts(t *testing.T) {
+	_, hcm, _ := decodeBootstrap(t, Request{
+		Mode:        ModeStandalone,
+		AuthzMode:   "aiplex-authz",
+		EnableIAP:   true,
+		IAPAudience: "/projects/1/global/backendServices/2",
+	})
+	routes := hcm.GetRouteConfig().GetVirtualHosts()[0].GetRoutes()
+
+	findRoute := func(matchFn func(*routev3.Route) bool) (int, *routev3.Route) {
+		for i, r := range routes {
+			if matchFn(r) {
+				return i, r
+			}
+		}
+		return -1, nil
+	}
+
+	_, mcpRoute := findRoute(func(r *routev3.Route) bool {
+		return r.GetMatch().GetPrefix() == "/mcp/"
+	})
+	if mcpRoute == nil || mcpRoute.GetRoute().GetTimeout().AsDuration() != 0 {
+		t.Fatalf("expected /mcp/ route with timeout=0s, got %+v", mcpRoute)
+	}
+	mcpIdx, _ := findRoute(func(r *routev3.Route) bool {
+		return r.GetMatch().GetPrefix() == "/mcp/"
+	})
+
+	for _, spec := range []struct {
+		name  string
+		match func(*routev3.Route) bool
+	}{
+		{"aiplex-auth", func(r *routev3.Route) bool { return r.GetMatch().GetPath() == "/.well-known/aiplex-auth" }},
+		{"oauth-protected-resource", func(r *routev3.Route) bool {
+			return r.GetMatch().GetPrefix() == "/.well-known/oauth-protected-resource/"
+		}},
+		{"mcp-client-metadata", func(r *routev3.Route) bool { return r.GetMatch().GetPrefix() == "/mcp/client-metadata/" }},
+	} {
+		idx, rt := findRoute(spec.match)
+		if rt == nil {
+			t.Fatalf("missing public discovery route %s when RequireAccessPoint=false", spec.name)
+		}
+		if spec.name == "mcp-client-metadata" && idx > mcpIdx {
+			t.Fatalf("/mcp/client-metadata/ (%d) must appear before /mcp/ (%d)", idx, mcpIdx)
+		}
+		hdrs := rt.GetMatch().GetHeaders()
+		if len(hdrs) != 1 || hdrs[0].GetName() != ":method" || hdrs[0].GetStringMatch().GetSafeRegex().GetRegex() != "GET|HEAD" {
+			t.Fatalf("discovery route %s must restrict :method to GET|HEAD, got %+v", spec.name, hdrs)
+		}
+		var authzCfg authzv3.ExtAuthzPerRoute
+		if err := rt.GetTypedPerFilterConfig()["envoy.filters.http.ext_authz"].UnmarshalTo(&authzCfg); err != nil || !authzCfg.GetDisabled() {
+			t.Fatalf("discovery route %s must disable ext_authz: err=%v cfg=%+v", spec.name, err, &authzCfg)
+		}
+	}
+
+	// Verify /skills/ has 0s streaming timeout and /otlp/ disables ext_authz body buffering.
+	_, skillsRoute := findRoute(func(r *routev3.Route) bool { return r.GetMatch().GetPrefix() == "/skills/" })
+	if skillsRoute == nil || skillsRoute.GetRoute().GetTimeout().AsDuration() != 0 {
+		t.Fatalf("expected /skills/ route with timeout=0s, got %+v", skillsRoute)
+	}
+	_, otlpRoute := findRoute(func(r *routev3.Route) bool { return r.GetMatch().GetPrefix() == "/otlp/" })
+	if otlpRoute == nil {
+		t.Fatal("missing /otlp/ route")
+	}
+	var otlpAuthz authzv3.ExtAuthzPerRoute
+	if err := otlpRoute.GetTypedPerFilterConfig()["envoy.filters.http.ext_authz"].UnmarshalTo(&otlpAuthz); err != nil || !otlpAuthz.GetCheckSettings().GetDisableRequestBodyBuffering() {
+		t.Fatalf("/otlp/ must disable ext_authz body buffering: err=%v cfg=%+v", err, &otlpAuthz)
+	}
+
+	// Verify jwt_authn rules exempt the 3 public discovery routes before the catch-all "/" rule.
+	var jwtCfg jwtauthnv3.JwtAuthentication
+	if err := hcm.HttpFilters[0].GetTypedConfig().UnmarshalTo(&jwtCfg); err != nil {
+		t.Fatal(err)
+	}
+	wantExempt := map[string]bool{
+		"/.well-known/aiplex-auth":               false,
+		"/.well-known/oauth-protected-resource/": false,
+		"/mcp/client-metadata/":                  false,
+	}
+	rules := jwtCfg.GetRules()
+	if len(rules) < 6 || rules[len(rules)-1].GetMatch().GetPrefix() != "/" {
+		t.Fatalf("unexpected jwt_authn rules: %+v", rules)
+	}
+	for _, r := range rules[:len(rules)-1] {
+		p := r.GetMatch().GetPath()
+		if p == "" {
+			p = r.GetMatch().GetPrefix()
+		}
+		if _, ok := wantExempt[p]; ok {
+			if r.GetRequires() != nil {
+				t.Fatalf("discovery jwt_authn rule %q must not require IAP", p)
+			}
+			wantExempt[p] = true
+		}
+	}
+	for p, seen := range wantExempt {
+		if !seen {
+			t.Fatalf("jwt_authn rules missing discovery exemption for %q", p)
+		}
+	}
+
+	// When RequireAccessPoint=true, public discovery routes and JWT exemptions must NOT be emitted.
+	_, enforcedHCM, _ := decodeBootstrap(t, Request{
+		Mode:               ModeStandalone,
+		AuthzMode:          "aiplex-authz",
+		RequireAccessPoint: true,
+		AccessPointID:      "eng",
+		EnableIAP:          true,
+		IAPAudience:        "/projects/1/global/backendServices/2",
+	})
+	for _, r := range enforcedHCM.GetRouteConfig().GetVirtualHosts()[0].GetRoutes() {
+		p := r.GetMatch().GetPath() + r.GetMatch().GetPrefix()
+		if p == "/.well-known/aiplex-auth" || p == "/.well-known/oauth-protected-resource/" || p == "/mcp/client-metadata/" || p == "/skills/" {
+			t.Fatalf("RequireAccessPoint=true leaked route %q", p)
+		}
+	}
+	var enforcedJWT jwtauthnv3.JwtAuthentication
+	if err := enforcedHCM.HttpFilters[0].GetTypedConfig().UnmarshalTo(&enforcedJWT); err != nil {
+		t.Fatal(err)
+	}
+	if len(enforcedJWT.GetRules()) != 3 {
+		t.Fatalf("RequireAccessPoint=true jwt_authn rules = %d, want 3 (/healthz, /readyz, /)", len(enforcedJWT.GetRules()))
 	}
 }

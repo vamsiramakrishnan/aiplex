@@ -371,28 +371,29 @@ func (h *OverviewHandler) scan(ctx context.Context, tenant string, filter usagel
 var errOverviewNoLedger = fmt.Errorf("usage ledger is not configured")
 
 // lastSeen returns the newest ledger record start for a filter, ignoring the
-// reporting window. ok is false when there is none.
-func (h *OverviewHandler) lastSeen(ctx context.Context, tenant string, filter usageledger.Filter, keep func(usageledger.Record) bool) (time.Time, bool) {
+// reporting window, along with its tri-state lookup status: "seen", "not_found",
+// or "unknown" (ledger absent, query error, or 20-page scan limit exhausted).
+func (h *OverviewHandler) lastSeen(ctx context.Context, tenant string, filter usageledger.Filter, keep func(usageledger.Record) bool) (time.Time, string) {
 	if h.Ledger == nil {
-		return time.Time{}, false
+		return time.Time{}, "unknown"
 	}
 	cursor := ""
 	for i := 0; i < 20; i++ {
 		page, err := h.Ledger.List(ctx, tenant, usageledger.Query{Filter: filter, Limit: 100, Cursor: cursor})
 		if err != nil {
-			return time.Time{}, false
+			return time.Time{}, "unknown"
 		}
 		for _, rec := range page.Records {
 			if rec.TenantID == tenant && (keep == nil || keep(rec)) {
-				return rec.StartedAt.UTC(), true
+				return rec.StartedAt.UTC(), "seen"
 			}
 		}
 		if page.NextCursor == "" {
-			break
+			return time.Time{}, "not_found"
 		}
 		cursor = page.NextCursor
 	}
-	return time.Time{}, false
+	return time.Time{}, "unknown"
 }
 
 func overviewSortedKeys[V any](m map[string]V) []string {

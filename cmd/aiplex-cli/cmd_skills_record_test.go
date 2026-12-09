@@ -76,23 +76,25 @@ const recordedFailure = `{"reported_by":"collector","reported_at":"2026-12-01T10
 
 var recordArgs = []string{"--agent", "tutor", "--instance", "skills-abc", "--skill", "summarize"}
 
-// Without --status the request still carries no status (the API then records
-// success), but the command says so on stderr, and its output does not claim
-// that the skill was invoked.
+const recordedUnknown = `{"reported_by":"collector","reported_at":"2026-12-01T10:00:01Z","id":"inv-1","agent_id":"tutor","instance_id":"skills-abc","skill_name":"summarize","status":"unknown","started_at":"2026-12-01T10:00:00Z","trace_id":"0123456789abcdef0123456789abcdef","span_id":"0123456789abcdef"}`
+
+// Without --status the request carries no status (the API records unknown per
+// H9), the command notes this on stderr, and its output does not claim that
+// the skill was invoked or succeeded.
 func TestRecordInvocationWithoutStatusSendsNoneAndSaysSo(t *testing.T) {
-	run := runRecordInvocation(t, recordedSuccess, recordArgs...)
+	run := runRecordInvocation(t, recordedUnknown, recordArgs...)
 	if run.code != exitOK || len(run.records) != 1 {
 		t.Fatalf("exit %d, records %v\nstderr:\n%s", run.code, run.records, run.stderr)
 	}
 	if _, sent := run.records[0]["status"]; sent {
 		t.Errorf("a status was sent without --status: %v", run.records[0])
 	}
-	for _, want := range []string{"--status was not given", "records an invocation without a status as success", "--status success or --status failed"} {
+	for _, want := range []string{"--status was not given", "records an invocation without a status as unknown (this record: unknown)", "--status success or --status failed"} {
 		if !strings.Contains(run.stderr, want) {
 			t.Errorf("stderr missing %q:\n%s", want, run.stderr)
 		}
 	}
-	for _, want := range []string{"Recorded reported skill invocation inv-1", "success (set by the API: no status was sent)", "does not run the skill or prove that it ran"} {
+	for _, want := range []string{"Recorded reported skill invocation inv-1", "unknown (set by the API: no status was sent)", "does not run the skill or prove that it ran"} {
 		if !strings.Contains(run.stdout, want) {
 			t.Errorf("stdout missing %q:\n%s", want, run.stdout)
 		}

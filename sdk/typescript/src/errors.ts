@@ -60,6 +60,7 @@ export interface AiplexErrorInit {
   message: string;
   details?: Record<string, unknown> | null;
   requestId?: string | null;
+  upstreamRequestId?: string | null;
   traceId?: string | null;
   attemptId?: string | null;
   etag?: string | null;
@@ -74,6 +75,7 @@ export class AiplexError extends Error {
   public readonly code: string;
   public readonly details: Record<string, unknown> | null;
   public readonly requestId: string | null;
+  public readonly upstreamRequestId: string | null;
   public readonly traceId: string | null;
   public readonly attemptId: string | null;
   public readonly etag: string | null;
@@ -92,6 +94,7 @@ export class AiplexError extends Error {
     this.code = init.code;
     this.details = init.details ?? null;
     this.requestId = init.requestId ?? null;
+    this.upstreamRequestId = init.upstreamRequestId ?? null;
     this.traceId = init.traceId ?? null;
     this.attemptId = init.attemptId ?? null;
     this.etag = init.etag ?? null;
@@ -125,23 +128,70 @@ export class AiplexError extends Error {
   }
 }
 
+const SENSITIVE_OBJECT_KEYS = new Set([
+  "authorization",
+  "access_token",
+  "refresh_token",
+  "id_token",
+  "client_secret",
+  "api_key",
+  "apikey",
+  "secret",
+  "password",
+  "token",
+  "bearer_token",
+]);
+
+const REDACTION_PATTERNS: Array<{ re: RegExp; replacement: string }> = [
+  {
+    re: /(Authorization\s*:\s*(?:Bearer|Basic)\s+)(?!\[redacted\]|\[REDACTED\])[^\s,;]+/gi,
+    replacement: "$1[REDACTED]",
+  },
+  {
+    re: /(\b(?:Bearer|Basic)\s+)(?!\[redacted\]|\[REDACTED\])[A-Za-z0-9._~+/=-]{8,}/gi,
+    replacement: "$1[REDACTED]",
+  },
+  {
+    re: /((?:https?|wss?):\/\/)([^:@/\s]+):([^@/\s]+)@/gi,
+    replacement: "$1[REDACTED]:[REDACTED]@",
+  },
+  {
+    re: /(\b(?:access_token|refresh_token|id_token|client_secret|api_key|apikey|secret|password|token)\b["']?\s*[:=]\s*["']?)(?!\[redacted\]|\[REDACTED\])([^\s&"',;\]\}]+)/gi,
+    replacement: "$1[REDACTED]",
+  },
+  {
+    re: /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
+    replacement: "[REDACTED]",
+  },
+  {
+    re: /\b(?:sk-[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|aiplex_(?:pat|tok|sec)_[A-Za-z0-9._-]{8,})\b/g,
+    replacement: "[REDACTED]",
+  },
+];
+
 /**
- * Redacts all occurrences of a secret token from a string.
+ * Redacts all occurrences of a secret token and credential patterns from a string.
  */
 export function redactText(text: string, token: string): string {
-  if (!token || !text) {
+  if (!text) {
     return text;
   }
-  return text.split(token).join("[redacted]");
+  let out = token ? text.split(token).join("[redacted]") : text;
+  for (const { re, replacement } of REDACTION_PATTERNS) {
+    out = out.replace(re, replacement);
+  }
+  return out;
+}
+
+function isSensitiveKey(key: string): boolean {
+  const normalized = key.trim().toLowerCase().replaceAll("-", "_");
+  return SENSITIVE_OBJECT_KEYS.has(normalized);
 }
 
 /**
- * Deeply redacts all occurrences of a secret token from string values within a value.
+ * Deeply redacts all occurrences of a secret token, credential patterns, and sensitive keys within a value.
  */
 export function redactValue(value: unknown, token: string): unknown {
-  if (!token) {
-    return value;
-  }
   if (typeof value === "string") {
     return redactText(value, token);
   }
@@ -151,7 +201,13 @@ export function redactValue(value: unknown, token: string): unknown {
   if (value !== null && typeof value === "object") {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value)) {
-      out[redactText(k, token)] = redactValue(v, token);
+      const safeKey = redactText(k, token);
+      if (isSensitiveKey(k) && typeof v === "string" && v !== "") {
+        const redactedByPattern = redactText(v, token);
+        out[safeKey] = redactedByPattern !== v ? redactedByPattern : "[REDACTED]";
+      } else {
+        out[safeKey] = redactValue(v, token);
+      }
     }
     return out;
   }

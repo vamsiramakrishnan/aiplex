@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/vamsiramakrishnan/aiplex/internal/harness/fragment"
+	fragment "github.com/vamsiramakrishnan/aiplex/pkg/harnessfragment"
 )
 
 var hostnameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]*$`)
@@ -43,7 +43,7 @@ func loopbackHost(host string) bool {
 func validateTokenProxyAddr(addr string) error {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil || !loopbackHost(host) {
-		return fmt.Errorf("token_proxy_addr must name a loopback host and a fixed port, for example 127.0.0.1:8787")
+		return fmt.Errorf("token_proxy_addr must name a loopback host and a fixed port, for example %s", DefaultTokenProxyAddr)
 	}
 	n, err := strconv.Atoi(port)
 	if err != nil || n < 1 || n > 65535 {
@@ -69,8 +69,9 @@ func buildGeminiLauncher(req Request, endpoint string) Artifact {
 	if req.Guardrails.IncludeTokenProxyDaemon {
 		b.WriteString("# Non-secret marker: the separately activated loopback proxy replaces it.\nexport AIPLEX_TOKEN=aiplex-loopback\n")
 	} else {
-		helper := fragment.ShellCommand([]string{"aiplex", "--context", req.ContextName, "auth", "print-token"})
-		fmt.Fprintf(&b, "if ! AIPLEX_TOKEN=\"$(unset AIPLEX_TOKEN AIPLEX_URL AIPLEX_CONTEXT; %s)\"; then\n  printf 'AIPlex credential resolution failed; run aiplex --context %s login.\\n' >&2\n  exit 1\nfi\n", helper, req.ContextName)
+		args := fragment.ShellCommand([]string{"--context", req.ContextName, "auth", "print-token"})
+		_, _ = fmt.Fprintf(&b, "AIPLEX_CLI=%s\nif [ ! -x \"$AIPLEX_CLI\" ]; then\n  AIPLEX_CLI=aiplex\nfi\n", POSIXManagedCLIPath)
+		_, _ = fmt.Fprintf(&b, "if ! AIPLEX_TOKEN=\"$(unset AIPLEX_TOKEN AIPLEX_URL AIPLEX_CONTEXT; \"$AIPLEX_CLI\" %s)\"; then\n  printf 'AIPlex credential resolution failed; run aiplex --context %s login.\\n' >&2\n  exit 1\nfi\n", args, req.ContextName)
 		b.WriteString("case \"$AIPLEX_TOKEN\" in\n  ''|*[[:space:]]*) printf 'AIPlex did not return a nonempty single-line token.\\n' >&2; exit 1 ;;\nesac\nexport AIPLEX_TOKEN\n")
 	}
 	b.WriteString(fragment.CopyLine(fragment.GeminiKeyEnv, "AIPLEX_TOKEN") + "\n")
@@ -102,7 +103,8 @@ func buildGeminiPowerShellLauncher(req Request, endpoint string) Artifact {
 		b.WriteString("  # Non-secret marker: the separately activated loopback proxy replaces it.\n  $env:AIPLEX_TOKEN = 'aiplex-loopback'\n")
 	} else {
 		b.WriteString("  foreach ($name in @('AIPLEX_TOKEN', 'AIPLEX_URL', 'AIPLEX_CONTEXT')) { [Environment]::SetEnvironmentVariable($name, $null, 'Process') }\n")
-		fmt.Fprintf(&b, "  $token = & aiplex --context %s auth print-token\n  if ($LASTEXITCODE -ne 0) { throw 'AIPlex credential resolution failed; run aiplex login for the configured context.' }\n", powerShellLiteral(req.ContextName))
+		b.WriteString("  $aiplexCli = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'AIPlex\\bin\\aiplex.exe'\n  if (-not (Test-Path -LiteralPath $aiplexCli -PathType Leaf)) { $aiplexCli = 'aiplex' }\n")
+		_, _ = fmt.Fprintf(&b, "  $token = & $aiplexCli --context %s auth print-token\n  if ($LASTEXITCODE -ne 0) { throw 'AIPlex credential resolution failed; run aiplex login for the configured context.' }\n", powerShellLiteral(req.ContextName))
 		b.WriteString("  if ($token -isnot [string] -or [string]::IsNullOrWhiteSpace($token) -or $token -match '\\s') { throw 'AIPlex did not return a nonempty single-line token.' }\n  $env:AIPLEX_TOKEN = $token\n")
 	}
 	b.WriteString("  $env:GEMINI_API_KEY = $env:AIPLEX_TOKEN\n")
@@ -143,11 +145,11 @@ func antigravityNextStep(req Request, client, endpoint string) string {
 func tokenProxyActivation(req Request) string {
 	switch req.OS {
 	case OSMacOS:
-		return "After developer login, load /Library/LaunchAgents/com.aiplex.token-proxy.plist in that user's launchd GUI session and verify the listener. Installing the plist does not start it. Verify /usr/local/bin/aiplex exists before activation."
+		return "After developer login, load /Library/LaunchAgents/com.aiplex.token-proxy.plist in that user's launchd GUI session and verify the listener. Installing the plist does not start it. Verify " + POSIXManagedCLIPath + " exists before activation."
 	case OSWindows:
 		return "Register daemon/aiplex-token-proxy-task.xml in Task Scheduler for the signed-in developer with interactive-token logon, start it, and verify the listener. Writing the XML does not register or start the task; aiplex.exe must be available to that user."
 	default:
-		return "After developer login, run `systemctl --user daemon-reload` and `systemctl --user enable --now aiplex-token-proxy.service`, then verify the listener. Installing the unit does not start it. Verify /usr/local/bin/aiplex exists before activation."
+		return "After developer login, run `systemctl --user daemon-reload` and `systemctl --user enable --now aiplex-token-proxy.service`, then verify the listener. Installing the unit does not start it. Verify " + POSIXManagedCLIPath + " exists before activation."
 	}
 }
 

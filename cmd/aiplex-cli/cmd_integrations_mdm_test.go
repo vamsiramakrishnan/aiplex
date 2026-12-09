@@ -111,3 +111,55 @@ func TestMDMUserContextDetectsLocalShadowAndEnvironmentOverride(t *testing.T) {
 		t.Fatal("same-name local context hid old target")
 	}
 }
+
+func TestMDMExportTokenProxyCanonicalCLIPath(t *testing.T) {
+	for _, tc := range []struct {
+		osName     string
+		daemonFile string
+		wantLine   string
+	}{
+		{
+			osName:     "linux",
+			daemonFile: filepath.Join("daemon", "aiplex-token-proxy.service"),
+			wantLine:   "ExecStart=" + mdm.POSIXManagedCLIPath + " --context prod auth token-proxy eng --listen 127.0.0.1:8787",
+		},
+		{
+			osName:     "macos",
+			daemonFile: filepath.Join("daemon", "com.aiplex.token-proxy.plist"),
+			wantLine:   "<string>" + mdm.POSIXManagedCLIPath + "</string>",
+		},
+	} {
+		t.Run(tc.osName, func(t *testing.T) {
+			outDir := t.TempDir()
+			var output bytes.Buffer
+			cmd := mdmExportCmd()
+			cmd.SetOut(&output)
+			cmd.SetArgs([]string{
+				"--target", "files", "--os", tc.osName, "--access-point", "eng",
+				"--base-url", "https://ai.example.com", "--context-name", "prod",
+				"--clients", "gemini-cli", "--token-proxy=true", "--token-proxy-addr", mdm.DefaultTokenProxyAddr,
+				"--out-dir", outDir,
+			})
+			if err := cmd.Execute(); err != nil {
+				t.Fatal(err)
+			}
+			daemon, err := os.ReadFile(filepath.Join(outDir, tc.daemonFile))
+			if err != nil {
+				t.Fatalf("read %s: %v", tc.daemonFile, err)
+			}
+			if !strings.Contains(string(daemon), tc.wantLine) {
+				t.Fatalf("%s missing %q:\n%s", tc.daemonFile, tc.wantLine, string(daemon))
+			}
+			if strings.Contains(string(daemon), "/usr/local/bin/aiplex") {
+				t.Fatalf("%s still references stale /usr/local/bin/aiplex:\n%s", tc.daemonFile, string(daemon))
+			}
+			readme, err := os.ReadFile(filepath.Join(outDir, "README.md"))
+			if err != nil {
+				t.Fatalf("read README.md: %v", err)
+			}
+			if !strings.Contains(string(readme), "Verify "+mdm.POSIXManagedCLIPath+" exists before activation.") {
+				t.Fatalf("README missing canonical CLI activation check:\n%s", string(readme))
+			}
+		})
+	}
+}

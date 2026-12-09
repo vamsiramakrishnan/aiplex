@@ -161,7 +161,7 @@ func sortAgents(list []aiplex.Agent, field string) {
 }
 
 func listDelegationsCmd() *cobra.Command {
-	var sortBy, agent string
+	var sortBy, agent, cursor string
 	var watch bool
 	var limit int
 
@@ -170,12 +170,18 @@ func listDelegationsCmd() *cobra.Command {
 		Aliases: []string{"del", "d"},
 		Short:   "List recent A2A delegations (same as: aiplex a2a delegations list)",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			opts := aiplex.ListDelegationsOptions{AgentID: agent}
+			opts := aiplex.ListDelegationsOptions{AgentID: agent, Cursor: cursor}
 			if cmd.Flags().Changed("limit") {
 				if limit < 1 || limit > 1000 {
 					return usageError("--limit must be between 1 and 1000")
 				}
 				opts.Limit = limit
+			}
+			if cmd.Flags().Changed("cursor") {
+				if watch {
+					return usageError("--watch cannot be combined with --cursor")
+				}
+				return runListDelegationsPage(cmd, opts, sortBy)
 			}
 			for {
 				c := newClient()
@@ -211,7 +217,29 @@ func listDelegationsCmd() *cobra.Command {
 	cmd.Flags().BoolVarP(&watch, "watch", "w", false, "Watch for changes (refresh every 5s)")
 	cmd.Flags().StringVar(&agent, "agent", "", "Only delegations where this agent is the caller or callee")
 	cmd.Flags().IntVar(&limit, "limit", 0, "How many of the most recent to list (1-1000; the API's default is 50)")
+	cmd.Flags().StringVar(&cursor, "cursor", "", "Continue from the next_cursor of a previous page (pass --cursor '' for page 1 with a cursor)")
 	return cmd
+}
+
+func runListDelegationsPage(cmd *cobra.Command, opts aiplex.ListDelegationsOptions, sortBy string) error {
+	page, err := newClient().ListDelegationsPage(cmd.Context(), opts)
+	if err != nil {
+		return a2aErr("list delegations", err)
+	}
+	if sortBy != "" {
+		sortDelegations(page.Delegations, sortBy)
+	}
+	if spStructured(cmd, page) {
+		return nil
+	}
+	out := cmd.OutOrStdout()
+	delegationTable(page.Delegations).render(out)
+	_, _ = fmt.Fprintf(out, "\n%d delegation(s)\n", len(page.Delegations))
+	if page.NextCursor != "" {
+		_, _ = fmt.Fprintf(out, "Continue with: %s\n", listContinueCommand("aiplex list delegations", cmd, []string{"agent", "limit", "sort-by"}, page.NextCursor))
+	}
+	_, _ = fmt.Fprintln(out, delegationCaveat)
+	return nil
 }
 
 func sortDelegations(list []aiplex.Delegation, field string) {
@@ -232,7 +260,7 @@ func sortDelegations(list []aiplex.Delegation, field string) {
 }
 
 func listDenialsCmd() *cobra.Command {
-	var sortBy string
+	var sortBy, cursor string
 	var watch bool
 	var limit int
 
@@ -243,15 +271,21 @@ func listDenialsCmd() *cobra.Command {
 		Long: `List recent authorization denials: those the gateway's authz sidecar reports
 (when it is deployed and configured) and those the API records itself. Each row
 has the trace id of the refused request when the caller sent a traceparent.
-Denials are deployment-wide and need the admin role. The list is the most
-recent page (50 unless --limit says otherwise); the API has no cursor for it.`,
+Denials are deployment-wide and need the admin role. Pass --cursor '' to start
+cursor pagination and receive next_cursor for older pages.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			opts := aiplex.ListPolicyDenialsOptions{}
+			opts := aiplex.ListPolicyDenialsOptions{Cursor: cursor}
 			if cmd.Flags().Changed("limit") {
 				if limit < 1 || limit > 1000 {
 					return usageError("--limit must be between 1 and 1000")
 				}
 				opts.Limit = limit
+			}
+			if cmd.Flags().Changed("cursor") {
+				if watch {
+					return usageError("--watch cannot be combined with --cursor")
+				}
+				return runListDenialsPage(cmd, opts, sortBy)
 			}
 			for {
 				c := newClient()
@@ -269,19 +303,7 @@ recent page (50 unless --limit says otherwise); the API has no cursor for it.`,
 				} else if output == "yaml" {
 					printYAML(list)
 				} else {
-					headers := []string{"ID", "PLANE", "AGENT", "ACTION", "REASON", "TIME", "TRACE"}
-					var rows [][]string
-					for _, d := range list {
-						ts := d.Timestamp.Format("15:04:05")
-						trace := d.TraceID
-						if trace == "" {
-							trace = "-"
-						}
-						rows = append(rows, []string{
-							d.ID, d.Plane, d.AgentID, d.Action, d.Reason, ts, trace,
-						})
-					}
-					printTable(headers, rows)
+					renderDenialsTable(cmd.OutOrStdout(), list, false)
 					writePageNote(cmd.OutOrStdout(), len(list), opts.Limit, "denial")
 				}
 
@@ -297,7 +319,59 @@ recent page (50 unless --limit says otherwise); the API has no cursor for it.`,
 	cmd.Flags().StringVar(&sortBy, "sort-by", "", "Sort results by field (id, plane, agent, action, time)")
 	cmd.Flags().BoolVarP(&watch, "watch", "w", false, "Watch for changes (refresh every 5s)")
 	cmd.Flags().IntVar(&limit, "limit", 0, "How many of the most recent to list (1-1000; the API's default is 50)")
+	cmd.Flags().StringVar(&cursor, "cursor", "", "Continue from the next_cursor of a previous page (pass --cursor '' for page 1 with a cursor)")
 	return cmd
+}
+
+func runListDenialsPage(cmd *cobra.Command, opts aiplex.ListPolicyDenialsOptions, sortBy string) error {
+	page, err := newClient().ListPolicyDenialsPage(cmd.Context(), opts)
+	if err != nil {
+		return fmt.Errorf("list denials: %w", err)
+	}
+	if sortBy != "" {
+		sortDenials(page.Denials, sortBy)
+	}
+	if spStructured(cmd, page) {
+		return nil
+	}
+	out := cmd.OutOrStdout()
+	renderDenialsTable(out, page.Denials, true)
+	_, _ = fmt.Fprintf(out, "\n%d denial(s)\n", len(page.Denials))
+	if page.NextCursor != "" {
+		_, _ = fmt.Fprintf(out, "Continue with: %s\n", listContinueCommand("aiplex list denials", cmd, []string{"limit", "sort-by"}, page.NextCursor))
+	}
+	return nil
+}
+
+func renderDenialsTable(out interface{ Write([]byte) (int, error) }, list []aiplex.PolicyDenial, useOut bool) {
+	headers := []string{"ID", "PLANE", "AGENT", "ACTION", "REASON", "TIME", "TRACE"}
+	rows := make([][]string, 0, len(list))
+	for _, d := range list {
+		ts := d.Timestamp.Format("15:04:05")
+		trace := d.TraceID
+		if trace == "" {
+			trace = "-"
+		}
+		rows = append(rows, []string{
+			d.ID, d.Plane, d.AgentID, d.Action, d.Reason, ts, trace,
+		})
+	}
+	if useOut {
+		spTable(out, headers, rows)
+		return
+	}
+	printTable(headers, rows)
+}
+
+func listContinueCommand(prefix string, cmd *cobra.Command, flags []string, next string) string {
+	parts := []string{prefix}
+	for _, name := range flags {
+		if f := cmd.Flags().Lookup(name); f != nil && f.Changed {
+			parts = append(parts, "--"+name, shellQuoteArg(f.Value.String()))
+		}
+	}
+	parts = append(parts, "--cursor", shellQuoteArg(next))
+	return strings.Join(parts, " ")
 }
 
 func sortDenials(list []aiplex.PolicyDenial, field string) {

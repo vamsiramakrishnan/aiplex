@@ -290,7 +290,7 @@ describe('writing budgets', () => {
     fireEvent.click(screen.getByLabelText('Edit team-a'))
     fireEvent.click(screen.getByText('Save changes'))
     const alert = await screen.findByRole('alert')
-    expect(alert).toHaveTextContent('changed since this page read it. Nothing was saved')
+    expect(alert).toHaveTextContent(/Nothing was saved; load latest/)
     expect(screen.getByText('Save changes')).toBeDisabled()
     vi.mocked(api.listBudgets).mockResolvedValue([{ ...team, revision: 4 }])
     fireEvent.click(screen.getByText('Reload latest version'))
@@ -340,7 +340,7 @@ describe('writing budgets', () => {
     show(); await screen.findByText('Team A')
     fireEvent.click(screen.getByLabelText('Delete team-a'))
     fireEvent.click(screen.getByText('Confirm delete'))
-    expect(await screen.findByRole('alert')).toHaveTextContent('changed since this page read it. Nothing was saved or deleted.')
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Nothing was saved; load latest/)
     expect(screen.getByText('Reload latest version')).toBeInTheDocument()
     vi.mocked(api.deleteBudget).mockRejectedValue(err(409, 'BUDGET_HAS_CHILDREN', 'budget "team-a" is the parent of "kid"'))
     fireEvent.click(screen.getByText('Reload latest version'))
@@ -617,10 +617,12 @@ describe('review round 1', () => {
     expect(within(row('team-a')).getByText('USD 236.50')).toBeInTheDocument()
   })
 
-  it('8: only 409 REVISION_CONFLICT is a revision conflict; the server never sends 412', async () => {
+  it('8: recognizes H1 revision conflicts (409 REVISION_CONFLICT and 412) via shared helper', async () => {
     const m = await vi.importActual<typeof import('../api/budgets')>('../api/budgets')
-    expect(m.isRevisionConflict(err(412, 'REVISION_CONFLICT', ''))).toBe(false)
+    expect(m.isRevisionConflict(err(412, 'REVISION_CONFLICT', ''))).toBe(true)
+    expect(m.isRevisionConflict(err(412, '', ''))).toBe(true)
     expect(m.isRevisionConflict(err(412, 'X', ''))).toBe(false)
+    expect(m.isRevisionConflict(err(409, 'ALREADY_EXISTS', ''))).toBe(false)
     expect(m.isRevisionConflict(err(409, 'REVISION_CONFLICT', ''))).toBe(true)
   })
 

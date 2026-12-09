@@ -6,10 +6,13 @@ import ToolAuthEditor from './ToolAuthEditor'
 import ToolConnectionCreate from './ToolConnectionCreate'
 import ToolConnectionDelete from './ToolConnectionDelete'
 import ToolConnectionTools from './ToolConnectionTools'
+import { describeSchemaPin } from '../api/toolAuth'
 import ToolRulesPanel from './ToolRulesPanel'
+import ToolSchemaPinPanel from './ToolSchemaPinPanel'
+import ToolAuthorizationPanel from './ToolAuthorizationPanel'
 import { Button, Code, EmptyState, LoadError, Loading, Notice, Section, Table, Td, Th, ReloadButton } from './ui'
 
-type View = { kind: 'create' } | { kind: 'auth' | 'tools' | 'rules' | 'delete'; id: string }
+type View = { kind: 'create' } | { kind: 'auth' | 'tools' | 'rules' | 'schema_pin' | 'oauth' | 'delete'; id: string }
 
 export default function ToolConnectionsPanel() {
   const queryClient = useQueryClient()
@@ -80,6 +83,7 @@ export default function ToolConnectionsPanel() {
               <Th>Connection</Th>
               <Th>Auth</Th>
               <Th>Tool policy</Th>
+              <Th>Schema pin</Th>
               <Th align="right">Rules</Th>
               <Th><span className="sr-only">Actions</span></Th>
             </tr>
@@ -90,12 +94,15 @@ export default function ToolConnectionsPanel() {
                 <Td><Code nowrap>{r.id}</Code></Td>
                 <Td>{describeAuth(r.spec, catalog.data)}</Td>
                 <Td muted>{describePolicy(r.spec.tools)}</Td>
+                <Td muted>{describeSchemaPin(r.spec.schema_pin)}</Td>
                 <Td numeric muted>{rulesOf(r.spec).length}</Td>
                 <Td className="whitespace-nowrap">
                   <div className="flex gap-2">
                     <Button size="sm" disabledReason={!catalog.data ? 'The auth types did not load.' : rowWhy(r)} disabled={rowOff(r)} title={stale ? staleWhy : undefined} onClick={() => setView({ kind: 'auth', id: r.id })} aria-label={`Edit auth for ${r.id}`}>Edit auth</Button>
                     <Button size="sm" onClick={() => setView({ kind: 'tools', id: r.id })} aria-label={`List tools of ${r.id}`}>Tools</Button>
                     <Button size="sm" onClick={() => setView({ kind: 'rules', id: r.id })} aria-label={`Rules of ${r.id}`}>Rules</Button>
+                    <Button size="sm" disabledReason={rowWhy(r)} disabled={rowOff(r)} title={stale ? staleWhy : undefined} onClick={() => setView({ kind: 'schema_pin', id: r.id })} aria-label={`Schema pin for ${r.id}`}>Schema pin</Button>
+                    <Button size="sm" onClick={() => setView({ kind: 'oauth', id: r.id })} aria-label={`OAuth authorization for ${r.id}`}>OAuth</Button>
                     <Button size="sm" variant="danger" disabledReason={rowWhy(r)} disabled={rowOff(r)} title={stale ? staleWhy : undefined} onClick={() => setView({ kind: 'delete', id: r.id })} aria-label={`Delete ${r.id}`}>Delete</Button>
                   </div>
                 </Td>
@@ -115,6 +122,14 @@ export default function ToolConnectionsPanel() {
       {record && view?.kind === 'rules' && (
         <ToolRulesPanel key={record.id} record={record} stale={stale}
           onSaved={replace} onReload={() => reload(record.id)} onClose={() => setView(null)} />
+      )}
+      {record && view?.kind === 'schema_pin' && (
+        <ToolSchemaPinPanel key={`${record.id}@${record.revision}`} record={record}
+          disabled={rowOff(record)} disabledReason={stale ? staleWhy : rowWhy(record)}
+          onUpdated={() => void refreshList()} onClose={() => setView(null)} />
+      )}
+      {record && view?.kind === 'oauth' && (
+        <ToolAuthorizationPanel key={record.id} connectionId={record.id} onClose={() => setView(null)} />
       )}
       {record && view?.kind === 'delete' && (
         <ToolConnectionDelete key={`${record.id}@${record.revision}`} record={record}

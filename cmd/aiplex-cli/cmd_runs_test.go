@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -112,7 +114,7 @@ func TestRunsBudgetsUnknownAmountIsNotZero(t *testing.T) {
 			t.Errorf("missing amount must be unknown: %q", l)
 		}
 	}
-	for _, want := range []string{"$1.25", "$0.50", "4 charge(s)", "Total charged: $1.75", "2 charge(s) with unknown amount"} {
+	for _, want := range []string{"USD 1.25", "USD 0.5", "4 charge(s)", "Total charged: USD 1.75", "2 charge(s) with unknown amount", "reported by Tape, not QuotaPlex settlement"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in\n%s", want, out)
 		}
@@ -252,9 +254,11 @@ func TestRunsBudgetsTotalCases(t *testing.T) {
 		notWant string
 	}{
 		{"none", nil, "No budget charges recorded; no total.", "$0.00"},
-		{"all unknown", []string{charge(1, ""), charge(2, "not json")}, "Total charged: unknown (2 charge(s) with unknown amount)", "$0.00"},
-		{"known zero", []string{charge(1, `{"usd_charged":0}`)}, "Total charged: $0.00\n", "unknown amount"},
-		{"mix", []string{charge(1, `{"usd_charged":2}`), charge(2, "")}, "Total charged: $2.00 (excludes 1 charge(s) with unknown amount)", "Total charged: unknown"},
+		{"all unknown", []string{charge(1, ""), charge(2, "not json")}, "Total charged: unknown (2 charge(s) with unknown amount; reported by Tape, not QuotaPlex settlement)", "$0.00"},
+		{"known zero", []string{charge(1, `{"usd_charged":0}`)}, "Total charged: USD 0 (reported by Tape, not QuotaPlex settlement)\n", "unknown amount"},
+		{"sub-cent exact", []string{charge(1, `{"usd_charged":0.004}`), charge(2, `{"usd_charged":0.0005}`)}, "Total charged: USD 0.0045 (reported by Tape, not QuotaPlex settlement)\n", "$0.00"},
+		{"h13 budget_charged", []string{charge(1, `{"budget_charged":{"basis":"reported","currency":"USD","amount":"2500","scale":6}}`)}, "Total charged: USD 0.0025 (reported by Tape, not QuotaPlex settlement)\n", "$0.00"},
+		{"mix", []string{charge(1, `{"usd_charged":2}`), charge(2, "")}, "Total charged: USD 2 (excludes 1 charge(s) with unknown amount; reported by Tape, not QuotaPlex settlement)", "Total charged: unknown"},
 	}
 	for _, c := range cases {
 		var calls []spCall
@@ -327,6 +331,87 @@ func TestRunsHealthOperatorActions(t *testing.T) {
 		out, err := runSP(t, "", runsCmd(), "health")
 		if err != nil || !strings.Contains(out, tc.want) {
 			t.Errorf("want %q in\n%s (err %v)", tc.want, out, err)
+		}
+	}
+}
+
+func TestRunsListHasUnknownTruncatedDoesNotClaimZeroRuns(t *testing.T) {
+	var calls []spCall
+	spServer(t, &calls, map[string]string{
+		"GET /api/v1/runs": `{"runs":[],"scanned":53,"truncated":true,"next_cursor":"cur-53"}`,
+	})
+	out, err := runSP(t, "", runsCmd(), "list", "--has-unknown", "--limit", "50")
+	if err != nil {
+		t.Fatalf("runs list --has-unknown: %v\n%s", err, out)
+	}
+	if strings.Contains(out, "0 run(s)") {
+		t.Errorf("truncated empty page must not claim '0 run(s)':\n%s", out)
+	}
+	for _, want := range []string{"No matching runs found among the 53 run(s) scanned", "Continue with: aiplex runs list", "--has-unknown", "--cursor cur-53"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+
+	output = "json"
+	jout, err := runSP(t, "", runsCmd(), "list", "--has-unknown")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var page map[string]any
+	if err := json.Unmarshal([]byte(jout), &page); err != nil || page["scanned"] != float64(53) || page["truncated"] != true || page["next_cursor"] != "cur-53" {
+		t.Fatalf("json output lost H4 page metadata: %s", jout)
+	}
+}
+
+func TestRunsInspectPrintsExactTapeChargeWithDisclaimer(t *testing.T) {
+	var calls []spCall
+	spServer(t, &calls, map[string]string{
+		"GET /api/v1/runs/r-1": `{"run_id":"r-1","status":"completed","tenant_id":"t","agent_id":"a","plane":"a2aplex","actor":"bot","subject":"alice","started_at":"2026-05-01T10:00:00Z","budget_usd_charged":0.004,"budget_charged":{"basis":"reported","currency":"USD","amount":"4000","scale":6}}`,
+	})
+	out, err := runSP(t, "", runsCmd(), "inspect", "r-1")
+	if err != nil {
+		t.Fatalf("runs inspect: %v\n%s", err, out)
+	}
+	for _, want := range []string{"USD 0.004000", "reported by Tape, not QuotaPlex settlement"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "$0.00") || strings.Contains(out, "Budget spent") {
+		t.Errorf("runs inspect rounded to cents or called Tape charge Budget spent:\n%s", out)
+	}
+}
+
+func TestRunsActionsSendIdempotencyKeyHeader(t *testing.T) {
+	var gotKey string
+	var gotPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotKey = r.Header.Get("Idempotency-Key")
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(srv.Close)
+	prevURL, prevTok, prevOut := apiURL, token, output
+	apiURL, token, output = srv.URL, "t", "table"
+	t.Cleanup(func() { apiURL, token, output = prevURL, prevTok, prevOut })
+
+	for _, tc := range []struct {
+		args []string
+		path string
+		key  string
+	}{
+		{[]string{"redrive", "r-1", "--idempotency-key", "idem-1"}, "/api/v1/runs/r-1/redrive", "idem-1"},
+		{[]string{"cancel", "r-1", "--reason", "stop", "--idempotency-key", "idem-2"}, "/api/v1/runs/r-1/cancel", "idem-2"},
+		{[]string{"signal", "r-1", "--gate-name", "approve", "--idempotency-key", "idem-3"}, "/api/v1/runs/r-1/signal", "idem-3"},
+	} {
+		gotKey, gotPath = "", ""
+		out, err := runSP(t, "", runsCmd(), tc.args...)
+		if err != nil {
+			t.Fatalf("%v: %v\n%s", tc.args, err, out)
+		}
+		if gotPath != tc.path || gotKey != tc.key {
+			t.Errorf("%v: path=%q key=%q, want path=%q key=%q", tc.args, gotPath, gotKey, tc.path, tc.key)
 		}
 	}
 }

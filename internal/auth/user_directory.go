@@ -65,7 +65,7 @@ func (d *UserDirectories) entry(tenant string, p userfederation.Provider) (*user
 	if p.Directory == nil {
 		return nil, ErrNoDirectory
 	}
-	target := directory.Target{Tenant: tenant, Issuer: p.Issuer, PoolID: UserFederationPoolID(tenant), EntraTenant: p.RequiredClaims["tid"], Domain: p.RequiredClaims["hd"]}
+	target := directory.Target{Tenant: tenant, Issuer: p.Issuer, PoolID: EffectiveUserFederationPoolID(tenant, p), EntraTenant: p.RequiredClaims["tid"], Domain: p.RequiredClaims["hd"]}
 	digest := membership.Digest(struct {
 		Spec   directory.Spec
 		Target directory.Target
@@ -108,7 +108,7 @@ func (d *UserDirectories) entry(tenant string, p userfederation.Provider) (*user
 // DirectoryQuery is the membership query for a federated user of a provider:
 // the canonical principal, the verified native subject, role principal.
 func DirectoryQuery(tenant string, p userfederation.Provider, subject string) membership.Query {
-	pool := UserFederationPoolID(tenant)
+	pool := EffectiveUserFederationPoolID(tenant, p)
 	return membership.Query{TenantID: tenant, SubjectID: CanonicalPrincipalID(p.Issuer, pool, subject), Kind: "human", Issuer: p.Issuer, PoolID: pool, NativeSubject: subject, Role: "principal"}
 }
 

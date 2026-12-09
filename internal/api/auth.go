@@ -281,7 +281,7 @@ func (h *AuthHandler) GetUserScopes(w http.ResponseWriter, r *http.Request) {
 	}
 	scopes, err := h.store.GetUserScopes(r.Context(), userID)
 	if err != nil {
-		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", "user scopes unavailable")
 		return
 	}
 	if scopes == nil {

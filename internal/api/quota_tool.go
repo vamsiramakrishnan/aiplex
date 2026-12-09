@@ -102,6 +102,7 @@ func (h *ConnectedHandler) toolConfiguration(ctx context.Context, tenant string,
 // NativeTool is an explicit managed execution path, distinct from registration.
 // It supports only operator-declared stateless JSON HTTP tools/call connections.
 func (h *ConnectedHandler) NativeTool(w http.ResponseWriter, r *http.Request) {
+	w, r, _ = ensureDispatchResponseWriter(w, r)
 	tenant, ok := h.tenant(w, r)
 	if !ok {
 		return

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/big"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -21,6 +22,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/internal/models"
 	"github.com/vamsiramakrishnan/aiplex/internal/registry"
 	"github.com/vamsiramakrishnan/aiplex/internal/secrets"
+	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -399,7 +401,132 @@ func validateLLMUsage(r models.UsageRecord) error {
 		r.LatencyMs < 0 || !validLLMPrice(r.CostUSD) {
 		return fmt.Errorf("usage counters and reporting cost must be nonnegative and within range")
 	}
+	if r.Cost != nil {
+		if r.Cost.Currency != "USD" || r.Cost.Basis == usageledger.BasisUnknown || r.Cost.Validate() != nil {
+			return fmt.Errorf("reporting cost must be a valid non-unknown USD cost")
+		}
+		if _, ok := costToRat(r.Cost); !ok {
+			return fmt.Errorf("reporting cost must be nonnegative and within range")
+		}
+	}
 	return nil
+}
+
+func normalizeBudgetCostField(exact **usageledger.Cost, deprecated *float64) error {
+	if *exact != nil {
+		if (*exact).Currency != "USD" || (*exact).Basis == usageledger.BasisUnknown || (*exact).Validate() != nil {
+			return fmt.Errorf("cost budget must be a valid non-unknown USD cost")
+		}
+		rat, ok := costToRat(*exact)
+		if !ok || rat.Sign() < 0 {
+			return fmt.Errorf("cost budget must be nonnegative and within range")
+		}
+		*deprecated = ratToFloat64(rat)
+		return nil
+	}
+	if *deprecated != 0 {
+		if !validLLMPrice(*deprecated) {
+			return fmt.Errorf("cost budget must be nonnegative and within range")
+		}
+		*exact = floatToCostUSD(*deprecated, usageledger.BasisReported)
+	}
+	return nil
+}
+
+func normalizeLLMUsageBudget(b *models.UsageBudget) error {
+	if b == nil {
+		return nil
+	}
+	if err := normalizeBudgetCostField(&b.MaxDailyCost, &b.MaxDailyCostUSD); err != nil {
+		return err
+	}
+	if err := normalizeBudgetCostField(&b.MaxMonthlyCost, &b.MaxMonthlyCostUSD); err != nil {
+		return err
+	}
+	if !validLLMPrice(b.AlertThreshold) || b.AlertThreshold > 100 {
+		return fmt.Errorf("alert threshold must be between 0 and 100")
+	}
+	return nil
+}
+
+func normalizeLLMUsageRecord(r *models.UsageRecord) {
+	if r.Cost != nil {
+		r.CostUSD = costToFloat64(r.Cost)
+		return
+	}
+	if r.CostUSD > 0 {
+		r.Cost = floatToCostUSD(r.CostUSD, usageledger.BasisReported)
+	}
+}
+
+func exactTemplateUsageCost(inputTok, outputTok int64, inputPrice, outputPrice float64) (*usageledger.Cost, bool) {
+	inStr := strconv.FormatFloat(inputPrice, 'f', -1, 64)
+	outStr := strconv.FormatFloat(outputPrice, 'f', -1, 64)
+	inRat, okIn := new(big.Rat).SetString(inStr)
+	outRat, okOut := new(big.Rat).SetString(outStr)
+	if !okIn || !okOut || inRat.Sign() < 0 || outRat.Sign() < 0 {
+		return nil, false
+	}
+	million := big.NewRat(1_000_000, 1)
+	inCost := new(big.Rat).Mul(big.NewRat(inputTok, 1), inRat)
+	inCost.Quo(inCost, million)
+	outCost := new(big.Rat).Mul(big.NewRat(outputTok, 1), outRat)
+	outCost.Quo(outCost, million)
+	total := new(big.Rat).Add(inCost, outCost)
+	return ratToFixedCost(total, 6, "USD", usageledger.BasisEstimated), true
+}
+
+func llmUsageCutoff(period string, now time.Time) time.Time {
+	switch period {
+	case "week":
+		return now.Add(-7 * 24 * time.Hour)
+	case "month":
+		return now.Add(-30 * 24 * time.Hour)
+	default:
+		return now.Add(-24 * time.Hour)
+	}
+}
+
+func (h *LLMHandler) populateSummaryExactCost(ctx context.Context, summary *models.UsageSummary) {
+	if summary == nil || summary.RequestCount == 0 {
+		return
+	}
+	if summary.TotalCost != nil {
+		return
+	}
+	records, err := h.store.ListUsageRecords(ctx, summary.ModelID, summary.AgentID, llmUsageCutoff(summary.Period, time.Now().UTC()), 0)
+	if err == nil && len(records) > 0 {
+		sum := new(big.Rat)
+		scale := uint8(6)
+		hasKnown := false
+		for _, rec := range records {
+			if rec.Cost != nil {
+				if r, ok := costToRat(rec.Cost); ok {
+					sum.Add(sum, r)
+					if rec.Cost.Scale > scale {
+						scale = rec.Cost.Scale
+					}
+					hasKnown = true
+				}
+				continue
+			}
+			if rec.CostUSD > 0 {
+				if c := floatToCostUSD(rec.CostUSD, usageledger.BasisReported); c != nil {
+					if r, ok := costToRat(c); ok {
+						sum.Add(sum, r)
+						hasKnown = true
+					}
+				}
+			}
+		}
+		if hasKnown {
+			summary.TotalCost = ratToFixedCost(sum, scale, "USD", usageledger.BasisReported)
+			return
+		}
+	}
+	if summary.TotalCostUSD > 0 {
+		summary.TotalCost = floatToCostUSD(summary.TotalCostUSD, usageledger.BasisReported)
+	}
 }
 
 func (h *LLMHandler) usageWarnings(w http.ResponseWriter, r *http.Request, record models.UsageRecord) {
@@ -412,49 +539,79 @@ func (h *LLMHandler) usageWarnings(w http.ResponseWriter, r *http.Request, recor
 		return
 	}
 	if b := rc.Budget; b != nil {
-		for _, period := range []string{"day", "month"} {
-			limit := b.MaxDailyCostUSD
-			label := "daily"
-			if period == "month" {
-				limit, label = b.MaxMonthlyCostUSD, "monthly"
-			}
-			summary, err := h.store.GetUsageSummary(r.Context(), record.ModelID, "", period)
-			if err != nil || summary == nil {
-				w.Header().Set("X-LLM-Reporting-Warning", "budget_summary_unavailable")
-				continue
-			}
-			if limit > 0 && summary.TotalCostUSD > limit {
-				w.Header().Add("X-Budget-Warning", label+"_cost_exceeded")
-			} else if limit > 0 && b.AlertThreshold > 0 && summary.TotalCostUSD >= limit*b.AlertThreshold/100 {
-				w.Header().Add("X-Budget-Warning", label+"_cost_threshold")
-			}
-			if period == "day" && b.MaxDailyTokens > 0 && summary.TotalTokens > b.MaxDailyTokens {
-				w.Header().Add("X-Budget-Warning", "daily_tokens_exceeded")
+		h.checkBudgetPeriodWarning(w, r.Context(), record.ModelID, b, "day")
+		h.checkBudgetPeriodWarning(w, r.Context(), record.ModelID, b, "month")
+	}
+	if limits := rc.RateLimit; limits != nil {
+		h.checkRateLimitWarnings(w, r.Context(), record.ModelID, limits)
+	}
+}
+
+func (h *LLMHandler) checkBudgetPeriodWarning(w http.ResponseWriter, ctx context.Context, modelID string, b *models.UsageBudget, period string) {
+	summary, err := h.store.GetUsageSummary(ctx, modelID, "", period)
+	if err != nil || summary == nil {
+		w.Header().Set("X-LLM-Reporting-Warning", "budget_summary_unavailable")
+		return
+	}
+	h.populateSummaryExactCost(ctx, summary)
+	limitUSD, limitCost, label := b.MaxDailyCostUSD, b.MaxDailyCost, "daily"
+	if period == "month" {
+		limitUSD, limitCost, label = b.MaxMonthlyCostUSD, b.MaxMonthlyCost, "monthly"
+	}
+	limitRat, okLimit := costOrFloatToRat(limitCost, limitUSD)
+	sumRat, okSum := costOrFloatToRat(summary.TotalCost, summary.TotalCostUSD)
+	if okLimit && limitRat.Sign() > 0 && okSum {
+		if sumRat.Cmp(limitRat) > 0 {
+			w.Header().Add("X-Budget-Warning", label+"_cost_exceeded")
+		} else if b.AlertThreshold > 0 {
+			threshRat, okT := new(big.Rat).SetString(strconv.FormatFloat(b.AlertThreshold, 'f', -1, 64))
+			if okT {
+				warnAt := new(big.Rat).Mul(limitRat, threshRat)
+				warnAt.Quo(warnAt, big.NewRat(100, 1))
+				if sumRat.Cmp(warnAt) >= 0 {
+					w.Header().Add("X-Budget-Warning", label+"_cost_threshold")
+				}
 			}
 		}
 	}
-	if limits := rc.RateLimit; limits != nil {
-		recent, err := h.store.ListUsageRecords(r.Context(), record.ModelID, "", time.Now().Add(-time.Minute), 0)
-		if err != nil {
-			w.Header().Set("X-LLM-Reporting-Warning", "rate_summary_unavailable")
+	if period == "day" && b.MaxDailyTokens > 0 && summary.TotalTokens > b.MaxDailyTokens {
+		w.Header().Add("X-Budget-Warning", "daily_tokens_exceeded")
+	}
+}
+
+func costOrFloatToRat(c *usageledger.Cost, f float64) (*big.Rat, bool) {
+	if c != nil {
+		if r, ok := costToRat(c); ok {
+			return r, true
+		}
+	}
+	if f > 0 {
+		return new(big.Rat).SetString(strconv.FormatFloat(f, 'f', -1, 64))
+	}
+	return big.NewRat(0, 1), true
+}
+
+func (h *LLMHandler) checkRateLimitWarnings(w http.ResponseWriter, ctx context.Context, modelID string, limits *models.ModelRateLimit) {
+	recent, err := h.store.ListUsageRecords(ctx, modelID, "", time.Now().Add(-time.Minute), 0)
+	if err != nil {
+		w.Header().Set("X-LLM-Reporting-Warning", "rate_summary_unavailable")
+		return
+	}
+	if limits.RequestsPerMinute > 0 && len(recent) > limits.RequestsPerMinute {
+		w.Header().Add("X-RateLimit-Warning", "requests_per_minute_exceeded")
+	}
+	var tokens int64
+	for _, usage := range recent {
+		if usage.TotalTokens == nil {
+			continue
+		}
+		if *usage.TotalTokens < 0 || *usage.TotalTokens > math.MaxInt64-tokens {
+			w.Header().Set("X-LLM-Reporting-Warning", "rate_summary_out_of_range")
 			return
 		}
-		if limits.RequestsPerMinute > 0 && len(recent) > limits.RequestsPerMinute {
-			w.Header().Add("X-RateLimit-Warning", "requests_per_minute_exceeded")
-		}
-		var tokens int64
-		for _, usage := range recent {
-			if usage.TotalTokens == nil {
-				continue
-			}
-			if *usage.TotalTokens < 0 || *usage.TotalTokens > math.MaxInt64-tokens {
-				w.Header().Set("X-LLM-Reporting-Warning", "rate_summary_out_of_range")
-				return
-			}
-			tokens += *usage.TotalTokens
-		}
-		if limits.TokensPerMinute > 0 && tokens > int64(limits.TokensPerMinute) {
-			w.Header().Add("X-RateLimit-Warning", "tokens_per_minute_exceeded")
-		}
+		tokens += *usage.TotalTokens
+	}
+	if limits.TokensPerMinute > 0 && tokens > int64(limits.TokensPerMinute) {
+		w.Header().Add("X-RateLimit-Warning", "tokens_per_minute_exceeded")
 	}
 }

@@ -394,3 +394,239 @@ func TestDeduplicatingSinkWindowBoundsAndConcurrency(t *testing.T) {
 		t.Fatal("timed out waiting for async dispatcher delivery")
 	}
 }
+
+func TestAlertValidationDetailsDedupAndDispatcherBehavior(t *testing.T) {
+	// 1. Validate(devMode=true) rejects non-loopback http URLs and accepts literal loopback.
+	for _, badURL := range []string{
+		"http://evil.example.com/hook",
+		"http://10.0.0.5/hook",
+		"http://127.0.0.1.evil.com/hook",
+		"http://[fe80::1%eth0]/hook",
+	} {
+		wh := WebhookSpec{ID: "wh", URL: badURL, Events: []string{EventPolicyDenial}}
+		if err := wh.Validate(true); err == nil {
+			t.Errorf("Validate(true) accepted non-loopback http URL %q", badURL)
+		}
+	}
+	for _, goodURL := range []string{
+		"http://127.0.0.1:8080/hook",
+		"http://localhost:8080/hook",
+		"http://[::1]:8080/hook",
+		"https://hooks.example.com/hook",
+	} {
+		wh := WebhookSpec{ID: "wh", URL: goodURL, Events: []string{EventPolicyDenial}}
+		if err := wh.Validate(true); err != nil {
+			t.Errorf("Validate(true) rejected valid URL %q: %v", goodURL, err)
+		}
+	}
+
+	// 2. FormatPayload renders ev.Details in Slack & PagerDuty and omits empty budget_id on non-budget alerts.
+	nonBudgetEv := Event{
+		ID:           "alrt_drift_1",
+		Type:         EventToolSchemaDrift,
+		Timestamp:    time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC),
+		TenantID:     "acme",
+		Severity:     "warning",
+		Title:        "Tool schema drift",
+		Summary:      "Tool schema changed",
+		ResourceKind: "mcp-connection",
+		ResourceID:   "github",
+		Reason:       "schema_hash_changed",
+		Details: map[string]string{
+			"tool_name": "create_issue",
+			"old_hash":  "aaa",
+		},
+	}
+	slackBytes, err := FormatPayload(FormatSlack, nonBudgetEv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slackStr := string(slackBytes)
+	if !strings.Contains(slackStr, "tool_name") || !strings.Contains(slackStr, "create_issue") || !strings.Contains(slackStr, "old_hash") {
+		t.Fatalf("Slack payload omitted ev.Details: %s", slackStr)
+	}
+	if strings.Contains(slackStr, "*Budget:*") {
+		t.Fatalf("Slack payload should omit empty budget_id on non-budget event: %s", slackStr)
+	}
+
+	pdBytes, err := FormatPayload(FormatPagerDuty, nonBudgetEv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pdMap map[string]any
+	if err := json.Unmarshal(pdBytes, &pdMap); err != nil {
+		t.Fatal(err)
+	}
+	if pdMap["dedup_key"] != "aiplex:acme:tool.schema_drift::mcp-connection:github:create_issue" {
+		t.Fatalf("PagerDuty dedup_key = %v, expected tool_name suffix", pdMap["dedup_key"])
+	}
+	payloadMap := pdMap["payload"].(map[string]any)
+	detailsMap := payloadMap["custom_details"].(map[string]any)
+	if _, hasBudgetID := detailsMap["budget_id"]; hasBudgetID {
+		t.Fatalf("PagerDuty custom_details should omit empty budget_id: %+v", detailsMap)
+	}
+	renderedDetails, _ := detailsMap["details"].(map[string]any)
+	if renderedDetails == nil || renderedDetails["tool_name"] != "create_issue" || renderedDetails["old_hash"] != "aaa" {
+		t.Fatalf("PagerDuty custom_details missing ev.Details: %+v", detailsMap)
+	}
+
+	// 3. DeduplicatingSink distinguishes EventToolSchemaDrift by details["tool_name"].
+	rec := &recordingEventSink{allow: true}
+	dedup := NewDeduplicatingSink(rec, 5*time.Minute, func() time.Time {
+		return time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	})
+	if !dedup.Enqueue(nonBudgetEv) {
+		t.Fatal("first schema drift event should be enqueued")
+	}
+	if dedup.Enqueue(nonBudgetEv) {
+		t.Fatal("duplicate tool_name schema drift should be suppressed")
+	}
+	secondTool := nonBudgetEv
+	secondTool.Details = map[string]string{"tool_name": "delete_issue"}
+	if !dedup.Enqueue(secondTool) {
+		t.Fatal("different tool_name on same resource should not be suppressed")
+	}
+	if rec.count() != 2 {
+		t.Fatalf("recorded count = %d, want 2", rec.count())
+	}
+
+	// 4. Dispatcher isolates per-webhook timeouts, reuses per-origin client pool, and waits on Close().
+	var slowEntered atomic.Bool
+	unblockSlow := make(chan struct{})
+	slowSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		slowEntered.Store(true)
+		select {
+		case <-r.Context().Done():
+		case <-unblockSlow:
+		}
+	}))
+	defer slowSrv.Close()
+	defer close(unblockSlow)
+
+	fastHits := make(chan struct{}, 2)
+	fastSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		fastHits <- struct{}{}
+	}))
+	defer fastSrv.Close()
+
+	disp := NewDispatcher(func(context.Context, string) ([]WebhookSpec, error) {
+		return []WebhookSpec{
+			{ID: "slow", Enabled: true, Format: FormatGeneric, URL: slowSrv.URL, Events: []string{EventPolicyDenial}, TimeoutMS: 500},
+			{ID: "fast", Enabled: true, Format: FormatGeneric, URL: fastSrv.URL, Events: []string{EventPolicyDenial}, TimeoutMS: 5000},
+		}, nil
+	}, nil, true)
+
+	if !disp.Enqueue(Event{
+		ID:           "alrt_timeout_iso",
+		Type:         EventPolicyDenial,
+		TenantID:     "acme",
+		Severity:     "warning",
+		Title:        "Denied",
+		Summary:      "Denied",
+		ResourceKind: "model",
+		ResourceID:   "gpt-4o",
+	}) {
+		t.Fatal("failed to enqueue event")
+	}
+	select {
+	case <-fastHits:
+	case <-time.After(5 * time.Second):
+		t.Fatal("fast webhook starved by slow webhook timeout")
+	}
+	if !slowEntered.Load() {
+		t.Fatal("slow webhook was never invoked")
+	}
+	// Repeat delivery to same origin verifies client cache hit.
+	if _, err := disp.Deliver(context.Background(), WebhookSpec{ID: "fast", Enabled: true, Format: FormatGeneric, URL: fastSrv.URL, Events: []string{EventPolicyDenial}}, Event{
+		ID: "alrt_sync_1", Type: EventPolicyDenial, TenantID: "acme", Severity: "warning", Title: "Denied", Summary: "Denied",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-fastHits:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected cached delivery hit")
+	}
+	disp.clientsMu.Lock()
+	cachedCount := len(disp.clients)
+	disp.clientsMu.Unlock()
+	if cachedCount != 2 {
+		t.Fatalf("expected 2 cached origin clients, got %d", cachedCount)
+	}
+	disp.Close()
+	select {
+	case <-disp.workerDone:
+	default:
+		t.Fatal("Close returned before worker goroutine exited")
+	}
+}
+
+func TestAlertUnknownExposureFormattingValidationAndDedup(t *testing.T) {
+	ev := Event{
+		ID:           "alrt_unknown_exp_1",
+		Type:         EventUnknownExposure,
+		Timestamp:    time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC),
+		TenantID:     "acme",
+		Severity:     "warning",
+		Title:        "Unknown quota exposure exceeds threshold",
+		Summary:      "2 unknown quota attempts exceed threshold 1h0m0s (oldest: 2h0m0s)",
+		ResourceKind: "quota",
+		ResourceID:   "unknown-exposure",
+		Reason:       "oldest_age=2h0m0s threshold=1h0m0s attempts=2",
+		Details: map[string]string{
+			"attempts":          "2",
+			"oldest_age":        "2h0m0s",
+			"threshold":         "1h0m0s",
+			"exposure_complete": "false",
+			"exposure":          "usd: unknown",
+		},
+	}
+	if err := ev.ValidateContentFree(); err != nil {
+		t.Fatalf("ValidateContentFree failed: %v", err)
+	}
+	wh := WebhookSpec{ID: "ops", Enabled: true, Format: FormatSlack, URL: "https://hooks.example.com/1", Events: []string{EventUnknownExposure}}
+	if !wh.Subscribes(EventUnknownExposure, "") {
+		t.Fatal("webhook should subscribe to EventUnknownExposure")
+	}
+	slackBody, err := FormatPayload(FormatSlack, ev)
+	if err != nil {
+		t.Fatalf("FormatPayload Slack failed: %v", err)
+	}
+	slackText := string(slackBody)
+	if !strings.Contains(slackText, "quota.unknown_exposure") || !strings.Contains(slackText, "usd: unknown") || strings.Contains(slackText, "*Budget:*") {
+		t.Fatalf("unexpected Slack payload: %s", slackText)
+	}
+	pdBody, err := FormatPayload(FormatPagerDuty, ev)
+	if err != nil {
+		t.Fatalf("FormatPayload PagerDuty failed: %v", err)
+	}
+	var pdMap map[string]any
+	if err := json.Unmarshal(pdBody, &pdMap); err != nil {
+		t.Fatal(err)
+	}
+	if pdMap["dedup_key"] != "aiplex:acme:quota.unknown_exposure::quota:unknown-exposure" {
+		t.Fatalf("unexpected PagerDuty dedup_key: %v", pdMap["dedup_key"])
+	}
+	payload := pdMap["payload"].(map[string]any)
+	custom := payload["custom_details"].(map[string]any)
+	if _, hasBudget := custom["budget_id"]; hasBudget {
+		t.Fatalf("unexpected empty budget_id in custom_details: %v", custom)
+	}
+	details, _ := custom["details"].(map[string]any)
+	if details == nil || details["attempts"] != "2" || details["exposure"] != "usd: unknown" {
+		t.Fatalf("missing exposure details in custom_details: %v", custom)
+	}
+
+	rec := &recordingEventSink{allow: true}
+	dedup := NewDeduplicatingSink(rec, time.Minute)
+	if !dedup.Enqueue(ev) {
+		t.Fatal("first unknown-exposure enqueue failed")
+	}
+	if dedup.Enqueue(ev) {
+		t.Fatal("expected duplicate unknown-exposure enqueue to be suppressed")
+	}
+	if rec.count() != 1 {
+		t.Fatalf("expected deduplication to suppress repeat within window, got %d", rec.count())
+	}
+}

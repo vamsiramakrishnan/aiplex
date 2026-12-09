@@ -14,14 +14,14 @@ AIPlex connects agents, models, tools and harnesses. Configure your harness to c
 
    If it is missing, build it from this repository with `make build` (the binary is `bin/aiplex`), or ask the user. Do not install software without asking.
 
-2. Pick an AIPlex. For a local one with mock models and no cloud account (add `--quota-tariff` to test shared USD budgets across seeded mock models and tools):
+2. Pick an AIPlex. For a local one with mock models and no cloud account (add `--quota` for request-count budgets or `--quota-tariff` to test shared USD budgets across seeded mock model surfaces, tool connections, and `a2aplex:local-agent`):
 
    ```bash
    aiplex dev --detach
    eval "$(aiplex dev env)"
    ```
 
-   The access point is `local`. For a remote one, create a context and sign in (the user approves in a browser; never ask for a token in chat):
+   The full-plex `aiplex dev` stack seeds home tenant `development`, access point `local`, mock model surfaces (`local-models` for `mock-gpt`, `local-models-b`, `local-messages`, `local-responses`, `local-gemini`, plus failover alias `mock-gpt-ha`), tool connections (`local-tools` and `local-tools-keyed`), agent connection `local-agent`, shared skill `dev-repo-audit`, shared agent `dev-local-assistant`, audit-mode access policy `dev-audit-destructive-tools`, ClientPlex registration `dev-cli`, and (with `--quota` or `--quota-tariff`) budget `dev-team-daily`. For a remote one, create a context and sign in (the user approves in a browser; never ask for a token in chat):
 
    ```bash
    aiplex config set-context prod --url https://aiplex.example.com
@@ -43,11 +43,11 @@ AIPlex connects agents, models, tools and harnesses. Configure your harness to c
    aiplex dev try
    ```
 
-   On a remote deployment, use the configuration printed by `aiplex connect` to make the intended call, then find it with `aiplex usage records --request-id <X-Aiplex-Request-Id>`. Group spend and prompt-cache efficiency by workflow tags with `aiplex usage summary --by tag:by_dag --since 7d -o wide`.
+   On a remote deployment, use the configuration printed by `aiplex connect` to make the intended call, then find it with `aiplex usage records --request-id <X-Aiplex-Request-Id>`. Group spend and prompt-cache efficiency by workflow tags with `aiplex usage summary --by tag:by_dag --since 7d -o wide`. Use `aiplex audit` (`list`, `export`), `aiplex alerts` (`events`, `list`, `get`, `apply`, `delete`, `test`), and `aiplex egress` (`evaluate`, `settle`) to inspect tenant audit logs, manage alert webhooks, and test outbound proxy egress callouts.
 
-5. Optional: give the agent read-only tools for inspecting AIPlex itself. `aiplex mcp serve` is a stdio MCP server exposing `whoami`, `list_access_points`, `get_connect_config`, `list_models`, `usage_summary`, `usage_records`, `get_usage_record`, `get_usage_config`, `budget_status`, `list_budgets`, `list_access_policies`, `explain_access_policy`, `list_shared_skills`, `get_skill_trust`, `list_shared_agents` and `get_agent_trust`. Wire it up with the Claude Code plugin in `integrations/claude-code`, the Gemini CLI extension in `integrations/gemini-cli`, `aiplex connect local --client antigravity --write`, or `codex mcp add aiplex -- aiplex mcp serve`.
+5. Optional: give the agent read-only tools for inspecting AIPlex itself. `aiplex mcp serve` is a stdio MCP server exposing 27 read-only tools (`whoami`, `list_access_points`, `get_connect_config`, `list_models`, `budget_status`, `list_budgets`, `get_usage_record`, `get_usage_config`, `usage_summary`, `usage_records`, `list_shared_skills`, `get_skill_trust`, `list_shared_agents`, `get_agent_trust`, `list_access_policies`, `explain_access_policy`, `search_marketplace`, `marketplace_analytics`, `list_audit_events`, `list_alert_webhooks`, `list_runs`, `get_run`, `list_tenants`, `list_tool_connections`, `list_delegations`, `list_model_surfaces`, and `list_policy_denials`) and 3 read-only snapshot resources (`aiplex://whoami`, `aiplex://access-points`, and `aiplex://marketplace`). Wire it up with the Claude Code plugin in `integrations/claude-code`, the Gemini CLI extension in `integrations/gemini-cli`, `aiplex connect local --client antigravity --write`, or `codex mcp add aiplex -- aiplex mcp serve`.
 
-A missing token count, price, cost, `cache_hit_ratio`, `uncached_input_tokens`, `success_rate`, `wilson_lower_bound`, `trust_score` or `distinct_groups` is unknown, not zero. Report it that way.
+A missing token count, price, cost, `cache_hit_ratio`, `uncached_input_tokens`, `success_rate`, `wilson_lower_bound`, `trust_score`, `distinct_groups`, or run outcome is unknown, not zero. Report it that way.
 
 ## Work in this repository
 

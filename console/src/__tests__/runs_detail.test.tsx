@@ -216,7 +216,7 @@ describe('Run detail: compensate', () => {
     expect(runCompensate).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: 'Compensate' }))
     fireEvent.click(screen.getByRole('button', { name: 'Confirm compensate' }))
-    await waitFor(() => expect(runCompensate).toHaveBeenCalledWith(run.run_id))
+    await waitFor(() => expect(runCompensate).toHaveBeenCalledWith(run.run_id, expect.objectContaining({ idempotencyKey: expect.stringContaining('run-1|compensate|') })))
     expect(confirm).not.toHaveBeenCalled()
   })
 })
@@ -228,7 +228,7 @@ describe('Run detail: cancel reason', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Cancel run' }))
     fireEvent.change(screen.getByLabelText('Cancel reason'), { target: { value: 'user requested' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send cancel' }))
-    await waitFor(() => expect(runCancel).toHaveBeenCalledWith('run-1', 'user requested'))
+    await waitFor(() => expect(runCancel).toHaveBeenCalledWith('run-1', 'user requested', expect.objectContaining({ idempotencyKey: expect.stringContaining('run-1|cancel|') })))
     expect(prompt).not.toHaveBeenCalled()
   })
 

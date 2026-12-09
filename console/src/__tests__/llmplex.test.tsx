@@ -139,7 +139,7 @@ describe('LLMPlex route form', () => {
 })
 
 describe('LLMPlex routing rules and prices: unknown is never zero', () => {
-  it('says "no daily cap" for a budget without a daily cost, and shows the caps it does carry', async () => {
+  it('says "no daily threshold" for a budget without a daily cost, and labels thresholds as warning-only', async () => {
     vi.mocked(authenticatedRequest).mockResolvedValue([
       { model_id: 'no-budget', backends: [] },
       { model_id: 'monthly-only', backends: [], budget: { max_monthly_cost_usd: 300 } },
@@ -149,8 +149,8 @@ describe('LLMPlex routing rules and prices: unknown is never zero', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Routes' }))
     await screen.findByText('no-budget')
     expect(screen.getAllByText(/Budget:/)).toHaveLength(2)
-    expect(screen.getByText(/Budget: no daily cap, \$300\/month/)).toBeInTheDocument()
-    expect(screen.getByText(/Budget: \$5\/day \(alert at 80%\)/)).toBeInTheDocument()
+    expect(screen.getByText(/Budget: no daily threshold, \$300\/month — reporting threshold \(warning only\)/)).toBeInTheDocument()
+    expect(screen.getByText(/Budget: \$5\/day \(alert at 80%\) — reporting threshold \(warning only\)/)).toBeInTheDocument()
     expect(screen.queryByText(/\$\/day/)).not.toBeInTheDocument()
   })
 

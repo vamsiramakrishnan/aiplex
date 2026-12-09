@@ -1,21 +1,18 @@
 # Consumer cohesion: 4 December 2026
 
-The original audit used PR #32 (`improve/enforced-inspection-2026-12-04`) at
-`6bd28bc281a33861f70b58badaaee0169aff4c21`. The consumer integration also includes
-PR #33's published [tenant-authority behavior](tenant-authority.md). It changes how the CLI, the three SDKs and the
-documentation consume the API's existing contracts: refusals, revisions, lists, units, states and
-names. It does not change the server, the authorization model, quota, persistence or the Console.
-The original backend proposals below are historical findings against that audit baseline;
-the status notes on H7, H14 and H16 distinguish what PR #33 resolved from work still proposed.
+> **Status update (9 December 2026, v0.4.0):** The original 4 December audit below tracked consumer-consistency findings and backend handoffs (`H1–H17`) against PR #32 / PR #33. Subsequent v0.4.0 waves resolved backend handoffs `H1–H4`, `H6`, `H8–H15`, and `H17` (plus `H5` and `H7` already resolved in v0.3.1 / PR #33), OpenAPI and Go/Python/TypeScript SDK parity, the contested CLI/MCP items, and the Console findings (`console/src/`). **Open / partial boundaries:** `H16` OAuth agent registrations (`/api/v1/agents`) remain deployment-wide; `H10` switched `otel`/`iap` subsystem probes to `status: "not_checked"` and added `models.InstanceReadiness`, while `internal/deploy/engine.go` still sets `StatusRunning` on apply without a live workload probe. Verification across Waves 1–6 is hermetic (unit, `-race`, contract fixtures, stub servers, Vitest, Pytest, Cargo, and local mock e2e), not live cloud qualification.
 
-The integration preserves the existing symbolic tenant/authority error code from MCP response
+The original audit used PR #32 (`improve/enforced-inspection-2026-12-04`) at
+`6bd28bc281a33861f70b58badaaee0169aff4c21`. At that baseline, the consumer integration also included
+PR #33's published [tenant-authority behavior](tenant-authority.md) without changing the server, authorization model, quota, persistence, or Console. The tables below preserve the historical 4 December findings alongside their current v0.4.0 resolution state and test evidence.
+
+The consumer integration preserves the existing symbolic tenant/authority error code from MCP response
 headers when the JSON-RPC body carries a numeric protocol code. Oversized Python `Retry-After`
 metadata is ignored without replacing the API refusal. CLI recovery distinguishes missing or
 mismatched tenant admission from authority that changed after admission; it does not assume
-that granting a role fixes either case. No new wire fields or error codes are introduced.
+that granting a role fixes either case.
 
-The Console is excluded because PR #29 (the Console UX overhaul) rewrites most of `console/src`
-and is not yet reconciled with this stack. Its findings are listed as proposals.
+The Console findings originally targeted PR #29 (`console/src`); those fixes landed in Wave 6 alongside the Console cohesion test suites.
 
 ## What each stage proves
 
@@ -70,277 +67,158 @@ or waiting on files that PR #29 changes.
 
 ### Backend handoffs and resolution status
 
-| Finding | Stage | Current (source) | Impact | Proposed | Handoff |
+| Finding | Stage | Original baseline (4 Dec) | Impact | v0.4.0 resolution status (9 Dec) | Handoff |
 | --- | --- | --- | --- | --- | --- |
-| Two statuses for a stale revision | configure | 409 on resources, 412 on configuration, tenants, webhooks; two 428 codes | Clients key on status | Code is the discriminator; statuses kept; a handler test against the shared fixture | H1 |
-| Relayed request ID | measure | Invoke copies the runtime's `X-Request-Id` (`internal/api/connected.go`) | The wrong ID is quoted to support | `X-Aiplex-Request-Id` on dispatch; upstream as `X-Upstream-Request-Id` | H2 |
-| Dashboard stats | measure | Zeros without a ledger; all-time count as 24h; float USD; SSE zeros on store errors (`dashboard.go`, `sse.go`) | Unknown and partial read as known | `null`, exact per-basis totals, an all-time field, truncation flag | H3 |
-| Run filters after the cap | dispatch | `has_unknown_effects` filtered after `limit` (`runs.go`) | "No runs" proves nothing | Filter before the limit or mark the page partial | H4 |
-| Audit store absent or truncated | cross-cutting | Originally 200 with no events and silent 10,000-row stop (`audit_api.go`); backend resolved in v0.3.1 | Unavailable reads as empty | Implemented (backend): `503 AUDIT_UNAVAILABLE` when store is nil or first page fails; NDJSON export ends with `{"export_status":"complete"\|"truncated"\|"error",...}` trailer (`pkg/audit/audit.go`, `internal/api/audit_api.go`) | H5 (backend resolved) |
-| Overview subjects | measure | Zero usage after a truncated scan; `last_seen` null means three things; withheld usage reported as unconfigured | Consumers cannot tell unknown from zero | `usage: null`, `last_seen_state`, the right note | H6 |
-| Tenant directory counts | measure | Originally 0 on a store error (`tenants.go`); resolved in PR #33 | Unreadable must not read as none | Implemented: fail-closed 503, including incomplete usage summaries; no nullable-count DTO added | H7, resolved |
-| No cursor on delegations and denials | cross-cutting | Newest 50 to 1000 only | Older history unreachable | `cursor` and `next_cursor` | H8 |
-| Empty skill-invocation status | measure | Defaults to `success` (`skills.go`) | Unobserved success | `unknown` or 400 after a warning release | H9 |
-| Readiness and probe health asserted | configure | `running` set after apply; otel and IAP probes always healthy | Registration read as readiness | A probe-set ready state; `not_checked` | H10 |
-| Agent selectors | admit | Any string accepted; overview matches aliases that admission ignores | Selectors that never match look valid | Refuse non-canonical selectors; one matcher | H11 |
-| Live authentication and reported identity | authenticate | `live_authentication` global; reported body IDs stored as verified IDs | Overstated verification | Per-tenant flag; body IDs in `reported_attributes` | H12 |
-| Float money fields | cross-cutting | `budget_usd_charged`, `daily_cost_usd`, route budget limits | Rounding and unknown-as-zero | Exact siblings; floats deprecated | H3, H13 |
-| whoami omits reasons | authenticate | Tenant reason and group-known state remain absent; PR #33 no longer reports `tenancy_mode` as `single` on a store error | Missing evidence remains unknown | Mode omission implemented; reason/group-known/verified-expiry fields remain proposals | H14, partly resolved |
-| Reported history attribution | measure | `PATCH` on a delegation records no updater; shared-agent references never read at invocation (`a2a.go`, `pkg/agentplex`) | A completion looks like the reporter's | `updated_by` and `updated_at`; references documented as descriptive | H15 |
-| Two tenant resolvers; deployment-wide agent registrations | authorize | PR #33 unified tenant selection; `/api/v1/agents` registrations remain deployment-wide | Resolver disagreement fixed; registration scope is a separate design decision | Shared policy implemented; any registration tenant migration remains proposed | H16, partly resolved |
+| Two statuses for a stale revision | configure | 409 on resources, 412 on configuration, tenants, webhooks; two 428 codes | Clients key on status | **Resolved (backend, SDKs, CLI, Console):** `code` is discriminator; API handler tests verify `schemas/control-plane/testdata/errors.json` (`internal/api/error_contract_test.go`), matched by Go/Python/TS SDKs and Console `@aiplex/sdk/transport` helpers | H1 |
+| Relayed request ID | measure | Invoke copied the runtime's `X-Request-Id` (`internal/api/connected.go`) | Wrong ID quoted to support | **Resolved (backend, SDKs, CLI):** `X-Aiplex-Request-Id` is preserved on all managed dispatch responses; upstream `X-Request-Id` is relayed as `X-Upstream-Request-Id` (`internal/api/access_point_headers.go`, `connected.go`, `TestH2DispatchHeadersOnInvokeAgentAndNativePaths`) | H2 |
+| Dashboard stats | measure | Zeros without a ledger; all-time count as 24h; float USD; SSE zeros on store errors (`dashboard.go`, `sse.go`) | Unknown and partial read as known | **Resolved (backend, SDKs, CLI, Console):** `daily_*` are `null` when unavailable; `delegations_recorded_total` added alongside `a2a_delegations_24h`; `daily_cost` returns exact per-currency/basis `CostTotal` rows (`daily_cost_usd` deprecated); `daily_usage_truncated` surfaced; SSE sends `null` on store error (`TestH3AndH13DashboardAndRunsAndLLMExactCosts`) | H3 |
+| Run filters after the cap | dispatch | `has_unknown_effects` filtered after `limit` (`runs.go`) | "No runs" proves nothing | **Resolved (backend, SDKs, CLI, Console):** `GET /api/v1/runs` scans up to 1,000 visible runs before filtering and returns `{runs, scanned, truncated, next_cursor}` (`cursor` and `limit <= 1000`, `TestH4RunsPreCapFilterAndCursorPagination`) | H4 |
+| Audit store absent or truncated | cross-cutting | Originally 200 with no events and silent 10,000-row stop (`audit_api.go`) | Unavailable reads as empty | **Resolved (backend v0.3.1; CLI/MCP Wave 5; Console Wave 6):** `503 AUDIT_UNAVAILABLE` and NDJSON `ExportTrailer` (`complete`/`truncated`/`error`) surfaced in `aiplex audit list|export`, `list_audit_events` MCP tool, and `AuditLog.tsx` | H5 |
+| Overview subjects | measure | Zero usage after a truncated scan; `last_seen` null overloaded; withheld usage read as unconfigured | Consumers cannot tell unknown from zero | **Resolved (backend, SDKs, CLI):** `usage: null` when `scan.Truncated`, `last_seen_state` (`seen`\|`not_found`\|`unknown`), and `ledgerUnavailableNote()` (`TestB16OverviewSubjectsChecksListAgentsErrorAndH6States`) | H6 |
+| Tenant directory counts | measure | Originally 0 on a store error (`tenants.go`); resolved in PR #33 | Unreadable must not read as none | **Resolved (PR #33 + Wave 4/6):** Fail-closed `503 TENANT_UNAVAILABLE` / `TENANT_VIEW_UNAVAILABLE` (`internal/api/tenant_read_test.go`, [tenant authority](tenant-authority.md)) | H7 |
+| No cursor on delegations and denials | cross-cutting | Newest 50 to 1000 only | Older history unreachable | **Resolved (backend, SDKs, CLI, MCP, Console):** `cursor` and `next_cursor` (with `X-Next-Cursor` / array compatibility when `cursor` omitted) on `/api/v1/a2a/delegations` and `/api/v1/dashboard/denials` (`TestH8CursorPaginationDelegationsAndDenials`) | H8 |
+| Empty skill-invocation status | measure | Defaulted to `success` (`skills.go`) | Unobserved success | **Resolved (backend, SDKs, CLI, Console):** Omitted or `""` `status` records `"unknown"` server-side; explicit `"status": "unknown"` is refused with `400 INVALID_STATUS` (`TestH9SkillsDefaultStatusUnknownAndClientRejectsUnknown`) | H9 |
+| Readiness and probe health asserted | configure | `running` set after apply; otel and IAP probes always healthy | Registration read as readiness | **Partly resolved (backend, SDKs):** Platform `SubsystemProbe` adds `status` and reports `"not_checked"` (`Healthy: false`) for `otel` and `iap` (`internal/apiserver/server.go`); `models.Instance` adds `Readiness` (`not_checked`\|`ready`\|`not_ready`). `internal/deploy/engine.go` still sets `StatusRunning` without a live workload probe | H10 |
+| Agent selectors | admit | Any string accepted; overview matched aliases that admission ignored | Selectors that never match look valid | **Resolved (backend, Console):** Non-canonical agent selectors refused on new/changed writes (`subjects/agents/...`, `members/agents/...`); legacy entries stay readable and show `"never matches"` in overview (`TestH11CanonicalAgentSelectorsRefusedAndLegacyOverviewNeverMatches`) | H11 |
+| Live authentication and reported identity | authenticate | `live_authentication` global; reported body IDs stored as verified IDs | Overstated verification | **Resolved (backend, SDKs, Console):** `live_authentication` resolved per tenant (`LiveForTenant`); reported body `user_id`/`agent_id` stored in `reported_attributes` instead of `principal_id`/`actor_id` (`TestH12PerTenantLiveAuthenticationAndReportedUsageAttributes`) | H12 |
+| Float money fields | cross-cutting | `budget_usd_charged`, `daily_cost_usd`, route budget limits | Rounding and unknown-as-zero | **Resolved (backend, SDKs, CLI, Console):** Exact `Cost` / `CostTotal` siblings (`budget_charged`, `daily_cost`, `max_daily_cost`, `max_monthly_cost`, `total_cost`, `cost`) added with `null` for unknown; float fields deprecated (`TestH3AndH13DashboardAndRunsAndLLMExactCosts`, `TestH13LLMExactCostAndSanitized500Errors`) | H3, H13 |
+| whoami omits reasons | authenticate | Tenant reason and group-known state absent; PR #33 fixed `tenancy_mode` omission | Missing evidence remains unknown | **Resolved (backend, SDKs, CLI, Console):** `tenant_unresolved_reason` (`ambiguous_grants`, `no_binding`), `identity.groups_known`, and `token_expires_at` added (`TestH14WhoAmIUnresolvedReasonGroupsKnownAndExpiry`) | H14 |
+| Reported history attribution | measure | `PATCH` on a delegation recorded no updater; shared-agent references ambiguous (`a2a.go`, `pkg/agentplex`) | A completion looks like the reporter's | **Resolved (backend, SDKs, CLI, Console):** `POST` clears spoofed `updated_by`/`updated_at`; `PATCH` rejects unknown fields and stamps `updated_by` from verified identity + `updated_at` (`TestB16RunsLimitCapAndSanitizedErrorsAndA2ASkewClamp`); `tool_refs`/`subagent_refs` documented as declared/descriptive | H15 |
+| Two tenant resolvers; deployment-wide agent registrations | authorize | PR #33 unified tenant selection; `/api/v1/agents` registrations deployment-wide | Resolver disagreement fixed; registration scope separate | **Partly resolved (PR #33):** Shared `auth.TenantPolicy` implemented; `/api/v1/agents` (`registry.AgentStore`) OAuth registrations remain deployment-wide by design (no tenant migration performed) | H16 |
+| User identity provider shadowed by static source | authorize | Static sources preempted user providers while `principal_pool` advertised `user-federation/<tenant>` | Wrong canonical principals derived | **Resolved (backend, SDKs, CLI, Console):** Overlapping writes return `409 OVERLAPS_STATIC_SOURCE` unless `acknowledge_overlap: true`, and `UserProviderView` surfaces `shadowed_by` across `List`/`Get`/`Put`/`Verify` (`internal/api/user_identity_providers_test.go`); CLI `member_source.go` fails closed on shadowed providers | H17 |
 
-### Console (PR #29 files): proposals for the Console owner
+### Console (PR #29 files): resolved in Wave 6
 
-| Finding | Current (source) | Proposed |
+| Finding | Before (4 Dec) | Implemented in Wave 6 (`console/src/`) & hermetic test evidence |
 | --- | --- | --- |
-| Run action idempotency | A new `Idempotency-Key` per click (`console/src/api/client.ts`) | One key per intent, kept until a definitive answer, or no header (the server hashes the body) |
-| Revision conflict helpers | Four rules across `accessPoints.ts`, `toolAuth.ts`, `roleBindings.ts`, `budgets.ts`, editors | Use `isRevisionConflict` and `isRevisionRequired` from `@aiplex/sdk/transport`; one "nothing was saved; load latest" notice; Tenants and Alerts get it |
-| Error presentation | Every 403 is a role problem; every usage 503 "not configured"; no request ID | A `describeApiError` helper keyed on code; show the request ID and `Retry-After` |
-| Overview and usage headlines | First page summed; `null` as 0; truncation ignored; "Complete" without evidence (`Overview.tsx`, `UsageSummaryTable.tsx`, `LedgerCosts.tsx`) | Known, lower bound or unknown; the shared truncation notice |
-| Usage records empty page | "No requests match" with a cursor (`Usage.tsx`) | Say the scan stopped and offer Older |
-| Dashboard mixes reported and managed | `usageSummary` without a source filter | `source=managed`, reported shown separately |
-| Tenant form | `default_budget_usd` sent as a number (the API rejects it); tags dropped on edit; isolation tier and suspension shown as enforced | Exact decimal string; spread the stored spec; label recorded-only fields (coordinate with the backend owner's tenant suspension work) |
-| Price and route editors | Drop `service_tier`, tiers, unlisted meters, rate limits, cache TTL (`UsagePrices.tsx`, `LLMPlex.tsx`) | Edit a draft over the stored record |
-| Run states | `run.completed` styled green while the run is `terminal`, whose outcome is unknown (`Runs.tsx`) | Follow `naming.md` states; unknown stays unknown |
-| Reported history provenance | Delegations and invocations green with no reporter | Reported qualifier and `reported_by` |
-| Cached cost | `basis: cached` shown as unknown | Show cached as cached, as the SDK does |
-| Identity card | Principal ID labeled "Email"; no tenant, actor or OAuth client | Separate rows, as `aiplex whoami` now prints |
+| Run action idempotency | A new `Idempotency-Key` per click (`console/src/api/client.ts`) | One per-intent `Idempotency-Key` persisted across transient retries and cleared on definitive answer (`client.ts`, `Runs.tsx`, `cohesion_6a_errors.test.tsx`, `cohesion_6a_pages.test.tsx`) |
+| Revision conflict helpers | Four rules across `accessPoints.ts`, `toolAuth.ts`, `roleBindings.ts`, `budgets.ts`, editors | Unified `isRevisionConflict` and `isRevisionRequired` from `@aiplex/sdk/transport` with shared `RevisionConflictNotice` across resource APIs including Tenants and Alerts (`cohesion_6a_errors.test.tsx`) |
+| Error presentation | Every 403 read as a role problem; every usage 503 "not configured"; no request ID | `describeApiError` (`console/src/api/errors.ts`) keyed on server code, rendering correlation request ID and `Retry-After` (`ErrorNotice`, `UsageError`, `cohesion_6a_errors.test.tsx`) |
+| Overview and usage headlines | First page summed; `null` as 0; truncation ignored; "Complete" without evidence (`Overview.tsx`, `UsageSummaryTable.tsx`, `LedgerCosts.tsx`) | `null` kept unknown, truncation surfaced via `UsageTruncationNotice`, partial totals marked as lower bounds (`cohesion_6a_pages.test.tsx`) |
+| Usage records empty page | "No requests match" with a cursor (`Usage.tsx`) | Explains early scan stop and offers `Older` continuation button (`Usage.tsx`, `cohesion_6a_pages.test.tsx`) |
+| Dashboard mixes reported and managed | `usageSummary` without a source filter | Requests `source=managed` separately from advisory reported usage and renders exact H3 `daily_cost` + `delegations_recorded_total` (`Dashboard.tsx`, `cohesion_6a_pages.test.tsx`) |
+| Tenant form | `default_budget_usd` sent as a number; tags dropped on edit; isolation/suspension shown as enforced | Exact decimal string, stored tags & unmodeled fields preserved, recorded-only fields labeled, `412` conflict handled (`Tenants.tsx`, `cohesion_6a_pages.test.tsx`) |
+| Price and route editors | Dropped `service_tier`, tiers, unlisted meters, rate limits, cache TTL (`UsagePrices.tsx`, `LLMPlex.tsx`) | Draft edits preserve unmodeled fields, exact `max_daily_cost`, and warning-only route threshold notices (`UsagePrices.tsx`, `LLMPlex.tsx`, `cohesion_6a_errors.test.tsx`, `cohesion_6a_pages.test.tsx`) |
+| Run states | `run.completed` styled green while run status is `terminal` | Follows `naming.md` states (non-green `terminal`, H4 `{scanned, truncated, next_cursor}`, H13 exact `budget_charged`, `Runs.tsx`, `cohesion_6a_pages.test.tsx`) |
+| Reported history provenance | Delegations and invocations green with no reporter | Shows `reported` qualifier, `reported_by`, H15 `updated_by`/`updated_at`, H9 `unknown` badge, and H8 cursor paging (`A2APlex.tsx`, `SkillsPlex.tsx`, `cohesion_6a_pages.test.tsx`) |
+| Cached cost | `basis: cached` shown as unknown | Renders `cached` explicitly without zeroing counts (`LedgerCosts.tsx`, `cohesion_6a_errors.test.tsx`) |
+| Identity card | Principal ID labeled "Email"; no tenant, actor or OAuth client | Separate Principal, Email, Actor, OAuth client, Tenant, and H14 `tenant_unresolved_reason` + `groups_known` rows (`YourAccess.tsx`, `cohesion_6a_pages.test.tsx`) |
 
-### Contested CLI and server files: proposals
+### Contested CLI and server files: resolved in Wave 5
 
-| Finding | File | Proposed |
+| Finding | File | Implemented in Wave 5 & hermetic test evidence |
 | --- | --- | --- |
-| `llm usage` drops `next_cursor` and treats an empty page as no match | `cmd/aiplex-cli/cmd_llm.go` | Match `usage records`: page object in JSON, continuation on an empty page |
-| `llm routes` prints the route budget as `$N/day` | `cmd/aiplex-cli/cmd_llm.go` | "reporting threshold (warning only)" with the exact value |
-| Run charges rounded to cents and called budget spend | `cmd/aiplex-cli/cmd_runs.go` | Exact decimal; "reported by Tape, not QuotaPlex settlement" |
-| `runs list --has-unknown` "0 run(s)" | `cmd/aiplex-cli/cmd_runs.go` | "among the N most recent runs" until H4 lands |
-| Backfill and `batches --all` loops | `cmd_usage_backfill.go`, `cmd_llm_surfaces.go` | Shared pager with cycle detection; print partial totals and the resume cursor |
-| MCP `list_access_points` cannot continue | `internal/mcpserve/tools.go` | A `cursor` argument; caller-scoped pages |
-| Tool calls bounded by a hidden 30-second client timeout | `sdk/aiplex/tool_connection_auth.go`, `cmd_mcp.go` | Bound by context and `--timeout`; send a client request ID |
-| `mcp connections add --update` and `iam role-bindings apply` print "Updated" | `cmd_mcp.go`, `cmd_iam.go` | "Replaced" once the role-binding merge semantics are confirmed |
-| `mcp_serve` whoami tool description omits tenant, actor and OAuth client (the tool already returns them) | `internal/mcpserve/tools.go` | Extend the description string |
+| `llm usage` dropped `next_cursor` and treated an empty page as no match | `cmd/aiplex-cli/cmd_llm.go` | Returns structured page object in JSON and prints continuation on empty paged scans (`cmd_llm_usage_test.go`) |
+| `llm routes` printed route budget as `$N/day` | `cmd/aiplex-cli/cmd_llm.go` | Displays exact value labeled `"reporting threshold (warning only)"` |
+| Run charges rounded to cents and called budget spend | `cmd/aiplex-cli/cmd_runs.go` | Prefers exact H13 `budget_charged` decimal and labels Tape-reported charges accurately (`cmd_runs_test.go`) |
+| `runs list --has-unknown` "0 run(s)" | `cmd/aiplex-cli/cmd_runs.go` | Uses H4 `{runs, scanned, truncated, next_cursor}` with `--cursor` and clear scanned/truncated notes (`cmd_runs_test.go`) |
+| Backfill and `batches --all` loops | `cmd_usage_backfill.go`, `cmd_llm_surfaces.go`, `pager.go` | Shared cursor pager with cycle detection, partial totals, and resume cursor (`pager_test.go`) |
+| MCP `list_access_points` could not continue | `internal/mcpserve/tools.go`, `tools_planes.go` | Adds `cursor` / `limit` pagination and non-operator caller-scoped fallback (`server_test.go`) |
+| Tool calls bounded by a hidden 30-second client timeout | `sdk/aiplex/tool_connection_auth.go`, `cmd_mcp.go` | Honors caller context and `--timeout`, sends `X-Client-Request-Id` (`cmd_tool_call_test.go`) |
+| `mcp connections add --update` and `iam role-bindings apply` printed "Updated" | `cmd_mcp.go`, `cmd_iam.go` | Prints `"Replaced"` for full-spec replacement writes (`replace_wording_test.go`) |
+| `mcp_serve` `whoami` tool description omitted tenant, actor and OAuth client | `internal/mcpserve/tools.go` | Expanded description (plus 27 total read-only tools and 3 snapshot resources in `tools.go`, `tools_planes.go`, `resources.go`, verified in `protocol_test.go`) |
 
-## File ownership
+## File ownership (historical 4 December split vs v0.4.0 integration)
 
-| Owner | Files |
+| Owner (4 Dec baseline) | Files (reconciled on `feat/v0.4.0-bugbash-cohesion`) |
 | --- | --- |
-| This branch | `cmd/aiplex-cli` (except the contested files below), `sdk/aiplex` (except `runs.go` and `tool_connection_auth.go`), `sdk/python`, `sdk/typescript/src` (not `generated/`), user-facing docs, `schemas/control-plane/testdata/` fixtures. |
-| Contested: changed by PR #29, left as they are here | `cmd/aiplex-cli/cmd_llm.go`, `cmd_runs.go`, `cmd_usage_backfill.go`, `cmd_llm_surfaces.go`, `cmd_mcp.go`, `cmd_iam.go`, `cmd_console.go`; `internal/mcpserve/tools.go`; `sdk/aiplex/runs.go`, `tool_connection_auth.go`; all of `console/src`. |
-| Shared: proposals only | `schemas/control-plane/openapi.json` and its generator, `internal/models`, `pkg/errorcode` codes, `sdk/typescript/src/generated`. |
-| Backend owner | `internal/api`, `internal/auth`, `internal/registry`, `pkg/quotaplex`, accounting and execution packages, `cmd/aiplex-api`, `policies/`. |
+| Original consumer branch | `cmd/aiplex-cli`, `sdk/aiplex`, `sdk/python`, `sdk/typescript/src`, user-facing docs, `schemas/control-plane/testdata/` fixtures. |
+| Previously contested (now resolved in Waves 4–6) | `cmd/aiplex-cli/cmd_llm.go`, `cmd_runs.go`, `cmd_usage_backfill.go`, `cmd_llm_surfaces.go`, `cmd_mcp.go`, `cmd_iam.go`; `internal/mcpserve/tools.go`; `sdk/aiplex/runs.go`, `tool_connection_auth.go`; `console/src`. |
+| Shared contracts (updated in Wave 4) | `schemas/control-plane/openapi.json` and its generator, `internal/models`, `pkg/errorcode`, `sdk/typescript/src/generated`. |
+| Backend owner (Waves 1–3) | `internal/api`, `internal/auth`, `internal/registry`, `pkg/quotaplex`, accounting and execution packages, `cmd/aiplex-api`, `policies/`. |
 
-## Handoffs to the backend owner
+## Handoffs to the backend owner (historical proposals & v0.4.0 resolution)
 
-Each item is a proposal. Nothing here changes a backend file in this branch. A new code or field named
-below is provisional until a reviewable backend commit adds it; the consumers fall back to today's
-behavior when it is absent.
+Each item below records the original 4 December proposal together with what landed across Waves 1–6 (9 December 2026).
 
-### H1. Revision refusals: make `code` the discriminator, keep the statuses
+### H1. Revision refusals: make `code` the discriminator, keep the statuses — resolved
 
-- **Finding.** A stale revision is `409 REVISION_CONFLICT` on resource-store routes (`internal/api/connected.go`,
+- **Original finding.** Stale revision returned `409 REVISION_CONFLICT` on resource-store routes (`internal/api/connected.go`,
   `budgets.go`, `clients.go`, `user_identity_providers.go`) and `412 REVISION_CONFLICT` on configuration, tenant and
-  alert-webhook routes (`configuration.go`, `tenants.go`, `alerts_api.go`). A missing revision is `428` with
-  `REVISION_REQUIRED` (budgets, clients, connected, agent federation) or `PRECONDITION_REQUIRED` (configuration,
-  tenants).
-- **Proposed contract.** Document `code` as the discriminator; keep every existing status (no compatibility impact).
-  `REVISION_REQUIRED` and `PRECONDITION_REQUIRED` are synonyms. New routes use `409 REVISION_CONFLICT` and
-  `428 REVISION_REQUIRED`.
-- **Files.** Consumers (done here): `sdk/aiplex/errors.go`, `sdk/python/src/aiplex/errors.py`,
-  `sdk/typescript/src/errors.ts`, `cmd/aiplex-cli/errors.go`, `schemas/control-plane/testdata/errors.json`.
-  Backend: a test in `internal/api` that drives the real handlers into each refusal the fixture lists and asserts
-  status, code and headers, so the fixture cannot drift from the server.
-- **Tests.** The fixture is read by the Go, Python and TypeScript SDK tests in this branch; the proposed backend test
-  reads the same file.
-- **Open.** Whether to converge the 428 codes on one spelling in a later major version.
+  alert-webhook routes (`configuration.go`, `tenants.go`, `alerts_api.go`). Missing revision returned `428` with
+  `REVISION_REQUIRED` or `PRECONDITION_REQUIRED`.
+- **Implemented contract & evidence.** `code` is the discriminator (`REVISION_CONFLICT`, `REVISION_REQUIRED` / `PRECONDITION_REQUIRED`), with existing statuses kept. `internal/api/error_contract_test.go` drives the real API handlers against `schemas/control-plane/testdata/errors.json` alongside Go (`sdk/aiplex`), Python (`sdk/python/tests/test_control_plane_contract.py`), and TypeScript (`sdk/typescript/test/control-plane-contract.test.ts`), and Console uses `@aiplex/sdk/transport` `isRevisionConflict` / `isRevisionRequired` (`cohesion_6a_errors.test.tsx`).
 
-### H2. Dispatch responses: never present a relayed request ID as AIPlex's
+### H2. Dispatch responses: never present a relayed request ID as AIPlex's — resolved
 
-- **Finding.** `POST /api/v1/a2a/connections/{id}/invoke` copies the agent runtime's `X-Request-Id` over AIPlex's
-  (`internal/api/connected.go:961`). `X-Aiplex-Request-Id` (the ledger's request ID) is set only under `/ap/`
-  (`internal/api/middleware.go`). The CLI therefore shows a provider's ID as "Request ID".
-- **Proposed contract.** Send `X-Aiplex-Request-Id` on every managed dispatch response; relay the upstream value as
-  `X-Upstream-Request-Id`. Additive.
-- **Files.** Backend: `internal/api/connected.go`, `internal/api/middleware.go`. Consumers already prefer
-  `X-Aiplex-Request-Id` (Go, Python, TypeScript in this branch); the CLI's `a2a invoke -o json` would add
-  `upstream_request_id` once the header exists.
-- **Tests.** Handler test: an upstream that sends `X-Request-Id: up-1` yields `X-Aiplex-Request-Id` equal to the
-  ledger record's `request_id` and `X-Upstream-Request-Id: up-1`.
+- **Original finding.** `POST /api/v1/a2a/connections/{id}/invoke` copied the agent runtime's `X-Request-Id` over AIPlex's, while `X-Aiplex-Request-Id` was set only under `/ap/`.
+- **Implemented contract & evidence.** `internal/api/access_point_headers.go` (`ensureDispatchResponseWriter`) and `internal/api/connected.go` emit `X-Aiplex-Request-Id` on every managed dispatch response and relay any upstream `X-Request-Id` as `X-Upstream-Request-Id` without replacing AIPlex's ID (`TestH2DispatchHeadersOnInvokeAgentAndNativePaths`). SDKs (`sdk/aiplex`, `sdk/python`, `sdk/typescript`) and CLI `a2a invoke` surface both request IDs.
 
-### H3. Dashboard stats: unknown, all-time and partial values are presented as known 24-hour figures
+### H3. Dashboard stats: unknown, all-time and partial values — resolved
 
-- **Finding.** `internal/api/dashboard.go`: without a ledger the legacy path returns zeros; `a2a_delegations_24h`
-  comes from `CountDelegations`, which has no window; `daily_cost_usd` adds settled and estimated USD and converts it
-  to float64; truncation of the summary is dropped. `internal/api/sse.go` sends zeros when a store read fails.
-- **Proposed contract.** (a) Without a ledger, `daily_*` are `null` (or `503 USAGE_UNAVAILABLE`). (b) Add
-  `delegations_recorded_total`; keep `a2a_delegations_24h` as a deprecated alias with the same value, or make it a
-  true 24-hour count and say so in the changelog. (c) Add exact per-currency, per-basis totals and
-  `daily_usage_truncated`; deprecate `daily_cost_usd`. (d) SSE sends `null` for a field it could not read. All
-  additive except (b) if the count changes meaning.
-- **Files.** Backend: `internal/api/dashboard.go`, `internal/api/sse.go`, `internal/models/metrics.go`. Consumers:
-  `cmd/aiplex-cli/cmd_status.go` and `cmd_tui.go` (this branch reads cost from the usage summary instead and labels
-  the delegation count as all-time); the Console Dashboard (PR #29 files).
-- **Tests.** Handler test seeding a delegation three days old; SSE test with a failing store; a ledger holding
-  USD 4000 at scale 6 estimated and USD 1 at scale 2 settled gives `daily_cost` with both totals, exactly.
-- **Open.** Whether to keep a USD-only float at all; whether `active_planes` (every plane with an instance of any
-  status) keeps its name. The SDK `DashboardStats` needs pointer or slice fields so an older server reads as absent.
+- **Original finding.** `internal/api/dashboard.go` returned zeros without a ledger, exposed all-time `CountDelegations` under `a2a_delegations_24h`, converted float USD sums in `daily_cost_usd`, dropped truncation, and `internal/api/sse.go` sent zeros on store errors.
+- **Implemented contract & evidence.** `daily_cost_usd`, `daily_cost`, `daily_tokens`, and `daily_requests` are `null` when unavailable; `delegations_recorded_total` is added (`a2a_delegations_24h` kept as deprecated alias); `daily_cost` returns exact per-currency, per-basis `CostTotal` rows (`daily_cost_usd` deprecated); `daily_usage_truncated` is surfaced; and SSE emits `null` on store failure (`TestH3AndH13DashboardAndRunsAndLLMExactCosts`). Console `Dashboard.tsx` queries `source=managed` separately and renders exact `daily_cost` (`cohesion_6a_pages.test.tsx`).
 
-### H4. Runs filters apply after the store's cap
+### H4. Runs filters apply after the store's cap — resolved
 
-- **Finding.** `internal/api/runs.go:298` applies `has_unknown_effects` and `has_obligations` in memory after reading
-  at most `limit` runs; nothing marks the result partial.
-- **Proposed contract.** Apply the predicates in the store before the limit, or return
-  `{runs, scanned, truncated, next_cursor}`. Consumers then stop saying "no runs".
-- **Files.** Backend: `internal/api/runs.go`, `internal/registry/store.go`. Consumers: `cmd/aiplex-cli/cmd_runs.go`
-  and `console/src/pages/Runs.tsx` (both PR #29 files).
+- **Original finding.** `internal/api/runs.go` applied `has_unknown_effects` and `has_obligations` after reading `limit` runs with no partial marker.
+- **Implemented contract & evidence.** `GET /api/v1/runs` scans up to `1000` visible runs before filtering, caps `limit` at `1000`, supports `cursor`, and returns `{runs, scanned, truncated, next_cursor}` (`TestH4RunsPreCapFilterAndCursorPagination`). SDKs, `aiplex runs list`, and Console `Runs.tsx` surface `scanned`, `truncated`, and `next_cursor` (`sdk/aiplex/wave4_fixes_test.go`, `cmd_runs_test.go`, `cohesion_6a_pages.test.tsx`).
 
-### H5. Audit log: no store reads as an empty log; export truncates silently (backend resolved)
+### H5. Audit log: fail closed when unconfigured; export trailer — resolved
 
-- **Finding.** Originally `internal/api/audit_api.go` answered `200` with no events when no store was configured, and the NDJSON export stopped at 10,000 events or on a store error with no marker (`pkg/audit/audit.go`).
-- **Implemented backend contract (v0.3.1).** Both `List` and `Export` fail closed with `503 AUDIT_UNAVAILABLE` when `Store == nil` (or when page 1 fails in `Export`), and NDJSON export writes a trailing `{"export_status":"complete"|"truncated"|"error","events":N,"next_cursor":"...",...}` summary line (`ExportTrailer`).
-- **Files.** Backend: `internal/api/audit_api.go`, `pkg/audit/audit.go`. Consumer follow-up: `console/src/pages/AuditLog.tsx`.
+- **Original finding.** `internal/api/audit_api.go` returned `200` empty when `Store == nil`, and NDJSON export truncated silently at 10,000 events (`pkg/audit/audit.go`).
+- **Implemented contract & evidence.** Backend (v0.3.1) fails closed with `503 AUDIT_UNAVAILABLE` and terminates NDJSON exports with `ExportTrailer` (`complete` | `truncated` | `error` with `next_cursor`). Wave 4/5/6 wired OpenAPI & SDKs, `aiplex audit list|export` + `list_audit_events` MCP tool, and Console `AuditLog.tsx` (`cmd_audit_test.go`, `cohesion_6a_pages.test.tsx`).
 
-### H6. Overview subjects: zero usage after a truncated scan; `last_seen` null means three things; a withheld ledger reads as "not configured"
+### H6. Overview subjects: truncated usage, `last_seen_state`, and withheld ledger notes — resolved
 
-- **Finding.** `internal/api/overview_subjects.go` fills an empty roll-up for a subject with no group even when the
-  scan was truncated; `last_seen` is null when never seen, on a lookup error, or past the 20-page bound
-  (`internal/api/overview.go`); the subjects page's limitation says "The usage ledger is not configured" also when a
-  deployer's usage is withheld (`overview_subjects.go`, the `else` branch after `scanSubjects`), although
-  `ledgerUnavailableNote()` already distinguishes the two.
-- **Proposed contract.** `usage: null` for such subjects when `scan.Truncated`; add `last_seen_state`
-  (`seen | not_found | unknown`); use `ledgerUnavailableNote()` on the subjects page. Additive.
-- **Files.** Backend: `internal/api/overview_subjects.go`, `overview.go`. Consumers: `aiplex who` already renders
-  these cases honestly in this branch (`cmd/aiplex-cli/cmd_who.go`); SDK models gain the optional field.
+- **Original finding.** `internal/api/overview_subjects.go` emitted zero-filled roll-ups for ungrouped subjects after truncated scans, overloaded `last_seen: null`, and reported withheld usage as unconfigured.
+- **Implemented contract & evidence.** `usage` stays `null` for ungrouped subjects when `scan.Truncated` is true, `last_seen_state` (`seen` | `not_found` | `unknown`) disambiguates `last_seen`, and `h.ledgerUnavailableNote()` distinguishes unconfigured vs withheld ledgers (`TestB16OverviewSubjectsChecksListAgentsErrorAndH6States`). Surfaced in SDKs and `aiplex who`.
 
-### H7. Tenant directory counts on a store error — resolved by PR #33
+### H7. Tenant directory counts on a store error — resolved (PR #33)
 
-- **Original finding.** `countKind` in `internal/api/tenants.go` returned 0 when a resource count failed;
-  `usage_24h` omitted completeness information.
-- **Implemented contract.** Directory, count, usage and audit read failures return 503 `TENANT_UNAVAILABLE`.
-  Incomplete or truncated 24-hour usage summaries also refuse because the existing DTO cannot represent
-  completeness. The proposed nullable-count fields were not added. Valid suspended tenants remain readable
-  by authorized administrators.
-- **Committed write with unavailable view.** A successful PUT followed by a failed detail projection returns
-  503 `TENANT_VIEW_UNAVAILABLE` and the committed ETag. Reload before retrying; the mutation was not undone.
-- **Evidence.** `internal/api/tenant_read_test.go` and [tenant authority](tenant-authority.md).
+- **Original finding.** `countKind` in `internal/api/tenants.go` returned 0 when a resource count failed; `usage_24h` omitted completeness information.
+- **Implemented contract.** Directory, count, usage and audit read failures return `503 TENANT_UNAVAILABLE`; incomplete or truncated 24-hour usage summaries refuse cleanly; successful PUT with failed detail projection returns `503 TENANT_VIEW_UNAVAILABLE` and the committed ETag (`internal/api/tenant_read_test.go`, [tenant authority](tenant-authority.md)).
 
-### H8. Delegations and policy denials have no cursor
+### H8. Delegations and policy denials cursor pagination — resolved
 
-- **Finding.** Both lists return the newest 50 (limit 1–1000) with no `next_cursor`.
-- **Proposed contract.** Add `cursor` and `next_cursor` as the other ledgers do. Additive. The CLI in this branch
-  says when a page is as long as its limit.
+- **Original finding.** Both lists returned only the newest 50 to 1000 rows with no `next_cursor`.
+- **Implemented contract & evidence.** `GET /api/v1/a2a/delegations` (`internal/api/a2a.go`) and `GET /api/v1/dashboard/denials` / `/api/v1/policy-denials` (`internal/api/dashboard.go`) accept `cursor`: omitting `cursor` preserves the bare array with `X-Next-Cursor` header, while passing `cursor` returns `{delegations|denials, next_cursor}` (`TestH8CursorPaginationDelegationsAndDenials`). Supported across SDKs (`ListDelegationsPage`, `ListPolicyDenialsPage`), CLI (`cmd_a2a.go`, `cmd_list.go`), MCP (`list_delegations`, `list_policy_denials`), and Console `A2APlex.tsx`.
 
-### H9. Skill invocations with no status are recorded as success
+### H9. Skill invocations with no status record `"unknown"` — resolved
 
-- **Finding.** `internal/api/skills.go:149` sets an empty status to `success`.
-- **Proposed contract.** Option A (recommended): store `unknown` when status is absent; only the server writes it.
-  Compatibility: collectors that omit status see `unknown` where they saw `success`; consumers that assume
-  `{success, failed}` (Console colors, list filters, success-rate aggregates, `docs/naming.md`) must handle it; stored
-  records stay as they are. Option B: after a deprecation release that marks defaulted records (a response field or
-  header), refuse a missing status with `400`; this breaks every collector that omits it.
-- **Files.** Backend: `internal/api/skills.go`, `internal/models` (status comment), `docs-site/docs/api/skills.md`.
-  Consumers: the CLI already sends `--status` and warns when it is omitted (`cmd/aiplex-cli/cmd_skills.go`); its note
-  wording changes with either option.
-- **Tests.** Handler test: a report with no status is stored as `unknown` (A) or refused (B); an explicit empty string
-  is treated the same way.
+- **Original finding.** `internal/api/skills.go` defaulted empty `status` to `"success"`.
+- **Implemented contract & evidence.** `POST /api/v1/skills/invocations` records `"unknown"` server-side when `status` is omitted or `""`, while explicitly sending `"status": "unknown"` is refused with `400 INVALID_STATUS` (callers send `"success"` or `"failed"`, `TestH9SkillsDefaultStatusUnknownAndClientRejectsUnknown`). Updated across `docs-site/docs/api/skills.md`, SDKs, CLI `aiplex skills record`, and Console `SkillsPlex.tsx` (`cohesion_6a_pages.test.tsx`).
 
-### H10. Readiness and health are asserted without a probe
+### H10. Readiness and health probes — partly resolved
 
-- **Finding.** The deploy engine sets `running` right after apply (`internal/deploy/engine.go:419`); the integrations
-  probes report otel and IAP healthy unconditionally (`internal/api/integrations_api.go`).
-- **Proposed contract.** A separate `ready` state (or a `readiness` object) set only by a probe; probes that did not
-  run report `not_checked`, not healthy.
+- **Original finding.** `internal/deploy/engine.go:419` set `running` right after apply, and `internal/api/integrations_api.go` probes reported `otel` and `iap` healthy unconditionally.
+- **Implemented contract & remaining gap.** `SubsystemProbe` (`internal/api/integrations_api.go`) adds `status`, and `internal/apiserver/server.go` reports `Status: "not_checked"`, `Healthy: false` ("connectivity not probed" / "edge assertion not probed") for `otel` and `iap`. `models.Instance` adds optional `Readiness *InstanceReadiness` (`"not_checked"`, `"ready"`, `"not_ready"`). However, `internal/deploy/engine.go` still transitions deployed instances directly to `StatusRunning` without executing a live workload readiness probe, and `console/src/pages/Platform.tsx` maps `healthy: false` probes to `degraded` unless `status === "not_checked"` is handled explicitly.
 
-### H11. Agent selectors accept any string; the overview matches aliases that admission ignores
+### H11. Agent selectors require canonical principal IDs — resolved
 
-- **Finding.** `subjects.agents` and budget `members.agents` are checked only for length and uniqueness
-  (`internal/api/access_point.go`, `pkg/budgets`); runtime admission compares canonical principal IDs, while the
-  overview reports a match through registry client IDs and SPIFFE aliases (`internal/api/overview_subjects.go`).
-- **Proposed contract.** Refuse non-canonical agent selectors with a field error, and have the overview reuse the
-  runtime matcher, reporting legacy entries as "never matches". Compatibility: stored legacy entries stay readable;
-  writes that add new ones are refused.
-- **Open.** This is an auth semantic and belongs to the backend owner; the CLI and Console will resolve registration
-  IDs to principal IDs through `GET /api/v1/agents/{id}/identities` once the rule is settled.
+- **Original finding.** `subjects.agents` and budget `members.agents` accepted arbitrary strings while runtime admission compared canonical principal IDs and overview matched client/SPIFFE aliases.
+- **Implemented contract & evidence.** New/changed access points (`internal/api/access_point.go`) and budgets (`pkg/budgets`) refuse non-canonical agent selectors (`subjects/agents/...`, `members/agents/...`); existing stored legacy entries remain readable and report `"never matches"` in overview (`internal/api/overview_subjects.go`), which reuses the canonical runtime matcher (`TestH11CanonicalAgentSelectorsRefusedAndLegacyOverviewNeverMatches`). Console `AccessPoints.tsx` surfaces H11 warnings (`cohesion_6b_pages.test.tsx`).
 
-### H12. `live_authentication` is true in tenants that never authenticate live; reported usage maps body IDs to verified fields
+### H12. Per-tenant `live_authentication` and `reported_attributes` — resolved
 
-- **Finding.** `internal/api/user_identity_providers.go` and `agent_federation.go` return `live_authentication`
-  from a global flag; `internal/api/usage_reported.go` stores a report body's `user_id` and `agent_id` as the ledger's
-  `principal_id` and `actor_id`, which `docs/usage-ledger.md` defines as verified.
-- **Proposed contract.** Report `live_authentication` for the request's tenant; move body IDs to
-  `reported_attributes`.
+- **Original finding.** `live_authentication` came from a global flag, and `usage_reported.go` stored reported body `user_id`/`agent_id` in verified `principal_id`/`actor_id`.
+- **Implemented contract & evidence.** `internal/api/user_identity_providers.go` and `agent_federation.go` evaluate `live_authentication` per tenant via `LiveForTenant`, and `internal/api/usage_reported.go` places body-supplied IDs in `reported_attributes` (`TestH12PerTenantLiveAuthenticationAndReportedUsageAttributes`). Console `UserIdentity.tsx` surfaces H12 state (`cohesion_6b_pages.test.tsx`).
 
-### H13. Money as floating point
+### H13. Money as exact decimal structures alongside deprecated floats — resolved
 
-- **Finding.** `daily_cost_usd` (`internal/models/metrics.go:30`), a run's `budget_usd_charged`
-  (`internal/models/execution.go:105`, summed as floats in `internal/api/runs.go:221`), the LLM route budget's
-  `max_daily_cost_usd` and `max_monthly_cost_usd` and the legacy `cost_usd` / `total_cost_usd`
-  (`internal/models/llm.go`) are `float64`. A run with no reported charge and one charged 0 both read `0`.
-- **Proposed contract.** Exact siblings in the ledger's shape (`currency`, `amount` as a decimal integer string,
-  `scale`, and `basis` where it applies); `null` when unknown. The float fields stay for one major version, marked
-  deprecated. Additive.
-- **Files.** Backend: those models and handlers, the OpenAPI boundary. Consumers: `cmd/aiplex-cli/cmd_runs.go` and
-  `cmd_llm.go` (PR #29 files) print these as `$%.2f`; the Console run and route views.
+- **Original finding.** `daily_cost_usd`, `budget_usd_charged`, route `max_daily_cost_usd`/`max_monthly_cost_usd`, and `cost_usd`/`total_cost_usd` used `float64`, conflating unknown with `0`.
+- **Implemented contract & evidence.** Exact `Cost` / `CostTotal` siblings (`daily_cost`, `budget_charged`, `max_daily_cost`, `max_monthly_cost`, `total_cost`, `cost`) keep unknown as `null` while deprecated floats remain for compatibility (`TestH3AndH13DashboardAndRunsAndLLMExactCosts`, `TestH13LLMExactCostAndSanitized500Errors`). Consumed across SDKs, `cmd_runs.go`, `cmd_llm.go`, `Runs.tsx`, `LLMPlex.tsx`, and `Marketplace.tsx`.
 
-### H14. whoami: say why a value is missing
+### H14. whoami: unresolved tenant reason, `groups_known`, and `token_expires_at` — resolved
 
-- **Status.** Partly resolved by PR #33: `TenancyMode` returns empty when the directory cannot establish the
-  mode, so whoami omits `tenancy_mode` instead of claiming `single`. Strict tenant-detail reads return 503.
-- **Remaining finding.** `internal/api/iam.go` omits `tenant_id` without a reason when resolution fails;
-  `nonNullAccess` still presents unknown groups as `[]`. Verified group checks in PR #33 do not add a public
-  group-known field to this response.
-- **Remaining proposed contract.** Optional `tenant_unresolved_reason` (`ambiguous_grants`, `no_binding`) when `tenant_id` is
-  absent; optional `identity.groups_known`. Optionally
-  `token_expires_at` from the verified token's `exp`, so `aiplex doctor` can show a verified expiry. All additive.
-- **Files.** Backend: `internal/api/iam.go`, `internal/api/tenants.go`, `internal/models`. Consumers:
-  `cmd/aiplex-cli/cmd_whoami.go` and `cmd_doctor.go`; the Go SDK keeps unknown fields in `Extra`, Python and
-  TypeScript in `raw`, so nothing breaks before the consumers read them.
-- **Remaining proposed tests.** Two tenant grants give no `tenant_id` and an explicit reason; a federated token
-  without a groups claim gives `groups_known: false`. The directory-failure mode behavior is covered by PR #33.
+- **Original finding.** `internal/api/iam.go` omitted `tenant_id` without a reason, presented unknown groups as `[]`, and lacked a server-verified `token_expires_at` (with `tenancy_mode` omission already fixed in PR #33).
+- **Implemented contract & evidence.** `GET /api/v1/iam/whoami` now returns `tenant_unresolved_reason` (`ambiguous_grants` | `no_binding`), `identity.groups_known`, and `token_expires_at` from verified token evidence (`TestH14WhoAmIUnresolvedReasonGroupsKnownAndExpiry`). Surfaced in Go/Python/TS SDKs, `aiplex whoami`, `aiplex doctor`, and Console `YourAccess.tsx` (`cohesion_6a_pages.test.tsx`).
 
-### H15. Reported history: attribute every change; say what shared-agent references are
+### H15. Reported history attribution and descriptive shared-agent references — resolved
 
-- **Finding.** A delegation's `reported_by` is set only by `POST /api/v1/a2a/delegations`; `PATCH` changes status,
-  error and timing and records nobody (`internal/api/a2a.go`). A shared agent's `tool_refs` and `subagent_refs` are
-  checked for shape (and cycles) but nothing reads them at invocation (`pkg/agentplex`).
-- **Proposed contract.** `updated_by` and `updated_at`, set from the verified caller on every `PATCH` and never from
-  the body; absent on old records means unknown. Document `tool_refs` and `subagent_refs` as descriptive in the API
-  reference. Open: should a `PATCH` by someone other than the reporter be refused rather than only attributed?
-- **Files.** Backend: `internal/models/a2a.go`, `internal/api/a2a.go`, the registry stores, the API reference.
-  Consumers: `cmd/aiplex-cli/cmd_a2a.go` would print "Last updated by"; the CLI already labels references as declared.
-- **Tests.** Principal A records, principal B patches; the record shows both. A body-supplied `updated_by` is ignored.
+- **Original finding.** `PATCH /api/v1/a2a/delegations/{id}` recorded no updater, and `SharedAgent` `tool_refs`/`subagent_refs` appeared executable.
+- **Implemented contract & evidence.** `internal/api/a2a.go` clears spoofed `updated_by`/`updated_at` on `POST`, rejects unknown fields like `updated_by` on `PATCH`, and stamps `updated_by` from verified `reportedBy(r)` + `updated_at` (`TestB16RunsLimitCapAndSanitizedErrorsAndA2ASkewClamp`). SDKs, `cmd_a2a.go`, and `A2APlex.tsx` display `updated_by`/`updated_at` and label `tool_refs`/`subagent_refs` as declared/descriptive.
 
-### H16. One tenant resolver; tenant scope of OAuth agent registrations
+### H16. One tenant resolver; tenant scope of OAuth agent registrations — partly resolved (PR #33)
 
-- **Status.** Tenant selection is resolved by PR #33. Connected execution, run history and administration use
-  one immutable `auth.TenantPolicy`: exactly one effective tenant grant, then an operator-pinned workforce
-  domain mapping, then the configured home tenant. Invalid or ambiguous explicit grants never fall through.
-  `AIPLEX_REQUIRE_TENANT=0` no longer creates an all-tenant run view. See [tenant authority](tenant-authority.md)
-  for the development and admission boundaries.
-- **Remaining finding.** OAuth agent registrations (`/api/v1/agents`, `registry.AgentStore`) remain
-  deployment-wide; the shared resolver did not add a tenant column or migrate those records.
-- **Remaining proposed contract.** Decide whether registrations should become tenant resources. That requires
-  a separate store, handler and migration change; no such change is implemented by this consumer PR.
-- **Files.** `docs/naming.md` now describes the shared policy and the remaining deployment-wide registrations.
-  Any registration-scope implementation belongs to the backend owner.
+- **Resolved.** Tenant selection across connected execution, run history, and administration uses one immutable `auth.TenantPolicy` ([tenant authority](tenant-authority.md)).
+- **Remaining boundary.** OAuth agent registrations (`/api/v1/agents`, `registry.AgentStore`) remain deployment-wide rather than tenant-scoped; no registration store migration was performed in v0.4.0.
 
+### H17. User identity provider shadowed by a static identity source — resolved
 
-### H17. A user identity provider shadowed by a static identity source
+- **Original finding.** Creating or inspecting a user identity provider whose issuer/audience overlapped a static identity source did not warn or fail closed, causing wrong `principal_pool` derivation (`--group-provider`).
+- **Implemented contract & evidence.** `internal/api/user_identity_providers.go` refuses overlapping writes with `409 OVERLAPS_STATIC_SOURCE` unless `acknowledge_overlap: true`, and `UserProviderView` sets `shadowed_by` (`issuer`, `audience`, `pool_id`) on `List`, `Get`, acknowledged `Put`, and `Verify` (with `valid: false` on verify; `internal/api/user_identity_providers_test.go`). `cmd/aiplex-cli/member_source.go` fails closed on shadowed providers, and Console `UserIdentity.tsx` renders overlap conflicts and `shadowed_by` warnings (`cohesion_6b_pages.test.tsx`).
 
-- **Finding.** `GET /api/v1/identity/user-providers/{id}` reports `principal_pool` = `user-federation/<tenant>`
-  (`internal/api/user_identity_providers.go`), and the handler says principal IDs are
-  `CanonicalPrincipalID(issuer, principal_pool, subject)`. Statically configured identity sources always take
-  precedence (`internal/auth/user_federation.go`, `FederationChain`; `internal/auth/wif.go`): a token a static
-  source claims is never verified by the user provider. Creating a provider checks duplicates against other user
-  providers (`SOURCE_ALREADY_CONFIGURED`) and overlaps with agent bindings (`acknowledge_overlap`), not against static
-  sources. When a static source trusts the same issuer, that provider's users get the static source's pool, and the
-  advertised `principal_pool` (and the group source `aiplex ... --group-provider` derives from it) is wrong.
-- **Proposed contract.** Refuse a provider whose issuer and audience a static source already trusts, with a 409 like
-  the agent-binding overlap; or report it on the provider (for example `shadowed_by: "static-source"`) and omit
-  `principal_pool` while it is shadowed, so a consumer fails closed instead of deriving the wrong principal.
-- **Files.** Backend: `internal/api/user_identity_providers.go`, `pkg/userfederation`, `internal/auth`. This branch:
-  `cmd/aiplex-cli/member_source.go` would refuse `--group-provider` for a provider reported as shadowed.
-- **Tests.** A provider created with a static source's issuer is refused (or reported shadowed); the e2e
-  `tests/e2e/group_provider_test.go` admits a member of an unshadowed provider.
 
 ## Compatibility
 
@@ -374,19 +252,10 @@ behavior when it is absent.
 - The credentials file records a token's own expiry instead of 24 hours. Tokens stored by an earlier CLI keep their
   recorded expiry until the next sign-in or refresh.
 
-## Remaining gaps
+## Remaining gaps (post-v0.4.0 Waves 1–6)
 
-- **Console.** Every Console finding above is a proposal: PR #29 rewrites those files. Once it merges, the
-  Console should adopt the SDK's `isRevisionConflict` / `isRevisionRequired`, a code-keyed error presenter with the
-  request ID, the shared truncation notice and the `naming.md` states, in that order of impact.
-- **Contested CLI files.** The rows under "Contested CLI and server files" wait for PR #29 to merge, so the two
-  changes do not conflict.
-- **Usage filter spellings.** `aiplex usage --user`, `--agent` and `--client` now say which identity they match;
-  canonical `--principal`, `--actor` and `--oauth-client` spellings, with the old ones kept as aliases, are not added.
-- **Delegated callers in messages.** `aiplex doctor` ("Authenticated as") and the CLI's 403 explanation
-  (`describeCaller` in `cmd/aiplex-cli/errors.go`) still name the principal only, not the delegated actor that
-  `aiplex whoami` now prints.
-- **Backend handoffs.** PR #33 resolved H7 and parts of H14 and H16 as described above. The remaining proposed
-  fields and behaviors are not implemented by this consumer integration; clients use the published contracts.
-- **Not validated against a deployed API.** Every change here is tested against stub APIs and, where noted in the
-  commit, against `aiplex dev`.
+- **Resolved in Waves 3–6.** Backend handoffs `H1–H4`, `H6`, `H8–H15`, and `H17` (alongside earlier `H5` and `H7`), OpenAPI/SDK parity (`Go`, `Python`, `TypeScript`), all contested CLI/MCP items, delegated-caller details in `aiplex doctor` and `describeCaller` (`cmd/aiplex-cli/errors.go`), and the Console findings (`console/src/`) are now implemented and covered by hermetic unit, `-race`, contract, Vitest, and Pytest suites.
+- **H16 OAuth agent registrations.** `/api/v1/agents` (`registry.AgentStore`) remains deployment-wide rather than tenant-scoped; any registration tenant migration remains a separate backend/storage design change.
+- **H10 instance readiness probes.** `internal/apiserver/server.go` reports `status: "not_checked"` on unprobed `otel`/`iap` subsystems and `models.Instance` carries `Readiness *InstanceReadiness`, while `internal/deploy/engine.go` still sets `StatusRunning` on deploy without executing a live workload readiness probe (and `console/src/pages/Platform.tsx` maps `healthy: false` probes to `degraded` unless `status === "not_checked"` is handled explicitly).
+- **Usage filter spellings.** `aiplex usage --user`, `--agent` and `--client` document which identity they match (`principal_id`, `actor_id`, `client_id`); `--principal`, `--actor` and `--oauth-client` flag aliases are not added (while `--by` accepts `principal_id`, `actor_id`, `client_id`).
+- **Not validated against live production deployments.** Wave 1–6 verification is hermetic (mock/stub servers, `schemas/control-plane/testdata/errors.json`, `tools/controlplanecontract`, `aiplex dev`, Vitest, Pytest, Cargo, and local CI emulator/container suites). Live managed PostgreSQL/Firestore, live cloud IdPs, live Envoy `ext_proc`/SWP fleets, and live provider endpoints remain unvalidated.

@@ -135,24 +135,57 @@ var toolSecretRef = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$`)
 // gateway checks that the reference exists.
 func ValidToolSecretRef(ref string) bool { return toolSecretRef.MatchString(ref) }
 
-// ToolExecution is the managed execution block of a tool connection (the
-// fields relevant to auth).
+// ToolSchemaPinMode constants control MCP tool input-schema pinning.
+const (
+	ToolSchemaPinModeOff     = ""
+	ToolSchemaPinModeEnforce = "enforce"
+	ToolSchemaPinModeAudit   = "audit"
+)
+
+// ToolSchemaPinPolicy records pinned tool input-schema digests on a connection.
+type ToolSchemaPinPolicy struct {
+	Mode string            `json:"mode,omitempty"`
+	Pins map[string]string `json:"pins,omitempty"`
+}
+
+// ToolClientProfile holds non-secret OAuth client registration metadata on a connection.
+type ToolClientProfile struct {
+	ID              string   `json:"id"`
+	Name            string   `json:"name"`
+	RedirectURIs    []string `json:"redirect_uris"`
+	ApplicationType string   `json:"application_type"`
+	MetadataURL     string   `json:"metadata_url,omitempty"`
+	Scopes          []string `json:"scopes,omitempty"`
+	RefreshTokens   bool     `json:"refresh_tokens,omitempty"`
+}
+
+// ToolExecution is the managed execution block of a tool connection.
 type ToolExecution struct {
-	Endpoint       string   `json:"endpoint,omitempty"`
-	IdentityRef    string   `json:"identity_ref"`
-	CredentialMode string   `json:"credential_mode,omitempty"`
-	AllowedTools   []string `json:"allowed_tools,omitempty"`
+	ID                 string   `json:"id,omitempty"`
+	Endpoint           string   `json:"endpoint,omitempty"`
+	IdentityRef        string   `json:"identity_ref"`
+	CredentialMode     string   `json:"credential_mode,omitempty"`
+	AllowedTools       []string `json:"allowed_tools,omitempty"`
+	ProtocolVersion    string   `json:"protocol_version,omitempty"`
+	Mode               string   `json:"mode,omitempty"`
+	MaxResponseBytes   int64    `json:"max_response_bytes,omitempty"`
+	MaxDurationSeconds int64    `json:"max_duration_seconds,omitempty"`
 }
 
 // ToolConnection is a typed read view of a tool-connection resource. Fields
 // the SDK does not model are not represented; use UpdateToolConnection to
-// change auth and tools policy without losing them.
+// change auth, tools policy, and schema pinning without losing them.
 type ToolConnection struct {
-	ID          string         `json:"id"`
-	ResourceURL string         `json:"resource_url,omitempty"`
-	Execution   *ToolExecution `json:"execution,omitempty"`
-	Auth        *ToolAuth      `json:"auth,omitempty"`
-	Tools       *ToolPolicy    `json:"tools,omitempty"`
+	ID                    string               `json:"id"`
+	ResourceURL           string               `json:"resource_url,omitempty"`
+	Issuer                string               `json:"issuer,omitempty"`
+	ClientRegistrationRef string               `json:"client_registration_ref,omitempty"`
+	Client                *ToolClientProfile   `json:"client,omitempty"`
+	NetworkProfileRef     string               `json:"network_profile_ref,omitempty"`
+	Execution             *ToolExecution       `json:"execution,omitempty"`
+	Auth                  *ToolAuth            `json:"auth,omitempty"`
+	Tools                 *ToolPolicy          `json:"tools,omitempty"`
+	SchemaPin             *ToolSchemaPinPolicy `json:"schema_pin,omitempty"`
 	// Provenance is set on connections imported from an MCP Registry.
 	Provenance *ToolProvenance `json:"provenance,omitempty"`
 }
@@ -193,10 +226,12 @@ func decodeToolConnection(record *resources.Record) (*ToolConnectionRecord, erro
 // ToolConnectionChange selects what UpdateToolConnection changes. A nil
 // pointer leaves that block as it is; the Clear flags remove the block.
 type ToolConnectionChange struct {
-	Auth       *ToolAuth
-	ClearAuth  bool
-	Tools      *ToolPolicy
-	ClearTools bool
+	Auth           *ToolAuth
+	ClearAuth      bool
+	Tools          *ToolPolicy
+	ClearTools     bool
+	SchemaPin      *ToolSchemaPinPolicy
+	ClearSchemaPin bool
 }
 
 // UpdateToolConnection reads the connection, applies the change and writes it
@@ -226,7 +261,7 @@ func (c *Client) UpdateToolConnectionWith(ctx context.Context, id string, build 
 	if err != nil {
 		return nil, err
 	}
-	if (change.Auth != nil && change.ClearAuth) || (change.Tools != nil && change.ClearTools) {
+	if (change.Auth != nil && change.ClearAuth) || (change.Tools != nil && change.ClearTools) || (change.SchemaPin != nil && change.ClearSchemaPin) {
 		return nil, fmt.Errorf("aiplex: conflicting tool connection change")
 	}
 	spec, err := applyToolConnectionChange(record.Spec, change)
@@ -252,49 +287,8 @@ func applyToolConnectionChange(raw json.RawMessage, change ToolConnectionChange)
 		}
 	}
 	hasExecution := len(execution) > 0
-	set := func(target map[string]json.RawMessage, key string, value any) error {
-		encoded, err := json.Marshal(value)
-		if err != nil {
-			return err
-		}
-		target[key] = encoded
-		return nil
-	}
-	if change.ClearAuth {
-		var mode string
-		if rawMode, ok := execution["credential_mode"]; ok {
-			_ = json.Unmarshal(rawMode, &mode)
-		}
-		if mode == ToolCredentialConnectionAuth {
-			return nil, fmt.Errorf("aiplex: connection uses connection-auth; set another auth type instead of clearing it")
-		}
-		delete(spec, "auth")
-	}
-	if change.Auth != nil {
-		if change.Auth.Type == "" {
-			return nil, fmt.Errorf("aiplex: auth type is required")
-		}
-		if change.Auth.Type != ToolAuthOAuthUser && !hasExecution {
-			return nil, fmt.Errorf("aiplex: auth type %s requires a connection with managed execution", change.Auth.Type)
-		}
-		if err := set(spec, "auth", change.Auth); err != nil {
-			return nil, err
-		}
-		if hasExecution {
-			mode := ToolCredentialConnectionAuth
-			if change.Auth.Type == ToolAuthOAuthUser {
-				mode = ToolCredentialDelegatedOAuth
-			}
-			if err := set(execution, "credential_mode", mode); err != nil {
-				return nil, err
-			}
-			if err := set(execution, "identity_ref", ""); err != nil {
-				return nil, err
-			}
-			if err := set(spec, "execution", execution); err != nil {
-				return nil, err
-			}
-		}
+	if err := applyToolAuthChange(spec, execution, hasExecution, change); err != nil {
+		return nil, err
 	}
 	if change.ClearTools {
 		delete(spec, "tools")
@@ -303,11 +297,68 @@ func applyToolConnectionChange(raw json.RawMessage, change ToolConnectionChange)
 		if !hasExecution {
 			return nil, fmt.Errorf("aiplex: a tools policy requires a connection with managed execution")
 		}
-		if err := set(spec, "tools", change.Tools); err != nil {
+		if err := setJSONField(spec, "tools", change.Tools); err != nil {
+			return nil, err
+		}
+	}
+	if change.ClearSchemaPin {
+		delete(spec, "schema_pin")
+	}
+	if change.SchemaPin != nil {
+		if err := setJSONField(spec, "schema_pin", change.SchemaPin); err != nil {
 			return nil, err
 		}
 	}
 	return json.Marshal(spec)
+}
+
+func setJSONField(target map[string]json.RawMessage, key string, value any) error {
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	target[key] = encoded
+	return nil
+}
+
+func applyToolAuthChange(spec, execution map[string]json.RawMessage, hasExecution bool, change ToolConnectionChange) error {
+	if change.ClearAuth {
+		var mode string
+		if rawMode, ok := execution["credential_mode"]; ok {
+			_ = json.Unmarshal(rawMode, &mode)
+		}
+		if mode == ToolCredentialConnectionAuth {
+			return fmt.Errorf("aiplex: connection uses connection-auth; set another auth type instead of clearing it")
+		}
+		delete(spec, "auth")
+	}
+	if change.Auth != nil {
+		if change.Auth.Type == "" {
+			return fmt.Errorf("aiplex: auth type is required")
+		}
+		if change.Auth.Type != ToolAuthOAuthUser && !hasExecution {
+			return fmt.Errorf("aiplex: auth type %s requires a connection with managed execution", change.Auth.Type)
+		}
+		if err := setJSONField(spec, "auth", change.Auth); err != nil {
+			return err
+		}
+		if hasExecution {
+			mode := ToolCredentialConnectionAuth
+			if change.Auth.Type == ToolAuthOAuthUser {
+				mode = ToolCredentialDelegatedOAuth
+			}
+			if err := setJSONField(execution, "credential_mode", mode); err != nil {
+				return err
+			}
+			if err := setJSONField(execution, "identity_ref", ""); err != nil {
+				return err
+			}
+			if err := setJSONField(spec, "execution", execution); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // ConnectionTool is one tool a connection's server listed through the gateway.
@@ -336,35 +387,38 @@ func (e *ToolListError) Error() string {
 type ToolCallOptions struct {
 	// Tags are validated and formatted into the X-AIPlex-Tags request header.
 	Tags map[string]string
-	// ClientRequestID is sent in the X-Client-Request-Id request header.
+	// ClientRequestID is sent in the X-Client-Request-Id and X-Request-Id headers;
+	// when empty, the SDK generates a random UUID per call.
 	ClientRequestID string
 	// Meta is sent as params._meta on the JSON-RPC tools/call or tools/list request.
 	Meta map[string]any
 }
 
 func (o *ToolCallOptions) headers() (map[string]string, error) {
-	if o == nil {
-		return nil, nil
+	hdr := map[string]string{}
+	var reqID string
+	if o != nil {
+		if len(o.Tags) > 0 {
+			formatted, err := FormatTags(o.Tags)
+			if err != nil {
+				return nil, err
+			}
+			if formatted != "" {
+				hdr[HeaderTags] = formatted
+			}
+		}
+		if o.ClientRequestID != "" {
+			if err := validateClientRequestID(o.ClientRequestID); err != nil {
+				return nil, err
+			}
+			reqID = o.ClientRequestID
+		}
 	}
-	var hdr map[string]string
-	if len(o.Tags) > 0 {
-		formatted, err := FormatTags(o.Tags)
-		if err != nil {
-			return nil, err
-		}
-		if formatted != "" {
-			hdr = map[string]string{HeaderTags: formatted}
-		}
+	if reqID == "" {
+		reqID = newClientRequestUUID()
 	}
-	if o.ClientRequestID != "" {
-		if err := validateClientRequestID(o.ClientRequestID); err != nil {
-			return nil, err
-		}
-		if hdr == nil {
-			hdr = map[string]string{}
-		}
-		hdr[HeaderClientRequestID] = o.ClientRequestID
-	}
+	hdr["X-Request-Id"] = reqID
+	hdr[HeaderClientRequestID] = reqID
 	return hdr, nil
 }
 
@@ -399,6 +453,7 @@ func (c *Client) ListConnectionToolsWithOptions(ctx context.Context, id string, 
 	var all []ConnectionTool
 	cursor := ""
 	seen := map[string]struct{}{}
+	hc := c.streamingHTTPClient()
 	for page := 0; page < maxToolListPages; page++ {
 		request := map[string]any{"jsonrpc": "2.0", "id": page + 1, "method": "tools/list"}
 		params := map[string]any{}
@@ -418,7 +473,7 @@ func (c *Client) ListConnectionToolsWithOptions(ctx context.Context, id string, 
 			} `json:"result"`
 			Error *ToolListError `json:"error"`
 		}
-		if err := c.doWithHeaders(ctx, http.MethodPost, "/api/v1/mcp/connections/"+url.PathEscape(id)+"/invoke", request, &out, headers); err != nil {
+		if err := c.doJSONWithClient(ctx, hc, http.MethodPost, "/api/v1/mcp/connections/"+url.PathEscape(id)+"/invoke", request, &out, headers); err != nil {
 			return nil, err
 		}
 		if out.Error != nil {
@@ -565,7 +620,7 @@ func (c *Client) CallConnectionToolWithOptions(ctx context.Context, id, tool str
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
-	resp, err := c.HTTPClient.Do(req)
+	resp, err := c.streamingHTTPClient().Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("aiplex: request failed: %w", err)
 	}
@@ -580,55 +635,10 @@ func (c *Client) CallConnectionToolWithOptions(ctx context.Context, id, tool str
 	if len(raw) > 8<<20 {
 		return nil, fmt.Errorf("aiplex: tools/call response exceeds 8 MiB")
 	}
-	var envelope struct {
-		Result json.RawMessage `json:"result"`
-		Error  *struct {
-			Code    int    `json:"code"`
-			Message string `json:"message"`
-			// JSON-RPC lets data be any value; tool servers send strings
-			// and arrays as well as objects.
-			Data json.RawMessage `json:"data"`
-		} `json:"error"`
-	}
+	var envelope toolCallEnvelope
 	decodeErr := json.Unmarshal(raw, &envelope)
 	if decodeErr == nil && envelope.Error != nil {
-		callErr := &ToolCallError{StatusCode: resp.StatusCode, Code: envelope.Error.Code, Message: envelope.Error.Message, AttemptID: strings.TrimSpace(resp.Header.Get("X-Aiplex-Attempt-ID"))}
-		var data struct {
-			Reason            *string `json:"reason"`
-			Rule              *string `json:"rule"`
-			Dispatch          *string `json:"dispatch"`
-			MayStillBeRunning *bool   `json:"may_still_be_running"`
-			AutomaticRetry    *bool   `json:"automatic_retry"`
-		}
-		// Best effort: data that is not an object, or whose fields have
-		// unexpected types, leaves them empty without losing the error.
-		_ = json.Unmarshal(envelope.Error.Data, &data)
-		if data.Reason != nil {
-			callErr.Reason = *data.Reason
-		}
-		if data.Rule != nil {
-			callErr.Rule = *data.Rule
-		}
-		if data.Dispatch != nil {
-			callErr.Dispatch = *data.Dispatch
-		}
-		callErr.MayStillBeRunning = data.MayStillBeRunning
-		callErr.AutomaticRetry = data.AutomaticRetry
-		// Only the gateway's own refusals carry the error-code header; the
-		// gateway relays a tool server's response without it.
-		if strings.TrimSpace(resp.Header.Get("X-Aiplex-Error-Code")) != "" {
-			callErr.apiErr = decodeAPIError(resp, raw)
-			if callErr.apiErr.Dispatch == "" {
-				callErr.apiErr.Dispatch = callErr.Dispatch
-			}
-			if callErr.apiErr.MayStillBeRunning == nil {
-				callErr.apiErr.MayStillBeRunning = callErr.MayStillBeRunning
-			}
-			if callErr.apiErr.AutomaticRetry == nil {
-				callErr.apiErr.AutomaticRetry = callErr.AutomaticRetry
-			}
-		}
-		return nil, callErr
+		return nil, decodeToolCallError(resp, raw, envelope.Error)
 	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		return nil, decodeAPIError(resp, raw)
@@ -641,4 +651,62 @@ func (c *Client) CallConnectionToolWithOptions(ctx context.Context, id, tool str
 		return nil, fmt.Errorf("aiplex: decode tools/call result: %w", err)
 	}
 	return out, nil
+}
+
+type toolCallEnvelope struct {
+	Result json.RawMessage   `json:"result"`
+	Error  *toolCallRPCError `json:"error"`
+}
+
+type toolCallRPCError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+	// JSON-RPC lets data be any value; tool servers send strings
+	// and arrays as well as objects.
+	Data json.RawMessage `json:"data"`
+}
+
+func decodeToolCallError(resp *http.Response, raw []byte, rpcErr *toolCallRPCError) *ToolCallError {
+	callErr := &ToolCallError{
+		StatusCode: resp.StatusCode,
+		Code:       rpcErr.Code,
+		Message:    rpcErr.Message,
+		AttemptID:  strings.TrimSpace(resp.Header.Get("X-Aiplex-Attempt-ID")),
+	}
+	var data struct {
+		Reason            *string `json:"reason"`
+		Rule              *string `json:"rule"`
+		Dispatch          *string `json:"dispatch"`
+		MayStillBeRunning *bool   `json:"may_still_be_running"`
+		AutomaticRetry    *bool   `json:"automatic_retry"`
+	}
+	// Best effort: data that is not an object, or whose fields have
+	// unexpected types, leaves them empty without losing the error.
+	_ = json.Unmarshal(rpcErr.Data, &data)
+	if data.Reason != nil {
+		callErr.Reason = *data.Reason
+	}
+	if data.Rule != nil {
+		callErr.Rule = *data.Rule
+	}
+	if data.Dispatch != nil {
+		callErr.Dispatch = *data.Dispatch
+	}
+	callErr.MayStillBeRunning = data.MayStillBeRunning
+	callErr.AutomaticRetry = data.AutomaticRetry
+	// Only the gateway's own refusals carry the error-code header; the
+	// gateway relays a tool server's response without it.
+	if strings.TrimSpace(resp.Header.Get("X-Aiplex-Error-Code")) != "" {
+		callErr.apiErr = decodeAPIError(resp, raw)
+		if callErr.apiErr.Dispatch == "" {
+			callErr.apiErr.Dispatch = callErr.Dispatch
+		}
+		if callErr.apiErr.MayStillBeRunning == nil {
+			callErr.apiErr.MayStillBeRunning = callErr.MayStillBeRunning
+		}
+		if callErr.apiErr.AutomaticRetry == nil {
+			callErr.apiErr.AutomaticRetry = callErr.AutomaticRetry
+		}
+	}
+	return callErr
 }

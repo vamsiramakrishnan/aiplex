@@ -24,20 +24,20 @@ import (
 // one in-process test so a regression in any layer surfaces here
 // before it reaches a real Tape server. The flow:
 //
-//   1. AIPlex deploys a Tape-backed treasury agent (runtime model +
-//      manifest generation).
-//   2. Tape (simulated here) journals: run.started, a decision, an
-//      effect.begin against the bank, and then crashes — leaving the
-//      effect in UNKNOWN state.
-//   3. The reconciler resolves UNKNOWN by asking the bank; the effect
-//      transitions to CONFIRMED. The reconciler's outbox relay then
-//      POSTs the new events to AIPlex's /internal/tape/events
-//      endpoint.
-//   4. A Console request to GET /api/v1/runs/{run_id} returns
-//      the projected timeline; the test asserts: one effect.begin,
-//      one effect.unknown, one effect.confirmed — NO second
-//      effect.begin and NO duplicate wire. That is what the
-//      integration guarantees.
+//  1. AIPlex deploys a Tape-backed treasury agent (runtime model +
+//     manifest generation).
+//  2. Tape (simulated here) journals: run.started, a decision, an
+//     effect.begin against the bank, and then crashes — leaving the
+//     effect in UNKNOWN state.
+//  3. The reconciler resolves UNKNOWN by asking the bank; the effect
+//     transitions to CONFIRMED. The reconciler's outbox relay then
+//     POSTs the new events to AIPlex's /internal/tape/events
+//     endpoint.
+//  4. A Console request to GET /api/v1/runs/{run_id} returns
+//     the projected timeline; the test asserts: one effect.begin,
+//     one effect.unknown, one effect.confirmed — NO second
+//     effect.begin and NO duplicate wire. That is what the
+//     integration guarantees.
 //
 // Self-contained: no Tape server, no Pub/Sub, no Console — just the
 // AIPlex API surface driven the way each side of the integration

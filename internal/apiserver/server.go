@@ -33,6 +33,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/identityplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modelapi"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modules"
+	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/skillsplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/toolexec"
@@ -198,7 +199,7 @@ func newServer(ctx context.Context, cfg *config.Config, opts serverOptions) (srv
 	mountServerMiddleware(r, cfg, h.connectedH, h.otlpH, infra.wifValidator, st.audit)
 	mountHealthAndMetrics(r, cfg, opts, s, st.store, mods.runtime, h.identityH, subsystemProbes)
 	mountAPIv1Routes(r, cfg, h, mods)
-	if err := mountAuxiliaryRoutes(r, cfg, h, mods); err != nil {
+	if err := mountAuxiliaryRoutes(r, cfg, h, mods, &s.closers); err != nil {
 		return nil, err
 	}
 
@@ -521,6 +522,7 @@ func initFederationAndIdentity(
 		Store:         st.resources,
 		Broker:        oauthBroker,
 		Tenant:        connectedH.Tenant,
+		TenantGate:    connectedH.TenantGate,
 		Development:   cfg.DevelopmentMode,
 		DefaultTenant: tenantsRes.homeTenant,
 		HydraEnabled:  cfg.HydraAdminURL != "" && !(cfg.DevelopmentMode && os.Getenv("HYDRA_ADMIN_URL") == ""),
@@ -585,6 +587,7 @@ func initServerHandlersAndModules(
 	if err != nil {
 		return serverHandlers{}, serverModules{}, fmt.Errorf("quota module configuration failed: %w", err)
 	}
+	wireQuotaUnknownExposureAlerts(quotaRuntime, alertsSink, &s.closers)
 	connectedH.AttachBudgetAdjustments()
 
 	h := buildHandlerBundle(cfg, opts, st, infra, tenantsRes, aggregator, llmH, usageH, otlpH, dashH, connectedH, clientH, federationH, userFederationH, identityH, alertsH, agentHydra, s)
@@ -593,6 +596,72 @@ func initServerHandlersAndModules(
 		return serverHandlers{}, serverModules{}, err
 	}
 	return h, mods, nil
+}
+
+type quotaUnknownBreach struct {
+	tenant string
+	scan   quotaplex.UnknownExposure
+}
+
+func wireQuotaUnknownExposureAlerts(m *quotaRuntime, sink alerts.EventSink, closers *[]func()) {
+	if m == nil || sink == nil || closers == nil {
+		return
+	}
+	interval := m.interval
+	if interval <= 0 {
+		interval = 5 * time.Second
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	lastSeen := make(map[string]time.Time, len(m.workers))
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				emitQuotaUnknownExposureAlerts(m, sink, lastSeen)
+			}
+		}
+	}()
+	*closers = append(*closers, func() {
+		cancel()
+		<-done
+	})
+}
+
+func emitQuotaUnknownExposureAlerts(m *quotaRuntime, sink alerts.EventSink, lastSeen map[string]time.Time) {
+	if m == nil || sink == nil {
+		return
+	}
+	var breaches []quotaUnknownBreach
+	m.unknownMu.Lock()
+	warnAfter := m.warnAfter
+	for i := range m.workers {
+		w := &m.workers[i]
+		if w.unknown == nil || w.completedAt.IsZero() {
+			continue
+		}
+		if prev, ok := lastSeen[w.tenant]; ok && !w.completedAt.After(prev) {
+			continue
+		}
+		if lastSeen != nil {
+			lastSeen[w.tenant] = w.completedAt
+		}
+		age, known := w.unknown.OldestAge()
+		if w.unknown.Attempts > 0 && (!known || age > warnAfter) {
+			cp := *w.unknown
+			cp.Exposure = append([]quotaplex.HeldExposure(nil), w.unknown.Exposure...)
+			breaches = append(breaches, quotaUnknownBreach{tenant: w.tenant, scan: cp})
+		}
+	}
+	m.unknownMu.Unlock()
+	for _, b := range breaches {
+		api.EmitUnknownExposureAlert(sink, b.tenant, b.scan, warnAfter)
+	}
 }
 
 func buildHandlerBundle(
@@ -642,7 +711,7 @@ func buildHandlerBundle(
 		priceCatalogH: &api.PriceCatalogHandler{Store: st.resources, Tenant: connectedH.Tenant},
 		integrationsH: &api.IntegrationsHandler{
 			PublicURL: cfg.PublicURL, Development: cfg.DevelopmentMode, WIF: infra.wifValidator,
-			Store: st.resources, Tenant: connectedH.Tenant, TenancyMode: tenantsH.TenancyMode,
+			Store: st.resources, Tenant: connectedH.Tenant, TenantGate: connectedH.TenantGate, TenancyMode: tenantsH.TenancyMode,
 			IAPAudienceHint: cfg.IAPAudience,
 			ProjectAccessPoint: func(ctx context.Context, tenant, apID string, group accesspolicy.GroupRef) (accesspolicy.GroupProjection, error) {
 				return connectedH.ProjectAccessPointForGroup(ctx, tenant, apID, group, time.Now().UTC())
@@ -783,12 +852,18 @@ func buildPlatformProbes(
 		if err := mods.runtime.Ready(pctx); err != nil {
 			modHealthy, modDetail = false, "module unavailable"
 		}
+		probeStatus := func(healthy bool) string {
+			if healthy {
+				return "healthy"
+			}
+			return "unhealthy"
+		}
 		return []api.SubsystemProbe{
-			{Name: "storage", Healthy: storeHealthy, Detail: storeDetail},
-			{Name: "modules", Healthy: modHealthy, Detail: modDetail},
-			{Name: "otel", Healthy: true, Detail: otelDetail},
-			{Name: "iap", Healthy: true, Detail: iapDetail},
-			{Name: "audit", Healthy: st.audit != nil, Detail: auditProbeDetail(st.audit, st.backend)},
+			{Name: "storage", Healthy: storeHealthy, Status: probeStatus(storeHealthy), Detail: storeDetail},
+			{Name: "modules", Healthy: modHealthy, Status: probeStatus(modHealthy), Detail: modDetail},
+			{Name: "otel", Healthy: false, Status: "not_checked", Detail: otelDetail + " (connectivity not probed)"},
+			{Name: "iap", Healthy: false, Status: "not_checked", Detail: iapDetail + " (edge assertion not probed)"},
+			{Name: "audit", Healthy: st.audit != nil, Status: probeStatus(st.audit != nil), Detail: auditProbeDetail(st.audit, st.backend)},
 		}
 	}
 	return platformPosture, subsystemProbes
@@ -866,6 +941,8 @@ func mountServerMiddleware(r chi.Router, cfg *config.Config, connectedH *api.Con
 				limit = max(cfg.EffectiveMaxControlBodyBytes(), int64(skillsplex.MaxBundleJSONBytes))
 			case agentInvocation(r):
 				limit = cfg.EffectiveMaxAgentBodyBytes()
+			case strings.HasPrefix(r.URL.Path, "/api/v1/egress/"):
+				limit = max(cfg.EffectiveMaxControlBodyBytes(), int64(egresscallout.MaxEnvelopeBytes))
 			case nativeInvocation(r):
 				limit = max(cfg.EffectiveMaxModelBodyBytes(), modelapi.MaxMaxBodyBytes)
 			}
@@ -884,7 +961,7 @@ func mountServerMiddleware(r chi.Router, cfg *config.Config, connectedH *api.Con
 }
 
 func mountHealthAndMetrics(r chi.Router, cfg *config.Config, opts serverOptions, s *server, store registry.Store, runtime *modules.Runtime, identityH *api.IdentityPlexHandler, subsystemProbes func(context.Context) []api.SubsystemProbe) {
-	healthH := api.NewHealthHandler(store).WithProbes(subsystemProbes)
+	healthH := api.NewHealthHandler(store).WithProbes(subsystemProbes).WithDevelopment(cfg.DevelopmentMode)
 	r.Get("/healthz", healthH.Liveness)
 	r.Get("/readyz", func(w http.ResponseWriter, r *http.Request) {
 		if s.drain.Draining() {
@@ -991,7 +1068,7 @@ func mountRunsRoutes(r chi.Router, runsH *api.RunsHandler) {
 	})
 }
 
-func mountAuxiliaryRoutes(r chi.Router, cfg *config.Config, h serverHandlers, mods serverModules) error {
+func mountAuxiliaryRoutes(r chi.Router, cfg *config.Config, h serverHandlers, mods serverModules, closers *[]func()) error {
 	r.Route("/auth", func(r chi.Router) {
 		r.With(api.RequireIdentity(cfg.DevelopmentMode)).Get("/consent", h.authH.ConsentGet)
 		r.With(api.RequireIdentity(cfg.DevelopmentMode)).Post("/consent", h.authH.ConsentAccept)
@@ -1008,19 +1085,26 @@ func mountAuxiliaryRoutes(r chi.Router, cfg *config.Config, h serverHandlers, mo
 		}
 		h.sseH.Stream(w, r)
 	})
+	addIPRateLimit := func(rps float64, burst int) func(http.Handler) http.Handler {
+		mw, closeLimiter := api.IPRateLimitWithClose(rps, burst)
+		if closers != nil {
+			*closers = append(*closers, closeLimiter)
+		}
+		return mw
+	}
 	r.Group(func(r chi.Router) {
 		r.Use(api.BearerToken("TAPE_INGEST_TOKEN"))
-		r.Use(api.IPRateLimit(parseFloatEnv("TAPE_INGEST_RPS", 1000), parseIntEnv("TAPE_INGEST_BURST", 1000)))
+		r.Use(addIPRateLimit(parseFloatEnv("TAPE_INGEST_RPS", 1000), parseIntEnv("TAPE_INGEST_BURST", 1000)))
 		r.Post("/internal/tape/events", h.runsH.Ingest)
 		r.Post("/internal/projections/rebuild/{run_id}", h.runsH.RebuildProjection)
 	})
 	r.Group(func(r chi.Router) {
 		r.Use(api.BearerToken(api.DenialTokenEnv))
-		r.Use(api.IPRateLimit(parseFloatEnv("AIPLEX_DENIAL_RPS", 20), parseIntEnv("AIPLEX_DENIAL_BURST", 100)))
+		r.Use(addIPRateLimit(parseFloatEnv("AIPLEX_DENIAL_RPS", 20), parseIntEnv("AIPLEX_DENIAL_BURST", 100)))
 		r.Post("/internal/policy-denials", h.dashH.RecordPolicyDenial)
 	})
 	r.Group(func(r chi.Router) {
-		r.Use(api.IPRateLimit(parseFloatEnv("ENVOY_AUTHZ_RPS", 500), parseIntEnv("ENVOY_AUTHZ_BURST", 1000)))
+		r.Use(addIPRateLimit(parseFloatEnv("ENVOY_AUTHZ_RPS", 500), parseIntEnv("ENVOY_AUTHZ_BURST", 1000)))
 		r.Handle(api.EnvoyAuthorizationPath, http.HandlerFunc(h.integrationsH.EnvoyAuthorize))
 		r.Handle(api.EnvoyAuthorizationPath+"/*", http.HandlerFunc(h.integrationsH.EnvoyAuthorize))
 	})

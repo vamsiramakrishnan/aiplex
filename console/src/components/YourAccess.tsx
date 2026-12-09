@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useAuth } from '../hooks/useAuth'
 import { accessPointView, listAccessPointViews } from '../api/accessPoints'
 import { TIME_PRESETS, presetSince, usageSummary, type TimePreset } from '../api/usage'
-import { Button, Code, LinkButton, DescriptionList, EmptyState, Field, Loading, Panel, Section, TextLink, selectClass } from './ui'
+import { Button, Code, LinkButton, DescriptionList, EmptyState, Field, Loading, Panel, Section, TextLink, Time, selectClass } from './ui'
 import { ErrorNotice } from './Forbidden'
 import ConnectWizard from './ConnectWizard'
 import UsageSummaryTable, { UsageHeadline } from './UsageSummaryTable'
@@ -16,19 +16,68 @@ const ENDPOINT_LABELS: Record<string, string> = {
 }
 export const endpointLabel = (e: { kind: string; label?: string }) => e.label ?? ENDPOINT_LABELS[e.kind] ?? e.kind.replace(/[_-]/g, ' ')
 
+function formatUnresolvedTenantReason(reason: string): string {
+  switch (reason) {
+    case 'ambiguous_grants':
+      return 'ambiguous grants across multiple tenants'
+    case 'no_binding':
+      return 'no tenant binding for this caller'
+    default:
+      return reason.replace(/_/g, ' ')
+  }
+}
+
 /** Who the server says you are, and what you hold. */
 export function IdentityCard() {
   const { user, ambient } = useAuth()
   if (!user) return null
+  const principalId = user.principal_id || user.sub
+  const roles = user.roles ?? []
+  const scopes = user.scopes ?? []
   return (
     <Section title="Your identity">
       <Panel>
         <DescriptionList items={[
-          { term: 'Name', detail: user.display_name || user.email },
-          { term: 'Email', detail: <span className="break-all">{user.email}</span> },
-          { term: 'Principal', detail: <Code copyText={user.sub} copyLabel="your principal ID">{user.sub}</Code> },
-          { term: 'Role', detail: user.roles.length ? user.roles.join(', ') : 'none (you can use the access points that admit you)' },
-          { term: 'Grants', detail: user.scopes.length ? <span className="break-all font-mono text-xs">{user.scopes.join(' ')}</span> : 'none yet. Ask an administrator for model and tool grants.' },
+          { term: 'Name', detail: user.display_name || user.email || user.subject || 'unknown' },
+          ...(user.email ? [{ term: 'Email', detail: <span className="break-all">{user.email}</span> }] : []),
+          ...(user.subject ? [{ term: 'Subject', detail: <Code>{user.subject}</Code> }] : []),
+          { term: 'Principal', detail: principalId ? <Code copyText={principalId} copyLabel="your principal ID">{principalId}</Code> : 'unknown' },
+          {
+            term: 'Actor',
+            detail: user.actor_id || user.actor_subject ? (
+              <span>
+                <Code>{user.actor_id || 'unknown ID'}</Code>
+                <span className="ml-1.5 text-muted">
+                  (acting for the principal{user.actor_subject ? `, subject ${user.actor_subject}` : ''})
+                </span>
+              </span>
+            ) : 'none',
+          },
+          { term: 'OAuth client', detail: user.azp ? <Code>{user.azp}</Code> : 'none' },
+          {
+            term: 'Tenant',
+            detail: user.tenant_id ? (
+              <span>
+                <Code>{user.tenant_id}</Code>
+                {user.home_tenant && user.home_tenant !== user.tenant_id && (
+                  <span className="ml-1.5 text-muted">(home tenant: <Code>{user.home_tenant}</Code>)</span>
+                )}
+              </span>
+            ) : user.tenant_unresolved_reason ? (
+              <span>unknown ({formatUnresolvedTenantReason(user.tenant_unresolved_reason)})</span>
+            ) : 'unknown',
+          },
+          {
+            term: 'Groups',
+            detail: user.groups_known === false
+              ? 'unknown (not verified for this token)'
+              : user.groups_known === true
+                ? (user.groups?.length ? user.groups.join(', ') : 'none (verified empty)')
+                : (user.groups?.length ? user.groups.join(', ') : 'unknown'),
+          },
+          { term: 'Role', detail: roles.length ? roles.join(', ') : 'none (you can use the access points that admit you)' },
+          { term: 'Grants', detail: scopes.length ? <span className="break-all font-mono text-xs">{scopes.join(' ')}</span> : 'none yet. Ask an administrator for model and tool grants.' },
+          ...(user.token_expires_at ? [{ term: 'Token expires', detail: <Time value={user.token_expires_at} /> }] : []),
           ...(ambient ? [{ term: 'Session', detail: 'Signed in by this server.' }] : []),
         ]} />
       </Panel>

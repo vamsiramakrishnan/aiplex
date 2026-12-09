@@ -133,3 +133,31 @@ func (c *Client) DeleteTenant(ctx context.Context, id string, expectedRevision u
 		"If-Match": strconv.FormatUint(expectedRevision, 10),
 	})
 }
+
+// TenantSummary is the rich single-pane summary returned by GET /api/v1/tenants/{id}/summary.
+type TenantSummary struct {
+	Tenant       TenantView   `json:"tenant"`
+	AccessPoints []string     `json:"access_points"`
+	Budgets      []string     `json:"budgets"`
+	RecentAudit  []AuditEvent `json:"recent_audit,omitempty"`
+}
+
+// GetTenantSummary returns a single-pane tenant summary including counts,
+// 24h usage rollup, resource IDs, and recent audit events (deployment admin).
+func (c *Client) GetTenantSummary(ctx context.Context, id string) (*TenantSummary, error) {
+	path, err := tenantPath(id)
+	if err != nil {
+		return nil, err
+	}
+	var out TenantSummary
+	if err := c.do(ctx, http.MethodGet, path+"/summary", nil, &out); err != nil {
+		return nil, err
+	}
+	if out.AccessPoints == nil {
+		out.AccessPoints = []string{}
+	}
+	if out.Budgets == nil {
+		out.Budgets = []string{}
+	}
+	return &out, nil
+}

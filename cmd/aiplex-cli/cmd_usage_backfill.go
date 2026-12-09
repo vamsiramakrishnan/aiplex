@@ -1,8 +1,8 @@
 package main
 
 import (
-	"errors"
 	"fmt"
+	"io"
 	"sort"
 	"strings"
 	"time"
@@ -29,39 +29,55 @@ func usageServerTools(tools map[string]int64) string {
 	return strings.Join(parts, " ")
 }
 
-// backfillPass runs back-estimation page by page until the cursor ends and
-// adds the pages up. Totals are summed exactly before rounding.
-func backfillPass(cmd *cobra.Command, client *aiplex.Client, req aiplex.UsageBackfillRequest) (aiplex.UsageBackfillResult, error) {
-	var total aiplex.UsageBackfillResult
-	total.DryRun = req.DryRun
+// backfillPass runs back-estimation page by page through the shared cursor
+// pager until the cursor ends and sums totals exactly before rounding. On early
+// stop (error, repeated cursor, or max-page cap) it still returns the exact
+// partial totals accumulated so far together with the pagerState resume cursor.
+func backfillPass(cmd *cobra.Command, client *aiplex.Client, req aiplex.UsageBackfillRequest) (aiplex.UsageBackfillResult, pagerState, error) {
+	total := aiplex.UsageBackfillResult{DryRun: req.DryRun}
 	var totals [][]usageledger.CostTotal
-	seen := map[string]struct{}{}
-	if req.Cursor != "" {
-		seen[req.Cursor] = struct{}{}
-	}
-	for page := 0; ; page++ {
-		res, err := client.BackfillUsageCosts(cmd.Context(), req)
-		if err != nil {
-			return total, err
-		}
-		total.Scanned += res.Scanned
-		total.Eligible += res.Eligible
-		total.Updated += res.Updated
-		total.Skipped.UsageNotFinal += res.Skipped.UsageNotFinal
-		total.Skipped.NoPrice += res.Skipped.NoPrice
-		total.Skipped.Changed += res.Skipped.Changed
-		totals = append(totals, res.Totals)
-		if res.NextCursor == "" {
-			break
-		}
-		if _, repeated := seen[res.NextCursor]; repeated {
-			return total, errors.New("the server returned a cursor it already returned; stopping")
-		}
-		seen[res.NextCursor] = struct{}{}
-		req.Cursor = res.NextCursor
-	}
+	state, err := paginateCursor(
+		pagerOptions{InitialCursor: req.Cursor},
+		func(cursor string) (*aiplex.UsageBackfillResult, string, error) {
+			pageReq := req
+			pageReq.Cursor = cursor
+			res, callErr := client.BackfillUsageCosts(cmd.Context(), pageReq)
+			if callErr != nil {
+				return nil, "", callErr
+			}
+			return res, res.NextCursor, nil
+		},
+		func(res *aiplex.UsageBackfillResult) error {
+			total.Scanned += res.Scanned
+			total.Eligible += res.Eligible
+			total.Updated += res.Updated
+			total.Skipped.UsageNotFinal += res.Skipped.UsageNotFinal
+			total.Skipped.NoPrice += res.Skipped.NoPrice
+			total.Skipped.Changed += res.Skipped.Changed
+			totals = append(totals, res.Totals)
+			return nil
+		},
+	)
 	total.Totals = usageledger.SumCostTotals(totals...)
-	return total, nil
+	total.NextCursor = state.NextCursor
+	return total, state, err
+}
+
+func reportBackfillPartial(w io.Writer, res aiplex.UsageBackfillResult, state pagerState) {
+	if res.Scanned == 0 && state.NextCursor == "" {
+		return
+	}
+	verb, count := "updated", res.Updated
+	if res.DryRun {
+		verb, count = "would be updated", res.Eligible
+	}
+	_, _ = fmt.Fprintf(w, "Partial progress across %d page(s) before stopping: scanned %d records; %d %s.\n", state.Pages, res.Scanned, count, verb)
+	for _, t := range res.Totals {
+		_, _ = fmt.Fprintf(w, "  %s\n", aiplex.FormatCostTotal(t))
+	}
+	if state.NextCursor != "" && state.Reason != "repeated_cursor" {
+		_, _ = fmt.Fprintf(w, "Resume with: aiplex usage prices backfill --cursor %s\n", shellQuoteArg(state.NextCursor))
+	}
 }
 
 func printBackfill(res aiplex.UsageBackfillResult) {
@@ -88,11 +104,63 @@ func printBackfill(res aiplex.UsageBackfillResult) {
 	}
 }
 
+func runUsagePricesBackfill(cmd *cobra.Command, since, until, model, provider, cursor string, dryRun, yes bool) error {
+	now := time.Now().UTC()
+	req := aiplex.UsageBackfillRequest{ModelID: model, Provider: provider, Cursor: cursor, DryRun: true}
+	start, err := parseUsageTime(since, now)
+	if err != nil {
+		return usageError("--since: " + err.Error())
+	}
+	end, err := parseUsageTime(until, now)
+	if err != nil {
+		return usageError("--until: " + err.Error())
+	}
+	if !start.IsZero() {
+		req.Since = &start
+	}
+	if !end.IsZero() {
+		req.Until = &end
+	}
+	client := newClient()
+	res, state, err := backfillPass(cmd, client, req)
+	if err != nil {
+		reportBackfillPartial(cmd.ErrOrStderr(), res, state)
+		return fmt.Errorf("back-estimate costs: %w", err)
+	}
+	if dryRun || res.Eligible == 0 {
+		if usageMachineOutput() {
+			usagePrint(res)
+		} else {
+			printBackfill(res)
+		}
+		return nil
+	}
+	if !usageMachineOutput() {
+		printBackfill(res)
+	}
+	if err := confirm(cmd, yes, fmt.Sprintf("Write the estimated cost of %d record(s)? Prices stay as they are; only unknown costs change.", res.Eligible)); err != nil {
+		return err
+	}
+	req.DryRun = false
+	done, writeState, err := backfillPass(cmd, client, req)
+	if err != nil {
+		reportBackfillPartial(cmd.ErrOrStderr(), done, writeState)
+		return fmt.Errorf("back-estimate costs: %w", err)
+	}
+	if usageMachineOutput() {
+		usagePrint(done)
+	} else {
+		fmt.Println()
+		printBackfill(done)
+	}
+	return nil
+}
+
 func usagePricesBackfillCmd() *cobra.Command {
-	var since, until, model, provider string
+	var since, until, model, provider, cursor string
 	var dryRun, yes bool
 	cmd := &cobra.Command{
-		Use:   "backfill [--since 7d] [--until 1h] [--model m] [--provider p] [--dry-run] [--yes]",
+		Use:   "backfill [--since 7d] [--until 1h] [--model m] [--provider p] [--cursor c] [--dry-run] [--yes]",
 		Short: "Price records that were written before a price existed (admin)",
 		Long: `Records written when no price covered them have an unknown cost. This computes it
 now, for records whose cost is unknown and whose usage is final and fully known,
@@ -113,54 +181,8 @@ the command shows the dry-run result first and asks before writing (or needs
   aiplex usage prices backfill --since 30d --model gemini-2.5-flash --yes
   aiplex usage prices backfill --provider anthropic --until 2026-11-01T00:00:00Z --dry-run -o json`,
 		Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			now := time.Now().UTC()
-			req := aiplex.UsageBackfillRequest{ModelID: model, Provider: provider, DryRun: true}
-			start, err := parseUsageTime(since, now)
-			if err != nil {
-				return usageError("--since: " + err.Error())
-			}
-			end, err := parseUsageTime(until, now)
-			if err != nil {
-				return usageError("--until: " + err.Error())
-			}
-			if !start.IsZero() {
-				req.Since = &start
-			}
-			if !end.IsZero() {
-				req.Until = &end
-			}
-			client := newClient()
-			res, err := backfillPass(cmd, client, req)
-			if err != nil {
-				return fmt.Errorf("back-estimate costs: %w", err)
-			}
-			if dryRun || res.Eligible == 0 {
-				if usageMachineOutput() {
-					usagePrint(res)
-				} else {
-					printBackfill(res)
-				}
-				return nil
-			}
-			if !usageMachineOutput() {
-				printBackfill(res)
-			}
-			if err := confirm(cmd, yes, fmt.Sprintf("Write the estimated cost of %d record(s)? Prices stay as they are; only unknown costs change.", res.Eligible)); err != nil {
-				return err
-			}
-			req.DryRun = false
-			done, err := backfillPass(cmd, client, req)
-			if err != nil {
-				return fmt.Errorf("back-estimate costs: %w", err)
-			}
-			if usageMachineOutput() {
-				usagePrint(done)
-			} else {
-				fmt.Println()
-				printBackfill(done)
-			}
-			return nil
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return runUsagePricesBackfill(cmd, since, until, model, provider, cursor, dryRun, yes)
 		},
 	}
 	fl := cmd.Flags()
@@ -168,6 +190,7 @@ the command shows the dry-run result first and asks before writing (or needs
 	fl.StringVar(&until, "until", "", "End of window (exclusive): duration ago like 1h, or an RFC3339 time")
 	fl.StringVar(&model, "model", "", "Only this model ID (model_id)")
 	fl.StringVar(&provider, "provider", "", "Only this provider")
+	fl.StringVar(&cursor, "cursor", "", "Resume from a previous backfill cursor")
 	fl.BoolVar(&dryRun, "dry-run", false, "Report counts and totals and write nothing")
 	addYesFlag(cmd, &yes)
 	return cmd

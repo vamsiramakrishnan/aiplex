@@ -90,7 +90,7 @@ resource "kubernetes_deployment" "alloydb_proxy" {
       spec {
         container {
           name  = "alloydb-proxy"
-          image = "gcr.io/alloydb-connectors/alloydb-auth-proxy:latest"
+          image = "gcr.io/alloydb-connectors/alloydb-auth-proxy:1.18.0"
           args = [
             "--structured-logs",
             "--port=5432",
@@ -167,6 +167,34 @@ resource "random_password" "hydra_pairwise_salt" {
   special = false
 }
 
+resource "google_secret_manager_secret" "auth_hook_token" {
+  secret_id = "aiplex-auth-hook-token"
+  project   = var.project_id
+  replication {
+    auto {}
+  }
+}
+
+resource "google_secret_manager_secret_version" "auth_hook_token" {
+  secret      = google_secret_manager_secret.auth_hook_token.id
+  secret_data = random_password.auth_hook_token.result
+}
+
+resource "random_password" "auth_hook_token" {
+  length  = 32
+  special = false
+}
+
+resource "kubernetes_secret" "auth_hook_token" {
+  metadata {
+    name      = "aiplex-auth-hook-token"
+    namespace = kubernetes_namespace.aiplex_system.metadata[0].name
+  }
+  data = {
+    token = random_password.auth_hook_token.result
+  }
+}
+
 resource "google_secret_manager_secret" "kratos_cookie" {
   secret_id = "kratos-cookie-secret"
   project   = var.project_id
@@ -226,6 +254,14 @@ resource "helm_release" "hydra" {
             expose_internal_errors = false
             token_hook = {
               url = "http://aiplex-api.aiplex-system.svc.cluster.local:8080/auth/token-hook"
+              auth = {
+                type = "api_key"
+                config = {
+                  in    = "header"
+                  name  = "Authorization"
+                  value = "Bearer ${random_password.auth_hook_token.result}"
+                }
+              }
             }
           }
           strategies = {
@@ -254,6 +290,7 @@ resource "helm_release" "hydra" {
   depends_on = [
     google_container_cluster.aiplex,
     kubernetes_service.alloydb_proxy,
+    kubernetes_secret.auth_hook_token,
     null_resource.hydra_db,
   ]
 }

@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/alerts"
 	"github.com/vamsiramakrishnan/aiplex/pkg/budgets"
+	"github.com/vamsiramakrishnan/aiplex/pkg/quotaplex"
 	"github.com/vamsiramakrishnan/aiplex/pkg/resources"
 	"github.com/vamsiramakrishnan/aiplex/pkg/trust"
 )
@@ -89,6 +91,14 @@ func enqueueValidatedAlert(sink alerts.EventSink, ev alerts.Event) {
 }
 
 func emitPolicyDenialAlert(sink alerts.EventSink, tenant, resourceKind, resourceID, reason string) {
+	emitPolicyDenialAlertWithTitle(sink, tenant, "Access policy denied", "policy", "access policy denied", resourceKind, resourceID, reason, time.Time{})
+}
+
+func emitMarketplacePolicyDenialAlert(sink alerts.EventSink, tenant, resourceKind, resourceID, reason string, at time.Time) {
+	emitPolicyDenialAlertWithTitle(sink, tenant, "Marketplace policy denial", "marketplace", "access policy denied", resourceKind, resourceID, reason, at)
+}
+
+func emitPolicyDenialAlertWithTitle(sink alerts.EventSink, tenant, title, defaultKind, defaultReason, resourceKind, resourceID, reason string, at time.Time) {
 	if sink == nil {
 		return
 	}
@@ -96,15 +106,21 @@ func emitPolicyDenialAlert(sink alerts.EventSink, tenant, resourceKind, resource
 	if t == "" {
 		return
 	}
-	rk := sanitizeAlertField(resourceKind, 128, false, "policy")
+	rk := sanitizeAlertField(resourceKind, 128, false, defaultKind)
 	ri := sanitizeAlertField(resourceID, 512, false, "unknown")
-	rs := sanitizeAlertField(reason, 256, true, "access policy denied")
+	rs := sanitizeAlertField(reason, 256, true, defaultReason)
+	tl := sanitizeAlertField(title, 256, true, "Access policy denied")
+	var ts time.Time
+	if !at.IsZero() {
+		ts = at.UTC()
+	}
 	enqueueValidatedAlert(sink, alerts.Event{
 		Type:         alerts.EventPolicyDenial,
+		Timestamp:    ts,
 		TenantID:     t,
 		Severity:     "warning",
-		Title:        "Access policy denied",
-		Summary:      sanitizeAlertField(fmt.Sprintf("%s %s denied (%s)", rk, ri, rs), 1024, true, "Access policy denied"),
+		Title:        tl,
+		Summary:      sanitizeAlertField(fmt.Sprintf("%s %s denied (%s)", rk, ri, rs), 1024, true, tl),
 		ResourceKind: rk,
 		ResourceID:   ri,
 		Reason:       rs,
@@ -261,12 +277,13 @@ func isTrustRecordQuarantined(ctx context.Context, store resources.Store, tenant
 }
 
 func evaluateTrustWithQuarantineAlert(ctx context.Context, store resources.Store, sink alerts.EventSink, ts *trust.Service, target trust.Target) (trust.Summary, error) {
+	shouldFallbackEmit := sink != nil && (ts == nil || ts.OnAutoQuarantine == nil)
 	wasQuarantined := false
-	if sink != nil {
+	if shouldFallbackEmit {
 		wasQuarantined = isTrustRecordQuarantined(ctx, store, target.TenantID, target.Plane, target.ResourceID, target.TargetDigest)
 	}
 	sum, err := ts.Evaluate(ctx, target)
-	if err == nil && sink != nil && sum.Quarantined && !wasQuarantined {
+	if err == nil && shouldFallbackEmit && sum.Quarantined && !wasQuarantined {
 		reason := sum.QuarantineReason
 		if reason == "" {
 			reason = "auto-quarantined"
@@ -274,4 +291,60 @@ func evaluateTrustWithQuarantineAlert(ctx context.Context, store resources.Store
 		emitTrustQuarantinedAlert(sink, target.TenantID, target.Plane, target.ResourceID, target.TargetDigest, reason)
 	}
 	return sum, err
+}
+
+// EmitUnknownExposureAlert emits a content-free quota.unknown_exposure alert
+// when unknown quota attempts exceed the configured warning threshold or lack a
+// valid dispatch timestamp.
+func EmitUnknownExposureAlert(sink alerts.EventSink, tenant string, scan quotaplex.UnknownExposure, threshold time.Duration) {
+	if sink == nil {
+		return
+	}
+	t := sanitizeAlertField(tenant, 512, false, "")
+	if t == "" {
+		return
+	}
+	oldest := "unknown"
+	if age, known := scan.OldestAge(); known {
+		oldest = age.Round(time.Second).String()
+	}
+	thresh := "0s"
+	if threshold > 0 {
+		thresh = threshold.Round(time.Second).String()
+	}
+	exposureParts := make([]string, 0, len(scan.Exposure))
+	for _, e := range scan.Exposure {
+		exposureParts = append(exposureParts, e.String())
+	}
+	exposureStr := "none"
+	if len(exposureParts) > 0 {
+		exposureStr = strings.Join(exposureParts, ", ")
+	}
+	attemptsStr := strconv.Itoa(scan.Attempts)
+	undatedStr := strconv.Itoa(scan.UndatedAttempts)
+	unreadableStr := strconv.Itoa(scan.Unreadable)
+	completeStr := strconv.FormatBool(scan.Complete())
+	safeOldest := sanitizeAlertField(oldest, 64, false, "unknown")
+	safeThresh := sanitizeAlertField(thresh, 64, false, "0s")
+	safeExposure := sanitizeAlertField(exposureStr, 256, true, "none")
+
+	enqueueValidatedAlert(sink, alerts.Event{
+		Type:         alerts.EventUnknownExposure,
+		TenantID:     t,
+		Severity:     "warning",
+		Title:        "Unknown quota exposure exceeds threshold",
+		Summary:      sanitizeAlertField(fmt.Sprintf("%s unknown quota attempts exceed threshold %s (oldest: %s, exposure: %s)", attemptsStr, safeThresh, safeOldest, safeExposure), 1024, true, "Unknown quota exposure exceeds threshold"),
+		ResourceKind: "quota",
+		ResourceID:   "unknown-exposure",
+		Reason:       sanitizeAlertField(fmt.Sprintf("oldest_age=%s threshold=%s attempts=%s", safeOldest, safeThresh, attemptsStr), 256, true, "unknown_exposure_threshold_exceeded"),
+		Details: map[string]string{
+			"attempts":            attemptsStr,
+			"oldest_age":          safeOldest,
+			"threshold":           safeThresh,
+			"undated_attempts":    undatedStr,
+			"unreadable_attempts": unreadableStr,
+			"exposure_complete":   completeStr,
+			"exposure":            safeExposure,
+		},
+	})
 }

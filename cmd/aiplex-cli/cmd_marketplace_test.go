@@ -633,3 +633,115 @@ func TestMarketplaceAnalyticsRendersCorroboratedActivationsAndUnknowns(t *testin
 		}
 	}
 }
+
+func TestMarketplaceModelPlaneAdoptionAndExactCost(t *testing.T) {
+	var seenPlanes []string
+	const listBody = `{
+  "entries": [
+    {
+      "id": "gpt-4o",
+      "plane": "model",
+      "resource_kind": "model-surface",
+      "name": "GPT-4o",
+      "visibility": "tenant",
+      "trust_tier": "trusted",
+      "trust_score": 0.98,
+      "sample_count": 200,
+      "distinct_principals": 14,
+      "distinct_workforce_users": 9,
+      "distinct_groups": 3
+    },
+    {
+      "id": "new-model",
+      "plane": "model",
+      "resource_kind": "model-surface",
+      "name": "New Model",
+      "visibility": "tenant",
+      "trust_tier": "unverified"
+    }
+  ],
+  "total": 2,
+  "limit": 50,
+  "offset": 0
+}`
+	const analyticsBody = `{
+  "rows": [
+    {
+      "plane": "model",
+      "resource_kind": "model-surface",
+      "resource_id": "gpt-4o",
+      "invocations": 10,
+      "ok_count": 10,
+      "error_count": 0,
+      "denied_count": 0,
+      "reported_count": 4,
+      "reported_unique_principals": 3,
+      "success_rate": 1.0,
+      "unique_principals": 5,
+      "unique_groups": 2,
+      "cost": [{"currency": "USD", "basis": "settled", "amount": "4500", "scale": 6, "records": 10}],
+      "unknown_cost_count": 0
+    },
+    {
+      "plane": "model",
+      "resource_kind": "model-surface",
+      "resource_id": "new-model",
+      "invocations": 2,
+      "ok_count": 2,
+      "error_count": 0,
+      "denied_count": 0,
+      "reported_count": 1,
+      "unique_principals": 1,
+      "unique_groups": 1,
+      "cost": [{"currency": "USD", "basis": "estimated", "amount": "1200", "scale": 6, "records": 1}],
+      "unknown_cost_count": 1
+    }
+  ],
+  "deltas": [],
+  "truncated": false
+}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		seenPlanes = append(seenPlanes, r.URL.Query().Get("plane"))
+		switch r.URL.Path {
+		case "/api/v1/marketplace":
+			_, _ = w.Write([]byte(listBody))
+		case "/api/v1/marketplace/analytics":
+			_, _ = w.Write([]byte(analyticsBody))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	listOut, err := runMarketplace(t, srv, "wide", "list", "--plane", "model")
+	if err != nil {
+		t.Fatalf("marketplace list --plane model failed: %v\n%s", err, listOut)
+	}
+	for _, want := range []string{"PRINCIPALS", "WORKFORCE USERS", "gpt-4o", "14", "9", "new-model", "unknown"} {
+		if !strings.Contains(listOut, want) {
+			t.Errorf("wide list missing %q:\n%s", want, listOut)
+		}
+	}
+
+	analyticsOut, err := runMarketplace(t, srv, "wide", "analytics", "--plane", "model", "--include-reported")
+	if err != nil {
+		t.Fatalf("marketplace analytics --plane model failed: %v\n%s", err, analyticsOut)
+	}
+	for _, want := range []string{
+		"REPORTED PRINCIPALS",
+		"USD 0.004500 (settled)",
+		"unknown (partial unknown: known USD 0.001200 (estimated), 1 unknown)",
+		"Note: 1 row(s) have unknown or partial unknown cost",
+	} {
+		if !strings.Contains(analyticsOut, want) {
+			t.Errorf("wide analytics missing %q:\n%s", want, analyticsOut)
+		}
+	}
+	if strings.Contains(analyticsOut, "$0.00") {
+		t.Errorf("analytics must not round exact cost to $0.00:\n%s", analyticsOut)
+	}
+	if len(seenPlanes) != 2 || seenPlanes[0] != "model" || seenPlanes[1] != "model" {
+		t.Fatalf("expected plane=model on both calls, got %v", seenPlanes)
+	}
+}

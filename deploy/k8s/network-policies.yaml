@@ -46,6 +46,9 @@ spec:
     - namespaceSelector:
         matchLabels:
           aiplex.io/plane: a2aplex
+    - namespaceSelector:
+        matchLabels:
+          aiplex.io/plane: skillsplex
   # Allow external: AlloyDB, Firestore, Secret Manager, Google APIs
   - to: []
     ports:
@@ -113,6 +116,36 @@ spec:
     - namespaceSelector:
         matchLabels:
           kubernetes.io/metadata.name: aiplex-system
+  # HTTPS
+  - to: []
+    ports:
+    - port: 443
+      protocol: TCP
+---
+# ── skillsplex: only accept from aiplex-system, limited egress ──
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: skillsplex-isolation
+  namespace: skillsplex
+spec:
+  podSelector: {}
+  policyTypes:
+  - Ingress
+  - Egress
+  ingress:
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: aiplex-system
+  egress:
+  # DNS
+  - to: []
+    ports:
+    - port: 53
+      protocol: UDP
+    - port: 53
+      protocol: TCP
   # HTTPS
   - to: []
     ports:

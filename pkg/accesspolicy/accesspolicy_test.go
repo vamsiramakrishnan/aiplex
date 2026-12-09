@@ -615,3 +615,98 @@ func TestAllowlistServiceAccountAndDiscoveryUndecidable(t *testing.T) {
 		t.Fatalf("expected disallowed path arg on allowlisted tool to be denied at runtime, got %+v", dec)
 	}
 }
+
+func TestToolAnnotationsTriStateFailClosed(t *testing.T) {
+	ctx := context.Background()
+	boolPtr := func(v bool) *bool { return &v }
+	compileSingle := func(effect, expr string) Policy {
+		t.Helper()
+		p := Policy{
+			ID:            "ann-test",
+			Scope:         Scope{Kind: ScopeTenant},
+			Planes:        []string{PlaneTool},
+			Mode:          ModeEnforce,
+			DefaultEffect: EffectDeny,
+			Rules: []Rule{{
+				ID:       "r1",
+				Planes:   []string{PlaneTool},
+				Effect:   effect,
+				Subjects: SubjectSpec{Any: true},
+				Targets:  TargetSpec{Any: true},
+				When:     expr,
+			}},
+		}
+		if _, err := CompilePolicy(p); err != nil {
+			t.Fatalf("CompilePolicy(%q): %v", expr, err)
+		}
+		return p
+	}
+
+	// Allow rules inspecting annotations must NEVER match unannotated tools.
+	nonDestructiveAllow := compileSingle(EffectAllow, `!tool.annotations.destructive_hint`)
+	explicitFalseAllow := compileSingle(EffectAllow, `tool.annotations.destructive_hint == false`)
+	readOnlyAllow := compileSingle(EffectAllow, `tool.annotations.read_only_hint == true`)
+	hasReadOnlyAllow := compileSingle(EffectAllow, `has(tool.annotations.read_only_hint) && tool.annotations.read_only_hint`)
+
+	unannotated := EvalInput{
+		Plane:  PlaneTool,
+		Caller: Caller{Principal: "user:alice", GroupsKnown: true},
+		Tool:   ToolFacts{ConnectionID: "conn", Name: "unknown_tool"},
+	}
+	for name, pol := range map[string]Policy{
+		"negated destructive":   nonDestructiveAllow,
+		"destructive == false":  explicitFalseAllow,
+		"read_only direct":      readOnlyAllow,
+		"has(read_only) && val": hasReadOnlyAllow,
+	} {
+		if dec := EvaluateStack(ctx, []Policy{pol}, unannotated); dec.Allowed {
+			t.Fatalf("%s unexpectedly allowed unannotated tool: %+v", name, dec)
+		}
+		if Visible(ctx, []Policy{pol}, unannotated) {
+			t.Fatalf("%s unexpectedly showed unannotated tool in Visible", name)
+		}
+	}
+
+	// Explicitly annotated safe tools DO pass intended rules, while explicitly true destructive fails.
+	explicitNonDestructive := unannotated
+	explicitNonDestructive.Tool.Annotations = Annotations{DestructiveHint: boolPtr(false), ReadOnlyHint: boolPtr(true)}
+	for name, pol := range map[string]Policy{
+		"negated destructive":   nonDestructiveAllow,
+		"destructive == false":  explicitFalseAllow,
+		"read_only direct":      readOnlyAllow,
+		"has(read_only) && val": hasReadOnlyAllow,
+	} {
+		if dec := EvaluateStack(ctx, []Policy{pol}, explicitNonDestructive); !dec.Allowed {
+			t.Fatalf("%s rejected explicitly safe tool: %+v", name, dec)
+		}
+	}
+
+	explicitDestructive := unannotated
+	explicitDestructive.Tool.Annotations = Annotations{DestructiveHint: boolPtr(true), ReadOnlyHint: boolPtr(false)}
+	if dec := EvaluateStack(ctx, []Policy{nonDestructiveAllow}, explicitDestructive); dec.Allowed {
+		t.Fatalf("explicitly destructive tool allowed: %+v", dec)
+	}
+
+	// has(tool.annotations.destructive_hint) && tool.annotations.destructive_hint permits unannotated tools when paired with default allow/explicit allow.
+	blockKnownDestructive := Policy{
+		ID:            "block-known-destructive",
+		Scope:         Scope{Kind: ScopeTenant},
+		Planes:        []string{PlaneTool},
+		Mode:          ModeEnforce,
+		DefaultEffect: EffectAllow,
+		Rules: []Rule{{
+			ID:       "deny-destructive",
+			Planes:   []string{PlaneTool},
+			Effect:   EffectDeny,
+			Subjects: SubjectSpec{Any: true},
+			Targets:  TargetSpec{Any: true},
+			When:     `has(tool.annotations.destructive_hint) && tool.annotations.destructive_hint`,
+		}},
+	}
+	if dec := EvaluateStack(ctx, []Policy{blockKnownDestructive}, unannotated); !dec.Allowed {
+		t.Fatalf("has() guarded deny rule blocked unannotated tool: %+v", dec)
+	}
+	if dec := EvaluateStack(ctx, []Policy{blockKnownDestructive}, explicitDestructive); dec.Allowed {
+		t.Fatalf("has() guarded deny rule failed to block explicitly destructive tool: %+v", dec)
+	}
+}

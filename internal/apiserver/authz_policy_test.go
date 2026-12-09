@@ -176,7 +176,7 @@ var intendedRoutePolicy = map[string]string{
 	"POST /api/v1/integrations/mdm/render":       "op/t",
 	"POST /api/v1/integrations/envoylite/render": "op/t",
 	"POST /api/v1/identity/discover":             "op/t",
-	"GET /api/v1/platform/posture":               "op/t",
+	"GET /api/v1/platform/posture":               "op/g",
 
 	// Access points: operators read the resource, others a filtered view.
 	"GET /api/v1/access-points":                   "auth/t",

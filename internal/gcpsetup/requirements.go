@@ -291,6 +291,8 @@ var Requirements = []Requirement{
 		Permissions: p(crud("iam.roles", "create", "delete", "get", "update")...)},
 	{Resource: "kubernetes_service", Feature: FeatureCore, Source: refBase + "container",
 		Permissions: unverified(whyKubernetes, crud("container.services", "create", "delete", "get", "update")...)},
+	{Resource: "kubernetes_secret", Feature: FeatureCore, Source: refBase + "container",
+		Permissions: unverified(whyKubernetes, crud("container.secrets", "create", "delete", "get", "update")...)},
 	{Resource: "helm_release", Feature: FeatureCore, Source: refBase + "container",
 		Permissions: unverified(whyHelm,
 			"container.configMaps.create", "container.configMaps.delete", "container.configMaps.get", "container.configMaps.update",

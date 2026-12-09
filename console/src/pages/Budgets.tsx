@@ -2,10 +2,13 @@ import { stringifyJSON } from '@aiplex/sdk/transport'
 import { useEffect, useId, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useAccess } from '../hooks/useAccess'
+import { describeApiError } from '../api/errors'
 import {
-  PLANES, deleteBudget, errorStatus, getBudgetStatus, invalidField, isQuotaplexRequired, isRevisionConflict, listBudgets, previewBudgets, putBudget,
+  PLANES, deleteBudget, errorStatus, getBudgetStatus, invalidField, isQuotaplexRequired, isRevisionConflict, isRevisionRequired, listBudgets, previewBudgets, putBudget,
   type BudgetPreview, type BudgetRecord, type BudgetSpec, type BudgetStatus, type GroupRef,
 } from '../api/budgets'
+import BudgetAdjustmentsPanel from '../components/BudgetAdjustmentsPanel'
+import { RevisionConflictNotice } from '../components/RevisionConflictNotice'
 import {
   Button, Code, ConfirmAction, DescriptionList, EmptyState, Field, LoadError, Loading, Notice, Panel, Section, StatusBadge, Table, Td, Th, Time,
   checkboxClass, inputClass, selectClass, textareaClass,
@@ -13,10 +16,17 @@ import {
 } from '../components/ui'
 import { formatTime } from '../lib/format'
 
-const msg = (e: unknown) => (e instanceof Error ? e.message : String(e))
+const msg = (e: unknown) => {
+  const d = describeApiError(e)
+  return [
+    d.message,
+    d.retryAfter ? `Retry after ${d.retryAfter}` : '',
+    d.requestId ? `Request ID: ${d.requestId}` : '',
+    d.upstreamRequestId ? `Upstream request ID: ${d.upstreamRequestId}` : '',
+  ].filter(Boolean).join(' · ')
+}
 
 export const QUOTAPLEX_OFF = 'QuotaPlex is not enabled on this server. Budgets are enforced by QuotaPlex, so none can be listed, saved or measured until it is enabled.'
-const CHANGED = 'This budget changed since this page read it. Nothing was saved or deleted. Reload to see the current version, then try again.'
 const STALE = 'Reload first: the list may be out of date.'
 
 function editorReadOnlyReason(spec: BudgetSpec): string | undefined {
@@ -37,6 +47,36 @@ function withUnit(v: string, unit: string | undefined, currency: string | undefi
   return unit ? `${v} ${unit}` : v
 }
 const amountText = (v: unknown, unit: string | undefined, currency: string | undefined) => (typeof v === 'string' && v !== '' ? withUnit(v, unit, currency) : 'unknown')
+
+interface SpecWindowEntry {
+  id?: string
+  limit?: { unit?: string; currency?: string; amount?: string }
+  window?: BudgetSpec['window']
+}
+
+function specWindowsOf(spec: BudgetSpec): SpecWindowEntry[] {
+  return Array.isArray(spec.windows) ? (spec.windows as SpecWindowEntry[]) : []
+}
+
+function rowLimitSummary(spec: BudgetSpec): string {
+  const wins = specWindowsOf(spec)
+  if (wins.length > 0) {
+    const first = wins[0]
+    const base = amountText(first?.limit?.amount, str(first?.limit?.unit), str(first?.limit?.currency))
+    return wins.length === 1 ? base : `${base} (+${wins.length - 1} more)`
+  }
+  const lim = spec.limit
+  return amountText(lim?.amount, str(lim?.unit), str(lim?.currency))
+}
+
+function rowWindowSummary(spec: BudgetSpec): string {
+  const wins = specWindowsOf(spec)
+  if (wins.length > 0) {
+    if (wins.length === 1) return `${wins[0].id || 'window'}: ${windowText(wins[0].window)}`
+    return `${wins.length} windows (${wins.map((w) => w.id || windowText(w.window)).join(', ')})`
+  }
+  return windowText(spec.window)
+}
 
 function windowText(w: BudgetSpec['window'] | undefined): string {
   if (!w || typeof w !== 'object') return 'unknown'
@@ -131,6 +171,7 @@ export default function Budgets() {
   const cache = useQueryClient()
   const [form, setForm] = useState<{ mode: 'create' } | { mode: 'edit'; record: BudgetRecord } | null>(null)
   const [selected, setSelected] = useState<string | null>(null)
+  const [overrideGroup, setOverrideGroup] = useState('')
   const list = useQuery({ queryKey: ['budgets'], queryFn: listBudgets })
   const rows = list.data
   const off = list.isError && isQuotaplexRequired(list.error)
@@ -139,6 +180,7 @@ export default function Budgets() {
   const refresh = () => { void cache.invalidateQueries({ queryKey: ['budgets'] }); void cache.invalidateQueries({ queryKey: ['budget-status'] }) }
   const sorted = rows ? [...rows].sort((a, b) => a.id.localeCompare(b.id)) : undefined
   const detail = selected && sorted ? sorted.find((r) => r.id === selected) : undefined
+  const overrideGroups = sorted ? [...new Set(sorted.map((r) => str(r.spec.override_group)).filter((g): g is string => !!g))].sort() : []
   const adminReason = access.reason('admin')
   const addReason = adminReason ?? (off ? QUOTAPLEX_OFF : undefined) ?? (form ? 'The budget form is already open.' : undefined)
   return <>
@@ -165,6 +207,37 @@ export default function Budgets() {
     </Table>}
     </Section>
     {detail && <Detail key={detail.id} record={detail} />}
+    {overrideGroups.length > 0 && !off && (
+      <Section
+        title="Override group adjustments"
+        description="Manage shared limit overrides and top-ups across budgets belonging to an override group."
+      >
+        <div className="mb-4 max-w-sm">
+          <Field label="Override group">
+            {(c) => (
+              <select {...c} className={selectClass} value={overrideGroup || overrideGroups[0]} onChange={(e) => setOverrideGroup(e.target.value)}>
+                {overrideGroups.map((g) => <option key={g} value={g}>{g}</option>)}
+              </select>
+            )}
+          </Field>
+        </div>
+        {(() => {
+          const activeGroup = overrideGroup || overrideGroups[0]
+          const refBudget = sorted?.find((r) => str(r.spec.override_group) === activeGroup)
+          return (
+            <BudgetAdjustmentsPanel
+              key={activeGroup}
+              targetKind="override_group"
+              targetId={activeGroup}
+              unit={str(refBudget?.spec.limit?.unit) ?? specWindowsOf(refBudget?.spec ?? ({} as BudgetSpec))[0]?.limit?.unit ?? 'cost'}
+              currency={str(refBudget?.spec.limit?.currency) ?? specWindowsOf(refBudget?.spec ?? ({} as BudgetSpec))[0]?.limit?.currency}
+              partition={str(refBudget?.spec.partition)}
+              windowIds={specWindowsOf(refBudget?.spec ?? ({} as BudgetSpec)).map((w) => w.id).filter((id): id is string => !!id)}
+            />
+          )
+        })()}
+      </Section>
+    )}
   </>
 }
 
@@ -174,8 +247,9 @@ function useStatus(id: string) {
 
 function StatusCells({ record }: { record: BudgetRecord }) {
   const q = useStatus(record.id)
-  const unit = str(record.spec.limit?.unit)
-  const currency = str(record.spec.limit?.currency)
+  const wins = specWindowsOf(record.spec)
+  const unit = str(record.spec.limit?.unit) ?? str(wins[0]?.limit?.unit)
+  const currency = str(record.spec.limit?.currency) ?? str(wins[0]?.limit?.currency)
   const s = q.data
   if (q.isPending) return <Td colSpan={3} muted role="status">Loading status…</Td>
   if (!s) {
@@ -207,9 +281,8 @@ function Row({ record: r, stale, adminReason, editing, open, onToggle, onEdit, o
     onSuccess: () => { setConfirming(false); onChanged() },
   })
   const gone = remove.isError && errorStatus(remove.error) === 404
-  const conflict = remove.isError && (isRevisionConflict(remove.error) || gone)
+  const conflict = remove.isError && (isRevisionConflict(remove.error) || isRevisionRequired(remove.error) || gone)
   const why = adminReason ?? (known ? (stale ? STALE : undefined) : 'The revision is unknown, so a change cannot be checked against it. Reload first.')
-  const lim = r.spec.limit
   return <>
     <tr>
       <Td>
@@ -217,8 +290,8 @@ function Row({ record: r, stale, adminReason, editing, open, onToggle, onEdit, o
         {nameOf(r) !== r.id && <div><Code>{r.id}</Code></div>}
         {str(r.spec.parent) && <span className="block text-xs text-muted">under {r.spec.parent}</span>}
       </Td>
-      <Td numeric>{amountText(lim?.amount, str(lim?.unit), str(lim?.currency))}</Td>
-      <Td>{windowText(r.spec.window)}</Td>
+      <Td numeric>{rowLimitSummary(r.spec)}</Td>
+      <Td>{rowWindowSummary(r.spec)}</Td>
       <Td>{membersSummary(r.spec.members)}</Td>
       <StatusCells record={r} />
       <Td numeric>{known ? r.revision : 'unknown'}</Td>
@@ -231,8 +304,14 @@ function Row({ record: r, stale, adminReason, editing, open, onToggle, onEdit, o
       </Td>
     </tr>
     {conflict && <tr><Td colSpan={9}><div className="space-y-2">
-      <Notice tone="denied" role="alert">{gone ? 'This budget no longer exists. Nothing was deleted.' : CHANGED}</Notice>
-      <Button onClick={() => { setConfirming(false); remove.reset(); onReload() }}>Reload latest version</Button>
+      {gone ? (
+        <>
+          <Notice tone="denied" role="alert">This budget no longer exists. Nothing was deleted.</Notice>
+          <Button onClick={() => { setConfirming(false); remove.reset(); onReload() }}>Reload latest version</Button>
+        </>
+      ) : (
+        <RevisionConflictNotice error={remove.error} onReload={() => { setConfirming(false); remove.reset(); onReload() }} resource={`budget ${r.id}`} />
+      )}
     </div></Td></tr>}
     {confirming && !conflict && <ConfirmAction colSpan={9}
       message={<>Delete the budget <strong>{r.id}</strong>? Members stop drawing from it at once; its counters stay in the quota store until their windows end.</>}
@@ -247,21 +326,29 @@ function Row({ record: r, stale, adminReason, editing, open, onToggle, onEdit, o
 function Detail({ record: r }: { record: BudgetRecord }) {
   const q = useStatus(r.id)
   const s = q.data
-  const unit = str(r.spec.limit?.unit)
-  const currency = str(r.spec.limit?.currency)
+  const specWins = specWindowsOf(r.spec)
+  const unit = str(r.spec.limit?.unit) ?? str(specWins[0]?.limit?.unit)
+  const currency = str(r.spec.limit?.currency) ?? str(specWins[0]?.limit?.currency)
   const w = s?.window
   const list = (v: unknown) => (isList(v) ? v : undefined)
   const children = list(s?.children) as NonNullable<BudgetStatus['children']> | undefined
   const spenders = list(s?.top_spenders) as NonNullable<BudgetStatus['top_spenders']> | undefined
+  const statusWins = list(s?.windows) as NonNullable<BudgetStatus['windows']> | undefined
   const notes = list(s?.notes) as string[] | undefined
   const events = list(s?.threshold_events) as NonNullable<BudgetStatus['threshold_events']> | undefined
   const full = !!s && fullView(s)
   const childNote = !!notes?.some((n) => /counters are unavailable/.test(n))
   const onUnknown = unit === 'cost' ? (str(r.spec.on_unknown_cost) ?? 'deny (default)') : 'not applicable'
+  const partition = str(r.spec.partition)
+  const overrideGroup = str(r.spec.override_group)
+  const isPartitioned = partition === 'per_principal' || partition === 'per_actor'
+
   return <Section title={`Budget ${r.id}`}>
     <Panel><DescriptionList items={[
       { term: 'Members', detail: membersDetail(r.spec.members) },
       { term: 'Parent', detail: str(r.spec.parent) ?? 'none' },
+      ...(partition ? [{ term: 'Partition', detail: partition }] : []),
+      ...(overrideGroup ? [{ term: 'Override group', detail: `${overrideGroup}${typeof r.spec.precedence === 'number' ? ` (precedence ${r.spec.precedence})` : ''}` }] : []),
       { term: 'When a cost is unknown', detail: onUnknown },
       { term: 'Counts tool calls', detail: unit === 'cost' ? (r.spec.include_tool_calls === true ? 'yes' : 'no, model calls only') : 'not applicable' },
       { term: 'Thresholds', detail: isList(r.spec.thresholds) && r.spec.thresholds.length ? r.spec.thresholds.map((t) => `${t}%`).join(', ') : '50%, 80%, 100% (default)' },
@@ -270,6 +357,59 @@ function Detail({ record: r }: { record: BudgetRecord }) {
     ]} /></Panel>
     {q.isPending && <Loading label="Loading status…" />}
     {q.isError && <Notice tone="denied" role="alert">{isQuotaplexRequired(q.error) ? QUOTAPLEX_OFF : `Could not load this budget's status: ${msg(q.error)}.`}{s ? ` Shown from the last successful refresh at ${formatTime(new Date(q.dataUpdatedAt).toISOString())}.` : ' Its counters are unknown.'}</Notice>}
+    {(specWins.length > 0 || (statusWins && statusWins.length > 0)) && (
+      <Section level={3} title="Windows breakdown">
+        <Table caption={`Windows of ${r.id}`}>
+          <thead>
+            <tr>
+              <Th>Window</Th>
+              <Th>Schedule</Th>
+              <Th align="right">Limit</Th>
+              <Th align="right">Used</Th>
+              <Th align="right">Reserved</Th>
+              <Th align="right">Remaining</Th>
+              <Th>State</Th>
+            </tr>
+          </thead>
+          <tbody>
+            {(statusWins?.length ? statusWins : specWins.map((sw, idx) => ({
+              id: sw.id || `window-${idx + 1}`,
+              limit: sw.limit?.amount,
+              spent: undefined,
+              reserved: undefined,
+              remaining: undefined,
+              over_limit: undefined,
+              window: undefined,
+            }))).map((win) => {
+              const sw = specWins.find((item) => item.id === win.id)
+              const winUnit = str(sw?.limit?.unit) ?? unit
+              const winCur = str(sw?.limit?.currency) ?? currency
+              return (
+                <tr key={win.id}>
+                  <Td mono>{win.id || 'unknown'}</Td>
+                  <Td>
+                    <div>{sw?.window ? windowText(sw.window) : 'unknown'}</div>
+                    {win.window?.start && win.window?.end && (
+                      <div className="text-xs text-muted"><Time value={win.window.start} /> to <Time value={win.window.end} /></div>
+                    )}
+                  </Td>
+                  <Td numeric>{amountText(win.limit ?? sw?.limit?.amount, winUnit, winCur)}</Td>
+                  <Td numeric>{amountText(win.spent, winUnit, winCur)}</Td>
+                  <Td numeric>{amountText(win.reserved, winUnit, winCur)}</Td>
+                  <Td numeric>{amountText(win.remaining, winUnit, winCur)}</Td>
+                  <Td>
+                    <StatusBadge
+                      status={win.over_limit === true ? 'over limit' : typeof win.over_limit === 'boolean' ? 'within limit' : 'unknown'}
+                      tone={win.over_limit === true ? 'denied' : typeof win.over_limit === 'boolean' ? 'ok' : 'unknown'}
+                    />
+                  </Td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </Table>
+      </Section>
+    )}
     {s && <>
       <Section level={3} title="Threshold events">
         {events ? (events.length ? <ul className="text-sm">{events.map((e) => <li key={e.percent}>{e.percent}% reached{e.at ? <> at <Time value={e.at} /></> : ''}{typeof e.consumed === 'string' ? `, ${amountText(e.consumed, unit, currency)} used` : ''}</li>)}</ul> : <p className="text-sm">none</p>)
@@ -287,6 +427,18 @@ function Detail({ record: r }: { record: BudgetRecord }) {
       </Section>
       {notes && notes.length > 0 && <ul className="list-disc pl-5 text-sm">{notes.map((n) => <li key={n}>{n}</li>)}</ul>}
     </>}
+    {isPartitioned ? (
+      <BudgetAdjustmentsPanel
+        targetKind="budget"
+        targetId={r.id}
+        unit={unit ?? 'cost'}
+        currency={currency}
+        partition={partition}
+        windowIds={specWins.map((sw) => sw.id).filter((id): id is string => !!id)}
+      />
+    ) : (
+      <p className="text-xs text-muted">Per-caller adjustments and top-ups require a partitioned budget (per_principal or per_actor).</p>
+    )}
   </Section>
 }
 
@@ -422,7 +574,7 @@ function BudgetForm({ form, others, onClose, onSaved, onReload }: {
     mutationFn: () => putBudget(buildSpec(editing?.spec ?? null, f), editing ? (editing.revision as number) : 0),
     onSuccess: onSaved,
     // A conflict on create (If-Match 0) means the id exists: the form stays editable and says so. Only an edit is "changed since read".
-    onError: (e) => setConflict(editing !== null && (isRevisionConflict(e) || errorStatus(e) === 404)),
+    onError: (e) => setConflict(editing !== null && (isRevisionConflict(e) || isRevisionRequired(e) || errorStatus(e) === 404)),
   })
   const keep = keptKeys(editing?.spec ?? null)
   const issues = problems(f, !editing, keep)
@@ -477,8 +629,12 @@ function BudgetForm({ form, others, onClose, onSaved, onReload }: {
       <span>Include tool calls: also count managed tool calls at the quota policy's price. Without it a cost budget counts model calls only.</span></label>}
     {!cost && UNITS.includes(f.unit) && <p className="text-xs text-muted">Currency, unknown-cost handling and tool-call counting apply to cost budgets only and are not sent for a {f.unit} budget.</p>}
     <Preview base={editing?.spec ?? null} f={f} issues={issues} />
-    {conflict && <><Notice tone="denied" role="alert">{editing && errorStatus(save.error) === 404 ? 'This budget no longer exists. Nothing was saved.' : CHANGED}</Notice>
-      <Button onClick={onReload}>Reload latest version</Button></>}
+    {conflict && (editing && errorStatus(save.error) === 404 ? (
+      <><Notice tone="denied" role="alert">This budget no longer exists. Nothing was saved.</Notice>
+        <Button onClick={onReload}>Reload latest version</Button></>
+    ) : (
+      <RevisionConflictNotice error={save.error} onReload={onReload} resource={editing ? `budget ${editing.id}` : undefined} />
+    ))}
     {save.isError && !conflict && !(!editing && isRevisionConflict(save.error)) && <Notice tone="denied" role="alert">{isQuotaplexRequired(save.error) ? QUOTAPLEX_OFF : `Could not save: ${msg(save.error)}${invalidField(save.error) ? ` (field ${invalidField(save.error)})` : ''}`}</Notice>}
     {save.isError && !editing && isRevisionConflict(save.error) && <Notice tone="denied" role="alert">A budget with this ID already exists. Edit that one instead.</Notice>}
     {issues.length > 0 && <ul className="list-disc pl-5 text-xs text-muted">{issues.map((i) => <li key={i}>{i}</li>)}</ul>}

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/telemetry"
 )
@@ -54,6 +55,9 @@ func PatchTraceMeta(body []byte, traceparent, tracestate string, propagate bool)
 	if err != nil {
 		return nil, errMeta
 	}
+	if root.hasCaseVariant("params") {
+		return nil, errMeta
+	}
 	params, ok := root.single("params")
 	if !ok {
 		if root.count("params") > 0 {
@@ -65,7 +69,7 @@ func PatchTraceMeta(body []byte, traceparent, tracestate string, propagate bool)
 		return body, nil
 	}
 	pobj, err := parseObject(body, params.valStart)
-	if err != nil {
+	if err != nil || pobj.hasCaseVariant("_meta") {
 		return nil, errMeta
 	}
 	desired := metaMembers(traceparent, tracestate, propagate)
@@ -87,7 +91,7 @@ func PatchTraceMeta(body []byte, traceparent, tracestate string, propagate bool)
 		return nil, errMeta
 	}
 	mobj, err := parseObject(body, meta.valStart)
-	if err != nil {
+	if err != nil || mobj.hasCaseVariant(metaTraceparent, metaTracestate, metaBaggage) {
 		return nil, errMeta
 	}
 	var out [][]byte
@@ -198,6 +202,17 @@ func (o object) count(key string) int {
 	return n
 }
 
+func (o object) hasCaseVariant(keys ...string) bool {
+	for _, m := range o.members {
+		for _, canonical := range keys {
+			if strings.EqualFold(m.key, canonical) && m.key != canonical {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (o object) single(key string) (member, bool) {
 	var found member
 	n := 0
@@ -280,6 +295,7 @@ func parseObject(b []byte, i int) (object, error) {
 		return object{}, err
 	}
 	obj := object{start: i, end: end}
+	seen := map[string]bool{}
 	j := skipSpace(b, i+1)
 	for j < end-1 {
 		keyEnd, err := scanString(b, j)
@@ -290,6 +306,11 @@ func parseObject(b []byte, i int) (object, error) {
 		if err = json.Unmarshal(b[j:keyEnd], &key); err != nil {
 			return object{}, err
 		}
+		lower := strings.ToLower(key)
+		if seen[lower] {
+			return object{}, fmt.Errorf("duplicate JSON key")
+		}
+		seen[lower] = true
 		colon := skipSpace(b, keyEnd)
 		if colon >= end || b[colon] != ':' {
 			return object{}, fmt.Errorf("colon expected")

@@ -160,20 +160,46 @@ export interface LLMBackend {
   secret_ref?: string
 }
 
+export interface ExactCostLimit {
+  currency: string
+  amount: string
+  scale: number
+  basis?: string
+}
+
 export interface UsageBudget {
   max_daily_cost_usd?: number
+  max_daily_cost?: ExactCostLimit | null
   max_monthly_cost_usd?: number
+  max_monthly_cost?: ExactCostLimit | null
   max_daily_tokens?: number
   alert_threshold_pct?: number
+  [extra: string]: unknown
+}
+
+export interface ModelRateLimit {
+  requests_per_minute?: number
+  tokens_per_minute?: number
+  [extra: string]: unknown
 }
 
 export interface LLMRouteConfig {
- revision?: number
+  revision?: number
   id: string
   model_id: string
+  owner?: string
   backends: LLMBackend[]
   fallbacks?: string[]
+  cache_ttl_seconds?: number
   budget?: UsageBudget
+  rate_limit?: ModelRateLimit
+  activation_pending?: boolean
+  deletion_pending?: boolean
+  retired_backends?: string[]
+  backend_naming_version?: number
+  created_at?: string
+  updated_at?: string
+  [extra: string]: unknown
 }
 
 export const putLLMRoute = (modelId: string, body: Partial<LLMRouteConfig>) =>
@@ -333,6 +359,12 @@ export interface ExecutionRun {
   obligations: number
   policy_violations: number
   budget_usd_charged: number
+  budget_charged?: {
+    currency?: string
+    amount?: string
+    scale?: number
+    basis?: string
+  } | null
   compacted?: boolean
   compacted_at?: string
   retained_until?: string
@@ -360,6 +392,14 @@ export interface RunsListParams {
   has_unknown_effects?: boolean
   has_obligations?: boolean
   limit?: number
+  cursor?: string
+}
+
+export interface RunsPage {
+  runs: ExecutionRun[]
+  scanned?: number
+  truncated?: boolean
+  next_cursor?: string
 }
 
 export const listRuns = (params: RunsListParams = {}) => {
@@ -369,8 +409,9 @@ export const listRuns = (params: RunsListParams = {}) => {
   if (params.has_unknown_effects) qs.set('has_unknown_effects', 'true')
   if (params.has_obligations) qs.set('has_obligations', 'true')
   if (params.limit) qs.set('limit', String(params.limit))
+  if (params.cursor) qs.set('cursor', params.cursor)
   const suffix = qs.toString() ? `?${qs}` : ''
-  return request<{ runs: ExecutionRun[] }>(`/runs${suffix}`)
+  return request<RunsPage>(`/runs${suffix}`)
 }
 
 export const getRun = (runID: string) =>
@@ -408,48 +449,98 @@ export interface OperatorAudit {
 export const listOperatorAudit = (runID: string) =>
   request<{ audit: OperatorAudit[] }>(`/runs/${pathId(runID)}/operator-audit`)
 
-// Operator actions return 202 Accepted with { accepted, action, run_id }.
-// Wires the Idempotency-Key header so the middleware dedupes double-clicks.
+export interface RunActionOptions {
+  idempotencyKey?: string
+}
 
-function withIdempotencyKey(runID: string, action: string, body?: object): RequestOptions {
-  return {
-    method: 'POST',
-    headers: {
-      'Idempotency-Key': `${runID}|${action}|${Date.now()}`,
-    },
-    body: body ? JSON.stringify(body) : undefined,
+export interface RunActionResult {
+  accepted: boolean
+  action: string
+  run_id: string
+}
+
+const pendingRunActionKeys = new Map<string, string>()
+
+export function createRunActionIdempotencyKey(runID: string, action: string): string {
+  const suffix =
+    typeof globalThis.crypto?.randomUUID === 'function'
+      ? globalThis.crypto.randomUUID()
+      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+  return `${runID}|${action}|${suffix}`
+}
+
+export function isDefinitiveRunActionError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  const status = (error as { status?: unknown }).status
+  if (typeof status !== 'number' || !Number.isFinite(status)) return false
+  // Deterministic client refusals (4xx except 408 timeout and 429 rate-limit) settle the intent;
+  // 408, 429, 5xx, and network errors leave execution uncertain so retries must reuse the same key.
+  return status >= 400 && status < 500 && status !== 408 && status !== 429
+}
+
+export function clearPendingRunActionKeys(): void {
+  pendingRunActionKeys.clear()
+}
+
+async function postRunAction(
+  runID: string,
+  action: string,
+  path: string,
+  body?: object,
+  options?: RunActionOptions,
+): Promise<RunActionResult> {
+  const serializedBody = body !== undefined ? JSON.stringify(body) : ''
+  const intentSlot = `${runID}|${action}|${serializedBody}`
+  const explicitKey = options?.idempotencyKey?.trim()
+  let key = explicitKey || pendingRunActionKeys.get(intentSlot)
+  if (!key) {
+    key = createRunActionIdempotencyKey(runID, action)
+    pendingRunActionKeys.set(intentSlot, key)
+  }
+
+  try {
+    const res = await request<RunActionResult>(path, {
+      method: 'POST',
+      headers: {
+        'Idempotency-Key': key,
+      },
+      body: serializedBody || undefined,
+    })
+    pendingRunActionKeys.delete(intentSlot)
+    return res
+  } catch (err) {
+    if (isDefinitiveRunActionError(err)) {
+      pendingRunActionKeys.delete(intentSlot)
+    }
+    throw err
   }
 }
 
-export const runRedrive = (runID: string) =>
-  request<{ accepted: boolean; action: string; run_id: string }>(
-    `/runs/${pathId(runID)}/redrive`,
-    withIdempotencyKey(runID, 'redrive'),
-  )
+export const runRedrive = (runID: string, options?: RunActionOptions) =>
+  postRunAction(runID, 'redrive', `/runs/${pathId(runID)}/redrive`, undefined, options)
 
-export const runReconcile = (runID: string) =>
-  request<{ accepted: boolean; action: string; run_id: string }>(
-    `/runs/${pathId(runID)}/reconcile`,
-    withIdempotencyKey(runID, 'reconcile'),
-  )
+export const runReconcile = (runID: string, options?: RunActionOptions) =>
+  postRunAction(runID, 'reconcile', `/runs/${pathId(runID)}/reconcile`, undefined, options)
 
-export const runCancel = (runID: string, reason: string) =>
-  request<{ accepted: boolean; action: string; run_id: string }>(
-    `/runs/${pathId(runID)}/cancel`,
-    withIdempotencyKey(runID, 'cancel', { reason }),
-  )
+export const runCancel = (runID: string, reason: string, options?: RunActionOptions) =>
+  postRunAction(runID, 'cancel', `/runs/${pathId(runID)}/cancel`, { reason }, options)
 
-export const runSignal = (runID: string, gateName: string, resolutionJson: string) =>
-  request<{ accepted: boolean; action: string; run_id: string }>(
+export const runSignal = (
+  runID: string,
+  gateName: string,
+  resolutionJson: string,
+  options?: RunActionOptions,
+) =>
+  postRunAction(
+    runID,
+    'signal',
     `/runs/${pathId(runID)}/signal`,
-    withIdempotencyKey(runID, 'signal', { gate_name: gateName, resolution_json: resolutionJson }),
+    { gate_name: gateName, resolution_json: resolutionJson },
+    options,
   )
 
-export const runCompensate = (runID: string) =>
-  request<{ accepted: boolean; action: string; run_id: string }>(
-    `/runs/${pathId(runID)}/compensate`,
-    withIdempotencyKey(runID, 'compensate'),
-  )
+export const runCompensate = (runID: string, options?: RunActionOptions) =>
+  postRunAction(runID, 'compensate', `/runs/${pathId(runID)}/compensate`, undefined, options)
 
 // Runs health — drives the empty-state checklist. An absent field is unknown,
 // never zero: the API omits a value it could not read, and omits the
@@ -485,7 +576,9 @@ export interface ResolvedAccess {
     email: string
     display_name?: string
     groups?: string[]
+    groups_known?: boolean | null
     actor_id?: string
+    actor_subject?: string
     authorized_party?: string
     access_levels?: string[]
     provider?: string
@@ -496,7 +589,9 @@ export interface ResolvedAccess {
   group_scopes?: string[]
   manual_scopes?: string[]
   tenant_id?: string
+  tenant_unresolved_reason?: string
   home_tenant?: string
+  token_expires_at?: string
   deployment_scoped?: boolean
   tenancy_mode?: 'single' | 'multi' | string
   platform?: PlatformPosture

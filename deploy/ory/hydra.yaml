@@ -49,9 +49,16 @@ oidc:
 
 oauth2:
   expose_internal_errors: false
-  # Token hook injects the act claim (RFC 8693)
+  # Token hook injects the act claim (RFC 8693); authenticated with shared
+  # AUTH_HOOK_TOKEN so /auth/token-hook fails closed on unauthenticated calls.
   token_hook:
     url: http://aiplex-api.aiplex-system.svc.cluster.local:8080/auth/token-hook
+    auth:
+      type: api_key
+      config:
+        in: header
+        name: Authorization
+        value: "Bearer $(AUTH_HOOK_TOKEN)"
 
 strategies:
   access_token: jwt

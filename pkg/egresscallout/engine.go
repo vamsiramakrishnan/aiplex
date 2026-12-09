@@ -1228,6 +1228,12 @@ func (s *ReservationStore) Put(res Reservation) (Reservation, error) {
 	}
 	res.Settled = false
 	res.SettledAt = time.Time{}
+	res.Settling = false
+	res.SettlingToken = ""
+	res.SettlingUntil = time.Time{}
+	res.QuotaSettled = false
+	res.LedgerRecordID = ""
+	res.ResponseHookDecision = ""
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1278,13 +1284,16 @@ func (s *ReservationStore) Claim(tenantID, principalID, reservationID string) (R
 	if entry.PrincipalID != principalID {
 		return Reservation{}, ErrReservationForbidden
 	}
-	if entry.Settled {
+	if entry.Settled || (entry.Settling && now.Before(entry.SettlingUntil)) {
 		return Reservation{}, ErrAlreadySettled
 	}
 	if !now.Before(entry.ExpiresAt) {
 		return Reservation{}, ErrReservationExpired
 	}
 
+	entry.Settling = false
+	entry.SettlingToken = ""
+	entry.SettlingUntil = time.Time{}
 	entry.Settled = true
 	entry.SettledAt = now
 	return entry.Clone(), nil
@@ -1313,6 +1322,119 @@ func (s *ReservationStore) Get(tenantID, principalID, reservationID string) (Res
 		return Reservation{}, ErrReservationForbidden
 	}
 	return entry.Clone(), nil
+}
+
+// BeginSettle acquires an exclusive settling lease without permanently marking
+// the reservation settled so transient failures can be retried safely.
+func (s *ReservationStore) BeginSettle(tenantID, principalID, reservationID string, leaseTTL time.Duration) (Reservation, string, error) {
+	if s == nil || reservationID == "" {
+		return Reservation{}, "", ErrReservationNotFound
+	}
+	if tenantID == "" || principalID == "" {
+		return Reservation{}, "", ErrReservationForbidden
+	}
+	if leaseTTL <= 0 {
+		leaseTTL = defaultSettleLeaseTTL
+	}
+	token, err := newSettleToken()
+	if err != nil {
+		return Reservation{}, "", err
+	}
+	now := s.clock().UTC()
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	entry, ok := s.items[reservationID]
+	if !ok {
+		return Reservation{}, "", ErrReservationNotFound
+	}
+	if entry.TenantID != tenantID {
+		return Reservation{}, "", ErrReservationNotFound
+	}
+	if entry.PrincipalID != principalID {
+		return Reservation{}, "", ErrReservationForbidden
+	}
+	if entry.Settled || (entry.Settling && now.Before(entry.SettlingUntil)) {
+		return Reservation{}, "", ErrAlreadySettled
+	}
+	if !entry.QuotaSettled && entry.LedgerRecordID == "" && !now.Before(entry.ExpiresAt) {
+		return Reservation{}, "", ErrReservationExpired
+	}
+
+	entry.Settling = true
+	entry.SettlingToken = token
+	entry.SettlingUntil = now.Add(leaseTTL)
+	return entry.Clone(), token, nil
+}
+
+// CompleteSettle commits permanent single-use settlement for an active lease.
+func (s *ReservationStore) CompleteSettle(tenantID, principalID, reservationID, leaseToken string, final Reservation) error {
+	if s == nil || reservationID == "" {
+		return ErrReservationNotFound
+	}
+	if tenantID == "" || principalID == "" {
+		return ErrReservationForbidden
+	}
+	now := s.clock().UTC()
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	entry, ok := s.items[reservationID]
+	if !ok {
+		return ErrReservationNotFound
+	}
+	if entry.TenantID != tenantID {
+		return ErrReservationNotFound
+	}
+	if entry.PrincipalID != principalID {
+		return ErrReservationForbidden
+	}
+	if entry.Settled {
+		return ErrAlreadySettled
+	}
+	if !entry.Settling || entry.SettlingToken != leaseToken {
+		return ErrAlreadySettled
+	}
+	entry.Settling = false
+	entry.SettlingToken = ""
+	entry.SettlingUntil = time.Time{}
+	entry.QuotaSettled = final.QuotaSettled
+	entry.LedgerRecordID = final.LedgerRecordID
+	entry.ResponseHookDecision = final.ResponseHookDecision
+	entry.Settled = true
+	entry.SettledAt = now
+	return nil
+}
+
+// AbortSettleLease releases an active settling lease while preserving partial
+// settlement progress so retries do not duplicate quota side effects.
+func (s *ReservationStore) AbortSettleLease(tenantID, principalID, reservationID, leaseToken string, progress Reservation) error {
+	if s == nil || reservationID == "" {
+		return ErrReservationNotFound
+	}
+	if tenantID == "" || principalID == "" {
+		return ErrReservationForbidden
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	entry, ok := s.items[reservationID]
+	if !ok || entry.TenantID != tenantID || entry.PrincipalID != principalID {
+		return nil
+	}
+	if entry.Settled || !entry.Settling || entry.SettlingToken != leaseToken {
+		return nil
+	}
+	entry.Settling = false
+	entry.SettlingToken = ""
+	entry.SettlingUntil = time.Time{}
+	entry.QuotaSettled = progress.QuotaSettled
+	entry.LedgerRecordID = progress.LedgerRecordID
+	entry.ResponseHookDecision = progress.ResponseHookDecision
+	return nil
 }
 
 // Len returns the current number of entries held in the store.
@@ -1356,11 +1478,25 @@ type ReservationBackend interface {
 	Claim(ctx context.Context, id, tenant, principal string) (Reservation, error)
 }
 
+// SettleLeaseBackend extends ReservationBackend with short-lived settling leases
+// so usage validation, hook inspection, quota settlement, and ledger writes can
+// finish before permanently marking a reservation settled.
+type SettleLeaseBackend interface {
+	ReservationBackend
+	Get(ctx context.Context, tenantID, principalID, reservationID string) (Reservation, error)
+	BeginSettle(ctx context.Context, id, tenant, principal string, leaseTTL time.Duration) (Reservation, string, error)
+	CompleteSettle(ctx context.Context, id, tenant, principal, leaseToken string, final Reservation) error
+	AbortSettleLease(ctx context.Context, id, tenant, principal, leaseToken string, progress Reservation) error
+}
+
 type reservationStoreAdapter struct {
 	store *ReservationStore
 }
 
-var _ ReservationBackend = (*reservationStoreAdapter)(nil)
+var (
+	_ ReservationBackend = (*reservationStoreAdapter)(nil)
+	_ SettleLeaseBackend = (*reservationStoreAdapter)(nil)
+)
 
 func (a *reservationStoreAdapter) Put(ctx context.Context, res Reservation) (Reservation, error) {
 	if err := ctx.Err(); err != nil {
@@ -1380,6 +1516,46 @@ func (a *reservationStoreAdapter) Claim(ctx context.Context, id, tenant, princip
 		return Reservation{}, ErrReservationNotFound
 	}
 	return a.store.ClaimContext(ctx, id, tenant, principal)
+}
+
+func (a *reservationStoreAdapter) Get(ctx context.Context, tenantID, principalID, reservationID string) (Reservation, error) {
+	if err := ctx.Err(); err != nil {
+		return Reservation{}, err
+	}
+	if a == nil || a.store == nil {
+		return Reservation{}, ErrReservationNotFound
+	}
+	return a.store.Get(tenantID, principalID, reservationID)
+}
+
+func (a *reservationStoreAdapter) BeginSettle(ctx context.Context, id, tenant, principal string, leaseTTL time.Duration) (Reservation, string, error) {
+	if err := ctx.Err(); err != nil {
+		return Reservation{}, "", err
+	}
+	if a == nil || a.store == nil {
+		return Reservation{}, "", ErrReservationNotFound
+	}
+	return a.store.BeginSettle(tenant, principal, id, leaseTTL)
+}
+
+func (a *reservationStoreAdapter) CompleteSettle(ctx context.Context, id, tenant, principal, leaseToken string, final Reservation) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if a == nil || a.store == nil {
+		return ErrReservationNotFound
+	}
+	return a.store.CompleteSettle(tenant, principal, id, leaseToken, final)
+}
+
+func (a *reservationStoreAdapter) AbortSettleLease(ctx context.Context, id, tenant, principal, leaseToken string, progress Reservation) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if a == nil || a.store == nil {
+		return ErrReservationNotFound
+	}
+	return a.store.AbortSettleLease(tenant, principal, id, leaseToken, progress)
 }
 
 // ResourceReservationStoreOption configures a ResourceReservationStore.
@@ -1404,25 +1580,44 @@ func WithResourceReservationClock(clock func() time.Time) ResourceReservationSto
 	}
 }
 
+const (
+	defaultSettleLeaseTTL     = 30 * time.Second
+	defaultResourceCleanupCap = 64
+)
+
+func newSettleToken() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("generate settle lease token: %w", err)
+	}
+	return "stl_" + hex.EncodeToString(b[:]), nil
+}
+
 // ResourceReservationStore persists egress callout reservations in a
 // resources.Store keyed by (tenant, KindReservation, reservation_id), using CAS
 // creation (expected=0) and revision-checked CAS updates on Claim so at most
 // one replica can settle a reservation.
 type ResourceReservationStore struct {
-	store resources.Store
-	ttl   time.Duration
-	clock func() time.Time
+	store       resources.Store
+	ttl         time.Duration
+	clock       func() time.Time
+	mu          sync.Mutex
+	lastCleanup map[string]time.Time
 }
 
-var _ ReservationBackend = (*ResourceReservationStore)(nil)
+var (
+	_ ReservationBackend = (*ResourceReservationStore)(nil)
+	_ SettleLeaseBackend = (*ResourceReservationStore)(nil)
+)
 
 // NewResourceReservationStore creates a durable ReservationBackend backed by
 // store with DefaultReservationTTL (15m) unless overridden via options.
 func NewResourceReservationStore(store resources.Store, opts ...ResourceReservationStoreOption) *ResourceReservationStore {
 	s := &ResourceReservationStore{
-		store: store,
-		ttl:   DefaultReservationTTL,
-		clock: time.Now,
+		store:       store,
+		ttl:         DefaultReservationTTL,
+		clock:       time.Now,
+		lastCleanup: make(map[string]time.Time),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -1444,6 +1639,87 @@ func (s *ResourceReservationStore) ttlDuration() time.Duration {
 		return DefaultReservationTTL
 	}
 	return s.ttl
+}
+
+// CleanupExpired deletes up to limit expired reservation records for tenant using
+// CAS revision checks, preventing unbounded store growth.
+func (s *ResourceReservationStore) CleanupExpired(ctx context.Context, tenant string, limit int) (int, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if s == nil || s.store == nil {
+		return 0, fmt.Errorf("egress reservation store unavailable")
+	}
+	if tenant == "" {
+		return 0, ErrReservationForbidden
+	}
+	if limit <= 0 {
+		limit = defaultResourceCleanupCap
+	}
+	recs, err := s.store.List(ctx, tenant, KindReservation)
+	if err != nil {
+		return 0, err
+	}
+	now := s.now()
+	deleted := 0
+	for _, rec := range recs {
+		if deleted >= limit {
+			break
+		}
+		entry, derr := decodeReservationRecord(rec.Spec)
+		if derr != nil || !s.reservationExpiredForCleanup(entry, now) {
+			continue
+		}
+		if err := s.store.Delete(ctx, tenant, KindReservation, rec.ID, rec.Revision); err != nil {
+			if errors.Is(err, resources.ErrNotFound) || errors.Is(err, resources.ErrConflict) {
+				continue
+			}
+			return deleted, err
+		}
+		deleted++
+	}
+	return deleted, nil
+}
+
+func (s *ResourceReservationStore) reservationExpiredForCleanup(entry Reservation, now time.Time) bool {
+	if !entry.Settled {
+		if entry.Settling && now.Before(entry.SettlingUntil) {
+			return false
+		}
+		if entry.QuotaSettled || entry.LedgerRecordID != "" {
+			return !now.Before(entry.ExpiresAt.Add(s.ttlDuration()))
+		}
+		return !now.Before(entry.ExpiresAt)
+	}
+	if now.Before(entry.ExpiresAt) {
+		return false
+	}
+	if entry.SettledAt.IsZero() {
+		return true
+	}
+	return !now.Before(entry.SettledAt.Add(s.ttlDuration()))
+}
+
+func (s *ResourceReservationStore) maybeCleanupExpired(ctx context.Context, tenant string, now time.Time) {
+	if s == nil || s.store == nil || tenant == "" {
+		return
+	}
+	interval := min(s.ttlDuration(), time.Minute)
+	s.mu.Lock()
+	if s.lastCleanup == nil {
+		s.lastCleanup = make(map[string]time.Time)
+	}
+	last, seen := s.lastCleanup[tenant]
+	if seen && now.Before(last.Add(interval)) {
+		s.mu.Unlock()
+		return
+	}
+	s.lastCleanup[tenant] = now
+	s.mu.Unlock()
+
+	if _, err := s.CleanupExpired(ctx, tenant, defaultResourceCleanupCap); err != nil {
+		slog.Debug("egress reservation cleanup failed", "tenant_id", tenant, "error", err)
+	}
 }
 
 // Put persists a new unsettled reservation bound to res.TenantID and
@@ -1468,6 +1744,8 @@ func (s *ResourceReservationStore) Put(ctx context.Context, res Reservation) (Re
 	}
 
 	now := s.now()
+	s.maybeCleanupExpired(ctx, res.TenantID, now)
+
 	if res.CreatedAt.IsZero() {
 		res.CreatedAt = now
 	} else {
@@ -1483,6 +1761,12 @@ func (s *ResourceReservationStore) Put(ctx context.Context, res Reservation) (Re
 	}
 	res.Settled = false
 	res.SettledAt = time.Time{}
+	res.Settling = false
+	res.SettlingToken = ""
+	res.SettlingUntil = time.Time{}
+	res.QuotaSettled = false
+	res.LedgerRecordID = ""
+	res.ResponseHookDecision = ""
 
 	stored := res.Clone()
 	raw, err := json.Marshal(stored)
@@ -1508,63 +1792,159 @@ func (s *ResourceReservationStore) Put(ctx context.Context, res Reservation) (Re
 // single-use settlement, and TTL expiration using CAS Put(..., rec.Revision).
 // At most one concurrent caller wins; losers receive ErrAlreadySettled.
 func (s *ResourceReservationStore) Claim(ctx context.Context, id, tenant, principal string) (Reservation, error) {
-	if err := ctx.Err(); err != nil {
-		return Reservation{}, err
-	}
-	if s == nil || s.store == nil {
-		return Reservation{}, fmt.Errorf("egress reservation store unavailable")
-	}
-	if id == "" || len(id) > MaxReservationIDBytes || !isBoundedNoControlNoSpace(id) {
-		return Reservation{}, ErrReservationNotFound
-	}
-	if tenant == "" || principal == "" {
-		return Reservation{}, ErrReservationForbidden
-	}
-
-	rec, err := s.store.Get(ctx, tenant, KindReservation, id)
-	if err != nil {
-		if errors.Is(err, resources.ErrNotFound) {
-			return Reservation{}, ErrReservationNotFound
-		}
-		return Reservation{}, err
-	}
-	entry, err := decodeReservationRecord(rec.Spec)
+	rec, entry, err := s.loadOwnedRecord(ctx, id, tenant, principal)
 	if err != nil {
 		return Reservation{}, err
-	}
-	if entry.ReservationID != id || entry.TenantID != tenant {
-		return Reservation{}, ErrReservationNotFound
-	}
-	if entry.PrincipalID != principal {
-		return Reservation{}, ErrReservationForbidden
-	}
-	if entry.Settled {
-		return Reservation{}, ErrAlreadySettled
 	}
 	now := s.now()
+	if entry.Settled || (entry.Settling && now.Before(entry.SettlingUntil)) {
+		return Reservation{}, ErrAlreadySettled
+	}
 	if !now.Before(entry.ExpiresAt) {
 		return Reservation{}, ErrReservationExpired
 	}
 
 	updated := entry.Clone()
+	updated.Settling = false
+	updated.SettlingToken = ""
+	updated.SettlingUntil = time.Time{}
 	updated.Settled = true
 	updated.SettledAt = now
+	if err := s.putCAS(ctx, tenant, id, rec.Revision, updated); err != nil {
+		return Reservation{}, err
+	}
+	return updated.Clone(), nil
+}
+
+// BeginSettle acquires an exclusive settling lease via CAS Put without marking
+// Settled=true permanently so pre-settlement checks and transient failures are retryable.
+func (s *ResourceReservationStore) BeginSettle(ctx context.Context, id, tenant, principal string, leaseTTL time.Duration) (Reservation, string, error) {
+	rec, entry, err := s.loadOwnedRecord(ctx, id, tenant, principal)
+	if err != nil {
+		return Reservation{}, "", err
+	}
+	if leaseTTL <= 0 {
+		leaseTTL = defaultSettleLeaseTTL
+	}
+	now := s.now()
+	if entry.Settled || (entry.Settling && now.Before(entry.SettlingUntil)) {
+		return Reservation{}, "", ErrAlreadySettled
+	}
+	if !entry.QuotaSettled && entry.LedgerRecordID == "" && !now.Before(entry.ExpiresAt) {
+		return Reservation{}, "", ErrReservationExpired
+	}
+	token, err := newSettleToken()
+	if err != nil {
+		return Reservation{}, "", err
+	}
+	updated := entry.Clone()
+	updated.Settling = true
+	updated.SettlingToken = token
+	updated.SettlingUntil = now.Add(leaseTTL)
+	if err := s.putCAS(ctx, tenant, id, rec.Revision, updated); err != nil {
+		return Reservation{}, "", err
+	}
+	return updated.Clone(), token, nil
+}
+
+// CompleteSettle commits permanent single-use settlement for an active lease.
+func (s *ResourceReservationStore) CompleteSettle(ctx context.Context, id, tenant, principal, leaseToken string, final Reservation) error {
+	rec, entry, err := s.loadOwnedRecord(ctx, id, tenant, principal)
+	if err != nil {
+		return err
+	}
+	if entry.Settled || !entry.Settling || entry.SettlingToken != leaseToken {
+		return ErrAlreadySettled
+	}
+	updated := entry.Clone()
+	updated.Settling = false
+	updated.SettlingToken = ""
+	updated.SettlingUntil = time.Time{}
+	updated.QuotaSettled = final.QuotaSettled
+	updated.LedgerRecordID = final.LedgerRecordID
+	updated.ResponseHookDecision = final.ResponseHookDecision
+	updated.Settled = true
+	updated.SettledAt = s.now()
+	return s.putCAS(ctx, tenant, id, rec.Revision, updated)
+}
+
+// AbortSettleLease releases an active settling lease while saving partial
+// settlement progress so retries do not duplicate quota settlement.
+func (s *ResourceReservationStore) AbortSettleLease(ctx context.Context, id, tenant, principal, leaseToken string, progress Reservation) error {
+	rec, entry, err := s.loadOwnedRecord(ctx, id, tenant, principal)
+	if err != nil {
+		if errors.Is(err, ErrReservationNotFound) || errors.Is(err, ErrReservationForbidden) {
+			return nil
+		}
+		return err
+	}
+	if entry.Settled || !entry.Settling || entry.SettlingToken != leaseToken {
+		return nil
+	}
+	updated := entry.Clone()
+	updated.Settling = false
+	updated.SettlingToken = ""
+	updated.SettlingUntil = time.Time{}
+	updated.QuotaSettled = progress.QuotaSettled
+	updated.LedgerRecordID = progress.LedgerRecordID
+	updated.ResponseHookDecision = progress.ResponseHookDecision
+	err = s.putCAS(ctx, tenant, id, rec.Revision, updated)
+	if errors.Is(err, ErrAlreadySettled) {
+		return nil
+	}
+	return err
+}
+
+func (s *ResourceReservationStore) loadOwnedRecord(ctx context.Context, id, tenant, principal string) (resources.Record, Reservation, error) {
+	if err := ctx.Err(); err != nil {
+		return resources.Record{}, Reservation{}, err
+	}
+	if s == nil || s.store == nil {
+		return resources.Record{}, Reservation{}, fmt.Errorf("egress reservation store unavailable")
+	}
+	if id == "" || len(id) > MaxReservationIDBytes || !isBoundedNoControlNoSpace(id) {
+		return resources.Record{}, Reservation{}, ErrReservationNotFound
+	}
+	if tenant == "" || principal == "" {
+		return resources.Record{}, Reservation{}, ErrReservationForbidden
+	}
+	rec, err := s.store.Get(ctx, tenant, KindReservation, id)
+	if err != nil {
+		if errors.Is(err, resources.ErrNotFound) {
+			return resources.Record{}, Reservation{}, ErrReservationNotFound
+		}
+		return resources.Record{}, Reservation{}, err
+	}
+	entry, err := decodeReservationRecord(rec.Spec)
+	if err != nil {
+		return resources.Record{}, Reservation{}, err
+	}
+	if entry.ReservationID != id || entry.TenantID != tenant {
+		return resources.Record{}, Reservation{}, ErrReservationNotFound
+	}
+	if entry.PrincipalID != principal {
+		return resources.Record{}, Reservation{}, ErrReservationForbidden
+	}
+	return rec, entry, nil
+}
+
+func (s *ResourceReservationStore) putCAS(ctx context.Context, tenant, id string, revision uint64, updated Reservation) error {
 	raw, err := json.Marshal(updated)
 	if err != nil {
-		return Reservation{}, err
+		return err
 	}
 	if _, err := s.store.Put(ctx, resources.Record{
 		TenantID: tenant,
 		Kind:     KindReservation,
 		ID:       id,
 		Spec:     raw,
-	}, rec.Revision); err != nil {
+	}, revision); err != nil {
 		if errors.Is(err, resources.ErrConflict) {
-			return Reservation{}, ErrAlreadySettled
+			return ErrAlreadySettled
 		}
-		return Reservation{}, err
+		return err
 	}
-	return updated.Clone(), nil
+	return nil
 }
 
 // Get returns a copy of a reservation only when owned by exact (tenantID, principalID).
@@ -1625,6 +2005,7 @@ type PolicyOutcome struct {
 	PolicyID         string
 	PolicyRule       string
 	AuditPolicyRules []string
+	SurfaceID        string
 }
 
 // HookOutcome is returned by request/response hook callbacks.
@@ -1765,126 +2146,14 @@ func (e *Engine) Evaluate(ctx context.Context, id Identity, req EvaluateRequest)
 		res.AccessPointID = id.AccessPointID
 	}
 
-	if e.opts.PolicyEvaluator != nil {
-		po, err := e.opts.PolicyEvaluator(ctx, id, target, norm)
-		if err != nil {
-			return EvaluateResponse{
-				Decision:         DecisionDeny,
-				Code:             "POLICY_UNAVAILABLE",
-				Message:          "access policy evaluation failed",
-				ObservedModel:    target.Model,
-				ObservedProvider: target.Provider,
-			}, err
-		}
-		res.PolicyID = po.PolicyID
-		res.PolicyRule = po.PolicyRule
-		res.AuditPolicyRules = append([]string(nil), po.AuditPolicyRules...)
-		if !po.Allowed {
-			code := po.Code
-			if code == "" {
-				code = "POLICY_DENIED"
-			}
-			msg := po.Message
-			if msg == "" {
-				msg = "egress request denied by access policy"
-			}
-			return EvaluateResponse{
-				Decision:         DecisionDeny,
-				Code:             code,
-				Message:          msg,
-				PolicyID:         po.PolicyID,
-				PolicyRule:       po.PolicyRule,
-				AuditPolicyRules: append([]string(nil), po.AuditPolicyRules...),
-				ObservedModel:    target.Model,
-				ObservedProvider: target.Provider,
-			}, nil
-		}
+	if resp := e.evaluatePolicyStep(ctx, id, target, norm, &res); resp != nil {
+		return resp.resp, resp.err
 	}
-
-	if e.opts.RequestHookEvaluator != nil {
-		ho, err := e.opts.RequestHookEvaluator(ctx, id, target, norm)
-		if err != nil {
-			return EvaluateResponse{
-				Decision:         DecisionDeny,
-				Code:             "HOOK_UNAVAILABLE",
-				Message:          "request content hook evaluation failed",
-				PolicyID:         res.PolicyID,
-				PolicyRule:       res.PolicyRule,
-				AuditPolicyRules: append([]string(nil), res.AuditPolicyRules...),
-				ObservedModel:    target.Model,
-				ObservedProvider: target.Provider,
-			}, err
-		}
-		res.RequestHookDecision = ho.Decision
-		if !ho.Allowed {
-			code := ho.Code
-			if code == "" {
-				code = "HOOK_DENIED"
-			}
-			msg := ho.Message
-			if msg == "" {
-				msg = "egress request refused by content hook"
-			}
-			return EvaluateResponse{
-				Decision:         DecisionDeny,
-				Code:             code,
-				Message:          msg,
-				PolicyID:         res.PolicyID,
-				PolicyRule:       res.PolicyRule,
-				AuditPolicyRules: append([]string(nil), res.AuditPolicyRules...),
-				HookDecision:     ho.Decision,
-				ObservedModel:    target.Model,
-				ObservedProvider: target.Provider,
-			}, nil
-		}
+	if resp := e.evaluateRequestHookStep(ctx, id, target, norm, &res); resp != nil {
+		return resp.resp, resp.err
 	}
-
-	if e.opts.QuotaReserver != nil {
-		qr, err := e.opts.QuotaReserver(ctx, id, target, norm)
-		if err != nil {
-			return EvaluateResponse{
-				Decision:         DecisionDeny,
-				Code:             "QUOTA_UNAVAILABLE",
-				Message:          "quota admission unavailable",
-				PolicyID:         res.PolicyID,
-				PolicyRule:       res.PolicyRule,
-				AuditPolicyRules: append([]string(nil), res.AuditPolicyRules...),
-				HookDecision:     res.RequestHookDecision,
-				ObservedModel:    target.Model,
-				ObservedProvider: target.Provider,
-			}, err
-		}
-		res.QuotaAttemptID = qr.QuotaAttemptID
-		res.QuotaReservationID = qr.QuotaReservationID
-		res.QuotaClaimFence = qr.QuotaClaimFence
-		res.QuotaClaimToken = qr.QuotaClaimToken
-		res.BudgetIDs = append([]string(nil), qr.BudgetIDs...)
-		res.CostBasisHint = qr.CostBasisHint
-		res.UsageUnknownHint = qr.UsageUnknownHint
-		if !qr.Allowed {
-			code := qr.Code
-			if code == "" {
-				code = "QUOTA_EXCEEDED"
-			}
-			msg := qr.Message
-			if msg == "" {
-				msg = "egress request denied by quota control"
-			}
-			return EvaluateResponse{
-				Decision:          DecisionDeny,
-				Code:              code,
-				Message:           msg,
-				PolicyID:          res.PolicyID,
-				PolicyRule:        res.PolicyRule,
-				AuditPolicyRules:  append([]string(nil), res.AuditPolicyRules...),
-				HookDecision:      res.RequestHookDecision,
-				BudgetIDs:         append([]string(nil), qr.BudgetIDs...),
-				RetryAfterSeconds: qr.RetryAfterSeconds,
-				ObservedModel:     target.Model,
-				ObservedProvider:  target.Provider,
-				UsageUnknownHint:  qr.UsageUnknownHint,
-			}, nil
-		}
+	if resp := e.evaluateQuotaStep(ctx, id, target, norm, &res); resp != nil {
+		return resp.resp, resp.err
 	}
 
 	stored, err := e.backend.Put(ctx, res)
@@ -1917,9 +2186,123 @@ func (e *Engine) Evaluate(ctx context.Context, id Identity, req EvaluateRequest)
 	}, nil
 }
 
-// Settle claims an ownership-bound reservation once, resolves response usage
-// without inventing zeroes, and invokes response hooks, quota settlement, and
-// ledger recording.
+type evaluateDenyResult struct {
+	resp EvaluateResponse
+	err  error
+}
+
+func (e *Engine) evaluatePolicyStep(ctx context.Context, id Identity, target ExtractedTarget, norm EvaluateRequest, res *Reservation) *evaluateDenyResult {
+	if e.opts.PolicyEvaluator == nil {
+		return nil
+	}
+	po, err := e.opts.PolicyEvaluator(ctx, id, target, norm)
+	if err != nil {
+		return &evaluateDenyResult{resp: EvaluateResponse{
+			Decision: DecisionDeny, Code: "POLICY_UNAVAILABLE", Message: "access policy evaluation failed",
+			ObservedModel: target.Model, ObservedProvider: target.Provider,
+		}, err: err}
+	}
+	res.PolicyID = po.PolicyID
+	res.PolicyRule = po.PolicyRule
+	res.SurfaceID = po.SurfaceID
+	res.AuditPolicyRules = append([]string(nil), po.AuditPolicyRules...)
+	if !po.Allowed {
+		code := po.Code
+		if code == "" {
+			code = "POLICY_DENIED"
+		}
+		msg := po.Message
+		if msg == "" {
+			msg = "egress request denied by access policy"
+		}
+		return &evaluateDenyResult{resp: EvaluateResponse{
+			Decision: DecisionDeny, Code: code, Message: msg,
+			PolicyID: po.PolicyID, PolicyRule: po.PolicyRule,
+			AuditPolicyRules: append([]string(nil), po.AuditPolicyRules...),
+			ObservedModel:    target.Model, ObservedProvider: target.Provider,
+		}}
+	}
+	return nil
+}
+
+func (e *Engine) evaluateRequestHookStep(ctx context.Context, id Identity, target ExtractedTarget, norm EvaluateRequest, res *Reservation) *evaluateDenyResult {
+	if e.opts.RequestHookEvaluator == nil {
+		return nil
+	}
+	ho, err := e.opts.RequestHookEvaluator(ctx, id, target, norm)
+	if err != nil {
+		return &evaluateDenyResult{resp: EvaluateResponse{
+			Decision: DecisionDeny, Code: "HOOK_UNAVAILABLE", Message: "request content hook evaluation failed",
+			PolicyID: res.PolicyID, PolicyRule: res.PolicyRule,
+			AuditPolicyRules: append([]string(nil), res.AuditPolicyRules...),
+			ObservedModel:    target.Model, ObservedProvider: target.Provider,
+		}, err: err}
+	}
+	res.RequestHookDecision = ho.Decision
+	if !ho.Allowed {
+		code := ho.Code
+		if code == "" {
+			code = "HOOK_DENIED"
+		}
+		msg := ho.Message
+		if msg == "" {
+			msg = "egress request refused by content hook"
+		}
+		return &evaluateDenyResult{resp: EvaluateResponse{
+			Decision: DecisionDeny, Code: code, Message: msg,
+			PolicyID: res.PolicyID, PolicyRule: res.PolicyRule,
+			AuditPolicyRules: append([]string(nil), res.AuditPolicyRules...),
+			HookDecision:     ho.Decision, ObservedModel: target.Model, ObservedProvider: target.Provider,
+		}}
+	}
+	return nil
+}
+
+func (e *Engine) evaluateQuotaStep(ctx context.Context, id Identity, target ExtractedTarget, norm EvaluateRequest, res *Reservation) *evaluateDenyResult {
+	if e.opts.QuotaReserver == nil {
+		return nil
+	}
+	qr, err := e.opts.QuotaReserver(ctx, id, target, norm)
+	if err != nil {
+		return &evaluateDenyResult{resp: EvaluateResponse{
+			Decision: DecisionDeny, Code: "QUOTA_UNAVAILABLE", Message: "quota admission unavailable",
+			PolicyID: res.PolicyID, PolicyRule: res.PolicyRule,
+			AuditPolicyRules: append([]string(nil), res.AuditPolicyRules...),
+			HookDecision:     res.RequestHookDecision, ObservedModel: target.Model, ObservedProvider: target.Provider,
+		}, err: err}
+	}
+	res.QuotaAttemptID = qr.QuotaAttemptID
+	res.QuotaReservationID = qr.QuotaReservationID
+	res.QuotaClaimFence = qr.QuotaClaimFence
+	res.QuotaClaimToken = qr.QuotaClaimToken
+	res.BudgetIDs = append([]string(nil), qr.BudgetIDs...)
+	res.CostBasisHint = qr.CostBasisHint
+	res.UsageUnknownHint = qr.UsageUnknownHint
+	if !qr.Allowed {
+		code := qr.Code
+		if code == "" {
+			code = "QUOTA_EXCEEDED"
+		}
+		msg := qr.Message
+		if msg == "" {
+			msg = "egress request denied by quota control"
+		}
+		return &evaluateDenyResult{resp: EvaluateResponse{
+			Decision: DecisionDeny, Code: code, Message: msg,
+			PolicyID: res.PolicyID, PolicyRule: res.PolicyRule,
+			AuditPolicyRules: append([]string(nil), res.AuditPolicyRules...),
+			HookDecision:     res.RequestHookDecision, BudgetIDs: append([]string(nil), qr.BudgetIDs...),
+			RetryAfterSeconds: qr.RetryAfterSeconds, ObservedModel: target.Model, ObservedProvider: target.Provider,
+			UsageUnknownHint: qr.UsageUnknownHint,
+		}}
+	}
+	return nil
+}
+
+// Settle claims an ownership-bound reservation via a settling lease, validates
+// and merges observed vs response usage before permanently marking settled,
+// supports safe retries after transient quota/ledger failures, and settles quota
+// as unknownExposure=true on usage conflicts.
 func (e *Engine) Settle(ctx context.Context, id Identity, req SettleRequest) (SettleResponse, error) {
 	if e == nil || e.backend == nil {
 		return SettleResponse{Code: "ENGINE_UNAVAILABLE", Message: "egress callout engine unavailable"}, fmt.Errorf("nil egress callout engine")
@@ -1930,46 +2313,38 @@ func (e *Engine) Settle(ctx context.Context, id Identity, req SettleRequest) (Se
 	if err := req.Validate(); err != nil {
 		return SettleResponse{Code: "INVALID_REQUEST", Message: err.Error()}, err
 	}
-
-	res, err := e.backend.Claim(ctx, req.ReservationID, id.TenantID, id.PrincipalID)
-	if err != nil {
-		code := "RESERVATION_UNAVAILABLE"
-		switch {
-		case errors.Is(err, ErrReservationNotFound):
-			code = "RESERVATION_NOT_FOUND"
-		case errors.Is(err, ErrReservationForbidden):
-			code = "RESERVATION_FORBIDDEN"
-		case errors.Is(err, ErrReservationExpired):
-			code = "RESERVATION_EXPIRED"
-		case errors.Is(err, ErrAlreadySettled):
-			code = "RESERVATION_ALREADY_SETTLED"
-		}
-		return SettleResponse{Code: code, Message: err.Error()}, err
+	if leaseBackend, ok := e.backend.(SettleLeaseBackend); ok {
+		return e.settleWithLease(ctx, leaseBackend, id, req)
 	}
+	return e.settleDirect(ctx, id, req)
+}
 
-	var usage *ObservedUsage
+func settleBackendError(err error) (SettleResponse, error) {
+	code := "RESERVATION_UNAVAILABLE"
+	switch {
+	case errors.Is(err, ErrReservationNotFound):
+		code = "RESERVATION_NOT_FOUND"
+	case errors.Is(err, ErrReservationForbidden):
+		code = "RESERVATION_FORBIDDEN"
+	case errors.Is(err, ErrReservationExpired):
+		code = "RESERVATION_EXPIRED"
+	case errors.Is(err, ErrAlreadySettled):
+		code = "RESERVATION_ALREADY_SETTLED"
+	}
+	return SettleResponse{Code: code, Message: err.Error()}, err
+}
+
+func resolveSettleUsage(res Reservation, req SettleRequest) (*ObservedUsage, bool, bool) {
 	hasRespBody := len(bytes.TrimSpace(req.ResponseBody)) > 0 && !bytes.Equal(bytes.TrimSpace(req.ResponseBody), []byte("null"))
 	var extracted *ObservedUsage
 	var hasExtracted bool
 	if hasRespBody {
 		extracted, hasExtracted = ExtractUsageFromResponse(res.Target.WireFormat, req.ResponseBody)
 	}
-	if req.ObservedUsage != nil && req.ObservedUsage.Known() {
-		if hasExtracted && usagesConflict(req.ObservedUsage, extracted) {
-			return SettleResponse{
-				Settled:         false,
-				UnknownExposure: true,
-				Code:            "USAGE_CONFLICT",
-				Message:         "observed_usage conflicts with response_body usage",
-			}, fmt.Errorf("%w: observed_usage conflicts with response_body usage", ErrInvalidRequest)
-		}
-		usage = req.ObservedUsage.Clone()
-	} else if hasExtracted {
-		usage = extracted
-	} else if req.ObservedUsage != nil {
-		usage = req.ObservedUsage.Clone()
+	if req.ObservedUsage != nil && req.ObservedUsage.Known() && hasExtracted && usagesConflict(req.ObservedUsage, extracted) {
+		return nil, true, true
 	}
-
+	usage := mergeObservedUsage(req.ObservedUsage, extracted, hasExtracted)
 	unknownExposure := false
 	switch {
 	case req.Aborted:
@@ -1981,20 +2356,136 @@ func (e *Engine) Settle(ctx context.Context, id Identity, req SettleRequest) (Se
 			unknownExposure = true
 		}
 	}
+	return usage, unknownExposure, false
+}
 
-	hookDecision := res.RequestHookDecision
-	if e.opts.ResponseHookEvaluator != nil {
-		ho, herr := e.opts.ResponseHookEvaluator(ctx, res, req)
+func mergeObservedUsage(obs, ext *ObservedUsage, hasExtracted bool) *ObservedUsage {
+	if !hasExtracted || ext == nil {
+		return obs.Clone()
+	}
+	if obs == nil {
+		return ext.Clone()
+	}
+	merged := obs.Clone()
+	fill := func(dst **int64, src *int64) {
+		if *dst == nil && src != nil {
+			v := *src
+			*dst = &v
+		}
+	}
+	fill(&merged.InputTokens, ext.InputTokens)
+	fill(&merged.OutputTokens, ext.OutputTokens)
+	fill(&merged.CachedTokens, ext.CachedTokens)
+	fill(&merged.CacheWriteTokens, ext.CacheWriteTokens)
+	fill(&merged.ThoughtTokens, ext.ThoughtTokens)
+	fill(&merged.TotalTokens, ext.TotalTokens)
+	if !obs.Known() {
+		merged.UsageUnknown = ext.UsageUnknown
+	}
+	return merged
+}
+
+func (e *Engine) settleWithLease(ctx context.Context, leaseBackend SettleLeaseBackend, id Identity, req SettleRequest) (SettleResponse, error) {
+	res, leaseToken, err := leaseBackend.BeginSettle(ctx, req.ReservationID, id.TenantID, id.PrincipalID, defaultSettleLeaseTTL)
+	if err != nil {
+		return settleBackendError(err)
+	}
+	usage, unknownExposure, conflict := resolveSettleUsage(res, req)
+	if conflict {
+		if e.opts.QuotaSettler != nil && !res.QuotaSettled {
+			if qerr := e.opts.QuotaSettler(ctx, res, req, nil, true); qerr != nil {
+				e.abortSettleLease(ctx, leaseBackend, req.ReservationID, id.TenantID, id.PrincipalID, leaseToken, res)
+				return SettleResponse{
+					Settled:         false,
+					UnknownExposure: true,
+					Code:            "QUOTA_SETTLE_FAILED",
+					Message:         qerr.Error(),
+				}, qerr
+			}
+			res.QuotaSettled = true
+		}
+		e.abortSettleLease(ctx, leaseBackend, req.ReservationID, id.TenantID, id.PrincipalID, leaseToken, res)
+		return SettleResponse{
+			Settled:         false,
+			UnknownExposure: true,
+			Code:            "USAGE_CONFLICT",
+			Message:         "observed_usage conflicts with response_body usage",
+		}, fmt.Errorf("%w: observed_usage conflicts with response_body usage", ErrInvalidRequest)
+	}
+
+	hookDecision, resp, err := e.executeSettleCallbacks(ctx, &res, req, usage, unknownExposure)
+	if err != nil {
+		e.abortSettleLease(ctx, leaseBackend, req.ReservationID, id.TenantID, id.PrincipalID, leaseToken, res)
+		return resp, err
+	}
+
+	if err := leaseBackend.CompleteSettle(ctx, req.ReservationID, id.TenantID, id.PrincipalID, leaseToken, res); err != nil {
+		e.abortSettleLease(ctx, leaseBackend, req.ReservationID, id.TenantID, id.PrincipalID, leaseToken, res)
+		return settleBackendError(err)
+	}
+
+	return SettleResponse{
+		Settled:         true,
+		LedgerRecordID:  res.LedgerRecordID,
+		HookDecision:    hookDecision,
+		UnknownExposure: unknownExposure,
+	}, nil
+}
+
+func (e *Engine) settleDirect(ctx context.Context, id Identity, req SettleRequest) (SettleResponse, error) {
+	res, err := e.backend.Claim(ctx, req.ReservationID, id.TenantID, id.PrincipalID)
+	if err != nil {
+		return settleBackendError(err)
+	}
+	usage, unknownExposure, conflict := resolveSettleUsage(res, req)
+	if conflict {
+		if e.opts.QuotaSettler != nil && !res.QuotaSettled {
+			if qerr := e.opts.QuotaSettler(ctx, res, req, nil, true); qerr != nil {
+				return SettleResponse{
+					Settled:         false,
+					UnknownExposure: true,
+					Code:            "QUOTA_SETTLE_FAILED",
+					Message:         qerr.Error(),
+				}, qerr
+			}
+		}
+		return SettleResponse{
+			Settled:         false,
+			UnknownExposure: true,
+			Code:            "USAGE_CONFLICT",
+			Message:         "observed_usage conflicts with response_body usage",
+		}, fmt.Errorf("%w: observed_usage conflicts with response_body usage", ErrInvalidRequest)
+	}
+	hookDecision, resp, err := e.executeSettleCallbacks(ctx, &res, req, usage, unknownExposure)
+	if err != nil {
+		return resp, err
+	}
+	return SettleResponse{
+		Settled:         true,
+		LedgerRecordID:  res.LedgerRecordID,
+		HookDecision:    hookDecision,
+		UnknownExposure: unknownExposure,
+	}, nil
+}
+
+func (e *Engine) executeSettleCallbacks(ctx context.Context, res *Reservation, req SettleRequest, usage *ObservedUsage, unknownExposure bool) (string, SettleResponse, error) {
+	hookDecision := res.ResponseHookDecision
+	if hookDecision == "" {
+		hookDecision = res.RequestHookDecision
+	}
+	if e.opts.ResponseHookEvaluator != nil && (res.ResponseHookDecision == "" || res.ResponseHookDecision == "error") {
+		ho, herr := e.opts.ResponseHookEvaluator(ctx, *res, req)
 		if herr != nil {
 			hookDecision = "error"
 		} else if ho.Decision != "" {
 			hookDecision = ho.Decision
 		}
+		res.ResponseHookDecision = hookDecision
 	}
 
-	if e.opts.QuotaSettler != nil {
-		if err := e.opts.QuotaSettler(ctx, res, req, usage, unknownExposure); err != nil {
-			return SettleResponse{
+	if e.opts.QuotaSettler != nil && !res.QuotaSettled {
+		if err := e.opts.QuotaSettler(ctx, *res, req, usage, unknownExposure); err != nil {
+			return hookDecision, SettleResponse{
 				Settled:         false,
 				HookDecision:    hookDecision,
 				UnknownExposure: unknownExposure,
@@ -2002,13 +2493,13 @@ func (e *Engine) Settle(ctx context.Context, id Identity, req SettleRequest) (Se
 				Message:         err.Error(),
 			}, err
 		}
+		res.QuotaSettled = true
 	}
 
-	var ledgerID string
-	if e.opts.LedgerRecorder != nil {
-		id, err := e.opts.LedgerRecorder(ctx, res, req, usage, unknownExposure)
+	if e.opts.LedgerRecorder != nil && res.LedgerRecordID == "" {
+		ledgerID, err := e.opts.LedgerRecorder(ctx, *res, req, usage, unknownExposure)
 		if err != nil {
-			return SettleResponse{
+			return hookDecision, SettleResponse{
 				Settled:         false,
 				HookDecision:    hookDecision,
 				UnknownExposure: unknownExposure,
@@ -2016,15 +2507,21 @@ func (e *Engine) Settle(ctx context.Context, id Identity, req SettleRequest) (Se
 				Message:         err.Error(),
 			}, err
 		}
-		ledgerID = id
+		res.LedgerRecordID = ledgerID
 	}
+	return hookDecision, SettleResponse{}, nil
+}
 
-	return SettleResponse{
-		Settled:         true,
-		LedgerRecordID:  ledgerID,
-		HookDecision:    hookDecision,
-		UnknownExposure: unknownExposure,
-	}, nil
+func (e *Engine) abortSettleLease(ctx context.Context, leaseBackend SettleLeaseBackend, id, tenant, principal, leaseToken string, progress Reservation) {
+	abortCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := leaseBackend.AbortSettleLease(abortCtx, id, tenant, principal, leaseToken, progress); err != nil {
+		slog.Warn("egress callout abort settle lease failed",
+			"reservation_id", id,
+			"tenant_id", tenant,
+			"error", err,
+		)
+	}
 }
 
 func usagesConflict(a, b *ObservedUsage) bool {

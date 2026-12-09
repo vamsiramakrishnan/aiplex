@@ -98,7 +98,7 @@ func TestEveryRevisionedWriteDeclaresItsIfMatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, op := range operations {
-		if (op.Method == "put" || op.Method == "delete") && op.IfMatch == "" {
+		if (op.Method == "put" || op.Method == "delete") && !op.NoIfMatch && op.IfMatch == "" {
 			t.Errorf("%s is a %s and declares no If-Match semantics", op.ID, op.Method)
 		}
 		if op.IfMatch != "" && op.IfMatch != ifMatchCreateOrReplace && op.IfMatch != ifMatchRequired {
@@ -290,4 +290,81 @@ func pathMatches(pattern, path string) bool {
 		}
 	}
 	return true
+}
+
+func TestWave4ContractInvariants(t *testing.T) {
+	doc, err := build("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	schemas := parsed["components"].(map[string]any)["schemas"].(map[string]any)
+	for _, name := range []string{"AccessPoint", "Budget"} {
+		b, _ := json.Marshal(schemas[name])
+		s := string(b)
+		if strings.Contains(s, `"$ref"`) || strings.Contains(s, `"oneOf"`) || strings.Contains(s, `"anyOf"`) {
+			t.Fatalf("%s schema must stay inline without $ref/oneOf/anyOf for downstream codegen", name)
+		}
+	}
+	paths := parsed["paths"].(map[string]any)
+	assertHasQueryParam(t, paths, "/api/v1/budgets/{id}/status", "get", "model")
+	assertHasHeaderParam(t, paths, "/api/v1/runs/{run_id}/redrive", "post", "Idempotency-Key")
+	assertHasHeaderParam(t, paths, "/api/v1/runs/{run_id}/cancel", "post", "Idempotency-Key")
+	assertHasHeaderParam(t, paths, "/api/v1/runs/{run_id}/compact", "post", "Idempotency-Key")
+	assertHasPathParams(t, paths, "/ap/{apid}/a2a/{agent}", "post", []string{"apid", "agent"})
+	assertHasPathParams(t, paths, "/api/v1/budgets/override-groups/{group}/adjustments/{adj_id}", "delete", []string{"group", "adj_id"})
+	exportOp := paths["/api/v1/audit/export"].(map[string]any)["get"].(map[string]any)
+	resp200 := exportOp["responses"].(map[string]any)["200"].(map[string]any)
+	content := resp200["content"].(map[string]any)
+	if content["application/x-ndjson"] == nil {
+		t.Fatalf("exportAuditEvents must declare application/x-ndjson content, got %+v", content)
+	}
+}
+
+func assertHasQueryParam(t *testing.T, paths map[string]any, path, method, name string) {
+	t.Helper()
+	op := paths[path].(map[string]any)[method].(map[string]any)
+	for _, p := range op["parameters"].([]any) {
+		m := p.(map[string]any)
+		if m["in"] == "query" && m["name"] == name {
+			return
+		}
+	}
+	t.Fatalf("%s %s missing query param %s", method, path, name)
+}
+
+func assertHasHeaderParam(t *testing.T, paths map[string]any, path, method, name string) {
+	t.Helper()
+	op := paths[path].(map[string]any)[method].(map[string]any)
+	for _, p := range op["parameters"].([]any) {
+		m := p.(map[string]any)
+		if m["in"] == "header" && m["name"] == name {
+			return
+		}
+	}
+	t.Fatalf("%s %s missing header param %s", method, path, name)
+}
+
+func assertHasPathParams(t *testing.T, paths map[string]any, path, method string, want []string) {
+	t.Helper()
+	op := paths[path].(map[string]any)[method].(map[string]any)
+	found := map[string]bool{}
+	for _, p := range op["parameters"].([]any) {
+		m := p.(map[string]any)
+		if m["in"] == "path" {
+			found[m["name"].(string)] = true
+		}
+	}
+	for _, w := range want {
+		if !found[w] {
+			t.Fatalf("%s %s missing path param %s (found=%v)", method, path, w, found)
+		}
+	}
 }

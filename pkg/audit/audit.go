@@ -147,8 +147,10 @@ func (f Filter) Matches(e Event) bool {
 			!strings.Contains(strings.ToLower(e.Path), q) &&
 			!strings.Contains(strings.ToLower(e.Action), q) &&
 			!strings.Contains(strings.ToLower(e.PrincipalID), q) &&
+			!strings.Contains(strings.ToLower(e.ActorID), q) &&
 			!strings.Contains(strings.ToLower(e.RequestID), q) &&
-			!strings.Contains(strings.ToLower(e.TraceID), q) {
+			!strings.Contains(strings.ToLower(e.TraceID), q) &&
+			!strings.Contains(strings.ToLower(e.Summary), q) {
 			return false
 		}
 	}
@@ -173,6 +175,10 @@ func Less(a, b Event) bool {
 
 // MaxExportEvents bounds a single audit NDJSON export response.
 const MaxExportEvents = 10_000
+
+// MaxExportPages bounds the number of store pages one NDJSON export scans so
+// sparse filtered queries cannot spin unboundedly.
+const MaxExportPages = 200
 
 const (
 	ExportStatusComplete  = "complete"
@@ -219,26 +225,29 @@ func WriteExportNDJSON(ctx context.Context, store Store, tenant string, f Filter
 }
 
 func writeExportNDJSONWithCap(ctx context.Context, store Store, tenant string, f Filter, firstPage Page, w io.Writer, maxEvents int) (int, error) {
+	return writeExportNDJSONWithLimits(ctx, store, tenant, f, firstPage, w, maxEvents, MaxExportPages)
+}
+
+func writeExportNDJSONWithLimits(ctx context.Context, store Store, tenant string, f Filter, firstPage Page, w io.Writer, maxEvents, maxPages int) (int, error) {
 	enc := json.NewEncoder(w)
 	if maxEvents <= 0 {
 		maxEvents = MaxExportEvents
 	}
+	if maxPages <= 0 {
+		maxPages = MaxExportPages
+	}
 	f.Limit = MaxLimit
 	written := 0
+	pages := 1
 	page := firstPage
 	for {
 		for i, ev := range page.Events {
 			if written >= maxEvents {
-				nextCursor := EncodeCursor(page.Events[i-1])
-				if i == 0 {
-					nextCursor = f.Cursor
+				nextCursor := f.Cursor
+				if i > 0 {
+					nextCursor = EncodeCursor(page.Events[i-1])
 				}
-				_ = enc.Encode(ExportTrailer{
-					ExportStatus: ExportStatusTruncated,
-					Events:       written,
-					NextCursor:   nextCursor,
-				})
-				return written, nil
+				return written, enc.Encode(ExportTrailer{ExportStatus: ExportStatusTruncated, Events: written, NextCursor: nextCursor})
 			}
 			if err := enc.Encode(ev); err != nil {
 				return written, err
@@ -246,43 +255,23 @@ func writeExportNDJSONWithCap(ctx context.Context, store Store, tenant string, f
 			written++
 		}
 		if page.NextCursor == "" {
-			if err := enc.Encode(ExportTrailer{
-				ExportStatus: ExportStatusComplete,
-				Events:       written,
-			}); err != nil {
-				return written, err
-			}
-			return written, nil
+			return written, enc.Encode(ExportTrailer{ExportStatus: ExportStatusComplete, Events: written})
 		}
-		if written >= maxEvents {
-			_ = enc.Encode(ExportTrailer{
-				ExportStatus: ExportStatusTruncated,
-				Events:       written,
-				NextCursor:   page.NextCursor,
-			})
-			return written, nil
+		if written >= maxEvents || pages >= maxPages {
+			return written, enc.Encode(ExportTrailer{ExportStatus: ExportStatusTruncated, Events: written, NextCursor: page.NextCursor})
 		}
 		f.Cursor = page.NextCursor
 		if store == nil {
-			_ = enc.Encode(ExportTrailer{
-				ExportStatus: ExportStatusError,
-				Events:       written,
-				NextCursor:   f.Cursor,
-				Error:        "audit store read failed",
-			})
+			_ = enc.Encode(ExportTrailer{ExportStatus: ExportStatusError, Events: written, NextCursor: f.Cursor, Error: "audit store read failed"})
 			return written, ErrStoreUnavailable
 		}
 		var err error
 		page, err = store.List(ctx, tenant, f)
 		if err != nil {
-			_ = enc.Encode(ExportTrailer{
-				ExportStatus: ExportStatusError,
-				Events:       written,
-				NextCursor:   f.Cursor,
-				Error:        "audit store read failed",
-			})
+			_ = enc.Encode(ExportTrailer{ExportStatus: ExportStatusError, Events: written, NextCursor: f.Cursor, Error: "audit store read failed"})
 			return written, err
 		}
+		pages++
 	}
 }
 
@@ -319,9 +308,7 @@ func (s *MemoryStore) Append(ctx context.Context, e Event) error {
 	if e.TenantID == "" {
 		e.TenantID = PlatformAuditTenant
 	}
-	if len(e.Summary) > MaxSummaryLength {
-		e.Summary = e.Summary[:MaxSummaryLength]
-	}
+	e.Summary = truncateRunes(e.Summary, MaxSummaryLength)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -402,13 +389,72 @@ var actionOnlyRoutes = map[string]string{
 // resource kind, optional resource identifier, and action verb. Data-plane
 // invocations (/ap/*, /otlp/*) return skip=true because they are recorded in
 // the usage ledger instead of the control-plane audit log.
+type auditRouteRule struct {
+	prefix string
+	kind   string
+}
+
+var mutationRules = []auditRouteRule{
+	{"/api/v1/access-points", "access_point"},
+	{"/api/v1/tenants", "tenant"},
+	{"/api/v1/budgets", "budget"},
+	{"/api/v1/fleet/rings", "fleet-ring"},
+	{"/api/v1/fleet/rollouts", "fleet-rollout"},
+	{"/api/v1/fleet/devices", "fleet-device"},
+	{"/api/v1/alerts/webhooks", "alert_webhook"},
+	{"/api/v1/llm/surfaces", "model_surface"},
+	{"/api/v1/llm/routes", "llm_route"},
+	{"/api/v1/llm/providers", "llm_provider"},
+	{"/api/v1/llm/usage", "llm_usage"},
+	{"/api/v1/mcp/connections", "tool_connection"},
+	{"/api/v1/a2a/connections", "agent_connection"},
+	{"/api/v1/a2a/delegations", "delegation"},
+	{"/api/v1/a2a/shared", "shared_agent"},
+	{"/api/v1/clients/registrations", "client_registration"},
+	{"/api/v1/clients/destinations", "client_destination"},
+	{"/api/v1/hooks/policies", "hook_policy"},
+	{"/api/v1/policies", "access_policy"},
+	{"/api/v1/usage/prices", "model_price"},
+	{"/api/v1/usage/price-catalog", "price_catalog"},
+	{"/api/v1/usage/backfill", "usage_backfill"},
+	{"/api/v1/usage/records", "usage_feedback"},
+	{"/api/v1/quota/loans", "quota_loan"},
+	{"/api/v1/quota/reconciliations", "quota_reconciliation"},
+	{"/api/v1/quota/policy", "quota_policy"},
+	{"/api/v1/quota", "quota"},
+	{"/api/v1/iam/role-bindings", "role_binding"},
+	{"/api/v1/iam/native/bindings", "native_governance_binding"},
+	{"/api/v1/iam/native/plans", "native_governance_plan"},
+	{"/api/v1/iam/validate-principal", "iam_validation"},
+	{"/api/v1/identity/user-providers", "user_identity_provider"},
+	{"/api/v1/identity/oauth-profiles", "oauth_profile"},
+	{"/api/v1/identity/discover", "oidc_discovery"},
+	{"/api/v1/agents/identities", "agent_identity"},
+	{"/api/v1/agents", "agent"},
+	{"/api/v1/network/profiles", "network_profile"},
+	{"/api/v1/network/deployment-intents", "deployment_intent"},
+	{"/api/v1/network/plans", "deployment_plan"},
+	{"/api/v1/network/deployment-providers", "deployment_provider"},
+	{"/api/v1/integrations/mdm", "mdm_bundle"},
+	{"/api/v1/integrations/envoylite", "envoylite_bundle"},
+	{"/api/v1/runs", "execution_run"},
+	{"/api/v1/instances", "instance"},
+	{"/api/v1/skills/invocations", "skill_invocation"},
+	{"/api/v1/skills", "skill"},
+	{"/api/v1/dashboard/denials", "policy_denial"},
+	{"/auth/consent", "consent"},
+	{"/auth/users", "user_scopes"},
+	{"/auth/token-hook", "token_hook"},
+}
+
 func ClassifyMutation(method, path string) (resourceKind, resourceID, action string, skip bool) {
 	if strings.HasPrefix(path, "/ap/") || strings.HasPrefix(path, "/otlp/") || path == "/internal/tape/events" || path == "/internal/policy-denials" || path == "/internal/envoy/authorize" {
 		return "", "", "", true
 	}
 
-	// Fleet receipts are high-volume device evidence, not control-plane changes.
-	if path == "/api/v1/fleet/receipts" {
+	// Fleet receipts and inference egress callouts are high-volume data-plane
+	// evidence/authorization calls, not control-plane changes.
+	if path == "/api/v1/fleet/receipts" || path == "/api/v1/egress/evaluate" || path == "/api/v1/egress/settle" {
 		return "", "", "", true
 	}
 
@@ -425,61 +471,7 @@ func ClassifyMutation(method, path string) (resourceKind, resourceID, action str
 		action = strings.ToLower(method)
 	}
 
-	type routeRule struct {
-		prefix string
-		kind   string
-	}
-	rules := []routeRule{
-		{"/api/v1/access-points", "access_point"},
-		{"/api/v1/tenants", "tenant"},
-		{"/api/v1/budgets", "budget"},
-		{"/api/v1/fleet/rings", "fleet-ring"},
-		{"/api/v1/fleet/rollouts", "fleet-rollout"},
-		{"/api/v1/fleet/devices", "fleet-device"},
-		{"/api/v1/alerts/webhooks", "alert_webhook"},
-		{"/api/v1/llm/surfaces", "model_surface"},
-		{"/api/v1/llm/routes", "llm_route"},
-		{"/api/v1/llm/providers", "llm_provider"},
-		{"/api/v1/llm/usage", "llm_usage"},
-		{"/api/v1/mcp/connections", "tool_connection"},
-		{"/api/v1/a2a/connections", "agent_connection"},
-		{"/api/v1/a2a/delegations", "delegation"},
-		{"/api/v1/clients/registrations", "client_registration"},
-		{"/api/v1/clients/destinations", "client_destination"},
-		{"/api/v1/hooks/policies", "hook_policy"},
-		{"/api/v1/policies", "access_policy"},
-		{"/api/v1/usage/prices", "model_price"},
-		{"/api/v1/usage/price-catalog", "price_catalog"},
-		{"/api/v1/usage/backfill", "usage_backfill"},
-		{"/api/v1/usage/records", "usage_feedback"},
-		{"/api/v1/quota/loans", "quota_loan"},
-		{"/api/v1/quota/reconciliations", "quota_reconciliation"},
-		{"/api/v1/quota/policy", "quota_policy"},
-		{"/api/v1/quota", "quota"},
-		{"/api/v1/iam/role-bindings", "role_binding"},
-		{"/api/v1/iam/native/bindings", "native_governance_binding"},
-		{"/api/v1/iam/native/plans", "native_governance_plan"},
-		{"/api/v1/iam/validate-principal", "iam_validation"},
-		{"/api/v1/identity/user-providers", "user_identity_provider"},
-		{"/api/v1/identity/discover", "oidc_discovery"},
-		{"/api/v1/agents/identities", "agent_identity"},
-		{"/api/v1/agents", "agent"},
-		{"/api/v1/network/profiles", "network_profile"},
-		{"/api/v1/network/deployment-intents", "deployment_intent"},
-		{"/api/v1/network/plans", "deployment_plan"},
-		{"/api/v1/network/deployment-providers", "deployment_provider"},
-		{"/api/v1/integrations/mdm", "mdm_bundle"},
-		{"/api/v1/integrations/envoylite", "envoylite_bundle"},
-		{"/api/v1/runs", "execution_run"},
-		{"/api/v1/instances", "instance"},
-		{"/api/v1/skills/invocations", "skill_invocation"},
-		{"/api/v1/dashboard/denials", "policy_denial"},
-		{"/auth/consent", "consent"},
-		{"/auth/users", "user_scopes"},
-		{"/auth/token-hook", "token_hook"},
-	}
-
-	for _, r := range rules {
+	for _, r := range mutationRules {
 		if path == r.prefix || strings.HasPrefix(path, r.prefix+"/") {
 			resourceKind = r.kind
 			if verb, ok := actionOnlyRoutes[path]; ok {
@@ -518,4 +510,18 @@ func ClassifyMutation(method, path string) (resourceKind, resourceID, action str
 	}
 
 	return "other", "", action, false
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 || len(s) <= maxRunes {
+		return s
+	}
+	count := 0
+	for i := range s {
+		if count == maxRunes {
+			return s[:i]
+		}
+		count++
+	}
+	return s
 }

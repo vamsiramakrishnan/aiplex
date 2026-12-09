@@ -95,8 +95,8 @@ func TestIAMApplyCreatesUpdatesAndChecksRevision(t *testing.T) {
 	// An existing id: replaced at the stored revision; explicit empty scopes are sent.
 	calls = nil
 	out, err = runSP(t, "id: rb-1\ngroup: eng\nrole: admin\nscopes: []\n", iamCmd(), "role-bindings", "apply", "-f", "-")
-	if err != nil || !strings.Contains(out, "Updated role binding rb-1 (revision 4)") {
-		t.Fatalf("update: %v\n%s", err, out)
+	if err != nil || !strings.Contains(out, "Replaced role binding rb-1 (revision 4)") || strings.Contains(out, "Updated") {
+		t.Fatalf("replace: %v\n%s", err, out)
 	}
 	if c := last(); c.method != "PUT" || c.ifMatch != "3" || !strings.Contains(c.body, `"scopes":[]`) || !strings.Contains(c.body, `"provider":""`) {
 		t.Fatalf("update request: %+v", c)

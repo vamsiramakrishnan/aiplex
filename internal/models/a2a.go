@@ -38,6 +38,8 @@ type Delegation struct {
 	// proof of a live invocation or its authorization.
 	ReportedBy       string     `json:"reported_by,omitempty"`
 	ReportedAt       time.Time  `json:"reported_at"`
+	UpdatedBy        string     `json:"updated_by,omitempty"`
+	UpdatedAt        *time.Time `json:"updated_at,omitempty"`
 	ID               string     `json:"id"`
 	CallerAgentID    string     `json:"caller_agent_id"`
 	CalleeAgentID    string     `json:"callee_agent_id"`

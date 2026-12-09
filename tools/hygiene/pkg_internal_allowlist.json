@@ -1,24 +1,3 @@
 {
-  "allowlist": [
-    {
-      "path": "pkg/clientplex/render.go",
-      "import": "github.com/vamsiramakrishnan/aiplex/internal/harness/fragment",
-      "reason": "Client config rendering shares deterministic JSON fragment preservation with internal harness helpers"
-    },
-    {
-      "path": "pkg/mdm/enrollment.go",
-      "import": "github.com/vamsiramakrishnan/aiplex/internal/cliconfig",
-      "reason": "MDM enrollment writes CLI context configuration through shared client config helpers"
-    },
-    {
-      "path": "pkg/mdm/launchers.go",
-      "import": "github.com/vamsiramakrishnan/aiplex/internal/harness/fragment",
-      "reason": "MDM launcher rendering shares JSON fragment merging with internal harness helpers"
-    },
-    {
-      "path": "pkg/mdm/mdm.go",
-      "import": "github.com/vamsiramakrishnan/aiplex/internal/cliconfig",
-      "reason": "MDM state management shares CLI context path and config resolution with internal/cliconfig"
-    }
-  ]
+  "allowlist": []
 }

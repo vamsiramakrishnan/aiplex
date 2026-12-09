@@ -24,6 +24,8 @@ type AccessPointRoutingView struct {
 type RoutedModelView struct {
 	Name     string              `json:"name"`
 	Strategy string              `json:"strategy"`
+	Bridge   string              `json:"bridge,omitempty"`
+	Affinity *routing.Affinity   `json:"affinity,omitempty"`
 	Backends []RoutedBackendView `json:"backends"`
 	Cache    *routing.Cache      `json:"cache,omitempty"`
 }
@@ -32,6 +34,7 @@ type RoutedModelView struct {
 type RoutedBackendView struct {
 	SurfaceRef  string               `json:"surface_ref"`
 	NativeModel string               `json:"native_model"`
+	Bridge      string               `json:"bridge,omitempty"`
 	Weight      int                  `json:"weight"`
 	Priority    int                  `json:"priority"`
 	Breaker     routing.BreakerState `json:"breaker"`
@@ -65,9 +68,28 @@ func (h *ConnectedHandler) AccessPointRouting(w http.ResponseWriter, r *http.Req
 		if !m.routed() {
 			continue
 		}
-		model := RoutedModelView{Name: m.Name, Strategy: m.Routing.Effective().Strategy, Backends: []RoutedBackendView{}, Cache: m.Cache}
+		var affinity *routing.Affinity
+		if m.Routing != nil && m.Routing.Affinity != nil {
+			cp := *m.Routing.Affinity
+			affinity = &cp
+		}
+		model := RoutedModelView{
+			Name:     m.Name,
+			Strategy: m.Routing.Effective().Strategy,
+			Bridge:   m.Bridge,
+			Affinity: affinity,
+			Backends: []RoutedBackendView{},
+			Cache:    m.Cache,
+		}
 		for _, b := range m.allBackends() {
-			model.Backends = append(model.Backends, RoutedBackendView{SurfaceRef: b.SurfaceRef, NativeModel: b.NativeModel, Weight: b.EffectiveWeight(), Priority: b.Priority, Breaker: breakers.State(routing.BreakerKey(tenant, ap.ID, m.Name, b))})
+			model.Backends = append(model.Backends, RoutedBackendView{
+				SurfaceRef:  b.SurfaceRef,
+				NativeModel: b.NativeModel,
+				Bridge:      b.Bridge,
+				Weight:      b.EffectiveWeight(),
+				Priority:    b.Priority,
+				Breaker:     breakers.State(routing.BreakerKey(tenant, ap.ID, m.Name, b)),
+			})
 		}
 		cached = cached || m.Cache != nil
 		view.Models = append(view.Models, model)

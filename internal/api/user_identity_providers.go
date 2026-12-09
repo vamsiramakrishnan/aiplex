@@ -1,9 +1,11 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -25,11 +27,17 @@ type UserIdentityProviderHandler struct {
 	PublicURL string
 	// LiveEnabled reports whether providers authenticate live requests.
 	LiveEnabled bool
+	// LiveForTenant optionally narrows LiveEnabled to tenants allowed to authenticate live requests.
+	LiveForTenant func(context.Context, string) bool
 	// ValidateJWKS optionally checks a JWKS URL against outbound policy at write time.
 	ValidateJWKS func(string) error
 	// Bindings are the tenant's agent identity bindings, consulted for overlap
 	// at write time and in dry-runs (nil = not checked).
 	Bindings *agentfederation.Store
+	// StaticSources are statically configured identity sources, consulted for
+	// issuer/audience overlap (H17) because static sources take precedence over
+	// federated providers on live traffic.
+	StaticSources []auth.IdentitySource
 	// Directories resolve and cache directory group views (nil = directory
 	// lookups unavailable; providers with a directory then report groups as unavailable).
 	Directories *auth.UserDirectories
@@ -37,6 +45,27 @@ type UserIdentityProviderHandler struct {
 	SecretName func(tenant, ref string) string
 	// Now is the clock used for invalidation watermarks (default time.Now).
 	Now func() time.Time
+}
+
+func (h *UserIdentityProviderHandler) liveForTenant(ctx context.Context, tenant string) bool {
+	if h.LiveForTenant != nil {
+		return tenant != "" && h.LiveForTenant(ctx, tenant)
+	}
+	return h.LiveEnabled
+}
+
+func (h *UserIdentityProviderHandler) liveForRequest(r *http.Request) bool {
+	if h.LiveForTenant == nil {
+		return h.LiveEnabled
+	}
+	if h.Tenant == nil {
+		return false
+	}
+	tenant, err := h.Tenant(r)
+	if err != nil || tenant == "" {
+		return false
+	}
+	return h.LiveForTenant(r.Context(), tenant)
 }
 
 // Mount registers the routes under /api/v1. Writes require the admin role;
@@ -60,7 +89,15 @@ type userPresetCatalog struct {
 
 // Presets GET /api/v1/identity/user-provider-presets
 func (h *UserIdentityProviderHandler) Presets(w http.ResponseWriter, r *http.Request) {
-	JSON(w, http.StatusOK, userPresetCatalog{Presets: userfederation.Catalog(), LiveEnabled: h.LiveEnabled})
+	JSON(w, http.StatusOK, userPresetCatalog{Presets: userfederation.Catalog(), LiveEnabled: h.liveForRequest(r)})
+}
+
+// ShadowedSourceView describes a statically configured identity source that
+// takes dispatch precedence over a federated user provider for overlapping tokens.
+type ShadowedSourceView struct {
+	Issuer   string `json:"issuer"`
+	Audience string `json:"audience,omitempty"`
+	PoolID   string `json:"pool_id"`
 }
 
 // UserProviderView is the API representation of a provider with the identity
@@ -70,6 +107,9 @@ type UserProviderView struct {
 	// PrincipalPool is the pool ID to scope role bindings to; principal IDs are
 	// CanonicalPrincipalID(issuer, principal_pool, subject).
 	PrincipalPool string `json:"principal_pool"`
+	// ShadowedBy is populated when a static identity source matches the
+	// provider's issuer and audience and therefore intercepts live tokens first.
+	ShadowedBy *ShadowedSourceView `json:"shadowed_by,omitempty"`
 	// Warnings are returned on writes that succeeded with an acknowledged risk.
 	Warnings []string `json:"warnings,omitempty"`
 }
@@ -89,8 +129,34 @@ func overlapCheck(agent *agentfederation.Binding, user *userfederation.Provider,
 	return agentfederation.Check{Name: auth.CheckFederationOverlap, Status: agentfederation.StatusFail, Reason: reason}
 }
 
+func (h *UserIdentityProviderHandler) staticOverlap(p userfederation.Provider) *ShadowedSourceView {
+	for _, src := range h.StaticSources {
+		if src.Issuer == p.Issuer && (src.Audience == "" || p.Audience == "" || src.Audience == p.Audience) {
+			return &ShadowedSourceView{Issuer: src.Issuer, Audience: src.Audience, PoolID: src.PoolID}
+		}
+	}
+	return nil
+}
+
+func validUserProviderPoolID(tenant, poolID string) error {
+	if poolID == "" {
+		return nil
+	}
+	if strings.HasPrefix(poolID, "agent-federation/") {
+		return fmt.Errorf("pool_id must not use reserved agent-federation/ prefix")
+	}
+	if strings.HasPrefix(poolID, "user-federation/") && poolID != auth.UserFederationPoolID(tenant) {
+		return fmt.Errorf("pool_id must not spoof another tenant's user-federation/ prefix")
+	}
+	return nil
+}
+
 func (h *UserIdentityProviderHandler) view(tenant string, p userfederation.Provider) UserProviderView {
-	return UserProviderView{Provider: p, PrincipalPool: auth.UserFederationPoolID(tenant)}
+	return UserProviderView{
+		Provider:      p,
+		PrincipalPool: auth.EffectiveUserFederationPoolID(tenant, p),
+		ShadowedBy:    h.staticOverlap(p),
+	}
 }
 
 func (h *UserIdentityProviderHandler) tenant(w http.ResponseWriter, r *http.Request) (string, bool) {
@@ -175,11 +241,28 @@ func (h *UserIdentityProviderHandler) Put(w http.ResponseWriter, r *http.Request
 		Error(w, r, 400, "INVALID_PROVIDER", err.Error())
 		return
 	}
+	if err := validUserProviderPoolID(tenant, provider.PoolID); err != nil {
+		Error(w, r, 400, "INVALID_PROVIDER", err.Error())
+		return
+	}
 	if h.ValidateJWKS != nil {
 		if err := h.ValidateJWKS(provider.JWKSURL); err != nil {
 			Error(w, r, 400, "INVALID_PROVIDER", "JWKS URL rejected by outbound endpoint policy: "+err.Error())
 			return
 		}
+	}
+	shadowed := h.staticOverlap(provider)
+	if shadowed != nil && !req.AcknowledgeOverlap {
+		JSON(w, http.StatusConflict, models.APIError{
+			Code:      "OVERLAPS_STATIC_SOURCE",
+			Message:   fmt.Sprintf("user identity provider issuer %q overlaps statically configured identity source (pool %q); static sources take precedence on live tokens", shadowed.Issuer, shadowed.PoolID),
+			RequestID: GetRequestID(r.Context()),
+			Details: map[string]any{
+				"shadowed_by":      shadowed,
+				"acknowledge_with": "acknowledge_overlap",
+			},
+		})
+		return
 	}
 	overlap, err := auth.ProviderOverlap(r.Context(), h.Bindings, tenant, provider)
 	if err != nil {
@@ -203,6 +286,9 @@ func (h *UserIdentityProviderHandler) Put(w http.ResponseWriter, r *http.Request
 	view := h.view(tenant, saved)
 	if overlap != nil {
 		view.Warnings = append(view.Warnings, "acknowledged overlap: "+overlap.Error())
+	}
+	if shadowed != nil {
+		view.Warnings = append(view.Warnings, fmt.Sprintf("acknowledged static source overlap: live tokens matching issuer %q are intercepted by static source pool %q", shadowed.Issuer, shadowed.PoolID))
 	}
 	JSON(w, status, view)
 }
@@ -291,7 +377,7 @@ func (h *UserIdentityProviderHandler) Plan(w http.ResponseWriter, r *http.Reques
 		h.providerError(w, r, err)
 		return
 	}
-	pc := userfederation.PlanContext{APIBaseURL: h.PublicURL, PrincipalPool: auth.UserFederationPoolID(tenant), FederationEnabled: h.LiveEnabled}
+	pc := userfederation.PlanContext{APIBaseURL: h.PublicURL, PrincipalPool: auth.EffectiveUserFederationPoolID(tenant, p), FederationEnabled: h.liveForTenant(r.Context(), tenant)}
 	if h.SecretName != nil {
 		pc.SecretName = func(ref string) string { return h.SecretName(tenant, ref) }
 	}
@@ -319,10 +405,11 @@ type UserVerifyRequest struct {
 // UserVerifyResponse never contains the token.
 type UserVerifyResponse struct {
 	*userfederation.Result
-	PrincipalID        string `json:"principal_id,omitempty"`
-	PrincipalPool      string `json:"principal_pool,omitempty"`
-	IsWorkforce        bool   `json:"is_workforce"`
-	LiveAuthentication bool   `json:"live_authentication"`
+	PrincipalID        string              `json:"principal_id,omitempty"`
+	PrincipalPool      string              `json:"principal_pool,omitempty"`
+	IsWorkforce        bool                `json:"is_workforce"`
+	LiveAuthentication bool                `json:"live_authentication"`
+	ShadowedBy         *ShadowedSourceView `json:"shadowed_by,omitempty"`
 }
 
 // Verify POST /api/v1/identity/user-providers/verify
@@ -352,12 +439,21 @@ func (h *UserIdentityProviderHandler) Verify(w http.ResponseWriter, r *http.Requ
 		result.Valid, result.GroupsAvailable, result.Groups, result.ClientID = false, false, nil, ""
 	}
 	req.Token = ""
-	response := UserVerifyResponse{Result: result, LiveAuthentication: h.LiveEnabled}
+	response := UserVerifyResponse{Result: result, LiveAuthentication: h.liveForTenant(r.Context(), tenant)}
 	if provider := result.MatchedProvider(); provider != nil {
-		pool := auth.UserFederationPoolID(tenant)
+		pool := auth.EffectiveUserFederationPoolID(tenant, *provider)
 		response.PrincipalID = auth.CanonicalPrincipalID(provider.Issuer, pool, result.VerifiedSubject())
 		response.PrincipalPool = pool
 		response.IsWorkforce = true
+		if shadowed := h.staticOverlap(*provider); shadowed != nil {
+			response.ShadowedBy = shadowed
+			result.Checks = append(result.Checks, agentfederation.Check{
+				Name:   "static_source_overlap",
+				Status: agentfederation.StatusFail,
+				Reason: fmt.Sprintf("provider issuer %q is shadowed by statically configured identity source (pool %q); live authentication verifies against the static source instead", shadowed.Issuer, shadowed.PoolID),
+			})
+			result.Valid = false
+		}
 	}
 	JSON(w, http.StatusOK, response)
 }

@@ -1,6 +1,7 @@
 package otlpingest
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 
@@ -50,45 +51,7 @@ func isRedactedSkillPlaceholder(s string) bool {
 func claudeEvent(name string, a attrSet) (*event, string) {
 	switch name {
 	case "api_request":
-		extra := map[string]string{
-			"query_source": a.str("query_source"),
-			"speed":        a.str("speed"),
-			"effort":       a.str("effort"),
-		}
-		skillName := boundedText(a.str("skill.name", "gen_ai.skill.name"), usageledger.MaxTextLength)
-		if skillName != "" {
-			extra["skill_name"] = skillName
-		}
-		ev := &event{
-			name: name, skillName: skillName, model: a.str("model"), status: usageledger.StatusOK,
-			session: a.str("session.id"), sequence: a.str("event.sequence"), promptID: a.str("prompt.id"),
-			requestID: a.str("request_id"), clientReq: a.str("client_request_id"), extra: extra,
-		}
-		ev.latencyMS = optionalNonNeg(a, "duration_ms")
-		var bad bool
-		counter := func(keys ...string) *int64 {
-			p, valid := a.tokenCounter(keys...)
-			bad = bad || !valid
-			return p
-		}
-		inP := counter("input_tokens")
-		outP := counter("output_tokens")
-		crP := counter("cache_read_tokens")
-		ccP := counter("cache_creation_tokens")
-		if bad {
-			return nil, "invalid token count"
-		}
-		u := &usageledger.Usage{OutputTokens: outP, CacheReadTokens: crP, CacheWriteTokens: ccP}
-		// Claude Code's input_tokens excludes cache tokens; the ledger's is the
-		// total input. Without both cache counters the total is unknown, not
-		// input_tokens alone.
-		u.InputTokens = sumCounters(inP, crP, ccP)
-		u.TotalTokens = sumCounters(u.InputTokens, outP)
-		if u.Known() {
-			ev.usage = u
-		}
-		ev.cost = claudeCost(a)
-		return ev, ""
+		return claudeAPIRequest(name, a)
 	case "api_error":
 		ev := &event{name: name, model: a.str("model"), status: usageledger.StatusError, errClass: "upstream_error", session: a.str("session.id"),
 			sequence: a.str("event.sequence"), promptID: a.str("prompt.id"), requestID: a.str("request_id"), clientReq: a.str("client_request_id"),
@@ -178,53 +141,99 @@ func claudeEvent(name string, a attrSet) (*event, string) {
 		}
 		return ev, ""
 	case "tool_result":
-		toolName := strings.TrimSpace(a.str("tool_name", "gen_ai.tool.name"))
-		skillName := boundedText(a.str("skill.name", "skill_name", "gen_ai.skill.name"), usageledger.MaxTextLength)
-		if !strings.EqualFold(toolName, "Skill") || skillName == "" {
-			return nil, ""
-		}
-		resourceID := boundedText(a.str("skill.id", "gen_ai.skill.id", "resource_id"), usageledger.MaxTextLength)
-		if resourceID == "" {
-			resourceID = skillName
-		}
-		status, errClass, httpCode, ok := parseReportedStatus(a)
-		if !ok {
-			return nil, "invalid status"
-		}
-		if strings.EqualFold(strings.TrimSpace(a.str("success")), "false") && status == usageledger.StatusOK {
-			status, errClass = usageledger.StatusError, "tool_error"
-		}
-		extra := map[string]string{
-			"skill_event":      "activated",
-			"tool_name":        "Skill",
-			"trigger":          normalizeSkillTrigger(a.str("invocation_trigger", "skill.trigger", "gen_ai.skill.trigger", "trigger")),
-			"plugin_name":      a.str("plugin.name"),
-			"marketplace_name": a.str("marketplace.name"),
-		}
-		if isRedactedSkillPlaceholder(skillName) {
-			extra["redacted"] = "true"
-		}
-		ev := &event{
-			name:            name,
-			plane:           usageledger.PlaneSkills,
-			skillName:       skillName,
-			resourceID:      resourceID,
-			resourceVersion: boundedText(a.str("skill.version", "gen_ai.skill.version", "resource_version"), 128),
-			resourceDigest:  boundedText(a.str("skill.digest", "gen_ai.skill.digest", "resource_digest"), 128),
-			status:          status,
-			errClass:        errClass,
-			http:            httpCode,
-			session:         a.str("session.id"),
-			sequence:        a.str("event.sequence"),
-			promptID:        a.str("prompt.id"),
-			requestID:       a.str("request_id"),
-			clientReq:       a.str("client_request_id"),
-			extra:           extra,
-		}
-		ev.latencyMS = optionalNonNeg(a, "duration_ms")
-		return ev, ""
+		return claudeSkillToolResult(name, a)
 	}
 	return nil, ""
+}
+
+func claudeAPIRequest(name string, a attrSet) (*event, string) {
+	extra := map[string]string{
+		"query_source": a.str("query_source"),
+		"speed":        a.str("speed"),
+		"effort":       a.str("effort"),
+	}
+	skillName := boundedText(a.str("skill.name", "gen_ai.skill.name"), usageledger.MaxTextLength)
+	if skillName != "" {
+		extra["skill_name"] = skillName
+	}
+	ev := &event{
+		name: name, skillName: skillName, model: a.str("model"), status: usageledger.StatusOK,
+		session: a.str("session.id"), sequence: a.str("event.sequence"), promptID: a.str("prompt.id"),
+		requestID: a.str("request_id"), clientReq: a.str("client_request_id"), extra: extra,
+	}
+	ev.latencyMS = optionalNonNeg(a, "duration_ms")
+	var bad bool
+	counter := func(keys ...string) *int64 {
+		p, valid := a.tokenCounter(keys...)
+		bad = bad || !valid
+		return p
+	}
+	inP := counter("input_tokens")
+	outP := counter("output_tokens")
+	crP := counter("cache_read_tokens", "cache_read_input_tokens", "gen_ai.usage.cache_read.input_tokens", "gen_ai.usage.cache_read_input_tokens")
+	ccP := counter("cache_creation_tokens", "cache_creation_input_tokens", "cache_write_tokens", "cache_write_input_tokens", "gen_ai.usage.cache_creation.input_tokens", "gen_ai.usage.cache_creation_input_tokens", "gen_ai.usage.cache_write.input_tokens", "gen_ai.usage.cache_write_input_tokens")
+	if bad {
+		return nil, "invalid token count"
+	}
+	u := &usageledger.Usage{OutputTokens: outP, CacheReadTokens: crP, CacheWriteTokens: ccP}
+	// Claude Code's input_tokens excludes cache tokens; the ledger's is the
+	// total input. Without both cache counters the total is unknown, not
+	// input_tokens alone.
+	u.InputTokens = sumCounters(inP, crP, ccP)
+	u.TotalTokens = sumCounters(u.InputTokens, outP)
+	if u.Known() {
+		ev.usage = u
+	}
+	ev.cost = claudeCost(a)
+	return ev, ""
+}
+
+func claudeSkillToolResult(name string, a attrSet) (*event, string) {
+	toolName := strings.TrimSpace(a.str("tool_name", "gen_ai.tool.name"))
+	skillName := boundedText(a.str("skill.name", "skill_name", "gen_ai.skill.name"), usageledger.MaxTextLength)
+	if !strings.EqualFold(toolName, "Skill") || skillName == "" {
+		return nil, ""
+	}
+	resourceID := boundedText(a.str("skill.id", "gen_ai.skill.id", "resource_id"), usageledger.MaxTextLength)
+	if resourceID == "" {
+		resourceID = skillName
+	}
+	status, errClass, httpCode, ok := parseReportedStatus(a)
+	if !ok {
+		return nil, "invalid status"
+	}
+	if strings.EqualFold(strings.TrimSpace(a.str("success")), "false") && status == usageledger.StatusOK {
+		status, errClass = usageledger.StatusError, "tool_error"
+	}
+	extra := map[string]string{
+		"skill_event":      "activated",
+		"tool_name":        "Skill",
+		"trigger":          normalizeSkillTrigger(a.str("invocation_trigger", "skill.trigger", "gen_ai.skill.trigger", "trigger")),
+		"plugin_name":      a.str("plugin.name"),
+		"marketplace_name": a.str("marketplace.name"),
+	}
+	if isRedactedSkillPlaceholder(skillName) {
+		extra["redacted"] = "true"
+	}
+	ev := &event{
+		name:            name,
+		plane:           usageledger.PlaneSkills,
+		skillName:       skillName,
+		resourceID:      resourceID,
+		resourceVersion: boundedText(a.str("skill.version", "gen_ai.skill.version", "resource_version"), 128),
+		resourceDigest:  boundedText(a.str("skill.digest", "gen_ai.skill.digest", "resource_digest"), 128),
+		status:          status,
+		errClass:        errClass,
+		http:            httpCode,
+		session:         a.str("session.id"),
+		sequence:        a.str("event.sequence"),
+		promptID:        a.str("prompt.id"),
+		requestID:       a.str("request_id"),
+		clientReq:       a.str("client_request_id"),
+		extra:           extra,
+	}
+	ev.latencyMS = optionalNonNeg(a, "duration_ms")
+	return ev, ""
 }
 
 func claudeCost(a attrSet) usageledger.Cost {
@@ -293,7 +302,9 @@ func geminiEvent(name string, a attrSet) (*event, string) {
 		ev.latencyMS = optionalNonNeg(a, "duration_ms")
 		if code, ok := a.integer("status_code"); ok && code >= 100 && code <= 599 {
 			ev.http = int(code)
-			if code >= 400 {
+			if code == 429 {
+				ev.status, ev.errClass = usageledger.StatusError, "rate_limited"
+			} else if code >= 400 {
 				ev.status, ev.errClass = usageledger.StatusError, "upstream_error"
 			}
 		}
@@ -309,6 +320,9 @@ func geminiEvent(name string, a attrSet) (*event, string) {
 			CacheReadTokens: counter("cached_content_token_count"),
 			ReasoningTokens: counter("thoughts_token_count"),
 			TotalTokens:     counter("total_token_count"),
+			UnitUsage: usageledger.UnitUsage{
+				ToolUsePromptTokens: counter("tool_token_count", "tool_use_prompt_token_count"),
+			},
 		}
 		if bad {
 			return nil, "invalid token count"
@@ -422,9 +436,9 @@ func antigravityEvent(name string, a attrSet) (*event, string) {
 		u := &usageledger.Usage{
 			InputTokens:      counter("input_token_count", "input_tokens", "gen_ai.usage.input_tokens"),
 			OutputTokens:     counter("output_token_count", "output_tokens", "gen_ai.usage.output_tokens"),
-			CacheReadTokens:  counter("cached_content_token_count", "cache_read_tokens", "gen_ai.usage.cache_read_input_tokens"),
-			CacheWriteTokens: counter("cache_creation_tokens", "gen_ai.usage.cache_creation_input_tokens"),
-			ReasoningTokens:  counter("thoughts_token_count", "reasoning_tokens"),
+			CacheReadTokens:  counter("cached_content_token_count", "cache_read_tokens", "cache_read_input_tokens", "gen_ai.usage.cache_read_input_tokens", "gen_ai.usage.cache_read.input_tokens"),
+			CacheWriteTokens: counter("cache_creation_tokens", "cache_creation_input_tokens", "cache_write_tokens", "cache_write_input_tokens", "gen_ai.usage.cache_creation_input_tokens", "gen_ai.usage.cache_creation.input_tokens", "gen_ai.usage.cache_write.input_tokens", "gen_ai.usage.cache_write_input_tokens"),
+			ReasoningTokens:  counter("thoughts_token_count", "reasoning_tokens", "gen_ai.usage.reasoning.output_tokens", "gen_ai.usage.reasoning_tokens"),
 			TotalTokens:      counter("total_token_count", "total_tokens"),
 		}
 		if bad {
@@ -593,12 +607,17 @@ func customCost(a attrSet, microsKeys, usdKeys []string) usageledger.Cost {
 // Absent token counters remain nil (never fabricated as zero), and invalid or
 // negative counters fail closed.
 func customEvent(name string, spec EventSpec, a attrSet) (*event, string) {
+	plane := strings.ToLower(strings.TrimSpace(spec.Plane))
+	if plane != "" && !slices.Contains(usageledger.ValidPlanes, plane) {
+		return nil, "invalid plane"
+	}
 	status := strings.TrimSpace(spec.Status)
 	if status == "" {
 		status = usageledger.StatusOK
 	}
 	ev := &event{
 		name:      name,
+		plane:     plane,
 		model:     a.str(defaultKeys(spec.ModelKeys, "model", "gen_ai.response.model", "gen_ai.request.model")...),
 		status:    status,
 		errClass:  strings.TrimSpace(spec.ErrorClass),
@@ -609,6 +628,7 @@ func customEvent(name string, spec EventSpec, a attrSet) (*event, string) {
 		clientReq: a.str(defaultKeys(spec.ClientRequestIDKeys, "client_request_id")...),
 		extra:     map[string]string{},
 	}
+	applyCustomPlaneFields(ev, plane, spec, a)
 	for ledgerKey, attrKey := range spec.ExtraAttributes {
 		if strings.TrimSpace(ledgerKey) != "" && strings.TrimSpace(attrKey) != "" {
 			ev.extra[strings.TrimSpace(ledgerKey)] = a.str(strings.TrimSpace(attrKey))
@@ -626,6 +646,37 @@ func customEvent(name string, spec EventSpec, a attrSet) (*event, string) {
 			}
 		}
 	}
+	u, reason := customUsage(a, spec)
+	if reason != "" {
+		return nil, reason
+	}
+	ev.usage = u
+	ev.cost = customCost(a, spec.CostUSDMicrosKeys, spec.CostUSDKeys)
+	return ev, ""
+}
+
+func applyCustomPlaneFields(ev *event, plane string, spec EventSpec, a attrSet) {
+	if len(spec.ResourceIDKeys) > 0 {
+		ev.resourceID = boundedText(a.str(spec.ResourceIDKeys...), usageledger.MaxTextLength)
+	} else if plane == usageledger.PlaneSkills || plane == usageledger.PlaneA2A {
+		ev.resourceID = boundedText(a.str("resource_id", "aiplex.resource.id"), usageledger.MaxTextLength)
+	}
+	if len(spec.SkillNameKeys) > 0 {
+		ev.skillName = boundedText(a.str(spec.SkillNameKeys...), usageledger.MaxTextLength)
+	} else if plane == usageledger.PlaneSkills {
+		ev.skillName = boundedText(a.str("skill.name", "skill_name", "gen_ai.skill.name"), usageledger.MaxTextLength)
+	}
+	if len(spec.ToolNameKeys) > 0 {
+		ev.toolName = boundedText(a.str(spec.ToolNameKeys...), usageledger.MaxTextLength)
+	} else if plane == usageledger.PlaneMCP {
+		ev.toolName = boundedText(a.str("tool_name", "gen_ai.tool.name"), usageledger.MaxTextLength)
+	}
+	if len(spec.ParentRequestIDKeys) > 0 {
+		ev.parentReq = a.str(spec.ParentRequestIDKeys...)
+	}
+}
+
+func customUsage(a attrSet, spec EventSpec) (*usageledger.Usage, string) {
 	var bad bool
 	counter := func(keys ...string) *int64 {
 		p, valid := a.tokenCounter(keys...)
@@ -635,9 +686,9 @@ func customEvent(name string, spec EventSpec, a attrSet) (*event, string) {
 	u := &usageledger.Usage{
 		InputTokens:      counter(defaultKeys(spec.InputTokenKeys, "input_tokens", "input_token_count", "gen_ai.usage.input_tokens")...),
 		OutputTokens:     counter(defaultKeys(spec.OutputTokenKeys, "output_tokens", "output_token_count", "gen_ai.usage.output_tokens")...),
-		CacheReadTokens:  counter(defaultKeys(spec.CacheReadTokenKeys, "cache_read_tokens", "cached_token_count", "cached_content_token_count", "gen_ai.usage.cache_read_input_tokens")...),
-		CacheWriteTokens: counter(defaultKeys(spec.CacheWriteTokenKeys, "cache_creation_tokens", "cache_write_token_count", "gen_ai.usage.cache_creation_input_tokens")...),
-		ReasoningTokens:  counter(defaultKeys(spec.ReasoningTokenKeys, "reasoning_tokens", "reasoning_token_count", "thoughts_token_count")...),
+		CacheReadTokens:  counter(defaultKeys(spec.CacheReadTokenKeys, "cache_read_tokens", "cache_read_input_tokens", "cached_token_count", "cached_content_token_count", "gen_ai.usage.cache_read_input_tokens", "gen_ai.usage.cache_read.input_tokens")...),
+		CacheWriteTokens: counter(defaultKeys(spec.CacheWriteTokenKeys, "cache_creation_tokens", "cache_creation_input_tokens", "cache_write_tokens", "cache_write_token_count", "cache_write_input_tokens", "gen_ai.usage.cache_creation_input_tokens", "gen_ai.usage.cache_creation.input_tokens", "gen_ai.usage.cache_write.input_tokens", "gen_ai.usage.cache_write_input_tokens")...),
+		ReasoningTokens:  counter(defaultKeys(spec.ReasoningTokenKeys, "reasoning_tokens", "reasoning_token_count", "thoughts_token_count", "gen_ai.usage.reasoning.output_tokens", "gen_ai.usage.reasoning_tokens")...),
 		TotalTokens:      counter(defaultKeys(spec.TotalTokenKeys, "total_tokens", "total_token_count")...),
 	}
 	if bad {
@@ -646,11 +697,10 @@ func customEvent(name string, spec EventSpec, a attrSet) (*event, string) {
 	if u.InputTokens != nil && u.CacheReadTokens != nil && *u.CacheReadTokens > *u.InputTokens {
 		return nil, "cached token count exceeds input token count"
 	}
-	if u.Known() {
-		ev.usage = u
+	if !u.Known() {
+		return nil, ""
 	}
-	ev.cost = customCost(a, spec.CostUSDMicrosKeys, spec.CostUSDKeys)
-	return ev, ""
+	return u, ""
 }
 
 func parseReportedStatus(a attrSet) (status, errClass string, httpCode int, ok bool) {
@@ -734,29 +784,11 @@ func skillInvocationEvent(name string, a attrSet) (*event, string) {
 		extra:           extra,
 	}
 	ev.latencyMS = optionalNonNeg(a, "duration_ms", "latency_ms", "duration")
-	var bad bool
-	counter := func(keys ...string) *int64 {
-		p, valid := a.tokenCounter(keys...)
-		bad = bad || !valid
-		return p
+	u, reason := invocationUsage(a)
+	if reason != "" {
+		return nil, reason
 	}
-	u := &usageledger.Usage{
-		InputTokens:      counter("input_tokens", "input_token_count", "gen_ai.usage.input_tokens"),
-		OutputTokens:     counter("output_tokens", "output_token_count", "gen_ai.usage.output_tokens"),
-		CacheReadTokens:  counter("cache_read_tokens", "cached_token_count", "gen_ai.usage.cache_read.input_tokens"),
-		CacheWriteTokens: counter("cache_write_tokens", "cache_creation_tokens", "gen_ai.usage.cache_write.input_tokens"),
-		ReasoningTokens:  counter("reasoning_tokens", "thoughts_token_count", "gen_ai.usage.reasoning.output_tokens"),
-		TotalTokens:      counter("total_tokens", "total_token_count"),
-	}
-	if bad {
-		return nil, "invalid token count"
-	}
-	if u.InputTokens != nil && u.CacheReadTokens != nil && *u.CacheReadTokens > *u.InputTokens {
-		return nil, "cached token count exceeds input token count"
-	}
-	if u.Known() {
-		ev.usage = u
-	}
+	ev.usage = u
 	ev.cost = claudeCost(a)
 	return ev, ""
 }
@@ -791,6 +823,16 @@ func agentInvocationEvent(name string, a attrSet) (*event, string) {
 		extra:           map[string]string{},
 	}
 	ev.latencyMS = optionalNonNeg(a, "duration_ms", "latency_ms", "duration")
+	u, reason := invocationUsage(a)
+	if reason != "" {
+		return nil, reason
+	}
+	ev.usage = u
+	ev.cost = claudeCost(a)
+	return ev, ""
+}
+
+func invocationUsage(a attrSet) (*usageledger.Usage, string) {
 	var bad bool
 	counter := func(keys ...string) *int64 {
 		p, valid := a.tokenCounter(keys...)
@@ -800,9 +842,9 @@ func agentInvocationEvent(name string, a attrSet) (*event, string) {
 	u := &usageledger.Usage{
 		InputTokens:      counter("input_tokens", "input_token_count", "gen_ai.usage.input_tokens"),
 		OutputTokens:     counter("output_tokens", "output_token_count", "gen_ai.usage.output_tokens"),
-		CacheReadTokens:  counter("cache_read_tokens", "cached_token_count", "gen_ai.usage.cache_read.input_tokens"),
-		CacheWriteTokens: counter("cache_write_tokens", "cache_creation_tokens", "gen_ai.usage.cache_write.input_tokens"),
-		ReasoningTokens:  counter("reasoning_tokens", "thoughts_token_count", "gen_ai.usage.reasoning.output_tokens"),
+		CacheReadTokens:  counter("cache_read_tokens", "cache_read_input_tokens", "cached_token_count", "gen_ai.usage.cache_read.input_tokens", "gen_ai.usage.cache_read_input_tokens"),
+		CacheWriteTokens: counter("cache_write_tokens", "cache_creation_tokens", "cache_creation_input_tokens", "cache_write_input_tokens", "gen_ai.usage.cache_write.input_tokens", "gen_ai.usage.cache_write_input_tokens", "gen_ai.usage.cache_creation.input_tokens", "gen_ai.usage.cache_creation_input_tokens"),
+		ReasoningTokens:  counter("reasoning_tokens", "thoughts_token_count", "gen_ai.usage.reasoning.output_tokens", "gen_ai.usage.reasoning_tokens"),
 		TotalTokens:      counter("total_tokens", "total_token_count"),
 	}
 	if bad {
@@ -811,9 +853,8 @@ func agentInvocationEvent(name string, a attrSet) (*event, string) {
 	if u.InputTokens != nil && u.CacheReadTokens != nil && *u.CacheReadTokens > *u.InputTokens {
 		return nil, "cached token count exceeds input token count"
 	}
-	if u.Known() {
-		ev.usage = u
+	if !u.Known() {
+		return nil, ""
 	}
-	ev.cost = claudeCost(a)
-	return ev, ""
+	return u, ""
 }

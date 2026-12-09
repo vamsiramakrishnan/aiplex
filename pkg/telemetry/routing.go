@@ -18,6 +18,8 @@ type routingInstruments struct {
 	transitions metric.Int64Counter
 	cache       metric.Int64Counter
 	once        *sync.Once
+	breakersMu  *sync.Mutex
+	breakers    *[]func() map[string]int64
 }
 
 func newRoutingInstruments(m metric.Meter, counter func(name, unit, description string) metric.Int64Counter) routingInstruments {
@@ -29,6 +31,8 @@ func newRoutingInstruments(m metric.Meter, counter func(name, unit, description 
 		transitions: counter(MetricBreakerTransition, "{transition}", "Circuit-breaker state changes, by new state."),
 		cache:       counter(MetricCacheLookups, "{lookup}", "Response-cache decisions: hit, miss or bypass."),
 		once:        &sync.Once{},
+		breakersMu:  &sync.Mutex{},
+		breakers:    &[]func() map[string]int64{},
 	}
 }
 
@@ -79,17 +83,38 @@ func (in *Instruments) RecordCacheLookup(ctx context.Context, result string) {
 	in.routing.cache.Add(ctx, 1, metric.WithAttributes(attribute.String(AttrCacheStatus, boundedLabel(result, "hit", "miss", "bypass"))))
 }
 
-// ObserveBreakers registers, once per instrument set, a gauge of how many
-// tracked backends are in each breaker state.
+func collectBreakerCounts(mu *sync.Mutex, list *[]func() map[string]int64) map[string]int64 {
+	mu.Lock()
+	observers := append([]func() map[string]int64(nil), *list...)
+	mu.Unlock()
+	totals := map[string]int64{"closed": 0, "open": 0, "half_open": 0}
+	for _, fn := range observers {
+		if fn == nil {
+			continue
+		}
+		for state, n := range fn() {
+			totals[boundedLabel(state, "closed", "open", "half_open")] += n
+		}
+	}
+	return totals
+}
+
+// ObserveBreakers registers a breaker-state counts callback on this instrument
+// set's process-wide observable gauge, registering the gauge itself once.
 func (in *Instruments) ObserveBreakers(counts func() map[string]int64) {
-	if in == nil || in.routing.meter == nil || in.routing.once == nil || counts == nil {
+	if in == nil || in.routing.meter == nil || in.routing.once == nil || in.routing.breakersMu == nil || in.routing.breakers == nil || counts == nil {
 		return
 	}
+	mu := in.routing.breakersMu
+	list := in.routing.breakers
+	mu.Lock()
+	*list = append(*list, counts)
+	mu.Unlock()
 	in.routing.once.Do(func() {
 		_, _ = in.routing.meter.Int64ObservableGauge(MetricBreakers, metric.WithUnit("{backend}"), metric.WithDescription("Backends of routed models by circuit-breaker state (this process)."),
 			metric.WithInt64Callback(func(_ context.Context, o metric.Int64Observer) error {
-				for state, n := range counts() {
-					o.Observe(n, metric.WithAttributes(attribute.String(AttrRoutingBreakerState, boundedLabel(state, "closed", "open", "half_open"))))
+				for state, n := range collectBreakerCounts(mu, list) {
+					o.Observe(n, metric.WithAttributes(attribute.String(AttrRoutingBreakerState, state)))
 				}
 				return nil
 			}))

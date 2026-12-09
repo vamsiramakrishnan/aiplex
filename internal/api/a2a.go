@@ -67,7 +67,7 @@ func (h *A2AHandler) GetAgentCard(w http.ResponseWriter, r *http.Request) {
 			Error(w, r, http.StatusNotFound, "NOT_FOUND", "instance not found")
 			return
 		}
-		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", "failed to load agent instance")
 		return
 	}
 
@@ -82,7 +82,7 @@ func (h *A2AHandler) GetAgentCard(w http.ResponseWriter, r *http.Request) {
 
 	tmpl, err := h.store.GetTemplate(r.Context(), inst.TemplateID)
 	if err != nil {
-		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", "failed to load agent template")
 		return
 	}
 	if tmpl == nil || tmpl.Plane != models.PlaneA2APlex {
@@ -115,7 +115,7 @@ func (h *A2AHandler) GetAgentCard(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := deploy.ValidateAgentCard(&card); err != nil {
-		Error(w, r, http.StatusInternalServerError, "INVALID_AGENT_CARD", err.Error())
+		Error(w, r, http.StatusInternalServerError, "INVALID_AGENT_CARD", "agent card configuration is invalid")
 		return
 	}
 
@@ -127,7 +127,7 @@ func (h *A2AHandler) GetAgentCard(w http.ResponseWriter, r *http.Request) {
 func (h *A2AHandler) ListAgentCards(w http.ResponseWriter, r *http.Request) {
 	instances, err := h.store.ListInstances(r.Context(), models.PlaneA2APlex)
 	if err != nil {
-		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", "failed to list agent instances")
 		return
 	}
 
@@ -177,6 +177,8 @@ func (h *A2AHandler) RecordDelegation(w http.ResponseWriter, r *http.Request) {
 	now := time.Now().UTC()
 	d.ReportedBy = reportedBy(r)
 	d.ReportedAt = now
+	d.UpdatedBy = ""
+	d.UpdatedAt = nil
 	if d.StartedAt.IsZero() {
 		d.StartedAt = now
 	}
@@ -214,7 +216,7 @@ func (h *A2AHandler) RecordDelegation(w http.ResponseWriter, r *http.Request) {
 			Error(w, r, http.StatusConflict, "ALREADY_EXISTS", "delegation record already exists")
 			return
 		}
-		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", "failed to record delegation")
 		return
 	}
 	JSON(w, http.StatusCreated, d)
@@ -303,14 +305,17 @@ func (h *A2AHandler) GetDelegation(w http.ResponseWriter, r *http.Request) {
 			Error(w, r, http.StatusNotFound, "NOT_FOUND", "delegation not found")
 			return
 		}
-		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", "failed to load delegation")
 		return
+	}
+	if d.DurationMs < 0 {
+		d.DurationMs = 0
 	}
 	JSON(w, http.StatusOK, d)
 }
 
 // ListDelegations returns recent delegations, optionally filtered by agent.
-// GET /api/v1/a2a/delegations?agent_id=X&limit=50
+// GET /api/v1/a2a/delegations?agent_id=X&limit=50[&cursor=...]
 func (h *A2AHandler) ListDelegations(w http.ResponseWriter, r *http.Request) {
 	agentID := r.URL.Query().Get("agent_id")
 	limit, e := telemetryLimit(r, 50)
@@ -318,9 +323,50 @@ func (h *A2AHandler) ListDelegations(w http.ResponseWriter, r *http.Request) {
 		Error(w, r, 400, "INVALID_LIMIT", e.Error())
 		return
 	}
-	delegations, err := h.store.ListDelegations(r.Context(), agentID, limit)
+	cursorRaw := r.URL.Query().Get("cursor")
+	hasCursorParam := r.URL.Query().Has("cursor")
+	var afterTS time.Time
+	var afterID string
+	fetchLimit := limit + 1
+	if hasCursorParam {
+		if cursorRaw != "" {
+			afterTS, afterID, e = decodeTSIDCursor(cursorRaw)
+			if e != nil {
+				Error(w, r, http.StatusBadRequest, "INVALID_CURSOR", "invalid cursor")
+				return
+			}
+		}
+		fetchLimit = 2001
+	}
+	delegations, err := h.store.ListDelegations(r.Context(), agentID, fetchLimit)
 	if err != nil {
-		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", "failed to list delegations")
+		return
+	}
+	if delegations == nil {
+		delegations = []models.Delegation{}
+	}
+	delegations = sliceAfterCursor(delegations, afterTS, afterID, func(d models.Delegation) time.Time { return d.StartedAt }, func(d models.Delegation) string { return d.ID })
+	nextCursor := ""
+	if len(delegations) > limit {
+		delegations = delegations[:limit]
+		last := delegations[len(delegations)-1]
+		nextCursor = encodeTSIDCursor(last.StartedAt, last.ID)
+	}
+	for i := range delegations {
+		if delegations[i].DurationMs < 0 {
+			delegations[i].DurationMs = 0
+		}
+	}
+	if nextCursor != "" {
+		w.Header().Set("X-Next-Cursor", nextCursor)
+	}
+	if hasCursorParam {
+		resp := map[string]any{"delegations": delegations}
+		if nextCursor != "" {
+			resp["next_cursor"] = nextCursor
+		}
+		JSON(w, http.StatusOK, resp)
 		return
 	}
 	JSON(w, http.StatusOK, delegations)
@@ -336,7 +382,7 @@ func (h *A2AHandler) UpdateDelegation(w http.ResponseWriter, r *http.Request) {
 			Error(w, r, http.StatusNotFound, "NOT_FOUND", "delegation not found")
 			return
 		}
-		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", "failed to load delegation")
 		return
 	}
 
@@ -357,14 +403,27 @@ func (h *A2AHandler) UpdateDelegation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	now := time.Now().UTC()
 	existing.Status = update.Status
 	existing.Error = update.Error
+	existing.UpdatedBy = reportedBy(r)
+	existing.UpdatedAt = &now
 	if update.Status == "completed" || update.Status == "failed" {
-		now := time.Now().UTC()
-		existing.CompletedAt = &now
-		existing.DurationMs = now.Sub(existing.StartedAt).Milliseconds()
+		completedAt := now
+		if completedAt.Before(existing.StartedAt) {
+			completedAt = existing.StartedAt
+		}
+		dur := completedAt.Sub(existing.StartedAt).Milliseconds()
+		if dur < 0 {
+			dur = 0
+		}
+		existing.CompletedAt = &completedAt
+		existing.DurationMs = dur
 	}
-	if e := validateDelegationTiming(existing, time.Now().UTC()); e != nil {
+	if existing.DurationMs < 0 {
+		existing.DurationMs = 0
+	}
+	if e := validateDelegationTiming(existing, now); e != nil {
 		Error(w, r, 400, "INVALID_DELEGATION", e.Error())
 		return
 	}
@@ -374,7 +433,7 @@ func (h *A2AHandler) UpdateDelegation(w http.ResponseWriter, r *http.Request) {
 			Error(w, r, 409, "INVALID_TRANSITION", "delegation changed or transition is invalid")
 			return
 		}
-		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", "failed to update delegation")
 		return
 	}
 	JSON(w, http.StatusOK, existing)
@@ -390,7 +449,7 @@ func (h *A2AHandler) GetDelegationChain(w http.ResponseWriter, r *http.Request) 
 			Error(w, r, http.StatusNotFound, "NOT_FOUND", "delegation not found")
 			return
 		}
-		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", err.Error())
+		Error(w, r, http.StatusInternalServerError, "STORE_ERROR", "failed to load delegation")
 		return
 	}
 
@@ -424,6 +483,9 @@ func (h *A2AHandler) GetDelegationChain(w http.ResponseWriter, r *http.Request) 
 		})
 	}
 
+	if root.DurationMs < 0 {
+		root.DurationMs = 0
+	}
 	chain := models.DelegationChain{
 		RootDelegation:  *root,
 		Children:        make([]models.Delegation, 0),
@@ -441,6 +503,9 @@ func (h *A2AHandler) GetDelegationChain(w http.ResponseWriter, r *http.Request) 
 				return false
 			}
 			seen[child.ID] = true
+			if child.DurationMs < 0 {
+				child.DurationMs = 0
+			}
 			chain.Children = append(chain.Children, child)
 			chain.TotalDurationMs += child.DurationMs
 			if depth+1 > chain.Depth {

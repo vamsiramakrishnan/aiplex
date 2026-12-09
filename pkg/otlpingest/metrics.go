@@ -332,15 +332,31 @@ func parseMetricStatus(a attrSet) (status, errClass string, ok bool) {
 }
 
 func exemplarTraceIDs(exemplars []*metricspb.Exemplar) (traceID, spanID string) {
-	if len(exemplars) != 1 || exemplars[0] == nil {
-		return "", ""
-	}
-	t := exemplars[0].GetTraceId()
-	if len(t) == 16 && !allZero(t) {
-		traceID = hex.EncodeToString(t)
-		s := exemplars[0].GetSpanId()
-		if len(s) == 8 && !allZero(s) {
-			spanID = hex.EncodeToString(s)
+	for _, ex := range exemplars {
+		if ex == nil {
+			continue
+		}
+		t := ex.GetTraceId()
+		if len(t) != 16 || allZero(t) {
+			return "", ""
+		}
+		tid := hex.EncodeToString(t)
+		var sid string
+		if s := ex.GetSpanId(); len(s) == 8 && !allZero(s) {
+			sid = hex.EncodeToString(s)
+		}
+		if traceID == "" {
+			traceID = tid
+			spanID = sid
+			continue
+		}
+		if tid != traceID {
+			return "", ""
+		}
+		if spanID == "" {
+			spanID = sid
+		} else if sid != "" && sid != spanID {
+			spanID = ""
 		}
 	}
 	return traceID, spanID

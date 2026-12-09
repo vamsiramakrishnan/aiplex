@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { deleteToolConnection, errorWithCode, errorStatus, knownRevision } from '../api/toolConnections'
-import { isRevisionConflict, type ToolConnectionRecord } from '../api/toolAuth'
+import { isRevisionConflict, isRevisionRequired, type ToolConnectionRecord } from '../api/toolAuth'
+import { RevisionConflictNotice } from './RevisionConflictNotice'
 import { Button, ConfirmAction, Notice } from './ui'
 
 /** Confirmation before deleting a connection, with the revision it will be checked against. A conflict names what to do; nothing is retried. */
@@ -13,6 +14,7 @@ export default function ToolConnectionDelete({ record, onDeleted, onReload, onCa
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState<string | null>(null)
   const [conflict, setConflict] = useState<'changed' | 'gone' | null>(null)
+  const [conflictError, setConflictError] = useState<unknown>(null)
   const known = knownRevision(record.revision)
 
   const confirm = async () => {
@@ -24,24 +26,27 @@ export default function ToolConnectionDelete({ record, onDeleted, onReload, onCa
       onDeleted()
     } catch (e) {
       if (errorStatus(e) === 404) setConflict('gone')
-      else if (isRevisionConflict(e) || errorStatus(e) === 412) setConflict('changed')
+      else if (isRevisionConflict(e) || isRevisionRequired(e)) { setConflict('changed'); setConflictError(e) }
       else setFailure(errorWithCode(e))
     } finally { setBusy(false) }
   }
   const reload = async () => {
     setBusy(true)
-    try { await onReload(); setConflict(null) } catch (e) { setFailure(errorWithCode(e)) } finally { setBusy(false) }
+    try { await onReload(); setConflict(null); setConflictError(null) } catch (e) { setFailure(errorWithCode(e)) } finally { setBusy(false) }
   }
 
   const failureNotice = failure && <Notice tone="denied" role="alert" className="whitespace-pre-wrap">Could not delete: {failure}</Notice>
   if (conflict) {
     return (
       <div className="space-y-3">
-        <Notice tone="warning" role="alert" className="space-y-2">
-          <p className="font-medium">{conflict === 'gone' ? 'This connection no longer exists. Nothing was deleted.' : 'This connection was changed by someone else. Nothing was deleted.'}</p>
-          {conflict === 'changed' && <p>Reload the latest version, review it, then delete again if you still want to.</p>}
-          <Button onClick={reload} disabled={busy}>Reload latest version</Button>
-        </Notice>
+        {conflict === 'gone' ? (
+          <Notice tone="warning" role="alert" className="space-y-2">
+            <p className="font-medium">This connection no longer exists. Nothing was deleted.</p>
+            <Button onClick={reload} disabled={busy}>Reload latest version</Button>
+          </Notice>
+        ) : (
+          <RevisionConflictNotice error={conflictError} onReload={() => void reload()} loading={busy} resource={record.id} />
+        )}
         {failureNotice}
         <Button onClick={onCancel} disabled={busy}>Cancel</Button>
       </div>

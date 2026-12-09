@@ -301,7 +301,7 @@ func TestConnectWriteBranchyard(t *testing.T) {
 			}
 		}
 	}
-	wantPairs := map[string]string{"mock-claude": "aiplex-local-anthropic", "mock-gpt": "aiplex-local-openai", "mock-responses": "aiplex-local-openai", "mock-gemini": "aiplex-local-genai"}
+	wantPairs := map[string]string{"mock-claude": "aiplex-local-anthropic", "mock-gpt": "aiplex-local-openai", "mock-gpt-ha": "aiplex-local-openai", "mock-responses": "aiplex-local-openai", "mock-gemini": "aiplex-local-genai"}
 	if len(gotPairs) != len(wantPairs) {
 		t.Errorf("AIPlex routes: %v", gotPairs)
 	}

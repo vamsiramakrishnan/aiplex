@@ -64,11 +64,18 @@ spec:
           value: {{ .Values.authz.jwt.audience | quote }}
         - name: JWT_JWKS_URL
           value: {{ .Values.authz.jwt.jwksUrl | quote }}
+        {{- if and .Values.api.iap .Values.api.iap.required (not .Values.api.iap.enabled) }}
+        {{- fail "api.iap.required requires api.iap.enabled" }}
+        {{- end }}
         {{- if and .Values.api.iap .Values.api.iap.enabled }}
         - name: IAP_ENABLED
           value: "true"
         - name: IAP_AUDIENCE
           value: {{ required "api.iap.audience is required when api.iap.enabled" .Values.api.iap.audience | quote }}
+        {{- if .Values.api.iap.required }}
+        - name: IAP_REQUIRED
+          value: "true"
+        {{- end }}
         {{- end }}
         {{- if .Values.authz.reportDenials }}
         - name: DENIAL_WEBHOOK_URL

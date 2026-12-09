@@ -125,11 +125,13 @@ type SurfaceFacts struct {
 }
 
 // Annotations mirrors MCP tool behavioral annotations.
+// Nil pointer fields represent unknown / undeclared hints and are never
+// flattened to false during policy evaluation.
 type Annotations struct {
-	ReadOnlyHint    bool `json:"read_only_hint"`
-	DestructiveHint bool `json:"destructive_hint"`
-	IdempotentHint  bool `json:"idempotent_hint"`
-	OpenWorldHint   bool `json:"open_world_hint"`
+	ReadOnlyHint    *bool `json:"read_only_hint,omitempty"`
+	DestructiveHint *bool `json:"destructive_hint,omitempty"`
+	IdempotentHint  *bool `json:"idempotent_hint,omitempty"`
+	OpenWorldHint   *bool `json:"open_world_hint,omitempty"`
 }
 
 // ToolFacts describes the resolved MCP tool and connection for tool-plane requests.

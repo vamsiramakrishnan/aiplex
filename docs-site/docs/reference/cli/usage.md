@@ -728,7 +728,7 @@ the command shows the dry-run result first and asks before writing (or needs
 --yes when there is no terminal). The work is done in bounded batches.
 
 Usage:
-  aiplex usage prices backfill [--since 7d] [--until 1h] [--model m] [--provider p] [--dry-run] [--yes] [flags]
+  aiplex usage prices backfill [--since 7d] [--until 1h] [--model m] [--provider p] [--cursor c] [--dry-run] [--yes] [flags]
 
 Examples:
   aiplex usage prices backfill --dry-run
@@ -736,6 +736,7 @@ Examples:
   aiplex usage prices backfill --provider anthropic --until 2026-11-01T00:00:00Z --dry-run -o json
 
 Flags:
+      --cursor string     Resume from a previous backfill cursor
       --dry-run           Report counts and totals and write nothing
   -h, --help              help for backfill
       --model string      Only this model ID (model_id)

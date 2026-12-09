@@ -258,3 +258,61 @@ func TestAdmissionErrorMapsClosedReasonSet(t *testing.T) {
 		}
 	}
 }
+
+func TestAccountingBatchNotSentSettlesZero(t *testing.T) {
+	cfg, _ := accountingFixture(t)
+	cfg.Policy.Mode = AsyncBatch
+	cfg.Policy.Strict = true
+	cfg.Policy.ModelVersion = "model-v1"
+	cfg.Demand.Target.ModelVersion = "model-v1"
+	cfg.Demand.RequireModelVersion = true
+	var quarantined bool
+	cfg.Quarantine = func(_ context.Context, reason, detail string) error {
+		quarantined = true
+		t.Errorf("unexpected quarantine %s: %s", reason, detail)
+		return nil
+	}
+	lease := admitFixture(t, cfg)
+	if err := lease.BeforeDispatch(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Finish(context.Background(), execution.Result{NotSent: true, Err: errors.New("dial tcp: connection refused")}); err != nil {
+		t.Fatalf("batch NotSent Finish failed: %v", err)
+	}
+	if quarantined {
+		t.Fatal("batch NotSent triggered quarantine")
+	}
+	got := balance(t, cfg)
+	if got.Held != 0 || got.Consumed != 0 {
+		t.Fatalf("batch NotSent should settle zero, got: %+v", got)
+	}
+}
+
+func TestAccountingBatchStrictRejectionDoesNotQuarantine(t *testing.T) {
+	cfg, _ := accountingFixture(t)
+	cfg.Policy.Mode = AsyncBatch
+	cfg.Policy.Strict = true
+	cfg.Policy.ModelVersion = "model-v1"
+	cfg.Demand.Target.ModelVersion = "model-v1"
+	cfg.Demand.RequireModelVersion = true
+	var quarantined bool
+	cfg.Quarantine = func(_ context.Context, reason, detail string) error {
+		quarantined = true
+		t.Errorf("unexpected quarantine %s: %s", reason, detail)
+		return nil
+	}
+	lease := admitFixture(t, cfg)
+	if err := lease.BeforeDispatch(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Finish(context.Background(), execution.Result{StatusCode: 400, ResponseComplete: true, Rejected: true}); err != nil {
+		t.Fatalf("batch strict rejection Finish failed: %v", err)
+	}
+	if quarantined {
+		t.Fatal("batch strict rejection triggered quarantine")
+	}
+	got := balance(t, cfg)
+	if got.Held != 0 || got.Consumed != 0 {
+		t.Fatalf("batch rejection should release hold cleanly, got: %+v", got)
+	}
+}

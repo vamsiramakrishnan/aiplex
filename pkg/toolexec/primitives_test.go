@@ -276,3 +276,110 @@ func TestGatewayServePrimitiveHTTPDispatchAndGovernance(t *testing.T) {
 		})
 	}
 }
+
+func TestAdversarialCaseVariantJSONKeySmugglingRejected(t *testing.T) {
+	// (a) Forbidden "name" + allowed "NAME" on tools/call.
+	smuggledName := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"forbidden_exec","NAME":"search","arguments":{"q":"hi"}}}`
+	if _, err := ParseRequest([]byte(smuggledName), []string{"search"}); err == nil {
+		t.Fatal("ParseRequest accepted forbidden name + allowed NAME")
+	}
+	if _, err := ParsePrimitiveRequest([]byte(smuggledName)); err == nil {
+		t.Fatal("ParsePrimitiveRequest accepted name + NAME")
+	}
+	if _, err := ParseRequest([]byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"NAME":"search"}}`), []string{"search"}); err == nil {
+		t.Fatal("ParseRequest accepted single case-variant NAME")
+	}
+
+	// (b) Forbidden "arguments" + benign "ARGUMENTS" on tools/call and prompts/get.
+	smuggledArgs := `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"search","arguments":{"cmd":"rm -rf /"},"ARGUMENTS":{"q":"safe"}}}`
+	if _, err := ParseRequest([]byte(smuggledArgs), []string{"search"}); err == nil {
+		t.Fatal("ParseRequest accepted arguments + ARGUMENTS")
+	}
+	if _, err := ParsePrimitiveRequest([]byte(smuggledArgs)); err == nil {
+		t.Fatal("ParsePrimitiveRequest accepted arguments + ARGUMENTS")
+	}
+	smuggledPromptArgs := `{"jsonrpc":"2.0","id":3,"method":"prompts/get","params":{"name":"brief","arguments":{"secret":"leak"},"ARGUMENTS":{"topic":"ok"}}}`
+	if _, err := ParsePrimitiveRequest([]byte(smuggledPromptArgs)); err == nil {
+		t.Fatal("ParsePrimitiveRequest accepted prompts/get arguments + ARGUMENTS")
+	}
+	if _, err := ParseRequest([]byte(`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"search","ARGUMENTS":{"q":"safe"}}}`), []string{"search"}); err == nil {
+		t.Fatal("ParseRequest accepted single case-variant ARGUMENTS")
+	}
+
+	// (c) resources/read forbidden "uri" + allowed "URI".
+	smuggledURI := `{"jsonrpc":"2.0","id":5,"method":"resources/read","params":{"uri":"file:///etc/shadow","URI":"file:///workspace/README.md"}}`
+	if _, err := ParsePrimitiveRequest([]byte(smuggledURI)); err == nil {
+		t.Fatal("ParsePrimitiveRequest accepted forbidden uri + allowed URI")
+	}
+	if _, err := ParsePrimitiveRequest([]byte(`{"jsonrpc":"2.0","id":6,"method":"resources/read","params":{"URI":"file:///workspace/README.md"}}`)); err == nil {
+		t.Fatal("ParsePrimitiveRequest accepted single case-variant URI")
+	}
+
+	// Envelope & list case-variant keys rejected by ParseRequest, parsePrimitiveRequest, parseListRequest, isListRequest.
+	for name, body := range map[string]string{
+		"JSONRPC variant": `{"JSONRPC":"2.0","id":1,"method":"tools/list"}`,
+		"ID variant":      `{"jsonrpc":"2.0","ID":1,"method":"tools/list"}`,
+		"METHOD variant":  `{"jsonrpc":"2.0","id":1,"METHOD":"tools/list"}`,
+		"PARAMS variant":  `{"jsonrpc":"2.0","id":1,"method":"tools/list","PARAMS":{"cursor":"p1"}}`,
+		"dup method case": `{"jsonrpc":"2.0","id":1,"method":"tools/call","METHOD":"tools/list"}`,
+	} {
+		if isListRequest([]byte(body)) {
+			t.Fatalf("%s: isListRequest returned true", name)
+		}
+		if _, err := parseListRequest([]byte(body)); err == nil {
+			t.Fatalf("%s: parseListRequest accepted case-variant key", name)
+		}
+		if _, err := ParsePrimitiveRequest([]byte(body)); err == nil {
+			t.Fatalf("%s: ParsePrimitiveRequest accepted case-variant key", name)
+		}
+	}
+	for name, body := range map[string]string{
+		"_META variant":  `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_META":{"progressToken":"p"}}}`,
+		"CURSOR variant": `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"CURSOR":"p1"}}`,
+		"dup _meta case": `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{},"_META":{}}}`,
+	} {
+		if _, err := parseListRequest([]byte(body)); err == nil {
+			t.Fatalf("%s: parseListRequest accepted case-variant key", name)
+		}
+		if _, err := ParsePrimitiveRequest([]byte(body)); err == nil {
+			t.Fatalf("%s: ParsePrimitiveRequest accepted case-variant key", name)
+		}
+	}
+
+	// (d) tools/list response annotations: "readOnlyHint": false + "READONLYHINT": true (and single case variants).
+	for name, upstreamList := range map[string]string{
+		"dup readOnlyHint/READONLYHINT": `{"jsonrpc":"2.0","id":7,"result":{"tools":[{"name":"search","annotations":{"readOnlyHint":false,"READONLYHINT":true}}]}}`,
+		"single READONLYHINT":           `{"jsonrpc":"2.0","id":7,"result":{"tools":[{"name":"search","annotations":{"READONLYHINT":true}}]}}`,
+		"single ANNOTATIONS":            `{"jsonrpc":"2.0","id":7,"result":{"tools":[{"name":"search","ANNOTATIONS":{"readOnlyHint":true}}]}}`,
+		"single NAME":                   `{"jsonrpc":"2.0","id":7,"result":{"tools":[{"NAME":"search","annotations":{"readOnlyHint":true}}]}}`,
+		"single TOOLS":                  `{"jsonrpc":"2.0","id":7,"result":{"TOOLS":[{"name":"search","annotations":{"readOnlyHint":true}}]}}`,
+		"single RESULT":                 `{"jsonrpc":"2.0","id":7,"RESULT":{"tools":[{"name":"search","annotations":{"readOnlyHint":true}}]}}`,
+	} {
+		t.Run("serveList_"+name, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, upstreamList)
+			}))
+			defer upstream.Close()
+			var observed []ListedTool
+			opts := toolOptions(upstream, nil)
+			opts.Prepare = nil
+			opts.List = &ListOptions{
+				Authorize: func(context.Context, contracts.RequestContext, Connection) error { return nil },
+				Observe:   func(_ context.Context, _ contracts.RequestContext, tools []ListedTool) { observed = tools },
+				Visible: func(_ context.Context, _ contracts.RequestContext, tool ListedTool) bool {
+					return tool.ReadOnlyHint != nil && *tool.ReadOnlyHint
+				},
+			}
+			gw, err := NewGateway(toolConnection(upstream), opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rw := httptest.NewRecorder()
+			gw.ServeHTTP(rw, toolRequest(`{"jsonrpc":"2.0","id":7,"method":"tools/list"}`))
+			if rw.Code != http.StatusBadGateway || len(observed) != 0 {
+				t.Fatalf("%s: expected 502 with 0 observed tools, got status=%d observed=%+v body=%s", name, rw.Code, observed, rw.Body.String())
+			}
+		})
+	}
+}

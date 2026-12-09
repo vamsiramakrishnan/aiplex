@@ -30,6 +30,7 @@ type IdentityPlexHandler struct {
 	Store             resources.Store
 	Broker            *identityplex.OAuthBroker
 	Tenant            TenantResolver
+	TenantGate        *tenants.Gate
 	Development       bool
 	DefaultTenant     string
 	HydraEnabled      bool
@@ -96,6 +97,17 @@ func (h *IdentityPlexHandler) tenant(w http.ResponseWriter, r *http.Request) (st
 		return "", false
 	}
 	return t, true
+}
+
+func (h *IdentityPlexHandler) admitTenant(w http.ResponseWriter, r *http.Request, tenant string) bool {
+	if h == nil || h.TenantGate == nil {
+		return true
+	}
+	if _, err := h.TenantGate.Admit(r.Context(), tenant); err != nil {
+		writeExecutionAdmissionError(w, r, tenantExecutionError(err))
+		return false
+	}
+	return true
 }
 
 func (h *IdentityPlexHandler) authenticatedPrincipal(w http.ResponseWriter, r *http.Request) (string, string, bool) {
@@ -509,7 +521,7 @@ func (h *IdentityPlexHandler) StartOAuthAuthorization(w http.ResponseWriter, r *
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	tenant, principalID, ok := h.authenticatedPrincipal(w, r)
-	if !ok {
+	if !ok || !h.admitTenant(w, r, tenant) {
 		return
 	}
 	if h.Broker == nil || h.Store == nil {
@@ -572,7 +584,7 @@ func (h *IdentityPlexHandler) StartOAuthAuthorization(w http.ResponseWriter, r *
 func (h *IdentityPlexHandler) CompleteOAuthAuthorization(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	tenant, principalID, ok := h.authenticatedPrincipal(w, r)
-	if !ok {
+	if !ok || !h.admitTenant(w, r, tenant) {
 		return
 	}
 	if h.Broker == nil || h.Store == nil {

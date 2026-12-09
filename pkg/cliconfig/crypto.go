@@ -59,7 +59,10 @@ func machineID() string {
 			return id
 		}
 	}
-	host, _ := os.Hostname()
+	host, err := os.Hostname()
+	if err != nil {
+		host = ""
+	}
 	user := os.Getenv("USER")
 	if user == "" {
 		user = os.Getenv("USERNAME")

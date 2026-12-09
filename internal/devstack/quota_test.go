@@ -53,6 +53,7 @@ func TestQuotaFileTariffCoversAllSeededSurfacesAndTools(t *testing.T) {
 		"llmplex:local-gemini":     1000,
 		"mcplex:local-tools":       2000,
 		"mcplex:local-tools-keyed": 2000,
+		"a2aplex:local-agent":      2000,
 	}
 	for k, price := range want {
 		if got[k] != price {
@@ -60,8 +61,8 @@ func TestQuotaFileTariffCoversAllSeededSurfacesAndTools(t *testing.T) {
 		}
 	}
 
-	// Optional unpriced exclusion omits only the requested surface.
-	docExcl, err := quotaFile(DevTenant, false, true, "local-messages")
+	// Optional unpriced exclusion omits only the requested surfaces/resources.
+	docExcl, err := quotaFile(DevTenant, false, true, "local-messages", "local-agent")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,8 +72,8 @@ func TestQuotaFileTariffCoversAllSeededSurfacesAndTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, book := range parsed.Host.Tenants[0].Policy.PriceBooks {
-		if book.Match.ResourceID == "local-messages" {
-			t.Fatal("excluded surface local-messages still received a price book")
+		if book.Match.ResourceID == "local-messages" || book.Match.ResourceID == "local-agent" {
+			t.Fatalf("excluded resource %s still received a price book", book.Match.ResourceID)
 		}
 	}
 }

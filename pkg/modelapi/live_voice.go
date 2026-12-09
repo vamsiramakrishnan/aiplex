@@ -1,6 +1,7 @@
 package modelapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -128,7 +129,7 @@ type liveVoiceAdapter struct {
 	closed      bool
 	seconds     int64
 	hasSeconds  bool
-	responses   map[string]bool
+	responses   boundedIDSet
 	totals      map[string]int64
 	overflowed  bool
 	finalVoice  int64
@@ -136,7 +137,7 @@ type liveVoiceAdapter struct {
 }
 
 func newLiveVoiceAdapter(g *Gateway, model string) *liveVoiceAdapter {
-	return &liveVoiceAdapter{gateway: g, model: model, responses: map[string]bool{}}
+	return &liveVoiceAdapter{gateway: g, model: model, responses: newBoundedIDSet(maxTrackedResponseIDs)}
 }
 
 // clientMessage pins the session model chosen at connect time (?model=).
@@ -144,23 +145,45 @@ func (a *liveVoiceAdapter) clientMessage(_ context.Context, payload []byte, kind
 	if kind != websocket.TextMessage {
 		return nil
 	}
-	var event struct {
-		Type    string `json:"type"`
-		Session *struct {
-			Model *string `json:"model"`
-		} `json:"session"`
+	if err := validateJSON(payload); err != nil {
+		return err
 	}
-	if json.Unmarshal(payload, &event) != nil {
-		return nil
+	var doc map[string]json.RawMessage
+	if json.Unmarshal(payload, &doc) != nil || doc == nil {
+		return fmt.Errorf("invalid client event")
 	}
-	switch event.Type {
+	if _, ambiguous := HasCaseVariantKey(doc, "type", "session", "model", "turn_detection", "audio", "input", "create_response", "stream_id"); ambiguous {
+		return fmt.Errorf("ambiguous security field spelling")
+	}
+	var eventType string
+	if rawType, ok := doc["type"]; ok && json.Unmarshal(rawType, &eventType) != nil {
+		return fmt.Errorf("invalid client event type")
+	}
+	var sessionModel *string
+	hasSession := false
+	if rawSession, ok := doc["session"]; ok && !bytes.Equal(bytes.TrimSpace(rawSession), []byte("null")) {
+		var sess map[string]json.RawMessage
+		if json.Unmarshal(rawSession, &sess) != nil || sess == nil {
+			return fmt.Errorf("invalid session payload")
+		}
+		if _, ambiguous := HasCaseVariantKey(sess, "model"); ambiguous {
+			return fmt.Errorf("ambiguous security field spelling")
+		}
+		hasSession = true
+		if rawModel, ok := sess["model"]; ok {
+			if json.Unmarshal(rawModel, &sessionModel) != nil {
+				return fmt.Errorf("invalid session model")
+			}
+		}
+	}
+	switch eventType {
 	case "session.start":
-		if a.started || event.Session == nil || event.Session.Model == nil || *event.Session.Model != a.model {
+		if a.started || !hasSession || sessionModel == nil || *sessionModel != a.model {
 			return fmt.Errorf("session.start must name the connect-time model once")
 		}
 		a.started = true
 	case "session.update":
-		if event.Session != nil && event.Session.Model != nil && *event.Session.Model != a.model {
+		if sessionModel != nil && *sessionModel != a.model {
 			return fmt.Errorf("the session model is pinned at connect time")
 		}
 	}
@@ -227,10 +250,10 @@ func (a *liveVoiceAdapter) serverMessage(_ context.Context, payload []byte) (wsE
 			observe(map[string]int64{CounterVoiceSessionMilliseconds: ms}, true)
 		}
 	case "response.event":
-		if event.Event == nil || event.Event.Type != "response.completed" || event.Event.Response == nil || event.Event.Response.ID == "" || a.responses[event.Event.Response.ID] {
+		if event.Event == nil || event.Event.Type != "response.completed" || event.Event.Response == nil || event.Event.Response.ID == "" || a.responses.has(event.Event.Response.ID) {
 			return effects, nil
 		}
-		a.responses[event.Event.Response.ID] = true
+		a.responses.add(event.Event.Response.ID)
 		if counters, _, err := nativeBodyCounters(ProviderOpenAI, mustUsageEnvelope(event.Event.Response.Usage)); err == nil && len(counters) > 0 {
 			a.add(counters)
 			observe(counters, false)

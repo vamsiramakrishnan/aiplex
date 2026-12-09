@@ -50,7 +50,7 @@ var (
 	untilDesc                = "End of the window (exclusive): a duration such as 1h or an RFC 3339 time."
 	clientEnumVals           = []string{"generic", "claude-code", "codex", "gemini-cli", "antigravity", "antigravity-acp", "branchyard"}
 	planeEnumVals            = []string{"llmplex", "mcplex", "a2aplex", "skillsplex"}
-	marketplacePlaneEnumVals = []string{marketplace.PlaneSkill, marketplace.PlaneTool, marketplace.PlaneAgent}
+	marketplacePlaneEnumVals = []string{marketplace.PlaneSkill, marketplace.PlaneTool, marketplace.PlaneAgent, marketplace.PlaneModel}
 	statusEnumVals           = []string{"ok", "error", "denied", "unknown"}
 	bucketEnumVals           = []string{"hour", "day"}
 	sourceEnumVals           = []string{"managed", "reported", "egress_callout"}
@@ -63,7 +63,7 @@ var (
 var tools = []tool{
 	{
 		name: "whoami", title: "Who am I",
-		description: "Show the identity AIPlex sees for this session: principal, email, provider, groups, roles and scopes.",
+		description: "Show the identity AIPlex sees for this session: principal, delegated actor, OAuth client, tenant, email, provider, groups, roles and scopes.",
 		schema:      objectSchema(nil, map[string]any{}),
 		run: func(ctx context.Context, s *Server, _ json.RawMessage) (any, error) {
 			id, err := s.Client.GetIdentity(ctx)
@@ -75,33 +75,20 @@ var tools = []tool{
 	},
 	{
 		name: "list_access_points", title: "List access points",
-		description: "List the access points visible to the caller (operator summary when permitted, or caller-scoped endpoints for non-operators).",
-		schema:      objectSchema(nil, map[string]any{"limit": map[string]any{"type": "integer", "minimum": 1, "maximum": maxAccessPoint, "description": "Page size (default 50)."}}),
+		description: "List the access points visible to the caller, one page at a time (operator summary when permitted, or caller-scoped endpoints for non-operators). Pass cursor from next_cursor to continue.",
+		schema: objectSchema(nil, map[string]any{
+			"limit":  intProp(1, maxAccessPoint, fmt.Sprintf("Page size (default %d, at most %d).", defaultAccessPoints, maxAccessPoint)),
+			"cursor": str("next_cursor from a previous page."),
+		}),
 		run: func(ctx context.Context, s *Server, args json.RawMessage) (any, error) {
 			var a struct {
-				Limit int `json:"limit"`
+				Limit  int    `json:"limit"`
+				Cursor string `json:"cursor"`
 			}
 			if err := decodeArgs(args, &a); err != nil {
 				return nil, err
 			}
-			if a.Limit < 0 || a.Limit > maxAccessPoint {
-				return nil, fmt.Errorf("limit must be between 1 and %d", maxAccessPoint)
-			}
-			list, err := s.Client.ListOverviewAccessPoints(ctx, a.Limit, "")
-			if err == nil {
-				return list, nil
-			}
-			if !aiplex.IsForbidden(err) {
-				return nil, err
-			}
-			views, verr := s.Client.ListVisibleAccessPoints(ctx)
-			if verr != nil {
-				return nil, verr
-			}
-			if a.Limit > 0 && len(views) > a.Limit {
-				views = views[:a.Limit]
-			}
-			return map[string]any{"access_points": views, "caller_scoped": true}, nil
+			return listAccessPoints(ctx, s, a.Limit, a.Cursor)
 		},
 	},
 	{
@@ -658,15 +645,15 @@ var tools = []tool{
 	{
 		name:        "search_marketplace",
 		title:       "Search marketplace",
-		description: "Search the tenant-scoped marketplace catalog across shared skills, tool connections, and agents (sanitized, sharing-authorized, and policy-filtered). Unknown trust scores, sample counts, and distinct groups are omitted, never zero.",
+		description: "Search the tenant-scoped marketplace catalog across shared skills, tool connections, agents, and model surfaces (sanitized, sharing-authorized, and policy-filtered). Unknown trust scores, sample counts, and distinct groups are omitted, never zero.",
 		schema: objectSchema(nil, map[string]any{
-			"plane":              strEnum("Filter by asset plane (skill, tool, or agent).", marketplacePlaneEnumVals...),
+			"plane":              strEnum("Filter by asset plane (skill, tool, agent, or model).", marketplacePlaneEnumVals...),
 			"query":              str("Substring search across ID, name, description, and capabilities."),
 			"tag":                str("Filter by metadata tag (key=value, key:value, or tag key)."),
 			"min_trust_tier":     strEnum("Only assets meeting at least this trust tier.", trustTierEnumVals...),
 			"visibility":         strEnum("Filter by visibility.", visibilityEnumVals...),
 			"include_unadmitted": boolProp("Include quarantined or policy-unadmitted assets (operators only)."),
-			"limit":              map[string]any{"type": "integer", "minimum": 1, "maximum": marketplace.MaxLimit, "description": fmt.Sprintf("Page size (default %d, at most %d).", marketplace.DefaultLimit, marketplace.MaxLimit)},
+			"limit":              intProp(1, marketplace.MaxLimit, fmt.Sprintf("Page size (default %d, at most %d).", marketplace.DefaultLimit, marketplace.MaxLimit)),
 			"offset":             map[string]any{"type": "integer", "minimum": 0, "description": "Zero-based pagination offset."},
 		}),
 		run: func(ctx context.Context, s *Server, args json.RawMessage) (any, error) {
@@ -685,7 +672,7 @@ var tools = []tool{
 			}
 			plane := strings.TrimSpace(a.Plane)
 			if plane != "" && !marketplace.ValidPlane(plane) {
-				return nil, fmt.Errorf("plane must be skill, tool, or agent")
+				return nil, fmt.Errorf("plane must be skill, tool, agent, or model")
 			}
 			minTier := strings.TrimSpace(a.MinTrustTier)
 			if minTier != "" {
@@ -718,14 +705,14 @@ var tools = []tool{
 	{
 		name:        "marketplace_analytics",
 		title:       "Inspect marketplace analytics",
-		description: "Return authoritative managed usage, success rate, p50/p95 latency, cost, and version deltas for marketplace skills, tools, and agents. Unknown rates, latencies, and partial or mixed-currency costs are omitted, never zero; optional reported_count is strictly advisory.",
+		description: "Return authoritative managed usage, success rate, p50/p95 latency, cost, and version deltas for marketplace skills, tools, agents, and model surfaces. Unknown rates, latencies, and partial or mixed-currency costs are omitted, never zero; optional reported_count is strictly advisory.",
 		schema: objectSchema(nil, map[string]any{
-			"plane":            strEnum("Filter by asset plane (skill, tool, or agent).", marketplacePlaneEnumVals...),
-			"resource_id":      str("Filter to a specific skill, tool connection, or agent ID."),
+			"plane":            strEnum("Filter by asset plane (skill, tool, agent, or model).", marketplacePlaneEnumVals...),
+			"resource_id":      str("Filter to a specific skill, tool connection, agent, or model surface ID."),
 			"since":            str("Start of the window: a duration such as 24h or 7d, or an RFC 3339 time."),
 			"until":            str("End of the window (exclusive): a duration such as 1h or an RFC 3339 time."),
 			"include_reported": boolProp("Include separate advisory reported_count alongside authoritative managed metrics."),
-			"limit":            map[string]any{"type": "integer", "minimum": 1, "maximum": marketplace.MaxLimit, "description": fmt.Sprintf("Max rows (default %d, at most %d).", marketplace.DefaultLimit, marketplace.MaxLimit)},
+			"limit":            intProp(1, marketplace.MaxLimit, fmt.Sprintf("Max rows (default %d, at most %d).", marketplace.DefaultLimit, marketplace.MaxLimit)),
 		}),
 		run: func(ctx context.Context, s *Server, args json.RawMessage) (any, error) {
 			var a struct {
@@ -741,29 +728,14 @@ var tools = []tool{
 			}
 			plane := strings.TrimSpace(a.Plane)
 			if plane != "" && !marketplace.ValidPlane(plane) {
-				return nil, fmt.Errorf("plane must be skill, tool, or agent")
+				return nil, fmt.Errorf("plane must be skill, tool, agent, or model")
 			}
 			if a.Limit < 0 || a.Limit > marketplace.MaxLimit {
 				return nil, fmt.Errorf("limit must be between 1 and %d", marketplace.MaxLimit)
 			}
-			now := time.Now()
-			var sinceTime, untilTime time.Time
-			if strings.TrimSpace(a.Since) != "" {
-				var err error
-				sinceTime, err = parseSince(a.Since, now)
-				if err != nil {
-					return nil, err
-				}
-			}
-			if strings.TrimSpace(a.Until) != "" {
-				var err error
-				untilTime, err = parseSince(a.Until, now)
-				if err != nil {
-					return nil, fmt.Errorf("until %q is not a duration like 1h or an RFC 3339 time", a.Until)
-				}
-			}
-			if !sinceTime.IsZero() && !untilTime.IsZero() && untilTime.Before(sinceTime) {
-				return nil, fmt.Errorf("until must not precede since")
+			sinceTime, untilTime, err := parseOptionalWindow(a.Since, a.Until, time.Now())
+			if err != nil {
+				return nil, err
 			}
 			return s.Client.GetMarketplaceAnalytics(ctx, &aiplex.MarketplaceAnalyticsOptions{
 				Plane:           plane,

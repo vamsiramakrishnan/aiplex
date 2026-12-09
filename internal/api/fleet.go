@@ -628,11 +628,13 @@ func (h *ConnectedHandler) fleetReleaseClaims(ctx context.Context, tenant string
 		if cs.Previous != "" && cs.Previous != ro.ID {
 			if _, err := h.Store.Get(ctx, tenant, fleet.KindRollout, cs.Previous); err == nil {
 				spec, _ := json.Marshal(fleetClaimSpec{Rollout: cs.Previous})
-				_, _ = h.Store.Put(ctx, resources.Record{TenantID: tenant, Kind: fleet.KindClaim, ID: rec.ID, Spec: spec}, rec.Revision)
+				if _, putErr := h.Store.Put(ctx, resources.Record{TenantID: tenant, Kind: fleet.KindClaim, ID: rec.ID, Spec: spec}, rec.Revision); putErr != nil {
+					bestEffortStoreWrite(ctx, "fleet_restore_claim", putErr)
+				}
 				continue
 			}
 		}
-		_ = h.Store.Delete(ctx, tenant, fleet.KindClaim, rec.ID, rec.Revision)
+		bestEffortStoreWrite(ctx, "fleet_release_claim", h.Store.Delete(ctx, tenant, fleet.KindClaim, rec.ID, rec.Revision))
 	}
 }
 
@@ -943,7 +945,7 @@ func (h *ConnectedHandler) fleetRolloutDelete(w http.ResponseWriter, r *http.Req
 			}
 			var cs fleetClaimSpec
 			if json.Unmarshal(c.Spec, &cs) == nil && cs.Rollout == ro.ID {
-				_ = h.Store.Delete(ctx, tenant, fleet.KindClaim, c.ID, c.Revision) // best effort
+				bestEffortStoreWrite(ctx, "fleet_cleanup_claim", h.Store.Delete(ctx, tenant, fleet.KindClaim, c.ID, c.Revision))
 			}
 		}
 	}
@@ -1297,7 +1299,9 @@ func (h *ConnectedHandler) fleetDeviceEnroll(w http.ResponseWriter, r *http.Requ
 	// the write, so a ring delete that walked past it never leaves a
 	// reference to a missing ring.
 	if st, err := h.fleetRingStatus(r.Context(), tenant, req.Ring); err != nil || st != fleetRingActive {
-		_ = h.Store.Delete(r.Context(), tenant, fleet.KindDevice, id, rec.Revision)
+		if delErr := h.Store.Delete(r.Context(), tenant, fleet.KindDevice, id, rec.Revision); delErr != nil {
+			bestEffortStoreWrite(r.Context(), "fleet_rollback_device", delErr)
+		}
 		if err != nil {
 			fleetStoreErr(w, r, err)
 			return
@@ -1413,7 +1417,7 @@ func (h *ConnectedHandler) fleetDeviceDelete(w http.ResponseWriter, r *http.Requ
 	if gone.EnrollmentID != "" {
 		key := fleet.EvidenceID(gone.ID, gone.EnrollmentID)
 		if ev, err := h.Store.Get(ctx, tenant, fleet.KindEvidence, key); err == nil {
-			_ = h.Store.Delete(ctx, tenant, fleet.KindEvidence, key, ev.Revision)
+			bestEffortStoreWrite(ctx, "fleet_cleanup_evidence", h.Store.Delete(ctx, tenant, fleet.KindEvidence, key, ev.Revision))
 		}
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -1631,7 +1635,7 @@ func (h *ConnectedHandler) fleetReceipt(w http.ResponseWriter, r *http.Request) 
 				cur, gerr = fleetDecodeDevice(devRec)
 			}
 			if gerr != nil || cur.EnrollmentID != device.EnrollmentID {
-				_ = h.Store.Delete(ctx, tenant, fleet.KindEvidence, evKey, put.Revision)
+				bestEffortStoreWrite(ctx, "fleet_rollback_evidence", h.Store.Delete(ctx, tenant, fleet.KindEvidence, evKey, put.Revision))
 				if gerr == nil || errors.Is(gerr, resources.ErrNotFound) {
 					fleetErr(w, r, http.StatusForbidden, "FLEET_DEVICE_NOT_ENROLLED", "the device was removed or enrolled again while this receipt was recorded", map[string]any{"principal_id": identity.PrincipalID})
 					return

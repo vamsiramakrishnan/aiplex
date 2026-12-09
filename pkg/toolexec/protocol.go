@@ -106,38 +106,88 @@ func copyRequest(request Request) Request {
 	return request
 }
 
-func ParseRequest(body []byte, allowed []string) (Request, error) {
+func hasCaseVariantKey[V any](doc map[string]V, reserved ...string) (string, bool) {
+	for key := range doc {
+		for _, canonical := range reserved {
+			if strings.EqualFold(key, canonical) && key != canonical {
+				return key, true
+			}
+		}
+	}
+	return "", false
+}
+
+func decodeStrictObjectKeys(raw []byte, allowNull bool, allowed ...string) (map[string]json.RawMessage, bool, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || (allowNull && bytes.Equal(trimmed, []byte("null"))) {
+		if allowNull {
+			return nil, false, nil
+		}
+		return nil, false, fmt.Errorf("JSON object is required")
+	}
+	if trimmed[0] != '{' {
+		return nil, false, fmt.Errorf("JSON object is required")
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &obj); err != nil || obj == nil {
+		return nil, false, fmt.Errorf("JSON object is required")
+	}
+	allowedSet := make(map[string]bool, len(allowed))
+	for _, key := range allowed {
+		allowedSet[key] = true
+	}
+	for key := range obj {
+		if !allowedSet[key] {
+			return nil, false, fmt.Errorf("unsupported JSON field %q", key)
+		}
+	}
+	return obj, true, nil
+}
+
+func decodeStrictRPCEnvelope(body []byte) (map[string]json.RawMessage, json.RawMessage, string, error) {
 	if err := validateJSON(body); err != nil {
+		return nil, nil, "", err
+	}
+	top, _, err := decodeStrictObjectKeys(body, false, "jsonrpc", "id", "method", "params")
+	if err != nil {
+		return nil, nil, "", fmt.Errorf("a single JSON-RPC 2.0 request object is required")
+	}
+	var ver, method string
+	if json.Unmarshal(top["jsonrpc"], &ver) != nil || ver != "2.0" {
+		return nil, nil, "", fmt.Errorf("JSON-RPC 2.0 is required")
+	}
+	rawID, ok := top["id"]
+	if !ok {
+		return nil, nil, "", fmt.Errorf("bounded non-null RPC ID is required")
+	}
+	if _, err := rpcID(rawID); err != nil {
+		return nil, nil, "", err
+	}
+	if rawMethod, ok := top["method"]; !ok || json.Unmarshal(rawMethod, &method) != nil || method == "" {
+		return nil, nil, "", fmt.Errorf("JSON-RPC method is required")
+	}
+	return top, rawID, method, nil
+}
+
+func ParseRequest(body []byte, allowed []string) (Request, error) {
+	top, rawID, method, err := decodeStrictRPCEnvelope(body)
+	if err != nil {
 		return Request{}, err
 	}
-	var envelope struct {
-		JSONRPC string          `json:"jsonrpc"`
-		ID      json.RawMessage `json:"id"`
-		Method  string          `json:"method"`
-		Params  struct {
-			Name      string          `json:"name"`
-			Arguments json.RawMessage `json:"arguments,omitempty"`
-			// Meta is accepted so a client's per-request _meta (progress
-			// token, trace context) does not make the request invalid. It is
-			// not part of the semantic digest; trace context in it is replaced
-			// before dispatch (see PatchTraceMeta).
-			Meta json.RawMessage `json:"_meta,omitempty"`
-		} `json:"params"`
-	}
-	decoder := json.NewDecoder(bytes.NewReader(body))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&envelope); err != nil {
-		return Request{}, fmt.Errorf("a single tools/call request is required")
-	}
-	if envelope.JSONRPC != "2.0" || envelope.Method != "tools/call" || !toolName.MatchString(envelope.Params.Name) {
+	if method != "tools/call" {
 		return Request{}, fmt.Errorf("only JSON-RPC 2.0 tools/call is supported")
 	}
-	if _, err := rpcID(envelope.ID); err != nil {
-		return Request{}, err
+	params, _, err := decodeStrictObjectKeys(top["params"], false, "name", "arguments", "_meta")
+	if err != nil {
+		return Request{}, fmt.Errorf("a single tools/call request is required")
+	}
+	var name string
+	if rawName, ok := params["name"]; !ok || json.Unmarshal(rawName, &name) != nil || !toolName.MatchString(name) {
+		return Request{}, fmt.Errorf("only JSON-RPC 2.0 tools/call is supported")
 	}
 	found := false
-	for _, name := range allowed {
-		if name == envelope.Params.Name {
+	for _, candidate := range allowed {
+		if candidate == name {
 			found = true
 			break
 		}
@@ -145,25 +195,28 @@ func ParseRequest(body []byte, allowed []string) (Request, error) {
 	if !found {
 		return Request{}, fmt.Errorf("tool is not allowed by this connection")
 	}
-	if meta := bytes.TrimSpace(envelope.Params.Meta); len(meta) > 0 && meta[0] != '{' && !bytes.Equal(meta, []byte("null")) {
-		return Request{}, fmt.Errorf("params._meta must be an object")
+	if rawMeta, ok := params["_meta"]; ok {
+		if meta := bytes.TrimSpace(rawMeta); len(meta) > 0 && meta[0] != '{' && !bytes.Equal(meta, []byte("null")) {
+			return Request{}, fmt.Errorf("params._meta must be an object")
+		}
 	}
-	arguments := envelope.Params.Arguments
-	if len(arguments) > 0 && (bytes.TrimSpace(arguments)[0] != '{' || bytes.Equal(bytes.TrimSpace(arguments), []byte("null"))) {
-		return Request{}, fmt.Errorf("tool arguments must be an object")
-	}
-	if len(arguments) == 0 {
-		arguments = json.RawMessage(`{}`)
+	arguments := json.RawMessage(`{}`)
+	if rawArgs, ok := params["arguments"]; ok {
+		trimmed := bytes.TrimSpace(rawArgs)
+		if len(trimmed) == 0 || trimmed[0] != '{' || bytes.Equal(trimmed, []byte("null")) {
+			return Request{}, fmt.Errorf("tool arguments must be an object")
+		}
+		arguments = rawArgs
 	}
 	canonical, err := json.Marshal(struct {
 		Name      string          `json:"name"`
 		Arguments json.RawMessage `json:"arguments"`
-	}{envelope.Params.Name, arguments})
+	}{name, arguments})
 	if err != nil {
 		return Request{}, fmt.Errorf("tool arguments cannot be encoded")
 	}
 	rawDigest, semanticDigest := sha256.Sum256(body), sha256.Sum256(canonical)
-	return Request{ID: append(json.RawMessage(nil), envelope.ID...), Name: envelope.Params.Name, Arguments: append(json.RawMessage(nil), arguments...), Body: append([]byte(nil), body...), PayloadDigest: hex.EncodeToString(rawDigest[:]), SemanticDigest: hex.EncodeToString(semanticDigest[:])}, nil
+	return Request{ID: append(json.RawMessage(nil), rawID...), Name: name, Arguments: append(json.RawMessage(nil), arguments...), Body: append([]byte(nil), body...), PayloadDigest: hex.EncodeToString(rawDigest[:]), SemanticDigest: hex.EncodeToString(semanticDigest[:])}, nil
 }
 
 // ValidateResponse establishes only that the dispatched RPC completed. It does
@@ -172,39 +225,58 @@ func ValidateResponse(body []byte, requestID json.RawMessage) error {
 	if err := validateJSON(body); err != nil {
 		return err
 	}
-	var envelope struct {
-		JSONRPC string          `json:"jsonrpc"`
-		ID      json.RawMessage `json:"id"`
-		Result  json.RawMessage `json:"result"`
-		Error   json.RawMessage `json:"error"`
-		Method  json.RawMessage `json:"method"`
-		Params  json.RawMessage `json:"params"`
-	}
-	if err := json.Unmarshal(body, &envelope); err != nil || envelope.JSONRPC != "2.0" {
+	var envelope map[string]json.RawMessage
+	if err := json.Unmarshal(body, &envelope); err != nil || envelope == nil {
 		return fmt.Errorf("response is not JSON-RPC 2.0")
 	}
-	if len(envelope.Method) != 0 || len(envelope.Params) != 0 {
+	if _, ambiguous := hasCaseVariantKey(envelope, "jsonrpc", "id", "result", "error", "method", "params"); ambiguous {
+		return fmt.Errorf("response contains ambiguous JSON-RPC field")
+	}
+	var ver string
+	if rawVer, ok := envelope["jsonrpc"]; !ok || json.Unmarshal(rawVer, &ver) != nil || ver != "2.0" {
+		return fmt.Errorf("response is not JSON-RPC 2.0")
+	}
+	if _, hasMethod := envelope["method"]; hasMethod {
+		return fmt.Errorf("response cannot contain request members")
+	}
+	if _, hasParams := envelope["params"]; hasParams {
 		return fmt.Errorf("response cannot contain request members")
 	}
 	want, err := rpcID(requestID)
 	if err != nil {
 		return err
 	}
-	got, err := rpcID(envelope.ID)
+	got, err := rpcID(envelope["id"])
 	if err != nil || got != want {
 		return fmt.Errorf("response RPC ID does not identify this request")
 	}
-	if (len(envelope.Result) == 0) == (len(envelope.Error) == 0) {
+	_, hasResult := envelope["result"]
+	rawError, hasError := envelope["error"]
+	if hasResult == hasError {
 		return fmt.Errorf("response must contain exactly one result or error")
 	}
-	if len(envelope.Error) > 0 {
-		var rpcError struct {
-			Code    *int64  `json:"code"`
-			Message *string `json:"message"`
-		}
-		if json.Unmarshal(envelope.Error, &rpcError) != nil || rpcError.Code == nil || rpcError.Message == nil {
-			return fmt.Errorf("invalid JSON-RPC error")
-		}
+	if hasError {
+		return validateRPCErrorObject(rawError)
+	}
+	return nil
+}
+
+func validateRPCErrorObject(rawError json.RawMessage) error {
+	trimmedErr := bytes.TrimSpace(rawError)
+	if len(trimmedErr) == 0 || trimmedErr[0] != '{' {
+		return fmt.Errorf("invalid JSON-RPC error")
+	}
+	var errObj map[string]json.RawMessage
+	if json.Unmarshal(trimmedErr, &errObj) != nil || errObj == nil {
+		return fmt.Errorf("invalid JSON-RPC error")
+	}
+	if _, ambiguous := hasCaseVariantKey(errObj, "code", "message"); ambiguous {
+		return fmt.Errorf("invalid JSON-RPC error")
+	}
+	var code *int64
+	var message *string
+	if json.Unmarshal(errObj["code"], &code) != nil || json.Unmarshal(errObj["message"], &message) != nil || code == nil || message == nil {
+		return fmt.Errorf("invalid JSON-RPC error")
 	}
 	return nil
 }
@@ -276,10 +348,11 @@ func validateJSON(body []byte) error {
 					return err
 				}
 				name, ok := key.(string)
-				if !ok || seen[name] {
+				lower := strings.ToLower(name)
+				if !ok || seen[lower] {
 					return fmt.Errorf("duplicate JSON field")
 				}
-				seen[name] = true
+				seen[lower] = true
 				if err = value(depth + 1); err != nil {
 					return err
 				}

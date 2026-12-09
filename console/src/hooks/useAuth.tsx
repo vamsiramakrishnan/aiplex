@@ -5,17 +5,24 @@ import type { PlatformPosture, ResolvedAccess } from '../api/client'
 const TOKEN_KEY = 'aiplex_token'
 export interface AuthUser {
   sub: string
-  email: string
+  principal_id?: string
+  subject?: string
+  email?: string
   display_name?: string
   roles: string[]
   scopes: string[]
   azp?: string
   scope?: string
   actor_id?: string
+  actor_subject?: string
   tenant_id?: string
+  tenant_unresolved_reason?: string
   home_tenant?: string
   deployment_scoped?: boolean
   tenancy_mode?: string
+  groups?: string[]
+  groups_known?: boolean
+  token_expires_at?: string
   platform?: PlatformPosture
   access_levels?: string[]
   provider?: string
@@ -42,17 +49,24 @@ async function verifyToken(token: string | null, signal?: AbortSignal): Promise<
   if (!/^principal-[0-9a-f]{64}$/.test(access.identity?.principal_id ?? '') || !Array.isArray(access.scopes)) throw new Error('The server returned an invalid verified identity.')
   return {
     sub: access.identity.principal_id,
-    email: access.identity.email || access.identity.subject || access.identity.principal_id,
+    principal_id: access.identity.principal_id,
+    ...(access.identity.subject ? { subject: access.identity.subject } : {}),
+    ...(access.identity.email ? { email: access.identity.email } : {}),
     ...(access.identity.display_name ? { display_name: access.identity.display_name } : {}),
     roles: Array.isArray(access.roles) ? access.roles : [],
     scopes: access.scopes,
     azp: access.identity.authorized_party,
     scope: access.scopes.join(' '),
     ...(access.identity.actor_id ? { actor_id: access.identity.actor_id } : {}),
+    ...(access.identity.actor_subject ? { actor_subject: access.identity.actor_subject } : {}),
     ...(access.tenant_id ? { tenant_id: access.tenant_id } : {}),
+    ...(access.tenant_unresolved_reason ? { tenant_unresolved_reason: access.tenant_unresolved_reason } : {}),
     ...(access.home_tenant ? { home_tenant: access.home_tenant } : {}),
     ...(typeof access.deployment_scoped === 'boolean' ? { deployment_scoped: access.deployment_scoped } : {}),
     ...(access.tenancy_mode ? { tenancy_mode: access.tenancy_mode } : {}),
+    ...(Array.isArray(access.identity.groups) ? { groups: access.identity.groups } : {}),
+    ...(typeof access.identity.groups_known === 'boolean' ? { groups_known: access.identity.groups_known } : {}),
+    ...(access.token_expires_at ? { token_expires_at: access.token_expires_at } : {}),
     ...(access.platform ? { platform: access.platform } : {}),
     ...(access.identity.access_levels?.length ? { access_levels: access.identity.access_levels } : {}),
     ...(access.identity.provider ? { provider: access.identity.provider } : {}),

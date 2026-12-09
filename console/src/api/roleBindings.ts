@@ -72,10 +72,7 @@ export const updateRoleBinding = (id: string, revision: number, input: RoleBindi
 export const deleteRoleBinding = (id: string, revision: number) =>
   authenticatedRequest<void>(`${base}/${pathId(id)}`, { method: 'DELETE', headers: ifMatch(revision) })
 
-export function isRevisionConflict(error: unknown): boolean {
-  const e = error as { status?: number; code?: string } | null
-  return !!e && (e.code === 'REVISION_CONFLICT' || e.status === 412)
-}
+export { isRevisionConflict, isRevisionRequired } from './errors'
 export function errorStatus(error: unknown): number | undefined {
   const s = (error as { status?: unknown } | null)?.status
   return typeof s === 'number' ? s : undefined

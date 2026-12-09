@@ -82,6 +82,9 @@ type EventSpec struct {
 	// Event overrides the normalized event suffix recorded in Operation and
 	// ReportedAttributes["event"].
 	Event string `json:"event,omitempty"`
+	// Plane selects the target usageledger plane ("llmplex", "mcplex", "a2aplex",
+	// "skillsplex"; defaults to "llmplex").
+	Plane string `json:"plane,omitempty"`
 	// Status sets the default ledger status ("ok", "error", "denied", "unknown";
 	// defaults to "ok").
 	Status string `json:"status,omitempty"`
@@ -95,11 +98,15 @@ type EventSpec struct {
 	DropFromForward bool `json:"drop_from_forward,omitempty"`
 
 	ModelKeys           []string          `json:"model_keys,omitempty"`
+	ResourceIDKeys      []string          `json:"resource_id_keys,omitempty"`
+	SkillNameKeys       []string          `json:"skill_name_keys,omitempty"`
+	ToolNameKeys        []string          `json:"tool_name_keys,omitempty"`
 	SessionKeys         []string          `json:"session_keys,omitempty"`
 	SequenceKeys        []string          `json:"sequence_keys,omitempty"`
 	PromptIDKeys        []string          `json:"prompt_id_keys,omitempty"`
 	RequestIDKeys       []string          `json:"request_id_keys,omitempty"`
 	ClientRequestIDKeys []string          `json:"client_request_id_keys,omitempty"`
+	ParentRequestIDKeys []string          `json:"parent_request_id_keys,omitempty"`
 	DurationMSKeys      []string          `json:"duration_ms_keys,omitempty"`
 	StatusCodeKeys      []string          `json:"status_code_keys,omitempty"`
 	InputTokenKeys      []string          `json:"input_token_keys,omitempty"`
@@ -984,6 +991,7 @@ type event struct {
 	resourceVersion string
 	resourceDigest  string
 	skillName       string
+	toolName        string
 	parentReq       string
 	model           string
 	status          string
@@ -1076,6 +1084,8 @@ func finalizeMappedEvent(harness, name string, ev *event, reason string, lr *log
 		ResourceVersion: boundedText(ev.resourceVersion, 128),
 		ResourceDigest:  boundedText(ev.resourceDigest, 128),
 		SkillName:       boundedText(ev.skillName, usageledger.MaxTextLength),
+		ToolName:        boundedText(ev.toolName, usageledger.MaxTextLength),
+		RequestID:       validRequestID(ev.requestID),
 		ParentRequestID: validRequestID(ev.parentReq),
 		Source:          usageledger.SourceReported, Requests: requests,
 		Status: ev.status, ErrorClass: ev.errClass, HTTPStatus: ev.http,
@@ -1115,6 +1125,10 @@ func RecordID(tenant, principal, harness string, ev *event, at time.Time) string
 	if ev.plane != "" && ev.plane != usageledger.PlaneLLM {
 		for _, part := range []string{ev.plane, ev.resourceID, ev.skillName, ev.resourceVersion, ev.resourceDigest, ev.parentReq, ev.extra["skill_event"], ev.extra["trigger"]} {
 			h.Write([]byte(part))
+			h.Write([]byte{0})
+		}
+		if ev.toolName != "" {
+			h.Write([]byte(ev.toolName))
 			h.Write([]byte{0})
 		}
 	}

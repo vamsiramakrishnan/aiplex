@@ -10,12 +10,14 @@ import {
   type SubjectKind,
 } from '../api/overview'
 import { listTenants } from '../api/tenants'
+import { describeApiError } from '../api/errors'
 import AccessPointStrip from '../components/AccessPointStrip'
 import SubjectDetailPanel from '../components/SubjectDetailPanel'
 import SubjectsPanel from '../components/SubjectsPanel'
+import { UsageTruncationNotice } from '../components/UsageTruncationNotice'
 import { LinkButton, Loading, Notice, Page, PageHeader, Section, Stat, StatusBadge, Tabs, TextLink, TimeRangeField } from '../components/ui'
 import { useAccess } from '../hooks/useAccess'
-import { UNKNOWN, countNoun, formatCount, presetSince, sumCounts, usageSummary } from '../api/usage'
+import { UNKNOWN, countNoun, formatCount, presetSince, sumKnownCounts, usageSummary } from '../api/usage'
 import Home from './Home'
 
 /** The ranges the subjects endpoint accepts: a subset of TIME_PRESETS. The control stays in the header, so a filter panel does not push the summary down. */
@@ -86,12 +88,12 @@ function OperatorOverview() {
   const probesReady = probes.every((p) => !p.isLoading)
   const listsPaged = probes.some((p) => !!p.data?.next_cursor)
   const totalCallers = probes.flatMap((p) => p.data?.subjects ?? []).length
-  const totalRequests = sumCounts(groups.map((g) => g.requests))
-  const totalRecords = sumCounts(groups.map((g) => g.records))
-  const totalDenied = sumCounts(groups.map((g) => g.denied))
-  const totalErrors = sumCounts(groups.map((g) => g.errors))
-  const unpricedRecords = sumCounts(groups.map((g) => g.unknown_cost_records))
-  const usageError = summary.isError ? (summary.error instanceof Error ? summary.error.message : String(summary.error)) : null
+  const totalRequests = sumKnownCounts(groups.map((g) => g.requests))
+  const totalRecords = sumKnownCounts(groups.map((g) => g.records))
+  const totalDenied = sumKnownCounts(groups.map((g) => g.denied))
+  const totalErrors = sumKnownCounts(groups.map((g) => g.errors))
+  const unpricedRecords = sumKnownCounts(groups.map((g) => g.unknown_cost_records))
+  const usageError = summary.isError ? describeApiError(summary.error).summary : null
 
   const apRows = apOverviewQuery.data ?? []
   const uncoveredAPs = apRows.filter((r) => r.quota_coverage?.state === 'uncovered')
@@ -116,10 +118,10 @@ function OperatorOverview() {
       cta: 'Review coverage',
     })
   }
-  if (summary.isSuccess && totalDenied > 0n) {
+  if (summary.isSuccess && totalDenied.known && totalDenied.total > 0n) {
     attentionItems.push({
       tone: 'denied',
-      text: `${countNoun(totalDenied.toString(), 'request')} denied in this window.`,
+      text: `${countNoun(totalDenied.total.toString(), 'request')} denied in this window.`,
       to: `/usage?status=denied&since=${since}`,
       cta: 'Show denied requests',
     })
@@ -150,17 +152,28 @@ function OperatorOverview() {
         />
         <Stat
           label={`Requests (${since})`}
-          value={summary.isPending ? '—' : summary.isError ? UNKNOWN : formatCount(totalRequests.toString())}
+          value={summary.isPending ? '—' : summary.isError || !totalRequests.known ? UNKNOWN : formatCount(totalRequests.total.toString())}
           detail={summary.isSuccess
-            ? `${formatCount(totalDenied.toString())} denied · ${formatCount(totalErrors.toString())} errors${summary.data.truncated ? ' · partial: usage is truncated' : ''}`
+            ? `${totalDenied.known ? formatCount(totalDenied.total.toString()) : UNKNOWN} denied · ${totalErrors.known ? formatCount(totalErrors.total.toString()) : UNKNOWN} errors${summary.data.truncated ? ' · partial: lower bound (truncated)' : ''}`
             : usageError ? `Could not load usage: ${usageError}` : undefined}
         />
         <Stat
           label="Unpriced records"
-          value={summary.isPending ? '—' : summary.isError ? UNKNOWN : formatCount(unpricedRecords.toString())}
-          detail={summary.isSuccess ? (unpricedRecords === 0n ? 'All records priced' : <>of {countNoun(totalRecords.toString(), 'record')} in this window. <TextLink to="/usage#model-prices">Import prices</TextLink></>) : undefined}
+          value={summary.isPending ? '—' : summary.isError || !unpricedRecords.known ? UNKNOWN : formatCount(unpricedRecords.total.toString())}
+          detail={summary.isSuccess ? (unpricedRecords.known && unpricedRecords.total === 0n ? 'All records priced' : <>of {totalRecords.known ? countNoun(totalRecords.total.toString(), 'record') : `${UNKNOWN} records`} in this window. <TextLink to="/usage#model-prices">Import prices</TextLink></>) : undefined}
         />
       </section>
+
+      {summary.isSuccess && (
+        <UsageTruncationNotice
+          truncated={summary.data.truncated}
+          recordsScanned={summary.data.records_scanned}
+          completeness={summary.data.completeness}
+          excludedCorrelatedReported={summary.data.excluded_correlated_reported}
+          notes={summary.data.notes}
+          subject="Usage"
+        />
+      )}
 
       {attentionItems.length > 0 && (
         <section aria-label="Needs attention" className="space-y-2">

@@ -1,5 +1,5 @@
 import { authenticatedRequest, pathSegment } from './client'
-import { HTTPError, parseJSON } from '@aiplex/sdk/transport'
+import { HTTPError, parseJSON, revisionHeader } from '@aiplex/sdk/transport'
 
 const base = '/api/v1/quota'
 /** A policy meter: what its counters count. Money is in minor units at `scale` decimal places of `currency`. */
@@ -8,11 +8,51 @@ export interface QuotaPolicy { policy: { tenant_id: string; id: string; revision
 export interface Inventory { kind: string; records: { id: string; kind: string; value: unknown }[]; next_after_id?: string; done: boolean; as_of: string }
 export interface Reconciliation { id: string; digest: string; attempt_id: string; reason: string; evidence_ref: string; independent_approval: boolean; expires_at: string; settlement: unknown }
 export interface Inspection { plan: Reconciliation; receipt?: unknown }
+
+export interface OrganizationPolicy {
+  id: string
+  unit: string
+  currency?: string
+  scale?: number
+  limit: number
+  period: { kind: string; anchor?: string; unit?: string; time_zone?: string; hours?: number }
+}
+
+export interface OrganizationGrant {
+  revision: number
+  amount: number
+  requested: number
+  state: string
+  principal?: string
+}
+
+export interface OrganizationAllocation {
+  policy: OrganizationPolicy
+  tenant_id: string
+  window: { start: string; end: string }
+  allocated: number
+  unallocated: number
+  grant: OrganizationGrant
+}
+
 function quotaRequest<T>(path: string, init?: RequestInit): Promise<T> { return authenticatedRequest<T>(path, init, async response => safeQuotaJSON(await response.text()) as T) }
 export const quotaPolicy = () => quotaRequest<QuotaPolicy>(`${base}/policy`)
 export const quotaInventory = (kind: string, after = '') => quotaRequest<Inventory>(`${base}/inventory?${new URLSearchParams({ kind, after, limit: '20' })}`)
 export const quotaAttempt = (id: string) => quotaRequest<unknown>(`${base}/attempts/${pathSegment(id)}`)
 export const quotaReconciliation = (id: string) => quotaRequest<Inspection>(`${base}/reconciliations/${pathSegment(id)}`)
+export const getOrganizationAllocation = (tenant: string, windowStart?: string) => {
+  const qs = windowStart?.trim() ? `?${new URLSearchParams({ window_start: windowStart.trim() })}` : ''
+  return quotaRequest<OrganizationAllocation>(`${base}/organization/allocations/${pathSegment(tenant)}${qs}`)
+}
+export const setOrganizationAllocation = (tenant: string, windowStart: string, expectedRevision: number, amount: number) =>
+  quotaRequest<OrganizationAllocation>(
+    `${base}/organization/allocations/${pathSegment(tenant)}?${new URLSearchParams({ window_start: windowStart })}`,
+    {
+      method: 'PUT',
+      headers: { 'If-Match': revisionHeader(expectedRevision, false, true) },
+      body: JSON.stringify({ amount }),
+    },
+  )
 export function quotaMutation<T>(path: string, body: unknown, key: string): Promise<T> {
   return quotaRequest<T>(`${base}${path}`, { method: 'POST', headers: { 'Idempotency-Key': key }, body: JSON.stringify(body) })
 }

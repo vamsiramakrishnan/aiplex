@@ -20,6 +20,7 @@ export const NAV_SPEC: readonly NavSpec[] = [
   { to: '/overview', label: 'Overview', group: 'Workspace' },
   { to: '/access-points', label: 'Access points', group: 'Workspace' },
   { to: '/usage', label: 'Usage', group: 'Workspace' },
+  { to: '/marketplace', label: 'Marketplace', purpose: 'Shared catalog & analytics', group: 'Workspace' },
   { to: '/integrations', label: 'Integrations', purpose: 'IAP · WIF · Envoy · MDM · OTel', group: 'Workspace', need: 'operator' },
   { modules: true },
   { to: '/audit', label: 'Audit log', purpose: 'Mutations & SIEM', group: 'Governance', need: 'operator' },

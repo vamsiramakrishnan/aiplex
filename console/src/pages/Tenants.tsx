@@ -7,21 +7,36 @@ import {
   listTenants,
   putTenant,
   type IsolationTier,
+  type TenantSpec,
   type TenantStatus,
   type TenantView,
 } from '../api/tenants'
 import { HTTPError } from '@aiplex/sdk/transport'
+import { describeApiError, isRevisionConflict, isRevisionRequired } from '../api/errors'
 import { formatCount, formatTotal } from '../api/usage'
 import { ErrorNotice } from '../components/Forbidden'
+import { RevisionConflictNotice } from '../components/RevisionConflictNotice'
 import { useToast } from '../components/Toast'
 import { useAccess } from '../hooks/useAccess'
 import StatusBadge from '../components/StatusBadge'
 import { Badge, Button, Code, ConfirmAction, EmptyState, Field, Loading, Notice, Page, PageHeader, Panel, SearchField, Section, Stat, Table, Td, Th, inputClass, selectClass } from '../components/ui'
 
 const ISOLATION_LABELS: Record<IsolationTier, { label: string; hint: string }> = {
-  shared: { label: 'Shared tables', hint: 'Partitioned by verified tenant_id column' },
-  'dedicated-schema': { label: 'Dedicated schema', hint: 'Isolated PostgreSQL schema per tenant' },
-  'dedicated-db': { label: 'Dedicated database', hint: 'Separate database / Cloud SQL instance' },
+  shared: { label: 'Shared tables', hint: 'Partitioned by verified tenant_id column (recorded metadata only)' },
+  'dedicated-schema': { label: 'Dedicated schema', hint: 'Recorded posture label only; not auto-provisioned' },
+  'dedicated-db': { label: 'Dedicated database', hint: 'Recorded posture label only; not auto-provisioned' },
+}
+
+const DECIMAL_BUDGET_RE = /^(?:\d+(?:\.\d+)?|\.\d+)$/
+const ZERO_DECIMAL_RE = /^0*(?:\.0*)?$/
+
+function validateBudgetDecimalString(raw: string): string | null {
+  const trimmed = raw.trim()
+  if (trimmed === '') return null
+  if (!DECIMAL_BUDGET_RE.test(trimmed) || ZERO_DECIMAL_RE.test(trimmed)) {
+    return 'Default budget hint must be a positive decimal amount (for example 5000 or 250.50).'
+  }
+  return null
 }
 
 const EMPTY_FORM = {
@@ -42,6 +57,7 @@ export default function Tenants() {
   const [editing, setEditing] = useState<TenantView | null>(null)
   const [showForm, setShowForm] = useState(false)
   const [form, setForm] = useState(EMPTY_FORM)
+  const [formError, setFormError] = useState<string | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [search, setSearch] = useState('')
   const [confirmingId, setConfirmingId] = useState<string | null>(null)
@@ -65,20 +81,24 @@ export default function Tenants() {
         .split(',')
         .map((d) => d.trim())
         .filter(Boolean)
-      return putTenant(
+      const budgetText = form.default_budget_usd.trim()
+      const spec: Partial<TenantSpec> = {
+        ...(editing?.spec ?? {}),
         id,
-        {
-          ...editing?.spec,
-          display_name: form.display_name.trim(),
-          description: form.description.trim() || undefined,
-          status: form.status,
-          isolation_tier: form.isolation_tier,
-          allowed_domains: domains.length ? domains : undefined,
-          default_budget_usd: form.default_budget_usd.trim() || undefined,
-          contact_email: form.contact_email.trim() || undefined,
-        },
-        editing?.revision,
-      )
+        display_name: form.display_name.trim(),
+        status: form.status,
+        isolation_tier: form.isolation_tier,
+      }
+      if (form.description.trim()) spec.description = form.description.trim()
+      else delete spec.description
+      if (domains.length) spec.allowed_domains = domains
+      else delete spec.allowed_domains
+      if (budgetText) spec.default_budget_usd = budgetText
+      else delete spec.default_budget_usd
+      if (form.contact_email.trim()) spec.contact_email = form.contact_email.trim()
+      else delete spec.contact_email
+
+      return putTenant(id, spec, editing?.revision)
     },
     onSuccess: (saved) => {
       qc.invalidateQueries({ queryKey: ['tenants'] })
@@ -87,6 +107,7 @@ export default function Tenants() {
       setShowForm(false)
       setEditing(null)
       setForm(EMPTY_FORM)
+      setFormError(null)
     },
     onError: (error, id) => {
       if (error instanceof HTTPError && error.code === 'TENANT_VIEW_UNAVAILABLE') {
@@ -115,12 +136,14 @@ export default function Tenants() {
     saveMut.reset()
     setEditing(null)
     setForm(EMPTY_FORM)
+    setFormError(null)
     setShowForm(true)
   }
 
   function openEdit(t: TenantView) {
     saveMut.reset()
     setEditing(t)
+    setFormError(null)
     setForm({
       id: t.id,
       display_name: t.spec.display_name || t.id,
@@ -136,7 +159,14 @@ export default function Tenants() {
 
   function handleSubmit(e: FormEvent) {
     e.preventDefault()
-    if (!busy && !committed) saveMut.mutate((editing?.id ?? form.id).trim().toLowerCase())
+    if (busy || committed) return
+    const budgetIssue = validateBudgetDecimalString(form.default_budget_usd)
+    if (budgetIssue) {
+      setFormError(budgetIssue)
+      return
+    }
+    setFormError(null)
+    saveMut.mutate((editing?.id ?? form.id).trim().toLowerCase())
   }
 
   const data = query.data
@@ -152,6 +182,8 @@ export default function Tenants() {
   const withUsage = all.filter((t) => t.usage_24h)
   const total24hReqs = withUsage.reduce((sum, t) => sum + (t.usage_24h?.requests ?? 0), 0)
   const field = (key: keyof typeof EMPTY_FORM) => (e: { target: { value: string } }) => setForm({ ...form, [key]: e.target.value })
+  const saveConflict = Boolean(editing && saveMut.isError && (isRevisionConflict(saveMut.error) || isRevisionRequired(saveMut.error)))
+  const preservedTags = editing?.spec.tags ? Object.entries(editing.spec.tags) : []
 
   return (
     <Page>
@@ -192,7 +224,10 @@ export default function Tenants() {
               <Field label="Display name">
                 {(c) => <input {...c} type="text" required value={form.display_name} onChange={field('display_name')} placeholder="Payments Engineering" className={inputClass} />}
               </Field>
-              <Field label="Isolation tier">
+              <Field
+                label="Isolation tier (recorded metadata only)"
+                hint="Directory metadata label only; does not auto-provision or enforce database isolation."
+              >
                 {(c) => (
                   <select {...c} value={form.isolation_tier} onChange={(e) => setForm({ ...form, isolation_tier: e.target.value as IsolationTier })} className={selectClass}>
                     {Object.entries(ISOLATION_LABELS).map(([k, v]) => <option key={k} value={k}>{v.label} — {v.hint}</option>)}
@@ -210,14 +245,34 @@ export default function Tenants() {
               <Field label="Allowed IdP domains" hint="Comma-separated.">
                 {(c) => <input {...c} type="text" value={form.allowed_domains} onChange={field('allowed_domains')} placeholder="payments.example.com" className={inputClass + ' font-mono text-xs'} />}
               </Field>
-              <Field label="Default monthly budget hint (USD)" hint="Optional.">
-                {(c) => <input {...c} type="text" inputMode="decimal" value={form.default_budget_usd} onChange={field('default_budget_usd')} placeholder="5000" className={inputClass + ' tabular-nums'} />}
+              <Field
+                label="Default monthly budget hint (USD, recorded only)"
+                hint="Optional positive decimal string. Informational metadata only (not enforced); use QuotaPlex budgets for enforcement."
+              >
+                {(c) => <input {...c} type="text" inputMode="decimal" value={form.default_budget_usd} onChange={field('default_budget_usd')} placeholder="5000.00" className={inputClass + ' tabular-nums'} />}
+              </Field>
+              <Field label="Contact email, optional">
+                {(c) => <input {...c} type="email" value={form.contact_email} onChange={field('contact_email')} placeholder="owner@example.com" className={inputClass} />}
               </Field>
               <Field label="Description" className="md:col-span-2">
                 {(c) => <input {...c} type="text" value={form.description} onChange={field('description')} placeholder="PCI-scoped AI coding & agent workloads" className={inputClass} />}
               </Field>
             </div>
-            {saveMut.isError && <Notice tone="denied" role="alert">{saveMut.error instanceof Error ? saveMut.error.message : 'Failed to save tenant.'}</Notice>}
+            {preservedTags.length > 0 && (
+              <p className="text-xs text-muted">
+                Stored tags preserved on save: {preservedTags.map(([k, v]) => `${k}=${v}`).join(', ')}
+              </p>
+            )}
+            {formError && <Notice tone="denied" role="alert">{formError}</Notice>}
+            {saveConflict && (
+              <RevisionConflictNotice
+                error={saveMut.error}
+                onReload={() => readMut.mutate(editing!.id)}
+                loading={readMut.isPending}
+                resource={`tenant ${editing!.id}`}
+              />
+            )}
+            {saveMut.isError && !saveConflict && <Notice tone="denied" role="alert">{describeApiError(saveMut.error).summary}</Notice>}
             <div className="flex gap-2">
               <Button type="submit" variant="primary" disabled={busy}>{saveMut.isPending ? 'Saving…' : editing ? 'Update tenant' : 'Create tenant'}</Button>
               <Button disabled={busy} onClick={() => setShowForm(false)}>Cancel</Button>
@@ -245,7 +300,7 @@ export default function Tenants() {
               <tr>
                 <Th>Tenant</Th>
                 <Th>Status</Th>
-                <Th>Isolation</Th>
+                <Th>Isolation (recorded)</Th>
                 <Th align="right">Access points</Th>
                 <Th align="right">Budgets</Th>
                 <Th align="right">Requests (24h)</Th>
@@ -257,6 +312,7 @@ export default function Tenants() {
               {tenants.map((t) => {
                 const costs = t.usage_24h?.cost_totals ?? []
                 const unknownCosts = t.usage_24h?.unknown_cost_records ?? 0
+                const delConflict = confirmingId === t.id && delMut.isError && (isRevisionConflict(delMut.error) || isRevisionRequired(delMut.error))
                 return (
                   <Fragment key={t.id}>
                   <tr className="hover:bg-surface">
@@ -295,17 +351,27 @@ export default function Tenants() {
                       </div>
                     </Td>
                   </tr>
-                  {confirmingId === t.id && (
+                  {confirmingId === t.id && (delConflict ? (
+                    <tr>
+                      <Td colSpan={8}>
+                        <RevisionConflictNotice
+                          error={delMut.error}
+                          onReload={() => { setConfirmingId(null); delMut.reset(); void query.refetch() }}
+                          resource={`tenant ${t.id}`}
+                        />
+                      </Td>
+                    </tr>
+                  ) : (
                     <ConfirmAction
                       colSpan={8}
                       message={`Delete tenant ${t.id}? Its registration is removed; resources keep their tenant label.`}
                       pending={delMut.isPending}
                       pendingLabel="Deleting…"
-                      error={delMut.isError ? (delMut.error instanceof Error ? delMut.error.message : 'Failed to delete tenant.') : undefined}
+                      error={delMut.isError ? describeApiError(delMut.error).summary : undefined}
                       onConfirm={() => delMut.mutate(t)}
                       onCancel={() => { delMut.reset(); setConfirmingId(null) }}
                     />
-                  )}
+                  ))}
                   </Fragment>
                 )
               })}
@@ -336,6 +402,16 @@ export default function Tenants() {
                 <Stat label="Access policies" value={summaryQuery.data.tenant.counts.access_policies} />
                 <Stat label="Alerts" value={summaryQuery.data.tenant.counts.alert_webhooks} />
               </div>
+              {summaryQuery.data.tenant.spec.default_budget_usd && (
+                <p className="text-xs text-muted">
+                  Recorded default budget hint: USD {summaryQuery.data.tenant.spec.default_budget_usd} (informational metadata only, not enforced).
+                </p>
+              )}
+              {summaryQuery.data.tenant.spec.tags && Object.keys(summaryQuery.data.tenant.spec.tags).length > 0 && (
+                <p className="text-xs text-muted">
+                  Tags: {Object.entries(summaryQuery.data.tenant.spec.tags).map(([k, v]) => `${k}=${v}`).join(', ')}
+                </p>
+              )}
               <p className="text-sm text-muted">
                 To bind callers to this tenant, grant <Code>aiplex:tenant:{selectedId}</Code> in the caller&apos;s role binding or identity provider scope mapping. AIPlex rejects ambiguous multi-tenant callers and never accepts a tenant from request headers.
               </p>

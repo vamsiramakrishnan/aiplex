@@ -503,3 +503,101 @@ func TestClaimDispatchRejectsExpiredRollingReservation(t *testing.T) {
 		t.Fatalf("expected RecoverAttempts to abort 1 expired rolling admission, got %+v", rep)
 	}
 }
+
+func TestRollingThresholdCrossingsResetAfterAging(t *testing.T) {
+	base := time.Date(2026, 3, 1, 10, 5, 0, 0, time.UTC)
+	var now atomic.Int64
+	now.Store(base.UnixNano())
+	e := drawEngine(t, &now, drawPolicy(base))
+
+	draw := BudgetDraw{
+		ID:         "rolling-5h",
+		Unit:       DrawTokens,
+		Limit:      100,
+		Period:     Period{Kind: "rolling", Duration: 5 * time.Hour},
+		Thresholds: []int{50, 80, 100},
+	}
+
+	// Cross 50% at 10:05 (60/100 consumed).
+	d1 := engineFixtureDemand(base, "r-thresh-1", 60)
+	d1.Principal.Membership.ExpiresAt = base.Add(24 * time.Hour)
+	d1.Budgets = []BudgetDraw{draw}
+	if dec := engineAdmit(t, e, d1); !dec.Allowed {
+		t.Fatalf("d1 admit failed: %+v", dec)
+	}
+	drawSettle(t, e, d1, Vector{"requests": 1, "tokens": 60}, "ev-thresh-1")
+
+	// Cross 80% at 10:40 (90/100 consumed).
+	t2 := base.Add(35 * time.Minute)
+	now.Store(t2.UnixNano())
+	d2 := engineFixtureDemand(t2, "r-thresh-2", 30)
+	d2.Principal.Membership.ExpiresAt = base.Add(24 * time.Hour)
+	d2.Budgets = []BudgetDraw{draw}
+	if dec := engineAdmit(t, e, d2); !dec.Allowed {
+		t.Fatalf("d2 admit failed: %+v", dec)
+	}
+	drawSettle(t, e, d2, Vector{"requests": 1, "tokens": 30}, "ev-thresh-2")
+
+	bal, err := e.DrawBalance(context.Background(), "tenant", draw, t2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bal.Crossed) != 2 || bal.Crossed[0].Percent != 50 || bal.Crossed[1].Percent != 80 {
+		t.Fatalf("initial crossings = %+v, want [50, 80]", bal.Crossed)
+	}
+
+	// Age out the 10:05 bucket (15:25 -> 5h window starts at 10:25): 30/100 remains, so both 50% and 80% must drop.
+	t3 := base.Add(5*time.Hour + 20*time.Minute)
+	now.Store(t3.UnixNano())
+	bal, err = e.DrawBalance(context.Background(), "tenant", draw, t3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bal.Consumed != 30 {
+		t.Fatalf("consumed after partial aging = %d, want 30", bal.Consumed)
+	}
+	if len(bal.Crossed) != 0 {
+		t.Fatalf("expected stale crossings cleared after aging, got %+v", bal.Crossed)
+	}
+
+	// New consumption pushing back to 90/100 must re-fire 50% and 80% with updated timestamps.
+	d3 := engineFixtureDemand(t3, "r-thresh-3", 60)
+	d3.Principal.Membership.ExpiresAt = base.Add(24 * time.Hour)
+	d3.Budgets = []BudgetDraw{draw}
+	if dec := engineAdmit(t, e, d3); !dec.Allowed {
+		t.Fatalf("d3 admit failed: %+v", dec)
+	}
+	drawSettle(t, e, d3, Vector{"requests": 1, "tokens": 60}, "ev-thresh-3")
+
+	bal, err = e.DrawBalance(context.Background(), "tenant", draw, t3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bal.Crossed) != 2 || !bal.Crossed[0].At.Equal(t3) || !bal.Crossed[1].At.Equal(t3) {
+		t.Fatalf("expected re-fired 50%%/80%% crossings at %v, got %+v", t3, bal.Crossed)
+	}
+
+	// Age out everything (6h later): 0/100 consumed, then 100/100 fires 50%, 80%, 100%.
+	t4 := t3.Add(6 * time.Hour)
+	now.Store(t4.UnixNano())
+	d4 := engineFixtureDemand(t4, "r-thresh-4", 100)
+	d4.Principal.Membership.ExpiresAt = base.Add(24 * time.Hour)
+	d4.Budgets = []BudgetDraw{draw}
+	if dec := engineAdmit(t, e, d4); !dec.Allowed {
+		t.Fatalf("d4 admit failed: %+v", dec)
+	}
+	drawSettle(t, e, d4, Vector{"requests": 1, "tokens": 100}, "ev-thresh-4")
+
+	bal, err = e.DrawBalance(context.Background(), "tenant", draw, t4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bal.Crossed) != 3 || bal.Crossed[0].Percent != 50 || bal.Crossed[1].Percent != 80 || bal.Crossed[2].Percent != 100 {
+		t.Fatalf("expected 50/80/100 crossings after full reset, got %+v", bal.Crossed)
+	}
+	for _, c := range bal.Crossed {
+		if !c.At.Equal(t4) {
+			t.Fatalf("crossing %d%% had stale timestamp %v, want %v", c.Percent, c.At, t4)
+		}
+	}
+}

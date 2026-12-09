@@ -203,7 +203,7 @@ var routeRules = func() []api.RouteRule {
 		tenantPrefix(nil, "/api/v1/alerts/", api.RouteOperator),
 		tenantPrefix(nil, "/api/v1/integrations/", api.RouteOperator),
 		tenantRule(post, "/api/v1/identity/discover", api.RouteOperator),
-		tenantRule(get, "/api/v1/platform/posture", api.RouteOperator),
+		globalRule(get, "/api/v1/platform/posture", api.RouteOperator),
 
 		// Tenant-partitioned configuration: admin or deployer (the default
 		// access), plus each handler's own action grants.
@@ -238,6 +238,20 @@ var routeRules = func() []api.RouteRule {
 		{Pattern: "/api/v1/agents/{clientId}/identities/{id}", Methods: []string{http.MethodPut, http.MethodDelete}, Access: api.RouteAdmin},
 		{Pattern: "/api/v1/identity/user-providers/{id}", Methods: []string{http.MethodPut, http.MethodDelete}, Access: api.RouteAdmin},
 		{Pattern: "/api/v1/identity/user-providers/{id}/membership/invalidate", Access: api.RouteAdmin},
+		globalRule(post, "/api/v1/agents/identities/verify", api.RouteOperator),
+		globalRule(get, "/api/v1/agents/{clientId}/identities", api.RouteOperator),
+		globalRule(get, "/api/v1/agents/{clientId}/identities/{id}", api.RouteOperator),
+		globalRule(post, "/api/v1/agents/{clientId}/identities/{id}/plan", api.RouteOperator),
+		globalRule(get, "/api/v1/identity/user-providers", api.RouteOperator),
+		globalRule(post, "/api/v1/identity/user-providers/verify", api.RouteOperator),
+		globalRule(get, "/api/v1/identity/user-providers/{id}", api.RouteOperator),
+		globalRule(post, "/api/v1/identity/user-providers/{id}/plan", api.RouteOperator),
+		globalRule([]string{http.MethodGet, http.MethodPost}, "/api/v1/skills/invocations", api.RouteOperator),
+		globalRule([]string{http.MethodGet, http.MethodPost}, "/api/v1/a2a/delegations", api.RouteOperator),
+		{Pattern: "/api/v1/a2a/delegations/", Prefix: true, Access: api.RouteOperator},
+		globalRule(get, "/api/v1/runs", api.RouteOperator),
+		globalRule(get, "/api/v1/runs/_health", api.RouteOperator),
+		{Pattern: "/api/v1/runs/", Prefix: true, Access: api.RouteOperator},
 		// Per-instance discovery documents a caller needs before invoking an
 		// agent or skill server.
 		globalRule(get, "/a2a/{instanceId}/.well-known/agent.json", api.RouteAuthenticated),

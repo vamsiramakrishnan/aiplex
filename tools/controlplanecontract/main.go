@@ -14,9 +14,9 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"sort"
 	"strconv"
-	"strings"
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/vamsiramakrishnan/aiplex/internal/api"
@@ -26,6 +26,7 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/fleet"
 	"github.com/vamsiramakrishnan/aiplex/pkg/hooks"
 	"github.com/vamsiramakrishnan/aiplex/pkg/modules"
+	"github.com/vamsiramakrishnan/aiplex/pkg/pricecatalog"
 	"github.com/vamsiramakrishnan/aiplex/pkg/routing"
 	"github.com/vamsiramakrishnan/aiplex/pkg/toolpolicy"
 	"github.com/vamsiramakrishnan/aiplex/pkg/usageledger"
@@ -69,9 +70,17 @@ type operation struct {
 	Go, Python, TypeScript string
 	Description            string
 	Query                  []string
+	// Headers lists non-If-Match request headers (such as Idempotency-Key or X-Request-Id).
+	Headers []string
+	// ContentType overrides application/json on the success response (e.g. application/x-ndjson).
+	ContentType string
 	// IfMatch is the If-Match semantics: empty, ifMatchCreateOrReplace or
 	// ifMatchRequired.
 	IfMatch string
+	// NoIfMatch marks a caller-session DELETE that intentionally has no CAS If-Match header.
+	NoIfMatch bool
+	// TenantUnscoped marks deployment-scoped or public endpoints where x-aiplex-tenant-scoped is false.
+	TenantUnscoped bool
 	// ETag is set when a success response carries the quoted revision.
 	ETag bool
 	// Success overrides the success status (200, or 204 for DELETE).
@@ -103,7 +112,7 @@ var operations = []operation{
 	{ID: "getBudget", Method: "get", Path: "/api/v1/budgets/{id}", Access: "operator", Response: "BudgetRecord", Go: "GetBudget", Python: "get_budget", TypeScript: "getBudget", ETag: true},
 	{ID: "putBudget", Method: "put", Path: "/api/v1/budgets/{id}", Access: "admin", Response: "BudgetRecord", Request: "Budget", Go: "PutBudget", Python: "put_budget", TypeScript: "putBudget", IfMatch: ifMatchCreateOrReplace},
 	{ID: "deleteBudget", Method: "delete", Path: "/api/v1/budgets/{id}", Access: "admin", Go: "DeleteBudget", Python: "delete_budget", TypeScript: "deleteBudget", IfMatch: ifMatchRequired},
-	{ID: "getBudgetStatus", Method: "get", Path: "/api/v1/budgets/{id}/status", Access: "authenticated", Response: "BudgetStatus", Go: "GetBudgetStatus", Python: "get_budget_status", TypeScript: "getBudgetStatus", Query: []string{"scope_key"}},
+	{ID: "getBudgetStatus", Method: "get", Path: "/api/v1/budgets/{id}/status", Access: "authenticated", Response: "BudgetStatus", Go: "GetBudgetStatus", Python: "get_budget_status", TypeScript: "getBudgetStatus", Query: []string{"scope_key", "model"}},
 	{ID: "previewBudget", Method: "post", Path: "/api/v1/budgets/preview", Access: "admin", Response: "BudgetPreview", Request: "BudgetPreviewRequest", Go: "PreviewBudgets", Python: "preview_budget", TypeScript: "previewBudget"},
 	{ID: "queryUsageRecords", Method: "get", Path: "/api/v1/usage/records", Access: "authenticated", Response: "UsagePage", Go: "QueryUsageRecords", Python: "list_usage_records", TypeScript: "listUsageRecords"},
 	{ID: "getUsageRecord", Method: "get", Path: "/api/v1/usage/records/{id}", Access: "authenticated", Response: "UsageRecordDetail", Go: "GetUsageLedgerRecord", Python: "get_usage_record", TypeScript: "getUsageRecord"},
@@ -213,8 +222,72 @@ func main() {
 }
 func fatal(err error) { fmt.Fprintln(os.Stderr, err); os.Exit(1) }
 
+var pathParamPattern = regexp.MustCompile(`\{([A-Za-z0-9_]+)\}`)
+
 func build(root string) (object, error) {
-	types := map[string]reflect.Type{
+	filters, err := usageFilters(root)
+	if err != nil {
+		return nil, err
+	}
+	schemas, err := buildSchemas(root, filters)
+	if err != nil {
+		return nil, err
+	}
+	paths, err := buildPaths(filters)
+	if err != nil {
+		return nil, err
+	}
+	return object{
+		"openapi": "3.1.0",
+		"info": object{
+			"title":       "AIPlex control-plane contract",
+			"version":     "v1",
+			"description": "Checked wire contract for access points, budgets, usage and errors. Runtime Go types and the reviewed operation manifest generate this artifact. It deliberately covers a declared subset of the API. Unknown usage/cost is never zero; money is an exact decimal or minor-unit string. Availability never authorizes an action.",
+		},
+		"paths": paths,
+		"components": object{
+			"schemas":         schemas,
+			"securitySchemes": object{"bearerAuth": object{"type": "http", "scheme": "bearer"}},
+		},
+		"security": []object{{"bearerAuth": []string{}}},
+	}, nil
+}
+
+func buildSchemas(root string, filters []string) (object, error) {
+	types := buildCoreTypes()
+	addWave4Types(types)
+	typeOpts := &jsonschema.ForOptions{TypeSchemas: map[reflect.Type]*jsonschema.Schema{
+		reflect.TypeFor[json.RawMessage]():   {},
+		reflect.TypeFor[any]():               {},
+		reflect.TypeFor[int64]():             {Type: "integer", Format: "int64"},
+		reflect.TypeFor[uint64]():            {Type: "integer", Format: "uint64", Minimum: jsonschema.Ptr(float64(0))},
+		reflect.TypeFor[pricecatalog.Tier](): priceCatalogTierSchema(),
+	}}
+	schemas := object{}
+	for name, typ := range types {
+		schema, err := jsonschema.ForType(typ, typeOpts)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+		schema.Title = name
+		// The schema describes wire shape, not semantic authorization. CEL,
+		// reference resolution, quota requirements and trust remain server checks.
+		schemas[name] = schema
+	}
+	view, err := jsonschema.For[api.AccessPointCallerView](nil)
+	if err != nil {
+		return nil, err
+	}
+	schemas["AccessPointCallerView"] = view
+	schemas["AccessPointDetail"] = object{"oneOf": []any{ref("AccessPointRecord"), ref("AccessPointCallerView")}, "description": "Operators receive a full resource record; admitted nonoperators receive only the caller view. Typed record SDK methods require operator access."}
+	addListPageSchemas(schemas)
+	addUsageFilterSchema(schemas, filters)
+	addCompositeSchemas(schemas)
+	return schemas, nil
+}
+
+func buildCoreTypes() map[string]reflect.Type {
+	return map[string]reflect.Type{
 		"RequestExplanation": reflect.TypeFor[usageledger.Explanation](),
 		"InspectionCoverage": reflect.TypeFor[hooks.CoverageCatalog](),
 		"InspectionPreview":  reflect.TypeFor[hooks.Preview](),
@@ -244,48 +317,39 @@ func build(root string) (object, error) {
 		"AccessPolicyTestRequest": reflect.TypeFor[api.AccessPolicyTestRequest](), "AccessPolicyDecision": reflect.TypeFor[accesspolicy.Decision](),
 		"AccessPolicyStackDecision": reflect.TypeFor[accesspolicy.StackDecision](), "AccessPolicyGroupProjection": reflect.TypeFor[accesspolicy.GroupProjection](),
 	}
-	schemas := object{}
-	for name, typ := range types {
-		schema, err := jsonschema.ForType(typ, &jsonschema.ForOptions{TypeSchemas: map[reflect.Type]*jsonschema.Schema{
-			reflect.TypeFor[json.RawMessage](): {},
-			reflect.TypeFor[int64]():           {Type: "integer", Format: "int64"},
-			reflect.TypeFor[uint64]():          {Type: "integer", Format: "uint64", Minimum: jsonschema.Ptr(float64(0))},
-		}})
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", name, err)
-		}
-		schema.Title = name
-		// The schema describes wire shape, not semantic authorization. CEL,
-		// reference resolution, quota requirements and trust remain server checks.
-		schemas[name] = schema
-	}
-	view, err := jsonschema.For[api.AccessPointCallerView](nil)
-	if err != nil {
-		return nil, err
-	}
-	schemas["AccessPointCallerView"] = view
-	schemas["AccessPointDetail"] = object{"oneOf": []any{ref("AccessPointRecord"), ref("AccessPointCallerView")}, "description": "Operators receive a full resource record; admitted nonoperators receive only the caller view. Typed record SDK methods require operator access."}
+}
+
+func addListPageSchemas(schemas object) {
 	apItem := object{"oneOf": []any{ref("AccessPointRecord"), ref("AccessPointCallerView")}}
 	for _, item := range []struct {
 		name string
 		item any
-	}{{"AccessPoint", apItem}, {"AccessPolicy", ref("AccessPolicyRecord")}, {"Budget", ref("BudgetRecord")}, {"FleetRing", ref("FleetRingRecord")}, {"FleetRollout", ref("FleetRolloutRecord")}, {"FleetDevice", ref("FleetDeviceRecord")}} {
+	}{
+		{"AccessPoint", apItem},
+		{"AccessPolicy", ref("AccessPolicyRecord")},
+		{"Budget", ref("BudgetRecord")},
+		{"FleetRing", ref("FleetRingRecord")},
+		{"FleetRollout", ref("FleetRolloutRecord")},
+		{"FleetDevice", ref("FleetDeviceRecord")},
+	} {
 		page := object{"type": "object", "required": []string{"records"}, "properties": object{
 			"records": array(item.item), "next_cursor": object{"type": "string"}, "scanned": object{"type": "integer", "minimum": 0},
 		}, "description": "Continue while next_cursor is present, including an empty records page. scanned counts backend work, not total matches."}
 		schemas[item.name+"Page"] = page
 		schemas[item.name+"List"] = object{"oneOf": []any{array(item.item), ref(item.name + "Page")}}
 	}
-	filters, err := usageFilters(root)
-	if err != nil {
-		return nil, err
-	}
+}
+
+func addUsageFilterSchema(schemas object, filters []string) {
 	filterProperties := object{}
 	for _, name := range filters {
 		filterProperties[name] = querySchema(name)
 	}
 	filterProperties["tags"] = object{"type": "object", "additionalProperties": object{"type": "string"}, "description": "Encode each pair as tag.<key>=<value>."}
 	schemas["UsageFilter"] = object{"type": "object", "additionalProperties": false, "properties": filterProperties}
+}
+
+func buildPaths(filters []string) (object, error) {
 	paths := object{}
 	ids := map[string]bool{}
 	for _, op := range operations {
@@ -293,64 +357,121 @@ func build(root string) (object, error) {
 			return nil, fmt.Errorf("duplicate operation ID %s", op.ID)
 		}
 		ids[op.ID] = true
-		params := []any{}
-		if strings.Contains(op.Path, "{id}") {
-			params = append(params, object{"name": "id", "in": "path", "required": true, "schema": object{"type": "string", "minLength": 1}, "description": "One resource path segment; encode once, refuse traversal and nested path separators."})
-		}
-		if op.IfMatch != "" {
-			params = append(params, object{"name": "If-Match", "in": "header", "required": op.IfMatch == ifMatchRequired, "schema": object{"type": "string", "pattern": "^(?:[0-9]+|\"[0-9]+\")$"}, "description": ifMatchDescription(op)})
-		}
-		query := append([]string{}, op.Query...)
-		if op.ID == "queryUsageRecords" {
-			query = append(append([]string{}, filters...), "limit", "cursor")
-		}
-		if op.ID == "summarizeUsage" {
-			query = append(append([]string{}, filters...), "group_by", "by", "bucket", "merge_sources", "feedback")
-		}
-		for _, name := range query {
-			params = append(params, object{"name": name, "in": "query", "schema": querySchema(name)})
-		}
-		responses := object{"default": object{"description": "Structured refusal; no success should be inferred from an unavailable dependency.", "content": object{"application/json": object{"schema": ref("APIError")}}}}
-		status := "200"
-		if op.Method == "delete" {
-			status = "204"
-		}
-		if op.Success != "" {
-			status = op.Success
-		}
-		response := object{"description": "Success"}
-		if op.Response != "" {
-			response["content"] = object{"application/json": object{"schema": ref(op.Response)}}
-		}
-		if op.ETag {
-			response["headers"] = object{"ETag": object{"schema": object{"type": "string"}, "description": "Quoted resource revision."}}
-		}
-		responses[status] = response
-		entry := object{"operationId": op.ID, "responses": responses, "parameters": params,
-			"x-aiplex-access": op.Access, "x-aiplex-tenant-scoped": true,
-			"x-aiplex-clients": clients(op),
-		}
-		if len(op.Preconditions) > 0 {
-			entry["x-aiplex-preconditions"] = op.Preconditions
-		}
-		if op.Description != "" {
-			entry["description"] = op.Description
-		}
-		if op.Request != "" {
-			entry["requestBody"] = object{"required": true, "content": object{"application/json": object{"schema": ref(op.Request)}}}
-		}
-		if op.ID == "queryUsageRecords" || op.ID == "summarizeUsage" {
-			entry["x-aiplex-query-prefixes"] = []string{"tag."}
-		}
 		if paths[op.Path] == nil {
 			paths[op.Path] = object{}
 		}
-		paths[op.Path].(object)[op.Method] = entry
+		paths[op.Path].(object)[op.Method] = buildOperationEntry(op, filters)
 	}
-	return object{"openapi": "3.1.0", "info": object{"title": "AIPlex control-plane contract", "version": "v1", "description": "Checked wire contract for access points, budgets, usage and errors. Runtime Go types and the reviewed operation manifest generate this artifact. It deliberately covers a declared subset of the API. Unknown usage/cost is never zero; money is an exact decimal or minor-unit string. Availability never authorizes an action."},
-		"paths": paths, "components": object{"schemas": schemas, "securitySchemes": object{"bearerAuth": object{"type": "http", "scheme": "bearer"}}},
-		"security": []object{{"bearerAuth": []string{}}},
-	}, nil
+	return paths, nil
+}
+
+func buildOperationEntry(op operation, filters []string) object {
+	params := buildOperationParams(op, filters)
+	responses := object{
+		"default": object{
+			"description": "Structured refusal; no success should be inferred from an unavailable dependency.",
+			"content":     object{"application/json": object{"schema": ref("APIError")}},
+		},
+	}
+	status := "200"
+	if op.Method == "delete" {
+		status = "204"
+	}
+	if op.Success != "" {
+		status = op.Success
+	}
+	response := object{"description": "Success"}
+	if op.Response != "" {
+		ct := "application/json"
+		if op.ContentType != "" {
+			ct = op.ContentType
+		}
+		response["content"] = object{ct: object{"schema": ref(op.Response)}}
+	}
+	if op.ETag {
+		response["headers"] = object{"ETag": object{"schema": object{"type": "string"}, "description": "Quoted resource revision."}}
+	}
+	responses[status] = response
+	entry := object{
+		"operationId":            op.ID,
+		"responses":              responses,
+		"parameters":             params,
+		"x-aiplex-access":        op.Access,
+		"x-aiplex-tenant-scoped": !op.TenantUnscoped,
+		"x-aiplex-clients":       clients(op),
+	}
+	if len(op.Preconditions) > 0 {
+		entry["x-aiplex-preconditions"] = op.Preconditions
+	}
+	if op.Description != "" {
+		entry["description"] = op.Description
+	}
+	if op.Request != "" {
+		entry["requestBody"] = object{"required": true, "content": object{"application/json": object{"schema": ref(op.Request)}}}
+	}
+	if op.ID == "queryUsageRecords" || op.ID == "summarizeUsage" {
+		entry["x-aiplex-query-prefixes"] = []string{"tag."}
+	}
+	return entry
+}
+
+func buildOperationParams(op operation, filters []string) []any {
+	params := extractPathParams(op.Path)
+	if op.IfMatch != "" {
+		params = append(params, object{
+			"name":        "If-Match",
+			"in":          "header",
+			"required":    op.IfMatch == ifMatchRequired,
+			"schema":      object{"type": "string", "pattern": "^(?:[0-9]+|\"[0-9]+\")$"},
+			"description": ifMatchDescription(op),
+		})
+	}
+	for _, hdr := range op.Headers {
+		params = append(params, headerParam(hdr))
+	}
+	query := append([]string{}, op.Query...)
+	if op.ID == "queryUsageRecords" {
+		query = append(append([]string{}, filters...), "limit", "cursor")
+	}
+	if op.ID == "summarizeUsage" {
+		query = append(append([]string{}, filters...), "group_by", "by", "bucket", "merge_sources", "feedback")
+	}
+	for _, name := range query {
+		params = append(params, object{"name": name, "in": "query", "schema": querySchema(name)})
+	}
+	return params
+}
+
+func extractPathParams(path string) []any {
+	matches := pathParamPattern.FindAllStringSubmatch(path, -1)
+	params := make([]any, 0, len(matches))
+	for _, m := range matches {
+		name := m[1]
+		switch name {
+		case "id":
+			params = append(params, object{"name": "id", "in": "path", "required": true, "schema": object{"type": "string", "minLength": 1}, "description": "One resource path segment; encode once, refuse traversal and nested path separators."})
+		case "kind":
+			params = append(params, object{"name": "kind", "in": "path", "required": true, "schema": object{"type": "string", "enum": []string{"agent", "user", "client"}}, "description": "Overview subject kind."})
+		default:
+			params = append(params, object{"name": name, "in": "path", "required": true, "schema": object{"type": "string", "minLength": 1}, "description": "One path segment; encode once and refuse traversal."})
+		}
+	}
+	return params
+}
+
+func headerParam(name string) object {
+	switch name {
+	case "If-Match":
+		return object{"name": "If-Match", "in": "header", "required": false, "schema": object{"type": "string", "pattern": "^(?:[0-9]+|\"[0-9]+\")$"}, "description": "Optional uint64 revision (optionally quoted) for optimistic concurrency checks."}
+	case "Idempotency-Key":
+		return object{"name": "Idempotency-Key", "in": "header", "required": false, "schema": object{"type": "string", "minLength": 1}, "description": "Caller idempotency key so retries do not duplicate run mutations."}
+	case "X-Request-Id", "X-Client-Request-Id":
+		return object{"name": name, "in": "header", "required": false, "schema": object{"type": "string", "minLength": 1}, "description": "Caller-supplied request correlation identifier (UUID generated by SDK when omitted)."}
+	case "X-AIPlex-Tags":
+		return object{"name": name, "in": "header", "required": false, "schema": object{"type": "string"}, "description": "Comma-separated key=value workflow attribution tags."}
+	default:
+		return object{"name": name, "in": "header", "required": false, "schema": object{"type": "string"}}
+	}
 }
 
 // clients names the languages that have a convenience method for op. A
@@ -370,6 +491,9 @@ func clients(op operation) object {
 // The first form is the text every access point and budget write has always
 // carried.
 func ifMatchDescription(op operation) string {
+	if op.IfMatch == ifMatchCreateOrReplace && op.Method == "post" {
+		return "Optional uint64 revision (optionally quoted) of the current adjustment record for optimistic concurrency checks; stale values return 409."
+	}
 	if (op.IfMatch == ifMatchCreateOrReplace && op.Method == "put") || (op.IfMatch == ifMatchRequired && op.Method == "delete") {
 		return "Exact uint64 revision (optionally quoted). PUT 0 creates; replacement and DELETE require the current revision. DELETE must be positive; stale values return 409."
 	}
@@ -380,8 +504,16 @@ func querySchema(name string) object {
 	switch name {
 	case "limit":
 		return object{"type": "integer", "minimum": 1, "maximum": 1000, "default": 100}
-	case "batch", "merge_sources", "feedback":
+	case "offset":
+		return object{"type": "integer", "minimum": 0}
+	case "from_seq":
+		return object{"type": "integer", "format": "int64", "minimum": 1}
+	case "status_code":
+		return object{"type": "integer", "minimum": 100, "maximum": 599}
+	case "batch", "merge_sources", "feedback", "has_unknown_effects", "has_obligations", "include_unadmitted", "include_reported", "verbose":
 		return object{"type": "boolean"}
+	case "kind":
+		return object{"type": "string", "enum": []string{"agent", "user", "client"}}
 	case "request_id", "client_request_id", "parent_request_id", "trace_id":
 		return object{"type": "string", "minLength": 1}
 	default:

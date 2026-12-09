@@ -353,28 +353,27 @@ func runPresidio(ctx context.Context, s sidecar, cfg *HTTPConfig, in Input) (Ver
 			v.Counts[strings.ToLower(r.EntityType)]++
 		}
 		if p.Action == ActionDeny {
-			if v.Rule == "" {
-				v.Rule = strings.ToLower(results[0].EntityType)
-			}
-			continue
+			v.Rule = strings.ToLower(results[0].EntityType)
+			v.Action, v.Replacements = Deny, nil
+			return v, nil
 		}
 		if p.AnonymizerEndpoint != "" {
 			var anonymized struct {
-				Text string `json:"text"`
+				Text *string `json:"text"`
 			}
 			req := map[string]any{"text": part.Text, "analyzer_results": results, "anonymizers": map[string]any{"DEFAULT": map[string]any{"type": "replace"}}}
 			if err := s.post(ctx, strings.TrimSuffix(p.AnonymizerEndpoint, "/")+"/anonymize", req, &anonymized); err != nil {
 				return Verdict{}, err
 			}
-			v.Replacements[i] = anonymized.Text
+			if anonymized.Text == nil {
+				return Verdict{}, errors.New("presidio anonymizer answer has no text")
+			}
+			v.Replacements[i] = *anonymized.Text
 			continue
 		}
 		v.Replacements[i] = maskRunes(runes, results)
 	}
-	switch {
-	case v.Rule != "":
-		v.Action, v.Replacements = Deny, nil
-	case len(v.Replacements) > 0:
+	if len(v.Replacements) > 0 {
 		v.Action = Transform
 	}
 	return v, nil
@@ -463,13 +462,12 @@ func runLLMGuard(ctx context.Context, s sidecar, cfg *HTTPConfig, in Input) (Ver
 			v.Counts[safeRule(strings.Trim(scannerName.ReplaceAllString(strings.ToLower(name), "_"), "_"))]++
 		}
 		if !*answer.IsValid {
-			if v.Rule == "" {
-				v.Rule = "llm_guard"
-				if len(names) > 0 {
-					v.Rule = safeRule(strings.Trim(scannerName.ReplaceAllString(strings.ToLower(names[0]), "_"), "_"))
-				}
+			v.Rule = "llm_guard"
+			if len(names) > 0 {
+				v.Rule = safeRule(strings.Trim(scannerName.ReplaceAllString(strings.ToLower(names[0]), "_"), "_"))
 			}
-			continue
+			v.Action, v.Replacements = Deny, nil
+			return v, nil
 		}
 		if mode == "analyze" {
 			sanitized := answer.SanitizedPrompt
@@ -484,10 +482,7 @@ func runLLMGuard(ctx context.Context, s sidecar, cfg *HTTPConfig, in Input) (Ver
 			}
 		}
 	}
-	switch {
-	case v.Rule != "":
-		v.Action, v.Replacements = Deny, nil
-	case len(v.Replacements) > 0:
+	if len(v.Replacements) > 0 {
 		v.Action = Transform
 	}
 	return v, nil

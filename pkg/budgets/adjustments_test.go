@@ -495,7 +495,7 @@ func TestApplyAdjustmentsFailClosedCases(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. Ambiguous override_limit tie across override_group and budget at equal highest specificity
+	// 1. Per-budget override_limit supersedes override_group override_limit cleanly at equal model/window specificity
 	ogAdj := &Adjustment{
 		ID:         AdjustmentResourceID(AdjustmentTargetOverrideGroup, "grp", "principal:alice"),
 		TargetKind: AdjustmentTargetOverrideGroup,
@@ -510,8 +510,8 @@ func TestApplyAdjustmentsFailClosedCases(t *testing.T) {
 		ScopeKey:   "principal:alice",
 		Entries:    []AdjustmentEntry{{ID: "o2", Mode: AdjustmentModeOverrideLimit, Unit: UnitCost, Currency: "USD", Amount: "200.00", Model: "gpt-4o"}},
 	}
-	if _, _, err := ApplyAdjustments(draws, bCost, 6, "gpt-4o", now, ogAdj, bAdj); err == nil || !strings.Contains(err.Error(), "ambiguous override_limit adjustment") {
-		t.Fatalf("expected ambiguous override_limit error across adjustments, got %v", err)
+	if gotDraws, gotMeta, err := ApplyAdjustments(draws, bCost, 6, "gpt-4o", now, ogAdj, bAdj); err != nil || gotDraws[0].Limit != 200_000_000 || len(gotMeta[0].EntryIDs) != 1 || gotMeta[0].EntryIDs[0] != "o2" {
+		t.Fatalf("expected per-budget override_limit (200.00 / o2) to win over override_group, got draws=%+v meta=%+v err=%v", gotDraws, gotMeta, err)
 	}
 	// Tie within same adjustment
 	sameAdj := &Adjustment{
@@ -777,5 +777,125 @@ func TestAdjustmentsCounterPreservationWithQuotaplexEngine(t *testing.T) {
 	balBob, err := engine.DrawBalance(context.Background(), "tenant", bobDraws[0], clock())
 	if err != nil || balBob.Consumed != 0 || balBob.Available != 50_000_000 {
 		t.Fatalf("bob isolation failed: %+v err=%v", balBob, err)
+	}
+}
+
+func TestApplyAdjustmentsWindowStartSpecificityAndRollingRejection(t *testing.T) {
+	now := time.Date(2026, 3, 15, 12, 0, 0, 0, time.UTC)
+	dayStart := time.Date(2026, 3, 15, 0, 0, 0, 0, time.UTC)
+	mw := Budget{
+		ID:            "mw-spec",
+		Partition:     PartitionPerPrincipal,
+		OverrideGroup: "grp",
+		Windows: []WindowSpec{
+			{ID: "daily", Limit: Limit{Unit: UnitTokens, Amount: "100"}, Window: Window{Kind: WindowCalendar, Unit: "day", TimeZone: "UTC"}},
+			{ID: "monthly", Limit: Limit{Unit: UnitTokens, Amount: "1000"}, Window: Window{Kind: WindowCalendar, Unit: "month", TimeZone: "UTC"}},
+		},
+		Members: Members{Principals: []string{"alice"}},
+	}
+	draws, err := mw.Draws(0, "principal:alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// WindowStart breaks ties over unpinned WindowID override cleanly.
+	wsAdj := &Adjustment{
+		ID:         AdjustmentResourceID(AdjustmentTargetBudget, "mw-spec", "principal:alice"),
+		TargetKind: AdjustmentTargetBudget,
+		TargetID:   "mw-spec",
+		ScopeKey:   "principal:alice",
+		Entries: []AdjustmentEntry{
+			{ID: "daily-recurring", Mode: AdjustmentModeOverrideLimit, Unit: UnitTokens, Amount: "200", WindowID: "daily"},
+			{ID: "daily-pinned", Mode: AdjustmentModeOverrideLimit, Unit: UnitTokens, Amount: "50", WindowID: "daily", WindowStart: &dayStart},
+		},
+	}
+	out, meta, err := ApplyAdjustments(draws, mw, 0, "", now, wsAdj)
+	if err != nil || out[0].Limit != 50 || meta[0].EntryIDs[0] != "daily-pinned" {
+		t.Fatalf("expected WindowStart override to win, got out=%+v meta=%+v err=%v", out, meta, err)
+	}
+
+	// WindowStart without WindowID also outranks unpinned WindowID override on that matching window.
+	wsNoIDAdj := &Adjustment{
+		ID:         AdjustmentResourceID(AdjustmentTargetBudget, "mw-spec", "principal:alice"),
+		TargetKind: AdjustmentTargetBudget,
+		TargetID:   "mw-spec",
+		ScopeKey:   "principal:alice",
+		Entries: []AdjustmentEntry{
+			{ID: "daily-recurring", Mode: AdjustmentModeOverrideLimit, Unit: UnitTokens, Amount: "200", WindowID: "daily"},
+			{ID: "day-pinned-only", Mode: AdjustmentModeOverrideLimit, Unit: UnitTokens, Amount: "75", WindowStart: &dayStart},
+		},
+	}
+	out, meta, err = ApplyAdjustments(draws, mw, 0, "", now, wsNoIDAdj)
+	if err != nil || out[0].Limit != 75 || meta[0].EntryIDs[0] != "day-pinned-only" {
+		t.Fatalf("expected WindowStart-only override to beat WindowID, got out=%+v meta=%+v err=%v", out, meta, err)
+	}
+
+	// Rolling single-window budget rejects WindowStart in ValidateForBudget and ApplyAdjustments.
+	rolling := Budget{
+		ID:        "roll-5h",
+		Partition: PartitionPerPrincipal,
+		Limit:     Limit{Unit: UnitTokens, Amount: "500"},
+		Window:    Window{Kind: WindowRolling, Hours: 5},
+		Members:   Members{Principals: []string{"alice"}},
+	}
+	rDraws, err := rolling.Draws(0, "principal:alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rAdj := &Adjustment{
+		ID:         AdjustmentResourceID(AdjustmentTargetBudget, "roll-5h", "principal:alice"),
+		TargetKind: AdjustmentTargetBudget,
+		TargetID:   "roll-5h",
+		ScopeKey:   "principal:alice",
+		Entries: []AdjustmentEntry{
+			{ID: "bad-pin", Mode: AdjustmentModeOverrideLimit, Unit: UnitTokens, Amount: "900", WindowStart: &dayStart},
+		},
+	}
+	if err := rAdj.ValidateForBudget(rolling); err == nil {
+		t.Fatal("expected ValidateForBudget to reject WindowStart on rolling budget")
+	}
+	if _, _, err := ApplyAdjustments(rDraws, rolling, 0, "", now, rAdj); err == nil {
+		t.Fatal("expected ApplyAdjustments to reject WindowStart on rolling budget")
+	}
+
+	// Multi-window budget with calendar + rolling: targeting rolling WindowID with WindowStart fails,
+	// while unpinned-window-id WindowStart targets the calendar window only without breaking rolling.
+	mixed := Budget{
+		ID:        "mixed-mw",
+		Partition: PartitionPerPrincipal,
+		Windows: []WindowSpec{
+			{ID: "daily", Limit: Limit{Unit: UnitTokens, Amount: "100"}, Window: Window{Kind: WindowCalendar, Unit: "day", TimeZone: "UTC"}},
+			{ID: "roll", Limit: Limit{Unit: UnitTokens, Amount: "500"}, Window: Window{Kind: WindowRolling, Hours: 5}},
+		},
+		Members: Members{Principals: []string{"alice"}},
+	}
+	mDraws, err := mixed.Draws(0, "principal:alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	badMixedAdj := &Adjustment{
+		ID:         AdjustmentResourceID(AdjustmentTargetBudget, "mixed-mw", "principal:alice"),
+		TargetKind: AdjustmentTargetBudget,
+		TargetID:   "mixed-mw",
+		ScopeKey:   "principal:alice",
+		Entries: []AdjustmentEntry{
+			{ID: "bad-roll-pin", Mode: AdjustmentModeOverrideLimit, Unit: UnitTokens, Amount: "900", WindowID: "roll", WindowStart: &dayStart},
+		},
+	}
+	if err := badMixedAdj.ValidateForBudget(mixed); err == nil {
+		t.Fatal("expected ValidateForBudget to reject WindowStart targeting rolling WindowID")
+	}
+	okMixedAdj := &Adjustment{
+		ID:         AdjustmentResourceID(AdjustmentTargetBudget, "mixed-mw", "principal:alice"),
+		TargetKind: AdjustmentTargetBudget,
+		TargetID:   "mixed-mw",
+		ScopeKey:   "principal:alice",
+		Entries: []AdjustmentEntry{
+			{ID: "cal-pin", Mode: AdjustmentModeOverrideLimit, Unit: UnitTokens, Amount: "250", WindowStart: &dayStart},
+		},
+	}
+	mOut, _, err := ApplyAdjustments(mDraws, mixed, 0, "", now, okMixedAdj)
+	if err != nil || mOut[0].Limit != 250 || mOut[1].Limit != 500 {
+		t.Fatalf("expected calendar WindowStart on mixed budget to keep rolling untouched, got out=%+v err=%v", mOut, err)
 	}
 }

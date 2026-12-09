@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -17,8 +18,9 @@ const (
 	DefaultMaxTasks = 16384
 	DefaultTaskTTL  = 24 * time.Hour
 
-	maxCoordinateBytes = 512
-	maxCASAttempts     = 3
+	maxCoordinateBytes          = 512
+	maxCASAttempts              = 3
+	defaultResourceCleanupLimit = 64
 )
 
 var (
@@ -108,7 +110,7 @@ func defaultTaskStoreConfig(opts []TaskStoreOption) taskStoreConfig {
 // TaskOwnershipStore with an injected clock.
 type MemoryTaskStore struct {
 	mu       sync.Mutex
-	entries  map[string]TaskOwner
+	entries  map[[2]string]TaskOwner
 	maxTasks int
 	ttl      time.Duration
 	clock    func() time.Time
@@ -118,15 +120,15 @@ type MemoryTaskStore struct {
 func NewMemoryTaskStore(opts ...TaskStoreOption) *MemoryTaskStore {
 	cfg := defaultTaskStoreConfig(opts)
 	return &MemoryTaskStore{
-		entries:  make(map[string]TaskOwner),
+		entries:  make(map[[2]string]TaskOwner),
 		maxTasks: cfg.maxTasks,
 		ttl:      cfg.ttl,
 		clock:    cfg.clock,
 	}
 }
 
-// Bind records ownership for owner.TaskID or succeeds idempotently when already
-// bound to the exact same (TenantID, PrincipalID, ActorID, ConnectionID).
+// Bind records ownership for (owner.TenantID, owner.TaskID) or succeeds
+// idempotently when already bound to the exact same owner and not yet expired.
 func (s *MemoryTaskStore) Bind(ctx context.Context, owner TaskOwner) error {
 	if s == nil {
 		return ErrTaskInvalid
@@ -145,12 +147,13 @@ func (s *MemoryTaskStore) Bind(ctx context.Context, owner TaskOwner) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if existing, ok := s.entries[normalized.TaskID]; ok {
-		if !sameTaskOwner(existing, normalized) {
-			return ErrTaskForbidden
-		}
+	key := [2]string{normalized.TenantID, normalized.TaskID}
+	if existing, ok := s.entries[key]; ok {
 		if !now.Before(existing.ExpiresAt) {
 			return ErrTaskExpired
+		}
+		if !sameTaskOwner(existing, normalized) {
+			return ErrTaskForbidden
 		}
 		return nil
 	}
@@ -165,7 +168,7 @@ func (s *MemoryTaskStore) Bind(ctx context.Context, owner TaskOwner) error {
 			return ErrTaskStoreFull
 		}
 	}
-	s.entries[normalized.TaskID] = normalized
+	s.entries[key] = normalized
 	return nil
 }
 
@@ -189,7 +192,7 @@ func (s *MemoryTaskStore) VerifyOwner(ctx context.Context, tenant, principal, ac
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	entry, ok := s.entries[taskID]
+	entry, ok := s.entries[[2]string{tenant, taskID}]
 	if !ok || entry.TenantID != tenant {
 		return TaskOwner{}, ErrTaskNotFound
 	}
@@ -261,6 +264,9 @@ func (s *ResourceTaskStore) Bind(ctx context.Context, owner TaskOwner) error {
 	}
 	for attempt := 0; attempt < maxCASAttempts; attempt++ {
 		if _, err := s.store.Put(ctx, rec, 0); err == nil {
+			if _, cleanErr := s.cleanupExpiredExcept(ctx, normalized.TenantID, normalized.TaskID, defaultResourceCleanupLimit); cleanErr != nil {
+				slog.Warn("a2aprotocol: cleanup expired task owners failed", "tenant", normalized.TenantID, "err", cleanErr)
+			}
 			return nil
 		} else if !errors.Is(err, resources.ErrConflict) {
 			return err
@@ -280,11 +286,11 @@ func (s *ResourceTaskStore) Bind(ctx context.Context, owner TaskOwner) error {
 		if err := validateStoredTaskOwner(existing, normalized.TaskID); err != nil {
 			return err
 		}
-		if !sameTaskOwner(existing, normalized) {
-			return ErrTaskForbidden
-		}
 		if !now.Before(existing.ExpiresAt) {
 			return ErrTaskExpired
+		}
+		if !sameTaskOwner(existing, normalized) {
+			return ErrTaskForbidden
 		}
 		return nil
 	}
@@ -331,6 +337,59 @@ func (s *ResourceTaskStore) VerifyOwner(ctx context.Context, tenant, principal, 
 		return TaskOwner{}, ErrTaskExpired
 	}
 	return existing, nil
+}
+
+// CleanupExpired removes up to limit expired task ownership records for tenant.
+// When limit <= 0, defaultResourceCleanupLimit is used.
+func (s *ResourceTaskStore) CleanupExpired(ctx context.Context, tenant string, limit int) (int, error) {
+	if s == nil || s.store == nil {
+		return 0, ErrTaskInvalid
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if !validCoordinate(tenant, maxCoordinateBytes) {
+		return 0, fmt.Errorf("%w: invalid tenant_id", ErrTaskInvalid)
+	}
+	return s.cleanupExpiredExcept(ctx, tenant, "", limit)
+}
+
+func (s *ResourceTaskStore) cleanupExpiredExcept(ctx context.Context, tenant, skipID string, limit int) (int, error) {
+	if limit <= 0 {
+		limit = defaultResourceCleanupLimit
+	}
+	recs, err := s.store.List(ctx, tenant, KindTaskOwner)
+	if err != nil {
+		return 0, err
+	}
+	now := s.clock().UTC()
+	deleted := 0
+	for _, rec := range recs {
+		if deleted >= limit {
+			break
+		}
+		if skipID != "" && rec.ID == skipID {
+			continue
+		}
+		var existing TaskOwner
+		if err := json.Unmarshal(rec.Spec, &existing); err != nil {
+			continue
+		}
+		if existing.ExpiresAt.IsZero() || now.Before(existing.ExpiresAt) {
+			continue
+		}
+		if delErr := s.store.Delete(ctx, tenant, KindTaskOwner, rec.ID, rec.Revision); delErr != nil {
+			if errors.Is(delErr, resources.ErrNotFound) || errors.Is(delErr, resources.ErrConflict) {
+				continue
+			}
+			return deleted, delErr
+		}
+		deleted++
+	}
+	return deleted, nil
 }
 
 func normalizeAndValidateTaskOwner(owner TaskOwner, now time.Time, ttl time.Duration) (TaskOwner, error) {

@@ -1,6 +1,7 @@
 import type { components } from '@aiplex/sdk/wire'
-import { encodeResourceId, isRevisionConflict, revisionHeader, stringifyJSON, type Revision } from '@aiplex/sdk/transport'
+import { encodeResourceId, revisionHeader, stringifyJSON, type Revision } from '@aiplex/sdk/transport'
 import { authenticatedRequest } from './client'
+import { isRevisionConflict, isRevisionRequired } from './errors'
 import { validationMessage } from './hooks'
 import { errorStatus } from './roleBindings'
 
@@ -25,7 +26,7 @@ export interface AccessPolicyRecord {
   spec?: AccessPolicy
 }
 
-export { errorStatus, isRevisionConflict, validationMessage }
+export { errorStatus, isRevisionConflict, isRevisionRequired, validationMessage }
 
 export async function listPolicies(): Promise<AccessPolicyRecord[]> {
   const rows = await authenticatedRequest<AccessPolicyRecord[] | null>(`${base}/`)

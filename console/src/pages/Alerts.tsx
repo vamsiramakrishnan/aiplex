@@ -10,8 +10,10 @@ import {
   type AlertFormat,
   type AlertWebhookRecord,
 } from '../api/alerts'
+import { describeApiError, isRevisionConflict, isRevisionRequired } from '../api/errors'
 import { ErrorNotice, isForbidden } from '../components/Forbidden'
-import { errorStatus, isRevisionConflict } from '../api/roleBindings'
+import { RevisionConflictNotice } from '../components/RevisionConflictNotice'
+import { errorStatus } from '../api/roleBindings'
 import { useToast } from '../components/Toast'
 import {
   Badge, Button, Code, ConfirmAction, EmptyState, Field, LoadError, Loading, Notice, Page, PageHeader, Panel, Section, StatusBadge,
@@ -209,7 +211,21 @@ export default function Alerts() {
                 <input type="checkbox" className={checkboxClass} checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })} />
                 Enabled
               </label>
-              {saveMut.isError && <Notice tone="denied" role="alert">{saveMut.error instanceof Error ? saveMut.error.message : 'Failed to save alert webhook.'}</Notice>}
+              {saveMut.isError && ((editing && (isRevisionConflict(saveMut.error) || isRevisionRequired(saveMut.error))) ? (
+                <RevisionConflictNotice
+                  error={saveMut.error}
+                  onReload={async () => {
+                    saveMut.reset()
+                    const res = await webhooksQuery.refetch()
+                    const latest = res.data?.find((w) => w.id === editing.id)
+                    if (latest) openEdit(latest)
+                    else { setShowForm(false); setEditing(null) }
+                  }}
+                  resource={`webhook ${editing.id}`}
+                />
+              ) : (
+                <Notice tone="denied" role="alert">{describeApiError(saveMut.error).summary}</Notice>
+              ))}
               <div className="flex gap-2">
                 <Button type="submit" variant="primary" disabled={saveMut.isPending}>{saveMut.isPending ? 'Saving…' : 'Save webhook'}</Button>
                 <Button variant="secondary" onClick={() => setShowForm(false)}>Cancel</Button>
@@ -234,7 +250,7 @@ export default function Alerts() {
           </EmptyState>
         ) : (
           <>
-          {testMut.isError && <Notice tone="denied" role="alert">{testMut.error instanceof Error ? testMut.error.message : 'Test delivery failed.'}</Notice>}
+          {testMut.isError && <Notice tone="denied" role="alert">{describeApiError(testMut.error).summary}</Notice>}
           <Table caption="Alert webhooks">
             <thead>
               <tr>
@@ -250,7 +266,7 @@ export default function Alerts() {
               {webhooks.map((rec) => {
                 const ping = lastTest[rec.id]
                 const isConfirming = confirming === rec.id
-                const conflict = isConfirming && delMut.isError && (isRevisionConflict(delMut.error) || errorStatus(delMut.error) === 404)
+                const conflict = isConfirming && delMut.isError && (isRevisionConflict(delMut.error) || isRevisionRequired(delMut.error) || errorStatus(delMut.error) === 404)
                 return (
                   <Fragment key={rec.id}>
                   <tr className="align-top">
@@ -285,10 +301,18 @@ export default function Alerts() {
                   {isConfirming && (conflict ? (
                     <tr>
                       <Td colSpan={6} className="bg-surface">
-                        <Notice tone="denied" role="alert">
-                          <p>This webhook changed or no longer exists. Nothing was deleted.</p>
-                          <div className="mt-2"><Button size="sm" variant="secondary" onClick={() => { setConfirming(null); delMut.reset(); void webhooksQuery.refetch() }}>Reload latest version</Button></div>
-                        </Notice>
+                        {errorStatus(delMut.error) === 404 ? (
+                          <Notice tone="denied" role="alert">
+                            <p>This webhook no longer exists. Nothing was deleted.</p>
+                            <div className="mt-2"><Button size="sm" variant="secondary" onClick={() => { setConfirming(null); delMut.reset(); void webhooksQuery.refetch() }}>Reload latest version</Button></div>
+                          </Notice>
+                        ) : (
+                          <RevisionConflictNotice
+                            error={delMut.error}
+                            onReload={() => { setConfirming(null); delMut.reset(); void webhooksQuery.refetch() }}
+                            resource={`webhook ${rec.id}`}
+                          />
+                        )}
                       </Td>
                     </tr>
                   ) : (
@@ -297,7 +321,7 @@ export default function Alerts() {
                       message={<>Delete alert webhook <strong>{rec.id}</strong>? Alerts stop going to this endpoint.</>}
                       pending={delMut.isPending}
                       pendingLabel="Deleting…"
-                      error={delMut.isError ? `Could not delete: ${delMut.error instanceof Error ? delMut.error.message : String(delMut.error)}` : undefined}
+                      error={delMut.isError ? `Could not delete: ${describeApiError(delMut.error).summary}` : undefined}
                       onConfirm={() => delMut.mutate(rec)}
                       onCancel={() => { setConfirming(null); delMut.reset() }}
                     />

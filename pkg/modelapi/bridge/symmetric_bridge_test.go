@@ -631,11 +631,27 @@ func TestAnthropicToOpenAIChatUnarySSEAndUsageUnknownVsZero(t *testing.T) {
 		}
 	}
 
-	// 5. Truncated stream without [DONE] must NOT emit message_delta or message_stop.
-	trunc := strings.Split(openAISSE, "data: [DONE]")[0]
+	// 5. Clean OpenAI EOF after finish_reason without [DONE] emits cleanly;
+	// stream truncated BEFORE finish_reason and without [DONE] must NOT emit terminal events.
+	cleanNoDone := strings.Split(openAISSE, "data: [DONE]")[0]
+	var cleanNoDoneBuf bytes.Buffer
+	stCleanNoDone, _ := bridge.NewStreamTranslator(&cleanNoDoneBuf, bridge.AnthropicToOpenAIChat, "claude-sonnet-4-6")
+	if _, err := stCleanNoDone.Write([]byte(cleanNoDone)); err != nil {
+		t.Fatal(err)
+	}
+	if err := stCleanNoDone.Finish(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(cleanNoDoneBuf.String(), "event: message_delta") || !strings.Contains(cleanNoDoneBuf.String(), `"input_tokens":75`) || !strings.Contains(cleanNoDoneBuf.String(), "event: message_stop") {
+		t.Fatalf("clean OpenAI EOF without [DONE] did not emit terminal events:\n%s", cleanNoDoneBuf.String())
+	}
+
+	truncBeforeFinish := strings.Split(openAISSE, `"finish_reason":"tool_calls"`)[0]
+	truncParts := strings.Split(truncBeforeFinish, "\n\n")
+	truncComplete := strings.Join(truncParts[:len(truncParts)-1], "\n\n") + "\n\n"
 	var truncBuf bytes.Buffer
 	stTrunc, _ := bridge.NewStreamTranslator(&truncBuf, bridge.AnthropicToOpenAIChat, "claude-sonnet-4-6")
-	_, _ = stTrunc.Write([]byte(trunc))
+	_, _ = stTrunc.Write([]byte(truncComplete))
 	_ = stTrunc.Finish()
 	if strings.Contains(truncBuf.String(), "message_stop") || strings.Contains(truncBuf.String(), "message_delta") {
 		t.Fatalf("truncated stream emitted terminal event:\n%s", truncBuf.String())

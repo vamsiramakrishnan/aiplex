@@ -81,6 +81,7 @@ func TestMigrateToolConnectionPolicy(t *testing.T) {
 		t.Fatalf("expected caller.client warning, got %v", res.Warnings)
 	}
 
+	boolPtr := func(v bool) *bool { return &v }
 	// Verify behavioral equivalence under EvaluateStack.
 	allowedDec := EvaluateStack(context.Background(), res.Policies, EvalInput{
 		Plane:  PlaneTool,
@@ -88,7 +89,7 @@ func TestMigrateToolConnectionPolicy(t *testing.T) {
 		Tool: ToolFacts{
 			ConnectionID: "github.prod-v1",
 			Name:         "issues.get",
-			Annotations:  Annotations{ReadOnlyHint: true},
+			Annotations:  Annotations{ReadOnlyHint: boolPtr(true)},
 		},
 	})
 	if !allowedDec.Allowed {
@@ -101,11 +102,23 @@ func TestMigrateToolConnectionPolicy(t *testing.T) {
 		Tool: ToolFacts{
 			ConnectionID: "github.prod-v1",
 			Name:         "issues.get",
-			Annotations:  Annotations{ReadOnlyHint: false},
+			Annotations:  Annotations{ReadOnlyHint: boolPtr(false)},
 		},
 	})
 	if writeDenied.Allowed {
 		t.Fatalf("expected non-read-only call to be denied")
+	}
+
+	unannotatedDenied := EvaluateStack(context.Background(), res.Policies, EvalInput{
+		Plane:  PlaneTool,
+		Caller: Caller{Principal: "alice", Kind: "user"},
+		Tool: ToolFacts{
+			ConnectionID: "github.prod-v1",
+			Name:         "issues.get",
+		},
+	})
+	if unannotatedDenied.Allowed {
+		t.Fatalf("expected unannotated tool to be denied by read-only policy, got %+v", unannotatedDenied)
 	}
 
 	deletedTool := EvaluateStack(context.Background(), res.Policies, EvalInput{
@@ -114,7 +127,7 @@ func TestMigrateToolConnectionPolicy(t *testing.T) {
 		Tool: ToolFacts{
 			ConnectionID: "github.prod-v1",
 			Name:         "issues.delete",
-			Annotations:  Annotations{ReadOnlyHint: true},
+			Annotations:  Annotations{ReadOnlyHint: boolPtr(true)},
 		},
 	})
 	if deletedTool.Allowed {
@@ -127,7 +140,7 @@ func TestMigrateToolConnectionPolicy(t *testing.T) {
 		Tool: ToolFacts{
 			ConnectionID: "github.prod-v1",
 			Name:         "billing.read",
-			Annotations:  Annotations{ReadOnlyHint: true},
+			Annotations:  Annotations{ReadOnlyHint: boolPtr(true)},
 		},
 	})
 	if unlistedTool.Allowed {

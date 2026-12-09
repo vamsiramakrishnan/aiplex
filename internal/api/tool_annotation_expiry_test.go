@@ -13,10 +13,11 @@ import (
 func annotationHandler(t *testing.T, start time.Time) (*ConnectedHandler, *time.Time) {
 	t.Helper()
 	now := start
-	previous := toolAnnotationClock
-	toolAnnotationClock = func() time.Time { return now }
-	t.Cleanup(func() { toolAnnotationClock = previous })
-	return &ConnectedHandler{Store: resources.NewMemoryStore()}, &now
+	h := &ConnectedHandler{
+		Store:               resources.NewMemoryStore(),
+		toolAnnotationClock: func() time.Time { return now },
+	}
+	return h, &now
 }
 
 func hint(name string, readOnly bool) toolexec.ListedTool {

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/vamsiramakrishnan/aiplex/internal/cliconfig"
+	"github.com/vamsiramakrishnan/aiplex/pkg/cliconfig"
 )
 
 func TestEnrollmentUsesCLIContextContract(t *testing.T) {

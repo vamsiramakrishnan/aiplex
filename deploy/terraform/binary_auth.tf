@@ -97,6 +97,10 @@ resource "google_binary_authorization_policy" "aiplex" {
   admission_whitelist_patterns {
     name_pattern = "docker.io/otel/*"
   }
+  # Allow AlloyDB Auth Proxy
+  admission_whitelist_patterns {
+    name_pattern = "gcr.io/alloydb-connectors/alloydb-auth-proxy*"
+  }
 
   # Cluster-specific override: aiplex cluster requires attestation
   cluster_admission_rules {

@@ -230,3 +230,37 @@ func TestCheckEarlierWorkNamesTheRequest(t *testing.T) {
 		}
 	}
 }
+
+func TestFormatCallerDescriptionIncludesDelegatedActorAndClient(t *testing.T) {
+	got := formatCallerDescription(aiplex.IdentityAccess{
+		Identity: aiplex.Identity{
+			PrincipalID:     "principal-user",
+			Email:           "alice@example.com",
+			ActorID:         "principal-agent",
+			ActorSubject:    "agent-7",
+			AuthorizedParty: "harness-cli",
+		},
+		Roles: []string{"viewer"},
+	})
+	for _, want := range []string{
+		"alice@example.com",
+		"principal_id: principal-user",
+		"actor_id: principal-agent [subject: agent-7]",
+		"oauth_client_id: harness-cli",
+		"with role viewer",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in %q", want, got)
+		}
+	}
+
+	plain := formatCallerDescription(aiplex.IdentityAccess{
+		Identity: aiplex.Identity{
+			PrincipalID: "principal-user",
+			Email:       "bob@example.com",
+		},
+	})
+	if plain != "bob@example.com with no role" {
+		t.Errorf("plain caller description = %q", plain)
+	}
+}
