@@ -270,7 +270,7 @@ func discoverOIDCRefreshProvider(ctx context.Context, client *http.Client, baseU
 	if err != nil {
 		return nil, false
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if aiplex.RefusedRedirect(req.URL, resp) != nil || resp.StatusCode != http.StatusOK {
 		return nil, false
 	}
@@ -309,7 +309,7 @@ func exchangeRefreshToken(ctx context.Context, client *http.Client, tokenEndpoin
 	if err != nil {
 		return "", "", 0, fmt.Errorf("token refresh request failed: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if rerr := aiplex.RefusedRedirect(req.URL, resp); rerr != nil {
 		return "", "", 0, rerr
 	}
@@ -880,7 +880,7 @@ func runTokenProxy(cmd *cobra.Command, ap string, opts tokenProxyOpts) error {
 	if err != nil {
 		return fmt.Errorf("failed to listen on %s: %w", opts.listen, err)
 	}
-	defer listener.Close()
+	defer func() { _ = listener.Close() }()
 
 	proxy := newTokenReverseProxy(parsedTarget, rootCAs)
 	server := &http.Server{
@@ -895,7 +895,7 @@ func runTokenProxy(cmd *cobra.Command, ap string, opts tokenProxyOpts) error {
 		}
 	}()
 
-	fmt.Fprintf(cmd.OutOrStdout(), "Listening on http://%s/ap/%s\n", listener.Addr().String(), ap)
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Listening on http://%s/ap/%s\n", listener.Addr().String(), ap)
 
 	select {
 	case <-cmd.Context().Done():

@@ -474,5 +474,28 @@ describe("Wave 4 TypeScript SDK P0/P1 fixes", () => {
       const zeroClient = new AiplexClient({ baseUrl: "https://api.example", token: "tok", timeoutMs: 0, fetch: okFetch });
       expect(zeroClient).toBeInstanceOf(AiplexClient);
     });
+
+    it("decodes UsageSummaryGroup.unit_records as a Record<string, number>", () => {
+      const summary = parseUsageSummary({
+        tenant: "development",
+        since: "2026-12-09T00:00:00Z",
+        until: "2026-12-09T01:00:00Z",
+        totals: { requests: 2, completed: 2, failed: 0, pending: 0 },
+        groups: [
+          {
+            key: { model: "mock-gpt" },
+            requests: 2,
+            completed: 2,
+            failed: 0,
+            pending: 0,
+            unit_records: { tool_response_bytes: 2, generated_images: 1 },
+          },
+        ],
+      });
+      expect(summary.groups[0]!.unitRecords).toEqual({
+        tool_response_bytes: 2,
+        generated_images: 1,
+      });
+    });
   });
 });

@@ -32,7 +32,7 @@ type DashboardStats struct {
 	// the dashboard handler answers 503 STATS_UNAVAILABLE rather than a body,
 	// so no usage figure is ever reported for an unreadable source.
 	//
-	// Deprecated: use DailyCost for exact per-currency, per-basis totals.
+	// Legacy float USD total kept for backward compatibility; prefer DailyCost for exact per-currency, per-basis totals.
 	DailyCostUSD        *float64                `json:"daily_cost_usd"`
 	DailyCost           []usageledger.CostTotal `json:"daily_cost"`
 	DailyTokens         *int64                  `json:"daily_tokens"`
@@ -48,7 +48,7 @@ type DashboardStats struct {
 	// Activity
 	ToolCalls                *int64 `json:"tool_calls_24h"`
 	DelegationsRecordedTotal int64  `json:"delegations_recorded_total"`
-	// Deprecated: all-time count kept for compatibility; use DelegationsRecordedTotal.
+	// Legacy all-time count kept for backward compatibility; prefer DelegationsRecordedTotal.
 	A2ADelegations int64 `json:"a2a_delegations_24h"`
 	PolicyDenials  int64 `json:"policy_denials_24h"`
 }

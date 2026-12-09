@@ -71,12 +71,12 @@ func reportBackfillPartial(w io.Writer, res aiplex.UsageBackfillResult, state pa
 	if res.DryRun {
 		verb, count = "would be updated", res.Eligible
 	}
-	fmt.Fprintf(w, "Partial progress across %d page(s) before stopping: scanned %d records; %d %s.\n", state.Pages, res.Scanned, count, verb)
+	_, _ = fmt.Fprintf(w, "Partial progress across %d page(s) before stopping: scanned %d records; %d %s.\n", state.Pages, res.Scanned, count, verb)
 	for _, t := range res.Totals {
-		fmt.Fprintf(w, "  %s\n", aiplex.FormatCostTotal(t))
+		_, _ = fmt.Fprintf(w, "  %s\n", aiplex.FormatCostTotal(t))
 	}
 	if state.NextCursor != "" && state.Reason != "repeated_cursor" {
-		fmt.Fprintf(w, "Resume with: aiplex usage prices backfill --cursor %s\n", shellQuoteArg(state.NextCursor))
+		_, _ = fmt.Fprintf(w, "Resume with: aiplex usage prices backfill --cursor %s\n", shellQuoteArg(state.NextCursor))
 	}
 }
 

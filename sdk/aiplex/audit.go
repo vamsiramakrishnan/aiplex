@@ -129,7 +129,7 @@ func (c *Client) StreamAuditExport(ctx context.Context, opts *AuditListOptions, 
 	if err != nil {
 		return nil, fmt.Errorf("aiplex: request failed: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if isRedirectStatus(resp.StatusCode) {
 		return nil, redirectRefused(req.URL, resp)
 	}

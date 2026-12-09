@@ -137,12 +137,12 @@ Pass --cursor with the previous page's next_cursor to fetch older events.`,
 func renderAuditListPage(cmd *cobra.Command, page *aiplex.AuditPage) {
 	out := cmd.OutOrStdout()
 	if len(page.Events) == 0 && page.NextCursor != "" {
-		fmt.Fprintln(out, "No matching audit events on this page; more pages are available.")
-		fmt.Fprintf(out, "Continue with: %s\n", auditContinueCommand("list", cmd, page.NextCursor))
+		_, _ = fmt.Fprintln(out, "No matching audit events on this page; more pages are available.")
+		_, _ = fmt.Fprintf(out, "Continue with: %s\n", auditContinueCommand("list", cmd, page.NextCursor))
 		return
 	}
 	if len(page.Events) == 0 {
-		fmt.Fprintln(out, "No audit events match.")
+		_, _ = fmt.Fprintln(out, "No audit events match.")
 		return
 	}
 	t := newTable(
@@ -186,9 +186,9 @@ func renderAuditListPage(cmd *cobra.Command, page *aiplex.AuditPage) {
 		)
 	}
 	t.render(out)
-	fmt.Fprintf(out, "\n%d audit event(s)\n", len(page.Events))
+	_, _ = fmt.Fprintf(out, "\n%d audit event(s)\n", len(page.Events))
 	if page.NextCursor != "" {
-		fmt.Fprintf(out, "Continue with: %s\n", auditContinueCommand("list", cmd, page.NextCursor))
+		_, _ = fmt.Fprintf(out, "Continue with: %s\n", auditContinueCommand("list", cmd, page.NextCursor))
 	}
 }
 
@@ -290,7 +290,7 @@ func runAuditExportNDJSON(cmd *cobra.Command, opts *aiplex.AuditListOptions) err
 }
 
 func writeAuditExportCompleteNote(w io.Writer, count int) {
-	fmt.Fprintf(w, "Exported %d audit event(s) (export_status: complete).\n", count)
+	_, _ = fmt.Fprintf(w, "Exported %d audit event(s) (export_status: complete).\n", count)
 }
 
 func explainAuditExportError(cmd *cobra.Command, partial *aiplex.AuditExportResult, err error) error {

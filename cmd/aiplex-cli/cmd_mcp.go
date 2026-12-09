@@ -574,14 +574,14 @@ Calls are real: a tool with side effects runs. Bound long-running calls with
 
 func renderToolCallContent(out io.Writer, result *aiplex.ToolCallResult) {
 	if len(result.Content) == 0 {
-		fmt.Fprintln(out, "(the tool returned no content)")
+		_, _ = fmt.Fprintln(out, "(the tool returned no content)")
 	}
 	for _, item := range result.Content {
 		if item.Type == "text" {
-			fmt.Fprintln(out, item.Text)
+			_, _ = fmt.Fprintln(out, item.Text)
 			continue
 		}
-		fmt.Fprintf(out, "[%s content%s not shown; use -o json]\n", spDash(item.Type), mimeSuffix(item.MimeType))
+		_, _ = fmt.Fprintf(out, "[%s content%s not shown; use -o json]\n", spDash(item.Type), mimeSuffix(item.MimeType))
 	}
 }
 

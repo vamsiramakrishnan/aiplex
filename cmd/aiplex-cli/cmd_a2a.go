@@ -399,7 +399,7 @@ func writePageNote(out io.Writer, n, limit int, noun string) {
 		limit = apiDefaultPage
 	}
 	if n >= limit {
-		fmt.Fprintf(out, "; this is the most recent page, raise --limit (up to 1000) or pass --cursor '' to page further")
+		_, _ = fmt.Fprintf(out, "; this is the most recent page, raise --limit (up to 1000) or pass --cursor '' to page further")
 	}
 	fmt.Fprintln(out)
 }
@@ -470,24 +470,24 @@ func runA2ADelegationsPage(cmd *cobra.Command, opts aiplex.ListDelegationsOption
 	}
 	out := cmd.OutOrStdout()
 	if len(page.Delegations) == 0 && page.NextCursor != "" {
-		fmt.Fprintln(out, "No delegations on this page; more pages are available.")
-		fmt.Fprintf(out, "Continue with: %s\n", listContinueCommand("aiplex a2a delegations list", cmd, []string{"agent", "limit"}, page.NextCursor))
+		_, _ = fmt.Fprintln(out, "No delegations on this page; more pages are available.")
+		_, _ = fmt.Fprintf(out, "Continue with: %s\n", listContinueCommand("aiplex a2a delegations list", cmd, []string{"agent", "limit"}, page.NextCursor))
 		return nil
 	}
 	if len(page.Delegations) == 0 {
 		if opts.AgentID != "" {
-			fmt.Fprintf(out, "No delegations for agent %s.\n", opts.AgentID)
+			_, _ = fmt.Fprintf(out, "No delegations for agent %s.\n", opts.AgentID)
 		} else {
-			fmt.Fprintln(out, "No delegations.")
+			_, _ = fmt.Fprintln(out, "No delegations.")
 		}
 		return nil
 	}
 	delegationTable(page.Delegations).render(out)
-	fmt.Fprintf(out, "\n%d delegation(s)\n", len(page.Delegations))
+	_, _ = fmt.Fprintf(out, "\n%d delegation(s)\n", len(page.Delegations))
 	if page.NextCursor != "" {
-		fmt.Fprintf(out, "Continue with: %s\n", listContinueCommand("aiplex a2a delegations list", cmd, []string{"agent", "limit"}, page.NextCursor))
+		_, _ = fmt.Fprintf(out, "Continue with: %s\n", listContinueCommand("aiplex a2a delegations list", cmd, []string{"agent", "limit"}, page.NextCursor))
 	}
-	fmt.Fprintln(out, delegationCaveat)
+	_, _ = fmt.Fprintln(out, delegationCaveat)
 	return nil
 }
 
@@ -537,7 +537,7 @@ func writeDelegation(w io.Writer, d *aiplex.Delegation) {
 	}
 	fmt.Fprintf(w, "  Reported by:     %s\n", delegationReporter(d.ReportedBy))
 	if d.UpdatedBy != "" || (d.UpdatedAt != nil && !d.UpdatedAt.IsZero()) {
-		fmt.Fprintf(w, "  Last updated by: %s\n", delegationUpdater(d.UpdatedBy, d.UpdatedAt))
+		_, _ = fmt.Fprintf(w, "  Last updated by: %s\n", delegationUpdater(d.UpdatedBy, d.UpdatedAt))
 	}
 	if d.TraceID != "" {
 		fmt.Fprintf(w, "  Trace:           %s\n", d.TraceID)
@@ -644,14 +644,14 @@ text, or --clear-error to remove it. ` + delegationCaveat,
 				return nil
 			}
 			out := cmd.OutOrStdout()
-			fmt.Fprintf(out, "Updated delegation %s: %s -> %s\n", args[0], spDash(current.Status), spDash(updated.Status))
+			_, _ = fmt.Fprintf(out, "Updated delegation %s: %s -> %s\n", args[0], spDash(current.Status), spDash(updated.Status))
 			if updated.UpdatedBy != "" || (updated.UpdatedAt != nil && !updated.UpdatedAt.IsZero()) {
-				fmt.Fprintf(out, "  Last updated by: %s\n", delegationUpdater(updated.UpdatedBy, updated.UpdatedAt))
+				_, _ = fmt.Fprintf(out, "  Last updated by: %s\n", delegationUpdater(updated.UpdatedBy, updated.UpdatedAt))
 			}
 			if updated.Error != "" {
-				fmt.Fprintf(out, "  Error: %s\n", updated.Error)
+				_, _ = fmt.Fprintf(out, "  Error: %s\n", updated.Error)
 			}
-			fmt.Fprintf(out, "Show it with: aiplex a2a delegations get %s\n", args[0])
+			_, _ = fmt.Fprintf(out, "Show it with: aiplex a2a delegations get %s\n", args[0])
 			return nil
 		},
 	}

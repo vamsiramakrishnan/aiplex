@@ -159,7 +159,7 @@ func (c *Client) openA2AGatewayRequest(ctx context.Context, accessPointID, agent
 		return nil, err
 	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		body, _ := readGatewayBody(resp.Body, 1<<20)
 		return nil, decodeAPIError(resp, body)
 	}
@@ -180,7 +180,7 @@ func (c *Client) CallA2AGateway(ctx context.Context, accessPointID, agent, metho
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	raw, err := readGatewayBody(resp.Body, 8<<20)
 	if err != nil {
 		return nil, fmt.Errorf("aiplex: read A2A gateway response: %w", err)

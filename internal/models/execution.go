@@ -106,7 +106,7 @@ type ExecutionRun struct {
 	UnknownEffects   int64 `json:"unknown_effects"`
 	Obligations      int64 `json:"obligations"`
 	PolicyViolations int64 `json:"policy_violations"`
-	// Deprecated: use BudgetCharged for exact decimal charges; nil when no charge event was observed.
+	// Legacy float USD charge kept for backward compatibility; prefer BudgetCharged for exact decimal charges (nil when no charge event was observed).
 	BudgetUSDCharged float64           `json:"budget_usd_charged"`
 	BudgetCharged    *usageledger.Cost `json:"budget_charged"`
 

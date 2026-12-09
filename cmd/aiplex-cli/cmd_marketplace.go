@@ -138,7 +138,7 @@ counts and distinct group counts are shown as "unknown", never as zero.`,
 
 func renderMarketplaceList(out io.Writer, page *marketplace.CatalogPage, plane, query, tag, minTrustTier, visibility string, includeUnadmitted bool, limit int) {
 	if len(page.Entries) == 0 {
-		fmt.Fprintln(out, "No marketplace assets match.")
+		_, _ = fmt.Fprintln(out, "No marketplace assets match.")
 		return
 	}
 	t := newTable(
@@ -183,9 +183,9 @@ func renderMarketplaceList(out io.Writer, page *marketplace.CatalogPage, plane, 
 
 	start := page.Offset + 1
 	end := page.Offset + len(page.Entries)
-	fmt.Fprintf(out, "\nShowing %d-%d of %d asset(s)\n", start, end, page.Total)
+	_, _ = fmt.Fprintf(out, "\nShowing %d-%d of %d asset(s)\n", start, end, page.Total)
 	if end < page.Total {
-		fmt.Fprintf(out, "More: %s\n", marketplaceListNextCommand(plane, query, tag, minTrustTier, visibility, includeUnadmitted, limit, end))
+		_, _ = fmt.Fprintf(out, "More: %s\n", marketplaceListNextCommand(plane, query, tag, minTrustTier, visibility, includeUnadmitted, limit, end))
 	}
 }
 
@@ -294,9 +294,9 @@ separate advisory reported count alongside authoritative managed metrics.`,
 
 func renderMarketplaceAnalytics(out io.Writer, report *marketplace.AnalyticsReport, includeReported bool) {
 	if len(report.Rows) == 0 {
-		fmt.Fprintln(out, "No marketplace analytics match.")
+		_, _ = fmt.Fprintln(out, "No marketplace analytics match.")
 		if report.Truncated {
-			fmt.Fprintln(out, "WARNING: truncated - analytics scan or limit bound reached; narrow the window with --since/--until.")
+			_, _ = fmt.Fprintln(out, "WARNING: truncated - analytics scan or limit bound reached; narrow the window with --since/--until.")
 		}
 		return
 	}
@@ -326,17 +326,17 @@ func renderMarketplaceAnalytics(out io.Writer, report *marketplace.AnalyticsRepo
 	t.render(out)
 
 	if unknownCostRows > 0 {
-		fmt.Fprintf(out, "\nNote: %d row(s) have unknown or partial unknown cost (%d invocation(s) with unknown cost); unknown values remain unknown, never 0.\n", unknownCostRows, totalUnknownCostInvocations)
+		_, _ = fmt.Fprintf(out, "\nNote: %d row(s) have unknown or partial unknown cost (%d invocation(s) with unknown cost); unknown values remain unknown, never 0.\n", unknownCostRows, totalUnknownCostInvocations)
 	}
 	if showReported {
-		fmt.Fprintln(out, "Note: REPORTED (ADVISORY) counts reflect client-reported telemetry and are kept separate from authoritative managed metrics.")
+		_, _ = fmt.Fprintln(out, "Note: REPORTED (ADVISORY) counts reflect client-reported telemetry and are kept separate from authoritative managed metrics.")
 	}
 	if hasActivations {
-		fmt.Fprintln(out, "Note: CORROBORATED counts reported skill activations matching an authoritative managed trace (same verified principal + W3C traceparent or request ID); attributed LLM totals may overlap across co-activated skills and unknown values remain unknown.")
+		_, _ = fmt.Fprintln(out, "Note: CORROBORATED counts reported skill activations matching an authoritative managed trace (same verified principal + W3C traceparent or request ID); attributed LLM totals may overlap across co-activated skills and unknown values remain unknown.")
 	}
 	renderMarketplaceDeltas(out, report.Deltas)
 	if report.Truncated {
-		fmt.Fprintln(out, "\nWARNING: truncated - analytics scan or limit bound reached; narrow the window with --since/--until or adjust --limit.")
+		_, _ = fmt.Fprintln(out, "\nWARNING: truncated - analytics scan or limit bound reached; narrow the window with --since/--until or adjust --limit.")
 	}
 }
 
@@ -421,7 +421,7 @@ func renderMarketplaceDeltas(out io.Writer, deltas []marketplace.VersionDelta) {
 	if len(deltas) == 0 {
 		return
 	}
-	fmt.Fprintln(out, "\nVersion deltas")
+	_, _ = fmt.Fprintln(out, "\nVersion deltas")
 	dt := newTable(
 		keyCol("ASSET"),
 		col("PLANE"),

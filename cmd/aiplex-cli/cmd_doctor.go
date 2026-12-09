@@ -116,15 +116,15 @@ func doctorCheckConfig(cmd *cobra.Command, target string, local bool, counts *do
 	}
 	switch {
 	case tokenSource != "":
-		fmt.Fprintf(out, "  [pass] Token from %s, %s\n", tokenSource, tokenNotYetVerified)
+		_, _ = fmt.Fprintf(out, "  [pass] Token from %s, %s\n", tokenSource, tokenNotYetVerified)
 	case credErr != nil || cfg == nil:
-		fmt.Fprintln(out, "  [WARN] No credentials file")
+		_, _ = fmt.Fprintln(out, "  [WARN] No credentials file")
 		counts.warnings++
 	case (stored == nil || stored.AccessToken == "") && local:
-		fmt.Fprintln(out, "  [WARN] No token for this context; `aiplex dev` stores one while it runs")
+		_, _ = fmt.Fprintln(out, "  [WARN] No token for this context; `aiplex dev` stores one while it runs")
 		counts.warnings++
 	case stored == nil || stored.AccessToken == "":
-		fmt.Fprintln(out, "  [WARN] Not authenticated — run: aiplex login")
+		_, _ = fmt.Fprintln(out, "  [WARN] Not authenticated — run: aiplex login")
 		counts.warnings++
 	default:
 		refreshable := false
@@ -132,7 +132,7 @@ func doctorCheckConfig(cmd *cobra.Command, target string, local bool, counts *do
 			refreshable = stored.RefreshToken != "" && ctx.URL != ""
 		}
 		line, warn := storedTokenCheck(cfg.CurrentContext, stored, refreshable, local, time.Now())
-		fmt.Fprintln(out, line)
+		_, _ = fmt.Fprintln(out, line)
 		if warn {
 			counts.warnings++
 		}

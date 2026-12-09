@@ -73,7 +73,7 @@ func alertsEventsCmd() *cobra.Command {
 				t.add(ev)
 			}
 			t.render(out)
-			fmt.Fprintf(out, "\nFormats: %s\n", strings.Join(catalog.Formats, ", "))
+			_, _ = fmt.Fprintf(out, "\nFormats: %s\n", strings.Join(catalog.Formats, ", "))
 			return nil
 		},
 	}
@@ -95,7 +95,7 @@ func alertsListCmd() *cobra.Command {
 			}
 			out := cmd.OutOrStdout()
 			if len(list) == 0 {
-				fmt.Fprintln(out, "No alert webhooks configured. Create one with: aiplex alerts apply -f webhook.yaml")
+				_, _ = fmt.Fprintln(out, "No alert webhooks configured. Create one with: aiplex alerts apply -f webhook.yaml")
 				return nil
 			}
 			t := newTable(
@@ -151,22 +151,22 @@ func alertsGetCmd() *cobra.Command {
 			}
 			out := cmd.OutOrStdout()
 			s := rec.Spec
-			fmt.Fprintf(out, "Alert webhook %s (revision %d)\n", rec.ID, rec.Revision)
-			fmt.Fprintf(out, "  Display name: %s\n", spDash(s.DisplayName))
-			fmt.Fprintf(out, "  Enabled:      %t\n", s.Enabled)
-			fmt.Fprintf(out, "  Format:       %s\n", orUnknown(s.Format))
-			fmt.Fprintf(out, "  URL:          %s\n", orUnknown(s.URL))
-			fmt.Fprintf(out, "  Events:       %s\n", spJoin(s.Events))
+			_, _ = fmt.Fprintf(out, "Alert webhook %s (revision %d)\n", rec.ID, rec.Revision)
+			_, _ = fmt.Fprintf(out, "  Display name: %s\n", spDash(s.DisplayName))
+			_, _ = fmt.Fprintf(out, "  Enabled:      %t\n", s.Enabled)
+			_, _ = fmt.Fprintf(out, "  Format:       %s\n", orUnknown(s.Format))
+			_, _ = fmt.Fprintf(out, "  URL:          %s\n", orUnknown(s.URL))
+			_, _ = fmt.Fprintf(out, "  Events:       %s\n", spJoin(s.Events))
 			if len(s.BudgetIDs) > 0 {
-				fmt.Fprintf(out, "  Budgets:      %s\n", spJoin(s.BudgetIDs))
+				_, _ = fmt.Fprintf(out, "  Budgets:      %s\n", spJoin(s.BudgetIDs))
 			}
 			if s.SigningSecretRef != "" {
-				fmt.Fprintf(out, "  Secret ref:   %s (reference only)\n", s.SigningSecretRef)
+				_, _ = fmt.Fprintf(out, "  Secret ref:   %s (reference only)\n", s.SigningSecretRef)
 			}
 			if s.TimeoutMS > 0 {
-				fmt.Fprintf(out, "  Timeout:      %dms\n", s.TimeoutMS)
+				_, _ = fmt.Fprintf(out, "  Timeout:      %dms\n", s.TimeoutMS)
 			}
-			fmt.Fprintf(out, "Next: aiplex alerts test %s\n", rec.ID)
+			_, _ = fmt.Fprintf(out, "Next: aiplex alerts test %s\n", rec.ID)
 			return nil
 		},
 	}
@@ -263,7 +263,7 @@ Otherwise the current revision is read just before writing.`,
 				verb = "Replaced"
 			}
 			out := cmd.OutOrStdout()
-			fmt.Fprintf(out, "%s alert webhook %s (revision %d)\n", verb, saved.ID, saved.Revision)
+			_, _ = fmt.Fprintf(out, "%s alert webhook %s (revision %d)\n", verb, saved.ID, saved.Revision)
 			rev.print(out)
 			return nil
 		},
@@ -302,7 +302,7 @@ func alertsDeleteCmd() *cobra.Command {
 			if err := c.DeleteAlertWebhook(cmd.Context(), args[0], rev); err != nil {
 				return spExplain("delete alert webhook", err)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Deleted alert webhook %s.\n", args[0])
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Deleted alert webhook %s.\n", args[0])
 			return nil
 		},
 	}
@@ -332,13 +332,13 @@ func alertsTestCmd() *cobra.Command {
 				if res.DurationMS >= 0 {
 					dur = strconv.FormatInt(res.DurationMS, 10) + "ms"
 				}
-				fmt.Fprintf(out, "Alert webhook test: %s\n", orUnknown(res.WebhookID))
-				fmt.Fprintf(out, "  Delivered:  %t\n", res.Delivered)
-				fmt.Fprintf(out, "  Event ID:   %s\n", spDash(res.EventID))
-				fmt.Fprintf(out, "  Status:     %s\n", status)
-				fmt.Fprintf(out, "  Duration:   %s\n", dur)
+				_, _ = fmt.Fprintf(out, "Alert webhook test: %s\n", orUnknown(res.WebhookID))
+				_, _ = fmt.Fprintf(out, "  Delivered:  %t\n", res.Delivered)
+				_, _ = fmt.Fprintf(out, "  Event ID:   %s\n", spDash(res.EventID))
+				_, _ = fmt.Fprintf(out, "  Status:     %s\n", status)
+				_, _ = fmt.Fprintf(out, "  Duration:   %s\n", dur)
 				if res.Error != "" {
-					fmt.Fprintf(out, "  Error:      %s\n", res.Error)
+					_, _ = fmt.Fprintf(out, "  Error:      %s\n", res.Error)
 				}
 			}
 			if !res.Delivered {

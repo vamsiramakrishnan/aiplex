@@ -234,11 +234,11 @@ func runListDelegationsPage(cmd *cobra.Command, opts aiplex.ListDelegationsOptio
 	}
 	out := cmd.OutOrStdout()
 	delegationTable(page.Delegations).render(out)
-	fmt.Fprintf(out, "\n%d delegation(s)\n", len(page.Delegations))
+	_, _ = fmt.Fprintf(out, "\n%d delegation(s)\n", len(page.Delegations))
 	if page.NextCursor != "" {
-		fmt.Fprintf(out, "Continue with: %s\n", listContinueCommand("aiplex list delegations", cmd, []string{"agent", "limit", "sort-by"}, page.NextCursor))
+		_, _ = fmt.Fprintf(out, "Continue with: %s\n", listContinueCommand("aiplex list delegations", cmd, []string{"agent", "limit", "sort-by"}, page.NextCursor))
 	}
-	fmt.Fprintln(out, delegationCaveat)
+	_, _ = fmt.Fprintln(out, delegationCaveat)
 	return nil
 }
 
@@ -336,9 +336,9 @@ func runListDenialsPage(cmd *cobra.Command, opts aiplex.ListPolicyDenialsOptions
 	}
 	out := cmd.OutOrStdout()
 	renderDenialsTable(out, page.Denials, true)
-	fmt.Fprintf(out, "\n%d denial(s)\n", len(page.Denials))
+	_, _ = fmt.Fprintf(out, "\n%d denial(s)\n", len(page.Denials))
 	if page.NextCursor != "" {
-		fmt.Fprintf(out, "Continue with: %s\n", listContinueCommand("aiplex list denials", cmd, []string{"limit", "sort-by"}, page.NextCursor))
+		_, _ = fmt.Fprintf(out, "Continue with: %s\n", listContinueCommand("aiplex list denials", cmd, []string{"limit", "sort-by"}, page.NextCursor))
 	}
 	return nil
 }

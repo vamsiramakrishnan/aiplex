@@ -1298,7 +1298,7 @@ export interface UsageSummaryGroup {
   tokensUnknown: Record<string, number>;
   modalityTokens?: Record<string, number>;
   units?: Record<string, number>;
-  unitRecords?: number | null;
+  unitRecords?: Record<string, number>;
   batchRecords?: number | null;
   cost: CostTotal[];
   /** Present when the summary asked for feedback. */
@@ -1349,7 +1349,7 @@ export function parseUsageSummaryGroup(value: unknown): UsageSummaryGroup {
     tokensUnknown: intMap(obj, "tokens_unknown", "UsageSummaryGroup"),
     modalityTokens: intMap(obj, "modality_tokens", "UsageSummaryGroup"),
     units: intMap(obj, "units", "UsageSummaryGroup"),
-    unitRecords: optInt(obj, "unit_records", "UsageSummaryGroup"),
+    unitRecords: intMap(obj, "unit_records", "UsageSummaryGroup"),
     batchRecords: optInt(obj, "batch_records", "UsageSummaryGroup"),
     cost: parseCostTotalList(obj, "cost", "UsageSummaryGroup"),
     feedback:

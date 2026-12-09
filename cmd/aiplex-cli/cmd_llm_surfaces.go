@@ -925,9 +925,9 @@ func reportBatchesPartial(w io.Writer, count int, state pagerState) {
 	if count == 0 && state.NextCursor == "" {
 		return
 	}
-	fmt.Fprintf(w, "Partial progress: fetched %d batch(es) across %d page(s) before stopping.\n", count, state.Pages)
+	_, _ = fmt.Fprintf(w, "Partial progress: fetched %d batch(es) across %d page(s) before stopping.\n", count, state.Pages)
 	if state.NextCursor != "" && state.Reason != "repeated_cursor" {
-		fmt.Fprintf(w, "Resume with: aiplex llm batches list --all --cursor %s\n", shellQuoteArg(state.NextCursor))
+		_, _ = fmt.Fprintf(w, "Resume with: aiplex llm batches list --all --cursor %s\n", shellQuoteArg(state.NextCursor))
 	}
 }
 

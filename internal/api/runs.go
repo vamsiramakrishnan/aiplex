@@ -339,8 +339,6 @@ func buildRunsListResponse(visible []models.ExecutionRun, limit int, hasUnknown,
 	if len(visible) > maxRunScanLimit {
 		truncated = true
 		visible = visible[:maxRunScanLimit]
-	} else if !filtering && len(visible) > limit {
-		// Unfiltered page has more rows; only capped at limit below.
 	}
 	scanned := len(visible)
 	matched := visible

@@ -40,10 +40,10 @@ type LLMBackend struct {
 
 // UsageBudget sets reporting cost thresholds per time period.
 type UsageBudget struct {
-	// Deprecated: use MaxDailyCost for exact decimal limits.
+	// Legacy float USD daily limit kept for backward compatibility; prefer MaxDailyCost for exact decimal limits.
 	MaxDailyCostUSD float64           `json:"max_daily_cost_usd,omitempty"`
 	MaxDailyCost    *usageledger.Cost `json:"max_daily_cost,omitempty"`
-	// Deprecated: use MaxMonthlyCost for exact decimal limits.
+	// Legacy float USD monthly limit kept for backward compatibility; prefer MaxMonthlyCost for exact decimal limits.
 	MaxMonthlyCostUSD float64           `json:"max_monthly_cost_usd,omitempty"`
 	MaxMonthlyCost    *usageledger.Cost `json:"max_monthly_cost,omitempty"`
 	MaxDailyTokens    int64             `json:"max_daily_tokens,omitempty"`
@@ -66,7 +66,7 @@ type UsageRecord struct {
 	InputTokens  *int64 `json:"input_tokens,omitempty"`
 	OutputTokens *int64 `json:"output_tokens,omitempty"`
 	TotalTokens  *int64 `json:"total_tokens,omitempty"`
-	// Deprecated: use Cost for exact decimal cost; nil when unknown.
+	// Legacy float USD cost kept for backward compatibility; prefer Cost for exact decimal cost (nil when unknown).
 	CostUSD   float64           `json:"cost_usd"`
 	Cost      *usageledger.Cost `json:"cost"`
 	LatencyMs int               `json:"latency_ms"`
@@ -83,7 +83,7 @@ type UsageSummary struct {
 	InputTokens  int64  `json:"input_tokens"`
 	OutputTokens int64  `json:"output_tokens"`
 	TotalTokens  int64  `json:"total_tokens"`
-	// Deprecated: use TotalCost for exact decimal cost totals; nil when unknown.
+	// Legacy float USD total kept for backward compatibility; prefer TotalCost for exact decimal cost totals (nil when unknown).
 	TotalCostUSD float64           `json:"total_cost_usd"`
 	TotalCost    *usageledger.Cost `json:"total_cost"`
 	RequestCount int64             `json:"request_count"`

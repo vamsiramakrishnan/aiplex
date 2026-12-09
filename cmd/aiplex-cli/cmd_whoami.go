@@ -152,14 +152,14 @@ func printWhoamiIdentity(out io.Writer, access aiplex.IdentityAccess) {
 	case len(id.Groups) > 0:
 		fmt.Fprintf(out, "Groups:       %s\n", strings.Join(id.Groups, ", "))
 	case id.GroupsKnown != nil && !*id.GroupsKnown:
-		fmt.Fprintln(out, "Groups:       unknown (group membership was not verified for this token)")
+		_, _ = fmt.Fprintln(out, "Groups:       unknown (group membership was not verified for this token)")
 	case id.GroupsKnown != nil && *id.GroupsKnown:
-		fmt.Fprintln(out, "Groups:       none (verified empty)")
+		_, _ = fmt.Fprintln(out, "Groups:       none (verified empty)")
 	default:
 		fmt.Fprintln(out, "Groups:       none reported")
 	}
 	if access.TokenExpiresAt != nil && !access.TokenExpiresAt.IsZero() {
-		fmt.Fprintf(out, "Token expiry: %s\n", formatVerifiedTokenExpiry(*access.TokenExpiresAt, time.Now()))
+		_, _ = fmt.Fprintf(out, "Token expiry: %s\n", formatVerifiedTokenExpiry(*access.TokenExpiresAt, time.Now()))
 	}
 	roles := "none"
 	if len(access.Roles) > 0 {

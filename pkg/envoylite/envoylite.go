@@ -423,7 +423,7 @@ func writeEdgeVirtualHost(b *strings.Builder, req Request) {
 	}
 	b.WriteString("                      request_headers_to_remove:\n")
 	for _, hdr := range []string{"x-jwt-sub", "x-aiplex-caller-kind", "x-aiplex-tenant", "x-aiplex-auth-source"} {
-		fmt.Fprintf(b, "                        - %q\n", hdr)
+		_, _ = fmt.Fprintf(b, "                        - %q\n", hdr)
 	}
 	b.WriteString("                      response_headers_to_add:\n                        - header:\n                            key: X-Accel-Buffering\n                            value: \"no\"\n                          append_action: OVERWRITE_IF_EXISTS_OR_ADD\n")
 	b.WriteString("                      routes:\n")
@@ -447,7 +447,7 @@ func writeEdgeVirtualHost(b *strings.Builder, req Request) {
 	}
 	writePublicDiscoveryRoutes(b, req)
 	for _, prefix := range []string{"/llm/", "/mcp/", "/a2a/", "/skills/", "/events/"} {
-		fmt.Fprintf(b, "                        - match: { prefix: %q }\n                          route: { cluster: aiplex_api, timeout: 0s }\n", prefix)
+		_, _ = fmt.Fprintf(b, "                        - match: { prefix: %q }\n                          route: { cluster: aiplex_api, timeout: 0s }\n", prefix)
 	}
 	b.WriteString("                        - match: { prefix: \"/otlp/\" }\n                          route: { cluster: aiplex_api, timeout: 30s }\n")
 	if req.AuthzMode == "aiplex-authz" {
@@ -479,12 +479,12 @@ func writeJWTAuthnFilter(b *strings.Builder, req Request) {
 	b.WriteString("                  - name: envoy.filters.http.jwt_authn\n                    typed_config:\n")
 	b.WriteString("                      \"@type\": type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.JwtAuthentication\n")
 	b.WriteString("                      providers:\n                        google_iap:\n                          issuer: \"https://cloud.google.com/iap\"\n")
-	fmt.Fprintf(b, "                          audiences: [%q]\n", req.IAPAudience)
+	_, _ = fmt.Fprintf(b, "                          audiences: [%q]\n", req.IAPAudience)
 	b.WriteString("                          from_headers:\n                            - name: X-Goog-Iap-Jwt-Assertion\n")
 	b.WriteString("                          forward: true\n                          remote_jwks:\n                            http_uri:\n                              uri: \"https://www.gstatic.com/iap/verify/public_key-jwk\"\n                              cluster: google_iap_jwks\n                              timeout: 5s\n                            cache_duration: 300s\n")
 	b.WriteString("                      rules:\n")
 	for _, path := range []string{"/healthz", "/readyz"} {
-		fmt.Fprintf(b, "                        - match:\n                            path: %q\n                            headers:\n                              - name: :method\n                                string_match: { safe_regex: { regex: \"GET|HEAD\" } }\n", path)
+		_, _ = fmt.Fprintf(b, "                        - match:\n                            path: %q\n                            headers:\n                              - name: :method\n                                string_match: { safe_regex: { regex: \"GET|HEAD\" } }\n", path)
 	}
 	if !req.RequireAccessPoint {
 		writePublicDiscoveryJWTExemptions(b)
@@ -504,8 +504,8 @@ func writeExtAuthzFilter(b *strings.Builder, req Request) {
 		b.WriteString("                      with_request_body:\n                        max_request_bytes: 65536\n                        allow_partial_message: false\n                        pack_as_bytes: true\n")
 	}
 	b.WriteString("                      http_service:\n                        server_uri:\n")
-	fmt.Fprintf(b, "                          uri: %q\n                          cluster: aiplex_authz\n                          timeout: 2s\n", req.AuthzUpstream)
-	fmt.Fprintf(b, "                        path_prefix: %q\n", pathPrefix)
+	_, _ = fmt.Fprintf(b, "                          uri: %q\n                          cluster: aiplex_authz\n                          timeout: 2s\n", req.AuthzUpstream)
+	_, _ = fmt.Fprintf(b, "                        path_prefix: %q\n", pathPrefix)
 	b.WriteString("                        authorization_request:\n                          allowed_headers:\n                            patterns:\n                              - exact: authorization\n                              - exact: x-goog-iap-jwt-assertion\n                              - exact: traceparent\n                              - exact: x-request-id\n                              - exact: content-type\n")
 	if req.AuthzMode == "aiplex-api" {
 		// Native SDKs carry the AIPlex caller token in their own key

@@ -79,24 +79,24 @@ func llmRoutesCmd() *cobra.Command {
 
 			out := cmd.OutOrStdout()
 			for _, rc := range routes {
-				fmt.Fprintf(out, "Model: %s\n", rc.ModelID)
+				_, _ = fmt.Fprintf(out, "Model: %s\n", rc.ModelID)
 				for _, b := range rc.Backends {
 					status := "●"
 					if !b.Enabled {
 						status = "○"
 					}
-					fmt.Fprintf(out, "  %s %s/%s  weight=%d%%\n", status, b.Provider, b.ModelID, b.Weight)
+					_, _ = fmt.Fprintf(out, "  %s %s/%s  weight=%d%%\n", status, b.Provider, b.ModelID, b.Weight)
 				}
 				if len(rc.Fallbacks) > 0 {
-					fmt.Fprintf(out, "  Fallback: %v\n", rc.Fallbacks)
+					_, _ = fmt.Fprintf(out, "  Fallback: %v\n", rc.Fallbacks)
 				}
 				if thresholds := formatRouteBudgetThresholds(rc.Budget); len(thresholds) > 0 {
-					fmt.Fprintf(out, "  Budget: %s — reporting threshold (warning only)\n", strings.Join(thresholds, ", "))
+					_, _ = fmt.Fprintf(out, "  Budget: %s — reporting threshold (warning only)\n", strings.Join(thresholds, ", "))
 				}
-				fmt.Fprintln(out)
+				_, _ = fmt.Fprintln(out)
 			}
 			if len(routes) == 0 {
-				fmt.Fprintln(out, "No routing rules configured.")
+				_, _ = fmt.Fprintln(out, "No routing rules configured.")
 			}
 			return nil
 		},

@@ -43,18 +43,18 @@ func RenderCodexGateway(c CodexGateway) (TOMLFragment, error) {
 	}
 	var top, tables strings.Builder
 	ownedTop := []string{"model_provider"}
-	fmt.Fprintf(&top, "model_provider = \"aiplex\"\n")
+	_, _ = fmt.Fprintf(&top, "model_provider = \"aiplex\"\n")
 	if c.Model != "" {
-		fmt.Fprintf(&top, "model = %s\n", TOMLString(c.Model))
+		_, _ = fmt.Fprintf(&top, "model = %s\n", TOMLString(c.Model))
 		ownedTop = append(ownedTop, "model")
 	}
 	if c.DisableWebSearch {
 		top.WriteString("web_search = \"disabled\"\n")
 		ownedTop = append(ownedTop, "web_search")
 	}
-	fmt.Fprintf(&tables, "[model_providers.aiplex]\nname = %s\nbase_url = %s\nwire_api = \"responses\"\n", TOMLString(c.Name), TOMLString(c.BaseURL))
+	_, _ = fmt.Fprintf(&tables, "[model_providers.aiplex]\nname = %s\nbase_url = %s\nwire_api = \"responses\"\n", TOMLString(c.Name), TOMLString(c.BaseURL))
 	if c.Helper == nil {
-		fmt.Fprintf(&tables, "requires_openai_auth = false\nenv_key = %s\n", TOMLString(c.CredentialEnv))
+		_, _ = fmt.Fprintf(&tables, "requires_openai_auth = false\nenv_key = %s\n", TOMLString(c.CredentialEnv))
 	} else {
 		h := c.Helper
 		if h.Command == "" || h.TimeoutMS < 0 || h.RefreshIntervalMS < 0 {
@@ -68,7 +68,7 @@ func RenderCodexGateway(c CodexGateway) (TOMLFragment, error) {
 		if timeout == 0 {
 			timeout = 5000
 		}
-		fmt.Fprintf(&tables, "\n[model_providers.aiplex.auth]\ncommand = %s\nargs = [%s]\ntimeout_ms = %d\nrefresh_interval_ms = %d\n", TOMLString(h.Command), strings.Join(args, ", "), timeout, h.RefreshIntervalMS)
+		_, _ = fmt.Fprintf(&tables, "\n[model_providers.aiplex.auth]\ncommand = %s\nargs = [%s]\ntimeout_ms = %d\nrefresh_interval_ms = %d\n", TOMLString(h.Command), strings.Join(args, ", "), timeout, h.RefreshIntervalMS)
 	}
 	return TOMLFragment{Top: top.String(), Tables: tables.String(), OwnedTop: ownedTop, OwnedTables: [][]string{{"model_providers", "aiplex"}}}, nil
 }
@@ -88,7 +88,7 @@ func TOMLString(s string) string {
 		case r == '\t':
 			sb.WriteString(`\t`)
 		case r < 0x20 || r == 0x7f:
-			fmt.Fprintf(&sb, `\u%04X`, r)
+			_, _ = fmt.Fprintf(&sb, `\u%04X`, r)
 		default:
 			sb.WriteRune(r)
 		}

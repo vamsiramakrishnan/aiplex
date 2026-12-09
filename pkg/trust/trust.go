@@ -813,10 +813,29 @@ func (s *Service) applyQuarantineAndScore(
 	stats digestEvalStats,
 	out *Summary,
 ) {
-	quarantined := false
+	quarantined, autoReason, autoTriggered := s.resolveQuarantineStatus(
+		ctx, target, policy, allQState, qState, qRev, clearedAt, stats, out,
+	)
+	computeTrustScoreAndTier(policy, stats, quarantined, out)
+	if autoTriggered && s.OnAutoQuarantine != nil {
+		s.OnAutoQuarantine(ctx, target, Verdict{
+			Reason:  autoReason,
+			Summary: *out,
+		})
+	}
+}
+
+func (s *Service) resolveQuarantineStatus(
+	ctx context.Context,
+	target Target,
+	policy Policy,
+	allQState, qState *QuarantineRecord,
+	qRev uint64,
+	clearedAt *time.Time,
+	stats digestEvalStats,
+	out *Summary,
+) (quarantined bool, autoReason string, autoTriggered bool) {
 	quarantineReason := ""
-	var autoReason string
-	var autoTriggered bool
 	switch {
 	case allQState != nil && allQState.Active:
 		quarantined = true
@@ -843,7 +862,10 @@ func (s *Service) applyQuarantineAndScore(
 	}
 	out.Quarantined = quarantined
 	out.QuarantineReason = quarantineReason
+	return quarantined, autoReason, autoTriggered
+}
 
+func computeTrustScoreAndTier(policy Policy, stats digestEvalStats, quarantined bool, out *Summary) {
 	attempts := stats.okCount + out.Errors + stats.faultDeniedCount
 	if attempts > 0 {
 		sr := float64(stats.okCount) / float64(attempts)
@@ -897,13 +919,6 @@ func (s *Service) applyQuarantineAndScore(
 		out.Tier = TierEmerging
 	default:
 		out.Tier = TierUnverified
-	}
-
-	if autoTriggered && s.OnAutoQuarantine != nil {
-		s.OnAutoQuarantine(ctx, target, Verdict{
-			Reason:  autoReason,
-			Summary: *out,
-		})
 	}
 }
 

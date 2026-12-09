@@ -103,7 +103,7 @@ func writeCorsPolicy(b *strings.Builder, origins []string) {
 }
 
 func writeCorsPreflightRoute(b *strings.Builder, prefix string, req Request) {
-	fmt.Fprintf(b, "                        - match:\n                            prefix: %q\n                            headers:\n                              - name: :method\n                                string_match: { exact: \"OPTIONS\" }\n                              - name: origin\n                                string_match: { safe_regex: { regex: \".+\" } }\n                              - name: access-control-request-method\n                                string_match: { safe_regex: { regex: \".+\" } }\n                          route: { cluster: aiplex_api, timeout: 10s }\n", prefix)
+	_, _ = fmt.Fprintf(b, "                        - match:\n                            prefix: %q\n                            headers:\n                              - name: :method\n                                string_match: { exact: \"OPTIONS\" }\n                              - name: origin\n                                string_match: { safe_regex: { regex: \".+\" } }\n                              - name: access-control-request-method\n                                string_match: { safe_regex: { regex: \".+\" } }\n                          route: { cluster: aiplex_api, timeout: 10s }\n", prefix)
 	if req.EnableIAP || req.AuthzMode != "none" || req.ExternalProcessing != nil {
 		b.WriteString("                          typed_per_filter_config:\n")
 	}
@@ -146,13 +146,13 @@ var publicDiscoveryMatchers = []publicDiscoveryMatcher{
 
 func writePublicDiscoveryJWTExemptions(b *strings.Builder) {
 	for _, m := range publicDiscoveryMatchers {
-		fmt.Fprintf(b, "                        - match:\n                            %s: %q\n                            headers:\n                              - name: :method\n                                string_match: { safe_regex: { regex: \"GET|HEAD\" } }\n", m.key, m.value)
+		_, _ = fmt.Fprintf(b, "                        - match:\n                            %s: %q\n                            headers:\n                              - name: :method\n                                string_match: { safe_regex: { regex: \"GET|HEAD\" } }\n", m.key, m.value)
 	}
 }
 
 func writePublicDiscoveryRoutes(b *strings.Builder, req Request) {
 	for _, m := range publicDiscoveryMatchers {
-		fmt.Fprintf(b, "                        - match:\n                            %s: %q\n                            headers:\n                              - name: :method\n                                string_match: { safe_regex: { regex: \"GET|HEAD\" } }\n                          route: { cluster: aiplex_api, timeout: 10s }\n", m.key, m.value)
+		_, _ = fmt.Fprintf(b, "                        - match:\n                            %s: %q\n                            headers:\n                              - name: :method\n                                string_match: { safe_regex: { regex: \"GET|HEAD\" } }\n                          route: { cluster: aiplex_api, timeout: 10s }\n", m.key, m.value)
 		if req.AuthzMode != "none" || req.ExternalProcessing != nil {
 			b.WriteString("                          typed_per_filter_config:\n")
 		}

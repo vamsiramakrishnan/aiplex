@@ -167,36 +167,36 @@ policies, request hooks and QuotaPlex reservations for an outbound proxy request
 }
 
 func renderEgressEvaluate(out io.Writer, resp *aiplex.EgressEvaluateResponse) {
-	fmt.Fprintf(out, "Decision:         %s\n", orUnknown(resp.Decision))
+	_, _ = fmt.Fprintf(out, "Decision:         %s\n", orUnknown(resp.Decision))
 	if resp.ReservationID != "" {
-		fmt.Fprintf(out, "Reservation ID:   %s\n", resp.ReservationID)
+		_, _ = fmt.Fprintf(out, "Reservation ID:   %s\n", resp.ReservationID)
 	}
 	if resp.ObservedProvider != "" || resp.ObservedModel != "" {
-		fmt.Fprintf(out, "Observed target:  %s / %s\n", orUnknown(resp.ObservedProvider), orUnknown(resp.ObservedModel))
+		_, _ = fmt.Fprintf(out, "Observed target:  %s / %s\n", orUnknown(resp.ObservedProvider), orUnknown(resp.ObservedModel))
 	}
 	if resp.PolicyID != "" || resp.PolicyRule != "" {
-		fmt.Fprintf(out, "Policy:           %s (rule: %s)\n", spDash(resp.PolicyID), spDash(resp.PolicyRule))
+		_, _ = fmt.Fprintf(out, "Policy:           %s (rule: %s)\n", spDash(resp.PolicyID), spDash(resp.PolicyRule))
 	}
 	if len(resp.AuditPolicyRules) > 0 {
-		fmt.Fprintf(out, "Audit rules:      %s\n", spJoin(resp.AuditPolicyRules))
+		_, _ = fmt.Fprintf(out, "Audit rules:      %s\n", spJoin(resp.AuditPolicyRules))
 	}
 	if resp.HookDecision != "" {
-		fmt.Fprintf(out, "Hook decision:    %s\n", resp.HookDecision)
+		_, _ = fmt.Fprintf(out, "Hook decision:    %s\n", resp.HookDecision)
 	}
 	if len(resp.BudgetIDs) > 0 {
-		fmt.Fprintf(out, "Budgets:          %s\n", spJoin(resp.BudgetIDs))
+		_, _ = fmt.Fprintf(out, "Budgets:          %s\n", spJoin(resp.BudgetIDs))
 	}
 	if resp.UsageUnknownHint {
-		fmt.Fprintln(out, "Usage hint:       unknown (downstream may omit token counters)")
+		_, _ = fmt.Fprintln(out, "Usage hint:       unknown (downstream may omit token counters)")
 	}
 	if resp.Code != "" {
-		fmt.Fprintf(out, "Code:             %s\n", resp.Code)
+		_, _ = fmt.Fprintf(out, "Code:             %s\n", resp.Code)
 	}
 	if resp.Message != "" {
-		fmt.Fprintf(out, "Message:          %s\n", resp.Message)
+		_, _ = fmt.Fprintf(out, "Message:          %s\n", resp.Message)
 	}
 	if resp.RetryAfterSeconds > 0 {
-		fmt.Fprintf(out, "Retry after:      %ds\n", resp.RetryAfterSeconds)
+		_, _ = fmt.Fprintf(out, "Retry after:      %ds\n", resp.RetryAfterSeconds)
 	}
 }
 
@@ -314,21 +314,21 @@ explicit 0 only when the upstream reported zero tokens.`,
 				return nil
 			}
 			out := cmd.OutOrStdout()
-			fmt.Fprintf(out, "Settled:          %t\n", resp.Settled)
+			_, _ = fmt.Fprintf(out, "Settled:          %t\n", resp.Settled)
 			if resp.LedgerRecordID != "" {
-				fmt.Fprintf(out, "Ledger record:    %s\n", resp.LedgerRecordID)
+				_, _ = fmt.Fprintf(out, "Ledger record:    %s\n", resp.LedgerRecordID)
 			}
 			if resp.HookDecision != "" {
-				fmt.Fprintf(out, "Hook decision:    %s\n", resp.HookDecision)
+				_, _ = fmt.Fprintf(out, "Hook decision:    %s\n", resp.HookDecision)
 			}
 			if resp.UnknownExposure {
-				fmt.Fprintln(out, "Unknown exposure: true (usage or cost was unknown at settlement)")
+				_, _ = fmt.Fprintln(out, "Unknown exposure: true (usage or cost was unknown at settlement)")
 			}
 			if resp.Code != "" {
-				fmt.Fprintf(out, "Code:             %s\n", resp.Code)
+				_, _ = fmt.Fprintf(out, "Code:             %s\n", resp.Code)
 			}
 			if resp.Message != "" {
-				fmt.Fprintf(out, "Message:          %s\n", resp.Message)
+				_, _ = fmt.Fprintf(out, "Message:          %s\n", resp.Message)
 			}
 			return nil
 		},

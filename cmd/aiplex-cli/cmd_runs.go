@@ -120,12 +120,12 @@ func renderRunsListPage(cmd *cobra.Command, page *aiplex.RunsPage) {
 	out := cmd.OutOrStdout()
 	if len(page.Runs) == 0 && (page.Truncated || page.NextCursor != "") {
 		if page.Scanned > 0 {
-			fmt.Fprintf(out, "No matching runs found among the %d run(s) scanned; scan stopped before reaching the end.\n", page.Scanned)
+			_, _ = fmt.Fprintf(out, "No matching runs found among the %d run(s) scanned; scan stopped before reaching the end.\n", page.Scanned)
 		} else {
-			fmt.Fprintln(out, "No matching runs found in the range scanned; scan stopped before reaching the end.")
+			_, _ = fmt.Fprintln(out, "No matching runs found in the range scanned; scan stopped before reaching the end.")
 		}
 		if page.NextCursor != "" {
-			fmt.Fprintf(out, "Continue with: %s\n", runsListContinueCommand(cmd, page.NextCursor))
+			_, _ = fmt.Fprintf(out, "Continue with: %s\n", runsListContinueCommand(cmd, page.NextCursor))
 		}
 		return
 	}
@@ -146,14 +146,14 @@ func renderRunsListPage(cmd *cobra.Command, page *aiplex.RunsPage) {
 	spTable(out, headers, rows)
 	switch {
 	case page.Truncated && page.Scanned > 0:
-		fmt.Fprintf(out, "\n%d run(s) (truncated after scanning %d run(s))\n", len(page.Runs), page.Scanned)
+		_, _ = fmt.Fprintf(out, "\n%d run(s) (truncated after scanning %d run(s))\n", len(page.Runs), page.Scanned)
 	case page.Truncated:
-		fmt.Fprintf(out, "\n%d run(s) (truncated)\n", len(page.Runs))
+		_, _ = fmt.Fprintf(out, "\n%d run(s) (truncated)\n", len(page.Runs))
 	default:
-		fmt.Fprintf(out, "\n%d run(s)\n", len(page.Runs))
+		_, _ = fmt.Fprintf(out, "\n%d run(s)\n", len(page.Runs))
 	}
 	if page.NextCursor != "" {
-		fmt.Fprintf(out, "Continue with: %s\n", runsListContinueCommand(cmd, page.NextCursor))
+		_, _ = fmt.Fprintf(out, "Continue with: %s\n", runsListContinueCommand(cmd, page.NextCursor))
 	}
 }
 
@@ -181,21 +181,21 @@ func runsInspectCmd() *cobra.Command {
 				return nil
 			}
 			out := cmd.OutOrStdout()
-			fmt.Fprintf(out, "Run %s\n", run.RunID)
-			fmt.Fprintf(out, "  Status:           %s\n", run.Status)
-			fmt.Fprintf(out, "  Tenant / Agent:   %s / %s\n", run.TenantID, run.AgentID)
-			fmt.Fprintf(out, "  Actor / Subject:  %s / %s\n", run.Actor, run.Subject)
-			fmt.Fprintf(out, "  Plane:            %s\n", run.Plane)
-			fmt.Fprintf(out, "  Started:          %s\n", run.StartedAt.Format(time.RFC3339))
+			_, _ = fmt.Fprintf(out, "Run %s\n", run.RunID)
+			_, _ = fmt.Fprintf(out, "  Status:           %s\n", run.Status)
+			_, _ = fmt.Fprintf(out, "  Tenant / Agent:   %s / %s\n", run.TenantID, run.AgentID)
+			_, _ = fmt.Fprintf(out, "  Actor / Subject:  %s / %s\n", run.Actor, run.Subject)
+			_, _ = fmt.Fprintf(out, "  Plane:            %s\n", run.Plane)
+			_, _ = fmt.Fprintf(out, "  Started:          %s\n", run.StartedAt.Format(time.RFC3339))
 			if run.EndedAt != nil {
-				fmt.Fprintf(out, "  Ended:            %s\n", run.EndedAt.Format(time.RFC3339))
+				_, _ = fmt.Fprintf(out, "  Ended:            %s\n", run.EndedAt.Format(time.RFC3339))
 			}
-			fmt.Fprintf(out, "\n  Decisions:        %d\n", run.DecisionsCount)
-			fmt.Fprintf(out, "  Effects:          %d  (UNKNOWN: %d)\n", run.EffectsCount, run.UnknownEffects)
-			fmt.Fprintf(out, "  Obligations:      %d\n", run.Obligations)
-			fmt.Fprintf(out, "  Policy denials:   %d\n", run.PolicyViolations)
+			_, _ = fmt.Fprintf(out, "\n  Decisions:        %d\n", run.DecisionsCount)
+			_, _ = fmt.Fprintf(out, "  Effects:          %d  (UNKNOWN: %d)\n", run.EffectsCount, run.UnknownEffects)
+			_, _ = fmt.Fprintf(out, "  Obligations:      %d\n", run.Obligations)
+			_, _ = fmt.Fprintf(out, "  Policy denials:   %d\n", run.PolicyViolations)
 			if charge, ok := formatRunTapeCharge(run); ok {
-				fmt.Fprintf(out, "  Tape charges:     %s (%s)\n", charge, tapeChargeDisclaimer)
+				_, _ = fmt.Fprintf(out, "  Tape charges:     %s (%s)\n", charge, tapeChargeDisclaimer)
 			}
 			return nil
 		},
@@ -391,16 +391,16 @@ func renderRunsBudgets(cmd *cobra.Command, events []aiplex.ExecutionEvent) {
 		rows = append(rows, []string{fmt.Sprintf("%d", e.Seq), runsTime(e.Timestamp), amount})
 	}
 	spTable(out, []string{"SEQ", "TS", "AMOUNT"}, rows)
-	fmt.Fprintf(out, "\n%d charge(s) (%s)\n", len(events), tapeChargeDisclaimer)
+	_, _ = fmt.Fprintf(out, "\n%d charge(s) (%s)\n", len(events), tapeChargeDisclaimer)
 	switch {
 	case len(events) == 0:
-		fmt.Fprintln(out, "No budget charges recorded; no total.")
+		_, _ = fmt.Fprintln(out, "No budget charges recorded; no total.")
 	case unknown == len(events):
-		fmt.Fprintf(out, "Total charged: unknown (%d charge(s) with unknown amount; %s)\n", unknown, tapeChargeDisclaimer)
+		_, _ = fmt.Fprintf(out, "Total charged: unknown (%d charge(s) with unknown amount; %s)\n", unknown, tapeChargeDisclaimer)
 	case unknown > 0:
-		fmt.Fprintf(out, "Total charged: %s (excludes %d charge(s) with unknown amount; %s)\n", formatRunChargeTotals(totals), unknown, tapeChargeDisclaimer)
+		_, _ = fmt.Fprintf(out, "Total charged: %s (excludes %d charge(s) with unknown amount; %s)\n", formatRunChargeTotals(totals), unknown, tapeChargeDisclaimer)
 	default:
-		fmt.Fprintf(out, "Total charged: %s (%s)\n", formatRunChargeTotals(totals), tapeChargeDisclaimer)
+		_, _ = fmt.Fprintf(out, "Total charged: %s (%s)\n", formatRunChargeTotals(totals), tapeChargeDisclaimer)
 	}
 }
 
@@ -644,7 +644,7 @@ func runsAuditCmd() *cobra.Command {
 				})
 			}
 			spTable(out, headers, tableRows)
-			fmt.Fprintf(out, "\n%d audit row(s)\n", len(rows))
+			_, _ = fmt.Fprintf(out, "\n%d audit row(s)\n", len(rows))
 			return nil
 		},
 	}
@@ -667,7 +667,7 @@ func runsRedriveCmd() *cobra.Command {
 			if err := newClient().RedriveRun(cmd.Context(), args[0], runActionOpts(idempotencyKey)...); err != nil {
 				return fmt.Errorf("redrive: %w", err)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "✓ redrive accepted for %s\n", args[0])
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "✓ redrive accepted for %s\n", args[0])
 			return nil
 		},
 	}
@@ -685,7 +685,7 @@ func runsReconcileCmd() *cobra.Command {
 			if err := newClient().ReconcileRun(cmd.Context(), args[0], runActionOpts(idempotencyKey)...); err != nil {
 				return fmt.Errorf("reconcile: %w", err)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "✓ reconcile accepted for %s\n", args[0])
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "✓ reconcile accepted for %s\n", args[0])
 			return nil
 		},
 	}
@@ -703,7 +703,7 @@ func runsCancelCmd() *cobra.Command {
 			if err := newClient().CancelRun(cmd.Context(), args[0], reason, runActionOpts(idempotencyKey)...); err != nil {
 				return fmt.Errorf("cancel: %w", err)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "✓ cancel accepted for %s\n", args[0])
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "✓ cancel accepted for %s\n", args[0])
 			return nil
 		},
 	}
@@ -725,7 +725,7 @@ func runsSignalCmd() *cobra.Command {
 			if err := newClient().SignalRun(cmd.Context(), args[0], gateName, resolution, runActionOpts(idempotencyKey)...); err != nil {
 				return fmt.Errorf("signal: %w", err)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "✓ signal accepted for %s on gate %s\n", args[0], gateName)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "✓ signal accepted for %s on gate %s\n", args[0], gateName)
 			return nil
 		},
 	}
@@ -745,7 +745,7 @@ func runsCompensateCmd() *cobra.Command {
 			if err := newClient().CompensateRun(cmd.Context(), args[0], runActionOpts(idempotencyKey)...); err != nil {
 				return fmt.Errorf("compensate: %w", err)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "✓ compensate accepted for %s\n", args[0])
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "✓ compensate accepted for %s\n", args[0])
 			return nil
 		},
 	}
@@ -768,7 +768,7 @@ or UNKNOWN effects).`,
 			if err := newClient().CompactRun(cmd.Context(), args[0], runActionOpts(idempotencyKey)...); err != nil {
 				return fmt.Errorf("compact: %w", err)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "✓ compact accepted for %s\n", args[0])
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "✓ compact accepted for %s\n", args[0])
 			return nil
 		},
 	}

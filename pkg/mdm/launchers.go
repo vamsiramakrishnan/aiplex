@@ -70,8 +70,8 @@ func buildGeminiLauncher(req Request, endpoint string) Artifact {
 		b.WriteString("# Non-secret marker: the separately activated loopback proxy replaces it.\nexport AIPLEX_TOKEN=aiplex-loopback\n")
 	} else {
 		args := fragment.ShellCommand([]string{"--context", req.ContextName, "auth", "print-token"})
-		fmt.Fprintf(&b, "AIPLEX_CLI=%s\nif [ ! -x \"$AIPLEX_CLI\" ]; then\n  AIPLEX_CLI=aiplex\nfi\n", POSIXManagedCLIPath)
-		fmt.Fprintf(&b, "if ! AIPLEX_TOKEN=\"$(unset AIPLEX_TOKEN AIPLEX_URL AIPLEX_CONTEXT; \"$AIPLEX_CLI\" %s)\"; then\n  printf 'AIPlex credential resolution failed; run aiplex --context %s login.\\n' >&2\n  exit 1\nfi\n", args, req.ContextName)
+		_, _ = fmt.Fprintf(&b, "AIPLEX_CLI=%s\nif [ ! -x \"$AIPLEX_CLI\" ]; then\n  AIPLEX_CLI=aiplex\nfi\n", POSIXManagedCLIPath)
+		_, _ = fmt.Fprintf(&b, "if ! AIPLEX_TOKEN=\"$(unset AIPLEX_TOKEN AIPLEX_URL AIPLEX_CONTEXT; \"$AIPLEX_CLI\" %s)\"; then\n  printf 'AIPlex credential resolution failed; run aiplex --context %s login.\\n' >&2\n  exit 1\nfi\n", args, req.ContextName)
 		b.WriteString("case \"$AIPLEX_TOKEN\" in\n  ''|*[[:space:]]*) printf 'AIPlex did not return a nonempty single-line token.\\n' >&2; exit 1 ;;\nesac\nexport AIPLEX_TOKEN\n")
 	}
 	b.WriteString(fragment.CopyLine(fragment.GeminiKeyEnv, "AIPLEX_TOKEN") + "\n")
@@ -104,7 +104,7 @@ func buildGeminiPowerShellLauncher(req Request, endpoint string) Artifact {
 	} else {
 		b.WriteString("  foreach ($name in @('AIPLEX_TOKEN', 'AIPLEX_URL', 'AIPLEX_CONTEXT')) { [Environment]::SetEnvironmentVariable($name, $null, 'Process') }\n")
 		b.WriteString("  $aiplexCli = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'AIPlex\\bin\\aiplex.exe'\n  if (-not (Test-Path -LiteralPath $aiplexCli -PathType Leaf)) { $aiplexCli = 'aiplex' }\n")
-		fmt.Fprintf(&b, "  $token = & $aiplexCli --context %s auth print-token\n  if ($LASTEXITCODE -ne 0) { throw 'AIPlex credential resolution failed; run aiplex login for the configured context.' }\n", powerShellLiteral(req.ContextName))
+		_, _ = fmt.Fprintf(&b, "  $token = & $aiplexCli --context %s auth print-token\n  if ($LASTEXITCODE -ne 0) { throw 'AIPlex credential resolution failed; run aiplex login for the configured context.' }\n", powerShellLiteral(req.ContextName))
 		b.WriteString("  if ($token -isnot [string] -or [string]::IsNullOrWhiteSpace($token) -or $token -match '\\s') { throw 'AIPlex did not return a nonempty single-line token.' }\n  $env:AIPLEX_TOKEN = $token\n")
 	}
 	b.WriteString("  $env:GEMINI_API_KEY = $env:AIPLEX_TOKEN\n")

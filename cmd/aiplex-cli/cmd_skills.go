@@ -116,7 +116,7 @@ also records, best effort, a policy denial with reason reported_scope_missing.`,
 				return fmt.Errorf("record invocation: %w", err)
 			}
 			if !statusGiven {
-				fmt.Fprintf(cmd.ErrOrStderr(), "Note: --status was not given, so no status was sent; the API records an invocation without a status as unknown (this record: %s). Pass --status success or --status failed to record the reported outcome.\n", unknownIfEmpty(inv.Status))
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Note: --status was not given, so no status was sent; the API records an invocation without a status as unknown (this record: %s). Pass --status success or --status failed to record the reported outcome.\n", unknownIfEmpty(inv.Status))
 			}
 
 			if spStructured(cmd, inv) {
