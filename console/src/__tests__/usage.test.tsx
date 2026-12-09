@@ -126,7 +126,9 @@ describe('Usage summary', () => {
     routes['GET /api/v1/usage/records'] = () => ({ status: 403, body: { code: 'TENANT_REQUIRED', message: 'verified tenant binding required' } })
     show()
     expect(await screen.findByText('No usage recorded for this selection.')).toBeInTheDocument()
-    expect(await within(region('Requests')).findByRole('alert')).toHaveTextContent('You do not have access to usage records.')
+    const alert = await within(region('Requests')).findByRole('alert')
+    expect(alert).toHaveTextContent(/A verified tenant identity is required for this request: verified tenant binding required/)
+    expect(alert).toHaveTextContent(/Code: TENANT_REQUIRED/)
   })
 
   it('leaves out a column only when no row has anything in it, and says so', async () => {
@@ -161,7 +163,8 @@ describe('Usage summary', () => {
     routes['GET /api/v1/usage/summary'] = () => ({ status: 503, body: { code: 'USAGE_LEDGER_UNAVAILABLE', message: 'usage ledger is not configured' } })
     show()
     const panel = await within(region('Usage summary')).findByRole('alert')
-    expect(panel).toHaveTextContent('Could not load usage summaries: the usage ledger is not configured on this server')
+    expect(panel).toHaveTextContent(/Could not load usage summaries: The usage ledger is currently unavailable: usage ledger is not configured/)
+    expect(panel).toHaveTextContent(/Code: USAGE_LEDGER_UNAVAILABLE/)
     expect(within(panel).getByRole('button', { name: 'Retry' })).toBeInTheDocument()
   })
 
@@ -256,7 +259,7 @@ describe('Records with a sparse scan', () => {
     routes['GET /api/v1/usage/records'] = (url) => ({ body: url.searchParams.get('cursor') ? { records: [records[1]] } : { records: [], next_cursor: 'SPARSE' } })
     show()
     const section = region('Requests')
-    expect(await within(section).findByText('No requests matched in the records scanned so far; choose Older to keep searching.')).toBeInTheDocument()
+    expect(await within(section).findByText('No requests matched because the scan window stopped early; choose Older to keep searching.')).toBeInTheDocument()
     expect(screen.queryByText('No requests match these filters.')).toBeNull()
     expect(screen.queryByText('No older requests.')).toBeNull()
     expect(within(section).getByRole('button', { name: 'Newer' })).toBeDisabled()
@@ -373,7 +376,7 @@ describe('Model prices', () => {
     expect(within(section).getByLabelText('Price ID')).toHaveAttribute('readonly')
     fireEvent.change(within(section).getByLabelText('input_tokens numerator'), { target: { value: '5' } })
     fireEvent.click(within(section).getByRole('button', { name: 'Save price' }))
-    expect(await within(section).findByText(/was changed by someone else/)).toBeInTheDocument()
+    expect(await within(section).findByText(/Nothing was saved; load latest/)).toBeInTheDocument()
     expect(writes).toBe(1)
     fireEvent.click(within(section).getByRole('button', { name: 'Reload latest version' }))
     await within(section).findByText('Edit price (revision 7)')
@@ -383,14 +386,16 @@ describe('Model prices', () => {
     expect(((calls.filter((c) => c.init?.method === 'PUT').at(-1)!.init!.headers) as Record<string, string>)['If-Match']).toBe('"7"')
   })
 
-  it('tells non-administrators that writes need the admin role', async () => {
+  it('reports FORBIDDEN accurately without assuming every 403 is a role issue', async () => {
     routes['PUT /api/v1/usage/prices/p1'] = () => ({ status: 403, body: { code: 'FORBIDDEN', message: 'insufficient role' } })
     show()
     const section = region('Model prices')
     await within(section).findByRole('table')
     fireEvent.click(within(section).getByRole('button', { name: 'Edit price p1' }))
     fireEvent.click(within(section).getByRole('button', { name: 'Save price' }))
-    expect(await within(section).findByText('Only administrators can change prices.')).toBeInTheDocument()
+    const alert = await within(section).findByRole('alert')
+    expect(alert).toHaveTextContent(/Your current roles or grants do not permit this action: insufficient role/)
+    expect(alert).toHaveTextContent(/Code: FORBIDDEN/)
   })
 
   it('deletes with an explicit confirmation at the listed revision', async () => {

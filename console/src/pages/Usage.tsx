@@ -8,6 +8,7 @@ import { useAccess } from '../hooks/useAccess'
 import { ErrorPanel } from '../components/UsageError'
 import { CountCell } from '../components/OverviewUsageCells'
 import { tokenUnreportedNote } from '../components/UsageSummaryTable'
+import { UsageTruncationNotice } from '../components/UsageTruncationNotice'
 import { useFocusTrap } from '../hooks/useFocusTrap'
 import ShortId from '../components/ShortId'
 import { Badge, Button, CodeBlock, FilterBar, TimeRangeField, CopyButton, DescriptionList, EmptyState, Field, Loading, Notice, Page, PageHeader, Pager, Panel, Section, Stat, StatusBadge, Table, TextLink, Td, Th, Time, checkboxClass, inputClass, selectClass } from '../components/ui'
@@ -178,31 +179,38 @@ function Headline({ summary }: { summary: api.UsageSummary }) {
   const costs = api.sumCosts(summary.groups)
   const input = api.tokenHeadline(summary.groups, 'input_tokens')
   const output = api.tokenHeadline(summary.groups, 'output_tokens')
-  const requests = api.sumCounts(summary.groups.map((g) => g.requests))
-  const errors = api.sumCounts(summary.groups.map((g) => g.errors))
-  const denied = api.sumCounts(summary.groups.map((g) => g.denied))
-  const unknownCost = api.sumCounts(summary.groups.map((g) => g.unknown_cost_records))
-  const unknownUsage = api.sumCounts(summary.groups.map((g) => g.unknown_usage_records))
+  const requests = api.sumKnownCounts(summary.groups.map((g) => g.requests))
+  const errors = api.sumKnownCounts(summary.groups.map((g) => g.errors))
+  const denied = api.sumKnownCounts(summary.groups.map((g) => g.denied))
+  const unknownCost = api.sumKnownCounts(summary.groups.map((g) => g.unknown_cost_records))
+  const unknownUsage = api.sumKnownCounts(summary.groups.map((g) => g.unknown_usage_records))
+  const cachedResponses = api.sumCounts(summary.groups.map((g) => g.cached_response_records))
   const bounded = api.sumCounts(summary.groups.map((g) => g.bounded_usage_records))
   const units = api.unitHeadlines(summary.groups)
   const unitNames = api.UNIT_COUNTERS.filter((n) => units[n])
   const batchRecords = api.sumCounts(summary.groups.map((g) => g.batch_records))
   const tokenLine = (label: string, t: api.TokenHeadline) => `${label} ${t.reported ? api.formatCount(t.total.toString()) : api.UNKNOWN}`
   const unreportedNote = tokenUnreportedNote(input, output)
-  const tokenDetail = unreportedNote || unknownUsage > 0n || bounded > 0n ? <div className="space-y-1">
+  const tokenDetail = unreportedNote || (unknownUsage.known && unknownUsage.total > 0n) || bounded > 0n ? <div className="space-y-1">
     {unreportedNote && <p>{unreportedNote}</p>}
-    {unknownUsage > 0n && <p>{api.countNoun(unknownUsage.toString(), 'record')} reported no usage at all</p>}
+    {unknownUsage.known && unknownUsage.total > 0n && <p>{api.countNoun(unknownUsage.total.toString(), 'record')} reported no usage at all</p>}
     {bounded > 0n && <Notice tone="warning" role="note" className="text-xs">Not final: includes {api.countNoun(bounded.toString(), 'bounded record')} ({boundedBreakdown(summary.groups)}). Their counters are summed as reported.</Notice>}
   </div> : undefined
+  const costLines: ReactNode[] =
+    costs.length > 0
+      ? costs.map((c) => <>{api.formatTotal(c)} <span className={muted + ' font-normal'}>{c.basis} · {api.countNoun(c.records, 'record')}</span></>)
+      : unknownCost.known && unknownCost.total === 0n && cachedResponses > 0n
+        ? [<>none charged <span className={muted + ' font-normal'}>({api.countNoun(cachedResponses.toString(), 'cached response')})</span></>]
+        : [api.UNKNOWN]
   return <section aria-label="Usage totals" className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-    <div role="group" aria-label="Requests" className="grid"><Stat label="Requests" value={api.formatCount(requests.toString())} detail={`${api.countNoun(errors.toString(), 'error')} · ${api.formatCount(denied.toString())} denied · ${api.countNoun(summary.records_scanned, 'record')} scanned`} /></div>
+    <div role="group" aria-label="Requests" className="grid"><Stat label="Requests" value={requests.known ? api.formatCount(requests.total.toString()) : api.UNKNOWN} detail={`${errors.known ? api.countNoun(errors.total.toString(), 'error') : `${api.UNKNOWN} errors`} · ${denied.known ? api.formatCount(denied.total.toString()) : api.UNKNOWN} denied · ${api.countNoun(summary.records_scanned, 'record')} scanned`} /></div>
     <div role="group" aria-label="Tokens" className="grid"><Stat label="Tokens" lines={[tokenLine('Input', input), tokenLine('Output', output)]} detail={tokenDetail} /></div>
     {(unitNames.length > 0 || batchRecords > 0n) && <div role="group" aria-label="Units" className="grid"><Stat label="Units (not tokens)"
       lines={unitNames.length === 0 ? ['No unit usage reported'] : unitNames.map((n) => <>{api.UNIT_LABEL[n]} {api.formatUnit(n, units[n]!.total.toString())} <span className={muted + ' font-normal'}>({api.countNoun(units[n]!.records.toString(), 'record')})</span></>)}
       detail={`Durations and image counts are separate from token totals and are never added to them.${batchRecords > 0n ? ` ${api.countNoun(batchRecords.toString(), 'batch record')}.` : ''}`} /></div>}
     <div role="group" aria-label="Cost" className="grid"><Stat label="Cost (per currency and basis)"
-      lines={costs.length === 0 ? [api.UNKNOWN] : costs.map((c) => <>{api.formatTotal(c)} <span className={muted + ' font-normal'}>{c.basis} · {api.countNoun(c.records, 'record')}</span></>)}
-      detail={unknownCost > 0n ? `${api.countNoun(unknownCost.toString(), 'record')} ${api.countVerb(unknownCost.toString())} unknown cost (no price configured and not settled by quota); they are not counted above.` : undefined} /></div>
+      lines={costLines}
+      detail={unknownCost.known && unknownCost.total > 0n ? `${api.countNoun(unknownCost.total.toString(), 'record')} ${api.countVerb(unknownCost.total.toString())} unknown cost (no price configured and not settled by quota); they are not counted above.` : undefined} /></div>
   </section>
 }
 
@@ -241,6 +249,13 @@ function Breakdown({ summary }: { summary: api.UsageSummary }) {
       </tr></thead>
       <tbody>{rows.map(({ g }, i) => {
         const width = maxRequests > 0 ? Math.max(2, Math.round((Number(g.requests) / maxRequests) * 100)) : 0
+        const cachedCount = g.cached_response_records !== undefined && g.cached_response_records !== null ? api.toBig(g.cached_response_records) : 0n
+        const unknownCostCount = g.unknown_cost_records !== undefined && g.unknown_cost_records !== null ? api.toBig(g.unknown_cost_records) : null
+        const rowCostCell = g.cost.length > 0
+          ? g.cost.map((c) => <div key={`${c.currency}-${c.basis}`}>{api.formatTotal(c)} <span className={muted}>{c.basis}</span></div>)
+          : unknownCostCount === 0n && cachedCount > 0n
+            ? <>none charged <span className={muted}>({api.countNoun(cachedCount.toString(), 'cached response')})</span></>
+            : api.UNKNOWN
         return <tr key={`${groupLabel(g, summary.group_by)}-${g.bucket_start ?? ''}-${i}`}>
           <Th rowHeader className="min-w-40">{groupLabel(g, summary.group_by)}</Th>
           {bucketed && <Td mono>{g.bucket_start ?? '—'}</Td>}
@@ -251,10 +266,10 @@ function Breakdown({ summary }: { summary: api.UsageSummary }) {
           {showModality && <Td className="text-xs">{modalityCell(g)}</Td>}
           {showUnits && <Td className="text-xs">{unitsCell(g)}</Td>}
           {showBatch && <Td numeric>{g.batch_records === undefined ? '—' : api.formatCount(g.batch_records)}</Td>}
-          <Td numeric className="whitespace-nowrap">{g.cost.length === 0 ? api.UNKNOWN : g.cost.map((c) => <div key={`${c.currency}-${c.basis}`}>{api.formatTotal(c)} <span className={muted}>{c.basis}</span></div>)}</Td>
+          <Td numeric className="whitespace-nowrap">{rowCostCell}</Td>
           <Td numeric>{api.formatCount(g.errors)} / {api.formatCount(g.denied)}</Td>
           {hasFeedback && <Td className="text-xs">{api.feedbackText(g.feedback)}</Td>}
-          {showUnknown && <Td className="text-xs">{!hasUnknown(g) ? '—' : <span>{(api.toBig(g.unknown_usage_records) > 0n || api.toBig(g.unknown_cost_records) > 0n) && <>usage: {api.formatCount(g.unknown_usage_records)}<br />cost: {api.formatCount(g.unknown_cost_records)}</>}{boundedOf(g) > 0n && <><br />bounded: {api.formatCount(boundedOf(g).toString())} ({boundedBreakdown([g])})</>}</span>}</Td>}
+          {showUnknown && <Td className="text-xs">{!hasUnknown(g) ? '—' : <span>{(api.toBig(g.unknown_usage_records ?? 0) > 0n || api.toBig(g.unknown_cost_records ?? 0) > 0n) && <>usage: {api.formatCount(g.unknown_usage_records)}<br />cost: {api.formatCount(g.unknown_cost_records)}</>}{boundedOf(g) > 0n && <><br />bounded: {api.formatCount(boundedOf(g).toString())} ({boundedBreakdown([g])})</>}</span>}</Td>}
         </tr>
       })}</tbody>
     </Table>
@@ -285,10 +300,15 @@ function SummarySection({ filter }: { filter: api.UsageFilter }) {
     {query.isPending ? <Loading label="Loading usage summary…" />
       : query.isError ? <ErrorPanel error={query.error} what="usage summaries" onRetry={() => void query.refetch()} />
       : <>
-        {query.data.truncated && <Notice tone="warning" role="alert">Truncated: totals cover only the newest {api.countNoun(query.data.records_scanned, 'record')} scanned. Narrow the time range or add filters for complete totals.</Notice>}
+        <UsageTruncationNotice
+          truncated={query.data.truncated}
+          recordsScanned={query.data.records_scanned}
+          completeness={query.data.completeness}
+          excludedCorrelatedReported={query.data.excluded_correlated_reported}
+          notes={query.data.notes}
+          subject="Usage summary"
+        />
         {query.data.groups.length === 0 ? <EmptyState>No usage recorded for this selection.</EmptyState> : <>{!query.data.source_split && <Headline summary={query.data} />}<Breakdown summary={query.data} /></>}
-        {(query.data.notes ?? []).map((note) => <p key={note} role="note" className="text-sm text-muted">{note}</p>)}
-        {query.data.excluded_correlated_reported !== undefined && api.toBig(query.data.excluded_correlated_reported) > 0n && <p className={muted}>{api.countNoun(query.data.excluded_correlated_reported, 'reported record')} {api.countVerb(query.data.excluded_correlated_reported)} been left out because {String(query.data.excluded_correlated_reported) === '1' ? 'it describes' : 'they describe'} a request that has a managed record.</p>}
       </>}
   </Section>
 }
@@ -412,7 +432,7 @@ function RecordsSection({ filter }: { filter: api.UsageFilter }) {
   return <Section title="Requests">
     {query.isPending ? <Loading label="Loading requests…" />
       : query.isError ? <ErrorPanel error={query.error} what="usage records" onRetry={() => void query.refetch()} />
-      : !page || page.records.length === 0 ? <EmptyState>{page?.next_cursor ? 'No requests matched in the records scanned so far; choose Older to keep searching.' : cursors.length > 1 ? 'No older requests.' : 'No requests match these filters.'}</EmptyState>
+      : !page || page.records.length === 0 ? <EmptyState>{page?.next_cursor ? (typeof page.scanned === 'number' ? `The scan window stopped early after reading ${api.countNoun(page.scanned, 'record')} with no matching requests; choose Older to keep searching.` : 'No requests matched because the scan window stopped early; choose Older to keep searching.') : cursors.length > 1 ? 'No older requests.' : 'No requests match these filters.'}</EmptyState>
       : <Table caption="Usage records, newest first">
         <thead><tr><Th>Time</Th><Th>Model / tool</Th><Th>Caller</Th><Th>Status</Th><Th align="right">Tokens in</Th><Th align="right">Tokens out</Th><Th align="right">Cost</Th><Th align="right">Latency</Th></tr></thead>
         <tbody>{page?.records.map((r) => <tr key={r.id}>
@@ -424,7 +444,7 @@ function RecordsSection({ filter }: { filter: api.UsageFilter }) {
           <Td><CallerCell r={r} /></Td>
           <Td><StatusCell r={r} /></Td>
           <Td numeric>{counter(r, 'input_tokens')}</Td><Td numeric>{counter(r, 'output_tokens')}</Td>
-          <Td numeric className="whitespace-nowrap"><div>{api.formatCost(r.cost)}{r.usage_bound && <span className={`${muted} ml-1`}>(from bounded usage)</span>}</div>{(r.cost.basis === 'settled' || r.cost.basis === 'estimated' || r.cost.basis === 'reported') && <div className={muted}>{r.cost.basis}{r.cost.backfilled_at ? ', backfilled' : ''}</div>}</Td>
+          <Td numeric className="whitespace-nowrap"><div>{api.formatCost(r.cost)}{r.usage_bound && <span className={`${muted} ml-1`}>(from bounded usage)</span>}</div>{(r.cost.basis === 'settled' || r.cost.basis === 'estimated' || r.cost.basis === 'reported' || r.cost.basis === 'cached') && <div className={muted}>{r.cost.basis}{r.cost.backfilled_at ? ', backfilled' : ''}</div>}</Td>
           <Td numeric className="whitespace-nowrap">{r.latency_ms} ms</Td>
         </tr>)}</tbody>
       </Table>}

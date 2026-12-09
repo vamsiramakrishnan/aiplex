@@ -1,6 +1,8 @@
 import { useState } from 'react'
-import { isRevisionConflict, type ToolConnectionRecord } from '../api/toolAuth'
+import { isRevisionConflict, isRevisionRequired, type ToolConnectionRecord } from '../api/toolAuth'
+import { describeApiError } from '../api/errors'
 import { errorCode, errorMessage, knownRevision, parseRulesInput, putRules, rulesOf, type ToolRule } from '../api/toolConnections'
+import { RevisionConflictNotice } from './RevisionConflictNotice'
 import ToolRulesDryRun from './ToolRulesDryRun'
 import { Button, Code, ConfirmAction, EmptyState, Field, Notice, Panel, Section, StatusBadge, Table, Td, Th, checkboxClass, inputClass, selectClass, textareaClass } from './ui'
 
@@ -27,8 +29,8 @@ export default function ToolRulesPanel({ record, stale, onSaved, onReload, onClo
   const writable = !stale && revisionKnown
   const why = stale ? 'Reload first: the connection may be out of date.' : !revisionKnown ? 'The revision is unknown, so a change cannot be checked against it. Reload first.' : undefined
 
-  const [conflictAt, setConflictAt] = useState<number | null>(null)
-  const conflict = conflictAt === record.revision
+  const [conflictState, setConflictState] = useState<{ revision: number; error: unknown } | null>(null)
+  const conflict = conflictState?.revision === record.revision
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState<{ message: string; code?: string } | null>(null)
   const [removing, setRemoving] = useState<string | null>(null)
@@ -45,8 +47,11 @@ export default function ToolRulesPanel({ record, stale, onSaved, onReload, onClo
       onSaved(await putRules(record, next))
       return true
     } catch (e) {
-      if (isRevisionConflict(e)) setConflictAt(record.revision)
-      else setFailure({ message: errorMessage(e), code: errorCode(e) })
+      if (isRevisionConflict(e) || isRevisionRequired(e)) setConflictState({ revision: record.revision, error: e })
+      else {
+        const described = describeApiError(e)
+        setFailure({ message: described.message || errorMessage(e), code: described.code ?? errorCode(e) })
+      }
       return false
     } finally { setBusy(false) }
   }
@@ -55,8 +60,12 @@ export default function ToolRulesPanel({ record, stale, onSaved, onReload, onClo
     setBusy(true)
     // A reload ends the attempt: the failure banner and an open confirmation belong to the version that was replaced.
     setFailure(null)
+    setConflictState(null)
     setRemoving(null)
-    try { await onReload() } catch (e) { setFailure({ message: errorMessage(e), code: errorCode(e) }) } finally { setBusy(false) }
+    try { await onReload() } catch (e) {
+      const described = describeApiError(e)
+      setFailure({ message: described.message || errorMessage(e), code: described.code ?? errorCode(e) })
+    } finally { setBusy(false) }
   }
 
   const add = async (event: React.FormEvent) => {
@@ -119,11 +128,7 @@ export default function ToolRulesPanel({ record, stale, onSaved, onReload, onClo
         </p>
         {stale && <Notice tone="denied" role="alert">This connection was read earlier and may be out of date. Reload before changing rules.</Notice>}
         {conflict && (
-          <Notice tone="warning" role="alert" className="space-y-2">
-            <p className="font-medium">This connection was changed by someone else.</p>
-            <p>Your change was not saved. Reload the latest version, review it, then make the change again.</p>
-            <Button onClick={reload} disabled={busy}>Reload latest version</Button>
-          </Notice>
+          <RevisionConflictNotice error={conflictState?.error} onReload={() => void reload()} loading={busy} resource={record.id} />
         )}
         {failure && (
           <Notice tone="denied" role="alert" className="space-y-1">

@@ -132,3 +132,5 @@ export const deleteTenant = (id: string, revision: Revision) =>
     method: 'DELETE',
     headers: { 'If-Match': revisionHeader(revision, true, true) },
   })
+
+export { isRevisionConflict, isRevisionRequired } from './errors'

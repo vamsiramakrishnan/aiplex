@@ -100,7 +100,7 @@ export default function Layout() {
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }))
   }
 
-  const who = user?.display_name || user?.email || 'Unknown'
+  const who = user?.display_name || user?.email || user?.subject || user?.principal_id || user?.sub || 'Unknown'
   const initials = who.substring(0, 2).toUpperCase()
   const posture = access.platform
   const activeTenant = access.tenantId || access.homeTenant
@@ -173,7 +173,7 @@ export default function Layout() {
           <div className="flex items-center gap-2 px-2">
             <div aria-hidden="true" className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-ink-raised text-xs font-medium text-ink-fg">{initials}</div>
             <div className="min-w-0">
-              <p className="truncate text-xs font-medium leading-4 text-ink-fg" title={user?.email}>{who}</p>
+              <p className="truncate text-xs font-medium leading-4 text-ink-fg" title={user?.email || user?.subject || user?.principal_id || user?.sub}>{who}</p>
               <p className="truncate text-xs leading-4 text-ink-muted">{access.roles.length ? access.roles.join(', ') : 'no role'}</p>
             </div>
           </div>

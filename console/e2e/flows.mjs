@@ -327,7 +327,7 @@ await section('identity', async () => {
   report.ok('add identity form opens with a preset choice', (await page.locator('main select').count()) > 0)
   report.ok('agents page had no unexpected requests', unexpected(s, [/Failed to load resource/, /identities\/verify.* -> 4/]).length === 0, JSON.stringify(unexpected(s, [/Failed to load resource/, /identities\/verify.* -> 4/])))
 
-  // User identity
+  // User identity + H12 + OAuth profiles + Agent federation tabs
   await page.goto(base + '/identity/users')
   await settle(page)
   await page.getByRole('button', { name: 'Show setup plan for corp' }).click()
@@ -341,6 +341,12 @@ await section('identity', async () => {
   await page.getByRole('button', { name: 'Add provider' }).click()
   await settle(page)
   report.ok('add provider opens a form with a preset picker', (await page.getByRole('form').count()) > 0 || (await page.locator('main select').count()) > 0)
+  await page.getByRole('tab', { name: 'OAuth profiles' }).click()
+  await settle(page)
+  report.ok('oauth profiles tab renders cleanly', !/\bNaN\b|\bundefined\b|\$0\.00/.test((await page.textContent('main')) ?? ''))
+  await page.getByRole('tab', { name: 'Agent federation' }).click()
+  await settle(page)
+  report.ok('agent federation tab renders cleanly', !/\bNaN\b|\bundefined\b|\$0\.00/.test((await page.textContent('main')) ?? ''))
   report.ok('identity pages had no unexpected requests', unexpected(s, [/Failed to load resource/, /user-providers\/verify.* -> 4/]).length === 0, JSON.stringify(unexpected(s, [/Failed to load resource/, /user-providers\/verify.* -> 4/])))
   await s.context.close()
 })
@@ -358,14 +364,28 @@ await section('mcplex', async () => {
   await page.getByRole('button', { name: 'Save authentication', exact: true }).click()
   await settle(page)
   const conn = await api('admin', 'GET', '/api/v1/mcp/connections/local-tools')
-  report.ok('saving the auth editor stores the tool policy', JSON.stringify(conn.json?.spec?.tools?.allow ?? conn.json?.spec?.tools) .includes('echo'), JSON.stringify(conn.json?.spec?.tools))
+  report.ok('saving the auth editor stores the tool policy', JSON.stringify(conn.json?.spec?.tools?.allow ?? conn.json?.spec?.tools).includes('echo'), JSON.stringify(conn.json?.spec?.tools))
   const call = await fetch(`${h.api_url}/ap/local/mcp`, { method: 'POST', headers: { Authorization: `Bearer ${h.admin_token}`, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', 'MCP-Protocol-Version': '2025-06-18' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) })
   report.ok('the narrowed policy is enforced by the gateway', !(await call.text()).includes('reset_counter'))
-  report.ok('mcplex had no unexpected requests', unexpected(s, [/Failed to load resource/]).length === 0, JSON.stringify(unexpected(s, [/Failed to load resource/])))
+  await page.getByRole('button', { name: 'Schema pin for local-tools', exact: true }).click()
+  await settle(page)
+  report.ok('schema pin panel opens for local-tools', await page.getByLabel('Verification mode').isVisible())
+  await page.getByLabel('Verification mode').selectOption('audit')
+  await page.getByRole('button', { name: 'Save schema pin' }).click()
+  await settle(page)
+  const pinned = await api('admin', 'GET', '/api/v1/mcp/connections/local-tools')
+  report.ok('schema pin policy persists', pinned.json?.spec?.schema_pin?.mode === 'audit', JSON.stringify(pinned.json?.spec?.schema_pin))
+  await page.getByRole('button', { name: 'Clear schema pin' }).click()
+  await page.getByRole('button', { name: 'Confirm clear' }).click()
+  await settle(page)
+  await page.getByRole('button', { name: 'OAuth authorization for local-tools', exact: true }).click()
+  await settle(page)
+  report.ok('tool OAuth panel displays session or delegated OAuth posture', /No active OAuth session|does not support delegated OAuth|authorized/i.test((await page.textContent('main')) ?? ''))
+  report.ok('mcplex had no unexpected requests', unexpected(s, [/Failed to load resource/, /\/authorization.* -> (404|409)/]).length === 0, JSON.stringify(unexpected(s, [/Failed to load resource/, /\/authorization.* -> (404|409)/])))
   await s.context.close()
 })
 
-const ROUTES = ['/overview', '/dashboard', '/mcplex', '/a2aplex', '/llmplex', '/skillsplex', '/clientplex', '/quotaplex', '/usage', '/agents', '/access-points', '/access-points/new', '/access-points/local', '/access-points/private', '/identity/users', '/runs', '/deploy', '/permissions', '/no-such-page']
+const ROUTES = ['/overview', '/marketplace', '/dashboard', '/mcplex', '/a2aplex', '/llmplex', '/skillsplex', '/clientplex', '/quotaplex', '/quotaplex/budgets', '/quotaplex/organization', '/usage', '/agents', '/access-points', '/access-points/new', '/access-points/local', '/access-points/private', '/identity/users', '/identity/oauth-profiles', '/identity/agents', '/runs', '/deploy', '/permissions', '/no-such-page']
 
 await section('no-role', async () => {
   const s = await session('norole')
@@ -381,7 +401,7 @@ await section('no-role', async () => {
     report.ok(`no-role ${route}: no raw 403 or JSON on the page`, !/ROLE_REQUIRED|insufficient role|\{"code"|HTTP 403|Request failed/.test(text), text.slice(0, 120))
     const requests403 = s.problems.filter((p) => p.kind === 'http' && /-> 403/.test(p.text))
     report.ok(`no-role ${route}: makes no request the server refuses`, requests403.length === 0, requests403.map((p) => p.text).join(' | '))
-    if (!['/overview', '/usage', '/access-points', '/access-points/local', '/no-such-page'].includes(route)) report.ok(`no-role ${route}: says which role is needed`, /You need the admin( or deployer)? role|not found|Access denied|Page not found/.test(text + (await page.locator('[role=alert]').allTextContents()).join(' ')), text.slice(0, 120))
+    if (!['/overview', '/marketplace', '/usage', '/access-points', '/access-points/local', '/no-such-page'].includes(route)) report.ok(`no-role ${route}: says which role is needed`, /You need the admin( or deployer)? role|not found|Access denied|Page not found/.test(text + (await page.locator('[role=alert]').allTextContents()).join(' ')), text.slice(0, 120))
   }
   await page.goto(base + '/overview')
   await settle(page)
@@ -422,7 +442,7 @@ await section('deployer', async () => {
   const s = await session('deployer')
   const { page } = s
   const main = async () => (await page.textContent('main')) ?? ''
-  for (const route of ['/overview', '/mcplex', '/llmplex', '/agents', '/identity/users', '/access-points', '/access-points/local', '/usage', '/dashboard', '/permissions']) {
+  for (const route of ['/overview', '/marketplace', '/mcplex', '/llmplex', '/agents', '/identity/users', '/quotaplex/budgets', '/quotaplex/organization', '/access-points', '/access-points/local', '/usage', '/dashboard', '/permissions']) {
     s.problems.length = 0
     await page.goto(base + route)
     await settle(page, 400)
@@ -444,6 +464,9 @@ await section('deployer', async () => {
   await page.getByRole('tab', { name: 'Batches' }).click()
   await settle(page)
   report.ok('batches for a deployer says the admin role is needed', /You need the admin role for this/.test(await main()))
+  await page.goto(base + '/quotaplex/organization')
+  await settle(page)
+  report.ok('deployer organization quota says the admin role is needed', /You need the admin role for this/.test(await main()))
   await page.goto(base + '/usage')
   await settle(page)
   report.ok('deployer usage prices are listed but not editable', await page.getByRole('button', { name: 'Add price' }).isDisabled())
@@ -577,6 +600,68 @@ await section('permissions', async () => {
   await settle(page)
   report.ok('native governance tab loads', await page.getByRole('heading', { name: 'Native governance', exact: true }).isVisible())
   report.ok('permissions had no unexpected requests', unexpected(s, [/Failed to load resource/]).length === 0, JSON.stringify(unexpected(s, [/Failed to load resource/])))
+  await s.context.close()
+})
+
+await section('marketplace', async () => {
+  const s = await session('admin')
+  const { page } = s
+  await page.goto(base + '/marketplace')
+  await settle(page)
+  const catalogText = (await page.textContent('main')) ?? ''
+  report.ok('marketplace catalog renders cleanly without NaN/undefined/$0.00', !/\bNaN\b|\bundefined\b|\$0\.00\b/.test(catalogText), catalogText.slice(0, 160))
+  await page.getByLabel('Plane').selectOption('model')
+  await page.getByRole('button', { name: 'Apply filters' }).click()
+  await settle(page)
+  await page.getByRole('tab', { name: 'Analytics' }).click()
+  await settle(page)
+  const analyticsText = (await page.textContent('main')) ?? ''
+  report.ok('marketplace analytics renders H13 exact cost or unknown without $0.00/NaN/undefined', !/\bNaN\b|\bundefined\b|\$0\.00\b/.test(analyticsText), analyticsText.slice(0, 160))
+  report.ok('marketplace had no unexpected requests', unexpected(s, [/Failed to load resource/]).length === 0, JSON.stringify(unexpected(s, [/Failed to load resource/])))
+  await s.context.close()
+
+  const nr = await session('norole')
+  await nr.page.goto(base + '/marketplace')
+  await settle(nr.page)
+  await nr.page.getByRole('tab', { name: 'Analytics' }).click()
+  await settle(nr.page)
+  const nrText = (await nr.page.textContent('main')) ?? ''
+  report.ok('no-role marketplace analytics shows operator gate without 403', /operator role/i.test(nrText) && unexpected(nr, [/Failed to load resource/]).length === 0, nrText.slice(0, 160))
+  await nr.context.close()
+})
+
+await section('cross-plex', async () => {
+  const s = await session('admin')
+  const { page } = s
+  const oracleClean = async () => !/\bNaN\b|\bundefined\b|\[object Object\]|\$0\.00\b|\bInvalid Date\b/.test((await page.textContent('main')) ?? '')
+
+  await page.goto(base + '/skillsplex')
+  await settle(page)
+  await page.getByRole('tab', { name: 'Shared skills' }).click()
+  await settle(page)
+  report.ok('skillsplex shared skills renders cleanly', await oracleClean())
+
+  await page.goto(base + '/a2aplex')
+  await settle(page)
+  await page.getByRole('tab', { name: 'Shared agents' }).click()
+  await settle(page)
+  report.ok('a2aplex shared agents renders cleanly', await oracleClean())
+
+  await page.goto(base + '/quotaplex/budgets')
+  await settle(page)
+  report.ok('quotaplex budgets renders cleanly', await oracleClean())
+
+  await page.goto(base + '/quotaplex/organization')
+  await settle(page)
+  report.ok('quotaplex organization renders cleanly', await oracleClean())
+
+  await page.goto(base + '/clientplex')
+  await settle(page)
+  await page.getByRole('tab', { name: 'Destinations' }).click()
+  await settle(page)
+  report.ok('clientplex destinations tab renders cleanly', await oracleClean())
+
+  report.ok('cross-plex had no unexpected requests', unexpected(s, [/Failed to load resource/, /\/quota\/organization\/allocations\/.* -> (404|409|412|503)/]).length === 0, JSON.stringify(unexpected(s, [/Failed to load resource/, /\/quota\/organization\/allocations\/.* -> (404|409|412|503)/])))
   await s.context.close()
 })
 

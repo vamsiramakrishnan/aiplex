@@ -1,16 +1,16 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import ScopeSelector from '../components/ScopeSelector'
+import { RevisionConflictNotice } from '../components/RevisionConflictNotice'
 import { Button, ConfirmAction, EmptyState, Field, Loading, LoadError, Notice, Panel, Section, StatusBadge, Table, Td, Th, inputClass, radioClass, selectClass, ReloadButton } from '../components/ui'
 import { ADMIN_REASON, useAccess } from '../hooks/useAccess'
+import { describeApiError } from '../api/errors'
 import {
-  ROLES, createRoleBinding, deleteRoleBinding, errorStatus, isRevisionConflict, listRoleBindings, listRoles, updateRoleBinding,
+  ROLES, createRoleBinding, deleteRoleBinding, errorStatus, isRevisionConflict, isRevisionRequired, listRoleBindings, listRoles, updateRoleBinding,
   type IAMRole, type RoleBinding, type RoleInfo,
 } from '../api/roleBindings'
 
-const msg = (e: unknown) => (e instanceof Error ? e.message : String(e))
-
-const CHANGED = 'This role binding changed since this page read it. Nothing was saved or deleted. Reload to see the current version, then try again.'
+const msg = (e: unknown) => describeApiError(e).summary
 
 /** Role bindings decide who is an admin, so every state here says what is and is not known. */
 export default function RoleBindings() {
@@ -99,8 +99,18 @@ function Row({ pinsRequired, binding: b, stale, editing, onEdit, onChanged, onRe
       />
     )}
     {conflict && <tr><td colSpan={8} className="border-b border-line p-3">
-      <Notice tone="denied" role="alert"><p>{errorStatus(remove.error) === 404 ? 'This role binding no longer exists. Nothing was deleted.' : CHANGED}</p>
-        <Button className="mt-2" onClick={() => { setConfirming(false); remove.reset(); onReload() }}>Reload latest version</Button></Notice>
+      {errorStatus(remove.error) === 404 ? (
+        <Notice tone="denied" role="alert">
+          <p>This role binding no longer exists. Nothing was deleted.</p>
+          <Button className="mt-2" onClick={() => { setConfirming(false); remove.reset(); onReload() }}>Reload latest version</Button>
+        </Notice>
+      ) : (
+        <RevisionConflictNotice
+          error={remove.error}
+          resource="role binding"
+          onReload={() => { setConfirming(false); remove.reset(); onReload() }}
+        />
+      )}
     </td></tr>}
   </>
 }
@@ -134,7 +144,7 @@ function BindingForm({ pinsRequired, form, roles, rolesError, onClose, onSaved, 
       return createRoleBinding({ ...input, ...(explicit ? { scopes: scopes ?? [] } : {}) })
     },
     onSuccess: onSaved,
-    onError: (e) => { setConflict(isRevisionConflict(e) || (editing !== null && errorStatus(e) === 404)) },
+    onError: (e) => { setConflict(isRevisionConflict(e) || isRevisionRequired(e) || (editing !== null && errorStatus(e) === 404)) },
   })
   const scopesStated = editing ? scopes !== null : true
   const pinsMissing = pinsRequired === true && (provider.trim() === '' || poolId.trim() === '')
@@ -184,8 +194,12 @@ function BindingForm({ pinsRequired, form, roles, rolesError, onClose, onSaved, 
         <ScopeSelector available={[...new Set([...(roles?.flatMap((r) => r.default_scopes) ?? []), ...(scopes ?? [])])]} selected={scopes ?? []} disabled={locked} onChange={stateScopes} />
       </>}
     </fieldset>
-    {conflict && <Notice tone="denied" role="alert"><p>{editing && save.error && errorStatus(save.error) === 404 ? 'This role binding no longer exists. Nothing was saved.' : CHANGED}</p>
-      <Button className="mt-2" onClick={onReload}>Reload latest version</Button></Notice>}
+    {conflict && (editing && save.error && errorStatus(save.error) === 404 ? (
+      <Notice tone="denied" role="alert"><p>This role binding no longer exists. Nothing was saved.</p>
+        <Button className="mt-2" onClick={onReload}>Reload latest version</Button></Notice>
+    ) : (
+      <RevisionConflictNotice error={save.error} onReload={onReload} resource={editing ? `role binding ${editing.group}` : undefined} />
+    ))}
     {save.isError && !conflict && <Notice tone="denied" role="alert">{!editing && errorStatus(save.error) === 409 ? 'A role binding for this provider, pool, group and role already exists. Edit that one instead.' : `Could not save: ${msg(save.error)}`}</Notice>}
     <div className="flex gap-2">
       <Button variant="primary" disabled={locked} disabledReason={invalidReason} onClick={submit}>{save.isPending ? 'Saving…' : editing ? 'Save changes' : 'Create role binding'}</Button>

@@ -244,7 +244,7 @@ describe('Model surface editor', () => {
     await screen.findByLabelText('Protocol')
     revision = 5 // someone else saved in the meantime
     fireEvent.click(screen.getByRole('button', { name: 'Save surface' }))
-    const alert = await screen.findByText(/changed by someone else/)
+    const alert = await screen.findByText(/Nothing was saved; load latest/)
     expect(alert).toBeInTheDocument()
     expect(onClose).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: 'Reload latest version' }))
@@ -304,7 +304,7 @@ describe('Model surfaces panel', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Delete surface oa' }))
     listed = 3
     fireEvent.click(screen.getByRole('button', { name: 'Confirm delete' }))
-    expect(await screen.findByText(/oa was changed by someone else, so it was not deleted/)).toBeInTheDocument()
+    expect(await screen.findByText(/Nothing was saved; load latest/)).toBeInTheDocument()
     expect(calls.find((c) => c.init?.method === 'DELETE')!.init!.headers).toMatchObject({ 'If-Match': '"2"' })
     // The list is fetched again after the conflict (the revision is no longer a column; the edit view shows it).
     await waitFor(() => expect(calls.filter((c) => (c.init?.method ?? 'GET') === 'GET' && c.url.pathname.endsWith('/llm/surfaces/')).length).toBeGreaterThan(1))

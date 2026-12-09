@@ -66,7 +66,7 @@ describe('A2APlex: delegation duration', () => {
   it('shows a dash when the duration is absent and 0ms for a real zero', async () => {
     vi.mocked(getCatalog).mockResolvedValue({ templates: [], total: 0, page: 0, page_size: 20 })
     const d = (id: string, duration_ms?: number) => ({ id, caller_agent_id: 'caller-' + id, callee_agent_id: 'callee', task_type: 't', status: 'ok', user_id: 'u', started_at: '2026-01-01T00:00:00Z', duration_ms, ...(id === 'zero' ? { trace_id: 'abcdef123456' } : {}) })
-    vi.mocked(authenticatedRequest).mockImplementation((path: string) => (path.endsWith('/delegations') ? Promise.resolve([d('absent'), d('zero', 0)]) : Promise.resolve([])) as never)
+    vi.mocked(authenticatedRequest).mockImplementation((path: string) => (path.includes('/delegations') ? Promise.resolve([d('absent'), d('zero', 0)]) : Promise.resolve([])) as never)
     mount(<A2APlex />)
     fireEvent.click(await screen.findByRole('tab', { name: /Delegations/ }))
     const row = async (id: string) => (await screen.findByText('caller-' + id)).closest('tr') as HTMLElement

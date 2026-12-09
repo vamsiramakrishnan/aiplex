@@ -140,12 +140,12 @@ describe('MCPlex tool connection auth', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Edit auth for search' }))
     fireEvent.click(screen.getByLabelText('Read-only'))
     fireEvent.click(screen.getByRole('button', { name: 'Save authentication' }))
-    expect(await screen.findByText('This connection was changed by someone else.')).toBeInTheDocument()
+    expect(await screen.findByText(/Nothing was saved; load latest/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Save authentication' })).toBeDisabled()
     expect(api.putToolConnection).toHaveBeenCalledTimes(1)
     fireEvent.click(screen.getByRole('button', { name: 'Reload latest version' }))
     expect(await screen.findByText('Revision 5')).toBeInTheDocument()
-    expect(screen.queryByText('This connection was changed by someone else.')).toBeNull()
+    expect(screen.queryByText(/Nothing was saved; load latest/)).toBeNull()
     expect(screen.getByLabelText('Denied tools')).toHaveValue('files.delete')
     expect(screen.getByLabelText('Read-only')).not.toBeChecked()
     expect(api.putToolConnection).toHaveBeenCalledTimes(1)
@@ -157,7 +157,7 @@ describe('MCPlex tool connection auth', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Edit auth for files' }))
     fireEvent.click(screen.getByRole('button', { name: 'Save authentication' }))
     expect(await screen.findByText(/auth.secret_ref does not exist/)).toBeInTheDocument()
-    expect(screen.queryByText('This connection was changed by someone else.')).toBeNull()
+    expect(screen.queryByText(/Nothing was saved; load latest/)).toBeNull()
     expect(screen.getByRole('button', { name: 'Save authentication' })).toBeEnabled()
   })
 
@@ -195,9 +195,11 @@ describe('tool auth helpers', () => {
     expect(validateAuthValues(catalog, type, { in: 'cookie', name: 'X', secret_ref: 'a b' })).toHaveProperty('secret_ref')
   })
 
-  it('recognises revision conflicts by status or code', () => {
-    expect(isRevisionConflict(Object.assign(new Error('x'), { status: 409 }))).toBe(true)
+  it('recognises H1 revision conflicts by code and 412 status without misclassifying other 409s', () => {
+    expect(isRevisionConflict(Object.assign(new Error('x'), { status: 409, code: 'REVISION_CONFLICT' }))).toBe(true)
+    expect(isRevisionConflict(Object.assign(new Error('x'), { status: 412 }))).toBe(true)
     expect(isRevisionConflict(Object.assign(new Error('x'), { code: 'REVISION_CONFLICT' }))).toBe(true)
+    expect(isRevisionConflict(Object.assign(new Error('x'), { status: 409, code: 'ALREADY_EXISTS' }))).toBe(false)
     expect(isRevisionConflict(new Error('x'))).toBe(false)
   })
 })

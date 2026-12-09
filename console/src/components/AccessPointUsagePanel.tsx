@@ -1,10 +1,11 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { accessPointUsageSummary, type APGroupField } from '../api/accessPointUsage'
-import { TIME_PRESETS, presetSince, countNoun, type TimePreset } from '../api/usage'
+import { TIME_PRESETS, presetSince, type TimePreset } from '../api/usage'
 import { ErrorPanel } from './UsageError'
+import { UsageTruncationNotice } from './UsageTruncationNotice'
 import UsageSummaryTable, { UsageHeadline } from './UsageSummaryTable'
-import { EmptyState, Field, Loading, Notice, Section, selectClass } from './ui'
+import { EmptyState, Field, Loading, Section, selectClass } from './ui'
 
 function UsageBy({ accessPointId, groupBy, heading, title, since, headline }: { accessPointId: string; groupBy: APGroupField; heading: string; title: string; since: string | undefined; headline?: boolean }) {
   const query = useQuery({
@@ -15,13 +16,32 @@ function UsageBy({ accessPointId, groupBy, heading, title, since, headline }: { 
   if (query.isPending) body = <Loading label={`Loading usage by ${heading.toLowerCase()}`} />
   else if (query.isError) body = <ErrorPanel error={query.error} what="usage for this access point" onRetry={() => void query.refetch()} />
   else {
-    const { groups, truncated, records_scanned } = query.data
+    const { groups, truncated, records_scanned, completeness, excluded_correlated_reported, notes } = query.data
     body = (
       <>
-        {truncated && <Notice tone="warning" role="alert">Truncated: totals cover only the newest {countNoun(records_scanned, 'record')} scanned. Choose a shorter window for complete totals.</Notice>}
+        {!headline && (
+          <UsageTruncationNotice
+            truncated={truncated}
+            recordsScanned={records_scanned}
+            completeness={completeness}
+            excludedCorrelatedReported={excluded_correlated_reported}
+            notes={notes}
+            subject="Access point usage"
+          />
+        )}
         {groups.length === 0 ? <EmptyState>No {heading.toLowerCase()} usage recorded in this window.</EmptyState> : (
           <>
-            {headline && <UsageHeadline groups={groups} label="Access point usage totals" />}
+            {headline && (
+              <UsageHeadline
+                groups={groups}
+                label="Access point usage totals"
+                truncated={truncated}
+                recordsScanned={records_scanned}
+                completeness={completeness}
+                excludedCorrelatedReported={excluded_correlated_reported}
+                notes={notes}
+              />
+            )}
             <UsageSummaryTable groups={groups} keyField={groupBy} heading={heading} />
           </>
         )}

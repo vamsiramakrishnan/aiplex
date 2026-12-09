@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import { describeApiError } from '../api/errors'
 import { useAccess, ADMIN_REASON, OPERATOR_REASON } from '../hooks/useAccess'
 import { LoadError, Notice, Page, PageHeader } from './ui'
 
@@ -35,22 +36,52 @@ export function RequireRole({ need, what, children }: { need: Need; what?: strin
 }
 
 /**
- * Tenant and current-authority refusals retain the reason and correlation ID.
- * Failed reads can offer a retry.
+ * Code-keyed refusal and unavailability presentation retaining Request ID,
+ * Upstream Request ID, and Retry-After. Never guesses role requirements when
+ * the server sends a specific error code. Failed reads offer retry.
  */
 export function ErrorNotice({ error, need = 'operator', what, onRetry }: { error: unknown; need?: Need; what?: string; onRetry?: () => void }) {
-  const refusal = error as { code?: string; requestId?: string; message?: string } | null
-  if (isForbidden(error) && (refusal?.code?.startsWith('TENANT_') || refusal?.code?.startsWith('AUTHORIZATION_'))) {
-    return <Notice tone="unknown" role="alert">
-      {refusal.message || refusal.code}{refusal.requestId ? ` · Request ID: ${refusal.requestId}` : ''}
-    </Notice>
-  }
-  if (isForbidden(error)) {
+  const described = describeApiError(error)
+  const meta = [
+    described.requestId ? `Request ID: ${described.requestId}` : '',
+    described.upstreamRequestId ? `Upstream request ID: ${described.upstreamRequestId}` : '',
+    described.retryAfter ? `Retry after ${described.retryAfter}` : '',
+    described.code ? `Code: ${described.code}` : '',
+  ].filter(Boolean)
+
+  if (described.isForbidden || isForbidden(error)) {
+    const rawMsg = error instanceof Error ? error.message.trim().toLowerCase() : ''
+    const uncodedRoleFallback =
+      !described.code &&
+      (!rawMsg ||
+        rawMsg === 'forbidden' ||
+        rawMsg === 'insufficient role' ||
+        rawMsg === 'admin_required' ||
+        rawMsg === 'operator_required' ||
+        rawMsg === 'unauthorized' ||
+        described.message === 'Your roles or grants do not permit this action.' ||
+        described.message === 'Your credentials could not be verified.')
+    const headline = uncodedRoleFallback
+      ? `${need === 'admin' ? ADMIN_REASON : OPERATOR_REASON}${what ? ` (${what})` : ''}`
+      : described.message
     return (
       <Notice tone="unknown" role="alert">
-        {need === 'admin' ? ADMIN_REASON : OPERATOR_REASON}{what ? ` (${what})` : ''}
+        <p>{headline}</p>
+        {described.hint && (
+          <p className="mt-1 text-xs">
+            <span className="sr-only"> · </span>
+            {described.hint}
+          </p>
+        )}
+        {meta.length > 0 && (
+          <p className="mt-1 font-mono text-xs">
+            <span className="sr-only"> · </span>
+            {meta.join(' · ')}
+          </p>
+        )}
       </Notice>
     )
   }
-  return <LoadError what={what ?? 'this'} error={error instanceof Error ? error : 'Request failed.'} onRetry={onRetry} />
+
+  return <LoadError what={what ?? 'this'} error={new Error(described.summary)} onRetry={onRetry} />
 }

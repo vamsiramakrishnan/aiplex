@@ -29,6 +29,16 @@ export interface BudgetRecord {
   spec: BudgetSpec
 }
 
+export interface BudgetWindowStatus {
+  id: string
+  limit?: string
+  spent?: string
+  reserved?: string
+  remaining?: string
+  over_limit?: boolean
+  window?: { start?: string; end?: string }
+}
+
 export interface BudgetStatus {
   id: string
   display_name?: string
@@ -41,7 +51,14 @@ export interface BudgetStatus {
   remaining?: string
   over_limit?: boolean
   window?: { start?: string; end?: string }
+  windows?: BudgetWindowStatus[] | null
+  partition?: string
+  scope_key?: string
+  override_group?: string
+  precedence?: number
   include_tool_calls?: boolean
+  include_agent_calls?: boolean
+  include_skill_calls?: boolean
   /** Cost budgets only, operators only. Absent is unknown, 0 is a real zero. */
   unknown_cost_requests?: number
   on_unknown_cost?: string
@@ -102,6 +119,134 @@ export const previewBudgets = (req: PreviewRequest) => {
   return authenticatedRequest<BudgetPreview>(`${base}/preview`, { method: 'POST', body: stringifyJSON(req) })
 }
 
+// ── adjustments & top-ups (per-principal / per-actor partitioned budgets) ──
+
+export type AdjustmentTargetKind = 'budget' | 'override_group'
+export type AdjustmentMode = 'top_up' | 'override_limit'
+
+export interface AdjustmentEntry {
+  id: string
+  mode: AdjustmentMode
+  unit: string
+  currency?: string
+  amount: string
+  window_id?: string
+  model?: string
+  window_start?: string
+  expires_at?: string
+  reason?: string
+  granted_by?: string
+  created_at?: string
+}
+
+export interface BudgetAdjustment {
+  id: string
+  target_kind: AdjustmentTargetKind
+  target_id: string
+  scope_key: string
+  principal_id?: string
+  entries: AdjustmentEntry[]
+}
+
+export interface BudgetAdjustmentRecord {
+  id: string
+  tenant_id?: string
+  kind?: string
+  revision: number
+  spec?: BudgetAdjustment
+  adjustment?: BudgetAdjustment
+}
+
+export interface BudgetTopUpRequest {
+  scope_key: string
+  entry_id?: string
+  amount: string
+  unit?: string
+  currency?: string
+  model?: string
+  window_id?: string
+  window_start?: string
+  expires_at?: string
+  expires_in_seconds?: number
+  reason?: string
+}
+
+export function normalizeAdjustmentRecord(raw: BudgetAdjustmentRecord): BudgetAdjustmentRecord & { spec: BudgetAdjustment } {
+  const spec = (raw.adjustment ?? raw.spec) as BudgetAdjustment | undefined
+  if (!spec || typeof spec !== 'object') throw new Error('Invalid budget adjustment record')
+  return { ...raw, spec, adjustment: spec }
+}
+
+export async function canonicalAdjustmentId(targetKind: AdjustmentTargetKind, targetId: string, scopeKey: string): Promise<string> {
+  const digestBuf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(scopeKey))
+  const digestHex = Array.from(new Uint8Array(digestBuf), (b) => b.toString(16).padStart(2, '0')).join('')
+  return `${targetKind}:${targetId}/${digestHex}`
+}
+
+export function encodeAdjustmentPathSegment(adjId: string): string {
+  return adjId.split('/').map((part) => encodeURIComponent(part)).join('/')
+}
+
+export async function listBudgetAdjustments(budgetId: string, scopeKey?: string): Promise<(BudgetAdjustmentRecord & { spec: BudgetAdjustment })[]> {
+  const qs = scopeKey?.trim() ? `?${new URLSearchParams({ scope_key: scopeKey.trim() })}` : ''
+  const rows = await authenticatedRequest<BudgetAdjustmentRecord[] | null>(`${path(budgetId)}/adjustments${qs}`)
+  return Array.isArray(rows) ? rows.map(normalizeAdjustmentRecord) : []
+}
+
+export async function putBudgetAdjustment(budgetId: string, adjustment: BudgetAdjustment, revision: number): Promise<BudgetAdjustmentRecord & { spec: BudgetAdjustment }> {
+  const rec = await authenticatedRequest<BudgetAdjustmentRecord>(`${path(budgetId)}/adjustments`, {
+    method: 'PUT',
+    headers: ifMatch(revision),
+    body: stringifyJSON(adjustment),
+  })
+  return normalizeAdjustmentRecord(rec)
+}
+
+export const deleteBudgetAdjustment = (budgetId: string, adjId: string, revision: number) =>
+  authenticatedRequest<void>(`${path(budgetId)}/adjustments/${encodeAdjustmentPathSegment(adjId)}`, {
+    method: 'DELETE',
+    headers: ifMatch(revision, true),
+  })
+
+export async function createBudgetTopUp(budgetId: string, req: BudgetTopUpRequest, revision?: number): Promise<BudgetAdjustmentRecord & { spec: BudgetAdjustment }> {
+  const rec = await authenticatedRequest<BudgetAdjustmentRecord>(`${path(budgetId)}/top-ups`, {
+    method: 'POST',
+    ...(revision !== undefined ? { headers: ifMatch(revision) } : {}),
+    body: stringifyJSON(req),
+  })
+  return normalizeAdjustmentRecord(rec)
+}
+
+export async function listOverrideGroupAdjustments(group: string, scopeKey?: string): Promise<(BudgetAdjustmentRecord & { spec: BudgetAdjustment })[]> {
+  const qs = scopeKey?.trim() ? `?${new URLSearchParams({ scope_key: scopeKey.trim() })}` : ''
+  const rows = await authenticatedRequest<BudgetAdjustmentRecord[] | null>(`${base}/override-groups/${encodeResourceId(group)}/adjustments${qs}`)
+  return Array.isArray(rows) ? rows.map(normalizeAdjustmentRecord) : []
+}
+
+export async function putOverrideGroupAdjustment(group: string, adjustment: BudgetAdjustment, revision: number): Promise<BudgetAdjustmentRecord & { spec: BudgetAdjustment }> {
+  const rec = await authenticatedRequest<BudgetAdjustmentRecord>(`${base}/override-groups/${encodeResourceId(group)}/adjustments`, {
+    method: 'PUT',
+    headers: ifMatch(revision),
+    body: stringifyJSON(adjustment),
+  })
+  return normalizeAdjustmentRecord(rec)
+}
+
+export const deleteOverrideGroupAdjustment = (group: string, adjId: string, revision: number) =>
+  authenticatedRequest<void>(`${base}/override-groups/${encodeResourceId(group)}/adjustments/${encodeAdjustmentPathSegment(adjId)}`, {
+    method: 'DELETE',
+    headers: ifMatch(revision, true),
+  })
+
+export async function createOverrideGroupTopUp(group: string, req: BudgetTopUpRequest, revision?: number): Promise<BudgetAdjustmentRecord & { spec: BudgetAdjustment }> {
+  const rec = await authenticatedRequest<BudgetAdjustmentRecord>(`${base}/override-groups/${encodeResourceId(group)}/top-ups`, {
+    method: 'POST',
+    ...(revision !== undefined ? { headers: ifMatch(revision) } : {}),
+    body: stringifyJSON(req),
+  })
+  return normalizeAdjustmentRecord(rec)
+}
+
 export function errorStatus(error: unknown): number | undefined {
   const s = (error as { status?: unknown } | null)?.status
   return typeof s === 'number' ? s : undefined
@@ -113,10 +258,10 @@ export function errorCode(error: unknown): string | undefined {
 /** Budgets are enforced by QuotaPlex; without it the API answers 409 QUOTAPLEX_REQUIRED. */
 export const isQuotaplexRequired = (error: unknown) => errorStatus(error) === 409 && errorCode(error) === 'QUOTAPLEX_REQUIRED'
 /**
- * What the budget handlers send for a stale If-Match, on PUT and on DELETE alike: 409 REVISION_CONFLICT
- * (internal/api/budgets.go budgetStoreError, line 65). They never send 412; a missing revision on delete is 428 REVISION_REQUIRED.
+ * Re-export SDK-backed optimistic concurrency predicates (@aiplex/sdk/transport):
+ * handles both 409 REVISION_CONFLICT / 412 revision conflicts and 428 REVISION_REQUIRED / PRECONDITION_REQUIRED.
  */
-export const isRevisionConflict = (error: unknown) => errorStatus(error) === 409 && errorCode(error) === 'REVISION_CONFLICT'
+export { isRevisionConflict, isRevisionRequired } from './errors'
 /** The field a rejected specification names, when the server said which. */
 export function invalidField(error: unknown): string | undefined {
   const d = (error as { details?: unknown } | null)?.details as { field?: unknown } | undefined

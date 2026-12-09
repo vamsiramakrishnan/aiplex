@@ -1,21 +1,22 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { OPERATOR_REASON, useAccess } from '../hooks/useAccess'
-import { errorStatus, isRevisionConflict } from '../api/roleBindings'
+import { describeApiError } from '../api/errors'
+import { errorStatus, isRevisionConflict, isRevisionRequired } from '../api/roleBindings'
 import {
   deleteHookPolicy, listHookPolicies, putHookPolicy, testHookPolicy, validationMessage,
   type HookPhase, type HookPlane, type HookPolicyRecord, type HookResult, type HookTestResult,
 } from '../api/hooks'
+import { RevisionConflictNotice } from '../components/RevisionConflictNotice'
 import {
   Button, Code, CodeBlock, ConfirmAction, EmptyState, Field, LoadError, Loading, Notice, Page, PageHeader, Panel,
   Section, Table, Td, Th, selectClass, textareaClass,
   ReloadButton,
 } from '../components/ui'
 
-const msg = (e: unknown) => (e instanceof Error ? e.message : String(e))
+const msg = (e: unknown) => describeApiError(e).summary
 
 const DESCRIPTION = 'Hooks that redact, limit or inspect the traffic of a tenant, access point, model surface or tool connection.'
-const CHANGED = 'This hook policy changed since this page read it. Nothing was saved or deleted. Reload to see the current version, then try again.'
 const STARTER = JSON.stringify({
   id: 'pii-guard', description: 'Mask email addresses.', scope: { kind: 'tenant' },
   hooks: [{ id: 'redact', type: 'redact', phases: ['request'], redact: { rules: [{ id: 'email', builtin: 'email', action: 'mask' }] } }],
@@ -141,7 +142,7 @@ function Row({ record: p, stale, editing, onEdit, onTest, onChanged, onReload }:
     mutationFn: () => deleteHookPolicy(p.id, p.revision as number),
     onSuccess: () => { setConfirming(false); onChanged() },
   })
-  const conflict = remove.isError && (isRevisionConflict(remove.error) || errorStatus(remove.error) === 404)
+  const conflict = remove.isError && (isRevisionConflict(remove.error) || isRevisionRequired(remove.error) || errorStatus(remove.error) === 404)
   const why = known ? undefined : 'The revision is unknown, so a change cannot be checked against it. Reload first.'
   const staleWhy = stale ? 'Reload first: the list may be out of date.' : undefined
   const editWhy = !known ? why : stale ? staleWhy : editing ? 'This policy is open in the editor.' : undefined
@@ -175,10 +176,14 @@ function Row({ record: p, stale, editing, onEdit, onTest, onChanged, onReload }:
     )}
     {conflict && <tr>
       <Td colSpan={5}>
-        <Notice tone="denied" role="alert">
-          <p>{errorStatus(remove.error) === 404 ? 'This hook policy no longer exists. Nothing was deleted.' : CHANGED}</p>
-          <div className="mt-2"><Button size="sm" variant="secondary" onClick={() => { setConfirming(false); remove.reset(); onReload() }}>Reload latest version</Button></div>
-        </Notice>
+        {errorStatus(remove.error) === 404 ? (
+          <Notice tone="denied" role="alert">
+            <p>This hook policy no longer exists. Nothing was deleted.</p>
+            <div className="mt-2"><Button size="sm" variant="secondary" onClick={() => { setConfirming(false); remove.reset(); onReload() }}>Reload latest version</Button></div>
+          </Notice>
+        ) : (
+          <RevisionConflictNotice error={remove.error} onReload={() => { setConfirming(false); remove.reset(); onReload() }} resource={`hook policy ${p.id}`} />
+        )}
       </Td>
     </tr>}
   </>
@@ -208,7 +213,7 @@ function PolicyEditor({ editor, onClose, onSaved, onReload }: { editor: Editor; 
     onSuccess: onSaved,
     // For a create the server answers 409 REVISION_CONFLICT when the id exists (store.go Put, expected 0 against a live record).
     // That is not a stale edit: the text stays editable so the id can be changed.
-    onError: (e) => { setConflict(record !== null && (isRevisionConflict(e) || errorStatus(e) === 404)) },
+    onError: (e) => { setConflict(record !== null && (isRevisionConflict(e) || isRevisionRequired(e) || errorStatus(e) === 404)) },
   })
   const known = record === null || typeof record.revision === 'number'
   const locked = save.isPending || conflict
@@ -240,15 +245,19 @@ function PolicyEditor({ editor, onClose, onSaved, onReload }: { editor: Editor; 
           </Field>
           <div aria-live="polite">
             <Section level={3} title="Server validation">
-              {!local && !refused && <p className="text-sm text-muted">Nothing yet. The server&apos;s answer appears here when you save.</p>}
+              {!local && !refused && !exists && !conflict && !(save.isError && !conflict && !refused && !exists) && <p className="text-sm text-muted">Nothing yet. The server&apos;s answer appears here when you save.</p>}
               {local && <Notice tone="denied" role="alert"><span className="block whitespace-pre-wrap break-words">{local}</span></Notice>}
               {refused && <Notice tone="denied" role="alert"><span className="block whitespace-pre-wrap break-words">{validationMessage(save.error)}</span></Notice>}
               {exists && <Notice tone="denied" role="alert">A hook policy with this id already exists. Nothing was saved. Change the id here, or edit the existing policy from the list.</Notice>}
               {save.isError && !conflict && !refused && !exists && <Notice tone="denied" role="alert">Could not save: {msg(save.error)}</Notice>}
-              {conflict && <Notice tone="denied" role="alert">
-                <p>{errorStatus(save.error) === 404 ? 'This hook policy no longer exists. Nothing was saved.' : CHANGED}</p>
-                <div className="mt-2"><Button size="sm" variant="secondary" onClick={onReload}>Reload latest version</Button></div>
-              </Notice>}
+              {conflict && (errorStatus(save.error) === 404 ? (
+                <Notice tone="denied" role="alert">
+                  <p>This hook policy no longer exists. Nothing was saved.</p>
+                  <div className="mt-2"><Button size="sm" variant="secondary" onClick={onReload}>Reload latest version</Button></div>
+                </Notice>
+              ) : (
+                <RevisionConflictNotice error={save.error} onReload={onReload} resource={record ? `hook policy ${record.id}` : undefined} />
+              ))}
             </Section>
           </div>
         </div>

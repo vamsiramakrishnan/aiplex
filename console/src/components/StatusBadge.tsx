@@ -41,7 +41,7 @@ const FLEET: Record<string, StatusPresentation> = {
 const STATES: Record<Exclude<StatusDomain, 'generic'>, Record<string, StatusPresentation>> = {
   fleet: FLEET,
   delegation: { pending, running: active, completed: success, failed: failure },
-  'skill-invocation': { success, failed: failure },
+  'skill-invocation': { success, failed: failure, unknown },
   run: { runnable: pending, running: active, waiting, terminal, failed: failure,
     compensating: { ...active, tone: 'warning' }, stuck: { ...waiting, tone: 'denied' },
     cancelled: { ...terminal, outcome: 'cancelled' } },

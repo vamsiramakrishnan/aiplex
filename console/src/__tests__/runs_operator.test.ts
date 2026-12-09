@@ -23,7 +23,7 @@ describe('Runs operator API client ', () => {
     const [, init] = mockFetch.mock.calls[0];
     expect(init.method).toBe('POST');
     const hdrs = init.headers as Record<string, string>;
-    expect(hdrs['Idempotency-Key']).toMatch(/^run-1\|redrive\|\d+$/);
+    expect(hdrs['Idempotency-Key']).toMatch(/^run-1\|redrive\|[0-9a-zA-Z-]+$/);
   });
 
   it('runCancel sends reason in body', async () => {

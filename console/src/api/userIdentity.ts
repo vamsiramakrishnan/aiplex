@@ -45,6 +45,35 @@ export interface DirectorySpec {
 }
 export interface UserPresetCatalog { presets: UserProviderPreset[]; live_authentication: boolean }
 
+export interface ShadowedByView {
+  issuer: string
+  audience?: string
+  pool_id: string
+}
+
+export interface LoginProviderMethod {
+  provider_id: string
+  display_name?: string
+  preset: string
+  shape: string
+  issuer: string
+  authorization_endpoint: string
+  token_endpoint: string
+  device_authorization_endpoint?: string
+  client_id: string
+  scopes?: string[]
+  token_use: string
+  pkce_required: boolean
+  hosted_domain?: string
+}
+
+export interface LoginDiscovery {
+  tenant: string
+  hydra_enabled: boolean
+  device_endpoint?: string
+  providers: LoginProviderMethod[]
+}
+
 /** Known fields are typed; anything else the server adds is carried through untouched. */
 export interface UserProvider {
   id: string
@@ -65,6 +94,8 @@ export interface UserProvider {
   client_ids?: string[]
   revision: number
   principal_pool: string
+  /** Present when a static identity source matches the same issuer/audience and intercepts live tokens first. */
+  shadowed_by?: ShadowedByView
   /** Response-only: present on writes that succeeded with an acknowledged risk. Never sent back. */
   warnings?: string[]
   [extra: string]: unknown
@@ -81,7 +112,7 @@ export interface UserProviderRequest {
   /** Claim naming the client application; "none" disables the preset default. */
   client_claim?: string
   client_ids?: string[]
-  /** Write-only: saves despite an overlap with an agent identity binding. Never persisted. */
+  /** Write-only: saves despite an overlap with an agent identity binding or static source. Never persisted. */
   acknowledge_overlap?: boolean
   [extra: string]: unknown
 }
@@ -90,7 +121,7 @@ export interface UserProviderRequest {
 // as request data and sent back unchanged on edit, so optional fields added to
 // the contract later (directory, client_claim, client_ids, acknowledgements)
 // are not silently dropped by a console that has not learned them yet.
-const SERVER_OWNED = new Set(['id', 'revision', 'principal_pool', 'issuer', 'jwks_url', 'audience', 'subject_claim', 'required_claims', 'extra_claims', 'groups_from', 'group_claim', 'warnings'])
+const SERVER_OWNED = new Set(['id', 'revision', 'principal_pool', 'issuer', 'jwks_url', 'audience', 'subject_claim', 'required_claims', 'extra_claims', 'groups_from', 'group_claim', 'warnings', 'shadowed_by'])
 const FORM_OWNED = new Set(['preset', 'inputs', 'display_name', 'disabled', 'directory', 'client_claim', 'client_ids', 'acknowledge_overlap'])
 
 /** Fields on a provider that this console has no form control for. */
@@ -133,6 +164,7 @@ export interface UserVerifyResult {
   principal_pool?: string
   is_workforce: boolean
   live_authentication: boolean
+  shadowed_by?: ShadowedByView
 }
 
 const base = '/api/v1/identity'
@@ -191,9 +223,45 @@ export function providerRequest(preset: string, form: ProviderFormValues, existi
 }
 
 export interface OverlapConflict { kind?: string; id?: string; issuer?: string; audience?: string }
-/** The conflicting resource of a 409 overlap error (user or agent side), if the server named one. */
-export function overlapConflict(error: unknown): { code: string; message: string; conflict: OverlapConflict } | undefined {
-  const e = error as { code?: string; message?: string; details?: { conflict?: OverlapConflict } } | null
-  if (e?.code !== 'IDENTITY_OVERLAPS_AGENT_BINDING' && e?.code !== 'IDENTITY_OVERLAPS_USER_PROVIDER') return undefined
-  return { code: e.code, message: e.message ?? 'Overlapping identity', conflict: e.details?.conflict ?? {} }
+/** The conflicting resource of a 409 overlap error (user, agent, or static source), if the server named one. */
+export function overlapConflict(error: unknown): { code: string; message: string; conflict: OverlapConflict; shadowedBy?: ShadowedByView } | undefined {
+  const e = error as { code?: string; message?: string; details?: { conflict?: OverlapConflict; shadowed_by?: ShadowedByView } } | null
+  if (
+    e?.code !== 'IDENTITY_OVERLAPS_AGENT_BINDING' &&
+    e?.code !== 'IDENTITY_OVERLAPS_USER_PROVIDER' &&
+    e?.code !== 'OVERLAPS_STATIC_SOURCE'
+  ) {
+    return undefined
+  }
+  return {
+    code: e.code,
+    message: e.message ?? 'Overlapping identity',
+    conflict: e.details?.conflict ?? {},
+    shadowedBy: e.details?.shadowed_by,
+  }
+}
+
+/** Public, secret-free login discovery from GET /.well-known/aiplex-auth. */
+export async function discoverLogin(tenant?: string): Promise<LoginDiscovery | null> {
+  const qs = tenant?.trim() ? `?${new URLSearchParams({ tenant: tenant.trim() })}` : ''
+  const response = await fetch(`/.well-known/aiplex-auth${qs}`, { headers: { Accept: 'application/json' } })
+  if (!response.ok) {
+    let msg = `Login discovery returned HTTP ${response.status}`
+    try {
+      const payload = (await response.json()) as { message?: string }
+      if (typeof payload?.message === 'string' && payload.message) msg = payload.message
+    } catch {
+      // keep HTTP status fallback
+    }
+    if (response.status === 404 || response.status === 501) return null
+    throw new Error(msg)
+  }
+  const data = (await response.json()) as Partial<LoginDiscovery> | null
+  if (!data || typeof data !== 'object') return null
+  return {
+    tenant: typeof data.tenant === 'string' ? data.tenant : '',
+    hydra_enabled: Boolean(data.hydra_enabled),
+    device_endpoint: typeof data.device_endpoint === 'string' ? data.device_endpoint : undefined,
+    providers: Array.isArray(data.providers) ? data.providers : [],
+  }
 }

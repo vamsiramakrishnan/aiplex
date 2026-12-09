@@ -1,5 +1,5 @@
 import { useCapability } from '../hooks/useCapability'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import ShortId from '../components/ShortId'
 import { useRunTimelineSSE } from '../hooks/useRunTimelineSSE'
 import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query'
@@ -19,19 +19,20 @@ import {
   runRedrive,
   runSignal,
 } from '../api/client'
-import { UNKNOWN } from '../api/usage'
+import { describeApiError } from '../api/errors'
+import { UNKNOWN, formatMoney } from '../api/usage'
 import {
-  Page, PageHeader, Section, Panel, Button, Table, Th, Td, EmptyState, Loading, LoadError, Field, inputClass,
+  Page, PageHeader, Pager, Section, Panel, Button, Table, Th, Td, EmptyState, Loading, LoadError, Field, inputClass,
   checkboxClass, ConfirmAction, FilterBar, DescriptionList, Code, CodeBlock, Badge, StatusBadge, Notice, TextLink, Time,
 } from '../components/ui'
 import type { Tone } from '../components/ui'
 
 // Each journal entry from Tape gets a status tone so a reader can scan a long timeline and spot what is
 // unknown, denied or waiting. The kinds are typed in the wire contract.
-// 'neutral' kinds are plain journal entries: they get a bordered Badge, and the 'unknown' tone is kept for effect.unknown.
+// 'neutral' kinds are plain journal entries: they get a bordered Badge, and terminal/unknown events never render ok/green when outcome is unknown.
 const KIND_STYLE: Record<ExecutionEventKind, { tone: Tone | 'neutral'; label: string }> = {
   'run.started':        { tone: 'neutral', label: 'run started' },
-  'run.completed':      { tone: 'ok', label: 'completed' },
+  'run.completed':      { tone: 'unknown', label: 'completed' },
   'run.failed':         { tone: 'denied', label: 'failed' },
   'decision.recorded':  { tone: 'neutral', label: 'decision' },
   'effect.begin':       { tone: 'neutral', label: 'effect begin' },
@@ -72,19 +73,32 @@ const NO_FILTERS: Filters = { tenant_id: '', agent_id: '', has_unknown_effects: 
 
 export default function Runs() {
   const [filters, setFilters] = useState<Filters>(NO_FILTERS)
+  const [cursors, setCursors] = useState<string[]>([])
+  const cursor = cursors.at(-1)
   const filtered = filters.tenant_id !== '' || filters.agent_id !== '' || filters.has_unknown_effects || filters.has_obligations
   const [selected, setSelected] = useState<string | null>(null)
 
+  const changeFilters = (next: Filters) => {
+    setFilters(next)
+    setCursors([])
+  }
+
   const runs = useQuery({
-    queryKey: ['runs', filters],
+    queryKey: ['runs', filters, cursor ?? ''],
     queryFn: () => listRuns({
       tenant_id: filters.tenant_id || undefined,
       agent_id: filters.agent_id || undefined,
       has_unknown_effects: filters.has_unknown_effects || undefined,
       has_obligations: filters.has_obligations || undefined,
+      cursor,
     }),
     refetchInterval: 5_000,
   })
+
+  const pageData = runs.data
+  const nextCursor = pageData?.next_cursor
+  const truncated = Boolean(pageData?.truncated)
+  const scanned = pageData?.scanned
 
   return (
     <Page>
@@ -93,25 +107,72 @@ export default function Runs() {
         description="Durable agent runs recorded by Tape: what each agent decided, attempted, confirmed, replayed, compensated or left unknown."
       />
 
-      <FiltersBar filters={filters} onChange={setFilters} />
+      <FiltersBar filters={filters} onChange={changeFilters} />
 
       {runs.isLoading && <Loading label="Loading runs" />}
-      {runs.isError && <LoadError what="runs" error={runs.error} onRetry={() => void runs.refetch()} />}
-      {runs.data && runs.data.runs.length === 0 && (filtered
+      {runs.isError && <LoadError what="runs" error={new Error(describeApiError(runs.error).summary)} onRetry={() => void runs.refetch()} />}
+      {pageData && (truncated || (typeof scanned === 'number' && nextCursor)) && (
+        <Notice tone="warning" role="note">
+          {typeof scanned === 'number'
+            ? `Scanned the newest ${scanned.toLocaleString()} run(s); results were bounded before reaching older history.`
+            : 'Run list was truncated; older runs may exist.'}
+        </Notice>
+      )}
+
+      {pageData && pageData.runs.length === 0 && (nextCursor
         ? (
-          <EmptyState action={<Button onClick={() => setFilters(NO_FILTERS)}>Clear filters</Button>}>
-            No runs match these filters.
+          <EmptyState
+            action={
+              <div className="flex flex-wrap gap-2">
+                {cursors.length > 0 && <Button onClick={() => setCursors(cs => cs.slice(0, -1))}>Newer</Button>}
+                <Button variant="primary" onClick={() => setCursors(cs => [...cs, nextCursor])}>Older</Button>
+                {filtered && <Button onClick={() => changeFilters(NO_FILTERS)}>Clear filters</Button>}
+              </div>
+            }
+          >
+            {typeof scanned === 'number'
+              ? `No matching runs in the ${scanned.toLocaleString()} scanned run(s) of this window. Check Older to scan further back.`
+              : 'No matching runs in this scanned window. Check Older to scan further back.'}
           </EmptyState>
         )
-        : <EmptyRunsChecklist />)}
+        : filtered
+          ? (
+            <EmptyState
+              action={
+                <div className="flex flex-wrap gap-2">
+                  {cursors.length > 0 && <Button onClick={() => setCursors(cs => cs.slice(0, -1))}>Newer</Button>}
+                  <Button onClick={() => changeFilters(NO_FILTERS)}>Clear filters</Button>
+                </div>
+              }
+            >
+              No runs match these filters.
+            </EmptyState>
+          )
+          : cursors.length > 0
+            ? (
+              <EmptyState action={<Button onClick={() => setCursors(cs => cs.slice(0, -1))}>Newer</Button>}>
+                No older runs found on this page.
+              </EmptyState>
+            )
+            : <EmptyRunsChecklist />)}
 
-      {runs.data && runs.data.runs.length > 0 && (
+      {pageData && pageData.runs.length > 0 && (
         <>
-          <RunList runs={runs.data.runs} selected={selected} onSelect={setSelected} />
+          <RunList runs={pageData.runs} selected={selected} onSelect={setSelected} />
+          <Pager
+            page={cursors.length + 1}
+            hasPrevious={cursors.length > 0}
+            hasNext={Boolean(nextCursor)}
+            previousLabel="Newer"
+            nextLabel="Older"
+            summary={typeof scanned === 'number' ? `Scanned ${scanned.toLocaleString()} run(s)` : undefined}
+            onPrevious={() => setCursors(cs => cs.slice(0, -1))}
+            onNext={() => { if (nextCursor) setCursors(cs => [...cs, nextCursor]) }}
+          />
           {selected ? (
             <RunDetail
               runID={selected}
-              run={runs.data.runs.find(r => r.run_id === selected) ?? null}
+              run={pageData.runs.find(r => r.run_id === selected) ?? null}
             />
           ) : (
             <EmptyState>Select a run to see its timeline.</EmptyState>
@@ -330,15 +391,26 @@ function RunDetail({ runID, run }: { runID: string; run: ExecutionRun | null }) 
 
       <RunSection title="Budget charges" label="budget charges" query={budgetsQ} archived={archivedBudgets} isEmpty={d => d.budgets.length === 0} emptyText="No budget charges recorded on this run; no total.">
         {d => {
-          const charges = d.budgets.map(e => ({ seq: e.seq, usd: chargedUSD(e.payload_json) }))
-          const known = charges.flatMap(c => (c.usd === null ? [] : [c.usd]))
-          const unknown = charges.length - known.length
-          const total = known.reduce((sum, usd) => sum + usd, 0)
+          const charges = d.budgets.map(e => ({
+            seq: e.seq,
+            usd: chargedUSD(e.payload_json),
+            exactObj: parsedEventCost(e.payload_json),
+            exact: chargedEventCost(e.payload_json),
+          }))
+          const knownCharges = charges.filter(c => c.exact !== null || c.usd !== null)
+          const unknown = charges.length - knownCharges.length
+          const exactSum = sumExactEventCosts(knownCharges.map(c => c.exactObj), knownCharges.length)
+          const total = knownCharges.reduce((sum, c) => sum + (c.usd ?? 0), 0)
+          const runExact = run ? formatRunReportedCharge(run) : null
+          const totalAmount =
+            unknown === 0 && charges.length === d.budgets.length && runExact
+              ? runExact
+              : exactSum ?? formatUSD(total)
           const totalLine = unknown === charges.length
             ? `Total charged: ${UNKNOWN} (${unknown} charge(s) with unknown amount)`
             : unknown > 0
-              ? `Total charged: ${formatUSD(total)} (excludes ${unknown} charge(s) with unknown amount)`
-              : `Total charged: ${formatUSD(total)}`
+              ? `Total charged: ${totalAmount} (excludes ${unknown} charge(s) with unknown amount)`
+              : `Total charged: ${totalAmount}`
           return <>
             <Table caption="Budget charges">
               <thead><tr><Th align="right">#</Th><Th align="right">Amount</Th></tr></thead>
@@ -347,9 +419,9 @@ function RunDetail({ runID, run }: { runID: string; run: ExecutionRun | null }) 
                   <tr key={c.seq}>
                     <Td numeric mono>{c.seq}</Td>
                     <Td numeric>
-                      {c.usd === null
+                      {c.exact === null && c.usd === null
                         ? <StatusBadge status={UNKNOWN} tone="warning" />
-                        : <span>{formatUSD(c.usd)}</span>}
+                        : <span>{c.exact ?? formatUSD(c.usd!)}</span>}
                     </Td>
                   </tr>
                 ))}
@@ -357,6 +429,7 @@ function RunDetail({ runID, run }: { runID: string; run: ExecutionRun | null }) 
             </Table>
             <p className="text-xs text-muted">{charges.length} charge(s)</p>
             <p className="text-xs font-medium text-fg">{totalLine}</p>
+            <p className="text-xs text-muted">Reported charges are reported by Tape, not QuotaPlex settlement.</p>
           </>
         }}
       </RunSection>
@@ -367,7 +440,7 @@ function RunDetail({ runID, run }: { runID: string; run: ExecutionRun | null }) 
             { term: 'Decisions', detail: run.decisions_count },
             { term: 'Obligations', detail: run.obligations },
             { term: 'Policy denials', detail: run.policy_violations },
-            ...budgetSummary(run.budget_usd_charged, budgetsQ.data?.budgets.map(e => chargedUSD(e.payload_json) === null) ?? null),
+            ...budgetSummary(run, budgetsQ.data?.budgets.map(e => chargedUSD(e.payload_json) === null) ?? null),
           ]} />
         </Section>
       )}
@@ -470,17 +543,100 @@ function effectOutcome(kind: string): string {
   return EFFECT_OUTCOMES[kind] ?? kind
 }
 
+// Exact decimal money or float fallback for Tape-reported charges. Never coerces unknown to zero.
+function formatExactCharge(c: ExecutionRun['budget_charged']): string | null {
+  if (!c || typeof c.amount !== 'string' || !c.amount.trim() || typeof c.scale !== 'number') return null
+  try {
+    return `${c.currency || 'USD'} ${formatMoney(c.amount, c.scale)}`
+  } catch {
+    return null
+  }
+}
+
+function formatRunReportedCharge(run: ExecutionRun): string | null {
+  const exact = formatExactCharge(run.budget_charged)
+  if (exact) return exact
+  if (typeof run.budget_usd_charged === 'number' && Number.isFinite(run.budget_usd_charged) && run.budget_usd_charged > 0) {
+    return formatUSD(run.budget_usd_charged)
+  }
+  return null
+}
+
 // budgetSummary is the run summary's budget row. The server sums only charges with a known amount, so when
 // the charge list shows unknown amounts the figure is a lower bound, and with only unknown charges it is unknown.
-function budgetSummary(charged: number, unknownFlags: boolean[] | null): { term: string; detail: string }[] {
+function budgetSummary(run: ExecutionRun, unknownFlags: boolean[] | null): { term: string; detail: string }[] {
   const unknown = unknownFlags ? unknownFlags.filter(Boolean).length : 0
-  if (unknownFlags && unknownFlags.length > 0 && unknown === unknownFlags.length) return [{ term: 'Budget charged', detail: `${UNKNOWN} (${unknown} charge(s) with unknown amount)` }]
-  if (unknown > 0) return [{ term: 'Budget charged', detail: `at least ${formatUSD(charged)} (${unknown} charge(s) unknown)` }]
-  if (charged > 0) return [{ term: 'Budget charged', detail: formatUSD(charged) }]
+  const formatted = formatRunReportedCharge(run)
+  if (unknownFlags && unknownFlags.length > 0 && unknown === unknownFlags.length) {
+    return [
+      { term: 'Budget charged', detail: `${UNKNOWN} (${unknown} charge(s) with unknown amount)` },
+      { term: 'Charge source', detail: 'reported by Tape, not QuotaPlex settlement' },
+    ]
+  }
+  if (unknown > 0) {
+    return [
+      { term: 'Budget charged', detail: `at least ${formatted ?? formatUSD(run.budget_usd_charged)} (${unknown} charge(s) unknown)` },
+      { term: 'Charge source', detail: 'reported by Tape, not QuotaPlex settlement' },
+    ]
+  }
+  if (formatted) {
+    return [
+      { term: 'Budget charged', detail: formatted },
+      { term: 'Charge source', detail: 'reported by Tape, not QuotaPlex settlement' },
+    ]
+  }
   return []
 }
 
-// chargedUSD reads usd_charged from a budget event's payload. Null means the amount is unknown, never zero.
+function parsedEventCost(payload?: string): ExecutionRun['budget_charged'] | null {
+  if (!payload) return null
+  try {
+    const parsed = JSON.parse(payload) as { cost?: ExecutionRun['budget_charged'] } | null
+    const c = parsed?.cost
+    if (!c || typeof c.amount !== 'string' || !c.amount.trim() || typeof c.scale !== 'number') return null
+    return c
+  } catch {
+    return null
+  }
+}
+
+function sumExactEventCosts(costs: (ExecutionRun['budget_charged'] | null | undefined)[], expectedCount: number): string | null {
+  if (expectedCount === 0) return null
+  const present = costs.filter(
+    (c): c is NonNullable<ExecutionRun['budget_charged']> & { amount: string } =>
+      !!c && typeof c.amount === 'string' && c.amount.trim() !== '',
+  )
+  if (present.length !== expectedCount) return null
+  const currency = present[0].currency || 'USD'
+  if (present.some(c => (c.currency || 'USD') !== currency)) return null
+  const maxScale = Math.max(...present.map(c => c.scale ?? 0))
+  try {
+    let total = 0n
+    for (const c of present) {
+      const shift = BigInt(maxScale - (c.scale ?? 0))
+      total += BigInt(c.amount.trim()) * (10n ** shift)
+    }
+    return `${currency} ${formatMoney(total.toString(), maxScale)}`
+  } catch {
+    return null
+  }
+}
+
+// chargedEventCost reads exact cost or usd_charged from a budget event's payload. Null means the amount is unknown, never zero.
+function chargedEventCost(payload?: string): string | null {
+  if (!payload) return null
+  try {
+    const parsed = JSON.parse(payload) as { cost?: ExecutionRun['budget_charged']; usd_charged?: unknown } | null
+    const exact = formatExactCharge(parsed?.cost)
+    if (exact) return exact
+    const amount = parsed?.usd_charged
+    if (typeof amount === 'number' && Number.isFinite(amount)) return formatUSD(amount)
+    return null
+  } catch {
+    return null
+  }
+}
+
 function chargedUSD(payload?: string): number | null {
   if (!payload) return null
   try {
@@ -506,11 +662,27 @@ function OperatorAuditRow({ a }: { a: OperatorAudit }) {
   )
 }
 
+function newIntentKey(runID: string, action: string): string {
+  const suffix =
+    typeof globalThis.crypto?.randomUUID === 'function'
+      ? globalThis.crypto.randomUUID()
+      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+  return `${runID}|${action}|${suffix}`
+}
+
+function isDefinitiveActionError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  const status = (error as { status?: unknown }).status
+  if (typeof status !== 'number' || !Number.isFinite(status)) return false
+  return status >= 400 && status < 500 && status !== 408 && status !== 429
+}
+
 // Operator action toolbar. Destructive actions (cancel, compensate) are gated behind a confirmation.
 function OperatorToolbar({ runID, onActionTaken }: { runID: string; onActionTaken: () => void }) {
   const queryClient = useQueryClient()
   const [pending, setPending] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<{ message: string; retry?: () => void } | null>(null)
+  const intentKeys = useRef<Map<string, string>>(new Map())
   const capability = useCapability('tape.actions')
   // Health can rule out a missing Tape client; enabling actions also requires current capability evidence.
   const healthQ = useQuery({ queryKey: ['runs-health'], queryFn: getRunsHealth, refetchInterval: 30_000 })
@@ -523,15 +695,27 @@ function OperatorToolbar({ runID, onActionTaken }: { runID: string; onActionTake
   const [confirmCompensate, setConfirmCompensate] = useState(false)
   const [cancelForm, setCancelForm] = useState<{ open: boolean; reason: string }>({ open: false, reason: '' })
 
-  const fire = async (label: string, fn: () => Promise<unknown>) => {
-    if (unavailableReason) { setError(unavailableReason); return }
+  const fire = async (label: string, slot: string, action: string, fn: (idempotencyKey: string) => Promise<unknown>) => {
+    if (unavailableReason) { setError({ message: unavailableReason }); return }
+    const existing = intentKeys.current.get(slot)
+    const key = existing ?? newIntentKey(runID, action)
+    if (!existing) intentKeys.current.set(slot, key)
     setError(null)
     setPending(label)
     try {
-      await fn()
+      await fn(key)
+      intentKeys.current.delete(slot)
       onActionTaken()
     } catch (ex) {
-      setError(`${label} failed: ${(ex as Error).message}`)
+      const definitive = isDefinitiveActionError(ex)
+      if (definitive) {
+        intentKeys.current.delete(slot)
+      }
+      const summary = describeApiError(ex).summary
+      setError({
+        message: `${label} failed: ${summary}`,
+        retry: definitive ? undefined : () => void fire(label, slot, action, fn),
+      })
       // A failed action is still recorded in the operator audit: refresh it now instead of at the next poll.
       queryClient.invalidateQueries({ queryKey: ['run-audit', runID] })
     } finally {
@@ -540,8 +724,8 @@ function OperatorToolbar({ runID, onActionTaken }: { runID: string; onActionTake
   }
 
   const buttons: { label: string; destructive?: boolean; onClick: () => void }[] = [
-    { label: 'Redrive',    onClick: () => fire('Redrive', () => runRedrive(runID)) },
-    { label: 'Reconcile',  onClick: () => fire('Reconcile', () => runReconcile(runID)) },
+    { label: 'Redrive',    onClick: () => void fire('Redrive', `${runID}|redrive`, 'redrive', (key) => runRedrive(runID, { idempotencyKey: key })) },
+    { label: 'Reconcile',  onClick: () => void fire('Reconcile', `${runID}|reconcile`, 'reconcile', (key) => runReconcile(runID, { idempotencyKey: key })) },
     { label: 'Signal',     onClick: () => setSignalForm({ open: true, gate: '', resolution: '' }) },
     {
       label: 'Cancel run', destructive: true,
@@ -576,7 +760,17 @@ function OperatorToolbar({ runID, onActionTaken }: { runID: string; onActionTake
       </div>
       {/* One visible reason for the whole toolbar; each button also carries it. */}
       {unavailableReason && <p className="text-xs text-muted">{unavailableReason}</p>}
-      {error && <Notice tone="denied" role="alert">{error}</Notice>}
+      {error && (
+        <Notice tone="denied" role="alert">
+          <span>{error.message}</span>
+          {error.retry && (
+            <>
+              {' '}
+              <Button size="sm" variant="link" onClick={error.retry}>Retry</Button>
+            </>
+          )}
+        </Notice>
+      )}
       {confirmCompensate && (
         <ConfirmAction
           message="Compensate this run? This action affects the live agent."
@@ -584,7 +778,10 @@ function OperatorToolbar({ runID, onActionTaken }: { runID: string; onActionTake
           pending={pending === 'Compensate'}
           pendingLabel="Compensating…"
           disabledReason={unavailableReason}
-          onConfirm={() => { setConfirmCompensate(false); void fire('Compensate', () => runCompensate(runID)) }}
+          onConfirm={() => {
+            setConfirmCompensate(false)
+            void fire('Compensate', `${runID}|compensate`, 'compensate', (key) => runCompensate(runID, { idempotencyKey: key }))
+          }}
           onCancel={() => setConfirmCompensate(false)}
         />
       )}
@@ -607,7 +804,8 @@ function OperatorToolbar({ runID, onActionTaken }: { runID: string; onActionTake
               disabled={!!pending}
               disabledReason={unavailableReason}
               onClick={() => {
-                void fire('Cancel run', () => runCancel(runID, cancelForm.reason))
+                const reason = cancelForm.reason
+                void fire('Cancel run', `${runID}|cancel|${reason}`, 'cancel', (key) => runCancel(runID, reason, { idempotencyKey: key }))
                 setCancelForm({ open: false, reason: '' })
               }}
             >Send cancel</Button>
@@ -634,7 +832,9 @@ function OperatorToolbar({ runID, onActionTaken }: { runID: string; onActionTake
               disabled={!!pending}
               disabledReason={unavailableReason ?? (signalForm.gate ? undefined : 'Enter a gate name.')}
               onClick={() => {
-                void fire('Signal', () => runSignal(runID, signalForm.gate, signalForm.resolution))
+                const gate = signalForm.gate
+                const resolution = signalForm.resolution
+                void fire('Signal', `${runID}|signal|${gate}|${resolution}`, 'signal', (key) => runSignal(runID, gate, resolution, { idempotencyKey: key }))
                 setSignalForm({ open: false, gate: '', resolution: '' })
               }}
             >Send signal</Button>

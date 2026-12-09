@@ -293,7 +293,7 @@ describe('delete a connection (part A)', () => {
     await screen.findByText('search')
     fireEvent.click(within(row('search')).getByRole('button', { name: 'Delete search' }))
     fireEvent.click(screen.getByRole('button', { name: 'Confirm delete' }))
-    expect(await screen.findByText('This connection was changed by someone else. Nothing was deleted.')).toBeInTheDocument()
+    expect(await screen.findByText(/Nothing was saved; load latest/)).toBeInTheDocument()
     expect(calls('DELETE')).toHaveLength(1)
     expect(screen.queryByRole('button', { name: 'Confirm delete' })).toBeNull()
     store = [{ ...search(), revision: 5 }, odd()]
@@ -538,11 +538,11 @@ describe('policy rules (part C)', () => {
     const panel = await screen.findByLabelText('Policy rules of search')
     fireEvent.click(within(panel).getByRole('button', { name: 'Remove rule no-etc' }))
     fireEvent.click(within(panel).getByRole('button', { name: 'Confirm remove' }))
-    expect(await within(panel).findByText('This connection was changed by someone else.')).toBeInTheDocument()
+    expect(await within(panel).findByText(/Nothing was saved; load latest/)).toBeInTheDocument()
     expect(store[0].spec.tools?.rules).toHaveLength(1)
     fireEvent.click(within(panel).getByRole('button', { name: 'Reload latest version' }))
     expect(await within(panel).findByText('theirs')).toBeInTheDocument()
-    expect(within(panel).queryByText('This connection was changed by someone else.')).toBeNull()
+    expect(within(panel).queryByText(/Nothing was saved; load latest/)).toBeNull()
     expect(within(panel).getByText('Revision 5')).toBeInTheDocument()
   })
 

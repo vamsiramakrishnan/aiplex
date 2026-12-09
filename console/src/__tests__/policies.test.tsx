@@ -288,7 +288,7 @@ describe('Policies screen: create, edit, and delete', () => {
     fireEvent.click(screen.getByLabelText('Edit interns-no-opus'))
     fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
 
-    expect(await screen.findByRole('alert')).toHaveTextContent(/changed since this page read it/)
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Nothing was saved; load latest/)
     expect(screen.getByLabelText('Policy document (JSON)')).toBeDisabled()
 
     const fetchesBefore = calls.filter((c) => c.method === 'GET').length
@@ -340,7 +340,7 @@ describe('Policies screen: create, edit, and delete', () => {
     })
     fireEvent.click(screen.getByLabelText('Delete audit-all-tools'))
     fireEvent.click(screen.getByRole('button', { name: 'Confirm delete' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent(/changed since this page read it/)
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Nothing was saved; load latest/)
     expect(screen.getByRole('button', { name: 'Reload latest version' })).toBeInTheDocument()
   })
 })

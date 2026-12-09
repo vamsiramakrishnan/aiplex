@@ -138,7 +138,7 @@ export function fleetCode(error: unknown): string | undefined {
   return typeof c === 'string' ? c : undefined
 }
 const details = (error: unknown) => (error as { details?: unknown } | null)?.details as Record<string, unknown> | undefined
-export const isRevisionConflict = (error: unknown) => errorStatus(error) === 409 && fleetCode(error) === 'REVISION_CONFLICT'
+export { isRevisionConflict, isRevisionRequired } from './errors'
 /** The gate result a FLEET_GATE_UNMET refusal carries, or null for any other error. */
 export function gateUnmet(error: unknown): GateResult | null {
   if (fleetCode(error) !== 'FLEET_GATE_UNMET') return null

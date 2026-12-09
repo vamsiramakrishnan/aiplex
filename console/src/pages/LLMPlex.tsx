@@ -4,11 +4,14 @@ import type { KeyboardEvent } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useToast } from '../components/Toast'
 import LedgerCosts from '../components/LedgerCosts'
-import { getCatalog, listInstances, putLLMRoute, deleteLLMRoute, authenticatedRequest, type LLMBackend } from '../api/client'
-import { Badge, Button, ConfirmAction, EmptyState, Field, LinkButton, Loading, LoadError, Notice, Page, PageHeader, Panel, Section, StatusBadge, Table, Tabs, Td, TextLink, Th, type TabItem, checkboxClass, inputClass, selectClass } from '../components/ui'
+import { getCatalog, listInstances, putLLMRoute, deleteLLMRoute, authenticatedRequest, type LLMBackend, type LLMRouteConfig, type UsageBudget } from '../api/client'
+import { Badge, Button, ConfirmAction, EmptyState, Field, LinkButton, Loading, Notice, Page, PageHeader, Panel, Section, StatusBadge, Table, Tabs, Td, TextLink, Th, type TabItem, checkboxClass, inputClass, selectClass } from '../components/ui'
+import { ErrorNotice } from '../components/Forbidden'
+import { RevisionConflictNotice } from '../components/RevisionConflictNotice'
 import ModelSurfacesPanel from '../components/ModelSurfacesPanel'
 import OpenBatches from '../components/OpenBatches'
-import { UNKNOWN } from '../api/usage'
+import { describeApiError, isRevisionConflict, isRevisionRequired } from '../api/errors'
+import { formatCount, formatMoney, formatTotal, UNKNOWN } from '../api/usage'
 import { PROVIDER_IDS, PROVIDER_LABELS, type ProviderId } from '../api/modelSurfaces'
 
 /** Proper names for provider ids the catalog uses that are not surface providers. */
@@ -17,23 +20,40 @@ const providerLabel = (id: string) => PROVIDER_LABELS[id as ProviderId] ?? EXTRA
 
 type TabId = 'providers' | 'routes' | 'costs' | 'surfaces' | 'batches'
 
-interface RouteConfig {
- revision?: number
-  model_id: string
-  backends: { provider: string; model_id: string; weight: number; enabled: boolean }[]
-  fallbacks?: string[]
-  cache_ttl_seconds?: number
-  budget?: { max_daily_cost_usd?: number; max_monthly_cost_usd?: number; max_daily_tokens?: number; alert_threshold_pct?: number }
+const getRoutes = () => authenticatedRequest<LLMRouteConfig[]>('/api/v1/llm/routes')
+
+function budgetDailyCostInput(b?: UsageBudget): string {
+  if (b?.max_daily_cost?.amount != null) return formatMoney(b.max_daily_cost.amount, b.max_daily_cost.scale)
+  if (b?.max_daily_cost_usd != null) return String(b.max_daily_cost_usd)
+  return ''
 }
 
-
-const getRoutes = () => authenticatedRequest<RouteConfig[]>('/api/v1/llm/routes')
+function formatRouteBudgetThresholds(b: UsageBudget): string {
+  const parts: string[] = []
+  if (b.max_daily_cost) {
+    parts.push(`${formatTotal(b.max_daily_cost)}/day`)
+  } else if (b.max_daily_cost_usd != null) {
+    parts.push(`$${b.max_daily_cost_usd}/day`)
+  } else {
+    parts.push('no daily threshold')
+  }
+  if (b.max_monthly_cost) {
+    parts.push(`${formatTotal(b.max_monthly_cost)}/month`)
+  } else if (b.max_monthly_cost_usd != null) {
+    parts.push(`$${b.max_monthly_cost_usd}/month`)
+  }
+  if (b.max_daily_tokens != null) {
+    parts.push(`${formatCount(b.max_daily_tokens)} tokens/day`)
+  }
+  const alertSuffix = (b.alert_threshold_pct ?? 0) > 0 ? ` (alert at ${b.alert_threshold_pct}%)` : ''
+  return `${parts.join(', ')}${alertSuffix} — reporting threshold (warning only)`
+}
 
 interface RouteFormData {
   model_id: string
   backends: LLMBackend[]
   fallbacks: string[]
-  /** The cost is the text typed: empty means no budget, so a typed 0 can be refused instead of dropped. */
+  /** The cost is the text typed: empty means no daily threshold, so a typed 0 can be refused instead of dropped. */
   budget: {
     max_daily_cost_usd: string
     alert_threshold_pct: number
@@ -43,7 +63,7 @@ interface RouteFormData {
 export default function LLMPlex() {
   const [tab, setTab] = useState<TabId>('providers')
   const [showRouteForm, setShowRouteForm] = useState(false)
-  const [editingRoute, setEditingRoute] = useState<RouteConfig | null>(null)
+  const [editingRoute, setEditingRoute] = useState<LLMRouteConfig | null>(null)
   const [formData, setFormData] = useState<RouteFormData>({
     model_id: '',
     backends: [],
@@ -52,8 +72,9 @@ export default function LLMPlex() {
   })
   const [fallbackDraft, setFallbackDraft] = useState('')
   const [formError, setFormError] = useState('')
+  const [formMutationError, setFormMutationError] = useState<unknown>(null)
   const [deleteConfirm, setDeleteConfirm] = useState<string | null>(null)
-  const [deleteError, setDeleteError] = useState('')
+  const [deleteError, setDeleteError] = useState<unknown>(null)
 
   const queryClient = useQueryClient()
   const toast = useToast()
@@ -70,6 +91,8 @@ export default function LLMPlex() {
   const closeRouteForm = () => {
     setShowRouteForm(false)
     setEditingRoute(null)
+    setFormError('')
+    setFormMutationError(null)
     const el = opener.current
     opener.current = null
     if (el?.isConnected) setTimeout(() => el.focus(), 0)
@@ -79,14 +102,17 @@ export default function LLMPlex() {
   }, [showRouteForm, editingRoute])
 
   const putRouteMutation = useMutation({
-    mutationFn: ({ modelId, config }: { modelId: string; config: Partial<RouteConfig> }) =>
+    mutationFn: ({ modelId, config }: { modelId: string; config: Partial<LLMRouteConfig> }) =>
       putLLMRoute(modelId, config),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['llm-routes'] })
       toast.success('Route saved.')
       closeRouteForm()
     },
-    onError: (error: Error) => setFormError(error.message),
+    onError: (error: unknown) => {
+      setFormError('')
+      setFormMutationError(error)
+    },
   })
 
   const deleteRouteMutation = useMutation({
@@ -94,9 +120,10 @@ export default function LLMPlex() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['llm-routes'] })
       toast.success('Route deleted.')
+      setDeleteError(null)
       setDeleteConfirm(null)
     },
-    onError: (error: Error) => setDeleteError(error.message),
+    onError: (error: unknown) => setDeleteError(error),
   })
 
   const openNewRouteForm = (event: { currentTarget: HTMLElement }) => {
@@ -109,24 +136,30 @@ export default function LLMPlex() {
     })
     setFallbackDraft('')
     setFormError('')
+    setFormMutationError(null)
     setEditingRoute(null)
     setShowRouteForm(true)
   }
 
-  const openEditRouteForm = (route: RouteConfig, event: { currentTarget: HTMLElement }) => {
-    opener.current = event.currentTarget
+  const populateEditForm = (route: LLMRouteConfig) => {
     setFormData({
       model_id: route.model_id,
       backends: route.backends,
       fallbacks: route.fallbacks || [],
       budget: route.budget
-        ? { max_daily_cost_usd: route.budget.max_daily_cost_usd == null ? '' : String(route.budget.max_daily_cost_usd), alert_threshold_pct: route.budget.alert_threshold_pct ?? 80 }
+        ? { max_daily_cost_usd: budgetDailyCostInput(route.budget), alert_threshold_pct: route.budget.alert_threshold_pct ?? 80 }
         : { max_daily_cost_usd: '', alert_threshold_pct: 80 }
     })
     setFallbackDraft('')
     setFormError('')
+    setFormMutationError(null)
     setEditingRoute(route)
     setShowRouteForm(true)
+  }
+
+  const openEditRouteForm = (route: LLMRouteConfig, event: { currentTarget: HTMLElement }) => {
+    opener.current = event.currentTarget
+    populateEditForm(route)
   }
 
   const addBackend = () => {
@@ -169,35 +202,68 @@ export default function LLMPlex() {
   const saveRoute = () => {
     if (!formData.model_id) {
       setFormError('Model ID is required.')
+      setFormMutationError(null)
       return
     }
     if (formData.backends.length === 0) {
       setFormError('At least one backend is required.')
+      setFormMutationError(null)
       return
     }
 
-    // An empty cost means no budget. A typed 0 would be dropped by the API (omitempty) and read as "no cap", so it is refused.
+    // An empty cost means no daily threshold. A typed 0 would be dropped by the API (omitempty) and read as "no threshold", so it is refused.
     const costText = formData.budget.max_daily_cost_usd.trim()
-    let budget: { max_daily_cost_usd: number; alert_threshold_pct: number } | undefined
+    const storedBudget = editingRoute?.budget ? { ...editingRoute.budget } : undefined
+    const dailyCostUnchanged = !!editingRoute && costText === budgetDailyCostInput(editingRoute.budget)
+    let budget: UsageBudget | undefined
     if (costText !== '') {
       const cost = Number(costText)
       if (!Number.isFinite(cost) || cost <= 0) {
-        setFormError('Max daily cost must be greater than 0. Leave it empty for no budget.')
+        setFormError('Max daily cost must be greater than 0. Leave it empty for no daily threshold.')
+        setFormMutationError(null)
         return
       }
-      budget = { max_daily_cost_usd: cost, alert_threshold_pct: formData.budget.alert_threshold_pct }
+      if (dailyCostUnchanged && storedBudget) {
+        budget = { ...storedBudget, alert_threshold_pct: formData.budget.alert_threshold_pct }
+      } else {
+        const nextBudget: UsageBudget = {
+          ...(storedBudget ?? {}),
+          max_daily_cost_usd: cost,
+          alert_threshold_pct: formData.budget.alert_threshold_pct,
+        }
+        delete nextBudget.max_daily_cost
+        budget = nextBudget
+      }
+    } else if (storedBudget) {
+      const nextBudget: UsageBudget = { ...storedBudget }
+      delete nextBudget.max_daily_cost
+      delete nextBudget.max_daily_cost_usd
+      const hasOtherThresholds =
+        nextBudget.max_monthly_cost != null ||
+        nextBudget.max_monthly_cost_usd != null ||
+        nextBudget.max_daily_tokens != null
+      if (hasOtherThresholds) {
+        nextBudget.alert_threshold_pct = formData.budget.alert_threshold_pct
+        budget = nextBudget
+      }
     }
     setFormError('')
+    setFormMutationError(null)
+
+    const nextConfig: Partial<LLMRouteConfig> = {
+      ...(editingRoute ?? {}),
+      revision: editingRoute?.revision ?? 0,
+      model_id: formData.model_id,
+      backends: formData.backends,
+      ...(formData.fallbacks.length > 0 ? { fallbacks: formData.fallbacks } : {}),
+      ...(budget ? { budget } : {}),
+    }
+    if (formData.fallbacks.length === 0) delete nextConfig.fallbacks
+    if (!budget) delete nextConfig.budget
 
     putRouteMutation.mutate({
       modelId: formData.model_id,
-      config: {
-        revision: editingRoute?.revision ?? 0,
-        model_id: formData.model_id,
-        backends: formData.backends,
-        fallbacks: formData.fallbacks.length > 0 ? formData.fallbacks : undefined,
-        budget
-      }
+      config: nextConfig,
     })
   }
 
@@ -222,7 +288,7 @@ export default function LLMPlex() {
 
       <Tabs label="LLMPlex views" items={tabs} value={tab} onChange={setTab}>
         {activeLoading && <Loading label={tab === 'routes' ? 'Loading routes' : 'Loading providers'} />}
-        {activeError && <LoadError what={tab === 'routes' ? 'routes' : 'providers'} error={activeError} onRetry={retryActive} />}
+        {activeError && <ErrorNotice error={activeError} what={tab === 'routes' ? 'routes' : 'providers'} onRetry={retryActive} />}
 
         {tab === 'surfaces' && <ModelSurfacesPanel />}
         {tab === 'batches' && <OpenBatches />}
@@ -289,7 +355,7 @@ export default function LLMPlex() {
         {tab === 'routes' && !activeLoading && !activeError && (
           <Section
             title="Routing rules"
-            description="Each rule sends requests for a model to weighted backends, with optional fallbacks and a daily budget."
+            description="Each rule sends requests for a model to weighted backends, with optional fallbacks and warning-only reporting thresholds."
             actions={<Button variant="primary" onClick={openNewRouteForm}>Add route</Button>}
           >
             {showRouteForm && (
@@ -404,9 +470,9 @@ export default function LLMPlex() {
                     )}
                   </Section>
 
-                  <Section level={4} title="Budget (optional)">
+                  <Section level={4} title="Reporting threshold (warning only, optional)">
                     <div className="grid gap-3 sm:grid-cols-2">
-                      <Field label="Max daily cost (USD)" hint="Leave empty for no budget.">
+                      <Field label="Max daily cost (USD)" hint="Warning-only reporting threshold (does not enforce a hard cap). Leave empty for no daily threshold.">
                         {(c) => (
                           <input
                             {...c}
@@ -436,9 +502,31 @@ export default function LLMPlex() {
                         )}
                       </Field>
                     </div>
+                    {editingRoute && (
+                      <p className="text-xs text-muted">
+                        Existing route settings outside this form (monthly thresholds, token thresholds, cache TTL, and rate limits) are preserved when saving.
+                      </p>
+                    )}
                   </Section>
 
                   {formError && <Notice tone="denied" role="alert">{formError}</Notice>}
+                  {formMutationError != null && (
+                    isRevisionConflict(formMutationError) || isRevisionRequired(formMutationError) ? (
+                      <RevisionConflictNotice
+                        error={formMutationError}
+                        loading={routes.isFetching}
+                        resource={editingRoute ? `LLM route ${editingRoute.model_id}` : 'LLM route'}
+                        onReload={async () => {
+                          const refreshed = await routes.refetch()
+                          const latest = refreshed.data?.find((r) => r.model_id === (editingRoute?.model_id ?? formData.model_id))
+                          if (latest) populateEditForm(latest)
+                          else setFormMutationError(null)
+                        }}
+                      />
+                    ) : (
+                      <Notice tone="denied" role="alert">{describeApiError(formMutationError, { action: 'save LLM route' }).summary}</Notice>
+                    )
+                  )}
 
                   <div className="flex gap-2">
                     <Button type="submit" variant="primary" disabled={putRouteMutation.isPending}>
@@ -446,7 +534,7 @@ export default function LLMPlex() {
                     </Button>
                     <Button onClick={closeRouteForm}>Cancel</Button>
                   </div>
-</Panel>
+                </Panel>
               </form>
             )}
 
@@ -458,7 +546,7 @@ export default function LLMPlex() {
                       <p className="min-w-0 break-words font-medium text-fg">{rc.model_id}</p>
                       <div className="flex shrink-0 gap-2">
                         <Button size="sm" aria-label={`Edit route ${rc.model_id}`} onClick={(e) => openEditRouteForm(rc, e)}>Edit</Button>
-                        <Button size="sm" variant="danger" aria-label={`Delete route ${rc.model_id}`} onClick={() => { setDeleteError(''); setDeleteConfirm(rc.model_id) }}>Delete</Button>
+                        <Button size="sm" variant="danger" aria-label={`Delete route ${rc.model_id}`} onClick={() => { setDeleteError(null); setDeleteConfirm(rc.model_id) }}>Delete</Button>
                       </div>
                     </div>
                     <div className="space-y-2">
@@ -483,10 +571,18 @@ export default function LLMPlex() {
                     )}
                     {rc.budget && (
                       <p className="text-xs text-muted">
-                        Budget: {rc.budget.max_daily_cost_usd == null ? 'no daily cap' : `$${rc.budget.max_daily_cost_usd}/day`}
-                        {rc.budget.max_monthly_cost_usd != null && `, $${rc.budget.max_monthly_cost_usd}/month`}
-                        {rc.budget.max_daily_tokens != null && `, ${rc.budget.max_daily_tokens} tokens/day`}
-                        {(rc.budget.alert_threshold_pct ?? 0) > 0 && ` (alert at ${rc.budget.alert_threshold_pct}%)`}
+                        Budget: {formatRouteBudgetThresholds(rc.budget)}
+                      </p>
+                    )}
+                    {(rc.cache_ttl_seconds != null || rc.rate_limit != null) && (
+                      <p className="text-xs text-muted">
+                        {rc.cache_ttl_seconds != null && `Cache TTL: ${formatCount(rc.cache_ttl_seconds)} s`}
+                        {rc.cache_ttl_seconds != null && rc.rate_limit != null && ' · '}
+                        {rc.rate_limit != null && [
+                          rc.rate_limit.requests_per_minute != null ? `${formatCount(rc.rate_limit.requests_per_minute)} req/min` : null,
+                          rc.rate_limit.tokens_per_minute != null ? `${formatCount(rc.rate_limit.tokens_per_minute)} tok/min` : null,
+                          typeof rc.rate_limit.burst_size === 'number' ? `burst ${formatCount(rc.rate_limit.burst_size)}` : null,
+                        ].filter(Boolean).join(', ')}
                       </p>
                     )}
                     {deleteConfirm === rc.model_id && (
@@ -494,9 +590,18 @@ export default function LLMPlex() {
                         message={<>Delete the route for <strong>{rc.model_id}</strong>? Requests for this model are no longer routed by it. This cannot be undone.</>}
                         pending={deleteRouteMutation.isPending}
                         pendingLabel="Deleting…"
-                        error={deleteError || undefined}
+                        error={deleteError == null ? undefined : (
+                          isRevisionConflict(deleteError) || isRevisionRequired(deleteError) ? (
+                            <RevisionConflictNotice
+                              error={deleteError}
+                              loading={routes.isFetching}
+                              resource={`LLM route ${rc.model_id}`}
+                              onReload={async () => { await routes.refetch(); setDeleteError(null) }}
+                            />
+                          ) : describeApiError(deleteError, { action: 'delete LLM route' }).summary
+                        )}
                         onConfirm={() => deleteRouteMutation.mutate(rc.model_id)}
-                        onCancel={() => setDeleteConfirm(null)}
+                        onCancel={() => { setDeleteError(null); setDeleteConfirm(null) }}
                       />
                     )}
                   </Panel>

@@ -15,6 +15,7 @@ export interface GroupRef { source: string; id: string }
 export type AccessPointSubjects = components['schemas']['AccessPointSubjects']
 // The editor's single-backend rows retain their existing API; the inherited
 // wire shape also carries routing, cache and future policy fields unchanged.
+export interface RoutingAffinity { mode?: 'prefix_hash' | string; max_prefix_bytes?: number }
 export type AccessPointModel = components['schemas']['AccessPointModel']
 export type AccessPointTool = Omit<components['schemas']['AccessPointTool'], 'expose'> & { expose?: string[] }
 export type AccessPointSkill = components['schemas']['AccessPointSkill']
@@ -27,6 +28,32 @@ export type AccessPointSpec = Omit<AccessPointWire, 'caller_kinds' | 'subjects' 
   models?: AccessPointModel[]; tools?: AccessPointTool[]; skills?: AccessPointSkill[]; qos?: AccessPointQoS;
 }
 export interface AccessPointRecord { id: string; revision: number; tenant_id?: string; kind?: string; spec: AccessPointSpec }
+
+const CANONICAL_PRINCIPAL_ID_RE = /^principal-[0-9a-f]{64}$/
+
+export function isCanonicalPrincipalId(id: string): boolean {
+  return CANONICAL_PRINCIPAL_ID_RE.test(id.trim())
+}
+
+export function legacyAgentSelectors(spec?: Pick<AccessPointSpec, 'subjects'> | null): string[] {
+  return (spec?.subjects?.agents ?? []).filter((a) => !isCanonicalPrincipalId(a))
+}
+
+export async function listAgentCanonicalIdentities(agentId: string): Promise<string[]> {
+  const res = await authenticatedRequest<{ bindings?: { principal_id?: string }[] }>(
+    `/api/v1/agents/${encodeURIComponent(agentId)}/identities`,
+  )
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const b of res?.bindings ?? []) {
+    const pid = b?.principal_id?.trim() ?? ''
+    if (pid && isCanonicalPrincipalId(pid) && !seen.has(pid)) {
+      seen.add(pid)
+      out.push(pid)
+    }
+  }
+  return out
+}
 
 const base = '/api/v1/access-points'
 const ifMatch = (revision: number, deletion = false) => ({ 'If-Match': revisionHeader(revision, deletion, true) })
@@ -98,7 +125,7 @@ export interface RoutingBreaker { state?: string; consecutive_failures?: number;
 /** One backend of a routed model, in routing order (RoutedBackendView). */
 export interface RoutedBackend { surface_ref?: string; native_model?: string; bridge?: string; weight?: number; priority?: number; breaker?: RoutingBreaker }
 /** One routed model of an access point (RoutedModelView). */
-export interface RoutedModel { name?: string; strategy?: string; backends?: RoutedBackend[] }
+export interface RoutedModel { name?: string; strategy?: string; bridge?: string; affinity?: RoutingAffinity; backends?: RoutedBackend[]; cache?: { ttl?: string; scope?: string; max_entry_bytes?: number } }
 export interface ResponseCacheStats { entries?: number; bytes?: number; max_bytes?: number }
 /** `GET /access-points/{id}/routing` (AccessPointRoutingView). State is per API process. */
 export interface AccessPointRouting { access_point_id?: string; process_local?: boolean; models?: RoutedModel[]; cache_store?: ResponseCacheStats }
@@ -136,10 +163,7 @@ export function emptyAccessPoint(): AccessPointSpec {
   return { id: '', caller_kinds: ['user'], subjects: {}, models: [], tools: [], skills: [] }
 }
 
-export function isRevisionConflict(error: unknown): boolean {
-  const e = error as { status?: number; code?: string } | null
-  return !!e && (e.status === 409 || e.code === 'REVISION_CONFLICT')
-}
+export { isRevisionConflict, isRevisionRequired } from './errors'
 export function errorStatus(error: unknown): number | undefined {
   const s = (error as { status?: unknown } | null)?.status
   return typeof s === 'number' ? s : undefined
@@ -252,16 +276,17 @@ export function endpointGroupsFromConnect(spec: AccessPointSpec, c: ConnectInfo)
   if (c.base_urls?.openai && (reach.has('openai-chat-completions') || reach.has('openai-responses'))) {
     groups.push({ id: 'models', title: 'Model listing', urls: [{ label: 'List models', url: `${c.base_urls.openai}/models` }] })
   }
+  const skillsOnly = !(spec.tools?.length) && (spec.skills?.length ?? 0) > 0
   if (c.mcp_url) {
     groups.push({
-      id: 'mcp', title: 'MCP tools (Streamable HTTP)',
+      id: 'mcp', title: skillsOnly ? 'MCP skills (Streamable HTTP · SEP-2640)' : 'MCP tools (Streamable HTTP)',
       urls: [
-        { label: 'All tools, named {connection}__{tool}', url: c.mcp_url },
+        { label: skillsOnly ? 'Skills MCP endpoint' : 'All tools, named {connection}__{tool}', url: c.mcp_url },
         ...(spec.tools ?? []).map(t => ({ label: `Connection ${t.connection_ref}`, url: `${c.mcp_url}/${t.connection_ref}` })),
         ...(c.mcp_catalog_url ? [{ label: 'MCP registry catalog', url: c.mcp_catalog_url }] : []),
       ],
     })
   }
-  if (c.skills_url) groups.push({ id: 'skills', title: 'Skills', urls: [{ label: 'Skills manifest', url: c.skills_url }] })
+  if (c.skills_url) groups.push({ id: 'skills', title: 'Skills', urls: [{ label: skillsOnly ? 'Skills manifest (SEP-2640)' : 'Skills manifest', url: c.skills_url }] })
   return groups
 }

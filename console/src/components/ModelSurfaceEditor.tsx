@@ -1,6 +1,8 @@
 import { cloneElement, useEffect, useId, useState, type FormEvent, type ReactElement } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import * as api from '../api/modelSurfaces'
+import { describeApiError, isRevisionConflict, isRevisionRequired } from '../api/errors'
+import { RevisionConflictNotice } from './RevisionConflictNotice'
 import { Button, Code, Field, LoadError, Loading, Notice, Panel, Section, checkboxClass, inputClass, radioClass, selectClass, textareaClass } from './ui'
 
 const muted = 'text-xs text-muted'
@@ -30,7 +32,8 @@ export default function ModelSurfaceEditor({ record, onClose }: { record?: api.S
   const [draft, setDraft] = useState<api.SurfaceDraft>(() => (record ? api.draftFromSpec(record.spec) : api.blankDraft()))
   const [problems, setProblems] = useState<string[]>([])
   const [message, setMessage] = useState('')
-  const [conflict, setConflict] = useState(false)
+  const [conflictError, setConflictError] = useState<unknown>(null)
+  const conflict = conflictError !== null
   const [busy, setBusy] = useState(false)
   const editing = !!current
 
@@ -62,15 +65,14 @@ export default function ModelSurfaceEditor({ record, onClose }: { record?: api.S
     const { spec, errors } = api.specFromDraft(draft, d, current?.spec)
     setProblems(errors)
     if (!spec) return
-    setBusy(true); setMessage(''); setConflict(false)
+    setBusy(true); setMessage(''); setConflictError(null)
     try {
       await api.putSurface(spec, current?.revision ?? 0)
       await client.invalidateQueries({ queryKey: ['model-surfaces'] })
       onClose()
     } catch (err) {
-      const status = (err as { status?: number } | null)?.status
-      if (status === 409) setConflict(true)
-      else setMessage(status === 403 ? 'Only administrators can change model surfaces.' : err instanceof Error ? err.message : String(err))
+      if (isRevisionConflict(err) || isRevisionRequired(err)) setConflictError(err)
+      else setMessage(describeApiError(err).summary)
     } finally { setBusy(false) }
   }
 
@@ -79,11 +81,11 @@ export default function ModelSurfaceEditor({ record, onClose }: { record?: api.S
     try {
       const latest = await api.getSurface(draft.id.trim())
       await client.invalidateQueries({ queryKey: ['model-surfaces'] })
-      setCurrent(latest); setDraft(api.draftFromSpec(latest.spec)); setConflict(false); setProblems([])
+      setCurrent(latest); setDraft(api.draftFromSpec(latest.spec)); setConflictError(null); setProblems([])
       setMessage(`Loaded revision ${latest.revision}. Re-apply your changes and save.`)
     } catch (err) {
-      if ((err as { status?: number } | null)?.status === 404) { setCurrent(undefined); setConflict(false); setMessage('This surface was deleted by someone else. Saving will create it again.') }
-      else setMessage(err instanceof Error ? err.message : String(err))
+      if ((err as { status?: number } | null)?.status === 404) { setCurrent(undefined); setConflictError(null); setMessage('This surface was deleted by someone else. Saving will create it again.') }
+      else setMessage(describeApiError(err).summary)
     } finally { setBusy(false) }
   }
 
@@ -91,7 +93,7 @@ export default function ModelSurfaceEditor({ record, onClose }: { record?: api.S
     <Section as="div" level={3} title={editing ? `Edit model surface (revision ${current!.revision})` : 'Add model surface'} />
     {problems.length > 0 && <Notice tone="denied" role="alert"><ul className="list-disc pl-5">{problems.map(p => <li key={p}>{p}</li>)}</ul></Notice>}
     {message && <Notice tone="denied" role="alert">{message}</Notice>}
-    {conflict && <Notice tone="warning" role="alert"><p>This surface was changed by someone else (or already exists), so nothing was saved.</p><div className="mt-2"><Button size="sm" disabled={busy} onClick={() => void loadLatest()}>Reload latest version</Button></div></Notice>}
+    {conflict && <RevisionConflictNotice error={conflictError} onReload={() => void loadLatest()} loading={busy} resource={`model surface ${draft.id}`} />}
 
     <div className="grid gap-3 sm:grid-cols-2">
       <Labeled label="Surface ID"><input className={inputClass} {...bind('id')} readOnly={editing} /></Labeled>

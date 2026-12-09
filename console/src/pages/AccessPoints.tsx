@@ -2,9 +2,11 @@ import { useRef, useState } from 'react'
 import { Route, Routes, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  accessPointView, qosScopeLabel, deleteAccessPoint, errorStatus, fieldIssue, type FieldIssue, getAccessPoint, isRevisionConflict, listAccessPoints, putAccessPoint,
+  accessPointView, qosScopeLabel, deleteAccessPoint, errorStatus, fieldIssue, type FieldIssue, getAccessPoint, isCanonicalPrincipalId, isRevisionConflict, legacyAgentSelectors, listAccessPoints, putAccessPoint,
   type AccessPointRecord, type AccessPointSpec,
 } from '../api/accessPoints'
+import { describeApiError, isRevisionRequired } from '../api/errors'
+import { RevisionConflictNotice } from '../components/RevisionConflictNotice'
 import { connectErrorMessage, getConnect, listAllOverviewAccessPoints } from '../api/overview'
 import { CoverageCell } from '../components/AccessPointStrip'
 import ConnectWizard from '../components/ConnectWizard'
@@ -123,6 +125,7 @@ function AccessPointEditorForm() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const [conflict, setConflict] = useState<string | null>(null)
+  const [conflictError, setConflictError] = useState<unknown>(null)
   const [error, setError] = useState<FieldIssue | null>(null)
   const [formKey, setFormKey] = useState(0)
 
@@ -143,14 +146,16 @@ function AccessPointEditorForm() {
       navigate(`/access-points/${encodeURIComponent(saved.id)}`)
     },
     onError: (e) => {
-      if (isRevisionConflict(e)) {
+      if (isRevisionConflict(e) || isRevisionRequired(e)) {
         setError(null)
         setConflict(editing
-          ? 'This access point was changed by someone else since you opened it. Your edits were not saved and nothing was overwritten. Reload the latest version to continue (your unsaved edits will be discarded).'
+          ? 'Nothing was saved; load latest'
           : 'An access point with this ID already exists. Choose a different ID, or open the existing one to edit it.')
+        setConflictError(e)
       } else {
         setConflict(null)
-        setError(fieldIssue(e))
+        setConflictError(null)
+        setError(fieldIssue(e) ?? describeApiError(e).summary)
       }
     },
   })
@@ -159,9 +164,10 @@ function AccessPointEditorForm() {
     try {
       const latest = await getAccessPoint(id!)
       queryClient.setQueryData(['access-point', id], latest)
-      setConflict(null); setError(null); save.reset(); setFormKey(k => k + 1)
+      setConflict(null); setConflictError(null); setError(null); save.reset(); setFormKey(k => k + 1)
     } catch (e) {
-      setConflict(errorStatus(e) === 404 ? 'This access point no longer exists; it was deleted by someone else.' : `Could not reload: ${e instanceof Error ? e.message : String(e)}`)
+      setConflictError(null)
+      setConflict(errorStatus(e) === 404 ? 'This access point no longer exists; it was deleted by someone else.' : `Could not reload: ${describeApiError(e).summary}`)
     }
   }
 
@@ -177,10 +183,14 @@ function AccessPointEditorForm() {
       {editing && record.isError && <LoadError error={record.error} what="this access point" onRetry={() => void record.refetch()} />}
       {revisionError && <Notice tone="warning" role="alert" className="mb-4">{revisionError}</Notice>}
       {conflict && (
-        <Notice tone="warning" role="alert">
-          <p>{conflict}</p>
-          {editing && <Button className="mt-2" onClick={() => void reload()}>Reload latest version</Button>}
-        </Notice>
+        editing && conflictError ? (
+          <RevisionConflictNotice error={conflictError} onReload={() => void reload()} resource={`access point ${id}`} />
+        ) : (
+          <Notice tone="warning" role="alert">
+            <p>{conflict}</p>
+            {editing && <Button className="mt-2" onClick={() => void reload()}>Reload latest version</Button>}
+          </Notice>
+        )
       )}
       {(!editing || record.data) && (
         <AccessPointForm
@@ -255,6 +265,7 @@ function OperatorDetail() {
   const record = useQuery({ queryKey: ['access-point', id], queryFn: () => getAccessPoint(id) })
   const [confirming, setConfirming] = useState(false)
   const [conflict, setConflict] = useState(false)
+  const [conflictError, setConflictError] = useState<unknown>(null)
   const [connecting, setConnecting] = useState(false)
   const deleteRef = useRef<HTMLButtonElement>(null)
   const connect = useQuery({ queryKey: ['ap-connect', id, 'generic'], queryFn: () => getConnect(id, 'generic'), retry: false })
@@ -266,7 +277,12 @@ function OperatorDetail() {
       void queryClient.invalidateQueries({ queryKey: ['access-points'] })
       navigate('/access-points')
     },
-    onError: (e) => { if (isRevisionConflict(e)) setConflict(true) },
+    onError: (e) => {
+      if (isRevisionConflict(e) || isRevisionRequired(e)) {
+        setConflict(true)
+        setConflictError(e)
+      }
+    },
   })
 
   if (record.isLoading) return <Loading label="Loading access point" />
@@ -307,28 +323,54 @@ function OperatorDetail() {
           message={<>Delete access point <strong>{spec.id}</strong>? Clients using <Code>/ap/{spec.id}</Code> will stop working. This cannot be undone.</>}
           pending={remove.isPending} pendingLabel="Deleting…"
           onConfirm={() => remove.mutate(r)}
-          onCancel={() => { setConfirming(false); setConflict(false); remove.reset(); setTimeout(() => deleteRef.current?.focus(), 0) }} />
+          onCancel={() => { setConfirming(false); setConflict(false); setConflictError(null); remove.reset(); setTimeout(() => deleteRef.current?.focus(), 0) }} />
       )}
       {conflict && (
-        <Notice tone="warning" role="alert">
-          <p>This access point was changed by someone else, so it was not deleted. Reload to review the latest version before deleting.</p>
-          <Button className="mt-2" onClick={() => { setConflict(false); setConfirming(false); remove.reset(); void record.refetch() }}>Reload latest version</Button>
-        </Notice>
+        <RevisionConflictNotice
+          error={conflictError}
+          onReload={() => { setConflict(false); setConflictError(null); setConfirming(false); remove.reset(); void record.refetch() }}
+          resource={`access point ${spec.id}`}
+        />
       )}
       {remove.isError && !conflict && (
-        <Notice tone="denied" role="alert">{errorStatus(remove.error) === 403 ? 'Deleting access points requires the admin role.' : `Could not delete: ${(remove.error as Error).message}`}</Notice>
+        <Notice tone="denied" role="alert">Could not delete: {describeApiError(remove.error).summary}</Notice>
       )}
 
       <Section title="Who may call" description={<>Caller kinds: <strong>{spec.caller_kinds.join(', ') || 'none'}</strong>. Principals, groups and agents form one identity constraint; client registrations are a separate constraint that is AND-ed with it.</>}>
-        <SubjectTable rows={rows} caption="Subject constraints" empty="No subject constraints: every caller of an allowed kind is admitted." />
+        {legacyAgentSelectors(spec).length > 0 && (
+          <Notice tone="warning" role="note">
+            Non-canonical agent selector{legacyAgentSelectors(spec).length === 1 ? '' : 's'} ({legacyAgentSelectors(spec).join(', ')}) never match at runtime. Replace with canonical <Code>principal-...</Code> IDs resolved from Agent identities.
+          </Notice>
+        )}
+        <SubjectTable
+          rows={rows.map(row => row.kind === 'agent' && !isCanonicalPrincipalId(row.id)
+            ? { ...row, detail: `${row.detail ? `${String(row.detail)} · ` : ''}non-canonical selector — never matches at runtime` }
+            : row)}
+          caption="Subject constraints"
+          empty="No subject constraints: every caller of an allowed kind is admitted."
+        />
       </Section>
 
       <Section title="Resources">
         {!!spec.models?.length && (
           <Section level={3} title="Models">
             <Table caption="Models">
-              <thead><tr><Th>Model name</Th><Th>Surface</Th><Th>Native model</Th></tr></thead>
-              <tbody>{spec.models.map(m => <tr key={m.name}><Td mono>{m.name}</Td><Td mono>{m.surface_ref}</Td><Td mono>{m.native_model}</Td></tr>)}</tbody>
+              <thead><tr><Th>Model name</Th><Th>Surface</Th><Th>Native model</Th><Th>Bridge</Th><Th>Affinity</Th></tr></thead>
+              <tbody>{spec.models.map(m => {
+                const bridgeSummary = m.bridge || m.backends?.map(b => b.bridge).filter(Boolean).join(', ') || 'None'
+                const affinitySummary = m.routing?.affinity?.mode
+                  ? `${m.routing.affinity.mode}${typeof m.routing.affinity.max_prefix_bytes === 'number' ? ` (${m.routing.affinity.max_prefix_bytes} B)` : ''}`
+                  : 'None'
+                return (
+                  <tr key={m.name}>
+                    <Td mono>{m.name}</Td>
+                    <Td mono>{m.surface_ref}</Td>
+                    <Td mono>{m.native_model}</Td>
+                    <Td mono={bridgeSummary !== 'None'} muted={bridgeSummary === 'None'}>{bridgeSummary}</Td>
+                    <Td mono={affinitySummary !== 'None'} muted={affinitySummary === 'None'}>{affinitySummary}</Td>
+                  </tr>
+                )
+              })}</tbody>
             </Table>
           </Section>
         )}

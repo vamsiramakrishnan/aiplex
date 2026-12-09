@@ -59,3 +59,5 @@ export const testAlertWebhook = (id: string) =>
   authenticatedRequest<AlertDeliveryResult>(`/api/v1/alerts/webhooks/${pathId(id)}/test`, {
     method: 'POST',
   })
+
+export { isRevisionConflict, isRevisionRequired } from './errors'

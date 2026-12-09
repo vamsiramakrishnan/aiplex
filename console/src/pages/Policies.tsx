@@ -1,12 +1,14 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { OPERATOR_REASON, useAccess } from '../hooks/useAccess'
+import { describeApiError } from '../api/errors'
 import {
-  deletePolicy, errorStatus, explainPolicy, isRevisionConflict, listPolicies, projectPolicies, putPolicy,
+  deletePolicy, errorStatus, explainPolicy, isRevisionConflict, isRevisionRequired, listPolicies, projectPolicies, putPolicy,
   testPolicy, validationMessage,
   type AccessPolicyDecision, type AccessPolicyExplainRequest, type AccessPolicyGroupProjection,
   type AccessPolicyProjectRequest, type AccessPolicyRecord, type AccessPolicyStackDecision,
 } from '../api/policies'
+import { RevisionConflictNotice } from '../components/RevisionConflictNotice'
 import {
   Badge, Button, Code, ConfirmAction, DescriptionList, EmptyState, Field, LoadError, Loading, Notice,
   Page, PageHeader, Panel, ReloadButton, Section, StatusBadge, Table, Td, Th,
@@ -19,10 +21,9 @@ type DryRunResult =
   | { kind: 'stack'; data: AccessPolicyStackDecision }
   | { kind: 'single'; policyId: string; data: AccessPolicyDecision }
 
-const msg = (e: unknown) => (e instanceof Error ? e.message : String(e))
+const msg = (e: unknown) => describeApiError(e).summary
 
 const DESCRIPTION = 'Group and context rules governing which models, tools, skills and agents callers may reach.'
-const CHANGED = 'This access policy changed since this page read it. Nothing was saved or deleted. Reload to see the current version, then try again.'
 const STARTER = JSON.stringify({
   id: 'deny-interns-opus',
   description: 'Deny frontier Opus models for interns.',
@@ -214,7 +215,7 @@ function Row({
     mutationFn: () => deletePolicy(p.id, p.revision!),
     onSuccess: () => { setConfirming(false); onChanged() },
   })
-  const conflict = remove.isError && (isRevisionConflict(remove.error) || errorStatus(remove.error) === 404)
+  const conflict = remove.isError && (isRevisionConflict(remove.error) || isRevisionRequired(remove.error) || errorStatus(remove.error) === 404)
   const why = known ? undefined : 'The revision is unknown, so a change cannot be checked against it. Reload first.'
   const staleWhy = stale ? 'Reload first: the list may be out of date.' : undefined
   const editWhy = !known ? why : stale ? staleWhy : editing ? 'This policy is open in the editor.' : undefined
@@ -261,14 +262,18 @@ function Row({
       {conflict && (
         <tr>
           <Td colSpan={8}>
-            <Notice tone="denied" role="alert">
-              <p>{errorStatus(remove.error) === 404 ? 'This access policy no longer exists. Nothing was deleted.' : CHANGED}</p>
-              <div className="mt-2">
-                <Button size="sm" variant="secondary" onClick={() => { setConfirming(false); remove.reset(); onReload() }}>
-                  Reload latest version
-                </Button>
-              </div>
-            </Notice>
+            {errorStatus(remove.error) === 404 ? (
+              <Notice tone="denied" role="alert">
+                <p>This access policy no longer exists. Nothing was deleted.</p>
+                <div className="mt-2">
+                  <Button size="sm" variant="secondary" onClick={() => { setConfirming(false); remove.reset(); onReload() }}>
+                    Reload latest version
+                  </Button>
+                </div>
+              </Notice>
+            ) : (
+              <RevisionConflictNotice error={remove.error} onReload={() => { setConfirming(false); remove.reset(); onReload() }} resource={`access policy ${p.id}`} />
+            )}
           </Td>
         </tr>
       )}
@@ -313,7 +318,7 @@ function PolicyEditor({
   const save = useMutation({
     mutationFn: (v: { id: string; revision: number | bigint }) => putPolicy(v.id, v.revision, text),
     onSuccess: onSaved,
-    onError: (e) => { setConflict(record !== null && (isRevisionConflict(e) || errorStatus(e) === 404)) },
+    onError: (e) => { setConflict(record !== null && (isRevisionConflict(e) || isRevisionRequired(e) || errorStatus(e) === 404)) },
   })
 
   const known = record === null || typeof record.revision === 'number' || typeof record.revision === 'bigint'
@@ -380,12 +385,14 @@ function PolicyEditor({
               {save.isError && !conflict && !refused && !exists && (
                 <Notice tone="denied" role="alert">Could not save: {msg(save.error)}</Notice>
               )}
-              {conflict && (
+              {conflict && (errorStatus(save.error) === 404 ? (
                 <Notice tone="denied" role="alert">
-                  <p>{errorStatus(save.error) === 404 ? 'This access policy no longer exists. Nothing was saved.' : CHANGED}</p>
+                  <p>This access policy no longer exists. Nothing was saved.</p>
                   <div className="mt-2"><Button size="sm" variant="secondary" onClick={onReload}>Reload latest version</Button></div>
                 </Notice>
-              )}
+              ) : (
+                <RevisionConflictNotice error={save.error} onReload={onReload} resource={record ? `access policy ${record.id}` : undefined} />
+              ))}
             </Section>
           </div>
         </div>

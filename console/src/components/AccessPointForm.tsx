@@ -1,10 +1,11 @@
 import { useId, useState, type FormEvent, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
-  CALLER_KINDS, parseFieldPath, surfaceOptionLabel, surfaceUnroutableReason, wiresForProtocol, WIRES, listAgents, listClientRegistrations, listModelSurfaces, listToolConnections, parseList,
+  CALLER_KINDS, isCanonicalPrincipalId, listAgentCanonicalIdentities, listAgents, listClientRegistrations, listModelSurfaces, listToolConnections, parseFieldPath, parseList, surfaceOptionLabel, surfaceUnroutableReason, wiresForProtocol, WIRES,
   type AccessPointSpec, type AccessPointModel, type AccessPointTool, type CallerKind, type FieldIssue, type GroupRef, type QoSScope,
 } from '../api/accessPoints'
 import { listInstances } from '../api/client'
+import { describeApiError } from '../api/errors'
 import { Button, Code, Field, FieldError as ErrorLine, Loading, Notice, Panel, checkboxClass, inputClass, selectClass, textareaClass } from './ui'
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
 const CLASS_PATTERN = /^[a-z][a-z0-9-]{0,62}$/
@@ -77,6 +78,15 @@ export function specFromDraft(d: Draft, original?: AccessPointSpec): AccessPoint
     models: d.models.map(m => {
       const model: AccessPointModel = { ...m, name: m.name.trim(), surface_ref: m.surface_ref, native_model: m.native_model.trim() }
       if (hasBackends(m)) { if (!m.surface_ref) delete model.surface_ref; if (!m.native_model) delete model.native_model }
+      if (typeof model.bridge === 'string' && !model.bridge.trim()) delete model.bridge
+      if (model.routing) {
+        const nextRouting = { ...model.routing }
+        if (nextRouting.affinity && !nextRouting.affinity.mode && nextRouting.affinity.max_prefix_bytes == null) {
+          delete nextRouting.affinity
+        }
+        if (Object.keys(nextRouting).length === 0) delete model.routing
+        else model.routing = nextRouting
+      }
       return model
     }),
     tools: d.tools.map(t => { const expose = parseList(t.expose); const tool = { ...t.original, connection_ref: t.connection_ref }; if (expose.length) tool.expose = expose; else delete tool.expose; return tool }),
@@ -176,6 +186,12 @@ export default function AccessPointForm({ initial, saving, serverError, locked, 
   const agents = useQuery({ queryKey: ['agents'], queryFn: listAgents })
   const skillInstances = useQuery({ queryKey: ['ref-skill-instances'], queryFn: () => listInstances('skillsplex') })
 
+  const [resolveTarget, setResolveTarget] = useState('')
+  const [resolvingAgent, setResolvingAgent] = useState(false)
+  const [resolveMessage, setResolveMessage] = useState<string | null>(null)
+  const [resolveError, setResolveError] = useState<string | null>(null)
+  const [canonicalInput, setCanonicalInput] = useState('')
+
   const managedConnections = (connections.data ?? []).filter(c => !!c.spec.execution && Object.keys(c.spec.execution).length > 0)
 
   // The server names the field in details.field (for example models/1/surface_ref); show the
@@ -202,6 +218,42 @@ export default function AccessPointForm({ initial, saving, serverError, locked, 
   const updateModel = (i: number, p: Partial<ModelRow>) => patch({ models: d.models.map((m, j) => (j === i ? { ...m, ...p } : m)) })
   const updateTool = (i: number, p: Partial<ToolRow>) => patch({ tools: d.tools.map((t, j) => (j === i ? { ...t, ...p } : t)) })
   const updateGroup = (i: number, p: Partial<GroupRef>) => patch({ groups: d.groups.map((g, j) => (j === i ? { ...g, ...p } : g)) })
+
+  async function resolveAgentPrincipals(agentId: string) {
+    const clean = agentId.trim()
+    if (!clean) return
+    setResolvingAgent(true)
+    setResolveError(null)
+    setResolveMessage(null)
+    try {
+      const principals = await listAgentCanonicalIdentities(clean)
+      if (principals.length === 0) {
+        setResolveMessage(`No bound canonical principal IDs found for ${clean}. Add a federation binding on Identity first.`)
+        return
+      }
+      const next = Array.from(new Set([...d.agents.filter(a => a !== clean), ...principals]))
+      patch({ agents: next })
+      setResolveMessage(`Resolved ${principals.length} canonical principal ID${principals.length === 1 ? '' : 's'} for ${clean}.`)
+    } catch (err) {
+      setResolveError(describeApiError(err).summary)
+    } finally {
+      setResolvingAgent(false)
+    }
+  }
+
+  function addCanonicalPrincipal() {
+    const clean = canonicalInput.trim()
+    setResolveError(null)
+    setResolveMessage(null)
+    if (!isCanonicalPrincipalId(clean)) {
+      setResolveError('Agent selector must be a canonical principal ID (principal- followed by 64 lowercase hex characters).')
+      return
+    }
+    if (!d.agents.includes(clean)) {
+      patch({ agents: [...d.agents, clean] })
+    }
+    setCanonicalInput('')
+  }
 
 
   const blocker = saving ? undefined
@@ -259,9 +311,79 @@ export default function AccessPointForm({ initial, saving, serverError, locked, 
         </div>
         <div className="space-y-2">
           <p className="text-sm font-medium text-fg">Agents</p>
-          <CheckList legend="Agents" selected={d.agents} onChange={a => patch({ agents: a })} loading={agents.isLoading} error={agents.error}
+          <CheckList
+            legend="Agents"
+            selected={d.agents.filter(a => !isCanonicalPrincipalId(a))}
+            onChange={nextLegacy => patch({ agents: Array.from(new Set([...d.agents.filter(isCanonicalPrincipalId), ...nextLegacy])) })}
+            loading={agents.isLoading}
+            error={agents.error}
             options={(agents.data ?? []).map(a => ({ id: a.client_id, label: a.display_name && a.display_name !== a.client_id ? `${a.display_name} (${a.client_id})` : a.client_id }))}
-            empty="No agents are registered." />
+            empty="No agents are registered."
+          />
+          {d.agents.some(a => !isCanonicalPrincipalId(a)) && (
+            <Notice tone="warning" role="note">
+              Non-canonical agent selector{d.agents.filter(a => !isCanonicalPrincipalId(a)).length === 1 ? '' : 's'} ({d.agents.filter(a => !isCanonicalPrincipalId(a)).join(', ')}) never match at runtime. Resolve canonical <Code>principal-...</Code> IDs below.
+            </Notice>
+          )}
+          <div className="space-y-2 pt-1">
+            {(agents.data?.length ?? 0) > 0 && (
+              <div className="flex flex-wrap items-end gap-2">
+                <Field label="Resolve canonical principal IDs from agent">
+                  {c => (
+                    <select {...c} className={selectClass} value={resolveTarget} onChange={e => setResolveTarget(e.target.value)}>
+                      <option value="">Choose an agent…</option>
+                      {(agents.data ?? []).map(a => (
+                        <option key={a.client_id} value={a.client_id}>
+                          {a.display_name && a.display_name !== a.client_id ? `${a.display_name} (${a.client_id})` : a.client_id}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </Field>
+                <Button
+                  size="sm"
+                  disabled={!resolveTarget || resolvingAgent}
+                  onClick={() => void resolveAgentPrincipals(resolveTarget)}
+                >
+                  {resolvingAgent ? 'Resolving…' : 'Resolve canonical principal IDs'}
+                </Button>
+              </div>
+            )}
+            <div className="flex flex-wrap items-end gap-2">
+              <Field label="Canonical agent principal ID">
+                {c => (
+                  <input
+                    {...c}
+                    className={`${inputClass} font-mono`}
+                    value={canonicalInput}
+                    onChange={e => setCanonicalInput(e.target.value)}
+                    placeholder="principal-0123..."
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                )}
+              </Field>
+              <Button size="sm" onClick={addCanonicalPrincipal}>Add principal selector</Button>
+            </div>
+            {resolveError && <Notice tone="denied" role="alert">{resolveError}</Notice>}
+            {resolveMessage && <Notice tone="unknown" role="status">{resolveMessage}</Notice>}
+            {d.agents.filter(isCanonicalPrincipalId).length > 0 && (
+              <div className="flex flex-wrap gap-2">
+                {d.agents.filter(isCanonicalPrincipalId).map(pid => (
+                  <div key={pid} className="flex items-center gap-1 rounded-md border border-line px-2 py-1 text-xs">
+                    <Code>{pid}</Code>
+                    <Button
+                      size="sm"
+                      aria-label={`Remove canonical principal ${pid}`}
+                      onClick={() => patch({ agents: d.agents.filter(a => a !== pid) })}
+                    >
+                      Remove
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
         <div className="space-y-2">
           <p className="text-sm font-medium text-fg">Client registrations (AND-ed with the identity constraint above)</p>
@@ -278,6 +400,8 @@ export default function AccessPointForm({ initial, saving, serverError, locked, 
         {d.models.map((m, i) => {
           const surf = surfaces.data?.find(x => x.id === m.surface_ref)
           const why = surf && surfaceUnroutableReason(surf.spec.surface)
+          const affinityMode = m.routing?.affinity?.mode ?? ''
+          const affinityBytes = m.routing?.affinity?.max_prefix_bytes
           return (
             <div key={i} role="group" aria-label={`Model ${i + 1}`} className="grid items-end gap-3 sm:grid-cols-4">
               <Field label="Model surface">
@@ -301,6 +425,79 @@ export default function AccessPointForm({ initial, saving, serverError, locked, 
                 {c => <input {...c} aria-invalid={!!rowMsg('models', i, 'name') || undefined} value={m.name} onChange={e => updateModel(i, { name: e.target.value })} className={`${inputClass} font-mono`} />}
               </Field>
               <div><Button aria-label={`Remove model ${i + 1}`} onClick={() => patch({ models: d.models.filter((_, j) => j !== i) })}>Remove</Button></div>
+              <div className="grid gap-3 sm:col-span-4 sm:grid-cols-3">
+                <Field label="Bridge (optional)">
+                  {c => (
+                    <input
+                      {...c}
+                      value={m.bridge ?? ''}
+                      onChange={e => updateModel(i, { bridge: e.target.value })}
+                      placeholder="none"
+                      className={`${inputClass} font-mono`}
+                      autoComplete="off"
+                      spellCheck={false}
+                    />
+                  )}
+                </Field>
+                <Field label="Affinity mode">
+                  {c => (
+                    <select
+                      {...c}
+                      className={selectClass}
+                      value={affinityMode}
+                      onChange={e => {
+                        const nextMode = e.target.value
+                        if (!nextMode) {
+                          const nextRouting = { ...(m.routing ?? {}) }
+                          delete nextRouting.affinity
+                          updateModel(i, { routing: Object.keys(nextRouting).length ? nextRouting : undefined })
+                        } else {
+                          updateModel(i, {
+                            routing: {
+                              ...(m.routing ?? {}),
+                              affinity: { ...(m.routing?.affinity ?? {}), mode: nextMode },
+                            },
+                          })
+                        }
+                      }}
+                    >
+                      <option value="">None</option>
+                      <option value="prefix_hash">prefix_hash</option>
+                    </select>
+                  )}
+                </Field>
+                <Field label="Affinity max prefix bytes (optional)">
+                  {c => (
+                    <input
+                      {...c}
+                      type="number"
+                      min={1}
+                      className={inputClass}
+                      value={affinityBytes ?? ''}
+                      onChange={e => {
+                        const raw = e.target.value.trim()
+                        if (!raw) {
+                          if (!m.routing?.affinity) return
+                          const nextAff = { ...m.routing.affinity }
+                          delete nextAff.max_prefix_bytes
+                          updateModel(i, { routing: { ...m.routing, affinity: nextAff } })
+                        } else {
+                          const parsed = Number(raw)
+                          updateModel(i, {
+                            routing: {
+                              ...(m.routing ?? {}),
+                              affinity: {
+                                mode: m.routing?.affinity?.mode || 'prefix_hash',
+                                ...(Number.isFinite(parsed) && parsed > 0 ? { max_prefix_bytes: parsed } : {}),
+                              },
+                            },
+                          })
+                        }
+                      }}
+                    />
+                  )}
+                </Field>
+              </div>
               {surf && !why && <p className="text-xs text-muted sm:col-span-4">Reachable through: {wiresForProtocol(surf.spec.surface.protocol).map(w => w.label).join(', ')}.</p>}
               {why && <FieldError className="sm:col-span-4" message={`Surface ${m.surface_ref} is unavailable for access points: ${why}. Choose another surface.`} />}
               {hasBackends(m) && <p className="text-xs text-muted sm:col-span-4">Saved routing and backend settings are preserved. Change backends through the CLI or API; the client-facing model name can be edited here.</p>}

@@ -2,7 +2,8 @@ import { Fragment, useRef, useState } from 'react'
 import { metaOf } from '../moduleMeta'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { authenticatedRequest } from '../api/client'
-import { Button, Code, CodeBlock, ConfirmAction, CopyButton, EmptyState, Field, LoadError, Loading, Notice, Page, PageHeader, Panel, Section, Table, Td, Th, textareaClass } from '../components/ui'
+import ClientDestinationsPanel from '../components/ClientDestinationsPanel'
+import { Button, Code, CodeBlock, ConfirmAction, CopyButton, EmptyState, Field, LoadError, Loading, Notice, Page, PageHeader, Panel, Section, Table, Tabs, Td, Th, textareaClass } from '../components/ui'
 
 interface Profile { id: string; name: string; surface: string; modes: string[]; protocols: string[] }
 interface Registration { id: string; profile_id: string; mode: string; protocol: string; principal_binding: string; [key: string]: unknown }
@@ -97,6 +98,7 @@ export default function ClientPlex() {
   const prefill = (profile: Profile) => changeEditor(JSON.stringify(registrationFromProfile(profile), null, 2), '', 0)
   const [confirming, setConfirming] = useState<string | null>(null)
   const tableError = render.error ?? remove.error
+  const [tab, setTab] = useState<'registrations' | 'destinations'>('registrations')
   const startOver = () => changeEditor(JSON.stringify(starter, null, 2), '', 0)
   return (
     <Page>
@@ -105,6 +107,18 @@ export default function ClientPlex() {
         title="ClientPlex"
         description={metaOf('clientplex').description}
       />
+
+      <Tabs
+        label="ClientPlex views"
+        value={tab}
+        onChange={setTab}
+        items={[
+          { id: 'registrations', label: 'Registrations' },
+          { id: 'destinations', label: 'Destinations' },
+        ]}
+      >
+        {tab === 'destinations' ? <ClientDestinationsPanel /> : (
+          <div className="space-y-6">
 
       <Section title="Supported profiles" description="A profile describes a client and the modes and wire protocols it supports. Use one to prefill a registration.">
         {profiles.isPending && <Loading label="Loading profiles" />}
@@ -218,6 +232,9 @@ export default function ClientPlex() {
           )}
         </Section>
       )}
+          </div>
+        )}
+      </Tabs>
     </Page>
   )
 }

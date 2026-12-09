@@ -18,6 +18,7 @@ export interface OverviewUsage {
   tokens_unknown: Record<string, Count> | null
   cost: OverviewCost[] | null
   unknown_cost_records: Count
+  cached_response_records?: Count
   /** Records whose usage_bound is set; counted in `tokens` but not final. Absent when zero. */
   bounded_usage_records?: Count
   lower_bound_records?: Count
@@ -26,6 +27,8 @@ export interface OverviewUsage {
 }
 export interface OverviewUsageGroup { key: Record<string, string>; last_seen?: string | null; usage: OverviewUsage | null }
 
+export type LastSeenState = 'found' | 'not_found' | 'unknown' | string
+
 export interface OverviewSubject {
   kind: SubjectKind
   id: string
@@ -33,6 +36,7 @@ export interface OverviewSubject {
   identity: { source: string; detail: string }
   access_points: string[] | null
   last_seen: string | null
+  last_seen_state?: LastSeenState
   usage: OverviewUsage | null
   known_from: string[] | null
 }
@@ -81,6 +85,7 @@ export interface SubjectDetail {
   quota: { access_points: OverviewAccessPointQuota[] | null; balance: OverviewBalance }
   since: string
   last_seen: string | null
+  last_seen_state?: LastSeenState
   usage: OverviewUsage | null
   usage_by_model: OverviewUsageGroup[] | null
   usage_by_tool: OverviewUsageGroup[] | null
