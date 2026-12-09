@@ -136,8 +136,8 @@ func TestMiddlewareNamesByRouteAndNeverRecordsTheQuery(t *testing.T) {
 		t.Fatalf("spans: %+v", spans)
 	}
 	for _, kv := range spans[0].Attributes {
-		if strings.Contains(kv.Value.Emit(), "sk-planted") || strings.Contains(kv.Value.Emit(), "/ap/one") {
-			t.Fatalf("raw path or query recorded: %s=%s", kv.Key, kv.Value.Emit())
+		if strings.Contains(kv.Value.String(), "sk-planted") || strings.Contains(kv.Value.String(), "/ap/one") {
+			t.Fatalf("raw path or query recorded: %s=%s", kv.Key, kv.Value.String())
 		}
 	}
 }
@@ -146,7 +146,7 @@ func TestExchangeAttributesOmitUnknowns(t *testing.T) {
 	e := Exchange{Plane: usageledger.PlaneLLM, OperationName: OpChat, RequestModel: "m", Status: "ok", Cost: usageledger.UnknownCost(), Usage: &usageledger.Usage{InputTokens: usageledger.Int64(0)}}
 	got := map[string]string{}
 	for _, kv := range e.Attributes() {
-		got[string(kv.Key)] = kv.Value.Emit()
+		got[string(kv.Key)] = kv.Value.String()
 	}
 	if got[AttrGenAIUsageInput] != "0" {
 		t.Fatalf("a reported zero stays zero: %v", got)

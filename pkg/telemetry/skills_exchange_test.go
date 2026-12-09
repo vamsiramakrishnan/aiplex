@@ -32,7 +32,7 @@ func TestSkillsPlaneExchangeSpanAttributesAndMetrics(t *testing.T) {
 	}
 	attrs := map[string]string{}
 	for _, kv := range ex.Attributes() {
-		attrs[string(kv.Key)] = kv.Value.Emit()
+		attrs[string(kv.Key)] = kv.Value.String()
 	}
 	if attrs[AttrPlane] != usageledger.PlaneSkills || attrs[AttrSkillName] != "code-review" || attrs[AttrResourceVersion] != "v2" || attrs[AttrResourceDigest] == "" {
 		t.Fatalf("missing skill attributes: %v", attrs)

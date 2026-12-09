@@ -27,3 +27,7 @@ linters:
           - gocyclo
           - funlen
           - errcheck
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
