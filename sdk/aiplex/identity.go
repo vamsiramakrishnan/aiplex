@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"reflect"
 	"regexp"
+	"time"
 )
 
 // Identity is the verified identity GET /api/v1/iam/whoami reports for the
@@ -22,6 +23,7 @@ import (
 // model (for example trusted_tags or access_levels) are kept in Extra and
 // written back by MarshalJSON, so re-encoding an Identity keeps them.
 type Identity struct {
+	GroupsKnown     *bool    `json:"groups_known,omitempty"`
 	PrincipalID     string   `json:"principal_id"`
 	Subject         string   `json:"subject"`
 	Email           string   `json:"email"`
@@ -49,17 +51,19 @@ type Identity struct {
 // report it. Fields this SDK version does not model (for example platform) are
 // kept in Extra and written back by MarshalJSON.
 type IdentityAccess struct {
-	Identity              Identity `json:"identity"`
-	Roles                 []string `json:"roles"`
-	Scopes                []string `json:"scopes"`
-	GroupScopes           []string `json:"group_scopes,omitempty"`
-	ManualScopes          []string `json:"manual_scopes,omitempty"`
-	MatchedBindings       []string `json:"matched_bindings,omitempty"`
-	ConfigurationRevision int64    `json:"configuration_revision,omitempty"`
-	TenantID              string   `json:"tenant_id,omitempty"`
-	HomeTenant            string   `json:"home_tenant,omitempty"`
-	TenancyMode           string   `json:"tenancy_mode,omitempty"`
-	DeploymentScoped      *bool    `json:"deployment_scoped,omitempty"`
+	Identity               Identity   `json:"identity"`
+	Roles                  []string   `json:"roles"`
+	Scopes                 []string   `json:"scopes"`
+	GroupScopes            []string   `json:"group_scopes,omitempty"`
+	ManualScopes           []string   `json:"manual_scopes,omitempty"`
+	MatchedBindings        []string   `json:"matched_bindings,omitempty"`
+	ConfigurationRevision  int64      `json:"configuration_revision,omitempty"`
+	TenantID               string     `json:"tenant_id,omitempty"`
+	TenantUnresolvedReason string     `json:"tenant_unresolved_reason,omitempty"`
+	HomeTenant             string     `json:"home_tenant,omitempty"`
+	TokenExpiresAt         *time.Time `json:"token_expires_at,omitempty"`
+	TenancyMode            string     `json:"tenancy_mode,omitempty"`
+	DeploymentScoped       *bool      `json:"deployment_scoped,omitempty"`
 	// Extra holds fields this SDK version does not know, as raw JSON.
 	Extra map[string]json.RawMessage `json:"-"`
 }

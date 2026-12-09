@@ -171,3 +171,30 @@ export type { ResourcePage } from "./models.js";
 export type { AccessPointCallerView } from "./models.js";
 export { parseAccessPointCallerView } from "./models.js";
 export { assertCanonicalSpecification } from './wire-guards.js';
+
+export {
+  PLANES,
+  MODULE_PLANES,
+  MARKETPLACE_PLANES,
+  optRevision,
+  reqRevision,
+  type Revision,
+  type Plane,
+  type ModulePlane,
+  type MarketplacePlane,
+  type ProbeStatus,
+  type BudgetWindowStatus,
+  type UsageCompleteness,
+} from "./models.js";
+export {
+  PROVIDER_BUSINESS_AI_CODE,
+  PROVIDER_CLOUD_CODE_PA,
+  toWireBudgetPreview,
+  type PolicyPage,
+  type ToolClientProfile,
+  type ToolSchemaPinPolicy,
+  type ToolProvenance,
+} from "./admin.js";
+export * from "./platform.js";
+export * from "./identity.js";
+export * from "./commerce.js";

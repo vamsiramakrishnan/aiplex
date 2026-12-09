@@ -8,233 +8,43 @@ from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any, Callable, ClassVar, Generic, TypeVar
 
+from ._codec import (
+    Cost,
+    CostTotal,
+    _WireModel,
+    _assert_canonical_spec,
+    _check_wire_keys,
+    _cost_total_list,
+    _decode_err,
+    _dict_list,
+    _dict_str_list,
+    _expect_dict,
+    _expect_list,
+    _int_list,
+    _int_map,
+    _list_field,
+    _map_field,
+    _opt_bool,
+    _opt_dict,
+    _opt_float,
+    _opt_int,
+    _opt_str,
+    _opt_str_or_empty,
+    _opt_timestamp,
+    _parse_cost_fields,
+    _raw_field,
+    _req_int,
+    _req_str,
+    _serialize_timestamp,
+    _serialize_wire_value,
+    _str_dict,
+    _str_list,
+    _str_map,
+    _wire_list,
+    _wire_object,
+)
 from .errors import AiplexError
 from ._wire_shapes import SHAPES
-
-
-def _decode_err(msg: str) -> AiplexError:
-    return AiplexError(msg, code="decode_error", status_code=None)
-
-
-def _expect_dict(val: Any, name: str = "response") -> dict[str, Any]:
-    if not isinstance(val, dict):
-        raise _decode_err(f"{name} must be a JSON object")
-    return val
-
-
-def _expect_list(val: Any, name: str = "response") -> list[Any]:
-    if not isinstance(val, list):
-        raise _decode_err(f"{name} must be a JSON array")
-    return val
-
-
-def _opt_str(obj: dict[str, Any], key: str) -> str | None:
-    val = obj.get(key)
-    if val is None:
-        return None
-    if not isinstance(val, str):
-        raise _decode_err(f"field '{key}' must be a string")
-    return val
-
-
-def _req_str(obj: dict[str, Any], key: str) -> str:
-    val = _opt_str(obj, key)
-    if val is None:
-        raise _decode_err(f"missing required string field '{key}'")
-    return val
-
-
-def _opt_int(obj: dict[str, Any], key: str) -> int | None:
-    val = obj.get(key)
-    if val is None:
-        return None
-    if isinstance(val, bool) or not isinstance(val, int):
-        raise _decode_err(f"field '{key}' must be an integer")
-    return val
-
-
-def _req_int(obj: dict[str, Any], key: str) -> int:
-    val = _opt_int(obj, key)
-    if val is None:
-        raise _decode_err(f"missing required integer field '{key}'")
-    return val
-
-
-def _opt_bool(obj: dict[str, Any], key: str) -> bool | None:
-    val = obj.get(key)
-    if val is None:
-        return None
-    if not isinstance(val, bool):
-        raise _decode_err(f"field '{key}' must be a boolean")
-    return val
-
-
-def _str_map(obj: dict[str, Any], key: str) -> dict[str, str]:
-    val = obj.get(key)
-    if val is None:
-        return {}
-    if not isinstance(val, dict):
-        raise _decode_err(f"field '{key}' must be an object")
-    out: dict[str, str] = {}
-    for k, v in val.items():
-        if not isinstance(k, str) or not isinstance(v, str):
-            raise _decode_err(f"entries of '{key}' must be strings")
-        out[k] = v
-    return out
-
-
-def _opt_float(obj: dict[str, Any], key: str) -> float | None:
-    val = obj.get(key)
-    if val is None:
-        return None
-    if isinstance(val, bool) or not isinstance(val, (int, float)):
-        raise _decode_err(f"field '{key}' must be a number")
-    return float(val)
-
-
-def _opt_dict(obj: dict[str, Any], key: str) -> dict[str, Any] | None:
-    val = obj.get(key)
-    if val is None:
-        return None
-    if not isinstance(val, dict):
-        raise _decode_err(f"field '{key}' must be an object")
-    return dict(val)
-
-
-def _str_list(obj: dict[str, Any], key: str) -> list[str]:
-    val = obj.get(key)
-    if val is None:
-        return []
-    if not isinstance(val, list):
-        raise _decode_err(f"field '{key}' must be a list")
-    out: list[str] = []
-    for item in val:
-        if not isinstance(item, str):
-            raise _decode_err(f"elements of '{key}' must be strings")
-        out.append(item)
-    return out
-
-
-def _dict_list(obj: dict[str, Any], key: str) -> list[dict[str, Any]]:
-    val = obj.get(key)
-    if val is None:
-        return []
-    if not isinstance(val, list):
-        raise _decode_err(f"field '{key}' must be a list")
-    out: list[dict[str, Any]] = []
-    for item in val:
-        if not isinstance(item, dict):
-            raise _decode_err(f"elements of '{key}' must be objects")
-        out.append(dict(item))
-    return out
-
-
-def _str_dict(obj: dict[str, Any], key: str) -> dict[str, str]:
-    val = obj.get(key)
-    if val is None:
-        return {}
-    if not isinstance(val, dict):
-        raise _decode_err(f"field '{key}' must be an object")
-    out: dict[str, str] = {}
-    for k, v in val.items():
-        if not isinstance(k, str) or not isinstance(v, str):
-            raise _decode_err(f"entries of '{key}' must be strings")
-        out[k] = v
-    return out
-
-
-def _int_map(obj: dict[str, Any], key: str) -> dict[str, int]:
-    val = obj.get(key)
-    if val is None:
-        return {}
-    if not isinstance(val, dict):
-        raise _decode_err(f"field '{key}' must be an object")
-    out: dict[str, int] = {}
-    for k, v in val.items():
-        if not isinstance(k, str):
-            raise _decode_err(f"keys of '{key}' must be strings")
-        if v is None:
-            continue
-        if isinstance(v, bool) or not isinstance(v, int):
-            raise _decode_err(f"values of '{key}' must be integers")
-        out[k] = v
-    return out
-
-
-def _parse_cost_fields(
-    d: dict[str, Any]
-) -> tuple[str | None, str | None, int | None, int | None, Decimal | None]:
-    basis = _opt_str(d, "basis")
-    currency = _opt_str(d, "currency")
-    scale = _opt_int(d, "scale")
-    amount_str = _opt_str(d, "amount")
-    amount_dec_str = _opt_str(d, "amount_decimal")
-
-    amount_minor: int | None = None
-    if amount_str is not None:
-        try:
-            amount_minor = int(amount_str, 10)
-        except ValueError as exc:
-            raise _decode_err(f"invalid cost amount '{amount_str}'") from exc
-
-    amount: Decimal | None = None
-    if amount_dec_str is not None:
-        try:
-            amount = Decimal(amount_dec_str)
-        except InvalidOperation as exc:
-            raise _decode_err(f"invalid cost amount_decimal '{amount_dec_str}'") from exc
-    elif amount_str is not None and scale is not None:
-        try:
-            amount = Decimal(amount_str).scaleb(-scale)
-        except InvalidOperation as exc:
-            raise _decode_err(f"invalid cost amount '{amount_str}'") from exc
-
-    if basis == "unknown":
-        return basis, None, None, None, None
-
-    return basis, currency, amount_minor, scale, amount
-
-
-def _check_wire_keys(raw: dict[str, Any], keys: frozenset[str]) -> None:
-    # Go's JSON decoder is case-insensitive. Never forward an alternate
-    # spelling that could collide with a canonical field at the server.
-    for key in raw:
-        if key not in keys and key.casefold() in keys:
-            raise _decode_err(f"field '{key}' must use canonical spelling '{key.casefold()}'")
-
-
-def _assert_canonical_spec(kind: str, value: Any) -> None:
-    def visit(value: Any, shape: dict[str, Any], path: str) -> None:
-        if isinstance(value, list):
-            if "items" in shape:
-                for i, item in enumerate(value):
-                    visit(item, shape["items"], f"{path}[{i}]")
-        elif isinstance(value, dict) and "properties" in shape:
-            properties = shape["properties"]
-            _check_wire_keys(value, frozenset(properties))
-            for key, item in value.items():
-                if key in properties:
-                    visit(item, properties[key], f"{path}.{key}")
-    visit(value, SHAPES[kind], kind)
-
-
-def _wire_object(raw: dict[str, Any], keys: frozenset[str], values: dict[str, Any]) -> dict[str, Any]:
-    """Keep only unknown extensions from raw; explicit typed values always win.
-
-    None clears a formerly populated field. An original JSON null remains null;
-    [] and {} remain explicit empties. Never merge old canonical policy values.
-    """
-    out = {k: copy.deepcopy(v) for k, v in raw.items() if k.casefold() not in keys}
-    for key, value in values.items():
-        if value is not None:
-            out[key] = copy.deepcopy(value)
-        elif key in raw and raw[key] is None:
-            out[key] = None
-    return out
-
-
-def _wire_list(raw: dict[str, Any], key: str, values: list[Any]) -> list[Any] | None:
-    return values if values or (key in raw and raw[key] is not None) else None
 
 
 @dataclass(frozen=True)
@@ -316,12 +126,15 @@ class UsageFilter:
             ("policy_rule", self.policy_rule),
         )
         for name in ("request_id", "client_request_id", "trace_id", "parent_request_id"):
-            if getattr(self, name) == "":
+            val = getattr(self, name)
+            if val is not None and (not isinstance(val, str) or val.strip() == ""):
                 # An empty id would read as "no filter" and match every record.
                 raise ValueError(f"{name} must not be empty; leave it as None to not filter")
         for name, value in str_fields:
-            if value is not None and value != "":
-                params[name] = value
+            if value is not None:
+                cleaned = value.strip() if isinstance(value, str) else value
+                if cleaned != "":
+                    params[name] = cleaned
         if self.batch is not None:
             params["batch"] = "true" if self.batch else "false"
         for key, value in (self.tags or {}).items():
@@ -347,10 +160,13 @@ class Identity:
     email: str | None = None
     display_name: str | None = None
     groups: list[str] = field(default_factory=list)
+    groups_known: bool | None = None
     domain: str | None = None
     provider: str | None = None
     pool_id: str | None = None
     is_workforce: bool | None = None
+    trusted_tags: dict[str, str] = field(default_factory=dict)
+    access_levels: list[str] = field(default_factory=list)
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
     actor_id: str | None = None
     actor_subject: str | None = None
@@ -365,10 +181,13 @@ class Identity:
             email=_opt_str(d, "email"),
             display_name=_opt_str(d, "display_name"),
             groups=_str_list(d, "groups"),
+            groups_known=_opt_bool(d, "groups_known"),
             domain=_opt_str(d, "domain"),
             provider=_opt_str(d, "provider"),
             pool_id=_opt_str(d, "pool_id"),
             is_workforce=_opt_bool(d, "is_workforce"),
+            trusted_tags=_str_dict(d, "trusted_tags"),
+            access_levels=_str_list(d, "access_levels"),
             raw=dict(d),
             actor_id=_opt_str(d, "actor_id"),
             actor_subject=_opt_str(d, "actor_subject"),
@@ -398,9 +217,12 @@ class Whoami:
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
     manual_scopes: list[str] = field(default_factory=list)
     tenant_id: str | None = None
+    tenant_unresolved_reason: str | None = None
     home_tenant: str | None = None
+    token_expires_at: str | None = None
     tenancy_mode: str | None = None
     deployment_scoped: bool | None = None
+    platform: dict[str, Any] | None = None
 
     @classmethod
     def from_wire(cls, data: Any) -> Whoami:
@@ -417,9 +239,12 @@ class Whoami:
             raw=dict(d),
             manual_scopes=_str_list(d, "manual_scopes"),
             tenant_id=_opt_str(d, "tenant_id"),
+            tenant_unresolved_reason=_opt_str(d, "tenant_unresolved_reason"),
             home_tenant=_opt_str(d, "home_tenant"),
+            token_expires_at=_opt_str(d, "token_expires_at"),
             tenancy_mode=_opt_str(d, "tenancy_mode"),
             deployment_scoped=_opt_bool(d, "deployment_scoped"),
+            platform=_opt_dict(d, "platform"),
         )
 
 
@@ -706,6 +531,7 @@ class ConnectConfig:
     models: list[ConnectModel] = field(default_factory=list)
     mcp_url: str | None = None
     mcp_catalog_url: str | None = None
+    skills_url: str | None = None
     auth: dict[str, Any] = field(default_factory=dict)
     snippets: list[ConnectSnippet] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
@@ -733,6 +559,7 @@ class ConnectConfig:
             models=models,
             mcp_url=_opt_str(d, "mcp_url"),
             mcp_catalog_url=_opt_str(d, "mcp_catalog_url"),
+            skills_url=_opt_str(d, "skills_url"),
             auth=auth_val if auth_val is not None else {},
             snippets=snippets,
             notes=_str_list(d, "notes"),
@@ -750,6 +577,18 @@ class UsageCounters:
     cache_write_tokens: int | None = None
     reasoning_tokens: int | None = None
     total_tokens: int | None = None
+    #: Multimodal modality counters; None when absent or unknown.
+    input_text_tokens: int | None = None
+    input_audio_tokens: int | None = None
+    input_image_tokens: int | None = None
+    input_video_tokens: int | None = None
+    output_text_tokens: int | None = None
+    output_audio_tokens: int | None = None
+    output_image_tokens: int | None = None
+    audio_input_milliseconds: int | None = None
+    voice_session_milliseconds: int | None = None
+    video_output_milliseconds: int | None = None
+    generated_images: int | None = None
     #: Parts of cache_write_tokens written with each TTL (subsets, never added
     #: to it): 5m and 1h for Anthropic and Bedrock, 30m and 12h for OpenAI.
     cache_write_5m_tokens: int | None = None
@@ -774,6 +613,17 @@ class UsageCounters:
             cache_write_tokens=_opt_int(d, "cache_write_tokens"),
             reasoning_tokens=_opt_int(d, "reasoning_tokens"),
             total_tokens=_opt_int(d, "total_tokens"),
+            input_text_tokens=_opt_int(d, "input_text_tokens"),
+            input_audio_tokens=_opt_int(d, "input_audio_tokens"),
+            input_image_tokens=_opt_int(d, "input_image_tokens"),
+            input_video_tokens=_opt_int(d, "input_video_tokens"),
+            output_text_tokens=_opt_int(d, "output_text_tokens"),
+            output_audio_tokens=_opt_int(d, "output_audio_tokens"),
+            output_image_tokens=_opt_int(d, "output_image_tokens"),
+            audio_input_milliseconds=_opt_int(d, "audio_input_milliseconds"),
+            voice_session_milliseconds=_opt_int(d, "voice_session_milliseconds"),
+            video_output_milliseconds=_opt_int(d, "video_output_milliseconds"),
+            generated_images=_opt_int(d, "generated_images"),
             cache_write_5m_tokens=_opt_int(d, "cache_write_5m_tokens"),
             cache_write_1h_tokens=_opt_int(d, "cache_write_1h_tokens"),
             cache_write_30m_tokens=_opt_int(d, "cache_write_30m_tokens"),
@@ -783,75 +633,6 @@ class UsageCounters:
             tool_duration_milliseconds=_opt_int(d, "tool_duration_milliseconds"),
             raw=dict(d),
         )
-
-
-@dataclass(frozen=True)
-class Cost:
-    """Fixed-point monetary cost of a usage record."""
-
-    basis: str | None = None
-    currency: str | None = None
-    amount_minor: int | None = None
-    scale: int | None = None
-    amount: Decimal | None = None
-    #: Unrounded amount in minor units as a fraction ("37/4"); only when amount was rounded up.
-    exact: str | None = None
-    #: The price an estimate used.
-    price_id: str | None = None
-    #: Set when the cost was unknown at write time and priced afterwards.
-    backfilled_at: str | None = None
-    raw: dict[str, Any] = field(default_factory=dict, repr=False)
-
-    @classmethod
-    def from_wire(cls, data: Any) -> Cost:
-        d = _expect_dict(data, "cost")
-        basis, currency, amount_minor, scale, amount = _parse_cost_fields(d)
-        return cls(
-            basis=basis,
-            currency=currency,
-            amount_minor=amount_minor,
-            scale=scale,
-            amount=amount,
-            exact=_opt_str(d, "exact") if basis != "unknown" else None,
-            price_id=_opt_str(d, "price_id") if basis != "unknown" else None,
-            backfilled_at=_opt_str(d, "backfilled_at") if basis != "unknown" else None,
-            raw=dict(d),
-        )
-
-
-@dataclass(frozen=True)
-class CostTotal:
-    """Aggregated fixed-point monetary cost across records."""
-
-    currency: str | None = None
-    basis: str | None = None
-    amount_minor: int | None = None
-    scale: int | None = None
-    amount: Decimal | None = None
-    records: int | None = None
-    raw: dict[str, Any] = field(default_factory=dict, repr=False)
-
-    @classmethod
-    def from_wire(cls, data: Any) -> CostTotal:
-        d = _expect_dict(data, "cost_total")
-        basis, currency, amount_minor, scale, amount = _parse_cost_fields(d)
-        return cls(
-            currency=currency,
-            basis=basis,
-            amount_minor=amount_minor,
-            scale=scale,
-            amount=amount,
-            records=_opt_int(d, "records"),
-            raw=dict(d),
-        )
-
-
-def _cost_total_list(obj: dict[str, Any], key: str = "cost") -> list[CostTotal]:
-    val = obj.get(key)
-    if val is None:
-        return []
-    items = _expect_list(val, key)
-    return [CostTotal.from_wire(item) for item in items]
 
 
 @dataclass(frozen=True)
@@ -1156,21 +937,40 @@ class UsageSummaryGroup:
     """Single grouped bucket in a usage summary response."""
 
     key: dict[str, str | None] = field(default_factory=dict)
+    labels: dict[str, str] = field(default_factory=dict)
+    bucket_start: str | None = None
     records: int | None = None
     requests: int | None = None
     errors: int | None = None
     denied: int | None = None
     unknown_status: int | None = None
+    distinct_principals: int | None = None
+    distinct_workforce_users: int | None = None
+    distinct_actors: int | None = None
+    distinct_groups: int | None = None
+    success_rate: float | None = None
+    p50_latency_ms: int | None = None
+    p95_latency_ms: int | None = None
     unknown_usage_records: int | None = None
+    bounded_usage_records: int | None = None
+    lower_bound_records: int | None = None
+    ambiguous_usage_records: int | None = None
+    partial_usage_records: int | None = None
     unknown_cost_records: int | None = None
     tokens: dict[str, int] = field(default_factory=dict)
     tokens_unknown: dict[str, int] = field(default_factory=dict)
+    modality_tokens: dict[str, Any] = field(default_factory=dict)
+    units: dict[str, Any] = field(default_factory=dict)
+    unit_records: dict[str, Any] = field(default_factory=dict)
     cost: list[CostTotal] = field(default_factory=list)
     #: Present when the summary asked for feedback.
     feedback: FeedbackTotals | None = None
+    batch_records: int | None = None
     #: Answers served from the response cache (cost basis "cached"); not
     #: provider usage and not unknown cost.
     cached_response_records: int | None = None
+    cache_hit_ratio: float | None = None
+    uncached_input_tokens: int | None = None
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
 
     @classmethod
@@ -1193,18 +993,37 @@ class UsageSummaryGroup:
                     raise _decode_err(f"group key '{k}' must be string or null")
         return cls(
             key=key_map,
+            labels=_str_dict(d, "labels"),
+            bucket_start=_opt_str(d, "bucket_start"),
             records=_opt_int(d, "records"),
             requests=_opt_int(d, "requests"),
             errors=_opt_int(d, "errors"),
             denied=_opt_int(d, "denied"),
             unknown_status=_opt_int(d, "unknown_status"),
+            distinct_principals=_opt_int(d, "distinct_principals"),
+            distinct_workforce_users=_opt_int(d, "distinct_workforce_users"),
+            distinct_actors=_opt_int(d, "distinct_actors"),
+            distinct_groups=_opt_int(d, "distinct_groups"),
+            success_rate=_opt_float(d, "success_rate"),
+            p50_latency_ms=_opt_int(d, "p50_latency_ms"),
+            p95_latency_ms=_opt_int(d, "p95_latency_ms"),
             unknown_usage_records=_opt_int(d, "unknown_usage_records"),
+            bounded_usage_records=_opt_int(d, "bounded_usage_records"),
+            lower_bound_records=_opt_int(d, "lower_bound_records"),
+            ambiguous_usage_records=_opt_int(d, "ambiguous_usage_records"),
+            partial_usage_records=_opt_int(d, "partial_usage_records"),
             unknown_cost_records=_opt_int(d, "unknown_cost_records"),
             tokens=_int_map(d, "tokens"),
             tokens_unknown=_int_map(d, "tokens_unknown"),
+            modality_tokens=_opt_dict(d, "modality_tokens") or {},
+            units=_opt_dict(d, "units") or {},
+            unit_records=_opt_dict(d, "unit_records") or {},
             cost=_cost_total_list(d, "cost"),
             feedback=FeedbackTotals.from_wire(d["feedback"]) if d.get("feedback") is not None else None,
+            batch_records=_opt_int(d, "batch_records"),
             cached_response_records=_opt_int(d, "cached_response_records"),
+            cache_hit_ratio=_opt_float(d, "cache_hit_ratio"),
+            uncached_input_tokens=_opt_int(d, "uncached_input_tokens"),
             raw=dict(d),
         )
 
@@ -1214,9 +1033,11 @@ class UsageSummary:
     """Aggregated usage summary across matching ledger records."""
 
     group_by: list[str] = field(default_factory=list)
+    bucket: str | None = None
     groups: list[UsageSummaryGroup] = field(default_factory=list)
     records_scanned: int | None = None
     truncated: bool | None = None
+    completeness: dict[str, Any] | None = None
     #: True when managed and reported records are separate groups.
     source_split: bool | None = None
     #: Reported records left out because they describe a request that has a
@@ -1239,12 +1060,14 @@ class UsageSummary:
                 groups.append(UsageSummaryGroup.from_wire(item))
         return cls(
             group_by=_str_list(d, "group_by"),
+            bucket=_opt_str(d, "bucket"),
             groups=groups,
             records_scanned=_opt_int(d, "records_scanned"),
             records_examined=_opt_int(d, "records_examined"),
             pages_read=_opt_int(d, "pages_read"),
             scan_limit_reason=_opt_str(d, "scan_limit_reason"),
             truncated=_opt_bool(d, "truncated"),
+            completeness=_opt_dict(d, "completeness"),
             source_split=_opt_bool(d, "source_split"),
             excluded_correlated_reported=_opt_int(d, "excluded_correlated_reported"),
             notes=_str_list(d, "notes"),
@@ -1264,6 +1087,10 @@ class UsageTotals:
     tokens_unknown: dict[str, int] = field(default_factory=dict)
     cost: list[CostTotal] = field(default_factory=list)
     unknown_cost_records: int | None = None
+    bounded_usage_records: int | None = None
+    lower_bound_records: int | None = None
+    ambiguous_usage_records: int | None = None
+    partial_usage_records: int | None = None
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
 
     @classmethod
@@ -1278,6 +1105,10 @@ class UsageTotals:
             tokens_unknown=_int_map(d, "tokens_unknown"),
             cost=_cost_total_list(d, "cost"),
             unknown_cost_records=_opt_int(d, "unknown_cost_records"),
+            bounded_usage_records=_opt_int(d, "bounded_usage_records"),
+            lower_bound_records=_opt_int(d, "lower_bound_records"),
+            ambiguous_usage_records=_opt_int(d, "ambiguous_usage_records"),
+            partial_usage_records=_opt_int(d, "partial_usage_records"),
             raw=dict(d),
         )
 
@@ -1479,6 +1310,11 @@ class ToolConnection:
     tenant_id: str | None = None
     kind: str | None = None
     resource_url: str | None = None
+    issuer: str | None = None
+    client_registration_ref: str | None = None
+    client: ToolClientProfile | None = None
+    network_profile_ref: str | None = None
+    schema_pin: ToolSchemaPinPolicy | None = None
     auth_type: str | None = None
     allowed_tools: list[str] = field(default_factory=list)
     #: The full typed specification; None when the record carries no spec.
@@ -1491,14 +1327,21 @@ class ToolConnection:
         rec_id = _req_str(d, "id")
         rev = _req_int(d, "revision")
         spec = _opt_dict(d, "spec") or {}
-        auth = _opt_dict(spec, "auth") or {}
-        execution = _opt_dict(spec, "execution") or {}
+        auth = _opt_dict(spec, "auth") or _opt_dict(d, "auth") or {}
+        execution = _opt_dict(spec, "execution") or _opt_dict(d, "execution") or {}
+        client_raw = d.get("client") if d.get("client") is not None else spec.get("client")
+        schema_pin_raw = d.get("schema_pin") if d.get("schema_pin") is not None else spec.get("schema_pin")
         return cls(
             id=rec_id,
             revision=rev,
             tenant_id=_opt_str(d, "tenant_id"),
             kind=_opt_str(d, "kind"),
-            resource_url=_opt_str(spec, "resource_url"),
+            resource_url=_opt_str(d, "resource_url") or _opt_str(spec, "resource_url"),
+            issuer=_opt_str(d, "issuer") or _opt_str(spec, "issuer"),
+            client_registration_ref=_opt_str(d, "client_registration_ref") or _opt_str(spec, "client_registration_ref"),
+            client=ToolClientProfile.from_wire(client_raw) if client_raw is not None else None,
+            network_profile_ref=_opt_str(d, "network_profile_ref") or _opt_str(spec, "network_profile_ref"),
+            schema_pin=ToolSchemaPinPolicy.from_wire(schema_pin_raw) if schema_pin_raw is not None else None,
             auth_type=_opt_str(auth, "type"),
             allowed_tools=_str_list(execution, "allowed_tools"),
             spec=ToolConnectionSpec.from_wire(spec) if d.get("spec") is not None else None,
@@ -1513,6 +1356,7 @@ class OverviewAccessPointSummary:
     id: str
     display_name: str | None = None
     caller_kinds: list[str] = field(default_factory=list)
+    qos_class: str | None = None
     counts: dict[str, int] = field(default_factory=dict)
     quota_coverage_state: str | None = None
     quota_coverage_detail: str | None = None
@@ -1526,6 +1370,7 @@ class OverviewAccessPointSummary:
             id=_req_str(d, "id"),
             display_name=_opt_str(d, "display_name"),
             caller_kinds=_str_list(d, "caller_kinds"),
+            qos_class=_opt_str(d, "qos_class"),
             counts=_int_map(d, "counts"),
             quota_coverage_state=_opt_str(qc, "state"),
             quota_coverage_detail=_opt_str(qc, "detail"),
@@ -1539,6 +1384,7 @@ class OverviewAccessPointPage:
 
     access_points: list[OverviewAccessPointSummary] = field(default_factory=list)
     next_cursor: str | None = None
+    skipped_invalid: int | None = None
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
 
     @classmethod
@@ -1555,6 +1401,7 @@ class OverviewAccessPointPage:
         return cls(
             access_points=aps,
             next_cursor=next_cursor,
+            skipped_invalid=_opt_int(d, "skipped_invalid"),
             raw=dict(d),
         )
 
@@ -1567,9 +1414,16 @@ class OverviewAccessPointDetail:
     display_name: str | None = None
     revision: int | None = None
     since: str | None = None
+    callers: dict[str, Any] | None = None
+    resources: dict[str, Any] | None = None
+    qos: dict[str, Any] | None = None
+    quota: dict[str, Any] | None = None
+    balance: dict[str, Any] | None = None
+    budgets: dict[str, Any] | None = None
     usage_available: bool | None = None
     usage_truncated: bool | None = None
     usage: UsageTotals | None = None
+    notes: list[str] = field(default_factory=list)
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
 
     @classmethod
@@ -1593,9 +1447,16 @@ class OverviewAccessPointDetail:
             display_name=display_name,
             revision=_opt_int(d, "revision"),
             since=_opt_str(d, "since"),
+            callers=_opt_dict(d, "callers"),
+            resources=_opt_dict(d, "resources"),
+            qos=_opt_dict(d, "qos"),
+            quota=_opt_dict(d, "quota"),
+            balance=_opt_dict(d, "balance"),
+            budgets=_opt_dict(d, "budgets"),
             usage_available=usage_available,
             usage_truncated=usage_truncated,
             usage=usage_totals,
+            notes=_str_list(d, "notes"),
             raw=dict(d),
         )
 
@@ -1610,6 +1471,7 @@ class OverviewSubject:
     identity: dict[str, Any] | None = None
     access_points: list[str] = field(default_factory=list)
     last_seen: str | None = None
+    last_seen_state: str | None = None
     known_from: list[str] = field(default_factory=list)
     usage: UsageTotals | None = None
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
@@ -1626,6 +1488,7 @@ class OverviewSubject:
             identity=_opt_dict(d, "identity"),
             access_points=_str_list(d, "access_points"),
             last_seen=_opt_str(d, "last_seen"),
+            last_seen_state=_opt_str(d, "last_seen_state"),
             known_from=_str_list(d, "known_from"),
             usage=usage,
             raw=dict(d),
@@ -1676,11 +1539,21 @@ class OverviewSubjectDetail:
 
     kind: str | None = None
     id: str | None = None
+    display_name: str | None = None
     identity: dict[str, Any] | None = None
+    aliases: list[str] = field(default_factory=list)
+    identity_bindings: list[dict[str, Any]] = field(default_factory=list)
+    user_identity_providers: list[dict[str, Any]] = field(default_factory=list)
     access_points: list[dict[str, Any]] = field(default_factory=list)
+    access: dict[str, Any] | None = None
+    quota: dict[str, Any] | None = None
+    budgets: dict[str, Any] | None = None
     since: str | None = None
     last_seen: str | None = None
+    last_seen_state: str | None = None
     usage: UsageTotals | None = None
+    usage_by_model: list[dict[str, Any]] = field(default_factory=list)
+    usage_by_tool: list[dict[str, Any]] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     known_from: list[str] = field(default_factory=list)
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
@@ -1693,11 +1566,21 @@ class OverviewSubjectDetail:
         return cls(
             kind=_opt_str(d, "kind"),
             id=_opt_str(d, "id"),
+            display_name=_opt_str(d, "display_name"),
             identity=_opt_dict(d, "identity"),
+            aliases=_str_list(d, "aliases"),
+            identity_bindings=_dict_list(d, "identity_bindings"),
+            user_identity_providers=_dict_list(d, "user_identity_providers"),
             access_points=_dict_list(d, "access_points"),
+            access=_opt_dict(d, "access"),
+            quota=_opt_dict(d, "quota"),
+            budgets=_opt_dict(d, "budgets"),
             since=_opt_str(d, "since"),
             last_seen=_opt_str(d, "last_seen"),
+            last_seen_state=_opt_str(d, "last_seen_state"),
             usage=usage,
+            usage_by_model=_dict_list(d, "usage_by_model"),
+            usage_by_tool=_dict_list(d, "usage_by_tool"),
             notes=_str_list(d, "notes"),
             known_from=_str_list(d, "known_from"),
             raw=dict(d),
@@ -1720,11 +1603,22 @@ class BudgetStatus:
     over_limit: bool = False
     window_start: str | None = None
     window_end: str | None = None
+    windows: list[dict[str, Any]] = field(default_factory=list)
+    partition: str | None = None
+    scope_key: str | None = None
+    include_tool_calls: bool | None = None
+    include_agent_calls: bool | None = None
+    include_skill_calls: bool | None = None
+    override_group: str | None = None
+    precedence: int | None = None
     #: Operator-only; None for a member. Never zero when not reported.
     unknown_cost_requests: int | None = None
+    on_unknown_cost: str | None = None
+    thresholds: list[int] = field(default_factory=list)
     threshold_events: list[dict[str, Any]] = field(default_factory=list)
     children: list[dict[str, Any]] = field(default_factory=list)
     top_spenders: list[dict[str, Any]] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
     raw: dict[str, Any] = field(default_factory=dict, repr=False)
 
     @classmethod
@@ -1757,10 +1651,21 @@ class BudgetStatus:
             over_limit=bool(_opt_bool(d, "over_limit")),
             window_start=_opt_str(window, "start"),
             window_end=_opt_str(window, "end"),
+            windows=dicts("windows"),
+            partition=_opt_str(d, "partition"),
+            scope_key=_opt_str(d, "scope_key"),
+            include_tool_calls=_opt_bool(d, "include_tool_calls"),
+            include_agent_calls=_opt_bool(d, "include_agent_calls"),
+            include_skill_calls=_opt_bool(d, "include_skill_calls"),
+            override_group=_opt_str(d, "override_group"),
+            precedence=_opt_int(d, "precedence"),
             unknown_cost_requests=_opt_int(d, "unknown_cost_requests"),
+            on_unknown_cost=_opt_str(d, "on_unknown_cost"),
+            thresholds=_int_list(d, "thresholds"),
             threshold_events=dicts("threshold_events"),
             children=dicts("children"),
             top_spenders=dicts("top_spenders"),
+            notes=_str_list(d, "notes"),
             raw=dict(d),
         )
 
@@ -1775,167 +1680,6 @@ class BudgetStatus:
 # does not model. A member the server did not send is None (or an empty list),
 # never zero or false.
 # ---------------------------------------------------------------------------
-
-
-def _int_list(obj: dict[str, Any], key: str) -> list[int]:
-    val = obj.get(key)
-    if val is None:
-        return []
-    if not isinstance(val, list):
-        raise _decode_err(f"field '{key}' must be a list")
-    out: list[int] = []
-    for item in val:
-        if isinstance(item, bool) or not isinstance(item, int):
-            raise _decode_err(f"elements of '{key}' must be integers")
-        out.append(item)
-    return out
-
-
-def _opt_str_or_empty(obj: dict[str, Any], key: str) -> str:
-    val = _opt_str(obj, key)
-    return "" if val is None else val
-
-
-def _dict_str_list(obj: dict[str, Any], key: str) -> dict[str, list[str]]:
-    val = obj.get(key)
-    if val is None:
-        return {}
-    if not isinstance(val, dict):
-        raise _decode_err(f"field '{key}' must be an object")
-    out: dict[str, list[str]] = {}
-    for k, v in val.items():
-        if not isinstance(k, str):
-            raise _decode_err(f"keys of '{key}' must be strings")
-        if v is None:
-            out[k] = []
-            continue
-        if not isinstance(v, list):
-            raise _decode_err(f"values of '{key}' must be lists")
-        items: list[str] = []
-        for item in v:
-            if not isinstance(item, str):
-                raise _decode_err(f"elements of '{key}.{k}' must be strings")
-            items.append(item)
-        out[k] = items
-    return out
-
-
-def _opt_timestamp(obj: dict[str, Any], key: str) -> str | None:
-    return _opt_str(obj, key)
-
-
-def _serialize_timestamp(value: Any) -> str:
-    if isinstance(value, str):
-        return value
-    if isinstance(value, datetime):
-        dt = value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
-        return dt.isoformat().replace("+00:00", "Z")
-    raise ValueError("timestamp must be an ISO-8601 string or datetime")
-
-
-def _serialize_wire_value(val: Any) -> Any:
-    if hasattr(val, "to_wire"):
-        return val.to_wire()
-    if isinstance(val, datetime):
-        return _serialize_timestamp(val)
-    if isinstance(val, dict):
-        return {k: _serialize_wire_value(v) for k, v in val.items()}
-    if isinstance(val, list):
-        return [_serialize_wire_value(item) for item in val]
-    return copy.deepcopy(val)
-
-
-_SCALAR_PARSERS: dict[str, Any] = {
-    "str": _opt_str,
-    "str_or_empty": _opt_str_or_empty,
-    "int": _opt_int,
-    "float": _opt_float,
-    "bool": _opt_bool,
-    "strs": _str_list,
-    "ints": _int_list,
-    "dicts": _dict_list,
-    "dict": _opt_dict,
-    "str_map": _str_map,
-    "dict_str_list": _dict_str_list,
-    "optional_timestamp": _opt_timestamp,
-}
-
-_LIST_KINDS = frozenset({"strs", "ints", "dicts"})
-_MAP_KINDS = frozenset({"str_map", "dict_str_list"})
-
-
-def _parse_member(d: dict[str, Any], wire: str, kind: Any) -> Any:
-    if isinstance(kind, str):
-        return _SCALAR_PARSERS[kind](d, wire)
-    if isinstance(kind, list):
-        raw = d.get(wire)
-        if raw is None:
-            return []
-        return [kind[0].from_wire(x) for x in _expect_list(raw, wire)]
-    raw = d.get(wire)
-    return None if raw is None else kind.from_wire(raw)
-
-
-class _WireModel:
-    """Table-driven wire (de)serialisation for specification dataclasses."""
-
-    #: attribute -> (wire name, kind). kind is a scalar name, a model class, or
-    #: a one-element list holding a model class.
-    _FIELDS: ClassVar[dict[str, tuple[str, Any]]] = {}
-    #: Attributes written even when empty (required lists).
-    _ALWAYS: ClassVar[frozenset[str]] = frozenset()
-    _PRESERVE_WIRE_EMPTY: ClassVar[bool] = False
-
-    @classmethod
-    def from_wire(cls, data: Any) -> Any:
-        d = _expect_dict(data, cls.__name__)
-        if cls.__name__ == "Budget":
-            _assert_canonical_spec("Budget", d)
-        _check_wire_keys(d, frozenset(wire for wire, _ in cls._FIELDS.values()))
-        kwargs = {attr: _parse_member(d, wire, kind) for attr, (wire, kind) in cls._FIELDS.items()}
-        if cls._PRESERVE_WIRE_EMPTY:
-            for attr, (wire, _) in cls._FIELDS.items():
-                if wire in d and d[wire] is None:
-                    kwargs[attr] = None
-        return cls(raw=copy.deepcopy(d), **kwargs)  # type: ignore[call-arg]
-
-    def to_wire(self) -> dict[str, Any]:
-        known = {wire for wire, _ in self._FIELDS.values()}
-        raw: dict[str, Any] = getattr(self, "raw", {})
-        out: dict[str, Any] = {k: copy.deepcopy(v) for k, v in raw.items() if k.casefold() not in known}
-        for attr, (wire, kind) in self._FIELDS.items():
-            value = getattr(self, attr)
-            preserve_empty = self._PRESERVE_WIRE_EMPTY and wire in raw and value is not None
-            if self._PRESERVE_WIRE_EMPTY and value is None and wire in raw and raw[wire] is None:
-                out[wire] = None
-            if isinstance(kind, list):
-                if value or attr in self._ALWAYS or preserve_empty:
-                    out[wire] = [x.to_wire() for x in value or []]
-            elif isinstance(kind, str):
-                if kind in _LIST_KINDS:
-                    if value or attr in self._ALWAYS or preserve_empty:
-                        out[wire] = copy.deepcopy(list(value or []))
-                elif kind in _MAP_KINDS:
-                    if value or attr in self._ALWAYS or preserve_empty:
-                        out[wire] = copy.deepcopy(dict(value or {}))
-                elif kind == "optional_timestamp":
-                    if value is not None:
-                        out[wire] = _serialize_timestamp(value)
-                elif value is not None:
-                    out[wire] = copy.deepcopy(value)
-            elif value is not None:
-                out[wire] = value.to_wire()
-        if type(self).__name__ == "Budget":
-            _assert_canonical_spec("Budget", out)
-        return out
-
-
-def _raw_field() -> Any:
-    return field(default_factory=dict, repr=False, compare=False)
-
-
-def _list_field() -> Any:
-    return field(default_factory=list)
 
 
 # ---- budgets ----
@@ -2104,12 +1848,14 @@ class BudgetPreviewSubject(_WireModel):
 
     principal: str | None = None
     groups: list[GroupRef] = field(default_factory=list)
+    actor_groups: list[GroupRef] = field(default_factory=list)
     agent: str | None = None
     client: str | None = None
     raw: dict[str, Any] = _raw_field()
     _FIELDS = {
         "principal": ("principal", "str"),
         "groups": ("groups", [GroupRef]),
+        "actor_groups": ("actor_groups", [GroupRef]),
         "agent": ("agent", "str"),
         "client": ("client", "str"),
     }
@@ -2122,6 +1868,8 @@ class BudgetPreviewRequest(_WireModel):
     subject: BudgetPreviewSubject = field(default_factory=BudgetPreviewSubject)
     access_point: str | None = None
     plane: str | None = None
+    provider: str | None = None
+    model: str | None = None
     #: A specification validated as if saved and included in the answer; never stored.
     draft: Budget | None = None
     raw: dict[str, Any] = _raw_field()
@@ -2129,6 +1877,8 @@ class BudgetPreviewRequest(_WireModel):
         "subject": ("subject", BudgetPreviewSubject),
         "access_point": ("access_point", "str"),
         "plane": ("plane", "str"),
+        "provider": ("provider", "str"),
+        "model": ("model", "str"),
         "draft": ("draft", Budget),
     }
 
@@ -2147,6 +1897,13 @@ class BudgetPreviewDraw(_WireModel):
     currency: str | None = None
     limit: str | None = None
     window: BudgetWindow | None = None
+    windows: list[BudgetWindowSpec] = field(default_factory=list)
+    partition: str | None = None
+    override_group: str | None = None
+    precedence: int | None = None
+    include_tool_calls: bool | None = None
+    include_agent_calls: bool | None = None
+    include_skill_calls: bool | None = None
     draft: bool | None = None
     raw: dict[str, Any] = _raw_field()
     _FIELDS = {
@@ -2160,6 +1917,13 @@ class BudgetPreviewDraw(_WireModel):
         "currency": ("currency", "str"),
         "limit": ("limit", "str"),
         "window": ("window", BudgetWindow),
+        "windows": ("windows", [BudgetWindowSpec]),
+        "partition": ("partition", "str"),
+        "override_group": ("override_group", "str"),
+        "precedence": ("precedence", "int"),
+        "include_tool_calls": ("include_tool_calls", "bool"),
+        "include_agent_calls": ("include_agent_calls", "bool"),
+        "include_skill_calls": ("include_skill_calls", "bool"),
         "draft": ("draft", "bool"),
     }
 
@@ -2590,25 +2354,80 @@ class ToolProvenance(_WireModel):
 
 
 @dataclass(frozen=True)
+class ToolClientProfile(_WireModel):
+    """OAuth/OIDC client registration profile for an MCP tool connection."""
+
+    id: str | None = None
+    name: str | None = None
+    redirect_uris: list[str] = _list_field()
+    application_type: str | None = None
+    metadata_url: str | None = None
+    scopes: list[str] = _list_field()
+    refresh_tokens: bool | None = None
+    raw: dict[str, Any] = _raw_field()
+    _FIELDS = {
+        "id": ("id", "str"),
+        "name": ("name", "str"),
+        "redirect_uris": ("redirect_uris", "strs"),
+        "application_type": ("application_type", "str"),
+        "metadata_url": ("metadata_url", "str"),
+        "scopes": ("scopes", "strs"),
+        "refresh_tokens": ("refresh_tokens", "bool"),
+    }
+
+
+@dataclass(frozen=True)
+class ToolSchemaPinPolicy(_WireModel):
+    """Schema pinning policy on a tool connection (advisory or enforce)."""
+
+    mode: str | None = None
+    pins: dict[str, Any] | None = None
+    raw: dict[str, Any] = _raw_field()
+    _FIELDS = {"mode": ("mode", "str"), "pins": ("pins", "dict")}
+
+
+@dataclass(frozen=True)
 class ToolConnectionSpec(_WireModel):
     """Specification of a tool connection. Fields this SDK does not model are
     kept from a read and written back unchanged."""
 
     id: str | None = None
     resource_url: str | None = None
+    issuer: str | None = None
+    client_registration_ref: str | None = None
+    client: ToolClientProfile | None = None
+    network_profile_ref: str | None = None
     execution: ToolExecution | None = None
     auth: ToolAuth | None = None
     tools: ToolPolicy | None = None
+    schema_pin: ToolSchemaPinPolicy | None = None
     provenance: ToolProvenance | None = None
     raw: dict[str, Any] = _raw_field()
     _FIELDS = {
         "id": ("id", "str"),
         "resource_url": ("resource_url", "str"),
+        "issuer": ("issuer", "str"),
+        "client_registration_ref": ("client_registration_ref", "str"),
+        "client": ("client", ToolClientProfile),
+        "network_profile_ref": ("network_profile_ref", "str"),
         "execution": ("execution", ToolExecution),
         "auth": ("auth", ToolAuth),
         "tools": ("tools", ToolPolicy),
+        "schema_pin": ("schema_pin", ToolSchemaPinPolicy),
         "provenance": ("provenance", ToolProvenance),
     }
+
+
+@dataclass(frozen=True)
+class ToolConnectionChange:
+    """Partial change descriptor for ``Client.update_tool_connection``."""
+
+    auth: ToolAuth | dict[str, Any] | None = None
+    clear_auth: bool = False
+    tools: ToolPolicy | dict[str, Any] | None = None
+    clear_tools: bool = False
+    schema_pin: ToolSchemaPinPolicy | dict[str, Any] | None = None
+    clear_schema_pin: bool = False
 
 
 # ---- request-hook policies ----
@@ -2931,7 +2750,8 @@ class ResourcePage(Generic[_RecordT]):
     @classmethod
     def from_wire(cls, data: Any, parse_record: Callable[[Any], _RecordT]) -> ResourcePage[_RecordT]:
         d = _expect_dict(data, "resource_page")
-        records = _expect_list(d.get("records"), "records")
+        recs_raw = d.get("records")
+        records = [] if recs_raw is None else _expect_list(recs_raw, "records")
         return cls(records=[parse_record(x) for x in records], next_cursor=_opt_str(d, "next_cursor") or None, scanned=_opt_int(d, "scanned"))
 
 
@@ -2946,7 +2766,7 @@ class AccessPointCallerView:
     def from_wire(cls, data: Any) -> AccessPointCallerView:
         d = _expect_dict(data, "access_point_view")
         spec = _opt_dict(d, "spec")
-        if spec is None:
+        if spec is None and d.get("endpoints") is not None:
             _expect_list(d.get("endpoints"), "endpoints")
         endpoints = _dict_list(d, "endpoints")
         for endpoint in endpoints:
@@ -3393,3 +3213,187 @@ class AccessPolicyTestRequest:
         else:
             raise ValueError("policy must be an AccessPolicy, dict, or None")
         return _wire_object(self.raw, self._KEYS, {"input": inp, "policy": pol})
+
+
+from ._models_wave4 import (  # noqa: E402,F401
+    HEADER_CLIENT_REQUEST_ID,
+    HEADER_TAGS,
+    TAG_BY_BRANCH,
+    TAG_BY_DAG,
+    TAG_BY_HARNESS,
+    TAG_BY_SKILLS,
+    TAG_BY_SKILL_SET,
+    TAG_BY_TENANT,
+    TAG_BY_TURN,
+    TAG_SJ_RUN,
+    A2AGatewayRPCError,
+    A2AGatewayRPCResponse,
+    AccessPointAgentsDiscovery,
+    AgentBindingRequest,
+    AgentConnectionSharesResult,
+    AgentDelegationPin,
+    AgentDelegationSpec,
+    AgentIdentityPlan,
+    AgentIdentityPreset,
+    AgentIdentityPresetCatalog,
+    AgentSkillPin,
+    AgentVerifyResponse,
+    AlertDeliveryResult,
+    AlertEventCatalog,
+    AlertWebhookRecord,
+    AlertWebhookSpec,
+    AuditEvent,
+    AuditExportResult,
+    AuditExportTrailer,
+    AuditPage,
+    BindingView,
+    BudgetAdjustment,
+    BudgetAdjustmentEntry,
+    BudgetAdjustmentRecord,
+    BudgetTopUpRequest,
+    ChildInvocation,
+    ConnectionTool,
+    CreateSharedAgentInput,
+    CreateSharedSkillInput,
+    CurrentTenantResponse,
+    DashboardStats,
+    Delegation,
+    DelegationChain,
+    DelegationsPage,
+    DelegationStatus,
+    EgressDecision,
+    EgressEvaluateRequest,
+    EgressEvaluateResponse,
+    EgressSettleRequest,
+    EgressSettleResponse,
+    EgressWireFormat,
+    EnvoyLiteArtifact,
+    EnvoyLiteBundle,
+    EnvoyLiteRequest,
+    ExecutionEvent,
+    ExecutionRun,
+    FleetBundle,
+    FleetContentPolicy,
+    FleetDecisionRequest,
+    FleetDecisionResult,
+    FleetDevice,
+    FleetDeviceDetail,
+    FleetDevicePage,
+    FleetDeviceRecord,
+    FleetDeviceUpdate,
+    FleetEnrollRequest,
+    FleetFreshness,
+    FleetGate,
+    FleetReceipt,
+    FleetReceiptResult,
+    FleetRing,
+    FleetRingPage,
+    FleetRingRecord,
+    FleetRollout,
+    FleetRolloutPage,
+    FleetRolloutRecord,
+    FleetRolloutReport,
+    ForkResourceInput,
+    GatewayAgentCapabilities,
+    GatewayAgentCard,
+    GatewayAgentSkill,
+    IdentityPresetField,
+    InvalidateResponse,
+    LoginDiscovery,
+    MarketplaceAnalyticsReport,
+    MarketplaceAnalyticsRow,
+    MarketplaceCatalogEntry,
+    MarketplaceCatalogPage,
+    MarketplaceVersionDelta,
+    MDMArtifact,
+    MDMBundle,
+    MDMCatalog,
+    MDMCatalogItem,
+    MDMRenderRequest,
+    OAuthAuthorizationStart,
+    OAuthProfile,
+    OAuthProfileRecord,
+    OAuthSessionStatus,
+    OIDCDiscoveryRequest,
+    OIDCDiscoveryResponse,
+    OIDCDiscoveryResult,
+    OperatorAudit,
+    Plane,
+    PlatformPosture,
+    PlatformPostureReport,
+    PolicyDenial,
+    PolicyDenialsPage,
+    PriceCatalogEntry,
+    PriceCatalogImportItemResult,
+    PriceCatalogImportRequest,
+    PriceCatalogImportResponse,
+    PriceCatalogRates,
+    PriceCatalogSearchResponse,
+    PriceCatalogTier,
+    ProbeStatus,
+    PublishSharedAgentVersionInput,
+    PublishSharedSkillVersionInput,
+    ReadinessReport,
+    RecordDelegationRequest,
+    RecordSkillInvocationRequest,
+    ResourceGrant,
+    ResourceLineageRef,
+    ResourceOwner,
+    ResourceProvenance,
+    RunsHealth,
+    RunsPage,
+    SharedAgent,
+    SharedAgentInvokeInput,
+    SharedAgentInvokeResult,
+    SharedAgentPublishResult,
+    SharedAgentSpec,
+    SharedAgentVersion,
+    SharedAgentVersionSummary,
+    SharedSkill,
+    SharedSkillBundle,
+    SharedSkillPublishResult,
+    SkillActivationAnalytics,
+    SkillFile,
+    SkillInvocation,
+    SkillServerSummary,
+    SkillStatus,
+    SkillVersion,
+    SkillVersionSummary,
+    SubsystemProbe,
+    TenantCounts,
+    TenantListResponse,
+    TenantSpec,
+    TenantSummary,
+    TenantUsage24h,
+    TenantView,
+    ToolAuthCatalog,
+    ToolAuthField,
+    ToolAuthorizationChallenge,
+    ToolAuthorizationResponse,
+    ToolAuthorizationSessionInfo,
+    ToolAuthType,
+    ToolCallResult,
+    ToolRulesTestRequest,
+    ToolRulesTestResult,
+    ToolRuleTraceEntry,
+    ToolSecretReferences,
+    TrustAttestation,
+    TrustAttestationResult,
+    TrustGovernanceInput,
+    TrustQuarantine,
+    TrustQuarantineResult,
+    TrustSummary,
+    UpdateDelegationRequest,
+    UpdateSharesInput,
+    UsageBackfillReasons,
+    UsageBackfillRequest,
+    UsageBackfillResult,
+    UsagePlane,
+    UserIdentityPlan,
+    UserIdentityPreset,
+    UserIdentityPresetCatalog,
+    UserProviderRequest,
+    UserProviderView,
+    UserVerifyResponse,
+    VoidBudgetAdjustmentResult,
+)

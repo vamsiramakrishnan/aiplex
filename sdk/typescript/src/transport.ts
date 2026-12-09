@@ -2,7 +2,7 @@
  * This module never reads process.env, localStorage, window or session state.
  */
 import { parse, stringify, toSafeNumberOrThrow } from "lossless-json";
-import { parseRetryAfter, redactText, redactValue } from "./errors.js";
+import { AiplexError, parseRetryAfter, redactText, redactValue } from "./errors.js";
 
 export { isRevisionConflict, isRevisionRequired, parseRetryAfter, PRECONDITION_REQUIRED, REVISION_CONFLICT, REVISION_REQUIRED } from "./errors.js";
 
@@ -101,14 +101,16 @@ export class HTTPError extends Error {
   readonly code: string;
   readonly details: unknown;
   readonly requestId: string | null;
+  readonly upstreamRequestId: string | null;
   readonly traceId: string | null;
   readonly attemptId: string | null;
   readonly etag: string | null;
   /** Milliseconds the server asked the caller to wait (Retry-After), or null. */
   readonly retryAfterMs: number | null;
-  constructor(message: string, status: number | null, code: string, details?: unknown, requestId?: string | null, traceId?: string | null, retryAfterMs?: number | null, attemptId?: string | null, etag?: string | null) {
+  constructor(message: string, status: number | null, code: string, details?: unknown, requestId?: string | null, traceId?: string | null, retryAfterMs?: number | null, attemptId?: string | null, etag?: string | null, upstreamRequestId?: string | null) {
     super(message); this.name = "HTTPError"; this.status = status; this.code = code; this.details = details;
-    this.requestId = requestId ?? null; this.traceId = traceId ?? null; this.retryAfterMs = retryAfterMs ?? null;
+    this.requestId = requestId ?? null; this.upstreamRequestId = upstreamRequestId ?? null;
+    this.traceId = traceId ?? null; this.retryAfterMs = retryAfterMs ?? null;
     this.attemptId = attemptId ?? null; this.etag = etag ?? null;
   }
 }
@@ -126,7 +128,7 @@ async function responseText(response: Response): Promise<string | undefined> {
  * A symbolic body code takes precedence over X-Aiplex-Error-Code, followed by
  * a numeric JSON-RPC fallback and then "unknown". JSON-RPC numbers describe a
  * protocol category, so they must not hide the specific AIPlex authority code.
- * The request ID comes from the body, else X-Aiplex-Request-Id or X-Request-Id.
+ * The request ID comes from the body, else X-Aiplex-Request-Id, X-Request-Id, or X-Upstream-Request-Id.
  * Retry-After becomes retryAfterMs.
  */
 export async function readHTTPError(response: Response, token = "", plainText = false): Promise<HTTPError> {
@@ -151,7 +153,8 @@ export async function readHTTPError(response: Response, token = "", plainText = 
   const symbolicCode = (value: unknown): string | undefined => typeof value === "string" && value.trim() !== "" ? value : undefined;
   const code = symbolicCode(obj["code"]) ?? symbolicCode(rpc["code"]) ?? header("X-Aiplex-Error-Code")
     ?? scalar(obj["code"]) ?? scalar(rpc["code"]) ?? "unknown";
-  const requestId = typeof obj["request_id"] === "string" ? obj["request_id"] : header("X-Aiplex-Request-Id") ?? header("X-Request-Id");
+  const upstreamRequestId = header("X-Upstream-Request-Id");
+  const requestId = typeof obj["request_id"] === "string" ? obj["request_id"] : header("X-Aiplex-Request-Id") ?? header("X-Request-Id") ?? upstreamRequestId;
   return new HTTPError(
     redactText(message || response.statusText || `HTTP ${response.status}`, token), response.status,
     redactText(code, token), redactValue(obj["details"], token),
@@ -160,6 +163,7 @@ export async function readHTTPError(response: Response, token = "", plainText = 
     parseRetryAfter(response.headers?.get("Retry-After")),
     redactText(header("X-Aiplex-Attempt-ID") ?? "", token) || null,
     redactText(header("ETag") ?? "", token) || null,
+    upstreamRequestId !== undefined ? redactText(upstreamRequestId, token) : null,
   );
 }
 
@@ -182,6 +186,7 @@ export function headersRecord(input?: HeadersInit): Record<string, string> {
 export interface HTTPRequestOptions extends RequestInit {
   token?: string | null;
   json?: unknown;
+  /** Request timeout in milliseconds. Pass 0 to disable the client timeout timer (e.g. for streaming or long-running calls). */
   timeoutMs?: number;
   fetch?: typeof fetch;
   plainTextErrors?: boolean;
@@ -191,17 +196,18 @@ export interface HTTPRequestOptions extends RequestInit {
 /** Decode stays inside the cancellation lifetime, including response body reads. */
 export async function httpRequest<T>(url: string, options: HTTPRequestOptions = {}, decode?: (response: Response) => Promise<T>): Promise<T> {
   const { token, json, timeoutMs, fetch: fetchImpl = globalThis.fetch, plainTextErrors, onUnauthorized, ...init } = options;
-  if (timeoutMs !== undefined && (!Number.isFinite(timeoutMs) || timeoutMs <= 0)) throw new TypeError("timeoutMs must be positive");
+  if (timeoutMs !== undefined && (!Number.isFinite(timeoutMs) || timeoutMs < 0)) throw new TypeError("timeoutMs must be non-negative");
+  const effectiveTimeout = timeoutMs !== undefined && timeoutMs > 0 ? timeoutMs : undefined;
   const controller = new AbortController();
   // Without a timeout, preserve the caller's signal identity through streams
   // and after completion. Only a timeout needs a composed controller/listener.
-  const signal = timeoutMs === undefined && init.signal ? init.signal : controller.signal;
+  const signal = effectiveTimeout === undefined && init.signal ? init.signal : controller.signal;
   const abort = () => controller.abort(init.signal?.reason);
   if (signal === controller.signal) {
     if (init.signal?.aborted) abort();
     else init.signal?.addEventListener("abort", abort, { once: true });
   }
-  const timer = timeoutMs === undefined ? undefined : setTimeout(() => controller.abort(new DOMException("Request timed out", "TimeoutError")), timeoutMs);
+  const timer = effectiveTimeout === undefined ? undefined : setTimeout(() => controller.abort(new DOMException("Request timed out", "TimeoutError")), effectiveTimeout);
   const headers = headersRecord(init.headers);
   for (const key of Object.keys(headers)) if (key.toLowerCase() === "authorization") delete headers[key];
   if (token) headers["Authorization"] = `Bearer ${token}`;
@@ -232,7 +238,7 @@ export async function httpRequest<T>(url: string, options: HTTPRequestOptions = 
     return result;
   } catch (error) {
     if (signal.aborted) throw signal.reason;
-    if (error instanceof HTTPError) throw error;
+    if (error instanceof HTTPError || error instanceof AiplexError) throw error;
     const name = error instanceof Error ? error.name : "Error";
     throw new HTTPError(`request failed: ${redactText(name, token ?? "")}. Check the network connection and API URL.`, null, "transport_error");
   } finally {

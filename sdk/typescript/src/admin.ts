@@ -18,11 +18,15 @@ import {
   optBoolean,
   optInt,
   optObject,
+  optRevision,
   optString,
   reqInt,
+  reqRevision,
   reqString,
   stringList,
   stringMap,
+  type Plane,
+  type Revision,
 } from "./models.js";
 
 function u<T>(value: T | null): T | undefined {
@@ -73,7 +77,7 @@ export type BudgetSpec = BudgetWire & { [extension: string]: unknown };
 /** A stored budget with the revision to pass to {@link AiplexClient.putBudget} and `deleteBudget`. */
 export interface BudgetRecord {
   id: string;
-  revision: number;
+  revision: Revision;
   tenantId?: string;
   kind?: string;
   spec: BudgetSpec;
@@ -133,7 +137,7 @@ export function parseBudgetRecord(value: unknown): BudgetRecord {
   const obj = asObject(value, "BudgetRecord");
   return {
     id: reqString(obj, "id", "BudgetRecord"),
-    revision: reqInt(obj, "revision", "BudgetRecord"),
+    revision: reqRevision(obj, "revision", "BudgetRecord"),
     tenantId: u(optString(obj, "tenant_id", "BudgetRecord")),
     kind: u(optString(obj, "kind", "BudgetRecord")),
     spec: parseBudgetSpec(obj["spec"], "BudgetRecord.spec"),
@@ -145,6 +149,7 @@ export function parseBudgetRecord(value: unknown): BudgetRecord {
 export interface BudgetPreviewSubject {
   principal?: string;
   groups?: GroupRef[];
+  actor_groups?: GroupRef[];
   agent?: string;
   client?: string;
 }
@@ -153,8 +158,10 @@ export interface BudgetPreviewSubject {
 export interface BudgetPreviewInput {
   subject: BudgetPreviewSubject;
   accessPoint?: string;
-  /** llmplex (default), mcplex or a2aplex. */
-  plane?: "llmplex" | "mcplex" | "a2aplex";
+  /** llmplex (default), mcplex, a2aplex or skillsplex. */
+  plane?: Plane;
+  provider?: string;
+  model?: string;
   /** A specification validated as if saved and included in the answer; never stored. */
   draft?: BudgetSpec;
 }
@@ -166,10 +173,21 @@ export function toWireBudgetPreview(input: BudgetPreviewInput): Record<string, u
     body["access_point"] = input.accessPoint;
   }
   if (input.plane !== undefined) {
-    if (input.plane !== "llmplex" && input.plane !== "mcplex" && input.plane !== "a2aplex") {
-      throw new TypeError("plane must be llmplex, mcplex or a2aplex");
+    if (
+      input.plane !== "llmplex" &&
+      input.plane !== "mcplex" &&
+      input.plane !== "a2aplex" &&
+      input.plane !== "skillsplex"
+    ) {
+      throw new TypeError("plane must be llmplex, mcplex, a2aplex or skillsplex");
     }
     body["plane"] = input.plane;
+  }
+  if (input.provider !== undefined && input.provider !== "") {
+    body["provider"] = input.provider;
+  }
+  if (input.model !== undefined && input.model !== "") {
+    body["model"] = input.model;
   }
   if (input.draft !== undefined) {
     body["draft"] = input.draft;
@@ -189,6 +207,13 @@ export interface BudgetPreviewDraw {
   currency?: string;
   limit: string;
   window: BudgetWindowSpec;
+  windows?: BudgetWindowSpec[];
+  partition?: string;
+  overrideGroup?: string;
+  precedence?: number;
+  includeToolCalls?: boolean;
+  includeAgentCalls?: boolean;
+  includeSkillCalls?: boolean;
   /** True for the draft budget. */
   draft: boolean;
 }
@@ -230,6 +255,25 @@ export function parseBudgetPreview(value: unknown): BudgetPreview {
     project: u(optString(obj, "project", ctx)),
     draws: objectList(obj, "draws", ctx).map((d, i) => {
       const c = `${ctx}.draws[${i}]`;
+      const windowsRaw = d["windows"];
+      let windows: BudgetWindowSpec[] | undefined;
+      if (windowsRaw !== undefined && windowsRaw !== null) {
+        windows = objectList(d, "windows", c).map((w, j) => {
+          const wLimit = reqObject(w, "limit", `${c}.windows[${j}]`);
+          reqString(wLimit, "unit", `${c}.windows[${j}].limit`);
+          reqString(wLimit, "amount", `${c}.windows[${j}].limit`);
+          return {
+            limit: wLimit as unknown as BudgetLimit,
+            window: parseBudgetWindow(w["window"], `${c}.windows[${j}].window`),
+          } as unknown as BudgetWindowSpec;
+        });
+      }
+      const partition = u(optString(d, "partition", c));
+      const overrideGroup = u(optString(d, "override_group", c));
+      const precedence = u(optInt(d, "precedence", c));
+      const includeToolCalls = u(optBoolean(d, "include_tool_calls", c));
+      const includeAgentCalls = u(optBoolean(d, "include_agent_calls", c));
+      const includeSkillCalls = u(optBoolean(d, "include_skill_calls", c));
       return {
         id: reqString(d, "id", c),
         displayName: u(optString(d, "display_name", c)),
@@ -241,6 +285,13 @@ export function parseBudgetPreview(value: unknown): BudgetPreview {
         currency: u(optString(d, "currency", c)),
         limit: reqString(d, "limit", c),
         window: parseBudgetWindow(d["window"], `${c}.window`),
+        ...(windows !== undefined ? { windows } : {}),
+        ...(partition !== undefined ? { partition } : {}),
+        ...(overrideGroup !== undefined ? { overrideGroup } : {}),
+        ...(precedence !== undefined ? { precedence } : {}),
+        ...(includeToolCalls !== undefined ? { includeToolCalls } : {}),
+        ...(includeAgentCalls !== undefined ? { includeAgentCalls } : {}),
+        ...(includeSkillCalls !== undefined ? { includeSkillCalls } : {}),
         draft: optBoolean(d, "draft", c) === true,
       };
     }),
@@ -263,9 +314,12 @@ export function parseBudgetPreview(value: unknown): BudgetPreview {
 
 // --------------------------------------------------------- model surfaces
 
+export const PROVIDER_BUSINESS_AI_CODE = "google-businessaicode";
+export const PROVIDER_CLOUD_CODE_PA = "google-cloudcode-pa";
+
 /** Pinned provider block of a surface. Unknown server fields are accepted. */
 export interface ModelSurfaceProvider {
-  /** openai, anthropic, azure-openai, bedrock, openai-compatible or gemini-developer. */
+  /** openai, anthropic, azure-openai, bedrock, openai-compatible, gemini-developer, google-businessaicode or google-cloudcode-pa. */
   id: string;
   base_path?: string;
   api_version?: string;
@@ -286,6 +340,7 @@ export interface ModelSurfaceBlock {
   protocol: string;
   origin: string;
   models?: string[];
+  model_labels?: Record<string, Record<string, string>>;
   /** Catalog operations exactly as the provider descriptor returns them. */
   operations?: Array<Record<string, unknown>>;
   /** A non-Google provider; absent for a Google Cloud surface. */
@@ -303,6 +358,8 @@ export interface ModelSurfaceBlock {
   data_prefixes?: string[];
   agents?: string[];
   endpoint?: string;
+  business_ai_code?: Record<string, unknown>;
+  limits?: Record<string, unknown>;
   [field: string]: unknown;
 }
 
@@ -463,13 +520,46 @@ export function parseSurfaceCapacity(value: unknown): SurfaceCapacity {
 
 // ------------------------------------------------------ tool connections
 
+/** Registered OAuth client metadata for an MCP tool connection. */
+export interface ToolClientProfile {
+  client_id?: string;
+  name: string;
+  redirect_uris: string[];
+  token_endpoint_auth_method?: string;
+  application_type: string;
+  scope?: string;
+  [field: string]: unknown;
+}
+
+/** Schema drift / pin enforcement policy for a tool connection. */
+export interface ToolSchemaPinPolicy {
+  mode?: string;
+  pins?: Record<string, string>;
+  [field: string]: unknown;
+}
+
+/** Registry provenance metadata recorded for a tool connection. */
+export interface ToolProvenance {
+  registry: string;
+  name: string;
+  version: string;
+  retrieved_at: string;
+  sha256: string;
+  [field: string]: unknown;
+}
+
 /** The managed execution block of a tool connection. */
 export interface ToolConnectionExecution {
+  id?: string;
   endpoint?: string;
   /** A reference to an identity, never a credential. */
   identity_ref?: string;
   credential_mode?: string;
   allowed_tools?: string[];
+  protocol_version?: string;
+  mode?: string;
+  max_response_bytes?: number;
+  max_duration_seconds?: number;
   [field: string]: unknown;
 }
 
@@ -517,9 +607,15 @@ export interface ToolConnectionPolicy {
 export interface ToolConnectionSpec {
   id: string;
   resource_url?: string;
+  issuer?: string;
+  client_registration_ref?: string;
+  client?: ToolClientProfile;
+  network_profile_ref?: string;
   execution?: ToolConnectionExecution;
   auth?: ToolConnectionAuth;
   tools?: ToolConnectionPolicy;
+  schema_pin?: ToolSchemaPinPolicy;
+  provenance?: ToolProvenance;
   [field: string]: unknown;
 }
 
@@ -582,7 +678,7 @@ export interface HookPolicySpec {
 /** A stored hook policy with the revision to pass to put and delete. */
 export interface HookPolicyRecord {
   id: string;
-  revision: number;
+  revision: Revision;
   policy: HookPolicySpec;
   raw: Record<string, unknown>;
 }
@@ -602,7 +698,7 @@ export function parseHookPolicyRecord(value: unknown): HookPolicyRecord {
   });
   return {
     id: reqString(obj, "id", ctx),
-    revision: reqInt(obj, "revision", ctx),
+    revision: reqRevision(obj, "revision", ctx),
     policy: withoutNulls(spec) as unknown as HookPolicySpec,
     raw: obj,
   };
@@ -647,7 +743,7 @@ export function toWireHookPolicyTest(input: HookPolicyTestInput): Record<string,
 /** What one hook decided. */
 export interface HookResult {
   id: string;
-  policyRevision?: number;
+  policyRevision?: Revision;
   type: string;
   phase: string;
   decision: string;
@@ -686,7 +782,7 @@ export function parseHookPolicyTestResult(value: unknown): HookPolicyTestResult 
       const c = `${ctx}.results[${i}]`;
       return {
         id: reqString(r, "id", c),
-        policyRevision: u(optInt(r, "policy_revision", c)),
+        policyRevision: u(optRevision(r, "policy_revision", c)),
         type: reqString(r, "type", c),
         phase: reqString(r, "phase", c),
         decision: reqString(r, "decision", c),
@@ -707,22 +803,27 @@ export function parseHookPolicyTestResult(value: unknown): HookPolicyTestResult 
 
 /** The deployment's usage settings. */
 export interface UsageConfig {
-  /** Trace viewer link template containing `{trace_id}`; empty when no links are configured. */
-  traceUrlTemplate: string;
-  feedback: boolean;
-  feedbackComments: boolean;
-  tagKeysAllowed: string[];
+  /** Trace viewer link template containing `{trace_id}`; null or empty when no links are configured. */
+  traceUrlTemplate?: string | null;
+  feedback?: boolean | null;
+  feedbackComments?: boolean | null;
+  tagKeysAllowed?: string[] | null;
   raw: Record<string, unknown>;
 }
 
 export function parseUsageConfig(value: unknown): UsageConfig {
   const ctx = "UsageConfig";
   const obj = asObject(value, ctx);
+  const tagKeysRaw = obj["tag_keys_allowed"];
+  const tagKeysAllowed =
+    tagKeysRaw === undefined || tagKeysRaw === null
+      ? null
+      : stringList(obj, "tag_keys_allowed", ctx);
   return {
-    traceUrlTemplate: reqString(obj, "trace_url_template", ctx),
-    feedback: reqBoolean(obj, "feedback", ctx),
-    feedbackComments: reqBoolean(obj, "feedback_comments", ctx),
-    tagKeysAllowed: stringList(obj, "tag_keys_allowed", ctx),
+    traceUrlTemplate: optString(obj, "trace_url_template", ctx),
+    feedback: optBoolean(obj, "feedback", ctx),
+    feedbackComments: optBoolean(obj, "feedback_comments", ctx),
+    tagKeysAllowed,
     raw: obj,
   };
 }
@@ -801,7 +902,7 @@ export interface AccessPolicy {
 /** A stored access policy with the revision to pass to put and delete. */
 export interface AccessPolicyRecord {
   id: string;
-  revision: number;
+  revision: Revision;
   tenantId?: string;
   kind?: string;
   spec: AccessPolicy;
@@ -814,6 +915,9 @@ export interface AccessPolicyRecordPage {
   nextCursor?: string | null;
   scanned?: number | null;
 }
+
+/** Alias matching Go SDK PolicyPage naming. */
+export type PolicyPage = AccessPolicyRecordPage;
 
 /** Verified caller facts supplied to access policy dry-run evaluation. */
 export interface AccessPolicyCallerFacts {
@@ -1249,10 +1353,7 @@ export function parseAccessPolicyRecord(value: unknown): AccessPolicyRecord {
   const ctx = "AccessPolicyRecord";
   const obj = asObject(value, ctx);
   const id = reqNonEmptyString(obj, "id", ctx);
-  const revision = reqInt(obj, "revision", ctx);
-  if (revision < 0) {
-    throw decodeError(`${ctx}.revision: expected non-negative safe integer`);
-  }
+  const revision = reqRevision(obj, "revision", ctx);
   return {
     id,
     revision,

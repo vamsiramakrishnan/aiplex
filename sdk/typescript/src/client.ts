@@ -1,7 +1,217 @@
 import { assertCanonicalSpecification } from './wire-guards.js';
 import { AiplexError } from "./errors.js";
-import { encodeResourceId, httpRequest, HTTPError, queryParams, revisionHeader } from "./transport.js";
+import { consumeSSE } from "./sse.js";
+import { encodeResourceId, httpRequest, HTTPError, queryParams, revisionHeader, type Revision } from "./transport.js";
 import type { CapabilityList, RequestExplanation, InspectionCoverage, InspectionPreview, InspectionTarget } from "./wire.js";
+import {
+  buildCallHeaders,
+  consumeAuditExportNDJSON,
+  parseAlertDeliveryResult,
+  parseAlertEventCatalog,
+  parseAlertWebhookList,
+  parseAlertWebhookRecord,
+  parseAuditPage,
+  parseCurrentTenantResponse,
+  parseDashboardStats,
+  parseExecutionEventList,
+  parseExecutionRun,
+  parseFleetDecisionResult,
+  parseFleetDeviceDetail,
+  parseFleetDeviceRecord,
+  parseFleetReceiptResult,
+  parseFleetRecordArrayOrPage,
+  parseFleetRingRecord,
+  parseFleetRolloutRecord,
+  parseFleetRolloutReport,
+  parseOperatorAuditList,
+  parsePlatformPostureReport,
+  parsePolicyDenial,
+  parsePolicyDenialsPage,
+  parseReadinessReport,
+  parseRunsHealth,
+  parseRunsPage,
+  parseTenantListResponse,
+  parseTenantSummary,
+  parseTenantView,
+  type AlertDeliveryResult,
+  type AlertEventCatalog,
+  type AlertWebhookRecord,
+  type AlertWebhookSpec,
+  type AuditExportResult,
+  type AuditExportStreamItem,
+  type AuditFilter,
+  type AuditPage,
+  type CallMetadataOptions,
+  type CancelRunRequest,
+  type CurrentTenantResponse,
+  type DashboardStats,
+  type EnvoyLiteBundle,
+  type EnvoyLiteRequest,
+  type ExecutionEvent,
+  type ExecutionRun,
+  type FleetDecisionRequest,
+  type FleetDecisionResult,
+  type FleetDeviceDetail,
+  type FleetDevicePage,
+  type FleetDeviceRecord,
+  type FleetDeviceUpdate,
+  type FleetEnrollRequest,
+  type FleetReceipt,
+  type FleetReceiptResult,
+  type FleetRingPage,
+  type FleetRingRecord,
+  type FleetRingSpec,
+  type FleetRolloutPage,
+  type FleetRolloutRecord,
+  type FleetRolloutReport,
+  type FleetRolloutSpec,
+  type MDMBundle,
+  type MDMCatalog,
+  type MDMRenderRequest,
+  type OperatorAudit,
+  type PlatformPostureReport,
+  type PolicyDenial,
+  type PolicyDenialCreateInput,
+  type PolicyDenialsPage,
+  type ReadinessReport,
+  type RunActionOptions,
+  type RunListOptions,
+  type RunsHealth,
+  type RunsPage,
+  type SignalRunRequest,
+  type TenantListResponse,
+  type TenantSpec,
+  type TenantSummary,
+  type TenantView,
+} from "./platform.js";
+import {
+  parseAgentIdentityPlan,
+  parseAgentVerifyResponse,
+  parseAgentIdentityPresetCatalog,
+  parseBindingView,
+  parseBindingViewList,
+  parseInvalidateResponse,
+  parseLoginDiscovery,
+  parseOAuthAuthorizationStart,
+  parseOAuthProfileList,
+  parseOAuthProfileRecord,
+  parseOAuthSessionStatus,
+  parseOIDCDiscoveryResponse,
+  parseUserIdentityPlan,
+  parseUserIdentityPresetCatalog,
+  parseUserProviderView,
+  parseUserProviderViewList,
+  parseUserVerifyResponse,
+  type AgentBindingRequest,
+  type AgentIdentityPlan,
+  type AgentIdentityPresetCatalog,
+  type AgentVerifyRequest,
+  type AgentVerifyResponse,
+  type BindingView,
+  type InvalidateRequest,
+  type InvalidateResponse,
+  type LoginDiscovery,
+  type OAuthAuthorizationCallbackRequest,
+  type OAuthAuthorizationStart,
+  type OAuthAuthorizationStartRequest,
+  type OAuthProfileRecord,
+  type OAuthProfileSpec,
+  type OAuthSessionStatus,
+  type OIDCDiscoveryRequest,
+  type OIDCDiscoveryResponse,
+  type UserIdentityPlan,
+  type UserIdentityPresetCatalog,
+  type UserProviderRequest,
+  type UserProviderView,
+  type UserVerifyRequest,
+  type UserVerifyResponse,
+} from "./identity.js";
+import {
+  encodeBudgetAdjustmentId,
+  parseA2AGatewayRPCResponse,
+  parseBudgetAdjustmentList,
+  parseBudgetAdjustmentRecord,
+  parseDelegation,
+  parseDelegationChain,
+  parseDelegationsPage,
+  parseEgressEvaluateResponse,
+  parseEgressSettleResponse,
+  parseGatewayAgentCard,
+  parseMarketplaceAnalyticsReport,
+  parseMarketplaceCatalogPage,
+  parsePriceCatalogImportResponse,
+  parsePriceCatalogSearchResponse,
+  parseSharedAgent,
+  parseSharedAgentInvokeResult,
+  parseSharedAgentList,
+  parseSharedSkill,
+  parseSharedSkillBundle,
+  parseSharedSkillList,
+  parseSkillInvocation,
+  parseSkillInvocationList,
+  parseToolAuthorizationChallenge,
+  parseToolAuthorizationSessionInfo,
+  parseToolCallResult,
+  parseToolRulesTestResult,
+  parseTrustAttestationResult,
+  parseTrustQuarantineResult,
+  parseTrustSummary,
+  parseUsageBackfillResult,
+  type A2AGatewayRPCRequest,
+  type A2AGatewayRPCResponse,
+  type BudgetAdjustmentRecord,
+  type BudgetAdjustmentSpec,
+  type BudgetTopUpRequest,
+  type CreateSharedAgentInput,
+  type CreateSharedSkillInput,
+  type Delegation,
+  type DelegationChain,
+  type DelegationListOptions,
+  type DelegationsPage,
+  type EgressEvaluateRequest,
+  type EgressEvaluateResponse,
+  type EgressSettleRequest,
+  type EgressSettleResponse,
+  type GatewayAgentCard,
+  type GetSharedSkillBundleOptions,
+  type ListSharedAgentsOptions,
+  type ListSharedSkillsOptions,
+  type MarketplaceAnalyticsOptions,
+  type MarketplaceAnalyticsReport,
+  type MarketplaceCatalogPage,
+  type MarketplaceListOptions,
+  type PriceCatalogEntry,
+  type PriceCatalogImportRequest,
+  type PriceCatalogImportResponse,
+  type PriceCatalogSearchOptions,
+  type PriceCatalogSearchResponse,
+  type PublishSharedAgentVersionInput,
+  type PublishSharedSkillVersionInput,
+  type RecordSkillInvocationRequest,
+  type SharedAgent,
+  type SharedAgentInvokeInput,
+  type SharedAgentInvokeResult,
+  type SharedSkill,
+  type SharedSkillBundle,
+  type SkillInvocation,
+  type SkillInvocationListOptions,
+  type ToolAuthorizationChallenge,
+  type ToolAuthorizationResponse,
+  type ToolAuthorizationSessionInfo,
+  type ToolAuthorizationStartRequest,
+  type ToolCallRequest,
+  type ToolCallResult,
+  type ToolRulesTestRequest,
+  type ToolRulesTestResult,
+  type TrustAttestationResult,
+  type TrustGovernanceInput,
+  type TrustQuarantineResult,
+  type TrustSummary,
+  type TrustTargetQuery,
+  type UpdateSharesInput,
+  type UsageBackfillRequest,
+  type UsageBackfillResult,
+} from "./commerce.js";
 import {
   type ResourcePage,
   type AccessPointCallerView,
@@ -82,6 +292,7 @@ import {
   parseUsageConfig,
   toWireBudgetPreview,
   toWireHookPolicyTest,
+  type PolicyPage,
 } from "./admin.js";
 
 const USER_AGENT = "aiplex-sdk-ts/0.1.0";
@@ -223,8 +434,8 @@ function validateLimit(limit: number | undefined): void {
   }
 }
 
-function validatePutRevision(revision: number): void { revisionHeader(revision); }
-function validateDeleteRevision(revision: number): void { revisionHeader(revision, true); }
+function validatePutRevision(revision: Revision): void { revisionHeader(revision); }
+function validateDeleteRevision(revision: Revision): void { revisionHeader(revision, true); }
 
 function validateSubjectKind(kind: string): void {
   if (typeof kind !== "string" || !VALID_SUBJECT_KINDS.has(kind)) {
@@ -306,9 +517,9 @@ export class AiplexClient {
     if (
       typeof timeoutMs !== "number" ||
       !Number.isFinite(timeoutMs) ||
-      timeoutMs <= 0
+      timeoutMs < 0
     ) {
-      throw new TypeError("timeoutMs must be a positive number");
+      throw new TypeError("timeoutMs must be a non-negative number");
     }
 
     const fetchImpl = options?.fetch ?? globalThis.fetch;
@@ -352,20 +563,55 @@ export class AiplexClient {
     return new AiplexClient({ baseUrl: this.#baseUrl, token: this.#token, timeoutMs: this.#timeoutMs, fetch: this.#fetch, signal });
   }
 
-  async #request(method: string, path: string, options?: {
-    query?: URLSearchParams; body?: unknown; headers?: Record<string, string>; expectNoContent?: boolean;
-  }): Promise<unknown> {
+  async #request<T = unknown>(method: string, path: string, options?: {
+    query?: URLSearchParams;
+    body?: unknown;
+    headers?: Record<string, string>;
+    expectNoContent?: boolean;
+    timeoutMs?: number;
+    signal?: AbortSignal;
+    accept?: string;
+    decode?: (response: Response) => Promise<T>;
+  }): Promise<T> {
     const query = options?.query?.toString();
     const url = `${this.#baseUrl}${path}${query ? `?${query}` : ""}`;
+    let signal = options?.signal ?? this.#signal;
+    if (this.#signal && options?.signal) {
+      const c = new AbortController();
+      if (this.#signal.aborted) c.abort(this.#signal.reason);
+      else if (options.signal.aborted) c.abort(options.signal.reason);
+      else {
+        this.#signal.addEventListener("abort", () => c.abort(this.#signal!.reason), { once: true });
+        options.signal.addEventListener("abort", () => c.abort(options.signal!.reason), { once: true });
+      }
+      signal = c.signal;
+    }
+    const decode = options?.expectNoContent ? (async () => undefined as T) : options?.decode;
     try {
-      return await httpRequest(url, {
-        method, token: this.#token, timeoutMs: this.#timeoutMs, fetch: this.#fetch, signal: this.#signal,
-        json: options?.body, headers: { Accept: "application/json", "User-Agent": USER_AGENT, ...options?.headers },
-      }, options?.expectNoContent ? async () => undefined : undefined);
+      return await httpRequest<T>(url, {
+        method,
+        token: this.#token,
+        timeoutMs: options?.timeoutMs ?? this.#timeoutMs,
+        fetch: this.#fetch,
+        signal,
+        json: options?.body,
+        headers: { Accept: options?.accept ?? "application/json", "User-Agent": USER_AGENT, ...options?.headers },
+      }, decode);
     } catch (error) {
       if (error instanceof HTTPError) {
         const details = error.details !== null && typeof error.details === "object" && !Array.isArray(error.details) ? error.details as Record<string, unknown> : null;
-        throw new AiplexError({ statusCode: error.status, code: error.code, message: error.message, details, requestId: error.requestId, traceId: error.traceId, attemptId: error.attemptId, etag: error.etag, retryAfterMs: error.retryAfterMs });
+        throw new AiplexError({
+          statusCode: error.status,
+          code: error.code,
+          message: error.message,
+          details,
+          requestId: error.requestId,
+          upstreamRequestId: error.upstreamRequestId,
+          traceId: error.traceId,
+          attemptId: error.attemptId,
+          etag: error.etag,
+          retryAfterMs: error.retryAfterMs,
+        });
       }
       // A caller cancellation preserves AbortError/TimeoutError identity.
       throw error;
@@ -438,9 +684,29 @@ export class AiplexClient {
    * Counters of a budget in its current window. Members see spent, reserved
    * and remaining; operators see more. A non-member gets a not-found error.
    */
-  public async getBudgetStatus(id: string): Promise<BudgetStatus> {
+  public async getBudgetStatus(
+    id: string,
+    options?: { scopeKey?: string; model?: string },
+  ): Promise<BudgetStatus> {
     validateId(id, "id");
-    const data = await this.#request("GET", `/api/v1/budgets/${encodeResourceId(id)}/status`);
+    const model = options?.model?.trim();
+    if (model) {
+      if (model.length > 256) {
+        throw new TypeError("model must be at most 256 characters");
+      }
+      for (let i = 0; i < model.length; i++) {
+        const c = model.charCodeAt(i);
+        if (c < 0x20 || c === 0x7f) {
+          throw new TypeError("model must not contain control characters");
+        }
+      }
+    }
+    const data = await this.#request("GET", `/api/v1/budgets/${encodeResourceId(id)}/status`, {
+      query: queryParams({
+        scope_key: options?.scopeKey,
+        model: model || undefined,
+      }),
+    });
     return parseBudgetStatus(data);
   }
 
@@ -450,7 +716,20 @@ export class AiplexClient {
       "GET",
       `/api/v1/access-points/${encodeResourceId(id)}`,
     );
+    refuseCallerViews([data]);
     return parseAccessPointRecord(data);
+  }
+
+  /**
+   * Reads a single admitted caller-view access point summary (`GET /api/v1/access-points/{id}`).
+   */
+  public async getVisibleAccessPoint(id: string): Promise<AccessPointCallerView> {
+    validateId(id, "id");
+    const data = await this.#request(
+      "GET",
+      `/api/v1/access-points/${encodeResourceId(id)}`,
+    );
+    return parseAccessPointCallerView(data);
   }
 
   /**
@@ -458,7 +737,7 @@ export class AiplexClient {
    */
   public async putAccessPoint(
     spec: AccessPointSpec,
-    revision = 0,
+    revision: Revision = 0,
   ): Promise<AccessPointRecord> {
     if (!spec || typeof spec !== "object") {
       throw new TypeError("spec must be an AccessPointSpec object");
@@ -471,7 +750,7 @@ export class AiplexClient {
       `/api/v1/access-points/${encodeResourceId(spec.id)}`,
       {
         body,
-        headers: { "If-Match": String(revision) },
+        headers: { "If-Match": revisionHeader(revision) },
       },
     );
     return parseAccessPointRecord(data);
@@ -480,14 +759,14 @@ export class AiplexClient {
   /**
    * Deletes an access point at the specified positive revision.
    */
-  public async deleteAccessPoint(id: string, revision: number): Promise<void> {
+  public async deleteAccessPoint(id: string, revision: Revision): Promise<void> {
     validateId(id, "id");
     validateDeleteRevision(revision);
     await this.#request(
       "DELETE",
       `/api/v1/access-points/${encodeResourceId(id)}`,
       {
-        headers: { "If-Match": String(revision) },
+        headers: { "If-Match": revisionHeader(revision, true) },
         expectNoContent: true,
       },
     );
@@ -498,13 +777,18 @@ export class AiplexClient {
    */
   public async connectAccessPoint(
     id: string,
-    client?: string,
+    clientOrOptions?: string | { client?: string; group?: string; groupSource?: string },
+    options?: { group?: string; groupSource?: string },
   ): Promise<ConnectConfig> {
     validateId(id, "id");
-    const query = new URLSearchParams();
-    if (client !== undefined && client !== null && client !== "") {
-      query.set("client", client);
-    }
+    const opts = typeof clientOrOptions === "string"
+      ? { client: clientOrOptions, ...options }
+      : clientOrOptions;
+    const query = queryParams({
+      client: opts?.client || undefined,
+      group: opts?.group || undefined,
+      group_source: opts?.groupSource || undefined,
+    });
     const data = await this.#request(
       "GET",
       `/api/v1/overview/access-points/${encodeResourceId(id)}/connect`,
@@ -847,7 +1131,7 @@ export class AiplexClient {
    */
   public async putPrice(
     price: ModelPrice,
-    revision = 0,
+    revision: Revision = 0,
   ): Promise<ModelPriceRecord> {
     if (!price || typeof price !== "object") {
       throw new TypeError("price must be a ModelPrice object");
@@ -860,7 +1144,7 @@ export class AiplexClient {
       `/api/v1/usage/prices/${encodeResourceId(price.id)}`,
       {
         body,
-        headers: { "If-Match": String(revision) },
+        headers: { "If-Match": revisionHeader(revision) },
       },
     );
     return parseModelPriceRecord(data);
@@ -869,14 +1153,14 @@ export class AiplexClient {
   /**
    * Deletes a model price record at the specified positive revision.
    */
-  public async deletePrice(id: string, revision: number): Promise<void> {
+  public async deletePrice(id: string, revision: Revision): Promise<void> {
     validateId(id, "id");
     validateDeleteRevision(revision);
     await this.#request(
       "DELETE",
       `/api/v1/usage/prices/${encodeResourceId(id)}`,
       {
-        headers: { "If-Match": String(revision) },
+        headers: { "If-Match": revisionHeader(revision, true) },
         expectNoContent: true,
       },
     );
@@ -945,7 +1229,7 @@ export class AiplexClient {
    * budget named by `spec.id` (administrators only). A stale revision fails
    * with a 409 `REVISION_CONFLICT` error.
    */
-  public async putBudget(spec: BudgetSpec, revision = 0): Promise<BudgetRecord> {
+  public async putBudget(spec: BudgetSpec, revision: Revision = 0): Promise<BudgetRecord> {
     if (!spec || typeof spec !== "object") {
       throw new TypeError("spec must be a BudgetSpec object");
     }
@@ -954,7 +1238,7 @@ export class AiplexClient {
     validatePutRevision(revision);
     const data = await this.#request("PUT", `/api/v1/budgets/${encodeResourceId(spec.id)}`, {
       body: spec,
-      headers: { "If-Match": String(revision) },
+      headers: { "If-Match": revisionHeader(revision) },
     });
     return parseBudgetRecord(data);
   }
@@ -963,11 +1247,11 @@ export class AiplexClient {
    * Deletes a budget at the specified positive revision (administrators only).
    * Counters stay in the quota store until their windows end.
    */
-  public async deleteBudget(id: string, revision: number): Promise<void> {
+  public async deleteBudget(id: string, revision: Revision): Promise<void> {
     validateId(id, "id");
     validateDeleteRevision(revision);
     await this.#request("DELETE", `/api/v1/budgets/${encodeResourceId(id)}`, {
-      headers: { "If-Match": String(revision) },
+      headers: { "If-Match": revisionHeader(revision, true) },
       expectNoContent: true,
     });
   }
@@ -993,7 +1277,7 @@ export class AiplexClient {
   public async putModelSurface(
     id: string,
     spec: ModelSurfaceSpec,
-    revision = 0,
+    revision: Revision = 0,
   ): Promise<ModelSurface> {
     validateId(id, "id");
     if (!spec || typeof spec !== "object") {
@@ -1002,7 +1286,7 @@ export class AiplexClient {
     validatePutRevision(revision);
     const data = await this.#request("PUT", `/api/v1/llm/surfaces/${encodeResourceId(id)}`, {
       body: spec,
-      headers: { "If-Match": String(revision) },
+      headers: { "If-Match": revisionHeader(revision) },
     });
     return parseModelSurface(data);
   }
@@ -1010,11 +1294,11 @@ export class AiplexClient {
   /**
    * Deletes a model surface at the specified positive revision.
    */
-  public async deleteModelSurface(id: string, revision: number): Promise<void> {
+  public async deleteModelSurface(id: string, revision: Revision): Promise<void> {
     validateId(id, "id");
     validateDeleteRevision(revision);
     await this.#request("DELETE", `/api/v1/llm/surfaces/${encodeResourceId(id)}`, {
-      headers: { "If-Match": String(revision) },
+      headers: { "If-Match": revisionHeader(revision, true) },
       expectNoContent: true,
     });
   }
@@ -1039,7 +1323,7 @@ export class AiplexClient {
   public async putToolConnection(
     id: string,
     spec: ToolConnectionSpec,
-    revision = 0,
+    revision: Revision = 0,
   ): Promise<ToolConnection> {
     validateId(id, "id");
     if (!spec || typeof spec !== "object") {
@@ -1051,7 +1335,7 @@ export class AiplexClient {
     validatePutRevision(revision);
     const data = await this.#request("PUT", `/api/v1/mcp/connections/${encodeResourceId(id)}`, {
       body: spec,
-      headers: { "If-Match": String(revision) },
+      headers: { "If-Match": revisionHeader(revision) },
     });
     return parseToolConnection(data);
   }
@@ -1059,11 +1343,11 @@ export class AiplexClient {
   /**
    * Deletes a tool connection at the specified positive revision.
    */
-  public async deleteToolConnection(id: string, revision: number): Promise<void> {
+  public async deleteToolConnection(id: string, revision: Revision): Promise<void> {
     validateId(id, "id");
     validateDeleteRevision(revision);
     await this.#request("DELETE", `/api/v1/mcp/connections/${encodeResourceId(id)}`, {
-      headers: { "If-Match": String(revision) },
+      headers: { "If-Match": revisionHeader(revision, true) },
       expectNoContent: true,
     });
   }
@@ -1089,7 +1373,7 @@ export class AiplexClient {
    * Creates (`revision` 0) or replaces the hook policy named by `policy.id`.
    * The server validates it, including sidecar endpoints.
    */
-  public async putHookPolicy(policy: HookPolicySpec, revision = 0): Promise<HookPolicyRecord> {
+  public async putHookPolicy(policy: HookPolicySpec, revision: Revision = 0): Promise<HookPolicyRecord> {
     if (!policy || typeof policy !== "object") {
       throw new TypeError("policy must be a HookPolicySpec object");
     }
@@ -1098,7 +1382,7 @@ export class AiplexClient {
     const data = await this.#request(
       "PUT",
       `/api/v1/hooks/policies/${encodeResourceId(policy.id)}`,
-      { body: policy, headers: { "If-Match": String(revision) } },
+      { body: policy, headers: { "If-Match": revisionHeader(revision) } },
     );
     return parseHookPolicyRecord(data);
   }
@@ -1106,11 +1390,11 @@ export class AiplexClient {
   /**
    * Deletes a hook policy at the specified positive revision.
    */
-  public async deleteHookPolicy(id: string, revision: number): Promise<void> {
+  public async deleteHookPolicy(id: string, revision: Revision): Promise<void> {
     validateId(id, "id");
     validateDeleteRevision(revision);
     await this.#request("DELETE", `/api/v1/hooks/policies/${encodeResourceId(id)}`, {
-      headers: { "If-Match": String(revision) },
+      headers: { "If-Match": revisionHeader(revision, true) },
       expectNoContent: true,
     });
   }
@@ -1174,10 +1458,17 @@ export class AiplexClient {
   }
 
   /**
-   * Lists the tenant's access policies with their revisions (operators only).
+   * Lists tenant access policies with optional limit and cursor parameters (operators only).
    */
-  public async listPolicies(): Promise<AccessPolicyRecord[]> {
-    const data = await this.#request("GET", "/api/v1/policies/");
+  public async listPolicies(options?: { limit?: number; cursor?: string }): Promise<AccessPolicyRecord[]> {
+    if (options?.limit !== undefined) {
+      validateLimit(options.limit);
+    }
+    const query =
+      options?.limit !== undefined || (options?.cursor !== undefined && options.cursor !== "")
+        ? queryParams({ limit: options.limit, cursor: options.cursor || undefined })
+        : undefined;
+    const data = await this.#request("GET", "/api/v1/policies/", query ? { query } : undefined);
     if (Array.isArray(data)) {
       return parseList(data, "listPolicies", parseAccessPolicyRecord);
     }
@@ -1194,12 +1485,42 @@ export class AiplexClient {
   /**
    * Lists a bounded page of tenant access policies (operators only).
    */
-  public async listPoliciesPage(limit = 100, cursor?: string): Promise<AccessPolicyRecordPage> {
+  public async listPoliciesPage(
+    limitOrOptions: number | { limit?: number; cursor?: string } = 100,
+    cursor?: string,
+  ): Promise<PolicyPage> {
+    const limit = typeof limitOrOptions === "number" ? limitOrOptions : (limitOrOptions?.limit ?? 100);
+    const cur = typeof limitOrOptions === "number" ? cursor : limitOrOptions?.cursor;
     validateLimit(limit);
     const data = await this.#request("GET", "/api/v1/policies/", {
-      query: queryParams({ limit, cursor }),
+      query: queryParams({ limit, cursor: cur }),
     });
     return parseAccessPolicyRecordPage(data);
+  }
+
+  /**
+   * Iterates over all pages of tenant access policies, failing closed if a server cursor stalls.
+   */
+  public async *iterPolicies(options?: { limit?: number; cursor?: string }): AsyncGenerator<AccessPolicyRecord> {
+    let cursor = options?.cursor;
+    const limit = options?.limit ?? 100;
+    validateLimit(limit);
+    while (true) {
+      const page = await this.listPoliciesPage(limit, cursor);
+      for (const record of page.records) {
+        yield record;
+      }
+      const next = page.nextCursor;
+      if (!next) break;
+      if (next === cursor) {
+        throw new AiplexError({
+          statusCode: null,
+          code: "decode_error",
+          message: "iterPolicies: pagination cursor did not advance",
+        });
+      }
+      cursor = next;
+    }
   }
 
   /**
@@ -1215,7 +1536,7 @@ export class AiplexClient {
    * Creates (`revision` 0) or replaces (`revision` equal to the stored one) the
    * access policy named by `spec.id` (operators only).
    */
-  public async putPolicy(spec: AccessPolicy, revision = 0): Promise<AccessPolicyRecord> {
+  public async putPolicy(spec: AccessPolicy, revision: Revision = 0): Promise<AccessPolicyRecord> {
     if (!spec || typeof spec !== "object" || Array.isArray(spec)) {
       throw new TypeError("spec must be an AccessPolicy object");
     }
@@ -1224,7 +1545,7 @@ export class AiplexClient {
     validatePutRevision(revision);
     const data = await this.#request("PUT", `/api/v1/policies/${encodeResourceId(spec.id)}`, {
       body: spec,
-      headers: { "If-Match": String(revision) },
+      headers: { "If-Match": revisionHeader(revision) },
     });
     return parseAccessPolicyRecord(data);
   }
@@ -1232,11 +1553,11 @@ export class AiplexClient {
   /**
    * Deletes an access policy at the specified positive revision (operators only).
    */
-  public async deletePolicy(id: string, revision: number): Promise<void> {
+  public async deletePolicy(id: string, revision: Revision): Promise<void> {
     validateId(id, "id");
     validateDeleteRevision(revision);
     await this.#request("DELETE", `/api/v1/policies/${encodeResourceId(id)}`, {
-      headers: { "If-Match": String(revision) },
+      headers: { "If-Match": revisionHeader(revision, true) },
       expectNoContent: true,
     });
   }
@@ -1297,5 +1618,1761 @@ export class AiplexClient {
     }
     const data = await this.#request("POST", `/api/v1/policies/${encodeResourceId(id)}/test`, { body: req });
     return parseAccessPolicyDecision(data);
+  }
+
+  // ---------------------------------------------------------------- fleet
+
+  public async listFleetRings(limit?: number, cursor?: string): Promise<FleetRingRecord[]> {
+    return (await this.listFleetRingsPage(limit, cursor)).records;
+  }
+
+  public async listFleetRingsPage(limit?: number, cursor?: string): Promise<FleetRingPage> {
+    validateLimit(limit);
+    const data = await this.#request("GET", "/api/v1/fleet/rings", {
+      query: queryParams({ limit, cursor }),
+    });
+    return parseFleetRecordArrayOrPage(data, "FleetRingPage", parseFleetRingRecord);
+  }
+
+  public async getFleetRing(id: string): Promise<FleetRingRecord> {
+    validateId(id, "id");
+    return parseFleetRingRecord(
+      await this.#request("GET", `/api/v1/fleet/rings/${encodeResourceId(id)}`),
+    );
+  }
+
+  public async putFleetRing(spec: FleetRingSpec, revision: Revision = 0): Promise<FleetRingRecord> {
+    if (!spec || typeof spec !== "object") throw new TypeError("spec must be a FleetRing object");
+    validateId(spec.id, "spec.id");
+    validatePutRevision(revision);
+    return parseFleetRingRecord(
+      await this.#request("PUT", `/api/v1/fleet/rings/${encodeResourceId(spec.id)}`, {
+        body: spec,
+        headers: { "If-Match": revisionHeader(revision) },
+      }),
+    );
+  }
+
+  public async deleteFleetRing(id: string, revision: Revision): Promise<void> {
+    validateId(id, "id");
+    validateDeleteRevision(revision);
+    await this.#request("DELETE", `/api/v1/fleet/rings/${encodeResourceId(id)}`, {
+      headers: { "If-Match": revisionHeader(revision, true) },
+      expectNoContent: true,
+    });
+  }
+
+  public async listFleetRollouts(limit?: number, cursor?: string): Promise<FleetRolloutRecord[]> {
+    return (await this.listFleetRolloutsPage(limit, cursor)).records;
+  }
+
+  public async listFleetRolloutsPage(limit?: number, cursor?: string): Promise<FleetRolloutPage> {
+    validateLimit(limit);
+    const data = await this.#request("GET", "/api/v1/fleet/rollouts", {
+      query: queryParams({ limit, cursor }),
+    });
+    return parseFleetRecordArrayOrPage(data, "FleetRolloutPage", parseFleetRolloutRecord);
+  }
+
+  public async getFleetRollout(id: string): Promise<FleetRolloutRecord> {
+    validateId(id, "id");
+    return parseFleetRolloutRecord(
+      await this.#request("GET", `/api/v1/fleet/rollouts/${encodeResourceId(id)}`),
+    );
+  }
+
+  public async putFleetRollout(spec: FleetRolloutSpec, revision: Revision = 0): Promise<FleetRolloutRecord> {
+    if (!spec || typeof spec !== "object") throw new TypeError("spec must be a FleetRollout object");
+    validateId(spec.id, "spec.id");
+    validatePutRevision(revision);
+    return parseFleetRolloutRecord(
+      await this.#request("PUT", `/api/v1/fleet/rollouts/${encodeResourceId(spec.id)}`, {
+        body: spec,
+        headers: { "If-Match": revisionHeader(revision) },
+      }),
+    );
+  }
+
+  public async deleteFleetRollout(id: string, revision: Revision): Promise<void> {
+    validateId(id, "id");
+    validateDeleteRevision(revision);
+    await this.#request("DELETE", `/api/v1/fleet/rollouts/${encodeResourceId(id)}`, {
+      headers: { "If-Match": revisionHeader(revision, true) },
+      expectNoContent: true,
+    });
+  }
+
+  public async getFleetRolloutStatus(id: string): Promise<FleetRolloutReport> {
+    validateId(id, "id");
+    return parseFleetRolloutReport(
+      await this.#request("GET", `/api/v1/fleet/rollouts/${encodeResourceId(id)}/status`),
+    );
+  }
+
+  public async fleetRolloutStatus(id: string): Promise<FleetRolloutReport> {
+    return this.getFleetRolloutStatus(id);
+  }
+
+  public async decideFleetRollout(
+    id: string,
+    decision: FleetDecisionRequest,
+    revision: Revision,
+  ): Promise<FleetDecisionResult> {
+    validateId(id, "id");
+    if (!decision || typeof decision !== "object") {
+      throw new TypeError("decision must be a FleetDecisionRequest object");
+    }
+    validateDeleteRevision(revision);
+    return parseFleetDecisionResult(
+      await this.#request("POST", `/api/v1/fleet/rollouts/${encodeResourceId(id)}/decisions`, {
+        body: decision,
+        headers: { "If-Match": revisionHeader(revision, true) },
+      }),
+    );
+  }
+
+  public async listFleetDevices(limit?: number, cursor?: string): Promise<FleetDeviceRecord[]> {
+    return (await this.listFleetDevicesPage(limit, cursor)).records;
+  }
+
+  public async listFleetDevicesPage(limit?: number, cursor?: string): Promise<FleetDevicePage> {
+    validateLimit(limit);
+    const data = await this.#request("GET", "/api/v1/fleet/devices", {
+      query: queryParams({ limit, cursor }),
+    });
+    return parseFleetRecordArrayOrPage(data, "FleetDevicePage", parseFleetDeviceRecord);
+  }
+
+  public async getFleetDevice(id: string): Promise<FleetDeviceDetail> {
+    validateId(id, "id");
+    return parseFleetDeviceDetail(
+      await this.#request("GET", `/api/v1/fleet/devices/${encodeResourceId(id)}`),
+    );
+  }
+
+  public async enrollFleetDevice(req: FleetEnrollRequest): Promise<FleetDeviceRecord> {
+    if (!req || typeof req !== "object") throw new TypeError("req must be a FleetEnrollRequest object");
+    return parseFleetDeviceRecord(
+      await this.#request("POST", "/api/v1/fleet/devices", { body: req }),
+    );
+  }
+
+  public async updateFleetDevice(
+    id: string,
+    update: FleetDeviceUpdate,
+    revision: Revision,
+  ): Promise<FleetDeviceRecord> {
+    validateId(id, "id");
+    if (!update || typeof update !== "object") throw new TypeError("update must be a FleetDeviceUpdate object");
+    validateDeleteRevision(revision);
+    return parseFleetDeviceRecord(
+      await this.#request("PUT", `/api/v1/fleet/devices/${encodeResourceId(id)}`, {
+        body: update,
+        headers: { "If-Match": revisionHeader(revision, true) },
+      }),
+    );
+  }
+
+  public async deleteFleetDevice(id: string, revision: Revision): Promise<void> {
+    validateId(id, "id");
+    validateDeleteRevision(revision);
+    await this.#request("DELETE", `/api/v1/fleet/devices/${encodeResourceId(id)}`, {
+      headers: { "If-Match": revisionHeader(revision, true) },
+      expectNoContent: true,
+    });
+  }
+
+  public async submitFleetReceipt(receipt: FleetReceipt): Promise<FleetReceiptResult> {
+    if (!receipt || typeof receipt !== "object") throw new TypeError("receipt must be a FleetReceipt object");
+    return parseFleetReceiptResult(
+      await this.#request("POST", "/api/v1/fleet/receipts", { body: receipt }),
+    );
+  }
+
+  // ---------------------------------------------------------------- marketplace
+
+  public async listMarketplace(options?: MarketplaceListOptions): Promise<MarketplaceCatalogPage> {
+    if (options?.limit !== undefined && (!Number.isSafeInteger(options.limit) || options.limit <= 0)) {
+      throw new TypeError("limit must be a positive integer");
+    }
+    if (options?.offset !== undefined && (!Number.isSafeInteger(options.offset) || options.offset < 0)) {
+      throw new TypeError("offset must be a non-negative integer");
+    }
+    const data = await this.#request("GET", "/api/v1/marketplace", {
+      query: queryParams({
+        plane: options?.plane,
+        q: options?.q,
+        tag: options?.tag,
+        min_trust_tier: options?.minTrustTier,
+        visibility: options?.visibility,
+        include_unadmitted: options?.includeUnadmitted ? true : undefined,
+        limit: options?.limit,
+        offset: options?.offset,
+      }),
+    });
+    return parseMarketplaceCatalogPage(data);
+  }
+
+  public async listMarketplaceCatalog(options?: MarketplaceListOptions): Promise<MarketplaceCatalogPage> {
+    return this.listMarketplace(options);
+  }
+
+  public async getMarketplaceAnalytics(
+    options?: MarketplaceAnalyticsOptions,
+  ): Promise<MarketplaceAnalyticsReport> {
+    if (options?.limit !== undefined && (!Number.isSafeInteger(options.limit) || options.limit <= 0)) {
+      throw new TypeError("limit must be a positive integer");
+    }
+    const data = await this.#request("GET", "/api/v1/marketplace/analytics", {
+      query: queryParams({
+        plane: options?.plane,
+        resource_id: options?.resourceId,
+        since: options?.since,
+        until: options?.until,
+        include_reported: options?.includeReported ? true : undefined,
+        limit: options?.limit,
+      }),
+    });
+    return parseMarketplaceAnalyticsReport(data);
+  }
+
+  // ---------------------------------------------------------------- tenants
+
+  public async currentTenant(): Promise<CurrentTenantResponse> {
+    return parseCurrentTenantResponse(await this.#request("GET", "/api/v1/tenant"));
+  }
+
+  public async listTenants(q?: string): Promise<TenantListResponse> {
+    const query = q ? queryParams({ q }) : undefined;
+    return parseTenantListResponse(await this.#request("GET", "/api/v1/tenants", query ? { query } : undefined));
+  }
+
+  public async getTenant(id: string): Promise<TenantView> {
+    validateId(id, "id");
+    return parseTenantView(await this.#request("GET", `/api/v1/tenants/${encodeResourceId(id)}`));
+  }
+
+  public putTenant(spec: TenantSpec, revision?: Revision): Promise<TenantView>;
+  public putTenant(id: string, spec: TenantSpec, revision?: Revision): Promise<TenantView>;
+  public async putTenant(
+    idOrSpec: string | TenantSpec,
+    specOrRevision?: TenantSpec | Revision,
+    maybeRevision?: Revision,
+  ): Promise<TenantView> {
+    const id = typeof idOrSpec === "string" ? idOrSpec : idOrSpec?.id;
+    const spec = typeof idOrSpec === "string" ? (specOrRevision as TenantSpec) : idOrSpec;
+    const revision: Revision =
+      typeof idOrSpec === "string"
+        ? (maybeRevision ?? 0)
+        : ((specOrRevision as Revision | undefined) ?? 0);
+    validateId(id, "id");
+    if (!spec || typeof spec !== "object") throw new TypeError("spec must be a TenantSpec object");
+    validatePutRevision(revision);
+    return parseTenantView(
+      await this.#request("PUT", `/api/v1/tenants/${encodeResourceId(id)}`, {
+        body: spec,
+        headers: { "If-Match": revisionHeader(revision) },
+      }),
+    );
+  }
+
+  public async deleteTenant(id: string, revision: Revision): Promise<void> {
+    validateId(id, "id");
+    validateDeleteRevision(revision);
+    await this.#request("DELETE", `/api/v1/tenants/${encodeResourceId(id)}`, {
+      headers: { "If-Match": revisionHeader(revision, true) },
+      expectNoContent: true,
+    });
+  }
+
+  public async getTenantSummary(id: string): Promise<TenantSummary> {
+    validateId(id, "id");
+    return parseTenantSummary(
+      await this.#request("GET", `/api/v1/tenants/${encodeResourceId(id)}/summary`),
+    );
+  }
+
+  // ---------------------------------------------------------------- platform, readiness & integrations
+
+  public async getPlatformPosture(): Promise<PlatformPostureReport> {
+    return parsePlatformPostureReport(await this.#request("GET", "/api/v1/platform/posture"));
+  }
+
+  public async getReadiness(options?: { verbose?: boolean }): Promise<ReadinessReport> {
+    const query = options?.verbose ? queryParams({ verbose: true }) : undefined;
+    return parseReadinessReport(await this.#request("GET", "/readyz", query ? { query } : undefined));
+  }
+
+  public async getMdmCatalog(): Promise<MDMCatalog> {
+    return (await this.#request("GET", "/api/v1/integrations/mdm/catalog")) as MDMCatalog;
+  }
+
+  public async renderMdm(req: MDMRenderRequest): Promise<MDMBundle> {
+    if (!req || typeof req !== "object") throw new TypeError("req must be an MDMRenderRequest object");
+    return (await this.#request("POST", "/api/v1/integrations/mdm/render", { body: req })) as MDMBundle;
+  }
+
+  public async renderEnvoyLite(req: EnvoyLiteRequest): Promise<EnvoyLiteBundle> {
+    if (!req || typeof req !== "object") throw new TypeError("req must be an EnvoyLiteRequest object");
+    return (await this.#request("POST", "/api/v1/integrations/envoylite/render", { body: req })) as EnvoyLiteBundle;
+  }
+
+  // ---------------------------------------------------------------- dashboard & policy denials
+
+  public async getDashboardStats(): Promise<DashboardStats> {
+    return parseDashboardStats(await this.#request("GET", "/api/v1/dashboard/stats"));
+  }
+
+  public async listPolicyDenials(options?: { limit?: number; cursor?: string }): Promise<PolicyDenialsPage> {
+    if (options?.limit !== undefined) validateLimit(options.limit);
+    return parsePolicyDenialsPage(
+      await this.#request("GET", "/api/v1/dashboard/denials", {
+        query: queryParams({ limit: options?.limit, cursor: options?.cursor }),
+      }),
+    );
+  }
+
+  public async listPolicyDenialsPage(limit = 100, cursor?: string): Promise<PolicyDenialsPage> {
+    return this.listPolicyDenials({ limit, cursor });
+  }
+
+  public async recordPolicyDenial(denial: PolicyDenialCreateInput): Promise<PolicyDenial> {
+    if (!denial || typeof denial !== "object") throw new TypeError("denial must be a PolicyDenial object");
+    return parsePolicyDenial(
+      await this.#request("POST", "/api/v1/dashboard/denials", { body: denial }),
+    );
+  }
+
+  // ---------------------------------------------------------------- runs
+
+  public async listRuns(options?: RunListOptions): Promise<RunsPage> {
+    if (options?.limit !== undefined) validateLimit(options.limit);
+    return parseRunsPage(
+      await this.#request("GET", "/api/v1/runs", {
+        query: queryParams({
+          tenant_id: options?.tenantId,
+          agent_id: options?.agentId,
+          has_unknown_effects: options?.hasUnknownEffects !== undefined ? String(options.hasUnknownEffects) : undefined,
+          has_obligations: options?.hasObligations !== undefined ? String(options.hasObligations) : undefined,
+          limit: options?.limit,
+          cursor: options?.cursor,
+        }),
+      }),
+    );
+  }
+
+  public async listRunsPage(options?: RunListOptions): Promise<RunsPage> {
+    return this.listRuns(options);
+  }
+
+  public async getRunsHealth(): Promise<RunsHealth> {
+    return parseRunsHealth(await this.#request("GET", "/api/v1/runs/_health"));
+  }
+
+  public async getRun(id: string): Promise<ExecutionRun> {
+    validateId(id, "id");
+    return parseExecutionRun(await this.#request("GET", `/api/v1/runs/${encodeResourceId(id)}`));
+  }
+
+  public async listRunEvents(
+    id: string,
+    options?: { fromSeq?: number; limit?: number },
+  ): Promise<ExecutionEvent[]> {
+    validateId(id, "id");
+    if (options?.limit !== undefined) validateLimit(options.limit);
+    return parseExecutionEventList(
+      await this.#request("GET", `/api/v1/runs/${encodeResourceId(id)}/events`, {
+        query: queryParams({ from_seq: options?.fromSeq, limit: options?.limit }),
+      }),
+    );
+  }
+
+  public async listRunEffects(id: string): Promise<ExecutionEvent[]> {
+    validateId(id, "id");
+    return parseExecutionEventList(
+      await this.#request("GET", `/api/v1/runs/${encodeResourceId(id)}/effects`),
+    );
+  }
+
+  public async listRunObligations(id: string): Promise<ExecutionEvent[]> {
+    validateId(id, "id");
+    return parseExecutionEventList(
+      await this.#request("GET", `/api/v1/runs/${encodeResourceId(id)}/obligations`),
+    );
+  }
+
+  public async listRunBudgets(id: string): Promise<ExecutionEvent[]> {
+    validateId(id, "id");
+    return parseExecutionEventList(
+      await this.#request("GET", `/api/v1/runs/${encodeResourceId(id)}/budgets`),
+    );
+  }
+
+  public async listRunOperatorAudit(id: string): Promise<OperatorAudit[]> {
+    validateId(id, "id");
+    return parseOperatorAuditList(
+      await this.#request("GET", `/api/v1/runs/${encodeResourceId(id)}/operator-audit`),
+    );
+  }
+
+  async #runAction(
+    id: string,
+    action: string,
+    body: unknown,
+    options?: RunActionOptions,
+  ): Promise<void> {
+    validateId(id, "id");
+    const headers = options?.idempotencyKey ? { "Idempotency-Key": options.idempotencyKey } : undefined;
+    await this.#request("POST", `/api/v1/runs/${encodeResourceId(id)}/${action}`, {
+      ...(body !== undefined ? { body } : {}),
+      ...(headers ? { headers } : {}),
+      signal: options?.signal,
+      expectNoContent: true,
+    });
+  }
+
+  public async redriveRun(id: string, options?: RunActionOptions): Promise<void> {
+    return this.#runAction(id, "redrive", undefined, options);
+  }
+
+  public async reconcileRun(id: string, options?: RunActionOptions): Promise<void> {
+    return this.#runAction(id, "reconcile", undefined, options);
+  }
+
+  public async cancelRun(
+    id: string,
+    req?: CancelRunRequest & RunActionOptions,
+    options?: RunActionOptions,
+  ): Promise<void> {
+    const mergedOpts: RunActionOptions | undefined = options ?? (req ? { idempotencyKey: req.idempotencyKey, signal: req.signal } : undefined);
+    const body = req?.reason !== undefined ? { reason: req.reason } : undefined;
+    return this.#runAction(id, "cancel", body, mergedOpts);
+  }
+
+  public async signalRun(
+    id: string,
+    req: SignalRunRequest & RunActionOptions,
+    options?: RunActionOptions,
+  ): Promise<void> {
+    if (!req || typeof req !== "object" || typeof req.gate_name !== "string" || req.gate_name.trim() === "") {
+      throw new TypeError("req.gate_name is required");
+    }
+    const mergedOpts: RunActionOptions | undefined = options ?? { idempotencyKey: req.idempotencyKey, signal: req.signal };
+    const body: SignalRunRequest = {
+      gate_name: req.gate_name,
+      ...(req.resolution_json !== undefined ? { resolution_json: req.resolution_json } : {}),
+    };
+    return this.#runAction(id, "signal", body, mergedOpts);
+  }
+
+  public async compensateRun(id: string, options?: RunActionOptions): Promise<void> {
+    return this.#runAction(id, "compensate", undefined, options);
+  }
+
+  public async compactRun(id: string, options?: RunActionOptions): Promise<void> {
+    return this.#runAction(id, "compact", undefined, options);
+  }
+
+  // ---------------------------------------------------------------- audit
+
+  public async listAuditEvents(filter?: AuditFilter): Promise<AuditPage> {
+    if (filter?.limit !== undefined) validateLimit(filter.limit);
+    const data = await this.#request("GET", "/api/v1/audit", {
+      query: queryParams({
+        resource_kind: filter?.resourceKind,
+        resource_id: filter?.resourceId,
+        action: filter?.action,
+        principal_id: filter?.principalId,
+        q: filter?.q,
+        status_code: filter?.statusCode,
+        since: filter?.since,
+        until: filter?.until,
+        limit: filter?.limit,
+        cursor: filter?.cursor,
+      }),
+    });
+    return parseAuditPage(data);
+  }
+
+  public async exportAuditEvents(
+    filter?: AuditFilter,
+    options?: { timeoutMs?: number; signal?: AbortSignal },
+  ): Promise<AuditExportResult> {
+    const events: AuditExportResult["events"] = [];
+    let trailer: AuditExportResult["trailer"] | undefined;
+    for await (const item of this.streamAuditExport(filter, options)) {
+      if (item.type === "event") {
+        events.push(item.event);
+      } else {
+        trailer = item.trailer;
+      }
+    }
+    if (!trailer) {
+      throw new AiplexError({
+        code: "AUDIT_EXPORT_INCOMPLETE",
+        message: "audit export stream ended without an export trailer",
+      });
+    }
+    return { events, trailer };
+  }
+
+  public async *streamAuditExport(
+    filter?: AuditFilter,
+    options?: { timeoutMs?: number; signal?: AbortSignal },
+  ): AsyncGenerator<AuditExportStreamItem> {
+    const query = queryParams({
+      resource_kind: filter?.resourceKind,
+      resource_id: filter?.resourceId,
+      action: filter?.action,
+      principal_id: filter?.principalId,
+      q: filter?.q,
+      status_code: filter?.statusCode,
+      since: filter?.since,
+      until: filter?.until,
+      cursor: filter?.cursor,
+    });
+    const queue: AuditExportStreamItem[] = [];
+    let done = false;
+    let err: unknown;
+    let hasErr = false;
+    let wake: (() => void) | null = null;
+    const kick = () => {
+      const fn = wake;
+      wake = null;
+      fn?.();
+    };
+    const promise = this.#request<void>("GET", "/api/v1/audit/export", {
+      query,
+      timeoutMs: options?.timeoutMs ?? 0,
+      signal: options?.signal,
+      accept: "application/x-ndjson",
+      decode: async (response) => {
+        for await (const item of consumeAuditExportNDJSON(response, options?.signal)) {
+          queue.push(item);
+          kick();
+        }
+      },
+    })
+      .then(() => {
+        done = true;
+        kick();
+      })
+      .catch((e) => {
+        err = e;
+        hasErr = true;
+        done = true;
+        kick();
+      });
+
+    while (!done || queue.length > 0) {
+      if (queue.length > 0) {
+        yield queue.shift()!;
+        continue;
+      }
+      await new Promise<void>((resolve) => {
+        wake = resolve;
+      });
+    }
+    await promise;
+    if (hasErr) throw err;
+  }
+
+  // ---------------------------------------------------------------- alerts
+
+  public async listAlertEventTypes(): Promise<AlertEventCatalog> {
+    return parseAlertEventCatalog(await this.#request("GET", "/api/v1/alerts/event-types"));
+  }
+
+  public async listAlertWebhooks(): Promise<AlertWebhookRecord[]> {
+    return parseAlertWebhookList(await this.#request("GET", "/api/v1/alerts/webhooks"));
+  }
+
+  public async getAlertWebhook(id: string): Promise<AlertWebhookRecord> {
+    validateId(id, "id");
+    return parseAlertWebhookRecord(
+      await this.#request("GET", `/api/v1/alerts/webhooks/${encodeResourceId(id)}`),
+    );
+  }
+
+  public putAlertWebhook(spec: AlertWebhookSpec, revision?: Revision): Promise<AlertWebhookRecord>;
+  public putAlertWebhook(id: string, spec: AlertWebhookSpec, revision?: Revision): Promise<AlertWebhookRecord>;
+  public async putAlertWebhook(
+    idOrSpec: string | AlertWebhookSpec,
+    specOrRevision?: AlertWebhookSpec | Revision,
+    maybeRevision?: Revision,
+  ): Promise<AlertWebhookRecord> {
+    const id = typeof idOrSpec === "string" ? idOrSpec : idOrSpec?.id;
+    const spec = typeof idOrSpec === "string" ? (specOrRevision as AlertWebhookSpec) : idOrSpec;
+    const revision: Revision =
+      typeof idOrSpec === "string"
+        ? (maybeRevision ?? 0)
+        : ((specOrRevision as Revision | undefined) ?? 0);
+    validateId(id, "id");
+    if (!spec || typeof spec !== "object") throw new TypeError("spec must be an AlertWebhookSpec object");
+    validatePutRevision(revision);
+    return parseAlertWebhookRecord(
+      await this.#request("PUT", `/api/v1/alerts/webhooks/${encodeResourceId(id)}`, {
+        body: spec,
+        headers: { "If-Match": revisionHeader(revision) },
+      }),
+    );
+  }
+
+  public async deleteAlertWebhook(id: string, revision: Revision): Promise<void> {
+    validateId(id, "id");
+    validateDeleteRevision(revision);
+    await this.#request("DELETE", `/api/v1/alerts/webhooks/${encodeResourceId(id)}`, {
+      headers: { "If-Match": revisionHeader(revision, true) },
+      expectNoContent: true,
+    });
+  }
+
+  public async testAlertWebhook(id: string): Promise<AlertDeliveryResult> {
+    validateId(id, "id");
+    return parseAlertDeliveryResult(
+      await this.#request("POST", `/api/v1/alerts/webhooks/${encodeResourceId(id)}/test`),
+    );
+  }
+
+  // ---------------------------------------------------------------- budget adjustments & top-ups
+
+  public async listBudgetAdjustments(
+    budgetId: string,
+    scopeKey?: string,
+  ): Promise<BudgetAdjustmentRecord[]> {
+    validateId(budgetId, "budgetId");
+    const data = await this.#request(
+      "GET",
+      `/api/v1/budgets/${encodeResourceId(budgetId)}/adjustments`,
+      scopeKey ? { query: queryParams({ scope_key: scopeKey }) } : undefined,
+    );
+    return parseBudgetAdjustmentList(data);
+  }
+
+  public async getBudgetAdjustment(
+    budgetId: string,
+    scopeKey: string,
+  ): Promise<BudgetAdjustmentRecord> {
+    if (!scopeKey) throw new TypeError("scopeKey must not be empty");
+    const list = await this.listBudgetAdjustments(budgetId, scopeKey);
+    const match = list.find((item) => item.adjustment.scope_key === scopeKey) ?? list[0];
+    if (!match) {
+      throw new AiplexError({
+        statusCode: 404,
+        code: "NOT_FOUND",
+        message: `budget adjustment for ${budgetId} (${scopeKey}) not found`,
+      });
+    }
+    return match;
+  }
+
+  public async putBudgetAdjustment(
+    budgetId: string,
+    adjustment: BudgetAdjustmentSpec,
+    revision?: Revision,
+  ): Promise<BudgetAdjustmentRecord> {
+    validateId(budgetId, "budgetId");
+    if (!adjustment || typeof adjustment !== "object") {
+      throw new TypeError("adjustment must be a BudgetAdjustment object");
+    }
+    if (revision !== undefined) validatePutRevision(revision);
+    return parseBudgetAdjustmentRecord(
+      await this.#request("PUT", `/api/v1/budgets/${encodeResourceId(budgetId)}/adjustments`, {
+        body: adjustment,
+        ...(revision !== undefined ? { headers: { "If-Match": revisionHeader(revision) } } : {}),
+      }),
+    );
+  }
+
+  public async deleteBudgetAdjustment(
+    budgetId: string,
+    adjId: string,
+    revision: Revision,
+  ): Promise<void> {
+    validateId(budgetId, "budgetId");
+    const encodedAdj = encodeBudgetAdjustmentId(adjId);
+    validateDeleteRevision(revision);
+    await this.#request(
+      "DELETE",
+      `/api/v1/budgets/${encodeResourceId(budgetId)}/adjustments/${encodedAdj}`,
+      {
+        headers: { "If-Match": revisionHeader(revision, true) },
+        expectNoContent: true,
+      },
+    );
+  }
+
+  public async createBudgetTopUp(
+    budgetId: string,
+    req: BudgetTopUpRequest,
+    revision?: Revision,
+  ): Promise<BudgetAdjustmentRecord> {
+    validateId(budgetId, "budgetId");
+    if (!req || typeof req !== "object") throw new TypeError("req must be a BudgetTopUpRequest object");
+    if (revision !== undefined) validatePutRevision(revision);
+    return parseBudgetAdjustmentRecord(
+      await this.#request("POST", `/api/v1/budgets/${encodeResourceId(budgetId)}/top-ups`, {
+        body: req,
+        ...(revision !== undefined ? { headers: { "If-Match": revisionHeader(revision) } } : {}),
+      }),
+    );
+  }
+
+  public async voidBudgetAdjustmentEntry(
+    budgetId: string,
+    adjId: string,
+    options: { revision: Revision },
+  ): Promise<void> {
+    return this.deleteBudgetAdjustment(budgetId, adjId, options.revision);
+  }
+
+  public async listOverrideGroupAdjustments(
+    group: string,
+    scopeKey?: string,
+  ): Promise<BudgetAdjustmentRecord[]> {
+    validateId(group, "group");
+    const data = await this.#request(
+      "GET",
+      `/api/v1/budgets/override-groups/${encodeResourceId(group)}/adjustments`,
+      scopeKey ? { query: queryParams({ scope_key: scopeKey }) } : undefined,
+    );
+    return parseBudgetAdjustmentList(data);
+  }
+
+  public async getOverrideGroupAdjustment(
+    group: string,
+    scopeKey: string,
+  ): Promise<BudgetAdjustmentRecord> {
+    if (!scopeKey) throw new TypeError("scopeKey must not be empty");
+    const list = await this.listOverrideGroupAdjustments(group, scopeKey);
+    const match = list.find((item) => item.adjustment.scope_key === scopeKey) ?? list[0];
+    if (!match) {
+      throw new AiplexError({
+        statusCode: 404,
+        code: "NOT_FOUND",
+        message: `override group adjustment for ${group} (${scopeKey}) not found`,
+      });
+    }
+    return match;
+  }
+
+  public async putOverrideGroupAdjustment(
+    group: string,
+    adjustment: BudgetAdjustmentSpec,
+    revision?: Revision,
+  ): Promise<BudgetAdjustmentRecord> {
+    validateId(group, "group");
+    if (!adjustment || typeof adjustment !== "object") {
+      throw new TypeError("adjustment must be a BudgetAdjustment object");
+    }
+    if (revision !== undefined) validatePutRevision(revision);
+    return parseBudgetAdjustmentRecord(
+      await this.#request("PUT", `/api/v1/budgets/override-groups/${encodeResourceId(group)}/adjustments`, {
+        body: adjustment,
+        ...(revision !== undefined ? { headers: { "If-Match": revisionHeader(revision) } } : {}),
+      }),
+    );
+  }
+
+  public async deleteOverrideGroupAdjustment(
+    group: string,
+    adjId: string,
+    revision: Revision,
+  ): Promise<void> {
+    validateId(group, "group");
+    const encodedAdj = encodeBudgetAdjustmentId(adjId);
+    validateDeleteRevision(revision);
+    await this.#request(
+      "DELETE",
+      `/api/v1/budgets/override-groups/${encodeResourceId(group)}/adjustments/${encodedAdj}`,
+      {
+        headers: { "If-Match": revisionHeader(revision, true) },
+        expectNoContent: true,
+      },
+    );
+  }
+
+  public async createOverrideGroupTopUp(
+    group: string,
+    req: BudgetTopUpRequest,
+    revision?: Revision,
+  ): Promise<BudgetAdjustmentRecord> {
+    validateId(group, "group");
+    if (!req || typeof req !== "object") throw new TypeError("req must be a BudgetTopUpRequest object");
+    if (revision !== undefined) validatePutRevision(revision);
+    return parseBudgetAdjustmentRecord(
+      await this.#request("POST", `/api/v1/budgets/override-groups/${encodeResourceId(group)}/top-ups`, {
+        body: req,
+        ...(revision !== undefined ? { headers: { "If-Match": revisionHeader(revision) } } : {}),
+      }),
+    );
+  }
+
+  public async voidOverrideGroupAdjustmentEntry(
+    group: string,
+    adjId: string,
+    options: { revision: Revision },
+  ): Promise<void> {
+    return this.deleteOverrideGroupAdjustment(group, adjId, options.revision);
+  }
+
+  // ---------------------------------------------------------------- identityplex (discovery, oauth profiles, user providers, agent federation)
+
+  public async discoverLogin(tenant?: string): Promise<LoginDiscovery> {
+    const query = tenant ? queryParams({ tenant }) : undefined;
+    return parseLoginDiscovery(
+      await this.#request("GET", "/.well-known/aiplex-auth", query ? { query } : undefined),
+    );
+  }
+
+  public async discoverOidc(req: OIDCDiscoveryRequest): Promise<OIDCDiscoveryResponse> {
+    if (!req || typeof req !== "object" || typeof req.issuer !== "string" || req.issuer.trim() === "") {
+      throw new TypeError("req.issuer is required");
+    }
+    return parseOIDCDiscoveryResponse(
+      await this.#request("POST", "/api/v1/identity/discover", { body: req }),
+    );
+  }
+
+  public async listOauthProfiles(): Promise<OAuthProfileRecord[]> {
+    return parseOAuthProfileList(await this.#request("GET", "/api/v1/identity/oauth-profiles"));
+  }
+
+  public async getOauthProfile(id: string): Promise<OAuthProfileRecord> {
+    validateId(id, "id");
+    return parseOAuthProfileRecord(
+      await this.#request("GET", `/api/v1/identity/oauth-profiles/${encodeResourceId(id)}`),
+    );
+  }
+
+  public putOauthProfile(spec: OAuthProfileSpec, revision?: Revision): Promise<OAuthProfileRecord>;
+  public putOauthProfile(id: string, spec: OAuthProfileSpec, revision?: Revision): Promise<OAuthProfileRecord>;
+  public async putOauthProfile(
+    idOrSpec: string | OAuthProfileSpec,
+    specOrRevision?: OAuthProfileSpec | Revision,
+    maybeRevision?: Revision,
+  ): Promise<OAuthProfileRecord> {
+    const id = typeof idOrSpec === "string" ? idOrSpec : idOrSpec?.id;
+    const spec = typeof idOrSpec === "string" ? (specOrRevision as OAuthProfileSpec) : idOrSpec;
+    const revision: Revision =
+      typeof idOrSpec === "string"
+        ? (maybeRevision ?? 0)
+        : ((specOrRevision as Revision | undefined) ?? 0);
+    validateId(id, "id");
+    if (!spec || typeof spec !== "object") throw new TypeError("spec must be an OAuthProfile object");
+    validatePutRevision(revision);
+    return parseOAuthProfileRecord(
+      await this.#request("PUT", `/api/v1/identity/oauth-profiles/${encodeResourceId(id)}`, {
+        body: spec,
+        headers: { "If-Match": revisionHeader(revision) },
+      }),
+    );
+  }
+
+  public async deleteOauthProfile(id: string, revision: Revision): Promise<void> {
+    validateId(id, "id");
+    validateDeleteRevision(revision);
+    await this.#request("DELETE", `/api/v1/identity/oauth-profiles/${encodeResourceId(id)}`, {
+      headers: { "If-Match": revisionHeader(revision, true) },
+      expectNoContent: true,
+    });
+  }
+
+  public async startOauthAuthorization(
+    id: string,
+    req?: OAuthAuthorizationStartRequest,
+  ): Promise<OAuthAuthorizationStart> {
+    validateId(id, "id");
+    return parseOAuthAuthorizationStart(
+      await this.#request("POST", `/api/v1/identity/oauth-profiles/${encodeResourceId(id)}/authorize`, {
+        body: req ?? {},
+      }),
+    );
+  }
+
+  public async completeOauthAuthorization(
+    id: string,
+    req: OAuthAuthorizationCallbackRequest,
+  ): Promise<OAuthSessionStatus> {
+    validateId(id, "id");
+    if (!req || typeof req !== "object") throw new TypeError("req must be an OAuthAuthorizationCallbackRequest object");
+    return parseOAuthSessionStatus(
+      await this.#request("POST", `/api/v1/identity/oauth-profiles/${encodeResourceId(id)}/callback`, {
+        body: req,
+      }),
+    );
+  }
+
+  public async getOauthStatus(id: string): Promise<OAuthSessionStatus> {
+    validateId(id, "id");
+    return parseOAuthSessionStatus(
+      await this.#request("GET", `/api/v1/identity/oauth-profiles/${encodeResourceId(id)}/status`),
+    );
+  }
+
+  public async revokeOauthSession(id: string): Promise<void> {
+    validateId(id, "id");
+    await this.#request("DELETE", `/api/v1/identity/oauth-profiles/${encodeResourceId(id)}/session`, {
+      expectNoContent: true,
+    });
+  }
+
+  public async listUserIdentityPresets(): Promise<UserIdentityPresetCatalog> {
+    return parseUserIdentityPresetCatalog(
+      await this.#request("GET", "/api/v1/identity/user-provider-presets"),
+    );
+  }
+
+  public async verifyUserIdentityToken(req: UserVerifyRequest): Promise<UserVerifyResponse> {
+    if (!req || typeof req !== "object" || typeof req.token !== "string" || req.token === "") {
+      throw new TypeError("req.token is required");
+    }
+    return parseUserVerifyResponse(
+      await this.#request("POST", "/api/v1/identity/user-providers/verify", { body: req }),
+    );
+  }
+
+  public async listUserIdentityProviders(): Promise<UserProviderView[]> {
+    return parseUserProviderViewList(
+      await this.#request("GET", "/api/v1/identity/user-providers"),
+    );
+  }
+
+  public async getUserIdentityProvider(id: string): Promise<UserProviderView> {
+    validateId(id, "id");
+    return parseUserProviderView(
+      await this.#request("GET", `/api/v1/identity/user-providers/${encodeResourceId(id)}`),
+    );
+  }
+
+  public async putUserIdentityProvider(
+    id: string,
+    req: UserProviderRequest,
+    revision: Revision = 0,
+  ): Promise<UserProviderView> {
+    validateId(id, "id");
+    if (!req || typeof req !== "object") throw new TypeError("req must be a UserProviderRequest object");
+    validatePutRevision(revision);
+    return parseUserProviderView(
+      await this.#request("PUT", `/api/v1/identity/user-providers/${encodeResourceId(id)}`, {
+        body: req,
+        headers: { "If-Match": revisionHeader(revision) },
+      }),
+    );
+  }
+
+  public async deleteUserIdentityProvider(id: string, revision: Revision): Promise<void> {
+    validateId(id, "id");
+    validateDeleteRevision(revision);
+    await this.#request("DELETE", `/api/v1/identity/user-providers/${encodeResourceId(id)}`, {
+      headers: { "If-Match": revisionHeader(revision, true) },
+      expectNoContent: true,
+    });
+  }
+
+  public async planUserIdentityProvider(id: string): Promise<UserIdentityPlan> {
+    validateId(id, "id");
+    return parseUserIdentityPlan(
+      await this.#request("POST", `/api/v1/identity/user-providers/${encodeResourceId(id)}/plan`),
+    );
+  }
+
+  public async invalidateUserMembership(
+    id: string,
+    req: InvalidateRequest,
+  ): Promise<InvalidateResponse> {
+    validateId(id, "id");
+    if (!req || typeof req !== "object" || typeof req.subject !== "string" || req.subject === "") {
+      throw new TypeError("req.subject is required");
+    }
+    return parseInvalidateResponse(
+      await this.#request(
+        "POST",
+        `/api/v1/identity/user-providers/${encodeResourceId(id)}/membership/invalidate`,
+        { body: req },
+      ),
+    );
+  }
+
+  public async listAgentIdentityPresets(): Promise<AgentIdentityPresetCatalog> {
+    return parseAgentIdentityPresetCatalog(
+      await this.#request("GET", "/api/v1/agents/identity-presets"),
+    );
+  }
+
+  public async verifyAgentIdentityToken(req: AgentVerifyRequest): Promise<AgentVerifyResponse> {
+    if (!req || typeof req !== "object" || typeof req.token !== "string" || req.token === "") {
+      throw new TypeError("req.token is required");
+    }
+    return parseAgentVerifyResponse(
+      await this.#request("POST", "/api/v1/agents/identities/verify", { body: req }),
+    );
+  }
+
+  public async listAgentIdentities(clientId: string): Promise<BindingView[]> {
+    validateId(clientId, "clientId");
+    return parseBindingViewList(
+      await this.#request("GET", `/api/v1/agents/${encodeResourceId(clientId)}/identities`),
+    );
+  }
+
+  public async getAgentIdentity(clientId: string, id: string): Promise<BindingView> {
+    validateId(clientId, "clientId");
+    validateId(id, "id");
+    return parseBindingView(
+      await this.#request(
+        "GET",
+        `/api/v1/agents/${encodeResourceId(clientId)}/identities/${encodeResourceId(id)}`,
+      ),
+    );
+  }
+
+  public async putAgentIdentity(
+    clientId: string,
+    id: string,
+    req: AgentBindingRequest,
+    revision: Revision = 0,
+  ): Promise<BindingView> {
+    validateId(clientId, "clientId");
+    validateId(id, "id");
+    if (!req || typeof req !== "object") throw new TypeError("req must be an AgentBindingRequest object");
+    validatePutRevision(revision);
+    return parseBindingView(
+      await this.#request(
+        "PUT",
+        `/api/v1/agents/${encodeResourceId(clientId)}/identities/${encodeResourceId(id)}`,
+        {
+          body: req,
+          headers: { "If-Match": revisionHeader(revision) },
+        },
+      ),
+    );
+  }
+
+  public async deleteAgentIdentity(
+    clientId: string,
+    id: string,
+    revision: Revision,
+  ): Promise<void> {
+    validateId(clientId, "clientId");
+    validateId(id, "id");
+    validateDeleteRevision(revision);
+    await this.#request(
+      "DELETE",
+      `/api/v1/agents/${encodeResourceId(clientId)}/identities/${encodeResourceId(id)}`,
+      {
+        headers: { "If-Match": revisionHeader(revision, true) },
+        expectNoContent: true,
+      },
+    );
+  }
+
+  public async planAgentIdentity(clientId: string, id: string): Promise<AgentIdentityPlan> {
+    validateId(clientId, "clientId");
+    validateId(id, "id");
+    return parseAgentIdentityPlan(
+      await this.#request(
+        "POST",
+        `/api/v1/agents/${encodeResourceId(clientId)}/identities/${encodeResourceId(id)}/plan`,
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------------- egress
+
+  public async evaluateEgress(req: EgressEvaluateRequest): Promise<EgressEvaluateResponse> {
+    if (!req || typeof req !== "object") throw new TypeError("req must be an EgressEvaluateRequest object");
+    return parseEgressEvaluateResponse(
+      await this.#request("POST", "/api/v1/egress/evaluate", { body: req }),
+    );
+  }
+
+  public async settleEgress(req: EgressSettleRequest): Promise<EgressSettleResponse> {
+    if (!req || typeof req !== "object") throw new TypeError("req must be an EgressSettleRequest object");
+    return parseEgressSettleResponse(
+      await this.#request("POST", "/api/v1/egress/settle", { body: req }),
+    );
+  }
+
+  // ---------------------------------------------------------------- price catalog & usage backfill
+
+  public async searchPriceCatalog(
+    options?: PriceCatalogSearchOptions,
+  ): Promise<PriceCatalogSearchResponse> {
+    if (options?.limit !== undefined && (!Number.isSafeInteger(options.limit) || options.limit <= 0)) {
+      throw new TypeError("limit must be a positive integer");
+    }
+    return parsePriceCatalogSearchResponse(
+      await this.#request("GET", "/api/v1/usage/price-catalog", {
+        query: queryParams({
+          q: options?.q,
+          provider: options?.provider,
+          source: options?.source,
+          limit: options?.limit,
+        }),
+      }),
+    );
+  }
+
+  public async getPriceCatalogEntry(
+    id: string,
+    options?: { provider?: string; source?: string },
+  ): Promise<PriceCatalogEntry | null> {
+    validateId(id, "id");
+    const res = await this.searchPriceCatalog({
+      q: id,
+      provider: options?.provider,
+      source: options?.source,
+      limit: 50,
+    });
+    const match = res.entries?.find(
+      (e) =>
+        `${e.provider}/${e.model}` === id ||
+        e.model === id,
+    );
+    return (match as PriceCatalogEntry | undefined) ?? null;
+  }
+
+  public async importPriceCatalog(
+    req: PriceCatalogImportRequest,
+  ): Promise<PriceCatalogImportResponse> {
+    if (!req || typeof req !== "object" || !Array.isArray(req.ids)) {
+      throw new TypeError("req.ids is required");
+    }
+    return parsePriceCatalogImportResponse(
+      await this.#request("POST", "/api/v1/usage/price-catalog/import", { body: req }),
+    );
+  }
+
+  public async backfillUsageCosts(req: UsageBackfillRequest = {}): Promise<UsageBackfillResult> {
+    if (!req || typeof req !== "object" || Array.isArray(req)) {
+      throw new TypeError("req must be a UsageBackfillRequest object");
+    }
+    return parseUsageBackfillResult(
+      await this.#request("POST", "/api/v1/usage/backfill", { body: req }),
+    );
+  }
+
+  // ---------------------------------------------------------------- a2a delegations, shared agents, shared skills & gateway
+
+  public async listDelegations(options?: DelegationListOptions): Promise<DelegationsPage> {
+    if (options?.limit !== undefined) validateLimit(options.limit);
+    return parseDelegationsPage(
+      await this.#request("GET", "/api/v1/a2a/delegations", {
+        query: queryParams({
+          agent_id: options?.agentId,
+          limit: options?.limit,
+          cursor: options?.cursor,
+        }),
+      }),
+    );
+  }
+
+  public async listDelegationsPage(options?: DelegationListOptions): Promise<DelegationsPage> {
+    return this.listDelegations(options);
+  }
+
+  public async getDelegation(id: string): Promise<Delegation> {
+    validateId(id, "id");
+    return parseDelegation(
+      await this.#request("GET", `/api/v1/a2a/delegations/${encodeResourceId(id)}`),
+    );
+  }
+
+  public async getDelegationChain(id: string): Promise<DelegationChain> {
+    validateId(id, "id");
+    return parseDelegationChain(
+      await this.#request("GET", `/api/v1/a2a/delegations/${encodeResourceId(id)}/chain`),
+    );
+  }
+
+  public async listSharedAgents(options?: ListSharedAgentsOptions): Promise<SharedAgent[]> {
+    const query = new URLSearchParams();
+    if (options?.q) query.set("q", options.q);
+    if (options?.tag) query.set("tag", options.tag);
+    if (options?.tags) {
+      for (const [k, v] of Object.entries(options.tags)) {
+        if (k) query.set(`tag.${k}`, v);
+      }
+    }
+    if (options?.minTrustTier) query.set("min_trust_tier", options.minTrustTier);
+    if (options?.visibility) query.set("visibility", options.visibility);
+    if (options?.includeUnadmitted) query.set("include_unadmitted", "true");
+    if (options?.limit !== undefined) {
+      validateLimit(options.limit);
+      query.set("limit", String(options.limit));
+    }
+    const path = options?.accessPoint
+      ? `/ap/${encodeResourceId(options.accessPoint)}/agents/shared`
+      : "/api/v1/a2a/shared";
+    return parseSharedAgentList(await this.#request("GET", path, { query }));
+  }
+
+  public async getSharedAgent(
+    id: string,
+    options?: { accessPoint?: string; version?: string; digest?: string },
+  ): Promise<SharedAgent> {
+    validateId(id, "id");
+    const path = options?.accessPoint
+      ? `/ap/${encodeResourceId(options.accessPoint)}/agents/shared/${encodeResourceId(id)}`
+      : `/api/v1/a2a/shared/${encodeResourceId(id)}`;
+    return parseSharedAgent(
+      await this.#request("GET", path, {
+        query: queryParams({ version: options?.version, digest: options?.digest }),
+      }),
+    );
+  }
+
+  public async createSharedAgent(input: CreateSharedAgentInput): Promise<SharedAgent> {
+    if (!input || typeof input !== "object") throw new TypeError("input must be a CreateSharedAgentInput object");
+    const path = input.accessPoint
+      ? `/ap/${encodeResourceId(input.accessPoint)}/agents/shared`
+      : "/api/v1/a2a/shared";
+    const { accessPoint: _ap, ...body } = input;
+    return parseSharedAgent(await this.#request("POST", path, { body }));
+  }
+
+  public async publishSharedAgentVersion(
+    id: string,
+    input: PublishSharedAgentVersionInput,
+  ): Promise<SharedAgent> {
+    validateId(id, "id");
+    if (!input || typeof input !== "object") throw new TypeError("input is required");
+    const { accessPoint, expectedRevision, ...body } = input;
+    const path = accessPoint
+      ? `/ap/${encodeResourceId(accessPoint)}/agents/shared/${encodeResourceId(id)}/versions`
+      : `/api/v1/a2a/shared/${encodeResourceId(id)}/versions`;
+    return parseSharedAgent(
+      await this.#request("POST", path, {
+        body,
+        ...(expectedRevision !== undefined ? { headers: { "If-Match": revisionHeader(expectedRevision) } } : {}),
+      }),
+    );
+  }
+
+  public async updateSharedAgentShares(id: string, input: UpdateSharesInput): Promise<SharedAgent> {
+    validateId(id, "id");
+    if (!input || typeof input !== "object") throw new TypeError("input is required");
+    const { expectedRevision, ...body } = input;
+    return parseSharedAgent(
+      await this.#request("PUT", `/api/v1/a2a/shared/${encodeResourceId(id)}/shares`, {
+        body,
+        ...(expectedRevision !== undefined ? { headers: { "If-Match": revisionHeader(expectedRevision) } } : {}),
+      }),
+    );
+  }
+
+  public async forkSharedAgent(
+    id: string,
+    input?: { id?: string; name?: string; description?: string; visibility?: string; accessPoint?: string },
+  ): Promise<SharedAgent> {
+    validateId(id, "id");
+    const path = input?.accessPoint
+      ? `/ap/${encodeResourceId(input.accessPoint)}/agents/shared/${encodeResourceId(id)}/fork`
+      : `/api/v1/a2a/shared/${encodeResourceId(id)}/fork`;
+    const body = input ? (({ accessPoint: _ap, ...rest }) => rest)(input) : {};
+    return parseSharedAgent(await this.#request("POST", path, { body }));
+  }
+
+  public async invokeSharedAgent(
+    id: string,
+    input: SharedAgentInvokeInput,
+    options?: CallMetadataOptions,
+  ): Promise<SharedAgentInvokeResult> {
+    validateId(id, "id");
+    if (!input || typeof input !== "object") throw new TypeError("input is required");
+    const headers = buildCallHeaders(options, true);
+    const data = await this.#request("POST", `/api/v1/a2a/shared/${encodeResourceId(id)}/invoke`, {
+      query: queryParams({ version: input.version, digest: input.digest }),
+      body: input,
+      headers,
+      timeoutMs: options?.timeoutMs ?? 0,
+      signal: options?.signal,
+    });
+    return parseSharedAgentInvokeResult(data);
+  }
+
+  public async getSharedAgentTrust(id: string, q?: TrustTargetQuery): Promise<TrustSummary> {
+    validateId(id, "id");
+    return parseTrustSummary(
+      await this.#request("GET", `/api/v1/a2a/shared/${encodeResourceId(id)}/trust`, {
+        query: queryParams({ version: q?.version, digest: q?.digest }),
+      }),
+    );
+  }
+
+  public async attestSharedAgent(id: string, input: TrustGovernanceInput = {}): Promise<TrustAttestationResult> {
+    validateId(id, "id");
+    const { expectedRevision, ...body } = input;
+    return parseTrustAttestationResult(
+      await this.#request("POST", `/api/v1/a2a/shared/${encodeResourceId(id)}/attest`, {
+        body,
+        ...(expectedRevision !== undefined ? { headers: { "If-Match": revisionHeader(expectedRevision) } } : {}),
+      }),
+    );
+  }
+
+  public async revokeSharedAgentAttestation(id: string, q?: TrustTargetQuery): Promise<TrustSummary> {
+    validateId(id, "id");
+    const data = await this.#request("DELETE", `/api/v1/a2a/shared/${encodeResourceId(id)}/attest`, {
+      query: queryParams({ version: q?.version, digest: q?.digest }),
+    });
+    if (data && typeof data === "object" && "trust" in (data as Record<string, unknown>)) {
+      return parseTrustSummary((data as Record<string, unknown>)["trust"]);
+    }
+    return parseTrustSummary(data);
+  }
+
+  public async quarantineSharedAgent(id: string, input: TrustGovernanceInput = {}): Promise<TrustQuarantineResult> {
+    validateId(id, "id");
+    const { expectedRevision, ...body } = input;
+    return parseTrustQuarantineResult(
+      await this.#request("POST", `/api/v1/a2a/shared/${encodeResourceId(id)}/quarantine`, {
+        body,
+        ...(expectedRevision !== undefined ? { headers: { "If-Match": revisionHeader(expectedRevision) } } : {}),
+      }),
+    );
+  }
+
+  public async clearSharedAgentQuarantine(id: string, input: TrustGovernanceInput = {}): Promise<TrustQuarantineResult> {
+    validateId(id, "id");
+    const { expectedRevision, ...body } = input;
+    return parseTrustQuarantineResult(
+      await this.#request("DELETE", `/api/v1/a2a/shared/${encodeResourceId(id)}/quarantine`, {
+        body,
+        ...(expectedRevision !== undefined ? { headers: { "If-Match": revisionHeader(expectedRevision) } } : {}),
+      }),
+    );
+  }
+
+  public async getAgentConnectionTrust(connectionId: string): Promise<TrustSummary> {
+    validateId(connectionId, "connectionId");
+    return parseTrustSummary(
+      await this.#request("GET", `/api/v1/a2a/connections/${encodeResourceId(connectionId)}/trust`),
+    );
+  }
+
+  public async updateAgentConnectionShares(
+    connectionId: string,
+    input: UpdateSharesInput,
+  ): Promise<Record<string, unknown>> {
+    validateId(connectionId, "connectionId");
+    const { expectedRevision, ...body } = input;
+    return (await this.#request(
+      "PUT",
+      `/api/v1/a2a/connections/${encodeResourceId(connectionId)}/shares`,
+      {
+        body,
+        ...(expectedRevision !== undefined ? { headers: { "If-Match": revisionHeader(expectedRevision) } } : {}),
+      },
+    )) as Record<string, unknown>;
+  }
+
+  // ---------------------------------------------------------------- shared skills
+
+  public async listSharedSkills(options?: ListSharedSkillsOptions): Promise<SharedSkill[]> {
+    const query = new URLSearchParams();
+    if (options?.q) query.set("q", options.q);
+    if (options?.tag) query.set("tag", options.tag);
+    if (options?.tags) {
+      for (const [k, v] of Object.entries(options.tags)) {
+        if (k) query.set(`tag.${k}`, v);
+      }
+    }
+    if (options?.minTrustTier) query.set("min_trust_tier", options.minTrustTier);
+    if (options?.visibility) query.set("visibility", options.visibility);
+    if (options?.includeUnadmitted) query.set("include_unadmitted", "true");
+    if (options?.limit !== undefined) {
+      validateLimit(options.limit);
+      query.set("limit", String(options.limit));
+    }
+    const path = options?.accessPoint
+      ? `/ap/${encodeResourceId(options.accessPoint)}/skills`
+      : "/api/v1/skills";
+    return parseSharedSkillList(await this.#request("GET", path, { query }));
+  }
+
+  public async getSharedSkill(
+    id: string,
+    options?: { accessPoint?: string; version?: string; digest?: string },
+  ): Promise<SharedSkill> {
+    validateId(id, "id");
+    const path = options?.accessPoint
+      ? `/ap/${encodeResourceId(options.accessPoint)}/skills/${encodeResourceId(id)}`
+      : `/api/v1/skills/${encodeResourceId(id)}`;
+    return parseSharedSkill(
+      await this.#request("GET", path, {
+        query: queryParams({ version: options?.version, digest: options?.digest }),
+      }),
+    );
+  }
+
+  public async createSharedSkill(input: CreateSharedSkillInput): Promise<SharedSkill> {
+    if (!input || typeof input !== "object") throw new TypeError("input must be a CreateSharedSkillInput object");
+    const path = input.accessPoint
+      ? `/ap/${encodeResourceId(input.accessPoint)}/skills`
+      : "/api/v1/skills";
+    const { accessPoint: _ap, ...body } = input;
+    return parseSharedSkill(await this.#request("POST", path, { body }));
+  }
+
+  public async publishSharedSkillVersion(
+    id: string,
+    input: PublishSharedSkillVersionInput,
+  ): Promise<SharedSkill> {
+    validateId(id, "id");
+    if (!input || typeof input !== "object") throw new TypeError("input is required");
+    const { accessPoint, expectedRevision, ...body } = input;
+    const path = accessPoint
+      ? `/ap/${encodeResourceId(accessPoint)}/skills/${encodeResourceId(id)}/versions`
+      : `/api/v1/skills/${encodeResourceId(id)}/versions`;
+    return parseSharedSkill(
+      await this.#request("POST", path, {
+        body,
+        ...(expectedRevision !== undefined ? { headers: { "If-Match": revisionHeader(expectedRevision) } } : {}),
+      }),
+    );
+  }
+
+  public async getSharedSkillBundle(
+    id: string,
+    options?: GetSharedSkillBundleOptions,
+  ): Promise<SharedSkillBundle> {
+    validateId(id, "id");
+    const path = options?.accessPoint
+      ? `/ap/${encodeResourceId(options.accessPoint)}/skills/${encodeResourceId(id)}/bundle`
+      : options?.version
+        ? `/api/v1/skills/${encodeResourceId(id)}/versions/${encodeResourceId(options.version)}`
+        : `/api/v1/skills/${encodeResourceId(id)}/bundle`;
+    const query = options?.accessPoint
+      ? queryParams({ version: options.version, digest: options.digest })
+      : queryParams({ digest: options?.digest });
+    return parseSharedSkillBundle(await this.#request("GET", path, { query }));
+  }
+
+  public async updateSharedSkillShares(id: string, input: UpdateSharesInput): Promise<SharedSkill> {
+    validateId(id, "id");
+    if (!input || typeof input !== "object") throw new TypeError("input is required");
+    const { expectedRevision, ...body } = input;
+    return parseSharedSkill(
+      await this.#request("PUT", `/api/v1/skills/${encodeResourceId(id)}/shares`, {
+        body,
+        ...(expectedRevision !== undefined ? { headers: { "If-Match": revisionHeader(expectedRevision) } } : {}),
+      }),
+    );
+  }
+
+  public async forkSharedSkill(
+    id: string,
+    input?: { id?: string; name?: string; description?: string; visibility?: string; accessPoint?: string },
+  ): Promise<SharedSkill> {
+    validateId(id, "id");
+    const path = input?.accessPoint
+      ? `/ap/${encodeResourceId(input.accessPoint)}/skills/${encodeResourceId(id)}/fork`
+      : `/api/v1/skills/${encodeResourceId(id)}/fork`;
+    const body = input ? (({ accessPoint: _ap, ...rest }) => rest)(input) : {};
+    return parseSharedSkill(await this.#request("POST", path, { body }));
+  }
+
+  public async getSharedSkillTrust(id: string, q?: TrustTargetQuery): Promise<TrustSummary> {
+    validateId(id, "id");
+    return parseTrustSummary(
+      await this.#request("GET", `/api/v1/skills/${encodeResourceId(id)}/trust`, {
+        query: queryParams({ version: q?.version, digest: q?.digest }),
+      }),
+    );
+  }
+
+  public async attestSharedSkill(id: string, input: TrustGovernanceInput = {}): Promise<TrustAttestationResult> {
+    validateId(id, "id");
+    const { expectedRevision, ...body } = input;
+    return parseTrustAttestationResult(
+      await this.#request("POST", `/api/v1/skills/${encodeResourceId(id)}/attest`, {
+        body,
+        ...(expectedRevision !== undefined ? { headers: { "If-Match": revisionHeader(expectedRevision) } } : {}),
+      }),
+    );
+  }
+
+  public async revokeSharedSkillAttestation(id: string, q?: TrustTargetQuery): Promise<TrustSummary> {
+    validateId(id, "id");
+    const data = await this.#request("DELETE", `/api/v1/skills/${encodeResourceId(id)}/attest`, {
+      query: queryParams({ version: q?.version, digest: q?.digest }),
+    });
+    if (data && typeof data === "object" && "trust" in (data as Record<string, unknown>)) {
+      return parseTrustSummary((data as Record<string, unknown>)["trust"]);
+    }
+    return parseTrustSummary(data);
+  }
+
+  public async quarantineSharedSkill(id: string, input: TrustGovernanceInput = {}): Promise<TrustQuarantineResult> {
+    validateId(id, "id");
+    const { expectedRevision, ...body } = input;
+    return parseTrustQuarantineResult(
+      await this.#request("POST", `/api/v1/skills/${encodeResourceId(id)}/quarantine`, {
+        body,
+        ...(expectedRevision !== undefined ? { headers: { "If-Match": revisionHeader(expectedRevision) } } : {}),
+      }),
+    );
+  }
+
+  public async clearSharedSkillQuarantine(id: string, input: TrustGovernanceInput = {}): Promise<TrustQuarantineResult> {
+    validateId(id, "id");
+    const { expectedRevision, ...body } = input;
+    return parseTrustQuarantineResult(
+      await this.#request("DELETE", `/api/v1/skills/${encodeResourceId(id)}/quarantine`, {
+        body,
+        ...(expectedRevision !== undefined ? { headers: { "If-Match": revisionHeader(expectedRevision) } } : {}),
+      }),
+    );
+  }
+
+  public async listSkillInvocations(options?: SkillInvocationListOptions): Promise<SkillInvocation[]> {
+    if (options?.limit !== undefined) validateLimit(options.limit);
+    return parseSkillInvocationList(
+      await this.#request("GET", "/api/v1/skills/invocations", {
+        query: queryParams({
+          agent_id: options?.agentId,
+          skill: options?.skill,
+          limit: options?.limit,
+        }),
+      }),
+    );
+  }
+
+  public async recordSkillInvocation(req: RecordSkillInvocationRequest): Promise<SkillInvocation> {
+    if (!req || typeof req !== "object") throw new TypeError("req is required");
+    return parseSkillInvocation(
+      await this.#request("POST", "/api/v1/skills/invocations", { body: req }),
+    );
+  }
+
+  // ---------------------------------------------------------------- open A2A gateway
+
+  public async getAccessPointAgentCard(apid: string): Promise<GatewayAgentCard> {
+    validateId(apid, "apid");
+    return parseGatewayAgentCard(
+      await this.#request("GET", `/ap/${encodeResourceId(apid)}/.well-known/agent.json`),
+    );
+  }
+
+  public async callA2aGateway(
+    apid: string,
+    agent: string,
+    request: A2AGatewayRPCRequest,
+    options?: CallMetadataOptions,
+  ): Promise<A2AGatewayRPCResponse> {
+    validateId(apid, "apid");
+    validateId(agent, "agent");
+    if (!request || typeof request !== "object") throw new TypeError("request is required");
+    const headers = buildCallHeaders(options, true);
+    return parseA2AGatewayRPCResponse(
+      await this.#request("POST", `/ap/${encodeResourceId(apid)}/a2a/${encodeResourceId(agent)}`, {
+        body: request,
+        headers,
+        timeoutMs: options?.timeoutMs ?? 0,
+        signal: options?.signal,
+      }),
+    );
+  }
+
+  public async sendA2aTask(
+    apid: string,
+    agent: string,
+    params: Record<string, unknown>,
+    options?: CallMetadataOptions & { rpcId?: string | number },
+  ): Promise<A2AGatewayRPCResponse> {
+    return this.callA2aGateway(
+      apid,
+      agent,
+      { jsonrpc: "2.0", id: options?.rpcId ?? 1, method: "tasks/send", params },
+      options,
+    );
+  }
+
+  public async getA2aTask(
+    apid: string,
+    agent: string,
+    params: Record<string, unknown>,
+    options?: CallMetadataOptions & { rpcId?: string | number },
+  ): Promise<A2AGatewayRPCResponse> {
+    return this.callA2aGateway(
+      apid,
+      agent,
+      { jsonrpc: "2.0", id: options?.rpcId ?? 1, method: "tasks/get", params },
+      options,
+    );
+  }
+
+  public async cancelA2aTask(
+    apid: string,
+    agent: string,
+    params: Record<string, unknown>,
+    options?: CallMetadataOptions & { rpcId?: string | number },
+  ): Promise<A2AGatewayRPCResponse> {
+    return this.callA2aGateway(
+      apid,
+      agent,
+      { jsonrpc: "2.0", id: options?.rpcId ?? 1, method: "tasks/cancel", params },
+      options,
+    );
+  }
+
+  public async *streamA2aTask(
+    apid: string,
+    agent: string,
+    params: Record<string, unknown>,
+    options?: CallMetadataOptions & { rpcId?: string | number },
+  ): AsyncGenerator<{ event: string; data: string }> {
+    validateId(apid, "apid");
+    validateId(agent, "agent");
+    const headers = buildCallHeaders(options, true);
+    const queue: Array<{ event: string; data: string }> = [];
+    let done = false;
+    let err: unknown;
+    let hasErr = false;
+    let wake: (() => void) | null = null;
+    const kick = () => {
+      const fn = wake;
+      wake = null;
+      fn?.();
+    };
+    const promise = this.#request<void>(
+      "POST",
+      `/ap/${encodeResourceId(apid)}/a2a/${encodeResourceId(agent)}`,
+      {
+        body: { jsonrpc: "2.0", id: options?.rpcId ?? 1, method: "tasks/sendSubscribe", params },
+        headers,
+        accept: "text/event-stream",
+        timeoutMs: options?.timeoutMs ?? 0,
+        signal: options?.signal,
+        decode: async (response) => {
+          if (!response.body) {
+            throw new AiplexError({
+              statusCode: null,
+              code: "decode_error",
+              message: "streamA2aTask: missing response body",
+            });
+          }
+          await consumeSSE(
+            response.body,
+            (event, data) => {
+              queue.push({ event, data });
+              kick();
+            },
+            options?.signal,
+          );
+        },
+      },
+    )
+      .then(() => {
+        done = true;
+        kick();
+      })
+      .catch((e) => {
+        err = e;
+        hasErr = true;
+        done = true;
+        kick();
+      });
+
+    while (!done || queue.length > 0) {
+      if (queue.length > 0) {
+        yield queue.shift()!;
+        continue;
+      }
+      await new Promise<void>((resolve) => {
+        wake = resolve;
+      });
+    }
+    await promise;
+    if (hasErr) throw err;
+  }
+
+  // ---------------------------------------------------------------- MCP connection tools, rules, authorization
+
+  public async listConnectionTools(
+    id: string,
+    options?: CallMetadataOptions & { cursor?: string; rpcId?: string | number },
+  ): Promise<Record<string, unknown>> {
+    validateId(id, "id");
+    const headers = buildCallHeaders(options, true);
+    const params = options?.cursor ? { cursor: options.cursor } : undefined;
+    const data = await this.#request("POST", `/api/v1/mcp/connections/${encodeResourceId(id)}/invoke`, {
+      body: { jsonrpc: "2.0", id: options?.rpcId ?? 1, method: "tools/list", ...(params ? { params } : {}) },
+      headers,
+      timeoutMs: options?.timeoutMs ?? 0,
+      signal: options?.signal,
+    });
+    return (data ?? {}) as Record<string, unknown>;
+  }
+
+  public async callConnectionTool(
+    id: string,
+    req: ToolCallRequest,
+    options?: CallMetadataOptions,
+  ): Promise<ToolCallResult> {
+    validateId(id, "id");
+    if (!req || typeof req !== "object") throw new TypeError("req must be a ToolCallRequest object");
+    const headers = buildCallHeaders(options, true);
+    return parseToolCallResult(
+      await this.#request("POST", `/api/v1/mcp/connections/${encodeResourceId(id)}/invoke`, {
+        body: req,
+        headers,
+        timeoutMs: options?.timeoutMs ?? 0,
+        signal: options?.signal,
+      }),
+    );
+  }
+
+  public async testToolRules(id: string, req: ToolRulesTestRequest): Promise<ToolRulesTestResult> {
+    validateId(id, "id");
+    if (!req || typeof req !== "object") throw new TypeError("req must be a ToolRulesTestRequest object");
+    return parseToolRulesTestResult(
+      await this.#request("POST", `/api/v1/mcp/connections/${encodeResourceId(id)}/rules/test`, {
+        body: req,
+      }),
+    );
+  }
+
+  public async startToolAuthorization(
+    id: string,
+    req: ToolAuthorizationStartRequest = {},
+  ): Promise<ToolAuthorizationChallenge> {
+    validateId(id, "id");
+    return parseToolAuthorizationChallenge(
+      await this.#request("POST", `/api/v1/mcp/connections/${encodeResourceId(id)}/authorization`, {
+        body: req,
+      }),
+    );
+  }
+
+  public async completeToolAuthorization(
+    id: string,
+    req: ToolAuthorizationResponse,
+  ): Promise<ToolAuthorizationSessionInfo> {
+    validateId(id, "id");
+    if (!req || typeof req !== "object") throw new TypeError("req is required");
+    return parseToolAuthorizationSessionInfo(
+      await this.#request(
+        "POST",
+        `/api/v1/mcp/connections/${encodeResourceId(id)}/authorization/complete`,
+        { body: req },
+      ),
+    );
+  }
+
+  public async getToolAuthorization(id: string): Promise<ToolAuthorizationSessionInfo> {
+    validateId(id, "id");
+    return parseToolAuthorizationSessionInfo(
+      await this.#request("GET", `/api/v1/mcp/connections/${encodeResourceId(id)}/authorization`),
+    );
+  }
+
+  public async revokeToolAuthorization(id: string): Promise<void> {
+    validateId(id, "id");
+    await this.#request("DELETE", `/api/v1/mcp/connections/${encodeResourceId(id)}/authorization`, {
+      expectNoContent: true,
+    });
   }
 }

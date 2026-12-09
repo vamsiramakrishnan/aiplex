@@ -7,6 +7,7 @@ import (
 	"strconv"
 
 	"github.com/vamsiramakrishnan/aiplex/pkg/fleet"
+	"github.com/vamsiramakrishnan/aiplex/pkg/pagination"
 )
 
 // Fleet rollouts and device evidence; see docs/fleet-rollouts.md.
@@ -25,6 +26,13 @@ type FleetDeviceRecord = fleet.DeviceRecord
 // rollout that covers it.
 type FleetDeviceDetail = fleet.DeviceDetail
 
+// Cursor-paginated page types returned by ListFleet*Page.
+type (
+	FleetRingPage    = pagination.Page[FleetRingRecord]
+	FleetRolloutPage = pagination.Page[FleetRolloutRecord]
+	FleetDevicePage  = pagination.Page[FleetDeviceRecord]
+)
+
 func fleetPath(collection, id string) (string, error) {
 	if err := validateResourceID(id); err != nil {
 		return "", err
@@ -42,6 +50,21 @@ func fleetList[T any](ctx context.Context, c *Client, collection string) ([]T, e
 		return nil, err
 	}
 	return out, nil
+}
+
+func fleetListPage[T any](ctx context.Context, c *Client, collection string, options ResourcePageOptions) (*pagination.Page[T], error) {
+	query, err := options.query()
+	if err != nil {
+		return nil, err
+	}
+	var out pagination.Page[T]
+	if err := c.do(ctx, http.MethodGet, "/api/v1/fleet/"+collection+query, nil, &out); err != nil {
+		return nil, err
+	}
+	if out.Records == nil {
+		out.Records = []T{}
+	}
+	return &out, nil
 }
 
 func fleetGet[T any](ctx context.Context, c *Client, collection, id string) (*T, error) {
@@ -84,6 +107,11 @@ func (c *Client) ListFleetRings(ctx context.Context) ([]FleetRingRecord, error) 
 	return fleetList[FleetRingRecord](ctx, c, "rings")
 }
 
+// ListFleetRingsPage returns one cursor-paginated page of fleet rings.
+func (c *Client) ListFleetRingsPage(ctx context.Context, options ResourcePageOptions) (*FleetRingPage, error) {
+	return fleetListPage[FleetRingRecord](ctx, c, "rings", options)
+}
+
 // GetFleetRing returns one ring with its current revision.
 func (c *Client) GetFleetRing(ctx context.Context, id string) (*FleetRingRecord, error) {
 	return fleetGet[FleetRingRecord](ctx, c, "rings", id)
@@ -102,6 +130,11 @@ func (c *Client) DeleteFleetRing(ctx context.Context, id string, expectedRevisio
 // ListFleetRollouts returns every fleet rollout of the tenant.
 func (c *Client) ListFleetRollouts(ctx context.Context) ([]FleetRolloutRecord, error) {
 	return fleetList[FleetRolloutRecord](ctx, c, "rollouts")
+}
+
+// ListFleetRolloutsPage returns one cursor-paginated page of fleet rollouts.
+func (c *Client) ListFleetRolloutsPage(ctx context.Context, options ResourcePageOptions) (*FleetRolloutPage, error) {
+	return fleetListPage[FleetRolloutRecord](ctx, c, "rollouts", options)
 }
 
 // GetFleetRollout returns one rollout with its current revision and status.
@@ -153,6 +186,11 @@ func (c *Client) DecideFleetRollout(ctx context.Context, id string, expectedRevi
 // ListFleetDevices returns every enrolled device of the tenant.
 func (c *Client) ListFleetDevices(ctx context.Context) ([]FleetDeviceRecord, error) {
 	return fleetList[FleetDeviceRecord](ctx, c, "devices")
+}
+
+// ListFleetDevicesPage returns one cursor-paginated page of fleet devices.
+func (c *Client) ListFleetDevicesPage(ctx context.Context, options ResourcePageOptions) (*FleetDevicePage, error) {
+	return fleetListPage[FleetDeviceRecord](ctx, c, "devices", options)
 }
 
 // GetFleetDevice returns an enrolled device and its derived state.

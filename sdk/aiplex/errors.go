@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -99,38 +100,98 @@ func IsMembershipUnavailable(err error) bool {
 
 func decodeAPIError(resp *http.Response, raw []byte) *Error {
 	var apiErr Error
+	var numericCode string
 	if json.Unmarshal(raw, &apiErr) != nil || (apiErr.Code == "" && apiErr.Message == "") {
-		// Try nested {"error": {"code": ..., "message": ...}} envelope (e.g.
-		// provider/model gateway errors or legacy resource conflict envelopes).
-		var nested struct {
-			Error struct {
-				Code    any    `json:"code"`
-				Message string `json:"message"`
-			} `json:"error"`
-		}
-		if json.Unmarshal(raw, &nested) == nil && (nested.Error.Message != "" || nested.Error.Code != nil) {
-			if s, ok := nested.Error.Code.(string); ok {
-				apiErr.Code = s
-			}
-			apiErr.Message = nested.Error.Message
-		} else {
-			apiErr = Error{Code: "unknown", Message: plainErrorText(raw, resp.Status)}
-		}
+		apiErr, numericCode = decodeFallbackErrorEnvelope(resp, raw)
 	}
 	apiErr.StatusCode = resp.StatusCode
+	applyErrorHeaders(resp, &apiErr, numericCode)
+	apiErr.Message = redactSensitiveText(apiErr.Message)
+	if apiErr.Details != nil {
+		apiErr.Details = redactSensitiveMap(apiErr.Details)
+	}
+	return &apiErr
+}
+
+func decodeFallbackErrorEnvelope(resp *http.Response, raw []byte) (Error, string) {
+	var nested struct {
+		Error struct {
+			Code    any            `json:"code"`
+			Message string         `json:"message"`
+			Data    map[string]any `json:"data"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(raw, &nested) == nil && (nested.Error.Message != "" || nested.Error.Code != nil) {
+		out := Error{Message: nested.Error.Message, Details: nested.Error.Data}
+		if s, ok := nested.Error.Code.(string); ok {
+			out.Code = strings.TrimSpace(s)
+			return out, ""
+		}
+		return out, formatJSONCode(nested.Error.Code)
+	}
+	var top struct {
+		Code      any            `json:"code"`
+		Message   string         `json:"message"`
+		Details   map[string]any `json:"details"`
+		RequestID string         `json:"request_id"`
+		TraceID   string         `json:"trace_id"`
+	}
+	if json.Unmarshal(raw, &top) == nil && (top.Message != "" || top.Code != nil) {
+		out := Error{
+			Message:   top.Message,
+			Details:   top.Details,
+			RequestID: top.RequestID,
+			TraceID:   top.TraceID,
+		}
+		if s, ok := top.Code.(string); ok {
+			out.Code = strings.TrimSpace(s)
+			return out, ""
+		}
+		return out, formatJSONCode(top.Code)
+	}
+	return Error{Code: "unknown", Message: plainErrorText(raw, resp.Status)}, ""
+}
+
+func formatJSONCode(v any) string {
+	switch c := v.(type) {
+	case nil:
+		return ""
+	case string:
+		return strings.TrimSpace(c)
+	case float64:
+		if float64(int64(c)) == c {
+			return strconv.FormatInt(int64(c), 10)
+		}
+		return strconv.FormatFloat(c, 'f', -1, 64)
+	case json.Number:
+		return c.String()
+	default:
+		return ""
+	}
+}
+
+func applyErrorHeaders(resp *http.Response, apiErr *Error, numericCode string) {
 	if headerCode := strings.TrimSpace(resp.Header.Get("X-Aiplex-Error-Code")); headerCode != "" {
-		if apiErr.Code == "" || apiErr.Code == "unknown" {
+		if noCode(apiErr) {
 			apiErr.Code = headerCode
 		}
+	}
+	if noCode(apiErr) && numericCode != "" {
+		apiErr.Code = numericCode
 	}
 	if apiErr.Code == "" {
 		apiErr.Code = "unknown"
 	}
+	upstreamID := strings.TrimSpace(resp.Header.Get("X-Upstream-Request-Id"))
+	apiErr.UpstreamRequestID = upstreamID
 	if apiErr.RequestID == "" {
-		if rid := strings.TrimSpace(resp.Header.Get("X-Aiplex-Request-Id")); rid != "" {
-			apiErr.RequestID = rid
-		} else if rid := strings.TrimSpace(resp.Header.Get("X-Request-Id")); rid != "" {
-			apiErr.RequestID = rid
+		switch {
+		case strings.TrimSpace(resp.Header.Get("X-Aiplex-Request-Id")) != "":
+			apiErr.RequestID = strings.TrimSpace(resp.Header.Get("X-Aiplex-Request-Id"))
+		case strings.TrimSpace(resp.Header.Get("X-Request-Id")) != "":
+			apiErr.RequestID = strings.TrimSpace(resp.Header.Get("X-Request-Id"))
+		case upstreamID != "":
+			apiErr.RequestID = upstreamID
 		}
 	}
 	apiErr.ETag = resp.Header.Get("ETag")
@@ -138,7 +199,72 @@ func decodeAPIError(resp *http.Response, raw []byte) *Error {
 	if d, ok := parseRetryAfter(resp.Header.Get("Retry-After")); ok {
 		apiErr.RetryAfter = d
 	}
-	return &apiErr
+}
+
+var (
+	reAuthBearer    = regexp.MustCompile(`(?i)(authorization\s*:\s*bearer\s+)\S+`)
+	reAuthBasic     = regexp.MustCompile(`(?i)(authorization\s*:\s*basic\s+)\S+`)
+	reBearerToken   = regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{8,}`)
+	reJWTToken      = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\b`)
+	reProviderToken = regexp.MustCompile(`\b(?:sk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{12,}|AIza[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9_]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|aiplex_(?:pat|tok|sec)_[A-Za-z0-9_-]{8,})\b`)
+	reURLUserInfo   = regexp.MustCompile(`(https?://)[^/\s:@]+:[^/\s@]+@`)
+	reKeyValueSec   = regexp.MustCompile(`(?i)\b(access_token|refresh_token|id_token|client_secret|api_key|apikey|secret|password|token)\s*([:=])\s*("[^"\r\n]{6,}"|'[^'\r\n]{6,}'|[A-Za-z0-9._~+/=-]{8,})`)
+)
+
+func redactSensitiveText(s string) string {
+	if s == "" {
+		return ""
+	}
+	out := reAuthBearer.ReplaceAllString(s, `${1}[REDACTED]`)
+	out = reAuthBasic.ReplaceAllString(out, `${1}[REDACTED]`)
+	out = reBearerToken.ReplaceAllString(out, "Bearer [REDACTED]")
+	out = reJWTToken.ReplaceAllString(out, "[REDACTED]")
+	out = reProviderToken.ReplaceAllString(out, "[REDACTED]")
+	out = reURLUserInfo.ReplaceAllString(out, `${1}[REDACTED]@`)
+	out = reKeyValueSec.ReplaceAllString(out, `${1}${2}[REDACTED]`)
+	return out
+}
+
+func isSensitiveDetailKey(k string) bool {
+	low := strings.ToLower(strings.TrimSpace(k))
+	switch low {
+	case "authorization", "access_token", "refresh_token", "id_token", "client_secret", "api_key", "apikey", "secret", "password", "token", "bearer_token":
+		return true
+	default:
+		return false
+	}
+}
+
+func redactSensitiveMap(m map[string]any) map[string]any {
+	if m == nil {
+		return nil
+	}
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		if isSensitiveDetailKey(k) {
+			out[k] = "[REDACTED]"
+			continue
+		}
+		out[k] = redactSensitiveValue(v)
+	}
+	return out
+}
+
+func redactSensitiveValue(v any) any {
+	switch x := v.(type) {
+	case string:
+		return redactSensitiveText(x)
+	case map[string]any:
+		return redactSensitiveMap(x)
+	case []any:
+		cp := make([]any, len(x))
+		for i, item := range x {
+			cp[i] = redactSensitiveValue(item)
+		}
+		return cp
+	default:
+		return v
+	}
 }
 
 const maxRetryAfter = 24 * time.Hour

@@ -200,23 +200,41 @@ type BudgetStatus struct {
 	Notes               []string               `json:"notes,omitempty"`
 }
 
+// BudgetStatusOptions scopes or filters a budget status query.
+type BudgetStatusOptions struct {
+	// ScopeKey selects one partition key (operators only when non-empty).
+	ScopeKey string
+	// Model filters model-scoped budget counters.
+	Model string
+}
+
 // GetBudgetStatus returns a budget's counters. A caller that is not a direct
 // member of the budget (and is not an operator) gets a not-found answer.
 func (c *Client) GetBudgetStatus(ctx context.Context, id string) (*BudgetStatus, error) {
-	return c.BudgetStatusWithScope(ctx, id, "")
+	return c.GetBudgetStatusWithOptions(ctx, id, BudgetStatusOptions{})
 }
 
 // BudgetStatusWithScope returns a budget's counters, optionally scoped to one
 // partition key (operators only when scopeKey is non-empty).
 func (c *Client) BudgetStatusWithScope(ctx context.Context, id, scopeKey string) (*BudgetStatus, error) {
+	return c.GetBudgetStatusWithOptions(ctx, id, BudgetStatusOptions{ScopeKey: scopeKey})
+}
+
+// GetBudgetStatusWithOptions returns a budget's counters, optionally scoped by
+// ScopeKey (operators only) and filtered by Model.
+func (c *Client) GetBudgetStatusWithOptions(ctx context.Context, id string, opts BudgetStatusOptions) (*BudgetStatus, error) {
 	path, err := budgetPath(id)
 	if err != nil {
 		return nil, err
 	}
-	path += "/status"
-	if scopeKey != "" {
-		path += "?scope_key=" + url.QueryEscape(scopeKey)
+	q := url.Values{}
+	if opts.ScopeKey != "" {
+		q.Set("scope_key", opts.ScopeKey)
 	}
+	if opts.Model != "" {
+		q.Set("model", opts.Model)
+	}
+	path = withQuery(path+"/status", q)
 	var out BudgetStatus
 	if err = c.do(ctx, http.MethodGet, path, nil, &out); err != nil {
 		return nil, err

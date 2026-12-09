@@ -54,6 +54,7 @@ const (
 	ProviderOpenAICompatible = modelapi.ProviderOpenAICompatible
 	ProviderGeminiDeveloper  = modelapi.ProviderGeminiDeveloper
 	ProviderBusinessAICode   = modelapi.ProviderBusinessAICode
+	ProviderCloudCodePA      = modelapi.ProviderCloudCodePA
 )
 
 // WebSocket metering modes.

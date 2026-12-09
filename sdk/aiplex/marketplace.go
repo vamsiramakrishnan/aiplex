@@ -11,14 +11,23 @@ import (
 	"github.com/vamsiramakrishnan/aiplex/pkg/marketplace"
 )
 
+// Marketplace plane constants supported by ListMarketplace and GetMarketplaceAnalytics.
+const (
+	MarketplacePlaneSkill = marketplace.PlaneSkill
+	MarketplacePlaneTool  = marketplace.PlaneTool
+	MarketplacePlaneAgent = marketplace.PlaneAgent
+	MarketplacePlaneModel = marketplace.PlaneModel
+)
+
 // Marketplace wire types alias pkg/marketplace so SDK consumers and the API
 // server share identical JSON encoding and unknown-is-never-zero semantics.
 type (
-	MarketplaceCatalogEntry    = marketplace.CatalogEntry
-	MarketplaceCatalogPage     = marketplace.CatalogPage
-	MarketplaceAnalyticsRow    = marketplace.AnalyticsRow
-	MarketplaceVersionDelta    = marketplace.VersionDelta
-	MarketplaceAnalyticsReport = marketplace.AnalyticsReport
+	MarketplaceCatalogEntry       = marketplace.CatalogEntry
+	MarketplaceCatalogPage        = marketplace.CatalogPage
+	MarketplaceAnalyticsRow       = marketplace.AnalyticsRow
+	MarketplaceVersionDelta       = marketplace.VersionDelta
+	MarketplaceSkillActivationRow = marketplace.SkillActivationAnalytics
+	MarketplaceAnalyticsReport    = marketplace.AnalyticsReport
 )
 
 // MarketplaceListOptions filters and paginates a marketplace catalog query.

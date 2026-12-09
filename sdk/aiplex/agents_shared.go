@@ -42,14 +42,16 @@ type SharedAgentPublishResult struct {
 
 // SharedAgentInvokeInput configures a managed invocation of a SharedAgent.
 type SharedAgentInvokeInput struct {
-	AccessPoint string           `json:"-"`
-	Input       string           `json:"input,omitempty"`
-	Messages    []map[string]any `json:"messages,omitempty"`
-	Operation   string           `json:"operation,omitempty"`
-	Payload     json.RawMessage  `json:"payload,omitempty"`
-	SessionID   string           `json:"session_id,omitempty"`
-	Version     string           `json:"version,omitempty"`
-	Digest      string           `json:"digest,omitempty"`
+	AccessPoint     string            `json:"-"`
+	ClientRequestID string            `json:"-"`
+	Tags            map[string]string `json:"-"`
+	Input           string            `json:"input,omitempty"`
+	Messages        []map[string]any  `json:"messages,omitempty"`
+	Operation       string            `json:"operation,omitempty"`
+	Payload         json.RawMessage   `json:"payload,omitempty"`
+	SessionID       string            `json:"session_id,omitempty"`
+	Version         string            `json:"version,omitempty"`
+	Digest          string            `json:"digest,omitempty"`
 }
 
 // SharedAgentInvokeResult is the structured reply from a managed SharedAgent invocation.
@@ -251,6 +253,26 @@ func (c *Client) InvokeSharedAgent(ctx context.Context, id string, in SharedAgen
 	if err := validateResourceID(id); err != nil {
 		return nil, inputErr("invalid shared agent ID")
 	}
+	if err := validateClientRequestID(in.ClientRequestID); err != nil {
+		return nil, err
+	}
+	headers := map[string]string{}
+	if len(in.Tags) > 0 {
+		formatted, err := FormatTags(in.Tags)
+		if err != nil {
+			return nil, err
+		}
+		if formatted != "" {
+			headers[HeaderTags] = formatted
+		}
+	}
+	reqID := in.ClientRequestID
+	if reqID == "" {
+		reqID = newClientRequestUUID()
+	}
+	headers["X-Request-Id"] = reqID
+	headers[HeaderClientRequestID] = reqID
+
 	q := url.Values{}
 	if strings.TrimSpace(in.Version) != "" {
 		q.Set("version", strings.TrimSpace(in.Version))
@@ -268,7 +290,7 @@ func (c *Client) InvokeSharedAgent(ctx context.Context, id string, in SharedAgen
 		path = withQuery("/api/v1/a2a/shared/"+url.PathEscape(id)+"/invoke", q)
 	}
 	var out SharedAgentInvokeResult
-	if err := c.do(ctx, http.MethodPost, path, in, &out); err != nil {
+	if err := c.doJSONWithClient(ctx, c.streamingHTTPClient(), http.MethodPost, path, in, &out, headers); err != nil {
 		return nil, err
 	}
 	return &out, nil

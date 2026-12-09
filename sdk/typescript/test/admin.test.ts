@@ -446,11 +446,29 @@ describe("admin operations", () => {
       expect(cfg.traceUrlTemplate).toBe("https://t/{trace_id}");
       expect(cfg.feedback).toBe(true);
       expect(cfg.feedbackComments).toBe(false);
-      expect(cfg.tagKeysAllowed).toEqual([]);
+      expect(cfg.tagKeysAllowed).toBeNull();
+
+      api.route("GET", "/api/v1/usage/config", {
+        json: {
+          trace_url_template: "https://t/{trace_id}",
+          feedback: true,
+          feedback_comments: false,
+          tag_keys_allowed: [],
+        },
+      });
+      const withEmpty = await client.getUsageConfig();
+      expect(withEmpty.tagKeysAllowed).toEqual([]);
     });
 
-    it("fails closed when a flag is missing", async () => {
+    it("treats omitted or null flags as null (unknown != zero) while rejecting invalid types", async () => {
       api.route("GET", "/api/v1/usage/config", { json: { trace_url_template: "" } });
+      const partial = await client.getUsageConfig();
+      expect(partial.traceUrlTemplate).toBe("");
+      expect(partial.feedback).toBeNull();
+      expect(partial.feedbackComments).toBeNull();
+      expect(partial.tagKeysAllowed).toBeNull();
+
+      api.route("GET", "/api/v1/usage/config", { json: { feedback: "yes" } });
       await expect(client.getUsageConfig()).rejects.toSatisfy(
         (e: unknown) => e instanceof AiplexError && e.code === "decode_error",
       );

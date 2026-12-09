@@ -65,14 +65,15 @@ type OverviewUsageGroup struct {
 // OverviewSubject is one row of the subject table. Usage is nil when the usage
 // ledger is not configured.
 type OverviewSubject struct {
-	Kind         string           `json:"kind"`
-	ID           string           `json:"id"`
-	DisplayName  string           `json:"display_name,omitempty"`
-	Identity     OverviewIdentity `json:"identity"`
-	AccessPoints []string         `json:"access_points"`
-	LastSeen     *time.Time       `json:"last_seen"`
-	Usage        *OverviewUsage   `json:"usage"`
-	KnownFrom    []string         `json:"known_from"`
+	Kind          string           `json:"kind"`
+	ID            string           `json:"id"`
+	DisplayName   string           `json:"display_name,omitempty"`
+	Identity      OverviewIdentity `json:"identity"`
+	AccessPoints  []string         `json:"access_points"`
+	LastSeen      *time.Time       `json:"last_seen"`
+	LastSeenState string           `json:"last_seen_state,omitempty"`
+	Usage         *OverviewUsage   `json:"usage"`
+	KnownFrom     []string         `json:"known_from"`
 }
 
 // OverviewSubjectPage is one page of subjects.
@@ -187,24 +188,25 @@ type OverviewProvider struct {
 
 // OverviewSubjectDetail is the full view of one subject.
 type OverviewSubjectDetail struct {
-	Kind         string               `json:"kind"`
-	ID           string               `json:"id"`
-	DisplayName  string               `json:"display_name,omitempty"`
-	Identity     OverviewIdentity     `json:"identity"`
-	Aliases      []string             `json:"aliases,omitempty"`
-	Bindings     []OverviewBinding    `json:"identity_bindings,omitempty"`
-	Providers    []OverviewProvider   `json:"user_identity_providers,omitempty"`
-	AccessPoints []OverviewAdmission  `json:"access_points"`
-	Access       OverviewAccess       `json:"access"`
-	Quota        OverviewSubjectQuota `json:"quota"`
-	Budgets      OverviewBudgets      `json:"budgets"`
-	Since        time.Time            `json:"since"`
-	LastSeen     *time.Time           `json:"last_seen"`
-	Usage        *OverviewUsage       `json:"usage"`
-	ByModel      []OverviewUsageGroup `json:"usage_by_model"`
-	ByTool       []OverviewUsageGroup `json:"usage_by_tool"`
-	Notes        []string             `json:"notes"`
-	KnownFrom    []string             `json:"known_from"`
+	Kind          string               `json:"kind"`
+	ID            string               `json:"id"`
+	DisplayName   string               `json:"display_name,omitempty"`
+	Identity      OverviewIdentity     `json:"identity"`
+	Aliases       []string             `json:"aliases,omitempty"`
+	Bindings      []OverviewBinding    `json:"identity_bindings,omitempty"`
+	Providers     []OverviewProvider   `json:"user_identity_providers,omitempty"`
+	AccessPoints  []OverviewAdmission  `json:"access_points"`
+	Access        OverviewAccess       `json:"access"`
+	Quota         OverviewSubjectQuota `json:"quota"`
+	Budgets       OverviewBudgets      `json:"budgets"`
+	Since         time.Time            `json:"since"`
+	LastSeen      *time.Time           `json:"last_seen"`
+	LastSeenState string               `json:"last_seen_state,omitempty"`
+	Usage         *OverviewUsage       `json:"usage"`
+	ByModel       []OverviewUsageGroup `json:"usage_by_model"`
+	ByTool        []OverviewUsageGroup `json:"usage_by_tool"`
+	Notes         []string             `json:"notes"`
+	KnownFrom     []string             `json:"known_from"`
 }
 
 // OverviewCaller is one resolved caller of an access point.
@@ -215,6 +217,7 @@ type OverviewCaller struct {
 	Observed    bool           `json:"observed"`
 	LastSeen    *time.Time     `json:"last_seen"`
 	Usage       *OverviewUsage `json:"usage"`
+	Note        string         `json:"note,omitempty"`
 }
 
 // OverviewCallers says who can use an access point.

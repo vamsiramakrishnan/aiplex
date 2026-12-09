@@ -342,6 +342,8 @@ func (c *Client) ListVisibleAccessPoints(ctx context.Context) ([]AccessPointCall
 }
 
 // GetAccessPoint returns one access point including its current Revision.
+// Non-operator callers receive a caller view rather than a revisioned spec and
+// should call GetVisibleAccessPoint; this method refuses reduced caller views.
 func (c *Client) GetAccessPoint(ctx context.Context, id string) (*AccessPointRecord, error) {
 	path, err := accessPointPath(id)
 	if err != nil {
@@ -351,7 +353,43 @@ func (c *Client) GetAccessPoint(ctx context.Context, id string) (*AccessPointRec
 	if err = c.do(ctx, http.MethodGet, path, nil, &out); err != nil {
 		return nil, err
 	}
+	if out.Spec.ID == "" || out.Revision == 0 {
+		return nil, inputErr(callerViewsOnly)
+	}
 	return &out, nil
+}
+
+// GetVisibleAccessPoint returns the caller-facing view for one access point
+// without exposing policy subjects or rules to non-operator callers.
+func (c *Client) GetVisibleAccessPoint(ctx context.Context, id string) (*AccessPointCallerView, error) {
+	path, err := accessPointPath(id)
+	if err != nil {
+		return nil, err
+	}
+	var item struct {
+		ID          string                      `json:"id"`
+		DisplayName string                      `json:"display_name,omitempty"`
+		Endpoints   []AccessPointCallerEndpoint `json:"endpoints,omitempty"`
+		Spec        *AccessPoint                `json:"spec,omitempty"`
+	}
+	if err = c.do(ctx, http.MethodGet, path, nil, &item); err != nil {
+		return nil, err
+	}
+	if item.ID == "" || (item.Spec == nil && item.Endpoints == nil) {
+		return nil, inputErr("invalid access-point caller view")
+	}
+	view := AccessPointCallerView{
+		ID:          item.ID,
+		DisplayName: item.DisplayName,
+		Endpoints:   item.Endpoints,
+	}
+	if view.DisplayName == "" && item.Spec != nil {
+		view.DisplayName = item.Spec.DisplayName
+	}
+	if view.Endpoints == nil {
+		view.Endpoints = []AccessPointCallerEndpoint{}
+	}
+	return &view, nil
 }
 
 // PutAccessPoint creates (expectedRevision 0) or replaces (expectedRevision
